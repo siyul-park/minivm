@@ -235,6 +235,20 @@ blk3: (v6:ref) <-- (blk1)
 		require.Nil(t, out)
 	})
 
+	t.Run("ends a throw without continuing into the code after it", func(t *testing.T) {
+		fn := &types.Function{
+			Typ: &types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				b.Emit(instr.REF_NULL).Emit(instr.THROW)
+				b.Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
+			})}
+
+		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(out))
+		require.Equal(t, 1, out.Len())
+	})
+
 	t.Run("declines what bytecode alone cannot resolve/no code", func(t *testing.T) {
 		fn := &types.Function{Typ: &types.FunctionType{}}
 		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)

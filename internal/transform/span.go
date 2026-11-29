@@ -94,7 +94,7 @@ func past(code []byte) bool {
 func successors(code []byte, block *analysis.BasicBlock, inst instr.Instruction, last int, at map[int]int) []int {
 	if last >= 0 {
 		switch inst.Opcode() {
-		case instr.RETURN, instr.RETURN_CALL:
+		case instr.UNREACHABLE, instr.RETURN, instr.RETURN_CALL, instr.THROW:
 			return nil
 		case instr.BR, instr.BR_TABLE:
 			return targets(instr.Targets(code, last), at)
