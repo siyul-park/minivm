@@ -788,6 +788,126 @@ func TestSSAPass_Run(t *testing.T) {
 		require.Equal(t, want, values)
 	})
 
+	t.Run("keeps the value a checked operation leaves beneath its overflow branch on the stack", func(t *testing.T) {
+		optimized := pass.NewPipeline[*ssa.Function]()
+		for _, p := range transform.O2() {
+			optimized.Add(p)
+		}
+		for _, tc := range []struct {
+			name     string
+			start    int64
+			overflow []instr.Instruction
+		}{
+			{name: "returns the sum when no addition overflows", start: 0, overflow: []instr.Instruction{instr.MustNew(instr.RETURN)}},
+			{name: "the overflow path returns the wrapped value", start: math.MaxInt64 - 10, overflow: []instr.Instruction{instr.MustNew(instr.RETURN)}},
+			{name: "the overflow path drops the value", start: math.MaxInt64 - 10, overflow: []instr.Instruction{instr.MustNew(instr.DROP), instr.MustNew(instr.I64_CONST, math.MaxUint64), instr.MustNew(instr.RETURN)}},
+		} {
+			i64 := types.TypeI64()
+			fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{i64}, Returns: []types.Type{i64}}).Locals(types.TypeI32())
+			head, exit, overflow := fn.Label(), fn.Label(), fn.Label()
+			fn.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 1))
+			fn.Bind(head).Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.I32_LT_S), instr.MustNew(instr.I32_EQZ))
+			fn.BrIf(exit)
+			fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_TO_I64_S), instr.MustNew(instr.I64_ADD_OVF_S))
+			fn.BrIf(overflow)
+			fn.Append(instr.MustNew(instr.LOCAL_SET, 0),
+				instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 1))
+			fn.Br(head)
+			fn.Bind(exit).Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.RETURN))
+			fn.Bind(overflow).Append(tc.overflow...)
+			sum := fn.MustBuild()
+			prog := program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, uint64(tc.start)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+				program.WithConstants(sum))
+			require.NoError(t, program.Verify(prog), tc.name)
+			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+
+			got := duplicateConstants(prog)
+			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+
+			require.NoError(t, err, tc.name)
+			require.NoError(t, program.Verify(got), tc.name)
+			code := got.Constants[0].(*types.Function).Code
+			require.Regexp(t, `i64\.add_ovf_s\n\d+:\tbr_if`, instr.Format(code), tc.name)
+			require.NotContains(t, instr.Format(code), "const.get", tc.name)
+			require.LessOrEqual(t, len(instr.Unmarshal(code)), len(instr.Unmarshal(sum.Code)), "%s\n%s", tc.name, instr.Format(code))
+			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
+				values, message := executionResult(t, got, opts...)
+				require.Equal(t, wantErr, message, tc.name)
+				require.Equal(t, want, values, tc.name)
+			}
+		}
+	})
+
+	t.Run("homes the value a checked operation leaves beneath a branch to a shared overflow path", func(t *testing.T) {
+		optimized := pass.NewPipeline[*ssa.Function]()
+		for _, p := range transform.O2() {
+			optimized.Add(p)
+		}
+		for _, start := range []int64{1, math.MaxInt64 - 10} {
+			i64 := types.TypeI64()
+			fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{i64, i64}, Returns: []types.Type{i64}})
+			overflow := fn.Label()
+			fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I64_ADD_OVF_S))
+			fn.BrIf(overflow)
+			fn.Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I64_ADD_OVF_S))
+			fn.BrIf(overflow)
+			fn.Append(instr.MustNew(instr.RETURN))
+			fn.Bind(overflow).Append(instr.MustNew(instr.RETURN))
+			prog := program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, uint64(start)), instr.MustNew(instr.I64_CONST, 5), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+				program.WithConstants(fn.MustBuild()))
+			require.NoError(t, program.Verify(prog))
+			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+
+			got := duplicateConstants(prog)
+			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+
+			require.NoError(t, err)
+			require.NoError(t, program.Verify(got))
+			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
+				values, message := executionResult(t, got, opts...)
+				require.Equal(t, wantErr, message, start)
+				require.Equal(t, want, values, start)
+			}
+		}
+	})
+
+	t.Run("keeps the reference a map lookup leaves beneath its branch on the stack", func(t *testing.T) {
+		optimized := pass.NewPipeline[*ssa.Function]()
+		for _, p := range transform.O2() {
+			optimized.Add(p)
+		}
+		typ := types.NewMapType(types.TypeI32(), types.TypeString())
+		fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{typ, types.TypeI32()}, Returns: []types.Type{types.TypeString()}})
+		found := fn.Label()
+		fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.MAP_LOOKUP))
+		fn.BrIf(found)
+		fn.Append(instr.MustNew(instr.DROP), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.RETURN))
+		fn.Bind(found).Append(instr.MustNew(instr.RETURN))
+		lookup := []instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0)}
+		var code []instr.Instruction
+		for _, key := range []uint64{1, 2} {
+			code = append(code, lookup...)
+			code = append(code, instr.MustNew(instr.I32_CONST, key), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL))
+		}
+		prog := program.New(code, program.WithTypes(typ), program.WithConstants(fn.MustBuild(), types.String("one"), types.String("none")))
+		require.NoError(t, program.Verify(prog))
+		want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+
+		got := duplicateConstants(prog)
+		_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+
+		require.NoError(t, err)
+		require.NoError(t, program.Verify(got))
+		emitted := instr.Format(got.Constants[0].(*types.Function).Code)
+		require.Regexp(t, `map\.lookup\n\d+:\tbr_if`, emitted)
+		require.NotContains(t, emitted, "local.set", emitted)
+		for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
+			values, message := executionResult(t, got, opts...)
+			require.Equal(t, wantErr, message)
+			require.Equal(t, want, values)
+		}
+	})
+
 	t.Run("does not invalidate program analyses while a temporary SSA pass runs", func(t *testing.T) {
 		calls := 0
 		manager := pass.NewManager()
