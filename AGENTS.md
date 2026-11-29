@@ -103,4 +103,4 @@ make check
 git diff --check
 ```
 
-`make init` installs a pre-commit hook (`.githooks/pre-commit`) that runs the same baseline on every commit.
+`make init` installs a pre-commit hook (`.githooks/pre-commit`) that runs the same baseline on every commit; it is where Lighthouse checks the change. `make check` installs the Lighthouse version in `.lighthouse-version` when the local one differs, and a checkout `MUST` be trusted once (`lighthouse trust`) before Lighthouse runs the commands its rules name.

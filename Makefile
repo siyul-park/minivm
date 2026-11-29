@@ -190,7 +190,9 @@ benchmark-diff:
 	done; \
 	(cd "$$tmp" && go run $(benchstat) base.txt head.txt)
 
+# A bump of .lighthouse-version reaches every checkout through its next check.
 lighthouse:
+	@test "$$(lighthouse --version 2>/dev/null)" = "lighthouse $(LIGHTHOUSE_VERSION)" || $(MAKE) install-lighthouse
 	@lighthouse check
 
 lint: vet lighthouse
