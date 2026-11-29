@@ -71,8 +71,10 @@ type MapIterator struct {
 //
 // The capacity is a power of two. A key's hash is its base hash xor seed times
 // tableHash; its home slot is the hash shifted right by shift, and its tag the
-// seven bits below those. seed is random per table, so keys crafted to collide
-// for the bare constant spread out; it never affects order. Probing is linear.
+// seven bits below those. No key finds a NaN entry, so its base hash is its
+// order position, and NaN entries spread instead of sharing one probe. seed is
+// random per table, so keys crafted to collide for the bare constant spread
+// out; it never affects order. Probing is linear.
 // An insert takes the first tombstone on its probe, else the empty slot that
 // ended it, and always appends a position, so used bounds the non-empty slots.
 // Once order is full, a rehash moves the live entries, in order, into fresh
@@ -506,7 +508,8 @@ func (m *Map) release(key, value Boxed) {
 
 // find returns the slot holding key, or -1; the slot a new key goes in, the
 // first tombstone on the probe or else the empty slot that ended it; and the
-// control byte and table word of key. A NaN key never hits.
+// control byte and table word of key. A NaN key never hits; it probes from the
+// home of the position an insert would give it.
 func (m *Map) find(key Boxed) (hit, free int, tag byte, word uint64) {
 	match := matchWord
 	var base uint64
@@ -531,6 +534,9 @@ func (m *Map) find(key Boxed) (hit, free int, tag byte, word uint64) {
 		word, base, match = m.resolve(key)
 	}
 	t := &m.table
+	if match == matchNone {
+		base = uint64(t.used)
+	}
 	h := (base ^ t.seed) * tableHash
 	i := (h >> t.shift) & t.mask
 	tag = slotFull | byte(h>>(t.shift-7))&^slotFull
@@ -641,7 +647,7 @@ func (m *Map) insert(free int, tag byte, word uint64, value Boxed) {
 	t := &m.table
 	if (t.used+1)*4 > len(t.ctrl)*3 {
 		m.rehash()
-		free, tag = t.place(m.hash(word))
+		free, tag = t.place(m.hash(word, t.used))
 	}
 	t.ctrl[free] = tag
 	t.slots[2*free], t.slots[2*free+1] = word, uint64(value)
@@ -673,7 +679,7 @@ func (m *Map) rehash() {
 			}
 			continue
 		}
-		free, tag := t.place(m.hash(src.slots[2*slot]))
+		free, tag := t.place(m.hash(src.slots[2*slot], t.used))
 		t.ctrl[free] = tag
 		t.slots[2*free], t.slots[2*free+1] = src.slots[2*slot], src.slots[2*slot+1]
 		t.order[t.used], t.pos[free] = uint32(free), uint32(t.used)
@@ -686,13 +692,40 @@ func (m *Map) rehash() {
 	}
 }
 
-// hash returns the base hash of a table word: the word itself, the content
-// hash of a String, or the value of an I64 cell.
-func (m *Map) hash(word uint64) uint64 {
+// hash returns the base hash of a table word placed at order position p: the
+// word itself, the content hash of a String, the value of an I64 cell, or p
+// for a NaN.
+func (m *Map) hash(word uint64, p int) uint64 {
+	if m.nan(word) {
+		return uint64(p)
+	}
 	if word>>VBits != refTag || m.Typ.KeyKind == KindF64 {
 		return word
 	}
 	return m.digest(word)
+}
+
+// nan reports whether a table word is a NaN key. The key kind decides how the
+// word reads, since an i64 word such as -1 has the bits of a NaN.
+func (m *Map) nan(word uint64) bool {
+	switch m.Typ.KeyKind {
+	case KindF32:
+		f := math.Float32frombits(uint32(word))
+		return f != f
+	case KindF64:
+		f := math.Float64frombits(word)
+		return f != f
+	case KindAny:
+		switch key := Boxed(word); key.Kind() {
+		case KindF32:
+			f := key.F32()
+			return f != f
+		case KindF64:
+			f := key.F64()
+			return f != f
+		}
+	}
+	return false
 }
 
 // digest returns the base hash of a ref word, read through the heap.

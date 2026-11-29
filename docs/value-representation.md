@@ -100,7 +100,7 @@ A map key is one table word whose form depends on the map's key kind (`memory-mo
 | `string`, other reference types | the `Boxed` word |
 | `any` (`KindAny`) | the `Boxed` word; `i8` and `i32` retag to `i32`, `i1` to `i32` 0 or 1 (any nonzero payload is 1), and floats follow the float rule |
 
-Keys compare as their Go values: a float `-0` equals `+0`, and a `NaN` key never matches, so each store adds an entry that only `map.clear` removes. The hash of a key is its base hash: the table word, except the content hash `String.Hash` (which mixes the process `Hashkey`) for a `String` and the value for a wide `I64` cell. A reference key compares by its value, in every map: a `String` by content, an `I64` cell by its integer, any other reference by identity.
+Keys compare as their Go values: a float `-0` equals `+0`, and a `NaN` key never matches, so each store adds an entry that only `map.clear` removes. The hash of a key is its base hash: the table word, except the content hash `String.Hash` (which mixes the process `Hashkey`) for a `String`, the value for a wide `I64` cell, and the entry's order position for a `NaN`, which no key finds, so `NaN` entries spread across the table instead of sharing one probe. A reference key compares by its value, in every map: a `String` by content, an `I64` cell by its integer, any other reference by identity.
 
 ## Native Representation
 
