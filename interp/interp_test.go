@@ -1621,6 +1621,20 @@ var runTests = []struct {
 	},
 	{
 		program: program.New([]instr.Instruction{
+			instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.STRUCT_GET),
+			instr.MustNew(instr.REF_TEST, 1),
+		}, program.WithTypes(types.NewStructType(types.NewStructField(types.TypeAny())), types.TypeF64())),
+		values: []types.Value{types.I1(false)},
+	},
+	{
+		program: program.New([]instr.Instruction{
+			instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.STRUCT_GET),
+			instr.MustNew(instr.REF_IS_NULL),
+		}, program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.NewStructType(types.NewStructField(types.TypeI32())))))),
+		values: []types.Value{types.I1(true)},
+	},
+	{
+		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), instr.MustNew(instr.STRUCT_NEW, 0),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.STRUCT_GET),
 		}, program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())))),
@@ -9968,6 +9982,48 @@ func TestWithThreshold(t *testing.T) {
 		gotLen, gotCounts := heapOf(vm)
 		require.Equal(t, wantLen, gotLen)
 		require.Equal(t, wantCounts, gotCounts)
+	})
+
+	t.Run("defaults STRUCT_NEW_DEFAULT reference fields to null natively", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const n = 2000
+		// Local 1 counts the iterations whose default any field is no f64 and
+		// whose default ref field is null.
+		typ := types.NewStructType(types.NewStructField(types.TypeAny()), types.NewStructField(types.NewStructType(types.NewStructField(types.TypeI32()))))
+		b := instr.NewBuilder()
+		loop, done, next := b.Label(), b.Label(), b.Label()
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 2)
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET).Emit(instr.REF_TEST, 1).BrIf(next)
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.STRUCT_GET).Emit(instr.REF_IS_NULL).Emit(instr.I32_EQZ).BrIf(next)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Bind(next)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithLocals(types.TypeI32(), types.TypeI32(), typ), program.WithTypes(typ, types.TypeF64()))
+
+		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer threaded.Close()
+		require.NoError(t, threaded.Run(context.Background()))
+		got, err := threaded.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(n), got)
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		warm(t, vm, profiler)
+		entered := nativeEntries(profiler)
+		require.NoError(t, vm.Run(context.Background()))
+		got, err = vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(n), got)
+		vm.Flush()
+		require.Greater(t, nativeEntries(profiler), entered)
 	})
 
 	t.Run("returns the tcache when a host value's Close panics in native code", func(t *testing.T) {

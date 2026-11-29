@@ -49,6 +49,20 @@ func TestNewStruct(t *testing.T) {
 		require.Zero(t, s.Raw(1))
 	})
 
+	t.Run("starts reference fields null", func(t *testing.T) {
+		inner := types.NewStructType(types.NewStructField(types.TypeI32()))
+		typ := types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeAny()), types.NewStructField(inner))
+		h := types.NewHeap(2, 0, types.Hooks{})
+		kept := types.NewStruct(nil, typ, types.BoxI32(1), types.BoxF64(2), types.BoxF64(3))
+		h.Dec(h.Add(kept))
+
+		for _, s := range []*types.Struct{types.NewStruct(nil, typ), types.NewStruct(h, typ)} {
+			require.Zero(t, s.Raw(0))
+			require.Equal(t, types.BoxedNull, s.Field(1))
+			require.Equal(t, types.BoxedNull, s.Field(2))
+		}
+	})
+
 	t.Run("holds more than four fields", func(t *testing.T) {
 		fields := make([]types.StructField, 5)
 		for i := range fields {

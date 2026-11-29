@@ -286,7 +286,7 @@ One opcode per row, in opcode-value order.
 | Arrays | `ARRAY_DELETE` | `array.delete` | ⬜ | 🔲 | bridges and resumes native code on ARM64; an array of unknown element type makes the translator decline the whole unit |
 | Arrays | `ARRAY_SLICE` | `array.slice` | ⬜ | 🔲 | served as a callout and resumes native code on ARM64 (`jit-internals.md`, Exits) |
 | Structs | `STRUCT_NEW` | `struct.new` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Structs | `STRUCT_NEW_DEFAULT` | `struct.new_default` | ⬜ | 🔲 | takes a prebuilt default struct from the type's tcache on ARM64 (fast path), else takes the slow path, a callout, and resumes native code (`jit-internals.md`, Reserve) |
+| Structs | `STRUCT_NEW_DEFAULT` | `struct.new_default` | ⬜ | 🔲 | every field starts as `types.Zero` of its kind, so a `ref` or `any` field is null (`value-representation.md`, Zero); takes a prebuilt default struct from the type's tcache on ARM64 (fast path), else takes the slow path, a callout, and resumes native code (`jit-internals.md`, Reserve) |
 | Structs | `STRUCT_GET` | `struct.get` | ✅ | 🔲 | guarded, else bridges and resumes native code |
 | Structs | `STRUCT_SET` | `struct.set` | ✅ | 🔲 | guarded, else bridges and resumes native code |
 | Maps | `MAP_NEW` | `map.new` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
