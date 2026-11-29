@@ -478,39 +478,17 @@ func parseArrayLiteral(typ *types.ArrayType, literal string) (types.Value, error
 	}
 	switch typ.Elem.String() {
 	case "i1":
-		return parseTypedArray(parts, func(value string) (bool, error) {
-			switch strings.TrimSpace(value) {
-			case "true":
-				return true, nil
-			case "false":
-				return false, nil
-			default:
-				return false, fmt.Errorf("invalid i1 literal %q", value)
-			}
-		})
+		return parseTypedArray(typ.Elem, parts, func(v types.I1) bool { return bool(v) })
 	case "i8":
-		return parseTypedArray(parts, func(value string) (int8, error) {
-			parsed, err := strconv.ParseInt(strings.TrimSpace(value), 10, 8)
-			return int8(parsed), err
-		})
+		return parseTypedArray(typ.Elem, parts, func(v types.I8) int8 { return int8(v) })
 	case "i32":
-		return parseTypedArray(parts, func(value string) (int32, error) {
-			parsed, err := strconv.ParseInt(strings.TrimSpace(value), 10, 32)
-			return int32(parsed), err
-		})
+		return parseTypedArray(typ.Elem, parts, func(v types.I32) int32 { return int32(v) })
 	case "i64":
-		return parseTypedArray(parts, func(value string) (int64, error) {
-			return strconv.ParseInt(strings.TrimSpace(value), 10, 64)
-		})
+		return parseTypedArray(typ.Elem, parts, func(v types.I64) int64 { return int64(v) })
 	case "f32":
-		return parseTypedArray(parts, func(value string) (float32, error) {
-			parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 32)
-			return float32(parsed), err
-		})
+		return parseTypedArray(typ.Elem, parts, func(v types.F32) float32 { return float32(v) })
 	case "f64":
-		return parseTypedArray(parts, func(value string) (float64, error) {
-			return strconv.ParseFloat(strings.TrimSpace(value), 64)
-		})
+		return parseTypedArray(typ.Elem, parts, func(v types.F64) float64 { return float64(v) })
 	}
 
 	elems := make([]types.Value, len(parts))
@@ -570,6 +548,28 @@ func parseMapLiteral(typ *types.MapType, literal string) (types.Value, error) {
 	return &types.MapLiteral{Typ: typ, Keys: keys, Values: values}, nil
 }
 
+func literalBody(typ types.Type, literal string) ([]string, error) {
+	prefix := typ.String() + "{"
+	if !strings.HasPrefix(literal, prefix) || !strings.HasSuffix(literal, "}") {
+		return nil, fmt.Errorf("invalid %s literal %q", typ, literal)
+	}
+	return splitLiteral(strings.TrimSuffix(strings.TrimPrefix(literal, prefix), "}"), ',')
+}
+
+// parseTypedArray parses each part as a scalar of elem, the type of the boxed
+// V, and unboxes it with unbox.
+func parseTypedArray[T types.Scalar, V types.Value](elem types.Type, parts []string, unbox func(V) T) (types.TypedArray[T], error) {
+	out := make(types.TypedArray[T], len(parts))
+	for index, part := range parts {
+		value, err := parseScalar(elem, strings.TrimSpace(part))
+		if err != nil {
+			return nil, fmt.Errorf("element %d: %w", index, err)
+		}
+		out[index] = unbox(value.(V))
+	}
+	return out, nil
+}
+
 func parseScalar(typ types.Type, value string) (types.Value, error) {
 	switch typ.String() {
 	case "i32":
@@ -626,29 +626,6 @@ func float(kind, value string, bits int) (float64, error) {
 		return 0, fmt.Errorf("invalid %s literal %q", kind, value)
 	}
 	return v, nil
-}
-
-func literalBody(typ types.Type, literal string) ([]string, error) {
-	prefix := typ.String() + "{"
-	if !strings.HasPrefix(literal, prefix) || !strings.HasSuffix(literal, "}") {
-		return nil, fmt.Errorf("invalid %s literal %q", typ, literal)
-	}
-	return splitLiteral(strings.TrimSuffix(strings.TrimPrefix(literal, prefix), "}"), ',')
-}
-
-func parseTypedArray[T types.Scalar](parts []string, parse func(string) (T, error)) (types.TypedArray[T], error) {
-	if len(parts) == 0 {
-		return types.TypedArray[T]{}, nil
-	}
-	out := make(types.TypedArray[T], len(parts))
-	for index, part := range parts {
-		value, err := parse(part)
-		if err != nil {
-			return nil, err
-		}
-		out[index] = value
-	}
-	return out, nil
 }
 
 func splitLiteral(body string, separator rune) ([]string, error) {

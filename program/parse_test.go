@@ -55,6 +55,11 @@ func TestParse(t *testing.T) {
 		require.Equal(t, p0.Constants, p1.Constants)
 	})
 
+	t.Run("rejects an invalid typed array element", func(t *testing.T) {
+		_, err := program.Parse(strings.NewReader(".code\nnop\n.constants\n0000:\t[]i32 []i32{1, x}\n"))
+		require.ErrorContains(t, err, `element 1: invalid i32 literal "x"`)
+	})
+
 	t.Run("round trip preserves nested array constants", func(t *testing.T) {
 		input := ".code\nnop\n.constants\n0000:\t[][][]i32 [][][]i32{[][]i32{[]i32{1, 2}, []i32{3, 4}}, [][]i32{[]i32{5, 6}, []i32{7, 8}}}\n"
 		prog, err := program.Parse(strings.NewReader(input))
