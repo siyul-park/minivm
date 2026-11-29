@@ -1951,6 +1951,55 @@ func TestSSAPass_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("emits a typed fast path over any params, boxing its scalar at the join", func(t *testing.T) {
+		any, i64 := types.TypeAny(), types.TypeI64()
+		slow := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{any, any}, Returns: []types.Type{any}}).
+			Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.RETURN)).MustBuild()
+		fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{any, any}, Returns: []types.Type{any}})
+		fall, overflow, join := fn.Label(), fn.Label(), fn.Label()
+		// The sum is dead: only a function the pass accepts loses it.
+		fn.Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.DROP),
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_TEST, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_TEST, 0),
+			instr.MustNew(instr.I32_AND), instr.MustNew(instr.I32_EQZ))
+		fn.BrIf(fall)
+		fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_CAST, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_CAST, 0), instr.MustNew(instr.I64_ADD_OVF_S))
+		fn.BrIf(overflow)
+		fn.Br(join)
+		fn.Bind(overflow).Append(instr.MustNew(instr.RETURN))
+		fn.Bind(fall).Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL))
+		fn.Bind(join).Append(instr.MustNew(instr.RETURN))
+		fast := fn.MustBuild()
+
+		wide := int64(math.MaxInt64 - 5)
+		for name, args := range map[string][]instr.Instruction{
+			"inline sum":      {instr.MustNew(instr.I64_CONST, 1), instr.MustNew(instr.I64_CONST, 2)},
+			"wide sum":        {instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I64_CONST, 3)},
+			"overflow":        {instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CONST_GET, 2)},
+			"a non-i64 left":  {instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.I64_CONST, 3)},
+			"a non-i64 right": {instr.MustNew(instr.I64_CONST, 3), instr.MustNew(instr.CONST_GET, 3)},
+		} {
+			code := append(append([]instr.Instruction(nil), args...), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL))
+			prog := program.New(code, program.WithConstants(fast, slow, types.I64(wide), types.String("s")), program.WithTypes(i64))
+			require.NoError(t, program.Verify(prog), name)
+			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+			before := prog.Constants[0].(*types.Function).Code
+
+			got := duplicateConstants(prog)
+			_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewManager(), got)
+			require.NoError(t, err, name)
+			require.NoError(t, program.Verify(got), name)
+			emitted := got.Constants[0].(*types.Function).Code
+			require.NotEqual(t, before, emitted, name)
+			require.Contains(t, instr.Format(emitted), "ref.cast", name)
+			require.Contains(t, instr.Format(emitted), "ref.test", name)
+			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
+				values, message := executionResult(t, got, opts...)
+				require.Equal(t, wantErr, message, name)
+				require.Equal(t, want, values, name)
+			}
+		}
+	})
+
 	t.Run("leaves a function it cannot express unchanged", func(t *testing.T) {
 		body := func(is ...instr.Instruction) *types.Function {
 			return types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
@@ -1970,12 +2019,6 @@ func TestSSAPass_Run(t *testing.T) {
 				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(body(
 				instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
 				instr.MustNew(instr.ARRAY_LEN), instr.MustNew(instr.RETURN))), program.WithTypes(types.NewArrayType(types.TypeI32()))),
-			"a ref.test": program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(body(
-				instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.REF_TEST, 0), instr.MustNew(instr.RETURN))), program.WithTypes(types.TypeI32())),
-			"a ref.cast": program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(body(
-				instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.REF_CAST, 0), instr.MustNew(instr.RETURN))), program.WithTypes(types.TypeI32())),
 			"a tail call": program.New([]instr.Instruction{
 				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(body(
 				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.RETURN_CALL)))),

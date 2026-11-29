@@ -29,7 +29,7 @@ pipeline   ordered transforms + invalidation
 
 Each pass owns one policy. Current passes include folding, simplification, promotion, forwarding, CSE, guard elimination, LICM, bounds-check elimination, DCE, inlining, and state stripping.
 
-`box` (`ssa.OpBox`) is its one scalar argument as an owned boxed reference; a wide i64 becomes a fresh heap cell with count 1. Translation inserts it on an edge whose successor takes a `ref` where the block holds a scalar, because facts of differing kinds join as an owned `ref`. It writes the heap, so CSE and LICM never merge or hoist two boxes, and `transform.SSAPass` declines a function holding one.
+`box` (`ssa.OpBox`) is its one scalar argument as an owned boxed reference; a wide i64 becomes a fresh heap cell with count 1. Translation inserts it on an edge whose successor takes a `ref` where the block holds a scalar, because facts of differing kinds join as an owned `ref`. It writes the heap, so CSE and LICM never merge or hoist two boxes. Every threaded value is already boxed, so `transform.SSAPass` emits a `box` as its argument, and emits `ref.test` and `ref.cast` with their type operand.
 
 Forwarding (`ForwardPass`) replaces a load of a slot by the value an earlier load read from it, or an earlier store wrote to it, along the dominator tree while nothing may write the slot and the types are equal; a stored reference or i64 is not forwarded, because the slot owns the reference and the load of an i64 is guarded. A value held for a local is dropped at a `call` and the next load reads the slot again: a load is cheaper than a value kept live, and so spilled, across the call.
 

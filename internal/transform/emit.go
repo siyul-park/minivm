@@ -404,7 +404,7 @@ func (e *emitter) loads() {
 
 func (e *emitter) accept(id int, operation ssa.Operation) bool {
 	switch operation.Op {
-	case ssa.OpGuardKind, ssa.OpGuardShape, ssa.OpGuardValue, ssa.OpArrayView:
+	case ssa.OpGuardKind, ssa.OpGuardShape, ssa.OpGuardValue, ssa.OpArrayView, ssa.OpBox:
 		e.subst[operation.Results[0]] = e.resolve(operation.Args[0])
 		return true
 	case ssa.OpGuardBounds, ssa.OpRefRetain, ssa.OpRefRelease, ssa.OpState:
@@ -413,7 +413,7 @@ func (e *emitter) accept(id int, operation ssa.Operation) bool {
 		if len(instr.TypeOf(operation.Code).Widths) > 0 {
 			return false
 		}
-	case ssa.OpArrayNewDefault, ssa.OpStructNewDefault, ssa.OpRefTest, ssa.OpRefCast:
+	case ssa.OpArrayNewDefault, ssa.OpStructNewDefault:
 		return false
 	case ssa.OpConst:
 	case ssa.OpLoad, ssa.OpStore:
@@ -1121,7 +1121,11 @@ func (e *emitter) perform(operation ssa.Operation) bool {
 			e.failed = true
 			return false
 		}
-		e.write(code)
+		var operands []uint64
+		if operation.Op == ssa.OpRefTest || operation.Op == ssa.OpRefCast {
+			operands = append(operands, uint64(operation.Shape.Index))
+		}
+		e.write(code, operands...)
 	}
 	e.stack = e.stack[:len(e.stack)-len(operation.Args)]
 	return e.results(operation.Results)
