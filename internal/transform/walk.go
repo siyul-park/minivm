@@ -892,7 +892,8 @@ func (w *walker) own(at int) {
 	}
 }
 
-// box replaces the scalar at stack slot at by an owned reference to its box.
+// box replaces the scalar at stack slot at by an owned reference to its box,
+// which a later exit's state then holds, as own does for a retain.
 func (w *walker) box(at int) {
 	value := w.builder.Value(ssa.TypeRef)
 	w.builder.Add(w.block, ssa.Operation{
@@ -902,6 +903,10 @@ func (w *walker) box(at int) {
 		Results: []ssa.Value{value},
 	})
 	w.stack[at] = operand{value: value, fact: fact{kind: types.KindRef, backing: backingStack}}
+	if at < len(w.before) {
+		w.before[at] = w.stack[at]
+		w.state = ssa.NoValue
+	}
 }
 
 func (w *walker) retain(value ssa.Value) {

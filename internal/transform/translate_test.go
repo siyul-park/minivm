@@ -616,6 +616,42 @@ blk0: ()
 		require.Equal(t, 1, joins)
 	})
 
+	t.Run("boxes fall-through scalars at the span's end, each state holding the boxes before it", func(t *testing.T) {
+		fn := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				fast, join := b.Label(), b.Label()
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 0).BrIf(fast)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Br(join)
+				b.Bind(fast).Emit(instr.I64_CONST, 1<<60).Emit(instr.I64_CONST, 1<<61)
+				b.Bind(join).Emit(instr.DROP).Emit(instr.RETURN)
+			})}
+		m := transform.Module{Types: []types.Type{types.TypeI64()}}
+
+		out, _, err := transform.Translate(m, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(out))
+
+		states := map[ssa.Value]ssa.Frame{}
+		var boxes []ssa.Operation
+		for b := range out.Len() {
+			for _, o := range out.Block(b).Operations {
+				switch o.Op {
+				case ssa.OpState:
+					states[o.Results[0]] = o.Frames[0]
+				case ssa.OpBox:
+					boxes = append(boxes, o)
+				}
+			}
+		}
+		require.Len(t, boxes, 2)
+		for _, box := range boxes {
+			require.Equal(t, instr.DROP, instr.Instruction(fn.Code[states[box.State].IP:]).Opcode())
+		}
+		second := states[boxes[1].State].Stack
+		require.Equal(t, ssa.Operand{Value: boxes[0].Results[0], Owned: true}, second[0])
+	})
+
 	t.Run("guards a []any array store through the container's element kind, not the stored value's own", func(t *testing.T) {
 		fn := &types.Function{
 			Typ: &types.FunctionType{},
