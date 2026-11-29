@@ -878,25 +878,29 @@ func (m *Machine) compare(a *asm.Assembler, op ssa.Operation, s compile.Site, co
 	return true
 }
 
-// guard unboxes an i64 operand as threaded borrowI64 does: a word tagged
-// Ref reads the heap-promoted I64 through its itab (any other object
-// deopts) and data word, a borrow; every other word sign-extends its 49-bit
-// payload. I64 and Ref tags differ only in bit 49, so the inline path tests
-// that bit and branches past the ref path.
+// guard unboxes an i64 operand, deopting a ref to any other object.
 func (m *Machine) guard(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	word, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
+	m.i64(a, s.Reg(op.Args[0]), s.Reg(op.Results[0]), s.Deopt())
+	return true
+}
+
+// i64 unboxes the i64 in word into dst as threaded borrowI64 does: a word
+// tagged Ref reads the heap-promoted I64 through its itab (any other object
+// branches to miss) and data word, a borrow; every other word sign-extends
+// its 49-bit payload. I64 and Ref tags differ only in bit 49, so the inline
+// path tests that bit and branches past the ref path.
+func (m *Machine) i64(a *asm.Assembler, word, dst asm.Reg, miss asm.Label) {
 	inline, done := a.Label(), a.Label()
 	a.Emit(target.LSRI(target.X16, word, types.VBits), target.TSTI(target.X16, 1), target.BCondLabel(target.OpBEQ, inline))
 	expect(a, types.Tag(types.KindRef)>>types.VBits, inline)
 	heap := m.heap(a, word)
 	a.Emit(target.LDR(target.X16, heap, 0))
-	expect(a, uint64(jit.Itab(types.I64(0))), s.Deopt())
+	expect(a, uint64(jit.Itab(types.I64(0))), miss)
 	a.Emit(target.LDR(dst, heap, int16(jit.OffsetData)), target.LDR(dst, dst, 0), target.BLabel(done))
 
 	a.Bind(inline)
 	a.Emit(target.SBFX(dst, word, 0, types.VBits))
 	a.Bind(done)
-	return true
 }
 
 // value lowers guard.value: Args[0] must equal the admitted word Args[1],

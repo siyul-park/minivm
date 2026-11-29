@@ -374,7 +374,7 @@ func modelled(function *Function, o Operation) error {
 			return bad("tests into a non-i1")
 		}
 	case o.Op == OpRefCast:
-		if res(0) != arg(0) {
+		if res(0) != arg(0) && (arg(0) != TypeRef || res(0) != TypeOf(o.Shape.Elem)) {
 			return bad("casts into another type")
 		}
 	case o.Op == OpStringCmp:

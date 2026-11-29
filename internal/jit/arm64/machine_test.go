@@ -3050,6 +3050,98 @@ func TestMachine_Lower(t *testing.T) {
 		},
 	}...)
 
+	// casts unbox a scalar ref.cast's word after its kind check: a word of the
+	// Ref tag reads its heap cell's data pointer at the cell's width, any
+	// other the inline payload.
+	for _, c := range []struct {
+		kind  types.Kind
+		cell  types.Value
+		typ   ssa.Type
+		heap  func(dst, base asm.Reg, offset int16) asm.Instruction
+		other func(dst asm.VReg) []asm.Instruction
+	}{
+		{types.KindI1, types.I1(false), ssa.TypeI1, target.LDRB, func(dst asm.VReg) []asm.Instruction {
+			return []asm.Instruction{target.UXTW(dst, reg(ssa.TypeRef, 1))}
+		}},
+		{types.KindI8, types.I8(0), ssa.TypeI8, target.LDRSB, func(dst asm.VReg) []asm.Instruction {
+			return []asm.Instruction{target.UXTW(dst, reg(ssa.TypeRef, 1))}
+		}},
+		{types.KindI32, types.I32(0), ssa.TypeI32, target.LDR, func(dst asm.VReg) []asm.Instruction {
+			return []asm.Instruction{target.UXTW(dst, reg(ssa.TypeRef, 1))}
+		}},
+		{types.KindF32, types.F32(0), ssa.TypeF32, target.LDR, func(dst asm.VReg) []asm.Instruction {
+			return []asm.Instruction{target.UXTW(target.W16, reg(ssa.TypeRef, 1)), target.FMOV(dst, target.W16)}
+		}},
+	} {
+		tests = append(tests, test{
+			name: "ref.cast of " + c.kind.String() + " into a " + c.kind.String() + " unboxes its inline payload or heap cell",
+			regs: regs{1: ssa.TypeRef, 2: c.typ},
+			op:   ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Elem: c.kind, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			rows: func() []asm.Instruction {
+				dst := reg(c.typ, 2)
+				rows := []asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)}
+				rows = append(rows, target.LDI(target.X17, types.Tag(c.kind)>>49)...)
+				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, asm.Label(2)))
+				rows = append(rows, cell(c.cell, exit)...)
+				rows = append(rows, target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49))
+				rows = append(rows, target.LDI(target.X17, types.Tag(types.KindRef)>>49)...)
+				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, asm.Label(3)),
+					target.SBFX(vr(2), reg(ssa.TypeRef, 1), 0, 32), target.LSLI(vr(2), vr(2), 4),
+					target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
+					target.ADD(vr(2), target.X16, vr(2)),
+					target.LDR(target.X16, vr(2), int16(jit.OffsetData)),
+					c.heap(dst, target.X16, 0), target.BLabel(asm.Label(4)))
+				return append(rows, c.other(dst)...)
+			}(),
+			lower: true,
+		})
+	}
+	tests = append(tests, test{
+		name: "ref.cast of f64 into an f64 unboxes its inline word or heap cell",
+		regs: regs{1: ssa.TypeRef, 2: f64},
+		op:   ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Elem: types.KindF64, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+		rows: func() []asm.Instruction {
+			rows := []asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)}
+			rows = append(rows, target.LDI(target.X17, 0x3FF9)...)
+			rows = append(rows, target.SUB(target.X16, target.X16, target.X17), target.CMPI(target.X16, 6), target.BCondLabel(target.OpBHI, asm.Label(2)),
+				target.ADD(target.X16, target.X16, target.X17))
+			rows = append(rows, cell(types.F64(0), exit)...)
+			rows = append(rows, target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49))
+			rows = append(rows, target.LDI(target.X17, types.Tag(types.KindRef)>>49)...)
+			return append(append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, asm.Label(3)),
+				target.SBFX(vr(2), reg(ssa.TypeRef, 1), 0, 32), target.LSLI(vr(2), vr(2), 4),
+				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
+				target.ADD(vr(2), target.X16, vr(2)),
+				target.LDR(target.X16, vr(2), int16(jit.OffsetData)),
+				target.LDR(reg(f64, 2), target.X16, 0), target.BLabel(asm.Label(4))),
+				target.FMOV(reg(f64, 2), reg(ssa.TypeRef, 1)))
+		}(),
+		lower: true,
+	})
+	tests = append(tests, test{
+		name: "ref.cast of i64 into an i64 traps on a miss, then unboxes through the guard's i64 body",
+		regs: regs{1: ssa.TypeRef, 2: i64},
+		op:   ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Elem: types.KindI64, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+		rows: func() []asm.Instruction {
+			rows := []asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)}
+			rows = append(rows, target.LDI(target.X17, types.Tag(types.KindI64)>>49)...)
+			rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, asm.Label(2)))
+			rows = append(rows, cell(types.I64(0), exit)...)
+			rows = append(rows, target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49), target.TSTI(target.X16, 1), target.BCondLabel(target.OpBEQ, asm.Label(3)))
+			rows = append(rows, target.LDI(target.X17, types.Tag(types.KindRef)>>49)...)
+			rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, asm.Label(3)),
+				target.SBFX(vr(2), reg(ssa.TypeRef, 1), 0, 32), target.LSLI(vr(2), vr(2), 4),
+				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
+				target.ADD(vr(2), target.X16, vr(2)),
+				target.LDR(target.X16, vr(2), 0))
+			rows = append(rows, target.LDI(target.X17, uint64(jit.Itab(types.I64(0))))...)
+			return append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+				target.LDR(reg(i64, 2), vr(2), int16(jit.OffsetData)), target.LDR(reg(i64, 2), reg(i64, 2), 0), target.BLabel(asm.Label(4)),
+				target.SBFX(reg(i64, 2), reg(ssa.TypeRef, 1), 0, 49))
+		}(),
+		lower: true,
+	})
+
 	iv := func(n int, w asm.RegWidth) asm.VReg { return asm.NewVReg(int32(-2-n), asm.RegTypeInt, w) }
 	fv := func(n int, w asm.RegWidth) asm.VReg { return asm.NewVReg(int32(-2-n), asm.RegTypeFloat, w) }
 	for _, c := range []struct {

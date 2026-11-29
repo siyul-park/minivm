@@ -542,6 +542,33 @@ blk0: ()
 		}, shapes)
 	})
 
+	t.Run("types a scalar ref.cast by its named type so checked i64 arithmetic over any locals translates", func(t *testing.T) {
+		fn := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeI64()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				over := b.Label()
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_CAST, 0).
+					Emit(instr.I64_ADD_OVF_S).BrIf(over).Emit(instr.RETURN)
+				b.Bind(over).Emit(instr.DROP).Emit(instr.I64_CONST, 0).Emit(instr.RETURN)
+			})}
+		m := transform.Module{Types: []types.Type{types.TypeI64()}}
+
+		out, _, err := transform.Translate(m, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NotNil(t, out)
+		require.NoError(t, ssa.Verify(out))
+
+		var casts []ssa.Type
+		for b := range out.Len() {
+			for _, o := range out.Block(b).Operations {
+				if o.Op == ssa.OpRefCast {
+					casts = append(casts, out.Type(o.Results[0]))
+				}
+			}
+		}
+		require.Equal(t, []ssa.Type{ssa.TypeI64, ssa.TypeI64}, casts)
+	})
+
 	t.Run("guards a []any array store through the container's element kind, not the stored value's own", func(t *testing.T) {
 		fn := &types.Function{
 			Typ: &types.FunctionType{},
@@ -1509,15 +1536,16 @@ func TestAdopts(t *testing.T) {
 		name    string
 		code    instr.Opcode
 		pops    int
-		results int
+		results []types.Kind
 		want    int
 	}{
-		{name: "a call adopts every operand", code: instr.CALL, pops: 3, results: 1, want: 3},
-		{name: "a heap write with no result adopts the stored value", code: instr.MAP_SET, pops: 3, results: 0, want: 1},
-		{name: "a heap write with a result adopts nothing", code: instr.ARRAY_APPEND, pops: 3, results: 1, want: 0},
-		{name: "a cast adopts the operand it yields again", code: instr.REF_CAST, pops: 1, results: 1, want: 1},
-		{name: "a heap read adopts nothing", code: instr.MAP_GET, pops: 2, results: 1, want: 0},
-		{name: "an allocation adopts nothing", code: instr.STRING_CONCAT, pops: 2, results: 1, want: 0},
+		{name: "a call adopts every operand", code: instr.CALL, pops: 3, results: []types.Kind{types.KindI32}, want: 3},
+		{name: "a heap write with no result adopts the stored value", code: instr.MAP_SET, pops: 3, want: 1},
+		{name: "a heap write with a result adopts nothing", code: instr.ARRAY_APPEND, pops: 3, results: []types.Kind{types.KindRef}, want: 0},
+		{name: "a cast to a reference adopts the operand it yields again", code: instr.REF_CAST, pops: 1, results: []types.Kind{types.KindRef}, want: 1},
+		{name: "a cast to a scalar adopts nothing", code: instr.REF_CAST, pops: 1, results: []types.Kind{types.KindI64}, want: 0},
+		{name: "a heap read adopts nothing", code: instr.MAP_GET, pops: 2, results: []types.Kind{types.KindI32}, want: 0},
+		{name: "an allocation adopts nothing", code: instr.STRING_CONCAT, pops: 2, results: []types.Kind{types.KindRef}, want: 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

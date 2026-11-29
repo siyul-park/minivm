@@ -248,8 +248,12 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 		if len(w.stack) == 0 {
 			return false
 		}
-		cast := holds(w.named(inst))
+		t := w.named(inst)
+		cast := holds(t)
 		cast.kind = w.stack[len(w.stack)-1].kind
+		if t != nil && cast.kind == types.KindRef && t.Kind() != types.KindRef {
+			cast = fact{kind: t.Kind()}
+		}
 		return w.emit(operation, 1, []fact{cast})
 	case instr.MAP_GET, instr.MAP_LOOKUP:
 		if len(w.stack) < 2 {
@@ -550,7 +554,11 @@ func (w *walker) emit(opcode instr.Opcode, pops int, results []fact) bool {
 		out[i] = w.builder.Value(t)
 	}
 
-	adopted := Adopts(opcode, pops, len(results))
+	kinds := make([]types.Kind, len(results))
+	for i, r := range results {
+		kinds[i] = r.kind
+	}
+	adopted := Adopts(opcode, pops, kinds)
 	var borrows []bool
 	var shape ssa.Shape
 	switch {

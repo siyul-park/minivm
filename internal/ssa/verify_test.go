@@ -611,6 +611,12 @@ func TestVerify(t *testing.T) {
 		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpRefCast}, []ssa.Type{ref}, []ssa.Type{i32}, true), ssa.ErrType)
 	})
 
+	t.Run("accepts ref.cast of a ref into its scalar type and rejects another scalar", func(t *testing.T) {
+		require.NoError(t, data(ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Elem: types.KindI64}}, []ssa.Type{ref}, []ssa.Type{i64}, true))
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Elem: types.KindI64}}, []ssa.Type{ref}, []ssa.Type{i32}, true), ssa.ErrType)
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Elem: types.KindRef}}, []ssa.Type{ref}, []ssa.Type{i64}, true), ssa.ErrType)
+	})
+
 	t.Run("rejects a condition on a non-compare operation", func(t *testing.T) {
 		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpIntAdd, Cond: ssa.CondEQ}, []ssa.Type{i32, i32}, []ssa.Type{i32}, true), ssa.ErrForm)
 	})

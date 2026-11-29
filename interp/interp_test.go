@@ -5898,6 +5898,78 @@ func TestWithThreshold(t *testing.T) {
 				program.WithTypes(scalars...)))
 		})
 
+		t.Run("adds checked i64 operands cast out of any locals natively as threaded does", func(t *testing.T) {
+			fast := func(a, b func(b *instr.Builder)) *program.Program {
+				b0 := instr.NewBuilder()
+				loop, done, slow, over := b0.Label(), b0.Label(), b0.Label(), b0.Label()
+				a(b0)
+				b0.Emit(instr.LOCAL_SET, 0)
+				b(b0)
+				b0.Emit(instr.LOCAL_SET, 1)
+				b0.Bind(loop)
+				b0.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+				b0.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 3).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_TEST, 3).Emit(instr.I32_AND).Emit(instr.I32_EQZ).BrIf(slow)
+				b0.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 3).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_CAST, 3).Emit(instr.I64_ADD_OVF_S).BrIf(over)
+				b0.Emit(instr.DUP).Emit(instr.I64_TO_I32).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3)
+				b0.Emit(instr.I64_CONST, 56).Emit(instr.I64_SHR_S).Emit(instr.I64_TO_I32).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3)
+				b0.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(loop)
+				b0.Bind(over).Emit(instr.DROP).Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_SET, 3).Br(done)
+				b0.Bind(slow).Emit(instr.I32_CONST, 2).Emit(instr.LOCAL_SET, 3)
+				b0.Bind(done).Emit(instr.LOCAL_GET, 3)
+				code, err := b0.Assemble()
+				require.NoError(t, err)
+				return program.New(code,
+					program.WithLocals(types.TypeAny(), types.TypeAny(), types.TypeI32(), types.TypeI32()),
+					program.WithTypes(scalars...))
+			}
+			i64c := func(v uint64) func(b *instr.Builder) {
+				return func(b *instr.Builder) { b.Emit(instr.I64_CONST, v) }
+			}
+			for _, tt := range []struct {
+				name string
+				a, b func(b *instr.Builder)
+			}{
+				{"inline operands", i64c(5), i64c(7)},
+				{"heap operands outside the inline range", i64c(1<<60 | 5), i64c(1<<59 | 7)},
+				{"an inline and a heap operand", i64c(5), i64c(1<<60 | 7)},
+				{"operands whose sum overflows into a narrow word", i64c(math.MaxInt64), i64c(math.MaxInt64)},
+				{"an operand that is no i64", i64c(5), func(b *instr.Builder) { b.Emit(instr.F64_CONST, uint64(math.Float64bits(2.5))) }},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					requireNative(t, fast(tt.a, tt.b))
+				})
+			}
+		})
+
+		t.Run("ref.cast of a miss into an i64 fails as threaded does", func(t *testing.T) {
+			b := instr.NewBuilder()
+			loop, done, keep := b.Label(), b.Label(), b.Label()
+			b.Emit(instr.I64_CONST, 1<<60).Emit(instr.LOCAL_SET, 0)
+			b.Bind(loop)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n-100).Emit(instr.I32_NE).BrIf(keep)
+			b.Emit(instr.F64_CONST, uint64(math.Float64bits(2.5))).Emit(instr.LOCAL_SET, 0)
+			b.Bind(keep)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 3).Emit(instr.LOCAL_GET, 2).Emit(instr.I64_ADD).Emit(instr.LOCAL_SET, 2)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+			b.Bind(done).Emit(instr.LOCAL_GET, 1)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			prog := program.New(code, program.WithLocals(types.TypeAny(), types.TypeI32(), types.TypeI64()), program.WithTypes(scalars...))
+
+			require.ErrorIs(t, runProgramErr(t, prog, interp.WithThreshold(-1)), interp.ErrTypeMismatch)
+
+			profiler := prof.New()
+			vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+			defer vm.Close()
+			poll(t, func() bool {
+				require.ErrorIs(t, vm.Run(context.Background()), interp.ErrTypeMismatch)
+				vm.Reset()
+				vm.Flush()
+				return exitsOf(profiler)["deopt"] > 0
+			})
+		})
+
 		t.Run("ref.cast of a miss fails as threaded does", func(t *testing.T) {
 			b := instr.NewBuilder()
 			loop, done, keep := b.Label(), b.Label(), b.Label()
