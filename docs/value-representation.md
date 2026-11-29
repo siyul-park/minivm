@@ -45,7 +45,7 @@ minivm uses NaN boxing.
 
 ## Zero
 
-A non-parameter local or a global starts as `types.Zero` of its declared kind, so a `ref` or `any` slot is null. Every tier observes the same words.
+A non-parameter local, a global, a `STRUCT_NEW_DEFAULT` field, and an `ARRAY_NEW_DEFAULT` element start as `types.Zero` of their declared kind, so a `ref` or `any` slot is null. Every tier observes the same words.
 
 ## Computational Types
 

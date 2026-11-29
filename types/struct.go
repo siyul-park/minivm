@@ -287,16 +287,23 @@ func (t *StructType) String() string {
 	return sb.String()
 }
 
-// reset gives s the type typ with every field word zero. Up to four fields
-// keep their words inline, so reuse does not allocate.
+// reset gives s the type typ with every field word the Zero of its kind, so a
+// reference field is null. Up to four fields keep their words inline, so reuse
+// does not allocate.
 func (s *Struct) reset(typ *StructType) {
 	s.Typ = typ
 	if len(typ.Fields) <= len(s.inline) {
 		s.inline = [4]uint64{}
 		s.data = &s.inline[0]
-		return
+	} else {
+		s.data = unsafe.SliceData(make([]uint64, len(typ.Fields)))
 	}
-	s.data = unsafe.SliceData(make([]uint64, len(typ.Fields)))
+	words := s.words()
+	for i, f := range typ.Fields {
+		if f.Kind == KindRef {
+			words[i] = uint64(BoxedNull)
+		}
+	}
 }
 
 func (s *Struct) field(i int, f StructField) Boxed {
