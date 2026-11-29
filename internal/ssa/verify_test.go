@@ -563,6 +563,16 @@ func TestVerify(t *testing.T) {
 		require.NoError(t, data(ssa.Operation{Op: ssa.OpSelect}, []ssa.Type{f64, f64, i32}, []ssa.Type{f64}, true))
 	})
 
+	t.Run("accepts box of a scalar into a ref and rejects any other typing", func(t *testing.T) {
+		for _, scalar := range []ssa.Type{i1, i32, i64, f64} {
+			require.NoError(t, data(ssa.Operation{Op: ssa.OpBox}, []ssa.Type{scalar}, []ssa.Type{ref}, true), scalar.String())
+		}
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpBox}, []ssa.Type{ref}, []ssa.Type{ref}, true), ssa.ErrType)
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpBox}, []ssa.Type{i64}, []ssa.Type{i64}, true), ssa.ErrType)
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpBox}, []ssa.Type{i64, i64}, []ssa.Type{ref}, true), ssa.ErrForm)
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpBox}, []ssa.Type{i64}, []ssa.Type{ref}, false), ssa.ErrState)
+	})
+
 	t.Run("restricts int.sext32 to i64", func(t *testing.T) {
 		require.NoError(t, data(ssa.Operation{Op: ssa.OpIntSExt32}, []ssa.Type{i64}, []ssa.Type{i64}, true))
 		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpIntSExt32}, []ssa.Type{i32}, []ssa.Type{i32}, true), ssa.ErrType)

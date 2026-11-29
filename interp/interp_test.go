@@ -6002,6 +6002,48 @@ func TestWithThreshold(t *testing.T) {
 			}
 		})
 
+		t.Run("joins a checked i64 fast path with a call returning any natively as threaded does", func(t *testing.T) {
+			anys := &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}
+			slow := types.NewFunctionBuilder(anys)
+			slow.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+			sum := types.NewFunctionBuilder(anys)
+			slowPath, over, join := sum.Label(), sum.Label(), sum.Label()
+			sum.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 3).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_TEST, 3).Emit(instr.I32_AND).Emit(instr.I32_EQZ).BrIf(slowPath)
+			sum.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 3).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_CAST, 3).Emit(instr.I64_ADD_OVF_S).BrIf(over).Br(join)
+			sum.Bind(over).Emit(instr.DROP)
+			sum.Bind(slowPath).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+			sum.Bind(join).Emit(instr.RETURN)
+
+			i64c := func(v uint64) func(b *instr.Builder) {
+				return func(b *instr.Builder) { b.Emit(instr.I64_CONST, v) }
+			}
+			for _, tt := range []struct {
+				name  string
+				a, b  func(b *instr.Builder)
+				boxes bool
+			}{
+				{"inline operands", i64c(5), i64c(7), false},
+				{"a sum outside the inline range", i64c(1<<60 | 5), i64c(1<<59 | 7), true},
+				{"operands whose sum overflows", i64c(math.MaxInt64), i64c(math.MaxInt64), false},
+				{"an operand that is no i64", i64c(5), func(b *instr.Builder) { b.Emit(instr.F64_CONST, uint64(math.Float64bits(2.5))) }, false},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					b := instr.NewBuilder()
+					tt.a(b)
+					tt.b(b)
+					b.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+					code, err := b.Assemble()
+					require.NoError(t, err)
+					exits := compareNative(t, program.New(code,
+						program.WithConstants(slow.MustBuild(), sum.MustBuild()),
+						program.WithTypes(scalars...)))
+					require.Zero(t, exits["bridge"])
+					require.Zero(t, exits["deopt"])
+					require.Equal(t, tt.boxes, exits["box"] > 0)
+				})
+			}
+		})
+
 		t.Run("ref.cast of a miss into an i64 fails as threaded does", func(t *testing.T) {
 			b := instr.NewBuilder()
 			loop, done, keep := b.Label(), b.Label(), b.Label()

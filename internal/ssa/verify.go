@@ -179,6 +179,11 @@ func operation(function *Function, sites []position, o Operation) error {
 		if args != 2 || results != 1 {
 			return counted(o.name(), args, results)
 		}
+	case OpBox:
+		if args != 1 || results != 1 {
+			return counted(o.name(), args, results)
+		}
+		deopts = true
 	case OpRefRetain, OpRefRelease:
 		if args != 1 || results != 0 {
 			return counted(o.name(), args, results)
@@ -490,6 +495,10 @@ func typed(function *Function, o Operation) error {
 	case OpGuardBounds:
 		if function.Type(o.Args[0]) != TypeI32 || function.Type(o.Args[1]) != TypeI32 {
 			return fmt.Errorf("%w: %s of %s and %s", ErrType, o.name(), function.Type(o.Args[0]), function.Type(o.Args[1]))
+		}
+	case OpBox:
+		if t := function.Type(o.Args[0]); t == TypeRef || t == TypeState || function.Type(o.Results[0]) != TypeRef {
+			return fmt.Errorf("%w: %s of %s into %s", ErrType, o.name(), function.Type(o.Args[0]), function.Type(o.Results[0]))
 		}
 	case OpRefRetain, OpRefRelease:
 		if function.Type(o.Args[0]) != TypeRef {

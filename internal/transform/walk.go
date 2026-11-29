@@ -81,6 +81,7 @@ func (w *walker) translate(s span) (ssa.Terminator, bool) {
 		ip += inst.Width()
 	}
 	if len(s.succs) > 0 {
+		w.begin(s.end)
 		return ssa.Terminator{Term: ssa.TermJump}, true
 	}
 	if w.activation.address == 0 {
@@ -99,6 +100,15 @@ func (w *walker) edges(succs []int, states []facts, ids []int) ([]ssa.Edge, bool
 		}
 	}
 	for i := range w.stack {
+		kind := states[succs[0]].stack[i].kind
+		for _, succ := range succs {
+			if states[succ].stack[i].kind != kind {
+				return nil, false
+			}
+		}
+		if kind == types.KindRef && w.stack[i].kind != types.KindRef {
+			w.box(i)
+		}
 		owned, borrowed := false, false
 		for _, succ := range succs {
 			if states[succ].stack[i].backing == backingStack {
@@ -880,6 +890,18 @@ func (w *walker) own(at int) {
 		w.before[at] = *o
 		w.state = ssa.NoValue
 	}
+}
+
+// box replaces the scalar at stack slot at by an owned reference to its box.
+func (w *walker) box(at int) {
+	value := w.builder.Value(ssa.TypeRef)
+	w.builder.Add(w.block, ssa.Operation{
+		Op:      ssa.OpBox,
+		Args:    []ssa.Value{w.stack[at].value},
+		State:   w.deopt(),
+		Results: []ssa.Value{value},
+	})
+	w.stack[at] = operand{value: value, fact: fact{kind: types.KindRef, backing: backingStack}}
 }
 
 func (w *walker) retain(value ssa.Value) {

@@ -559,6 +559,7 @@ func (l *lowering) operation(op ssa.Operation) error {
 		if i, ok := l.argument(op.Slot); ok {
 			l.args[i] = asm.VReg{}
 		}
+	case ssa.OpBox:
 	case ssa.OpRefRetain, ssa.OpRefRelease, ssa.OpGuardShape, ssa.OpGuardValue, ssa.OpGuardBounds, ssa.OpArrayView, ssa.OpArrayBound:
 	default:
 		if !op.Op.Data() {

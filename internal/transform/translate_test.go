@@ -569,6 +569,53 @@ blk0: ()
 		require.Equal(t, []ssa.Type{ssa.TypeI64, ssa.TypeI64}, casts)
 	})
 
+	t.Run("boxes a scalar that joins a reference at a block param", func(t *testing.T) {
+		callee := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}}
+		fn := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				slow, over, join := b.Label(), b.Label(), b.Label()
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_TEST, 0).
+					Emit(instr.I32_AND).Emit(instr.I32_EQZ).BrIf(slow)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_CAST, 0).
+					Emit(instr.I64_ADD_OVF_S).BrIf(over).Br(join)
+				b.Bind(over).Emit(instr.DROP)
+				b.Bind(slow).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+				b.Bind(join).Emit(instr.RETURN)
+			})}
+		m := transform.Module{
+			Types:     []types.Type{types.TypeI64()},
+			Constants: []types.Boxed{types.BoxRef(2)},
+			Objects:   transform.Objects{2: {Function: callee}}}
+
+		out, _, err := transform.Translate(m, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NotNil(t, out)
+		require.NoError(t, ssa.Verify(out))
+
+		var boxes []ssa.Value
+		for b := range out.Len() {
+			for _, o := range out.Block(b).Operations {
+				if o.Op == ssa.OpBox {
+					require.Equal(t, ssa.TypeI64, out.Type(o.Args[0]))
+					require.Equal(t, ssa.TypeRef, out.Type(o.Results[0]))
+					boxes = append(boxes, o.Results[0])
+				}
+			}
+		}
+		require.Len(t, boxes, 1)
+
+		var joins int
+		for b := range out.Len() {
+			for _, p := range out.Block(b).Params {
+				if out.Type(p) == ssa.TypeRef && len(out.Pred(b)) == 2 {
+					joins++
+				}
+			}
+		}
+		require.Equal(t, 1, joins)
+	})
+
 	t.Run("guards a []any array store through the container's element kind, not the stored value's own", func(t *testing.T) {
 		fn := &types.Function{
 			Typ: &types.FunctionType{},

@@ -181,6 +181,11 @@ const (
 	// the view its second argument names; array ops indexed by the result
 	// check no bounds.
 	OpArrayBound
+	// OpBox is its one scalar argument as an owned boxed reference: an i64
+	// outside the inline range becomes a fresh heap cell with count 1, as
+	// threaded boxing makes it. It writes the heap, so no two boxes merge or
+	// hoist: the owner of each result releases it once.
+	OpBox
 
 	OpSelect
 	OpCall
@@ -344,7 +349,7 @@ var opNames = [...]string{
 	OpConst: "const", OpExec: "exec", OpLoad: "load", OpStore: "store",
 	OpGuardKind: "guard.kind", OpGuardShape: "guard.shape", OpGuardBounds: "guard.bounds", OpGuardValue: "guard.value",
 	OpRefRetain: "ref.retain", OpRefRelease: "ref.release", OpState: "state",
-	OpArrayView: "array.view", OpArrayBound: "array.bound",
+	OpArrayView: "array.view", OpArrayBound: "array.bound", OpBox: "box",
 	OpSelect: "select", OpCall: "call",
 	OpIntAdd: "int.add", OpIntSub: "int.sub", OpIntMul: "int.mul", OpIntSDiv: "int.sdiv", OpIntUDiv: "int.udiv",
 	OpIntSRem: "int.srem", OpIntURem: "int.urem", OpIntAnd: "int.and", OpIntOr: "int.or", OpIntXor: "int.xor",
@@ -393,6 +398,7 @@ var inverses = [...]Cond{
 
 var effects = map[Op]effect{
 	OpIntSDiv: {traps: true}, OpIntUDiv: {traps: true}, OpIntSRem: {traps: true}, OpIntURem: {traps: true},
+	OpBox:              {writes: EffectHeap},
 	OpCall:             {reads: EffectGlobal | EffectUpval | EffectHeap, writes: EffectGlobal | EffectUpval | EffectHeap | EffectFrame | EffectBranch},
 	OpRefTest:          {reads: EffectHeap},
 	OpRefCast:          {reads: EffectHeap, traps: true},

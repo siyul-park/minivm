@@ -273,6 +273,9 @@ func (m *Machine) Lower(a *asm.Assembler, op ssa.Operation, s compile.Site) bool
 		return m.bound(op, s)
 	case ssa.OpGuardBounds:
 		return limit(a, op, s)
+	case ssa.OpBox:
+		a.Emit(target.MOV(s.Reg(op.Results[0]), box(a, s, op.Args[0])))
+		return true
 	case ssa.OpRefRetain:
 		m.retain(a, s.Reg(op.Args[0]))
 		return true

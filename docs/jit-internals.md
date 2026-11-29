@@ -81,7 +81,7 @@ One wake (analysis, the first compiles, their garbage) costs ~0.3–0.6 ms of in
 
 | Stage | Contract |
 |---|---|
-| Translate | bytecode → SSA: the walker handles special cases such as `I32_CONST` → `OpConst` and `BR_IF` → `TermBrIf`; for opcodes that reach the generic mapping, `transform/opcode.go` maps each modelled opcode to its operation and any other opcode to `exec`; attach interpreter state to each operation that can exit, and to each return and completion; block 0 has no predecessors |
+| Translate | bytecode → SSA: the walker handles special cases such as `I32_CONST` → `OpConst` and `BR_IF` → `TermBrIf`; for opcodes that reach the generic mapping, `transform/opcode.go` maps each modelled opcode to its operation and any other opcode to `exec`; attach interpreter state to each operation that can exit, and to each return and completion; block 0 has no predecessors; operand-stack facts of differing kinds at a join merge to an owned `ref`, as the verifier widens them to `any`, and each predecessor holding a scalar there passes `box` of it (`ssa.OpBox`, which takes `ExitBox` for a wide i64, with the state of the terminator ending its block) |
 | Baseline | fold → DCE |
 | Optimized | fold → forward → CSE → guard → DCE → promote → LICM → BCE → DCE |
 | Lower | assign registers by SSA type, including register-passed parameters the machine prologue fills, order blocks in reverse postorder with an edge to the next block falling through, a two-way branch inside a loop falling through, when it can, to the successor that stays in its innermost loop whichever polarity it tests, resolve block parameters with edge moves, fuse a compare into the branch right after it when nothing else uses it |
@@ -159,7 +159,7 @@ A reference parameter its function never writes (`transform.Borrows`) is borrowe
 | `ExitSafepoint` | loop header or native call when `Budget` is spent | yes, unless its tick runs threaded (Ticks) |
 | `ExitRelease` | dropping a last reference | yes |
 | `ExitCall` | `CALL` that cannot run natively, or a generic one | yes, unless the callee is a coroutine function, does not fit the stack, has another signature than a generic call's, or leaves by a trap, throw, or cancellation |
-| `ExitBox` | a wide (> 49-bit) i64 at a store, slot return, call argument, or `complete` terminator | yes |
+| `ExitBox` | a wide (> 49-bit) i64 at a store, slot return, call argument, `complete` terminator, or `box` | yes |
 
 A deopt stub sits out of line after the next terminator that does not fall through, so the values its map names stay live only that far. Safepoint, release, box, call, and native slow-path bridge stubs follow the body; `exec` and declined-operation bridges and an `exit` terminator exit inline.
 
