@@ -1,0 +1,38 @@
+.code
+0000:	i64.const 0x0000000000000000
+0009:	local.set 0x00
+0011:	i32.const 0x00000000
+0016:	local.set 0x01
+L0018:
+0018:	local.get 0x01
+0020:	i32.const 0x000186A0
+0025:	i32.lt_s
+0026:	i32.eqz
+0027:	br_if L0069
+0030:	local.get 0x00
+0032:	local.get 0x01
+0034:	i32.const 0x00000003
+0039:	i32.mul
+0040:	local.get 0x01
+0042:	i32.const 0x00000007
+0047:	i32.div_s
+0048:	i32.add
+0049:	i32.to_i64_s
+0050:	i64.add_ovf_s
+0051:	br_if L0074
+0054:	local.set 0x00
+0056:	local.get 0x01
+0058:	i32.const 0x00000001
+0063:	i32.add
+0064:	local.set 0x01
+0066:	br L0018
+L0069:
+0069:	local.get 0x00
+0071:	br L0084
+L0074:
+0074:	drop
+0075:	i64.const 0xFFFFFFFFFFFFFFFF
+L0084:
+.locals
+0000:	i64
+0001:	i32

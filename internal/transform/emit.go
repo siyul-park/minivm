@@ -27,6 +27,7 @@ type emitter struct {
 	source   map[ssa.Value]ssa.Operation
 	remat    map[ssa.Value]bool
 	loops    map[int]bool
+	carries  map[int][]ssa.Value
 	bodies   map[int]map[int]bool
 	liveIn   []map[ssa.Value]bool
 	placed   bool
@@ -151,6 +152,7 @@ func (e *emitter) collect() bool {
 		e.terms[id] = term
 	}
 	e.loads()
+	e.carriers()
 
 	for id := range e.function.Len() {
 		for _, operation := range e.ops[id] {
@@ -169,6 +171,9 @@ func (e *emitter) collect() bool {
 		case n <= 1:
 		case ok:
 			e.remat[v] = true
+		case slices.Contains(e.carries[e.defined[v]], v) && !e.homed[v]:
+			// A carried value's uses lie in different successors, so it is never
+			// duplicated: a successor that reads it twice homes it.
 		case e.produced[v] && !e.homed[v]:
 			e.spare[v] = true
 		default:
@@ -432,7 +437,7 @@ func (e *emitter) accept(id int, operation ssa.Operation) bool {
 func (e *emitter) count(id int, values []ssa.Value) {
 	for _, v := range values {
 		e.uses[v]++
-		if e.defined[v] == id {
+		if e.defined[v] == id || slices.Equal(e.function.Pred(id), []int{e.defined[v]}) && slices.Contains(e.carries[e.defined[v]], v) {
 			continue
 		}
 		if _, ok := e.source[v]; ok {
@@ -440,6 +445,33 @@ func (e *emitter) count(id int, values []ssa.Value) {
 		} else {
 			e.homed[v] = true
 		}
+	}
+}
+
+// carriers records, for each block whose last operation's last result is the
+// condition of its branch, the operation's other results: they lie beneath
+// the condition on the stack, and the branch leaves them there for its
+// successors, as the bytecode did, instead of homing them. The branch carries
+// only when its two edges go to distinct blocks that it alone enters, that
+// take no params, and that it passes no args.
+func (e *emitter) carriers() {
+	e.carries = map[int][]ssa.Value{}
+	for id, term := range e.terms {
+		ops := e.ops[id]
+		if term.Term != ssa.TermBrIf || len(ops) == 0 || term.Edges[0].Block == term.Edges[1].Block {
+			continue
+		}
+		last := ops[len(ops)-1]
+		n := len(last.Results)
+		if n < 2 || last.Results[n-1] != term.Args[0] {
+			continue
+		}
+		if slices.ContainsFunc(term.Edges, func(edge ssa.Edge) bool {
+			return len(edge.Args) > 0 || len(e.function.Block(edge.Block).Params) > 0 || !slices.Equal(e.function.Pred(edge.Block), []int{id})
+		}) {
+			continue
+		}
+		e.carries[id] = last.Results[:n-1]
 	}
 }
 
@@ -884,6 +916,14 @@ func (e *emitter) open(id int) bool {
 	if id == 0 {
 		return len(params) == 0
 	}
+	if preds := e.function.Pred(id); len(preds) == 1 {
+		// What the branch carries that this successor never reads is dropped.
+		e.stack = append(e.stack, e.carried(preds[0])...)
+		for len(e.stack) > 0 && !e.liveIn[id][e.stack[len(e.stack)-1]] {
+			e.write(instr.DROP)
+			e.stack = e.stack[:len(e.stack)-1]
+		}
+	}
 	if len(params) == 0 || e.loops[id] {
 		return true
 	}
@@ -973,7 +1013,7 @@ func (e *emitter) close(id int) bool {
 		e.stack = e.stack[:len(e.stack)-len(moves)]
 		e.leave(id, edge.Block)
 	case ssa.TermBrIf, ssa.TermBrTable:
-		if !uniform(term.Edges) || !e.carry(append(slices.Clone(term.Edges[0].Args), term.Args[0])) {
+		if !uniform(term.Edges) || !e.carry(append(append(slices.Clone(term.Edges[0].Args), e.carried(id)...), term.Args[0])) {
 			return false
 		}
 		e.stack = e.stack[:len(e.stack)-1]
@@ -995,6 +1035,18 @@ func (e *emitter) close(id int) bool {
 		return false
 	}
 	return true
+}
+
+// carried returns the values block id's branch leaves on the stack for its
+// successors: the ones it carries that are neither homed nor unused.
+func (e *emitter) carried(id int) []ssa.Value {
+	var values []ssa.Value
+	for _, v := range e.carries[id] {
+		if !e.homed[v] && e.uses[v] > 0 {
+			values = append(values, v)
+		}
+	}
+	return values
 }
 
 func (e *emitter) carry(args []ssa.Value) bool {
