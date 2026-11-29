@@ -122,6 +122,21 @@ return
 
 `.show`/`.save` `MUST` emit `L%04d:` labels for instruction-boundary targets. The result `MUST` round-trip through `.load`. Interactive `>` input `MUST NOT` accept labels because forward references require the complete input.
 
+## Comments
+
+Whole-program text (`.load`, `run`, `program.Parse`) accepts line comments: a `;` outside a double-quoted string and outside `{}` starts a comment that runs to the end of the line. A comment `MAY` follow any line — section header, instruction, label, constant, `name`, `position` — or stand on its own line; `program.Parse` ignores it, and a comment-only line is not a blank line. The `;` separating struct type fields and a `;` inside a string literal stay. `.show`/`.save` write no comments.
+
+```text
+.code
+loop:                 ; block b1
+local.get 0x00        ; x
+br_if loop
+.constants
+0000:	func() i32    ; main.fib
+	name "fib"        ; source name
+0001:	string "a;b"  ; ";" inside the string stays
+```
+
 ## Related
 
 - `debugging.md`

@@ -52,6 +52,17 @@ func TestKernels(t *testing.T) {
 		spec := spec
 		t.Run(spec.Name, func(t *testing.T) {
 			result := spec.Result()
+			t.Run("comments leave the parsed program unchanged", func(t *testing.T) {
+				var commented strings.Builder
+				for line := range strings.Lines(spec.Source.MVM) {
+					commented.WriteString("; own line\n" + strings.TrimSuffix(line, "\n") + " ; note\n")
+				}
+				want, err := program.Parse(strings.NewReader(spec.Source.MVM))
+				require.NoError(t, err)
+				got, err := program.Parse(strings.NewReader(commented.String()))
+				require.NoError(t, err)
+				require.Equal(t, want, got)
+			})
 			t.Run("optimizing keeps a source of the program on every instruction", func(t *testing.T) {
 				for _, level := range []optimize.Level{optimize.O1, optimize.O2, optimize.O3} {
 					prog, err := program.Parse(strings.NewReader(spec.Source.MVM))
