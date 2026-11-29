@@ -497,7 +497,7 @@ func typed(function *Function, o Operation) error {
 			return fmt.Errorf("%w: %s of %s and %s", ErrType, o.name(), function.Type(o.Args[0]), function.Type(o.Args[1]))
 		}
 	case OpBox:
-		if t := function.Type(o.Args[0]); t == TypeRef || t == TypeState || function.Type(o.Results[0]) != TypeRef {
+		if t := function.Type(o.Args[0]); t.Kind() == instr.KindAny || t == TypeRef || function.Type(o.Results[0]) != TypeRef {
 			return fmt.Errorf("%w: %s of %s into %s", ErrType, o.name(), function.Type(o.Args[0]), function.Type(o.Results[0]))
 		}
 	case OpRefRetain, OpRefRelease:

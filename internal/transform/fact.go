@@ -93,7 +93,7 @@ func (f *fact) merge(src fact) (bool, bool) {
 		return changed, true
 	}
 	changed := false
-	if f.backing != src.backing || f.offset != src.offset {
+	if (f.backing != src.backing || f.offset != src.offset) && (f.backing != backingStack || f.offset != 0) {
 		f.backing, f.offset = backingStack, 0
 		changed = true
 	}

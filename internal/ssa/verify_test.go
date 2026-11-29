@@ -568,6 +568,7 @@ func TestVerify(t *testing.T) {
 			require.NoError(t, data(ssa.Operation{Op: ssa.OpBox}, []ssa.Type{scalar}, []ssa.Type{ref}, true), scalar.String())
 		}
 		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpBox}, []ssa.Type{ref}, []ssa.Type{ref}, true), ssa.ErrType)
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpBox}, []ssa.Type{0}, []ssa.Type{ref}, true), ssa.ErrType)
 		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpBox}, []ssa.Type{i64}, []ssa.Type{i64}, true), ssa.ErrType)
 		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpBox}, []ssa.Type{i64, i64}, []ssa.Type{ref}, true), ssa.ErrForm)
 		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpBox}, []ssa.Type{i64}, []ssa.Type{ref}, false), ssa.ErrState)
