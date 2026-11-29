@@ -2968,14 +2968,13 @@ func TestMachine_Lower(t *testing.T) {
 			lower: true,
 		},
 		{
-			name: "ref.is_null tests the low word of a boxed ref, no guard required",
+			name: "ref.is_null compares the whole boxed word with the null word, no guard required",
 			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1},
 			op:   ssa.Operation{Op: ssa.OpRefIsNull, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
-			rows: []asm.Instruction{
-				target.SBFX(target.X16, reg(ssa.TypeRef, 1), 0, 32),
-				target.CMPI(target.X16, 0),
+			rows: append(target.LDI(target.X16, uint64(types.BoxedNull)),
+				target.CMP(reg(ssa.TypeRef, 1), target.X16),
 				target.CSET(reg(ssa.TypeI1, 2), target.CondEQ),
-			},
+			),
 			lower: true,
 		},
 		{

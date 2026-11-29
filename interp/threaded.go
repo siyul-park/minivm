@@ -45,7 +45,7 @@ func fuseDup0(c *threader, start int) func(*Interpreter) {
 					panic(trapped{ErrStackOverflow, 0})
 				}
 				v1 := i.stack[i.sp-1]
-				if v1.Ref() == 0 {
+				if v1 == types.BoxedNull {
 					v1 := i.fr
 					v1.ip += v0 + 5
 					if i.heat > 0 {
@@ -67,7 +67,7 @@ func fuseDup0(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrStackOverflow, 0})
 			}
 			v1 := i.stack[i.sp-1]
-			if v1.Ref() == 0 {
+			if v1 == types.BoxedNull {
 				v1 := i.fr
 				v1.ip += v0 + 5
 				return
@@ -113,7 +113,7 @@ func fuseDup2(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrStackOverflow, 0})
 			}
 			v0 := i.stack[i.sp-1]
-			i.stack[i.sp] = types.BoxI1(v0.Ref() == 0)
+			i.stack[i.sp] = types.BoxI1(v0 == types.BoxedNull)
 			i.sp++
 			i.fr.ip += 2
 		}
@@ -29147,7 +29147,7 @@ func fuseGlobalGet571(c *threader, start int) func(*Interpreter) {
 					panic(trapped{ErrSegmentationFault, 0})
 				}
 				v2 := i.globals[v1]
-				if v2.Ref() == 0 {
+				if v2 == types.BoxedNull {
 					v1 := i.fr
 					v1.ip += v0 + 7
 					if i.heat > 0 {
@@ -29166,7 +29166,7 @@ func fuseGlobalGet571(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 0})
 			}
 			v2 := i.globals[v1]
-			if v2.Ref() == 0 {
+			if v2 == types.BoxedNull {
 				v1 := i.fr
 				v1.ip += v0 + 7
 				return
@@ -34883,7 +34883,7 @@ func fuseGlobalGet709(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrStackOverflow, 0})
 			}
 			v1 := i.globals[v0]
-			i.stack[i.sp] = types.BoxI1(v1.Ref() == 0)
+			i.stack[i.sp] = types.BoxI1(v1 == types.BoxedNull)
 			i.sp++
 			i.fr.ip += 4
 		}
@@ -57788,7 +57788,7 @@ func fuseLocalGet415(c *threader, start int) func(*Interpreter) {
 				}
 				v2 := i.fr.bp + v1
 				v3 := i.stack[v2]
-				if v3.Ref() == 0 {
+				if v3 == types.BoxedNull {
 					v1 := i.fr
 					v1.ip += v0 + 6
 					if i.heat > 0 {
@@ -57808,7 +57808,7 @@ func fuseLocalGet415(c *threader, start int) func(*Interpreter) {
 			}
 			v2 := i.fr.bp + v1
 			v3 := i.stack[v2]
-			if v3.Ref() == 0 {
+			if v3 == types.BoxedNull {
 				v1 := i.fr
 				v1.ip += v0 + 6
 				return
@@ -63684,7 +63684,7 @@ func fuseLocalGet553(c *threader, start int) func(*Interpreter) {
 			}
 			v1 := i.fr.bp + v0
 			v2 := i.stack[v1]
-			i.stack[i.sp] = types.BoxI1(v2.Ref() == 0)
+			i.stack[i.sp] = types.BoxI1(v2 == types.BoxedNull)
 			i.sp++
 			i.fr.ip += 3
 		}
@@ -76069,7 +76069,7 @@ func fuseConstGet212(c *threader, start int) func(*Interpreter) {
 		c.ip += 3
 		if v0+7 <= 0 {
 			return func(i *Interpreter) {
-				if v1.Ref() == 0 {
+				if v1 == types.BoxedNull {
 					v1 := i.fr
 					v1.ip += v0 + 7
 					if i.heat > 0 {
@@ -76084,7 +76084,7 @@ func fuseConstGet212(c *threader, start int) func(*Interpreter) {
 			}
 		}
 		return func(i *Interpreter) {
-			if v1.Ref() == 0 {
+			if v1 == types.BoxedNull {
 				v1 := i.fr
 				v1.ip += v0 + 7
 				return
@@ -78940,7 +78940,7 @@ func fuseConstGet303(c *threader, start int) func(*Interpreter) {
 			if i.sp == len(i.stack) {
 				panic(trapped{ErrStackOverflow, 0})
 			}
-			i.stack[i.sp] = types.BoxI1(v0.Ref() == 0)
+			i.stack[i.sp] = types.BoxI1(v0 == types.BoxedNull)
 			i.sp++
 			i.fr.ip += 4
 		}
@@ -107974,7 +107974,7 @@ func fuseUpvalGet571(c *threader, start int) func(*Interpreter) {
 					panic(trapped{ErrSegmentationFault, 0})
 				}
 				v2 := i.fr.upvals[v1]
-				if v2.Ref() == 0 {
+				if v2 == types.BoxedNull {
 					v1 := i.fr
 					v1.ip += v0 + 6
 					if i.heat > 0 {
@@ -107993,7 +107993,7 @@ func fuseUpvalGet571(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 0})
 			}
 			v2 := i.fr.upvals[v1]
-			if v2.Ref() == 0 {
+			if v2 == types.BoxedNull {
 				v1 := i.fr
 				v1.ip += v0 + 6
 				return
@@ -113710,7 +113710,7 @@ func fuseUpvalGet709(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrStackOverflow, 0})
 			}
 			v1 := i.fr.upvals[v0]
-			i.stack[i.sp] = types.BoxI1(v1.Ref() == 0)
+			i.stack[i.sp] = types.BoxI1(v1 == types.BoxedNull)
 			i.sp++
 			i.fr.ip += 3
 		}
@@ -115086,7 +115086,7 @@ func fuseRefNull0(c *threader, start int) func(*Interpreter) {
 				if i.sp == len(i.stack) {
 					panic(trapped{ErrStackOverflow, 0})
 				}
-				if types.BoxedNull.Ref() == 0 {
+				if types.BoxedNull == types.BoxedNull {
 					v1 := i.fr
 					v1.ip += v0 + 5
 					if i.heat > 0 {
@@ -115104,7 +115104,7 @@ func fuseRefNull0(c *threader, start int) func(*Interpreter) {
 			if i.sp == len(i.stack) {
 				panic(trapped{ErrStackOverflow, 0})
 			}
-			if types.BoxedNull.Ref() == 0 {
+			if types.BoxedNull == types.BoxedNull {
 				v1 := i.fr
 				v1.ip += v0 + 5
 				return
@@ -115143,7 +115143,7 @@ func fuseRefNull2(c *threader, start int) func(*Interpreter) {
 			if i.sp == len(i.stack) {
 				panic(trapped{ErrStackOverflow, 0})
 			}
-			i.stack[i.sp] = types.BoxI1(types.BoxedNull.Ref() == 0)
+			i.stack[i.sp] = types.BoxI1(types.BoxedNull == types.BoxedNull)
 			i.sp++
 			i.fr.ip += 2
 		}
@@ -123641,7 +123641,7 @@ var (
 					panic(ErrStackUnderflow)
 				}
 				v0 := i.stack[i.sp-1]
-				i.stack[i.sp-1] = types.BoxI1(v0.Ref() == 0)
+				i.stack[i.sp-1] = types.BoxI1(v0 == types.BoxedNull)
 				i.heap.Release(v0)
 				i.fr.ip += 1
 			}

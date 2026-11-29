@@ -1634,6 +1634,52 @@ var runTests = []struct {
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		program: program.New([]instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_IS_NULL)}, program.WithLocals(types.TypeAny())),
+		values:  []types.Value{types.I1(true)},
+	},
+	{
+		program: program.New([]instr.Instruction{
+			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_IS_NULL),
+		}, program.WithLocals(types.TypeAny())),
+		values: []types.Value{types.I1(false)},
+	},
+	{
+		program: program.New([]instr.Instruction{
+			instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_IS_NULL),
+		}, program.WithLocals(types.TypeAny())),
+		values: []types.Value{types.I1(false)},
+	},
+	{
+		program: program.New([]instr.Instruction{
+			instr.MustNew(instr.F64_CONST, 0), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_IS_NULL),
+		}, program.WithLocals(types.TypeAny())),
+		values: []types.Value{types.I1(false)},
+	},
+	{
+		program: program.New([]instr.Instruction{
+			instr.MustNew(instr.F64_CONST, math.Float64bits(math.NaN())), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_IS_NULL),
+		}, program.WithLocals(types.TypeAny())),
+		values: []types.Value{types.I1(false)},
+	},
+	{
+		program: program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_IS_NULL),
+		}, program.WithLocals(types.TypeAny()), program.WithConstants(types.String(""))),
+		values: []types.Value{types.I1(false)},
+	},
+	{
+		program: program.New([]instr.Instruction{
+			instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_IS_NULL),
+		}, program.WithLocals(types.TypeAny()), program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32())))),
+		values: []types.Value{types.I1(false)},
+	},
+	{
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), instr.MustNew(instr.STRUCT_NEW, 0),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.STRUCT_GET),
@@ -10026,6 +10072,56 @@ func TestWithThreshold(t *testing.T) {
 		require.Greater(t, nativeEntries(profiler), entered)
 	})
 
+	t.Run("tests any values for null exactly natively", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const n = 2000
+		// Locals 2 to 8 are any slots holding null, i32 0, i64 0, f64 0.0, an
+		// f64 NaN, a string, and a struct; local 1 counts the null tests that
+		// answer true, one per iteration.
+		typ := types.NewStructType(types.NewStructField(types.TypeI32()))
+		b := instr.NewBuilder()
+		b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 3)
+		b.Emit(instr.I64_CONST, 0).Emit(instr.LOCAL_SET, 4)
+		b.Emit(instr.F64_CONST, 0).Emit(instr.LOCAL_SET, 5)
+		b.Emit(instr.F64_CONST, math.Float64bits(math.NaN())).Emit(instr.LOCAL_SET, 6)
+		b.Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_SET, 7)
+		b.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 8)
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+		for slot := uint64(2); slot <= 8; slot++ {
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, slot).Emit(instr.REF_IS_NULL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		}
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		dyn := types.TypeAny()
+		prog := program.New(code,
+			program.WithLocals(types.TypeI32(), types.TypeI32(), dyn, dyn, dyn, dyn, dyn, dyn, dyn),
+			program.WithTypes(typ), program.WithConstants(types.String("s")))
+
+		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer threaded.Close()
+		require.NoError(t, threaded.Run(context.Background()))
+		got, err := threaded.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(n), got)
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		warm(t, vm, profiler)
+		entered := nativeEntries(profiler)
+		require.NoError(t, vm.Run(context.Background()))
+		got, err = vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(n), got)
+		vm.Flush()
+		require.Greater(t, nativeEntries(profiler), entered)
+	})
+
 	t.Run("returns the tcache when a host value's Close panics in native code", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		record := node()
@@ -15531,6 +15627,36 @@ func FuzzCheckedArithmetic(f *testing.F) {
 			require.Equal(t, types.I1(overflow), flag)
 			require.Equal(t, want, result)
 			require.NoError(t, vm.Close())
+		}
+	})
+}
+
+func FuzzRefIsNull(f *testing.F) {
+	for _, bits := range []uint64{0, 1, 1 << 31, 1 << 32, 1 << 63, math.Float64bits(math.NaN()), math.Float64bits(math.Inf(1)), uint64(types.BoxedNull), uint64(types.BoxedNaN), uint64(types.BoxedFalse)} {
+		f.Add(bits)
+	}
+
+	f.Fuzz(func(t *testing.T, bits uint64) {
+		// bits is stored into an any slot as an i32 (its low half), an i64,
+		// and an f64; no scalar word is null, whatever its bits.
+		for _, code := range []instr.Opcode{instr.I32_CONST, instr.I64_CONST, instr.F64_CONST} {
+			word := bits
+			if code == instr.I32_CONST {
+				word = uint64(uint32(bits))
+			}
+			prog := program.New([]instr.Instruction{
+				instr.MustNew(code, word), instr.MustNew(instr.LOCAL_SET, 0),
+				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_IS_NULL),
+			}, program.WithLocals(types.TypeAny()))
+			require.NoError(t, program.Verify(prog))
+			for _, opts := range [][]interp.Option{{interp.WithTick(1), interp.WithThreshold(-1)}, {interp.WithThreshold(-1)}, nil} {
+				vm := interp.MustNew(prog, opts...)
+				require.NoError(t, vm.Run(context.Background()))
+				got, err := vm.Pop()
+				require.NoError(t, err)
+				require.Equal(t, types.I1(false), got)
+				require.NoError(t, vm.Close())
+			}
 		}
 	})
 }

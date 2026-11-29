@@ -68,8 +68,9 @@ func itab(shape ssa.Shape) uintptr {
 	}
 }
 
-// refIsNull tests the low word of a boxed ref for a null heap index; no
-// container guard applies since it never dereferences the heap.
+// refIsNull compares the whole boxed word with the null word, so a scalar
+// word is never null; no container guard applies since it never dereferences
+// the heap.
 func refIsNull(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	if !has(op, 1, 1) {
 		return false
@@ -78,7 +79,8 @@ func refIsNull(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	if src.Type() != asm.RegTypeInt || src.Width() != asm.Width64 || dst.Type() != asm.RegTypeInt || dst.Width() != asm.Width32 {
 		return false
 	}
-	a.Emit(target.SBFX(target.X16, src, 0, 32), target.CMPI(target.X16, 0), target.CSET(dst, target.CondEQ))
+	a.Emit(target.LDI(target.X16, uint64(types.BoxedNull))...)
+	a.Emit(target.CMP(src, target.X16), target.CSET(dst, target.CondEQ))
 	return true
 }
 

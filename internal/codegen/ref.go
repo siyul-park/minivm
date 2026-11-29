@@ -80,7 +80,7 @@ func consume(state *state, current step) (value, error) {
 			body = append(body, overflowAt(input.at))
 		}
 		body = append(body, input.body...)
-		condition := jen.Add(input.boxed).Dot("Ref").Call().Op("==").Lit(0)
+		condition := jen.Add(input.boxed).Op("==").Qual(typesPkg, "BoxedNull")
 		if feedsBranch(state, current) {
 			result := value{op: current.op, head: input.head, compile: compile, check: input.check, body: input.body, raw: condition}
 			state.stack = []value{result}

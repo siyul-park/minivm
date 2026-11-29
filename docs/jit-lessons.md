@@ -80,13 +80,13 @@ This is a dated history/audit document. It owns no current contract, describes n
 
 **Consequence for the rebuild**: Every native function's own prologue clears its non-parameter locals. Exactly one owner; no caller-side clearing path to keep in sync with it.
 
-### L10 — A null reference is not always the boxed-null bit pattern
+### L10 — Every null reference must be the boxed-null bit pattern
 
 **Observed**: A zero-filled struct field reads as a boxed zero value, not as the sentinel the null-test lowering expected, so the JIT's null check diverged from the threaded interpreter's on exactly that case.
 
-**Evidence**: issue #228 ("perf(jit): a struct-typed slot that can hold null makes the JIT diverge from threaded"); PR #230 ("fix(jit): test ref.is_null on the ref payload, not the whole boxed word").
+**Evidence**: issue #228 ("perf(jit): a struct-typed slot that can hold null makes the JIT diverge from threaded"); PR #230 ("fix(jit): test ref.is_null on the ref payload, not the whole boxed word"); PR #389 ("fix(types): default struct reference fields to null").
 
-**Consequence for the rebuild**: The null test masks the payload's low bits; it does not compare the whole boxed word. `value-representation.md` records the rule, and the materializer and every ref guard use it.
+**Consequence for the rebuild**: Fix the producer, not the test. Issue #386 made every default reference field the null word (`value-representation.md`, Zero), so null is exactly `BoxedNull` and issue #387 turned `ref.is_null` into a whole-word compare in every tier, which also makes it exact on scalar words in `any` slots. A masked test hides a producer that writes a non-null word for null.
 
 ### L11 — Compile input must never read the live heap
 

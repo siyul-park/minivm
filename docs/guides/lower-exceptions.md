@@ -50,7 +50,7 @@ A `return` or `break` that leaves the `try` body emits the `finally` body before
 A generator is a coroutine function (`instruction-set.md`, Coroutines). Two front-end conventions make it behave as Python and JavaScript generators do:
 
 - **Lazy start.** Emit a prologue `YIELD` before any source code, outside every protected range, so the call that creates the generator runs no source code.
-- **Pending-throw slot.** The pending-throw slot is a global `P` that holds the exception a resumer is throwing into a suspended generator, or null. Declare it with the front end's exception root type or `error`, never `any`: `ref.is_null` of a scalar is unspecified (`instruction-set.md`, References).
+- **Pending-throw slot.** The pending-throw slot is a global `P` that holds the exception a resumer is throwing into a suspended generator, or null. Declare it with the front end's exception root type, `error`, or `any`; `ref.is_null` is exact on every value (`instruction-set.md`, References).
 
 After every `YIELD`, the prologue's included, emit the check:
 
