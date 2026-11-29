@@ -766,6 +766,28 @@ func TestSSAPass_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("emits a zero compare of an i1 against an i32 zero, not a pooled false", func(t *testing.T) {
+		f64 := types.TypeF64()
+		fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{f64, f64}, Returns: []types.Type{types.TypeI1()}})
+		fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.F64_LT), instr.MustNew(instr.I32_EQZ), instr.MustNew(instr.RETURN))
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.F64_CONST, math.Float64bits(1)), instr.MustNew(instr.F64_CONST, math.Float64bits(2)),
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(fn.MustBuild()))
+		require.NoError(t, program.Verify(prog))
+		want, wantErr := executionResult(t, prog)
+
+		_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), prog)
+
+		require.NoError(t, err)
+		require.NoError(t, program.Verify(prog))
+		code := instr.Format(prog.Constants[0].(*types.Function).Code)
+		require.Regexp(t, `f64\.lt\n\d+:\ti32\.const 0x00000000\n\d+:\ti32\.eq\n`, code)
+		require.NotContains(t, code, "const.get")
+		values, message := executionResult(t, prog)
+		require.Equal(t, wantErr, message)
+		require.Equal(t, want, values)
+	})
+
 	t.Run("does not invalidate program analyses while a temporary SSA pass runs", func(t *testing.T) {
 		calls := 0
 		manager := pass.NewManager()

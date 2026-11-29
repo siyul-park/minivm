@@ -567,7 +567,9 @@ func (w *walker) emit(opcode instr.Opcode, pops int, results []fact) bool {
 	if r, ok := models[opcode]; ok {
 		operation.Op, operation.Code, operation.Cond = r.op, 0, r.cond
 		if r.zero {
-			zero := w.builder.Value(w.builder.Type(args[0]))
+			// The zero is of the operand's lane: an i1 or i8 operand compares
+			// with an i32 zero, which emits as an immediate.
+			zero := w.builder.Value(w.builder.Type(args[0]).Lane())
 			w.builder.Add(w.block, ssa.Operation{Op: ssa.OpConst, Results: []ssa.Value{zero}})
 			operation.Args = append(args, zero)
 		}

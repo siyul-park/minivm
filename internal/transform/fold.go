@@ -13,7 +13,8 @@ import (
 
 // FoldPass evaluates pure operations with constant operands, reduces integer
 // identities and same-operand forms, rewrites a multiply or unsigned divide by
-// a power of two into a shift, and turns a branch or table whose
+// a power of two into a shift, rewrites an integer comparison tested equal to
+// zero into the inverted comparison, and turns a branch or table whose
 // successor is decided into a jump, which drops the blocks it leaves
 // unreachable. A block param that every surviving edge into its block feeds
 // the same constant is that constant; a block a retreating edge also enters
@@ -48,6 +49,7 @@ func (p *FoldPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
 func foldBlocks(function *ssa.Function, collapsing bool) (next *ssa.Function, changed, ok bool) {
 	constants := map[ssa.Value]uint64{}
 	computed := map[ssa.Value]bool{}
+	compares := map[ssa.Value]ssa.Operation{}
 	r := newRebuilder(function)
 
 	order := graph.Order(function)
@@ -83,7 +85,7 @@ func foldBlocks(function *ssa.Function, collapsing bool) (next *ssa.Function, ch
 		}
 		for _, operation := range b.Operations {
 			operation = r.operation(operation)
-			if next, ok := fold(r, id, constants, computed, operation); ok {
+			if next, ok := fold(r, id, constants, computed, compares, operation); ok {
 				changed = true
 				if len(next.Results) == 0 {
 					continue
@@ -100,6 +102,9 @@ func foldBlocks(function *ssa.Function, collapsing bool) (next *ssa.Function, ch
 				for _, result := range operation.Results {
 					computed[result] = true
 				}
+			}
+			if operation.Op == ssa.OpIntCmp {
+				compares[operation.Results[0]] = operation
 			}
 		}
 		term := b.Terminator
@@ -171,7 +176,9 @@ func collapse(r *rebuilder, constants map[ssa.Value]uint64, t ssa.Terminator) (s
 	return ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{edge}, Source: t.Source}, true
 }
 
-func fold(r *rebuilder, id int, constants map[ssa.Value]uint64, computed map[ssa.Value]bool, operation ssa.Operation) (ssa.Operation, bool) {
+// fold rewrites operation, reading the constants, computed values and integer
+// comparisons of the operations rebuilt before it.
+func fold(r *rebuilder, id int, constants map[ssa.Value]uint64, computed map[ssa.Value]bool, compares map[ssa.Value]ssa.Operation, operation ssa.Operation) (ssa.Operation, bool) {
 	if !operation.Op.Data() || !operation.Pure() {
 		return operation, false
 	}
@@ -231,6 +238,10 @@ func fold(r *rebuilder, id int, constants map[ssa.Value]uint64, computed map[ssa
 	right, ok := constants[y]
 	if !ok {
 		return operation, false
+	}
+	// A comparison is 0 or 1, so one equal to zero is its inverse.
+	if c, ok := compares[x]; ok && operation.Op == ssa.OpIntCmp && operation.Cond == ssa.CondEQ && mask(right, lane == ssa.TypeI64) == 0 {
+		return ssa.Operation{Op: ssa.OpIntCmp, Cond: c.Cond.Invert(), Args: c.Args, State: operation.State, Results: operation.Results}, true
 	}
 	if w, ok := absorb(operation.Op, right, lane); ok {
 		return result(w)

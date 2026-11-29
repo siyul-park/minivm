@@ -376,6 +376,81 @@ func TestFoldPass_Run(t *testing.T) {
 		require.Contains(t, out, "const 3")
 	})
 
+	t.Run("reduces an integer comparison tested against zero to the inverted comparison", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			cond      ssa.Cond
+			operand   ssa.Type
+			zeroFirst bool
+			want      string
+		}{
+			{name: "i32 signed, zero right", cond: ssa.CondSLT, operand: ssa.TypeI32, want: "int.cmp sge v1, v2"},
+			{name: "i32 signed, zero left", cond: ssa.CondSLT, operand: ssa.TypeI32, zeroFirst: true, want: "int.cmp sge v1, v2"},
+			{name: "i64 unsigned", cond: ssa.CondULE, operand: ssa.TypeI64, want: "int.cmp ugt v1, v2"},
+			{name: "equality", cond: ssa.CondEQ, operand: ssa.TypeI32, want: "int.cmp ne v1, v2"},
+		} {
+			b := ssa.New("f")
+			entry := b.Block()
+			x, y := b.Param(entry, tc.operand), b.Param(entry, tc.operand)
+			tested, zero, not := b.Value(ssa.TypeI1), b.Value(ssa.TypeI32), b.Value(ssa.TypeI1)
+			b.Add(entry, ssa.Operation{Op: ssa.OpIntCmp, Cond: tc.cond, Args: []ssa.Value{x, y}, State: deoptState(b, entry), Results: []ssa.Value{tested}})
+			b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 0, Results: []ssa.Value{zero}})
+			args := []ssa.Value{tested, zero}
+			if tc.zeroFirst {
+				args = []ssa.Value{zero, tested}
+			}
+			b.Add(entry, ssa.Operation{Op: ssa.OpIntCmp, Cond: ssa.CondEQ, Args: args, State: deoptState(b, entry), Results: []ssa.Value{not}})
+			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{not}})
+			fn := b.Build()
+			require.NoError(t, ssa.Verify(fn), tc.name)
+
+			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
+
+			require.NoError(t, err, tc.name)
+			require.False(t, preserved, tc.name)
+			require.NoError(t, ssa.Verify(fn), tc.name)
+			require.Regexp(t, `v\d+:i1 = `+tc.want+` state v\d+\n\treturn v\d+\n`, ssa.Format(fn), tc.name)
+		}
+	})
+
+	t.Run("leaves a float comparison tested against zero", func(t *testing.T) {
+		b := ssa.New("f")
+		entry := b.Block()
+		x, y := b.Param(entry, ssa.TypeF64), b.Param(entry, ssa.TypeF64)
+		less, zero, not := b.Value(ssa.TypeI1), b.Value(ssa.TypeI32), b.Value(ssa.TypeI1)
+		b.Add(entry, ssa.Operation{Op: ssa.OpFloatCmp, Cond: ssa.CondOLT, Args: []ssa.Value{x, y}, State: deoptState(b, entry), Results: []ssa.Value{less}})
+		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 0, Results: []ssa.Value{zero}})
+		b.Add(entry, ssa.Operation{Op: ssa.OpIntCmp, Cond: ssa.CondEQ, Args: []ssa.Value{less, zero}, State: deoptState(b, entry), Results: []ssa.Value{not}})
+		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{not}})
+		fn := b.Build()
+		require.NoError(t, ssa.Verify(fn))
+
+		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
+
+		require.NoError(t, err)
+		require.True(t, preserved)
+		require.Contains(t, ssa.Format(fn), "int.cmp eq v3, v4")
+	})
+
+	t.Run("leaves an integer comparison tested against a nonzero constant", func(t *testing.T) {
+		b := ssa.New("f")
+		entry := b.Block()
+		x, y := b.Param(entry, ssa.TypeI32), b.Param(entry, ssa.TypeI32)
+		less, one, eq := b.Value(ssa.TypeI1), b.Value(ssa.TypeI32), b.Value(ssa.TypeI1)
+		b.Add(entry, ssa.Operation{Op: ssa.OpIntCmp, Cond: ssa.CondSLT, Args: []ssa.Value{x, y}, State: deoptState(b, entry), Results: []ssa.Value{less}})
+		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 1, Results: []ssa.Value{one}})
+		b.Add(entry, ssa.Operation{Op: ssa.OpIntCmp, Cond: ssa.CondEQ, Args: []ssa.Value{less, one}, State: deoptState(b, entry), Results: []ssa.Value{eq}})
+		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{eq}})
+		fn := b.Build()
+		require.NoError(t, ssa.Verify(fn))
+
+		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
+
+		require.NoError(t, err)
+		require.True(t, preserved)
+		require.Contains(t, ssa.Format(fn), "int.cmp eq v3, v4")
+	})
+
 	t.Run("leaves same-operand operations that trap or involve floats", func(t *testing.T) {
 		for _, c := range []struct {
 			name        string
