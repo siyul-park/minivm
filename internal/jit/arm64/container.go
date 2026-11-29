@@ -88,7 +88,9 @@ func refIsNull(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 // whether the boxed word is of the type's kind, as threaded does; ref.cast
 // traps when it is not, and otherwise keeps the word of a reference result or
 // unboxes the scalar of a scalar one. Any other type, or an operand that is no
-// boxed word, is left to a bridge.
+// boxed word, is left to a bridge. A scalar result must always lower here: the
+// bridge's toWord cannot unbox a cell that is no i64, and the cast adopts
+// nothing.
 func (m *Machine) refType(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	if !has(op, 1, 1) || s.Type(op.Args[0]) != ssa.TypeRef {
 		return false

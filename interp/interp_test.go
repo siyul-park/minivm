@@ -349,6 +349,22 @@ var runTests = []struct {
 		values:  []types.Value{types.I32(5)},
 	},
 	{
+		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.REF_NEW), instr.MustNew(instr.REF_CAST, 0)}, program.WithTypes(types.TypeI32())),
+		values:  []types.Value{types.I32(5)},
+	},
+	{
+		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 9), instr.MustNew(instr.REF_NEW), instr.MustNew(instr.REF_CAST, 0)}, program.WithTypes(types.TypeI64())),
+		values:  []types.Value{types.I64(9)},
+	},
+	{
+		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 1<<60), instr.MustNew(instr.REF_CAST, 0)}, program.WithTypes(types.TypeI64())),
+		values:  []types.Value{types.I64(1 << 60)},
+	},
+	{
+		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.REF_NEW), instr.MustNew(instr.REF_CAST, 0)}, program.WithTypes(types.TypeI64())),
+		err:     interp.ErrTypeMismatch,
+	},
+	{
 		program: program.New([]instr.Instruction{instr.MustNew(instr.REF_NULL), instr.MustNew(instr.REF_IS_NULL)}),
 		values:  []types.Value{types.I1(true)},
 	},
@@ -5832,6 +5848,22 @@ func TestWithThreshold(t *testing.T) {
 			{"string", nil, types.String("hello"), -1},
 			{"null", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, nil, -1},
 		}
+		// fold leaves the i32 digest of the value a cast to scalars[kind]
+		// produced, so a wrong unbox or a leftover boxed word changes the result.
+		fold := func(b *instr.Builder, kind int) {
+			switch kind {
+			case 0, 1, 2:
+				b.Emit(instr.I32_CONST, 3).Emit(instr.I32_ADD)
+			case 4:
+				b.Emit(instr.I32_REINTERPRET_F32)
+			case 5:
+				b.Emit(instr.I64_REINTERPRET_F64).Emit(instr.DUP).Emit(instr.I64_CONST, 32).Emit(instr.I64_SHR_S).Emit(instr.I64_TO_I32).Emit(instr.LOCAL_SET, 3)
+				b.Emit(instr.I64_TO_I32).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_ADD)
+			default:
+				b.Emit(instr.DUP).Emit(instr.I64_CONST, 56).Emit(instr.I64_SHR_S).Emit(instr.I64_TO_I32).Emit(instr.LOCAL_SET, 3)
+				b.Emit(instr.I64_TO_I32).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_ADD)
+			}
+		}
 		build := func(load func(b *instr.Builder), value types.Value, body func(b *instr.Builder)) *program.Program {
 			b := instr.NewBuilder()
 			loop, done := b.Label(), b.Label()
@@ -5848,7 +5880,7 @@ func TestWithThreshold(t *testing.T) {
 			b.Bind(done).Emit(instr.LOCAL_GET, 2)
 			code, err := b.Assemble()
 			require.NoError(t, err)
-			opts := []func(*program.Program){program.WithLocals(types.TypeAny(), types.TypeI32(), types.TypeI32()), program.WithTypes(scalars...)}
+			opts := []func(*program.Program){program.WithLocals(types.TypeAny(), types.TypeI32(), types.TypeI32(), types.TypeI32()), program.WithTypes(scalars...)}
 			if value != nil {
 				opts = append(opts, program.WithConstants(value))
 			}
@@ -5866,11 +5898,40 @@ func TestWithThreshold(t *testing.T) {
 			if v.cast >= 0 {
 				t.Run("ref.cast "+v.name+" as "+names[v.cast], func(t *testing.T) {
 					requireNative(t, build(v.load, v.value, func(b *instr.Builder) {
-						b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, uint64(v.cast)).Emit(instr.DROP).Emit(instr.I32_CONST, 1)
+						b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, uint64(v.cast))
+						fold(b, v.cast)
 					}))
 				})
 			}
 		}
+
+		t.Run("ref.cast of a stack-owned operand releases it after the unbox", func(t *testing.T) {
+			for _, tt := range []struct {
+				name string
+				load func(b *instr.Builder)
+				cast int
+			}{
+				{"i32 cell", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }, 2},
+				{"i64 cell", func(b *instr.Builder) { b.Emit(instr.I64_CONST, 9) }, 3},
+				{"f32 cell", func(b *instr.Builder) { b.Emit(instr.F32_CONST, uint64(math.Float32bits(1.5))) }, 4},
+				{"f64 cell", func(b *instr.Builder) { b.Emit(instr.F64_CONST, uint64(math.Float64bits(2.5))) }, 5},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					// ref.new bridges, so only the values and ref counts are compared.
+					compareNative(t, build(func(b *instr.Builder) { b.Emit(instr.I32_CONST, 0) }, nil, func(b *instr.Builder) {
+						tt.load(b)
+						b.Emit(instr.REF_NEW).Emit(instr.REF_CAST, uint64(tt.cast))
+						fold(b, tt.cast)
+					}))
+				})
+			}
+			t.Run("wide i64 on the stack", func(t *testing.T) {
+				compareNative(t, build(func(b *instr.Builder) { b.Emit(instr.I32_CONST, 0) }, nil, func(b *instr.Builder) {
+					b.Emit(instr.I64_CONST, 1<<60|5).Emit(instr.REF_CAST, 3)
+					fold(b, 3)
+				}))
+			})
+		})
 
 		t.Run("ref.cast of a non-scalar type bridges and keeps the ref counts", func(t *testing.T) {
 			prog := build(func(b *instr.Builder) { b.Emit(instr.I64_CONST, 1<<60) }, nil, func(b *instr.Builder) {
@@ -12524,6 +12585,53 @@ func TestInterpreter_Run(t *testing.T) {
 				})
 			})
 		}
+	})
+
+	t.Run("casts a reference to a scalar type into its value", func(t *testing.T) {
+		run := func(t *testing.T, load func(b *instr.Builder), typ types.Type) (*interp.Interpreter, types.Boxed) {
+			t.Helper()
+			b := instr.NewBuilder()
+			load(b)
+			b.Emit(instr.REF_CAST, 0)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			vm := interp.MustNew(program.New(code, program.WithTypes(typ)), interp.WithThreshold(-1))
+			t.Cleanup(func() { _ = vm.Close() })
+			require.NoError(t, vm.Run(context.Background()))
+			word, err := vm.PopBoxed()
+			require.NoError(t, err)
+			return vm, word
+		}
+
+		t.Run("unboxes and releases a cell", func(t *testing.T) {
+			vm, word := run(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 5).Emit(instr.REF_NEW) }, types.TypeI32())
+			require.Equal(t, types.KindI32, word.Kind())
+			require.Equal(t, int32(5), word.I32())
+			require.False(t, vm.Heap().Alive(1))
+		})
+
+		t.Run("boxes a narrow i64 cell inline", func(t *testing.T) {
+			vm, word := run(t, func(b *instr.Builder) { b.Emit(instr.I64_CONST, 9).Emit(instr.REF_NEW) }, types.TypeI64())
+			require.Equal(t, types.KindI64, word.Kind())
+			require.Equal(t, int64(9), word.I64())
+			require.False(t, vm.Heap().Alive(1))
+		})
+
+		t.Run("keeps a wide i64 cell", func(t *testing.T) {
+			vm, word := run(t, func(b *instr.Builder) { b.Emit(instr.I64_CONST, 1<<60) }, types.TypeI64())
+			require.Equal(t, types.KindRef, word.Kind())
+			count, err := vm.RefCount(word.Ref())
+			require.NoError(t, err)
+			require.Equal(t, 1, count)
+		})
+
+		t.Run("keeps the reference of a non-scalar type", func(t *testing.T) {
+			vm, word := run(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 5).Emit(instr.REF_NEW) }, types.TypeAny())
+			require.Equal(t, types.KindRef, word.Kind())
+			count, err := vm.RefCount(word.Ref())
+			require.NoError(t, err)
+			require.Equal(t, 1, count)
+		})
 	})
 
 	t.Run("runs every program standalone and fused", func(t *testing.T) {
