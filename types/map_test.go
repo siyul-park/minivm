@@ -137,9 +137,9 @@ func TestMap(t *testing.T) {
 			out = append(out, scalar(h, types.BoxF64(v), types.BoxF64(canon)))
 		}
 		if kind == types.KindF32 {
-			return append(out, nan(types.BoxF32(float32(math.NaN()))))
+			return append(out, nan(types.BoxF32(float32(math.NaN()))), nan(types.BoxF32(math.Float32frombits(0xFFC00000))))
 		}
-		return append(out, nan(types.BoxF64(math.NaN())))
+		return append(out, nan(types.BoxF64(math.NaN())), nan(types.BoxF64(math.Copysign(math.NaN(), -1))))
 	}
 	anys := func(h *types.Heap) ([]item, []int) {
 		typ := types.NewArrayType(types.TypeI32())
@@ -152,7 +152,7 @@ func TestMap(t *testing.T) {
 			{id: "2:5", disp: "2:5", key: func() types.Boxed { return cell(h, 5) }},
 			scalar(h, types.BoxF32(1.5), types.BoxF32(1.5)), scalar(h, types.BoxF64(1.5), types.BoxF64(1.5)),
 			scalar(h, types.BoxF64(math.Copysign(0, -1)), types.BoxF64(0)), scalar(h, types.BoxF32(float32(math.Copysign(0, -1))), types.BoxF32(0)),
-			nan(types.BoxF64(math.NaN())), nan(types.BoxF32(float32(math.NaN()))),
+			nan(types.BoxF64(math.NaN())), nan(types.BoxF64(math.Copysign(math.NaN(), -1))), nan(types.BoxF32(float32(math.NaN()))),
 			scalar(h, types.BoxedNull, types.BoxedNull),
 		}
 		out[len(out)-1].id, out[len(out)-1].disp = "ref:0", "ref:0"
@@ -673,6 +673,29 @@ func TestMap_Store(t *testing.T) {
 		}
 		require.Equal(t, 3, m.Len())
 		require.Equal(t, slots, ctrlLen(m))
+	})
+
+	t.Run("NaN keys spread across the table instead of one probe run", func(t *testing.T) {
+		const n = 1024
+		for _, key := range []types.Boxed{types.BoxF32(float32(math.NaN())), types.BoxF64(math.NaN())} {
+			typ := types.NewMapType(key.Type(), types.TypeI32())
+			m := types.NewMap(nil, typ, 0)
+			for range n {
+				m.Store(key, types.BoxI32(1))
+			}
+			ctrl := reflect.ValueOf(m).Elem().FieldByName("table").FieldByName("ctrl")
+			run, longest := 0, 0
+			for i := range 2 * ctrl.Len() {
+				if ctrl.Index(i%ctrl.Len()).Uint() == 0 {
+					run = 0
+					continue
+				}
+				run++
+				longest = max(longest, run)
+			}
+			require.Equal(t, n, m.Len(), typ.String())
+			require.Less(t, longest, n/4, typ.String())
+		}
 	})
 
 	t.Run("unbound map with a reference old value", func(t *testing.T) {
@@ -1364,6 +1387,33 @@ func TestMapIterator_Refs(t *testing.T) {
 
 func TestMapIterator_String(t *testing.T) {
 	require.Equal(t, "map.iterator", types.NewMapIterator(1, types.NewMap(nil, types.NewMapType(types.TypeAny(), types.TypeI32()), 0)).String())
+}
+
+func BenchmarkMap_Store(b *testing.B) {
+	tests := []struct {
+		name string
+		typ  types.Type
+		nan  types.Boxed
+	}{
+		{"f32", types.TypeF32(), types.BoxF32(float32(math.NaN()))},
+		{"f64", types.TypeF64(), types.BoxF64(math.NaN())},
+		{"any", types.TypeAny(), types.BoxF64(math.NaN())},
+	}
+	for _, tt := range tests {
+		for _, n := range []int{1 << 10, 1 << 12, 1 << 14} {
+			b.Run(fmt.Sprintf("NaN keys/%s/%d", tt.name, n), func(b *testing.B) {
+				typ := types.NewMapType(tt.typ, types.TypeI32())
+				b.ReportAllocs()
+				for b.Loop() {
+					m := types.NewMap(nil, typ, 0)
+					for range n {
+						m.Store(tt.nan, types.BoxI32(1))
+					}
+				}
+				b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*n), "ns/key")
+			})
+		}
+	}
 }
 
 func BenchmarkMap_Refs(b *testing.B) {
