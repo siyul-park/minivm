@@ -197,6 +197,18 @@ func TestVerify(t *testing.T) {
 			wantErr: program.ErrTypeMismatch,
 		},
 		{
+			name: "valid/ref.is_null of an any slot holding a scalar",
+			prog: program.New([]instr.Instruction{
+				instr.MustNew(instr.F64_CONST, 0), instr.MustNew(instr.LOCAL_SET, 0),
+				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_IS_NULL),
+			}, program.WithLocals(types.TypeAny())),
+		},
+		{
+			name:    "types/ref.is_null of an i32",
+			prog:    program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.REF_IS_NULL)}),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
 			name:    "types/checked arithmetic result is i1",
 			prog:    program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD_OVF_S), instr.MustNew(instr.I64_CONST, 1), instr.MustNew(instr.I64_ADD)}),
 			wantErr: program.ErrTypeMismatch,

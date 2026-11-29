@@ -330,7 +330,7 @@ A coroutine function is a function whose body holds `YIELD`; a coroutine is its 
 
 ### References
 
-`any` is the dynamic VM value type. `REF_TEST`/`REF_CAST` recover dynamic types. `REF_SET` mutates scalar cells from `REF_NEW`; other targets trap. `REF_IS_NULL` on an operand that is not a reference gives an unspecified result.
+`any` is the dynamic VM value type. `REF_TEST`/`REF_CAST` recover dynamic types. `REF_SET` mutates scalar cells from `REF_NEW`; other targets trap. `REF_IS_NULL` is true exactly for the null word: every scalar word (`i1`, `i8`, `i32`, inline or cell `i64`, `f32`, `f64` including `0.0` and NaN) and every non-null reference test false, so it tests an `any` value for null in one instruction.
 
 ### Arrays
 
