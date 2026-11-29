@@ -843,7 +843,7 @@ func TestSSAPass_Run(t *testing.T) {
 		for _, p := range transform.O2() {
 			optimized.Add(p)
 		}
-		for _, start := range []int64{1, math.MaxInt64 - 10} {
+		for _, start := range []int64{1, math.MaxInt64 - 10, math.MaxInt64 - 4, math.MaxInt64 - 9} {
 			i64 := types.TypeI64()
 			fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{i64, i64}, Returns: []types.Type{i64}})
 			overflow := fn.Label()
