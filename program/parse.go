@@ -29,21 +29,19 @@ func Parse(r io.Reader) (*Program, error) {
 		return nil, err
 	}
 
-	text := string(data)
-	text = strings.TrimSpace(text)
-	if text == "" {
+	text := strings.TrimSpace(string(data))
+	var parse func(string) (*Program, error)
+	for line := range strings.Lines(text) {
+		if line = strings.TrimSpace(uncomment(line)); line != "" {
+			parse = legacy
+			if strings.HasPrefix(line, ".") {
+				parse = sections
+			}
+			break
+		}
+	}
+	if parse == nil {
 		return New(nil), nil
-	}
-
-	firstLine := text
-	if idx := strings.IndexByte(text, '\n'); idx >= 0 {
-		firstLine = text[:idx]
-	}
-	firstLine = strings.TrimSpace(firstLine)
-
-	parse := legacy
-	if strings.HasPrefix(firstLine, ".") {
-		parse = sections
 	}
 	prog, err := parse(text)
 	if err != nil {
@@ -153,6 +151,7 @@ func sections(text string) (*Program, error) {
 
 	for i, rawLine := range lines {
 		lineNum := i + 1
+		rawLine = uncomment(rawLine)
 		line := strings.TrimSpace(rawLine)
 
 		if line == "" {
@@ -223,14 +222,18 @@ func legacy(text string) (*Program, error) {
 	scanner := bufio.NewScanner(strings.NewReader(text))
 	scanner.Buffer(make([]byte, 0, 64*1024), maxParseLineBytes)
 
+	// A comment-only line, and a blank line before the first code line, stay as
+	// "" so instr.ParseAll reports physical line numbers.
 	var codeLines []string
+	started := false
 	lineNum := 0
 	for scanner.Scan() {
 		lineNum++
-		line := scanner.Text()
-		if line == "" {
+		line := uncomment(scanner.Text())
+		if started && scanner.Text() == "" {
 			break
 		}
+		started = started || line != ""
 		codeLines = append(codeLines, line)
 	}
 	if err := scanner.Err(); err != nil {
@@ -254,7 +257,10 @@ func legacy(text string) (*Program, error) {
 
 	for scanner.Scan() {
 		lineNum++
-		line := scanner.Text()
+		line := uncomment(scanner.Text())
+		if line == "" && scanner.Text() != "" {
+			continue
+		}
 		if line == "" {
 			flushBlock()
 			continue
@@ -697,6 +703,32 @@ func splitLiteral(body string, separator rune) ([]string, error) {
 		return nil, fmt.Errorf("unbalanced literal")
 	}
 	return append(parts, strings.TrimSpace(body[start:])), nil
+}
+
+// uncomment removes a line comment and the whitespace before it. A comment runs
+// from a ";" outside quoted strings and braces to the end of the line, so the
+// ";" separating a struct type's fields and one inside a string stay.
+func uncomment(line string) string {
+	depth := 0
+	quoted, escaped := false, false
+	for i, r := range line {
+		switch {
+		case escaped:
+			escaped = false
+		case quoted && r == '\\':
+			escaped = true
+		case r == '"':
+			quoted = !quoted
+		case quoted:
+		case r == '{':
+			depth++
+		case r == '}':
+			depth--
+		case r == ';' && depth <= 0:
+			return strings.TrimRight(line[:i], " \t")
+		}
+	}
+	return line
 }
 
 // stripIndexPrefix removes the "NNNN:" listing index Format writes ahead of an

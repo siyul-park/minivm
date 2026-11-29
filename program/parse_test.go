@@ -259,6 +259,76 @@ func TestParse(t *testing.T) {
 		require.Equal(t, 1, len(p1.Types))
 	})
 
+	t.Run("ignores comments on every line", func(t *testing.T) {
+		fn := types.NewFunctionBuilder(&types.FunctionType{
+			Params:  []types.Type{types.TypeI32()},
+			Returns: []types.Type{types.TypeI64()},
+		}).
+			Locals(types.TypeI32()).
+			Append(instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN)).
+			MustBuild()
+		fn.Name = "f;g"
+		fn.Positions = []instr.Position{{IP: 0, Source: 3}}
+		p0 := program.New(
+			[]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.BR_IF, 0), instr.MustNew(instr.NOP)},
+			program.WithLocals(types.TypeI32()),
+			program.WithGlobals(types.TypeAny()),
+			program.WithConstants(fn, types.String("a;b\";c")),
+			program.WithTypes(types.NewStructType(
+				types.NewStructField(types.TypeI64(), types.FieldWithName("value")),
+				types.NewStructField(types.TypeAny(), types.FieldWithName("left")),
+			)),
+			program.WithHandlers(instr.Handler{Start: 0, End: 5, Catch: 6, Depth: 0}),
+			program.WithPositions(instr.Position{IP: 0, Source: 7}),
+		)
+		plain := p0.String()
+
+		var commented strings.Builder
+		commented.WriteString("; header \"quoted\" {brace\n")
+		for _, line := range strings.Split(plain, "\n") {
+			indent := line[:len(line)-len(strings.TrimLeft(line, "\t"))]
+			commented.WriteString(indent + "; own line\n")
+			commented.WriteString(line + " ; note \"x\" {\n")
+		}
+
+		want, err := program.Parse(strings.NewReader(plain))
+		require.NoError(t, err)
+		got, err := program.Parse(strings.NewReader(commented.String()))
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+		require.Equal(t, plain, got.String())
+		require.Equal(t, "f;g", got.Constants[0].(*types.Function).Name)
+		require.Equal(t, types.String("a;b\";c"), got.Constants[1])
+	})
+
+	t.Run("ignores comments in legacy format", func(t *testing.T) {
+		plain := "0000:\tconst.get 0\n0005:\tcall\n\n0000:\tfunc() i32\n\t0000:\ti32.const 0x0000002A\n\t0005:\treturn\n\n0000:\t[]i32\n"
+		commented := "; header\n0000:\tconst.get 0 ; load\n; own line\n0005:\tcall\n\n0000:\tfunc() i32 ; f\n\t; inside\n\t0000:\ti32.const 0x0000002A ; 42\n\t0005:\treturn\n\n0000:\t[]i32 ; type\n"
+		want, err := program.Parse(strings.NewReader(plain))
+		require.NoError(t, err)
+		got, err := program.Parse(strings.NewReader(commented))
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+
+		got, err = program.Parse(strings.NewReader("; header\n; more\n\n" + plain))
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+
+		_, err = program.Parse(strings.NewReader("; c\n\nnop\n; d\nbogus\n"))
+		require.ErrorContains(t, err, "line 5: unknown mnemonic")
+	})
+
+	t.Run("comment-only text is an empty program", func(t *testing.T) {
+		got, err := program.Parse(strings.NewReader("; nothing\n\t; here\n"))
+		require.NoError(t, err)
+		require.Equal(t, program.New(nil), got)
+	})
+
+	t.Run("comment lines keep error line numbers", func(t *testing.T) {
+		_, err := program.Parse(strings.NewReader(".code ; first\n; comment\n.code\n"))
+		require.ErrorContains(t, err, "line 3: duplicate section .code (first at line 1)")
+	})
+
 	t.Run("long code line", func(t *testing.T) {
 		parsed, err := program.Parse(strings.NewReader("i32.const" + strings.Repeat(" ", 70_000) + "1\n"))
 		require.NoError(t, err)
