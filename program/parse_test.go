@@ -314,6 +314,10 @@ func TestParse(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, got)
 
+		got, err = program.Parse(strings.NewReader("; header\n \n\n" + plain))
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+
 		_, err = program.Parse(strings.NewReader("; c\n\nnop\n; d\nbogus\n"))
 		require.ErrorContains(t, err, "line 5: unknown mnemonic")
 	})
@@ -327,6 +331,9 @@ func TestParse(t *testing.T) {
 	t.Run("comment lines keep error line numbers", func(t *testing.T) {
 		_, err := program.Parse(strings.NewReader(".code ; first\n; comment\n.code\n"))
 		require.ErrorContains(t, err, "line 3: duplicate section .code (first at line 1)")
+
+		_, err = program.Parse(strings.NewReader("; c\n\n.code\nnop\n; d\n\nbogus\n"))
+		require.ErrorContains(t, err, ".code (line 3): line 4: unknown mnemonic")
 	})
 
 	t.Run("long code line", func(t *testing.T) {

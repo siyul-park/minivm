@@ -154,17 +154,15 @@ func sections(text string) (*Program, error) {
 		rawLine = uncomment(rawLine)
 		line := strings.TrimSpace(rawLine)
 
-		if line == "" {
-			continue
-		}
-
 		if strings.HasPrefix(line, ".") {
 			if section != "" {
 				if err := parseSection(prog, section, sectionLineStart, sectionLines); err != nil {
 					return nil, err
 				}
-				sectionLines = nil
 			}
+			// Blank and comment-only lines stay in sectionLines, so a section
+			// parser numbers lines from its header.
+			sectionLines = nil
 			fields := strings.Fields(line)
 			section = fields[0]
 			sectionLineStart = lineNum
@@ -233,7 +231,7 @@ func legacy(text string) (*Program, error) {
 		if started && scanner.Text() == "" {
 			break
 		}
-		started = started || line != ""
+		started = started || strings.TrimSpace(line) != ""
 		codeLines = append(codeLines, line)
 	}
 	if err := scanner.Err(); err != nil {
