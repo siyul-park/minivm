@@ -17,6 +17,8 @@ Each workload uses one flat, lower-kebab-case stem under `benchmarks/fixtures/`.
 
 `naive-checksum.mvm` is written the way an unoptimizing frontend emits code (a constant-false debug branch, a self-copied local, identity operands, a commuted duplicate product, a global stored then reloaded), so the `optimized` mode has work to remove; the other runtimes compute the same checksum plainly.
 
+`checked-sum.mvm` checks every i64 addition for overflow (`i64.add_ovf_s; br_if`), as a frontend with checked arithmetic emits it, so `optimized` against `threaded` shows whether the bytecode optimizer keeps such a loop as cheap as its input.
+
 ## Registry
 
 `benchmarks/registry` is the only benchmark execution index. `registry.All()` returns benchmarks in name order with all registered runtime sources attached. Benchmark runners and report generation do not inspect the fixture directory directly.
