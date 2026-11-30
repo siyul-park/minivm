@@ -456,9 +456,12 @@ func (e *emitter) count(id int, values []ssa.Value) {
 // carriers records, for each block whose last operation's last result is the
 // condition of its branch, the operation's other results: they lie beneath
 // the condition on the stack, and the branch leaves them there for its
-// successors, as the bytecode did, instead of homing them. The branch carries
-// only when its two edges go to distinct blocks that it alone enters, that
-// take no params, and that it passes no args.
+// successors, as the bytecode did, instead of homing them. A block ending in a
+// type test whose hit block casts the tested value instead carries the values
+// it computes that either successor reads, except constants and loads, which
+// are emitted again, so a BR_ON_CAST_FAIL leaves them beneath the value. The
+// branch carries only when its two edges go to distinct blocks that it alone
+// enters, that take no params, and that it passes no args.
 func (e *emitter) carriers() {
 	e.carries = map[int][]ssa.Value{}
 	for id, term := range e.terms {
@@ -466,17 +469,34 @@ func (e *emitter) carriers() {
 		if term.Term != ssa.TermBrIf || len(ops) == 0 || term.Edges[0].Block == term.Edges[1].Block {
 			continue
 		}
-		last := ops[len(ops)-1]
-		n := len(last.Results)
-		if n < 2 || last.Results[n-1] != term.Args[0] {
-			continue
-		}
 		if slices.ContainsFunc(term.Edges, func(edge ssa.Edge) bool {
 			return len(edge.Args) > 0 || len(e.function.Block(edge.Block).Params) > 0 || !slices.Equal(e.function.Pred(edge.Block), []int{id})
 		}) {
 			continue
 		}
-		e.carries[id] = last.Results[:n-1]
+		last := ops[len(ops)-1]
+		n := len(last.Results)
+		switch {
+		case n >= 2 && last.Results[n-1] == term.Args[0]:
+			e.carries[id] = last.Results[:n-1]
+		case last.Op == ssa.OpRefTest && last.Results[0] == term.Args[0] && slices.ContainsFunc(e.ops[term.Edges[0].Block], func(operation ssa.Operation) bool {
+			return operation.Op == ssa.OpRefCast && operation.Args[0] == last.Args[0]
+		}):
+			reads := func(v ssa.Value) bool {
+				return slices.ContainsFunc(term.Edges, func(edge ssa.Edge) bool {
+					return slices.ContainsFunc(e.ops[edge.Block], func(operation ssa.Operation) bool { return slices.Contains(operation.Args, v) }) ||
+						slices.Contains(e.terms[edge.Block].Args, v) || slices.ContainsFunc(e.terms[edge.Block].Edges, func(out ssa.Edge) bool { return slices.Contains(out.Args, v) })
+				})
+			}
+			for _, operation := range ops[:len(ops)-1] {
+				if len(operation.Results) != 1 || operation.Results[0] == last.Args[0] {
+					continue
+				}
+				if _, ok := e.source[operation.Results[0]]; !ok && reads(operation.Results[0]) {
+					e.carries[id] = append(e.carries[id], operation.Results[0])
+				}
+			}
+		}
 	}
 }
 
@@ -696,10 +716,17 @@ func (e *emitter) walk() bool {
 	e.starts = make([]int, e.function.Len())
 	e.fused, e.exits = map[ssa.Value]bool{}, nil
 	for id := range e.function.Len() {
-		// A cast result's param that a local holds would receive the cast value.
-		if test, ok := e.fuses(id); ok && e.after[id] == e.terms[id].Edges[0].Block && !e.homed[e.casts(id)] && (!e.module || len(e.terms[id].Edges[1].Args) == len(e.terms[id].Edges[0].Args)) {
-			e.fused[test.Results[0]], e.fused[e.casts(id)] = true, true
+		test, at, ok := e.fuses(id)
+		if !ok {
+			continue
 		}
+		hit, miss := e.terms[id].Edges[0], e.terms[id].Edges[1]
+		// A cast param that a local holds would receive the cast value, and
+		// values loaded ahead of the cast would bury it.
+		if e.after[id] != hit.Block || len(hit.Args) > 0 && e.homed[e.casts(id)] || len(e.rooted(hit.Block)[at]) > 0 || e.module && len(miss.Args) != len(hit.Args) {
+			continue
+		}
+		e.fused[test.Results[0]], e.fused[e.ops[hit.Block][at].Results[0]] = true, true
 	}
 	for _, id := range e.order {
 		e.starts[id], e.floor = len(e.code), len(e.code)
@@ -902,7 +929,7 @@ func (e *emitter) following(id int, placed []bool) int {
 		return -1
 	}
 	next := term.Edges[1].Block
-	if _, ok := e.fuses(id); ok {
+	if _, _, ok := e.fuses(id); ok {
 		next = term.Edges[0].Block
 	} else if e.inverts(id) {
 		body := e.bodies[id]
@@ -944,6 +971,15 @@ func (e *emitter) open(id int) bool {
 	if preds := e.function.Pred(id); len(preds) == 1 {
 		// What the branch carries that this successor never reads is dropped.
 		e.stack = append(e.stack, e.carried(preds[0])...)
+		if v, ok := e.lifts(preds[0]); ok {
+			// The hit block takes the value cast, on top of what is carried; the
+			// miss block reads it, if at all, from where the branch loaded it.
+			if id == e.terms[preds[0]].Edges[0].Block {
+				e.stack = append(e.stack, v)
+				return true
+			}
+			e.write(instr.DROP)
+		}
 		for len(e.stack) > 0 && !e.liveIn[id][e.stack[len(e.stack)-1]] {
 			e.write(instr.DROP)
 			e.stack = e.stack[:len(e.stack)-1]
@@ -1039,10 +1075,14 @@ func (e *emitter) close(id int) bool {
 		e.leave(id, edge.Block)
 	case ssa.TermBrIf, ssa.TermBrTable:
 		if term.Term == ssa.TermBrIf && e.fused[term.Args[0]] {
-			if !e.carry(term.Edges[0].Args) {
+			args := append(slices.Clone(term.Edges[0].Args), e.carried(id)...)
+			if v, ok := e.lifts(id); ok {
+				args = append(args, v)
+			}
+			if !e.carry(args) {
 				return false
 			}
-			test, _ := e.fuses(id)
+			test, _, _ := e.fuses(id)
 			e.write(instr.BR_ON_CAST_FAIL, uint64(test.Shape.Index), 0)
 			drops := len(term.Edges[0].Args) - len(term.Edges[1].Args)
 			e.fixes = append(e.fixes, fix{at: len(e.code) - 1, operand: 1, block: term.Edges[1].Block, index: drops})
@@ -1102,38 +1142,58 @@ func (e *emitter) close(id int) bool {
 	return true
 }
 
+// lifts returns the value the BR_ON_CAST_FAIL ending block id leaves on top
+// of what the block carries, cast on the hit edge, when its edges carry no
+// args.
+func (e *emitter) lifts(id int) (ssa.Value, bool) {
+	term := e.terms[id]
+	if term.Term != ssa.TermBrIf || !e.fused[term.Args[0]] || len(term.Edges[0].Args) > 0 {
+		return ssa.NoValue, false
+	}
+	return e.casts(id), true
+}
+
 // fuses reports whether block id ends in a type test whose branch is a
-// BR_ON_CAST_FAIL: the hit edge carries the tested value on top of the args the
-// miss edge carries, with or without the value itself, and the hit block, which only this branch enters, casts it first to the
-// tested type. It returns the test.
-func (e *emitter) fuses(id int) (ssa.Operation, bool) {
+// BR_ON_CAST_FAIL: the hit block, which only this branch enters, first casts
+// the tested value to the tested type. Either the hit edge carries the value
+// on top of the args the miss edge carries, with or without the value itself,
+// or neither edge carries args, the miss block too is entered by this branch
+// alone, and the branch leaves the value on top of what it carries. It returns
+// the test and the index of the cast in the hit block.
+func (e *emitter) fuses(id int) (ssa.Operation, int, bool) {
 	term, ops := e.terms[id], e.ops[id]
 	if term.Term != ssa.TermBrIf || len(term.Edges) != 2 || len(ops) == 0 {
-		return ssa.Operation{}, false
+		return ssa.Operation{}, 0, false
 	}
 	test := ops[len(ops)-1]
 	hit, miss := term.Edges[0], term.Edges[1]
 	if test.Op != ssa.OpRefTest || test.Results[0] != term.Args[0] || e.uses[term.Args[0]] != 1 ||
-		len(hit.Args) == 0 || len(miss.Args) > len(hit.Args) || hit.Args[len(hit.Args)-1] != test.Args[0] ||
-		!slices.Equal(hit.Args[:len(miss.Args)], miss.Args) ||
-		hit.Block == miss.Block || e.loops[hit.Block] || e.loops[miss.Block] || !slices.Equal(e.function.Pred(hit.Block), []int{id}) {
-		return ssa.Operation{}, false
+		len(miss.Args) > len(hit.Args) || !slices.Equal(hit.Args[:len(miss.Args)], miss.Args) ||
+		hit.Block == miss.Block || e.loops[hit.Block] || e.loops[miss.Block] || !slices.Equal(e.function.Pred(hit.Block), []int{id}) ||
+		len(e.function.Block(hit.Block).Params) != len(hit.Args) || len(e.function.Block(miss.Block).Params) != len(miss.Args) {
+		return ssa.Operation{}, 0, false
 	}
-	params := e.function.Block(hit.Block).Params
-	if len(params) != len(hit.Args) || len(e.function.Block(miss.Block).Params) != len(miss.Args) || e.uses[params[len(params)-1]] != 1 {
-		return ssa.Operation{}, false
+	operand := e.casts(id)
+	if len(hit.Args) > 0 && (hit.Args[len(hit.Args)-1] != test.Args[0] || e.uses[operand] != 1) ||
+		len(hit.Args) == 0 && !slices.Equal(e.function.Pred(miss.Block), []int{id}) {
+		return ssa.Operation{}, 0, false
 	}
-	for _, operation := range e.ops[hit.Block] {
+	for i, operation := range e.ops[hit.Block] {
 		if !e.elided(operation) {
-			return test, operation.Op == ssa.OpRefCast && operation.Args[0] == params[len(params)-1] && operation.Shape.Index == test.Shape.Index
+			return test, i, operation.Op == ssa.OpRefCast && operation.Args[0] == operand && operation.Shape.Index == test.Shape.Index
 		}
 	}
-	return ssa.Operation{}, false
+	return ssa.Operation{}, 0, false
 }
 
-// casts returns the param of block id's hit block that its cast reads.
+// casts returns the value block id's hit block casts: the hit block's last
+// param, or the tested value when the hit edge carries no args.
 func (e *emitter) casts(id int) ssa.Value {
-	params := e.function.Block(e.terms[id].Edges[0].Block).Params
+	hit := e.terms[id].Edges[0]
+	if len(hit.Args) == 0 {
+		return e.ops[id][len(e.ops[id])-1].Args[0]
+	}
+	params := e.function.Block(hit.Block).Params
 	return params[len(params)-1]
 }
 
@@ -1207,7 +1267,7 @@ func (e *emitter) perform(operation ssa.Operation) bool {
 	if !e.load(operation.Args) {
 		return false
 	}
-	if operation.Op == ssa.OpRefCast && e.fused[operation.Args[0]] {
+	if operation.Op == ssa.OpRefCast && e.fused[operation.Results[0]] {
 		// The branch into this block cast the value already.
 		e.stack = e.stack[:len(e.stack)-1]
 		return e.results(operation.Results)

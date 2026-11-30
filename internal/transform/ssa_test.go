@@ -2114,6 +2114,64 @@ func TestSSAPass_Run(t *testing.T) {
 		require.Positive(t, stubs)
 	})
 
+	t.Run("emits br_on_cast_fail in a loop whose tested values are local loads", func(t *testing.T) {
+		o3 := pass.NewPipeline[*ssa.Function]()
+		for _, p := range transform.O3() {
+			o3.Add(p)
+		}
+		any, i64 := types.TypeAny(), types.TypeI64()
+		zero, text := instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.CONST_GET, 1)
+		for name, inits := range map[string][2]instr.Instruction{
+			"i64 operands":    {zero, zero},
+			"a non-i64 left":  {text, zero},
+			"a non-i64 right": {zero, text},
+		} {
+			fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{i64}}).Locals(any, types.TypeI32(), any)
+			head, done, slowA, slowB, over, fail := fn.Label(), fn.Label(), fn.Label(), fn.Label(), fn.Label(), fn.Label()
+			fn.Append(inits[0], instr.MustNew(instr.LOCAL_SET, 0), inits[1], instr.MustNew(instr.LOCAL_SET, 2))
+			fn.Bind(head).Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.I32_GE_S))
+			fn.BrIf(done)
+			fn.Append(instr.MustNew(instr.LOCAL_GET, 0))
+			fn.BrOnCastFail(1, slowA)
+			fn.Append(instr.MustNew(instr.LOCAL_GET, 2))
+			fn.BrOnCastFail(1, slowB)
+			fn.Append(instr.MustNew(instr.I64_ADD_OVF_S))
+			fn.BrIf(over)
+			fn.Append(instr.MustNew(instr.LOCAL_SET, 0),
+				instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_TO_I64_S), instr.MustNew(instr.LOCAL_SET, 2),
+				instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 1))
+			fn.Br(head)
+			fn.Bind(slowB).Append(instr.MustNew(instr.DROP), instr.MustNew(instr.DROP))
+			fn.Br(fail)
+			fn.Bind(slowA).Append(instr.MustNew(instr.DROP))
+			fn.Br(fail)
+			fn.Bind(over).Append(instr.MustNew(instr.DROP))
+			fn.Bind(fail).Append(instr.MustNew(instr.I64_CONST, math.MaxUint64), instr.MustNew(instr.RETURN))
+			fn.Bind(done).Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_CAST, 1), instr.MustNew(instr.RETURN))
+			prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+				program.WithConstants(fn.MustBuild(), types.String("s")), program.WithTypes(types.TypeI32(), i64))
+			require.NoError(t, program.Verify(prog), name)
+			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+
+			got := duplicateConstants(prog)
+			_, err := transform.NewSSAPass(o3, false).Run(pass.NewManager(), got)
+			require.NoError(t, err, name)
+			require.NoError(t, program.Verify(got), name)
+			var emitted []instr.Opcode
+			for _, inst := range instr.Unmarshal(got.Constants[0].(*types.Function).Code) {
+				emitted = append(emitted, inst.Opcode())
+				require.NotEqual(t, instr.REF_TEST, inst.Opcode(), name)
+			}
+			// Each operand is reloaded and cast by the branch; the cast values stay on the stack for the add.
+			require.Contains(t, fmt.Sprint(emitted), strings.Trim(fmt.Sprint([]instr.Opcode{instr.LOCAL_GET, instr.BR_ON_CAST_FAIL, instr.LOCAL_GET, instr.BR_ON_CAST_FAIL, instr.I64_ADD_OVF_S}), "[]"), name)
+			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
+				values, message := executionResult(t, got, opts...)
+				require.Equal(t, wantErr, message, name)
+				require.Equal(t, want, values, name)
+			}
+		}
+	})
+
 	t.Run("emits a branch whose edges carry different args", func(t *testing.T) {
 		i32 := types.TypeI32()
 		builder := func() *types.FunctionBuilder {
