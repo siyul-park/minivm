@@ -6043,6 +6043,96 @@ func TestWithThreshold(t *testing.T) {
 		require.Less(t, entries, float64(n/2))
 	})
 
+	t.Run("passes an i64 stored to an any local to an any parameter boxed", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+
+		// add(a, b) takes the i64 fast path when both operands test i64 and
+		// is unreachable otherwise, so a raw word reaching it traps.
+		anys := &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}
+		add := types.NewFunctionBuilder(anys)
+		over, miss := add.Label(), add.Label()
+		add.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_TEST, 0).Emit(instr.I32_AND).Emit(instr.I32_EQZ).BrIf(miss)
+		add.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_CAST, 0).Emit(instr.I64_ADD_OVF_S).BrIf(over).Emit(instr.RETURN)
+		add.Bind(over).Emit(instr.DROP)
+		add.Bind(miss).Emit(instr.UNREACHABLE)
+
+		// run sums base+i for i in [0, n) into an any accumulator through
+		// add(acc, tmp), tmp an any local set from the i64 local i.
+		run := func(base int64, dynamic bool) *types.Function {
+			params := []types.Type{types.TypeI64()}
+			if dynamic {
+				params = append(params, anys)
+			}
+			r := types.NewFunctionBuilder(&types.FunctionType{Params: params, Returns: []types.Type{types.TypeAny()}})
+			r.Locals(types.TypeI64(), types.TypeAny(), types.TypeAny())
+			i, acc, tmp := uint64(len(params)), uint64(len(params)+1), uint64(len(params)+2)
+			loop, done := r.Label(), r.Label()
+			r.Emit(instr.I64_CONST, 0).Emit(instr.LOCAL_SET, acc)
+			r.Bind(loop)
+			r.Emit(instr.LOCAL_GET, i).Emit(instr.LOCAL_GET, 0).Emit(instr.I64_GE_S).BrIf(done)
+			r.Emit(instr.LOCAL_GET, i).Emit(instr.I64_CONST, uint64(base)).Emit(instr.I64_ADD).Emit(instr.LOCAL_SET, tmp)
+			r.Emit(instr.LOCAL_GET, acc).Emit(instr.LOCAL_GET, tmp)
+			if dynamic {
+				r.Emit(instr.LOCAL_GET, 1)
+			} else {
+				r.Emit(instr.CONST_GET, 0)
+			}
+			r.Emit(instr.CALL).Emit(instr.LOCAL_SET, acc)
+			r.Emit(instr.LOCAL_GET, i).Emit(instr.I64_CONST, 1).Emit(instr.I64_ADD).Emit(instr.LOCAL_SET, i).Br(loop)
+			r.Bind(done).Emit(instr.LOCAL_GET, acc).Emit(instr.RETURN)
+			return r.MustBuild()
+		}
+
+		const n = 2000
+		for _, base := range []struct {
+			name  string
+			value int64
+		}{
+			{"small", 0},
+			{"above 2^48", 1 << 50},
+			{"negative", -(1 << 50)},
+		} {
+			for _, dynamic := range []bool{false, true} {
+				callee := "a constant callee"
+				if dynamic {
+					callee = "a dynamic callee"
+				}
+				t.Run(base.name+" to "+callee, func(t *testing.T) {
+					b := instr.NewBuilder()
+					b.Emit(instr.I64_CONST, n)
+					if dynamic {
+						b.Emit(instr.CONST_GET, 0)
+					}
+					b.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+					code, err := b.Assemble()
+					require.NoError(t, err)
+					prog := program.New(code,
+						program.WithConstants(add.MustBuild(), run(base.value, dynamic)),
+						program.WithTypes(types.TypeI64()))
+
+					want := types.I64(n*base.value + n*(n-1)/2)
+					for _, threshold := range []int{-1, 1} {
+						profiler := prof.New()
+						vm := interp.MustNew(prog, interp.WithThreshold(threshold), interp.WithProfiler(profiler))
+						defer vm.Close()
+						for round := range 10 {
+							require.NoError(t, vm.Run(context.Background()), "threshold=%d round=%d", threshold, round)
+							got, err := vm.Pop()
+							require.NoError(t, err)
+							requireEqualValue(t, want, got, "threshold=%d round=%d", threshold, round)
+							vm.Reset()
+						}
+						vm.Flush()
+						if threshold > 0 {
+							require.Positive(t, nativeEntries(profiler))
+						}
+					}
+					compareNative(t, prog)
+				})
+			}
+		}
+	})
+
 	for _, v := range castValues {
 		for k, name := range castNames {
 			t.Run(fmt.Sprintf("ref.test of %s against %s agrees natively with threaded", v.name, name), func(t *testing.T) {
