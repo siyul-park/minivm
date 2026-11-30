@@ -6014,9 +6014,10 @@ func TestWithThreshold(t *testing.T) {
 			sum.Bind(slowPath).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
 			sum.Bind(join).Emit(instr.RETURN)
 
-			i64c := func(v uint64) func(b *instr.Builder) {
-				return func(b *instr.Builder) { b.Emit(instr.I64_CONST, v) }
+			i64c := func(v int64) func(b *instr.Builder) {
+				return func(b *instr.Builder) { b.Emit(instr.I64_CONST, uint64(v)) }
 			}
+			const inlineLimit = 1 << (types.VBits - 1)
 			for _, tt := range []struct {
 				name  string
 				a, b  func(b *instr.Builder)
@@ -6024,6 +6025,8 @@ func TestWithThreshold(t *testing.T) {
 			}{
 				{"inline operands", i64c(5), i64c(7), false},
 				{"a sum outside the inline range", i64c(1<<60 | 5), i64c(1<<59 | 7), true},
+				{"a sum at the inline minimum", i64c(-inlineLimit), i64c(0), false},
+				{"a sum just above the inline maximum", i64c(inlineLimit - 1), i64c(1), true},
 				{"operands whose sum overflows", i64c(math.MaxInt64), i64c(math.MaxInt64), false},
 				{"an operand that is no i64", i64c(5), func(b *instr.Builder) { b.Emit(instr.F64_CONST, uint64(math.Float64bits(2.5))) }, false},
 			} {
@@ -12674,6 +12677,46 @@ func TestInterpreter_Run(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 1, count)
 		})
+	})
+
+	t.Run("preserves i64 cast values and alias ownership at the inline limits", func(t *testing.T) {
+		const limit int64 = 1 << (types.VBits - 1)
+		for _, tt := range []struct {
+			name   string
+			value  int64
+			inline bool
+		}{
+			{"below the minimum", -limit - 1, false},
+			{"at the minimum", -limit, true},
+			{"at the maximum", limit - 1, true},
+			{"above the maximum", limit, false},
+		} {
+			code := []instr.Instruction{instr.MustNew(instr.I64_CONST, uint64(tt.value))}
+			if tt.inline {
+				// Force an inline-sized value to start in a mutable cell.
+				code = append(code, instr.MustNew(instr.REF_NEW))
+			}
+			code = append(code, instr.MustNew(instr.DUP), instr.MustNew(instr.REF_CAST, 0))
+			prog := program.New(code, program.WithTypes(types.TypeI64()))
+			require.NoError(t, program.Verify(prog), tt.name)
+			vm := interp.MustNew(prog, interp.WithThreshold(-1))
+			t.Cleanup(func() { _ = vm.Close() })
+			require.NoError(t, vm.Run(t.Context()), tt.name)
+
+			word, err := vm.Peek(0)
+			require.NoError(t, err, tt.name)
+			alias, err := vm.Peek(1)
+			require.NoError(t, err, tt.name)
+			require.Equal(t, types.KindRef, alias.Kind(), tt.name)
+			require.Equal(t, types.I64(tt.value), vm.Heap().At(alias.Ref()), tt.name)
+			if tt.inline {
+				require.Equal(t, types.BoxI64(tt.value), word, tt.name)
+				require.Equal(t, 1, vm.Heap().Count(alias.Ref()), tt.name)
+			} else {
+				require.Equal(t, alias, word, tt.name)
+				require.Equal(t, 2, vm.Heap().Count(alias.Ref()), tt.name)
+			}
+		}
 	})
 
 	t.Run("runs every program standalone and fused", func(t *testing.T) {

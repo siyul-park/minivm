@@ -2006,6 +2006,46 @@ func TestSSAPass_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("preserves a scalar cast that can trap even when its result is dropped", func(t *testing.T) {
+		i32 := types.TypeI32()
+		fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{i32}}).
+			Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_ADD).Emit(instr.DROP).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 1).Emit(instr.DROP).
+			Emit(instr.I32_CONST, 42).Emit(instr.RETURN).MustBuild()
+
+		for _, tt := range []struct {
+			name    string
+			value   types.Value
+			wantErr error
+		}{
+			{"matching value", types.I64(7), nil},
+			{"wrong scalar kind", types.I32(7), interp.ErrTypeMismatch},
+			{"null", types.Null, interp.ErrTypeMismatch},
+		} {
+			prog := program.New([]instr.Instruction{
+				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+			}, program.WithConstants(tt.value, fn), program.WithTypes(i32, types.TypeI64()))
+			require.NoError(t, program.Verify(prog), tt.name)
+			optimized := duplicateConstants(prog)
+			_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewManager(), optimized)
+			require.NoError(t, err, tt.name)
+			require.NoError(t, program.Verify(optimized), tt.name)
+			require.NotEqual(t, fn.Code, optimized.Constants[1].(*types.Function).Code, tt.name)
+
+			vm := interp.MustNew(optimized, interp.WithThreshold(-1))
+			t.Cleanup(func() { _ = vm.Close() })
+			err = vm.Run(t.Context())
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr, tt.name)
+				continue
+			}
+			require.NoError(t, err, tt.name)
+			got, err := vm.Pop()
+			require.NoError(t, err, tt.name)
+			require.Equal(t, types.I32(42), got, tt.name)
+		}
+	})
+
 	t.Run("leaves a function it cannot express unchanged", func(t *testing.T) {
 		body := func(is ...instr.Instruction) *types.Function {
 			return types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).

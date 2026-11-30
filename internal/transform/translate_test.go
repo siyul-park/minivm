@@ -2,6 +2,7 @@ package transform_test
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"unsafe"
@@ -614,6 +615,40 @@ blk0: ()
 			}
 		}
 		require.Equal(t, 1, joins)
+	})
+
+	t.Run("boxes both incoming values when different scalar kinds join", func(t *testing.T) {
+		fn := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeAny()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				floating, join := b.Label(), b.Label()
+				b.Emit(instr.LOCAL_GET, 0).BrIf(floating)
+				b.Emit(instr.I32_CONST, 42).Br(join)
+				b.Bind(floating).Emit(instr.F64_CONST, math.Float64bits(2.5))
+				b.Bind(join).Emit(instr.RETURN)
+			}),
+		}
+		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(out))
+
+		var incoming []ssa.Type
+		for id := range out.Len() {
+			block := out.Block(id)
+			for _, op := range block.Operations {
+				if op.Op != ssa.OpBox {
+					continue
+				}
+				incoming = append(incoming, out.Type(op.Args[0]))
+				require.Len(t, block.Terminator.Edges, 1)
+				edge := block.Terminator.Edges[0]
+				require.Equal(t, op.Results, edge.Args)
+				params := out.Block(edge.Block).Params
+				require.Len(t, params, 1)
+				require.Equal(t, ssa.TypeRef, out.Type(params[0]))
+			}
+		}
+		require.ElementsMatch(t, []ssa.Type{ssa.TypeI32, ssa.TypeF64}, incoming)
 	})
 
 	t.Run("boxes fall-through scalars at the span's end, each state holding the boxes before it", func(t *testing.T) {
