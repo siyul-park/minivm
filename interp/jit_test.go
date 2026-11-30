@@ -23,8 +23,6 @@ import (
 type mapKey struct {
 	kind  types.Type
 	shift uint64
-	// wide spreads an i64 key beyond the 49 bits a boxed i64 holds inline.
-	wide bool
 }
 
 // castCase is one operand cast to one reference type: threaded casts it when
@@ -1601,9 +1599,6 @@ func (k mapKey) emit(b *instr.Builder, mul, space uint64) {
 	}
 	if k.kind.Kind() == types.KindI64 {
 		b.Emit(instr.I32_TO_I64_S)
-	}
-	if k.wide {
-		b.Emit(instr.I64_CONST, 1<<50+3).Emit(instr.I64_MUL)
 	}
 	switch k.kind.Kind() {
 	case types.KindF32:

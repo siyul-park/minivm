@@ -3587,6 +3587,32 @@ func TestWithHeapLimit(t *testing.T) {
 		require.NoError(t, i.Release(reused))
 	})
 
+	t.Run("reads a map key beyond the inline range natively where threaded reads it", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+
+		typ := types.NewMapType(types.TypeI64(), types.TypeI32())
+		prog := mapProgramFrom(t, typ, func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 8).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 1<<50).Emit(instr.I32_CONST, 7).Emit(instr.MAP_SET)
+		}, 3000, nil, nil, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 1<<50).Emit(instr.MAP_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+		})
+		limit := fits(t, prog)
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler), interp.WithHeapLimit(limit))
+		defer vm.Close()
+		warm(t, vm, profiler)
+		vm.Flush()
+		entered := nativeEntries(profiler)
+		require.NoError(t, vm.Run(context.Background()))
+		vm.Flush()
+		require.Greater(t, nativeEntries(profiler), entered)
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(7*3000*1000+1), got)
+	})
+
 	t.Run("fails a native STRUCT_NEW_DEFAULT where threaded fails", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		prog := links(t, 2000, -1, true)
@@ -11231,17 +11257,15 @@ func TestWithThreshold(t *testing.T) {
 			key   types.Type
 			shift uint64
 			space uint64
-			wide  bool
 		}{
-			{"i1", types.TypeI1(), 0, 2, false},
-			{"i8 with negative keys", types.TypeI8(), 30, 61, false},
-			{"i32", types.TypeI32(), 0, 61, false},
-			{"i64", types.TypeI64(), 0, 61, false},
-			{"i64 beyond the inline range", types.TypeI64(), 0, 61, true},
+			{"i1", types.TypeI1(), 0, 2},
+			{"i8 with negative keys", types.TypeI8(), 30, 61},
+			{"i32", types.TypeI32(), 0, 61},
+			{"i64", types.TypeI64(), 0, 61},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				typ := types.NewMapType(tt.key, types.TypeI32())
-				prog := mapProgram(t, typ, 128, 3000, nil, nil, mapBody(mapKey{tt.key, tt.shift, tt.wide}, tt.space, identity, identity))
+				prog := mapProgram(t, typ, 128, 3000, nil, nil, mapBody(mapKey{tt.key, tt.shift}, tt.space, identity, identity))
 				exits := compareNative(t, prog)
 				require.LessOrEqual(t, exits["bridge"], float64(rehashes(128, 3000, 61)), "only a rehash bridges")
 				require.Zero(t, exits["deopt"])
@@ -11255,7 +11279,7 @@ func TestWithThreshold(t *testing.T) {
 		for _, key := range []types.Type{types.TypeF32(), types.TypeF64()} {
 			t.Run(key.String(), func(t *testing.T) {
 				typ := types.NewMapType(key, types.TypeI32())
-				prog := mapProgram(t, typ, 128, 3000, nil, nil, mapBody(mapKey{key, 15, false}, 31, identity, identity))
+				prog := mapProgram(t, typ, 128, 3000, nil, nil, mapBody(mapKey{key, 15}, 31, identity, identity))
 				exits := compareNative(t, prog)
 				require.LessOrEqual(t, exits["bridge"], float64(rehashes(128, 3000, 61)), "only a rehash bridges")
 				require.Zero(t, exits["deopt"])
@@ -11591,7 +11615,7 @@ func TestWithThreshold(t *testing.T) {
 			program.WithTypes(types.TypeI64())))
 	})
 
-	t.Run("bridges a get of a wide i64 key whose any value holds a scalar as threaded does", func(t *testing.T) {
+	t.Run("reads a wide i64 key whose any value holds a scalar natively as threaded does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
 		typ := types.NewMapType(types.TypeI64(), types.TypeAny())
@@ -11602,18 +11626,74 @@ func TestWithThreshold(t *testing.T) {
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 1<<60).Emit(instr.MAP_GET).Emit(instr.LOCAL_SET, 3)
 			b.Emit(instr.LOCAL_GET, 3).Emit(instr.REF_TEST, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
 		}, types.TypeI64())
-		require.Greater(t, compareNative(t, prog)["bridge"], 0.0)
+		require.Zero(t, compareNative(t, prog)["bridge"])
 	})
 
-	t.Run("bridges an i64 map key beyond the inline range and serves it as threaded does", func(t *testing.T) {
+	t.Run("runs map operations natively for an i64 key beyond the inline range", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
-		typ := types.NewMapType(types.TypeI64(), types.TypeI32())
-		bridges := func(wide bool) float64 {
-			prog := mapProgram(t, typ, 128, 3000, nil, nil, mapBody(mapKey{types.TypeI64(), 0, wide}, 61, identity, identity))
-			return compareNative(t, prog)["bridge"]
+		// Wide keys beside inline ones at both edges of the inline range.
+		keys := []uint64{
+			1 << 50, -(1 << 50) & (1<<64 - 1), 0x7FFC000000000001, 0xFFFC000000000001,
+			1<<48 - 1, -(1 << 48) & (1<<64 - 1), 5, -5 & (1<<64 - 1),
 		}
-		require.Greater(t, bridges(true), bridges(false), "a wide key leaves native code for the interpreter")
+		const absent = 1 << 51
+		for _, tt := range []struct {
+			name string
+			key  types.Type
+			cell bool
+		}{
+			{"i64 map", types.TypeI64(), false},
+			{"any map with an i64 operand", types.TypeAny(), false},
+			{"any map with an I64 cell operand", types.TypeAny(), true},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				typ := types.NewMapType(tt.key, types.TypeI32())
+				push := func(b *instr.Builder, k uint64) {
+					b.Emit(instr.I64_CONST, k)
+					if tt.cell {
+						b.Emit(instr.LOCAL_SET, 3).Emit(instr.LOCAL_GET, 3)
+					}
+				}
+				prog := mapProgramFrom(t, typ, func(b *instr.Builder) {
+					b.Emit(instr.I32_CONST, 8).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+					for _, k := range keys {
+						b.Emit(instr.LOCAL_GET, 0)
+						push(b, k)
+						b.Emit(instr.I32_CONST, 7).Emit(instr.MAP_SET)
+					}
+				}, 3000, nil, []types.Type{types.TypeAny()}, func(b *instr.Builder) {
+					skip := b.Label()
+					for _, k := range append(keys, absent) {
+						b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0)
+						push(b, k)
+						b.Emit(instr.MAP_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+						b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0)
+						push(b, k)
+						b.Emit(instr.MAP_LOOKUP).Emit(instr.I32_ADD).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+						b.Emit(instr.LOCAL_GET, 0)
+						push(b, k)
+						b.Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_SET)
+						b.Emit(instr.LOCAL_GET, 0)
+						push(b, absent+1)
+						b.Emit(instr.MAP_DELETE)
+					}
+					b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 100).Emit(instr.I32_NE).BrIf(skip)
+					for _, k := range keys {
+						b.Emit(instr.LOCAL_GET, 0)
+						push(b, k)
+						b.Emit(instr.MAP_DELETE)
+						b.Emit(instr.LOCAL_GET, 0)
+						push(b, k)
+						b.Emit(instr.I32_CONST, 9).Emit(instr.MAP_SET)
+					}
+					b.Bind(skip)
+				})
+				exits := compareNative(t, prog)
+				require.LessOrEqual(t, exits["bridge"], float64(2*len(keys)+1), "only inserts bridge")
+				require.Zero(t, exits["deopt"])
+			})
+		}
 	})
 
 	t.Run("lists map keys in insertion order natively", func(t *testing.T) {
@@ -11670,7 +11750,7 @@ func TestWithThreshold(t *testing.T) {
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				typ := types.NewMapType(types.TypeI32(), tt.elem)
-				prog := mapProgram(t, typ, 128, 3000, nil, nil, mapBody(mapKey{types.TypeI32(), 0, false}, 61, tt.in, tt.out))
+				prog := mapProgram(t, typ, 128, 3000, nil, nil, mapBody(mapKey{types.TypeI32(), 0}, 61, tt.in, tt.out))
 				exits := compareNative(t, prog)
 				require.LessOrEqual(t, exits["bridge"], float64(rehashes(128, 3000, 61)), "only a rehash bridges")
 			})
@@ -11683,7 +11763,7 @@ func TestWithThreshold(t *testing.T) {
 		typ := types.NewMapType(types.TypeI32(), types.TypeI64())
 		in := func(b *instr.Builder) { b.Emit(instr.I32_TO_I64_S).Emit(instr.I64_CONST, 1<<50+5).Emit(instr.I64_MUL) }
 		out := func(b *instr.Builder) { b.Emit(instr.I64_CONST, 1<<50+5).Emit(instr.I64_DIV_S).Emit(instr.I64_TO_I32) }
-		prog := mapProgram(t, typ, 128, 3000, nil, nil, mapBody(mapKey{types.TypeI32(), 0, false}, 61, in, out))
+		prog := mapProgram(t, typ, 128, 3000, nil, nil, mapBody(mapKey{types.TypeI32(), 0}, 61, in, out))
 		compareNative(t, prog)
 	})
 
@@ -11702,7 +11782,7 @@ func TestWithThreshold(t *testing.T) {
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				typ := types.NewMapType(types.TypeI32(), tt.elem)
-				key := mapKey{types.TypeI32(), 0, false}
+				key := mapKey{types.TypeI32(), 0}
 				prog := mapProgram(t, typ, 128, 3000, []types.Value{types.String("a"), types.String("bb")}, []types.Type{tt.elem}, func(b *instr.Builder) {
 					skip, hit, next := b.Label(), b.Label(), b.Label()
 					b.Emit(instr.LOCAL_GET, 0)
@@ -11750,7 +11830,7 @@ func TestWithThreshold(t *testing.T) {
 				typ := types.NewMapType(tt.key, types.TypeI32())
 				prog := mapProgramFrom(t, typ, func(b *instr.Builder) {
 					b.Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_SET, 0)
-				}, 3000, []types.Value{tt.actual}, nil, mapBody(mapKey{tt.key, 0, false}, 61, identity, identity))
+				}, 3000, []types.Value{tt.actual}, nil, mapBody(mapKey{tt.key, 0}, 61, identity, identity))
 				exits := compareNative(t, prog)
 				require.Positive(t, exits["deopt"], "the guard refutes")
 			})
