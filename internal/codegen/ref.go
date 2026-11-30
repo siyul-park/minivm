@@ -165,7 +165,7 @@ func refCast() jen.Code {
 // branches.
 func brOnCastFail() jen.Code {
 	advance := width(instr.BR_ON_CAST_FAIL)
-	taken := func(spent ...jen.Code) jen.Code {
+	edge := func(spent ...jen.Code) jen.Code {
 		miss := append([]jen.Code{
 			jen.Id("f").Op(":=").Id("i").Dot("fr"),
 			jen.Id("f").Dot("ip").Op("+=").Id("offset").Op("+").Lit(advance),
@@ -175,13 +175,15 @@ func brOnCastFail() jen.Code {
 			castSwitch(append(miss, jen.Return())...),
 			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance)))
 	}
-	return typeAt(
+	return threaderFunc(
+		u16("idx", jen.Id("c").Dot("ip")),
+		jen.Id("offset").Op(":=").Qual(instrPkg, "ParseI16").Call(jen.Id("c").Dot("code"), jen.Id("c").Dot("ip").Op("+").Lit(3)),
+		jen.Id("c").Dot("ip").Op("+=").Lit(advance),
+		jen.If(jen.Id("idx").Op(">=").Id("len").Call(jen.Id("c").Dot("types"))).Block(jen.Return(closure(jen.Panic(jen.Id("ErrSegmentationFault"))))),
 		jen.Id("typ").Op(":=").Id("c").Dot("types").Index(jen.Id("idx")),
 		jen.Id("unboxed").Op(":=").Id("typ").Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef"),
-		jen.Id("offset").Op(":=").Qual(instrPkg, "ParseI16").Call(jen.Id("c").Dot("code"), jen.Id("c").Dot("ip")),
-		jen.Id("c").Dot("ip").Op("+=").Lit(2),
-		jen.If(jen.Id("offset").Op("+").Lit(advance).Op("<=").Lit(0)).Block(taken(spend(nil))),
-		taken(),
+		jen.If(jen.Id("offset").Op("+").Lit(advance).Op("<=").Lit(0)).Block(edge(spend(nil))),
+		edge(),
 	)
 }
 

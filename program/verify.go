@@ -35,10 +35,6 @@ type checker struct {
 
 	slot    int
 	returns int
-
-	// taken is the stack a BR_ON_CAST_FAIL branch carries, the one before its
-	// cast; step sets it and flow reads it for the block that ends there.
-	taken *stack
 }
 
 // block is one node of the control-flow graph: a maximal straight-line run of
@@ -457,8 +453,7 @@ func (c *checker) flow(blocks []*block) error {
 		work = work[:len(work)-1]
 
 		st := entries[i].clone()
-		c.taken = nil
-		done, err := c.exec(blocks[i], st)
+		taken, done, err := c.exec(blocks[i], st)
 		if err != nil {
 			return err
 		}
@@ -481,13 +476,13 @@ func (c *checker) flow(blocks []*block) error {
 			return nil
 		}
 		target := -1
-		if c.taken != nil {
+		if taken != nil {
 			_, ip := c.last(blocks[i])
 			target = instr.Targets(c.code, ip)[0]
 		}
 		for _, s := range blocks[i].succs {
 			if blocks[s].start == target {
-				if err := edge(s, c.taken); err != nil {
+				if err := edge(s, taken); err != nil {
 					return err
 				}
 				if s != i+1 {
@@ -503,24 +498,28 @@ func (c *checker) flow(blocks []*block) error {
 }
 
 // exec simulates one block's stack effect, returning done when an
-// indeterminate op halts the dataflow.
-func (c *checker) exec(b *block, st *stack) (bool, error) {
+// indeterminate op halts the dataflow. A block ending in BR_ON_CAST_FAIL also
+// returns the stack its branch edge carries: the one before the cast.
+func (c *checker) exec(b *block, st *stack) (taken *stack, done bool, err error) {
 	for ip := b.start; ip < b.end; {
 		op := instr.Opcode(c.code[ip])
+		if op == instr.BR_ON_CAST_FAIL {
+			taken = st.clone()
+		}
 		done, err := c.step(st, instr.Instruction(c.code[ip:]), op, ip)
 		if err != nil {
-			return false, err
+			return nil, false, err
 		}
 		if done {
-			return true, nil
+			return nil, true, nil
 		}
 		if op == instr.RETURN || op == instr.RETURN_CALL || op == instr.UNREACHABLE || op == instr.THROW {
-			return false, nil
+			return nil, false, nil
 		}
 		width, _ := c.width(ip)
 		ip += width
 	}
-	return false, nil
+	return taken, false, nil
 }
 
 // step applies one instruction's effect to st. Most opcodes use the fixed stack
@@ -535,7 +534,6 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 		if st.len() == 0 {
 			return false, c.fail(ip, op, ErrStackUnderflow)
 		}
-		c.taken = st.clone()
 		st.pop()
 		st.push(slot{kind: anyKind})
 		return false, nil

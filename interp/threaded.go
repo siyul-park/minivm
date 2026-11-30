@@ -123644,17 +123644,16 @@ var (
 		},
 		instr.BR_ON_CAST_FAIL: func(c *threader) func(i *Interpreter) {
 			v0 := int(*(*uint16)(unsafe.Pointer(&c.code[c.ip+1])))
-			c.ip += 3
+			v1 := instr.ParseI16(c.code, c.ip+3)
+			c.ip += 5
 			if v0 >= len(c.types) {
 				return func(i *Interpreter) {
 					panic(ErrSegmentationFault)
 				}
 			}
-			v1 := c.types[v0]
-			v2 := v1.Kind() != types.KindRef
-			v3 := instr.ParseI16(c.code, c.ip)
-			c.ip += 2
-			if v3+5 <= 0 {
+			v2 := c.types[v0]
+			v3 := v2.Kind() != types.KindRef
+			if v1+5 <= 0 {
 				return func(i *Interpreter) {
 					if i.sp == 0 {
 						panic(ErrStackUnderflow)
@@ -123664,9 +123663,9 @@ var (
 					case types.KindRef:
 						v4 := v0.Ref()
 						v5 := i.heap.At(v4)
-						if !v1.Cast(v5.Type()) {
+						if !v2.Cast(v5.Type()) {
 							v0 := i.fr
-							v0.ip += v3 + 5
+							v0.ip += v1 + 5
 							if i.heat > 0 {
 								i.heat--
 								if i.heat == 0 {
@@ -123675,16 +123674,16 @@ var (
 							}
 							return
 						}
-						if v2 {
+						if v3 {
 							if v0, v1 := v5.(types.I64); !v1 || types.IsBoxable(int64(v0)) {
 								i.stack[i.sp-1] = i.box(v5)
 								i.heap.Dec(v4)
 							}
 						}
 					default:
-						if !v1.Cast(v0.Type()) {
+						if !v2.Cast(v0.Type()) {
 							v0 := i.fr
-							v0.ip += v3 + 5
+							v0.ip += v1 + 5
 							if i.heat > 0 {
 								i.heat--
 								if i.heat == 0 {
@@ -123706,21 +123705,21 @@ var (
 				case types.KindRef:
 					v4 := v0.Ref()
 					v5 := i.heap.At(v4)
-					if !v1.Cast(v5.Type()) {
+					if !v2.Cast(v5.Type()) {
 						v0 := i.fr
-						v0.ip += v3 + 5
+						v0.ip += v1 + 5
 						return
 					}
-					if v2 {
+					if v3 {
 						if v0, v1 := v5.(types.I64); !v1 || types.IsBoxable(int64(v0)) {
 							i.stack[i.sp-1] = i.box(v5)
 							i.heap.Dec(v4)
 						}
 					}
 				default:
-					if !v1.Cast(v0.Type()) {
+					if !v2.Cast(v0.Type()) {
 						v0 := i.fr
-						v0.ip += v3 + 5
+						v0.ip += v1 + 5
 						return
 					}
 				}
