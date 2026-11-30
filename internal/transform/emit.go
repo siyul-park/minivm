@@ -728,6 +728,9 @@ func (e *emitter) walk() bool {
 	for _, i := range e.exits {
 		stub, miss, drops := len(e.code), e.fixes[i].block, e.fixes[i].index
 		e.floor = stub
+		if e.tracked {
+			e.at = e.sources[e.fixes[i].at]
+		}
 		for range drops {
 			e.write(instr.DROP)
 		}

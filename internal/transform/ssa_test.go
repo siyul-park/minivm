@@ -2072,6 +2072,48 @@ func TestSSAPass_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("gives the miss stub of br_on_cast_fail the source of the branch", func(t *testing.T) {
+		any, i64 := types.TypeAny(), types.TypeI64()
+		fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{any, any}, Returns: []types.Type{i64}})
+		slowA, slowB, over, out := fn.Label(), fn.Label(), fn.Label(), fn.Label()
+		// The sum is dead: only a function the pass accepts loses it.
+		fn.Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.DROP),
+			instr.MustNew(instr.LOCAL_GET, 0))
+		fn.BrOnCastFail(1, slowA)
+		fn.Append(instr.MustNew(instr.LOCAL_GET, 1))
+		fn.BrOnCastFail(1, slowB)
+		fn.Append(instr.MustNew(instr.I64_ADD_OVF_S))
+		fn.BrIf(over)
+		fn.Append(instr.MustNew(instr.RETURN))
+		fn.Bind(slowB).Append(instr.MustNew(instr.DROP), instr.MustNew(instr.DROP))
+		fn.Br(out)
+		fn.Bind(slowA).Append(instr.MustNew(instr.DROP))
+		fn.Br(out)
+		fn.Bind(over).Append(instr.MustNew(instr.DROP))
+		fn.Bind(out).Append(instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.RETURN))
+		fast := fn.MustBuild()
+		fast.Positions = positioned(fast.Code, 0)
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 1), instr.MustNew(instr.I64_CONST, 2), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+			program.WithConstants(fast), program.WithTypes(types.TypeI32(), i64))
+		require.NoError(t, program.Verify(prog))
+
+		_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewManager(), prog)
+		require.NoError(t, err)
+		require.NoError(t, program.Verify(prog))
+		got := prog.Constants[0].(*types.Function)
+		var stubs int
+		for ip := 0; ip < len(got.Code); ip += instr.Instruction(got.Code[ip:]).Width() {
+			if instr.Instruction(got.Code[ip:]).Opcode() != instr.BR_ON_CAST_FAIL {
+				continue
+			}
+			target := instr.Targets(got.Code, ip)[0]
+			if instr.Instruction(got.Code[target:]).Opcode() == instr.DROP && target > ip && instr.Find(got.Positions, target) == instr.Find(got.Positions, ip) {
+				stubs++
+			}
+		}
+		require.Positive(t, stubs)
+	})
+
 	t.Run("emits a branch whose edges carry different args", func(t *testing.T) {
 		i32 := types.TypeI32()
 		builder := func() *types.FunctionBuilder {
