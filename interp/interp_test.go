@@ -5964,6 +5964,27 @@ func TestWithThreshold(t *testing.T) {
 				}
 			}
 
+			t.Run("an owned operand", func(t *testing.T) {
+				for _, tt := range []struct {
+					name  string
+					load  func(b *instr.Builder)
+					value types.Value
+				}{
+					{"a hit", cell, types.I64(9)},
+					{"a miss", nil, types.String("hello")},
+				} {
+					t.Run(tt.name, func(t *testing.T) {
+						compareNative(t, build(tt.load, tt.value, func(b *instr.Builder) {
+							miss, join := b.Label(), b.Label()
+							b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.SELECT).BrOnCastFail(3, miss)
+							fold(b, 3)
+							b.Br(join)
+							b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 99).Bind(join)
+						}))
+					})
+				}
+			})
+
 			t.Run("a miss back edge", func(t *testing.T) {
 				b := instr.NewBuilder()
 				start, back, more, cast := b.Label(), b.Label(), b.Label(), b.Label()

@@ -3,6 +3,7 @@ package transform_test
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"unsafe"
@@ -616,7 +617,11 @@ blk0: ()
 			require.Len(t, hit.Args, len(miss.Args))
 			require.Equal(t, ssa.TypeRef, out.Type(miss.Args[len(miss.Args)-1]))
 			require.Equal(t, ssa.TypeRef, out.Type(hit.Args[len(hit.Args)-1]))
-			require.Contains(t, ssa.Format(out), "ref.cast")
+			cast := func(edge ssa.Edge) bool {
+				return slices.ContainsFunc(out.Block(edge.Block).Operations, func(o ssa.Operation) bool { return o.Op == ssa.OpRefCast })
+			}
+			require.True(t, cast(hit))
+			require.False(t, cast(miss))
 		}
 		require.Equal(t, 2, branches)
 

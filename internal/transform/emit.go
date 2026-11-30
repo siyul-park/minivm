@@ -38,6 +38,8 @@ type emitter struct {
 	produced map[ssa.Value]bool
 	used     map[ssa.Value]int
 	refs     map[ssa.Value]types.Type
+	fused    map[ssa.Value]bool
+	exits    []int
 
 	locals []types.Type
 	code   []instr.Instruction
@@ -60,6 +62,9 @@ type fix struct {
 	at      int
 	operand int
 	block   int
+	// index is the instruction a fix with a negative block targets, or, for a
+	// BR_ON_CAST_FAIL, the operands its miss target takes fewer than the branch leaves.
+	index int
 }
 
 // emission is the bytecode emit wrote for a function: its code, the locals the
@@ -689,6 +694,13 @@ func (e *emitter) walk() bool {
 	e.code, e.sources, e.fixes, e.needed = nil, nil, nil, ssa.NoValue
 	e.used, e.settled = map[ssa.Value]int{}, map[ssa.Value]bool{}
 	e.starts = make([]int, e.function.Len())
+	e.fused, e.exits = map[ssa.Value]bool{}, nil
+	for id := range e.function.Len() {
+		// A cast result's param that a local holds would receive the cast value.
+		if test, ok := e.fuses(id); ok && e.after[id] == e.terms[id].Edges[0].Block && !e.homed[e.casts(id)] && (!e.module || len(e.terms[id].Edges[1].Args) == len(e.terms[id].Edges[0].Args)) {
+			e.fused[test.Results[0]], e.fused[e.casts(id)] = true, true
+		}
+	}
 	for _, id := range e.order {
 		e.starts[id], e.floor = len(e.code), len(e.code)
 		e.at = e.function.Block(id).Source()
@@ -710,6 +722,17 @@ func (e *emitter) walk() bool {
 		if !e.close(id) {
 			return false
 		}
+	}
+	// A branch that leaves the operand beneath its miss target, which drops it,
+	// goes through a stub placed after all the blocks.
+	for _, i := range e.exits {
+		stub, miss, drops := len(e.code), e.fixes[i].block, e.fixes[i].index
+		e.floor = stub
+		for range drops {
+			e.write(instr.DROP)
+		}
+		e.branch(instr.BR, miss)
+		e.fixes[i].block, e.fixes[i].index = -1, stub
 	}
 	return true
 }
@@ -817,12 +840,6 @@ func (e *emitter) consumer(id, root int) (int, []ssa.Value) {
 	return next, args[:at]
 }
 
-// elided reports whether the walk emits nothing for operation: a value it
-// rematerializes at each use, or one nothing reads.
-func (e *emitter) elided(operation ssa.Operation) bool {
-	return (operation.Op == ssa.OpConst || operation.Op == ssa.OpLoad) && (e.remat[operation.Results[0]] || e.uses[operation.Results[0]] == 0)
-}
-
 // layout orders the blocks for emission: block 0 first, then, after a branch
 // whose condition is not an exact-inverse comparison, its fall-through
 // successor, else the lowest block not yet placed. A comparison with an
@@ -875,11 +892,16 @@ func (e *emitter) layout() {
 // stays in the loop falls through so an iteration takes the back edge alone.
 func (e *emitter) following(id int, placed []bool) int {
 	term := e.terms[id]
+	if term.Term == ssa.TermJump && !e.loops[term.Edges[0].Block] && len(e.function.Pred(term.Edges[0].Block)) == 1 && !placed[term.Edges[0].Block] {
+		return term.Edges[0].Block
+	}
 	if term.Term != ssa.TermBrIf || len(term.Edges) != 2 {
 		return -1
 	}
 	next := term.Edges[1].Block
-	if e.inverts(id) {
+	if _, ok := e.fuses(id); ok {
+		next = term.Edges[0].Block
+	} else if e.inverts(id) {
 		body := e.bodies[id]
 		inside := [2]bool{body[term.Edges[0].Block], body[term.Edges[1].Block]}
 		switch {
@@ -1013,6 +1035,19 @@ func (e *emitter) close(id int) bool {
 		e.stack = e.stack[:len(e.stack)-len(moves)]
 		e.leave(id, edge.Block)
 	case ssa.TermBrIf, ssa.TermBrTable:
+		if term.Term == ssa.TermBrIf && e.fused[term.Args[0]] {
+			if !e.carry(term.Edges[0].Args) {
+				return false
+			}
+			test, _ := e.fuses(id)
+			e.write(instr.BR_ON_CAST_FAIL, uint64(test.Shape.Index), 0)
+			drops := len(term.Edges[0].Args) - len(term.Edges[1].Args)
+			e.fixes = append(e.fixes, fix{at: len(e.code) - 1, operand: 1, block: term.Edges[1].Block, index: drops})
+			if drops > 0 {
+				e.exits = append(e.exits, len(e.fixes)-1)
+			}
+			return true
+		}
 		wide, ok := widest(term.Edges)
 		if !ok || !e.carry(append(append(slices.Clone(term.Edges[wide].Args), e.carried(id)...), term.Args[0])) {
 			return false
@@ -1062,6 +1097,50 @@ func (e *emitter) close(id int) bool {
 		return false
 	}
 	return true
+}
+
+// fuses reports whether block id ends in a type test whose branch is a
+// BR_ON_CAST_FAIL: the hit edge carries the tested value on top of the args the
+// miss edge carries, with or without the value itself, and the hit block, which only this branch enters, casts it first to the
+// tested type. It returns the test.
+func (e *emitter) fuses(id int) (ssa.Operation, bool) {
+	term, ops := e.terms[id], e.ops[id]
+	if term.Term != ssa.TermBrIf || len(term.Edges) != 2 || len(ops) == 0 {
+		return ssa.Operation{}, false
+	}
+	test := ops[len(ops)-1]
+	hit, miss := term.Edges[0], term.Edges[1]
+	if test.Op != ssa.OpRefTest || test.Results[0] != term.Args[0] || e.uses[term.Args[0]] != 1 ||
+		len(hit.Args) == 0 || len(miss.Args) > len(hit.Args) || hit.Args[len(hit.Args)-1] != test.Args[0] ||
+		!slices.Equal(hit.Args[:len(miss.Args)], miss.Args) ||
+		hit.Block == miss.Block || e.loops[hit.Block] || e.loops[miss.Block] || !slices.Equal(e.function.Pred(hit.Block), []int{id}) {
+		return ssa.Operation{}, false
+	}
+	params := e.function.Block(hit.Block).Params
+	if len(params) != len(hit.Args) || len(e.function.Block(miss.Block).Params) != len(miss.Args) || e.uses[params[len(params)-1]] != 1 {
+		return ssa.Operation{}, false
+	}
+	for _, operation := range e.ops[hit.Block] {
+		if !e.elided(operation) {
+			return test, operation.Op == ssa.OpRefCast && operation.Args[0] == params[len(params)-1] && operation.Shape.Index == test.Shape.Index
+		}
+	}
+	return ssa.Operation{}, false
+}
+
+// casts returns the param of block id's hit block that its cast reads.
+func (e *emitter) casts(id int) ssa.Value {
+	params := e.function.Block(e.terms[id].Edges[0].Block).Params
+	return params[len(params)-1]
+}
+
+// elided reports whether the walk emits nothing for operation: a value it
+// rematerializes at each use, or one nothing reads.
+func (e *emitter) elided(operation ssa.Operation) bool {
+	if operation.Op == ssa.OpRefTest && e.fused[operation.Results[0]] {
+		return true
+	}
+	return (operation.Op == ssa.OpConst || operation.Op == ssa.OpLoad) && (e.remat[operation.Results[0]] || e.uses[operation.Results[0]] == 0)
 }
 
 // carried returns the values block id's branch leaves on the stack for its
@@ -1124,6 +1203,11 @@ func (e *emitter) fetch(v ssa.Value) bool {
 func (e *emitter) perform(operation ssa.Operation) bool {
 	if !e.load(operation.Args) {
 		return false
+	}
+	if operation.Op == ssa.OpRefCast && e.fused[operation.Args[0]] {
+		// The branch into this block cast the value already.
+		e.stack = e.stack[:len(e.stack)-1]
+		return e.results(operation.Results)
 	}
 	// A value this operation alone consumes off the stack, with a use to
 	// come, is duplicated rather than homed; a later use that is not next on
@@ -1246,7 +1330,9 @@ func (e *emitter) link() ([]byte, []instr.Position, bool) {
 
 	for _, fix := range e.fixes {
 		target := at
-		if fix.block < e.function.Len() {
+		if fix.block < 0 {
+			target = offsets[fix.index]
+		} else if fix.block < e.function.Len() {
 			target = offsets[e.starts[fix.block]]
 		}
 		delta := target - offsets[fix.at] - e.code[fix.at].Width()

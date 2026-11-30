@@ -1,6 +1,8 @@
 package transform
 
 import (
+	"slices"
+
 	"github.com/siyul-park/minivm/analysis"
 	"github.com/siyul-park/minivm/instr"
 )
@@ -76,9 +78,9 @@ func split(code []byte, blocks []*analysis.BasicBlock) ([]span, map[int]int) {
 			continue
 		}
 		next := targets([]int{block.End}, at)
-		spans = append(spans, span{start: ip, end: ip + inst.Width(), cast: true, flow: next, succs: next})
+		spans = append(spans, span{start: ip, end: ip + inst.Width(), cast: true, flow: next, succs: slices.Clone(next)})
 		out := append([]int{len(spans) - 1}, targets(instr.Targets(code, ip), at)...)
-		spans[last[i]].flow, spans[last[i]].succs = out, out
+		spans[last[i]].flow, spans[last[i]].succs = out, slices.Clone(out)
 	}
 	return spans, at
 }

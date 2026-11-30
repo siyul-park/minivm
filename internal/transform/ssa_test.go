@@ -2011,7 +2011,7 @@ func TestSSAPass_Run(t *testing.T) {
 		})
 	}
 
-	t.Run("emits br_on_cast_fail as a type test, a branch and a cast", func(t *testing.T) {
+	t.Run("emits br_on_cast_fail from a type test, a branch and a cast", func(t *testing.T) {
 		any, i64 := types.TypeAny(), types.TypeI64()
 		slow := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{any, any}, Returns: []types.Type{any}}).
 			Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.RETURN)).MustBuild()
@@ -2055,6 +2055,15 @@ func TestSSAPass_Run(t *testing.T) {
 			require.NoError(t, program.Verify(got), name)
 			emitted := got.Constants[0].(*types.Function).Code
 			require.NotEqual(t, before, emitted, name)
+			for _, inst := range instr.Unmarshal(emitted) {
+				require.NotContains(t, []instr.Opcode{instr.REF_TEST, instr.REF_CAST}, inst.Opcode(), name)
+			}
+			var hot []instr.Opcode
+			for _, inst := range instr.Unmarshal(emitted)[:5] {
+				hot = append(hot, inst.Opcode())
+			}
+			// The fast path casts by branching: no stored test, no cast, no reshuffle.
+			require.Equal(t, []instr.Opcode{instr.LOCAL_GET, instr.BR_ON_CAST_FAIL, instr.LOCAL_GET, instr.BR_ON_CAST_FAIL, instr.I64_ADD_OVF_S}, hot, name)
 			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
 				values, message := executionResult(t, got, opts...)
 				require.Equal(t, wantErr, message, name)
