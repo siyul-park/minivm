@@ -5949,6 +5949,88 @@ func TestWithThreshold(t *testing.T) {
 			require.Positive(t, compareNative(t, prog)["bridge"])
 		})
 
+		t.Run("br_on_cast_fail casts and branches natively as threaded does", func(t *testing.T) {
+			for _, v := range values {
+				for k, name := range names {
+					t.Run(v.name+" as "+name, func(t *testing.T) {
+						requireNative(t, build(v.load, v.value, func(b *instr.Builder) {
+							miss, join := b.Label(), b.Label()
+							b.Emit(instr.LOCAL_GET, 0).BrOnCastFail(uint64(k), miss)
+							fold(b, k)
+							b.Br(join)
+							b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 99).Bind(join)
+						}))
+					})
+				}
+			}
+
+			t.Run("a miss back edge", func(t *testing.T) {
+				b := instr.NewBuilder()
+				start, back, more, cast := b.Label(), b.Label(), b.Label(), b.Label()
+				b.Br(start)
+				b.Bind(back).Emit(instr.DROP)
+				b.Bind(start)
+				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_LT_S).BrIf(more)
+				b.Emit(instr.I64_CONST, 0).Br(cast)
+				b.Bind(more).Emit(instr.LOCAL_GET, 0)
+				b.Bind(cast).BrOnCastFail(3, back)
+				b.Emit(instr.DROP).Emit(instr.LOCAL_GET, 1)
+				code, err := b.Assemble()
+				require.NoError(t, err)
+				requireNative(t, program.New(code,
+					program.WithLocals(types.TypeAny(), types.TypeI32()),
+					program.WithTypes(scalars...)))
+			})
+
+			t.Run("adds checked i64 operands and joins a host call on a miss", func(t *testing.T) {
+				anys := &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}
+				slow := types.NewFunctionBuilder(anys)
+				slow.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+				sum := types.NewFunctionBuilder(anys)
+				slowA, slowB, over, join := sum.Label(), sum.Label(), sum.Label(), sum.Label()
+				sum.Emit(instr.LOCAL_GET, 0).BrOnCastFail(3, slowA)
+				sum.Emit(instr.LOCAL_GET, 1).BrOnCastFail(3, slowB)
+				sum.Emit(instr.I64_ADD_OVF_S).BrIf(over).Br(join)
+				call := sum.Label()
+				sum.Bind(slowB).Emit(instr.DROP).Emit(instr.DROP).Br(call)
+				sum.Bind(over).Emit(instr.DROP).Br(call)
+				sum.Bind(slowA).Emit(instr.DROP)
+				sum.Bind(call).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+				sum.Bind(join).Emit(instr.RETURN)
+
+				i64c := func(v int64) func(b *instr.Builder) {
+					return func(b *instr.Builder) { b.Emit(instr.I64_CONST, uint64(v)) }
+				}
+				str := func(b *instr.Builder) { b.Emit(instr.CONST_GET, 2) }
+				null := func(b *instr.Builder) { b.Emit(instr.REF_NULL) }
+				for _, tt := range []struct {
+					name string
+					a, b func(b *instr.Builder)
+				}{
+					{"inline operands", i64c(5), i64c(7)},
+					{"a sum outside the inline range", i64c(1<<60 | 5), i64c(1<<59 | 7)},
+					{"operands whose sum overflows", i64c(math.MaxInt64), i64c(math.MaxInt64)},
+					{"a second operand that is a string", i64c(5), str},
+					{"a first operand that is null", null, i64c(7)},
+				} {
+					t.Run(tt.name, func(t *testing.T) {
+						b := instr.NewBuilder()
+						tt.a(b)
+						tt.b(b)
+						b.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+						code, err := b.Assemble()
+						require.NoError(t, err)
+						exits := compareNative(t, program.New(code,
+							program.WithConstants(slow.MustBuild(), sum.MustBuild(), types.String("x")),
+							program.WithTypes(scalars...)))
+						require.Zero(t, exits["bridge"])
+						require.Zero(t, exits["deopt"])
+					})
+				}
+			})
+		})
+
 		t.Run("accumulates an i64 behind two ref.test", func(t *testing.T) {
 			b := instr.NewBuilder()
 			loop, done := b.Label(), b.Label()
