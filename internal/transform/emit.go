@@ -1013,24 +1013,51 @@ func (e *emitter) close(id int) bool {
 		e.stack = e.stack[:len(e.stack)-len(moves)]
 		e.leave(id, edge.Block)
 	case ssa.TermBrIf, ssa.TermBrTable:
-		if !uniform(term.Edges) || !e.carry(append(append(slices.Clone(term.Edges[0].Args), e.carried(id)...), term.Args[0])) {
+		wide, ok := widest(term.Edges)
+		if !ok || !e.carry(append(append(slices.Clone(term.Edges[wide].Args), e.carried(id)...), term.Args[0])) {
 			return false
 		}
 		e.stack = e.stack[:len(e.stack)-1]
 		if term.Term == ssa.TermBrTable {
+			for _, edge := range term.Edges {
+				if len(edge.Args) != len(term.Edges[wide].Args) {
+					return false
+				}
+			}
 			e.table(term.Edges)
 			return true
 		}
-		last := len(e.code) - 1
-		if last >= e.floor && term.Edges[0].Block == e.after[id] {
-			if inverse, ok := invert(e.code[last].Opcode()); ok {
-				e.code[last] = instr.MustNew(inverse)
-				e.branch(instr.BR_IF, term.Edges[1].Block)
-				return true
-			}
+		extra := len(term.Edges[wide].Args) - len(term.Edges[1-wide].Args)
+		// A back edge, which a branch closing a loop takes, keeps its args beneath
+		// nothing to drop: the loop is left to its locals.
+		if extra != 0 && (term.Edges[0].Block <= id || term.Edges[1].Block <= id) {
+			return false
 		}
-		e.branch(instr.BR_IF, term.Edges[0].Block)
-		e.leave(id, term.Edges[1].Block)
+		// The branch takes the wide edge when the other path must drop what only
+		// that edge carries, else the first edge, unless the second can be taken
+		// by inverting the comparison so the first falls through.
+		taken := 0
+		inverse, invertible := instr.Opcode(0), false
+		if last := len(e.code) - 1; last >= e.floor {
+			inverse, invertible = invert(e.code[last].Opcode())
+		}
+		switch {
+		case extra > 0:
+			taken = wide
+		case term.Edges[0].Block == e.after[id] && invertible:
+			taken = 1
+		}
+		switch {
+		case taken == 1 && invertible:
+			e.code[len(e.code)-1] = instr.MustNew(inverse)
+		case taken == 1:
+			e.write(instr.I32_EQZ)
+		}
+		e.branch(instr.BR_IF, term.Edges[taken].Block)
+		for range extra {
+			e.write(instr.DROP)
+		}
+		e.leave(id, term.Edges[1-taken].Block)
 	default:
 		return false
 	}
@@ -1297,13 +1324,23 @@ func (e *emitter) resolve(v ssa.Value) ssa.Value {
 	}
 }
 
-func uniform(edges []ssa.Edge) bool {
-	for _, edge := range edges[1:] {
-		if !slices.Equal(edge.Args, edges[0].Args) {
-			return false
+// widest returns the index of the edge whose args every edge's args begin:
+// the stack a branch leaves for the edge with the most args holds the others'
+// args beneath what only it carries. For the equal args of a uniform branch it
+// is the first edge.
+func widest(edges []ssa.Edge) (int, bool) {
+	wide := 0
+	for i, edge := range edges {
+		if len(edge.Args) > len(edges[wide].Args) {
+			wide = i
 		}
 	}
-	return true
+	for _, edge := range edges {
+		if !slices.Equal(edges[wide].Args[:len(edge.Args)], edge.Args) {
+			return 0, false
+		}
+	}
+	return wide, true
 }
 
 func local(t ssa.Type) (types.Type, bool) {
