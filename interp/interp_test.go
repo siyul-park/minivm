@@ -3699,6 +3699,152 @@ func TestWithThreshold(t *testing.T) {
 		require.ErrorIs(t, run(0), interp.ErrDivideByZero)
 	})
 
+	t.Run("keeps an any result of a dynamic call across a second dynamic call", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+
+		// f(n, h) = h(n-1) + h(n-2); g(n) = f(n, g). The slow paths are
+		// unreachable: every value stays an i64.
+		src := `.code
+0000:	i64.const 0x0000000000000018
+0009:	const.get 0x0000
+0012:	call
+.constants
+0000:	func(any) any
+	0000:	local.get 0x00
+	0002:	const.get 0x0001
+	0005:	const.get 0x0002
+	0008:	call
+	0009:	return
+0001:	func(any) any
+	0000:	local.get 0x00
+	0002:	const.get 0x0001
+	0005:	const.get 0x0002
+	0008:	call
+	0009:	return
+0002:	func(any, func(any) any) any
+	any
+	any
+	0000:	local.get 0x00
+	0002:	ref.test 0x0000
+	0005:	i32.eqz
+	0006:	br_if L0137
+	0009:	local.get 0x00
+	0011:	ref.cast 0x0000
+	0014:	i64.const 0x0000000000000002
+	0023:	i64.lt_s
+	L0024:
+	0024:	i32.eqz
+	0025:	br_if L0031
+	0028:	local.get 0x00
+	0030:	return
+	L0031:
+	0031:	local.get 0x00
+	0033:	ref.test 0x0000
+	0036:	i32.eqz
+	0037:	br_if L0156
+	0040:	local.get 0x00
+	0042:	ref.cast 0x0000
+	0045:	i64.const 0x0000000000000001
+	0054:	i64.sub_ovf_s
+	0055:	br_if L0155
+	L0058:
+	0058:	local.set 0x02
+	0060:	local.get 0x02
+	0062:	local.get 0x01
+	0064:	call
+	0065:	local.set 0x02
+	0067:	local.get 0x00
+	0069:	ref.test 0x0000
+	0072:	i32.eqz
+	0073:	br_if L0175
+	0076:	local.get 0x00
+	0078:	ref.cast 0x0000
+	0081:	i64.const 0x0000000000000002
+	0090:	i64.sub_ovf_s
+	0091:	br_if L0174
+	L0094:
+	0094:	local.set 0x03
+	0096:	local.get 0x03
+	0098:	local.get 0x01
+	0100:	call
+	0101:	local.set 0x03
+	0103:	local.get 0x02
+	0105:	ref.test 0x0000
+	0108:	local.get 0x03
+	0110:	ref.test 0x0000
+	0113:	i32.and
+	0114:	i32.eqz
+	0115:	br_if L0194
+	0118:	local.get 0x02
+	0120:	ref.cast 0x0000
+	0123:	local.get 0x03
+	0125:	ref.cast 0x0000
+	0128:	i64.add_ovf_s
+	0129:	br_if L0193
+	L0132:
+	0132:	local.set 0x03
+	0134:	local.get 0x03
+	0136:	return
+	L0137:
+	0137:	local.get 0x00
+	0139:	i64.const 0x0000000000000002
+	0148:	const.get 0x0003
+	0151:	call
+	0152:	br L0024
+	L0155:
+	0155:	drop
+	L0156:
+	0156:	local.get 0x00
+	0158:	i64.const 0x0000000000000001
+	0167:	const.get 0x0004
+	0170:	call
+	0171:	br L0058
+	L0174:
+	0174:	drop
+	L0175:
+	0175:	local.get 0x00
+	0177:	i64.const 0x0000000000000002
+	0186:	const.get 0x0004
+	0189:	call
+	0190:	br L0094
+	L0193:
+	0193:	drop
+	L0194:
+	0194:	local.get 0x02
+	0196:	local.get 0x03
+	0198:	const.get 0x0005
+	0201:	call
+	0202:	br L0132
+0003:	func(any, any) i1
+	0000:	unreachable
+0004:	func(any, any) any
+	0000:	unreachable
+0005:	func(any, any) any
+	0000:	unreachable
+.types
+0000:	i64
+`
+		prog, err := program.Parse(strings.NewReader(src))
+		require.NoError(t, err)
+
+		for _, threshold := range []int{-1, 1} {
+			profiler := prof.New()
+			vm := interp.MustNew(prog, interp.WithThreshold(threshold), interp.WithProfiler(profiler))
+			defer vm.Close()
+			for run := range 10 {
+				vm.Reset()
+				require.NoError(t, vm.Run(context.Background()), "threshold=%d run=%d", threshold, run)
+				v, err := vm.Pop()
+				require.NoError(t, err)
+				require.Equal(t, types.I64(46368), v, "threshold=%d run=%d", threshold, run)
+			}
+			if threshold > 0 {
+				vm.Flush()
+				require.Positive(t, nativeEntries(profiler))
+			}
+		}
+	})
+
 	t.Run("runs a call of a leaf callee as threaded does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
