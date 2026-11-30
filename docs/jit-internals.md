@@ -145,7 +145,7 @@ A reference parameter its function never writes (`transform.Borrows`) is borrowe
 | X25 | frame base; caller-maintained and adjusted by `8·Base` around calls |
 | X27 | address of the next record; prologue/epilogue step it by one record; exits store it to `Context.Next`, which Go reads as a count only through `Context.Level` and sets through `SetLevel`; `Call` compares it with `Context.Edge` (`SetEdge`) |
 | X0/X1 results | up to `jit.Convention` (2) results, including i64; native-to-native i64 stays raw; `compile.convention` applies the limit |
-| X0/X1 arguments | up to `jit.Convention` parameters, including i64; each still has a boxed slot |
+| X0/X1 arguments | up to `jit.Convention` parameters, including i64; each still has a boxed slot; a scalar argument to a `ref` parameter travels as that slot's boxed word |
 | Go entry | loads X25/X27, reads argument slots, calls body, stores X24 to `Context.Budget`, then boxes register results |
 
 `Code.Native()` is the body at offset 0; `Code.Entry()` is the Go stub after the epilogue. i64 entry arguments are unboxed with `SBFX #0,#49`; a threaded caller whose slot holds a heap i64 ref declines native entry. OSR reads slots.
@@ -243,7 +243,7 @@ A batch is stored so native code takes its lowest address first, so a single-typ
 | State | `jit.State`, `Context.Edge`, `engine.depth`, and `Interpreter.floor` are saved before and restored before native code resumes (a failed call restores `jit.State`, `engine.depth`, and `Interpreter.floor`; the next entry sets `Edge` again); the nested run spends the caller's `Budget`. |
 | Hook | Under `WithHook` no call is served: the suspended callers' frame slots stay unmaterialized below the floor, where a hook would read them. The `ExitCall` deopts and replays the call. |
 | Callee | A generic call has `Exit.Callee` 0: the interpreter resolves its `Target` value to a function or closure whose parameter count is `Exit.Args` and whose return kinds are `Exit.Returns`; any other callee deopts and replays the call. |
-| Results | Register results are unboxed into `Context.Results`; slot results stay at the callee frame base. |
+| Results | Register results are unboxed into `Context.Results`, a `ref` result kept as its boxed word whatever kind it holds; slot results stay at the callee frame base. |
 | Leaving | A cancellation materializes the caller under the callee's live frames and continues threaded; a `THROW` whose search stopped at the floor is pushed back and runs again over them; any other panic materializes them and re-panics after the entering call returns from native code. None refutes the caller. A coroutine callee, whose `CALL` returns a handle, deopts and replays the call. |
 
 ## Ticks

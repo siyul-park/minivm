@@ -445,7 +445,9 @@ func (m *Machine) Results(a *asm.Assembler, regs []asm.VReg) {
 
 // Call writes boxed arguments at the callee frame base and, when Generic,
 // branches to Stub, which serves the call and resumes at Join. Otherwise it
-// passes a closure callee's upvals base through Context.Upvals when Upvals,
+// passes each register-convention argument in its register (a scalar to a ref
+// parameter as its boxed slot word) and a closure callee's upvals base through
+// Context.Upvals when Upvals,
 // and dispatches through Context.Natives, or, when Self, branches directly to
 // the unit's own entry. Missing code, depth, or space takes ExitCall, which
 // resumes at Join; an owned Target is released once a native callee returns,
@@ -489,7 +491,11 @@ func (m *Machine) Call(a *asm.Assembler, c compile.Call, s compile.Site) bool {
 	}
 	a.Emit(target.ADDI(target.X25, target.X25, uint16(8*c.Base)))
 
-	for i := range c.Arguments {
+	for i, k := range c.Arguments {
+		if k == types.KindRef && s.Type(c.Args[i]) != ssa.TypeRef {
+			a.Emit(target.LDR(register(i), target.X25, int16(8*i)))
+			continue
+		}
 		convention(a, s.Reg(c.Args[i]), i, false)
 	}
 	if len(c.Arguments) > 0 {

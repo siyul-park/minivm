@@ -11097,6 +11097,41 @@ func TestWithThreshold(t *testing.T) {
 		}
 	})
 
+	t.Run("passes a scalar argument to a native callee's any parameter as threaded does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+
+		id := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}})
+		id.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 300).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.I64_CONST, 5).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.REF_TEST, 0)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		requireNative(t, program.New(code,
+			program.WithLocals(types.TypeI32(), types.TypeI32()),
+			program.WithConstants(id.MustBuild()),
+			program.WithTypes(types.TypeI64())))
+	})
+
+	t.Run("bridges a get of a wide i64 key whose any value holds a scalar as threaded does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+
+		typ := types.NewMapType(types.TypeI64(), types.TypeAny())
+		prog := mapProgramFrom(t, typ, func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 8).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 1<<60).Emit(instr.I64_CONST, 5).Emit(instr.MAP_SET)
+		}, 300, nil, []types.Type{types.TypeAny()}, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 1<<60).Emit(instr.MAP_GET).Emit(instr.LOCAL_SET, 3)
+			b.Emit(instr.LOCAL_GET, 3).Emit(instr.REF_TEST, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+		}, types.TypeI64())
+		require.Greater(t, compareNative(t, prog)["bridge"], 0.0)
+	})
+
 	t.Run("bridges an i64 map key beyond the inline range and serves it as threaded does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 

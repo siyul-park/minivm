@@ -5525,6 +5525,50 @@ func TestMachine_Call(t *testing.T) {
 		), a.Rows()[start:])
 	})
 
+	t.Run("passes a scalar argument to a ref parameter as its boxed slot word", func(t *testing.T) {
+		r64 := regs{1: ssa.TypeI64}
+		m, a := arm64.New(), asm.New(target.New())
+		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		bridge := a.Label()
+		safe, next, back := a.Label(), a.Label(), a.Label()
+		start := len(a.Rows())
+		require.True(t, m.Call(a, compile.Call{
+			Callee: 5, Target: 2, Args: []ssa.Value{1}, Base: 4, Size: 3, Exit: 7,
+			Stub: bridge, Safepoint: safe, Resume: next, Return: back, Self: true,
+			Arguments: []types.Kind{types.KindRef},
+		}, r64))
+
+		entry := asm.Label(1)
+		require.Equal(t, slices.Concat(
+			target.LDI(target.X16, 1<<48),
+			[]asm.Instruction{
+				target.ADD(target.X17, r64.Reg(1), target.X16),
+				target.LSRI(target.X17, target.X17, 49),
+				target.CBNZLabel(target.X17, exit),
+				target.ANDI(target.X16, r64.Reg(1), types.VMask),
+			},
+			target.LDI(target.X17, types.Tag(types.KindI64)),
+			[]asm.Instruction{
+				target.ORR(target.X16, target.X16, target.X17),
+				target.STR(target.X16, target.X25, 32),
+				target.ADDI(target.X16, target.X25, 56),
+				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
+				target.CMP(target.X16, target.X17),
+				target.BCondLabel(target.OpBHI, bridge),
+				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetEdge)),
+				target.CMP(target.X27, target.X17),
+				target.BCondLabel(target.OpBCS, bridge),
+				target.SUBSI(target.X24, target.X24, 1),
+				target.BCondLabel(target.OpBLE, safe),
+				target.ADDI(target.X25, target.X25, 32),
+				target.LDR(target.X0, target.X25, 0),
+				target.USE(target.X0),
+				target.BLLabel(entry),
+				target.SUBI(target.X25, target.X25, 32),
+			},
+		), a.Rows()[start:])
+	})
+
 	t.Run("declines a frame beyond the reach of an immediate", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
 		m.Prologue(a, 0, true, compile.Layout{}, nil)
