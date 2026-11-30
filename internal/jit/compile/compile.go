@@ -559,6 +559,7 @@ func (l *lowering) operation(op ssa.Operation) error {
 		if i, ok := l.argument(op.Slot); ok {
 			l.args[i] = asm.VReg{}
 		}
+	case ssa.OpBox:
 	case ssa.OpRefRetain, ssa.OpRefRelease, ssa.OpGuardShape, ssa.OpGuardValue, ssa.OpGuardBounds, ssa.OpArrayView, ssa.OpArrayBound:
 	default:
 		if !op.Op.Data() {
@@ -919,11 +920,11 @@ func (l *lowering) exit(k jit.Kind) int {
 	if k == jit.ExitBridge {
 		e.Code = performs
 		e.Pops = len(l.op.Args)
-		e.Adopts = transform.Adopts(performs, len(l.op.Args), len(l.op.Results))
 		for _, v := range l.op.Results {
 			e.Results = append(e.Results, l.f.Type(v).Kind())
 			l.outlets[id].results = append(l.outlets[id].results, l.Reg(v))
 		}
+		e.Adopts = transform.Adopts(performs, len(l.op.Args), e.Results)
 	}
 	return id
 }

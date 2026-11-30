@@ -1951,6 +1951,154 @@ func TestSSAPass_Run(t *testing.T) {
 		}
 	})
 
+	for variant, overflowing := range map[string][]instr.Instruction{
+		"returning the sum on overflow": {instr.MustNew(instr.RETURN)},
+		"dropping the sum on overflow":  {instr.MustNew(instr.DROP)},
+	} {
+		t.Run("emits a typed fast path over any params, boxing its scalar at the join, "+variant, func(t *testing.T) {
+			any, i64 := types.TypeAny(), types.TypeI64()
+			slow := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{any, any}, Returns: []types.Type{any}}).
+				Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.RETURN)).MustBuild()
+			fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{any, any}, Returns: []types.Type{any}})
+			fall, overflow, join := fn.Label(), fn.Label(), fn.Label()
+			// The sum is dead: only a function the pass accepts loses it.
+			fn.Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.DROP),
+				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_TEST, 1), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_TEST, 1),
+				instr.MustNew(instr.I32_AND), instr.MustNew(instr.I32_EQZ))
+			fn.BrIf(fall)
+			fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_CAST, 1), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_CAST, 1), instr.MustNew(instr.I64_ADD_OVF_S))
+			fn.BrIf(overflow)
+			fn.Br(join)
+			fn.Bind(overflow).Append(overflowing...)
+			fn.Bind(fall).Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL))
+			fn.Bind(join).Append(instr.MustNew(instr.RETURN))
+			fast := fn.MustBuild()
+
+			wide := int64(math.MaxInt64 - 5)
+			for name, args := range map[string][]instr.Instruction{
+				"inline sum":      {instr.MustNew(instr.I64_CONST, 1), instr.MustNew(instr.I64_CONST, 2)},
+				"wide sum":        {instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I64_CONST, 3)},
+				"overflow":        {instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CONST_GET, 2)},
+				"a non-i64 left":  {instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.I64_CONST, 3)},
+				"a non-i64 right": {instr.MustNew(instr.I64_CONST, 3), instr.MustNew(instr.CONST_GET, 3)},
+			} {
+				code := append(append([]instr.Instruction(nil), args...), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL))
+				prog := program.New(code, program.WithConstants(fast, slow, types.I64(wide), types.String("s")), program.WithTypes(types.TypeI32(), i64))
+				require.NoError(t, program.Verify(prog), name)
+				want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+				before := prog.Constants[0].(*types.Function).Code
+
+				got := duplicateConstants(prog)
+				_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewManager(), got)
+				require.NoError(t, err, name)
+				require.NoError(t, program.Verify(got), name)
+				emitted := got.Constants[0].(*types.Function).Code
+				require.NotEqual(t, before, emitted, name)
+				var typed int
+				for _, inst := range instr.Unmarshal(emitted) {
+					if op := inst.Opcode(); op == instr.REF_TEST || op == instr.REF_CAST {
+						require.Equal(t, uint64(1), inst.Operand(0), name)
+						typed++
+					}
+				}
+				require.Equal(t, 4, typed, name)
+				for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
+					values, message := executionResult(t, got, opts...)
+					require.Equal(t, wantErr, message, name)
+					require.Equal(t, want, values, name)
+				}
+			}
+		})
+	}
+
+	t.Run("emits a branch whose edges carry different args", func(t *testing.T) {
+		i32 := types.TypeI32()
+		builder := func() *types.FunctionBuilder {
+			// The sum is dead: only a function the pass accepts loses it.
+			return types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{i32, i32, i32}, Returns: []types.Type{i32}}).
+				Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.DROP))
+		}
+		taking := builder()
+		rest := taking.Label()
+		taking.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_GET, 2))
+		taking.BrIf(rest)
+		taking.Append(instr.MustNew(instr.DROP), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN))
+		taking.Bind(rest).Append(instr.MustNew(instr.RETURN))
+
+		falling := builder()
+		drops := falling.Label()
+		falling.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD),
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_LT_S))
+		falling.BrIf(drops)
+		falling.Append(instr.MustNew(instr.RETURN))
+		falling.Bind(drops).Append(instr.MustNew(instr.DROP), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN))
+
+		for name, fn := range map[string]*types.Function{
+			"taking the edge with more args":             taking.MustBuild(),
+			"falling through to the edge with more args": falling.MustBuild(),
+		} {
+			for _, args := range [][3]uint64{{1, 2, 0}, {1, 2, 1}, {2, 1, 0}} {
+				prog := program.New([]instr.Instruction{
+					instr.MustNew(instr.I32_CONST, args[0]), instr.MustNew(instr.I32_CONST, args[1]), instr.MustNew(instr.I32_CONST, args[2]),
+					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(fn))
+				require.NoError(t, program.Verify(prog), name)
+				want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+				before := prog.Constants[0].(*types.Function).Code
+
+				got := duplicateConstants(prog)
+				_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewManager(), got)
+				require.NoError(t, err, name)
+				require.NoError(t, program.Verify(got), name)
+				require.NotEqual(t, before, got.Constants[0].(*types.Function).Code, name)
+				for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
+					values, message := executionResult(t, got, opts...)
+					require.Equal(t, wantErr, message, name)
+					require.Equal(t, want, values, name)
+				}
+			}
+		}
+	})
+
+	t.Run("preserves a scalar cast that can trap even when its result is dropped", func(t *testing.T) {
+		i32 := types.TypeI32()
+		fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{i32}}).
+			Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_ADD).Emit(instr.DROP).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 1).Emit(instr.DROP).
+			Emit(instr.I32_CONST, 42).Emit(instr.RETURN).MustBuild()
+
+		for _, tt := range []struct {
+			name    string
+			value   types.Value
+			wantErr error
+		}{
+			{"matching value", types.I64(7), nil},
+			{"wrong scalar kind", types.I32(7), interp.ErrTypeMismatch},
+			{"null", types.Null, interp.ErrTypeMismatch},
+		} {
+			prog := program.New([]instr.Instruction{
+				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+			}, program.WithConstants(tt.value, fn), program.WithTypes(i32, types.TypeI64()))
+			require.NoError(t, program.Verify(prog), tt.name)
+			optimized := duplicateConstants(prog)
+			_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewManager(), optimized)
+			require.NoError(t, err, tt.name)
+			require.NoError(t, program.Verify(optimized), tt.name)
+			require.NotEqual(t, fn.Code, optimized.Constants[1].(*types.Function).Code, tt.name)
+
+			vm := interp.MustNew(optimized, interp.WithThreshold(-1))
+			t.Cleanup(func() { _ = vm.Close() })
+			err = vm.Run(t.Context())
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr, tt.name)
+				continue
+			}
+			require.NoError(t, err, tt.name)
+			got, err := vm.Pop()
+			require.NoError(t, err, tt.name)
+			require.Equal(t, types.I32(42), got, tt.name)
+		}
+	})
+
 	t.Run("leaves a function it cannot express unchanged", func(t *testing.T) {
 		body := func(is ...instr.Instruction) *types.Function {
 			return types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
@@ -1970,12 +2118,6 @@ func TestSSAPass_Run(t *testing.T) {
 				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(body(
 				instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
 				instr.MustNew(instr.ARRAY_LEN), instr.MustNew(instr.RETURN))), program.WithTypes(types.NewArrayType(types.TypeI32()))),
-			"a ref.test": program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(body(
-				instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.REF_TEST, 0), instr.MustNew(instr.RETURN))), program.WithTypes(types.TypeI32())),
-			"a ref.cast": program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(body(
-				instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.REF_CAST, 0), instr.MustNew(instr.RETURN))), program.WithTypes(types.TypeI32())),
 			"a tail call": program.New([]instr.Instruction{
 				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(body(
 				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.RETURN_CALL)))),

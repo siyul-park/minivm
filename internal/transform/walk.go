@@ -81,6 +81,7 @@ func (w *walker) translate(s span) (ssa.Terminator, bool) {
 		ip += inst.Width()
 	}
 	if len(s.succs) > 0 {
+		w.begin(s.end)
 		return ssa.Terminator{Term: ssa.TermJump}, true
 	}
 	if w.activation.address == 0 {
@@ -99,6 +100,15 @@ func (w *walker) edges(succs []int, states []facts, ids []int) ([]ssa.Edge, bool
 		}
 	}
 	for i := range w.stack {
+		kind := states[succs[0]].stack[i].kind
+		for _, succ := range succs {
+			if states[succ].stack[i].kind != kind {
+				return nil, false
+			}
+		}
+		if kind == types.KindRef && w.stack[i].kind != types.KindRef {
+			w.box(i)
+		}
 		owned, borrowed := false, false
 		for _, succ := range succs {
 			if states[succ].stack[i].backing == backingStack {
@@ -248,8 +258,12 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 		if len(w.stack) == 0 {
 			return false
 		}
-		cast := holds(w.named(inst))
+		t := w.named(inst)
+		cast := holds(t)
 		cast.kind = w.stack[len(w.stack)-1].kind
+		if t != nil && cast.kind == types.KindRef && t.Kind() != types.KindRef {
+			cast = fact{kind: t.Kind()}
+		}
 		return w.emit(operation, 1, []fact{cast})
 	case instr.MAP_GET, instr.MAP_LOOKUP:
 		if len(w.stack) < 2 {
@@ -550,7 +564,11 @@ func (w *walker) emit(opcode instr.Opcode, pops int, results []fact) bool {
 		out[i] = w.builder.Value(t)
 	}
 
-	adopted := Adopts(opcode, pops, len(results))
+	kinds := make([]types.Kind, len(results))
+	for i, r := range results {
+		kinds[i] = r.kind
+	}
+	adopted := Adopts(opcode, pops, kinds)
 	var borrows []bool
 	var shape ssa.Shape
 	switch {
@@ -870,6 +888,23 @@ func (w *walker) own(at int) {
 	o.backing, o.offset = backingStack, 0
 	if at < len(w.before) {
 		w.before[at] = *o
+		w.state = ssa.NoValue
+	}
+}
+
+// box replaces the scalar at stack slot at by an owned reference to its box,
+// which a later exit's state then holds, as own does for a retain.
+func (w *walker) box(at int) {
+	value := w.builder.Value(ssa.TypeRef)
+	w.builder.Add(w.block, ssa.Operation{
+		Op:      ssa.OpBox,
+		Args:    []ssa.Value{w.stack[at].value},
+		State:   w.deopt(),
+		Results: []ssa.Value{value},
+	})
+	w.stack[at] = operand{value: value, fact: fact{kind: types.KindRef, backing: backingStack}}
+	if at < len(w.before) {
+		w.before[at] = w.stack[at]
 		w.state = ssa.NoValue
 	}
 }

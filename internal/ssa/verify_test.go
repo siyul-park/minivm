@@ -563,6 +563,17 @@ func TestVerify(t *testing.T) {
 		require.NoError(t, data(ssa.Operation{Op: ssa.OpSelect}, []ssa.Type{f64, f64, i32}, []ssa.Type{f64}, true))
 	})
 
+	t.Run("accepts box of a scalar into a ref and rejects any other typing", func(t *testing.T) {
+		for _, scalar := range []ssa.Type{i1, i32, i64, f64} {
+			require.NoError(t, data(ssa.Operation{Op: ssa.OpBox}, []ssa.Type{scalar}, []ssa.Type{ref}, true), scalar.String())
+		}
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpBox}, []ssa.Type{ref}, []ssa.Type{ref}, true), ssa.ErrType)
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpBox}, []ssa.Type{0}, []ssa.Type{ref}, true), ssa.ErrType)
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpBox}, []ssa.Type{i64}, []ssa.Type{i64}, true), ssa.ErrType)
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpBox}, []ssa.Type{i64, i64}, []ssa.Type{ref}, true), ssa.ErrForm)
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpBox}, []ssa.Type{i64}, []ssa.Type{ref}, false), ssa.ErrState)
+	})
+
 	t.Run("restricts int.sext32 to i64", func(t *testing.T) {
 		require.NoError(t, data(ssa.Operation{Op: ssa.OpIntSExt32}, []ssa.Type{i64}, []ssa.Type{i64}, true))
 		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpIntSExt32}, []ssa.Type{i32}, []ssa.Type{i32}, true), ssa.ErrType)
@@ -609,6 +620,12 @@ func TestVerify(t *testing.T) {
 	t.Run("rejects ref.test into a non-i1 and ref.cast into another type", func(t *testing.T) {
 		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpRefTest}, []ssa.Type{ref}, []ssa.Type{i32}, true), ssa.ErrType)
 		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpRefCast}, []ssa.Type{ref}, []ssa.Type{i32}, true), ssa.ErrType)
+	})
+
+	t.Run("accepts ref.cast of a ref into its scalar type and rejects another scalar", func(t *testing.T) {
+		require.NoError(t, data(ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Elem: types.KindI64}}, []ssa.Type{ref}, []ssa.Type{i64}, true))
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Elem: types.KindI64}}, []ssa.Type{ref}, []ssa.Type{i32}, true), ssa.ErrType)
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Elem: types.KindRef}}, []ssa.Type{ref}, []ssa.Type{i64}, true), ssa.ErrType)
 	})
 
 	t.Run("rejects a condition on a non-compare operation", func(t *testing.T) {

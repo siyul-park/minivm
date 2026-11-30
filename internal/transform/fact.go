@@ -82,12 +82,18 @@ func (f facts) owning() facts {
 	return facts{stack: out, closures: make([]int, len(f.closures))}
 }
 
+// merge joins src into f and reports whether f changed. Facts of differing
+// kinds join as an owned reference with nothing else known, as the verifier
+// widens them to any; the predecessor holding a scalar boxes it on its edge.
 func (f *fact) merge(src fact) (bool, bool) {
 	if f.kind != src.kind {
-		return false, false
+		widened := fact{kind: types.KindRef, backing: backingStack}
+		changed := *f != widened
+		*f = widened
+		return changed, true
 	}
 	changed := false
-	if f.backing != src.backing || f.offset != src.offset {
+	if (f.backing != src.backing || f.offset != src.offset) && (f.backing != backingStack || f.offset != 0) {
 		f.backing, f.offset = backingStack, 0
 		changed = true
 	}

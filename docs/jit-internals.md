@@ -81,7 +81,7 @@ One wake (analysis, the first compiles, their garbage) costs ~0.3–0.6 ms of in
 
 | Stage | Contract |
 |---|---|
-| Translate | bytecode → SSA: the walker handles special cases such as `I32_CONST` → `OpConst` and `BR_IF` → `TermBrIf`; for opcodes that reach the generic mapping, `transform/opcode.go` maps each modelled opcode to its operation and any other opcode to `exec`; attach interpreter state to each operation that can exit, and to each return and completion; block 0 has no predecessors |
+| Translate | bytecode → SSA: the walker handles special cases such as `I32_CONST` → `OpConst` and `BR_IF` → `TermBrIf`; for opcodes that reach the generic mapping, `transform/opcode.go` maps each modelled opcode to its operation and any other opcode to `exec`; attach interpreter state to each operation that can exit, and to each return and completion; block 0 has no predecessors; operand-stack facts of differing kinds at a join merge to an owned `ref`, as the verifier widens them to `any`, and each predecessor holding a scalar there passes `box` of it (`ssa.OpBox`, which takes `ExitBox` for a wide i64, with the state at the branch ending its block, or at the span's end on a fall-through; a block whose successors disagree on a slot's kind is declined, since its one box would serve both edges) |
 | Baseline | fold → DCE |
 | Optimized | fold → forward → CSE → guard → DCE → promote → LICM → BCE → DCE |
 | Lower | assign registers by SSA type, including register-passed parameters the machine prologue fills, order blocks in reverse postorder with an edge to the next block falling through, a two-way branch inside a loop falling through, when it can, to the successor that stays in its innermost loop whichever polarity it tests, resolve block parameters with edge moves, fuse a compare into the branch right after it when nothing else uses it |
@@ -144,8 +144,8 @@ A reference parameter its function never writes (`transform.Borrows`) is borrowe
 |---|---|
 | X25 | frame base; caller-maintained and adjusted by `8·Base` around calls |
 | X27 | address of the next record; prologue/epilogue step it by one record; exits store it to `Context.Next`, which Go reads as a count only through `Context.Level` and sets through `SetLevel`; `Call` compares it with `Context.Edge` (`SetEdge`) |
-| X0/X1 results | up to `jit.Convention` (2) results, including i64; native-to-native i64 stays raw; `compile.convention` applies the limit |
-| X0/X1 arguments | up to `jit.Convention` parameters, including i64; each still has a boxed slot |
+| X0/X1 results | up to `jit.Convention` (2) results, including i64; native-to-native i64 stays raw; a scalar returned under a `ref` result leaves as its boxed word; `compile.convention` applies the limit |
+| X0/X1 arguments | up to `jit.Convention` parameters, including i64; each still has a boxed slot; a scalar argument to a `ref` parameter travels as that slot's boxed word |
 | Go entry | loads X25/X27, reads argument slots, calls body, stores X24 to `Context.Budget`, then boxes register results |
 
 `Code.Native()` is the body at offset 0; `Code.Entry()` is the Go stub after the epilogue. i64 entry arguments are unboxed with `SBFX #0,#49`; a threaded caller whose slot holds a heap i64 ref declines native entry. OSR reads slots.
@@ -159,7 +159,7 @@ A reference parameter its function never writes (`transform.Borrows`) is borrowe
 | `ExitSafepoint` | loop header or native call when `Budget` is spent | yes, unless its tick runs threaded (Ticks) |
 | `ExitRelease` | dropping a last reference | yes |
 | `ExitCall` | `CALL` that cannot run natively, or a generic one | yes, unless the callee is a coroutine function, does not fit the stack, has another signature than a generic call's, or leaves by a trap, throw, or cancellation |
-| `ExitBox` | a wide (> 49-bit) i64 at a store, slot return, call argument, or `complete` terminator | yes |
+| `ExitBox` | a wide (> 49-bit) i64 at a store, slot return, call argument, `complete` terminator, or `box` | yes |
 
 A deopt stub sits out of line after the next terminator that does not fall through, so the values its map names stay live only that far. Safepoint, release, box, call, and native slow-path bridge stubs follow the body; `exec` and declined-operation bridges and an `exit` terminator exit inline.
 
@@ -175,7 +175,7 @@ A deopt stub sits out of line after the next terminator that does not fall throu
 
 A bridge or callout runs the opcode at its state's IP with the state's stack, so a bridge is admitted only when the opcode decoded at `Frame.IP` performs the exiting operation (`transform.Performs`: the operation's own `Code` for `exec`, else the opcode its table row models, of the same operand count, and with a matching `Shape.Index` type index for `OpStructNewDefault`, `OpArrayNewDefault`, `OpRefTest` and `OpRefCast`); otherwise lowering fails with `compile.ErrInlined`. Code inlined by `InlinePass` (`pass-system.md`) carries its caller's `CALL` state, so an operation the machine declines would fail this way. `compile.Compile` then compiles the unit once more without the inline pass; that is its only retry.
 
-A bridge receives its lowered `SSA Args` through `Exit.Pops`, which for every admitted op are exactly the operands its handler pops; it uses a scratch stack and leaves native registers untouched. The bridge retains every ref operand for the handler, so none reaches zero during an attempt; a boxed wide i64 is a fresh heap value the handler owns. After a completed handler, the bridge releases its retain of each operand the op adopts (`transform.Adopts`: the stored value of a heap write with no result, and the operand `ref.cast` yields again), since native code handed the op that operand's own reference; native code releases the other operands it owns. Result words are unboxed per kind; a heap-boxed i64 result is consumed into a raw word. The materializer retains borrowed refs.
+A bridge receives its lowered `SSA Args` through `Exit.Pops`, which for every admitted op are exactly the operands its handler pops; it uses a scratch stack and leaves native registers untouched. The bridge retains every ref operand for the handler, so none reaches zero during an attempt; a boxed wide i64 is a fresh heap value the handler owns. After a completed handler, the bridge releases its retain of each operand the op adopts (`transform.Adopts`: the stored value of a heap write with no result, and the operand a `ref.cast` to a reference yields again; a cast that unboxes a scalar adopts nothing), since native code handed the op that operand's own reference; native code releases the other operands it owns. Result words are unboxed per kind; a heap-boxed i64 result is consumed into a raw word. The materializer retains borrowed refs.
 
 ### Reserve
 
@@ -243,7 +243,7 @@ A batch is stored so native code takes its lowest address first, so a single-typ
 | State | `jit.State`, `Context.Edge`, `engine.depth`, and `Interpreter.floor` are saved before and restored before native code resumes (a failed call restores `jit.State`, `engine.depth`, and `Interpreter.floor`; the next entry sets `Edge` again); the nested run spends the caller's `Budget`. |
 | Hook | Under `WithHook` no call is served: the suspended callers' frame slots stay unmaterialized below the floor, where a hook would read them. The `ExitCall` deopts and replays the call. |
 | Callee | A generic call has `Exit.Callee` 0: the interpreter resolves its `Target` value to a function or closure whose parameter count is `Exit.Args` and whose return kinds are `Exit.Returns`; any other callee deopts and replays the call. |
-| Results | Register results are unboxed into `Context.Results`; slot results stay at the callee frame base. |
+| Results | Register results are unboxed into `Context.Results`, a `ref` result kept as its boxed word whatever kind it holds; slot results stay at the callee frame base. |
 | Leaving | A cancellation materializes the caller under the callee's live frames and continues threaded; a `THROW` whose search stopped at the floor is pushed back and runs again over them; any other panic materializes them and re-panics after the entering call returns from native code. None refutes the caller. A coroutine callee, whose `CALL` returns a handle, deopts and replays the call. |
 
 ## Ticks

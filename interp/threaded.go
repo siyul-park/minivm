@@ -123615,16 +123615,24 @@ var (
 				}
 			}
 			v1 := c.types[v0]
+			v2 := v1.Kind() != types.KindRef
 			return func(i *Interpreter) {
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
 				v0 := i.stack[i.sp-1]
-				switch v2 := v0.Kind(); v2 {
+				switch v3 := v0.Kind(); v3 {
 				case types.KindRef:
-					v2 := i.heap.At(v0.Ref())
-					if !v1.Cast(v2.Type()) {
+					v3 := v0.Ref()
+					v4 := i.heap.At(v3)
+					if !v1.Cast(v4.Type()) {
 						panic(ErrTypeMismatch)
+					}
+					if v2 {
+						if v0, v1 := v4.(types.I64); !v1 || types.IsBoxable(int64(v0)) {
+							i.stack[i.sp-1] = i.box(v4)
+							i.heap.Dec(v3)
+						}
 					}
 				default:
 					if !v1.Cast(v0.Type()) {

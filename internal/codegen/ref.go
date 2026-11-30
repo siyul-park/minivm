@@ -146,13 +146,23 @@ func refTest() jen.Code {
 			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(3))))
 }
 
+// refCast lowers ref.cast: it traps unless the operand is of the type, and
+// leaves the operand a reference. A cast to a scalar type yields the value
+// instead: a heap cell is unboxed and released, except a wide i64, which is a
+// heap cell as a value.
 func refCast() jen.Code {
 	return typeAt(
 		jen.Id("typ").Op(":=").Id("c").Dot("types").Index(jen.Id("idx")),
+		jen.Id("unboxed").Op(":=").Id("typ").Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef"),
 		jen.Return(closure(underflow(1),
 			jen.Id("val").Op(":=").Add(top(1)),
-			jen.Switch(jen.Id("kind").Op(":=").Id("val").Dot("Kind").Call(), jen.Id("kind")).Block(jen.Case(jen.Qual(typesPkg, "KindRef")).Block(jen.Id("ref").Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id("val").Dot("Ref").Call()),
-				jen.If(jen.Op("!").Id("typ").Dot("Cast").Call(jen.Id("ref").Dot("Type").Call())).Block(jen.Panic(jen.Id("ErrTypeMismatch")))),
+			jen.Switch(jen.Id("kind").Op(":=").Id("val").Dot("Kind").Call(), jen.Id("kind")).Block(jen.Case(jen.Qual(typesPkg, "KindRef")).Block(jen.Id("addr").Op(":=").Id("val").Dot("Ref").Call(),
+				jen.Id("ref").Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id("addr")),
+				jen.If(jen.Op("!").Id("typ").Dot("Cast").Call(jen.Id("ref").Dot("Type").Call())).Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
+				jen.If(jen.Id("unboxed")).Block(
+					jen.If(jen.List(jen.Id("wide"), jen.Id("ok")).Op(":=").Id("ref").Assert(jen.Qual(typesPkg, "I64")), jen.Op("!").Id("ok").Op("||").Qual(typesPkg, "IsBoxable").Call(jen.Int64().Call(jen.Id("wide")))).Block(
+						top(1).Op("=").Id("i").Dot("box").Call(jen.Id("ref")),
+						jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("addr"))))),
 				jen.Default().Block(jen.If(jen.Op("!").Id("typ").Dot("Cast").Call(jen.Id("val").Dot("Type").Call())).Block(jen.Panic(jen.Id("ErrTypeMismatch"))))),
 			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(3))))
 }

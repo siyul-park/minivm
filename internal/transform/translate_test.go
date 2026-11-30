@@ -2,6 +2,7 @@ package transform_test
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"unsafe"
@@ -540,6 +541,150 @@ blk0: ()
 			ssa.OpRefTest: {Elem: types.KindI64},
 			ssa.OpRefCast: {Elem: types.KindF32, Index: 1},
 		}, shapes)
+	})
+
+	t.Run("types a scalar ref.cast by its named type so checked i64 arithmetic over any locals translates", func(t *testing.T) {
+		fn := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeI64()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				over := b.Label()
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_CAST, 0).
+					Emit(instr.I64_ADD_OVF_S).BrIf(over).Emit(instr.RETURN)
+				b.Bind(over).Emit(instr.DROP).Emit(instr.I64_CONST, 0).Emit(instr.RETURN)
+			})}
+		m := transform.Module{Types: []types.Type{types.TypeI64()}}
+
+		out, _, err := transform.Translate(m, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NotNil(t, out)
+		require.NoError(t, ssa.Verify(out))
+
+		var casts []ssa.Type
+		for b := range out.Len() {
+			for _, o := range out.Block(b).Operations {
+				if o.Op == ssa.OpRefCast {
+					casts = append(casts, out.Type(o.Results[0]))
+				}
+			}
+		}
+		require.Equal(t, []ssa.Type{ssa.TypeI64, ssa.TypeI64}, casts)
+	})
+
+	t.Run("boxes a scalar that joins a reference at a block param", func(t *testing.T) {
+		callee := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}}
+		fn := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				slow, over, join := b.Label(), b.Label(), b.Label()
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_TEST, 0).
+					Emit(instr.I32_AND).Emit(instr.I32_EQZ).BrIf(slow)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_CAST, 0).
+					Emit(instr.I64_ADD_OVF_S).BrIf(over).Br(join)
+				b.Bind(over).Emit(instr.DROP)
+				b.Bind(slow).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+				b.Bind(join).Emit(instr.RETURN)
+			})}
+		m := transform.Module{
+			Types:     []types.Type{types.TypeI64()},
+			Constants: []types.Boxed{types.BoxRef(2)},
+			Objects:   transform.Objects{2: {Function: callee}}}
+
+		out, _, err := transform.Translate(m, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NotNil(t, out)
+		require.NoError(t, ssa.Verify(out))
+
+		var boxes []ssa.Value
+		for b := range out.Len() {
+			for _, o := range out.Block(b).Operations {
+				if o.Op == ssa.OpBox {
+					require.Equal(t, ssa.TypeI64, out.Type(o.Args[0]))
+					require.Equal(t, ssa.TypeRef, out.Type(o.Results[0]))
+					boxes = append(boxes, o.Results[0])
+				}
+			}
+		}
+		require.Len(t, boxes, 1)
+
+		var joins int
+		for b := range out.Len() {
+			for _, p := range out.Block(b).Params {
+				if out.Type(p) == ssa.TypeRef && len(out.Pred(b)) == 2 {
+					joins++
+				}
+			}
+		}
+		require.Equal(t, 1, joins)
+	})
+
+	t.Run("boxes both incoming values when different scalar kinds join", func(t *testing.T) {
+		fn := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeAny()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				floating, join := b.Label(), b.Label()
+				b.Emit(instr.LOCAL_GET, 0).BrIf(floating)
+				b.Emit(instr.I32_CONST, 42).Br(join)
+				b.Bind(floating).Emit(instr.F64_CONST, math.Float64bits(2.5))
+				b.Bind(join).Emit(instr.RETURN)
+			}),
+		}
+		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(out))
+
+		var incoming []ssa.Type
+		for id := range out.Len() {
+			block := out.Block(id)
+			for _, op := range block.Operations {
+				if op.Op != ssa.OpBox {
+					continue
+				}
+				incoming = append(incoming, out.Type(op.Args[0]))
+				require.Len(t, block.Terminator.Edges, 1)
+				edge := block.Terminator.Edges[0]
+				require.Equal(t, op.Results, edge.Args)
+				params := out.Block(edge.Block).Params
+				require.Len(t, params, 1)
+				require.Equal(t, ssa.TypeRef, out.Type(params[0]))
+			}
+		}
+		require.ElementsMatch(t, []ssa.Type{ssa.TypeI32, ssa.TypeF64}, incoming)
+	})
+
+	t.Run("boxes fall-through scalars at the span's end, each state holding the boxes before it", func(t *testing.T) {
+		fn := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				fast, join := b.Label(), b.Label()
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 0).BrIf(fast)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Br(join)
+				b.Bind(fast).Emit(instr.I64_CONST, 1<<60).Emit(instr.I64_CONST, 1<<61)
+				b.Bind(join).Emit(instr.DROP).Emit(instr.RETURN)
+			})}
+		m := transform.Module{Types: []types.Type{types.TypeI64()}}
+
+		out, _, err := transform.Translate(m, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(out))
+
+		states := map[ssa.Value]ssa.Frame{}
+		var boxes []ssa.Operation
+		for b := range out.Len() {
+			for _, o := range out.Block(b).Operations {
+				switch o.Op {
+				case ssa.OpState:
+					states[o.Results[0]] = o.Frames[0]
+				case ssa.OpBox:
+					boxes = append(boxes, o)
+				}
+			}
+		}
+		require.Len(t, boxes, 2)
+		for _, box := range boxes {
+			require.Equal(t, instr.DROP, instr.Instruction(fn.Code[states[box.State].IP:]).Opcode())
+		}
+		second := states[boxes[1].State].Stack
+		require.Equal(t, ssa.Operand{Value: boxes[0].Results[0], Owned: true}, second[0])
 	})
 
 	t.Run("guards a []any array store through the container's element kind, not the stored value's own", func(t *testing.T) {
@@ -1509,15 +1654,16 @@ func TestAdopts(t *testing.T) {
 		name    string
 		code    instr.Opcode
 		pops    int
-		results int
+		results []types.Kind
 		want    int
 	}{
-		{name: "a call adopts every operand", code: instr.CALL, pops: 3, results: 1, want: 3},
-		{name: "a heap write with no result adopts the stored value", code: instr.MAP_SET, pops: 3, results: 0, want: 1},
-		{name: "a heap write with a result adopts nothing", code: instr.ARRAY_APPEND, pops: 3, results: 1, want: 0},
-		{name: "a cast adopts the operand it yields again", code: instr.REF_CAST, pops: 1, results: 1, want: 1},
-		{name: "a heap read adopts nothing", code: instr.MAP_GET, pops: 2, results: 1, want: 0},
-		{name: "an allocation adopts nothing", code: instr.STRING_CONCAT, pops: 2, results: 1, want: 0},
+		{name: "a call adopts every operand", code: instr.CALL, pops: 3, results: []types.Kind{types.KindI32}, want: 3},
+		{name: "a heap write with no result adopts the stored value", code: instr.MAP_SET, pops: 3, want: 1},
+		{name: "a heap write with a result adopts nothing", code: instr.ARRAY_APPEND, pops: 3, results: []types.Kind{types.KindRef}, want: 0},
+		{name: "a cast to a reference adopts the operand it yields again", code: instr.REF_CAST, pops: 1, results: []types.Kind{types.KindRef}, want: 1},
+		{name: "a cast to a scalar adopts nothing", code: instr.REF_CAST, pops: 1, results: []types.Kind{types.KindI64}, want: 0},
+		{name: "a heap read adopts nothing", code: instr.MAP_GET, pops: 2, results: []types.Kind{types.KindI32}, want: 0},
+		{name: "an allocation adopts nothing", code: instr.STRING_CONCAT, pops: 2, results: []types.Kind{types.KindRef}, want: 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

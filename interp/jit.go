@@ -1089,12 +1089,17 @@ func fromWord(i *Interpreter, kind types.Kind, word uint64) types.Boxed {
 }
 
 // toWord converts v, a value a handler pushed, to the native word of kind,
-// consuming a heap-boxed i64's reference; fromWord is its inverse.
+// consuming a heap-boxed i64's reference; fromWord is its inverse. The word of
+// a ref is v itself, whatever kind v holds.
 func toWord(i *Interpreter, kind types.Kind, v types.Boxed) uint64 {
-	if kind == types.KindI64 {
+	switch kind {
+	case types.KindI64:
 		return uint64(i.unboxI64(v))
+	case types.KindRef:
+		return uint64(v)
+	default:
+		return v.Word()
 	}
-	return v.Word()
 }
 
 // dispatch runs the threaded loop for reenter until its stand-in frame's CALL

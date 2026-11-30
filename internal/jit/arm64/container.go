@@ -86,32 +86,77 @@ func refIsNull(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 
 // refType lowers ref.test and ref.cast of a scalar type: ref.test yields
 // whether the boxed word is of the type's kind, as threaded does; ref.cast
-// traps, leaving the word unchanged, when it is not. Any other type, or an
-// operand that is no boxed word, is left to a bridge.
+// traps when it is not, and otherwise keeps the word of a reference result or
+// unboxes the scalar of a scalar one. Any other type, or an operand that is no
+// boxed word, is left to a bridge. A scalar result must always lower here: the
+// bridge's toWord cannot unbox a cell that is no i64, and the cast adopts
+// nothing.
 func (m *Machine) refType(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	if !has(op, 1, 1) || s.Type(op.Args[0]) != ssa.TypeRef {
 		return false
 	}
-	if _, ok := cells[op.Shape.Elem]; !ok {
+	k := op.Shape.Elem
+	if _, ok := cells[k]; !ok {
 		return false
 	}
 	src, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
 	if op.Op == ssa.OpRefCast {
-		m.kind(a, src, op.Shape.Elem, s.Trap())
-		m.Move(a, dst, src)
+		m.kind(a, src, k, s.Trap())
+		switch {
+		case s.Type(op.Results[0]) == ssa.TypeRef:
+			m.Move(a, dst, src)
+		case k == types.KindI64:
+			m.i64(a, src, dst, s.Trap())
+		default:
+			m.unbox(a, src, dst, k)
+		}
 		return true
 	}
 	if dst.Type() != asm.RegTypeInt || dst.Width() != asm.Width32 {
 		return false
 	}
 	miss, done := a.Label(), a.Label()
-	m.kind(a, src, op.Shape.Elem, miss)
+	m.kind(a, src, k, miss)
 	a.Emit(target.LDI(dst, 1)...)
 	a.Emit(target.BLabel(done))
 	a.Bind(miss)
 	a.Emit(target.LDI(dst, 0)...)
 	a.Bind(done)
 	return true
+}
+
+// unbox unboxes into dst the i1, i8, i32, f32, or f64 of kind k that kind
+// admitted in src: an inline payload is the low 32 bits of a narrow or f32
+// word and the whole word of an f64, as types.Boxed.Word reads it; a heap
+// cell's data word points at the Go value, loaded at its own width. X16 is
+// scratch.
+func (m *Machine) unbox(a *asm.Assembler, src, dst asm.Reg, k types.Kind) {
+	inline, done := a.Label(), a.Label()
+	a.Emit(target.LSRI(target.X16, src, types.VBits))
+	a.Emit(target.LDI(target.X17, types.Tag(types.KindRef)>>types.VBits)...)
+	a.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, inline))
+	heap := m.heap(a, src)
+	a.Emit(target.LDR(target.X16, heap, int16(jit.OffsetData)))
+	switch k {
+	case types.KindI1:
+		a.Emit(target.LDRB(dst, target.X16, 0))
+	case types.KindI8:
+		a.Emit(target.LDRSB(dst, target.X16, 0))
+	default:
+		a.Emit(target.LDR(dst, target.X16, 0))
+	}
+	a.Emit(target.BLabel(done))
+
+	a.Bind(inline)
+	switch k {
+	case types.KindF64:
+		a.Emit(target.FMOV(dst, src))
+	case types.KindF32:
+		a.Emit(target.UXTW(target.W16, src), target.FMOV(dst, target.W16))
+	default:
+		a.Emit(target.UXTW(dst, src))
+	}
+	a.Bind(done)
 }
 
 // kind falls through when the boxed word src is of scalar kind k as threaded

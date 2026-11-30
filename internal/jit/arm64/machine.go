@@ -273,6 +273,9 @@ func (m *Machine) Lower(a *asm.Assembler, op ssa.Operation, s compile.Site) bool
 		return m.bound(op, s)
 	case ssa.OpGuardBounds:
 		return limit(a, op, s)
+	case ssa.OpBox:
+		a.Emit(target.MOV(s.Reg(op.Results[0]), box(a, s, op.Args[0])))
+		return true
 	case ssa.OpRefRetain:
 		m.retain(a, s.Reg(op.Args[0]))
 		return true
@@ -367,9 +370,19 @@ func (m *Machine) Return(a *asm.Assembler, t ssa.Terminator, s compile.Site) {
 		}
 	}
 	if t.Term == ssa.TermReturn && len(m.registers) > 0 {
-
+		// A scalar under a ref result leaves as its boxed word, boxed before any
+		// result register is written, since a wide i64's box exits.
+		words := make([]asm.Reg, len(t.Args))
 		for i, v := range t.Args {
-			convention(a, s.Reg(v), i, false)
+			words[i] = s.Reg(v)
+			if m.registers[i] == types.KindRef && s.Type(v) != ssa.TypeRef {
+				word := m.vreg()
+				a.Emit(target.MOV(word, box(a, s, v)))
+				words[i] = word
+			}
+		}
+		for i, word := range words {
+			convention(a, word, i, false)
 		}
 		a.Emit(target.USE(target.X0))
 		if len(t.Args) > 1 {
@@ -442,7 +455,9 @@ func (m *Machine) Results(a *asm.Assembler, regs []asm.VReg) {
 
 // Call writes boxed arguments at the callee frame base and, when Generic,
 // branches to Stub, which serves the call and resumes at Join. Otherwise it
-// passes a closure callee's upvals base through Context.Upvals when Upvals,
+// passes each register-convention argument in its register (a scalar to a ref
+// parameter as its boxed slot word) and a closure callee's upvals base through
+// Context.Upvals when Upvals,
 // and dispatches through Context.Natives, or, when Self, branches directly to
 // the unit's own entry. Missing code, depth, or space takes ExitCall, which
 // resumes at Join; an owned Target is released once a native callee returns,
@@ -486,7 +501,11 @@ func (m *Machine) Call(a *asm.Assembler, c compile.Call, s compile.Site) bool {
 	}
 	a.Emit(target.ADDI(target.X25, target.X25, uint16(8*c.Base)))
 
-	for i := range c.Arguments {
+	for i, k := range c.Arguments {
+		if k == types.KindRef && s.Type(c.Args[i]) != ssa.TypeRef {
+			a.Emit(target.LDR(register(i), target.X25, int16(8*i)))
+			continue
+		}
 		convention(a, s.Reg(c.Args[i]), i, false)
 	}
 	if len(c.Arguments) > 0 {
@@ -878,25 +897,29 @@ func (m *Machine) compare(a *asm.Assembler, op ssa.Operation, s compile.Site, co
 	return true
 }
 
-// guard unboxes an i64 operand as threaded borrowI64 does: a word tagged
-// Ref reads the heap-promoted I64 through its itab (any other object
-// deopts) and data word, a borrow; every other word sign-extends its 49-bit
-// payload. I64 and Ref tags differ only in bit 49, so the inline path tests
-// that bit and branches past the ref path.
+// guard unboxes an i64 operand, deopting a ref to any other object.
 func (m *Machine) guard(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	word, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
+	m.i64(a, s.Reg(op.Args[0]), s.Reg(op.Results[0]), s.Deopt())
+	return true
+}
+
+// i64 unboxes the i64 in word into dst as threaded borrowI64 does: a word
+// tagged Ref reads the heap-promoted I64 through its itab (any other object
+// branches to miss) and data word, a borrow; every other word sign-extends
+// its 49-bit payload. I64 and Ref tags differ only in bit 49, so the inline
+// path tests that bit and branches past the ref path.
+func (m *Machine) i64(a *asm.Assembler, word, dst asm.Reg, miss asm.Label) {
 	inline, done := a.Label(), a.Label()
 	a.Emit(target.LSRI(target.X16, word, types.VBits), target.TSTI(target.X16, 1), target.BCondLabel(target.OpBEQ, inline))
 	expect(a, types.Tag(types.KindRef)>>types.VBits, inline)
 	heap := m.heap(a, word)
 	a.Emit(target.LDR(target.X16, heap, 0))
-	expect(a, uint64(jit.Itab(types.I64(0))), s.Deopt())
+	expect(a, uint64(jit.Itab(types.I64(0))), miss)
 	a.Emit(target.LDR(dst, heap, int16(jit.OffsetData)), target.LDR(dst, dst, 0), target.BLabel(done))
 
 	a.Bind(inline)
 	a.Emit(target.SBFX(dst, word, 0, types.VBits))
 	a.Bind(done)
-	return true
 }
 
 // value lowers guard.value: Args[0] must equal the admitted word Args[1],

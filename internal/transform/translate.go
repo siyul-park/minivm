@@ -203,12 +203,13 @@ func Borrows(function *types.Function) []bool {
 // Adopts returns the number of code's topmost popped operands whose
 // ownership it takes: every one when it enters a frame, the stored value
 // when it overwrites heap contents and yields nothing, the operand a cast
-// yields again. The other operands stay their owner's to release after code.
-func Adopts(code instr.Opcode, pops, results int) int {
+// yields again as a reference. The other operands, a cast's included when it
+// unboxes a scalar, stay their owner's to release after code.
+func Adopts(code instr.Opcode, pops int, results []types.Kind) int {
 	switch {
-	case code.Writes(instr.Frame), code == instr.REF_CAST:
+	case code.Writes(instr.Frame), code == instr.REF_CAST && results[0] == types.KindRef:
 		return pops
-	case code.Reads(instr.Heap) && code.Writes(instr.Heap) && results == 0:
+	case code.Reads(instr.Heap) && code.Writes(instr.Heap) && len(results) == 0:
 		return 1
 	default:
 		return 0
