@@ -16240,6 +16240,108 @@ func FuzzRefIsNull(f *testing.F) {
 	})
 }
 
+func FuzzBrOnCastFail(f *testing.F) {
+	edges := []uint64{0, 1, 1<<31 - 1, 1 << 31, 1<<47 - 1, 1 << 47, 1 << 60, 1<<63 - 1, 1 << 63, math.MaxUint64, math.Float64bits(math.NaN()), 0xFFF8000000000001}
+	for shape := byte(0); shape < 9; shape++ {
+		for kind := byte(0); kind < 6; kind++ {
+			for _, bits := range edges {
+				f.Add(shape, kind, bits)
+			}
+		}
+	}
+
+	f.Fuzz(func(t *testing.T, shape, kind byte, bits uint64) {
+		testenv.MustHaveJIT(t)
+		// shape picks the value in an any slot: an i64 or f64 word, an i32 or
+		// f32 word, a heap cell of i64, i32 or f64, a string, or null. kind
+		// picks the scalar target; an i64 cell holds the low 48 bits, sign
+		// extended, since ref.new does not box a wide i64. Both programs fold the cast value into an
+		// i64 sum over a loop, so native code runs them as well.
+		const n = 100
+		kind %= 6
+		scalars := []types.Type{types.TypeI1(), types.TypeI8(), types.TypeI32(), types.TypeI64(), types.TypeF32(), types.TypeF64()}
+		fold := func(b *instr.Builder) {
+			switch kind {
+			case 0, 1, 2:
+				b.Emit(instr.I32_TO_I64_S)
+			case 4:
+				b.Emit(instr.I32_REINTERPRET_F32).Emit(instr.I32_TO_I64_S)
+			case 5:
+				b.Emit(instr.I64_REINTERPRET_F64)
+			}
+		}
+		build := func(body func(b *instr.Builder, miss, join instr.Label)) *program.Program {
+			b := instr.NewBuilder()
+			loop, done, miss, join := b.Label(), b.Label(), b.Label(), b.Label()
+			switch shape % 9 {
+			case 0:
+				b.Emit(instr.I64_CONST, bits)
+			case 1:
+				b.Emit(instr.I32_CONST, uint64(uint32(bits)))
+			case 2:
+				b.Emit(instr.F64_CONST, bits)
+			case 3:
+				b.Emit(instr.F32_CONST, uint64(uint32(bits)))
+			case 4:
+				b.Emit(instr.I64_CONST, uint64(int64(bits)<<16>>16)).Emit(instr.REF_NEW)
+			case 5:
+				b.Emit(instr.I32_CONST, uint64(uint32(bits))).Emit(instr.REF_NEW)
+			case 6:
+				b.Emit(instr.F64_CONST, bits).Emit(instr.REF_NEW)
+			case 7:
+				b.Emit(instr.CONST_GET, 0)
+			default:
+				b.Emit(instr.REF_NULL)
+			}
+			b.Emit(instr.LOCAL_SET, 0)
+			b.Bind(loop)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+			body(b, miss, join)
+			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I64_ADD).Emit(instr.LOCAL_SET, 2)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+			b.Bind(done).Emit(instr.LOCAL_GET, 2)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			return program.New(code,
+				program.WithLocals(types.TypeAny(), types.TypeI32(), types.TypeI64()),
+				program.WithConstants(types.String("x")),
+				program.WithTypes(scalars...))
+		}
+		split := build(func(b *instr.Builder, hit, join instr.Label) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, uint64(kind)).BrIf(hit)
+			b.Emit(instr.I64_CONST, 99).Br(join)
+			b.Bind(hit).Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, uint64(kind))
+			fold(b)
+			b.Bind(join)
+		})
+		fused := build(func(b *instr.Builder, miss, join instr.Label) {
+			b.Emit(instr.LOCAL_GET, 0).BrOnCastFail(uint64(kind), miss)
+			fold(b)
+			b.Br(join)
+			b.Bind(miss).Emit(instr.DROP).Emit(instr.I64_CONST, 99).Bind(join)
+		})
+
+		var want types.Value
+		var wantCounts []int
+		for i, prog := range []*program.Program{split, fused} {
+			require.NoError(t, program.Verify(prog))
+			vm := interp.MustNew(prog, interp.WithThreshold(-1))
+			require.NoError(t, vm.Run(context.Background()))
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			_, counts := heapOf(vm)
+			if i == 0 {
+				want, wantCounts = got, counts
+			} else {
+				require.Equal(t, want, got)
+				require.Equal(t, wantCounts, counts)
+			}
+			require.NoError(t, vm.Close())
+			compareNative(t, prog)
+		}
+	})
+}
+
 func BenchmarkInterpreter_Run(b *testing.B) {
 	for _, tt := range runTests {
 		b.Run(runTestName(tt.program), func(b *testing.B) {
