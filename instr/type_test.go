@@ -23,24 +23,25 @@ func TestTypeOf(t *testing.T) {
 
 	t.Run("opcodes without a static effect have a verifier policy", func(t *testing.T) {
 		policies := map[instr.Opcode]string{
-			instr.NOP:          "fixed zero effect",
-			instr.UNREACHABLE:  "terminator",
-			instr.DUP:          "duplicates the current top kind",
-			instr.SWAP:         "swaps the current top kinds",
-			instr.BR:           "fixed zero effect",
-			instr.SELECT:       "unifies the selected operand kinds",
-			instr.CALL:         "uses the statically known callee signature",
-			instr.RETURN:       "checks the declared return arity",
-			instr.RETURN_CALL:  "uses the statically known callee signature",
-			instr.GLOBAL_TEE:   "preserves the stored value on the stack",
-			instr.LOCAL_GET:    "uses the declared local kind",
-			instr.LOCAL_TEE:    "preserves the stored value on the stack",
-			instr.CONST_GET:    "uses the constant value kind",
-			instr.UPVAL_GET:    "uses the declared capture kind",
-			instr.STRUCT_NEW:   "uses the declared struct field count",
-			instr.ARRAY_APPEND: "stops dataflow at its stack-counted arity",
-			instr.MAP_NEW:      "stops dataflow at its stack-counted arity",
-			instr.CLOSURE_NEW:  "stops dataflow at its capture-counted arity",
+			instr.NOP:             "fixed zero effect",
+			instr.UNREACHABLE:     "terminator",
+			instr.DUP:             "duplicates the current top kind",
+			instr.SWAP:            "swaps the current top kinds",
+			instr.BR:              "fixed zero effect",
+			instr.BR_ON_CAST_FAIL: "pops one value and pushes it or its cast per edge",
+			instr.SELECT:          "unifies the selected operand kinds",
+			instr.CALL:            "uses the statically known callee signature",
+			instr.RETURN:          "checks the declared return arity",
+			instr.RETURN_CALL:     "uses the statically known callee signature",
+			instr.GLOBAL_TEE:      "preserves the stored value on the stack",
+			instr.LOCAL_GET:       "uses the declared local kind",
+			instr.LOCAL_TEE:       "preserves the stored value on the stack",
+			instr.CONST_GET:       "uses the constant value kind",
+			instr.UPVAL_GET:       "uses the declared capture kind",
+			instr.STRUCT_NEW:      "uses the declared struct field count",
+			instr.ARRAY_APPEND:    "stops dataflow at its stack-counted arity",
+			instr.MAP_NEW:         "stops dataflow at its stack-counted arity",
+			instr.CLOSURE_NEW:     "stops dataflow at its capture-counted arity",
 		}
 		for code := 0; code < 256; code++ {
 			op := instr.Opcode(code)
@@ -122,7 +123,7 @@ func TestOpcode_Writes(t *testing.T) {
 
 	t.Run("moves the instruction pointer only where control leaves", func(t *testing.T) {
 		leaves := map[instr.Opcode]bool{
-			instr.BR: true, instr.BR_IF: true, instr.BR_TABLE: true,
+			instr.BR: true, instr.BR_IF: true, instr.BR_TABLE: true, instr.BR_ON_CAST_FAIL: true,
 			instr.CALL: true, instr.RETURN: true, instr.RETURN_CALL: true,
 			instr.THROW: true, instr.UNREACHABLE: true,
 			instr.YIELD: true, instr.RESUME: true,

@@ -82,6 +82,16 @@ func TestTargets(t *testing.T) {
 		require.Equal(t, []int{4}, instr.Targets(instr.Marshal(instrs), 0))
 	})
 
+	t.Run("branch on cast failure", func(t *testing.T) {
+		b := instr.NewBuilder()
+		end := b.Label()
+		b.BrOnCastFail(3, end).Emit(instr.NOP).Bind(end).Emit(instr.RETURN)
+		instrs, err := b.Assemble()
+		require.NoError(t, err)
+
+		require.Equal(t, []int{6}, instr.Targets(instr.Marshal(instrs), 0))
+	})
+
 	t.Run("branch table", func(t *testing.T) {
 		b := instr.NewBuilder()
 		first, second, def := b.Label(), b.Label(), b.Label()
@@ -127,6 +137,17 @@ func TestFormat(t *testing.T) {
 
 		assembly := instr.Format(instr.Marshal(insts))
 		require.Equal(t, "L0000:\n0000:\tnop\n0001:\tbr L0000\n", assembly)
+	})
+
+	t.Run("br_on_cast_fail renders the type then the label", func(t *testing.T) {
+		b := instr.NewBuilder()
+		end := b.Label()
+		b.BrOnCastFail(3, end).Emit(instr.NOP).Bind(end).Emit(instr.RETURN)
+		insts, err := b.Assemble()
+		require.NoError(t, err)
+
+		assembly := instr.Format(instr.Marshal(insts))
+		require.Equal(t, "0000:\tbr_on_cast_fail 0x0003 L0006\n0005:\tnop\nL0006:\n0006:\treturn\n", assembly)
 	})
 
 	t.Run("br_table renders count first with case labels", func(t *testing.T) {
@@ -203,6 +224,7 @@ func FuzzFormatRoundTrip(f *testing.F) {
 	f.Add(byte(instr.I32_CONST), []byte{1, 2, 3, 4})
 	f.Add(byte(instr.BR), []byte{1, 0})
 	f.Add(byte(instr.BR_IF), []byte{0, 0})
+	f.Add(byte(instr.BR_ON_CAST_FAIL), []byte{1, 0, 0, 0})
 	f.Add(byte(instr.BR_TABLE), []byte{2, 0, 1, 0})
 	f.Add(byte(instr.STRING_ITER), []byte(nil))
 

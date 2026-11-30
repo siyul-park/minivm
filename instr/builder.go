@@ -131,12 +131,18 @@ func (b *Builder) Append(instrs ...Instruction) *Builder {
 
 // Br emits an unconditional branch to l.
 func (b *Builder) Br(l Label) *Builder {
-	return b.branch(BR, l)
+	return b.branch(BR, 0, l)
 }
 
 // BrIf emits a conditional branch to l.
 func (b *Builder) BrIf(l Label) *Builder {
-	return b.branch(BR_IF, l)
+	return b.branch(BR_IF, 0, l)
+}
+
+// BrOnCastFail emits a branch to l taken when the value on the stack is not of
+// the type at index typ; otherwise the cast value falls through.
+func (b *Builder) BrOnCastFail(typ uint64, l Label) *Builder {
+	return b.branch(BR_ON_CAST_FAIL, 1, l, typ)
 }
 
 // BrTable emits a jump table: targets are selected by the index on the stack,
@@ -239,14 +245,14 @@ func (b *Builder) resolve(pos []int, l Label) (int, error) {
 	return pos[target], nil
 }
 
-func (b *Builder) branch(op Opcode, l Label) *Builder {
+func (b *Builder) branch(op Opcode, operand int, l Label, lead ...uint64) *Builder {
 	if !b.own(l) {
 		return b
 	}
-	if b.Emit(op, 0); b.err != nil {
+	if b.Emit(op, append(lead, 0)...); b.err != nil {
 		return b
 	}
-	b.fixups = append(b.fixups, fixup{branch: len(b.instrs) - 1, operand: 0, label: l})
+	b.fixups = append(b.fixups, fixup{branch: len(b.instrs) - 1, operand: operand, label: l})
 	return b
 }
 

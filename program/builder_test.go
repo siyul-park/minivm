@@ -52,6 +52,22 @@ func TestBuilder_BrIf(t *testing.T) {
 	require.NoError(t, program.Verify(prog))
 }
 
+func TestBuilder_BrOnCastFail(t *testing.T) {
+	b := program.NewBuilder().Locals(types.TypeAny())
+	end := b.Label()
+	b.Emit(instr.LOCAL_GET, 0)
+	require.Same(t, b, b.BrOnCastFail(types.TypeI64(), end))
+	prog, err := b.Bind(end).Emit(instr.DROP).Build()
+	require.NoError(t, err)
+	require.Equal(t, []types.Type{types.TypeI64()}, prog.Types)
+	require.NoError(t, program.Verify(prog))
+
+	t.Run("nil type", func(t *testing.T) {
+		_, err := program.NewBuilder().BrOnCastFail(nil, program.NewBuilder().Label()).Build()
+		require.ErrorIs(t, err, program.ErrNilValue)
+	})
+}
+
 func TestBuilder_BrTable(t *testing.T) {
 	b := program.NewBuilder()
 	first, def := b.Label(), b.Label()

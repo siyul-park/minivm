@@ -208,7 +208,7 @@ func (p *policy) length(i *Interpreter, addr int, lengths map[int]int) int {
 			count += p.length(i, callee, lengths)
 		case instr.RETURN_CALL:
 			return short
-		case instr.BR, instr.BR_IF, instr.BR_TABLE:
+		case instr.BR, instr.BR_IF, instr.BR_ON_CAST_FAIL, instr.BR_TABLE:
 			for _, target := range instr.Targets(code, ip) {
 				if target <= ip {
 					return short

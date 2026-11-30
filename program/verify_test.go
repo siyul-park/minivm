@@ -401,6 +401,59 @@ func TestVerify(t *testing.T) {
 			}),
 		},
 		{
+			name: "valid/br_on_cast_fail splits a cast and a miss",
+			prog: assemble(func(b *program.Builder) {
+				fail, end := b.Label(), b.Label()
+				b.Locals(types.TypeAny())
+				b.Emit(instr.LOCAL_GET, 0).BrOnCastFail(types.TypeI64(), fail)
+				b.Emit(instr.DROP).Br(end)
+				b.Bind(fail).Emit(instr.DROP)
+				b.Bind(end)
+			}),
+		},
+		{
+			name: "br_on_cast_fail/type index out of range",
+			prog: program.New(
+				[]instr.Instruction{instr.MustNew(instr.BR_ON_CAST_FAIL, 0, 0)},
+				program.WithLocals(types.TypeAny()),
+			),
+			wantErr: program.ErrIndexOutOfRange,
+		},
+		{
+			name: "br_on_cast_fail/underflow",
+			prog: assemble(func(b *program.Builder) {
+				end := b.Label()
+				b.BrOnCastFail(types.TypeI64(), end)
+				b.Bind(end)
+			}),
+			wantErr: program.ErrStackUnderflow,
+		},
+		{
+			name: "br_on_cast_fail/fall-through and branch heights disagree",
+			prog: assemble(func(b *program.Builder) {
+				fail, end := b.Label(), b.Label()
+				b.Locals(types.TypeAny())
+				b.Emit(instr.LOCAL_GET, 0).BrOnCastFail(types.TypeI64(), fail)
+				b.Emit(instr.I32_CONST, 1).Br(end)
+				b.Bind(fail)
+				b.Bind(end).Emit(instr.DROP)
+			}),
+			wantErr: program.ErrStackMismatch,
+		},
+		{
+			name: "br_on_cast_fail/branch target out of range",
+			prog: program.New(
+				[]instr.Instruction{
+					instr.MustNew(instr.LOCAL_GET, 0),
+					instr.MustNew(instr.BR_ON_CAST_FAIL, 0, 100),
+					instr.MustNew(instr.DROP),
+				},
+				program.WithLocals(types.TypeAny()),
+				program.WithTypes(types.TypeI64()),
+			),
+			wantErr: program.ErrInvalidJump,
+		},
+		{
 			name: "valid/function nested in a literal",
 			prog: program.New([]instr.Instruction{instr.MustNew(instr.NOP)}, program.WithConstants(
 				&types.ArrayLiteral{Typ: types.NewArrayType(types.TypeAny()), Elems: []types.Value{

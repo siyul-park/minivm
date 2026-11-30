@@ -35,6 +35,10 @@ type checker struct {
 
 	slot    int
 	returns int
+
+	// taken is the stack a BR_ON_CAST_FAIL branch carries, the one before its
+	// cast; step sets it and flow reads it for the block that ends there.
+	taken *stack
 }
 
 // block is one node of the control-flow graph: a maximal straight-line run of
@@ -258,7 +262,7 @@ func (c *checker) bounds(ip int, op instr.Opcode) error {
 		if int(inst.Operand(0)) >= len(c.prog.Constants) {
 			return c.fail(ip, op, ErrIndexOutOfRange)
 		}
-	case instr.REF_TEST, instr.REF_CAST,
+	case instr.REF_TEST, instr.REF_CAST, instr.BR_ON_CAST_FAIL,
 		instr.ARRAY_NEW, instr.ARRAY_NEW_DEFAULT,
 		instr.STRUCT_NEW, instr.STRUCT_NEW_DEFAULT,
 		instr.MAP_NEW, instr.MAP_NEW_DEFAULT:
@@ -297,7 +301,7 @@ func (c *checker) blocks() ([]*block, error) {
 		next := ip + inst.Width()
 		op := inst.Opcode()
 		switch op {
-		case instr.BR, instr.BR_IF, instr.BR_TABLE:
+		case instr.BR, instr.BR_IF, instr.BR_ON_CAST_FAIL, instr.BR_TABLE:
 			for _, target := range instr.Targets(c.code, ip) {
 				if target < 0 || target > len(c.code) || (target == len(c.code) && c.slot != 0) || !starts[target] {
 					return nil, c.fail(ip, op, ErrInvalidJump)
@@ -308,7 +312,7 @@ func (c *checker) blocks() ([]*block, error) {
 			}
 		}
 		switch op {
-		case instr.UNREACHABLE, instr.RETURN, instr.THROW, instr.BR, instr.BR_IF:
+		case instr.UNREACHABLE, instr.RETURN, instr.THROW, instr.BR, instr.BR_IF, instr.BR_ON_CAST_FAIL:
 			if next < len(c.code) {
 				offsets = append(offsets, next)
 			}
@@ -337,13 +341,13 @@ func (c *checker) blocks() ([]*block, error) {
 		op, ip := c.last(b)
 		switch op {
 		case instr.UNREACHABLE, instr.RETURN, instr.THROW:
-		case instr.BR, instr.BR_IF, instr.BR_TABLE:
+		case instr.BR, instr.BR_IF, instr.BR_ON_CAST_FAIL, instr.BR_TABLE:
 			for _, target := range instr.Targets(c.code, ip) {
 				if err := c.link(blocks, j, target); err != nil {
 					return nil, err
 				}
 			}
-			if op == instr.BR_IF {
+			if op == instr.BR_IF || op == instr.BR_ON_CAST_FAIL {
 				c.chain(blocks, j)
 			}
 		default:
@@ -453,6 +457,7 @@ func (c *checker) flow(blocks []*block) error {
 		work = work[:len(work)-1]
 
 		st := entries[i].clone()
+		c.taken = nil
 		done, err := c.exec(blocks[i], st)
 		if err != nil {
 			return err
@@ -460,18 +465,37 @@ func (c *checker) flow(blocks []*block) error {
 		if done {
 			return nil
 		}
-		for _, s := range blocks[i].succs {
+		edge := func(s int, out *stack) error {
 			if entries[s] == nil {
-				entries[s] = st.clone()
+				entries[s] = out.clone()
 				work = append(work, s)
-				continue
+				return nil
 			}
-			changed, balanced := entries[s].merge(st)
+			changed, balanced := entries[s].merge(out)
 			if !balanced {
 				return c.fail(blocks[s].start, instr.Opcode(c.code[blocks[s].start]), ErrStackMismatch)
 			}
 			if changed {
 				work = append(work, s)
+			}
+			return nil
+		}
+		target := -1
+		if c.taken != nil {
+			_, ip := c.last(blocks[i])
+			target = instr.Targets(c.code, ip)[0]
+		}
+		for _, s := range blocks[i].succs {
+			if blocks[s].start == target {
+				if err := edge(s, c.taken); err != nil {
+					return err
+				}
+				if s != i+1 {
+					continue
+				}
+			}
+			if err := edge(s, st); err != nil {
+				return err
 			}
 		}
 	}
@@ -506,6 +530,14 @@ func (c *checker) exec(b *block, st *stack) (bool, error) {
 func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip int) (bool, error) {
 	switch op {
 	case instr.NOP, instr.UNREACHABLE, instr.BR:
+		return false, nil
+	case instr.BR_ON_CAST_FAIL:
+		if st.len() == 0 {
+			return false, c.fail(ip, op, ErrStackUnderflow)
+		}
+		c.taken = st.clone()
+		st.pop()
+		st.push(slot{kind: anyKind})
 		return false, nil
 	case instr.LOCAL_GET, instr.UPVAL_GET, instr.CONST_GET, instr.GLOBAL_GET:
 		var t types.Type
