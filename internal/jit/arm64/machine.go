@@ -370,9 +370,19 @@ func (m *Machine) Return(a *asm.Assembler, t ssa.Terminator, s compile.Site) {
 		}
 	}
 	if t.Term == ssa.TermReturn && len(m.registers) > 0 {
-
+		// A scalar under a ref result leaves as its boxed word, boxed before any
+		// result register is written, since a wide i64's box exits.
+		words := make([]asm.Reg, len(t.Args))
 		for i, v := range t.Args {
-			convention(a, s.Reg(v), i, false)
+			words[i] = s.Reg(v)
+			if m.registers[i] == types.KindRef && s.Type(v) != ssa.TypeRef {
+				word := m.vreg()
+				a.Emit(target.MOV(word, box(a, s, v)))
+				words[i] = word
+			}
+		}
+		for i, word := range words {
+			convention(a, word, i, false)
 		}
 		a.Emit(target.USE(target.X0))
 		if len(t.Args) > 1 {

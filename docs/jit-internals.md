@@ -144,7 +144,7 @@ A reference parameter its function never writes (`transform.Borrows`) is borrowe
 |---|---|
 | X25 | frame base; caller-maintained and adjusted by `8·Base` around calls |
 | X27 | address of the next record; prologue/epilogue step it by one record; exits store it to `Context.Next`, which Go reads as a count only through `Context.Level` and sets through `SetLevel`; `Call` compares it with `Context.Edge` (`SetEdge`) |
-| X0/X1 results | up to `jit.Convention` (2) results, including i64; native-to-native i64 stays raw; `compile.convention` applies the limit |
+| X0/X1 results | up to `jit.Convention` (2) results, including i64; native-to-native i64 stays raw; a scalar returned under a `ref` result leaves as its boxed word; `compile.convention` applies the limit |
 | X0/X1 arguments | up to `jit.Convention` parameters, including i64; each still has a boxed slot; a scalar argument to a `ref` parameter travels as that slot's boxed word |
 | Go entry | loads X25/X27, reads argument slots, calls body, stores X24 to `Context.Budget`, then boxes register results |
 

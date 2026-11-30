@@ -11118,6 +11118,29 @@ func TestWithThreshold(t *testing.T) {
 			program.WithTypes(types.TypeI64())))
 	})
 
+	t.Run("returns a scalar from a native callee's any result as threaded does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+
+		for _, v := range []uint64{5, 1 << 60} {
+			ret := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}})
+			ret.Emit(instr.I64_CONST, v).Emit(instr.RETURN)
+			b := instr.NewBuilder()
+			loop, done := b.Label(), b.Label()
+			b.Bind(loop)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 300).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.REF_TEST, 0)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+			b.Bind(done).Emit(instr.LOCAL_GET, 1)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			requireNative(t, program.New(code,
+				program.WithLocals(types.TypeI32(), types.TypeI32()),
+				program.WithConstants(ret.MustBuild()),
+				program.WithTypes(types.TypeI64())))
+		}
+	})
+
 	t.Run("bridges a get of a wide i64 key whose any value holds a scalar as threaded does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
