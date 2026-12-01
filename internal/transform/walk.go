@@ -810,11 +810,19 @@ func (w *walker) tail(ip int) (ssa.Terminator, bool) {
 	}
 	member, ok := w.reuses(target)
 	if !ok {
-		term := w.exit(ip)
-		term.Fallback = true
-		return term, true
+		return w.fallback(), true
 	}
 	return w.loop(ip, member), true
+}
+
+// fallback ends the span at the current instruction with the interpreter
+// running it: native code does not express the instruction, and nothing was
+// speculated, so the exit refutes nothing. The walker is in the state it had
+// before the instruction (see begin), which is the state the exit hands over.
+func (w *walker) fallback() ssa.Terminator {
+	term := w.exit(w.ip)
+	term.Fallback = true
+	return term
 }
 
 // callee resolves the function a CALL at operand at calls: a constant
@@ -964,6 +972,8 @@ func (w *walker) push(value ssa.Value, out fact) {
 	w.stack = append(w.stack, operand{value: value, fact: out})
 }
 
+// exit ends the span at ip with the interpreter taking over there, a deopt: a
+// speculation failed at this site. fallback is the exit where none did.
 func (w *walker) exit(ip int) ssa.Terminator {
 	w.begin(ip)
 	w.adopt()
