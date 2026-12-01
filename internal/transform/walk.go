@@ -29,6 +29,13 @@ type walker struct {
 	state  ssa.Value
 }
 
+// admission is a callee speculate admitted from feedback and the function it
+// names.
+type admission struct {
+	callee Callee
+	target *types.Function
+}
+
 // newWalker returns a walker at the start of block translating s, its stack
 // the params of in's facts; it fails when a fact has no SSA representation.
 func newWalker(t *translation, b *ssa.Builder, block int, s span, in facts) (*walker, bool) {
@@ -115,12 +122,13 @@ func (w *walker) test(inst instr.Instruction) ssa.Terminator {
 	if t := w.named(inst); t == nil || !t.Kind().IsNumeric() {
 		return w.fallback()
 	}
-	if _, ok := w.check(instr.REF_TEST, 1, []fact{{kind: types.KindI1}}); !ok {
+	results := []fact{{kind: types.KindI1}}
+	named, ok := w.check(instr.REF_TEST, 1, results)
+	if !ok {
 		return w.fallback()
 	}
-	// check passed on the operand dup copies, so neither can decline.
 	w.dup()
-	w.instruction(instr.MustNew(instr.REF_TEST, inst.Operand(0)))
+	w.apply(instr.REF_TEST, 1, named, results)
 	args := []ssa.Value{w.stack[len(w.stack)-1].value}
 	w.stack = w.stack[:len(w.stack)-1]
 	return ssa.Terminator{Term: ssa.TermBrIf, Args: args}
@@ -208,7 +216,11 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 		return w.constant(uint64(types.BoxedNull), fact{kind: types.KindRef})
 
 	case instr.DUP:
-		return w.dup()
+		if len(w.stack) == 0 {
+			return false
+		}
+		w.dup()
+		return true
 	case instr.SWAP:
 		if len(w.stack) < 2 {
 			return false
@@ -242,22 +254,26 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 			return false
 		}
 		results := []fact{{kind: kind}}
-		if _, ok := w.check(operation, 2, results); !ok {
+		named, ok := w.check(operation, 2, results)
+		if !ok {
 			return false
 		}
 		if operation == instr.ARRAY_GET {
 			w.guard(len(w.stack)-2, ssa.Shape{Form: ssa.FormArray, Elem: kind})
 		}
-		return w.emit(operation, 2, results)
+		w.apply(operation, 2, named, results)
+		return true
 	case instr.ARRAY_LEN:
 		results := []fact{{kind: types.KindI32}}
-		if _, ok := w.check(operation, 1, results); !ok {
+		named, ok := w.check(operation, 1, results)
+		if !ok {
 			return false
 		}
 		if kind, ok := w.element(w.stack[len(w.stack)-1].fact); ok {
 			w.guard(len(w.stack)-1, ssa.Shape{Form: ssa.FormArray, Elem: kind})
 		}
-		return w.emit(operation, 1, results)
+		w.apply(operation, 1, named, results)
+		return true
 	case instr.ARRAY_SET:
 		if len(w.stack) < 3 {
 			return false
@@ -274,11 +290,13 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 		if !kind.IsNumeric() && kind != types.KindRef {
 			return false
 		}
-		if _, ok := w.check(operation, 3, nil); !ok {
+		named, ok := w.check(operation, 3, nil)
+		if !ok {
 			return false
 		}
 		w.guard(len(w.stack)-3, ssa.Shape{Form: ssa.FormArray, Elem: kind})
-		return w.emit(operation, 3, nil)
+		w.apply(operation, 3, named, nil)
+		return true
 	case instr.STRUCT_GET:
 		if len(w.stack) < 2 {
 			return false
@@ -288,20 +306,24 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 			return false
 		}
 		results := []fact{{kind: kind}}
-		if _, ok := w.check(operation, 2, results); !ok {
+		named, ok := w.check(operation, 2, results)
+		if !ok {
 			return false
 		}
 		w.guard(len(w.stack)-2, shape)
-		return w.emit(operation, 2, results)
+		w.apply(operation, 2, named, results)
+		return true
 	case instr.STRUCT_SET:
 		if len(w.stack) < 3 {
 			return false
 		}
-		if _, ok := w.check(operation, 3, nil); !ok {
+		named, ok := w.check(operation, 3, nil)
+		if !ok {
 			return false
 		}
 		w.guard(len(w.stack)-3, ssa.Shape{Form: ssa.FormStruct})
-		return w.emit(operation, 3, nil)
+		w.apply(operation, 3, named, nil)
+		return true
 	case instr.REF_CAST:
 		if len(w.stack) == 0 {
 			return false
@@ -325,23 +347,27 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 		if operation == instr.MAP_LOOKUP {
 			results = append(results, fact{kind: types.KindI1})
 		}
-		if _, ok := w.check(operation, 2, results); !ok {
+		named, ok := w.check(operation, 2, results)
+		if !ok {
 			return false
 		}
 		w.guardMap(operation, m, 2)
-		return w.emit(operation, 2, results)
+		w.apply(operation, 2, named, results)
+		return true
 	case instr.MAP_LEN, instr.MAP_SET, instr.MAP_DELETE:
 		pops, results, ok := effect(operation)
 		if !ok {
 			return false
 		}
-		if _, ok := w.check(operation, pops, results); !ok {
+		named, ok := w.check(operation, pops, results)
+		if !ok {
 			return false
 		}
 		if m := w.stack[len(w.stack)-pops].mapType; m != nil {
 			w.guardMap(operation, m, pops)
 		}
-		return w.emit(operation, pops, results)
+		w.apply(operation, pops, named, results)
+		return true
 	case instr.MAP_NEW_DEFAULT:
 		if len(w.stack) == 0 {
 			return false
@@ -354,10 +380,12 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 			return false
 		}
 		at := len(w.stack) - 1
-		var seen Callee
+		var seen *admission
 		target := w.callee(at)
 		if target == nil {
-			seen, target = w.speculate(at)
+			if seen = w.speculate(at); seen != nil {
+				target = seen.target
+			}
 		}
 		var typ *types.FunctionType
 		if target != nil {
@@ -373,13 +401,15 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 			results[i] = fact{kind: t.Kind()}
 		}
 		pops := 1 + len(typ.Params)
-		if _, ok := w.check(operation, pops, results); !ok {
+		named, ok := w.check(operation, pops, results)
+		if !ok {
 			return false
 		}
-		if target != nil && seen.Function != 0 {
-			w.pin(at, seen, target)
+		if seen != nil {
+			w.pin(at, *seen)
 		}
-		return w.emit(operation, pops, results)
+		w.apply(operation, pops, named, results)
+		return true
 	case instr.CLOSURE_NEW:
 		if len(w.stack) == 0 {
 			return false
@@ -484,22 +514,20 @@ func (w *walker) guardMap(operation instr.Opcode, m *types.MapType, pops int) {
 // tee stores a copy of the top of the stack: the slot is checked before the
 // copy, which nothing then undoes.
 func (w *walker) tee(space ssa.Space, index int) bool {
-	if _, _, ok := w.slot(space, index); !ok {
+	if _, _, ok := w.slot(space, index); !ok || len(w.stack) == 0 {
 		return false
 	}
-	return w.dup() && w.store(space, index)
+	w.dup()
+	return w.store(space, index)
 }
 
-func (w *walker) dup() bool {
-	if len(w.stack) == 0 {
-		return false
-	}
+// dup copies the top of the stack, which the caller has checked exists.
+func (w *walker) dup() {
 	top := w.stack[len(w.stack)-1]
 	if top.kind == types.KindRef && top.backing == backingStack {
 		w.retain(top.value)
 	}
 	w.stack = append(w.stack, top)
-	return true
 }
 
 // element resolves array's declared element kind, when known: the array's
@@ -540,33 +568,32 @@ func (w *walker) unseen() bool {
 // speculate admits an unresolved CALL's callee from the unit's recorded
 // feedback at this ip (see Module.Callees): the one function observed there,
 // for a non-owned ref operand only (an owned one would leak its own count on
-// substitution). It returns the feedback and the admitted function, and
-// declines by returning a nil function; it changes nothing, pin applies the
-// admission.
-func (w *walker) speculate(at int) (Callee, *types.Function) {
+// substitution). It declines by returning nil and changes nothing: pin applies
+// the admission.
+func (w *walker) speculate(at int) *admission {
 	callee, ok := w.activation.profile.Callees[w.ip]
 	if !ok {
-		return Callee{}, nil
+		return nil
 	}
 	target := w.Objects[callee.Function].Function
 	if target == nil || target.Typ == nil {
-		return Callee{}, nil
+		return nil
 	}
 	if o := w.stack[at]; o.kind != types.KindRef || o.backing == backingStack {
-		return Callee{}, nil
+		return nil
 	}
-	return callee, target
+	return &admission{callee, target}
 }
 
 // pin applies what speculate admitted for the operand at: it guards the
 // operand against the admitted constant and replaces the stack entry with it,
 // so the CALL proceeds exactly as a resolved one; a closure callee keeps its
 // operand, guarded to be a closure over the admitted function.
-func (w *walker) pin(at int, callee Callee, target *types.Function) {
-	ref := callee.Function
+func (w *walker) pin(at int, seen admission) {
+	ref := seen.callee.Function
 	o := w.stack[at]
-	if callee.Closure {
-		w.guard(at, closure(ref, target))
+	if seen.callee.Closure {
+		w.guard(at, closure(ref, seen.target))
 		w.stack[at].closure = ref
 		return
 	}
@@ -625,20 +652,23 @@ func (w *walker) fetch(index int) bool {
 	return w.constant(word, out)
 }
 
+// emit appends opcode, popping pops operands to push results, when check
+// admits it.
 func (w *walker) emit(opcode instr.Opcode, pops int, results []fact) bool {
 	named, ok := w.check(opcode, pops, results)
-	if !ok {
-		return false
+	if ok {
+		w.apply(opcode, pops, named, results)
 	}
-	out := make([]ssa.Value, len(results))
-	for i, r := range results {
-		t, _ := typ(r.kind)
-		out[i] = w.builder.Value(t)
-	}
+	return ok
+}
 
-	kinds := make([]types.Kind, len(results))
+// apply appends opcode as emit does, for the named operands check returned for
+// it. A case that changes the walker ahead of the append checks first and
+// applies after, so the check runs once.
+func (w *walker) apply(opcode instr.Opcode, pops, named int, results []fact) {
+	out, kinds := make([]ssa.Value, len(results)), make([]types.Kind, len(results))
 	for i, r := range results {
-		kinds[i] = r.kind
+		out[i], kinds[i] = w.builder.Value(ssa.TypeOf(r.kind)), r.kind
 	}
 	adopted := Adopts(opcode, pops, kinds)
 	var borrows []bool
@@ -693,13 +723,11 @@ func (w *walker) emit(opcode instr.Opcode, pops int, results []fact) bool {
 			w.release(consumed[i])
 		}
 	}
-	return true
 }
 
 // check reports whether emit of opcode, popping pops operands to push results,
 // succeeds, and how many of the popped operands the opcode names. It changes
-// nothing: a case that mutates the walker before emit (a guard, a dup) calls it
-// first, so a decline leaves the state it found.
+// nothing, so a decline leaves the state it found.
 func (w *walker) check(opcode instr.Opcode, pops int, results []fact) (int, bool) {
 	if len(w.stack) < pops {
 		return 0, false
