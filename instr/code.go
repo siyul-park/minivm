@@ -114,10 +114,9 @@ func branchLabelNames(code []byte, instrs []Instruction) map[int]string {
 // does, substituting labelAt's name for each target operand whose absolute
 // target has one: the operands Targets reads, the last ones of every branch.
 func formatBranch(inst Instruction, ip int, labelAt map[int]string) string {
-	next := ip + inst.Width()
 	fields, operands := strings.Fields(inst.String()), inst.Operands()
 	for i := len(operands) - len(Targets(inst, 0)); i < len(operands); i++ {
-		if name, ok := labelAt[next+relative(operands[i])]; ok {
+		if name, ok := labelAt[ip+inst.Width()+relative(operands[i])]; ok {
 			fields[1+i] = name
 		}
 	}

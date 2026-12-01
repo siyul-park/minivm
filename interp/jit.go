@@ -109,18 +109,13 @@ const nativeStack = 1 << 20
 // budget is the work units between safepoints of an unmetered interpreter.
 const budget = 1 << 16
 
-// The ledger prices of a served exit (jit.Ledger.Charge), in jit.Scale units:
-// the time one served exit adds over threaded code, divided by the time native
-// code saves per work unit.
+// The ledger prices of a served exit (jit.Ledger.Charge), in jit.Scale units
+// of work; docs/jit-internals.md (Prices) derives them.
 const (
-	priceBridge  int64 = jit.Scale * 24 / 10 // 53 ns / 22 ns ≈ 2.4 units
-	priceRelease int64 = jit.Scale * 3 / 4   // 17 ns / 22 ns ≈ 0.75 units
-	priceCall    int64 = jit.Scale * 7 / 2   // 76 ns / 22 ns ≈ 3.5 units
-	// priceCallout is 0.75 of a bridge measured side by side (33 vs 44 ns over
-	// threaded) ≈ 1.75 units.
-	priceCallout int64 = jit.Scale * 7 / 4
-	// priceFallback is a deopt, its materialization, and the threaded
-	// continuation: 7.2 units (docs/jit-internals.md, Prices).
+	priceBridge   int64 = jit.Scale * 24 / 10
+	priceRelease  int64 = jit.Scale * 3 / 4
+	priceCall     int64 = jit.Scale * 7 / 2
+	priceCallout  int64 = jit.Scale * 7 / 4
 	priceFallback int64 = jit.Scale * 72 / 10
 )
 
@@ -607,11 +602,11 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			if exit.Kind == jit.ExitBridge && serve == nil {
 				class = e.classify(i, exit)
 			}
-			if class == jit.ClassRuntime && !ledger.Charge(price) {
-				deopt(exit)
-				return false, true, nil
-			}
 			if class == jit.ClassRuntime {
+				if !ledger.Charge(price) {
+					deopt(exit)
+					return false, true, nil
+				}
 				var served bool
 				switch {
 				case serve != nil:
@@ -621,14 +616,12 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 				default:
 					served = e.box(i, exit)
 				}
-				if !served {
-					class = jit.ClassTrap
+				if served {
+					e.sync(i)
+					trap = jit.Resume(ctx)
+					continue
 				}
-			}
-			if class == jit.ClassRuntime {
-				e.sync(i)
-				trap = jit.Resume(ctx)
-				continue
+				class = jit.ClassTrap
 			}
 			deopt(exit)
 			return false, e.policy.account(exit, class, entered, code, ledger, refute), nil
