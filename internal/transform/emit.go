@@ -39,7 +39,6 @@ type emitter struct {
 	used     map[ssa.Value]int
 	refs     map[ssa.Value]types.Type
 	fused    map[ssa.Value]bool
-	stubs    []int
 
 	locals []types.Type
 	code   []instr.Instruction
@@ -478,41 +477,49 @@ func (e *emitter) carriers() {
 		}
 		last := ops[len(ops)-1]
 		n := len(last.Results)
-		if n >= 2 && last.Results[n-1] == term.Args[0] {
+		switch {
+		case n >= 2 && last.Results[n-1] == term.Args[0]:
 			e.carries[id] = last.Results[:n-1]
-			continue
-		}
-		if last.Op != ssa.OpRefTest || last.Results[0] != term.Args[0] || !slices.ContainsFunc(e.ops[term.Edges[0].Block], func(operation ssa.Operation) bool {
+		case last.Op == ssa.OpRefTest && last.Results[0] == term.Args[0] && slices.ContainsFunc(e.ops[term.Edges[0].Block], func(operation ssa.Operation) bool {
 			return operation.Op == ssa.OpRefCast && operation.Args[0] == last.Args[0]
-		}) {
-			continue
-		}
-		read := map[ssa.Value]bool{}
-		for _, edge := range term.Edges {
-			next := e.terms[edge.Block]
-			lists := [][]ssa.Value{next.Args}
-			for _, out := range next.Edges {
-				lists = append(lists, out.Args)
-			}
-			for _, operation := range e.ops[edge.Block] {
-				lists = append(lists, operation.Args)
-			}
-			for _, list := range lists {
-				for _, v := range list {
-					read[v] = true
-				}
-			}
-		}
-		for _, operation := range ops[:len(ops)-1] {
-			if len(operation.Results) != 1 {
-				continue
-			}
-			v := operation.Results[0]
-			if _, emitted := e.source[v]; !emitted && v != last.Args[0] && read[v] {
-				e.carries[id] = append(e.carries[id], v)
-			}
+		}):
+			e.carries[id] = e.beneath(id)
 		}
 	}
+}
+
+// beneath returns the values block id computes, other than the tested value, that
+// a successor of its type test reads, except constants and loads, which are
+// emitted again: the branch leaves them beneath the tested value.
+func (e *emitter) beneath(id int) []ssa.Value {
+	term, ops := e.terms[id], e.ops[id]
+	read := map[ssa.Value]bool{}
+	mark := func(values []ssa.Value) {
+		for _, v := range values {
+			read[v] = true
+		}
+	}
+	for _, edge := range term.Edges {
+		for _, operation := range e.ops[edge.Block] {
+			mark(operation.Args)
+		}
+		next := e.terms[edge.Block]
+		mark(next.Args)
+		for _, out := range next.Edges {
+			mark(out.Args)
+		}
+	}
+	var out []ssa.Value
+	for _, operation := range ops[:len(ops)-1] {
+		if len(operation.Results) != 1 {
+			continue
+		}
+		v := operation.Results[0]
+		if _, emitted := e.source[v]; !emitted && v != ops[len(ops)-1].Args[0] && read[v] {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func (e *emitter) params() {
@@ -729,7 +736,7 @@ func (e *emitter) walk() bool {
 	e.code, e.sources, e.fixes, e.needed = nil, nil, nil, ssa.NoValue
 	e.used, e.settled = map[ssa.Value]int{}, map[ssa.Value]bool{}
 	e.starts = make([]int, e.function.Len()+1)
-	e.fused, e.stubs = map[ssa.Value]bool{}, nil
+	e.fused = map[ssa.Value]bool{}
 	for id := range e.function.Len() {
 		// Layout decided by fuses before homing grew, so a branch it paired
 		// with its hit block can have stopped fusing; one whose hit block
@@ -767,7 +774,10 @@ func (e *emitter) walk() bool {
 	}
 	// A branch that leaves the operand beneath its miss target, which drops it,
 	// goes through a stub placed after all the blocks.
-	for _, i := range e.stubs {
+	for i := range len(e.fixes) {
+		if e.fixes[i].drops == 0 {
+			continue
+		}
 		miss := e.fixes[i].block
 		e.floor = len(e.code)
 		if e.tracked {
@@ -1020,11 +1030,7 @@ func (e *emitter) close(id int) bool {
 			}
 			test, _, _ := e.fuses(id)
 			e.write(instr.BR_ON_CAST_FAIL, uint64(test.Shape.Index), 0)
-			drops := len(term.Edges[0].Args) - len(term.Edges[1].Args)
-			e.fixes = append(e.fixes, fix{at: len(e.code) - 1, operand: 1, block: term.Edges[1].Block, drops: drops})
-			if drops > 0 {
-				e.stubs = append(e.stubs, len(e.fixes)-1)
-			}
+			e.fixes = append(e.fixes, fix{at: len(e.code) - 1, operand: 1, block: term.Edges[1].Block, drops: len(term.Edges[0].Args) - len(term.Edges[1].Args)})
 			return true
 		}
 		wide, ok := widest(term.Edges)

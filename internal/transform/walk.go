@@ -314,9 +314,6 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 		w.apply(operation, 2, named, results)
 		return true
 	case instr.STRUCT_SET:
-		if len(w.stack) < 3 {
-			return false
-		}
 		named, ok := w.check(operation, 3, nil)
 		if !ok {
 			return false
@@ -369,9 +366,6 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 		w.apply(operation, pops, named, results)
 		return true
 	case instr.MAP_NEW_DEFAULT:
-		if len(w.stack) == 0 {
-			return false
-		}
 		mapType, _ := w.named(inst).(*types.MapType)
 		return w.emit(operation, 1, []fact{{kind: types.KindRef, mapType: mapType}})
 
@@ -436,9 +430,6 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 		}
 		return w.emit(operation, 0, []fact{{kind: types.KindRef, structType: record}})
 	case instr.ARRAY_NEW_DEFAULT:
-		if len(w.stack) == 0 {
-			return false
-		}
 		array, ok := w.named(inst).(*types.ArrayType)
 		if !ok {
 			return false

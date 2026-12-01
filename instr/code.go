@@ -110,39 +110,18 @@ func branchLabelNames(code []byte, instrs []Instruction) map[int]string {
 	return names
 }
 
-// formatBranch renders a BR/BR_IF/BR_ON_CAST_FAIL/BR_TABLE instruction at ip, substituting
-// labelAt's name for any operand whose absolute target has one. BR_TABLE is
-// rendered "count case0 case1 ... default", matching the raw encoding order
-// (and Instruction.String()) with the count kept numeric and every target
-// position eligible for label substitution.
+// formatBranch renders a branch instruction at ip as Instruction.String()
+// does, substituting labelAt's name for each target operand whose absolute
+// target has one: the operands Targets reads, the last ones of every branch.
 func formatBranch(inst Instruction, ip int, labelAt map[int]string) string {
 	next := ip + inst.Width()
-	target := func(rel uint64) string {
-		if name, ok := labelAt[next+relative(rel)]; ok {
-			return name
+	fields, operands := strings.Fields(inst.String()), inst.Operands()
+	for i := len(operands) - len(Targets(inst, 0)); i < len(operands); i++ {
+		if name, ok := labelAt[next+relative(operands[i])]; ok {
+			fields[1+i] = name
 		}
-		return fmt.Sprintf("0x%04X", rel)
 	}
-
-	mnemonic := inst.Type().Mnemonic
-	operands := inst.Operands()
-	switch inst.Opcode() {
-	case BR, BR_IF:
-		return mnemonic + " " + target(operands[0])
-	case BR_ON_CAST_FAIL:
-		return fmt.Sprintf("%s 0x%04X %s", mnemonic, operands[0], target(operands[1]))
-	case BR_TABLE:
-		var sb strings.Builder
-		sb.WriteString(mnemonic)
-		sb.WriteString(fmt.Sprintf(" 0x%02x", operands[0]))
-		for _, rel := range operands[1:] {
-			sb.WriteByte(' ')
-			sb.WriteString(target(rel))
-		}
-		return sb.String()
-	default:
-		return inst.String()
-	}
+	return strings.Join(fields, " ")
 }
 
 // relative returns a branch operand as its signed offset.
