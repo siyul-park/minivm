@@ -126,6 +126,7 @@ var castCases = []castCase{
 	{"an array to its type", nil, types.NewArray(nil, castArray, 1), castArray, true, false},
 	{"an array to an equal type", nil, types.NewArray(nil, castArray, 1), castKin, true, true},
 	{"an i32 array to its type", nil, types.TypedArray[int32]{1, 2}, types.TypeI32Array(), true, false},
+	{"an i64 array to an i32 array type", nil, types.TypedArray[int64]{1, 2}, types.TypeI32Array(), false, true},
 	{"a struct to an array type", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), castArray, false, true},
 	{"an i32 to an array type", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }, nil, castArray, false, false},
 	{"a map to its type", nil, types.NewMap(nil, castMap, 0), castMap, true, false},

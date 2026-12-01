@@ -67,12 +67,16 @@ type hold struct {
 	ref, count int
 }
 
-// callout computes an operation's result word from its operands, args holding
-// the deepest first, from code, the operation's bytecode. An operation that
-// allocates its result adds it to the heap and returns its reference. It is the
+// callout serves an operation's bridge: serve computes its result word from
+// its operands, args holding the deepest first, from code, the operation's
+// bytecode, and a served exit costs price. An operation that allocates its
+// result adds it to the heap and returns its reference. serve is the
 // interpreter's own helper for the operation, which writes no reference count
 // of an operand (native code owns and releases each).
-type callout func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed
+type callout struct {
+	price int64
+	serve func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed
+}
 
 // shared contains the pool-shareable native runtime: Cache, Queue, and Module.
 // refs closes it after the last interpreter releases it.
@@ -153,33 +157,33 @@ var bridgeable = func() (out [256]bool) {
 // callouts serve the bridges of allocating operations and of type tests and
 // casts without a scratch frame, operand retains, or a handler run.
 var callouts = [256]callout{
-	instr.STRING_CONCAT: func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
+	instr.STRING_CONCAT: {priceCallout, func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
 		return i.box(i.concat(args[0], args[1]))
-	},
-	instr.STRING_NEW_UTF32: func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
+	}},
+	instr.STRING_NEW_UTF32: {priceCallout, func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
 		return i.box(i.text(args[0]))
-	},
-	instr.STRING_ENCODE_UTF32: func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
+	}},
+	instr.STRING_ENCODE_UTF32: {priceCallout, func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
 		return i.box(i.runes(args[0]))
-	},
-	instr.ARRAY_NEW_DEFAULT: func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
+	}},
+	instr.ARRAY_NEW_DEFAULT: {priceCallout, func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
 		return i.box(i.newArrayDefault(i.types[index(code)].(*types.ArrayType), args[0]))
-	},
-	instr.STRUCT_NEW_DEFAULT: func(i *Interpreter, code []byte, _ [3]types.Boxed) types.Boxed {
+	}},
+	instr.STRUCT_NEW_DEFAULT: {priceCallout, func(i *Interpreter, code []byte, _ [3]types.Boxed) types.Boxed {
 		return i.box(types.NewStruct(&i.heap, i.types[index(code)].(*types.StructType)))
-	},
-	instr.MAP_NEW_DEFAULT: func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
+	}},
+	instr.MAP_NEW_DEFAULT: {priceCallout, func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
 		return i.box(i.newMapDefault(i.types[index(code)].(*types.MapType), args[0]))
-	},
-	instr.ARRAY_SLICE: func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
+	}},
+	instr.ARRAY_SLICE: {priceCallout, func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
 		if hosted(i.heap.At(args[0].Ref())) {
 			panic(ErrTypeMismatch)
 		}
 		return i.box(i.slice(args[0], int(args[1].I32()), int(args[2].I32())))
-	},
-	instr.REF_TEST:        testCallout,
-	instr.REF_CAST:        castCallout,
-	instr.BR_ON_CAST_FAIL: failCallout,
+	}},
+	instr.REF_TEST:        {priceCast, testCallout},
+	instr.REF_CAST:        {priceCast, castCallout},
+	instr.BR_ON_CAST_FAIL: {priceCast, failCallout},
 }
 
 // hasJIT reports whether the host architecture has a JIT backend.
@@ -599,15 +603,15 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 		case jit.ExitBridge, jit.ExitBox:
 			// Charged before serving: a deopt after a bridge would run the op
 			// twice. A bridge the interpreter declines costs its fallback alone.
-			serve, price := callouts[exit.Code], priceCallout
-			switch {
-			case exit.Kind != jit.ExitBridge || serve == nil:
-				serve, price = nil, priceBridge
-			case exit.Code == instr.REF_TEST || exit.Code == instr.REF_CAST || exit.Code == instr.BR_ON_CAST_FAIL:
-				price = priceCast
+			c, price := callouts[exit.Code], priceBridge
+			if exit.Kind != jit.ExitBridge {
+				c = callout{}
+			}
+			if c.serve != nil {
+				price = c.price
 			}
 			class := jit.ClassRuntime
-			if exit.Kind == jit.ExitBridge && serve == nil {
+			if exit.Kind == jit.ExitBridge && c.serve == nil {
 				class = e.classify(i, exit)
 			}
 			if class == jit.ClassRuntime {
@@ -617,8 +621,8 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 				}
 				var served bool
 				switch {
-				case serve != nil:
-					served = e.callout(i, exit, serve)
+				case c.serve != nil:
+					served = e.callout(i, exit, c.serve)
 				case exit.Kind == jit.ExitBridge:
 					served = e.bridge(i, exit)
 				default:
@@ -818,7 +822,7 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) bool {
 // fault, a cast that misses included) happens before anything is published
 // and leaves every operand's reference count as it was; threaded code runs
 // the operation again and reports it.
-func (e *engine) callout(i *Interpreter, exit *jit.Exit, serve callout) (ok bool) {
+func (e *engine) callout(i *Interpreter, exit *jit.Exit, serve func(*Interpreter, []byte, [3]types.Boxed) types.Boxed) (ok bool) {
 	defer func() {
 		if recover() != nil {
 			ok = false
