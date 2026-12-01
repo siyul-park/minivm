@@ -132,9 +132,9 @@ var (
 // first: the code depends on each one's profile.
 // It returns ErrEntry for a non-block entry and ErrUnsupported for code it
 // does not express: a coroutine body, whose CALL yields a handle that native
-// code entering the function would not, and a unit whose first instruction
-// at entry cannot translate, which would compile to nothing but an exit. Any
-// other instruction it cannot translate ends its span in a fallback exit.
+// code entering the function would not, and a unit that does no native work
+// before it falls back (idle). Any other instruction it cannot translate ends
+// its span in a fallback exit.
 func Translate(module Module, profiles Profiles, address int, function *types.Function, entry int) (*ssa.Function, []int, error) {
 	if function == nil || len(function.Code) == 0 {
 		return nil, nil, fmt.Errorf("%w: no code", ErrUnsupported)
@@ -177,6 +177,9 @@ func Translate(module Module, profiles Profiles, address int, function *types.Fu
 	built := t.build(reached, root)
 	if built == nil {
 		return nil, nil, fmt.Errorf("%w: operation", ErrUnsupported)
+	}
+	if idle(built) {
+		return nil, nil, fmt.Errorf("%w: no native work before a fallback", ErrUnsupported)
 	}
 	if len(built.Pred(0)) > 0 {
 		built = rotate(built)
@@ -456,9 +459,6 @@ func (t *translation) build(r reach, root int) *ssa.Function {
 			return nil
 		}
 		term := w.translate(t.spans[id])
-		if term.Fallback && id == root && w.ip == t.spans[root].start {
-			return nil
-		}
 		if term.Term != ssa.TermExit {
 			if term.Edges, ok = w.edges(r.succs(t.spans[id], id), r.states, ids); !ok {
 				return nil
@@ -467,6 +467,31 @@ func (t *translation) build(r reach, root int) *ssa.Function {
 		b.Term(ids[id], term)
 	}
 	return b.Build()
+}
+
+// idle reports whether f does no native work before it leaves, and leaves only
+// by fallbacks: no path returns, completes, calls, or takes a back edge, which
+// are the work units a ledger credits, so nothing could pay for its exits. A
+// deopt exit keeps f: the feedback it records lets a recompile run further.
+func idle(f *ssa.Function) bool {
+	order := graph.Order(f)
+	at := make([]int, f.Len())
+	for i, block := range order {
+		at[block] = i
+	}
+	for _, block := range order {
+		if slices.ContainsFunc(f.Block(block).Operations, func(o ssa.Operation) bool { return o.Op == ssa.OpCall }) {
+			return false
+		}
+		term := f.Block(block).Terminator
+		if term.Term == ssa.TermReturn || term.Term == ssa.TermComplete || term.Term == ssa.TermExit && !term.Fallback {
+			return false
+		}
+		if slices.ContainsFunc(f.Succ(block), func(succ int) bool { return at[succ] <= at[block] }) {
+			return false
+		}
+	}
+	return true
 }
 
 func (a activation) returns() int {
