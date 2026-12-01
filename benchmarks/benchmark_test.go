@@ -74,11 +74,12 @@ func TestKernels(t *testing.T) {
 					annotate := func(code []byte, owner int) ([]instr.Position, map[uint32]bool) {
 						var positions []instr.Position
 						sources := map[uint32]bool{}
-						for ip := 0; ip < len(code); ip += instr.Instruction(code[ip:]).Width() {
+						instr.ForEach(code, func(ip int, _ instr.Instruction) bool {
 							source := uint32(owner<<16 + ip + 1)
 							positions = append(positions, instr.Position{IP: ip, Source: source})
 							sources[source] = true
-						}
+							return true
+						})
 						return positions, sources
 					}
 					var module map[uint32]bool
@@ -94,16 +95,17 @@ func TestKernels(t *testing.T) {
 						allowed, seen := maps.Clone(own), map[*types.Function]bool{}
 						queue := [][]byte{code}
 						for len(queue) > 0 {
-							for _, inst := range instr.Unmarshal(queue[0]) {
+							instr.ForEach(queue[0], func(_ int, inst instr.Instruction) bool {
 								if inst.Opcode() != instr.CONST_GET {
-									continue
+									return true
 								}
 								if fn, ok := prog.Constants[inst.Operand(0)].(*types.Function); ok && !seen[fn] {
 									seen[fn] = true
 									maps.Copy(allowed, owned[fn])
 									queue = append(queue, fn.Code)
 								}
-							}
+								return true
+							})
 							queue = queue[1:]
 						}
 						return allowed
@@ -124,10 +126,11 @@ func TestKernels(t *testing.T) {
 					require.NoError(t, err)
 					require.NoError(t, program.Verify(prog))
 					check := func(name string, code []byte, positions []instr.Position, allowed map[uint32]bool) {
-						for ip := 0; ip < len(code); ip += instr.Instruction(code[ip:]).Width() {
+						instr.ForEach(code, func(ip int, _ instr.Instruction) bool {
 							source := instr.Find(positions, ip)
 							require.True(t, allowed[source], "O%d %s ip %d source %#x", level, name, ip, source)
-						}
+							return true
+						})
 					}
 					check("module", prog.Code, prog.Positions, moduleAllowed)
 					for i, c := range prog.Constants {

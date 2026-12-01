@@ -194,23 +194,63 @@ func TestUnmarshal(t *testing.T) {
 }
 
 func TestHas(t *testing.T) {
-	insts := []instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD)}
-	code := instr.Marshal(insts)
+	code := instr.Marshal([]instr.Instruction{
+		instr.MustNew(instr.I32_CONST, 1),
+		instr.MustNew(instr.I32_CONST, 2),
+		instr.MustNew(instr.I32_ADD),
+	})
 
-	require.True(t, instr.Has(code, instr.I32_CONST))
-	require.True(t, instr.Has(code, instr.I32_ADD))
-	require.False(t, instr.Has(code, instr.I64_CONST))
+	for _, tc := range []struct {
+		name   string
+		code   []byte
+		opcode instr.Opcode
+		want   bool
+	}{
+		{name: "first", code: code, opcode: instr.I32_CONST, want: true},
+		{name: "last", code: code, opcode: instr.I32_ADD, want: true},
+		{name: "absent", code: code, opcode: instr.I64_CONST},
+		{name: "empty", opcode: instr.I32_CONST},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, instr.Has(tc.code, tc.opcode))
+		})
+	}
 }
 
 func TestForEach(t *testing.T) {
-	insts := []instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD)}
-	code := instr.Marshal(insts)
-
-	var actual []instr.Instruction
-	instr.ForEach(code, func(ip int, inst instr.Instruction) {
-		actual = append(actual, inst)
+	code := instr.Marshal([]instr.Instruction{
+		instr.MustNew(instr.I32_CONST, 1),
+		instr.MustNew(instr.I32_CONST, 2),
+		instr.MustNew(instr.I32_ADD),
 	})
-	require.Equal(t, insts, actual)
+
+	t.Run("visits every instruction", func(t *testing.T) {
+		var offsets []int
+		var actual []instr.Instruction
+		instr.ForEach(code, func(ip int, inst instr.Instruction) bool {
+			offsets = append(offsets, ip)
+			actual = append(actual, inst)
+			return true
+		})
+		require.Equal(t, []int{0, 5, 10}, offsets)
+		require.Equal(t, instr.Unmarshal(code), actual)
+	})
+
+	t.Run("stops when the callback returns false", func(t *testing.T) {
+		var offsets []int
+		instr.ForEach(code, func(ip int, _ instr.Instruction) bool {
+			offsets = append(offsets, ip)
+			return ip == 0
+		})
+		require.Equal(t, []int{0, 5}, offsets)
+	})
+
+	t.Run("does not visit empty code", func(t *testing.T) {
+		instr.ForEach(nil, func(int, instr.Instruction) bool {
+			t.Fatal("visited an instruction in empty code")
+			return false
+		})
+	})
 }
 
 func FuzzInstructionRoundTrip(f *testing.F) {

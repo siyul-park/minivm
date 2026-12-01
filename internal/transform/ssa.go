@@ -239,15 +239,17 @@ func expressible(function *types.Function) bool {
 	if len(function.Handlers) > 0 {
 		return false
 	}
-	for ip := 0; ip < len(function.Code); {
-		inst := instr.Instruction(function.Code[ip:])
+	ok := true
+	instr.ForEach(function.Code, func(_ int, inst instr.Instruction) bool {
 		switch inst.Opcode() {
 		case instr.UNREACHABLE, instr.YIELD, instr.RESUME, instr.RETURN_CALL:
+			ok = false
 			return false
+		default:
+			return true
 		}
-		ip += inst.Width()
-	}
-	return true
+	})
+	return ok
 }
 
 func box(v types.Value) (types.Boxed, bool) {

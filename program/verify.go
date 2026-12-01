@@ -292,15 +292,16 @@ func (c *checker) blocks() ([]*block, error) {
 	// branches must stay inside their body.
 	offsets := []int{0}
 	starts := c.starts()
-	for ip := 0; ip < len(c.code); {
-		inst := instr.Instruction(c.code[ip:])
+	var failure error
+	instr.ForEach(c.code, func(ip int, inst instr.Instruction) bool {
 		next := ip + inst.Width()
 		op := inst.Opcode()
 		switch op {
 		case instr.BR, instr.BR_IF, instr.BR_ON_CAST_FAIL, instr.BR_TABLE:
 			for _, target := range instr.Targets(c.code, ip) {
 				if target < 0 || target > len(c.code) || (target == len(c.code) && c.slot != 0) || !starts[target] {
-					return nil, c.fail(ip, op, ErrInvalidJump)
+					failure = c.fail(ip, op, ErrInvalidJump)
+					return false
 				}
 				if target < len(c.code) {
 					offsets = append(offsets, target)
@@ -313,7 +314,10 @@ func (c *checker) blocks() ([]*block, error) {
 				offsets = append(offsets, next)
 			}
 		}
-		ip = next
+		return true
+	})
+	if failure != nil {
+		return nil, failure
 	}
 	for _, h := range c.table {
 		for _, off := range []int{h.Start, h.End, h.Catch} {
@@ -361,14 +365,10 @@ func (c *checker) blocks() ([]*block, error) {
 // past-the-end offset that closes the final protected region.
 func (c *checker) starts() map[int]bool {
 	starts := map[int]bool{len(c.code): true}
-	for ip := 0; ip < len(c.code); {
+	instr.ForEach(c.code, func(ip int, _ instr.Instruction) bool {
 		starts[ip] = true
-		w, ok := c.width(ip)
-		if !ok {
-			break
-		}
-		ip += w
-	}
+		return true
+	})
 	return starts
 }
 
@@ -681,16 +681,16 @@ func (c *checker) call(st *stack, ip int, op instr.Opcode, tail bool) (bool, err
 	return false, nil
 }
 
+// last returns the final instruction of a block. run has already checked
+// the code's structure, so the block is safe to walk with instr.ForEach.
 func (c *checker) last(b *block) (instr.Opcode, int) {
-	ip := b.start
-	for ip < b.end {
-		width, _ := c.width(ip)
-		if ip+width >= b.end {
-			break
-		}
-		ip += width
-	}
-	return instr.Opcode(c.code[ip]), ip
+	op, ip := instr.Opcode(0), b.start
+	code := c.code[b.start:b.end]
+	instr.ForEach(code, func(offset int, inst instr.Instruction) bool {
+		op, ip = inst.Opcode(), b.start+offset
+		return offset+inst.Width() < len(code)
+	})
+	return op, ip
 }
 
 // width returns the bounds-checked byte length of the instruction at ip,

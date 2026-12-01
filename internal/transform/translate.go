@@ -206,12 +206,13 @@ func Borrows(function *types.Function) []bool {
 		return nil
 	}
 	written, tail := map[int]bool{}, false
-	for _, inst := range instr.Unmarshal(function.Code) {
+	instr.ForEach(function.Code, func(_ int, inst instr.Instruction) bool {
 		if inst.Opcode().Writes(instr.Local) {
 			written[int(inst.Operand(0))] = true
 		}
 		tail = tail || inst.Opcode() == instr.RETURN_CALL
-	}
+		return true
+	})
 	borrows := make([]bool, len(function.Typ.Params))
 	for i, param := range function.Typ.Params {
 		borrows[i] = param.Kind() == types.KindRef && !written[i] && !tail

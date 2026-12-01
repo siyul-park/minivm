@@ -198,20 +198,22 @@ func (p *policy) length(i *Interpreter, addr int, lengths map[int]int) int {
 	lengths[addr] = short
 	code := i.function(addr).Code
 	count, callee := 0, -1
-	for ip := 0; ip < len(code) && count < short; {
-		inst := instr.Instruction(code[ip:])
+	instr.ForEach(code, func(ip int, inst instr.Instruction) bool {
 		switch inst.Opcode() {
 		case instr.CALL:
 			if callee < 0 {
-				return short
+				count = short
+				return false
 			}
 			count += p.length(i, callee, lengths)
 		case instr.RETURN_CALL:
-			return short
+			count = short
+			return false
 		case instr.BR, instr.BR_IF, instr.BR_ON_CAST_FAIL, instr.BR_TABLE:
 			for _, target := range instr.Targets(code, ip) {
 				if target <= ip {
-					return short
+					count = short
+					return false
 				}
 			}
 		}
@@ -224,8 +226,8 @@ func (p *policy) length(i *Interpreter, addr int, lengths map[int]int) int {
 			}
 		}
 		count++
-		ip += inst.Width()
-	}
+		return count < short
+	})
 	count = min(count, short)
 	lengths[addr] = count
 	return count
