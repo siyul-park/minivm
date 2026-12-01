@@ -5007,6 +5007,44 @@ func TestWithThreshold(t *testing.T) {
 		require.LessOrEqual(t, bridges, float64(70))
 	})
 
+	t.Run("serves a type test its loop's back edges nearly pay for at the cast price", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// Each iteration serves one ref.test, a struct of a structurally equal
+		// type, and credits one back edge: a cast serve's 1.2 units leave the
+		// ledger 0.2 in debt per iteration, where a callout's 1.75 would leave
+		// 0.75 and spend its 64 units of slack within 90 serves.
+		declared := types.NewStructType(types.NewStructField(types.TypeI32()))
+		equal := types.NewStructType(types.NewStructField(types.TypeI32()))
+		fb := instr.NewBuilder()
+		loop, done := fb.Label(), fb.Label()
+		fb.Bind(loop)
+		fb.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
+		fb.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		fb.Br(loop)
+		fb.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+		fcode, err := fb.Assemble()
+		require.NoError(t, err)
+		f := &types.Function{
+			Typ:    &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+			Locals: []types.Type{types.TypeI32()},
+			Code:   instr.Marshal(fcode),
+		}
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
+		}, program.WithTypes(declared, equal), program.WithConstants(f))
+		want := runProgram(t, prog)
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		poll(t, func() bool {
+			before := exitsOf(profiler)["bridge"]
+			require.Equal(t, want, cycle(t, vm))
+			return before > 0 && exitsOf(profiler)["bridge"] == before
+		})
+		require.GreaterOrEqual(t, exitsOf(profiler)["bridge"], float64(300))
+	})
+
 	t.Run("refills a loop's budget at a safepoint", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		sum := sumFunction(t)

@@ -117,6 +117,7 @@ const (
 	priceRelease  int64 = jit.Scale * 3 / 4
 	priceCall     int64 = jit.Scale * 7 / 2
 	priceCallout  int64 = jit.Scale * 7 / 4
+	priceCast     int64 = jit.Scale * 6 / 5
 	priceFallback int64 = jit.Scale * 72 / 10
 )
 
@@ -620,8 +621,11 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			// Charged before serving: a deopt after a bridge would run the op
 			// twice. A bridge the interpreter declines costs its fallback alone.
 			serve, price := callouts[exit.Code], priceCallout
-			if exit.Kind != jit.ExitBridge || serve == nil {
+			switch {
+			case exit.Kind != jit.ExitBridge || serve == nil:
 				serve, price = nil, priceBridge
+			case exit.Code == instr.REF_TEST || exit.Code == instr.REF_CAST || exit.Code == instr.BR_ON_CAST_FAIL:
+				price = priceCast
 			}
 			class := jit.ClassRuntime
 			if exit.Kind == jit.ExitBridge && serve == nil {
