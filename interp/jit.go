@@ -120,14 +120,7 @@ const (
 	// threaded) ≈ 1.75 units.
 	priceCallout int64 = jit.Scale * 7 / 4
 	// priceFallback is a deopt, its materialization, and the threaded
-	// continuation, over the same function run threaded. Measured as a
-	// difference of differences, so native entry and the loop's saving cancel:
-	// a function that loops 100 times, then tail calls a non-member
-	// (ClassFallback), against the same function returning; each at threshold 1
-	// against -1; 8 interleaved runs of the benchmark loop (Run, Pop, Reset,
-	// Flush), medians. Called directly the exit costs 74 ns; under two wrapper
-	// calls (depth 3) 237 ns, for the frames it materializes. Depth 2
-	// interpolates to 155 ns, over 22 ns per work unit ≈ 7.1 units.
+	// continuation: 7.2 units (docs/jit-internals.md, Prices).
 	priceFallback int64 = jit.Scale * 72 / 10
 )
 
@@ -605,31 +598,32 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			trap = jit.Resume(ctx)
 		case jit.ExitBridge, jit.ExitBox:
 			// Charged before serving: a deopt after a bridge would run the op
-			// twice. A bridge charges once it knows it will run: a declined
-			// one costs its fallback alone.
-			var serve callout
-			price := priceBridge
-			if exit.Kind == jit.ExitBridge && callouts[exit.Code] != nil {
-				serve, price = callouts[exit.Code], priceCallout
+			// twice. A bridge the interpreter declines costs its fallback alone.
+			serve, price := callouts[exit.Code], priceCallout
+			if exit.Kind != jit.ExitBridge || serve == nil {
+				serve, price = nil, priceBridge
 			}
-			if (serve != nil || exit.Kind == jit.ExitBox) && !ledger.Charge(price) {
+			class := jit.ClassRuntime
+			if exit.Kind == jit.ExitBridge && serve == nil {
+				class = e.declines(i, exit)
+			}
+			if class == jit.ClassRuntime && !ledger.Charge(price) {
 				deopt(exit)
 				return false, true, nil
 			}
-			class := jit.ClassRuntime
-			switch {
-			case serve != nil:
-				if !e.callout(i, exit, serve) {
+			if class == jit.ClassRuntime {
+				var served bool
+				switch {
+				case serve != nil:
+					served = e.callout(i, exit, serve)
+				case exit.Kind == jit.ExitBridge:
+					served = e.bridge(i, exit)
+				default:
+					served = e.box(i, exit)
+				}
+				if !served {
 					class = jit.ClassTrap
 				}
-			case exit.Kind == jit.ExitBridge:
-				var paid bool
-				if class, paid = e.bridge(i, exit, ledger); !paid {
-					deopt(exit)
-					return false, true, nil
-				}
-			case !e.box(i, exit):
-				class = jit.ClassTrap
 			}
 			if class == jit.ClassRuntime {
 				e.sync(i)
@@ -728,12 +722,34 @@ func (e *engine) box(i *Interpreter, exit *jit.Exit) (ok bool) {
 	return true
 }
 
-// bridge runs exit's threaded handler once against its boxed operands and
-// reports the exit's class: jit.ClassRuntime when native code resumes,
-// jit.ClassTrap when the op raised its trap or is a control transfer, and
-// jit.ClassFallback when it declined without running. It charges ledger
-// priceBridge once nothing can decline, and reports paid false when the ledger
-// refuses it. It leaves native registers untouched; asm.Resume restores them.
+// declines reports the class of a bridge exit the interpreter does not run,
+// jit.ClassTrap for a control transfer and jit.ClassFallback for the rest, and
+// jit.ClassRuntime when bridge can run it: its handler admits the operands
+// (bridgeable), a frame is free, and no operand is a host view, whose
+// conversions are host code. It changes nothing.
+func (e *engine) declines(i *Interpreter, exit *jit.Exit) jit.Class {
+	switch {
+	case !bridgeable[exit.Code] && exit.Code.Writes(instr.Branch):
+		return jit.ClassTrap
+	case !bridgeable[exit.Code], i.fp >= len(i.frames):
+		return jit.ClassFallback
+	}
+	k := e.ctx.Level() - 1
+	m := exit.Frame
+	for _, o := range m.Stack[len(m.Stack)-exit.Pops:] {
+		if o.Value.Kind != types.KindRef {
+			continue
+		}
+		if v := fromWord(i, o.Value.Kind, e.ctx.Read(k, o.Value)); v.Kind() == types.KindRef && hosted(i.heap.At(v.Ref())) {
+			return jit.ClassFallback
+		}
+	}
+	return jit.ClassRuntime
+}
+
+// bridge runs exit's threaded handler once against its boxed operands, which
+// declines admitted, and reports whether it completed; false is the op's trap.
+// It leaves native registers untouched; asm.Resume restores them.
 //
 // A handler that panics declines: threaded code runs the op again after the
 // deopt and reports its trap. Before running it, bridge saves each heap
@@ -742,21 +758,8 @@ func (e *engine) box(i *Interpreter, exit *jit.Exit) (ok bool) {
 // released or overwrote. A declined attempt can leave changed only heap and
 // count storage growth, stack slots above the frame, and i.frames[i.fp]:
 // bridgeable admits no handler that writes heap contents, allocates, or
-// retains anything but its operands before its last panic point. An operand
-// that is a host view declines before the handler runs, since its
-// conversions are host code.
-func (e *engine) bridge(i *Interpreter, exit *jit.Exit, ledger *jit.Ledger) (class jit.Class, paid bool) {
-	if !bridgeable[exit.Code] {
-
-		if exit.Code.Writes(instr.Branch) {
-			return jit.ClassTrap, true
-		}
-		return jit.ClassFallback, true
-	}
-	if i.fp >= len(i.frames) {
-		return jit.ClassFallback, true
-	}
-
+// retains anything but its operands before its last panic point.
+func (e *engine) bridge(i *Interpreter, exit *jit.Exit) bool {
 	ctx := e.ctx
 	k := ctx.Level() - 1
 	m := exit.Frame
@@ -772,20 +775,11 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit, ledger *jit.Ledger) (cla
 		if v.Kind() != types.KindRef {
 			continue
 		}
-
 		count := 0
 		if o.Value.Kind == types.KindRef {
-			if hosted(i.heap.At(v.Ref())) {
-				rollback(i, holds)
-				return jit.ClassFallback, true
-			}
 			count = i.heap.Count(v.Ref())
 		}
 		holds = append(holds, hold{ref: v.Ref(), count: count})
-	}
-	if !ledger.Charge(priceBridge) {
-		rollback(i, holds)
-		return jit.ClassRuntime, false
 	}
 	for j, o := range tail {
 		if o.Value.Kind == types.KindRef {
@@ -814,10 +808,7 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit, ledger *jit.Ledger) (cla
 		rollback(i, holds)
 	}
 	i.fr, i.sp = savedFr, savedSP
-	if !ok {
-		return jit.ClassTrap, true
-	}
-	return jit.ClassRuntime, true
+	return ok
 }
 
 // callout serves exit, a bridge of an operation callouts serve with serve,

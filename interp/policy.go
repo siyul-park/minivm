@@ -339,7 +339,7 @@ func (p *policy) account(exit *jit.Exit, class jit.Class, entered, code *jit.Cod
 	case jit.ClassDeopt:
 		return p.reject(exit, entered, code, refute)
 	}
-	panic("interp: exit without a class")
+	panic("interp: account of an exit that is not a fallback, a deopt, or a trap")
 }
 
 // ledger is addr's native-work ledger across Go entries.

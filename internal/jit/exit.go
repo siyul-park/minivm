@@ -93,7 +93,8 @@ type Value struct {
 	Loc  asm.Loc
 }
 
-// Class is how the interpreter accounts an exit; the zero Class is none.
+// Class is how the interpreter accounts an exit; the zero Class is none: no
+// exit that leaves native code is unclassified, so a policy given it panics.
 type Class uint8
 
 const (
