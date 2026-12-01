@@ -243,13 +243,18 @@ func relayFunction(callee int, guarded bool) *types.Function {
 	return b.MustBuild()
 }
 
-// refuse emits a prologue that reads an element of a null on a path no run
-// takes: the translator declines an array read of unknown element kind, so b's
-// function never compiles.
+// refuse emits a prologue no run leaves its first block through, which the
+// translator cannot join: the block's two successors disagree on the kind of
+// the i32 it leaves on the stack, one of them joining it with a reference, so
+// b's function never compiles. An instruction the translator
+// declines would not do: it falls back instead of failing the function.
 func refuse(b *types.FunctionBuilder) {
-	body := b.Label()
-	b.Append(instr.MustNew(instr.I32_CONST, 1)).BrIf(body)
-	b.Append(instr.MustNew(instr.REF_NULL), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET), instr.MustNew(instr.DROP))
+	owned, taken, fall, body := b.Label(), b.Label(), b.Label(), b.Label()
+	b.Append(instr.MustNew(instr.I32_CONST, 1)).BrIf(owned)
+	b.Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 1)).BrIf(taken)
+	b.Bind(fall).Append(instr.MustNew(instr.DROP)).Br(body)
+	b.Bind(owned).Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.REF_NEW)).Br(taken)
+	b.Bind(taken).Append(instr.MustNew(instr.DROP))
 	b.Bind(body)
 }
 

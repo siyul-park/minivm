@@ -81,7 +81,7 @@ One wake (analysis, the first compiles, their garbage) costs ~0.3–0.6 ms of in
 
 | Stage | Contract |
 |---|---|
-| Translate | bytecode → SSA: the walker handles special cases such as `I32_CONST` → `OpConst` and `BR_IF` → `TermBrIf`; `BR_ON_CAST_FAIL` → `ref.test` of a duplicate operand and a `TermBrIf` whose hit edge enters a span that performs the `ref.cast` and whose miss edge carries the operand unchanged (only a reference tested against a scalar type, since a bridge would run the whole branch); for opcodes that reach the generic mapping, `transform/opcode.go` maps each modelled opcode to its operation and any other opcode to `exec`; attach interpreter state to each operation that can exit, and to each return and completion; block 0 has no predecessors; operand-stack facts of differing kinds at a join merge to an owned `ref`, as the verifier widens them to `any`, and each predecessor holding a scalar there passes `box` of it (`ssa.OpBox`, which takes `ExitBox` for a wide i64, with the state at the branch ending its block, or at the span's end on a fall-through; a block whose successors disagree on a slot's kind is declined, since its one box would serve both edges) |
+| Translate | bytecode → SSA: the walker handles special cases such as `I32_CONST` → `OpConst` and `BR_IF` → `TermBrIf`; `BR_ON_CAST_FAIL` → `ref.test` of a duplicate operand and a `TermBrIf` whose hit edge enters a span that performs the `ref.cast` and whose miss edge carries the operand unchanged (only a reference tested against a scalar type, since a bridge would run the whole branch); for opcodes that reach the generic mapping, `transform/opcode.go` maps each modelled opcode to its operation and any other opcode to `exec`; attach interpreter state to each operation that can exit, and to each return and completion; block 0 has no predecessors; operand-stack facts of differing kinds at a join merge to an owned `ref`, as the verifier widens them to `any`, and each predecessor holding a scalar there passes `box` of it (`ssa.OpBox`, which takes `ExitBox` for a wide i64, with the state at the branch ending its block, or at the span's end on a fall-through; a block whose successors disagree on a slot's kind is declined, since its one box would serve both edges); an instruction it cannot translate (a read of any kind: `ref.get`, `error.get`, `coro.value`; an array, struct or map operation of no declared type; a count not constant; a `CALL` or `CLOSURE_NEW` it cannot resolve; a `BR_ON_CAST_FAIL` other than a reference against a scalar type; `RESUME`; an operand of the wrong kind) ends its span in a fallback `exit` at that instruction, with the state before it, and nothing after it in the span is translated; only an entry whose first instruction cannot translate, a join or edge that cannot merge, and a coroutine body (a `YIELD`, whose `CALL` yields a handle that a native entry would not) decline the whole unit, `ErrUnsupported`) |
 | Baseline | fold → DCE |
 | Optimized | fold → forward → CSE → guard → DCE → promote → LICM → BCE → DCE |
 | Lower | assign registers by SSA type, including register-passed parameters the machine prologue fills, order blocks in reverse postorder with an edge to the next block falling through, a two-way branch inside a loop falling through, when it can, to the successor that stays in its innermost loop whichever polarity it tests, resolve block parameters with edge moves, fuse a compare into the branch right after it when nothing else uses it |
@@ -98,7 +98,7 @@ Translate never retains a constant callee: the pool keeps it alive, so its call 
 | none: the site never ran | the block ends in an `exit` terminator (`ssa.TermExit`) at the `CALL`, with its operands owned; no span only reachable past it is translated |
 | one function or closure | a guarded constant call, only for a callee operand its state does not own |
 | several callees of one function type | a generic call: every argument and the callee are owned, and `ssa.Shape.Type` carries the type |
-| several callees of differing types | the translator declines the whole unit |
+| several callees of differing types | the block ends in a fallback `exit` at the `CALL`, its operands owned |
 
 A `CALL` whose callee is a closure carries the closure's `ssa.Shape` (function, type, captures), and Lower calls that function, passing the closure's upvals:
 
@@ -219,7 +219,7 @@ A batch is stored so native code takes its lowest address first, so a single-typ
 | release | runtime | `priceRelease` |
 | served `ExitCall` | runtime | `priceCall`; nothing while the callee has no code but may still compile (`pending`) |
 | `ExitDeopt` with `ClassTrap`; a bridge or box whose handler panicked; a denied control-transfer bridge (`THROW`, `UNREACHABLE`); a cancelled safepoint; a safepoint whose tick runs threaded; an `ExitCall` under a hook; a trap, throw, or cancellation in a served call's callee | trap | none |
-| `ExitDeopt` with `ClassFallback` (`exit` at a `RETURN_CALL` to a function outside the translation's members, `ssa.Terminator.Fallback`); a bridge the interpreter declines without running (`ARRAY_NEW`, `MAP_KEYS`, a host-view operand, no free frame); an `ExitCall` not served (a coroutine callee, no room, another signature than a generic call's) | fallback | `priceFallback`; nothing is refuted or recorded |
+| `ExitDeopt` with `ClassFallback` (`exit` at an instruction the translator declines or at a `RETURN_CALL` to a function outside the translation's members, `ssa.Terminator.Fallback`); a bridge the interpreter declines without running (`ARRAY_NEW`, `MAP_KEYS`, a host-view operand, no free frame); an `ExitCall` not served (a coroutine callee, no room, another signature than a generic call's) | fallback | `priceFallback`; nothing is refuted or recorded |
 | `ExitDeopt` with `ClassDeopt` (guards, `exit` at a cold dynamic `CALL`) | deopt | refutation |
 
 | Rule | Contract |
@@ -290,7 +290,7 @@ Entry reuses the current frame (`FB = bp`, `Context.Level` = `engine.depth`); ex
 - i64 results use X0/X1 only for one or two results; wider result sets stay boxed.
 - A wide (>49-bit) i64 takes `ExitBox` at the sites listed in Exits above.
 - Container lowering requires `guard.shape`; null or mismatched representation deopts.
-- Bridges resume except the denied ops in Exits (above). The `ExitDeopt` of a `RETURN_CALL` to a non-member does not resume, and neither does an `ExitCall` to a coroutine function. `YIELD` and `RESUME` never reach an exit at all: they make the translator decline the whole unit at compile time.
+- Bridges resume except the denied ops in Exits (above). The `ExitDeopt` of a `RETURN_CALL` to a non-member does not resume, and neither does an `ExitCall` to a coroutine function. A `RESUME` is a fallback exit; a function holding `YIELD` is never translated.
 - A catch block never runs natively: the interpreter runs it after the deopt.
 - Host functions are not speculated at dynamic CALL sites; owned callees are not candidates.
 - A hoisted `guard.shape` deopts at its loop header's state, an offset no op guards: its refutation falls back to the `tolerance` count instead of a generic site.

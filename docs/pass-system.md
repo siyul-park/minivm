@@ -55,6 +55,8 @@ SSA transforms are target-independent and `MUST` accept any valid `ssa.Function`
 
 A size-changing transform `MUST` repair position-sensitive metadata or leave the function unchanged. `transform.SSAPass` `MUST` decline invalid encodings.
 
+`transform.SSAPass` also declines a function whose translation holds an `exit` terminator (an uncalled `CALL`, or an instruction the translator falls back at): bytecode re-emission has no exit.
+
 Source positions (`debugging.md`) are such metadata. `transform.SSAPass` replaces a function's `Positions` together with its `Code` and `Locals`, and restores all three on rollback; `CompactPass` keeps code size and so the table. Each SSA operation and terminator carries the source of the instruction it came from (`ssa.Operation.Source`). Translation stamps it through the builder's current source (`ssa.Builder.At`), as an IR builder's current debug location does; an operation or terminator a pass adds without one takes the source of the one being rebuilt.
 
 | Rewrite | Source kept |

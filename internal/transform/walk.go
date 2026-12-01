@@ -43,28 +43,31 @@ func newWalker(t *translation, b *ssa.Builder, block int, s span, in facts) (*wa
 	return &walker{Module: t.module, members: t.acts, builder: b, block: block, activation: t.acts[s.act], stack: stack, closures: slices.Clone(in.closures), jump: -1}, true
 }
 
-func (w *walker) translate(s span) (ssa.Terminator, bool) {
+// translate walks s and returns its terminator. An instruction the walker
+// cannot translate ends the span in a fallback exit at its offset instead of
+// failing the unit; nothing after it in s is reachable natively.
+func (w *walker) translate(s span) ssa.Terminator {
 	code := w.activation.function.Code
 	for ip := s.start; ip < s.end; {
 		inst := instr.Instruction(code[ip:])
 		w.begin(ip)
 		switch inst.Opcode() {
 		case instr.BR:
-			return ssa.Terminator{Term: ssa.TermJump}, true
+			return ssa.Terminator{Term: ssa.TermJump}
 		case instr.BR_IF, instr.BR_TABLE:
 			if len(w.stack) == 0 {
-				return ssa.Terminator{}, false
+				return w.fallback()
 			}
 			args := []ssa.Value{w.stack[len(w.stack)-1].value}
 			w.stack = w.stack[:len(w.stack)-1]
 			if inst.Opcode() == instr.BR_TABLE {
-				return ssa.Terminator{Term: ssa.TermBrTable, Args: args}, true
+				return ssa.Terminator{Term: ssa.TermBrTable, Args: args}
 			}
-			return ssa.Terminator{Term: ssa.TermBrIf, Args: args}, true
+			return ssa.Terminator{Term: ssa.TermBrIf, Args: args}
 		case instr.BR_ON_CAST_FAIL:
 			if s.cast {
 				if !w.instruction(instr.MustNew(instr.REF_CAST, inst.Operand(0))) {
-					return ssa.Terminator{}, false
+					return w.fallback()
 				}
 				ip += inst.Width()
 				continue
@@ -72,51 +75,55 @@ func (w *walker) translate(s span) (ssa.Terminator, bool) {
 			return w.test(inst)
 		case instr.RETURN:
 			if len(w.stack) < w.activation.returns() {
-				return ssa.Terminator{}, false
+				return w.fallback()
 			}
-			return w.leave(ip), true
+			return w.leave(ip)
 		case instr.RETURN_CALL:
 			return w.tail(ip)
 		case instr.CALL:
 			if w.unseen() {
-				return w.exit(ip), true
+				return w.exit(ip)
 			}
-		case instr.YIELD, instr.RESUME:
-			return ssa.Terminator{}, false
+		case instr.RESUME:
+			return w.fallback()
 		}
 		if !w.instruction(inst) {
-			return ssa.Terminator{}, false
+			return w.fallback()
 		}
 		ip += inst.Width()
 	}
 	if len(s.succs) > 0 {
 		w.begin(s.end)
-		return ssa.Terminator{Term: ssa.TermJump}, true
+		return ssa.Terminator{Term: ssa.TermJump}
 	}
 	if w.activation.address == 0 {
-		return w.complete(s.end), true
+		return w.complete(s.end)
 	}
-	return w.leave(s.end), true
+	return w.leave(s.end)
 }
 
 // test ends a BR_ON_CAST_FAIL span: the type test of the operand, which stays
 // on the stack for both successors, then the branch on it. A hit edge goes to
 // the span that casts, a miss edge to the target with the operand untouched.
 // Only an operand the native tier tests inline (a reference, against a scalar
-// type) translates: a bridge would run the whole branch, not the test.
-func (w *walker) test(inst instr.Instruction) (ssa.Terminator, bool) {
+// type) translates: a bridge would run the whole branch, not the test. Any
+// other falls back, before the test mutates anything.
+func (w *walker) test(inst instr.Instruction) ssa.Terminator {
 	if len(w.stack) == 0 || w.stack[len(w.stack)-1].kind != types.KindRef {
-		return ssa.Terminator{}, false
+		return w.fallback()
 	}
 	if t := w.named(inst); t == nil || !t.Kind().IsNumeric() {
-		return ssa.Terminator{}, false
+		return w.fallback()
 	}
-	if !w.dup() || !w.instruction(instr.MustNew(instr.REF_TEST, inst.Operand(0))) {
-		return ssa.Terminator{}, false
+	if _, ok := w.check(instr.REF_TEST, 1, []fact{{kind: types.KindI1}}); !ok {
+		return w.fallback()
 	}
+	// check passed on the operand dup copies, so neither can decline.
+	w.dup()
+	w.instruction(instr.MustNew(instr.REF_TEST, inst.Operand(0)))
 	args := []ssa.Value{w.stack[len(w.stack)-1].value}
 	w.stack = w.stack[:len(w.stack)-1]
-	return ssa.Terminator{Term: ssa.TermBrIf, Args: args}, true
+	return ssa.Terminator{Term: ssa.TermBrIf, Args: args}
 }
 
 func (w *walker) edges(succs []int, states []facts, ids []int) ([]ssa.Edge, bool) {
@@ -243,14 +250,14 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 		}
 		return w.emit(operation, 2, results)
 	case instr.ARRAY_LEN:
-		if len(w.stack) < 1 {
+		results := []fact{{kind: types.KindI32}}
+		if _, ok := w.check(operation, 1, results); !ok {
 			return false
 		}
-
 		if kind, ok := w.element(w.stack[len(w.stack)-1].fact); ok {
 			w.guard(len(w.stack)-1, ssa.Shape{Form: ssa.FormArray, Elem: kind})
 		}
-		return w.emit(operation, 1, []fact{{kind: types.KindI32}})
+		return w.emit(operation, 1, results)
 	case instr.ARRAY_SET:
 		if len(w.stack) < 3 {
 			return false
@@ -800,19 +807,19 @@ func (w *walker) leave(ip int) ssa.Terminator {
 
 // tail ends a RETURN_CALL: a call whose frame a member of the translation can reuse loops to
 // the callee's first span, any other leaves native execution.
-func (w *walker) tail(ip int) (ssa.Terminator, bool) {
+func (w *walker) tail(ip int) ssa.Terminator {
 	if len(w.stack) == 0 {
-		return ssa.Terminator{}, false
+		return w.fallback()
 	}
 	target := w.callee(len(w.stack) - 1)
 	if target == nil || len(w.stack) < 1+len(target.Typ.Params) {
-		return ssa.Terminator{}, false
+		return w.fallback()
 	}
 	member, ok := w.reuses(target)
 	if !ok {
-		return w.fallback(), true
+		return w.fallback()
 	}
-	return w.loop(ip, member), true
+	return w.loop(ip, member)
 }
 
 // fallback ends the span at the current instruction with the interpreter

@@ -130,7 +130,10 @@ var (
 // newTranslation), and returns the addresses of those functions, root
 // first: the code depends on each one's profile.
 // It returns ErrEntry for a non-block entry and ErrUnsupported for code it
-// does not express.
+// does not express: a coroutine body, whose CALL yields a handle that native
+// code entering the function would not, and a unit whose first instruction
+// at entry cannot translate, which would compile to nothing but an exit. Any
+// other instruction it cannot translate ends its span in a fallback exit.
 func Translate(module Module, profiles Profiles, address int, function *types.Function, entry int) (*ssa.Function, []int, error) {
 	if function == nil || len(function.Code) == 0 {
 		return nil, nil, fmt.Errorf("%w: no code", ErrUnsupported)
@@ -138,6 +141,9 @@ func Translate(module Module, profiles Profiles, address int, function *types.Fu
 	blocks, err := analysis.Blocks(function)
 	if err != nil {
 		return nil, nil, err
+	}
+	if slices.ContainsFunc(instr.Unmarshal(function.Code), func(inst instr.Instruction) bool { return inst.Opcode() == instr.YIELD }) {
+		return nil, nil, fmt.Errorf("%w: coroutine body", ErrUnsupported)
 	}
 	spans, at := split(function.Code, blocks)
 	root, ok := at[entry]
@@ -377,8 +383,7 @@ func (t *translation) transfer(s span, in facts) (*walker, ssa.Terminator, bool)
 	if !ok {
 		return nil, ssa.Terminator{}, false
 	}
-	term, ok := w.translate(s)
-	return w, term, ok
+	return w, w.translate(s), true
 }
 
 // build emits the spans r reached, in the order a walk from root over their
@@ -411,8 +416,8 @@ func (t *translation) build(r reach, root int) *ssa.Function {
 		if !ok {
 			return nil
 		}
-		term, ok := w.translate(t.spans[id])
-		if !ok {
+		term := w.translate(t.spans[id])
+		if term.Fallback && id == root && w.ip == t.spans[root].start {
 			return nil
 		}
 		if term.Term != ssa.TermExit {

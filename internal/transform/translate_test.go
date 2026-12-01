@@ -285,7 +285,7 @@ blk1: (v5:i32) <-- (blk0)
 		require.Nil(t, out)
 	})
 
-	t.Run("declines what bytecode alone cannot resolve/a constant read no object resolves", func(t *testing.T) {
+	t.Run("falls back at a read of a constant no object resolves", func(t *testing.T) {
 		fn := &types.Function{
 			Typ: &types.FunctionType{Returns: []types.Type{types.TypeI32()}},
 			Code: assemble(t, func(b *instr.Builder) {
@@ -293,8 +293,8 @@ blk1: (v5:i32) <-- (blk0)
 			})}
 		m := transform.Module{Constants: []types.Boxed{types.BoxRef(2)}, Objects: transform.Objects{}}
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
-		require.ErrorIs(t, err, transform.ErrUnsupported)
-		require.Nil(t, out)
+		require.NoError(t, err)
+		require.True(t, strings.HasSuffix(ssa.Format(out), " fallback\n"))
 	})
 
 	t.Run("declines what bytecode alone cannot resolve/a default struct of no declared struct type", func(t *testing.T) {
@@ -309,7 +309,7 @@ blk1: (v5:i32) <-- (blk0)
 		require.Nil(t, out)
 	})
 
-	t.Run("declines what bytecode alone cannot resolve/a default array of no declared array type", func(t *testing.T) {
+	t.Run("falls back at a default array of no declared array type", func(t *testing.T) {
 		for name, index := range map[string]uint64{"a struct type": 0, "an index past the types": 1} {
 			fn := &types.Function{
 				Typ: &types.FunctionType{Returns: []types.Type{types.TypeAny()}},
@@ -318,16 +318,93 @@ blk1: (v5:i32) <-- (blk0)
 				})}
 			m := transform.Module{Types: []types.Type{types.NewStructType()}}
 			out, _, err := transform.Translate(m, nil, 1, fn, 0)
-			require.ErrorIs(t, err, transform.ErrUnsupported, name)
-			require.Nil(t, out, name)
+			require.NoError(t, err, name)
+			require.True(t, strings.HasSuffix(ssa.Format(out), " fallback\n"), name)
 		}
 	})
 
-	t.Run("declines a function holding a suspension", func(t *testing.T) {
+	t.Run("ends the span in a fallback exit at an instruction it cannot translate", func(t *testing.T) {
+		width := func(opcode instr.Opcode, operands ...uint64) int { return instr.MustNew(opcode, operands...).Width() }
+		any, i32, i64 := types.TypeAny(), types.TypeI32(), types.TypeI64()
+		get := width(instr.LOCAL_GET, 0)
+		tests := []struct {
+			name   string
+			params []types.Type
+			code   func(b *instr.Builder)
+			ip     int
+		}{
+			{"a read of a reference", []types.Type{any}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_GET) }, get},
+			{"a read of an error", []types.Type{any}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.ERROR_GET) }, get},
+			{"a read of a coroutine value", []types.Type{any}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.CORO_VALUE) }, get},
+			{"an array read of no declared type", []types.Type{any}, func(b *instr.Builder) {
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
+			}, get + width(instr.I32_CONST, 0)},
+			{"an array write of no declared type", []types.Type{any}, func(b *instr.Builder) {
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_SET)
+			}, get + 2*width(instr.I32_CONST, 0)},
+			{"a struct read of no declared type", []types.Type{any}, func(b *instr.Builder) {
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET)
+			}, get + width(instr.I32_CONST, 0)},
+			{"a map read of no declared type", []types.Type{any}, func(b *instr.Builder) {
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.MAP_GET)
+			}, get + width(instr.I32_CONST, 0)},
+			{"an array of a count unknown until run time", []types.Type{i32}, func(b *instr.Builder) {
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_NEW, 0)
+			}, 2 * get},
+			{"a closure of no known function", []types.Type{any}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.CLOSURE_NEW) }, get},
+			{"a select of operands of two kinds", []types.Type{i32, i64}, func(b *instr.Builder) {
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.SELECT)
+			}, 3 * get},
+			{"an operand of the wrong kind", []types.Type{any}, func(b *instr.Builder) {
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD)
+			}, 2 * get},
+		}
+		for _, tt := range tests {
+			fn := &types.Function{
+				Typ: &types.FunctionType{Params: tt.params, Returns: []types.Type{i32}},
+				Code: assemble(t, func(b *instr.Builder) {
+					tt.code(b)
+					b.Emit(instr.DROP).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+				})}
+
+			out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
+			require.NoError(t, err, tt.name)
+			require.NoError(t, ssa.Verify(out), tt.name)
+			text := ssa.Format(out)
+			require.Contains(t, text, fmt.Sprintf("ip=%d ", tt.ip), tt.name)
+			require.True(t, strings.HasSuffix(text, " fallback\n"), tt.name+"\n"+text)
+			require.Equal(t, 1, out.Len(), tt.name)
+		}
+	})
+
+	t.Run("declines a unit whose entry instruction cannot translate", func(t *testing.T) {
 		fn := &types.Function{
+			Typ: &types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				b.Emit(instr.REF_GET).Emit(instr.DROP).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			})}
+		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
+		require.ErrorIs(t, err, transform.ErrUnsupported)
+		require.Nil(t, out)
+	})
+
+	t.Run("falls back at a resume and declines a coroutine body", func(t *testing.T) {
+		drive := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				b.Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.RESUME).Emit(instr.DROP).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			})}
+		out, _, err := transform.Translate(transform.Module{}, nil, 1, drive, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(out))
+		ip := instr.MustNew(instr.I32_CONST, 1).Width() + instr.MustNew(instr.LOCAL_GET, 0).Width()
+		require.Contains(t, ssa.Format(out), fmt.Sprintf("ip=%d ", ip))
+		require.True(t, strings.HasSuffix(ssa.Format(out), " fallback\n"))
+
+		body := &types.Function{
 			Typ:  &types.FunctionType{Returns: []types.Type{types.TypeI32()}},
 			Code: assemble(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.YIELD).Emit(instr.RETURN) })}
-		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
+		out, _, err = transform.Translate(transform.Module{}, nil, 1, body, 0)
 		require.ErrorIs(t, err, transform.ErrUnsupported)
 		require.Nil(t, out)
 	})
@@ -625,9 +702,10 @@ blk0: ()
 		}
 		require.Equal(t, 2, branches)
 
-		t.Run("declines a type the native tier would bridge", func(t *testing.T) {
-			_, _, err := transform.Translate(m, nil, 1, build(1), 0)
-			require.ErrorIs(t, err, transform.ErrUnsupported)
+		t.Run("falls back at a type the native tier would bridge", func(t *testing.T) {
+			out, _, err := transform.Translate(m, nil, 1, build(1), 0)
+			require.NoError(t, err)
+			require.True(t, strings.HasSuffix(ssa.Format(out), " fallback\n"))
 		})
 	})
 
@@ -1004,7 +1082,7 @@ blk6: () <-- (blk4)
 		require.Contains(t, ssa.Format(out), "addr=2 ")
 	})
 
-	t.Run("exits a tail call to a target whose own tail call names its callee through a slot", func(t *testing.T) {
+	t.Run("admits a tail target that falls back at its own tail call through a slot", func(t *testing.T) {
 		ping, pong := pingPong(t)
 		pong.Code = assemble(t, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.RETURN_CALL)
@@ -1017,11 +1095,11 @@ blk6: () <-- (blk4)
 		require.NoError(t, err)
 		require.NotNil(t, out)
 		require.NoError(t, ssa.Verify(out))
-		require.Equal(t, []int{1}, members)
+		require.Equal(t, []int{1, 2}, members)
 		require.Contains(t, ssa.Format(out), "exit state")
 	})
 
-	t.Run("keeps a root that compiles when a tail target translates only as an exit", func(t *testing.T) {
+	t.Run("admits a tail target that translates only as a fallback exit", func(t *testing.T) {
 		ping, pong := pingPong(t)
 		pong.Code = assemble(t, func(b *instr.Builder) {
 			b.Emit(instr.REF_NULL).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.DROP)
@@ -1035,7 +1113,7 @@ blk6: () <-- (blk4)
 		require.NoError(t, err)
 		require.NotNil(t, out)
 		require.NoError(t, ssa.Verify(out))
-		require.Equal(t, []int{1}, members)
+		require.Equal(t, []int{1, 2}, members)
 		require.Contains(t, ssa.Format(out), "exit state")
 	})
 
@@ -1368,15 +1446,16 @@ blk4: () <-- (blk1)
 `, ip, uintptr(unsafe.Pointer(sig))), ssa.Format(out))
 	})
 
-	t.Run("declines a dynamic callee whose feedback shares no signature", func(t *testing.T) {
+	t.Run("falls back at a dynamic callee whose feedback shares no signature", func(t *testing.T) {
 		fn, ip := coldCallFunction(t)
 		profiles := transform.Profiles{1: {Callees: map[int]transform.Callee{ip: {}}}}
 		out, _, err := transform.Translate(transform.Module{}, profiles, 1, fn, 0)
-		require.ErrorIs(t, err, transform.ErrUnsupported)
-		require.Nil(t, out)
+		require.NoError(t, err)
+		require.Contains(t, ssa.Format(out), fmt.Sprintf("ip=%d returns=1 stack=[v2 owned]}", ip))
+		require.Contains(t, ssa.Format(out), " fallback\n")
 	})
 
-	t.Run("declines feedback naming no function", func(t *testing.T) {
+	t.Run("falls back at a call whose feedback names no function", func(t *testing.T) {
 		fn, ips := indirectRecursiveFib(t)
 		m := transform.Module{
 			Constants: []types.Boxed{types.BoxRef(1)},
@@ -1385,11 +1464,11 @@ blk4: () <-- (blk1)
 		profiles := transform.Profiles{1: {Callees: map[int]transform.Callee{ips[0]: {Function: 7}, ips[1]: {Function: 7}}}}
 
 		out, _, err := transform.Translate(m, profiles, 1, fn, 0)
-		require.ErrorIs(t, err, transform.ErrUnsupported)
-		require.Nil(t, out)
+		require.NoError(t, err)
+		require.True(t, strings.HasSuffix(ssa.Format(out), " fallback\n"))
 	})
 
-	t.Run("declines to speculate an owned callee", func(t *testing.T) {
+	t.Run("falls back at a call whose owned callee it cannot speculate", func(t *testing.T) {
 		b := instr.NewBuilder()
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.CALL).Emit(instr.RETURN)
 		code, err := b.Assemble()
@@ -1407,8 +1486,8 @@ blk4: () <-- (blk1)
 		profiles := transform.Profiles{0: {Callees: map[int]transform.Callee{ip: {Function: 1}}}}
 
 		out, _, err := transform.Translate(m, profiles, 0, fn, 0)
-		require.ErrorIs(t, err, transform.ErrUnsupported)
-		require.Nil(t, out)
+		require.NoError(t, err)
+		require.True(t, strings.HasSuffix(ssa.Format(out), " fallback\n"))
 	})
 
 	t.Run("guards an i64 slot load against a heap-promoted value", func(t *testing.T) {
