@@ -16,6 +16,14 @@ type address struct {
 	offset      int16
 }
 
+// admit is a representation a reference type admits: the itab of its Go type,
+// and the offset in the object of the declared type it carries, -1 when the
+// itab alone fixes it.
+type admit struct {
+	itab uintptr
+	typ  int16
+}
+
 // cells are the itabs of the heap cells of each scalar kind: the value a
 // ref.new or a wide i64 promotion stores.
 var cells = map[types.Kind]uintptr{
@@ -33,6 +41,167 @@ func (p address) row(imm func(r, base asm.Reg, offset int16) asm.Instruction, re
 		return imm(r, p.base, p.offset)
 	}
 	return reg(r, p.base, p.index)
+}
+
+// refIsNull compares the whole boxed word with the null word, so a scalar
+// word is never null; no container guard applies since it never dereferences
+// the heap.
+func refIsNull(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
+	if !has(op, 1, 1) {
+		return false
+	}
+	src, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
+	if src.Type() != asm.RegTypeInt || src.Width() != asm.Width64 || dst.Type() != asm.RegTypeInt || dst.Width() != asm.Width32 {
+		return false
+	}
+	a.Emit(target.LDI(target.X16, uint64(types.BoxedNull))...)
+	a.Emit(target.CMP(src, target.X16), target.CSET(dst, target.CondEQ))
+	return true
+}
+
+// refType lowers ref.test, ref.cast, and ref.castable. Of a scalar type, ref.test
+// and ref.castable yield whether the boxed word is of the type's kind, as
+// threaded does; ref.cast traps when it is not, and otherwise keeps the word
+// of a reference result or unboxes the scalar of a scalar one. A reference type
+// is cast. Any type it does not recognize, or an operand that is no boxed
+// word, is served. A scalar result must always lower here: the serve's toWord
+// cannot unbox a cell that is no i64, and the cast adopts nothing.
+func (m *Machine) refType(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
+	if !has(op, 1, 1) || s.Type(op.Args[0]) != ssa.TypeRef {
+		return false
+	}
+	if op.Shape.Form != ssa.FormNone {
+		return m.cast(a, op, s)
+	}
+	k := op.Shape.Elem
+	if _, ok := cells[k]; !ok {
+		return false
+	}
+	src, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
+	if op.Op == ssa.OpRefCast {
+		m.kind(a, src, k, s.Trap())
+		switch {
+		case s.Type(op.Results[0]) == ssa.TypeRef:
+			m.Move(a, dst, src)
+		case k == types.KindI64:
+			m.i64(a, src, dst, s.Trap())
+		default:
+			m.unbox(a, src, dst, k)
+		}
+		return true
+	}
+	if dst.Type() != asm.RegTypeInt || dst.Width() != asm.Width32 {
+		return false
+	}
+	miss, done := a.Label(), a.Label()
+	m.kind(a, src, k, miss)
+	a.Emit(target.LDI(dst, 1)...)
+	a.Emit(target.BLabel(done))
+	a.Bind(miss)
+	a.Emit(target.LDI(dst, 0)...)
+	a.Bind(done)
+	return true
+}
+
+// cast lowers a type test or cast to a reference type. A word that is no
+// reference misses, since no scalar casts to a reference type but any, which
+// every word does; a reference whose itab and declared type are the type's own
+// hits; a String or Error of the other kind misses; every other reference the
+// interpreter serves, which computes the cast as threaded does. A test yields
+// 1 or 0; a cast keeps the word and traps on a miss. Every word casts to any,
+// which ref.test, an exact test, leaves to the interpreter.
+func (m *Machine) cast(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
+	src, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
+	test := op.Op != ssa.OpRefCast
+	if test && (dst.Type() != asm.RegTypeInt || dst.Width() != asm.Width32) || !test && s.Type(op.Results[0]) != ssa.TypeRef {
+		return false
+	}
+	if op.Shape.Form == ssa.FormAny {
+		switch op.Op {
+		case ssa.OpRefCast:
+			m.Move(a, dst, src)
+		case ssa.OpRefCastable:
+			a.Emit(target.LDI(dst, 1)...)
+		default:
+			return false
+		}
+		return true
+	}
+	list, decisive, ok := admits(op.Shape)
+	if !ok {
+		return false
+	}
+	hit, miss, slow, done := a.Label(), a.Label(), a.Label(), a.Label()
+	if !decisive {
+		slow, done = s.Bridge()
+	}
+	expectRef(a, src, miss)
+	addr := m.heap(a, src)
+	a.Emit(target.LDR(target.X16, addr, 0))
+	for _, kind := range list {
+		next := a.Label()
+		expect(a, uint64(kind.itab), next)
+		if kind.typ < 0 {
+			a.Emit(target.BLabel(hit))
+		} else {
+			a.Emit(target.LDR(target.X16, addr, int16(jit.OffsetData)))
+			a.Emit(target.LDR(target.X16, target.X16, kind.typ))
+			a.Emit(target.LDI(target.X17, uint64(op.Shape.Type))...)
+			a.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, hit))
+			a.Emit(target.BLabel(slow))
+		}
+		a.Bind(next)
+	}
+	if decisive {
+		a.Emit(target.BLabel(miss))
+	} else {
+		a.Emit(target.BLabel(slow))
+	}
+	a.Bind(hit)
+	if test {
+		a.Emit(target.LDI(dst, 1)...)
+		a.Emit(target.BLabel(done))
+		a.Bind(miss)
+		a.Emit(target.LDI(dst, 0)...)
+	} else {
+		m.Move(a, dst, src)
+		a.Emit(target.BLabel(done))
+		a.Bind(miss)
+		a.Emit(target.BLabel(s.Trap()))
+	}
+	a.Bind(done)
+	return true
+}
+
+// admits lists the representations the reference type of shape admits, and
+// whether the itab and declared type of a heap object decide the type
+// completely: a String and an Error are the only objects of their type, while
+// a host view of a struct, array, map, or function carries a declared type of
+// its own, so a miss of those is the interpreter's to decide.
+func admits(shape ssa.Shape) (list []admit, decisive, ok bool) {
+	switch shape.Form {
+	case ssa.FormStruct:
+		return []admit{{itab(shape), int16(jit.OffsetStructTyp)}}, false, true
+	case ssa.FormMap:
+		return []admit{{itab(shape), int16(jit.OffsetMapTyp)}}, false, true
+	case ssa.FormSignature:
+		return []admit{
+			{jit.Itab((*types.Function)(nil)), int16(jit.OffsetFunctionTyp)},
+			{jit.Itab((*types.Closure)(nil)), int16(jit.OffsetClosureTyp)},
+		}, false, true
+	case ssa.FormArray:
+		list = []admit{{jit.Itab((*types.Array)(nil)), int16(jit.OffsetArrayTyp)}}
+		if shape.Elem != types.KindRef {
+			list = append([]admit{{itab(shape), -1}}, list...)
+		}
+		return list, false, true
+	case ssa.FormString:
+		return []admit{{jit.Itab(types.String("")), -1}}, true, true
+	case ssa.FormError:
+		return []admit{{jit.Itab((*types.Error)(nil)), -1}}, true, true
+	default:
+		return nil, false, false
+	}
 }
 
 // itab is the itab of the concrete representation shape admits: TypedArray[T]
@@ -66,63 +235,6 @@ func itab(shape ssa.Shape) uintptr {
 	default:
 		return 0
 	}
-}
-
-// refIsNull compares the whole boxed word with the null word, so a scalar
-// word is never null; no container guard applies since it never dereferences
-// the heap.
-func refIsNull(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 1, 1) {
-		return false
-	}
-	src, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
-	if src.Type() != asm.RegTypeInt || src.Width() != asm.Width64 || dst.Type() != asm.RegTypeInt || dst.Width() != asm.Width32 {
-		return false
-	}
-	a.Emit(target.LDI(target.X16, uint64(types.BoxedNull))...)
-	a.Emit(target.CMP(src, target.X16), target.CSET(dst, target.CondEQ))
-	return true
-}
-
-// refType lowers ref.test and ref.cast of a scalar type: ref.test yields
-// whether the boxed word is of the type's kind, as threaded does; ref.cast
-// traps when it is not, and otherwise keeps the word of a reference result or
-// unboxes the scalar of a scalar one. Any other type, or an operand that is no
-// boxed word, is left to a bridge. A scalar result must always lower here: the
-// bridge's toWord cannot unbox a cell that is no i64, and the cast adopts
-// nothing.
-func (m *Machine) refType(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 1, 1) || s.Type(op.Args[0]) != ssa.TypeRef {
-		return false
-	}
-	k := op.Shape.Elem
-	if _, ok := cells[k]; !ok {
-		return false
-	}
-	src, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
-	if op.Op == ssa.OpRefCast {
-		m.kind(a, src, k, s.Trap())
-		switch {
-		case s.Type(op.Results[0]) == ssa.TypeRef:
-			m.Move(a, dst, src)
-		case k == types.KindI64:
-			m.i64(a, src, dst, s.Trap())
-		default:
-			m.unbox(a, src, dst, k)
-		}
-		return true
-	}
-	if dst.Type() != asm.RegTypeInt || dst.Width() != asm.Width32 {
-		return false
-	}
-	miss, done := a.Label(), a.Label()
-	m.kind(a, src, k, miss)
-	a.Emit(target.LDI(dst, 1)...)
-	a.Emit(target.BLabel(done))
-	a.Bind(miss)
-	a.Emit(target.LDI(dst, 0)...)
-	a.Bind(done)
-	return true
 }
 
 // unbox unboxes into dst the i1, i8, i32, f32, or f64 of kind k that kind
