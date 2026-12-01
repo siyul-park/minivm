@@ -112,7 +112,7 @@ func TestParseAll(t *testing.T) {
 
 	t.Run("br_on_cast_fail operand count", func(t *testing.T) {
 		_, err := instr.ParseAll(strings.NewReader("br_on_cast_fail done\ndone:\nreturn"))
-		require.Error(t, err)
+		require.ErrorIs(t, err, instr.ErrOperandCount)
 	})
 
 	t.Run("br_if label", func(t *testing.T) {

@@ -238,44 +238,21 @@ func parseLabelLine(line string) (name string, ok bool) {
 // count is always numeric (it is not a branch target) and fixes how many of
 // the remaining fields are cases versus the trailing default.
 func parseBranch(op Opcode, mnemonic string, fields []string, lt *labelTable, line int) (Instruction, []branchRef, error) {
+	// operands start as the numeric operands ahead of the targets.
+	var operands []uint64
 	switch op {
-	case BR, BR_IF:
-		if len(fields) != 1 {
-			return nil, nil, fmt.Errorf("%s: expected 1 operand, got %d", mnemonic, len(fields))
+	case BR, BR_IF, BR_ON_CAST_FAIL:
+		want := len(TypeOf(op).Widths)
+		if len(fields) != want {
+			return nil, nil, fmt.Errorf("%s: %w: expected %d operands, got %d", mnemonic, ErrOperandCount, want, len(fields))
 		}
-		val, ref, err := parseBranchOperand(fields[0], lt, line)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", mnemonic, err)
+		if op == BR_ON_CAST_FAIL {
+			typ, err := parseOperand(fields[0], 2)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s: type: %w", mnemonic, err)
+			}
+			operands = []uint64{typ}
 		}
-		inst, err := New(op, val)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", mnemonic, err)
-		}
-		if ref == nil {
-			return inst, nil, nil
-		}
-		return inst, []branchRef{{operand: 0, label: *ref}}, nil
-
-	case BR_ON_CAST_FAIL:
-		if len(fields) != 2 {
-			return nil, nil, fmt.Errorf("%s: expected 2 operands, got %d", mnemonic, len(fields))
-		}
-		typ, err := parseOperand(fields[0], 2)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s: type: %w", mnemonic, err)
-		}
-		val, ref, err := parseBranchOperand(fields[1], lt, line)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", mnemonic, err)
-		}
-		inst, err := New(op, typ, val)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", mnemonic, err)
-		}
-		if ref == nil {
-			return inst, nil, nil
-		}
-		return inst, []branchRef{{operand: 1, label: *ref}}, nil
 
 	case BR_TABLE:
 		if len(fields) == 0 {
@@ -289,34 +266,31 @@ func parseBranch(op Opcode, mnemonic string, fields []string, lt *labelTable, li
 		if got := uint64(len(fields) - 1); count >= got {
 			return nil, nil, fmt.Errorf("%s: count %d exceeds the %d operands supplied", mnemonic, count, got)
 		}
-		want := int(count) + 1
-		if len(fields)-1 != want {
+		if want := int(count) + 1; len(fields)-1 != want {
 			return nil, nil, fmt.Errorf("%s: count %d requires %d targets, got %d", mnemonic, count, want, len(fields)-1)
 		}
-
-		operands := make([]uint64, want+1)
-		operands[0] = count
-
-		var refs []branchRef
-		for i, f := range fields[1:] {
-			val, ref, err := parseBranchOperand(f, lt, line)
-			if err != nil {
-				return nil, nil, fmt.Errorf("%s: operand %d: %w", mnemonic, i, err)
-			}
-			operands[1+i] = val
-			if ref != nil {
-				refs = append(refs, branchRef{operand: 1 + i, label: *ref})
-			}
-		}
-		inst, err := New(op, operands...)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", mnemonic, err)
-		}
-		return inst, refs, nil
+		operands = []uint64{count}
 
 	default:
 		return nil, nil, fmt.Errorf("%s: not a branch opcode", mnemonic)
 	}
+
+	var refs []branchRef
+	for i, f := range fields[len(operands):] {
+		val, ref, err := parseBranchOperand(f, lt, line)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: operand %d: %w", mnemonic, i, err)
+		}
+		if ref != nil {
+			refs = append(refs, branchRef{operand: len(operands), label: *ref})
+		}
+		operands = append(operands, val)
+	}
+	inst, err := New(op, operands...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", mnemonic, err)
+	}
+	return inst, refs, nil
 }
 
 // parseBranchOperand parses one branch operand token, returning either its
