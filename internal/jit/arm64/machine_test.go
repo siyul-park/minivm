@@ -2782,11 +2782,11 @@ func TestMachine_Lower(t *testing.T) {
 			op:   ssa.Operation{Op: ssa.OpStructNewDefault, Shape: ssa.Shape{Form: ssa.FormStruct, Index: binIndex}, Results: []ssa.Value{1}},
 			rows: []asm.Instruction{
 				target.LDR(vr(1), arm64.Ctx, int16(jit.OffsetBins)),
-				target.LDR(vr(2), vr(1), int16(3*jit.Classes*int(jit.SizeofBin)+int(jit.OffsetBinN))),
+				target.LDR(vr(2), vr(1), int16(3*jit.Sizes*int(jit.SizeofBin)+int(jit.OffsetBinN))),
 				target.CBZLabel(vr(2), exit),
 				target.SUBI(vr(2), vr(2), 1),
-				target.STR(vr(2), vr(1), int16(3*jit.Classes*int(jit.SizeofBin)+int(jit.OffsetBinN))),
-				target.LDR(vr(3), vr(1), int16(3*jit.Classes*int(jit.SizeofBin))),
+				target.STR(vr(2), vr(1), int16(3*jit.Sizes*int(jit.SizeofBin)+int(jit.OffsetBinN))),
+				target.LDR(vr(3), vr(1), int16(3*jit.Sizes*int(jit.SizeofBin))),
 				target.LSLI(vr(4), vr(2), 3), target.ADD(vr(4), vr(3), vr(4)),
 				target.LDR(reg(ssa.TypeRef, 1), vr(4), 0),
 			},
@@ -2798,7 +2798,7 @@ func TestMachine_Lower(t *testing.T) {
 			op:   ssa.Operation{Op: ssa.OpStructNewDefault, Shape: ssa.Shape{Form: ssa.FormStruct, Index: farIndex}, Results: []ssa.Value{1}},
 			rows: func() []asm.Instruction {
 				rows := []asm.Instruction{target.LDR(vr(1), arm64.Ctx, int16(jit.OffsetBins))}
-				rows = append(rows, target.LDI(target.X16, uint64(5000*jit.Classes*int(jit.SizeofBin)))...)
+				rows = append(rows, target.LDI(target.X16, uint64(5000*jit.Sizes*int(jit.SizeofBin)))...)
 				return append(rows,
 					target.ADD(vr(1), vr(1), target.X16),
 					target.LDR(vr(2), vr(1), int16(jit.OffsetBinN)),
@@ -2819,17 +2819,17 @@ func TestMachine_Lower(t *testing.T) {
 			rows: []asm.Instruction{
 				target.LDR(vr(1), arm64.Ctx, int16(jit.OffsetBins)),
 				target.SXTW(vr(4), reg(i32, 2)),
-				target.LDI(target.X17, jit.Classes-1)[0], target.CMPI(vr(4), jit.Classes-1),
+				target.LDI(target.X17, jit.Sizes-1)[0], target.CMPI(vr(4), jit.Sizes-1),
 				target.CSEL(vr(6), vr(4), target.X17, target.CondCC),
 				target.LDI(target.X16, uint64(jit.SizeofBin))[0], target.MADD(vr(1), vr(6), target.X16, vr(1)),
-				target.LDR(vr(2), vr(1), int16(3*jit.Classes*int(jit.SizeofBin)+int(jit.OffsetBinN))),
+				target.LDR(vr(2), vr(1), int16(3*jit.Sizes*int(jit.SizeofBin)+int(jit.OffsetBinN))),
 				target.CBZLabel(vr(2), exit),
-				target.LDR(vr(5), vr(1), int16(3*jit.Classes*int(jit.SizeofBin)+int(jit.OffsetBinLen))),
+				target.LDR(vr(5), vr(1), int16(3*jit.Sizes*int(jit.SizeofBin)+int(jit.OffsetBinLen))),
 				target.CMP(vr(4), vr(5)),
 				target.BCondLabel(target.OpBNE, exit),
 				target.SUBI(vr(2), vr(2), 1),
-				target.STR(vr(2), vr(1), int16(3*jit.Classes*int(jit.SizeofBin)+int(jit.OffsetBinN))),
-				target.LDR(vr(3), vr(1), int16(3*jit.Classes*int(jit.SizeofBin))),
+				target.STR(vr(2), vr(1), int16(3*jit.Sizes*int(jit.SizeofBin)+int(jit.OffsetBinN))),
+				target.LDR(vr(3), vr(1), int16(3*jit.Sizes*int(jit.SizeofBin))),
 				target.LSLI(vr(7), vr(2), 3), target.ADD(vr(7), vr(3), vr(7)),
 				target.LDR(reg(ssa.TypeRef, 1), vr(7), 0),
 			},
@@ -2841,11 +2841,11 @@ func TestMachine_Lower(t *testing.T) {
 			op:   ssa.Operation{Op: ssa.OpArrayNewDefault, Shape: ssa.Shape{Form: ssa.FormArray, Index: farIndex}, Args: []ssa.Value{2}, Results: []ssa.Value{1}},
 			rows: func() []asm.Instruction {
 				rows := []asm.Instruction{target.LDR(vr(1), arm64.Ctx, int16(jit.OffsetBins))}
-				rows = append(rows, target.LDI(target.X16, uint64(5000*jit.Classes*int(jit.SizeofBin)))...)
+				rows = append(rows, target.LDI(target.X16, uint64(5000*jit.Sizes*int(jit.SizeofBin)))...)
 				return append(rows,
 					target.ADD(vr(1), vr(1), target.X16),
 					target.SXTW(vr(4), reg(i32, 2)),
-					target.LDI(target.X17, jit.Classes-1)[0], target.CMPI(vr(4), jit.Classes-1),
+					target.LDI(target.X17, jit.Sizes-1)[0], target.CMPI(vr(4), jit.Sizes-1),
 					target.CSEL(vr(6), vr(4), target.X17, target.CondCC),
 					target.LDI(target.X16, uint64(jit.SizeofBin))[0], target.MADD(vr(1), vr(6), target.X16, vr(1)),
 					target.LDR(vr(2), vr(1), int16(jit.OffsetBinN)),

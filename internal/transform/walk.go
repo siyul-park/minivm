@@ -324,11 +324,7 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 		w.guardMap(operation, m, 2)
 		return w.emit(operation, 2, results)
 	case instr.MAP_LEN, instr.MAP_SET, instr.MAP_DELETE:
-		pops := len(instr.TypeOf(operation).Pop)
-		if len(w.stack) < pops {
-			return false
-		}
-		_, results, ok := signature(operation)
+		pops, results, ok := effect(operation)
 		if !ok {
 			return false
 		}
@@ -351,10 +347,10 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 			return false
 		}
 		at := len(w.stack) - 1
+		var seen Callee
 		target := w.callee(at)
-		speculated := target == nil
-		if speculated {
-			target = w.speculate(at)
+		if target == nil {
+			seen, target = w.speculate(at)
 		}
 		var typ *types.FunctionType
 		if target != nil {
@@ -373,8 +369,8 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 		if _, ok := w.check(operation, pops, results); !ok {
 			return false
 		}
-		if speculated && target != nil {
-			w.pin(at)
+		if target != nil && seen.Function != 0 {
+			w.pin(at, seen, target)
 		}
 		return w.emit(operation, pops, results)
 	case instr.CLOSURE_NEW:
@@ -431,28 +427,28 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 		}
 	}
 
-	pops, results, ok := signature(operation)
+	pops, results, ok := effect(operation)
 	if !ok {
 		return false
 	}
 	return w.emit(operation, pops, results)
 }
 
-// signature is the pops and results of operation by its declared effect; it
+// effect is the pops and results of operation by its declared effect; it
 // fails for an operation with none and for a result of any kind.
-func signature(operation instr.Opcode) (int, []fact, bool) {
-	effect := instr.TypeOf(operation)
-	if effect.Pop == nil && effect.Push == nil {
+func effect(operation instr.Opcode) (int, []fact, bool) {
+	row := instr.TypeOf(operation)
+	if row.Pop == nil && row.Push == nil {
 		return 0, nil, false
 	}
-	results := make([]fact, len(effect.Push))
-	for i, kind := range effect.Push {
+	results := make([]fact, len(row.Push))
+	for i, kind := range row.Push {
 		if kind == instr.KindAny {
 			return 0, nil, false
 		}
 		results[i] = fact{kind: types.Kind(kind)}
 	}
-	return len(effect.Pop), results, true
+	return len(row.Pop), results, true
 }
 
 // guardMap guards the map of operation, which pops pops operands, when native
@@ -537,32 +533,30 @@ func (w *walker) unseen() bool {
 // speculate admits an unresolved CALL's callee from the unit's recorded
 // feedback at this ip (see Module.Callees): the one function observed there,
 // for a non-owned ref operand only (an owned one would leak its own count on
-// substitution). It declines by returning nil and changes nothing; pin applies
-// the admission.
-func (w *walker) speculate(at int) *types.Function {
+// substitution). It returns the feedback and the admitted function, and
+// declines by returning a nil function; it changes nothing, pin applies the
+// admission.
+func (w *walker) speculate(at int) (Callee, *types.Function) {
 	callee, ok := w.activation.profile.Callees[w.ip]
 	if !ok {
-		return nil
+		return Callee{}, nil
 	}
-	ref := callee.Function
-	target := w.Objects[ref].Function
+	target := w.Objects[callee.Function].Function
 	if target == nil || target.Typ == nil {
-		return nil
+		return Callee{}, nil
 	}
 	if o := w.stack[at]; o.kind != types.KindRef || o.backing == backingStack {
-		return nil
+		return Callee{}, nil
 	}
-	return target
+	return callee, target
 }
 
 // pin applies what speculate admitted for the operand at: it guards the
 // operand against the admitted constant and replaces the stack entry with it,
 // so the CALL proceeds exactly as a resolved one; a closure callee keeps its
 // operand, guarded to be a closure over the admitted function.
-func (w *walker) pin(at int) {
-	callee := w.activation.profile.Callees[w.ip]
+func (w *walker) pin(at int, callee Callee, target *types.Function) {
 	ref := callee.Function
-	target := w.Objects[ref].Function
 	o := w.stack[at]
 	if callee.Closure {
 		w.guard(at, closure(ref, target))

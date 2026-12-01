@@ -9,8 +9,9 @@ import (
 // Exit maps one native exit to its interpreter state.
 type Exit struct {
 	Kind Kind
-	// Class is how the interpreter accounts the exit: ClassDeopt or ClassTrap
-	// for an ExitDeopt, ClassRuntime for any other.
+	// Class is the class of an ExitDeopt, set by the compiler: ClassDeopt or
+	// ClassTrap. It is zero for any other kind, whose class is decided when
+	// the interpreter serves it.
 	Class Class
 	// Code is the opcode resumed by an ExitBridge.
 	Code instr.Opcode
@@ -92,13 +93,13 @@ type Value struct {
 	Loc  asm.Loc
 }
 
-// Class is how the interpreter accounts an exit.
+// Class is how the interpreter accounts an exit; the zero Class is none.
 type Class uint8
 
 const (
 	// ClassRuntime is an exit the interpreter serves and native code resumes
 	// from; the ledger prices it.
-	ClassRuntime Class = iota
+	ClassRuntime Class = iota + 1
 	// ClassDeopt is an exit that refutes a speculation: the interpreter judges
 	// it by feedback, not by cost.
 	ClassDeopt

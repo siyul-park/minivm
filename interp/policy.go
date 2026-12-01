@@ -320,7 +320,7 @@ func (p *policy) count(i *Interpreter, addr int, fn *types.Function) {
 	p.shared.queue.Submit(compile.Unit{Address: addr, Function: fn, Module: p.shared.module, Profiles: p.feedback.snapshot(), Tier: jit.Baseline})
 }
 
-// reject records exit, a guard that failed, and judges it.
+// reject records exit, a deopt that refuted a speculation, and judges it.
 func (p *policy) reject(exit *jit.Exit, entered, code *jit.Code, refute func() bool) bool {
 	p.feedback.record(exit)
 	return p.judge(entered, code, refute)

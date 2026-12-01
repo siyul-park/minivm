@@ -1052,7 +1052,7 @@ func TestLower(t *testing.T) {
 		exits := assembly.Exits
 		require.Equal(t, []string{"prologue", "exit 0 0", "epilogue", "enter"}, m.calls)
 		require.Equal(t, jit.ExitDeopt, exits[0].Kind)
-		require.NotEqual(t, jit.ClassTrap, exits[0].Class)
+		require.Equal(t, jit.ClassDeopt, exits[0].Class)
 	})
 
 	t.Run("rejects a guard.kind of an already-raw i64", func(t *testing.T) {

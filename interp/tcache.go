@@ -10,9 +10,9 @@ import (
 
 // tcache is the default structs and arrays of each type the interpreter built
 // ahead of native code, which takes them without leaving it: the fast path. An
-// array type has jit.Classes bins: class c below the last holds arrays of
+// array type has jit.Sizes bins: size c below the last holds arrays of
 // length c, and the last holds arrays of one exact length at or past it. A
-// struct type uses class 0. Each cached ref is an object of
+// struct type uses size 0. Each cached ref is an object of
 // count 1 that no one but native code may take, so until it does the tcache
 // owns it: flush returns every ref still unused. A miss takes the slow path,
 // which allocates in Go and fills the bin.
@@ -32,7 +32,7 @@ type tcache struct {
 	// any, which sizes the bin's next first fill.
 	built, left, missed, learned []int
 	// changes is how many times each bin's length changed in an
-	// entry, which only the last class of an array type can; a second change
+	// entry, which only the last size of an array type can; a second change
 	// stops the bin's caching until flush.
 	changes []int8
 	// dirty reports that a miss armed a batch or a fill cached something,
@@ -60,7 +60,7 @@ const (
 
 // newTcache returns an empty tcache for n types.
 func newTcache(n int) tcache {
-	n *= jit.Classes
+	n *= jit.Sizes
 	c := tcache{table: make([]jit.Bin, n), refs: make([][]types.Boxed, n), batch: make([]int, n), built: make([]int, n), left: make([]int, n), missed: make([]int, n), learned: make([]int, n), changes: make([]int8, n)}
 	for b := range c.table {
 		c.table[b].Len = unset
@@ -69,7 +69,7 @@ func newTcache(n int) tcache {
 }
 
 // fill serves type t's slow path: a miss of an object of the given length,
-// which a struct has none of, in the bin of its class. The first miss of an
+// which a struct has none of, in the bin of its size. The first miss of an
 // entry only arms the bin, so a call that allocates once builds nothing ahead; the next builds what the
 // last entry needed beyond the two misses served so far, at least minBatch, and
 // each later miss in the entry doubles that. A fill stops early, without
@@ -79,7 +79,7 @@ func newTcache(n int) tcache {
 // costs the callout alone. Native code takes the batch's lowest address first,
 // so a batch is stored last first.
 func (c *tcache) fill(i *Interpreter, t, length int) {
-	b := t*jit.Classes + min(length, jit.Classes-1)
+	b := t*jit.Sizes + min(length, jit.Sizes-1)
 	c.dirty = true
 	c.missed[b]++
 	if c.batch[b] == 0 {

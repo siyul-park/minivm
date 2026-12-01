@@ -109,16 +109,16 @@ const nativeStack = 1 << 20
 // budget is the work units between safepoints of an unmetered interpreter.
 const budget = 1 << 16
 
-// The ledger prices of a served exit (jit.Ledger.Charge), in eighths of a work
-// unit: the time one served exit adds over threaded code, divided by the time
-// native code saves per work unit.
+// The ledger prices of a served exit (jit.Ledger.Charge), in jit.Scale units:
+// the time one served exit adds over threaded code, divided by the time native
+// code saves per work unit.
 const (
-	priceBridge  int64 = 19 // 53 ns / 22 ns ≈ 2.4 units
-	priceRelease int64 = 6  // 17 ns / 22 ns ≈ 0.75 units
-	priceCall    int64 = 28 // 76 ns / 22 ns ≈ 3.5 units
+	priceBridge  int64 = jit.Scale * 24 / 10 // 53 ns / 22 ns ≈ 2.4 units
+	priceRelease int64 = jit.Scale * 3 / 4   // 17 ns / 22 ns ≈ 0.75 units
+	priceCall    int64 = jit.Scale * 7 / 2   // 76 ns / 22 ns ≈ 3.5 units
 	// priceCallout is 0.75 of a bridge measured side by side (33 vs 44 ns over
 	// threaded) ≈ 1.75 units.
-	priceCallout int64 = 14
+	priceCallout int64 = jit.Scale * 7 / 4
 )
 
 const (
@@ -654,10 +654,13 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			trap = jit.Resume(ctx)
 		default:
 			deopt(exit)
-			if exit.Class == jit.ClassTrap {
+			switch exit.Class {
+			case jit.ClassTrap:
 				return false, false, nil
+			case jit.ClassDeopt:
+				return false, e.policy.reject(exit, entered, code, refute), nil
 			}
-			return false, e.policy.reject(exit, entered, code, refute), nil
+			panic("interp: exit without a class")
 		}
 	}
 }

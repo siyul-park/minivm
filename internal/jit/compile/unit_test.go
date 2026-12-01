@@ -172,7 +172,7 @@ func TestCompile(t *testing.T) {
 			}
 			exit := code.Exits[ctx.Exit()]
 			require.Equal(t, jit.ExitDeopt, exit.Kind)
-			require.NotEqual(t, jit.ClassTrap, exit.Class)
+			require.Equal(t, jit.ClassDeopt, exit.Class)
 			require.Equal(t, totalTest, exit.Frame.IP)
 		}
 	})

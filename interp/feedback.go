@@ -58,7 +58,7 @@ func (f *feedback) see(i *Interpreter, callee transform.Callee) {
 	p.Callees[ip] = next
 }
 
-// record notes exit's site, a guard that failed, so the next compile of its
+// record notes exit's site, a deopt that refuted a speculation, so the next compile of its
 // function translates the site generic (transform.Profile.Refuted). The
 // site belongs to the function of the exit's frame, which is a member of the
 // code that took the exit when it is not the code's root.
