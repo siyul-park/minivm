@@ -100,12 +100,14 @@ type activation struct {
 }
 
 // reach is what analysis learned: the facts live at each span's entry, which
-// spans were reached and which of those end in an exit, the tail call targets
-// it proved, and, per tail span whose call loops, the member span it jumps to.
+// spans were reached and which of those end in an exit, a fallback one or
+// not, the tail call targets it proved, and, per tail span whose call loops,
+// the member span it jumps to.
 type reach struct {
 	states []facts
 	seen   []bool
 	exits  []bool
+	falls  []bool
 	proofs []proof
 	jumps  map[int]int
 }
@@ -132,9 +134,10 @@ var (
 // first: the code depends on each one's profile.
 // It returns ErrEntry for a non-block entry and ErrUnsupported for code it
 // does not express: a coroutine body, whose CALL yields a handle that native
-// code entering the function would not, and a unit that does no native work
-// before it falls back (idle). Any other instruction it cannot translate ends
-// its span in a fallback exit.
+// code entering the function would not, a unit that does no native work
+// before it falls back (idle), and a unit with a loop whose every iteration
+// falls back (cuts). Any other instruction it cannot translate ends its span
+// in a fallback exit.
 func Translate(module Module, profiles Profiles, address int, function *types.Function, entry int) (*ssa.Function, []int, error) {
 	if function == nil || len(function.Code) == 0 {
 		return nil, nil, fmt.Errorf("%w: no code", ErrUnsupported)
@@ -173,6 +176,9 @@ func Translate(module Module, profiles Profiles, address int, function *types.Fu
 		if !ok {
 			return nil, nil, fmt.Errorf("%w: analysis at entry %d", ErrUnsupported, entry)
 		}
+	}
+	if t.cuts(reached) {
+		return nil, nil, fmt.Errorf("%w: a loop that falls back on every iteration", ErrUnsupported)
 	}
 	built := t.build(reached, root)
 	if built == nil {
@@ -336,7 +342,7 @@ func (t *translation) add(act activation, spans []span) {
 // call's span continues into the first span of the member it loops to,
 // found as it is translated.
 func (t *translation) analyze(root int, in facts) (reach, bool) {
-	r := reach{states: make([]facts, len(t.spans)), seen: make([]bool, len(t.spans)), exits: make([]bool, len(t.spans)), jumps: map[int]int{}}
+	r := reach{states: make([]facts, len(t.spans)), seen: make([]bool, len(t.spans)), exits: make([]bool, len(t.spans)), falls: make([]bool, len(t.spans)), jumps: map[int]int{}}
 	r.seen[root] = true
 	r.states[root] = in
 	work := []int{root}
@@ -354,7 +360,7 @@ func (t *translation) analyze(root int, in facts) (reach, bool) {
 			r.jumps[id] = w.jump
 		}
 		if term.Term == ssa.TermExit {
-			r.exits[id] = true
+			r.exits[id], r.falls[id] = true, term.Fallback
 			continue
 		}
 		exit := facts{stack: make([]fact, len(w.stack)), closures: w.closures}
@@ -425,6 +431,47 @@ func (t *translation) covers(r reach, root int) bool {
 		}
 	}
 	return true
+}
+
+// cuts reports whether a loop r reached iterates only past a fallback exit:
+// every path from its header back to it ends in one. Each entry would then
+// hand the rest of the loop to the interpreter, whose materialized frames run
+// unfused threaded code without observers, slower than the fused code a
+// declined unit leaves the loop in. A deopt exit does not cut a loop: the
+// feedback it records lets a recompile run past it.
+func (t *translation) cuts(r reach) bool {
+	returns := func(header int, stop []bool) bool {
+		visited := make([]bool, len(t.spans))
+		work := []int{header}
+		for len(work) > 0 {
+			id := work[len(work)-1]
+			work = work[:len(work)-1]
+			if stop[id] {
+				continue
+			}
+			for _, succ := range r.flow(t.spans[id], id) {
+				if succ == header {
+					return true
+				}
+				if !visited[succ] {
+					visited[succ] = true
+					work = append(work, succ)
+				}
+			}
+		}
+		return false
+	}
+	none := make([]bool, len(t.spans))
+	for header, s := range t.spans {
+		// A loop's header is the target of a branch at or after it.
+		backward := slices.ContainsFunc(t.spans, func(pred span) bool {
+			return pred.act == s.act && pred.start >= s.start && slices.Contains(pred.flow, header)
+		})
+		if r.seen[header] && backward && returns(header, none) && !returns(header, r.falls) {
+			return true
+		}
+	}
+	return false
 }
 
 // build emits the spans r reached, in the order a walk from root over their

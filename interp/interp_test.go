@@ -11787,52 +11787,48 @@ func TestWithThreshold(t *testing.T) {
 		})
 	})
 
-	t.Run("stops entering a loop whose body falls back each iteration", func(t *testing.T) {
+	t.Run("declines a loop whose body falls back each iteration", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		// Two ledgers see f's fallbacks: its Go entries' and, once its tier
-		// fails, its loop header's OSR site. Each refuses its 10th at most:
-		// 64 units of slack at 7.2 per fallback, less the work between exits.
-		// The module never compiles, so no third ledger sees them.
-		fb := instr.NewBuilder()
-		loop, done := fb.Label(), fb.Label()
-		fb.Bind(loop)
-		fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
-		fb.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_NEW).Emit(instr.REF_GET).Emit(instr.REF_CAST, 0).Emit(instr.DROP)
-		fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-		fb.Br(loop)
-		fb.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
-		fcode, err := fb.Assemble()
-		require.NoError(t, err)
-		f := &types.Function{
-			Typ:    &types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-			Locals: []types.Type{types.TypeI32()},
-			Code:   instr.Marshal(fcode),
-		}
-		b := instr.NewBuilder()
-		b.Append(refuse()...)
-		b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithTypes(types.TypeI32()), program.WithConstants(f))
-		want := runProgram(t, prog)
+		// Native code would carry each run's loop to its first fallback and
+		// leave the rest to unfused threaded code, so f compiles to nothing
+		// that exits.
+		inc := incFunction()
+		for name, body := range map[string][]instr.Instruction{
+			"a read of a reference":              {instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_NEW), instr.MustNew(instr.REF_GET), instr.MustNew(instr.REF_CAST, 0), instr.MustNew(instr.DROP)},
+			"a call of a callee cast out of any": {instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_CAST, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP)},
+		} {
+			fb := instr.NewBuilder()
+			loop, done := fb.Label(), fb.Label()
+			fb.Bind(loop)
+			fb.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
+			fb.Append(body...)
+			fb.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+			fb.Br(loop)
+			fb.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+			fcode, err := fb.Assemble()
+			require.NoError(t, err, name)
+			f := &types.Function{
+				Typ:    &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+				Locals: []types.Type{types.TypeI32()},
+				Code:   instr.Marshal(fcode),
+			}
+			b := instr.NewBuilder()
+			b.Append(refuse()...)
+			b.Emit(instr.CONST_GET, 1).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+			code, err := b.Assemble()
+			require.NoError(t, err, name)
+			prog := program.New(code, program.WithTypes(types.TypeI32(), inc.Typ), program.WithConstants(f, inc))
+			want := runProgram(t, prog)
 
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-		defer vm.Close()
-		// Settled: both f's Baseline and its OSR unit have published, and a
-		// run took no exit, so both ledgers have refused.
-		poll(t, func() bool {
-			before := exitsOf(profiler)["deopt"]
-			cycle(t, vm)
-			return compiles(profiler) == 2 && exitsOf(profiler)["deopt"] == before
-		})
-		deopts := exitsOf(profiler)["deopt"]
-		for range 200 {
-			require.Equal(t, want, cycle(t, vm))
+			profiler := prof.New()
+			vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+			for range 200 {
+				require.Equal(t, want, cycle(t, vm), name)
+			}
+			require.NoError(t, vm.Close(), name)
+			// A call site no run has reached yet deopts once to learn its callee.
+			require.LessOrEqual(t, exitsOf(profiler)["deopt"], float64(1), name)
 		}
-		require.Equal(t, deopts, exitsOf(profiler)["deopt"], "neither ledger's code is entered again")
-		require.Equal(t, float64(2), compiles(profiler), "nothing recompiles")
-		require.LessOrEqual(t, deopts, float64(2*10))
 	})
 
 	t.Run("falls back at a resume of a coroutine the caller was handed", func(t *testing.T) {
