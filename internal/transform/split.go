@@ -205,31 +205,15 @@ func inert(ops []ssa.Operation, from, to int, skip ...int) bool {
 // readers counts how many times each value is read.
 func readers(function *ssa.Function) map[ssa.Value]int {
 	read := map[ssa.Value]int{}
-	count := func(values ...ssa.Value) {
-		for _, v := range values {
-			if v != ssa.NoValue {
-				read[v]++
-			}
-		}
-	}
 	for b := range function.Len() {
 		block := function.Block(b)
 		for _, operation := range block.Operations {
-			count(operation.Args...)
-			count(operation.State)
-			for _, frame := range operation.Frames {
-				for _, o := range frame.Stack {
-					count(o.Value)
-				}
-				for _, l := range frame.Locals {
-					count(l.Value)
-				}
+			for _, v := range operation.Uses() {
+				read[v]++
 			}
 		}
-		count(block.Terminator.Args...)
-		count(block.Terminator.State)
-		for _, e := range block.Terminator.Edges {
-			count(e.Args...)
+		for _, v := range block.Terminator.Uses() {
+			read[v]++
 		}
 	}
 	return read

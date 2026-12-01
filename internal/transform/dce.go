@@ -90,18 +90,9 @@ func liveness(function *ssa.Function, blocks []int) (map[site]bool, map[ssa.Valu
 			return
 		}
 		live[s] = true
-		for _, a := range operation.Args {
-			push(a)
+		for _, v := range operation.Uses() {
+			push(v)
 		}
-		for _, frame := range operation.Frames {
-			for _, o := range frame.Stack {
-				push(o.Value)
-			}
-			for _, l := range frame.Locals {
-				push(l.Value)
-			}
-		}
-		push(operation.State)
 	}
 
 	for _, b := range blocks {

@@ -50,14 +50,14 @@ func Verify(function *Function) error {
 			if err := operation(function, sites, o); err != nil {
 				return fmt.Errorf("blk%d operation %d: %w", id, i, err)
 			}
-			if err := uses(function, sites, dominance, position{id, i}, reads(o)); err != nil {
+			if err := uses(function, sites, dominance, position{id, i}, o.Uses()); err != nil {
 				return fmt.Errorf("blk%d operation %d: %w", id, i, err)
 			}
 		}
 		if err := terminator(function, sites, block.Terminator); err != nil {
 			return fmt.Errorf("blk%d term: %w", id, err)
 		}
-		if err := uses(function, sites, dominance, position{id, len(block.Operations)}, ends(block.Terminator)); err != nil {
+		if err := uses(function, sites, dominance, position{id, len(block.Operations)}, block.Terminator.Uses()); err != nil {
 			return fmt.Errorf("blk%d term: %w", id, err)
 		}
 	}
@@ -606,33 +606,6 @@ func uses(function *Function, sites []position, dominance *graph.Dominance, at p
 		}
 	}
 	return nil
-}
-
-func reads(o Operation) []Value {
-	values := append([]Value(nil), o.Args...)
-	for _, frame := range o.Frames {
-		for _, operand := range frame.Stack {
-			values = append(values, operand.Value)
-		}
-		for _, local := range frame.Locals {
-			values = append(values, local.Value)
-		}
-	}
-	if o.State != NoValue {
-		values = append(values, o.State)
-	}
-	return values
-}
-
-func ends(t Terminator) []Value {
-	values := append([]Value(nil), t.Args...)
-	for _, edge := range t.Edges {
-		values = append(values, edge.Args...)
-	}
-	if t.State != NoValue {
-		values = append(values, t.State)
-	}
-	return values
 }
 
 func accepts(t Type, k instr.Kind) bool {

@@ -119,7 +119,7 @@ type Shape struct {
 	// Captures is the upvals count a FormClosure holds at least.
 	Captures int
 	// Index is the index of the declared type in the program's type table,
-	// for the FormArray or FormStruct an allocation names.
+	// for the FormArray or FormStruct an allocation, type test, or cast names.
 	Index int
 }
 
@@ -475,6 +475,37 @@ func (o Operation) Pure() bool {
 	default:
 		return len(o.Results) > 0 && o.Reads() == 0 && o.Writes() == 0
 	}
+}
+
+// Uses returns every value o reads: its Args, the values its Frames keep, and
+// its State.
+func (o Operation) Uses() []Value {
+	values := append([]Value(nil), o.Args...)
+	for _, frame := range o.Frames {
+		for _, operand := range frame.Stack {
+			values = append(values, operand.Value)
+		}
+		for _, local := range frame.Locals {
+			values = append(values, local.Value)
+		}
+	}
+	if o.State != NoValue {
+		values = append(values, o.State)
+	}
+	return values
+}
+
+// Uses returns every value t reads: its Args, the Args of its Edges, and its
+// State.
+func (t Terminator) Uses() []Value {
+	values := append([]Value(nil), t.Args...)
+	for _, edge := range t.Edges {
+		values = append(values, edge.Args...)
+	}
+	if t.State != NoValue {
+		values = append(values, t.State)
+	}
+	return values
 }
 
 // Data reports whether o is a data operation: OpSelect, OpCall, or one of the

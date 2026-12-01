@@ -102,6 +102,42 @@ func TestOperation_Pure(t *testing.T) {
 	})
 }
 
+func TestOperation_Uses(t *testing.T) {
+	t.Run("lists args, frame values, and state", func(t *testing.T) {
+		o := ssa.Operation{
+			Args:  []ssa.Value{1, 2},
+			State: 7,
+			Frames: []ssa.Frame{{
+				Stack:  []ssa.Operand{{Value: 3}},
+				Locals: []ssa.Local{{Index: 0, Value: 4}},
+			}},
+		}
+		require.Equal(t, []ssa.Value{1, 2, 3, 4, 7}, o.Uses())
+	})
+	t.Run("leaves out a missing state", func(t *testing.T) {
+		require.Equal(t, []ssa.Value{1}, ssa.Operation{Args: []ssa.Value{1}, State: ssa.NoValue}.Uses())
+	})
+	t.Run("does not alias args", func(t *testing.T) {
+		o := ssa.Operation{Args: make([]ssa.Value, 1, 4), State: ssa.NoValue}
+		_ = append(o.Uses(), 9)
+		require.Equal(t, ssa.Value(0), o.Args[:2][1])
+	})
+}
+
+func TestTerminator_Uses(t *testing.T) {
+	t.Run("lists args, edge args, and state", func(t *testing.T) {
+		term := ssa.Terminator{
+			Args:  []ssa.Value{1},
+			State: 5,
+			Edges: []ssa.Edge{{Block: 1, Args: []ssa.Value{2}}, {Block: 2, Args: []ssa.Value{3, 4}}},
+		}
+		require.Equal(t, []ssa.Value{1, 2, 3, 4, 5}, term.Uses())
+	})
+	t.Run("leaves out a missing state", func(t *testing.T) {
+		require.Equal(t, []ssa.Value{1}, ssa.Terminator{Args: []ssa.Value{1}, State: ssa.NoValue}.Uses())
+	})
+}
+
 func TestOp_Data(t *testing.T) {
 	for op := ssa.OpConst; op <= ssa.OpMapDelete; op++ {
 		switch op {
