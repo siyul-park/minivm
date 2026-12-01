@@ -100,11 +100,12 @@ type activation struct {
 }
 
 // reach is what analysis learned: the facts live at each span's entry, which
-// spans were reached, the tail call targets it proved, and, per tail span
-// whose call loops, the member span it jumps to.
+// spans were reached and which of those end in an exit, the tail call targets
+// it proved, and, per tail span whose call loops, the member span it jumps to.
 type reach struct {
 	states []facts
 	seen   []bool
+	exits  []bool
 	proofs []proof
 	jumps  map[int]int
 }
@@ -164,6 +165,9 @@ func Translate(module Module, profiles Profiles, address int, function *types.Fu
 	if root != 0 {
 		if !reached.seen[root] {
 			return nil, nil, fmt.Errorf("%w: entry %d unreached", ErrUnsupported, entry)
+		}
+		if !t.covers(reached, root) {
+			return nil, nil, fmt.Errorf("%w: entry %d stack facts", ErrUnsupported, entry)
 		}
 		reached, ok = t.analyze(root, reached.states[root].owning())
 		if !ok {
@@ -330,7 +334,7 @@ func (t *translation) add(act activation, spans []span) {
 // call's span continues into the first span of the member it loops to,
 // found as it is translated.
 func (t *translation) analyze(root int, in facts) (reach, bool) {
-	r := reach{states: make([]facts, len(t.spans)), seen: make([]bool, len(t.spans)), jumps: map[int]int{}}
+	r := reach{states: make([]facts, len(t.spans)), seen: make([]bool, len(t.spans)), exits: make([]bool, len(t.spans)), jumps: map[int]int{}}
 	r.seen[root] = true
 	r.states[root] = in
 	work := []int{root}
@@ -348,6 +352,7 @@ func (t *translation) analyze(root int, in facts) (reach, bool) {
 			r.jumps[id] = w.jump
 		}
 		if term.Term == ssa.TermExit {
+			r.exits[id] = true
 			continue
 		}
 		exit := facts{stack: make([]fact, len(w.stack)), closures: w.closures}
@@ -384,6 +389,40 @@ func (t *translation) transfer(s span, in facts) (*walker, ssa.Terminator, bool)
 		return nil, ssa.Terminator{}, false
 	}
 	return w, w.translate(s), true
+}
+
+// covers reports whether the operand facts r found at root hold however the
+// interpreter reaches it. Analysis flows nothing past an exit, but the
+// interpreter runs on from one, so a span that exits or that analysis never
+// reached may bring root operands r never merged. Locals need no check: their
+// facts are their declared types, and an OSR entry knows no closure (owning).
+func (t *translation) covers(r reach, root int) bool {
+	if len(r.states[root].stack) == 0 {
+		return true
+	}
+	preds := make([][]int, len(t.spans))
+	for id, s := range t.spans {
+		for _, succ := range s.flow {
+			preds[succ] = append(preds[succ], id)
+		}
+	}
+	visited := make([]bool, len(t.spans))
+	work := []int{root}
+	for len(work) > 0 {
+		id := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, pred := range preds[id] {
+			if visited[pred] {
+				continue
+			}
+			if !r.seen[pred] || r.exits[pred] {
+				return false
+			}
+			visited[pred] = true
+			work = append(work, pred)
+		}
+	}
+	return true
 }
 
 // build emits the spans r reached, in the order a walk from root over their

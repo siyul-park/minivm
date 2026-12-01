@@ -388,6 +388,33 @@ blk1: (v5:i32) <-- (blk0)
 		require.Nil(t, out)
 	})
 
+	t.Run("declines a loop header whose stack a back edge past a fallback reaches", func(t *testing.T) {
+		build := func(fallback bool) *types.Function {
+			return &types.Function{
+				Typ:    &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+				Locals: []types.Type{types.TypeI32()},
+				Code: assemble(t, func(b *instr.Builder) {
+					head, done := b.Label(), b.Label()
+					b.Emit(instr.I32_CONST, 0)
+					b.Bind(head)
+					b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_TEE, 1).Emit(instr.I32_CONST, 9).Emit(instr.I32_GE_S).BrIf(done)
+					if fallback {
+						b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_GET).Emit(instr.DROP)
+					}
+					b.Emit(instr.DROP).Emit(instr.I32_CONST, 1).Br(head)
+					b.Bind(done).Emit(instr.RETURN)
+				})}
+		}
+		head := instr.MustNew(instr.I32_CONST, 0).Width()
+
+		_, _, err := transform.Translate(transform.Module{}, nil, 1, build(true), head)
+		require.ErrorIs(t, err, transform.ErrUnsupported)
+		_, _, err = transform.Translate(transform.Module{}, nil, 1, build(true), 0)
+		require.NoError(t, err)
+		_, _, err = transform.Translate(transform.Module{}, nil, 1, build(false), head)
+		require.NoError(t, err)
+	})
+
 	t.Run("falls back at a resume and declines a coroutine body", func(t *testing.T) {
 		drive := &types.Function{
 			Typ: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},

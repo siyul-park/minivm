@@ -11907,6 +11907,45 @@ func TestWithThreshold(t *testing.T) {
 		})
 	})
 
+	t.Run("matches threaded at a loop header whose stack a back edge past a fallback reaches", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// The header holds a field index: 0 on entry, 1 on the back edge the
+		// interpreter takes after the untyped array read falls back. Field 0
+		// is an i32, field 1 an i64, so ref.test i32 holds only on entry.
+		record := types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI64()))
+		fb := instr.NewBuilder()
+		head, done := fb.Label(), fb.Label()
+		fb.Emit(instr.I32_CONST, 0)
+		fb.Bind(head)
+		fb.Emit(instr.DUP).Emit(instr.LOCAL_GET, 0).Emit(instr.SWAP).Emit(instr.STRUCT_GET).Emit(instr.REF_TEST, 0)
+		fb.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3)
+		fb.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_TEE, 2).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(done)
+		fb.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.DROP)
+		fb.Emit(instr.DROP).Emit(instr.I32_CONST, 1).Br(head)
+		fb.Bind(done).Emit(instr.DROP).Emit(instr.LOCAL_GET, 3).Emit(instr.RETURN)
+		fcode, err := fb.Assemble()
+		require.NoError(t, err)
+		f := &types.Function{
+			Typ:    &types.FunctionType{Params: []types.Type{record, types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+			Locals: []types.Type{types.TypeI32(), types.TypeI32()},
+			Code:   instr.Marshal(fcode),
+		}
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
+		}, program.WithTypes(types.TypeI32(), record), program.WithConstants(f, types.NewStruct(nil, record, types.BoxI32(1), types.BoxI64(100)), types.NewArray(nil, types.TypeI32Array(), 1)))
+		want := runProgram(t, prog)
+
+		vm := interp.MustNew(prog, interp.WithThreshold(1))
+		defer vm.Close()
+		for range 100 {
+			require.NoError(t, vm.Run(context.Background()))
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+			vm.Reset()
+			vm.Flush()
+		}
+	})
 }
 
 func TestMustNew(t *testing.T) {
