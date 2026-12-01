@@ -143,7 +143,7 @@ func Translate(module Module, profiles Profiles, address int, function *types.Fu
 	if err != nil {
 		return nil, nil, err
 	}
-	if analysis.Yields(function) {
+	if analysis.HasYield(function) {
 		return nil, nil, fmt.Errorf("%w: coroutine body", ErrUnsupported)
 	}
 	spans, at := split(function.Code, blocks)
@@ -310,7 +310,7 @@ func newTranslation(m Module, root activation, spans []span, profiles Profiles) 
 // so every slot-typed fact stays valid across the jump.
 func (t *translation) admits(target *types.Function) bool {
 	root := t.acts[0].function
-	return target.Typ != nil && len(target.Code) > 0 && len(target.Captures) == 0 && len(target.Handlers) == 0 && !analysis.Yields(target) &&
+	return target.Typ != nil && len(target.Code) > 0 && len(target.Captures) == 0 && len(target.Handlers) == 0 && !analysis.HasYield(target) &&
 		len(target.Typ.Params) == len(root.Typ.Params) &&
 		slices.EqualFunc(target.Declared(), t.acts[0].slots, types.Type.Equals) &&
 		slices.EqualFunc(target.Typ.Returns, root.Typ.Returns, types.Type.Equals)

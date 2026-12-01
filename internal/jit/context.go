@@ -64,7 +64,7 @@ type Record struct {
 	_ uintptr
 }
 
-// Bin is one size of a type's default objects built ahead of native
+// Bin is one size bin of a type's default objects built ahead of native
 // code: Refs is the base of N boxed refs, each an object of count 1 that only native code
 // may take, last first. Native code lowers N and takes Refs[N]; Go alone
 // writes Refs and raises N, so native code never writes a Go pointer or a

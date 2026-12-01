@@ -452,6 +452,21 @@ func (c *checker) flow(blocks []*block) error {
 		}
 	}
 
+	edge := func(s int, out *stack) error {
+		if entries[s] == nil {
+			entries[s] = out.clone()
+			work = append(work, s)
+			return nil
+		}
+		changed, balanced := entries[s].merge(out)
+		if !balanced {
+			return c.fail(blocks[s].start, instr.Opcode(c.code[blocks[s].start]), ErrStackMismatch)
+		}
+		if changed {
+			work = append(work, s)
+		}
+		return nil
+	}
 	for len(work) > 0 {
 		i := work[len(work)-1]
 		work = work[:len(work)-1]
@@ -462,21 +477,6 @@ func (c *checker) flow(blocks []*block) error {
 			return err
 		}
 		if done {
-			return nil
-		}
-		edge := func(s int, out *stack) error {
-			if entries[s] == nil {
-				entries[s] = out.clone()
-				work = append(work, s)
-				return nil
-			}
-			changed, balanced := entries[s].merge(out)
-			if !balanced {
-				return c.fail(blocks[s].start, instr.Opcode(c.code[blocks[s].start]), ErrStackMismatch)
-			}
-			if changed {
-				work = append(work, s)
-			}
 			return nil
 		}
 		target := -1
@@ -504,7 +504,8 @@ func (c *checker) flow(blocks []*block) error {
 // exec simulates one block's stack effect, returning done when an
 // indeterminate op halts the dataflow. A block ending in BR_ON_CAST_FAIL also
 // returns the stack its branch edge carries: the one before the cast.
-func (c *checker) exec(b *block, st *stack) (taken *stack, done bool, err error) {
+func (c *checker) exec(b *block, st *stack) (*stack, bool, error) {
+	var taken *stack
 	for ip := b.start; ip < b.end; {
 		op := instr.Opcode(c.code[ip])
 		if op == instr.BR_ON_CAST_FAIL {

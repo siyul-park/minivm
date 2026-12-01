@@ -156,7 +156,7 @@ func refCast() jen.Code {
 		jen.Id("unboxed").Op(":=").Id("typ").Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef"),
 		jen.Return(closure(underflow(1),
 			jen.Id("val").Op(":=").Add(top(1)),
-			castSwitch(jen.Panic(jen.Id("ErrTypeMismatch"))),
+			cast(jen.Panic(jen.Id("ErrTypeMismatch"))),
 			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(3))))
 }
 
@@ -172,7 +172,7 @@ func brOnCastFail() jen.Code {
 		}, spent...)
 		return jen.Return(closure(underflow(1),
 			jen.Id("val").Op(":=").Add(top(1)),
-			castSwitch(append(miss, jen.Return())...),
+			cast(append(miss, jen.Return())...),
 			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance)))
 	}
 	return threaderFunc(
@@ -187,9 +187,9 @@ func brOnCastFail() jen.Code {
 	)
 }
 
-// castSwitch checks the operand val against typ and, for a scalar target,
+// cast checks the operand val against typ and, for a scalar target,
 // unboxes a heap cell, running miss when the operand is not of the type.
-func castSwitch(miss ...jen.Code) jen.Code {
+func cast(miss ...jen.Code) jen.Code {
 	return jen.Switch(jen.Id("kind").Op(":=").Id("val").Dot("Kind").Call(), jen.Id("kind")).Block(jen.Case(jen.Qual(typesPkg, "KindRef")).Block(jen.Id("addr").Op(":=").Id("val").Dot("Ref").Call(),
 		jen.Id("ref").Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id("addr")),
 		jen.If(jen.Op("!").Id("typ").Dot("Cast").Call(jen.Id("ref").Dot("Type").Call())).Block(miss...),

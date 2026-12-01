@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestYields(t *testing.T) {
+func TestHasYield(t *testing.T) {
 	tests := []struct {
 		name string
 		code []instr.Instruction
@@ -21,7 +21,7 @@ func TestYields(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, analysis.Yields(&types.Function{Code: instr.Marshal(tt.code)}))
+			require.Equal(t, tt.want, analysis.HasYield(&types.Function{Code: instr.Marshal(tt.code)}))
 		})
 	}
 }

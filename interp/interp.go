@@ -762,7 +762,7 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 	i.instrs[0] = prog.Code
 	i.zeros[0] = types.Zeros(prog.Locals)
 	i.handlers[0] = prog.Handlers
-	i.coros[0] = analysis.Yields(i.module)
+	i.coros[0] = analysis.HasYield(i.module)
 
 	i.seed()
 
@@ -1283,7 +1283,7 @@ func (i *Interpreter) load(constants []types.Value) {
 			i.fit(addr + 1)
 			i.instrs[addr] = fn.Code
 			i.handlers[addr] = fn.Handlers
-			i.coros[addr] = analysis.Yields(fn)
+			i.coros[addr] = analysis.HasYield(fn)
 		}
 	}
 
@@ -1344,7 +1344,7 @@ func (i *Interpreter) bind(addr int, fn *types.Function, dynamic bool) {
 		i.coros = append(i.coros, make([]bool, n-len(i.coros))...)
 	}
 	if dynamic {
-		i.coros[addr] = analysis.Yields(fn)
+		i.coros[addr] = analysis.HasYield(fn)
 	}
 	i.instrs[addr] = fn.Code
 	i.handlers[addr] = fn.Handlers

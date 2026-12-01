@@ -50,6 +50,8 @@ type Terminator struct {
 	Edges []Edge
 	// Fallback marks a TermExit taken where no speculation failed: the code
 	// the exit leaves for is simply not native, so no feedback can change it.
+	// The interpreter accounts it as jit.ClassFallback, which this package,
+	// below jit, cannot name.
 	Fallback bool
 }
 
