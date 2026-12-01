@@ -3191,6 +3191,13 @@ func TestMachine_Lower(t *testing.T) {
 			lower: true,
 		},
 		{
+			name:  "ref.cast of the string type keeps the word of a String and traps on any other word, which its itab decides",
+			regs:  regs{1: ssa.TypeRef, 2: ssa.TypeRef},
+			op:    ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Form: ssa.FormString, Elem: types.KindRef, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			rows:  append(chain([]admit{{jit.Itab(types.String("")), noType}}, 0, asm.Label(3), asm.Label(2), asm.Label(4), asm.Label(6)), target.BLabel(asm.Label(3)), target.MOV(reg(ssa.TypeRef, 2), reg(ssa.TypeRef, 1)), target.BLabel(asm.Label(5)), target.BLabel(exit)),
+			lower: true,
+		},
+		{
 			name:  "ref.castable of any is 1 for every word",
 			regs:  regs{1: ssa.TypeRef, 2: ssa.TypeI1},
 			op:    ssa.Operation{Op: ssa.OpRefCastable, Shape: ssa.Shape{Form: ssa.FormAny, Elem: types.KindRef, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
