@@ -193,6 +193,26 @@ func TestUnmarshal(t *testing.T) {
 	require.Equal(t, insts, actual)
 }
 
+func TestHas(t *testing.T) {
+	insts := []instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD)}
+	code := instr.Marshal(insts)
+
+	require.True(t, instr.Has(code, instr.I32_CONST))
+	require.True(t, instr.Has(code, instr.I32_ADD))
+	require.False(t, instr.Has(code, instr.I64_CONST))
+}
+
+func TestForEach(t *testing.T) {
+	insts := []instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD)}
+	code := instr.Marshal(insts)
+
+	var actual []instr.Instruction
+	instr.ForEach(code, func(ip int, inst instr.Instruction) {
+		actual = append(actual, inst)
+	})
+	require.Equal(t, insts, actual)
+}
+
 func FuzzInstructionRoundTrip(f *testing.F) {
 	f.Add(byte(instr.I32_CONST), []byte{1, 2, 3, 4})
 	f.Add(byte(instr.BR_TABLE), []byte{2, 0, 1, 0})

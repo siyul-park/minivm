@@ -85,6 +85,26 @@ func Unmarshal(code []byte) []Instruction {
 	return instrs
 }
 
+// Has reports whether code contains an instruction with the given opcode.
+func Has(code []byte, opcode Opcode) bool {
+	ok := false
+	ForEach(code, func(ip int, inst Instruction) {
+		if inst.Opcode() == opcode {
+			ok = true
+		}
+	})
+	return ok
+}
+
+// ForEach calls f for each instruction in code, passing the instruction's
+func ForEach(code []byte, f func(ip int, inst Instruction)) {
+	for ip := 0; ip < len(code); {
+		inst := Instruction(code[ip:])
+		f(ip, inst)
+		ip += inst.Width()
+	}
+}
+
 // branchLabelNames computes a deterministic "L%04d" name for every branch
 // target that lands exactly on an instruction boundary in instrs. The offset
 // one past the last instruction is a boundary too: a loop exit branches there
