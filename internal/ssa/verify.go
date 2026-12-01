@@ -511,6 +511,9 @@ func typed(function *Function, o Operation) error {
 func terminator(function *Function, sites []position, t Terminator) error {
 	args, edges := len(t.Args), len(t.Edges)
 	deopts := false
+	if t.Fallback && t.Term != TermExit {
+		return fmt.Errorf("%w: %s is marked as a fallback", ErrForm, t.Term)
+	}
 	switch t.Term {
 	case TermJump:
 		if args != 0 || edges != 1 {
