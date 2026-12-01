@@ -113,8 +113,8 @@ One opcode per row, in opcode-value order.
 | References | `REF_NEW` | `ref.new` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
 | References | `REF_GET` | `ref.get` | ⬜ | 🔲 | its result kind is not static: the translator declines the whole unit |
 | References | `REF_SET` | `ref.set` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| References | `REF_TEST` | `ref.test` | ◐ | 🔲 | lowered on ARM64 for scalar types, inline or a heap cell; bridges for every other type |
-| References | `REF_CAST` | `ref.cast` | ◐ | 🔲 | lowered on ARM64 for scalar types, inline or a heap cell, a miss deoptimizes to the trap; a cast to a scalar type yields the value, so a cell is unboxed and released and its identity is not carried past the cast, except that a wide i64 stays a cell; a cast to any other type leaves the operand as it was; a cast of an operand that already has a scalar kind, and every other type, bridges |
+| References | `REF_TEST` | `ref.test` | ◐ | 🔲 | lowered on ARM64 for scalar types, inline or a heap cell, and for struct, array, map, function, string and error types by itab and declared type (`jit-internals.md`, Cast inline); any other object is served |
+| References | `REF_CAST` | `ref.cast` | ◐ | 🔲 | lowered on ARM64 for scalar types, inline or a heap cell, a miss deoptimizes to the trap; a cast to a scalar type yields the value, so a cell is unboxed and released and its identity is not carried past the cast, except that a wide i64 stays a cell; a cast to any other type leaves the operand as it was; a cast of an operand that already has a scalar kind is served; a cast to a reference type is inline as `REF_TEST` is |
 | References | `REF_IS_NULL` | `ref.is_null` | ✅ | 🔲 | |
 | References | `REF_EQ` | `ref.eq` | ✅ | 🔲 | lowered on ARM64 |
 | References | `REF_NE` | `ref.ne` | ✅ | 🔲 | lowered on ARM64 |

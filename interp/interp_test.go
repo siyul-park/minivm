@@ -6063,13 +6063,125 @@ func TestWithThreshold(t *testing.T) {
 		}))
 	})
 
-	t.Run("ref.cast of a non-scalar type bridges and keeps the ref counts", func(t *testing.T) {
+	t.Run("tests every reference value against every reference type natively as threaded does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		prog := castProgram(t, func(b *instr.Builder) { b.Emit(instr.I64_CONST, 1<<60) }, nil, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 6).Emit(instr.DROP).Emit(instr.I32_CONST, 1)
-		})
-		prog.Types = append(prog.Types, types.TypeAny())
-		require.Positive(t, compareNative(t, prog)["bridge"])
+		for _, c := range castCases {
+			t.Logf("ref.test %s", c.name)
+			exits := compareNative(t, castProgramOf(t, c, func(b *instr.Builder) {
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 6)
+			}))
+			require.Equal(t, c.serve, exits["bridge"] > 0, c.name)
+		}
+	})
+
+	t.Run("branches on every reference value cast to every reference type natively as threaded does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		for _, c := range castCases {
+			t.Logf("br_on_cast_fail %s", c.name)
+			exits := compareNative(t, castProgramOf(t, c, func(b *instr.Builder) {
+				miss, join := b.Label(), b.Label()
+				b.Emit(instr.LOCAL_GET, 0).BrOnCastFail(6, miss)
+				b.Emit(instr.DROP).Emit(instr.I32_CONST, 1).Br(join)
+				b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 99).Bind(join)
+			}))
+			require.Equal(t, c.serve, exits["bridge"] > 0, c.name)
+			require.Zero(t, exits["deopt"], c.name)
+		}
+	})
+
+	t.Run("casts every reference value that hits to its reference type natively as threaded does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		for _, c := range castCases {
+			if !c.hit {
+				continue
+			}
+			t.Logf("ref.cast %s", c.name)
+			exits := compareNative(t, castProgramOf(t, c, func(b *instr.Builder) {
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 6).Emit(instr.DROP).Emit(instr.I32_CONST, 1)
+			}))
+			require.Equal(t, c.serve, exits["bridge"] > 0, c.name)
+		}
+	})
+
+	t.Run("casts every value to any natively as threaded does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		for _, c := range castCases {
+			c.target = types.TypeAny()
+			t.Logf("br_on_cast_fail and ref.cast %s", c.name)
+			exits := compareNative(t, castProgramOf(t, c, func(b *instr.Builder) {
+				miss, join := b.Label(), b.Label()
+				b.Emit(instr.LOCAL_GET, 0).BrOnCastFail(6, miss)
+				b.Emit(instr.REF_CAST, 6).Emit(instr.DROP).Emit(instr.I32_CONST, 1).Br(join)
+				b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 99).Bind(join)
+			}))
+			require.Zero(t, exits["bridge"], c.name)
+		}
+	})
+
+	t.Run("tests every value against any as threaded does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		for _, c := range castCases {
+			c.target = types.TypeAny()
+			t.Logf("ref.test %s", c.name)
+			compareNative(t, castProgramOf(t, c, func(b *instr.Builder) {
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 6)
+			}))
+		}
+	})
+
+	t.Run("fails a ref.cast miss to a reference type as threaded does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		for _, miss := range castCases {
+			if miss.hit || miss.load != nil && miss.value != nil {
+				continue
+			}
+			var hit castCase
+			for _, c := range castCases {
+				if c.hit && c.target == miss.target && (c.load == nil || c.value == nil) {
+					hit = c
+					break
+				}
+			}
+			t.Logf("ref.cast %s", miss.name)
+			var constants []types.Value
+			put := func(b *instr.Builder, c castCase) {
+				if c.load != nil {
+					c.load(b)
+					return
+				}
+				b.Emit(instr.CONST_GET, uint64(len(constants)))
+				constants = append(constants, c.value)
+			}
+			b := instr.NewBuilder()
+			loop, done, keep := b.Label(), b.Label(), b.Label()
+			put(b, hit)
+			b.Emit(instr.LOCAL_SET, 0)
+			b.Bind(loop)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, castLoops).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, castLoops-100).Emit(instr.I32_NE).BrIf(keep)
+			put(b, miss)
+			b.Emit(instr.LOCAL_SET, 0)
+			b.Bind(keep)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 6).Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+			b.Bind(done).Emit(instr.LOCAL_GET, 1)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			prog := program.New(code, program.WithLocals(types.TypeAny(), types.TypeI32()), program.WithTypes(append(append([]types.Type(nil), castScalars...), miss.target)...), program.WithConstants(constants...))
+
+			require.ErrorIs(t, runProgramErr(t, prog, interp.WithThreshold(-1)), interp.ErrTypeMismatch, miss.name)
+
+			profiler := prof.New()
+			vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+			poll(t, func() bool {
+				require.ErrorIs(t, vm.Run(context.Background()), interp.ErrTypeMismatch, miss.name)
+				vm.Reset()
+				vm.Flush()
+				exits := exitsOf(profiler)
+				return exits["deopt"]+exits["bridge"] > 0
+			})
+			require.NoError(t, vm.Close())
+		}
 	})
 
 	t.Run("branches on a cast of an owned operand, a hit", func(t *testing.T) {
@@ -11665,16 +11777,6 @@ func TestWithThreshold(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		requireFallsBack(t, []types.Value{types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Emit(instr.I32_CONST, 5).Emit(instr.RETURN).MustBuild()}, nil, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.CLOSURE_NEW).Emit(instr.DROP).Emit(instr.I32_CONST, 9)
-		})
-	})
-
-	t.Run("falls back at a branch on a cast to a non-scalar type and matches threaded", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		requireFallsBack(t, []types.Value{types.NewArray(nil, fallbackArray, 1)}, nil, func(b *instr.Builder) {
-			miss, join := b.Label(), b.Label()
-			b.Emit(instr.LOCAL_GET, 1).BrOnCastFail(1, miss)
-			b.Emit(instr.DROP).Emit(instr.I32_CONST, 1).Br(join)
-			b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 2).Bind(join)
 		})
 	})
 

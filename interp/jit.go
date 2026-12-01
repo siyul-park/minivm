@@ -67,11 +67,12 @@ type hold struct {
 	ref, count int
 }
 
-// callout computes an allocating operation's new object from its operands,
-// args holding the deepest first, from code, the operation's bytecode. It is
-// the interpreter's own helper for the operation, which writes no reference
-// count of an operand (native code owns and releases each).
-type callout func(i *Interpreter, code []byte, args [3]types.Boxed) types.Value
+// callout computes an operation's result word from its operands, args holding
+// the deepest first, from code, the operation's bytecode. An operation that
+// allocates its result adds it to the heap and returns its reference. It is the
+// interpreter's own helper for the operation, which writes no reference count
+// of an operand (native code owns and releases each).
+type callout func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed
 
 // shared contains the pool-shareable native runtime: Cache, Queue, and Module.
 // refs closes it after the last interpreter releases it.
@@ -148,32 +149,56 @@ var bridgeable = func() (out [256]bool) {
 	return out
 }()
 
-// callouts serve the bridges of allocating operations without a scratch
-// frame, operand retains, or a handler run.
+// callouts serve the bridges of allocating operations and of type tests and
+// casts without a scratch frame, operand retains, or a handler run.
 var callouts = [256]callout{
-	instr.STRING_CONCAT: func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Value {
-		return i.concat(args[0], args[1])
+	instr.STRING_CONCAT: func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
+		return i.box(i.concat(args[0], args[1]))
 	},
-	instr.STRING_NEW_UTF32: func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Value {
-		return i.text(args[0])
+	instr.STRING_NEW_UTF32: func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
+		return i.box(i.text(args[0]))
 	},
-	instr.STRING_ENCODE_UTF32: func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Value {
-		return i.runes(args[0])
+	instr.STRING_ENCODE_UTF32: func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
+		return i.box(i.runes(args[0]))
 	},
-	instr.ARRAY_NEW_DEFAULT: func(i *Interpreter, code []byte, args [3]types.Boxed) types.Value {
-		return i.newArrayDefault(i.types[index(code)].(*types.ArrayType), args[0])
+	instr.ARRAY_NEW_DEFAULT: func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
+		return i.box(i.newArrayDefault(i.types[index(code)].(*types.ArrayType), args[0]))
 	},
-	instr.STRUCT_NEW_DEFAULT: func(i *Interpreter, code []byte, _ [3]types.Boxed) types.Value {
-		return types.NewStruct(&i.heap, i.types[index(code)].(*types.StructType))
+	instr.STRUCT_NEW_DEFAULT: func(i *Interpreter, code []byte, _ [3]types.Boxed) types.Boxed {
+		return i.box(types.NewStruct(&i.heap, i.types[index(code)].(*types.StructType)))
 	},
-	instr.MAP_NEW_DEFAULT: func(i *Interpreter, code []byte, args [3]types.Boxed) types.Value {
-		return i.newMapDefault(i.types[index(code)].(*types.MapType), args[0])
+	instr.MAP_NEW_DEFAULT: func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
+		return i.box(i.newMapDefault(i.types[index(code)].(*types.MapType), args[0]))
 	},
-	instr.ARRAY_SLICE: func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Value {
+	instr.ARRAY_SLICE: func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
 		if hosted(i.heap.At(args[0].Ref())) {
 			panic(ErrTypeMismatch)
 		}
-		return i.slice(args[0], int(args[1].I32()), int(args[2].I32()))
+		return i.box(i.slice(args[0], int(args[1].I32()), int(args[2].I32())))
+	},
+	instr.REF_TEST: func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
+		typ := i.types[index(code)]
+		if args[0].Kind() != types.KindRef {
+			return types.BoxI1(typ.Kind() == args[0].Kind())
+		}
+		return types.BoxI1(typ.Equals(i.heap.At(args[0].Ref()).Type()))
+	},
+	instr.REF_CAST: func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
+		typ := i.types[index(code)]
+		if !casts(i, typ, args[0]) {
+			panic(ErrTypeMismatch)
+		}
+		if typ.Kind() == types.KindRef || args[0].Kind() != types.KindRef {
+			return args[0]
+		}
+		cell := i.heap.At(args[0].Ref())
+		if wide, ok := cell.(types.I64); ok && !types.IsBoxable(int64(wide)) {
+			return args[0]
+		}
+		return i.box(cell)
+	},
+	instr.BR_ON_CAST_FAIL: func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
+		return types.BoxI1(casts(i, i.types[index(code)], args[0]))
 	},
 }
 
@@ -805,10 +830,10 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) bool {
 }
 
 // callout serves exit, a bridge of an operation callouts serve with serve,
-// and reports whether it completed: it allocates serve's object and hands
-// native code its one reference through Context.Results. A panic (heap
-// exhaustion, or the operation's own fault) happens before anything is
-// published and leaves every operand's reference count as it was; threaded code runs
+// and reports whether it completed: it hands native code serve's result word
+// through Context.Results. A panic (heap exhaustion, or the operation's own
+// fault, a cast that misses included) happens before anything is published
+// and leaves every operand's reference count as it was; threaded code runs
 // the operation again and reports it.
 func (e *engine) callout(i *Interpreter, exit *jit.Exit, serve callout) (ok bool) {
 	defer func() {
@@ -825,15 +850,14 @@ func (e *engine) callout(i *Interpreter, exit *jit.Exit, serve callout) (ok bool
 	}
 	code := i.function(m.Address).Code[m.IP:]
 	v := serve(i, code, args)
-	addr := i.heap.Add(v)
-	ctx.Results[0] = toWord(i, exit.Results[0], types.BoxRef(addr))
+	ctx.Results[0] = toWord(i, exit.Results[0], v)
 	switch exit.Code {
 	case instr.STRUCT_NEW_DEFAULT:
 		e.tcache.fill(i, index(code), 0)
 	case instr.ARRAY_NEW_DEFAULT:
 		e.tcache.fill(i, index(code), int(args[0].I32()))
 	case instr.ARRAY_SLICE:
-		i.window(addr, args[0], int(args[1].I32()), int(args[2].I32()))
+		i.window(v.Ref(), args[0], int(args[1].I32()), int(args[2].I32()))
 	}
 	return true
 }
@@ -1088,6 +1112,15 @@ func hosted(v types.Value) bool {
 	default:
 		return false
 	}
+}
+
+// casts reports whether word casts to typ as threaded REF_CAST decides it: a
+// reference by the type of the object it names, any other word by its own.
+func casts(i *Interpreter, typ types.Type, word types.Boxed) bool {
+	if word.Kind() != types.KindRef {
+		return typ.Cast(word.Type())
+	}
+	return typ.Cast(i.heap.At(word.Ref()).Type())
 }
 
 // fromWord converts a native word to the interpreter's Boxed representation.

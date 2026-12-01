@@ -27,6 +27,17 @@ type mapKey struct {
 	wide bool
 }
 
+// castCase is one operand cast to one reference type: threaded casts it when
+// hit, and native code leaves it to the interpreter when serve.
+type castCase struct {
+	name   string
+	load   func(b *instr.Builder)
+	value  types.Value
+	target types.Type
+	hit    bool
+	serve  bool
+}
+
 // pollDeadline bounds poll. It is a hang guard, not a performance budget: a
 // condition holds in milliseconds, but -race plus atomic coverage on a loaded
 // CI runner slows native warmup by an order of magnitude over the 5s a plain
@@ -80,6 +91,82 @@ var (
 	fallbackStruct = types.NewStructType(types.NewStructField(types.TypeI32()))
 	fallbackMap    = types.NewMapType(types.TypeI32(), types.TypeI32())
 )
+
+// The reference types cast programs name, after castScalars in their types.
+// twin types equal the type before them without being it, so only the
+// interpreter can tell they cast.
+var (
+	castStruct = types.NewStructType(types.NewStructField(types.TypeI32()))
+	castTwin   = types.NewStructType(types.NewStructField(types.TypeI32()))
+	castWide   = types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI32()))
+	castArray  = types.NewArrayType(types.TypeAny())
+	castKin    = types.NewArrayType(types.TypeAny())
+	castMap    = types.NewMapType(types.TypeI32(), types.TypeI32())
+	castBin    = types.NewMapType(types.TypeI32(), types.TypeI32())
+	castFunc   = &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+	castClone  = &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+	castOther  = &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}
+)
+
+// castCases are the operands cast to each reference type but any: an object
+// of the type itself, or a function or closure of its function type, hits
+// inside native code; a String or Error is told apart by its itab alone; a
+// word that is no reference never casts to one; any other object, null
+// included, is the interpreter's to decide.
+var castCases = []castCase{
+	{"a struct to its type", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), castStruct, true, false},
+	{"a struct to an equal type", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), castTwin, true, true},
+	{"a struct to a type it extends", nil, types.NewStruct(nil, castWide, types.BoxI32(1), types.BoxI32(2)), castStruct, true, true},
+	{"a wide struct to its type", nil, types.NewStruct(nil, castWide, types.BoxI32(1), types.BoxI32(2)), castWide, true, false},
+	{"a struct to a type that extends it", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), castWide, false, true},
+	{"an array to a struct type", nil, types.NewArray(nil, castArray, 1), castStruct, false, true},
+	{"a string to a struct type", nil, types.String("hello"), castStruct, false, true},
+	{"an i32 to a struct type", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }, nil, castStruct, false, false},
+	{"null to a struct type", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, nil, castStruct, false, true},
+	{"an array to its type", nil, types.NewArray(nil, castArray, 1), castArray, true, false},
+	{"an array to an equal type", nil, types.NewArray(nil, castArray, 1), castKin, true, true},
+	{"an i32 array to its type", nil, types.TypedArray[int32]{1, 2}, types.TypeI32Array(), true, false},
+	{"a struct to an array type", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), castArray, false, true},
+	{"an i32 to an array type", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }, nil, castArray, false, false},
+	{"a map to its type", nil, types.NewMap(nil, castMap, 0), castMap, true, false},
+	{"a map to an equal type", nil, types.NewMap(nil, castMap, 0), castBin, true, true},
+	{"a struct to a map type", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), castMap, false, true},
+	{"a function to its type", nil, castReturns(castFunc), castFunc, true, false},
+	{"a closure to its type", castClosure, castReturns(castFunc), castFunc, true, false},
+	{"a function to an equal type", nil, castReturns(castFunc), castClone, true, true},
+	{"a function of another type to its type", nil, castReturns(castOther), castOther, true, false},
+	{"a function to another type", nil, castReturns(castFunc), castOther, false, true},
+	{"a closure to another type", castClosure, castReturns(castFunc), castOther, false, true},
+	{"a struct to a function type", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), castFunc, false, true},
+	{"an i32 to a function type", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }, nil, castFunc, false, false},
+	{"a string to the string type", nil, types.String("hello"), types.TypeString(), true, false},
+	{"a struct to the string type", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), types.TypeString(), false, false},
+	{"null to the string type", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, nil, types.TypeString(), false, false},
+	{"an i32 to the string type", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }, nil, types.TypeString(), false, false},
+	{"an error to the error type", castError, nil, types.TypeError(), true, false},
+	{"a string to the error type", nil, types.String("hello"), types.TypeError(), false, false},
+}
+
+// castClosure pushes the closure of constant 0, a function.
+func castClosure(b *instr.Builder) { b.Emit(instr.CONST_GET, 0).Emit(instr.CLOSURE_NEW) }
+
+// castError pushes an error.
+func castError(b *instr.Builder) {
+	b.Emit(instr.REF_NULL).Emit(instr.I32_CONST, 7).Emit(instr.ERROR_NEW)
+}
+
+// castReturns is a function that returns 5 of the type typ.
+func castReturns(typ *types.FunctionType) *types.Function {
+	return types.NewFunctionBuilder(typ).Emit(instr.I32_CONST, 5).Emit(instr.RETURN).MustBuild()
+}
+
+// castProgramOf is castProgram for c: its target is type 6, after castScalars.
+func castProgramOf(t *testing.T, c castCase, body func(b *instr.Builder)) *program.Program {
+	t.Helper()
+	prog := castProgram(t, c.load, c.value, body)
+	prog.Types = append(prog.Types, c.target)
+	return prog
+}
 
 // indirectFibFunction is fib(n, self) = n < 2 ? n : fib(n-1, self)(n-1, self)
 // + fib(n-2, self)(n-2, self), calling itself through param 1 (the callee
