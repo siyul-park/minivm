@@ -837,7 +837,7 @@ func TestNew(t *testing.T) {
 		require.Equal(t, jit.TrapDeopt, jit.Enter(code, ctx))
 		exit := exits[ctx.Exit()]
 		require.Equal(t, jit.ExitDeopt, exit.Kind)
-		require.True(t, exit.Trap)
+		require.Equal(t, jit.ClassTrap, exit.Class)
 	})
 
 	t.Run("retains a ref element a guarded array.get reads, through Context.RC", func(t *testing.T) {

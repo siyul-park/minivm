@@ -109,6 +109,18 @@ const nativeStack = 1 << 20
 // budget is the work units between safepoints of an unmetered interpreter.
 const budget = 1 << 16
 
+// The ledger prices of a served exit (jit.Ledger.Charge), in eighths of a work
+// unit: the time one served exit adds over threaded code, divided by the time
+// native code saves per work unit.
+const (
+	priceBridge  int64 = 19 // 53 ns / 22 ns ≈ 2.4 units
+	priceRelease int64 = 6  // 17 ns / 22 ns ≈ 0.75 units
+	priceCall    int64 = 28 // 76 ns / 22 ns ≈ 3.5 units
+	// priceCallout is 0.75 of a bridge measured side by side (33 vs 44 ns over
+	// threaded) ≈ 1.75 units.
+	priceCallout int64 = 14
+)
+
 const (
 	metricCompiles = "vm_jit_compiles_total"
 	metricEntries  = "vm_jit_entries_total"
@@ -530,9 +542,9 @@ func (e *engine) quiesce() {
 // call raised past its native caller, which the caller re-raises once native
 // code has returned.
 //
-// Each exit costs the code by its class (jit.Class): a trap nothing; a guard
-// its refutation (judge); a bridge or call its price, charged to ledger before it is
-// served, which invalidates the code once its work no longer pays.
+// Each exit costs the code by its class (jit.Class): a trap nothing; a deopt
+// its refutation (judge); a runtime exit its price, charged to ledger before it
+// is served, which invalidates the code once its work no longer pays.
 func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *jit.Ledger, mark int64, start int, deopt func(*jit.Exit), refute func() bool) (ok, invalidate bool, fault any) {
 	ctx := e.ctx
 	for {
@@ -574,7 +586,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			trap = jit.Resume(ctx)
 		case jit.ExitRelease:
 
-			ledger.Charge(jit.ClassRelease)
+			ledger.Charge(priceRelease)
 			if ref := types.Boxed(ctx.Read(ctx.Level()-1, exit.Word)).Ref(); ref != 0 {
 				i.heap.Dec(ref)
 			}
@@ -584,14 +596,15 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			// Charged before serving: a deopt after a bridge would run the op
 			// twice.
 			var serve callout
-			class := jit.ClassBridge
+			price := priceBridge
 			if exit.Kind == jit.ExitBridge && callouts[exit.Code] != nil {
-				serve, class = callouts[exit.Code], jit.ClassCallout
+				serve, price = callouts[exit.Code], priceCallout
 			}
-			if !ledger.Charge(class) {
+			if !ledger.Charge(price) {
 				deopt(exit)
 				return false, true, nil
 			}
+			class := jit.ClassRuntime
 			switch {
 			case serve != nil:
 				if !e.callout(i, exit, serve) {
@@ -603,7 +616,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 				class = jit.ClassTrap
 			}
 			switch class {
-			case jit.ClassBridge, jit.ClassCallout:
+			case jit.ClassRuntime:
 				e.sync(i)
 				trap = jit.Resume(ctx)
 				continue
@@ -628,7 +641,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 				e.replay(i, exit, ref)
 				return false, e.policy.judge(entered, code, refute), nil
 			}
-			if !e.policy.pending(addr) && !ledger.Charge(jit.ClassCall) {
+			if !e.policy.pending(addr) && !ledger.Charge(priceCall) {
 				deopt(exit)
 				e.replay(i, exit, ref)
 				return false, true, nil
@@ -641,7 +654,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			trap = jit.Resume(ctx)
 		default:
 			deopt(exit)
-			if exit.Trap {
+			if exit.Class == jit.ClassTrap {
 				return false, false, nil
 			}
 			return false, e.policy.reject(exit, entered, code, refute), nil
@@ -707,9 +720,9 @@ func (e *engine) box(i *Interpreter, exit *jit.Exit) (ok bool) {
 }
 
 // bridge runs exit's threaded handler once against its boxed operands and
-// reports the exit's class: jit.ClassBridge when native code resumes,
+// reports the exit's class: jit.ClassRuntime when native code resumes,
 // jit.ClassTrap when the op raised its trap or is a control transfer, and
-// jit.ClassGuard when it declined without running. It leaves native
+// jit.ClassDeopt when it declined without running. It leaves native
 // registers untouched; asm.Resume restores them.
 //
 // A handler that panics declines: threaded code runs the op again after the
@@ -728,10 +741,10 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) jit.Class {
 		if exit.Code.Writes(instr.Branch) {
 			return jit.ClassTrap
 		}
-		return jit.ClassGuard
+		return jit.ClassDeopt
 	}
 	if i.fp >= len(i.frames) {
-		return jit.ClassGuard
+		return jit.ClassDeopt
 	}
 
 	ctx := e.ctx
@@ -754,7 +767,7 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) jit.Class {
 		if o.Value.Kind == types.KindRef {
 			if hosted(i.heap.At(v.Ref())) {
 				rollback(i, holds)
-				return jit.ClassGuard
+				return jit.ClassDeopt
 			}
 			count = i.heap.Count(v.Ref())
 		}
@@ -790,7 +803,7 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) jit.Class {
 	if !ok {
 		return jit.ClassTrap
 	}
-	return jit.ClassBridge
+	return jit.ClassRuntime
 }
 
 // callout serves exit, a bridge of an operation callouts serve with serve,

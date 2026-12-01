@@ -651,7 +651,7 @@ func TestLower(t *testing.T) {
 		require.Equal(t, []string{"prologue", "const", "const", "int.sdiv", "return", "exit 0 0", "epilogue", "enter"}, m.calls)
 		require.Len(t, exits, 1)
 		require.Equal(t, jit.ExitDeopt, exits[0].Kind)
-		require.True(t, exits[0].Trap)
+		require.Equal(t, jit.ClassTrap, exits[0].Class)
 		require.Equal(t, 3, exits[0].Frame.IP)
 	})
 
@@ -1052,7 +1052,7 @@ func TestLower(t *testing.T) {
 		exits := assembly.Exits
 		require.Equal(t, []string{"prologue", "exit 0 0", "epilogue", "enter"}, m.calls)
 		require.Equal(t, jit.ExitDeopt, exits[0].Kind)
-		require.False(t, exits[0].Trap)
+		require.NotEqual(t, jit.ClassTrap, exits[0].Class)
 	})
 
 	t.Run("rejects a guard.kind of an already-raw i64", func(t *testing.T) {
@@ -1245,7 +1245,7 @@ func TestLower(t *testing.T) {
 		require.Equal(t, []ssa.Shape{shape}, m.shapes)
 		require.Len(t, assembly.Exits, 1)
 		require.Equal(t, jit.ExitDeopt, assembly.Exits[0].Kind)
-		require.False(t, assembly.Exits[0].Trap, "a refuted speculation, not the operation's own trap")
+		require.Equal(t, jit.ClassDeopt, assembly.Exits[0].Class, "a refuted speculation, not the operation's own trap")
 		require.Equal(t, 4, assembly.Exits[0].Frame.IP)
 	})
 

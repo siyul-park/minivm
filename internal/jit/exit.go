@@ -9,10 +9,9 @@ import (
 // Exit maps one native exit to its interpreter state.
 type Exit struct {
 	Kind Kind
-	// Trap reports that an ExitDeopt is taken where its operation itself
-	// faults: threaded code runs it again and raises the program's own trap.
-	// Any other ExitDeopt refutes a speculation.
-	Trap bool
+	// Class is how the interpreter accounts the exit: ClassDeopt or ClassTrap
+	// for an ExitDeopt, ClassRuntime for any other.
+	Class Class
 	// Code is the opcode resumed by an ExitBridge.
 	Code instr.Opcode
 	// Pops is Code's own operand count: the number of Frame.Stack's own
@@ -92,6 +91,21 @@ type Value struct {
 	Kind types.Kind
 	Loc  asm.Loc
 }
+
+// Class is how the interpreter accounts an exit.
+type Class uint8
+
+const (
+	// ClassRuntime is an exit the interpreter serves and native code resumes
+	// from; the ledger prices it.
+	ClassRuntime Class = iota
+	// ClassDeopt is an exit that refutes a speculation: the interpreter judges
+	// it by feedback, not by cost.
+	ClassDeopt
+	// ClassTrap is an exit where the program itself faults: threaded code runs
+	// the operation again and raises the trap. It costs nothing.
+	ClassTrap
+)
 
 const (
 	// ExitDeopt abandons native code: the interpreter rebuilds Frames and

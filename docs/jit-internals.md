@@ -89,7 +89,7 @@ One wake (analysis, the first compiles, their garbage) costs ~0.3–0.6 ms of in
 
 A loop header `MUST` have state before its budget check. An OSR unit loads block-0 parameters from the current operand stack and starts no locals.
 
-A function or module with `Handlers` translates. A catch block is reached only by handler dispatch, never by a CFG edge, so Translate never reaches it and native code holds none; an entry at a header inside a catch block declines. A fault raised inside a protected range (a trap, a bridged op's panic, `THROW`, a callee's fault crossing a native caller) deopts at the op's state, and threaded code finds the handler (`Interpreter.handler`) over the materialized frames: the top frame at its `ip`, each suspended caller at `ip-1`. These deopts are trap class. `SSAPass` declines a function with `Handlers`: re-emitting would invalidate the table's byte offsets.
+A function or module with `Handlers` translates. A catch block is reached only by handler dispatch, never by a CFG edge, so Translate never reaches it and native code holds none; an entry at a header inside a catch block declines. A fault raised inside a protected range (a trap, a bridged op's panic, `THROW`, a callee's fault crossing a native caller) deopts at the op's state, and threaded code finds the handler (`Interpreter.handler`) over the materialized frames: the top frame at its `ip`, each suspended caller at `ip-1`. These deopts are trap-class. `SSAPass` declines a function with `Handlers`: re-emitting would invalidate the table's byte offsets.
 
 Translate never retains a constant callee: the pool keeps it alive, so its call state does not own it and the native call neither retains nor releases it. Lower takes `Call.Owned` from that state. A dynamic `CALL` resolves from its site's feedback:
 
@@ -154,7 +154,7 @@ A reference parameter its function never writes (`transform.Borrows`) is borrowe
 
 | Kind | Taken at | Resumes native |
 |---|---|---|
-| `ExitDeopt` | failed check, `exit` terminator; `Exit.Trap` marks a check the operation itself raises (zero divisor, index bounds) | no |
+| `ExitDeopt` | failed check, `exit` terminator; `Exit.Class` is `ClassTrap` for a check the operation itself raises (zero divisor, index bounds), else `ClassDeopt` | no |
 | `ExitBridge` | an `exec`, a modelled operation the machine declines, or a native slow path of an operation the machine lowers | yes, unless denied or its handler traps |
 | `ExitSafepoint` | loop header or native call when `Budget` is spent | yes, unless its tick runs threaded (Ticks) |
 | `ExitRelease` | dropping a last reference | yes |
@@ -210,22 +210,22 @@ A batch is stored so native code takes its lowest address first, so a single-typ
 
 ### Exit policy
 
-`interp.engine.settle` gives every exit outcome one `jit.Class`; the class decides what the exit costs the code.
+`interp.engine.settle` gives every exit outcome one `jit.Class`; the class decides what the exit costs the code. A `ClassRuntime` exit is served and native code resumes; its price is its producer's (`price*` in `interp/jit.go`), charged through `Ledger.Charge`.
 
 | Outcome | Class | Cost |
 |---|---|---|
-| served bridge or box | bridge | `jit.Ledger` price |
-| served callout | callout | `jit.Ledger` price |
-| release | release | `jit.Ledger` price |
-| served `ExitCall` | call | `jit.Ledger` price; nothing while the callee has no code but may still compile (`pending`) |
-| `ExitDeopt` with `Exit.Trap`; a bridge or box whose handler panicked; a denied control-transfer bridge (`THROW`, `UNREACHABLE`); a cancelled safepoint; a safepoint whose tick runs threaded; an `ExitCall` under a hook; a trap, throw, or cancellation in a served call's callee | trap | none |
-| `ExitDeopt` without `Exit.Trap` (guards, `exit` at a cold dynamic `CALL` or a `RETURN_CALL` to a function outside the translation's members); any other declined bridge; an `ExitCall` not served | guard | refutation |
+| served bridge or box | runtime | `priceBridge` |
+| served callout | runtime | `priceCallout` |
+| release | runtime | `priceRelease` |
+| served `ExitCall` | runtime | `priceCall`; nothing while the callee has no code but may still compile (`pending`) |
+| `ExitDeopt` with `ClassTrap`; a bridge or box whose handler panicked; a denied control-transfer bridge (`THROW`, `UNREACHABLE`); a cancelled safepoint; a safepoint whose tick runs threaded; an `ExitCall` under a hook; a trap, throw, or cancellation in a served call's callee | trap | none |
+| `ExitDeopt` with `ClassDeopt` (guards, `exit` at a cold dynamic `CALL` or a `RETURN_CALL` to a function outside the translation's members); any other declined bridge; an `ExitCall` not served | deopt | refutation |
 
 | Rule | Contract |
 |---|---|
-| Ledger | Per Go-entered address (`policy.ledgers`, charged through `policy.ledger`) and per OSR site, in work units (`Budget`'s back edges, calls, returns), credited on every exit and return. `Charge` adds the class price (bridge 2.4, callout 1.75, release 0.75, call 3.5 units; guard and trap 0) and reports whether debt ≤ 64 units; credit is floored at −64 units. A bridge, callout, box, or call is charged before it is served; a refusal deopts (replaying a call) and invalidates the run's code. A release cannot deopt: its charge takes effect at the next bridge or call. |
+| Ledger | Per Go-entered address (`policy.ledgers`, charged through `policy.ledger`) and per OSR site, in work units (`Budget`'s back edges, calls, returns), credited on every exit and return. `Charge` adds an exit's price (bridge 2.4, callout 1.75, release 0.75, call 3.5 units; a deopt and a trap are not charged) and reports whether debt ≤ 64 units; credit is floored at −64 units. A bridge, callout, box, or call is charged before it is served; a refusal deopts (replaying a call) and invalidates the run's code. A release cannot deopt: its charge takes effect at the next bridge or call. |
 | Prices | Time one served exit adds over threaded code (bridge ~53 ns, release ~17 ns, call ~76 ns on the reference arm64 machine; a callout 0.75 of a bridge measured side by side) divided by native time saved per work unit (~22 ns in exiting kernels). |
-| Guard | Deopts. An `ExitDeopt` guard records its site in its frame's function's `transform.Profile.Refuted` (`feedback.record`). It is judged against the code that took it: the run's own code, or a native callee's still-published code, invalidated in place. That code is invalidated at once when its feedback moved since it was built, else on the `tolerance` (8)th refutation. |
+| Deopt | An `ExitDeopt` of `ClassDeopt` records its site in its frame's function's `transform.Profile.Refuted` (`feedback.record`). It is judged against the code that took it: the run's own code, or a native callee's still-published code, invalidated in place. That code is invalidated at once when its feedback moved since it was built, else on the `tolerance` (8)th refutation. |
 | Generic site | The translator emits no container `guard.shape` at a refuted offset: the op bridges. Call sites become generic through `Callees` (replay records the new callee). |
 | Oscillation | Feedback per address is monotone and finite (each change publishes a new `Profile` at the next generation, copy on write) (call sites unset → callee → mixed; refuted sites only added); an invalidation either consumes a feedback step or fails the tier. An OSR site whose feedback moved re-arms (resubmits) instead of disabling, and each re-arm counts toward `tolerance`. |
 

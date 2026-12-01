@@ -237,7 +237,7 @@ func (l *lowering) Fuse(v ssa.Value) bool {
 // Trap places a deopt stub as Deopt does, marked as the operation's own trap.
 func (l *lowering) Trap() asm.Label {
 	label := l.Deopt()
-	l.outlets[l.deopts[len(l.deopts)-1].id].exit.Trap = true
+	l.outlets[l.deopts[len(l.deopts)-1].id].exit.Class = jit.ClassTrap
 	return label
 }
 
@@ -851,6 +851,9 @@ func (l *lowering) exit(k jit.Kind) int {
 	}
 	id := len(l.outlets)
 	e := &jit.Exit{Kind: k}
+	if k == jit.ExitDeopt {
+		e.Class = jit.ClassDeopt
+	}
 	l.outlets = append(l.outlets, outlet{exit: e})
 
 	if k == jit.ExitRelease {
