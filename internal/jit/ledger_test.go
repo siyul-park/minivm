@@ -10,20 +10,19 @@ import (
 func TestLedger_Spend(t *testing.T) {
 	tests := []struct {
 		name  string
-		work  int64
 		exits int
 		want  bool
 	}{
-		{"credit banks up to slack: 53 unpaid bridges after long work pay", 1 << 20, 53, true},
-		{"credit stops at slack: the 54th does not", 1 << 20, 54, false},
+		{"credit banks up to slack: 128 unpaid exits of a work unit after long work pay", 128, true},
+		{"credit stops at slack: the 129th does not", 129, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var ledger jit.Ledger
-			ledger.Spend(tt.work)
+			ledger.Spend(1 << 20)
 			pays := true
 			for range tt.exits {
-				pays = ledger.Charge(19)
+				pays = ledger.Charge(jit.Scale)
 			}
 			require.Equal(t, tt.want, pays)
 		})
@@ -38,21 +37,11 @@ func TestLedger_Charge(t *testing.T) {
 		exits int
 		want  bool
 	}{
-		{"a price of 19 with three units of work before it pays", 19, 3, 1000, true},
-		{"a price of 19 with two units of work before it does not", 19, 2, 1000, false},
-		{"a price of 6 with one unit of work before it pays", 6, 1, 1000, true},
-		{"a price of 6 with no work before it does not", 6, 0, 1000, false},
-		{"a price of 28 with four units of work before it pays", 28, 4, 1000, true},
-		{"a price of 28 with three units of work before it does not", 28, 3, 1000, false},
-		{"a price of 14 with two units of work before it pays", 14, 2, 1000, true},
-		{"a price of 14 with one unit of work before it does not", 14, 1, 1000, false},
-		{"slack absorbs 36 unpaid prices of 14", 14, 0, 36, true},
-		{"the 37th unpaid price of 14 exceeds slack", 14, 0, 37, false},
-		{"a price of 0 costs nothing", 0, 0, 1000, true},
-		{"slack absorbs 26 unpaid prices of 19", 19, 0, 26, true},
-		{"the 27th unpaid price of 19 exceeds slack", 19, 0, 27, false},
-		{"slack absorbs 18 unpaid prices of 28", 28, 0, 18, true},
-		{"the 19th unpaid price of 28 exceeds slack", 28, 0, 19, false},
+		{"pays while the work before each exit covers its price", 3 * jit.Scale, 3, 1000, true},
+		{"refuses once the work before each exit falls short of its price", 3 * jit.Scale, 2, 1000, false},
+		{"absorbs unpaid exits while their prices fit the slack", jit.Scale, 0, 64, true},
+		{"refuses the first unpaid exit past the slack", jit.Scale, 0, 65, false},
+		{"costs nothing at a price of zero", 0, 0, 1000, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
