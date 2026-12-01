@@ -81,11 +81,32 @@ One wake (analysis, the first compiles, their garbage) costs ~0.3–0.6 ms of in
 
 | Stage | Contract |
 |---|---|
-| Translate | bytecode → SSA: the walker handles special cases such as `I32_CONST` → `OpConst` and `BR_IF` → `TermBrIf`; `BR_ON_CAST_FAIL` → `ref.test` of a duplicate operand and a `TermBrIf` whose hit edge enters a span that performs the `ref.cast` and whose miss edge carries the operand unchanged (only a reference tested against a scalar type, since a bridge would run the whole branch); for opcodes that reach the generic mapping, `transform/opcode.go` maps each modelled opcode to its operation and any other opcode to `exec`; attach interpreter state to each operation that can exit, and to each return and completion; block 0 has no predecessors; operand-stack facts of differing kinds at a join merge to an owned `ref`, as the verifier widens them to `any`, and each predecessor holding a scalar there passes `box` of it (`ssa.OpBox`, which takes `ExitBox` for a wide i64, with the state at the branch ending its block, or at the span's end on a fall-through; a block whose successors disagree on a slot's kind is declined, since its one box would serve both edges); an instruction it cannot translate (a read of any kind: `ref.get`, `error.get`, `coro.value`; an array, struct or map operation of no declared type; a count not constant; a `CALL` or `CLOSURE_NEW` it cannot resolve; a `BR_ON_CAST_FAIL` other than a reference against a scalar type; `RESUME`; an operand of the wrong kind) ends its span in a fallback `exit` at that instruction, with the state before it, and nothing after it in the span is translated; only a unit that does no native work before it falls back (no path returns, completes, calls, or takes a back edge, the work units a ledger credits, and every exit it reaches is a fallback, so nothing could pay for them), a join or edge that cannot merge, and a coroutine body (a `YIELD`, whose `CALL` yields a handle that a native entry would not) decline the whole unit, `ErrUnsupported`) |
+| Translate | bytecode → SSA, one block per span, by the rules under Translate; attach interpreter state to each operation that can exit, and to each return and completion; block 0 has no predecessors |
 | Baseline | fold → DCE |
 | Optimized | fold → forward → CSE → guard → DCE → promote → LICM → BCE → DCE |
 | Lower | assign registers by SSA type, including register-passed parameters the machine prologue fills, order blocks in reverse postorder with an edge to the next block falling through, a two-way branch inside a loop falling through, when it can, to the successor that stays in its innermost loop whichever polarity it tests, resolve block parameters with edge moves, fuse a compare into the branch right after it when nothing else uses it |
 | Build | assemble, allocate, encode, publish through `jit.Code` |
+
+### Translate
+
+| Bytecode | Translates to |
+|---|---|
+| `I32_CONST` | `OpConst` |
+| `BR_IF` | `TermBrIf` |
+| `BR_ON_CAST_FAIL` | `ref.test` of a duplicate operand and a `TermBrIf`: the hit edge enters a span that performs the `ref.cast`, the miss edge carries the operand unchanged; only a reference tested against a scalar type, since a bridge would run the whole branch |
+| any other modelled opcode | its operation, by `transform/opcode.go`; an opcode it does not map is an `exec` |
+
+| Join | Rule |
+|---|---|
+| operand-stack facts of differing kinds | merge to an owned `ref`, as the verifier widens them to `any`; each predecessor holding a scalar passes `box` of it (`ssa.OpBox`, which takes `ExitBox` for a wide i64, with the state at the branch ending its block, or at the span's end on a fall-through) |
+| a block whose successors disagree on a slot's kind | declines the unit, since its one box would serve both edges |
+
+| Cannot translate | Result |
+|---|---|
+| a read of any kind (`ref.get`, `error.get`, `coro.value`); an array, struct or map operation of no declared type; a count not constant; a `CALL` or `CLOSURE_NEW` it cannot resolve; a `BR_ON_CAST_FAIL` other than a reference against a scalar type; `RESUME`; an operand of the wrong kind | ends its span in a fallback `exit` at that instruction, with the state before it; nothing after it in the span is translated |
+| a unit that does no native work before a fallback: no path returns, completes, calls, or takes a back edge, the work units a ledger credits, and every exit it reaches is a fallback, so nothing could pay for them | declines the unit, `ErrUnsupported` |
+| a join or edge that cannot merge | declines the unit |
+| a coroutine body: a `YIELD`, whose `CALL` yields a handle that a native entry would not | declines the unit |
 
 A loop header `MUST` have state before its budget check. An OSR unit loads block-0 parameters from the current operand stack and starts no locals. Its operand-stack facts are those analysis found at the header from ip 0; analysis flows nothing past an exit, which the interpreter runs on from, so the translator declines an OSR unit whose header holds operands when a span that exits, or that analysis never reached, can flow into it.
 
@@ -117,7 +138,7 @@ A function with captures runs natively only through its closure:
 | OSR | declines unless the frame holds its captures |
 | Native call | lowering rejects a direct call of it |
 
-A static `RETURN_CALL` loops, as threaded frame reuse does, when its callee can share the frame; the unit then translates the callee's spans with the root's, and the loop jumps to the callee's first span. A callee joins the translation as a member (at most 4 functions, the root included) when it is a constant plain function with code, no captures or handlers, not a coroutine body (`analysis.HasYield`), the root's `Declared()` slots and `Returns`, and a call that has every argument on the stack and no `i64` slot. A self tail call is the one-member translation. Any other `RETURN_CALL` ends in an `exit` terminator.
+A static `RETURN_CALL` loops, as threaded frame reuse does, when its callee can share the frame; the unit then translates the callee's spans with the root's, and the loop jumps to the callee's first span. A callee joins the translation as a member (at most 4 functions, the root included) when it is a constant plain function with code, no captures or handlers, not a coroutine body (`analysis.HasYield`), the root's `Declared()` slots and `Returns`, and a call that has every argument on the stack and no `i64` slot. A self tail call is the one-member translation. Any other `RETURN_CALL` ends in a fallback exit.
 
 | Membership rule | Contract |
 |---|---|
@@ -154,7 +175,7 @@ A reference parameter its function never writes (`transform.Borrows`) is borrowe
 
 | Kind | Taken at | Resumes native |
 |---|---|---|
-| `ExitDeopt` | failed check, `exit` terminator; `Exit.Class` is `ClassTrap` for a check the operation itself raises (zero divisor, index bounds), else `ClassDeopt` | no |
+| `ExitDeopt` | failed check, `exit` terminator; `Exit.Class` is `ClassTrap` for a check the operation itself raises (zero divisor, index bounds), `ClassFallback` for an `exit` that `ssa.Terminator.Fallback` marks, else `ClassDeopt` | no |
 | `ExitBridge` | an `exec`, a modelled operation the machine declines, or a native slow path of an operation the machine lowers | yes, unless denied or its handler traps |
 | `ExitSafepoint` | loop header or native call when `Budget` is spent | yes, unless its tick runs threaded (Ticks) |
 | `ExitRelease` | dropping a last reference | yes |
@@ -225,7 +246,7 @@ A batch is stored so native code takes its lowest address first, so a single-typ
 | Rule | Contract |
 |---|---|
 | Ledger | Per Go-entered address (`policy.ledgers`, charged through `policy.ledger`) and per OSR site, in work units (`Budget`'s back edges, calls, returns), credited on every exit and return. `Charge` adds an exit's price (bridge 2.4, callout 1.75, release 0.75, call 3.5, fallback 7.2 units; a deopt and a trap are not charged) and reports whether debt ≤ 64 units; credit is floored at −64 units. A bridge, callout, box, or call is charged before it is served; a refusal deopts (replaying a call) and invalidates the run's code. A release cannot deopt: its charge takes effect at the next bridge or call. |
-| Prices | Time one served exit adds over threaded code (bridge ~53 ns, release ~17 ns, call ~76 ns, fallback ~155 ns at call depth 2, 74 ns at depth 1 and 237 ns at depth 3 (deopt, materialization and threaded continuation of a tail call to a non-member, native entry and loop saving cancelled) on the reference arm64 machine; a callout 0.75 of a bridge measured side by side) divided by native time saved per work unit (~22 ns in exiting kernels). |
+| Prices | Time one served exit adds over threaded code (bridge ~53 ns, release ~17 ns, call ~76 ns, fallback ~155 ns at call depth 2, 74 ns at depth 1 and 237 ns at depth 3 (deopt, materialization and threaded continuation of a tail call to a non-member, native entry and loop saving cancelled) on the reference arm64 machine; a callout 0.75 of a bridge measured side by side) divided by native time saved per work unit (~22 ns in exiting kernels); the fallback is priced at 7.2 units. |
 | Fallback | A `ClassFallback` exit is a permanent condition, not a failed speculation: it is charged `priceFallback` and judges nothing, so no feedback moves and the generation does not change. A bridge that declines pays this alone, never `priceBridge` with it. A fallback in a native callee is charged to the run's ledger, which that callee's work is credited to as well, as a bridge or call there is; a refusal invalidates the callee's code in place, not the run's. A refusal invalidates the code through the same rule as any ledger refusal: a tier whose feedback did not move fails, a site is disabled. |
 | Deopt | An `ExitDeopt` of `ClassDeopt` records its site in its frame's function's `transform.Profile.Refuted` (`feedback.record`). It is judged against the code that took it: the run's own code, or a native callee's still-published code, invalidated in place. That code is invalidated at once when its feedback moved since it was built, else on the `tolerance` (8)th refutation. |
 | Generic site | The translator emits no container `guard.shape` at a refuted offset: the op bridges. Call sites become generic through `Callees` (replay records the new callee). |
@@ -290,11 +311,11 @@ Entry reuses the current frame (`FB = bp`, `Context.Level` = `engine.depth`); ex
 - i64 results use X0/X1 only for one or two results; wider result sets stay boxed.
 - A wide (>49-bit) i64 takes `ExitBox` at the sites listed in Exits above.
 - Container lowering requires `guard.shape`; null or mismatched representation deopts.
-- Bridges resume except the denied ops in Exits (above). The `ExitDeopt` of a `RETURN_CALL` to a non-member does not resume, and neither does an `ExitCall` to a coroutine function. A `RESUME` is a fallback exit. A coroutine body (`analysis.HasYield`: its code holds a `YIELD`) is never translated: threaded `CALL` tries the native hook before it makes the coroutine handle, so compiled code would run the body as a plain call and hand its caller results where a handle belongs (#380).
+- Bridges resume except the denied ops in Exits (above). The `ExitDeopt` of a `RETURN_CALL` to a non-member does not resume, and neither does an `ExitCall` to a coroutine function. A `RESUME` is a fallback exit. A coroutine body (`analysis.HasYield`: its code holds a `YIELD`) is never translated: threaded `CALL` tries the native hook before it makes the coroutine handle, so compiled code would run the body as a plain call and, hand its caller results where a handle belongs.
 - A catch block never runs natively: the interpreter runs it after the deopt.
 - Host functions are not speculated at dynamic CALL sites; owned callees are not candidates.
 - A hoisted `guard.shape` deopts at its loop header's state, an offset no op guards: its refutation falls back to the `tolerance` count instead of a generic site.
-- A `guard.bounds` (bounds-check elimination, `pass-system.md`) deopts at its loop header's state as a deopt; that offset in `Refuted` makes the recompile keep the loop's bounds checks.
+- A `guard.bounds` (bounds-check elimination, `pass-system.md`) deopts at its loop header's state; that offset in `Refuted` makes the recompile keep the loop's bounds checks.
 
 ## Metrics
 
