@@ -542,6 +542,11 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 		}
 		st.pop()
 		t := c.prog.Types[inst.Operand(0)]
+		if t == types.TypeAny() {
+			// any admits every operand and leaves it as it was: kind unknown.
+			st.push(slot{kind: anyKind})
+			return false, nil
+		}
 		st.push(slot{kind: t.Kind(), typ: t})
 		return false, nil
 	case instr.LOCAL_GET, instr.UPVAL_GET, instr.CONST_GET, instr.GLOBAL_GET:
