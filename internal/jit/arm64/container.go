@@ -191,7 +191,7 @@ func admits(shape ssa.Shape) (list []admit, decisive, ok bool) {
 		}, false, true
 	case ssa.FormArray:
 		list = []admit{{jit.Itab((*types.Array)(nil)), int16(jit.OffsetArrayTyp)}}
-		if shape.Elem != types.KindRef {
+		if shape.Elem != types.KindRef && shape.Elem != types.KindAny {
 			list = append([]admit{{itab(shape), -1}}, list...)
 		}
 		return list, false, true

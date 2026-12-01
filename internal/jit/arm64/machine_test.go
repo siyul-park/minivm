@@ -3160,6 +3160,15 @@ func TestMachine_Lower(t *testing.T) {
 			lower: true,
 		},
 		{
+			name: "ref.test of an array type of any admits an array by its declared type alone, with no itab-only entry",
+			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1},
+			op:   ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindAny, Index: 3, Type: castArray.Type}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			rows: reference(reg(ssa.TypeI1, 2), []admit{
+				{jit.Itab((*types.Array)(nil)), jit.OffsetArrayTyp},
+			}, castArray.Type, asm.Label(6), exit, resume, false),
+			lower: true,
+		},
+		{
 			name: "ref.test of an array type of a scalar admits the typed array of its kind by itab alone, and an array by declared type",
 			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1},
 			op:   ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32, Index: 3, Type: castArray.Type}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
