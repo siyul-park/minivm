@@ -256,8 +256,9 @@ func relayFunction(callee int, guarded bool) *types.Function {
 // refuse emits a prologue no run leaves its first block through, which the
 // translator cannot join: the block's two successors disagree on the kind of
 // the i32 it leaves on the stack, one of them joining it with a reference, so
-// b's code never compiles. An instruction the translator declines would not
-// do: it falls back instead of failing the function.
+// no unit whose code holds it compiles: inside a loop, not even the loop's
+// OSR unit. An instruction the translator declines would not do: it falls
+// back instead of failing the function.
 func refuse[B emitter[B]](b B) {
 	owned, taken, body := b.Label(), b.Label(), b.Label()
 	b.Emit(instr.I32_CONST, 1).BrIf(owned)

@@ -4899,9 +4899,10 @@ func TestWithThreshold(t *testing.T) {
 
 	t.Run("stays native across a declined bridge its work pays for", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		// Each run spins 8 back edges, then reaches an ARRAY_NEW the
-		// interpreter never serves. The work covers a fallback's price but not
-		// a bridge's added to it, and a deopt would refute the site instead.
+		// Each run spins a loop, then reaches an ARRAY_NEW the interpreter
+		// never serves: a fallback its work pays for, where a deopt would refute
+		// the site instead. The module never compiles, so f is entered from
+		// threaded code every run.
 		fb := instr.NewBuilder()
 		loop, done := fb.Label(), fb.Label()
 		fb.Bind(loop)
@@ -4917,19 +4918,20 @@ func TestWithThreshold(t *testing.T) {
 			Locals: []types.Type{types.TypeI32()},
 			Code:   instr.Marshal(fcode),
 		}
-		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
-		}, program.WithTypes(types.TypeI32Array()), program.WithConstants(f))
+		b := instr.NewBuilder()
+		refuse(b)
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithTypes(types.TypeI32Array()), program.WithConstants(f))
 		want := runProgram(t, prog)
 
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 		defer vm.Close()
-
-		entries := func() float64 {
-			baseline, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "baseline"})
-			optimized, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
-			return baseline + optimized
+		fallbacks := func() float64 {
+			bridges, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
+			return bridges
 		}
 		run := func() types.Value {
 			require.NoError(t, vm.Run(context.Background()))
@@ -4940,14 +4942,14 @@ func TestWithThreshold(t *testing.T) {
 			return result
 		}
 		poll(t, func() bool {
-			require.Equal(t, want, run())
-			return entries() > 0
+			run()
+			return nativeEntries(profiler) > 0
 		})
-		before := entries()
+		before := fallbacks()
 		for range 300 {
 			require.Equal(t, want, run())
 		}
-		require.GreaterOrEqual(t, entries()-before, float64(300))
+		require.Equal(t, float64(300), fallbacks()-before, "f reaches its declined bridge natively every run")
 	})
 
 	t.Run("keeps a native callee whose caller's work pays for its declined bridge", func(t *testing.T) {
@@ -9053,20 +9055,14 @@ func TestWithThreshold(t *testing.T) {
 		arr := newArray(nil, types.NewArrayType(types.TypeI32()), types.BoxI32(1), types.BoxI32(2), types.BoxI32(3))
 
 		b := instr.NewBuilder()
-		loop, done, live, start, end, catch, next, null, picked := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+		loop, done, start, end, catch, next, null, picked := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
 		b.Emit(instr.CONST_GET, 1).Emit(instr.LOCAL_SET, 2)
 		b.Bind(loop)
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, uint64(rounds)).Emit(instr.I32_GE_S).BrIf(done)
 
-		// No run leaves the block through its first branch; the translator cannot
-		// join its two successors (see refuse), so the module never compiles.
-		owned, taken := b.Label(), b.Label()
-		b.Emit(instr.I32_CONST, 1).BrIf(owned)
-		b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 1).BrIf(taken)
-		b.Emit(instr.DROP).Br(live)
-		b.Bind(owned).Emit(instr.I32_CONST, 0).Emit(instr.REF_NEW).Br(taken)
-		b.Bind(taken).Emit(instr.DROP)
-		b.Bind(live).Bind(start)
+		// The module never compiles.
+		refuse(b)
+		b.Bind(start)
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 15).Emit(instr.I32_AND).Emit(instr.I32_CONST, 15).Emit(instr.I32_EQ).BrIf(null)
 		b.Emit(instr.LOCAL_GET, 2).Br(picked)
 		b.Bind(null).Emit(instr.LOCAL_GET, 3)
@@ -10693,12 +10689,12 @@ func TestWithThreshold(t *testing.T) {
 			Append(instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0), instr.MustNew(instr.DROP), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN)).
 			MustBuild()
 		b := instr.NewBuilder()
-		loop, done, body := b.Label(), b.Label(), b.Label()
-		// The module never compiles, so f is entered from threaded code, at depth 0, every call.
-		b.Emit(instr.I32_CONST, 1).BrIf(body)
-		b.Emit(instr.REF_NULL).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.DROP)
-		b.Bind(body).Bind(loop)
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop)
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 200).Emit(instr.I32_GE_S).BrIf(done)
+		// The module never compiles, not even at its loop header, so f is
+		// entered from threaded code, at depth 0, every call.
+		refuse(b)
 		b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
 		b.Br(loop)
@@ -11857,6 +11853,10 @@ func TestWithThreshold(t *testing.T) {
 		}
 
 		t.Run("stops entering a loop whose body falls back each iteration", func(t *testing.T) {
+			// Two ledgers see f's fallbacks: its Go entries' and, once its tier
+			// fails, its loop header's OSR site. Each refuses its 10th at most:
+			// 64 units of slack at 7.2 per fallback, less the work between exits.
+			// The module never compiles, so no third ledger sees them.
 			fb := instr.NewBuilder()
 			loop, done := fb.Label(), fb.Label()
 			fb.Bind(loop)
@@ -11872,7 +11872,12 @@ func TestWithThreshold(t *testing.T) {
 				Locals: []types.Type{types.TypeI32()},
 				Code:   instr.Marshal(fcode),
 			}
-			prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithTypes(types.TypeI32()), program.WithConstants(f))
+			b := instr.NewBuilder()
+			refuse(b)
+			b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			prog := program.New(code, program.WithTypes(types.TypeI32()), program.WithConstants(f))
 			want := runProgram(t, prog)
 
 			profiler := prof.New()
@@ -11894,22 +11899,22 @@ func TestWithThreshold(t *testing.T) {
 				vm.Flush()
 				return result
 			}
+			// Settled: both f's Baseline and its OSR unit have published, and a
+			// run took no exit, so both ledgers have refused.
 			poll(t, func() bool {
-				require.Equal(t, want, run())
-				deopts, _ := counts()
-				return deopts > 0
+				before, _ := counts()
+				run()
+				after, compiles := counts()
+				return compiles == 2 && after == before
 			})
+			deopts, _ := counts()
 			for range 200 {
 				require.Equal(t, want, run())
 			}
-			deopts, compiles := counts()
-			for range 200 {
-				require.Equal(t, want, run())
-			}
-			after, recompiles := counts()
-			require.Equal(t, deopts, after, "the site is disabled once the ledger refuses it")
-			require.Equal(t, compiles, recompiles)
-			require.LessOrEqual(t, deopts, float64(20), "64 units of slack at 7.2 per fallback refuse the 10th, less the work between exits that pays some back")
+			after, compiles := counts()
+			require.Equal(t, deopts, after, "neither ledger's code is entered again")
+			require.Equal(t, float64(2), compiles, "nothing recompiles")
+			require.LessOrEqual(t, deopts, float64(2*10))
 		})
 
 		t.Run("resume of a coroutine the caller was handed", func(t *testing.T) {
