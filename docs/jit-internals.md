@@ -117,7 +117,7 @@ A function with captures runs natively only through its closure:
 | OSR | declines unless the frame holds its captures |
 | Native call | lowering rejects a direct call of it |
 
-A static `RETURN_CALL` loops, as threaded frame reuse does, when its callee can share the frame; the unit then translates the callee's spans with the root's, and the loop jumps to the callee's first span. A callee joins the translation as a member (at most 4 functions, the root included) when it is a constant plain function with code, no captures or handlers, no `YIELD`/`RESUME`, the root's `Declared()` slots and `Returns`, and a call that has every argument on the stack and no `i64` slot. A self tail call is the one-member translation. Any other `RETURN_CALL` ends in an `exit` terminator.
+A static `RETURN_CALL` loops, as threaded frame reuse does, when its callee can share the frame; the unit then translates the callee's spans with the root's, and the loop jumps to the callee's first span. A callee joins the translation as a member (at most 4 functions, the root included) when it is a constant plain function with code, no captures or handlers, not a coroutine body (`analysis.Yields`), the root's `Declared()` slots and `Returns`, and a call that has every argument on the stack and no `i64` slot. A self tail call is the one-member translation. Any other `RETURN_CALL` ends in an `exit` terminator.
 
 | Membership rule | Contract |
 |---|---|
@@ -290,7 +290,7 @@ Entry reuses the current frame (`FB = bp`, `Context.Level` = `engine.depth`); ex
 - i64 results use X0/X1 only for one or two results; wider result sets stay boxed.
 - A wide (>49-bit) i64 takes `ExitBox` at the sites listed in Exits above.
 - Container lowering requires `guard.shape`; null or mismatched representation deopts.
-- Bridges resume except the denied ops in Exits (above). The `ExitDeopt` of a `RETURN_CALL` to a non-member does not resume, and neither does an `ExitCall` to a coroutine function. A `RESUME` is a fallback exit; a function holding `YIELD` is never translated.
+- Bridges resume except the denied ops in Exits (above). The `ExitDeopt` of a `RETURN_CALL` to a non-member does not resume, and neither does an `ExitCall` to a coroutine function. A `RESUME` is a fallback exit. A coroutine body (`analysis.Yields`: its code holds a `YIELD`) is never translated: threaded `CALL` tries the native hook before it makes the coroutine handle, so compiled code would run the body as a plain call and hand its caller results where a handle belongs (#380).
 - A catch block never runs natively: the interpreter runs it after the deopt.
 - Host functions are not speculated at dynamic CALL sites; owned callees are not candidates.
 - A hoisted `guard.shape` deopts at its loop header's state, an offset no op guards: its refutation falls back to the `tolerance` count instead of a generic site.

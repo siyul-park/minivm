@@ -143,7 +143,7 @@ func Translate(module Module, profiles Profiles, address int, function *types.Fu
 	if err != nil {
 		return nil, nil, err
 	}
-	if slices.ContainsFunc(instr.Unmarshal(function.Code), func(inst instr.Instruction) bool { return inst.Opcode() == instr.YIELD }) {
+	if analysis.Yields(function) {
 		return nil, nil, fmt.Errorf("%w: coroutine body", ErrUnsupported)
 	}
 	spans, at := split(function.Code, blocks)
@@ -288,7 +288,7 @@ func newTranslation(m Module, root activation, spans []span, profiles Profiles) 
 			continue
 		}
 		spans, _ := split(target.function.Code, blocks)
-		if spans[0].start != 0 || slices.ContainsFunc(spans, func(s span) bool { return s.suspend }) {
+		if spans[0].start != 0 {
 			continue
 		}
 		act := activation{function: target.function, address: target.address, slots: target.function.Declared(), profile: profiles.Of(target.address)}
@@ -305,13 +305,12 @@ func newTranslation(m Module, root activation, spans []span, profiles Profiles) 
 }
 
 // admits reports whether target can share the root's frame: a plain function
-// (no captures, so no upvals, and no handlers) with code, and the root's
-// parameters, slots and results, so every slot-typed fact stays valid across
-// the jump. Coroutine bodies never get here: they hold YIELD or RESUME,
-// which newTranslation checks on the spans.
+// (no captures, so no upvals, and no handlers, and not a coroutine body, which
+// Translate declines) with code, and the root's parameters, slots and results,
+// so every slot-typed fact stays valid across the jump.
 func (t *translation) admits(target *types.Function) bool {
 	root := t.acts[0].function
-	return target.Typ != nil && len(target.Code) > 0 && len(target.Captures) == 0 && len(target.Handlers) == 0 &&
+	return target.Typ != nil && len(target.Code) > 0 && len(target.Captures) == 0 && len(target.Handlers) == 0 && !analysis.Yields(target) &&
 		len(target.Typ.Params) == len(root.Typ.Params) &&
 		slices.EqualFunc(target.Declared(), t.acts[0].slots, types.Type.Equals) &&
 		slices.EqualFunc(target.Typ.Returns, root.Typ.Returns, types.Type.Equals)
