@@ -39,7 +39,7 @@ type emitter struct {
 	used     map[ssa.Value]int
 	refs     map[ssa.Value]types.Type
 	fused    map[ssa.Value]bool
-	exits    []int
+	stubs    []int
 
 	locals []types.Type
 	code   []instr.Instruction
@@ -61,10 +61,12 @@ type emitter struct {
 type fix struct {
 	at      int
 	operand int
-	block   int
-	// index is the instruction a fix with a negative block targets, or, for a
-	// BR_ON_CAST_FAIL, the operands its miss target takes fewer than the branch leaves.
-	index int
+	// block is the label the fix targets: a block, the end of the code, or a
+	// stub, each a position in starts.
+	block int
+	// drops is, for a BR_ON_CAST_FAIL, the operands its miss target takes
+	// fewer than the branch leaves; it goes through a stub that drops them.
+	drops int
 }
 
 // emission is the bytecode emit wrote for a function: its code, the locals the
@@ -482,22 +484,43 @@ func (e *emitter) carriers() {
 		case last.Op == ssa.OpRefTest && last.Results[0] == term.Args[0] && slices.ContainsFunc(e.ops[term.Edges[0].Block], func(operation ssa.Operation) bool {
 			return operation.Op == ssa.OpRefCast && operation.Args[0] == last.Args[0]
 		}):
-			reads := func(v ssa.Value) bool {
-				return slices.ContainsFunc(term.Edges, func(edge ssa.Edge) bool {
-					return slices.ContainsFunc(e.ops[edge.Block], func(operation ssa.Operation) bool { return slices.Contains(operation.Args, v) }) ||
-						slices.Contains(e.terms[edge.Block].Args, v) || slices.ContainsFunc(e.terms[edge.Block].Edges, func(out ssa.Edge) bool { return slices.Contains(out.Args, v) })
-				})
-			}
-			for _, operation := range ops[:len(ops)-1] {
-				if len(operation.Results) != 1 || operation.Results[0] == last.Args[0] {
-					continue
-				}
-				if _, ok := e.source[operation.Results[0]]; !ok && reads(operation.Results[0]) {
-					e.carries[id] = append(e.carries[id], operation.Results[0])
-				}
-			}
+			e.carries[id] = e.beneath(id)
 		}
 	}
+}
+
+// beneath returns the values block id computes, other than the tested value, that
+// a successor of its type test reads, except constants and loads, which are
+// emitted again: the branch leaves them beneath the tested value.
+func (e *emitter) beneath(id int) []ssa.Value {
+	term, ops := e.terms[id], e.ops[id]
+	read := map[ssa.Value]bool{}
+	mark := func(values []ssa.Value) {
+		for _, v := range values {
+			read[v] = true
+		}
+	}
+	for _, edge := range term.Edges {
+		for _, operation := range e.ops[edge.Block] {
+			mark(operation.Args)
+		}
+		next := e.terms[edge.Block]
+		mark(next.Args)
+		for _, out := range next.Edges {
+			mark(out.Args)
+		}
+	}
+	var out []ssa.Value
+	for _, operation := range ops[:len(ops)-1] {
+		if len(operation.Results) != 1 {
+			continue
+		}
+		v := operation.Results[0]
+		if _, emitted := e.source[v]; !emitted && v != ops[len(ops)-1].Args[0] && read[v] {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func (e *emitter) params() {
@@ -713,20 +736,18 @@ func (e *emitter) live(id int, keep func(ssa.Value) bool, link func(a, b ssa.Val
 func (e *emitter) walk() bool {
 	e.code, e.sources, e.fixes, e.needed = nil, nil, nil, ssa.NoValue
 	e.used, e.settled = map[ssa.Value]int{}, map[ssa.Value]bool{}
-	e.starts = make([]int, e.function.Len())
-	e.fused, e.exits = map[ssa.Value]bool{}, nil
+	e.starts = make([]int, e.function.Len()+1)
+	e.fused, e.stubs = map[ssa.Value]bool{}, nil
 	for id := range e.function.Len() {
+		// The branch falls through to its hit block, which the layout placed
+		// earlier when another block led there first.
 		test, at, ok := e.fuses(id)
 		if !ok {
 			continue
 		}
-		hit, miss := e.terms[id].Edges[0], e.terms[id].Edges[1]
-		// A cast param that a local holds would receive the cast value, and
-		// values loaded ahead of the cast would bury it.
-		if e.after[id] != hit.Block || len(hit.Args) > 0 && e.homed[e.casts(id)] || len(e.rooted(hit.Block)[at]) > 0 || e.module && len(miss.Args) != len(hit.Args) {
-			continue
+		if hit := e.terms[id].Edges[0].Block; e.after[id] == hit {
+			e.fused[test.Results[0]], e.fused[e.ops[hit][at].Results[0]] = true, true
 		}
-		e.fused[test.Results[0]], e.fused[e.ops[hit.Block][at].Results[0]] = true, true
 	}
 	for _, id := range e.order {
 		e.starts[id], e.floor = len(e.code), len(e.code)
@@ -752,18 +773,20 @@ func (e *emitter) walk() bool {
 	}
 	// A branch that leaves the operand beneath its miss target, which drops it,
 	// goes through a stub placed after all the blocks.
-	for _, i := range e.exits {
-		stub, miss, drops := len(e.code), e.fixes[i].block, e.fixes[i].index
-		e.floor = stub
+	for _, i := range e.stubs {
+		miss := e.fixes[i].block
+		e.floor = len(e.code)
 		if e.tracked {
 			e.at = e.sources[e.fixes[i].at]
 		}
-		for range drops {
+		e.fixes[i].block = len(e.starts)
+		e.starts = append(e.starts, len(e.code))
+		for range e.fixes[i].drops {
 			e.write(instr.DROP)
 		}
 		e.branch(instr.BR, miss)
-		e.fixes[i].block, e.fixes[i].index = -1, stub
 	}
+	e.starts[e.function.Len()] = len(e.code)
 	return true
 }
 
@@ -784,97 +807,10 @@ func (e *emitter) preload(roots []int, id int) bool {
 	return true
 }
 
-// rooted returns, by the index of its first operation, each expression tree of
-// block id whose result is the argument, after leading ones to load, of the next
-// operation emitted: the leading arguments are rematerialized or homed, and not
-// produced or read inside the tree. A start lists its roots outermost first.
-func (e *emitter) rooted(id int) map[int][]int {
-	roots := map[int][]int{}
-	for root, operation := range e.ops[id] {
-		if e.elided(operation) {
-			continue
-		}
-		start := e.tree(id, root)
-		if start < 0 {
-			continue
-		}
-		consumer, leading := e.consumer(id, root)
-		if consumer < 0 || len(leading) == 0 {
-			continue
-		}
-		inside := e.ops[id][start : root+1]
-		if !slices.ContainsFunc(leading, func(v ssa.Value) bool {
-			return slices.ContainsFunc(inside, func(o ssa.Operation) bool {
-				return !e.elided(o) && slices.Contains(o.Results, v) || slices.Contains(o.Args, v)
-			})
-		}) {
-			roots[start] = append(roots[start], root)
-		}
-	}
-	for _, list := range roots {
-		slices.Reverse(list)
-	}
-	return roots
-}
-
-// tree returns the index of the first operation of the expression tree rooted
-// at the operation at root, or -1: every argument is rematerialized or homed,
-// or the single-use result of the operation emitted just before, itself such a
-// tree, so the tree is a contiguous run of operations that leaves one value. A
-// tree does not enter a frame.
-func (e *emitter) tree(id, root int) int {
-	operation := e.ops[id][root]
-	if len(operation.Results) != 1 || operation.Writes()&ssa.EffectFrame != 0 {
-		return -1
-	}
-	start := root
-	for i := len(operation.Args) - 1; i >= 0; i-- {
-		v := operation.Args[i]
-		if e.remat[v] || e.homed[v] {
-			continue
-		}
-		before := start - 1
-		for before >= 0 && e.elided(e.ops[id][before]) {
-			before--
-		}
-		if before < 0 || e.uses[v] != 1 || !slices.Equal(e.ops[id][before].Results, []ssa.Value{v}) {
-			return -1
-		}
-		if start = e.tree(id, before); start < 0 {
-			return -1
-		}
-	}
-	return start
-}
-
-// consumer returns the index of the operation emitted after the one at root
-// when it reads root's result as an argument behind others, and those leading
-// arguments, which are rematerialized or homed; else -1.
-func (e *emitter) consumer(id, root int) (int, []ssa.Value) {
-	result := e.ops[id][root].Results[0]
-	if e.homed[result] || e.remat[result] || e.uses[result] != 1 {
-		return -1, nil
-	}
-	next := root + 1
-	for next < len(e.ops[id]) && e.elided(e.ops[id][next]) {
-		next++
-	}
-	if next == len(e.ops[id]) {
-		return -1, nil
-	}
-	args := e.ops[id][next].Args
-	at := slices.Index(args, result)
-	if at <= 0 || slices.ContainsFunc(args[:at], func(v ssa.Value) bool { return !e.remat[v] && !e.homed[v] }) {
-		return -1, nil
-	}
-	return next, args[:at]
-}
-
-// layout orders the blocks for emission: block 0 first, then, after a branch
-// whose condition is not an exact-inverse comparison, its fall-through
-// successor, else the lowest block not yet placed. A comparison with an
-// inverse keeps the walk order, since the inversion already puts a following
-// exit behind the branch.
+// layout orders the blocks for emission: block 0 first, then the fall-through
+// successor of the block just placed (see following), else the lowest block
+// not yet placed that does not return or complete, or, when only those
+// remain, the lowest.
 func (e *emitter) layout() {
 	n := e.function.Len()
 	placed := make([]bool, n)
@@ -914,12 +850,18 @@ func (e *emitter) layout() {
 	}
 }
 
-// following returns the fall-through successor of id when it is a branch and
-// the successor is not yet placed, else -1. A condition that is not an
-// exact-inverse comparison falls through to its second edge. A comparison with
-// an inverse keeps the walk order, since the inversion already puts a following
-// exit behind the branch, except in a loop header's branch, where the edge that
-// stays in the loop falls through so an iteration takes the back edge alone.
+// following returns the fall-through successor of block id when it is not yet
+// placed, else -1:
+//
+//   - a jump to a block that is not a loop header and that only id enters falls
+//     through to it;
+//   - a branch that fuses into a BR_ON_CAST_FAIL falls through to its hit edge;
+//   - any other branch whose condition is not an exact-inverse comparison falls
+//     through to its second edge;
+//   - a comparison with an inverse keeps the walk order, since the inversion
+//     already puts a following exit behind the branch, except in a loop
+//     header's branch, where the edge that stays in the loop falls through so
+//     an iteration takes the back edge alone.
 func (e *emitter) following(id int, placed []bool) int {
 	term := e.terms[id]
 	if term.Term == ssa.TermJump && !e.loops[term.Edges[0].Block] && len(e.function.Pred(term.Edges[0].Block)) == 1 && !placed[term.Edges[0].Block] {
@@ -1085,9 +1027,9 @@ func (e *emitter) close(id int) bool {
 			test, _, _ := e.fuses(id)
 			e.write(instr.BR_ON_CAST_FAIL, uint64(test.Shape.Index), 0)
 			drops := len(term.Edges[0].Args) - len(term.Edges[1].Args)
-			e.fixes = append(e.fixes, fix{at: len(e.code) - 1, operand: 1, block: term.Edges[1].Block, index: drops})
+			e.fixes = append(e.fixes, fix{at: len(e.code) - 1, operand: 1, block: term.Edges[1].Block, drops: drops})
 			if drops > 0 {
-				e.exits = append(e.exits, len(e.fixes)-1)
+				e.stubs = append(e.stubs, len(e.fixes)-1)
 			}
 			return true
 		}
@@ -1158,8 +1100,11 @@ func (e *emitter) lifts(id int) (ssa.Value, bool) {
 // the tested value to the tested type. Either the hit edge carries the value
 // on top of the args the miss edge carries, with or without the value itself,
 // or neither edge carries args, the miss block too is entered by this branch
-// alone, and the branch leaves the value on top of what it carries. It returns
-// the test and the index of the cast in the hit block.
+// alone, and the branch leaves the value on top of what it carries. A cast
+// param that a local holds would receive the cast value, a module's miss edge
+// carries what the hit edge does, and values loaded ahead of the cast would
+// bury it. It returns the test and the index of the cast in the hit block. The
+// layout and the emission both decide by it.
 func (e *emitter) fuses(id int) (ssa.Operation, int, bool) {
 	term, ops := e.terms[id], e.ops[id]
 	if term.Term != ssa.TermBrIf || len(term.Edges) != 2 || len(ops) == 0 {
@@ -1174,13 +1119,14 @@ func (e *emitter) fuses(id int) (ssa.Operation, int, bool) {
 		return ssa.Operation{}, 0, false
 	}
 	operand := e.casts(id)
-	if len(hit.Args) > 0 && (hit.Args[len(hit.Args)-1] != test.Args[0] || e.uses[operand] != 1) ||
-		len(hit.Args) == 0 && !slices.Equal(e.function.Pred(miss.Block), []int{id}) {
+	if len(hit.Args) > 0 && (hit.Args[len(hit.Args)-1] != test.Args[0] || e.uses[operand] != 1 || e.homed[operand]) ||
+		len(hit.Args) == 0 && !slices.Equal(e.function.Pred(miss.Block), []int{id}) ||
+		e.module && len(miss.Args) != len(hit.Args) {
 		return ssa.Operation{}, 0, false
 	}
 	for i, operation := range e.ops[hit.Block] {
 		if !e.elided(operation) {
-			return test, i, operation.Op == ssa.OpRefCast && operation.Args[0] == operand && operation.Shape.Index == test.Shape.Index
+			return test, i, operation.Op == ssa.OpRefCast && operation.Args[0] == operand && operation.Shape.Index == test.Shape.Index && len(e.rooted(hit.Block)[i]) == 0
 		}
 	}
 	return ssa.Operation{}, 0, false
@@ -1195,6 +1141,92 @@ func (e *emitter) casts(id int) ssa.Value {
 	}
 	params := e.function.Block(hit.Block).Params
 	return params[len(params)-1]
+}
+
+// rooted returns, by the index of its first operation, each expression tree of
+// block id whose result is the argument, after leading ones to load, of the next
+// operation emitted: the leading arguments are rematerialized or homed, and not
+// produced or read inside the tree. A start lists its roots outermost first.
+func (e *emitter) rooted(id int) map[int][]int {
+	roots := map[int][]int{}
+	for root, operation := range e.ops[id] {
+		if e.elided(operation) {
+			continue
+		}
+		start := e.tree(id, root)
+		if start < 0 {
+			continue
+		}
+		consumer, leading := e.consumer(id, root)
+		if consumer < 0 || len(leading) == 0 {
+			continue
+		}
+		inside := e.ops[id][start : root+1]
+		if !slices.ContainsFunc(leading, func(v ssa.Value) bool {
+			return slices.ContainsFunc(inside, func(o ssa.Operation) bool {
+				return !e.elided(o) && slices.Contains(o.Results, v) || slices.Contains(o.Args, v)
+			})
+		}) {
+			roots[start] = append(roots[start], root)
+		}
+	}
+	for _, list := range roots {
+		slices.Reverse(list)
+	}
+	return roots
+}
+
+// tree returns the index of the first operation of the expression tree rooted
+// at the operation at root, or -1: every argument is rematerialized or homed,
+// or the single-use result of the operation emitted just before, itself such a
+// tree, so the tree is a contiguous run of operations that leaves one value. A
+// tree does not enter a frame.
+func (e *emitter) tree(id, root int) int {
+	operation := e.ops[id][root]
+	if len(operation.Results) != 1 || operation.Writes()&ssa.EffectFrame != 0 {
+		return -1
+	}
+	start := root
+	for i := len(operation.Args) - 1; i >= 0; i-- {
+		v := operation.Args[i]
+		if e.remat[v] || e.homed[v] {
+			continue
+		}
+		before := start - 1
+		for before >= 0 && e.elided(e.ops[id][before]) {
+			before--
+		}
+		if before < 0 || e.uses[v] != 1 || !slices.Equal(e.ops[id][before].Results, []ssa.Value{v}) {
+			return -1
+		}
+		if start = e.tree(id, before); start < 0 {
+			return -1
+		}
+	}
+	return start
+}
+
+// consumer returns the index of the operation emitted after the one at root
+// when it reads root's result as an argument behind others, and those leading
+// arguments, which are rematerialized or homed; else -1.
+func (e *emitter) consumer(id, root int) (int, []ssa.Value) {
+	result := e.ops[id][root].Results[0]
+	if e.homed[result] || e.remat[result] || e.uses[result] != 1 {
+		return -1, nil
+	}
+	next := root + 1
+	for next < len(e.ops[id]) && e.elided(e.ops[id][next]) {
+		next++
+	}
+	if next == len(e.ops[id]) {
+		return -1, nil
+	}
+	args := e.ops[id][next].Args
+	at := slices.Index(args, result)
+	if at <= 0 || slices.ContainsFunc(args[:at], func(v ssa.Value) bool { return !e.remat[v] && !e.homed[v] }) {
+		return -1, nil
+	}
+	return next, args[:at]
 }
 
 // elided reports whether the walk emits nothing for operation: a value it
@@ -1392,12 +1424,7 @@ func (e *emitter) link() ([]byte, []instr.Position, bool) {
 	offsets[len(e.code)] = at
 
 	for _, fix := range e.fixes {
-		target := at
-		if fix.block < 0 {
-			target = offsets[fix.index]
-		} else if fix.block < e.function.Len() {
-			target = offsets[e.starts[fix.block]]
-		}
+		target := offsets[e.starts[fix.block]]
 		delta := target - offsets[fix.at] - e.code[fix.at].Width()
 		if delta < math.MinInt16 || delta > math.MaxInt16 {
 			return nil, nil, false
