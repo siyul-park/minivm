@@ -42,21 +42,21 @@ Yaegi supplies the compiled `registry.Register` and dependency symbols, evaluate
 
 ## Runtimes
 
-The corpus contains 35 workloads.
+The corpus contains 36 workloads.
 
 | Runtime | Coverage | Notes |
 |---|---:|---|
-| Threaded | 35 | minivm interpreter with JIT disabled |
-| Optimized | 35 | minivm interpreter with JIT disabled, after the O3 bytecode optimizer (`optimize.New(optimize.O3)`) runs on a separately parsed program |
-| JIT | 35 | minivm default execution |
-| Native Go | 35 | direct compiled Go implementation |
+| Threaded | 36 | minivm interpreter with JIT disabled |
+| Optimized | 36 | minivm interpreter with JIT disabled, after the O3 bytecode optimizer (`optimize.New(optimize.O3)`) runs on a separately parsed program |
+| JIT | 36 | minivm default execution |
+| Native Go | 36 | direct compiled Go implementation |
 | Wazero | 7 | exact WebAssembly implementations |
 | Tengo | 29 | string-keyed maps only; `map-ops`, `map-churn`, `map-iter`, and `coroutine-gen` have no Tengo equivalent |
 | GopherLua | 30 | I32 workloads; exact I64 values are outside Lua's numeric model |
 | Goja | 33 | I32 plus BigInt-based I64 fixtures |
 | gpython | 33 | Python fixture; three cases are intentionally unmeasured |
 | CPython | 33 | same Python fixture through `python3.13`; one case is intentionally unmeasured |
-| Yaegi | 35 | Go fixture; three cases are intentionally unmeasured |
+| Yaegi | 36 | Go fixture; three cases are intentionally unmeasured |
 
 A runtime cell is `—` only when no meaningful implementation exists or the benchmark is intentionally inapplicable. Yaegi skips `typed-array-sum` because its generic typed-array program is outside Yaegi's supported syntax, `recursive-fib-35` because the interpreted workload is impractical, and `coroutine-gen` because Yaegi's standard library has no `iter` package. gpython skips `map-ops`, `map-churn`, and `map-iter` because its dicts accept only string keys. CPython skips `host-call` because it runs out of process and cannot call a Go function.
 

@@ -114,6 +114,37 @@ func TestVerify(t *testing.T) {
 			wantSlot: 1,
 		},
 		{
+			name: "control/function falls through a final br_if",
+			prog: withFunction(func() *types.Function {
+				b := types.NewFunctionBuilder(&types.FunctionType{})
+				loop := b.Label()
+				b.Bind(loop).Emit(instr.I32_CONST, 1).BrIf(loop)
+				return b.MustBuild()
+			}()),
+			wantErr:  program.ErrFallThrough,
+			wantSlot: 1,
+		},
+		{
+			name: "control/function falls through a final br_on_cast_fail",
+			prog: program.New([]instr.Instruction{instr.MustNew(instr.NOP)}, program.WithTypes(types.TypeI64()), program.WithConstants(func() *types.Function {
+				b := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}})
+				loop := b.Label()
+				b.Emit(instr.LOCAL_GET, 0).Bind(loop).BrOnCastFail(0, loop)
+				return b.MustBuild()
+			}())),
+			wantErr:  program.ErrFallThrough,
+			wantSlot: 1,
+		},
+		{
+			name: "control/function returns after a looping br_on_cast_fail",
+			prog: program.New([]instr.Instruction{instr.MustNew(instr.NOP)}, program.WithTypes(types.TypeI64()), program.WithConstants(func() *types.Function {
+				b := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}})
+				loop := b.Label()
+				b.Emit(instr.LOCAL_GET, 0).Bind(loop).BrOnCastFail(0, loop).Emit(instr.DROP).Emit(instr.RETURN)
+				return b.MustBuild()
+			}())),
+		},
+		{
 			name: "calls/direct call",
 			prog: program.New([]instr.Instruction{
 				instr.MustNew(instr.I32_CONST, 5),

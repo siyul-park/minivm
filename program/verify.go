@@ -404,12 +404,16 @@ func (c *checker) terminate(blocks []*block) error {
 		return nil
 	}
 	for _, b := range blocks {
-		if len(b.succs) > 0 {
-			continue
-		}
 		op, ip := c.last(b)
-		switch op {
-		case instr.RETURN, instr.RETURN_CALL, instr.UNREACHABLE, instr.THROW:
+		switch {
+		case op == instr.BR_IF || op == instr.BR_ON_CAST_FAIL:
+			// A conditional branch that ends the code falls off it when
+			// not taken, even when its target gives the block successors.
+			if ip+instr.Instruction(c.code[ip:]).Width() == len(c.code) {
+				return c.fail(ip, op, ErrFallThrough)
+			}
+		case len(b.succs) > 0:
+		case op == instr.RETURN, op == instr.RETURN_CALL, op == instr.UNREACHABLE, op == instr.THROW:
 		default:
 			return c.fail(ip, op, ErrFallThrough)
 		}
