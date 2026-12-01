@@ -265,11 +265,6 @@ func (p *policy) counters() uintptr {
 	return base(p.entries)
 }
 
-// ledger is addr's native-work ledger across Go entries.
-func (p *policy) ledger(addr int) *jit.Ledger {
-	return &p.ledgers[addr]
-}
-
 // admit is a direct CALL's tier decision: it records the callee seen when the
 // call owns its target, and returns addr's published code, nil when the call
 // runs threaded: the function has captures, the native records are full (full),
@@ -322,18 +317,30 @@ func (p *policy) count(i *Interpreter, addr int, fn *types.Function) {
 
 // account settles an exit that leaves native code, by its class: a trap costs
 // nothing, a fallback its ledger price, and a deopt, which refuted a
-// speculation, is recorded and judged. It reports whether the run's own code
-// is invalidated.
+// speculation, is recorded and judged. A fallback or deopt in a native callee
+// is charged to the callee's own code. It reports whether the run's own code is
+// invalidated.
 func (p *policy) account(exit *jit.Exit, class jit.Class, entered, code *jit.Code, ledger *jit.Ledger, refute func() bool) bool {
 	switch class {
 	case jit.ClassTrap:
 		return false
 	case jit.ClassFallback:
-		return !ledger.Charge(priceFallback)
+		if entered == code {
+			return !ledger.Charge(priceFallback)
+		}
+		if !p.ledger(entered.Address).Charge(priceFallback) && !entered.Invalidated() {
+			p.invalidate(entered.Address, entered.Tier)
+		}
+		return false
 	case jit.ClassDeopt:
 		return p.reject(exit, entered, code, refute)
 	}
 	panic("interp: exit without a class")
+}
+
+// ledger is addr's native-work ledger across Go entries.
+func (p *policy) ledger(addr int) *jit.Ledger {
+	return &p.ledgers[addr]
 }
 
 // reject records exit, a deopt that refuted a speculation, and judges it.

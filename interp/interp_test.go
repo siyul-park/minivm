@@ -4897,6 +4897,59 @@ func TestWithThreshold(t *testing.T) {
 		require.GreaterOrEqual(t, entries()-before, float64(100))
 	})
 
+	t.Run("stays native across a declined bridge its work pays for", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// Each run spins 8 back edges, then reaches an ARRAY_NEW the
+		// interpreter never serves. The work covers a fallback's price but not
+		// a bridge's added to it, and a deopt would refute the site instead.
+		fb := instr.NewBuilder()
+		loop, done := fb.Label(), fb.Label()
+		fb.Bind(loop)
+		fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(done)
+		fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		fb.Br(loop)
+		fb.Bind(done).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0).Emit(instr.DROP)
+		fb.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		fcode, err := fb.Assemble()
+		require.NoError(t, err)
+		f := &types.Function{
+			Typ:    &types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+			Locals: []types.Type{types.TypeI32()},
+			Code:   instr.Marshal(fcode),
+		}
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
+		}, program.WithTypes(types.TypeI32Array()), program.WithConstants(f))
+		want := runProgram(t, prog)
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+
+		entries := func() float64 {
+			baseline, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "baseline"})
+			optimized, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
+			return baseline + optimized
+		}
+		run := func() types.Value {
+			require.NoError(t, vm.Run(context.Background()))
+			result, err := vm.Pop()
+			require.NoError(t, err)
+			vm.Reset()
+			vm.Flush()
+			return result
+		}
+		poll(t, func() bool {
+			require.Equal(t, want, run())
+			return entries() > 0
+		})
+		before := entries()
+		for range 300 {
+			require.Equal(t, want, run())
+		}
+		require.GreaterOrEqual(t, entries()-before, float64(300))
+	})
+
 	t.Run("stops entering a loop whose bridge the interpreter never serves", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		// ARRAY_NEW is never served natively: each run exits at its first one.
