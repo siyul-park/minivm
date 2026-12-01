@@ -605,7 +605,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			}
 			class := jit.ClassRuntime
 			if exit.Kind == jit.ExitBridge && serve == nil {
-				class = e.declines(i, exit)
+				class = e.classify(i, exit)
 			}
 			if class == jit.ClassRuntime && !ledger.Charge(price) {
 				deopt(exit)
@@ -722,12 +722,12 @@ func (e *engine) box(i *Interpreter, exit *jit.Exit) (ok bool) {
 	return true
 }
 
-// declines reports the class of a bridge exit the interpreter does not run,
-// jit.ClassTrap for a control transfer and jit.ClassFallback for the rest, and
+// classify reports the class of a bridge exit: jit.ClassTrap for a control
+// transfer and jit.ClassFallback for an op the interpreter does not run, and
 // jit.ClassRuntime when bridge can run it: its handler admits the operands
 // (bridgeable), a frame is free, and no operand is a host view, whose
 // conversions are host code. It changes nothing.
-func (e *engine) declines(i *Interpreter, exit *jit.Exit) jit.Class {
+func (e *engine) classify(i *Interpreter, exit *jit.Exit) jit.Class {
 	switch {
 	case !bridgeable[exit.Code] && exit.Code.Writes(instr.Branch):
 		return jit.ClassTrap
@@ -748,14 +748,14 @@ func (e *engine) declines(i *Interpreter, exit *jit.Exit) jit.Class {
 }
 
 // bridge runs exit's threaded handler once against its boxed operands, which
-// declines admitted, and reports whether it completed; false is the op's trap.
+// classify admitted, and reports whether it completed; false is the op's trap.
 // It leaves native registers untouched; asm.Resume restores them.
 //
-// A handler that panics declines: threaded code runs the op again after the
+// A handler that panics traps: threaded code runs the op again after the
 // deopt and reports its trap. Before running it, bridge saves each heap
 // operand and its count and retains every ref operand for the handler; on a
 // panic it releases each back to its saved count, whatever the handler
-// released or overwrote. A declined attempt can leave changed only heap and
+// released or overwrote. A trapped attempt can leave changed only heap and
 // count storage growth, stack slots above the frame, and i.frames[i.fp]:
 // bridgeable admits no handler that writes heap contents, allocates, or
 // retains anything but its operands before its last panic point.

@@ -478,49 +478,41 @@ func (e *emitter) carriers() {
 		}
 		last := ops[len(ops)-1]
 		n := len(last.Results)
-		switch {
-		case n >= 2 && last.Results[n-1] == term.Args[0]:
+		if n >= 2 && last.Results[n-1] == term.Args[0] {
 			e.carries[id] = last.Results[:n-1]
-		case last.Op == ssa.OpRefTest && last.Results[0] == term.Args[0] && slices.ContainsFunc(e.ops[term.Edges[0].Block], func(operation ssa.Operation) bool {
-			return operation.Op == ssa.OpRefCast && operation.Args[0] == last.Args[0]
-		}):
-			e.carries[id] = e.beneath(id)
-		}
-	}
-}
-
-// beneath returns the values block id computes, other than the tested value, that
-// a successor of its type test reads, except constants and loads, which are
-// emitted again: the branch leaves them beneath the tested value.
-func (e *emitter) beneath(id int) []ssa.Value {
-	term, ops := e.terms[id], e.ops[id]
-	read := map[ssa.Value]bool{}
-	mark := func(values []ssa.Value) {
-		for _, v := range values {
-			read[v] = true
-		}
-	}
-	for _, edge := range term.Edges {
-		for _, operation := range e.ops[edge.Block] {
-			mark(operation.Args)
-		}
-		next := e.terms[edge.Block]
-		mark(next.Args)
-		for _, out := range next.Edges {
-			mark(out.Args)
-		}
-	}
-	var out []ssa.Value
-	for _, operation := range ops[:len(ops)-1] {
-		if len(operation.Results) != 1 {
 			continue
 		}
-		v := operation.Results[0]
-		if _, emitted := e.source[v]; !emitted && v != ops[len(ops)-1].Args[0] && read[v] {
-			out = append(out, v)
+		if last.Op != ssa.OpRefTest || last.Results[0] != term.Args[0] || !slices.ContainsFunc(e.ops[term.Edges[0].Block], func(operation ssa.Operation) bool {
+			return operation.Op == ssa.OpRefCast && operation.Args[0] == last.Args[0]
+		}) {
+			continue
+		}
+		read := map[ssa.Value]bool{}
+		for _, edge := range term.Edges {
+			next := e.terms[edge.Block]
+			lists := [][]ssa.Value{next.Args}
+			for _, out := range next.Edges {
+				lists = append(lists, out.Args)
+			}
+			for _, operation := range e.ops[edge.Block] {
+				lists = append(lists, operation.Args)
+			}
+			for _, list := range lists {
+				for _, v := range list {
+					read[v] = true
+				}
+			}
+		}
+		for _, operation := range ops[:len(ops)-1] {
+			if len(operation.Results) != 1 {
+				continue
+			}
+			v := operation.Results[0]
+			if _, emitted := e.source[v]; !emitted && v != last.Args[0] && read[v] {
+				e.carries[id] = append(e.carries[id], v)
+			}
 		}
 	}
-	return out
 }
 
 func (e *emitter) params() {
@@ -739,8 +731,10 @@ func (e *emitter) walk() bool {
 	e.starts = make([]int, e.function.Len()+1)
 	e.fused, e.stubs = map[ssa.Value]bool{}, nil
 	for id := range e.function.Len() {
-		// The branch falls through to its hit block, which the layout placed
-		// earlier when another block led there first.
+		// Layout decided by fuses before homing grew, so a branch it paired
+		// with its hit block can have stopped fusing; one whose hit block
+		// layout placed elsewhere (the lowest unplaced block led there
+		// first) cannot fall through to it and stays a branch.
 		test, at, ok := e.fuses(id)
 		if !ok {
 			continue
@@ -1104,7 +1098,8 @@ func (e *emitter) lifts(id int) (ssa.Value, bool) {
 // param that a local holds would receive the cast value, a module's miss edge
 // carries what the hit edge does, and values loaded ahead of the cast would
 // bury it. It returns the test and the index of the cast in the hit block. The
-// layout and the emission both decide by it.
+// layout decides by it before homing grows, and the emission again after, so
+// a branch the layout paired with its hit block may emit unfused.
 func (e *emitter) fuses(id int) (ssa.Operation, int, bool) {
 	term, ops := e.terms[id], e.ops[id]
 	if term.Term != ssa.TermBrIf || len(term.Edges) != 2 || len(ops) == 0 {
