@@ -10363,6 +10363,20 @@ func TestWithThreshold(t *testing.T) {
 		require.Equal(t, zeroValues, got)
 	})
 
+	t.Run("completes module code whose local holds a wide i64", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		b := instr.NewBuilder()
+		b.Emit(instr.I64_CONST, 1<<60).Emit(instr.LOCAL_SET, 0)
+		for range 20 {
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		}
+		b.Emit(instr.LOCAL_GET, 0)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+
+		compareNative(t, program.New(code, program.WithLocals(types.TypeI64(), types.TypeI32())))
+	})
+
 	t.Run("zeroes each unwritten module local and global under OSR", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()

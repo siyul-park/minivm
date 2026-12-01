@@ -1194,15 +1194,25 @@ func exitsOf(profiler *prof.Profiler) map[string]float64 {
 
 // compareNative runs prog threaded, then natively at threshold 1 until native
 // code has run it, and requires the same value and the same reference counts of
-// every heap object. It returns the exits the last native run took, by kind.
+// every heap object once each run's module locals are released: they are not
+// program semantics (pass-system.md), and native completion leaves a promoted
+// or dead-stored local as its entry found it. It returns the exits the last
+// native run took, by kind.
 func compareNative(t *testing.T, prog *program.Program) map[string]float64 {
 	t.Helper()
+
+	release := func(vm *interp.Interpreter) {
+		for j := range prog.Locals {
+			require.NoError(t, vm.SetLocal(j, types.BoxI64(0)))
+		}
+	}
 
 	threaded := interp.MustNew(prog, interp.WithThreshold(-1))
 	defer threaded.Close()
 	require.NoError(t, threaded.Run(context.Background()))
 	want, err := threaded.Pop()
 	require.NoError(t, err)
+	release(threaded)
 	_, wantCounts := heapOf(threaded)
 
 	profiler := prof.New()
@@ -1214,6 +1224,7 @@ func compareNative(t *testing.T, prog *program.Program) map[string]float64 {
 		require.NoError(t, vm.Run(context.Background()))
 		got, err := vm.Pop()
 		require.NoError(t, err)
+		release(vm)
 		_, counts := heapOf(vm)
 		requireEqualValue(t, want, got)
 		require.Equal(t, wantCounts, counts)
