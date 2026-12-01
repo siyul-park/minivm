@@ -26,7 +26,7 @@ func TestO1(t *testing.T) {
 
 func TestO2(t *testing.T) {
 	require.Equal(t, names([]pass.Pass[*ssa.Function]{
-		transform.NewFoldPass(), transform.NewSimplifyPass(), transform.NewCSEPass(), transform.NewGuardPass(), transform.NewDCEPass(),
+		transform.NewFoldPass(), transform.NewSimplifyPass(), transform.NewCSEPass(), transform.NewGuardPass(), transform.NewSplitPass(), transform.NewDCEPass(),
 	}), names(transform.O2()))
 
 	t.Run("folds, deduplicates, eliminates a redundant guard, and sweeps the dead code left behind", func(t *testing.T) {
@@ -78,7 +78,7 @@ func TestO2(t *testing.T) {
 func TestO3(t *testing.T) {
 	base := []pass.Pass[*ssa.Function]{
 		transform.NewFoldPass(), transform.NewSimplifyPass(), transform.NewForwardPass(), transform.NewCSEPass(), transform.NewGuardPass(),
-		transform.NewDCEPass(), transform.NewPromotePass(), transform.NewSimplifyPass(), transform.NewFoldPass(), transform.NewLICMPass(),
+		transform.NewDCEPass(), transform.NewPromotePass(), transform.NewSimplifyPass(), transform.NewFoldPass(), transform.NewLICMPass(), transform.NewSplitPass(),
 	}
 
 	t.Run("ends with dead-code removal", func(t *testing.T) {

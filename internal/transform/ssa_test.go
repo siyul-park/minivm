@@ -2114,6 +2114,111 @@ func TestSSAPass_Run(t *testing.T) {
 		}
 	})
 
+	for _, tt := range []struct {
+		name string
+		args []instr.Instruction
+	}{
+		{"both operands i64", []instr.Instruction{instr.MustNew(instr.I64_CONST, 1), instr.MustNew(instr.I64_CONST, 2)}},
+		{"overflow", []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 1)}},
+		{"a left operand that is no i64", []instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I64_CONST, 3)}},
+		{"a right operand that is no i64", []instr.Instruction{instr.MustNew(instr.I64_CONST, 3), instr.MustNew(instr.CONST_GET, 2)}},
+		{"neither operand i64", []instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CONST_GET, 2)}},
+	} {
+		t.Run("emits br_on_cast_fail for a branch on two type tests, "+tt.name, func(t *testing.T) {
+			anyType, i64 := types.TypeAny(), types.TypeI64()
+			fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{anyType, anyType}, Returns: []types.Type{i64}})
+			slow, over := fn.Label(), fn.Label()
+			fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_TEST, 1), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_TEST, 1),
+				instr.MustNew(instr.I32_AND), instr.MustNew(instr.I32_EQZ))
+			fn.BrIf(slow)
+			fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_CAST, 1), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_CAST, 1),
+				instr.MustNew(instr.I64_ADD_OVF_S))
+			fn.BrIf(over)
+			fn.Append(instr.MustNew(instr.RETURN))
+			fn.Bind(over).Append(instr.MustNew(instr.DROP), instr.MustNew(instr.I64_CONST, 2), instr.MustNew(instr.RETURN))
+			fn.Bind(slow).Append(instr.MustNew(instr.I64_CONST, 1), instr.MustNew(instr.RETURN))
+
+			code := append(append([]instr.Instruction(nil), tt.args...), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL))
+			prog := program.New(code, program.WithConstants(fn.MustBuild(), types.I64(math.MaxInt64-5), types.String("s")), program.WithTypes(types.TypeI32(), i64))
+			require.NoError(t, program.Verify(prog))
+			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+
+			got := duplicateConstants(prog)
+			passes := pass.NewPipeline[*ssa.Function]()
+			for _, p := range transform.O3() {
+				passes.Add(p)
+			}
+			_, err := transform.NewSSAPass(passes, false).Run(pass.NewManager(), got)
+			require.NoError(t, err)
+			require.NoError(t, program.Verify(got))
+
+			var emitted []instr.Opcode
+			for _, inst := range instr.Unmarshal(got.Constants[0].(*types.Function).Code) {
+				emitted = append(emitted, inst.Opcode())
+			}
+			fused := 0
+			for _, op := range emitted {
+				if op == instr.BR_ON_CAST_FAIL {
+					fused++
+				}
+			}
+			require.Equal(t, 2, fused)
+			require.NotContains(t, emitted, instr.REF_TEST)
+			require.NotContains(t, emitted, instr.REF_CAST)
+			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
+				values, message := executionResult(t, got, opts...)
+				require.Equal(t, wantErr, message)
+				require.Equal(t, want, values)
+			}
+		})
+	}
+
+	for _, tt := range []struct {
+		name string
+		args []instr.Instruction
+	}{
+		{"both operands structs", []instr.Instruction{instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0), instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0)}},
+		{"a left operand that is no struct", []instr.Instruction{instr.MustNew(instr.I64_CONST, 7), instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0)}},
+		{"a right operand that is no struct", []instr.Instruction{instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0), instr.MustNew(instr.I64_CONST, 7)}},
+	} {
+		t.Run("keeps two struct type tests exact where the cast rule is wider, "+tt.name, func(t *testing.T) {
+			anyType := types.TypeAny()
+			fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{anyType, anyType}, Returns: []types.Type{types.TypeI32()}})
+			slow := fn.Label()
+			fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_TEST, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_TEST, 0),
+				instr.MustNew(instr.I32_AND), instr.MustNew(instr.I32_EQZ))
+			fn.BrIf(slow)
+			fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_CAST, 0), instr.MustNew(instr.DROP),
+				instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_CAST, 0), instr.MustNew(instr.DROP),
+				instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.RETURN))
+			fn.Bind(slow).Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RETURN))
+
+			code := append(append([]instr.Instruction(nil), tt.args...), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL))
+			prog := program.New(code, program.WithConstants(fn.MustBuild()),
+				program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI64())), types.TypeI32()))
+			require.NoError(t, program.Verify(prog))
+			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+
+			got := duplicateConstants(prog)
+			passes := pass.NewPipeline[*ssa.Function]()
+			for _, p := range transform.O3() {
+				passes.Add(p)
+			}
+			_, err := transform.NewSSAPass(passes, false).Run(pass.NewManager(), got)
+			require.NoError(t, err)
+			require.NoError(t, program.Verify(got))
+
+			for _, inst := range instr.Unmarshal(got.Constants[0].(*types.Function).Code) {
+				require.NotEqual(t, instr.BR_ON_CAST_FAIL, inst.Opcode())
+			}
+			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
+				values, message := executionResult(t, got, opts...)
+				require.Equal(t, wantErr, message)
+				require.Equal(t, want, values)
+			}
+		})
+	}
+
 	t.Run("gives the miss stub of br_on_cast_fail the source of the branch", func(t *testing.T) {
 		anyType, i64 := types.TypeAny(), types.TypeI64()
 		fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{anyType, anyType}, Returns: []types.Type{i64}})

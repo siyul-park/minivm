@@ -10,9 +10,10 @@ func O1() []pass.Pass[*ssa.Function] {
 	return []pass.Pass[*ssa.Function]{NewFoldPass(), NewSimplifyPass(), NewDCEPass()}
 }
 
-// O2 adds common subexpression and redundant guard elimination to O1.
+// O2 adds common subexpression and redundant guard elimination to O1, and
+// splits a branch on two type tests into one branch per test.
 func O2() []pass.Pass[*ssa.Function] {
-	return []pass.Pass[*ssa.Function]{NewFoldPass(), NewSimplifyPass(), NewCSEPass(), NewGuardPass(), NewDCEPass()}
+	return []pass.Pass[*ssa.Function]{NewFoldPass(), NewSimplifyPass(), NewCSEPass(), NewGuardPass(), NewSplitPass(), NewDCEPass()}
 }
 
 // O3 adds slot forwarding, promotion and LICM to O2, and simplifies and folds
@@ -22,7 +23,7 @@ func O2() []pass.Pass[*ssa.Function] {
 func O3(late ...pass.Pass[*ssa.Function]) []pass.Pass[*ssa.Function] {
 	passes := []pass.Pass[*ssa.Function]{
 		NewFoldPass(), NewSimplifyPass(), NewForwardPass(), NewCSEPass(), NewGuardPass(),
-		NewDCEPass(), NewPromotePass(), NewSimplifyPass(), NewFoldPass(), NewLICMPass(),
+		NewDCEPass(), NewPromotePass(), NewSimplifyPass(), NewFoldPass(), NewLICMPass(), NewSplitPass(),
 	}
 	passes = append(passes, late...)
 	return append(passes, NewDCEPass())
