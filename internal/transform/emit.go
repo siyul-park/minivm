@@ -738,10 +738,9 @@ func (e *emitter) walk() bool {
 	e.starts = make([]int, e.function.Len()+1)
 	e.fused = map[ssa.Value]bool{}
 	for id := range e.function.Len() {
-		// Layout decided by fuses before homing grew, so a branch it paired
-		// with its hit block can have stopped fusing; one whose hit block
-		// layout placed elsewhere (the lowest unplaced block led there
-		// first) cannot fall through to it and stays a branch.
+		// Layout decided by fuses before homing grew, so a paired branch can
+		// have stopped fusing; one whose hit block layout placed elsewhere (the
+		// lowest unplaced block led there first) stays a branch.
 		test, at, ok := e.fuses(id)
 		if !ok {
 			continue
@@ -772,8 +771,7 @@ func (e *emitter) walk() bool {
 			return false
 		}
 	}
-	// A branch that leaves the operand beneath its miss target, which drops it,
-	// goes through a stub placed after all the blocks.
+	// A stub after the blocks drops what a branch leaves beneath its miss target.
 	for i := range len(e.fixes) {
 		if e.fixes[i].drops == 0 {
 			continue

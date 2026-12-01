@@ -71,16 +71,12 @@ func split(code []byte, blocks []*analysis.BasicBlock) ([]span, map[int]int) {
 				spans[last[i]].flow = append(spans[last[i]].flow, succ)
 			}
 		}
-	}
-	for i, block := range blocks {
-		inst, ip := final(code, block)
-		if ip < 0 || inst.Opcode() != instr.BR_ON_CAST_FAIL {
-			continue
+		if ip >= 0 && inst.Opcode() == instr.BR_ON_CAST_FAIL {
+			next := targets([]int{block.End}, at)
+			spans = append(spans, span{start: ip, end: ip + inst.Width(), cast: true, flow: next, succs: slices.Clone(next)})
+			out := append([]int{len(spans) - 1}, targets(instr.Targets(code, ip), at)...)
+			spans[last[i]].flow, spans[last[i]].succs = out, slices.Clone(out)
 		}
-		next := targets([]int{block.End}, at)
-		spans = append(spans, span{start: ip, end: ip + inst.Width(), cast: true, flow: next, succs: slices.Clone(next)})
-		out := append([]int{len(spans) - 1}, targets(instr.Targets(code, ip), at)...)
-		spans[last[i]].flow, spans[last[i]].succs = out, slices.Clone(out)
 	}
 	return spans, at
 }
