@@ -27,16 +27,6 @@ type mapKey struct {
 	wide bool
 }
 
-// emitter is a bytecode builder refuse emits into: an instr.Builder for module
-// code, a types.FunctionBuilder for a function.
-type emitter[B any] interface {
-	Emit(op instr.Opcode, operands ...uint64) B
-	Label() instr.Label
-	Bind(l instr.Label) B
-	Br(l instr.Label) B
-	BrIf(l instr.Label) B
-}
-
 // pollDeadline bounds poll. It is a hang guard, not a performance budget: a
 // condition holds in milliseconds, but -race plus atomic coverage on a loaded
 // CI runner slows native warmup by an order of magnitude over the 5s a plain
@@ -227,7 +217,7 @@ func wideArgFunction() *types.Function {
 func guardFunction(limit int, throw bool) *types.Function {
 	b := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeString(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
 	raise := b.Label()
-	refuse(b)
+	b.Append(refuse()...)
 	if throw {
 		b.Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, uint64(limit)), instr.MustNew(instr.I32_GE_S)).BrIf(raise)
 	}
@@ -244,7 +234,7 @@ func guardFunction(limit int, throw bool) *types.Function {
 func relayFunction(callee int, guarded bool) *types.Function {
 	b := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeString(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
 	if guarded {
-		refuse(b)
+		b.Append(refuse()...)
 	}
 	b.Append(
 		instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.CONST_GET, uint64(callee)), instr.MustNew(instr.CALL),
@@ -253,13 +243,14 @@ func relayFunction(callee int, guarded bool) *types.Function {
 	return b.MustBuild()
 }
 
-// refuse emits a prologue no run leaves its first block through, which the
-// translator cannot join: the block's two successors disagree on the kind of
-// the i32 it leaves on the stack, one of them joining it with a reference, so
-// no unit whose code holds it compiles: inside a loop, not even the loop's
-// OSR unit. An instruction the translator declines would not do: it falls
-// back instead of failing the function.
-func refuse[B emitter[B]](b B) {
+// refuse returns a prologue that no unit whose code starts with it compiles,
+// inside a loop not even the loop's OSR unit, and no run leaves its first block
+// through: the block's two successors disagree on the kind of the i32 they
+// leave on the stack, one of them joining it with a reference, which the
+// translator cannot join and so declines the whole function. An instruction the
+// translator declines would not do: it falls back instead.
+func refuse() []instr.Instruction {
+	b := instr.NewBuilder()
 	owned, taken, body := b.Label(), b.Label(), b.Label()
 	b.Emit(instr.I32_CONST, 1).BrIf(owned)
 	b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 1).BrIf(taken)
@@ -267,6 +258,11 @@ func refuse[B emitter[B]](b B) {
 	b.Bind(owned).Emit(instr.I32_CONST, 0).Emit(instr.REF_NEW).Br(taken)
 	b.Bind(taken).Emit(instr.DROP)
 	b.Bind(body)
+	code, err := b.Assemble()
+	if err != nil {
+		panic(err)
+	}
+	return code
 }
 
 // loopFunction is loop(s, n) = callee(s, 0) + ... + callee(s, n-1) through
@@ -1106,6 +1102,27 @@ func requireNative(t *testing.T, prog *program.Program) {
 	require.Equal(t, wantCounts, counts)
 }
 
+// requireFallback requires prog to take a fallback exit natively and match
+// threaded, run after run. A guard that refutes instead is judged by feedback:
+// its tier fails within tolerance exits, so native code stops being entered.
+func requireFallback(t *testing.T, prog *program.Program) {
+	t.Helper()
+	const runs = 50
+	want := runProgram(t, prog)
+	profiler := prof.New()
+	vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+	defer vm.Close()
+	poll(t, func() bool {
+		require.Equal(t, want, cycle(t, vm))
+		return nativeEntries(profiler) > 0 && exitsOf(profiler)["deopt"] > 0
+	})
+	entries := nativeEntries(profiler)
+	for range runs {
+		require.Equal(t, want, cycle(t, vm))
+	}
+	require.GreaterOrEqual(t, nativeEntries(profiler)-entries, float64(runs), "every run still enters native code and falls back")
+}
+
 // runProgram runs prog threaded and returns the single value it leaves on
 // the stack.
 func runProgram(t *testing.T, prog *program.Program) types.Value {
@@ -1194,10 +1211,12 @@ func exitsOf(profiler *prof.Profiler) map[string]float64 {
 
 // compareNative runs prog threaded, then natively at threshold 1 until native
 // code has run it, and requires the same value and the same reference counts of
-// every heap object once each run's module locals are released: they are not
-// program semantics (pass-system.md), and native completion leaves a promoted
-// or dead-stored local as its entry found it. It returns the exits the last
-// native run took, by kind.
+// every heap object once each run's module locals are released: Module code in
+// pass-system.md makes them not program semantics, and native completion leaves
+// a promoted or dead-stored local as its entry found it. Releasing them hides a
+// reference that only a module local keeps alive, so a test aimed at such a
+// leak reads the count itself. It returns the exits the last native run took,
+// by kind.
 func compareNative(t *testing.T, prog *program.Program) map[string]float64 {
 	t.Helper()
 
@@ -1356,3 +1375,46 @@ func mapBody(key mapKey, space uint64, in, out func(b *instr.Builder)) func(b *i
 
 // identity leaves the i32 on the stack as it is.
 func identity(*instr.Builder) {}
+
+// fold leaves the i32 digest of the value a cast to the scalar type of index
+// kind produced, so a wrong unbox or a leftover boxed word changes the result.
+// A float or wide i64 digest goes through the local scratch; a kind that is
+// not a scalar leaves a constant.
+func fold(b *instr.Builder, kind int, scratch uint64) {
+	switch kind {
+	case 0, 1, 2:
+		b.Emit(instr.I32_CONST, 3).Emit(instr.I32_ADD)
+	case 3:
+		b.Emit(instr.DUP).Emit(instr.I64_CONST, 56).Emit(instr.I64_SHR_S).Emit(instr.I64_TO_I32).Emit(instr.LOCAL_SET, scratch)
+		b.Emit(instr.I64_TO_I32).Emit(instr.LOCAL_GET, scratch).Emit(instr.I32_ADD)
+	case 4:
+		b.Emit(instr.I32_REINTERPRET_F32)
+	case 5:
+		b.Emit(instr.I64_REINTERPRET_F64).Emit(instr.DUP).Emit(instr.I64_CONST, 32).Emit(instr.I64_SHR_S).Emit(instr.I64_TO_I32).Emit(instr.LOCAL_SET, scratch)
+		b.Emit(instr.I64_TO_I32).Emit(instr.LOCAL_GET, scratch).Emit(instr.I32_ADD)
+	default:
+		b.Emit(instr.DROP).Emit(instr.I32_CONST, 1)
+	}
+}
+
+// cycle runs vm once, pops its result, and resets and flushes it for the next
+// run.
+func cycle(t *testing.T, vm *interp.Interpreter) types.Value {
+	t.Helper()
+	require.NoError(t, vm.Run(context.Background()))
+	result, err := vm.Pop()
+	require.NoError(t, err)
+	vm.Reset()
+	vm.Flush()
+	return result
+}
+
+// compiles is the number of units compiled at either tier.
+func compiles(profiler *prof.Profiler) float64 {
+	var total float64
+	for _, tier := range []string{"baseline", "optimized"} {
+		n, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: tier}, prof.Label{Key: "outcome", Value: "ok"})
+		total += n
+	}
+	return total
+}
