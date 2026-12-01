@@ -534,12 +534,15 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 	switch op {
 	case instr.NOP, instr.UNREACHABLE, instr.BR:
 		return false, nil
-	case instr.BR_ON_CAST_FAIL:
+	case instr.REF_CAST, instr.BR_ON_CAST_FAIL:
+		// A cast leaves its operand as the target type; a miss edge carries the
+		// stack from before it (see exec).
 		if st.len() == 0 {
 			return false, c.fail(ip, op, ErrStackUnderflow)
 		}
 		st.pop()
-		st.push(slot{kind: anyKind})
+		t := c.prog.Types[inst.Operand(0)]
+		st.push(slot{kind: t.Kind(), typ: t})
 		return false, nil
 	case instr.LOCAL_GET, instr.UPVAL_GET, instr.CONST_GET, instr.GLOBAL_GET:
 		var t types.Type
