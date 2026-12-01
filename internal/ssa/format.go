@@ -78,6 +78,9 @@ func term(t Terminator) string {
 	if t.State != NoValue {
 		fmt.Fprintf(&sb, " state v%d", t.State)
 	}
+	if t.Fallback {
+		sb.WriteString(" fallback")
+	}
 	return sb.String()
 }
 

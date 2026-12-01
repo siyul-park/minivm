@@ -48,6 +48,9 @@ type Terminator struct {
 	Source uint32
 	// Edges identify successor blocks and arguments.
 	Edges []Edge
+	// Fallback marks a TermExit taken where no speculation failed: the code
+	// the exit leaves for is simply not native, so no feedback can change it.
+	Fallback bool
 }
 
 // Edge names a successor and its block arguments.

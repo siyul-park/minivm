@@ -4838,6 +4838,126 @@ func TestWithThreshold(t *testing.T) {
 		require.Equal(t, before, after)
 	})
 
+	t.Run("stays native across a tail call to a function outside its translation", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// f counts to 1000, then tail calls g, which no member can host: g
+		// declares a slot f does not.
+		fb := instr.NewBuilder()
+		loop, done := fb.Label(), fb.Label()
+		fb.Bind(loop)
+		fb.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(done)
+		fb.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		fb.Br(loop)
+		fb.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.RETURN_CALL)
+		fcode, err := fb.Assemble()
+		require.NoError(t, err)
+		f := &types.Function{
+			Typ:    &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
+			Locals: []types.Type{types.TypeI32()},
+			Code:   instr.Marshal(fcode),
+		}
+		gb := instr.NewBuilder()
+		gb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
+		gcode, err := gb.Assemble()
+		require.NoError(t, err)
+		g := &types.Function{
+			Typ:  &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
+			Code: instr.Marshal(gcode),
+		}
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
+		}, program.WithConstants(f, g))
+		want := runProgram(t, prog)
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+
+		entries := func() float64 {
+			baseline, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "baseline"})
+			optimized, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
+			return baseline + optimized
+		}
+		run := func() types.Value {
+			require.NoError(t, vm.Run(context.Background()))
+			result, err := vm.Pop()
+			require.NoError(t, err)
+			vm.Reset()
+			vm.Flush()
+			return result
+		}
+		poll(t, func() bool {
+			require.Equal(t, want, run())
+			return entries() > 0
+		})
+		before := entries()
+		for range 100 {
+			require.Equal(t, want, run())
+		}
+		require.GreaterOrEqual(t, entries()-before, float64(100))
+	})
+
+	t.Run("stops entering a loop whose bridge the interpreter never serves", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// ARRAY_NEW is never served natively: each run exits at its first one.
+		fb := instr.NewBuilder()
+		loop, done := fb.Label(), fb.Label()
+		fb.Bind(loop)
+		fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
+		fb.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0).Emit(instr.DROP)
+		fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		fb.Br(loop)
+		fb.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		fcode, err := fb.Assemble()
+		require.NoError(t, err)
+		f := &types.Function{
+			Typ:    &types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+			Locals: []types.Type{types.TypeI32()},
+			Code:   instr.Marshal(fcode),
+		}
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
+		}, program.WithTypes(types.TypeI32Array()), program.WithConstants(f))
+		want := runProgram(t, prog)
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+
+		counts := func() (bridges, compiles float64) {
+			bridges, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
+			for _, tier := range []string{"baseline", "optimized"} {
+				c, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: tier}, prof.Label{Key: "outcome", Value: "ok"})
+				compiles += c
+			}
+			return bridges, compiles
+		}
+		run := func() types.Value {
+			require.NoError(t, vm.Run(context.Background()))
+			result, err := vm.Pop()
+			require.NoError(t, err)
+			vm.Reset()
+			vm.Flush()
+			return result
+		}
+		poll(t, func() bool {
+			require.Equal(t, want, run())
+			bridges, _ := counts()
+			return bridges > 0
+		})
+		for range 200 {
+			require.Equal(t, want, run())
+		}
+		bridges, compiles := counts()
+		for range 200 {
+			require.Equal(t, want, run())
+		}
+		after, recompiles := counts()
+		require.Equal(t, bridges, after, "the site is disabled once the ledger refuses it")
+		require.Equal(t, compiles, recompiles)
+		require.LessOrEqual(t, bridges, float64(70))
+	})
+
 	t.Run("refills a loop's budget at a safepoint", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		sum := sumFunction(t)

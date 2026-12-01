@@ -831,7 +831,7 @@ blk0: ()
 	v2:ref = const 2
 	ref.retain v2
 	v3:state = state {addr=1 base=0 ip=5 returns=1 stack=[v1, v2 owned]}
-	exit state v3
+	exit state v3 fallback
 `, ssa.Format(out))
 	})
 

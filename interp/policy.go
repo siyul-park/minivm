@@ -320,6 +320,22 @@ func (p *policy) count(i *Interpreter, addr int, fn *types.Function) {
 	p.shared.queue.Submit(compile.Unit{Address: addr, Function: fn, Module: p.shared.module, Profiles: p.feedback.snapshot(), Tier: jit.Baseline})
 }
 
+// account settles an exit that leaves native code, by its class: a trap costs
+// nothing, a fallback its ledger price, and a deopt, which refuted a
+// speculation, is recorded and judged. It reports whether the run's own code
+// is invalidated.
+func (p *policy) account(exit *jit.Exit, class jit.Class, entered, code *jit.Code, ledger *jit.Ledger, refute func() bool) bool {
+	switch class {
+	case jit.ClassTrap:
+		return false
+	case jit.ClassFallback:
+		return !ledger.Charge(priceFallback)
+	case jit.ClassDeopt:
+		return p.reject(exit, entered, code, refute)
+	}
+	panic("interp: exit without a class")
+}
+
 // reject records exit, a deopt that refuted a speculation, and judges it.
 func (p *policy) reject(exit *jit.Exit, entered, code *jit.Code, refute func() bool) bool {
 	p.feedback.record(exit)

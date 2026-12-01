@@ -1055,6 +1055,18 @@ func TestLower(t *testing.T) {
 		require.Equal(t, jit.ClassDeopt, exits[0].Class)
 	})
 
+	t.Run("falls back at an exit terminator marked as no speculation", func(t *testing.T) {
+		b := ssa.New("f")
+		entry := b.Block()
+		at := state(b, entry, 4)
+		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: at, Fallback: true})
+
+		assembly, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, new(machine))
+		require.NoError(t, err)
+		require.Equal(t, jit.ExitDeopt, assembly.Exits[0].Kind)
+		require.Equal(t, jit.ClassFallback, assembly.Exits[0].Class)
+	})
+
 	t.Run("rejects a guard.kind of an already-raw i64", func(t *testing.T) {
 		// Promote aliases away every guard.kind whose arg is already a raw
 		// i64 (its own reaching value), so a genuine one always arrives

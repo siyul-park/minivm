@@ -119,6 +119,13 @@ const (
 	// priceCallout is 0.75 of a bridge measured side by side (33 vs 44 ns over
 	// threaded) ≈ 1.75 units.
 	priceCallout int64 = jit.Scale * 7 / 4
+	// priceFallback is a deopt, its materialization, and the threaded
+	// continuation, over the same function run threaded. Measured with a
+	// function that tail calls a non-member (ClassFallback) at threshold 1
+	// against threshold -1, 3 runs of the benchmark loop (Run, Pop, Reset,
+	// Flush): 606 vs 432 ns per call, less the 16 ns a call with no exit costs
+	// to enter native code, is 158 ns; over 22 ns per work unit ≈ 7.2 units.
+	priceFallback int64 = jit.Scale * 72 / 10
 )
 
 const (
@@ -543,8 +550,9 @@ func (e *engine) quiesce() {
 // code has returned.
 //
 // Each exit costs the code by its class (jit.Class): a trap nothing; a deopt
-// its refutation (judge); a runtime exit its price, charged to ledger before it
-// is served, which invalidates the code once its work no longer pays.
+// its refutation (judge); a fallback its price; a runtime exit its price,
+// charged to ledger before it is served. Either price invalidates the code
+// once its work no longer pays.
 func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *jit.Ledger, mark int64, start int, deopt func(*jit.Exit), refute func() bool) (ok, invalidate bool, fault any) {
 	ctx := e.ctx
 	for {
@@ -615,17 +623,13 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			case !e.box(i, exit):
 				class = jit.ClassTrap
 			}
-			switch class {
-			case jit.ClassRuntime:
+			if class == jit.ClassRuntime {
 				e.sync(i)
 				trap = jit.Resume(ctx)
 				continue
-			case jit.ClassTrap:
-				deopt(exit)
-				return false, false, nil
 			}
 			deopt(exit)
-			return false, e.policy.judge(entered, code, refute), nil
+			return false, e.policy.account(exit, class, entered, code, ledger, refute), nil
 		case jit.ExitCall:
 			ref := e.callee(ctx.Level()-1, exit)
 			if i.hook != nil {
@@ -639,7 +643,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			if !ok || !e.nests(i, exit, addr) {
 				deopt(exit)
 				e.replay(i, exit, ref)
-				return false, e.policy.judge(entered, code, refute), nil
+				return false, e.policy.account(exit, jit.ClassFallback, entered, code, ledger, refute), nil
 			}
 			if !e.policy.pending(addr) && !ledger.Charge(priceCall) {
 				deopt(exit)
@@ -654,13 +658,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			trap = jit.Resume(ctx)
 		default:
 			deopt(exit)
-			switch exit.Class {
-			case jit.ClassTrap:
-				return false, false, nil
-			case jit.ClassDeopt:
-				return false, e.policy.reject(exit, entered, code, refute), nil
-			}
-			panic("interp: exit without a class")
+			return false, e.policy.account(exit, exit.Class, entered, code, ledger, refute), nil
 		}
 	}
 }
@@ -725,7 +723,7 @@ func (e *engine) box(i *Interpreter, exit *jit.Exit) (ok bool) {
 // bridge runs exit's threaded handler once against its boxed operands and
 // reports the exit's class: jit.ClassRuntime when native code resumes,
 // jit.ClassTrap when the op raised its trap or is a control transfer, and
-// jit.ClassDeopt when it declined without running. It leaves native
+// jit.ClassFallback when it declined without running. It leaves native
 // registers untouched; asm.Resume restores them.
 //
 // A handler that panics declines: threaded code runs the op again after the
@@ -744,10 +742,10 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) jit.Class {
 		if exit.Code.Writes(instr.Branch) {
 			return jit.ClassTrap
 		}
-		return jit.ClassDeopt
+		return jit.ClassFallback
 	}
 	if i.fp >= len(i.frames) {
-		return jit.ClassDeopt
+		return jit.ClassFallback
 	}
 
 	ctx := e.ctx
@@ -770,7 +768,7 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) jit.Class {
 		if o.Value.Kind == types.KindRef {
 			if hosted(i.heap.At(v.Ref())) {
 				rollback(i, holds)
-				return jit.ClassDeopt
+				return jit.ClassFallback
 			}
 			count = i.heap.Count(v.Ref())
 		}

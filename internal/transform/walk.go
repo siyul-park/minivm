@@ -810,7 +810,9 @@ func (w *walker) tail(ip int) (ssa.Terminator, bool) {
 	}
 	member, ok := w.reuses(target)
 	if !ok {
-		return w.exit(ip), true
+		term := w.exit(ip)
+		term.Fallback = true
+		return term, true
 	}
 	return w.loop(ip, member), true
 }
