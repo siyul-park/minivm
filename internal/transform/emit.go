@@ -480,7 +480,7 @@ func (e *emitter) carriers() {
 		switch {
 		case n >= 2 && last.Results[n-1] == term.Args[0]:
 			e.carries[id] = last.Results[:n-1]
-		case last.Op == ssa.OpRefTest && last.Results[0] == term.Args[0] && slices.ContainsFunc(e.ops[term.Edges[0].Block], func(operation ssa.Operation) bool {
+		case tests(last.Op) && last.Results[0] == term.Args[0] && slices.ContainsFunc(e.ops[term.Edges[0].Block], func(operation ssa.Operation) bool {
 			return operation.Op == ssa.OpRefCast && operation.Args[0] == last.Args[0]
 		}):
 			e.carries[id] = e.beneath(id)
@@ -1111,7 +1111,7 @@ func (e *emitter) fuses(id int) (ssa.Operation, int, bool) {
 	}
 	test := ops[len(ops)-1]
 	hit, miss := term.Edges[0], term.Edges[1]
-	if test.Op != ssa.OpRefTest || test.Results[0] != term.Args[0] || e.uses[term.Args[0]] != 1 ||
+	if !tests(test.Op) || test.Results[0] != term.Args[0] || e.uses[term.Args[0]] != 1 ||
 		len(miss.Args) > len(hit.Args) || !slices.Equal(hit.Args[:len(miss.Args)], miss.Args) ||
 		hit.Block == miss.Block || e.loops[hit.Block] || e.loops[miss.Block] || !slices.Equal(e.function.Pred(hit.Block), []int{id}) ||
 		len(e.function.Block(hit.Block).Params) != len(hit.Args) || len(e.function.Block(miss.Block).Params) != len(miss.Args) {
@@ -1231,7 +1231,7 @@ func (e *emitter) consumer(id, root int) (int, []ssa.Value) {
 // elided reports whether the walk emits nothing for operation: a value it
 // rematerializes at each use, or one nothing reads.
 func (e *emitter) elided(operation ssa.Operation) bool {
-	if operation.Op == ssa.OpRefTest && e.fused[operation.Results[0]] {
+	if tests(operation.Op) && e.fused[operation.Results[0]] {
 		return true
 	}
 	return (operation.Op == ssa.OpConst || operation.Op == ssa.OpLoad) && (e.remat[operation.Results[0]] || e.uses[operation.Results[0]] == 0)
@@ -1302,6 +1302,11 @@ func (e *emitter) perform(operation ssa.Operation) bool {
 		// The branch into this block cast the value already.
 		e.stack = e.stack[:len(e.stack)-1]
 		return e.results(operation.Results)
+	}
+	if operation.Op == ssa.OpRefCastable {
+		// A branch needs its target: only the fusion with the cast emits it.
+		e.failed = true
+		return false
 	}
 	// A value this operation alone consumes off the stack, with a use to
 	// come, is duplicated rather than homed; a later use that is not next on
@@ -1537,4 +1542,10 @@ func local(t ssa.Type) (types.Type, bool) {
 	default:
 		return nil, false
 	}
+}
+
+// tests reports whether op is a type test that a branch on it fuses with the
+// cast it guards.
+func tests(op ssa.Op) bool {
+	return op == ssa.OpRefTest || op == ssa.OpRefCastable
 }

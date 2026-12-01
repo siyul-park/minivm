@@ -768,7 +768,7 @@ blk0: ()
 		for b := range out.Len() {
 			for _, o := range out.Block(b).Operations {
 				switch o.Op {
-				case ssa.OpRefTest:
+				case ssa.OpRefCastable:
 					tested[o.Results[0]] = true
 				case ssa.OpRefCast:
 					casts = append(casts, out.Type(o.Results[0]))
@@ -798,7 +798,7 @@ blk0: ()
 		require.Equal(t, 2, branches)
 	})
 
-	t.Run("falls back at a br_on_cast_fail to a type the native tier would bridge", func(t *testing.T) {
+	t.Run("translates br_on_cast_fail to a reference type as a test with no cast", func(t *testing.T) {
 		fn := &types.Function{
 			Typ: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
 			Code: assemble(t, func(b *instr.Builder) {
@@ -813,8 +813,61 @@ blk0: ()
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
 		require.NoError(t, ssa.Verify(out))
+		require.Contains(t, ssa.Format(out), "ref.castable")
+		require.NotContains(t, ssa.Format(out), "ref.cast ")
+		require.NotContains(t, ssa.Format(out), " fallback\n")
+	})
+
+	t.Run("names the representation a reference type admits in the shape of its test", func(t *testing.T) {
+		structure := types.NewStructType(types.NewStructField(types.TypeI32()))
+		array, mapping, signature := types.NewArrayType(types.TypeAny()), types.NewMapType(types.TypeI32(), types.TypeI64()), &types.FunctionType{}
+		m := transform.Module{Types: []types.Type{structure, array, mapping, signature, types.TypeString(), types.TypeError(), types.TypeAny()}}
+		fn := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI1()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				for index := range m.Types {
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, uint64(index)).Emit(instr.DROP)
+				}
+				b.Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
+			})}
+
+		out, _, err := transform.Translate(m, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(out))
+
+		var forms []ssa.Form
+		var key types.Kind
+		for b := range out.Len() {
+			for _, o := range out.Block(b).Operations {
+				if o.Op == ssa.OpRefTest {
+					forms = append(forms, o.Shape.Form)
+					if o.Shape.Form == ssa.FormMap {
+						key = o.Shape.Key
+					}
+				}
+			}
+		}
+		require.Equal(t, []ssa.Form{ssa.FormStruct, ssa.FormArray, ssa.FormMap, ssa.FormSignature, ssa.FormString, ssa.FormError, ssa.FormAny}, forms)
+		require.Equal(t, types.KindI32, key)
+	})
+
+	t.Run("falls back at a br_on_cast_fail of an operand that is no reference", func(t *testing.T) {
+		fn := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				test, miss := b.Label(), b.Label()
+				b.Emit(instr.LOCAL_GET, 0).BrIf(test).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+				b.Bind(test).Emit(instr.LOCAL_GET, 0).BrOnCastFail(0, miss)
+				b.Emit(instr.DROP).Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
+				b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 2).Emit(instr.RETURN)
+			})}
+		m := transform.Module{Types: []types.Type{types.TypeI32()}}
+
+		out, _, err := transform.Translate(m, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(out))
 		require.Contains(t, ssa.Format(out), " fallback\n")
-		require.NotContains(t, ssa.Format(out), "ref.test")
+		require.NotContains(t, ssa.Format(out), "ref.castable")
 	})
 
 	t.Run("boxes a scalar that joins a reference at a block param", func(t *testing.T) {
