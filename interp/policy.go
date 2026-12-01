@@ -316,19 +316,23 @@ func (p *policy) count(i *Interpreter, addr int, fn *types.Function) {
 }
 
 // account settles an exit that leaves native code, by its class: a trap costs
-// nothing, a fallback its ledger price, and a deopt, which refuted a
-// speculation, is recorded and judged. A fallback or deopt in a native callee
-// is charged to the callee's own code. It reports whether the run's own code is
-// invalidated.
+// nothing, a fallback its price, and a deopt, which refuted a speculation, is
+// recorded and judged. A fallback is charged to ledger, the run's, which its
+// native callees' work is credited to as well; a refusal invalidates the code
+// that took the exit, a native callee's in place. A deopt is judged against
+// that code. It reports whether the run's own code is invalidated.
 func (p *policy) account(exit *jit.Exit, class jit.Class, entered, code *jit.Code, ledger *jit.Ledger, refute func() bool) bool {
 	switch class {
 	case jit.ClassTrap:
 		return false
 	case jit.ClassFallback:
-		if entered == code {
-			return !ledger.Charge(priceFallback)
+		if ledger.Charge(priceFallback) {
+			return false
 		}
-		if !p.ledger(entered.Address).Charge(priceFallback) && !entered.Invalidated() {
+		if entered == code {
+			return true
+		}
+		if !entered.Invalidated() {
 			p.invalidate(entered.Address, entered.Tier)
 		}
 		return false

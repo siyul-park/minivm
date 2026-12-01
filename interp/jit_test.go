@@ -27,6 +27,16 @@ type mapKey struct {
 	wide bool
 }
 
+// emitter is a bytecode builder refuse emits into: an instr.Builder for module
+// code, a types.FunctionBuilder for a function.
+type emitter[B any] interface {
+	Emit(op instr.Opcode, operands ...uint64) B
+	Label() instr.Label
+	Bind(l instr.Label) B
+	Br(l instr.Label) B
+	BrIf(l instr.Label) B
+}
+
 // pollDeadline bounds poll. It is a hang guard, not a performance budget: a
 // condition holds in milliseconds, but -race plus atomic coverage on a loaded
 // CI runner slows native warmup by an order of magnitude over the 5s a plain
@@ -246,15 +256,15 @@ func relayFunction(callee int, guarded bool) *types.Function {
 // refuse emits a prologue no run leaves its first block through, which the
 // translator cannot join: the block's two successors disagree on the kind of
 // the i32 it leaves on the stack, one of them joining it with a reference, so
-// b's function never compiles. An instruction the translator
-// declines would not do: it falls back instead of failing the function.
-func refuse(b *types.FunctionBuilder) {
-	owned, taken, fall, body := b.Label(), b.Label(), b.Label(), b.Label()
-	b.Append(instr.MustNew(instr.I32_CONST, 1)).BrIf(owned)
-	b.Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 1)).BrIf(taken)
-	b.Bind(fall).Append(instr.MustNew(instr.DROP)).Br(body)
-	b.Bind(owned).Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.REF_NEW)).Br(taken)
-	b.Bind(taken).Append(instr.MustNew(instr.DROP))
+// b's code never compiles. An instruction the translator declines would not
+// do: it falls back instead of failing the function.
+func refuse[B emitter[B]](b B) {
+	owned, taken, body := b.Label(), b.Label(), b.Label()
+	b.Emit(instr.I32_CONST, 1).BrIf(owned)
+	b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 1).BrIf(taken)
+	b.Emit(instr.DROP).Br(body)
+	b.Bind(owned).Emit(instr.I32_CONST, 0).Emit(instr.REF_NEW).Br(taken)
+	b.Bind(taken).Emit(instr.DROP)
 	b.Bind(body)
 }
 

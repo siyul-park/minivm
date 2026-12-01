@@ -4950,6 +4950,55 @@ func TestWithThreshold(t *testing.T) {
 		require.GreaterOrEqual(t, entries()-before, float64(300))
 	})
 
+	t.Run("keeps a native callee whose caller's work pays for its declined bridge", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// f makes 16 native calls, then reaches an ARRAY_NEW the interpreter
+		// never serves; g calls f natively, so f's work and its fallback are
+		// both g's run's. The module never compiles: g is entered from threaded
+		// code, every run.
+		one := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Emit(instr.I32_CONST, 1).Emit(instr.RETURN).MustBuild()
+		fb := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
+		for range 16 {
+			fb.Emit(instr.CONST_GET, 2).Emit(instr.CALL).Emit(instr.DROP)
+		}
+		fb.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0).Emit(instr.DROP)
+		fb.Emit(instr.I32_CONST, 7).Emit(instr.RETURN)
+		g := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.RETURN).MustBuild()
+		b := instr.NewBuilder()
+		refuse(b)
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithTypes(types.TypeI32Array()), program.WithConstants(g, fb.MustBuild(), one))
+		want := runProgram(t, prog)
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		fallbacks := func() float64 {
+			bridges, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
+			return bridges
+		}
+		run := func() types.Value {
+			require.NoError(t, vm.Run(context.Background()))
+			result, err := vm.Pop()
+			require.NoError(t, err)
+			vm.Reset()
+			vm.Flush()
+			return result
+		}
+		poll(t, func() bool {
+			run()
+			compiles, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "baseline"}, prof.Label{Key: "outcome", Value: "ok"})
+			return compiles >= 3
+		})
+		before := fallbacks()
+		for range 100 {
+			require.Equal(t, want, run())
+		}
+		require.Equal(t, float64(100), fallbacks()-before, "f reaches its declined bridge natively every run")
+	})
+
 	t.Run("stops entering a loop whose bridge the interpreter never serves", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		// ARRAY_NEW is never served natively: each run exits at its first one.
