@@ -651,7 +651,7 @@ func TestLower(t *testing.T) {
 		require.Equal(t, []string{"prologue", "const", "const", "int.sdiv", "return", "exit 0 0", "epilogue", "enter"}, m.calls)
 		require.Len(t, exits, 1)
 		require.Equal(t, jit.ExitDeopt, exits[0].Kind)
-		require.True(t, exits[0].Trap)
+		require.Equal(t, jit.ClassTrap, exits[0].Class)
 		require.Equal(t, 3, exits[0].Frame.IP)
 	})
 
@@ -1052,7 +1052,19 @@ func TestLower(t *testing.T) {
 		exits := assembly.Exits
 		require.Equal(t, []string{"prologue", "exit 0 0", "epilogue", "enter"}, m.calls)
 		require.Equal(t, jit.ExitDeopt, exits[0].Kind)
-		require.False(t, exits[0].Trap)
+		require.Equal(t, jit.ClassDeopt, exits[0].Class)
+	})
+
+	t.Run("falls back at an exit terminator marked as no speculation", func(t *testing.T) {
+		b := ssa.New("f")
+		entry := b.Block()
+		at := state(b, entry, 4)
+		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: at, Fallback: true})
+
+		assembly, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, new(machine))
+		require.NoError(t, err)
+		require.Equal(t, jit.ExitDeopt, assembly.Exits[0].Kind)
+		require.Equal(t, jit.ClassFallback, assembly.Exits[0].Class)
 	})
 
 	t.Run("rejects a guard.kind of an already-raw i64", func(t *testing.T) {
@@ -1245,7 +1257,7 @@ func TestLower(t *testing.T) {
 		require.Equal(t, []ssa.Shape{shape}, m.shapes)
 		require.Len(t, assembly.Exits, 1)
 		require.Equal(t, jit.ExitDeopt, assembly.Exits[0].Kind)
-		require.False(t, assembly.Exits[0].Trap, "a refuted speculation, not the operation's own trap")
+		require.Equal(t, jit.ClassDeopt, assembly.Exits[0].Class, "a refuted speculation, not the operation's own trap")
 		require.Equal(t, 4, assembly.Exits[0].Frame.IP)
 	})
 

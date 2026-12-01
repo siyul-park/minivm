@@ -3,6 +3,7 @@ package transform_test
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"unsafe"
@@ -24,6 +25,11 @@ func calls(code []byte) []int {
 		}
 	}
 	return out
+}
+
+// width is the encoded size of the instruction opcode with operands.
+func width(opcode instr.Opcode, operands ...uint64) int {
+	return instr.MustNew(opcode, operands...).Width()
 }
 
 func TestTranslate(t *testing.T) {
@@ -284,16 +290,18 @@ blk1: (v5:i32) <-- (blk0)
 		require.Nil(t, out)
 	})
 
-	t.Run("declines what bytecode alone cannot resolve/a constant read no object resolves", func(t *testing.T) {
+	t.Run("falls back at a read of a constant no object resolves", func(t *testing.T) {
 		fn := &types.Function{
-			Typ: &types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
 			Code: assemble(t, func(b *instr.Builder) {
-				b.Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.RETURN)
+				read := b.Label()
+				b.Emit(instr.LOCAL_GET, 0).BrIf(read).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+				b.Bind(read).Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.RETURN)
 			})}
 		m := transform.Module{Constants: []types.Boxed{types.BoxRef(2)}, Objects: transform.Objects{}}
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
-		require.ErrorIs(t, err, transform.ErrUnsupported)
-		require.Nil(t, out)
+		require.NoError(t, err)
+		require.Contains(t, ssa.Format(out), " fallback\n")
 	})
 
 	t.Run("declines what bytecode alone cannot resolve/a default struct of no declared struct type", func(t *testing.T) {
@@ -308,25 +316,215 @@ blk1: (v5:i32) <-- (blk0)
 		require.Nil(t, out)
 	})
 
-	t.Run("declines what bytecode alone cannot resolve/a default array of no declared array type", func(t *testing.T) {
-		for name, index := range map[string]uint64{"a struct type": 0, "an index past the types": 1} {
-			fn := &types.Function{
-				Typ: &types.FunctionType{Returns: []types.Type{types.TypeAny()}},
-				Code: assemble(t, func(b *instr.Builder) {
-					b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, index).Emit(instr.RETURN)
-				})}
-			m := transform.Module{Types: []types.Type{types.NewStructType()}}
-			out, _, err := transform.Translate(m, nil, 1, fn, 0)
-			require.ErrorIs(t, err, transform.ErrUnsupported, name)
-			require.Nil(t, out, name)
-		}
+	anyType, get := types.TypeAny(), width(instr.LOCAL_GET, 0)
+
+	t.Run("ends the span in a fallback exit at a read of a reference", func(t *testing.T) {
+		requireSpanFallback(t, []types.Type{anyType}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_GET) }, get)
 	})
 
-	t.Run("declines a function holding a suspension", func(t *testing.T) {
+	t.Run("ends the span in a fallback exit at a read of an error", func(t *testing.T) {
+		requireSpanFallback(t, []types.Type{anyType}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.ERROR_GET) }, get)
+	})
+
+	t.Run("ends the span in a fallback exit at a read of a coroutine value", func(t *testing.T) {
+		requireSpanFallback(t, []types.Type{anyType}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.CORO_VALUE) }, get)
+	})
+
+	t.Run("ends the span in a fallback exit at an array read of no declared type", func(t *testing.T) {
+		requireSpanFallback(t, []types.Type{anyType}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET) }, get+width(instr.I32_CONST, 0))
+	})
+
+	t.Run("ends the span in a fallback exit at a struct read of no declared type", func(t *testing.T) {
+		requireSpanFallback(t, []types.Type{anyType}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET) }, get+width(instr.I32_CONST, 0))
+	})
+
+	t.Run("ends the span in a fallback exit at a map read of no declared type", func(t *testing.T) {
+		requireSpanFallback(t, []types.Type{anyType}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.MAP_GET) }, get+width(instr.I32_CONST, 0))
+	})
+
+	t.Run("ends the span in a fallback exit at an array of a count unknown until run time", func(t *testing.T) {
+		requireSpanFallback(t, []types.Type{types.TypeI32()}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_NEW, 0) }, 2*get)
+	})
+
+	t.Run("ends the span in a fallback exit at a closure of no known function", func(t *testing.T) {
+		requireSpanFallback(t, []types.Type{anyType}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.CLOSURE_NEW) }, get)
+	})
+
+	t.Run("ends the span in a fallback exit at a select of operands of two kinds", func(t *testing.T) {
+		requireSpanFallback(t, []types.Type{types.TypeI32(), types.TypeI64()}, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.SELECT)
+		}, 3*get)
+	})
+
+	t.Run("ends the span in a fallback exit at an operand of the wrong kind", func(t *testing.T) {
+		requireSpanFallback(t, []types.Type{anyType}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD) }, 2*get)
+	})
+
+	t.Run("falls back at a default array of a struct type instead of an array type", func(t *testing.T) {
 		fn := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeAny()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				allocate := b.Label()
+				b.Emit(instr.LOCAL_GET, 0).BrIf(allocate).Emit(instr.REF_NULL).Emit(instr.RETURN)
+				b.Bind(allocate).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.RETURN)
+			})}
+		m := transform.Module{Types: []types.Type{types.NewStructType()}}
+		out, _, err := transform.Translate(m, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.Contains(t, ssa.Format(out), " fallback\n")
+	})
+
+	t.Run("falls back at a default array of an index past the types instead of an array type", func(t *testing.T) {
+		fn := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeAny()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				allocate := b.Label()
+				b.Emit(instr.LOCAL_GET, 0).BrIf(allocate).Emit(instr.REF_NULL).Emit(instr.RETURN)
+				b.Bind(allocate).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 1).Emit(instr.RETURN)
+			})}
+		m := transform.Module{Types: []types.Type{types.NewStructType()}}
+		out, _, err := transform.Translate(m, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.Contains(t, ssa.Format(out), " fallback\n")
+	})
+
+	// Native work is what a return, a call, or a back edge counts; a unit
+	// without any can never pay for the fallback it ends in.
+	callee := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}}
+	idleModule := transform.Module{Constants: []types.Boxed{types.BoxRef(2)}, Objects: transform.Objects{2: {Function: callee}}}
+	idleFunction := func(t *testing.T, code func(b *instr.Builder)) *types.Function {
+		return &types.Function{
+			Typ:  &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeI32()}, Returns: []types.Type{types.TypeAny()}},
+			Code: assemble(t, code),
+		}
+	}
+
+	t.Run("declines a unit whose every path falls back before native work, a fallback at the entry instruction", func(t *testing.T) {
+		_, _, err := transform.Translate(idleModule, nil, 1, idleFunction(t, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_GET).Emit(instr.RETURN)
+		}), 0)
+		require.ErrorIs(t, err, transform.ErrUnsupported)
+	})
+
+	t.Run("declines a unit whose every path falls back before native work, a fallback on both edges of a branch", func(t *testing.T) {
+		_, _, err := transform.Translate(idleModule, nil, 1, idleFunction(t, func(b *instr.Builder) {
+			other := b.Label()
+			b.Emit(instr.LOCAL_GET, 1).BrIf(other)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_GET).Emit(instr.RETURN)
+			b.Bind(other).Emit(instr.LOCAL_GET, 0).Emit(instr.ERROR_GET).Emit(instr.RETURN)
+		}), 0)
+		require.ErrorIs(t, err, transform.ErrUnsupported)
+	})
+
+	t.Run("declines a unit whose every path falls back before native work, a tail call outside the translation", func(t *testing.T) {
+		_, _, err := transform.Translate(idleModule, nil, 1, idleFunction(t, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL)
+		}), 0)
+		require.ErrorIs(t, err, transform.ErrUnsupported)
+	})
+
+	t.Run("falls back in a unit that does native work first, a return on another path", func(t *testing.T) {
+		out, _, err := transform.Translate(idleModule, nil, 1, idleFunction(t, func(b *instr.Builder) {
+			other := b.Label()
+			b.Emit(instr.LOCAL_GET, 1).BrIf(other)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_GET).Emit(instr.RETURN)
+			b.Bind(other).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		}), 0)
+		require.NoError(t, err)
+		require.Contains(t, ssa.Format(out), " fallback\n")
+	})
+
+	t.Run("falls back in a unit that does native work first, a call before the fallback", func(t *testing.T) {
+		out, _, err := transform.Translate(idleModule, nil, 1, idleFunction(t, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.REF_GET).Emit(instr.RETURN)
+		}), 0)
+		require.NoError(t, err)
+		require.Contains(t, ssa.Format(out), " fallback\n")
+	})
+
+	t.Run("falls back in a unit that does native work first, a loop before the fallback", func(t *testing.T) {
+		out, _, err := transform.Translate(idleModule, nil, 1, idleFunction(t, func(b *instr.Builder) {
+			head := b.Label()
+			b.Bind(head).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.LOCAL_TEE, 1).BrIf(head)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_GET).Emit(instr.RETURN)
+		}), 0)
+		require.NoError(t, err)
+		require.Contains(t, ssa.Format(out), " fallback\n")
+	})
+
+	t.Run("declines a unit with a loop whose every iteration falls back", func(t *testing.T) {
+		_, _, err := transform.Translate(idleModule, nil, 1, idleFunction(t, func(b *instr.Builder) {
+			head, done := b.Label(), b.Label()
+			b.Bind(head).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_EQZ).BrIf(done)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_GET).Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.LOCAL_SET, 1).Br(head)
+			b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		}), 0)
+		require.ErrorIs(t, err, transform.ErrUnsupported)
+	})
+
+	t.Run("falls back in a loop that iterates natively on another path", func(t *testing.T) {
+		out, _, err := transform.Translate(idleModule, nil, 1, idleFunction(t, func(b *instr.Builder) {
+			head, next, done := b.Label(), b.Label(), b.Label()
+			b.Bind(head).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_EQZ).BrIf(done)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 5).Emit(instr.I32_NE).BrIf(next)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_GET).Emit(instr.DROP)
+			b.Bind(next).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.LOCAL_SET, 1).Br(head)
+			b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		}), 0)
+		require.NoError(t, err)
+		require.Contains(t, ssa.Format(out), " fallback\n")
+	})
+
+	t.Run("declines a loop header whose stack a back edge past a fallback reaches", func(t *testing.T) {
+		build := func(fallback bool) *types.Function {
+			return &types.Function{
+				Typ:    &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+				Locals: []types.Type{types.TypeI32()},
+				Code: assemble(t, func(b *instr.Builder) {
+					head, next, done := b.Label(), b.Label(), b.Label()
+					b.Emit(instr.I32_CONST, 0)
+					b.Bind(head)
+					b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_TEE, 1).Emit(instr.I32_CONST, 9).Emit(instr.I32_GE_S).BrIf(done)
+					if fallback {
+						b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 5).Emit(instr.I32_NE).BrIf(next)
+						b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_GET).Emit(instr.DROP)
+					}
+					b.Bind(next).Emit(instr.DROP).Emit(instr.I32_CONST, 1).Br(head)
+					b.Bind(done).Emit(instr.RETURN)
+				})}
+		}
+		head := instr.MustNew(instr.I32_CONST, 0).Width()
+
+		_, _, err := transform.Translate(transform.Module{}, nil, 1, build(true), head)
+		require.ErrorIs(t, err, transform.ErrUnsupported)
+		_, _, err = transform.Translate(transform.Module{}, nil, 1, build(true), 0)
+		require.NoError(t, err)
+		_, _, err = transform.Translate(transform.Module{}, nil, 1, build(false), head)
+		require.NoError(t, err)
+	})
+
+	t.Run("falls back at a resume", func(t *testing.T) {
+		drive := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				resume := b.Label()
+				b.Emit(instr.LOCAL_GET, 1).BrIf(resume).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+				b.Bind(resume).Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.RESUME).Emit(instr.DROP).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			})}
+		out, _, err := transform.Translate(transform.Module{}, nil, 1, drive, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(out))
+		ip := 2*instr.MustNew(instr.LOCAL_GET, 0).Width() + instr.MustNew(instr.BR_IF, 0).Width() + 2*instr.MustNew(instr.I32_CONST, 0).Width() + instr.MustNew(instr.RETURN).Width()
+		require.Contains(t, ssa.Format(out), fmt.Sprintf("ip=%d returns=1 stack=", ip))
+		require.Contains(t, ssa.Format(out), " fallback\n")
+	})
+
+	t.Run("declines a coroutine body", func(t *testing.T) {
+		body := &types.Function{
 			Typ:  &types.FunctionType{Returns: []types.Type{types.TypeI32()}},
 			Code: assemble(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.YIELD).Emit(instr.RETURN) })}
-		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
+		out, _, err := transform.Translate(transform.Module{}, nil, 1, body, 0)
 		require.ErrorIs(t, err, transform.ErrUnsupported)
 		require.Nil(t, out)
 	})
@@ -570,6 +768,133 @@ blk0: ()
 		require.Equal(t, []ssa.Type{ssa.TypeI64, ssa.TypeI64}, casts)
 	})
 
+	t.Run("translates br_on_cast_fail as a type test and a cast on its hit edge", func(t *testing.T) {
+		build := func(typ int) *types.Function {
+			return &types.Function{
+				Typ: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeI64()}},
+				Code: assemble(t, func(b *instr.Builder) {
+					slowA, slowB, over := b.Label(), b.Label(), b.Label()
+					b.Emit(instr.LOCAL_GET, 0).BrOnCastFail(uint64(typ), slowA)
+					b.Emit(instr.LOCAL_GET, 1).BrOnCastFail(uint64(typ), slowB)
+					b.Emit(instr.I64_ADD_OVF_S).BrIf(over).Emit(instr.RETURN)
+					b.Bind(over).Emit(instr.DROP).Emit(instr.I64_CONST, 0).Emit(instr.RETURN)
+					b.Bind(slowB).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.I64_CONST, 1).Emit(instr.RETURN)
+					b.Bind(slowA).Emit(instr.DROP).Emit(instr.I64_CONST, 2).Emit(instr.RETURN)
+				})}
+		}
+		m := transform.Module{Types: []types.Type{types.TypeI64(), types.NewStructType(types.NewStructField(types.TypeI32()))}}
+
+		out, _, err := transform.Translate(m, nil, 1, build(0), 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(out))
+
+		tested := map[ssa.Value]bool{}
+		var casts []ssa.Type
+		for b := range out.Len() {
+			for _, o := range out.Block(b).Operations {
+				switch o.Op {
+				case ssa.OpRefCastable:
+					tested[o.Results[0]] = true
+				case ssa.OpRefCast:
+					casts = append(casts, out.Type(o.Results[0]))
+				}
+			}
+		}
+		require.Equal(t, []ssa.Type{ssa.TypeI64, ssa.TypeI64}, casts)
+
+		var branches int
+		for b := range out.Len() {
+			term := out.Block(b).Terminator
+			if term.Term != ssa.TermBrIf || !tested[term.Args[0]] {
+				continue
+			}
+			branches++
+			// The hit edge enters the block that casts; the miss edge carries the operand as it was.
+			hit, miss := term.Edges[0], term.Edges[1]
+			require.Len(t, hit.Args, len(miss.Args))
+			require.Equal(t, ssa.TypeRef, out.Type(miss.Args[len(miss.Args)-1]))
+			require.Equal(t, ssa.TypeRef, out.Type(hit.Args[len(hit.Args)-1]))
+			cast := func(edge ssa.Edge) bool {
+				return slices.ContainsFunc(out.Block(edge.Block).Operations, func(o ssa.Operation) bool { return o.Op == ssa.OpRefCast })
+			}
+			require.True(t, cast(hit))
+			require.False(t, cast(miss))
+		}
+		require.Equal(t, 2, branches)
+	})
+
+	t.Run("translates br_on_cast_fail to a reference type as a test with no cast", func(t *testing.T) {
+		fn := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				test, miss := b.Label(), b.Label()
+				b.Emit(instr.LOCAL_GET, 1).BrIf(test).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+				b.Bind(test).Emit(instr.LOCAL_GET, 0).BrOnCastFail(0, miss)
+				b.Emit(instr.DROP).Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
+				b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 2).Emit(instr.RETURN)
+			})}
+		m := transform.Module{Types: []types.Type{types.NewStructType(types.NewStructField(types.TypeI32()))}}
+
+		out, _, err := transform.Translate(m, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(out))
+		require.Contains(t, ssa.Format(out), "ref.castable")
+		require.NotContains(t, ssa.Format(out), "ref.cast ")
+		require.NotContains(t, ssa.Format(out), " fallback\n")
+	})
+
+	t.Run("names the representation a reference type admits in the shape of its test", func(t *testing.T) {
+		structure := types.NewStructType(types.NewStructField(types.TypeI32()))
+		array, mapping, signature := types.NewArrayType(types.TypeAny()), types.NewMapType(types.TypeI32(), types.TypeI64()), &types.FunctionType{}
+		m := transform.Module{Types: []types.Type{structure, array, mapping, signature, types.TypeString(), types.TypeError(), types.TypeAny()}}
+		fn := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI1()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				for index := range m.Types {
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, uint64(index)).Emit(instr.DROP)
+				}
+				b.Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
+			})}
+
+		out, _, err := transform.Translate(m, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(out))
+
+		var forms []ssa.Form
+		var key types.Kind
+		for b := range out.Len() {
+			for _, o := range out.Block(b).Operations {
+				if o.Op == ssa.OpRefTest {
+					forms = append(forms, o.Shape.Form)
+					if o.Shape.Form == ssa.FormMap {
+						key = o.Shape.Key
+					}
+				}
+			}
+		}
+		require.Equal(t, []ssa.Form{ssa.FormStruct, ssa.FormArray, ssa.FormMap, ssa.FormSignature, ssa.FormString, ssa.FormError, ssa.FormAny}, forms)
+		require.Equal(t, types.KindI32, key)
+	})
+
+	t.Run("falls back at a br_on_cast_fail of an operand that is no reference", func(t *testing.T) {
+		fn := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				test, miss := b.Label(), b.Label()
+				b.Emit(instr.LOCAL_GET, 0).BrIf(test).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+				b.Bind(test).Emit(instr.LOCAL_GET, 0).BrOnCastFail(0, miss)
+				b.Emit(instr.DROP).Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
+				b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 2).Emit(instr.RETURN)
+			})}
+		m := transform.Module{Types: []types.Type{types.TypeI32()}}
+
+		out, _, err := transform.Translate(m, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(out))
+		require.Contains(t, ssa.Format(out), " fallback\n")
+		require.NotContains(t, ssa.Format(out), "ref.castable")
+	})
+
 	t.Run("boxes a scalar that joins a reference at a block param", func(t *testing.T) {
 		callee := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}}
 		fn := &types.Function{
@@ -755,7 +1080,9 @@ blk0: ()
 		fn := &types.Function{
 			Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
 			Code: assemble(t, func(b *instr.Builder) {
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL)
+				call := b.Label()
+				b.Emit(instr.LOCAL_GET, 0).BrIf(call).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+				b.Bind(call).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL)
 			})}
 		m := transform.Module{
 			Constants: []types.Boxed{types.BoxRef(2)},
@@ -767,10 +1094,17 @@ blk0: ()
 		require.Equal(t, `func 1:0
 blk0: ()
 	v1:i32 = load local[0]
-	v2:ref = const 2
-	ref.retain v2
-	v3:state = state {addr=1 base=0 ip=5 returns=1 stack=[v1, v2 owned]}
-	exit state v3
+	brif v1, blk1(), blk2()
+blk1: () <-- (blk0)
+	v2:i32 = load local[0]
+	v3:ref = const 2
+	ref.retain v3
+	v4:state = state {addr=1 base=0 ip=16 returns=1 stack=[v2, v3 owned]}
+	exit state v4 fallback
+blk2: () <-- (blk0)
+	v5:i32 = const 0
+	v6:state = state {addr=1 base=0 ip=10 returns=1 stack=[v5]}
+	return v5 state v6
 `, ssa.Format(out))
 	})
 
@@ -943,7 +1277,7 @@ blk6: () <-- (blk4)
 		require.Contains(t, ssa.Format(out), "addr=2 ")
 	})
 
-	t.Run("exits a tail call to a target whose own tail call names its callee through a slot", func(t *testing.T) {
+	t.Run("admits a tail target that falls back at its own tail call through a slot", func(t *testing.T) {
 		ping, pong := pingPong(t)
 		pong.Code = assemble(t, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.RETURN_CALL)
@@ -956,11 +1290,11 @@ blk6: () <-- (blk4)
 		require.NoError(t, err)
 		require.NotNil(t, out)
 		require.NoError(t, ssa.Verify(out))
-		require.Equal(t, []int{1}, members)
+		require.Equal(t, []int{1, 2}, members)
 		require.Contains(t, ssa.Format(out), "exit state")
 	})
 
-	t.Run("keeps a root that compiles when a tail target translates only as an exit", func(t *testing.T) {
+	t.Run("admits a tail target that translates only as a fallback exit", func(t *testing.T) {
 		ping, pong := pingPong(t)
 		pong.Code = assemble(t, func(b *instr.Builder) {
 			b.Emit(instr.REF_NULL).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.DROP)
@@ -974,7 +1308,7 @@ blk6: () <-- (blk4)
 		require.NoError(t, err)
 		require.NotNil(t, out)
 		require.NoError(t, ssa.Verify(out))
-		require.Equal(t, []int{1}, members)
+		require.Equal(t, []int{1, 2}, members)
 		require.Contains(t, ssa.Format(out), "exit state")
 	})
 
@@ -1036,7 +1370,9 @@ blk6: () <-- (blk4)
 			fns[i] = &types.Function{
 				Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
 				Code: assemble(t, func(b *instr.Builder) {
-					b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, uint64(next)).Emit(instr.RETURN_CALL)
+					call := b.Label()
+					b.Emit(instr.LOCAL_GET, 0).BrIf(call).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+					b.Bind(call).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, uint64(next)).Emit(instr.RETURN_CALL)
 				})}
 			objects[i+1] = transform.Object{Function: fns[i]}
 			constants = append(constants, types.BoxRef(i+1))
@@ -1055,7 +1391,9 @@ blk6: () <-- (blk4)
 		wide := &types.Function{
 			Typ: &types.FunctionType{Params: []types.Type{types.TypeI64()}, Returns: []types.Type{types.TypeI64()}}}
 		wide.Code = assemble(t, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL)
+			call := b.Label()
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_EQZ).BrIf(call).Emit(instr.I64_CONST, 0).Emit(instr.RETURN)
+			b.Bind(call).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL)
 		})
 		m := transform.Module{
 			Constants: []types.Boxed{types.BoxRef(1)},
@@ -1307,15 +1645,16 @@ blk4: () <-- (blk1)
 `, ip, uintptr(unsafe.Pointer(sig))), ssa.Format(out))
 	})
 
-	t.Run("declines a dynamic callee whose feedback shares no signature", func(t *testing.T) {
+	t.Run("falls back at a dynamic callee whose feedback shares no signature", func(t *testing.T) {
 		fn, ip := coldCallFunction(t)
 		profiles := transform.Profiles{1: {Callees: map[int]transform.Callee{ip: {}}}}
 		out, _, err := transform.Translate(transform.Module{}, profiles, 1, fn, 0)
-		require.ErrorIs(t, err, transform.ErrUnsupported)
-		require.Nil(t, out)
+		require.NoError(t, err)
+		require.Contains(t, ssa.Format(out), fmt.Sprintf("ip=%d returns=1 stack=[v2 owned]}", ip))
+		require.Contains(t, ssa.Format(out), " fallback\n")
 	})
 
-	t.Run("declines feedback naming no function", func(t *testing.T) {
+	t.Run("falls back at a call whose feedback names no function", func(t *testing.T) {
 		fn, ips := indirectRecursiveFib(t)
 		m := transform.Module{
 			Constants: []types.Boxed{types.BoxRef(1)},
@@ -1324,17 +1663,19 @@ blk4: () <-- (blk1)
 		profiles := transform.Profiles{1: {Callees: map[int]transform.Callee{ips[0]: {Function: 7}, ips[1]: {Function: 7}}}}
 
 		out, _, err := transform.Translate(m, profiles, 1, fn, 0)
-		require.ErrorIs(t, err, transform.ErrUnsupported)
-		require.Nil(t, out)
+		require.NoError(t, err)
+		require.True(t, strings.HasSuffix(ssa.Format(out), " fallback\n"))
 	})
 
-	t.Run("declines to speculate an owned callee", func(t *testing.T) {
+	t.Run("falls back at a call whose owned callee it cannot speculate", func(t *testing.T) {
 		b := instr.NewBuilder()
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.CALL).Emit(instr.RETURN)
+		call := b.Label()
+		b.Emit(instr.LOCAL_GET, 1).BrIf(call).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		b.Bind(call).Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.CALL).Emit(instr.RETURN)
 		code, err := b.Assemble()
 		require.NoError(t, err)
 		fn := &types.Function{
-			Typ:  &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+			Typ:  &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
 			Code: instr.Marshal(code),
 		}
 		ip := calls(fn.Code)[0]
@@ -1346,8 +1687,8 @@ blk4: () <-- (blk1)
 		profiles := transform.Profiles{0: {Callees: map[int]transform.Callee{ip: {Function: 1}}}}
 
 		out, _, err := transform.Translate(m, profiles, 0, fn, 0)
-		require.ErrorIs(t, err, transform.ErrUnsupported)
-		require.Nil(t, out)
+		require.NoError(t, err)
+		require.Contains(t, ssa.Format(out), " fallback\n")
 	})
 
 	t.Run("guards an i64 slot load against a heap-promoted value", func(t *testing.T) {
@@ -1578,6 +1919,31 @@ blk0: ()
 	return v4 state v6
 `, ssa.Format(out))
 	})
+}
+
+// requireSpanFallback requires Translate of a function that returns at once
+// when its last argument is zero, native work, and otherwise runs code, to end
+// its span in a fallback exit at ip past that return. params are the types of
+// the arguments code reads, ahead of the i32 it branches on.
+func requireSpanFallback(t *testing.T, params []types.Type, code func(b *instr.Builder), ip int) {
+	t.Helper()
+	fn := &types.Function{
+		Typ: &types.FunctionType{Params: append(slices.Clone(params), types.TypeI32()), Returns: []types.Type{types.TypeI32()}},
+		Code: assemble(t, func(b *instr.Builder) {
+			run := b.Label()
+			b.Emit(instr.LOCAL_GET, uint64(len(params))).BrIf(run).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			b.Bind(run)
+			code(b)
+			b.Emit(instr.DROP).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})}
+
+	out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
+	require.NoError(t, err)
+	require.NoError(t, ssa.Verify(out))
+	text := ssa.Format(out)
+	prefix := width(instr.LOCAL_GET, 0) + width(instr.BR_IF, 0) + width(instr.I32_CONST, 0) + width(instr.RETURN)
+	require.Contains(t, text, fmt.Sprintf("ip=%d returns=1 stack=", prefix+ip))
+	require.Contains(t, text, " fallback\n", text)
 }
 
 func TestBorrows(t *testing.T) {

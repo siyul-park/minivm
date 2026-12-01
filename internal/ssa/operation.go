@@ -48,6 +48,11 @@ type Terminator struct {
 	Source uint32
 	// Edges identify successor blocks and arguments.
 	Edges []Edge
+	// Fallback marks a TermExit taken where no speculation failed: the code
+	// the exit leaves for is simply not native, so no feedback can change it.
+	// The interpreter accounts it as jit.ClassFallback, which this package,
+	// below jit, cannot name.
+	Fallback bool
 }
 
 // Edge names a successor and its block arguments.
@@ -92,8 +97,13 @@ type Slot struct {
 // Captures upvals. An array.new_default or struct.new_default names the
 // declared type it allocates by a FormArray or FormStruct. A call whose
 // callee is unknown carries FormSignature: Type alone, the function type
-// every callee shares. A ref.test or ref.cast names the type it checks by
-// Index and that type's kind by Elem. The zero Shape is none.
+// every callee shares. A ref.test, ref.cast, or ref.castable names the type it
+// checks by Index, and a scalar type by its kind in Elem; a reference type is
+// its Form: FormArray (Elem the element kind, Type the *types.ArrayType),
+// FormMap (Key, Elem, and Type the *types.MapType), FormStruct, FormSignature
+// (the function type, which a *types.Function or *types.Closure admits),
+// FormString a types.String, FormError a *types.Error, and FormAny any; any
+// other reference type has FormNone. The zero Shape is none.
 type Shape struct {
 	// Form identifies the admitted representation.
 	Form Form
@@ -109,7 +119,7 @@ type Shape struct {
 	// Captures is the upvals count a FormClosure holds at least.
 	Captures int
 	// Index is the index of the declared type in the program's type table,
-	// for the FormArray or FormStruct an allocation names.
+	// for the FormArray or FormStruct an allocation, type test, or cast names.
 	Index int
 }
 
@@ -253,6 +263,7 @@ const (
 	OpRefIsNull
 	OpRefTest
 	OpRefCast
+	OpRefCastable
 
 	OpStringCmp
 	OpStringLen
@@ -321,6 +332,9 @@ const (
 	FormStruct
 	FormClosure
 	FormSignature
+	FormString
+	FormError
+	FormAny
 )
 
 const (
@@ -366,7 +380,7 @@ var opNames = [...]string{
 	OpFloatCeil: "float.ceil", OpFloatFloor: "float.floor", OpFloatTrunc: "float.trunc", OpFloatNearest: "float.nearest",
 	OpFloatCmp: "float.cmp", OpFloatFPExt: "float.fpext", OpFloatFPTrunc: "float.fptrunc",
 	OpFloatFPToSISat: "float.fptosi.sat", OpFloatFPToUISat: "float.fptoui.sat", OpFloatBitcast: "float.bitcast",
-	OpRefCmp: "ref.cmp", OpRefIsNull: "ref.is_null", OpRefTest: "ref.test", OpRefCast: "ref.cast",
+	OpRefCmp: "ref.cmp", OpRefIsNull: "ref.is_null", OpRefTest: "ref.test", OpRefCast: "ref.cast", OpRefCastable: "ref.castable",
 	OpStringCmp: "string.cmp", OpStringLen: "string.len",
 	OpArrayNewDefault: "array.new_default", OpArrayGet: "array.get", OpArraySet: "array.set", OpArrayLen: "array.len",
 	OpStructNewDefault: "struct.new_default", OpStructGet: "struct.get", OpStructSet: "struct.set",
@@ -401,6 +415,7 @@ var effects = map[Op]effect{
 	OpBox:              {writes: EffectHeap},
 	OpCall:             {reads: EffectGlobal | EffectUpval | EffectHeap, writes: EffectGlobal | EffectUpval | EffectHeap | EffectFrame | EffectBranch},
 	OpRefTest:          {reads: EffectHeap},
+	OpRefCastable:      {reads: EffectHeap},
 	OpRefCast:          {reads: EffectHeap, traps: true},
 	OpStringCmp:        {reads: EffectHeap},
 	OpStringLen:        {reads: EffectHeap},
@@ -460,6 +475,37 @@ func (o Operation) Pure() bool {
 	default:
 		return len(o.Results) > 0 && o.Reads() == 0 && o.Writes() == 0
 	}
+}
+
+// Uses returns every value o reads: its Args, the values its Frames keep, and
+// its State.
+func (o Operation) Uses() []Value {
+	values := append([]Value(nil), o.Args...)
+	for _, frame := range o.Frames {
+		for _, operand := range frame.Stack {
+			values = append(values, operand.Value)
+		}
+		for _, local := range frame.Locals {
+			values = append(values, local.Value)
+		}
+	}
+	if o.State != NoValue {
+		values = append(values, o.State)
+	}
+	return values
+}
+
+// Uses returns every value t reads: its Args, the Args of its Edges, and its
+// State.
+func (t Terminator) Uses() []Value {
+	values := append([]Value(nil), t.Args...)
+	for _, edge := range t.Edges {
+		values = append(values, edge.Args...)
+	}
+	if t.State != NoValue {
+		values = append(values, t.State)
+	}
+	return values
 }
 
 // Data reports whether o is a data operation: OpSelect, OpCall, or one of the
@@ -563,6 +609,12 @@ func (f Form) String() string {
 		return "closure"
 	case FormSignature:
 		return "signature"
+	case FormString:
+		return "string"
+	case FormError:
+		return "error"
+	case FormAny:
+		return "any"
 	default:
 		return "invalid"
 	}

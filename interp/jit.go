@@ -67,11 +67,16 @@ type hold struct {
 	ref, count int
 }
 
-// callout computes an allocating operation's new object from its operands,
-// args holding the deepest first, from code, the operation's bytecode. It is
-// the interpreter's own helper for the operation, which writes no reference
-// count of an operand (native code owns and releases each).
-type callout func(i *Interpreter, code []byte, args [3]types.Boxed) types.Value
+// callout serves an operation's bridge: serve computes its result word from
+// its operands, args holding the deepest first, from code, the operation's
+// bytecode, and a served exit costs price. An operation that allocates its
+// result adds it to the heap and returns its reference. serve is the
+// interpreter's own helper for the operation, which writes no reference count
+// of an operand (native code owns and releases each).
+type callout struct {
+	price int64
+	serve func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed
+}
 
 // shared contains the pool-shareable native runtime: Cache, Queue, and Module.
 // refs closes it after the last interpreter releases it.
@@ -109,6 +114,17 @@ const nativeStack = 1 << 20
 // budget is the work units between safepoints of an unmetered interpreter.
 const budget = 1 << 16
 
+// The ledger prices of a served exit (jit.Ledger.Charge), in jit.Scale units
+// of work; docs/jit-internals.md (Prices) derives them.
+const (
+	priceBridge   int64 = jit.Scale * 24 / 10
+	priceRelease  int64 = jit.Scale * 3 / 4
+	priceCall     int64 = jit.Scale * 7 / 2
+	priceCallout  int64 = jit.Scale * 7 / 4
+	priceCast     int64 = jit.Scale * 6 / 5
+	priceFallback int64 = jit.Scale * 72 / 10
+)
+
 const (
 	metricCompiles = "vm_jit_compiles_total"
 	metricEntries  = "vm_jit_entries_total"
@@ -138,33 +154,36 @@ var bridgeable = func() (out [256]bool) {
 	return out
 }()
 
-// callouts serve the bridges of allocating operations without a scratch
-// frame, operand retains, or a handler run.
+// callouts serve the bridges of allocating operations and of type tests and
+// casts without a scratch frame, operand retains, or a handler run.
 var callouts = [256]callout{
-	instr.STRING_CONCAT: func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Value {
-		return i.concat(args[0], args[1])
-	},
-	instr.STRING_NEW_UTF32: func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Value {
-		return i.text(args[0])
-	},
-	instr.STRING_ENCODE_UTF32: func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Value {
-		return i.runes(args[0])
-	},
-	instr.ARRAY_NEW_DEFAULT: func(i *Interpreter, code []byte, args [3]types.Boxed) types.Value {
-		return i.newArrayDefault(i.types[index(code)].(*types.ArrayType), args[0])
-	},
-	instr.STRUCT_NEW_DEFAULT: func(i *Interpreter, code []byte, _ [3]types.Boxed) types.Value {
-		return types.NewStruct(&i.heap, i.types[index(code)].(*types.StructType))
-	},
-	instr.MAP_NEW_DEFAULT: func(i *Interpreter, code []byte, args [3]types.Boxed) types.Value {
-		return i.newMapDefault(i.types[index(code)].(*types.MapType), args[0])
-	},
-	instr.ARRAY_SLICE: func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Value {
+	instr.STRING_CONCAT: {priceCallout, func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
+		return i.box(i.concat(args[0], args[1]))
+	}},
+	instr.STRING_NEW_UTF32: {priceCallout, func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
+		return i.box(i.text(args[0]))
+	}},
+	instr.STRING_ENCODE_UTF32: {priceCallout, func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
+		return i.box(i.runes(args[0]))
+	}},
+	instr.ARRAY_NEW_DEFAULT: {priceCallout, func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
+		return i.box(i.newArrayDefault(i.types[index(code)].(*types.ArrayType), args[0]))
+	}},
+	instr.STRUCT_NEW_DEFAULT: {priceCallout, func(i *Interpreter, code []byte, _ [3]types.Boxed) types.Boxed {
+		return i.box(types.NewStruct(&i.heap, i.types[index(code)].(*types.StructType)))
+	}},
+	instr.MAP_NEW_DEFAULT: {priceCallout, func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
+		return i.box(i.newMapDefault(i.types[index(code)].(*types.MapType), args[0]))
+	}},
+	instr.ARRAY_SLICE: {priceCallout, func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
 		if hosted(i.heap.At(args[0].Ref())) {
 			panic(ErrTypeMismatch)
 		}
-		return i.slice(args[0], int(args[1].I32()), int(args[2].I32()))
-	},
+		return i.box(i.slice(args[0], int(args[1].I32()), int(args[2].I32())))
+	}},
+	instr.REF_TEST:        {priceCast, testCallout},
+	instr.REF_CAST:        {priceCast, castCallout},
+	instr.BR_ON_CAST_FAIL: {priceCast, failCallout},
 }
 
 // hasJIT reports whether the host architecture has a JIT backend.
@@ -530,9 +549,10 @@ func (e *engine) quiesce() {
 // call raised past its native caller, which the caller re-raises once native
 // code has returned.
 //
-// Each exit costs the code by its class (jit.Class): a trap nothing; a guard
-// its refutation (judge); a bridge or call its price, charged to ledger before it is
-// served, which invalidates the code once its work no longer pays.
+// Each exit costs the code by its class (jit.Class): a trap nothing; a deopt
+// its refutation (judge); a fallback its price; a runtime exit its price,
+// charged to ledger before it is served. Either price invalidates the code
+// once its work no longer pays.
 func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *jit.Ledger, mark int64, start int, deopt func(*jit.Exit), refute func() bool) (ok, invalidate bool, fault any) {
 	ctx := e.ctx
 	for {
@@ -574,7 +594,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			trap = jit.Resume(ctx)
 		case jit.ExitRelease:
 
-			ledger.Charge(jit.ClassRelease)
+			ledger.Charge(priceRelease)
 			if ref := types.Boxed(ctx.Read(ctx.Level()-1, exit.Word)).Ref(); ref != 0 {
 				i.heap.Dec(ref)
 			}
@@ -582,37 +602,41 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			trap = jit.Resume(ctx)
 		case jit.ExitBridge, jit.ExitBox:
 			// Charged before serving: a deopt after a bridge would run the op
-			// twice.
-			var serve callout
-			class := jit.ClassBridge
-			if exit.Kind == jit.ExitBridge && callouts[exit.Code] != nil {
-				serve, class = callouts[exit.Code], jit.ClassCallout
+			// twice. A bridge the interpreter declines costs its fallback alone.
+			c, price := callouts[exit.Code], priceBridge
+			if exit.Kind != jit.ExitBridge {
+				c = callout{}
 			}
-			if !ledger.Charge(class) {
-				deopt(exit)
-				return false, true, nil
+			if c.serve != nil {
+				price = c.price
 			}
-			switch {
-			case serve != nil:
-				if !e.callout(i, exit, serve) {
-					class = jit.ClassTrap
+			class := jit.ClassRuntime
+			if exit.Kind == jit.ExitBridge && c.serve == nil {
+				class = e.classify(i, exit)
+			}
+			if class == jit.ClassRuntime {
+				if !ledger.Charge(price) {
+					deopt(exit)
+					return false, true, nil
 				}
-			case exit.Kind == jit.ExitBridge:
-				class = e.bridge(i, exit)
-			case !e.box(i, exit):
+				var served bool
+				switch {
+				case c.serve != nil:
+					served = e.callout(i, exit, c.serve)
+				case exit.Kind == jit.ExitBridge:
+					served = e.bridge(i, exit)
+				default:
+					served = e.box(i, exit)
+				}
+				if served {
+					e.sync(i)
+					trap = jit.Resume(ctx)
+					continue
+				}
 				class = jit.ClassTrap
 			}
-			switch class {
-			case jit.ClassBridge, jit.ClassCallout:
-				e.sync(i)
-				trap = jit.Resume(ctx)
-				continue
-			case jit.ClassTrap:
-				deopt(exit)
-				return false, false, nil
-			}
 			deopt(exit)
-			return false, e.policy.judge(entered, code, refute), nil
+			return false, e.policy.account(exit, class, entered, code, ledger, refute), nil
 		case jit.ExitCall:
 			ref := e.callee(ctx.Level()-1, exit)
 			if i.hook != nil {
@@ -626,9 +650,9 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			if !ok || !e.nests(i, exit, addr) {
 				deopt(exit)
 				e.replay(i, exit, ref)
-				return false, e.policy.judge(entered, code, refute), nil
+				return false, e.policy.account(exit, jit.ClassFallback, entered, code, ledger, refute), nil
 			}
-			if !e.policy.pending(addr) && !ledger.Charge(jit.ClassCall) {
+			if !e.policy.pending(addr) && !ledger.Charge(priceCall) {
 				deopt(exit)
 				e.replay(i, exit, ref)
 				return false, true, nil
@@ -641,10 +665,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			trap = jit.Resume(ctx)
 		default:
 			deopt(exit)
-			if exit.Trap {
-				return false, false, nil
-			}
-			return false, e.policy.reject(exit, entered, code, refute), nil
+			return false, e.policy.account(exit, exit.Class, entered, code, ledger, refute), nil
 		}
 	}
 }
@@ -706,34 +727,44 @@ func (e *engine) box(i *Interpreter, exit *jit.Exit) (ok bool) {
 	return true
 }
 
-// bridge runs exit's threaded handler once against its boxed operands and
-// reports the exit's class: jit.ClassBridge when native code resumes,
-// jit.ClassTrap when the op raised its trap or is a control transfer, and
-// jit.ClassGuard when it declined without running. It leaves native
-// registers untouched; asm.Resume restores them.
+// classify reports the class of a bridge exit: jit.ClassTrap for a control
+// transfer and jit.ClassFallback for an op the interpreter does not run, and
+// jit.ClassRuntime when bridge can run it: its handler admits the operands
+// (bridgeable), a frame is free, and no operand is a host view, whose
+// conversions are host code. It changes nothing.
+func (e *engine) classify(i *Interpreter, exit *jit.Exit) jit.Class {
+	switch {
+	case !bridgeable[exit.Code] && exit.Code.Writes(instr.Branch):
+		return jit.ClassTrap
+	case !bridgeable[exit.Code], i.fp >= len(i.frames):
+		return jit.ClassFallback
+	}
+	k := e.ctx.Level() - 1
+	m := exit.Frame
+	for _, o := range m.Stack[len(m.Stack)-exit.Pops:] {
+		if o.Value.Kind != types.KindRef {
+			continue
+		}
+		if v := fromWord(i, o.Value.Kind, e.ctx.Read(k, o.Value)); v.Kind() == types.KindRef && hosted(i.heap.At(v.Ref())) {
+			return jit.ClassFallback
+		}
+	}
+	return jit.ClassRuntime
+}
+
+// bridge runs exit's threaded handler once against its boxed operands, which
+// classify admitted, and reports whether it completed; false is the op's trap.
+// It leaves native registers untouched; asm.Resume restores them.
 //
-// A handler that panics declines: threaded code runs the op again after the
+// A handler that panics traps: threaded code runs the op again after the
 // deopt and reports its trap. Before running it, bridge saves each heap
 // operand and its count and retains every ref operand for the handler; on a
 // panic it releases each back to its saved count, whatever the handler
-// released or overwrote. A declined attempt can leave changed only heap and
+// released or overwrote. A trapped attempt can leave changed only heap and
 // count storage growth, stack slots above the frame, and i.frames[i.fp]:
 // bridgeable admits no handler that writes heap contents, allocates, or
-// retains anything but its operands before its last panic point. An operand
-// that is a host view declines before the handler runs, since its
-// conversions are host code.
-func (e *engine) bridge(i *Interpreter, exit *jit.Exit) jit.Class {
-	if !bridgeable[exit.Code] {
-
-		if exit.Code.Writes(instr.Branch) {
-			return jit.ClassTrap
-		}
-		return jit.ClassGuard
-	}
-	if i.fp >= len(i.frames) {
-		return jit.ClassGuard
-	}
-
+// retains anything but its operands before its last panic point.
+func (e *engine) bridge(i *Interpreter, exit *jit.Exit) bool {
 	ctx := e.ctx
 	k := ctx.Level() - 1
 	m := exit.Frame
@@ -749,13 +780,8 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) jit.Class {
 		if v.Kind() != types.KindRef {
 			continue
 		}
-
 		count := 0
 		if o.Value.Kind == types.KindRef {
-			if hosted(i.heap.At(v.Ref())) {
-				rollback(i, holds)
-				return jit.ClassGuard
-			}
 			count = i.heap.Count(v.Ref())
 		}
 		holds = append(holds, hold{ref: v.Ref(), count: count})
@@ -787,19 +813,16 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) jit.Class {
 		rollback(i, holds)
 	}
 	i.fr, i.sp = savedFr, savedSP
-	if !ok {
-		return jit.ClassTrap
-	}
-	return jit.ClassBridge
+	return ok
 }
 
 // callout serves exit, a bridge of an operation callouts serve with serve,
-// and reports whether it completed: it allocates serve's object and hands
-// native code its one reference through Context.Results. A panic (heap
-// exhaustion, or the operation's own fault) happens before anything is
-// published and leaves every operand's reference count as it was; threaded code runs
+// and reports whether it completed: it hands native code serve's result word
+// through Context.Results. A panic (heap exhaustion, or the operation's own
+// fault, a cast that misses included) happens before anything is published
+// and leaves every operand's reference count as it was; threaded code runs
 // the operation again and reports it.
-func (e *engine) callout(i *Interpreter, exit *jit.Exit, serve callout) (ok bool) {
+func (e *engine) callout(i *Interpreter, exit *jit.Exit, serve func(*Interpreter, []byte, [3]types.Boxed) types.Boxed) (ok bool) {
 	defer func() {
 		if recover() != nil {
 			ok = false
@@ -814,15 +837,14 @@ func (e *engine) callout(i *Interpreter, exit *jit.Exit, serve callout) (ok bool
 	}
 	code := i.function(m.Address).Code[m.IP:]
 	v := serve(i, code, args)
-	addr := i.heap.Add(v)
-	ctx.Results[0] = toWord(i, exit.Results[0], types.BoxRef(addr))
+	ctx.Results[0] = toWord(i, exit.Results[0], v)
 	switch exit.Code {
 	case instr.STRUCT_NEW_DEFAULT:
 		e.tcache.fill(i, index(code), 0)
 	case instr.ARRAY_NEW_DEFAULT:
 		e.tcache.fill(i, index(code), int(args[0].I32()))
 	case instr.ARRAY_SLICE:
-		i.window(addr, args[0], int(args[1].I32()), int(args[2].I32()))
+		i.window(v.Ref(), args[0], int(args[1].I32()), int(args[2].I32()))
 	}
 	return true
 }

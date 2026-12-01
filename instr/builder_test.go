@@ -187,6 +187,30 @@ func TestBuilder_BrIf(t *testing.T) {
 	})
 }
 
+func TestBuilder_BrOnCastFail(t *testing.T) {
+	t.Run("forward", func(t *testing.T) {
+		b := instr.NewBuilder()
+		end := b.Label()
+		b.BrOnCastFail(7, end).Emit(instr.NOP).Bind(end).Emit(instr.RETURN)
+
+		instrs, err := b.Assemble()
+		require.NoError(t, err)
+		require.Equal(t, instr.BR_ON_CAST_FAIL, instrs[0].Opcode())
+		require.Equal(t, uint64(7), instrs[0].Operand(0))
+		require.Equal(t, 1, instr.ParseI16(instrs[0], 3))
+	})
+
+	t.Run("zero label", func(t *testing.T) {
+		_, err := instr.NewBuilder().BrOnCastFail(0, instr.Label{}).Assemble()
+		require.ErrorIs(t, err, instr.ErrForeignLabel)
+	})
+
+	t.Run("foreign label", func(t *testing.T) {
+		_, err := instr.NewBuilder().BrOnCastFail(0, instr.NewBuilder().Label()).Assemble()
+		require.ErrorIs(t, err, instr.ErrForeignLabel)
+	})
+}
+
 func TestBuilder_BrTable(t *testing.T) {
 	t.Run("targets and default", func(t *testing.T) {
 		b := instr.NewBuilder()

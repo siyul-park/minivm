@@ -253,6 +253,13 @@ func TestVerify(t *testing.T) {
 		require.ErrorIs(t, ssa.Verify(b.Build()), ssa.ErrType)
 	})
 
+	t.Run("rejects a fallback on a terminator that does not exit", func(t *testing.T) {
+		b := ssa.New("f")
+		entry := b.Block()
+		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Fallback: true})
+		require.ErrorIs(t, ssa.Verify(b.Build()), ssa.ErrForm)
+	})
+
 	t.Run("rejects a guard with no interpreter state", func(t *testing.T) {
 		b := ssa.New("f")
 		entry := b.Block()

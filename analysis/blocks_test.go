@@ -105,6 +105,19 @@ func TestCFG_Run(t *testing.T) {
 		},
 		{
 			fn: types.NewFunctionBuilder(nil).Append(
+				instr.MustNew(instr.REF_NULL),
+				instr.MustNew(instr.BR_ON_CAST_FAIL, 0, 1),
+				instr.MustNew(instr.NOP),
+				instr.MustNew(instr.RETURN),
+			).MustBuild(),
+			blocks: []*analysis.BasicBlock{
+				{Start: 0, End: 6, Succs: []int{1, 2}},
+				{Start: 6, End: 7, Succs: []int{2}, Preds: []int{0}},
+				{Start: 7, End: 8, Preds: []int{0, 1}},
+			},
+		},
+		{
+			fn: types.NewFunctionBuilder(nil).Append(
 				instr.MustNew(instr.I32_CONST, 1),
 				instr.MustNew(instr.BR_IF, 5),
 				instr.MustNew(instr.I32_CONST, 2),

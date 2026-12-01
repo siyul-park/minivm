@@ -837,7 +837,7 @@ func TestNew(t *testing.T) {
 		require.Equal(t, jit.TrapDeopt, jit.Enter(code, ctx))
 		exit := exits[ctx.Exit()]
 		require.Equal(t, jit.ExitDeopt, exit.Kind)
-		require.True(t, exit.Trap)
+		require.Equal(t, jit.ClassTrap, exit.Class)
 	})
 
 	t.Run("retains a ref element a guarded array.get reads, through Context.RC", func(t *testing.T) {
@@ -1521,6 +1521,61 @@ func TestMachine_Lower(t *testing.T) {
 		rows = append(rows, target.LDI(target.X17, uint64(jit.Itab(value)))...)
 		return append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, miss))
 	}
+	// admit is a representation a reference type admits, as the machine reads
+	// it: the itab, and the offset of the declared type, noType when none.
+	type admit struct {
+		itab uintptr
+		typ  uintptr
+	}
+	const noType = ^uintptr(0)
+	// chain is the rows that test the heap object of the reference operand
+	// against each admit, ending in a branch to slow: the word's own tag first,
+	// branching to miss unless it is a reference.
+	chain := func(admits []admit, typ uintptr, miss, hit, slow asm.Label, next asm.Label) []asm.Instruction {
+		rows := []asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)}
+		rows = append(rows, target.LDI(target.X17, types.Tag(types.KindRef)>>49)...)
+		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, miss),
+			target.SBFX(vr(1), reg(ssa.TypeRef, 1), 0, 32), target.LSLI(vr(1), vr(1), 4),
+			target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
+			target.ADD(vr(1), target.X16, vr(1)),
+			target.LDR(target.X16, vr(1), 0))
+		for i, kind := range admits {
+			rows = append(rows, target.LDI(target.X17, uint64(kind.itab))...)
+			rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, next+asm.Label(i)))
+			if kind.typ == noType {
+				rows = append(rows, target.BLabel(hit))
+				continue
+			}
+			rows = append(rows, target.LDR(target.X16, vr(1), int16(jit.OffsetData)), target.LDR(target.X16, target.X16, int16(kind.typ)))
+			rows = append(rows, target.LDI(target.X17, uint64(typ))...)
+			rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, hit), target.BLabel(slow))
+		}
+		return rows
+	}
+	// reference is the rows of a type test of the reference operand into dst:
+	// 1 on a hit, 0 on a miss, and, unless the itab decides, the interpreter's
+	// serve, which resumes at done. next is the label of the first admit's
+	// successor.
+	reference := func(dst asm.Reg, admits []admit, typ uintptr, next, slow, done asm.Label, decisive bool) []asm.Instruction {
+		hit, miss := asm.Label(2), asm.Label(3)
+		end := slow
+		if decisive {
+			end = miss
+		}
+		rows := append(chain(admits, typ, miss, hit, slow, next), target.BLabel(end))
+		return append(rows, target.LDI(dst, 1)[0], target.BLabel(done), target.LDI(dst, 0)[0])
+	}
+	// castRows is reference for a cast, which moves the word to dst on a hit
+	// and traps on a miss.
+	castRows := func(dst, src asm.Reg, admits []admit, typ uintptr, slow, done asm.Label) []asm.Instruction {
+		hit, miss := asm.Label(2), asm.Label(3)
+		rows := append(chain(admits, typ, miss, hit, slow, asm.Label(6)), target.BLabel(slow))
+		return append(rows, target.MOV(dst, src), target.BLabel(done), target.BLabel(slow))
+	}
+	castStruct := ssa.Shape{Form: ssa.FormStruct, Elem: types.KindRef, Index: 3, Type: uintptr(unsafe.Pointer(types.NewStructType(types.NewStructField(types.TypeI32()))))}
+	castMap := ssa.Shape{Form: ssa.FormMap, Key: types.KindI32, Elem: types.KindI32, Index: 3, Type: uintptr(unsafe.Pointer(types.NewMapType(types.TypeI32(), types.TypeI32())))}
+	castFunc := ssa.Shape{Form: ssa.FormSignature, Elem: types.KindRef, Index: 3, Type: uintptr(unsafe.Pointer(&types.FunctionType{}))}
+	castArray := ssa.Shape{Form: ssa.FormArray, Elem: types.KindRef, Index: 3, Type: uintptr(unsafe.Pointer(types.NewArrayType(types.TypeAny())))}
 	local := func(i int) ssa.Slot { return ssa.Slot{Space: ssa.SpaceLocal, Index: i} }
 	globals := asm.NewVReg(-2, asm.RegTypeInt, asm.Width64)
 	old := asm.NewVReg(-3, asm.RegTypeInt, asm.Width64)
@@ -2782,11 +2837,11 @@ func TestMachine_Lower(t *testing.T) {
 			op:   ssa.Operation{Op: ssa.OpStructNewDefault, Shape: ssa.Shape{Form: ssa.FormStruct, Index: binIndex}, Results: []ssa.Value{1}},
 			rows: []asm.Instruction{
 				target.LDR(vr(1), arm64.Ctx, int16(jit.OffsetBins)),
-				target.LDR(vr(2), vr(1), int16(3*jit.Classes*int(jit.SizeofBin)+int(jit.OffsetBinN))),
+				target.LDR(vr(2), vr(1), int16(3*jit.Sizes*int(jit.SizeofBin)+int(jit.OffsetBinN))),
 				target.CBZLabel(vr(2), exit),
 				target.SUBI(vr(2), vr(2), 1),
-				target.STR(vr(2), vr(1), int16(3*jit.Classes*int(jit.SizeofBin)+int(jit.OffsetBinN))),
-				target.LDR(vr(3), vr(1), int16(3*jit.Classes*int(jit.SizeofBin))),
+				target.STR(vr(2), vr(1), int16(3*jit.Sizes*int(jit.SizeofBin)+int(jit.OffsetBinN))),
+				target.LDR(vr(3), vr(1), int16(3*jit.Sizes*int(jit.SizeofBin))),
 				target.LSLI(vr(4), vr(2), 3), target.ADD(vr(4), vr(3), vr(4)),
 				target.LDR(reg(ssa.TypeRef, 1), vr(4), 0),
 			},
@@ -2798,7 +2853,7 @@ func TestMachine_Lower(t *testing.T) {
 			op:   ssa.Operation{Op: ssa.OpStructNewDefault, Shape: ssa.Shape{Form: ssa.FormStruct, Index: farIndex}, Results: []ssa.Value{1}},
 			rows: func() []asm.Instruction {
 				rows := []asm.Instruction{target.LDR(vr(1), arm64.Ctx, int16(jit.OffsetBins))}
-				rows = append(rows, target.LDI(target.X16, uint64(5000*jit.Classes*int(jit.SizeofBin)))...)
+				rows = append(rows, target.LDI(target.X16, uint64(5000*jit.Sizes*int(jit.SizeofBin)))...)
 				return append(rows,
 					target.ADD(vr(1), vr(1), target.X16),
 					target.LDR(vr(2), vr(1), int16(jit.OffsetBinN)),
@@ -2819,17 +2874,17 @@ func TestMachine_Lower(t *testing.T) {
 			rows: []asm.Instruction{
 				target.LDR(vr(1), arm64.Ctx, int16(jit.OffsetBins)),
 				target.SXTW(vr(4), reg(i32, 2)),
-				target.LDI(target.X17, jit.Classes-1)[0], target.CMPI(vr(4), jit.Classes-1),
+				target.LDI(target.X17, jit.Sizes-1)[0], target.CMPI(vr(4), jit.Sizes-1),
 				target.CSEL(vr(6), vr(4), target.X17, target.CondCC),
 				target.LDI(target.X16, uint64(jit.SizeofBin))[0], target.MADD(vr(1), vr(6), target.X16, vr(1)),
-				target.LDR(vr(2), vr(1), int16(3*jit.Classes*int(jit.SizeofBin)+int(jit.OffsetBinN))),
+				target.LDR(vr(2), vr(1), int16(3*jit.Sizes*int(jit.SizeofBin)+int(jit.OffsetBinN))),
 				target.CBZLabel(vr(2), exit),
-				target.LDR(vr(5), vr(1), int16(3*jit.Classes*int(jit.SizeofBin)+int(jit.OffsetBinLen))),
+				target.LDR(vr(5), vr(1), int16(3*jit.Sizes*int(jit.SizeofBin)+int(jit.OffsetBinLen))),
 				target.CMP(vr(4), vr(5)),
 				target.BCondLabel(target.OpBNE, exit),
 				target.SUBI(vr(2), vr(2), 1),
-				target.STR(vr(2), vr(1), int16(3*jit.Classes*int(jit.SizeofBin)+int(jit.OffsetBinN))),
-				target.LDR(vr(3), vr(1), int16(3*jit.Classes*int(jit.SizeofBin))),
+				target.STR(vr(2), vr(1), int16(3*jit.Sizes*int(jit.SizeofBin)+int(jit.OffsetBinN))),
+				target.LDR(vr(3), vr(1), int16(3*jit.Sizes*int(jit.SizeofBin))),
 				target.LSLI(vr(7), vr(2), 3), target.ADD(vr(7), vr(3), vr(7)),
 				target.LDR(reg(ssa.TypeRef, 1), vr(7), 0),
 			},
@@ -2841,11 +2896,11 @@ func TestMachine_Lower(t *testing.T) {
 			op:   ssa.Operation{Op: ssa.OpArrayNewDefault, Shape: ssa.Shape{Form: ssa.FormArray, Index: farIndex}, Args: []ssa.Value{2}, Results: []ssa.Value{1}},
 			rows: func() []asm.Instruction {
 				rows := []asm.Instruction{target.LDR(vr(1), arm64.Ctx, int16(jit.OffsetBins))}
-				rows = append(rows, target.LDI(target.X16, uint64(5000*jit.Classes*int(jit.SizeofBin)))...)
+				rows = append(rows, target.LDI(target.X16, uint64(5000*jit.Sizes*int(jit.SizeofBin)))...)
 				return append(rows,
 					target.ADD(vr(1), vr(1), target.X16),
 					target.SXTW(vr(4), reg(i32, 2)),
-					target.LDI(target.X17, jit.Classes-1)[0], target.CMPI(vr(4), jit.Classes-1),
+					target.LDI(target.X17, jit.Sizes-1)[0], target.CMPI(vr(4), jit.Sizes-1),
 					target.CSEL(vr(6), vr(4), target.X17, target.CondCC),
 					target.LDI(target.X16, uint64(jit.SizeofBin))[0], target.MADD(vr(1), vr(6), target.X16, vr(1)),
 					target.LDR(vr(2), vr(1), int16(jit.OffsetBinN)),
@@ -3070,6 +3125,115 @@ func TestMachine_Lower(t *testing.T) {
 			name: "ref.test declines an operand that is not a ref",
 			regs: regs{1: i32, 2: ssa.TypeI1},
 			op:   ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Elem: types.KindI32, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+		},
+		{
+			name:  "ref.test of a struct type hits on its itab and declared type, misses on a word that is no reference, and serves any other object",
+			regs:  regs{1: ssa.TypeRef, 2: ssa.TypeI1},
+			op:    ssa.Operation{Op: ssa.OpRefTest, Shape: castStruct, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			rows:  reference(reg(ssa.TypeI1, 2), []admit{{jit.Itab((*types.Struct)(nil)), jit.OffsetStructTyp}}, castStruct.Type, asm.Label(6), exit, resume, false),
+			lower: true,
+		},
+		{
+			name:  "ref.castable of a map type hits on its itab and declared type",
+			regs:  regs{1: ssa.TypeRef, 2: ssa.TypeI1},
+			op:    ssa.Operation{Op: ssa.OpRefCastable, Shape: castMap, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			rows:  reference(reg(ssa.TypeI1, 2), []admit{{jit.Itab((*types.Map)(nil)), jit.OffsetMapTyp}}, castMap.Type, asm.Label(6), exit, resume, false),
+			lower: true,
+		},
+		{
+			name: "ref.test of a function type admits a function and a closure, each by its own declared type",
+			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1},
+			op:   ssa.Operation{Op: ssa.OpRefTest, Shape: castFunc, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			rows: reference(reg(ssa.TypeI1, 2), []admit{
+				{jit.Itab((*types.Function)(nil)), jit.OffsetFunctionTyp},
+				{jit.Itab((*types.Closure)(nil)), jit.OffsetClosureTyp},
+			}, castFunc.Type, asm.Label(6), exit, resume, false),
+			lower: true,
+		},
+		{
+			name: "ref.test of an array type of references admits an array by its declared type",
+			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1},
+			op:   ssa.Operation{Op: ssa.OpRefTest, Shape: castArray, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			rows: reference(reg(ssa.TypeI1, 2), []admit{
+				{jit.Itab((*types.Array)(nil)), jit.OffsetArrayTyp},
+			}, castArray.Type, asm.Label(6), exit, resume, false),
+			lower: true,
+		},
+		{
+			name: "ref.test of an array type of any admits an array by its declared type alone, with no itab-only entry",
+			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1},
+			op:   ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindAny, Index: 3, Type: castArray.Type}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			rows: reference(reg(ssa.TypeI1, 2), []admit{
+				{jit.Itab((*types.Array)(nil)), jit.OffsetArrayTyp},
+			}, castArray.Type, asm.Label(6), exit, resume, false),
+			lower: true,
+		},
+		{
+			name: "ref.test of an array type of a scalar admits the typed array of its kind by itab alone, and an array by declared type",
+			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1},
+			op:   ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32, Index: 3, Type: castArray.Type}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			rows: reference(reg(ssa.TypeI1, 2), []admit{
+				{jit.Itab(types.TypedArray[int32](nil)), noType},
+				{jit.Itab((*types.Array)(nil)), jit.OffsetArrayTyp},
+			}, castArray.Type, asm.Label(6), exit, resume, false),
+			lower: true,
+		},
+		{
+			name:  "ref.test of the string type is decided by the itab of a String alone",
+			regs:  regs{1: ssa.TypeRef, 2: ssa.TypeI1},
+			op:    ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Form: ssa.FormString, Elem: types.KindRef, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			rows:  reference(reg(ssa.TypeI1, 2), []admit{{jit.Itab(types.String("")), noType}}, 0, asm.Label(6), exit, asm.Label(5), true),
+			lower: true,
+		},
+		{
+			name:  "ref.castable of the error type is decided by the itab of an Error alone",
+			regs:  regs{1: ssa.TypeRef, 2: ssa.TypeI1},
+			op:    ssa.Operation{Op: ssa.OpRefCastable, Shape: ssa.Shape{Form: ssa.FormError, Elem: types.KindRef, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			rows:  reference(reg(ssa.TypeI1, 2), []admit{{jit.Itab((*types.Error)(nil)), noType}}, 0, asm.Label(6), exit, asm.Label(5), true),
+			lower: true,
+		},
+		{
+			name:  "ref.cast of a struct type keeps the word of a hit, traps on a miss, and serves any other object",
+			regs:  regs{1: ssa.TypeRef, 2: ssa.TypeRef},
+			op:    ssa.Operation{Op: ssa.OpRefCast, Shape: castStruct, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			rows:  castRows(reg(ssa.TypeRef, 2), reg(ssa.TypeRef, 1), []admit{{jit.Itab((*types.Struct)(nil)), jit.OffsetStructTyp}}, castStruct.Type, exit, resume),
+			lower: true,
+		},
+		{
+			name:  "ref.cast of the string type keeps the word of a String and traps on any other word, which its itab decides",
+			regs:  regs{1: ssa.TypeRef, 2: ssa.TypeRef},
+			op:    ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Form: ssa.FormString, Elem: types.KindRef, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			rows:  append(chain([]admit{{jit.Itab(types.String("")), noType}}, 0, asm.Label(3), asm.Label(2), asm.Label(4), asm.Label(6)), target.BLabel(asm.Label(3)), target.MOV(reg(ssa.TypeRef, 2), reg(ssa.TypeRef, 1)), target.BLabel(asm.Label(5)), target.BLabel(exit)),
+			lower: true,
+		},
+		{
+			name:  "ref.castable of any is 1 for every word",
+			regs:  regs{1: ssa.TypeRef, 2: ssa.TypeI1},
+			op:    ssa.Operation{Op: ssa.OpRefCastable, Shape: ssa.Shape{Form: ssa.FormAny, Elem: types.KindRef, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			rows:  target.LDI(reg(ssa.TypeI1, 2), 1),
+			lower: true,
+		},
+		{
+			name:  "ref.cast of any keeps every word",
+			regs:  regs{1: ssa.TypeRef, 2: ssa.TypeRef},
+			op:    ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Form: ssa.FormAny, Elem: types.KindRef, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			rows:  []asm.Instruction{target.MOV(reg(ssa.TypeRef, 2), reg(ssa.TypeRef, 1))},
+			lower: true,
+		},
+		{
+			name: "ref.test of any is left to the interpreter, which tells null from every other word",
+			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1},
+			op:   ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Form: ssa.FormAny, Elem: types.KindRef, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+		},
+		{
+			name: "ref.castable declines a reference type it does not recognize",
+			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1},
+			op:   ssa.Operation{Op: ssa.OpRefCastable, Shape: ssa.Shape{Elem: types.KindRef, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+		},
+		{
+			name: "ref.castable declines an operand that is not a ref",
+			regs: regs{1: i32, 2: ssa.TypeI1},
+			op:   ssa.Operation{Op: ssa.OpRefCastable, Shape: castStruct, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
 		},
 	}...)
 

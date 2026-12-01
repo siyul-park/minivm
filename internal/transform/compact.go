@@ -90,7 +90,7 @@ func scan(codes [][]byte, visit func(pool int, inst instr.Instruction)) {
 			switch inst.Opcode() {
 			case instr.CONST_GET:
 				pool = poolConst
-			case instr.REF_TEST, instr.REF_CAST,
+			case instr.REF_TEST, instr.REF_CAST, instr.BR_ON_CAST_FAIL,
 				instr.ARRAY_NEW, instr.ARRAY_NEW_DEFAULT,
 				instr.STRUCT_NEW, instr.STRUCT_NEW_DEFAULT,
 				instr.MAP_NEW, instr.MAP_NEW_DEFAULT:

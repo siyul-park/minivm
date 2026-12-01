@@ -30,6 +30,8 @@ const (
 	OffsetStringLen = unsafe.Sizeof(uintptr(0))
 
 	OffsetStructTyp        = unsafe.Offsetof(types.Struct{}.Typ)
+	OffsetArrayTyp         = unsafe.Offsetof(types.Array{}.Typ)
+	OffsetFunctionTyp      = unsafe.Offsetof(types.Function{}.Typ)
 	OffsetStructTypeFields = unsafe.Offsetof(types.StructType{}.Fields)
 	SizeofStructField      = unsafe.Sizeof(types.StructField{})
 	OffsetStructFieldKind  = unsafe.Offsetof(types.StructField{}.Kind)

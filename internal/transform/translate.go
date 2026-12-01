@@ -100,11 +100,14 @@ type activation struct {
 }
 
 // reach is what analysis learned: the facts live at each span's entry, which
-// spans were reached, the tail call targets it proved, and, per tail span
-// whose call loops, the member span it jumps to.
+// spans were reached and which of those end in an exit, a fallback one or
+// not, the tail call targets it proved, and, per tail span whose call loops,
+// the member span it jumps to.
 type reach struct {
 	states []facts
 	seen   []bool
+	exits  []bool
+	falls  []bool
 	proofs []proof
 	jumps  map[int]int
 }
@@ -130,7 +133,11 @@ var (
 // newTranslation), and returns the addresses of those functions, root
 // first: the code depends on each one's profile.
 // It returns ErrEntry for a non-block entry and ErrUnsupported for code it
-// does not express.
+// does not express: a coroutine body, whose CALL yields a handle that native
+// code entering the function would not, a unit that does no native work
+// before it falls back (idle), and a unit with a loop whose every iteration
+// falls back (cuts). Any other instruction it cannot translate ends its span
+// in a fallback exit.
 func Translate(module Module, profiles Profiles, address int, function *types.Function, entry int) (*ssa.Function, []int, error) {
 	if function == nil || len(function.Code) == 0 {
 		return nil, nil, fmt.Errorf("%w: no code", ErrUnsupported)
@@ -138,6 +145,9 @@ func Translate(module Module, profiles Profiles, address int, function *types.Fu
 	blocks, err := analysis.Blocks(function)
 	if err != nil {
 		return nil, nil, err
+	}
+	if analysis.HasYield(function) {
+		return nil, nil, fmt.Errorf("%w: coroutine body", ErrUnsupported)
 	}
 	spans, at := split(function.Code, blocks)
 	root, ok := at[entry]
@@ -159,14 +169,23 @@ func Translate(module Module, profiles Profiles, address int, function *types.Fu
 		if !reached.seen[root] {
 			return nil, nil, fmt.Errorf("%w: entry %d unreached", ErrUnsupported, entry)
 		}
+		if !t.covers(reached, root) {
+			return nil, nil, fmt.Errorf("%w: entry %d stack facts", ErrUnsupported, entry)
+		}
 		reached, ok = t.analyze(root, reached.states[root].owning())
 		if !ok {
 			return nil, nil, fmt.Errorf("%w: analysis at entry %d", ErrUnsupported, entry)
 		}
 	}
+	if t.cuts(reached) {
+		return nil, nil, fmt.Errorf("%w: a loop that falls back on every iteration", ErrUnsupported)
+	}
 	built := t.build(reached, root)
 	if built == nil {
 		return nil, nil, fmt.Errorf("%w: operation", ErrUnsupported)
+	}
+	if idle(built) {
+		return nil, nil, fmt.Errorf("%w: no native work before a fallback", ErrUnsupported)
 	}
 	if len(built.Pred(0)) > 0 {
 		built = rotate(built)
@@ -275,7 +294,7 @@ func newTranslation(m Module, root activation, spans []span, profiles Profiles) 
 			continue
 		}
 		spans, _ := split(target.function.Code, blocks)
-		if spans[0].start != 0 || slices.ContainsFunc(spans, func(s span) bool { return s.suspend }) {
+		if spans[0].start != 0 {
 			continue
 		}
 		act := activation{function: target.function, address: target.address, slots: target.function.Declared(), profile: profiles.Of(target.address)}
@@ -292,13 +311,12 @@ func newTranslation(m Module, root activation, spans []span, profiles Profiles) 
 }
 
 // admits reports whether target can share the root's frame: a plain function
-// (no captures, so no upvals, and no handlers) with code, and the root's
-// parameters, slots and results, so every slot-typed fact stays valid across
-// the jump. Coroutine bodies never get here: they hold YIELD or RESUME,
-// which newTranslation checks on the spans.
+// (no captures, so no upvals, and no handlers, and not a coroutine body, which
+// Translate declines) with code, and the root's parameters, slots and results,
+// so every slot-typed fact stays valid across the jump.
 func (t *translation) admits(target *types.Function) bool {
 	root := t.acts[0].function
-	return target.Typ != nil && len(target.Code) > 0 && len(target.Captures) == 0 && len(target.Handlers) == 0 &&
+	return target.Typ != nil && len(target.Code) > 0 && len(target.Captures) == 0 && len(target.Handlers) == 0 && !analysis.HasYield(target) &&
 		len(target.Typ.Params) == len(root.Typ.Params) &&
 		slices.EqualFunc(target.Declared(), t.acts[0].slots, types.Type.Equals) &&
 		slices.EqualFunc(target.Typ.Returns, root.Typ.Returns, types.Type.Equals)
@@ -324,7 +342,7 @@ func (t *translation) add(act activation, spans []span) {
 // call's span continues into the first span of the member it loops to,
 // found as it is translated.
 func (t *translation) analyze(root int, in facts) (reach, bool) {
-	r := reach{states: make([]facts, len(t.spans)), seen: make([]bool, len(t.spans)), jumps: map[int]int{}}
+	r := reach{states: make([]facts, len(t.spans)), seen: make([]bool, len(t.spans)), exits: make([]bool, len(t.spans)), falls: make([]bool, len(t.spans)), jumps: map[int]int{}}
 	r.seen[root] = true
 	r.states[root] = in
 	work := []int{root}
@@ -342,6 +360,7 @@ func (t *translation) analyze(root int, in facts) (reach, bool) {
 			r.jumps[id] = w.jump
 		}
 		if term.Term == ssa.TermExit {
+			r.exits[id], r.falls[id] = true, term.Fallback
 			continue
 		}
 		exit := facts{stack: make([]fact, len(w.stack)), closures: w.closures}
@@ -377,8 +396,82 @@ func (t *translation) transfer(s span, in facts) (*walker, ssa.Terminator, bool)
 	if !ok {
 		return nil, ssa.Terminator{}, false
 	}
-	term, ok := w.translate(s)
-	return w, term, ok
+	return w, w.translate(s), true
+}
+
+// covers reports whether the operand facts r found at root hold however the
+// interpreter reaches it. Analysis flows nothing past an exit, but the
+// interpreter runs on from one, so a span that exits or that analysis never
+// reached may bring root operands r never merged. Locals need no check: their
+// facts are their declared types, and an OSR entry knows no closure (owning).
+func (t *translation) covers(r reach, root int) bool {
+	if len(r.states[root].stack) == 0 {
+		return true
+	}
+	preds := make([][]int, len(t.spans))
+	for id, s := range t.spans {
+		for _, succ := range s.flow {
+			preds[succ] = append(preds[succ], id)
+		}
+	}
+	visited := make([]bool, len(t.spans))
+	work := []int{root}
+	for len(work) > 0 {
+		id := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, pred := range preds[id] {
+			if visited[pred] {
+				continue
+			}
+			if !r.seen[pred] || r.exits[pred] {
+				return false
+			}
+			visited[pred] = true
+			work = append(work, pred)
+		}
+	}
+	return true
+}
+
+// cuts reports whether a loop r reached iterates only past a fallback exit:
+// every path from its header back to it ends in one. Each entry would then
+// hand the rest of the loop to the interpreter, whose materialized frames run
+// unfused threaded code without observers, slower than the fused code a
+// declined unit leaves the loop in. A deopt exit does not cut a loop: the
+// feedback it records lets a recompile run past it.
+func (t *translation) cuts(r reach) bool {
+	returns := func(header int, stop []bool) bool {
+		visited := make([]bool, len(t.spans))
+		work := []int{header}
+		for len(work) > 0 {
+			id := work[len(work)-1]
+			work = work[:len(work)-1]
+			if stop[id] {
+				continue
+			}
+			for _, succ := range r.flow(t.spans[id], id) {
+				if succ == header {
+					return true
+				}
+				if !visited[succ] {
+					visited[succ] = true
+					work = append(work, succ)
+				}
+			}
+		}
+		return false
+	}
+	none := make([]bool, len(t.spans))
+	for header, s := range t.spans {
+		// A loop's header is the target of a branch at or after it.
+		backward := slices.ContainsFunc(t.spans, func(pred span) bool {
+			return pred.act == s.act && pred.start >= s.start && slices.Contains(pred.flow, header)
+		})
+		if r.seen[header] && backward && returns(header, none) && !returns(header, r.falls) {
+			return true
+		}
+	}
+	return false
 }
 
 // build emits the spans r reached, in the order a walk from root over their
@@ -411,10 +504,7 @@ func (t *translation) build(r reach, root int) *ssa.Function {
 		if !ok {
 			return nil
 		}
-		term, ok := w.translate(t.spans[id])
-		if !ok {
-			return nil
-		}
+		term := w.translate(t.spans[id])
 		if term.Term != ssa.TermExit {
 			if term.Edges, ok = w.edges(r.succs(t.spans[id], id), r.states, ids); !ok {
 				return nil
@@ -423,6 +513,31 @@ func (t *translation) build(r reach, root int) *ssa.Function {
 		b.Term(ids[id], term)
 	}
 	return b.Build()
+}
+
+// idle reports whether f does no native work before it leaves, and leaves only
+// by fallbacks: no path returns, completes, calls, or takes a back edge, which
+// are the work units a ledger credits, so nothing could pay for its exits. A
+// deopt exit keeps f: the feedback it records lets a recompile run further.
+func idle(f *ssa.Function) bool {
+	order := graph.Order(f)
+	at := make([]int, f.Len())
+	for i, block := range order {
+		at[block] = i
+	}
+	for _, block := range order {
+		if slices.ContainsFunc(f.Block(block).Operations, func(o ssa.Operation) bool { return o.Op == ssa.OpCall }) {
+			return false
+		}
+		term := f.Block(block).Terminator
+		if term.Term == ssa.TermReturn || term.Term == ssa.TermComplete || term.Term == ssa.TermExit && !term.Fallback {
+			return false
+		}
+		if slices.ContainsFunc(f.Succ(block), func(succ int) bool { return at[succ] <= at[block] }) {
+			return false
+		}
+	}
+	return true
 }
 
 func (a activation) returns() int {

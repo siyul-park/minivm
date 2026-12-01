@@ -48,6 +48,8 @@ func TestHeap_Layout(t *testing.T) {
 	t.Run("pins object headers", func(t *testing.T) {
 		require.Equal(t, uintptr(8), jit.OffsetArrayElems)
 		require.Equal(t, unsafe.Offsetof(types.Struct{}.Typ), jit.OffsetStructTyp)
+		require.Equal(t, unsafe.Offsetof(types.Array{}.Typ), jit.OffsetArrayTyp)
+		require.Equal(t, unsafe.Offsetof(types.Function{}.Typ), jit.OffsetFunctionTyp)
 		require.Equal(t, uintptr(8), jit.OffsetStructData)
 		require.LessOrEqual(t, unsafe.Sizeof(types.Struct{}), uintptr(64))
 		require.Equal(t, unsafe.Offsetof(types.StructType{}.Fields), jit.OffsetStructTypeFields)

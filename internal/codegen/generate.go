@@ -50,6 +50,10 @@ func render(patterns []pattern) ([]byte, error) {
 		jen.Id("fusions").Op("=").Add(table),
 		jen.Id("invalid").Op("=").Func().Params(jen.Id("_").Op("*").Id("Interpreter")).Block(jen.Panic(jen.Id("ErrUnknownOpcode"))),
 	)
+	for _, callout := range castCallouts() {
+		file.Line()
+		file.Add(callout)
+	}
 	fallbackInit(file)
 	compileMethod(file)
 	file.Line()

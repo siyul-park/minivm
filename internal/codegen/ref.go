@@ -133,17 +133,13 @@ func refSet() jen.Code {
 }
 
 func refTest() jen.Code {
+	body := append([]jen.Code{underflow(1), jen.Id("val").Op(":=").Add(top(1))}, test()...)
 	return typeAt(
 		jen.Id("typ").Op(":=").Id("c").Dot("types").Index(jen.Id("idx")),
-		jen.Return(closure(underflow(1),
-			jen.Id("val").Op(":=").Add(top(1)),
-			jen.Var().Id("cond").Qual(typesPkg, "Boxed"),
-			jen.Switch(jen.Id("kind").Op(":=").Id("val").Dot("Kind").Call(), jen.Id("kind")).Block(jen.Case(jen.Qual(typesPkg, "KindRef")).Block(jen.Id("ref").Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id("val").Dot("Ref").Call()),
-				jen.Id("cond").Op("=").Qual(typesPkg, "BoxI1").Call(jen.Id("typ").Dot("Equals").Call(jen.Id("ref").Dot("Type").Call()))),
-				jen.Default().Block(jen.Id("cond").Op("=").Qual(typesPkg, "BoxI1").Call(jen.Id("typ").Dot("Kind").Call().Op("==").Id("kind")))),
+		jen.Return(closure(append(body,
 			jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("val")),
 			top(1).Op("=").Id("cond"),
-			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(3))))
+			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(3))...)))
 }
 
 // refCast lowers ref.cast: it traps unless the operand is of the type, and
@@ -156,15 +152,101 @@ func refCast() jen.Code {
 		jen.Id("unboxed").Op(":=").Id("typ").Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef"),
 		jen.Return(closure(underflow(1),
 			jen.Id("val").Op(":=").Add(top(1)),
-			jen.Switch(jen.Id("kind").Op(":=").Id("val").Dot("Kind").Call(), jen.Id("kind")).Block(jen.Case(jen.Qual(typesPkg, "KindRef")).Block(jen.Id("addr").Op(":=").Id("val").Dot("Ref").Call(),
-				jen.Id("ref").Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id("addr")),
-				jen.If(jen.Op("!").Id("typ").Dot("Cast").Call(jen.Id("ref").Dot("Type").Call())).Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
-				jen.If(jen.Id("unboxed")).Block(
-					jen.If(jen.List(jen.Id("wide"), jen.Id("ok")).Op(":=").Id("ref").Assert(jen.Qual(typesPkg, "I64")), jen.Op("!").Id("ok").Op("||").Qual(typesPkg, "IsBoxable").Call(jen.Int64().Call(jen.Id("wide")))).Block(
-						top(1).Op("=").Id("i").Dot("box").Call(jen.Id("ref")),
-						jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("addr"))))),
-				jen.Default().Block(jen.If(jen.Op("!").Id("typ").Dot("Cast").Call(jen.Id("val").Dot("Type").Call())).Block(jen.Panic(jen.Id("ErrTypeMismatch"))))),
+			cast(replace, jen.Panic(jen.Id("ErrTypeMismatch"))),
 			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(3))))
+}
+
+// brOnCastFail lowers br_on_cast_fail: it casts the operand as ref.cast does
+// and falls through on a hit; on a miss it leaves the operand untouched and
+// branches.
+func brOnCastFail() jen.Code {
+	advance := width(instr.BR_ON_CAST_FAIL)
+	edge := func(spent ...jen.Code) jen.Code {
+		miss := append([]jen.Code{
+			jen.Id("f").Op(":=").Id("i").Dot("fr"),
+			jen.Id("f").Dot("ip").Op("+=").Id("offset").Op("+").Lit(advance),
+		}, spent...)
+		return jen.Return(closure(underflow(1),
+			jen.Id("val").Op(":=").Add(top(1)),
+			cast(replace, append(miss, jen.Return())...),
+			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance)))
+	}
+	return threaderFunc(
+		u16("idx", jen.Id("c").Dot("ip")),
+		jen.Id("offset").Op(":=").Qual(instrPkg, "ParseI16").Call(jen.Id("c").Dot("code"), jen.Id("c").Dot("ip").Op("+").Lit(3)),
+		jen.Id("c").Dot("ip").Op("+=").Lit(advance),
+		jen.If(jen.Id("idx").Op(">=").Id("len").Call(jen.Id("c").Dot("types"))).Block(jen.Return(closure(jen.Panic(jen.Id("ErrSegmentationFault"))))),
+		jen.Id("typ").Op(":=").Id("c").Dot("types").Index(jen.Id("idx")),
+		jen.Id("unboxed").Op(":=").Id("typ").Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef"),
+		jen.If(jen.Id("offset").Op("+").Lit(advance).Op("<=").Lit(0)).Block(edge(spend(nil))),
+		edge(),
+	)
+}
+
+// castCallouts lowers the callouts of ref.test, ref.cast, and
+// br_on_cast_fail.
+func castCallouts() []jen.Code {
+	hit := func(box jen.Code) []jen.Code { return []jen.Code{jen.Return(box)} }
+	return []jen.Code{
+		callout("testCallout", append(test(), jen.Return(jen.Id("cond")))...),
+		callout("castCallout",
+			jen.Id("unboxed").Op(":=").Id("typ").Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef"),
+			cast(hit, jen.Panic(jen.Id("ErrTypeMismatch"))),
+			jen.Return(jen.Id("val"))),
+		callout("failCallout",
+			cast(nil, jen.Return(jen.Qual(typesPkg, "BoxI1").Call(jen.Lit(false)))),
+			jen.Return(jen.Qual(typesPkg, "BoxI1").Call(jen.Lit(true)))),
+	}
+}
+
+// callout lowers the JIT's serve of a cast operation as a function of the
+// operand words: the same test and cast rules as the handlers, with the
+// result word returned and no stack or count touched.
+func callout(name string, body ...jen.Code) jen.Code {
+	return jen.Func().Id(name).Params(
+		jen.Id("i").Op("*").Id("Interpreter"),
+		jen.Id("code").Index().Byte(),
+		jen.Id("args").Index(jen.Lit(3)).Qual(typesPkg, "Boxed"),
+	).Qual(typesPkg, "Boxed").Block(append([]jen.Code{
+		jen.Id("typ").Op(":=").Id("i").Dot("types").Index(jen.Id("index").Call(jen.Id("code"))),
+		jen.Id("val").Op(":=").Id("args").Index(jen.Lit(0)),
+	}, body...)...)
+}
+
+// test declares cond as whether the operand val is exactly of typ.
+func test() []jen.Code {
+	return []jen.Code{
+		jen.Var().Id("cond").Qual(typesPkg, "Boxed"),
+		jen.Switch(jen.Id("kind").Op(":=").Id("val").Dot("Kind").Call(), jen.Id("kind")).Block(jen.Case(jen.Qual(typesPkg, "KindRef")).Block(jen.Id("ref").Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id("val").Dot("Ref").Call()),
+			jen.Id("cond").Op("=").Qual(typesPkg, "BoxI1").Call(jen.Id("typ").Dot("Equals").Call(jen.Id("ref").Dot("Type").Call()))),
+			jen.Default().Block(jen.Id("cond").Op("=").Qual(typesPkg, "BoxI1").Call(jen.Id("typ").Dot("Kind").Call().Op("==").Id("kind"))))}
+}
+
+// replace replaces the operand with the scalar box of the heap cell ref it
+// names and releases the cell.
+func replace(box jen.Code) []jen.Code {
+	return []jen.Code{
+		top(1).Op("=").Add(box),
+		jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("addr")),
+	}
+}
+
+// cast checks the operand val against typ and runs miss when it is not of the
+// type. For a scalar target a heap cell is unboxed by into, which takes the
+// box of the cell; a nil into leaves the operand alone.
+func cast(into func(box jen.Code) []jen.Code, miss ...jen.Code) jen.Code {
+	hit := []jen.Code{
+		jen.Id("addr").Op(":=").Id("val").Dot("Ref").Call(),
+		jen.Id("ref").Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id("addr")),
+		jen.If(jen.Op("!").Id("typ").Dot("Cast").Call(jen.Id("ref").Dot("Type").Call())).Block(miss...),
+	}
+	if into != nil {
+		hit = append(hit, jen.If(jen.Id("unboxed")).Block(
+			jen.If(jen.List(jen.Id("wide"), jen.Id("ok")).Op(":=").Id("ref").Assert(jen.Qual(typesPkg, "I64")), jen.Op("!").Id("ok").Op("||").Qual(typesPkg, "IsBoxable").Call(jen.Int64().Call(jen.Id("wide")))).Block(
+				into(jen.Id("i").Dot("box").Call(jen.Id("ref")))...)))
+	}
+	return jen.Switch(jen.Id("kind").Op(":=").Id("val").Dot("Kind").Call(), jen.Id("kind")).Block(jen.Case(jen.Qual(typesPkg, "KindRef")).Block(hit...),
+		jen.Default().Block(jen.If(jen.Op("!").Id("typ").Dot("Cast").Call(jen.Id("val").Dot("Type").Call())).Block(miss...)))
 }
 
 // refCompare lowers the identity comparison rel of two references, which it

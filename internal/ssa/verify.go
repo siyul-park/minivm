@@ -50,14 +50,14 @@ func Verify(function *Function) error {
 			if err := operation(function, sites, o); err != nil {
 				return fmt.Errorf("blk%d operation %d: %w", id, i, err)
 			}
-			if err := uses(function, sites, dominance, position{id, i}, reads(o)); err != nil {
+			if err := uses(function, sites, dominance, position{id, i}, o.Uses()); err != nil {
 				return fmt.Errorf("blk%d operation %d: %w", id, i, err)
 			}
 		}
 		if err := terminator(function, sites, block.Terminator); err != nil {
 			return fmt.Errorf("blk%d term: %w", id, err)
 		}
-		if err := uses(function, sites, dominance, position{id, len(block.Operations)}, ends(block.Terminator)); err != nil {
+		if err := uses(function, sites, dominance, position{id, len(block.Operations)}, block.Terminator.Uses()); err != nil {
 			return fmt.Errorf("blk%d term: %w", id, err)
 		}
 	}
@@ -236,7 +236,7 @@ func attributes(o Operation) error {
 	}
 	compares := o.Op == OpIntCmp || o.Op == OpFloatCmp || o.Op == OpRefCmp || o.Op == OpStringCmp
 	callee := o.Op == OpExec || o.Op == OpCall
-	shaped := o.Op == OpGuardShape || o.Op == OpArrayNewDefault || o.Op == OpStructNewDefault || o.Op == OpRefTest || o.Op == OpRefCast
+	shaped := o.Op == OpGuardShape || o.Op == OpArrayNewDefault || o.Op == OpStructNewDefault || o.Op == OpRefTest || o.Op == OpRefCast || o.Op == OpRefCastable
 	for _, err := range []error{
 		used(compares || o.Cond == 0, "condition"),
 		used(o.Op == OpExec || o.Code == 0, "opcode"),
@@ -268,7 +268,7 @@ func modelled(function *Function, o Operation) error {
 	switch {
 	case o.Op >= OpIntClz && o.Op <= OpIntSExt32, o.Op >= OpFloatNeg && o.Op <= OpFloatNearest,
 		o.Op == OpIntSExt, o.Op == OpIntZExt, o.Op == OpIntWrap, o.Op == OpIntSIToFP, o.Op == OpIntUIToFP, o.Op == OpIntBitcast,
-		o.Op >= OpFloatFPExt && o.Op <= OpFloatBitcast, o.Op == OpRefIsNull, o.Op == OpRefTest, o.Op == OpRefCast, o.Op == OpStringLen,
+		o.Op >= OpFloatFPExt && o.Op <= OpFloatBitcast, o.Op == OpRefIsNull, o.Op == OpRefTest, o.Op == OpRefCast, o.Op == OpRefCastable, o.Op == OpStringLen,
 		o.Op == OpArrayNewDefault, o.Op == OpArrayLen, o.Op == OpMapLen:
 		in = 1
 	case o.Op == OpSelect:
@@ -374,7 +374,7 @@ func modelled(function *Function, o Operation) error {
 		if arg(0) != TypeRef || res(0) != TypeI1 {
 			return bad("tests a non-ref into a non-i1")
 		}
-	case o.Op == OpRefTest:
+	case o.Op == OpRefTest, o.Op == OpRefCastable:
 		if res(0) != TypeI1 {
 			return bad("tests into a non-i1")
 		}
@@ -511,6 +511,9 @@ func typed(function *Function, o Operation) error {
 func terminator(function *Function, sites []position, t Terminator) error {
 	args, edges := len(t.Args), len(t.Edges)
 	deopts := false
+	if t.Fallback && t.Term != TermExit {
+		return fmt.Errorf("%w: %s is marked as a fallback", ErrForm, t.Term)
+	}
 	switch t.Term {
 	case TermJump:
 		if args != 0 || edges != 1 {
@@ -603,33 +606,6 @@ func uses(function *Function, sites []position, dominance *graph.Dominance, at p
 		}
 	}
 	return nil
-}
-
-func reads(o Operation) []Value {
-	values := append([]Value(nil), o.Args...)
-	for _, frame := range o.Frames {
-		for _, operand := range frame.Stack {
-			values = append(values, operand.Value)
-		}
-		for _, local := range frame.Locals {
-			values = append(values, local.Value)
-		}
-	}
-	if o.State != NoValue {
-		values = append(values, o.State)
-	}
-	return values
-}
-
-func ends(t Terminator) []Value {
-	values := append([]Value(nil), t.Args...)
-	for _, edge := range t.Edges {
-		values = append(values, edge.Args...)
-	}
-	if t.State != NoValue {
-		values = append(values, t.State)
-	}
-	return values
 }
 
 func accepts(t Type, k instr.Kind) bool {

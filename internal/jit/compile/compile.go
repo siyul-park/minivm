@@ -237,7 +237,7 @@ func (l *lowering) Fuse(v ssa.Value) bool {
 // Trap places a deopt stub as Deopt does, marked as the operation's own trap.
 func (l *lowering) Trap() asm.Label {
 	label := l.Deopt()
-	l.outlets[l.deopts[len(l.deopts)-1].id].exit.Trap = true
+	l.outlets[l.deopts[len(l.deopts)-1].id].exit.Class = jit.ClassTrap
 	return label
 }
 
@@ -611,6 +611,9 @@ func (l *lowering) terminator(t ssa.Terminator, labels []asm.Label, next asm.Lab
 		return l.err
 	case ssa.TermExit:
 		id := l.exit(jit.ExitDeopt)
+		if t.Fallback {
+			l.outlets[id].exit.Class = jit.ClassFallback
+		}
 		l.emit(id)
 		l.deopt()
 		return l.err
@@ -851,6 +854,9 @@ func (l *lowering) exit(k jit.Kind) int {
 	}
 	id := len(l.outlets)
 	e := &jit.Exit{Kind: k}
+	if k == jit.ExitDeopt {
+		e.Class = jit.ClassDeopt
+	}
 	l.outlets = append(l.outlets, outlet{exit: e})
 
 	if k == jit.ExitRelease {
@@ -878,7 +884,7 @@ func (l *lowering) exit(k jit.Kind) int {
 		decoded := instr.Instruction(code[f.IP:])
 		performs = decoded.Opcode()
 		if !transform.Performs(l.f, l.op, performs) ||
-			(l.op.Op == ssa.OpStructNewDefault || l.op.Op == ssa.OpArrayNewDefault || l.op.Op == ssa.OpRefTest || l.op.Op == ssa.OpRefCast) && decoded.Operand(0) != uint64(l.op.Shape.Index) {
+			(l.op.Op == ssa.OpStructNewDefault || l.op.Op == ssa.OpArrayNewDefault || l.op.Op == ssa.OpRefTest || l.op.Op == ssa.OpRefCast || l.op.Op == ssa.OpRefCastable) && decoded.Operand(0) != uint64(l.op.Shape.Index) {
 			l.fail(fmt.Errorf("%w: bridge of %s at ip %d", ErrInlined, l.op.Op, f.IP))
 			return id
 		}

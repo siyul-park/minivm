@@ -19,6 +19,8 @@ Each workload uses one flat, lower-kebab-case stem under `benchmarks/fixtures/`.
 
 `checked-sum.mvm` checks every i64 addition for overflow (`i64.add_ovf_s; br_if`), as a frontend with checked arithmetic emits it, so `optimized` against `threaded` shows whether the bytecode optimizer keeps such a loop as cheap as its input.
 
+`any-add-split.mvm` and `any-add-fused.mvm` run the same loop of checked `i64.add_ovf_s` over two `any` operands, as a frontend with dynamically typed values emits it. The split form tests and casts each operand with `ref.test`, `br_if`, and `ref.cast`; the fused form uses `br_on_cast_fail`. They have no script-runtime fixtures, since `any` and the cast opcodes are minivm's own.
+
 ## Registry
 
 `benchmarks/registry` is the only benchmark execution index. `registry.All()` returns benchmarks in name order with all registered runtime sources attached. Benchmark runners and report generation do not inspect the fixture directory directly.
@@ -40,21 +42,21 @@ Yaegi supplies the compiled `registry.Register` and dependency symbols, evaluate
 
 ## Runtimes
 
-The corpus contains 33 workloads.
+The corpus contains 36 workloads.
 
 | Runtime | Coverage | Notes |
 |---|---:|---|
-| Threaded | 33 | minivm interpreter with JIT disabled |
-| Optimized | 33 | minivm interpreter with JIT disabled, after the O3 bytecode optimizer (`optimize.New(optimize.O3)`) runs on a separately parsed program |
-| JIT | 33 | minivm default execution |
-| Native Go | 33 | direct compiled Go implementation |
+| Threaded | 36 | minivm interpreter with JIT disabled |
+| Optimized | 36 | minivm interpreter with JIT disabled, after the O3 bytecode optimizer (`optimize.New(optimize.O3)`) runs on a separately parsed program |
+| JIT | 36 | minivm default execution |
+| Native Go | 36 | direct compiled Go implementation |
 | Wazero | 7 | exact WebAssembly implementations |
 | Tengo | 29 | string-keyed maps only; `map-ops`, `map-churn`, `map-iter`, and `coroutine-gen` have no Tengo equivalent |
 | GopherLua | 30 | I32 workloads; exact I64 values are outside Lua's numeric model |
 | Goja | 33 | I32 plus BigInt-based I64 fixtures |
 | gpython | 33 | Python fixture; three cases are intentionally unmeasured |
 | CPython | 33 | same Python fixture through `python3.13`; one case is intentionally unmeasured |
-| Yaegi | 33 | Go fixture; three cases are intentionally unmeasured |
+| Yaegi | 36 | Go fixture; three cases are intentionally unmeasured |
 
 A runtime cell is `—` only when no meaningful implementation exists or the benchmark is intentionally inapplicable. Yaegi skips `typed-array-sum` because its generic typed-array program is outside Yaegi's supported syntax, `recursive-fib-35` because the interpreted workload is impractical, and `coroutine-gen` because Yaegi's standard library has no `iter` package. gpython skips `map-ops`, `map-churn`, and `map-iter` because its dicts accept only string keys. CPython skips `host-call` because it runs out of process and cannot call a Go function.
 

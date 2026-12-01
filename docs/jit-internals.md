@@ -40,7 +40,7 @@ The interpreter's `engine` holds the policy (`policy`) as a named field and reac
 
 | Rule | Contract |
 |---|---|
-| Dormant | No JIT state but `Interpreter.heat` (`dormancy`, 2^21 units, ~30 ms threaded): no analysis, observers, or code. Threaded code spends one unit at every frame entry (CALL, closure call, tail call) and every taken back edge (`BR`, `BR_IF`, `BR_TABLE` to an offset ≤ its own), whatever the Run's context; a Run start spends `dormancy/32`. The unit that runs heat out parks its frame at ip `park`; dispatch leaves its loop, restores the ip, and wakes the JIT, so no handler calls or writes a pointer. |
+| Dormant | No JIT state but `Interpreter.heat` (`dormancy`, 2^21 units, ~30 ms threaded): no analysis, observers, or code. Threaded code spends one unit at every frame entry (CALL, closure call, tail call) and every taken back edge (`BR`, `BR_IF`, `BR_ON_CAST_FAIL`, `BR_TABLE` to an offset ≤ its own), whatever the Run's context; a Run start spends `dormancy/32`. The unit that runs heat out parks its frame at ip `park`; dispatch leaves its loop, restores the ip, and wakes the JIT, so no handler calls or writes a pointer. |
 | Off | A program whose code is all trivial (below) has nothing to repay a Go entry: waking leaves it without a JIT. |
 | Wake | `heat` reaching 0 builds the live runtime in place: cache, queue, OSR observers of every function bound at construction. A `Pool` member wakes on joining. |
 | Trivial | Code whose every run executes fewer than `short` (32) instructions, its constant callees' included (no loop, no other call, no tail call, no recursion), is never entered from Go: a Go entry's ~15 ns round trip outweighs ~0.5 ns saved per instruction. Module code that is trivial gets no entry site; a trivial function's CALL hook is gated (`policy.gates`), so only its native callers' served calls count it (`policy.reached`, from `engine.replay`) and it compiles for them. |
@@ -63,7 +63,7 @@ One wake (analysis, the first compiles, their garbage) costs ~0.3–0.6 ms of in
 | `jit.Enter` / `jit.Resume` | Run code on the native stack / continue a suspended activation, through the trampoline in `internal/jit/enter_<arch>.s`. Report how it left (`Trap`). |
 | exit stub | Native code `BLR`s `jit.OffsetStub`; the stub saves registers and returns to Go. `Resume` returns from that call. |
 | `jit.Context` | Built at the interpreter's first native entry. `State` first, then `Trap`, exit id, then `Heap`, `Globals`, `RC`, `Natives`, `Entries`, `Top`, `FB`, `Bins`, `Upvals`, `Next`, `Edge`, `Budget`, `Results`, `Records`. `Results` stages the result words of a bridge, callout, box, or served `ExitCall` with register results, for native code to reload on resume. The interpreter writes every base before `Enter`; only `Heap` and `RC` are rewritten before each `Resume`, since serving an exit can only relocate those two append-grown slices. |
-| `Context.Bins` | The base of the `jit.Bin` table, `jit.Classes` `{Refs, N, Len}` entries per type index, built with the context and fixed for its life (Reserve). |
+| `Context.Bins` | The base of the `jit.Bin` table, `jit.Sizes` `{Refs, N, Len}` entries per type index, built with the context and fixed for its life (Reserve). |
 | `Context.Upvals` | The entering activation's upvals base. Written by the interpreter before an OSR `Enter` and by a native closure call before its branch; read once by a prologue into an ordinary register. |
 | `jit.Trap` | `TrapReturn`, `TrapDeopt`, `TrapBridge`. |
 | `jit.Code` | One unit's native code at one tier. `Free` unmaps once. |
@@ -81,15 +81,37 @@ One wake (analysis, the first compiles, their garbage) costs ~0.3–0.6 ms of in
 
 | Stage | Contract |
 |---|---|
-| Translate | bytecode → SSA: the walker handles special cases such as `I32_CONST` → `OpConst` and `BR_IF` → `TermBrIf`; for opcodes that reach the generic mapping, `transform/opcode.go` maps each modelled opcode to its operation and any other opcode to `exec`; attach interpreter state to each operation that can exit, and to each return and completion; block 0 has no predecessors; operand-stack facts of differing kinds at a join merge to an owned `ref`, as the verifier widens them to `any`, and each predecessor holding a scalar there passes `box` of it (`ssa.OpBox`, which takes `ExitBox` for a wide i64, with the state at the branch ending its block, or at the span's end on a fall-through; a block whose successors disagree on a slot's kind is declined, since its one box would serve both edges) |
+| Translate | bytecode → SSA, one block per span, by the rules under Translate; attach interpreter state to each operation that can exit, and to each return and completion; block 0 has no predecessors |
 | Baseline | fold → DCE |
 | Optimized | fold → forward → CSE → guard → DCE → promote → LICM → BCE → DCE |
 | Lower | assign registers by SSA type, including register-passed parameters the machine prologue fills, order blocks in reverse postorder with an edge to the next block falling through, a two-way branch inside a loop falling through, when it can, to the successor that stays in its innermost loop whichever polarity it tests, resolve block parameters with edge moves, fuse a compare into the branch right after it when nothing else uses it |
 | Build | assemble, allocate, encode, publish through `jit.Code` |
 
-A loop header `MUST` have state before its budget check. An OSR unit loads block-0 parameters from the current operand stack and starts no locals.
+### Translate
 
-A function or module with `Handlers` translates. A catch block is reached only by handler dispatch, never by a CFG edge, so Translate never reaches it and native code holds none; an entry at a header inside a catch block declines. A fault raised inside a protected range (a trap, a bridged op's panic, `THROW`, a callee's fault crossing a native caller) deopts at the op's state, and threaded code finds the handler (`Interpreter.handler`) over the materialized frames: the top frame at its `ip`, each suspended caller at `ip-1`. These deopts are trap class. `SSAPass` declines a function with `Handlers`: re-emitting would invalidate the table's byte offsets.
+| Bytecode | Translates to |
+|---|---|
+| `I32_CONST` | `OpConst` |
+| `BR_IF` | `TermBrIf` |
+| `BR_ON_CAST_FAIL` | `ref.castable` of a duplicate operand (the cast rule of `REF_CAST`, not the exact rule of `ref.test`) and a `TermBrIf`: the hit edge enters a span that casts, the miss edge carries the operand unchanged; only a reference operand. A cast to a reference type emits no operation, since the hit proved it; the emitter fuses the test only with a cast, so a test without one emits no bytecode |
+| any other modelled opcode | its operation, by `transform/opcode.go`; an opcode it does not map is an `exec` |
+
+| Join | Rule |
+|---|---|
+| operand-stack facts of differing kinds | merge to an owned `ref`, as the verifier widens them to `any`; each predecessor holding a scalar passes `box` of it (`ssa.OpBox`, which takes `ExitBox` for a wide i64, with the state at the branch ending its block, or at the span's end on a fall-through) |
+| a block whose successors disagree on a slot's kind | declines the unit, since its one box would serve both edges |
+
+| Cannot translate | Result |
+|---|---|
+| a read of any kind (`ref.get`, `error.get`, `coro.value`); an array, struct or map operation of no declared type; a count not constant; a `CALL` or `CLOSURE_NEW` it cannot resolve; a `BR_ON_CAST_FAIL` of an operand that is no reference; `RESUME`; an operand of the wrong kind | ends its span in a fallback `exit` at that instruction, with the state before it; nothing after it in the span is translated |
+| a unit that does no native work before a fallback: no path returns, completes, calls, or takes a back edge, the work units a ledger credits, and every exit it reaches is a fallback, so nothing could pay for them | declines the unit, `ErrUnsupported` |
+| a loop whose every path from its header back to it ends in a fallback | declines the unit: each entry would carry the loop to its first fallback and leave the rest to a materialized frame, which runs unfused threaded code without observers, slower than the fused code the declined unit keeps; a deopt exit does not cut a loop, since its feedback lets a recompile run past it |
+| a join or edge that cannot merge | declines the unit |
+| a coroutine body: a `YIELD`, whose `CALL` yields a handle that a native entry would not | declines the unit |
+
+A loop header `MUST` have state before its budget check. An OSR unit loads block-0 parameters from the current operand stack and starts no locals. Its operand-stack facts are those analysis found at the header from ip 0; analysis flows nothing past an exit, which the interpreter runs on from, so the translator declines an OSR unit whose header holds operands when a span that exits, or that analysis never reached, can flow into it.
+
+A function or module with `Handlers` translates. A catch block is reached only by handler dispatch, never by a CFG edge, so Translate never reaches it and native code holds none; an entry at a header inside a catch block declines. A fault raised inside a protected range (a trap, a bridged op's panic, `THROW`, a callee's fault crossing a native caller) deopts at the op's state, and threaded code finds the handler (`Interpreter.handler`) over the materialized frames: the top frame at its `ip`, each suspended caller at `ip-1`. These deopts are trap-class. `SSAPass` declines a function with `Handlers`: re-emitting would invalidate the table's byte offsets.
 
 Translate never retains a constant callee: the pool keeps it alive, so its call state does not own it and the native call neither retains nor releases it. Lower takes `Call.Owned` from that state. A dynamic `CALL` resolves from its site's feedback:
 
@@ -98,7 +120,7 @@ Translate never retains a constant callee: the pool keeps it alive, so its call 
 | none: the site never ran | the block ends in an `exit` terminator (`ssa.TermExit`) at the `CALL`, with its operands owned; no span only reachable past it is translated |
 | one function or closure | a guarded constant call, only for a callee operand its state does not own |
 | several callees of one function type | a generic call: every argument and the callee are owned, and `ssa.Shape.Type` carries the type |
-| several callees of differing types | the translator declines the whole unit |
+| several callees of differing types | the block ends in a fallback `exit` at the `CALL`, its operands owned |
 
 A `CALL` whose callee is a closure carries the closure's `ssa.Shape` (function, type, captures), and Lower calls that function, passing the closure's upvals:
 
@@ -117,7 +139,7 @@ A function with captures runs natively only through its closure:
 | OSR | declines unless the frame holds its captures |
 | Native call | lowering rejects a direct call of it |
 
-A static `RETURN_CALL` loops, as threaded frame reuse does, when its callee can share the frame; the unit then translates the callee's spans with the root's, and the loop jumps to the callee's first span. A callee joins the translation as a member (at most 4 functions, the root included) when it is a constant plain function with code, no captures or handlers, no `YIELD`/`RESUME`, the root's `Declared()` slots and `Returns`, and a call that has every argument on the stack and no `i64` slot. A self tail call is the one-member translation. Any other `RETURN_CALL` ends in an `exit` terminator.
+A static `RETURN_CALL` loops, as threaded frame reuse does, when its callee can share the frame; the unit then translates the callee's spans with the root's, and the loop jumps to the callee's first span. A callee joins the translation as a member (at most 4 functions, the root included) when it is a constant plain function with code, no captures or handlers, not a coroutine body (`analysis.HasYield`), the root's `Declared()` slots and `Returns`, and a call that has every argument on the stack and no `i64` slot. A self tail call is the one-member translation. Any other `RETURN_CALL` ends in a fallback exit.
 
 | Membership rule | Contract |
 |---|---|
@@ -135,7 +157,7 @@ A reference parameter its function never writes (`transform.Borrows`) is borrowe
 |---|---|
 | Prologue | Push the record at X27 (`Context.Next`, `&Records[depth]`): save `Record.FB`, `Record.PC` (the return address), and `Record.SP` (the caller's spill base, the stack pointer before the frame is built), count `Entries[address]` when enabled, start non-parameter locals at their zeros (`value-representation.md`), loading each distinct zero once; OSR starts none. A function that reads or writes its upvals loads their base from `Context.Upvals`. |
 | Store | Reference-capable `OpStore` releases the old slot value before overwrite, matching threaded `LOCAL_SET` and `UPVAL_SET`. |
-| Return | the `return` terminator releases reference slots; borrowed parameters only at depth 1 (the Go-entered activation), returns up to two register results in X0/X1, or stores boxed results; `complete` writes past locals. |
+| Return | the `return` terminator releases reference slots; borrowed parameters only at depth 1 (the Go-entered activation), returns up to two register results in X0/X1, or stores boxed results; `complete` writes past locals and leaves a promoted or dead-stored module local unwritten, since module locals are not program semantics (`pass-system.md`). |
 | Call | Constant calls box arguments into the callee frame, then use `Context.Natives[addr]`; self-calls use the unit entry. A closure call to a function with captures writes the closure's upvals base to `Context.Upvals` after its budget check. Missing code, record space (`Edge`), or frame space takes `ExitCall`, which resumes past the callee release: slot results are read there, register results are loaded from `Context.Results` by the exit stub. A generic call (`Call.Generic`) stores its arguments, always takes `ExitCall`, has no budget check, and reads its slot results at the join; an i64 result is unsupported. A native call stores nothing in a record. `Assembly.Sites` maps each native call's return offset to the exit id of the caller's state there (`Code.Site`), so materialization resolves an outer activation's exit from the next record's `PC`, and reads its spilled values through the next record's `SP`. |
 
 ### Call convention
@@ -154,7 +176,7 @@ A reference parameter its function never writes (`transform.Borrows`) is borrowe
 
 | Kind | Taken at | Resumes native |
 |---|---|---|
-| `ExitDeopt` | failed check, `exit` terminator; `Exit.Trap` marks a check the operation itself raises (zero divisor, index bounds) | no |
+| `ExitDeopt` | failed check, `exit` terminator; `Exit.Class` is `ClassTrap` for a check the operation itself raises (zero divisor, index bounds), `ClassFallback` for an `exit` that `ssa.Terminator.Fallback` marks, else `ClassDeopt` | no |
 | `ExitBridge` | an `exec`, a modelled operation the machine declines, or a native slow path of an operation the machine lowers | yes, unless denied or its handler traps |
 | `ExitSafepoint` | loop header or native call when `Budget` is spent | yes, unless its tick runs threaded (Ticks) |
 | `ExitRelease` | dropping a last reference | yes |
@@ -167,11 +189,13 @@ A deopt stub sits out of line after the next terminator that does not fall throu
 
 | Exit | Resume rule |
 |---|---|
-| Callout | A bridge of `STRING_CONCAT`, `STRING_NEW_UTF32`, `STRING_ENCODE_UTF32`, `ARRAY_NEW_DEFAULT`, `STRUCT_NEW_DEFAULT`, `ARRAY_SLICE`, or `MAP_NEW_DEFAULT` is served by `engine.callout`: the op's own `Interpreter` helper (the one its threaded handler calls) computes the object from the operand words, Go allocates it and hands native code its one reference through `Context.Results`; no scratch frame, operand retain, or handler run. The helper writes no operand count, so a panic (heap exhaustion, the op's own fault) deopts as a trap with every count unchanged and threaded code reports it. A `STRUCT_NEW_DEFAULT` or `ARRAY_NEW_DEFAULT` callout also fills the type's bin (Reserve). |
+| Callout | A bridge of `STRING_CONCAT`, `STRING_NEW_UTF32`, `STRING_ENCODE_UTF32`, `ARRAY_NEW_DEFAULT`, `STRUCT_NEW_DEFAULT`, `ARRAY_SLICE`, `MAP_NEW_DEFAULT`, `REF_TEST`, `REF_CAST`, or `BR_ON_CAST_FAIL` is served by `engine.callout`: the op's own `Interpreter` helper (the one its threaded handler calls; for `REF_TEST`, `REF_CAST`, and `BR_ON_CAST_FAIL`, `testCallout`, `castCallout`, and `failCallout`, which `internal/codegen` renders in `interp/threaded.go` from the fragments of those handlers, so one template owns each test and cast rule) computes the result word from the operand words, an allocating one adds the object to the heap itself, and the word reaches native code through `Context.Results`; no scratch frame, operand retain, or handler run. The helper writes no operand count, so a panic (heap exhaustion, the op's own fault) deopts as a trap with every count unchanged and threaded code reports it. A `STRUCT_NEW_DEFAULT` or `ARRAY_NEW_DEFAULT` callout also fills the type's bin (Reserve). |
 | Bridge | `engine.bridge` runs the op's threaded handler once in Go, then native resumes, for every op `bridgeable` admits. It denies a control transfer (the op writes `Branch`), `ARRAY_NEW` (its declared two-operand arity does not cover the `1+count` it pops), and `MAP_KEYS` (it allocates every key before the result array); their bridges deopt. An op with a host-view operand deopts before its handler runs: a view runs `Registry` conversions, which are host code. |
 | Release | `Exit.Word` identifies the last ref; interpreter owns reclamation, then native resumes. |
 | Box | `Exit.Word` carries the wide i64; interpreter allocates a boxed value, then native resumes. |
 | Trap | A bridge whose handler panics restores each heap operand to the count it saved before the attempt, then deopts; threaded code runs the op again and reports its trap. The declined attempt leaves only heap and count storage growth, stack slots above the frame, and the scratch frame changed: no admitted handler writes heap contents, allocates, or retains anything but its operands before its last panic point. A box trap deopts the same way. |
+| Cast serve | `REF_TEST`, `REF_CAST`, and `BR_ON_CAST_FAIL` are callouts: `callouts` returns the result word (a callout that allocates calls `Heap.Add` itself), computed as threaded does, exact test for `REF_TEST`, the cast rule for the other two. A `REF_CAST` miss panics, so the serve deopts as a trap and threaded code raises `ErrTypeMismatch`. It is priced `priceCast` (Prices). `arm64.Machine.cast` takes it only for an object the inline check cannot decide: the same itab with another declared type (a structurally equal type, or a struct that extends the target), a host view, or null. |
+| Cast inline | `ref.test`, `ref.cast`, and `ref.castable` to a reference type: a word that is no reference misses; a reference hits when its itab and its declared type pointer (`Struct`, `Array`, `Map`, `Function`, `Closure`) equal the target's, a typed array of a scalar element by itab alone; a `String` or `Error` target is decided by the itab alone; `ref.cast` and `ref.castable` to `any` hit for every word, and `ref.test` of `any` is served. |
 
 A bridge or callout runs the opcode at its state's IP with the state's stack, so a bridge is admitted only when the opcode decoded at `Frame.IP` performs the exiting operation (`transform.Performs`: the operation's own `Code` for `exec`, else the opcode its table row models, of the same operand count, and with a matching `Shape.Index` type index for `OpStructNewDefault`, `OpArrayNewDefault`, `OpRefTest` and `OpRefCast`); otherwise lowering fails with `compile.ErrInlined`. Code inlined by `InlinePass` (`pass-system.md`) carries its caller's `CALL` state, so an operation the machine declines would fail this way. `compile.Compile` then compiles the unit once more without the inline pass; that is its only retry.
 
@@ -179,12 +203,12 @@ A bridge receives its lowered `SSA Args` through `Exit.Pops`, which for every ad
 
 ### Reserve
 
-`STRUCT_NEW_DEFAULT` and `ARRAY_NEW_DEFAULT` take their object from a tcache instead of exiting. `interp.tcache` holds, per type index and size class, default structs or arrays it built ahead (`types.NewStruct` or `newArrayDefault`, then `Heap.Add`, count 1) as boxed refs in a Go array; its `jit.Bin` entry publishes the array base, the count `N`, and, for an array type, the length `Len` of every array it holds, in `Context.Bins`. A type has `jit.Classes` (8) bins at `Bins[type*Classes + class]`: an array's class is its length below `Classes-1` and `Classes-1` from there up, so class `c` below the last holds arrays of length `c` only, and the last holds arrays of one exact length at or past `Classes-1`. A struct uses class 0.
+`STRUCT_NEW_DEFAULT` and `ARRAY_NEW_DEFAULT` take their object from a tcache instead of exiting. `interp.tcache` holds, per type index and size, default structs or arrays it built ahead (`types.NewStruct` or `newArrayDefault`, then `Heap.Add`, count 1) as boxed refs in a Go array; its `jit.Bin` entry publishes the array base, the count `N`, and, for an array type, the length `Len` of every array it holds, in `Context.Bins`. A type has `jit.Sizes` (8) bins at `Bins[type*Sizes + size]`: an array's size is its length below `Sizes-1` and `Sizes-1` from there up, so size `c` below the last holds arrays of length `c` only, and the last holds arrays of one exact length at or past `Sizes-1`. A struct uses size 0.
 
 | Step | Owner | Rule |
 |---|---|---|
-| fast path | `arm64.Machine` | the bin is the type's entry plus the length's class, computed with an unsigned compare so a negative length lands in the last class; `N == 0` takes the callout exit, and so does an `ARRAY_NEW_DEFAULT` whose runtime length is not `Len`, a negative or huge one always (threaded code then raises its own fault); else `N--` and the result is `Refs[N]`. Native code writes no Go pointer and no count: the bin's count becomes the result's. |
-| slow path | `engine.callout` | After serving the op, `tcache.fill` handles the miss. A bin's first miss in an entry only arms it, so a call that allocates once builds nothing ahead. The next builds as many as the last entry used less the two misses served (used is taken plus missed), at most 1024, each array of the requested length, and nothing when those two covered it; a type with no history builds 16, and a miss after a covered one does too, and each later miss in the entry doubles that, up to 1024. A fill builds at most half the heap's headroom before a collection (`target` less the live count), so neither it nor the program's own allocations after it trigger one early; the entry is republished. Only the last class can hold another length: `tcache.fill` returns it first, and when the length changes a second time in an entry, the bin alternates and stops caching until `tcache.flush`, so each of its allocations costs the callout alone. Lengths below the last class each keep their own bin, so a type allocated at several short lengths stays native. An array longer than 4096 elements is not cached. A fill that exhausts the heap stops early without failing. |
+| fast path | `arm64.Machine` | the bin is the type's entry plus the length's size, computed with an unsigned compare so a negative length lands in the last size; `N == 0` takes the callout exit, and so does an `ARRAY_NEW_DEFAULT` whose runtime length is not `Len`, a negative or huge one always (threaded code then raises its own fault); else `N--` and the result is `Refs[N]`. Native code writes no Go pointer and no count: the bin's count becomes the result's. |
+| slow path | `engine.callout` | After serving the op, `tcache.fill` handles the miss. A bin's first miss in an entry only arms it, so a call that allocates once builds nothing ahead. The next builds as many as the last entry used less the two misses served (used is taken plus missed), at most 1024, each array of the requested length, and nothing when those two covered it; a type with no history builds 16, and a miss after a covered one does too, and each later miss in the entry doubles that, up to 1024. A fill builds at most half the heap's headroom before a collection (`target` less the live count), so neither it nor the program's own allocations after it trigger one early; the entry is republished. Only the last size can hold another length: `tcache.fill` returns it first, and when the length changes a second time in an entry, the bin alternates and stops caching until `tcache.flush`, so each of its allocations costs the callout alone. Lengths below the last size each keep their own bin, so a type allocated at several short lengths stays native. An array longer than 4096 elements is not cached. A fill that exhausts the heap stops early without failing. |
 | exhaustion | `Heap.Add`, through `Hooks.Exhaust` | At the heap limit, `tcache.flush` returns every cached ref and the allocation retries once; a second failure raises `ErrHeapExhausted` as in threaded code. |
 | flush | `engine.run`, `engine.enter`, `Run` | Native code's return to the interpreter at depth 0, whether it returned, exited, or carries a fault to re-raise, runs `tcache.flush` when a miss has armed or filled a type: one field check otherwise, with no `defer`, which cost every entry. `Run` flushes once more as it returns, since `dispatch` recovers a panic that skipped that return. It returns every unused ref through `Interpreter.undo`, which frees the slot without finalize or a refs walk and keeps the object, an array included, for the next fill, since no one could hold it; it disarms every type. |
 
@@ -210,22 +234,24 @@ A batch is stored so native code takes its lowest address first, so a single-typ
 
 ### Exit policy
 
-`interp.engine.settle` gives every exit outcome one `jit.Class`; the class decides what the exit costs the code.
+`interp.engine.settle` gives every exit outcome one `jit.Class`; the class decides what the exit costs the code. A `ClassRuntime` exit is served and native code resumes; its price is its producer's (`price*` in `interp/jit.go`), charged through `Ledger.Charge`.
 
 | Outcome | Class | Cost |
 |---|---|---|
-| served bridge or box | bridge | `jit.Ledger` price |
-| served callout | callout | `jit.Ledger` price |
-| release | release | `jit.Ledger` price |
-| served `ExitCall` | call | `jit.Ledger` price; nothing while the callee has no code but may still compile (`pending`) |
-| `ExitDeopt` with `Exit.Trap`; a bridge or box whose handler panicked; a denied control-transfer bridge (`THROW`, `UNREACHABLE`); a cancelled safepoint; a safepoint whose tick runs threaded; an `ExitCall` under a hook; a trap, throw, or cancellation in a served call's callee | trap | none |
-| `ExitDeopt` without `Exit.Trap` (guards, `exit` at a cold dynamic `CALL` or a `RETURN_CALL` to a function outside the translation's members); any other declined bridge; an `ExitCall` not served | guard | refutation |
+| served bridge or box | runtime | `priceBridge` |
+| served callout | runtime | `priceCallout`; `priceCast` for `REF_TEST`, `REF_CAST`, and `BR_ON_CAST_FAIL` |
+| release | runtime | `priceRelease` |
+| served `ExitCall` | runtime | `priceCall`; nothing while the callee has no code but may still compile (`pending`) |
+| `ExitDeopt` with `ClassTrap`; a bridge or box whose handler panicked; a denied control-transfer bridge (`THROW`, `UNREACHABLE`); a cancelled safepoint; a safepoint whose tick runs threaded; an `ExitCall` under a hook; a trap, throw, or cancellation in a served call's callee | trap | none |
+| `ExitDeopt` with `ClassFallback` (`exit` at an instruction the translator declines or at a `RETURN_CALL` to a function outside the translation's members, `ssa.Terminator.Fallback`); a bridge the interpreter declines without running (`ARRAY_NEW`, `MAP_KEYS`, a host-view operand, no free frame); an `ExitCall` not served (a coroutine callee, no room, another signature than a generic call's) | fallback | `priceFallback`; nothing is refuted or recorded |
+| `ExitDeopt` with `ClassDeopt` (guards, `exit` at a cold dynamic `CALL`) | deopt | refutation |
 
 | Rule | Contract |
 |---|---|
-| Ledger | Per Go-entered address (`policy.ledgers`, charged through `policy.ledger`) and per OSR site, in work units (`Budget`'s back edges, calls, returns), credited on every exit and return. `Charge` adds the class price (bridge 2.4, callout 1.75, release 0.75, call 3.5 units; guard and trap 0) and reports whether debt ≤ 64 units; credit is floored at −64 units. A bridge, callout, box, or call is charged before it is served; a refusal deopts (replaying a call) and invalidates the run's code. A release cannot deopt: its charge takes effect at the next bridge or call. |
-| Prices | Time one served exit adds over threaded code (bridge ~53 ns, release ~17 ns, call ~76 ns on the reference arm64 machine; a callout 0.75 of a bridge measured side by side) divided by native time saved per work unit (~22 ns in exiting kernels). |
-| Guard | Deopts. An `ExitDeopt` guard records its site in its frame's function's `transform.Profile.Refuted` (`feedback.record`). It is judged against the code that took it: the run's own code, or a native callee's still-published code, invalidated in place. That code is invalidated at once when its feedback moved since it was built, else on the `tolerance` (8)th refutation. |
+| Ledger | Per Go-entered address (`policy.ledgers`, charged through `policy.ledger`) and per OSR site, in work units (`Budget`'s back edges, calls, returns), credited on every exit and return. `Charge` adds an exit's price (bridge 2.4, callout 1.75, cast serve 1.2, release 0.75, call 3.5 units, and a fallback its price in Prices; a deopt and a trap are not charged) and reports whether debt ≤ 64 units; credit is floored at −64 units. A bridge, callout, box, or call is charged before it is served; a refusal deopts (replaying a call) and invalidates the run's code. A release cannot deopt: its charge takes effect at the next bridge or call. |
+| Prices | Time one served exit adds over threaded code (bridge ~53 ns, release ~17 ns, call ~76 ns, fallback ~155 ns at call depth 2, 74 ns at depth 1 and 237 ns at depth 3 (deopt, materialization and threaded continuation of a tail call to a non-member, native entry and loop saving cancelled) on the reference arm64 machine; a callout 0.75 of a bridge measured side by side; a cast serve 0.5 of a bridge, 22–24 ns against 44–47 ns for a `MAP_CLEAR` bridge, each the native loop's time per served exit over a loop without the op less the threaded op's own time, interleaved with threaded, 16 rounds, an inner loop crediting the ledger so every iteration serves) divided by native time saved per work unit (~22 ns in exiting kernels); `priceFallback` is 7.2 units, from a first measurement of 158 ns at call depth 1. A later interleaved measurement gave 74, 155 and 237 ns at depths 1, 2 and 3 (3.4, 7.1 and 10.8 units). Those values bracket the price, so it is kept. |
+| Fallback | A `ClassFallback` exit is a permanent condition, not a failed speculation: it is charged `priceFallback` and judges nothing, so no feedback moves and the generation does not change. A bridge that declines pays this alone, never `priceBridge` with it. A fallback in a native callee is charged to the run's ledger, which that callee's work is credited to as well, as a bridge or call there is; a refusal invalidates the callee's code in place, not the run's. A refusal invalidates the code through the same rule as any ledger refusal: a tier whose feedback did not move fails, a site is disabled. |
+| Deopt | An `ExitDeopt` of `ClassDeopt` records its site in its frame's function's `transform.Profile.Refuted` (`feedback.record`). It is judged against the code that took it: the run's own code, or a native callee's still-published code, invalidated in place. That code is invalidated at once when its feedback moved since it was built, else on the `tolerance` (8)th refutation. |
 | Generic site | The translator emits no container `guard.shape` at a refuted offset: the op bridges. Call sites become generic through `Callees` (replay records the new callee). |
 | Oscillation | Feedback per address is monotone and finite (each change publishes a new `Profile` at the next generation, copy on write) (call sites unset → callee → mixed; refuted sites only added); an invalidation either consumes a feedback step or fails the tier. An OSR site whose feedback moved re-arms (resubmits) instead of disabling, and each re-arm counts toward `tolerance`. |
 
@@ -288,11 +314,11 @@ Entry reuses the current frame (`FB = bp`, `Context.Level` = `engine.depth`); ex
 - i64 results use X0/X1 only for one or two results; wider result sets stay boxed.
 - A wide (>49-bit) i64 takes `ExitBox` at the sites listed in Exits above.
 - Container lowering requires `guard.shape`; null or mismatched representation deopts.
-- Bridges resume except the denied ops in Exits (above). The `ExitDeopt` of a `RETURN_CALL` to a non-member does not resume, and neither does an `ExitCall` to a coroutine function. `YIELD` and `RESUME` never reach an exit at all: they make the translator decline the whole unit at compile time.
+- Bridges resume except the denied ops in Exits (above). The `ExitDeopt` of a `RETURN_CALL` to a non-member does not resume, and neither does an `ExitCall` to a coroutine function. A `RESUME` is a fallback exit. A coroutine body (`analysis.HasYield`: its code holds a `YIELD`) is never translated: threaded `CALL` tries the native hook before it makes the coroutine handle, so compiled code would run the body as a plain call and hand its caller results where a handle belongs.
 - A catch block never runs natively: the interpreter runs it after the deopt.
 - Host functions are not speculated at dynamic CALL sites; owned callees are not candidates.
 - A hoisted `guard.shape` deopts at its loop header's state, an offset no op guards: its refutation falls back to the `tolerance` count instead of a generic site.
-- A `guard.bounds` (bounds-check elimination, `pass-system.md`) deopts at its loop header's state as a guard; that offset in `Refuted` makes the recompile keep the loop's bounds checks.
+- A `guard.bounds` (bounds-check elimination, `pass-system.md`) deopts at its loop header's state; that offset in `Refuted` makes the recompile keep the loop's bounds checks.
 
 ## Metrics
 

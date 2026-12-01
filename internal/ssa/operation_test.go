@@ -102,6 +102,42 @@ func TestOperation_Pure(t *testing.T) {
 	})
 }
 
+func TestOperation_Uses(t *testing.T) {
+	t.Run("lists args, frame values, and state", func(t *testing.T) {
+		o := ssa.Operation{
+			Args:  []ssa.Value{1, 2},
+			State: 7,
+			Frames: []ssa.Frame{{
+				Stack:  []ssa.Operand{{Value: 3}},
+				Locals: []ssa.Local{{Index: 0, Value: 4}},
+			}},
+		}
+		require.Equal(t, []ssa.Value{1, 2, 3, 4, 7}, o.Uses())
+	})
+	t.Run("leaves out a missing state", func(t *testing.T) {
+		require.Equal(t, []ssa.Value{1}, ssa.Operation{Args: []ssa.Value{1}, State: ssa.NoValue}.Uses())
+	})
+	t.Run("does not alias args", func(t *testing.T) {
+		o := ssa.Operation{Args: make([]ssa.Value, 1, 4), State: ssa.NoValue}
+		_ = append(o.Uses(), 9)
+		require.Equal(t, ssa.Value(0), o.Args[:2][1])
+	})
+}
+
+func TestTerminator_Uses(t *testing.T) {
+	t.Run("lists args, edge args, and state", func(t *testing.T) {
+		term := ssa.Terminator{
+			Args:  []ssa.Value{1},
+			State: 5,
+			Edges: []ssa.Edge{{Block: 1, Args: []ssa.Value{2}}, {Block: 2, Args: []ssa.Value{3, 4}}},
+		}
+		require.Equal(t, []ssa.Value{1, 2, 3, 4, 5}, term.Uses())
+	})
+	t.Run("leaves out a missing state", func(t *testing.T) {
+		require.Equal(t, []ssa.Value{1}, ssa.Terminator{Args: []ssa.Value{1}, State: ssa.NoValue}.Uses())
+	})
+}
+
 func TestOp_Data(t *testing.T) {
 	for op := ssa.OpConst; op <= ssa.OpMapDelete; op++ {
 		switch op {
@@ -224,7 +260,7 @@ func TestOp_String(t *testing.T) {
 		{ssa.OpFloatTrunc, "float.trunc"}, {ssa.OpFloatNearest, "float.nearest"}, {ssa.OpFloatCmp, "float.cmp"},
 		{ssa.OpFloatFPExt, "float.fpext"}, {ssa.OpFloatFPTrunc, "float.fptrunc"}, {ssa.OpFloatFPToSISat, "float.fptosi.sat"},
 		{ssa.OpFloatFPToUISat, "float.fptoui.sat"}, {ssa.OpFloatBitcast, "float.bitcast"},
-		{ssa.OpRefCmp, "ref.cmp"}, {ssa.OpRefIsNull, "ref.is_null"}, {ssa.OpRefTest, "ref.test"}, {ssa.OpRefCast, "ref.cast"}, {ssa.OpStringCmp, "string.cmp"}, {ssa.OpStringLen, "string.len"},
+		{ssa.OpRefCmp, "ref.cmp"}, {ssa.OpRefIsNull, "ref.is_null"}, {ssa.OpRefTest, "ref.test"}, {ssa.OpRefCast, "ref.cast"}, {ssa.OpRefCastable, "ref.castable"}, {ssa.OpStringCmp, "string.cmp"}, {ssa.OpStringLen, "string.len"},
 		{ssa.OpArrayNewDefault, "array.new_default"}, {ssa.OpArrayGet, "array.get"}, {ssa.OpArraySet, "array.set"}, {ssa.OpArrayLen, "array.len"},
 		{ssa.OpStructNewDefault, "struct.new_default"}, {ssa.OpStructGet, "struct.get"}, {ssa.OpStructSet, "struct.set"},
 		{ssa.OpMapLen, "map.len"}, {ssa.OpMapGet, "map.get"}, {ssa.OpMapLookup, "map.lookup"}, {ssa.OpMapSet, "map.set"}, {ssa.OpMapDelete, "map.delete"},
@@ -268,7 +304,8 @@ func TestCond_String(t *testing.T) {
 func TestForm_String(t *testing.T) {
 	for form, want := range map[ssa.Form]string{
 		ssa.FormNone: "none", ssa.FormArray: "array", ssa.FormMap: "map", ssa.FormStruct: "struct",
-		ssa.FormClosure: "closure", ssa.FormSignature: "signature", ssa.FormSignature + 1: "invalid",
+		ssa.FormClosure: "closure", ssa.FormSignature: "signature", ssa.FormString: "string", ssa.FormError: "error", ssa.FormAny: "any",
+		ssa.FormAny + 1: "invalid",
 	} {
 		t.Run("names "+want, func(t *testing.T) {
 			require.Equal(t, want, form.String())

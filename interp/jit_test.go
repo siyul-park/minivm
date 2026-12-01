@@ -27,14 +27,147 @@ type mapKey struct {
 	wide bool
 }
 
+// castCase is one operand cast to one reference type: threaded casts it when
+// hit, and native code leaves it to the interpreter when serve.
+type castCase struct {
+	name   string
+	load   func(b *instr.Builder)
+	value  types.Value
+	target types.Type
+	hit    bool
+	serve  bool
+}
+
 // pollDeadline bounds poll. It is a hang guard, not a performance budget: a
 // condition holds in milliseconds, but -race plus atomic coverage on a loaded
 // CI runner slows native warmup by an order of magnitude over the 5s a plain
 // run needs.
 const pollDeadline = 60 * time.Second
 
+// castLoops is the iterations of a cast program's loop.
+const castLoops = 1000
+
+// castInlineLimit is the magnitude of the inline i64 range boxed words hold.
+const castInlineLimit = 1 << (types.VBits - 1)
+
 // exitKinds are the vm_jit_exits_total labels.
 var exitKinds = []string{"bridge", "deopt", "release", "call", "safepoint", "box"}
+
+var (
+	castScalars = []types.Type{types.TypeI1(), types.TypeI8(), types.TypeI32(), types.TypeI64(), types.TypeF32(), types.TypeF64()}
+	castNames   = []string{"i1", "i8", "i32", "i64", "f32", "f64"}
+)
+
+// castValues are the operands cast programs test and cast: each with the index
+// in castScalars of the type a ref.cast of it yields, or -1 for none.
+var castValues = []struct {
+	name  string
+	load  func(b *instr.Builder)
+	value types.Value
+	cast  int
+}{
+	{"inline i1", nil, types.I1(true), 0},
+	{"inline i8", nil, types.I8(-5), 1},
+	{"inline i32", nil, types.I32(7), 2},
+	{"inline i64", nil, types.I64(9), 3},
+	{"wide heap i64", func(b *instr.Builder) { b.Emit(instr.I64_CONST, 1<<60) }, nil, 3},
+	{"inline f32", nil, types.F32(1.5), 4},
+	{"inline f64", nil, types.F64(2.5), 5},
+	{"positive NaN", nil, types.F64(math.NaN()), 5},
+	{"negative NaN", nil, types.F64(math.Float64frombits(0xFFF8000000000001)), 5},
+	{"positive infinity", nil, types.F64(math.Inf(1)), 5},
+	{"heap i1 cell", castCell, types.I1(true), 0},
+	{"heap i8 cell", castCell, types.I8(-5), 1},
+	{"heap i32 cell", castCell, types.I32(7), 2},
+	{"heap i64 cell", castCell, types.I64(9), 3},
+	{"heap f32 cell", castCell, types.F32(1.5), 4},
+	{"heap f64 cell", castCell, types.F64(2.5), 5},
+	{"string", nil, types.String("hello"), -1},
+	{"null", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, nil, -1},
+}
+
+var (
+	fallbackArray  = types.TypeI32Array()
+	fallbackStruct = types.NewStructType(types.NewStructField(types.TypeI32()))
+	fallbackMap    = types.NewMapType(types.TypeI32(), types.TypeI32())
+)
+
+// The reference types cast programs name, after castScalars in their types.
+// twin types equal the type before them without being it, so only the
+// interpreter can tell they cast.
+var (
+	castStruct = types.NewStructType(types.NewStructField(types.TypeI32()))
+	castTwin   = types.NewStructType(types.NewStructField(types.TypeI32()))
+	castWide   = types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI32()))
+	castArray  = types.NewArrayType(types.TypeAny())
+	castKin    = types.NewArrayType(types.TypeAny())
+	castMap    = types.NewMapType(types.TypeI32(), types.TypeI32())
+	castBin    = types.NewMapType(types.TypeI32(), types.TypeI32())
+	castFunc   = &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+	castClone  = &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+	castOther  = &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}
+)
+
+// castCases are the operands cast to each reference type but any: an object
+// of the type itself, or a function or closure of its function type, hits
+// inside native code; a String or Error is told apart by its itab alone; a
+// word that is no reference never casts to one; any other object, null
+// included, is the interpreter's to decide.
+var castCases = []castCase{
+	{"a struct to its type", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), castStruct, true, false},
+	{"a struct to an equal type", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), castTwin, true, true},
+	{"a struct to a type it extends", nil, types.NewStruct(nil, castWide, types.BoxI32(1), types.BoxI32(2)), castStruct, true, true},
+	{"a wide struct to its type", nil, types.NewStruct(nil, castWide, types.BoxI32(1), types.BoxI32(2)), castWide, true, false},
+	{"a struct to a type that extends it", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), castWide, false, true},
+	{"an array to a struct type", nil, types.NewArray(nil, castArray, 1), castStruct, false, true},
+	{"a string to a struct type", nil, types.String("hello"), castStruct, false, true},
+	{"an i32 to a struct type", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }, nil, castStruct, false, false},
+	{"null to a struct type", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, nil, castStruct, false, true},
+	{"an array to its type", nil, types.NewArray(nil, castArray, 1), castArray, true, false},
+	{"an array to an equal type", nil, types.NewArray(nil, castArray, 1), castKin, true, true},
+	{"an i32 array to its type", nil, types.TypedArray[int32]{1, 2}, types.TypeI32Array(), true, false},
+	{"an i64 array to an i32 array type", nil, types.TypedArray[int64]{1, 2}, types.TypeI32Array(), false, true},
+	{"a struct to an array type", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), castArray, false, true},
+	{"an i32 to an array type", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }, nil, castArray, false, false},
+	{"a map to its type", nil, types.NewMap(nil, castMap, 0), castMap, true, false},
+	{"a map to an equal type", nil, types.NewMap(nil, castMap, 0), castBin, true, true},
+	{"a struct to a map type", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), castMap, false, true},
+	{"a function to its type", nil, castReturns(castFunc), castFunc, true, false},
+	{"a closure to its type", castClosure, castReturns(castFunc), castFunc, true, false},
+	{"a function to an equal type", nil, castReturns(castFunc), castClone, true, true},
+	{"a function of another type to its type", nil, castReturns(castOther), castOther, true, false},
+	{"a function to another type", nil, castReturns(castFunc), castOther, false, true},
+	{"a closure to another type", castClosure, castReturns(castFunc), castOther, false, true},
+	{"a struct to a function type", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), castFunc, false, true},
+	{"an i32 to a function type", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }, nil, castFunc, false, false},
+	{"a string to the string type", nil, types.String("hello"), types.TypeString(), true, false},
+	{"a struct to the string type", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), types.TypeString(), false, false},
+	{"null to the string type", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, nil, types.TypeString(), false, false},
+	{"an i32 to the string type", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }, nil, types.TypeString(), false, false},
+	{"an error to the error type", castError, nil, types.TypeError(), true, false},
+	{"a string to the error type", nil, types.String("hello"), types.TypeError(), false, false},
+}
+
+// castClosure pushes the closure of constant 0, a function.
+func castClosure(b *instr.Builder) { b.Emit(instr.CONST_GET, 0).Emit(instr.CLOSURE_NEW) }
+
+// castError pushes an error.
+func castError(b *instr.Builder) {
+	b.Emit(instr.REF_NULL).Emit(instr.I32_CONST, 7).Emit(instr.ERROR_NEW)
+}
+
+// castReturns is a function that returns 5 of the type typ.
+func castReturns(typ *types.FunctionType) *types.Function {
+	return types.NewFunctionBuilder(typ).Emit(instr.I32_CONST, 5).Emit(instr.RETURN).MustBuild()
+}
+
+// castProgramOf is castProgram for c: its target is type 6, after castScalars.
+func castProgramOf(t *testing.T, c castCase, body func(b *instr.Builder)) *program.Program {
+	t.Helper()
+	prog := castProgram(t, c.load, c.value, body)
+	prog.Types = append(prog.Types, c.target)
+	return prog
+}
 
 // indirectFibFunction is fib(n, self) = n < 2 ? n : fib(n-1, self)(n-1, self)
 // + fib(n-2, self)(n-2, self), calling itself through param 1 (the callee
@@ -217,7 +350,7 @@ func wideArgFunction() *types.Function {
 func guardFunction(limit int, throw bool) *types.Function {
 	b := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeString(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
 	raise := b.Label()
-	refuse(b)
+	b.Append(refuse()...)
 	if throw {
 		b.Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, uint64(limit)), instr.MustNew(instr.I32_GE_S)).BrIf(raise)
 	}
@@ -234,7 +367,7 @@ func guardFunction(limit int, throw bool) *types.Function {
 func relayFunction(callee int, guarded bool) *types.Function {
 	b := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeString(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
 	if guarded {
-		refuse(b)
+		b.Append(refuse()...)
 	}
 	b.Append(
 		instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.CONST_GET, uint64(callee)), instr.MustNew(instr.CALL),
@@ -243,14 +376,26 @@ func relayFunction(callee int, guarded bool) *types.Function {
 	return b.MustBuild()
 }
 
-// refuse emits a prologue that reads an element of a null on a path no run
-// takes: the translator declines an array read of unknown element kind, so b's
-// function never compiles.
-func refuse(b *types.FunctionBuilder) {
-	body := b.Label()
-	b.Append(instr.MustNew(instr.I32_CONST, 1)).BrIf(body)
-	b.Append(instr.MustNew(instr.REF_NULL), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET), instr.MustNew(instr.DROP))
+// refuse returns a prologue that no unit whose code starts with it compiles,
+// inside a loop not even the loop's OSR unit, and no run leaves its first block
+// through: the block's two successors disagree on the kind of the i32 they
+// leave on the stack, one of them joining it with a reference, which the
+// translator cannot join and so declines the whole function. An instruction the
+// translator declines would not do: it falls back instead.
+func refuse() []instr.Instruction {
+	b := instr.NewBuilder()
+	owned, taken, body := b.Label(), b.Label(), b.Label()
+	b.Emit(instr.I32_CONST, 1).BrIf(owned)
+	b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 1).BrIf(taken)
+	b.Emit(instr.DROP).Br(body)
+	b.Bind(owned).Emit(instr.I32_CONST, 0).Emit(instr.REF_NEW).Br(taken)
+	b.Bind(taken).Emit(instr.DROP)
 	b.Bind(body)
+	code, err := b.Assemble()
+	if err != nil {
+		panic(err)
+	}
+	return code
 }
 
 // loopFunction is loop(s, n) = callee(s, 0) + ... + callee(s, n-1) through
@@ -1090,6 +1235,69 @@ func requireNative(t *testing.T, prog *program.Program) {
 	require.Equal(t, wantCounts, counts)
 }
 
+// requireFallsBack compares f(0, arg) against threaded and requires it to
+// fall back natively, run after run, where f(n, x) counts n up to 8 by a loop,
+// native work, then runs body, which leaves an i32 that may fall back, and
+// returns their sum. The program's types are i32, then what body names. args
+// is the module's constants after f and constants, and the call's argument x
+// when present; the module never compiles, so a native entry is f's.
+func requireFallsBack(t *testing.T, args, constants []types.Value, body func(b *instr.Builder)) {
+	t.Helper()
+	fb := instr.NewBuilder()
+	count, loopBody := fb.Label(), fb.Label()
+	fb.Bind(count).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 8).Emit(instr.I32_GE_S).BrIf(loopBody)
+	fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(count)
+	fb.Bind(loopBody)
+	body(fb)
+	fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.RETURN)
+	fcode, err := fb.Assemble()
+	require.NoError(t, err)
+	f := &types.Function{
+		Typ:  &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+		Code: instr.Marshal(fcode),
+	}
+
+	b := instr.NewBuilder()
+	b.Append(refuse()...)
+	b.Emit(instr.I32_CONST, 0)
+	if len(args) > 0 {
+		b.Emit(instr.CONST_GET, uint64(1+len(constants)))
+	} else {
+		b.Emit(instr.REF_NULL)
+	}
+	b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+	code, err := b.Assemble()
+	require.NoError(t, err)
+	module := append([]types.Value{f}, constants...)
+	module = append(module, args...)
+	prog := program.New(code, program.WithTypes(types.TypeI32(), fallbackArray, fallbackStruct, fallbackMap), program.WithConstants(module...))
+
+	compareNative(t, prog)
+	requireFallback(t, prog)
+}
+
+// requireFallback requires prog to take a fallback exit natively and match
+// threaded, run after run. A guard that refutes instead is judged by feedback:
+// its tier fails within tolerance exits, so native code stops being entered.
+func requireFallback(t *testing.T, prog *program.Program) {
+	t.Helper()
+	const runs = 50
+	want := runProgram(t, prog)
+	profiler := prof.New()
+	vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+	defer vm.Close()
+	poll(t, func() bool {
+		require.Equal(t, want, cycle(t, vm))
+		return nativeEntries(profiler) > 0 && exitsOf(profiler)["deopt"] > 0
+	})
+	entries, deopts := nativeEntries(profiler), exitsOf(profiler)["deopt"]
+	for range runs {
+		require.Equal(t, want, cycle(t, vm))
+	}
+	require.GreaterOrEqual(t, nativeEntries(profiler)-entries, float64(runs), "every run still enters native code")
+	require.GreaterOrEqual(t, exitsOf(profiler)["deopt"]-deopts, float64(runs), "every run still falls back")
+}
+
 // runProgram runs prog threaded and returns the single value it leaves on
 // the stack.
 func runProgram(t *testing.T, prog *program.Program) types.Value {
@@ -1176,17 +1384,167 @@ func exitsOf(profiler *prof.Profiler) map[string]float64 {
 	return out
 }
 
+// castOwned compares ref.cast, to the scalar type of index cast, of the cell
+// holding the value load pushes: ref.new leaves it owned on the stack.
+func castOwned(t *testing.T, load func(b *instr.Builder), cast int) {
+	t.Helper()
+	// ref.new bridges, so only the values and ref counts are compared.
+	compareNative(t, castProgram(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 0) }, nil, func(b *instr.Builder) {
+		load(b)
+		b.Emit(instr.REF_NEW).Emit(instr.REF_CAST, uint64(cast))
+		fold(b, cast, 3)
+	}))
+}
+
+// castHostCall compares a call of a function that adds its two any arguments
+// as i64 behind br_on_cast_fail and joins a host call on every miss, for the
+// operands a and b push; constant 2 is the string "x".
+func castHostCall(t *testing.T, a, b func(b *instr.Builder)) {
+	t.Helper()
+	anys := &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}
+	slow := types.NewFunctionBuilder(anys)
+	slow.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+	sum := types.NewFunctionBuilder(anys)
+	slowA, slowB, over, join := sum.Label(), sum.Label(), sum.Label(), sum.Label()
+	sum.Emit(instr.LOCAL_GET, 0).BrOnCastFail(3, slowA)
+	sum.Emit(instr.LOCAL_GET, 1).BrOnCastFail(3, slowB)
+	sum.Emit(instr.I64_ADD_OVF_S).BrIf(over).Br(join)
+	call := sum.Label()
+	sum.Bind(slowB).Emit(instr.DROP).Emit(instr.DROP).Br(call)
+	sum.Bind(over).Emit(instr.DROP).Br(call)
+	sum.Bind(slowA).Emit(instr.DROP)
+	sum.Bind(call).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+	sum.Bind(join).Emit(instr.RETURN)
+
+	main := instr.NewBuilder()
+	a(main)
+	b(main)
+	main.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+	code, err := main.Assemble()
+	require.NoError(t, err)
+	exits := compareNative(t, program.New(code,
+		program.WithConstants(slow.MustBuild(), sum.MustBuild(), types.String("x")),
+		program.WithTypes(castScalars...)))
+	require.Zero(t, exits["bridge"])
+	require.Zero(t, exits["deopt"])
+}
+
+// castCheckedCall compares a call of a function that adds its two any
+// arguments as i64 behind ref.test and joins a call returning any on the slow
+// path, for the operands a and b push, and requires the sum to box exactly
+// when boxes.
+func castCheckedCall(t *testing.T, a, b func(b *instr.Builder), boxes bool) {
+	t.Helper()
+	anys := &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}
+	slow := types.NewFunctionBuilder(anys)
+	slow.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+	sum := types.NewFunctionBuilder(anys)
+	slowPath, over, join := sum.Label(), sum.Label(), sum.Label()
+	sum.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 3).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_TEST, 3).Emit(instr.I32_AND).Emit(instr.I32_EQZ).BrIf(slowPath)
+	sum.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 3).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_CAST, 3).Emit(instr.I64_ADD_OVF_S).BrIf(over).Br(join)
+	sum.Bind(over).Emit(instr.DROP)
+	sum.Bind(slowPath).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+	sum.Bind(join).Emit(instr.RETURN)
+
+	main := instr.NewBuilder()
+	a(main)
+	b(main)
+	main.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+	code, err := main.Assemble()
+	require.NoError(t, err)
+	exits := compareNative(t, program.New(code,
+		program.WithConstants(slow.MustBuild(), sum.MustBuild()),
+		program.WithTypes(castScalars...)))
+	require.Zero(t, exits["bridge"])
+	require.Zero(t, exits["deopt"])
+	require.Equal(t, boxes, exits["box"] > 0)
+}
+
+// castCheckedSum returns a loop that adds the i64 operands a and b push, held
+// in any locals, with ref.test and ref.cast, and digests the sum.
+func castCheckedSum(t *testing.T, a, b func(b *instr.Builder)) *program.Program {
+	t.Helper()
+	main := instr.NewBuilder()
+	loop, done, slow, over := main.Label(), main.Label(), main.Label(), main.Label()
+	a(main)
+	main.Emit(instr.LOCAL_SET, 0)
+	b(main)
+	main.Emit(instr.LOCAL_SET, 1)
+	main.Bind(loop)
+	main.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, castLoops).Emit(instr.I32_GE_S).BrIf(done)
+	main.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 3).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_TEST, 3).Emit(instr.I32_AND).Emit(instr.I32_EQZ).BrIf(slow)
+	main.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 3).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_CAST, 3).Emit(instr.I64_ADD_OVF_S).BrIf(over)
+	main.Emit(instr.DUP).Emit(instr.I64_TO_I32).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3)
+	main.Emit(instr.I64_CONST, 56).Emit(instr.I64_SHR_S).Emit(instr.I64_TO_I32).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3)
+	main.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(loop)
+	main.Bind(over).Emit(instr.DROP).Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_SET, 3).Br(done)
+	main.Bind(slow).Emit(instr.I32_CONST, 2).Emit(instr.LOCAL_SET, 3)
+	main.Bind(done).Emit(instr.LOCAL_GET, 3)
+	code, err := main.Assemble()
+	require.NoError(t, err)
+	return program.New(code,
+		program.WithLocals(types.TypeAny(), types.TypeAny(), types.TypeI32(), types.TypeI32()),
+		program.WithTypes(castScalars...))
+}
+
+// castProgram returns a program that stores the operand load pushes (constant
+// 0 when nil, holding value) in local 0, then runs body castLoops times and
+// sums what it leaves as an i32 in local 2.
+func castProgram(t *testing.T, load func(b *instr.Builder), value types.Value, body func(b *instr.Builder)) *program.Program {
+	t.Helper()
+	b := instr.NewBuilder()
+	loop, done := b.Label(), b.Label()
+	if load == nil {
+		load = func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }
+	}
+	load(b)
+	b.Emit(instr.LOCAL_SET, 0)
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, castLoops).Emit(instr.I32_GE_S).BrIf(done)
+	body(b)
+	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+	b.Bind(done).Emit(instr.LOCAL_GET, 2)
+	code, err := b.Assemble()
+	require.NoError(t, err)
+	opts := []func(*program.Program){program.WithLocals(types.TypeAny(), types.TypeI32(), types.TypeI32(), types.TypeI32()), program.WithTypes(castScalars...)}
+	if value != nil {
+		opts = append(opts, program.WithConstants(value))
+	}
+	return program.New(code, opts...)
+}
+
+// castCell pushes constant 0 as a heap cell.
+func castCell(b *instr.Builder) { b.Emit(instr.CONST_GET, 0).Emit(instr.REF_NEW) }
+
+// i64Const returns a load of the i64 v.
+func i64Const(v int64) func(b *instr.Builder) {
+	return func(b *instr.Builder) { b.Emit(instr.I64_CONST, uint64(v)) }
+}
+
 // compareNative runs prog threaded, then natively at threshold 1 until native
 // code has run it, and requires the same value and the same reference counts of
-// every heap object. It returns the exits the last native run took, by kind.
+// every heap object once each run's module locals are released: Module code in
+// pass-system.md makes them not program semantics, and native completion leaves
+// a promoted or dead-stored local as its entry found it. Releasing them hides a
+// reference that only a module local keeps alive, so a test aimed at such a
+// leak reads the count itself. It returns the exits the last native run took,
+// by kind.
 func compareNative(t *testing.T, prog *program.Program) map[string]float64 {
 	t.Helper()
+
+	release := func(vm *interp.Interpreter) {
+		for j := range prog.Locals {
+			require.NoError(t, vm.SetLocal(j, types.BoxI64(0)))
+		}
+	}
 
 	threaded := interp.MustNew(prog, interp.WithThreshold(-1))
 	defer threaded.Close()
 	require.NoError(t, threaded.Run(context.Background()))
 	want, err := threaded.Pop()
 	require.NoError(t, err)
+	release(threaded)
 	_, wantCounts := heapOf(threaded)
 
 	profiler := prof.New()
@@ -1198,6 +1556,7 @@ func compareNative(t *testing.T, prog *program.Program) map[string]float64 {
 		require.NoError(t, vm.Run(context.Background()))
 		got, err := vm.Pop()
 		require.NoError(t, err)
+		release(vm)
 		_, counts := heapOf(vm)
 		requireEqualValue(t, want, got)
 		require.Equal(t, wantCounts, counts)
@@ -1329,3 +1688,46 @@ func mapBody(key mapKey, space uint64, in, out func(b *instr.Builder)) func(b *i
 
 // identity leaves the i32 on the stack as it is.
 func identity(*instr.Builder) {}
+
+// fold leaves the i32 digest of the value a cast to the scalar type of index
+// kind produced, so a wrong unbox or a leftover boxed word changes the result.
+// A float or wide i64 digest goes through the local scratch; a kind that is
+// not a scalar leaves a constant.
+func fold(b *instr.Builder, kind int, scratch uint64) {
+	switch kind {
+	case 0, 1, 2:
+		b.Emit(instr.I32_CONST, 3).Emit(instr.I32_ADD)
+	case 3:
+		b.Emit(instr.DUP).Emit(instr.I64_CONST, 56).Emit(instr.I64_SHR_S).Emit(instr.I64_TO_I32).Emit(instr.LOCAL_SET, scratch)
+		b.Emit(instr.I64_TO_I32).Emit(instr.LOCAL_GET, scratch).Emit(instr.I32_ADD)
+	case 4:
+		b.Emit(instr.I32_REINTERPRET_F32)
+	case 5:
+		b.Emit(instr.I64_REINTERPRET_F64).Emit(instr.DUP).Emit(instr.I64_CONST, 32).Emit(instr.I64_SHR_S).Emit(instr.I64_TO_I32).Emit(instr.LOCAL_SET, scratch)
+		b.Emit(instr.I64_TO_I32).Emit(instr.LOCAL_GET, scratch).Emit(instr.I32_ADD)
+	default:
+		b.Emit(instr.DROP).Emit(instr.I32_CONST, 1)
+	}
+}
+
+// cycle runs vm once, pops its result, and resets and flushes it for the next
+// run.
+func cycle(t *testing.T, vm *interp.Interpreter) types.Value {
+	t.Helper()
+	require.NoError(t, vm.Run(context.Background()))
+	result, err := vm.Pop()
+	require.NoError(t, err)
+	vm.Reset()
+	vm.Flush()
+	return result
+}
+
+// compiles is the number of units compiled at either tier.
+func compiles(profiler *prof.Profiler) float64 {
+	var total float64
+	for _, tier := range []string{"baseline", "optimized"} {
+		n, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: tier}, prof.Label{Key: "outcome", Value: "ok"})
+		total += n
+	}
+	return total
+}

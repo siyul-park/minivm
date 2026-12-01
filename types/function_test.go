@@ -101,6 +101,14 @@ func TestFunctionBuilder_BrIf(t *testing.T) {
 	require.Equal(t, instr.BR_IF, instr.Instruction(fn.Code).Opcode())
 }
 
+func TestFunctionBuilder_BrOnCastFail(t *testing.T) {
+	b := types.NewFunctionBuilder(nil)
+	end := b.Label()
+	fn := b.BrOnCastFail(2, end).Append(instr.MustNew(instr.NOP)).Bind(end).MustBuild()
+	require.Equal(t, instr.BR_ON_CAST_FAIL, instr.Instruction(fn.Code).Opcode())
+	require.Equal(t, []uint64{2, 1}, instr.Instruction(fn.Code).Operands())
+}
+
 func TestFunctionBuilder_BrTable(t *testing.T) {
 	b := types.NewFunctionBuilder(nil)
 	first, def := b.Label(), b.Label()

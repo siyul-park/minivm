@@ -48,6 +48,7 @@ const (
 
 	REF_TEST
 	REF_CAST
+	BR_ON_CAST_FAIL
 
 	REF_IS_NULL
 	REF_EQ
@@ -288,12 +289,12 @@ const (
 )
 
 // isBranch reports whether op names its branch targets in its own operands
-// (BR / BR_IF / BR_TABLE), which is what decoding and labelling need. A control
+// (BR / BR_IF / BR_ON_CAST_FAIL / BR_TABLE), which is what decoding and labelling need. A control
 // transfer that names no target - RETURN, THROW, UNREACHABLE - is not one;
 // Writes(Branch) covers those.
 func isBranch(op Opcode) bool {
 	switch op {
-	case BR, BR_IF, BR_TABLE:
+	case BR, BR_IF, BR_ON_CAST_FAIL, BR_TABLE:
 		return true
 	default:
 		return false

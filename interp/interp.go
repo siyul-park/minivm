@@ -21,6 +21,7 @@ import (
 	"slices"
 	"unsafe"
 
+	"github.com/siyul-park/minivm/analysis"
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/prof"
 	"github.com/siyul-park/minivm/program"
@@ -761,7 +762,7 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 	i.instrs[0] = prog.Code
 	i.zeros[0] = types.Zeros(prog.Locals)
 	i.handlers[0] = prog.Handlers
-	i.coros[0] = i.yields(prog.Code)
+	i.coros[0] = analysis.HasYield(i.module)
 
 	i.seed()
 
@@ -1282,7 +1283,7 @@ func (i *Interpreter) load(constants []types.Value) {
 			i.fit(addr + 1)
 			i.instrs[addr] = fn.Code
 			i.handlers[addr] = fn.Handlers
-			i.coros[addr] = i.yields(fn.Code)
+			i.coros[addr] = analysis.HasYield(fn)
 		}
 	}
 
@@ -1343,7 +1344,7 @@ func (i *Interpreter) bind(addr int, fn *types.Function, dynamic bool) {
 		i.coros = append(i.coros, make([]bool, n-len(i.coros))...)
 	}
 	if dynamic {
-		i.coros[addr] = i.yields(fn.Code)
+		i.coros[addr] = analysis.HasYield(fn)
 	}
 	i.instrs[addr] = fn.Code
 	i.handlers[addr] = fn.Handlers
@@ -1352,20 +1353,6 @@ func (i *Interpreter) bind(addr int, fn *types.Function, dynamic bool) {
 	if dynamic {
 		i.dynamic[addr] = true
 	}
-}
-
-func (i *Interpreter) yields(code []byte) bool {
-	for ip := 0; ip < len(code); {
-		if instr.Opcode(code[ip]) == instr.YIELD {
-			return true
-		}
-		w := instr.Instruction(code[ip:]).Width()
-		if w <= 0 {
-			break
-		}
-		ip += w
-	}
-	return false
 }
 
 // compile builds fn's threaded code: fused unless exact, which every

@@ -1,0 +1,53 @@
+.code
+0000:	const.get 0x0000
+0003:	call
+.constants
+0000:	func() i64
+	any
+	i32
+	any
+	0000:	i64.const 0x0000000000000000
+	0009:	local.set 0x00
+	0011:	i64.const 0x0000000000000000
+	0020:	local.set 0x02
+	L0022:
+	0022:	local.get 0x01
+	0024:	i32.const 0x000186A0
+	0029:	i32.ge_s
+	0030:	br_if L0091
+	0033:	local.get 0x00
+	0035:	br_on_cast_fail 0x0003 L0076
+	0040:	local.get 0x02
+	0042:	br_on_cast_fail 0x0003 L0071
+	0047:	i64.add_ovf_s
+	0048:	br_if L0080
+	0051:	local.set 0x00
+	0053:	local.get 0x01
+	0055:	i32.to_i64_s
+	0056:	local.set 0x02
+	0058:	local.get 0x01
+	0060:	i32.const 0x00000001
+	0065:	i32.add
+	0066:	local.set 0x01
+	0068:	br L0022
+	L0071:
+	0071:	drop
+	0072:	drop
+	0073:	br L0081
+	L0076:
+	0076:	drop
+	0077:	br L0081
+	L0080:
+	0080:	drop
+	L0081:
+	0081:	i64.const 0xFFFFFFFFFFFFFFFF
+	0090:	return
+	L0091:
+	0091:	local.get 0x00
+	0093:	ref.cast 0x0003
+	0096:	return
+.types
+0000:	i1
+0001:	i8
+0002:	i32
+0003:	i64

@@ -154,7 +154,7 @@ func TestCompile(t *testing.T) {
 		code, err := compile.Compile(compile.Unit{Address: 1, Function: total(t), Tier: jit.Optimized}, arm64.New())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, code.Free()) })
-		require.False(t, slices.ContainsFunc(code.Exits, func(e jit.Exit) bool { return e.Trap }))
+		require.False(t, slices.ContainsFunc(code.Exits, func(e jit.Exit) bool { return e.Class == jit.ClassTrap }))
 
 		for _, tt := range []struct {
 			array types.TypedArray[int32]
@@ -172,7 +172,7 @@ func TestCompile(t *testing.T) {
 			}
 			exit := code.Exits[ctx.Exit()]
 			require.Equal(t, jit.ExitDeopt, exit.Kind)
-			require.False(t, exit.Trap)
+			require.Equal(t, jit.ClassDeopt, exit.Class)
 			require.Equal(t, totalTest, exit.Frame.IP)
 		}
 	})
@@ -182,7 +182,7 @@ func TestCompile(t *testing.T) {
 		code, err := compile.Compile(u, arm64.New())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, code.Free()) })
-		require.True(t, slices.ContainsFunc(code.Exits, func(e jit.Exit) bool { return e.Trap }))
+		require.True(t, slices.ContainsFunc(code.Exits, func(e jit.Exit) bool { return e.Class == jit.ClassTrap }))
 	})
 
 	t.Run("records the profile generation of the root and every member it compiled from", func(t *testing.T) {

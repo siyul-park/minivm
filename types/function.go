@@ -120,6 +120,13 @@ func (b *FunctionBuilder) BrIf(l instr.Label) *FunctionBuilder {
 	return b
 }
 
+// BrOnCastFail emits a branch to l taken when the value on the stack is not of
+// the type at index typ; otherwise the cast value falls through.
+func (b *FunctionBuilder) BrOnCastFail(typ uint64, l instr.Label) *FunctionBuilder {
+	b.code.BrOnCastFail(typ, l)
+	return b
+}
+
 // BrTable emits a jump table to targets with def as the out-of-range case.
 func (b *FunctionBuilder) BrTable(def instr.Label, targets ...instr.Label) *FunctionBuilder {
 	b.code.BrTable(def, targets...)

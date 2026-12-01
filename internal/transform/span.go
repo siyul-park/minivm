@@ -1,6 +1,8 @@
 package transform
 
 import (
+	"slices"
+
 	"github.com/siyul-park/minivm/analysis"
 	"github.com/siyul-park/minivm/instr"
 )
@@ -16,6 +18,10 @@ type span struct {
 	// first span of the member it loops to, which only translation knows.
 	tail    bool
 	suspend bool
+	// cast marks the span a BR_ON_CAST_FAIL branches into on a hit: it holds
+	// only that instruction, which it performs as the REF_CAST it continues
+	// with. The branch's own span ends in the type test.
+	cast bool
 }
 
 func split(code []byte, blocks []*analysis.BasicBlock) ([]span, map[int]int) {
@@ -65,12 +71,18 @@ func split(code []byte, blocks []*analysis.BasicBlock) ([]span, map[int]int) {
 				spans[last[i]].flow = append(spans[last[i]].flow, succ)
 			}
 		}
+		if ip >= 0 && inst.Opcode() == instr.BR_ON_CAST_FAIL {
+			next := targets([]int{block.End}, at)
+			spans = append(spans, span{start: ip, end: ip + inst.Width(), cast: true, flow: next, succs: slices.Clone(next)})
+			out := append([]int{len(spans) - 1}, targets(instr.Targets(code, ip), at)...)
+			spans[last[i]].flow, spans[last[i]].succs = out, slices.Clone(out)
+		}
 	}
 	return spans, at
 }
 
 // past reports whether control can continue from inside code to its end as a
-// successor edge: a branch targets it, or a final BR_IF falls through to it.
+// successor edge: a branch targets it, or a final BR_IF or BR_ON_CAST_FAIL falls through to it.
 func past(code []byte) bool {
 	for ip := 0; ip < len(code); {
 		for _, target := range instr.Targets(code, ip) {
@@ -80,7 +92,7 @@ func past(code []byte) bool {
 		}
 		inst := instr.Instruction(code[ip:])
 		ip += inst.Width()
-		if ip == len(code) && inst.Opcode() == instr.BR_IF {
+		if ip == len(code) && (inst.Opcode() == instr.BR_IF || inst.Opcode() == instr.BR_ON_CAST_FAIL) {
 			return true
 		}
 	}

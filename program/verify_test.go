@@ -114,6 +114,37 @@ func TestVerify(t *testing.T) {
 			wantSlot: 1,
 		},
 		{
+			name: "control/function falls through a final br_if",
+			prog: withFunction(func() *types.Function {
+				b := types.NewFunctionBuilder(&types.FunctionType{})
+				loop := b.Label()
+				b.Bind(loop).Emit(instr.I32_CONST, 1).BrIf(loop)
+				return b.MustBuild()
+			}()),
+			wantErr:  program.ErrFallThrough,
+			wantSlot: 1,
+		},
+		{
+			name: "control/function falls through a final br_on_cast_fail",
+			prog: program.New([]instr.Instruction{instr.MustNew(instr.NOP)}, program.WithTypes(types.TypeI64()), program.WithConstants(func() *types.Function {
+				b := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}})
+				loop := b.Label()
+				b.Emit(instr.LOCAL_GET, 0).Bind(loop).BrOnCastFail(0, loop)
+				return b.MustBuild()
+			}())),
+			wantErr:  program.ErrFallThrough,
+			wantSlot: 1,
+		},
+		{
+			name: "control/function returns after a looping br_on_cast_fail",
+			prog: program.New([]instr.Instruction{instr.MustNew(instr.NOP)}, program.WithTypes(types.TypeI64()), program.WithConstants(func() *types.Function {
+				b := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}})
+				loop := b.Label()
+				b.Emit(instr.LOCAL_GET, 0).Bind(loop).BrOnCastFail(0, loop).Emit(instr.DROP).Emit(instr.RETURN)
+				return b.MustBuild()
+			}())),
+		},
+		{
 			name: "calls/direct call",
 			prog: program.New([]instr.Instruction{
 				instr.MustNew(instr.I32_CONST, 5),
@@ -399,6 +430,128 @@ func TestVerify(t *testing.T) {
 				b.Bind(els).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, typ)
 				b.Bind(end).Emit(instr.DROP)
 			}),
+		},
+		{
+			name: "valid/br_on_cast_fail splits a cast and a miss",
+			prog: assemble(func(b *program.Builder) {
+				fail, end := b.Label(), b.Label()
+				b.Locals(types.TypeAny())
+				b.Emit(instr.LOCAL_GET, 0).BrOnCastFail(types.TypeI64(), fail)
+				b.Emit(instr.DROP).Br(end)
+				b.Bind(fail).Emit(instr.DROP)
+				b.Bind(end)
+			}),
+		},
+		{
+			name: "br_on_cast_fail/fall-through is the target type, rejected by a mismatched global",
+			prog: assemble(func(b *program.Builder) {
+				fail, end := b.Label(), b.Label()
+				b.Locals(types.TypeAny()).Globals(types.TypeI32())
+				b.Emit(instr.LOCAL_GET, 0).BrOnCastFail(types.TypeF32(), fail)
+				b.Emit(instr.GLOBAL_SET, 0).Br(end)
+				b.Bind(fail).Emit(instr.DROP)
+				b.Bind(end)
+			}),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name: "valid/br_on_cast_fail fall-through is accepted by a matching global",
+			prog: assemble(func(b *program.Builder) {
+				fail, end := b.Label(), b.Label()
+				b.Locals(types.TypeAny()).Globals(types.TypeF32())
+				b.Emit(instr.LOCAL_GET, 0).BrOnCastFail(types.TypeF32(), fail)
+				b.Emit(instr.GLOBAL_SET, 0).Br(end)
+				b.Bind(fail).Emit(instr.DROP)
+				b.Bind(end)
+			}),
+		},
+		{
+			name: "br_on_cast_fail/miss edge keeps the operand type, so a target-typed global rejects it",
+			prog: assemble(func(b *program.Builder) {
+				fail, end := b.Label(), b.Label()
+				b.Locals(types.TypeAny()).Globals(types.TypeF32())
+				b.Emit(instr.LOCAL_GET, 0).BrOnCastFail(types.TypeF32(), fail)
+				b.Emit(instr.DROP).Br(end)
+				b.Bind(fail).Emit(instr.GLOBAL_SET, 0)
+				b.Bind(end)
+			}),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name: "ref.cast/result is the target type, rejected by a mismatched global",
+			prog: assemble(func(b *program.Builder) {
+				b.Locals(types.TypeAny()).Globals(types.TypeI32())
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, uint64(b.Type(types.TypeF32()))).Emit(instr.GLOBAL_SET, 0)
+			}),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name: "valid/ref.cast result is accepted by a matching global",
+			prog: assemble(func(b *program.Builder) {
+				b.Locals(types.TypeAny()).Globals(types.TypeF32())
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, uint64(b.Type(types.TypeF32()))).Emit(instr.GLOBAL_SET, 0)
+			}),
+		},
+		{
+			name: "valid/ref.cast to any keeps a scalar operand scalar",
+			prog: assemble(func(b *program.Builder) {
+				b.Locals(types.TypeI32()).Globals(types.TypeI32())
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, uint64(b.Type(types.TypeAny()))).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.GLOBAL_SET, 0)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, uint64(b.Type(types.TypeAny()))).Emit(instr.GLOBAL_SET, 0)
+			}),
+		},
+		{
+			name: "valid/br_on_cast_fail to any keeps a scalar operand scalar",
+			prog: assemble(func(b *program.Builder) {
+				fail, end := b.Label(), b.Label()
+				b.Locals(types.TypeI32()).Globals(types.TypeI32())
+				b.Emit(instr.LOCAL_GET, 0).BrOnCastFail(types.TypeAny(), fail)
+				b.Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.GLOBAL_SET, 0).Br(end)
+				b.Bind(fail).Emit(instr.DROP)
+				b.Bind(end)
+			}),
+		},
+		{
+			name: "br_on_cast_fail/type index out of range",
+			prog: program.New(
+				[]instr.Instruction{instr.MustNew(instr.BR_ON_CAST_FAIL, 0, 0)},
+				program.WithLocals(types.TypeAny()),
+			),
+			wantErr: program.ErrIndexOutOfRange,
+		},
+		{
+			name: "br_on_cast_fail/underflow",
+			prog: assemble(func(b *program.Builder) {
+				end := b.Label()
+				b.BrOnCastFail(types.TypeI64(), end)
+				b.Bind(end)
+			}),
+			wantErr: program.ErrStackUnderflow,
+		},
+		{
+			name: "br_on_cast_fail/fall-through and branch heights disagree",
+			prog: assemble(func(b *program.Builder) {
+				fail, end := b.Label(), b.Label()
+				b.Locals(types.TypeAny())
+				b.Emit(instr.LOCAL_GET, 0).BrOnCastFail(types.TypeI64(), fail)
+				b.Emit(instr.I32_CONST, 1).Br(end)
+				b.Bind(fail)
+				b.Bind(end).Emit(instr.DROP)
+			}),
+			wantErr: program.ErrStackMismatch,
+		},
+		{
+			name: "br_on_cast_fail/branch target out of range",
+			prog: program.New(
+				[]instr.Instruction{
+					instr.MustNew(instr.LOCAL_GET, 0),
+					instr.MustNew(instr.BR_ON_CAST_FAIL, 0, 100),
+					instr.MustNew(instr.DROP),
+				},
+				program.WithLocals(types.TypeAny()),
+				program.WithTypes(types.TypeI64()),
+			),
+			wantErr: program.ErrInvalidJump,
 		},
 		{
 			name: "valid/function nested in a literal",

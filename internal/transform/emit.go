@@ -38,6 +38,7 @@ type emitter struct {
 	produced map[ssa.Value]bool
 	used     map[ssa.Value]int
 	refs     map[ssa.Value]types.Type
+	fused    map[ssa.Value]bool
 
 	locals []types.Type
 	code   []instr.Instruction
@@ -59,7 +60,12 @@ type emitter struct {
 type fix struct {
 	at      int
 	operand int
-	block   int
+	// block is the label the fix targets: a block, the end of the code, or a
+	// stub, each a position in starts.
+	block int
+	// drops is, for a BR_ON_CAST_FAIL, the operands its miss target takes
+	// fewer than the branch leaves; it goes through a stub that drops them.
+	drops int
 }
 
 // emission is the bytecode emit wrote for a function: its code, the locals the
@@ -451,9 +457,12 @@ func (e *emitter) count(id int, values []ssa.Value) {
 // carriers records, for each block whose last operation's last result is the
 // condition of its branch, the operation's other results: they lie beneath
 // the condition on the stack, and the branch leaves them there for its
-// successors, as the bytecode did, instead of homing them. The branch carries
-// only when its two edges go to distinct blocks that it alone enters, that
-// take no params, and that it passes no args.
+// successors, as the bytecode did, instead of homing them. A block ending in a
+// type test whose hit block casts the tested value instead carries the values
+// it computes that either successor reads, except constants and loads, which
+// are emitted again, so a BR_ON_CAST_FAIL leaves them beneath the value. The
+// branch carries only when its two edges go to distinct blocks that it alone
+// enters, that take no params, and that it passes no args.
 func (e *emitter) carriers() {
 	e.carries = map[int][]ssa.Value{}
 	for id, term := range e.terms {
@@ -461,18 +470,56 @@ func (e *emitter) carriers() {
 		if term.Term != ssa.TermBrIf || len(ops) == 0 || term.Edges[0].Block == term.Edges[1].Block {
 			continue
 		}
-		last := ops[len(ops)-1]
-		n := len(last.Results)
-		if n < 2 || last.Results[n-1] != term.Args[0] {
-			continue
-		}
 		if slices.ContainsFunc(term.Edges, func(edge ssa.Edge) bool {
 			return len(edge.Args) > 0 || len(e.function.Block(edge.Block).Params) > 0 || !slices.Equal(e.function.Pred(edge.Block), []int{id})
 		}) {
 			continue
 		}
-		e.carries[id] = last.Results[:n-1]
+		last := ops[len(ops)-1]
+		n := len(last.Results)
+		switch {
+		case n >= 2 && last.Results[n-1] == term.Args[0]:
+			e.carries[id] = last.Results[:n-1]
+		case tests(last) && last.Results[0] == term.Args[0] && slices.ContainsFunc(e.ops[term.Edges[0].Block], func(operation ssa.Operation) bool {
+			return operation.Op == ssa.OpRefCast && operation.Args[0] == last.Args[0]
+		}):
+			e.carries[id] = e.beneath(id)
+		}
 	}
+}
+
+// beneath returns the values block id computes, other than the tested value, that
+// a successor of its type test reads, except constants and loads, which are
+// emitted again: the branch leaves them beneath the tested value.
+func (e *emitter) beneath(id int) []ssa.Value {
+	term, ops := e.terms[id], e.ops[id]
+	read := map[ssa.Value]bool{}
+	mark := func(values []ssa.Value) {
+		for _, v := range values {
+			read[v] = true
+		}
+	}
+	for _, edge := range term.Edges {
+		for _, operation := range e.ops[edge.Block] {
+			mark(operation.Args)
+		}
+		next := e.terms[edge.Block]
+		mark(next.Args)
+		for _, out := range next.Edges {
+			mark(out.Args)
+		}
+	}
+	var out []ssa.Value
+	for _, operation := range ops[:len(ops)-1] {
+		if len(operation.Results) != 1 {
+			continue
+		}
+		v := operation.Results[0]
+		if _, emitted := e.source[v]; !emitted && v != ops[len(ops)-1].Args[0] && read[v] {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func (e *emitter) params() {
@@ -688,7 +735,20 @@ func (e *emitter) live(id int, keep func(ssa.Value) bool, link func(a, b ssa.Val
 func (e *emitter) walk() bool {
 	e.code, e.sources, e.fixes, e.needed = nil, nil, nil, ssa.NoValue
 	e.used, e.settled = map[ssa.Value]int{}, map[ssa.Value]bool{}
-	e.starts = make([]int, e.function.Len())
+	e.starts = make([]int, e.function.Len()+1)
+	e.fused = map[ssa.Value]bool{}
+	for id := range e.function.Len() {
+		// Layout decided by fuses before homing grew, so a paired branch can
+		// have stopped fusing; one whose hit block layout placed elsewhere (the
+		// lowest unplaced block led there first) stays a branch.
+		test, at, ok := e.fuses(id)
+		if !ok {
+			continue
+		}
+		if hit := e.terms[id].Edges[0].Block; e.after[id] == hit {
+			e.fused[test.Results[0]], e.fused[e.ops[hit][at].Results[0]] = true, true
+		}
+	}
 	for _, id := range e.order {
 		e.starts[id], e.floor = len(e.code), len(e.code)
 		e.at = e.function.Block(id).Source()
@@ -711,6 +771,24 @@ func (e *emitter) walk() bool {
 			return false
 		}
 	}
+	// A stub after the blocks drops what a branch leaves beneath its miss target.
+	for i := range len(e.fixes) {
+		if e.fixes[i].drops == 0 {
+			continue
+		}
+		miss := e.fixes[i].block
+		e.floor = len(e.code)
+		if e.tracked {
+			e.at = e.sources[e.fixes[i].at]
+		}
+		e.fixes[i].block = len(e.starts)
+		e.starts = append(e.starts, len(e.code))
+		for range e.fixes[i].drops {
+			e.write(instr.DROP)
+		}
+		e.branch(instr.BR, miss)
+	}
+	e.starts[e.function.Len()] = len(e.code)
 	return true
 }
 
@@ -731,103 +809,10 @@ func (e *emitter) preload(roots []int, id int) bool {
 	return true
 }
 
-// rooted returns, by the index of its first operation, each expression tree of
-// block id whose result is the argument, after leading ones to load, of the next
-// operation emitted: the leading arguments are rematerialized or homed, and not
-// produced or read inside the tree. A start lists its roots outermost first.
-func (e *emitter) rooted(id int) map[int][]int {
-	roots := map[int][]int{}
-	for root, operation := range e.ops[id] {
-		if e.elided(operation) {
-			continue
-		}
-		start := e.tree(id, root)
-		if start < 0 {
-			continue
-		}
-		consumer, leading := e.consumer(id, root)
-		if consumer < 0 || len(leading) == 0 {
-			continue
-		}
-		inside := e.ops[id][start : root+1]
-		if !slices.ContainsFunc(leading, func(v ssa.Value) bool {
-			return slices.ContainsFunc(inside, func(o ssa.Operation) bool {
-				return !e.elided(o) && slices.Contains(o.Results, v) || slices.Contains(o.Args, v)
-			})
-		}) {
-			roots[start] = append(roots[start], root)
-		}
-	}
-	for _, list := range roots {
-		slices.Reverse(list)
-	}
-	return roots
-}
-
-// tree returns the index of the first operation of the expression tree rooted
-// at the operation at root, or -1: every argument is rematerialized or homed,
-// or the single-use result of the operation emitted just before, itself such a
-// tree, so the tree is a contiguous run of operations that leaves one value. A
-// tree does not enter a frame.
-func (e *emitter) tree(id, root int) int {
-	operation := e.ops[id][root]
-	if len(operation.Results) != 1 || operation.Writes()&ssa.EffectFrame != 0 {
-		return -1
-	}
-	start := root
-	for i := len(operation.Args) - 1; i >= 0; i-- {
-		v := operation.Args[i]
-		if e.remat[v] || e.homed[v] {
-			continue
-		}
-		before := start - 1
-		for before >= 0 && e.elided(e.ops[id][before]) {
-			before--
-		}
-		if before < 0 || e.uses[v] != 1 || !slices.Equal(e.ops[id][before].Results, []ssa.Value{v}) {
-			return -1
-		}
-		if start = e.tree(id, before); start < 0 {
-			return -1
-		}
-	}
-	return start
-}
-
-// consumer returns the index of the operation emitted after the one at root
-// when it reads root's result as an argument behind others, and those leading
-// arguments, which are rematerialized or homed; else -1.
-func (e *emitter) consumer(id, root int) (int, []ssa.Value) {
-	result := e.ops[id][root].Results[0]
-	if e.homed[result] || e.remat[result] || e.uses[result] != 1 {
-		return -1, nil
-	}
-	next := root + 1
-	for next < len(e.ops[id]) && e.elided(e.ops[id][next]) {
-		next++
-	}
-	if next == len(e.ops[id]) {
-		return -1, nil
-	}
-	args := e.ops[id][next].Args
-	at := slices.Index(args, result)
-	if at <= 0 || slices.ContainsFunc(args[:at], func(v ssa.Value) bool { return !e.remat[v] && !e.homed[v] }) {
-		return -1, nil
-	}
-	return next, args[:at]
-}
-
-// elided reports whether the walk emits nothing for operation: a value it
-// rematerializes at each use, or one nothing reads.
-func (e *emitter) elided(operation ssa.Operation) bool {
-	return (operation.Op == ssa.OpConst || operation.Op == ssa.OpLoad) && (e.remat[operation.Results[0]] || e.uses[operation.Results[0]] == 0)
-}
-
-// layout orders the blocks for emission: block 0 first, then, after a branch
-// whose condition is not an exact-inverse comparison, its fall-through
-// successor, else the lowest block not yet placed. A comparison with an
-// inverse keeps the walk order, since the inversion already puts a following
-// exit behind the branch.
+// layout orders the blocks for emission: block 0 first, then the fall-through
+// successor of the block just placed (see following), else the lowest block
+// not yet placed that does not return or complete, or, when only those
+// remain, the lowest.
 func (e *emitter) layout() {
 	n := e.function.Len()
 	placed := make([]bool, n)
@@ -867,19 +852,30 @@ func (e *emitter) layout() {
 	}
 }
 
-// following returns the fall-through successor of id when it is a branch and
-// the successor is not yet placed, else -1. A condition that is not an
-// exact-inverse comparison falls through to its second edge. A comparison with
-// an inverse keeps the walk order, since the inversion already puts a following
-// exit behind the branch, except in a loop header's branch, where the edge that
-// stays in the loop falls through so an iteration takes the back edge alone.
+// following returns the fall-through successor of block id when it is not yet
+// placed, else -1:
+//
+//   - a jump to a block that is not a loop header and that only id enters falls
+//     through to it;
+//   - a branch that fuses into a BR_ON_CAST_FAIL falls through to its hit edge;
+//   - any other branch whose condition is not an exact-inverse comparison falls
+//     through to its second edge;
+//   - a comparison with an inverse keeps the walk order, since the inversion
+//     already puts a following exit behind the branch, except in a loop
+//     header's branch, where the edge that stays in the loop falls through so
+//     an iteration takes the back edge alone.
 func (e *emitter) following(id int, placed []bool) int {
 	term := e.terms[id]
+	if term.Term == ssa.TermJump && !e.loops[term.Edges[0].Block] && len(e.function.Pred(term.Edges[0].Block)) == 1 && !placed[term.Edges[0].Block] {
+		return term.Edges[0].Block
+	}
 	if term.Term != ssa.TermBrIf || len(term.Edges) != 2 {
 		return -1
 	}
 	next := term.Edges[1].Block
-	if e.inverts(id) {
+	if _, _, ok := e.fuses(id); ok {
+		next = term.Edges[0].Block
+	} else if e.inverts(id) {
 		body := e.bodies[id]
 		inside := [2]bool{body[term.Edges[0].Block], body[term.Edges[1].Block]}
 		switch {
@@ -919,6 +915,15 @@ func (e *emitter) open(id int) bool {
 	if preds := e.function.Pred(id); len(preds) == 1 {
 		// What the branch carries that this successor never reads is dropped.
 		e.stack = append(e.stack, e.carried(preds[0])...)
+		if v, ok := e.lifts(preds[0]); ok {
+			// The hit block takes the value cast, on top of what is carried; the
+			// miss block reads it, if at all, from where the branch loaded it.
+			if id == e.terms[preds[0]].Edges[0].Block {
+				e.stack = append(e.stack, v)
+				return true
+			}
+			e.write(instr.DROP)
+		}
 		for len(e.stack) > 0 && !e.liveIn[id][e.stack[len(e.stack)-1]] {
 			e.write(instr.DROP)
 			e.stack = e.stack[:len(e.stack)-1]
@@ -1013,6 +1018,19 @@ func (e *emitter) close(id int) bool {
 		e.stack = e.stack[:len(e.stack)-len(moves)]
 		e.leave(id, edge.Block)
 	case ssa.TermBrIf, ssa.TermBrTable:
+		if term.Term == ssa.TermBrIf && e.fused[term.Args[0]] {
+			args := append(slices.Clone(term.Edges[0].Args), e.carried(id)...)
+			if v, ok := e.lifts(id); ok {
+				args = append(args, v)
+			}
+			if !e.carry(args) {
+				return false
+			}
+			test, _, _ := e.fuses(id)
+			e.write(instr.BR_ON_CAST_FAIL, uint64(test.Shape.Index), 0)
+			e.fixes = append(e.fixes, fix{at: len(e.code) - 1, operand: 1, block: term.Edges[1].Block, drops: len(term.Edges[0].Args) - len(term.Edges[1].Args)})
+			return true
+		}
 		wide, ok := widest(term.Edges)
 		if !ok || !e.carry(append(append(slices.Clone(term.Edges[wide].Args), e.carried(id)...), term.Args[0])) {
 			return false
@@ -1062,6 +1080,161 @@ func (e *emitter) close(id int) bool {
 		return false
 	}
 	return true
+}
+
+// lifts returns the value the BR_ON_CAST_FAIL ending block id leaves on top
+// of what the block carries, cast on the hit edge, when its edges carry no
+// args.
+func (e *emitter) lifts(id int) (ssa.Value, bool) {
+	term := e.terms[id]
+	if term.Term != ssa.TermBrIf || !e.fused[term.Args[0]] || len(term.Edges[0].Args) > 0 {
+		return ssa.NoValue, false
+	}
+	return e.casts(id), true
+}
+
+// fuses reports whether block id ends in a type test whose branch is a
+// BR_ON_CAST_FAIL: the hit block, which only this branch enters, first casts
+// the tested value to the tested type. Either the hit edge carries the value
+// on top of the args the miss edge carries, with or without the value itself,
+// or neither edge carries args, the miss block too is entered by this branch
+// alone, and the branch leaves the value on top of what it carries. A cast
+// param that a local holds would receive the cast value, a module's miss edge
+// carries what the hit edge does, and values loaded ahead of the cast would
+// bury it. It returns the test and the index of the cast in the hit block. The
+// layout decides by it before homing grows, and the emission again after, so
+// a branch the layout paired with its hit block may emit unfused.
+func (e *emitter) fuses(id int) (ssa.Operation, int, bool) {
+	term, ops := e.terms[id], e.ops[id]
+	if term.Term != ssa.TermBrIf || len(term.Edges) != 2 || len(ops) == 0 {
+		return ssa.Operation{}, 0, false
+	}
+	test := ops[len(ops)-1]
+	hit, miss := term.Edges[0], term.Edges[1]
+	if !tests(test) || test.Results[0] != term.Args[0] || e.uses[term.Args[0]] != 1 ||
+		len(miss.Args) > len(hit.Args) || !slices.Equal(hit.Args[:len(miss.Args)], miss.Args) ||
+		hit.Block == miss.Block || e.loops[hit.Block] || e.loops[miss.Block] || !slices.Equal(e.function.Pred(hit.Block), []int{id}) ||
+		len(e.function.Block(hit.Block).Params) != len(hit.Args) || len(e.function.Block(miss.Block).Params) != len(miss.Args) {
+		return ssa.Operation{}, 0, false
+	}
+	operand := e.casts(id)
+	if len(hit.Args) > 0 && (hit.Args[len(hit.Args)-1] != test.Args[0] || e.uses[operand] != 1 || e.homed[operand]) ||
+		len(hit.Args) == 0 && !slices.Equal(e.function.Pred(miss.Block), []int{id}) ||
+		e.module && len(miss.Args) != len(hit.Args) {
+		return ssa.Operation{}, 0, false
+	}
+	for i, operation := range e.ops[hit.Block] {
+		if !e.elided(operation) {
+			return test, i, operation.Op == ssa.OpRefCast && operation.Args[0] == operand && operation.Shape.Index == test.Shape.Index && len(e.rooted(hit.Block)[i]) == 0
+		}
+	}
+	return ssa.Operation{}, 0, false
+}
+
+// casts returns the value block id's hit block casts: the hit block's last
+// param, or the tested value when the hit edge carries no args.
+func (e *emitter) casts(id int) ssa.Value {
+	hit := e.terms[id].Edges[0]
+	if len(hit.Args) == 0 {
+		return e.ops[id][len(e.ops[id])-1].Args[0]
+	}
+	params := e.function.Block(hit.Block).Params
+	return params[len(params)-1]
+}
+
+// rooted returns, by the index of its first operation, each expression tree of
+// block id whose result is the argument, after leading ones to load, of the next
+// operation emitted: the leading arguments are rematerialized or homed, and not
+// produced or read inside the tree. A start lists its roots outermost first.
+func (e *emitter) rooted(id int) map[int][]int {
+	roots := map[int][]int{}
+	for root, operation := range e.ops[id] {
+		if e.elided(operation) {
+			continue
+		}
+		start := e.tree(id, root)
+		if start < 0 {
+			continue
+		}
+		consumer, leading := e.consumer(id, root)
+		if consumer < 0 || len(leading) == 0 {
+			continue
+		}
+		inside := e.ops[id][start : root+1]
+		if !slices.ContainsFunc(leading, func(v ssa.Value) bool {
+			return slices.ContainsFunc(inside, func(o ssa.Operation) bool {
+				return !e.elided(o) && slices.Contains(o.Results, v) || slices.Contains(o.Args, v)
+			})
+		}) {
+			roots[start] = append(roots[start], root)
+		}
+	}
+	for _, list := range roots {
+		slices.Reverse(list)
+	}
+	return roots
+}
+
+// tree returns the index of the first operation of the expression tree rooted
+// at the operation at root, or -1: every argument is rematerialized or homed,
+// or the single-use result of the operation emitted just before, itself such a
+// tree, so the tree is a contiguous run of operations that leaves one value. A
+// tree does not enter a frame.
+func (e *emitter) tree(id, root int) int {
+	operation := e.ops[id][root]
+	if len(operation.Results) != 1 || operation.Writes()&ssa.EffectFrame != 0 {
+		return -1
+	}
+	start := root
+	for i := len(operation.Args) - 1; i >= 0; i-- {
+		v := operation.Args[i]
+		if e.remat[v] || e.homed[v] {
+			continue
+		}
+		before := start - 1
+		for before >= 0 && e.elided(e.ops[id][before]) {
+			before--
+		}
+		if before < 0 || e.uses[v] != 1 || !slices.Equal(e.ops[id][before].Results, []ssa.Value{v}) {
+			return -1
+		}
+		if start = e.tree(id, before); start < 0 {
+			return -1
+		}
+	}
+	return start
+}
+
+// consumer returns the index of the operation emitted after the one at root
+// when it reads root's result as an argument behind others, and those leading
+// arguments, which are rematerialized or homed; else -1.
+func (e *emitter) consumer(id, root int) (int, []ssa.Value) {
+	result := e.ops[id][root].Results[0]
+	if e.homed[result] || e.remat[result] || e.uses[result] != 1 {
+		return -1, nil
+	}
+	next := root + 1
+	for next < len(e.ops[id]) && e.elided(e.ops[id][next]) {
+		next++
+	}
+	if next == len(e.ops[id]) {
+		return -1, nil
+	}
+	args := e.ops[id][next].Args
+	at := slices.Index(args, result)
+	if at <= 0 || slices.ContainsFunc(args[:at], func(v ssa.Value) bool { return !e.remat[v] && !e.homed[v] }) {
+		return -1, nil
+	}
+	return next, args[:at]
+}
+
+// elided reports whether the walk emits nothing for operation: a value it
+// rematerializes at each use, or one nothing reads.
+func (e *emitter) elided(operation ssa.Operation) bool {
+	if tests(operation) && e.fused[operation.Results[0]] {
+		return true
+	}
+	return (operation.Op == ssa.OpConst || operation.Op == ssa.OpLoad) && (e.remat[operation.Results[0]] || e.uses[operation.Results[0]] == 0)
 }
 
 // carried returns the values block id's branch leaves on the stack for its
@@ -1123,6 +1296,16 @@ func (e *emitter) fetch(v ssa.Value) bool {
 
 func (e *emitter) perform(operation ssa.Operation) bool {
 	if !e.load(operation.Args) {
+		return false
+	}
+	if operation.Op == ssa.OpRefCast && e.fused[operation.Results[0]] {
+		// The branch into this block cast the value already.
+		e.stack = e.stack[:len(e.stack)-1]
+		return e.results(operation.Results)
+	}
+	if operation.Op == ssa.OpRefCastable {
+		// A branch needs its target: only the fusion with the cast emits it.
+		e.failed = true
 		return false
 	}
 	// A value this operation alone consumes off the stack, with a use to
@@ -1245,10 +1428,7 @@ func (e *emitter) link() ([]byte, []instr.Position, bool) {
 	offsets[len(e.code)] = at
 
 	for _, fix := range e.fixes {
-		target := at
-		if fix.block < e.function.Len() {
-			target = offsets[e.starts[fix.block]]
-		}
+		target := offsets[e.starts[fix.block]]
 		delta := target - offsets[fix.at] - e.code[fix.at].Width()
 		if delta < math.MinInt16 || delta > math.MaxInt16 {
 			return nil, nil, false
@@ -1361,5 +1541,20 @@ func local(t ssa.Type) (types.Type, bool) {
 		return types.TypeAny(), true
 	default:
 		return nil, false
+	}
+}
+
+// tests reports whether operation is a type test that a branch on it fuses
+// with the cast it guards: BR_ON_CAST_FAIL tests by the cast rule, which an
+// exact ref.test equals for every target but a struct, which a struct that
+// extends it casts to, and any, to which every value casts.
+func tests(operation ssa.Operation) bool {
+	switch operation.Op {
+	case ssa.OpRefCastable:
+		return true
+	case ssa.OpRefTest:
+		return operation.Shape.Form != ssa.FormStruct && operation.Shape.Form != ssa.FormAny
+	default:
+		return false
 	}
 }

@@ -91,6 +91,7 @@ One opcode per row, in opcode-value order.
 | Control | `BR` | `br` | ✅ | 🔲 | lowered on ARM64 |
 | Control | `BR_IF` | `br_if` | ✅ | 🔲 | lowered on ARM64 |
 | Control | `BR_TABLE` | `br_table` | ✅ | 🔲 | lowered on ARM64 |
+| Control | `BR_ON_CAST_FAIL` | `br_on_cast_fail` | ✅ | 🔲 | pops a value; of the type by the `REF_CAST` rule it pushes the cast value and falls through, else it pushes the value unchanged and branches (`$type`, signed 16-bit offset like `BR_IF`); never traps. The verifier types its stack edges as `verification.md` states. Translation is owned by `jit-internals.md` (Translate) |
 | Stack | `SELECT` | `select` | ✅ | 🔲 | lowered on ARM64 |
 | Control | `CALL` | `call` | ◐ | 🔲 | ARM64 lowers a call to a constant target, to a closure the unit itself built with `CLOSURE_NEW` over a constant function, or to the one function or closure recorded at a dynamic site's feedback, with up to two register-convention arguments/results of any kind (i64 included); a dynamic call at a site that never ran deoptimizes at the call, and one at a site that saw callees of one function type always takes `ExitCall` and resumes native code; a dynamic call at a site that saw callees of differing types, a direct call of a function with captures, a callee frame beyond the reachable offset range, or an i64 result from a callee with no register convention makes translation or lowering reject the whole unit |
 | Control | `RETURN` | `return` | ✅ | 🔲 | lowered on ARM64 |
@@ -112,8 +113,8 @@ One opcode per row, in opcode-value order.
 | References | `REF_NEW` | `ref.new` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
 | References | `REF_GET` | `ref.get` | ⬜ | 🔲 | its result kind is not static: the translator declines the whole unit |
 | References | `REF_SET` | `ref.set` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| References | `REF_TEST` | `ref.test` | ◐ | 🔲 | lowered on ARM64 for scalar types, inline or a heap cell; bridges for every other type |
-| References | `REF_CAST` | `ref.cast` | ◐ | 🔲 | lowered on ARM64 for scalar types, inline or a heap cell, a miss deoptimizes to the trap; a cast to a scalar type yields the value, so a cell is unboxed and released and its identity is not carried past the cast, except that a wide i64 stays a cell; a cast to any other type leaves the operand as it was; a cast of an operand that already has a scalar kind, and every other type, bridges |
+| References | `REF_TEST` | `ref.test` | ◐ | 🔲 | lowered on ARM64 for scalar types, inline or a heap cell, and for struct, array, map, function, string and error types by itab and declared type (`jit-internals.md`, Cast inline); any other object is served |
+| References | `REF_CAST` | `ref.cast` | ◐ | 🔲 | lowered on ARM64 for scalar types, inline or a heap cell, a miss deoptimizes to the trap; a cast to a scalar type yields the value, so a cell is unboxed and released and its identity is not carried past the cast, except that a wide i64 stays a cell; a cast to any other type leaves the operand as it was; a cast of an operand that already has a scalar kind is served; a cast to a reference type is inline as `REF_TEST` is |
 | References | `REF_IS_NULL` | `ref.is_null` | ✅ | 🔲 | |
 | References | `REF_EQ` | `ref.eq` | ✅ | 🔲 | lowered on ARM64 |
 | References | `REF_NE` | `ref.ne` | ✅ | 🔲 | lowered on ARM64 |
