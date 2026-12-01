@@ -480,7 +480,7 @@ func (e *emitter) carriers() {
 		switch {
 		case n >= 2 && last.Results[n-1] == term.Args[0]:
 			e.carries[id] = last.Results[:n-1]
-		case tests(last.Op) && last.Results[0] == term.Args[0] && slices.ContainsFunc(e.ops[term.Edges[0].Block], func(operation ssa.Operation) bool {
+		case tests(last) && last.Results[0] == term.Args[0] && slices.ContainsFunc(e.ops[term.Edges[0].Block], func(operation ssa.Operation) bool {
 			return operation.Op == ssa.OpRefCast && operation.Args[0] == last.Args[0]
 		}):
 			e.carries[id] = e.beneath(id)
@@ -1111,7 +1111,7 @@ func (e *emitter) fuses(id int) (ssa.Operation, int, bool) {
 	}
 	test := ops[len(ops)-1]
 	hit, miss := term.Edges[0], term.Edges[1]
-	if !tests(test.Op) || test.Results[0] != term.Args[0] || e.uses[term.Args[0]] != 1 ||
+	if !tests(test) || test.Results[0] != term.Args[0] || e.uses[term.Args[0]] != 1 ||
 		len(miss.Args) > len(hit.Args) || !slices.Equal(hit.Args[:len(miss.Args)], miss.Args) ||
 		hit.Block == miss.Block || e.loops[hit.Block] || e.loops[miss.Block] || !slices.Equal(e.function.Pred(hit.Block), []int{id}) ||
 		len(e.function.Block(hit.Block).Params) != len(hit.Args) || len(e.function.Block(miss.Block).Params) != len(miss.Args) {
@@ -1231,7 +1231,7 @@ func (e *emitter) consumer(id, root int) (int, []ssa.Value) {
 // elided reports whether the walk emits nothing for operation: a value it
 // rematerializes at each use, or one nothing reads.
 func (e *emitter) elided(operation ssa.Operation) bool {
-	if tests(operation.Op) && e.fused[operation.Results[0]] {
+	if tests(operation) && e.fused[operation.Results[0]] {
 		return true
 	}
 	return (operation.Op == ssa.OpConst || operation.Op == ssa.OpLoad) && (e.remat[operation.Results[0]] || e.uses[operation.Results[0]] == 0)
@@ -1544,8 +1544,17 @@ func local(t ssa.Type) (types.Type, bool) {
 	}
 }
 
-// tests reports whether op is a type test that a branch on it fuses with the
-// cast it guards.
-func tests(op ssa.Op) bool {
-	return op == ssa.OpRefTest || op == ssa.OpRefCastable
+// tests reports whether operation is a type test that a branch on it fuses
+// with the cast it guards: BR_ON_CAST_FAIL tests by the cast rule, which an
+// exact ref.test equals for every target but a struct, which a struct that
+// extends it casts to, and any, to which every value casts.
+func tests(operation ssa.Operation) bool {
+	switch operation.Op {
+	case ssa.OpRefCastable:
+		return true
+	case ssa.OpRefTest:
+		return operation.Shape.Form != ssa.FormStruct && operation.Shape.Form != ssa.FormAny
+	default:
+		return false
+	}
 }

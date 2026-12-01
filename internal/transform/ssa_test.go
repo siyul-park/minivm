@@ -2075,6 +2075,45 @@ func TestSSAPass_Run(t *testing.T) {
 		})
 	}
 
+	t.Run("keeps a type test that branches into a cast exact where the cast rule is wider", func(t *testing.T) {
+		base := types.NewStructType(types.NewStructField(types.TypeI64()))
+		extended := types.NewStructType(types.NewStructField(types.TypeI64()), types.NewStructField(types.TypeI64()))
+		for _, tt := range []struct {
+			name    string
+			target  uint64
+			operand instr.Instruction
+		}{
+			{"a struct of the tested type", 0, instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0)},
+			{"a struct that extends the tested type", 0, instr.MustNew(instr.STRUCT_NEW_DEFAULT, 1)},
+			{"a scalar tested against any", 2, instr.MustNew(instr.I64_CONST, 7)},
+			{"a reference tested against any", 2, instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0)},
+		} {
+			fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}})
+			hit := fn.Label()
+			// The sum is dead: only a function the pass accepts loses it.
+			fn.Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.DROP),
+				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.DUP), instr.MustNew(instr.REF_TEST, tt.target))
+			fn.BrIf(hit)
+			fn.Append(instr.MustNew(instr.DROP), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RETURN))
+			fn.Bind(hit).Append(instr.MustNew(instr.REF_CAST, tt.target), instr.MustNew(instr.DROP), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.RETURN))
+			prog := program.New([]instr.Instruction{tt.operand, instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+				program.WithConstants(fn.MustBuild()), program.WithTypes(base, extended, types.TypeAny()))
+			require.NoError(t, program.Verify(prog), tt.name)
+			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+
+			got := duplicateConstants(prog)
+			_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewManager(), got)
+			require.NoError(t, err, tt.name)
+			require.NoError(t, program.Verify(got), tt.name)
+			require.NotEqual(t, prog.Constants[0].(*types.Function).Code, got.Constants[0].(*types.Function).Code, tt.name)
+			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
+				values, message := executionResult(t, got, opts...)
+				require.Equal(t, wantErr, message, tt.name)
+				require.Equal(t, want, values, tt.name)
+			}
+		}
+	})
+
 	t.Run("gives the miss stub of br_on_cast_fail the source of the branch", func(t *testing.T) {
 		anyType, i64 := types.TypeAny(), types.TypeI64()
 		fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{anyType, anyType}, Returns: []types.Type{i64}})
