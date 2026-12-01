@@ -110,6 +110,14 @@ func TestGenerate(t *testing.T) {
 		require.NotRegexp(t, store+`ErrSegmentationFault\)`, string(files[0].Data))
 	})
 
+	t.Run("cast callouts share the handlers' rules", func(t *testing.T) {
+		data := string(files[0].Data)
+		for _, name := range []string{"testCallout", "castCallout", "failCallout"} {
+			require.Contains(t, data, "func "+name+"(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed")
+		}
+		require.Regexp(t, `func castCallout[\s\S]*?IsBoxable\(int64\(v\d+\)\) \{\s+return i\.box\(`, data)
+	})
+
 	t.Run("deterministic", func(t *testing.T) {
 		second, err := codegen.Generate()
 		require.NoError(t, err)

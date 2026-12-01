@@ -177,30 +177,9 @@ var callouts = [256]callout{
 		}
 		return i.box(i.slice(args[0], int(args[1].I32()), int(args[2].I32())))
 	},
-	instr.REF_TEST: func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
-		typ := i.types[index(code)]
-		if args[0].Kind() != types.KindRef {
-			return types.BoxI1(typ.Kind() == args[0].Kind())
-		}
-		return types.BoxI1(typ.Equals(i.heap.At(args[0].Ref()).Type()))
-	},
-	instr.REF_CAST: func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
-		typ := i.types[index(code)]
-		if !casts(i, typ, args[0]) {
-			panic(ErrTypeMismatch)
-		}
-		if typ.Kind() == types.KindRef || args[0].Kind() != types.KindRef {
-			return args[0]
-		}
-		cell := i.heap.At(args[0].Ref())
-		if wide, ok := cell.(types.I64); ok && !types.IsBoxable(int64(wide)) {
-			return args[0]
-		}
-		return i.box(cell)
-	},
-	instr.BR_ON_CAST_FAIL: func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
-		return types.BoxI1(casts(i, i.types[index(code)], args[0]))
-	},
+	instr.REF_TEST:        testCallout,
+	instr.REF_CAST:        castCallout,
+	instr.BR_ON_CAST_FAIL: failCallout,
 }
 
 // hasJIT reports whether the host architecture has a JIT backend.
@@ -1116,15 +1095,6 @@ func hosted(v types.Value) bool {
 	default:
 		return false
 	}
-}
-
-// casts reports whether word casts to typ as threaded REF_CAST decides it: a
-// reference by the type of the object it names, any other word by its own.
-func casts(i *Interpreter, typ types.Type, word types.Boxed) bool {
-	if word.Kind() != types.KindRef {
-		return typ.Cast(word.Type())
-	}
-	return typ.Cast(i.heap.At(word.Ref()).Type())
 }
 
 // fromWord converts a native word to the interpreter's Boxed representation.

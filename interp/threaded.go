@@ -135388,6 +135388,61 @@ var (
 	}
 )
 
+func testCallout(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
+	v0 := i.types[index(code)]
+	v1 := args[0]
+	var v2 types.Boxed
+	switch v3 := v1.Kind(); v3 {
+	case types.KindRef:
+		v3 := i.heap.At(v1.Ref())
+		v2 = types.BoxI1(v0.Equals(v3.Type()))
+	default:
+		v2 = types.BoxI1(v0.Kind() == v3)
+	}
+	return v2
+}
+
+func castCallout(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
+	v0 := i.types[index(code)]
+	v1 := args[0]
+	v2 := v0.Kind() != types.KindRef
+	switch v3 := v1.Kind(); v3 {
+	case types.KindRef:
+		v3 := v1.Ref()
+		v4 := i.heap.At(v3)
+		if !v0.Cast(v4.Type()) {
+			panic(ErrTypeMismatch)
+		}
+		if v2 {
+			if v0, v1 := v4.(types.I64); !v1 || types.IsBoxable(int64(v0)) {
+				return i.box(v4)
+			}
+		}
+	default:
+		if !v0.Cast(v1.Type()) {
+			panic(ErrTypeMismatch)
+		}
+	}
+	return v1
+}
+
+func failCallout(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
+	v0 := i.types[index(code)]
+	v1 := args[0]
+	switch v2 := v1.Kind(); v2 {
+	case types.KindRef:
+		v2 := v1.Ref()
+		v3 := i.heap.At(v2)
+		if !v0.Cast(v3.Type()) {
+			return types.BoxI1(false)
+		}
+	default:
+		if !v0.Cast(v1.Type()) {
+			return types.BoxI1(false)
+		}
+	}
+	return types.BoxI1(true)
+}
 func init() {
 	for v0, v1 := range threaded {
 		if v1 == nil {
