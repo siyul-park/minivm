@@ -512,6 +512,26 @@ func TestVerify(t *testing.T) {
 			}),
 		},
 		{
+			name: "ref.cast/to any keeps the operand type, rejected by a mismatched global",
+			prog: assemble(func(b *program.Builder) {
+				b.Locals(types.TypeI32()).Globals(types.TypeF32())
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, uint64(b.Type(types.TypeAny()))).Emit(instr.GLOBAL_SET, 0)
+			}),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name: "br_on_cast_fail/to any keeps the operand type, rejected by a mismatched global",
+			prog: assemble(func(b *program.Builder) {
+				fail, end := b.Label(), b.Label()
+				b.Locals(types.TypeI32()).Globals(types.TypeF32())
+				b.Emit(instr.LOCAL_GET, 0).BrOnCastFail(types.TypeAny(), fail)
+				b.Emit(instr.GLOBAL_SET, 0).Br(end)
+				b.Bind(fail).Emit(instr.DROP)
+				b.Bind(end)
+			}),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
 			name: "br_on_cast_fail/type index out of range",
 			prog: program.New(
 				[]instr.Instruction{instr.MustNew(instr.BR_ON_CAST_FAIL, 0, 0)},

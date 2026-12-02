@@ -541,11 +541,11 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 		if st.len() == 0 {
 			return false, c.fail(ip, op, ErrStackUnderflow)
 		}
-		st.pop()
+		v := st.pop()
 		t := c.prog.Types[inst.Operand(0)]
 		if t == types.TypeAny() {
-			// any admits every operand and leaves it as it was: kind unknown.
-			st.push(slot{kind: anyKind})
+			// any admits every operand and leaves it as it was.
+			st.push(v)
 			return false, nil
 		}
 		st.push(slot{kind: t.Kind(), typ: t})

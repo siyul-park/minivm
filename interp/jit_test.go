@@ -377,15 +377,16 @@ func relayFunction(callee int, guarded bool) *types.Function {
 }
 
 // refuse returns a prologue that no unit whose code starts with it compiles,
-// inside a loop not even the loop's OSR unit, and no run leaves its first block
-// through: the block's two successors disagree on the kind of the i32 they
-// leave on the stack, one of them joining it with a reference, which the
-// translator cannot join and so declines the whole function. An instruction the
-// translator declines would not do: it falls back instead.
+// inside a loop not even the loop's OSR unit: the two edges into taken
+// disagree on the kind of the value they leave on the stack, one an i32 and
+// one a reference, which the translator cannot join and so declines the whole
+// function. No run takes the reference edge, so the prologue allocates
+// nothing. An instruction the translator declines would not do: it falls back
+// instead.
 func refuse() []instr.Instruction {
 	b := instr.NewBuilder()
 	owned, taken, body := b.Label(), b.Label(), b.Label()
-	b.Emit(instr.I32_CONST, 1).BrIf(owned)
+	b.Emit(instr.I32_CONST, 0).BrIf(owned)
 	b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 1).BrIf(taken)
 	b.Emit(instr.DROP).Br(body)
 	b.Bind(owned).Emit(instr.I32_CONST, 0).Emit(instr.REF_NEW).Br(taken)
@@ -1194,7 +1195,7 @@ func fib(t *testing.T, n int) *program.Program {
 }
 
 // requireNative runs prog threaded for the want result, then under the
-// optimizing tier until a Run enters native code and never bridges. It requires
+// optimizing tier until a Run enters native code and never bridges or deopts. It requires
 // the native result and the heap's ref counts to equal threaded's.
 func requireNative(t *testing.T, prog *program.Program) {
 	t.Helper()
@@ -1214,7 +1215,7 @@ func requireNative(t *testing.T, prog *program.Program) {
 	defer vm.Close()
 	var got types.Value
 	var counts []int
-	var priorBridges, priorEntries, bridges, entries float64
+	var priorBridges, priorDeopts, priorEntries, bridges, deopts, entries float64
 	poll(t, func() bool {
 		require.NoError(t, vm.Run(context.Background()))
 		got, err = vm.Pop()
@@ -1227,9 +1228,11 @@ func requireNative(t *testing.T, prog *program.Program) {
 		vm.Flush()
 		total, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
 		bridges, priorBridges = total-priorBridges, total
+		total, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "deopt"})
+		deopts, priorDeopts = total-priorDeopts, total
 		total = nativeEntries(profiler)
 		entries, priorEntries = total-priorEntries, total
-		return entries > 0 && bridges == 0
+		return entries > 0 && bridges == 0 && deopts == 0
 	})
 	require.Equal(t, want, got)
 	require.Equal(t, wantCounts, counts)
@@ -1396,10 +1399,12 @@ func castOwned(t *testing.T, load func(b *instr.Builder), cast int) {
 	}))
 }
 
-// castHostCall compares a call of a function that adds its two any arguments
-// as i64 behind br_on_cast_fail and joins a host call on every miss, for the
-// operands a and b push; constant 2 is the string "x".
-func castHostCall(t *testing.T, a, b func(b *instr.Builder)) {
+// castCall compares a call of a function that adds its two any arguments as
+// i64 behind br_on_cast_fail and joins a guest call on every miss, for the
+// operands a and b push; constant 2 is the string "x". The callee is a guest
+// function: a host callee at a dynamic CALL is not speculated, so its miss
+// path would deopt.
+func castCall(t *testing.T, a, b func(b *instr.Builder)) {
 	t.Helper()
 	anys := &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}
 	slow := types.NewFunctionBuilder(anys)

@@ -157,7 +157,10 @@ func ParseAt(line string, ip int) (Instruction, error) {
 		return nil, fmt.Errorf("unknown mnemonic: %q", mnemonic)
 	}
 
-	type absolute struct{ operand, target int }
+	type absolute struct {
+		operand int
+		target  int64
+	}
 	args := fields[1:]
 	var targets []absolute
 	for i, f := range args {
@@ -172,7 +175,7 @@ func ParseAt(line string, ip int) (Instruction, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: invalid absolute target %q", mnemonic, f)
 		}
-		targets = append(targets, absolute{operand: i, target: int(target)})
+		targets = append(targets, absolute{operand: i, target: target})
 		args[i] = "0"
 	}
 
@@ -187,7 +190,7 @@ func ParseAt(line string, ip int) (Instruction, error) {
 
 	next := ip + len(inst)
 	for _, t := range targets {
-		rel := t.target - next
+		rel := t.target - int64(next)
 		if rel < math.MinInt16 || rel > math.MaxInt16 {
 			return nil, fmt.Errorf("%s: target @%d out of range from offset %d", mnemonic, t.target, ip)
 		}
@@ -276,10 +279,10 @@ func parseBranch(op Opcode, mnemonic string, fields []string, lt *labelTable, li
 	}
 
 	var refs []branchRef
-	for i, f := range fields[len(operands):] {
+	for _, f := range fields[len(operands):] {
 		val, ref, err := parseBranchOperand(f, lt, line)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%s: operand %d: %w", mnemonic, i, err)
+			return nil, nil, fmt.Errorf("%s: operand %d: %w", mnemonic, len(operands), err)
 		}
 		if ref != nil {
 			refs = append(refs, branchRef{operand: len(operands), label: *ref})

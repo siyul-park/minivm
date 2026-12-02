@@ -32,7 +32,7 @@ Dynamic arity `MUST` use statically known counts/metadata and never a guessed co
 
 ## Casts
 
-`REF_CAST` and the fall-through of `BR_ON_CAST_FAIL` push the operand typed by the cast's target; the branch edge of `BR_ON_CAST_FAIL` carries the stack before the pop.
+`REF_CAST` and the fall-through of `BR_ON_CAST_FAIL` push the operand typed by the cast's target, or unchanged for an `any` target; the branch edge of `BR_ON_CAST_FAIL` carries the stack before the pop.
 
 | Target | Pushed value |
 |---|---|
