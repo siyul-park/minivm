@@ -4896,14 +4896,16 @@ func TestWithThreshold(t *testing.T) {
 
 	t.Run("stays native across a declined bridge its work pays for", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		// Each run spins a loop, then reaches an ARRAY_NEW the interpreter
-		// never serves: a fallback its work pays for, where a deopt would refute
-		// the site instead. The module never compiles, so f is entered from
-		// threaded code every run.
+		// Each run spins 6 back edges, then reaches an ARRAY_NEW the
+		// interpreter never serves: a fallback its work pays for, where a deopt
+		// would refute the site instead. The module never compiles, so f is
+		// entered from threaded code every run. With the run's call credits,
+		// the work sits between the fallback's price and the fallback plus a
+		// bridge price, so a declined bridge charged twice invalidates f.
 		fb := instr.NewBuilder()
 		loop, done := fb.Label(), fb.Label()
 		fb.Bind(loop)
-		fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(done)
+		fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 6).Emit(instr.I32_GE_S).BrIf(done)
 		fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
 		fb.Br(loop)
 		fb.Bind(done).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0).Emit(instr.DROP)
@@ -6265,29 +6267,29 @@ func TestWithThreshold(t *testing.T) {
 			program.WithTypes(castScalars...)))
 	})
 
-	t.Run("adds checked i64 operands with br_on_cast_fail and joins a host call on a miss, inline operands", func(t *testing.T) {
+	t.Run("adds checked i64 operands with br_on_cast_fail and joins a call on a miss, inline operands", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		castHostCall(t, i64Const(5), i64Const(7))
+		castCall(t, i64Const(5), i64Const(7))
 	})
 
-	t.Run("adds checked i64 operands with br_on_cast_fail and joins a host call on a miss, a sum outside the inline range", func(t *testing.T) {
+	t.Run("adds checked i64 operands with br_on_cast_fail and joins a call on a miss, a sum outside the inline range", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		castHostCall(t, i64Const(1<<60|5), i64Const(1<<59|7))
+		castCall(t, i64Const(1<<60|5), i64Const(1<<59|7))
 	})
 
-	t.Run("adds checked i64 operands with br_on_cast_fail and joins a host call on a miss, operands whose sum overflows", func(t *testing.T) {
+	t.Run("adds checked i64 operands with br_on_cast_fail and joins a call on a miss, operands whose sum overflows", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		castHostCall(t, i64Const(math.MaxInt64), i64Const(math.MaxInt64))
+		castCall(t, i64Const(math.MaxInt64), i64Const(math.MaxInt64))
 	})
 
-	t.Run("adds checked i64 operands with br_on_cast_fail and joins a host call on a miss, a second operand that is a string", func(t *testing.T) {
+	t.Run("adds checked i64 operands with br_on_cast_fail and joins a call on a miss, a second operand that is a string", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		castHostCall(t, i64Const(5), func(b *instr.Builder) { b.Emit(instr.CONST_GET, 2) })
+		castCall(t, i64Const(5), func(b *instr.Builder) { b.Emit(instr.CONST_GET, 2) })
 	})
 
-	t.Run("adds checked i64 operands with br_on_cast_fail and joins a host call on a miss, a first operand that is null", func(t *testing.T) {
+	t.Run("adds checked i64 operands with br_on_cast_fail and joins a call on a miss, a first operand that is null", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		castHostCall(t, func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, i64Const(7))
+		castCall(t, func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, i64Const(7))
 	})
 
 	t.Run("accumulates an i64 behind two ref.test", func(t *testing.T) {
@@ -11994,18 +11996,7 @@ func TestWithThreshold(t *testing.T) {
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
 		}, program.WithTypes(types.TypeI32(), record), program.WithConstants(f, types.NewStruct(nil, record, types.BoxI32(1), types.BoxI64(100)), types.NewArray(nil, types.TypeI32Array(), 1)))
-		want := runProgram(t, prog)
-
-		vm := interp.MustNew(prog, interp.WithThreshold(1))
-		defer vm.Close()
-		for range 100 {
-			require.NoError(t, vm.Run(context.Background()))
-			got, err := vm.Pop()
-			require.NoError(t, err)
-			require.Equal(t, want, got)
-			vm.Reset()
-			vm.Flush()
-		}
+		compareNative(t, prog)
 	})
 }
 
@@ -16694,7 +16685,6 @@ func FuzzBrOnCastFail(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, shape, kind byte, bits uint64) {
-		testenv.MustHaveJIT(t)
 		// shape picks the value in an any slot: an i64 or f64 word, an i32 or
 		// f32 word, a heap cell of i64, i32 or f64, a string, or null. kind
 		// picks the scalar target; an i64 cell holds the low 48 bits, sign
@@ -16780,8 +16770,10 @@ func FuzzBrOnCastFail(f *testing.F) {
 				require.Equal(t, wantCounts, counts)
 			}
 			require.NoError(t, vm.Close())
-			compareNative(t, prog)
 		}
+		testenv.MustHaveJIT(t)
+		compareNative(t, split)
+		compareNative(t, fused)
 	})
 }
 
