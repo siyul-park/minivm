@@ -1668,7 +1668,7 @@ blk4: () <-- (blk1)
 		require.True(t, strings.HasSuffix(ssa.Format(out), " fallback\n"))
 	})
 
-	t.Run("falls back at a call whose owned callee it cannot speculate", func(t *testing.T) {
+	t.Run("speculates an owned callee, releasing it once guarded", func(t *testing.T) {
 		b := instr.NewBuilder()
 		call := b.Label()
 		b.Emit(instr.LOCAL_GET, 1).BrIf(call).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
@@ -1689,7 +1689,29 @@ blk4: () <-- (blk1)
 
 		out, _, err := transform.Translate(m, profiles, 0, fn, 0)
 		require.NoError(t, err)
-		require.Contains(t, ssa.Format(out), " fallback\n")
+		require.NoError(t, ssa.Verify(out))
+		require.Equal(t, `func 0:0
+blk0: ()
+	v1:i32 = load local[1]
+	brif v1, blk1(), blk2()
+blk1: () <-- (blk0)
+	v2:ref = load local[0]
+	ref.retain v2
+	v4:state = state {addr=0 base=0 ip=13 returns=1 stack=[v2 owned]}
+	v3:ref = ref.cast v2 state v4
+	v5:ref = const 1
+	v7:state = state {addr=0 base=0 ip=16 returns=1 stack=[v3 owned]}
+	v6:ref = guard.value v3, v5 state v7
+	ref.release v6 state v7
+	v9:state = state {addr=0 base=0 ip=16 returns=1 stack=[v5]}
+	v8:i32 = call v5 state v9
+	v10:state = state {addr=0 base=0 ip=17 returns=1 stack=[v8]}
+	return v8 state v10
+blk2: () <-- (blk0)
+	v11:i32 = const 0
+	v12:state = state {addr=0 base=0 ip=10 returns=1 stack=[v11]}
+	return v11 state v12
+`, ssa.Format(out))
 	})
 
 	t.Run("guards an i64 slot load against a heap-promoted value", func(t *testing.T) {

@@ -67,11 +67,11 @@ type table struct {
 // the key is an i64 beyond the inline range, which the table holds as an I64
 // cell, so ptr is its value and the probe compares by the cell's value. A wide
 // operand's word is never a table word (see wide), so only that comparison can
-// hit. The key of an i64 operand is no String (cells), so the probe has no
+// hit. The key of an i64 operand is no String (scalar), so the probe has no
 // content comparison of bytes for it.
 type key struct {
 	word, base, ptr, size asm.VReg
-	mixed, cells          bool
+	mixed, scalar         bool
 }
 
 // Ctx holds the *jit.Context for as long as native code runs: the trampoline
@@ -335,9 +335,21 @@ func (m *Machine) Branch(a *asm.Assembler, t ssa.Terminator, s compile.Site, lab
 	}
 }
 
-// Return boxes results into the interpreter's return slots. TermReturn first
-// releases reference-capable frame slots, matching threaded RETURN.
+// Return boxes results into the interpreter's return slots. TermReturn then
+// releases reference-capable frame slots, matching threaded RETURN. Every
+// result is boxed before a slot is released or cleared: a wide i64's box exits
+// at the return's state, whose deopt resumes threaded RETURN over the slots.
 func (m *Machine) Return(a *asm.Assembler, t ssa.Terminator, s compile.Site) {
+	registers := t.Term == ssa.TermReturn && len(m.registers) > 0
+	words := make([]asm.Reg, len(t.Args))
+	for i, v := range t.Args {
+		words[i] = s.Reg(v)
+		if s.Type(v) != ssa.TypeRef && (!registers || m.registers[i] == types.KindRef) {
+			word := m.vreg()
+			a.Emit(target.MOV(word, box(a, s, v)))
+			words[i] = word
+		}
+	}
 	base := len(m.kinds)
 	if t.Term == ssa.TermReturn {
 		base = 0
@@ -373,18 +385,7 @@ func (m *Machine) Return(a *asm.Assembler, t ssa.Terminator, s compile.Site) {
 			a.Emit(target.STR(target.XZR, target.X25, int16(i*8)))
 		}
 	}
-	if t.Term == ssa.TermReturn && len(m.registers) > 0 {
-		// A scalar under a ref result leaves as its boxed word, boxed before any
-		// result register is written, since a wide i64's box exits.
-		words := make([]asm.Reg, len(t.Args))
-		for i, v := range t.Args {
-			words[i] = s.Reg(v)
-			if m.registers[i] == types.KindRef && s.Type(v) != ssa.TypeRef {
-				word := m.vreg()
-				a.Emit(target.MOV(word, box(a, s, v)))
-				words[i] = word
-			}
-		}
+	if registers {
 		for i, word := range words {
 			convention(a, word, i, false)
 		}
@@ -393,8 +394,8 @@ func (m *Machine) Return(a *asm.Assembler, t ssa.Terminator, s compile.Site) {
 			a.Emit(target.USE(target.X1))
 		}
 	} else {
-		for i, v := range t.Args {
-			a.Emit(target.STR(box(a, s, v), target.X25, int16((base+i)*8)))
+		for i, word := range words {
+			a.Emit(target.STR(word, target.X25, int16((base+i)*8)))
 		}
 	}
 	a.Emit(target.SUBI(target.X24, target.X24, 1), target.BLabel(m.end))
@@ -901,9 +902,50 @@ func (m *Machine) compare(a *asm.Assembler, op ssa.Operation, s compile.Site, co
 	return true
 }
 
-// guard unboxes an i64 operand, deopting a ref to any other object.
+// guard lowers guard.kind: a raw i64 slot word unboxes as threaded borrowI64
+// does, deopting a ref to any other object; a boxed ref word must hold the
+// result's scalar kind inline, or be a wide i64's cell, and deopts otherwise.
+// A heap cell holds a scalar a REF_SET through an alias can change, which
+// threaded ref.cast reads again each time, so a value read once must not stand
+// for it; the exception is a wide i64, the representation of its value, which
+// only an I64 cell outside the inline range holds. X16 and X17 are scratch.
 func (m *Machine) guard(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	m.i64(a, s.Reg(op.Args[0]), s.Reg(op.Results[0]), s.Deopt())
+	src, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
+	if s.Type(op.Args[0]) != ssa.TypeRef {
+		m.i64(a, src, dst, s.Deopt())
+		return true
+	}
+	k := s.Type(op.Results[0]).Kind()
+	if _, ok := cells[k]; !ok {
+		return false
+	}
+	miss := s.Deopt()
+	switch k {
+	case types.KindI64:
+		m.kind(a, src, k, miss)
+		inline, done := a.Label(), a.Label()
+		a.Emit(target.LSRI(target.X16, src, types.VBits), target.TSTI(target.X16, 1), target.BCondLabel(target.OpBEQ, inline))
+		heap := m.heap(a, src)
+		a.Emit(target.LDR(target.X16, heap, int16(jit.OffsetData)), target.LDR(dst, target.X16, 0))
+		a.Emit(target.LDI(target.X16, 1<<(types.VBits-1))...)
+		a.Emit(target.ADD(target.X16, dst, target.X16), target.LSRI(target.X16, target.X16, types.VBits), target.CBZLabel(target.X16, miss), target.BLabel(done))
+		a.Bind(inline)
+		a.Emit(target.SBFX(dst, src, 0, types.VBits))
+		a.Bind(done)
+	default:
+		hit := a.Label()
+		m.tag(a, src, k, hit)
+		a.Emit(target.BLabel(miss))
+		a.Bind(hit)
+		switch k {
+		case types.KindF64:
+			a.Emit(target.FMOV(dst, src))
+		case types.KindF32:
+			a.Emit(target.UXTW(target.W16, src), target.FMOV(dst, target.W16))
+		default:
+			a.Emit(target.UXTW(dst, src))
+		}
+	}
 	return true
 }
 
@@ -1671,7 +1713,7 @@ func (m *Machine) scalar(a *asm.Assembler, word asm.VReg, kind types.Kind, nan a
 // base hash and ptr are the value, the size is -2, and the word is the reserved
 // tag 111, which no table holds, so only the probe's content check can hit it.
 func (m *Machine) wide(a *asm.Assembler, word asm.VReg, tagged bool) key {
-	k := key{word: m.vreg(), base: m.vreg(), ptr: word, size: m.vreg(), mixed: true, cells: true}
+	k := key{word: m.vreg(), base: m.vreg(), ptr: word, size: m.vreg(), mixed: true, scalar: true}
 	big, done := a.Label(), a.Label()
 	a.Emit(target.SBFX(target.X16, word, 0, types.VBits), target.CMP(target.X16, word), target.BCondLabel(target.OpBNE, big))
 	if tagged {
@@ -1868,7 +1910,7 @@ func (m *Machine) probe(a *asm.Assembler, t table, k key, index, tag, free asm.V
 func (m *Machine) content(a *asm.Assembler, word asm.VReg, k key, hit, next asm.Label) {
 	if k.mixed {
 		var text asm.Label
-		if !k.cells {
+		if !k.scalar {
 			text = a.Label()
 			a.Emit(target.CMPI(k.size, 0), target.BCondLabel(target.OpBGE, text))
 		}
@@ -1878,7 +1920,7 @@ func (m *Machine) content(a *asm.Assembler, word asm.VReg, k key, hit, next asm.
 		a.Emit(target.LDR(target.X16, cell, 0))
 		expect(a, uint64(jit.Itab(types.I64(0))), next)
 		a.Emit(target.LDR(cell, cell, int16(jit.OffsetData)), target.LDR(cell, cell, 0), target.CMP(cell, k.ptr), target.BCondLabel(target.OpBEQ, hit), target.BLabel(next))
-		if k.cells {
+		if k.scalar {
 			return
 		}
 		a.Bind(text)

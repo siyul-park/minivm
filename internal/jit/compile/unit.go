@@ -89,7 +89,7 @@ func passes(u Unit, inline bool) []pass.Pass[*ssa.Function] {
 	case jit.Baseline:
 		return transform.O1()
 	case jit.Optimized:
-		stages := transform.O3(transform.NewBCEPass(u.Profiles))
+		stages := transform.Speculate(u.Profiles, transform.NewBCEPass(u.Profiles))
 		if inline {
 			stages = append([]pass.Pass[*ssa.Function]{transform.NewInlinePass(u.Module)}, stages...)
 		}

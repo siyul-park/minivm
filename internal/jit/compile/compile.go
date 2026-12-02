@@ -547,7 +547,7 @@ func (l *lowering) operation(op ssa.Operation) error {
 			return nil
 		}
 
-		if !l.raw[op.Args[0]] {
+		if !l.raw[op.Args[0]] && l.f.Type(op.Args[0]) != ssa.TypeRef {
 			return fmt.Errorf("%w: guard.kind of raw int", ErrUnsupported)
 		}
 	case ssa.OpCall:

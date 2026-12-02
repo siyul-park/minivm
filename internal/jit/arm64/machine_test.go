@@ -3329,6 +3329,73 @@ func TestMachine_Lower(t *testing.T) {
 		lower: true,
 	})
 
+	// guard.kind of a boxed word unboxes only a scalar held inline, which a heap
+	// cell could change behind it, and an i64 cell outside the inline range.
+	for _, c := range []struct {
+		kind types.Kind
+		typ  ssa.Type
+		more func(dst asm.VReg) []asm.Instruction
+	}{
+		{types.KindI1, ssa.TypeI1, func(dst asm.VReg) []asm.Instruction {
+			return []asm.Instruction{target.UXTW(dst, reg(ssa.TypeRef, 1))}
+		}},
+		{types.KindI8, ssa.TypeI8, func(dst asm.VReg) []asm.Instruction {
+			return []asm.Instruction{target.UXTW(dst, reg(ssa.TypeRef, 1))}
+		}},
+		{types.KindI32, ssa.TypeI32, func(dst asm.VReg) []asm.Instruction {
+			return []asm.Instruction{target.UXTW(dst, reg(ssa.TypeRef, 1))}
+		}},
+		{types.KindF32, ssa.TypeF32, func(dst asm.VReg) []asm.Instruction {
+			return []asm.Instruction{target.UXTW(target.W16, reg(ssa.TypeRef, 1)), target.FMOV(dst, target.W16)}
+		}},
+	} {
+		tests = append(tests, test{
+			name: "guard.kind of " + c.kind.String() + " into a " + c.kind.String() + " deopts unless the word holds it inline",
+			regs: regs{1: ssa.TypeRef, 2: c.typ},
+			op:   ssa.Operation{Op: ssa.OpGuardKind, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			rows: func() []asm.Instruction {
+				rows := []asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)}
+				rows = append(rows, target.LDI(target.X17, types.Tag(c.kind)>>49)...)
+				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, asm.Label(2)), target.BLabel(exit))
+				return append(rows, c.more(reg(c.typ, 2))...)
+			}(),
+			lower: true,
+		})
+	}
+	tests = append(tests, test{
+		name: "guard.kind of f64 into an f64 deopts on a tagged word, the Ref tag included",
+		regs: regs{1: ssa.TypeRef, 2: f64},
+		op:   ssa.Operation{Op: ssa.OpGuardKind, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+		rows: func() []asm.Instruction {
+			rows := []asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)}
+			rows = append(rows, target.LDI(target.X17, 0x3FF9)...)
+			return append(rows, target.SUB(target.X16, target.X16, target.X17), target.CMPI(target.X16, 6), target.BCondLabel(target.OpBHI, asm.Label(2)), target.ADD(target.X16, target.X16, target.X17), target.BLabel(exit),
+				target.FMOV(reg(f64, 2), reg(ssa.TypeRef, 1)))
+		}(),
+		lower: true,
+	})
+	tests = append(tests, test{
+		name: "guard.kind of i64 into an i64 unboxes an inline word or an I64 cell outside the inline range, and deopts on the rest",
+		regs: regs{1: ssa.TypeRef, 2: i64},
+		op:   ssa.Operation{Op: ssa.OpGuardKind, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+		rows: func() []asm.Instruction {
+			rows := []asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)}
+			rows = append(rows, target.LDI(target.X17, types.Tag(types.KindI64)>>49)...)
+			rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, asm.Label(2)))
+			rows = append(rows, cell(types.I64(0), exit)...)
+			rows = append(rows, target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49), target.TSTI(target.X16, 1), target.BCondLabel(target.OpBEQ, asm.Label(3)),
+				target.SBFX(vr(2), reg(ssa.TypeRef, 1), 0, 32), target.LSLI(vr(2), vr(2), 4),
+				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
+				target.ADD(vr(2), target.X16, vr(2)),
+				target.LDR(target.X16, vr(2), int16(jit.OffsetData)),
+				target.LDR(reg(i64, 2), target.X16, 0))
+			rows = append(rows, target.LDI(target.X16, 1<<48)...)
+			return append(rows, target.ADD(target.X16, reg(i64, 2), target.X16), target.LSRI(target.X16, target.X16, 49), target.CBZLabel(target.X16, exit), target.BLabel(asm.Label(4)),
+				target.SBFX(reg(i64, 2), reg(ssa.TypeRef, 1), 0, 49))
+		}(),
+		lower: true,
+	})
+
 	iv := func(n int, w asm.RegWidth) asm.VReg { return asm.NewVReg(int32(-2-n), asm.RegTypeInt, w) }
 	fv := func(n int, w asm.RegWidth) asm.VReg { return asm.NewVReg(int32(-2-n), asm.RegTypeFloat, w) }
 	for _, c := range []struct {
@@ -5309,10 +5376,17 @@ func TestMachine_Branch(t *testing.T) {
 
 func TestMachine_Return(t *testing.T) {
 	r := regs{1: ssa.TypeI32}
+	word := asm.NewVReg(-2, asm.RegTypeInt, asm.Width64)
+	boxed := slices.Concat(
+		[]asm.Instruction{target.UXTW(target.X16, r.Reg(1))},
+		target.LDI(target.X17, types.Tag(types.KindI32)),
+		[]asm.Instruction{target.ORR(target.X16, target.X16, target.X17), target.MOV(word, target.X16)},
+	)
+	stored := func(slot int16) []asm.Instruction {
+		return []asm.Instruction{target.STR(word, target.X25, slot), target.SUBI(target.X24, target.X24, 1), target.BLabel(0)}
+	}
 	rows := func(slot int16) []asm.Instruction {
-		rows := []asm.Instruction{target.UXTW(target.X16, r.Reg(1))}
-		rows = append(rows, target.LDI(target.X17, types.Tag(types.KindI32))...)
-		return append(rows, target.ORR(target.X16, target.X16, target.X17), target.STR(target.X16, target.X25, slot), target.SUBI(target.X24, target.X24, 1), target.BLabel(0))
+		return slices.Concat(boxed, stored(slot))
 	}
 	scalars := []types.Kind{types.KindI32, types.KindF64}
 
@@ -5329,7 +5403,7 @@ func TestMachine_Return(t *testing.T) {
 		}
 	})
 
-	t.Run("releases and clears every slot that can hold a reference first", func(t *testing.T) {
+	t.Run("boxes results before it releases and clears every slot that can hold a reference", func(t *testing.T) {
 		sweep := func(slot int16, word asm.VReg) []asm.Instruction {
 			return slices.Concat(
 				[]asm.Instruction{target.LDR(word, target.X25, slot), target.LSRI(target.X16, word, 49)},
@@ -5357,9 +5431,10 @@ func TestMachine_Return(t *testing.T) {
 		start := len(a.Rows())
 		m.Return(a, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{1}}, r)
 		require.Equal(t, slices.Concat(
-			sweep(8, asm.NewVReg(-2, asm.RegTypeInt, asm.Width64)),
-			sweep(24, asm.NewVReg(-3, asm.RegTypeInt, asm.Width64)),
-			rows(0),
+			boxed,
+			sweep(8, asm.NewVReg(-3, asm.RegTypeInt, asm.Width64)),
+			sweep(24, asm.NewVReg(-4, asm.RegTypeInt, asm.Width64)),
+			stored(0),
 		), a.Rows()[start:])
 	})
 

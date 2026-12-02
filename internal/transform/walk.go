@@ -461,6 +461,13 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 	if !ok {
 		return false
 	}
+	// A bitwise operation keeps the kind tag its operands share, as the
+	// interpreter computes it on the boxed words: two i1 or two i8 give one.
+	if (operation == instr.I32_XOR || operation == instr.I32_AND || operation == instr.I32_OR) && len(w.stack) >= 2 {
+		if k := w.stack[len(w.stack)-1].kind; k == w.stack[len(w.stack)-2].kind && k.Repr() == types.KindI32 {
+			results[0].kind = k
+		}
+	}
 	return w.emit(operation, pops, results)
 }
 
@@ -559,10 +566,8 @@ func (w *walker) unseen() bool {
 }
 
 // speculate admits an unresolved CALL's callee from the unit's recorded
-// feedback at this ip (see Module.Callees): the one function observed there,
-// for a non-owned ref operand only (an owned one would leak its own count on
-// substitution). It declines by returning nil and changes nothing: pin applies
-// the admission.
+// feedback at this ip (see Module.Callees): the one function observed there.
+// It declines by returning nil and changes nothing: pin applies the admission.
 func (w *walker) speculate(at int) *admission {
 	callee, ok := w.activation.profile.Callees[w.ip]
 	if !ok {
@@ -572,7 +577,7 @@ func (w *walker) speculate(at int) *admission {
 	if target == nil || target.Typ == nil {
 		return nil
 	}
-	if o := w.stack[at]; o.kind != types.KindRef || o.backing == backingStack {
+	if o := w.stack[at]; o.kind != types.KindRef {
 		return nil
 	}
 	return &admission{callee, target}
@@ -580,8 +585,9 @@ func (w *walker) speculate(at int) *admission {
 
 // pin applies what speculate admitted for the operand at: it guards the
 // operand against the admitted constant and replaces the stack entry with it,
-// so the CALL proceeds exactly as a resolved one; a closure callee keeps its
-// operand, guarded to be a closure over the admitted function.
+// so the CALL proceeds exactly as a resolved one; an owned operand (a ref.cast
+// result) is released there, the pool keeping the constant alive. A closure
+// callee keeps its operand, guarded to be a closure over the admitted function.
 func (w *walker) pin(at int, seen admission) {
 	ref := seen.callee.Function
 	o := w.stack[at]
@@ -599,7 +605,12 @@ func (w *walker) pin(at int, seen admission) {
 		State:   w.deopt(),
 		Results: []ssa.Value{guarded},
 	})
+	w.release(operand{value: guarded, fact: o.fact})
 	w.stack[at] = operand{value: c, fact: fact{kind: types.KindRef, backing: backingConst, reference: ref, referenceKnown: true}}
+	if o.backing == backingStack && at < len(w.before) {
+		w.before[at] = w.stack[at]
+		w.state = ssa.NoValue
+	}
 }
 
 func (w *walker) load(space ssa.Space, index int) bool {
@@ -786,6 +797,14 @@ func (w *walker) call() ([]bool, ssa.Shape) {
 	}
 	borrows := Borrows(target)
 	base := top - len(borrows)
+	for i := max(base, 0); i < top; i++ {
+		// A borrowed parameter takes a raw i64 as its boxed word, a heap cell
+		// when wide that the callee never releases, so the caller boxes and
+		// owns it, and releases it after the call.
+		if borrows[i-base] && w.stack[i].kind == types.KindI64 {
+			w.box(i)
+		}
+	}
 	for i := range w.stack {
 		if i == top && w.lent(i) {
 			continue

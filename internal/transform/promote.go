@@ -9,30 +9,134 @@ import (
 	"github.com/siyul-park/minivm/pass"
 )
 
-// PromotePass converts eligible entry-frame locals to SSA values.
-type PromotePass struct{}
+// PromotePass converts eligible entry-frame locals to SSA values: a local
+// declared scalar, and an any local that only ever holds one scalar kind.
+type PromotePass struct {
+	profiles    Profiles
+	speculative bool
+}
+
+// slot is a promoted local: the scalar type its reaching value has, and
+// whether it is an any local, whose every access is a boxed word, so that
+// its entry word needs a kind guard before it is the value.
+type slot struct {
+	kind  ssa.Type
+	boxed bool
+}
+
+// chains indexes function for what promotion converts around the refs stored
+// into any slots: the scalar a box wraps, the uses of a value, the states and
+// calls, where a block param is declared, the edges into a block, and the
+// values a terminator of several edges passes.
+type chains struct {
+	boxes    map[ssa.Value]ssa.Value
+	uses     map[ssa.Value]int
+	named    map[ssa.Value]int
+	states   map[ssa.Value]ssa.Operation
+	calls    map[ssa.Value]ssa.Operation
+	params   map[ssa.Value]site
+	incoming map[int][]ssa.Edge
+	forked   map[ssa.Value]bool
+}
+
+// edits are what promoting slots changes besides the slot accesses: the block
+// params retyped to the scalar of the store that adopts them, and the boxes
+// dropped on edges into them, naming their scalar.
+type edits struct {
+	retyped map[ssa.Value]ssa.Operation
+	dropped map[ssa.Value]ssa.Value
+}
 
 var _ pass.Pass[*ssa.Function] = (*PromotePass)(nil)
 
-// NewPromotePass returns the pass.
+// NewPromotePass returns the pass, promoting declared scalar locals only: it
+// speculates on nothing, as a compile with no deopt requires.
 func NewPromotePass() *PromotePass {
 	return &PromotePass{}
 }
 
+// NewSpeculativePromotePass returns the pass, promoting an any local too. An
+// any local is the scalar kind k when every store gives it a k value, or, with
+// no store, every load is cast to k; each of its loads is then the raw k
+// value, so the typed fast path over it is free of tests, casts, boxing, and
+// reference counting. The kind is speculation: the entry word is guarded as k,
+// deopting at the function's entry state when it is not, and a ref stored into
+// the local (a call result, or the join of a typed fast path and a slow call)
+// is guarded as k where it is produced, deopting at the store's state. An any
+// local is not promoted when profiles hold its entry offset as refuted, or the
+// offset of a store into it.
+func NewSpeculativePromotePass(profiles Profiles) *PromotePass {
+	return &PromotePass{profiles: profiles, speculative: true}
+}
+
 // Run applies the pass to one SSA function.
 func (p *PromotePass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
-	slots := promotable(function)
+	chain := &chains{
+		boxes:    map[ssa.Value]ssa.Value{},
+		uses:     map[ssa.Value]int{},
+		named:    map[ssa.Value]int{},
+		states:   map[ssa.Value]ssa.Operation{},
+		calls:    map[ssa.Value]ssa.Operation{},
+		params:   map[ssa.Value]site{},
+		incoming: map[int][]ssa.Edge{},
+		forked:   map[ssa.Value]bool{},
+	}
+	for b := range function.Len() {
+		block := function.Block(b)
+		for i, param := range block.Params {
+			chain.params[param] = site{b, i}
+		}
+		for _, operation := range block.Operations {
+			switch operation.Op {
+			case ssa.OpBox:
+				chain.boxes[operation.Results[0]] = operation.Args[0]
+			case ssa.OpCall:
+				chain.calls[operation.State] = operation
+			case ssa.OpState:
+				chain.states[operation.Results[0]] = operation
+				for _, frame := range operation.Frames {
+					for _, o := range frame.Stack {
+						chain.named[o.Value]++
+					}
+				}
+			}
+			for _, arg := range operation.Args {
+				chain.uses[arg]++
+			}
+		}
+		for _, arg := range block.Terminator.Args {
+			chain.uses[arg]++
+		}
+		for _, edge := range block.Terminator.Edges {
+			chain.incoming[edge.Block] = append(chain.incoming[edge.Block], edge)
+			for _, arg := range edge.Args {
+				chain.uses[arg]++
+				chain.forked[arg] = chain.forked[arg] || len(block.Terminator.Edges) > 1
+			}
+		}
+	}
+	slots := promotable(function, chain, p.profiles, p.speculative)
 	if len(slots) == 0 {
 		return true, nil
 	}
-	*function = *promote(function, slots)
+	*function = *promote(function, chain, slots)
 	return false, nil
 }
 
-func promotable(function *ssa.Function) map[int]ssa.Type {
-	localTypes, stored, blocked := map[int]ssa.Type{}, map[int]bool{}, map[int]bool{}
+func promotable(function *ssa.Function, chain *chains, profiles Profiles, speculative bool) map[int]slot {
+	kinds, stored, blocked := map[int]ssa.Type{}, map[int]bool{}, map[int]bool{}
+	boxed, loaded, loads := map[int]bool{}, map[int]bool{}, map[ssa.Value]int{}
+	// A raw i1, i8, or i32 keeps no tag, so an any slot holds one only when
+	// every value stored has the exact tag of its type (exactness): else its
+	// ref.test would not fold and would bridge on every pass.
+	var exact map[ssa.Value]bool
+	if speculative {
+		exact = exactness(function)
+	}
+	inexact := map[int]bool{}
+	var stores []site
 	for b := range function.Len() {
-		for _, operation := range function.Block(b).Operations {
+		for i, operation := range function.Block(b).Operations {
 			var held ssa.Value
 			switch operation.Op {
 			case ssa.OpExec:
@@ -55,97 +159,439 @@ func promotable(function *ssa.Function) map[int]ssa.Type {
 			if operation.Slot.Space != ssa.SpaceLocal || operation.Slot.Base != 0 {
 				continue
 			}
-			t := function.Type(held)
-			if at, seen := localTypes[operation.Slot.Index]; t == ssa.TypeRef || (seen && at != t) {
-				blocked[operation.Slot.Index] = true
+			index, t := operation.Slot.Index, function.Type(held)
+			switch {
+			case t == ssa.TypeRef && operation.Op == ssa.OpStore:
+				boxed[index] = true
+				stores = append(stores, site{b, i})
+			case t == ssa.TypeRef:
+				boxed[index], loads[held] = true, index
+			default:
+				if prior, seen := kinds[index]; seen && prior != t {
+					blocked[index] = true
+				}
+				kinds[index] = t
+				loaded[index] = loaded[index] || operation.Op == ssa.OpLoad
+				inexact[index] = inexact[index] || operation.Op == ssa.OpStore && !exact[held]
 			}
-			localTypes[operation.Slot.Index] = t
-			stored[operation.Slot.Index] = stored[operation.Slot.Index] || operation.Op == ssa.OpStore
+			stored[index] = stored[index] || operation.Op == ssa.OpStore
 		}
 	}
-	for index := range localTypes {
-		if blocked[index] || !stored[index] {
-			delete(localTypes, index)
+
+	slots := map[int]slot{}
+	for index, kind := range kinds {
+		if !blocked[index] && stored[index] && !boxed[index] {
+			slots[index] = slot{kind: kind}
 		}
 	}
-	return localTypes
+	head := function.Entry()
+	if len(loads) == 0 || !speculative || profiles.Of(head.Address).Refuted[head.IP] {
+		return slots
+	}
+	// A store of a ref into an any slot leaves the slot a raw scalar when the
+	// ref is converted where it is produced: a block param the store adopts,
+	// which every edge into its block feeds either a box of a scalar or another
+	// ref, becomes the scalar, the box dropped on an edge and the ref guarded
+	// and released at the end of its predecessor, which must have that one
+	// edge, lest its other edges run the guard too; a ref that is no param is
+	// guarded and released at the store. Each guard deopts at the store's own
+	// offset, and a store whose offset profiles hold as refuted is not
+	// converted. The scalar type of the boxes is the kind the slot then holds.
+store:
+	for _, s := range stores {
+		operation := function.Block(s.block).Operations[s.index]
+		index, held := operation.Slot.Index, operation.Args[0]
+		state, ok := chain.states[operation.State]
+		if !ok {
+			blocked[index] = true
+			continue
+		}
+		frame := state.Frames[entry(state)]
+		n := len(frame.Stack)
+		if n == 0 || frame.Stack[n-1] != (ssa.Operand{Value: held, Owned: true}) || profiles.Of(frame.Address).Refuted[frame.IP] {
+			blocked[index] = true
+			continue
+		}
+		if _, isLoad := loads[held]; isLoad {
+			blocked[index] = true
+			continue
+		}
+		param, isParam := chain.params[held]
+		if !isParam {
+			continue
+		}
+		if param.block != s.block || param.block == 0 || chain.uses[held] != 1 {
+			blocked[index] = true
+			continue
+		}
+		for _, earlier := range function.Block(s.block).Operations[:s.index] {
+			if earlier.Op != ssa.OpState {
+				blocked[index] = true
+				continue store
+			}
+		}
+		for _, o := range frame.Stack[:n-1] {
+			if peer, joined := chain.params[o.Value]; joined && peer.block == s.block {
+				blocked[index] = true
+				continue store
+			}
+		}
+		var kind ssa.Type
+		for _, edge := range chain.incoming[s.block] {
+			arg := edge.Args[param.index]
+			if scalar, isBox := chain.boxes[arg]; isBox {
+				t := function.Type(scalar)
+				if chain.uses[arg] != 1 || chain.named[arg] != 0 || t == ssa.TypeRef || t == ssa.TypeState || kind != 0 && kind != t || !exact[scalar] {
+					blocked[index] = true
+					continue store
+				}
+				kind = t
+				continue
+			}
+			if _, isLoad := loads[arg]; isLoad || function.Type(arg) != ssa.TypeRef || chain.forked[arg] {
+				blocked[index] = true
+				continue store
+			}
+		}
+		if kind == 0 {
+			continue
+		}
+		if prior := kinds[index]; prior != 0 && prior != kind {
+			blocked[index] = true
+		}
+		kinds[index] = kind
+	}
+
+	// A load of an any slot may be tested, cast to a scalar, retained,
+	// released, stored, returned, named in a deopt state, or passed as a call
+	// argument, each of which a raw scalar of the cast's kind serves: lowering
+	// boxes it where a ref is expected, and a call boxes the argument itself
+	// (see build). A load passed twice to one call, or to a call whose state
+	// does not hold it as an operand, is not among them, and misuses its slot,
+	// as do casts of its loads to two kinds.
+	misused, casts := map[int]bool{}, map[int]ssa.Type{}
+	for b := range function.Len() {
+		block := function.Block(b)
+		for _, operation := range block.Operations {
+			switch operation.Op {
+			case ssa.OpRefTest, ssa.OpRefRetain, ssa.OpRefRelease, ssa.OpState, ssa.OpStore:
+			case ssa.OpRefCast:
+				index, ok := loads[operation.Args[0]]
+				if !ok {
+					break
+				}
+				t := function.Type(operation.Results[0])
+				if prior, seen := casts[index]; t == ssa.TypeRef || seen && prior != t {
+					misused[index] = true
+				}
+				casts[index] = t
+			case ssa.OpCall:
+				callee := len(operation.Args) - 1
+				if index, ok := loads[operation.Args[callee]]; ok {
+					misused[index] = true
+				}
+				state := chain.states[operation.State]
+				var stack []ssa.Operand
+				if len(state.Frames) > 0 && entry(state) == len(state.Frames)-1 {
+					stack = state.Frames[entry(state)].Stack
+				}
+				below := len(stack) - len(operation.Args)
+				for j, arg := range operation.Args[:callee] {
+					index, ok := loads[arg]
+					if ok && (below < 0 || stack[below+j].Value != arg || slices.Index(operation.Args, arg) != j) {
+						misused[index] = true
+					}
+				}
+			default:
+				for _, arg := range operation.Args {
+					if index, ok := loads[arg]; ok {
+						misused[index] = true
+					}
+				}
+			}
+		}
+		term := block.Terminator
+		if term.Term != ssa.TermReturn {
+			for _, arg := range term.Args {
+				if index, ok := loads[arg]; ok {
+					misused[index] = true
+				}
+			}
+		}
+		for _, edge := range term.Edges {
+			for _, arg := range edge.Args {
+				if index, ok := loads[arg]; ok {
+					misused[index] = true
+				}
+			}
+		}
+	}
+	for index := range boxed {
+		if blocked[index] || loaded[index] || misused[index] {
+			continue
+		}
+		kind, cast := kinds[index], casts[index]
+		if kind == 0 {
+			kind = cast
+		}
+		if kind == 0 || cast != 0 && cast != kind || inexact[index] {
+			continue
+		}
+		slots[index] = slot{kind: kind, boxed: true}
+	}
+	return slots
 }
 
-func promote(function *ssa.Function, localTypes map[int]ssa.Type) *ssa.Function {
-	indexes := slices.Sorted(maps.Keys(localTypes))
-	wide := slices.ContainsFunc(indexes, func(index int) bool { return localTypes[index] == ssa.TypeI64 })
+// promote rewrites function with slots as SSA values. The first build keeps
+// every entry value; the second keeps only those a load or a join reads.
+func promote(function *ssa.Function, chain *chains, slots map[int]slot) *ssa.Function {
+	indexes := slices.Sorted(maps.Keys(slots))
+	live := map[int]bool{}
+	for _, index := range indexes {
+		live[index] = true
+	}
+	edit := &edits{retyped: map[ssa.Value]ssa.Operation{}, dropped: map[ssa.Value]ssa.Value{}}
+	for b := range function.Len() {
+		for _, operation := range function.Block(b).Operations {
+			if operation.Op != ssa.OpStore || !promoted(slots, operation.Slot) {
+				continue
+			}
+			param, joined := chain.params[operation.Args[0]]
+			if !joined || function.Type(operation.Args[0]) != ssa.TypeRef {
+				continue
+			}
+			edit.retyped[operation.Args[0]] = operation
+			for _, edge := range chain.incoming[param.block] {
+				if scalar, isBox := chain.boxes[edge.Args[param.index]]; isBox {
+					edit.dropped[edge.Args[param.index]] = scalar
+				}
+			}
+		}
+	}
+	next, read := build(function, chain, slots, indexes, live, edit)
+	if len(read) == len(indexes) {
+		return next
+	}
+	next, _ = build(function, chain, slots, indexes, read, edit)
+	return next
+}
 
-	dominance := graph.NewDominance(function)
-	params := placements(function, dominance, localTypes, indexes)
-	children := dominance.Children()
+// build rewrites function with slots as SSA values, loading and guarding the
+// entry word of each live slot at block 0. It returns the slots whose entry
+// value a load or a join param read: a state that still holds the entry value
+// omits the local, since its slot keeps the word. The entry word of an any
+// slot stays in memory, so the exit that writes a local back, and the return
+// that releases the slot, account for it.
+func build(function *ssa.Function, chain *chains, slots map[int]slot, indexes []int, live map[int]bool, edit *edits) (*ssa.Function, map[int]bool) {
+	guards := slices.ContainsFunc(indexes, func(index int) bool { return live[index] && (slots[index].boxed || slots[index].kind == ssa.TypeI64) })
+
+	params, children := placements(function, slots, indexes)
+	retyped, dropped := edit.retyped, edit.dropped
 
 	r := newRebuilder(function)
 
-	raw := map[ssa.Value]bool{}
+	raw, loaded, read := map[ssa.Value]bool{}, map[ssa.Value]bool{}, map[int]bool{}
+	entered := map[int]ssa.Value{}
+	// boxes are the boxes a call's state replaces its lent or owned promoted
+	// arguments by, and owed those the call's state does not release.
+	boxes, owed := map[ssa.Value]map[ssa.Value]ssa.Value{}, map[ssa.Value][]ssa.Value{}
+	use := func(index int, v ssa.Value) {
+		if live[index] && v == entered[index] {
+			read[index] = true
+		}
+	}
+	// settle states state with the values the promoted slots hold in reaching.
+	settle := func(state ssa.Operation, reaching map[int]ssa.Value) ssa.Operation {
+		at := entry(state)
+		stack := state.Frames[at].Stack
+		for i, o := range stack {
+			stack[i].Owned = o.Owned && r.builder.Type(o.Value) == ssa.TypeRef
+		}
+		for _, index := range indexes {
+			if v := reaching[index]; v != entered[index] {
+				state.Frames[at].Locals = append(state.Frames[at].Locals, ssa.Local{Index: index, Value: v})
+			}
+		}
+		return state
+	}
+	// unbox guards the ref held as the scalar kind, releasing it, in block id.
+	unbox := func(id int, held, state ssa.Value, kind ssa.Type) ssa.Value {
+		guarded := r.builder.Value(kind)
+		r.builder.Add(id, ssa.Operation{Op: ssa.OpGuardKind, Args: []ssa.Value{held}, State: state, Results: []ssa.Value{guarded}})
+		r.builder.Add(id, ssa.Operation{Op: ssa.OpRefRelease, Args: []ssa.Value{held}, State: state})
+		return guarded
+	}
 	var walk func(block int, reaching map[int]ssa.Value)
 	walk = func(block int, reaching map[int]ssa.Value) {
-		id := r.open(block)
+		id := r.block(block)
 		b := function.Block(block)
+		for _, param := range b.Params {
+			t := function.Type(param)
+			if store, ok := retyped[param]; ok {
+				t = slots[store.Slot.Index].kind
+			}
+			r.alias(param, r.builder.Param(id, t))
+		}
 		for _, index := range params[block] {
-			v := r.builder.Param(id, localTypes[index])
+			v := r.builder.Param(id, slots[index].kind)
 			reaching[index] = v
-			if localTypes[index] == ssa.TypeI64 {
+			if slots[index].kind == ssa.TypeI64 && !slots[index].boxed {
 				raw[v] = true
 			}
 		}
 		if block == 0 {
 			r.builder.At(b.Source())
 			state := ssa.NoValue
-			if wide {
+			if guards {
 				state = seed(r, id)
 			}
 			for _, index := range indexes {
-				held := r.builder.Value(localTypes[index])
+				if !live[index] {
+					continue
+				}
+				kind, boxed := slots[index].kind, slots[index].boxed
+				t := kind
+				if boxed {
+					t = ssa.TypeRef
+				}
+				held := r.builder.Value(t)
 				r.builder.Add(id, ssa.Operation{
 					Op:      ssa.OpLoad,
 					Slot:    ssa.Slot{Space: ssa.SpaceLocal, Index: index},
 					Results: []ssa.Value{held},
 				})
 				v := held
-				if localTypes[index] == ssa.TypeI64 {
-					guarded := r.builder.Value(ssa.TypeI64)
+				if boxed || kind == ssa.TypeI64 {
+					guarded := r.builder.Value(kind)
 					r.builder.Add(id, ssa.Operation{
 						Op: ssa.OpGuardKind, Args: []ssa.Value{held}, State: state, Results: []ssa.Value{guarded},
 					})
 					v = guarded
-					raw[v] = true
+					if !boxed {
+						raw[v] = true
+					}
 				}
-				reaching[index] = v
+				reaching[index], entered[index] = v, v
 			}
 		}
 
 		for _, operation := range b.Operations {
+			original := operation
 			operation = r.operation(operation)
+			if operation.Op == ssa.OpBox {
+				if _, ok := dropped[original.Results[0]]; ok {
+					continue
+				}
+			}
 			switch {
-			case operation.Op == ssa.OpLoad && promoted(localTypes, operation.Slot):
-				r.alias(operation.Results[0], reaching[operation.Slot.Index])
+			case operation.Op == ssa.OpLoad && promoted(slots, operation.Slot):
+				index := operation.Slot.Index
+				use(index, reaching[index])
+				if slots[index].boxed {
+					loaded[operation.Results[0]] = true
+				}
+				r.alias(operation.Results[0], reaching[index])
 				continue
-			case operation.Op == ssa.OpStore && promoted(localTypes, operation.Slot):
-				reaching[operation.Slot.Index] = operation.Args[0]
-				if localTypes[operation.Slot.Index] == ssa.TypeI64 {
-					raw[operation.Args[0]] = true
+			case operation.Op == ssa.OpStore && promoted(slots, operation.Slot):
+				index, held := operation.Slot.Index, operation.Args[0]
+				if _, ok := retyped[original.Args[0]]; !ok && function.Type(original.Args[0]) == ssa.TypeRef {
+					held = unbox(id, held, operation.State, slots[index].kind)
+				}
+				reaching[index] = held
+				if slots[index].kind == ssa.TypeI64 {
+					raw[held] = true
 				}
 				continue
 			case operation.Op == ssa.OpGuardKind && raw[operation.Args[0]]:
 				r.alias(operation.Results[0], operation.Args[0])
 				continue
+			case operation.Op == ssa.OpRefRelease && boxes[original.State][original.Args[0]] != 0:
+				operation.Args[0] = boxes[original.State][original.Args[0]]
+			case (operation.Op == ssa.OpRefRetain || operation.Op == ssa.OpRefRelease) && loaded[original.Args[0]]:
+				continue
 			case operation.Op == ssa.OpState:
+				operation = settle(operation, reaching)
+				call, ok := chain.calls[original.Results[0]]
+				if !ok {
+					break
+				}
+				// A call's promoted any loads are raw scalars here, for the
+				// call to take as refs: a box of each replaces the scalar as
+				// an owned operand of the call's state. The box is the
+				// reference the call's parameter adopts, or the caller
+				// releases after a borrowed parameter returns; a load the
+				// call's state held lent, without a retain, has no release
+				// yet, so owed names its box. Each box deopts at a state that
+				// already holds the boxes before it, which native code owns.
 				at := entry(operation)
-				for _, index := range indexes {
-					operation.Frames[at].Locals = append(operation.Frames[at].Locals, ssa.Local{Index: index, Value: reaching[index]})
+				stack := operation.Frames[at].Stack
+				below := len(stack) - len(call.Args)
+				if below < 0 || at != len(operation.Frames)-1 {
+					break
+				}
+				key := original.Results[0]
+				for j, arg := range call.Args[:len(call.Args)-1] {
+					if !loaded[arg] {
+						continue
+					}
+					before := operation
+					before.Frames = slices.Clone(operation.Frames)
+					for i := range before.Frames {
+						before.Frames[i].Stack = slices.Clone(before.Frames[i].Stack)
+						before.Frames[i].Locals = slices.Clone(before.Frames[i].Locals)
+					}
+					before.Results = []ssa.Value{r.builder.Value(ssa.TypeState)}
+					r.builder.Add(id, before)
+					box := r.builder.Value(ssa.TypeRef)
+					r.builder.Add(id, ssa.Operation{Op: ssa.OpBox, Args: []ssa.Value{stack[below+j].Value}, State: before.Results[0], Results: []ssa.Value{box}})
+					if boxes[key] == nil {
+						boxes[key] = map[ssa.Value]ssa.Value{}
+					}
+					boxes[key][arg] = box
+					if !original.Frames[at].Stack[below+j].Owned {
+						owed[key] = append(owed[key], box)
+					}
+					stack[below+j] = ssa.Operand{Value: box, Owned: true}
+				}
+			case operation.Op == ssa.OpCall:
+				for j, arg := range original.Args[:len(original.Args)-1] {
+					if box, ok := boxes[original.State][arg]; ok {
+						operation.Args[j] = box
+					}
 				}
 			}
 			r.builder.Add(id, r.define(operation))
+			if operation.Op == ssa.OpCall {
+				for _, box := range owed[original.State] {
+					r.builder.Add(id, ssa.Operation{Op: ssa.OpRefRelease, Args: []ssa.Value{box}, State: operation.State})
+				}
+			}
 		}
 
 		term := r.terminator(b.Terminator)
 		for i, edge := range b.Terminator.Edges {
+			for j, param := range function.Block(edge.Block).Params {
+				store, ok := retyped[param]
+				if !ok {
+					continue
+				}
+				arg := edge.Args[j]
+				if scalar, isBox := dropped[arg]; isBox {
+					term.Edges[i].Args[j] = r.values[scalar]
+					continue
+				}
+				// The edge's ref was adopted by the store: deopting at the store
+				// with the ref on the stack resumes it, as the join's state does.
+				state := r.operation(chain.states[store.State])
+				stack := state.Frames[entry(state)].Stack
+				stack[len(stack)-1] = ssa.Operand{Value: r.values[arg], Owned: true}
+				state = settle(state, reaching)
+				state.Results = []ssa.Value{r.builder.Value(ssa.TypeState)}
+				r.builder.Add(id, state)
+				term.Edges[i].Args[j] = unbox(id, r.values[arg], state.Results[0], slots[store.Slot.Index].kind)
+			}
 			for _, index := range params[edge.Block] {
+				use(index, reaching[index])
 				term.Edges[i].Args = append(term.Edges[i].Args, reaching[index])
 			}
 		}
@@ -157,7 +603,7 @@ func promote(function *ssa.Function, localTypes map[int]ssa.Type) *ssa.Function 
 	}
 	walk(0, map[int]ssa.Value{})
 
-	return r.builder.Build()
+	return r.builder.Build(), read
 }
 
 // seed emits the unit's entry state in block id: function's Entry frame
@@ -179,11 +625,14 @@ func seed(r *rebuilder, id int) ssa.Value {
 	return state
 }
 
-func placements(function *ssa.Function, dominance *graph.Dominance, localTypes map[int]ssa.Type, indexes []int) [][]int {
+// placements returns the slots each block takes a param for, and the blocks it
+// dominates directly.
+func placements(function *ssa.Function, slots map[int]slot, indexes []int) (params, children [][]int) {
+	dominance := graph.NewDominance(function)
 	stored := map[int][]int{}
 	for block := range function.Len() {
 		for _, operation := range function.Block(block).Operations {
-			if operation.Op != ssa.OpStore || !promoted(localTypes, operation.Slot) {
+			if operation.Op != ssa.OpStore || !promoted(slots, operation.Slot) {
 				continue
 			}
 			at := stored[operation.Slot.Index]
@@ -194,7 +643,7 @@ func placements(function *ssa.Function, dominance *graph.Dominance, localTypes m
 	}
 
 	frontier := graph.Frontier(function, dominance)
-	params := make([][]int, function.Len())
+	params = make([][]int, function.Len())
 	for _, index := range indexes {
 		work := append([]int{0}, stored[index]...)
 		joined := map[int]bool{}
@@ -211,14 +660,14 @@ func placements(function *ssa.Function, dominance *graph.Dominance, localTypes m
 			}
 		}
 	}
-	return params
+	return params, dominance.Children()
 }
 
-func promoted(localTypes map[int]ssa.Type, s ssa.Slot) bool {
+func promoted(slots map[int]slot, s ssa.Slot) bool {
 	if s.Space != ssa.SpaceLocal || s.Base != 0 {
 		return false
 	}
-	_, ok := localTypes[s.Index]
+	_, ok := slots[s.Index]
 	return ok
 }
 

@@ -891,4 +891,167 @@ func TestFoldPass_Run(t *testing.T) {
 			require.Contains(t, ssa.Format(fn), "const 3")
 		}
 	})
+
+	t.Run("folds ref.test and ref.cast of a scalar value by its kind", func(t *testing.T) {
+		for _, scalar := range []ssa.Type{ssa.TypeI1, ssa.TypeI8, ssa.TypeI32, ssa.TypeI64, ssa.TypeF32, ssa.TypeF64} {
+			other := types.KindI32
+			if scalar.Kind() == types.KindI32 {
+				other = types.KindF64
+			}
+			b := ssa.New("f")
+			entry := b.Block()
+			var p ssa.Value
+			if scalar == ssa.TypeI64 || scalar == ssa.TypeF32 || scalar == ssa.TypeF64 {
+				p = b.Param(entry, scalar)
+			} else {
+				p = b.Value(scalar)
+				b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 1, Results: []ssa.Value{p}})
+			}
+			same, differs, refers, cast := b.Value(ssa.TypeI1), b.Value(ssa.TypeI1), b.Value(ssa.TypeI1), b.Value(scalar)
+			b.Add(entry, ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Elem: scalar.Kind(), Index: 1}, Args: []ssa.Value{p}, State: deoptState(b, entry), Results: []ssa.Value{same}})
+			b.Add(entry, ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Elem: other, Index: 2}, Args: []ssa.Value{p}, State: deoptState(b, entry), Results: []ssa.Value{differs}})
+			b.Add(entry, ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Elem: types.KindRef, Index: 3}, Args: []ssa.Value{p}, State: deoptState(b, entry), Results: []ssa.Value{refers}})
+			b.Add(entry, ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Elem: scalar.Kind(), Index: 1}, Args: []ssa.Value{p}, State: deoptState(b, entry), Results: []ssa.Value{cast}})
+			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{same, differs, refers, cast}})
+			fn := b.Build()
+			require.NoError(t, ssa.Verify(fn), scalar.String())
+
+			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
+
+			require.NoError(t, err, scalar.String())
+			require.False(t, preserved, scalar.String())
+			require.NoError(t, ssa.Verify(fn), scalar.String())
+			out := ssa.Format(fn)
+			require.NotContains(t, out, "ref.test", scalar.String())
+			require.NotContains(t, out, "ref.cast", scalar.String())
+			require.Contains(t, out, "v3:i1 = const true", scalar.String())
+			require.Contains(t, out, "v5:i1 = const false", scalar.String())
+			require.Contains(t, out, "v7:i1 = const false", scalar.String())
+			require.Contains(t, out, "return v3, v5, v7, v1", scalar.String())
+		}
+	})
+
+	t.Run("keeps ref.test and ref.cast of a narrow value whose tag is not exact", func(t *testing.T) {
+		// A narrow param may hold a BoxI32 in an i8 local, so its kind is no
+		// proof of its tag.
+		for _, scalar := range []ssa.Type{ssa.TypeI1, ssa.TypeI8, ssa.TypeI32} {
+			b := ssa.New("f")
+			entry := b.Block()
+			p := b.Param(entry, scalar)
+			test, cast := b.Value(ssa.TypeI1), b.Value(scalar)
+			b.Add(entry, ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Elem: scalar.Kind(), Index: 1}, Args: []ssa.Value{p}, State: deoptState(b, entry), Results: []ssa.Value{test}})
+			b.Add(entry, ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Elem: scalar.Kind(), Index: 1}, Args: []ssa.Value{p}, State: deoptState(b, entry), Results: []ssa.Value{cast}})
+			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{test, cast}})
+			fn := b.Build()
+			before := ssa.Format(fn)
+
+			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
+
+			require.NoError(t, err, scalar.String())
+			require.True(t, preserved, scalar.String())
+			require.Equal(t, before, ssa.Format(fn), scalar.String())
+		}
+	})
+
+	t.Run("folds ref.test of a block param only when every edge passes an exact value", func(t *testing.T) {
+		for _, tt := range []struct {
+			name  string
+			exact bool
+		}{
+			{"exact", true},
+			{"inexact", false},
+		} {
+			b := ssa.New("f")
+			entry, join := b.Block(), b.Block()
+			p := b.Param(entry, ssa.TypeI32)
+			c := b.Value(ssa.TypeI32)
+			b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 1, Results: []ssa.Value{c}})
+			arg := c
+			if !tt.exact {
+				arg = p
+			}
+			j := b.Param(join, ssa.TypeI32)
+			b.Term(entry, ssa.Terminator{Term: ssa.TermBrIf, Args: []ssa.Value{p}, Edges: []ssa.Edge{{Block: join, Args: []ssa.Value{arg}}, {Block: join, Args: []ssa.Value{c}}}})
+			test := b.Value(ssa.TypeI1)
+			b.Add(join, ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Elem: types.KindI32, Index: 1}, Args: []ssa.Value{j}, State: deoptState(b, join), Results: []ssa.Value{test}})
+			b.Term(join, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{test}})
+			fn := b.Build()
+			require.NoError(t, ssa.Verify(fn), tt.name)
+
+			_, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
+
+			require.NoError(t, err, tt.name)
+			require.Equal(t, !tt.exact, strings.Contains(ssa.Format(fn), "ref.test"), tt.name)
+		}
+	})
+
+	t.Run("keeps a bitwise result exact only when both operands are", func(t *testing.T) {
+		for _, tt := range []struct {
+			name  string
+			exact bool
+		}{
+			{"exact", true},
+			{"inexact", false},
+		} {
+			b := ssa.New("f")
+			entry := b.Block()
+			p := b.Param(entry, ssa.TypeI8)
+			c := b.Value(ssa.TypeI8)
+			b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 1, Results: []ssa.Value{c}})
+			other := p
+			if tt.exact {
+				d := b.Value(ssa.TypeI8)
+				other = d
+				b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 3, Results: []ssa.Value{d}})
+			}
+			x, test := b.Value(ssa.TypeI8), b.Value(ssa.TypeI1)
+			b.Add(entry, ssa.Operation{Op: ssa.OpIntXor, Args: []ssa.Value{c, other}, State: deoptState(b, entry), Results: []ssa.Value{x}})
+			b.Add(entry, ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Elem: types.KindI8, Index: 1}, Args: []ssa.Value{x}, State: deoptState(b, entry), Results: []ssa.Value{test}})
+			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{test}})
+			fn := b.Build()
+			require.NoError(t, ssa.Verify(fn), tt.name)
+
+			_, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
+
+			require.NoError(t, err, tt.name)
+			require.Equal(t, !tt.exact, strings.Contains(ssa.Format(fn), "ref.test"), tt.name)
+		}
+	})
+
+	t.Run("folds ref.test of a checked arithmetic result, whose tag is its lane's", func(t *testing.T) {
+		for _, op := range []ssa.Op{ssa.OpIntSAddOvf, ssa.OpIntSSubOvf, ssa.OpIntSMulOvf, ssa.OpIntUAddOvf, ssa.OpIntUSubOvf, ssa.OpIntUMulOvf} {
+			b := ssa.New("f")
+			entry := b.Block()
+			p := b.Param(entry, ssa.TypeI32)
+			x, flag, test := b.Value(ssa.TypeI32), b.Value(ssa.TypeI1), b.Value(ssa.TypeI1)
+			b.Add(entry, ssa.Operation{Op: op, Args: []ssa.Value{p, p}, State: deoptState(b, entry), Results: []ssa.Value{x, flag}})
+			b.Add(entry, ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Elem: types.KindI32, Index: 1}, Args: []ssa.Value{x}, State: deoptState(b, entry), Results: []ssa.Value{test}})
+			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{test, flag}})
+			fn := b.Build()
+			require.NoError(t, ssa.Verify(fn), op.String())
+
+			_, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
+
+			require.NoError(t, err, op.String())
+			require.NotContains(t, ssa.Format(fn), "ref.test", op.String())
+		}
+	})
+
+	t.Run("keeps a ref.cast of a scalar to another kind and of a ref", func(t *testing.T) {
+		b := ssa.New("f")
+		entry := b.Block()
+		p, boxed := b.Param(entry, ssa.TypeI32), b.Param(entry, ssa.TypeRef)
+		cast, unboxed := b.Value(ssa.TypeI32), b.Value(ssa.TypeI32)
+		b.Add(entry, ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Elem: types.KindF64, Index: 1}, Args: []ssa.Value{p}, State: deoptState(b, entry), Results: []ssa.Value{cast}})
+		b.Add(entry, ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Elem: types.KindI32, Index: 1}, Args: []ssa.Value{boxed}, State: deoptState(b, entry), Results: []ssa.Value{unboxed}})
+		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{cast, unboxed}})
+		fn := b.Build()
+		before := ssa.Format(fn)
+
+		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
+
+		require.NoError(t, err)
+		require.True(t, preserved)
+		require.Equal(t, before, ssa.Format(fn))
+	})
 }

@@ -286,17 +286,17 @@ func (p *policy) admit(i *Interpreter, addr int, fn *types.Function, release, fu
 	return code
 }
 
-// reached counts the callee of a call the interpreter replays: a closure
-// callee is recorded and counted, since the threaded closure CALL has no
-// native hook; so is trivial code, whose hook is gated.
+// reached records the callee of a call the interpreter replays with see, and
+// counts it: a closure callee is counted, since the threaded closure CALL has
+// no native hook; so is trivial code, whose hook is gated.
 func (p *policy) reached(i *Interpreter, ref int) {
 	if ref <= 0 || ref >= i.heap.Len() {
 		return
 	}
+	p.see(i, ref)
 	switch callee := i.heap.At(ref).(type) {
 	case *types.Closure:
 		addr := int(callee.Fn)
-		p.feedback.see(i, transform.Callee{Function: addr, Closure: true})
 		if p.shared.cache.Code(addr) == nil {
 			p.count(i, addr, i.function(addr))
 		}
@@ -323,7 +323,7 @@ func (p *policy) count(i *Interpreter, addr int, fn *types.Function) {
 // native callees' work is credited to as well; a refusal invalidates the code
 // that took the exit, a native callee's in place. A deopt is judged against
 // that code. It reports whether the run's own code is invalidated.
-func (p *policy) account(exit *jit.Exit, class jit.Class, entered, code *jit.Code, ledger *jit.Ledger, refute func() bool) bool {
+func (p *policy) account(i *Interpreter, exit *jit.Exit, class jit.Class, entered, code *jit.Code, ledger *jit.Ledger, refute func() bool) bool {
 	switch class {
 	case jit.ClassTrap:
 		return false
@@ -339,7 +339,7 @@ func (p *policy) account(exit *jit.Exit, class jit.Class, entered, code *jit.Cod
 		}
 		return false
 	case jit.ClassDeopt:
-		return p.reject(exit, entered, code, refute)
+		return p.reject(i, exit, entered, code, refute)
 	}
 	panic("interp: account of an exit that is not a fallback, a deopt, or a trap")
 }
@@ -349,10 +349,27 @@ func (p *policy) ledger(addr int) *jit.Ledger {
 	return &p.ledgers[addr]
 }
 
-// reject records exit, a deopt that refuted a speculation, and judges it.
-func (p *policy) reject(exit *jit.Exit, entered, code *jit.Code, refute func() bool) bool {
+// reject records exit, a deopt that refuted a speculation, and judges it. A
+// deopt at a CALL also records the callee on the materialized stack with see:
+// the threaded CALL records none when its callee's hook is gated, or is a
+// closure's, so this deopt is how a compiled site learns its callee.
+func (p *policy) reject(i *Interpreter, exit *jit.Exit, entered, code *jit.Code, refute func() bool) bool {
 	p.feedback.record(exit)
+	if body := i.function(i.fr.addr).Code; i.fr.ip < len(body) && instr.Opcode(body[i.fr.ip]) == instr.CALL && i.stack[i.sp-1].Kind() == types.KindRef {
+		p.see(i, i.stack[i.sp-1].Ref())
+	}
 	return p.judge(entered, code, refute)
+}
+
+// see records ref, the callee of i's current CALL, in its site's feedback: a
+// closure as its function.
+func (p *policy) see(i *Interpreter, ref int) {
+	switch callee := i.heap.At(ref).(type) {
+	case *types.Closure:
+		p.feedback.see(i, transform.Callee{Function: int(callee.Fn), Closure: true})
+	case *types.Function:
+		p.feedback.see(i, transform.Callee{Function: ref})
+	}
 }
 
 // judge weighs a refuted speculation in entered, the code that took the

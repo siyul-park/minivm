@@ -276,23 +276,30 @@ func (m *Machine) unbox(a *asm.Assembler, src, dst asm.Reg, k types.Kind) {
 // inline, as types.Boxed.Kind reads it, or refers to a heap cell of k. X16
 // and X17 are scratch.
 func (m *Machine) kind(a *asm.Assembler, src asm.Reg, k types.Kind, miss asm.Label) {
-	match := a.Label()
+	hit := a.Label()
+	m.tag(a, src, k, hit)
+	expect(a, types.Tag(types.KindRef)>>types.VBits, miss)
+	heap := m.heap(a, src)
+	a.Emit(target.LDR(target.X16, heap, 0))
+	expect(a, uint64(cells[k]), miss)
+	a.Bind(hit)
+}
+
+// tag branches to hit when the boxed word src holds scalar kind k inline, as
+// types.Boxed.Kind reads it, and falls through with the word's tag in X16
+// otherwise. X16 and X17 are scratch.
+func (m *Machine) tag(a *asm.Assembler, src asm.Reg, k types.Kind, hit asm.Label) {
 	a.Emit(target.LSRI(target.X16, src, types.VBits))
 	if k == types.KindF64 {
 		// Tops 0x3FF9..0x3FFF are the seven tagged positive NaNs; every
 		// other word, BoxedNaN and the infinities included, is an f64.
 		a.Emit(target.LDI(target.X17, types.Tag(types.KindF32)>>types.VBits)...)
-		a.Emit(target.SUB(target.X16, target.X16, target.X17), target.CMPI(target.X16, 6), target.BCondLabel(target.OpBHI, match))
+		a.Emit(target.SUB(target.X16, target.X16, target.X17), target.CMPI(target.X16, 6), target.BCondLabel(target.OpBHI, hit))
 		a.Emit(target.ADD(target.X16, target.X16, target.X17))
-	} else {
-		a.Emit(target.LDI(target.X17, types.Tag(k)>>types.VBits)...)
-		a.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, match))
+		return
 	}
-	expect(a, types.Tag(types.KindRef)>>types.VBits, miss)
-	heap := m.heap(a, src)
-	a.Emit(target.LDR(target.X16, heap, 0))
-	expect(a, uint64(cells[k]), miss)
-	a.Bind(match)
+	a.Emit(target.LDI(target.X17, types.Tag(k)>>types.VBits)...)
+	a.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, hit))
 }
 
 // limit lowers guard.bounds: it deopts unless the limit is at most the

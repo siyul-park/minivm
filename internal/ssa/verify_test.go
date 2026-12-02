@@ -635,6 +635,16 @@ func TestVerify(t *testing.T) {
 		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Elem: types.KindRef}}, []ssa.Type{ref}, []ssa.Type{i64}, true), ssa.ErrType)
 	})
 
+	t.Run("accepts guard.kind of a boxed word into each scalar kind and rejects any other typing", func(t *testing.T) {
+		for _, scalar := range []ssa.Type{ssa.TypeI1, ssa.TypeI8, i32, i64, ssa.TypeF32, f64} {
+			require.NoError(t, data(ssa.Operation{Op: ssa.OpGuardKind}, []ssa.Type{ref}, []ssa.Type{scalar}, true), scalar.String())
+		}
+		require.NoError(t, data(ssa.Operation{Op: ssa.OpGuardKind}, []ssa.Type{i64}, []ssa.Type{i64}, true))
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpGuardKind}, []ssa.Type{ref}, []ssa.Type{ref}, true), ssa.ErrType)
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpGuardKind}, []ssa.Type{i32}, []ssa.Type{i64}, true), ssa.ErrType)
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpGuardKind}, []ssa.Type{i64}, []ssa.Type{i32}, true), ssa.ErrType)
+	})
+
 	t.Run("rejects a condition on a non-compare operation", func(t *testing.T) {
 		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpIntAdd, Cond: ssa.CondEQ}, []ssa.Type{i32, i32}, []ssa.Type{i32}, true), ssa.ErrForm)
 	})

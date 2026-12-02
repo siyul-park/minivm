@@ -83,7 +83,7 @@ One wake (analysis, the first compiles, their garbage) costs ~0.3–0.6 ms of in
 |---|---|
 | Translate | bytecode → SSA, one block per span, by the rules under Translate; attach interpreter state to each operation that can exit, and to each return and completion; block 0 has no predecessors |
 | Baseline | fold → DCE |
-| Optimized | fold → forward → CSE → guard → DCE → promote → LICM → BCE → DCE |
+| Optimized | fold → forward → CSE → guard → DCE → promote → simplify → fold → LICM → BCE → DCE; promote also speculates on the scalar kind of an `any` local (Promotion in `pass-system.md`) |
 | Lower | assign registers by SSA type, including register-passed parameters the machine prologue fills, order blocks in reverse postorder with an edge to the next block falling through, a two-way branch inside a loop falling through, when it can, to the successor that stays in its innermost loop whichever polarity it tests, resolve block parameters with edge moves, fuse a compare into the branch right after it when nothing else uses it |
 | Build | assemble, allocate, encode, publish through `jit.Code` |
 
@@ -117,8 +117,8 @@ Translate never retains a constant callee: the pool keeps it alive, so its call 
 
 | Feedback | Translation |
 |---|---|
-| none: the site never ran | the block ends in an `exit` terminator (`ssa.TermExit`) at the `CALL`, with its operands owned; no span only reachable past it is translated |
-| one function or closure | a guarded constant call, only for a callee operand its state does not own |
+| none: the site never ran, or ran only threaded calls that record no callee (a gated callee's or a closure's CALL hook) | the block ends in an `exit` terminator (`ssa.TermExit`) at the `CALL`, with its operands owned; no span only reachable past it is translated. That deopt records the callee on the materialized stack (`policy.reject`), as every refuting deopt at a `CALL` does, so the recompile speculates on it |
+| one function or closure | a guarded constant call; a function callee operand its state owns (a `ref.cast` result) is released once guarded, since the pool keeps the constant alive |
 | several callees of one function type | a generic call: every argument and the callee are owned, and `ssa.Shape.Type` carries the type |
 | several callees of differing types | the block ends in a fallback `exit` at the `CALL`, its operands owned |
 
@@ -145,11 +145,11 @@ A static `RETURN_CALL` loops, as threaded frame reuse does, when its callee can 
 |---|---|
 | Exit states | Each carries its own member's `Address` and `ip`; `Lower` resumes an `ExitCall` after the instruction of the function that state names. Slot kinds, layout, and result convention are the root's, which identical `Declared()` and `Returns` make valid for every member. |
 | Membership | Fixed before the joint analysis. Each function is analyzed alone with every tail call to another function an exit, and the targets its walker proves (a constant function reference, by the translator's own facts, not by bytecode pattern) are collected; breadth first, at most 4 functions, a target joins when it meets the rule above and translates alone. A target proven only by facts that flow across members stays an exit. |
-| Feedback | One `transform.Profile` per function (`Callees`, `Refuted`, `Generation`), looked up by address in the `transform.Profiles` snapshot beside `transform.Module`. A member's walker reads that member's profile, so offsets never collide; `BCEPass` reads `Refuted` by the state frame's `(Address, IP)`. A guard failing in a member records against the member (`feedback.record`). |
+| Feedback | One `transform.Profile` per function (`Callees`, `Refuted`, `Generation`), looked up by address in the `transform.Profiles` snapshot beside `transform.Module`. A member's walker reads that member's profile, so offsets never collide; `BCEPass` reads `Refuted` by the state frame's `(Address, IP)`. A guard failing in a member records against the member (`feedback.record`); one at a `CALL` also records the callee on the materialized stack (`feedback.see`). |
 | Dependencies | `jit.Code.Deps` lists the `(Address, Generation)` of the root's and each member's profile. Code is stale when any generation moved: a member's refutation recompiles the root. |
 | Ownership | Threaded `RETURN_CALL` releases the entering reference at the jump (when the entering call owned it) and runs the callee through a reference of its own. Native code releases it when its call returns, as for any call. `engine.frame` makes a materialized frame match threaded: a frame whose function is not the one its entering reference names takes that function as `ref`, `release` false, and releases the entering reference there if the call owned it, exactly once. |
 
-A reference parameter its function never writes (`transform.Borrows`) is borrowed: a native caller lends a local- or constant-backed argument without a retain, and releases an owned one after the call.
+A reference parameter its function never writes (`transform.Borrows`) is borrowed: a native caller lends a local- or constant-backed argument without a retain, and releases an owned one after the call. A raw `i64` argument there is boxed by translation (`box`) and owned, so a wide one's cell is released after the call too.
 
 ## ARM64 activation
 
@@ -157,7 +157,7 @@ A reference parameter its function never writes (`transform.Borrows`) is borrowe
 |---|---|
 | Prologue | Push the record at X27 (`Context.Next`, `&Records[depth]`): save `Record.FB`, `Record.PC` (the return address), and `Record.SP` (the caller's spill base, the stack pointer before the frame is built), count `Entries[address]` when enabled, start non-parameter locals at their zeros (`value-representation.md`), loading each distinct zero once; OSR starts none. A function that reads or writes its upvals loads their base from `Context.Upvals`. |
 | Store | Reference-capable `OpStore` releases the old slot value before overwrite, matching threaded `LOCAL_SET` and `UPVAL_SET`. |
-| Return | the `return` terminator releases reference slots; borrowed parameters only at depth 1 (the Go-entered activation), returns up to two register results in X0/X1, or stores boxed results; `complete` writes past locals and leaves a promoted or dead-stored module local unwritten, since module locals are not program semantics (`pass-system.md`). |
+| Return | the `return` terminator boxes its results first, since a wide i64's box exits at the return's state and threaded `RETURN` then releases the slots as they stand, then releases reference slots; borrowed parameters only at depth 1 (the Go-entered activation), returns up to two register results in X0/X1, or stores boxed results; `complete` writes past locals and leaves a promoted or dead-stored module local unwritten, since module locals are not program semantics (`pass-system.md`). |
 | Call | Constant calls box arguments into the callee frame, then use `Context.Natives[addr]`; self-calls use the unit entry. A closure call to a function with captures writes the closure's upvals base to `Context.Upvals` after its budget check. Missing code, record space (`Edge`), or frame space takes `ExitCall`, which resumes past the callee release: slot results are read there, register results are loaded from `Context.Results` by the exit stub. A generic call (`Call.Generic`) stores its arguments, always takes `ExitCall`, has no budget check, and reads its slot results at the join; an i64 result is unsupported. A native call stores nothing in a record. `Assembly.Sites` maps each native call's return offset to the exit id of the caller's state there (`Code.Site`), so materialization resolves an outer activation's exit from the next record's `PC`, and reads its spilled values through the next record's `SP`. |
 
 ### Call convention
@@ -316,7 +316,7 @@ Entry reuses the current frame (`FB = bp`, `Context.Level` = `engine.depth`); ex
 - Container lowering requires `guard.shape`; null or mismatched representation deopts.
 - Bridges resume except the denied ops in Exits (above). The `ExitDeopt` of a `RETURN_CALL` to a non-member does not resume, and neither does an `ExitCall` to a coroutine function. A `RESUME` is a fallback exit. A coroutine body (its code contains `YIELD`) is never translated: threaded `CALL` tries the native hook before it makes the coroutine handle, so compiled code would run the body as a plain call and hand its caller results where a handle belongs.
 - A catch block never runs natively: the interpreter runs it after the deopt.
-- Host functions are not speculated at dynamic CALL sites; owned callees are not candidates.
+- Host functions are not speculated at dynamic CALL sites.
 - A hoisted `guard.shape` deopts at its loop header's state, an offset no op guards: its refutation falls back to the `tolerance` count instead of a generic site.
 - A `guard.bounds` (bounds-check elimination, `pass-system.md`) deopts at its loop header's state; that offset in `Refuted` makes the recompile keep the loop's bounds checks.
 

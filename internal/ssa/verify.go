@@ -157,6 +157,9 @@ func operation(function *Function, sites []position, o Operation) error {
 		if o.Op == OpGuardShape && o.Shape.Form == FormSignature {
 			return fmt.Errorf("%w: %s admits a call signature", ErrForm, o.name())
 		}
+		if arg, res := function.Type(o.Args[0]), function.Type(o.Results[0]); o.Op == OpGuardKind && (arg != TypeRef || res < TypeI1 || res > TypeF64) && (arg != TypeI64 || res != TypeI64) {
+			return fmt.Errorf("%w: %s of %s into %s", ErrType, o.name(), arg, res)
+		}
 		deopts = true
 	case OpGuardBounds:
 		if args != 2 || results != 0 {

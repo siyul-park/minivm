@@ -2,6 +2,7 @@ package transform_test
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -140,5 +141,16 @@ func TestO3(t *testing.T) {
 		require.Equal(t, 1, strings.Count(got, "guard.shape"))
 		require.Equal(t, 2, strings.Count(got, "int.add"))
 		require.Equal(t, 1, strings.Count(blockChunk(got, 0), "int.add"))
+	})
+}
+
+func TestSpeculate(t *testing.T) {
+	t.Run("is O3 with a promotion that speculates, running late passes before the last dead-code removal", func(t *testing.T) {
+		late := transform.NewBCEPass(transform.Profiles{})
+		got := transform.Speculate(transform.Profiles{}, late)
+		require.Equal(t, names(transform.O3(late)), names(got))
+		at := slices.IndexFunc(got, func(p pass.Pass[*ssa.Function]) bool { _, ok := p.(*transform.PromotePass); return ok })
+		require.GreaterOrEqual(t, at, 0)
+		require.Equal(t, transform.NewSpeculativePromotePass(transform.Profiles{}), got[at])
 	})
 }
