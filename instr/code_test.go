@@ -236,6 +236,17 @@ func TestForEach(t *testing.T) {
 		require.Equal(t, instr.Unmarshal(code), actual)
 	})
 
+	t.Run("instruction aliases only its bytes", func(t *testing.T) {
+		code := append([]byte(nil), code...)
+		instr.ForEach(code, func(_ int, inst instr.Instruction) bool {
+			require.Len(t, inst, 5)
+			inst[0] = byte(instr.NOP)
+			return false
+		})
+		require.Equal(t, byte(instr.NOP), code[0])
+		require.Equal(t, byte(instr.I32_CONST), code[5])
+	})
+
 	t.Run("stops when the callback returns false", func(t *testing.T) {
 		var offsets []int
 		instr.ForEach(code, func(ip int, _ instr.Instruction) bool {
