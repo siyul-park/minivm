@@ -2489,7 +2489,7 @@ func TestMachine_Lower(t *testing.T) {
 					target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
 					target.ADD(vr(2), target.X16, vr(2)),
 					target.LDR(vr(3), vr(2), int16(jit.OffsetData)),
-					target.ADDI(vr(3), vr(3), uint16(jit.HeapLayout().ArrayElems)),
+					target.ADDI(vr(3), vr(3), uint16(jit.OffsetArrayElems)),
 					target.LDR(vr(4), vr(3), 0),
 					target.LDR(vr(5), vr(3), int16(jit.OffsetSliceLen)),
 					target.SXTW(vr(6), reg(i32, 3)),
@@ -2511,7 +2511,7 @@ func TestMachine_Lower(t *testing.T) {
 					target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
 					target.ADD(vr(2), target.X16, vr(2)),
 					target.LDR(vr(3), vr(2), int16(jit.OffsetData)),
-					target.ADDI(vr(3), vr(3), uint16(jit.HeapLayout().ArrayElems)),
+					target.ADDI(vr(3), vr(3), uint16(jit.OffsetArrayElems)),
 					target.LDR(vr(4), vr(3), 0),
 					target.LDR(vr(5), vr(3), int16(jit.OffsetSliceLen)),
 					target.SXTW(vr(6), reg(i32, 3)),
@@ -2534,7 +2534,7 @@ func TestMachine_Lower(t *testing.T) {
 					target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
 					target.ADD(vr(2), target.X16, vr(2)),
 					target.LDR(vr(3), vr(2), int16(jit.OffsetData)),
-					target.ADDI(vr(3), vr(3), uint16(jit.HeapLayout().ArrayElems)),
+					target.ADDI(vr(3), vr(3), uint16(jit.OffsetArrayElems)),
 					target.LDR(vr(4), vr(3), 0),
 					target.LDR(vr(5), vr(3), int16(jit.OffsetSliceLen)),
 					target.SXTW(vr(6), reg(i32, 3)),
@@ -2821,7 +2821,7 @@ func TestMachine_Lower(t *testing.T) {
 				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
 				target.ADD(vr(2), target.X16, vr(2)),
 				target.LDR(vr(3), vr(2), int16(jit.OffsetData)),
-				target.LDR(vr(4), vr(3), int16(jit.HeapLayout().StructData)),
+				target.LDR(vr(4), vr(3), int16(jit.OffsetStructData)),
 				target.LDRSB(reg(ssa.TypeI8, 4), vr(4), 16),
 			},
 			lower: true,
@@ -2927,7 +2927,7 @@ func TestMachine_Lower(t *testing.T) {
 				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
 				target.ADD(vr(2), target.X16, vr(2)),
 				target.LDR(vr(3), vr(2), int16(jit.OffsetData)),
-				target.LDR(vr(4), vr(3), int16(jit.HeapLayout().StructData)),
+				target.LDR(vr(4), vr(3), int16(jit.OffsetStructData)),
 				target.SXTW(vr(5), reg(i32, 3)),
 				target.LSLI(vr(6), vr(5), 3), target.ADD(vr(6), vr(4), vr(6)),
 				target.LDR(reg(i32, 4), vr(6), 0),
@@ -2945,7 +2945,7 @@ func TestMachine_Lower(t *testing.T) {
 					target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
 					target.ADD(vr(2), target.X16, vr(2)),
 					target.LDR(vr(3), vr(2), int16(jit.OffsetData)),
-					target.LDR(vr(4), vr(3), int16(jit.HeapLayout().StructData)),
+					target.LDR(vr(4), vr(3), int16(jit.OffsetStructData)),
 					target.SXTW(vr(5), reg(i32, 3)),
 					target.LSLI(vr(6), vr(5), 3), target.ADD(vr(6), vr(4), vr(6)),
 					target.LDR(reg(ssa.TypeRef, 4), vr(6), 0),
@@ -2976,7 +2976,7 @@ func TestMachine_Lower(t *testing.T) {
 					target.MUL(vr(8), vr(6), target.X16), target.ADD(vr(8), vr(7), vr(8)),
 					target.LDRB(target.X16, vr(8), int16(jit.OffsetStructFieldKind)),
 					target.CMPI(target.X16, uint16(types.KindI32)), target.BCondLabel(target.OpBNE, exit),
-					target.LDR(vr(9), vr(3), int16(jit.HeapLayout().StructData)),
+					target.LDR(vr(9), vr(3), int16(jit.OffsetStructData)),
 					target.LSLI(vr(10), vr(6), 3), target.ADD(vr(10), vr(9), vr(10)),
 					target.UXTW(target.X16, reg(i32, 4)),
 					target.STR(target.X16, vr(10), 0),
@@ -3006,7 +3006,7 @@ func TestMachine_Lower(t *testing.T) {
 					target.MUL(vr(8), vr(6), target.X16), target.ADD(vr(8), vr(7), vr(8)),
 					target.LDRB(target.X16, vr(8), int16(jit.OffsetStructFieldKind)),
 					target.CMPI(target.X16, uint16(types.KindI8)), target.BCondLabel(target.OpBNE, exit),
-					target.LDR(vr(9), vr(3), int16(jit.HeapLayout().StructData)),
+					target.LDR(vr(9), vr(3), int16(jit.OffsetStructData)),
 					target.LSLI(vr(10), vr(6), 3), target.ADD(vr(10), vr(9), vr(10)),
 					target.SBFX(target.W16, reg(ssa.TypeI8, 4), 0, 8),
 					target.STR(target.X16, vr(10), 0),
@@ -3036,7 +3036,7 @@ func TestMachine_Lower(t *testing.T) {
 					target.MUL(vr(8), vr(6), target.X16), target.ADD(vr(8), vr(7), vr(8)),
 					target.LDRB(target.X16, vr(8), int16(jit.OffsetStructFieldKind)),
 					target.CMPI(target.X16, uint16(types.KindRef)), target.BCondLabel(target.OpBNE, exit),
-					target.LDR(vr(9), vr(3), int16(jit.HeapLayout().StructData)),
+					target.LDR(vr(9), vr(3), int16(jit.OffsetStructData)),
 					target.LSLI(vr(10), vr(6), 3), target.ADD(vr(10), vr(9), vr(10)),
 					target.LDR(vr(11), vr(10), 0),
 					target.STR(reg(ssa.TypeRef, 4), vr(10), 0),
@@ -3465,9 +3465,9 @@ func TestMachine_Lower(t *testing.T) {
 	}
 	words := func(w walk) []asm.Instruction {
 		return []asm.Instruction{
-			target.LDR(vr(w.ctrl), vr(w.data), offset(jit.HeapLayout().MapCtrl)),
-			target.LDR(vr(w.slots), vr(w.data), offset(jit.HeapLayout().MapSlots)),
-			target.LDR(vr(w.mask), vr(w.data), offset(jit.HeapLayout().MapMask)),
+			target.LDR(vr(w.ctrl), vr(w.data), offset(jit.OffsetMapCtrl)),
+			target.LDR(vr(w.slots), vr(w.data), offset(jit.OffsetMapSlots)),
+			target.LDR(vr(w.mask), vr(w.data), offset(jit.OffsetMapMask)),
 		}
 	}
 	// insert is the ordered insert every map.set shares once its probe misses,
@@ -3478,27 +3478,27 @@ func TestMachine_Lower(t *testing.T) {
 	insert := func(w walk, at int, key, value asm.Reg) []asm.Instruction {
 		used, want, limit, order, pos, count := at, at+1, at+2, at+3, at+4, at+5
 		return []asm.Instruction{
-			target.LDR(vr(used), vr(w.data), offset(jit.HeapLayout().MapUsed)), target.ADDI(vr(want), vr(used), 1), target.LSLI(vr(want), vr(want), 2),
+			target.LDR(vr(used), vr(w.data), offset(jit.OffsetMapUsed)), target.ADDI(vr(want), vr(used), 1), target.LSLI(vr(want), vr(want), 2),
 			target.ADDI(vr(limit), vr(w.mask), 1), target.LSLI(target.X16, vr(limit), 1), target.ADD(vr(limit), vr(limit), target.X16),
 			target.CMP(vr(want), vr(limit)), target.BCondLabel(target.OpBGT, exit),
 			target.CMPI(vr(w.free), 0), target.CSEL(vr(w.index), vr(w.free), vr(w.index), target.CondGE),
 			target.STRBR(vr(w.tag), vr(w.ctrl), vr(w.index)),
 			target.LSLI(vr(w.slot), vr(w.index), 4), target.ADD(vr(w.slot), vr(w.slots), vr(w.slot)),
 			target.STR(key, vr(w.slot), 0), target.STR(value, vr(w.slot), 8),
-			target.LDR(vr(order), vr(w.data), offset(jit.HeapLayout().MapOrder)), target.STRWR(vr(w.index), vr(order), vr(used)),
-			target.LDR(vr(pos), vr(w.data), offset(jit.HeapLayout().MapPos)), target.STRWR(vr(used), vr(pos), vr(w.index)),
-			target.ADDI(vr(used), vr(used), 1), target.STR(vr(used), vr(w.data), offset(jit.HeapLayout().MapUsed)),
-			target.LDR(vr(count), vr(w.data), offset(jit.HeapLayout().MapCount)), target.ADDI(vr(count), vr(count), 1), target.STR(vr(count), vr(w.data), offset(jit.HeapLayout().MapCount)),
+			target.LDR(vr(order), vr(w.data), offset(jit.OffsetMapOrder)), target.STRWR(vr(w.index), vr(order), vr(used)),
+			target.LDR(vr(pos), vr(w.data), offset(jit.OffsetMapPos)), target.STRWR(vr(used), vr(pos), vr(w.index)),
+			target.ADDI(vr(used), vr(used), 1), target.STR(vr(used), vr(w.data), offset(jit.OffsetMapUsed)),
+			target.LDR(vr(count), vr(w.data), offset(jit.OffsetMapCount)), target.ADDI(vr(count), vr(count), 1), target.STR(vr(count), vr(w.data), offset(jit.OffsetMapCount)),
 		}
 	}
 	// home hashes the key into the home slot (w.index) and the control byte a full
 	// slot holding it carries (w.tag): the seven hash bits below the slot's.
 	home := func(w walk, key asm.Reg) []asm.Instruction {
-		rows := []asm.Instruction{target.LDR(target.X16, vr(w.data), offset(jit.HeapLayout().MapSeed)), target.EOR(vr(w.tag), key, target.X16)}
+		rows := []asm.Instruction{target.LDR(target.X16, vr(w.data), offset(jit.OffsetMapSeed)), target.EOR(vr(w.tag), key, target.X16)}
 		rows = append(rows, target.LDI(target.X17, 0x9E3779B97F4A7C15)...)
 		return append(rows,
 			target.MUL(vr(w.tag), vr(w.tag), target.X17),
-			target.LDR(target.X16, vr(w.data), offset(jit.HeapLayout().MapShift)),
+			target.LDR(target.X16, vr(w.data), offset(jit.OffsetMapShift)),
 			target.LSR(vr(w.index), vr(w.tag), target.X16),
 			target.AND(vr(w.index), vr(w.index), vr(w.mask)),
 			target.SUBI(target.X16, target.X16, 7),
@@ -3605,7 +3605,7 @@ func TestMachine_Lower(t *testing.T) {
 		rows = append(rows, target.LDI(vr(state), jit.SlotDead)...)
 		rows = append(rows,
 			target.STRBR(vr(state), vr(w.ctrl), vr(w.index)),
-			target.LDR(vr(count), vr(w.data), offset(jit.HeapLayout().MapCount)), target.SUBI(vr(count), vr(count), 1), target.STR(vr(count), vr(w.data), offset(jit.HeapLayout().MapCount)),
+			target.LDR(vr(count), vr(w.data), offset(jit.OffsetMapCount)), target.SUBI(vr(count), vr(count), 1), target.STR(vr(count), vr(w.data), offset(jit.OffsetMapCount)),
 		)
 		if !release {
 			return rows
@@ -3773,7 +3773,7 @@ func TestMachine_Lower(t *testing.T) {
 		rows = append(rows, target.LDI(vr(state), jit.SlotDead)...)
 		rows = append(rows,
 			target.STRBR(vr(state), vr(w.ctrl), vr(w.index)),
-			target.LDR(vr(count), vr(w.data), offset(jit.HeapLayout().MapCount)), target.SUBI(vr(count), vr(count), 1), target.STR(vr(count), vr(w.data), offset(jit.HeapLayout().MapCount)),
+			target.LDR(vr(count), vr(w.data), offset(jit.OffsetMapCount)), target.SUBI(vr(count), vr(count), 1), target.STR(vr(count), vr(w.data), offset(jit.OffsetMapCount)),
 			target.LDR(vr(stored), vr(w.slot), 0),
 		)
 		rows = append(rows, released(vr(stored))...)
@@ -3884,7 +3884,7 @@ func TestMachine_Lower(t *testing.T) {
 		rows = append(rows, target.LDI(vr(state), jit.SlotDead)...)
 		rows = append(rows,
 			target.STRBR(vr(state), vr(w.ctrl), vr(w.index)),
-			target.LDR(vr(count), vr(w.data), offset(jit.HeapLayout().MapCount)), target.SUBI(vr(count), vr(count), 1), target.STR(vr(count), vr(w.data), offset(jit.HeapLayout().MapCount)),
+			target.LDR(vr(count), vr(w.data), offset(jit.OffsetMapCount)), target.SUBI(vr(count), vr(count), 1), target.STR(vr(count), vr(w.data), offset(jit.OffsetMapCount)),
 			target.LDR(vr(stored), vr(w.slot), 0),
 		)
 		rows = append(rows, released(vr(stored))...)
@@ -3903,7 +3903,7 @@ func TestMachine_Lower(t *testing.T) {
 			name: "map.len loads the count of the guarded map",
 			regs: regs{1: ref, 2: ref, 3: i32}, guard: intMap(types.KindI32, types.KindI32),
 			op:   ssa.Operation{Op: ssa.OpMapLen, Args: []ssa.Value{2}, Results: []ssa.Value{3}},
-			rows: append(tableOf(reg(ref, 2), 1), target.LDR(reg(i32, 3), vr(2), offset(jit.HeapLayout().MapCount))), lower: true,
+			rows: append(tableOf(reg(ref, 2), 1), target.LDR(reg(i32, 3), vr(2), offset(jit.OffsetMapCount))), lower: true,
 		},
 		{
 			name: "map.get of an i32 key zero-extends it, probes, and returns the element or the map's zero",
@@ -4118,7 +4118,7 @@ func TestMachine_Lower(t *testing.T) {
 				rows = append(rows, target.LDI(vr(w.word+1), jit.SlotDead)...)
 				rows = append(rows,
 					target.STRBR(vr(w.word+1), vr(w.ctrl), vr(w.index)),
-					target.LDR(vr(w.word+2), vr(w.data), offset(jit.HeapLayout().MapCount)), target.SUBI(vr(w.word+2), vr(w.word+2), 1), target.STR(vr(w.word+2), vr(w.data), offset(jit.HeapLayout().MapCount)),
+					target.LDR(vr(w.word+2), vr(w.data), offset(jit.OffsetMapCount)), target.SUBI(vr(w.word+2), vr(w.word+2), 1), target.STR(vr(w.word+2), vr(w.data), offset(jit.OffsetMapCount)),
 				)
 				return rows
 			}(), lower: true,
