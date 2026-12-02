@@ -15,7 +15,7 @@ type nest struct {
 	params    map[ssa.Value]int
 }
 
-// site is the operation at index of a block.
+// site is a position in a block: the operation, or the param, at index.
 type site struct {
 	block int
 	index int

@@ -18,12 +18,24 @@ func O2() []pass.Pass[*ssa.Function] {
 
 // O3 adds slot forwarding, promotion and LICM to O2, and simplifies and folds
 // again what promotion exposes. late runs before the last dead-code removal,
-// for a caller's own passes. It is the JIT's Optimized tier, whose late pass
-// reads profiles.
+// for a caller's own passes. Its promotion is static, as a compile with no
+// deopt requires.
 func O3(late ...pass.Pass[*ssa.Function]) []pass.Pass[*ssa.Function] {
+	return optimized(NewPromotePass(), late)
+}
+
+// Speculate is O3 whose promotion also speculates on the scalar kind of an
+// any local, guarded at entry and refuted by profiles (see
+// NewSpeculativePromotePass). It is the JIT's Optimized tier, whose late pass
+// reads profiles.
+func Speculate(profiles Profiles, late ...pass.Pass[*ssa.Function]) []pass.Pass[*ssa.Function] {
+	return optimized(NewSpeculativePromotePass(profiles), late)
+}
+
+func optimized(promote *PromotePass, late []pass.Pass[*ssa.Function]) []pass.Pass[*ssa.Function] {
 	passes := []pass.Pass[*ssa.Function]{
 		NewFoldPass(), NewSimplifyPass(), NewForwardPass(), NewCSEPass(), NewGuardPass(),
-		NewDCEPass(), NewPromotePass(), NewSimplifyPass(), NewFoldPass(), NewLICMPass(), NewSplitPass(),
+		NewDCEPass(), promote, NewSimplifyPass(), NewFoldPass(), NewLICMPass(), NewSplitPass(),
 	}
 	passes = append(passes, late...)
 	return append(passes, NewDCEPass())

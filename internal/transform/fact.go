@@ -29,6 +29,10 @@ type fact struct {
 	mapType        *types.MapType
 	value          int32
 	valueKnown     bool
+	// inexact marks a narrow value read from a slot: i1, i8, and i32 share a
+	// representation, so a slot declared one may hold the boxed tag of
+	// another, and the kind alone does not say which tag threaded holds.
+	inexact bool
 }
 
 type backing uint8
@@ -119,6 +123,10 @@ func (f *fact) merge(src fact) (bool, bool) {
 	}
 	if f.closure != src.closure && f.closure != 0 {
 		f.closure = 0
+		changed = true
+	}
+	if src.inexact && !f.inexact {
+		f.inexact = true
 		changed = true
 	}
 	return changed, true

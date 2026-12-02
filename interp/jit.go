@@ -636,7 +636,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 				class = jit.ClassTrap
 			}
 			deopt(exit)
-			return false, e.policy.account(exit, class, entered, code, ledger, refute), nil
+			return false, e.policy.account(i, exit, class, entered, code, ledger, refute), nil
 		case jit.ExitCall:
 			ref := e.callee(ctx.Level()-1, exit)
 			if i.hook != nil {
@@ -650,7 +650,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			if !ok || !e.nests(i, exit, addr) {
 				deopt(exit)
 				e.replay(i, exit, ref)
-				return false, e.policy.account(exit, jit.ClassFallback, entered, code, ledger, refute), nil
+				return false, e.policy.account(i, exit, jit.ClassFallback, entered, code, ledger, refute), nil
 			}
 			if !e.policy.pending(addr) && !ledger.Charge(priceCall) {
 				deopt(exit)
@@ -665,7 +665,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			trap = jit.Resume(ctx)
 		default:
 			deopt(exit)
-			return false, e.policy.account(exit, exit.Class, entered, code, ledger, refute), nil
+			return false, e.policy.account(i, exit, exit.Class, entered, code, ledger, refute), nil
 		}
 	}
 }

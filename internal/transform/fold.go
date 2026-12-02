@@ -11,8 +11,9 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// FoldPass evaluates pure operations with constant operands, reduces integer
-// identities and same-operand forms, rewrites a multiply or unsigned divide by
+// FoldPass evaluates pure operations with constant operands, decides ref.test
+// of a scalar value by its kind and drops ref.cast of a scalar to its own
+// kind, reduces integer identities and same-operand forms, rewrites a multiply or unsigned divide by
 // a power of two into a shift, rewrites an integer comparison tested equal to
 // zero into the inverted comparison, and turns a branch or table whose
 // successor is decided into a jump, which drops the blocks it leaves
@@ -51,6 +52,7 @@ func foldBlocks(function *ssa.Function, collapsing bool) (next *ssa.Function, ch
 	computed := map[ssa.Value]bool{}
 	compares := map[ssa.Value]ssa.Operation{}
 	r := newRebuilder(function)
+	exact := exactness(function)
 
 	order := graph.Order(function)
 	index := make(map[int]int, len(order))
@@ -84,8 +86,9 @@ func foldBlocks(function *ssa.Function, collapsing bool) (next *ssa.Function, ch
 			}
 		}
 		for _, operation := range b.Operations {
+			known := len(operation.Args) > 0 && exact[operation.Args[0]]
 			operation = r.operation(operation)
-			if next, ok := fold(r, id, constants, computed, compares, operation); ok {
+			if next, ok := fold(r, id, known, constants, computed, compares, operation); ok {
 				changed = true
 				if len(next.Results) == 0 {
 					continue
@@ -177,8 +180,30 @@ func collapse(r *rebuilder, constants map[ssa.Value]uint64, t ssa.Terminator) (s
 }
 
 // fold rewrites operation, reading the constants, computed values and integer
-// comparisons of the operations rebuilt before it.
-func fold(r *rebuilder, id int, constants map[ssa.Value]uint64, computed map[ssa.Value]bool, compares map[ssa.Value]ssa.Operation, operation ssa.Operation) (ssa.Operation, bool) {
+// comparisons of the operations rebuilt before it. exact is whether the
+// first operand's threaded tag is its type's kind (see exactness).
+func fold(r *rebuilder, id int, exact bool, constants map[ssa.Value]uint64, computed map[ssa.Value]bool, compares map[ssa.Value]ssa.Operation, operation ssa.Operation) (ssa.Operation, bool) {
+	// A ref.test or ref.cast of a value that is already a scalar of a known tag
+	// folds as threaded decides them for a word that is no ref: ref.test is
+	// whether the named type's kind is the value's kind, and ref.cast of that
+	// kind is the value itself. A value whose tag is not known keeps both, and
+	// a cast to another kind keeps its trap.
+	if exact && (operation.Op == ssa.OpRefTest || operation.Op == ssa.OpRefCast) {
+		if t := r.builder.Type(operation.Args[0]); t != ssa.TypeRef && t != ssa.TypeState {
+			same := operation.Shape.Elem == t.Kind()
+			if operation.Op == ssa.OpRefTest {
+				w := uint64(0)
+				if same {
+					w = 1
+				}
+				return ssa.Operation{Op: ssa.OpConst, Const: w, Results: operation.Results}, true
+			}
+			if same && r.from.Type(operation.Results[0]) == t {
+				r.alias(operation.Results[0], operation.Args[0])
+				return ssa.Operation{}, true
+			}
+		}
+	}
 	if !operation.Op.Data() || !operation.Pure() {
 		return operation, false
 	}
@@ -227,7 +252,7 @@ func fold(r *rebuilder, id int, constants map[ssa.Value]uint64, computed map[ssa
 		}
 		if ok && computed[x] && r.builder.Type(x) == r.from.Type(operation.Results[0]) {
 			r.alias(operation.Results[0], x)
-			return ssa.Operation{Op: operation.Op, Args: operation.Args}, true
+			return ssa.Operation{}, true
 		}
 		return operation, false
 	}
@@ -248,7 +273,7 @@ func fold(r *rebuilder, id int, constants map[ssa.Value]uint64, computed map[ssa
 	}
 	if identity(operation.Op, right, lane) && computed[x] && r.builder.Type(x) == r.from.Type(operation.Results[0]) {
 		r.alias(operation.Results[0], x)
-		return ssa.Operation{Op: operation.Op, Args: operation.Args}, true
+		return ssa.Operation{}, true
 	}
 	op, amount, ok := shift(operation.Op, right, lane)
 	if !ok {
@@ -258,6 +283,87 @@ func fold(r *rebuilder, id int, constants map[ssa.Value]uint64, computed map[ssa
 	r.builder.Add(id, ssa.Operation{Op: ssa.OpConst, Const: amount, Results: []ssa.Value{count}})
 	constants[count] = amount
 	return ssa.Operation{Op: op, Args: []ssa.Value{x, count}, State: operation.State, Results: operation.Results}, true
+}
+
+// exactness returns the scalar values of function whose threaded boxed tag is
+// exactly the kind of their SSA type. An i1, i8 and i32 share one
+// representation, so a narrow type alone does not say which tag the
+// interpreter holds (a local declared i8 can hold a BoxI32); the other
+// scalar types do. A narrow value is exact when it is a const, a ref.cast to
+// its own kind, a guard.kind, a result of an integer or float operation the
+// interpreter always boxes as that type (integer arithmetic, shifts and
+// compares, never a bitwise operation, whose result keeps its operands' tag, so
+// it is exact only when both operands are), or a block param every edge into
+// which passes an exact value of its type; the entry block's params are not.
+func exactness(function *ssa.Function) map[ssa.Value]bool {
+	exact := map[ssa.Value]bool{}
+	narrow := func(t ssa.Type) bool { return t == ssa.TypeI1 || t == ssa.TypeI8 || t == ssa.TypeI32 }
+	for v := 0; v < function.Values(); v++ {
+		if t := function.Type(ssa.Value(v)); t == ssa.TypeI64 || t == ssa.TypeF32 || t == ssa.TypeF64 {
+			exact[ssa.Value(v)] = true
+		}
+	}
+	var params []site
+	incoming := map[int][]ssa.Edge{}
+	for id := 0; id < function.Len(); id++ {
+		b := function.Block(id)
+		if id != 0 {
+			for i, param := range b.Params {
+				if narrow(function.Type(param)) {
+					params = append(params, site{id, i})
+					exact[param] = true
+				}
+			}
+		}
+		for _, edge := range b.Terminator.Edges {
+			incoming[edge.Block] = append(incoming[edge.Block], edge)
+		}
+	}
+	// Decided in reverse postorder, a bitwise operation reads the exactness of
+	// its operands, which dominate it and so are decided before it, except a
+	// param, which is optimistic until the fixed point below refutes it.
+	order := graph.Order(function)
+	settle := func() {
+		for _, id := range order {
+			for _, o := range function.Block(id).Operations {
+				for _, result := range o.Results {
+					if !narrow(function.Type(result)) {
+						continue
+					}
+					switch o.Op {
+					case ssa.OpConst, ssa.OpGuardKind, ssa.OpIntCmp, ssa.OpFloatCmp,
+						ssa.OpIntAdd, ssa.OpIntSub, ssa.OpIntMul, ssa.OpIntSDiv, ssa.OpIntUDiv, ssa.OpIntSRem, ssa.OpIntURem,
+						ssa.OpIntShl, ssa.OpIntAShr, ssa.OpIntLShr, ssa.OpIntRotl, ssa.OpIntRotr,
+						ssa.OpIntClz, ssa.OpIntCtz, ssa.OpIntPopcnt, ssa.OpIntSExt8, ssa.OpIntSExt16, ssa.OpIntWrap,
+						ssa.OpIntSAddOvf, ssa.OpIntSSubOvf, ssa.OpIntSMulOvf, ssa.OpIntUAddOvf, ssa.OpIntUSubOvf, ssa.OpIntUMulOvf:
+						exact[result] = true
+					case ssa.OpRefCast:
+						exact[result] = o.Shape.Elem == function.Type(result).Kind()
+					default:
+						exact[result] = tagged(o.Op) && exact[o.Args[0]] && exact[o.Args[1]] && function.Type(o.Args[0]) == function.Type(o.Args[1])
+					}
+				}
+			}
+		}
+	}
+	for changed := true; changed; {
+		settle()
+		changed = false
+		for _, s := range params {
+			param := function.Block(s.block).Params[s.index]
+			if !exact[param] {
+				continue
+			}
+			for _, edge := range incoming[s.block] {
+				if arg := edge.Args[s.index]; !exact[arg] || function.Type(arg) != function.Type(param) {
+					exact[param] = false
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	return exact
 }
 
 // tagged reports whether op keeps its operands' kind tag in its result.

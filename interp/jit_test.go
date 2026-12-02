@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"reflect"
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -23,8 +24,6 @@ import (
 type mapKey struct {
 	kind  types.Type
 	shift uint64
-	// wide spreads an i64 key beyond the 49 bits a boxed i64 holds inline.
-	wide bool
 }
 
 // castCase is one operand cast to one reference type: threaded casts it when
@@ -36,6 +35,14 @@ type castCase struct {
 	target types.Type
 	hit    bool
 	serve  bool
+}
+
+// run is what one native run of a program did: its exits by kind, the native
+// entries it made at any tier and at the optimized tier, the optimized
+// compiles finished by its end, and the deopts of every run so far.
+type run struct {
+	exits                                map[string]float64
+	entries, optimized, compiled, deopts float64
 }
 
 // pollDeadline bounds poll. It is a hang guard, not a performance budget: a
@@ -1537,6 +1544,35 @@ func i64Const(v int64) func(b *instr.Builder) {
 // by kind.
 func compareNative(t *testing.T, prog *program.Program) map[string]float64 {
 	t.Helper()
+	exits, _ := compareRuns(t, prog, false, func(r run) bool { return r.entries > 0 })
+	return exits
+}
+
+// compareOptimized is compareNative until a run that started after two
+// optimized compiles, the module's and the function's, entered
+// optimized code and took no deopt: promotion runs only in that tier, and a
+// refuted guess recompiles before such a run. With refuted, a deopt must also
+// have happened in an earlier run: the program guesses wrong once, and a run
+// after that recovers. With live it compares the counts of the objects left
+// alive and not where the heap holds them or how many freed slots it grew, for
+// a program whose native code avoids cells threaded allocates and frees, such
+// as a wide i64 kept raw. It returns the exits of that run and the deopts of
+// every run.
+func compareOptimized(t *testing.T, prog *program.Program, live, refuted bool) (map[string]float64, float64) {
+	t.Helper()
+	var before float64
+	return compareRuns(t, prog, live, func(r run) bool {
+		ok := r.optimized > 0 && before >= 2 && r.exits["deopt"] == 0 && (!refuted || r.deopts > 0)
+		before = r.compiled
+		return ok
+	})
+}
+
+// compareRuns runs prog threaded once and natively at threshold 1 until done
+// holds for a run, requiring the threaded value and counts from every run. It
+// returns the exits of the last run and the deopts of all runs.
+func compareRuns(t *testing.T, prog *program.Program, live bool, done func(run) bool) (map[string]float64, float64) {
+	t.Helper()
 
 	release := func(vm *interp.Interpreter) {
 		for j := range prog.Locals {
@@ -1551,12 +1587,16 @@ func compareNative(t *testing.T, prog *program.Program) map[string]float64 {
 	require.NoError(t, err)
 	release(threaded)
 	_, wantCounts := heapOf(threaded)
+	if live {
+		wantCounts = alive(wantCounts)
+	}
 
 	profiler := prof.New()
 	vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 	defer vm.Close()
-	var exits map[string]float64
-	prior, priorEntries := map[string]float64{}, 0.0
+	var last run
+	var deopts float64
+	prior, priorEntries, priorOptimized := map[string]float64{}, 0.0, 0.0
 	poll(t, func() bool {
 		require.NoError(t, vm.Run(context.Background()))
 		got, err := vm.Pop()
@@ -1564,20 +1604,39 @@ func compareNative(t *testing.T, prog *program.Program) map[string]float64 {
 		release(vm)
 		_, counts := heapOf(vm)
 		requireEqualValue(t, want, got)
+		if live {
+			counts = alive(counts)
+		}
 		require.Equal(t, wantCounts, counts)
 		vm.Reset()
 		vm.Flush()
 		total := exitsOf(profiler)
-		exits = map[string]float64{}
+		last = run{exits: map[string]float64{}}
 		for kind, n := range total {
-			exits[kind], prior[kind] = n-prior[kind], n
+			last.exits[kind], prior[kind] = n-prior[kind], n
 		}
-		entries := nativeEntries(profiler)
-		ran := entries > priorEntries
-		priorEntries = entries
-		return ran
+		deopts += last.exits["deopt"]
+		last.deopts = deopts
+		entries, optimized := nativeEntries(profiler), optimizedEntries(profiler)
+		last.entries, last.optimized = entries-priorEntries, optimized-priorOptimized
+		priorEntries, priorOptimized = entries, optimized
+		last.compiled, _ = profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "ok"})
+		return done(last)
 	})
-	return exits
+	return last.exits, deopts
+}
+
+// optimizedEntries is the number of native entries at the optimized tier.
+func optimizedEntries(profiler *prof.Profiler) float64 {
+	optimized, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
+	return optimized
+}
+
+// alive is the sorted counts of the objects counts holds that are alive.
+func alive(counts []int) []int {
+	out := slices.DeleteFunc(slices.Clone(counts), func(count int) bool { return count <= 0 })
+	slices.Sort(out)
+	return out
 }
 
 // poll runs cond on the calling goroutine until it holds, so nothing cond
@@ -1601,9 +1660,6 @@ func (k mapKey) emit(b *instr.Builder, mul, space uint64) {
 	}
 	if k.kind.Kind() == types.KindI64 {
 		b.Emit(instr.I32_TO_I64_S)
-	}
-	if k.wide {
-		b.Emit(instr.I64_CONST, 1<<50+3).Emit(instr.I64_MUL)
 	}
 	switch k.kind.Kind() {
 	case types.KindF32:

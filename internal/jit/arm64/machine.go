@@ -62,12 +62,16 @@ type table struct {
 
 // key is what a map operation derives from its key operand: the table word,
 // the base hash home mixes, and, for a String, the data pointer and size the
-// probe compares by content (zero registers otherwise). A key of an any map
-// whose operand is a reference holds the size -1 when it is no String, so the
-// probe skips the content check (mixed).
+// probe compares by content (zero registers otherwise). A mixed key may be no
+// String: its size is -1 when the probe compares by word alone, and -2 when
+// the key is an i64 beyond the inline range, which the table holds as an I64
+// cell, so ptr is its value and the probe compares by the cell's value. A wide
+// operand's word is never a table word (see wide), so only that comparison can
+// hit. The key of an i64 operand is no String (scalar), so the probe has no
+// content comparison of bytes for it.
 type key struct {
 	word, base, ptr, size asm.VReg
-	mixed                 bool
+	mixed, scalar         bool
 }
 
 // Ctx holds the *jit.Context for as long as native code runs: the trampoline
@@ -331,9 +335,21 @@ func (m *Machine) Branch(a *asm.Assembler, t ssa.Terminator, s compile.Site, lab
 	}
 }
 
-// Return boxes results into the interpreter's return slots. TermReturn first
-// releases reference-capable frame slots, matching threaded RETURN.
+// Return boxes results into the interpreter's return slots. TermReturn then
+// releases reference-capable frame slots, matching threaded RETURN. Every
+// result is boxed before a slot is released or cleared: a wide i64's box exits
+// at the return's state, whose deopt resumes threaded RETURN over the slots.
 func (m *Machine) Return(a *asm.Assembler, t ssa.Terminator, s compile.Site) {
+	registers := t.Term == ssa.TermReturn && len(m.registers) > 0
+	words := make([]asm.Reg, len(t.Args))
+	for i, v := range t.Args {
+		words[i] = s.Reg(v)
+		if s.Type(v) != ssa.TypeRef && (!registers || m.registers[i] == types.KindRef) {
+			word := m.vreg()
+			a.Emit(target.MOV(word, box(a, s, v)))
+			words[i] = word
+		}
+	}
 	base := len(m.kinds)
 	if t.Term == ssa.TermReturn {
 		base = 0
@@ -369,18 +385,7 @@ func (m *Machine) Return(a *asm.Assembler, t ssa.Terminator, s compile.Site) {
 			a.Emit(target.STR(target.XZR, target.X25, int16(i*8)))
 		}
 	}
-	if t.Term == ssa.TermReturn && len(m.registers) > 0 {
-		// A scalar under a ref result leaves as its boxed word, boxed before any
-		// result register is written, since a wide i64's box exits.
-		words := make([]asm.Reg, len(t.Args))
-		for i, v := range t.Args {
-			words[i] = s.Reg(v)
-			if m.registers[i] == types.KindRef && s.Type(v) != ssa.TypeRef {
-				word := m.vreg()
-				a.Emit(target.MOV(word, box(a, s, v)))
-				words[i] = word
-			}
-		}
+	if registers {
 		for i, word := range words {
 			convention(a, word, i, false)
 		}
@@ -389,8 +394,8 @@ func (m *Machine) Return(a *asm.Assembler, t ssa.Terminator, s compile.Site) {
 			a.Emit(target.USE(target.X1))
 		}
 	} else {
-		for i, v := range t.Args {
-			a.Emit(target.STR(box(a, s, v), target.X25, int16((base+i)*8)))
+		for i, word := range words {
+			a.Emit(target.STR(word, target.X25, int16((base+i)*8)))
 		}
 	}
 	a.Emit(target.SUBI(target.X24, target.X24, 1), target.BLabel(m.end))
@@ -897,9 +902,35 @@ func (m *Machine) compare(a *asm.Assembler, op ssa.Operation, s compile.Site, co
 	return true
 }
 
-// guard unboxes an i64 operand, deopting a ref to any other object.
+// guard lowers guard.kind: a raw i64 slot word unboxes as threaded borrowI64
+// does, deopting a ref to any other object; a boxed ref word must hold the
+// result's scalar kind inline, and deopts otherwise. A heap cell has an
+// identity a value read once would lose, and a ref.new cell holds a scalar a
+// REF_SET through an alias can change. X16 and X17 are scratch.
 func (m *Machine) guard(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	m.i64(a, s.Reg(op.Args[0]), s.Reg(op.Results[0]), s.Deopt())
+	src, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
+	if s.Type(op.Args[0]) != ssa.TypeRef {
+		m.i64(a, src, dst, s.Deopt())
+		return true
+	}
+	k := s.Type(op.Results[0]).Kind()
+	if _, ok := cells[k]; !ok {
+		return false
+	}
+	hit := a.Label()
+	m.tag(a, src, k, hit)
+	a.Emit(target.BLabel(s.Deopt()))
+	a.Bind(hit)
+	switch k {
+	case types.KindI64:
+		a.Emit(target.SBFX(dst, src, 0, types.VBits))
+	case types.KindF64:
+		a.Emit(target.FMOV(dst, src))
+	case types.KindF32:
+		a.Emit(target.UXTW(target.W16, src), target.FMOV(dst, target.W16))
+	default:
+		a.Emit(target.UXTW(dst, src))
+	}
 	return true
 }
 
@@ -1396,12 +1427,13 @@ func (m *Machine) mapGet(a *asm.Assembler, op ssa.Operation, s compile.Site) boo
 // replaces the value of a full slot holding the key, else fills the first
 // tombstone on the probe, or the empty slot that ended it, and appends that
 // slot to the insertion order. An insert that would rehash changes nothing and
-// bridges, so the Go set owns growth. A map of references (or wide i64s) adopts
-// the value and releases the one it replaced. A reference key borrowed from
-// the caller (a String in a string map, any reference in an any map; retain
-// skips a scalar word at run time) is retained when it is stored, and only then:
-// a hit leaves the stored key and the caller releases the incoming one, as
-// Store does.
+// bridges, so the Go set owns growth, and so does an insert of a wide i64 key,
+// which needs a cell; a hit of one replaces the value natively. A map of
+// references (or wide i64s) adopts the value and releases the one it replaced.
+// A reference key borrowed from the caller (a String in a string map, any
+// reference in an any map; retain skips a scalar word at run time) is retained
+// when it is stored, and only then: a hit leaves the stored key and the caller
+// releases the incoming one, as Store does.
 func (m *Machine) mapSet(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	if !has(op, 3, 0) {
 		return false
@@ -1427,6 +1459,10 @@ func (m *Machine) mapSet(a *asm.Assembler, op ssa.Operation, s compile.Site) boo
 	slot := m.probe(a, t, k, index, tag, free, hit, empty)
 
 	a.Bind(empty)
+	if k.mixed {
+		// An insert of a wide key needs a cell, so the interpreter makes it.
+		a.Emit(target.CMNI(k.size, 2), target.BCondLabel(target.OpBEQ, exit))
+	}
 	used, want, limit, order, pos, count := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
 	a.Emit(
 		// (used+1)*4 > (mask+1)*3 is the order's capacity, at which Map.insert rehashes.
@@ -1468,8 +1504,9 @@ func (m *Machine) retain(a *asm.Assembler, ref asm.VReg) {
 // mapDelete removes a key from a guarded map, as Map.Delete does: the slot
 // becomes a tombstone the order passes over and the count drops, leaving the key
 // and value words in place. A map of references releases the removed value, and
-// a map of string or any keys the stored key before it. The operation adopts a
-// reference operand, so a hit or a miss ends releasing the incoming one.
+// a map of string, i64, or any keys the stored key before it, which release
+// skips when it is no reference. The operation adopts a reference operand, so a
+// hit or a miss ends releasing the incoming one.
 func (m *Machine) mapDelete(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	if !has(op, 2, 0) {
 		return false
@@ -1484,6 +1521,7 @@ func (m *Machine) mapDelete(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 		exit, resume = s.Bridge()
 	}
 	hit, done := a.Label(), a.Label()
+	kind := s.Type(op.Args[1]).Kind()
 	data := m.container(a, s.Reg(op.Args[0]))
 	k := m.key(a, s, shape, op.Args[1], exit, done)
 	t := m.table(a, data)
@@ -1497,7 +1535,7 @@ func (m *Machine) mapDelete(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 		target.STRBR(state, t.ctrl, index),
 		target.LDR(count, data, int16(jit.OffsetMapCount)), target.SUBI(count, count, 1), target.STR(count, data, int16(jit.OffsetMapCount)),
 	)
-	if shape.Key == types.KindRef || (shape.Key == types.KindAny && s.Type(op.Args[1]).Kind() == types.KindRef) {
+	if shape.Key == types.KindRef || shape.Key == types.KindI64 || (shape.Key == types.KindAny && (kind == types.KindRef || kind == types.KindI64)) {
 		stored := m.vreg()
 		a.Emit(target.LDR(stored, slot, 0))
 		m.release(a, stored, s)
@@ -1508,7 +1546,7 @@ func (m *Machine) mapDelete(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 		m.release(a, old, s)
 	}
 	a.Bind(done)
-	if s.Type(op.Args[1]).Kind() == types.KindRef {
+	if kind == types.KindRef {
 		m.release(a, s.Reg(op.Args[1]), s)
 	}
 	if bridge {
@@ -1524,8 +1562,8 @@ func (m *Machine) mapOf(v ssa.Value) (ssa.Shape, bool) {
 }
 
 // keyExits reports whether deriving the key of operand v can branch to the
-// bridge: a wide i64, a string map's non-constant reference, and an any map's
-// reference or wide i64 key. Every other key path only branches to nan.
+// bridge: a string map's non-constant reference and an any map's reference key.
+// Every other key path, a wide i64 included, only branches to nan.
 func (m *Machine) keyExits(s compile.Site, shape ssa.Shape, v ssa.Value) bool {
 	kind := s.Type(v).Kind()
 	if kind == types.KindRef {
@@ -1537,9 +1575,7 @@ func (m *Machine) keyExits(s compile.Site, shape ssa.Shape, v ssa.Value) bool {
 	case types.KindRef:
 		return true
 	case types.KindAny:
-		return kind == types.KindRef || kind == types.KindI64
-	case types.KindI64:
-		return true
+		return kind == types.KindRef
 	}
 	return false
 }
@@ -1549,11 +1585,12 @@ func (m *Machine) keyExits(s compile.Site, shape ssa.Shape, v ssa.Value) bool {
 // is the retagged word boxed derives. A constant String operand takes its hash
 // from the module (see literal). A NaN never hits, so it branches to nan,
 // which a lookup or delete ends and a set bridges through before the table is
-// touched. In a string map, a reference key is a String's own word hashed by
-// its bytes, and anything else, a scalar word, null, or another reference,
-// bridges through exit, so the interpreter raises the type mismatch Map.Accepts
-// does before the table is touched; an any map takes other references by
-// identity (see boxed and dispatch).
+// touched. An i64 beyond the inline range is matched by value (see wide). In a
+// string map, a reference key is a String's own word hashed by its bytes, and
+// anything else, a scalar word, null, or another reference, bridges through
+// exit, so the interpreter raises the type mismatch Map.Accepts does before the
+// table is touched; an any map takes other references by identity (see boxed
+// and dispatch).
 func (m *Machine) key(a *asm.Assembler, s compile.Site, shape ssa.Shape, v ssa.Value, exit, nan asm.Label) key {
 	word := s.Reg(v)
 	switch shape.Key {
@@ -1572,7 +1609,10 @@ func (m *Machine) key(a *asm.Assembler, s compile.Site, shape ssa.Shape, v ssa.V
 		ptr, size := m.text(a, word, exit)
 		return key{word: word, base: m.hash(a, ptr, size), ptr: ptr, size: size}
 	}
-	k := m.scalar(a, word, shape.Key, exit, nan)
+	if shape.Key == types.KindI64 {
+		return m.wide(a, word, false)
+	}
+	k := m.scalar(a, word, shape.Key, nan)
 	return key{word: k, base: k}
 }
 
@@ -1596,12 +1636,13 @@ func (m *Machine) literal(a *asm.Assembler, s compile.Site, v ssa.Value) (key, b
 // Map.resolve does for the boxed value: an i1, i8, or i32 retags to an i32
 // carrying its payload, so equal integers of any width are one key; a float is
 // its boxed bits, an f32 with its tag and -0 folded into +0; an inline i64 is
-// its boxed word, and a wide one bridges through exit, since the table holds
-// such a key as a heap cell. A reference operand is a boxed value of unknown
+// its boxed word, and a wide one is matched by value (see wide), since the table
+// holds such a key as a heap cell. A reference operand is a boxed value of unknown
 // kind, which dispatches on its tag at run time: an integer retags, an inline
 // i64 is itself, an f64 folds -0 and branches to nan on a NaN, a String is its
 // word hashed by its bytes, any other reference is its word by identity, and a
-// null reference, an I64 cell, or an f32 bridges through exit.
+// null reference, an I64 cell of an inline value, or an f32 bridges through
+// exit; an I64 cell of a wide value is its word by identity or by value.
 func (m *Machine) boxed(a *asm.Assembler, word asm.VReg, kind types.Kind, exit, nan asm.Label) key {
 	if kind == types.KindRef {
 		return m.dispatch(a, word, exit, nan)
@@ -1613,35 +1654,26 @@ func (m *Machine) boxed(a *asm.Assembler, word asm.VReg, kind types.Kind, exit, 
 	}
 	switch kind {
 	case types.KindI1, types.KindI32:
-		return tag(m.scalar(a, word, kind, exit, nan), types.KindI32)
+		return tag(m.scalar(a, word, kind, nan), types.KindI32)
 	case types.KindI8:
 		k, low := m.vreg(), m.ivreg(asm.Width32)
 		a.Emit(target.SXTB(low, word), target.UXTW(k, low))
 		return tag(k, types.KindI32)
 	case types.KindI64:
-		m.scalar(a, word, kind, exit, nan)
-		k := m.vreg()
-		a.Emit(target.ANDI(k, word, types.VMask))
-		return tag(k, types.KindI64)
+		return m.wide(a, word, true)
 	case types.KindF32:
-		return tag(m.scalar(a, word, kind, exit, nan), types.KindF32)
+		return tag(m.scalar(a, word, kind, nan), types.KindF32)
 	}
-	k := m.scalar(a, word, kind, exit, nan)
+	k := m.scalar(a, word, kind, nan)
 	return key{word: k, base: k}
 }
 
 // scalar derives the table word of scalar operand word of kind, as the typed map
-// of that kind stores it: an i64 is its own register, which bridges through exit
-// when it is outside the inline range, since the table holds such a key as a heap
-// cell native code neither compares nor creates; an i32 zero-extends, an i8 keeps
-// its low byte, and an i1 is 0 or 1 (a Boxed.Bool is any nonzero payload). A float
-// is its bits, with -0 folded into the word of +0 by zeroing a word whose bits
-// below the sign are clear; a NaN never hits, so it branches to nan.
-func (m *Machine) scalar(a *asm.Assembler, word asm.VReg, kind types.Kind, exit, nan asm.Label) asm.VReg {
-	if kind == types.KindI64 {
-		a.Emit(target.SBFX(target.X16, word, 0, types.VBits), target.CMP(target.X16, word), target.BCondLabel(target.OpBNE, exit))
-		return word
-	}
+// of that kind stores it: an i32 zero-extends, an i8 keeps its low byte, and an
+// i1 is 0 or 1 (a Boxed.Bool is any nonzero payload). A float is its bits, with
+// -0 folded into the word of +0 by zeroing a word whose bits below the sign are
+// clear; a NaN never hits, so it branches to nan. An i64 is derived by wide.
+func (m *Machine) scalar(a *asm.Assembler, word asm.VReg, kind types.Kind, nan asm.Label) asm.VReg {
 	k := m.vreg()
 	switch kind {
 	case types.KindI32:
@@ -1660,15 +1692,39 @@ func (m *Machine) scalar(a *asm.Assembler, word asm.VReg, kind types.Kind, exit,
 	return k
 }
 
+// wide derives the key of i64 operand word: inside the inline range it is the
+// word a typed i64 map stores, or, tagged, the boxed word an any map does; beyond
+// it the table holds the key as an I64 cell, so the key is matched by value: the
+// base hash and ptr are the value, the size is -2, and the word is the reserved
+// tag 111, which no table holds, so only the probe's content check can hit it.
+func (m *Machine) wide(a *asm.Assembler, word asm.VReg, tagged bool) key {
+	k := key{word: m.vreg(), base: m.vreg(), ptr: word, size: m.vreg(), mixed: true, scalar: true}
+	big, done := a.Label(), a.Label()
+	a.Emit(target.SBFX(target.X16, word, 0, types.VBits), target.CMP(target.X16, word), target.BCondLabel(target.OpBNE, big))
+	if tagged {
+		a.Emit(target.ANDI(k.word, word, types.VMask))
+		a.Emit(target.LDI(target.X17, types.Tag(types.KindI64))...)
+		a.Emit(target.ORR(k.word, k.word, target.X17))
+	} else {
+		a.Emit(target.MOV(k.word, word))
+	}
+	a.Emit(target.MOV(k.base, k.word), target.MOVN(k.size, 0, 0), target.BLabel(done))
+	a.Bind(big)
+	a.Emit(target.LDI(k.word, types.Tag(types.TMask))...)
+	a.Emit(target.MOV(k.base, word), target.MOVN(k.size, 1, 0))
+	a.Bind(done)
+	return k
+}
+
 // dispatch derives the key of a boxed word of unknown kind (see boxed). Its
 // tag, less that of an i32, is 0 or 1 for an i32 or i8, which zero-extend, 2 for
 // an i1, whose nonzero payload folds into 1, -1 for a reference, -2 for an inline
 // i64, and -3 for an f32; every other word is an f64, which includes +Inf,
 // BoxedNaN at -4, and the reserved tag 111, which is never produced. An f64 is
 // tested for a NaN and for -0 on the word shifted left once, without the sign.
-// The size starts at -1 and only a String key gives it a length.
+// The size starts at -1; a String gives it a length and a wide I64 cell -2.
 func (m *Machine) dispatch(a *asm.Assembler, word asm.Reg, exit, nan asm.Label) key {
-	small, ref, same, other, done, flag := a.Label(), a.Label(), a.Label(), a.Label(), a.Label(), a.Label()
+	small, ref, same, other, ident, done, flag := a.Label(), a.Label(), a.Label(), a.Label(), a.Label(), a.Label(), a.Label()
 	k := key{word: m.vreg(), base: m.vreg(), ptr: m.vreg(), size: m.vreg(), mixed: true}
 	a.Emit(target.MOVN(k.size, 0, 0), target.MOVZ(k.ptr, 0, 0))
 	a.Emit(target.LSRI(target.X16, word, types.VBits))
@@ -1705,7 +1761,13 @@ func (m *Machine) dispatch(a *asm.Assembler, word asm.Reg, exit, nan asm.Label) 
 	a.Emit(target.MOV(k.base, m.hash(a, ptr, size)), target.BLabel(done))
 	a.Bind(other)
 	a.Emit(target.LDI(target.X17, uint64(jit.Itab(types.I64(0))))...)
-	a.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, exit), target.MOV(k.word, word), target.MOV(k.base, word))
+	a.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, ident))
+	cell := m.heap(a, word)
+	a.Emit(target.LDR(cell, cell, int16(jit.OffsetData)), target.LDR(cell, cell, 0))
+	a.Emit(target.SBFX(target.X16, cell, 0, types.VBits), target.CMP(target.X16, cell), target.BCondLabel(target.OpBEQ, exit))
+	a.Emit(target.MOV(k.word, word), target.MOV(k.base, cell), target.MOV(k.ptr, cell), target.MOVN(k.size, 1, 0), target.BLabel(done))
+	a.Bind(ident)
+	a.Emit(target.MOV(k.word, word), target.MOV(k.base, word))
 	a.Bind(done)
 	return k
 }
@@ -1792,11 +1854,11 @@ func (m *Machine) home(a *asm.Assembler, t table, k key) (index, tag asm.VReg) {
 
 // probe walks the table linearly from index, as Map.find does. It branches
 // to miss at an empty slot and to hit at a full slot holding k's word, or, for a
-// String key, a String of equal content: that check runs only on a tag hit of
-// another word. It leaves the slot's index in index and its address in the
-// returned register. A slot whose control byte is not tag, a dead one included,
-// is passed over. A set passes free, holding -1, and probe leaves in it the first
-// dead slot it passed.
+// String key, a String of equal content, or, for a wide i64 key, an I64 cell of
+// equal value: that check runs only on a tag hit of another word. It leaves the
+// slot's index in index and its address in the returned register. A slot whose
+// control byte is not tag, a dead one included, is passed over. A set passes
+// free, holding -1, and probe leaves in it the first dead slot it passed.
 func (m *Machine) probe(a *asm.Assembler, t table, k key, index, tag, free asm.VReg, hit, miss asm.Label) asm.VReg {
 	loop, next := a.Label(), a.Label()
 	state, slot, word := m.vreg(), m.vreg(), m.vreg()
@@ -1825,13 +1887,28 @@ func (m *Machine) probe(a *asm.Assembler, t table, k key, index, tag, free asm.V
 }
 
 // content branches to hit when the table word word refers to a String of the
-// key's bytes, and to next when it refers to anything else or to other bytes.
-// A map of another reference type may hold any reference, so the word is
-// checked, and a key that is no String (a mixed key of size -1) matches by
-// word alone; the key's pointer is copied since strcmp advances what it is given.
+// key's bytes, or, for a wide key (size -2), to an I64 cell of its value, and to
+// next when it refers to anything else or to other bytes. A map of another
+// reference type may hold any reference, so the word is checked, and a key that
+// is neither (a mixed key of size -1) matches by word alone; the key's pointer
+// is copied since strcmp advances what it is given.
 func (m *Machine) content(a *asm.Assembler, word asm.VReg, k key, hit, next asm.Label) {
 	if k.mixed {
-		a.Emit(target.CMPI(k.size, 0), target.BCondLabel(target.OpBLT, next))
+		var text asm.Label
+		if !k.scalar {
+			text = a.Label()
+			a.Emit(target.CMPI(k.size, 0), target.BCondLabel(target.OpBGE, text))
+		}
+		a.Emit(target.CMNI(k.size, 2), target.BCondLabel(target.OpBNE, next))
+		expectRef(a, word, next)
+		cell := m.heap(a, word)
+		a.Emit(target.LDR(target.X16, cell, 0))
+		expect(a, uint64(jit.Itab(types.I64(0))), next)
+		a.Emit(target.LDR(cell, cell, int16(jit.OffsetData)), target.LDR(cell, cell, 0), target.CMP(cell, k.ptr), target.BCondLabel(target.OpBEQ, hit), target.BLabel(next))
+		if k.scalar {
+			return
+		}
+		a.Bind(text)
 	}
 	expectRef(a, word, next)
 	ptr, size := m.text(a, word, next)
