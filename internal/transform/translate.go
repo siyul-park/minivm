@@ -146,7 +146,7 @@ func Translate(module Module, profiles Profiles, address int, function *types.Fu
 	if err != nil {
 		return nil, nil, err
 	}
-	if analysis.HasYield(function) {
+	if instr.Contains(function.Code, instr.YIELD) {
 		return nil, nil, fmt.Errorf("%w: coroutine body", ErrUnsupported)
 	}
 	spans, at := split(function.Code, blocks)
@@ -206,12 +206,13 @@ func Borrows(function *types.Function) []bool {
 		return nil
 	}
 	written, tail := map[int]bool{}, false
-	for _, inst := range instr.Unmarshal(function.Code) {
+	instr.ForEach(function.Code, func(_ int, inst instr.Instruction) bool {
 		if inst.Opcode().Writes(instr.Local) {
 			written[int(inst.Operand(0))] = true
 		}
 		tail = tail || inst.Opcode() == instr.RETURN_CALL
-	}
+		return true
+	})
 	borrows := make([]bool, len(function.Typ.Params))
 	for i, param := range function.Typ.Params {
 		borrows[i] = param.Kind() == types.KindRef && !written[i] && !tail
@@ -316,7 +317,7 @@ func newTranslation(m Module, root activation, spans []span, profiles Profiles) 
 // so every slot-typed fact stays valid across the jump.
 func (t *translation) admits(target *types.Function) bool {
 	root := t.acts[0].function
-	return target.Typ != nil && len(target.Code) > 0 && len(target.Captures) == 0 && len(target.Handlers) == 0 && !analysis.HasYield(target) &&
+	return target.Typ != nil && len(target.Code) > 0 && len(target.Captures) == 0 && len(target.Handlers) == 0 && !instr.Contains(target.Code, instr.YIELD) &&
 		len(target.Typ.Params) == len(root.Typ.Params) &&
 		slices.EqualFunc(target.Declared(), t.acts[0].slots, types.Type.Equals) &&
 		slices.EqualFunc(target.Typ.Returns, root.Typ.Returns, types.Type.Equals)

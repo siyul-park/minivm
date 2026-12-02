@@ -47,19 +47,22 @@ func pipeline() *pass.Pipeline[*ssa.Function] {
 // positioned gives the instruction at index i of code the source base+i+1.
 func positioned(code []byte, base uint32) []instr.Position {
 	var positions []instr.Position
-	for ip, i := 0, uint32(0); ip < len(code); i++ {
+	var i uint32
+	instr.ForEach(code, func(ip int, _ instr.Instruction) bool {
 		positions = append(positions, instr.Position{IP: ip, Source: base + i + 1})
-		ip += instr.Instruction(code[ip:]).Width()
-	}
+		i++
+		return true
+	})
 	return positions
 }
 
 // sourcesOf returns the source covering each instruction of code.
 func sourcesOf(code []byte, positions []instr.Position) []uint32 {
 	var sources []uint32
-	for ip := 0; ip < len(code); ip += instr.Instruction(code[ip:]).Width() {
+	instr.ForEach(code, func(ip int, _ instr.Instruction) bool {
 		sources = append(sources, instr.Find(positions, ip))
-	}
+		return true
+	})
 	return sources
 }
 
@@ -989,9 +992,10 @@ func TestSSAPass_Run(t *testing.T) {
 			got := prog.Constants[0].(*types.Function)
 			require.Empty(t, got.Locals)
 			var ops []instr.Opcode
-			for _, inst := range instr.Unmarshal(got.Code) {
+			instr.ForEach(got.Code, func(_ int, inst instr.Instruction) bool {
 				ops = append(ops, inst.Opcode())
-			}
+				return true
+			})
 			require.NotContains(t, ops, instr.LOCAL_TEE)
 			require.NotContains(t, ops, instr.LOCAL_SET)
 			calls := 0
@@ -1119,9 +1123,10 @@ func TestSSAPass_Run(t *testing.T) {
 			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), rewritten)
 			require.NoError(t, err)
 			var got []instr.Opcode
-			for _, inst := range instr.Unmarshal(rewritten.Constants[0].(*types.Function).Code) {
+			instr.ForEach(rewritten.Constants[0].(*types.Function).Code, func(_ int, inst instr.Instruction) bool {
 				got = append(got, inst.Opcode())
-			}
+				return true
+			})
 			if inverse, ok := inverses[op]; ok {
 				require.Contains(t, got, inverse, instr.TypeOf(op).Mnemonic)
 				require.NotContains(t, got, op, instr.TypeOf(op).Mnemonic)
@@ -1171,9 +1176,10 @@ func TestSSAPass_Run(t *testing.T) {
 			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), rewritten)
 			require.NoError(t, err)
 			var got []instr.Opcode
-			for _, inst := range instr.Unmarshal(rewritten.Constants[0].(*types.Function).Code) {
+			instr.ForEach(rewritten.Constants[0].(*types.Function).Code, func(_ int, inst instr.Instruction) bool {
 				got = append(got, inst.Opcode())
-			}
+				return true
+			})
 			return got
 		}
 
@@ -1466,9 +1472,10 @@ func TestSSAPass_Run(t *testing.T) {
 				require.False(t, local.Equals(types.TypeAny()), local.String())
 			}
 			// A tee would leave the slice's own, untyped value on the stack where a reload has the local's type.
-			for _, inst := range instr.Unmarshal(got.Code) {
+			instr.ForEach(got.Code, func(_ int, inst instr.Instruction) bool {
 				require.NotEqual(t, instr.LOCAL_TEE, inst.Opcode())
-			}
+				return true
+			})
 		})
 
 		t.Run("a reference stored to slots of different types is typed any", func(t *testing.T) {
@@ -1657,9 +1664,10 @@ func TestSSAPass_Run(t *testing.T) {
 		}
 		opcodes := func(f *types.Function) []instr.Opcode {
 			var ops []instr.Opcode
-			for _, inst := range instr.Unmarshal(f.Code) {
+			instr.ForEach(f.Code, func(_ int, inst instr.Instruction) bool {
 				ops = append(ops, inst.Opcode())
-			}
+				return true
+			})
 			return ops
 		}
 
@@ -1895,11 +1903,12 @@ func TestSSAPass_Run(t *testing.T) {
 			require.Equal(t, []types.Value{types.I32(6), types.I32(6), types.I32(3)}, values)
 
 			brs := 0
-			for _, inst := range instr.Unmarshal(got.Code) {
+			instr.ForEach(got.Code, func(_ int, inst instr.Instruction) bool {
 				if inst.Opcode() == instr.BR {
 					brs++
 				}
-			}
+				return true
+			})
 			require.Equal(t, 1, brs, instr.Format(got.Code))
 			require.Len(t, got.Locals, len(prog.Locals))
 		})
@@ -1995,12 +2004,13 @@ func TestSSAPass_Run(t *testing.T) {
 				emitted := got.Constants[0].(*types.Function).Code
 				require.NotEqual(t, before, emitted, name)
 				var typed int
-				for _, inst := range instr.Unmarshal(emitted) {
+				instr.ForEach(emitted, func(_ int, inst instr.Instruction) bool {
 					if op := inst.Opcode(); op == instr.REF_TEST || op == instr.REF_CAST {
 						require.Equal(t, uint64(1), inst.Operand(0), name)
 						typed++
 					}
-				}
+					return true
+				})
 				require.Equal(t, 4, typed, name)
 				for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
 					values, message := executionResult(t, got, opts...)
@@ -2058,9 +2068,10 @@ func TestSSAPass_Run(t *testing.T) {
 			require.NoError(t, program.Verify(got))
 			emitted := got.Constants[0].(*types.Function).Code
 			require.NotEqual(t, before, emitted)
-			for _, inst := range instr.Unmarshal(emitted) {
+			instr.ForEach(emitted, func(_ int, inst instr.Instruction) bool {
 				require.NotContains(t, []instr.Opcode{instr.REF_TEST, instr.REF_CAST}, inst.Opcode())
-			}
+				return true
+			})
 			var hot []instr.Opcode
 			for _, inst := range instr.Unmarshal(emitted)[:5] {
 				hot = append(hot, inst.Opcode())
@@ -2153,9 +2164,10 @@ func TestSSAPass_Run(t *testing.T) {
 			require.NoError(t, program.Verify(got))
 
 			var emitted []instr.Opcode
-			for _, inst := range instr.Unmarshal(got.Constants[0].(*types.Function).Code) {
+			instr.ForEach(got.Constants[0].(*types.Function).Code, func(_ int, inst instr.Instruction) bool {
 				emitted = append(emitted, inst.Opcode())
-			}
+				return true
+			})
 			fused := 0
 			for _, op := range emitted {
 				if op == instr.BR_ON_CAST_FAIL {
@@ -2208,9 +2220,10 @@ func TestSSAPass_Run(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 
-			for _, inst := range instr.Unmarshal(got.Constants[0].(*types.Function).Code) {
+			instr.ForEach(got.Constants[0].(*types.Function).Code, func(_ int, inst instr.Instruction) bool {
 				require.NotEqual(t, instr.BR_ON_CAST_FAIL, inst.Opcode())
-			}
+				return true
+			})
 			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
 				values, message := executionResult(t, got, opts...)
 				require.Equal(t, wantErr, message)
@@ -2249,15 +2262,16 @@ func TestSSAPass_Run(t *testing.T) {
 		require.NoError(t, program.Verify(prog))
 		got := prog.Constants[0].(*types.Function)
 		var stubs int
-		for ip := 0; ip < len(got.Code); ip += instr.Instruction(got.Code[ip:]).Width() {
-			if instr.Instruction(got.Code[ip:]).Opcode() != instr.BR_ON_CAST_FAIL {
-				continue
+		instr.ForEach(got.Code, func(ip int, inst instr.Instruction) bool {
+			if inst.Opcode() != instr.BR_ON_CAST_FAIL {
+				return true
 			}
 			target := instr.Targets(got.Code, ip)[0]
 			if instr.Instruction(got.Code[target:]).Opcode() == instr.DROP && target > ip && instr.Find(got.Positions, target) == instr.Find(got.Positions, ip) {
 				stubs++
 			}
-		}
+			return true
+		})
 		require.Positive(t, stubs)
 	})
 
@@ -2307,10 +2321,11 @@ func TestSSAPass_Run(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 			var emitted []instr.Opcode
-			for _, inst := range instr.Unmarshal(got.Constants[0].(*types.Function).Code) {
+			instr.ForEach(got.Constants[0].(*types.Function).Code, func(_ int, inst instr.Instruction) bool {
 				emitted = append(emitted, inst.Opcode())
 				require.NotEqual(t, instr.REF_TEST, inst.Opcode())
-			}
+				return true
+			})
 			// Each operand is reloaded and cast by the branch; the cast values stay on the stack for the add.
 			require.Contains(t, fmt.Sprint(emitted), strings.Trim(fmt.Sprint([]instr.Opcode{instr.LOCAL_GET, instr.BR_ON_CAST_FAIL, instr.LOCAL_GET, instr.BR_ON_CAST_FAIL, instr.I64_ADD_OVF_S}), "[]"))
 			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
@@ -2568,13 +2583,12 @@ func TestSSAPass_Run(t *testing.T) {
 		require.NotContains(t, instr.Format(prog.Code), "call")
 
 		var additions []uint32
-		for ip := 0; ip < len(prog.Code); {
-			inst := instr.Instruction(prog.Code[ip:])
+		instr.ForEach(prog.Code, func(ip int, inst instr.Instruction) bool {
 			if inst.Opcode() == instr.I32_ADD {
 				additions = append(additions, instr.Find(prog.Positions, ip))
 			}
-			ip += inst.Width()
-		}
+			return true
+		})
 		require.Equal(t, []uint32{1003}, additions)
 	})
 
@@ -2830,11 +2844,12 @@ func TestSSAPass_Run(t *testing.T) {
 		}
 		calls := func(prog *program.Program) int {
 			n := 0
-			for _, in := range instr.Unmarshal(prog.Constants[0].(*types.Function).Code) {
-				if in.Opcode() == instr.CALL {
+			instr.ForEach(prog.Constants[0].(*types.Function).Code, func(_ int, inst instr.Instruction) bool {
+				if inst.Opcode() == instr.CALL {
 					n++
 				}
-			}
+				return true
+			})
 			return n
 		}
 

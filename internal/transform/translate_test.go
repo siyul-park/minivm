@@ -19,11 +19,12 @@ import (
 // calls returns the offset of every CALL in code, in order.
 func calls(code []byte) []int {
 	var out []int
-	for ip := 0; ip < len(code); ip += instr.Instruction(code[ip:]).Width() {
-		if instr.Instruction(code[ip:]).Opcode() == instr.CALL {
+	instr.ForEach(code, func(ip int, inst instr.Instruction) bool {
+		if inst.Opcode() == instr.CALL {
 			out = append(out, ip)
 		}
-	}
+		return true
+	})
 	return out
 }
 

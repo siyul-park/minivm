@@ -42,31 +42,24 @@ func Targets(code []byte, ip int) []int {
 // targets on instruction boundaries. ParseAll(Format(code)) round-trips valid
 // code; invalid targets remain numeric.
 func Format(code []byte) string {
-	instrs := Unmarshal(code)
-	labelAt := branchLabelNames(code, instrs)
+	labelAt := branchLabelNames(code)
 
 	var sb strings.Builder
-	ip := 0
-	for _, inst := range instrs {
+	ForEach(code, func(ip int, inst Instruction) bool {
 		if name, ok := labelAt[ip]; ok {
 			sb.WriteString(name)
 			sb.WriteString(":\n")
 		}
 		line := fmt.Sprintf("%04d:\t", ip)
-		if inst == nil {
-			line += "<invalid>\n"
-			sb.WriteString(line)
-			break
-		}
 		if isBranch(inst.Opcode()) {
 			line += formatBranch(inst, ip, labelAt) + "\n"
 		} else {
 			line += inst.String() + "\n"
 		}
 		sb.WriteString(line)
-		ip += len(inst)
-	}
-	if name, ok := labelAt[ip]; ok {
+		return true
+	})
+	if name, ok := labelAt[len(code)]; ok {
 		sb.WriteString(name)
 		sb.WriteString(":\n")
 	}
@@ -76,30 +69,55 @@ func Format(code []byte) string {
 // Unmarshal splits code into instructions; the results alias code.
 func Unmarshal(code []byte) []Instruction {
 	var instrs []Instruction
-	for ip := 0; ip < len(code); {
-		inst := Instruction(code[ip:])
-		width := inst.Width()
-		instrs = append(instrs, code[ip:ip+width])
-		ip += width
-	}
+	ForEach(code, func(_ int, inst Instruction) bool {
+		instrs = append(instrs, inst)
+		return true
+	})
 	return instrs
 }
 
+// Contains reports whether code contains an instruction with the given opcode.
+// Code must contain complete instructions.
+func Contains(code []byte, opcode Opcode) bool {
+	found := false
+	ForEach(code, func(_ int, inst Instruction) bool {
+		if inst.Opcode() == opcode {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+// ForEach visits each instruction in code, passing its byte offset and an
+// instruction slice that aliases only that instruction's bytes. It stops when
+// f returns false. Code must contain complete instructions.
+func ForEach(code []byte, f func(ip int, inst Instruction) bool) {
+	for ip := 0; ip < len(code); {
+		inst := Instruction(code[ip:])
+		width := inst.Width()
+		if !f(ip, inst[:width]) {
+			return
+		}
+		ip += width
+	}
+}
+
 // branchLabelNames computes a deterministic "L%04d" name for every branch
-// target that lands exactly on an instruction boundary in instrs. The offset
+// target that lands exactly on an instruction boundary in code. The offset
 // one past the last instruction is a boundary too: a loop exit branches there
 // to leave the code, and program/verify.go accepts it. A target that lands
 // anywhere else is left unnamed; Format renders it numerically instead.
-func branchLabelNames(code []byte, instrs []Instruction) map[int]string {
-	starts := make(map[int]bool, len(instrs)+1)
+func branchLabelNames(code []byte) map[int]string {
+	starts := make(map[int]bool)
 	var targets []int
-	ip := 0
-	for _, inst := range instrs {
+	ForEach(code, func(ip int, _ Instruction) bool {
 		starts[ip] = true
 		targets = append(targets, Targets(code, ip)...)
-		ip += len(inst)
-	}
-	starts[ip] = true
+		return true
+	})
+	starts[len(code)] = true
 
 	names := make(map[int]string, len(targets))
 	for _, t := range targets {

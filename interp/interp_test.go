@@ -4267,9 +4267,13 @@ func TestWithThreshold(t *testing.T) {
 		// The loop header follows the three local initializations; the
 		// locals hold through its exit test, the next four instructions.
 		var bounds [11]int
-		for k := 1; k < len(bounds); k++ {
-			bounds[k] = bounds[k-1] + instr.Instruction(prog.Code[bounds[k-1]:]).Width()
-		}
+		k := 1
+		instr.ForEach(prog.Code, func(ip int, inst instr.Instruction) bool {
+			bounds[k] = ip + inst.Width()
+			k++
+			return k < len(bounds)
+		})
+		require.Equal(t, len(bounds), k)
 		header, body := bounds[6], bounds[10]
 		fibs := make([]int32, n+2)
 		fibs[1] = 1
@@ -4352,10 +4356,16 @@ func TestWithThreshold(t *testing.T) {
 		require.NoError(t, err)
 		prog := program.New(code, program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithConstants(f, g.MustBuild()))
 
-		resume := 0
-		for instr.Instruction(prog.Code[resume:]).Opcode() != instr.CALL {
-			resume += instr.Instruction(prog.Code[resume:]).Width()
-		}
+		resume, found := 0, false
+		instr.ForEach(prog.Code[resume:], func(offset int, inst instr.Instruction) bool {
+			if inst.Opcode() == instr.CALL {
+				resume += offset
+				found = true
+				return false
+			}
+			return true
+		})
+		require.True(t, found)
 		resume++
 
 		ips := map[int]int{}
@@ -13058,7 +13068,7 @@ func TestInterpreter_Run(t *testing.T) {
 							out = append(out, types.F64(v).String())
 						}
 					default:
-						t.Fatalf("unexpected keys %T", got)
+						require.FailNowf(t, "unexpected keys", "got %T", got)
 					}
 					return out
 				}
@@ -13229,14 +13239,13 @@ func TestInterpreter_Run(t *testing.T) {
 				}
 			}
 			for _, code := range codes {
-				for ip := 0; ip < len(code); {
-					inst := instr.Instruction(code[ip:])
+				instr.ForEach(code, func(ip int, inst instr.Instruction) bool {
 					covered[inst.Opcode()] = struct{}{}
 					width := inst.Width()
 					require.Positive(t, width)
 					require.LessOrEqual(t, ip+width, len(code))
-					ip += width
-				}
+					return true
+				})
 			}
 		}
 

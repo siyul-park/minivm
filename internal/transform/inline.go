@@ -218,16 +218,18 @@ func shaped(target *types.Function) bool {
 			return false
 		}
 	}
-	count := 0
-	for ip := 0; ip < len(target.Code); count++ {
+	count, forward := 0, true
+	instr.ForEach(target.Code, func(ip int, inst instr.Instruction) bool {
+		count++
 		for _, to := range instr.Targets(target.Code, ip) {
 			if to <= ip {
+				forward = false
 				return false
 			}
 		}
-		ip += instr.Instruction(target.Code[ip:]).Width()
-	}
-	return count <= sizeMax
+		return count <= sizeMax
+	})
+	return forward && count <= sizeMax
 }
 
 func scalar(t ssa.Type) bool {

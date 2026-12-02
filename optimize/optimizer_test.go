@@ -115,21 +115,23 @@ func TestOptimizer_Optimize(t *testing.T) {
 		// bodies: owner<<16 + ip+1.
 		annotate := func(code []byte, owner int) (positions []instr.Position, sources map[uint32]bool) {
 			sources = map[uint32]bool{}
-			for ip := 0; ip < len(code); ip += instr.Instruction(code[ip:]).Width() {
+			instr.ForEach(code, func(ip int, _ instr.Instruction) bool {
 				source := uint32(owner<<16 + ip + 1)
 				positions = append(positions, instr.Position{IP: ip, Source: source})
 				sources[source] = true
-			}
+				return true
+			})
 			return positions, sources
 		}
 
 		check := func(t *testing.T, code []byte, positions []instr.Position, allowed map[uint32]bool, level optimize.Level) {
 			require.NotEmpty(t, positions, level)
-			for ip := 0; ip < len(code); ip += instr.Instruction(code[ip:]).Width() {
+			instr.ForEach(code, func(ip int, _ instr.Instruction) bool {
 				source := instr.Find(positions, ip)
 				require.NotZero(t, source, "level %d ip %d", level, ip)
 				require.True(t, allowed[source], "level %d ip %d source %#x", level, ip, source)
-			}
+				return true
+			})
 		}
 
 		for _, tc := range corpus {
@@ -148,13 +150,15 @@ func TestOptimizer_Optimize(t *testing.T) {
 					// The module may take the sources of the callees it calls, which
 					// callees that call nothing never do.
 					allowed := maps.Clone(own)
-					for _, inst := range instr.Unmarshal(prog.Code) {
-						if inst.Opcode() == instr.CONST_GET {
-							if fn, ok := prog.Constants[inst.Operand(0)].(*types.Function); ok {
-								maps.Copy(allowed, inputs[fn])
-							}
+					instr.ForEach(prog.Code, func(_ int, inst instr.Instruction) bool {
+						if inst.Opcode() != instr.CONST_GET {
+							return true
 						}
-					}
+						if fn, ok := prog.Constants[inst.Operand(0)].(*types.Function); ok {
+							maps.Copy(allowed, inputs[fn])
+						}
+						return true
+					})
 					if level != optimize.O3 {
 						allowed = own
 					}
@@ -174,9 +178,10 @@ func TestOptimizer_Optimize(t *testing.T) {
 					if tc.name == "inlined callees" && level == optimize.O3 {
 						require.NotContains(t, instr.Format(got.Code), "call")
 						owners := map[uint32]bool{}
-						for ip := 0; ip < len(got.Code); ip += instr.Instruction(got.Code[ip:]).Width() {
+						instr.ForEach(got.Code, func(ip int, _ instr.Instruction) bool {
 							owners[instr.Find(got.Positions, ip)>>16] = true
-						}
+							return true
+						})
 						require.True(t, owners[1] && owners[2], "%v %s", owners, instr.Format(got.Code))
 					}
 				})
@@ -200,19 +205,21 @@ func TestOptimizer_Optimize(t *testing.T) {
 		// Every instruction's source is owner<<16 + ip + 1; div is owner 1.
 		annotate := func(code []byte, owner int) []instr.Position {
 			var positions []instr.Position
-			for ip := 0; ip < len(code); ip += instr.Instruction(code[ip:]).Width() {
+			instr.ForEach(code, func(ip int, _ instr.Instruction) bool {
 				positions = append(positions, instr.Position{IP: ip, Source: uint32(owner<<16 + ip + 1)})
-			}
+				return true
+			})
 			return positions
 		}
 		// last is the ip of the last op in code.
 		last := func(code []byte, op instr.Opcode) int {
 			at := -1
-			for ip := 0; ip < len(code); ip += instr.Instruction(code[ip:]).Width() {
-				if instr.Opcode(code[ip]) == op {
+			instr.ForEach(code, func(ip int, inst instr.Instruction) bool {
+				if inst.Opcode() == op {
 					at = ip
 				}
-			}
+				return true
+			})
 			return at
 		}
 		input.Positions, div.Positions = annotate(input.Code, 0), annotate(div.Code, 1)

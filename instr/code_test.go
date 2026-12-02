@@ -193,6 +193,77 @@ func TestUnmarshal(t *testing.T) {
 	require.Equal(t, insts, actual)
 }
 
+func TestContains(t *testing.T) {
+	code := instr.Marshal([]instr.Instruction{
+		instr.MustNew(instr.I32_CONST, 1),
+		instr.MustNew(instr.I32_CONST, 2),
+		instr.MustNew(instr.I32_ADD),
+	})
+
+	for _, tc := range []struct {
+		name   string
+		code   []byte
+		opcode instr.Opcode
+		want   bool
+	}{
+		{name: "first", code: code, opcode: instr.I32_CONST, want: true},
+		{name: "last", code: code, opcode: instr.I32_ADD, want: true},
+		{name: "absent", code: code, opcode: instr.I64_CONST},
+		{name: "empty", opcode: instr.I32_CONST},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, instr.Contains(tc.code, tc.opcode))
+		})
+	}
+}
+
+func TestForEach(t *testing.T) {
+	code := instr.Marshal([]instr.Instruction{
+		instr.MustNew(instr.I32_CONST, 1),
+		instr.MustNew(instr.I32_CONST, 2),
+		instr.MustNew(instr.I32_ADD),
+	})
+
+	t.Run("visits every instruction", func(t *testing.T) {
+		var offsets []int
+		var actual []instr.Instruction
+		instr.ForEach(code, func(ip int, inst instr.Instruction) bool {
+			offsets = append(offsets, ip)
+			actual = append(actual, inst)
+			return true
+		})
+		require.Equal(t, []int{0, 5, 10}, offsets)
+		require.Equal(t, instr.Unmarshal(code), actual)
+	})
+
+	t.Run("instruction aliases only its bytes", func(t *testing.T) {
+		code := append([]byte(nil), code...)
+		instr.ForEach(code, func(_ int, inst instr.Instruction) bool {
+			require.Len(t, inst, 5)
+			inst[0] = byte(instr.NOP)
+			return false
+		})
+		require.Equal(t, byte(instr.NOP), code[0])
+		require.Equal(t, byte(instr.I32_CONST), code[5])
+	})
+
+	t.Run("stops when the callback returns false", func(t *testing.T) {
+		var offsets []int
+		instr.ForEach(code, func(ip int, _ instr.Instruction) bool {
+			offsets = append(offsets, ip)
+			return ip == 0
+		})
+		require.Equal(t, []int{0, 5}, offsets)
+	})
+
+	t.Run("does not visit empty code", func(t *testing.T) {
+		instr.ForEach(nil, func(int, instr.Instruction) bool {
+			require.FailNow(t, "visited an instruction in empty code")
+			return false
+		})
+	})
+}
+
 func FuzzInstructionRoundTrip(f *testing.F) {
 	f.Add(byte(instr.I32_CONST), []byte{1, 2, 3, 4})
 	f.Add(byte(instr.BR_TABLE), []byte{2, 0, 1, 0})

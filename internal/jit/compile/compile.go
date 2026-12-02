@@ -1035,21 +1035,23 @@ func (l *lowering) scratch(like asm.VReg) asm.VReg {
 	return asm.NewVReg(id, like.Type(), like.Width())
 }
 
-// vreg is register id typed by t's static representation: its bank and
-// width.
-func vreg(id int32, t ssa.Type) asm.VReg {
-	switch t {
-	case ssa.TypeI1, ssa.TypeI8, ssa.TypeI32:
-		return asm.NewVReg(id, asm.RegTypeInt, asm.Width32)
-	case ssa.TypeI64, ssa.TypeRef:
-		return asm.NewVReg(id, asm.RegTypeInt, asm.Width64)
-	case ssa.TypeF32:
-		return asm.NewVReg(id, asm.RegTypeFloat, asm.Width32)
-	case ssa.TypeF64:
-		return asm.NewVReg(id, asm.RegTypeFloat, asm.Width64)
-	default:
-		return asm.VReg{}
+// layout orders f's blocks for lowering: a reverse postorder in which a
+// two-way branch falls through, when it can, to the successor that stays in
+// its innermost loop, whichever polarity the branch tests. Reverse postorder
+// places the last successor a walk visits right after its block, so the walk
+// visits that successor last.
+func (l *lowering) layout() []int {
+	f := l.f
+	succs := make([][]int, f.Len())
+	for block := range succs {
+		succ := f.Succ(block)
+		loop := l.inner[block]
+		if f.Block(block).Terminator.Term == ssa.TermBrIf && len(succ) == 2 && loop != nil && loop[succ[0]] && !loop[succ[1]] {
+			succ = []int{succ[1], succ[0]}
+		}
+		succs[block] = succ
 	}
+	return graph.Order(laid{f, succs})
 }
 
 // registers reports fn's register-convention results: at most two, of any
@@ -1086,23 +1088,21 @@ func convention(ts []types.Type) []types.Kind {
 	return types.Kinds(ts)
 }
 
-// layout orders f's blocks for lowering: a reverse postorder in which a
-// two-way branch falls through, when it can, to the successor that stays in
-// its innermost loop, whichever polarity the branch tests. Reverse postorder
-// places the last successor a walk visits right after its block, so the walk
-// visits that successor last.
-func (l *lowering) layout() []int {
-	f := l.f
-	succs := make([][]int, f.Len())
-	for block := range succs {
-		succ := f.Succ(block)
-		loop := l.inner[block]
-		if f.Block(block).Terminator.Term == ssa.TermBrIf && len(succ) == 2 && loop != nil && loop[succ[0]] && !loop[succ[1]] {
-			succ = []int{succ[1], succ[0]}
-		}
-		succs[block] = succ
+// vreg is register id typed by t's static representation: its bank and
+// width.
+func vreg(id int32, t ssa.Type) asm.VReg {
+	switch t {
+	case ssa.TypeI1, ssa.TypeI8, ssa.TypeI32:
+		return asm.NewVReg(id, asm.RegTypeInt, asm.Width32)
+	case ssa.TypeI64, ssa.TypeRef:
+		return asm.NewVReg(id, asm.RegTypeInt, asm.Width64)
+	case ssa.TypeF32:
+		return asm.NewVReg(id, asm.RegTypeFloat, asm.Width32)
+	case ssa.TypeF64:
+		return asm.NewVReg(id, asm.RegTypeFloat, asm.Width64)
+	default:
+		return asm.VReg{}
 	}
-	return graph.Order(laid{f, succs})
 }
 
 // completion is the value count a TrapReturn from f's own TermComplete

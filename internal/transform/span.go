@@ -31,14 +31,14 @@ func split(code []byte, blocks []*analysis.BasicBlock) ([]span, map[int]int) {
 	for i, block := range blocks {
 		first[i] = len(spans)
 		start := block.Start
-		for ip := block.Start; ip < block.End; {
-			inst := instr.Instruction(code[ip:])
-			ip += inst.Width()
+		instr.ForEach(code[block.Start:], func(offset int, inst instr.Instruction) bool {
+			ip := block.Start + offset + inst.Width()
 			if inst.Opcode() == instr.YIELD || inst.Opcode() == instr.RESUME {
 				spans = append(spans, span{start: start, end: ip, suspend: true})
 				start = ip
 			}
-		}
+			return ip < block.End
+		})
 		last[i] = len(spans)
 		spans = append(spans, span{start: start, end: block.End})
 	}
@@ -84,19 +84,22 @@ func split(code []byte, blocks []*analysis.BasicBlock) ([]span, map[int]int) {
 // past reports whether control can continue from inside code to its end as a
 // successor edge: a branch targets it, or a final BR_IF or BR_ON_CAST_FAIL falls through to it.
 func past(code []byte) bool {
-	for ip := 0; ip < len(code); {
+	found := false
+	instr.ForEach(code, func(ip int, inst instr.Instruction) bool {
 		for _, target := range instr.Targets(code, ip) {
 			if target == len(code) {
-				return true
+				found = true
+				return false
 			}
 		}
-		inst := instr.Instruction(code[ip:])
-		ip += inst.Width()
-		if ip == len(code) && (inst.Opcode() == instr.BR_IF || inst.Opcode() == instr.BR_ON_CAST_FAIL) {
-			return true
+		next := ip + inst.Width()
+		if next == len(code) && (inst.Opcode() == instr.BR_IF || inst.Opcode() == instr.BR_ON_CAST_FAIL) {
+			found = true
+			return false
 		}
-	}
-	return false
+		return true
+	})
+	return found
 }
 
 // successors lists the spans block's last instruction, inst at offset last
@@ -124,10 +127,13 @@ func successors(code []byte, block *analysis.BasicBlock, inst instr.Instruction,
 func final(code []byte, block *analysis.BasicBlock) (instr.Instruction, int) {
 	var inst instr.Instruction
 	last := -1
-	for ip := block.Start; ip < block.End; {
-		inst, last = instr.Instruction(code[ip:]), ip
-		ip += inst.Width()
+	if block.Start == block.End {
+		return inst, last
 	}
+	instr.ForEach(code[block.Start:], func(offset int, current instr.Instruction) bool {
+		inst, last = current, block.Start+offset
+		return last+current.Width() < block.End
+	})
 	return inst, last
 }
 

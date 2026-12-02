@@ -344,6 +344,17 @@ func (t *ArrayType) String() string {
 	return "[]" + t.Elem.String()
 }
 
+func (a *Array) clone() Value {
+	return a.Clone()
+}
+
+// window returns the elements [from, from+n), panicking like Go when the range
+// leaves the array's length. Clamping the capacity first makes the slice bounds
+// the array's length rather than its backing storage.
+func (a *Array) window(from, n int) []Boxed {
+	return a.elems[:a.Len():a.Len()][from : from+n]
+}
+
 func formatElem[T Scalar](v T) string {
 	switch x := any(v).(type) {
 	case bool:
@@ -377,13 +388,6 @@ func (a TypedArray[T]) clone() Value {
 	return a.Clone()
 }
 
-// window returns the elements [from, from+n), panicking like Go when the range
-// leaves the array's length. Clamping the capacity first makes the slice bounds
-// the array's length rather than its backing storage.
-func (a *Array) window(from, n int) []Boxed {
-	return a.elems[:a.Len():a.Len()][from : from+n]
-}
-
 // replaced appends the words of window that a owns a reference in to dst.
 func replaced(dst []Boxed, window []Boxed) []Boxed {
 	for _, w := range window {
@@ -398,8 +402,4 @@ func replaced(dst []Boxed, window []Boxed) []Boxed {
 // null.
 func owns(w Boxed) bool {
 	return w.Kind() == KindRef && w.Ref() != 0
-}
-
-func (a *Array) clone() Value {
-	return a.Clone()
 }

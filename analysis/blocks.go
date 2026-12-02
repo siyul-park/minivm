@@ -29,8 +29,8 @@ var _ pass.Analysis[*types.Function, []*BasicBlock] = (*CFG)(nil)
 // Blocks builds the control-flow blocks for function.
 func Blocks(function *types.Function) ([]*BasicBlock, error) {
 	offsets := []int{0}
-	for ip := 0; ip < len(function.Code); {
-		inst := instr.Instruction(function.Code[ip:])
+	var failure error
+	instr.ForEach(function.Code, func(ip int, inst instr.Instruction) bool {
 		next := ip + inst.Width()
 		switch inst.Opcode() {
 		case instr.UNREACHABLE, instr.RETURN, instr.RETURN_CALL, instr.THROW:
@@ -40,7 +40,8 @@ func Blocks(function *types.Function) ([]*BasicBlock, error) {
 		case instr.BR, instr.BR_IF, instr.BR_ON_CAST_FAIL, instr.BR_TABLE:
 			for _, offset := range instr.Targets(function.Code, ip) {
 				if offset < 0 || offset > len(function.Code) {
-					return nil, invalidJumpError(ip, offset)
+					failure = invalidJumpError(ip, offset)
+					return false
 				}
 				if offset < len(function.Code) {
 					offsets = append(offsets, offset)
@@ -49,9 +50,11 @@ func Blocks(function *types.Function) ([]*BasicBlock, error) {
 			if inst.Opcode() != instr.BR_TABLE && next < len(function.Code) {
 				offsets = append(offsets, next)
 			}
-		default:
 		}
-		ip = next
+		return true
+	})
+	if failure != nil {
+		return nil, failure
 	}
 
 	// Protected-region and catch boundaries start their own blocks so the
@@ -87,18 +90,15 @@ func Blocks(function *types.Function) ([]*BasicBlock, error) {
 
 	for j, block := range blocks {
 		ip := block.Start
-		for ip < block.End {
-			inst := instr.Instruction(function.Code[ip:])
-			if ip+inst.Width() >= block.End {
-				break
-			}
-			ip += inst.Width()
-		}
+		var inst instr.Instruction
+		instr.ForEach(function.Code[block.Start:], func(offset int, current instr.Instruction) bool {
+			ip, inst = block.Start+offset, current
+			return ip+current.Width() < block.End
+		})
 		if ip >= len(function.Code) {
 			continue
 		}
 
-		inst := instr.Instruction(function.Code[ip:])
 		switch inst.Opcode() {
 		case instr.UNREACHABLE, instr.RETURN, instr.RETURN_CALL, instr.THROW:
 		case instr.BR, instr.BR_IF, instr.BR_ON_CAST_FAIL, instr.BR_TABLE:

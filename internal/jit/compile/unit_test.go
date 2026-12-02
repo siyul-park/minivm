@@ -309,11 +309,12 @@ func TestCompile(t *testing.T) {
 			Code: instr.Marshal(code),
 		}
 		var ips []int
-		for ip := 0; ip < len(fib.Code); ip += instr.Instruction(fib.Code[ip:]).Width() {
-			if instr.Instruction(fib.Code[ip:]).Opcode() == instr.CALL {
+		instr.ForEach(fib.Code, func(ip int, inst instr.Instruction) bool {
+			if inst.Opcode() == instr.CALL {
 				ips = append(ips, ip)
 			}
-		}
+			return true
+		})
 		module := transform.Module{
 			Constants: []types.Boxed{types.BoxRef(1)},
 			Objects:   transform.Objects{1: {Function: fib}},

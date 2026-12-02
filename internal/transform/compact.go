@@ -84,8 +84,7 @@ func (p *CompactPass) Run(_ *pass.Manager, prog *program.Program) (bool, error) 
 // indexes.
 func scan(codes [][]byte, visit func(pool int, inst instr.Instruction)) {
 	for _, code := range codes {
-		for ip := 0; ip < len(code); {
-			inst := instr.Instruction(code[ip:])
+		instr.ForEach(code, func(_ int, inst instr.Instruction) bool {
 			pool := poolNone
 			switch inst.Opcode() {
 			case instr.CONST_GET:
@@ -97,8 +96,8 @@ func scan(codes [][]byte, visit func(pool int, inst instr.Instruction)) {
 				pool = poolType
 			}
 			visit(pool, inst)
-			ip += inst.Width()
-		}
+			return true
+		})
 	}
 }
 
