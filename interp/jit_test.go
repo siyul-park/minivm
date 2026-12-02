@@ -1583,7 +1583,7 @@ func poll(t *testing.T, cond func() bool) {
 	deadline := time.Now().Add(pollDeadline)
 	for !cond() {
 		if time.Now().After(deadline) {
-			t.Fatalf("condition never satisfied")
+			require.FailNow(t, "condition never satisfied")
 		}
 		time.Sleep(time.Millisecond)
 	}

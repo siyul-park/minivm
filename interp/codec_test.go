@@ -14,7 +14,6 @@ import (
 	interp "github.com/siyul-park/minivm/interp"
 	"github.com/siyul-park/minivm/program"
 	"github.com/siyul-park/minivm/types"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -636,6 +635,11 @@ func TestRegistry_Marshal(t *testing.T) {
 		require.NoError(t, err)
 		host := fn.(*interp.HostFunction)
 
+		type failure struct {
+			got, want []types.Boxed
+			err       error
+		}
+		failures := make(chan failure, 4)
 		var wg sync.WaitGroup
 		for worker := range 4 {
 			wg.Add(1)
@@ -645,13 +649,20 @@ func TestRegistry_Marshal(t *testing.T) {
 				defer i.Close()
 				for n := range 500 {
 					got, err := host.Fn(i, []types.Boxed{types.BoxI32(int32(n + worker)), types.BoxI32(int32(worker))})
-					if !assert.NoError(t, err) || !assert.Equal(t, []types.Boxed{types.BoxI32(int32(n))}, got) {
+					want := []types.Boxed{types.BoxI32(int32(n))}
+					if err != nil || !reflect.DeepEqual(got, want) {
+						failures <- failure{got: got, want: want, err: err}
 						return
 					}
 				}
 			}()
 		}
 		wg.Wait()
+		close(failures)
+		for failure := range failures {
+			require.NoError(t, failure.err)
+			require.Equal(t, failure.want, failure.got)
+		}
 	})
 
 	t.Run("a result conversion that re-enters a marshaled func keeps its own scratch", func(t *testing.T) {

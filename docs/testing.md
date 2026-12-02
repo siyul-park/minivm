@@ -32,6 +32,14 @@ A readable test is a small, direct specification whose behavior can be understoo
 - Table data and generation code MUST remain simple enough to read as specification.
 - A case MUST contain the behavior it claims to specify.
 
+### Assertions
+
+Tests MUST use `github.com/stretchr/testify/require` for assertions.
+
+- Assertions MUST use `require` rather than `testing.T` methods such as `Error`, `Errorf`, `Fatal`, `Fatalf`, `Fail`, or `FailNow`.
+- Test helpers MUST use `require` for failed preconditions and expectations too.
+- `testing.T` lifecycle and control methods such as `Helper`, `Cleanup`, and `Skip` remain appropriate; they are not assertions.
+
 ### Organization
 
 Test structure should provide one obvious owner for each public contract and keep case structure shallow.

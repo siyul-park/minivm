@@ -13068,7 +13068,7 @@ func TestInterpreter_Run(t *testing.T) {
 							out = append(out, types.F64(v).String())
 						}
 					default:
-						t.Fatalf("unexpected keys %T", got)
+						require.FailNowf(t, "unexpected keys", "got %T", got)
 					}
 					return out
 				}

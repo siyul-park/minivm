@@ -258,7 +258,7 @@ func TestForEach(t *testing.T) {
 
 	t.Run("does not visit empty code", func(t *testing.T) {
 		instr.ForEach(nil, func(int, instr.Instruction) bool {
-			t.Fatal("visited an instruction in empty code")
+			require.FailNow(t, "visited an instruction in empty code")
 			return false
 		})
 	})
