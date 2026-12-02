@@ -7111,58 +7111,58 @@ func TestWithThreshold(t *testing.T) {
 			program.WithTypes(types.TypeI64())), false, true)
 	})
 
-	t.Run("releases an argument boxed for a borrowed parameter when the callee deopts boxing its result as threaded does", func(t *testing.T) {
+	t.Run("releases an argument kept for a borrowed parameter when the callee deopts boxing its result as threaded does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
-		const n, rounds, at = 100, 40, 5
-		// slow(a, x any) any borrows both parameters and returns a wide i64,
-		// whose box exits at its return.
+		const n, rounds = 100, 40
+		elems := types.NewArrayType(types.TypeAny())
+		// slow(a any) any borrows a and returns a wide i64, whose box exits at
+		// its return.
 		b := instr.NewBuilder()
 		b.Emit(instr.I64_CONST, 1<<60|3).Emit(instr.RETURN)
 		body, err := b.Assemble()
 		require.NoError(t, err)
-		slow := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}).Append(body...).MustBuild()
+		slow := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}).Append(body...).MustBuild()
 
-		// step(a, x any, at i32) any keeps a raw, so each call of slow passes a
-		// box of it, and returns slow's result at iteration at.
+		// step(xs []any) passes xs[0] to slow n times: the element is owned,
+		// so step keeps it across each call and releases it after.
 		b = instr.NewBuilder()
-		head, done, escape := b.Label(), b.Label(), b.Label()
+		head, done := b.Label(), b.Label()
 		b.Bind(head)
-		b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 1).Emit(instr.CALL)
-		b.Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_EQ).BrIf(escape)
-		b.Emit(instr.LOCAL_SET, 0)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 3).Emit(instr.DROP)
-		b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3).Br(head)
-		b.Bind(escape).Emit(instr.RETURN)
-		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(head)
+		b.Bind(done).Emit(instr.RETURN)
 		body, err = b.Assemble()
 		require.NoError(t, err)
-		sig := &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny(), types.TypeI32()}, Returns: []types.Type{types.TypeAny()}}
-		step := types.NewFunctionBuilder(sig).Locals(types.TypeI32()).Append(body...).MustBuild()
+		step := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{elems}}).Locals(types.TypeI32()).Append(body...).MustBuild()
 
+		// The module stores a wide i64's cell in xs[0] and calls step rounds
+		// times.
 		b = instr.NewBuilder()
 		loop, end := b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, 2).Emit(instr.ARRAY_SET)
 		b.Bind(loop)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, rounds).Emit(instr.I32_GE_S).BrIf(end)
-		b.Emit(instr.CONST_GET, 2).Emit(instr.CONST_GET, 3).Emit(instr.I32_CONST, at).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
-		b.Emit(instr.REF_CAST, 3).Emit(instr.I64_TO_I32)
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, rounds).Emit(instr.I32_GE_S).BrIf(end)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
 		b.Bind(end).Emit(instr.LOCAL_GET, 1)
 		code, err := b.Assemble()
 		require.NoError(t, err)
 		prog := program.New(code,
-			program.WithConstants(step, slow, types.I64(math.MaxInt64-3), types.I64(7)),
-			program.WithLocals(types.TypeI32(), types.TypeI32(), types.TypeI32(), types.TypeI32()),
-			program.WithTypes(castScalars...))
+			program.WithConstants(step, slow, types.I64(math.MaxInt64-3)),
+			program.WithLocals(elems, types.TypeI32()),
+			program.WithTypes(elems))
 
-		// Slow's box budget runs out while optimized step is suspended in its
-		// call: both deopt, and threaded RETURN of slow releases the box step
-		// passed it.
-		compareRuns(t, prog, true, func(r run) bool {
-			return r.optimized > 0 && r.compiled >= 3 && r.exits["deopt"] == 0
-		})
+		// Slow's boxes run the ledger out while native step keeps the element
+		// across the call: the refused box deopts both, and threaded RETURN of
+		// slow must still find the element in slow's frame to release it. A
+		// refused box is no ExitDeopt, so the run shows it as fewer native boxes
+		// than calls: the calls after it ran threaded.
+		exits, _ := compareRuns(t, prog, false, func(r run) bool { return r.exits["box"] > 0 })
+		require.Positive(t, exits["box"])
+		require.Less(t, exits["box"], float64(n*rounds))
 	})
 
 	t.Run("checks integer arithmetic natively as threaded does", func(t *testing.T) {
