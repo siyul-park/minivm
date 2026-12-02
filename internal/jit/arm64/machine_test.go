@@ -3375,22 +3375,13 @@ func TestMachine_Lower(t *testing.T) {
 		lower: true,
 	})
 	tests = append(tests, test{
-		name: "guard.kind of i64 into an i64 unboxes an inline word or an I64 cell outside the inline range, and deopts on the rest",
+		name: "guard.kind of i64 into an i64 unboxes an inline word, and deopts on the rest, a wide i64's cell included",
 		regs: regs{1: ssa.TypeRef, 2: i64},
 		op:   ssa.Operation{Op: ssa.OpGuardKind, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
 		rows: func() []asm.Instruction {
 			rows := []asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)}
 			rows = append(rows, target.LDI(target.X17, types.Tag(types.KindI64)>>49)...)
-			rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, asm.Label(2)))
-			rows = append(rows, cell(types.I64(0), exit)...)
-			rows = append(rows, target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49), target.TSTI(target.X16, 1), target.BCondLabel(target.OpBEQ, asm.Label(3)),
-				target.SBFX(vr(2), reg(ssa.TypeRef, 1), 0, 32), target.LSLI(vr(2), vr(2), 4),
-				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
-				target.ADD(vr(2), target.X16, vr(2)),
-				target.LDR(target.X16, vr(2), int16(jit.OffsetData)),
-				target.LDR(reg(i64, 2), target.X16, 0))
-			rows = append(rows, target.LDI(target.X16, 1<<48)...)
-			return append(rows, target.ADD(target.X16, reg(i64, 2), target.X16), target.LSRI(target.X16, target.X16, 49), target.CBZLabel(target.X16, exit), target.BLabel(asm.Label(4)),
+			return append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, asm.Label(2)), target.BLabel(exit),
 				target.SBFX(reg(i64, 2), reg(ssa.TypeRef, 1), 0, 49))
 		}(),
 		lower: true,

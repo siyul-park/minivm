@@ -462,10 +462,11 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 		return false
 	}
 	// A bitwise operation keeps the kind tag its operands share, as the
-	// interpreter computes it on the boxed words: two i1 or two i8 give one.
+	// interpreter computes it on the boxed words: two exact i1 or two exact i8
+	// give one.
 	if (operation == instr.I32_XOR || operation == instr.I32_AND || operation == instr.I32_OR) && len(w.stack) >= 2 {
-		if k := w.stack[len(w.stack)-1].kind; k == w.stack[len(w.stack)-2].kind && k.Repr() == types.KindI32 {
-			results[0].kind = k
+		if a, b := w.stack[len(w.stack)-2].fact, w.stack[len(w.stack)-1].fact; a.kind == b.kind && !a.inexact && !b.inexact {
+			results[0].kind = a.kind
 		}
 	}
 	return w.emit(operation, pops, results)
@@ -625,6 +626,7 @@ func (w *walker) load(space ssa.Space, index int) bool {
 	if space == ssa.SpaceLocal {
 		out.closure = w.closures[index]
 	}
+	out.inexact = out.kind.Repr() == types.KindI32
 	value := w.builder.Value(t)
 	w.builder.Add(w.block, ssa.Operation{Op: ssa.OpLoad, Slot: slot, Results: []ssa.Value{value}})
 	if out.kind == types.KindI64 {

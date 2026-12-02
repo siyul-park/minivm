@@ -319,11 +319,12 @@ func exactness(function *ssa.Function) map[ssa.Value]bool {
 			incoming[edge.Block] = append(incoming[edge.Block], edge)
 		}
 	}
-	// Decided in block order, a bitwise operation reads the exactness of its
-	// operands, which dominate it and so are decided before it, except a
+	// Decided in reverse postorder, a bitwise operation reads the exactness of
+	// its operands, which dominate it and so are decided before it, except a
 	// param, which is optimistic until the fixed point below refutes it.
+	order := graph.Order(function)
 	settle := func() {
-		for id := 0; id < function.Len(); id++ {
+		for _, id := range order {
 			for _, o := range function.Block(id).Operations {
 				for _, result := range o.Results {
 					if !narrow(function.Type(result)) {

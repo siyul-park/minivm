@@ -176,10 +176,9 @@ const (
 	OpStore
 	// OpGuardKind unboxes its argument as its result's scalar kind: a boxed
 	// ref word falls through only when it is an inline word of exactly that
-	// kind, else it deopts; a Ref-tagged word is never admitted, since a
-	// ref.new cell can change under an alias. An i64 result also admits an
-	// I64 heap cell outside the inline range, which is immutable. An i64
-	// argument is a raw slot word, which unboxes to i64.
+	// kind, else it deopts; a Ref-tagged word is never admitted, since a heap
+	// cell has an identity and a ref.new cell can change under an alias. An
+	// i64 argument is a raw slot word, which unboxes to i64.
 	OpGuardKind
 	OpGuardShape
 	// OpGuardBounds deopts unless its first argument is at most its second,

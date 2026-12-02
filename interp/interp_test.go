@@ -6334,6 +6334,25 @@ func TestWithThreshold(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps the tag i8 locals holding an i32 give a bitwise operation returned as any", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+
+		// f returns a op b of two locals declared i8 that hold i32 words, so
+		// threaded's result is an i32 and ref.test against i8 fails.
+		for _, op := range []instr.Opcode{instr.I32_XOR, instr.I32_AND, instr.I32_OR} {
+			f := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}})
+			f.Locals(types.TypeI8(), types.TypeI8())
+			f.Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_SET, 0).Emit(instr.I32_CONST, 2).Emit(instr.LOCAL_SET, 1)
+			f.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(op).Emit(instr.RETURN)
+			b := instr.NewBuilder()
+			b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.REF_TEST, 0)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			t.Log(instr.TypeOf(op).Mnemonic)
+			compareNative(t, program.New(code, program.WithConstants(f.MustBuild()), program.WithTypes(types.TypeI8())))
+		}
+	})
+
 	t.Run("rereads a ref.new cell an alias changes natively as threaded does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
@@ -6922,9 +6941,10 @@ func TestWithThreshold(t *testing.T) {
 			mode             int
 			use              int
 			overflow, direct bool
-			// refuted is whether the slow result is of another kind, so the first
-			// run deopts once and recovers unpromoted; live compares the counts of
-			// the objects left alive, not their places.
+			// refuted is whether a ref reaching the slot is of another kind or a
+			// wide i64's cell, which the guard refuses, so a run deopts once and
+			// the next recovers unpromoted; live compares the counts of the
+			// objects left alive, not their places.
 			refuted, live bool
 		}
 		// slow(a, x any) any returns a, a value of another kind than k, a wide
@@ -7049,10 +7069,10 @@ func TestWithThreshold(t *testing.T) {
 		rows = append(rows,
 			row{name: "i32 adding checked without overflow", k: 2, a: types.I32(7), x: types.I32(1), overflow: true},
 			row{name: "i32 overflowing into a slow path returning a small value", k: 2, a: types.I32(math.MaxInt32 - 300), x: types.I32(7), use: same, overflow: true},
-			row{name: "i64 overflowing into a slow path returning a wide value", k: 3, a: types.I64(math.MaxInt64 - 300), x: types.I64(7), use: wide, overflow: true, live: true},
+			row{name: "i64 overflowing into a slow path returning a wide value", k: 3, a: types.I64(math.MaxInt64 - 300), x: types.I64(7), use: wide, overflow: true, refuted: true, live: true},
 			row{name: "i64 overflowing every iteration into a slow path returning its own argument", k: 3, a: types.I64(1<<62 | 5), x: types.I64(1 << 62), overflow: true, live: true},
-			row{name: "i64 overflowing into a slow path returning a small value", k: 3, a: types.I64(math.MaxInt64 - 300), x: types.I64(7), use: small, overflow: true, live: true},
-			row{name: "i64 overflowing into a slow path returning a small value from an inline start", k: 3, a: types.I64(1<<46 | 5), x: types.I64(1 << 45), use: small, overflow: true, live: true},
+			row{name: "i64 overflowing into a slow path returning a small value", k: 3, a: types.I64(math.MaxInt64 - 300), x: types.I64(7), use: small, overflow: true, refuted: true, live: true},
+			row{name: "i64 overflowing into a slow path returning a small value from an inline start", k: 3, a: types.I64(1<<46 | 5), x: types.I64(1 << 45), use: small, overflow: true, refuted: true, live: true},
 		)
 		for _, tt := range rows {
 			t.Log(tt.name)
@@ -7062,6 +7082,33 @@ func TestWithThreshold(t *testing.T) {
 				require.Zero(t, deopts, tt.name)
 			}
 		}
+	})
+
+	t.Run("returns the cell of a wide i64 an any parameter holds unchanged as threaded does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+
+		// f(a) sums a cast to i64 over 200 steps and returns a, which the
+		// caller compares with the cell it passed.
+		f := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}})
+		f.Locals(types.TypeI32(), types.TypeI64())
+		loop, done := f.Label(), f.Label()
+		f.Bind(loop)
+		f.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 200).Emit(instr.I32_GE_S).BrIf(done)
+		f.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.I64_ADD).Emit(instr.LOCAL_SET, 2)
+		f.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+		f.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		b := instr.NewBuilder()
+		b.Emit(instr.I64_CONST, 1<<60|5).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.LOCAL_GET, 0).Emit(instr.REF_EQ)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+
+		// The entry guard refuses the cell, so the first native run deopts and
+		// the next compile leaves a unpromoted.
+		compareOptimized(t, program.New(code,
+			program.WithConstants(f.MustBuild()),
+			program.WithLocals(types.TypeAny()),
+			program.WithTypes(types.TypeI64())), false, true)
 	})
 
 	t.Run("releases an argument boxed for a borrowed parameter when the callee deopts boxing its result as threaded does", func(t *testing.T) {

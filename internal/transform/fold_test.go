@@ -1018,6 +1018,32 @@ func TestFoldPass_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps a bitwise result inexact when a block numbered before its operand's uses it", func(t *testing.T) {
+		// b0 → b3 → b2 → b1: the inexact entry param reaches b3's param, b2
+		// xors it, and b1, numbered first, xors b2's result.
+		b := ssa.New("f")
+		b0, b1, b2, b3 := b.Block(), b.Block(), b.Block(), b.Block()
+		p := b.Param(b0, ssa.TypeI8)
+		b.Term(b0, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: b3, Args: []ssa.Value{p}}}})
+		q := b.Param(b3, ssa.TypeI8)
+		b.Term(b3, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: b2, Args: []ssa.Value{q}}}})
+		r, c, x := b.Param(b2, ssa.TypeI8), b.Value(ssa.TypeI8), b.Value(ssa.TypeI8)
+		b.Add(b2, ssa.Operation{Op: ssa.OpConst, Const: 1, Results: []ssa.Value{c}})
+		b.Add(b2, ssa.Operation{Op: ssa.OpIntXor, Args: []ssa.Value{r, c}, State: deoptState(b, b2), Results: []ssa.Value{x}})
+		b.Term(b2, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: b1}}})
+		y, test := b.Value(ssa.TypeI8), b.Value(ssa.TypeI1)
+		b.Add(b1, ssa.Operation{Op: ssa.OpIntXor, Args: []ssa.Value{x, c}, State: deoptState(b, b1), Results: []ssa.Value{y}})
+		b.Add(b1, ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Elem: types.KindI8, Index: 1}, Args: []ssa.Value{y}, State: deoptState(b, b1), Results: []ssa.Value{test}})
+		b.Term(b1, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{test}})
+		fn := b.Build()
+		require.NoError(t, ssa.Verify(fn))
+
+		_, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
+
+		require.NoError(t, err)
+		require.Contains(t, ssa.Format(fn), "ref.test")
+	})
+
 	t.Run("folds ref.test of a checked arithmetic result, whose tag is its lane's", func(t *testing.T) {
 		for _, op := range []ssa.Op{ssa.OpIntSAddOvf, ssa.OpIntSSubOvf, ssa.OpIntSMulOvf, ssa.OpIntUAddOvf, ssa.OpIntUSubOvf, ssa.OpIntUMulOvf} {
 			b := ssa.New("f")

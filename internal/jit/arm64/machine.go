@@ -904,11 +904,9 @@ func (m *Machine) compare(a *asm.Assembler, op ssa.Operation, s compile.Site, co
 
 // guard lowers guard.kind: a raw i64 slot word unboxes as threaded borrowI64
 // does, deopting a ref to any other object; a boxed ref word must hold the
-// result's scalar kind inline, or be a wide i64's cell, and deopts otherwise.
-// A heap cell holds a scalar a REF_SET through an alias can change, which
-// threaded ref.cast reads again each time, so a value read once must not stand
-// for it; the exception is a wide i64, the representation of its value, which
-// only an I64 cell outside the inline range holds. X16 and X17 are scratch.
+// result's scalar kind inline, and deopts otherwise. A heap cell has an
+// identity a value read once would lose, and a ref.new cell holds a scalar a
+// REF_SET through an alias can change. X16 and X17 are scratch.
 func (m *Machine) guard(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	src, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
 	if s.Type(op.Args[0]) != ssa.TypeRef {
@@ -919,32 +917,19 @@ func (m *Machine) guard(a *asm.Assembler, op ssa.Operation, s compile.Site) bool
 	if _, ok := cells[k]; !ok {
 		return false
 	}
-	miss := s.Deopt()
+	hit := a.Label()
+	m.tag(a, src, k, hit)
+	a.Emit(target.BLabel(s.Deopt()))
+	a.Bind(hit)
 	switch k {
 	case types.KindI64:
-		m.kind(a, src, k, miss)
-		inline, done := a.Label(), a.Label()
-		a.Emit(target.LSRI(target.X16, src, types.VBits), target.TSTI(target.X16, 1), target.BCondLabel(target.OpBEQ, inline))
-		heap := m.heap(a, src)
-		a.Emit(target.LDR(target.X16, heap, int16(jit.OffsetData)), target.LDR(dst, target.X16, 0))
-		a.Emit(target.LDI(target.X16, 1<<(types.VBits-1))...)
-		a.Emit(target.ADD(target.X16, dst, target.X16), target.LSRI(target.X16, target.X16, types.VBits), target.CBZLabel(target.X16, miss), target.BLabel(done))
-		a.Bind(inline)
 		a.Emit(target.SBFX(dst, src, 0, types.VBits))
-		a.Bind(done)
+	case types.KindF64:
+		a.Emit(target.FMOV(dst, src))
+	case types.KindF32:
+		a.Emit(target.UXTW(target.W16, src), target.FMOV(dst, target.W16))
 	default:
-		hit := a.Label()
-		m.tag(a, src, k, hit)
-		a.Emit(target.BLabel(miss))
-		a.Bind(hit)
-		switch k {
-		case types.KindF64:
-			a.Emit(target.FMOV(dst, src))
-		case types.KindF32:
-			a.Emit(target.UXTW(target.W16, src), target.FMOV(dst, target.W16))
-		default:
-			a.Emit(target.UXTW(dst, src))
-		}
+		a.Emit(target.UXTW(dst, src))
 	}
 	return true
 }
