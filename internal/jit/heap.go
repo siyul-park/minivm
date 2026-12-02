@@ -7,6 +7,22 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
+// HeapOffsets are offsets of unexported storage, taken from reflection.
+// TestHeap_Layout pins every value.
+type HeapOffsets struct {
+	ArrayElems uintptr
+	StructData uintptr
+	MapCtrl    uintptr
+	MapSlots   uintptr
+	MapOrder   uintptr
+	MapPos     uintptr
+	MapMask    uintptr
+	MapShift   uintptr
+	MapSeed    uintptr
+	MapCount   uintptr
+	MapUsed    uintptr
+}
+
 // Offsets and sizes native code reads to interpret a heap object's own Go
 // layout directly: the interpreter heap Context.Heap addresses is
 // []types.Value, one SizeofValue interface word pair per address. Native
@@ -58,39 +74,25 @@ const (
 	MapHash  = 0x9E3779B97F4A7C15
 )
 
-// Offsets of unexported storage, taken from reflection; TestHeap_Layout pins
-// every value.
-var (
-	// OffsetArrayElems is an Array's element slice header.
-	OffsetArrayElems = offset[types.Array]("elems")
-	// OffsetStructData is a Struct's pointer to its first field word; the
-	// fields of its type fix how many follow.
-	OffsetStructData = offset[types.Struct]("data")
+var layout = HeapOffsets{
+	ArrayElems: offset[types.Array]("elems"),
+	StructData: offset[types.Struct]("data"),
+	MapCtrl:    offset[types.Map]("table", "ctrl"),
+	MapSlots:   offset[types.Map]("table", "slots"),
+	MapOrder:   offset[types.Map]("table", "order"),
+	MapPos:     offset[types.Map]("table", "pos"),
+	MapMask:    offset[types.Map]("table", "mask"),
+	MapShift:   offset[types.Map]("table", "shift"),
+	MapSeed:    offset[types.Map]("table", "seed"),
+	MapCount:   offset[types.Map]("table", "count"),
+	MapUsed:    offset[types.Map]("table", "used"),
+}
 
-	// The words of a Map's pointer-free table (types/map.go owns the layout),
-	// which native code reads and writes. Every key kind shares one layout.
-	//
-	// OffsetMapCtrl, OffsetMapSlots, OffsetMapOrder, and OffsetMapPos are the
-	// data words of the control bytes, of the key and value words, of the
-	// insertion order, and of its back-pointers: slot i has its state at
-	// ctrl[i], its key word at slots[2i], and its value word at slots[2i+1];
-	// order[p] is the slot of the p-th insert, and pos[i] the position of slot
-	// i's latest insert.
-	OffsetMapCtrl  = offset[types.Map]("table", "ctrl")
-	OffsetMapSlots = offset[types.Map]("table", "slots")
-	OffsetMapOrder = offset[types.Map]("table", "order")
-	OffsetMapPos   = offset[types.Map]("table", "pos")
-	// OffsetMapMask, OffsetMapShift, and OffsetMapSeed are the hash words: the
-	// hash is (key ^ seed) * MapHash, the home slot is hash >> shift & mask,
-	// and the tag is hash >> (shift-7) & 0x7F.
-	OffsetMapMask  = offset[types.Map]("table", "mask")
-	OffsetMapShift = offset[types.Map]("table", "shift")
-	OffsetMapSeed  = offset[types.Map]("table", "seed")
-	// OffsetMapCount is the live entry count, OffsetMapUsed the order
-	// positions in use, which bounds the slots that are not empty.
-	OffsetMapCount = offset[types.Map]("table", "count")
-	OffsetMapUsed  = offset[types.Map]("table", "used")
-)
+// HeapLayout returns the offsets native code uses to read and write heap
+// storage. The returned copy cannot mutate the package's layout.
+func HeapLayout() HeapOffsets {
+	return layout
+}
 
 // Itab returns the first word of the interface v holds: the runtime
 // itab/type-descriptor word identifying v's concrete type as a types.Value.

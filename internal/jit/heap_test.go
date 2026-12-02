@@ -45,12 +45,18 @@ func TestItab(t *testing.T) {
 }
 
 func TestHeap_Layout(t *testing.T) {
+	t.Run("returns an immutable copy", func(t *testing.T) {
+		got := jit.HeapLayout()
+		got.ArrayElems = 0
+		require.Equal(t, uintptr(8), jit.HeapLayout().ArrayElems)
+	})
+
 	t.Run("pins object headers", func(t *testing.T) {
-		require.Equal(t, uintptr(8), jit.OffsetArrayElems)
+		require.Equal(t, uintptr(8), jit.HeapLayout().ArrayElems)
 		require.Equal(t, unsafe.Offsetof(types.Struct{}.Typ), jit.OffsetStructTyp)
 		require.Equal(t, unsafe.Offsetof(types.Array{}.Typ), jit.OffsetArrayTyp)
 		require.Equal(t, unsafe.Offsetof(types.Function{}.Typ), jit.OffsetFunctionTyp)
-		require.Equal(t, uintptr(8), jit.OffsetStructData)
+		require.Equal(t, uintptr(8), jit.HeapLayout().StructData)
 		require.LessOrEqual(t, unsafe.Sizeof(types.Struct{}), uintptr(64))
 		require.Equal(t, unsafe.Offsetof(types.StructType{}.Fields), jit.OffsetStructTypeFields)
 		require.Equal(t, unsafe.Sizeof(struct{ a, b uintptr }{}), jit.SizeofValue)
@@ -64,15 +70,15 @@ func TestHeap_Layout(t *testing.T) {
 			require.Equal(t, unsafe.Offsetof(types.MapType{}.KeyKind), jit.OffsetMapTypeKinds)
 			require.Equal(t, jit.OffsetMapTypeKinds+1, unsafe.Offsetof(types.MapType{}.ElemKind))
 			require.Equal(t, uintptr(8), jit.OffsetMapZero)
-			require.Equal(t, uintptr(16), jit.OffsetMapCtrl)
-			require.Equal(t, uintptr(40), jit.OffsetMapSlots)
-			require.Equal(t, uintptr(64), jit.OffsetMapOrder)
-			require.Equal(t, uintptr(88), jit.OffsetMapPos)
-			require.Equal(t, uintptr(112), jit.OffsetMapMask)
-			require.Equal(t, uintptr(120), jit.OffsetMapShift)
-			require.Equal(t, uintptr(128), jit.OffsetMapSeed)
-			require.Equal(t, uintptr(136), jit.OffsetMapCount)
-			require.Equal(t, uintptr(144), jit.OffsetMapUsed)
+			require.Equal(t, uintptr(16), jit.HeapLayout().MapCtrl)
+			require.Equal(t, uintptr(40), jit.HeapLayout().MapSlots)
+			require.Equal(t, uintptr(64), jit.HeapLayout().MapOrder)
+			require.Equal(t, uintptr(88), jit.HeapLayout().MapPos)
+			require.Equal(t, uintptr(112), jit.HeapLayout().MapMask)
+			require.Equal(t, uintptr(120), jit.HeapLayout().MapShift)
+			require.Equal(t, uintptr(128), jit.HeapLayout().MapSeed)
+			require.Equal(t, uintptr(136), jit.HeapLayout().MapCount)
+			require.Equal(t, uintptr(144), jit.HeapLayout().MapUsed)
 		})
 
 		t.Run("reads the fields of every key kind's table", func(t *testing.T) {
@@ -87,15 +93,15 @@ func TestHeap_Layout(t *testing.T) {
 				word := func(offset uintptr) uint64 { return *(*uint64)(unsafe.Add(base, offset)) }
 
 				require.Equal(t, uint64(v.FieldByName("Zero").Uint()), word(jit.OffsetMapZero))
-				require.Equal(t, uint64(table.FieldByName("mask").Uint()), word(jit.OffsetMapMask))
-				require.Equal(t, uint64(table.FieldByName("shift").Uint()), word(jit.OffsetMapShift))
-				require.Equal(t, uint64(table.FieldByName("seed").Uint()), word(jit.OffsetMapSeed))
-				require.Equal(t, uint64(table.FieldByName("count").Int()), word(jit.OffsetMapCount))
-				require.Equal(t, uint64(table.FieldByName("used").Int()), word(jit.OffsetMapUsed))
-				require.Equal(t, uint64(table.FieldByName("ctrl").Pointer()), word(jit.OffsetMapCtrl))
-				require.Equal(t, uint64(table.FieldByName("slots").Pointer()), word(jit.OffsetMapSlots))
-				require.Equal(t, uint64(table.FieldByName("order").Pointer()), word(jit.OffsetMapOrder))
-				require.Equal(t, uint64(table.FieldByName("pos").Pointer()), word(jit.OffsetMapPos))
+				require.Equal(t, uint64(table.FieldByName("mask").Uint()), word(jit.HeapLayout().MapMask))
+				require.Equal(t, uint64(table.FieldByName("shift").Uint()), word(jit.HeapLayout().MapShift))
+				require.Equal(t, uint64(table.FieldByName("seed").Uint()), word(jit.HeapLayout().MapSeed))
+				require.Equal(t, uint64(table.FieldByName("count").Int()), word(jit.HeapLayout().MapCount))
+				require.Equal(t, uint64(table.FieldByName("used").Int()), word(jit.HeapLayout().MapUsed))
+				require.Equal(t, uint64(table.FieldByName("ctrl").Pointer()), word(jit.HeapLayout().MapCtrl))
+				require.Equal(t, uint64(table.FieldByName("slots").Pointer()), word(jit.HeapLayout().MapSlots))
+				require.Equal(t, uint64(table.FieldByName("order").Pointer()), word(jit.HeapLayout().MapOrder))
+				require.Equal(t, uint64(table.FieldByName("pos").Pointer()), word(jit.HeapLayout().MapPos))
 			}
 		})
 

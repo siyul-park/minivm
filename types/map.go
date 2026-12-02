@@ -60,6 +60,14 @@ type MapIterator struct {
 	done    bool
 }
 
+// mapProbe is the result of finding a key: hit is its slot or -1, free is
+// the slot an insert may use, and tag and word describe the key's table entry.
+type mapProbe struct {
+	hit, free int
+	tag       byte
+	word      uint64
+}
+
 // table is an open-addressing hash table from a key word to a Boxed value word
 // that remembers insertion order. Native code reaches only its four slices and
 // integer words. Slot i keeps its key at slots[2i], its value at slots[2i+1],
@@ -177,11 +185,11 @@ func (m *Map) Accepts(key Boxed) bool {
 
 // Load returns the value for key, which it borrows, and whether it exists.
 func (m *Map) Load(key Boxed) (Boxed, bool) {
-	hit, _, _, _ := m.find(key)
-	if hit < 0 {
+	probe := m.find(key)
+	if probe.hit < 0 {
 		return 0, false
 	}
-	return Boxed(m.table.slots[2*hit+1]), true
+	return Boxed(m.table.slots[2*probe.hit+1]), true
 }
 
 // Store takes key and value. A hit replaces the value, keeps the entry's first
@@ -198,14 +206,14 @@ func (m *Map) Swap(key, value Boxed) (Boxed, bool) {
 	if uint64(key)>>VBits == refTag {
 		key = m.own(key)
 	}
-	hit, free, tag, word := m.find(key)
-	if hit < 0 {
-		m.insert(free, tag, word, value)
+	probe := m.find(key)
+	if probe.hit < 0 {
+		m.insert(probe.free, probe.tag, probe.word, value)
 		return 0, false
 	}
 	slots := m.table.slots
-	previous := Boxed(slots[2*hit+1])
-	slots[2*hit+1] = uint64(value)
+	previous := Boxed(slots[2*probe.hit+1])
+	slots[2*probe.hit+1] = uint64(value)
 	m.drop(key, 0)
 	return previous, true
 }
@@ -213,13 +221,13 @@ func (m *Map) Swap(key, value Boxed) (Boxed, bool) {
 // LoadAndDelete removes key, which it borrows, and returns its value, which
 // moves to the caller. It releases the stored key.
 func (m *Map) LoadAndDelete(key Boxed) (Boxed, bool) {
-	hit, _, _, _ := m.find(key)
-	if hit < 0 {
+	probe := m.find(key)
+	if probe.hit < 0 {
 		return 0, false
 	}
 	t := &m.table
-	stored, value := Boxed(t.slots[2*hit]), Boxed(t.slots[2*hit+1])
-	t.ctrl[hit] = slotDead
+	stored, value := Boxed(t.slots[2*probe.hit]), Boxed(t.slots[2*probe.hit+1])
+	t.ctrl[probe.hit] = slotDead
 	t.count--
 	m.drop(stored, 0)
 	return value, true
@@ -227,13 +235,13 @@ func (m *Map) LoadAndDelete(key Boxed) (Boxed, bool) {
 
 // Delete removes key, which it borrows, and releases the stored key and value.
 func (m *Map) Delete(key Boxed) {
-	hit, _, _, _ := m.find(key)
-	if hit < 0 {
+	probe := m.find(key)
+	if probe.hit < 0 {
 		return
 	}
 	t := &m.table
-	stored, value := Boxed(t.slots[2*hit]), Boxed(t.slots[2*hit+1])
-	t.ctrl[hit] = slotDead
+	stored, value := Boxed(t.slots[2*probe.hit]), Boxed(t.slots[2*probe.hit+1])
+	t.ctrl[probe.hit] = slotDead
 	t.count--
 	m.drop(stored, value)
 }
@@ -510,9 +518,12 @@ func (m *Map) release(key, value Boxed) {
 // first tombstone on the probe or else the empty slot that ended it; and the
 // control byte and table word of key. A NaN key never hits; it probes from the
 // home of the position an insert would give it.
-func (m *Map) find(key Boxed) (hit, free int, tag byte, word uint64) {
+func (m *Map) find(key Boxed) mapProbe {
 	match := matchWord
 	var base uint64
+	var free int
+	var tag byte
+	var word uint64
 	switch m.Typ.KeyKind {
 	case KindI1:
 		word = min(uint64(key)&VMask, 1)
@@ -547,7 +558,7 @@ func (m *Map) find(key Boxed) (hit, free int, tag byte, word uint64) {
 			if free < 0 {
 				free = int(i)
 			}
-			return -1, free, tag, word
+			return mapProbe{hit: -1, free: free, tag: tag, word: word}
 		case slotDead:
 			if free < 0 {
 				free = int(i)
@@ -556,10 +567,10 @@ func (m *Map) find(key Boxed) (hit, free int, tag byte, word uint64) {
 			slot := t.slots[2*i]
 			if slot == word {
 				if match != matchNone {
-					return int(i), -1, tag, word
+					return mapProbe{hit: int(i), free: -1, tag: tag, word: word}
 				}
 			} else if match == matchContent && m.equal(slot, word) {
-				return int(i), -1, tag, word
+				return mapProbe{hit: int(i), free: -1, tag: tag, word: word}
 			}
 		}
 		i = (i + 1) & t.mask

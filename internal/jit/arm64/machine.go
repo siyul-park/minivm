@@ -1265,7 +1265,7 @@ func (m *Machine) structGet(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 
 	data := m.container(a, s.Reg(op.Args[0]))
 	at := address{base: m.vreg()}
-	a.Emit(target.LDR(at.base, data, int16(jit.OffsetStructData)))
+	a.Emit(target.LDR(at.base, data, int16(jit.HeapLayout().StructData)))
 	if c, ok := s.Const(op.Args[1]); ok && int32(c) >= 0 && int(int32(c))*8/size <= imm12 {
 		at.offset = int16(c * 8)
 	} else {
@@ -1313,7 +1313,7 @@ func (m *Machine) structSet(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 	a.Emit(target.CMPI(target.X16, uint16(kind)), target.BCondLabel(target.OpBNE, s.Deopt()))
 
 	base := m.vreg()
-	a.Emit(target.LDR(base, data, int16(jit.OffsetStructData)))
+	a.Emit(target.LDR(base, data, int16(jit.HeapLayout().StructData)))
 	off := m.offset(a, base, idx, 3)
 
 	val := field(a, s, op.Args[2])
@@ -1334,7 +1334,7 @@ func (m *Machine) mapLen(a *asm.Assembler, op ssa.Operation, s compile.Site) boo
 		return false
 	}
 	data := m.container(a, s.Reg(op.Args[0]))
-	a.Emit(target.LDR(s.Reg(op.Results[0]), data, int16(jit.OffsetMapCount)))
+	a.Emit(target.LDR(s.Reg(op.Results[0]), data, int16(jit.HeapLayout().MapCount)))
 	return true
 }
 
@@ -1430,17 +1430,17 @@ func (m *Machine) mapSet(a *asm.Assembler, op ssa.Operation, s compile.Site) boo
 	used, want, limit, order, pos, count := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
 	a.Emit(
 		// (used+1)*4 > (mask+1)*3 is the order's capacity, at which Map.insert rehashes.
-		target.LDR(used, data, int16(jit.OffsetMapUsed)), target.ADDI(want, used, 1), target.LSLI(want, want, 2),
+		target.LDR(used, data, int16(jit.HeapLayout().MapUsed)), target.ADDI(want, used, 1), target.LSLI(want, want, 2),
 		target.ADDI(limit, t.mask, 1), target.LSLI(target.X16, limit, 1), target.ADD(limit, limit, target.X16),
 		target.CMP(want, limit), target.BCondLabel(target.OpBGT, exit),
 		target.CMPI(free, 0), target.CSEL(index, free, index, target.CondGE),
 		target.STRBR(tag, t.ctrl, index),
 		target.LSLI(slot, index, 4), target.ADD(slot, t.slots, slot),
 		target.STR(k.word, slot, 0), target.STR(word, slot, 8),
-		target.LDR(order, data, int16(jit.OffsetMapOrder)), target.STRWR(index, order, used),
-		target.LDR(pos, data, int16(jit.OffsetMapPos)), target.STRWR(used, pos, index),
-		target.ADDI(used, used, 1), target.STR(used, data, int16(jit.OffsetMapUsed)),
-		target.LDR(count, data, int16(jit.OffsetMapCount)), target.ADDI(count, count, 1), target.STR(count, data, int16(jit.OffsetMapCount)),
+		target.LDR(order, data, int16(jit.HeapLayout().MapOrder)), target.STRWR(index, order, used),
+		target.LDR(pos, data, int16(jit.HeapLayout().MapPos)), target.STRWR(used, pos, index),
+		target.ADDI(used, used, 1), target.STR(used, data, int16(jit.HeapLayout().MapUsed)),
+		target.LDR(count, data, int16(jit.HeapLayout().MapCount)), target.ADDI(count, count, 1), target.STR(count, data, int16(jit.HeapLayout().MapCount)),
 	)
 	if s.Type(op.Args[1]).Kind() == types.KindRef {
 		m.retain(a, k.word)
@@ -1495,7 +1495,7 @@ func (m *Machine) mapDelete(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 	a.Emit(target.LDI(state, jit.SlotDead)...)
 	a.Emit(
 		target.STRBR(state, t.ctrl, index),
-		target.LDR(count, data, int16(jit.OffsetMapCount)), target.SUBI(count, count, 1), target.STR(count, data, int16(jit.OffsetMapCount)),
+		target.LDR(count, data, int16(jit.HeapLayout().MapCount)), target.SUBI(count, count, 1), target.STR(count, data, int16(jit.HeapLayout().MapCount)),
 	)
 	if shape.Key == types.KindRef || (shape.Key == types.KindAny && s.Type(op.Args[1]).Kind() == types.KindRef) {
 		stored := m.vreg()
@@ -1763,9 +1763,9 @@ func (m *Machine) hash(a *asm.Assembler, ptr, size asm.VReg) asm.VReg {
 func (m *Machine) table(a *asm.Assembler, data asm.VReg) table {
 	t := table{data: data, ctrl: m.vreg(), slots: m.vreg(), mask: m.vreg()}
 	a.Emit(
-		target.LDR(t.ctrl, data, int16(jit.OffsetMapCtrl)),
-		target.LDR(t.slots, data, int16(jit.OffsetMapSlots)),
-		target.LDR(t.mask, data, int16(jit.OffsetMapMask)),
+		target.LDR(t.ctrl, data, int16(jit.HeapLayout().MapCtrl)),
+		target.LDR(t.slots, data, int16(jit.HeapLayout().MapSlots)),
+		target.LDR(t.mask, data, int16(jit.HeapLayout().MapMask)),
 	)
 	return t
 }
@@ -1775,11 +1775,11 @@ func (m *Machine) table(a *asm.Assembler, data asm.VReg) table {
 // the control byte SlotFull with the seven hash bits below the slot's.
 func (m *Machine) home(a *asm.Assembler, t table, k key) (index, tag asm.VReg) {
 	index, tag = m.vreg(), m.vreg()
-	a.Emit(target.LDR(target.X16, t.data, int16(jit.OffsetMapSeed)), target.EOR(tag, k.base, target.X16))
+	a.Emit(target.LDR(target.X16, t.data, int16(jit.HeapLayout().MapSeed)), target.EOR(tag, k.base, target.X16))
 	a.Emit(target.LDI(target.X17, jit.MapHash)...)
 	a.Emit(
 		target.MUL(tag, tag, target.X17),
-		target.LDR(target.X16, t.data, int16(jit.OffsetMapShift)),
+		target.LDR(target.X16, t.data, int16(jit.HeapLayout().MapShift)),
 		target.LSR(index, tag, target.X16),
 		target.AND(index, index, t.mask),
 		target.SUBI(target.X16, target.X16, 7),
@@ -1916,7 +1916,7 @@ func (m *Machine) elements(a *asm.Assembler, s compile.Site, v ssa.Value, shape 
 	}
 	header := m.container(a, s.Reg(v))
 	if shape.Elem == types.KindRef {
-		a.Emit(target.ADDI(header, header, uint16(jit.OffsetArrayElems)))
+		a.Emit(target.ADDI(header, header, uint16(jit.HeapLayout().ArrayElems)))
 	}
 	ptr, ln = m.vreg(), m.vreg()
 	a.Emit(target.LDR(ptr, header, 0))
