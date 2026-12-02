@@ -193,7 +193,7 @@ func TestUnmarshal(t *testing.T) {
 	require.Equal(t, insts, actual)
 }
 
-func TestHas(t *testing.T) {
+func TestContains(t *testing.T) {
 	code := instr.Marshal([]instr.Instruction{
 		instr.MustNew(instr.I32_CONST, 1),
 		instr.MustNew(instr.I32_CONST, 2),
@@ -212,7 +212,7 @@ func TestHas(t *testing.T) {
 		{name: "empty", opcode: instr.I32_CONST},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, instr.Has(tc.code, tc.opcode))
+			require.Equal(t, tc.want, instr.Contains(tc.code, tc.opcode))
 		})
 	}
 }

@@ -76,9 +76,9 @@ func Unmarshal(code []byte) []Instruction {
 	return instrs
 }
 
-// Has reports whether code contains an instruction with the given opcode.
+// Contains reports whether code contains an instruction with the given opcode.
 // Code must contain complete instructions.
-func Has(code []byte, opcode Opcode) bool {
+func Contains(code []byte, opcode Opcode) bool {
 	found := false
 	ForEach(code, func(_ int, inst Instruction) bool {
 		if inst.Opcode() == opcode {
