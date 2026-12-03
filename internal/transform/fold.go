@@ -184,16 +184,17 @@ func collapse(r *rebuilder, constants map[ssa.Value]uint64, t ssa.Terminator) (s
 // first operand's threaded tag is its type's kind (see exactness).
 func fold(r *rebuilder, id int, exact bool, constants map[ssa.Value]uint64, computed map[ssa.Value]bool, compares map[ssa.Value]ssa.Operation, operation ssa.Operation) (ssa.Operation, bool) {
 	// A ref.test or ref.cast of a value that is already a scalar of a known tag
-	// folds as threaded decides them for a word that is no ref: ref.test is
-	// whether the named type's kind is the value's kind, and ref.cast of that
-	// kind is the value itself. A value whose tag is not known keeps both, and
-	// a cast to another kind keeps its trap.
+	// folds as threaded decides them for a word that is no ref: the word casts
+	// to its own scalar type, and to any, and to no other type. ref.test is
+	// that decision, and ref.cast to the word's own scalar type is the value
+	// itself. A value whose tag is not known keeps both, and a cast to another
+	// type keeps its trap.
 	if exact && (operation.Op == ssa.OpRefTest || operation.Op == ssa.OpRefCast) {
 		if t := r.builder.Type(operation.Args[0]); t != ssa.TypeRef && t != ssa.TypeState {
-			same := operation.Shape.Elem == t.Kind()
+			same := operation.Shape.Form == ssa.FormNone && operation.Shape.Elem == t.Kind()
 			if operation.Op == ssa.OpRefTest {
 				w := uint64(0)
-				if same {
+				if same || operation.Shape.Form == ssa.FormAny {
 					w = 1
 				}
 				return ssa.Operation{Op: ssa.OpConst, Const: w, Results: operation.Results}, true

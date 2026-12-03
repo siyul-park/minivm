@@ -3221,9 +3221,11 @@ func TestMachine_Lower(t *testing.T) {
 			lower: true,
 		},
 		{
-			name: "ref.test of any is left to the interpreter, which tells null from every other word",
-			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1},
-			op:   ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Form: ssa.FormAny, Elem: types.KindRef, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			name:  "ref.test of any is 1 for every word, as the cast to any is",
+			regs:  regs{1: ssa.TypeRef, 2: ssa.TypeI1},
+			op:    ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Form: ssa.FormAny, Elem: types.KindRef, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			rows:  target.LDI(reg(ssa.TypeI1, 2), 1),
+			lower: true,
 		},
 		{
 			name: "ref.castable declines a reference type it does not recognize",

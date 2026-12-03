@@ -133,9 +133,9 @@ func refSet() jen.Code {
 		next())
 }
 
-// refTest lowers ref.test. Fused behind a dup it hands its branch a raw condition: the exact test
-// of the operand, which the dup's retain and the test's release would leave untouched. It binds
-// typ for the steps its br_if absorbs.
+// refTest lowers ref.test: whether ref.cast of the type would not trap. Fused behind a dup it
+// hands its branch a raw condition, which the dup's retain and the test's release would leave
+// untouched. It binds typ for the steps its br_if absorbs.
 func refTest(state *state, current step) (value, error) {
 	if state.standalone {
 		body := append([]jen.Code{underflow(1), jen.Id("val").Op(":=").Add(top(1))}, test()...)
@@ -168,8 +168,9 @@ func refTest(state *state, current step) (value, error) {
 // refCast lowers ref.cast: it traps unless the operand is of the type, and
 // leaves the operand a reference. A cast to a scalar type yields the value
 // instead: a heap cell is unboxed and released, except a wide i64, which is a
-// heap cell as a value. Absorbed by a br_if edge it takes the type an earlier ref.test bound and
-// leaves the frame to its edge.
+// heap cell as a value. Absorbed by a br_if edge it follows the ref.test of the same type, which
+// decided the cast already: it only unboxes, using the type that test bound, and leaves the frame
+// to its edge.
 func refCast(state *state, current step) (value, error) {
 	unboxed := func(typ jen.Code) jen.Code {
 		return jen.Id("unboxed").Op(":=").Add(typ).Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef")
@@ -182,8 +183,11 @@ func refCast(state *state, current step) (value, error) {
 		if state.typ == nil {
 			return value{}, fmt.Errorf("%s needs the type an earlier ref.test bound", instr.TypeOf(current.op).Mnemonic)
 		}
-		// The block keeps typ and val clear of the test's.
-		body := jen.Block(append([]jen.Code{jen.Id("typ").Op(":=").Add(state.typ)}, run...)...)
+		body := jen.If(jen.Id("unboxed").Op("&&").Add(top(1)).Dot("Kind").Call().Op("==").Qual(typesPkg, "KindRef")).Block(
+			jen.Id("addr").Op(":=").Add(top(1)).Dot("Ref").Call(),
+			jen.Id("ref").Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id("addr")),
+			cell(replace),
+		)
 		return value{op: current.op, head: current.op, compile: []jen.Code{unboxed(state.typ)}, body: []jen.Code{body}}, nil
 	}
 	return value{op: current.op, head: current.op, handler: typeAt(
@@ -249,21 +253,11 @@ func callout(name string, body ...jen.Code) jen.Code {
 	}, body...)...)
 }
 
-// test declares cond as whether the operand val is exactly of typ.
+// test declares cond as whether the operand val casts to typ: whether cast would not miss.
 func test() []jen.Code {
 	return []jen.Code{
-		jen.Var().Id("cond").Qual(typesPkg, "Boxed"),
-		jen.Switch(jen.Id("kind").Op(":=").Id("val").Dot("Kind").Call(), jen.Id("kind")).Block(jen.Case(jen.Qual(typesPkg, "KindRef")).Block(jen.Id("ref").Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id("val").Dot("Ref").Call()),
-			jen.Id("cond").Op("=").Qual(typesPkg, "BoxI1").Call(jen.Id("typ").Dot("Equals").Call(jen.Id("ref").Dot("Type").Call()))),
-			jen.Default().Block(jen.Id("cond").Op("=").Qual(typesPkg, "BoxI1").Call(jen.Id("typ").Dot("Kind").Call().Op("==").Id("kind"))))}
-}
-
-// replace replaces the operand with the scalar box of the heap cell ref it
-// names and releases the cell.
-func replace(box jen.Code) []jen.Code {
-	return []jen.Code{
-		top(1).Op("=").Add(box),
-		jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("addr")),
+		jen.Id("cond").Op(":=").Qual(typesPkg, "BoxI1").Call(jen.Lit(true)),
+		cast(nil, jen.Id("cond").Op("=").Qual(typesPkg, "BoxI1").Call(jen.Lit(false))),
 	}
 }
 
@@ -277,12 +271,26 @@ func cast(into func(box jen.Code) []jen.Code, miss ...jen.Code) jen.Code {
 		jen.If(jen.Op("!").Id("typ").Dot("Cast").Call(jen.Id("ref").Dot("Type").Call())).Block(miss...),
 	}
 	if into != nil {
-		hit = append(hit, jen.If(jen.Id("unboxed")).Block(
-			jen.If(jen.List(jen.Id("wide"), jen.Id("ok")).Op(":=").Id("ref").Assert(jen.Qual(typesPkg, "I64")), jen.Op("!").Id("ok").Op("||").Qual(typesPkg, "IsBoxable").Call(jen.Int64().Call(jen.Id("wide")))).Block(
-				into(jen.Id("i").Dot("box").Call(jen.Id("ref")))...)))
+		hit = append(hit, jen.If(jen.Id("unboxed")).Block(cell(into)))
 	}
 	return jen.Switch(jen.Id("kind").Op(":=").Id("val").Dot("Kind").Call(), jen.Id("kind")).Block(jen.Case(jen.Qual(typesPkg, "KindRef")).Block(hit...),
 		jen.Default().Block(jen.If(jen.Op("!").Id("typ").Dot("Cast").Call(jen.Id("val").Dot("Type").Call())).Block(miss...)))
+}
+
+// cell runs into with the box of the scalar heap cell ref, which a cast to a scalar type yields
+// as the value, unless it is a wide i64: that is a heap cell as a value.
+func cell(into func(box jen.Code) []jen.Code) jen.Code {
+	return jen.If(jen.List(jen.Id("wide"), jen.Id("ok")).Op(":=").Id("ref").Assert(jen.Qual(typesPkg, "I64")), jen.Op("!").Id("ok").Op("||").Qual(typesPkg, "IsBoxable").Call(jen.Int64().Call(jen.Id("wide")))).Block(
+		into(jen.Id("i").Dot("box").Call(jen.Id("ref")))...)
+}
+
+// replace replaces the operand with the scalar box of the heap cell ref it
+// names and releases the cell.
+func replace(box jen.Code) []jen.Code {
+	return []jen.Code{
+		top(1).Op("=").Add(box),
+		jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("addr")),
+	}
 }
 
 // refCompare lowers the identity comparison rel of two references, which it

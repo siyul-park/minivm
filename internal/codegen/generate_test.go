@@ -141,6 +141,23 @@ func TestGenerate(t *testing.T) {
 			`instr\.ParseU16\(c\.code, start\+8\+v\d+\) == instr\.ParseU16\(c\.code, start\+2\)\) \{\s+return nil\s+\}`, data)
 	})
 
+	t.Run("absorbs a ref.cast as its unboxing alone", func(t *testing.T) {
+		// A passed ref.test is the cast rule, so the absorbed cast has no type check or trap
+		// of its own: each such matcher tests the operand once and never panics a mismatch.
+		matchers := regexp.MustCompile(`(?s)func fuseDup\d+\(c \*threader, start int\) func\(\*Interpreter\) \{.*?\n\}\n`).FindAllString(string(files[0].Data), -1)
+		fused := 0
+		for _, matcher := range matchers {
+			if !regexp.MustCompile(`== instr\.REF_CAST`).MatchString(matcher) {
+				continue
+			}
+			fused++
+			// The test casts a reference and a word that is none, in each of the matcher's two closures.
+			require.Len(t, regexp.MustCompile(`\.Cast\(`).FindAllString(matcher, -1), 4)
+			require.NotContains(t, matcher, "ErrTypeMismatch")
+		}
+		require.Equal(t, 2, fused)
+	})
+
 	t.Run("deterministic", func(t *testing.T) {
 		second, err := codegen.Generate()
 		require.NoError(t, err)

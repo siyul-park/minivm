@@ -1545,16 +1545,8 @@ func local(t ssa.Type) (types.Type, bool) {
 }
 
 // tests reports whether operation is a type test that a branch on it fuses
-// with the cast it guards: BR_ON_CAST_FAIL tests by the cast rule, which an
-// exact ref.test equals for every target but a struct, which a struct that
-// extends it casts to, and any, to which every value casts.
+// with the cast it guards: ref.test and ref.castable both decide by the cast
+// rule that BR_ON_CAST_FAIL does.
 func tests(operation ssa.Operation) bool {
-	switch operation.Op {
-	case ssa.OpRefCastable:
-		return true
-	case ssa.OpRefTest:
-		return operation.Shape.Form != ssa.FormStruct && operation.Shape.Form != ssa.FormAny
-	default:
-		return false
-	}
+	return operation.Op == ssa.OpRefTest || operation.Op == ssa.OpRefCastable
 }

@@ -6529,9 +6529,10 @@ func TestWithThreshold(t *testing.T) {
 		c.target = types.TypeAny()
 		t.Run(fmt.Sprintf("ref.test of %s against any agrees natively with threaded", c.name), func(t *testing.T) {
 			testenv.MustHaveJIT(t)
-			compareNative(t, castProgramOf(t, c, func(b *instr.Builder) {
+			exits := compareNative(t, castProgramOf(t, c, func(b *instr.Builder) {
 				b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 6)
 			}))
+			require.Zero(t, exits["bridge"])
 		})
 	}
 
@@ -12946,8 +12947,8 @@ func TestInterpreter_Run(t *testing.T) {
 	rec := types.NewStructType(types.NewStructField(types.TypeI32()))
 	arr := types.NewArrayType(types.TypeI32())
 	sub := types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI32()))
-	all := append(slices.Clone(scalars), rec, arr, sub)
-	names := []string{"i1", "i8", "i32", "i64", "f32", "f64", "struct", "array"}
+	all := append(slices.Clone(scalars), rec, arr, types.TypeAny(), sub)
+	names := []string{"i1", "i8", "i32", "i64", "f32", "f64", "struct", "array", "any"}
 	cell := func(load func(b *instr.Builder)) func(b *instr.Builder) {
 		return func(b *instr.Builder) { load(b); b.Emit(instr.REF_NEW) }
 	}
@@ -12969,6 +12970,7 @@ func TestInterpreter_Run(t *testing.T) {
 		{"string", func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }},
 		{"null", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }},
 		{"struct", func(b *instr.Builder) { b.Emit(instr.STRUCT_NEW_DEFAULT, 6) }},
+		{"struct extending the target", func(b *instr.Builder) { b.Emit(instr.STRUCT_NEW_DEFAULT, 9) }},
 		{"array", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 7) }},
 	}
 	// exec executes prog under opts and returns its value and heap ref counts.
@@ -13018,14 +13020,8 @@ func TestInterpreter_Run(t *testing.T) {
 				b.Bind(join)
 			}},
 		}
-		// A struct that extends the target casts to it but is not exactly of it, so
-		// the test misses where br_on_cast_fail hits.
-		extending := struct {
-			name string
-			load func(b *instr.Builder)
-		}{"struct extending the target", func(b *instr.Builder) { b.Emit(instr.STRUCT_NEW_DEFAULT, 8) }}
 		for _, shape := range shapes {
-			for _, v := range append(slices.Clone(loads), extending) {
+			for _, v := range loads {
 				for k, name := range names {
 					t.Run("fused "+shape.name+" matches exact execution for "+v.name+" as "+name, func(t *testing.T) {
 						build := func(b *instr.Builder) {
@@ -13039,6 +13035,74 @@ func TestInterpreter_Run(t *testing.T) {
 					})
 				}
 			}
+		}
+
+		// The test is the cast rule: it is true exactly when the cast would not trap,
+		// so the sequence is br_on_cast_fail, whose miss edge carries the operand.
+		for _, v := range loads {
+			for k, name := range names {
+				t.Run("ref.test of "+v.name+" as "+name+" is true exactly when ref.cast succeeds", func(t *testing.T) {
+					cast := func(opts ...interp.Option) error {
+						b := instr.NewBuilder()
+						v.load(b)
+						b.Emit(instr.REF_CAST, uint64(k))
+						insts, err := b.Assemble()
+						require.NoError(t, err)
+						vm := interp.MustNew(program.New(insts, program.WithConstants(types.String("x")), program.WithTypes(all...)), opts...)
+						defer vm.Close()
+						return vm.Run(context.Background())
+					}
+					want := types.I1(cast(interp.WithTick(1)) == nil)
+					for _, opts := range [][]interp.Option{{interp.WithTick(1)}, {interp.WithThreshold(-1)}} {
+						got, _ := exec(t, opts, func(b *instr.Builder) {
+							v.load(b)
+							b.Emit(instr.REF_TEST, uint64(k))
+						})
+						require.Equal(t, want, got)
+					}
+				})
+				t.Run("fused miss branch matches br_on_cast_fail for "+v.name+" as "+name, func(t *testing.T) {
+					want, wantCounts := run(t, func(b *instr.Builder) {
+						miss, join := b.Label(), b.Label()
+						v.load(b)
+						b.BrOnCastFail(uint64(k), miss)
+						fold(b, k, 0)
+						b.Br(join)
+						b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 99).Bind(join)
+					})
+					got, gotCounts := run(t, func(b *instr.Builder) {
+						v.load(b)
+						shapes[0].build(b, k)
+					})
+					requireEqualValue(t, want, got)
+					require.Equal(t, wantCounts, gotCounts)
+				})
+			}
+		}
+
+		// The cast rule's two widenings over an exact type test, as plain facts.
+		for _, tt := range []struct {
+			name string
+			load func(b *instr.Builder)
+			typ  int
+			want bool
+		}{
+			{"a struct that extends the type", func(b *instr.Builder) { b.Emit(instr.STRUCT_NEW_DEFAULT, 9) }, 6, true},
+			{"a struct to a type that extends it", func(b *instr.Builder) { b.Emit(instr.STRUCT_NEW_DEFAULT, 6) }, 9, false},
+			{"null to any", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, 8, true},
+			{"an i32 to any", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }, 8, true},
+			{"a struct to any", func(b *instr.Builder) { b.Emit(instr.STRUCT_NEW_DEFAULT, 6) }, 8, true},
+			{"an i32 to i64", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }, 3, false},
+		} {
+			t.Run("ref.test of "+tt.name, func(t *testing.T) {
+				for _, opts := range [][]interp.Option{{interp.WithTick(1)}, {interp.WithThreshold(-1)}} {
+					got, _ := exec(t, opts, func(b *instr.Builder) {
+						tt.load(b)
+						b.Emit(instr.REF_TEST, uint64(tt.typ))
+					})
+					require.Equal(t, types.I1(tt.want), got)
+				}
+			})
 		}
 
 		// A run of casts is one dispatch each: hooks fire per tick, so the fused

@@ -52,13 +52,18 @@ func fuseDup0(c *threader, start int) func(*Interpreter) {
 				}
 				v1 := i.stack[i.sp-1]
 				v4 := v1
-				var v5 types.Boxed
+				v5 := types.BoxI1(true)
 				switch v0 := v4.Kind(); v0 {
 				case types.KindRef:
-					v0 := i.heap.At(v4.Ref())
-					v5 = types.BoxI1(v2.Equals(v0.Type()))
+					v0 := v4.Ref()
+					v1 := i.heap.At(v0)
+					if !v2.Cast(v1.Type()) {
+						v5 = types.BoxI1(false)
+					}
 				default:
-					v5 = types.BoxI1(v2.Kind() == v0)
+					if !v2.Cast(v4.Type()) {
+						v5 = types.BoxI1(false)
+					}
 				}
 				if !(v5.Bool()) {
 					v1 := i.fr
@@ -71,26 +76,12 @@ func fuseDup0(c *threader, start int) func(*Interpreter) {
 					}
 					return
 				}
-				{
-					v0 := v2
-					v1 := i.stack[i.sp-1]
-					switch v2 := v1.Kind(); v2 {
-					case types.KindRef:
-						v2 := v1.Ref()
-						v4 := i.heap.At(v2)
-						if !v0.Cast(v4.Type()) {
-							panic(ErrTypeMismatch)
-						}
-						if v3 {
-							if v0, v1 := v4.(types.I64); !v1 || types.IsBoxable(int64(v0)) {
-								i.stack[i.sp-1] = i.box(v4)
-								i.heap.Dec(v2)
-							}
-						}
-					default:
-						if !v0.Cast(v1.Type()) {
-							panic(ErrTypeMismatch)
-						}
+				if v3 && i.stack[i.sp-1].Kind() == types.KindRef {
+					v0 := i.stack[i.sp-1].Ref()
+					v1 := i.heap.At(v0)
+					if v2, v3 := v1.(types.I64); !v3 || types.IsBoxable(int64(v2)) {
+						i.stack[i.sp-1] = i.box(v1)
+						i.heap.Dec(v0)
 					}
 				}
 				i.fr.ip += 11
@@ -105,39 +96,30 @@ func fuseDup0(c *threader, start int) func(*Interpreter) {
 			}
 			v1 := i.stack[i.sp-1]
 			v4 := v1
-			var v5 types.Boxed
+			v5 := types.BoxI1(true)
 			switch v0 := v4.Kind(); v0 {
 			case types.KindRef:
-				v0 := i.heap.At(v4.Ref())
-				v5 = types.BoxI1(v2.Equals(v0.Type()))
+				v0 := v4.Ref()
+				v1 := i.heap.At(v0)
+				if !v2.Cast(v1.Type()) {
+					v5 = types.BoxI1(false)
+				}
 			default:
-				v5 = types.BoxI1(v2.Kind() == v0)
+				if !v2.Cast(v4.Type()) {
+					v5 = types.BoxI1(false)
+				}
 			}
 			if !(v5.Bool()) {
 				v1 := i.fr
 				v1.ip += v0 + 8
 				return
 			}
-			{
-				v0 := v2
-				v1 := i.stack[i.sp-1]
-				switch v2 := v1.Kind(); v2 {
-				case types.KindRef:
-					v2 := v1.Ref()
-					v4 := i.heap.At(v2)
-					if !v0.Cast(v4.Type()) {
-						panic(ErrTypeMismatch)
-					}
-					if v3 {
-						if v0, v1 := v4.(types.I64); !v1 || types.IsBoxable(int64(v0)) {
-							i.stack[i.sp-1] = i.box(v4)
-							i.heap.Dec(v2)
-						}
-					}
-				default:
-					if !v0.Cast(v1.Type()) {
-						panic(ErrTypeMismatch)
-					}
+			if v3 && i.stack[i.sp-1].Kind() == types.KindRef {
+				v0 := i.stack[i.sp-1].Ref()
+				v1 := i.heap.At(v0)
+				if v2, v3 := v1.(types.I64); !v3 || types.IsBoxable(int64(v2)) {
+					i.stack[i.sp-1] = i.box(v1)
+					i.heap.Dec(v0)
 				}
 			}
 			i.fr.ip += 11
@@ -173,13 +155,18 @@ func fuseDup1(c *threader, start int) func(*Interpreter) {
 				}
 				v1 := i.stack[i.sp-1]
 				v4 := v1
-				var v5 types.Boxed
+				v5 := types.BoxI1(true)
 				switch v0 := v4.Kind(); v0 {
 				case types.KindRef:
-					v0 := i.heap.At(v4.Ref())
-					v5 = types.BoxI1(v2.Equals(v0.Type()))
+					v0 := v4.Ref()
+					v1 := i.heap.At(v0)
+					if !v2.Cast(v1.Type()) {
+						v5 = types.BoxI1(false)
+					}
 				default:
-					v5 = types.BoxI1(v2.Kind() == v0)
+					if !v2.Cast(v4.Type()) {
+						v5 = types.BoxI1(false)
+					}
 				}
 				if v5.Bool() {
 					v1 := i.fr
@@ -191,26 +178,12 @@ func fuseDup1(c *threader, start int) func(*Interpreter) {
 						}
 					}
 					if v1.ip != park {
-						{
-							v0 := v2
-							v1 := i.stack[i.sp-1]
-							switch v2 := v1.Kind(); v2 {
-							case types.KindRef:
-								v2 := v1.Ref()
-								v4 := i.heap.At(v2)
-								if !v0.Cast(v4.Type()) {
-									panic(ErrTypeMismatch)
-								}
-								if v3 {
-									if v0, v1 := v4.(types.I64); !v1 || types.IsBoxable(int64(v0)) {
-										i.stack[i.sp-1] = i.box(v4)
-										i.heap.Dec(v2)
-									}
-								}
-							default:
-								if !v0.Cast(v1.Type()) {
-									panic(ErrTypeMismatch)
-								}
+						if v3 && i.stack[i.sp-1].Kind() == types.KindRef {
+							v0 := i.stack[i.sp-1].Ref()
+							v1 := i.heap.At(v0)
+							if v2, v3 := v1.(types.I64); !v3 || types.IsBoxable(int64(v2)) {
+								i.stack[i.sp-1] = i.box(v1)
+								i.heap.Dec(v0)
 							}
 						}
 						v1.ip += 3
@@ -229,39 +202,30 @@ func fuseDup1(c *threader, start int) func(*Interpreter) {
 			}
 			v1 := i.stack[i.sp-1]
 			v4 := v1
-			var v5 types.Boxed
+			v5 := types.BoxI1(true)
 			switch v0 := v4.Kind(); v0 {
 			case types.KindRef:
-				v0 := i.heap.At(v4.Ref())
-				v5 = types.BoxI1(v2.Equals(v0.Type()))
+				v0 := v4.Ref()
+				v1 := i.heap.At(v0)
+				if !v2.Cast(v1.Type()) {
+					v5 = types.BoxI1(false)
+				}
 			default:
-				v5 = types.BoxI1(v2.Kind() == v0)
+				if !v2.Cast(v4.Type()) {
+					v5 = types.BoxI1(false)
+				}
 			}
 			if v5.Bool() {
-				{
-					v0 := v2
-					v1 := i.stack[i.sp-1]
-					switch v2 := v1.Kind(); v2 {
-					case types.KindRef:
-						v2 := v1.Ref()
-						v4 := i.heap.At(v2)
-						if !v0.Cast(v4.Type()) {
-							panic(ErrTypeMismatch)
-						}
-						if v3 {
-							if v0, v1 := v4.(types.I64); !v1 || types.IsBoxable(int64(v0)) {
-								i.stack[i.sp-1] = i.box(v4)
-								i.heap.Dec(v2)
-							}
-						}
-					default:
-						if !v0.Cast(v1.Type()) {
-							panic(ErrTypeMismatch)
-						}
+				if v3 && i.stack[i.sp-1].Kind() == types.KindRef {
+					v0 := i.stack[i.sp-1].Ref()
+					v1 := i.heap.At(v0)
+					if v2, v3 := v1.(types.I64); !v3 || types.IsBoxable(int64(v2)) {
+						i.stack[i.sp-1] = i.box(v1)
+						i.heap.Dec(v0)
 					}
 				}
-				v5 := i.fr
-				v5.ip += v0 + 10
+				v4 := i.fr
+				v4.ip += v0 + 10
 				return
 			}
 			i.fr.ip += 7
@@ -123835,13 +123799,18 @@ var (
 					panic(ErrStackUnderflow)
 				}
 				v0 := i.stack[i.sp-1]
-				var v2 types.Boxed
+				v2 := types.BoxI1(true)
 				switch v3 := v0.Kind(); v3 {
 				case types.KindRef:
-					v3 := i.heap.At(v0.Ref())
-					v2 = types.BoxI1(v1.Equals(v3.Type()))
+					v3 := v0.Ref()
+					v4 := i.heap.At(v3)
+					if !v1.Cast(v4.Type()) {
+						v2 = types.BoxI1(false)
+					}
 				default:
-					v2 = types.BoxI1(v1.Kind() == v3)
+					if !v1.Cast(v0.Type()) {
+						v2 = types.BoxI1(false)
+					}
 				}
 				i.heap.Release(v0)
 				i.stack[i.sp-1] = v2
@@ -135639,13 +135608,18 @@ var (
 func testCallout(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
 	v0 := i.types[index(code)]
 	v1 := args[0]
-	var v2 types.Boxed
+	v2 := types.BoxI1(true)
 	switch v3 := v1.Kind(); v3 {
 	case types.KindRef:
-		v3 := i.heap.At(v1.Ref())
-		v2 = types.BoxI1(v0.Equals(v3.Type()))
+		v3 := v1.Ref()
+		v4 := i.heap.At(v3)
+		if !v0.Cast(v4.Type()) {
+			v2 = types.BoxI1(false)
+		}
 	default:
-		v2 = types.BoxI1(v0.Kind() == v3)
+		if !v0.Cast(v1.Type()) {
+			v2 = types.BoxI1(false)
+		}
 	}
 	return v2
 }

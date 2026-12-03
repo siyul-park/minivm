@@ -134,7 +134,8 @@ func TestSplitPass_Run(t *testing.T) {
 		{"splits a conjunction inverted by a comparison with zero", conjoined{shape: i64, inverted: true}},
 		{"splits a conjunction", conjoined{shape: i64}},
 		{"splits a conjunction of castable tests", conjoined{shape: i64, castable: true}},
-		{"splits a conjunction of castable struct tests, which the cast rule decides", conjoined{shape: structure, castable: true}},
+		{"splits a conjunction of castable struct tests", conjoined{shape: structure, castable: true}},
+		{"splits a conjunction of struct tests, which the cast rule decides", conjoined{shape: structure}},
 		{"splits a conjunction in a loop header", conjoined{shape: i64, looped: true}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -175,7 +176,6 @@ func TestSplitPass_Run(t *testing.T) {
 		name  string
 		input conjoined
 	}{
-		{"keeps a conjunction of struct tests, which the cast rule widens", conjoined{shape: structure}},
 		{"keeps a conjunction whose miss edge carries an arg", conjoined{shape: i64, carries: true}},
 		{"keeps a conjunction with a store between the tests and the branch", conjoined{shape: i64, stores: true}},
 		{"keeps a conjunction of two tests of one reference", conjoined{shape: i64, twice: true}},

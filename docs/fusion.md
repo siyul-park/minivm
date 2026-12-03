@@ -42,6 +42,7 @@ A pattern step after a `br_if` sits on one of its edges. The fall-through edge c
 - A mismatch at the target `MUST` return nil and mutate nothing; the instructions then thread unfused.
 - Absorbing is safe because absorbed offsets stay threaded: a jump from elsewhere into an absorbed `ref.cast` runs its standalone handler.
 - `dup` + `ref.test` omit the retain and release that cancel. The edge without the cast leaves the operand untouched; the edge with it leaves the cast operand, unboxed as standalone `ref.cast` does.
+- `ref.test` is true exactly when `ref.cast` of its type would not trap, so an absorbed `ref.cast` cannot fail and emits only the unboxing of a scalar target's heap cell: no second type check and no trap.
 
 ## Trap offsets
 
