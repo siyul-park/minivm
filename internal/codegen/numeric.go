@@ -240,6 +240,9 @@ func compute(op instr.Opcode, operands ...jen.Code) jen.Code {
 	binary := func(name string, value jen.Code) jen.Code {
 		return jen.Qual(typesPkg, name).Call(value)
 	}
+	bitwise := func(lhs, rhs jen.Code, operator string) jen.Code {
+		return jen.Qual(typesPkg, "Bitwise").Call(lhs, rhs, jen.Uint64().Call(lhs).Op(operator).Uint64().Call(rhs))
+	}
 	compare := func(value jen.Code) jen.Code {
 		return binary("BoxI1", value)
 	}
@@ -265,13 +268,11 @@ func compute(op instr.Opcode, operands ...jen.Code) jen.Code {
 	case instr.I32_SHR_U:
 		return binary("BoxI32", jen.Int32().Call(jen.Uint32().Call(lhs).Op(">>").Parens(jen.Add(rhs).Op("&").Lit(0x1f))))
 	case instr.I32_XOR:
-		payload := jen.Uint64().Call(lhs).Op("^").Uint64().Call(rhs)
-		tag := jen.Uint64().Call(lhs).Op("&").Uint64().Call(rhs).Op("&").Op("^").Uint64().Call(jen.Qual(typesPkg, "VMask"))
-		return jen.Qual(typesPkg, "Boxed").Call(tag.Op("|").Parens(payload.Op("&").Qual(typesPkg, "VMask")))
+		return bitwise(lhs, rhs, "^")
 	case instr.I32_OR:
-		return jen.Qual(typesPkg, "Boxed").Call(jen.Uint64().Call(lhs).Op("|").Uint64().Call(rhs))
+		return bitwise(lhs, rhs, "|")
 	case instr.I32_AND:
-		return jen.Qual(typesPkg, "Boxed").Call(jen.Uint64().Call(lhs).Op("&").Uint64().Call(rhs))
+		return bitwise(lhs, rhs, "&")
 	case instr.I32_ROTL:
 		return binary("BoxI32", jen.Int32().Call(jen.Qual("math/bits", "RotateLeft32").Call(jen.Uint32().Call(lhs), jen.Int().Call(rhs))))
 	case instr.I32_ROTR:

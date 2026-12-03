@@ -53,7 +53,7 @@ target = instruction_start + instruction_width + operand
 
 `i1`, `i8`, and `i32` share one computational class. An opcode accepting `i32` `MAY` accept `i1`/`i8` when the verifier proves compatibility.
 
-Comparisons, `eqz`, and ref tests `MUST` produce `i1`. `i32.and/or/xor` `MUST` preserve the narrow kind; other integer arithmetic `MUST` widen to `i32`.
+Comparisons, `eqz`, and ref tests `MUST` produce `i1`. `i32.and/or/xor` `MUST` produce the kind both operands share when they share one (`i1`, `i8` or `i32`), and `i32` when their kinds differ, whichever operand comes first; other integer arithmetic `MUST` widen to `i32`.
 
 ## Machine Effects
 

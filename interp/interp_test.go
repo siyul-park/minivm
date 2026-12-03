@@ -2631,6 +2631,43 @@ func (h *structGetHostFields) Bump(n int32) int32 {
 // arithmetic that keeps their kind, so they keep the second.
 var scalarCombine = [][]instr.Opcode{{instr.SWAP, instr.DROP}, {instr.SWAP, instr.DROP}, {instr.I32_ADD}, {instr.I64_ADD}, {instr.F32_ADD}, {instr.F64_ADD}}
 
+// A bitwise operation keeps the kind its operands share and is an i32 for any
+// other pair, whichever operand comes first: each row casts two any locals to
+// their own types, stores the result to an any local and tests it against the
+// expected kind.
+func init() {
+	kinds := []struct {
+		typ   types.Type
+		value types.Value
+	}{{types.TypeI1(), types.I1(true)}, {types.TypeI8(), types.I8(-5)}, {types.TypeI32(), types.I32(3)}}
+	for _, op := range []instr.Opcode{instr.I32_XOR, instr.I32_AND, instr.I32_OR} {
+		for a, lhs := range kinds {
+			for b, rhs := range kinds {
+				want := 2
+				if a == b {
+					want = a
+				}
+				runTests = append(runTests, struct {
+					program *program.Program
+					values  []types.Value
+					err     error
+				}{
+					program: program.New([]instr.Instruction{
+						instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0),
+						instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.LOCAL_SET, 1),
+						instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_CAST, uint64(a)),
+						instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_CAST, uint64(b)),
+						instr.MustNew(op), instr.MustNew(instr.LOCAL_SET, 2),
+						instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.REF_TEST, uint64(want)),
+					}, program.WithConstants(lhs.value, rhs.value), program.WithTypes(kinds[0].typ, kinds[1].typ, kinds[2].typ),
+						program.WithLocals(types.TypeAny(), types.TypeAny(), types.TypeAny())),
+					values: []types.Value{types.I1(true)},
+				})
+			}
+		}
+	}
+}
+
 // digestScalar folds the k on the stack into an i32, as fold does, but a
 // float digests its value and sign, not its bits, since a NaN's payload is
 // unspecified.
@@ -6312,6 +6349,12 @@ func TestWithThreshold(t *testing.T) {
 		}{
 			{"two i8", types.I8(-5), types.I8(3)},
 			{"two i1", types.I1(true), types.I1(false)},
+			{"i8 and i32", types.I8(-5), types.I32(3)},
+			{"i32 and i8", types.I32(3), types.I8(-5)},
+			{"i1 and i8", types.I1(true), types.I8(3)},
+			{"i8 and i1", types.I8(3), types.I1(true)},
+			{"i1 and i32", types.I1(true), types.I32(3)},
+			{"i32 and i1", types.I32(3), types.I1(true)},
 		} {
 			for _, op := range []instr.Opcode{instr.I32_XOR, instr.I32_AND, instr.I32_OR, instr.I32_ADD} {
 				b := instr.NewBuilder()

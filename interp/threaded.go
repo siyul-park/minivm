@@ -21268,7 +21268,7 @@ func fuseGlobalGet377(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 3})
 			}
 			v3 := i.globals[v2]
-			v4 := types.Boxed(uint64(v1)&uint64(v3) & ^uint64(types.VMask) | (uint64(v1) ^ uint64(v3)&types.VMask))
+			v4 := types.Bitwise(v1, v3, uint64(v1)^uint64(v3))
 			i.stack[i.sp] = v4
 			i.sp++
 			i.fr.ip += 7
@@ -21304,7 +21304,7 @@ func fuseGlobalGet378(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 3})
 			}
 			v3 := i.globals[v2]
-			v4 := types.Boxed(uint64(v1) & uint64(v3))
+			v4 := types.Bitwise(v1, v3, uint64(v1)&uint64(v3))
 			i.stack[i.sp] = v4
 			i.sp++
 			i.fr.ip += 7
@@ -21340,7 +21340,7 @@ func fuseGlobalGet379(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 3})
 			}
 			v3 := i.globals[v2]
-			v4 := types.Boxed(uint64(v1) | uint64(v3))
+			v4 := types.Bitwise(v1, v3, uint64(v1)|uint64(v3))
 			i.stack[i.sp] = v4
 			i.sp++
 			i.fr.ip += 7
@@ -24945,7 +24945,7 @@ func fuseGlobalGet463(c *threader, start int) func(*Interpreter) {
 			}
 			v3 := i.fr.bp + v2
 			v4 := i.stack[v3]
-			v5 := types.Boxed(uint64(v1)&uint64(v4) & ^uint64(types.VMask) | (uint64(v1) ^ uint64(v4)&types.VMask))
+			v5 := types.Bitwise(v1, v4, uint64(v1)^uint64(v4))
 			i.stack[i.sp] = v5
 			i.sp++
 			i.fr.ip += 6
@@ -24982,7 +24982,7 @@ func fuseGlobalGet464(c *threader, start int) func(*Interpreter) {
 			}
 			v3 := i.fr.bp + v2
 			v4 := i.stack[v3]
-			v5 := types.Boxed(uint64(v1) & uint64(v4))
+			v5 := types.Bitwise(v1, v4, uint64(v1)&uint64(v4))
 			i.stack[i.sp] = v5
 			i.sp++
 			i.fr.ip += 6
@@ -25019,7 +25019,7 @@ func fuseGlobalGet465(c *threader, start int) func(*Interpreter) {
 			}
 			v3 := i.fr.bp + v2
 			v4 := i.stack[v3]
-			v5 := types.Boxed(uint64(v1) | uint64(v4))
+			v5 := types.Bitwise(v1, v4, uint64(v1)|uint64(v4))
 			i.stack[i.sp] = v5
 			i.sp++
 			i.fr.ip += 6
@@ -28236,7 +28236,7 @@ func fuseGlobalGet543(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 3})
 			}
 			v3 := i.fr.upvals[v2]
-			v4 := types.Boxed(uint64(v1)&uint64(v3) & ^uint64(types.VMask) | (uint64(v1) ^ uint64(v3)&types.VMask))
+			v4 := types.Bitwise(v1, v3, uint64(v1)^uint64(v3))
 			i.stack[i.sp] = v4
 			i.sp++
 			i.fr.ip += 6
@@ -28272,7 +28272,7 @@ func fuseGlobalGet544(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 3})
 			}
 			v3 := i.fr.upvals[v2]
-			v4 := types.Boxed(uint64(v1) & uint64(v3))
+			v4 := types.Bitwise(v1, v3, uint64(v1)&uint64(v3))
 			i.stack[i.sp] = v4
 			i.sp++
 			i.fr.ip += 6
@@ -28308,7 +28308,7 @@ func fuseGlobalGet545(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 3})
 			}
 			v3 := i.fr.upvals[v2]
-			v4 := types.Boxed(uint64(v1) | uint64(v3))
+			v4 := types.Bitwise(v1, v3, uint64(v1)|uint64(v3))
 			i.stack[i.sp] = v4
 			i.sp++
 			i.fr.ip += 6
@@ -29767,7 +29767,7 @@ func fuseGlobalGet582(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 0})
 			}
 			v1 := i.globals[v0]
-			v3 := types.Boxed(uint64(v1)&uint64(v2) & ^uint64(types.VMask) | (uint64(v1) ^ uint64(v2)&types.VMask))
+			v3 := types.Bitwise(v1, v2, uint64(v1)^uint64(v2))
 			i.stack[i.sp] = v3
 			i.sp++
 			i.fr.ip += 9
@@ -29796,7 +29796,7 @@ func fuseGlobalGet583(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 0})
 			}
 			v1 := i.globals[v0]
-			v3 := types.Boxed(uint64(v1) & uint64(v2))
+			v3 := types.Bitwise(v1, v2, uint64(v1)&uint64(v2))
 			i.stack[i.sp] = v3
 			i.sp++
 			i.fr.ip += 9
@@ -29825,7 +29825,7 @@ func fuseGlobalGet584(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 0})
 			}
 			v1 := i.globals[v0]
-			v3 := types.Boxed(uint64(v1) | uint64(v2))
+			v3 := types.Bitwise(v1, v2, uint64(v1)|uint64(v2))
 			i.stack[i.sp] = v3
 			i.sp++
 			i.fr.ip += 9
@@ -35440,7 +35440,7 @@ func fuseGlobalGet720(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v2 := types.Boxed(uint64(i.stack[i.sp-1])&uint64(v1) & ^uint64(types.VMask) | (uint64(i.stack[i.sp-1]) ^ uint64(v1)&types.VMask))
+			v2 := types.Bitwise(i.stack[i.sp-1], v1, uint64(i.stack[i.sp-1])^uint64(v1))
 			i.stack[i.sp-1] = v2
 			i.fr.ip += 4
 		}
@@ -35467,7 +35467,7 @@ func fuseGlobalGet721(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v2 := types.Boxed(uint64(i.stack[i.sp-1]) & uint64(v1))
+			v2 := types.Bitwise(i.stack[i.sp-1], v1, uint64(i.stack[i.sp-1])&uint64(v1))
 			i.stack[i.sp-1] = v2
 			i.fr.ip += 4
 		}
@@ -35494,7 +35494,7 @@ func fuseGlobalGet722(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v2 := types.Boxed(uint64(i.stack[i.sp-1]) | uint64(v1))
+			v2 := types.Bitwise(i.stack[i.sp-1], v1, uint64(i.stack[i.sp-1])|uint64(v1))
 			i.stack[i.sp-1] = v2
 			i.fr.ip += 4
 		}
@@ -40022,7 +40022,7 @@ func fuseLocalGet66(c *threader, start int) func(*Interpreter) {
 			}
 			v5 := i.fr.bp + v4
 			v6 := i.stack[v5]
-			v7 := types.Boxed(uint64(v3)&uint64(v6) & ^uint64(types.VMask) | (uint64(v3) ^ uint64(v6)&types.VMask))
+			v7 := types.Bitwise(v3, v6, uint64(v3)^uint64(v6))
 			v8 := i.fr.bp + v0
 			if v8 >= i.sp {
 				panic(trapped{ErrSegmentationFault, 5})
@@ -40065,7 +40065,7 @@ func fuseLocalGet67(c *threader, start int) func(*Interpreter) {
 			}
 			v5 := i.fr.bp + v4
 			v6 := i.stack[v5]
-			v7 := types.Boxed(uint64(v3) & uint64(v6))
+			v7 := types.Bitwise(v3, v6, uint64(v3)&uint64(v6))
 			v8 := i.fr.bp + v0
 			if v8 >= i.sp {
 				panic(trapped{ErrSegmentationFault, 5})
@@ -40108,7 +40108,7 @@ func fuseLocalGet68(c *threader, start int) func(*Interpreter) {
 			}
 			v5 := i.fr.bp + v4
 			v6 := i.stack[v5]
-			v7 := types.Boxed(uint64(v3) | uint64(v6))
+			v7 := types.Bitwise(v3, v6, uint64(v3)|uint64(v6))
 			v8 := i.fr.bp + v0
 			if v8 >= i.sp {
 				panic(trapped{ErrSegmentationFault, 5})
@@ -41590,7 +41590,7 @@ func fuseLocalGet96(c *threader, start int) func(*Interpreter) {
 			}
 			v1 := i.fr.bp + v2
 			v3 := i.stack[v1]
-			v5 := types.Boxed(uint64(v3)&uint64(v4) & ^uint64(types.VMask) | (uint64(v3) ^ uint64(v4)&types.VMask))
+			v5 := types.Bitwise(v3, v4, uint64(v3)^uint64(v4))
 			v6 := i.fr.bp + v0
 			if v6 >= i.sp {
 				panic(trapped{ErrSegmentationFault, 8})
@@ -41625,7 +41625,7 @@ func fuseLocalGet97(c *threader, start int) func(*Interpreter) {
 			}
 			v1 := i.fr.bp + v2
 			v3 := i.stack[v1]
-			v5 := types.Boxed(uint64(v3) & uint64(v4))
+			v5 := types.Bitwise(v3, v4, uint64(v3)&uint64(v4))
 			v6 := i.fr.bp + v0
 			if v6 >= i.sp {
 				panic(trapped{ErrSegmentationFault, 8})
@@ -41660,7 +41660,7 @@ func fuseLocalGet98(c *threader, start int) func(*Interpreter) {
 			}
 			v1 := i.fr.bp + v2
 			v3 := i.stack[v1]
-			v5 := types.Boxed(uint64(v3) | uint64(v4))
+			v5 := types.Bitwise(v3, v4, uint64(v3)|uint64(v4))
 			v6 := i.fr.bp + v0
 			if v6 >= i.sp {
 				panic(trapped{ErrSegmentationFault, 8})
@@ -56822,7 +56822,7 @@ func fuseLocalGet387(c *threader, start int) func(*Interpreter) {
 			}
 			v4 := i.fr.bp + v2
 			v5 := i.stack[v4]
-			v6 := types.Boxed(uint64(v3)&uint64(v5) & ^uint64(types.VMask) | (uint64(v3) ^ uint64(v5)&types.VMask))
+			v6 := types.Bitwise(v3, v5, uint64(v3)^uint64(v5))
 			i.stack[i.sp] = v6
 			i.sp++
 			i.fr.ip += 5
@@ -56860,7 +56860,7 @@ func fuseLocalGet388(c *threader, start int) func(*Interpreter) {
 			}
 			v4 := i.fr.bp + v2
 			v5 := i.stack[v4]
-			v6 := types.Boxed(uint64(v3) & uint64(v5))
+			v6 := types.Bitwise(v3, v5, uint64(v3)&uint64(v5))
 			i.stack[i.sp] = v6
 			i.sp++
 			i.fr.ip += 5
@@ -56898,7 +56898,7 @@ func fuseLocalGet389(c *threader, start int) func(*Interpreter) {
 			}
 			v4 := i.fr.bp + v2
 			v5 := i.stack[v4]
-			v6 := types.Boxed(uint64(v3) | uint64(v5))
+			v6 := types.Bitwise(v3, v5, uint64(v3)|uint64(v5))
 			i.stack[i.sp] = v6
 			i.sp++
 			i.fr.ip += 5
@@ -58420,7 +58420,7 @@ func fuseLocalGet426(c *threader, start int) func(*Interpreter) {
 			}
 			v1 := i.fr.bp + v0
 			v3 := i.stack[v1]
-			v4 := types.Boxed(uint64(v3)&uint64(v2) & ^uint64(types.VMask) | (uint64(v3) ^ uint64(v2)&types.VMask))
+			v4 := types.Bitwise(v3, v2, uint64(v3)^uint64(v2))
 			i.stack[i.sp] = v4
 			i.sp++
 			i.fr.ip += 8
@@ -58450,7 +58450,7 @@ func fuseLocalGet427(c *threader, start int) func(*Interpreter) {
 			}
 			v1 := i.fr.bp + v0
 			v3 := i.stack[v1]
-			v4 := types.Boxed(uint64(v3) & uint64(v2))
+			v4 := types.Bitwise(v3, v2, uint64(v3)&uint64(v2))
 			i.stack[i.sp] = v4
 			i.sp++
 			i.fr.ip += 8
@@ -58480,7 +58480,7 @@ func fuseLocalGet428(c *threader, start int) func(*Interpreter) {
 			}
 			v1 := i.fr.bp + v0
 			v3 := i.stack[v1]
-			v4 := types.Boxed(uint64(v3) | uint64(v2))
+			v4 := types.Bitwise(v3, v2, uint64(v3)|uint64(v2))
 			i.stack[i.sp] = v4
 			i.sp++
 			i.fr.ip += 8
@@ -64252,7 +64252,7 @@ func fuseLocalGet564(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v3 := types.Boxed(uint64(i.stack[i.sp-1])&uint64(v2) & ^uint64(types.VMask) | (uint64(i.stack[i.sp-1]) ^ uint64(v2)&types.VMask))
+			v3 := types.Bitwise(i.stack[i.sp-1], v2, uint64(i.stack[i.sp-1])^uint64(v2))
 			i.stack[i.sp-1] = v3
 			i.fr.ip += 3
 		}
@@ -64280,7 +64280,7 @@ func fuseLocalGet565(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v3 := types.Boxed(uint64(i.stack[i.sp-1]) & uint64(v2))
+			v3 := types.Bitwise(i.stack[i.sp-1], v2, uint64(i.stack[i.sp-1])&uint64(v2))
 			i.stack[i.sp-1] = v3
 			i.fr.ip += 3
 		}
@@ -64308,7 +64308,7 @@ func fuseLocalGet566(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v3 := types.Boxed(uint64(i.stack[i.sp-1]) | uint64(v2))
+			v3 := types.Bitwise(i.stack[i.sp-1], v2, uint64(i.stack[i.sp-1])|uint64(v2))
 			i.stack[i.sp-1] = v3
 			i.fr.ip += 3
 		}
@@ -78072,7 +78072,7 @@ func fuseConstGet261(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.Boxed(uint64(i.stack[i.sp-1])&uint64(v0) & ^uint64(types.VMask) | (uint64(i.stack[i.sp-1]) ^ uint64(v0)&types.VMask))
+			v1 := types.Bitwise(i.stack[i.sp-1], v0, uint64(i.stack[i.sp-1])^uint64(v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -78095,7 +78095,7 @@ func fuseConstGet262(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.Boxed(uint64(i.stack[i.sp-1]) & uint64(v0))
+			v1 := types.Bitwise(i.stack[i.sp-1], v0, uint64(i.stack[i.sp-1])&uint64(v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -78118,7 +78118,7 @@ func fuseConstGet263(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.Boxed(uint64(i.stack[i.sp-1]) | uint64(v0))
+			v1 := types.Bitwise(i.stack[i.sp-1], v0, uint64(i.stack[i.sp-1])|uint64(v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -100095,7 +100095,7 @@ func fuseUpvalGet377(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 2})
 			}
 			v3 := i.globals[v2]
-			v4 := types.Boxed(uint64(v1)&uint64(v3) & ^uint64(types.VMask) | (uint64(v1) ^ uint64(v3)&types.VMask))
+			v4 := types.Bitwise(v1, v3, uint64(v1)^uint64(v3))
 			i.stack[i.sp] = v4
 			i.sp++
 			i.fr.ip += 6
@@ -100131,7 +100131,7 @@ func fuseUpvalGet378(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 2})
 			}
 			v3 := i.globals[v2]
-			v4 := types.Boxed(uint64(v1) & uint64(v3))
+			v4 := types.Bitwise(v1, v3, uint64(v1)&uint64(v3))
 			i.stack[i.sp] = v4
 			i.sp++
 			i.fr.ip += 6
@@ -100167,7 +100167,7 @@ func fuseUpvalGet379(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 2})
 			}
 			v3 := i.globals[v2]
-			v4 := types.Boxed(uint64(v1) | uint64(v3))
+			v4 := types.Bitwise(v1, v3, uint64(v1)|uint64(v3))
 			i.stack[i.sp] = v4
 			i.sp++
 			i.fr.ip += 6
@@ -103772,7 +103772,7 @@ func fuseUpvalGet463(c *threader, start int) func(*Interpreter) {
 			}
 			v3 := i.fr.bp + v2
 			v4 := i.stack[v3]
-			v5 := types.Boxed(uint64(v1)&uint64(v4) & ^uint64(types.VMask) | (uint64(v1) ^ uint64(v4)&types.VMask))
+			v5 := types.Bitwise(v1, v4, uint64(v1)^uint64(v4))
 			i.stack[i.sp] = v5
 			i.sp++
 			i.fr.ip += 5
@@ -103809,7 +103809,7 @@ func fuseUpvalGet464(c *threader, start int) func(*Interpreter) {
 			}
 			v3 := i.fr.bp + v2
 			v4 := i.stack[v3]
-			v5 := types.Boxed(uint64(v1) & uint64(v4))
+			v5 := types.Bitwise(v1, v4, uint64(v1)&uint64(v4))
 			i.stack[i.sp] = v5
 			i.sp++
 			i.fr.ip += 5
@@ -103846,7 +103846,7 @@ func fuseUpvalGet465(c *threader, start int) func(*Interpreter) {
 			}
 			v3 := i.fr.bp + v2
 			v4 := i.stack[v3]
-			v5 := types.Boxed(uint64(v1) | uint64(v4))
+			v5 := types.Bitwise(v1, v4, uint64(v1)|uint64(v4))
 			i.stack[i.sp] = v5
 			i.sp++
 			i.fr.ip += 5
@@ -107063,7 +107063,7 @@ func fuseUpvalGet543(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 2})
 			}
 			v3 := i.fr.upvals[v2]
-			v4 := types.Boxed(uint64(v1)&uint64(v3) & ^uint64(types.VMask) | (uint64(v1) ^ uint64(v3)&types.VMask))
+			v4 := types.Bitwise(v1, v3, uint64(v1)^uint64(v3))
 			i.stack[i.sp] = v4
 			i.sp++
 			i.fr.ip += 5
@@ -107099,7 +107099,7 @@ func fuseUpvalGet544(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 2})
 			}
 			v3 := i.fr.upvals[v2]
-			v4 := types.Boxed(uint64(v1) & uint64(v3))
+			v4 := types.Bitwise(v1, v3, uint64(v1)&uint64(v3))
 			i.stack[i.sp] = v4
 			i.sp++
 			i.fr.ip += 5
@@ -107135,7 +107135,7 @@ func fuseUpvalGet545(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 2})
 			}
 			v3 := i.fr.upvals[v2]
-			v4 := types.Boxed(uint64(v1) | uint64(v3))
+			v4 := types.Bitwise(v1, v3, uint64(v1)|uint64(v3))
 			i.stack[i.sp] = v4
 			i.sp++
 			i.fr.ip += 5
@@ -108594,7 +108594,7 @@ func fuseUpvalGet582(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 0})
 			}
 			v1 := i.fr.upvals[v0]
-			v3 := types.Boxed(uint64(v1)&uint64(v2) & ^uint64(types.VMask) | (uint64(v1) ^ uint64(v2)&types.VMask))
+			v3 := types.Bitwise(v1, v2, uint64(v1)^uint64(v2))
 			i.stack[i.sp] = v3
 			i.sp++
 			i.fr.ip += 8
@@ -108623,7 +108623,7 @@ func fuseUpvalGet583(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 0})
 			}
 			v1 := i.fr.upvals[v0]
-			v3 := types.Boxed(uint64(v1) & uint64(v2))
+			v3 := types.Bitwise(v1, v2, uint64(v1)&uint64(v2))
 			i.stack[i.sp] = v3
 			i.sp++
 			i.fr.ip += 8
@@ -108652,7 +108652,7 @@ func fuseUpvalGet584(c *threader, start int) func(*Interpreter) {
 				panic(trapped{ErrSegmentationFault, 0})
 			}
 			v1 := i.fr.upvals[v0]
-			v3 := types.Boxed(uint64(v1) | uint64(v2))
+			v3 := types.Bitwise(v1, v2, uint64(v1)|uint64(v2))
 			i.stack[i.sp] = v3
 			i.sp++
 			i.fr.ip += 8
@@ -114267,7 +114267,7 @@ func fuseUpvalGet720(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v2 := types.Boxed(uint64(i.stack[i.sp-1])&uint64(v1) & ^uint64(types.VMask) | (uint64(i.stack[i.sp-1]) ^ uint64(v1)&types.VMask))
+			v2 := types.Bitwise(i.stack[i.sp-1], v1, uint64(i.stack[i.sp-1])^uint64(v1))
 			i.stack[i.sp-1] = v2
 			i.fr.ip += 3
 		}
@@ -114294,7 +114294,7 @@ func fuseUpvalGet721(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v2 := types.Boxed(uint64(i.stack[i.sp-1]) & uint64(v1))
+			v2 := types.Bitwise(i.stack[i.sp-1], v1, uint64(i.stack[i.sp-1])&uint64(v1))
 			i.stack[i.sp-1] = v2
 			i.fr.ip += 3
 		}
@@ -114321,7 +114321,7 @@ func fuseUpvalGet722(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v2 := types.Boxed(uint64(i.stack[i.sp-1]) | uint64(v1))
+			v2 := types.Bitwise(i.stack[i.sp-1], v1, uint64(i.stack[i.sp-1])|uint64(v1))
 			i.stack[i.sp-1] = v2
 			i.fr.ip += 3
 		}
@@ -116176,7 +116176,7 @@ func fuseI32Const23(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.Boxed(uint64(i.stack[i.sp-1])&uint64(v0) & ^uint64(types.VMask) | (uint64(i.stack[i.sp-1]) ^ uint64(v0)&types.VMask))
+			v1 := types.Bitwise(i.stack[i.sp-1], v0, uint64(i.stack[i.sp-1])^uint64(v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 6
 		}
@@ -116196,7 +116196,7 @@ func fuseI32Const24(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.Boxed(uint64(i.stack[i.sp-1]) & uint64(v0))
+			v1 := types.Bitwise(i.stack[i.sp-1], v0, uint64(i.stack[i.sp-1])&uint64(v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 6
 		}
@@ -116216,7 +116216,7 @@ func fuseI32Const25(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.Boxed(uint64(i.stack[i.sp-1]) | uint64(v0))
+			v1 := types.Bitwise(i.stack[i.sp-1], v0, uint64(i.stack[i.sp-1])|uint64(v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 6
 		}
@@ -116887,7 +116887,7 @@ func fuseI32Xor0(c *threader, start int) func(*Interpreter) {
 			if i.sp < 2 {
 				panic(trapped{ErrStackUnderflow, 0})
 			}
-			v2 := types.Boxed(uint64(i.stack[i.sp-2])&uint64(i.stack[i.sp-1]) & ^uint64(types.VMask) | (uint64(i.stack[i.sp-2]) ^ uint64(i.stack[i.sp-1])&types.VMask))
+			v2 := types.Bitwise(i.stack[i.sp-2], i.stack[i.sp-1], uint64(i.stack[i.sp-2])^uint64(i.stack[i.sp-1]))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
 			if i.fp == 1 {
@@ -116915,7 +116915,7 @@ func fuseI32Xor1(c *threader, start int) func(*Interpreter) {
 			if i.sp < 2 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.Boxed(uint64(i.stack[i.sp-2])&uint64(i.stack[i.sp-1]) & ^uint64(types.VMask) | (uint64(i.stack[i.sp-2]) ^ uint64(i.stack[i.sp-1])&types.VMask))
+			v1 := types.Bitwise(i.stack[i.sp-2], i.stack[i.sp-1], uint64(i.stack[i.sp-2])^uint64(i.stack[i.sp-1]))
 			v2 := i.fr.bp + v0
 			if v2 >= i.sp {
 				panic(trapped{ErrSegmentationFault, 1})
@@ -116948,7 +116948,7 @@ func fuseI32And0(c *threader, start int) func(*Interpreter) {
 			if i.sp < 2 {
 				panic(trapped{ErrStackUnderflow, 0})
 			}
-			v2 := types.Boxed(uint64(i.stack[i.sp-2]) & uint64(i.stack[i.sp-1]))
+			v2 := types.Bitwise(i.stack[i.sp-2], i.stack[i.sp-1], uint64(i.stack[i.sp-2])&uint64(i.stack[i.sp-1]))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
 			if i.fp == 1 {
@@ -116976,7 +116976,7 @@ func fuseI32And1(c *threader, start int) func(*Interpreter) {
 			if i.sp < 2 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.Boxed(uint64(i.stack[i.sp-2]) & uint64(i.stack[i.sp-1]))
+			v1 := types.Bitwise(i.stack[i.sp-2], i.stack[i.sp-1], uint64(i.stack[i.sp-2])&uint64(i.stack[i.sp-1]))
 			v2 := i.fr.bp + v0
 			if v2 >= i.sp {
 				panic(trapped{ErrSegmentationFault, 1})
@@ -117009,7 +117009,7 @@ func fuseI32Or0(c *threader, start int) func(*Interpreter) {
 			if i.sp < 2 {
 				panic(trapped{ErrStackUnderflow, 0})
 			}
-			v2 := types.Boxed(uint64(i.stack[i.sp-2]) | uint64(i.stack[i.sp-1]))
+			v2 := types.Bitwise(i.stack[i.sp-2], i.stack[i.sp-1], uint64(i.stack[i.sp-2])|uint64(i.stack[i.sp-1]))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
 			if i.fp == 1 {
@@ -117037,7 +117037,7 @@ func fuseI32Or1(c *threader, start int) func(*Interpreter) {
 			if i.sp < 2 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.Boxed(uint64(i.stack[i.sp-2]) | uint64(i.stack[i.sp-1]))
+			v1 := types.Bitwise(i.stack[i.sp-2], i.stack[i.sp-1], uint64(i.stack[i.sp-2])|uint64(i.stack[i.sp-1]))
 			v2 := i.fr.bp + v0
 			if v2 >= i.sp {
 				panic(trapped{ErrSegmentationFault, 1})
@@ -124145,7 +124145,7 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.Boxed(uint64(i.stack[i.sp-2])&uint64(i.stack[i.sp-1]) & ^uint64(types.VMask) | (uint64(i.stack[i.sp-2]) ^ uint64(i.stack[i.sp-1])&types.VMask))
+				v0 := types.Bitwise(i.stack[i.sp-2], i.stack[i.sp-1], uint64(i.stack[i.sp-2])^uint64(i.stack[i.sp-1]))
 				i.sp -= 1
 				i.stack[i.sp-1] = v0
 				i.fr.ip += 1
@@ -124157,7 +124157,7 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.Boxed(uint64(i.stack[i.sp-2]) & uint64(i.stack[i.sp-1]))
+				v0 := types.Bitwise(i.stack[i.sp-2], i.stack[i.sp-1], uint64(i.stack[i.sp-2])&uint64(i.stack[i.sp-1]))
 				i.sp -= 1
 				i.stack[i.sp-1] = v0
 				i.fr.ip += 1
@@ -124169,7 +124169,7 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.Boxed(uint64(i.stack[i.sp-2]) | uint64(i.stack[i.sp-1]))
+				v0 := types.Bitwise(i.stack[i.sp-2], i.stack[i.sp-1], uint64(i.stack[i.sp-2])|uint64(i.stack[i.sp-1]))
 				i.sp -= 1
 				i.stack[i.sp-1] = v0
 				i.fr.ip += 1
