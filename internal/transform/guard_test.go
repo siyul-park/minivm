@@ -196,4 +196,76 @@ func TestGuardPass_Run(t *testing.T) {
 		require.NoError(t, ssa.Verify(fn))
 		require.Contains(t, ssa.Format(fn), "stack=[v2]")
 	})
+
+	t.Run("drops a ref.cast to a reference type on the hit edge of a ref.test of the same value", func(t *testing.T) {
+		record := ssa.Shape{Form: ssa.FormStruct, Elem: types.KindRef, Index: 3}
+		tests := []struct {
+			name     string
+			tested   ssa.Shape
+			cast     ssa.Shape
+			inverted bool
+			onMiss   bool
+			shared   bool
+			dropped  bool
+		}{
+			{name: "branch on the test", tested: record, cast: record, dropped: true},
+			{name: "branch on the test compared with zero", tested: record, cast: record, inverted: true, dropped: true},
+			{name: "a different type", tested: record, cast: ssa.Shape{Form: ssa.FormStruct, Elem: types.KindRef, Index: 4}},
+			{name: "a scalar type, which still unboxes", tested: ssa.Shape{Elem: types.KindI32, Index: 5}, cast: ssa.Shape{Elem: types.KindI32, Index: 5}},
+			{name: "the miss edge", tested: record, cast: record, onMiss: true},
+			{name: "a hit block another edge enters", tested: record, cast: record, shared: true},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				b := ssa.New("f")
+				entry := b.Block()
+				v := b.Param(entry, ssa.TypeRef)
+				flag := b.Param(entry, ssa.TypeI32)
+				hit, miss := b.Block(), b.Block()
+				state := b.Value(ssa.TypeState)
+				b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1}}, Results: []ssa.Value{state}})
+				test := b.Value(ssa.TypeI1)
+				b.Add(entry, ssa.Operation{Op: ssa.OpRefTest, Shape: tt.tested, Args: []ssa.Value{v}, State: state, Results: []ssa.Value{test}})
+				cond, taken, fall := test, hit, miss
+				if tt.inverted {
+					zero, miss0 := b.Value(ssa.TypeI32), b.Value(ssa.TypeI1)
+					b.Add(entry, ssa.Operation{Op: ssa.OpConst, Results: []ssa.Value{zero}})
+					b.Add(entry, ssa.Operation{Op: ssa.OpIntCmp, Cond: ssa.CondEQ, Args: []ssa.Value{test, zero}, State: state, Results: []ssa.Value{miss0}})
+					cond, taken, fall = miss0, miss, hit
+				}
+				b.Term(entry, ssa.Terminator{Term: ssa.TermBrIf, Args: []ssa.Value{cond}, Edges: []ssa.Edge{{Block: taken}, {Block: fall}}})
+				cast := func(block int) {
+					kind := ssa.TypeRef
+					if tt.cast.Form == ssa.FormNone && tt.cast.Elem != types.KindRef {
+						kind = ssa.TypeOf(tt.cast.Elem)
+					}
+					result := b.Value(kind)
+					b.Add(block, ssa.Operation{Op: ssa.OpRefCast, Shape: tt.cast, Args: []ssa.Value{v}, State: state, Results: []ssa.Value{result}})
+					b.Term(block, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{result}})
+				}
+				if tt.onMiss {
+					cast(miss)
+					b.Term(hit, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{v}})
+				} else {
+					cast(hit)
+					b.Term(miss, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{v}})
+				}
+				if tt.shared {
+					// A second entry into the hit block that the test does not decide.
+					other := b.Block()
+					b.Term(other, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: hit}}})
+					b.Term(miss, ssa.Terminator{Term: ssa.TermBrIf, Args: []ssa.Value{flag}, Edges: []ssa.Edge{{Block: hit}, {Block: other}}})
+				}
+				fn := b.Build()
+				require.NoError(t, ssa.Verify(fn))
+
+				preserved, err := transform.NewGuardPass().Run(pass.NewManager(), fn)
+
+				require.NoError(t, err)
+				require.NoError(t, ssa.Verify(fn))
+				require.Equal(t, tt.dropped, !preserved)
+				require.Equal(t, !tt.dropped, strings.Contains(ssa.Format(fn), "ref.cast"))
+			})
+		}
+	})
 }

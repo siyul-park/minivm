@@ -19,7 +19,7 @@ func NewCSEPass() *CSEPass {
 
 // Run applies the pass to one SSA function.
 func (p *CSEPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
-	next, changed := deduplicate(function, cseKey)
+	next, changed := deduplicate(function, cseKey, nil)
 	if !changed {
 		return true, nil
 	}

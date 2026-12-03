@@ -5,7 +5,11 @@ import (
 	"github.com/siyul-park/minivm/internal/ssa"
 )
 
-func deduplicate(function *ssa.Function, key func(*ssa.Function, ssa.Operation) (string, bool)) (*ssa.Function, bool) {
+// deduplicate replaces an operation by the value of an equal one that
+// dominates it. proofs, when set, names a fact the edge from block to its
+// dominator-tree child proves: the key an operation of the child's subtree
+// matches and the rebuilt value it then equals.
+func deduplicate(function *ssa.Function, key func(*ssa.Function, ssa.Operation) (string, bool), proofs func(r *rebuilder, block, child int) (string, ssa.Value, bool)) (*ssa.Function, bool) {
 	children := graph.NewDominance(function).Children()
 
 	r := newRebuilder(function)
@@ -38,7 +42,19 @@ func deduplicate(function *ssa.Function, key func(*ssa.Function, ssa.Operation) 
 		r.builder.Term(id, r.terminator(b.Terminator))
 
 		for _, c := range children[block] {
+			k, rep, proven := "", ssa.NoValue, false
+			if proofs != nil {
+				k, rep, proven = proofs(r, block, c)
+				_, seen := table[k]
+				proven = proven && !seen
+			}
+			if proven {
+				table[k] = []ssa.Value{rep}
+			}
 			walk(c)
+			if proven {
+				delete(table, k)
+			}
 		}
 		for _, k := range pushed {
 			delete(table, k)

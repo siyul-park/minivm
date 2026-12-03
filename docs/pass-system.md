@@ -48,7 +48,7 @@ Simplification (`SimplifyPass`) replaces a trivial param, one whose incoming edg
 
 DCE removes a block param no operation, terminator, frame or live param reads, with the edge arguments that feed it. A param of the entry block is always kept. A state's frames read their locals, so a function that keeps its states keeps the values they name.
 
-Guard elimination (`GuardPass`) removes a guard dominated by an equal guard of the same operand, across calls, releases, and allocations. It relies on representation invariance (`memory-model.md`, Representation): a live object keeps its Go type and declared type, so a passed shape guard stays true.
+Guard elimination (`GuardPass`) removes a guard dominated by an equal guard of the same operand, across calls, releases, and allocations. It relies on representation invariance (`memory-model.md`, Representation): a live object keeps its Go type and declared type, so a passed shape guard stays true. It also drops a `ref.cast` to a reference type that a dominating `ref.test` of the same value and type decided: the branch on the test (or on its comparison with zero) proves the cast along its hit edge into a block only that edge enters, where the cast leaves its operand as it is and cannot trap. A cast to a scalar type unboxes, so it stays.
 
 Type-test splitting (`SplitPass`, in `O2` and `O3`, after guard elimination and LICM respectively) turns a branch on `int.and` of two single-read `ref.test` or `ref.castable` results into one branch per test, so each block can end in the single test that bytecode emission fuses into `br_on_cast_fail`. The branch may be inverted by an `int.cmp eq` against zero; the edge taken when both tests hold is the hit edge, the other the miss edge.
 
