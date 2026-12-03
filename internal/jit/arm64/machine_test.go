@@ -3134,9 +3134,9 @@ func TestMachine_Lower(t *testing.T) {
 			lower: true,
 		},
 		{
-			name:  "ref.castable of a map type hits on its itab and declared type",
+			name:  "ref.test of a map type hits on its itab and declared type",
 			regs:  regs{1: ssa.TypeRef, 2: ssa.TypeI1},
-			op:    ssa.Operation{Op: ssa.OpRefCastable, Shape: castMap, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			op:    ssa.Operation{Op: ssa.OpRefTest, Shape: castMap, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
 			rows:  reference(reg(ssa.TypeI1, 2), []admit{{jit.Itab((*types.Map)(nil)), jit.OffsetMapTyp}}, castMap.Type, asm.Label(6), exit, resume, false),
 			lower: true,
 		},
@@ -3186,9 +3186,9 @@ func TestMachine_Lower(t *testing.T) {
 			lower: true,
 		},
 		{
-			name:  "ref.castable of the error type is decided by the itab of an Error alone",
+			name:  "ref.test of the error type is decided by the itab of an Error alone",
 			regs:  regs{1: ssa.TypeRef, 2: ssa.TypeI1},
-			op:    ssa.Operation{Op: ssa.OpRefCastable, Shape: ssa.Shape{Form: ssa.FormError, Elem: types.KindRef, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			op:    ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Form: ssa.FormError, Elem: types.KindRef, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
 			rows:  reference(reg(ssa.TypeI1, 2), []admit{{jit.Itab((*types.Error)(nil)), noType}}, 0, asm.Label(6), exit, asm.Label(5), true),
 			lower: true,
 		},
@@ -3207,13 +3207,6 @@ func TestMachine_Lower(t *testing.T) {
 			lower: true,
 		},
 		{
-			name:  "ref.castable of any is 1 for every word",
-			regs:  regs{1: ssa.TypeRef, 2: ssa.TypeI1},
-			op:    ssa.Operation{Op: ssa.OpRefCastable, Shape: ssa.Shape{Form: ssa.FormAny, Elem: types.KindRef, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
-			rows:  target.LDI(reg(ssa.TypeI1, 2), 1),
-			lower: true,
-		},
-		{
 			name:  "ref.cast of any keeps every word",
 			regs:  regs{1: ssa.TypeRef, 2: ssa.TypeRef},
 			op:    ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Form: ssa.FormAny, Elem: types.KindRef, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
@@ -3221,19 +3214,11 @@ func TestMachine_Lower(t *testing.T) {
 			lower: true,
 		},
 		{
-			name: "ref.test of any is left to the interpreter, which tells null from every other word",
-			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1},
-			op:   ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Form: ssa.FormAny, Elem: types.KindRef, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
-		},
-		{
-			name: "ref.castable declines a reference type it does not recognize",
-			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1},
-			op:   ssa.Operation{Op: ssa.OpRefCastable, Shape: ssa.Shape{Elem: types.KindRef, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
-		},
-		{
-			name: "ref.castable declines an operand that is not a ref",
-			regs: regs{1: i32, 2: ssa.TypeI1},
-			op:   ssa.Operation{Op: ssa.OpRefCastable, Shape: castStruct, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			name:  "ref.test of any is 1 for every word, as the cast to any is",
+			regs:  regs{1: ssa.TypeRef, 2: ssa.TypeI1},
+			op:    ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Form: ssa.FormAny, Elem: types.KindRef, Index: 3}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			rows:  target.LDI(reg(ssa.TypeI1, 2), 1),
+			lower: true,
 		},
 	}...)
 

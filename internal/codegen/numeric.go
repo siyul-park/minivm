@@ -21,16 +21,20 @@ type sink struct {
 }
 
 func arithmetic(state *state, current step) (value, error) {
+	if last := len(state.stack) - 1; last >= 0 && current.op == instr.I32_EQZ && condition(state.stack[last].op) {
+		state.stack[last].raw = jen.Op("!").Parens(state.stack[last].raw)
+		return state.stack[last], nil
+	}
 	head := current.op
 	if len(state.stack) > 0 {
 		head = state.stack[0].head
 	}
-	if !state.standalone && state.offset+width(current.op) < state.width {
+	if pending(state, current) {
 		result := value{op: current.op, head: head}
 		state.stack = append(state.stack, result)
 		return result, nil
 	}
-	body, err := numeric(current.op, state.stack, state.width, state.label, false, nil)
+	body, err := numeric(current.op, state.stack, state, false, nil)
 	if err != nil {
 		return value{}, err
 	}
@@ -39,7 +43,7 @@ func arithmetic(state *state, current step) (value, error) {
 }
 
 // numeric emits one numeric operation from virtual and resident operands.
-func numeric(consumer instr.Opcode, inputs []value, advance int, label string, conditional bool, local *sink) ([]jen.Code, error) {
+func numeric(consumer instr.Opcode, inputs []value, state *state, conditional bool, local *sink) ([]jen.Code, error) {
 	arity, ok := arity(consumer)
 	if !ok {
 		return nil, fmt.Errorf("unsupported numeric consumer %s", instr.TypeOf(consumer).Mnemonic)
@@ -83,7 +87,7 @@ func numeric(consumer instr.Opcode, inputs []value, advance int, label string, c
 			operands = append(operands, unbox(kind, jen.Id("i").Dot("sp").Op("-").Lit(index)))
 		}
 	}
-	boxed := consumer == instr.I32_XOR || consumer == instr.I32_AND || consumer == instr.I32_OR
+	boxed := bitwise(consumer)
 	for _, source := range inputs {
 		if boxed {
 			operands = append(operands, source.boxed)
@@ -106,7 +110,7 @@ func numeric(consumer instr.Opcode, inputs []value, advance int, label string, c
 	body = append(body, jen.Id(result).Op(":=").Add(compute(consumer, operands...)))
 	if conditional {
 		compile = append(compile, jen.Id("c").Dot("ip").Op("+=").Lit(width(first)))
-		return append(compile, branchTail(jen.Id(result).Dot("Bool").Call(), missing, advance, body)...), nil
+		return append(compile, branchTail(state, jen.Id(result).Dot("Bool").Call(), missing, body)...), nil
 	}
 	if local.stores() {
 		body = append(body,
@@ -122,7 +126,7 @@ func numeric(consumer instr.Opcode, inputs []value, advance int, label string, c
 		body = append(body,
 			jen.Id("i").Dot("stack").Index(jen.Id("addr")).Op("=").Id(result),
 			jen.Id("i").Dot("sp").Op("-=").Lit(missing),
-			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance),
+			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width),
 		)
 	} else {
 		if delta > 0 {
@@ -137,7 +141,7 @@ func numeric(consumer instr.Opcode, inputs []value, advance int, label string, c
 			compile = append(compile, local.compile...)
 			body = append(body, local.tail...)
 		} else {
-			body = append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance))
+			body = append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width))
 		}
 	}
 
@@ -180,24 +184,9 @@ func trapping(consumer instr.Opcode, inputs []value, kind instr.Kind) ([]jen.Cod
 	return compile, nil
 }
 
-func branchTail(condition jen.Code, pops, advance int, body []jen.Code) []jen.Code {
-	code := append([]jen.Code(nil), body...)
-	if pops > 0 {
-		code = append(code, jen.Id("i").Dot("sp").Op("-=").Lit(pops))
-	}
-	path := []jen.Code{
-		jen.Id("f").Op(":=").Id("i").Dot("fr"),
-		jen.Id("f").Dot("ip").Op("+=").Id("offset").Op("+").Lit(advance),
-	}
-	return []jen.Code{
-		jen.If(jen.Id("offset").Op("+").Lit(advance).Op("<=").Lit(0)).Block(jen.Return(closure(branch(code, condition, advance, slices.Concat(path, []jen.Code{spend(nil)}))...))),
-		jen.Return(closure(branch(code, condition, advance, path)...)),
-	}
-}
-
-func branch(code []jen.Code, condition jen.Code, advance int, path []jen.Code) []jen.Code {
-	taken := jen.If(condition).Block(append(slices.Clone(path), jen.Return())...)
-	return append(slices.Clone(code), taken, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance))
+// bitwise reports whether op is an i32 logical operation, which takes its operands as boxed words.
+func bitwise(op instr.Opcode) bool {
+	return op == instr.I32_XOR || op == instr.I32_AND || op == instr.I32_OR
 }
 
 func arity(op instr.Opcode) (int, bool) {
@@ -224,6 +213,9 @@ func compute(op instr.Opcode, operands ...jen.Code) jen.Code {
 	binary := func(name string, value jen.Code) jen.Code {
 		return jen.Qual(typesPkg, name).Call(value)
 	}
+	masked := func(operator string) jen.Code {
+		return jen.Qual(typesPkg, "Bitwise").Call(lhs, rhs, jen.Uint64().Call(lhs).Op(operator).Uint64().Call(rhs))
+	}
 	compare := func(value jen.Code) jen.Code {
 		return binary("BoxI1", value)
 	}
@@ -249,13 +241,11 @@ func compute(op instr.Opcode, operands ...jen.Code) jen.Code {
 	case instr.I32_SHR_U:
 		return binary("BoxI32", jen.Int32().Call(jen.Uint32().Call(lhs).Op(">>").Parens(jen.Add(rhs).Op("&").Lit(0x1f))))
 	case instr.I32_XOR:
-		payload := jen.Uint64().Call(lhs).Op("^").Uint64().Call(rhs)
-		tag := jen.Uint64().Call(lhs).Op("&").Uint64().Call(rhs).Op("&").Op("^").Uint64().Call(jen.Qual(typesPkg, "VMask"))
-		return jen.Qual(typesPkg, "Boxed").Call(tag.Op("|").Parens(payload.Op("&").Qual(typesPkg, "VMask")))
+		return masked("^")
 	case instr.I32_OR:
-		return jen.Qual(typesPkg, "Boxed").Call(jen.Uint64().Call(lhs).Op("|").Uint64().Call(rhs))
+		return masked("|")
 	case instr.I32_AND:
-		return jen.Qual(typesPkg, "Boxed").Call(jen.Uint64().Call(lhs).Op("&").Uint64().Call(rhs))
+		return masked("&")
 	case instr.I32_ROTL:
 		return binary("BoxI32", jen.Int32().Call(jen.Qual("math/bits", "RotateLeft32").Call(jen.Uint32().Call(lhs), jen.Int().Call(rhs))))
 	case instr.I32_ROTR:

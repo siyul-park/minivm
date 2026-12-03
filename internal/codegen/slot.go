@@ -17,7 +17,6 @@ type loader struct {
 	index      string
 	addr       string
 	pos        jen.Code
-	label      string
 	standalone bool
 	at         int
 }
@@ -73,7 +72,7 @@ func slotRead(state *state, current step) (value, error) {
 			current.kind = instr.KindF64
 		}
 	}
-	result, err := load(current, len(state.stack), state.offset, state.label, state.standalone)
+	result, err := load(current, len(state.stack), state.offset, state.standalone)
 	if err != nil {
 		return value{}, err
 	}
@@ -91,8 +90,8 @@ func slotRead(state *state, current step) (value, error) {
 	return result, nil
 }
 
-func load(current step, slot, offset int, label string, standalone bool) (value, error) {
-	l := newLoader(current.op, slot, offset, label, standalone)
+func load(current step, slot, offset int, standalone bool) (value, error) {
+	l := newLoader(current.op, slot, offset, standalone)
 	if standalone || current.commit {
 		l.at = -1
 	}
@@ -123,7 +122,7 @@ func load(current step, slot, offset int, label string, standalone bool) (value,
 	return l.finish(result, current, ok)
 }
 
-func newLoader(op instr.Opcode, slot, offset int, label string, standalone bool) loader {
+func newLoader(op instr.Opcode, slot, offset int, standalone bool) loader {
 	name := temp(slot)
 	at := adjust(jen.Id("start"), offset)
 	if standalone {
@@ -138,7 +137,6 @@ func newLoader(op instr.Opcode, slot, offset int, label string, standalone bool)
 
 		addr:       fmt.Sprintf("a%d", slot),
 		pos:        at,
-		label:      label,
 		standalone: standalone,
 		at:         offset,
 	}
@@ -242,7 +240,7 @@ func (l loader) slotGuard(current step) ([]jen.Code, error) {
 	okName := fmt.Sprintf("ok%d", l.slot)
 	return []jen.Code{
 		jen.List(jen.Id(l.index), jen.Id(okName)).Op(":=").Id("c").Dot(method).Call(jen.Add(l.pos).Op("+").Lit(1), expected),
-		jen.If(jen.Op("!").Id(okName)).Block(reject(l.label)),
+		jen.If(jen.Op("!").Id(okName)).Block(reject()),
 	}, nil
 }
 
@@ -269,7 +267,7 @@ func (l loader) constantGuard(result *value, current step) error {
 	okName := fmt.Sprintf("ok%d", l.slot)
 	result.compile = append(result.compile,
 		jen.List(jen.Id(l.boxed), jen.Id(okName)).Op(":=").Id("c").Dot("constant").Call(jen.Add(l.pos).Op("+").Lit(1), expected),
-		jen.If(jen.Op("!").Id(okName)).Block(reject(l.label)),
+		jen.If(jen.Op("!").Id(okName)).Block(reject()),
 	)
 	if name != "Ref" || current.typ == nil {
 		return nil
@@ -281,13 +279,13 @@ func (l loader) constantGuard(result *value, current step) error {
 	ref := fmt.Sprintf("c%d", l.slot)
 	result.compile = append(result.compile,
 		jen.Id(ref).Op(":=").Id(l.boxed).Dot("Ref").Call(),
-		jen.If(jen.Id(ref).Op("<").Lit(0).Op("||").Id(ref).Op(">=").Id("c").Dot("heap").Dot("Len").Call()).Block(reject(l.label)),
+		jen.If(jen.Id(ref).Op("<").Lit(0).Op("||").Id(ref).Op(">=").Id("c").Dot("heap").Dot("Len").Call()).Block(reject()),
 	)
 	guard := jen.List(jen.Id("_"), jen.Id("ok")).Op(":=").Id("c").Dot("heap").Dot("At").Call(jen.Id(ref)).Assert(jen.Qual(typesPkg, guardName))
 	if current.exclude {
-		result.compile = append(result.compile, jen.If(guard, jen.Id("ok")).Block(reject(l.label)))
+		result.compile = append(result.compile, jen.If(guard, jen.Id("ok")).Block(reject()))
 	} else {
-		result.compile = append(result.compile, guard, jen.If(jen.Op("!").Id("ok")).Block(reject(l.label)))
+		result.compile = append(result.compile, guard, jen.If(jen.Op("!").Id("ok")).Block(reject()))
 		result.object = jen.Id(ref)
 		result.typ = current.typ
 	}
@@ -318,7 +316,7 @@ func (l loader) arrayGuard(result *value, current step) error {
 	okName := fmt.Sprintf("dok%d", l.slot)
 	result.compile = append(result.compile,
 		jen.List(jen.Id(declared), jen.Id(okName)).Op(":=").Id("c").Dot(field).Index(jen.Id(l.index)).Assert(jen.Op("*").Qual(typesPkg, "ArrayType")),
-		jen.If(jen.Op("!").Id(okName).Op("||").Id(declared).Dot("ElemKind").Op("!=").Add(expected)).Block(reject(l.label)),
+		jen.If(jen.Op("!").Id(okName).Op("||").Id(declared).Dot("ElemKind").Op("!=").Add(expected)).Block(reject()),
 	)
 	result.typ = current.typ
 	return nil
@@ -335,7 +333,7 @@ func (l loader) structGuard(result *value, current step) error {
 	okName := fmt.Sprintf("dok%d", l.slot)
 	result.compile = append(result.compile,
 		jen.List(jen.Id(declared), jen.Id(okName)).Op(":=").Id("c").Dot(field).Index(jen.Id(l.index)).Assert(jen.Op("*").Qual(typesPkg, "StructType")),
-		jen.If(jen.Op("!").Id(okName)).Block(reject(l.label)),
+		jen.If(jen.Op("!").Id(okName)).Block(reject()),
 	)
 	result.declared = jen.Id(declared)
 	return nil
@@ -524,9 +522,9 @@ func localStore(state *state, current step) (value, error) {
 			adjust(jen.Id("start"), state.offset+1),
 			jen.Qual(typesPkg, "Kind"+mustKindName(result)),
 		),
-		jen.If(jen.Op("!").Id("dstOK")).Block(reject(state.label)),
+		jen.If(jen.Op("!").Id("dstOK")).Block(reject()),
 	}
-	body, err := numeric(consumer.op, state.stack[:len(state.stack)-1], state.width, state.label, false, &sink{op: current.op, slot: jen.Id("dst"), at: state.offset})
+	body, err := numeric(consumer.op, state.stack[:len(state.stack)-1], state, false, &sink{op: current.op, slot: jen.Id("dst"), at: state.offset})
 	if err != nil {
 		return value{}, err
 	}

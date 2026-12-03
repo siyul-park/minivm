@@ -71,21 +71,6 @@ func (w *walker) translate(s span) ssa.Terminator {
 				return ssa.Terminator{Term: ssa.TermBrTable, Args: args}
 			}
 			return ssa.Terminator{Term: ssa.TermBrIf, Args: args}
-		case instr.BR_ON_CAST_FAIL:
-			if s.cast {
-				// The hit proved a reference type, which leaves the operand
-				// as it is, and only its declared type changes; a scalar
-				// type unboxes it.
-				if t := w.named(inst); t != nil && t.Kind() == types.KindRef {
-					top, declared := &w.stack[len(w.stack)-1], holds(t)
-					top.structType, top.arrayType, top.mapType = declared.structType, declared.arrayType, declared.mapType
-				} else if !w.instruction(instr.MustNew(instr.REF_CAST, inst.Operand(0))) {
-					return w.fallback()
-				}
-				ip += inst.Width()
-				continue
-			}
-			return w.test(inst)
 		case instr.RETURN:
 			if len(w.stack) < w.activation.returns() {
 				return w.fallback()
@@ -113,27 +98,6 @@ func (w *walker) translate(s span) ssa.Terminator {
 		return w.complete(s.end)
 	}
 	return w.leave(s.end)
-}
-
-// test ends a BR_ON_CAST_FAIL span: the type test of the operand, which stays
-// on the stack for both successors, then the branch on it. A hit edge goes to
-// the span that casts, a miss edge to the target with the operand untouched.
-// Only a reference operand translates: a bridge would run the whole branch,
-// not the test. Any other falls back, before the test mutates anything.
-func (w *walker) test(inst instr.Instruction) ssa.Terminator {
-	if len(w.stack) == 0 || w.stack[len(w.stack)-1].kind != types.KindRef || w.named(inst) == nil {
-		return w.fallback()
-	}
-	results := []fact{{kind: types.KindI1}}
-	named, ok := w.check(instr.BR_ON_CAST_FAIL, 1, results)
-	if !ok {
-		return w.fallback()
-	}
-	w.dup()
-	w.apply(instr.BR_ON_CAST_FAIL, 1, named, results)
-	args := []ssa.Value{w.stack[len(w.stack)-1].value}
-	w.stack = w.stack[:len(w.stack)-1]
-	return ssa.Terminator{Term: ssa.TermBrIf, Args: args}
 }
 
 func (w *walker) edges(succs []int, states []facts, ids []int) ([]ssa.Edge, bool) {
@@ -702,7 +666,7 @@ func (w *walker) apply(opcode instr.Opcode, pops, named int, results []fact) {
 		if r.op == ssa.OpArrayNewDefault || r.op == ssa.OpStructNewDefault {
 			operation.Shape = w.allocation(results[0])
 		}
-		if r.op == ssa.OpRefTest || r.op == ssa.OpRefCast || r.op == ssa.OpRefCastable {
+		if r.op == ssa.OpRefTest || r.op == ssa.OpRefCast {
 			inst := instr.Instruction(w.activation.function.Code[w.ip:])
 			operation.Shape = checked(w.named(inst), int(inst.Operand(0)))
 		}
@@ -1127,7 +1091,7 @@ func typ(kind types.Kind) (ssa.Type, bool) {
 	return t, t != 0
 }
 
-// checked is the Shape of the type t a ref.test, ref.cast, or br_on_cast_fail
+// checked is the Shape of the type t a ref.test or ref.cast
 // at type index names: a scalar type by its kind, a reference type by the
 // representation it admits (see ssa.Shape), and a type native code does not
 // recognize by neither.

@@ -181,9 +181,8 @@ var callouts = [256]callout{
 		}
 		return i.box(i.slice(args[0], int(args[1].I32()), int(args[2].I32())))
 	}},
-	instr.REF_TEST:        {priceCast, testCallout},
-	instr.REF_CAST:        {priceCast, castCallout},
-	instr.BR_ON_CAST_FAIL: {priceCast, failCallout},
+	instr.REF_TEST: {priceCast, testCallout},
+	instr.REF_CAST: {priceCast, castCallout},
 }
 
 // hasJIT reports whether the host architecture has a JIT backend.

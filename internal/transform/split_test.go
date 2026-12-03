@@ -18,11 +18,11 @@ import (
 // between the tests and the branch when stores is set, both tests read the
 // first reference when twice is set, the miss block also jumps to the hit block
 // when joined is set, and the branch sits in a loop header the miss block
-// jumps back to when looped is set. Its tests are ref.castable, not ref.test,
-// when castable is set.
+// jumps back to when looped is set. The function is typed as ssa.Verify
+// checks it but holds no deopt state, which Verify requires of every data
+// operation: the pass splits a cast that holds none.
 type conjoined struct {
 	shape    ssa.Shape
-	castable bool
 	inverted bool
 	carries  bool
 	stores   bool
@@ -46,13 +46,9 @@ func (c conjoined) build() *ssa.Function {
 		operand = left
 	}
 
-	test := ssa.OpRefTest
-	if c.castable {
-		test = ssa.OpRefCastable
-	}
 	first, second, both := b.Value(ssa.TypeI1), b.Value(ssa.TypeI1), b.Value(ssa.TypeI32)
-	b.Add(head, ssa.Operation{Op: test, Shape: c.shape, Args: []ssa.Value{left}, Results: []ssa.Value{first}})
-	b.Add(head, ssa.Operation{Op: test, Shape: c.shape, Args: []ssa.Value{operand}, Results: []ssa.Value{second}})
+	b.Add(head, ssa.Operation{Op: ssa.OpRefTest, Shape: c.shape, Args: []ssa.Value{left}, Results: []ssa.Value{first}})
+	b.Add(head, ssa.Operation{Op: ssa.OpRefTest, Shape: c.shape, Args: []ssa.Value{operand}, Results: []ssa.Value{second}})
 	if c.stores {
 		b.Add(head, ssa.Operation{Op: ssa.OpStore, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Args: []ssa.Value{left}})
 	}
@@ -73,10 +69,20 @@ func (c conjoined) build() *ssa.Function {
 	}
 	b.Term(head, ssa.Terminator{Term: ssa.TermBrIf, Args: []ssa.Value{flag}, Edges: []ssa.Edge{passing, failing}})
 
-	x, y, sum := b.Value(ssa.TypeI64), b.Value(ssa.TypeI64), b.Value(ssa.TypeI64)
+	// A scalar shape casts to its element and sums the two; a struct casts to
+	// a reference and compares the two, so the function returns an i1.
+	cast, result := ssa.TypeOf(c.shape.Elem), ssa.TypeI64
+	if c.shape.Form == ssa.FormStruct {
+		cast, result = ssa.TypeRef, ssa.TypeI1
+	}
+	x, y, sum := b.Value(cast), b.Value(cast), b.Value(result)
 	b.Add(hit, ssa.Operation{Op: ssa.OpRefCast, Shape: c.shape, Args: []ssa.Value{left}, Results: []ssa.Value{x}})
 	b.Add(hit, ssa.Operation{Op: ssa.OpRefCast, Shape: c.shape, Args: []ssa.Value{operand}, Results: []ssa.Value{y}})
-	b.Add(hit, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{x, y}, Results: []ssa.Value{sum}})
+	if c.shape.Form == ssa.FormStruct {
+		b.Add(hit, ssa.Operation{Op: ssa.OpRefCmp, Cond: ssa.CondEQ, Args: []ssa.Value{x, y}, Results: []ssa.Value{sum}})
+	} else {
+		b.Add(hit, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{x, y}, Results: []ssa.Value{sum}})
+	}
 	b.Term(hit, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum}})
 
 	switch {
@@ -89,7 +95,7 @@ func (c conjoined) build() *ssa.Function {
 		if c.carries {
 			failure = b.Param(miss, ssa.TypeI64)
 		} else {
-			failure = b.Value(ssa.TypeI64)
+			failure = b.Value(result)
 			b.Add(miss, ssa.Operation{Op: ssa.OpConst, Const: ^uint64(0), Results: []ssa.Value{failure}})
 		}
 		b.Term(miss, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{failure}})
@@ -102,7 +108,7 @@ func tested(function *ssa.Function) []ssa.Terminator {
 	tests := map[ssa.Value]bool{}
 	for b := range function.Len() {
 		for _, operation := range function.Block(b).Operations {
-			if operation.Op == ssa.OpRefTest || operation.Op == ssa.OpRefCastable {
+			if operation.Op == ssa.OpRefTest {
 				tests[operation.Results[0]] = true
 			}
 		}
@@ -133,8 +139,7 @@ func TestSplitPass_Run(t *testing.T) {
 	}{
 		{"splits a conjunction inverted by a comparison with zero", conjoined{shape: i64, inverted: true}},
 		{"splits a conjunction", conjoined{shape: i64}},
-		{"splits a conjunction of castable tests", conjoined{shape: i64, castable: true}},
-		{"splits a conjunction of castable struct tests, which the cast rule decides", conjoined{shape: structure, castable: true}},
+		{"splits a conjunction of struct tests, which the cast rule decides", conjoined{shape: structure}},
 		{"splits a conjunction in a loop header", conjoined{shape: i64, looped: true}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -175,7 +180,6 @@ func TestSplitPass_Run(t *testing.T) {
 		name  string
 		input conjoined
 	}{
-		{"keeps a conjunction of struct tests, which the cast rule widens", conjoined{shape: structure}},
 		{"keeps a conjunction whose miss edge carries an arg", conjoined{shape: i64, carries: true}},
 		{"keeps a conjunction with a store between the tests and the branch", conjoined{shape: i64, stores: true}},
 		{"keeps a conjunction of two tests of one reference", conjoined{shape: i64, twice: true}},

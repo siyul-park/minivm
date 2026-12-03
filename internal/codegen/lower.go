@@ -17,12 +17,24 @@ type step struct {
 	consumer bool
 }
 
+// state is a pattern's lowering. width is its bytes in sequence; fall and take hold the steps
+// absorbed after its br_if on each edge. offset is the bytes from the handler's start to the step
+// lowered, except on the taken edge, where it is the bytes from the branch target: a taken step
+// reads no immediate of its own and takes the type typ an earlier ref.test bound.
 type state struct {
 	stack      []value
 	offset     int
 	width      int
-	label      string
 	standalone bool
+	fall, take edge
+}
+
+// edge is the steps a br_if edge absorbs: their threading-time and run-time code, and the bytes
+// they span.
+type edge struct {
+	compile []jen.Code
+	body    []jen.Code
+	width   int
 }
 
 type value struct {
@@ -73,7 +85,6 @@ var lowerers = [256]lowerer{
 	instr.ARRAY_SLICE:         emit(arraySlice()),
 	instr.BR:                  emit(br()),
 	instr.BR_IF:               brIf,
-	instr.BR_ON_CAST_FAIL:     emit(brOnCastFail()),
 	instr.BR_TABLE:            emit(brTable()),
 	instr.CALL:                call,
 	instr.CLOSURE_NEW:         call,
@@ -250,7 +261,7 @@ var lowerers = [256]lowerer{
 	instr.MAP_NEW_DEFAULT:     emit(mapNewDefault()),
 	instr.MAP_SET:             emit(mapSet()),
 	instr.NOP:                 emit(nop()),
-	instr.REF_CAST:            emit(refCast()),
+	instr.REF_CAST:            refCast,
 	instr.REF_EQ:              emit(refCompare("==")),
 	instr.REF_GET:             emit(refGet()),
 	instr.REF_IS_NULL:         refOp,
@@ -258,7 +269,7 @@ var lowerers = [256]lowerer{
 	instr.REF_NEW:             emit(refNew()),
 	instr.REF_NULL:            refOp,
 	instr.REF_SET:             emit(refSet()),
-	instr.REF_TEST:            emit(refTest()),
+	instr.REF_TEST:            refTest,
 	instr.RESUME:              emit(resume()),
 	instr.RETURN:              returnOp,
 	instr.RETURN_CALL:         call,
@@ -333,9 +344,17 @@ func operand(state *state, current step) (value, error) {
 	return state.stack[len(state.stack)-1], nil
 }
 
-// feedsBranch reports whether a br_if follows the fused consumer, so it hands that branch a raw condition.
-func feedsBranch(state *state, current step) bool {
+// pending reports whether a later fused step consumes the value of the step being lowered.
+func pending(state *state, current step) bool {
 	return !state.standalone && state.offset+width(current.op) < state.width
+}
+
+// pend leaves the raw branch condition of a fused consumer, which body computes, for the br_if
+// that follows it.
+func pend(state *state, current step, input value, compile, body []jen.Code, raw jen.Code) value {
+	result := value{op: current.op, head: input.head, compile: compile, check: input.check, body: body, raw: raw}
+	state.stack = []value{result}
+	return result
 }
 
 // settle stores result where the consumer's value lives: over the resident operand, or pushed
@@ -367,21 +386,27 @@ func conclude(state *state, current step, input value, compile, body []jen.Code)
 	return value{op: current.op, head: input.head, compile: compile}
 }
 
-func compose(pattern pattern, size int, label string) ([]jen.Code, int, error) {
-	steps, err := resolve(pattern)
+func compose(pattern pattern) ([]jen.Code, int, error) {
+	branch := pattern.branch()
+	end := len(pattern)
+	if branch >= 0 {
+		end = branch + 1
+	}
+	steps, err := resolve(pattern[:end])
 	if err != nil {
 		return nil, 0, err
 	}
 
-	context := state{width: size, label: label}
+	context := state{width: pattern.width()}
 	var result value
 	trap, committed := 0, false
-	for _, current := range steps {
-		emit := lowerers[current.op]
-		if emit == nil {
-			return nil, 0, fmt.Errorf("no lowering for %s", instr.TypeOf(current.op).Mnemonic)
+	for index, current := range steps {
+		if index == branch {
+			if err := context.absorb(pattern[end:]); err != nil {
+				return nil, 0, err
+			}
 		}
-		result, err = emit(&context, current)
+		result, err = context.lower(current)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -424,9 +449,12 @@ func resolve(pattern pattern) ([]step, error) {
 	if stored {
 		consumerAt--
 	}
-	isBranch := steps[consumerAt].op == instr.BR_IF
-	if isBranch {
+	branched := steps[consumerAt].op == instr.BR_IF
+	if branched {
 		consumerAt--
+		if consumerAt > 0 && steps[consumerAt].op == instr.I32_EQZ && condition(steps[consumerAt-1].op) {
+			consumerAt--
+		}
 	}
 	if consumerAt < 0 {
 		return nil, fmt.Errorf("fusion pattern has no consumer")
@@ -443,7 +471,7 @@ func resolve(pattern pattern) ([]step, error) {
 			}
 			return steps, nil
 		}
-		if !isBranch {
+		if !branched {
 			return nil, fmt.Errorf("fusion pattern has no source")
 		}
 		push := instr.TypeOf(consumer).Push
@@ -475,7 +503,6 @@ func resolve(pattern pattern) ([]step, error) {
 		return steps, nil
 	}
 	if consumer == instr.STRUCT_GET && consumerAt == 2 {
-
 		steps[0].kind = instr.KindRef
 		steps[1].kind = instr.KindI32
 		return steps, nil
@@ -488,7 +515,7 @@ func resolve(pattern pattern) ([]step, error) {
 	if consumerAt > count {
 		return nil, fmt.Errorf("%s accepts at most %d fused sources", instr.TypeOf(consumer).Mnemonic, count)
 	}
-	boxed := kind.Repr() == instr.KindRef || consumer == instr.I32_XOR || consumer == instr.I32_AND || consumer == instr.I32_OR
+	boxed := kind.Repr() == instr.KindRef || bitwise(consumer)
 	for index := range steps[:consumerAt] {
 		steps[index].kind = kind.Repr()
 		steps[index].boxed = boxed
@@ -548,18 +575,51 @@ func markerKind(typ reflect.Type) (instr.Kind, bool) {
 
 func operands(op instr.Opcode) (instr.Kind, int, bool) {
 	switch op {
-	case instr.DROP, instr.REF_IS_NULL, instr.CORO_DONE, instr.CORO_VALUE:
+	case instr.DROP, instr.REF_IS_NULL, instr.REF_TEST, instr.CORO_DONE, instr.CORO_VALUE, instr.CALL, instr.RETURN_CALL, instr.CLOSURE_NEW:
 		return instr.KindRef, 1, true
 	case instr.ARRAY_GET, instr.STRUCT_GET:
 		return instr.KindI32, 1, true
-	case instr.CALL, instr.RETURN_CALL, instr.CLOSURE_NEW:
-		return instr.KindRef, 1, true
 	}
 	pop := instr.TypeOf(op).Pop
 	if len(pop) == 0 || pop[0] == instr.KindAny {
 		return instr.KindAny, 0, false
 	}
 	return pop[0], len(pop), true
+}
+
+// absorb lowers the steps after the br_if being lowered onto its edges.
+func (s *state) absorb(tail pattern) error {
+	offset, base := s.offset, s.offset+width(instr.BR_IF)
+	for _, current := range tail {
+		absorbed, at := &s.fall, base+s.fall.width
+		if current.taken {
+			absorbed, at = &s.take, s.take.width
+		}
+		s.offset = at
+		result, err := s.lower(step{match: current, kind: instr.KindAny})
+		if err != nil {
+			return err
+		}
+		absorbed.compile = append(absorbed.compile, result.compile...)
+		absorbed.body = append(absorbed.body, result.body...)
+		absorbed.width += width(current.op)
+	}
+	s.offset = offset
+	return nil
+}
+
+func (s *state) lower(current step) (value, error) {
+	emit := lowerers[current.op]
+	if emit == nil {
+		return value{}, fmt.Errorf("no lowering for %s", instr.TypeOf(current.op).Mnemonic)
+	}
+	return emit(s, current)
+}
+
+// condition reports whether a fused op feeding a br_if hands it a boolean condition, which an
+// i32.eqz between them inverts.
+func condition(op instr.Opcode) bool {
+	return op == instr.REF_IS_NULL || op == instr.REF_TEST || op == instr.CORO_DONE
 }
 
 func standalone(op instr.Opcode, compile, body []jen.Code) jen.Code {
@@ -719,10 +779,7 @@ func width(op instr.Opcode) int {
 	return width
 }
 
-func reject(label string) jen.Code {
-	if label != "" {
-		return jen.Goto().Id(label)
-	}
+func reject() jen.Code {
 	return jen.Return(jen.Nil())
 }
 

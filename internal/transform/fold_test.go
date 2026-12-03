@@ -413,6 +413,56 @@ func TestFoldPass_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("branches on a type test instead of its comparison with zero, taking the other edge", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			test    bool
+			param   bool
+			swapped bool
+		}{
+			{name: "a ref.test result", test: true, swapped: true},
+			{name: "a ref.test result compared with a param, which may be nonzero", test: true, param: true},
+			{name: "another i1 value, whose comparison with zero stays for superinstruction patterns"},
+		} {
+			b := ssa.New("f")
+			entry, taken, fall := b.Block(), b.Block(), b.Block()
+			x := b.Param(entry, ssa.TypeRef)
+			operand := b.Value(ssa.TypeI1)
+			if tc.test {
+				b.Add(entry, ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Form: ssa.FormStruct, Elem: types.KindRef, Index: 1}, Args: []ssa.Value{x}, State: deoptState(b, entry), Results: []ssa.Value{operand}})
+			} else {
+				b.Add(entry, ssa.Operation{Op: ssa.OpRefIsNull, Args: []ssa.Value{x}, State: deoptState(b, entry), Results: []ssa.Value{operand}})
+			}
+			var zero ssa.Value
+			if tc.param {
+				zero = b.Param(entry, ssa.TypeI32)
+			} else {
+				zero = b.Value(ssa.TypeI32)
+				b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 0, Results: []ssa.Value{zero}})
+			}
+			not := b.Value(ssa.TypeI1)
+			b.Add(entry, ssa.Operation{Op: ssa.OpIntCmp, Cond: ssa.CondEQ, Args: []ssa.Value{operand, zero}, State: deoptState(b, entry), Results: []ssa.Value{not}})
+			b.Term(entry, ssa.Terminator{Term: ssa.TermBrIf, Args: []ssa.Value{not}, Edges: []ssa.Edge{{Block: taken}, {Block: fall}}})
+			b.Term(taken, ssa.Terminator{Term: ssa.TermReturn})
+			b.Term(fall, ssa.Terminator{Term: ssa.TermReturn})
+			fn := b.Build()
+			require.NoError(t, ssa.Verify(fn), tc.name)
+
+			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
+
+			require.NoError(t, err, tc.name)
+			require.Equal(t, !tc.swapped, preserved, tc.name)
+			require.NoError(t, ssa.Verify(fn), tc.name)
+			branch := fn.Block(0).Terminator
+			if tc.swapped {
+				require.Equal(t, []int{2, 1}, []int{branch.Edges[0].Block, branch.Edges[1].Block}, tc.name)
+				require.Contains(t, ssa.Format(fn), "brif v3, blk2(), blk1()", tc.name)
+			} else {
+				require.Equal(t, []int{1, 2}, []int{branch.Edges[0].Block, branch.Edges[1].Block}, tc.name)
+			}
+		}
+	})
+
 	t.Run("leaves a float comparison tested against zero", func(t *testing.T) {
 		b := ssa.New("f")
 		entry := b.Block()
@@ -929,6 +979,30 @@ func TestFoldPass_Run(t *testing.T) {
 			require.Contains(t, out, "v7:i1 = const false", scalar.String())
 			require.Contains(t, out, "return v3, v5, v7, v1", scalar.String())
 		}
+	})
+
+	t.Run("folds ref.test of a scalar value by the cast rule: any casts, no other reference type does", func(t *testing.T) {
+		b := ssa.New("f")
+		entry := b.Block()
+		p := b.Param(entry, ssa.TypeI64)
+		any, array, record := b.Value(ssa.TypeI1), b.Value(ssa.TypeI1), b.Value(ssa.TypeI1)
+		b.Add(entry, ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Form: ssa.FormAny, Elem: types.KindRef, Index: 1}, Args: []ssa.Value{p}, State: deoptState(b, entry), Results: []ssa.Value{any}})
+		// An array of i64 shares the scalar's element kind, which is no cast of the scalar.
+		b.Add(entry, ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI64, Index: 2}, Args: []ssa.Value{p}, State: deoptState(b, entry), Results: []ssa.Value{array}})
+		b.Add(entry, ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Form: ssa.FormStruct, Elem: types.KindRef, Index: 3}, Args: []ssa.Value{p}, State: deoptState(b, entry), Results: []ssa.Value{record}})
+		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{any, array, record}})
+		fn := b.Build()
+		require.NoError(t, ssa.Verify(fn))
+
+		_, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
+
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(fn))
+		out := ssa.Format(fn)
+		require.NotContains(t, out, "ref.test")
+		require.Contains(t, out, "v3:i1 = const true")
+		require.Contains(t, out, "v5:i1 = const false")
+		require.Contains(t, out, "v7:i1 = const false")
 	})
 
 	t.Run("keeps ref.test and ref.cast of a narrow value whose tag is not exact", func(t *testing.T) {

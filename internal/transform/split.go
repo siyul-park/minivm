@@ -9,14 +9,14 @@ import (
 )
 
 // SplitPass splits a branch on the conjunction of two type tests into one
-// branch per test, so each ends in a single test that bytecode emission fuses
-// with the cast on its hit edge (BR_ON_CAST_FAIL). Both misses reach the one
+// branch per test, so each ends in a single test that bytecode emission keeps
+// the tested value for, to cast it on the hit edge. Both misses reach the one
 // miss block, which takes no args. A test only reads the heap and never traps,
 // so testing the second operand after the first hits changes no result. Each
 // test's hit block takes the tested value as a param and casts it, and the
 // first cast moves from the block both tests reach into the block the first
-// test reaches. The pass splits only tests `tests` accepts; whether emission
-// then fuses each branch is up to its blocks (`emitter.fuses`).
+// test reaches. Whether emission then fuses each branch is up to its blocks
+// (`emitter.keeps`).
 type SplitPass struct{}
 
 // conjunction is one branch the pass rewrites, by the head block that ends in
@@ -157,7 +157,7 @@ func splits(nest *nest, read map[ssa.Value]int, b int) (conjunction, bool) {
 	c.conjunct = at
 	left, a, okLeft := owned(nest, read, b, operation.Args[0])
 	right, d, okRight := owned(nest, read, b, operation.Args[1])
-	if !okLeft || !okRight || !tests(a) || !tests(d) || a.Args[0] == d.Args[0] ||
+	if !okLeft || !okRight || a.Op != ssa.OpRefTest || d.Op != ssa.OpRefTest || a.Args[0] == d.Args[0] ||
 		function.Type(a.Args[0]) != ssa.TypeRef || function.Type(d.Args[0]) != ssa.TypeRef {
 		return conjunction{}, false
 	}

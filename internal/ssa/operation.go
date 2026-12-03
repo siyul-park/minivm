@@ -97,7 +97,7 @@ type Slot struct {
 // Captures upvals. An array.new_default or struct.new_default names the
 // declared type it allocates by a FormArray or FormStruct. A call whose
 // callee is unknown carries FormSignature: Type alone, the function type
-// every callee shares. A ref.test, ref.cast, or ref.castable names the type it
+// every callee shares. A ref.test or ref.cast names the type it
 // checks by Index, and a scalar type by its kind in Elem; a reference type is
 // its Form: FormArray (Elem the element kind, Type the *types.ArrayType),
 // FormMap (Key, Elem, and Type the *types.MapType), FormStruct, FormSignature
@@ -268,7 +268,6 @@ const (
 	OpRefIsNull
 	OpRefTest
 	OpRefCast
-	OpRefCastable
 
 	OpStringCmp
 	OpStringLen
@@ -385,7 +384,7 @@ var opNames = [...]string{
 	OpFloatCeil: "float.ceil", OpFloatFloor: "float.floor", OpFloatTrunc: "float.trunc", OpFloatNearest: "float.nearest",
 	OpFloatCmp: "float.cmp", OpFloatFPExt: "float.fpext", OpFloatFPTrunc: "float.fptrunc",
 	OpFloatFPToSISat: "float.fptosi.sat", OpFloatFPToUISat: "float.fptoui.sat", OpFloatBitcast: "float.bitcast",
-	OpRefCmp: "ref.cmp", OpRefIsNull: "ref.is_null", OpRefTest: "ref.test", OpRefCast: "ref.cast", OpRefCastable: "ref.castable",
+	OpRefCmp: "ref.cmp", OpRefIsNull: "ref.is_null", OpRefTest: "ref.test", OpRefCast: "ref.cast",
 	OpStringCmp: "string.cmp", OpStringLen: "string.len",
 	OpArrayNewDefault: "array.new_default", OpArrayGet: "array.get", OpArraySet: "array.set", OpArrayLen: "array.len",
 	OpStructNewDefault: "struct.new_default", OpStructGet: "struct.get", OpStructSet: "struct.set",
@@ -420,7 +419,6 @@ var effects = map[Op]effect{
 	OpBox:              {writes: EffectHeap},
 	OpCall:             {reads: EffectGlobal | EffectUpval | EffectHeap, writes: EffectGlobal | EffectUpval | EffectHeap | EffectFrame | EffectBranch},
 	OpRefTest:          {reads: EffectHeap},
-	OpRefCastable:      {reads: EffectHeap},
 	OpRefCast:          {reads: EffectHeap, traps: true},
 	OpStringCmp:        {reads: EffectHeap},
 	OpStringLen:        {reads: EffectHeap},

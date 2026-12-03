@@ -15,7 +15,7 @@ func Marshal(instrs []Instruction) []byte {
 }
 
 // Targets returns the absolute byte offsets branchable from the instruction at
-// ip: one target for BR/BR_IF/BR_ON_CAST_FAIL, one target per case plus the default for
+// ip: one target for BR/BR_IF, one target per case plus the default for
 // BR_TABLE, or nil for any non-branching opcode. Offsets are not
 // bounds-checked against len(code); callers validate them.
 func Targets(code []byte, ip int) []int {
@@ -24,8 +24,6 @@ func Targets(code []byte, ip int) []int {
 	switch inst.Opcode() {
 	case BR, BR_IF:
 		return []int{next + relative(inst.Operand(0))}
-	case BR_ON_CAST_FAIL:
-		return []int{next + relative(inst.Operand(1))}
 	case BR_TABLE:
 		operands := inst.Operands()
 		targets := make([]int, 0, len(operands)-1)

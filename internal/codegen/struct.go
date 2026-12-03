@@ -21,7 +21,7 @@ func structGet(state *state, current step) (value, error) {
 		jen.Id("at").Op(":=").Int().Call(idx.raw),
 		jen.If(
 			jen.Id("at").Op("<").Lit(0).Op("||").Id("at").Op(">=").Len(jen.Add(container.declared).Dot("Fields")),
-		).Block(reject(state.label)),
+		).Block(reject()),
 	)
 
 	kinds := []instr.Kind{instr.KindI1, instr.KindI8, instr.KindI32, instr.KindI64, instr.KindF32, instr.KindF64, instr.KindRef}
@@ -66,7 +66,7 @@ func structGet(state *state, current step) (value, error) {
 			jen.Return(closure(body...)),
 		))
 	}
-	cases = append(cases, jen.Default().Block(reject(state.label)))
+	cases = append(cases, jen.Default().Block(reject()))
 
 	compile = append(compile,
 		jen.Switch(jen.Add(container.declared).Dot("Fields").Index(jen.Id("at")).Dot("Kind")).Block(cases...),

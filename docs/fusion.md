@@ -26,6 +26,23 @@ Standalone execution `MUST` materialize the same values that fusion passes direc
 
 The absorbed head advances threaded compilation by its width. Runtime results, stack/frame state, IPs, traps (except resource limits; see Trap offsets), control flow, and ownership therefore match unfused execution. NOP run compaction is separate dispatch compaction.
 
+## Edges
+
+A pattern step after a `br_if` sits on one of its edges. The fall-through edge continues in sequence. The taken edge sits at the branch target, which is a pattern step flagged `taken`. A step that repeats the `u16` immediate of an earlier step (`ref.cast` repeating the `ref.test` type) names that step, so the handler reuses the type the earlier step resolved.
+
+| Edge | Checked | Frame IP after the handler |
+|---|---|---|
+| fall-through | with the sequence guard, at its sequential offset | start + pattern width |
+| taken | after the offset is read, at `start` + width through the `br_if` + offset: bounds, opcode, immediate | the target + the bytes absorbed there |
+
+- Each edge runs the steps it absorbed, then moves the frame. The edge without an absorbed step moves exactly as the unfused `br_if` does.
+- A taken edge spends heat when its target is at or before the handler's first instruction, as a standalone `br_if` does when its target is not past it. A target inside the pattern's own head steps would differ in heat accounting only.
+- When that spend parks the frame, it parks at the target and the absorbed steps are skipped, so the parked IP is the one unfused execution parks at and the target runs its standalone handler on resume.
+- A mismatch at the target `MUST` return nil and mutate nothing; the instructions then thread unfused.
+- Absorbing is safe because absorbed offsets stay threaded: a jump from elsewhere into an absorbed `ref.cast` runs its standalone handler.
+- `dup` + `ref.test` omit the retain and release that cancel. The edge without the cast leaves the operand untouched; the edge with it leaves the cast operand, unboxed as standalone `ref.cast` does.
+- An absorbed `ref.cast` follows a passed `ref.test` of its type (`instruction-set.md`, `REF_TEST`), so it cannot fail and emits only the unboxing of a scalar target's heap cell: no second type check and no trap.
+
 ## Trap offsets
 
 A fused handler keeps the frame IP at its first instruction until it ends, so a trap is located after the fact and the non-faulting path writes nothing extra. A trace names the instruction that faulted, as unfused execution and the JIT do.
@@ -43,6 +60,7 @@ Current patterns include:
 - primitive constants/locals feeding primitive operations;
 - constant calls and closure creation;
 - slot reads, `ref.null`, `dup`, and non-string constants feeding `drop`, `ref.is_null`, or `ref.is_null` + `br_if`;
+- `dup` + `ref.test` + `br_if` and `dup` + `ref.test` + `i32.eqz` + `br_if`, absorbing the `ref.cast` of the same type that follows on the edge that holds it (see Edges);
 - slot reads feeding `coro.done`, `coro.done` + `br_if`, or `coro.value`;
 - typed slot reads, typed scalar constants, scalar immediates, and non-trapping binary operations feeding `return`, which materializes the value as unfused code does and then retires the frame;
 - conditional branches and scalar comparisons;

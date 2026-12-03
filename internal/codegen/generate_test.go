@@ -112,10 +112,50 @@ func TestGenerate(t *testing.T) {
 
 	t.Run("cast callouts share the handlers' rules", func(t *testing.T) {
 		data := string(files[0].Data)
-		for _, name := range []string{"testCallout", "castCallout", "failCallout"} {
+		for _, name := range []string{"testCallout", "castCallout"} {
 			require.Contains(t, data, "func "+name+"(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed")
 		}
 		require.Regexp(t, `func castCallout[\s\S]*?IsBoxable\(int64\(v\d+\)\) \{\s+return i\.box\(`, data)
+	})
+
+	t.Run("fuses a ref.cast across a branch edge", func(t *testing.T) {
+		data := string(files[0].Data)
+
+		// dup; ref.test T; i32.eqz; br_if miss; ref.cast T absorbs the cast on the fall-through
+		// edge: every step sits at its sequential offset, and the cast repeats the test's type.
+		require.Regexp(t, `func fuseDup\d+\(c \*threader, start int\) func\(\*Interpreter\) \{\s+for range 1 \{\s+if !\(start\+11 <= len\(c\.code\) && `+
+			`instr\.Opcode\(c\.code\[start\+1\]\) == instr\.REF_TEST && `+
+			`instr\.Opcode\(c\.code\[start\+4\]\) == instr\.I32_EQZ && `+
+			`instr\.Opcode\(c\.code\[start\+5\]\) == instr\.BR_IF && `+
+			`instr\.Opcode\(c\.code\[start\+8\]\) == instr\.REF_CAST && `+
+			`instr\.ParseU16\(c\.code, start\+9\) == instr\.ParseU16\(c\.code, start\+2\)\)`, data)
+
+		// dup; ref.test T; br_if hit absorbs the cast at the branch target, which is known only
+		// once the offset is parsed: the matcher checks it there and mutates nothing on a miss.
+		require.Regexp(t, `if !\(start\+7 <= len\(c\.code\) && `+
+			`instr\.Opcode\(c\.code\[start\+1\]\) == instr\.REF_TEST && `+
+			`instr\.Opcode\(c\.code\[start\+4\]\) == instr\.BR_IF\) \{\s+return nil\s+\}\s+`+
+			`v\d+ := instr\.ParseI16\(c\.code, start\+5\)\s+`+
+			`if !\(start\+7\+v\d+ >= 0 && start\+10\+v\d+ <= len\(c\.code\) && `+
+			`instr\.Opcode\(c\.code\[start\+7\+v\d+\]\) == instr\.REF_CAST && `+
+			`instr\.ParseU16\(c\.code, start\+8\+v\d+\) == instr\.ParseU16\(c\.code, start\+2\)\) \{\s+return nil\s+\}`, data)
+
+		// A passed ref.test is the cast rule, so the absorbed cast has no type check or trap
+		// of its own: each such matcher tests the operand once and never panics a mismatch.
+		matchers := regexp.MustCompile(`(?s)func fuseDup\d+\(c \*threader, start int\) func\(\*Interpreter\) \{.*?\n\}\n`).FindAllString(data, -1)
+		fused := 0
+		for _, matcher := range matchers {
+			if !regexp.MustCompile(`== instr\.REF_CAST`).MatchString(matcher) {
+				continue
+			}
+			fused++
+			// The test casts a reference, and compares the kind of a word that is none, in each of
+			// the matcher's two closures.
+			require.Len(t, regexp.MustCompile(`\.Cast\(`).FindAllString(matcher, -1), 2)
+			require.Len(t, regexp.MustCompile(`types\.TypeAny\(\)`).FindAllString(matcher, -1), 2)
+			require.NotContains(t, matcher, "ErrTypeMismatch")
+		}
+		require.Equal(t, 2, fused)
 	})
 
 	t.Run("deterministic", func(t *testing.T) {

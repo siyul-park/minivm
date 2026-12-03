@@ -263,6 +263,23 @@ func TestBox(t *testing.T) {
 	}
 }
 
+func TestBitwise(t *testing.T) {
+	kinds := []types.Boxed{types.BoxI1(true), types.BoxI8(-5), types.BoxI32(3)}
+	for a, lhs := range kinds {
+		for b, rhs := range kinds {
+			t.Run(fmt.Sprintf("%s and %s", lhs.Kind(), rhs.Kind()), func(t *testing.T) {
+				want := types.KindI32
+				if a == b {
+					want = lhs.Kind()
+				}
+				got := types.Bitwise(lhs, rhs, uint64(lhs)^uint64(rhs))
+				require.Equal(t, want, got.Kind())
+				require.Equal(t, int32(uint32(uint64(lhs)^uint64(rhs))), got.I32())
+			})
+		}
+	}
+}
+
 func TestUnbox(t *testing.T) {
 	tests := []struct {
 		val   types.Boxed

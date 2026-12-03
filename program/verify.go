@@ -258,7 +258,7 @@ func (c *checker) bounds(ip int, op instr.Opcode) error {
 		if int(inst.Operand(0)) >= len(c.prog.Constants) {
 			return c.fail(ip, op, ErrIndexOutOfRange)
 		}
-	case instr.REF_TEST, instr.REF_CAST, instr.BR_ON_CAST_FAIL,
+	case instr.REF_TEST, instr.REF_CAST,
 		instr.ARRAY_NEW, instr.ARRAY_NEW_DEFAULT,
 		instr.STRUCT_NEW, instr.STRUCT_NEW_DEFAULT,
 		instr.MAP_NEW, instr.MAP_NEW_DEFAULT:
@@ -297,7 +297,7 @@ func (c *checker) blocks() ([]*block, error) {
 		next := ip + inst.Width()
 		op := inst.Opcode()
 		switch op {
-		case instr.BR, instr.BR_IF, instr.BR_ON_CAST_FAIL, instr.BR_TABLE:
+		case instr.BR, instr.BR_IF, instr.BR_TABLE:
 			for _, target := range instr.Targets(c.code, ip) {
 				if target < 0 || target > len(c.code) || (target == len(c.code) && c.slot != 0) || !starts[target] {
 					failure = c.fail(ip, op, ErrInvalidJump)
@@ -309,7 +309,7 @@ func (c *checker) blocks() ([]*block, error) {
 			}
 		}
 		switch op {
-		case instr.UNREACHABLE, instr.RETURN, instr.THROW, instr.BR, instr.BR_IF, instr.BR_ON_CAST_FAIL:
+		case instr.UNREACHABLE, instr.RETURN, instr.THROW, instr.BR, instr.BR_IF:
 			if next < len(c.code) {
 				offsets = append(offsets, next)
 			}
@@ -341,13 +341,13 @@ func (c *checker) blocks() ([]*block, error) {
 		op, ip := c.last(b)
 		switch op {
 		case instr.UNREACHABLE, instr.RETURN, instr.THROW:
-		case instr.BR, instr.BR_IF, instr.BR_ON_CAST_FAIL, instr.BR_TABLE:
+		case instr.BR, instr.BR_IF, instr.BR_TABLE:
 			for _, target := range instr.Targets(c.code, ip) {
 				if err := c.link(blocks, j, target); err != nil {
 					return nil, err
 				}
 			}
-			if op == instr.BR_IF || op == instr.BR_ON_CAST_FAIL {
+			if op == instr.BR_IF {
 				c.chain(blocks, j)
 			}
 		default:
@@ -406,7 +406,7 @@ func (c *checker) terminate(blocks []*block) error {
 	for _, b := range blocks {
 		op, ip := c.last(b)
 		switch {
-		case op == instr.BR_IF || op == instr.BR_ON_CAST_FAIL:
+		case op == instr.BR_IF:
 			// A conditional branch that ends the code falls off it when
 			// not taken, even when its target gives the block successors.
 			if ip+instr.Instruction(c.code[ip:]).Width() == len(c.code) {
@@ -452,49 +452,30 @@ func (c *checker) flow(blocks []*block) error {
 		}
 	}
 
-	edge := func(s int, out *stack) error {
-		if entries[s] == nil {
-			entries[s] = out.clone()
-			work = append(work, s)
-			return nil
-		}
-		changed, balanced := entries[s].merge(out)
-		if !balanced {
-			return c.fail(blocks[s].start, instr.Opcode(c.code[blocks[s].start]), ErrStackMismatch)
-		}
-		if changed {
-			work = append(work, s)
-		}
-		return nil
-	}
 	for len(work) > 0 {
 		i := work[len(work)-1]
 		work = work[:len(work)-1]
 
 		st := entries[i].clone()
-		taken, done, err := c.exec(blocks[i], st)
+		done, err := c.exec(blocks[i], st)
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		target := -1
-		if taken != nil {
-			_, ip := c.last(blocks[i])
-			target = instr.Targets(c.code, ip)[0]
-		}
 		for _, s := range blocks[i].succs {
-			if blocks[s].start == target {
-				if err := edge(s, taken); err != nil {
-					return err
-				}
-				if s != i+1 {
-					continue
-				}
+			if entries[s] == nil {
+				entries[s] = st.clone()
+				work = append(work, s)
+				continue
 			}
-			if err := edge(s, st); err != nil {
-				return err
+			changed, balanced := entries[s].merge(st)
+			if !balanced {
+				return c.fail(blocks[s].start, instr.Opcode(c.code[blocks[s].start]), ErrStackMismatch)
+			}
+			if changed {
+				work = append(work, s)
 			}
 		}
 	}
@@ -502,29 +483,24 @@ func (c *checker) flow(blocks []*block) error {
 }
 
 // exec simulates one block's stack effect, returning done when an
-// indeterminate op halts the dataflow. A block ending in BR_ON_CAST_FAIL also
-// returns the stack its branch edge carries: the one before the cast.
-func (c *checker) exec(b *block, st *stack) (*stack, bool, error) {
-	var taken *stack
+// indeterminate op halts the dataflow.
+func (c *checker) exec(b *block, st *stack) (bool, error) {
 	for ip := b.start; ip < b.end; {
 		op := instr.Opcode(c.code[ip])
-		if op == instr.BR_ON_CAST_FAIL {
-			taken = st.clone()
-		}
 		done, err := c.step(st, instr.Instruction(c.code[ip:]), op, ip)
 		if err != nil {
-			return nil, false, err
+			return false, err
 		}
 		if done {
-			return nil, true, nil
+			return true, nil
 		}
 		if op == instr.RETURN || op == instr.RETURN_CALL || op == instr.UNREACHABLE || op == instr.THROW {
-			return nil, false, nil
+			return false, nil
 		}
 		width, _ := c.width(ip)
 		ip += width
 	}
-	return taken, false, nil
+	return false, nil
 }
 
 // step applies one instruction's effect to st. Most opcodes use the fixed stack
@@ -535,9 +511,8 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 	switch op {
 	case instr.NOP, instr.UNREACHABLE, instr.BR:
 		return false, nil
-	case instr.REF_CAST, instr.BR_ON_CAST_FAIL:
-		// A cast leaves its operand as the target type; a miss edge carries the
-		// stack from before it (see exec).
+	case instr.REF_CAST:
+		// A cast leaves its operand as the target type.
 		if st.len() == 0 {
 			return false, c.fail(ip, op, ErrStackUnderflow)
 		}

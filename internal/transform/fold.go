@@ -15,7 +15,9 @@ import (
 // of a scalar value by its kind and drops ref.cast of a scalar to its own
 // kind, reduces integer identities and same-operand forms, rewrites a multiply or unsigned divide by
 // a power of two into a shift, rewrites an integer comparison tested equal to
-// zero into the inverted comparison, and turns a branch or table whose
+// zero into the inverted comparison, rewrites a branch on a type test's
+// comparison equal to zero into a branch on the test taking the other edge,
+// and turns a branch or table whose
 // successor is decided into a jump, which drops the blocks it leaves
 // unreachable. A block param that every surviving edge into its block feeds
 // the same constant is that constant; a block a retreating edge also enters
@@ -51,6 +53,7 @@ func foldBlocks(function *ssa.Function, collapsing bool) (next *ssa.Function, ch
 	constants := map[ssa.Value]uint64{}
 	computed := map[ssa.Value]bool{}
 	compares := map[ssa.Value]ssa.Operation{}
+	tests := map[ssa.Value]bool{}
 	r := newRebuilder(function)
 	exact := exactness(function)
 
@@ -106,8 +109,11 @@ func foldBlocks(function *ssa.Function, collapsing bool) (next *ssa.Function, ch
 					computed[result] = true
 				}
 			}
-			if operation.Op == ssa.OpIntCmp {
+			switch operation.Op {
+			case ssa.OpIntCmp:
 				compares[operation.Results[0]] = operation
+			case ssa.OpRefTest:
+				tests[operation.Results[0]] = true
 			}
 		}
 		term := b.Terminator
@@ -126,6 +132,10 @@ func foldBlocks(function *ssa.Function, collapsing bool) (next *ssa.Function, ch
 		rebuilt := r.terminator(term)
 		for i, edge := range term.Edges {
 			incoming[edge.Block] = append(incoming[edge.Block], rebuilt.Edges[i].Args)
+		}
+		if swapped, ok := affirm(constants, compares, tests, rebuilt); ok {
+			changed = true
+			rebuilt = swapped
 		}
 		r.builder.Term(id, rebuilt)
 	}
@@ -179,21 +189,41 @@ func collapse(r *rebuilder, constants map[ssa.Value]uint64, t ssa.Terminator) (s
 	return ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{edge}, Source: t.Source}, true
 }
 
+// affirm rewrites a rebuilt branch on a type test's comparison equal to zero,
+// which is how bytecode negates a test (`ref.test; i32.eqz; br_if`), into a
+// branch on the test taking the other edge. Any other comparison with zero
+// stays, so superinstruction patterns that fuse `const 0; eq` still match.
+func affirm(constants map[ssa.Value]uint64, compares map[ssa.Value]ssa.Operation, tests map[ssa.Value]bool, t ssa.Terminator) (ssa.Terminator, bool) {
+	if t.Term != ssa.TermBrIf {
+		return t, false
+	}
+	c, ok := compares[t.Args[0]]
+	if !ok || c.Cond != ssa.CondEQ || !tests[c.Args[0]] {
+		return t, false
+	}
+	if zero, ok := constants[c.Args[1]]; !ok || zero != 0 {
+		return t, false
+	}
+	t.Args, t.Edges = c.Args[:1], []ssa.Edge{t.Edges[1], t.Edges[0]}
+	return t, true
+}
+
 // fold rewrites operation, reading the constants, computed values and integer
 // comparisons of the operations rebuilt before it. exact is whether the
 // first operand's threaded tag is its type's kind (see exactness).
 func fold(r *rebuilder, id int, exact bool, constants map[ssa.Value]uint64, computed map[ssa.Value]bool, compares map[ssa.Value]ssa.Operation, operation ssa.Operation) (ssa.Operation, bool) {
 	// A ref.test or ref.cast of a value that is already a scalar of a known tag
-	// folds as threaded decides them for a word that is no ref: ref.test is
-	// whether the named type's kind is the value's kind, and ref.cast of that
-	// kind is the value itself. A value whose tag is not known keeps both, and
-	// a cast to another kind keeps its trap.
+	// folds as threaded decides them for a word that is no ref: the word casts
+	// to its own scalar type, and to any, and to no other type. ref.test is
+	// that decision, and ref.cast to the word's own scalar type is the value
+	// itself. A value whose tag is not known keeps both, and a cast to another
+	// type keeps its trap.
 	if exact && (operation.Op == ssa.OpRefTest || operation.Op == ssa.OpRefCast) {
 		if t := r.builder.Type(operation.Args[0]); t != ssa.TypeRef && t != ssa.TypeState {
-			same := operation.Shape.Elem == t.Kind()
+			same := operation.Shape.Form == ssa.FormNone && operation.Shape.Elem == t.Kind()
 			if operation.Op == ssa.OpRefTest {
 				w := uint64(0)
-				if same {
+				if same || operation.Shape.Form == ssa.FormAny {
 					w = 1
 				}
 				return ssa.Operation{Op: ssa.OpConst, Const: w, Results: operation.Results}, true

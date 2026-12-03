@@ -59,9 +59,9 @@ func refIsNull(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	return true
 }
 
-// refType lowers ref.test, ref.cast, and ref.castable. Of a scalar type, ref.test
-// and ref.castable yield whether the boxed word is of the type's kind, as
-// threaded does; ref.cast traps when it is not, and otherwise keeps the word
+// refType lowers ref.test and ref.cast. Of a scalar type, ref.test yields
+// whether the boxed word casts to it, which is whether it
+// is of the type's kind, as threaded does; ref.cast traps when it is not, and otherwise keeps the word
 // of a reference result or unboxes the scalar of a scalar one. A reference type
 // is cast. Any type it does not recognize, or an operand that is no boxed
 // word, is served. A scalar result must always lower here: the serve's toWord
@@ -108,8 +108,7 @@ func (m *Machine) refType(a *asm.Assembler, op ssa.Operation, s compile.Site) bo
 // every word does; a reference whose itab and declared type are the type's own
 // hits; a String or Error of the other kind misses; every other reference the
 // interpreter serves, which computes the cast as threaded does. A test yields
-// 1 or 0; a cast keeps the word and traps on a miss. Every word casts to any,
-// which ref.test, an exact test, leaves to the interpreter.
+// 1 or 0; a cast keeps the word and traps on a miss. Every word casts to any.
 func (m *Machine) cast(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	src, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
 	test := op.Op != ssa.OpRefCast
@@ -117,13 +116,10 @@ func (m *Machine) cast(a *asm.Assembler, op ssa.Operation, s compile.Site) bool 
 		return false
 	}
 	if op.Shape.Form == ssa.FormAny {
-		switch op.Op {
-		case ssa.OpRefCast:
+		if op.Op == ssa.OpRefCast {
 			m.Move(a, dst, src)
-		case ssa.OpRefCastable:
+		} else {
 			a.Emit(target.LDI(dst, 1)...)
-		default:
-			return false
 		}
 		return true
 	}

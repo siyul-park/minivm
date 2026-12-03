@@ -1355,8 +1355,9 @@ func (i *Interpreter) bind(addr int, fn *types.Function, dynamic bool) {
 }
 
 // compile builds fn's threaded code: fused unless exact, which every
-// materialized native frame needs because a fusion leaves no handler at the
-// IPs it absorbs (interp/jit.go's deopt resumes exactly there). The second
+// materialized native frame needs because deopt resumes at any IP and exact
+// code runs each instruction as its own handler (a fusion's absorbed
+// offsets keep their own handlers; docs/fusion.md). The second
 // result is the fused handlers' trap offsets, indexed by ip; see trapped.
 func (i *Interpreter) compile(fn *types.Function, exact bool) ([]func(*Interpreter), []uint8) {
 	c := &threader{

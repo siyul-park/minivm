@@ -48,16 +48,18 @@ func fusionTable(file *jen.File, patterns []pattern) (jen.Code, error) {
 			name.WriteString(strings.ToUpper(part[:1]) + part[1:])
 		}
 		for n, pattern := range patterns {
-			size := pattern.width()
-			statements, trap, err := compose(pattern, size, "")
+			statements, trap, err := compose(pattern)
 			if err != nil {
 				return nil, err
 			}
-			if pattern[len(pattern)-1].op == instr.BR_IF {
-				offset := size - width(instr.BR_IF) + 1
-				statements = append([]jen.Code{jen.Id("offset").Op(":=").Qual(instrPkg, "ParseI16").Call(jen.Id("c").Dot("code"), jen.Id("start").Op("+").Lit(offset))}, statements...)
+			guards := []jen.Code{jen.If(jen.Op("!").Parens(guard(pattern, false))).Block(jen.Return(jen.Nil()))}
+			if branch := pattern.branch(); branch >= 0 {
+				guards = append(guards, jen.Id("offset").Op(":=").Qual(instrPkg, "ParseI16").Call(jen.Id("c").Dot("code"), jen.Id("start").Op("+").Lit(pattern[:branch].width()+1)))
+				if taken := guard(pattern, true); taken != nil {
+					guards = append(guards, jen.If(jen.Op("!").Parens(taken)).Block(jen.Return(jen.Nil())))
+				}
 			}
-			statements = append([]jen.Code{jen.If(jen.Op("!").Parens(matchGuard(pattern))).Block(jen.Return(jen.Nil()))}, statements...)
+			statements = append(guards, statements...)
 			matcher := fmt.Sprintf("fuse%s%d", name.String(), n)
 			file.Comment("//go:noinline")
 			file.Func().Id(matcher).Params(jen.Id("c").Op("*").Id("threader"), jen.Id("start").Int()).Func().Params(jen.Op("*").Id("Interpreter")).Block(
@@ -82,15 +84,44 @@ func fusionTable(file *jen.File, patterns []pattern) (jen.Code, error) {
 	}), nil
 }
 
-func matchGuard(pattern pattern) jen.Code {
+// guard checks the steps on one edge of the pattern: the opcode of each, and the immediate each
+// repeats. The sequential edge is read from start; the taken edge from the br_if's target, which
+// is the bytes after it plus its offset. It is nil when the taken edge has no step.
+func guard(pattern pattern, taken bool) jen.Code {
+	at := func(delta int) *jen.Statement { return adjust(jen.Id("start"), delta) }
 	size := pattern.width()
-	condition := jen.Id("start").Op("+").Lit(size).Op("<=").Len(jen.Id("c").Dot("code"))
-	offset := width(pattern[0].op)
-	for _, current := range pattern[1:] {
-		condition = condition.Op("&&").Qual(instrPkg, "Opcode").Call(jen.Id("c").Dot("code").Index(adjust(jen.Id("start"), offset))).Op("==").Qual(instrPkg, symbol(current.op))
-		offset += width(current.op)
+	if taken {
+		base := pattern[:pattern.branch()+1].width()
+		at = func(delta int) *jen.Statement { return adjust(jen.Id("start"), base+delta).Op("+").Id("offset") }
+		size = 0
+		for _, current := range pattern {
+			if current.taken {
+				size += width(current.op)
+			}
+		}
+		if size == 0 {
+			return nil
+		}
 	}
-	return condition
+	cond := at(size).Op("<=").Len(jen.Id("c").Dot("code"))
+	if taken {
+		cond = at(0).Op(">=").Lit(0).Op("&&").Add(cond)
+	}
+	run := 0
+	for index, current := range pattern {
+		if current.taken != taken {
+			continue
+		}
+		if index > 0 {
+			cond = cond.Op("&&").Add(jen.Qual(instrPkg, "Opcode").Call(jen.Id("c").Dot("code").Index(at(run))).Op("==").Qual(instrPkg, symbol(current.op)))
+		}
+		if current.same > 0 {
+			repeated := adjust(jen.Id("start"), pattern[:index-current.same].width()+1)
+			cond = cond.Op("&&").Add(jen.Qual(instrPkg, "ParseU16").Call(jen.Id("c").Dot("code"), at(run+1)).Op("==").Qual(instrPkg, "ParseU16").Call(jen.Id("c").Dot("code"), repeated))
+		}
+		run += width(current.op)
+	}
+	return cond
 }
 
 func handlerTable() jen.Code {
