@@ -83,12 +83,6 @@ var castValues = []struct {
 	{"positive NaN", nil, types.F64(math.NaN()), 5},
 	{"negative NaN", nil, types.F64(math.Float64frombits(0xFFF8000000000001)), 5},
 	{"positive infinity", nil, types.F64(math.Inf(1)), 5},
-	{"heap i1 cell", castCell, types.I1(true), 0},
-	{"heap i8 cell", castCell, types.I8(-5), 1},
-	{"heap i32 cell", castCell, types.I32(7), 2},
-	{"heap i64 cell", castCell, types.I64(9), 3},
-	{"heap f32 cell", castCell, types.F32(1.5), 4},
-	{"heap f64 cell", castCell, types.F64(2.5), 5},
 	{"string", nil, types.String("hello"), -1},
 	{"null", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, nil, -1},
 }
@@ -396,7 +390,7 @@ func refuse() []instr.Instruction {
 	b.Emit(instr.I32_CONST, 0).BrIf(owned)
 	b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 1).BrIf(taken)
 	b.Emit(instr.DROP).Br(body)
-	b.Bind(owned).Emit(instr.I32_CONST, 0).Emit(instr.REF_NEW).Br(taken)
+	b.Bind(owned).Emit(instr.REF_NULL).Br(taken)
 	b.Bind(taken).Emit(instr.DROP)
 	b.Bind(body)
 	code, err := b.Assemble()
@@ -1394,18 +1388,6 @@ func exitsOf(profiler *prof.Profiler) map[string]float64 {
 	return out
 }
 
-// castOwned compares ref.cast, to the scalar type of index cast, of the cell
-// holding the value load pushes: ref.new leaves it owned on the stack.
-func castOwned(t *testing.T, load func(b *instr.Builder), cast int) {
-	t.Helper()
-	// ref.new bridges, so only the values and ref counts are compared.
-	compareNative(t, castProgram(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 0) }, nil, func(b *instr.Builder) {
-		load(b)
-		b.Emit(instr.REF_NEW).Emit(instr.REF_CAST, uint64(cast))
-		fold(b, cast, 3)
-	}))
-}
-
 // castCall compares a call of a function that adds its two any arguments as
 // i64 behind a ref.test branch and joins a guest call on every miss, for the
 // operands a and b push; constant 2 is the string "x". The callee is a guest
@@ -1527,9 +1509,6 @@ func castProgram(t *testing.T, load func(b *instr.Builder), value types.Value, b
 	}
 	return program.New(code, opts...)
 }
-
-// castCell pushes constant 0 as a heap cell.
-func castCell(b *instr.Builder) { b.Emit(instr.CONST_GET, 0).Emit(instr.REF_NEW) }
 
 // i64Const returns a load of the i64 v.
 func i64Const(v int64) func(b *instr.Builder) {

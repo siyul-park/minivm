@@ -109,9 +109,6 @@ One opcode per row, in opcode-value order.
 | Variables | `UPVAL_GET` | `upval.get` | ✅ | 🔲 | lowered on ARM64 |
 | Variables | `UPVAL_SET` | `upval.set` | ✅ | 🔲 | lowered on ARM64 |
 | References | `REF_NULL` | `ref.null` | ✅ | 🔲 | lowered on ARM64 |
-| References | `REF_NEW` | `ref.new` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| References | `REF_GET` | `ref.get` | ⬜ | 🔲 | its result kind is not static: the translator declines the whole unit |
-| References | `REF_SET` | `ref.set` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
 | References | `REF_TEST` | `ref.test` | ◐ | 🔲 | pushes an `i1` that is true exactly when `REF_CAST` of the same type would not trap: a struct that extends the type tests true, and a scalar word tests true for its own scalar type and for `any` only; lowered on ARM64 for scalar types, inline or a heap cell, and for struct, array, map, function, string and error types by itab and declared type (`jit-internals.md`, Cast inline); any other object is served |
 | References | `REF_CAST` | `ref.cast` | ◐ | 🔲 | lowered on ARM64 for scalar types, inline or a heap cell, a miss deoptimizes to the trap; a cast to a scalar type yields the value, so a cell is unboxed and released and its identity is not carried past the cast, except that a wide i64 stays a cell; a cast to any other type leaves the operand as it was; a cast of an operand that already has a scalar kind is served; a cast to a reference type is inline as `REF_TEST` is |
 | References | `REF_IS_NULL` | `ref.is_null` | ✅ | 🔲 | |
@@ -330,7 +327,7 @@ A coroutine function is a function whose body holds `YIELD`; a coroutine is its 
 
 ### References
 
-`any` is the dynamic VM value type. `REF_TEST`/`REF_CAST` recover dynamic types. `REF_CAST` to a scalar type yields the value: a `REF_NEW` cell is unboxed and released, an inline operand is unchanged, and a wide i64, which is a heap cell as a value, stays one, so `REF_GET`/`REF_SET` aliasing of a cell does not survive the cast. A cast to any other type leaves the operand unchanged. `REF_SET` mutates scalar cells from `REF_NEW`; other targets trap. `REF_IS_NULL` is true exactly for the null word: every scalar word (`i1`, `i8`, `i32`, inline or cell `i64`, `f32`, `f64` including `0.0` and NaN) and every non-null reference test false, so it tests an `any` value for null in one instruction.
+`any` is the dynamic VM value type. `REF_TEST`/`REF_CAST` recover dynamic types. `REF_CAST` to a scalar type yields the value: a scalar cell, which is immutable, is unboxed and released, an inline operand is unchanged, and a wide i64, which is a heap cell as a value, stays one. A cast to any other type leaves the operand unchanged. A scalar cell comes from a wide i64 or a host `Alloc`. `REF_IS_NULL` is true exactly for the null word: every scalar word (`i1`, `i8`, `i32`, inline or cell `i64`, `f32`, `f64` including `0.0` and NaN) and every non-null reference test false, so it tests an `any` value for null in one instruction.
 
 ### Arrays
 

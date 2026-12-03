@@ -90,47 +90,6 @@ func consume(state *state, current step) (value, error) {
 	return conclude(state, current, input, compile, body), nil
 }
 
-func refNew() jen.Code {
-	return handler(underflow(1),
-		jen.Id("v").Op(":=").Add(top(1)),
-		jen.If(jen.Id("v").Dot("Kind").Call().Op("==").Qual(typesPkg, "KindRef")).Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
-		top(1).Op("=").Qual(typesPkg, "BoxRef").Call(jen.Id("i").Dot("heap").Dot("Add").Call(jen.Qual(typesPkg, "Unbox").Call(jen.Id("v")))),
-		next())
-}
-
-func refGet() jen.Code {
-	return handler(jen.Var().Id("val").Qual(typesPkg, "Boxed"),
-		jen.Block(underflow(1),
-			container(1),
-			jen.Switch(jen.Id("i").Dot("heap").Dot("At").Call(jen.Id("addr")).Assert(jen.Type())).Block(jen.Case(
-				jen.Qual(typesPkg, "I1"), jen.Qual(typesPkg, "I8"),
-				jen.Qual(typesPkg, "I32"), jen.Qual(typesPkg, "I64"),
-				jen.Qual(typesPkg, "F32"), jen.Qual(typesPkg, "F64"),
-			).Block(),
-				jen.Default().Block(jen.Panic(jen.Id("ErrTypeMismatch")))),
-			jen.Id("result").Op(":=").Id("i").Dot("box").Call(jen.Id("i").Dot("heap").Dot("At").Call(jen.Id("addr"))),
-			jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("addr")),
-			jen.Id("i").Dot("sp").Op("--"),
-			jen.Id("val").Op("=").Id("result")),
-		jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Id("val"),
-		jen.Id("i").Dot("sp").Op("++"),
-		next())
-}
-
-func refSet() jen.Code {
-	return handler(underflow(2),
-		jen.Id("value").Op(":=").Add(top(1)),
-		jen.Id("ref").Op(":=").Add(top(2)),
-		jen.If(jen.Id("value").Dot("Kind").Call().Op("==").Qual(typesPkg, "KindRef")).Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
-		reference(jen.Id("ref")),
-		jen.Id("addr").Op(":=").Id("ref").Dot("Ref").Call(),
-		jen.If(jen.Op("!").Id("scalar").Call(jen.Id("i").Dot("heap").Dot("At").Call(jen.Id("addr")))).Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
-		jen.Id("i").Dot("heap").Dot("Set").Call(jen.Id("addr"), jen.Qual(typesPkg, "Unbox").Call(jen.Id("value"))),
-		jen.Id("i").Dot("sp").Op("-=").Lit(2),
-		jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("addr")),
-		next())
-}
-
 // refTest lowers ref.test: whether ref.cast of the type would not trap. Fused behind a dup it
 // hands its branch a raw condition, which the dup's retain and the test's release would leave
 // untouched. It binds typ for the steps its br_if absorbs.

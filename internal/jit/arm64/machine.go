@@ -905,8 +905,7 @@ func (m *Machine) compare(a *asm.Assembler, op ssa.Operation, s compile.Site, co
 // guard lowers guard.kind: a raw i64 slot word unboxes as threaded borrowI64
 // does, deopting a ref to any other object; a boxed ref word must hold the
 // result's scalar kind inline, and deopts otherwise. A heap cell has an
-// identity a value read once would lose, and a ref.new cell holds a scalar a
-// REF_SET through an alias can change. X16 and X17 are scratch.
+// identity a value read once would lose. X16 and X17 are scratch.
 func (m *Machine) guard(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	src, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
 	if s.Type(op.Args[0]) != ssa.TypeRef {

@@ -102,7 +102,7 @@ One wake (analysis, the first compiles, their garbage) costs ~0.3–0.6 ms of in
 
 | Cannot translate | Result |
 |---|---|
-| a read of any kind (`ref.get`, `error.get`, `coro.value`); an array, struct or map operation of no declared type; a count not constant; a `CALL` or `CLOSURE_NEW` it cannot resolve; `RESUME`; an operand of the wrong kind | ends its span in a fallback `exit` at that instruction, with the state before it; nothing after it in the span is translated |
+| a read of any kind (`error.get`, `coro.value`); an array, struct or map operation of no declared type; a count not constant; a `CALL` or `CLOSURE_NEW` it cannot resolve; `RESUME`; an operand of the wrong kind | ends its span in a fallback `exit` at that instruction, with the state before it; nothing after it in the span is translated |
 | a unit that does no native work before a fallback: no path returns, completes, calls, or takes a back edge, the work units a ledger credits, and every exit it reaches is a fallback, so nothing could pay for them | declines the unit, `ErrUnsupported` |
 | a loop whose every path from its header back to it ends in a fallback | declines the unit: each entry would carry the loop to its first fallback and leave the rest to a materialized frame, which runs unfused threaded code without observers, slower than the fused code the declined unit keeps; a deopt exit does not cut a loop, since its feedback lets a recompile run past it |
 | a join or edge that cannot merge | declines the unit |

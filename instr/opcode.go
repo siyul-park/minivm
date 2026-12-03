@@ -42,10 +42,6 @@ const (
 
 	REF_NULL
 
-	REF_NEW
-	REF_GET
-	REF_SET
-
 	REF_TEST
 	REF_CAST
 

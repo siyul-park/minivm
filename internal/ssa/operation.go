@@ -177,7 +177,7 @@ const (
 	// OpGuardKind unboxes its argument as its result's scalar kind: a boxed
 	// ref word falls through only when it is an inline word of exactly that
 	// kind, else it deopts; a Ref-tagged word is never admitted, since a heap
-	// cell has an identity and a ref.new cell can change under an alias. An
+	// cell has an identity a raw value would lose. An
 	// i64 argument is a raw slot word, which unboxes to i64.
 	OpGuardKind
 	OpGuardShape

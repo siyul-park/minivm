@@ -60,7 +60,7 @@ An unmarshalled Go func returns a failed call as its trailing `error`. A func ty
 | `Retain` | adds one caller-owned ref |
 | `Release` | drops one caller-owned ref |
 | `Load` | borrows; the count is unchanged |
-| `Store` | transfers a concrete value of the slot's representation (Go type and declared type; a scalar cell may change scalar kind) to the slot and releases the replaced value; any other value is `ErrTypeMismatch`, and so is any value stored over a `String`, which is immutable because a map keys a string by its cell |
+| `Store` | transfers a concrete value of the slot's representation (Go type and declared type) to the slot and releases the replaced value; any other value is `ErrTypeMismatch`, and so is any value stored over a scalar cell or a `String`, which are immutable because a map keys a string by its cell |
 | `Push` | transfers the value or its ref to the stack |
 | `Pop` | releases the stack ref and returns the detached value |
 | `PopBoxed` | transfers the stack ref to the caller |
