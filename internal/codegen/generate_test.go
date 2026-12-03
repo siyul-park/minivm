@@ -151,8 +151,10 @@ func TestGenerate(t *testing.T) {
 				continue
 			}
 			fused++
-			// The test casts a reference and a word that is none, in each of the matcher's two closures.
-			require.Len(t, regexp.MustCompile(`\.Cast\(`).FindAllString(matcher, -1), 4)
+			// The test casts a reference, and compares the kind of a word that is none, in each of
+			// the matcher's two closures.
+			require.Len(t, regexp.MustCompile(`\.Cast\(`).FindAllString(matcher, -1), 2)
+			require.Len(t, regexp.MustCompile(`types\.TypeAny\(\)`).FindAllString(matcher, -1), 2)
 			require.NotContains(t, matcher, "ErrTypeMismatch")
 		}
 		require.Equal(t, 2, fused)

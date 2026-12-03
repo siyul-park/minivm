@@ -61,7 +61,7 @@ func fuseDup0(c *threader, start int) func(*Interpreter) {
 						v5 = types.BoxI1(false)
 					}
 				default:
-					if !v2.Cast(v4.Type()) {
+					if v2.Kind() != v0 && v2 != types.TypeAny() {
 						v5 = types.BoxI1(false)
 					}
 				}
@@ -105,7 +105,7 @@ func fuseDup0(c *threader, start int) func(*Interpreter) {
 					v5 = types.BoxI1(false)
 				}
 			default:
-				if !v2.Cast(v4.Type()) {
+				if v2.Kind() != v0 && v2 != types.TypeAny() {
 					v5 = types.BoxI1(false)
 				}
 			}
@@ -164,7 +164,7 @@ func fuseDup1(c *threader, start int) func(*Interpreter) {
 						v5 = types.BoxI1(false)
 					}
 				default:
-					if !v2.Cast(v4.Type()) {
+					if v2.Kind() != v0 && v2 != types.TypeAny() {
 						v5 = types.BoxI1(false)
 					}
 				}
@@ -211,7 +211,7 @@ func fuseDup1(c *threader, start int) func(*Interpreter) {
 					v5 = types.BoxI1(false)
 				}
 			default:
-				if !v2.Cast(v4.Type()) {
+				if v2.Kind() != v0 && v2 != types.TypeAny() {
 					v5 = types.BoxI1(false)
 				}
 			}
@@ -123808,7 +123808,7 @@ var (
 						v2 = types.BoxI1(false)
 					}
 				default:
-					if !v1.Cast(v0.Type()) {
+					if v1.Kind() != v3 && v1 != types.TypeAny() {
 						v2 = types.BoxI1(false)
 					}
 				}
@@ -123846,7 +123846,7 @@ var (
 						}
 					}
 				default:
-					if !v1.Cast(v0.Type()) {
+					if v1.Kind() != v3 && v1 != types.TypeAny() {
 						panic(ErrTypeMismatch)
 					}
 				}
@@ -135533,7 +135533,7 @@ func testCallout(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
 			v2 = types.BoxI1(false)
 		}
 	default:
-		if !v0.Cast(v1.Type()) {
+		if v0.Kind() != v3 && v0 != types.TypeAny() {
 			v2 = types.BoxI1(false)
 		}
 	}
@@ -135557,7 +135557,7 @@ func castCallout(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
 			}
 		}
 	default:
-		if !v0.Cast(v1.Type()) {
+		if v0.Kind() != v3 && v0 != types.TypeAny() {
 			panic(ErrTypeMismatch)
 		}
 	}

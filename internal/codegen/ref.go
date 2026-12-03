@@ -243,7 +243,8 @@ func cast(into func(box jen.Code) []jen.Code, miss ...jen.Code) jen.Code {
 		hit = append(hit, jen.If(jen.Id("unboxed")).Block(cell(into)))
 	}
 	return jen.Switch(jen.Id("kind").Op(":=").Id("val").Dot("Kind").Call(), jen.Id("kind")).Block(jen.Case(jen.Qual(typesPkg, "KindRef")).Block(hit...),
-		jen.Default().Block(jen.If(jen.Op("!").Id("typ").Dot("Cast").Call(jen.Id("val").Dot("Type").Call())).Block(miss...)))
+		// A word that is no reference casts to its own scalar type and to any: typ.Cast of its type.
+		jen.Default().Block(jen.If(jen.Id("typ").Dot("Kind").Call().Op("!=").Id("kind").Op("&&").Id("typ").Op("!=").Qual(typesPkg, "TypeAny").Call()).Block(miss...)))
 }
 
 // cell runs into with the box of the scalar heap cell ref, which a cast to a scalar type yields
