@@ -36,12 +36,12 @@ func TestBoxPass_Run(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: term, Args: args, State: state})
 		return b.Build()
 	}
-	// stacks returns the top frame's stack of every state operation, in order.
-	stacks := func(fn *ssa.Function) [][]ssa.Operand {
-		var out [][]ssa.Operand
+	// stacks returns the top frame's stack of every state, by its value.
+	stacks := func(fn *ssa.Function) map[ssa.Value][]ssa.Operand {
+		out := map[ssa.Value][]ssa.Operand{}
 		for _, operation := range fn.Block(0).Operations {
 			if operation.Op == ssa.OpState {
-				out = append(out, operation.Frames[0].Stack)
+				out[operation.Results[0]] = operation.Frames[0].Stack
 			}
 		}
 		return out
@@ -60,14 +60,21 @@ func TestBoxPass_Run(t *testing.T) {
 		for _, arg := range term.Args {
 			require.Equal(t, ssa.TypeRef, fn.Type(arg))
 		}
-		// original, first box, second box, terminator.
 		got := stacks(fn)
-		require.Len(t, got, 4)
-		require.False(t, got[1][0].Owned)
-		require.False(t, got[1][1].Owned)
-		require.True(t, got[2][0].Owned)
-		require.False(t, got[2][1].Owned)
-		require.Equal(t, []ssa.Operand{{Value: term.Args[0], Owned: true}, {Value: term.Args[1], Owned: true}}, got[3])
+		var boxes []ssa.Operation
+		for _, operation := range fn.Block(0).Operations {
+			if operation.Op == ssa.OpBox {
+				boxes = append(boxes, operation)
+			}
+		}
+		require.Len(t, boxes, 2)
+		first, second := got[boxes[0].State], got[boxes[1].State]
+		require.Len(t, first, 2)
+		require.False(t, first[0].Owned)
+		require.False(t, first[1].Owned)
+		require.Equal(t, ssa.Operand{Value: term.Args[0], Owned: true}, second[0])
+		require.False(t, second[1].Owned)
+		require.Equal(t, []ssa.Operand{{Value: term.Args[0], Owned: true}, {Value: term.Args[1], Owned: true}}, got[term.State])
 	})
 
 	t.Run("keeps raw the results a register convention keeps raw", func(t *testing.T) {
