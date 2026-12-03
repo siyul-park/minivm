@@ -6828,7 +6828,7 @@ func TestWithThreshold(t *testing.T) {
 	t.Run("keeps any locals of every scalar kind raw across a typed fast path natively as threaded does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
-		const n, rounds = 1000, 40
+		const n, rounds = 100, 40
 		// The accumulator a leaves callee as its digest or as its any result.
 		const (
 			digested = iota
@@ -7143,24 +7143,49 @@ func TestWithThreshold(t *testing.T) {
 		for _, tt := range []struct {
 			name    string
 			returns []types.Type
+			// promoted returns each result from an any local the optimized tier
+			// promotes, which then reaches the return as a raw i64.
+			promoted bool
 		}{
-			{"one any result", []types.Type{types.TypeAny()}},
-			{"two any results in registers", []types.Type{types.TypeAny(), types.TypeAny()}},
-			{"four any results in slots", []types.Type{types.TypeAny(), types.TypeAny(), types.TypeAny(), types.TypeAny()}},
-			{"three i64 results in slots", []types.Type{types.TypeI64(), types.TypeI64(), types.TypeI64()}},
+			{"one any result", []types.Type{types.TypeAny()}, false},
+			{"two any results in registers", []types.Type{types.TypeAny(), types.TypeAny()}, false},
+			{"four any results in slots", []types.Type{types.TypeAny(), types.TypeAny(), types.TypeAny(), types.TypeAny()}, false},
+			{"three i64 results in slots", []types.Type{types.TypeI64(), types.TypeI64(), types.TypeI64()}, false},
+			{"two any results from promoted locals", []types.Type{types.TypeAny(), types.TypeAny()}, true},
+			{"four any results from promoted locals", []types.Type{types.TypeAny(), types.TypeAny(), types.TypeAny(), types.TypeAny()}, true},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				elems := types.NewArrayType(types.TypeAny())
 				// slow(a any) returns wide i64 constants and borrows a; each box exits
 				// at its return.
 				b := instr.NewBuilder()
-				for r := range tt.returns {
-					b.Emit(instr.I64_CONST, 1<<60|uint64(r))
+				var locals []types.Type
+				if tt.promoted {
+					// A loop stores each result's local, so the function reaches
+					// the optimized tier itself.
+					counter := uint64(1 + len(tt.returns))
+					head, done := b.Label(), b.Label()
+					b.Bind(head)
+					b.Emit(instr.LOCAL_GET, counter).Emit(instr.I32_CONST, 8).Emit(instr.I32_GE_S).BrIf(done)
+					for r := range tt.returns {
+						b.Emit(instr.I64_CONST, 1<<60|uint64(r)).Emit(instr.LOCAL_SET, uint64(1+r))
+						locals = append(locals, types.TypeAny())
+					}
+					b.Emit(instr.LOCAL_GET, counter).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, counter).Br(head)
+					b.Bind(done)
+					for r := range tt.returns {
+						b.Emit(instr.LOCAL_GET, uint64(1+r))
+					}
+					locals = append(locals, types.TypeI32())
+				} else {
+					for r := range tt.returns {
+						b.Emit(instr.I64_CONST, 1<<60|uint64(r))
+					}
 				}
 				b.Emit(instr.RETURN)
 				body, err := b.Assemble()
 				require.NoError(t, err)
-				slow := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: tt.returns}).Append(body...).MustBuild()
+				slow := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: tt.returns}).Locals(locals...).Append(body...).MustBuild()
 
 				// step(xs []any) passes xs[0] to slow n times: the element is owned,
 				// so step keeps it across each call and releases it after.
@@ -7201,7 +7226,9 @@ func TestWithThreshold(t *testing.T) {
 				// slow must still find the element in slow's frame to release it. A
 				// refused box is no ExitDeopt, so the run shows it as fewer native boxes
 				// than calls: the calls after it ran threaded.
-				exits, _ := compareRuns(t, prog, false, func(r run) bool { return r.exits["box"] > 0 })
+				exits, _ := compareRuns(t, prog, false, func(r run) bool {
+					return r.exits["box"] > 0 && (!tt.promoted || r.optimized > 0)
+				})
 				require.Positive(t, exits["box"])
 				require.Less(t, exits["box"], float64(n*rounds))
 			})

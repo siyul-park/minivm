@@ -8,7 +8,6 @@ import (
 	"github.com/siyul-park/minivm/analysis"
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/graph"
-	"github.com/siyul-park/minivm/internal/jit"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/types"
 )
@@ -219,29 +218,6 @@ func Borrows(function *types.Function) []bool {
 		borrows[i] = param.Kind() == types.KindRef && !written[i] && !tail
 	}
 	return borrows
-}
-
-// Registers reports function's register-convention results: at most
-// jit.Convention, of any kind (an i64 one stays raw; Go boxes it). A function
-// outside that shape returns nil, so Return boxes results to slots. The same
-// static fact governs every unit and tier of function, so a caller compiled
-// separately from its callee always agrees with it.
-func Registers(function *types.Function) []types.Kind {
-	if function == nil || function.Typ == nil {
-		return nil
-	}
-	return convention(function.Typ.Returns)
-}
-
-// Arguments reports function's register-convention parameters: at most
-// jit.Convention, of any kind (an i64 one stays raw), in the target's
-// register-convention registers like Registers' results. Every other function
-// passes its arguments through slots alone.
-func Arguments(function *types.Function) []types.Kind {
-	if function == nil || function.Typ == nil {
-		return nil
-	}
-	return convention(function.Typ.Params)
 }
 
 // Adopts returns the number of code's topmost popped operands whose
@@ -616,13 +592,4 @@ func (m members) find(address int) (int, bool) {
 		}
 	}
 	return 0, false
-}
-
-// convention is the kinds of ts when up to jit.Convention values travel in
-// registers.
-func convention(ts []types.Type) []types.Kind {
-	if len(ts) == 0 || len(ts) > jit.Convention {
-		return nil
-	}
-	return types.Kinds(ts)
 }

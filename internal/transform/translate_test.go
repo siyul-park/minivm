@@ -1940,48 +1940,6 @@ func TestBorrows(t *testing.T) {
 	}
 }
 
-func TestRegisters(t *testing.T) {
-	typ := func(ts ...types.Type) *types.Function {
-		return types.NewFunction(&types.FunctionType{Returns: ts}, nil, nil)
-	}
-	tests := []struct {
-		name string
-		fn   *types.Function
-		want []types.Kind
-	}{
-		{"a nil function", nil, nil},
-		{"no results", typ(), nil},
-		{"two results of any kind", typ(types.TypeI64(), types.TypeAny()), []types.Kind{types.KindI64, types.KindRef}},
-		{"more results than the convention", typ(types.TypeI64(), types.TypeI64(), types.TypeI64()), nil},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, transform.Registers(tt.fn))
-		})
-	}
-}
-
-func TestArguments(t *testing.T) {
-	typ := func(ts ...types.Type) *types.Function {
-		return types.NewFunction(&types.FunctionType{Params: ts}, nil, nil)
-	}
-	tests := []struct {
-		name string
-		fn   *types.Function
-		want []types.Kind
-	}{
-		{"a nil function", nil, nil},
-		{"no parameters", typ(), nil},
-		{"two parameters of any kind", typ(types.TypeI64(), types.TypeAny()), []types.Kind{types.KindI64, types.KindRef}},
-		{"more parameters than the convention", typ(types.TypeI64(), types.TypeI64(), types.TypeI64()), nil},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, transform.Arguments(tt.fn))
-		})
-	}
-}
-
 func TestAdopts(t *testing.T) {
 	tests := []struct {
 		name    string
