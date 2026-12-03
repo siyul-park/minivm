@@ -81,20 +81,21 @@ func build(u Unit, m Machine, inline bool) (*jit.Code, error) {
 	return c, nil
 }
 
-// passes is the tier's pipeline. Optimized also inlines leaf callees, when
-// inline, and drops the bounds checks no refuted guard keeps (profiles
-// Profile.Refuted).
+// passes is the tier's pipeline, then the pass that boxes the results Return
+// would. Optimized also inlines leaf callees, when inline, and drops the
+// bounds checks no refuted guard keeps (profiles Profile.Refuted).
 func passes(u Unit, inline bool) []pass.Pass[*ssa.Function] {
+	var stages []pass.Pass[*ssa.Function]
 	switch u.Tier {
 	case jit.Baseline:
-		return transform.O1()
+		stages = transform.O1()
 	case jit.Optimized:
-		stages := transform.Speculate(u.Profiles, transform.NewBCEPass(u.Profiles))
+		stages = transform.Speculate(u.Profiles, transform.NewBCEPass(u.Profiles))
 		if inline {
 			stages = append([]pass.Pass[*ssa.Function]{transform.NewInlinePass(u.Module)}, stages...)
 		}
-		return stages
 	default:
 		return nil
 	}
+	return append(stages, transform.NewBoxPass(registers(u.Function)))
 }

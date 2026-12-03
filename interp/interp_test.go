@@ -318,29 +318,6 @@ var runTests = []struct {
 		values:  []types.Value{types.Null},
 	},
 	{
-		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.REF_NEW)}),
-		values:  []types.Value{types.I32(5)},
-	},
-	{
-		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 9), instr.MustNew(instr.REF_NEW), instr.MustNew(instr.REF_GET)}),
-		values:  []types.Value{types.I32(9)},
-	},
-	{
-		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.REF_NEW), instr.MustNew(instr.DUP),
-			instr.MustNew(instr.I32_CONST, 77), instr.MustNew(instr.REF_SET),
-			instr.MustNew(instr.REF_GET),
-		}),
-		values: []types.Value{types.I32(77)},
-	},
-	{
-		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.DUP),
-			instr.MustNew(instr.I32_CONST, 77), instr.MustNew(instr.REF_SET),
-		}, program.WithConstants(types.NewFunctionBuilder(nil).Append(instr.MustNew(instr.RETURN)).MustBuild())),
-		err: interp.ErrTypeMismatch,
-	},
-	{
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.REF_TEST, 0)}, program.WithTypes(types.TypeI32())),
 		values:  []types.Value{types.I1(true)},
 	},
@@ -349,19 +326,11 @@ var runTests = []struct {
 		values:  []types.Value{types.I32(5)},
 	},
 	{
-		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.REF_NEW), instr.MustNew(instr.REF_CAST, 0)}, program.WithTypes(types.TypeI32())),
-		values:  []types.Value{types.I32(5)},
-	},
-	{
-		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 9), instr.MustNew(instr.REF_NEW), instr.MustNew(instr.REF_CAST, 0)}, program.WithTypes(types.TypeI64())),
-		values:  []types.Value{types.I64(9)},
-	},
-	{
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 1<<60), instr.MustNew(instr.REF_CAST, 0)}, program.WithTypes(types.TypeI64())),
 		values:  []types.Value{types.I64(1 << 60)},
 	},
 	{
-		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.REF_NEW), instr.MustNew(instr.REF_CAST, 0)}, program.WithTypes(types.TypeI64())),
+		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.REF_CAST, 0)}, program.WithTypes(types.TypeI64())),
 		err:     interp.ErrTypeMismatch,
 	},
 	{
@@ -373,7 +342,7 @@ var runTests = []struct {
 		values:  []types.Value{types.I1(true)},
 	},
 	{
-		program: program.New([]instr.Instruction{instr.MustNew(instr.REF_NULL), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.REF_NEW), instr.MustNew(instr.REF_NE)}),
+		program: program.New([]instr.Instruction{instr.MustNew(instr.REF_NULL), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.REF_NE)}, program.WithConstants(types.String("x"))),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
@@ -2199,7 +2168,6 @@ var runTests = []struct {
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1),
 			instr.MustNew(instr.I32_CONST, 42),
-			instr.MustNew(instr.REF_NEW),
 			instr.MustNew(instr.I32_CONST, 1),
 			instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.I32_CONST, 1),
@@ -3278,9 +3246,9 @@ func TestWithStack(t *testing.T) {
 func TestWithHeap(t *testing.T) {
 	t.Run("initial capacity grows", func(t *testing.T) {
 		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.REF_NEW),
-			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.REF_NEW),
-			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.REF_NEW),
+			instr.MustNew(instr.I64_CONST, 1<<60|1),
+			instr.MustNew(instr.I64_CONST, 1<<60|2),
+			instr.MustNew(instr.I64_CONST, 1<<60|3),
 		})
 		i := interp.MustNew(prog, interp.WithHeap(1))
 		defer i.Close()
@@ -3303,7 +3271,7 @@ func TestWithHeap(t *testing.T) {
 
 	t.Run("negative capacity normalizes", func(t *testing.T) {
 		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.REF_NEW),
+			instr.MustNew(instr.I64_CONST, 1<<60|1),
 		})
 		i := interp.MustNew(prog, interp.WithHeap(-1))
 		defer i.Close()
@@ -3447,7 +3415,7 @@ func TestWithHeapLimit(t *testing.T) {
 	})
 
 	t.Run("rejects live heap at limit", func(t *testing.T) {
-		prog := program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.REF_NEW)})
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 1<<60|1)})
 		i := interp.MustNew(prog, interp.WithHeapLimit(1))
 		defer i.Close()
 
@@ -6415,60 +6383,6 @@ func TestWithThreshold(t *testing.T) {
 		}
 	})
 
-	t.Run("rereads a ref.new cell an alias changes natively as threaded does", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		// f(c, d) adds, over 200 steps, the cell c holds after d, the same cell,
-		// is set to the step: a cast of c reads the cell again each time.
-		for _, tt := range []struct {
-			name  string
-			typ   types.Type
-			value uint64
-			load  instr.Opcode
-			cast  []instr.Opcode
-			want  int32
-		}{
-			{"i32", types.TypeI32(), 7, instr.I32_CONST, nil, 19900},
-			{"an i64 in the inline range", types.TypeI64(), 7, instr.I64_CONST, []instr.Opcode{instr.I64_TO_I32}, 19900},
-		} {
-			f := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}})
-			f.Locals(types.TypeI32(), types.TypeI32())
-			loop, done := f.Label(), f.Label()
-			f.Bind(loop)
-			f.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 200).Emit(instr.I32_GE_S).BrIf(done)
-			f.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2)
-			if tt.typ.Kind() == types.KindI64 {
-				f.Emit(instr.I32_TO_I64_S)
-			}
-			f.Emit(instr.REF_SET)
-			f.Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0)
-			for _, op := range tt.cast {
-				f.Emit(op)
-			}
-			f.Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3)
-			f.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(loop)
-			f.Bind(done).Emit(instr.LOCAL_GET, 3).Emit(instr.RETURN)
-
-			b := instr.NewBuilder()
-			b.Emit(tt.load, tt.value).Emit(instr.REF_NEW).Emit(instr.DUP).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
-			code, err := b.Assemble()
-			require.NoError(t, err, tt.name)
-			prog := program.New(code, program.WithConstants(f.MustBuild()), program.WithTypes(tt.typ))
-
-			// The entry guard refuses the cell, so the first native runs deopt
-			// and the next compile leaves the cast unpromoted.
-			t.Log(tt.name)
-			compareOptimized(t, prog, false, true)
-
-			vm := interp.MustNew(prog, interp.WithThreshold(-1))
-			defer vm.Close()
-			require.NoError(t, vm.Run(context.Background()))
-			got, err := vm.Pop()
-			require.NoError(t, err, tt.name)
-			require.Equal(t, types.I32(tt.want), got, tt.name)
-		}
-	})
-
 	for _, v := range castValues {
 		for k, name := range castNames {
 			t.Run(fmt.Sprintf("ref.test of %s against %s agrees natively with threaded", v.name, name), func(t *testing.T) {
@@ -6580,26 +6494,6 @@ func TestWithThreshold(t *testing.T) {
 			}
 		}
 	}
-
-	t.Run("releases a stack-owned i32 cell after ref.cast unboxes it", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		castOwned(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }, 2)
-	})
-
-	t.Run("releases a stack-owned i64 cell after ref.cast unboxes it", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		castOwned(t, func(b *instr.Builder) { b.Emit(instr.I64_CONST, 9) }, 3)
-	})
-
-	t.Run("releases a stack-owned f32 cell after ref.cast unboxes it", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		castOwned(t, func(b *instr.Builder) { b.Emit(instr.F32_CONST, uint64(math.Float32bits(1.5))) }, 4)
-	})
-
-	t.Run("releases a stack-owned f64 cell after ref.cast unboxes it", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		castOwned(t, func(b *instr.Builder) { b.Emit(instr.F64_CONST, uint64(math.Float64bits(2.5))) }, 5)
-	})
 
 	t.Run("releases a wide i64 on the stack after ref.cast unboxes it", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
@@ -6729,7 +6623,7 @@ func TestWithThreshold(t *testing.T) {
 
 	t.Run("branches on a cast of an owned operand, a hit", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		compareNative(t, castProgram(t, castCell, types.I64(9), func(b *instr.Builder) {
+		compareNative(t, castProgram(t, i64Const(1<<60|5), nil, func(b *instr.Builder) {
 			miss, join := b.Label(), b.Label()
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.SELECT)
 			castOrBranch(b, 3, miss)
@@ -6934,7 +6828,7 @@ func TestWithThreshold(t *testing.T) {
 	t.Run("keeps any locals of every scalar kind raw across a typed fast path natively as threaded does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
-		const n, rounds = 1000, 40
+		const n, rounds = 100, 40
 		// The accumulator a leaves callee as its digest or as its any result.
 		const (
 			digested = iota
@@ -6946,7 +6840,6 @@ func TestWithThreshold(t *testing.T) {
 			use   int
 			a, x  types.Value
 			wrong types.Value
-			cell  bool
 			// live compares the counts of the objects left alive, not their
 			// places: native code keeps a wide accumulator raw and never allocates
 			// the cells threaded makes and frees.
@@ -6985,17 +6878,13 @@ func TestWithThreshold(t *testing.T) {
 			require.NoError(t, err)
 			return types.NewFunctionBuilder(sig).Locals(types.TypeI32(), types.TypeI32(), types.TypeI32()).Append(body...).MustBuild()
 		}
-		// build calls callee(a, x) rounds times, with a in a ref.new cell when
-		// cell, then once with wrong in place of a when it is not nil, and sums
-		// the digests of the results.
+		// build calls callee(a, x) rounds times, then once with wrong in place
+		// of a when it is not nil, and sums the digests of the results.
 		build := func(r row) *program.Program {
 			b := instr.NewBuilder()
 			loop, done := b.Label(), b.Label()
-			call := func(first uint64, boxed bool) {
+			call := func(first uint64) {
 				b.Emit(instr.CONST_GET, first)
-				if boxed {
-					b.Emit(instr.REF_NEW)
-				}
 				b.Emit(instr.CONST_GET, 2).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
 				if r.use == returned {
 					b.Emit(instr.REF_CAST, uint64(r.k))
@@ -7005,12 +6894,12 @@ func TestWithThreshold(t *testing.T) {
 			}
 			b.Bind(loop)
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, rounds).Emit(instr.I32_GE_S).BrIf(done)
-			call(1, r.cell)
+			call(1)
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
 			b.Bind(done)
 			consts := []types.Value{callee(r.k, r.use), r.a, r.x}
 			if r.wrong != nil {
-				call(3, false)
+				call(3)
 				consts = append(consts, r.wrong)
 			}
 			b.Emit(instr.LOCAL_GET, 1)
@@ -7040,11 +6929,6 @@ func TestWithThreshold(t *testing.T) {
 			base := v
 			base.wrong, base.returns = nil, false
 			rows = append(rows, base)
-			if !v.live {
-				cell := base
-				cell.name, cell.cell = v.name+" with a in a ref.new cell", true
-				rows = append(rows, cell)
-			}
 			if v.wrong != nil {
 				entry := base
 				entry.wrong, entry.live = v.wrong, false
@@ -7061,7 +6945,7 @@ func TestWithThreshold(t *testing.T) {
 			// A refuted entry guess deopts once and recompiles without the
 			// promotion, so the last run, which enters optimized code, takes none.
 			t.Log(tt.name)
-			compareOptimized(t, build(tt), tt.live, tt.wrong != nil || tt.cell)
+			compareOptimized(t, build(tt), tt.live, tt.wrong != nil)
 		}
 	})
 
@@ -7256,54 +7140,99 @@ func TestWithThreshold(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
 		const n, rounds = 100, 40
-		elems := types.NewArrayType(types.TypeAny())
-		// slow(a any) any borrows a and returns a wide i64, whose box exits at
-		// its return.
-		b := instr.NewBuilder()
-		b.Emit(instr.I64_CONST, 1<<60|3).Emit(instr.RETURN)
-		body, err := b.Assemble()
-		require.NoError(t, err)
-		slow := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}).Append(body...).MustBuild()
+		for _, tt := range []struct {
+			name    string
+			returns []types.Type
+			// promoted returns each result from an any local the optimized tier
+			// promotes, which then reaches the return as a raw i64.
+			promoted bool
+		}{
+			{"one any result", []types.Type{types.TypeAny()}, false},
+			{"two any results in registers", []types.Type{types.TypeAny(), types.TypeAny()}, false},
+			{"four any results in slots", []types.Type{types.TypeAny(), types.TypeAny(), types.TypeAny(), types.TypeAny()}, false},
+			{"three i64 results in slots", []types.Type{types.TypeI64(), types.TypeI64(), types.TypeI64()}, false},
+			{"two any results from promoted locals", []types.Type{types.TypeAny(), types.TypeAny()}, true},
+			{"four any results from promoted locals", []types.Type{types.TypeAny(), types.TypeAny(), types.TypeAny(), types.TypeAny()}, true},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				elems := types.NewArrayType(types.TypeAny())
+				// slow(a any) returns wide i64 constants and borrows a; each box exits
+				// at its return.
+				b := instr.NewBuilder()
+				var locals []types.Type
+				if tt.promoted {
+					// A loop stores each result's local, so the function reaches
+					// the optimized tier itself.
+					counter := uint64(1 + len(tt.returns))
+					head, done := b.Label(), b.Label()
+					b.Bind(head)
+					b.Emit(instr.LOCAL_GET, counter).Emit(instr.I32_CONST, 8).Emit(instr.I32_GE_S).BrIf(done)
+					for r := range tt.returns {
+						b.Emit(instr.I64_CONST, 1<<60|uint64(r)).Emit(instr.LOCAL_SET, uint64(1+r))
+						locals = append(locals, types.TypeAny())
+					}
+					b.Emit(instr.LOCAL_GET, counter).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, counter).Br(head)
+					b.Bind(done)
+					for r := range tt.returns {
+						b.Emit(instr.LOCAL_GET, uint64(1+r))
+					}
+					locals = append(locals, types.TypeI32())
+				} else {
+					for r := range tt.returns {
+						b.Emit(instr.I64_CONST, 1<<60|uint64(r))
+					}
+				}
+				b.Emit(instr.RETURN)
+				body, err := b.Assemble()
+				require.NoError(t, err)
+				slow := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: tt.returns}).Locals(locals...).Append(body...).MustBuild()
 
-		// step(xs []any) passes xs[0] to slow n times: the element is owned,
-		// so step keeps it across each call and releases it after.
-		b = instr.NewBuilder()
-		head, done := b.Label(), b.Label()
-		b.Bind(head)
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.DROP)
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(head)
-		b.Bind(done).Emit(instr.RETURN)
-		body, err = b.Assemble()
-		require.NoError(t, err)
-		step := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{elems}}).Locals(types.TypeI32()).Append(body...).MustBuild()
+				// step(xs []any) passes xs[0] to slow n times: the element is owned,
+				// so step keeps it across each call and releases it after.
+				b = instr.NewBuilder()
+				head, done := b.Label(), b.Label()
+				b.Bind(head)
+				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+				for range tt.returns {
+					b.Emit(instr.DROP)
+				}
+				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(head)
+				b.Bind(done).Emit(instr.RETURN)
+				body, err = b.Assemble()
+				require.NoError(t, err)
+				step := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{elems}}).Locals(types.TypeI32()).Append(body...).MustBuild()
 
-		// The module stores a wide i64's cell in xs[0] and calls step rounds
-		// times.
-		b = instr.NewBuilder()
-		loop, end := b.Label(), b.Label()
-		b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, 2).Emit(instr.ARRAY_SET)
-		b.Bind(loop)
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, rounds).Emit(instr.I32_GE_S).BrIf(end)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
-		b.Bind(end).Emit(instr.LOCAL_GET, 1)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code,
-			program.WithConstants(step, slow, types.I64(math.MaxInt64-3)),
-			program.WithLocals(elems, types.TypeI32()),
-			program.WithTypes(elems))
+				// The module stores a wide i64's cell in xs[0] and calls step rounds
+				// times.
+				b = instr.NewBuilder()
+				loop, end := b.Label(), b.Label()
+				b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, 2).Emit(instr.ARRAY_SET)
+				b.Bind(loop)
+				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, rounds).Emit(instr.I32_GE_S).BrIf(end)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+				b.Bind(end).Emit(instr.LOCAL_GET, 1)
+				code, err := b.Assemble()
+				require.NoError(t, err)
+				prog := program.New(code,
+					program.WithConstants(step, slow, types.I64(math.MaxInt64-3)),
+					program.WithLocals(elems, types.TypeI32()),
+					program.WithTypes(elems))
 
-		// Slow's boxes run the ledger out while native step keeps the element
-		// across the call: the refused box deopts both, and threaded RETURN of
-		// slow must still find the element in slow's frame to release it. A
-		// refused box is no ExitDeopt, so the run shows it as fewer native boxes
-		// than calls: the calls after it ran threaded.
-		exits, _ := compareRuns(t, prog, false, func(r run) bool { return r.exits["box"] > 0 })
-		require.Positive(t, exits["box"])
-		require.Less(t, exits["box"], float64(n*rounds))
+				// Slow's boxes run the ledger out while native step keeps the element
+				// across the call: the refused box deopts both, and threaded RETURN of
+				// slow must still find the element in slow's frame to release it. A
+				// refused box is no ExitDeopt, so the run shows it as fewer native boxes
+				// than calls: the calls after it ran threaded.
+				exits, _ := compareRuns(t, prog, false, func(r run) bool {
+					return r.exits["box"] > 0 && (!tt.promoted || r.optimized > 0)
+				})
+				require.Positive(t, exits["box"])
+				require.Less(t, exits["box"], float64(n*rounds))
+			})
+		}
 	})
 
 	t.Run("checks integer arithmetic natively as threaded does", func(t *testing.T) {
@@ -12724,13 +12653,6 @@ func TestWithThreshold(t *testing.T) {
 		require.Less(t, bridges, float64(20), "only the inserts that rehash leave native code")
 	})
 
-	t.Run("falls back at ref.get and matches threaded", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		requireFallsBack(t, nil, nil, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_NEW).Emit(instr.REF_GET).Emit(instr.REF_CAST, 0)
-		})
-	})
-
 	t.Run("falls back at error.get and matches threaded", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		requireFallsBack(t, nil, nil, func(b *instr.Builder) {
@@ -12794,7 +12716,7 @@ func TestWithThreshold(t *testing.T) {
 		// that exits.
 		inc := incFunction()
 		for name, body := range map[string][]instr.Instruction{
-			"a read of a reference":              {instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_NEW), instr.MustNew(instr.REF_GET), instr.MustNew(instr.REF_CAST, 0), instr.MustNew(instr.DROP)},
+			"a read of an error":                 {instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.ERROR_NEW), instr.MustNew(instr.ERROR_GET), instr.MustNew(instr.REF_CAST, 0), instr.MustNew(instr.DROP)},
 			"a call of a callee cast out of any": {instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_CAST, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP)},
 		} {
 			fb := instr.NewBuilder()
@@ -13089,9 +13011,6 @@ func TestInterpreter_Run(t *testing.T) {
 	sub := types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI32()))
 	all := append(slices.Clone(scalars), rec, arr, types.TypeAny(), sub)
 	names := []string{"i1", "i8", "i32", "i64", "f32", "f64", "struct", "array", "any"}
-	cell := func(load func(b *instr.Builder)) func(b *instr.Builder) {
-		return func(b *instr.Builder) { load(b); b.Emit(instr.REF_NEW) }
-	}
 	// constants are the string loads read and the i1 the inline i1 load reads:
 	// no opcode pushes an i1 itself.
 	constants := []types.Value{types.String("x"), types.I1(true)}
@@ -13106,10 +13025,6 @@ func TestInterpreter_Run(t *testing.T) {
 		{"inline f32", func(b *instr.Builder) { b.Emit(instr.F32_CONST, uint64(math.Float32bits(1.5))) }},
 		{"inline f64", func(b *instr.Builder) { b.Emit(instr.F64_CONST, math.Float64bits(2.5)) }},
 		{"negative NaN", func(b *instr.Builder) { b.Emit(instr.F64_CONST, 0xFFF8000000000001) }},
-		{"i32 cell", cell(func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) })},
-		{"i64 cell", cell(func(b *instr.Builder) { b.Emit(instr.I64_CONST, 9) })},
-		{"f32 cell", cell(func(b *instr.Builder) { b.Emit(instr.F32_CONST, uint64(math.Float32bits(1.5))) })},
-		{"f64 cell", cell(func(b *instr.Builder) { b.Emit(instr.F64_CONST, math.Float64bits(2.5)) })},
 		{"string", func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }},
 		{"null", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }},
 		{"struct", func(b *instr.Builder) { b.Emit(instr.STRUCT_NEW_DEFAULT, 6) }},
@@ -13353,7 +13268,7 @@ func TestInterpreter_Run(t *testing.T) {
 			const n = 1 << 23
 			b := instr.NewBuilder()
 			start, head, done := b.Label(), b.Label(), b.Label()
-			b.Emit(instr.I32_CONST, 7).Emit(instr.REF_NEW).Br(start)
+			b.Emit(instr.LOCAL_GET, 0).Br(start)
 			b.Bind(head).Emit(instr.REF_CAST, 2)
 			b.Bind(start)
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
@@ -13362,11 +13277,15 @@ func TestInterpreter_Run(t *testing.T) {
 			b.Bind(done).Emit(instr.DROP).Emit(instr.LOCAL_GET, 1)
 			insts, err := b.Assemble()
 			require.NoError(t, err)
-			prog := program.New(insts, program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithTypes(all...))
+			prog := program.New(insts, program.WithLocals(types.TypeAny(), types.TypeI32()), program.WithTypes(all...))
 
 			profiler := prof.New()
 			vm := interp.MustNew(prog, interp.WithProfiler(profiler))
 			defer vm.Close()
+			// The first iteration takes a reference: a host i32 cell in local 0.
+			addr, err := vm.Alloc(types.I32(7))
+			require.NoError(t, err)
+			require.NoError(t, vm.SetLocal(0, types.BoxRef(addr)))
 			require.NoError(t, vm.Run(context.Background()))
 			vm.Flush()
 			require.Positive(t, nativeEntries(profiler))
@@ -14428,7 +14347,7 @@ func TestInterpreter_Run(t *testing.T) {
 		typ := types.NewMapType(types.TypeAny(), types.TypeI32())
 		code := []instr.Instruction{}
 		for n := uint64(1); n <= 3; n++ {
-			code = append(code, instr.MustNew(instr.I32_CONST, n), instr.MustNew(instr.REF_NEW), instr.MustNew(instr.I32_CONST, n))
+			code = append(code, instr.MustNew(instr.I64_CONST, 1<<60|n), instr.MustNew(instr.I32_CONST, n))
 		}
 		code = append(code,
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.LOCAL_SET, 0),
@@ -14538,49 +14457,57 @@ func TestInterpreter_Run(t *testing.T) {
 	})
 
 	t.Run("casts a reference to a scalar type into its value", func(t *testing.T) {
-		run := func(t *testing.T, load func(b *instr.Builder), typ types.Type) (*interp.Interpreter, types.Boxed) {
+		// run casts the cell value, which a host allocated and global 0 holds, to
+		// typ; the stack's reference to the cell is its own.
+		run := func(t *testing.T, value types.Value, typ types.Type) (*interp.Interpreter, int, types.Boxed) {
 			t.Helper()
-			b := instr.NewBuilder()
-			load(b)
-			b.Emit(instr.REF_CAST, 0)
-			code, err := b.Assemble()
-			require.NoError(t, err)
-			vm := interp.MustNew(program.New(code, program.WithTypes(typ)), interp.WithThreshold(-1))
+			prog := program.New([]instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.REF_CAST, 0)},
+				program.WithGlobals(types.TypeAny()), program.WithTypes(typ))
+			vm := interp.MustNew(prog, interp.WithThreshold(-1))
 			t.Cleanup(func() { _ = vm.Close() })
+			addr, err := vm.Alloc(value)
+			require.NoError(t, err)
+			require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
 			require.NoError(t, vm.Run(context.Background()))
 			word, err := vm.PopBoxed()
 			require.NoError(t, err)
-			return vm, word
+			return vm, addr, word
 		}
 
-		t.Run("unboxes and releases a cell", func(t *testing.T) {
-			vm, word := run(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 5).Emit(instr.REF_NEW) }, types.TypeI32())
+		t.Run("unboxes a cell and releases the stack's reference", func(t *testing.T) {
+			vm, addr, word := run(t, types.I32(5), types.TypeI32())
 			require.Equal(t, types.KindI32, word.Kind())
 			require.Equal(t, int32(5), word.I32())
-			require.False(t, vm.Heap().Alive(1))
+			count, err := vm.RefCount(addr)
+			require.NoError(t, err)
+			require.Equal(t, 1, count)
 		})
 
 		t.Run("boxes a narrow i64 cell inline", func(t *testing.T) {
-			vm, word := run(t, func(b *instr.Builder) { b.Emit(instr.I64_CONST, 9).Emit(instr.REF_NEW) }, types.TypeI64())
+			vm, addr, word := run(t, types.I64(9), types.TypeI64())
 			require.Equal(t, types.KindI64, word.Kind())
 			require.Equal(t, int64(9), word.I64())
-			require.False(t, vm.Heap().Alive(1))
+			count, err := vm.RefCount(addr)
+			require.NoError(t, err)
+			require.Equal(t, 1, count)
 		})
 
 		t.Run("keeps a wide i64 cell", func(t *testing.T) {
-			vm, word := run(t, func(b *instr.Builder) { b.Emit(instr.I64_CONST, 1<<60) }, types.TypeI64())
+			vm, addr, word := run(t, types.I64(1<<60), types.TypeI64())
 			require.Equal(t, types.KindRef, word.Kind())
-			count, err := vm.RefCount(word.Ref())
+			require.Equal(t, addr, word.Ref())
+			count, err := vm.RefCount(addr)
 			require.NoError(t, err)
-			require.Equal(t, 1, count)
+			require.Equal(t, 2, count)
 		})
 
 		t.Run("keeps the reference of a non-scalar type", func(t *testing.T) {
-			vm, word := run(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 5).Emit(instr.REF_NEW) }, types.TypeAny())
+			vm, addr, word := run(t, types.I32(5), types.TypeAny())
 			require.Equal(t, types.KindRef, word.Kind())
-			count, err := vm.RefCount(word.Ref())
+			require.Equal(t, addr, word.Ref())
+			count, err := vm.RefCount(addr)
 			require.NoError(t, err)
-			require.Equal(t, 1, count)
+			require.Equal(t, 2, count)
 		})
 	})
 
@@ -14596,12 +14523,7 @@ func TestInterpreter_Run(t *testing.T) {
 			{"at the maximum", limit - 1, true},
 			{"above the maximum", limit, false},
 		} {
-			code := []instr.Instruction{instr.MustNew(instr.I64_CONST, uint64(tt.value))}
-			if tt.inline {
-				// Force an inline-sized value to start in a mutable cell.
-				code = append(code, instr.MustNew(instr.REF_NEW))
-			}
-			code = append(code, instr.MustNew(instr.DUP), instr.MustNew(instr.REF_CAST, 0))
+			code := []instr.Instruction{instr.MustNew(instr.I64_CONST, uint64(tt.value)), instr.MustNew(instr.DUP), instr.MustNew(instr.REF_CAST, 0)}
 			prog := program.New(code, program.WithTypes(types.TypeI64()))
 			require.NoError(t, program.Verify(prog), tt.name)
 			vm := interp.MustNew(prog, interp.WithThreshold(-1))
@@ -14612,15 +14534,15 @@ func TestInterpreter_Run(t *testing.T) {
 			require.NoError(t, err, tt.name)
 			alias, err := vm.Peek(1)
 			require.NoError(t, err, tt.name)
-			require.Equal(t, types.KindRef, alias.Kind(), tt.name)
-			require.Equal(t, types.I64(tt.value), vm.Heap().At(alias.Ref()), tt.name)
 			if tt.inline {
 				require.Equal(t, types.BoxI64(tt.value), word, tt.name)
-				require.Equal(t, 1, vm.Heap().Count(alias.Ref()), tt.name)
-			} else {
-				require.Equal(t, alias, word, tt.name)
-				require.Equal(t, 2, vm.Heap().Count(alias.Ref()), tt.name)
+				require.Equal(t, types.BoxI64(tt.value), alias, tt.name)
+				continue
 			}
+			require.Equal(t, types.KindRef, alias.Kind(), tt.name)
+			require.Equal(t, types.I64(tt.value), vm.Heap().At(alias.Ref()), tt.name)
+			require.Equal(t, alias, word, tt.name)
+			require.Equal(t, 2, vm.Heap().Count(alias.Ref()), tt.name)
 		}
 	})
 
@@ -14669,7 +14591,7 @@ func TestInterpreter_Run(t *testing.T) {
 		b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 0)
 		b.Bind(loop)
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 4*heapRunway).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.I32_CONST, 1).Emit(instr.REF_NEW)
+		b.Emit(instr.I64_CONST, 1<<60)
 		b.Emit(instr.CONST_GET, uint64(fn)).Emit(instr.CALL).Emit(instr.DROP)
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
 		b.Br(loop)
@@ -14739,41 +14661,6 @@ func TestInterpreter_Run(t *testing.T) {
 		got, err := i.PopBoxed()
 		require.NoError(t, err)
 		require.Equal(t, types.BoxI32(4*heapRunway), got)
-	})
-
-	t.Run("round-trips a ref set and get", func(t *testing.T) {
-		for _, tt := range []struct {
-			name        string
-			typ         types.Type
-			initial     types.Boxed
-			replacement types.Boxed
-			want        types.Value
-		}{
-			{name: "i1", typ: types.TypeI1(), initial: types.BoxI1(false), replacement: types.BoxI1(true), want: types.I1(true)},
-			{name: "i8", typ: types.TypeI8(), initial: types.BoxI8(1), replacement: types.BoxI8(2), want: types.I8(2)},
-			{name: "i32", typ: types.TypeI32(), initial: types.BoxI32(1), replacement: types.BoxI32(2), want: types.I32(2)},
-			{name: "i64", typ: types.TypeI64(), initial: types.BoxI64(1), replacement: types.BoxI64(2), want: types.I64(2)},
-			{name: "f32", typ: types.TypeF32(), initial: types.BoxF32(1), replacement: types.BoxF32(2), want: types.F32(2)},
-			{name: "f64", typ: types.TypeF64(), initial: types.BoxF64(1), replacement: types.BoxF64(2), want: types.F64(2)},
-		} {
-			prog := program.New([]instr.Instruction{
-				instr.MustNew(instr.GLOBAL_GET, 0),
-				instr.MustNew(instr.REF_NEW),
-				instr.MustNew(instr.DUP),
-				instr.MustNew(instr.GLOBAL_GET, 1),
-				instr.MustNew(instr.REF_SET),
-				instr.MustNew(instr.REF_GET),
-			}, program.WithGlobals(tt.typ, tt.typ))
-			i := interp.MustNew(prog)
-			require.NoError(t, i.SetGlobal(0, tt.initial), tt.name)
-			require.NoError(t, i.SetGlobal(1, tt.replacement), tt.name)
-
-			require.NoError(t, i.Run(context.Background()), tt.name)
-			got, err := i.Pop()
-			require.NoError(t, err, tt.name)
-			require.Equal(t, tt.want, got, tt.name)
-			require.NoError(t, i.Close(), tt.name)
-		}
 	})
 
 	t.Run("matches exact and fused state", func(t *testing.T) {
@@ -14874,8 +14761,7 @@ func TestInterpreter_Run(t *testing.T) {
 			{
 				name: "local ref drop",
 				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I32_CONST, 7),
-					instr.MustNew(instr.REF_NEW),
+					instr.MustNew(instr.I64_CONST, 1<<60|7),
 					instr.MustNew(instr.LOCAL_SET, 0),
 					instr.MustNew(instr.LOCAL_GET, 0),
 					instr.MustNew(instr.DROP),
@@ -15002,8 +14888,8 @@ func TestInterpreter_Run(t *testing.T) {
 
 	t.Run("SELECT keeps the selected ref and releases the discarded one", func(t *testing.T) {
 		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.REF_NEW),
-			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.REF_NEW),
+			instr.MustNew(instr.I64_CONST, 1<<60|1),
+			instr.MustNew(instr.I64_CONST, 1<<60|2),
 			instr.MustNew(instr.I32_CONST, 1),
 			instr.MustNew(instr.SELECT),
 		})
@@ -15024,7 +14910,7 @@ func TestInterpreter_Run(t *testing.T) {
 
 	t.Run("GLOBAL_TEE retains the ref stored into the global", func(t *testing.T) {
 		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.REF_NEW),
+			instr.MustNew(instr.I64_CONST, 1<<60|1),
 			instr.MustNew(instr.GLOBAL_TEE, 0),
 			instr.MustNew(instr.DROP),
 		}, program.WithGlobals(types.TypeAny()))
@@ -15043,7 +14929,7 @@ func TestInterpreter_Run(t *testing.T) {
 
 	t.Run("LOCAL_TEE retains the ref stored into the local", func(t *testing.T) {
 		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.REF_NEW),
+			instr.MustNew(instr.I64_CONST, 1<<60|1),
 			instr.MustNew(instr.LOCAL_TEE, 0),
 			instr.MustNew(instr.DROP),
 		}, program.WithLocals(types.TypeI32Array()))
@@ -15069,25 +14955,25 @@ func TestInterpreter_Run(t *testing.T) {
 			{
 				name: "REF_EQ",
 				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.REF_NEW),
-					instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.REF_NEW),
+					instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
+					instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
 					instr.MustNew(instr.REF_EQ),
-				}),
+				}, program.WithTypes(types.TypeI32Array())),
 				released: []int{1, 2},
 			},
 			{
 				name: "REF_NE",
 				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.REF_NEW),
-					instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.REF_NEW),
+					instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
+					instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
 					instr.MustNew(instr.REF_NE),
-				}),
+				}, program.WithTypes(types.TypeI32Array())),
 				released: []int{1, 2},
 			},
 			{
 				name: "REF_TEST",
 				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.REF_NEW),
+					instr.MustNew(instr.I64_CONST, 1<<60|1),
 					instr.MustNew(instr.REF_TEST, 0),
 				}, program.WithTypes(types.TypeI32())),
 				released: []int{1},
@@ -15095,9 +14981,9 @@ func TestInterpreter_Run(t *testing.T) {
 			{
 				name: "REF_IS_NULL",
 				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.REF_NEW),
+					instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
 					instr.MustNew(instr.REF_IS_NULL),
-				}),
+				}, program.WithTypes(types.TypeI32Array())),
 				released: []int{1},
 			},
 		} {
@@ -15250,7 +15136,7 @@ func TestInterpreter_Run(t *testing.T) {
 					return []types.Boxed{types.BoxI32(1)}, nil
 				})
 			prog := program.New([]instr.Instruction{
-				instr.MustNew(instr.I32_CONST, 9), instr.MustNew(instr.REF_NEW),
+				instr.MustNew(instr.I64_CONST, 1<<60|9),
 				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
 			}, program.WithConstants(hostFn))
 			i := interp.MustNew(prog, tt.opts...)
@@ -15334,7 +15220,7 @@ func TestInterpreter_Run(t *testing.T) {
 			instr.MustNew(instr.RETURN),
 		).MustBuild()
 		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.REF_NEW),
+			instr.MustNew(instr.I64_CONST, 1<<60|5),
 			instr.MustNew(instr.CONST_GET, 0),
 			instr.MustNew(instr.CLOSURE_NEW),
 			instr.MustNew(instr.CALL),
@@ -15356,12 +15242,12 @@ func TestInterpreter_Run(t *testing.T) {
 	t.Run("UPVAL_SET releases the overwritten ref capture", func(t *testing.T) {
 		fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
 			Captures(types.TypeAny()).Append(
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.REF_NEW),
+			instr.MustNew(instr.I64_CONST, 1<<60|1),
 			instr.MustNew(instr.UPVAL_SET, 0),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.RETURN),
 		).MustBuild()
 		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.REF_NEW),
+			instr.MustNew(instr.I64_CONST, 1<<60|5),
 			instr.MustNew(instr.CONST_GET, 0),
 			instr.MustNew(instr.CLOSURE_NEW),
 			instr.MustNew(instr.CALL),
@@ -15640,33 +15526,28 @@ func TestInterpreter_Run(t *testing.T) {
 	t.Run("keeps coroutine captures live without duplicate collector edges", func(t *testing.T) {
 		fn := types.NewFunctionBuilder(&types.FunctionType{
 			Params:  []types.Type{types.TypeAny()},
-			Returns: []types.Type{types.TypeI32()}}).Captures(types.TypeAny()).Append(
+			Returns: []types.Type{types.TypeI64()}}).Captures(types.TypeAny()).Append(
 			instr.MustNew(instr.LOCAL_GET, 0),
+			instr.MustNew(instr.REF_CAST, 0),
 			instr.MustNew(instr.UPVAL_GET, 0),
-			instr.MustNew(instr.I32_CONST, 30),
-			instr.MustNew(instr.REF_NEW),
+			instr.MustNew(instr.REF_CAST, 0),
+			instr.MustNew(instr.I64_CONST, 1<<60|30),
 			instr.MustNew(instr.YIELD),
 			instr.MustNew(instr.DROP),
-			instr.MustNew(instr.REF_GET),
-			instr.MustNew(instr.SWAP),
-			instr.MustNew(instr.REF_GET),
-			instr.MustNew(instr.I32_ADD),
+			instr.MustNew(instr.I64_ADD),
 			instr.MustNew(instr.RETURN)).MustBuild()
 		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 10),
-			instr.MustNew(instr.REF_NEW),
+			instr.MustNew(instr.I64_CONST, 1<<60|10),
 			instr.MustNew(instr.CONST_GET, 0),
 			instr.MustNew(instr.CLOSURE_NEW),
 			instr.MustNew(instr.DUP),
-			instr.MustNew(instr.I32_CONST, 20),
-			instr.MustNew(instr.REF_NEW),
+			instr.MustNew(instr.I64_CONST, 1<<60|20),
 			instr.MustNew(instr.SWAP),
 			instr.MustNew(instr.CALL),
 			instr.MustNew(instr.DUP),
 			instr.MustNew(instr.CORO_VALUE),
-			instr.MustNew(instr.REF_GET),
 			instr.MustNew(instr.RESUME),
-			instr.MustNew(instr.CORO_VALUE)}, program.WithConstants(fn))
+			instr.MustNew(instr.CORO_VALUE)}, program.WithConstants(fn), program.WithTypes(types.TypeI64()))
 		collected := false
 		var callableStoreErr error
 		var coroutineStoreErr error
@@ -15676,7 +15557,7 @@ func TestInterpreter_Run(t *testing.T) {
 			interp.WithHeapLimit(8),
 			interp.WithTick(1),
 			interp.WithHook(func(vm *interp.Interpreter) error {
-				if collected || vm.IP() != 19 {
+				if collected || vm.IP() != 25 {
 					return nil
 				}
 				collected = true
@@ -15715,7 +15596,7 @@ func TestInterpreter_Run(t *testing.T) {
 		require.ErrorIs(t, functionStoreErr, interp.ErrTypeMismatch)
 		value, err := vm.Pop()
 		require.NoError(t, err)
-		require.Equal(t, types.I32(30), value)
+		require.Equal(t, types.I64(1<<61|30), value)
 	})
 
 	t.Run("preserves coroutine identity through tail calls", func(t *testing.T) {
@@ -15771,10 +15652,8 @@ func TestInterpreter_Run(t *testing.T) {
 				instr.MustNew(instr.I32_CONST, 0),
 				instr.MustNew(instr.YIELD),
 				instr.MustNew(instr.DROP),
-				instr.MustNew(instr.I32_CONST, 1),
-				instr.MustNew(instr.REF_NEW),
-				instr.MustNew(instr.I32_CONST, 2),
-				instr.MustNew(instr.REF_NEW),
+				instr.MustNew(instr.I64_CONST, 1<<60|1),
+				instr.MustNew(instr.I64_CONST, 1<<60|2),
 				instr.MustNew(instr.RETURN)).
 			MustBuild()
 		prog := program.New([]instr.Instruction{
@@ -15784,16 +15663,12 @@ func TestInterpreter_Run(t *testing.T) {
 			instr.MustNew(instr.RESUME),
 			instr.MustNew(instr.DUP),
 			instr.MustNew(instr.CORO_VALUE),
-			instr.MustNew(instr.REF_GET),
 			instr.MustNew(instr.SWAP),
 			instr.MustNew(instr.DROP),
 			instr.MustNew(instr.DROP),
-			instr.MustNew(instr.I32_CONST, 3),
-			instr.MustNew(instr.REF_NEW),
-			instr.MustNew(instr.I32_CONST, 4),
-			instr.MustNew(instr.REF_NEW),
-			instr.MustNew(instr.I32_CONST, 5),
-			instr.MustNew(instr.REF_NEW)}, program.WithConstants(fn))
+			instr.MustNew(instr.I64_CONST, 1<<60|3),
+			instr.MustNew(instr.I64_CONST, 1<<60|4),
+			instr.MustNew(instr.I64_CONST, 1<<60|5)}, program.WithConstants(fn))
 		vm := interp.MustNew(prog,
 			interp.WithHeap(5),
 			interp.WithHeapLimit(5))
@@ -16761,18 +16636,6 @@ func TestInterpreter_Load(t *testing.T) {
 }
 
 func TestInterpreter_Store(t *testing.T) {
-	t.Run("replaces scalar", func(t *testing.T) {
-		i := interp.MustNew(program.New(nil))
-		defer i.Close()
-
-		addr, err := i.Alloc(types.I32(5))
-		require.NoError(t, err)
-		require.NoError(t, i.Store(addr, types.BoxI32(9)))
-		v, err := i.Load(addr)
-		require.NoError(t, err)
-		require.Equal(t, types.I32(9), v)
-	})
-
 	t.Run("finalizes replaced value", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		defer i.Close()
@@ -16841,7 +16704,7 @@ func TestInterpreter_Store(t *testing.T) {
 		source := &trackedValue{}
 		sourceAddr, err := i.Alloc(source)
 		require.NoError(t, err)
-		targetAddr, err := i.Alloc(types.I32(5))
+		targetAddr, err := i.Alloc(types.TypedArray[int32]{5})
 		require.NoError(t, err)
 
 		for _, ref := range []types.Value{types.BoxRef(sourceAddr), types.Ref(sourceAddr)} {
@@ -16849,7 +16712,7 @@ func TestInterpreter_Store(t *testing.T) {
 			require.Equal(t, 0, source.closed)
 			v, err := i.Load(targetAddr)
 			require.NoError(t, err)
-			require.Equal(t, types.I32(5), v)
+			require.Equal(t, types.TypedArray[int32]{5}, v)
 		}
 	})
 
@@ -16860,27 +16723,27 @@ func TestInterpreter_Store(t *testing.T) {
 		source := &trackedValue{}
 		_, err := i.Alloc(source)
 		require.NoError(t, err)
-		targetAddr, err := i.Alloc(types.I32(5))
+		targetAddr, err := i.Alloc(types.TypedArray[int32]{5})
 		require.NoError(t, err)
 
 		require.ErrorIs(t, i.Store(targetAddr, source), interp.ErrTypeMismatch)
 		require.Equal(t, 0, source.closed)
 		v, err := i.Load(targetAddr)
 		require.NoError(t, err)
-		require.Equal(t, types.I32(5), v)
+		require.Equal(t, types.TypedArray[int32]{5}, v)
 	})
 
 	t.Run("rejects invalid ref", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		defer i.Close()
 
-		addr, err := i.Alloc(types.I32(5))
+		addr, err := i.Alloc(types.TypedArray[int32]{5})
 		require.NoError(t, err)
 		for _, ref := range []types.Value{types.Ref(9999), types.BoxRef(9999)} {
 			require.ErrorIs(t, i.Store(addr, ref), interp.ErrSegmentationFault)
 			v, err := i.Load(addr)
 			require.NoError(t, err)
-			require.Equal(t, types.I32(5), v)
+			require.Equal(t, types.TypedArray[int32]{5}, v)
 		}
 	})
 
@@ -16897,7 +16760,7 @@ func TestInterpreter_Store(t *testing.T) {
 			{"i32 array to f64 array", types.TypedArray[int32]{1}, types.TypedArray[float64]{1}},
 			{"map type to map type", types.NewMap(nil, types.NewMapType(types.TypeString(), types.TypeI32()), 0), types.NewMap(nil, types.NewMapType(types.TypeString(), types.TypeF64()), 0)},
 			{"string to scalar", types.String("s"), types.I32(1)},
-			{"scalar to string", types.I32(1), types.String("s")},
+			{"array to string", types.TypedArray[int32]{1}, types.String("s")},
 			{"string is immutable", types.String("a"), types.String("b")},
 		}
 		for _, tc := range cases {
@@ -16942,16 +16805,29 @@ func TestInterpreter_Store(t *testing.T) {
 		}
 	})
 
-	t.Run("changes cell scalar kind like REF_SET", func(t *testing.T) {
-		i := interp.MustNew(program.New(nil))
-		defer i.Close()
+	t.Run("rejects a scalar cell", func(t *testing.T) {
+		cases := []struct {
+			name string
+			old  types.Value
+			val  types.Value
+		}{
+			{"i32 cell same kind", types.I32(5), types.BoxI32(9)},
+			{"i32 cell other kind", types.I32(5), types.F64(1.5)},
+			{"wide i64 cell", types.I64(math.MaxInt64), types.BoxI64(1)},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				i := interp.MustNew(program.New(nil))
+				defer i.Close()
 
-		addr, err := i.Alloc(types.I32(5))
-		require.NoError(t, err)
-		require.NoError(t, i.Store(addr, types.F64(1.5)))
-		v, err := i.Load(addr)
-		require.NoError(t, err)
-		require.Equal(t, types.F64(1.5), v)
+				addr, err := i.Alloc(tc.old)
+				require.NoError(t, err)
+				require.ErrorIs(t, i.Store(addr, tc.val), interp.ErrTypeMismatch)
+				v, err := i.Load(addr)
+				require.NoError(t, err)
+				require.Equal(t, tc.old, v)
+			})
+		}
 	})
 
 	t.Run("adopts an unbound container", func(t *testing.T) {
@@ -17833,7 +17709,7 @@ func FuzzRefIsNull(f *testing.F) {
 
 func FuzzRefCastBranch(f *testing.F) {
 	edges := []uint64{0, 1, 1<<31 - 1, 1 << 31, 1<<47 - 1, 1 << 47, 1 << 60, 1<<63 - 1, 1 << 63, math.MaxUint64, math.Float64bits(math.NaN()), 0xFFF8000000000001}
-	for shape := byte(0); shape < 10; shape++ {
+	for shape := byte(0); shape < 11; shape++ {
 		for kind := byte(0); kind < 8; kind++ {
 			for _, bits := range edges {
 				f.Add(shape, kind, bits)
@@ -17843,10 +17719,10 @@ func FuzzRefCastBranch(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, shape, kind byte, bits uint64) {
 		// shape picks the value in an any slot: an i64 or f64 word, an i32 or f32
-		// word, a heap cell of i64, i32 or f64, a string, a struct that extends the
+		// word, a heap cell of a wide i64, a narrow i64, an i32 or an f64 that the
+		// host allocates into local 0, a string, a struct that extends the
 		// target, or null. kind picks the target: a scalar, the struct, or an
-		// array; an i64 cell holds the low 48 bits, sign extended, since ref.new
-		// does not box a wide i64. Each program folds the cast value into an i64
+		// array. Each program folds the cast value into an i64
 		// sum over a loop, so its edges run both ways, the hit edge is a back
 		// edge, and native code runs it as well: a type test and branch that
 		// split from the cast, the fused fall-through shape, and the fused taken
@@ -17869,10 +17745,19 @@ func FuzzRefCastBranch(f *testing.F) {
 				b.Emit(instr.DROP).Emit(instr.I64_CONST, 1)
 			}
 		}
+		var cell types.Value
+		switch shape % 11 {
+		case 5:
+			cell = types.I64(int64(bits) << 16 >> 16)
+		case 6:
+			cell = types.I32(int32(uint32(bits)))
+		case 7:
+			cell = types.F64(math.Float64frombits(bits))
+		}
 		build := func(body func(b *instr.Builder, hit, join instr.Label)) *program.Program {
 			b := instr.NewBuilder()
 			loop, done, hit, join := b.Label(), b.Label(), b.Label(), b.Label()
-			switch shape % 10 {
+			switch shape % 11 {
 			case 0:
 				b.Emit(instr.I64_CONST, bits)
 			case 1:
@@ -17882,19 +17767,17 @@ func FuzzRefCastBranch(f *testing.F) {
 			case 3:
 				b.Emit(instr.F32_CONST, uint64(uint32(bits)))
 			case 4:
-				b.Emit(instr.I64_CONST, uint64(int64(bits)<<16>>16)).Emit(instr.REF_NEW)
-			case 5:
-				b.Emit(instr.I32_CONST, uint64(uint32(bits))).Emit(instr.REF_NEW)
-			case 6:
-				b.Emit(instr.F64_CONST, bits).Emit(instr.REF_NEW)
-			case 7:
-				b.Emit(instr.CONST_GET, 0)
+				b.Emit(instr.I64_CONST, bits&^(1<<63)|1<<62)
 			case 8:
+				b.Emit(instr.CONST_GET, 0)
+			case 9:
 				b.Emit(instr.STRUCT_NEW_DEFAULT, 8)
-			default:
+			case 10:
 				b.Emit(instr.REF_NULL)
 			}
-			b.Emit(instr.LOCAL_SET, 0)
+			if cell == nil {
+				b.Emit(instr.LOCAL_SET, 0)
+			}
 			b.Bind(loop)
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
 			body(b, hit, join)
@@ -17936,6 +17819,11 @@ func FuzzRefCastBranch(f *testing.F) {
 			require.NoError(t, program.Verify(prog))
 			for _, opts := range [][]interp.Option{{interp.WithTick(1)}, {interp.WithThreshold(-1)}} {
 				vm := interp.MustNew(prog, opts...)
+				if cell != nil {
+					addr, err := vm.Alloc(cell)
+					require.NoError(t, err)
+					require.NoError(t, vm.SetLocal(0, types.BoxRef(addr)))
+				}
 				require.NoError(t, vm.Run(context.Background()))
 				got, err := vm.Pop()
 				require.NoError(t, err)

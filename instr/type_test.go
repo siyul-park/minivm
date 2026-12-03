@@ -147,7 +147,7 @@ func TestOpcode_IsPure(t *testing.T) {
 		require.False(t, instr.STRING_EQ.IsPure())
 		require.False(t, instr.LOCAL_GET.IsPure())
 		require.False(t, instr.CALL.IsPure())
-		require.False(t, instr.REF_NEW.IsPure())
+		require.False(t, instr.MAP_NEW.IsPure())
 	})
 
 	t.Run("rejects an opcode that yields nothing", func(t *testing.T) {

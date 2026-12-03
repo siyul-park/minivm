@@ -305,10 +305,6 @@ var types = map[Opcode]Type{
 	MAP_KEYS:   {Mnemonic: "map.keys", Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
 	MAP_ITER:   {Mnemonic: "map.iter", Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
 
-	REF_NEW: {Mnemonic: "ref.new", Pop: []Kind{KindAny}, Push: []Kind{KindRef}, Writes: Heap},
-	REF_GET: {Mnemonic: "ref.get", Pop: []Kind{KindRef}, Push: []Kind{KindAny}, Reads: Heap},
-	REF_SET: {Mnemonic: "ref.set", Pop: []Kind{KindAny, KindRef}, Reads: Heap, Writes: Heap},
-
 	CLOSURE_NEW: {Mnemonic: "closure.new", Writes: Heap},
 
 	THROW: {Mnemonic: "throw", Pop: []Kind{KindAny}, Writes: Branch},

@@ -337,8 +337,9 @@ func (m *Machine) Branch(a *asm.Assembler, t ssa.Terminator, s compile.Site, lab
 
 // Return boxes results into the interpreter's return slots. TermReturn then
 // releases reference-capable frame slots, matching threaded RETURN. Every
-// result is boxed before a slot is released or cleared: a wide i64's box exits
-// at the return's state, whose deopt resumes threaded RETURN over the slots.
+// result is boxed before a slot is released or cleared. A raw i64 reaches it
+// already boxed by compile's box pass, so only a narrow scalar boxes here, and
+// that never exits.
 func (m *Machine) Return(a *asm.Assembler, t ssa.Terminator, s compile.Site) {
 	registers := t.Term == ssa.TermReturn && len(m.registers) > 0
 	words := make([]asm.Reg, len(t.Args))
@@ -905,8 +906,7 @@ func (m *Machine) compare(a *asm.Assembler, op ssa.Operation, s compile.Site, co
 // guard lowers guard.kind: a raw i64 slot word unboxes as threaded borrowI64
 // does, deopting a ref to any other object; a boxed ref word must hold the
 // result's scalar kind inline, and deopts otherwise. A heap cell has an
-// identity a value read once would lose, and a ref.new cell holds a scalar a
-// REF_SET through an alias can change. X16 and X17 are scratch.
+// identity a value read once would lose. X16 and X17 are scratch.
 func (m *Machine) guard(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	src, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
 	if s.Type(op.Args[0]) != ssa.TypeRef {

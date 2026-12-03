@@ -319,10 +319,6 @@ blk1: (v5:i32) <-- (blk0)
 
 	anyType, get := types.TypeAny(), width(instr.LOCAL_GET, 0)
 
-	t.Run("ends the span in a fallback exit at a read of a reference", func(t *testing.T) {
-		requireSpanFallback(t, []types.Type{anyType}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_GET) }, get)
-	})
-
 	t.Run("ends the span in a fallback exit at a read of an error", func(t *testing.T) {
 		requireSpanFallback(t, []types.Type{anyType}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.ERROR_GET) }, get)
 	})
@@ -402,7 +398,7 @@ blk1: (v5:i32) <-- (blk0)
 
 	t.Run("declines a unit whose every path falls back before native work, a fallback at the entry instruction", func(t *testing.T) {
 		_, _, err := transform.Translate(idleModule, nil, 1, idleFunction(t, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_GET).Emit(instr.RETURN)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.ERROR_GET).Emit(instr.RETURN)
 		}), 0)
 		require.ErrorIs(t, err, transform.ErrUnsupported)
 	})
@@ -411,7 +407,7 @@ blk1: (v5:i32) <-- (blk0)
 		_, _, err := transform.Translate(idleModule, nil, 1, idleFunction(t, func(b *instr.Builder) {
 			other := b.Label()
 			b.Emit(instr.LOCAL_GET, 1).BrIf(other)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_GET).Emit(instr.RETURN)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.ERROR_GET).Emit(instr.RETURN)
 			b.Bind(other).Emit(instr.LOCAL_GET, 0).Emit(instr.ERROR_GET).Emit(instr.RETURN)
 		}), 0)
 		require.ErrorIs(t, err, transform.ErrUnsupported)
@@ -428,7 +424,7 @@ blk1: (v5:i32) <-- (blk0)
 		out, _, err := transform.Translate(idleModule, nil, 1, idleFunction(t, func(b *instr.Builder) {
 			other := b.Label()
 			b.Emit(instr.LOCAL_GET, 1).BrIf(other)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_GET).Emit(instr.RETURN)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.ERROR_GET).Emit(instr.RETURN)
 			b.Bind(other).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
 		}), 0)
 		require.NoError(t, err)
@@ -437,7 +433,7 @@ blk1: (v5:i32) <-- (blk0)
 
 	t.Run("falls back in a unit that does native work first, a call before the fallback", func(t *testing.T) {
 		out, _, err := transform.Translate(idleModule, nil, 1, idleFunction(t, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.REF_GET).Emit(instr.RETURN)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.ERROR_GET).Emit(instr.RETURN)
 		}), 0)
 		require.NoError(t, err)
 		require.Contains(t, ssa.Format(out), " fallback\n")
@@ -447,7 +443,7 @@ blk1: (v5:i32) <-- (blk0)
 		out, _, err := transform.Translate(idleModule, nil, 1, idleFunction(t, func(b *instr.Builder) {
 			head := b.Label()
 			b.Bind(head).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.LOCAL_TEE, 1).BrIf(head)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_GET).Emit(instr.RETURN)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.ERROR_GET).Emit(instr.RETURN)
 		}), 0)
 		require.NoError(t, err)
 		require.Contains(t, ssa.Format(out), " fallback\n")
@@ -457,7 +453,7 @@ blk1: (v5:i32) <-- (blk0)
 		_, _, err := transform.Translate(idleModule, nil, 1, idleFunction(t, func(b *instr.Builder) {
 			head, done := b.Label(), b.Label()
 			b.Bind(head).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_EQZ).BrIf(done)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_GET).Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.ERROR_GET).Emit(instr.DROP)
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.LOCAL_SET, 1).Br(head)
 			b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
 		}), 0)
@@ -469,7 +465,7 @@ blk1: (v5:i32) <-- (blk0)
 			head, next, done := b.Label(), b.Label(), b.Label()
 			b.Bind(head).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_EQZ).BrIf(done)
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 5).Emit(instr.I32_NE).BrIf(next)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_GET).Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.ERROR_GET).Emit(instr.DROP)
 			b.Bind(next).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.LOCAL_SET, 1).Br(head)
 			b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
 		}), 0)
@@ -489,7 +485,7 @@ blk1: (v5:i32) <-- (blk0)
 					b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_TEE, 1).Emit(instr.I32_CONST, 9).Emit(instr.I32_GE_S).BrIf(done)
 					if fallback {
 						b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 5).Emit(instr.I32_NE).BrIf(next)
-						b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_GET).Emit(instr.DROP)
+						b.Emit(instr.LOCAL_GET, 0).Emit(instr.ERROR_GET).Emit(instr.DROP)
 					}
 					b.Bind(next).Emit(instr.DROP).Emit(instr.I32_CONST, 1).Br(head)
 					b.Bind(done).Emit(instr.RETURN)

@@ -25,7 +25,7 @@ type admit struct {
 }
 
 // cells are the itabs of the heap cells of each scalar kind: the value a
-// ref.new or a wide i64 promotion stores.
+// host allocation or a wide i64 promotion stores.
 var cells = map[types.Kind]uintptr{
 	types.KindI1:  jit.Itab(types.I1(false)),
 	types.KindI8:  jit.Itab(types.I8(0)),

@@ -31,7 +31,7 @@ func TestGenerate(t *testing.T) {
 		foundCompile := false
 		forbidden := map[string]struct{}{
 			"arrayGetAt": {}, "branchIf": {}, "callHost": {}, "finish": {},
-			"refGet": {}, "releaseArgs": {}, "resume": {}, "ret": {},
+			"releaseArgs": {}, "resume": {}, "ret": {},
 			"structGetAt": {}, "suspend": {}, "tail": {},
 		}
 		ast.Inspect(file, func(node ast.Node) bool {

@@ -278,10 +278,6 @@ func TestParse(t *testing.T) {
 			want: instr.MustNew(instr.UPVAL_GET, 1),
 		},
 		{
-			line: "ref.new",
-			want: instr.MustNew(instr.REF_NEW),
-		},
-		{
 			line: "string.iter",
 			want: instr.MustNew(instr.STRING_ITER),
 		},

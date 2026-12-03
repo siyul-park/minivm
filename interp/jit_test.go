@@ -45,6 +45,11 @@ type run struct {
 	entries, optimized, compiled, deopts float64
 }
 
+// heapCell is a castProgram operand held as a heap cell of its value: the
+// host allocates it before each run into local 0, since a program can make no
+// scalar cell but a wide i64's and a host call keeps native code out.
+type heapCell struct{ types.Value }
+
 // pollDeadline bounds poll. It is a hang guard, not a performance budget: a
 // condition holds in milliseconds, but -race plus atomic coverage on a loaded
 // CI runner slows native warmup by an order of magnitude over the 5s a plain
@@ -65,6 +70,9 @@ var (
 	castNames   = []string{"i1", "i8", "i32", "i64", "f32", "f64"}
 )
 
+// castCells are the heap cells host runs seed into local 0 of a castProgram.
+var castCells = map[*program.Program]types.Value{}
+
 // castValues are the operands cast programs test and cast: each with the index
 // in castScalars of the type a ref.cast of it yields, or -1 for none.
 var castValues = []struct {
@@ -83,12 +91,14 @@ var castValues = []struct {
 	{"positive NaN", nil, types.F64(math.NaN()), 5},
 	{"negative NaN", nil, types.F64(math.Float64frombits(0xFFF8000000000001)), 5},
 	{"positive infinity", nil, types.F64(math.Inf(1)), 5},
-	{"heap i1 cell", castCell, types.I1(true), 0},
-	{"heap i8 cell", castCell, types.I8(-5), 1},
-	{"heap i32 cell", castCell, types.I32(7), 2},
-	{"heap i64 cell", castCell, types.I64(9), 3},
-	{"heap f32 cell", castCell, types.F32(1.5), 4},
-	{"heap f64 cell", castCell, types.F64(2.5), 5},
+	{"heap i1 cell", nil, heapCell{types.I1(true)}, 0},
+	{"heap i8 cell", nil, heapCell{types.I8(-5)}, 1},
+	{"heap i32 cell", nil, heapCell{types.I32(7)}, 2},
+	{"heap i64 cell", nil, heapCell{types.I64(9)}, 3},
+	{"heap f32 cell", nil, heapCell{types.F32(1.5)}, 4},
+	// A denormal, whose bits fit an inline i64: threaded makes no temporary
+	// cell of fold's i64.reinterpret_f64 that native code keeps raw.
+	{"heap f64 cell", nil, heapCell{types.F64(math.Float64frombits(0x123456789ABC))}, 5},
 	{"string", nil, types.String("hello"), -1},
 	{"null", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, nil, -1},
 }
@@ -384,19 +394,20 @@ func relayFunction(callee int, guarded bool) *types.Function {
 }
 
 // refuse returns a prologue that no unit whose code starts with it compiles,
-// inside a loop not even the loop's OSR unit: the two edges into taken
-// disagree on the kind of the value they leave on the stack, one an i32 and
-// one a reference, which the translator cannot join and so declines the whole
-// function. No run takes the reference edge, so the prologue allocates
-// nothing. An instruction the translator declines would not do: it falls back
-// instead.
+// inside a loop not even the loop's OSR unit: taken is reached with an i32 from
+// one branch and a reference from another, so the join widens it to a
+// reference while the branch's fall-through successor keeps the i32, and
+// successors that disagree on the kind of a stack slot make the translator
+// decline the whole function (walker.edges). No run takes the reference edge,
+// so the prologue allocates nothing. An instruction the translator declines
+// would not do: it falls back instead.
 func refuse() []instr.Instruction {
 	b := instr.NewBuilder()
-	owned, taken, body := b.Label(), b.Label(), b.Label()
-	b.Emit(instr.I32_CONST, 0).BrIf(owned)
+	null, taken, body := b.Label(), b.Label(), b.Label()
+	b.Emit(instr.I32_CONST, 0).BrIf(null)
 	b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 1).BrIf(taken)
 	b.Emit(instr.DROP).Br(body)
-	b.Bind(owned).Emit(instr.I32_CONST, 0).Emit(instr.REF_NEW).Br(taken)
+	b.Bind(null).Emit(instr.REF_NULL).Br(taken)
 	b.Bind(taken).Emit(instr.DROP)
 	b.Bind(body)
 	code, err := b.Assemble()
@@ -1209,6 +1220,7 @@ func requireNative(t *testing.T, prog *program.Program) {
 
 	threaded := interp.MustNew(prog, interp.WithThreshold(-1))
 	defer threaded.Close()
+	seedCell(t, threaded, prog)
 	require.NoError(t, threaded.Run(context.Background()))
 	want, err := threaded.Pop()
 	require.NoError(t, err)
@@ -1224,6 +1236,7 @@ func requireNative(t *testing.T, prog *program.Program) {
 	var counts []int
 	var priorBridges, priorDeopts, priorEntries, bridges, deopts, entries float64
 	poll(t, func() bool {
+		seedCell(t, vm, prog)
 		require.NoError(t, vm.Run(context.Background()))
 		got, err = vm.Pop()
 		require.NoError(t, err)
@@ -1394,18 +1407,6 @@ func exitsOf(profiler *prof.Profiler) map[string]float64 {
 	return out
 }
 
-// castOwned compares ref.cast, to the scalar type of index cast, of the cell
-// holding the value load pushes: ref.new leaves it owned on the stack.
-func castOwned(t *testing.T, load func(b *instr.Builder), cast int) {
-	t.Helper()
-	// ref.new bridges, so only the values and ref counts are compared.
-	compareNative(t, castProgram(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 0) }, nil, func(b *instr.Builder) {
-		load(b)
-		b.Emit(instr.REF_NEW).Emit(instr.REF_CAST, uint64(cast))
-		fold(b, cast, 3)
-	}))
-}
-
 // castCall compares a call of a function that adds its two any arguments as
 // i64 behind a ref.test branch and joins a guest call on every miss, for the
 // operands a and b push; constant 2 is the string "x". The callee is a guest
@@ -1508,11 +1509,14 @@ func castProgram(t *testing.T, load func(b *instr.Builder), value types.Value, b
 	t.Helper()
 	b := instr.NewBuilder()
 	loop, done := b.Label(), b.Label()
-	if load == nil {
-		load = func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }
+	cell, isCell := value.(heapCell)
+	if !isCell {
+		if load == nil {
+			load = func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }
+		}
+		load(b)
+		b.Emit(instr.LOCAL_SET, 0)
 	}
-	load(b)
-	b.Emit(instr.LOCAL_SET, 0)
 	b.Bind(loop)
 	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, castLoops).Emit(instr.I32_GE_S).BrIf(done)
 	body(b)
@@ -1522,14 +1526,15 @@ func castProgram(t *testing.T, load func(b *instr.Builder), value types.Value, b
 	code, err := b.Assemble()
 	require.NoError(t, err)
 	opts := []func(*program.Program){program.WithLocals(types.TypeAny(), types.TypeI32(), types.TypeI32(), types.TypeI32()), program.WithTypes(castScalars...)}
-	if value != nil {
+	if value != nil && !isCell {
 		opts = append(opts, program.WithConstants(value))
 	}
-	return program.New(code, opts...)
+	prog := program.New(code, opts...)
+	if isCell {
+		castCells[prog] = cell.Value
+	}
+	return prog
 }
-
-// castCell pushes constant 0 as a heap cell.
-func castCell(b *instr.Builder) { b.Emit(instr.CONST_GET, 0).Emit(instr.REF_NEW) }
 
 // i64Const returns a load of the i64 v.
 func i64Const(v int64) func(b *instr.Builder) {
@@ -1584,6 +1589,7 @@ func compareRuns(t *testing.T, prog *program.Program, live bool, done func(run) 
 
 	threaded := interp.MustNew(prog, interp.WithThreshold(-1))
 	defer threaded.Close()
+	seedCell(t, threaded, prog)
 	require.NoError(t, threaded.Run(context.Background()))
 	want, err := threaded.Pop()
 	require.NoError(t, err)
@@ -1600,6 +1606,7 @@ func compareRuns(t *testing.T, prog *program.Program, live bool, done func(run) 
 	var deopts float64
 	prior, priorEntries, priorOptimized := map[string]float64{}, 0.0, 0.0
 	poll(t, func() bool {
+		seedCell(t, vm, prog)
 		require.NoError(t, vm.Run(context.Background()))
 		got, err := vm.Pop()
 		require.NoError(t, err)
@@ -1626,6 +1633,19 @@ func compareRuns(t *testing.T, prog *program.Program, live bool, done func(run) 
 		return done(last)
 	})
 	return last.exits, deopts
+}
+
+// seedCell allocates the heap cell prog's operand is, when it is one, into
+// local 0 of vm before a run.
+func seedCell(t *testing.T, vm *interp.Interpreter, prog *program.Program) {
+	t.Helper()
+	cell, ok := castCells[prog]
+	if !ok {
+		return
+	}
+	addr, err := vm.Alloc(cell)
+	require.NoError(t, err)
+	require.NoError(t, vm.SetLocal(0, types.BoxRef(addr)))
 }
 
 // optimizedEntries is the number of native entries at the optimized tier.

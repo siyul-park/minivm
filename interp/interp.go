@@ -414,9 +414,9 @@ func (i *Interpreter) Load(addr int) (types.Value, error) {
 // replaces. val MUST NOT already be VM-owned; a heap ref is accepted only when
 // it already names addr. A slot keeps its representation for its lifetime: val
 // must have the Go type and declared type of the value it replaces, else Store
-// returns ErrTypeMismatch. Only a scalar cell, which REF_SET also rewrites, may
-// change scalar kind. A String is immutable, so Store refuses to replace one: a
-// map keys a string by its cell.
+// returns ErrTypeMismatch. A scalar cell and a String are immutable, so Store
+// refuses to replace one: native code reads a cell's scalar once, and a map
+// keys a string by its cell.
 func (i *Interpreter) Store(addr int, val types.Value) (err error) {
 	defer i.guard(&err)
 	if !i.heap.Alive(addr) {
@@ -450,10 +450,11 @@ func (i *Interpreter) Store(addr int, val types.Value) (err error) {
 	}
 	old := i.heap.At(addr)
 	switch old.(type) {
-	case *types.Function, *types.Closure, *coroutine, types.String:
+	case *types.Function, *types.Closure, *coroutine, types.String,
+		types.I1, types.I8, types.I32, types.I64, types.F32, types.F64:
 		return ErrTypeMismatch
 	}
-	if !(scalar(old) && scalar(val)) && (reflect.TypeOf(old) != reflect.TypeOf(val) || !old.Type().Equals(val.Type())) {
+	if reflect.TypeOf(old) != reflect.TypeOf(val) || !old.Type().Equals(val.Type()) {
 		return ErrTypeMismatch
 	}
 	if !i.heap.Adopt(val) {
@@ -2050,16 +2051,6 @@ func (i *Interpreter) remove(addr int) {
 func aliasable(val types.Value) bool {
 	typ := reflect.TypeOf(val)
 	return typ != nil && typ.Kind() == reflect.Pointer
-}
-
-// scalar reports whether v is a cell content REF_NEW creates and REF_SET
-// rewrites.
-func scalar(v types.Value) bool {
-	switch v.(type) {
-	case types.I1, types.I8, types.I32, types.I64, types.F32, types.F64:
-		return true
-	}
-	return false
 }
 
 func unboxRef[T types.Value](i *Interpreter, val types.Boxed) T {
