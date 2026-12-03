@@ -14,38 +14,46 @@
 	0022:	local.get 0x01
 	0024:	i32.const 0x000186A0
 	0029:	i32.ge_s
-	0030:	br_if L0091
+	0030:	br_if L0103
 	0033:	local.get 0x00
-	0035:	br_on_cast_fail 0x0003 L0076
-	0040:	local.get 0x02
-	0042:	br_on_cast_fail 0x0003 L0071
-	0047:	i64.add_ovf_s
-	0048:	br_if L0080
-	0051:	local.set 0x00
-	0053:	local.get 0x01
-	0055:	i32.to_i64_s
-	0056:	local.set 0x02
-	0058:	local.get 0x01
-	0060:	i32.const 0x00000001
-	0065:	i32.add
-	0066:	local.set 0x01
-	0068:	br L0022
-	L0071:
-	0071:	drop
-	0072:	drop
-	0073:	br L0081
-	L0076:
-	0076:	drop
-	0077:	br L0081
-	L0080:
-	0080:	drop
-	L0081:
-	0081:	i64.const 0xFFFFFFFFFFFFFFFF
-	0090:	return
-	L0091:
-	0091:	local.get 0x00
-	0093:	ref.cast 0x0003
-	0096:	return
+	0035:	dup
+	0036:	ref.test 0x0003
+	0039:	i32.eqz
+	0040:	br_if L0088
+	0043:	ref.cast 0x0003
+	0046:	local.get 0x02
+	0048:	dup
+	0049:	ref.test 0x0003
+	0052:	i32.eqz
+	0053:	br_if L0083
+	0056:	ref.cast 0x0003
+	0059:	i64.add_ovf_s
+	0060:	br_if L0092
+	0063:	local.set 0x00
+	0065:	local.get 0x01
+	0067:	i32.to_i64_s
+	0068:	local.set 0x02
+	0070:	local.get 0x01
+	0072:	i32.const 0x00000001
+	0077:	i32.add
+	0078:	local.set 0x01
+	0080:	br L0022
+	L0083:
+	0083:	drop
+	0084:	drop
+	0085:	br L0093
+	L0088:
+	0088:	drop
+	0089:	br L0093
+	L0092:
+	0092:	drop
+	L0093:
+	0093:	i64.const 0xFFFFFFFFFFFFFFFF
+	0102:	return
+	L0103:
+	0103:	local.get 0x00
+	0105:	ref.cast 0x0003
+	0108:	return
 .types
 0000:	i1
 0001:	i8

@@ -413,6 +413,48 @@ func TestFoldPass_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("branches on a type test instead of its comparison with zero, taking the other edge", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			test    bool
+			swapped bool
+		}{
+			{name: "a ref.test result", test: true, swapped: true},
+			{name: "another i1 value, whose comparison with zero stays for superinstruction patterns"},
+		} {
+			b := ssa.New("f")
+			entry, taken, fall := b.Block(), b.Block(), b.Block()
+			x := b.Param(entry, ssa.TypeRef)
+			operand := b.Value(ssa.TypeI1)
+			if tc.test {
+				b.Add(entry, ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Form: ssa.FormStruct, Elem: types.KindRef, Index: 1}, Args: []ssa.Value{x}, State: deoptState(b, entry), Results: []ssa.Value{operand}})
+			} else {
+				b.Add(entry, ssa.Operation{Op: ssa.OpRefIsNull, Args: []ssa.Value{x}, State: deoptState(b, entry), Results: []ssa.Value{operand}})
+			}
+			zero, not := b.Value(ssa.TypeI32), b.Value(ssa.TypeI1)
+			b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 0, Results: []ssa.Value{zero}})
+			b.Add(entry, ssa.Operation{Op: ssa.OpIntCmp, Cond: ssa.CondEQ, Args: []ssa.Value{operand, zero}, State: deoptState(b, entry), Results: []ssa.Value{not}})
+			b.Term(entry, ssa.Terminator{Term: ssa.TermBrIf, Args: []ssa.Value{not}, Edges: []ssa.Edge{{Block: taken}, {Block: fall}}})
+			b.Term(taken, ssa.Terminator{Term: ssa.TermReturn})
+			b.Term(fall, ssa.Terminator{Term: ssa.TermReturn})
+			fn := b.Build()
+			require.NoError(t, ssa.Verify(fn), tc.name)
+
+			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
+
+			require.NoError(t, err, tc.name)
+			require.Equal(t, !tc.swapped, preserved, tc.name)
+			require.NoError(t, ssa.Verify(fn), tc.name)
+			branch := fn.Block(0).Terminator
+			if tc.swapped {
+				require.Equal(t, []int{2, 1}, []int{branch.Edges[0].Block, branch.Edges[1].Block}, tc.name)
+				require.Contains(t, ssa.Format(fn), "brif v3, blk2(), blk1()", tc.name)
+			} else {
+				require.Equal(t, []int{1, 2}, []int{branch.Edges[0].Block, branch.Edges[1].Block}, tc.name)
+			}
+		}
+	})
+
 	t.Run("leaves a float comparison tested against zero", func(t *testing.T) {
 		b := ssa.New("f")
 		entry := b.Block()

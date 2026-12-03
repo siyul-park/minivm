@@ -19,7 +19,7 @@ Each workload uses one flat, lower-kebab-case stem under `benchmarks/fixtures/`.
 
 `checked-sum.mvm` checks every i64 addition for overflow (`i64.add_ovf_s; br_if`), as a frontend with checked arithmetic emits it, so `optimized` against `threaded` shows whether the bytecode optimizer keeps such a loop as cheap as its input.
 
-`any-add-split.mvm` and `any-add-fused.mvm` run the same loop of checked `i64.add_ovf_s` over two `any` operands, as a frontend with dynamically typed values emits it. The split form tests and casts each operand with `ref.test`, `br_if`, and `ref.cast`; the fused form uses `br_on_cast_fail`. They have no script-runtime fixtures, since `any` and the cast opcodes are minivm's own.
+`any-add-split.mvm` and `any-add-fused.mvm` run the same loop of checked `i64.add_ovf_s` over two `any` operands, as a frontend with dynamically typed values emits it. The split form tests and casts each operand with `ref.test`, `br_if`, and `ref.cast`; the fused form keeps each operand on the stack across its test (`dup; ref.test; i32.eqz; br_if; ref.cast`), as emission writes it, so the test and the cast can run as one handler. They have no script-runtime fixtures, since `any` and the cast opcodes are minivm's own.
 
 ## Registry
 

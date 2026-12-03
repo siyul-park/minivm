@@ -15,7 +15,9 @@ import (
 // of a scalar value by its kind and drops ref.cast of a scalar to its own
 // kind, reduces integer identities and same-operand forms, rewrites a multiply or unsigned divide by
 // a power of two into a shift, rewrites an integer comparison tested equal to
-// zero into the inverted comparison, and turns a branch or table whose
+// zero into the inverted comparison, rewrites a branch on a type test's
+// comparison equal to zero into a branch on the test taking the other edge,
+// and turns a branch or table whose
 // successor is decided into a jump, which drops the blocks it leaves
 // unreachable. A block param that every surviving edge into its block feeds
 // the same constant is that constant; a block a retreating edge also enters
@@ -51,6 +53,7 @@ func foldBlocks(function *ssa.Function, collapsing bool) (next *ssa.Function, ch
 	constants := map[ssa.Value]uint64{}
 	computed := map[ssa.Value]bool{}
 	compares := map[ssa.Value]ssa.Operation{}
+	tests := map[ssa.Value]bool{}
 	r := newRebuilder(function)
 	exact := exactness(function)
 
@@ -106,8 +109,11 @@ func foldBlocks(function *ssa.Function, collapsing bool) (next *ssa.Function, ch
 					computed[result] = true
 				}
 			}
-			if operation.Op == ssa.OpIntCmp {
+			switch operation.Op {
+			case ssa.OpIntCmp:
 				compares[operation.Results[0]] = operation
+			case ssa.OpRefTest:
+				tests[operation.Results[0]] = true
 			}
 		}
 		term := b.Terminator
@@ -126,6 +132,10 @@ func foldBlocks(function *ssa.Function, collapsing bool) (next *ssa.Function, ch
 		rebuilt := r.terminator(term)
 		for i, edge := range term.Edges {
 			incoming[edge.Block] = append(incoming[edge.Block], rebuilt.Edges[i].Args)
+		}
+		if swapped, ok := affirm(constants, compares, tests, rebuilt); collapsing && ok {
+			changed = true
+			rebuilt = swapped
 		}
 		r.builder.Term(id, rebuilt)
 	}
@@ -177,6 +187,22 @@ func collapse(r *rebuilder, constants map[ssa.Value]uint64, t ssa.Terminator) (s
 		return t, false
 	}
 	return ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{edge}, Source: t.Source}, true
+}
+
+// affirm rewrites a rebuilt branch on a type test's comparison equal to zero,
+// which is how bytecode negates a test (`ref.test; i32.eqz; br_if`), into a
+// branch on the test taking the other edge. Any other comparison with zero
+// stays, so superinstruction patterns that fuse `const 0; eq` still match.
+func affirm(constants map[ssa.Value]uint64, compares map[ssa.Value]ssa.Operation, tests map[ssa.Value]bool, t ssa.Terminator) (ssa.Terminator, bool) {
+	if t.Term != ssa.TermBrIf {
+		return t, false
+	}
+	c, ok := compares[t.Args[0]]
+	if !ok || c.Cond != ssa.CondEQ || constants[c.Args[1]] != 0 || !tests[c.Args[0]] {
+		return t, false
+	}
+	t.Args, t.Edges = c.Args[:1], []ssa.Edge{t.Edges[1], t.Edges[0]}
+	return t, true
 }
 
 // fold rewrites operation, reading the constants, computed values and integer

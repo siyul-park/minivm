@@ -18,11 +18,9 @@ import (
 // between the tests and the branch when stores is set, both tests read the
 // first reference when twice is set, the miss block also jumps to the hit block
 // when joined is set, and the branch sits in a loop header the miss block
-// jumps back to when looped is set. Its tests are ref.castable, not ref.test,
-// when castable is set.
+// jumps back to when looped is set.
 type conjoined struct {
 	shape    ssa.Shape
-	castable bool
 	inverted bool
 	carries  bool
 	stores   bool
@@ -46,13 +44,9 @@ func (c conjoined) build() *ssa.Function {
 		operand = left
 	}
 
-	test := ssa.OpRefTest
-	if c.castable {
-		test = ssa.OpRefCastable
-	}
 	first, second, both := b.Value(ssa.TypeI1), b.Value(ssa.TypeI1), b.Value(ssa.TypeI32)
-	b.Add(head, ssa.Operation{Op: test, Shape: c.shape, Args: []ssa.Value{left}, Results: []ssa.Value{first}})
-	b.Add(head, ssa.Operation{Op: test, Shape: c.shape, Args: []ssa.Value{operand}, Results: []ssa.Value{second}})
+	b.Add(head, ssa.Operation{Op: ssa.OpRefTest, Shape: c.shape, Args: []ssa.Value{left}, Results: []ssa.Value{first}})
+	b.Add(head, ssa.Operation{Op: ssa.OpRefTest, Shape: c.shape, Args: []ssa.Value{operand}, Results: []ssa.Value{second}})
 	if c.stores {
 		b.Add(head, ssa.Operation{Op: ssa.OpStore, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Args: []ssa.Value{left}})
 	}
@@ -102,7 +96,7 @@ func tested(function *ssa.Function) []ssa.Terminator {
 	tests := map[ssa.Value]bool{}
 	for b := range function.Len() {
 		for _, operation := range function.Block(b).Operations {
-			if operation.Op == ssa.OpRefTest || operation.Op == ssa.OpRefCastable {
+			if operation.Op == ssa.OpRefTest {
 				tests[operation.Results[0]] = true
 			}
 		}
@@ -133,8 +127,6 @@ func TestSplitPass_Run(t *testing.T) {
 	}{
 		{"splits a conjunction inverted by a comparison with zero", conjoined{shape: i64, inverted: true}},
 		{"splits a conjunction", conjoined{shape: i64}},
-		{"splits a conjunction of castable tests", conjoined{shape: i64, castable: true}},
-		{"splits a conjunction of castable struct tests", conjoined{shape: structure, castable: true}},
 		{"splits a conjunction of struct tests, which the cast rule decides", conjoined{shape: structure}},
 		{"splits a conjunction in a loop header", conjoined{shape: i64, looped: true}},
 	} {
