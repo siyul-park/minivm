@@ -337,8 +337,9 @@ func (m *Machine) Branch(a *asm.Assembler, t ssa.Terminator, s compile.Site, lab
 
 // Return boxes results into the interpreter's return slots. TermReturn then
 // releases reference-capable frame slots, matching threaded RETURN. Every
-// result is boxed before a slot is released or cleared: a wide i64's box exits
-// at the return's state, whose deopt resumes threaded RETURN over the slots.
+// result is boxed before a slot is released or cleared. A raw i64 reaches it
+// already boxed by translation, so box here exits only for a narrow one's
+// inline box.
 func (m *Machine) Return(a *asm.Assembler, t ssa.Terminator, s compile.Site) {
 	registers := t.Term == ssa.TermReturn && len(m.registers) > 0
 	words := make([]asm.Reg, len(t.Args))

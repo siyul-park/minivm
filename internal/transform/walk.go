@@ -793,6 +793,7 @@ func (w *walker) lent(i int) bool {
 
 func (w *walker) complete(ip int) ssa.Terminator {
 	w.begin(ip)
+	w.boxes(0, nil)
 	w.adopt()
 	return ssa.Terminator{Term: ssa.TermComplete, Args: values(w.stack), State: w.deopt()}
 }
@@ -800,12 +801,26 @@ func (w *walker) complete(ip int) ssa.Terminator {
 func (w *walker) leave(ip int) ssa.Terminator {
 	w.begin(ip)
 	n := min(w.activation.returns(), len(w.stack))
+	first := len(w.stack) - n
+	w.boxes(first, Registers(w.activation.function))
 	args := make([]ssa.Value, 0, n)
-	for i := len(w.stack) - n; i < len(w.stack); i++ {
+	for i := first; i < len(w.stack); i++ {
 		w.own(i)
 		args = append(args, w.stack[i].value)
 	}
 	return ssa.Terminator{Term: ssa.TermReturn, Args: args, State: w.deopt()}
+}
+
+// boxes boxes each raw i64 stack entry from first on that kinds, its result
+// convention, does not keep raw (every one when kinds is nil), each at its own
+// state, so a refused box deopts holding the earlier ones as owned operands
+// for the interpreter to release.
+func (w *walker) boxes(first int, kinds []types.Kind) {
+	for i := first; i < len(w.stack); i++ {
+		if w.stack[i].kind == types.KindI64 && (kinds == nil || kinds[i-first] == types.KindRef) {
+			w.box(i)
+		}
+	}
 }
 
 // tail ends a RETURN_CALL: a call whose frame a member of the translation can reuse loops to

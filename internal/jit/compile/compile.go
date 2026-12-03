@@ -430,10 +430,10 @@ func (l *lowering) function() error {
 	var borrows []bool
 	if !l.osr {
 		zeros = types.Zeros(l.fn.Locals)
-		args = arguments(l.fn)
+		args = transform.Arguments(l.fn)
 		borrows = transform.Borrows(l.fn)
 	}
-	l.prologue = Layout{Kinds: l.fn.Slots(), Zeros: zeros, Arguments: args, Registers: registers(l.fn), Borrows: borrows, Upvals: l.upvals}
+	l.prologue = Layout{Kinds: l.fn.Slots(), Zeros: zeros, Arguments: args, Registers: transform.Registers(l.fn), Borrows: borrows, Upvals: l.upvals}
 	l.args = make([]asm.VReg, len(args))
 	for i, k := range args {
 		l.args[i] = l.fresh(ssa.TypeOf(k))
@@ -709,7 +709,7 @@ func (l *lowering) call(op ssa.Operation) error {
 			return fmt.Errorf("%w: call of %d", ErrUnsupported, ref)
 		}
 	}
-	regs := registers(target)
+	regs := transform.Registers(target)
 	if regs == nil {
 		for _, v := range op.Results {
 			if l.f.Type(v) == ssa.TypeI64 {
@@ -769,7 +769,7 @@ func (l *lowering) call(op ssa.Operation) error {
 		Join:      join,
 		Owned:     owned,
 		Registers: regs,
-		Arguments: arguments(target),
+		Arguments: transform.Arguments(target),
 		Generic:   generic,
 	}
 	if generic {
@@ -1052,40 +1052,6 @@ func (l *lowering) layout() []int {
 		succs[block] = succ
 	}
 	return graph.Order(laid{f, succs})
-}
-
-// registers reports fn's register-convention results: at most two, of any
-// kind (an i64 one stays raw; Go boxes it). A function outside that shape
-// returns nil, so Return keeps boxing results to slots and Enter's stub
-// boxes nothing beyond the slot layout. The same static fact governs every unit
-// and tier of fn, so a caller compiled separately from its callee always
-// agrees with it.
-func registers(fn *types.Function) []types.Kind {
-	if fn == nil || fn.Typ == nil {
-		return nil
-	}
-	return convention(fn.Typ.Returns)
-}
-
-// arguments reports fn's register-convention parameters: at most two, of any
-// kind (an i64 one stays raw), in the target's register-convention registers
-// like registers' results. Every other function passes its arguments through
-// slots alone. Caller and callee agree on this static fact of fn at every
-// unit and tier.
-func arguments(fn *types.Function) []types.Kind {
-	if fn == nil || fn.Typ == nil {
-		return nil
-	}
-	return convention(fn.Typ.Params)
-}
-
-// convention is the kinds of ts when up to jit.Convention values travel in
-// registers.
-func convention(ts []types.Type) []types.Kind {
-	if len(ts) == 0 || len(ts) > jit.Convention {
-		return nil
-	}
-	return types.Kinds(ts)
 }
 
 // vreg is register id typed by t's static representation: its bank and
