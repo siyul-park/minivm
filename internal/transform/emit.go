@@ -742,12 +742,11 @@ func (e *emitter) walk() bool {
 		// Layout decided by fuses before homing grew, so a paired branch can
 		// have stopped fusing; one whose hit block layout placed elsewhere (the
 		// lowest unplaced block led there first) stays a branch.
-		test, ok := e.fuses(id)
-		if !ok {
+		if !e.fuses(id) {
 			continue
 		}
-		if hit := e.terms[id].Edges[0].Block; e.after[id] == hit {
-			e.fused[test.Results[0]] = true
+		if term := e.terms[id]; e.after[id] == term.Edges[0].Block {
+			e.fused[term.Args[0]] = true
 		}
 	}
 	for _, id := range e.order {
@@ -874,7 +873,7 @@ func (e *emitter) following(id int, placed []bool) int {
 		return -1
 	}
 	next := term.Edges[1].Block
-	if _, ok := e.fuses(id); ok {
+	if e.fuses(id) {
 		next = term.Edges[0].Block
 	} else if e.inverts(id) {
 		body := e.bodies[id]
@@ -1028,7 +1027,7 @@ func (e *emitter) close(id int) bool {
 				return false
 			}
 			// The tested value stays on the stack for the cast of the hit block.
-			test, _ := e.fuses(id)
+			test := e.ops[id][len(e.ops[id])-1]
 			e.write(instr.DUP)
 			e.write(instr.REF_TEST, uint64(test.Shape.Index))
 			e.write(instr.I32_EQZ)
@@ -1106,12 +1105,12 @@ func (e *emitter) lifts(id int) (ssa.Value, bool) {
 // alone, and the branch leaves the value on top of what it carries. A cast
 // param that a local holds is not the value on the stack, a module's miss edge
 // carries what the hit edge does, and values loaded ahead of the cast would
-// bury it. It returns the test. The layout decides by it before homing grows, and the emission again after, so
-// a branch the layout paired with its hit block may emit unfused.
-func (e *emitter) fuses(id int) (ssa.Operation, bool) {
+// bury it. The layout decides by it before homing grows, and the emission again
+// after, so a branch the layout paired with its hit block may emit unfused.
+func (e *emitter) fuses(id int) bool {
 	term, ops := e.terms[id], e.ops[id]
 	if term.Term != ssa.TermBrIf || len(term.Edges) != 2 || len(ops) == 0 {
-		return ssa.Operation{}, false
+		return false
 	}
 	test := ops[len(ops)-1]
 	hit, miss := term.Edges[0], term.Edges[1]
@@ -1119,20 +1118,20 @@ func (e *emitter) fuses(id int) (ssa.Operation, bool) {
 		len(miss.Args) > len(hit.Args) || !slices.Equal(hit.Args[:len(miss.Args)], miss.Args) ||
 		hit.Block == miss.Block || e.loops[hit.Block] || e.loops[miss.Block] || !slices.Equal(e.function.Pred(hit.Block), []int{id}) ||
 		len(e.function.Block(hit.Block).Params) != len(hit.Args) || len(e.function.Block(miss.Block).Params) != len(miss.Args) {
-		return ssa.Operation{}, false
+		return false
 	}
 	operand := e.casts(id)
 	if len(hit.Args) > 0 && (hit.Args[len(hit.Args)-1] != test.Args[0] || e.uses[operand] != 1 || e.homed[operand]) ||
 		len(hit.Args) == 0 && !slices.Equal(e.function.Pred(miss.Block), []int{id}) ||
 		e.module && len(miss.Args) != len(hit.Args) {
-		return ssa.Operation{}, false
+		return false
 	}
 	for i, operation := range e.ops[hit.Block] {
 		if !e.elided(operation) {
-			return test, operation.Op == ssa.OpRefCast && operation.Args[0] == operand && operation.Shape.Index == test.Shape.Index && len(e.rooted(hit.Block)[i]) == 0
+			return operation.Op == ssa.OpRefCast && operation.Args[0] == operand && operation.Shape.Index == test.Shape.Index && len(e.rooted(hit.Block)[i]) == 0
 		}
 	}
-	return ssa.Operation{}, false
+	return false
 }
 
 // casts returns the value block id's hit block casts: the hit block's last

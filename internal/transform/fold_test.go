@@ -417,9 +417,11 @@ func TestFoldPass_Run(t *testing.T) {
 		for _, tc := range []struct {
 			name    string
 			test    bool
+			param   bool
 			swapped bool
 		}{
 			{name: "a ref.test result", test: true, swapped: true},
+			{name: "a ref.test result compared with a param, which may be nonzero", test: true, param: true},
 			{name: "another i1 value, whose comparison with zero stays for superinstruction patterns"},
 		} {
 			b := ssa.New("f")
@@ -431,8 +433,14 @@ func TestFoldPass_Run(t *testing.T) {
 			} else {
 				b.Add(entry, ssa.Operation{Op: ssa.OpRefIsNull, Args: []ssa.Value{x}, State: deoptState(b, entry), Results: []ssa.Value{operand}})
 			}
-			zero, not := b.Value(ssa.TypeI32), b.Value(ssa.TypeI1)
-			b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 0, Results: []ssa.Value{zero}})
+			var zero ssa.Value
+			if tc.param {
+				zero = b.Param(entry, ssa.TypeI32)
+			} else {
+				zero = b.Value(ssa.TypeI32)
+				b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 0, Results: []ssa.Value{zero}})
+			}
+			not := b.Value(ssa.TypeI1)
 			b.Add(entry, ssa.Operation{Op: ssa.OpIntCmp, Cond: ssa.CondEQ, Args: []ssa.Value{operand, zero}, State: deoptState(b, entry), Results: []ssa.Value{not}})
 			b.Term(entry, ssa.Terminator{Term: ssa.TermBrIf, Args: []ssa.Value{not}, Edges: []ssa.Edge{{Block: taken}, {Block: fall}}})
 			b.Term(taken, ssa.Terminator{Term: ssa.TermReturn})
