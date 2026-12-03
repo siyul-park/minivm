@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/dave/jennifer/jen"
 	"github.com/siyul-park/minivm/instr"
@@ -132,28 +133,63 @@ func refSet() jen.Code {
 		next())
 }
 
-func refTest() jen.Code {
-	body := append([]jen.Code{underflow(1), jen.Id("val").Op(":=").Add(top(1))}, test()...)
-	return typeAt(
+// refTest lowers ref.test. Fused behind a dup it hands its branch a raw condition: the exact test
+// of the operand, which the dup's retain and the test's release would leave untouched. It binds
+// typ for the steps its br_if absorbs.
+func refTest(state *state, current step) (value, error) {
+	if state.standalone {
+		body := append([]jen.Code{underflow(1), jen.Id("val").Op(":=").Add(top(1))}, test()...)
+		return value{op: current.op, head: current.op, handler: typeAt(
+			jen.Id("typ").Op(":=").Id("c").Dot("types").Index(jen.Id("idx")),
+			jen.Return(closure(append(body,
+				jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("val")),
+				top(1).Op("=").Id("cond"),
+				jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(3))...)))}, nil
+	}
+	input, err := operand(state, current)
+	if err != nil {
+		return value{}, err
+	}
+	if !feedsBranch(state, current) {
+		return value{}, fmt.Errorf("%s fuses only into a branch", instr.TypeOf(current.op).Mnemonic)
+	}
+	state.typ = jen.Id("typ")
+	compile := slices.Concat(input.compile, []jen.Code{
+		u16("idx", adjust(jen.Id("start"), state.offset)),
+		jen.If(jen.Id("idx").Op(">=").Id("len").Call(jen.Id("c").Dot("types"))).Block(reject(state.label)),
 		jen.Id("typ").Op(":=").Id("c").Dot("types").Index(jen.Id("idx")),
-		jen.Return(closure(append(body,
-			jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("val")),
-			top(1).Op("=").Id("cond"),
-			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(3))...)))
+	})
+	body := slices.Concat(input.body, []jen.Code{jen.Id("val").Op(":=").Add(input.boxed)}, test())
+	result := value{op: current.op, head: input.head, compile: compile, check: input.check, body: body, raw: jen.Id("cond").Dot("Bool").Call()}
+	state.stack = []value{result}
+	return result, nil
 }
 
 // refCast lowers ref.cast: it traps unless the operand is of the type, and
 // leaves the operand a reference. A cast to a scalar type yields the value
 // instead: a heap cell is unboxed and released, except a wide i64, which is a
-// heap cell as a value.
-func refCast() jen.Code {
-	return typeAt(
+// heap cell as a value. Absorbed by a br_if edge it takes the type an earlier ref.test bound and
+// leaves the frame to its edge.
+func refCast(state *state, current step) (value, error) {
+	unboxed := func(typ jen.Code) jen.Code {
+		return jen.Id("unboxed").Op(":=").Add(typ).Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef")
+	}
+	run := []jen.Code{
+		jen.Id("val").Op(":=").Add(top(1)),
+		cast(replace, jen.Panic(jen.Id("ErrTypeMismatch"))),
+	}
+	if !state.standalone {
+		if state.typ == nil {
+			return value{}, fmt.Errorf("%s needs the type an earlier ref.test bound", instr.TypeOf(current.op).Mnemonic)
+		}
+		// The block keeps typ and val clear of the test's.
+		body := jen.Block(append([]jen.Code{jen.Id("typ").Op(":=").Add(state.typ)}, run...)...)
+		return value{op: current.op, head: current.op, compile: []jen.Code{unboxed(state.typ)}, body: []jen.Code{body}}, nil
+	}
+	return value{op: current.op, head: current.op, handler: typeAt(
 		jen.Id("typ").Op(":=").Id("c").Dot("types").Index(jen.Id("idx")),
-		jen.Id("unboxed").Op(":=").Id("typ").Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef"),
-		jen.Return(closure(underflow(1),
-			jen.Id("val").Op(":=").Add(top(1)),
-			cast(replace, jen.Panic(jen.Id("ErrTypeMismatch"))),
-			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(3))))
+		unboxed(jen.Id("typ")),
+		jen.Return(closure(slices.Concat([]jen.Code{underflow(1)}, run, []jen.Code{jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(3)})...)))}, nil
 }
 
 // brOnCastFail lowers br_on_cast_fail: it casts the operand as ref.cast does

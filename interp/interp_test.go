@@ -12942,53 +12942,251 @@ func TestNew(t *testing.T) {
 }
 
 func TestInterpreter_Run(t *testing.T) {
-	t.Run("br_on_cast_fail", func(t *testing.T) {
-		scalars := []types.Type{types.TypeI1(), types.TypeI8(), types.TypeI32(), types.TypeI64(), types.TypeF32(), types.TypeF64()}
-		rec := types.NewStructType(types.NewStructField(types.TypeI32()))
-		arr := types.NewArrayType(types.TypeI32())
-		all := append(slices.Clone(scalars), rec, arr)
-		names := []string{"i1", "i8", "i32", "i64", "f32", "f64", "struct", "array"}
-		cell := func(load func(b *instr.Builder)) func(b *instr.Builder) {
-			return func(b *instr.Builder) { load(b); b.Emit(instr.REF_NEW) }
+	scalars := []types.Type{types.TypeI1(), types.TypeI8(), types.TypeI32(), types.TypeI64(), types.TypeF32(), types.TypeF64()}
+	rec := types.NewStructType(types.NewStructField(types.TypeI32()))
+	arr := types.NewArrayType(types.TypeI32())
+	sub := types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI32()))
+	all := append(slices.Clone(scalars), rec, arr, sub)
+	names := []string{"i1", "i8", "i32", "i64", "f32", "f64", "struct", "array"}
+	cell := func(load func(b *instr.Builder)) func(b *instr.Builder) {
+		return func(b *instr.Builder) { load(b); b.Emit(instr.REF_NEW) }
+	}
+	loads := []struct {
+		name string
+		load func(b *instr.Builder)
+	}{
+		{"inline i1", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1) }},
+		{"inline i32", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }},
+		{"inline i64", func(b *instr.Builder) { b.Emit(instr.I64_CONST, 9) }},
+		{"wide i64", func(b *instr.Builder) { b.Emit(instr.I64_CONST, 1<<60|5) }},
+		{"inline f32", func(b *instr.Builder) { b.Emit(instr.F32_CONST, uint64(math.Float32bits(1.5))) }},
+		{"inline f64", func(b *instr.Builder) { b.Emit(instr.F64_CONST, math.Float64bits(2.5)) }},
+		{"negative NaN", func(b *instr.Builder) { b.Emit(instr.F64_CONST, 0xFFF8000000000001) }},
+		{"i32 cell", cell(func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) })},
+		{"i64 cell", cell(func(b *instr.Builder) { b.Emit(instr.I64_CONST, 9) })},
+		{"f32 cell", cell(func(b *instr.Builder) { b.Emit(instr.F32_CONST, uint64(math.Float32bits(1.5))) })},
+		{"f64 cell", cell(func(b *instr.Builder) { b.Emit(instr.F64_CONST, math.Float64bits(2.5)) })},
+		{"string", func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }},
+		{"null", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }},
+		{"struct", func(b *instr.Builder) { b.Emit(instr.STRUCT_NEW_DEFAULT, 6) }},
+		{"array", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 7) }},
+	}
+	// exec executes prog under opts and returns its value and heap ref counts.
+	exec := func(t *testing.T, opts []interp.Option, code func(b *instr.Builder)) (types.Value, []int) {
+		b := instr.NewBuilder()
+		code(b)
+		insts, err := b.Assemble()
+		require.NoError(t, err)
+		vm := interp.MustNew(program.New(insts,
+			program.WithLocals(types.TypeI32(), types.TypeI32()),
+			program.WithConstants(types.String("x")),
+			program.WithTypes(all...)), opts...)
+		defer vm.Close()
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		_, counts := heapOf(vm)
+		return got, counts
+	}
+	// run executes prog threaded.
+	run := func(t *testing.T, code func(b *instr.Builder)) (types.Value, []int) {
+		return exec(t, []interp.Option{interp.WithThreshold(-1)}, code)
+	}
+
+	t.Run("ref.test and ref.cast across a br_if", func(t *testing.T) {
+		// A cast fused across its branch edge runs as exact execution does: the
+		// operand keeps its count on the edge without the cast, and leaves the
+		// edge with it unboxed as ref.cast does.
+		shapes := []struct {
+			name  string
+			build func(b *instr.Builder, k int)
+		}{
+			{"miss branch", func(b *instr.Builder, k int) {
+				miss, join := b.Label(), b.Label()
+				b.Emit(instr.DUP).Emit(instr.REF_TEST, uint64(k)).Emit(instr.I32_EQZ).BrIf(miss)
+				b.Emit(instr.REF_CAST, uint64(k))
+				fold(b, k, 0)
+				b.Br(join)
+				b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 99).Bind(join)
+			}},
+			{"hit branch", func(b *instr.Builder, k int) {
+				hit, join := b.Label(), b.Label()
+				b.Emit(instr.DUP).Emit(instr.REF_TEST, uint64(k)).BrIf(hit)
+				b.Emit(instr.DROP).Emit(instr.I32_CONST, 99).Br(join)
+				b.Bind(hit).Emit(instr.REF_CAST, uint64(k))
+				fold(b, k, 0)
+				b.Bind(join)
+			}},
 		}
-		loads := []struct {
+		// A struct that extends the target casts to it but is not exactly of it, so
+		// the test misses where br_on_cast_fail hits.
+		extending := struct {
 			name string
 			load func(b *instr.Builder)
-		}{
-			{"inline i1", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1) }},
-			{"inline i32", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }},
-			{"inline i64", func(b *instr.Builder) { b.Emit(instr.I64_CONST, 9) }},
-			{"wide i64", func(b *instr.Builder) { b.Emit(instr.I64_CONST, 1<<60|5) }},
-			{"inline f32", func(b *instr.Builder) { b.Emit(instr.F32_CONST, uint64(math.Float32bits(1.5))) }},
-			{"inline f64", func(b *instr.Builder) { b.Emit(instr.F64_CONST, math.Float64bits(2.5)) }},
-			{"negative NaN", func(b *instr.Builder) { b.Emit(instr.F64_CONST, 0xFFF8000000000001) }},
-			{"i32 cell", cell(func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) })},
-			{"i64 cell", cell(func(b *instr.Builder) { b.Emit(instr.I64_CONST, 9) })},
-			{"f32 cell", cell(func(b *instr.Builder) { b.Emit(instr.F32_CONST, uint64(math.Float32bits(1.5))) })},
-			{"f64 cell", cell(func(b *instr.Builder) { b.Emit(instr.F64_CONST, math.Float64bits(2.5)) })},
-			{"string", func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }},
-			{"null", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }},
-			{"struct", func(b *instr.Builder) { b.Emit(instr.STRUCT_NEW_DEFAULT, 6) }},
-			{"array", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 7) }},
-		}
-		// run executes prog threaded and returns its value and heap ref counts.
-		run := func(t *testing.T, code func(b *instr.Builder)) (types.Value, []int) {
-			b := instr.NewBuilder()
-			code(b)
-			insts, err := b.Assemble()
-			require.NoError(t, err)
-			vm := interp.MustNew(program.New(insts,
-				program.WithLocals(types.TypeI32(), types.TypeI32()),
-				program.WithConstants(types.String("x")),
-				program.WithTypes(all...)), interp.WithThreshold(-1))
-			defer vm.Close()
-			require.NoError(t, vm.Run(context.Background()))
-			got, err := vm.Pop()
-			require.NoError(t, err)
-			_, counts := heapOf(vm)
-			return got, counts
+		}{"struct extending the target", func(b *instr.Builder) { b.Emit(instr.STRUCT_NEW_DEFAULT, 8) }}
+		for _, shape := range shapes {
+			for _, v := range append(slices.Clone(loads), extending) {
+				for k, name := range names {
+					t.Run("fused "+shape.name+" matches exact execution for "+v.name+" as "+name, func(t *testing.T) {
+						build := func(b *instr.Builder) {
+							v.load(b)
+							shape.build(b, k)
+						}
+						want, wantCounts := exec(t, []interp.Option{interp.WithTick(1)}, build)
+						got, gotCounts := run(t, build)
+						requireEqualValue(t, want, got)
+						require.Equal(t, wantCounts, gotCounts)
+					})
+				}
+			}
 		}
 
+		// A run of casts is one dispatch each: hooks fire per tick, so the fused
+		// run reaches far fewer than the exact run's five or six per cast.
+		for _, tt := range []struct {
+			name string
+			cast func(b *instr.Builder)
+		}{
+			{"miss branch", func(b *instr.Builder) {
+				miss, next := b.Label(), b.Label()
+				b.Emit(instr.DUP).Emit(instr.REF_TEST, 6).Emit(instr.I32_EQZ).BrIf(miss)
+				b.Emit(instr.REF_CAST, 6).Br(next)
+				b.Bind(miss).Emit(instr.UNREACHABLE).Bind(next)
+			}},
+			{"hit branch", func(b *instr.Builder) {
+				hit := b.Label()
+				b.Emit(instr.DUP).Emit(instr.REF_TEST, 6).BrIf(hit)
+				b.Emit(instr.UNREACHABLE).Bind(hit).Emit(instr.REF_CAST, 6)
+			}},
+		} {
+			t.Run("fused "+tt.name+" runs in one dispatch", func(t *testing.T) {
+				const n = 40
+				dispatches := func(tick int) int {
+					b := instr.NewBuilder()
+					b.Emit(instr.STRUCT_NEW_DEFAULT, 6)
+					for range n {
+						tt.cast(b)
+					}
+					insts, err := b.Assemble()
+					require.NoError(t, err)
+					calls := 0
+					vm := interp.MustNew(program.New(insts, program.WithTypes(all...)),
+						interp.WithThreshold(-1), interp.WithTick(tick), interp.WithHook(func(*interp.Interpreter) error { calls++; return nil }))
+					defer vm.Close()
+					require.NoError(t, vm.Run(context.Background()))
+					return calls * tick
+				}
+				require.Less(t, dispatches(2), dispatches(1)-2*n)
+			})
+		}
+
+		t.Run("fused hit branch loops over a back edge to termination", func(t *testing.T) {
+			const n = 200000
+			got, _ := run(t, func(b *instr.Builder) {
+				start, head, done := b.Label(), b.Label(), b.Label()
+				b.Emit(instr.I64_CONST, 0).Br(start)
+				b.Bind(head).Emit(instr.REF_CAST, 3)
+				b.Bind(start)
+				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+				b.Emit(instr.DUP).Emit(instr.REF_TEST, 3).BrIf(head)
+				b.Bind(done).Emit(instr.DROP).Emit(instr.LOCAL_GET, 1)
+			})
+			requireEqualValue(t, types.I32(n), got)
+		})
+
+		// A pattern that does not match runs unfused and agrees with exact
+		// execution, in value and in trap.
+		for _, tt := range []struct {
+			name  string
+			load  func(b *instr.Builder)
+			build func(b *instr.Builder)
+		}{
+			{"cast of another type", func(b *instr.Builder) { b.Emit(instr.STRUCT_NEW_DEFAULT, 6) }, func(b *instr.Builder) {
+				hit, join := b.Label(), b.Label()
+				b.Emit(instr.DUP).Emit(instr.REF_TEST, 6).BrIf(hit)
+				b.Emit(instr.DROP).Emit(instr.I32_CONST, 99).Br(join)
+				b.Bind(hit).Emit(instr.REF_CAST, 7).Emit(instr.DROP).Emit(instr.I32_CONST, 1).Bind(join)
+			}},
+			{"cast of another type, missing", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, func(b *instr.Builder) {
+				hit, join := b.Label(), b.Label()
+				b.Emit(instr.DUP).Emit(instr.REF_TEST, 6).BrIf(hit)
+				b.Emit(instr.DROP).Emit(instr.I32_CONST, 99).Br(join)
+				b.Bind(hit).Emit(instr.REF_CAST, 7).Emit(instr.DROP).Emit(instr.I32_CONST, 1).Bind(join)
+			}},
+			{"target that is not a cast", func(b *instr.Builder) { b.Emit(instr.STRUCT_NEW_DEFAULT, 6) }, func(b *instr.Builder) {
+				hit, join := b.Label(), b.Label()
+				b.Emit(instr.DUP).Emit(instr.REF_TEST, 6).BrIf(hit)
+				b.Emit(instr.DROP).Emit(instr.I32_CONST, 99).Br(join)
+				b.Bind(hit).Emit(instr.DROP).Emit(instr.I32_CONST, 5).Bind(join)
+			}},
+			{"target at the next instruction", func(b *instr.Builder) { b.Emit(instr.STRUCT_NEW_DEFAULT, 6) }, func(b *instr.Builder) {
+				next := b.Label()
+				b.Emit(instr.DUP).Emit(instr.REF_TEST, 6).BrIf(next)
+				b.Bind(next).Emit(instr.REF_CAST, 6).Emit(instr.DROP).Emit(instr.I32_CONST, 5)
+			}},
+			{"target at the next instruction, missing", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, func(b *instr.Builder) {
+				next := b.Label()
+				b.Emit(instr.DUP).Emit(instr.REF_TEST, 6).BrIf(next)
+				b.Bind(next).Emit(instr.REF_CAST, 6).Emit(instr.DROP).Emit(instr.I32_CONST, 5)
+			}},
+		} {
+			t.Run("fused "+tt.name+" matches exact execution", func(t *testing.T) {
+				outcome := func(opts ...interp.Option) (string, []int) {
+					b := instr.NewBuilder()
+					tt.load(b)
+					tt.build(b)
+					insts, err := b.Assemble()
+					require.NoError(t, err)
+					vm := interp.MustNew(program.New(insts, program.WithTypes(all...)), opts...)
+					defer vm.Close()
+					if err := vm.Run(context.Background()); err != nil {
+						return err.Error(), nil
+					}
+					got, err := vm.Pop()
+					require.NoError(t, err)
+					_, counts := heapOf(vm)
+					return fmt.Sprint(got), counts
+				}
+				want, wantCounts := outcome(interp.WithTick(1))
+				got, gotCounts := outcome(interp.WithThreshold(-1))
+				require.Equal(t, want, got)
+				require.Equal(t, wantCounts, gotCounts)
+			})
+		}
+
+		// The back edge spends heat: when a dormant JIT's heat runs out the frame
+		// parks at the loop header, the cast, and the JIT wakes and tries to compile.
+		// A run's entry spends a fraction of the heat, so the loop outlasts the rest.
+		t.Run("fused hit branch back edge spends heat and parks at its target", func(t *testing.T) {
+			testenv.MustHaveJIT(t)
+			const n = 1 << 23
+			b := instr.NewBuilder()
+			start, head, done := b.Label(), b.Label(), b.Label()
+			b.Emit(instr.I32_CONST, 7).Emit(instr.REF_NEW).Br(start)
+			b.Bind(head).Emit(instr.REF_CAST, 2)
+			b.Bind(start)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(instr.DUP).Emit(instr.REF_TEST, 2).BrIf(head)
+			b.Bind(done).Emit(instr.DROP).Emit(instr.LOCAL_GET, 1)
+			insts, err := b.Assemble()
+			require.NoError(t, err)
+			prog := program.New(insts, program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithTypes(all...))
+
+			profiler := prof.New()
+			vm := interp.MustNew(prog, interp.WithProfiler(profiler))
+			defer vm.Close()
+			require.NoError(t, vm.Run(context.Background()))
+			vm.Flush()
+			require.Positive(t, nativeEntries(profiler))
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			require.Equal(t, types.I32(n), got)
+		})
+	})
+
+	t.Run("br_on_cast_fail", func(t *testing.T) {
 		for _, v := range loads {
 			for k, name := range names {
 				t.Run("br_on_cast_fail matches ref.test, br_if and ref.cast for "+v.name+" as "+name, func(t *testing.T) {
@@ -17566,6 +17764,116 @@ func FuzzBrOnCastFail(f *testing.F) {
 		testenv.MustHaveJIT(t)
 		compareNative(t, split)
 		compareNative(t, fused)
+	})
+}
+
+func FuzzCastFusion(f *testing.F) {
+	edges := []uint64{0, 1, 1<<31 - 1, 1 << 31, 1<<47 - 1, 1 << 47, 1 << 60, 1<<63 - 1, 1 << 63, math.MaxUint64, math.Float64bits(math.NaN()), 0xFFF8000000000001}
+	for shape := byte(0); shape < 10; shape++ {
+		for kind := byte(0); kind < 8; kind++ {
+			for _, bits := range edges {
+				f.Add(shape, kind, bits)
+			}
+		}
+	}
+
+	f.Fuzz(func(t *testing.T, shape, kind byte, bits uint64) {
+		// shape picks the value in an any slot: an i64 or f64 word, an i32 or f32
+		// word, a heap cell of i64, i32 or f64, a string, a struct that extends the
+		// target, or null. kind picks the target: a scalar, the struct, or an
+		// array. Each branch shape folds the cast value over a loop, so its edges
+		// run both ways and the hit edge is a back edge; fused code must match
+		// exact execution in value and heap counts.
+		const n = 100
+		kind %= 8
+		scalars := []types.Type{types.TypeI1(), types.TypeI8(), types.TypeI32(), types.TypeI64(), types.TypeF32(), types.TypeF64()}
+		rec := types.NewStructType(types.NewStructField(types.TypeI32()))
+		sub := types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI32()))
+		all := append(slices.Clone(scalars), rec, types.NewArrayType(types.TypeI32()), sub)
+		build := func(hitBranch bool) *program.Program {
+			b := instr.NewBuilder()
+			loop, done, miss, hit, join := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+			switch shape % 10 {
+			case 0:
+				b.Emit(instr.I64_CONST, bits)
+			case 1:
+				b.Emit(instr.I32_CONST, uint64(uint32(bits)))
+			case 2:
+				b.Emit(instr.F64_CONST, bits)
+			case 3:
+				b.Emit(instr.F32_CONST, uint64(uint32(bits)))
+			case 4:
+				b.Emit(instr.I64_CONST, uint64(int64(bits)<<16>>16)).Emit(instr.REF_NEW)
+			case 5:
+				b.Emit(instr.I32_CONST, uint64(uint32(bits))).Emit(instr.REF_NEW)
+			case 6:
+				b.Emit(instr.F64_CONST, bits).Emit(instr.REF_NEW)
+			case 7:
+				b.Emit(instr.CONST_GET, 0)
+			case 8:
+				b.Emit(instr.STRUCT_NEW_DEFAULT, 8)
+			default:
+				b.Emit(instr.REF_NULL)
+			}
+			b.Emit(instr.LOCAL_SET, 0)
+			b.Bind(loop)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.DUP).Emit(instr.REF_TEST, uint64(kind))
+			if hitBranch {
+				b.BrIf(hit)
+				b.Emit(instr.DROP).Emit(instr.I64_CONST, 99).Br(join)
+				b.Bind(hit).Emit(instr.REF_CAST, uint64(kind))
+			} else {
+				b.Emit(instr.I32_EQZ).BrIf(miss)
+				b.Emit(instr.REF_CAST, uint64(kind)).Br(hit)
+				b.Bind(miss).Emit(instr.DROP).Emit(instr.I64_CONST, 99).Br(join)
+				b.Bind(hit)
+			}
+			// The cast value is a scalar word, or a ref this drops for its count.
+			if kind < 6 {
+				switch kind {
+				case 0, 1, 2:
+					b.Emit(instr.I32_TO_I64_S)
+				case 4:
+					b.Emit(instr.I32_REINTERPRET_F32).Emit(instr.I32_TO_I64_S)
+				case 5:
+					b.Emit(instr.I64_REINTERPRET_F64)
+				}
+			} else {
+				b.Emit(instr.DROP).Emit(instr.I64_CONST, 1)
+			}
+			b.Bind(join)
+			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I64_ADD).Emit(instr.LOCAL_SET, 2)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+			b.Bind(done).Emit(instr.LOCAL_GET, 2)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			return program.New(code,
+				program.WithLocals(types.TypeAny(), types.TypeI32(), types.TypeI64()),
+				program.WithConstants(types.String("x")),
+				program.WithTypes(all...))
+		}
+
+		for _, hitBranch := range []bool{false, true} {
+			prog := build(hitBranch)
+			require.NoError(t, program.Verify(prog))
+			var want types.Value
+			var wantCounts []int
+			for i, opts := range [][]interp.Option{{interp.WithTick(1)}, {interp.WithThreshold(-1)}} {
+				vm := interp.MustNew(prog, opts...)
+				require.NoError(t, vm.Run(context.Background()))
+				got, err := vm.Pop()
+				require.NoError(t, err)
+				_, counts := heapOf(vm)
+				if i == 0 {
+					want, wantCounts = got, counts
+				} else {
+					require.Equal(t, want, got)
+					require.Equal(t, wantCounts, counts)
+				}
+				require.NoError(t, vm.Close())
+			}
+		}
 	})
 }
 

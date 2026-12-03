@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/siyul-park/minivm/instr"
 )
@@ -12,7 +13,7 @@ func validateCatalog(patterns []pattern) error {
 		if len(pattern) == 0 {
 			return fmt.Errorf("empty fusion pattern")
 		}
-		for _, current := range pattern {
+		for index, current := range pattern {
 			if !instr.Valid(current.op) {
 				return fmt.Errorf("unsupported opcode %d", current.op)
 			}
@@ -21,6 +22,12 @@ func validateCatalog(patterns []pattern) error {
 				if size < 0 {
 					return fmt.Errorf("%s has variable-width operands", typ.Mnemonic)
 				}
+			}
+			if current.taken && (pattern.branch() < 0 || pattern.branch() >= index) {
+				return fmt.Errorf("%s is taken without a branch before it", typ.Mnemonic)
+			}
+			if current.same < 0 || current.same > index || current.same > 0 && !slices.Equal(instr.TypeOf(pattern[index-current.same].op).Widths, []int{2}) {
+				return fmt.Errorf("%s repeats no earlier u16 immediate", typ.Mnemonic)
 			}
 			if current.typ != nil || current.exclude {
 				if current.typ == nil {

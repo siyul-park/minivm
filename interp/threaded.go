@@ -31,6 +31,248 @@ type threader struct {
 //go:noinline
 func fuseDup0(c *threader, start int) func(*Interpreter) {
 	for range 1 {
+		if !(start+11 <= len(c.code) && instr.Opcode(c.code[start+1]) == instr.REF_TEST && instr.Opcode(c.code[start+4]) == instr.I32_EQZ && instr.Opcode(c.code[start+5]) == instr.BR_IF && instr.Opcode(c.code[start+8]) == instr.REF_CAST && instr.ParseU16(c.code, start+9) == instr.ParseU16(c.code, start+2)) {
+			return nil
+		}
+		v0 := instr.ParseI16(c.code, start+6)
+		v1 := int(*(*uint16)(unsafe.Pointer(&c.code[start+1+1])))
+		if v1 >= len(c.types) {
+			return nil
+		}
+		v2 := c.types[v1]
+		c.ip += 1
+		v3 := v2.Kind() != types.KindRef
+		if v0+8 <= 0 {
+			return func(i *Interpreter) {
+				if i.sp == 0 {
+					panic(trapped{ErrStackUnderflow, 0})
+				}
+				if i.sp == len(i.stack) {
+					panic(trapped{ErrStackOverflow, 0})
+				}
+				v1 := i.stack[i.sp-1]
+				v4 := v1
+				var v5 types.Boxed
+				switch v0 := v4.Kind(); v0 {
+				case types.KindRef:
+					v0 := i.heap.At(v4.Ref())
+					v5 = types.BoxI1(v2.Equals(v0.Type()))
+				default:
+					v5 = types.BoxI1(v2.Kind() == v0)
+				}
+				if !(v5.Bool()) {
+					v1 := i.fr
+					v1.ip += v0 + 8
+					if i.heat > 0 {
+						i.heat--
+						if i.heat == 0 {
+							i.parked, i.fr.ip = i.fr.ip, park
+						}
+					}
+					return
+				}
+				{
+					v0 := v2
+					v1 := i.stack[i.sp-1]
+					switch v2 := v1.Kind(); v2 {
+					case types.KindRef:
+						v2 := v1.Ref()
+						v4 := i.heap.At(v2)
+						if !v0.Cast(v4.Type()) {
+							panic(ErrTypeMismatch)
+						}
+						if v3 {
+							if v0, v1 := v4.(types.I64); !v1 || types.IsBoxable(int64(v0)) {
+								i.stack[i.sp-1] = i.box(v4)
+								i.heap.Dec(v2)
+							}
+						}
+					default:
+						if !v0.Cast(v1.Type()) {
+							panic(ErrTypeMismatch)
+						}
+					}
+				}
+				i.fr.ip += 11
+			}
+		}
+		return func(i *Interpreter) {
+			if i.sp == 0 {
+				panic(trapped{ErrStackUnderflow, 0})
+			}
+			if i.sp == len(i.stack) {
+				panic(trapped{ErrStackOverflow, 0})
+			}
+			v1 := i.stack[i.sp-1]
+			v4 := v1
+			var v5 types.Boxed
+			switch v0 := v4.Kind(); v0 {
+			case types.KindRef:
+				v0 := i.heap.At(v4.Ref())
+				v5 = types.BoxI1(v2.Equals(v0.Type()))
+			default:
+				v5 = types.BoxI1(v2.Kind() == v0)
+			}
+			if !(v5.Bool()) {
+				v1 := i.fr
+				v1.ip += v0 + 8
+				return
+			}
+			{
+				v0 := v2
+				v1 := i.stack[i.sp-1]
+				switch v2 := v1.Kind(); v2 {
+				case types.KindRef:
+					v2 := v1.Ref()
+					v4 := i.heap.At(v2)
+					if !v0.Cast(v4.Type()) {
+						panic(ErrTypeMismatch)
+					}
+					if v3 {
+						if v0, v1 := v4.(types.I64); !v1 || types.IsBoxable(int64(v0)) {
+							i.stack[i.sp-1] = i.box(v4)
+							i.heap.Dec(v2)
+						}
+					}
+				default:
+					if !v0.Cast(v1.Type()) {
+						panic(ErrTypeMismatch)
+					}
+				}
+			}
+			i.fr.ip += 11
+		}
+	}
+	return nil
+}
+
+//go:noinline
+func fuseDup1(c *threader, start int) func(*Interpreter) {
+	for range 1 {
+		if !(start+7 <= len(c.code) && instr.Opcode(c.code[start+1]) == instr.REF_TEST && instr.Opcode(c.code[start+4]) == instr.BR_IF) {
+			return nil
+		}
+		v0 := instr.ParseI16(c.code, start+5)
+		if !(start+7+v0 >= 0 && start+10+v0 <= len(c.code) && instr.Opcode(c.code[start+7+v0]) == instr.REF_CAST && instr.ParseU16(c.code, start+8+v0) == instr.ParseU16(c.code, start+2)) {
+			return nil
+		}
+		v1 := int(*(*uint16)(unsafe.Pointer(&c.code[start+1+1])))
+		if v1 >= len(c.types) {
+			return nil
+		}
+		v2 := c.types[v1]
+		c.ip += 1
+		v3 := v2.Kind() != types.KindRef
+		if v0+7 <= 0 {
+			return func(i *Interpreter) {
+				if i.sp == 0 {
+					panic(trapped{ErrStackUnderflow, 0})
+				}
+				if i.sp == len(i.stack) {
+					panic(trapped{ErrStackOverflow, 0})
+				}
+				v1 := i.stack[i.sp-1]
+				v4 := v1
+				var v5 types.Boxed
+				switch v0 := v4.Kind(); v0 {
+				case types.KindRef:
+					v0 := i.heap.At(v4.Ref())
+					v5 = types.BoxI1(v2.Equals(v0.Type()))
+				default:
+					v5 = types.BoxI1(v2.Kind() == v0)
+				}
+				if v5.Bool() {
+					v1 := i.fr
+					v1.ip += v0 + 7
+					if i.heat > 0 {
+						i.heat--
+						if i.heat == 0 {
+							i.parked, i.fr.ip = i.fr.ip, park
+						}
+					}
+					if v1.ip != park {
+						{
+							v0 := v2
+							v1 := i.stack[i.sp-1]
+							switch v2 := v1.Kind(); v2 {
+							case types.KindRef:
+								v2 := v1.Ref()
+								v4 := i.heap.At(v2)
+								if !v0.Cast(v4.Type()) {
+									panic(ErrTypeMismatch)
+								}
+								if v3 {
+									if v0, v1 := v4.(types.I64); !v1 || types.IsBoxable(int64(v0)) {
+										i.stack[i.sp-1] = i.box(v4)
+										i.heap.Dec(v2)
+									}
+								}
+							default:
+								if !v0.Cast(v1.Type()) {
+									panic(ErrTypeMismatch)
+								}
+							}
+						}
+						v1.ip += 3
+					}
+					return
+				}
+				i.fr.ip += 7
+			}
+		}
+		return func(i *Interpreter) {
+			if i.sp == 0 {
+				panic(trapped{ErrStackUnderflow, 0})
+			}
+			if i.sp == len(i.stack) {
+				panic(trapped{ErrStackOverflow, 0})
+			}
+			v1 := i.stack[i.sp-1]
+			v4 := v1
+			var v5 types.Boxed
+			switch v0 := v4.Kind(); v0 {
+			case types.KindRef:
+				v0 := i.heap.At(v4.Ref())
+				v5 = types.BoxI1(v2.Equals(v0.Type()))
+			default:
+				v5 = types.BoxI1(v2.Kind() == v0)
+			}
+			if v5.Bool() {
+				{
+					v0 := v2
+					v1 := i.stack[i.sp-1]
+					switch v2 := v1.Kind(); v2 {
+					case types.KindRef:
+						v2 := v1.Ref()
+						v4 := i.heap.At(v2)
+						if !v0.Cast(v4.Type()) {
+							panic(ErrTypeMismatch)
+						}
+						if v3 {
+							if v0, v1 := v4.(types.I64); !v1 || types.IsBoxable(int64(v0)) {
+								i.stack[i.sp-1] = i.box(v4)
+								i.heap.Dec(v2)
+							}
+						}
+					default:
+						if !v0.Cast(v1.Type()) {
+							panic(ErrTypeMismatch)
+						}
+					}
+				}
+				v5 := i.fr
+				v5.ip += v0 + 10
+				return
+			}
+			i.fr.ip += 7
+		}
+	}
+	return nil
+}
+
+//go:noinline
+func fuseDup2(c *threader, start int) func(*Interpreter) {
+	for range 1 {
 		if !(start+5 <= len(c.code) && instr.Opcode(c.code[start+1]) == instr.REF_IS_NULL && instr.Opcode(c.code[start+2]) == instr.BR_IF) {
 			return nil
 		}
@@ -79,7 +321,7 @@ func fuseDup0(c *threader, start int) func(*Interpreter) {
 }
 
 //go:noinline
-func fuseDup1(c *threader, start int) func(*Interpreter) {
+func fuseDup3(c *threader, start int) func(*Interpreter) {
 	for range 1 {
 		if !(start+2 <= len(c.code) && instr.Opcode(c.code[start+1]) == instr.DROP) {
 			return nil
@@ -99,7 +341,7 @@ func fuseDup1(c *threader, start int) func(*Interpreter) {
 }
 
 //go:noinline
-func fuseDup2(c *threader, start int) func(*Interpreter) {
+func fuseDup4(c *threader, start int) func(*Interpreter) {
 	for range 1 {
 		if !(start+2 <= len(c.code) && instr.Opcode(c.code[start+1]) == instr.REF_IS_NULL) {
 			return nil
@@ -127178,6 +127420,12 @@ var (
 				return v1, 1
 			}
 			if v1 := fuseDup2(c, v0); v1 != nil {
+				return v1, 1
+			}
+			if v1 := fuseDup3(c, v0); v1 != nil {
+				return v1, 1
+			}
+			if v1 := fuseDup4(c, v0); v1 != nil {
 				return v1, 1
 			}
 			return nil, 0

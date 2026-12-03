@@ -526,7 +526,7 @@ func localStore(state *state, current step) (value, error) {
 		),
 		jen.If(jen.Op("!").Id("dstOK")).Block(reject(state.label)),
 	}
-	body, err := numeric(consumer.op, state.stack[:len(state.stack)-1], state.width, state.label, false, &sink{op: current.op, slot: jen.Id("dst"), at: state.offset})
+	body, err := numeric(consumer.op, state.stack[:len(state.stack)-1], state, false, &sink{op: current.op, slot: jen.Id("dst"), at: state.offset})
 	if err != nil {
 		return value{}, err
 	}

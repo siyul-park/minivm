@@ -21,6 +21,10 @@ type sink struct {
 }
 
 func arithmetic(state *state, current step) (value, error) {
+	if last := len(state.stack) - 1; last >= 0 && current.op == instr.I32_EQZ && condition(state.stack[last].op) {
+		state.stack[last].raw = jen.Op("!").Parens(state.stack[last].raw)
+		return state.stack[last], nil
+	}
 	head := current.op
 	if len(state.stack) > 0 {
 		head = state.stack[0].head
@@ -30,7 +34,7 @@ func arithmetic(state *state, current step) (value, error) {
 		state.stack = append(state.stack, result)
 		return result, nil
 	}
-	body, err := numeric(current.op, state.stack, state.width, state.label, false, nil)
+	body, err := numeric(current.op, state.stack, state, false, nil)
 	if err != nil {
 		return value{}, err
 	}
@@ -39,7 +43,7 @@ func arithmetic(state *state, current step) (value, error) {
 }
 
 // numeric emits one numeric operation from virtual and resident operands.
-func numeric(consumer instr.Opcode, inputs []value, advance int, label string, conditional bool, local *sink) ([]jen.Code, error) {
+func numeric(consumer instr.Opcode, inputs []value, state *state, conditional bool, local *sink) ([]jen.Code, error) {
 	arity, ok := arity(consumer)
 	if !ok {
 		return nil, fmt.Errorf("unsupported numeric consumer %s", instr.TypeOf(consumer).Mnemonic)
@@ -106,7 +110,7 @@ func numeric(consumer instr.Opcode, inputs []value, advance int, label string, c
 	body = append(body, jen.Id(result).Op(":=").Add(compute(consumer, operands...)))
 	if conditional {
 		compile = append(compile, jen.Id("c").Dot("ip").Op("+=").Lit(width(first)))
-		return append(compile, branchTail(jen.Id(result).Dot("Bool").Call(), missing, advance, body)...), nil
+		return append(compile, branchTail(state, jen.Id(result).Dot("Bool").Call(), missing, body)...), nil
 	}
 	if local.stores() {
 		body = append(body,
@@ -122,7 +126,7 @@ func numeric(consumer instr.Opcode, inputs []value, advance int, label string, c
 		body = append(body,
 			jen.Id("i").Dot("stack").Index(jen.Id("addr")).Op("=").Id(result),
 			jen.Id("i").Dot("sp").Op("-=").Lit(missing),
-			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance),
+			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width),
 		)
 	} else {
 		if delta > 0 {
@@ -137,7 +141,7 @@ func numeric(consumer instr.Opcode, inputs []value, advance int, label string, c
 			compile = append(compile, local.compile...)
 			body = append(body, local.tail...)
 		} else {
-			body = append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance))
+			body = append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width))
 		}
 	}
 
@@ -180,24 +184,36 @@ func trapping(consumer instr.Opcode, inputs []value, kind instr.Kind) ([]jen.Cod
 	return compile, nil
 }
 
-func branchTail(condition jen.Code, pops, advance int, body []jen.Code) []jen.Code {
-	code := append([]jen.Code(nil), body...)
+// branchTail ends a handler with its br_if. Each edge runs the steps it absorbed, then moves the
+// frame: the fall-through past the pattern, the taken edge to its target and past what the target
+// absorbed. A taken edge that does not move forward spends heat; when that parks the frame it
+// parks at the target and skips the absorbed steps, which the target runs when the frame resumes.
+func branchTail(state *state, condition jen.Code, pops int, body []jen.Code) []jen.Code {
+	base := state.offset + width(instr.BR_IF)
+	code := slices.Clone(body)
 	if pops > 0 {
 		code = append(code, jen.Id("i").Dot("sp").Op("-=").Lit(pops))
 	}
-	path := []jen.Code{
-		jen.Id("f").Op(":=").Id("i").Dot("fr"),
-		jen.Id("f").Dot("ip").Op("+=").Id("offset").Op("+").Lit(advance),
+	ip := func(delta int) []jen.Code {
+		return []jen.Code{
+			jen.Id("f").Op(":=").Id("i").Dot("fr"),
+			jen.Id("f").Dot("ip").Op("+=").Id("offset").Op("+").Lit(delta),
+		}
 	}
-	return []jen.Code{
-		jen.If(jen.Id("offset").Op("+").Lit(advance).Op("<=").Lit(0)).Block(jen.Return(closure(branch(code, condition, advance, slices.Concat(path, []jen.Code{spend(nil)}))...))),
-		jen.Return(closure(branch(code, condition, advance, path)...)),
+	branch := func(path []jen.Code) []jen.Code {
+		taken := jen.If(condition).Block(append(slices.Clone(path), jen.Return())...)
+		return slices.Concat(code, []jen.Code{taken}, state.fall.body, []jen.Code{jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width)})
 	}
-}
-
-func branch(code []jen.Code, condition jen.Code, advance int, path []jen.Code) []jen.Code {
-	taken := jen.If(condition).Block(append(slices.Clone(path), jen.Return())...)
-	return append(slices.Clone(code), taken, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance))
+	forward := slices.Concat(state.take.body, ip(base+state.take.width))
+	back := slices.Concat(ip(base), []jen.Code{spend(nil)})
+	if state.take.width > 0 {
+		back = append(back, jen.If(jen.Id("f").Dot("ip").Op("!=").Id("park")).Block(append(slices.Clone(state.take.body),
+			jen.Id("f").Dot("ip").Op("+=").Lit(state.take.width))...))
+	}
+	return slices.Concat(state.fall.compile, state.take.compile, []jen.Code{
+		jen.If(jen.Id("offset").Op("+").Lit(base).Op("<=").Lit(0)).Block(jen.Return(closure(branch(back)...))),
+		jen.Return(closure(branch(forward)...)),
+	})
 }
 
 func arity(op instr.Opcode) (int, bool) {

@@ -53,11 +53,14 @@ func fusionTable(file *jen.File, patterns []pattern) (jen.Code, error) {
 			if err != nil {
 				return nil, err
 			}
-			if pattern[len(pattern)-1].op == instr.BR_IF {
-				offset := size - width(instr.BR_IF) + 1
-				statements = append([]jen.Code{jen.Id("offset").Op(":=").Qual(instrPkg, "ParseI16").Call(jen.Id("c").Dot("code"), jen.Id("start").Op("+").Lit(offset))}, statements...)
+			guards := []jen.Code{jen.If(jen.Op("!").Parens(matchGuard(pattern))).Block(jen.Return(jen.Nil()))}
+			if branch := pattern.branch(); branch >= 0 {
+				guards = append(guards, jen.Id("offset").Op(":=").Qual(instrPkg, "ParseI16").Call(jen.Id("c").Dot("code"), jen.Id("start").Op("+").Lit(pattern.until(branch)+1)))
+				if taken := takenGuard(pattern, branch); taken != nil {
+					guards = append(guards, jen.If(jen.Op("!").Parens(taken)).Block(jen.Return(jen.Nil())))
+				}
 			}
-			statements = append([]jen.Code{jen.If(jen.Op("!").Parens(matchGuard(pattern))).Block(jen.Return(jen.Nil()))}, statements...)
+			statements = append(guards, statements...)
 			matcher := fmt.Sprintf("fuse%s%d", name.String(), n)
 			file.Comment("//go:noinline")
 			file.Func().Id(matcher).Params(jen.Id("c").Op("*").Id("threader"), jen.Id("start").Int()).Func().Params(jen.Op("*").Id("Interpreter")).Block(
@@ -82,15 +85,61 @@ func fusionTable(file *jen.File, patterns []pattern) (jen.Code, error) {
 	}), nil
 }
 
+// matchGuard checks the steps in sequence: the opcode of each, and the immediate each repeats.
 func matchGuard(pattern pattern) jen.Code {
-	size := pattern.width()
-	condition := jen.Id("start").Op("+").Lit(size).Op("<=").Len(jen.Id("c").Dot("code"))
-	offset := width(pattern[0].op)
-	for _, current := range pattern[1:] {
-		condition = condition.Op("&&").Qual(instrPkg, "Opcode").Call(jen.Id("c").Dot("code").Index(adjust(jen.Id("start"), offset))).Op("==").Qual(instrPkg, symbol(current.op))
-		offset += width(current.op)
+	condition := jen.Id("start").Op("+").Lit(pattern.width()).Op("<=").Len(jen.Id("c").Dot("code"))
+	for index, current := range pattern {
+		if current.taken {
+			continue
+		}
+		offset := pattern.until(index)
+		if index > 0 {
+			condition = condition.Op("&&").Add(opcodeAt(adjust(jen.Id("start"), offset), current.op))
+		}
+		if current.same > 0 {
+			condition = condition.Op("&&").Add(immediateAt(adjust(jen.Id("start"), offset+1), adjust(jen.Id("start"), pattern.until(index-current.same)+1)))
+		}
 	}
 	return condition
+}
+
+// takenGuard checks the steps on the taken edge of the br_if at branch, which sit at its target:
+// the base the offset is relative to plus the offset. It is nil when no step is taken.
+func takenGuard(pattern pattern, branch int) jen.Code {
+	target := func(delta int) *jen.Statement {
+		return adjust(jen.Id("start"), pattern.until(branch+1)+delta).Op("+").Id("offset")
+	}
+	run := 0
+	for _, current := range pattern {
+		if current.taken {
+			run += width(current.op)
+		}
+	}
+	if run == 0 {
+		return nil
+	}
+	condition := target(0).Op(">=").Lit(0).Op("&&").Add(target(run).Op("<=").Len(jen.Id("c").Dot("code")))
+	run = 0
+	for index, current := range pattern {
+		if !current.taken {
+			continue
+		}
+		condition = condition.Op("&&").Add(opcodeAt(target(run), current.op))
+		if current.same > 0 {
+			condition = condition.Op("&&").Add(immediateAt(target(run+1), adjust(jen.Id("start"), pattern.until(index-current.same)+1)))
+		}
+		run += width(current.op)
+	}
+	return condition
+}
+
+func opcodeAt(at jen.Code, code instr.Opcode) jen.Code {
+	return jen.Qual(instrPkg, "Opcode").Call(jen.Id("c").Dot("code").Index(at)).Op("==").Qual(instrPkg, symbol(code))
+}
+
+// immediateAt compares the u16 immediates at code positions a and b.
+func immediateAt(a, b jen.Code) jen.Code {
+	return jen.Qual(instrPkg, "ParseU16").Call(jen.Id("c").Dot("code"), a).Op("==").Qual(instrPkg, "ParseU16").Call(jen.Id("c").Dot("code"), b)
 }
 
 func handlerTable() jen.Code {

@@ -17,7 +17,7 @@ func brIf(state *state, current step) (value, error) {
 		}
 		condition := jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Dot("I32").Call().Op("!=").Lit(0)
 		compile = append(compile, jen.Id("c").Dot("ip").Op("+=").Lit(width(current.op)))
-		compile = append(compile, branchTail(condition, 1, width(current.op), body)...)
+		compile = append(compile, branchTail(state, condition, 1, body)...)
 		return value{op: current.op, head: current.op, handler: threaderFunc(compile...)}, nil
 	}
 	if len(state.stack) == 0 {
@@ -25,7 +25,7 @@ func brIf(state *state, current step) (value, error) {
 	}
 	consumer := state.stack[len(state.stack)-1]
 	if _, ok := arity(consumer.op); ok {
-		body, err := numeric(consumer.op, state.stack[:len(state.stack)-1], state.width, state.label, true, nil)
+		body, err := numeric(consumer.op, state.stack[:len(state.stack)-1], state, true, nil)
 		if err != nil {
 			return value{}, err
 		}
@@ -43,7 +43,7 @@ func brIf(state *state, current step) (value, error) {
 	body := append([]jen.Code(nil), consumer.check...)
 	body = append(body, consumer.body...)
 	compile = append(compile, jen.Id("c").Dot("ip").Op("+=").Lit(width(consumer.head)))
-	compile = append(compile, branchTail(condition, 0, state.width, body)...)
+	compile = append(compile, branchTail(state, condition, 0, body)...)
 	state.stack = nil
 	return value{op: current.op, head: consumer.head, compile: compile}, nil
 }
@@ -142,7 +142,7 @@ func returnOp(state *state, current step) (value, error) {
 	state.stack = state.stack[:len(state.stack)-1]
 	if _, ok := arity(input.op); ok {
 		exit := &sink{op: current.op, at: state.offset - width(input.op), compile: returnCompile(), tail: returnRun()}
-		compile, err := numeric(input.op, state.stack, state.width, state.label, false, exit)
+		compile, err := numeric(input.op, state.stack, state, false, exit)
 		if err != nil {
 			return value{}, err
 		}

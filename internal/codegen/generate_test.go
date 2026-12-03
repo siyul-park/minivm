@@ -118,6 +118,29 @@ func TestGenerate(t *testing.T) {
 		require.Regexp(t, `func castCallout[\s\S]*?IsBoxable\(int64\(v\d+\)\) \{\s+return i\.box\(`, data)
 	})
 
+	t.Run("fuses a ref.cast across a branch edge", func(t *testing.T) {
+		data := string(files[0].Data)
+
+		// dup; ref.test T; i32.eqz; br_if miss; ref.cast T absorbs the cast on the fall-through
+		// edge: every step sits at its sequential offset, and the cast repeats the test's type.
+		require.Regexp(t, `func fuseDup\d+\(c \*threader, start int\) func\(\*Interpreter\) \{\s+for range 1 \{\s+if !\(start\+11 <= len\(c\.code\) && `+
+			`instr\.Opcode\(c\.code\[start\+1\]\) == instr\.REF_TEST && `+
+			`instr\.Opcode\(c\.code\[start\+4\]\) == instr\.I32_EQZ && `+
+			`instr\.Opcode\(c\.code\[start\+5\]\) == instr\.BR_IF && `+
+			`instr\.Opcode\(c\.code\[start\+8\]\) == instr\.REF_CAST && `+
+			`instr\.ParseU16\(c\.code, start\+9\) == instr\.ParseU16\(c\.code, start\+2\)\)`, data)
+
+		// dup; ref.test T; br_if hit absorbs the cast at the branch target, which is known only
+		// once the offset is parsed: the matcher checks it there and mutates nothing on a miss.
+		require.Regexp(t, `if !\(start\+7 <= len\(c\.code\) && `+
+			`instr\.Opcode\(c\.code\[start\+1\]\) == instr\.REF_TEST && `+
+			`instr\.Opcode\(c\.code\[start\+4\]\) == instr\.BR_IF\) \{\s+return nil\s+\}\s+`+
+			`v\d+ := instr\.ParseI16\(c\.code, start\+5\)\s+`+
+			`if !\(start\+7\+v\d+ >= 0 && start\+10\+v\d+ <= len\(c\.code\) && `+
+			`instr\.Opcode\(c\.code\[start\+7\+v\d+\]\) == instr\.REF_CAST && `+
+			`instr\.ParseU16\(c\.code, start\+8\+v\d+\) == instr\.ParseU16\(c\.code, start\+2\)\) \{\s+return nil\s+\}`, data)
+	})
+
 	t.Run("deterministic", func(t *testing.T) {
 		second, err := codegen.Generate()
 		require.NoError(t, err)
