@@ -24,6 +24,7 @@ Bytecode is what the VM executes, SSA is the meaning to optimize, and the machin
 | `internal/graph` | CFG analysis |
 | `internal/ssa` | SSA IR and verification |
 | `internal/transform` | bytecode↔SSA conversion, SSA transforms, JIT feedback model |
+| `internal/abi` | calls a Go func of scalar params and results through Go's register ABI without reflection (`Assign`, `Call`) |
 | `internal/asm` | machine IR, register allocation, encoding, linking, executable memory |
 | `internal/asm/arm64` | ARM64 encoding |
 | `internal/jit` | native runtime contract shared by the interpreter and the compiler (`Context`): native stack and entry/exit trampoline (`State`, `Enter`, `Resume`); publishes and invalidates native code (`Code`, `Cache`) |

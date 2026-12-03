@@ -9,6 +9,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/siyul-park/minivm/internal/abi"
 	"github.com/siyul-park/minivm/types"
 )
 
@@ -369,6 +370,62 @@ func marshalMap(t reflect.Type, mt *types.MapType, key, elem *conversion) Marsha
 func (e *Encoder) wrap(fn reflect.Value, typ *types.FunctionType) *HostFunction {
 	registry := e.registry
 	sig := fn.Type()
+	// A Go func whose params and results are all primitive Go kinds is called
+	// through the register ABI, without reflection: a conversion of any other
+	// kind may run user code, which would reach the interpreter while the
+	// registers are in use.
+	if params, results, ok := abi.Assign(sig); ok {
+		leaves := func(n int, at func(int) reflect.Type) []*conversion {
+			out := make([]*conversion, n)
+			for idx := range out {
+				c, err := registry.conversion(at(idx))
+				if err != nil || c.kind == reflect.Invalid {
+					return nil
+				}
+				out[idx] = c
+			}
+			return out
+		}
+		in, out := leaves(len(params), sig.In), leaves(len(results), sig.Out)
+		if in != nil && out != nil {
+			// A func value is pointer-shaped, so its interface data word is its funcval,
+			// which the closure keeps alive.
+			value := fn.Interface()
+			word := (*[2]unsafe.Pointer)(unsafe.Pointer(&value))[1]
+			return NewHostFunction(typ, func(i *Interpreter, args []types.Boxed) ([]types.Boxed, error) {
+				if len(args) != len(typ.Params) {
+					return nil, fmt.Errorf("%w: got %d params, want %d", ErrTypeMismatch, len(args), len(typ.Params))
+				}
+				// A conversion in flight on i owns i.enc and i.dec, and this call can run
+				// inside one, so both come back as found.
+				enc, dec := i.enc, i.dec
+				defer func() { i.enc, i.dec = enc, dec }()
+
+				regs := unsafe.Pointer(&i.regs)
+				i.dec = Decoder{interp: i, registry: registry}
+				for idx, c := range in {
+					if err := slot(&i.dec, c, args[idx], unsafe.Add(regs, params[idx])); err != nil {
+						return nil, fmt.Errorf("function param %d: %w", idx, err)
+					}
+				}
+
+				abi.Call(word, &i.regs)
+
+				i.enc = Encoder{interp: i, registry: registry}
+				returns := make([]types.Boxed, len(out))
+				for idx, c := range out {
+					boxed, err := c.box(&i.enc, unsafe.Add(regs, results[idx]))
+					if err != nil {
+						i.enc.discard()
+						return nil, fmt.Errorf("function return %d: %w", idx, err)
+					}
+					returns[idx] = boxed
+				}
+				return returns, nil
+			})
+		}
+	}
+
 	frames := sync.Pool{New: func() any { return newCallFrame(sig) }}
 
 	return NewHostFunction(typ, func(i *Interpreter, params []types.Boxed) ([]types.Boxed, error) {
