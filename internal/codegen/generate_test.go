@@ -112,7 +112,7 @@ func TestGenerate(t *testing.T) {
 
 	t.Run("cast callouts share the handlers' rules", func(t *testing.T) {
 		data := string(files[0].Data)
-		for _, name := range []string{"testCallout", "castCallout", "failCallout"} {
+		for _, name := range []string{"testCallout", "castCallout"} {
 			require.Contains(t, data, "func "+name+"(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed")
 		}
 		require.Regexp(t, `func castCallout[\s\S]*?IsBoxable\(int64\(v\d+\)\) \{\s+return i\.box\(`, data)

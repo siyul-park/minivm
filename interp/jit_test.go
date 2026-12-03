@@ -1406,8 +1406,15 @@ func castOwned(t *testing.T, load func(b *instr.Builder), cast int) {
 	}))
 }
 
+// castOrBranch emits the cast of the stack's top to the type at index, which
+// branches to miss with the operand untouched when the test fails.
+func castOrBranch(b *instr.Builder, index uint64, miss instr.Label) {
+	b.Emit(instr.DUP).Emit(instr.REF_TEST, index).Emit(instr.I32_EQZ).BrIf(miss)
+	b.Emit(instr.REF_CAST, index)
+}
+
 // castCall compares a call of a function that adds its two any arguments as
-// i64 behind br_on_cast_fail and joins a guest call on every miss, for the
+// i64 behind a ref.test branch and joins a guest call on every miss, for the
 // operands a and b push; constant 2 is the string "x". The callee is a guest
 // function: a host callee at a dynamic CALL is not speculated, so its miss
 // path would deopt.
@@ -1418,8 +1425,10 @@ func castCall(t *testing.T, a, b func(b *instr.Builder)) {
 	slow.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
 	sum := types.NewFunctionBuilder(anys)
 	slowA, slowB, over, join := sum.Label(), sum.Label(), sum.Label(), sum.Label()
-	sum.Emit(instr.LOCAL_GET, 0).BrOnCastFail(3, slowA)
-	sum.Emit(instr.LOCAL_GET, 1).BrOnCastFail(3, slowB)
+	sum.Emit(instr.LOCAL_GET, 0).Emit(instr.DUP).Emit(instr.REF_TEST, 3).Emit(instr.I32_EQZ).BrIf(slowA)
+	sum.Emit(instr.REF_CAST, 3)
+	sum.Emit(instr.LOCAL_GET, 1).Emit(instr.DUP).Emit(instr.REF_TEST, 3).Emit(instr.I32_EQZ).BrIf(slowB)
+	sum.Emit(instr.REF_CAST, 3)
 	sum.Emit(instr.I64_ADD_OVF_S).BrIf(over).Br(join)
 	call := sum.Label()
 	sum.Bind(slowB).Emit(instr.DROP).Emit(instr.DROP).Br(call)

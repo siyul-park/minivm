@@ -151,7 +151,6 @@ var rows = func() []row {
 	plain(instr.REF_IS_NULL, ssa.OpRefIsNull, 0)
 	plain(instr.REF_TEST, ssa.OpRefTest, 0)
 	plain(instr.REF_CAST, ssa.OpRefCast, 0)
-	plain(instr.BR_ON_CAST_FAIL, ssa.OpRefCastable, 0)
 	plain(instr.REF_EQ, ssa.OpRefCmp, ssa.CondEQ)
 	plain(instr.REF_NE, ssa.OpRefCmp, ssa.CondNE)
 	plain(instr.STRING_LEN, ssa.OpStringLen, 0)

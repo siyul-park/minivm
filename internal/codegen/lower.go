@@ -87,7 +87,6 @@ var lowerers = [256]lowerer{
 	instr.ARRAY_SLICE:         emit(arraySlice()),
 	instr.BR:                  emit(br()),
 	instr.BR_IF:               brIf,
-	instr.BR_ON_CAST_FAIL:     emit(brOnCastFail()),
 	instr.BR_TABLE:            emit(brTable()),
 	instr.CALL:                call,
 	instr.CLOSURE_NEW:         call,

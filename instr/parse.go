@@ -167,7 +167,7 @@ func ParseAt(line string, ip int) (Instruction, error) {
 		if !strings.HasPrefix(f, "@") {
 			continue
 		}
-		branch := (op == BR || op == BR_IF) && i == 0 || op == BR_ON_CAST_FAIL && i == 1 || op == BR_TABLE && i > 0
+		branch := (op == BR || op == BR_IF) && i == 0 || op == BR_TABLE && i > 0
 		if ip < 0 || !branch {
 			return nil, fmt.Errorf("%s: absolute target %q needs a branch operand at a known offset", mnemonic, f)
 		}
@@ -234,7 +234,7 @@ func parseLabelLine(line string) (name string, ok bool) {
 	return name, true
 }
 
-// parseBranch parses the operand fields of a br/br_if/br_on_cast_fail/br_table line. Each
+// parseBranch parses the operand fields of a br/br_if/br_table line. Each
 // target operand accepts either a numeric literal, resolved exactly as
 // before, or a label identifier, resolved by lt. BR_TABLE is written "count
 // case0 case1 ... default", matching the raw encoding order: the leading
@@ -244,17 +244,10 @@ func parseBranch(op Opcode, mnemonic string, fields []string, lt *labelTable, li
 	// operands start as the numeric operands ahead of the targets.
 	var operands []uint64
 	switch op {
-	case BR, BR_IF, BR_ON_CAST_FAIL:
+	case BR, BR_IF:
 		want := len(TypeOf(op).Widths)
 		if len(fields) != want {
 			return nil, nil, fmt.Errorf("%s: %w: expected %d operands, got %d", mnemonic, ErrOperandCount, want, len(fields))
-		}
-		if op == BR_ON_CAST_FAIL {
-			typ, err := parseOperand(fields[0], 2)
-			if err != nil {
-				return nil, nil, fmt.Errorf("%s: type: %w", mnemonic, err)
-			}
-			operands = []uint64{typ}
 		}
 
 	case BR_TABLE:

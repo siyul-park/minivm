@@ -260,7 +260,7 @@ func TestOp_String(t *testing.T) {
 		{ssa.OpFloatTrunc, "float.trunc"}, {ssa.OpFloatNearest, "float.nearest"}, {ssa.OpFloatCmp, "float.cmp"},
 		{ssa.OpFloatFPExt, "float.fpext"}, {ssa.OpFloatFPTrunc, "float.fptrunc"}, {ssa.OpFloatFPToSISat, "float.fptosi.sat"},
 		{ssa.OpFloatFPToUISat, "float.fptoui.sat"}, {ssa.OpFloatBitcast, "float.bitcast"},
-		{ssa.OpRefCmp, "ref.cmp"}, {ssa.OpRefIsNull, "ref.is_null"}, {ssa.OpRefTest, "ref.test"}, {ssa.OpRefCast, "ref.cast"}, {ssa.OpRefCastable, "ref.castable"}, {ssa.OpStringCmp, "string.cmp"}, {ssa.OpStringLen, "string.len"},
+		{ssa.OpRefCmp, "ref.cmp"}, {ssa.OpRefIsNull, "ref.is_null"}, {ssa.OpRefTest, "ref.test"}, {ssa.OpRefCast, "ref.cast"}, {ssa.OpStringCmp, "string.cmp"}, {ssa.OpStringLen, "string.len"},
 		{ssa.OpArrayNewDefault, "array.new_default"}, {ssa.OpArrayGet, "array.get"}, {ssa.OpArraySet, "array.set"}, {ssa.OpArrayLen, "array.len"},
 		{ssa.OpStructNewDefault, "struct.new_default"}, {ssa.OpStructGet, "struct.get"}, {ssa.OpStructSet, "struct.set"},
 		{ssa.OpMapLen, "map.len"}, {ssa.OpMapGet, "map.get"}, {ssa.OpMapLookup, "map.lookup"}, {ssa.OpMapSet, "map.set"}, {ssa.OpMapDelete, "map.delete"},

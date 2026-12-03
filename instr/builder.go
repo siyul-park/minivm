@@ -139,12 +139,6 @@ func (b *Builder) BrIf(l Label) *Builder {
 	return b.branch(BR_IF, l, nil)
 }
 
-// BrOnCastFail emits a branch to l taken when the value on the stack is not of
-// the type at index typ; otherwise the cast value falls through.
-func (b *Builder) BrOnCastFail(typ uint64, l Label) *Builder {
-	return b.branch(BR_ON_CAST_FAIL, l, []uint64{typ})
-}
-
 // BrTable emits a jump table: targets are selected by the index on the stack,
 // def is taken when the index is out of range.
 func (b *Builder) BrTable(def Label, targets ...Label) *Builder {

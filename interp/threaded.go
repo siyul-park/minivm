@@ -34278,6 +34278,34 @@ func fuseGlobalGet682(c *threader, start int) func(*Interpreter) {
 //go:noinline
 func fuseGlobalGet683(c *threader, start int) func(*Interpreter) {
 	for range 1 {
+		if !(start+4 <= len(c.code) && instr.Opcode(c.code[start+3]) == instr.F32_MAX) {
+			return nil
+		}
+		v0, v1 := c.global(start+1, types.KindF32)
+		if !v1 {
+			return nil
+		}
+		c.ip += 3
+		return func(i *Interpreter) {
+			if v0 >= len(i.globals) {
+				panic(trapped{ErrSegmentationFault, 0})
+			}
+			v1 := i.globals[v0]
+			v2 := v1.F32()
+			if i.sp < 1 {
+				panic(ErrStackUnderflow)
+			}
+			v3 := types.BoxF32(max(i.stack[i.sp-1].F32(), v2))
+			i.stack[i.sp-1] = v3
+			i.fr.ip += 4
+		}
+	}
+	return nil
+}
+
+//go:noinline
+func fuseGlobalGet684(c *threader, start int) func(*Interpreter) {
+	for range 1 {
 		if !(start+4 <= len(c.code) && instr.Opcode(c.code[start+3]) == instr.CORO_DONE) {
 			return nil
 		}
@@ -34308,34 +34336,6 @@ func fuseGlobalGet683(c *threader, start int) func(*Interpreter) {
 			}
 			i.stack[i.sp] = types.BoxI1(v2)
 			i.sp++
-			i.fr.ip += 4
-		}
-	}
-	return nil
-}
-
-//go:noinline
-func fuseGlobalGet684(c *threader, start int) func(*Interpreter) {
-	for range 1 {
-		if !(start+4 <= len(c.code) && instr.Opcode(c.code[start+3]) == instr.F32_MAX) {
-			return nil
-		}
-		v0, v1 := c.global(start+1, types.KindF32)
-		if !v1 {
-			return nil
-		}
-		c.ip += 3
-		return func(i *Interpreter) {
-			if v0 >= len(i.globals) {
-				panic(trapped{ErrSegmentationFault, 0})
-			}
-			v1 := i.globals[v0]
-			v2 := v1.F32()
-			if i.sp < 1 {
-				panic(ErrStackUnderflow)
-			}
-			v3 := types.BoxF32(max(i.stack[i.sp-1].F32(), v2))
-			i.stack[i.sp-1] = v3
 			i.fr.ip += 4
 		}
 	}
@@ -63053,6 +63053,35 @@ func fuseLocalGet526(c *threader, start int) func(*Interpreter) {
 //go:noinline
 func fuseLocalGet527(c *threader, start int) func(*Interpreter) {
 	for range 1 {
+		if !(start+3 <= len(c.code) && instr.Opcode(c.code[start+2]) == instr.F32_MAX) {
+			return nil
+		}
+		v0, v1 := c.local(start+1, types.KindF32)
+		if !v1 {
+			return nil
+		}
+		c.ip += 2
+		return func(i *Interpreter) {
+			if i.fr.bp+v0 >= i.sp {
+				panic(trapped{ErrSegmentationFault, 0})
+			}
+			v1 := i.fr.bp + v0
+			v2 := i.stack[v1]
+			v3 := v2.F32()
+			if i.sp < 1 {
+				panic(ErrStackUnderflow)
+			}
+			v4 := types.BoxF32(max(i.stack[i.sp-1].F32(), v3))
+			i.stack[i.sp-1] = v4
+			i.fr.ip += 3
+		}
+	}
+	return nil
+}
+
+//go:noinline
+func fuseLocalGet528(c *threader, start int) func(*Interpreter) {
+	for range 1 {
 		if !(start+3 <= len(c.code) && instr.Opcode(c.code[start+2]) == instr.CORO_DONE) {
 			return nil
 		}
@@ -63084,35 +63113,6 @@ func fuseLocalGet527(c *threader, start int) func(*Interpreter) {
 			}
 			i.stack[i.sp] = types.BoxI1(v3)
 			i.sp++
-			i.fr.ip += 3
-		}
-	}
-	return nil
-}
-
-//go:noinline
-func fuseLocalGet528(c *threader, start int) func(*Interpreter) {
-	for range 1 {
-		if !(start+3 <= len(c.code) && instr.Opcode(c.code[start+2]) == instr.F32_MAX) {
-			return nil
-		}
-		v0, v1 := c.local(start+1, types.KindF32)
-		if !v1 {
-			return nil
-		}
-		c.ip += 2
-		return func(i *Interpreter) {
-			if i.fr.bp+v0 >= i.sp {
-				panic(trapped{ErrSegmentationFault, 0})
-			}
-			v1 := i.fr.bp + v0
-			v2 := i.stack[v1]
-			v3 := v2.F32()
-			if i.sp < 1 {
-				panic(ErrStackUnderflow)
-			}
-			v4 := types.BoxF32(max(i.stack[i.sp-1].F32(), v3))
-			i.stack[i.sp-1] = v4
 			i.fr.ip += 3
 		}
 	}
@@ -113105,6 +113105,34 @@ func fuseUpvalGet682(c *threader, start int) func(*Interpreter) {
 //go:noinline
 func fuseUpvalGet683(c *threader, start int) func(*Interpreter) {
 	for range 1 {
+		if !(start+3 <= len(c.code) && instr.Opcode(c.code[start+2]) == instr.F32_MAX) {
+			return nil
+		}
+		v0, v1 := c.upval(start+1, types.KindF32)
+		if !v1 {
+			return nil
+		}
+		c.ip += 2
+		return func(i *Interpreter) {
+			if v0 >= len(i.fr.upvals) {
+				panic(trapped{ErrSegmentationFault, 0})
+			}
+			v1 := i.fr.upvals[v0]
+			v2 := v1.F32()
+			if i.sp < 1 {
+				panic(ErrStackUnderflow)
+			}
+			v3 := types.BoxF32(max(i.stack[i.sp-1].F32(), v2))
+			i.stack[i.sp-1] = v3
+			i.fr.ip += 3
+		}
+	}
+	return nil
+}
+
+//go:noinline
+func fuseUpvalGet684(c *threader, start int) func(*Interpreter) {
+	for range 1 {
 		if !(start+3 <= len(c.code) && instr.Opcode(c.code[start+2]) == instr.CORO_DONE) {
 			return nil
 		}
@@ -113135,34 +113163,6 @@ func fuseUpvalGet683(c *threader, start int) func(*Interpreter) {
 			}
 			i.stack[i.sp] = types.BoxI1(v2)
 			i.sp++
-			i.fr.ip += 3
-		}
-	}
-	return nil
-}
-
-//go:noinline
-func fuseUpvalGet684(c *threader, start int) func(*Interpreter) {
-	for range 1 {
-		if !(start+3 <= len(c.code) && instr.Opcode(c.code[start+2]) == instr.F32_MAX) {
-			return nil
-		}
-		v0, v1 := c.upval(start+1, types.KindF32)
-		if !v1 {
-			return nil
-		}
-		c.ip += 2
-		return func(i *Interpreter) {
-			if v0 >= len(i.fr.upvals) {
-				panic(trapped{ErrSegmentationFault, 0})
-			}
-			v1 := i.fr.upvals[v0]
-			v2 := v1.F32()
-			if i.sp < 1 {
-				panic(ErrStackUnderflow)
-			}
-			v3 := types.BoxF32(max(i.stack[i.sp-1].F32(), v2))
-			i.stack[i.sp-1] = v3
 			i.fr.ip += 3
 		}
 	}
@@ -123851,90 +123851,6 @@ var (
 					}
 				}
 				i.fr.ip += 3
-			}
-		},
-		instr.BR_ON_CAST_FAIL: func(c *threader) func(i *Interpreter) {
-			v0 := int(*(*uint16)(unsafe.Pointer(&c.code[c.ip+1])))
-			v1 := instr.ParseI16(c.code, c.ip+3)
-			c.ip += 5
-			if v0 >= len(c.types) {
-				return func(i *Interpreter) {
-					panic(ErrSegmentationFault)
-				}
-			}
-			v2 := c.types[v0]
-			v3 := v2.Kind() != types.KindRef
-			if v1+5 <= 0 {
-				return func(i *Interpreter) {
-					if i.sp == 0 {
-						panic(ErrStackUnderflow)
-					}
-					v0 := i.stack[i.sp-1]
-					switch v4 := v0.Kind(); v4 {
-					case types.KindRef:
-						v4 := v0.Ref()
-						v5 := i.heap.At(v4)
-						if !v2.Cast(v5.Type()) {
-							v0 := i.fr
-							v0.ip += v1 + 5
-							if i.heat > 0 {
-								i.heat--
-								if i.heat == 0 {
-									i.parked, i.fr.ip = i.fr.ip, park
-								}
-							}
-							return
-						}
-						if v3 {
-							if v0, v1 := v5.(types.I64); !v1 || types.IsBoxable(int64(v0)) {
-								i.stack[i.sp-1] = i.box(v5)
-								i.heap.Dec(v4)
-							}
-						}
-					default:
-						if !v2.Cast(v0.Type()) {
-							v0 := i.fr
-							v0.ip += v1 + 5
-							if i.heat > 0 {
-								i.heat--
-								if i.heat == 0 {
-									i.parked, i.fr.ip = i.fr.ip, park
-								}
-							}
-							return
-						}
-					}
-					i.fr.ip += 5
-				}
-			}
-			return func(i *Interpreter) {
-				if i.sp == 0 {
-					panic(ErrStackUnderflow)
-				}
-				v0 := i.stack[i.sp-1]
-				switch v4 := v0.Kind(); v4 {
-				case types.KindRef:
-					v4 := v0.Ref()
-					v5 := i.heap.At(v4)
-					if !v2.Cast(v5.Type()) {
-						v0 := i.fr
-						v0.ip += v1 + 5
-						return
-					}
-					if v3 {
-						if v0, v1 := v5.(types.I64); !v1 || types.IsBoxable(int64(v0)) {
-							i.stack[i.sp-1] = i.box(v5)
-							i.heap.Dec(v4)
-						}
-					}
-				default:
-					if !v2.Cast(v0.Type()) {
-						v0 := i.fr
-						v0.ip += v1 + 5
-						return
-					}
-				}
-				i.fr.ip += 5
 			}
 		},
 		instr.REF_IS_NULL: func(c *threader) func(i *Interpreter) {
@@ -135646,24 +135562,6 @@ func castCallout(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
 		}
 	}
 	return v1
-}
-
-func failCallout(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
-	v0 := i.types[index(code)]
-	v1 := args[0]
-	switch v2 := v1.Kind(); v2 {
-	case types.KindRef:
-		v2 := v1.Ref()
-		v3 := i.heap.At(v2)
-		if !v0.Cast(v3.Type()) {
-			return types.BoxI1(false)
-		}
-	default:
-		if !v0.Cast(v1.Type()) {
-			return types.BoxI1(false)
-		}
-	}
-	return types.BoxI1(true)
 }
 func init() {
 	for v0, v1 := range threaded {

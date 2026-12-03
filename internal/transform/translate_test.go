@@ -769,81 +769,6 @@ blk0: ()
 		require.Equal(t, []ssa.Type{ssa.TypeI64, ssa.TypeI64}, casts)
 	})
 
-	t.Run("translates br_on_cast_fail as a type test and a cast on its hit edge", func(t *testing.T) {
-		build := func(typ int) *types.Function {
-			return &types.Function{
-				Typ: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeI64()}},
-				Code: assemble(t, func(b *instr.Builder) {
-					slowA, slowB, over := b.Label(), b.Label(), b.Label()
-					b.Emit(instr.LOCAL_GET, 0).BrOnCastFail(uint64(typ), slowA)
-					b.Emit(instr.LOCAL_GET, 1).BrOnCastFail(uint64(typ), slowB)
-					b.Emit(instr.I64_ADD_OVF_S).BrIf(over).Emit(instr.RETURN)
-					b.Bind(over).Emit(instr.DROP).Emit(instr.I64_CONST, 0).Emit(instr.RETURN)
-					b.Bind(slowB).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.I64_CONST, 1).Emit(instr.RETURN)
-					b.Bind(slowA).Emit(instr.DROP).Emit(instr.I64_CONST, 2).Emit(instr.RETURN)
-				})}
-		}
-		m := transform.Module{Types: []types.Type{types.TypeI64(), types.NewStructType(types.NewStructField(types.TypeI32()))}}
-
-		out, _, err := transform.Translate(m, nil, 1, build(0), 0)
-		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(out))
-
-		tested := map[ssa.Value]bool{}
-		var casts []ssa.Type
-		for b := range out.Len() {
-			for _, o := range out.Block(b).Operations {
-				switch o.Op {
-				case ssa.OpRefCastable:
-					tested[o.Results[0]] = true
-				case ssa.OpRefCast:
-					casts = append(casts, out.Type(o.Results[0]))
-				}
-			}
-		}
-		require.Equal(t, []ssa.Type{ssa.TypeI64, ssa.TypeI64}, casts)
-
-		var branches int
-		for b := range out.Len() {
-			term := out.Block(b).Terminator
-			if term.Term != ssa.TermBrIf || !tested[term.Args[0]] {
-				continue
-			}
-			branches++
-			// The hit edge enters the block that casts; the miss edge carries the operand as it was.
-			hit, miss := term.Edges[0], term.Edges[1]
-			require.Len(t, hit.Args, len(miss.Args))
-			require.Equal(t, ssa.TypeRef, out.Type(miss.Args[len(miss.Args)-1]))
-			require.Equal(t, ssa.TypeRef, out.Type(hit.Args[len(hit.Args)-1]))
-			cast := func(edge ssa.Edge) bool {
-				return slices.ContainsFunc(out.Block(edge.Block).Operations, func(o ssa.Operation) bool { return o.Op == ssa.OpRefCast })
-			}
-			require.True(t, cast(hit))
-			require.False(t, cast(miss))
-		}
-		require.Equal(t, 2, branches)
-	})
-
-	t.Run("translates br_on_cast_fail to a reference type as a test with no cast", func(t *testing.T) {
-		fn := &types.Function{
-			Typ: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-			Code: assemble(t, func(b *instr.Builder) {
-				test, miss := b.Label(), b.Label()
-				b.Emit(instr.LOCAL_GET, 1).BrIf(test).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-				b.Bind(test).Emit(instr.LOCAL_GET, 0).BrOnCastFail(0, miss)
-				b.Emit(instr.DROP).Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
-				b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 2).Emit(instr.RETURN)
-			})}
-		m := transform.Module{Types: []types.Type{types.NewStructType(types.NewStructField(types.TypeI32()))}}
-
-		out, _, err := transform.Translate(m, nil, 1, fn, 0)
-		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(out))
-		require.Contains(t, ssa.Format(out), "ref.castable")
-		require.NotContains(t, ssa.Format(out), "ref.cast ")
-		require.NotContains(t, ssa.Format(out), " fallback\n")
-	})
-
 	t.Run("names the representation a reference type admits in the shape of its test", func(t *testing.T) {
 		structure := types.NewStructType(types.NewStructField(types.TypeI32()))
 		array, mapping, signature := types.NewArrayType(types.TypeAny()), types.NewMapType(types.TypeI32(), types.TypeI64()), &types.FunctionType{}
@@ -875,25 +800,6 @@ blk0: ()
 		}
 		require.Equal(t, []ssa.Form{ssa.FormStruct, ssa.FormArray, ssa.FormMap, ssa.FormSignature, ssa.FormString, ssa.FormError, ssa.FormAny}, forms)
 		require.Equal(t, types.KindI32, key)
-	})
-
-	t.Run("falls back at a br_on_cast_fail of an operand that is no reference", func(t *testing.T) {
-		fn := &types.Function{
-			Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-			Code: assemble(t, func(b *instr.Builder) {
-				test, miss := b.Label(), b.Label()
-				b.Emit(instr.LOCAL_GET, 0).BrIf(test).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-				b.Bind(test).Emit(instr.LOCAL_GET, 0).BrOnCastFail(0, miss)
-				b.Emit(instr.DROP).Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
-				b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 2).Emit(instr.RETURN)
-			})}
-		m := transform.Module{Types: []types.Type{types.TypeI32()}}
-
-		out, _, err := transform.Translate(m, nil, 1, fn, 0)
-		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(out))
-		require.Contains(t, ssa.Format(out), " fallback\n")
-		require.NotContains(t, ssa.Format(out), "ref.castable")
 	})
 
 	t.Run("boxes a scalar that joins a reference at a block param", func(t *testing.T) {

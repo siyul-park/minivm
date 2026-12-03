@@ -365,14 +365,6 @@ var runTests = []struct {
 		err:     interp.ErrTypeMismatch,
 	},
 	{
-		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.BR_ON_CAST_FAIL, 0, 6), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD)}, program.WithTypes(types.TypeI32())),
-		values:  []types.Value{types.I32(6)},
-	},
-	{
-		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 9), instr.MustNew(instr.BR_ON_CAST_FAIL, 0, 6), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD)}, program.WithTypes(types.TypeI32())),
-		values:  []types.Value{types.I64(9)},
-	},
-	{
 		program: program.New([]instr.Instruction{instr.MustNew(instr.REF_NULL), instr.MustNew(instr.REF_IS_NULL)}),
 		values:  []types.Value{types.I1(true)},
 	},
@@ -6420,11 +6412,12 @@ func TestWithThreshold(t *testing.T) {
 
 	for _, v := range castValues {
 		for k, name := range castNames {
-			t.Run(fmt.Sprintf("br_on_cast_fail of %s as %s agrees natively with threaded", v.name, name), func(t *testing.T) {
+			t.Run(fmt.Sprintf("a ref.test branch into ref.cast of %s as %s agrees natively with threaded", v.name, name), func(t *testing.T) {
 				testenv.MustHaveJIT(t)
 				requireNative(t, castProgram(t, v.load, v.value, func(b *instr.Builder) {
 					miss, join := b.Label(), b.Label()
-					b.Emit(instr.LOCAL_GET, 0).BrOnCastFail(uint64(k), miss)
+					b.Emit(instr.LOCAL_GET, 0)
+					castOrBranch(b, uint64(k), miss)
 					fold(b, k, 3)
 					b.Br(join)
 					b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 99).Bind(join)
@@ -6485,11 +6478,12 @@ func TestWithThreshold(t *testing.T) {
 	}
 
 	for _, c := range castCases {
-		t.Run(fmt.Sprintf("br_on_cast_fail of %s agrees natively with threaded", c.name), func(t *testing.T) {
+		t.Run(fmt.Sprintf("a ref.test branch into ref.cast of %s agrees natively with threaded", c.name), func(t *testing.T) {
 			testenv.MustHaveJIT(t)
 			exits := compareNative(t, castProgramOf(t, c, func(b *instr.Builder) {
 				miss, join := b.Label(), b.Label()
-				b.Emit(instr.LOCAL_GET, 0).BrOnCastFail(6, miss)
+				b.Emit(instr.LOCAL_GET, 0)
+				castOrBranch(b, 6, miss)
 				b.Emit(instr.DROP).Emit(instr.I32_CONST, 1).Br(join)
 				b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 99).Bind(join)
 			}))
@@ -6513,11 +6507,12 @@ func TestWithThreshold(t *testing.T) {
 
 	for _, c := range castCases {
 		c.target = types.TypeAny()
-		t.Run(fmt.Sprintf("br_on_cast_fail and ref.cast of %s to any agree natively with threaded", c.name), func(t *testing.T) {
+		t.Run(fmt.Sprintf("a ref.test branch into ref.cast and ref.cast of %s to any agree natively with threaded", c.name), func(t *testing.T) {
 			testenv.MustHaveJIT(t)
 			exits := compareNative(t, castProgramOf(t, c, func(b *instr.Builder) {
 				miss, join := b.Label(), b.Label()
-				b.Emit(instr.LOCAL_GET, 0).BrOnCastFail(6, miss)
+				b.Emit(instr.LOCAL_GET, 0)
+				castOrBranch(b, 6, miss)
 				b.Emit(instr.REF_CAST, 6).Emit(instr.DROP).Emit(instr.I32_CONST, 1).Br(join)
 				b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 99).Bind(join)
 			}))
@@ -6594,7 +6589,8 @@ func TestWithThreshold(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		compareNative(t, castProgram(t, castCell, types.I64(9), func(b *instr.Builder) {
 			miss, join := b.Label(), b.Label()
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.SELECT).BrOnCastFail(3, miss)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.SELECT)
+			castOrBranch(b, 3, miss)
 			fold(b, 3, 3)
 			b.Br(join)
 			b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 99).Bind(join)
@@ -6605,14 +6601,15 @@ func TestWithThreshold(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		compareNative(t, castProgram(t, nil, types.String("hello"), func(b *instr.Builder) {
 			miss, join := b.Label(), b.Label()
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.SELECT).BrOnCastFail(3, miss)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.SELECT)
+			castOrBranch(b, 3, miss)
 			fold(b, 3, 3)
 			b.Br(join)
 			b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 99).Bind(join)
 		}))
 	})
 
-	t.Run("br_on_cast_fail whose miss edge is a back edge", func(t *testing.T) {
+	t.Run("a ref.test branch whose miss edge is a back edge", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()
 		start, back, more, cast := b.Label(), b.Label(), b.Label(), b.Label()
@@ -6623,7 +6620,8 @@ func TestWithThreshold(t *testing.T) {
 		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, castLoops).Emit(instr.I32_LT_S).BrIf(more)
 		b.Emit(instr.I64_CONST, 0).Br(cast)
 		b.Bind(more).Emit(instr.LOCAL_GET, 0)
-		b.Bind(cast).BrOnCastFail(3, back)
+		b.Bind(cast)
+		castOrBranch(b, 3, back)
 		b.Emit(instr.DROP).Emit(instr.LOCAL_GET, 1)
 		code, err := b.Assemble()
 		require.NoError(t, err)
@@ -6632,27 +6630,27 @@ func TestWithThreshold(t *testing.T) {
 			program.WithTypes(castScalars...)))
 	})
 
-	t.Run("adds checked i64 operands with br_on_cast_fail and joins a call on a miss, inline operands", func(t *testing.T) {
+	t.Run("adds checked i64 operands behind ref.test and joins a call on a miss, inline operands", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		castCall(t, i64Const(5), i64Const(7))
 	})
 
-	t.Run("adds checked i64 operands with br_on_cast_fail and joins a call on a miss, a sum outside the inline range", func(t *testing.T) {
+	t.Run("adds checked i64 operands behind ref.test and joins a call on a miss, a sum outside the inline range", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		castCall(t, i64Const(1<<60|5), i64Const(1<<59|7))
 	})
 
-	t.Run("adds checked i64 operands with br_on_cast_fail and joins a call on a miss, operands whose sum overflows", func(t *testing.T) {
+	t.Run("adds checked i64 operands behind ref.test and joins a call on a miss, operands whose sum overflows", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		castCall(t, i64Const(math.MaxInt64), i64Const(math.MaxInt64))
 	})
 
-	t.Run("adds checked i64 operands with br_on_cast_fail and joins a call on a miss, a second operand that is a string", func(t *testing.T) {
+	t.Run("adds checked i64 operands behind ref.test and joins a call on a miss, a second operand that is a string", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		castCall(t, i64Const(5), func(b *instr.Builder) { b.Emit(instr.CONST_GET, 2) })
 	})
 
-	t.Run("adds checked i64 operands with br_on_cast_fail and joins a call on a miss, a first operand that is null", func(t *testing.T) {
+	t.Run("adds checked i64 operands behind ref.test and joins a call on a miss, a first operand that is null", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		castCall(t, func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, i64Const(7))
 	})
@@ -13037,8 +13035,7 @@ func TestInterpreter_Run(t *testing.T) {
 			}
 		}
 
-		// The test is the cast rule: it is true exactly when the cast would not trap,
-		// so the sequence is br_on_cast_fail, whose miss edge carries the operand.
+		// The test is the cast rule: it is true exactly when the cast would not trap.
 		for _, v := range loads {
 			for k, name := range names {
 				t.Run("ref.test of "+v.name+" as "+name+" is true exactly when ref.cast succeeds", func(t *testing.T) {
@@ -13060,22 +13057,6 @@ func TestInterpreter_Run(t *testing.T) {
 						})
 						require.Equal(t, want, got)
 					}
-				})
-				t.Run("fused miss branch matches br_on_cast_fail for "+v.name+" as "+name, func(t *testing.T) {
-					want, wantCounts := run(t, func(b *instr.Builder) {
-						miss, join := b.Label(), b.Label()
-						v.load(b)
-						b.BrOnCastFail(uint64(k), miss)
-						fold(b, k, 0)
-						b.Br(join)
-						b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 99).Bind(join)
-					})
-					got, gotCounts := run(t, func(b *instr.Builder) {
-						v.load(b)
-						shapes[0].build(b, k)
-					})
-					requireEqualValue(t, want, got)
-					require.Equal(t, wantCounts, gotCounts)
 				})
 			}
 		}
@@ -13250,33 +13231,7 @@ func TestInterpreter_Run(t *testing.T) {
 		})
 	})
 
-	t.Run("br_on_cast_fail", func(t *testing.T) {
-		for _, v := range loads {
-			for k, name := range names {
-				t.Run("br_on_cast_fail matches ref.test, br_if and ref.cast for "+v.name+" as "+name, func(t *testing.T) {
-					want, wantCounts := run(t, func(b *instr.Builder) {
-						hit, join := b.Label(), b.Label()
-						v.load(b)
-						b.Emit(instr.DUP).Emit(instr.REF_TEST, uint64(k)).BrIf(hit)
-						b.Emit(instr.DROP).Emit(instr.I32_CONST, 99).Br(join)
-						b.Bind(hit).Emit(instr.REF_CAST, uint64(k))
-						fold(b, k, 0)
-						b.Bind(join)
-					})
-					got, gotCounts := run(t, func(b *instr.Builder) {
-						miss, join := b.Label(), b.Label()
-						v.load(b)
-						b.BrOnCastFail(uint64(k), miss)
-						fold(b, k, 0)
-						b.Br(join)
-						b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 99).Bind(join)
-					})
-					requireEqualValue(t, want, got)
-					require.Equal(t, wantCounts, gotCounts)
-				})
-			}
-		}
-
+	t.Run("the cast sequence", func(t *testing.T) {
 		i64c := func(v uint64) func(b *instr.Builder) {
 			return func(b *instr.Builder) { b.Emit(instr.I64_CONST, v) }
 		}
@@ -13292,13 +13247,15 @@ func TestInterpreter_Run(t *testing.T) {
 			{"second operand misses", i64c(5), str, types.I32(2)},
 			{"first operand misses", str, i64c(7), types.I32(3)},
 		} {
-			t.Run("br_on_cast_fail adds checked i64 operands and unwinds the cast operand on a miss, "+tt.name, func(t *testing.T) {
+			t.Run("a ref.test branch adds checked i64 operands and unwinds the cast operand on a miss, "+tt.name, func(t *testing.T) {
 				got, _ := run(t, func(c *instr.Builder) {
 					slowA, slowB, over, done := c.Label(), c.Label(), c.Label(), c.Label()
 					tt.a(c)
 					tt.b(c)
-					c.Emit(instr.SWAP).BrOnCastFail(3, slowA)
-					c.Emit(instr.SWAP).BrOnCastFail(3, slowB)
+					c.Emit(instr.SWAP)
+					castOrBranch(c, 3, slowA)
+					c.Emit(instr.SWAP)
+					castOrBranch(c, 3, slowB)
 					c.Emit(instr.I64_ADD_OVF_S).BrIf(over)
 					c.Emit(instr.I64_TO_I32).Br(done)
 					c.Bind(over).Emit(instr.DROP).Emit(instr.I32_CONST, 1).Br(done)
@@ -13310,7 +13267,7 @@ func TestInterpreter_Run(t *testing.T) {
 			})
 		}
 
-		t.Run("br_on_cast_fail loops over a miss back edge to termination", func(t *testing.T) {
+		t.Run("a ref.test branch loops over a miss back edge to termination", func(t *testing.T) {
 			const n = 200000
 			got, _ := run(t, func(b *instr.Builder) {
 				start, back, more, cast := b.Label(), b.Label(), b.Label(), b.Label()
@@ -13321,7 +13278,8 @@ func TestInterpreter_Run(t *testing.T) {
 				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_LT_S).BrIf(more)
 				b.Emit(instr.I64_CONST, 0).Br(cast)
 				b.Bind(more).Emit(instr.CONST_GET, 0)
-				b.Bind(cast).BrOnCastFail(3, back)
+				b.Bind(cast)
+				castOrBranch(b, 3, back)
 				b.Emit(instr.DROP).Emit(instr.LOCAL_GET, 1)
 			})
 			requireEqualValue(t, types.I32(n), got)
@@ -17728,7 +17686,7 @@ func FuzzRefIsNull(f *testing.F) {
 	})
 }
 
-func FuzzBrOnCastFail(f *testing.F) {
+func FuzzRefCastBranch(f *testing.F) {
 	edges := []uint64{0, 1, 1<<31 - 1, 1 << 31, 1<<47 - 1, 1 << 47, 1 << 60, 1<<63 - 1, 1 << 63, math.MaxUint64, math.Float64bits(math.NaN()), 0xFFF8000000000001}
 	for shape := byte(0); shape < 9; shape++ {
 		for kind := byte(0); kind < 6; kind++ {
@@ -17801,8 +17759,9 @@ func FuzzBrOnCastFail(f *testing.F) {
 			fold(b)
 			b.Bind(join)
 		})
-		fused := build(func(b *instr.Builder, miss, join instr.Label) {
-			b.Emit(instr.LOCAL_GET, 0).BrOnCastFail(uint64(kind), miss)
+		missing := build(func(b *instr.Builder, miss, join instr.Label) {
+			b.Emit(instr.LOCAL_GET, 0)
+			castOrBranch(b, uint64(kind), miss)
 			fold(b)
 			b.Br(join)
 			b.Bind(miss).Emit(instr.DROP).Emit(instr.I64_CONST, 99).Bind(join)
@@ -17810,7 +17769,7 @@ func FuzzBrOnCastFail(f *testing.F) {
 
 		var want types.Value
 		var wantCounts []int
-		for i, prog := range []*program.Program{split, fused} {
+		for i, prog := range []*program.Program{split, missing} {
 			require.NoError(t, program.Verify(prog))
 			vm := interp.MustNew(prog, interp.WithThreshold(-1))
 			require.NoError(t, vm.Run(context.Background()))
@@ -17827,7 +17786,7 @@ func FuzzBrOnCastFail(f *testing.F) {
 		}
 		testenv.MustHaveJIT(t)
 		compareNative(t, split)
-		compareNative(t, fused)
+		compareNative(t, missing)
 	})
 }
 

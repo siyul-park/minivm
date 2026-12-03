@@ -2445,14 +2445,6 @@ func TestSSAPass_Run(t *testing.T) {
 		guarded.Bind(end).Append(instr.MustNew(instr.RETURN))
 		guarded.Bind(catch).Append(instr.MustNew(instr.DROP), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RETURN))
 		guarded.Try(start, end, catch, 0)
-		// A hit on a reference type proves the cast, so the hit span holds no
-		// ref.cast for the test to fuse with.
-		castable := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
-		miss := castable.Label()
-		castable.Append(instr.MustNew(instr.REF_NULL))
-		castable.BrOnCastFail(0, miss)
-		castable.Append(instr.MustNew(instr.DROP), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.RETURN))
-		castable.Bind(miss).Append(instr.MustNew(instr.DROP), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RETURN))
 		for name, input := range map[string]*program.Program{
 			"a trap the IR does not represent": program.New([]instr.Instruction{
 				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(body(
@@ -2465,9 +2457,7 @@ func TestSSAPass_Run(t *testing.T) {
 				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(body(
 				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.RETURN_CALL)))),
 			"an exception handler": program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(guarded.MustBuild())),
-			"a cast test with no cast to fuse with": program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(castable.MustBuild()), program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()))))} {
+				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(guarded.MustBuild()))} {
 			require.NoError(t, program.Verify(input))
 			before := input.String()
 

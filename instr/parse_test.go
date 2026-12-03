@@ -100,24 +100,9 @@ func TestParseAll(t *testing.T) {
 		}, got)
 	})
 
-	t.Run("br_on_cast_fail label", func(t *testing.T) {
-		got, err := instr.ParseAll(strings.NewReader("br_on_cast_fail 3 done\nnop\ndone:\nreturn"))
-		require.NoError(t, err)
-		require.Equal(t, []instr.Instruction{
-			instr.MustNew(instr.BR_ON_CAST_FAIL, 3, uint64(uint16(1))),
-			instr.MustNew(instr.NOP),
-			instr.MustNew(instr.RETURN),
-		}, got)
-	})
-
-	t.Run("br_on_cast_fail operand count", func(t *testing.T) {
-		_, err := instr.ParseAll(strings.NewReader("br_on_cast_fail done\ndone:\nreturn"))
-		require.ErrorIs(t, err, instr.ErrOperandCount)
-	})
-
 	t.Run("invalid branch operand names its instruction operand", func(t *testing.T) {
-		_, err := instr.ParseAll(strings.NewReader("br_on_cast_fail 3 @oops"))
-		require.EqualError(t, err, `line 1: br_on_cast_fail: operand 1: invalid branch operand "@oops"`)
+		_, err := instr.ParseAll(strings.NewReader("br_if @oops"))
+		require.EqualError(t, err, `line 1: br_if: operand 0: invalid branch operand "@oops"`)
 		_, err = instr.ParseAll(strings.NewReader("br_table 1 a @oops\na:"))
 		require.EqualError(t, err, `line 1: br_table: operand 2: invalid branch operand "@oops"`)
 	})
@@ -362,13 +347,11 @@ func TestParseAt(t *testing.T) {
 		{line: "br @8", ip: 5, want: instr.MustNew(instr.BR, 0), targets: []int{8}},
 		{line: "br_if @0x0010", ip: 5, want: instr.MustNew(instr.BR_IF, 8), targets: []int{16}},
 		{line: "0005:\tbr_if @8", ip: 5, want: instr.MustNew(instr.BR_IF, 0), targets: []int{8}},
-		{line: "br_on_cast_fail 3 @0x0010", ip: 5, want: instr.MustNew(instr.BR_ON_CAST_FAIL, 3, 6), targets: []int{16}},
-		{line: "br_on_cast_fail @8 3", ip: 5, wantErr: true},
 		{line: "br @0", ip: 5, want: instr.MustNew(instr.BR, 0xFFF8), targets: []int{0}},
 		{line: "br_table 1 @20 @10", ip: 2, want: instr.MustNew(instr.BR_TABLE, 1, 12, 2), targets: []int{20, 10}},
 		{line: "br 3", ip: 5, want: instr.MustNew(instr.BR, 3), targets: []int{11}},
 		{line: "br @0x10000", ip: 0, wantErr: true},
-		{line: "br_on_cast_fail 3 @0x100000005", ip: 0, wantErr: true},
+		{line: "br @0x100000005", ip: 0, wantErr: true},
 		{line: "br @8", ip: -1, wantErr: true},
 		{line: "br_table @1 @2 @3", ip: 0, wantErr: true},
 		{line: "local.get @1", ip: 0, wantErr: true},

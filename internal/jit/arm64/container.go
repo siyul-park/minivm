@@ -59,8 +59,8 @@ func refIsNull(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	return true
 }
 
-// refType lowers ref.test, ref.cast, and ref.castable. Of a scalar type, ref.test
-// and ref.castable yield whether the boxed word casts to it, which is whether it
+// refType lowers ref.test and ref.cast. Of a scalar type, ref.test yields
+// whether the boxed word casts to it, which is whether it
 // is of the type's kind, as threaded does; ref.cast traps when it is not, and otherwise keeps the word
 // of a reference result or unboxes the scalar of a scalar one. A reference type
 // is cast. Any type it does not recognize, or an operand that is no boxed

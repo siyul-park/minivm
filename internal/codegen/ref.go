@@ -196,35 +196,7 @@ func refCast(state *state, current step) (value, error) {
 		jen.Return(closure(slices.Concat([]jen.Code{underflow(1)}, run, []jen.Code{jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(3)})...)))}, nil
 }
 
-// brOnCastFail lowers br_on_cast_fail: it casts the operand as ref.cast does
-// and falls through on a hit; on a miss it leaves the operand untouched and
-// branches.
-func brOnCastFail() jen.Code {
-	advance := width(instr.BR_ON_CAST_FAIL)
-	edge := func(spent ...jen.Code) jen.Code {
-		miss := append([]jen.Code{
-			jen.Id("f").Op(":=").Id("i").Dot("fr"),
-			jen.Id("f").Dot("ip").Op("+=").Id("offset").Op("+").Lit(advance),
-		}, spent...)
-		return jen.Return(closure(underflow(1),
-			jen.Id("val").Op(":=").Add(top(1)),
-			cast(replace, append(miss, jen.Return())...),
-			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance)))
-	}
-	return threaderFunc(
-		u16("idx", jen.Id("c").Dot("ip")),
-		jen.Id("offset").Op(":=").Qual(instrPkg, "ParseI16").Call(jen.Id("c").Dot("code"), jen.Id("c").Dot("ip").Op("+").Lit(3)),
-		jen.Id("c").Dot("ip").Op("+=").Lit(advance),
-		jen.If(jen.Id("idx").Op(">=").Id("len").Call(jen.Id("c").Dot("types"))).Block(jen.Return(closure(jen.Panic(jen.Id("ErrSegmentationFault"))))),
-		jen.Id("typ").Op(":=").Id("c").Dot("types").Index(jen.Id("idx")),
-		jen.Id("unboxed").Op(":=").Id("typ").Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef"),
-		jen.If(jen.Id("offset").Op("+").Lit(advance).Op("<=").Lit(0)).Block(edge(spend(nil))),
-		edge(),
-	)
-}
-
-// castCallouts lowers the callouts of ref.test, ref.cast, and
-// br_on_cast_fail.
+// castCallouts lowers the callouts of ref.test and ref.cast.
 func castCallouts() []jen.Code {
 	hit := func(box jen.Code) []jen.Code { return []jen.Code{jen.Return(box)} }
 	return []jen.Code{
@@ -233,9 +205,6 @@ func castCallouts() []jen.Code {
 			jen.Id("unboxed").Op(":=").Id("typ").Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef"),
 			cast(hit, jen.Panic(jen.Id("ErrTypeMismatch"))),
 			jen.Return(jen.Id("val"))),
-		callout("failCallout",
-			cast(nil, jen.Return(jen.Qual(typesPkg, "BoxI1").Call(jen.Lit(false)))),
-			jen.Return(jen.Qual(typesPkg, "BoxI1").Call(jen.Lit(true)))),
 	}
 }
 
