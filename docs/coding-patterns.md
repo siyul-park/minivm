@@ -39,7 +39,7 @@ These rules reduce accidental duplication and unnecessary boundaries without hid
 1. **Abstract semantic duplication.** Multiple implementations of the same behavior or rule MUST converge on one owner; syntax similarity alone MUST NOT trigger abstraction.
 2. **Merge overlapping symbols.** Symbols with substantially the same responsibility at the same abstraction level MUST be consolidated; prefer one general symbol over parallel variants, wrappers, aliases, or coordinators.
 3. **Split real boundaries.** Separate symbols only when responsibility, invariant, ownership, lifecycle, or abstraction level differs.
-4. **Reuse before extension.** Prefer existing symbols and composition before adding layers, extension points, policy knobs, or parallel mechanisms.
+4. **Extend before adding.** A new symbol MUST NOT duplicate the role of an existing one: when an existing symbol owns the same or an overlapping responsibility, extend or generalize it instead. Prefer existing symbols and composition before adding layers, extension points, policy knobs, or parallel mechanisms.
 
 ### Structural Signals
 
