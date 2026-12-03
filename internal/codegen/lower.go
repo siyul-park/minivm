@@ -587,6 +587,27 @@ func operands(op instr.Opcode) (instr.Kind, int, bool) {
 	return pop[0], len(pop), true
 }
 
+// absorb lowers the steps after the br_if being lowered onto its edges.
+func (s *state) absorb(tail pattern) error {
+	offset, base := s.offset, s.offset+width(instr.BR_IF)
+	for _, current := range tail {
+		absorbed, at := &s.fall, base+s.fall.width
+		if current.taken {
+			absorbed, at = &s.take, s.take.width
+		}
+		s.offset = at
+		result, err := s.lower(step{match: current, kind: instr.KindAny})
+		if err != nil {
+			return err
+		}
+		absorbed.compile = append(absorbed.compile, result.compile...)
+		absorbed.body = append(absorbed.body, result.body...)
+		absorbed.width += width(current.op)
+	}
+	s.offset = offset
+	return nil
+}
+
 func (s *state) lower(current step) (value, error) {
 	emit := lowerers[current.op]
 	if emit == nil {

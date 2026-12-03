@@ -18,7 +18,9 @@ import (
 // between the tests and the branch when stores is set, both tests read the
 // first reference when twice is set, the miss block also jumps to the hit block
 // when joined is set, and the branch sits in a loop header the miss block
-// jumps back to when looped is set.
+// jumps back to when looped is set. The function is typed as ssa.Verify
+// checks it but holds no deopt state, which Verify requires of every data
+// operation: the pass splits a cast that holds none.
 type conjoined struct {
 	shape    ssa.Shape
 	inverted bool
@@ -67,10 +69,20 @@ func (c conjoined) build() *ssa.Function {
 	}
 	b.Term(head, ssa.Terminator{Term: ssa.TermBrIf, Args: []ssa.Value{flag}, Edges: []ssa.Edge{passing, failing}})
 
-	x, y, sum := b.Value(ssa.TypeI64), b.Value(ssa.TypeI64), b.Value(ssa.TypeI64)
+	// A scalar shape casts to its element and sums the two; a struct casts to
+	// a reference and compares the two, so the function returns an i1.
+	cast, result := ssa.TypeOf(c.shape.Elem), ssa.TypeI64
+	if c.shape.Form == ssa.FormStruct {
+		cast, result = ssa.TypeRef, ssa.TypeI1
+	}
+	x, y, sum := b.Value(cast), b.Value(cast), b.Value(result)
 	b.Add(hit, ssa.Operation{Op: ssa.OpRefCast, Shape: c.shape, Args: []ssa.Value{left}, Results: []ssa.Value{x}})
 	b.Add(hit, ssa.Operation{Op: ssa.OpRefCast, Shape: c.shape, Args: []ssa.Value{operand}, Results: []ssa.Value{y}})
-	b.Add(hit, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{x, y}, Results: []ssa.Value{sum}})
+	if c.shape.Form == ssa.FormStruct {
+		b.Add(hit, ssa.Operation{Op: ssa.OpRefCmp, Cond: ssa.CondEQ, Args: []ssa.Value{x, y}, Results: []ssa.Value{sum}})
+	} else {
+		b.Add(hit, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{x, y}, Results: []ssa.Value{sum}})
+	}
 	b.Term(hit, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum}})
 
 	switch {
@@ -83,7 +95,7 @@ func (c conjoined) build() *ssa.Function {
 		if c.carries {
 			failure = b.Param(miss, ssa.TypeI64)
 		} else {
-			failure = b.Value(ssa.TypeI64)
+			failure = b.Value(result)
 			b.Add(miss, ssa.Operation{Op: ssa.OpConst, Const: ^uint64(0), Results: []ssa.Value{failure}})
 		}
 		b.Term(miss, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{failure}})

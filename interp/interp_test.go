@@ -6337,16 +6337,17 @@ func TestWithThreshold(t *testing.T) {
 	t.Run("keeps the kind its operands share through a bitwise operation stored to an any local", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
-		// f(a, b) counts, over 500 steps, ref.test against type 1 of a op b
+		// f(a, b) counts, over 500 steps, ref.test against type result of a op b
 		// stored to an any local, a and b cast to their own types 1 and 2.
-		count := func(op instr.Opcode) *types.Function {
+		const steps = 500
+		count := func(op instr.Opcode, result uint64) *types.Function {
 			f := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}})
 			f.Locals(types.TypeI32(), types.TypeAny(), types.TypeI32())
 			loop, done := f.Label(), f.Label()
 			f.Bind(loop)
-			f.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 500).Emit(instr.I32_GE_S).BrIf(done)
+			f.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, steps).Emit(instr.I32_GE_S).BrIf(done)
 			f.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_CAST, 2).Emit(op).Emit(instr.LOCAL_SET, 3)
-			f.Emit(instr.LOCAL_GET, 3).Emit(instr.REF_TEST, 1).Emit(instr.LOCAL_GET, 4).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 4)
+			f.Emit(instr.LOCAL_GET, 3).Emit(instr.REF_TEST, result).Emit(instr.LOCAL_GET, 4).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 4)
 			f.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(loop)
 			f.Bind(done).Emit(instr.LOCAL_GET, 4).Emit(instr.RETURN)
 			return f.MustBuild()
@@ -6365,14 +6366,32 @@ func TestWithThreshold(t *testing.T) {
 			{"i32 and i1", types.I32(3), types.I1(true)},
 		} {
 			for _, op := range []instr.Opcode{instr.I32_XOR, instr.I32_AND, instr.I32_OR, instr.I32_ADD} {
+				// A bitwise operation keeps the kind both operands share and
+				// gives mixed kinds an i32; an add always gives an i32. Type 0
+				// is the i32 and type 1 the first operand's.
+				result := uint64(0)
+				if op != instr.I32_ADD && tt.a.Type().Kind() == tt.b.Type().Kind() {
+					result = 1
+				}
 				b := instr.NewBuilder()
 				b.Emit(instr.CONST_GET, 1).Emit(instr.CONST_GET, 2).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
 				code, err := b.Assemble()
 				require.NoError(t, err, "%s %s", tt.name, instr.TypeOf(op).Mnemonic)
 				t.Logf("%s %s", tt.name, instr.TypeOf(op).Mnemonic)
-				compareNative(t, program.New(code,
-					program.WithConstants(count(op), tt.a, tt.b),
-					program.WithTypes(types.TypeI32(), tt.a.Type(), tt.b.Type())))
+				prog := program.New(code,
+					program.WithConstants(count(op, result), tt.a, tt.b),
+					program.WithTypes(types.TypeI32(), tt.a.Type(), tt.b.Type()))
+
+				// Every step's result passes the test, or the native count
+				// could match a threaded one of zero.
+				threaded := interp.MustNew(prog, interp.WithThreshold(-1))
+				require.NoError(t, threaded.Run(context.Background()))
+				got, err := threaded.Pop()
+				require.NoError(t, err)
+				require.Equal(t, types.I32(steps), got, "%s %s", tt.name, instr.TypeOf(op).Mnemonic)
+				require.NoError(t, threaded.Close())
+
+				compareNative(t, prog)
 			}
 		}
 	})
@@ -6488,6 +6507,78 @@ func TestWithThreshold(t *testing.T) {
 				fold(b, v.cast, 3)
 			}))
 		})
+	}
+
+	// The three shapes the optimizer fuses a cast across, on a representative
+	// hit and miss of a scalar, a struct that extends the target, and any: a
+	// type test and branch split from the cast, the fall-through, and the taken
+	// form. FuzzRefCastBranch holds their exact-execution matrix.
+	castForms := []struct {
+		name  string
+		build func(b *instr.Builder, k int, tail func(b *instr.Builder))
+	}{
+		{"split", func(b *instr.Builder, k int, tail func(b *instr.Builder)) {
+			hit, join := b.Label(), b.Label()
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, uint64(k)).BrIf(hit)
+			b.Emit(instr.I32_CONST, 99).Br(join)
+			b.Bind(hit).Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, uint64(k))
+			tail(b)
+			b.Bind(join)
+		}},
+		{"fall-through", func(b *instr.Builder, k int, tail func(b *instr.Builder)) {
+			miss, join := b.Label(), b.Label()
+			b.Emit(instr.LOCAL_GET, 0)
+			castOrBranch(b, uint64(k), miss)
+			tail(b)
+			b.Br(join)
+			b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 99).Bind(join)
+		}},
+		{"taken", func(b *instr.Builder, k int, tail func(b *instr.Builder)) {
+			hit, join := b.Label(), b.Label()
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.DUP).Emit(instr.REF_TEST, uint64(k)).BrIf(hit)
+			b.Emit(instr.DROP).Emit(instr.I32_CONST, 99).Br(join)
+			b.Bind(hit).Emit(instr.REF_CAST, uint64(k))
+			tail(b)
+			b.Bind(join)
+		}},
+	}
+	for _, form := range castForms {
+		for _, tt := range []struct {
+			value string
+			as    int
+		}{
+			{"inline i32", 2}, {"inline i32", 3},
+			{"inline i1", 0}, {"inline i1", 1},
+			{"wide heap i64", 3}, {"wide heap i64", 2},
+			{"heap f64 cell", 5}, {"heap f64 cell", 4},
+			{"null", 2}, {"string", 2},
+		} {
+			var v = castValues[0]
+			for _, c := range castValues {
+				if c.name == tt.value {
+					v = c
+				}
+			}
+			t.Run(fmt.Sprintf("a %s fused cast of %s as %s agrees natively with threaded", form.name, v.name, castNames[tt.as]), func(t *testing.T) {
+				testenv.MustHaveJIT(t)
+				requireNative(t, castProgram(t, v.load, v.value, func(b *instr.Builder) {
+					form.build(b, tt.as, func(b *instr.Builder) { fold(b, tt.as, 3) })
+				}))
+			})
+		}
+		for _, name := range []string{"a struct to its type", "a struct to a type it extends", "a struct to a type that extends it", "a string to a struct type"} {
+			c := castCases[slices.IndexFunc(castCases, func(c castCase) bool { return c.name == name })]
+			for _, target := range []types.Type{c.target, types.TypeAny()} {
+				c.target = target
+				t.Run(fmt.Sprintf("a %s fused cast of %s to %s agrees natively with threaded", form.name, name, target), func(t *testing.T) {
+					testenv.MustHaveJIT(t)
+					exits := compareNative(t, castProgramOf(t, c, func(b *instr.Builder) {
+						form.build(b, 6, func(b *instr.Builder) { b.Emit(instr.DROP).Emit(instr.I32_CONST, 1) })
+					}))
+					require.Zero(t, exits["deopt"])
+				})
+			}
+		}
 	}
 
 	t.Run("releases a stack-owned i32 cell after ref.cast unboxes it", func(t *testing.T) {
@@ -13001,11 +13092,14 @@ func TestInterpreter_Run(t *testing.T) {
 	cell := func(load func(b *instr.Builder)) func(b *instr.Builder) {
 		return func(b *instr.Builder) { load(b); b.Emit(instr.REF_NEW) }
 	}
+	// constants are the string loads read and the i1 the inline i1 load reads:
+	// no opcode pushes an i1 itself.
+	constants := []types.Value{types.String("x"), types.I1(true)}
 	loads := []struct {
 		name string
 		load func(b *instr.Builder)
 	}{
-		{"inline i1", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1) }},
+		{"inline i1", func(b *instr.Builder) { b.Emit(instr.CONST_GET, 1) }},
 		{"inline i32", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }},
 		{"inline i64", func(b *instr.Builder) { b.Emit(instr.I64_CONST, 9) }},
 		{"wide i64", func(b *instr.Builder) { b.Emit(instr.I64_CONST, 1<<60|5) }},
@@ -13030,7 +13124,7 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, err)
 		vm := interp.MustNew(program.New(insts,
 			program.WithLocals(types.TypeI32(), types.TypeI32()),
-			program.WithConstants(types.String("x")),
+			program.WithConstants(constants...),
 			program.WithTypes(all...)), opts...)
 		defer vm.Close()
 		require.NoError(t, vm.Run(context.Background()))
@@ -13096,7 +13190,7 @@ func TestInterpreter_Run(t *testing.T) {
 						b.Emit(instr.REF_CAST, uint64(k))
 						insts, err := b.Assemble()
 						require.NoError(t, err)
-						vm := interp.MustNew(program.New(insts, program.WithConstants(types.String("x")), program.WithTypes(all...)), opts...)
+						vm := interp.MustNew(program.New(insts, program.WithConstants(constants...), program.WithTypes(all...)), opts...)
 						defer vm.Close()
 						return vm.Run(context.Background())
 					}
@@ -17854,10 +17948,6 @@ func FuzzRefCastBranch(f *testing.F) {
 				}
 				require.NoError(t, vm.Close())
 			}
-		}
-		testenv.MustHaveJIT(t)
-		for _, prog := range []*program.Program{split, fall, taken} {
-			compareNative(t, prog)
 		}
 	})
 }

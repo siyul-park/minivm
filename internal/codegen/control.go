@@ -81,27 +81,6 @@ func branchTail(state *state, cond jen.Code, pops int, body []jen.Code) []jen.Co
 	})
 }
 
-// absorb lowers the steps after the br_if being lowered onto its edges.
-func (s *state) absorb(tail pattern) error {
-	offset, base := s.offset, s.offset+width(instr.BR_IF)
-	for _, current := range tail {
-		absorbed, at := &s.fall, base+s.fall.width
-		if current.taken {
-			absorbed, at = &s.take, s.take.width
-		}
-		s.offset = at
-		result, err := s.lower(step{match: current, kind: instr.KindAny})
-		if err != nil {
-			return err
-		}
-		absorbed.compile = append(absorbed.compile, result.compile...)
-		absorbed.body = append(absorbed.body, result.body...)
-		absorbed.width += width(current.op)
-	}
-	s.offset = offset
-	return nil
-}
-
 func nop() jen.Code {
 	return jen.Func().Params(jen.Id("c").Op("*").Id("threader")).Params(jen.Func().Params(jen.Id("i").Op("*").Id("Interpreter"))).Block(jen.Id("skip").Op(":=").Lit(0),
 		jen.For(jen.Op("!").Id("c").Dot("exact").Op("&&").Id("c").Dot("ip").Op("+").Id("skip").Op("<").Id("len").Call(jen.Id("c").Dot("code")).Op("&&").Id("instr").Dot("Opcode").Call(jen.Id("c").Dot("code").Index(jen.Id("c").Dot("ip").Op("+").Id("skip"))).Op("==").Id("instr").Dot("NOP")).Block(jen.Id("skip").Op("++")),
