@@ -1406,13 +1406,6 @@ func castOwned(t *testing.T, load func(b *instr.Builder), cast int) {
 	}))
 }
 
-// castOrBranch emits the cast of the stack's top to the type at index, which
-// branches to miss with the operand untouched when the test fails.
-func castOrBranch(b *instr.Builder, index uint64, miss instr.Label) {
-	b.Emit(instr.DUP).Emit(instr.REF_TEST, index).Emit(instr.I32_EQZ).BrIf(miss)
-	b.Emit(instr.REF_CAST, index)
-}
-
 // castCall compares a call of a function that adds its two any arguments as
 // i64 behind a ref.test branch and joins a guest call on every miss, for the
 // operands a and b push; constant 2 is the string "x". The callee is a guest

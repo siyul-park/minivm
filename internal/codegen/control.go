@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/dave/jennifer/jen"
 	"github.com/siyul-park/minivm/instr"
@@ -15,9 +16,9 @@ func brIf(state *state, current step) (value, error) {
 		body := []jen.Code{
 			underflow(1),
 		}
-		condition := jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Dot("I32").Call().Op("!=").Lit(0)
+		cond := jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Dot("I32").Call().Op("!=").Lit(0)
 		compile = append(compile, jen.Id("c").Dot("ip").Op("+=").Lit(width(current.op)))
-		compile = append(compile, branchTail(state, condition, 1, body)...)
+		compile = append(compile, branchTail(state, cond, 1, body)...)
 		return value{op: current.op, head: current.op, handler: threaderFunc(compile...)}, nil
 	}
 	if len(state.stack) == 0 {
@@ -35,17 +36,70 @@ func brIf(state *state, current step) (value, error) {
 	if consumer.raw == nil {
 		return value{}, fmt.Errorf("%s has no branch condition", instr.TypeOf(consumer.op).Mnemonic)
 	}
-	condition := consumer.raw
+	cond := consumer.raw
 	if consumer.op == instr.I32_CONST {
-		condition = jen.Add(condition).Op("!=").Lit(0)
+		cond = jen.Add(cond).Op("!=").Lit(0)
 	}
 	compile := append([]jen.Code(nil), consumer.compile...)
 	body := append([]jen.Code(nil), consumer.check...)
 	body = append(body, consumer.body...)
 	compile = append(compile, jen.Id("c").Dot("ip").Op("+=").Lit(width(consumer.head)))
-	compile = append(compile, branchTail(state, condition, 0, body)...)
+	compile = append(compile, branchTail(state, cond, 0, body)...)
 	state.stack = nil
 	return value{op: current.op, head: consumer.head, compile: compile}, nil
+}
+
+// branchTail ends a handler with its br_if. Each edge runs the steps it absorbed, then moves the
+// frame: the fall-through past the pattern, the taken edge to its target and past what the target
+// absorbed. A taken edge that does not move forward spends heat; when that parks the frame it
+// parks at the target and skips the absorbed steps, which the target runs when the frame resumes.
+func branchTail(state *state, cond jen.Code, pops int, body []jen.Code) []jen.Code {
+	base := state.offset + width(instr.BR_IF)
+	code := slices.Clone(body)
+	if pops > 0 {
+		code = append(code, jen.Id("i").Dot("sp").Op("-=").Lit(pops))
+	}
+	ip := func(delta int) []jen.Code {
+		return []jen.Code{
+			jen.Id("f").Op(":=").Id("i").Dot("fr"),
+			jen.Id("f").Dot("ip").Op("+=").Id("offset").Op("+").Lit(delta),
+		}
+	}
+	branch := func(path []jen.Code) []jen.Code {
+		taken := jen.If(cond).Block(append(slices.Clone(path), jen.Return())...)
+		return slices.Concat(code, []jen.Code{taken}, state.fall.body, []jen.Code{jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width)})
+	}
+	forward := slices.Concat(state.take.body, ip(base+state.take.width))
+	back := slices.Concat(ip(base), []jen.Code{spend(nil)})
+	if state.take.width > 0 {
+		back = append(back, jen.If(jen.Id("f").Dot("ip").Op("!=").Id("park")).Block(append(slices.Clone(state.take.body),
+			jen.Id("f").Dot("ip").Op("+=").Lit(state.take.width))...))
+	}
+	return slices.Concat(state.fall.compile, state.take.compile, []jen.Code{
+		jen.If(jen.Id("offset").Op("+").Lit(base).Op("<=").Lit(0)).Block(jen.Return(closure(branch(back)...))),
+		jen.Return(closure(branch(forward)...)),
+	})
+}
+
+// absorb lowers the steps after the br_if being lowered onto its edges.
+func (s *state) absorb(tail pattern) error {
+	offset, base := s.offset, s.offset+width(instr.BR_IF)
+	for _, current := range tail {
+		absorbed, at := &s.fall, base+s.fall.width
+		if current.taken {
+			absorbed, at = &s.take, s.take.width
+		}
+		s.offset = at
+		result, err := s.lower(step{match: current, kind: instr.KindAny})
+		if err != nil {
+			return err
+		}
+		absorbed.compile = append(absorbed.compile, result.compile...)
+		absorbed.body = append(absorbed.body, result.body...)
+		absorbed.width += width(current.op)
+	}
+	s.offset = offset
+	return nil
 }
 
 func nop() jen.Code {

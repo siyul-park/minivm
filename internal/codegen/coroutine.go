@@ -112,10 +112,8 @@ func coroDone(state *state, current step) (value, error) {
 			jen.Default().Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
 		),
 	)
-	if feedsBranch(state, current) {
-		result := value{op: current.op, head: input.head, compile: compile, check: input.check, body: read, raw: jen.Id("done")}
-		state.stack = []value{result}
-		return result, nil
+	if pending(state, current) {
+		return pend(state, current, input, compile, read, jen.Id("done")), nil
 	}
 	if !input.resident && input.room {
 		body = append(body, overflowAt(input.at))

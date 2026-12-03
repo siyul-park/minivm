@@ -16,7 +16,7 @@ import (
 // test's hit block takes the tested value as a param and casts it, and the
 // first cast moves from the block both tests reach into the block the first
 // test reaches. Whether emission then fuses each branch is up to its blocks
-// (`emitter.fuses`).
+// (`emitter.keeps`).
 type SplitPass struct{}
 
 // conjunction is one branch the pass rewrites, by the head block that ends in

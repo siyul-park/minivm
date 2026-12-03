@@ -38,7 +38,7 @@ type emitter struct {
 	produced map[ssa.Value]bool
 	used     map[ssa.Value]int
 	refs     map[ssa.Value]types.Type
-	fused    map[ssa.Value]bool
+	kept     map[ssa.Value]bool
 
 	locals []types.Type
 	code   []instr.Instruction
@@ -737,16 +737,16 @@ func (e *emitter) walk() bool {
 	e.code, e.sources, e.fixes, e.needed = nil, nil, nil, ssa.NoValue
 	e.used, e.settled = map[ssa.Value]int{}, map[ssa.Value]bool{}
 	e.starts = make([]int, e.function.Len()+1)
-	e.fused = map[ssa.Value]bool{}
+	e.kept = map[ssa.Value]bool{}
 	for id := range e.function.Len() {
-		// Layout decided by fuses before homing grew, so a paired branch can
+		// Layout decided by keeps before homing grew, so a paired branch can
 		// have stopped fusing; one whose hit block layout placed elsewhere (the
 		// lowest unplaced block led there first) stays a branch.
-		if !e.fuses(id) {
+		if !e.keeps(id) {
 			continue
 		}
 		if term := e.terms[id]; e.after[id] == term.Edges[0].Block {
-			e.fused[term.Args[0]] = true
+			e.kept[term.Args[0]] = true
 		}
 	}
 	for _, id := range e.order {
@@ -873,7 +873,7 @@ func (e *emitter) following(id int, placed []bool) int {
 		return -1
 	}
 	next := term.Edges[1].Block
-	if e.fuses(id) {
+	if e.keeps(id) {
 		next = term.Edges[0].Block
 	} else if e.inverts(id) {
 		body := e.bodies[id]
@@ -1018,7 +1018,7 @@ func (e *emitter) close(id int) bool {
 		e.stack = e.stack[:len(e.stack)-len(moves)]
 		e.leave(id, edge.Block)
 	case ssa.TermBrIf, ssa.TermBrTable:
-		if term.Term == ssa.TermBrIf && e.fused[term.Args[0]] {
+		if term.Term == ssa.TermBrIf && e.kept[term.Args[0]] {
 			args := append(slices.Clone(term.Edges[0].Args), e.carried(id)...)
 			if v, ok := e.lifts(id); ok {
 				args = append(args, v)
@@ -1086,18 +1086,18 @@ func (e *emitter) close(id int) bool {
 	return true
 }
 
-// lifts returns the tested value a fused branch ending block id leaves on top
+// lifts returns the tested value a kept branch ending block id leaves on top
 // of what the block carries, for the cast of the hit block, when its edges carry no
 // args.
 func (e *emitter) lifts(id int) (ssa.Value, bool) {
 	term := e.terms[id]
-	if term.Term != ssa.TermBrIf || !e.fused[term.Args[0]] || len(term.Edges[0].Args) > 0 {
+	if term.Term != ssa.TermBrIf || !e.kept[term.Args[0]] || len(term.Edges[0].Args) > 0 {
 		return ssa.NoValue, false
 	}
-	return e.casts(id), true
+	return e.ops[id][len(e.ops[id])-1].Args[0], true
 }
 
-// fuses reports whether block id ends in a type test whose branch keeps the
+// keeps reports whether block id ends in a type test whose branch keeps the
 // tested value on the stack for the cast that opens the hit block, which only
 // this branch enters, to the tested type. Either the hit edge carries the value
 // on top of the args the miss edge carries, with or without the value itself,
@@ -1107,7 +1107,7 @@ func (e *emitter) lifts(id int) (ssa.Value, bool) {
 // carries what the hit edge does, and values loaded ahead of the cast would
 // bury it. The layout decides by it before homing grows, and the emission again
 // after, so a branch the layout paired with its hit block may emit unfused.
-func (e *emitter) fuses(id int) bool {
+func (e *emitter) keeps(id int) bool {
 	term, ops := e.terms[id], e.ops[id]
 	if term.Term != ssa.TermBrIf || len(term.Edges) != 2 || len(ops) == 0 {
 		return false
@@ -1234,7 +1234,7 @@ func (e *emitter) consumer(id, root int) (int, []ssa.Value) {
 // elided reports whether the walk emits nothing for operation: a value it
 // rematerializes at each use, or one nothing reads.
 func (e *emitter) elided(operation ssa.Operation) bool {
-	if operation.Op == ssa.OpRefTest && e.fused[operation.Results[0]] {
+	if operation.Op == ssa.OpRefTest && e.kept[operation.Results[0]] {
 		return true
 	}
 	return (operation.Op == ssa.OpConst || operation.Op == ssa.OpLoad) && (e.remat[operation.Results[0]] || e.uses[operation.Results[0]] == 0)

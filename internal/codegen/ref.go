@@ -81,13 +81,11 @@ func consume(state *state, current step) (value, error) {
 			body = append(body, overflowAt(input.at))
 		}
 		body = append(body, input.body...)
-		condition := jen.Add(input.boxed).Op("==").Qual(typesPkg, "BoxedNull")
-		if feedsBranch(state, current) {
-			result := value{op: current.op, head: input.head, compile: compile, check: input.check, body: input.body, raw: condition}
-			state.stack = []value{result}
-			return result, nil
+		cond := jen.Add(input.boxed).Op("==").Qual(typesPkg, "BoxedNull")
+		if pending(state, current) {
+			return pend(state, current, input, compile, input.body, cond), nil
 		}
-		body = append(body, settle(state, input, jen.Qual(typesPkg, "BoxI1").Call(condition))...)
+		body = append(body, settle(state, input, jen.Qual(typesPkg, "BoxI1").Call(cond))...)
 	}
 	return conclude(state, current, input, compile, body), nil
 }
@@ -150,19 +148,16 @@ func refTest(state *state, current step) (value, error) {
 	if err != nil {
 		return value{}, err
 	}
-	if !feedsBranch(state, current) {
+	if !pending(state, current) {
 		return value{}, fmt.Errorf("%s fuses only into a branch", instr.TypeOf(current.op).Mnemonic)
 	}
-	state.typ = jen.Id("typ")
 	compile := slices.Concat(input.compile, []jen.Code{
 		u16("idx", adjust(jen.Id("start"), state.offset)),
-		jen.If(jen.Id("idx").Op(">=").Id("len").Call(jen.Id("c").Dot("types"))).Block(reject(state.label)),
+		jen.If(jen.Id("idx").Op(">=").Id("len").Call(jen.Id("c").Dot("types"))).Block(reject()),
 		jen.Id("typ").Op(":=").Id("c").Dot("types").Index(jen.Id("idx")),
 	})
 	body := slices.Concat(input.body, []jen.Code{jen.Id("val").Op(":=").Add(input.boxed)}, test())
-	result := value{op: current.op, head: input.head, compile: compile, check: input.check, body: body, raw: jen.Id("cond").Dot("Bool").Call()}
-	state.stack = []value{result}
-	return result, nil
+	return pend(state, current, input, compile, body, jen.Id("cond").Dot("Bool").Call()), nil
 }
 
 // refCast lowers ref.cast: it traps unless the operand is of the type, and
@@ -172,23 +167,17 @@ func refTest(state *state, current step) (value, error) {
 // decided the cast already: it only unboxes, using the type that test bound, and leaves the frame
 // to its edge.
 func refCast(state *state, current step) (value, error) {
-	unboxed := func(typ jen.Code) jen.Code {
-		return jen.Id("unboxed").Op(":=").Add(typ).Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef")
-	}
-	run := []jen.Code{
-		jen.Id("val").Op(":=").Add(top(1)),
-		cast(replace, jen.Panic(jen.Id("ErrTypeMismatch"))),
-	}
 	if !state.standalone {
-		if state.typ == nil {
-			return value{}, fmt.Errorf("%s needs the type an earlier ref.test bound", instr.TypeOf(current.op).Mnemonic)
-		}
 		body := jen.If(jen.Id("unboxed").Op("&&").Add(top(1)).Dot("Kind").Call().Op("==").Qual(typesPkg, "KindRef")).Block(
 			jen.Id("addr").Op(":=").Add(top(1)).Dot("Ref").Call(),
 			jen.Id("ref").Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id("addr")),
 			cell(replace),
 		)
-		return value{op: current.op, head: current.op, compile: []jen.Code{unboxed(state.typ)}, body: []jen.Code{body}}, nil
+		return value{op: current.op, compile: []jen.Code{unboxed(jen.Id("typ"))}, body: []jen.Code{body}}, nil
+	}
+	run := []jen.Code{
+		jen.Id("val").Op(":=").Add(top(1)),
+		cast(replace, jen.Panic(jen.Id("ErrTypeMismatch"))),
 	}
 	return value{op: current.op, head: current.op, handler: typeAt(
 		jen.Id("typ").Op(":=").Id("c").Dot("types").Index(jen.Id("idx")),
@@ -202,10 +191,15 @@ func castCallouts() []jen.Code {
 	return []jen.Code{
 		callout("testCallout", append(test(), jen.Return(jen.Id("cond")))...),
 		callout("castCallout",
-			jen.Id("unboxed").Op(":=").Id("typ").Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef"),
+			unboxed(jen.Id("typ")),
 			cast(hit, jen.Panic(jen.Id("ErrTypeMismatch"))),
 			jen.Return(jen.Id("val"))),
 	}
+}
+
+// unboxed declares whether a cast to typ yields a scalar value rather than a reference.
+func unboxed(typ jen.Code) jen.Code {
+	return jen.Id("unboxed").Op(":=").Add(typ).Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef")
 }
 
 // callout lowers the JIT's serve of a cast operation as a function of the

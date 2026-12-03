@@ -29,7 +29,7 @@ func arithmetic(state *state, current step) (value, error) {
 	if len(state.stack) > 0 {
 		head = state.stack[0].head
 	}
-	if !state.standalone && state.offset+width(current.op) < state.width {
+	if pending(state, current) {
 		result := value{op: current.op, head: head}
 		state.stack = append(state.stack, result)
 		return result, nil
@@ -87,7 +87,7 @@ func numeric(consumer instr.Opcode, inputs []value, state *state, conditional bo
 			operands = append(operands, unbox(kind, jen.Id("i").Dot("sp").Op("-").Lit(index)))
 		}
 	}
-	boxed := consumer == instr.I32_XOR || consumer == instr.I32_AND || consumer == instr.I32_OR
+	boxed := bitwise(consumer)
 	for _, source := range inputs {
 		if boxed {
 			operands = append(operands, source.boxed)
@@ -184,36 +184,9 @@ func trapping(consumer instr.Opcode, inputs []value, kind instr.Kind) ([]jen.Cod
 	return compile, nil
 }
 
-// branchTail ends a handler with its br_if. Each edge runs the steps it absorbed, then moves the
-// frame: the fall-through past the pattern, the taken edge to its target and past what the target
-// absorbed. A taken edge that does not move forward spends heat; when that parks the frame it
-// parks at the target and skips the absorbed steps, which the target runs when the frame resumes.
-func branchTail(state *state, condition jen.Code, pops int, body []jen.Code) []jen.Code {
-	base := state.offset + width(instr.BR_IF)
-	code := slices.Clone(body)
-	if pops > 0 {
-		code = append(code, jen.Id("i").Dot("sp").Op("-=").Lit(pops))
-	}
-	ip := func(delta int) []jen.Code {
-		return []jen.Code{
-			jen.Id("f").Op(":=").Id("i").Dot("fr"),
-			jen.Id("f").Dot("ip").Op("+=").Id("offset").Op("+").Lit(delta),
-		}
-	}
-	branch := func(path []jen.Code) []jen.Code {
-		taken := jen.If(condition).Block(append(slices.Clone(path), jen.Return())...)
-		return slices.Concat(code, []jen.Code{taken}, state.fall.body, []jen.Code{jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width)})
-	}
-	forward := slices.Concat(state.take.body, ip(base+state.take.width))
-	back := slices.Concat(ip(base), []jen.Code{spend(nil)})
-	if state.take.width > 0 {
-		back = append(back, jen.If(jen.Id("f").Dot("ip").Op("!=").Id("park")).Block(append(slices.Clone(state.take.body),
-			jen.Id("f").Dot("ip").Op("+=").Lit(state.take.width))...))
-	}
-	return slices.Concat(state.fall.compile, state.take.compile, []jen.Code{
-		jen.If(jen.Id("offset").Op("+").Lit(base).Op("<=").Lit(0)).Block(jen.Return(closure(branch(back)...))),
-		jen.Return(closure(branch(forward)...)),
-	})
+// bitwise reports whether op is an i32 logical operation, which takes its operands as boxed words.
+func bitwise(op instr.Opcode) bool {
+	return op == instr.I32_XOR || op == instr.I32_AND || op == instr.I32_OR
 }
 
 func arity(op instr.Opcode) (int, bool) {
@@ -240,7 +213,7 @@ func compute(op instr.Opcode, operands ...jen.Code) jen.Code {
 	binary := func(name string, value jen.Code) jen.Code {
 		return jen.Qual(typesPkg, name).Call(value)
 	}
-	bitwise := func(lhs, rhs jen.Code, operator string) jen.Code {
+	masked := func(operator string) jen.Code {
 		return jen.Qual(typesPkg, "Bitwise").Call(lhs, rhs, jen.Uint64().Call(lhs).Op(operator).Uint64().Call(rhs))
 	}
 	compare := func(value jen.Code) jen.Code {
@@ -268,11 +241,11 @@ func compute(op instr.Opcode, operands ...jen.Code) jen.Code {
 	case instr.I32_SHR_U:
 		return binary("BoxI32", jen.Int32().Call(jen.Uint32().Call(lhs).Op(">>").Parens(jen.Add(rhs).Op("&").Lit(0x1f))))
 	case instr.I32_XOR:
-		return bitwise(lhs, rhs, "^")
+		return masked("^")
 	case instr.I32_OR:
-		return bitwise(lhs, rhs, "|")
+		return masked("|")
 	case instr.I32_AND:
-		return bitwise(lhs, rhs, "&")
+		return masked("&")
 	case instr.I32_ROTL:
 		return binary("BoxI32", jen.Int32().Call(jen.Qual("math/bits", "RotateLeft32").Call(jen.Uint32().Call(lhs), jen.Int().Call(rhs))))
 	case instr.I32_ROTR:

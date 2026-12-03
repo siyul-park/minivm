@@ -13,6 +13,7 @@ func validateCatalog(patterns []pattern) error {
 		if len(pattern) == 0 {
 			return fmt.Errorf("empty fusion pattern")
 		}
+		branch := pattern.branch()
 		for index, current := range pattern {
 			if !instr.Valid(current.op) {
 				return fmt.Errorf("unsupported opcode %d", current.op)
@@ -23,11 +24,14 @@ func validateCatalog(patterns []pattern) error {
 					return fmt.Errorf("%s has variable-width operands", typ.Mnemonic)
 				}
 			}
-			if current.taken && (pattern.branch() < 0 || pattern.branch() >= index) {
+			if current.taken && (branch < 0 || branch >= index) {
 				return fmt.Errorf("%s is taken without a branch before it", typ.Mnemonic)
 			}
-			if current.same < 0 || current.same > index || current.same > 0 && !slices.Equal(instr.TypeOf(pattern[index-current.same].op).Widths, []int{2}) {
+			if current.same < 0 || current.same > 0 && (current.same >= index || !slices.Equal(instr.TypeOf(pattern[index-current.same].op).Widths, []int{2})) {
 				return fmt.Errorf("%s repeats no earlier u16 immediate", typ.Mnemonic)
+			}
+			if current.same > 0 && (branch < 0 || branch >= index || pattern[index-current.same].op != instr.REF_TEST) {
+				return fmt.Errorf("%s repeats the immediate of no ref.test before its branch", typ.Mnemonic)
 			}
 			if current.typ != nil || current.exclude {
 				if current.typ == nil {
@@ -50,7 +54,7 @@ func validateCatalog(patterns []pattern) error {
 				return fmt.Errorf("ambiguous fusion patterns %s and %s", otherKey, key)
 			}
 		}
-		if _, _, err := compose(pattern, pattern.width(), ""); err != nil {
+		if _, _, err := compose(pattern); err != nil {
 			return fmt.Errorf("unsupported fusion %s: %w", key, err)
 		}
 		seen[key] = pattern

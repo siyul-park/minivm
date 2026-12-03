@@ -36,13 +36,12 @@ A pattern step after a `br_if` sits on one of its edges. The fall-through edge c
 | taken | after the offset is read, at `start` + width through the `br_if` + offset: bounds, opcode, immediate | the target + the bytes absorbed there |
 
 - Each edge runs the steps it absorbed, then moves the frame. The edge without an absorbed step moves exactly as the unfused `br_if` does.
-- A taken step reads no immediate of its own: it takes the type the earlier step it repeats bound.
 - A taken edge spends heat when its target is at or before the handler's first instruction, as a standalone `br_if` does when its target is not past it. A target inside the pattern's own head steps would differ in heat accounting only.
 - When that spend parks the frame, it parks at the target and the absorbed steps are skipped, so the parked IP is the one unfused execution parks at and the target runs its standalone handler on resume.
 - A mismatch at the target `MUST` return nil and mutate nothing; the instructions then thread unfused.
 - Absorbing is safe because absorbed offsets stay threaded: a jump from elsewhere into an absorbed `ref.cast` runs its standalone handler.
 - `dup` + `ref.test` omit the retain and release that cancel. The edge without the cast leaves the operand untouched; the edge with it leaves the cast operand, unboxed as standalone `ref.cast` does.
-- `ref.test` is true exactly when `ref.cast` of its type would not trap, so an absorbed `ref.cast` cannot fail and emits only the unboxing of a scalar target's heap cell: no second type check and no trap.
+- An absorbed `ref.cast` follows a passed `ref.test` of its type (`instruction-set.md`, `REF_TEST`), so it cannot fail and emits only the unboxing of a scalar target's heap cell: no second type check and no trap.
 
 ## Trap offsets
 

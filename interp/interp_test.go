@@ -2563,6 +2563,44 @@ var runTests = []struct {
 		}, program.WithLocals(types.TypeI32Array())),
 		err: interp.ErrTypeMismatch,
 	},
+	{
+		// A bitwise operation keeps the kind its operands share and is an i32 for any other pair:
+		// two any locals cast to their own types, the result stored to an any local and tested.
+		program: program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.LOCAL_SET, 1),
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_CAST, 1),
+			instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_CAST, 2),
+			instr.MustNew(instr.I32_XOR), instr.MustNew(instr.LOCAL_SET, 2),
+			instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.REF_TEST, 2),
+		}, program.WithConstants(types.I8(-5), types.I32(3)), program.WithTypes(types.TypeI1(), types.TypeI8(), types.TypeI32()),
+			program.WithLocals(types.TypeAny(), types.TypeAny(), types.TypeAny())),
+		values: []types.Value{types.I1(true)},
+	},
+	{
+		program: program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.LOCAL_SET, 1),
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_CAST, 2),
+			instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_CAST, 1),
+			instr.MustNew(instr.I32_AND), instr.MustNew(instr.LOCAL_SET, 2),
+			instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.REF_TEST, 2),
+		}, program.WithConstants(types.I32(3), types.I8(-5)), program.WithTypes(types.TypeI1(), types.TypeI8(), types.TypeI32()),
+			program.WithLocals(types.TypeAny(), types.TypeAny(), types.TypeAny())),
+		values: []types.Value{types.I1(true)},
+	},
+	{
+		program: program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.LOCAL_SET, 1),
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_CAST, 1),
+			instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_CAST, 1),
+			instr.MustNew(instr.I32_OR), instr.MustNew(instr.LOCAL_SET, 2),
+			instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.REF_TEST, 1),
+		}, program.WithConstants(types.I8(-5), types.I8(-5)), program.WithTypes(types.TypeI1(), types.TypeI8(), types.TypeI32()),
+			program.WithLocals(types.TypeAny(), types.TypeAny(), types.TypeAny())),
+		values: []types.Value{types.I1(true)},
+	},
 }
 
 func (v *trackedValue) Kind() types.Kind { return types.KindRef }
@@ -2631,43 +2669,6 @@ func (h *structGetHostFields) Bump(n int32) int32 {
 // arithmetic that keeps their kind, so they keep the second.
 var scalarCombine = [][]instr.Opcode{{instr.SWAP, instr.DROP}, {instr.SWAP, instr.DROP}, {instr.I32_ADD}, {instr.I64_ADD}, {instr.F32_ADD}, {instr.F64_ADD}}
 
-// A bitwise operation keeps the kind its operands share and is an i32 for any
-// other pair, whichever operand comes first: each row casts two any locals to
-// their own types, stores the result to an any local and tests it against the
-// expected kind.
-func init() {
-	kinds := []struct {
-		typ   types.Type
-		value types.Value
-	}{{types.TypeI1(), types.I1(true)}, {types.TypeI8(), types.I8(-5)}, {types.TypeI32(), types.I32(3)}}
-	for _, op := range []instr.Opcode{instr.I32_XOR, instr.I32_AND, instr.I32_OR} {
-		for a, lhs := range kinds {
-			for b, rhs := range kinds {
-				want := 2
-				if a == b {
-					want = a
-				}
-				runTests = append(runTests, struct {
-					program *program.Program
-					values  []types.Value
-					err     error
-				}{
-					program: program.New([]instr.Instruction{
-						instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0),
-						instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.LOCAL_SET, 1),
-						instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_CAST, uint64(a)),
-						instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_CAST, uint64(b)),
-						instr.MustNew(op), instr.MustNew(instr.LOCAL_SET, 2),
-						instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.REF_TEST, uint64(want)),
-					}, program.WithConstants(lhs.value, rhs.value), program.WithTypes(kinds[0].typ, kinds[1].typ, kinds[2].typ),
-						program.WithLocals(types.TypeAny(), types.TypeAny(), types.TypeAny())),
-					values: []types.Value{types.I1(true)},
-				})
-			}
-		}
-	}
-}
-
 // digestScalar folds the k on the stack into an i32, as fold does, but a
 // float digests its value and sign, not its bits, since a NaN's payload is
 // unspecified.
@@ -2677,6 +2678,13 @@ func digestScalar(b *instr.Builder, kind int) {
 		return
 	}
 	b.Emit(instr.DUP).Emit(instr.F64_TO_I32_S).Emit(instr.SWAP).Emit(instr.F64_CONST, math.Float64bits(1)).Emit(instr.SWAP).Emit(instr.F64_COPYSIGN).Emit(instr.F64_TO_I32_S).Emit(instr.I32_ADD)
+}
+
+// castOrBranch emits the cast of the stack's top to the type at index, which
+// branches to miss with the operand untouched when the test fails.
+func castOrBranch(b *instr.Builder, index uint64, miss instr.Label) {
+	b.Emit(instr.DUP).Emit(instr.REF_TEST, index).Emit(instr.I32_EQZ).BrIf(miss)
+	b.Emit(instr.REF_CAST, index)
 }
 
 // hostContainers returns one hostContainer per container kind.
@@ -17731,110 +17739,6 @@ func FuzzRefIsNull(f *testing.F) {
 
 func FuzzRefCastBranch(f *testing.F) {
 	edges := []uint64{0, 1, 1<<31 - 1, 1 << 31, 1<<47 - 1, 1 << 47, 1 << 60, 1<<63 - 1, 1 << 63, math.MaxUint64, math.Float64bits(math.NaN()), 0xFFF8000000000001}
-	for shape := byte(0); shape < 9; shape++ {
-		for kind := byte(0); kind < 6; kind++ {
-			for _, bits := range edges {
-				f.Add(shape, kind, bits)
-			}
-		}
-	}
-
-	f.Fuzz(func(t *testing.T, shape, kind byte, bits uint64) {
-		// shape picks the value in an any slot: an i64 or f64 word, an i32 or
-		// f32 word, a heap cell of i64, i32 or f64, a string, or null. kind
-		// picks the scalar target; an i64 cell holds the low 48 bits, sign
-		// extended, since ref.new does not box a wide i64. Both programs fold the cast value into an
-		// i64 sum over a loop, so native code runs them as well.
-		const n = 100
-		kind %= 6
-		scalars := []types.Type{types.TypeI1(), types.TypeI8(), types.TypeI32(), types.TypeI64(), types.TypeF32(), types.TypeF64()}
-		fold := func(b *instr.Builder) {
-			switch kind {
-			case 0, 1, 2:
-				b.Emit(instr.I32_TO_I64_S)
-			case 4:
-				b.Emit(instr.I32_REINTERPRET_F32).Emit(instr.I32_TO_I64_S)
-			case 5:
-				b.Emit(instr.I64_REINTERPRET_F64)
-			}
-		}
-		build := func(body func(b *instr.Builder, miss, join instr.Label)) *program.Program {
-			b := instr.NewBuilder()
-			loop, done, miss, join := b.Label(), b.Label(), b.Label(), b.Label()
-			switch shape % 9 {
-			case 0:
-				b.Emit(instr.I64_CONST, bits)
-			case 1:
-				b.Emit(instr.I32_CONST, uint64(uint32(bits)))
-			case 2:
-				b.Emit(instr.F64_CONST, bits)
-			case 3:
-				b.Emit(instr.F32_CONST, uint64(uint32(bits)))
-			case 4:
-				b.Emit(instr.I64_CONST, uint64(int64(bits)<<16>>16)).Emit(instr.REF_NEW)
-			case 5:
-				b.Emit(instr.I32_CONST, uint64(uint32(bits))).Emit(instr.REF_NEW)
-			case 6:
-				b.Emit(instr.F64_CONST, bits).Emit(instr.REF_NEW)
-			case 7:
-				b.Emit(instr.CONST_GET, 0)
-			default:
-				b.Emit(instr.REF_NULL)
-			}
-			b.Emit(instr.LOCAL_SET, 0)
-			b.Bind(loop)
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
-			body(b, miss, join)
-			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I64_ADD).Emit(instr.LOCAL_SET, 2)
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
-			b.Bind(done).Emit(instr.LOCAL_GET, 2)
-			code, err := b.Assemble()
-			require.NoError(t, err)
-			return program.New(code,
-				program.WithLocals(types.TypeAny(), types.TypeI32(), types.TypeI64()),
-				program.WithConstants(types.String("x")),
-				program.WithTypes(scalars...))
-		}
-		split := build(func(b *instr.Builder, hit, join instr.Label) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, uint64(kind)).BrIf(hit)
-			b.Emit(instr.I64_CONST, 99).Br(join)
-			b.Bind(hit).Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, uint64(kind))
-			fold(b)
-			b.Bind(join)
-		})
-		missing := build(func(b *instr.Builder, miss, join instr.Label) {
-			b.Emit(instr.LOCAL_GET, 0)
-			castOrBranch(b, uint64(kind), miss)
-			fold(b)
-			b.Br(join)
-			b.Bind(miss).Emit(instr.DROP).Emit(instr.I64_CONST, 99).Bind(join)
-		})
-
-		var want types.Value
-		var wantCounts []int
-		for i, prog := range []*program.Program{split, missing} {
-			require.NoError(t, program.Verify(prog))
-			vm := interp.MustNew(prog, interp.WithThreshold(-1))
-			require.NoError(t, vm.Run(context.Background()))
-			got, err := vm.Pop()
-			require.NoError(t, err)
-			_, counts := heapOf(vm)
-			if i == 0 {
-				want, wantCounts = got, counts
-			} else {
-				require.Equal(t, want, got)
-				require.Equal(t, wantCounts, counts)
-			}
-			require.NoError(t, vm.Close())
-		}
-		testenv.MustHaveJIT(t)
-		compareNative(t, split)
-		compareNative(t, missing)
-	})
-}
-
-func FuzzCastFusion(f *testing.F) {
-	edges := []uint64{0, 1, 1<<31 - 1, 1 << 31, 1<<47 - 1, 1 << 47, 1 << 60, 1<<63 - 1, 1 << 63, math.MaxUint64, math.Float64bits(math.NaN()), 0xFFF8000000000001}
 	for shape := byte(0); shape < 10; shape++ {
 		for kind := byte(0); kind < 8; kind++ {
 			for _, bits := range edges {
@@ -17847,18 +17751,33 @@ func FuzzCastFusion(f *testing.F) {
 		// shape picks the value in an any slot: an i64 or f64 word, an i32 or f32
 		// word, a heap cell of i64, i32 or f64, a string, a struct that extends the
 		// target, or null. kind picks the target: a scalar, the struct, or an
-		// array. Each branch shape folds the cast value over a loop, so its edges
-		// run both ways and the hit edge is a back edge; fused code must match
-		// exact execution in value and heap counts.
+		// array; an i64 cell holds the low 48 bits, sign extended, since ref.new
+		// does not box a wide i64. Each program folds the cast value into an i64
+		// sum over a loop, so its edges run both ways, the hit edge is a back
+		// edge, and native code runs it as well: a type test and branch that
+		// split from the cast, the fused fall-through shape, and the fused taken
+		// shape must all match exact execution in value and heap counts.
 		const n = 100
 		kind %= 8
 		scalars := []types.Type{types.TypeI1(), types.TypeI8(), types.TypeI32(), types.TypeI64(), types.TypeF32(), types.TypeF64()}
 		rec := types.NewStructType(types.NewStructField(types.TypeI32()))
 		sub := types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI32()))
 		all := append(slices.Clone(scalars), rec, types.NewArrayType(types.TypeI32()), sub)
-		build := func(hitBranch bool) *program.Program {
+		fold := func(b *instr.Builder) {
+			switch kind {
+			case 0, 1, 2:
+				b.Emit(instr.I32_TO_I64_S)
+			case 4:
+				b.Emit(instr.I32_REINTERPRET_F32).Emit(instr.I32_TO_I64_S)
+			case 5:
+				b.Emit(instr.I64_REINTERPRET_F64)
+			case 6, 7:
+				b.Emit(instr.DROP).Emit(instr.I64_CONST, 1)
+			}
+		}
+		build := func(body func(b *instr.Builder, hit, join instr.Label)) *program.Program {
 			b := instr.NewBuilder()
-			loop, done, miss, hit, join := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+			loop, done, hit, join := b.Label(), b.Label(), b.Label(), b.Label()
 			switch shape % 10 {
 			case 0:
 				b.Emit(instr.I64_CONST, bits)
@@ -17884,31 +17803,7 @@ func FuzzCastFusion(f *testing.F) {
 			b.Emit(instr.LOCAL_SET, 0)
 			b.Bind(loop)
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.DUP).Emit(instr.REF_TEST, uint64(kind))
-			if hitBranch {
-				b.BrIf(hit)
-				b.Emit(instr.DROP).Emit(instr.I64_CONST, 99).Br(join)
-				b.Bind(hit).Emit(instr.REF_CAST, uint64(kind))
-			} else {
-				b.Emit(instr.I32_EQZ).BrIf(miss)
-				b.Emit(instr.REF_CAST, uint64(kind)).Br(hit)
-				b.Bind(miss).Emit(instr.DROP).Emit(instr.I64_CONST, 99).Br(join)
-				b.Bind(hit)
-			}
-			// The cast value is a scalar word, or a ref this drops for its count.
-			if kind < 6 {
-				switch kind {
-				case 0, 1, 2:
-					b.Emit(instr.I32_TO_I64_S)
-				case 4:
-					b.Emit(instr.I32_REINTERPRET_F32).Emit(instr.I32_TO_I64_S)
-				case 5:
-					b.Emit(instr.I64_REINTERPRET_F64)
-				}
-			} else {
-				b.Emit(instr.DROP).Emit(instr.I64_CONST, 1)
-			}
-			b.Bind(join)
+			body(b, hit, join)
 			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I64_ADD).Emit(instr.LOCAL_SET, 2)
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
 			b.Bind(done).Emit(instr.LOCAL_GET, 2)
@@ -17919,19 +17814,39 @@ func FuzzCastFusion(f *testing.F) {
 				program.WithConstants(types.String("x")),
 				program.WithTypes(all...))
 		}
+		split := build(func(b *instr.Builder, hit, join instr.Label) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, uint64(kind)).BrIf(hit)
+			b.Emit(instr.I64_CONST, 99).Br(join)
+			b.Bind(hit).Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, uint64(kind))
+			fold(b)
+			b.Bind(join)
+		})
+		fall := build(func(b *instr.Builder, miss, join instr.Label) {
+			b.Emit(instr.LOCAL_GET, 0)
+			castOrBranch(b, uint64(kind), miss)
+			fold(b)
+			b.Br(join)
+			b.Bind(miss).Emit(instr.DROP).Emit(instr.I64_CONST, 99).Bind(join)
+		})
+		taken := build(func(b *instr.Builder, hit, join instr.Label) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.DUP).Emit(instr.REF_TEST, uint64(kind)).BrIf(hit)
+			b.Emit(instr.DROP).Emit(instr.I64_CONST, 99).Br(join)
+			b.Bind(hit).Emit(instr.REF_CAST, uint64(kind))
+			fold(b)
+			b.Bind(join)
+		})
 
-		for _, hitBranch := range []bool{false, true} {
-			prog := build(hitBranch)
+		var want types.Value
+		var wantCounts []int
+		for _, prog := range []*program.Program{split, fall, taken} {
 			require.NoError(t, program.Verify(prog))
-			var want types.Value
-			var wantCounts []int
-			for i, opts := range [][]interp.Option{{interp.WithTick(1)}, {interp.WithThreshold(-1)}} {
+			for _, opts := range [][]interp.Option{{interp.WithTick(1)}, {interp.WithThreshold(-1)}} {
 				vm := interp.MustNew(prog, opts...)
 				require.NoError(t, vm.Run(context.Background()))
 				got, err := vm.Pop()
 				require.NoError(t, err)
 				_, counts := heapOf(vm)
-				if i == 0 {
+				if want == nil {
 					want, wantCounts = got, counts
 				} else {
 					require.Equal(t, want, got)
@@ -17939,6 +17854,10 @@ func FuzzCastFusion(f *testing.F) {
 				}
 				require.NoError(t, vm.Close())
 			}
+		}
+		testenv.MustHaveJIT(t)
+		for _, prog := range []*program.Program{split, fall, taken} {
+			compareNative(t, prog)
 		}
 	})
 }

@@ -133,11 +133,9 @@ func foldBlocks(function *ssa.Function, collapsing bool) (next *ssa.Function, ch
 		for i, edge := range term.Edges {
 			incoming[edge.Block] = append(incoming[edge.Block], rebuilt.Edges[i].Args)
 		}
-		if collapsing {
-			if swapped, ok := affirm(constants, compares, tests, rebuilt); ok {
-				changed = true
-				rebuilt = swapped
-			}
+		if swapped, ok := affirm(constants, compares, tests, rebuilt); ok {
+			changed = true
+			rebuilt = swapped
 		}
 		r.builder.Term(id, rebuilt)
 	}

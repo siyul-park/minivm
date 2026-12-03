@@ -22,15 +22,15 @@ func call(state *state, current step) (value, error) {
 	compile := append([]jen.Code(nil), callee.compile...)
 	compile = append(compile,
 		jen.Id("addr").Op(":=").Add(callee.boxed).Dot("Ref").Call(),
-		jen.If(jen.Id("addr").Op("<").Lit(0).Op("||").Id("addr").Op(">=").Id("c").Dot("heap").Dot("Len").Call()).Block(reject(state.label)),
+		jen.If(jen.Id("addr").Op("<").Lit(0).Op("||").Id("addr").Op(">=").Id("c").Dot("heap").Dot("Len").Call()).Block(reject()),
 	)
 	switch current.op {
 	case instr.CALL:
-		compile = append(compile, dispatch(false, state.label, state.width))
+		compile = append(compile, dispatch(false, state.width))
 	case instr.RETURN_CALL:
-		compile = append(compile, dispatch(true, state.label, state.width))
+		compile = append(compile, dispatch(true, state.width))
 	case instr.CLOSURE_NEW:
-		compile = append(compile, closureNew(state.label, state.width))
+		compile = append(compile, closureNew(state.width))
 	default:
 		return value{}, fmt.Errorf("unsupported call opcode %s", instr.TypeOf(current.op).Mnemonic)
 	}
@@ -130,17 +130,17 @@ func dynamicCall(op instr.Opcode) ([]jen.Code, error) {
 	return body, nil
 }
 
-func dispatch(tail bool, label string, advance int) jen.Code {
+func dispatch(tail bool, advance int) jen.Code {
 	return jen.Switch(jen.Id("fn").Op(":=").Id("c").Dot("heap").Dot("At").Call(jen.Id("addr")).Assert(jen.Type())).Block(
-		jen.Case(jen.Op("*").Qual(typesPkg, "Function")).Block(callDirect(tail, label, advance)...),
-		jen.Case(jen.Op("*").Qual(typesPkg, "Closure")).Block(callClosure(tail, label, advance)...),
+		jen.Case(jen.Op("*").Qual(typesPkg, "Function")).Block(callDirect(tail, advance)...),
+		jen.Case(jen.Op("*").Qual(typesPkg, "Closure")).Block(callClosure(tail, advance)...),
 		jen.Case(jen.Op("*").Id("HostFunction")).Block(callHost(tail, advance)...),
-		jen.Default().Block(reject(label)),
+		jen.Default().Block(reject()),
 	)
 }
 
-func callDirect(tail bool, label string, advance int) []jen.Code {
-	guard := jen.If(jen.Id("addr").Op("<").Len(jen.Id("c").Dot("coros")).Op("&&").Id("c").Dot("coros").Index(jen.Id("addr"))).Block(reject(label))
+func callDirect(tail bool, advance int) []jen.Code {
+	guard := jen.If(jen.Id("addr").Op("<").Len(jen.Id("c").Dot("coros")).Op("&&").Id("c").Dot("coros").Index(jen.Id("addr"))).Block(reject())
 	callee := target{code: jen.Id("addr"), addr: jen.Id("addr"), upvals: jen.Nil(), ref: jen.Id("addr")}
 	if tail {
 		return append([]jen.Code{guard}, reuseFrame(callee, jen.Id("fn").Dot("Typ"), jen.Len(jen.Id("fn").Dot("Locals")), advance)...)
@@ -148,11 +148,11 @@ func callDirect(tail bool, label string, advance int) []jen.Code {
 	return append([]jen.Code{guard}, enterFrame(callee, jen.Id("fn").Dot("Typ"), jen.Len(jen.Id("fn").Dot("Locals")), advance, true)...)
 }
 
-func callClosure(tail bool, label string, advance int) []jen.Code {
+func callClosure(tail bool, advance int) []jen.Code {
 	preflight := []jen.Code{
 		jen.Id("tmpl").Op(",").Id("ok").Op(":=").Id("c").Dot("heap").Dot("At").Call(jen.Id("int").Call(jen.Id("fn").Dot("Fn"))).Assert(jen.Op("*").Qual(typesPkg, "Function")),
-		jen.If(jen.Op("!").Id("ok")).Block(reject(label)),
-		jen.If(jen.Int().Parens(jen.Id("fn").Dot("Fn")).Op("<").Len(jen.Id("c").Dot("coros")).Op("&&").Id("c").Dot("coros").Index(jen.Id("fn").Dot("Fn"))).Block(reject(label)),
+		jen.If(jen.Op("!").Id("ok")).Block(reject()),
+		jen.If(jen.Int().Parens(jen.Id("fn").Dot("Fn")).Op("<").Len(jen.Id("c").Dot("coros")).Op("&&").Id("c").Dot("coros").Index(jen.Id("fn").Dot("Fn"))).Block(reject()),
 	}
 	callee := target{code: jen.Id("fn").Dot("Fn"), addr: jen.Int().Parens(jen.Id("fn").Dot("Fn")), upvals: jen.Id("fn").Dot("Upvals"), ref: jen.Id("addr")}
 	if tail {
@@ -391,14 +391,14 @@ func invoke(targetSlots, advance int, tail bool) []jen.Code {
 	return body
 }
 
-func closureNew(label string, advance int) jen.Code {
+func closureNew(advance int) jen.Code {
 	return jen.Switch(jen.Id("fn").Op(":=").Id("c").Dot("heap").Dot("At").Call(jen.Id("addr")).Assert(jen.Type())).Block(
 		jen.Case(jen.Op("*").Qual(typesPkg, "Function")).Block(
 			jen.Id("captures").Op(":=").Len(jen.Id("fn").Dot("Captures")),
 			jen.Id("c").Dot("ip").Op("+=").Lit(3),
 			jen.Return(closure(allocClosure(0, true, advance)...)),
 		),
-		jen.Default().Block(reject(label)),
+		jen.Default().Block(reject()),
 	)
 }
 

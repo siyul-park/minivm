@@ -13,7 +13,7 @@ import (
 
 // match is one pattern step. A step after a br_if sits on its fall-through edge, or on its taken
 // edge when taken: there it runs at the branch target instead of the next instruction. A step
-// with same repeats the u16 immediate of the earlier step at that index, which is never the head.
+// with same repeats the u16 immediate of the ref.test same steps before it, never the head.
 type match struct {
 	op      instr.Opcode
 	typ     reflect.Type
@@ -49,11 +49,6 @@ var families = []family{
 // an array.get/struct.get container's shape at threading time: a local slot,
 // a module global, or a closure's captured upvalue.
 var slotSources = []instr.Opcode{instr.LOCAL_GET, instr.GLOBAL_GET, instr.UPVAL_GET}
-
-// until is the bytes in sequence before step n.
-func (p pattern) until(n int) int {
-	return p[:n].width()
-}
 
 // width is the bytes the pattern spans in sequence: every step off the taken edge.
 func (p pattern) width() int {
@@ -122,8 +117,8 @@ func catalog() []pattern {
 		seq(op(instr.DUP), op(instr.DROP)),
 		seq(op(instr.DUP), op(instr.REF_IS_NULL)),
 		seq(op(instr.DUP), op(instr.REF_IS_NULL), op(instr.BR_IF)),
-		seq(op(instr.DUP), op(instr.REF_TEST), op(instr.I32_EQZ), op(instr.BR_IF), onFall(instr.REF_CAST, 3)),
-		seq(op(instr.DUP), op(instr.REF_TEST), op(instr.BR_IF), onTaken(instr.REF_CAST, 2)),
+		seq(op(instr.DUP), op(instr.REF_TEST), op(instr.I32_EQZ), op(instr.BR_IF), pattern{{op: instr.REF_CAST, same: 3}}),
+		seq(op(instr.DUP), op(instr.REF_TEST), op(instr.BR_IF), pattern{{op: instr.REF_CAST, taken: true, same: 2}}),
 		seq(op(instr.CONST_GET), op(instr.CALL)),
 		seq(op(instr.CONST_GET), op(instr.RETURN_CALL)),
 		seq(op(instr.CONST_GET), op(instr.CLOSURE_NEW)),
@@ -334,18 +329,6 @@ func seq(parts ...pattern) pattern {
 
 func op(code instr.Opcode) pattern {
 	return pattern{{op: code}}
-}
-
-// onFall matches code on the fall-through edge of the pattern's br_if, repeating the immediate of
-// the step same before it.
-func onFall(code instr.Opcode, same int) pattern {
-	return pattern{{op: code, same: same}}
-}
-
-// onTaken matches code at the target of the pattern's br_if, repeating the immediate of the step
-// same before it.
-func onTaken(code instr.Opcode, same int) pattern {
-	return pattern{{op: code, taken: true, same: same}}
 }
 
 func constant[T types.Value]() pattern {
