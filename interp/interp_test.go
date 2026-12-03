@@ -6464,6 +6464,7 @@ func TestWithThreshold(t *testing.T) {
 			{"inline i32", 2}, {"inline i32", 3},
 			{"inline i1", 0}, {"inline i1", 1},
 			{"wide heap i64", 3}, {"wide heap i64", 2},
+			{"heap f64 cell", 5}, {"heap f64 cell", 4},
 			{"null", 2}, {"string", 2},
 		} {
 			var v = castValues[0]
@@ -13222,7 +13223,7 @@ func TestInterpreter_Run(t *testing.T) {
 			const n = 1 << 23
 			b := instr.NewBuilder()
 			start, head, done := b.Label(), b.Label(), b.Label()
-			b.Emit(instr.I32_CONST, 7).Br(start)
+			b.Emit(instr.LOCAL_GET, 0).Br(start)
 			b.Bind(head).Emit(instr.REF_CAST, 2)
 			b.Bind(start)
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
@@ -13231,11 +13232,15 @@ func TestInterpreter_Run(t *testing.T) {
 			b.Bind(done).Emit(instr.DROP).Emit(instr.LOCAL_GET, 1)
 			insts, err := b.Assemble()
 			require.NoError(t, err)
-			prog := program.New(insts, program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithTypes(all...))
+			prog := program.New(insts, program.WithLocals(types.TypeAny(), types.TypeI32()), program.WithTypes(all...))
 
 			profiler := prof.New()
 			vm := interp.MustNew(prog, interp.WithProfiler(profiler))
 			defer vm.Close()
+			// The first iteration takes a reference: a host i32 cell in local 0.
+			addr, err := vm.Alloc(types.I32(7))
+			require.NoError(t, err)
+			require.NoError(t, vm.SetLocal(0, types.BoxRef(addr)))
 			require.NoError(t, vm.Run(context.Background()))
 			vm.Flush()
 			require.Positive(t, nativeEntries(profiler))
@@ -16654,7 +16659,7 @@ func TestInterpreter_Store(t *testing.T) {
 		source := &trackedValue{}
 		sourceAddr, err := i.Alloc(source)
 		require.NoError(t, err)
-		targetAddr, err := i.Alloc(types.I32(5))
+		targetAddr, err := i.Alloc(types.TypedArray[int32]{5})
 		require.NoError(t, err)
 
 		for _, ref := range []types.Value{types.BoxRef(sourceAddr), types.Ref(sourceAddr)} {
@@ -16662,7 +16667,7 @@ func TestInterpreter_Store(t *testing.T) {
 			require.Equal(t, 0, source.closed)
 			v, err := i.Load(targetAddr)
 			require.NoError(t, err)
-			require.Equal(t, types.I32(5), v)
+			require.Equal(t, types.TypedArray[int32]{5}, v)
 		}
 	})
 
@@ -16673,27 +16678,27 @@ func TestInterpreter_Store(t *testing.T) {
 		source := &trackedValue{}
 		_, err := i.Alloc(source)
 		require.NoError(t, err)
-		targetAddr, err := i.Alloc(types.I32(5))
+		targetAddr, err := i.Alloc(types.TypedArray[int32]{5})
 		require.NoError(t, err)
 
 		require.ErrorIs(t, i.Store(targetAddr, source), interp.ErrTypeMismatch)
 		require.Equal(t, 0, source.closed)
 		v, err := i.Load(targetAddr)
 		require.NoError(t, err)
-		require.Equal(t, types.I32(5), v)
+		require.Equal(t, types.TypedArray[int32]{5}, v)
 	})
 
 	t.Run("rejects invalid ref", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		defer i.Close()
 
-		addr, err := i.Alloc(types.I32(5))
+		addr, err := i.Alloc(types.TypedArray[int32]{5})
 		require.NoError(t, err)
 		for _, ref := range []types.Value{types.Ref(9999), types.BoxRef(9999)} {
 			require.ErrorIs(t, i.Store(addr, ref), interp.ErrSegmentationFault)
 			v, err := i.Load(addr)
 			require.NoError(t, err)
-			require.Equal(t, types.I32(5), v)
+			require.Equal(t, types.TypedArray[int32]{5}, v)
 		}
 	})
 
@@ -16710,7 +16715,7 @@ func TestInterpreter_Store(t *testing.T) {
 			{"i32 array to f64 array", types.TypedArray[int32]{1}, types.TypedArray[float64]{1}},
 			{"map type to map type", types.NewMap(nil, types.NewMapType(types.TypeString(), types.TypeI32()), 0), types.NewMap(nil, types.NewMapType(types.TypeString(), types.TypeF64()), 0)},
 			{"string to scalar", types.String("s"), types.I32(1)},
-			{"scalar to string", types.I32(1), types.String("s")},
+			{"array to string", types.TypedArray[int32]{1}, types.String("s")},
 			{"string is immutable", types.String("a"), types.String("b")},
 		}
 		for _, tc := range cases {
@@ -17659,7 +17664,7 @@ func FuzzRefIsNull(f *testing.F) {
 
 func FuzzRefCastBranch(f *testing.F) {
 	edges := []uint64{0, 1, 1<<31 - 1, 1 << 31, 1<<47 - 1, 1 << 47, 1 << 60, 1<<63 - 1, 1 << 63, math.MaxUint64, math.Float64bits(math.NaN()), 0xFFF8000000000001}
-	for shape := byte(0); shape < 8; shape++ {
+	for shape := byte(0); shape < 11; shape++ {
 		for kind := byte(0); kind < 8; kind++ {
 			for _, bits := range edges {
 				f.Add(shape, kind, bits)
@@ -17669,7 +17674,8 @@ func FuzzRefCastBranch(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, shape, kind byte, bits uint64) {
 		// shape picks the value in an any slot: an i64 or f64 word, an i32 or f32
-		// word, a wide i64's heap cell, a string, a struct that extends the
+		// word, a heap cell of a wide i64, a narrow i64, an i32 or an f64 that the
+		// host allocates into local 0, a string, a struct that extends the
 		// target, or null. kind picks the target: a scalar, the struct, or an
 		// array. Each program folds the cast value into an i64
 		// sum over a loop, so its edges run both ways, the hit edge is a back
@@ -17694,10 +17700,19 @@ func FuzzRefCastBranch(f *testing.F) {
 				b.Emit(instr.DROP).Emit(instr.I64_CONST, 1)
 			}
 		}
+		var cell types.Value
+		switch shape % 11 {
+		case 5:
+			cell = types.I64(int64(bits) << 16 >> 16)
+		case 6:
+			cell = types.I32(int32(uint32(bits)))
+		case 7:
+			cell = types.F64(math.Float64frombits(bits))
+		}
 		build := func(body func(b *instr.Builder, hit, join instr.Label)) *program.Program {
 			b := instr.NewBuilder()
 			loop, done, hit, join := b.Label(), b.Label(), b.Label(), b.Label()
-			switch shape % 8 {
+			switch shape % 11 {
 			case 0:
 				b.Emit(instr.I64_CONST, bits)
 			case 1:
@@ -17708,14 +17723,16 @@ func FuzzRefCastBranch(f *testing.F) {
 				b.Emit(instr.F32_CONST, uint64(uint32(bits)))
 			case 4:
 				b.Emit(instr.I64_CONST, bits&^(1<<63)|1<<62)
-			case 5:
+			case 8:
 				b.Emit(instr.CONST_GET, 0)
-			case 6:
+			case 9:
 				b.Emit(instr.STRUCT_NEW_DEFAULT, 8)
-			default:
+			case 10:
 				b.Emit(instr.REF_NULL)
 			}
-			b.Emit(instr.LOCAL_SET, 0)
+			if cell == nil {
+				b.Emit(instr.LOCAL_SET, 0)
+			}
 			b.Bind(loop)
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
 			body(b, hit, join)
@@ -17757,6 +17774,11 @@ func FuzzRefCastBranch(f *testing.F) {
 			require.NoError(t, program.Verify(prog))
 			for _, opts := range [][]interp.Option{{interp.WithTick(1)}, {interp.WithThreshold(-1)}} {
 				vm := interp.MustNew(prog, opts...)
+				if cell != nil {
+					addr, err := vm.Alloc(cell)
+					require.NoError(t, err)
+					require.NoError(t, vm.SetLocal(0, types.BoxRef(addr)))
+				}
 				require.NoError(t, vm.Run(context.Background()))
 				got, err := vm.Pop()
 				require.NoError(t, err)

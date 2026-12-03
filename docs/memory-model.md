@@ -103,7 +103,7 @@ A walk over a map (`Range`, `map.keys`, `map.iter`) yields entries in insertion 
 
 ## Representation
 
-A heap object keeps its Go representation type for its lifetime and, for a struct, array, or map, its declared type (`Type().Equals`). A scalar cell and a `String` are immutable. `Interpreter.Store` returns `ErrTypeMismatch` for a value that would change the slot's representation and for any target that is a scalar cell or a `String`. Optimizer guards on a shape rely on this. A value borrowed by `Load` keeps it too: a host changes a container only through its methods, while it holds a counted reference.
+A heap object keeps its Go representation type for its lifetime and, for a struct, array, or map, its declared type (`Type().Equals`). A scalar cell, a `String`, a `Function`, a `Closure`, and a coroutine are immutable: `Interpreter.Store` returns `ErrTypeMismatch` for any of them as the target, and for a value that would change another slot's representation. A map keys a string by its cell, and native code reads a scalar cell once and keeps its value raw, so neither may change under an alias. Optimizer guards on a shape rely on this. A value borrowed by `Load` keeps it too: a host changes a container only through its methods, while it holds a counted reference.
 
 A finalizer (`io.Closer.Close`) runs as host code with the VM mid-instruction: it `MUST NOT` write a local or a global (`SetLocal`, `SetGlobal`, and a call of a VM function return `ErrHostCall`), since optimized code holds both across a release.
 
