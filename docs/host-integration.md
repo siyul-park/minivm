@@ -11,7 +11,7 @@ Use the first layer that fits; descend only for the stated need.
 | Order | Layer | APIs | Use |
 |---|---|---|---|
 | 1 | Codec | `Registry`, `Interpreter.Marshal`, `Interpreter.Unmarshal` | Go values and funcs in either direction; the default path |
-| 2 | Host function | `HostFunction`, `NewHostFunction`, `types.Boxed` | hot paths and calls that need no conversion |
+| 2 | Host function | `HostFunction`, `NewHostFunction`, `Interpreter.Invoke`, `Interpreter.Resume`, `types.Boxed` | hot paths and calls that need no conversion |
 | 3 | Manual refs | `Alloc`, `Retain`, `Release`, `Load`, `Store` | holding refs across calls |
 
 Runnable examples for each layer are in `interp/example_test.go`.
@@ -23,7 +23,8 @@ Runnable examples for each layer are in `interp/example_test.go`.
 | Direction | Go | VM |
 |---|---|---|
 | `Marshal` | func | `HostFunction`; a `context.Context` first param is the active `Run` context and is not a VM param; a trailing `error` result is not a VM result |
-| `Unmarshal` | VM function | typed Go func, called through `invoke` |
+| `Unmarshal` | VM function | typed Go func, called through `Invoke` |
+| `Unmarshal` | coroutine, or `MAP_ITER` / `STRING_ITER` iterator | `iter.Seq[V]`: yields the current value while not done, then each value `Resume` produces; a failed resume or conversion panics |
 
 A `Marshal`ed func becomes callable by `Alloc` then `SetGlobal`, or as a program constant.
 
@@ -68,6 +69,8 @@ An unmarshalled Go func returns a failed call as its trailing `error`. A func ty
 | `PopBoxed` | transfers the stack ref to the caller |
 | `SetGlobal` / `SetLocal` | transfer a different ref to the slot and release the replaced ref; `SetLocal` inside a host function or a finalizer is `ErrHostCall`, since the optimizer assumes only a call writes a caller local, and `SetGlobal` inside a finalizer is too |
 | `Global` / `Local` / `Const` | borrow; the slot keeps its ref |
+| `Invoke` | borrows `fn`; transfers `params`, released with the stack or on refusal; transfers the returns to the caller |
+| `Resume` | borrows `coro`; transfers `in`, released with the stack or on refusal; transfers `value` to the caller |
 
 A value from `Marshal` owns the refs of its fields until the VM takes it. The caller `MUST` hand it to `Push`, `Alloc`, or `Store`, or drop it with `Alloc` then `Release`. Values with no refs, such as scalars, strings, slices, maps, and funcs, need nothing.
 
@@ -93,9 +96,27 @@ A value's `Close` (`io.Closer`) runs when the VM frees the value, from an instru
 
 A non-nil error ends the call and is raised as a VM trap with code `TrapCodeHostError`. A guest `try` region covering the call catches it as an `Error` value whose `Frames` are those an uncaught error would report. An uncaught error ends `Run` with a `*RuntimeError` that wraps it, so `errors.Is` finds the host error.
 
-Calling a Go func bound to a VM function from inside a host function runs the VM function nested on the same interpreter. The nested call sees the host function's arguments and results untouched, uses the stack above them, and takes the context the Go func receives. A trap or cancellation in the nested call returns as the Go func's error, its frames the VM function's above the host function's caller's, and the interpreter returns to the state the host function saw. The hook and the profiler see only the VM function's instructions. The host function decides whether to return that error: if it does, the outer call raises it as above. A nested call cannot yield: coroutines do not cross the host boundary. Inside a finalizer the call is `ErrHostCall` (see `Close` above).
+## Guest Calls
 
-`ErrInterpreterBusy` is returned only when `Run` is active and no host function is running, for example from another goroutine or a hook.
+`Invoke` calls a VM function, closure, or host function; `Resume` continues a coroutine, or advances a `MAP_ITER` or `STRING_ITER` iterator, as `RESUME` does. A Go func bound to a VM function calls `Invoke`, and an `iter.Seq` bound to a coroutine calls `Resume`.
+
+```go
+func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params ...types.Boxed) ([]types.Boxed, error)
+func (i *Interpreter) Resume(ctx context.Context, coro, in types.Boxed) (value types.Boxed, done bool, err error)
+```
+
+| Caller | Runs |
+|---|---|
+| outside `Run` | as the root of a `Run` |
+| inside a host function | nested on the same interpreter, above the host function's arguments and results |
+| inside a finalizer | refused with `ErrHostCall` (see `Close` above) |
+| during `Run`, outside a host function | refused with `ErrInterpreterBusy`, for example from another goroutine or a hook |
+
+`Resume` delivers `in` as the result of the pending `YIELD` and returns the next yielded value; `done` reports that the coroutine returned, and `value` is then its return. A coroutine function called through `Invoke` runs to its first `YIELD` and returns the handle. A done or running coroutine and a value that is not one are the errors `RESUME` traps with.
+
+A trap, throw, cancellation, or fuel exhaustion returns as the error, its frames the guest's above those of the host function's caller, if any, and the interpreter returns to the state the caller saw. A coroutine whose activation the error unwinds is done. The hook and the profiler see only VM function instructions. A host function that receives a nested call's error decides whether to return it: if it does, the outer call raises it as above.
+
+A host `MAY` resume a coroutine, but a coroutine cannot suspend across a host frame: `YIELD` suspends only the activation that executes it.
 
 ## Boxed Values
 

@@ -65,7 +65,7 @@ dbg.BreakIf(0, 10, func(vm *interp.Interpreter) bool { return vm.Len() > 0 })
 
 | Method | Result |
 |---|---|
-| `Func()` | current function; `0` = top-level |
+| `Func()` | current function; `0` = top-level, `-1` = the frame `Invoke` or `Resume` enters through |
 | `IP()` | next bytecode offset |
 | `Opcode()` | opcode at `IP()` |
 | `FP()` | active frame count |
