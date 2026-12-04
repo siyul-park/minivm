@@ -13,16 +13,20 @@ import (
 )
 
 func TestState_PC(t *testing.T) {
-	testenv.MustHaveArch(t, "arm64")
-	ctx, err := jit.NewContext(4096)
-	require.NoError(t, err)
-	body := exit(1, jit.TrapBridge)
-	address := link(t, body...)
+	t.Run("reports the resume address only while suspended", func(t *testing.T) {
+		testenv.MustHaveArch(t, "arm64")
+		ctx, err := jit.NewContext(4096)
+		require.NoError(t, err)
+		body := exit(1, jit.TrapBridge)
+		address := link(t, body...)
 
-	require.Equal(t, jit.TrapBridge, jit.Enter(address, ctx))
+		require.Equal(t, jit.TrapBridge, jit.Enter(address, ctx))
+		// link's two-row frame setup, then body ending in the stub's BLR.
+		require.Equal(t, address+uintptr(4*(2+len(body))), ctx.PC())
 
-	// link's two-row frame setup, then body ending in the stub's BLR.
-	require.Equal(t, address+uintptr(4*(2+len(body))), ctx.PC())
+		require.Equal(t, jit.TrapReturn, jit.Resume(ctx))
+		require.PanicsWithValue(t, "jit: no activation is suspended", func() { ctx.PC() })
+	})
 }
 
 func TestState_Exited(t *testing.T) {

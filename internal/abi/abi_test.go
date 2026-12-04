@@ -76,9 +76,14 @@ func TestAssign(t *testing.T) {
 			slices.Concat(
 				[]uintptr{0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120},
 				[]uintptr{128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248}), []uintptr{}, true},
+		{"full float results", reflect.FuncOf([]reflect.Type{reflect.TypeFor[float64]()},
+			repeat(reflect.TypeFor[float64](), 16), false), []uintptr{128},
+			[]uintptr{128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248}, true},
 		{"17 int params", reflect.FuncOf(repeat(reflect.TypeFor[int](), 17), nil, false), nil, nil, false},
 		{"17 float params", reflect.FuncOf(repeat(reflect.TypeFor[float64](), 17), nil, false), nil, nil, false},
 		{"17 int results", reflect.FuncOf(nil, repeat(reflect.TypeFor[int](), 17), false), nil, nil, false},
+		{"17 float results", reflect.FuncOf([]reflect.Type{reflect.TypeFor[int]()},
+			repeat(reflect.TypeFor[float64](), 17), false), nil, nil, false},
 		{"string", reflect.TypeFor[func(string)](), nil, nil, false},
 		{"slice", reflect.TypeFor[func([]int)](), nil, nil, false},
 		{"pointer", reflect.TypeFor[func(*int)](), nil, nil, false},
@@ -98,6 +103,9 @@ func TestAssign(t *testing.T) {
 			if ok {
 				require.Equal(t, tc.params, params)
 				require.Equal(t, tc.results, results)
+			} else {
+				require.Nil(t, params)
+				require.Nil(t, results)
 			}
 		})
 	}

@@ -15205,19 +15205,20 @@ func TestInterpreter_Run(t *testing.T) {
 			{name: "fused"},
 			{name: "generic", opts: []interp.Option{interp.WithTick(1)}},
 		} {
-			calls := 0
+			var callIPs []int
+			getHost := instr.MustNew(instr.CONST_GET, 0)
 			hostFn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-				func(_ *interp.Interpreter, _ []types.Boxed) ([]types.Boxed, error) {
-					calls++
+				func(vm *interp.Interpreter, _ []types.Boxed) ([]types.Boxed, error) {
+					callIPs = append(callIPs, vm.IP())
 					return []types.Boxed{types.BoxI32(7)}, nil
 				})
 			prog := program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.RETURN_CALL),
+				getHost, instr.MustNew(instr.RETURN_CALL),
 			}, program.WithConstants(hostFn))
 			i := interp.MustNew(prog, tt.opts...)
 
 			require.NoError(t, i.Run(context.Background()), tt.name)
-			require.Equal(t, 1, calls, tt.name)
+			require.Equal(t, []int{len(getHost)}, callIPs, tt.name)
 			got, err := i.PopBoxed()
 			require.NoError(t, err, tt.name)
 			require.Equal(t, types.BoxI32(7), got, tt.name)
@@ -16403,6 +16404,32 @@ func TestInterpreter_Run(t *testing.T) {
 		code, err := b.Assemble()
 		require.NoError(t, err)
 		requireNative(t, program.New(code, program.WithConstants(mix), program.WithLocals(types.TypeI32(), types.TypeI32())))
+	})
+
+	t.Run("a served host call preserves a live float and returns mixed results", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		setup := interp.MustNew(program.New(nil))
+		defer setup.Close()
+		fn, err := interp.NewRegistry().Marshal(setup, func(n int32) (float64, int32) {
+			return float64(n) + 0.5, n + 1
+		})
+		require.NoError(t, err)
+
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 64).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		b.Emit(instr.LOCAL_SET, 0).Emit(instr.F64_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithConstants(fn), program.WithLocals(types.TypeI32(), types.TypeF64()))
+
+		want := compareHost(t, prog, hostRun{})
+		require.NoError(t, want.err)
+		require.Equal(t, types.F64(2048), want.value)
 	})
 
 	t.Run("a host function calling a VM function that calls it back runs the same natively", func(t *testing.T) {

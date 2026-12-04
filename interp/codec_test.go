@@ -873,6 +873,31 @@ func TestRegistry_Marshal(t *testing.T) {
 		}
 	})
 
+	t.Run("a scalar func runs only after every argument converts", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
+		defer i.Close()
+		calls := 0
+		fn, err := interp.NewRegistry().Marshal(i, func(a int32, b int8) int32 {
+			calls++
+			return a + int32(b)
+		})
+		require.NoError(t, err)
+		host := fn.(*interp.HostFunction)
+
+		got, err := host.Fn(i, []types.Boxed{types.BoxI32(9)})
+		require.ErrorIs(t, err, interp.ErrTypeMismatch)
+		require.Empty(t, got)
+		got, err = host.Fn(i, []types.Boxed{types.BoxI32(9), types.BoxI32(128)})
+		require.EqualError(t, err, "function param 1: value overflow: 128 overflows int8")
+		require.Empty(t, got)
+		require.Zero(t, calls)
+
+		got, err = host.Fn(i, []types.Boxed{types.BoxI32(10), types.BoxI32(-128)})
+		require.NoError(t, err)
+		require.Equal(t, []types.Boxed{types.BoxI32(-118)}, got)
+		require.Equal(t, 1, calls)
+	})
+
 	t.Run("a scalar func call allocates nothing", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
