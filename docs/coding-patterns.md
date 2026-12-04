@@ -59,6 +59,7 @@ Function structure should make meaningful behavior reusable and readable, not me
 - A helper MUST be extracted only to remove semantic duplication, name reusable behavior or policy, isolate an abstraction level, or serve as a function value.
 - A private helper SHOULD have at least two callers.
 - A simple single-use wrapper SHOULD be inlined unless its name expresses a real policy or mechanic; complex one-use mechanics require review rather than mechanical removal.
+- A single-use helper MAY stay extracted for consistency and readability only when it is at the same abstraction level as the other functions its caller calls and its contract is already refined enough to be reused unchanged.
 - Methods SHOULD express receiver-owned behavior; package functions SHOULD express construction or behavior with no natural receiver.
 - One function MUST stay at one abstraction level.
 - Declarations MUST be ordered for reading: callers before callees, related symbols adjacent, and cohesive implementations together.
