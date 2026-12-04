@@ -15197,6 +15197,34 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("host tail call from the module runs the host function once", func(t *testing.T) {
+		for _, tt := range []struct {
+			name string
+			opts []interp.Option
+		}{
+			{name: "fused"},
+			{name: "generic", opts: []interp.Option{interp.WithTick(1)}},
+		} {
+			calls := 0
+			hostFn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+				func(_ *interp.Interpreter, _ []types.Boxed) ([]types.Boxed, error) {
+					calls++
+					return []types.Boxed{types.BoxI32(7)}, nil
+				})
+			prog := program.New([]instr.Instruction{
+				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.RETURN_CALL),
+			}, program.WithConstants(hostFn))
+			i := interp.MustNew(prog, tt.opts...)
+
+			require.NoError(t, i.Run(context.Background()), tt.name)
+			require.Equal(t, 1, calls, tt.name)
+			got, err := i.PopBoxed()
+			require.NoError(t, err, tt.name)
+			require.Equal(t, types.BoxI32(7), got, tt.name)
+			require.NoError(t, i.Close(), tt.name)
+		}
+	})
+
 	t.Run("generic host call can return the consumed callable ref", func(t *testing.T) {
 		hostFn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
 			func(i *interp.Interpreter, _ []types.Boxed) ([]types.Boxed, error) {

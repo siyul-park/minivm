@@ -386,14 +386,11 @@ func invoke(targetSlots, advance int, tail bool) []jen.Code {
 		jen.Id("i").Dot("sp").Op("+=").Add(adjust(jen.Id("returns").Op("-").Id("params"), -targetSlots)),
 		jen.Copy(jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp").Op("-").Id("returns").Op(":").Id("i").Dot("sp")), jen.Id("out")),
 	)
-	if tail {
-		if targetSlots == 1 {
-			body = append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(1))
-		} else {
-			body = append(body, jen.If(jen.Id("i").Dot("fp").Op(">").Lit(1)).Block(retire(nil)...))
-		}
-	} else {
-		body = append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(1))
+	body = append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(1))
+	// A fused tail CALL retires here, an unfused one in its handler's host
+	// case. The module frame never retires: it runs on past the CALL.
+	if tail && targetSlots != 1 {
+		body = append(body, jen.If(jen.Id("i").Dot("fp").Op(">").Lit(1)).Block(retire(nil)...))
 	}
 	return body
 }

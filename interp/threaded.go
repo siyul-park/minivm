@@ -76519,6 +76519,7 @@ func fuseConstGet213(c *threader, start int) func(*Interpreter) {
 				}
 				i.sp += v2 - v1
 				copy(i.stack[i.sp-v2:i.sp], v4)
+				i.fr.ip += 1
 				if i.fp > 1 {
 					v0 := i.fr
 					if i.sp < v0.returns {
