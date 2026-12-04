@@ -27,7 +27,7 @@ Runnable examples for each layer are in `interp/example_test.go`.
 
 A `Marshal`ed func becomes callable by `Alloc` then `SetGlobal`, or as a program constant.
 
-On arm64, a `Marshal`ed func whose params and results are all primitive scalars (`bool`, integers, floats) with no custom conversion is called through Go's register ABI without reflection; its only allocation is the result slice, plus a heap cell for each i64 result too wide to box. Any other call goes through `reflect.Value.Call`.
+On arm64, a `Marshal`ed func whose params and results are all primitive scalars (`bool`, integers, floats) with no custom conversion is called through Go's register ABI without reflection; it allocates nothing but a heap cell for each i64 result too wide to box. Any other call goes through `reflect.Value.Call`.
 
 The reflect path's per-call scratch (argument slots, argument list, result holders, decoder and encoder) is pooled and reused, and primitive params and results convert without boxing. A call still allocates for the reflected result, the result slice, and anything the conversion must build: string results, i64 results too wide to box, extra results, and slice, map, pointer, struct and function params. A `HostFunction` written directly skips the reflection and the conversion, so it is the cheaper layer on a path that calls per iteration; `benchmarks.md` owns the measured cost.
 

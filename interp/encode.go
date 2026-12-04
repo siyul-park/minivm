@@ -384,64 +384,11 @@ func marshalMap(t reflect.Type, mt *types.MapType, key, elem *conversion) Marsha
 // share it and may call it concurrently from separate goroutines: each call
 // takes its own frame from frames, and a nested call takes another.
 func (e *Encoder) wrap(fn reflect.Value, typ *types.FunctionType) *HostFunction {
+	if h := e.direct(fn, typ); h != nil {
+		return h
+	}
 	registry := e.registry
 	sig := fn.Type()
-	// A Go func whose params and results are all primitive Go kinds is called
-	// through the register ABI, without reflection: a conversion of any other
-	// kind may run user code, which would reach the interpreter while the
-	// registers are in use.
-	if params, results, ok := abi.Assign(sig); ok {
-		leaves := func(n int, at func(int) reflect.Type) []*conversion {
-			out := make([]*conversion, n)
-			for idx := range out {
-				c, err := registry.conversion(at(idx))
-				if err != nil || c.kind == reflect.Invalid {
-					return nil
-				}
-				out[idx] = c
-			}
-			return out
-		}
-		in, out := leaves(len(params), sig.In), leaves(len(results), sig.Out)
-		if in != nil && out != nil {
-			// A func value is pointer-shaped, so its interface data word is its funcval,
-			// which the closure keeps alive.
-			value := fn.Interface()
-			word := (*[2]unsafe.Pointer)(unsafe.Pointer(&value))[1]
-			return NewHostFunction(typ, func(i *Interpreter, args []types.Boxed) ([]types.Boxed, error) {
-				if len(args) != len(typ.Params) {
-					return nil, fmt.Errorf("%w: got %d params, want %d", ErrTypeMismatch, len(args), len(typ.Params))
-				}
-				s := &i.scratch
-				if i.closing > 0 {
-					s = &scratch{}
-				}
-				regs := unsafe.Pointer(&s.regs)
-				s.dec = Decoder{interp: i, registry: registry}
-				for idx, c := range in {
-					if err := slot(&s.dec, c, args[idx], unsafe.Add(regs, params[idx])); err != nil {
-						return nil, fmt.Errorf("function param %d: %w", idx, err)
-					}
-				}
-
-				abi.Call(word, &s.regs)
-
-				s.enc = Encoder{interp: i, registry: registry, owned: s.enc.owned[:0]}
-				s.results = slices.Grow(s.results[:0], len(out))[:len(out)]
-				returns := s.results
-				for idx, c := range out {
-					boxed, err := c.box(&s.enc, unsafe.Add(regs, results[idx]))
-					if err != nil {
-						s.enc.discard()
-						return nil, fmt.Errorf("function return %d: %w", idx, err)
-					}
-					returns[idx] = boxed
-				}
-				return returns, nil
-			})
-		}
-	}
-
 	frames := sync.Pool{New: func() any { return newCallFrame(sig) }}
 
 	return NewHostFunction(typ, func(i *Interpreter, params []types.Boxed) ([]types.Boxed, error) {
@@ -455,7 +402,7 @@ func (e *Encoder) wrap(fn reflect.Value, typ *types.FunctionType) *HostFunction 
 		}()
 
 		f.dec = Decoder{interp: i, registry: registry}
-		f.enc = Encoder{interp: i, registry: registry, owned: f.enc.owned[:0]}
+		f.enc.reset(i, registry)
 		dec, enc := &f.dec, &f.enc
 		at := 0
 		for idx := range f.in {
@@ -491,6 +438,69 @@ func (e *Encoder) wrap(fn reflect.Value, typ *types.FunctionType) *HostFunction 
 			boxed, err := enc.slot(out[idx], typ.Returns[idx], f.holders[idx])
 			if err != nil {
 				enc.discard()
+				return nil, fmt.Errorf("function return %d: %w", idx, err)
+			}
+			returns[idx] = boxed
+		}
+		return returns, nil
+	})
+}
+
+// direct is wrap for a Go func whose params and results are all primitive Go
+// kinds, called through the register ABI without reflection; nil for any
+// other func. A conversion of any other kind may run user code, which would
+// reach the interpreter while the registers are in use.
+func (e *Encoder) direct(fn reflect.Value, typ *types.FunctionType) *HostFunction {
+	registry := e.registry
+	sig := fn.Type()
+	params, results, ok := abi.Assign(sig)
+	if !ok {
+		return nil
+	}
+	leaves := func(n int, at func(int) reflect.Type) []*conversion {
+		out := make([]*conversion, n)
+		for idx := range out {
+			c, err := registry.conversion(at(idx))
+			if err != nil || c.kind == reflect.Invalid {
+				return nil
+			}
+			out[idx] = c
+		}
+		return out
+	}
+	in, out := leaves(len(params), sig.In), leaves(len(results), sig.Out)
+	if in == nil || out == nil {
+		return nil
+	}
+	// A func value is pointer-shaped, so its interface data word is its funcval,
+	// which the closure keeps alive.
+	value := fn.Interface()
+	word := (*[2]unsafe.Pointer)(unsafe.Pointer(&value))[1]
+	return NewHostFunction(typ, func(i *Interpreter, args []types.Boxed) ([]types.Boxed, error) {
+		if len(args) != len(typ.Params) {
+			return nil, fmt.Errorf("%w: got %d params, want %d", ErrTypeMismatch, len(args), len(typ.Params))
+		}
+		s := &i.scratch
+		if i.closing > 0 {
+			s = &scratch{}
+		}
+		regs := unsafe.Pointer(&s.regs)
+		s.dec = Decoder{interp: i, registry: registry}
+		for idx, c := range in {
+			if err := slot(&s.dec, c, args[idx], unsafe.Add(regs, params[idx])); err != nil {
+				return nil, fmt.Errorf("function param %d: %w", idx, err)
+			}
+		}
+
+		abi.Call(word, &s.regs)
+
+		s.enc.reset(i, registry)
+		s.results = slices.Grow(s.results[:0], len(out))[:len(out)]
+		returns := s.results
+		for idx, c := range out {
+			boxed, err := c.box(&s.enc, unsafe.Add(regs, results[idx]))
+			if err != nil {
+				s.enc.discard()
 				return nil, fmt.Errorf("function return %d: %w", idx, err)
 			}
 			returns[idx] = boxed
@@ -640,6 +650,12 @@ func verify(val types.Value, typ types.Type) error {
 		return fmt.Errorf("%w: source=%T target=%s", ErrTypeMismatch, val, typ)
 	}
 	return nil
+}
+
+// reset starts e on a new conversion against i through r, keeping the
+// capacity of its owned list.
+func (e *Encoder) reset(i *Interpreter, r *Registry) {
+	*e = Encoder{interp: i, registry: r, owned: e.owned[:0]}
 }
 
 // discard releases every reference the conversion published. A conversion that

@@ -446,9 +446,9 @@ func (e *engine) materialize(i *Interpreter, exit *jit.Exit, start, ref int, rel
 	ctx.Abandon()
 }
 
-// stale reports the frame a suspended native activation leaves stale in frame
-// slot, read from its call site, and whether slot is such a frame.
-func (e *engine) stale(slot int) (types.Frame, bool) {
+// suspended reports the frame a suspended native activation leaves stale in
+// frame slot, read from its call site, and whether slot is such a frame.
+func (e *engine) suspended(slot int) (types.Frame, bool) {
 	for _, s := range e.spans {
 		if slot >= s.start && slot < s.at {
 			m := e.site(s.depth + slot - s.start).Frame
