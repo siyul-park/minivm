@@ -412,8 +412,15 @@ func (e *Encoder) wrap(fn reflect.Value, typ *types.FunctionType) *HostFunction 
 				abi.Call(word, &i.regs)
 
 				i.enc = Encoder{interp: i, registry: registry}
-				returns := slices.Grow(i.results[:0], len(out))[:len(out)]
-				i.results = returns
+				// A Close can call Fn while a caller still reads i.results, and
+				// releasing a value is not a call into i, so it gets its own.
+				var returns []types.Boxed
+				if i.closing > 0 {
+					returns = make([]types.Boxed, len(out))
+				} else {
+					returns = slices.Grow(i.results[:0], len(out))[:len(out)]
+					i.results = returns
+				}
 				for idx, c := range out {
 					boxed, err := c.box(&i.enc, unsafe.Add(regs, results[idx]))
 					if err != nil {

@@ -96,7 +96,8 @@ type Interpreter struct {
 	regs abi.Regs
 	// results is the slice a Go func called through regs returns its results
 	// in: taken after the call returns, so a nested call the func makes can
-	// reuse it, and read by the func's caller before it calls into i again.
+	// reuse it, and read by the func's caller before it calls into i again. A
+	// call from a Close takes a slice of its own: its caller may be mid-read.
 	results []types.Boxed
 
 	// tail is the append-only byte buffer the most recent string.concat

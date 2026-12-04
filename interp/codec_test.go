@@ -889,6 +889,29 @@ func TestRegistry_Marshal(t *testing.T) {
 		require.Zero(t, allocs)
 	})
 
+	t.Run("a scalar func called from a Close leaves its caller's results alone", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		fn, err := r.Marshal(i, func(x int32) int32 { return x * 2 })
+		require.NoError(t, err)
+		host := fn.(*interp.HostFunction)
+		closer := &sinkCloser{sink: func(string) error {
+			_, err := host.Fn(i, []types.Boxed{types.BoxI32(5)})
+			return err
+		}}
+		addr, err := i.Alloc(closer)
+		require.NoError(t, err)
+
+		got, err := host.Fn(i, []types.Boxed{types.BoxI32(1)})
+		require.NoError(t, err)
+		require.NoError(t, i.Release(addr))
+		require.Equal(t, 1, closer.calls)
+		require.NoError(t, closer.err)
+		require.Equal(t, []types.Boxed{types.BoxI32(2)}, got)
+	})
+
 	t.Run("a scalar func whose param conversion runs the VM keeps its params", func(t *testing.T) {
 		setup := interp.MustNew(program.New(nil))
 		r := interp.NewRegistry()
