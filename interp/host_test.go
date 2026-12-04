@@ -215,6 +215,82 @@ func TestNewHostFunction(t *testing.T) {
 		require.ErrorIs(t, err, interp.ErrSegmentationFault)
 	})
 
+	t.Run("a param returned as a result and then a panic caught by a guest try releases each reference once", func(t *testing.T) {
+		var addr int
+		produce := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
+			func(vm *interp.Interpreter, _, results []types.Boxed) error {
+				var err error
+				addr, err = vm.Alloc(types.String("owned"))
+				results[0] = types.BoxRef(addr)
+				return err
+			})
+		pass := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}},
+			func(vm *interp.Interpreter, params, results []types.Boxed) error {
+				if _, err := vm.Retain(params[0].Ref()); err != nil {
+					return err
+				}
+				results[0] = params[0]
+				panic(errors.New("boom"))
+			})
+		b := instr.NewBuilder()
+		start, end, catch, done := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.LOCAL_SET, 0)
+		b.Bind(start).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+		b.Bind(end).Br(done)
+		b.Bind(catch).Emit(instr.ERROR_CODE)
+		b.Bind(done)
+		b.Try(start, end, catch, 1)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithConstants(produce, pass), program.WithLocals(types.TypeAny()), program.WithHandlers(b.Handlers()...))
+
+		for _, threshold := range []int{-1, 1} {
+			i := interp.MustNew(prog, interp.WithThreshold(threshold))
+			require.NoError(t, i.Run(context.Background()))
+			got, err := i.Pop()
+			require.NoError(t, err)
+			require.Equal(t, types.I32(interp.TrapCodeHostError), got)
+			count, err := i.RefCount(addr)
+			require.NoError(t, err)
+			require.Equal(t, 1, count)
+			require.NoError(t, i.Close())
+		}
+	})
+
+	t.Run("the same reference passed twice and returned once is released once per argument", func(t *testing.T) {
+		var addr int
+		produce := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
+			func(vm *interp.Interpreter, _, results []types.Boxed) error {
+				var err error
+				addr, err = vm.Alloc(types.String("owned"))
+				results[0] = types.BoxRef(addr)
+				return err
+			})
+		pass := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}},
+			func(vm *interp.Interpreter, params, results []types.Boxed) error {
+				if _, err := vm.Retain(params[0].Ref()); err != nil {
+					return err
+				}
+				results[0] = params[0]
+				return nil
+			})
+		code := []instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+			instr.MustNew(instr.DROP),
+		}
+		prog := program.New(code, program.WithConstants(produce, pass), program.WithLocals(types.TypeAny()))
+
+		for _, threshold := range []int{-1, 1} {
+			i := interp.MustNew(prog, interp.WithThreshold(threshold))
+			require.NoError(t, i.Run(context.Background()))
+			count, err := i.RefCount(addr)
+			require.NoError(t, err)
+			require.Equal(t, 1, count)
+			require.NoError(t, i.Close())
+		}
+	})
+
 	t.Run("a call whose results do not fit above the arguments overflows the stack", func(t *testing.T) {
 		fn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32(), types.TypeI32()}},
 			func(_ *interp.Interpreter, _, results []types.Boxed) error {

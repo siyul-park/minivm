@@ -470,6 +470,11 @@ func (e *Encoder) direct(fn reflect.Value, typ *types.FunctionType) *HostFunctio
 			if kind, bits, ok := boxedBits(args[idx]); ok && c.unbox(kind, bits, p) == fits {
 				continue
 			}
+			if val, err := i.deref(args[idx]); err == nil {
+				if kind, bits, ok := bitsOf(val); ok && c.unbox(kind, bits, p) == fits {
+					continue
+				}
+			}
 			// Any other slot converts into a Go value of its own, copied in
 			// after, so regs never escapes and only this path allocates.
 			v := reflect.New(c.typ).UnsafePointer()

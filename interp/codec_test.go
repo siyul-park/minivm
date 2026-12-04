@@ -1043,6 +1043,39 @@ func TestRegistry_Marshal(t *testing.T) {
 			require.NoError(t, host.Fn(i, params, results))
 		})
 		require.Zero(t, allocs)
+
+		wide, err := r.Marshal(i, func(x int64) int32 { return int32(x >> 50) })
+		require.NoError(t, err)
+		addr, err := i.Alloc(types.I64(5 << 50))
+		require.NoError(t, err)
+		params = []types.Boxed{types.BoxRef(addr)}
+		allocs = testing.AllocsPerRun(100, func() {
+			require.NoError(t, wide.(*interp.HostFunction).Fn(i, params, results))
+		})
+		require.Zero(t, allocs)
+		require.Equal(t, types.BoxI32(5), results[0])
+	})
+
+	t.Run("a func that returns its reference param hands back a reference of its own", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		fn, err := r.Marshal(i, func(v types.Value) types.Value { return v })
+		require.NoError(t, err)
+		addr, err := i.Alloc(types.String("kept"))
+		require.NoError(t, err)
+		results := make([]types.Boxed, 1)
+
+		require.NoError(t, fn.(*interp.HostFunction).Fn(i, []types.Boxed{types.BoxRef(addr)}, results))
+		require.Equal(t, types.KindRef, results[0].Kind())
+		count, err := i.RefCount(addr)
+		require.NoError(t, err)
+		require.Equal(t, 1, count)
+		count, err = i.RefCount(results[0].Ref())
+		require.NoError(t, err)
+		require.Equal(t, 1, count)
+		require.NoError(t, i.Release(results[0].Ref()))
 	})
 
 	t.Run("a scalar func called from a Close leaves its caller's results alone", func(t *testing.T) {

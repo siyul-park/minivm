@@ -15256,9 +15256,12 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("generic host call can return the consumed callable ref", func(t *testing.T) {
+	t.Run("generic host call can return the consumed callable ref after retaining it", func(t *testing.T) {
 		hostFn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
-			func(_ *interp.Interpreter, _, results []types.Boxed) error {
+			func(vm *interp.Interpreter, _, results []types.Boxed) error {
+				if _, err := vm.Retain(1); err != nil {
+					return err
+				}
 				results[0] = types.BoxRef(1)
 				return nil
 			})

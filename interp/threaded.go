@@ -76508,17 +76508,7 @@ func fuseConstGet213(c *threader, start int) func(*Interpreter) {
 					panic(v6)
 				}
 				for _, v0 := range v4 {
-					if v0.Kind() != types.KindRef {
-						continue
-					}
-					v1 := false
-					for _, v2 := range v5 {
-						if v2 == v0 {
-							v1 = true
-							break
-						}
-					}
-					if !v1 {
+					if v0.Kind() == types.KindRef {
 						i.heap.Dec(v0.Ref())
 					}
 				}
@@ -76779,17 +76769,7 @@ func fuseConstGet215(c *threader, start int) func(*Interpreter) {
 					panic(v6)
 				}
 				for _, v0 := range v4 {
-					if v0.Kind() != types.KindRef {
-						continue
-					}
-					v1 := false
-					for _, v2 := range v5 {
-						if v2 == v0 {
-							v1 = true
-							break
-						}
-					}
-					if !v1 {
+					if v0.Kind() == types.KindRef {
 						i.heap.Dec(v0.Ref())
 					}
 				}
@@ -122849,32 +122829,12 @@ var (
 							panic(v7)
 						}
 						for _, v0 := range v5 {
-							if v0.Kind() != types.KindRef {
-								continue
-							}
-							v1 := false
-							for _, v2 := range v6 {
-								if v2 == v0 {
-									v1 = true
-									break
-								}
-							}
-							if !v1 {
+							if v0.Kind() == types.KindRef {
 								i.heap.Dec(v0.Ref())
 							}
 						}
 						for _, v0 := range i.stack[v4-1 : v4] {
-							if v0.Kind() != types.KindRef {
-								continue
-							}
-							v1 := false
-							for _, v2 := range v6 {
-								if v2 == v0 {
-									v1 = true
-									break
-								}
-							}
-							if !v1 {
+							if v0.Kind() == types.KindRef {
 								i.heap.Dec(v0.Ref())
 							}
 						}
@@ -123105,32 +123065,12 @@ var (
 							panic(v7)
 						}
 						for _, v0 := range v5 {
-							if v0.Kind() != types.KindRef {
-								continue
-							}
-							v1 := false
-							for _, v2 := range v6 {
-								if v2 == v0 {
-									v1 = true
-									break
-								}
-							}
-							if !v1 {
+							if v0.Kind() == types.KindRef {
 								i.heap.Dec(v0.Ref())
 							}
 						}
 						for _, v0 := range i.stack[v4-1 : v4] {
-							if v0.Kind() != types.KindRef {
-								continue
-							}
-							v1 := false
-							for _, v2 := range v6 {
-								if v2 == v0 {
-									v1 = true
-									break
-								}
-							}
-							if !v1 {
+							if v0.Kind() == types.KindRef {
 								i.heap.Dec(v0.Ref())
 							}
 						}

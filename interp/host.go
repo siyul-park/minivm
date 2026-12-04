@@ -15,13 +15,15 @@ import (
 // A caller sizes params to len(Typ.Params) and results to len(Typ.Returns); the
 // built-in wrappers report ErrTypeMismatch for either of another length.
 //
-// Fn borrows params and results for the call and MUST NOT retain either. They
-// never overlap, so Fn may write a result before it reads a param. On success
-// Fn sets every results[k]; each KindRef word hands one owned reference to the
-// caller, and writing a param's word hands that param's reference on. On error
-// results hold no reference Fn owns, since Fn releases what it wrote, and the
-// caller ignores them. A panic propagates: the VM zeroed results before the
-// call and releases any KindRef word they hold while it unwinds.
+// Fn MUST NOT keep either slice after it returns. The slices never overlap, so
+// Fn may write a result before it reads a param. Params are borrowed and
+// results are owned: on success Fn sets every results[k], and
+// each KindRef word it writes carries one owned reference of its own. To
+// return a param, Fn retains it first. The caller releases every argument. On
+// error results hold no reference Fn owns, since Fn releases what it wrote,
+// and the caller ignores them. On a panic the arguments and the results are
+// the VM's, each KindRef word once; they are released when a guest handler
+// catches the panic, or by Reset or Close.
 //
 // Fn may call a VM function through a func Unmarshal bound: the call runs
 // nested on i and returns the callee's failure as an error. Fn MUST NOT call

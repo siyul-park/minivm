@@ -385,10 +385,10 @@ func invoke(targetSlots, advance int, tail bool) []jen.Code {
 			jen.Id("i").Dot("sp").Op("=").Id("top"),
 			jen.Panic(jen.Id("err")),
 		),
-		releaseArgs(jen.Id("args"), jen.Id("results")),
+		releaseArgs(jen.Id("args")),
 	)
 	if targetSlots > 0 {
-		body = append(body, releaseArgs(jen.Id("i").Dot("stack").Index(jen.Id("top").Op("-").Lit(targetSlots).Op(":").Id("top")), jen.Id("results")))
+		body = append(body, releaseArgs(jen.Id("i").Dot("stack").Index(jen.Id("top").Op("-").Lit(targetSlots).Op(":").Id("top"))))
 	}
 	body = append(body,
 		jen.Id("base").Op(":=").Add(adjust(jen.Id("top").Op("-").Id("params"), -targetSlots)),
@@ -458,17 +458,11 @@ func adjust(expr jen.Code, delta int) *jen.Statement {
 	return jen.Add(expr)
 }
 
-func releaseArgs(args, returns jen.Code) jen.Code {
+func releaseArgs(args jen.Code) jen.Code {
 	return jen.For(jen.List(jen.Id("_"), jen.Id("value")).Op(":=").Range().Add(args)).Block(
-		jen.If(jen.Id("value").Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef")).Block(jen.Continue()),
-		jen.Id("kept").Op(":=").False(),
-		jen.For(jen.List(jen.Id("_"), jen.Id("result")).Op(":=").Range().Add(returns)).Block(
-			jen.If(jen.Id("result").Op("==").Id("value")).Block(
-				jen.Id("kept").Op("=").True(),
-				jen.Break(),
-			),
+		jen.If(jen.Id("value").Dot("Kind").Call().Op("==").Qual(typesPkg, "KindRef")).Block(
+			jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("value").Dot("Ref").Call()),
 		),
-		jen.If(jen.Op("!").Id("kept")).Block(jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("value").Dot("Ref").Call())),
 	)
 }
 
