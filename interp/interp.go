@@ -306,8 +306,8 @@ func (i *Interpreter) Frame(n int) (fn, ip int, err error) {
 	if n < 0 || n >= i.fp {
 		return 0, 0, ErrFrameUnderflow
 	}
-	f := i.frames[i.fp-1-n]
-	return f.addr, f.ip, nil
+	f := i.apparent(i.fp - 1 - n)
+	return f.Func, f.IP, nil
 }
 
 // Const borrows the constant at idx; the constant pool keeps its reference.
@@ -1151,7 +1151,7 @@ func (i *Interpreter) leave(f *frame, sp int) {
 // Marshal and Unmarshal build their own.
 func (i *Interpreter) encoder(r *Registry) *Encoder {
 	e := &i.enc
-	*e = Encoder{interp: i, registry: r, owned: e.owned[:0]}
+	e.reset(i, r)
 	return e
 }
 
@@ -1807,13 +1807,21 @@ func (i *Interpreter) fault(r any) error {
 func (i *Interpreter) trace() []types.Frame {
 	frames := make([]types.Frame, 0, i.fp)
 	for idx := i.fp - 1; idx >= 0; idx-- {
-		f := &i.frames[idx]
-		frames = append(frames, types.Frame{Func: f.addr, IP: f.ip})
-	}
-	if i.jit != nil {
-		i.jit.trace(frames, i.fp)
+		frames = append(frames, i.apparent(idx))
 	}
 	return frames
+}
+
+// apparent returns the frame in slot as threaded code would leave it: a slot a
+// suspended native activation leaves stale reads its call site.
+func (i *Interpreter) apparent(slot int) types.Frame {
+	if i.jit != nil {
+		if f, ok := i.jit.suspended(slot); ok {
+			return f
+		}
+	}
+	f := &i.frames[slot]
+	return types.Frame{Func: f.addr, IP: f.ip}
 }
 
 func (i *Interpreter) guard(err *error) {

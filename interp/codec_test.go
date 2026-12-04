@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/internal/testenv"
 	interp "github.com/siyul-park/minivm/interp"
 	"github.com/siyul-park/minivm/program"
 	"github.com/siyul-park/minivm/types"
@@ -74,12 +75,32 @@ type (
 // then fails after allocating a value the embedder owns.
 type marshalNesting struct{}
 
+// marshalHook is a param whose conversion runs a VM function, which calls a
+// scalar host func.
+type marshalHook int32
+
+// marshalWide is a field whose conversion runs a scalar host func that returns
+// a wide i64, then fails.
+type marshalWide struct{}
+
+type marshalPair struct {
+	Name string
+	Wide marshalWide
+}
+
+type marshalHostPair struct {
+	Pair   marshalPair
+	hidden int32
+}
+
 var errCodecPanic = errors.New("codec panic")
 
 var (
 	nested     func() (string, error)
 	nestedHeap *interp.Interpreter
 	nestedAddr int
+	hooked     func(int32) (int32, error)
+	widened    func() (int64, error)
 )
 
 func (marshalNesting) MarshalVM(*interp.Encoder) (types.Value, error) {
@@ -91,6 +112,23 @@ func (marshalNesting) MarshalVM(*interp.Encoder) (types.Value, error) {
 		return nil, err
 	}
 	nestedAddr = addr
+	return nil, errors.New("bad")
+}
+
+func (h *marshalHook) UnmarshalVM(_ *interp.Decoder, val types.Value) error {
+	n, ok := val.(types.I32)
+	if !ok {
+		return errors.New("hook: want i32")
+	}
+	got, err := hooked(int32(n))
+	*h = marshalHook(got)
+	return err
+}
+
+func (marshalWide) MarshalVM(*interp.Encoder) (types.Value, error) {
+	if _, err := widened(); err != nil {
+		return nil, err
+	}
 	return nil, errors.New("bad")
 }
 
@@ -555,7 +593,7 @@ func TestRegistry_Marshal(t *testing.T) {
 		recv, err := i.Alloc(obj)
 		require.NoError(t, err)
 
-		_, err = fn.(*interp.HostFunction).Fn(i, []types.Boxed{types.BoxRef(recv), types.BoxI32(2)})
+		err = fn.(*interp.HostFunction).Fn(i, []types.Boxed{types.BoxRef(recv), types.BoxI32(2)}, make([]types.Boxed, 1))
 		require.NoError(t, err)
 		require.Equal(t, int32(2), src.Count)
 	})
@@ -573,7 +611,7 @@ func TestRegistry_Marshal(t *testing.T) {
 		recv, err := i.Alloc(obj)
 		require.NoError(t, err)
 
-		_, err = fn.(*interp.HostFunction).Fn(i, []types.Boxed{types.BoxRef(recv), types.BoxI32(2)})
+		err = fn.(*interp.HostFunction).Fn(i, []types.Boxed{types.BoxRef(recv), types.BoxI32(2)}, make([]types.Boxed, 1))
 		require.NoError(t, err)
 		require.Zero(t, src.Count)
 	})
@@ -591,18 +629,105 @@ func TestRegistry_Marshal(t *testing.T) {
 		host := fn.(*interp.HostFunction)
 		params := []types.Boxed{types.BoxI32(100000), types.BoxI32(70000)}
 
-		got, err := host.Fn(i, params)
+		got := make([]types.Boxed, 1)
+		err = host.Fn(i, params, got)
 		require.NoError(t, err)
 		require.Equal(t, []types.Boxed{types.BoxI32(3170000)}, got)
+		results := make([]types.Boxed, 1)
 
-		// The floor is what reflect.Value.Call and the result slice cost; the
-		// per-call codec scratch must not add to it. The bound leaves room for
+		// The floor is what reflect.Value.Call costs; the per-call codec state
+		// must not add to it. The bound leaves room for
 		// sync.Pool dropping items under the race detector.
 		const limit = 6
 		allocs := testing.AllocsPerRun(100, func() {
-			_, _ = host.Fn(i, params)
+			_ = host.Fn(i, params, results)
 		})
+		t.Logf("allocs %v", allocs)
 		require.LessOrEqual(t, allocs, float64(limit))
+	})
+
+	t.Run("a reflected func call allocates no result slice", func(t *testing.T) {
+		if testing.CoverMode() != "" {
+			t.Skip("coverage instrumentation changes allocation counts")
+		}
+		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		fn, err := r.Marshal(i, func(a int32, s string) int32 { return a + int32(len(s)) })
+		require.NoError(t, err)
+		host := fn.(*interp.HostFunction)
+		ref, err := i.Alloc(types.String("abc"))
+		require.NoError(t, err)
+		params, results := []types.Boxed{types.BoxI32(1), types.BoxRef(ref)}, make([]types.Boxed, 1)
+
+		require.NoError(t, host.Fn(i, params, results))
+		require.Equal(t, types.BoxI32(4), results[0])
+		// reflect.Value.Call and the string conversion cost what they did; the
+		// result slice the call used to return is no longer among them. The race
+		// detector makes sync.Pool drop items at random, so the best of a few
+		// runs is the floor: three here, one more under race instrumentation.
+		const limit = 4
+		best := math.MaxFloat64
+		for range 5 {
+			best = min(best, testing.AllocsPerRun(100, func() {
+				_ = host.Fn(i, params, results)
+			}))
+		}
+		require.LessOrEqual(t, best, float64(limit))
+	})
+
+	t.Run("a func rejects params or results of the wrong length", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		for name, tc := range map[string]any{
+			"scalar":  func(a int32) int32 { return a },
+			"general": func(a string) string { return a },
+		} {
+			fn, err := r.Marshal(i, tc)
+			require.NoError(t, err, name)
+			host := fn.(*interp.HostFunction)
+			arg := []types.Boxed{types.BoxI32(1)}
+			if name == "general" {
+				ref, err := i.Alloc(types.String("x"))
+				require.NoError(t, err, name)
+				arg = []types.Boxed{types.BoxRef(ref)}
+			}
+
+			require.ErrorIs(t, host.Fn(i, nil, make([]types.Boxed, 1)), interp.ErrTypeMismatch, name)
+			require.ErrorIs(t, host.Fn(i, arg, nil), interp.ErrTypeMismatch, name)
+			require.ErrorIs(t, host.Fn(i, arg, make([]types.Boxed, 2)), interp.ErrTypeMismatch, name)
+		}
+	})
+
+	t.Run("a scalar func releases its wide result when the call fails under a guest try", func(t *testing.T) {
+		r := interp.NewRegistry()
+		setup := interp.MustNew(program.New(nil))
+		fn, err := r.Marshal(setup, func() (int64, int64) { return 1 << 60, 1 << 61 })
+		require.NoError(t, err)
+		require.NoError(t, setup.Close())
+
+		b := instr.NewBuilder()
+		start, end, catch, done := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Bind(start).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		b.Bind(end).Br(done)
+		b.Bind(catch).Emit(instr.ERROR_CODE)
+		b.Bind(done)
+		b.Try(start, end, catch, 0)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+
+		i := interp.MustNew(program.New(code, program.WithConstants(fn), program.WithHandlers(b.Handlers()...)),
+			interp.WithThreshold(-1), interp.WithHeapLimit(3))
+		defer i.Close()
+		before := liveRefs(i)
+		require.NoError(t, i.Run(context.Background()))
+		got, err := i.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(interp.TrapCodeHeapExhausted), got)
+		require.Equal(t, before, liveRefs(i))
 	})
 
 	t.Run("a func rejects a scalar param that does not fit", func(t *testing.T) {
@@ -614,19 +739,20 @@ func TestRegistry_Marshal(t *testing.T) {
 		require.NoError(t, err)
 		host := fn.(*interp.HostFunction)
 
-		got, err := host.Fn(i, []types.Boxed{types.BoxI8(-3), types.BoxI32(200)})
+		got := make([]types.Boxed, 1)
+		err = host.Fn(i, []types.Boxed{types.BoxI8(-3), types.BoxI32(200)}, got)
 		require.NoError(t, err)
 		require.Equal(t, []types.Boxed{types.BoxI64(197)}, got)
 
-		_, err = host.Fn(i, []types.Boxed{types.BoxI32(300), types.BoxI32(1)})
+		err = host.Fn(i, []types.Boxed{types.BoxI32(300), types.BoxI32(1)}, make([]types.Boxed, 1))
 		require.ErrorIs(t, err, interp.ErrValueOverflow)
-		_, err = host.Fn(i, []types.Boxed{types.BoxI32(1), types.BoxI32(-1)})
+		err = host.Fn(i, []types.Boxed{types.BoxI32(1), types.BoxI32(-1)}, make([]types.Boxed, 1))
 		require.ErrorIs(t, err, interp.ErrValueOverflow)
-		_, err = host.Fn(i, []types.Boxed{types.BoxF64(1), types.BoxI32(1)})
+		err = host.Fn(i, []types.Boxed{types.BoxF64(1), types.BoxI32(1)}, make([]types.Boxed, 1))
 		require.ErrorIs(t, err, interp.ErrTypeMismatch)
 	})
 
-	t.Run("concurrent calls on one func do not share scratch", func(t *testing.T) {
+	t.Run("concurrent calls on one func do not share state", func(t *testing.T) {
 		r := interp.NewRegistry()
 		prog := program.New(nil)
 		seed := interp.MustNew(prog)
@@ -648,7 +774,8 @@ func TestRegistry_Marshal(t *testing.T) {
 				i := interp.MustNew(prog, interp.WithThreshold(-1))
 				defer i.Close()
 				for n := range 500 {
-					got, err := host.Fn(i, []types.Boxed{types.BoxI32(int32(n + worker)), types.BoxI32(int32(worker))})
+					got := make([]types.Boxed, 1)
+					err := host.Fn(i, []types.Boxed{types.BoxI32(int32(n + worker)), types.BoxI32(int32(worker))}, got)
 					want := []types.Boxed{types.BoxI32(int32(n))}
 					if err != nil || !reflect.DeepEqual(got, want) {
 						failures <- failure{got: got, want: want, err: err}
@@ -665,7 +792,7 @@ func TestRegistry_Marshal(t *testing.T) {
 		}
 	})
 
-	t.Run("a result conversion that re-enters a marshaled func keeps its own scratch", func(t *testing.T) {
+	t.Run("a result conversion that re-enters a marshaled func keeps its own results", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
 		r := interp.NewRegistry()
 		defer i.Close()
@@ -681,7 +808,7 @@ func TestRegistry_Marshal(t *testing.T) {
 
 		before := liveRefs(i)
 		for range 3 {
-			_, err = host.Fn(i, nil)
+			err = host.Fn(i, nil, make([]types.Boxed, 2))
 			require.ErrorContains(t, err, "function return 1")
 		}
 		// The failed results are released, and the nested call neither frees a
@@ -706,7 +833,10 @@ func TestRegistry_Marshal(t *testing.T) {
 		plain := interp.NewRegistry()
 		echo := interp.NewHostFunction(
 			&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-			func(_ *interp.Interpreter, p []types.Boxed) ([]types.Boxed, error) { return p, nil })
+			func(_ *interp.Interpreter, p, results []types.Boxed) error {
+				results[0] = p[0]
+				return nil
+			})
 
 		fn, err := scaled.Marshal(i, func(cb func(marshalTag) (int32, error)) (int32, error) {
 			var other int32
@@ -719,7 +849,8 @@ func TestRegistry_Marshal(t *testing.T) {
 		addr, err := i.Alloc(echo)
 		require.NoError(t, err)
 
-		got, err := fn.(*interp.HostFunction).Fn(i, []types.Boxed{types.BoxRef(addr)})
+		got := make([]types.Boxed, 1)
+		err = fn.(*interp.HostFunction).Fn(i, []types.Boxed{types.BoxRef(addr)}, got)
 		require.NoError(t, err)
 		require.Equal(t, []types.Boxed{types.BoxI32(7000)}, got)
 	})
@@ -756,7 +887,8 @@ func TestRegistry_Marshal(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				fn, err := r.Marshal(i, tc.fn)
 				require.NoError(t, err)
-				got, err := fn.(*interp.HostFunction).Fn(i, nil)
+				got := make([]types.Boxed, 1)
+				err = fn.(*interp.HostFunction).Fn(i, nil, got)
 				require.NoError(t, err)
 				require.Len(t, got, 1)
 				var have types.Value = types.Unbox(got[0])
@@ -770,6 +902,289 @@ func TestRegistry_Marshal(t *testing.T) {
 				}
 				require.Equal(t, tc.want, have)
 			})
+		}
+	})
+
+	t.Run("a scalar func converts params and results by Go kind", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
+		r := interp.NewRegistry()
+		defer i.Close()
+		cell, err := i.Alloc(types.I64(5 << 50))
+		require.NoError(t, err)
+
+		for _, tc := range []struct {
+			name   string
+			fn     any
+			params []types.Boxed
+			want   []types.Value
+			err    string
+		}{
+			{"wide i64 param", func(x int64) int64 { return x + 1 }, []types.Boxed{types.BoxRef(cell)}, []types.Value{types.I64(5<<50 + 1)}, ""},
+			{"bool normalizes", func(x bool) bool { return x }, []types.Boxed{types.BoxI32(5)}, []types.Value{types.I1(true)}, ""},
+			{"int8 overflow from i32", func(x int8) int8 { return x }, []types.Boxed{types.BoxI32(300)}, nil, "function param 0: value overflow: 300 overflows int8"},
+			{"int16 overflow from i32", func(x int16) int16 { return x }, []types.Boxed{types.BoxI32(70000)}, nil, "function param 0: value overflow: 70000 overflows int16"},
+			{"uint32 wraps", func(x uint32) uint32 { return x + 1 }, []types.Boxed{types.BoxI32(-1)}, []types.Value{types.I32(0)}, ""},
+			{"uint64 above int64", func(x uint64) uint64 { return x }, []types.Boxed{types.BoxI64(-1)}, []types.Value{types.I64(-1)}, ""},
+			{"uint64 result above int64", func(x int32) uint64 { return uint64(x) << 63 }, []types.Boxed{types.BoxI32(1)}, []types.Value{types.I64(math.MinInt64)}, ""},
+			{"uintptr", func(x uintptr) uintptr { return x }, []types.Boxed{types.BoxI64(7)}, []types.Value{types.I64(7)}, ""},
+			{"wide i64 result", func(x int32) int64 { return int64(x) << 50 }, []types.Boxed{types.BoxI32(3)}, []types.Value{types.I64(3 << 50)}, ""},
+			{"uint8 result", func(x int32) uint8 { return uint8(x) }, []types.Boxed{types.BoxI32(0x1ff)}, []types.Value{types.I32(0xff)}, ""},
+			{"f32 rounds", func(x float32) float32 { return x }, []types.Boxed{types.BoxF64(1.1)}, []types.Value{types.F32(float32(1.1))}, ""},
+			{"mixed banks", func(a int32, b float64, c int64) (float64, int64) { return b * 2, c + int64(a) },
+				[]types.Boxed{types.BoxI32(1), types.BoxF64(1.5), types.BoxI64(10)}, []types.Value{types.F64(3), types.I64(11)}, ""},
+			{"no results", func(int32) {}, []types.Boxed{types.BoxI32(1)}, []types.Value{}, ""},
+			{"sin +inf", math.Sin, []types.Boxed{types.BoxF64(math.Inf(1))}, []types.Value{types.F64(math.NaN())}, ""},
+			{"sin -0", math.Sin, []types.Boxed{types.BoxF64(math.Copysign(0, -1))}, []types.Value{types.F64(math.Copysign(0, -1))}, ""},
+			{"sin subnormal", math.Sin, []types.Boxed{types.BoxF64(math.Float64frombits(1))}, []types.Value{types.F64(math.Float64frombits(1))}, ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				fn, err := r.Marshal(i, tc.fn)
+				require.NoError(t, err)
+				before := liveRefs(i)
+
+				host := fn.(*interp.HostFunction)
+				got := make([]types.Boxed, len(host.Typ.Returns))
+				err = host.Fn(i, tc.params, got)
+				if tc.err != "" {
+					require.EqualError(t, err, tc.err)
+					require.Equal(t, before, liveRefs(i))
+					return
+				}
+				require.NoError(t, err)
+				require.Len(t, got, len(tc.want))
+				for idx, want := range tc.want {
+					var have types.Value = types.Unbox(got[idx])
+					if got[idx].Kind() == types.KindRef {
+						have, err = i.Load(got[idx].Ref())
+						require.NoError(t, err)
+					}
+					if f, ok := want.(types.F64); ok && math.IsNaN(float64(f)) {
+						require.True(t, math.IsNaN(float64(have.(types.F64))))
+						continue
+					}
+					if f, ok := want.(types.F64); ok {
+						require.Equal(t, math.Float64bits(float64(f)), math.Float64bits(float64(have.(types.F64))))
+						continue
+					}
+					require.Equal(t, want, have)
+				}
+			})
+		}
+	})
+
+	t.Run("scalar results keep their order at and beyond the ABI register limit", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			fn   any
+			size int
+		}{
+			{"16 integer results", func() (int32, int32, int32, int32, int32, int32, int32, int32,
+				int32, int32, int32, int32, int32, int32, int32, int32) {
+				return 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+			}, 16},
+			{"17 integer results", func() (int32, int32, int32, int32, int32, int32, int32, int32,
+				int32, int32, int32, int32, int32, int32, int32, int32, int32) {
+				return 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17
+			}, 17},
+		} {
+			i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
+			fn, err := interp.NewRegistry().Marshal(i, tc.fn)
+			require.NoError(t, err, tc.name)
+
+			got := make([]types.Boxed, tc.size)
+			err = fn.(*interp.HostFunction).Fn(i, nil, got)
+			require.NoError(t, err, tc.name)
+			for idx, result := range got {
+				require.Equal(t, types.BoxI32(int32(idx+1)), result, "%s at result %d", tc.name, idx)
+			}
+			require.NoError(t, i.Close(), tc.name)
+		}
+	})
+
+	t.Run("a scalar func runs only after every argument converts", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
+		defer i.Close()
+		calls := 0
+		fn, err := interp.NewRegistry().Marshal(i, func(a int32, b int8) int32 {
+			calls++
+			return a + int32(b)
+		})
+		require.NoError(t, err)
+		host := fn.(*interp.HostFunction)
+
+		got := make([]types.Boxed, 1)
+		err = host.Fn(i, []types.Boxed{types.BoxI32(9)}, got)
+		require.ErrorIs(t, err, interp.ErrTypeMismatch)
+		require.Equal(t, make([]types.Boxed, 1), got)
+		err = host.Fn(i, []types.Boxed{types.BoxI32(9), types.BoxI32(128)}, got)
+		require.EqualError(t, err, "function param 1: value overflow: 128 overflows int8")
+		require.Equal(t, make([]types.Boxed, 1), got)
+		require.Zero(t, calls)
+
+		got = make([]types.Boxed, 1)
+		err = host.Fn(i, []types.Boxed{types.BoxI32(10), types.BoxI32(-128)}, got)
+		require.NoError(t, err)
+		require.Equal(t, []types.Boxed{types.BoxI32(-118)}, got)
+		require.Equal(t, 1, calls)
+	})
+
+	t.Run("a scalar func call allocates nothing", func(t *testing.T) {
+		testenv.MustHaveArch(t, "arm64")
+		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		fn, err := r.Marshal(i, func(x float64) float64 { return x * 2 })
+		require.NoError(t, err)
+		host := fn.(*interp.HostFunction)
+		params, results := []types.Boxed{types.BoxF64(1.5)}, make([]types.Boxed, 1)
+
+		allocs := testing.AllocsPerRun(100, func() {
+			require.NoError(t, host.Fn(i, params, results))
+		})
+		require.Zero(t, allocs)
+
+		wide, err := r.Marshal(i, func(x int64) int32 { return int32(x >> 50) })
+		require.NoError(t, err)
+		addr, err := i.Alloc(types.I64(5 << 50))
+		require.NoError(t, err)
+		params = []types.Boxed{types.BoxRef(addr)}
+		allocs = testing.AllocsPerRun(100, func() {
+			require.NoError(t, wide.(*interp.HostFunction).Fn(i, params, results))
+		})
+		require.Zero(t, allocs)
+		require.Equal(t, types.BoxI32(5), results[0])
+	})
+
+	t.Run("a func that returns its reference param hands back a reference of its own", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		fn, err := r.Marshal(i, func(v types.Value) types.Value { return v })
+		require.NoError(t, err)
+		addr, err := i.Alloc(types.String("kept"))
+		require.NoError(t, err)
+		results := make([]types.Boxed, 1)
+
+		require.NoError(t, fn.(*interp.HostFunction).Fn(i, []types.Boxed{types.BoxRef(addr)}, results))
+		require.Equal(t, types.KindRef, results[0].Kind())
+		count, err := i.RefCount(addr)
+		require.NoError(t, err)
+		require.Equal(t, 1, count)
+		count, err = i.RefCount(results[0].Ref())
+		require.NoError(t, err)
+		require.Equal(t, 1, count)
+		require.NoError(t, i.Release(results[0].Ref()))
+	})
+
+	t.Run("a scalar func called from a Close leaves its caller's results alone", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		fn, err := r.Marshal(i, func(x int32) int32 { return x * 2 })
+		require.NoError(t, err)
+		host := fn.(*interp.HostFunction)
+		closer := &sinkCloser{sink: func(string) error {
+			err := host.Fn(i, []types.Boxed{types.BoxI32(5)}, make([]types.Boxed, 1))
+			return err
+		}}
+		addr, err := i.Alloc(closer)
+		require.NoError(t, err)
+
+		got := make([]types.Boxed, 1)
+		err = host.Fn(i, []types.Boxed{types.BoxI32(1)}, got)
+		require.NoError(t, err)
+		require.NoError(t, i.Release(addr))
+		require.Equal(t, 1, closer.calls)
+		require.NoError(t, closer.err)
+		require.Equal(t, []types.Boxed{types.BoxI32(2)}, got)
+	})
+
+	t.Run("a scalar func whose param conversion runs the VM keeps its params", func(t *testing.T) {
+		setup := interp.MustNew(program.New(nil))
+		r := interp.NewRegistry()
+		inner, err := r.Marshal(setup, func(x int32) int32 { return x + 2 })
+		require.NoError(t, err)
+		require.NoError(t, setup.Close())
+
+		g := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
+		i := interp.MustNew(program.New(nil, program.WithConstants(g, inner)), interp.WithThreshold(-1))
+		defer i.Close()
+		callee, err := i.Const(0)
+		require.NoError(t, err)
+		require.NoError(t, r.Unmarshal(i, callee, &hooked))
+		outer, err := r.Marshal(i, func(a int32, h marshalHook) int32 { return a*1000 + int32(h) })
+		require.NoError(t, err)
+
+		got := make([]types.Boxed, 1)
+		err = outer.(*interp.HostFunction).Fn(i, []types.Boxed{types.BoxI32(7), types.BoxI32(40)}, got)
+		require.NoError(t, err)
+		require.Equal(t, []types.Boxed{types.BoxI32(7042)}, got)
+	})
+
+	t.Run("a scalar func leaves a conversion in flight alone", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		inner, err := r.Marshal(i, func() int64 { return 1 << 60 })
+		require.NoError(t, err)
+		require.NoError(t, r.Unmarshal(i, inner, &widened))
+		view, err := r.Marshal(i, &marshalHostPair{Pair: marshalPair{Name: "held"}})
+		require.NoError(t, err)
+
+		before := liveRefs(i)
+		_, err = view.(*interp.HostStruct).Field(i, 0)
+		require.Error(t, err)
+		require.Equal(t, before, liveRefs(i))
+	})
+
+	t.Run("a scalar func releases its first result when a later one fails", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1), interp.WithHeapLimit(2))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		fn, err := r.Marshal(i, func() (int64, int64) { return 1 << 60, 1 << 61 })
+		require.NoError(t, err)
+		before := liveRefs(i)
+
+		err = fn.(*interp.HostFunction).Fn(i, nil, make([]types.Boxed, 2))
+		require.ErrorContains(t, err, "function return 1")
+		require.Equal(t, before, liveRefs(i))
+	})
+
+	t.Run("a scalar func recursing through a VM function keeps its own results", func(t *testing.T) {
+		var down func(int32) int32
+		setup := interp.MustNew(program.New(nil))
+		r := interp.NewRegistry()
+		fn, err := r.Marshal(setup, func(n int32) int32 {
+			if n == 0 {
+				return 0
+			}
+			return n + down(n-1)
+		})
+		require.NoError(t, err)
+		require.NoError(t, setup.Close())
+
+		g := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
+		}, program.WithConstants(g, fn))
+		for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, {interp.WithThreshold(1)}} {
+			i := interp.MustNew(prog, opts...)
+			callee, err := i.Const(0)
+			require.NoError(t, err)
+			require.NoError(t, r.Unmarshal(i, callee, &down))
+
+			require.NoError(t, i.Run(context.Background()))
+			got, err := i.Pop()
+			require.NoError(t, err)
+			require.Equal(t, types.I32(15), got)
+			require.NoError(t, i.Close())
 		}
 	})
 
@@ -969,7 +1384,8 @@ func TestRegistry_Marshal(t *testing.T) {
 		recv, err := i.Alloc(types.NewStruct(nil, typ, types.BoxI32(5)))
 		require.NoError(t, err)
 
-		got, err := fn.(*interp.HostFunction).Fn(i, []types.Boxed{types.BoxRef(recv), types.BoxI32(2)})
+		got := make([]types.Boxed, 1)
+		err = fn.(*interp.HostFunction).Fn(i, []types.Boxed{types.BoxRef(recv), types.BoxI32(2)}, got)
 		require.NoError(t, err)
 		require.Equal(t, []types.Boxed{types.BoxI32(7)}, got)
 	})
@@ -1388,20 +1804,21 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		} {
 			r := interp.NewRegistry()
 			host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-				func(vm *interp.Interpreter, params []types.Boxed) ([]types.Boxed, error) {
+				func(vm *interp.Interpreter, params, results []types.Boxed) error {
 					var call func(int32, int32) (int32, error)
 					if err := r.Unmarshal(vm, params[0], &call); err != nil {
-						return nil, err
+						return err
 					}
 					sum := int32(0)
 					for n := int32(0); n < 100; n++ {
 						got, err := call(n, params[1].I32())
 						if err != nil {
-							return nil, err
+							return err
 						}
 						sum += got
 					}
-					return []types.Boxed{types.BoxI32(sum)}, nil
+					results[0] = types.BoxI32(sum)
+					return nil
 				})
 			prog := program.New([]instr.Instruction{
 				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 5),
@@ -1440,19 +1857,19 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		var stepErr error
 		var finished bool
 		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}},
-			func(vm *interp.Interpreter, params []types.Boxed) ([]types.Boxed, error) {
+			func(vm *interp.Interpreter, params, results []types.Boxed) error {
 				var stepCall func() error
 				var doneCall func() (bool, error)
 				if err := r.Unmarshal(vm, params[0], &stepCall); err != nil {
-					return nil, err
+					return err
 				}
 				if err := r.Unmarshal(vm, params[1], &doneCall); err != nil {
-					return nil, err
+					return err
 				}
 				stepErr = stepCall()
 				var err error
 				finished, err = doneCall()
-				return nil, err
+				return err
 			})
 		i := interp.MustNew(program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.GLOBAL_SET, 0),
@@ -1476,14 +1893,15 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		r := interp.NewRegistry()
 		var hostErr error
 		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-			func(vm *interp.Interpreter, params []types.Boxed) ([]types.Boxed, error) {
+			func(vm *interp.Interpreter, params, results []types.Boxed) error {
 				var call func(int32) (int32, error)
 				if err := r.Unmarshal(vm, params[0], &call); err != nil {
-					return nil, err
+					return err
 				}
 				got, err := call(params[1].I32())
 				hostErr = err
-				return []types.Boxed{types.BoxI32(got)}, err
+				results[0] = types.BoxI32(got)
+				return err
 			})
 
 		t.Run("uncaught", func(t *testing.T) {
@@ -1535,15 +1953,16 @@ func TestRegistry_Unmarshal(t *testing.T) {
 			instr.MustNew(instr.NOP), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN)).MustBuild()
 		r := interp.NewRegistry()
 		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
-			func(vm *interp.Interpreter, params []types.Boxed) ([]types.Boxed, error) {
+			func(vm *interp.Interpreter, params, results []types.Boxed) error {
 				var call func(context.Context) (int32, error)
 				if err := r.Unmarshal(vm, params[0], &call); err != nil {
-					return nil, err
+					return err
 				}
 				ctx, cancel := context.WithCancel(context.Background())
 				cancel()
 				got, err := call(ctx)
-				return []types.Boxed{types.BoxI32(got)}, err
+				results[0] = types.BoxI32(got)
+				return err
 			})
 		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)},
 			program.WithConstants(spin, host))

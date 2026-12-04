@@ -323,12 +323,12 @@ func (p *policy) count(i *Interpreter, addr int, fn *types.Function) {
 // native callees' work is credited to as well; a refusal invalidates the code
 // that took the exit, a native callee's in place. A deopt is judged against
 // that code. It reports whether the run's own code is invalidated.
-func (p *policy) account(i *Interpreter, exit *jit.Exit, class jit.Class, entered, code *jit.Code, ledger *jit.Ledger, refute func() bool) bool {
+func (p *policy) account(i *Interpreter, exit *jit.Exit, class jit.Class, entered, code *jit.Code, s *site) bool {
 	switch class {
 	case jit.ClassTrap:
 		return false
 	case jit.ClassFallback:
-		if ledger.Charge(priceFallback) {
+		if p.ledger(code, s).Charge(priceFallback) {
 			return false
 		}
 		if entered == code {
@@ -339,36 +339,43 @@ func (p *policy) account(i *Interpreter, exit *jit.Exit, class jit.Class, entere
 		}
 		return false
 	case jit.ClassDeopt:
-		return p.reject(i, exit, entered, code, refute)
+		return p.reject(i, exit, entered, code, s)
 	}
 	panic("interp: account of an exit that is not a fallback, a deopt, or a trap")
 }
 
-// ledger is addr's native-work ledger across Go entries.
-func (p *policy) ledger(addr int) *jit.Ledger {
-	return &p.ledgers[addr]
+// ledger is the native-work ledger of code entered at s, or, with s nil, at
+// its address across Go entries: a site's is independent of native CALL
+// entries at the same address.
+func (p *policy) ledger(code *jit.Code, s *site) *jit.Ledger {
+	if s != nil {
+		return &s.ledger
+	}
+	return &p.ledgers[code.Address]
 }
 
 // reject records exit, a deopt that refuted a speculation, and judges it. A
 // deopt at a CALL also records the callee on the materialized stack with see:
 // the threaded CALL records none when its callee's hook is gated, or is a
 // closure's, so this deopt is how a compiled site learns its callee.
-func (p *policy) reject(i *Interpreter, exit *jit.Exit, entered, code *jit.Code, refute func() bool) bool {
+func (p *policy) reject(i *Interpreter, exit *jit.Exit, entered, code *jit.Code, s *site) bool {
 	p.feedback.record(exit)
 	if body := i.function(i.fr.addr).Code; i.fr.ip < len(body) && instr.Opcode(body[i.fr.ip]) == instr.CALL && i.stack[i.sp-1].Kind() == types.KindRef {
 		p.see(i, i.stack[i.sp-1].Ref())
 	}
-	return p.judge(entered, code, refute)
+	return p.judge(entered, code, s)
 }
 
 // see records ref, the callee of i's current CALL, in its site's feedback: a
-// closure as its function.
+// closure as its function, a host function as its signature alone.
 func (p *policy) see(i *Interpreter, ref int) {
 	switch callee := i.heap.At(ref).(type) {
 	case *types.Closure:
 		p.feedback.see(i, transform.Callee{Function: int(callee.Fn), Closure: true})
 	case *types.Function:
 		p.feedback.see(i, transform.Callee{Function: ref})
+	case *HostFunction:
+		p.feedback.see(i, transform.Callee{Type: callee.Typ})
 	}
 }
 
@@ -376,22 +383,31 @@ func (p *policy) see(i *Interpreter, ref int) {
 // exit, and reports whether the run's own code is invalidated. refute judges the
 // run's own code; a native callee's code that is still published is judged
 // against its own feedback and count, and invalidated here.
-func (p *policy) judge(entered, code *jit.Code, refute func() bool) bool {
+func (p *policy) judge(entered, code *jit.Code, s *site) bool {
 	if entered == code {
-		return refute()
+		return p.refute(code, s)
 	}
-	if !entered.Invalidated() && p.refute(entered.Address, entered.Tier) {
+	if !entered.Invalidated() && p.refute(entered, nil) {
 		p.invalidate(entered.Address, entered.Tier)
 	}
 	return false
 }
 
-// refute counts one refuted speculation against addr's code at tier and
-// reports whether it is invalidated: at once when a profile it was built from moved,
-// which a recompile can use, else at the tolerance count.
-func (p *policy) refute(addr int, tier jit.Tier) bool {
-	p.refutes[addr]++
-	return p.moved(addr, tier) || p.refutes[addr] >= tolerance
+// refute counts one refuted speculation of code, entered at s or, with s
+// nil, at its address, and reports whether code is invalidated: at once when
+// a profile it was compiled from moved, which a recompile can use, else at
+// the tolerance count. An address's count restarts at its invalidation; a
+// site's never does, so it also bounds the site's recompiles.
+func (p *policy) refute(code *jit.Code, s *site) bool {
+	refutes, built := &p.refutes[code.Address], p.built[code.Address][code.Tier-1]
+	if s != nil {
+		refutes, built = &s.refutes, s.built
+	}
+	if p.feedback.stale(built) {
+		return true
+	}
+	*refutes++
+	return *refutes >= tolerance
 }
 
 // invalidate unpublishes addr's code at tier and restarts its counters. The tier
@@ -575,23 +591,6 @@ func (p *policy) refresh(s *site) *jit.Code {
 		s.code = c
 	}
 	return c
-}
-
-// siteLedger is s's native-work ledger, independent of native CALL entries at
-// the same address.
-func (p *policy) siteLedger(s *site) *jit.Ledger {
-	return &s.ledger
-}
-
-// refuteSite counts one refuted speculation of s's code and reports whether it
-// is invalidated: at once when a profile it was built from moved, else at the
-// tolerance count.
-func (p *policy) refuteSite(s *site) bool {
-	if p.feedback.stale(s.built) {
-		return true
-	}
-	s.refutes++
-	return s.refutes >= tolerance
 }
 
 // invalidateSite unpublishes s's code. Feedback that moved re-arms s for a

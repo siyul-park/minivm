@@ -2,7 +2,7 @@ package jit
 
 // enter runs native code at code on the state's native stack until that
 // activation returns or exits. The trampoline reads State's fields through
-// the go_asm.h offsets (State_link, State_pc, ...).
+// the go_asm.h offsets (State_link, State_nsp, ...).
 func enter(code uintptr, s *State)
 
 // resume continues the last suspended activation from its saved native PC and
@@ -13,5 +13,9 @@ func resume(s *State)
 // returning. It is native code's to call, never Go's.
 func exit()
 
-// exitPC returns exit's address, for State.stub.
-func exitPC() uintptr
+// ints is exit for native code that holds no float value: it saves only the
+// integer registers.
+func ints()
+
+// stubs returns the addresses of exit and ints, for State.
+func stubs() (exit, ints uintptr)

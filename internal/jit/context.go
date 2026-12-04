@@ -11,7 +11,6 @@ import (
 // State leads the layout; the remaining fields are native exit state.
 type Context struct {
 	State
-	trap Trap
 	exit uint64
 
 	// Bases are all written by the interpreter before Enter; Heap and RC are
@@ -77,25 +76,10 @@ type Bin struct {
 	Len  int64
 }
 
-// Trap is how native code last left.
-type Trap uint64
-
 // Sizes is how many bins each type has: size c below the last holds
 // arrays of length c, and the last holds arrays of one exact length at or
 // past it. A struct type uses size 0.
 const Sizes = 8
-
-const (
-	// TrapReturn is a native activation returning: no native frame of that
-	// activation survives.
-	TrapReturn Trap = iota
-	// TrapDeopt abandons the native activation; the interpreter rebuilds its
-	// state and never resumes it.
-	TrapDeopt
-	// TrapBridge suspends the native activation for the interpreter to do
-	// something on its behalf; Resume continues it.
-	TrapBridge
-)
 
 // Convention is how many values a native function passes or returns in
 // registers; more travel through its VM frame. It is VM ABI policy shared by
@@ -106,7 +90,7 @@ const Convention = 2
 // Offsets of the Context fields native code reads or writes around an exit.
 const (
 	OffsetStub    = unsafe.Offsetof(Context{}.stub)
-	OffsetTrap    = unsafe.Offsetof(Context{}.trap)
+	OffsetInts    = unsafe.Offsetof(Context{}.ints)
 	OffsetExit    = unsafe.Offsetof(Context{}.exit)
 	OffsetHeap    = unsafe.Offsetof(Context{}.Heap)
 	OffsetGlobals = unsafe.Offsetof(Context{}.Globals)
@@ -138,23 +122,18 @@ const (
 var _ [0]struct{} = [unsafe.Offsetof(Context{}.State)]struct{}{}
 
 // Enter runs the native code at code until that activation returns or exits,
-// and reports how it left. Anything but TrapReturn leaves it suspended for
-// Resume.
-func Enter(code uintptr, ctx *Context) Trap {
+// and reports whether it exited, leaving it suspended for Resume; false means
+// it returned.
+func Enter(code uintptr, ctx *Context) (exited bool) {
 	enter(code, &ctx.State)
-	if !ctx.Exited() {
-		return TrapReturn
-	}
-	return ctx.Trap()
+	return ctx.exited != 0
 }
 
-// Resume continues the suspended activation and reports how it left next.
-func Resume(ctx *Context) Trap {
+// Resume continues the suspended activation and reports whether it exited
+// again, leaving it suspended for another Resume; false means it returned.
+func Resume(ctx *Context) (exited bool) {
 	resume(&ctx.State)
-	if !ctx.Exited() {
-		return TrapReturn
-	}
-	return ctx.Trap()
+	return ctx.exited != 0
 }
 
 // NewContext returns a context owning a native stack of size bytes.
@@ -189,11 +168,6 @@ func (c *Context) Exit() uint64 {
 	return c.exit
 }
 
-// Trap returns how native code last left.
-func (c *Context) Trap() Trap {
-	return c.trap
-}
-
 // Read returns the raw value named by v. An outer activation's spill base is
 // the one its callee recorded, in the next record, because registers are
 // clobbered across calls.
@@ -208,18 +182,4 @@ func (c *Context) Read(record int, v Value) uint64 {
 		panic("jit: an outer activation's value must be spilled")
 	}
 	return c.Word(c.Records[record+1].SP + uintptr(8*v.Loc.Slot))
-}
-
-// String returns the trap name.
-func (t Trap) String() string {
-	switch t {
-	case TrapReturn:
-		return "return"
-	case TrapDeopt:
-		return "deopt"
-	case TrapBridge:
-		return "bridge"
-	default:
-		return "invalid"
-	}
 }

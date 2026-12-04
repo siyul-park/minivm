@@ -76491,33 +76491,31 @@ func fuseConstGet213(c *threader, start int) func(*Interpreter) {
 				if i.sp < v1 {
 					panic(ErrStackUnderflow)
 				}
-				if i.sp+v2-v1 > len(i.stack) {
+				v3 := i.sp
+				if v3+v2 > len(i.stack) {
 					panic(ErrStackOverflow)
 				}
-				v3 := i.stack[i.sp-v1 : i.sp]
+				v4 := i.stack[v3-v1 : v3]
+				v5 := i.stack[v3 : v3+v2]
+				clear(v5)
+				i.sp = v3 + v2
+				i.fr.ip += 3
 				i.hosts++
-				v4, v5 := v0.Fn(i, v3)
+				v6 := v0.Fn(i, v4, v5)
 				i.hosts--
-				if v5 != nil {
-					panic(v5)
+				if v6 != nil {
+					i.sp = v3
+					panic(v6)
 				}
-				for _, v0 := range v3 {
-					if v0.Kind() != types.KindRef {
-						continue
-					}
-					v1 := false
-					for _, v2 := range v4 {
-						if v2 == v0 {
-							v1 = true
-							break
-						}
-					}
-					if !v1 {
+				for _, v0 := range v4 {
+					if v0.Kind() == types.KindRef {
 						i.heap.Dec(v0.Ref())
 					}
 				}
-				i.sp += v2 - v1
-				copy(i.stack[i.sp-v2:i.sp], v4)
+				v7 := v3 - v1
+				copy(i.stack[v7:], v5)
+				i.sp = v7 + v2
+				i.fr.ip += 1
 				if i.fp > 1 {
 					v0 := i.fr
 					if i.sp < v0.returns {
@@ -76754,34 +76752,31 @@ func fuseConstGet215(c *threader, start int) func(*Interpreter) {
 				if i.sp < v1 {
 					panic(ErrStackUnderflow)
 				}
-				if i.sp+v2-v1 > len(i.stack) {
+				v3 := i.sp
+				if v3+v2 > len(i.stack) {
 					panic(ErrStackOverflow)
 				}
-				v3 := i.stack[i.sp-v1 : i.sp]
+				v4 := i.stack[v3-v1 : v3]
+				v5 := i.stack[v3 : v3+v2]
+				clear(v5)
+				i.sp = v3 + v2
+				i.fr.ip += 3
 				i.hosts++
-				v4, v5 := v0.Fn(i, v3)
+				v6 := v0.Fn(i, v4, v5)
 				i.hosts--
-				if v5 != nil {
-					panic(v5)
+				if v6 != nil {
+					i.sp = v3
+					panic(v6)
 				}
-				for _, v0 := range v3 {
-					if v0.Kind() != types.KindRef {
-						continue
-					}
-					v1 := false
-					for _, v2 := range v4 {
-						if v2 == v0 {
-							v1 = true
-							break
-						}
-					}
-					if !v1 {
+				for _, v0 := range v4 {
+					if v0.Kind() == types.KindRef {
 						i.heap.Dec(v0.Ref())
 					}
 				}
-				i.sp += v2 - v1
-				copy(i.stack[i.sp-v2:i.sp], v4)
-				i.fr.ip += 4
+				v7 := v3 - v1
+				copy(i.stack[v7:], v5)
+				i.sp = v7 + v2
+				i.fr.ip += 1
 			}
 		default:
 			return nil
@@ -122818,48 +122813,34 @@ var (
 						if i.sp <= v2 {
 							panic(ErrStackUnderflow)
 						}
-						if i.sp+v3-v2-1 > len(i.stack) {
+						v4 := i.sp
+						if v4+v3 > len(i.stack) {
 							panic(ErrStackOverflow)
 						}
-						v4 := i.stack[i.sp-v2-1 : i.sp-1]
+						v5 := i.stack[v4-v2-1 : v4-1]
+						v6 := i.stack[v4 : v4+v3]
+						clear(v6)
+						i.sp = v4 + v3
 						i.hosts++
-						v5, v6 := v0.Fn(i, v4)
+						v7 := v0.Fn(i, v5, v6)
 						i.hosts--
-						if v6 != nil {
-							panic(v6)
+						if v7 != nil {
+							i.sp = v4
+							panic(v7)
 						}
-						for _, v0 := range v4 {
-							if v0.Kind() != types.KindRef {
-								continue
-							}
-							v1 := false
-							for _, v2 := range v5 {
-								if v2 == v0 {
-									v1 = true
-									break
-								}
-							}
-							if !v1 {
+						for _, v0 := range v5 {
+							if v0.Kind() == types.KindRef {
 								i.heap.Dec(v0.Ref())
 							}
 						}
-						for _, v0 := range i.stack[i.sp-1 : i.sp] {
-							if v0.Kind() != types.KindRef {
-								continue
-							}
-							v1 := false
-							for _, v2 := range v5 {
-								if v2 == v0 {
-									v1 = true
-									break
-								}
-							}
-							if !v1 {
+						for _, v0 := range i.stack[v4-1 : v4] {
+							if v0.Kind() == types.KindRef {
 								i.heap.Dec(v0.Ref())
 							}
 						}
-						i.sp += v3 - v2 - 1
-						copy(i.stack[i.sp-v3:i.sp], v5)
+						v8 := v4 - v2 - 1
+						copy(i.stack[v8:], v6)
+						i.sp = v8 + v3
 						i.fr.ip += 1
 					}
 				default:
@@ -123068,48 +123049,34 @@ var (
 						if i.sp <= v2 {
 							panic(ErrStackUnderflow)
 						}
-						if i.sp+v3-v2-1 > len(i.stack) {
+						v4 := i.sp
+						if v4+v3 > len(i.stack) {
 							panic(ErrStackOverflow)
 						}
-						v4 := i.stack[i.sp-v2-1 : i.sp-1]
+						v5 := i.stack[v4-v2-1 : v4-1]
+						v6 := i.stack[v4 : v4+v3]
+						clear(v6)
+						i.sp = v4 + v3
 						i.hosts++
-						v5, v6 := v0.Fn(i, v4)
+						v7 := v0.Fn(i, v5, v6)
 						i.hosts--
-						if v6 != nil {
-							panic(v6)
+						if v7 != nil {
+							i.sp = v4
+							panic(v7)
 						}
-						for _, v0 := range v4 {
-							if v0.Kind() != types.KindRef {
-								continue
-							}
-							v1 := false
-							for _, v2 := range v5 {
-								if v2 == v0 {
-									v1 = true
-									break
-								}
-							}
-							if !v1 {
+						for _, v0 := range v5 {
+							if v0.Kind() == types.KindRef {
 								i.heap.Dec(v0.Ref())
 							}
 						}
-						for _, v0 := range i.stack[i.sp-1 : i.sp] {
-							if v0.Kind() != types.KindRef {
-								continue
-							}
-							v1 := false
-							for _, v2 := range v5 {
-								if v2 == v0 {
-									v1 = true
-									break
-								}
-							}
-							if !v1 {
+						for _, v0 := range i.stack[v4-1 : v4] {
+							if v0.Kind() == types.KindRef {
 								i.heap.Dec(v0.Ref())
 							}
 						}
-						i.sp += v3 - v2 - 1
-						copy(i.stack[i.sp-v3:i.sp], v5)
+						v8 := v4 - v2 - 1
+						copy(i.stack[v8:], v6)
+						i.sp = v8 + v3
 						i.fr.ip += 1
 					}
 					if i.fp > 1 {

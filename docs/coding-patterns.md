@@ -39,7 +39,7 @@ These rules reduce accidental duplication and unnecessary boundaries without hid
 1. **Abstract semantic duplication.** Multiple implementations of the same behavior or rule MUST converge on one owner; syntax similarity alone MUST NOT trigger abstraction.
 2. **Merge overlapping symbols.** Symbols with substantially the same responsibility at the same abstraction level MUST be consolidated; prefer one general symbol over parallel variants, wrappers, aliases, or coordinators.
 3. **Split real boundaries.** Separate symbols only when responsibility, invariant, ownership, lifecycle, or abstraction level differs.
-4. **Reuse before extension.** Prefer existing symbols and composition before adding layers, extension points, policy knobs, or parallel mechanisms.
+4. **Extend before adding.** A new symbol MUST NOT duplicate the role of an existing one: when an existing symbol owns the same or an overlapping responsibility, extend or generalize it instead. Prefer existing symbols and composition before adding layers, extension points, policy knobs, or parallel mechanisms.
 
 ### Structural Signals
 
@@ -59,6 +59,7 @@ Function structure should make meaningful behavior reusable and readable, not me
 - A helper MUST be extracted only to remove semantic duplication, name reusable behavior or policy, isolate an abstraction level, or serve as a function value.
 - A private helper SHOULD have at least two callers.
 - A simple single-use wrapper SHOULD be inlined unless its name expresses a real policy or mechanic; complex one-use mechanics require review rather than mechanical removal.
+- A single-use helper MAY stay extracted for consistency and readability only when it is at the same abstraction level as the other functions its caller calls and its contract is already refined enough to be reused unchanged.
 - Methods SHOULD express receiver-owned behavior; package functions SHOULD express construction or behavior with no natural receiver.
 - One function MUST stay at one abstraction level.
 - Declarations MUST be ordered for reading: callers before callees, related symbols adjacent, and cohesive implementations together.

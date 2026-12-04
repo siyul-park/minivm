@@ -19,6 +19,14 @@ type feedback struct {
 	// view is the snapshot of profiles a Submit hands out, rebuilt after a
 	// change.
 	view transform.Profiles
+	// last is the most recent callee see recorded, with its type, and the
+	// site it saw it at. Seeing it there again changes nothing: a site only
+	// moves toward mixed, which holds every callee it held, so see stops at
+	// a repeat before it reads the profile.
+	last struct {
+		addr, ip int
+		callee   transform.Callee
+	}
 }
 
 // stale reports whether the generation of any profile in deps moved.
@@ -39,7 +47,13 @@ func (f *feedback) see(i *Interpreter, callee transform.Callee) {
 	if addr >= len(f.profiles) {
 		return
 	}
-	callee.Type = i.function(callee.Function).Typ
+	if callee.Function != 0 {
+		callee.Type = i.function(callee.Function).Typ
+	}
+	if f.last.addr == addr && f.last.ip == ip && f.last.callee == callee {
+		return
+	}
+	f.last.addr, f.last.ip, f.last.callee = addr, ip, callee
 	site, seen := f.current(addr).Callees[ip]
 	next := callee
 	switch {

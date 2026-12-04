@@ -361,32 +361,45 @@ func invoke(targetSlots, advance int, tail bool) []jen.Code {
 	} else {
 		body = append(body, jen.If(jen.Id("i").Dot("sp").Op("<").Id("params")).Block(jen.Panic(jen.Id("ErrStackUnderflow"))))
 	}
+	// The results sit above the arguments and the callee slot, inside sp, so
+	// the host function sees them reserved and a VM call it makes runs above
+	// both slices.
 	body = append(body,
-		jen.If(adjust(jen.Id("i").Dot("sp").Op("+").Id("returns").Op("-").Id("params"), -targetSlots).Op(">").Len(jen.Id("i").Dot("stack"))).Block(jen.Panic(jen.Id("ErrStackOverflow"))),
-		jen.Id("args").Op(":=").Id("i").Dot("stack").Index(
-			adjust(jen.Id("i").Dot("sp").Op("-").Id("params"), -targetSlots).Op(":").Add(adjust(jen.Id("i").Dot("sp"), -targetSlots)),
-		),
-		jen.Id("i").Dot("hosts").Op("++"),
-		jen.Id("out").Op(",").Id("err").Op(":=").Id("fn").Dot("Fn").Call(jen.Id("i"), jen.Id("args")),
-		jen.Id("i").Dot("hosts").Op("--"),
-		jen.If(jen.Id("err").Op("!=").Nil()).Block(jen.Panic(jen.Id("err"))),
-		releaseArgs(jen.Id("args"), jen.Id("out")),
+		jen.Id("top").Op(":=").Id("i").Dot("sp"),
+		jen.If(jen.Id("top").Op("+").Id("returns").Op(">").Len(jen.Id("i").Dot("stack"))).Block(jen.Panic(jen.Id("ErrStackOverflow"))),
+		jen.Id("args").Op(":=").Id("i").Dot("stack").Index(adjust(jen.Id("top").Op("-").Id("params"), -targetSlots).Op(":").Add(adjust(jen.Id("top"), -targetSlots))),
+		jen.Id("results").Op(":=").Id("i").Dot("stack").Index(jen.Id("top").Op(":").Id("top").Op("+").Id("returns")),
+		jen.Clear(jen.Id("results")),
+		jen.Id("i").Dot("sp").Op("=").Id("top").Op("+").Id("returns"),
 	)
-	if targetSlots > 0 {
-		body = append(body, releaseArgs(jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp").Op("-").Lit(targetSlots).Op(":").Id("i").Dot("sp")), jen.Id("out")))
+	// While the host function runs, its caller's ip names the CALL, as in
+	// unfused code, whatever handler the CALL was fused into.
+	if advance > 1 {
+		body = append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance-1))
 	}
 	body = append(body,
-		jen.Id("i").Dot("sp").Op("+=").Add(adjust(jen.Id("returns").Op("-").Id("params"), -targetSlots)),
-		jen.Copy(jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp").Op("-").Id("returns").Op(":").Id("i").Dot("sp")), jen.Id("out")),
+		jen.Id("i").Dot("hosts").Op("++"),
+		jen.Id("err").Op(":=").Id("fn").Dot("Fn").Call(jen.Id("i"), jen.Id("args"), jen.Id("results")),
+		jen.Id("i").Dot("hosts").Op("--"),
+		jen.If(jen.Id("err").Op("!=").Nil()).Block(
+			jen.Id("i").Dot("sp").Op("=").Id("top"),
+			jen.Panic(jen.Id("err")),
+		),
+		releaseArgs(jen.Id("args")),
 	)
-	if tail {
-		if targetSlots == 1 {
-			body = append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance))
-		} else {
-			body = append(body, jen.If(jen.Id("i").Dot("fp").Op(">").Lit(1)).Block(retire(nil)...))
-		}
-	} else {
-		body = append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance))
+	if targetSlots > 0 {
+		body = append(body, releaseArgs(jen.Id("i").Dot("stack").Index(jen.Id("top").Op("-").Lit(targetSlots).Op(":").Id("top"))))
+	}
+	body = append(body,
+		jen.Id("base").Op(":=").Add(adjust(jen.Id("top").Op("-").Id("params"), -targetSlots)),
+		jen.Copy(jen.Id("i").Dot("stack").Index(jen.Id("base").Op(":")), jen.Id("results")),
+		jen.Id("i").Dot("sp").Op("=").Id("base").Op("+").Id("returns"),
+	)
+	body = append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(1))
+	// A fused tail CALL retires here, an unfused one in its handler's host
+	// case. The module frame never retires: it runs on past the CALL.
+	if tail && targetSlots != 1 {
+		body = append(body, jen.If(jen.Id("i").Dot("fp").Op(">").Lit(1)).Block(retire(nil)...))
 	}
 	return body
 }
@@ -445,17 +458,11 @@ func adjust(expr jen.Code, delta int) *jen.Statement {
 	return jen.Add(expr)
 }
 
-func releaseArgs(args, returns jen.Code) jen.Code {
+func releaseArgs(args jen.Code) jen.Code {
 	return jen.For(jen.List(jen.Id("_"), jen.Id("value")).Op(":=").Range().Add(args)).Block(
-		jen.If(jen.Id("value").Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef")).Block(jen.Continue()),
-		jen.Id("kept").Op(":=").False(),
-		jen.For(jen.List(jen.Id("_"), jen.Id("result")).Op(":=").Range().Add(returns)).Block(
-			jen.If(jen.Id("result").Op("==").Id("value")).Block(
-				jen.Id("kept").Op("=").True(),
-				jen.Break(),
-			),
+		jen.If(jen.Id("value").Dot("Kind").Call().Op("==").Qual(typesPkg, "KindRef")).Block(
+			jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("value").Dot("Ref").Call()),
 		),
-		jen.If(jen.Op("!").Id("kept")).Block(jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("value").Dot("Ref").Call())),
 	)
 }
 

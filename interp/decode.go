@@ -34,10 +34,6 @@ type Decoder struct {
 	registry *Registry
 }
 
-// unboxer stores a scalar slot into the Go scalar at p, reporting false when
-// the slot is not a number of the right kind or does not fit.
-type unboxer func(types.Boxed, unsafe.Pointer) bool
-
 // store writes the scalar of the given kind and raw bits into the Go scalar at
 // p, returning the number it read and whether it fit. It is the one place a
 // slot narrows into a Go number: set and unbox both run it.
@@ -86,7 +82,7 @@ func (d *Decoder) Decode(val types.Value, t reflect.Type, p unsafe.Pointer) erro
 // slot writes the slot b through c. A scalar slot of a scalar Go kind is stored
 // directly; anything else resolves the slot and converts the value it names.
 func slot(d *Decoder, c *conversion, b types.Boxed, p unsafe.Pointer) error {
-	if c.unbox != nil && b.Kind() != types.KindRef && c.unbox(b, p) {
+	if kind, bits, ok := boxedBits(b); ok && c.unbox(kind, bits, p) == fits {
 		return nil
 	}
 	value, err := d.interp.deref(b)
@@ -410,19 +406,6 @@ func setScalar[N int64 | uint64 | float64](target reflect.Type, run store[N]) Un
 			return fmt.Errorf("%w: %v overflows %s", ErrValueOverflow, n, target)
 		}
 		return nil
-	}
-}
-
-// unboxScalar adapts a store to an unboxer reading a slot, which needs no
-// types.Value to be built.
-func unboxScalar[N int64 | uint64 | float64](run store[N]) unboxer {
-	return func(b types.Boxed, p unsafe.Pointer) bool {
-		kind, bits, ok := boxedBits(b)
-		if !ok {
-			return false
-		}
-		_, status := run(kind, bits, p)
-		return status == fits
 	}
 }
 

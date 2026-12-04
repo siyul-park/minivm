@@ -40,9 +40,11 @@ type Machine interface {
 	// Budget counts one loop iteration down and branches to safepoint when
 	// the budget is spent.
 	Budget(a *asm.Assembler, safepoint asm.Label)
-	// Exit leaves native code through exit id of kind k; uses must stay live
+	// Exit stores words, at most jit.Convention, to Context.Results in order,
+	// and leaves native code through exit id of kind k; uses must stay live
 	// up to it. Control continues after Exit when the interpreter resumes.
-	Exit(a *asm.Assembler, id int, k jit.Kind, uses []asm.VReg)
+	// It saves every register the function's Layout can hold live.
+	Exit(a *asm.Assembler, id int, k jit.Kind, words, uses []asm.VReg)
 	// Spill stores reg into fixed spill slot slot.
 	Spill(a *asm.Assembler, reg asm.VReg, slot int)
 	// Results loads an exit's results from the Context into regs.
@@ -77,6 +79,9 @@ type Layout struct {
 	// Upvals reports that the function reads or writes its upvals: Prologue
 	// loads their base from Context.Upvals.
 	Upvals bool
+	// Ints reports that the function holds no float value, so no float
+	// register is live at an exit and Exit may save only the integer ones.
+	Ints bool
 }
 
 // Site is what Machine sees of the operation or terminator it lowers.

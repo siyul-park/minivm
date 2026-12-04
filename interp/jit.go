@@ -39,12 +39,8 @@ type engine struct {
 	depth uint64
 	// spans are the native activations reenter suspends, outermost
 	// first: frame slots their materialization would fill hold stale state
-	// until then, which trace reads from the activations instead.
-	spans []span
-	// borrows caches transform.Borrows by address for entries above depth
-	// 0, whose activation's return keeps its borrowed parameters (it
-	// releases them only at depth 1).
-	borrows [][]bool
+	// until then, which stale reads from the activations instead.
+	spans   []span
 	freeErr error
 	// tcache is the default structs and arrays built ahead for native code; it is built
 	// with ctx, which first reads it.
@@ -214,7 +210,6 @@ func (e *engine) wake(i *Interpreter) bool {
 	}
 	e.reader = e.policy.cache().Attach()
 	e.unfused = make([][]func(*Interpreter), len(i.code))
-	e.borrows = make([][]bool, len(i.code))
 
 	e.policy.observe(i, 0, i.module, e.enter)
 	for addr, obj := range e.policy.runtime().module.Objects {
@@ -303,10 +298,7 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 	var buf [4]types.Boxed
 	owned := buf[:0]
 	if e.depth > 0 {
-		if e.borrows[addr] == nil {
-			e.borrows[addr] = transform.Borrows(fn)
-		}
-		for p, b := range e.borrows[addr] {
+		for p, b := range code.Borrows {
 			if b {
 				owned = append(owned, i.stack[bp+p])
 			}
@@ -316,24 +308,15 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 	// The caller's ip moves past its CALL before native code runs, so the
 	// frames a served call records see the return address threaded code would.
 	i.fr.ip += advance
-	if trap := jit.Enter(code.Entry(), ctx); trap != jit.TrapReturn {
-		start := i.fp
-		ok, invalidate, fault := e.settle(i, code, trap, e.policy.ledger(addr), mark, start,
-
-			func(exit *jit.Exit) { e.materialize(i, exit, start, addr, release) },
-			func() bool { return e.policy.refute(addr, code.Tier) },
-		)
-		if e.depth == 0 && e.tcache.dirty {
-			e.tcache.flush(i)
-		}
-		if !ok {
-			return invalidate, fault
-		}
-	} else {
-		e.policy.ledger(addr).Spend(mark - ctx.Budget)
-		if e.depth == 0 && e.tcache.dirty {
-			e.tcache.flush(i)
-		}
+	start := i.fp
+	ok, invalidate, fault := e.settle(i, code, nil, jit.Enter(code.Entry(), ctx), mark, start,
+		func(exit *jit.Exit) { e.materialize(i, exit, start, addr, release) },
+	)
+	if e.depth == 0 && e.tcache.dirty {
+		e.tcache.flush(i)
+	}
+	if !ok {
+		return invalidate, fault
 	}
 	// Native execution finished; any fault during return cleanup belongs to CALL.
 	i.fr.ip -= advance
@@ -374,20 +357,11 @@ func (e *engine) enter(i *Interpreter, s *site) bool {
 
 	e.metricEntry(i, c)
 
-	ledger := e.policy.siteLedger(s)
-	ok, invalidate := true, false
-	var fault any
-	if trap := jit.Enter(c.Entry(), ctx); trap != jit.TrapReturn {
-
-		start := i.fp - 1
-		f := i.fr
-		ok, invalidate, fault = e.settle(i, c, trap, ledger, mark, start,
-			func(exit *jit.Exit) { e.materialize(i, exit, start, f.ref, f.release) },
-			func() bool { return e.policy.refuteSite(s) },
-		)
-	} else {
-		ledger.Spend(mark - ctx.Budget)
-	}
+	start := i.fp - 1
+	f := i.fr
+	ok, invalidate, fault := e.settle(i, c, s, jit.Enter(c.Entry(), ctx), mark, start,
+		func(exit *jit.Exit) { e.materialize(i, exit, start, f.ref, f.release) },
+	)
 	if e.depth == 0 && e.tcache.dirty {
 		e.tcache.flush(i)
 	}
@@ -446,21 +420,22 @@ func (e *engine) materialize(i *Interpreter, exit *jit.Exit, start, ref int, rel
 	ctx.Abandon()
 }
 
-// trace replaces the entries of frames, innermost first over fp frame slots,
-// that suspended native activations leave stale with their call sites.
-func (e *engine) trace(frames []types.Frame, fp int) {
+// suspended reports the frame a suspended native activation leaves stale in
+// frame slot, read from its call site, and whether slot is such a frame.
+func (e *engine) suspended(slot int) (types.Frame, bool) {
 	for _, s := range e.spans {
-		for slot := s.start; slot < s.at && slot < fp; slot++ {
+		if slot >= s.start && slot < s.at {
 			m := e.site(s.depth + slot - s.start).Frame
-			frames[fp-1-slot] = types.Frame{Func: m.Address, IP: m.IP}
+			return types.Frame{Func: m.Address, IP: m.IP}, true
 		}
 	}
+	return types.Frame{}, false
 }
 
 // site returns the exit of the call suspended native activation k makes.
 func (e *engine) site(k int) *jit.Exit {
 	pc := e.ctx.Records[k+1].PC
-	code := e.policy.cache().Find(pc)
+	code := e.reader.Find(pc)
 	id, ok := code.Site(pc)
 	if !ok {
 		panic("interp: native return address with no call site")
@@ -541,29 +516,32 @@ func (e *engine) quiesce() {
 	e.freeErr = errors.Join(e.freeErr, e.policy.cache().Reclaim())
 }
 
-// settle serves exits from trap through safepoints, releases, bridges, and
-// calls; mark is Context.Budget at entry, and the entered activation
-// materializes as frame start. ok reports that the activation reached
-// TrapReturn; invalidate reports whether the code is invalidated; fault is a panic a
+// settle serves the exits of code's activation, entered at OSR site s or,
+// with s nil, by a call, and entered or resumed with exited true, through
+// safepoints, releases, bridges, and calls; false means it returned. mark is
+// Context.Budget at entry, and the entered activation materializes as frame
+// start. ok reports that the activation returned;
+// invalidate reports whether the code is invalidated; fault is a panic a
 // call raised past its native caller, which the caller re-raises once native
 // code has returned.
 //
 // Each exit costs the code by its class (jit.Class): a trap nothing; a deopt
 // its refutation (judge); a fallback its price; a runtime exit its price,
-// charged to ledger before it is served. Either price invalidates the code
+// charged to its ledger before it is served. Either price invalidates the code
 // once its work no longer pays.
-func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *jit.Ledger, mark int64, start int, deopt func(*jit.Exit), refute func() bool) (ok, invalidate bool, fault any) {
+func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, mark int64, start int, deopt func(*jit.Exit)) (ok, invalidate bool, fault any) {
 	ctx := e.ctx
+	ledger := e.policy.ledger(code, s)
 	for {
 		ledger.Spend(mark - ctx.Budget)
 		mark = ctx.Budget
-		if trap == jit.TrapReturn {
+		if !exited {
 			return true, false, nil
 		}
 
 		entered := code
 		if ctx.Level() != int(e.depth)+1 {
-			entered = e.policy.cache().Find(ctx.PC())
+			entered = e.reader.Find(ctx.PC())
 		}
 		exit := &entered.Exits[ctx.Exit()]
 		if i.profiler != nil {
@@ -590,15 +568,13 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			e.sync(i)
 			mark = ctx.Budget
 			e.policy.drain(i)
-			trap = jit.Resume(ctx)
+			exited = jit.Resume(ctx)
 		case jit.ExitRelease:
 
 			ledger.Charge(priceRelease)
-			if ref := types.Boxed(ctx.Read(ctx.Level()-1, exit.Word)).Ref(); ref != 0 {
-				i.heap.Dec(ref)
-			}
+			i.heap.Dec(types.Boxed(ctx.Results[0]).Ref())
 			e.sync(i)
-			trap = jit.Resume(ctx)
+			exited = jit.Resume(ctx)
 		case jit.ExitBridge, jit.ExitBox:
 			// Charged before serving: a deopt after a bridge would run the op
 			// twice. A bridge the interpreter declines costs its fallback alone.
@@ -621,21 +597,23 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 				var served bool
 				switch {
 				case c.serve != nil:
-					served = e.callout(i, exit, c.serve)
+					served = completes(func() { e.callout(i, exit, c.serve) })
 				case exit.Kind == jit.ExitBridge:
 					served = e.bridge(i, exit)
 				default:
-					served = e.box(i, exit)
+					// Boxed in place, as threaded boxI64 does; heap
+					// exhaustion declines.
+					served = completes(func() { ctx.Results[0] = uint64(i.boxI64(int64(ctx.Results[0]))) })
 				}
 				if served {
 					e.sync(i)
-					trap = jit.Resume(ctx)
+					exited = jit.Resume(ctx)
 					continue
 				}
 				class = jit.ClassTrap
 			}
 			deopt(exit)
-			return false, e.policy.account(i, exit, class, entered, code, ledger, refute), nil
+			return false, e.policy.account(i, exit, class, entered, code, s), nil
 		case jit.ExitCall:
 			ref := e.callee(ctx.Level()-1, exit)
 			if i.hook != nil {
@@ -649,9 +627,11 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			if !ok || !e.nests(i, exit, addr) {
 				deopt(exit)
 				e.replay(i, exit, ref)
-				return false, e.policy.account(i, exit, jit.ClassFallback, entered, code, ledger, refute), nil
+				return false, e.policy.account(i, exit, jit.ClassFallback, entered, code, s), nil
 			}
-			if !e.policy.pending(addr) && !ledger.Charge(priceCall) {
+			// A host callee never compiles, so it is never pending.
+			_, host := i.heap.At(ref).(*HostFunction)
+			if (host || !e.policy.pending(addr)) && !ledger.Charge(priceCall) {
 				deopt(exit)
 				e.replay(i, exit, ref)
 				return false, true, nil
@@ -661,10 +641,10 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			}
 			e.sync(i)
 			mark = ctx.Budget
-			trap = jit.Resume(ctx)
+			exited = jit.Resume(ctx)
 		default:
 			deopt(exit)
-			return false, e.policy.account(i, exit, exit.Class, entered, code, ledger, refute), nil
+			return false, e.policy.account(i, exit, exit.Class, entered, code, s), nil
 		}
 	}
 }
@@ -710,20 +690,6 @@ func (e *engine) load(i *Interpreter, bp, spare int) {
 // call may have moved.
 func (e *engine) sync(i *Interpreter) {
 	e.ctx.Heap, e.ctx.RC = i.heap.Bases()
-}
-
-// box heap-boxes exit.Word, a wide i64, into Context.Results[0] as
-// threaded boxI64 does; a panic (heap exhaustion) declines.
-func (e *engine) box(i *Interpreter, exit *jit.Exit) (ok bool) {
-	defer func() {
-		if recover() != nil {
-			ok = false
-		}
-	}()
-	k := e.ctx.Level() - 1
-	v := int64(e.ctx.Read(k, exit.Word))
-	e.ctx.Results[0] = uint64(i.boxI64(v))
-	return true
 }
 
 // classify reports the class of a bridge exit: jit.ClassTrap for a control
@@ -797,7 +763,7 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) bool {
 	i.fr = f
 	i.sp = sp + len(tail)
 
-	ok := exec(i, f)
+	ok := completes(func() { f.code[f.ip](i) })
 	if ok {
 		for j, kind := range exit.Results {
 			ctx.Results[j] = toWord(i, kind, i.stack[i.sp-len(exit.Results)+j])
@@ -815,18 +781,13 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) bool {
 	return ok
 }
 
-// callout serves exit, a bridge of an operation callouts serve with serve,
-// and reports whether it completed: it hands native code serve's result word
-// through Context.Results. A panic (heap exhaustion, or the operation's own
-// fault, a cast that misses included) happens before anything is published
-// and leaves every operand's reference count as it was; threaded code runs
-// the operation again and reports it.
-func (e *engine) callout(i *Interpreter, exit *jit.Exit, serve func(*Interpreter, []byte, [3]types.Boxed) types.Boxed) (ok bool) {
-	defer func() {
-		if recover() != nil {
-			ok = false
-		}
-	}()
+// callout serves exit, a bridge of an operation callouts serve with serve: it
+// hands native code serve's result word through Context.Results. A panic
+// (heap exhaustion, or the operation's own fault, a cast that misses
+// included) happens before anything is published and leaves every operand's
+// reference count as it was; threaded code runs the operation again and
+// reports it.
+func (e *engine) callout(i *Interpreter, exit *jit.Exit, serve func(*Interpreter, []byte, [3]types.Boxed) types.Boxed) {
 	ctx := e.ctx
 	k := ctx.Level() - 1
 	m := exit.Frame
@@ -845,7 +806,6 @@ func (e *engine) callout(i *Interpreter, exit *jit.Exit, serve func(*Interpreter
 	case instr.ARRAY_SLICE:
 		i.window(v.Ref(), args[0], int(args[1].I32()), int(args[2].I32()))
 	}
-	return true
 }
 
 // nests reports whether exit's call to the function at addr can run while its
@@ -973,7 +933,7 @@ func (e *engine) metricEntry(i *Interpreter, c *jit.Code) {
 	metric(i, metricEntries, 1, prof.Label{Key: "tier", Value: c.Tier.String()})
 }
 
-// finish closes an OSR activation after TrapReturn. Ordinary RETURN results are
+// finish closes an OSR activation after it returned. Ordinary RETURN results are
 // already at the frame base; module completion leaves results past locals and
 // advances IP past code so threaded dispatch completes.
 func (e *engine) finish(i *Interpreter, s *site, c *jit.Code) {
@@ -1077,15 +1037,15 @@ func rollback(i *Interpreter, holds []hold) {
 	}
 }
 
-// exec runs f's own instruction and reports whether it completed; a panic is
+// completes runs fn and reports whether it completed: a panic in fn is
 // recovered and reported as false.
-func exec(i *Interpreter, f *frame) (ok bool) {
+func completes(fn func()) (ok bool) {
 	defer func() {
 		if recover() != nil {
 			ok = false
 		}
 	}()
-	f.code[f.ip](i)
+	fn()
 	return true
 }
 
@@ -1174,10 +1134,10 @@ func boxRegisters(i *Interpreter, code *jit.Code, bp int) {
 }
 
 // target resolves exit's callee, the value ref, to the address of the
-// function it runs. A generic call, which names none, is served only for a
-// function or closure that takes the call's arguments and returns the kinds
-// it reads back; any other callee ok reports false and the caller deoptimizes
-// to run its own CALL.
+// function it runs, a host function's being its own ref. A generic call, which
+// names none, is served only for a function, closure, or host function that
+// takes the call's arguments and returns the kinds it reads back; any other
+// callee ok reports false and the caller deoptimizes to run its own CALL.
 func target(i *Interpreter, exit *jit.Exit, ref int) (addr int, ok bool) {
 	if exit.Callee != 0 {
 		return exit.Callee, true
@@ -1191,6 +1151,8 @@ func target(i *Interpreter, exit *jit.Exit, ref int) (addr int, ok bool) {
 		addr, typ = ref, callee.Typ
 	case *types.Closure:
 		addr, typ = int(callee.Fn), callee.Typ
+	case *HostFunction:
+		addr, typ = ref, callee.Typ
 	default:
 		return 0, false
 	}

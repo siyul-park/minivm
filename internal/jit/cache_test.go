@@ -324,6 +324,40 @@ func TestCache_Close(t *testing.T) {
 	require.NoError(t, s.Close())
 }
 
+func TestReader_Find(t *testing.T) {
+	t.Run("finds the code holding pc, whichever it found last", func(t *testing.T) {
+		s := jit.NewCache(2)
+		t.Cleanup(func() { require.NoError(t, s.Close()) })
+		r := s.Attach()
+		a, b := code(t, 0, jit.Baseline), osrCode(t, 1, 12, jit.Optimized)
+		require.True(t, s.Publish(a))
+		require.True(t, s.Publish(b))
+
+		require.Equal(t, a, r.Find(a.Entry()))
+		require.Equal(t, a, r.Find(a.Entry()+3))
+		require.Equal(t, b, r.Find(b.Entry()))
+		require.Equal(t, a, r.Find(a.Entry()))
+		require.Nil(t, r.Find(a.Entry()+4))
+	})
+
+	t.Run("forgets the code it found at a quiescent point", func(t *testing.T) {
+		s := jit.NewCache(1)
+		t.Cleanup(func() { require.NoError(t, s.Close()) })
+		r := s.Attach()
+		c := code(t, 0, jit.Baseline)
+		require.True(t, s.Publish(c))
+		require.Equal(t, c, r.Find(c.Entry()))
+
+		s.Invalidate(0)
+		require.NoError(t, s.Reclaim())
+		require.Equal(t, c, r.Find(c.Entry()))
+
+		r.Quiesce()
+		require.NoError(t, s.Reclaim())
+		require.Nil(t, r.Find(c.Entry()))
+	})
+}
+
 func TestReader_Quiesce(t *testing.T) {
 	s := jit.NewCache(2)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })

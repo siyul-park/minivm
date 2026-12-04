@@ -120,7 +120,7 @@ if err != nil {
 fmt.Println(result) // 5
 ```
 
-성능이 중요한 호출에는 `interp.NewHostFunction`이 리플렉션 없이 `[]types.Boxed`를 직접 받고 반환합니다.
+성능이 중요한 호출에는 `interp.NewHostFunction`이 리플렉션 없이 `[]types.Boxed` 인자를 직접 받고 결과를 직접 채웁니다.
 
 ## Go에서 바이트코드 호출
 

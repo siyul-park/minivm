@@ -39,6 +39,9 @@ type Machine struct {
 	// threaded CALL pushed it owned; a native caller lent it instead. Empty
 	// for an OSR unit, whose threaded-entered frame owns every slot.
 	borrows []bool
+	// ints is Layout.Ints: Exit calls the stub that saves only the integer
+	// registers.
+	ints bool
 	// upvals holds the activation's upvals base once Prologue loads it
 	// (Layout.Upvals); upval slots address it.
 	upvals asm.VReg
@@ -134,7 +137,7 @@ func (m *Machine) Reserve() []asm.PReg {
 // Prologue resets all per-function state.
 func (m *Machine) Prologue(a *asm.Assembler, address int, count bool, l compile.Layout, args []asm.VReg) {
 
-	*m = Machine{kinds: l.Kinds, temp: -1, end: a.Label(), entry: a.Label(), guards: map[ssa.Value]ssa.Shape{}, slices: map[ssa.Value][2]asm.VReg{}, bounds: map[ssa.Value]bound{}, registers: l.Registers, borrows: l.Borrows}
+	*m = Machine{kinds: l.Kinds, temp: -1, end: a.Label(), entry: a.Label(), guards: map[ssa.Value]ssa.Shape{}, slices: map[ssa.Value][2]asm.VReg{}, bounds: map[ssa.Value]bound{}, registers: l.Registers, borrows: l.Borrows, ints: l.Ints}
 	a.Bind(m.entry)
 	a.Emit(
 		target.ADDI(target.X16, target.SP, 0),
@@ -411,16 +414,16 @@ func (m *Machine) Budget(a *asm.Assembler, safepoint asm.Label) {
 	)
 }
 
-// Exit stores X27 to Context.Next and X24 to Context.Budget (their only
-// writer, so both are exact at every trap), writes the exit id and trap,
-// then calls the preserving stub through EXIT; a resumed exit reloads X24,
+// Exit stores words to Context.Results, X27 to Context.Next and X24 to
+// Context.Budget (their only writer, so both are exact at every exit),
+// writes the exit id, then calls the preserving stub through EXIT; a
+// resumed exit reloads X24,
 // which Go may have refilled. EXIT has BLR encoding with FlowNext, so use
 // intervals stay live across the stub; a non-resuming exit does not resume
 // and other exits resume in native code.
-func (m *Machine) Exit(a *asm.Assembler, id int, k jit.Kind, uses []asm.VReg) {
-	trap := jit.TrapBridge
-	if k == jit.ExitDeopt {
-		trap = jit.TrapDeopt
+func (m *Machine) Exit(a *asm.Assembler, id int, k jit.Kind, words, uses []asm.VReg) {
+	for i, w := range words {
+		a.Emit(target.STR(w, Ctx, int16(int(jit.OffsetResults)+8*i)))
 	}
 	a.Emit(
 		target.STR(target.X27, Ctx, int16(jit.OffsetNext)),
@@ -428,10 +431,12 @@ func (m *Machine) Exit(a *asm.Assembler, id int, k jit.Kind, uses []asm.VReg) {
 	)
 	a.Emit(target.LDI(target.X16, uint64(id))...)
 	a.Emit(target.STR(target.X16, Ctx, int16(jit.OffsetExit)))
-	a.Emit(target.LDI(target.X16, uint64(trap))...)
+	stub := jit.OffsetStub
+	if m.ints {
+		stub = jit.OffsetInts
+	}
 	a.Emit(
-		target.STR(target.X16, Ctx, int16(jit.OffsetTrap)),
-		target.LDR(target.X16, Ctx, int16(jit.OffsetStub)),
+		target.LDR(target.X16, Ctx, int16(stub)),
 		target.EXIT(target.X16),
 	)
 	for _, u := range uses {

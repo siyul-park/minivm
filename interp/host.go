@@ -12,18 +12,27 @@ import (
 // marshaled Go function, and host code may build one directly with
 // NewHostFunction.
 //
-// Fn borrows params for the call: the VM keeps and later releases their refs,
-// so Fn retains any it keeps. Fn transfers each ref in its results to the VM,
-// which takes one owned reference per KindRef result; returning a param as a
-// result hands that param's reference on. A non-nil error ends the call and the
-// results are ignored.
+// A caller sizes params to len(Typ.Params) and results to len(Typ.Returns); the
+// built-in wrappers report ErrTypeMismatch for either of another length.
+//
+// Fn MUST NOT keep either slice after it returns. The slices never overlap, so
+// Fn may write a result before it reads a param. Params are borrowed and
+// results are owned: on success Fn sets every results[k], and
+// each KindRef word it writes carries one owned reference of its own. To
+// return a param, Fn retains it first. The caller releases every argument. On
+// error results hold no reference Fn owns, since Fn releases what it wrote,
+// and the caller ignores them. On a panic the arguments and the results are
+// the VM's, each KindRef word once; they are released when a guest handler
+// catches the panic, or by Reset or Close.
 //
 // Fn may call a VM function through a func Unmarshal bound: the call runs
 // nested on i and returns the callee's failure as an error. Fn MUST NOT call
-// Run.
+// Run. A VM call from inside Fn runs above both slices, and Fn MUST NOT use
+// Push, Pop, or Peek, which see the stack with results reserved above the
+// arguments.
 type HostFunction struct {
 	Typ *types.FunctionType
-	Fn  func(i *Interpreter, params []types.Boxed) ([]types.Boxed, error)
+	Fn  func(i *Interpreter, params, results []types.Boxed) error
 }
 
 // HostStruct is a live Go-struct view. The traced pointer keeps the source alive,
@@ -69,8 +78,9 @@ var (
 	_ types.Value = (*HostMap)(nil)
 )
 
-// NewHostFunction exposes fn to the VM as a function of type typ.
-func NewHostFunction(typ *types.FunctionType, fn func(i *Interpreter, params []types.Boxed) ([]types.Boxed, error)) *HostFunction {
+// NewHostFunction exposes fn to the VM as a function of type typ. fn follows
+// the HostFunction.Fn contract.
+func NewHostFunction(typ *types.FunctionType, fn func(i *Interpreter, params, results []types.Boxed) error) *HostFunction {
 	return &HostFunction{Typ: typ, Fn: fn}
 }
 

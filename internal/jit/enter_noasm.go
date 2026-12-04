@@ -15,7 +15,7 @@ func resume(*State) {
 	panic("jit: native execution is unsupported on " + runtime.GOARCH)
 }
 
-// exitPC is no address: nothing native runs on this host to call one.
-func exitPC() uintptr {
-	return 0
+// stubs are no addresses: nothing native runs on this host to call one.
+func stubs() (exit, ints uintptr) {
+	return 0, 0
 }

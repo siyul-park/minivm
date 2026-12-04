@@ -46,7 +46,7 @@ func TestNewCode(t *testing.T) {
 	})
 
 	t.Run("rejects a negative entry offset", func(t *testing.T) {
-		c, err := jit.NewCode(arm64.New(), 0, 0, false, jit.Baseline, jit.Assembly{Bytes: ret(), Entry: -1})
+		c, err := jit.NewCode(arm64.New(), 0, 0, false, jit.Baseline, jit.Assembly{Bytes: ret(), Start: -1})
 		require.ErrorIs(t, err, asm.ErrInvalidArgs)
 		require.Nil(t, c)
 	})
@@ -69,18 +69,12 @@ func TestNewCode(t *testing.T) {
 		require.Equal(t, registers, c.Registers)
 		require.Equal(t, arguments, c.Arguments)
 		require.Equal(t, exits, c.Exits)
-
-		registers[0] = types.KindF64
-		arguments[0] = types.KindI64
-		exits[0].Kind = jit.ExitBridge
-		require.Equal(t, []types.Kind{types.KindI32}, c.Registers)
-		require.Equal(t, []types.Kind{types.KindRef}, c.Arguments)
-		require.Equal(t, []jit.Exit{{Kind: jit.ExitDeopt}}, c.Exits)
+		require.Nil(t, c.Bytes)
 	})
 
 	t.Run("places the entry stub at a byte offset from the body", func(t *testing.T) {
 		code := append(ret(), ret()...)
-		c, err := jit.NewCode(arm64.New(), 3, 0, false, jit.Baseline, jit.Assembly{Bytes: code, Entry: 4})
+		c, err := jit.NewCode(arm64.New(), 3, 0, false, jit.Baseline, jit.Assembly{Bytes: code, Start: 4})
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, c.Free()) })
 
@@ -111,7 +105,7 @@ func TestNewCode(t *testing.T) {
 	})
 
 	t.Run("rejects an entry stub offset outside the code", func(t *testing.T) {
-		_, err := jit.NewCode(arm64.New(), 0, 0, false, jit.Baseline, jit.Assembly{Bytes: ret(), Entry: len(ret()) + 1})
+		_, err := jit.NewCode(arm64.New(), 0, 0, false, jit.Baseline, jit.Assembly{Bytes: ret(), Start: len(ret()) + 1})
 		require.Error(t, err)
 	})
 }
@@ -138,12 +132,6 @@ func TestCode_Site(t *testing.T) {
 			_, ok := c.Site(pc)
 			require.False(t, ok)
 		}
-	})
-
-	t.Run("keeps its own copy of the sites", func(t *testing.T) {
-		sites[0].Exit = 9
-		id, _ := c.Site(c.Native() + 4)
-		require.Equal(t, 7, id)
 	})
 }
 

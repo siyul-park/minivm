@@ -55,11 +55,6 @@ type conversion struct {
 	view  MarshalerFunc
 	box   boxer
 	set   UnmarshalerFunc
-
-	// unbox stores a scalar slot without boxing it into a types.Value. It
-	// reports false for a slot it cannot store exactly, and the caller then
-	// converts through set, which reports why.
-	unbox unboxer
 }
 
 // field addresses one exported Go field through a compiled offset.
@@ -101,131 +96,102 @@ var (
 )
 
 // leaves holds the conversion of every primitive Go kind, indexed by that kind.
-// Only the vm, value, box, set, and unbox fields are filled; compile copies them onto
-// the conversion it is building. Selecting an entry once at compile time is
-// what keeps field access free of a per-read kind switch.
+// Only the vm, value, box, and set fields are filled; compile copies them onto
+// the conversion it is building. Selecting an entry once at compile time keeps
+// value and set free of a per-read kind switch; a scalar box runs
+// Encoder.scalar, which the register path calls directly.
 var leaves = [...]conversion{
 	reflect.Bool: {
 		vm:    types.TypeI1(),
 		value: func(_ *Encoder, p unsafe.Pointer) (types.Value, error) { return types.I1(*(*bool)(p)), nil },
-		box:   func(_ *Encoder, p unsafe.Pointer) (types.Boxed, error) { return types.BoxI1(*(*bool)(p)), nil },
+		box:   boxScalar(reflect.Bool),
 		set:   setBool,
-		unbox: unboxScalar(storeBool),
 	},
 	reflect.Int8: {
 		vm:    types.TypeI8(),
 		value: func(_ *Encoder, p unsafe.Pointer) (types.Value, error) { return types.I32(*(*int8)(p)), nil },
-		box:   func(_ *Encoder, p unsafe.Pointer) (types.Boxed, error) { return types.BoxI8(*(*int8)(p)), nil },
+		box:   boxScalar(reflect.Int8),
 		set:   setSigned[int8](),
-		unbox: unboxScalar(storeSigned[int8]),
 	},
 	reflect.Int16: {
 		vm:    types.TypeI32(),
 		value: func(_ *Encoder, p unsafe.Pointer) (types.Value, error) { return types.I32(*(*int16)(p)), nil },
-		box: func(_ *Encoder, p unsafe.Pointer) (types.Boxed, error) {
-			return types.BoxI32(int32(*(*int16)(p))), nil
-		},
+		box:   boxScalar(reflect.Int16),
 		set:   setSigned[int16](),
-		unbox: unboxScalar(storeSigned[int16]),
 	},
 	reflect.Int32: {
 		vm:    types.TypeI32(),
 		value: func(_ *Encoder, p unsafe.Pointer) (types.Value, error) { return types.I32(*(*int32)(p)), nil },
-		box:   func(_ *Encoder, p unsafe.Pointer) (types.Boxed, error) { return types.BoxI32(*(*int32)(p)), nil },
+		box:   boxScalar(reflect.Int32),
 		set:   setSigned[int32](),
-		unbox: unboxScalar(storeSigned[int32]),
 	},
 	reflect.Int: {
 		vm:    types.TypeI64(),
 		value: func(_ *Encoder, p unsafe.Pointer) (types.Value, error) { return types.I64(*(*int)(p)), nil },
-		box: func(e *Encoder, p unsafe.Pointer) (types.Boxed, error) {
-			return e.boxI64(int64(*(*int)(p)))
-		},
+		box:   boxScalar(reflect.Int),
 		set:   setSigned[int](),
-		unbox: unboxScalar(storeSigned[int]),
 	},
 	reflect.Int64: {
 		vm:    types.TypeI64(),
 		value: func(_ *Encoder, p unsafe.Pointer) (types.Value, error) { return types.I64(*(*int64)(p)), nil },
-		box:   func(e *Encoder, p unsafe.Pointer) (types.Boxed, error) { return e.boxI64(*(*int64)(p)) },
+		box:   boxScalar(reflect.Int64),
 		set:   setSigned[int64](),
-		unbox: unboxScalar(storeSigned[int64]),
 	},
 	reflect.Uint8: {
 		vm:    types.TypeI32(),
 		value: func(_ *Encoder, p unsafe.Pointer) (types.Value, error) { return types.I32(*(*uint8)(p)), nil },
-		box: func(_ *Encoder, p unsafe.Pointer) (types.Boxed, error) {
-			return types.BoxI32(int32(*(*uint8)(p))), nil
-		},
+		box:   boxScalar(reflect.Uint8),
 		set:   setUnsigned[uint8](),
-		unbox: unboxScalar(storeUnsigned[uint8]),
 	},
 	reflect.Uint16: {
 		vm:    types.TypeI32(),
 		value: func(_ *Encoder, p unsafe.Pointer) (types.Value, error) { return types.I32(*(*uint16)(p)), nil },
-		box: func(_ *Encoder, p unsafe.Pointer) (types.Boxed, error) {
-			return types.BoxI32(int32(*(*uint16)(p))), nil
-		},
+		box:   boxScalar(reflect.Uint16),
 		set:   setUnsigned[uint16](),
-		unbox: unboxScalar(storeUnsigned[uint16]),
 	},
 	reflect.Uint32: {
 		vm: types.TypeI32(),
 		value: func(_ *Encoder, p unsafe.Pointer) (types.Value, error) {
 			return types.I32(int32(*(*uint32)(p))), nil
 		},
-		box: func(_ *Encoder, p unsafe.Pointer) (types.Boxed, error) {
-			return types.BoxI32(int32(*(*uint32)(p))), nil
-		},
-		set:   setUnsigned[uint32](),
-		unbox: unboxScalar(storeUnsigned[uint32]),
+		box: boxScalar(reflect.Uint32),
+		set: setUnsigned[uint32](),
 	},
 	reflect.Uint: {
 		vm: types.TypeI64(),
 		value: func(_ *Encoder, p unsafe.Pointer) (types.Value, error) {
 			return types.I64(int64(*(*uint)(p))), nil
 		},
-		box: func(e *Encoder, p unsafe.Pointer) (types.Boxed, error) {
-			return e.boxI64(int64(*(*uint)(p)))
-		},
-		set:   setUnsigned[uint](),
-		unbox: unboxScalar(storeUnsigned[uint]),
+		box: boxScalar(reflect.Uint),
+		set: setUnsigned[uint](),
 	},
 	reflect.Uint64: {
 		vm: types.TypeI64(),
 		value: func(_ *Encoder, p unsafe.Pointer) (types.Value, error) {
 			return types.I64(int64(*(*uint64)(p))), nil
 		},
-		box: func(e *Encoder, p unsafe.Pointer) (types.Boxed, error) {
-			return e.boxI64(int64(*(*uint64)(p)))
-		},
-		set:   setUnsigned[uint64](),
-		unbox: unboxScalar(storeUnsigned[uint64]),
+		box: boxScalar(reflect.Uint64),
+		set: setUnsigned[uint64](),
 	},
 	reflect.Uintptr: {
 		vm: types.TypeI64(),
 		value: func(_ *Encoder, p unsafe.Pointer) (types.Value, error) {
 			return types.I64(int64(*(*uintptr)(p))), nil
 		},
-		box: func(e *Encoder, p unsafe.Pointer) (types.Boxed, error) {
-			return e.boxI64(int64(*(*uintptr)(p)))
-		},
-		set:   setUnsigned[uintptr](),
-		unbox: unboxScalar(storeUnsigned[uintptr]),
+		box: boxScalar(reflect.Uintptr),
+		set: setUnsigned[uintptr](),
 	},
 	reflect.Float32: {
 		vm:    types.TypeF32(),
 		value: func(_ *Encoder, p unsafe.Pointer) (types.Value, error) { return types.F32(*(*float32)(p)), nil },
-		box:   func(_ *Encoder, p unsafe.Pointer) (types.Boxed, error) { return types.BoxF32(*(*float32)(p)), nil },
+		box:   boxScalar(reflect.Float32),
 		set:   setFloat[float32](),
-		unbox: unboxScalar(storeFloat[float32]),
 	},
 	reflect.Float64: {
 		vm:    types.TypeF64(),
 		value: func(_ *Encoder, p unsafe.Pointer) (types.Value, error) { return types.F64(*(*float64)(p)), nil },
-		box:   func(_ *Encoder, p unsafe.Pointer) (types.Boxed, error) { return types.BoxF64(*(*float64)(p)), nil },
+		box:   boxScalar(reflect.Float64),
 		set:   setFloat[float64](),
-		unbox: unboxScalar(storeFloat[float64]),
 	},
 	reflect.String: {
 		vm:    types.TypeString(),
@@ -394,7 +360,7 @@ func (r *Registry) structure(p *conversion, seen map[reflect.Type]*conversion) e
 		reflect.Uint64, reflect.Uintptr, reflect.Float32, reflect.Float64, reflect.String:
 		l := leaves[t.Kind()]
 		p.kind = t.Kind()
-		p.vm, p.value, p.box, p.set, p.unbox = l.vm, l.value, l.box, l.set, l.unbox
+		p.vm, p.value, p.box, p.set = l.vm, l.value, l.box, l.set
 		return nil
 
 	case reflect.Interface:
@@ -696,6 +662,47 @@ func (p *conversion) complete() {
 	}
 }
 
+// unbox stores the scalar of the given kind and raw bits into the Go scalar at
+// dst, without building a types.Value. It reports mismatched for a conversion
+// that is not a primitive scalar, and the caller then converts through set,
+// which reports why a scalar that did not fit failed.
+func (p *conversion) unbox(kind types.Kind, bits uint64, dst unsafe.Pointer) fit {
+	var status fit
+	switch p.kind {
+	case reflect.Bool:
+		_, status = storeBool(kind, bits, dst)
+	case reflect.Int8:
+		_, status = storeSigned[int8](kind, bits, dst)
+	case reflect.Int16:
+		_, status = storeSigned[int16](kind, bits, dst)
+	case reflect.Int32:
+		_, status = storeSigned[int32](kind, bits, dst)
+	case reflect.Int:
+		_, status = storeSigned[int](kind, bits, dst)
+	case reflect.Int64:
+		_, status = storeSigned[int64](kind, bits, dst)
+	case reflect.Uint8:
+		_, status = storeUnsigned[uint8](kind, bits, dst)
+	case reflect.Uint16:
+		_, status = storeUnsigned[uint16](kind, bits, dst)
+	case reflect.Uint32:
+		_, status = storeUnsigned[uint32](kind, bits, dst)
+	case reflect.Uint:
+		_, status = storeUnsigned[uint](kind, bits, dst)
+	case reflect.Uint64:
+		_, status = storeUnsigned[uint64](kind, bits, dst)
+	case reflect.Uintptr:
+		_, status = storeUnsigned[uintptr](kind, bits, dst)
+	case reflect.Float32:
+		_, status = storeFloat[float32](kind, bits, dst)
+	case reflect.Float64:
+		_, status = storeFloat[float64](kind, bits, dst)
+	default:
+		return mismatched
+	}
+	return status
+}
+
 // opaque reports whether t carries state no VM struct slot holds. Such a value
 // has no faithful copy, so the view is its only form.
 func opaque(t reflect.Type) bool {
@@ -866,4 +873,9 @@ func boxedBits(v types.Boxed) (types.Kind, uint64, bool) {
 		return types.KindF64, math.Float64bits(v.F64()), true
 	}
 	return 0, 0, false
+}
+
+// boxScalar is the boxer of the primitive Go scalar kind k.
+func boxScalar(k reflect.Kind) boxer {
+	return func(e *Encoder, p unsafe.Pointer) (types.Boxed, error) { return e.scalar(k, p) }
 }

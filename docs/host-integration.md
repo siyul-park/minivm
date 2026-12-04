@@ -27,7 +27,9 @@ Runnable examples for each layer are in `interp/example_test.go`.
 
 A `Marshal`ed func becomes callable by `Alloc` then `SetGlobal`, or as a program constant.
 
-A call into a `Marshal`ed func goes through `reflect.Value.Call`. The per-call scratch (argument slots, argument list, result holders, decoder and encoder) is pooled and reused, and primitive params and results convert without boxing. A call still allocates for the reflected result, the result slice, and anything the conversion must build: string results, i64 results too wide to box, extra results, and slice, map, pointer, struct and function params. A `HostFunction` written directly skips the reflection and the conversion, so it is the cheaper layer on a path that calls per iteration; `benchmarks.md` owns the measured cost.
+On arm64, a `Marshal`ed func whose params and results are all primitive scalars (`bool`, integers, floats) with no custom conversion is called through Go's register ABI without reflection; it allocates nothing but a heap cell for each i64 result too wide to box. Any other call goes through `reflect.Value.Call`.
+
+The reflect path's per-call scratch (argument slots, argument list, result holders, decoder and encoder) is pooled and reused, and primitive params and results convert without boxing. A call still allocates for the reflected result and anything the conversion must build: string results, i64 results too wide to box, extra results, and slice, map, pointer, struct and function params. A `HostFunction` written directly skips the reflection and the conversion, so it is the cheaper layer on a path that calls per iteration; `benchmarks.md` owns the measured cost.
 
 An unmarshalled Go func returns a failed call as its trailing `error`. A func type without a trailing `error` panics on failure, so typed callbacks `SHOULD` declare one.
 
@@ -54,8 +56,8 @@ An unmarshalled Go func returns a failed call as its trailing `error`. A func ty
 |---|---|
 | `Marshal` | transfers the heap refs the result holds to the caller |
 | `Unmarshal` | borrows the VM value; the Go value holds no VM ref |
-| `HostFunction.Fn` params | borrowed for the call |
-| `HostFunction.Fn` results | transfer one owned ref per `KindRef` result to the VM |
+| `HostFunction.Fn` params | borrowed for the call; `Fn` `MUST NOT` retain the slice |
+| `HostFunction.Fn` results | the caller's slice, borrowed for the call; each `KindRef` word `Fn` sets is one owned ref of its own, transferred to the caller; returning a param means `Retain`ing it first |
 | `Alloc` | transfers a concrete value to a new slot and returns one caller-owned ref; an existing ref gains an owner |
 | `Retain` | adds one caller-owned ref |
 | `Release` | drops one caller-owned ref |
@@ -80,16 +82,18 @@ A host builds a VM container with the interpreter's heap: `types.NewArray(vm.Hea
 `HostFunction` bridges `CALL` to Go:
 
 ```go
-func(vm *interp.Interpreter, params []types.Boxed) ([]types.Boxed, error)
+func(vm *interp.Interpreter, params, results []types.Boxed) error
 ```
 
-`NewHostFunction` constructs it; `Typ` and `Fn` are public. `params` is call-scoped and borrowed; returning a param hands its ref on as a result. Host functions `MUST NOT` call `vm.Run`.
+`NewHostFunction` constructs it; `Typ` and `Fn` are public. Native code that calls a host function stays native: the call is served through the same path as a VM callee, without a deopt. The caller sizes `params` to `len(Typ.Params)` and `results` to `len(Typ.Returns)`; the built-in wrappers report `ErrTypeMismatch` for either of another length.
+
+`Fn` `MUST NOT` keep either slice after it returns. The slices never overlap, so `Fn` `MAY` write a result before it reads a param. Params are borrowed and results are owned. On success `Fn` `MUST` set every `results[k]`; each `KindRef` word it writes carries one owned ref of its own, so `Fn` `MUST` `Retain` a param before it writes that param's word as a result. The caller releases every argument, including one passed twice. On error the results hold no ref `Fn` owns, since `Fn` releases what it wrote, and the caller ignores them. A panic propagates: the VM zeroed the results before the call, and on a panic the words in `results` are the VM's, as the arguments are, each `KindRef` word released once when a guest handler catches the panic or by `Reset` or `Close`. Because the slices live on the VM stack, a VM call made from inside `Fn` runs above both, and `Push`, `Pop`, and `Peek` see the stack with the results reserved above the arguments, so `Fn` `MUST NOT` use them. Host functions `MUST NOT` call `vm.Run`.
 
 A value's `Close` (`io.Closer`) runs when the VM frees the value, from an instruction that releases, such as a dropped global or array element, from `Reset`, or from a collection, and so can run in the middle of such an instruction. It runs as host code: `SetLocal` inside it is `ErrHostCall`, as in a host function, and so are `SetGlobal` and a call of a VM function, which a host function may make. The optimizer keeps locals and globals across a release, so `Close` `MUST NOT` write them. A panic in `Close` leaves the interpreter's host state as it was.
 
 A non-nil error ends the call and is raised as a VM trap with code `TrapCodeHostError`. A guest `try` region covering the call catches it as an `Error` value whose `Frames` are those an uncaught error would report. An uncaught error ends `Run` with a `*RuntimeError` that wraps it, so `errors.Is` finds the host error.
 
-Calling a Go func bound to a VM function from inside a host function runs the VM function nested on the same interpreter. The nested call sees the host function's arguments untouched, uses the stack above them, and takes the context the Go func receives. A trap or cancellation in the nested call returns as the Go func's error, and the interpreter returns to the state the host function saw. The host function decides whether to return that error: if it does, the outer call raises it as above. A nested call cannot yield: coroutines do not cross the host boundary. Inside a finalizer the call is `ErrHostCall` (see `Close` above).
+Calling a Go func bound to a VM function from inside a host function runs the VM function nested on the same interpreter. The nested call sees the host function's arguments and results untouched, uses the stack above them, and takes the context the Go func receives. A trap or cancellation in the nested call returns as the Go func's error, and the interpreter returns to the state the host function saw. The host function decides whether to return that error: if it does, the outer call raises it as above. A nested call cannot yield: coroutines do not cross the host boundary. Inside a finalizer the call is `ErrHostCall` (see `Close` above).
 
 `ErrInterpreterBusy` is returned only when `Run` is active and no host function is running, for example from another goroutine or a hook.
 

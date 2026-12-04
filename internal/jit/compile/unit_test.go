@@ -48,7 +48,7 @@ func (stub) Return(*asm.Assembler, ssa.Terminator, compile.Site) { panic("unused
 
 func (stub) Budget(*asm.Assembler, asm.Label) { panic("unused") }
 
-func (stub) Exit(*asm.Assembler, int, jit.Kind, []asm.VReg) { panic("unused") }
+func (stub) Exit(*asm.Assembler, int, jit.Kind, []asm.VReg, []asm.VReg) { panic("unused") }
 
 func (stub) Spill(*asm.Assembler, asm.VReg, int) { panic("unused") }
 
@@ -142,8 +142,8 @@ func TestCompile(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {
 			stack := []types.Boxed{types.BoxI32(10), 0, 0}
-			ctx, trap := run(t, compile.Unit{Address: 1, Function: sum(t), Tier: tier}, stack)
-			require.Equal(t, jit.TrapReturn, trap)
+			ctx, exited := run(t, compile.Unit{Address: 1, Function: sum(t), Tier: tier}, stack)
+			require.False(t, exited)
 			require.Equal(t, types.BoxI32(45), stack[0])
 			require.Zero(t, ctx.Level())
 		}
@@ -157,16 +157,16 @@ func TestCompile(t *testing.T) {
 		require.False(t, slices.ContainsFunc(code.Exits, func(e jit.Exit) bool { return e.Class == jit.ClassTrap }))
 
 		for _, tt := range []struct {
-			array types.TypedArray[int32]
-			trap  jit.Trap
+			array  types.TypedArray[int32]
+			exited bool
 		}{
-			{types.TypedArray[int32]{1, 2, 3, 4, 5}, jit.TrapReturn},
-			{types.TypedArray[int32]{1, 2, 3}, jit.TrapDeopt},
+			{types.TypedArray[int32]{1, 2, 3, 4, 5}, false},
+			{types.TypedArray[int32]{1, 2, 3}, true},
 		} {
 			stack := []types.Boxed{types.BoxRef(1), 0, 0}
 			ctx := context(t, stack, []types.Value{nil, tt.array})
-			require.Equal(t, tt.trap, jit.Enter(code.Entry(), ctx))
-			if tt.trap == jit.TrapReturn {
+			require.Equal(t, tt.exited, jit.Enter(code.Entry(), ctx))
+			if !tt.exited {
 				require.Equal(t, types.BoxI32(10), stack[0])
 				continue
 			}
@@ -231,8 +231,8 @@ func TestCompile(t *testing.T) {
 
 			stack := []types.Boxed{types.BoxI32(5), types.BoxI32(3), types.BoxI32(100), types.BoxI32(3)}
 			u := compile.Unit{Address: 1, Function: fn, Tier: tier, IP: entry, OSR: true}
-			ctx, trap := run(t, u, stack)
-			require.Equal(t, jit.TrapReturn, trap)
+			ctx, exited := run(t, u, stack)
+			require.False(t, exited)
 			require.Equal(t, types.BoxI32(105), stack[0])
 			require.Zero(t, ctx.Level())
 		}
@@ -263,8 +263,8 @@ func TestCompile(t *testing.T) {
 
 		stack := []types.Boxed{types.BoxI32(5), types.BoxI32(0), types.BoxI64(0)}
 		u := compile.Unit{Address: 1, Function: fn, Tier: jit.Optimized, IP: entry, OSR: true}
-		ctx, trap := run(t, u, stack)
-		require.Equal(t, jit.TrapReturn, trap)
+		ctx, exited := run(t, u, stack)
+		require.False(t, exited)
 
 		want := int64(0 ^ 0 ^ 1 ^ 2 ^ 3 ^ 4)
 		require.Equal(t, types.Boxed(uint64(want)), stack[0])
@@ -347,8 +347,8 @@ func TestCompile(t *testing.T) {
 		for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {
 			stack := make([]types.Boxed, 64)
 			stack[0] = types.BoxI32(15)
-			ctx, trap := run(t, compile.Unit{Address: 2, Function: fib, Module: module, Tier: tier}, stack)
-			require.Equal(t, jit.TrapReturn, trap)
+			ctx, exited := run(t, compile.Unit{Address: 2, Function: fib, Module: module, Tier: tier}, stack)
+			require.False(t, exited)
 			require.Equal(t, types.BoxI32(610), stack[0])
 			require.Zero(t, ctx.Level())
 		}
@@ -378,8 +378,8 @@ func TestCompile(t *testing.T) {
 		for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {
 			stack := make([]types.Boxed, 64)
 			stack[0] = types.BoxI32(21)
-			ctx, trap := run(t, compile.Unit{Address: 1, Function: fn, Module: module, Tier: tier}, stack, ident)
-			require.Equal(t, jit.TrapReturn, trap)
+			ctx, exited := run(t, compile.Unit{Address: 1, Function: fn, Module: module, Tier: tier}, stack, ident)
+			require.False(t, exited)
 			require.Equal(t, types.BoxI32(42), stack[0])
 			require.Zero(t, ctx.Level())
 		}
@@ -405,8 +405,8 @@ func TestCompile(t *testing.T) {
 		}
 		for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {
 			stack := []types.Boxed{types.BoxI32(5), 0}
-			ctx, trap := run(t, compile.Unit{Address: 1, Function: fn, Tier: tier}, stack)
-			require.Equal(t, jit.TrapReturn, trap)
+			ctx, exited := run(t, compile.Unit{Address: 1, Function: fn, Tier: tier}, stack)
+			require.False(t, exited)
 			require.Equal(t, types.BoxI32(5), stack[0])
 			require.Zero(t, ctx.Level())
 		}
@@ -440,8 +440,8 @@ func TestCompile(t *testing.T) {
 			for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {
 				stack := make([]types.Boxed, 64)
 				stack[0], stack[1] = c.x, c.y
-				_, trap := run(t, compile.Unit{Address: 1, Function: f, Module: module, Tier: tier}, stack, g)
-				require.Equal(t, jit.TrapReturn, trap, c.typ.String())
+				_, exited := run(t, compile.Unit{Address: 1, Function: f, Module: module, Tier: tier}, stack, g)
+				require.False(t, exited, c.typ.String())
 				require.Equal(t, c.y, stack[0], c.typ.String())
 			}
 		}
@@ -478,8 +478,8 @@ func TestCompile(t *testing.T) {
 		}
 		for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {
 			stack := []types.Boxed{types.BoxI32(7)}
-			ctx, trap := run(t, compile.Unit{Address: 1, Function: fn, Tier: tier}, stack)
-			require.Equal(t, jit.TrapReturn, trap)
+			ctx, exited := run(t, compile.Unit{Address: 1, Function: fn, Tier: tier}, stack)
+			require.False(t, exited)
 			require.Equal(t, types.BoxI32(8), stack[0])
 			require.Zero(t, ctx.Level())
 		}
@@ -561,7 +561,7 @@ func context(t *testing.T, stack []types.Boxed, heap []types.Value) *jit.Context
 
 // run compiles u and every callee with m, publishes them in a Cache of
 // their own natives table, and runs u over stack.
-func run(t *testing.T, u compile.Unit, stack []types.Boxed, callees ...compile.Unit) (*jit.Context, jit.Trap) {
+func run(t *testing.T, u compile.Unit, stack []types.Boxed, callees ...compile.Unit) (*jit.Context, bool) {
 	t.Helper()
 	size := u.Address + 1
 	for _, callee := range callees {
@@ -596,8 +596,7 @@ func run(t *testing.T, u compile.Unit, stack []types.Boxed, callees ...compile.U
 	ctx.RC = address(t, rc)
 	ctx.Entries = address(t, entries)
 
-	trap := jit.Enter(c.Entry(), ctx)
-	return ctx, trap
+	return ctx, jit.Enter(c.Entry(), ctx)
 }
 
 // address is the base of s kept on the heap for the test's life: native code

@@ -14,14 +14,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// exit is the native side of the protocol: write the exit id and the trap
-// into the context, then call the stub the state names.
-func exit(id int64, trap jit.Trap) []asm.Instruction {
+// exit is the native side of the protocol: write the exit id into the
+// context, then call the stub the state names.
+func exit(id int64) []asm.Instruction {
 	return []asm.Instruction{
 		arm64.MOVI(arm64.X16, id),
 		arm64.STR(arm64.X16, machine.Ctx, int16(jit.OffsetExit)),
-		arm64.MOVI(arm64.X16, int64(trap)),
-		arm64.STR(arm64.X16, machine.Ctx, int16(jit.OffsetTrap)),
 		arm64.LDR(arm64.X16, machine.Ctx, int16(jit.OffsetStub)),
 		arm64.BLR(arm64.X16),
 	}
@@ -60,16 +58,16 @@ func TestEnter(t *testing.T) {
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
 
-		require.Equal(t, jit.TrapReturn, jit.Enter(link(t), ctx))
+		require.False(t, jit.Enter(link(t), ctx))
 	})
 
-	t.Run("reports the trap and exit native code wrote", func(t *testing.T) {
+	t.Run("reports the exit id native code wrote", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
-		code := link(t, append([]asm.Instruction{arm64.MOVI(arm64.X0, 42)}, exit(7, jit.TrapDeopt)...)...)
+		code := link(t, append([]asm.Instruction{arm64.MOVI(arm64.X0, 42)}, exit(7)...)...)
 
-		require.Equal(t, jit.TrapDeopt, jit.Enter(code, ctx))
+		require.True(t, jit.Enter(code, ctx))
 		require.Equal(t, uint64(7), ctx.Exit())
 		require.Equal(t, uint64(42), ctx.Reg(arm64.X0))
 	})
@@ -78,9 +76,9 @@ func TestEnter(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
-		code := link(t, append([]asm.Instruction{arm64.ADDI(arm64.X0, arm64.SP, 16)}, exit(1, jit.TrapBridge)...)...)
+		code := link(t, append([]asm.Instruction{arm64.ADDI(arm64.X0, arm64.SP, 16)}, exit(1)...)...)
 
-		require.Equal(t, jit.TrapBridge, jit.Enter(code, ctx))
+		require.True(t, jit.Enter(code, ctx))
 		stack := ctx.Reg(arm64.X0)
 		require.NotZero(t, stack)
 		require.Zero(t, stack%16)
@@ -91,7 +89,7 @@ func TestEnter(t *testing.T) {
 		ctx, err := jit.NewContext(8)
 		require.NoError(t, err)
 
-		require.Equal(t, jit.TrapReturn, jit.Enter(link(t), ctx))
+		require.False(t, jit.Enter(link(t), ctx))
 	})
 
 	t.Run("nests below a suspended activation", func(t *testing.T) {
@@ -100,9 +98,9 @@ func TestEnter(t *testing.T) {
 		require.NoError(t, err)
 		outer := link(t, slices.Concat(
 			[]asm.Instruction{arm64.MOVI(arm64.X0, 1), arm64.STR(arm64.X0, arm64.SP, 0)},
-			exit(1, jit.TrapBridge),
+			exit(1),
 			[]asm.Instruction{arm64.LDR(arm64.X0, arm64.SP, 0)},
-			exit(2, jit.TrapBridge),
+			exit(2),
 		)...)
 		inner := link(t,
 			arm64.MOVI(arm64.X1, 2),
@@ -111,11 +109,39 @@ func TestEnter(t *testing.T) {
 			arm64.ADDI(arm64.SP, arm64.SP, 16),
 		)
 
-		require.Equal(t, jit.TrapBridge, jit.Enter(outer, ctx))
-		require.Equal(t, jit.TrapReturn, jit.Enter(inner, ctx))
-		require.Equal(t, jit.TrapBridge, jit.Resume(ctx))
+		require.True(t, jit.Enter(outer, ctx))
+		require.False(t, jit.Enter(inner, ctx))
+		require.True(t, jit.Resume(ctx))
 		require.Equal(t, uint64(1), ctx.Reg(arm64.X0))
-		require.Equal(t, jit.TrapReturn, jit.Resume(ctx))
+		require.False(t, jit.Resume(ctx))
+	})
+
+	t.Run("abandoning a nested integer exit preserves the outer registers and resume address", func(t *testing.T) {
+		testenv.MustHaveArch(t, "arm64")
+		ctx, err := jit.NewContext(4096)
+		require.NoError(t, err)
+		d3 := asm.NewPReg(3, asm.RegTypeFloat, asm.Width64)
+		outer := link(t, slices.Concat(
+			[]asm.Instruction{arm64.MOVI(arm64.X0, 1), arm64.FMOV(d3, arm64.X0)},
+			exit(1),
+			exit(2),
+		)...)
+		innerExit := exit(3)
+		innerExit[2] = arm64.LDR(arm64.X16, machine.Ctx, int16(jit.OffsetInts))
+		inner := link(t, slices.Concat(
+			[]asm.Instruction{arm64.MOVI(arm64.X0, 2), arm64.FMOV(d3, arm64.X0)},
+			innerExit,
+		)...)
+
+		require.True(t, jit.Enter(outer, ctx))
+		require.True(t, jit.Enter(inner, ctx))
+		ctx.Abandon()
+
+		require.True(t, jit.Resume(ctx))
+		require.Equal(t, uint64(2), ctx.Exit())
+		require.Equal(t, uint64(1), ctx.Reg(arm64.X0))
+		require.Equal(t, uint64(1), ctx.Reg(d3))
+		require.False(t, jit.Resume(ctx))
 	})
 }
 
@@ -124,42 +150,41 @@ func TestResume(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
-		code := link(t, exit(1, jit.TrapBridge)...)
+		code := link(t, exit(1)...)
 
-		require.Equal(t, jit.TrapBridge, jit.Enter(code, ctx))
-		require.Equal(t, jit.TrapReturn, jit.Resume(ctx))
+		require.True(t, jit.Enter(code, ctx))
+		require.False(t, jit.Resume(ctx))
 	})
 
-	t.Run("reports the next trap", func(t *testing.T) {
+	t.Run("reports the next exit", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
-		code := link(t, append(exit(1, jit.TrapBridge), exit(2, jit.TrapDeopt)...)...)
+		code := link(t, append(exit(1), exit(2)...)...)
 
-		require.Equal(t, jit.TrapBridge, jit.Enter(code, ctx))
-		require.Equal(t, jit.TrapDeopt, jit.Resume(ctx))
+		require.True(t, jit.Enter(code, ctx))
+		require.True(t, jit.Resume(ctx))
 		require.Equal(t, uint64(2), ctx.Exit())
 	})
 
-	t.Run("continues with the registers Go set", func(t *testing.T) {
+	t.Run("continues where the activation exited", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
 		code := link(t, slices.Concat(
 			[]asm.Instruction{arm64.MOVI(arm64.X0, 42)},
-			exit(1, jit.TrapBridge),
+			exit(1),
 			[]asm.Instruction{arm64.ADDI(arm64.X0, arm64.X0, 1)},
-			exit(2, jit.TrapBridge),
+			exit(2),
 		)...)
 
-		require.Equal(t, jit.TrapBridge, jit.Enter(code, ctx))
-		ctx.SetReg(arm64.X0, 100)
-		require.Equal(t, jit.TrapBridge, jit.Resume(ctx))
-		require.Equal(t, uint64(101), ctx.Reg(arm64.X0))
-		require.Equal(t, jit.TrapReturn, jit.Resume(ctx))
+		require.True(t, jit.Enter(code, ctx))
+		require.True(t, jit.Resume(ctx))
+		require.Equal(t, uint64(43), ctx.Reg(arm64.X0))
+		require.False(t, jit.Resume(ctx))
 	})
 
-	t.Run("restores every saved register", func(t *testing.T) {
+	t.Run("restores every saved register after a nested activation ran", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
@@ -170,34 +195,33 @@ func TestResume(t *testing.T) {
 			arm64.X8, arm64.X9, arm64.X10, arm64.X11, arm64.X12, arm64.X13, arm64.X14, arm64.X15,
 			arm64.X19, arm64.X20, arm64.X21, arm64.X22, arm64.X23, arm64.X24, arm64.X25, arm64.X27, arm64.X29,
 		}
-		var insts []asm.Instruction
-		for _, r := range saved {
-			insts = append(insts, arm64.MOVI(r, int64(r.ID())+1))
+		fill := func(n int64) []asm.Instruction {
+			var insts []asm.Instruction
+			for _, r := range saved {
+				insts = append(insts, arm64.MOVI(r, int64(r.ID())+n))
+			}
+			for i := range 32 {
+				insts = append(insts, arm64.MOVI(arm64.X16, int64(i)+n+100), arm64.FMOV(fregs[i], arm64.X16))
+			}
+			return insts
 		}
-		for i := range 32 {
-			insts = append(insts, arm64.MOVI(arm64.X16, int64(i)+100), arm64.FMOV(fregs[i], arm64.X16))
-		}
-		insts = append(insts, exit(1, jit.TrapBridge)...)
-		insts = append(insts, exit(2, jit.TrapBridge)...)
-		code := link(t, insts...)
+		outer := link(t, slices.Concat(fill(1), exit(1), exit(2))...)
+		nested := link(t, slices.Concat(fill(1000), exit(1))...)
 
-		require.Equal(t, jit.TrapBridge, jit.Enter(code, ctx))
+		// As reenter does: save the suspended state, run a nested
+		// activation that writes every register, restore, and resume.
+		require.True(t, jit.Enter(outer, ctx))
+		state := ctx.State
+		require.True(t, jit.Enter(nested, ctx))
+		ctx.State = state
+		require.True(t, jit.Resume(ctx))
 		for _, r := range saved {
 			require.Equal(t, uint64(r.ID())+1, ctx.Reg(r), r.String())
-			ctx.SetReg(r, uint64(r.ID())+1000)
 		}
 		for i := range 32 {
-			require.Equal(t, uint64(i)+100, ctx.Reg(fregs[i]), fregs[i].String())
-			ctx.SetReg(fregs[i], uint64(i)+2000)
+			require.Equal(t, uint64(i)+101, ctx.Reg(fregs[i]), fregs[i].String())
 		}
-		require.Equal(t, jit.TrapBridge, jit.Resume(ctx))
-		for _, r := range saved {
-			require.Equal(t, uint64(r.ID())+1000, ctx.Reg(r), r.String())
-		}
-		for i := range 32 {
-			require.Equal(t, uint64(i)+2000, ctx.Reg(fregs[i]), fregs[i].String())
-		}
-		require.Equal(t, jit.TrapReturn, jit.Resume(ctx))
+		require.False(t, jit.Resume(ctx))
 	})
 
 	t.Run("survives Go stack growth and collection while suspended", func(t *testing.T) {
@@ -206,17 +230,17 @@ func TestResume(t *testing.T) {
 		require.NoError(t, err)
 		code := link(t, slices.Concat(
 			[]asm.Instruction{arm64.MOVI(arm64.X0, 3), arm64.STR(arm64.X0, arm64.SP, 0)},
-			exit(1, jit.TrapBridge),
+			exit(1),
 			[]asm.Instruction{arm64.LDR(arm64.X1, arm64.SP, 0), arm64.ADD(arm64.X0, arm64.X0, arm64.X1)},
-			exit(2, jit.TrapBridge),
+			exit(2),
 		)...)
 
-		require.Equal(t, jit.TrapBridge, jit.Enter(code, ctx))
+		require.True(t, jit.Enter(code, ctx))
 		require.Equal(t, 1<<16, grow(1<<16))
 		runtime.GC()
-		require.Equal(t, jit.TrapBridge, jit.Resume(ctx))
+		require.True(t, jit.Resume(ctx))
 		require.Equal(t, uint64(6), ctx.Reg(arm64.X0))
-		require.Equal(t, jit.TrapReturn, jit.Resume(ctx))
+		require.False(t, jit.Resume(ctx))
 	})
 
 }
@@ -233,19 +257,13 @@ func TestNewContext(t *testing.T) {
 		require.Zero(t, ctx.Exit())
 	})
 
-	t.Run("starts with an empty register file", func(t *testing.T) {
-		ctx, err := jit.NewContext(4096)
-		require.NoError(t, err)
-		require.Zero(t, ctx.Reg(asm.NewPReg(0, asm.RegTypeInt, asm.Width64)))
-	})
-
 	t.Run("names the exit stub", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
-		code := link(t, append([]asm.Instruction{arm64.LDR(arm64.X0, machine.Ctx, int16(jit.OffsetStub))}, exit(1, jit.TrapBridge)...)...)
+		code := link(t, append([]asm.Instruction{arm64.LDR(arm64.X0, machine.Ctx, int16(jit.OffsetStub))}, exit(1)...)...)
 
-		require.Equal(t, jit.TrapBridge, jit.Enter(code, ctx))
+		require.True(t, jit.Enter(code, ctx))
 		require.NotZero(t, ctx.Reg(arm64.X0))
 	})
 }
@@ -282,22 +300,13 @@ func TestContext_SetEdge(t *testing.T) {
 	})
 }
 
-func TestContext_Trap(t *testing.T) {
-	testenv.MustHaveArch(t, "arm64")
-	ctx, err := jit.NewContext(4096)
-	require.NoError(t, err)
-	require.Equal(t, jit.TrapReturn, ctx.Trap())
-
-	require.Equal(t, jit.TrapBridge, jit.Enter(link(t, exit(1, jit.TrapBridge)...), ctx))
-	require.Equal(t, jit.TrapBridge, ctx.Trap())
-}
-
 func TestContext_Read(t *testing.T) {
 	t.Run("innermost register value reads the saved register file", func(t *testing.T) {
+		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
+		require.True(t, jit.Enter(link(t, append([]asm.Instruction{arm64.MOVI(arm64.X0, 42)}, exit(1)...)...), ctx))
 		ctx.SetLevel(1)
-		ctx.SetReg(arm64.X0, 42)
 
 		got := ctx.Read(0, jit.Value{Loc: asm.Loc{Reg: arm64.X0}})
 		require.Equal(t, uint64(42), got)
@@ -324,8 +333,7 @@ func TestContext_Read(t *testing.T) {
 		address, err := buffer.Link(code)
 		require.NoError(t, err)
 
-		jit.Enter(address, ctx)
-		require.True(t, ctx.Exited())
+		require.True(t, jit.Enter(address, ctx))
 		ctx.SetLevel(2)
 		ctx.Records[1].SP = uintptr(ctx.Reg(arm64.X0))
 
@@ -361,29 +369,11 @@ func TestContext_Read(t *testing.T) {
 		require.NoError(t, err)
 		ctx.SetLevel(1)
 
-		jit.Enter(address, ctx)
-		require.True(t, ctx.Exited())
+		require.True(t, jit.Enter(address, ctx))
 
 		got := ctx.Read(0, jit.Value{Loc: asm.Loc{Spilled: true, Slot: 0}})
 		require.Equal(t, uint64(7), got)
 	})
-}
-
-func TestTrap_String(t *testing.T) {
-	tests := []struct {
-		trap jit.Trap
-		want string
-	}{
-		{jit.TrapReturn, "return"},
-		{jit.TrapDeopt, "deopt"},
-		{jit.TrapBridge, "bridge"},
-		{jit.Trap(99), "invalid"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.want, func(t *testing.T) {
-			require.Equal(t, tt.want, tt.trap.String())
-		})
-	}
 }
 
 // link publishes body inside the frame any exiting activation owns.

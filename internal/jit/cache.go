@@ -38,11 +38,15 @@ type Cache struct {
 }
 
 // Reader is one interpreter's registration with a Cache: Reclaim frees no
-// code invalidated after the Reader's last quiescent point.
+// code invalidated after the Reader's last quiescent point. Only its
+// interpreter's goroutine calls Find and Quiesce.
 type Reader struct {
 	cache *Cache
 	// seen is the cache epoch at the Reader's last quiescent point.
 	seen atomic.Uint64
+	// found is the code Find last returned: neither freed nor reused until
+	// the next quiescent point, so its range still names it.
+	found *Code
 }
 
 // key identifies one OSR unit's published code.
@@ -244,11 +248,25 @@ func (s *Cache) Close() error {
 	return err
 }
 
+// Find is Cache.Find, remembering the code it returns until r's next
+// quiescent point, so repeated exits from one activation skip the search.
+func (r *Reader) Find(pc uintptr) *Code {
+	if r.found != nil && r.found.holds(pc) {
+		return r.found
+	}
+	if c := r.cache.Find(pc); c != nil {
+		r.found = c
+		return c
+	}
+	return nil
+}
+
 // Quiesce marks a quiescent point: r holds no code it read before, so
 // Reclaim may free every code invalidated up to now. Entry re-checks a cached
 // code's Invalidated after it. It stores only when the epoch moved, so a
 // steady quiescent point issues no store.
 func (r *Reader) Quiesce() {
+	r.found = nil
 	e := r.cache.currentEpoch()
 	if r.seenEpoch() != e {
 		r.seen.Store(e)

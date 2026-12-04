@@ -85,13 +85,15 @@ type lowering struct {
 // outlet is one exit under construction: its published map plus the rows
 // its stub still has to emit. memo is an ExitCall map's one register per
 // remat constant; stalls holds remat constants materialized at the stub;
-// results are the registers a resumed exit loads from Context.Results.
+// words are the registers its stub stores to Context.Results, and results
+// the registers a resumed exit loads from there.
 type outlet struct {
 	exit    *jit.Exit
 	places  []place
 	saves   []save
 	stalls  []stall
 	memo    map[ssa.Value]asm.VReg
+	words   []asm.VReg
 	results []asm.VReg
 }
 
@@ -183,8 +185,8 @@ func Lower(f *ssa.Function, u Unit, m Machine) (jit.Assembly, error) {
 		exits[id] = *o.exit
 	}
 	return jit.Assembly{
-		Bytes: code, Exits: exits, Sites: sites, Entry: entry,
-		Results: completion(f), Registers: l.prologue.Registers, Arguments: l.prologue.Arguments,
+		Bytes: code, Exits: exits, Sites: sites, Start: entry,
+		Results: completion(f), Registers: l.prologue.Registers, Arguments: l.prologue.Arguments, Borrows: l.prologue.Borrows,
 	}, nil
 }
 
@@ -257,12 +259,12 @@ func (l *lowering) Bridge() (exit, resume asm.Label) {
 
 // Release places a release stub for ref.
 func (l *lowering) Release(ref asm.VReg) (exit, resume asm.Label) {
-	return l.word(jit.ExitRelease, types.KindRef, ref)
+	return l.word(jit.ExitRelease, ref)
 }
 
 // Box places a box stub for word, a wide i64.
 func (l *lowering) Box(word asm.VReg) (exit, resume asm.Label) {
-	return l.word(jit.ExitBox, types.KindI64, word)
+	return l.word(jit.ExitBox, word)
 }
 
 // Succ returns block's successors in layout's visiting order.
@@ -323,12 +325,11 @@ func newLowering(f *ssa.Function, u Unit, m Machine) (*lowering, error) {
 	return l, nil
 }
 
-// word places a stub of kind k whose Word is reg, of kind kind.
-func (l *lowering) word(k jit.Kind, kind types.Kind, reg asm.VReg) (exit, resume asm.Label) {
+// word places a stub of kind k that hands reg to the interpreter in
+// Context.Results[0].
+func (l *lowering) word(k jit.Kind, reg asm.VReg) (exit, resume asm.Label) {
 	id := l.exit(k)
-	out := &l.outlets[id]
-	out.exit.Word.Kind = kind
-	out.places = append(out.places, place{to: &out.exit.Word, reg: reg})
+	l.outlets[id].words = []asm.VReg{reg}
 	return l.stub(id)
 }
 
@@ -433,7 +434,14 @@ func (l *lowering) function() error {
 		args = arguments(l.fn)
 		borrows = transform.Borrows(l.fn)
 	}
-	l.prologue = Layout{Kinds: l.fn.Slots(), Zeros: zeros, Arguments: args, Registers: registers(l.fn), Borrows: borrows, Upvals: l.upvals}
+	ints := true
+	for v := range l.f.Values() {
+		if t := l.f.Type(ssa.Value(v)); t == ssa.TypeF32 || t == ssa.TypeF64 {
+			ints = false
+			break
+		}
+	}
+	l.prologue = Layout{Kinds: l.fn.Slots(), Zeros: zeros, Arguments: args, Registers: registers(l.fn), Borrows: borrows, Upvals: l.upvals, Ints: ints}
 	l.args = make([]asm.VReg, len(args))
 	for i, k := range args {
 		l.args[i] = l.fresh(ssa.TypeOf(k))
@@ -827,7 +835,7 @@ func (l *lowering) emit(id int) {
 	for _, save := range out.saves {
 		l.m.Spill(l.a, l.Reg(save.v), save.slot)
 	}
-	l.m.Exit(l.a, id, out.exit.Kind, l.live(id))
+	l.m.Exit(l.a, id, out.exit.Kind, out.words, l.live(id))
 	if len(out.results) > 0 {
 		l.m.Results(l.a, out.results)
 	}
@@ -1105,7 +1113,7 @@ func vreg(id int32, t ssa.Type) asm.VReg {
 	}
 }
 
-// completion is the value count a TrapReturn from f's own TermComplete
+// completion is the value count a return from f's own TermComplete
 // leaves, 0 when f never completes (an ordinary function's RETURN count
 // comes from its own Typ.Returns instead).
 func completion(f *ssa.Function) int {

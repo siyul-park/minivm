@@ -21,7 +21,7 @@
 1. The agent `MUST` inspect current code, tests, owner docs, and nested instructions before designing a change.
 2. The agent `MUST` run `git status --short` before editing; it `MUST NOT` modify files unrelated to the task, and it `MUST NOT` stage, commit, amend, push, or create a PR unless the user explicitly requested it.
 3. The agent `MUST` implement the smallest complete change that satisfies the contract. It `MUST NOT` add speculative abstractions, wrappers, aliases, shims, duplicate policy, or future-only extension points.
-4. Every changed symbol `MUST` have one clear owner, one boundary, one purpose, and one name that expresses its role or contract.
+4. Every changed symbol `MUST` have one clear owner, one boundary, one purpose, and one name that expresses its role or contract. Before adding a symbol, the agent `MUST` search for existing symbols with the same or an overlapping role and extend one of them when it fits (`docs/coding-patterns.md` Structural Rules).
 5. One behavior `MUST` have one implementation. Native compilation policy, when present, `MUST` stay in its compiler owner; target mechanics `MUST` stay in target packages.
 6. Generated files `MUST NOT` be edited directly; the agent `MUST` change them only through their generator and `MUST` run `make generate` and `make check-generated`.
 7. Every document the agent writes (docs, guides, plans, briefs, reports) `MUST` follow `docs/writing.md`.
@@ -34,7 +34,7 @@ The agent `MUST` split delegated work into independently verifiable units. Every
 - **Scope** — paths, symbols, behavior, exclusions.
 - **Contract** — required result and invariants.
 - **Proof** — narrowest falsifying check plus broader checks.
-- **Output** — changes, decisions, evidence, risks.
+- **Output** — changes, decisions, evidence, risks, and the symbols added, extended, and removed.
 
 The agent `MUST NOT` delegate a vague objective. Parallel work `MUST` have disjoint write ownership or an explicit integration boundary. Delegated output `MUST` be treated as evidence only; the agent `MUST` verify it against the tree and owner docs before accepting it.
 
@@ -55,7 +55,7 @@ When a task exceeds the agent's own capability to resolve reliably, the agent `M
 
 The agent `MUST` perform the following steps in order and `MUST NOT` report completion while any applicable step is skipped without a recorded reason:
 
-1. Check status and repository instructions.
+1. Check status and repository instructions; start new work from the latest `origin/main`.
 2. Read affected code, tests, and owner docs; define contract and proof.
 3. Follow `docs/testing.md` for test design and TDD.
 4. Implement the smallest owning change.

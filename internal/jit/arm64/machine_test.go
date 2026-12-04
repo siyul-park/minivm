@@ -203,7 +203,7 @@ func TestNew(t *testing.T) {
 		code, _ := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
 		ctx := enter(t, stack)
 
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, ctx))
+		require.False(t, jit.Enter(code, ctx))
 		require.Equal(t, types.BoxI32(43), stack[0])
 		require.Zero(t, ctx.Level())
 	})
@@ -225,8 +225,7 @@ func TestNew(t *testing.T) {
 		ctx.Budget = 3
 
 		safepoints := 0
-		for trap := jit.Enter(code, ctx); trap != jit.TrapReturn; trap = jit.Resume(ctx) {
-			require.Equal(t, jit.TrapBridge, trap)
+		for exited := jit.Enter(code, ctx); exited; exited = jit.Resume(ctx) {
 			require.Equal(t, jit.ExitSafepoint, exits[ctx.Exit()].Kind)
 			safepoints++
 			ctx.Budget = 3
@@ -243,7 +242,7 @@ func TestNew(t *testing.T) {
 		code, exits := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
 		ctx := enter(t, stack)
 
-		require.Equal(t, jit.TrapDeopt, jit.Enter(code, ctx))
+		require.True(t, jit.Enter(code, ctx))
 		exit := exits[ctx.Exit()]
 		require.Equal(t, jit.ExitDeopt, exit.Kind)
 		require.Equal(t, 2*instr.MustNew(instr.LOCAL_GET, 0).Width(), exit.Frame.IP)
@@ -273,17 +272,17 @@ func TestNew(t *testing.T) {
 		ctx := enter(t, stack)
 		ctx.RC = address(t, rc)
 
-		require.Equal(t, jit.TrapBridge, jit.Enter(code, ctx))
+		require.True(t, jit.Enter(code, ctx))
 		exit := exits[ctx.Exit()]
 		require.Equal(t, jit.ExitBox, exit.Kind)
-		require.Equal(t, uint64(1<<50), read(ctx, exit.Word))
+		require.Equal(t, uint64(1<<50), ctx.Results[0])
 		ctx.Results[0] = uint64(types.BoxRef(3))
 
-		require.Equal(t, jit.TrapBridge, jit.Resume(ctx))
+		require.True(t, jit.Resume(ctx))
 		exit = exits[ctx.Exit()]
 		require.Equal(t, jit.ExitRelease, exit.Kind)
-		require.Equal(t, uint64(types.BoxRef(3)), read(ctx, exit.Word))
-		require.Equal(t, jit.TrapReturn, jit.Resume(ctx))
+		require.Equal(t, uint64(types.BoxRef(3)), ctx.Results[0])
+		require.False(t, jit.Resume(ctx))
 		require.Zero(t, stack[0])
 	})
 
@@ -304,12 +303,12 @@ func TestNew(t *testing.T) {
 		code, exits := lower(t, arm64.New(), b.Build(), frame(nil, []types.Type{types.TypeI32()}), nil, 0, false)
 		ctx := enter(t, stack)
 
-		require.Equal(t, jit.TrapBridge, jit.Enter(code, ctx))
+		require.True(t, jit.Enter(code, ctx))
 		exit := exits[ctx.Exit()]
 		require.Equal(t, jit.ExitBox, exit.Kind)
-		require.Equal(t, uint64(1<<50), read(ctx, exit.Word))
+		require.Equal(t, uint64(1<<50), ctx.Results[0])
 		ctx.Results[0] = uint64(types.BoxRef(3))
-		require.Equal(t, jit.TrapReturn, jit.Resume(ctx))
+		require.False(t, jit.Resume(ctx))
 		require.Equal(t, types.BoxRef(3), stack[0])
 	})
 
@@ -328,12 +327,12 @@ func TestNew(t *testing.T) {
 		// rc=1 on the old occupant: store's release is the last reference,
 		// so it takes its own resumable exit; native code never decrements
 		// past 1 itself, so this simulates the interpreter's own release.
-		require.Equal(t, jit.TrapBridge, jit.Enter(code, ctx))
+		require.True(t, jit.Enter(code, ctx))
 		exit := exits[ctx.Exit()]
 		require.Equal(t, jit.ExitRelease, exit.Kind)
-		require.Equal(t, uint64(types.BoxRef(3)), read(ctx, exit.Word))
+		require.Equal(t, uint64(types.BoxRef(3)), ctx.Results[0])
 		rc[3] = 0
-		require.Equal(t, jit.TrapReturn, jit.Resume(ctx))
+		require.False(t, jit.Resume(ctx))
 		require.Zero(t, rc[3])
 	})
 
@@ -350,7 +349,7 @@ func TestNew(t *testing.T) {
 
 		// A register-convention i64 result reaches the slot raw.
 		inline := []types.Boxed{types.BoxI64(-42)}
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, enter(t, inline)))
+		require.False(t, jit.Enter(code, enter(t, inline)))
 		raw := int64(-41)
 		require.Equal(t, types.Boxed(uint64(raw)), inline[0])
 
@@ -363,7 +362,7 @@ func TestNew(t *testing.T) {
 		ctx := enter(t, promoted)
 		ctx.Heap = address(t, heap)
 		ctx.RC = address(t, rc)
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, ctx))
+		require.False(t, jit.Enter(code, ctx))
 		raw = int64(1<<50) + 1
 		require.Equal(t, types.Boxed(uint64(raw)), promoted[0])
 		require.Equal(t, 1, rc[3])
@@ -372,7 +371,8 @@ func TestNew(t *testing.T) {
 		badHeap := []types.Value{nil, nil, nil, types.I32(5)}
 		badCtx := enter(t, mismatched)
 		badCtx.Heap = address(t, badHeap)
-		require.Equal(t, jit.TrapDeopt, jit.Enter(code, badCtx))
+		require.True(t, jit.Enter(code, badCtx))
+		require.Equal(t, jit.ExitDeopt, exits[badCtx.Exit()].Kind)
 		require.Zero(t, exits[badCtx.Exit()].Frame.IP)
 	})
 
@@ -394,7 +394,7 @@ func TestNew(t *testing.T) {
 		code, exits := lower(t, arm64.New(), b.Build(), &types.Function{Typ: &types.FunctionType{}, Locals: []types.Type{types.TypeI32()}, Code: instr.Marshal([]instr.Instruction{instr.MustNew(instr.MAP_GET)})}, nil, 0, false)
 		ctx := enter(t, stack)
 
-		require.Equal(t, jit.TrapBridge, jit.Enter(code, ctx))
+		require.True(t, jit.Enter(code, ctx))
 		exit := exits[ctx.Exit()]
 		require.Equal(t, jit.ExitBridge, exit.Kind)
 		require.Equal(t, instr.MAP_GET, exit.Code)
@@ -402,7 +402,7 @@ func TestNew(t *testing.T) {
 		require.Equal(t, []uint64{uint64(types.BoxRef(5)), 2}, operands(ctx, exit.Frame))
 
 		ctx.Results[0] = uint64(types.BoxRef(9))
-		require.Equal(t, jit.TrapReturn, jit.Resume(ctx))
+		require.False(t, jit.Resume(ctx))
 		require.Equal(t, types.BoxRef(9), stack[0])
 	})
 
@@ -424,14 +424,14 @@ func TestNew(t *testing.T) {
 		ctx := enter(t, stack)
 		ctx.RC = address(t, rc)
 
-		require.Equal(t, jit.TrapBridge, jit.Enter(code, ctx))
+		require.True(t, jit.Enter(code, ctx))
 		exit := exits[ctx.Exit()]
 		require.Equal(t, jit.ExitRelease, exit.Kind)
-		require.Equal(t, uint64(types.BoxRef(2)), read(ctx, exit.Word))
+		require.Equal(t, uint64(types.BoxRef(2)), ctx.Results[0])
 		require.Equal(t, []int{0, 0, 1}, rc)
 
 		rc[2] = 2
-		require.Equal(t, jit.TrapReturn, jit.Resume(ctx))
+		require.False(t, jit.Resume(ctx))
 		require.Equal(t, []int{0, 0, 1}, rc)
 	})
 
@@ -439,20 +439,20 @@ func TestNew(t *testing.T) {
 		fn := function(t, []types.Type{types.TypeString()}, nil, func(b *instr.Builder) {
 			b.Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
 		})
-		code, exits := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
+		code, _ := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
 
 		rc := []int{0, 0, 0, 2}
 		stack := []types.Boxed{types.BoxRef(3)}
 		ctx := enter(t, stack)
 		ctx.RC = address(t, rc)
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, ctx))
+		require.False(t, jit.Enter(code, ctx))
 		require.Equal(t, []int{0, 0, 0, 1}, rc)
 		require.Equal(t, types.BoxI32(1), stack[0])
 
 		stack[0] = types.BoxRef(3)
-		require.Equal(t, jit.TrapBridge, jit.Enter(code, ctx))
-		require.Equal(t, uint64(types.BoxRef(3)), read(ctx, exits[ctx.Exit()].Word))
-		require.Equal(t, jit.TrapReturn, jit.Resume(ctx))
+		require.True(t, jit.Enter(code, ctx))
+		require.Equal(t, uint64(types.BoxRef(3)), ctx.Results[0])
+		require.False(t, jit.Resume(ctx))
 		require.Equal(t, types.BoxI32(1), stack[0])
 	})
 
@@ -471,7 +471,7 @@ func TestNew(t *testing.T) {
 		ctx.Natives = address(t, natives)
 		ctx.RC = address(t, rc)
 
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, ctx))
+		require.False(t, jit.Enter(code, ctx))
 		require.Equal(t, types.BoxI32(55), stack[0])
 		require.Zero(t, ctx.Level())
 		require.Equal(t, []int{0, 0, 1}, rc)
@@ -498,7 +498,7 @@ func TestNew(t *testing.T) {
 		ctx.RC = address(t, rc)
 		ctx.SetEdge(2)
 
-		require.Equal(t, jit.TrapBridge, jit.Enter(code+uintptr(assembly.Entry), ctx))
+		require.True(t, jit.Enter(code+uintptr(assembly.Start), ctx))
 		require.Equal(t, jit.ExitCall, assembly.Exits[ctx.Exit()].Kind)
 		require.Equal(t, 2, ctx.Level())
 		require.GreaterOrEqual(t, ctx.Records[1].PC, code)
@@ -520,8 +520,8 @@ func TestNew(t *testing.T) {
 		ctx.RC = address(t, rc)
 
 		var args []int32
-		trap := jit.Enter(code, ctx)
-		for trap == jit.TrapBridge {
+		exited := jit.Enter(code, ctx)
+		for exited {
 			exit := exits[ctx.Exit()]
 			require.Equal(t, jit.ExitCall, exit.Kind)
 			require.Equal(t, 2, exit.Callee)
@@ -532,9 +532,8 @@ func TestNew(t *testing.T) {
 			n := stack[1+len(exit.Frame.Stack)].I32()
 			args = append(args, n)
 			ctx.Results[0] = uint64(uint32(fibonacciOf(n)))
-			trap = jit.Resume(ctx)
+			exited = jit.Resume(ctx)
 		}
-		require.Equal(t, jit.TrapReturn, trap)
 		require.Equal(t, []int32{9, 8}, args)
 		require.Equal(t, types.BoxI32(55), stack[0])
 		// The borrowed callee's retain is never emitted, so a served call
@@ -561,7 +560,7 @@ func TestNew(t *testing.T) {
 			ctx.RC = address(t, rc)
 			limit(ctx, stack)
 
-			require.Equal(t, jit.TrapBridge, jit.Enter(code, ctx))
+			require.True(t, jit.Enter(code, ctx))
 			require.Equal(t, jit.ExitCall, exits[ctx.Exit()].Kind)
 			require.Equal(t, 1, ctx.Level())
 		}
@@ -582,7 +581,7 @@ func TestNew(t *testing.T) {
 
 		stack := make([]types.Boxed, len(consts))
 		code, _ := lower(t, arm64.New(), b.Build(), frame(nil, slices.Repeat([]types.Type{types.TypeI32()}, len(consts))), nil, 0, false)
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, enter(t, stack)))
+		require.False(t, jit.Enter(code, enter(t, stack)))
 		require.Equal(t, consts, stack)
 	})
 
@@ -604,7 +603,7 @@ func TestNew(t *testing.T) {
 			fn := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{c.typ}}}
 			stack := make([]types.Boxed, 1)
 			code, _ := lower(t, arm64.New(), b.Build(), fn, nil, 0, false)
-			require.Equal(t, jit.TrapReturn, jit.Enter(code, enter(t, stack)))
+			require.False(t, jit.Enter(code, enter(t, stack)))
 			require.Equal(t, c.word, stack[0])
 		}
 	})
@@ -622,7 +621,7 @@ func TestNew(t *testing.T) {
 		fn := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeF64(), types.TypeString()}}}
 		stack := make([]types.Boxed, 2)
 		code, _ := lower(t, arm64.New(), b.Build(), fn, nil, 0, false)
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, enter(t, stack)))
+		require.False(t, jit.Enter(code, enter(t, stack)))
 		require.Equal(t, []types.Boxed{types.BoxF64(2.5), types.BoxRef(4)}, stack)
 	})
 
@@ -677,7 +676,7 @@ func TestNew(t *testing.T) {
 		ctx := enter(t, stack)
 		ctx.Natives = address(t, natives)
 
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, ctx))
+		require.False(t, jit.Enter(code, ctx))
 		require.Equal(t, types.BoxI32(42), stack[0])
 	})
 
@@ -696,7 +695,7 @@ func TestNew(t *testing.T) {
 
 		stack := []types.Boxed{types.BoxI32(0)}
 		code, _ := lower(t, m, translate(t, second), second, nil, 0, false)
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, enter(t, stack)))
+		require.False(t, jit.Enter(code, enter(t, stack)))
 		require.Equal(t, types.BoxI32(1), stack[0])
 	})
 
@@ -728,7 +727,7 @@ func TestNew(t *testing.T) {
 		ctx.Heap = address(t, heap)
 		ctx.RC = address(t, rc)
 
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, ctx))
+		require.False(t, jit.Enter(code, ctx))
 		require.Equal(t, types.BoxI32(100), stack[0])
 		require.Zero(t, ctx.Level())
 	})
@@ -772,8 +771,7 @@ func TestNew(t *testing.T) {
 		ctx.Budget = 2
 
 		bridges, safepoints := 0, 0
-		for trap := jit.Enter(code, ctx); trap != jit.TrapReturn; trap = jit.Resume(ctx) {
-			require.Equal(t, jit.TrapBridge, trap)
+		for exited := jit.Enter(code, ctx); exited; exited = jit.Resume(ctx) {
 			switch exit := exits[ctx.Exit()]; exit.Kind {
 			case jit.ExitBridge:
 				require.Equal(t, instr.MAP_LEN, exit.Code)
@@ -817,7 +815,7 @@ func TestNew(t *testing.T) {
 		ctx.Heap = address(t, heap)
 		ctx.RC = address(t, rc)
 
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, ctx))
+		require.False(t, jit.Enter(code, ctx))
 		require.Equal(t, types.BoxI32(5*6), stack[0])
 		require.Equal(t, 1, rc[1])
 	})
@@ -834,7 +832,7 @@ func TestNew(t *testing.T) {
 		ctx.Heap = address(t, heap)
 		ctx.RC = address(t, rc)
 
-		require.Equal(t, jit.TrapDeopt, jit.Enter(code, ctx))
+		require.True(t, jit.Enter(code, ctx))
 		exit := exits[ctx.Exit()]
 		require.Equal(t, jit.ExitDeopt, exit.Kind)
 		require.Equal(t, jit.ClassTrap, exit.Class)
@@ -860,7 +858,7 @@ func TestNew(t *testing.T) {
 		ctx.Heap = address(t, heap)
 		ctx.RC = address(t, rc)
 
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, ctx))
+		require.False(t, jit.Enter(code, ctx))
 		require.Equal(t, types.BoxRef(2), stack[0])
 		require.Equal(t, 2, rc[2])
 	})
@@ -894,7 +892,7 @@ func TestNew(t *testing.T) {
 		ctx := enter(t, stack)
 		ctx.Heap = address(t, heap)
 
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, ctx))
+		require.False(t, jit.Enter(code, ctx))
 		require.Equal(t, types.BoxI32(6), stack[0])
 		require.Equal(t, uint64(6), s.Raw(0))
 	})
@@ -927,7 +925,7 @@ func TestNew(t *testing.T) {
 		ctx := enter(t, stack)
 		ctx.Heap = address(t, heap)
 
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, ctx))
+		require.False(t, jit.Enter(code, ctx))
 		// int8(-1) -> int32(-1) -> uint32(0xFFFFFFFF) -> uint64(0x00000000FFFFFFFF).
 		require.Equal(t, uint64(0xFFFFFFFF), s.Raw(0))
 	})
@@ -957,7 +955,7 @@ func TestNew(t *testing.T) {
 		ctx := enter(t, stack)
 		ctx.Heap = address(t, heap)
 
-		require.Equal(t, jit.TrapDeopt, jit.Enter(code, ctx))
+		require.True(t, jit.Enter(code, ctx))
 		require.Equal(t, jit.ExitDeopt, exits[ctx.Exit()].Kind)
 		require.Equal(t, uint64(0), s.Raw(0))
 	})
@@ -1010,7 +1008,7 @@ func TestNew(t *testing.T) {
 		ctx.Heap = address(t, heap)
 		ctx.RC = address(t, rc)
 
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, ctx))
+		require.False(t, jit.Enter(code, ctx))
 		require.Equal(t, types.TypedArray[int32]{1, 2, 3, 5, 7, 9}, heap[1])
 	})
 
@@ -1028,7 +1026,7 @@ func TestNew(t *testing.T) {
 		ctx.Heap = address(t, heap)
 		ctx.RC = address(t, rc)
 
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, ctx))
+		require.False(t, jit.Enter(code, ctx))
 		require.Equal(t, types.TypedArray[int32]{-1, 42}, heap[1])
 	})
 
@@ -1046,7 +1044,7 @@ func TestNew(t *testing.T) {
 		ctx.Heap = address(t, heap)
 		ctx.RC = address(t, rc)
 
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, ctx))
+		require.False(t, jit.Enter(code, ctx))
 		require.Equal(t, types.TypedArray[float32]{-1.5, 42.5}, heap[1])
 	})
 
@@ -1069,7 +1067,7 @@ func TestNew(t *testing.T) {
 		ctx.Heap = address(t, heap)
 		ctx.RC = address(t, rc)
 
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, ctx))
+		require.False(t, jit.Enter(code, ctx))
 		require.Equal(t, types.BoxI1(true), stack[0])
 	})
 
@@ -1084,7 +1082,7 @@ func TestNew(t *testing.T) {
 		ctx := enter(t, stack)
 		ctx.Heap = address(t, heap)
 
-		require.Equal(t, jit.TrapDeopt, jit.Enter(code, ctx))
+		require.True(t, jit.Enter(code, ctx))
 		require.Equal(t, jit.ExitDeopt, exits[ctx.Exit()].Kind)
 	})
 
@@ -1114,7 +1112,7 @@ func TestNew(t *testing.T) {
 		stack := []types.Boxed{types.BoxI32(5), types.BoxI32(3), types.BoxI32(100), types.BoxI32(3)}
 		ctx := enter(t, stack)
 
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, ctx))
+		require.False(t, jit.Enter(code, ctx))
 		// A cleared bonus (an entry-0 prologue's mistake here) would return 2.
 		require.Equal(t, types.BoxI32(105), stack[0])
 		require.Zero(t, ctx.Level())
@@ -1135,12 +1133,12 @@ func TestNew(t *testing.T) {
 		code, exits := lower(t, arm64.New(), f, fn, nil, 1, true)
 
 		ok := []types.Boxed{types.BoxI32(6), types.BoxI32(3)}
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, enter(t, ok)))
+		require.False(t, jit.Enter(code, enter(t, ok)))
 		require.Equal(t, types.BoxI32(2), ok[0])
 
 		bad := []types.Boxed{types.BoxI32(6), types.BoxI32(0)}
 		ctx := enter(t, bad)
-		require.Equal(t, jit.TrapDeopt, jit.Enter(code, ctx))
+		require.True(t, jit.Enter(code, ctx))
 		exit := exits[ctx.Exit()]
 		require.Equal(t, jit.ExitDeopt, exit.Kind)
 		require.Equal(t, entry+instr.MustNew(instr.LOCAL_GET, 0).Width()*2, exit.Frame.IP)
@@ -1166,7 +1164,7 @@ func TestNew(t *testing.T) {
 		stack := []types.Boxed{0}
 		ctx := enter(t, stack)
 
-		require.Equal(t, jit.TrapReturn, jit.Enter(native, ctx))
+		require.False(t, jit.Enter(native, ctx))
 		require.Equal(t, types.BoxI32(42), stack[0])
 	})
 
@@ -1187,7 +1185,7 @@ func TestNew(t *testing.T) {
 		entries := make([]int64, at+1)
 		ctx.Entries = address(t, entries)
 
-		require.Equal(t, jit.TrapReturn, jit.Enter(code, ctx))
+		require.False(t, jit.Enter(code, ctx))
 		require.Equal(t, types.BoxI32(3), stack[0])
 		require.Equal(t, int64(1), entries[at])
 	})
@@ -4406,7 +4404,7 @@ func TestMachine_Lower(t *testing.T) {
 						stack := []types.Boxed{types.BoxRef(addr), types.BoxI32(1), 0}
 						ctx := enter(t, stack)
 						ctx.Heap, ctx.RC = heap.Bases()
-						for trap := jit.Enter(set, ctx); trap != jit.TrapReturn; trap = jit.Resume(ctx) {
+						for exited := jit.Enter(set, ctx); exited; exited = jit.Resume(ctx) {
 							require.Fail(t, "native set bridged", "%v", exits[ctx.Exit()].Kind)
 						}
 						require.Equal(t, snapshot(twin), snapshot(native), "the constant hash of %q differs from String.Hash", string(text))
@@ -4510,8 +4508,8 @@ func TestMachine_Lower(t *testing.T) {
 					objects, rc := heap.Bases()
 					ctx.Heap, ctx.RC = objects, rc
 					bridges := 0
-					for trap := jit.Enter(code, ctx); trap != jit.TrapReturn; trap = jit.Resume(ctx) {
-						require.Equal(t, jit.TrapBridge, trap)
+					for exited := jit.Enter(code, ctx); exited; exited = jit.Resume(ctx) {
+						require.True(t, exits[ctx.Exit()].Kind.Resumes())
 						exit := exits[ctx.Exit()]
 						require.Equal(t, jit.ExitBridge, exit.Kind)
 						require.Equal(t, op, exit.Code)
@@ -4550,7 +4548,7 @@ func TestMachine_Lower(t *testing.T) {
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_LEN).Emit(instr.RETURN)
 		})
 		fn.Typ.Returns = []types.Type{types.TypeI32()}
-		code, _ := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
+		code, exits := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
 
 		tests := []struct {
 			name  string
@@ -4571,11 +4569,10 @@ func TestMachine_Lower(t *testing.T) {
 				ctx := enter(t, stack)
 				ctx.Heap = address(t, []types.Value{nil, types.NewMap(nil, types.NewMapType(tt.key, tt.elem), 0)})
 				ctx.RC = address(t, []int{0, 2})
-				want := jit.TrapReturn
+				require.Equal(t, !tt.admit, jit.Enter(code, ctx))
 				if !tt.admit {
-					want = jit.TrapDeopt
+					require.Equal(t, jit.ExitDeopt, exits[ctx.Exit()].Kind)
 				}
-				require.Equal(t, want, jit.Enter(code, ctx))
 			})
 		}
 	})
@@ -4587,7 +4584,7 @@ func TestMachine_Lower(t *testing.T) {
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_LEN).Emit(instr.RETURN)
 		})
 		fn.Typ.Returns = []types.Type{types.TypeI32()}
-		code, _ := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
+		code, exits := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
 
 		tests := []struct {
 			name  string
@@ -4606,11 +4603,10 @@ func TestMachine_Lower(t *testing.T) {
 				ctx := enter(t, stack)
 				ctx.Heap = address(t, []types.Value{nil, types.NewMap(nil, types.NewMapType(tt.key, types.TypeI32()), 0)})
 				ctx.RC = address(t, []int{0, 2})
-				want := jit.TrapReturn
+				require.Equal(t, !tt.admit, jit.Enter(code, ctx))
 				if !tt.admit {
-					want = jit.TrapDeopt
+					require.Equal(t, jit.ExitDeopt, exits[ctx.Exit()].Kind)
 				}
-				require.Equal(t, want, jit.Enter(code, ctx))
 			})
 		}
 	})
@@ -4622,7 +4618,7 @@ func TestMachine_Lower(t *testing.T) {
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_LEN).Emit(instr.RETURN)
 		})
 		fn.Typ.Returns = []types.Type{types.TypeI32()}
-		code, _ := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
+		code, exits := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
 
 		for _, tt := range []struct {
 			name  string
@@ -4639,11 +4635,10 @@ func TestMachine_Lower(t *testing.T) {
 				ctx := enter(t, stack)
 				ctx.Heap = address(t, []types.Value{nil, types.NewMap(nil, types.NewMapType(tt.key, types.TypeI32()), 0)})
 				ctx.RC = address(t, []int{0, 2})
-				want := jit.TrapReturn
+				require.Equal(t, !tt.admit, jit.Enter(code, ctx))
 				if !tt.admit {
-					want = jit.TrapDeopt
+					require.Equal(t, jit.ExitDeopt, exits[ctx.Exit()].Kind)
 				}
-				require.Equal(t, want, jit.Enter(code, ctx))
 			})
 		}
 	})
@@ -4707,8 +4702,8 @@ func TestMachine_Lower(t *testing.T) {
 					stack := []types.Boxed{types.BoxRef(5), tt.key, types.BoxI32(9), 0, 0}
 					ctx := enter(t, stack)
 					ctx.Heap, ctx.RC = heap.Bases()
-					for trap := jit.Enter(code, ctx); trap != jit.TrapReturn; trap = jit.Resume(ctx) {
-						require.Equal(t, jit.TrapBridge, trap)
+					for exited := jit.Enter(code, ctx); exited; exited = jit.Resume(ctx) {
+						require.True(t, exits[ctx.Exit()].Kind.Resumes())
 						exit := exits[ctx.Exit()]
 						require.Equal(t, jit.ExitBridge, exit.Kind)
 						require.Equal(t, op, exit.Code)
@@ -4757,8 +4752,8 @@ func TestMachine_Lower(t *testing.T) {
 			stack = []types.Boxed{types.BoxRef(addr), types.BoxedNaN, types.BoxI32(9), 0, 0}
 			ctx := enter(t, stack)
 			ctx.Heap, ctx.RC = heap.Bases()
-			for trap := jit.Enter(code, ctx); trap != jit.TrapReturn; trap = jit.Resume(ctx) {
-				require.Equal(t, jit.TrapBridge, trap)
+			for exited := jit.Enter(code, ctx); exited; exited = jit.Resume(ctx) {
+				require.True(t, exits[ctx.Exit()].Kind.Resumes())
 				require.Equal(t, instr.MAP_SET, exits[ctx.Exit()].Code)
 				require.Equal(t, before, snapshot(m), "native code wrote the table before it bridged")
 				bridges++
@@ -4824,8 +4819,8 @@ func TestMachine_Lower(t *testing.T) {
 					stack := []types.Boxed{types.BoxRef(4), tt.key, types.BoxI32(9), 0, 0}
 					ctx := enter(t, stack)
 					ctx.Heap, ctx.RC = heap.Bases()
-					for trap := jit.Enter(code, ctx); trap != jit.TrapReturn; trap = jit.Resume(ctx) {
-						require.Equal(t, jit.TrapBridge, trap)
+					for exited := jit.Enter(code, ctx); exited; exited = jit.Resume(ctx) {
+						require.True(t, exits[ctx.Exit()].Kind.Resumes())
 						exit := exits[ctx.Exit()]
 						require.Equal(t, jit.ExitBridge, exit.Kind)
 						require.Equal(t, op, exit.Code)
@@ -4878,8 +4873,8 @@ func TestMachine_Lower(t *testing.T) {
 					ctx := enter(t, stack)
 					ctx.Heap = address(t, []types.Value{nil, m})
 					ctx.RC = address(t, []int{0, 1 << 20})
-					for trap := jit.Enter(code, ctx); trap != jit.TrapReturn; trap = jit.Resume(ctx) {
-						require.Equal(t, jit.TrapBridge, trap)
+					for exited := jit.Enter(code, ctx); exited; exited = jit.Resume(ctx) {
+						require.True(t, exits[ctx.Exit()].Kind.Resumes())
 						exit := exits[ctx.Exit()]
 						require.Equal(t, jit.ExitBridge, exit.Kind)
 						require.Equal(t, op, exit.Code)
@@ -4951,8 +4946,8 @@ func TestMachine_Lower(t *testing.T) {
 					ctx := enter(t, stack)
 					ctx.Heap = address(t, []types.Value{nil, m})
 					ctx.RC = address(t, []int{0, 1 << 20})
-					for trap := jit.Enter(code, ctx); trap != jit.TrapReturn; trap = jit.Resume(ctx) {
-						require.Equal(t, jit.TrapBridge, trap)
+					for exited := jit.Enter(code, ctx); exited; exited = jit.Resume(ctx) {
+						require.True(t, exits[ctx.Exit()].Kind.Resumes())
 						exit := exits[ctx.Exit()]
 						require.Equal(t, jit.ExitBridge, exit.Kind)
 						require.Equal(t, op, exit.Code)
@@ -5048,7 +5043,7 @@ func TestMachine_Lower(t *testing.T) {
 					stack := []types.Boxed{types.BoxRef(mapRef), types.BoxRef(operands[key]), types.BoxI32(value), 0, 0}
 					ctx := enter(t, stack)
 					ctx.Heap, ctx.RC = heap.Bases()
-					require.Equal(t, jit.TrapReturn, jit.Enter(code, ctx), "a hit or a delete never bridges")
+					require.False(t, jit.Enter(code, ctx), "a hit or a delete never bridges")
 					return stack
 				}
 				for i := range keys {
@@ -5133,8 +5128,8 @@ func mirror(t *testing.T, key types.Type, keyOf func(h *types.Heap, n int) []typ
 					objects, rc := heap.Bases()
 					ctx.Heap, ctx.RC = objects, rc
 					bridges := 0
-					for trap := jit.Enter(code, ctx); trap != jit.TrapReturn; trap = jit.Resume(ctx) {
-						require.Equal(t, jit.TrapBridge, trap)
+					for exited := jit.Enter(code, ctx); exited; exited = jit.Resume(ctx) {
+						require.True(t, exits[ctx.Exit()].Kind.Resumes())
 						exit := exits[ctx.Exit()]
 						require.Equal(t, jit.ExitBridge, exit.Kind)
 						serve(exit)
@@ -5252,7 +5247,7 @@ func FuzzStringHashParity(f *testing.F) {
 			stack := []types.Boxed{types.BoxRef(addr), types.BoxRef(key), types.BoxI32(1), 0}
 			ctx := enter(t, stack)
 			ctx.Heap, ctx.RC = heap.Bases()
-			for trap := jit.Enter(set, ctx); trap != jit.TrapReturn; trap = jit.Resume(ctx) {
+			for exited := jit.Enter(set, ctx); exited; exited = jit.Resume(ctx) {
 				require.Fail(t, "native set bridged", "%v", exits[ctx.Exit()].Kind)
 			}
 			require.Equal(t, snapshot(twin), snapshot(native), "the hash of %q differs from String.Hash", data)
@@ -5517,7 +5512,7 @@ func TestMachine_Budget(t *testing.T) {
 
 func TestMachine_Exit(t *testing.T) {
 	uses := []asm.VReg{asm.NewVReg(1, asm.RegTypeInt, asm.Width64), asm.NewVReg(2, asm.RegTypeFloat, asm.Width64)}
-	rows := func(id uint64, trap jit.Trap) []asm.Instruction {
+	rows := func(id uint64, stub uintptr) []asm.Instruction {
 		return slices.Concat(
 			[]asm.Instruction{
 				target.STR(target.X27, arm64.Ctx, int16(jit.OffsetNext)),
@@ -5525,10 +5520,8 @@ func TestMachine_Exit(t *testing.T) {
 			},
 			target.LDI(target.X16, id),
 			[]asm.Instruction{target.STR(target.X16, arm64.Ctx, int16(jit.OffsetExit))},
-			target.LDI(target.X16, uint64(trap)),
 			[]asm.Instruction{
-				target.STR(target.X16, arm64.Ctx, int16(jit.OffsetTrap)),
-				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetStub)),
+				target.LDR(target.X16, arm64.Ctx, int16(stub)),
 				target.EXIT(target.X16),
 				target.USE(uses[0]),
 				target.USE(uses[1]),
@@ -5540,19 +5533,35 @@ func TestMachine_Exit(t *testing.T) {
 		name string
 		id   int
 		kind jit.Kind
-		trap jit.Trap
 		tail asm.Instruction
 	}{
-		{"suspends a resumable exit", 3, jit.ExitBridge, jit.TrapBridge, target.LDR(target.X24, arm64.Ctx, int16(jit.OffsetBudget))},
-		{"never returns from a deopt", 4, jit.ExitDeopt, jit.TrapDeopt, target.BRK(0)},
-		{"suspends a call for the interpreter to run", 5, jit.ExitCall, jit.TrapBridge, target.LDR(target.X24, arm64.Ctx, int16(jit.OffsetBudget))},
+		{"suspends a resumable exit", 3, jit.ExitBridge, target.LDR(target.X24, arm64.Ctx, int16(jit.OffsetBudget))},
+		{"never returns from a deopt", 4, jit.ExitDeopt, target.BRK(0)},
+		{"suspends a call for the interpreter to run", 5, jit.ExitCall, target.LDR(target.X24, arm64.Ctx, int16(jit.OffsetBudget))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			a := asm.New(target.New())
-			arm64.New().Exit(a, c.id, c.kind, uses)
-			require.Equal(t, append(rows(uint64(c.id), c.trap), c.tail), a.Rows())
+			arm64.New().Exit(a, c.id, c.kind, nil, uses)
+			require.Equal(t, append(rows(uint64(c.id), jit.OffsetStub), c.tail), a.Rows())
 		})
 	}
+
+	t.Run("saves only the integer registers of a function that holds no float", func(t *testing.T) {
+		m, a := arm64.New(), asm.New(target.New())
+		m.Prologue(a, 0, false, compile.Layout{Ints: true}, nil)
+		start := len(a.Rows())
+		m.Exit(a, 3, jit.ExitBridge, nil, uses)
+		require.Equal(t, append(rows(3, jit.OffsetInts), target.LDR(target.X24, arm64.Ctx, int16(jit.OffsetBudget))), a.Rows()[start:])
+	})
+
+	t.Run("hands its words to the interpreter in Context.Results", func(t *testing.T) {
+		a := asm.New(target.New())
+		arm64.New().Exit(a, 6, jit.ExitRelease, uses, nil)
+		require.Equal(t, []asm.Instruction{
+			target.STR(uses[0], arm64.Ctx, int16(jit.OffsetResults)),
+			target.STR(uses[1], arm64.Ctx, int16(jit.OffsetResults)+8),
+		}, a.Rows()[:2])
+	})
 }
 
 func TestMachine_Spill(t *testing.T) {
@@ -6077,7 +6086,7 @@ func lower(t testing.TB, m compile.Machine, f *ssa.Function, fn *types.Function,
 	t.Cleanup(func() { require.NoError(t, buffer.Free()) })
 	body, err := buffer.Link(assembly.Bytes)
 	require.NoError(t, err)
-	return body + uintptr(assembly.Entry), assembly.Exits
+	return body + uintptr(assembly.Start), assembly.Exits
 }
 
 // enter is a context whose next activation has its frame at stack[0].
