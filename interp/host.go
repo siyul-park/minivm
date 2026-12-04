@@ -16,7 +16,9 @@ import (
 // so Fn retains any it keeps. Fn transfers each ref in its results to the VM,
 // which takes one owned reference per KindRef result; returning a param as a
 // result hands that param's reference on. A non-nil error ends the call and the
-// results are ignored.
+// results are ignored. The returned slice is the caller's to read until it next
+// calls Fn or a VM function on i: Fn may reuse it on its next call, so a caller
+// that keeps the results copies them.
 //
 // Fn may call a VM function through a func Unmarshal bound: the call runs
 // nested on i and returns the callee's failure as an error. Fn MUST NOT call

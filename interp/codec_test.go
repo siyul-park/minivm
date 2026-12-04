@@ -872,7 +872,7 @@ func TestRegistry_Marshal(t *testing.T) {
 		}
 	})
 
-	t.Run("a scalar func call allocates only its results", func(t *testing.T) {
+	t.Run("a scalar func call allocates nothing", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
 		r := interp.NewRegistry()
 		defer i.Close()
@@ -886,7 +886,7 @@ func TestRegistry_Marshal(t *testing.T) {
 			_, err := host.Fn(i, params)
 			require.NoError(t, err)
 		})
-		require.LessOrEqual(t, allocs, 1.0)
+		require.Zero(t, allocs)
 	})
 
 	t.Run("a scalar func whose param conversion runs the VM keeps its params", func(t *testing.T) {

@@ -94,6 +94,10 @@ type Interpreter struct {
 	// user code between, and its results are read right after the call returns,
 	// so a nested call the func makes can reuse regs.
 	regs abi.Regs
+	// results is the slice a Go func called through regs returns its results
+	// in: taken after the call returns, so a nested call the func makes can
+	// reuse it, and read by the func's caller before it calls into i again.
+	results []types.Boxed
 
 	// tail is the append-only byte buffer the most recent string.concat
 	// published from. A join whose left operand ends exactly where tail ends

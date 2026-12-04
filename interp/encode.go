@@ -412,7 +412,8 @@ func (e *Encoder) wrap(fn reflect.Value, typ *types.FunctionType) *HostFunction 
 				abi.Call(word, &i.regs)
 
 				i.enc = Encoder{interp: i, registry: registry}
-				returns := make([]types.Boxed, len(out))
+				returns := slices.Grow(i.results[:0], len(out))[:len(out)]
+				i.results = returns
 				for idx, c := range out {
 					boxed, err := c.box(&i.enc, unsafe.Add(regs, results[idx]))
 					if err != nil {
