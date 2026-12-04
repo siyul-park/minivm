@@ -509,51 +509,6 @@ func (e *Encoder) direct(fn reflect.Value, typ *types.FunctionType) *HostFunctio
 	})
 }
 
-func newCallFrame(sig reflect.Type) *callFrame {
-	f := &callFrame{
-		in:      make([]reflect.Value, sig.NumIn()),
-		args:    make([]reflect.Value, sig.NumIn()),
-		holders: make([]reflect.Value, sig.NumOut()),
-	}
-	for idx := range f.in {
-		if param := sig.In(idx); param != typeContext {
-			f.args[idx] = reflect.New(param)
-			f.in[idx] = f.args[idx].Elem()
-		}
-	}
-	for idx := range f.holders {
-		f.holders[idx] = reflect.New(sig.Out(idx))
-	}
-	return f
-}
-
-// reset drops what the last call left in the frame, so a pooled frame keeps
-// nothing the Go side could still reach alive.
-func (f *callFrame) reset() {
-	for idx := range f.args {
-		if f.args[idx].IsValid() {
-			f.args[idx].Elem().SetZero()
-		} else {
-			f.in[idx] = reflect.Value{}
-		}
-	}
-	for idx := range f.holders {
-		f.holders[idx].Elem().SetZero()
-	}
-}
-
-// hostError reports the error a Go call returned in its trailing result, or nil
-// when that result is a nil error.
-func hostError(v reflect.Value) error {
-	switch v.Kind() {
-	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
-		if v.IsNil() {
-			return nil
-		}
-	}
-	return v.Interface().(error)
-}
-
 // slot converts the Go value v into a slot of typ, the form a declared VM
 // signature holds a parameter or a result in. The conversion reads v through a
 // pointer to a Go value of v's type: the optional holder, which a caller that
@@ -831,4 +786,49 @@ func keyFloat(val types.Value, typ types.Type) (float64, error) {
 		return 0, fmt.Errorf("%w: source=%T target=%s", ErrTypeMismatch, val, typ)
 	}
 	return f, nil
+}
+
+func newCallFrame(sig reflect.Type) *callFrame {
+	f := &callFrame{
+		in:      make([]reflect.Value, sig.NumIn()),
+		args:    make([]reflect.Value, sig.NumIn()),
+		holders: make([]reflect.Value, sig.NumOut()),
+	}
+	for idx := range f.in {
+		if param := sig.In(idx); param != typeContext {
+			f.args[idx] = reflect.New(param)
+			f.in[idx] = f.args[idx].Elem()
+		}
+	}
+	for idx := range f.holders {
+		f.holders[idx] = reflect.New(sig.Out(idx))
+	}
+	return f
+}
+
+// reset drops what the last call left in the frame, so a pooled frame keeps
+// nothing the Go side could still reach alive.
+func (f *callFrame) reset() {
+	for idx := range f.args {
+		if f.args[idx].IsValid() {
+			f.args[idx].Elem().SetZero()
+		} else {
+			f.in[idx] = reflect.Value{}
+		}
+	}
+	for idx := range f.holders {
+		f.holders[idx].Elem().SetZero()
+	}
+}
+
+// hostError reports the error a Go call returned in its trailing result, or nil
+// when that result is a nil error.
+func hostError(v reflect.Value) error {
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		if v.IsNil() {
+			return nil
+		}
+	}
+	return v.Interface().(error)
 }
