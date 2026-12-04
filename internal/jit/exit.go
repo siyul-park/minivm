@@ -56,9 +56,6 @@ type Exit struct {
 	// callee with register-convention results, reads back from
 	// Context.Results, in order.
 	Results []types.Kind
-	// Word is the value an ExitRelease or ExitBox hands to the interpreter:
-	// the reference to release, or the raw i64 word to box.
-	Word Value
 }
 
 // Kind is why native code exits.
@@ -124,15 +121,16 @@ const (
 	// interpreter to run its safepoint and refill Context.Budget.
 	ExitSafepoint
 	// ExitRelease suspends native code for the interpreter to release the
-	// last reference named by Word.
+	// last reference to the ref native code stores in Context.Results[0].
 	ExitRelease
 	// ExitCall suspends native code for the interpreter to run the call to
 	// Callee, then resumes it with the call's results. Frames are the
 	// caller's state after the call, which is also its state while a native
 	// callee runs.
 	ExitCall
-	// ExitBox suspends native code for the interpreter to heap-box Word, a
-	// wide i64 outside the inline range, into Context.Results[0].
+	// ExitBox suspends native code for the interpreter to heap-box the wide
+	// i64 outside the inline range native code stores in Context.Results[0],
+	// leaving the boxed ref there.
 	ExitBox
 )
 

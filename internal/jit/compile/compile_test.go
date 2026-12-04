@@ -30,6 +30,7 @@ type machine struct {
 	regs      map[ssa.Value]asm.VReg
 	moves     [][2]asm.VReg
 	uses      [][]asm.VReg
+	words     [][]asm.VReg
 	spills    []int
 	sites     []compile.Call
 	consts    []uint64
@@ -149,9 +150,10 @@ func (m *machine) Spill(a *asm.Assembler, reg asm.VReg, slot int) {
 	a.Emit(arm64.STR(reg, arm64.SP, int16(8*slot)))
 }
 
-func (m *machine) Exit(a *asm.Assembler, id int, k jit.Kind, uses []asm.VReg) {
+func (m *machine) Exit(a *asm.Assembler, id int, k jit.Kind, words, uses []asm.VReg) {
 	m.calls = append(m.calls, fmt.Sprintf("exit %d %d", id, k))
 	m.uses = append(m.uses, uses)
+	m.words = append(m.words, words)
 	for _, u := range uses {
 		a.Emit(arm64.USE(u))
 	}
@@ -710,10 +712,8 @@ func TestLower(t *testing.T) {
 		require.NoError(t, err)
 		exits := assembly.Exits
 		require.Equal(t, []string{"prologue", "const", "ref.release", "return", "exit 0 3", "jump", "epilogue", "enter"}, m.calls)
-		require.Equal(t, []jit.Exit{{
-			Kind: jit.ExitRelease,
-			Word: jit.Value{Kind: types.KindRef, Loc: asm.Loc{Reg: arm64.X0}},
-		}}, exits)
+		require.Equal(t, []jit.Exit{{Kind: jit.ExitRelease}}, exits)
+		require.Equal(t, [][]asm.VReg{{i64(1)}}, m.words)
 	})
 
 	t.Run("maps a box exit with the word and a full state", func(t *testing.T) {
@@ -724,12 +724,13 @@ func TestLower(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpStore, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Args: []ssa.Value{wide}, State: at})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 
-		assembly, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 1), Tier: jit.Baseline}, new(machine))
+		m := new(machine)
+		assembly, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 1), Tier: jit.Baseline}, m)
 		require.NoError(t, err)
 		exits := assembly.Exits
 		require.Len(t, exits, 1)
 		require.Equal(t, jit.ExitBox, exits[0].Kind)
-		require.Equal(t, types.KindI64, exits[0].Word.Kind)
+		require.Equal(t, [][]asm.VReg{{i64(1)}}, m.words)
 		require.Equal(t, 9, exits[0].Frame.IP)
 	})
 

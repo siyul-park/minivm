@@ -414,13 +414,17 @@ func (m *Machine) Budget(a *asm.Assembler, safepoint asm.Label) {
 	)
 }
 
-// Exit stores X27 to Context.Next and X24 to Context.Budget (their only
-// writer, so both are exact at every trap), writes the exit id,
+// Exit stores words to Context.Results, X27 to Context.Next and X24 to
+// Context.Budget (their only writer, so both are exact at every trap),
+// writes the exit id,
 // then calls the preserving stub through EXIT; a resumed exit reloads X24,
 // which Go may have refilled. EXIT has BLR encoding with FlowNext, so use
 // intervals stay live across the stub; a non-resuming exit does not resume
 // and other exits resume in native code.
-func (m *Machine) Exit(a *asm.Assembler, id int, k jit.Kind, uses []asm.VReg) {
+func (m *Machine) Exit(a *asm.Assembler, id int, k jit.Kind, words, uses []asm.VReg) {
+	for i, w := range words {
+		a.Emit(target.STR(w, Ctx, int16(int(jit.OffsetResults)+8*i)))
+	}
 	a.Emit(
 		target.STR(target.X27, Ctx, int16(jit.OffsetNext)),
 		target.STR(target.X24, Ctx, int16(jit.OffsetBudget)),

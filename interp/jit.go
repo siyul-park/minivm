@@ -581,9 +581,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, exited bool, ledger *jit
 		case jit.ExitRelease:
 
 			ledger.Charge(priceRelease)
-			if ref := types.Boxed(ctx.Read(ctx.Level()-1, exit.Word)).Ref(); ref != 0 {
-				i.heap.Dec(ref)
-			}
+			i.heap.Dec(types.Boxed(ctx.Results[0]).Ref())
 			e.sync(i)
 			exited = jit.Resume(ctx)
 		case jit.ExitBridge, jit.ExitBox:
@@ -612,7 +610,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, exited bool, ledger *jit
 				case exit.Kind == jit.ExitBridge:
 					served = e.bridge(i, exit)
 				default:
-					served = e.box(i, exit)
+					served = e.box(i)
 				}
 				if served {
 					e.sync(i)
@@ -701,17 +699,15 @@ func (e *engine) sync(i *Interpreter) {
 	e.ctx.Heap, e.ctx.RC = i.heap.Bases()
 }
 
-// box heap-boxes exit.Word, a wide i64, into Context.Results[0] as
-// threaded boxI64 does; a panic (heap exhaustion) declines.
-func (e *engine) box(i *Interpreter, exit *jit.Exit) (ok bool) {
+// box heap-boxes the wide i64 in Context.Results[0] in place, as threaded
+// boxI64 does; a panic (heap exhaustion) declines.
+func (e *engine) box(i *Interpreter) (ok bool) {
 	defer func() {
 		if recover() != nil {
 			ok = false
 		}
 	}()
-	k := e.ctx.Level() - 1
-	v := int64(e.ctx.Read(k, exit.Word))
-	e.ctx.Results[0] = uint64(i.boxI64(v))
+	e.ctx.Results[0] = uint64(i.boxI64(int64(e.ctx.Results[0])))
 	return true
 }
 

@@ -275,13 +275,13 @@ func TestNew(t *testing.T) {
 		require.True(t, jit.Enter(code, ctx))
 		exit := exits[ctx.Exit()]
 		require.Equal(t, jit.ExitBox, exit.Kind)
-		require.Equal(t, uint64(1<<50), read(ctx, exit.Word))
+		require.Equal(t, uint64(1<<50), ctx.Results[0])
 		ctx.Results[0] = uint64(types.BoxRef(3))
 
 		require.True(t, jit.Resume(ctx))
 		exit = exits[ctx.Exit()]
 		require.Equal(t, jit.ExitRelease, exit.Kind)
-		require.Equal(t, uint64(types.BoxRef(3)), read(ctx, exit.Word))
+		require.Equal(t, uint64(types.BoxRef(3)), ctx.Results[0])
 		require.False(t, jit.Resume(ctx))
 		require.Zero(t, stack[0])
 	})
@@ -306,7 +306,7 @@ func TestNew(t *testing.T) {
 		require.True(t, jit.Enter(code, ctx))
 		exit := exits[ctx.Exit()]
 		require.Equal(t, jit.ExitBox, exit.Kind)
-		require.Equal(t, uint64(1<<50), read(ctx, exit.Word))
+		require.Equal(t, uint64(1<<50), ctx.Results[0])
 		ctx.Results[0] = uint64(types.BoxRef(3))
 		require.False(t, jit.Resume(ctx))
 		require.Equal(t, types.BoxRef(3), stack[0])
@@ -330,7 +330,7 @@ func TestNew(t *testing.T) {
 		require.True(t, jit.Enter(code, ctx))
 		exit := exits[ctx.Exit()]
 		require.Equal(t, jit.ExitRelease, exit.Kind)
-		require.Equal(t, uint64(types.BoxRef(3)), read(ctx, exit.Word))
+		require.Equal(t, uint64(types.BoxRef(3)), ctx.Results[0])
 		rc[3] = 0
 		require.False(t, jit.Resume(ctx))
 		require.Zero(t, rc[3])
@@ -427,7 +427,7 @@ func TestNew(t *testing.T) {
 		require.True(t, jit.Enter(code, ctx))
 		exit := exits[ctx.Exit()]
 		require.Equal(t, jit.ExitRelease, exit.Kind)
-		require.Equal(t, uint64(types.BoxRef(2)), read(ctx, exit.Word))
+		require.Equal(t, uint64(types.BoxRef(2)), ctx.Results[0])
 		require.Equal(t, []int{0, 0, 1}, rc)
 
 		rc[2] = 2
@@ -439,7 +439,7 @@ func TestNew(t *testing.T) {
 		fn := function(t, []types.Type{types.TypeString()}, nil, func(b *instr.Builder) {
 			b.Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
 		})
-		code, exits := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
+		code, _ := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
 
 		rc := []int{0, 0, 0, 2}
 		stack := []types.Boxed{types.BoxRef(3)}
@@ -451,7 +451,7 @@ func TestNew(t *testing.T) {
 
 		stack[0] = types.BoxRef(3)
 		require.True(t, jit.Enter(code, ctx))
-		require.Equal(t, uint64(types.BoxRef(3)), read(ctx, exits[ctx.Exit()].Word))
+		require.Equal(t, uint64(types.BoxRef(3)), ctx.Results[0])
 		require.False(t, jit.Resume(ctx))
 		require.Equal(t, types.BoxI32(1), stack[0])
 	})
@@ -5541,7 +5541,7 @@ func TestMachine_Exit(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			a := asm.New(target.New())
-			arm64.New().Exit(a, c.id, c.kind, uses)
+			arm64.New().Exit(a, c.id, c.kind, nil, uses)
 			require.Equal(t, append(rows(uint64(c.id), jit.OffsetStub), c.tail), a.Rows())
 		})
 	}
@@ -5550,8 +5550,17 @@ func TestMachine_Exit(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
 		m.Prologue(a, 0, false, compile.Layout{Ints: true}, nil)
 		start := len(a.Rows())
-		m.Exit(a, 3, jit.ExitBridge, uses)
+		m.Exit(a, 3, jit.ExitBridge, nil, uses)
 		require.Equal(t, append(rows(3, jit.OffsetInts), target.LDR(target.X24, arm64.Ctx, int16(jit.OffsetBudget))), a.Rows()[start:])
+	})
+
+	t.Run("hands its words to the interpreter in Context.Results", func(t *testing.T) {
+		a := asm.New(target.New())
+		arm64.New().Exit(a, 6, jit.ExitRelease, uses, nil)
+		require.Equal(t, []asm.Instruction{
+			target.STR(uses[0], arm64.Ctx, int16(jit.OffsetResults)),
+			target.STR(uses[1], arm64.Ctx, int16(jit.OffsetResults)+8),
+		}, a.Rows()[:2])
 	})
 }
 
