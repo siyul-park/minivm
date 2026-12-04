@@ -117,6 +117,29 @@ func TestEnter(t *testing.T) {
 		require.Equal(t, uint64(1), ctx.Reg(arm64.X0))
 		require.Equal(t, jit.TrapReturn, jit.Resume(ctx))
 	})
+
+	t.Run("a nested activation that exits and is abandoned leaves the suspended one's registers and resume address", func(t *testing.T) {
+		testenv.MustHaveArch(t, "arm64")
+		ctx, err := jit.NewContext(4096)
+		require.NoError(t, err)
+		outer := link(t, slices.Concat(
+			[]asm.Instruction{arm64.MOVI(arm64.X0, 1)},
+			exit(1, jit.TrapBridge),
+			exit(2, jit.TrapBridge),
+		)...)
+		inner := link(t, slices.Concat(
+			[]asm.Instruction{arm64.MOVI(arm64.X0, 2)},
+			exit(3, jit.TrapBridge),
+		)...)
+
+		require.Equal(t, jit.TrapBridge, jit.Enter(outer, ctx))
+		require.Equal(t, jit.TrapBridge, jit.Enter(inner, ctx))
+		ctx.Abandon()
+
+		require.Equal(t, jit.TrapBridge, jit.Resume(ctx))
+		require.Equal(t, uint64(2), ctx.Exit())
+		require.Equal(t, uint64(1), ctx.Reg(arm64.X0))
+	})
 }
 
 func TestResume(t *testing.T) {
@@ -233,12 +256,6 @@ func TestNewContext(t *testing.T) {
 		require.Zero(t, ctx.Exit())
 	})
 
-	t.Run("starts with an empty register file", func(t *testing.T) {
-		ctx, err := jit.NewContext(4096)
-		require.NoError(t, err)
-		require.Zero(t, ctx.Reg(asm.NewPReg(0, asm.RegTypeInt, asm.Width64)))
-	})
-
 	t.Run("names the exit stub", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
@@ -294,8 +311,10 @@ func TestContext_Trap(t *testing.T) {
 
 func TestContext_Read(t *testing.T) {
 	t.Run("innermost register value reads the saved register file", func(t *testing.T) {
+		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
+		require.Equal(t, jit.TrapBridge, jit.Enter(link(t, exit(1, jit.TrapBridge)...), ctx))
 		ctx.SetLevel(1)
 		ctx.SetReg(arm64.X0, 42)
 

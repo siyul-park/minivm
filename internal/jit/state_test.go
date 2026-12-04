@@ -72,23 +72,45 @@ func TestState_Abandon(t *testing.T) {
 }
 
 func TestState_Reg(t *testing.T) {
-	ctx, err := jit.NewContext(4096)
-	require.NoError(t, err)
+	t.Run("panics when no activation is suspended", func(t *testing.T) {
+		ctx, err := jit.NewContext(4096)
+		require.NoError(t, err)
+		require.PanicsWithValue(t, "jit: no activation is suspended", func() { ctx.Reg(arm64.X0) })
+	})
 
-	for id := range 32 {
-		ctx.SetReg(asm.NewPReg(uint8(id), asm.RegTypeInt, asm.Width64), uint64(id)+1)
-		ctx.SetReg(asm.NewPReg(uint8(id), asm.RegTypeFloat, asm.Width64), ^uint64(id))
-	}
-	for id := range 32 {
-		require.Equal(t, uint64(id)+1, ctx.Reg(asm.NewPReg(uint8(id), asm.RegTypeInt, asm.Width64)))
-		require.Equal(t, ^uint64(id), ctx.Reg(asm.NewPReg(uint8(id), asm.RegTypeFloat, asm.Width64)))
-	}
+	t.Run("reads and sets registers through the suspended activation", func(t *testing.T) {
+		testenv.MustHaveArch(t, "arm64")
+		ctx, err := jit.NewContext(4096)
+		require.NoError(t, err)
+		code := link(t, append([]asm.Instruction{arm64.MOVI(arm64.X5, 7)}, exit(1, jit.TrapBridge)...)...)
+
+		require.Equal(t, jit.TrapBridge, jit.Enter(code, ctx))
+		require.Equal(t, uint64(7), ctx.Reg(arm64.X5))
+
+		for id := range 32 {
+			ctx.SetReg(asm.NewPReg(uint8(id), asm.RegTypeInt, asm.Width64), uint64(id)+1)
+			ctx.SetReg(asm.NewPReg(uint8(id), asm.RegTypeFloat, asm.Width64), ^uint64(id))
+		}
+		for id := range 32 {
+			require.Equal(t, uint64(id)+1, ctx.Reg(asm.NewPReg(uint8(id), asm.RegTypeInt, asm.Width64)))
+			require.Equal(t, ^uint64(id), ctx.Reg(asm.NewPReg(uint8(id), asm.RegTypeFloat, asm.Width64)))
+		}
+	})
 }
 
 func TestState_SetReg(t *testing.T) {
-	t.Run("widths share the same saved register", func(t *testing.T) {
+	t.Run("panics when no activation is suspended", func(t *testing.T) {
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
+		require.PanicsWithValue(t, "jit: no activation is suspended", func() { ctx.SetReg(arm64.X3, 1) })
+	})
+
+	t.Run("widths share the same saved register", func(t *testing.T) {
+		testenv.MustHaveArch(t, "arm64")
+		ctx, err := jit.NewContext(4096)
+		require.NoError(t, err)
+		require.Equal(t, jit.TrapBridge, jit.Enter(link(t, exit(1, jit.TrapBridge)...), ctx))
+
 		ctx.SetReg(arm64.X3, ^uint64(0))
 		require.Equal(t, ^uint64(0), ctx.Reg(arm64.W3))
 		ctx.SetReg(arm64.W3, 0)
@@ -96,12 +118,17 @@ func TestState_SetReg(t *testing.T) {
 	})
 
 	t.Run("register files belong to their context", func(t *testing.T) {
+		testenv.MustHaveArch(t, "arm64")
+		code := link(t, exit(1, jit.TrapBridge)...)
 		first, err := jit.NewContext(4096)
 		require.NoError(t, err)
 		second, err := jit.NewContext(4096)
 		require.NoError(t, err)
+		require.Equal(t, jit.TrapBridge, jit.Enter(code, first))
+		require.Equal(t, jit.TrapBridge, jit.Enter(code, second))
+
 		first.SetReg(arm64.X3, 42)
-		require.Zero(t, second.Reg(arm64.X3))
+		require.NotEqual(t, uint64(42), second.Reg(arm64.X3))
 		second.SetReg(arm64.X3, 84)
 		require.Equal(t, uint64(42), first.Reg(arm64.X3))
 	})
