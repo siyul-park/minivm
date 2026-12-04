@@ -24,7 +24,7 @@ type Code struct {
 	// member's. c is stale once any of them moved.
 	Deps []Dep
 	// Assembly is what the compiler made c from, its Bytes dropped once
-	// linked; Entry, the method, is its entry stub's address.
+	// linked.
 	Assembly
 
 	// native is the body's own address: offset 0, what natives[Address]
@@ -48,7 +48,8 @@ type Assembly struct {
 	Exits []Exit
 	// Sites are the native call sites by ascending Offset.
 	Sites []Site
-	Entry int
+	// Start is the Go entry stub's byte offset, where Code.Entry points.
+	Start int
 	// Results is the value count a return leaves: module code's own
 	// TermComplete carries it on the operand stack past the locals, since it
 	// has no Typ.Returns to read it from otherwise.
@@ -95,8 +96,8 @@ const (
 // value with its identity, signature metadata, exits, and Go entry stub. The
 // code takes a's slices; the caller must not change them.
 func NewCode(arch asm.Arch, address, ip int, osr bool, tier Tier, a Assembly) (*Code, error) {
-	if a.Entry < 0 || a.Entry > len(a.Bytes) {
-		return nil, fmt.Errorf("%w: entry stub offset %d", asm.ErrInvalidArgs, a.Entry)
+	if a.Start < 0 || a.Start > len(a.Bytes) {
+		return nil, fmt.Errorf("%w: entry stub offset %d", asm.ErrInvalidArgs, a.Start)
 	}
 	buffer, err := asm.NewBuffer(arch, len(a.Bytes))
 	if err != nil {
@@ -110,7 +111,7 @@ func NewCode(arch asm.Arch, address, ip int, osr bool, tier Tier, a Assembly) (*
 	a.Bytes = nil
 	return &Code{
 		Address: address, IP: ip, OSR: osr, Tier: tier, Assembly: a,
-		native: native, entry: native + uintptr(a.Entry), size: size, buffer: buffer,
+		native: native, entry: native + uintptr(a.Start), size: size, buffer: buffer,
 	}, nil
 }
 

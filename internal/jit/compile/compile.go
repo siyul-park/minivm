@@ -185,7 +185,7 @@ func Lower(f *ssa.Function, u Unit, m Machine) (jit.Assembly, error) {
 		exits[id] = *o.exit
 	}
 	return jit.Assembly{
-		Bytes: code, Exits: exits, Sites: sites, Entry: entry,
+		Bytes: code, Exits: exits, Sites: sites, Start: entry,
 		Results: completion(f), Registers: l.prologue.Registers, Arguments: l.prologue.Arguments, Borrows: l.prologue.Borrows,
 	}, nil
 }

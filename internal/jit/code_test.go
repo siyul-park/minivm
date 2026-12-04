@@ -46,7 +46,7 @@ func TestNewCode(t *testing.T) {
 	})
 
 	t.Run("rejects a negative entry offset", func(t *testing.T) {
-		c, err := jit.NewCode(arm64.New(), 0, 0, false, jit.Baseline, jit.Assembly{Bytes: ret(), Entry: -1})
+		c, err := jit.NewCode(arm64.New(), 0, 0, false, jit.Baseline, jit.Assembly{Bytes: ret(), Start: -1})
 		require.ErrorIs(t, err, asm.ErrInvalidArgs)
 		require.Nil(t, c)
 	})
@@ -74,7 +74,7 @@ func TestNewCode(t *testing.T) {
 
 	t.Run("places the entry stub at a byte offset from the body", func(t *testing.T) {
 		code := append(ret(), ret()...)
-		c, err := jit.NewCode(arm64.New(), 3, 0, false, jit.Baseline, jit.Assembly{Bytes: code, Entry: 4})
+		c, err := jit.NewCode(arm64.New(), 3, 0, false, jit.Baseline, jit.Assembly{Bytes: code, Start: 4})
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, c.Free()) })
 
@@ -105,7 +105,7 @@ func TestNewCode(t *testing.T) {
 	})
 
 	t.Run("rejects an entry stub offset outside the code", func(t *testing.T) {
-		_, err := jit.NewCode(arm64.New(), 0, 0, false, jit.Baseline, jit.Assembly{Bytes: ret(), Entry: len(ret()) + 1})
+		_, err := jit.NewCode(arm64.New(), 0, 0, false, jit.Baseline, jit.Assembly{Bytes: ret(), Start: len(ret()) + 1})
 		require.Error(t, err)
 	})
 }

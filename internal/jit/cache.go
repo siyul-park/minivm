@@ -248,9 +248,8 @@ func (s *Cache) Close() error {
 	return err
 }
 
-// Find returns the code holding pc, as Cache.Find does, for a pc in a code
-// r runs. It remembers the code it returns until the next quiescent point,
-// so repeated exits from one activation skip the cache's search.
+// Find is Cache.Find, remembering the code it returns until r's next
+// quiescent point, so repeated exits from one activation skip the search.
 func (r *Reader) Find(pc uintptr) *Code {
 	if r.found != nil && r.found.holds(pc) {
 		return r.found

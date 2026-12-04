@@ -124,14 +124,14 @@ var _ [0]struct{} = [unsafe.Offsetof(Context{}.State)]struct{}{}
 // Enter runs the native code at code until that activation returns or exits,
 // and reports whether it exited, leaving it suspended for Resume; false means
 // it returned.
-func Enter(code uintptr, ctx *Context) bool {
+func Enter(code uintptr, ctx *Context) (exited bool) {
 	enter(code, &ctx.State)
 	return ctx.exited != 0
 }
 
 // Resume continues the suspended activation and reports whether it exited
 // again, leaving it suspended for another Resume; false means it returned.
-func Resume(ctx *Context) bool {
+func Resume(ctx *Context) (exited bool) {
 	resume(&ctx.State)
 	return ctx.exited != 0
 }

@@ -498,7 +498,7 @@ func TestNew(t *testing.T) {
 		ctx.RC = address(t, rc)
 		ctx.SetEdge(2)
 
-		require.True(t, jit.Enter(code+uintptr(assembly.Entry), ctx))
+		require.True(t, jit.Enter(code+uintptr(assembly.Start), ctx))
 		require.Equal(t, jit.ExitCall, assembly.Exits[ctx.Exit()].Kind)
 		require.Equal(t, 2, ctx.Level())
 		require.GreaterOrEqual(t, ctx.Records[1].PC, code)
@@ -6086,7 +6086,7 @@ func lower(t testing.TB, m compile.Machine, f *ssa.Function, fn *types.Function,
 	t.Cleanup(func() { require.NoError(t, buffer.Free()) })
 	body, err := buffer.Link(assembly.Bytes)
 	require.NoError(t, err)
-	return body + uintptr(assembly.Entry), assembly.Exits
+	return body + uintptr(assembly.Start), assembly.Exits
 }
 
 // enter is a context whose next activation has its frame at stack[0].

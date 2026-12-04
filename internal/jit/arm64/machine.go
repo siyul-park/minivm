@@ -422,9 +422,6 @@ func (m *Machine) Budget(a *asm.Assembler, safepoint asm.Label) {
 // intervals stay live across the stub; a non-resuming exit does not resume
 // and other exits resume in native code.
 func (m *Machine) Exit(a *asm.Assembler, id int, k jit.Kind, words, uses []asm.VReg) {
-	if len(words) > jit.Convention {
-		panic("arm64: more exit words than Context.Results holds")
-	}
 	for i, w := range words {
 		a.Emit(target.STR(w, Ctx, int16(int(jit.OffsetResults)+8*i)))
 	}

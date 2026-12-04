@@ -597,13 +597,13 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, ma
 				var served bool
 				switch {
 				case c.serve != nil:
-					served = try(func() { e.callout(i, exit, c.serve) })
+					served = completes(func() { e.callout(i, exit, c.serve) })
 				case exit.Kind == jit.ExitBridge:
 					served = e.bridge(i, exit)
 				default:
 					// Boxed in place, as threaded boxI64 does; heap
 					// exhaustion declines.
-					served = try(func() { ctx.Results[0] = uint64(i.boxI64(int64(ctx.Results[0]))) })
+					served = completes(func() { ctx.Results[0] = uint64(i.boxI64(int64(ctx.Results[0]))) })
 				}
 				if served {
 					e.sync(i)
@@ -763,7 +763,7 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) bool {
 	i.fr = f
 	i.sp = sp + len(tail)
 
-	ok := try(func() { f.code[f.ip](i) })
+	ok := completes(func() { f.code[f.ip](i) })
 	if ok {
 		for j, kind := range exit.Results {
 			ctx.Results[j] = toWord(i, kind, i.stack[i.sp-len(exit.Results)+j])
@@ -1037,9 +1037,9 @@ func rollback(i *Interpreter, holds []hold) {
 	}
 }
 
-// try runs fn and reports whether it returned: a panic in fn is recovered
-// and reported as false.
-func try(fn func()) (ok bool) {
+// completes runs fn and reports whether it completed: a panic in fn is
+// recovered and reported as false.
+func completes(fn func()) (ok bool) {
 	defer func() {
 		if recover() != nil {
 			ok = false
