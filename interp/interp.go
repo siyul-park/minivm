@@ -22,7 +22,6 @@ import (
 	"unsafe"
 
 	"github.com/siyul-park/minivm/instr"
-	"github.com/siyul-park/minivm/internal/abi"
 	"github.com/siyul-park/minivm/prof"
 	"github.com/siyul-park/minivm/program"
 	"github.com/siyul-park/minivm/types"
@@ -89,16 +88,8 @@ type Interpreter struct {
 	// keeps a host value shared by pooled interpreters off a single encoder.
 	enc Encoder
 	dec Decoder
-	// regs is the register file a Go func of primitive scalars is called
-	// through (abi.Call). Its params are written, and the call made, with no
-	// user code between, and its results are read right after the call returns,
-	// so a nested call the func makes can reuse regs.
-	regs abi.Regs
-	// results is the slice a Go func called through regs returns its results
-	// in: taken after the call returns, so a nested call the func makes can
-	// reuse it, and read by the func's caller before it calls into i again. A
-	// call from a Close takes a slice of its own: its caller may be mid-read.
-	results []types.Boxed
+	// scratch is what a Go func of primitive scalars is called through.
+	scratch scratch
 
 	// tail is the append-only byte buffer the most recent string.concat
 	// published from. A join whose left operand ends exactly where tail ends

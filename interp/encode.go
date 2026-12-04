@@ -72,6 +72,22 @@ type callFrame struct {
 	enc     Encoder
 }
 
+// scratch is what one call of a wrapped Go func of primitive scalars needs:
+// the register file it is called through (abi.Call), the Decoder and Encoder
+// its params and results convert with, and the slice its results return in.
+// Each interpreter owns one. No user code runs while a call converts, so the
+// only call that can use the scratch during another is one the Go func makes,
+// and it is done before its caller reads the scratch again; results stays
+// the caller's to read after the call. A call from a value's Close takes a
+// fresh one: Close runs wherever a value is released, which may be in the
+// middle of another call's conversion or of its caller's read.
+type scratch struct {
+	regs    abi.Regs
+	dec     Decoder
+	enc     Encoder
+	results []types.Boxed
+}
+
 // Marshal converts a value to its encoded form.
 func (f MarshalerFunc) Marshal(e *Encoder, p unsafe.Pointer) (types.Value, error) {
 	return f(e, p)
@@ -396,35 +412,27 @@ func (e *Encoder) wrap(fn reflect.Value, typ *types.FunctionType) *HostFunction 
 				if len(args) != len(typ.Params) {
 					return nil, fmt.Errorf("%w: got %d params, want %d", ErrTypeMismatch, len(args), len(typ.Params))
 				}
-				// A conversion in flight on i owns i.enc and i.dec, and this call can run
-				// inside one, so both come back as found.
-				enc, dec := i.enc, i.dec
-				defer func() { i.enc, i.dec = enc, dec }()
-
-				regs := unsafe.Pointer(&i.regs)
-				i.dec = Decoder{interp: i, registry: registry}
+				s := &i.scratch
+				if i.closing > 0 {
+					s = &scratch{}
+				}
+				regs := unsafe.Pointer(&s.regs)
+				s.dec = Decoder{interp: i, registry: registry}
 				for idx, c := range in {
-					if err := slot(&i.dec, c, args[idx], unsafe.Add(regs, params[idx])); err != nil {
+					if err := slot(&s.dec, c, args[idx], unsafe.Add(regs, params[idx])); err != nil {
 						return nil, fmt.Errorf("function param %d: %w", idx, err)
 					}
 				}
 
-				abi.Call(word, &i.regs)
+				abi.Call(word, &s.regs)
 
-				i.enc = Encoder{interp: i, registry: registry}
-				// A Close can call Fn while a caller still reads i.results, and
-				// releasing a value is not a call into i, so it gets its own.
-				var returns []types.Boxed
-				if i.closing > 0 {
-					returns = make([]types.Boxed, len(out))
-				} else {
-					returns = slices.Grow(i.results[:0], len(out))[:len(out)]
-					i.results = returns
-				}
+				s.enc = Encoder{interp: i, registry: registry, owned: s.enc.owned[:0]}
+				s.results = slices.Grow(s.results[:0], len(out))[:len(out)]
+				returns := s.results
 				for idx, c := range out {
-					boxed, err := c.box(&i.enc, unsafe.Add(regs, results[idx]))
+					boxed, err := c.box(&s.enc, unsafe.Add(regs, results[idx]))
 					if err != nil {
-						i.enc.discard()
+						s.enc.discard()
 						return nil, fmt.Errorf("function return %d: %w", idx, err)
 					}
 					returns[idx] = boxed
