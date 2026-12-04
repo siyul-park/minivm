@@ -179,7 +179,7 @@ A reference parameter its function never writes (`transform.Borrows`) is borrowe
 | `ExitBridge` | an `exec`, a modelled operation the machine declines, or a native slow path of an operation the machine lowers | yes, unless denied or its handler traps |
 | `ExitSafepoint` | loop header or native call when `Budget` is spent | yes, unless its tick runs threaded (Ticks) |
 | `ExitRelease` | dropping a last reference | yes |
-| `ExitCall` | `CALL` that cannot run natively, or a generic one | yes, unless the callee is a coroutine function, does not fit the stack, has another signature than a generic call's, or leaves by a trap, throw, or cancellation |
+| `ExitCall` | `CALL` that cannot run natively, or a generic one (its callee a function, closure, or host function) | yes, unless the callee is a coroutine function, does not fit the stack, has another signature than a generic call's, or leaves by a trap, throw, or cancellation |
 | `ExitBox` | a wide (> 49-bit) i64 at a store, slot return, call argument, `complete` terminator, or `box`; the box pass boxes each raw i64 result at its own state before `return` and `complete` | yes |
 
 A deopt stub sits out of line after the next terminator that does not fall through, so the values its map names stay live only that far. Safepoint, release, box, call, and native slow-path bridge stubs follow the body; `exec` and declined-operation bridges and an `exit` terminator exit inline.
@@ -267,7 +267,7 @@ A batch is stored so native code takes its lowest address first, so a single-typ
 | Native entries | Start at `Context.Level` = the suspended depth (`engine.depth`), on the same native stack below the suspended frames. A nested activation that deopts abandons the stack only back to where its entry started (`State.Abandon`), so later nested entries never overwrite the suspended frames; `Records` bounds the total depth, and no entry starts once they are full. `Context.Edge` caps native calls at the lesser of `Records` and the interpreter frames left. A Go entry above depth 0 releases its borrowed parameters itself after it returns, since `return` releases them only at depth 1. |
 | State | `jit.State`, `Context.Edge`, `engine.depth`, and `Interpreter.floor` are saved before and restored before native code resumes (a failed call restores `jit.State`, `engine.depth`, and `Interpreter.floor`; the next entry sets `Edge` again); the nested run spends the caller's `Budget`. |
 | Hook | Under `WithHook` no call is served: the suspended callers' frame slots stay unmaterialized below the floor, where a hook would read them. The `ExitCall` deopts and replays the call. |
-| Callee | A generic call has `Exit.Callee` 0: the interpreter resolves its `Target` value to a function or closure whose parameter count is `Exit.Args` and whose return kinds are `Exit.Returns`; any other callee deopts and replays the call. |
+| Callee | A generic call has `Exit.Callee` 0: the interpreter resolves its `Target` value (`target`) to a function, closure, or host function whose parameter count is `Exit.Args` and whose return kinds are `Exit.Returns`, a host function's address being its own ref; any other callee deopts and replays the call. The stand-in frame's `CALL` runs the host function's `Fn` threaded, so a host callee follows every rule of this table. `policy.see` records a host callee as its signature alone, so its site stays generic. |
 | Results | Register results are unboxed into `Context.Results`, a `ref` result kept as its boxed word whatever kind it holds; slot results stay at the callee frame base. |
 | Leaving | A cancellation materializes the caller under the callee's live frames and continues threaded; a `THROW` whose search stopped at the floor is pushed back and runs again over them; any other panic materializes them and re-panics after the entering call returns from native code. None refutes the caller. A coroutine callee, whose `CALL` returns a handle, deopts and replays the call. |
 
@@ -315,7 +315,7 @@ Entry reuses the current frame (`FB = bp`, `Context.Level` = `engine.depth`); ex
 - Container lowering requires `guard.shape`; null or mismatched representation deopts.
 - Bridges resume except the denied ops in Exits (above). The `ExitDeopt` of a `RETURN_CALL` to a non-member does not resume, and neither does an `ExitCall` to a coroutine function. A `RESUME` is a fallback exit. A coroutine body (its code contains `YIELD`) is never translated: threaded `CALL` tries the native hook before it makes the coroutine handle, so compiled code would run the body as a plain call and hand its caller results where a handle belongs.
 - A catch block never runs natively: the interpreter runs it after the deopt.
-- Host functions are not speculated at dynamic CALL sites.
+- A host callee is recorded as its signature alone, never as a function address, so a dynamic `CALL` site of a host function stays generic and is served through `engine.reenter`; the callee is never compiled or speculated.
 - A hoisted `guard.shape` deopts at its loop header's state, an offset no op guards: its refutation falls back to the `tolerance` count instead of a generic site.
 - A `guard.bounds` (bounds-check elimination, `pass-system.md`) deopts at its loop header's state; that offset in `Refuted` makes the recompile keep the loop's bounds checks.
 

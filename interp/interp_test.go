@@ -92,6 +92,29 @@ type marshalBenchMethods struct {
 	hidden int32
 }
 
+// hostRun configures compareHost. A zero value runs prog as is until native
+// code has entered it.
+type hostRun struct {
+	// bind runs before every run, with that run's cancel.
+	bind func(vm *interp.Interpreter, cancel context.CancelFunc)
+	// observe returns what the host side saw during a run and clears it.
+	observe func() []int
+	opts    []interp.Option
+	// frames also requires the frames of a failed run to be equal.
+	frames bool
+	// uncompiled runs a fixed number of native runs for a program that may
+	// never enter native code.
+	uncompiled bool
+}
+
+// hostOutcome is what a run of compareHost's program left.
+type hostOutcome struct {
+	value  types.Value
+	err    error
+	seen   []int
+	counts []int
+}
+
 // heapRunway mirrors the interpreter's unexported heapRunway. Keep in sync.
 const heapRunway = 64
 
@@ -16333,6 +16356,350 @@ func TestInterpreter_Run(t *testing.T) {
 			require.Equal(t, exact.live, fused.live, name)
 		}
 	})
+
+	t.Run("a loop calling a marshaled host function stays native", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		setup := interp.MustNew(program.New(nil))
+		mix, err := interp.NewRegistry().Marshal(setup, func(a, b int32) int32 { return (a*31 + b) % 1000003 })
+		require.NoError(t, err)
+		require.NoError(t, setup.Close())
+
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 64).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		requireNative(t, program.New(code, program.WithConstants(mix), program.WithLocals(types.TypeI32(), types.TypeI32())))
+	})
+
+	t.Run("a host function calling a VM function that calls it back runs the same natively", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		var call func(int32) (int32, error)
+		setup := interp.MustNew(program.New(nil))
+		f, err := interp.NewRegistry().Marshal(setup, func(n int32) int32 {
+			if n <= 0 {
+				return 0
+			}
+			r, err := call(n - 1)
+			if err != nil {
+				panic(err)
+			}
+			return r + n
+		})
+		require.NoError(t, err)
+		require.NoError(t, setup.Close())
+		g := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
+
+		prog := hostLoop(t, 64, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 5) }, f)
+		want := compareHost(t, prog, hostRun{bind: func(vm *interp.Interpreter, _ context.CancelFunc) {
+			require.NoError(t, interp.NewRegistry().Unmarshal(vm, g, &call))
+		}})
+		require.NoError(t, want.err)
+		require.Equal(t, types.I32(64*15), want.value)
+	})
+
+	t.Run("a host function that panics runs once per call and fails the same natively", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const failAt = 20
+		calls := 0
+		boom := errors.New("boom")
+		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+			func(*interp.Interpreter, []types.Boxed) ([]types.Boxed, error) {
+				calls++
+				if calls == failAt {
+					panic(boom)
+				}
+				return []types.Boxed{types.BoxI32(1)}, nil
+			})
+		prog := hostLoop(t, 64, func(*instr.Builder) {}, fn)
+		want := compareHost(t, prog, hostRun{frames: true, observe: func() []int { n := calls; calls = 0; return []int{n} }})
+		require.ErrorIs(t, want.err, boom)
+		require.Equal(t, []int{failAt}, want.seen)
+	})
+
+	t.Run("a host function whose parameter does not convert never runs natively", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		calls := 0
+		setup := interp.MustNew(program.New(nil))
+		fn, err := interp.NewRegistry().Marshal(setup, func(a int16) int32 { calls++; return int32(a) })
+		require.NoError(t, err)
+		require.NoError(t, setup.Close())
+
+		prog := hostLoop(t, 64, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 40000) }, fn)
+		want := compareHost(t, prog, hostRun{frames: true, observe: func() []int { n := calls; calls = 0; return []int{n} }})
+		require.Error(t, want.err)
+		require.Equal(t, []int{0}, want.seen)
+	})
+
+	t.Run("a boxed host function taking and returning a ref runs the same natively", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		typ := &types.FunctionType{Params: []types.Type{types.TypeString()}, Returns: []types.Type{types.TypeString()}}
+		fn := interp.NewHostFunction(typ, func(i *interp.Interpreter, params []types.Boxed) ([]types.Boxed, error) {
+			v, err := i.Load(params[0].Ref())
+			if err != nil {
+				return nil, err
+			}
+			addr, err := i.Alloc(types.String(string(v.(types.String)) + "x"))
+			if err != nil {
+				return nil, err
+			}
+			return []types.Boxed{types.BoxRef(addr)}, nil
+		})
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 1).Emit(instr.LOCAL_SET, 1)
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 64).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithConstants(fn, types.String("a")), program.WithLocals(types.TypeI32(), types.TypeString()))
+
+		want := compareHost(t, prog, hostRun{})
+		require.NoError(t, want.err)
+		require.Equal(t, types.String("a"+strings.Repeat("x", 64)), want.value)
+	})
+
+	t.Run("a nested VM call that fails under a host function fails the same natively", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		throws := func() *types.Function {
+			b := instr.NewBuilder()
+			b.Emit(instr.I32_CONST, 5).Emit(instr.LOCAL_GET, 0).Emit(instr.ERROR_NEW).Emit(instr.THROW)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			return &types.Function{
+				Typ:  &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
+				Code: instr.Marshal(code),
+			}
+		}
+		spin := func() *types.Function {
+			b := instr.NewBuilder()
+			loop, done := b.Label(), b.Label()
+			b.Bind(loop)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_EQ).BrIf(done)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.LOCAL_SET, 0).Br(loop)
+			b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			return &types.Function{
+				Typ:  &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
+				Code: instr.Marshal(code),
+			}
+		}
+		for _, tt := range []struct {
+			name   string
+			nested *types.Function
+			arg    uint64
+			cancel bool
+		}{
+			{name: "trap", nested: divFunction(t), arg: 0},
+			{name: "throw", nested: throws(), arg: 1},
+			{name: "cancellation", nested: spin(), arg: 100000, cancel: true},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				var call func(int32) (int32, error)
+				var cancel context.CancelFunc
+				fn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
+					func(_ *interp.Interpreter, params []types.Boxed) ([]types.Boxed, error) {
+						if tt.cancel {
+							cancel()
+						}
+						r, err := call(params[0].I32())
+						if err != nil {
+							return nil, err
+						}
+						return []types.Boxed{types.BoxI32(r)}, nil
+					})
+				prog := hostLoop(t, 64, func(b *instr.Builder) { b.Emit(instr.I32_CONST, tt.arg) }, fn)
+				want := compareHost(t, prog, hostRun{frames: !tt.cancel, bind: func(vm *interp.Interpreter, c context.CancelFunc) {
+					cancel = c
+					require.NoError(t, interp.NewRegistry().Unmarshal(vm, tt.nested, &call))
+				}})
+				if tt.cancel {
+					require.ErrorIs(t, want.err, context.Canceled)
+					return
+				}
+				require.Error(t, want.err)
+			})
+		}
+	})
+
+	t.Run("a host-calling loop raises the same hook events natively", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		events := 0
+		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+			func(*interp.Interpreter, []types.Boxed) ([]types.Boxed, error) {
+				return []types.Boxed{types.BoxI32(1)}, nil
+			})
+		prog := hostLoop(t, 64, func(*instr.Builder) {}, fn)
+		want := compareHost(t, prog, hostRun{
+			uncompiled: true,
+			observe:    func() []int { n := events; events = 0; return []int{n} },
+			opts:       []interp.Option{interp.WithTick(1), interp.WithHook(func(*interp.Interpreter) error { events++; return nil })},
+		})
+		require.NoError(t, want.err)
+		require.Positive(t, want.seen[0])
+	})
+
+	t.Run("a host-calling loop exhausts fuel natively as threaded does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+			func(*interp.Interpreter, []types.Boxed) ([]types.Boxed, error) {
+				return []types.Boxed{types.BoxI32(1)}, nil
+			})
+		prog := hostLoop(t, 1<<20, func(*instr.Builder) {}, fn)
+		want := compareHost(t, prog, hostRun{opts: []interp.Option{interp.WithFuel(1000)}})
+		require.ErrorIs(t, want.err, interp.ErrFuelExhausted)
+	})
+
+	t.Run("a host function returning an i64 runs the same natively", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		setup := interp.MustNew(program.New(nil))
+		fn, err := interp.NewRegistry().Marshal(setup, func(a int32) int64 { return int64(a) << 40 })
+		require.NoError(t, err)
+		require.NoError(t, setup.Close())
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 64).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.I64_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithConstants(fn), program.WithLocals(types.TypeI32(), types.TypeI64()))
+
+		want := compareHost(t, prog, hostRun{uncompiled: true})
+		require.NoError(t, want.err)
+		require.Equal(t, types.I64(int64(63*64/2)<<40), want.value)
+	})
+
+	t.Run("a host function reads its caller's local and frame the same natively", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		var seen []int
+		fn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
+			func(i *interp.Interpreter, _ []types.Boxed) ([]types.Boxed, error) {
+				local, err := i.Local(0)
+				if err != nil {
+					return nil, err
+				}
+				addr, ip, err := i.Frame(1)
+				if err != nil {
+					return nil, err
+				}
+				seen = append(seen, int(local.I32()), addr, ip)
+				return []types.Boxed{types.BoxI32(1)}, nil
+			})
+		b := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32())
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 64).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		body := b.MustBuild()
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}, program.WithConstants(fn, body))
+
+		want := compareHost(t, prog, hostRun{observe: func() []int { out := seen; seen = nil; return out }})
+		require.NoError(t, want.err)
+		require.Len(t, want.seen, 3*64)
+	})
+}
+
+// compareHost runs prog threaded, then at threshold 1 until a run enters native
+// code (and, when it succeeds, never deoptimizes), requiring every native run's result, error, host observation, and heap
+// reference counts to equal threaded's. It returns threaded's outcome.
+func compareHost(t *testing.T, prog *program.Program, cfg hostRun) hostOutcome {
+	t.Helper()
+
+	once := func(vm *interp.Interpreter) hostOutcome {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		if cfg.bind != nil {
+			cfg.bind(vm, cancel)
+		}
+		var out hostOutcome
+		out.err = vm.Run(ctx)
+		if out.err == nil {
+			v, err := vm.Pop()
+			require.NoError(t, err)
+			out.value = v
+		}
+		if cfg.observe != nil {
+			out.seen = cfg.observe()
+		}
+		if out.err != nil {
+			// A failed generic CALL leaves its callee ref on the stack until the
+			// stack is released, so compare the counts once it is.
+			vm.Reset()
+		}
+		_, out.counts = heapOf(vm)
+		return out
+	}
+
+	threaded := interp.MustNew(prog, append([]interp.Option{interp.WithThreshold(-1)}, cfg.opts...)...)
+	defer threaded.Close()
+	want := once(threaded)
+
+	profiler := prof.New()
+	vm := interp.MustNew(prog, append([]interp.Option{interp.WithThreshold(1), interp.WithProfiler(profiler)}, cfg.opts...)...)
+	defer vm.Close()
+	prior, priorDeopts, runs := 0.0, 0.0, 0
+	poll(t, func() bool {
+		got := once(vm)
+		if want.err == nil {
+			require.NoError(t, got.err)
+			requireEqualValue(t, want.value, got.value)
+		} else {
+			require.EqualError(t, got.err, want.err.Error())
+			var w, g *interp.RuntimeError
+			if cfg.frames && errors.As(want.err, &w) {
+				require.ErrorAs(t, got.err, &g)
+				require.Equal(t, w.Frames, g.Frames)
+			}
+		}
+		require.Equal(t, want.seen, got.seen)
+		require.Equal(t, want.counts, got.counts)
+		vm.Reset()
+		vm.Flush()
+		total, exits := nativeEntries(profiler), exitsOf(profiler)["deopt"]
+		entered, deopted := total > prior, exits > priorDeopts
+		prior, priorDeopts = total, exits
+		runs++
+		// A run that succeeds must stay native: a deopt is the call not served.
+		return entered && (want.err != nil || !deopted) || cfg.uncompiled && runs >= 20
+	})
+	return want
+}
+
+// hostLoop returns n iterations of acc += call(args), with the callee constant
+// 0, local 0 the iteration, local 1 the sum, and local 2 the latest result.
+func hostLoop(t *testing.T, n int, args func(b *instr.Builder), callee types.Value) *program.Program {
+	t.Helper()
+	b := instr.NewBuilder()
+	loop, done := b.Label(), b.Label()
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, uint64(n)).Emit(instr.I32_GE_S).BrIf(done)
+	args(b)
+	b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.LOCAL_SET, 2)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+	b.Br(loop)
+	b.Bind(done).Emit(instr.LOCAL_GET, 1)
+	code, err := b.Assemble()
+	require.NoError(t, err)
+	return program.New(code, program.WithConstants(callee), program.WithLocals(types.TypeI32(), types.TypeI32(), types.TypeI32()))
 }
 
 // requireEqualValue compares want with got. An array or struct is compared by

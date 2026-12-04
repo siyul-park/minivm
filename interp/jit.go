@@ -39,7 +39,7 @@ type engine struct {
 	depth uint64
 	// spans are the native activations reenter suspends, outermost
 	// first: frame slots their materialization would fill hold stale state
-	// until then, which trace reads from the activations instead.
+	// until then, which stale reads from the activations instead.
 	spans []span
 	// borrows caches transform.Borrows by address for entries above depth
 	// 0, whose activation's return keeps its borrowed parameters (it
@@ -446,15 +446,16 @@ func (e *engine) materialize(i *Interpreter, exit *jit.Exit, start, ref int, rel
 	ctx.Abandon()
 }
 
-// trace replaces the entries of frames, innermost first over fp frame slots,
-// that suspended native activations leave stale with their call sites.
-func (e *engine) trace(frames []types.Frame, fp int) {
+// stale reports the frame a suspended native activation leaves stale in frame
+// slot, read from its call site, and whether slot is such a frame.
+func (e *engine) stale(slot int) (types.Frame, bool) {
 	for _, s := range e.spans {
-		for slot := s.start; slot < s.at && slot < fp; slot++ {
+		if slot >= s.start && slot < s.at {
 			m := e.site(s.depth + slot - s.start).Frame
-			frames[fp-1-slot] = types.Frame{Func: m.Address, IP: m.IP}
+			return types.Frame{Func: m.Address, IP: m.IP}, true
 		}
 	}
+	return types.Frame{}, false
 }
 
 // site returns the exit of the call suspended native activation k makes.
@@ -1174,10 +1175,10 @@ func boxRegisters(i *Interpreter, code *jit.Code, bp int) {
 }
 
 // target resolves exit's callee, the value ref, to the address of the
-// function it runs. A generic call, which names none, is served only for a
-// function or closure that takes the call's arguments and returns the kinds
-// it reads back; any other callee ok reports false and the caller deoptimizes
-// to run its own CALL.
+// function it runs, a host function's being its own ref. A generic call, which
+// names none, is served only for a function, closure, or host function that
+// takes the call's arguments and returns the kinds it reads back; any other
+// callee ok reports false and the caller deoptimizes to run its own CALL.
 func target(i *Interpreter, exit *jit.Exit, ref int) (addr int, ok bool) {
 	if exit.Callee != 0 {
 		return exit.Callee, true
@@ -1191,6 +1192,8 @@ func target(i *Interpreter, exit *jit.Exit, ref int) (addr int, ok bool) {
 		addr, typ = ref, callee.Typ
 	case *types.Closure:
 		addr, typ = int(callee.Fn), callee.Typ
+	case *HostFunction:
+		addr, typ = ref, callee.Typ
 	default:
 		return 0, false
 	}

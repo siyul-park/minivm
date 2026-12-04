@@ -76495,6 +76495,7 @@ func fuseConstGet213(c *threader, start int) func(*Interpreter) {
 					panic(ErrStackOverflow)
 				}
 				v3 := i.stack[i.sp-v1 : i.sp]
+				i.fr.ip += 3
 				i.hosts++
 				v4, v5 := v0.Fn(i, v3)
 				i.hosts--
@@ -76758,6 +76759,7 @@ func fuseConstGet215(c *threader, start int) func(*Interpreter) {
 					panic(ErrStackOverflow)
 				}
 				v3 := i.stack[i.sp-v1 : i.sp]
+				i.fr.ip += 3
 				i.hosts++
 				v4, v5 := v0.Fn(i, v3)
 				i.hosts--
@@ -76781,7 +76783,7 @@ func fuseConstGet215(c *threader, start int) func(*Interpreter) {
 				}
 				i.sp += v2 - v1
 				copy(i.stack[i.sp-v2:i.sp], v4)
-				i.fr.ip += 4
+				i.fr.ip += 1
 			}
 		default:
 			return nil

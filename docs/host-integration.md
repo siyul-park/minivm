@@ -85,7 +85,7 @@ A host builds a VM container with the interpreter's heap: `types.NewArray(vm.Hea
 func(vm *interp.Interpreter, params []types.Boxed) ([]types.Boxed, error)
 ```
 
-`NewHostFunction` constructs it; `Typ` and `Fn` are public. `params` is call-scoped and borrowed; returning a param hands its ref on as a result. Host functions `MUST NOT` call `vm.Run`.
+`NewHostFunction` constructs it; `Typ` and `Fn` are public. Native code that calls a host function stays native: the call is served through the same path as a VM callee, without a deopt. `params` is call-scoped and borrowed; returning a param hands its ref on as a result. Host functions `MUST NOT` call `vm.Run`.
 
 A value's `Close` (`io.Closer`) runs when the VM frees the value, from an instruction that releases, such as a dropped global or array element, from `Reset`, or from a collection, and so can run in the middle of such an instruction. It runs as host code: `SetLocal` inside it is `ErrHostCall`, as in a host function, and so are `SetGlobal` and a call of a VM function, which a host function may make. The optimizer keeps locals and globals across a release, so `Close` `MUST NOT` write them. A panic in `Close` leaves the interpreter's host state as it was.
 

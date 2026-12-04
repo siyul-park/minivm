@@ -39,7 +39,9 @@ func (f *feedback) see(i *Interpreter, callee transform.Callee) {
 	if addr >= len(f.profiles) {
 		return
 	}
-	callee.Type = i.function(callee.Function).Typ
+	if callee.Function != 0 {
+		callee.Type = i.function(callee.Function).Typ
+	}
 	site, seen := f.current(addr).Callees[ip]
 	next := callee
 	switch {

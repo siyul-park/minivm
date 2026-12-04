@@ -362,13 +362,15 @@ func (p *policy) reject(i *Interpreter, exit *jit.Exit, entered, code *jit.Code,
 }
 
 // see records ref, the callee of i's current CALL, in its site's feedback: a
-// closure as its function.
+// closure as its function, a host function as its signature alone.
 func (p *policy) see(i *Interpreter, ref int) {
 	switch callee := i.heap.At(ref).(type) {
 	case *types.Closure:
 		p.feedback.see(i, transform.Callee{Function: int(callee.Fn), Closure: true})
 	case *types.Function:
 		p.feedback.see(i, transform.Callee{Function: ref})
+	case *HostFunction:
+		p.feedback.see(i, transform.Callee{Type: callee.Typ})
 	}
 }
 

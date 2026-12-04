@@ -366,6 +366,13 @@ func invoke(targetSlots, advance int, tail bool) []jen.Code {
 		jen.Id("args").Op(":=").Id("i").Dot("stack").Index(
 			adjust(jen.Id("i").Dot("sp").Op("-").Id("params"), -targetSlots).Op(":").Add(adjust(jen.Id("i").Dot("sp"), -targetSlots)),
 		),
+	)
+	// While the host function runs, its caller's ip names the CALL, as in
+	// unfused code, whatever handler the CALL was fused into.
+	if advance > 1 {
+		body = append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance-1))
+	}
+	body = append(body,
 		jen.Id("i").Dot("hosts").Op("++"),
 		jen.Id("out").Op(",").Id("err").Op(":=").Id("fn").Dot("Fn").Call(jen.Id("i"), jen.Id("args")),
 		jen.Id("i").Dot("hosts").Op("--"),
@@ -381,12 +388,12 @@ func invoke(targetSlots, advance int, tail bool) []jen.Code {
 	)
 	if tail {
 		if targetSlots == 1 {
-			body = append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance))
+			body = append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(1))
 		} else {
 			body = append(body, jen.If(jen.Id("i").Dot("fp").Op(">").Lit(1)).Block(retire(nil)...))
 		}
 	} else {
-		body = append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance))
+		body = append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(1))
 	}
 	return body
 }
