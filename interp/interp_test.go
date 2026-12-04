@@ -2326,8 +2326,9 @@ var runTests = []struct {
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
 		}, program.WithConstants(interp.NewHostFunction(
 			&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-			func(_ *interp.Interpreter, args []types.Boxed) ([]types.Boxed, error) {
-				return []types.Boxed{types.BoxI32(args[0].I32() + args[1].I32())}, nil
+			func(_ *interp.Interpreter, args, results []types.Boxed) error {
+				results[0] = types.BoxI32(args[0].I32() + args[1].I32())
+				return nil
 			},
 		))),
 		values: []types.Value{types.I32(7)},
@@ -3222,8 +3223,9 @@ func TestWithFrame(t *testing.T) {
 
 	t.Run("host call succeeds once frames are exhausted", func(t *testing.T) {
 		hostFn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-			func(_ *interp.Interpreter, _ []types.Boxed) ([]types.Boxed, error) {
-				return []types.Boxed{types.BoxI32(1)}, nil
+			func(_ *interp.Interpreter, _, results []types.Boxed) error {
+				results[0] = types.BoxI32(1)
+				return nil
 			})
 		fillFn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
 			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN),
@@ -13652,8 +13654,8 @@ func TestInterpreter_Run(t *testing.T) {
 			}
 		}
 		fails := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-			func(*interp.Interpreter, []types.Boxed) ([]types.Boxed, error) {
-				return nil, errors.New("boom")
+			func(_ *interp.Interpreter, _, _ []types.Boxed) error {
+				return errors.New("boom")
 			})
 
 		callees := map[string]types.Value{"trap": divFunction(t), "host error": fails, "throw": throws(t)}
@@ -13822,7 +13824,7 @@ func TestInterpreter_Run(t *testing.T) {
 
 	t.Run("clears the host count when a handler catches a host panic", func(t *testing.T) {
 		fired := false
-		boom := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed) ([]types.Boxed, error) {
+		boom := interp.NewHostFunction(&types.FunctionType{}, func(_ *interp.Interpreter, _, _ []types.Boxed) error {
 			fired = true
 			panic(errors.New("boom"))
 		})
@@ -15130,8 +15132,9 @@ func TestInterpreter_Run(t *testing.T) {
 
 	t.Run("calls a host function with a scalar signature on the generic path", func(t *testing.T) {
 		hostFn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-			func(_ *interp.Interpreter, args []types.Boxed) ([]types.Boxed, error) {
-				return []types.Boxed{types.BoxI32(args[0].I32() * args[1].I32())}, nil
+			func(_ *interp.Interpreter, args, results []types.Boxed) error {
+				results[0] = types.BoxI32(args[0].I32() * args[1].I32())
+				return nil
 			})
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 6), instr.MustNew(instr.I32_CONST, 7),
@@ -15155,8 +15158,9 @@ func TestInterpreter_Run(t *testing.T) {
 			{name: "generic", opts: []interp.Option{interp.WithTick(1)}},
 		} {
 			hostFn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
-				func(_ *interp.Interpreter, _ []types.Boxed) ([]types.Boxed, error) {
-					return []types.Boxed{types.BoxI32(1)}, nil
+				func(_ *interp.Interpreter, _, results []types.Boxed) error {
+					results[0] = types.BoxI32(1)
+					return nil
 				})
 			prog := program.New([]instr.Instruction{
 				instr.MustNew(instr.I64_CONST, 1<<60|9),
@@ -15180,8 +15184,9 @@ func TestInterpreter_Run(t *testing.T) {
 			{name: "generic", opts: []interp.Option{interp.WithTick(1)}},
 		} {
 			hostFn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-				func(_ *interp.Interpreter, args []types.Boxed) ([]types.Boxed, error) {
-					return []types.Boxed{args[0]}, nil
+				func(_ *interp.Interpreter, args, results []types.Boxed) error {
+					results[0] = args[0]
+					return nil
 				})
 			prog := program.New([]instr.Instruction{
 				instr.MustNew(instr.I32_CONST, 9),
@@ -15208,9 +15213,10 @@ func TestInterpreter_Run(t *testing.T) {
 			var callIPs []int
 			getHost := instr.MustNew(instr.CONST_GET, 0)
 			hostFn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-				func(vm *interp.Interpreter, _ []types.Boxed) ([]types.Boxed, error) {
+				func(vm *interp.Interpreter, _, results []types.Boxed) error {
 					callIPs = append(callIPs, vm.IP())
-					return []types.Boxed{types.BoxI32(7)}, nil
+					results[0] = types.BoxI32(7)
+					return nil
 				})
 			prog := program.New([]instr.Instruction{
 				getHost, instr.MustNew(instr.RETURN_CALL),
@@ -15232,9 +15238,9 @@ func TestInterpreter_Run(t *testing.T) {
 		for _, op := range []instr.Opcode{instr.CALL, instr.RETURN_CALL} {
 			for _, tick := range []int{128, 1} {
 				calls := 0
-				fn := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed) ([]types.Boxed, error) {
+				fn := interp.NewHostFunction(&types.FunctionType{}, func(_ *interp.Interpreter, _, _ []types.Boxed) error {
 					calls++
-					return nil, boom
+					return boom
 				})
 				prog := program.New([]instr.Instruction{getHost, instr.MustNew(op)}, program.WithConstants(fn))
 				i := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithTick(tick))
@@ -15252,12 +15258,9 @@ func TestInterpreter_Run(t *testing.T) {
 
 	t.Run("generic host call can return the consumed callable ref", func(t *testing.T) {
 		hostFn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
-			func(i *interp.Interpreter, _ []types.Boxed) ([]types.Boxed, error) {
-				v, peekErr := i.Peek(0)
-				if peekErr != nil {
-					return nil, peekErr
-				}
-				return []types.Boxed{v}, nil
+			func(_ *interp.Interpreter, _, results []types.Boxed) error {
+				results[0] = types.BoxRef(1)
+				return nil
 			})
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
@@ -15274,8 +15277,9 @@ func TestInterpreter_Run(t *testing.T) {
 	t.Run("host call releases a promoted i64 param", func(t *testing.T) {
 		huge := int64(1) << 50
 		hostFn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI64()}, Returns: []types.Type{types.TypeI32()}},
-			func(_ *interp.Interpreter, _ []types.Boxed) ([]types.Boxed, error) {
-				return []types.Boxed{types.BoxI32(1)}, nil
+			func(_ *interp.Interpreter, _, results []types.Boxed) error {
+				results[0] = types.BoxI32(1)
+				return nil
 			})
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(huge)),
@@ -15691,8 +15695,9 @@ func TestInterpreter_Run(t *testing.T) {
 				name: "host function",
 				tail: interp.NewHostFunction(
 					&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-					func(*interp.Interpreter, []types.Boxed) ([]types.Boxed, error) {
-						return []types.Boxed{types.BoxI32(42)}, nil
+					func(_ *interp.Interpreter, _, results []types.Boxed) error {
+						results[0] = types.BoxI32(42)
+						return nil
 					}),
 			},
 		} {
@@ -16489,12 +16494,13 @@ func TestInterpreter_Run(t *testing.T) {
 		calls := 0
 		boom := errors.New("boom")
 		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-			func(*interp.Interpreter, []types.Boxed) ([]types.Boxed, error) {
+			func(_ *interp.Interpreter, _, results []types.Boxed) error {
 				calls++
 				if calls == failAt {
 					panic(boom)
 				}
-				return []types.Boxed{types.BoxI32(1)}, nil
+				results[0] = types.BoxI32(1)
+				return nil
 			})
 		prog := hostLoop(t, 64, func(*instr.Builder) {}, fn)
 		want := compareHost(t, prog, hostRun{frames: true, observe: func() []int { n := calls; calls = 0; return []int{n} }})
@@ -16519,16 +16525,17 @@ func TestInterpreter_Run(t *testing.T) {
 	t.Run("a boxed host function taking and returning a ref runs the same natively", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		typ := &types.FunctionType{Params: []types.Type{types.TypeString()}, Returns: []types.Type{types.TypeString()}}
-		fn := interp.NewHostFunction(typ, func(i *interp.Interpreter, params []types.Boxed) ([]types.Boxed, error) {
+		fn := interp.NewHostFunction(typ, func(i *interp.Interpreter, params, results []types.Boxed) error {
 			v, err := i.Load(params[0].Ref())
 			if err != nil {
-				return nil, err
+				return err
 			}
 			addr, err := i.Alloc(types.String(string(v.(types.String)) + "x"))
 			if err != nil {
-				return nil, err
+				return err
 			}
-			return []types.Boxed{types.BoxRef(addr)}, nil
+			results[0] = types.BoxRef(addr)
+			return nil
 		})
 		b := instr.NewBuilder()
 		loop, done := b.Label(), b.Label()
@@ -16588,15 +16595,16 @@ func TestInterpreter_Run(t *testing.T) {
 				var call func(int32) (int32, error)
 				var cancel context.CancelFunc
 				fn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-					func(_ *interp.Interpreter, params []types.Boxed) ([]types.Boxed, error) {
+					func(_ *interp.Interpreter, params, results []types.Boxed) error {
 						if tt.cancel {
 							cancel()
 						}
 						r, err := call(params[0].I32())
 						if err != nil {
-							return nil, err
+							return err
 						}
-						return []types.Boxed{types.BoxI32(r)}, nil
+						results[0] = types.BoxI32(r)
+						return nil
 					})
 				prog := hostLoop(t, 64, func(b *instr.Builder) { b.Emit(instr.I32_CONST, tt.arg) }, fn)
 				want := compareHost(t, prog, hostRun{frames: !tt.cancel, bind: func(vm *interp.Interpreter, c context.CancelFunc) {
@@ -16616,8 +16624,9 @@ func TestInterpreter_Run(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		events := 0
 		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-			func(*interp.Interpreter, []types.Boxed) ([]types.Boxed, error) {
-				return []types.Boxed{types.BoxI32(1)}, nil
+			func(_ *interp.Interpreter, _, results []types.Boxed) error {
+				results[0] = types.BoxI32(1)
+				return nil
 			})
 		prog := hostLoop(t, 64, func(*instr.Builder) {}, fn)
 		want := compareHost(t, prog, hostRun{
@@ -16632,8 +16641,9 @@ func TestInterpreter_Run(t *testing.T) {
 	t.Run("a loop of served host calls pays for them and goes threaded", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-			func(*interp.Interpreter, []types.Boxed) ([]types.Boxed, error) {
-				return []types.Boxed{types.BoxI32(1)}, nil
+			func(_ *interp.Interpreter, _, results []types.Boxed) error {
+				results[0] = types.BoxI32(1)
+				return nil
 			})
 		profiler := prof.New()
 		vm := interp.MustNew(hostLoop(t, 1<<12, func(*instr.Builder) {}, fn), interp.WithThreshold(1), interp.WithProfiler(profiler))
@@ -16653,8 +16663,9 @@ func TestInterpreter_Run(t *testing.T) {
 	t.Run("a host-calling loop exhausts fuel natively as threaded does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-			func(*interp.Interpreter, []types.Boxed) ([]types.Boxed, error) {
-				return []types.Boxed{types.BoxI32(1)}, nil
+			func(_ *interp.Interpreter, _, results []types.Boxed) error {
+				results[0] = types.BoxI32(1)
+				return nil
 			})
 		prog := hostLoop(t, 1<<20, func(*instr.Builder) {}, fn)
 		want := compareHost(t, prog, hostRun{opts: []interp.Option{interp.WithFuel(1000)}})
@@ -16688,17 +16699,18 @@ func TestInterpreter_Run(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		var seen []int
 		fn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-			func(i *interp.Interpreter, _ []types.Boxed) ([]types.Boxed, error) {
+			func(i *interp.Interpreter, _, results []types.Boxed) error {
 				local, err := i.Local(0)
 				if err != nil {
-					return nil, err
+					return err
 				}
 				addr, ip, err := i.Frame(1)
 				if err != nil {
-					return nil, err
+					return err
 				}
 				seen = append(seen, int(local.I32()), addr, ip)
-				return []types.Boxed{types.BoxI32(1)}, nil
+				results[0] = types.BoxI32(1)
+				return nil
 			})
 		b := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32())
 		loop, done := b.Label(), b.Label()
@@ -17038,9 +17050,9 @@ func TestInterpreter_SetLocal(t *testing.T) {
 	t.Run("rejects a write from a host function", func(t *testing.T) {
 		var got error
 		hostFn := interp.NewHostFunction(&types.FunctionType{},
-			func(i *interp.Interpreter, _ []types.Boxed) ([]types.Boxed, error) {
+			func(i *interp.Interpreter, _, _ []types.Boxed) error {
 				got = i.SetLocal(0, types.BoxI32(9))
-				return nil, nil
+				return nil
 			})
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.LOCAL_SET, 0),

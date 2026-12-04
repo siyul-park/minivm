@@ -88,8 +88,6 @@ type Interpreter struct {
 	// keeps a host value shared by pooled interpreters off a single encoder.
 	enc Encoder
 	dec Decoder
-	// scratch is what a Go func of primitive scalars is called through.
-	scratch scratch
 
 	// tail is the append-only byte buffer the most recent string.concat
 	// published from. A join whose left operand ends exactly where tail ends

@@ -12,21 +12,25 @@ import (
 // marshaled Go function, and host code may build one directly with
 // NewHostFunction.
 //
-// Fn borrows params for the call: the VM keeps and later releases their refs,
-// so Fn retains any it keeps. Fn transfers each ref in its results to the VM,
-// which takes one owned reference per KindRef result; returning a param as a
-// result hands that param's reference on. A non-nil error ends the call and the
-// results are ignored. The returned slice is the caller's to read until it next
-// calls Fn or a VM function on i: Fn may reuse it on its next call, so a caller
-// that keeps the results copies them. A call from a value's Close never reuses
-// it, so releasing a value leaves it intact.
+// A caller sizes params to len(Typ.Params) and results to len(Typ.Returns); the
+// built-in wrappers report ErrTypeMismatch for either of another length.
+//
+// Fn borrows params and results for the call and MUST NOT retain either. They
+// never overlap, so Fn may write a result before it reads a param. On success
+// Fn sets every results[k]; each KindRef word hands one owned reference to the
+// caller, and writing a param's word hands that param's reference on. On error
+// results hold no reference Fn owns, since Fn releases what it wrote, and the
+// caller ignores them. A panic propagates: the VM zeroed results before the
+// call and releases any KindRef word they hold while it unwinds.
 //
 // Fn may call a VM function through a func Unmarshal bound: the call runs
 // nested on i and returns the callee's failure as an error. Fn MUST NOT call
-// Run.
+// Run. A VM call from inside Fn runs above both slices, and Fn MUST NOT use
+// Push, Pop, or Peek, which see the stack with results reserved above the
+// arguments.
 type HostFunction struct {
 	Typ *types.FunctionType
-	Fn  func(i *Interpreter, params []types.Boxed) ([]types.Boxed, error)
+	Fn  func(i *Interpreter, params, results []types.Boxed) error
 }
 
 // HostStruct is a live Go-struct view. The traced pointer keeps the source alive,
@@ -72,8 +76,9 @@ var (
 	_ types.Value = (*HostMap)(nil)
 )
 
-// NewHostFunction exposes fn to the VM as a function of type typ.
-func NewHostFunction(typ *types.FunctionType, fn func(i *Interpreter, params []types.Boxed) ([]types.Boxed, error)) *HostFunction {
+// NewHostFunction exposes fn to the VM as a function of type typ. fn follows
+// the HostFunction.Fn contract.
+func NewHostFunction(typ *types.FunctionType, fn func(i *Interpreter, params, results []types.Boxed) error) *HostFunction {
 	return &HostFunction{Typ: typ, Fn: fn}
 }
 

@@ -72,22 +72,6 @@ type callFrame struct {
 	enc     Encoder
 }
 
-// scratch is what one call of a wrapped Go func of primitive scalars needs:
-// the register file it is called through (abi.Call), the Decoder and Encoder
-// its params and results convert with, and the slice its results return in.
-// Each interpreter owns one. No user code runs while a call converts, so the
-// only call that can use the scratch during another is one the Go func makes,
-// and it is done before its caller reads the scratch again; results stays
-// the caller's to read after the call. A call from a value's Close takes a
-// fresh one: Close runs wherever a value is released, which may be in the
-// middle of another call's conversion or of its caller's read.
-type scratch struct {
-	regs    abi.Regs
-	dec     Decoder
-	enc     Encoder
-	results []types.Boxed
-}
-
 // Marshal converts a value to its encoded form.
 func (f MarshalerFunc) Marshal(e *Encoder, p unsafe.Pointer) (types.Value, error) {
 	return f(e, p)
@@ -391,9 +375,9 @@ func (e *Encoder) wrap(fn reflect.Value, typ *types.FunctionType) *HostFunction 
 	sig := fn.Type()
 	frames := sync.Pool{New: func() any { return newCallFrame(sig) }}
 
-	return NewHostFunction(typ, func(i *Interpreter, params []types.Boxed) ([]types.Boxed, error) {
-		if len(params) != len(typ.Params) {
-			return nil, fmt.Errorf("%w: got %d params, want %d", ErrTypeMismatch, len(params), len(typ.Params))
+	return NewHostFunction(typ, func(i *Interpreter, params, results []types.Boxed) error {
+		if len(params) != len(typ.Params) || len(results) != len(typ.Returns) {
+			return mismatch(typ, params, results)
 		}
 		f := frames.Get().(*callFrame)
 		defer func() {
@@ -419,7 +403,7 @@ func (e *Encoder) wrap(fn reflect.Value, typ *types.FunctionType) *HostFunction 
 				err = slot(dec, c, params[at], f.args[idx].UnsafePointer())
 			}
 			if err != nil {
-				return nil, fmt.Errorf("function param %d: %w", at, err)
+				return fmt.Errorf("function param %d: %w", at, err)
 			}
 			at++
 		}
@@ -428,21 +412,20 @@ func (e *Encoder) wrap(fn reflect.Value, typ *types.FunctionType) *HostFunction 
 		if len(out) > 0 && out[len(out)-1].Type().Implements(typeError) {
 			last := out[len(out)-1]
 			if err := hostError(last); err != nil {
-				return nil, err
+				return err
 			}
 			out = out[:len(out)-1]
 		}
 
-		returns := make([]types.Boxed, len(out))
 		for idx := range out {
 			boxed, err := enc.slot(out[idx], typ.Returns[idx], f.holders[idx])
 			if err != nil {
 				enc.discard()
-				return nil, fmt.Errorf("function return %d: %w", idx, err)
+				return fmt.Errorf("function return %d: %w", idx, err)
 			}
-			returns[idx] = boxed
+			results[idx] = boxed
 		}
-		return returns, nil
+		return nil
 	})
 }
 
@@ -453,7 +436,7 @@ func (e *Encoder) wrap(fn reflect.Value, typ *types.FunctionType) *HostFunction 
 func (e *Encoder) direct(fn reflect.Value, typ *types.FunctionType) *HostFunction {
 	registry := e.registry
 	sig := fn.Type()
-	params, results, ok := abi.Assign(sig)
+	paramAt, resultAt, ok := abi.Assign(sig)
 	if !ok {
 		return nil
 	}
@@ -468,7 +451,7 @@ func (e *Encoder) direct(fn reflect.Value, typ *types.FunctionType) *HostFunctio
 		}
 		return out
 	}
-	in, out := leaves(len(params), sig.In), leaves(len(results), sig.Out)
+	in, out := leaves(len(paramAt), sig.In), leaves(len(resultAt), sig.Out)
 	if in == nil || out == nil {
 		return nil
 	}
@@ -476,37 +459,77 @@ func (e *Encoder) direct(fn reflect.Value, typ *types.FunctionType) *HostFunctio
 	// which the closure keeps alive.
 	value := fn.Interface()
 	word := (*[2]unsafe.Pointer)(unsafe.Pointer(&value))[1]
-	return NewHostFunction(typ, func(i *Interpreter, args []types.Boxed) ([]types.Boxed, error) {
-		if len(args) != len(typ.Params) {
-			return nil, fmt.Errorf("%w: got %d params, want %d", ErrTypeMismatch, len(args), len(typ.Params))
+	return NewHostFunction(typ, func(i *Interpreter, args, results []types.Boxed) error {
+		if len(args) != len(typ.Params) || len(results) != len(typ.Returns) {
+			return mismatch(typ, args, results)
 		}
-		s := &i.scratch
-		if i.closing > 0 {
-			s = &scratch{}
-		}
-		regs := unsafe.Pointer(&s.regs)
-		s.dec = Decoder{interp: i, registry: registry}
+		var regs abi.Regs
+		base := unsafe.Pointer(&regs)
 		for idx, c := range in {
-			if err := slot(&s.dec, c, args[idx], unsafe.Add(regs, params[idx])); err != nil {
-				return nil, fmt.Errorf("function param %d: %w", idx, err)
+			p := unsafe.Add(base, paramAt[idx])
+			if kind, bits, ok := boxedBits(args[idx]); ok && c.unbox(kind, bits, p) == fits {
+				continue
 			}
+			// Any other slot converts into a Go value of its own, copied in
+			// after, so regs never escapes and only this path allocates.
+			v := reflect.New(c.typ).UnsafePointer()
+			if err := slot(&Decoder{interp: i, registry: registry}, c, args[idx], v); err != nil {
+				return fmt.Errorf("function param %d: %w", idx, err)
+			}
+			size := c.typ.Size()
+			copy(unsafe.Slice((*byte)(p), size), unsafe.Slice((*byte)(v), size))
 		}
 
-		abi.Call(word, &s.regs)
+		abi.Call(word, &regs)
 
-		s.enc.reset(i, registry)
-		s.results = slices.Grow(s.results[:0], len(out))[:len(out)]
-		returns := s.results
+		enc := Encoder{interp: i, registry: registry}
 		for idx, c := range out {
-			boxed, err := c.box(&s.enc, unsafe.Add(regs, results[idx]))
+			boxed, err := enc.scalar(c.kind, unsafe.Add(base, resultAt[idx]))
 			if err != nil {
-				s.enc.discard()
-				return nil, fmt.Errorf("function return %d: %w", idx, err)
+				enc.discard()
+				return fmt.Errorf("function return %d: %w", idx, err)
 			}
-			returns[idx] = boxed
+			results[idx] = boxed
 		}
-		return returns, nil
+		return nil
 	})
+}
+
+// scalar boxes the primitive Go scalar of kind k at p into the slot its VM kind
+// holds. A 64-bit integer that does not fit inline is allocated through the
+// interpreter, and the conversion owns that reference until it is discarded.
+func (e *Encoder) scalar(k reflect.Kind, p unsafe.Pointer) (types.Boxed, error) {
+	switch k {
+	case reflect.Bool:
+		return types.BoxI1(*(*bool)(p)), nil
+	case reflect.Int8:
+		return types.BoxI8(*(*int8)(p)), nil
+	case reflect.Int16:
+		return types.BoxI32(int32(*(*int16)(p))), nil
+	case reflect.Int32:
+		return types.BoxI32(*(*int32)(p)), nil
+	case reflect.Int:
+		return e.boxI64(int64(*(*int)(p)))
+	case reflect.Int64:
+		return e.boxI64(*(*int64)(p))
+	case reflect.Uint8:
+		return types.BoxI32(int32(*(*uint8)(p))), nil
+	case reflect.Uint16:
+		return types.BoxI32(int32(*(*uint16)(p))), nil
+	case reflect.Uint32:
+		return types.BoxI32(int32(*(*uint32)(p))), nil
+	case reflect.Uint:
+		return e.boxI64(int64(*(*uint)(p)))
+	case reflect.Uint64:
+		return e.boxI64(int64(*(*uint64)(p)))
+	case reflect.Uintptr:
+		return e.boxI64(int64(*(*uintptr)(p)))
+	case reflect.Float32:
+		return types.BoxF32(*(*float32)(p)), nil
+	case reflect.Float64:
+		return types.BoxF64(*(*float64)(p)), nil
+	}
+	return 0, fmt.Errorf("%w: %s", ErrUnsupportedMarshalType, k)
 }
 
 // slot converts the Go value v into a slot of typ, the form a declared VM
@@ -831,4 +854,11 @@ func hostError(v reflect.Value) error {
 		}
 	}
 	return v.Interface().(error)
+}
+
+// mismatch is the ErrTypeMismatch a wrapped Go func reports for params or
+// results of other lengths than typ declares.
+func mismatch(typ *types.FunctionType, params, results []types.Boxed) error {
+	return fmt.Errorf("%w: got %d params and %d results, want %d and %d",
+		ErrTypeMismatch, len(params), len(results), len(typ.Params), len(typ.Returns))
 }

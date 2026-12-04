@@ -120,7 +120,7 @@ if err != nil {
 fmt.Println(result) // 5
 ```
 
-For hot calls, `interp.NewHostFunction` takes and returns `[]types.Boxed` directly, with no reflection.
+For hot calls, `interp.NewHostFunction` takes `params` and fills `results` as `[]types.Boxed` directly, with no reflection.
 
 ## Call Bytecode from Go
 

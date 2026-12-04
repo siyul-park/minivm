@@ -24,12 +24,14 @@ func TestNewHostFunction(t *testing.T) {
 		typ := &types.FunctionType{
 			Params:  []types.Type{types.TypeI32()},
 			Returns: []types.Type{types.TypeI32()}}
-		fn := interp.NewHostFunction(typ, func(_ *interp.Interpreter, params []types.Boxed) ([]types.Boxed, error) {
-			return []types.Boxed{types.BoxI32(params[0].I32() * 2)}, nil
+		fn := interp.NewHostFunction(typ, func(_ *interp.Interpreter, params, results []types.Boxed) error {
+			results[0] = types.BoxI32(params[0].I32() * 2)
+			return nil
 		})
 
 		require.Same(t, typ, fn.Typ)
-		got, err := fn.Fn(nil, []types.Boxed{types.BoxI32(4)})
+		got := make([]types.Boxed, 1)
+		err := fn.Fn(nil, []types.Boxed{types.BoxI32(4)}, got)
 		require.NoError(t, err)
 		require.Equal(t, []types.Boxed{types.BoxI32(8)}, got)
 	})
@@ -37,7 +39,7 @@ func TestNewHostFunction(t *testing.T) {
 	t.Run("an error is caught by a guest try region or wrapped by Run", func(t *testing.T) {
 		errHost := errors.New("host failure")
 		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-			func(*interp.Interpreter, []types.Boxed) ([]types.Boxed, error) { return nil, errHost })
+			func(_ *interp.Interpreter, _, _ []types.Boxed) error { return errHost })
 
 		b := instr.NewBuilder()
 		start, end, catch, done := b.Label(), b.Label(), b.Label(), b.Label()
@@ -64,6 +66,187 @@ func TestNewHostFunction(t *testing.T) {
 		var runtimeErr *interp.RuntimeError
 		require.ErrorAs(t, err, &runtimeErr)
 		require.ErrorIs(t, err, errHost)
+	})
+
+	t.Run("a result written before a param is read does not change the param", func(t *testing.T) {
+		typ := &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32(), types.TypeI32()}}
+		fn := interp.NewHostFunction(typ, func(_ *interp.Interpreter, params, results []types.Boxed) error {
+			results[0], results[1] = types.BoxI32(-1), types.BoxI32(-2)
+			results[1] = types.BoxI32(params[0].I32() + 10)
+			return nil
+		})
+		hostGet := instr.MustNew(instr.CONST_GET, 0)
+		for _, tt := range []struct {
+			name string
+			code []instr.Instruction
+		}{
+			{"constant CALL", []instr.Instruction{instr.MustNew(instr.I32_CONST, 5), hostGet, instr.MustNew(instr.CALL)}},
+			{"dynamic CALL", []instr.Instruction{
+				hostGet, instr.MustNew(instr.LOCAL_SET, 0),
+				instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CALL),
+			}},
+			{"RETURN_CALL", []instr.Instruction{instr.MustNew(instr.I32_CONST, 5), hostGet, instr.MustNew(instr.RETURN_CALL)}},
+		} {
+			for _, threshold := range []int{-1, 1} {
+				i := interp.MustNew(program.New(tt.code, program.WithConstants(fn), program.WithLocals(types.TypeAny())), interp.WithThreshold(threshold))
+				require.NoError(t, i.Run(context.Background()), tt.name)
+				second, err := i.PopBoxed()
+				require.NoError(t, err, tt.name)
+				first, err := i.PopBoxed()
+				require.NoError(t, err, tt.name)
+				require.Equal(t, types.BoxI32(-1), first, tt.name)
+				require.Equal(t, types.BoxI32(15), second, tt.name)
+				require.NoError(t, i.Close(), tt.name)
+			}
+		}
+	})
+
+	t.Run("a result survives a nested VM call that calls the same host function", func(t *testing.T) {
+		r := interp.NewRegistry()
+		typ := &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}
+		host := interp.NewHostFunction(typ, func(vm *interp.Interpreter, params, results []types.Boxed) error {
+			results[0] = types.BoxI32(1000)
+			var nested int32
+			if depth := params[1].I32(); depth > 0 {
+				var call func(int32) (int32, error)
+				if err := r.Unmarshal(vm, params[0], &call); err != nil {
+					return err
+				}
+				got, err := call(depth - 1)
+				if err != nil {
+					return err
+				}
+				nested = got
+			}
+			if results[0] != types.BoxI32(1000) {
+				return errors.New("result overwritten by the nested call")
+			}
+			results[0] = types.BoxI32(1000 + nested)
+			return nil
+		})
+		guest := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+			instr.MustNew(instr.RETURN)).MustBuild()
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+		}, program.WithConstants(guest, host))
+
+		for _, threshold := range []int{-1, 1} {
+			i := interp.MustNew(prog, interp.WithThreshold(threshold))
+			require.NoError(t, i.Run(context.Background()))
+			got, err := i.PopBoxed()
+			require.NoError(t, err)
+			require.Equal(t, types.BoxI32(3000), got)
+			require.NoError(t, i.Close())
+		}
+	})
+
+	t.Run("a result survives a value's Close that calls another host function", func(t *testing.T) {
+		other := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+			func(_ *interp.Interpreter, _, results []types.Boxed) error {
+				results[0] = types.BoxI32(-9)
+				return nil
+			})
+		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+			func(_ *interp.Interpreter, _, results []types.Boxed) error {
+				results[0] = types.BoxI32(55)
+				return nil
+			})
+		var closer *sinkCloser
+		produce := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
+			func(vm *interp.Interpreter, _, results []types.Boxed) error {
+				addr, err := vm.Alloc(closer)
+				results[0] = types.BoxRef(addr)
+				return err
+			})
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+		}, program.WithConstants(produce, host))
+
+		i := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer i.Close()
+		closer = &sinkCloser{sink: func(string) error {
+			return other.Fn(i, nil, make([]types.Boxed, 1))
+		}}
+
+		require.NoError(t, i.Run(context.Background()))
+		got, err := i.PopBoxed()
+		require.NoError(t, err)
+		require.Equal(t, types.BoxI32(55), got)
+		require.Equal(t, 1, closer.calls)
+		require.NoError(t, closer.err)
+	})
+
+	t.Run("a failed call leaves no reference behind", func(t *testing.T) {
+		errHost := errors.New("host failure")
+		var addr int
+		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
+			func(vm *interp.Interpreter, _, results []types.Boxed) error {
+				var err error
+				if addr, err = vm.Alloc(types.String("owned")); err != nil {
+					return err
+				}
+				results[0] = types.BoxRef(addr)
+				if err := vm.Release(addr); err != nil {
+					return err
+				}
+				return errHost
+			})
+		b := instr.NewBuilder()
+		start, end, catch, done := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Bind(start).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		b.Bind(end).Br(done)
+		b.Bind(catch).Emit(instr.ERROR_CODE)
+		b.Bind(done)
+		b.Try(start, end, catch, 0)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+
+		i := interp.MustNew(program.New(code, program.WithConstants(fn), program.WithHandlers(b.Handlers()...)), interp.WithThreshold(-1))
+		defer i.Close()
+		before := liveRefs(i)
+		require.NoError(t, i.Run(context.Background()))
+		got, err := i.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(interp.TrapCodeHostError), got)
+		require.Equal(t, before, liveRefs(i))
+		_, err = i.RefCount(addr)
+		require.ErrorIs(t, err, interp.ErrSegmentationFault)
+	})
+
+	t.Run("a call whose results do not fit above the arguments overflows the stack", func(t *testing.T) {
+		fn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32(), types.TypeI32()}},
+			func(_ *interp.Interpreter, _, results []types.Boxed) error {
+				results[0], results[1] = types.BoxI32(1), types.BoxI32(2)
+				return nil
+			})
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+			program.WithConstants(fn))
+
+		i := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithStack(2))
+		defer i.Close()
+		require.ErrorIs(t, i.Run(context.Background()), interp.ErrStackOverflow)
+	})
+
+	t.Run("a loop of host calls allocates independently of its length", func(t *testing.T) {
+		if testing.CoverMode() != "" {
+			t.Skip("instrumentation changes allocation counts")
+		}
+		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+			func(_ *interp.Interpreter, _, results []types.Boxed) error {
+				results[0] = types.BoxI32(1)
+				return nil
+			})
+		allocs := func(n int) float64 {
+			i := interp.MustNew(hostLoop(t, n, func(*instr.Builder) {}, fn), interp.WithThreshold(-1))
+			defer i.Close()
+			return testing.AllocsPerRun(10, func() {
+				i.Reset()
+				require.NoError(t, i.Run(context.Background()))
+			})
+		}
+		require.Equal(t, allocs(8), allocs(512))
 	})
 }
 
