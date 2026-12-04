@@ -20,25 +20,12 @@ type Code struct {
 	// instead of installing it into Context.Natives.
 	OSR  bool
 	Tier Tier
-	// Results is the value count a return leaves: module code's own
-	// TermComplete carries it on the operand stack past the locals, since it
-	// has no Typ.Returns to read it from otherwise.
-	Results int
-	// Registers is the function's register-convention result kinds, nil
-	// when Return boxes to the frame. An i64 one reaches its frame slot as
-	// a raw word the caller must box.
-	Registers []types.Kind
-	// Arguments is the function's register-convention parameter kinds, nil
-	// when Prologue reads only slots. A caller whose i64 argument slot holds
-	// a heap ref (KindRef) must decline Entry: the Go entry stub unboxes an
-	// i64 parameter inline (SBFX), never through the heap.
-	Arguments []types.Kind
-	Exits     []Exit
-	// Sites are the native call sites by ascending return offset.
-	Sites []Site
 	// Deps are the profiles c was compiled from: its root's and each
 	// member's. c is stale once any of them moved.
 	Deps []Dep
+	// Assembly is what the compiler made c from, its Bytes dropped once
+	// linked; Entry, the method, is its entry stub's address.
+	Assembly
 
 	// native is the body's own address: offset 0, what natives[Address]
 	// holds for a native-to-native call. entry is the Go entry stub's
@@ -71,8 +58,14 @@ type Assembly struct {
 	// a raw word the caller must box.
 	Registers []types.Kind
 	// Arguments is the function's register-convention parameter kinds, nil
-	// when Prologue reads only slots.
+	// when Prologue reads only slots. A caller whose i64 argument slot holds
+	// a heap ref (KindRef) must decline the code: the Go entry stub unboxes
+	// an i64 parameter inline (SBFX), never through the heap.
 	Arguments []types.Kind
+	// Borrows reports, per parameter, whether the function borrows it
+	// (transform.Borrows); nil for an OSR unit, whose threaded-entered frame
+	// owns every slot.
+	Borrows []bool
 }
 
 // Site is one native call: Offset is its return address as a byte offset
@@ -99,7 +92,8 @@ const (
 )
 
 // NewCode links code into a new Buffer for arch and returns one native code
-// value with its identity, signature metadata, exits, and Go entry stub.
+// value with its identity, signature metadata, exits, and Go entry stub. The
+// code takes a's slices; the caller must not change them.
 func NewCode(arch asm.Arch, address, ip int, osr bool, tier Tier, a Assembly) (*Code, error) {
 	if a.Entry < 0 || a.Entry > len(a.Bytes) {
 		return nil, fmt.Errorf("%w: entry stub offset %d", asm.ErrInvalidArgs, a.Entry)
@@ -112,10 +106,11 @@ func NewCode(arch asm.Arch, address, ip int, osr bool, tier Tier, a Assembly) (*
 	if err != nil {
 		return nil, errors.Join(err, buffer.Free())
 	}
+	size := len(a.Bytes)
+	a.Bytes = nil
 	return &Code{
-		Address: address, IP: ip, OSR: osr, Tier: tier, Results: a.Results,
-		Registers: slices.Clone(a.Registers), Arguments: slices.Clone(a.Arguments), Exits: slices.Clone(a.Exits), Sites: slices.Clone(a.Sites),
-		native: native, entry: native + uintptr(a.Entry), size: len(a.Bytes), buffer: buffer,
+		Address: address, IP: ip, OSR: osr, Tier: tier, Assembly: a,
+		native: native, entry: native + uintptr(a.Entry), size: size, buffer: buffer,
 	}, nil
 }
 

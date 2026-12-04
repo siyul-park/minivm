@@ -69,13 +69,7 @@ func TestNewCode(t *testing.T) {
 		require.Equal(t, registers, c.Registers)
 		require.Equal(t, arguments, c.Arguments)
 		require.Equal(t, exits, c.Exits)
-
-		registers[0] = types.KindF64
-		arguments[0] = types.KindI64
-		exits[0].Kind = jit.ExitBridge
-		require.Equal(t, []types.Kind{types.KindI32}, c.Registers)
-		require.Equal(t, []types.Kind{types.KindRef}, c.Arguments)
-		require.Equal(t, []jit.Exit{{Kind: jit.ExitDeopt}}, c.Exits)
+		require.Nil(t, c.Bytes)
 	})
 
 	t.Run("places the entry stub at a byte offset from the body", func(t *testing.T) {
@@ -138,12 +132,6 @@ func TestCode_Site(t *testing.T) {
 			_, ok := c.Site(pc)
 			require.False(t, ok)
 		}
-	})
-
-	t.Run("keeps its own copy of the sites", func(t *testing.T) {
-		sites[0].Exit = 9
-		id, _ := c.Site(c.Native() + 4)
-		require.Equal(t, 7, id)
 	})
 }
 

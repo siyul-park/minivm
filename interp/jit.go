@@ -40,11 +40,7 @@ type engine struct {
 	// spans are the native activations reenter suspends, outermost
 	// first: frame slots their materialization would fill hold stale state
 	// until then, which stale reads from the activations instead.
-	spans []span
-	// borrows caches transform.Borrows by address for entries above depth
-	// 0, whose activation's return keeps its borrowed parameters (it
-	// releases them only at depth 1).
-	borrows [][]bool
+	spans   []span
 	freeErr error
 	// tcache is the default structs and arrays built ahead for native code; it is built
 	// with ctx, which first reads it.
@@ -214,7 +210,6 @@ func (e *engine) wake(i *Interpreter) bool {
 	}
 	e.reader = e.policy.cache().Attach()
 	e.unfused = make([][]func(*Interpreter), len(i.code))
-	e.borrows = make([][]bool, len(i.code))
 
 	e.policy.observe(i, 0, i.module, e.enter)
 	for addr, obj := range e.policy.runtime().module.Objects {
@@ -303,10 +298,7 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 	var buf [4]types.Boxed
 	owned := buf[:0]
 	if e.depth > 0 {
-		if e.borrows[addr] == nil {
-			e.borrows[addr] = transform.Borrows(fn)
-		}
-		for p, b := range e.borrows[addr] {
+		for p, b := range code.Borrows {
 			if b {
 				owned = append(owned, i.stack[bp+p])
 			}
