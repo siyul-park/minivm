@@ -387,8 +387,8 @@ func (r *Registry) structure(p *conversion, seen map[reflect.Type]*conversion) e
 		}
 		p.vm = fn
 		p.value = marshalFunc(t, fn)
-		if elem, ok := seqElem(t); ok {
-			p.set = r.unmarshalSeq(t, elem)
+		if t.PkgPath() == "iter" && strings.HasPrefix(t.Name(), "Seq[") {
+			p.set = r.unmarshalSeq(t, t.In(0).In(0))
 		} else {
 			p.set = r.unmarshalFunc(t, fn)
 		}
@@ -560,23 +560,23 @@ func (r *Registry) unmarshalFunc(t reflect.Type, fn *types.FunctionType) Unmarsh
 
 			// Invoke borrows the callee, so a callee val does not already name
 			// gets a reference of its own for the call.
-			fn, owned := types.Boxed(0), false
+			callee, owned := types.Boxed(0), false
 			if boxed, ok := val.(types.Boxed); ok {
-				fn = boxed
+				callee = boxed
 			} else if addr := d.interp.owner(target); addr >= 0 {
 				d.interp.heap.Inc(addr, 1)
-				fn, owned = types.BoxRef(addr), true
+				callee, owned = types.BoxRef(addr), true
 			} else if addr, err := d.interp.Alloc(target); err == nil {
-				fn, owned = types.BoxRef(addr), true
+				callee, owned = types.BoxRef(addr), true
 			} else {
 				for _, param := range params {
 					d.interp.heap.Release(param)
 				}
 				return fail(err)
 			}
-			returns, err := d.interp.Invoke(ctx, fn, params...)
+			returns, err := d.interp.Invoke(ctx, callee, params...)
 			if owned {
-				d.interp.heap.Release(fn)
+				d.interp.heap.Release(callee)
 			}
 			if err != nil {
 				return fail(err)
@@ -600,19 +600,6 @@ func (r *Registry) unmarshalFunc(t reflect.Type, fn *types.FunctionType) Unmarsh
 	}
 }
 
-// seqElem returns V when t is iter.Seq[V]. A type of the same shape that some
-// other package declares is a Go func like any other.
-func seqElem(t reflect.Type) (reflect.Type, bool) {
-	if t.PkgPath() != "iter" || !strings.HasPrefix(t.Name(), "Seq[") || t.NumIn() != 1 || t.NumOut() != 0 {
-		return nil, false
-	}
-	yield := t.In(0)
-	if yield.Kind() != reflect.Func || yield.NumIn() != 1 || yield.NumOut() != 1 {
-		return nil, false
-	}
-	return yield.In(0), true
-}
-
 // unmarshalSeq binds a t of iter.Seq[elem] to the coroutine or iterator val
 // names, which the Go func borrows for as long as the handle lives. It yields
 // the handle's current value while the handle is not done and resumes it only
@@ -622,34 +609,50 @@ func seqElem(t reflect.Type) (reflect.Type, bool) {
 // carry it.
 func (r *Registry) unmarshalSeq(t, elem reflect.Type) UnmarshalerFunc {
 	return func(d *Decoder, val types.Value, p unsafe.Pointer) error {
-		handle, ok := d.interp.cursor(val)
-		if !ok {
+		vm := d.interp
+		loaded, addr := vm.resolve(val)
+		if addr < 0 {
+			addr = vm.owner(loaded)
+		}
+		switch loaded.(type) {
+		case *coroutine, types.Iterator:
+		default:
+			addr = -1
+		}
+		if addr < 0 {
 			return fmt.Errorf("%w: source=%T target=%s", ErrTypeMismatch, val, t)
 		}
-		// The conversion's decoder is scratch a later conversion resets, so the
-		// loop keeps a copy of it.
-		copied := *d
-		d = &copied
+		handle := types.BoxRef(addr)
 		seq := reflect.MakeFunc(t, func(in []reflect.Value) []reflect.Value {
-			ctx := context.Background()
+			// The loop runs inside the Run it was started from, if any, so that
+			// Run's cancellation reaches every step.
+			ctx := vm.Context()
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			if vm.heap.Alive(addr) {
+				if co, ok := vm.heap.At(addr).(*coroutine); ok && co.running {
+					panic(fmt.Errorf("iter: %w", ErrCoroutineRunning))
+				}
+			}
 			item := reflect.New(elem)
-			value, done, err := d.interp.drive(ctx, resumes[1:], []types.Boxed{handle})
+			value, done, err := vm.drive(ctx, peeks, []types.Boxed{handle})
 			for err == nil && !done {
 				item.Elem().SetZero()
-				err = r.Unmarshal(d.interp, value, item.Interface())
-				d.interp.heap.Release(value)
+				err = r.Unmarshal(vm, value, item.Interface())
+				vm.heap.Release(value)
 				if err != nil {
 					break
 				}
 				if !in[0].Call([]reflect.Value{item.Elem()})[0].Bool() {
 					return nil
 				}
-				value, done, err = d.interp.Resume(ctx, handle, types.BoxedNull)
+				value, done, err = vm.Resume(ctx, handle, types.BoxedNull)
 			}
 			if err != nil {
 				panic(fmt.Errorf("iter: %w", err))
 			}
-			d.interp.heap.Release(value)
+			vm.heap.Release(value)
 			return nil
 		})
 		reflect.NewAt(t, p).Elem().Set(seq)

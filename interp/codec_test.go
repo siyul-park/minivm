@@ -280,6 +280,39 @@ func TestRegistry_Marshal(t *testing.T) {
 		}
 	})
 
+	t.Run("an owned VM value marshals as an alias that takes a reference", func(t *testing.T) {
+		fn := types.NewFunctionBuilder(&types.FunctionType{}).Append(instr.MustNew(instr.RETURN)).MustBuild()
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		r := interp.NewRegistry()
+		addr, err := i.Alloc(fn)
+		require.NoError(t, err)
+		owned, err := i.Load(addr)
+		require.NoError(t, err)
+
+		value, err := r.Marshal(i, struct{ V any }{V: owned})
+		require.NoError(t, err)
+		count, err := i.RefCount(addr)
+		require.NoError(t, err)
+		require.Equal(t, 2, count, "the caller's reference and the field's")
+
+		holder, err := i.Alloc(value)
+		require.NoError(t, err)
+		require.NoError(t, i.Release(holder))
+		count, err = i.RefCount(addr)
+		require.NoError(t, err)
+		require.Equal(t, 1, count, "freeing the value releases the field's reference")
+
+		_, err = r.Marshal(i, struct {
+			V any
+			C chan int
+		}{V: owned, C: make(chan int)})
+		require.Error(t, err)
+		count, err = i.RefCount(addr)
+		require.NoError(t, err)
+		require.Equal(t, 1, count, "a failed encode releases the reference it took")
+	})
+
 	t.Run("a panicking marshaler returns an error", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		defer i.Close()
@@ -1807,6 +1840,79 @@ func TestRegistry_Unmarshal(t *testing.T) {
 			got, err := i.Pop()
 			require.NoError(t, err)
 			require.Equal(t, types.I32(6), got)
+		})
+
+		t.Run("stops when the context of the Run it is looped in is canceled", func(t *testing.T) {
+			fb := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}})
+			loop := fb.Label()
+			fb.Bind(loop).Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.YIELD), instr.MustNew(instr.DROP)).Br(loop)
+			forever := fb.MustBuild()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			r := interp.NewRegistry()
+			steps := 0
+			host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}},
+				func(vm *interp.Interpreter, params, _ []types.Boxed) error {
+					var seq iter.Seq[int32]
+					if err := r.Unmarshal(vm, params[0], &seq); err != nil {
+						return err
+					}
+					for range seq {
+						steps++
+						if steps == 1 {
+							cancel()
+						}
+						if steps == 1000 {
+							break
+						}
+					}
+					return nil
+				})
+			i := interp.MustNew(program.New([]instr.Instruction{
+				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+			}, program.WithConstants(forever, host)), interp.WithTick(1))
+			defer i.Close()
+
+			require.ErrorIs(t, i.Run(ctx), context.Canceled)
+			require.Less(t, steps, 1000)
+		})
+
+		t.Run("refuses a coroutine that is running before it yields", func(t *testing.T) {
+			r := interp.NewRegistry()
+			steps := 0
+			var refused error
+			host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+				func(vm *interp.Interpreter, params, results []types.Boxed) error {
+					var seq iter.Seq[int32]
+					if err := r.Unmarshal(vm, params[0], &seq); err != nil {
+						return err
+					}
+					func() {
+						defer func() { refused, _ = recover().(error) }()
+						for range seq {
+							steps++
+						}
+					}()
+					results[0] = types.BoxI32(1)
+					return nil
+				})
+			runner := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).Append(
+				instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.YIELD), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
+			i := interp.MustNew(program.New(nil, program.WithConstants(host)))
+			defer i.Close()
+			fn, err := i.Alloc(runner)
+			require.NoError(t, err)
+			returns, err := i.Invoke(context.Background(), types.BoxRef(fn))
+			require.NoError(t, err)
+			handle := returns[0]
+			_, err = i.Retain(handle.Ref())
+			require.NoError(t, err)
+
+			_, _, err = i.Resume(context.Background(), handle, handle)
+			require.NoError(t, err)
+			require.ErrorIs(t, refused, interp.ErrCoroutineRunning)
+			require.Zero(t, steps)
 		})
 
 		t.Run("leaves a user-defined func type a function binding", func(t *testing.T) {

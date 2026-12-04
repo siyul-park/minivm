@@ -16926,6 +16926,106 @@ func TestInterpreter_Invoke(t *testing.T) {
 		require.ErrorIs(t, err, interp.ErrSegmentationFault)
 	})
 
+	t.Run("refuses params that do not fit the callee's signature and releases them", func(t *testing.T) {
+		add := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+		wide := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI64()}, Returns: []types.Type{types.TypeI64()}}).Append(
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.RETURN)).MustBuild()
+
+		t.Run("too many at the root", func(t *testing.T) {
+			i := interp.MustNew(program.New(nil))
+			defer i.Close()
+			fn, err := i.Alloc(inc)
+			require.NoError(t, err)
+			text, err := i.Alloc(types.String("hi"))
+			require.NoError(t, err)
+
+			_, err = i.Invoke(context.Background(), types.BoxRef(fn), types.BoxI32(1), types.BoxRef(text))
+			require.ErrorIs(t, err, interp.ErrTypeMismatch)
+			_, err = i.Load(text)
+			require.ErrorIs(t, err, interp.ErrSegmentationFault)
+			require.Equal(t, 1, count(t, i, fn))
+			require.Equal(t, 0, i.Len())
+		})
+
+		t.Run("too few inside a host function", func(t *testing.T) {
+			var refused error
+			var text int
+			host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+				func(vm *interp.Interpreter, params, results []types.Boxed) error {
+					var err error
+					if text, err = vm.Alloc(types.String("hi")); err != nil {
+						return err
+					}
+					_, refused = vm.Invoke(vm.Context(), params[0], types.BoxRef(text))
+					results[0] = types.BoxI32(5)
+					return nil
+				})
+			i := interp.MustNew(program.New([]instr.Instruction{
+				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+			}, program.WithConstants(add, host)))
+			defer i.Close()
+
+			require.NoError(t, i.Run(context.Background()))
+			require.ErrorIs(t, refused, interp.ErrTypeMismatch)
+			_, err := i.Load(text)
+			require.ErrorIs(t, err, interp.ErrSegmentationFault)
+			got, err := i.Pop()
+			require.NoError(t, err)
+			require.Equal(t, types.I32(5), got)
+			require.Equal(t, 0, i.Len())
+		})
+
+		t.Run("a kind the declared type does not hold", func(t *testing.T) {
+			i := interp.MustNew(program.New(nil))
+			defer i.Close()
+			fn, err := i.Alloc(wide)
+			require.NoError(t, err)
+			text, err := i.Alloc(types.String("hi"))
+			require.NoError(t, err)
+
+			_, err = i.Invoke(context.Background(), types.BoxRef(fn), types.BoxF64(1.5))
+			require.ErrorIs(t, err, interp.ErrTypeMismatch)
+			_, err = i.Invoke(context.Background(), types.BoxRef(fn), types.BoxRef(text))
+			require.ErrorIs(t, err, interp.ErrTypeMismatch)
+			_, err = i.Load(text)
+			require.ErrorIs(t, err, interp.ErrSegmentationFault)
+			require.Equal(t, 1, count(t, i, fn))
+		})
+
+		t.Run("a ref to a value of another type than the declared one", func(t *testing.T) {
+			echo := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeString()}, Returns: []types.Type{types.TypeString()}}).Append(
+				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.RETURN)).MustBuild()
+			i := interp.MustNew(program.New(nil))
+			defer i.Close()
+			fn, err := i.Alloc(echo)
+			require.NoError(t, err)
+			big, err := i.Alloc(types.I64(1 << 62))
+			require.NoError(t, err)
+
+			_, err = i.Invoke(context.Background(), types.BoxRef(fn), types.BoxRef(big))
+			require.ErrorIs(t, err, interp.ErrTypeMismatch)
+			_, err = i.Load(big)
+			require.ErrorIs(t, err, interp.ErrSegmentationFault)
+			returns, err := i.Invoke(context.Background(), types.BoxRef(fn), types.BoxedNull)
+			require.NoError(t, err)
+			require.Equal(t, []types.Boxed{types.BoxedNull}, returns)
+		})
+
+		t.Run("a wide i64 held on the heap", func(t *testing.T) {
+			i := interp.MustNew(program.New(nil))
+			defer i.Close()
+			fn, err := i.Alloc(wide)
+			require.NoError(t, err)
+			big, err := i.Alloc(types.I64(1 << 62))
+			require.NoError(t, err)
+
+			returns, err := i.Invoke(context.Background(), types.BoxRef(fn), types.BoxRef(big))
+			require.NoError(t, err)
+			require.Len(t, returns, 1)
+		})
+	})
+
 	t.Run("returns the error Run would for a trapping callee and stays usable", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		defer i.Close()
@@ -17012,14 +17112,14 @@ func TestInterpreter_Invoke(t *testing.T) {
 	})
 
 	t.Run("refuses a call that does not fit the stack and releases params", func(t *testing.T) {
-		i := interp.MustNew(program.New(nil), interp.WithStack(2))
+		i := interp.MustNew(program.New(nil), interp.WithStack(1))
 		defer i.Close()
 		fn, err := i.Alloc(drop)
 		require.NoError(t, err)
 		text, err := i.Alloc(types.String("hi"))
 		require.NoError(t, err)
 
-		_, err = i.Invoke(context.Background(), types.BoxRef(fn), types.BoxRef(text), types.BoxI32(1))
+		_, err = i.Invoke(context.Background(), types.BoxRef(fn), types.BoxRef(text))
 		require.ErrorIs(t, err, interp.ErrStackOverflow)
 		require.Equal(t, 1, count(t, i, fn))
 		_, err = i.Load(text)

@@ -23,8 +23,8 @@ Runnable examples for each layer are in `interp/example_test.go`.
 | Direction | Go | VM |
 |---|---|---|
 | `Marshal` | func | `HostFunction`; a `context.Context` first param is the active `Run` context and is not a VM param; a trailing `error` result is not a VM result |
-| `Unmarshal` | VM function | typed Go func, called through `Invoke` |
-| `Unmarshal` | coroutine, or `MAP_ITER` / `STRING_ITER` iterator | `iter.Seq[V]`: yields the current value while not done, then each value `Resume` produces; a failed resume or conversion panics |
+| `Unmarshal` | VM function | typed Go func, called through `Invoke` with the context of its leading `context.Context` param, or `context.Background()` without one |
+| `Unmarshal` | coroutine, or `MAP_ITER` / `STRING_ITER` iterator | `iter.Seq[V]` over the borrowed handle, which `MUST` outlive it: yields the current value while not done, then each value `Resume` produces, under the active `Run` context, or `context.Background()` outside `Run`; a consumed handle yields nothing more; a running coroutine, a failed resume, or a failed conversion panics |
 
 A `Marshal`ed func becomes callable by `Alloc` then `SetGlobal`, or as a program constant.
 
@@ -98,7 +98,7 @@ A non-nil error ends the call and is raised as a VM trap with code `TrapCodeHost
 
 ## Guest Calls
 
-`Invoke` calls a VM function, closure, or host function; `Resume` continues a coroutine, or advances a `MAP_ITER` or `STRING_ITER` iterator, as `RESUME` does. A Go func bound to a VM function calls `Invoke`, and an `iter.Seq` bound to a coroutine calls `Resume`.
+`Invoke` calls a VM function, closure, or host function with `params` that fit its signature, else returns `ErrTypeMismatch`; `Resume` continues a coroutine, or advances a `MAP_ITER` or `STRING_ITER` iterator, as `RESUME` does. A Go func bound to a VM function calls `Invoke`, and an `iter.Seq` bound to a coroutine calls `Resume`.
 
 ```go
 func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params ...types.Boxed) ([]types.Boxed, error)
@@ -111,6 +111,7 @@ func (i *Interpreter) Resume(ctx context.Context, coro, in types.Boxed) (value t
 | inside a host function | nested on the same interpreter, above the host function's arguments and results |
 | inside a finalizer | refused with `ErrHostCall` (see `Close` above) |
 | during `Run`, outside a host function | refused with `ErrInterpreterBusy`, for example from another goroutine or a hook |
+| after a `Run` that stopped with live frames (trap, hook stop, cancellation, fuel), until `Reset` | refused with `ErrInterpreterBusy` |
 
 `Resume` delivers `in` as the result of the pending `YIELD` and returns the next yielded value; `done` reports that the coroutine returned, and `value` is then its return. A coroutine function called through `Invoke` runs to its first `YIELD` and returns the handle. A done or running coroutine and a value that is not one are the errors `RESUME` traps with.
 

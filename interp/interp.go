@@ -168,19 +168,22 @@ const minHints = 64
 // entries, and the handler reads nothing of the threader.
 var calls = []func(*Interpreter){threaded[instr.CALL](&threader{})}
 
-// resumes is the code of a RESUME over [coro, in] already on the stack that
-// leaves [value, done]. RESUME hands control to the coroutine, which leaves its
-// handle in place when it yields or returns; DUP, CORO_VALUE, SWAP, and
-// CORO_DONE then read the value and the state off that handle and release it.
-// Each handler is built with a throwaway threader, since none reads operands
-// and each advances its frame's ip by its own width.
-var resumes = []func(*Interpreter){
-	threaded[instr.RESUME](&threader{}),
+// peeks is the code that reads [coro] already on the stack as [value, done]
+// without resuming it: DUP, CORO_VALUE, SWAP, and CORO_DONE read the value and
+// the state off the handle and release it. Each handler is built with a
+// throwaway threader, since none reads operands and each advances its frame's
+// ip by its own width.
+var peeks = []func(*Interpreter){
 	threaded[instr.DUP](&threader{}),
 	threaded[instr.CORO_VALUE](&threader{}),
 	threaded[instr.SWAP](&threader{}),
 	threaded[instr.CORO_DONE](&threader{}),
 }
+
+// resumes is the code of a RESUME over [coro, in] already on the stack that
+// leaves [value, done]: RESUME hands control to the coroutine, which leaves its
+// handle in place when it yields or returns, and peeks reads it.
+var resumes = append([]func(*Interpreter){threaded[instr.RESUME](&threader{})}, peeks...)
 
 // WithHook installs an execution hook. It runs at a tick in a function's code,
 // never in the code Invoke or Resume runs to enter one.
@@ -303,7 +306,28 @@ func (i *Interpreter) Run(ctx context.Context) (err error) {
 // caller releases the returns. Outside Run it runs fn as the root of a Run;
 // inside a host function it runs nested.
 func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params ...types.Boxed) ([]types.Boxed, error) {
-	if _, ok := i.callable(fn); !ok {
+	target, ok := i.callable(fn)
+	var typ *types.FunctionType
+	if ok {
+		typ, ok = target.Type().(*types.FunctionType)
+	}
+	ok = ok && len(params) == len(typ.Params)
+	for idx := 0; ok && idx < len(params); idx++ {
+		got, want := params[idx], typ.Params[idx]
+		switch {
+		case want.Equals(types.TypeAny()):
+		case want.Kind() == types.KindRef && got.Kind() == types.KindRef:
+			// A null fits any ref type; a live ref must hold a value of it.
+			ok = got.Ref() == 0 || i.heap.Alive(got.Ref()) && verify(i.heap.At(got.Ref()), want) == nil
+		case got.Kind() == want.Kind():
+		case want.Kind() == types.KindI64 && got.Kind() == types.KindRef && i.heap.Alive(got.Ref()):
+			// A wide i64 lives on the heap.
+			_, ok = i.heap.At(got.Ref()).(types.I64)
+		default:
+			ok = false
+		}
+	}
+	if !ok {
 		for _, param := range params {
 			i.heap.Release(param)
 		}
@@ -850,22 +874,27 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 }
 
 func (i *Interpreter) callable(val types.Value) (types.Value, bool) {
-	if boxed, ok := val.(types.Boxed); ok {
-		if boxed.Kind() != types.KindRef {
-			return nil, false
-		}
-		loaded, err := i.Load(boxed.Ref())
-		if err != nil {
-			return nil, false
-		}
-		val = loaded
-	}
+	val, _ = i.resolve(val)
 	switch val.(type) {
 	case *types.Function, *types.Closure, *HostFunction:
 		return val, true
 	default:
 		return nil, false
 	}
+}
+
+// resolve returns the heap value val names and its address, which is -1 when val
+// is not a heap ref. A ref to nothing alive resolves to nil. It leaves the owner
+// hints alone: only the host boundary that hands a pointer on needs one.
+func (i *Interpreter) resolve(val types.Value) (types.Value, int) {
+	boxed, ok := val.(types.Boxed)
+	if !ok {
+		return val, -1
+	}
+	if boxed.Kind() != types.KindRef || !i.heap.Alive(boxed.Ref()) {
+		return nil, -1
+	}
+	return i.heap.At(boxed.Ref()), boxed.Ref()
 }
 
 // drive runs code over operands, whose first is a coroutine or iterator that
@@ -979,29 +1008,6 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 	i.sp = base
 	i.fr, i.fp, i.floor, i.hosts, i.ctx, i.done, i.frames[fp] = fr, fp, floor, hosts, outer, done, saved
 	return returns, err
-}
-
-// cursor returns the reference to the coroutine or iterator val names.
-func (i *Interpreter) cursor(val types.Value) (types.Boxed, bool) {
-	addr := -1
-	if boxed, ok := val.(types.Boxed); ok {
-		if boxed.Kind() != types.KindRef {
-			return 0, false
-		}
-		loaded, err := i.Load(boxed.Ref())
-		if err != nil {
-			return 0, false
-		}
-		addr, val = boxed.Ref(), loaded
-	} else {
-		addr = i.owner(val)
-	}
-	switch val.(type) {
-	case *coroutine, types.Iterator:
-		return types.BoxRef(addr), addr >= 0
-	default:
-		return 0, false
-	}
 }
 
 // dispatch runs the threaded loop until the frame ends, a safepoint stops it, or
