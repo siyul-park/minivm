@@ -752,7 +752,8 @@ func (e *Encoder) box(val types.Value) (types.Boxed, error) {
 	return e.ref(val)
 }
 
-// ref publishes val as a heap reference, reusing one it already carries.
+// ref publishes val as a heap reference, reusing one it already carries or the
+// slot that already holds it, which it takes a reference to.
 func (e *Encoder) ref(val types.Value) (types.Boxed, error) {
 	if val == nil || types.IsNull(val) {
 		return types.BoxedNull, nil
@@ -766,6 +767,9 @@ func (e *Encoder) ref(val types.Value) (types.Boxed, error) {
 	case types.Ref:
 		return e.retain(int(v))
 	default:
+		if addr := e.interp.owner(val); addr >= 0 {
+			return e.retain(addr)
+		}
 		return e.alloc(val)
 	}
 }

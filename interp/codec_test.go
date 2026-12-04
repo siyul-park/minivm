@@ -1616,6 +1616,60 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		require.Equal(t, int32(5), got)
 	})
 
+	t.Run("VM function binds an any parameter to a coroutine handle", func(t *testing.T) {
+		gen := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).Append(
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.YIELD), instr.MustNew(instr.DROP),
+			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.YIELD), instr.MustNew(instr.DROP),
+			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.RETURN)).MustBuild()
+		next := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}).Append(
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RESUME),
+			instr.MustNew(instr.CORO_VALUE), instr.MustNew(instr.RETURN)).MustBuild()
+
+		for _, tt := range []struct {
+			name string
+			call func(t *testing.T, i *interp.Interpreter, r *interp.Registry, handle types.Boxed)
+		}{
+			{"any", func(t *testing.T, i *interp.Interpreter, r *interp.Registry, handle types.Boxed) {
+				var call func(any) (any, error)
+				require.NoError(t, r.Unmarshal(i, next, &call))
+				got, err := call(handle)
+				require.NoError(t, err)
+				require.EqualValues(t, 2, got)
+			}},
+			{"types.Value", func(t *testing.T, i *interp.Interpreter, r *interp.Registry, handle types.Boxed) {
+				var call func(types.Value) (types.Value, error)
+				require.NoError(t, r.Unmarshal(i, next, &call))
+				coro, err := i.Load(handle.Ref())
+				require.NoError(t, err)
+				got, err := call(coro)
+				require.NoError(t, err)
+				require.Equal(t, types.I32(2), got)
+			}},
+			{"types.Boxed", func(t *testing.T, i *interp.Interpreter, r *interp.Registry, handle types.Boxed) {
+				var call func(types.Boxed) (types.Value, error)
+				require.NoError(t, r.Unmarshal(i, next, &call))
+				got, err := call(handle)
+				require.NoError(t, err)
+				require.Equal(t, types.I32(2), got)
+			}},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				i := interp.MustNew(program.New(nil))
+				defer i.Close()
+				fn, err := i.Alloc(gen)
+				require.NoError(t, err)
+				returns, err := i.Invoke(context.Background(), types.BoxRef(fn))
+				require.NoError(t, err)
+				handle := returns[0]
+
+				tt.call(t, i, interp.NewRegistry(), handle)
+				count, err := i.RefCount(handle.Ref())
+				require.NoError(t, err)
+				require.Equal(t, 1, count, "the binding leaves the caller's reference alone")
+			})
+		}
+	})
+
 	t.Run("VM function context", func(t *testing.T) {
 		var got context.Context
 		i := interp.MustNew(program.New(nil), interp.WithTick(2), interp.WithHook(func(i *interp.Interpreter) error {
