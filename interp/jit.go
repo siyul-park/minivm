@@ -309,9 +309,8 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 	// frames a served call records see the return address threaded code would.
 	i.fr.ip += advance
 	start := i.fp
-	ok, invalidate, fault := e.settle(i, code, jit.Enter(code.Entry(), ctx), e.policy.ledger(addr), mark, start,
+	ok, invalidate, fault := e.settle(i, code, nil, jit.Enter(code.Entry(), ctx), mark, start,
 		func(exit *jit.Exit) { e.materialize(i, exit, start, addr, release) },
-		func() bool { return e.policy.refute(addr, code.Tier) },
 	)
 	if e.depth == 0 && e.tcache.dirty {
 		e.tcache.flush(i)
@@ -358,12 +357,10 @@ func (e *engine) enter(i *Interpreter, s *site) bool {
 
 	e.metricEntry(i, c)
 
-	ledger := &s.ledger
 	start := i.fp - 1
 	f := i.fr
-	ok, invalidate, fault := e.settle(i, c, jit.Enter(c.Entry(), ctx), ledger, mark, start,
+	ok, invalidate, fault := e.settle(i, c, s, jit.Enter(c.Entry(), ctx), mark, start,
 		func(exit *jit.Exit) { e.materialize(i, exit, start, f.ref, f.release) },
-		func() bool { return e.policy.refuteSite(s) },
 	)
 	if e.depth == 0 && e.tcache.dirty {
 		e.tcache.flush(i)
@@ -519,20 +516,22 @@ func (e *engine) quiesce() {
 	e.freeErr = errors.Join(e.freeErr, e.policy.cache().Reclaim())
 }
 
-// settle serves the exits of an activation entered or resumed with exited
-// true, through safepoints, releases, bridges, and calls; false means it
-// returned. mark is Context.Budget at entry, and the entered activation
-// materializes as frame start. ok reports that the activation returned;
+// settle serves the exits of code's activation, entered at OSR site s or,
+// with s nil, by a call, and entered or resumed with exited true, through
+// safepoints, releases, bridges, and calls; false means it returned. mark is
+// Context.Budget at entry, and the entered activation materializes as frame
+// start. ok reports that the activation returned;
 // invalidate reports whether the code is invalidated; fault is a panic a
 // call raised past its native caller, which the caller re-raises once native
 // code has returned.
 //
 // Each exit costs the code by its class (jit.Class): a trap nothing; a deopt
 // its refutation (judge); a fallback its price; a runtime exit its price,
-// charged to ledger before it is served. Either price invalidates the code
+// charged to its ledger before it is served. Either price invalidates the code
 // once its work no longer pays.
-func (e *engine) settle(i *Interpreter, code *jit.Code, exited bool, ledger *jit.Ledger, mark int64, start int, deopt func(*jit.Exit), refute func() bool) (ok, invalidate bool, fault any) {
+func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, mark int64, start int, deopt func(*jit.Exit)) (ok, invalidate bool, fault any) {
 	ctx := e.ctx
+	ledger := e.policy.ledger(code, s)
 	for {
 		ledger.Spend(mark - ctx.Budget)
 		mark = ctx.Budget
@@ -614,7 +613,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, exited bool, ledger *jit
 				class = jit.ClassTrap
 			}
 			deopt(exit)
-			return false, e.policy.account(i, exit, class, entered, code, ledger, refute), nil
+			return false, e.policy.account(i, exit, class, entered, code, s), nil
 		case jit.ExitCall:
 			ref := e.callee(ctx.Level()-1, exit)
 			if i.hook != nil {
@@ -628,7 +627,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, exited bool, ledger *jit
 			if !ok || !e.nests(i, exit, addr) {
 				deopt(exit)
 				e.replay(i, exit, ref)
-				return false, e.policy.account(i, exit, jit.ClassFallback, entered, code, ledger, refute), nil
+				return false, e.policy.account(i, exit, jit.ClassFallback, entered, code, s), nil
 			}
 			// A host callee never compiles, so it is never pending.
 			_, host := i.heap.At(ref).(*HostFunction)
@@ -645,7 +644,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, exited bool, ledger *jit
 			exited = jit.Resume(ctx)
 		default:
 			deopt(exit)
-			return false, e.policy.account(i, exit, exit.Class, entered, code, ledger, refute), nil
+			return false, e.policy.account(i, exit, exit.Class, entered, code, s), nil
 		}
 	}
 }
