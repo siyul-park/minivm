@@ -75,7 +75,9 @@ TEXT ·resume(SB), NOSPLIT|NOFRAME, $0-8
 	MOVD	(State_regs+216)(R26), R27
 	MOVD	(State_regs+232)(R26), R29
 	MOVD	State_pc(R26), R30
-	RET
+	// BR, not RET: Go called resume, so RET would pop the return-address
+	// stack for a native target, mispredict, and misalign every later return.
+	JMP	(R30)
 
 // func exit()
 //
@@ -123,7 +125,10 @@ TEXT ·exit(SB), NOSPLIT|NOFRAME, $0-0
 	MOVD	R16, RSP
 	MOVD	(State_link+8)(R26), R29
 	MOVD	(State_link+16)(R26), R30
-	RET
+	// BR, not RET: native code called the stub, so RET would pop the
+	// return-address stack for a Go target, mispredict, and misalign every
+	// later return.
+	JMP	(R30)
 
 // func exitPC() uintptr
 TEXT ·exitPC(SB), NOSPLIT, $0-8
