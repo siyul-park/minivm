@@ -26,6 +26,7 @@ type machine struct {
 	args      []asm.VReg
 	results   []types.Kind
 	upvals    bool
+	ints      bool
 	regs      map[ssa.Value]asm.VReg
 	moves     [][2]asm.VReg
 	uses      [][]asm.VReg
@@ -59,6 +60,7 @@ func (m *machine) Prologue(_ *asm.Assembler, _ int, count bool, l compile.Layout
 	m.args = args
 	m.results = l.Registers
 	m.upvals = l.Upvals
+	m.ints = l.Ints
 }
 
 func (m *machine) Epilogue(*asm.Assembler) { m.calls = append(m.calls, "epilogue") }
@@ -336,6 +338,28 @@ func TestLower(t *testing.T) {
 		_, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, m)
 		require.NoError(t, err)
 		require.Equal(t, map[ssa.Value]asm.VReg{1: i32(1), 2: i32(2), 3: i32(3), 4: i64(4), 5: i64(5)}, m.regs)
+	})
+
+	t.Run("marks a function integer-only exactly when it holds no float value", func(t *testing.T) {
+		for _, c := range []struct {
+			typ  ssa.Type
+			ints bool
+		}{
+			{ssa.TypeI64, true},
+			{ssa.TypeF32, false},
+			{ssa.TypeF64, false},
+		} {
+			b := ssa.New("f")
+			entry := b.Block()
+			constant(b, entry, types.BoxI32(1))
+			b.Value(c.typ)
+			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
+
+			m := new(machine)
+			_, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, m)
+			require.NoError(t, err)
+			require.Equal(t, c.ints, m.ints, c.typ.String())
+		}
 	})
 
 	t.Run("lays blocks out in reverse postorder", func(t *testing.T) {

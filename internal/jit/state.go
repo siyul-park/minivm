@@ -8,14 +8,15 @@ import (
 )
 
 // State is the native machine state shared with Go. Native code reaches it
-// through the pinned register and exits through OffsetStub. It must lead the
+// through the pinned register and exits through OffsetStub, or OffsetInts
+// when it holds no float value. It must lead the
 // Context. Its native stack is noscan; native code stores no Go pointers
 // there. The trampoline keeps what it needs of Go's stack in link. The exit
 // stub saves the exiting activation's registers on its native stack, below its
 // stack pointer; nsp addresses them while the activation is suspended.
 type State struct {
-	stub  uintptr
-	stack []uint64
+	stub, ints uintptr
+	stack      []uint64
 
 	link     [3]uintptr
 	nsp, top unsafe.Pointer
@@ -27,7 +28,9 @@ type State struct {
 
 // regfile is the bytes the exit stub saves below an exiting activation's stack
 // pointer: X*n* at 8·*n*, D*n* at 256 + 8·*n*, the resume address in X30's
-// slot. The trampoline reads it as $const_regfile.
+// slot. The trampoline reads it as $const_regfile. The ints stub leaves the
+// D*n* cells unwritten: the code that takes it holds no float value, and
+// resuming loads them back into registers it never reads.
 const regfile = 512
 
 // PC reports where the last exit left: the exit stub's return address, which
@@ -92,7 +95,8 @@ func newState(size int) (State, error) {
 		index--
 	}
 	top := unsafe.Add(base, index*8)
-	return State{stub: exitPC(), nsp: top, top: top, base: top, stack: stack}, nil
+	exit, ints := stubs()
+	return State{stub: exit, ints: ints, nsp: top, top: top, base: top, stack: stack}, nil
 }
 
 func (s *State) cell(r asm.PReg) *uint64 {

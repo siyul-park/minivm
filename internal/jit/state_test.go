@@ -1,11 +1,13 @@
 package jit_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/siyul-park/minivm/internal/asm"
 	"github.com/siyul-park/minivm/internal/asm/arm64"
 	"github.com/siyul-park/minivm/internal/jit"
+	machine "github.com/siyul-park/minivm/internal/jit/arm64"
 	"github.com/siyul-park/minivm/internal/testenv"
 	"github.com/stretchr/testify/require"
 )
@@ -95,6 +97,26 @@ func TestState_Reg(t *testing.T) {
 			require.Equal(t, uint64(id)+1, ctx.Reg(asm.NewPReg(uint8(id), asm.RegTypeInt, asm.Width64)))
 			require.Equal(t, ^uint64(id), ctx.Reg(asm.NewPReg(uint8(id), asm.RegTypeFloat, asm.Width64)))
 		}
+	})
+
+	t.Run("the integer stub saves no float register", func(t *testing.T) {
+		testenv.MustHaveArch(t, "arm64")
+		ctx, err := jit.NewContext(4096)
+		require.NoError(t, err)
+		d3 := asm.NewPReg(3, asm.RegTypeFloat, asm.Width64)
+		set := func(bits int64) []asm.Instruction {
+			return []asm.Instruction{arm64.MOVI(arm64.X5, bits), arm64.FMOV(d3, arm64.X5)}
+		}
+		ints := exit(1, jit.TrapBridge)
+		ints[4] = arm64.LDR(arm64.X16, machine.Ctx, int16(jit.OffsetInts))
+
+		require.Equal(t, jit.TrapBridge, jit.Enter(link(t, slices.Concat(set(1), exit(1, jit.TrapBridge))...), ctx))
+		require.Equal(t, uint64(1), ctx.Reg(d3))
+		ctx.Abandon()
+		require.Equal(t, jit.TrapBridge, jit.Enter(link(t, slices.Concat(set(2), ints)...), ctx))
+		require.Equal(t, uint64(2), ctx.Reg(arm64.X5))
+		require.Equal(t, uint64(1), ctx.Reg(d3))
+		require.Equal(t, jit.TrapReturn, jit.Resume(ctx))
 	})
 }
 

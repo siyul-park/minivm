@@ -106,6 +106,7 @@ const Convention = 2
 // Offsets of the Context fields native code reads or writes around an exit.
 const (
 	OffsetStub    = unsafe.Offsetof(Context{}.stub)
+	OffsetInts    = unsafe.Offsetof(Context{}.ints)
 	OffsetTrap    = unsafe.Offsetof(Context{}.trap)
 	OffsetExit    = unsafe.Offsetof(Context{}.exit)
 	OffsetHeap    = unsafe.Offsetof(Context{}.Heap)

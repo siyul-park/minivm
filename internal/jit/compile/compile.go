@@ -433,7 +433,14 @@ func (l *lowering) function() error {
 		args = arguments(l.fn)
 		borrows = transform.Borrows(l.fn)
 	}
-	l.prologue = Layout{Kinds: l.fn.Slots(), Zeros: zeros, Arguments: args, Registers: registers(l.fn), Borrows: borrows, Upvals: l.upvals}
+	ints := true
+	for v := range l.f.Values() {
+		if t := l.f.Type(ssa.Value(v)); t == ssa.TypeF32 || t == ssa.TypeF64 {
+			ints = false
+			break
+		}
+	}
+	l.prologue = Layout{Kinds: l.fn.Slots(), Zeros: zeros, Arguments: args, Registers: registers(l.fn), Borrows: borrows, Upvals: l.upvals, Ints: ints}
 	l.args = make([]asm.VReg, len(args))
 	for i, k := range args {
 		l.args[i] = l.fresh(ssa.TypeOf(k))

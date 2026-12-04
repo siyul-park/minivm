@@ -5517,7 +5517,7 @@ func TestMachine_Budget(t *testing.T) {
 
 func TestMachine_Exit(t *testing.T) {
 	uses := []asm.VReg{asm.NewVReg(1, asm.RegTypeInt, asm.Width64), asm.NewVReg(2, asm.RegTypeFloat, asm.Width64)}
-	rows := func(id uint64, trap jit.Trap) []asm.Instruction {
+	rows := func(id uint64, trap jit.Trap, stub uintptr) []asm.Instruction {
 		return slices.Concat(
 			[]asm.Instruction{
 				target.STR(target.X27, arm64.Ctx, int16(jit.OffsetNext)),
@@ -5528,7 +5528,7 @@ func TestMachine_Exit(t *testing.T) {
 			target.LDI(target.X16, uint64(trap)),
 			[]asm.Instruction{
 				target.STR(target.X16, arm64.Ctx, int16(jit.OffsetTrap)),
-				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetStub)),
+				target.LDR(target.X16, arm64.Ctx, int16(stub)),
 				target.EXIT(target.X16),
 				target.USE(uses[0]),
 				target.USE(uses[1]),
@@ -5550,9 +5550,17 @@ func TestMachine_Exit(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			a := asm.New(target.New())
 			arm64.New().Exit(a, c.id, c.kind, uses)
-			require.Equal(t, append(rows(uint64(c.id), c.trap), c.tail), a.Rows())
+			require.Equal(t, append(rows(uint64(c.id), c.trap, jit.OffsetStub), c.tail), a.Rows())
 		})
 	}
+
+	t.Run("saves only the integer registers of a function that holds no float", func(t *testing.T) {
+		m, a := arm64.New(), asm.New(target.New())
+		m.Prologue(a, 0, false, compile.Layout{Ints: true}, nil)
+		start := len(a.Rows())
+		m.Exit(a, 3, jit.ExitBridge, uses)
+		require.Equal(t, append(rows(3, jit.TrapBridge, jit.OffsetInts), target.LDR(target.X24, arm64.Ctx, int16(jit.OffsetBudget))), a.Rows()[start:])
+	})
 }
 
 func TestMachine_Spill(t *testing.T) {
