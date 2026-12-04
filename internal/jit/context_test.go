@@ -167,7 +167,7 @@ func TestResume(t *testing.T) {
 		require.Equal(t, uint64(2), ctx.Exit())
 	})
 
-	t.Run("continues with the registers Go set", func(t *testing.T) {
+	t.Run("continues where the activation exited", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
@@ -179,13 +179,12 @@ func TestResume(t *testing.T) {
 		)...)
 
 		require.True(t, jit.Enter(code, ctx))
-		ctx.SetReg(arm64.X0, 100)
 		require.True(t, jit.Resume(ctx))
-		require.Equal(t, uint64(101), ctx.Reg(arm64.X0))
+		require.Equal(t, uint64(43), ctx.Reg(arm64.X0))
 		require.False(t, jit.Resume(ctx))
 	})
 
-	t.Run("restores every saved register", func(t *testing.T) {
+	t.Run("restores every saved register after a nested activation ran", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
@@ -196,32 +195,31 @@ func TestResume(t *testing.T) {
 			arm64.X8, arm64.X9, arm64.X10, arm64.X11, arm64.X12, arm64.X13, arm64.X14, arm64.X15,
 			arm64.X19, arm64.X20, arm64.X21, arm64.X22, arm64.X23, arm64.X24, arm64.X25, arm64.X27, arm64.X29,
 		}
-		var insts []asm.Instruction
-		for _, r := range saved {
-			insts = append(insts, arm64.MOVI(r, int64(r.ID())+1))
+		fill := func(n int64) []asm.Instruction {
+			var insts []asm.Instruction
+			for _, r := range saved {
+				insts = append(insts, arm64.MOVI(r, int64(r.ID())+n))
+			}
+			for i := range 32 {
+				insts = append(insts, arm64.MOVI(arm64.X16, int64(i)+n+100), arm64.FMOV(fregs[i], arm64.X16))
+			}
+			return insts
 		}
-		for i := range 32 {
-			insts = append(insts, arm64.MOVI(arm64.X16, int64(i)+100), arm64.FMOV(fregs[i], arm64.X16))
-		}
-		insts = append(insts, exit(1)...)
-		insts = append(insts, exit(2)...)
-		code := link(t, insts...)
+		outer := link(t, slices.Concat(fill(1), exit(1), exit(2))...)
+		nested := link(t, slices.Concat(fill(1000), exit(1))...)
 
-		require.True(t, jit.Enter(code, ctx))
-		for _, r := range saved {
-			require.Equal(t, uint64(r.ID())+1, ctx.Reg(r), r.String())
-			ctx.SetReg(r, uint64(r.ID())+1000)
-		}
-		for i := range 32 {
-			require.Equal(t, uint64(i)+100, ctx.Reg(fregs[i]), fregs[i].String())
-			ctx.SetReg(fregs[i], uint64(i)+2000)
-		}
+		// As reenter does: save the suspended state, run a nested
+		// activation that writes every register, restore, and resume.
+		require.True(t, jit.Enter(outer, ctx))
+		state := ctx.State
+		require.True(t, jit.Enter(nested, ctx))
+		ctx.State = state
 		require.True(t, jit.Resume(ctx))
 		for _, r := range saved {
-			require.Equal(t, uint64(r.ID())+1000, ctx.Reg(r), r.String())
+			require.Equal(t, uint64(r.ID())+1, ctx.Reg(r), r.String())
 		}
 		for i := range 32 {
-			require.Equal(t, uint64(i)+2000, ctx.Reg(fregs[i]), fregs[i].String())
+			require.Equal(t, uint64(i)+101, ctx.Reg(fregs[i]), fregs[i].String())
 		}
 		require.False(t, jit.Resume(ctx))
 	})
@@ -307,9 +305,8 @@ func TestContext_Read(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
-		require.True(t, jit.Enter(link(t, exit(1)...), ctx))
+		require.True(t, jit.Enter(link(t, append([]asm.Instruction{arm64.MOVI(arm64.X0, 42)}, exit(1)...)...), ctx))
 		ctx.SetLevel(1)
-		ctx.SetReg(arm64.X0, 42)
 
 		got := ctx.Read(0, jit.Value{Loc: asm.Loc{Reg: arm64.X0}})
 		require.Equal(t, uint64(42), got)

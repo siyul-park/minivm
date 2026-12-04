@@ -18,8 +18,8 @@ type State struct {
 	stub, ints uintptr
 	stack      []uint64
 
-	link     [3]uintptr
-	nsp, top unsafe.Pointer
+	link [3]uintptr
+	nsp  unsafe.Pointer
 	// base is the native stack pointer the latest Enter started from: below
 	// any activation still suspended when it ran.
 	base   unsafe.Pointer
@@ -54,12 +54,6 @@ func (s *State) Reg(r asm.PReg) uint64 {
 	return *s.cell(r)
 }
 
-// SetReg stores v in the saved register file for r. r must be saved by the
-// exit protocol and an activation suspended.
-func (s *State) SetReg(r asm.PReg, v uint64) {
-	*s.cell(r) = v
-}
-
 // Slot reads spill slot n of the suspended native activation.
 func (s *State) Slot(n int) uint64 {
 	if n < 0 {
@@ -92,7 +86,7 @@ func newState(size int) (State, error) {
 	}
 	top := unsafe.Add(base, index*8)
 	exit, ints := stubs()
-	return State{stub: exit, ints: ints, nsp: top, top: top, base: top, stack: stack}, nil
+	return State{stub: exit, ints: ints, nsp: top, base: top, stack: stack}, nil
 }
 
 func (s *State) cell(r asm.PReg) *uint64 {

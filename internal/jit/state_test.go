@@ -71,23 +71,28 @@ func TestState_Reg(t *testing.T) {
 		require.PanicsWithValue(t, "jit: no activation is suspended", func() { ctx.Reg(arm64.X0) })
 	})
 
-	t.Run("reads and sets registers through the suspended activation", func(t *testing.T) {
+	t.Run("reads registers through the suspended activation", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
-		code := link(t, append([]asm.Instruction{arm64.MOVI(arm64.X5, 7)}, exit(1)...)...)
+		code := link(t, append([]asm.Instruction{arm64.MOVI(arm64.X5, 7), arm64.MOVN(arm64.X3, 0, 0)}, exit(1)...)...)
 
 		require.True(t, jit.Enter(code, ctx))
 		require.Equal(t, uint64(7), ctx.Reg(arm64.X5))
+		require.Equal(t, ^uint64(0), ctx.Reg(arm64.W3), "widths share one saved register")
+	})
 
-		for id := range 32 {
-			ctx.SetReg(asm.NewPReg(uint8(id), asm.RegTypeInt, asm.Width64), uint64(id)+1)
-			ctx.SetReg(asm.NewPReg(uint8(id), asm.RegTypeFloat, asm.Width64), ^uint64(id))
-		}
-		for id := range 32 {
-			require.Equal(t, uint64(id)+1, ctx.Reg(asm.NewPReg(uint8(id), asm.RegTypeInt, asm.Width64)))
-			require.Equal(t, ^uint64(id), ctx.Reg(asm.NewPReg(uint8(id), asm.RegTypeFloat, asm.Width64)))
-		}
+	t.Run("register files belong to their context", func(t *testing.T) {
+		testenv.MustHaveArch(t, "arm64")
+		first, err := jit.NewContext(4096)
+		require.NoError(t, err)
+		second, err := jit.NewContext(4096)
+		require.NoError(t, err)
+		require.True(t, jit.Enter(link(t, append([]asm.Instruction{arm64.MOVI(arm64.X3, 42)}, exit(1)...)...), first))
+		require.True(t, jit.Enter(link(t, append([]asm.Instruction{arm64.MOVI(arm64.X3, 84)}, exit(1)...)...), second))
+
+		require.Equal(t, uint64(42), first.Reg(arm64.X3))
+		require.Equal(t, uint64(84), second.Reg(arm64.X3))
 	})
 
 	t.Run("the integer stub saves no float register", func(t *testing.T) {
@@ -108,42 +113,6 @@ func TestState_Reg(t *testing.T) {
 		require.Equal(t, uint64(2), ctx.Reg(arm64.X5))
 		require.Equal(t, uint64(1), ctx.Reg(d3))
 		require.False(t, jit.Resume(ctx))
-	})
-}
-
-func TestState_SetReg(t *testing.T) {
-	t.Run("panics when no activation is suspended", func(t *testing.T) {
-		ctx, err := jit.NewContext(4096)
-		require.NoError(t, err)
-		require.PanicsWithValue(t, "jit: no activation is suspended", func() { ctx.SetReg(arm64.X3, 1) })
-	})
-
-	t.Run("widths share the same saved register", func(t *testing.T) {
-		testenv.MustHaveArch(t, "arm64")
-		ctx, err := jit.NewContext(4096)
-		require.NoError(t, err)
-		require.True(t, jit.Enter(link(t, exit(1)...), ctx))
-
-		ctx.SetReg(arm64.X3, ^uint64(0))
-		require.Equal(t, ^uint64(0), ctx.Reg(arm64.W3))
-		ctx.SetReg(arm64.W3, 0)
-		require.Zero(t, ctx.Reg(arm64.X3))
-	})
-
-	t.Run("register files belong to their context", func(t *testing.T) {
-		testenv.MustHaveArch(t, "arm64")
-		code := link(t, exit(1)...)
-		first, err := jit.NewContext(4096)
-		require.NoError(t, err)
-		second, err := jit.NewContext(4096)
-		require.NoError(t, err)
-		require.True(t, jit.Enter(code, first))
-		require.True(t, jit.Enter(code, second))
-
-		first.SetReg(arm64.X3, 42)
-		require.NotEqual(t, uint64(42), second.Reg(arm64.X3))
-		second.SetReg(arm64.X3, 84)
-		require.Equal(t, uint64(42), first.Reg(arm64.X3))
 	})
 }
 
