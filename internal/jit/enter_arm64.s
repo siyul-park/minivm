@@ -82,25 +82,26 @@ TEXT ·resume(SB), NOSPLIT|NOFRAME, $0-8
 //
 // Native code arrives here by BLR, so LR is where Resume continues; whatever
 // it wrote before calling is its own to read back. exit stores the float
-// registers where ints then puts the register file, below the stack pointer,
-// and continues there.
+// half of the register file ints then pushes, and continues there.
 TEXT ·exit(SB), NOSPLIT|NOFRAME, $0-0
-	FSTPD	(F0, F1), -256(RSP)
-	FSTPD	(F2, F3), -240(RSP)
-	FSTPD	(F4, F5), -224(RSP)
-	FSTPD	(F6, F7), -208(RSP)
-	FSTPD	(F8, F9), -192(RSP)
-	FSTPD	(F10, F11), -176(RSP)
-	FSTPD	(F12, F13), -160(RSP)
-	FSTPD	(F14, F15), -144(RSP)
-	FSTPD	(F16, F17), -128(RSP)
-	FSTPD	(F18, F19), -112(RSP)
-	FSTPD	(F20, F21), -96(RSP)
-	FSTPD	(F22, F23), -80(RSP)
-	FSTPD	(F24, F25), -64(RSP)
-	FSTPD	(F26, F27), -48(RSP)
-	FSTPD	(F28, F29), -32(RSP)
-	FSTPD	(F30, F31), -16(RSP)
+	SUB	$const_regfile, RSP
+	FSTPD	(F0, F1), 256(RSP)
+	FSTPD	(F2, F3), 272(RSP)
+	FSTPD	(F4, F5), 288(RSP)
+	FSTPD	(F6, F7), 304(RSP)
+	FSTPD	(F8, F9), 320(RSP)
+	FSTPD	(F10, F11), 336(RSP)
+	FSTPD	(F12, F13), 352(RSP)
+	FSTPD	(F14, F15), 368(RSP)
+	FSTPD	(F16, F17), 384(RSP)
+	FSTPD	(F18, F19), 400(RSP)
+	FSTPD	(F20, F21), 416(RSP)
+	FSTPD	(F22, F23), 432(RSP)
+	FSTPD	(F24, F25), 448(RSP)
+	FSTPD	(F26, F27), 464(RSP)
+	FSTPD	(F28, F29), 480(RSP)
+	FSTPD	(F30, F31), 496(RSP)
+	ADD	$const_regfile, RSP
 	JMP	·ints(SB)
 
 // func ints()

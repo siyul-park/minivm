@@ -34,7 +34,8 @@ type State struct {
 const regfile = 512
 
 // PC reports where the last exit left: the exit stub's return address, which
-// lies in the exiting activation's code.
+// lies in the exiting activation's code. It panics when no activation is
+// suspended.
 func (s *State) PC() uintptr {
 	return uintptr(*s.cell(asm.NewPReg(30, asm.RegTypeInt, asm.Width64)))
 }
