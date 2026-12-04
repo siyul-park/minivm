@@ -2,7 +2,7 @@ package jit
 
 // enter runs native code at code on the state's native stack until that
 // activation returns or exits. The trampoline reads State's fields through
-// the go_asm.h offsets (State_link, State_pc, ...).
+// the go_asm.h offsets (State_link, State_nsp, ...).
 func enter(code uintptr, s *State)
 
 // resume continues the last suspended activation from its saved native PC and
