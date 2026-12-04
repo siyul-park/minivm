@@ -652,7 +652,9 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 				e.replay(i, exit, ref)
 				return false, e.policy.account(i, exit, jit.ClassFallback, entered, code, ledger, refute), nil
 			}
-			if !e.policy.pending(addr) && !ledger.Charge(priceCall) {
+			// A host callee never compiles, so it is never pending.
+			_, host := i.heap.At(ref).(*HostFunction)
+			if (host || !e.policy.pending(addr)) && !ledger.Charge(priceCall) {
 				deopt(exit)
 				e.replay(i, exit, ref)
 				return false, true, nil

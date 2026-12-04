@@ -240,7 +240,7 @@ A batch is stored so native code takes its lowest address first, so a single-typ
 | served bridge or box | runtime | `priceBridge` |
 | served callout | runtime | `priceCallout`; `priceCast` for `REF_TEST` and `REF_CAST` |
 | release | runtime | `priceRelease` |
-| served `ExitCall` | runtime | `priceCall`; nothing while the callee has no code but may still compile (`pending`) |
+| served `ExitCall` | runtime | `priceCall`; nothing while the callee has no code but may still compile (`pending`), which a host function never does |
 | `ExitDeopt` with `ClassTrap`; a bridge or box whose handler panicked; a denied control-transfer bridge (`THROW`, `UNREACHABLE`); a cancelled safepoint; a safepoint whose tick runs threaded; an `ExitCall` under a hook; a trap, throw, or cancellation in a served call's callee | trap | none |
 | `ExitDeopt` with `ClassFallback` (`exit` at an instruction the translator declines or at a `RETURN_CALL` to a function outside the translation's members, `ssa.Terminator.Fallback`); a bridge the interpreter declines without running (`ARRAY_NEW`, `MAP_KEYS`, a host-view operand, no free frame); an `ExitCall` not served (a coroutine callee, no room, another signature than a generic call's) | fallback | `priceFallback`; nothing is refuted or recorded |
 | `ExitDeopt` with `ClassDeopt` (guards, `exit` at a cold dynamic `CALL`) | deopt | refutation |

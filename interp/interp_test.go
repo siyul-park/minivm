@@ -16578,6 +16578,27 @@ func TestInterpreter_Run(t *testing.T) {
 		require.Positive(t, want.seen[0])
 	})
 
+	t.Run("a loop of served host calls pays for them and goes threaded", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+			func(*interp.Interpreter, []types.Boxed) ([]types.Boxed, error) {
+				return []types.Boxed{types.BoxI32(1)}, nil
+			})
+		profiler := prof.New()
+		vm := interp.MustNew(hostLoop(t, 1<<12, func(*instr.Builder) {}, fn), interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+
+		var served, calls float64
+		poll(t, func() bool {
+			require.NoError(t, vm.Run(context.Background()))
+			vm.Reset()
+			vm.Flush()
+			total, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "call"})
+			calls, served = total-served, total
+			return served > 0 && calls == 0
+		})
+	})
+
 	t.Run("a host-calling loop exhausts fuel natively as threaded does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
