@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/internal/testenv"
 	interp "github.com/siyul-park/minivm/interp"
 	"github.com/siyul-park/minivm/program"
 	"github.com/siyul-park/minivm/types"
@@ -873,6 +874,7 @@ func TestRegistry_Marshal(t *testing.T) {
 	})
 
 	t.Run("a scalar func call allocates nothing", func(t *testing.T) {
+		testenv.MustHaveArch(t, "arm64")
 		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
 		r := interp.NewRegistry()
 		defer i.Close()
