@@ -873,6 +873,35 @@ func TestRegistry_Marshal(t *testing.T) {
 		}
 	})
 
+	t.Run("scalar results keep their order at and beyond the ABI register limit", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			fn   any
+			size int
+		}{
+			{"16 integer results", func() (int32, int32, int32, int32, int32, int32, int32, int32,
+				int32, int32, int32, int32, int32, int32, int32, int32) {
+				return 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+			}, 16},
+			{"17 integer results", func() (int32, int32, int32, int32, int32, int32, int32, int32,
+				int32, int32, int32, int32, int32, int32, int32, int32, int32) {
+				return 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17
+			}, 17},
+		} {
+			i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
+			fn, err := interp.NewRegistry().Marshal(i, tc.fn)
+			require.NoError(t, err, tc.name)
+
+			got, err := fn.(*interp.HostFunction).Fn(i, nil)
+			require.NoError(t, err, tc.name)
+			require.Len(t, got, tc.size, tc.name)
+			for idx, result := range got {
+				require.Equal(t, types.BoxI32(int32(idx+1)), result, "%s at result %d", tc.name, idx)
+			}
+			require.NoError(t, i.Close(), tc.name)
+		}
+	})
+
 	t.Run("a scalar func runs only after every argument converts", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
 		defer i.Close()

@@ -118,18 +118,21 @@ func TestEnter(t *testing.T) {
 		require.Equal(t, jit.TrapReturn, jit.Resume(ctx))
 	})
 
-	t.Run("a nested activation that exits and is abandoned leaves the suspended one's registers and resume address", func(t *testing.T) {
+	t.Run("abandoning a nested integer exit preserves the outer registers and resume address", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
+		d3 := asm.NewPReg(3, asm.RegTypeFloat, asm.Width64)
 		outer := link(t, slices.Concat(
-			[]asm.Instruction{arm64.MOVI(arm64.X0, 1)},
+			[]asm.Instruction{arm64.MOVI(arm64.X0, 1), arm64.FMOV(d3, arm64.X0)},
 			exit(1, jit.TrapBridge),
 			exit(2, jit.TrapBridge),
 		)...)
+		innerExit := exit(3, jit.TrapBridge)
+		innerExit[4] = arm64.LDR(arm64.X16, machine.Ctx, int16(jit.OffsetInts))
 		inner := link(t, slices.Concat(
-			[]asm.Instruction{arm64.MOVI(arm64.X0, 2)},
-			exit(3, jit.TrapBridge),
+			[]asm.Instruction{arm64.MOVI(arm64.X0, 2), arm64.FMOV(d3, arm64.X0)},
+			innerExit,
 		)...)
 
 		require.Equal(t, jit.TrapBridge, jit.Enter(outer, ctx))
@@ -139,6 +142,8 @@ func TestEnter(t *testing.T) {
 		require.Equal(t, jit.TrapBridge, jit.Resume(ctx))
 		require.Equal(t, uint64(2), ctx.Exit())
 		require.Equal(t, uint64(1), ctx.Reg(arm64.X0))
+		require.Equal(t, uint64(1), ctx.Reg(d3))
+		require.Equal(t, jit.TrapReturn, jit.Resume(ctx))
 	})
 }
 

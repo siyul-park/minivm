@@ -15226,6 +15226,30 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("host errors identify the call instruction in fused and standalone handlers", func(t *testing.T) {
+		boom := errors.New("host failed")
+		getHost := instr.MustNew(instr.CONST_GET, 0)
+		for _, op := range []instr.Opcode{instr.CALL, instr.RETURN_CALL} {
+			for _, tick := range []int{128, 1} {
+				calls := 0
+				fn := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed) ([]types.Boxed, error) {
+					calls++
+					return nil, boom
+				})
+				prog := program.New([]instr.Instruction{getHost, instr.MustNew(op)}, program.WithConstants(fn))
+				i := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithTick(tick))
+
+				err := i.Run(context.Background())
+				require.ErrorIs(t, err, boom, "%v at tick %d", op, tick)
+				var fault *interp.RuntimeError
+				require.ErrorAs(t, err, &fault)
+				require.Equal(t, []types.Frame{{Func: 0, IP: len(getHost)}}, fault.Frames, "%v at tick %d", op, tick)
+				require.Equal(t, 1, calls)
+				require.NoError(t, i.Close())
+			}
+		}
+	})
+
 	t.Run("generic host call can return the consumed callable ref", func(t *testing.T) {
 		hostFn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
 			func(i *interp.Interpreter, _ []types.Boxed) ([]types.Boxed, error) {
