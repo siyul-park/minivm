@@ -1669,8 +1669,7 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		value, err := call()
 		require.NoError(t, err)
 		require.Equal(t, int32(7), value)
-		// One tick for the CALL that enters the function.
-		require.Equal(t, 1+len(body), calls)
+		require.Equal(t, len(body), calls, "none for the CALL that enters the function")
 		require.Zero(t, i.Len())
 	})
 

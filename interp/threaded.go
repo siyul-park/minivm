@@ -123215,8 +123215,7 @@ var (
 							if v4.running {
 								panic(ErrCoroutineRunning)
 							}
-							i.sp -= 2
-							v6 := i.sp
+							v6 := i.sp - 2
 							if v6+len(v4.image)+1 > len(i.stack) {
 								panic(ErrStackOverflow)
 							}

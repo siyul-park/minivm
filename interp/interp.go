@@ -147,6 +147,11 @@ type option struct {
 // park is the ip a frame waits at while the JIT wakes: past any code.
 const park = math.MaxInt
 
+// synthetic is the address of a frame enter runs its own code on. No function
+// owns that code, so handler search, hooks, the profiler, call feedback, and
+// traces pass over the frame.
+const synthetic = -1
+
 // negZeroF32 and negZeroF64 are the bit patterns of -0.0. A map key folds them
 // onto +0.0 so both spellings of zero index one entry.
 const (
@@ -163,7 +168,22 @@ const minHints = 64
 // entries, and the handler reads nothing of the threader.
 var calls = []func(*Interpreter){threaded[instr.CALL](&threader{})}
 
-// WithHook installs an execution hook.
+// resumes is the code of a RESUME over [coro, in] already on the stack that
+// leaves [value, done]. RESUME hands control to the coroutine, which leaves its
+// handle in place when it yields or returns; DUP, CORO_VALUE, SWAP, and
+// CORO_DONE then read the value and the state off that handle and release it.
+// Each handler is built with a throwaway threader, since none reads operands
+// and each advances its frame's ip by its own width.
+var resumes = []func(*Interpreter){
+	threaded[instr.RESUME](&threader{}),
+	threaded[instr.DUP](&threader{}),
+	threaded[instr.CORO_VALUE](&threader{}),
+	threaded[instr.SWAP](&threader{}),
+	threaded[instr.CORO_DONE](&threader{}),
+}
+
+// WithHook installs an execution hook. It runs at a tick in a function's code,
+// never in the code Invoke or Resume runs to enter one.
 func WithHook(fn func(*Interpreter) error) Option {
 	return func(o *option) { o.hook = fn }
 }
@@ -293,6 +313,24 @@ func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params ...type
 	return i.enter(ctx, calls, append(params[:len(params):len(params)], fn))
 }
 
+// Resume continues coro with in as the result of its pending YIELD; an
+// iterator from MAP_ITER or STRING_ITER advances and discards in. coro is
+// borrowed; in is taken; the caller releases value. done reports that the
+// coroutine finished, and value is then its return. Outside Run it runs as the
+// root of a Run; inside a host function it runs nested.
+func (i *Interpreter) Resume(ctx context.Context, coro, in types.Boxed) (value types.Boxed, done bool, err error) {
+	if coro.Kind() == types.KindRef && !i.heap.Alive(coro.Ref()) {
+		i.heap.Release(in)
+		return 0, false, ErrTypeMismatch
+	}
+	i.heap.Retain(coro)
+	returns, err := i.enter(ctx, resumes, []types.Boxed{coro, in})
+	if err != nil {
+		return 0, false, err
+	}
+	return returns[0], returns[1].Bool(), nil
+}
+
 // Context returns the current execution context.
 func (i *Interpreter) Context() context.Context {
 	return i.ctx
@@ -312,7 +350,8 @@ func (i *Interpreter) Opcode() (instr.Opcode, error) {
 	return instr.Opcode(i.instrs[fn][ip]), nil
 }
 
-// Func returns the current function address.
+// Func returns the current function address; it is -1 while Invoke or Resume
+// runs its own code rather than a function's.
 func (i *Interpreter) Func() int {
 	return i.fr.addr
 }
@@ -322,7 +361,8 @@ func (i *Interpreter) IP() int {
 	return i.fr.ip
 }
 
-// Frame returns an active frame by depth.
+// Frame returns an active frame by depth; fn is -1 for a frame Invoke or Resume
+// runs its own code on.
 func (i *Interpreter) Frame(n int) (fn, ip int, err error) {
 	if n < 0 || n >= i.fp {
 		return 0, 0, ErrFrameUnderflow
@@ -818,10 +858,12 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 	return i, nil
 }
 
-// enter runs code over operands pushed on the stack. Inside a running host
-// function it runs nested on the same interpreter; outside Run it runs as the
-// root of a Run. Inside a finalizer it is ErrHostCall, since VM code may write a
-// global, and any other call during Run is ErrInterpreterBusy.
+// enter runs code over operands pushed on the stack on a synthetic frame.
+// Inside a running host function the frame goes above the running one and the
+// code runs nested on the same interpreter; outside Run the frame replaces the
+// module's in slot 0 until the code, run as the root of a Run, returns. Inside
+// a finalizer it is ErrHostCall, since VM code may write a global, and any
+// other call during Run is ErrInterpreterBusy.
 //
 // enter takes operands: a call it starts releases them with the stack, and a
 // refused one releases them here.
@@ -871,8 +913,7 @@ func (i *Interpreter) enter(ctx context.Context, code []func(*Interpreter), oper
 		*i.fr = saved
 	}()
 
-	i.fr.code = code
-	i.fr.ip = 0
+	*i.fr = frame{addr: synthetic, code: code, bp: base}
 	if err = i.Run(ctx); err != nil {
 		return nil, err
 	}
@@ -886,7 +927,7 @@ func (i *Interpreter) enter(ctx context.Context, code []func(*Interpreter), oper
 // interpreter returns to the state the host function saw.
 func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpreter)) (returns []types.Boxed, err error) {
 	fr, fp, floor, hosts, outer, done, saved := i.fr, i.fp, i.floor, i.hosts, i.ctx, i.done, i.frames[i.fp]
-	i.frames[fp] = frame{addr: fr.addr, code: code, bp: base}
+	i.frames[fp] = frame{addr: synthetic, code: code, bp: base}
 	i.fr, i.fp, i.floor, i.hosts = &i.frames[fp], fp+1, fp+1, 0
 	i.ctx, i.done = ctx, ctx.Done()
 
@@ -1020,6 +1061,9 @@ func (i *Interpreter) safepoint() error {
 	}
 	if !i.burn() {
 		return ErrFuelExhausted
+	}
+	if i.fr.addr == synthetic {
+		return nil
 	}
 	if i.hook != nil {
 		if err := i.hook(i); err != nil {
@@ -1805,11 +1849,13 @@ func (i *Interpreter) fault(r any) error {
 	return &RuntimeError{Err: i.cause(r), Frames: i.trace()}
 }
 
-// trace returns the active frames, innermost first.
+// trace returns the active frames, innermost first, without synthetic ones.
 func (i *Interpreter) trace() []types.Frame {
 	frames := make([]types.Frame, 0, i.fp)
 	for idx := i.fp - 1; idx >= 0; idx-- {
-		frames = append(frames, i.apparent(idx))
+		if f := i.apparent(idx); f.Func != synthetic {
+			frames = append(frames, f)
+		}
 	}
 	return frames
 }
