@@ -446,7 +446,7 @@ func (e *engine) suspended(slot int) (types.Frame, bool) {
 // site returns the exit of the call suspended native activation k makes.
 func (e *engine) site(k int) *jit.Exit {
 	pc := e.ctx.Records[k+1].PC
-	code := e.policy.cache().Find(pc)
+	code := e.reader.Find(pc)
 	id, ok := code.Site(pc)
 	if !ok {
 		panic("interp: native return address with no call site")
@@ -550,7 +550,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, exited bool, ledger *jit
 
 		entered := code
 		if ctx.Level() != int(e.depth)+1 {
-			entered = e.policy.cache().Find(ctx.PC())
+			entered = e.reader.Find(ctx.PC())
 		}
 		exit := &entered.Exits[ctx.Exit()]
 		if i.profiler != nil {
