@@ -319,16 +319,7 @@ func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params ...type
 // coroutine finished, and value is then its return. Outside Run it runs as the
 // root of a Run; inside a host function it runs nested.
 func (i *Interpreter) Resume(ctx context.Context, coro, in types.Boxed) (value types.Boxed, done bool, err error) {
-	if coro.Kind() == types.KindRef && !i.heap.Alive(coro.Ref()) {
-		i.heap.Release(in)
-		return 0, false, ErrTypeMismatch
-	}
-	i.heap.Retain(coro)
-	returns, err := i.enter(ctx, resumes, []types.Boxed{coro, in})
-	if err != nil {
-		return 0, false, err
-	}
-	return returns[0], returns[1].Bool(), nil
+	return i.drive(ctx, resumes, []types.Boxed{coro, in})
 }
 
 // Context returns the current execution context.
@@ -858,6 +849,45 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 	return i, nil
 }
 
+func (i *Interpreter) callable(val types.Value) (types.Value, bool) {
+	if boxed, ok := val.(types.Boxed); ok {
+		if boxed.Kind() != types.KindRef {
+			return nil, false
+		}
+		loaded, err := i.Load(boxed.Ref())
+		if err != nil {
+			return nil, false
+		}
+		val = loaded
+	}
+	switch val.(type) {
+	case *types.Function, *types.Closure, *HostFunction:
+		return val, true
+	default:
+		return nil, false
+	}
+}
+
+// drive runs code over operands, whose first is a coroutine or iterator that
+// code consumes, and returns the [value, done] it leaves. The handle is
+// borrowed, so drive takes the reference code consumes; a call that does not
+// start releases the rest of the operands, as enter does.
+func (i *Interpreter) drive(ctx context.Context, code []func(*Interpreter), operands []types.Boxed) (value types.Boxed, done bool, err error) {
+	coro := operands[0]
+	if coro.Kind() == types.KindRef && !i.heap.Alive(coro.Ref()) {
+		for _, operand := range operands[1:] {
+			i.heap.Release(operand)
+		}
+		return 0, false, ErrTypeMismatch
+	}
+	i.heap.Retain(coro)
+	returns, err := i.enter(ctx, code, operands)
+	if err != nil {
+		return 0, false, err
+	}
+	return returns[0], returns[1].Bool(), nil
+}
+
 // enter runs code over operands pushed on the stack on a synthetic frame.
 // Inside a running host function the frame goes above the running one and the
 // code runs nested on the same interpreter; outside Run the frame replaces the
@@ -951,22 +981,26 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 	return returns, err
 }
 
-func (i *Interpreter) callable(val types.Value) (types.Value, bool) {
+// cursor returns the reference to the coroutine or iterator val names.
+func (i *Interpreter) cursor(val types.Value) (types.Boxed, bool) {
+	addr := -1
 	if boxed, ok := val.(types.Boxed); ok {
 		if boxed.Kind() != types.KindRef {
-			return nil, false
+			return 0, false
 		}
 		loaded, err := i.Load(boxed.Ref())
 		if err != nil {
-			return nil, false
+			return 0, false
 		}
-		val = loaded
+		addr, val = boxed.Ref(), loaded
+	} else {
+		addr = i.owner(val)
 	}
 	switch val.(type) {
-	case *types.Function, *types.Closure, *HostFunction:
-		return val, true
+	case *coroutine, types.Iterator:
+		return types.BoxRef(addr), addr >= 0
 	default:
-		return nil, false
+		return 0, false
 	}
 }
 

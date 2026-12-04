@@ -7,6 +7,7 @@ import (
 	"math"
 	"reflect"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -386,7 +387,11 @@ func (r *Registry) structure(p *conversion, seen map[reflect.Type]*conversion) e
 		}
 		p.vm = fn
 		p.value = marshalFunc(t, fn)
-		p.set = r.unmarshalFunc(t, fn)
+		if elem, ok := seqElem(t); ok {
+			p.set = r.unmarshalSeq(t, elem)
+		} else {
+			p.set = r.unmarshalFunc(t, fn)
+		}
 		return nil
 
 	case reflect.Array, reflect.Slice:
@@ -591,6 +596,63 @@ func (r *Registry) unmarshalFunc(t reflect.Type, fn *types.FunctionType) Unmarsh
 			return out
 		})
 		reflect.NewAt(t, p).Elem().Set(call)
+		return nil
+	}
+}
+
+// seqElem returns V when t is iter.Seq[V]. A type of the same shape that some
+// other package declares is a Go func like any other.
+func seqElem(t reflect.Type) (reflect.Type, bool) {
+	if t.PkgPath() != "iter" || !strings.HasPrefix(t.Name(), "Seq[") || t.NumIn() != 1 || t.NumOut() != 0 {
+		return nil, false
+	}
+	yield := t.In(0)
+	if yield.Kind() != reflect.Func || yield.NumIn() != 1 || yield.NumOut() != 1 {
+		return nil, false
+	}
+	return yield.In(0), true
+}
+
+// unmarshalSeq binds a t of iter.Seq[elem] to the coroutine or iterator val
+// names, which the Go func borrows for as long as the handle lives. It yields
+// the handle's current value while the handle is not done and resumes it only
+// when the loop asks for the next one, as a guest loop of CORO_DONE,
+// CORO_VALUE, and RESUME does, so breaking out leaves the next value to a later
+// Resume. A failed resume or decode panics, since a Seq has no error result to
+// carry it.
+func (r *Registry) unmarshalSeq(t, elem reflect.Type) UnmarshalerFunc {
+	return func(d *Decoder, val types.Value, p unsafe.Pointer) error {
+		handle, ok := d.interp.cursor(val)
+		if !ok {
+			return fmt.Errorf("%w: source=%T target=%s", ErrTypeMismatch, val, t)
+		}
+		// The conversion's decoder is scratch a later conversion resets, so the
+		// loop keeps a copy of it.
+		copied := *d
+		d = &copied
+		seq := reflect.MakeFunc(t, func(in []reflect.Value) []reflect.Value {
+			ctx := context.Background()
+			item := reflect.New(elem)
+			value, done, err := d.interp.drive(ctx, resumes[1:], []types.Boxed{handle})
+			for err == nil && !done {
+				item.Elem().SetZero()
+				err = r.Unmarshal(d.interp, value, item.Interface())
+				d.interp.heap.Release(value)
+				if err != nil {
+					break
+				}
+				if !in[0].Call([]reflect.Value{item.Elem()})[0].Bool() {
+					return nil
+				}
+				value, done, err = d.interp.Resume(ctx, handle, types.BoxedNull)
+			}
+			if err != nil {
+				panic(fmt.Errorf("iter: %w", err))
+			}
+			d.interp.heap.Release(value)
+			return nil
+		})
+		reflect.NewAt(t, p).Elem().Set(seq)
 		return nil
 	}
 }
