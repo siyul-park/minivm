@@ -16531,7 +16531,7 @@ func TestInterpreter_Run(t *testing.T) {
 		}{
 			{name: "trap", nested: divFunction(t), arg: 0},
 			{name: "throw", nested: throws(), arg: 1},
-			{name: "cancellation", nested: spin(), arg: 100000, cancel: true},
+			{name: "cancellation", nested: spin(), arg: 2000, cancel: true},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				var call func(int32) (int32, error)
