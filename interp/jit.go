@@ -366,7 +366,7 @@ func (e *engine) enter(i *Interpreter, s *site) bool {
 
 	e.metricEntry(i, c)
 
-	ledger := e.policy.siteLedger(s)
+	ledger := &s.ledger
 	start := i.fp - 1
 	f := i.fr
 	ok, invalidate, fault := e.settle(i, c, jit.Enter(c.Entry(), ctx), ledger, mark, start,
@@ -606,11 +606,13 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, exited bool, ledger *jit
 				var served bool
 				switch {
 				case c.serve != nil:
-					served = e.callout(i, exit, c.serve)
+					served = try(func() { e.callout(i, exit, c.serve) })
 				case exit.Kind == jit.ExitBridge:
 					served = e.bridge(i, exit)
 				default:
-					served = e.box(i)
+					// Boxed in place, as threaded boxI64 does; heap
+					// exhaustion declines.
+					served = try(func() { ctx.Results[0] = uint64(i.boxI64(int64(ctx.Results[0]))) })
 				}
 				if served {
 					e.sync(i)
@@ -699,18 +701,6 @@ func (e *engine) sync(i *Interpreter) {
 	e.ctx.Heap, e.ctx.RC = i.heap.Bases()
 }
 
-// box heap-boxes the wide i64 in Context.Results[0] in place, as threaded
-// boxI64 does; a panic (heap exhaustion) declines.
-func (e *engine) box(i *Interpreter) (ok bool) {
-	defer func() {
-		if recover() != nil {
-			ok = false
-		}
-	}()
-	e.ctx.Results[0] = uint64(i.boxI64(int64(e.ctx.Results[0])))
-	return true
-}
-
 // classify reports the class of a bridge exit: jit.ClassTrap for a control
 // transfer and jit.ClassFallback for an op the interpreter does not run, and
 // jit.ClassRuntime when bridge can run it: its handler admits the operands
@@ -782,7 +772,7 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) bool {
 	i.fr = f
 	i.sp = sp + len(tail)
 
-	ok := exec(i, f)
+	ok := try(func() { f.code[f.ip](i) })
 	if ok {
 		for j, kind := range exit.Results {
 			ctx.Results[j] = toWord(i, kind, i.stack[i.sp-len(exit.Results)+j])
@@ -800,18 +790,13 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) bool {
 	return ok
 }
 
-// callout serves exit, a bridge of an operation callouts serve with serve,
-// and reports whether it completed: it hands native code serve's result word
-// through Context.Results. A panic (heap exhaustion, or the operation's own
-// fault, a cast that misses included) happens before anything is published
-// and leaves every operand's reference count as it was; threaded code runs
-// the operation again and reports it.
-func (e *engine) callout(i *Interpreter, exit *jit.Exit, serve func(*Interpreter, []byte, [3]types.Boxed) types.Boxed) (ok bool) {
-	defer func() {
-		if recover() != nil {
-			ok = false
-		}
-	}()
+// callout serves exit, a bridge of an operation callouts serve with serve: it
+// hands native code serve's result word through Context.Results. A panic
+// (heap exhaustion, or the operation's own fault, a cast that misses
+// included) happens before anything is published and leaves every operand's
+// reference count as it was; threaded code runs the operation again and
+// reports it.
+func (e *engine) callout(i *Interpreter, exit *jit.Exit, serve func(*Interpreter, []byte, [3]types.Boxed) types.Boxed) {
 	ctx := e.ctx
 	k := ctx.Level() - 1
 	m := exit.Frame
@@ -830,7 +815,6 @@ func (e *engine) callout(i *Interpreter, exit *jit.Exit, serve func(*Interpreter
 	case instr.ARRAY_SLICE:
 		i.window(v.Ref(), args[0], int(args[1].I32()), int(args[2].I32()))
 	}
-	return true
 }
 
 // nests reports whether exit's call to the function at addr can run while its
@@ -1062,15 +1046,15 @@ func rollback(i *Interpreter, holds []hold) {
 	}
 }
 
-// exec runs f's own instruction and reports whether it completed; a panic is
-// recovered and reported as false.
-func exec(i *Interpreter, f *frame) (ok bool) {
+// try runs fn and reports whether it returned: a panic in fn is recovered
+// and reported as false.
+func try(fn func()) (ok bool) {
 	defer func() {
 		if recover() != nil {
 			ok = false
 		}
 	}()
-	f.code[f.ip](i)
+	fn()
 	return true
 }
 

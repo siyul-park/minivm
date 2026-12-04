@@ -38,8 +38,8 @@ type Cache struct {
 }
 
 // Reader is one interpreter's registration with a Cache: Reclaim frees no
-// code invalidated after the Reader's last quiescent point. Its own
-// interpreter's goroutine alone calls its methods.
+// code invalidated after the Reader's last quiescent point. Only its
+// interpreter's goroutine calls Find and Quiesce.
 type Reader struct {
 	cache *Cache
 	// seen is the cache epoch at the Reader's last quiescent point.

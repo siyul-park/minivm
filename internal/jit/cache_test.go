@@ -340,7 +340,7 @@ func TestReader_Find(t *testing.T) {
 		require.Nil(t, r.Find(a.Entry()+4))
 	})
 
-	t.Run("finds a code invalidated after its last quiescent point until it quiesces", func(t *testing.T) {
+	t.Run("forgets the code it found at a quiescent point", func(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 		r := s.Attach()

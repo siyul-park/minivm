@@ -579,12 +579,6 @@ func (p *policy) refresh(s *site) *jit.Code {
 	return c
 }
 
-// siteLedger is s's native-work ledger, independent of native CALL entries at
-// the same address.
-func (p *policy) siteLedger(s *site) *jit.Ledger {
-	return &s.ledger
-}
-
 // refuteSite counts one refuted speculation of s's code and reports whether it
 // is invalidated: at once when a profile it was built from moved, else at the
 // tolerance count.
