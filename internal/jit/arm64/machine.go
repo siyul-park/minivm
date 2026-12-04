@@ -415,16 +415,12 @@ func (m *Machine) Budget(a *asm.Assembler, safepoint asm.Label) {
 }
 
 // Exit stores X27 to Context.Next and X24 to Context.Budget (their only
-// writer, so both are exact at every trap), writes the exit id and trap,
+// writer, so both are exact at every trap), writes the exit id,
 // then calls the preserving stub through EXIT; a resumed exit reloads X24,
 // which Go may have refilled. EXIT has BLR encoding with FlowNext, so use
 // intervals stay live across the stub; a non-resuming exit does not resume
 // and other exits resume in native code.
 func (m *Machine) Exit(a *asm.Assembler, id int, k jit.Kind, uses []asm.VReg) {
-	trap := jit.TrapBridge
-	if k == jit.ExitDeopt {
-		trap = jit.TrapDeopt
-	}
 	a.Emit(
 		target.STR(target.X27, Ctx, int16(jit.OffsetNext)),
 		target.STR(target.X24, Ctx, int16(jit.OffsetBudget)),
@@ -435,9 +431,7 @@ func (m *Machine) Exit(a *asm.Assembler, id int, k jit.Kind, uses []asm.VReg) {
 	if m.ints {
 		stub = jit.OffsetInts
 	}
-	a.Emit(target.LDI(target.X16, uint64(trap))...)
 	a.Emit(
-		target.STR(target.X16, Ctx, int16(jit.OffsetTrap)),
 		target.LDR(target.X16, Ctx, int16(stub)),
 		target.EXIT(target.X16),
 	)

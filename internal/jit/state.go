@@ -40,11 +40,6 @@ func (s *State) PC() uintptr {
 	return uintptr(*s.cell(asm.NewPReg(30, asm.RegTypeInt, asm.Width64)))
 }
 
-// Exited reports whether native code left the state suspended.
-func (s *State) Exited() bool {
-	return s.exited != 0
-}
-
 // Abandon discards the activations the latest Enter started, so the next
 // Enter runs from where that one did: the stack's top, or below an
 // activation suspended before it, which stays intact.

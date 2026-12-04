@@ -316,24 +316,16 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 	// The caller's ip moves past its CALL before native code runs, so the
 	// frames a served call records see the return address threaded code would.
 	i.fr.ip += advance
-	if trap := jit.Enter(code.Entry(), ctx); trap != jit.TrapReturn {
-		start := i.fp
-		ok, invalidate, fault := e.settle(i, code, trap, e.policy.ledger(addr), mark, start,
-
-			func(exit *jit.Exit) { e.materialize(i, exit, start, addr, release) },
-			func() bool { return e.policy.refute(addr, code.Tier) },
-		)
-		if e.depth == 0 && e.tcache.dirty {
-			e.tcache.flush(i)
-		}
-		if !ok {
-			return invalidate, fault
-		}
-	} else {
-		e.policy.ledger(addr).Spend(mark - ctx.Budget)
-		if e.depth == 0 && e.tcache.dirty {
-			e.tcache.flush(i)
-		}
+	start := i.fp
+	ok, invalidate, fault := e.settle(i, code, jit.Enter(code.Entry(), ctx), e.policy.ledger(addr), mark, start,
+		func(exit *jit.Exit) { e.materialize(i, exit, start, addr, release) },
+		func() bool { return e.policy.refute(addr, code.Tier) },
+	)
+	if e.depth == 0 && e.tcache.dirty {
+		e.tcache.flush(i)
+	}
+	if !ok {
+		return invalidate, fault
 	}
 	// Native execution finished; any fault during return cleanup belongs to CALL.
 	i.fr.ip -= advance
@@ -375,19 +367,12 @@ func (e *engine) enter(i *Interpreter, s *site) bool {
 	e.metricEntry(i, c)
 
 	ledger := e.policy.siteLedger(s)
-	ok, invalidate := true, false
-	var fault any
-	if trap := jit.Enter(c.Entry(), ctx); trap != jit.TrapReturn {
-
-		start := i.fp - 1
-		f := i.fr
-		ok, invalidate, fault = e.settle(i, c, trap, ledger, mark, start,
-			func(exit *jit.Exit) { e.materialize(i, exit, start, f.ref, f.release) },
-			func() bool { return e.policy.refuteSite(s) },
-		)
-	} else {
-		ledger.Spend(mark - ctx.Budget)
-	}
+	start := i.fp - 1
+	f := i.fr
+	ok, invalidate, fault := e.settle(i, c, jit.Enter(c.Entry(), ctx), ledger, mark, start,
+		func(exit *jit.Exit) { e.materialize(i, exit, start, f.ref, f.release) },
+		func() bool { return e.policy.refuteSite(s) },
+	)
 	if e.depth == 0 && e.tcache.dirty {
 		e.tcache.flush(i)
 	}
@@ -542,10 +527,11 @@ func (e *engine) quiesce() {
 	e.freeErr = errors.Join(e.freeErr, e.policy.cache().Reclaim())
 }
 
-// settle serves exits from trap through safepoints, releases, bridges, and
-// calls; mark is Context.Budget at entry, and the entered activation
-// materializes as frame start. ok reports that the activation reached
-// TrapReturn; invalidate reports whether the code is invalidated; fault is a panic a
+// settle serves the exits of an activation entered or resumed with exited
+// true, through safepoints, releases, bridges, and calls; false means it
+// returned. mark is Context.Budget at entry, and the entered activation
+// materializes as frame start. ok reports that the activation returned;
+// invalidate reports whether the code is invalidated; fault is a panic a
 // call raised past its native caller, which the caller re-raises once native
 // code has returned.
 //
@@ -553,12 +539,12 @@ func (e *engine) quiesce() {
 // its refutation (judge); a fallback its price; a runtime exit its price,
 // charged to ledger before it is served. Either price invalidates the code
 // once its work no longer pays.
-func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *jit.Ledger, mark int64, start int, deopt func(*jit.Exit), refute func() bool) (ok, invalidate bool, fault any) {
+func (e *engine) settle(i *Interpreter, code *jit.Code, exited bool, ledger *jit.Ledger, mark int64, start int, deopt func(*jit.Exit), refute func() bool) (ok, invalidate bool, fault any) {
 	ctx := e.ctx
 	for {
 		ledger.Spend(mark - ctx.Budget)
 		mark = ctx.Budget
-		if trap == jit.TrapReturn {
+		if !exited {
 			return true, false, nil
 		}
 
@@ -591,7 +577,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			e.sync(i)
 			mark = ctx.Budget
 			e.policy.drain(i)
-			trap = jit.Resume(ctx)
+			exited = jit.Resume(ctx)
 		case jit.ExitRelease:
 
 			ledger.Charge(priceRelease)
@@ -599,7 +585,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 				i.heap.Dec(ref)
 			}
 			e.sync(i)
-			trap = jit.Resume(ctx)
+			exited = jit.Resume(ctx)
 		case jit.ExitBridge, jit.ExitBox:
 			// Charged before serving: a deopt after a bridge would run the op
 			// twice. A bridge the interpreter declines costs its fallback alone.
@@ -630,7 +616,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 				}
 				if served {
 					e.sync(i)
-					trap = jit.Resume(ctx)
+					exited = jit.Resume(ctx)
 					continue
 				}
 				class = jit.ClassTrap
@@ -664,7 +650,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, trap jit.Trap, ledger *j
 			}
 			e.sync(i)
 			mark = ctx.Budget
-			trap = jit.Resume(ctx)
+			exited = jit.Resume(ctx)
 		default:
 			deopt(exit)
 			return false, e.policy.account(i, exit, exit.Class, entered, code, ledger, refute), nil
@@ -976,7 +962,7 @@ func (e *engine) metricEntry(i *Interpreter, c *jit.Code) {
 	metric(i, metricEntries, 1, prof.Label{Key: "tier", Value: c.Tier.String()})
 }
 
-// finish closes an OSR activation after TrapReturn. Ordinary RETURN results are
+// finish closes an OSR activation after it returned. Ordinary RETURN results are
 // already at the frame base; module completion leaves results past locals and
 // advances IP past code so threaded dispatch completes.
 func (e *engine) finish(i *Interpreter, s *site, c *jit.Code) {

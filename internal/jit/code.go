@@ -20,7 +20,7 @@ type Code struct {
 	// instead of installing it into Context.Natives.
 	OSR  bool
 	Tier Tier
-	// Results is the value count a TrapReturn leaves: module code's own
+	// Results is the value count a return leaves: module code's own
 	// TermComplete carries it on the operand stack past the locals, since it
 	// has no Typ.Returns to read it from otherwise.
 	Results int
@@ -62,7 +62,7 @@ type Assembly struct {
 	// Sites are the native call sites by ascending Offset.
 	Sites []Site
 	Entry int
-	// Results is the value count a TrapReturn leaves: module code's own
+	// Results is the value count a return leaves: module code's own
 	// TermComplete carries it on the operand stack past the locals, since it
 	// has no Typ.Returns to read it from otherwise.
 	Results int

@@ -1112,7 +1112,7 @@ func vreg(id int32, t ssa.Type) asm.VReg {
 	}
 }
 
-// completion is the value count a TrapReturn from f's own TermComplete
+// completion is the value count a return from f's own TermComplete
 // leaves, 0 when f never completes (an ordinary function's RETURN count
 // comes from its own Typ.Returns instead).
 func completion(f *ssa.Function) int {
