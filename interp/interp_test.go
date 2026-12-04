@@ -13810,6 +13810,34 @@ func TestInterpreter_Run(t *testing.T) {
 			require.Equal(t, before-1, live(), "the closer is freed and the argument is not left live")
 		})
 
+		t.Run("rejects a VM function a swept finalizer calls before it touches the heap", func(t *testing.T) {
+			fn := types.NewFunctionBuilder(&types.FunctionType{}).Append(instr.MustNew(instr.RETURN)).MustBuild()
+			vm := interp.MustNew(program.New(nil), interp.WithHeap(2))
+			defer vm.Close()
+			registry := interp.NewRegistry()
+			closers := make([]*writerCloser, 40)
+			for idx := range closers {
+				closers[idx] = &writerCloser{vm: vm}
+				require.NoError(t, registry.Unmarshal(vm, fn, &closers[idx].call))
+				addr, err := vm.Alloc(closers[idx])
+				require.NoError(t, err)
+				closers[idx].refs = []types.Ref{types.Ref(addr)}
+				_, err = vm.Retain(addr)
+				require.NoError(t, err)
+				require.NoError(t, vm.Release(addr))
+			}
+
+			// Allocating to the heap's capacity sweeps the cycles.
+			for n := 0; closers[len(closers)-1].closed == 0 && n < 64; n++ {
+				_, err := vm.Alloc(types.I32(int32(n)))
+				require.NoError(t, err)
+			}
+			for _, closer := range closers {
+				require.Equal(t, 1, closer.closed)
+				require.ErrorIs(t, closer.called, interp.ErrHostCall)
+			}
+		})
+
 		t.Run("restores the host count when Close panics", func(t *testing.T) {
 			vm := interp.MustNew(program.New(nil, program.WithLocals(types.TypeAny()), program.WithGlobals(types.TypeI32())), interp.WithThreshold(-1))
 			defer vm.Close()
@@ -16729,6 +16757,369 @@ func TestInterpreter_Run(t *testing.T) {
 		want := compareHost(t, prog, hostRun{observe: func() []int { out := seen; seen = nil; return out }})
 		require.NoError(t, want.err)
 		require.Len(t, want.seen, 3*64)
+	})
+}
+
+func TestInterpreter_Invoke(t *testing.T) {
+	inc := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
+		instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+	echo := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}).Append(
+		instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.RETURN)).MustBuild()
+	drop := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}).Append(
+		instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN)).MustBuild()
+	div := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
+		instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_DIV_S), instr.MustNew(instr.RETURN)).MustBuild()
+	count := func(t *testing.T, i *interp.Interpreter, addr int) int {
+		t.Helper()
+		n, err := i.RefCount(addr)
+		require.NoError(t, err)
+		return n
+	}
+
+	t.Run("runs a function as the root of a Run outside Run", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		addr, err := i.Alloc(inc)
+		require.NoError(t, err)
+
+		for range 2 {
+			returns, err := i.Invoke(context.Background(), types.BoxRef(addr), types.BoxI32(41))
+			require.NoError(t, err)
+			require.Equal(t, []types.Boxed{types.BoxI32(42)}, returns)
+		}
+		require.Equal(t, 1, count(t, i, addr))
+	})
+
+	t.Run("keeps an inline i64 word inline in an any parameter", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		addr, err := i.Alloc(echo)
+		require.NoError(t, err)
+		length := i.HeapLen()
+
+		returns, err := i.Invoke(context.Background(), types.BoxRef(addr), types.BoxI64(5))
+		require.NoError(t, err)
+		require.Len(t, returns, 1)
+		require.Equal(t, types.KindI64, returns[0].Kind())
+		require.Equal(t, int64(5), returns[0].I64())
+		require.Equal(t, length, i.HeapLen())
+	})
+
+	t.Run("runs nested inside a host function and shows the result to the guest", func(t *testing.T) {
+		var before, after int
+		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+			func(vm *interp.Interpreter, params, results []types.Boxed) error {
+				before = count(t, vm, params[0].Ref())
+				returns, err := vm.Invoke(vm.Context(), params[0], types.BoxI32(41))
+				after = count(t, vm, params[0].Ref())
+				if err != nil {
+					return err
+				}
+				results[0] = returns[0]
+				return nil
+			})
+		i := interp.MustNew(program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+		}, program.WithConstants(inc, host)))
+		defer i.Close()
+
+		require.NoError(t, i.Run(context.Background()))
+		got, err := i.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(42), got)
+		require.Equal(t, before, after)
+	})
+
+	t.Run("takes params, borrows the function, and hands the returns to the caller", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		fn, err := i.Alloc(echo)
+		require.NoError(t, err)
+		text, err := i.Alloc(types.String("hi"))
+		require.NoError(t, err)
+		_, err = i.Retain(text)
+		require.NoError(t, err)
+
+		returns, err := i.Invoke(context.Background(), types.BoxRef(fn), types.BoxRef(text))
+		require.NoError(t, err)
+		require.Equal(t, 1, count(t, i, fn))
+		require.Equal(t, 2, count(t, i, text), "the caller's reference and the return's")
+		require.Equal(t, text, returns[0].Ref())
+		require.NoError(t, i.Release(text))
+		require.Equal(t, 1, count(t, i, text))
+
+		dropFn, err := i.Alloc(drop)
+		require.NoError(t, err)
+		_, err = i.Retain(text)
+		require.NoError(t, err)
+		_, err = i.Invoke(context.Background(), types.BoxRef(dropFn), types.BoxRef(text))
+		require.NoError(t, err)
+		require.Equal(t, 1, count(t, i, text), "the callee's frame released the param")
+	})
+
+	t.Run("refuses a non-callable function with a type mismatch and releases params", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		note, err := i.Alloc(types.String("no"))
+		require.NoError(t, err)
+
+		for name, val := range map[string]types.Boxed{"scalar": types.BoxI32(1), "heap value": types.BoxRef(note)} {
+			text, err := i.Alloc(types.String("hi"))
+			require.NoError(t, err)
+			_, err = i.Invoke(context.Background(), val, types.BoxRef(text))
+			require.ErrorIs(t, err, interp.ErrTypeMismatch, name)
+			_, err = i.Load(text)
+			require.ErrorIs(t, err, interp.ErrSegmentationFault, name)
+		}
+		require.Equal(t, 1, count(t, i, note))
+	})
+
+	t.Run("refuses a call during Run outside a host function as busy and releases params", func(t *testing.T) {
+		var busy error
+		var text, fn int
+		i := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.NOP)}), interp.WithTick(1), interp.WithHook(func(vm *interp.Interpreter) error {
+			var err error
+			if text, err = vm.Alloc(types.String("hi")); err != nil {
+				return err
+			}
+			_, busy = vm.Invoke(context.Background(), types.BoxRef(fn), types.BoxRef(text))
+			return nil
+		}))
+		defer i.Close()
+		var err error
+		fn, err = i.Alloc(drop)
+		require.NoError(t, err)
+
+		require.NoError(t, i.Run(context.Background()))
+		require.ErrorIs(t, busy, interp.ErrInterpreterBusy)
+		_, err = i.Load(text)
+		require.ErrorIs(t, err, interp.ErrSegmentationFault)
+		require.Equal(t, 1, count(t, i, fn))
+	})
+
+	t.Run("refuses a nested call when frames are exhausted and releases params", func(t *testing.T) {
+		var refused error
+		var text, before, after int
+		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+			func(vm *interp.Interpreter, params, results []types.Boxed) error {
+				var err error
+				if text, err = vm.Alloc(types.String("hi")); err != nil {
+					return err
+				}
+				before = count(t, vm, params[0].Ref())
+				_, refused = vm.Invoke(vm.Context(), params[0], types.BoxRef(text))
+				after = count(t, vm, params[0].Ref())
+				results[0] = types.BoxI32(1)
+				return nil
+			})
+		fill := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
+		i := interp.MustNew(program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
+		}, program.WithConstants(fill, drop, host)), interp.WithFrame(2))
+		defer i.Close()
+
+		require.NoError(t, i.Run(context.Background()))
+		require.ErrorIs(t, refused, interp.ErrFrameOverflow)
+		require.Equal(t, before, after)
+		_, err := i.Load(text)
+		require.ErrorIs(t, err, interp.ErrSegmentationFault)
+	})
+
+	t.Run("returns the error Run would for a trapping callee and stays usable", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		fn, err := i.Alloc(div)
+		require.NoError(t, err)
+		ok, err := i.Alloc(inc)
+		require.NoError(t, err)
+
+		_, got := i.Invoke(context.Background(), types.BoxRef(fn), types.BoxI32(0))
+		require.ErrorIs(t, got, interp.ErrDivideByZero)
+		require.Equal(t, 0, i.Len())
+
+		returns, err := i.Invoke(context.Background(), types.BoxRef(ok), types.BoxI32(1))
+		require.NoError(t, err)
+		require.Equal(t, []types.Boxed{types.BoxI32(2)}, returns)
+
+		want := interp.MustNew(program.New([]instr.Instruction{
+			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
+		}, program.WithConstants(div)))
+		defer want.Close()
+		wantErr := want.Run(context.Background())
+		require.ErrorIs(t, wantErr, interp.ErrDivideByZero)
+		var gotTrap, wantTrap *interp.RuntimeError
+		require.ErrorAs(t, got, &gotTrap)
+		require.ErrorAs(t, wantErr, &wantTrap)
+		require.Equal(t, wantTrap.Err.Error(), gotTrap.Err.Error())
+		require.NotEmpty(t, gotTrap.Frames)
+		require.Equal(t, wantTrap.Frames[0], gotTrap.Frames[0], "the innermost frame; the outer one is the caller's")
+	})
+
+	t.Run("refuses a call from a finalizer as a host call and releases params", func(t *testing.T) {
+		vm := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.REF_NULL), instr.MustNew(instr.GLOBAL_SET, 0)},
+			program.WithGlobals(types.TypeAny())), interp.WithThreshold(-1))
+		defer vm.Close()
+		fn, err := vm.Alloc(drop)
+		require.NoError(t, err)
+		var text int
+		closer := &writerCloser{vm: vm}
+		closer.call = func() error {
+			var err error
+			if text, err = vm.Alloc(types.String("hi")); err != nil {
+				return err
+			}
+			_, err = vm.Invoke(context.Background(), types.BoxRef(fn), types.BoxRef(text))
+			return err
+		}
+		addr, err := vm.Alloc(closer)
+		require.NoError(t, err)
+		require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+
+		require.NoError(t, vm.Run(context.Background()))
+		require.Equal(t, 1, closer.closed)
+		require.ErrorIs(t, closer.called, interp.ErrHostCall)
+		_, err = vm.Load(text)
+		require.ErrorIs(t, err, interp.ErrSegmentationFault)
+		require.Equal(t, 1, count(t, vm, fn))
+	})
+
+	t.Run("refuses a call that does not fit the stack and releases params", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil), interp.WithStack(2))
+		defer i.Close()
+		fn, err := i.Alloc(drop)
+		require.NoError(t, err)
+		text, err := i.Alloc(types.String("hi"))
+		require.NoError(t, err)
+
+		_, err = i.Invoke(context.Background(), types.BoxRef(fn), types.BoxRef(text), types.BoxI32(1))
+		require.ErrorIs(t, err, interp.ErrStackOverflow)
+		require.Equal(t, 1, count(t, i, fn))
+		_, err = i.Load(text)
+		require.ErrorIs(t, err, interp.ErrSegmentationFault)
+		require.Equal(t, 0, i.Len())
+	})
+
+	t.Run("stops at a canceled context at the root and nested", func(t *testing.T) {
+		spin := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
+			instr.MustNew(instr.NOP), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN)).MustBuild()
+		canceled, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		root := interp.MustNew(program.New(nil), interp.WithTick(1))
+		defer root.Close()
+		addr, err := root.Alloc(spin)
+		require.NoError(t, err)
+		_, err = root.Invoke(canceled, types.BoxRef(addr))
+		require.ErrorIs(t, err, context.Canceled)
+		require.Equal(t, 0, root.Len())
+
+		var nested error
+		var before, after int
+		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+			func(vm *interp.Interpreter, params, results []types.Boxed) error {
+				before = vm.Len()
+				_, nested = vm.Invoke(canceled, params[0])
+				after = vm.Len()
+				results[0] = types.BoxI32(1)
+				return nil
+			})
+		i := interp.MustNew(program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+		}, program.WithConstants(spin, host)), interp.WithTick(1))
+		defer i.Close()
+
+		require.NoError(t, i.Run(context.Background()))
+		require.ErrorIs(t, nested, context.Canceled)
+		require.Equal(t, before, after)
+	})
+
+	t.Run("leaves the caller's spare capacity untouched", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		addr, err := i.Alloc(inc)
+		require.NoError(t, err)
+		params := []types.Boxed{types.BoxI32(1), types.BoxI32(99)}
+
+		returns, err := i.Invoke(context.Background(), types.BoxRef(addr), params[:1]...)
+		require.NoError(t, err)
+		require.Equal(t, []types.Boxed{types.BoxI32(2)}, returns)
+		require.Equal(t, types.BoxI32(99), params[1])
+	})
+
+	t.Run("runs a host function as the root", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		host, err := i.Alloc(interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
+			func(_ *interp.Interpreter, params, results []types.Boxed) error {
+				results[0] = types.BoxI32(params[0].I32() + 1)
+				return nil
+			}))
+		require.NoError(t, err)
+
+		returns, err := i.Invoke(context.Background(), types.BoxRef(host), types.BoxI32(41))
+		require.NoError(t, err)
+		require.Equal(t, []types.Boxed{types.BoxI32(42)}, returns)
+	})
+
+	t.Run("lets a nil root context host a nested call", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		fn, err := i.Alloc(inc)
+		require.NoError(t, err)
+		host, err := i.Alloc(interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+			func(vm *interp.Interpreter, _, results []types.Boxed) error {
+				returns, err := vm.Invoke(vm.Context(), types.BoxRef(fn), types.BoxI32(41))
+				if err != nil {
+					return err
+				}
+				results[0] = returns[0]
+				return nil
+			}))
+		require.NoError(t, err)
+
+		//nolint:staticcheck // a nil context is the case under test
+		returns, err := i.Invoke(nil, types.BoxRef(host))
+		require.NoError(t, err)
+		require.Equal(t, []types.Boxed{types.BoxI32(42)}, returns)
+	})
+
+	t.Run("runs nested inside a host function called from native code", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const n = 2000
+		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+			func(vm *interp.Interpreter, params, results []types.Boxed) error {
+				returns, err := vm.Invoke(vm.Context(), params[0], types.BoxI32(1))
+				if err != nil {
+					return err
+				}
+				results[0] = returns[0]
+				return nil
+			})
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		profiler := prof.New()
+		i := interp.MustNew(program.New(code, program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithConstants(inc, host)),
+			interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer i.Close()
+
+		poll(t, func() bool {
+			i.Reset()
+			require.NoError(t, i.Run(context.Background()))
+			got, err := i.Pop()
+			require.NoError(t, err)
+			require.Equal(t, types.I32(2*n), got)
+			i.Flush()
+			return nativeEntries(profiler) > 0
+		})
 	})
 }
 

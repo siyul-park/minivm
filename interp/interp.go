@@ -157,6 +157,12 @@ const (
 // minHints is the fewest owner hints own keeps before it trims.
 const minHints = 64
 
+// calls is the code of a CALL over operands already on the stack. It is built
+// once with a throwaway threader at package initialization: threaded[instr.CALL]
+// is set by its composite literal, the init that follows fills only nil
+// entries, and the handler reads nothing of the threader.
+var calls = []func(*Interpreter){threaded[instr.CALL](&threader{})}
+
 // WithHook installs an execution hook.
 func WithHook(fn func(*Interpreter) error) Option {
 	return func(o *option) { o.hook = fn }
@@ -270,6 +276,21 @@ func (i *Interpreter) Run(ctx context.Context) (err error) {
 		}
 		return err
 	}
+}
+
+// Invoke calls fn with params. fn is borrowed; params are taken: a call it
+// starts releases them with the stack, a refused one releases them here. The
+// caller releases the returns. Outside Run it runs fn as the root of a Run;
+// inside a host function it runs nested.
+func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params ...types.Boxed) ([]types.Boxed, error) {
+	if _, ok := i.callable(fn); !ok {
+		for _, param := range params {
+			i.heap.Release(param)
+		}
+		return nil, ErrTypeMismatch
+	}
+	i.heap.Inc(fn.Ref(), 1)
+	return i.enter(ctx, calls, append(params[:len(params):len(params)], fn))
 }
 
 // Context returns the current execution context.
@@ -797,20 +818,20 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 	return i, nil
 }
 
-// invoke calls val with params. Outside Run it runs val as the root of a Run;
-// inside a running host function it runs val nested on the same interpreter.
-// Inside a finalizer it is ErrHostCall, since VM code may write a global, and
-// any other call during Run is ErrInterpreterBusy.
+// enter runs code over operands pushed on the stack. Inside a running host
+// function it runs nested on the same interpreter; outside Run it runs as the
+// root of a Run. Inside a finalizer it is ErrHostCall, since VM code may write a
+// global, and any other call during Run is ErrInterpreterBusy.
 //
-// invoke takes params: a call it starts releases them with the stack, and a
-// refused one releases them here, so the caller hands them over and releases
-// nothing itself.
-func (i *Interpreter) invoke(ctx context.Context, val types.Value, params []types.Boxed) (returns []types.Boxed, err error) {
+// enter takes operands: a call it starts releases them with the stack, and a
+// refused one releases them here.
+func (i *Interpreter) enter(ctx context.Context, code []func(*Interpreter), operands []types.Boxed) (returns []types.Boxed, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	nested := i.ctx != nil
-	target, found := i.callable(val)
 	base := i.sp
 
-	var addr int
 	switch {
 	case i.closing > 0:
 		err = ErrHostCall
@@ -818,36 +839,20 @@ func (i *Interpreter) invoke(ctx context.Context, val types.Value, params []type
 		err = ErrInterpreterBusy
 	case nested && i.fp == len(i.frames):
 		err = ErrFrameOverflow
-	case !found:
-		err = ErrTypeMismatch
-	case base+len(params)+1 > len(i.stack):
+	case base+len(operands) > len(i.stack):
 		err = ErrStackOverflow
-	default:
-		// Take a reference to the heap address val already names or target
-		// already owns, else to a new one.
-		if boxed, ok := val.(types.Boxed); ok {
-			addr = boxed.Ref()
-			i.heap.Inc(addr, 1)
-		} else if addr = i.owner(target); addr >= 0 {
-			i.heap.Inc(addr, 1)
-		} else {
-			addr, err = i.Alloc(target)
-		}
 	}
 	if err != nil {
-		for _, param := range params {
-			i.heap.Release(param)
+		for _, operand := range operands {
+			i.heap.Release(operand)
 		}
 		return nil, err
 	}
 
-	copy(i.stack[base:], params)
-	i.stack[base+len(params)] = types.BoxRef(addr)
-	i.sp = base + len(params) + 1
-
-	call := []func(*Interpreter){threaded[instr.CALL](&threader{})}
+	copy(i.stack[base:], operands)
+	i.sp = base + len(operands)
 	if nested {
-		return i.nest(ctx, base, call)
+		return i.nest(ctx, base, code)
 	}
 
 	saved := *i.fr
@@ -866,7 +871,7 @@ func (i *Interpreter) invoke(ctx context.Context, val types.Value, params []type
 		*i.fr = saved
 	}()
 
-	i.fr.code = call
+	i.fr.code = code
 	i.fr.ip = 0
 	if err = i.Run(ctx); err != nil {
 		return nil, err
@@ -875,16 +880,13 @@ func (i *Interpreter) invoke(ctx context.Context, val types.Value, params []type
 	return returns, nil
 }
 
-// nest runs the CALL over the callee and params pushed at base on a synthetic
-// frame above the running one. The floor keeps handler search and the
+// nest runs code over the operands pushed at base on a synthetic frame above
+// the running one. The floor keeps handler search and the
 // dispatch recover inside the call, so a fault comes back as err and the
 // interpreter returns to the state the host function saw.
-func (i *Interpreter) nest(ctx context.Context, base int, call []func(*Interpreter)) (returns []types.Boxed, err error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpreter)) (returns []types.Boxed, err error) {
 	fr, fp, floor, hosts, outer, done, saved := i.fr, i.fp, i.floor, i.hosts, i.ctx, i.done, i.frames[i.fp]
-	i.frames[fp] = frame{addr: fr.addr, code: call, bp: base}
+	i.frames[fp] = frame{addr: fr.addr, code: code, bp: base}
 	i.fr, i.fp, i.floor, i.hosts = &i.frames[fp], fp+1, fp+1, 0
 	i.ctx, i.done = ctx, ctx.Done()
 

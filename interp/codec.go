@@ -528,6 +528,12 @@ func (r *Registry) unmarshalFunc(t reflect.Type, fn *types.FunctionType) Unmarsh
 				return out
 			}
 
+			// A finalizer may not touch the heap, and encoding a param or taking
+			// the callee a reference would, so refuse before either.
+			if d.interp.closing > 0 {
+				return fail(ErrHostCall)
+			}
+
 			ctx := context.Background()
 			enc := &Encoder{interp: d.interp, registry: d.registry}
 			params := make([]types.Boxed, 0, len(fn.Params))
@@ -547,7 +553,26 @@ func (r *Registry) unmarshalFunc(t reflect.Type, fn *types.FunctionType) Unmarsh
 				params = append(params, boxed)
 			}
 
-			returns, err := d.interp.invoke(ctx, val, params)
+			// Invoke borrows the callee, so a callee val does not already name
+			// gets a reference of its own for the call.
+			fn, owned := types.Boxed(0), false
+			if boxed, ok := val.(types.Boxed); ok {
+				fn = boxed
+			} else if addr := d.interp.owner(target); addr >= 0 {
+				d.interp.heap.Inc(addr, 1)
+				fn, owned = types.BoxRef(addr), true
+			} else if addr, err := d.interp.Alloc(target); err == nil {
+				fn, owned = types.BoxRef(addr), true
+			} else {
+				for _, param := range params {
+					d.interp.heap.Release(param)
+				}
+				return fail(err)
+			}
+			returns, err := d.interp.Invoke(ctx, fn, params...)
+			if owned {
+				d.interp.heap.Release(fn)
+			}
 			if err != nil {
 				return fail(err)
 			}
