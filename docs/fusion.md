@@ -95,7 +95,7 @@ Threaded fusion remains in the interpreter. Native code consumes the resulting b
 
 An opcode change `MUST` use one `lowerers` entry. Patterns `MAY` select sequences and compile-time guards but `MUST NOT` add runtime pattern objects, callbacks, synthetic opcodes, code strings, or target logic.
 
-A fused source `MAY` borrow a ref only while the sequence fully consumes it. Borrowed refs `MUST NOT` cross stack, frame, global/upvalue, call, yield, or control-flow boundaries. `REF_NULL` `MAY` omit balanced ownership work; `DUP` `MAY` omit temporary ownership when locally consumed.
+A fused source `MAY` borrow a ref only while the sequence fully consumes it. Borrowed refs `MUST NOT` cross stack, frame, global/upvalue, call, suspend, or control-flow boundaries. `REF_NULL` `MAY` omit balanced ownership work; `DUP` `MAY` omit temporary ownership when locally consumed.
 
 ## Related
 

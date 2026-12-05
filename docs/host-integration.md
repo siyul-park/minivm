@@ -11,7 +11,7 @@ Use the first layer that fits; descend only for the stated need.
 | Order | Layer | APIs | Use |
 |---|---|---|---|
 | 1 | Codec | `Registry`, `Interpreter.Marshal`, `Interpreter.Unmarshal` | Go values and funcs in either direction; the default path |
-| 2 | Host function | `HostFunction`, `NewHostFunction`, `Interpreter.Invoke`, `Interpreter.Resume`, `types.Boxed` | hot paths and calls that need no conversion |
+| 2 | Host function | `HostFunction`, `NewHostFunction`, `Continuation`, `NewContinuation`, `Interpreter.Invoke`, `Interpreter.Resume`, `types.Boxed` | hot paths, calls that need no conversion, and a Go body the guest resumes and suspends |
 | 3 | Manual refs | `Alloc`, `Retain`, `Release`, `Load`, `Store` | holding refs across calls |
 
 Runnable examples for each layer are in `interp/example_test.go`.
@@ -69,6 +69,8 @@ An unmarshalled Go func returns a failed call as its trailing `error`. A func ty
 | `PopBoxed` | transfers the stack ref to the caller |
 | `SetGlobal` / `SetLocal` | transfer a different ref to the slot and release the replaced ref; `SetLocal` inside a host function or a finalizer is `ErrHostCall`, since the optimizer assumes only a call writes a caller local, and `SetGlobal` inside a finalizer is too |
 | `Global` / `Local` / `Const` | borrow; the slot keeps its ref |
+| `Continuation.Fn` params | borrowed for the call; `Fn` `MUST NOT` retain the slice |
+| `Continuation.Fn` results | the VM scratch it receives with length zero; `Fn` appends and returns the grown slice, each `KindRef` word one owned ref of its own, transferred to the resumer as a `HostFunction` result is; a non-nil error, a panic, or a count of values the type or tag does not take ends the continuation |
 | `Invoke` | borrows `fn`; transfers `params`, released with the stack or on refusal; transfers the returns to the caller |
 | `Resume` | transfers `cont` and `args`, released with the stack or on refusal; transfers the values to the caller, a suspension's continuation included, under `cont`'s reference unless another one is left (one-shot) |
 
@@ -95,6 +97,21 @@ func(vm *interp.Interpreter, params, results []types.Boxed) error
 A value's `Close` (`io.Closer`) runs when the VM frees the value, from an instruction that releases, such as a dropped global or array element, from `Reset`, or from a collection, and so can run in the middle of such an instruction. It runs as host code: `SetLocal` inside it is `ErrHostCall`, as in a host function, and so are `SetGlobal` and a call of a VM function, which a host function may make. The optimizer keeps locals and globals across a release, so `Close` `MUST NOT` write them. A panic in `Close` leaves the interpreter's host state as it was.
 
 A non-nil error ends the call and is raised as a VM trap with code `TrapCodeHostError`. A guest `try` region covering the call catches it as an `Error` value whose `Frames` are those an uncaught error would report. An uncaught error ends `Run` with a `*RuntimeError` that wraps it, so `errors.Is` finds the host error.
+
+## Host Continuations
+
+`Continuation` is a one-shot resumable computation whose body is Go; `NewContinuation(typ, fn)` constructs it, `Typ` is its function type, and a guest resumes it with `RESUME` as it resumes a `CONT_NEW` continuation. The built-in `MAP_ITER`, `ARRAY_ITER`, and `STRING_ITER` walkers are `Fn` bodies.
+
+```go
+func(vm *interp.Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error)
+```
+
+| Call | `params` | Return |
+|---|---|---|
+| first resume | the params of `Typ` | `tag == nil`: `Typ`'s returns, the continuation ends |
+| later resume | the returns of the tag the previous call suspended with | `tag != nil`: the tag's params, the continuation suspends |
+
+A suspension propagates past a `RESUME` without a clause for its tag, as for a guest body.
 
 ## Guest Calls
 

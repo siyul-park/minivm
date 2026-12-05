@@ -101,7 +101,7 @@ One wake (analysis, the first compiles, their garbage) costs ~0.3–0.6 ms of in
 
 | Cannot translate | Result |
 |---|---|
-| a read of any kind (`error.get`); an array, struct or map operation of no declared type; a count not constant; a `CALL` or `CLOSURE_NEW` it cannot resolve; `RESUME`; an operand of the wrong kind | ends its span in a fallback `exit` at that instruction, with the state before it; nothing after it in the span is translated |
+| a read of any kind (`error.get`); an array, struct or map operation of no declared type; a count not constant; a `CALL` or `CLOSURE_NEW` it cannot resolve; an operand of the wrong kind | ends its span in a fallback `exit` at that instruction, with the state before it; nothing after it in the span is translated |
 | a unit that does no native work before a fallback: no path returns, completes, calls, or takes a back edge, the work units a ledger credits, and every exit it reaches is a fallback, so nothing could pay for them | declines the unit, `ErrUnsupported` |
 | a loop whose every path from its header back to it ends in a fallback | declines the unit: each entry would carry the loop to its first fallback and leave the rest to a materialized frame, which runs unfused threaded code without observers, slower than the fused code the declined unit keeps; a deopt exit does not cut a loop, since its feedback lets a recompile run past it |
 | a join or edge that cannot merge | declines the unit |
@@ -137,7 +137,7 @@ A function with captures runs natively only through its closure:
 | OSR | declines unless the frame holds its captures |
 | Native call | lowering rejects a direct call of it |
 
-A static `RETURN_CALL` loops, as threaded frame reuse does, when its callee can share the frame; the unit then translates the callee's spans with the root's, and the loop jumps to the callee's first span. A callee joins the translation as a member (at most 4 functions, the root included) when it is a constant plain function with code, no captures or handlers, not a coroutine body (its code contains `YIELD`), the root's `Declared()` slots and `Returns`, and a call that has every argument on the stack and no `i64` slot. A self tail call is the one-member translation. Any other `RETURN_CALL` ends in a fallback exit.
+A static `RETURN_CALL` loops, as threaded frame reuse does, when its callee can share the frame; the unit then translates the callee's spans with the root's, and the loop jumps to the callee's first span. A callee joins the translation as a member (at most 4 functions, the root included) when it is a constant plain function with code, no captures or handlers, not a body that suspends or resumes, the root's `Declared()` slots and `Returns`, and a call that has every argument on the stack and no `i64` slot. A self tail call is the one-member translation. Any other `RETURN_CALL` ends in a fallback exit.
 
 | Membership rule | Contract |
 |---|---|
@@ -178,7 +178,7 @@ A reference parameter its function never writes (`transform.Borrows`) is borrowe
 | `ExitBridge` | an `exec`, a modelled operation the machine declines, or a native slow path of an operation the machine lowers | yes, unless denied or its handler traps |
 | `ExitSafepoint` | loop header or native call when `Budget` is spent | yes, unless its tick runs threaded (Ticks) |
 | `ExitRelease` | dropping a last reference | yes |
-| `ExitCall` | `CALL` that cannot run natively, or a generic one (its callee a function, closure, or host function) | yes, unless the callee is a coroutine function, does not fit the stack, has another signature than a generic call's, or leaves by a trap, throw, or cancellation |
+| `ExitCall` | `CALL` that cannot run natively, or a generic one (its callee a function, closure, or host function) | yes, unless the callee does not fit the stack, has another signature than a generic call's, or leaves by a trap, throw, or cancellation |
 | `ExitBox` | a wide (> 49-bit) i64 at a store, slot return, call argument, `complete` terminator, or `box`; the box pass boxes each raw i64 result at its own state before `return` and `complete` | yes |
 
 A deopt stub sits out of line after the next terminator that does not fall through, so the values its map names stay live only that far. Safepoint, release, box, call, and native slow-path bridge stubs follow the body; `exec` and declined-operation bridges and an `exit` terminator exit inline.
@@ -188,7 +188,7 @@ A deopt stub sits out of line after the next terminator that does not fall throu
 | Exit | Resume rule |
 |---|---|
 | Callout | A bridge of `STRING_CONCAT`, `STRING_NEW_UTF32`, `STRING_ENCODE_UTF32`, `ARRAY_NEW_DEFAULT`, `STRUCT_NEW_DEFAULT`, `ARRAY_SLICE`, `MAP_NEW_DEFAULT`, `REF_TEST` or `REF_CAST` is served by `engine.callout`: the op's own `Interpreter` helper (the one its threaded handler calls; for `REF_TEST` and `REF_CAST`, `testCallout` and `castCallout`, which `internal/codegen` renders in `interp/threaded.go` from the fragments of those handlers, so one template owns each test and cast rule) computes the result word from the operand words, an allocating one adds the object to the heap itself, and the word reaches native code through `Context.Results`; no scratch frame, operand retain, or handler run. The helper writes no operand count, so a panic (heap exhaustion, the op's own fault) deopts as a trap with every count unchanged and threaded code reports it. A `STRUCT_NEW_DEFAULT` or `ARRAY_NEW_DEFAULT` callout also fills the type's bin (Reserve). |
-| Bridge | `engine.bridge` runs the op's threaded handler once in Go, then native resumes, for every op `bridgeable` admits. It denies a control transfer (the op writes `Branch`), `ARRAY_NEW` (its declared two-operand arity does not cover the `1+count` it pops), and `MAP_KEYS` (it allocates every key before the result array); their bridges deopt. An op with a host-view operand deopts before its handler runs: a view runs `Registry` conversions, which are host code. |
+| Bridge | `engine.bridge` runs the op's threaded handler once in Go, then native resumes, for every op `bridgeable` admits. It denies a control transfer (the op writes `Branch`) and `ARRAY_NEW` (its declared two-operand arity does not cover the `1+count` it pops); their bridges deopt. An op with a host-view operand deopts before its handler runs: a view runs `Registry` conversions, which are host code. |
 | Release | The stub stores the last ref in `Context.Results[0]`; interpreter owns reclamation, then native resumes. |
 | Box | The stub stores the wide i64 in `Context.Results[0]`; interpreter boxes it there in place, then native resumes and loads the ref. |
 | Trap | A bridge whose handler panics restores each heap operand to the count it saved before the attempt, then deopts; threaded code runs the op again and reports its trap. The declined attempt leaves only heap and count storage growth, stack slots above the frame, and the scratch frame changed: no admitted handler writes heap contents, allocates, or retains anything but its operands before its last panic point. A box trap deopts the same way. |
@@ -241,7 +241,7 @@ A batch is stored so native code takes its lowest address first, so a single-typ
 | release | runtime | `priceRelease` |
 | served `ExitCall` | runtime | `priceCall`; nothing while the callee has no code but may still compile (`pending`), which a host function never does |
 | `ExitDeopt` with `ClassTrap`; a bridge or box whose handler panicked; a denied control-transfer bridge (`THROW`, `UNREACHABLE`); a cancelled safepoint; a safepoint whose tick runs threaded; an `ExitCall` under a hook; a trap, throw, or cancellation in a served call's callee | trap | none |
-| `ExitDeopt` with `ClassFallback` (`exit` at an instruction the translator declines or at a `RETURN_CALL` to a function outside the translation's members, `ssa.Terminator.Fallback`); a bridge the interpreter declines without running (`ARRAY_NEW`, `MAP_KEYS`, a host-view operand, no free frame); an `ExitCall` not served (a coroutine callee, no room, another signature than a generic call's) | fallback | `priceFallback`; nothing is refuted or recorded |
+| `ExitDeopt` with `ClassFallback` (`exit` at an instruction the translator declines or at a `RETURN_CALL` to a function outside the translation's members, `ssa.Terminator.Fallback`); a bridge the interpreter declines without running (`ARRAY_NEW`, a host-view operand, no free frame); an `ExitCall` not served (no room, another signature than a generic call's) | fallback | `priceFallback`; nothing is refuted or recorded |
 | `ExitDeopt` with `ClassDeopt` (guards, `exit` at a cold dynamic `CALL`) | deopt | refutation |
 
 | Rule | Contract |
@@ -312,7 +312,7 @@ Entry reuses the current frame (`FB = bp`, `Context.Level` = `engine.depth`); ex
 - i64 results use X0/X1 only for one or two results; wider result sets stay boxed.
 - A wide (>49-bit) i64 takes `ExitBox` at the sites listed in Exits above.
 - Container lowering requires `guard.shape`; null or mismatched representation deopts.
-- Bridges resume except the denied ops in Exits (above). The `ExitDeopt` of a `RETURN_CALL` to a non-member does not resume, and neither does an `ExitCall` to a coroutine function. A `RESUME` is a fallback exit. A coroutine body (its code contains `YIELD`) is never translated: threaded `CALL` tries the native hook before it makes the coroutine handle, so compiled code would run the body as a plain call and hand its caller results where a handle belongs.
+- Bridges resume except the denied ops in Exits (above). The `ExitDeopt` of a `RETURN_CALL` to a non-member does not resume. A body that contains `SUSPEND`, `RESUME`, or `RESUME_THROW` is never translated, so a suspension always starts in threaded code.
 - A catch block never runs natively: the interpreter runs it after the deopt.
 - A host callee is recorded as its signature alone, never as a function address, so a dynamic `CALL` site of a host function stays generic and is served through `engine.reenter`; the callee is never compiled or speculated.
 - A hoisted `guard.shape` deopts at its loop header's state, an offset no op guards: its refutation falls back to the `tolerance` count instead of a generic site.

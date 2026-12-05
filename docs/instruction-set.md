@@ -396,7 +396,8 @@ Threaded fusion rules are owned by `fusion.md`.
 ## Related
 
 - `docs/guides/add-opcode.md` — checklist for adding or changing an opcode
-- `docs/guides/lower-exceptions.md` — lowering exceptions and generators onto these opcodes
+- `docs/guides/lower-exceptions.md` — lowering exceptions onto these opcodes
+- `docs/guides/lower-continuations.md` — lowering generators, iteration, schedulers, and cancellation onto these opcodes
 - `docs/verification.md` — static validation and stack rules
 - `docs/value-representation.md` — kinds, boxed layout, and boolean representation
 - `docs/jit-internals.md` — native tier status, lowering, and runtime contracts
