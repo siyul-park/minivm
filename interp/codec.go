@@ -7,6 +7,7 @@ import (
 	"math"
 	"reflect"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -386,7 +387,11 @@ func (r *Registry) structure(p *conversion, seen map[reflect.Type]*conversion) e
 		}
 		p.vm = fn
 		p.value = marshalFunc(t, fn)
-		p.set = r.unmarshalFunc(t, fn)
+		if t.PkgPath() == "iter" && strings.HasPrefix(t.Name(), "Seq[") {
+			p.set = r.unmarshalSeq(t, t.In(0).In(0))
+		} else {
+			p.set = r.unmarshalFunc(t, fn)
+		}
 		return nil
 
 	case reflect.Array, reflect.Slice:
@@ -528,6 +533,12 @@ func (r *Registry) unmarshalFunc(t reflect.Type, fn *types.FunctionType) Unmarsh
 				return out
 			}
 
+			// A finalizer may not touch the heap, and encoding a param or taking
+			// the callee a reference would, so refuse before either.
+			if d.interp.closing > 0 {
+				return fail(ErrHostCall)
+			}
+
 			ctx := context.Background()
 			enc := &Encoder{interp: d.interp, registry: d.registry}
 			params := make([]types.Boxed, 0, len(fn.Params))
@@ -547,7 +558,26 @@ func (r *Registry) unmarshalFunc(t reflect.Type, fn *types.FunctionType) Unmarsh
 				params = append(params, boxed)
 			}
 
-			returns, err := d.interp.invoke(ctx, val, params)
+			// Invoke borrows the callee, so a callee val does not already name
+			// gets a reference of its own for the call.
+			callee, owned := types.Boxed(0), false
+			if boxed, ok := val.(types.Boxed); ok {
+				callee = boxed
+			} else if addr := d.interp.owner(target); addr >= 0 {
+				d.interp.heap.Inc(addr, 1)
+				callee, owned = types.BoxRef(addr), true
+			} else if addr, err := d.interp.Alloc(target); err == nil {
+				callee, owned = types.BoxRef(addr), true
+			} else {
+				for _, param := range params {
+					d.interp.heap.Release(param)
+				}
+				return fail(err)
+			}
+			returns, err := d.interp.Invoke(ctx, callee, params...)
+			if owned {
+				d.interp.heap.Release(callee)
+			}
 			if err != nil {
 				return fail(err)
 			}
@@ -566,6 +596,66 @@ func (r *Registry) unmarshalFunc(t reflect.Type, fn *types.FunctionType) Unmarsh
 			return out
 		})
 		reflect.NewAt(t, p).Elem().Set(call)
+		return nil
+	}
+}
+
+// unmarshalSeq binds a t of iter.Seq[elem] to the coroutine or iterator val
+// names, which the Go func borrows for as long as the handle lives. It yields
+// the handle's current value while the handle is not done and resumes it only
+// when the loop asks for the next one, as a guest loop of CORO_DONE,
+// CORO_VALUE, and RESUME does, so breaking out leaves the next value to a later
+// Resume. A failed resume or decode panics, since a Seq has no error result to
+// carry it.
+func (r *Registry) unmarshalSeq(t, elem reflect.Type) UnmarshalerFunc {
+	return func(d *Decoder, val types.Value, p unsafe.Pointer) error {
+		vm := d.interp
+		loaded, addr := vm.resolve(val)
+		if addr < 0 {
+			addr = vm.owner(loaded)
+		}
+		switch loaded.(type) {
+		case *coroutine, types.Iterator:
+		default:
+			addr = -1
+		}
+		if addr < 0 {
+			return fmt.Errorf("%w: source=%T target=%s", ErrTypeMismatch, val, t)
+		}
+		handle := types.BoxRef(addr)
+		seq := reflect.MakeFunc(t, func(in []reflect.Value) []reflect.Value {
+			// The loop runs inside the Run it was started from, if any, so that
+			// Run's cancellation reaches every step.
+			ctx := vm.Context()
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			if vm.heap.Alive(addr) {
+				if co, ok := vm.heap.At(addr).(*coroutine); ok && co.running {
+					panic(fmt.Errorf("iter: %w", ErrCoroutineRunning))
+				}
+			}
+			item := reflect.New(elem)
+			value, done, err := vm.drive(ctx, peeks, []types.Boxed{handle})
+			for err == nil && !done {
+				item.Elem().SetZero()
+				err = r.Unmarshal(vm, value, item.Interface())
+				vm.heap.Release(value)
+				if err != nil {
+					break
+				}
+				if !in[0].Call([]reflect.Value{item.Elem()})[0].Bool() {
+					return nil
+				}
+				value, done, err = vm.Resume(ctx, handle, types.BoxedNull)
+			}
+			if err != nil {
+				panic(fmt.Errorf("iter: %w", err))
+			}
+			vm.heap.Release(value)
+			return nil
+		})
+		reflect.NewAt(t, p).Elem().Set(seq)
 		return nil
 	}
 }

@@ -3,8 +3,10 @@ package interp_test
 import (
 	"context"
 	"errors"
+	"iter"
 	"math"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -276,6 +278,39 @@ func TestRegistry_Marshal(t *testing.T) {
 			require.Equal(t, tt.want, value, tt.name)
 			require.NoError(t, i.Close())
 		}
+	})
+
+	t.Run("an owned VM value marshals as an alias that takes a reference", func(t *testing.T) {
+		fn := types.NewFunctionBuilder(&types.FunctionType{}).Append(instr.MustNew(instr.RETURN)).MustBuild()
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		r := interp.NewRegistry()
+		addr, err := i.Alloc(fn)
+		require.NoError(t, err)
+		owned, err := i.Load(addr)
+		require.NoError(t, err)
+
+		value, err := r.Marshal(i, struct{ V any }{V: owned})
+		require.NoError(t, err)
+		count, err := i.RefCount(addr)
+		require.NoError(t, err)
+		require.Equal(t, 2, count, "the caller's reference and the field's")
+
+		holder, err := i.Alloc(value)
+		require.NoError(t, err)
+		require.NoError(t, i.Release(holder))
+		count, err = i.RefCount(addr)
+		require.NoError(t, err)
+		require.Equal(t, 1, count, "freeing the value releases the field's reference")
+
+		_, err = r.Marshal(i, struct {
+			V any
+			C chan int
+		}{V: owned, C: make(chan int)})
+		require.Error(t, err)
+		count, err = i.RefCount(addr)
+		require.NoError(t, err)
+		require.Equal(t, 1, count, "a failed encode releases the reference it took")
 	})
 
 	t.Run("a panicking marshaler returns an error", func(t *testing.T) {
@@ -1616,6 +1651,281 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		require.Equal(t, int32(5), got)
 	})
 
+	t.Run("VM function binds an any parameter to a coroutine handle", func(t *testing.T) {
+		gen := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).Append(
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.YIELD), instr.MustNew(instr.DROP),
+			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.YIELD), instr.MustNew(instr.DROP),
+			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.RETURN)).MustBuild()
+		next := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}).Append(
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RESUME),
+			instr.MustNew(instr.CORO_VALUE), instr.MustNew(instr.RETURN)).MustBuild()
+
+		for _, tt := range []struct {
+			name string
+			call func(t *testing.T, i *interp.Interpreter, r *interp.Registry, handle types.Boxed)
+		}{
+			{"any", func(t *testing.T, i *interp.Interpreter, r *interp.Registry, handle types.Boxed) {
+				var call func(any) (any, error)
+				require.NoError(t, r.Unmarshal(i, next, &call))
+				got, err := call(handle)
+				require.NoError(t, err)
+				require.EqualValues(t, 2, got)
+			}},
+			{"types.Value", func(t *testing.T, i *interp.Interpreter, r *interp.Registry, handle types.Boxed) {
+				var call func(types.Value) (types.Value, error)
+				require.NoError(t, r.Unmarshal(i, next, &call))
+				coro, err := i.Load(handle.Ref())
+				require.NoError(t, err)
+				got, err := call(coro)
+				require.NoError(t, err)
+				require.Equal(t, types.I32(2), got)
+			}},
+			{"types.Boxed", func(t *testing.T, i *interp.Interpreter, r *interp.Registry, handle types.Boxed) {
+				var call func(types.Boxed) (types.Value, error)
+				require.NoError(t, r.Unmarshal(i, next, &call))
+				got, err := call(handle)
+				require.NoError(t, err)
+				require.Equal(t, types.I32(2), got)
+			}},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				i := interp.MustNew(program.New(nil))
+				defer i.Close()
+				fn, err := i.Alloc(gen)
+				require.NoError(t, err)
+				returns, err := i.Invoke(context.Background(), types.BoxRef(fn))
+				require.NoError(t, err)
+				handle := returns[0]
+
+				tt.call(t, i, interp.NewRegistry(), handle)
+				count, err := i.RefCount(handle.Ref())
+				require.NoError(t, err)
+				require.Equal(t, 1, count, "the binding leaves the caller's reference alone")
+			})
+		}
+	})
+
+	t.Run("iter.Seq yields each value a coroutine or iterator produces", func(t *testing.T) {
+		gen := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).Append(
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.YIELD), instr.MustNew(instr.DROP),
+			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.YIELD), instr.MustNew(instr.DROP),
+			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.YIELD), instr.MustNew(instr.DROP),
+			instr.MustNew(instr.I32_CONST, 99), instr.MustNew(instr.RETURN)).MustBuild()
+		live := func(i *interp.Interpreter) (n int) {
+			for addr := 0; addr < i.HeapLen(); addr++ {
+				if refs, err := i.RefCount(addr); err == nil {
+					n += refs
+				}
+			}
+			return n
+		}
+		start := func(t *testing.T, i *interp.Interpreter) types.Boxed {
+			t.Helper()
+			fn, err := i.Alloc(gen)
+			require.NoError(t, err)
+			returns, err := i.Invoke(context.Background(), types.BoxRef(fn))
+			require.NoError(t, err)
+			require.NoError(t, i.Release(fn))
+			return returns[0]
+		}
+
+		t.Run("coroutine", func(t *testing.T) {
+			i := interp.MustNew(program.New(nil))
+			defer i.Close()
+			before := live(i)
+			handle := start(t, i)
+
+			var seq iter.Seq[int32]
+			require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
+			require.Equal(t, []int32{1, 2, 3}, slices.Collect(seq))
+			count, err := i.RefCount(handle.Ref())
+			require.NoError(t, err)
+			require.Equal(t, 1, count)
+			require.NoError(t, i.Release(handle.Ref()))
+			require.Equal(t, before, live(i))
+		})
+
+		t.Run("string iterator", func(t *testing.T) {
+			i := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.STRING_ITER)},
+				program.WithConstants(types.String("Hi"))))
+			defer i.Close()
+			require.NoError(t, i.Run(context.Background()))
+			handle, err := i.PopBoxed()
+			require.NoError(t, err)
+
+			var seq iter.Seq[int32]
+			require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
+			require.Equal(t, []int32{72, 105}, slices.Collect(seq))
+		})
+
+		t.Run("map iterator", func(t *testing.T) {
+			i := interp.MustNew(program.New([]instr.Instruction{
+				instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20),
+				instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.MAP_ITER),
+			}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))))
+			defer i.Close()
+			require.NoError(t, i.Run(context.Background()))
+			handle, err := i.PopBoxed()
+			require.NoError(t, err)
+
+			var seq iter.Seq[int32]
+			require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
+			require.Equal(t, []int32{1, 2}, slices.Collect(seq))
+		})
+
+		t.Run("stops resuming once the loop breaks", func(t *testing.T) {
+			i := interp.MustNew(program.New(nil))
+			defer i.Close()
+			handle := start(t, i)
+
+			var seq iter.Seq[int32]
+			require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
+			for v := range seq {
+				require.Equal(t, int32(1), v)
+				break
+			}
+			value, done, err := i.Resume(context.Background(), handle, types.BoxI32(0))
+			require.NoError(t, err)
+			require.False(t, done)
+			require.Equal(t, types.BoxI32(2), value)
+		})
+
+		t.Run("panics with the decode error", func(t *testing.T) {
+			i := interp.MustNew(program.New(nil))
+			defer i.Close()
+			handle := start(t, i)
+
+			var seq iter.Seq[string]
+			require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
+			require.Panics(t, func() {
+				for range seq {
+				}
+			})
+		})
+
+		t.Run("refuses a value that is not a coroutine or iterator", func(t *testing.T) {
+			i := interp.MustNew(program.New(nil))
+			defer i.Close()
+			text, err := i.Alloc(types.String("hi"))
+			require.NoError(t, err)
+
+			var seq iter.Seq[int32]
+			r := interp.NewRegistry()
+			require.ErrorIs(t, r.Unmarshal(i, types.BoxRef(text), &seq), interp.ErrTypeMismatch)
+			require.ErrorIs(t, r.Unmarshal(i, types.BoxI32(1), &seq), interp.ErrTypeMismatch)
+			require.ErrorIs(t, r.Unmarshal(i, types.String("hi"), &seq), interp.ErrTypeMismatch)
+		})
+
+		t.Run("runs nested inside a host function", func(t *testing.T) {
+			r := interp.NewRegistry()
+			host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+				func(vm *interp.Interpreter, params, results []types.Boxed) error {
+					var seq iter.Seq[int32]
+					if err := r.Unmarshal(vm, params[0], &seq); err != nil {
+						return err
+					}
+					sum := int32(0)
+					for v := range seq {
+						sum += v
+					}
+					results[0] = types.BoxI32(sum)
+					return nil
+				})
+			i := interp.MustNew(program.New([]instr.Instruction{
+				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+			}, program.WithConstants(gen, host)))
+			defer i.Close()
+
+			require.NoError(t, i.Run(context.Background()))
+			got, err := i.Pop()
+			require.NoError(t, err)
+			require.Equal(t, types.I32(6), got)
+		})
+
+		t.Run("stops when the context of the Run it is looped in is canceled", func(t *testing.T) {
+			fb := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}})
+			loop := fb.Label()
+			fb.Bind(loop).Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.YIELD), instr.MustNew(instr.DROP)).Br(loop)
+			forever := fb.MustBuild()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			r := interp.NewRegistry()
+			steps := 0
+			host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}},
+				func(vm *interp.Interpreter, params, _ []types.Boxed) error {
+					var seq iter.Seq[int32]
+					if err := r.Unmarshal(vm, params[0], &seq); err != nil {
+						return err
+					}
+					for range seq {
+						steps++
+						if steps == 1 {
+							cancel()
+						}
+						if steps == 1000 {
+							break
+						}
+					}
+					return nil
+				})
+			i := interp.MustNew(program.New([]instr.Instruction{
+				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+			}, program.WithConstants(forever, host)), interp.WithTick(1))
+			defer i.Close()
+
+			require.ErrorIs(t, i.Run(ctx), context.Canceled)
+			require.Less(t, steps, 1000)
+		})
+
+		t.Run("refuses a coroutine that is running before it yields", func(t *testing.T) {
+			r := interp.NewRegistry()
+			steps := 0
+			var refused error
+			host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+				func(vm *interp.Interpreter, params, results []types.Boxed) error {
+					var seq iter.Seq[int32]
+					if err := r.Unmarshal(vm, params[0], &seq); err != nil {
+						return err
+					}
+					func() {
+						defer func() { refused, _ = recover().(error) }()
+						for range seq {
+							steps++
+						}
+					}()
+					results[0] = types.BoxI32(1)
+					return nil
+				})
+			runner := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).Append(
+				instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.YIELD), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
+			i := interp.MustNew(program.New(nil, program.WithConstants(host)))
+			defer i.Close()
+			fn, err := i.Alloc(runner)
+			require.NoError(t, err)
+			returns, err := i.Invoke(context.Background(), types.BoxRef(fn))
+			require.NoError(t, err)
+			handle := returns[0]
+			_, err = i.Retain(handle.Ref())
+			require.NoError(t, err)
+
+			_, _, err = i.Resume(context.Background(), handle, handle)
+			require.NoError(t, err)
+			require.ErrorIs(t, refused, interp.ErrCoroutineRunning)
+			require.Zero(t, steps)
+		})
+
+		t.Run("leaves a user-defined func type a function binding", func(t *testing.T) {
+			type mySeq func(func(int32) bool)
+			i := interp.MustNew(program.New(nil))
+			defer i.Close()
+			handle := start(t, i)
+
+			var seq mySeq
+			require.ErrorIs(t, interp.NewRegistry().Unmarshal(i, handle, &seq), interp.ErrTypeMismatch)
+		})
+	})
+
 	t.Run("VM function context", func(t *testing.T) {
 		var got context.Context
 		i := interp.MustNew(program.New(nil), interp.WithTick(2), interp.WithHook(func(i *interp.Interpreter) error {
@@ -1669,8 +1979,7 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		value, err := call()
 		require.NoError(t, err)
 		require.Equal(t, int32(7), value)
-		// One tick for the CALL that enters the function.
-		require.Equal(t, 1+len(body), calls)
+		require.Equal(t, len(body), calls, "none for the CALL that enters the function")
 		require.Zero(t, i.Len())
 	})
 

@@ -323,7 +323,7 @@ A coroutine function is a function whose body holds `YIELD`; a coroutine is its 
 | `RETURN_CALL` | keeps the coroutine: the tail-called activation continues it |
 | an unwind of its activation: an exception no handler inside the coroutine covers, or a failed host call | finishes the coroutine with a null value; an exception propagates to the resumer's handlers |
 
-`RESUME` traps `ErrCoroutineDone` on a finished coroutine and `ErrCoroutineRunning` on one whose activation is live. `CORO_DONE` and `CORO_VALUE` read a coroutine's state without resuming it. `RESUME`, `CORO_DONE`, and `CORO_VALUE` also accept an iterator from `MAP_ITER` or `STRING_ITER`: `RESUME` advances it and discards `in`. Globals and heap contents `MAY` change while a coroutine is suspended. A coroutine cannot suspend across a host function (`host-integration.md`).
+`RESUME` traps `ErrCoroutineDone` on a finished coroutine and `ErrCoroutineRunning` on one whose activation is live. `CORO_DONE` and `CORO_VALUE` read a coroutine's state without resuming it. `RESUME`, `CORO_DONE`, and `CORO_VALUE` also accept an iterator from `MAP_ITER` or `STRING_ITER`: `RESUME` advances it and discards `in`. Globals and heap contents `MAY` change while a coroutine is suspended. A host resumes a coroutine through `Interpreter.Resume`, but a coroutine cannot suspend across a host function (`host-integration.md`, Guest Calls).
 
 ### References
 

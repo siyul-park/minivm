@@ -37,14 +37,14 @@ func (f *feedback) stale(deps []jit.Dep) bool {
 }
 
 // see records the callee seen at the current dynamic CALL: i.fr's own
-// address and ip (the CALL's own, per call's doc). A caller past construction
-// (bound dynamically) is skipped. The transition is unset -> callee -> mixed
-// (the zero Function) once a second, different callee is seen; it never
-// moves back, and a mixed site keeps its signature until a callee of another
-// one is seen. Only a transition revises the profile.
+// address and ip (the CALL's own, per call's doc). A synthetic caller or one
+// past construction (bound dynamically) is skipped. The transition is unset ->
+// callee -> mixed (the zero Function) once a second, different callee is seen;
+// it never moves back, and a mixed site keeps its signature until a callee of
+// another one is seen. Only a transition revises the profile.
 func (f *feedback) see(i *Interpreter, callee transform.Callee) {
 	addr, ip := i.fr.addr, i.fr.ip
-	if addr >= len(f.profiles) {
+	if addr == synthetic || addr >= len(f.profiles) {
 		return
 	}
 	if callee.Function != 0 {

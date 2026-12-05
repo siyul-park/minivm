@@ -147,6 +147,11 @@ type option struct {
 // park is the ip a frame waits at while the JIT wakes: past any code.
 const park = math.MaxInt
 
+// synthetic is the address of a frame enter runs its own code on. No function
+// owns that code, so handler search, hooks, the profiler, call feedback, and
+// traces pass over the frame.
+const synthetic = -1
+
 // negZeroF32 and negZeroF64 are the bit patterns of -0.0. A map key folds them
 // onto +0.0 so both spellings of zero index one entry.
 const (
@@ -157,7 +162,31 @@ const (
 // minHints is the fewest owner hints own keeps before it trims.
 const minHints = 64
 
-// WithHook installs an execution hook.
+// calls is the code of a CALL over operands already on the stack. It is built
+// once with a throwaway threader at package initialization: threaded[instr.CALL]
+// is set by its composite literal, the init that follows fills only nil
+// entries, and the handler reads nothing of the threader.
+var calls = []func(*Interpreter){threaded[instr.CALL](&threader{})}
+
+// peeks is the code that reads [coro] already on the stack as [value, done]
+// without resuming it: DUP, CORO_VALUE, SWAP, and CORO_DONE read the value and
+// the state off the handle and release it. Each handler is built with a
+// throwaway threader, since none reads operands and each advances its frame's
+// ip by its own width.
+var peeks = []func(*Interpreter){
+	threaded[instr.DUP](&threader{}),
+	threaded[instr.CORO_VALUE](&threader{}),
+	threaded[instr.SWAP](&threader{}),
+	threaded[instr.CORO_DONE](&threader{}),
+}
+
+// resumes is the code of a RESUME over [coro, in] already on the stack that
+// leaves [value, done]: RESUME hands control to the coroutine, which leaves its
+// handle in place when it yields or returns, and peeks reads it.
+var resumes = append([]func(*Interpreter){threaded[instr.RESUME](&threader{})}, peeks...)
+
+// WithHook installs an execution hook. It runs at a tick in a function's code,
+// never in the code Invoke or Resume runs to enter one.
 func WithHook(fn func(*Interpreter) error) Option {
 	return func(o *option) { o.hook = fn }
 }
@@ -272,6 +301,51 @@ func (i *Interpreter) Run(ctx context.Context) (err error) {
 	}
 }
 
+// Invoke calls fn with params. fn is borrowed; params are taken: a call it
+// starts releases them with the stack, a refused one releases them here. The
+// caller releases the returns. Outside Run it runs fn as the root of a Run;
+// inside a host function it runs nested.
+func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params ...types.Boxed) ([]types.Boxed, error) {
+	target, ok := i.callable(fn)
+	var typ *types.FunctionType
+	if ok {
+		typ, ok = target.Type().(*types.FunctionType)
+	}
+	ok = ok && len(params) == len(typ.Params)
+	for idx := 0; ok && idx < len(params); idx++ {
+		got, want := params[idx], typ.Params[idx]
+		switch {
+		case want.Equals(types.TypeAny()):
+		case want.Kind() == types.KindRef && got.Kind() == types.KindRef:
+			// A null fits any ref type; a live ref must hold a value of it.
+			ok = got.Ref() == 0 || i.heap.Alive(got.Ref()) && verify(i.heap.At(got.Ref()), want) == nil
+		case got.Kind() == want.Kind():
+		case want.Kind() == types.KindI64 && got.Kind() == types.KindRef && i.heap.Alive(got.Ref()):
+			// A wide i64 lives on the heap.
+			_, ok = i.heap.At(got.Ref()).(types.I64)
+		default:
+			ok = false
+		}
+	}
+	if !ok {
+		for _, param := range params {
+			i.heap.Release(param)
+		}
+		return nil, ErrTypeMismatch
+	}
+	i.heap.Inc(fn.Ref(), 1)
+	return i.enter(ctx, calls, append(params[:len(params):len(params)], fn))
+}
+
+// Resume continues coro with in as the result of its pending YIELD; an
+// iterator from MAP_ITER or STRING_ITER advances and discards in. coro is
+// borrowed; in is taken; the caller releases value. done reports that the
+// coroutine finished, and value is then its return. Outside Run it runs as the
+// root of a Run; inside a host function it runs nested.
+func (i *Interpreter) Resume(ctx context.Context, coro, in types.Boxed) (value types.Boxed, done bool, err error) {
+	return i.drive(ctx, resumes, []types.Boxed{coro, in})
+}
+
 // Context returns the current execution context.
 func (i *Interpreter) Context() context.Context {
 	return i.ctx
@@ -291,7 +365,8 @@ func (i *Interpreter) Opcode() (instr.Opcode, error) {
 	return instr.Opcode(i.instrs[fn][ip]), nil
 }
 
-// Func returns the current function address.
+// Func returns the current function address; it is -1 while Invoke or Resume
+// runs its own code rather than a function's.
 func (i *Interpreter) Func() int {
 	return i.fr.addr
 }
@@ -301,7 +376,8 @@ func (i *Interpreter) IP() int {
 	return i.fr.ip
 }
 
-// Frame returns an active frame by depth.
+// Frame returns an active frame by depth; fn is -1 for a frame Invoke or Resume
+// runs its own code on.
 func (i *Interpreter) Frame(n int) (fn, ip int, err error) {
 	if n < 0 || n >= i.fp {
 		return 0, 0, ErrFrameUnderflow
@@ -797,20 +873,66 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 	return i, nil
 }
 
-// invoke calls val with params. Outside Run it runs val as the root of a Run;
-// inside a running host function it runs val nested on the same interpreter.
-// Inside a finalizer it is ErrHostCall, since VM code may write a global, and
-// any other call during Run is ErrInterpreterBusy.
+func (i *Interpreter) callable(val types.Value) (types.Value, bool) {
+	val, _ = i.resolve(val)
+	switch val.(type) {
+	case *types.Function, *types.Closure, *HostFunction:
+		return val, true
+	default:
+		return nil, false
+	}
+}
+
+// resolve returns the heap value val names and its address, which is -1 when val
+// is not a heap ref. A ref to nothing alive resolves to nil. It leaves the owner
+// hints alone: only the host boundary that hands a pointer on needs one.
+func (i *Interpreter) resolve(val types.Value) (types.Value, int) {
+	boxed, ok := val.(types.Boxed)
+	if !ok {
+		return val, -1
+	}
+	if boxed.Kind() != types.KindRef || !i.heap.Alive(boxed.Ref()) {
+		return nil, -1
+	}
+	return i.heap.At(boxed.Ref()), boxed.Ref()
+}
+
+// drive runs code over operands, whose first is a coroutine or iterator that
+// code consumes, and returns the [value, done] it leaves. The handle is
+// borrowed, so drive takes the reference code consumes; a call that does not
+// start releases the rest of the operands, as enter does.
+func (i *Interpreter) drive(ctx context.Context, code []func(*Interpreter), operands []types.Boxed) (value types.Boxed, done bool, err error) {
+	coro := operands[0]
+	if coro.Kind() == types.KindRef && !i.heap.Alive(coro.Ref()) {
+		for _, operand := range operands[1:] {
+			i.heap.Release(operand)
+		}
+		return 0, false, ErrTypeMismatch
+	}
+	i.heap.Retain(coro)
+	returns, err := i.enter(ctx, code, operands)
+	if err != nil {
+		return 0, false, err
+	}
+	return returns[0], returns[1].Bool(), nil
+}
+
+// enter runs code over operands pushed on the stack on a synthetic frame.
+// Inside a running host function the frame goes above the running one and the
+// code runs nested on the same interpreter; outside Run the frame replaces the
+// module's in slot 0 until the code, run as the root of a Run, returns. Inside
+// a finalizer it is ErrHostCall, since VM code may write a global, and any
+// other call during Run is ErrInterpreterBusy.
 //
-// invoke takes params: a call it starts releases them with the stack, and a
-// refused one releases them here, so the caller hands them over and releases
-// nothing itself.
-func (i *Interpreter) invoke(ctx context.Context, val types.Value, params []types.Boxed) (returns []types.Boxed, err error) {
+// enter takes operands: a call it starts releases them with the stack, and a
+// refused one releases them here.
+func (i *Interpreter) enter(ctx context.Context, code []func(*Interpreter), operands []types.Boxed) (returns []types.Boxed, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	nested := i.ctx != nil
-	target, found := i.callable(val)
 	base := i.sp
 
-	var addr int
 	switch {
 	case i.closing > 0:
 		err = ErrHostCall
@@ -818,36 +940,20 @@ func (i *Interpreter) invoke(ctx context.Context, val types.Value, params []type
 		err = ErrInterpreterBusy
 	case nested && i.fp == len(i.frames):
 		err = ErrFrameOverflow
-	case !found:
-		err = ErrTypeMismatch
-	case base+len(params)+1 > len(i.stack):
+	case base+len(operands) > len(i.stack):
 		err = ErrStackOverflow
-	default:
-		// Take a reference to the heap address val already names or target
-		// already owns, else to a new one.
-		if boxed, ok := val.(types.Boxed); ok {
-			addr = boxed.Ref()
-			i.heap.Inc(addr, 1)
-		} else if addr = i.owner(target); addr >= 0 {
-			i.heap.Inc(addr, 1)
-		} else {
-			addr, err = i.Alloc(target)
-		}
 	}
 	if err != nil {
-		for _, param := range params {
-			i.heap.Release(param)
+		for _, operand := range operands {
+			i.heap.Release(operand)
 		}
 		return nil, err
 	}
 
-	copy(i.stack[base:], params)
-	i.stack[base+len(params)] = types.BoxRef(addr)
-	i.sp = base + len(params) + 1
-
-	call := []func(*Interpreter){threaded[instr.CALL](&threader{})}
+	copy(i.stack[base:], operands)
+	i.sp = base + len(operands)
 	if nested {
-		return i.nest(ctx, base, call)
+		return i.nest(ctx, base, code)
 	}
 
 	saved := *i.fr
@@ -866,8 +972,7 @@ func (i *Interpreter) invoke(ctx context.Context, val types.Value, params []type
 		*i.fr = saved
 	}()
 
-	i.fr.code = call
-	i.fr.ip = 0
+	*i.fr = frame{addr: synthetic, code: code, bp: base}
 	if err = i.Run(ctx); err != nil {
 		return nil, err
 	}
@@ -875,16 +980,13 @@ func (i *Interpreter) invoke(ctx context.Context, val types.Value, params []type
 	return returns, nil
 }
 
-// nest runs the CALL over the callee and params pushed at base on a synthetic
-// frame above the running one. The floor keeps handler search and the
+// nest runs code over the operands pushed at base on a synthetic frame above
+// the running one. The floor keeps handler search and the
 // dispatch recover inside the call, so a fault comes back as err and the
 // interpreter returns to the state the host function saw.
-func (i *Interpreter) nest(ctx context.Context, base int, call []func(*Interpreter)) (returns []types.Boxed, err error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpreter)) (returns []types.Boxed, err error) {
 	fr, fp, floor, hosts, outer, done, saved := i.fr, i.fp, i.floor, i.hosts, i.ctx, i.done, i.frames[i.fp]
-	i.frames[fp] = frame{addr: fr.addr, code: call, bp: base}
+	i.frames[fp] = frame{addr: synthetic, code: code, bp: base}
 	i.fr, i.fp, i.floor, i.hosts = &i.frames[fp], fp+1, fp+1, 0
 	i.ctx, i.done = ctx, ctx.Done()
 
@@ -906,25 +1008,6 @@ func (i *Interpreter) nest(ctx context.Context, base int, call []func(*Interpret
 	i.sp = base
 	i.fr, i.fp, i.floor, i.hosts, i.ctx, i.done, i.frames[fp] = fr, fp, floor, hosts, outer, done, saved
 	return returns, err
-}
-
-func (i *Interpreter) callable(val types.Value) (types.Value, bool) {
-	if boxed, ok := val.(types.Boxed); ok {
-		if boxed.Kind() != types.KindRef {
-			return nil, false
-		}
-		loaded, err := i.Load(boxed.Ref())
-		if err != nil {
-			return nil, false
-		}
-		val = loaded
-	}
-	switch val.(type) {
-	case *types.Function, *types.Closure, *HostFunction:
-		return val, true
-	default:
-		return nil, false
-	}
 }
 
 // dispatch runs the threaded loop until the frame ends, a safepoint stops it, or
@@ -1018,6 +1101,9 @@ func (i *Interpreter) safepoint() error {
 	}
 	if !i.burn() {
 		return ErrFuelExhausted
+	}
+	if i.fr.addr == synthetic {
+		return nil
 	}
 	if i.hook != nil {
 		if err := i.hook(i); err != nil {
@@ -1803,11 +1889,13 @@ func (i *Interpreter) fault(r any) error {
 	return &RuntimeError{Err: i.cause(r), Frames: i.trace()}
 }
 
-// trace returns the active frames, innermost first.
+// trace returns the active frames, innermost first, without synthetic ones.
 func (i *Interpreter) trace() []types.Frame {
 	frames := make([]types.Frame, 0, i.fp)
 	for idx := i.fp - 1; idx >= 0; idx-- {
-		frames = append(frames, i.apparent(idx))
+		if f := i.apparent(idx); f.Func != synthetic {
+			frames = append(frames, f)
+		}
 	}
 	return frames
 }
