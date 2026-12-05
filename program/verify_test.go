@@ -40,6 +40,30 @@ func TestVerify(t *testing.T) {
 			b.Emit(instr.DROP)
 		})
 	}
+	// Builds a generator loop: a continuation over a function that suspends once
+	// on yield(i64), resumed in a loop. body runs at the yield label, entered
+	// with [i64 cont] on the stack, and must leave [cont] for the loop to rejoin.
+	yieldLoop := func(body func(b *program.Builder)) *program.Program {
+		return assemble(func(b *program.Builder) {
+			gen := types.NewFunction(nil, nil, []instr.Instruction{
+				instr.MustNew(instr.I64_CONST, 1), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.RETURN),
+			})
+			tag := b.Tag(&types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI64()}}})
+			loop, yield, done := b.Label(), b.Label(), b.Label()
+			b.ConstGet(gen).Emit(instr.CONT_NEW)
+			b.Bind(loop).Resume([]uint64{uint64(tag)}, yield).Br(done)
+			b.Bind(yield)
+			body(b)
+			b.Br(loop).Bind(done)
+		})
+	}
+	// Walks a local of the container type with an iteration tag of the given shape.
+	iterate := func(op instr.Opcode, container types.Type, params, returns []types.Type) *program.Program {
+		return assemble(func(b *program.Builder) {
+			tag := b.Tag(&types.Tag{Type: &types.FunctionType{Params: params, Returns: returns}})
+			b.Locals(container).Emit(instr.LOCAL_GET, 0).Emit(op, uint64(tag)).Emit(instr.DROP)
+		})
+	}
 	f32 := instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(1)))
 
 	tests := []struct {
@@ -508,6 +532,266 @@ func TestVerify(t *testing.T) {
 			name:    "nil program",
 			prog:    nil,
 			wantErr: program.ErrNil,
+		},
+		{
+			name: "valid tag",
+			prog: program.New(nil, program.WithTags(&types.Tag{Type: &types.FunctionType{}})),
+		},
+		{
+			name:    "nil tag",
+			prog:    program.New(nil, program.WithTags(nil)),
+			wantErr: program.ErrTag,
+		},
+		{
+			name:    "nil tag type",
+			prog:    program.New(nil, program.WithTags(&types.Tag{Name: "x"})),
+			wantErr: program.ErrTag,
+		},
+		{
+			name: "continuations/generator loop",
+			prog: yieldLoop(func(b *program.Builder) { b.Emit(instr.SWAP).Emit(instr.DROP) }),
+		},
+		{
+			name:    "continuations/clause label keeps the yielded value and continuation",
+			prog:    yieldLoop(func(b *program.Builder) {}),
+			wantErr: program.ErrStackMismatch,
+		},
+		{
+			name: "continuations/resume values and fall-through results",
+			prog: assemble(func(b *program.Builder) {
+				fn := types.NewFunction(&types.FunctionType{Params: []types.Type{types.TypeI64()}, Returns: []types.Type{types.TypeI32()}}, nil, []instr.Instruction{
+					instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN),
+				})
+				b.Emit(instr.I64_CONST, 1).ConstGet(fn).Emit(instr.CONT_NEW).Resume(nil).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.DROP)
+			}),
+		},
+		{
+			name: "continuations/resume lacks the function's params",
+			prog: assemble(func(b *program.Builder) {
+				fn := types.NewFunction(&types.FunctionType{Params: []types.Type{types.TypeI64()}}, nil, []instr.Instruction{instr.MustNew(instr.RETURN)})
+				b.ConstGet(fn).Emit(instr.CONT_NEW).Resume(nil)
+			}),
+			wantErr: program.ErrStackUnderflow,
+		},
+		{
+			name: "continuations/resume_throw takes the exception instead of params",
+			prog: assemble(func(b *program.Builder) {
+				fn := types.NewFunction(&types.FunctionType{Params: []types.Type{types.TypeI64(), types.TypeI64()}}, nil, []instr.Instruction{instr.MustNew(instr.RETURN)})
+				b.Emit(instr.I32_CONST, 1).ConstGet(fn).Emit(instr.CONT_NEW).ResumeThrow(nil)
+			}),
+		},
+		{
+			name: "continuations/resume_throw lacks the exception",
+			prog: assemble(func(b *program.Builder) {
+				b.ConstGet(types.NewFunction(nil, nil, []instr.Instruction{instr.MustNew(instr.RETURN)})).Emit(instr.CONT_NEW).ResumeThrow(nil)
+			}),
+			wantErr: program.ErrStackUnderflow,
+		},
+		{
+			name:    "continuations/resume without a continuation",
+			prog:    assemble(func(b *program.Builder) { b.Resume(nil) }),
+			wantErr: program.ErrStackUnderflow,
+		},
+		{
+			name: "continuations/fall-through and clause of one target disagree",
+			prog: assemble(func(b *program.Builder) {
+				next := b.Label()
+				tag := b.Tag(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI64()}}})
+				b.ConstGet(types.NewFunction(nil, nil, []instr.Instruction{instr.MustNew(instr.RETURN)})).Emit(instr.CONT_NEW).
+					Resume([]uint64{uint64(tag)}, next).Bind(next).Emit(instr.NOP)
+			}),
+			wantErr: program.ErrStackMismatch,
+		},
+		{
+			name: "continuations/unknown continuation stops the dataflow",
+			prog: assemble(func(b *program.Builder) {
+				b.Locals(types.TypeAny()).Emit(instr.LOCAL_GET, 0).Resume(nil).Emit(instr.DROP).Emit(instr.DROP)
+			}),
+		},
+		{
+			name: "continuations/unknown callee stops the dataflow",
+			prog: assemble(func(b *program.Builder) {
+				b.Locals(types.TypeAny()).Emit(instr.LOCAL_GET, 0).Emit(instr.CONT_NEW).Emit(instr.DROP).Emit(instr.DROP)
+			}),
+		},
+		{
+			name:    "continuations/cont.new without a callee",
+			prog:    assemble(func(b *program.Builder) { b.Emit(instr.CONT_NEW) }),
+			wantErr: program.ErrStackUnderflow,
+		},
+		{
+			name: "continuations/resume ends a function",
+			prog: program.New([]instr.Instruction{instr.MustNew(instr.NOP)},
+				program.WithConstants(types.NewFunction(nil, nil, []instr.Instruction{instr.MustNew(instr.RESUME, 0, 0)})),
+			),
+			wantErr: program.ErrFallThrough,
+		},
+		{
+			name:    "continuations/resume tag and target counts differ",
+			prog:    program.New([]instr.Instruction{instr.MustNew(instr.RESUME, 1, 0, 0)}, program.WithTags(&types.Tag{Type: &types.FunctionType{}})),
+			wantErr: instr.ErrOperandCount,
+		},
+		{
+			name:    "continuations/resume_throw tag and target counts differ",
+			prog:    program.New([]instr.Instruction{instr.MustNew(instr.RESUME_THROW, 0, 1, 0)}),
+			wantErr: instr.ErrOperandCount,
+		},
+		{
+			name:    "continuations/resume tag out of range",
+			prog:    program.New([]instr.Instruction{instr.MustNew(instr.RESUME, 1, 1, 1, 0)}, program.WithTags(&types.Tag{Type: &types.FunctionType{}})),
+			wantErr: program.ErrIndexOutOfRange,
+		},
+		{
+			name:    "continuations/resume clause past the code",
+			prog:    program.New([]instr.Instruction{instr.MustNew(instr.RESUME, 1, 0, 1, 100)}, program.WithTags(&types.Tag{Type: &types.FunctionType{}})),
+			wantErr: program.ErrInvalidJump,
+		},
+		{
+			name: "continuations/suspend passes params and receives returns",
+			prog: assemble(func(b *program.Builder) {
+				tag := b.Tag(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI64()}, Returns: []types.Type{types.TypeI32()}}})
+				b.Emit(instr.I64_CONST, 1).Emit(instr.SUSPEND, uint64(tag)).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.DROP)
+			}),
+		},
+		{
+			name: "continuations/suspend lacks the tag's params",
+			prog: assemble(func(b *program.Builder) {
+				b.Emit(instr.SUSPEND, uint64(b.Tag(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI64()}}})))
+			}),
+			wantErr: program.ErrStackUnderflow,
+		},
+		{
+			name: "continuations/suspend param kind differs",
+			prog: assemble(func(b *program.Builder) {
+				tag := b.Tag(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI64()}}})
+				b.Emit(instr.F32_CONST, uint64(math.Float32bits(1))).Emit(instr.SUSPEND, uint64(tag))
+			}),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name:    "continuations/suspend tag out of range",
+			prog:    program.New([]instr.Instruction{instr.MustNew(instr.SUSPEND, 0)}),
+			wantErr: program.ErrIndexOutOfRange,
+		},
+		{
+			name:    "continuations/iter tag out of range",
+			prog:    program.New([]instr.Instruction{instr.MustNew(instr.ARRAY_ITER, 0)}),
+			wantErr: program.ErrIndexOutOfRange,
+		},
+		{
+			name:    "continuations/iter without a container",
+			prog:    program.New([]instr.Instruction{instr.MustNew(instr.STRING_ITER, 0)}, program.WithTags(&types.Tag{Type: &types.FunctionType{}})),
+			wantErr: program.ErrStackUnderflow,
+		},
+		{
+			name:    "continuations/iter tag with returns",
+			prog:    iterate(instr.ARRAY_ITER, types.NewArrayType(types.TypeI64()), []types.Type{types.TypeI64()}, []types.Type{types.TypeI32()}),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name: "continuations/iter result resumes without values",
+			prog: assemble(func(b *program.Builder) {
+				tag := b.Tag(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI64()}}})
+				done := b.Label()
+				b.Locals(types.NewArrayType(types.TypeI64())).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_ITER, uint64(tag)).
+					Resume(nil).Br(done).Bind(done)
+			}),
+		},
+		{
+			name: "continuations/iter map key",
+			prog: iterate(instr.MAP_ITER, types.NewMapType(types.TypeI32(), types.TypeI64()), []types.Type{types.TypeI32()}, nil),
+		},
+		{
+			name: "continuations/iter map key and value",
+			prog: iterate(instr.MAP_ITER, types.NewMapType(types.TypeI32(), types.TypeI64()), []types.Type{types.TypeI32(), types.TypeI64()}, nil),
+		},
+		{
+			name:    "continuations/iter map value only",
+			prog:    iterate(instr.MAP_ITER, types.NewMapType(types.TypeI32(), types.TypeI64()), []types.Type{types.TypeI64()}, nil),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name:    "continuations/iter map extra param",
+			prog:    iterate(instr.MAP_ITER, types.NewMapType(types.TypeI32(), types.TypeI64()), []types.Type{types.TypeI32(), types.TypeI64(), types.TypeI64()}, nil),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name:    "continuations/iter map no params",
+			prog:    iterate(instr.MAP_ITER, types.NewMapType(types.TypeI32(), types.TypeI64()), []types.Type{}, nil),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name: "continuations/iter array element",
+			prog: iterate(instr.ARRAY_ITER, types.NewArrayType(types.TypeI64()), []types.Type{types.TypeI64()}, nil),
+		},
+		{
+			name: "continuations/iter array index and element",
+			prog: iterate(instr.ARRAY_ITER, types.NewArrayType(types.TypeI64()), []types.Type{types.TypeI32(), types.TypeI64()}, nil),
+		},
+		{
+			name:    "continuations/iter array index only",
+			prog:    iterate(instr.ARRAY_ITER, types.NewArrayType(types.TypeI64()), []types.Type{types.TypeI32()}, nil),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name:    "continuations/iter array swapped",
+			prog:    iterate(instr.ARRAY_ITER, types.NewArrayType(types.TypeI64()), []types.Type{types.TypeI64(), types.TypeI32()}, nil),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name: "continuations/iter string rune",
+			prog: iterate(instr.STRING_ITER, types.TypeString(), []types.Type{types.TypeI32()}, nil),
+		},
+		{
+			name: "continuations/iter string value",
+			prog: iterate(instr.STRING_ITER, types.TypeString(), []types.Type{types.TypeString()}, nil),
+		},
+		{
+			name:    "continuations/iter string wide",
+			prog:    iterate(instr.STRING_ITER, types.TypeString(), []types.Type{types.TypeI64()}, nil),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name:    "continuations/iter string pair",
+			prog:    iterate(instr.STRING_ITER, types.TypeString(), []types.Type{types.TypeI32(), types.TypeI32()}, nil),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name:    "continuations/iter map over an array",
+			prog:    iterate(instr.MAP_ITER, types.NewArrayType(types.TypeI64()), []types.Type{types.TypeI64()}, nil),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name:    "continuations/iter array over a map",
+			prog:    iterate(instr.ARRAY_ITER, types.NewMapType(types.TypeI32(), types.TypeI64()), []types.Type{types.TypeI32()}, nil),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name:    "continuations/iter string over an array",
+			prog:    iterate(instr.STRING_ITER, types.NewArrayType(types.TypeI32()), []types.Type{types.TypeI32()}, nil),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name:    "continuations/iter array over a string",
+			prog:    iterate(instr.ARRAY_ITER, types.TypeString(), []types.Type{types.TypeI32()}, nil),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name:    "continuations/iter over a scalar",
+			prog:    iterate(instr.MAP_ITER, types.TypeI32(), []types.Type{types.TypeI32()}, nil),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name: "continuations/iter unknown typed map",
+			prog: iterate(instr.MAP_ITER, types.TypeAny(), []types.Type{types.TypeI64(), types.TypeI64(), types.TypeI64()}, nil),
+		},
+		{
+			name: "continuations/iter unknown typed array",
+			prog: iterate(instr.ARRAY_ITER, types.TypeAny(), []types.Type{types.TypeString()}, nil),
+		},
+		{
+			name: "continuations/iter unknown typed string",
+			prog: iterate(instr.STRING_ITER, types.TypeAny(), []types.Type{types.TypeI64()}, nil),
 		},
 	}
 

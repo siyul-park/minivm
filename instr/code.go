@@ -16,24 +16,25 @@ func Marshal(instrs []Instruction) []byte {
 
 // Targets returns the absolute byte offsets branchable from the instruction at
 // ip: one target for BR/BR_IF, one target per case plus the default for
-// BR_TABLE, or nil for any non-branching opcode. Offsets are not
-// bounds-checked against len(code); callers validate them.
+// BR_TABLE, one target per clause for RESUME/RESUME_THROW, or nil for any
+// non-branching opcode. Offsets are not bounds-checked against len(code);
+// callers validate them.
 func Targets(code []byte, ip int) []int {
 	inst := Instruction(code[ip:])
-	next := ip + inst.Width()
-	switch inst.Opcode() {
-	case BR, BR_IF:
-		return []int{next + relative(inst.Operand(0))}
-	case BR_TABLE:
-		operands := inst.Operands()
-		targets := make([]int, 0, len(operands)-1)
-		for j := 1; j < len(operands); j++ {
-			targets = append(targets, next+relative(operands[j]))
-		}
-		return targets
-	default:
+	operands := inst.Operands()
+	if len(operands) == 0 {
 		return nil
 	}
+	first := branchStart(inst.Opcode(), operands[0])
+	if first < 0 {
+		return nil
+	}
+	next := ip + inst.Width()
+	targets := make([]int, 0, len(operands)-first)
+	for _, offset := range operands[first:] {
+		targets = append(targets, next+relative(offset))
+	}
+	return targets
 }
 
 // Format disassembles code with byte offsets and stable labels for branch
@@ -99,6 +100,22 @@ func ForEach(code []byte, f func(ip int, inst Instruction) bool) {
 			return
 		}
 		ip += width
+	}
+}
+
+// branchStart returns the index of the first branch operand of op, the rest
+// being branch operands too, or -1 when op has none. lead is the first
+// operand, which fixes where RESUME's offset group begins after its tag group.
+func branchStart(op Opcode, lead uint64) int {
+	switch op {
+	case BR, BR_IF:
+		return 0
+	case BR_TABLE:
+		return 1
+	case RESUME, RESUME_THROW:
+		return 2 + int(lead)
+	default:
+		return -1
 	}
 }
 

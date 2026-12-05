@@ -162,13 +162,17 @@ func ParseAt(line string, ip int) (Instruction, error) {
 		target  int64
 	}
 	args := fields[1:]
+	first := -1
+	if len(args) > 0 {
+		lead, _ := parseOperand(args[0], 1)
+		first = branchStart(op, lead)
+	}
 	var targets []absolute
 	for i, f := range args {
 		if !strings.HasPrefix(f, "@") {
 			continue
 		}
-		branch := (op == BR || op == BR_IF) && i == 0 || op == BR_TABLE && i > 0
-		if ip < 0 || !branch {
+		if ip < 0 || first < 0 || i < first {
 			return nil, fmt.Errorf("%s: absolute target %q needs a branch operand at a known offset", mnemonic, f)
 		}
 		target, err := strconv.ParseInt(f[1:], 0, 64)
@@ -234,12 +238,13 @@ func parseLabelLine(line string) (name string, ok bool) {
 	return name, true
 }
 
-// parseBranch parses the operand fields of a br/br_if/br_table line. Each
-// target operand accepts either a numeric literal, resolved exactly as
-// before, or a label identifier, resolved by lt. BR_TABLE is written "count
-// case0 case1 ... default", matching the raw encoding order: the leading
-// count is always numeric (it is not a branch target) and fixes how many of
-// the remaining fields are cases versus the trailing default.
+// parseBranch parses the operand fields of a br/br_if/br_table/resume/
+// resume_throw line. Each target operand accepts either a numeric literal,
+// resolved exactly as before, or a label identifier, resolved by lt. BR_TABLE
+// is written "count case0 case1 ... default", matching the raw encoding order:
+// the leading count is always numeric (it is not a branch target) and fixes how
+// many of the remaining fields are cases versus the trailing default. RESUME is
+// written "count tag... count target...": both groups are counted.
 func parseBranch(op Opcode, mnemonic string, fields []string, lt *labelTable, line int) (Instruction, []branchRef, error) {
 	// operands start as the numeric operands ahead of the targets.
 	var operands []uint64
@@ -267,6 +272,12 @@ func parseBranch(op Opcode, mnemonic string, fields []string, lt *labelTable, li
 		}
 		operands = []uint64{count}
 
+	case RESUME, RESUME_THROW:
+		var err error
+		if operands, err = parseClauses(fields); err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", mnemonic, err)
+		}
+
 	default:
 		return nil, nil, fmt.Errorf("%s: not a branch opcode", mnemonic)
 	}
@@ -287,6 +298,39 @@ func parseBranch(op Opcode, mnemonic string, fields []string, lt *labelTable, li
 		return nil, nil, fmt.Errorf("%s: %w", mnemonic, err)
 	}
 	return inst, refs, nil
+}
+
+// parseClauses parses the numeric head of a RESUME line, "count tag... count",
+// and checks that the target fields after it match the second count. The two
+// counts may differ; the verifier rejects that.
+func parseClauses(fields []string) ([]uint64, error) {
+	if len(fields) == 0 {
+		return nil, fmt.Errorf("expected a tag count")
+	}
+	count, err := parseOperand(fields[0], 1)
+	if err != nil {
+		return nil, fmt.Errorf("tag count: %w", err)
+	}
+	head := int(count) + 2
+	if count > math.MaxUint8 || len(fields) < head {
+		return nil, fmt.Errorf("%w: tag count %d needs %d fields, got %d", ErrOperandCount, count, head, len(fields))
+	}
+	operands := []uint64{count}
+	for _, f := range fields[1 : head-1] {
+		tag, err := parseOperand(f, 2)
+		if err != nil {
+			return nil, fmt.Errorf("tag: %w", err)
+		}
+		operands = append(operands, tag)
+	}
+	n, err := parseOperand(fields[head-1], 1)
+	if err != nil {
+		return nil, fmt.Errorf("target count: %w", err)
+	}
+	if uint64(len(fields)-head) != n {
+		return nil, fmt.Errorf("%w: target count %d needs %d targets, got %d", ErrOperandCount, n, n, len(fields)-head)
+	}
+	return append(operands, n), nil
 }
 
 // parseBranchOperand parses one branch operand token, returning either its

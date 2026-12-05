@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 )
 
 // Label is an opaque handle to a branch target. Allocate with Builder.Label
@@ -131,38 +132,29 @@ func (b *Builder) Append(instrs ...Instruction) *Builder {
 
 // Br emits an unconditional branch to l.
 func (b *Builder) Br(l Label) *Builder {
-	return b.branch(BR, l, nil)
+	return b.branch(BR, nil, l)
 }
 
 // BrIf emits a conditional branch to l.
 func (b *Builder) BrIf(l Label) *Builder {
-	return b.branch(BR_IF, l, nil)
+	return b.branch(BR_IF, nil, l)
 }
 
 // BrTable emits a jump table: targets are selected by the index on the stack,
 // def is taken when the index is out of range.
 func (b *Builder) BrTable(def Label, targets ...Label) *Builder {
-	if !b.own(def) {
-		return b
-	}
-	for _, target := range targets {
-		if !b.own(target) {
-			return b
-		}
-	}
+	return b.branch(BR_TABLE, []uint64{uint64(len(targets))}, append(slices.Clone(targets), def)...)
+}
 
-	operands := make([]uint64, len(targets)+2)
-	operands[0] = uint64(len(targets))
-	if b.Emit(BR_TABLE, operands...); b.err != nil {
-		return b
-	}
+// Resume emits RESUME: a suspension with tags[i] continues at targets[i]. It
+// records ErrOperandCount unless there is one target per tag.
+func (b *Builder) Resume(tags []uint64, targets ...Label) *Builder {
+	return b.clauses(RESUME, tags, targets)
+}
 
-	branch := len(b.instrs) - 1
-	for i, target := range targets {
-		b.fixups = append(b.fixups, fixup{branch: branch, operand: i + 1, label: target})
-	}
-	b.fixups = append(b.fixups, fixup{branch: branch, operand: len(targets) + 1, label: def})
-	return b
+// ResumeThrow emits RESUME_THROW with the clauses Resume takes.
+func (b *Builder) ResumeThrow(tags []uint64, targets ...Label) *Builder {
+	return b.clauses(RESUME_THROW, tags, targets)
 }
 
 // Try declares a protected region [start, end) whose throws and traps land on
@@ -239,15 +231,33 @@ func (b *Builder) resolve(pos []int, l Label) (int, error) {
 	return pos[target], nil
 }
 
-// branch emits op with the operands in lead ahead of the target, which l fixes up.
-func (b *Builder) branch(op Opcode, l Label, lead []uint64) *Builder {
-	if !b.own(l) {
+// clauses emits a RESUME-shaped op: the tag group, then one target per tag.
+func (b *Builder) clauses(op Opcode, tags []uint64, targets []Label) *Builder {
+	if len(tags) != len(targets) {
+		if b.err == nil {
+			b.err = fmt.Errorf("%w: %s has %d tags and %d targets", ErrOperandCount, TypeOf(op).Mnemonic, len(tags), len(targets))
+		}
 		return b
 	}
-	if b.Emit(op, append(lead, 0)...); b.err != nil {
+	lead := append([]uint64{uint64(len(tags))}, tags...)
+	return b.branch(op, append(lead, uint64(len(targets))), targets...)
+}
+
+// branch emits op with the operands in lead ahead of its branch operands, which
+// labels fix up in order.
+func (b *Builder) branch(op Opcode, lead []uint64, labels ...Label) *Builder {
+	for _, l := range labels {
+		if !b.own(l) {
+			return b
+		}
+	}
+	if b.Emit(op, append(lead, make([]uint64, len(labels))...)...); b.err != nil {
 		return b
 	}
-	b.fixups = append(b.fixups, fixup{branch: len(b.instrs) - 1, operand: len(lead), label: l})
+	branch := len(b.instrs) - 1
+	for i, l := range labels {
+		b.fixups = append(b.fixups, fixup{branch: branch, operand: len(lead) + i, label: l})
+	}
 	return b
 }
 

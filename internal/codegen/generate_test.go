@@ -30,9 +30,9 @@ func TestGenerate(t *testing.T) {
 		foundInit := false
 		foundCompile := false
 		forbidden := map[string]struct{}{
-			"arrayGetAt": {}, "branchIf": {}, "callHost": {}, "finish": {},
-			"releaseArgs": {}, "resume": {}, "ret": {},
-			"structGetAt": {}, "suspend": {}, "tail": {},
+			"arrayGetAt": {}, "branchIf": {}, "callHost": {},
+			"releaseArgs": {}, "ret": {},
+			"structGetAt": {}, "tail": {},
 		}
 		ast.Inspect(file, func(node ast.Node) bool {
 			switch node := node.(type) {

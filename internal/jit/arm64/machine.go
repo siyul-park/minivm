@@ -243,7 +243,7 @@ func (m *Machine) Enter(a *asm.Assembler, l compile.Layout) asm.Label {
 			a.Emit(target.STR(target.X16, target.X25, int16(8*i)))
 		default:
 			a.Emit(target.UXTW(target.X16, src))
-			a.Emit(target.LDI(target.X17, types.Tag(k))...)
+			a.Emit(target.LDI(target.X17, types.Mark(k))...)
 			a.Emit(target.ORR(target.X16, target.X16, target.X17), target.STR(target.X16, target.X25, int16(8*i)))
 		}
 	}
@@ -947,7 +947,7 @@ func (m *Machine) guard(a *asm.Assembler, op ssa.Operation, s compile.Site) bool
 func (m *Machine) i64(a *asm.Assembler, word, dst asm.Reg, miss asm.Label) {
 	inline, done := a.Label(), a.Label()
 	a.Emit(target.LSRI(target.X16, word, types.VBits), target.TSTI(target.X16, 1), target.BCondLabel(target.OpBEQ, inline))
-	expect(a, types.Tag(types.KindRef)>>types.VBits, inline)
+	expect(a, types.Mark(types.KindRef)>>types.VBits, inline)
 	heap := m.heap(a, word)
 	a.Emit(target.LDR(target.X16, heap, 0))
 	expect(a, uint64(jit.Itab(types.I64(0))), miss)
@@ -1653,7 +1653,7 @@ func (m *Machine) boxed(a *asm.Assembler, word asm.VReg, kind types.Kind, exit, 
 		return m.dispatch(a, word, exit, nan)
 	}
 	tag := func(k asm.VReg, kind types.Kind) key {
-		a.Emit(target.LDI(target.X17, types.Tag(kind))...)
+		a.Emit(target.LDI(target.X17, types.Mark(kind))...)
 		a.Emit(target.ORR(k, k, target.X17))
 		return key{word: k, base: k}
 	}
@@ -1708,14 +1708,14 @@ func (m *Machine) wide(a *asm.Assembler, word asm.VReg, tagged bool) key {
 	a.Emit(target.SBFX(target.X16, word, 0, types.VBits), target.CMP(target.X16, word), target.BCondLabel(target.OpBNE, big))
 	if tagged {
 		a.Emit(target.ANDI(k.word, word, types.VMask))
-		a.Emit(target.LDI(target.X17, types.Tag(types.KindI64))...)
+		a.Emit(target.LDI(target.X17, types.Mark(types.KindI64))...)
 		a.Emit(target.ORR(k.word, k.word, target.X17))
 	} else {
 		a.Emit(target.MOV(k.word, word))
 	}
 	a.Emit(target.MOV(k.base, k.word), target.MOVN(k.size, 0, 0), target.BLabel(done))
 	a.Bind(big)
-	a.Emit(target.LDI(k.word, types.Tag(types.TMask))...)
+	a.Emit(target.LDI(k.word, types.Mark(types.TMask))...)
 	a.Emit(target.MOV(k.base, word), target.MOVN(k.size, 1, 0))
 	a.Bind(done)
 	return k
@@ -1733,7 +1733,7 @@ func (m *Machine) dispatch(a *asm.Assembler, word asm.Reg, exit, nan asm.Label) 
 	k := key{word: m.vreg(), base: m.vreg(), ptr: m.vreg(), size: m.vreg(), mixed: true}
 	a.Emit(target.MOVN(k.size, 0, 0), target.MOVZ(k.ptr, 0, 0))
 	a.Emit(target.LSRI(target.X16, word, types.VBits))
-	a.Emit(target.LDI(target.X17, types.Tag(types.KindI32)>>types.VBits)...)
+	a.Emit(target.LDI(target.X17, types.Mark(types.KindI32)>>types.VBits)...)
 	a.Emit(
 		target.SUB(target.X16, target.X16, target.X17),
 		target.CMPI(target.X16, 1), target.BCondLabel(target.OpBLS, small),
@@ -1751,11 +1751,11 @@ func (m *Machine) dispatch(a *asm.Assembler, word asm.Reg, exit, nan asm.Label) 
 	)
 	a.Bind(small)
 	a.Emit(target.UXTW(k.word, word))
-	a.Emit(target.LDI(target.X17, types.Tag(types.KindI32))...)
+	a.Emit(target.LDI(target.X17, types.Mark(types.KindI32))...)
 	a.Emit(target.ORR(k.word, k.word, target.X17), target.MOV(k.base, k.word), target.BLabel(done))
 	a.Bind(flag)
 	a.Emit(target.TSTI(word, types.VMask), target.CSET(k.word, target.CondNE))
-	a.Emit(target.LDI(target.X17, types.Tag(types.KindI32))...)
+	a.Emit(target.LDI(target.X17, types.Mark(types.KindI32))...)
 	a.Emit(target.ORR(k.word, k.word, target.X17), target.MOV(k.base, k.word), target.BLabel(done))
 	a.Bind(same)
 	a.Emit(target.MOV(k.word, word), target.MOV(k.base, word), target.BLabel(done))
@@ -2395,7 +2395,7 @@ func box(a *asm.Assembler, s compile.Site, v ssa.Value) asm.Reg {
 			target.CBNZLabel(target.X17, exit),
 			target.ANDI(target.X16, src, types.VMask),
 		)
-		a.Emit(target.LDI(target.X17, types.Tag(k))...)
+		a.Emit(target.LDI(target.X17, types.Mark(k))...)
 		a.Emit(target.ORR(target.X16, target.X16, target.X17))
 		a.Bind(resume)
 		return target.X16
@@ -2404,7 +2404,7 @@ func box(a *asm.Assembler, s compile.Site, v ssa.Value) asm.Reg {
 	default:
 		a.Emit(target.UXTW(target.X16, src))
 	}
-	a.Emit(target.LDI(target.X17, types.Tag(k))...)
+	a.Emit(target.LDI(target.X17, types.Mark(k))...)
 	a.Emit(target.ORR(target.X16, target.X16, target.X17))
 	return target.X16
 }
@@ -2420,7 +2420,7 @@ func canonical(a *asm.Assembler) {
 // expectRef branches to miss unless ref is tagged Ref, leaving its tag in X16.
 func expectRef(a *asm.Assembler, ref asm.Reg, miss asm.Label) {
 	a.Emit(target.LSRI(target.X16, ref, types.VBits))
-	expect(a, types.Tag(types.KindRef)>>types.VBits, miss)
+	expect(a, types.Mark(types.KindRef)>>types.VBits, miss)
 }
 
 // same reports whether every register shares the first one's bank and width.

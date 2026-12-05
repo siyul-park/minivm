@@ -136,16 +136,13 @@ const (
 // deoptimizes and threaded code runs the op once. It denies:
 //   - a control transfer (the op writes Branch): no next instruction to resume;
 //   - ARRAY_NEW: instr.Type declares two operands, not the 1+count it pops,
-//     so its SSA arguments do not cover its operands;
-//   - MAP_KEYS: it allocates every string or wide i64 key before the result
-//     array, so a heap-exhaustion trap between them would leave the keys a
-//     failed attempt allocated.
+//     so its SSA arguments do not cover its operands.
 //
 // It is a table because every bridge exit reads it.
 var bridgeable = func() (out [256]bool) {
 	for code := range out {
 		op := instr.Opcode(code)
-		out[code] = !op.Writes(instr.Branch) && op != instr.ARRAY_NEW && op != instr.MAP_KEYS
+		out[code] = !op.Writes(instr.Branch) && op != instr.ARRAY_NEW
 	}
 	return out
 }()
@@ -467,7 +464,6 @@ func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release 
 	f.returns = m.Returns
 	f.ip = m.IP
 	f.upvals = i.upvals(ref, m.Address)
-	f.coro = 0
 
 	sp := f.bp + slots(i.function(m.Address))
 	for j, o := range m.Stack {
@@ -624,7 +620,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, ma
 				return false, false, nil
 			}
 			addr, ok := target(i, exit, ref)
-			if !ok || !e.nests(i, exit, addr) {
+			if !ok || !e.nests(i, exit) {
 				deopt(exit)
 				e.replay(i, exit, ref)
 				return false, e.policy.account(i, exit, jit.ClassFallback, entered, code, s), nil
@@ -809,12 +805,8 @@ func (e *engine) callout(i *Interpreter, exit *jit.Exit, serve func(*Interpreter
 }
 
 // nests reports whether exit's call to the function at addr can run while its
-// caller stays suspended: not a coroutine, whose CALL returns a handle instead
-// of the results native code expects, and with room to push the callee.
-func (e *engine) nests(i *Interpreter, exit *jit.Exit, addr int) bool {
-	if addr < len(i.coros) && i.coros[addr] {
-		return false
-	}
+// caller stays suspended: with room to push the callee.
+func (e *engine) nests(i *Interpreter, exit *jit.Exit) bool {
 	k := e.ctx.Level() - 1
 	bp := e.frameBase(i, k)
 	return bp+slots(i.function(exit.Frame.Address))+len(exit.Frame.Stack)+exit.Args < len(i.stack)
@@ -828,8 +820,9 @@ func (e *engine) nests(i *Interpreter, exit *jit.Exit, addr int) bool {
 // above them (depth). On return the results go where the call's exit map
 // reads them and the suspended state comes back. Anything else leaving the
 // callee materializes the caller under the callee's live frames: a
-// cancellation continues threaded, a THROW whose search the floor stopped
-// runs again over the materialized frames, and any other panic is fault.
+// cancellation continues threaded, an escape, a THROW or SUSPEND whose search
+// the floor stopped, searches again over the materialized frames, and any
+// other panic, the retry's included, is fault.
 func (e *engine) reenter(i *Interpreter, exit *jit.Exit, ref, start int, deopt func(*jit.Exit)) (fault any, ok bool) {
 	ctx := e.ctx
 	k := ctx.Level() - 1
@@ -877,10 +870,12 @@ func (e *engine) reenter(i *Interpreter, exit *jit.Exit, ref, start int, deopt f
 	deopt(exit)
 	i.frames[at].ip = ip
 	i.fr, i.fp, i.sp = inner, live[0], live[1]
-	if _, ok := fault.(escape); ok {
-
-		i.sp++
+	if e, ok := fault.(escape); ok {
 		fault = nil
+		func() {
+			defer func() { fault = recover() }()
+			e.retry()
+		}()
 	}
 	return fault, false
 }

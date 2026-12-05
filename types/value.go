@@ -32,14 +32,6 @@ type Traceable interface {
 	Refs(dst []Ref) []Ref
 }
 
-// Iterator walks a sequence: Next advances, Current reads, and Done reports exhaustion.
-type Iterator interface {
-	Value
-	Next() bool
-	Current() Value
-	Done() bool
-}
-
 // Kind is the operand value classification. It is defined in instr (the lowest
 // package) and aliased here so instruction metadata and the value model share
 // one type; its methods (String, IsNumeric, Size) live on instr.Kind.

@@ -1,0 +1,269 @@
+package interp_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/interp"
+	"github.com/siyul-park/minivm/program"
+	"github.com/siyul-park/minivm/types"
+)
+
+func TestNewContinuation(t *testing.T) {
+	answer := &types.Tag{Name: "answer", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+	typ := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+	// resumeOnce is the module that resumes body once and leaves the value it
+	// returns or suspends with.
+	resumeOnce := func(t *testing.T, body *interp.Continuation) *interp.Interpreter {
+		t.Helper()
+		b := instr.NewBuilder()
+		next, end := b.Label(), b.Label()
+		b.Emit(instr.GLOBAL_GET, 0).Resume([]uint64{0}, next).Br(end)
+		b.Bind(next).Emit(instr.DROP)
+		b.Bind(end)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		vm := interp.MustNew(program.New(code, program.WithTags(answer), program.WithGlobals(body.Type())), interp.WithThreshold(-1))
+		t.Cleanup(func() { require.NoError(t, vm.Close()) })
+		addr, err := vm.Alloc(body)
+		require.NoError(t, err)
+		require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+		return vm
+	}
+
+	t.Run("returns the body's results to a guest resume", func(t *testing.T) {
+		vm := resumeOnce(t, interp.NewContinuation(typ, func(_ *interp.Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+			return append(results, types.BoxI32(42)), nil, nil
+		}))
+
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(42), got)
+	})
+
+	t.Run("suspends the body's tag to the clause that takes it", func(t *testing.T) {
+		vm := resumeOnce(t, interp.NewContinuation(typ, func(_ *interp.Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+			return append(results, types.BoxI32(7)), answer, nil
+		}))
+
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(7), got)
+	})
+
+	t.Run("raises the body's error in the resumer", func(t *testing.T) {
+		boom := errors.New("boom")
+		vm := resumeOnce(t, interp.NewContinuation(typ, func(_ *interp.Interpreter, _, _ []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+			return nil, nil, boom
+		}))
+
+		require.ErrorIs(t, vm.Run(context.Background()), boom)
+	})
+
+	t.Run("traps a body whose values its type or tag does not take", func(t *testing.T) {
+		for _, tt := range []struct {
+			name   string
+			values []types.Boxed
+			tag    *types.Tag
+		}{
+			{name: "two returns for one", values: []types.Boxed{types.BoxI32(1), types.BoxI32(2)}},
+			{name: "no params for one", tag: answer},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				vm := resumeOnce(t, interp.NewContinuation(typ, func(_ *interp.Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+					return append(results, tt.values...), tt.tag, nil
+				}))
+
+				require.ErrorIs(t, vm.Run(context.Background()), interp.ErrTypeMismatch)
+			})
+		}
+	})
+
+	t.Run("consumes a body that panics", func(t *testing.T) {
+		boom := errors.New("boom")
+		body := interp.NewContinuation(typ, func(_ *interp.Interpreter, _, _ []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+			panic(boom)
+		})
+		b := instr.NewBuilder()
+		from, to, catch, never, end := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+		b.Bind(from).Emit(instr.GLOBAL_GET, 0).Resume([]uint64{0}, never).Emit(instr.UNREACHABLE).Bind(to)
+		b.Bind(catch).Emit(instr.DROP).Emit(instr.GLOBAL_GET, 0).Resume([]uint64{0}, never).Br(end)
+		b.Bind(never).Emit(instr.UNREACHABLE)
+		b.Bind(end)
+		b.Try(from, to, catch, 0)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		vm := interp.MustNew(program.New(code, program.WithTags(answer), program.WithGlobals(body.Type()), program.WithHandlers(b.Handlers()...)), interp.WithThreshold(-1))
+		defer vm.Close()
+		addr, err := vm.Alloc(body)
+		require.NoError(t, err)
+		require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrContinuationConsumed)
+	})
+
+	// nested is the module that resumes a continuation over gen, which resumes
+	// body from global 0 under no clause, under a clause for ask; at the clause it
+	// resumes the rest by resume, or by resume_throw of 9 when throw.
+	ask := &types.Tag{Name: "ask", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
+	nested := func(t *testing.T, body *interp.Continuation, gen *types.Function, throw bool) *interp.Interpreter {
+		t.Helper()
+		b := instr.NewBuilder()
+		asked, never, end := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, asked).Emit(instr.UNREACHABLE)
+		if throw {
+			b.Bind(asked).Emit(instr.SWAP).Emit(instr.DROP).Emit(instr.I32_CONST, 9).Emit(instr.SWAP).ResumeThrow([]uint64{0}, never).Br(end)
+		} else {
+			b.Bind(asked).Emit(instr.SWAP).Emit(instr.I32_CONST, 10).Emit(instr.I32_ADD).Emit(instr.SWAP).Resume([]uint64{0}, never).Br(end)
+		}
+		b.Bind(never).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
+		b.Bind(end)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		vm := interp.MustNew(program.New(code, program.WithTags(ask), program.WithGlobals(body.Type()), program.WithConstants(gen)), interp.WithThreshold(-1))
+		t.Cleanup(func() { require.NoError(t, vm.Close()) })
+		addr, err := vm.Alloc(body)
+		require.NoError(t, err)
+		require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+		return vm
+	}
+
+	t.Run("propagates a suspension its resume does not take to an outer handler", func(t *testing.T) {
+		var got []int32
+		body := interp.NewContinuation(typ, func(_ *interp.Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+			if len(got) == 0 {
+				got = append(got, 0)
+				return append(results, types.BoxI32(7)), ask, nil
+			}
+			got = append(got, params[0].I32())
+			return append(results, types.BoxI32(params[0].I32()*2)), nil, nil
+		})
+		gb := instr.NewBuilder()
+		gb.Emit(instr.GLOBAL_GET, 0).Resume(nil).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
+		code, err := gb.Assemble()
+		require.NoError(t, err)
+		vm := nested(t, body, types.NewFunctionBuilder(typ).Append(code...).MustBuild(), false)
+		base := liveOf(vm)
+
+		require.NoError(t, vm.Run(context.Background()))
+		value, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(35), value, "the inner resume falls through with (7+10)*2, and gen adds one")
+		require.Equal(t, []int32{0, 17}, got)
+		require.Equal(t, base, liveOf(vm))
+	})
+
+	t.Run("throws resume_throw at the inner resume of a body suspended to an outer handler", func(t *testing.T) {
+		calls := 0
+		body := interp.NewContinuation(typ, func(_ *interp.Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+			calls++
+			return append(results, types.BoxI32(7)), ask, nil
+		})
+		gb := instr.NewBuilder()
+		from, to, catch := gb.Label(), gb.Label(), gb.Label()
+		gb.Bind(from).Emit(instr.GLOBAL_GET, 0).Resume(nil).Bind(to).Emit(instr.RETURN)
+		gb.Bind(catch).Emit(instr.I32_CONST, 1000).Emit(instr.I32_ADD).Emit(instr.RETURN)
+		gb.Try(from, to, catch, 0)
+		code, err := gb.Assemble()
+		require.NoError(t, err)
+		gen := &types.Function{Typ: typ, Code: instr.Marshal(code), Handlers: gb.Handlers()}
+		vm := nested(t, body, gen, true)
+		base := liveOf(vm)
+
+		require.NoError(t, vm.Run(context.Background()))
+		value, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(1009), value)
+		require.Equal(t, 1, calls, "the thrown body is not called again")
+		require.Equal(t, base, liveOf(vm))
+	})
+}
+
+func TestContinuation_Kind(t *testing.T) {
+	require.Equal(t, types.KindRef, interp.NewContinuation(&types.FunctionType{}, nil).Kind())
+}
+
+func TestContinuation_Type(t *testing.T) {
+	typ := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+	require.Equal(t, types.NewContinuationType(typ), interp.NewContinuation(typ, nil).Type())
+	require.Equal(t, types.NewContinuationType(&types.FunctionType{}), (&interp.Continuation{}).Type())
+}
+
+func TestContinuation_Refs(t *testing.T) {
+	yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+	// run runs code over constants and returns the interpreter, which it
+	// closes with the test.
+	run := func(t *testing.T, code []instr.Instruction, opts ...func(*program.Program)) *interp.Interpreter {
+		t.Helper()
+		vm := interp.MustNew(program.New(code, append(opts, program.WithTags(yield))...), interp.WithThreshold(-1))
+		t.Cleanup(func() { require.NoError(t, vm.Close()) })
+		require.NoError(t, vm.Run(context.Background()))
+		return vm
+	}
+
+	t.Run("reports nothing for a host body", func(t *testing.T) {
+		require.Empty(t, interp.NewContinuation(&types.FunctionType{}, nil).Refs(nil))
+	})
+
+	t.Run("reports the container a walker reads", func(t *testing.T) {
+		vm := run(t, []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.ARRAY_ITER, 0)},
+			program.WithConstants(types.TypedArray[int32]{1, 2}))
+		walker, err := vm.Peek(0)
+		require.NoError(t, err)
+		value, err := vm.Load(walker.Ref())
+		require.NoError(t, err)
+		array, err := vm.Const(0)
+		require.NoError(t, err)
+
+		require.Equal(t, []types.Ref{types.Ref(array.Ref())}, value.(*interp.Continuation).Refs(nil))
+	})
+
+	t.Run("reports a suspended image's stack, frame callees, and inner continuations", func(t *testing.T) {
+		inner := types.NewFunctionBuilder(&types.FunctionType{}).Append(
+			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.RETURN)).MustBuild()
+		b := instr.NewBuilder()
+		b.Emit(instr.CONST_GET, 2).Emit(instr.LOCAL_SET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume(nil).Emit(instr.RETURN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		outer := types.NewFunctionBuilder(&types.FunctionType{}).Locals(types.TypeString()).Append(code...).MustBuild()
+		mb := instr.NewBuilder()
+		next, end := mb.Label(), mb.Label()
+		mb.Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Br(end)
+		mb.Bind(next).Emit(instr.GLOBAL_SET, 0).Emit(instr.DROP)
+		mb.Bind(end)
+		module, err := mb.Assemble()
+		require.NoError(t, err)
+		vm := run(t, module, program.WithConstants(inner, outer, types.String("s")),
+			program.WithGlobals(types.NewContinuationType(&types.FunctionType{})))
+
+		handle, err := vm.Global(0)
+		require.NoError(t, err)
+		value, err := vm.Load(handle.Ref())
+		require.NoError(t, err)
+		var want []types.Ref
+		for idx := range 3 {
+			constant, err := vm.Const(idx)
+			require.NoError(t, err)
+			want = append(want, types.Ref(constant.Ref()))
+		}
+		for addr := 1; addr < vm.HeapLen(); addr++ {
+			if v, err := vm.Load(addr); err == nil && addr != handle.Ref() {
+				if _, ok := v.(*interp.Continuation); ok {
+					want = append(want, types.Ref(addr))
+				}
+			}
+		}
+		require.Len(t, want, 4, "the inner continuation is the only other one")
+		require.ElementsMatch(t, want, value.(*interp.Continuation).Refs(nil))
+	})
+}
+
+func TestContinuation_String(t *testing.T) {
+	require.Equal(t, "continuation", interp.NewContinuation(&types.FunctionType{}, nil).String())
+}

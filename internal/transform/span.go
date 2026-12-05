@@ -14,8 +14,7 @@ type span struct {
 	succs []int
 	// tail marks a span that ends in RETURN_CALL: it continues into the
 	// first span of the member it loops to, which only translation knows.
-	tail    bool
-	suspend bool
+	tail bool
 }
 
 func split(code []byte, blocks []*analysis.BasicBlock) ([]span, map[int]int) {
@@ -24,17 +23,8 @@ func split(code []byte, blocks []*analysis.BasicBlock) ([]span, map[int]int) {
 	last := make([]int, len(blocks))
 	for i, block := range blocks {
 		first[i] = len(spans)
-		start := block.Start
-		instr.ForEach(code[block.Start:], func(offset int, inst instr.Instruction) bool {
-			ip := block.Start + offset + inst.Width()
-			if inst.Opcode() == instr.YIELD || inst.Opcode() == instr.RESUME {
-				spans = append(spans, span{start: start, end: ip, suspend: true})
-				start = ip
-			}
-			return ip < block.End
-		})
 		last[i] = len(spans)
-		spans = append(spans, span{start: start, end: block.End})
+		spans = append(spans, span{start: block.Start, end: block.End})
 	}
 	at := make(map[int]int, len(spans))
 	for i, s := range spans {
@@ -50,9 +40,7 @@ func split(code []byte, blocks []*analysis.BasicBlock) ([]span, map[int]int) {
 	for i, block := range blocks {
 		for id := first[i]; id < last[i]; id++ {
 			spans[id].flow = []int{id + 1}
-			if !spans[id].suspend {
-				spans[id].succs = []int{id + 1}
-			}
+			spans[id].succs = []int{id + 1}
 		}
 		for _, succ := range block.Succs {
 			spans[last[i]].flow = append(spans[last[i]].flow, first[succ])

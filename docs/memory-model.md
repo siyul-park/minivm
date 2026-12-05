@@ -47,7 +47,7 @@ Transfers `MUST` preserve counts exactly. Native execution `MAY` borrow backing 
 
 The key kind (`MapType.KeyKind`, which is `KindAny` for an `any` key) fixes how a key is stored and compared. `value-representation.md`, Map Key Words, owns the table word each key kind stores and how it matches.
 
-An `i64` key outside the inline range is a map-owned `I64` heap cell: `Store` and `Swap` adopt the incoming cell when the caller holds the only reference, else copy it, and release a cell whose value fits inline. `Range` lends the cell; `map.keys` and `map.iter` hand out fresh copies, so a guest never holds the map's own cell. `Accepts` is the check before a key enters: a scalar fits unless the map is keyed by a reference type, and a reference fits a `string` map when it is a `String`, an `i64` map when it is an `I64`, and any other reference-keyed map always; an `any` map also takes a scalar.
+An `i64` key outside the inline range is a map-owned `I64` heap cell: `Store` and `Swap` adopt the incoming cell when the caller holds the only reference, else copy it, and release a cell whose value fits inline. `Range` lends the cell; `map.iter` hands out fresh copies, so a guest never holds the map's own cell. `Accepts` is the check before a key enters: a scalar fits unless the map is keyed by a reference type, and a reference fits a `string` map when it is a `String`, an `i64` map when it is an `I64`, and any other reference-keyed map always; an `any` map also takes a scalar.
 
 | Part | Contract |
 |---|---|
@@ -99,11 +99,34 @@ Indexes behave like Go indexing: an index out of range panics. The interpreter c
 
 ## Map Iteration
 
-A walk over a map (`Range`, `map.keys`, `map.iter`) yields entries in insertion order for every map, constants and host-map copies included: an update keeps the entry's place, and a key deleted and stored again goes last. A host-map copy takes the order Go's map range gives. Under mutation, `map.iter` `MUST` produce every entry present for the whole walk exactly once and `MUST NOT` produce a key deleted before the walk reaches it. It also produces every entry inserted during the walk, once: a rehash ends the table's `epoch` with the order positions it dropped, and the walk follows the epochs to its place in the new order, so it never reads an entry the table gave up. A walk that inserts a new key at every step therefore never ends. A table has no epoch until its first walk; after that every rehash records one, and a walk left unfinished keeps the epochs after its own reachable. `map.clear` ends every walk.
+A walk over a map (`Range`, `map.iter`) yields entries in insertion order for every map, constants and host-map copies included: an update keeps the entry's place, and a key deleted and stored again goes last. A host-map copy takes the order Go's map range gives. Under mutation, `map.iter` `MUST` produce every entry present for the whole walk exactly once and `MUST NOT` produce a key deleted before the walk reaches it. It also produces every entry inserted during the walk, once: a rehash ends the table's `epoch` with the order positions it dropped, and the walk follows the epochs to its place in the new order, so it never reads an entry the table gave up. A walk that inserts a new key at every step therefore never ends. A table has no epoch until its first walk; after that every rehash records one, and a walk left unfinished keeps the epochs after its own reachable. `map.clear` ends every walk, which then yields nothing more.
+
+`map.iter` over a `HostMap` walks a snapshot copy taken when the walker is made, so later changes to the Go map are not seen. A key that is a wide `i64` is boxed into a fresh `I64` cell for each element, owned by the receiver of the suspension. A key or value that is a reference is retained for the receiver.
+
+## Array Iteration
+
+`array.iter` reads the array's length at every step, so an element appended during the walk is walked too. A delete of the element just yielded, or of an earlier one, shifts the rest down and skips the element that followed. A `HostArray` is walked live, through the Go slice the host owns.
+
+## Continuations
+
+A continuation is a heap object whose state is one of fresh, suspended, running, or consumed.
+
+| State | Owns |
+|---|---|
+| fresh | one reference to its callee, or to a container for a built-in walker |
+| suspended | an image of the suspended body: its stack values, the callee of each frame that owns it, and each inner continuation it captured with its frames; plus the callee or container of a body in Go |
+| running | nothing; the frames and stack are the interpreter's, and the running prompt owns one reference to the handle |
+| consumed | nothing |
+
+`Continuation.Refs` reports the owned references of a continuation that is not running, so the collector sees the image.
+
+`RESUME` consumes the continuation it takes. At the next suspension the same handle is re-armed, its image rewritten and its state suspended, when the prompt holds the only reference to it. If another reference exists, such as a local, a global, or a queue slot, the suspension makes a new handle that takes the image, and the old handle becomes consumed. The resumer receives the handle under the reference the resume consumed, or the new handle's. A body that returns, throws out of the continuation, or traps ends it consumed and releases its image. A resume of a running handle traps `ErrContinuationRunning`; of a consumed one, `ErrContinuationConsumed`.
+
+A suspension searches prompts innermost first and captures the frames, operand stack, and inner prompts above the prompt that takes its tag.
 
 ## Representation
 
-A heap object keeps its Go representation type for its lifetime and, for a struct, array, or map, its declared type (`Type().Equals`). A scalar cell, a `String`, a `Function`, a `Closure`, and a coroutine are immutable: `Interpreter.Store` returns `ErrTypeMismatch` for any of them as the target, and for a value that would change another slot's representation. A map keys a string by its cell, and native code reads a scalar cell once and keeps its value raw, so neither may change under an alias. Optimizer guards on a shape rely on this. A value borrowed by `Load` keeps it too: a host changes a container only through its methods, while it holds a counted reference.
+A heap object keeps its Go representation type for its lifetime and, for a struct, array, or map, its declared type (`Type().Equals`). A scalar cell, a `String`, a `Function`, a `Closure`, and a continuation are immutable: `Interpreter.Store` returns `ErrTypeMismatch` for any of them as the target, and for a value that would change another slot's representation. A map keys a string by its cell, and native code reads a scalar cell once and keeps its value raw, so neither may change under an alias. Optimizer guards on a shape rely on this. A value borrowed by `Load` keeps it too: a host changes a container only through its methods, while it holds a counted reference.
 
 A finalizer (`io.Closer.Close`) runs as host code with the VM mid-instruction: it `MUST NOT` write a local or a global (`SetLocal`, `SetGlobal`, and a call of a VM function return `ErrHostCall`), since optimized code holds both across a release.
 
@@ -111,7 +134,7 @@ A finalizer (`io.Closer.Close`) runs as host code with the VM mid-instruction: i
 
 `types.Heap` owns the slots, counts, free lists, and collection (`Interpreter.Heap`). `Inc(addr, n)` adds owners. `Dec(addr)` removes one; zero clears the slot, recycles the index, and iteratively releases child refs. The `Interpreter` host API validates an address, then calls these unchecked methods; the interpreter supplies `types.Hooks` for what the heap cannot own: finalizing a function or closer, flushing the native tcache when the limit is reached, faulting on corruption, and the collection metrics.
 
-Counts cover heap edges plus frame, global, stack, temporary, coroutine, and host owners.
+Counts cover heap edges plus frame, global, stack, temporary, continuation, and host owners.
 
 ## Traceable
 

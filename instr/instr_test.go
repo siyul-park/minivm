@@ -29,6 +29,10 @@ func TestNew(t *testing.T) {
 		{name: "static", op: instr.NOP, want: []byte{byte(instr.NOP)}},
 		{name: "dynamic", op: instr.BR_TABLE, operands: []uint64{2, 0, 1, 0}, want: []byte{byte(instr.BR_TABLE), 2, 0, 0, 1, 0, 0, 0}},
 		{name: "empty dynamic", op: instr.BR_TABLE, operands: []uint64{0, 3}, want: []byte{byte(instr.BR_TABLE), 0, 3, 0}},
+		{name: "two groups", op: instr.RESUME, operands: []uint64{2, 1, 3, 1, 0xFFFE}, want: []byte{byte(instr.RESUME), 2, 1, 0, 3, 0, 1, 0xFE, 0xFF}},
+		{name: "two empty groups", op: instr.RESUME_THROW, operands: []uint64{0, 0}, want: []byte{byte(instr.RESUME_THROW), 0, 0}},
+		{name: "second group missing", op: instr.RESUME, operands: []uint64{1, 1}, wantErr: instr.ErrOperandCount},
+		{name: "second group count exceeds operands", op: instr.RESUME, operands: []uint64{0, 2, 1}, wantErr: instr.ErrOperandCount},
 		{name: "unknown opcode", op: instr.Opcode(0xFF), wantErr: instr.ErrUnknownOpcode},
 		{name: "missing operand", op: instr.LOCAL_GET, wantErr: instr.ErrOperandCount},
 		{name: "extra operand", op: instr.NOP, operands: []uint64{1}, wantErr: instr.ErrOperandCount},
@@ -94,6 +98,12 @@ func TestInstruction_SetOperand(t *testing.T) {
 		instruction.SetOperand(0, 1)
 		require.Equal(t, []uint64{1, 0, 1}, instruction.Operands())
 	})
+	t.Run("second group", func(t *testing.T) {
+		instruction := instr.MustNew(instr.RESUME, 2, 1, 3, 2, 4, 5)
+		instruction.SetOperand(2, 7)
+		instruction.SetOperand(5, 9)
+		require.Equal(t, []uint64{2, 1, 7, 2, 4, 9}, instruction.Operands())
+	})
 	t.Run("out of range", func(t *testing.T) {
 		instruction := instr.MustNew(instr.BR, 5)
 		instruction.SetOperand(1, 9)
@@ -121,6 +131,10 @@ func TestInstruction_Width(t *testing.T) {
 		instruction := instr.MustNew(instr.BR_TABLE, 2, 0, 1, 0)
 		require.Equal(t, 8, instruction.Width())
 	})
+	t.Run("two groups", func(t *testing.T) {
+		instruction := instr.MustNew(instr.RESUME, 2, 1, 3, 1, 4)
+		require.Equal(t, 1+1+4+1+2, instruction.Width())
+	})
 }
 
 func TestInstruction_Operands(t *testing.T) {
@@ -131,6 +145,10 @@ func TestInstruction_Operands(t *testing.T) {
 	t.Run("dynamic", func(t *testing.T) {
 		instruction := instr.MustNew(instr.BR_TABLE, 2, 0, 1, 0)
 		require.Equal(t, []uint64{2, 0, 1, 0}, instruction.Operands())
+	})
+	t.Run("two groups", func(t *testing.T) {
+		instruction := instr.MustNew(instr.RESUME_THROW, 1, 3, 2, 4, 5)
+		require.Equal(t, []uint64{1, 3, 2, 4, 5}, instruction.Operands())
 	})
 }
 
@@ -156,5 +174,9 @@ func TestInstruction_String(t *testing.T) {
 	t.Run("dynamic", func(t *testing.T) {
 		instruction := instr.MustNew(instr.BR_TABLE, 2, 0, 1, 0)
 		require.Equal(t, "br_table 0x02 0x0000 0x0001 0x0000", instruction.String())
+	})
+	t.Run("two groups", func(t *testing.T) {
+		instruction := instr.MustNew(instr.RESUME, 2, 1, 3, 2, 4, 0xFFFE)
+		require.Equal(t, "resume 0x02 0x0001 0x0003 0x02 0x0004 0xFFFE", instruction.String())
 	})
 }

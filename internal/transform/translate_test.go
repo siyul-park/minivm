@@ -323,10 +323,6 @@ blk1: (v5:i32) <-- (blk0)
 		requireSpanFallback(t, []types.Type{anyType}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.ERROR_GET) }, get)
 	})
 
-	t.Run("ends the span in a fallback exit at a read of a coroutine value", func(t *testing.T) {
-		requireSpanFallback(t, []types.Type{anyType}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.CORO_VALUE) }, get)
-	})
-
 	t.Run("ends the span in a fallback exit at an array read of no declared type", func(t *testing.T) {
 		requireSpanFallback(t, []types.Type{anyType}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET) }, get+width(instr.I32_CONST, 0))
 	})
@@ -501,29 +497,21 @@ blk1: (v5:i32) <-- (blk0)
 		require.NoError(t, err)
 	})
 
-	t.Run("falls back at a resume", func(t *testing.T) {
-		drive := &types.Function{
-			Typ: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-			Code: assemble(t, func(b *instr.Builder) {
-				resume := b.Label()
-				b.Emit(instr.LOCAL_GET, 1).BrIf(resume).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-				b.Bind(resume).Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.RESUME).Emit(instr.DROP).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-			})}
-		out, _, err := transform.Translate(transform.Module{}, nil, 1, drive, 0)
-		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(out))
-		ip := 2*instr.MustNew(instr.LOCAL_GET, 0).Width() + instr.MustNew(instr.BR_IF, 0).Width() + 2*instr.MustNew(instr.I32_CONST, 0).Width() + instr.MustNew(instr.RETURN).Width()
-		require.Contains(t, ssa.Format(out), fmt.Sprintf("ip=%d returns=1 stack=", ip))
-		require.Contains(t, ssa.Format(out), " fallback\n")
-	})
-
-	t.Run("declines a coroutine body", func(t *testing.T) {
-		body := &types.Function{
-			Typ:  &types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-			Code: assemble(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.YIELD).Emit(instr.RETURN) })}
-		out, _, err := transform.Translate(transform.Module{}, nil, 1, body, 0)
-		require.ErrorIs(t, err, transform.ErrUnsupported)
-		require.Nil(t, out)
+	t.Run("declines a continuation body", func(t *testing.T) {
+		for name, emit := range map[string]func(b *instr.Builder){
+			"suspend":      func(b *instr.Builder) { b.Emit(instr.SUSPEND, 0) },
+			"resume":       func(b *instr.Builder) { b.Resume(nil) },
+			"resume_throw": func(b *instr.Builder) { b.ResumeThrow(nil) },
+		} {
+			t.Run(name, func(t *testing.T) {
+				body := &types.Function{
+					Typ:  &types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+					Code: assemble(t, func(b *instr.Builder) { emit(b); b.Emit(instr.I32_CONST, 1).Emit(instr.RETURN) })}
+				out, _, err := transform.Translate(transform.Module{}, nil, 1, body, 0)
+				require.ErrorIs(t, err, transform.ErrUnsupported)
+				require.Nil(t, out)
+			})
+		}
 	})
 
 	t.Run("translates a tee of a reference", func(t *testing.T) {
@@ -1143,8 +1131,8 @@ blk6: () <-- (blk4)
 			{"another parameter count", func(target *types.Function) {
 				target.Typ.Params, target.Locals = target.Typ.Params[:1], []types.Type{types.TypeI32(), types.TypeAny()}
 			}},
-			{"a coroutine body", func(target *types.Function) {
-				target.Code = assemble(t, func(b *instr.Builder) { b.Emit(instr.YIELD).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN) })
+			{"a continuation body", func(target *types.Function) {
+				target.Code = assemble(t, func(b *instr.Builder) { b.Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN) })
 			}},
 		} {
 			t.Run(tt.name, func(t *testing.T) {

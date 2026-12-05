@@ -41,8 +41,8 @@ const (
 
 var _ Value = Boxed(0)
 
-// Tag returns the NaN bit pattern, without payload, that marks a boxed value of kind.
-func Tag(kind Kind) uint64 {
+// Mark returns the NaN bit pattern, without payload, that marks a boxed value of kind.
+func Mark(kind Kind) uint64 {
 	return exponent | uint64(kind)<<VBits
 }
 
@@ -138,7 +138,7 @@ func Box(v uint64, kind Kind) Boxed {
 func Bitwise(lhs, rhs Boxed, word uint64) Boxed {
 	tag := uint64(lhs) &^ VMask
 	if tag != uint64(rhs)&^VMask {
-		tag = Tag(KindI32)
+		tag = Mark(KindI32)
 	}
 	return Boxed(tag | word&VMask)
 }

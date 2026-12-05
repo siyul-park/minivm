@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/types"
@@ -24,6 +25,7 @@ type Builder struct {
 	err       error
 	constants []types.Value
 	typs      []types.Type
+	tags      []*types.Tag
 	locals    []types.Type
 	globals   []types.Type
 }
@@ -62,6 +64,18 @@ func (b *Builder) BrIf(l instr.Label) *Builder {
 // BrTable emits a jump table to targets with def as the out-of-range case.
 func (b *Builder) BrTable(def instr.Label, targets ...instr.Label) *Builder {
 	b.code.BrTable(def, targets...)
+	return b
+}
+
+// Resume emits RESUME: a suspension with tags[i] continues at targets[i].
+func (b *Builder) Resume(tags []uint64, targets ...instr.Label) *Builder {
+	b.code.Resume(tags, targets...)
+	return b
+}
+
+// ResumeThrow emits RESUME_THROW with the clauses Resume takes.
+func (b *Builder) ResumeThrow(tags []uint64, targets ...instr.Label) *Builder {
+	b.code.ResumeThrow(tags, targets...)
 	return b
 }
 
@@ -165,8 +179,23 @@ func (b *Builder) Build() (*Program, error) {
 		Globals:   b.globals,
 		Constants: b.constants,
 		Types:     b.typs,
+		Tags:      b.tags,
 		Handlers:  b.code.Handlers(),
 	}, nil
+}
+
+// Tag adds t to the tag pool and returns its index, reusing the slot of the same
+// pointer. Equal tags stay distinct. It returns -1 and records ErrNilValue when
+// t is nil.
+func (b *Builder) Tag(t *types.Tag) int {
+	if t == nil {
+		return b.fail("tag")
+	}
+	if idx := slices.Index(b.tags, t); idx >= 0 {
+		return idx
+	}
+	b.tags = append(b.tags, t)
+	return len(b.tags) - 1
 }
 
 // Type interns t into the type pool and returns its index, reusing an existing

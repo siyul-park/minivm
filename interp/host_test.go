@@ -476,6 +476,34 @@ func TestHostArray_Element(t *testing.T) {
 		require.Equal(t, types.BoxI32(9), got)
 	})
 
+	t.Run("array.iter walks the view as the Go slice stands", func(t *testing.T) {
+		tag := &types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		b := instr.NewBuilder()
+		loop, next, done := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.GLOBAL_GET, 0).Emit(instr.ARRAY_ITER, 0).Emit(instr.LOCAL_SET, 0)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, next).Br(done)
+		b.Bind(next).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithTags(tag), program.WithGlobals(types.NewArrayType(types.TypeI32())),
+			program.WithLocals(types.NewContinuationType(&types.FunctionType{}), types.TypeI32()))
+		i := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer i.Close()
+
+		value, err := interp.NewRegistry().Marshal(i, []int32{1, 2, 3})
+		require.NoError(t, err)
+		addr, err := i.Alloc(value)
+		require.NoError(t, err)
+		require.NoError(t, i.SetGlobal(0, types.BoxRef(addr)))
+		require.NoError(t, i.Run(context.Background()))
+		got, err := i.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(6), got)
+		i.Reset()
+		require.Zero(t, liveOf(i), "the view and the walker are released")
+	})
+
 	t.Run("reading an index outside the length faults", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		r := interp.NewRegistry()
@@ -752,28 +780,25 @@ func TestHostMap_Map(t *testing.T) {
 		require.Equal(t, 1, out.Len())
 	})
 
-	t.Run("map.keys and map.iter over a view leave the heap as they found it", func(t *testing.T) {
+	t.Run("map.iter over a view leaves the heap as it found it", func(t *testing.T) {
 		typ := types.NewMapType(types.TypeString(), types.TypeString())
-		for _, op := range []instr.Opcode{instr.MAP_KEYS, instr.MAP_ITER} {
-			t.Run(instr.TypeOf(op).Mnemonic, func(t *testing.T) {
-				for _, rounds := range []int{1, 8} {
-					b := program.NewBuilder()
-					b.Globals(typ)
-					for range rounds {
-						b.Emit(instr.GLOBAL_GET, 0).Emit(op).Emit(instr.DROP)
-					}
-					i := interp.MustNew(b.MustBuild(), interp.WithThreshold(-1))
-					value, err := interp.NewRegistry().Marshal(i, map[string]string{"a": "x", "b": "y"})
-					require.NoError(t, err)
-					addr, err := i.Alloc(value)
-					require.NoError(t, err)
-					require.NoError(t, i.SetGlobal(0, types.BoxRef(addr)))
-					before := liveOf(i)
-					require.NoError(t, i.Run(context.Background()))
-					require.Equal(t, before, liveOf(i), "rounds %d", rounds)
-					require.NoError(t, i.Close())
-				}
-			})
+		for _, rounds := range []int{1, 8} {
+			b := program.NewBuilder()
+			b.Globals(typ)
+			tag := b.Tag(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeString()}}})
+			for range rounds {
+				b.Emit(instr.GLOBAL_GET, 0).Emit(instr.MAP_ITER, uint64(tag)).Emit(instr.DROP)
+			}
+			i := interp.MustNew(b.MustBuild(), interp.WithThreshold(-1))
+			value, err := interp.NewRegistry().Marshal(i, map[string]string{"a": "x", "b": "y"})
+			require.NoError(t, err)
+			addr, err := i.Alloc(value)
+			require.NoError(t, err)
+			require.NoError(t, i.SetGlobal(0, types.BoxRef(addr)))
+			before := liveOf(i)
+			require.NoError(t, i.Run(context.Background()))
+			require.Equal(t, before, liveOf(i), "rounds %d", rounds)
+			require.NoError(t, i.Close())
 		}
 	})
 }

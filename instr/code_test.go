@@ -95,6 +95,23 @@ func TestTargets(t *testing.T) {
 		require.Equal(t, []int{8, 9, 10}, instr.Targets(instr.Marshal(instrs), 0))
 	})
 
+	t.Run("resume", func(t *testing.T) {
+		b := instr.NewBuilder()
+		first, second := b.Label(), b.Label()
+		b.Resume([]uint64{1, 3}, first, second).
+			Bind(first).Emit(instr.NOP).
+			Bind(second).Emit(instr.RETURN)
+		instrs, err := b.Assemble()
+		require.NoError(t, err)
+
+		require.Equal(t, []int{11, 12}, instr.Targets(instr.Marshal(instrs), 0))
+	})
+
+	t.Run("resume without clauses", func(t *testing.T) {
+		code := instr.Marshal([]instr.Instruction{instr.MustNew(instr.RESUME_THROW, 0, 0)})
+		require.Empty(t, instr.Targets(code, 0))
+	})
+
 	t.Run("non branch", func(t *testing.T) {
 		require.Nil(t, instr.Targets(instr.Marshal([]instr.Instruction{instr.MustNew(instr.NOP)}), 0))
 	})
@@ -247,6 +264,7 @@ func FuzzInstructionRoundTrip(f *testing.F) {
 	f.Add(byte(instr.I32_CONST), []byte{1, 2, 3, 4})
 	f.Add(byte(instr.BR_TABLE), []byte{2, 0, 1, 0})
 	f.Add(byte(instr.STRING_ITER), []byte(nil))
+	f.Add(byte(instr.RESUME), []byte{2, 1, 0, 3, 0, 2, 4, 0, 5, 0})
 
 	f.Fuzz(func(t *testing.T, code byte, data []byte) {
 		if len(data) > 64 {
@@ -276,6 +294,7 @@ func FuzzFormatRoundTrip(f *testing.F) {
 	f.Add(byte(instr.BR_IF), []byte{0, 0})
 	f.Add(byte(instr.BR_TABLE), []byte{2, 0, 1, 0})
 	f.Add(byte(instr.STRING_ITER), []byte(nil))
+	f.Add(byte(instr.RESUME), []byte{2, 1, 0, 3, 0, 2, 4, 0, 5, 0})
 
 	f.Fuzz(func(t *testing.T, code byte, data []byte) {
 		if len(data) > 64 {

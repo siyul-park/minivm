@@ -133,8 +133,8 @@ var (
 // newTranslation), and returns the addresses of those functions, root
 // first: the code depends on each one's profile.
 // It returns ErrEntry for a non-block entry and ErrUnsupported for code it
-// does not express: a coroutine body, whose CALL yields a handle that native
-// code entering the function would not, a unit that does no native work
+// does not express: a continuation body, which suspends or resumes a
+// continuation, a unit that does no native work
 // before it falls back (idle), and a unit with a loop whose every iteration
 // falls back (cuts). Any other instruction it cannot translate ends its span
 // in a fallback exit.
@@ -146,8 +146,8 @@ func Translate(module Module, profiles Profiles, address int, function *types.Fu
 	if err != nil {
 		return nil, nil, err
 	}
-	if instr.Contains(function.Code, instr.YIELD) {
-		return nil, nil, fmt.Errorf("%w: coroutine body", ErrUnsupported)
+	if suspends(function.Code) {
+		return nil, nil, fmt.Errorf("%w: continuation body", ErrUnsupported)
 	}
 	spans, at := split(function.Code, blocks)
 	root, ok := at[entry]
@@ -312,15 +312,28 @@ func newTranslation(m Module, root activation, spans []span, profiles Profiles) 
 }
 
 // admits reports whether target can share the root's frame: a plain function
-// (no captures, so no upvals, and no handlers, and not a coroutine body, which
-// Translate declines) with code, and the root's parameters, slots and results,
+// (no captures, so no upvals, and no handlers, and not a continuation body,
+// which Translate declines) with code, and the root's parameters, slots and results,
 // so every slot-typed fact stays valid across the jump.
 func (t *translation) admits(target *types.Function) bool {
 	root := t.acts[0].function
-	return target.Typ != nil && len(target.Code) > 0 && len(target.Captures) == 0 && len(target.Handlers) == 0 && !instr.Contains(target.Code, instr.YIELD) &&
+	return target.Typ != nil && len(target.Code) > 0 && len(target.Captures) == 0 && len(target.Handlers) == 0 && !suspends(target.Code) &&
 		len(target.Typ.Params) == len(root.Typ.Params) &&
 		slices.EqualFunc(target.Declared(), t.acts[0].slots, types.Type.Equals) &&
 		slices.EqualFunc(target.Typ.Returns, root.Typ.Returns, types.Type.Equals)
+}
+
+// suspends reports whether code suspends or resumes a continuation.
+func suspends(code []byte) bool {
+	found := false
+	instr.ForEach(code, func(_ int, inst instr.Instruction) bool {
+		switch inst.Opcode() {
+		case instr.SUSPEND, instr.RESUME, instr.RESUME_THROW:
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // add appends act and its spans as a member.
