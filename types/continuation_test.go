@@ -32,7 +32,7 @@ func TestContinuationType_Equals(t *testing.T) {
 	require.True(t, typ.Equals(typ))
 	require.True(t, typ.Equals(types.NewContinuationType(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})))
 	require.False(t, typ.Equals(types.NewContinuationType(&types.FunctionType{})))
-	require.False(t, typ.Equals(types.NewIteratorType(types.TypeI32())))
+	require.False(t, typ.Equals(types.NewArrayType(types.TypeI32())))
 }
 
 func TestContinuationType_String(t *testing.T) {

@@ -129,6 +129,50 @@ func TestParseAll(t *testing.T) {
 		}, got)
 	})
 
+	t.Run("resume labels", func(t *testing.T) {
+		got, err := instr.ParseAll(strings.NewReader(
+			"resume 2 0x0001 0x0003 2 Lyield Lawait\nreturn\nLyield:\nnop\nLawait:\nreturn"))
+		require.NoError(t, err)
+		require.Equal(t, []instr.Instruction{
+			instr.MustNew(instr.RESUME, 2, 1, 3, 2, 1, 2),
+			instr.MustNew(instr.RETURN),
+			instr.MustNew(instr.NOP),
+			instr.MustNew(instr.RETURN),
+		}, got)
+	})
+
+	t.Run("resume without clauses", func(t *testing.T) {
+		got, err := instr.ParseAll(strings.NewReader("resume_throw 0 0\nreturn"))
+		require.NoError(t, err)
+		require.Equal(t, []instr.Instruction{instr.MustNew(instr.RESUME_THROW, 0, 0), instr.MustNew(instr.RETURN)}, got)
+	})
+
+	t.Run("resume rejects a malformed clause list", func(t *testing.T) {
+		for _, text := range []string{
+			"resume\n",
+			"resume 2 1\n",
+			"resume 1 1\n",
+			"resume 1 1 1\n",
+			"resume 1 1 2 L\nL:\nreturn",
+			"resume 1 1 1 L extra\nL:\nreturn",
+		} {
+			_, err := instr.ParseAll(strings.NewReader(text))
+			require.Error(t, err, text)
+		}
+	})
+
+	t.Run("resume round-trips through Format", func(t *testing.T) {
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Resume([]uint64{0}, done).Emit(instr.RETURN).Bind(done).Emit(instr.NOP).Br(loop)
+		original, err := b.Assemble()
+		require.NoError(t, err)
+
+		got, err := instr.ParseAll(strings.NewReader(instr.Format(instr.Marshal(original))))
+		require.NoError(t, err)
+		require.Equal(t, original, got)
+	})
+
 	t.Run("br_table mixes numeric and label operands", func(t *testing.T) {
 		got, err := instr.ParseAll(strings.NewReader("br_table 0x01 case0 0x0004\ncase0:\nnop\nreturn"))
 		require.NoError(t, err)
@@ -278,8 +322,32 @@ func TestParse(t *testing.T) {
 			want: instr.MustNew(instr.UPVAL_GET, 1),
 		},
 		{
-			line: "string.iter",
-			want: instr.MustNew(instr.STRING_ITER),
+			line: "string.iter 0x0001",
+			want: instr.MustNew(instr.STRING_ITER, 1),
+		},
+		{
+			line: "array.iter 0x0002",
+			want: instr.MustNew(instr.ARRAY_ITER, 2),
+		},
+		{
+			line: "cont.new",
+			want: instr.MustNew(instr.CONT_NEW),
+		},
+		{
+			line: "suspend 0x0003",
+			want: instr.MustNew(instr.SUSPEND, 3),
+		},
+		{
+			line: "resume 0x00 0x00",
+			want: instr.MustNew(instr.RESUME, 0, 0),
+		},
+		{
+			line: "resume 0x02 0x0001 0x0003 0x02 0x0004 0xFFFE",
+			want: instr.MustNew(instr.RESUME, 2, 1, 3, 2, 4, 0xFFFE),
+		},
+		{
+			line: "resume_throw 0x01 0x0000 0x01 0x0002",
+			want: instr.MustNew(instr.RESUME_THROW, 1, 0, 1, 2),
 		},
 		{
 			line: "br_table 0x02 0x0000 0x0001 0x0000",
@@ -345,6 +413,8 @@ func TestParseAt(t *testing.T) {
 		{line: "0005:\tbr_if @8", ip: 5, want: instr.MustNew(instr.BR_IF, 0), targets: []int{8}},
 		{line: "br @0", ip: 5, want: instr.MustNew(instr.BR, 0xFFF8), targets: []int{0}},
 		{line: "br_table 1 @20 @10", ip: 2, want: instr.MustNew(instr.BR_TABLE, 1, 12, 2), targets: []int{20, 10}},
+		{line: "resume 1 7 1 @20", ip: 2, want: instr.MustNew(instr.RESUME, 1, 7, 1, 11), targets: []int{20}},
+		{line: "resume 1 @7 1 @20", ip: 2, wantErr: true},
 		{line: "br 3", ip: 5, want: instr.MustNew(instr.BR, 3), targets: []int{11}},
 		{line: "br @0x10000", ip: 0, wantErr: true},
 		{line: "br @0x100000005", ip: 0, wantErr: true},

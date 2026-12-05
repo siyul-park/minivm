@@ -15,11 +15,14 @@ type RuntimeError struct {
 	Frames []types.Frame
 }
 
-// escape carries a guest throw that found no handler out of the dispatch loop.
-// dispatch's recover turns it into the returned error without re-attempting the
-// (already failed) handler search.
+// escape carries a throw that found no handler, or a suspend that found no
+// prompt, above the floor out of the dispatch loop. dispatch's recover turns it
+// into the returned error without searching again; engine.reenter, which frees
+// the frames below the floor, runs retry, the search again from where it
+// stopped.
 type escape struct {
-	err error
+	err   error
+	retry func()
 }
 
 // trapped is the panic of a trap raised ahead of a fused handler's trapping
@@ -35,42 +38,42 @@ type trapped struct {
 // TrapCode values are the types.ErrorCode a guest handler sees for the
 // matching Err sentinel; TrapCodeHostError covers every other Go error.
 const (
-	TrapCodeUnknownOpcode       types.ErrorCode = -1
-	TrapCodeUnreachableExecuted types.ErrorCode = -2
-	TrapCodeSegmentationFault   types.ErrorCode = -3
-	TrapCodeStackOverflow       types.ErrorCode = -4
-	TrapCodeStackUnderflow      types.ErrorCode = -5
-	TrapCodeFrameOverflow       types.ErrorCode = -6
-	TrapCodeFrameUnderflow      types.ErrorCode = -7
-	TrapCodeTypeMismatch        types.ErrorCode = -8
-	TrapCodeDivideByZero        types.ErrorCode = -9
-	TrapCodeIndexOutOfRange     types.ErrorCode = -10
-	TrapCodeFuelExhausted       types.ErrorCode = -11
-	TrapCodeHeapExhausted       types.ErrorCode = -12
-	TrapCodeCoroutineDone       types.ErrorCode = -13
-	TrapCodeUncaughtException   types.ErrorCode = -14
-	TrapCodeHostError           types.ErrorCode = -15
-	TrapCodeCoroutineRunning    types.ErrorCode = -16
+	TrapCodeUnknownOpcode        types.ErrorCode = -1
+	TrapCodeUnreachableExecuted  types.ErrorCode = -2
+	TrapCodeSegmentationFault    types.ErrorCode = -3
+	TrapCodeStackOverflow        types.ErrorCode = -4
+	TrapCodeStackUnderflow       types.ErrorCode = -5
+	TrapCodeFrameOverflow        types.ErrorCode = -6
+	TrapCodeFrameUnderflow       types.ErrorCode = -7
+	TrapCodeTypeMismatch         types.ErrorCode = -8
+	TrapCodeDivideByZero         types.ErrorCode = -9
+	TrapCodeIndexOutOfRange      types.ErrorCode = -10
+	TrapCodeFuelExhausted        types.ErrorCode = -11
+	TrapCodeHeapExhausted        types.ErrorCode = -12
+	TrapCodeContinuationConsumed types.ErrorCode = -13
+	TrapCodeUncaughtException    types.ErrorCode = -14
+	TrapCodeHostError            types.ErrorCode = -15
+	TrapCodeContinuationRunning  types.ErrorCode = -16
+	TrapCodeUnhandledTag         types.ErrorCode = -17
 )
 
-// Err sentinels are the semantic failures execution reports. ErrYield is not a
-// failure: Run returns it when a root frame yields.
+// Err sentinels are the semantic failures execution reports.
 var (
-	ErrUnknownOpcode       = errors.New("unknown opcode")
-	ErrUnreachableExecuted = errors.New("unreachable executed")
-	ErrSegmentationFault   = errors.New("segmentation fault")
-	ErrStackOverflow       = errors.New("stack overflow")
-	ErrStackUnderflow      = errors.New("stack underflow")
-	ErrFrameOverflow       = errors.New("frame overflow")
-	ErrFrameUnderflow      = errors.New("frame underflow")
-	ErrTypeMismatch        = errors.New("type mismatch")
-	ErrDivideByZero        = errors.New("divide by zero")
-	ErrIndexOutOfRange     = errors.New("index out of range")
-	ErrFuelExhausted       = errors.New("fuel exhausted")
-	ErrHeapExhausted       = errors.New("heap exhausted")
-	ErrYield               = errors.New("yield")
-	ErrCoroutineDone       = errors.New("coroutine done")
-	ErrCoroutineRunning    = errors.New("coroutine running")
+	ErrUnknownOpcode        = errors.New("unknown opcode")
+	ErrUnreachableExecuted  = errors.New("unreachable executed")
+	ErrSegmentationFault    = errors.New("segmentation fault")
+	ErrStackOverflow        = errors.New("stack overflow")
+	ErrStackUnderflow       = errors.New("stack underflow")
+	ErrFrameOverflow        = errors.New("frame overflow")
+	ErrFrameUnderflow       = errors.New("frame underflow")
+	ErrTypeMismatch         = errors.New("type mismatch")
+	ErrDivideByZero         = errors.New("divide by zero")
+	ErrIndexOutOfRange      = errors.New("index out of range")
+	ErrFuelExhausted        = errors.New("fuel exhausted")
+	ErrHeapExhausted        = errors.New("heap exhausted")
+	ErrContinuationConsumed = errors.New("continuation consumed")
+	ErrContinuationRunning  = errors.New("continuation running")
+	ErrUnhandledTag         = errors.New("unhandled tag")
 	// ErrInterpreterBusy is returned by a func Unmarshal bound to a VM function
 	// when Run is active and no host function is running, such as from another
 	// goroutine or a hook. Inside a host function the call runs nested instead.
@@ -80,11 +83,6 @@ var (
 	// its caller's locals, and a finalizer MUST NOT write globals either.
 	ErrHostCall          = errors.New("host call writes caller state")
 	ErrUncaughtException = errors.New("uncaught exception")
-
-	// errYield is the panic value a root-frame YIELD raises to unwind the Run loop.
-	// Run recovers it and returns ErrYield without wrapping, preserving all state so
-	// the next Run call resumes exactly after the YIELD.
-	errYield = errors.New("yield")
 )
 
 var errorCodes = []struct {
@@ -103,8 +101,9 @@ var errorCodes = []struct {
 	{ErrIndexOutOfRange, TrapCodeIndexOutOfRange},
 	{ErrFuelExhausted, TrapCodeFuelExhausted},
 	{ErrHeapExhausted, TrapCodeHeapExhausted},
-	{ErrCoroutineDone, TrapCodeCoroutineDone},
-	{ErrCoroutineRunning, TrapCodeCoroutineRunning},
+	{ErrContinuationConsumed, TrapCodeContinuationConsumed},
+	{ErrContinuationRunning, TrapCodeContinuationRunning},
+	{ErrUnhandledTag, TrapCodeUnhandledTag},
 	{ErrUncaughtException, TrapCodeUncaughtException},
 }
 
@@ -112,9 +111,6 @@ var errorCodes = []struct {
 // of a thrown Error, a TrapCode for an execution sentinel, or TrapCodeHostError.
 func ErrorCode(err error) types.ErrorCode {
 	if err == nil {
-		return types.ErrorCodeNone
-	}
-	if errors.Is(err, ErrYield) {
 		return types.ErrorCodeNone
 	}
 	var exc *types.Error

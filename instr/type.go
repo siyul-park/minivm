@@ -32,9 +32,8 @@ const (
 	// a replaced reference is released.
 	Heap
 	// Frame is the call frame chain: an opcode that writes it enters a
-	// function named on the operand stack, and the interpreter pushes a frame
-	// the callee's return tears down. Resuming a suspended coroutine is not
-	// one, because no frame is pushed for it.
+	// function or continuation named on the operand stack and takes every
+	// operand it pops; the callee's return tears down what it entered.
 	Frame
 	// Branch is the instruction pointer, moved other than by falling through.
 	Branch
@@ -58,10 +57,10 @@ var types = map[Opcode]Type{
 	RETURN:      {Mnemonic: "return", Writes: Branch},
 	RETURN_CALL: {Mnemonic: "return_call", Reads: Global | Upval | Heap, Writes: Global | Upval | Heap | Frame | Branch},
 
-	YIELD:      {Mnemonic: "yield", Pop: []Kind{KindAny}, Push: []Kind{KindAny}, Writes: Branch},
-	RESUME:     {Mnemonic: "resume", Pop: []Kind{KindAny, KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap | Branch},
-	CORO_DONE:  {Mnemonic: "coro.done", Pop: []Kind{KindRef}, Push: []Kind{KindI1}, Reads: Heap},
-	CORO_VALUE: {Mnemonic: "coro.value", Pop: []Kind{KindRef}, Push: []Kind{KindAny}, Reads: Heap},
+	CONT_NEW:     {Mnemonic: "cont.new", Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Writes: Heap},
+	SUSPEND:      {Mnemonic: "suspend", Widths: []int{2}, Reads: Global | Upval | Heap, Writes: Global | Upval | Heap | Branch},
+	RESUME:       {Mnemonic: "resume", Widths: []int{-2, -2}, Reads: Global | Upval | Heap, Writes: Global | Upval | Heap | Frame | Branch, Traps: true},
+	RESUME_THROW: {Mnemonic: "resume_throw", Widths: []int{-2, -2}, Reads: Global | Upval | Heap, Writes: Global | Upval | Heap | Frame | Branch, Traps: true},
 
 	GLOBAL_GET: {Mnemonic: "global.get", Widths: []int{2}, Push: []Kind{KindAny}, Reads: Global},
 	GLOBAL_SET: {Mnemonic: "global.set", Widths: []int{2}, Pop: []Kind{KindAny}, Writes: Global},
@@ -273,7 +272,7 @@ var types = map[Opcode]Type{
 	STRING_GE: {Mnemonic: "string.ge", Pop: []Kind{KindRef, KindRef}, Push: []Kind{KindI1}, Reads: Heap},
 
 	STRING_ENCODE_UTF32: {Mnemonic: "string.encode_utf32", Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
-	STRING_ITER:         {Mnemonic: "string.iter", Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
+	STRING_ITER:         {Mnemonic: "string.iter", Widths: []int{2}, Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
 
 	ARRAY_NEW:         {Mnemonic: "array.new", Widths: []int{2}, Pop: []Kind{KindI32, KindAny}, Push: []Kind{KindRef}, Writes: Heap},
 	ARRAY_NEW_DEFAULT: {Mnemonic: "array.new_default", Widths: []int{2}, Pop: []Kind{KindI32}, Push: []Kind{KindRef}, Writes: Heap},
@@ -286,6 +285,7 @@ var types = map[Opcode]Type{
 	ARRAY_APPEND: {Mnemonic: "array.append", Reads: Heap, Writes: Heap},
 	ARRAY_DELETE: {Mnemonic: "array.delete", Pop: []Kind{KindI32, KindRef}, Push: []Kind{KindAny}, Reads: Heap, Writes: Heap},
 	ARRAY_SLICE:  {Mnemonic: "array.slice", Pop: []Kind{KindI32, KindI32, KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
+	ARRAY_ITER:   {Mnemonic: "array.iter", Widths: []int{2}, Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
 
 	STRUCT_NEW:         {Mnemonic: "struct.new", Widths: []int{2}, Writes: Heap},
 	STRUCT_NEW_DEFAULT: {Mnemonic: "struct.new_default", Widths: []int{2}, Push: []Kind{KindRef}, Writes: Heap},
@@ -302,8 +302,7 @@ var types = map[Opcode]Type{
 	MAP_SET:    {Mnemonic: "map.set", Pop: []Kind{KindAny, KindAny, KindRef}, Reads: Heap, Writes: Heap},
 	MAP_DELETE: {Mnemonic: "map.delete", Pop: []Kind{KindAny, KindRef}, Reads: Heap, Writes: Heap},
 	MAP_CLEAR:  {Mnemonic: "map.clear", Pop: []Kind{KindRef}, Reads: Heap, Writes: Heap},
-	MAP_KEYS:   {Mnemonic: "map.keys", Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
-	MAP_ITER:   {Mnemonic: "map.iter", Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
+	MAP_ITER:   {Mnemonic: "map.iter", Widths: []int{2}, Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
 
 	CLOSURE_NEW: {Mnemonic: "closure.new", Writes: Heap},
 

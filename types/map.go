@@ -54,8 +54,7 @@ type MapIterator struct {
 	pos     int
 	gen     uint64
 	current Value
-	typ     Type
-	ref     Ref
+	value   Boxed
 	started bool
 	done    bool
 }
@@ -125,8 +124,6 @@ const (
 var (
 	_ Value     = (*MapLiteral)(nil)
 	_ Traceable = (*Map)(nil)
-	_ Traceable = (*MapIterator)(nil)
-	_ Iterator  = (*MapIterator)(nil)
 	_ Type      = (*MapType)(nil)
 )
 
@@ -155,13 +152,13 @@ func NewMapType(key Type, elem Type) *MapType {
 	}
 }
 
-// NewMapIterator returns an iterator over the live map m, which is at heap ref.
-func NewMapIterator(ref Ref, m *Map) *MapIterator {
+// NewMapIterator returns an iterator over the live map m.
+func NewMapIterator(m *Map) *MapIterator {
 	t := &m.table
 	if t.epoch == nil {
 		t.epoch = &epoch{}
 	}
-	return &MapIterator{m: m, epoch: t.epoch, gen: t.gen, typ: NewIteratorType(m.Typ.Key), ref: ref, current: BoxedNull, done: true}
+	return &MapIterator{m: m, epoch: t.epoch, gen: t.gen, current: BoxedNull, done: true}
 }
 
 // Accepts reports whether key is a valid key of m. A scalar is valid unless m
@@ -270,6 +267,7 @@ func (m *Map) Range(f func(key, value Boxed) bool) {
 	}
 }
 
+// Next advances to the next entry and reports whether there is one.
 func (it *MapIterator) Next() bool {
 	if it.started && it.done {
 		it.current = BoxedNull
@@ -296,6 +294,7 @@ func (it *MapIterator) Next() bool {
 		}
 		it.done = false
 		it.current = it.m.cell(t.slots[2*slot])
+		it.value = Boxed(t.slots[2*slot+1])
 		return true
 	}
 	it.current = BoxedNull
@@ -309,6 +308,12 @@ func (it *MapIterator) Current() Value {
 	return it.current
 }
 
+// Value returns the value of the current entry, borrowed.
+func (it *MapIterator) Value() Boxed {
+	return it.value
+}
+
+// Done reports whether the walk has ended.
 func (it *MapIterator) Done() bool {
 	return it.done
 }
@@ -411,31 +416,6 @@ func (t *MapType) Equals(other Type) bool {
 
 func (t *MapType) String() string {
 	return "map[" + t.Key.String() + "]" + t.Elem.String()
-}
-
-// Kind returns the value kind.
-func (it *MapIterator) Kind() Kind {
-	return KindRef
-}
-
-// Type returns the value type.
-func (it *MapIterator) Type() Type {
-	return it.typ
-}
-
-func (it *MapIterator) Refs(dst []Ref) []Ref {
-	dst = append(dst, it.ref)
-	if !it.done {
-		if current, ok := it.current.(Boxed); ok && current.Kind() == KindRef {
-			dst = append(dst, Ref(current.Ref()))
-		}
-	}
-	return dst
-}
-
-// String returns the textual representation.
-func (it *MapIterator) String() string {
-	return "map.iterator"
 }
 
 func (m *Map) clone() Value {

@@ -224,8 +224,5 @@ func returnRun() []jen.Code {
 func throw() jen.Code {
 	return handler(underflow(1),
 		jen.Id("i").Dot("sp").Op("--"),
-		jen.Id("exc").Op(":=").Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")),
-		jen.If(jen.List(jen.Id("fp"), jen.Id("h"), jen.Id("ok")).Op(":=").Id("i").Dot("handler").Call(), jen.Id("ok")).Block(jen.Id("i").Dot("land").Call(jen.Id("fp"), jen.Id("h"), jen.Id("exc")),
-			jen.Return()),
-		jen.Panic(jen.Id("escape").Values(jen.Id("i").Dot("uncaught").Call(jen.Id("exc")))))
+		jen.Id("i").Dot("raise").Call(jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp"))))
 }

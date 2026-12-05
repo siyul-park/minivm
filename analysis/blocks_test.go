@@ -11,10 +11,53 @@ import (
 )
 
 func TestBlocks(t *testing.T) {
-	fn := types.NewFunctionBuilder(nil).Append(instr.MustNew(instr.NOP)).MustBuild()
-	got, err := analysis.Blocks(fn)
-	require.NoError(t, err)
-	require.Equal(t, []*analysis.BasicBlock{{Start: 0, End: 1}}, got)
+	t.Run("single block", func(t *testing.T) {
+		fn := types.NewFunctionBuilder(nil).Append(instr.MustNew(instr.NOP)).MustBuild()
+		got, err := analysis.Blocks(fn)
+		require.NoError(t, err)
+		require.Equal(t, []*analysis.BasicBlock{{Start: 0, End: 1}}, got)
+	})
+
+	for _, op := range []instr.Opcode{instr.RESUME, instr.RESUME_THROW} {
+		t.Run(instr.TypeOf(op).Mnemonic+" falls through and branches to each clause", func(t *testing.T) {
+			fn := types.NewFunctionBuilder(nil).Append(
+				instr.MustNew(op, 2, 0, 1, 2, 1, 2),
+				instr.MustNew(instr.RETURN),
+				instr.MustNew(instr.RETURN),
+				instr.MustNew(instr.RETURN),
+			).MustBuild()
+			got, err := analysis.Blocks(fn)
+			require.NoError(t, err)
+			require.Equal(t, []*analysis.BasicBlock{
+				{Start: 0, End: 11, Succs: []int{1, 2, 3}},
+				{Start: 11, End: 12, Preds: []int{0}},
+				{Start: 12, End: 13, Preds: []int{0}},
+				{Start: 13, End: 14, Preds: []int{0}},
+			}, got)
+		})
+
+		t.Run(instr.TypeOf(op).Mnemonic+" without clauses only falls through", func(t *testing.T) {
+			fn := types.NewFunctionBuilder(nil).Append(
+				instr.MustNew(op, 0, 0),
+				instr.MustNew(instr.RETURN),
+			).MustBuild()
+			got, err := analysis.Blocks(fn)
+			require.NoError(t, err)
+			require.Equal(t, []*analysis.BasicBlock{
+				{Start: 0, End: 3, Succs: []int{1}},
+				{Start: 3, End: 4, Preds: []int{0}},
+			}, got)
+		})
+
+		t.Run(instr.TypeOf(op).Mnemonic+" rejects a clause past the code", func(t *testing.T) {
+			fn := types.NewFunctionBuilder(nil).Append(
+				instr.MustNew(op, 1, 0, 1, 100),
+				instr.MustNew(instr.RETURN),
+			).MustBuild()
+			_, err := analysis.Blocks(fn)
+			require.ErrorIs(t, err, analysis.ErrInvalidJump)
+		})
+	}
 }
 
 func TestNewCFG(t *testing.T) {

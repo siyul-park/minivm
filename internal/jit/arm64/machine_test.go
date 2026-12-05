@@ -2284,7 +2284,7 @@ func TestMachine_Lower(t *testing.T) {
 		{
 			name: "declines an opcode without a lowering",
 			regs: regs{1: ssa.TypeRef, 2: i32, 3: ssa.TypeRef},
-			op:   ssa.Operation{Op: ssa.OpExec, Code: instr.MAP_KEYS, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			op:   ssa.Operation{Op: ssa.OpExec, Code: instr.CONT_NEW, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
 		},
 	}...)
 

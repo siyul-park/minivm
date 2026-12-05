@@ -118,8 +118,6 @@ func (c *canon) typ(t types.Type) types.Type {
 	case *types.MapType:
 		v.Key = c.typ(v.Key)
 		v.Elem = c.typ(v.Elem)
-	case *types.IteratorType:
-		v.Elem = c.typ(v.Elem)
 	case *types.ContinuationType:
 		c.typ(v.Func)
 	case *types.FunctionType:

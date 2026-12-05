@@ -111,7 +111,7 @@ A finalizer (`io.Closer.Close`) runs as host code with the VM mid-instruction: i
 
 `types.Heap` owns the slots, counts, free lists, and collection (`Interpreter.Heap`). `Inc(addr, n)` adds owners. `Dec(addr)` removes one; zero clears the slot, recycles the index, and iteratively releases child refs. The `Interpreter` host API validates an address, then calls these unchecked methods; the interpreter supplies `types.Hooks` for what the heap cannot own: finalizing a function or closer, flushing the native tcache when the limit is reached, faulting on corruption, and the collection metrics.
 
-Counts cover heap edges plus frame, global, stack, temporary, coroutine, and host owners.
+Counts cover heap edges plus frame, global, stack, temporary, continuation, and host owners.
 
 ## Traceable
 

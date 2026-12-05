@@ -37,7 +37,7 @@ func Blocks(function *types.Function) ([]*BasicBlock, error) {
 			if next < len(function.Code) {
 				offsets = append(offsets, next)
 			}
-		case instr.BR, instr.BR_IF, instr.BR_TABLE:
+		case instr.BR, instr.BR_IF, instr.BR_TABLE, instr.RESUME, instr.RESUME_THROW:
 			for _, offset := range instr.Targets(function.Code, ip) {
 				if offset < 0 || offset > len(function.Code) {
 					failure = invalidJumpError(ip, offset)
@@ -101,13 +101,13 @@ func Blocks(function *types.Function) ([]*BasicBlock, error) {
 
 		switch inst.Opcode() {
 		case instr.UNREACHABLE, instr.RETURN, instr.RETURN_CALL, instr.THROW:
-		case instr.BR, instr.BR_IF, instr.BR_TABLE:
+		case instr.BR, instr.BR_IF, instr.BR_TABLE, instr.RESUME, instr.RESUME_THROW:
 			for _, offset := range instr.Targets(function.Code, ip) {
 				if !link(blocks, indexByStart, j, offset) {
 					return nil, invalidJumpError(ip, offset)
 				}
 			}
-			if inst.Opcode() == instr.BR_IF && j+1 < len(blocks) {
+			if (inst.Opcode() == instr.BR_IF || inst.Opcode() == instr.RESUME || inst.Opcode() == instr.RESUME_THROW) && j+1 < len(blocks) {
 				link(blocks, indexByStart, j, blocks[j+1].Start)
 			}
 		default:

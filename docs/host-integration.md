@@ -24,7 +24,7 @@ Runnable examples for each layer are in `interp/example_test.go`.
 |---|---|---|
 | `Marshal` | func | `HostFunction`; a `context.Context` first param is the active `Run` context and is not a VM param; a trailing `error` result is not a VM result |
 | `Unmarshal` | VM function | typed Go func, called through `Invoke` with the context of its leading `context.Context` param, or `context.Background()` without one |
-| `Unmarshal` | coroutine, or `MAP_ITER` / `STRING_ITER` iterator | `iter.Seq[V]` over the borrowed handle, which `MUST` outlive it: yields the current value while not done, then each value `Resume` produces, under the active `Run` context, or `context.Background()` outside `Run`; a consumed handle yields nothing more; a running coroutine, a failed resume, or a failed conversion panics |
+| `Unmarshal` | continuation whose every suspension carries one value under one tag, such as a `MAP_ITER`, `ARRAY_ITER`, or `STRING_ITER` walker | `iter.Seq[V]` over the borrowed handle, which `MUST` outlive it: each loop resumes it through `Resume`, under the active `Run` context, or `context.Background()` outside `Run`, and yields each suspended value until it returns; a consumed or running continuation, a failed resume, a second tag, or a failed conversion panics |
 
 A `Marshal`ed func becomes callable by `Alloc` then `SetGlobal`, or as a program constant.
 
@@ -70,7 +70,7 @@ An unmarshalled Go func returns a failed call as its trailing `error`. A func ty
 | `SetGlobal` / `SetLocal` | transfer a different ref to the slot and release the replaced ref; `SetLocal` inside a host function or a finalizer is `ErrHostCall`, since the optimizer assumes only a call writes a caller local, and `SetGlobal` inside a finalizer is too |
 | `Global` / `Local` / `Const` | borrow; the slot keeps its ref |
 | `Invoke` | borrows `fn`; transfers `params`, released with the stack or on refusal; transfers the returns to the caller |
-| `Resume` | borrows `coro`; transfers `in`, released with the stack or on refusal; transfers `value` to the caller |
+| `Resume` | transfers `cont` and `args`, released with the stack or on refusal; transfers the values to the caller, a suspension's continuation included, under `cont`'s reference unless another one is left (one-shot) |
 
 A value from `Marshal` owns the refs of its fields until the VM takes it. The caller `MUST` hand it to `Push`, `Alloc`, or `Store`, or drop it with `Alloc` then `Release`. Values with no refs, such as scalars, strings, slices, maps, and funcs, need nothing.
 
@@ -98,11 +98,11 @@ A non-nil error ends the call and is raised as a VM trap with code `TrapCodeHost
 
 ## Guest Calls
 
-`Invoke` calls a VM function, closure, or host function with `params` that fit its signature, else returns `ErrTypeMismatch`; `Resume` continues a coroutine, or advances a `MAP_ITER` or `STRING_ITER` iterator, as `RESUME` does. A Go func bound to a VM function calls `Invoke`, and an `iter.Seq` bound to a coroutine calls `Resume`.
+`Invoke` calls a VM function, closure, or host function with `params` that fit its signature, else returns `ErrTypeMismatch`; `Resume` continues a continuation, a `CONT_NEW` callee or a `MAP_ITER`, `ARRAY_ITER`, or `STRING_ITER` walker, as the root prompt, which takes every tag. A Go func bound to a VM function calls `Invoke`, and an `iter.Seq` bound to a walker calls `Resume`.
 
 ```go
 func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params ...types.Boxed) ([]types.Boxed, error)
-func (i *Interpreter) Resume(ctx context.Context, coro, in types.Boxed) (value types.Boxed, done bool, err error)
+func (i *Interpreter) Resume(ctx context.Context, cont types.Boxed, args ...types.Boxed) (values []types.Boxed, tag *types.Tag, err error)
 ```
 
 | Caller | Runs |
@@ -113,11 +113,11 @@ func (i *Interpreter) Resume(ctx context.Context, coro, in types.Boxed) (value t
 | during `Run`, outside a host function | refused with `ErrInterpreterBusy`, for example from another goroutine or a hook |
 | after a `Run` that stopped with live frames (trap, hook stop, cancellation, fuel), until `Reset` | refused with `ErrInterpreterBusy` |
 
-`Resume` delivers `in` as the result of the pending `YIELD` and returns the next yielded value; `done` reports that the coroutine returned, and `value` is then its return. A coroutine function called through `Invoke` runs to its first `YIELD` and returns the handle. A done or running coroutine and a value that is not one are the errors `RESUME` traps with.
+`Resume` passes `args` as the continuation's params on its first resume, else as the returns of its pending `SUSPEND`. A nil `tag` reports that it returned, `values` being its returns; otherwise `values` holds the params of `tag` followed by the continuation to resume next. A consumed or running continuation and a value that is not one are the errors `RESUME` traps with.
 
-A trap, throw, cancellation, or fuel exhaustion returns as the error, its frames the guest's above those of the host function's caller, if any, and the interpreter returns to the state the caller saw. A coroutine whose activation the error unwinds is done. The hook and the profiler see only VM function instructions. A host function that receives a nested call's error decides whether to return it: if it does, the outer call raises it as above.
+A trap, throw, cancellation, or fuel exhaustion returns as the error, its frames the guest's above those of the host function's caller, if any, and the interpreter returns to the state the caller saw. A continuation whose activation the error unwinds is consumed. The hook and the profiler see only VM function instructions. A host function that receives a nested call's error decides whether to return it: if it does, the outer call raises it as above.
 
-A host `MAY` resume a coroutine, but a coroutine cannot suspend across a host frame: `YIELD` suspends only the activation that executes it.
+A suspension cannot cross a host frame: a `SUSPEND` that no prompt above the host function takes traps with `ErrUnhandledTag` there, which a guest handler above it catches.
 
 ## Boxed Values
 

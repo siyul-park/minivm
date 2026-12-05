@@ -242,7 +242,7 @@ func expressible(function *types.Function) bool {
 	ok := true
 	instr.ForEach(function.Code, func(_ int, inst instr.Instruction) bool {
 		switch inst.Opcode() {
-		case instr.UNREACHABLE, instr.YIELD, instr.RESUME, instr.RETURN_CALL:
+		case instr.UNREACHABLE, instr.SUSPEND, instr.RESUME, instr.RESUME_THROW, instr.RETURN_CALL:
 			ok = false
 			return false
 		default:

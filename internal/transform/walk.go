@@ -82,8 +82,6 @@ func (w *walker) translate(s span) ssa.Terminator {
 			if w.unseen() {
 				return w.exit(ip)
 			}
-		case instr.RESUME:
-			return w.fallback()
 		}
 		if !w.instruction(inst) {
 			return w.fallback()

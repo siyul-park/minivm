@@ -60,6 +60,12 @@ type slot struct {
 	typ  types.Type
 }
 
+// edge is the stack a terminator hands to the block that starts at byte offset to.
+type edge struct {
+	to int
+	st *stack
+}
+
 // anyKind is the verifier's top element over types.Kind: a slot whose concrete
 // kind could not be determined statically (a dynamic load, a host result, or a
 // control-flow merge of two different kinds). anyKind satisfies any required
@@ -272,6 +278,21 @@ func (c *checker) bounds(ip int, op instr.Opcode) error {
 		if int(inst.Operand(0)) >= len(c.prog.Types) {
 			return c.fail(ip, op, ErrIndexOutOfRange)
 		}
+	case instr.SUSPEND, instr.MAP_ITER, instr.ARRAY_ITER, instr.STRING_ITER:
+		if int(inst.Operand(0)) >= len(c.prog.Tags) {
+			return c.fail(ip, op, ErrIndexOutOfRange)
+		}
+	case instr.RESUME, instr.RESUME_THROW:
+		operands := inst.Operands()
+		tags := int(operands[0])
+		if uint64(tags) != operands[1+tags] {
+			return c.fail(ip, op, instr.ErrOperandCount)
+		}
+		for _, tag := range operands[1 : 1+tags] {
+			if int(tag) >= len(c.prog.Tags) {
+				return c.fail(ip, op, ErrIndexOutOfRange)
+			}
+		}
 	case instr.LOCAL_GET, instr.LOCAL_SET, instr.LOCAL_TEE:
 		if int(inst.Operand(0)) >= len(c.locals) {
 			return c.fail(ip, op, ErrIndexOutOfRange)
@@ -304,7 +325,7 @@ func (c *checker) blocks() ([]*block, error) {
 		next := ip + inst.Width()
 		op := inst.Opcode()
 		switch op {
-		case instr.BR, instr.BR_IF, instr.BR_TABLE:
+		case instr.BR, instr.BR_IF, instr.BR_TABLE, instr.RESUME, instr.RESUME_THROW:
 			for _, target := range instr.Targets(c.code, ip) {
 				if target < 0 || target > len(c.code) || (target == len(c.code) && c.slot != 0) || !starts[target] {
 					failure = c.fail(ip, op, ErrInvalidJump)
@@ -316,7 +337,7 @@ func (c *checker) blocks() ([]*block, error) {
 			}
 		}
 		switch op {
-		case instr.UNREACHABLE, instr.RETURN, instr.THROW, instr.BR, instr.BR_IF:
+		case instr.UNREACHABLE, instr.RETURN, instr.THROW, instr.BR, instr.BR_IF, instr.RESUME, instr.RESUME_THROW:
 			if next < len(c.code) {
 				offsets = append(offsets, next)
 			}
@@ -348,13 +369,13 @@ func (c *checker) blocks() ([]*block, error) {
 		op, ip := c.last(b)
 		switch op {
 		case instr.UNREACHABLE, instr.RETURN, instr.THROW:
-		case instr.BR, instr.BR_IF, instr.BR_TABLE:
+		case instr.BR, instr.BR_IF, instr.BR_TABLE, instr.RESUME, instr.RESUME_THROW:
 			for _, target := range instr.Targets(c.code, ip) {
 				if err := c.link(blocks, j, target); err != nil {
 					return nil, err
 				}
 			}
-			if op == instr.BR_IF {
+			if op == instr.BR_IF || op == instr.RESUME || op == instr.RESUME_THROW {
 				c.chain(blocks, j)
 			}
 		default:
@@ -413,9 +434,10 @@ func (c *checker) terminate(blocks []*block) error {
 	for _, b := range blocks {
 		op, ip := c.last(b)
 		switch {
-		case op == instr.BR_IF:
+		case op == instr.BR_IF, op == instr.RESUME, op == instr.RESUME_THROW:
 			// A conditional branch that ends the code falls off it when
-			// not taken, even when its target gives the block successors.
+			// not taken, even when its target gives the block successors. A
+			// resume falls off it when the continuation returns.
 			if ip+instr.Instruction(c.code[ip:]).Width() == len(c.code) {
 				return c.fail(ip, op, ErrFallThrough)
 			}
@@ -464,20 +486,29 @@ func (c *checker) flow(blocks []*block) error {
 		work = work[:len(work)-1]
 
 		st := entries[i].clone()
-		done, err := c.exec(blocks[i], st)
+		done, edges, err := c.exec(blocks[i], st)
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		for _, s := range blocks[i].succs {
+		if edges == nil {
+			for _, s := range blocks[i].succs {
+				edges = append(edges, edge{to: blocks[s].start, st: st})
+			}
+		}
+		for _, e := range edges {
+			s := slices.IndexFunc(blocks, func(b *block) bool { return b.start == e.to })
+			if s < 0 {
+				continue
+			}
 			if entries[s] == nil {
-				entries[s] = st.clone()
+				entries[s] = e.st.clone()
 				work = append(work, s)
 				continue
 			}
-			changed, balanced := entries[s].merge(st)
+			changed, balanced := entries[s].merge(e.st)
 			if !balanced {
 				return c.fail(blocks[s].start, instr.Opcode(c.code[blocks[s].start]), ErrStackMismatch)
 			}
@@ -490,24 +521,30 @@ func (c *checker) flow(blocks []*block) error {
 }
 
 // exec simulates one block's stack effect, returning done when an
-// indeterminate op halts the dataflow.
-func (c *checker) exec(b *block, st *stack) (bool, error) {
+// indeterminate op halts the dataflow. A terminator that hands its successors
+// different stacks returns one edge per successor; otherwise edges is nil and
+// every successor receives st.
+func (c *checker) exec(b *block, st *stack) (done bool, edges []edge, err error) {
 	for ip := b.start; ip < b.end; {
-		op := instr.Opcode(c.code[ip])
-		done, err := c.step(st, instr.Instruction(c.code[ip:]), op, ip)
+		inst := instr.Instruction(c.code[ip:])
+		op := inst.Opcode()
+		if op == instr.RESUME || op == instr.RESUME_THROW {
+			return c.resume(st, inst, ip)
+		}
+		done, err := c.step(st, inst, op, ip)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if done {
-			return true, nil
+			return true, nil, nil
 		}
 		if op == instr.RETURN || op == instr.RETURN_CALL || op == instr.UNREACHABLE || op == instr.THROW {
-			return false, nil
+			return false, nil, nil
 		}
 		width, _ := c.width(ip)
 		ip += width
 	}
-	return false, nil
+	return false, nil, nil
 }
 
 // step applies one instruction's effect to st. Most opcodes use the fixed stack
@@ -619,6 +656,12 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 		return false, nil
 	case instr.ARRAY_NEW, instr.MAP_NEW, instr.CLOSURE_NEW:
 		return true, nil
+	case instr.CONT_NEW:
+		return c.cont(st, ip, op)
+	case instr.SUSPEND:
+		return c.suspend(st, inst, ip, op)
+	case instr.MAP_ITER, instr.ARRAY_ITER, instr.STRING_ITER:
+		return c.iter(st, inst, ip, op)
 	}
 
 	t := inst.Type()
@@ -657,10 +700,127 @@ func (c *checker) call(st *stack, ip int, op instr.Opcode, tail bool) (bool, err
 	if tail {
 		return false, nil
 	}
-	for _, r := range fn.Returns {
-		st.push(slot{kind: r.Kind(), typ: r})
-	}
+	pushAll(st, fn.Returns)
 	return false, nil
+}
+
+// cont resolves CONT_NEW: it pops the callee and, when the callee signature is
+// statically known, pushes the continuation over it. A dynamic callee stops the
+// dataflow, as it does for CALL.
+func (c *checker) cont(st *stack, ip int, op instr.Opcode) (bool, error) {
+	if st.len() == 0 {
+		return false, c.fail(ip, op, ErrStackUnderflow)
+	}
+	fn, ok := st.pop().typ.(*types.FunctionType)
+	if !ok {
+		return true, nil
+	}
+	st.push(contSlot(fn))
+	return false, nil
+}
+
+// suspend resolves SUSPEND: it pops the tag's params and pushes its returns.
+func (c *checker) suspend(st *stack, inst instr.Instruction, ip int, op instr.Opcode) (bool, error) {
+	tag := c.prog.Tags[inst.Operand(0)].Type
+	if st.len() < len(tag.Params) {
+		return false, c.fail(ip, op, ErrStackUnderflow)
+	}
+	for i := len(tag.Params) - 1; i >= 0; i-- {
+		if !accepts(st.pop().kind, tag.Params[i].Kind()) {
+			return false, c.fail(ip, op, ErrTypeMismatch)
+		}
+	}
+	pushAll(st, tag.Returns)
+	return false, nil
+}
+
+// resume resolves RESUME and RESUME_THROW, the one op whose successors differ.
+// It pops the continuation and its resume values, or the exception for
+// RESUME_THROW. The fall-through successor, taken when the continuation
+// returns, gets F.Returns. The successor of clause i gets the tag's params
+// and the new continuation, which expects the tag's returns. A continuation of
+// unknown signature stops the dataflow, as an unknown callee does for CALL.
+func (c *checker) resume(st *stack, inst instr.Instruction, ip int) (bool, []edge, error) {
+	op := inst.Opcode()
+	if st.len() == 0 {
+		return false, nil, c.fail(ip, op, ErrStackUnderflow)
+	}
+	cont, ok := st.pop().typ.(*types.ContinuationType)
+	if !ok {
+		return true, nil, nil
+	}
+	fn := cont.Func
+	take := len(fn.Params)
+	if op == instr.RESUME_THROW {
+		take = 1
+	}
+	if st.len() < take {
+		return false, nil, c.fail(ip, op, ErrStackUnderflow)
+	}
+	st.drop(take)
+
+	operands := inst.Operands()
+	next := ip + inst.Width()
+	targets := instr.Targets(c.code, ip)
+
+	edges := make([]edge, 0, 1+len(targets))
+	for i, target := range targets {
+		tag := c.prog.Tags[operands[1+i]].Type
+		out := st.clone()
+		pushAll(out, tag.Params)
+		out.push(contSlot(&types.FunctionType{Params: tag.Returns, Returns: fn.Returns}))
+		edges = append(edges, edge{to: target, st: out})
+	}
+	pushAll(st, fn.Returns)
+	return false, append(edges, edge{to: next, st: st}), nil
+}
+
+// iter resolves MAP_ITER, ARRAY_ITER, and STRING_ITER: it pops the container
+// and pushes the continuation that walks it. The tag takes no resume values,
+// and its params must be one of the shapes the container's static type allows;
+// a container of unknown type is accepted and checked when it is walked.
+func (c *checker) iter(st *stack, inst instr.Instruction, ip int, op instr.Opcode) (bool, error) {
+	if st.len() == 0 {
+		return false, c.fail(ip, op, ErrStackUnderflow)
+	}
+	container := st.pop()
+	tag := c.prog.Tags[inst.Operand(0)].Type
+	if len(tag.Returns) != 0 {
+		return false, c.fail(ip, op, ErrTypeMismatch)
+	}
+	// An unknown or any reference is checked at run time; any other type
+	// names its container.
+	var shapes [][]types.Type
+	dynamic := false
+	switch typ := container.typ.(type) {
+	case *types.MapType:
+		if op == instr.MAP_ITER {
+			shapes = [][]types.Type{{typ.Key}, {typ.Key, typ.Elem}}
+		}
+	case *types.ArrayType:
+		if op == instr.ARRAY_ITER {
+			shapes = [][]types.Type{{typ.Elem}, {types.TypeI32(), typ.Elem}}
+		}
+	default:
+		switch {
+		case typ == types.TypeString() && op == instr.STRING_ITER:
+			shapes = [][]types.Type{{types.TypeI32()}, {types.TypeString()}}
+		case typ == types.TypeAny(), typ == nil && container.kind == types.KindRef:
+			dynamic = true
+		}
+	}
+	if !dynamic && !slices.ContainsFunc(shapes, func(shape []types.Type) bool {
+		return slices.EqualFunc(tag.Params, shape, func(param, elem types.Type) bool { return param.Cast(elem) })
+	}) {
+		return false, c.fail(ip, op, ErrTypeMismatch)
+	}
+	st.push(contSlot(&types.FunctionType{}))
+	return false, nil
+}
+
+// contSlot is the slot of a continuation over fn.
+func contSlot(fn *types.FunctionType) slot {
+	return slot{kind: types.KindRef, typ: types.NewContinuationType(fn)}
 }
 
 // last returns the final instruction of a block. run has already checked
@@ -673,6 +833,13 @@ func (c *checker) last(b *block) (instr.Opcode, int) {
 		return offset+inst.Width() < len(code)
 	})
 	return op, ip
+}
+
+// pushAll pushes one slot per type.
+func pushAll(st *stack, typs []types.Type) {
+	for _, t := range typs {
+		st.push(slot{kind: t.Kind(), typ: t})
+	}
 }
 
 // width returns the bounds-checked byte length of the instruction at ip,

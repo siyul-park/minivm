@@ -15,14 +15,14 @@ func TestHashkey(t *testing.T) {
 }
 
 func TestNewStringIterator(t *testing.T) {
-	it := types.NewStringIterator(3, types.String("a"))
+	it := types.NewStringIterator(types.String("a"))
 	require.True(t, it.Done())
 	require.Equal(t, types.BoxedNull, it.Current())
 }
 
 func TestStringIterator_Next(t *testing.T) {
 	t.Run("ascii and multibyte", func(t *testing.T) {
-		it := types.NewStringIterator(3, types.String("a한"))
+		it := types.NewStringIterator(types.String("a한"))
 		require.True(t, it.Next())
 		require.Equal(t, types.I32('a'), it.Current())
 		require.True(t, it.Next())
@@ -31,13 +31,13 @@ func TestStringIterator_Next(t *testing.T) {
 	})
 
 	t.Run("empty", func(t *testing.T) {
-		it := types.NewStringIterator(3, "")
+		it := types.NewStringIterator("")
 		require.False(t, it.Next())
 		require.Equal(t, types.BoxedNull, it.Current())
 	})
 
 	t.Run("invalid utf8", func(t *testing.T) {
-		it := types.NewStringIterator(3, types.String(string([]byte{0xff, 'a'})))
+		it := types.NewStringIterator(types.String(string([]byte{0xff, 'a'})))
 		require.True(t, it.Next())
 		require.Equal(t, types.I32(utf8.RuneError), it.Current())
 		require.True(t, it.Next())
@@ -46,14 +46,14 @@ func TestStringIterator_Next(t *testing.T) {
 }
 
 func TestStringIterator_Current(t *testing.T) {
-	it := types.NewStringIterator(3, "a")
+	it := types.NewStringIterator("a")
 	require.Equal(t, types.BoxedNull, it.Current())
 	require.True(t, it.Next())
 	require.Equal(t, types.I32('a'), it.Current())
 }
 
 func TestStringIterator_Done(t *testing.T) {
-	it := types.NewStringIterator(3, "a")
+	it := types.NewStringIterator("a")
 	require.True(t, it.Done())
 	require.True(t, it.Next())
 	require.False(t, it.Done())
@@ -110,23 +110,6 @@ func TestString_Hash(t *testing.T) {
 		require.NotEqual(t, types.String("a").Hash(), types.String("b").Hash())
 		require.NotEqual(t, types.String("").Hash(), types.String("a").Hash())
 	})
-}
-
-func TestStringIterator_Kind(t *testing.T) {
-	require.Equal(t, types.KindRef, types.NewStringIterator(3, "a").Kind())
-}
-
-func TestStringIterator_Type(t *testing.T) {
-	require.Equal(t, types.NewIteratorType(types.TypeI32()), types.NewStringIterator(3, "a").Type())
-}
-
-func TestStringIterator_Refs(t *testing.T) {
-	it := types.NewStringIterator(3, "a")
-	require.Equal(t, []types.Ref{5, 3}, it.Refs([]types.Ref{5}))
-}
-
-func TestStringIterator_String(t *testing.T) {
-	require.Equal(t, "string.iterator", types.NewStringIterator(3, "a").String())
 }
 
 func TestString_Kind(t *testing.T) {

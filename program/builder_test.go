@@ -62,6 +62,28 @@ func TestBuilder_BrTable(t *testing.T) {
 	require.NoError(t, program.Verify(prog))
 }
 
+func TestBuilder_Resume(t *testing.T) {
+	b := program.NewBuilder()
+	yield := b.Label()
+	tag := b.Tag(&types.Tag{Type: &types.FunctionType{}})
+	require.Same(t, b, b.Resume([]uint64{uint64(tag)}, yield))
+	prog, err := b.Emit(instr.RETURN).Bind(yield).Emit(instr.RETURN).Build()
+	require.NoError(t, err)
+	require.Equal(t, []instr.Instruction{
+		instr.MustNew(instr.RESUME, 1, 0, 1, 1),
+		instr.MustNew(instr.RETURN),
+		instr.MustNew(instr.RETURN),
+	}, instr.Unmarshal(prog.Code))
+}
+
+func TestBuilder_ResumeThrow(t *testing.T) {
+	b := program.NewBuilder()
+	require.Same(t, b, b.ResumeThrow(nil))
+	prog, err := b.Build()
+	require.NoError(t, err)
+	require.Equal(t, []instr.Instruction{instr.MustNew(instr.RESUME_THROW, 0, 0)}, instr.Unmarshal(prog.Code))
+}
+
 func TestBuilder_Try(t *testing.T) {
 	b := program.NewBuilder()
 	start, end, catch := b.Label(), b.Label(), b.Label()

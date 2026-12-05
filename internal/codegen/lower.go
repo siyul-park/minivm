@@ -78,6 +78,7 @@ var lowerers = [256]lowerer{
 	instr.ARRAY_DELETE:        emit(arrayDelete()),
 	instr.ARRAY_FILL:          emit(arrayFill()),
 	instr.ARRAY_GET:           containerGet,
+	instr.ARRAY_ITER:          emit(iter()),
 	instr.ARRAY_LEN:           emit(arrayLen()),
 	instr.ARRAY_NEW:           emit(arrayNew()),
 	instr.ARRAY_NEW_DEFAULT:   emit(arrayNewDefault()),
@@ -89,8 +90,7 @@ var lowerers = [256]lowerer{
 	instr.CALL:                call,
 	instr.CLOSURE_NEW:         call,
 	instr.CONST_GET:           slotRead,
-	instr.CORO_DONE:           coroDone,
-	instr.CORO_VALUE:          coroValue,
+	instr.CONT_NEW:            emit(contNew()),
 	instr.DROP:                refOp,
 	instr.DUP:                 refOp,
 	instr.ERROR_CODE:          emit(errorCode()),
@@ -253,8 +253,7 @@ var lowerers = [256]lowerer{
 	instr.MAP_CLEAR:           emit(mapClear()),
 	instr.MAP_DELETE:          emit(mapDelete()),
 	instr.MAP_GET:             emit(mapGet()),
-	instr.MAP_ITER:            emit(mapIter()),
-	instr.MAP_KEYS:            emit(mapKeys()),
+	instr.MAP_ITER:            emit(iter()),
 	instr.MAP_LEN:             emit(mapLen()),
 	instr.MAP_LOOKUP:          emit(mapLookup()),
 	instr.MAP_NEW:             emit(mapNew()),
@@ -267,7 +266,8 @@ var lowerers = [256]lowerer{
 	instr.REF_NE:              emit(refCompare("!=")),
 	instr.REF_NULL:            refOp,
 	instr.REF_TEST:            refTest,
-	instr.RESUME:              emit(resume()),
+	instr.RESUME:              emit(resume(false)),
+	instr.RESUME_THROW:        emit(resume(true)),
 	instr.RETURN:              returnOp,
 	instr.RETURN_CALL:         call,
 	instr.SELECT:              emit(selectOp()),
@@ -276,7 +276,8 @@ var lowerers = [256]lowerer{
 	instr.STRING_EQ:           emit(stringCompare("==")),
 	instr.STRING_GE:           emit(stringCompare(">=")),
 	instr.STRING_GT:           emit(stringCompare(">")),
-	instr.STRING_ITER:         emit(stringIter()),
+	instr.STRING_ITER:         emit(iter()),
+	instr.SUSPEND:             emit(suspend()),
 	instr.STRING_LE:           emit(stringCompare("<=")),
 	instr.STRING_LEN:          emit(stringLen()),
 	instr.STRING_LT:           emit(stringCompare("<")),
@@ -291,7 +292,6 @@ var lowerers = [256]lowerer{
 	instr.UNREACHABLE:         emit(unreachable()),
 	instr.UPVAL_GET:           slotRead,
 	instr.UPVAL_SET:           emit(slotStore(upvalSlot, false)),
-	instr.YIELD:               emit(yield()),
 }
 
 func lower(op instr.Opcode) jen.Code {
@@ -572,7 +572,7 @@ func markerKind(typ reflect.Type) (instr.Kind, bool) {
 
 func operands(op instr.Opcode) (instr.Kind, int, bool) {
 	switch op {
-	case instr.DROP, instr.REF_IS_NULL, instr.REF_TEST, instr.CORO_DONE, instr.CORO_VALUE, instr.CALL, instr.RETURN_CALL, instr.CLOSURE_NEW:
+	case instr.DROP, instr.REF_IS_NULL, instr.REF_TEST, instr.CALL, instr.RETURN_CALL, instr.CLOSURE_NEW:
 		return instr.KindRef, 1, true
 	case instr.ARRAY_GET, instr.STRUCT_GET:
 		return instr.KindI32, 1, true
@@ -616,7 +616,7 @@ func (s *state) lower(current step) (value, error) {
 // condition reports whether a fused op feeding a br_if hands it a boolean condition, which an
 // i32.eqz between them inverts.
 func condition(op instr.Opcode) bool {
-	return op == instr.REF_IS_NULL || op == instr.REF_TEST || op == instr.CORO_DONE
+	return op == instr.REF_IS_NULL || op == instr.REF_TEST
 }
 
 func standalone(op instr.Opcode, compile, body []jen.Code) jen.Code {

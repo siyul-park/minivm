@@ -67,6 +67,18 @@ func (b *Builder) BrTable(def instr.Label, targets ...instr.Label) *Builder {
 	return b
 }
 
+// Resume emits RESUME: a suspension with tags[i] continues at targets[i].
+func (b *Builder) Resume(tags []uint64, targets ...instr.Label) *Builder {
+	b.code.Resume(tags, targets...)
+	return b
+}
+
+// ResumeThrow emits RESUME_THROW with the clauses Resume takes.
+func (b *Builder) ResumeThrow(tags []uint64, targets ...instr.Label) *Builder {
+	b.code.ResumeThrow(tags, targets...)
+	return b
+}
+
 // Try declares a protected region [start, end) landing on catch, with depth the
 // operand-stack height at the region's entry. Declare inner regions before the
 // outer ones that enclose them. Build resolves the labels into the program's

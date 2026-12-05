@@ -43,17 +43,6 @@ func stringEncodeUTF32() jen.Code {
 	return convertCall("runes")
 }
 
-func stringIter() jen.Code {
-	return handler(underflow(1),
-		container(1),
-		jen.List(jen.Id("val"), jen.Id("ok")).Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id("addr")).Assert(jen.Qual(typesPkg, "String")),
-		jen.If(jen.Op("!").Id("ok")).Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
-		jen.Id("iter").Op(":=").Qual(typesPkg, "NewStringIterator").Call(jen.Qual(typesPkg, "Ref").Call(jen.Id("addr")), jen.Id("val")),
-		jen.Id("iter").Dot("Next").Call(),
-		top(1).Op("=").Qual(typesPkg, "BoxRef").Call(jen.Id("i").Dot("heap").Dot("Add").Call(jen.Id("iter"))),
-		next())
-}
-
 // convertCall pushes the Interpreter method method of its operand, releasing
 // the operand first.
 func convertCall(method string) jen.Code {
