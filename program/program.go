@@ -10,13 +10,14 @@ import (
 	"github.com/siyul-park/minivm/instr"
 )
 
-// Program is a loadable unit: top-level code plus its local, global, constant, and type pools and exception handlers.
+// Program is a loadable unit: top-level code plus its local, global, constant, type, and tag pools and exception handlers.
 type Program struct {
 	Code      []byte
 	Locals    []types.Type
 	Globals   []types.Type
 	Constants []types.Value
 	Types     []types.Type
+	Tags      []*types.Tag
 	Handlers  []instr.Handler
 	Positions []instr.Position
 }
@@ -32,6 +33,13 @@ func WithConstants(consts ...types.Value) func(*Program) {
 func WithTypes(types ...types.Type) func(*Program) {
 	return func(p *Program) {
 		p.Types = types
+	}
+}
+
+// WithTags sets the control tag pool.
+func WithTags(tags ...*types.Tag) func(*Program) {
+	return func(p *Program) {
+		p.Tags = tags
 	}
 }
 
@@ -80,13 +88,14 @@ func New(instrs []instr.Instruction, options ...func(*Program)) *Program {
 }
 
 // Clone returns a snapshot that shares no mutable state with p: Code, Locals,
-// Globals, Constants, Types, Handlers, and Positions get fresh slices, and the constant
+// Globals, Constants, Types, Tags, Handlers, and Positions get fresh slices, and the constant
 // graph is copied. Every *types.Function, including one nested in an array,
 // map, or struct literal, is replaced by a copy owning its Code, Locals,
 // Captures, Handlers, and Positions; literals are rebuilt around copied children and other
 // mutable constants are cloned (types.Clone). An object reachable from several
 // positions is copied once, so the snapshot shares it as p does. Type objects,
-// including each function's signature, stay shared and must not be mutated. A
+// including each function's signature, stay shared and must not be mutated; Tags
+// shares its *types.Tag pointers, which are identity. A
 // nil receiver returns nil.
 func (p *Program) Clone() *Program {
 	if p == nil {
@@ -98,6 +107,7 @@ func (p *Program) Clone() *Program {
 		Globals:   slices.Clone(p.Globals),
 		Constants: slices.Clone(p.Constants),
 		Types:     slices.Clone(p.Types),
+		Tags:      slices.Clone(p.Tags),
 		Handlers:  slices.Clone(p.Handlers),
 		Positions: slices.Clone(p.Positions),
 	}
@@ -133,6 +143,10 @@ func (p *Program) String() string {
 	if len(p.Types) > 0 {
 		sb.WriteString(".types\n")
 		writeIndexed(&sb, p.Types)
+	}
+	if len(p.Tags) > 0 {
+		sb.WriteString(".tags\n")
+		writeIndexed(&sb, p.Tags)
 	}
 	if len(p.Handlers) > 0 {
 		sb.WriteString(".handlers\n")

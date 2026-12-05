@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/types"
@@ -24,6 +25,7 @@ type Builder struct {
 	err       error
 	constants []types.Value
 	typs      []types.Type
+	tags      []*types.Tag
 	locals    []types.Type
 	globals   []types.Type
 }
@@ -165,8 +167,23 @@ func (b *Builder) Build() (*Program, error) {
 		Globals:   b.globals,
 		Constants: b.constants,
 		Types:     b.typs,
+		Tags:      b.tags,
 		Handlers:  b.code.Handlers(),
 	}, nil
+}
+
+// Tag adds t to the tag pool and returns its index, reusing the slot of the same
+// pointer. Equal tags stay distinct. It returns -1 and records ErrNilValue when
+// t is nil.
+func (b *Builder) Tag(t *types.Tag) int {
+	if t == nil {
+		return b.fail("tag")
+	}
+	if idx := slices.Index(b.tags, t); idx >= 0 {
+		return idx
+	}
+	b.tags = append(b.tags, t)
+	return len(b.tags) - 1
 }
 
 // Type interns t into the type pool and returns its index, reusing an existing

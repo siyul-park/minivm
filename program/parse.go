@@ -64,6 +64,9 @@ func (c *canon) program(prog *Program) {
 	for i, t := range prog.Globals {
 		prog.Globals[i] = c.typ(t)
 	}
+	for _, tag := range prog.Tags {
+		c.typ(tag.Type)
+	}
 	for i, v := range prog.Constants {
 		prog.Constants[i] = c.value(v)
 	}
@@ -117,6 +120,8 @@ func (c *canon) typ(t types.Type) types.Type {
 		v.Elem = c.typ(v.Elem)
 	case *types.IteratorType:
 		v.Elem = c.typ(v.Elem)
+	case *types.ContinuationType:
+		c.typ(v.Func)
 	case *types.FunctionType:
 		for i := range v.Params {
 			v.Params[i] = c.typ(v.Params[i])
@@ -203,6 +208,8 @@ func parseSection(prog *Program, section string, lineStart int, lines []string) 
 		prog.Constants, err = parseConstants(lines)
 	case ".types":
 		prog.Types, err = parseTypes(lines)
+	case ".tags":
+		prog.Tags, err = parseTags(lines)
 	case ".handlers":
 		prog.Handlers, err = parseHandlers(lines)
 	case ".positions":
@@ -335,6 +342,31 @@ func parseTypes(lines []string) ([]types.Type, error) {
 		result = append(result, t)
 	}
 	return result, nil
+}
+
+// parseTags reads "<name> <functype>" entries; the name is optional.
+func parseTags(lines []string) ([]*types.Tag, error) {
+	var tags []*types.Tag
+	for _, line := range lines {
+		trimmed := stripIndexPrefix(strings.TrimSpace(line))
+		if trimmed == "" {
+			continue
+		}
+		name := ""
+		if !strings.HasPrefix(trimmed, "func(") {
+			name, trimmed, _ = strings.Cut(trimmed, " ")
+		}
+		t, err := types.Parse(trimmed)
+		if err != nil {
+			return nil, err
+		}
+		fn, ok := t.(*types.FunctionType)
+		if !ok {
+			return nil, fmt.Errorf("tag type must be a func type: %q", trimmed)
+		}
+		tags = append(tags, &types.Tag{Name: name, Type: fn})
+	}
+	return tags, nil
 }
 
 func parseConstants(lines []string) ([]types.Value, error) {

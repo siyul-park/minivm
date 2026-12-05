@@ -24,6 +24,29 @@ func TestParse(t *testing.T) {
 		require.Equal(t, p0.Code, p1.Code)
 	})
 
+	t.Run("round trip preserves tags", func(t *testing.T) {
+		fn := &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI64()}}
+		p0 := program.New(nil, program.WithTags(
+			&types.Tag{Name: "yield", Type: fn},
+			&types.Tag{Name: "yield", Type: fn},
+			&types.Tag{Type: &types.FunctionType{}},
+		))
+		p1, err := program.Parse(strings.NewReader(p0.String()))
+		require.NoError(t, err)
+		require.Equal(t, p0.Tags, p1.Tags)
+		require.Equal(t, p0.String(), p1.String())
+		require.NotSame(t, p0.Tags[0], p1.Tags[0])
+		require.NotSame(t, p1.Tags[0], p1.Tags[1])
+		p2, err := program.Parse(strings.NewReader(p1.String()))
+		require.NoError(t, err)
+		require.Equal(t, p1.Tags, p2.Tags)
+	})
+
+	t.Run("invalid tag", func(t *testing.T) {
+		_, err := program.Parse(strings.NewReader(".code\n.tags\n0000:\tyield i32\n"))
+		require.Error(t, err)
+	})
+
 	t.Run("round trip preserves constants", func(t *testing.T) {
 		p0 := program.New(
 			[]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},

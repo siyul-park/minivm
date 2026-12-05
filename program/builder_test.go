@@ -212,6 +212,32 @@ func TestBuilder_Build(t *testing.T) {
 	})
 }
 
+func TestBuilder_Tag(t *testing.T) {
+	t.Run("dedupes by pointer", func(t *testing.T) {
+		b := program.NewBuilder()
+		a := &types.Tag{Name: "a", Type: &types.FunctionType{}}
+		twin := &types.Tag{Name: "a", Type: &types.FunctionType{}}
+
+		require.Equal(t, 0, b.Tag(a))
+		require.Equal(t, 1, b.Tag(twin))
+		require.Equal(t, 0, b.Tag(a))
+
+		prog, err := b.Build()
+		require.NoError(t, err)
+		require.Len(t, prog.Tags, 2)
+		require.Same(t, a, prog.Tags[0])
+		require.Same(t, twin, prog.Tags[1])
+	})
+
+	t.Run("rejects nil", func(t *testing.T) {
+		b := program.NewBuilder()
+		require.Equal(t, -1, b.Tag(nil))
+
+		_, err := b.Build()
+		require.ErrorIs(t, err, program.ErrNilValue)
+	})
+}
+
 func TestBuilder_Type(t *testing.T) {
 	t.Run("interns type", func(t *testing.T) {
 		b := program.NewBuilder()

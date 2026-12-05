@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestTag(t *testing.T) {
-	require.Equal(t, uint64(types.Box(0, types.KindI32)), types.Tag(types.KindI32))
+func TestMark(t *testing.T) {
+	require.Equal(t, uint64(types.Box(0, types.KindI32)), types.Mark(types.KindI32))
 }
 
 func TestIsBoxable(t *testing.T) {

@@ -92,6 +92,8 @@ var (
 	// or holding a reference other than null: either names slots of some other
 	// heap, so nested references go through the literal forms.
 	ErrConstantRef = errors.New("constant holds a reference")
+	// ErrTag reports a nil control tag or one without a type.
+	ErrTag = errors.New("invalid control tag")
 	// ErrNil reports a nil program.
 	ErrNil = errors.New("nil program")
 )
@@ -103,6 +105,11 @@ var (
 func Verify(prog *Program) error {
 	if prog == nil {
 		return ErrNil
+	}
+	for _, tag := range prog.Tags {
+		if tag == nil || tag.Type == nil {
+			return &VerifyError{Err: ErrTag}
+		}
 	}
 	top := &types.Function{Typ: &types.FunctionType{}, Locals: prog.Locals, Code: prog.Code, Handlers: prog.Handlers, Positions: prog.Positions}
 	if err := newChecker(prog, 0, top).run(); err != nil {

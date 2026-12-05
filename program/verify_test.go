@@ -509,6 +509,20 @@ func TestVerify(t *testing.T) {
 			prog:    nil,
 			wantErr: program.ErrNil,
 		},
+		{
+			name: "valid tag",
+			prog: program.New(nil, program.WithTags(&types.Tag{Type: &types.FunctionType{}})),
+		},
+		{
+			name:    "nil tag",
+			prog:    program.New(nil, program.WithTags(nil)),
+			wantErr: program.ErrTag,
+		},
+		{
+			name:    "nil tag type",
+			prog:    program.New(nil, program.WithTags(&types.Tag{Name: "x"})),
+			wantErr: program.ErrTag,
+		},
 	}
 
 	cyclic := &types.ArrayLiteral{Typ: types.NewArrayType(types.TypeAny())}

@@ -23,6 +23,15 @@ func TestWithTypes(t *testing.T) {
 	require.Equal(t, types.TypeI64(), prog.Types[1])
 }
 
+func TestWithTags(t *testing.T) {
+	a := &types.Tag{Name: "a", Type: &types.FunctionType{}}
+	b := &types.Tag{Type: &types.FunctionType{}}
+	prog := program.New(nil, program.WithTags(a, b))
+	require.Len(t, prog.Tags, 2)
+	require.Same(t, a, prog.Tags[0])
+	require.Same(t, b, prog.Tags[1])
+}
+
 func TestWithLocals(t *testing.T) {
 	prog := program.New(nil, program.WithLocals(types.TypeI32(), types.TypeI64()))
 	require.Len(t, prog.Locals, 2)
@@ -72,6 +81,16 @@ func TestProgram_Clone(t *testing.T) {
 		clone := program.New(nil, program.WithConstants(m)).Clone()
 		require.Same(t, m, clone.Constants[0])
 		require.Equal(t, 1, heap.Count(key))
+	})
+
+	t.Run("shares tag pointers", func(t *testing.T) {
+		tag := &types.Tag{Name: "yield", Type: &types.FunctionType{}}
+		prog := program.New(nil, program.WithTags(tag))
+		clone := prog.Clone()
+		require.Same(t, tag, clone.Tags[0])
+
+		clone.Tags[0] = nil
+		require.Same(t, tag, prog.Tags[0])
 	})
 
 	t.Run("copies program slices", func(t *testing.T) {
@@ -215,6 +234,11 @@ func TestProgram_String(t *testing.T) {
 		require.Contains(t, prog.String(), "end=10")
 		require.Contains(t, prog.String(), "catch=20")
 		require.Contains(t, prog.String(), "depth=1")
+	})
+	t.Run("with tags", func(t *testing.T) {
+		fn := &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI64()}}
+		prog := program.New(nil, program.WithTags(&types.Tag{Name: "yield", Type: fn}, &types.Tag{Type: fn}))
+		require.Equal(t, ".code\n.tags\n0000:\tyield func(i32) i64\n0001:\tfunc(i32) i64\n", prog.String())
 	})
 	t.Run("with positions", func(t *testing.T) {
 		prog := program.New(nil, program.WithPositions(instr.Position{IP: 0, Source: 7}, instr.Position{IP: 3, Source: 0}))

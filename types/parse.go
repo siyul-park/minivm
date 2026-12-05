@@ -90,7 +90,7 @@ func ParseFunction(lines []string) (*Function, error) {
 
 // Parse parses a type string produced by Type.String().
 // Supported: "i32", "i64", "f32", "f64", "any", "[]<elem>",
-// "iterator[elem]", "map[key]elem", "func(params) returns", "struct {fields}".
+// "iterator[elem]", "cont[func]", "map[key]elem", "func(params) returns", "struct {fields}".
 func Parse(s string) (Type, error) {
 	s = strings.TrimSpace(s)
 	switch s {
@@ -123,6 +123,9 @@ func Parse(s string) (Type, error) {
 	if strings.HasPrefix(s, "iterator[") {
 		return parseIteratorType(s)
 	}
+	if strings.HasPrefix(s, "cont[") {
+		return parseContinuationType(s)
+	}
 	if strings.HasPrefix(s, "map[") {
 		return parseMapType(s)
 	}
@@ -144,6 +147,21 @@ func parseIteratorType(s string) (*IteratorType, error) {
 		return nil, fmt.Errorf("iterator elem type: %w", err)
 	}
 	return NewIteratorType(elem), nil
+}
+
+func parseContinuationType(s string) (*ContinuationType, error) {
+	if !strings.HasSuffix(s, "]") || len(s) == len("cont[]") {
+		return nil, fmt.Errorf("invalid continuation type: %q", s)
+	}
+	fn, err := Parse(s[len("cont[") : len(s)-1])
+	if err != nil {
+		return nil, fmt.Errorf("continuation func type: %w", err)
+	}
+	ft, ok := fn.(*FunctionType)
+	if !ok {
+		return nil, fmt.Errorf("continuation requires a func type: %q", s)
+	}
+	return NewContinuationType(ft), nil
 }
 
 func parseMapType(s string) (*MapType, error) {
