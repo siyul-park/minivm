@@ -1621,11 +1621,11 @@ func (i *Interpreter) iter(op instr.Opcode, idx int) {
 				return results, nil, nil
 			}
 			// A borrowed key word is retained; a wide i64 comes back as a fresh cell.
-			key, ok := it.Current().(types.Boxed)
-			if ok {
-				i.heap.Retain(key)
+			key, wide := it.Current()
+			if wide {
+				key = i.boxI64(int64(i.heap.At(key.Ref()).(types.I64)))
 			} else {
-				key = i.box(it.Current())
+				i.heap.Retain(key)
 			}
 			results = append(results, key)
 			if pair {
@@ -1663,11 +1663,11 @@ func (i *Interpreter) iter(op instr.Opcode, idx int) {
 			if !it.Next() {
 				return results, nil, nil
 			}
-			r := it.Current().(types.I32)
+			r := it.Current()
 			if wide {
-				return append(results, types.BoxI32(int32(r))), tag, nil
+				return append(results, types.BoxI32(r)), tag, nil
 			}
-			return append(results, types.BoxRef(i.heap.Add(types.String(string(rune(r)))))), tag, nil
+			return append(results, types.BoxRef(i.heap.Add(types.String(string(r))))), tag, nil
 		}
 	}
 	i.stack[i.sp-1] = types.BoxRef(i.heap.Add(&Continuation{Typ: walked, Fn: fn, held: addr}))

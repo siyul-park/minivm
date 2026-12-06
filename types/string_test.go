@@ -17,39 +17,39 @@ func TestHashkey(t *testing.T) {
 func TestNewStringIterator(t *testing.T) {
 	it := types.NewStringIterator(types.String("a"))
 	require.True(t, it.Done())
-	require.Equal(t, types.BoxedNull, it.Current())
+	require.Zero(t, it.Current())
 }
 
 func TestStringIterator_Next(t *testing.T) {
 	t.Run("ascii and multibyte", func(t *testing.T) {
 		it := types.NewStringIterator(types.String("a한"))
 		require.True(t, it.Next())
-		require.Equal(t, types.I32('a'), it.Current())
+		require.Equal(t, 'a', it.Current())
 		require.True(t, it.Next())
-		require.Equal(t, types.I32('한'), it.Current())
+		require.Equal(t, '한', it.Current())
 		require.False(t, it.Next())
 	})
 
 	t.Run("empty", func(t *testing.T) {
 		it := types.NewStringIterator("")
 		require.False(t, it.Next())
-		require.Equal(t, types.BoxedNull, it.Current())
+		require.Zero(t, it.Current())
 	})
 
 	t.Run("invalid utf8", func(t *testing.T) {
 		it := types.NewStringIterator(types.String(string([]byte{0xff, 'a'})))
 		require.True(t, it.Next())
-		require.Equal(t, types.I32(utf8.RuneError), it.Current())
+		require.Equal(t, utf8.RuneError, it.Current())
 		require.True(t, it.Next())
-		require.Equal(t, types.I32('a'), it.Current())
+		require.Equal(t, 'a', it.Current())
 	})
 }
 
 func TestStringIterator_Current(t *testing.T) {
 	it := types.NewStringIterator("a")
-	require.Equal(t, types.BoxedNull, it.Current())
+	require.Zero(t, it.Current())
 	require.True(t, it.Next())
-	require.Equal(t, types.I32('a'), it.Current())
+	require.Equal(t, 'a', it.Current())
 }
 
 func TestStringIterator_Done(t *testing.T) {

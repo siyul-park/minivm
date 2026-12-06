@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -17,6 +18,12 @@ func newHeap() *types.Heap {
 	h := types.NewHeap(64, 0, types.Hooks{})
 	h.Add(types.Null)
 	return h
+}
+
+// current returns the key word of it.
+func current(it *types.MapIterator) types.Boxed {
+	key, _ := it.Current()
+	return key
 }
 
 func text(h *types.Heap, s string) types.Boxed {
@@ -923,7 +930,7 @@ func TestMapIterator_Next(t *testing.T) {
 		require.Zero(t, m.Len())
 		require.False(t, it.Next())
 		require.True(t, it.Done())
-		require.Equal(t, types.BoxedNull, it.Current())
+		require.Equal(t, types.BoxedNull, current(it))
 		require.False(t, it.Next())
 	})
 
@@ -953,7 +960,7 @@ func TestMapIterator_Next(t *testing.T) {
 		produced := map[float64]int{}
 		nans := 0
 		record := func() {
-			key := it.Current().(types.Boxed).F64()
+			key := current(it).F64()
 			if math.IsNaN(key) {
 				nans++
 				return
@@ -996,7 +1003,7 @@ func TestMapIterator_Next(t *testing.T) {
 		it := types.NewMapIterator(m)
 		var produced []int32
 		for it.Next() {
-			key := it.Current().(types.Boxed).I32()
+			key := current(it).I32()
 			produced = append(produced, key)
 			if key < 100 {
 				m.Delete(types.BoxI32(key))
@@ -1030,7 +1037,7 @@ func TestMapIterator_Next(t *testing.T) {
 		for _, it := range []*types.MapIterator{first, second} {
 			var produced []int32
 			for it.Next() {
-				produced = append(produced, it.Current().(types.Boxed).I32())
+				produced = append(produced, current(it).I32())
 			}
 			require.Equal(t, want, produced)
 		}
@@ -1043,13 +1050,17 @@ func TestMapIterator_Next(t *testing.T) {
 		str.Store(key, 1)
 		it := types.NewMapIterator(str)
 		require.True(t, it.Next())
-		require.Equal(t, key, it.Current())
+		require.Equal(t, key, current(it))
+		_, isWide := it.Current()
+		require.False(t, isWide)
 
 		wide := types.NewMap(h, types.NewMapType(types.TypeI64(), types.TypeI32()), 0)
 		wide.Store(cell(h, 1<<50), 1)
 		it = types.NewMapIterator(wide)
 		require.True(t, it.Next())
-		require.Equal(t, types.I64(1<<50), it.Current())
+		got, isWide := it.Current()
+		require.True(t, isWide)
+		require.Equal(t, types.I64(1<<50), h.At(got.Ref()))
 	})
 
 	t.Run("every key kind visits each entry once", func(t *testing.T) {
@@ -1057,7 +1068,12 @@ func TestMapIterator_Next(t *testing.T) {
 		drain := func(m *types.Map) []string {
 			var out []string
 			for it := types.NewMapIterator(m); it.Next(); {
-				out = append(out, fmt.Sprint(it.Current()))
+				key, wide := it.Current()
+				if wide {
+					out = append(out, fmt.Sprint(h.At(key.Ref())))
+					continue
+				}
+				out = append(out, fmt.Sprint(key))
 			}
 			return out
 		}
@@ -1126,7 +1142,7 @@ func TestMapIterator_Next(t *testing.T) {
 					visited := map[int32]bool{}
 					it := types.NewMapIterator(m)
 					for it.Next() {
-						key := it.Current().(types.Boxed).I32()
+						key := current(it).I32()
 						_, live := m.Load(types.BoxI32(key))
 						require.True(t, live, "produced a deleted key %d", key)
 						require.False(t, visited[key] && !deleted[key], "key %d visited twice without a delete", key)
@@ -1140,15 +1156,41 @@ func TestMapIterator_Next(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("a walk allocates nothing per element", func(t *testing.T) {
+		const count = 256
+		h := newHeap()
+		keys := map[string]*types.Map{
+			"i32":    types.NewMap(h, types.NewMapType(types.TypeI32(), types.TypeI32()), count),
+			"string": types.NewMap(h, types.NewMapType(types.TypeString(), types.TypeI32()), count),
+			"i64":    types.NewMap(h, types.NewMapType(types.TypeI64(), types.TypeI32()), count),
+		}
+		for n := range int32(count) {
+			keys["i32"].Store(types.BoxI32(n), types.BoxI32(n))
+			keys["string"].Store(text(h, strconv.Itoa(int(n))), types.BoxI32(n))
+			keys["i64"].Store(types.BoxI64(int64(n)), types.BoxI32(n))
+		}
+		for name, m := range keys {
+			t.Run(name, func(t *testing.T) {
+				walk := func() {
+					for it := types.NewMapIterator(m); it.Next(); {
+						_, _ = it.Current()
+					}
+				}
+				// One allocation is the iterator itself.
+				require.LessOrEqual(t, testing.AllocsPerRun(10, walk), float64(1))
+			})
+		}
+	})
 }
 
 func TestMapIterator_Current(t *testing.T) {
 	m := types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeI32()), 0)
 	m.Store(types.BoxI32(3), types.BoxI32(4))
 	it := types.NewMapIterator(m)
-	require.Equal(t, types.BoxedNull, it.Current())
+	require.Equal(t, types.BoxedNull, current(it))
 	require.True(t, it.Next())
-	require.Equal(t, types.BoxI32(3), it.Current())
+	require.Equal(t, types.BoxI32(3), current(it))
 }
 
 func TestMapIterator_Value(t *testing.T) {
@@ -1278,7 +1320,7 @@ func TestMap_Clone(t *testing.T) {
 		}
 		var produced []int32
 		for it.Next() {
-			produced = append(produced, it.Current().(types.Boxed).I32())
+			produced = append(produced, current(it).I32())
 		}
 		require.Equal(t, []int32{2, 3, 4, 5}, produced)
 	})
