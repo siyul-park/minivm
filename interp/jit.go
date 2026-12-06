@@ -1262,6 +1262,14 @@ func newModule(i *Interpreter) transform.Module {
 		Objects:   objects,
 		Types:     i.types,
 		Tags:      i.tags,
+		Walker: transform.Walker{
+			Itab:      jit.Itab((*Continuation)(nil)),
+			Cursor:    unsafe.Offsetof(Continuation{}.cursor),
+			State:     unsafe.Offsetof(Continuation{}.state),
+			Iterator:  unsafe.Offsetof(cursor{}.m),
+			Fresh:     uint8(fresh),
+			Suspended: uint8(suspended),
+		},
 	}
 }
 

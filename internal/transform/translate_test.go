@@ -543,6 +543,42 @@ blk6: () <-- (blk1)
 `, ssa.Format(out))
 	})
 
+	t.Run("gives a walker step its map's shape only for a map walker whose tag takes the map's kinds", func(t *testing.T) {
+		i32, i64 := types.TypeI32(), types.TypeI64()
+		for _, tt := range []struct {
+			name      string
+			iter      instr.Opcode
+			container types.Type
+			params    []types.Type
+			next      string
+		}{
+			{"a map walker of its key", instr.MAP_ITER, types.NewMapType(i32, i64), []types.Type{i32}, "next v4 map key i32 elem i64 state"},
+			{"a map walker of its key and element", instr.MAP_ITER, types.NewMapType(i32, i64), []types.Type{i32, i64}, "next v4 map key i32 elem i64 state"},
+			{"a map walker whose tag takes another key kind", instr.MAP_ITER, types.NewMapType(i32, i64), []types.Type{i64}, "next v4 state"},
+			{"a map walker whose tag takes another element kind", instr.MAP_ITER, types.NewMapType(i32, i64), []types.Type{i32, i32}, "next v4 state"},
+			{"an array walker", instr.ARRAY_ITER, types.NewArrayType(i32), []types.Type{i32}, "next v4 state"},
+		} {
+			tag := &types.Tag{Name: "item", Type: &types.FunctionType{Params: tt.params}}
+			fn := &types.Function{
+				Typ: &types.FunctionType{Params: []types.Type{tt.container}},
+				Code: assemble(t, func(b *instr.Builder) {
+					step, got, done := b.Label(), b.Label(), b.Label()
+					b.Emit(instr.LOCAL_GET, 0).Emit(tt.iter, 0)
+					b.Bind(step).Resume([]uint64{0}, got).Br(done)
+					b.Bind(got)
+					for range tt.params {
+						b.Emit(instr.SWAP).Emit(instr.DROP)
+					}
+					b.Br(step)
+					b.Bind(done).Emit(instr.RETURN)
+				})}
+
+			out, _, err := transform.Translate(transform.Module{Tags: []*types.Tag{tag}}, nil, 1, fn, 0)
+			require.NoError(t, err, tt.name)
+			require.Contains(t, ssa.Format(out), tt.next, tt.name)
+		}
+	})
+
 	t.Run("falls back at a walker resume its facts do not prove", func(t *testing.T) {
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
 		other := &types.Tag{Name: "other", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}

@@ -3,6 +3,7 @@ package transform
 import (
 	"slices"
 
+	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/types"
 )
@@ -38,11 +39,13 @@ type fact struct {
 	walk walk
 }
 
-// walk is a built-in walker a *.iter of this unit made: the tag it suspends
-// with, and the declared type of its container, nil when unknown. A RESUME's
-// clause stack carries the walker's handle with the same walk, since a step
-// re-arms the handle or moves the walker to a new one.
+// walk is a built-in walker a *.iter of this unit made: its family, the *.iter
+// opcode that made it, the tag it suspends with, and the declared type of its
+// container, nil when unknown. A RESUME's clause stack carries the walker's
+// handle with the same walk, since a step re-arms the handle or moves the
+// walker to a new one.
 type walk struct {
+	family    instr.Opcode
 	tag       *types.Tag
 	container types.Type
 }

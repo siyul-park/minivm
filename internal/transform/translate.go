@@ -26,6 +26,24 @@ type Module struct {
 	Types []types.Type
 	// Tags is the control tag pool, whose identity is the pointer.
 	Tags []*types.Tag
+	// Walker is where native code finds a built-in walker's state; the zero
+	// Walker knows none, so every walker step takes its slow path.
+	Walker Walker
+}
+
+// Walker is the interpreter's layout of a built-in walker, which only the
+// interpreter can take: Itab is the first word of its continuation's heap
+// value, Cursor the offset of the continuation's pointer to its cursor, State
+// that of its state byte, and Iterator that of the cursor's
+// types.MapIterator. Fresh and Suspended are the state bytes a step starts
+// from; a step leaves Suspended.
+type Walker struct {
+	Itab      uintptr
+	Cursor    uintptr
+	State     uintptr
+	Iterator  uintptr
+	Fresh     uint8
+	Suspended uint8
 }
 
 // Profile is the runtime feedback recorded for one function, keyed by

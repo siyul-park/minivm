@@ -3,6 +3,7 @@ package interp_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -182,6 +183,22 @@ func TestNewContinuation(t *testing.T) {
 		require.Equal(t, types.I32(1009), value)
 		require.Equal(t, 1, calls, "the thrown body is not called again")
 		require.Equal(t, base, liveOf(vm))
+	})
+
+	t.Run("keeps a walker's state in the representation native code steps", func(t *testing.T) {
+		// Native code takes the continuation's offsets from the interpreter
+		// but assumes their types: a pointer to the cursor, which holds the
+		// map walk's types.MapIterator, and a one-byte state.
+		typ := reflect.TypeFor[interp.Continuation]()
+		cursor, ok := typ.FieldByName("cursor")
+		require.True(t, ok)
+		require.Equal(t, reflect.Pointer, cursor.Type.Kind())
+		iterator, ok := cursor.Type.Elem().FieldByName("m")
+		require.True(t, ok)
+		require.Equal(t, reflect.TypeFor[types.MapIterator](), iterator.Type)
+		state, ok := typ.FieldByName("state")
+		require.True(t, ok)
+		require.Equal(t, reflect.Uint8, state.Type.Kind())
 	})
 }
 

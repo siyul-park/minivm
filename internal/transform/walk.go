@@ -352,7 +352,7 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 		if len(w.stack) == 0 || idx >= len(w.Tags) {
 			return false
 		}
-		made := walk{tag: w.Tags[idx]}
+		made := walk{family: operation, tag: w.Tags[idx]}
 		switch container := w.stack[len(w.stack)-1]; {
 		case operation == instr.MAP_ITER && container.mapType != nil:
 			made.container = container.mapType
@@ -856,7 +856,9 @@ func (w *walker) tail(ip int) ssa.Terminator {
 // deopt refuted, becomes OpNext and a TermBrIf: to the RESUME's first clause
 // of that tag with the element's values under the handle, or through it with
 // the handle consumed (forks). Any other RESUME falls back: its prompt search
-// and capture run threaded.
+// and capture run threaded. The step carries its map's Shape, which native code
+// steps a map by, only for a map walker whose tag takes the map's key kind,
+// and its element kind when it takes two values.
 func (w *walker) next(inst instr.Instruction) ssa.Terminator {
 	n := len(w.stack)
 	if n == 0 || w.stack[n-1].walk.tag == nil || w.activation.profile.Refuted[w.ip] {
@@ -876,6 +878,7 @@ func (w *walker) next(inst instr.Instruction) ssa.Terminator {
 	}
 	results := []ssa.Value{w.builder.Value(ssa.TypeI1)}
 	elems := make([]operand, 0, len(made.tag.Type.Params))
+	kinds := make([]types.Kind, 0, len(made.tag.Type.Params))
 	for _, param := range made.tag.Type.Params {
 		out := holds(param)
 		t, ok := typ(out.kind)
@@ -885,10 +888,11 @@ func (w *walker) next(inst instr.Instruction) ssa.Terminator {
 		value := w.builder.Value(t)
 		results = append(results, value)
 		elems = append(elems, operand{value: value, fact: out})
+		kinds = append(kinds, out.kind)
 	}
 	var shape ssa.Shape
-	if made.container != nil {
-		shape = checked(made.container, 0)
+	if m, ok := made.container.(*types.MapType); ok && made.family == instr.MAP_ITER && len(kinds) <= 2 && slices.Equal(kinds, []types.Kind{m.KeyKind, m.ElemKind}[:len(kinds)]) {
+		shape = checked(m, 0)
 	}
 	w.own(n - 1)
 	handle := w.stack[n-1]

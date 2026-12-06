@@ -90,6 +90,22 @@ var (
 	// positions in use, which bounds the slots that are not empty.
 	OffsetMapCount = offset[types.Map]("table", "count")
 	OffsetMapUsed  = offset[types.Map]("table", "used")
+	// OffsetMapGen is the table's generation, which map.clear moves: a walk
+	// of another generation has ended.
+	OffsetMapGen = offset[types.Map]("table", "gen")
+
+	// The words of a types.MapIterator a native walker step reads, and the
+	// integer words and flags it writes: the walked map, the epoch the walk
+	// is on, the next order position, the generation it started in, and
+	// whether it has started and ended.
+	OffsetIteratorMap     = offset[types.MapIterator]("m")
+	OffsetIteratorEpoch   = offset[types.MapIterator]("epoch")
+	OffsetIteratorPos     = offset[types.MapIterator]("pos")
+	OffsetIteratorGen     = offset[types.MapIterator]("gen")
+	OffsetIteratorStarted = offset[types.MapIterator]("started")
+	OffsetIteratorDone    = offset[types.MapIterator]("done")
+	// OffsetEpochNext is an epoch's next one, set once a rehash ends it.
+	OffsetEpochNext = pointee[types.MapIterator]("epoch", "next")
 )
 
 // Itab returns the first word of the interface v holds: the runtime
@@ -105,7 +121,23 @@ func Itab(v types.Value) uintptr {
 // offset is the offset in T of the field path names, each name a field of the
 // one before it. A renamed field fails at start, not as a wrong read.
 func offset[T any](path ...string) uintptr {
-	typ, at := reflect.TypeFor[T](), uintptr(0)
+	return within(reflect.TypeFor[T](), path)
+}
+
+// pointee is the offset of the field path names in the struct that T's
+// pointer field named first points to.
+func pointee[T any](first string, path ...string) uintptr {
+	typ := reflect.TypeFor[T]()
+	field, ok := typ.FieldByName(first)
+	if !ok || field.Type.Kind() != reflect.Pointer {
+		panic("jit: " + typ.String() + " has no " + first + " pointer field")
+	}
+	return within(field.Type.Elem(), path)
+}
+
+// within is the offset in typ of the field path names.
+func within(typ reflect.Type, path []string) uintptr {
+	at := uintptr(0)
 	for _, name := range path {
 		field, ok := typ.FieldByName(name)
 		if !ok {
