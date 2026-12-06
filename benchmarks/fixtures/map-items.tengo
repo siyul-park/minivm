@@ -1,0 +1,11 @@
+entries := {}
+for i := 0; i < 1024; i = i + 1 {
+    entries[string(i)] = i
+}
+
+result := 0
+for p := 0; p < 32; p = p + 1 {
+    for k, v in entries {
+        result = result + v
+    }
+}

@@ -770,6 +770,8 @@ func (m *Machine) data(a *asm.Assembler, op ssa.Operation, s compile.Site) bool 
 		return m.mapSet(a, op, s)
 	case ssa.OpMapDelete:
 		return m.mapDelete(a, op, s)
+	case ssa.OpNext:
+		return m.next(a, op, s)
 	default:
 		return false
 	}
@@ -937,25 +939,6 @@ func (m *Machine) guard(a *asm.Assembler, op ssa.Operation, s compile.Site) bool
 		a.Emit(target.UXTW(dst, src))
 	}
 	return true
-}
-
-// i64 unboxes the i64 in word into dst as threaded borrowI64 does: a word
-// tagged Ref reads the heap-promoted I64 through its itab (any other object
-// branches to miss) and data word, a borrow; every other word sign-extends
-// its 49-bit payload. I64 and Ref tags differ only in bit 49, so the inline
-// path tests that bit and branches past the ref path.
-func (m *Machine) i64(a *asm.Assembler, word, dst asm.Reg, miss asm.Label) {
-	inline, done := a.Label(), a.Label()
-	a.Emit(target.LSRI(target.X16, word, types.VBits), target.TSTI(target.X16, 1), target.BCondLabel(target.OpBEQ, inline))
-	expect(a, types.Mark(types.KindRef)>>types.VBits, inline)
-	heap := m.heap(a, word)
-	a.Emit(target.LDR(target.X16, heap, 0))
-	expect(a, uint64(jit.Itab(types.I64(0))), miss)
-	a.Emit(target.LDR(dst, heap, int16(jit.OffsetData)), target.LDR(dst, dst, 0), target.BLabel(done))
-
-	a.Bind(inline)
-	a.Emit(target.SBFX(dst, word, 0, types.VBits))
-	a.Bind(done)
 }
 
 // value lowers guard.value: Args[0] must equal the admitted word Args[1],
@@ -1497,15 +1480,6 @@ func (m *Machine) mapSet(a *asm.Assembler, op ssa.Operation, s compile.Site) boo
 	return true
 }
 
-// retain counts one more reference to ref, as Heap.Retain:
-// any reference, the null one included.
-func (m *Machine) retain(a *asm.Assembler, ref asm.VReg) {
-	skip := a.Label()
-	m.count(a, ref, skip, true)
-	a.Emit(target.ADDI(target.X17, target.X17, 1), target.STR(target.X17, target.X16, 0))
-	a.Bind(skip)
-}
-
 // mapDelete removes a key from a guarded map, as Map.Delete does: the slot
 // becomes a tombstone the order passes over and the count drops, leaving the key
 // and value words in place. A map of references releases the removed value, and
@@ -1561,6 +1535,196 @@ func (m *Machine) mapDelete(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 }
 
 // mapOf is the shape of map operand v when a map guard admitted it.
+// next steps a built-in map or array walker in place, as cursor.next steps it
+// when the walk goes on: the handle must be the only reference to a
+// continuation of the module's walker layout (Site.Walker), fresh or
+// suspended, with a cursor of the shape's family, else it deopts with nothing
+// written. A step the Go step serves bridges, also with nothing written.
+//
+// A map walk bridges when it ended, is of another generation (map.clear), was
+// moved by a rehash since its last step (its epoch has a next one), is over a
+// map of other kinds than the shape's, or is at its end. Otherwise it scans
+// the insertion order from the iterator's position for a live entry, loads its
+// key and value at the shape's kinds as cursor.next delivers them (an i8 key
+// from its table byte, an i64 raw from its I64 cell), and writes back the
+// position and the started and done flags (never a pointer: the epoch is the
+// Go step's).
+//
+// An array walk bridges when its array has another representation than the
+// shape's, a HostArray included, or when its position reached the length read
+// at this step, so an append or a removal during the walk is seen as
+// Interpreter.arrayGet sees it. Otherwise it loads the element at the
+// position, a pair also delivering the position as its index, and advances
+// the position.
+//
+// Then it writes the state byte and retains a reference key, value, or
+// element. The shape's kinds are the tag's, which the translator checked.
+func (m *Machine) next(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
+	layout, shape := s.Walker(), op.Shape
+	if layout.Itab == 0 || len(op.Args) != 1 || len(op.Results) < 2 || len(op.Results) > 3 {
+		return false
+	}
+	var kinds []types.Kind
+	switch shape.Form {
+	case ssa.FormMap:
+		kinds = []types.Kind{shape.Key, shape.Elem}[:len(op.Results)-1]
+	case ssa.FormArray:
+		kinds = []types.Kind{types.KindI32, shape.Elem}[3-len(op.Results):]
+	default:
+		return false
+	}
+	for j, k := range kinds {
+		switch k {
+		case types.KindI1, types.KindI8, types.KindI32, types.KindI64, types.KindF32, types.KindF64, types.KindRef:
+		default:
+			return false
+		}
+		if s.Type(op.Results[1+j]) != ssa.TypeOf(k) {
+			return false
+		}
+	}
+	handle, deopt := s.Reg(op.Args[0]), s.Deopt()
+	exit, resume := s.Bridge()
+
+	m.count(a, handle, deopt, true)
+	a.Emit(target.CMPI(target.X17, 1), target.BCondLabel(target.OpBNE, deopt))
+	slot := m.heap(a, handle)
+	a.Emit(target.LDR(target.X16, slot, 0))
+	expect(a, uint64(layout.Itab), deopt)
+	c, cur := m.vreg(), m.vreg()
+	steps := a.Label()
+	a.Emit(
+		target.LDR(c, slot, int16(jit.OffsetData)),
+		target.LDRB(target.X16, c, int16(layout.State)),
+		target.CMPI(target.X16, uint16(layout.Fresh)), target.BCondLabel(target.OpBEQ, steps),
+		target.CMPI(target.X16, uint16(layout.Suspended)), target.BCondLabel(target.OpBNE, deopt),
+	)
+	a.Bind(steps)
+	family := layout.Array
+	if shape.Form == ssa.FormMap {
+		family = layout.Map
+	}
+	a.Emit(
+		target.LDR(cur, c, int16(layout.Cursor)), target.CBZLabel(cur, deopt),
+		target.LDRB(target.X16, cur, int16(layout.Family)), target.CMPI(target.X16, uint16(family)), target.BCondLabel(target.OpBNE, deopt),
+	)
+	if shape.Form == ssa.FormMap {
+		it, table := int16(layout.Iterator), m.vreg()
+		a.Emit(
+			target.LDRB(target.X16, cur, it+int16(jit.OffsetIteratorStarted)), target.LDRB(target.X17, cur, it+int16(jit.OffsetIteratorDone)),
+			target.AND(target.X16, target.X16, target.X17), target.CBNZLabel(target.X16, exit),
+			target.LDR(table, cur, it+int16(jit.OffsetIteratorMap)),
+			target.LDR(target.X16, cur, it+int16(jit.OffsetIteratorGen)), target.LDR(target.X17, table, int16(jit.OffsetMapGen)),
+			target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+			target.LDR(target.X16, cur, it+int16(jit.OffsetIteratorEpoch)), target.LDR(target.X16, target.X16, int16(jit.OffsetEpochNext)),
+			target.CBNZLabel(target.X16, exit),
+			target.LDR(target.X16, table, int16(jit.OffsetMapTyp)), target.LDRH(target.X16, target.X16, int16(jit.OffsetMapTypeKinds)),
+		)
+		expect(a, uint64(shape.Key)|uint64(shape.Elem)<<8, exit)
+
+		// order[p] is a live entry while its slot is full and points back at p.
+		p, used, order, ctrl, pos := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
+		scan := a.Label()
+		a.Emit(
+			target.LDR(p, cur, it+int16(jit.OffsetIteratorPos)), target.LDR(used, table, int16(jit.OffsetMapUsed)),
+			target.LDR(order, table, int16(jit.OffsetMapOrder)), target.LDR(ctrl, table, int16(jit.OffsetMapCtrl)),
+			target.LDR(pos, table, int16(jit.OffsetMapPos)),
+			target.SUBI(p, p, 1),
+		)
+		a.Bind(scan)
+		a.Emit(
+			target.ADDI(p, p, 1),
+			target.CMP(p, used), target.BCondLabel(target.OpBGE, exit),
+			target.LDRR(target.W16, order, p), target.LDRBR(target.X17, ctrl, target.X16),
+			target.TSTI(target.X17, jit.SlotFull), target.BCondLabel(target.OpBEQ, scan),
+			target.LDRR(target.W17, pos, target.X16), target.CMP(target.X17, p), target.BCondLabel(target.OpBNE, scan),
+		)
+		entry := m.vreg()
+		a.Emit(
+			target.LDR(entry, table, int16(jit.OffsetMapSlots)), target.LSLI(target.X16, target.X16, 4), target.ADD(entry, entry, target.X16),
+			target.ADDI(p, p, 1),
+		)
+		for j, k := range kinds {
+			dst, at := s.Reg(op.Results[1+j]), int16(8*j)
+			switch {
+			case k == types.KindI64:
+				word := m.vreg()
+				a.Emit(target.LDR(word, entry, at))
+				m.i64(a, word, dst, exit)
+			case k == types.KindI8 && j == 0:
+				// A table holds an i8 key as its byte, a Boxed value its lane.
+				a.Emit(target.LDRSB(dst, entry, at))
+			default:
+				a.Emit(target.LDR(dst, entry, at))
+			}
+		}
+		a.Emit(target.STR(p, cur, it+int16(jit.OffsetIteratorPos)))
+		a.Emit(target.LDI(target.X16, 1)...)
+		a.Emit(target.STRB(target.X16, cur, it+int16(jit.OffsetIteratorStarted)), target.STRB(target.XZR, cur, it+int16(jit.OffsetIteratorDone)))
+	} else {
+		held := m.vreg()
+		a.Emit(target.LDR(held, cur, int16(layout.Container)))
+		array := m.heap(a, held)
+		a.Emit(target.LDR(target.X16, array, 0))
+		expect(a, uint64(itab(shape)), exit)
+		header := m.vreg()
+		a.Emit(target.LDR(header, array, int16(jit.OffsetData)))
+		ptr, ln := m.span(a, header, shape.Elem)
+		p, dst := m.vreg(), s.Reg(op.Results[len(op.Results)-1])
+		a.Emit(target.LDR(p, cur, int16(layout.Pos)), target.CMP(p, ln), target.BCondLabel(target.OpBGE, exit))
+		switch {
+		case shape.Elem == types.KindI8:
+			a.Emit(target.LDRSBR(dst, ptr, p))
+		case stride(shape.Elem) == 1:
+			a.Emit(target.LDRBR(dst, ptr, p))
+		default:
+			a.Emit(target.LDRR(dst, ptr, p))
+		}
+		if len(op.Results) == 3 {
+			a.Emit(target.UXTW(s.Reg(op.Results[1]), p))
+		}
+		a.Emit(target.ADDI(p, p, 1), target.STR(p, cur, int16(layout.Pos)))
+	}
+	a.Emit(target.LDI(target.X16, uint64(layout.Suspended))...)
+	a.Emit(target.STRB(target.X16, c, int16(layout.State)))
+	for j, k := range kinds {
+		if k == types.KindRef {
+			m.retain(a, s.Reg(op.Results[1+j]))
+		}
+	}
+	m.Const(a, s.Reg(op.Results[0]), 1)
+	a.Bind(resume)
+	return true
+}
+
+// i64 unboxes the i64 in word into dst as threaded borrowI64 does: a word
+// tagged Ref reads the heap-promoted I64 through its itab (any other object
+// branches to miss) and data word, a borrow; every other word sign-extends
+// its 49-bit payload. I64 and Ref tags differ only in bit 49, so the inline
+// path tests that bit and branches past the ref path.
+func (m *Machine) i64(a *asm.Assembler, word, dst asm.Reg, miss asm.Label) {
+	inline, done := a.Label(), a.Label()
+	a.Emit(target.LSRI(target.X16, word, types.VBits), target.TSTI(target.X16, 1), target.BCondLabel(target.OpBEQ, inline))
+	expect(a, types.Mark(types.KindRef)>>types.VBits, inline)
+	heap := m.heap(a, word)
+	a.Emit(target.LDR(target.X16, heap, 0))
+	expect(a, uint64(jit.Itab(types.I64(0))), miss)
+	a.Emit(target.LDR(dst, heap, int16(jit.OffsetData)), target.LDR(dst, dst, 0), target.BLabel(done))
+
+	a.Bind(inline)
+	a.Emit(target.SBFX(dst, word, 0, types.VBits))
+	a.Bind(done)
+}
+
+// retain counts one more reference to ref, as Heap.Retain:
+// any reference, the null one included.
+func (m *Machine) retain(a *asm.Assembler, ref asm.VReg) {
+	skip := a.Label()
+	m.count(a, ref, skip, true)
+	a.Emit(target.ADDI(target.X17, target.X17, 1), target.STR(target.X17, target.X16, 0))
+	a.Bind(skip)
+}
+
 func (m *Machine) mapOf(v ssa.Value) (ssa.Shape, bool) {
 	shape, ok := m.guards[v]
 	return shape, ok && shape.Form == ssa.FormMap
@@ -1990,14 +2154,19 @@ func (m *Machine) strcmp(a *asm.Assembler, size, ptr [2]asm.VReg, cond uint8) {
 }
 
 // elements is the element pointer and length of guarded array v: the ones
-// its slice loaded, or loads of a boxed slice header for a scalar Kind's
-// TypedArray[T], or the Elems header embedded in *types.Array for KindRef.
+// its slice loaded, or the span of its heap data word.
 func (m *Machine) elements(a *asm.Assembler, s compile.Site, v ssa.Value, shape ssa.Shape) (ptr, ln asm.VReg) {
 	if sliced, ok := m.slices[v]; ok {
 		return sliced[0], sliced[1]
 	}
-	header := m.container(a, s.Reg(v))
-	if shape.Elem == types.KindRef {
+	return m.span(a, m.container(a, s.Reg(v)), shape.Elem)
+}
+
+// span is the element pointer and length of the array whose heap data word is
+// header: a boxed slice header for a scalar Kind's TypedArray[T], or the Elems
+// header embedded in *types.Array for KindRef, which it moves header to.
+func (m *Machine) span(a *asm.Assembler, header asm.VReg, elem types.Kind) (ptr, ln asm.VReg) {
+	if elem == types.KindRef {
 		a.Emit(target.ADDI(header, header, uint16(jit.OffsetArrayElems)))
 	}
 	ptr, ln = m.vreg(), m.vreg()

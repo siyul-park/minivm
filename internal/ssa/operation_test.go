@@ -139,7 +139,7 @@ func TestTerminator_Uses(t *testing.T) {
 }
 
 func TestOp_Data(t *testing.T) {
-	for op := ssa.OpConst; op <= ssa.OpMapDelete; op++ {
+	for op := ssa.OpConst; op <= ssa.OpNext; op++ {
 		switch op {
 		case ssa.OpConst, ssa.OpExec, ssa.OpLoad, ssa.OpStore, ssa.OpGuardKind, ssa.OpGuardShape, ssa.OpGuardBounds, ssa.OpGuardValue,
 			ssa.OpRefRetain, ssa.OpRefRelease, ssa.OpState, ssa.OpArrayView, ssa.OpArrayBound, ssa.OpBox:
@@ -148,7 +148,7 @@ func TestOp_Data(t *testing.T) {
 			require.True(t, op.Data(), op.String())
 		}
 	}
-	require.False(t, (ssa.OpMapDelete + 1).Data())
+	require.False(t, (ssa.OpNext + 1).Data())
 }
 
 func TestCond_Invert(t *testing.T) {
@@ -264,7 +264,7 @@ func TestOp_String(t *testing.T) {
 		{ssa.OpArrayNewDefault, "array.new_default"}, {ssa.OpArrayGet, "array.get"}, {ssa.OpArraySet, "array.set"}, {ssa.OpArrayLen, "array.len"},
 		{ssa.OpStructNewDefault, "struct.new_default"}, {ssa.OpStructGet, "struct.get"}, {ssa.OpStructSet, "struct.set"},
 		{ssa.OpMapLen, "map.len"}, {ssa.OpMapGet, "map.get"}, {ssa.OpMapLookup, "map.lookup"}, {ssa.OpMapSet, "map.set"}, {ssa.OpMapDelete, "map.delete"},
-		{ssa.OpMapDelete + 1, "invalid"},
+		{ssa.OpNext, "next"}, {ssa.OpNext + 1, "invalid"},
 	} {
 		t.Run("names "+tt.want, func(t *testing.T) {
 			require.Equal(t, tt.want, tt.op.String())

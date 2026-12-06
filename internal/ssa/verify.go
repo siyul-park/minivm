@@ -239,7 +239,7 @@ func attributes(o Operation) error {
 	}
 	compares := o.Op == OpIntCmp || o.Op == OpFloatCmp || o.Op == OpRefCmp || o.Op == OpStringCmp
 	callee := o.Op == OpExec || o.Op == OpCall
-	shaped := o.Op == OpGuardShape || o.Op == OpArrayNewDefault || o.Op == OpStructNewDefault || o.Op == OpRefTest || o.Op == OpRefCast
+	shaped := o.Op == OpGuardShape || o.Op == OpArrayNewDefault || o.Op == OpStructNewDefault || o.Op == OpRefTest || o.Op == OpRefCast || o.Op == OpNext
 	for _, err := range []error{
 		used(compares || o.Cond == 0, "condition"),
 		used(o.Op == OpExec || o.Code == 0, "opcode"),
@@ -278,6 +278,8 @@ func modelled(function *Function, o Operation) error {
 		in = 3
 	case o.Op == OpCall:
 		in, out = -1, -1
+	case o.Op == OpNext:
+		in, out = 1, -1
 	case o.Op == OpStructNewDefault:
 		in = 0
 	case o.Op == OpArraySet, o.Op == OpStructSet, o.Op == OpMapSet:
@@ -416,6 +418,10 @@ func modelled(function *Function, o Operation) error {
 		}
 		if o.Op == OpMapLookup && res(1) != TypeI1 {
 			return bad("reports presence as a non-i1")
+		}
+	case o.Op == OpNext:
+		if arg(0) != TypeRef || len(o.Results) == 0 || res(0) != TypeI1 {
+			return bad("steps a non-ref or reports an element as a non-i1")
 		}
 	}
 	return nil

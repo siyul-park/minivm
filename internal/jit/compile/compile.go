@@ -37,6 +37,7 @@ type lowering struct {
 	// upvals reports that f reads or writes its upvals.
 	upvals  bool
 	objects transform.Objects
+	walker  transform.Walker
 	states  map[ssa.Value]ssa.Operation
 	consts  map[ssa.Value]uint64
 	raw     map[ssa.Value]bool
@@ -230,6 +231,11 @@ func (l *lowering) Object(v ssa.Value) (transform.Object, bool) {
 	return o, ok
 }
 
+// Walker returns the module's layout of a built-in walker.
+func (l *lowering) Walker() transform.Walker {
+	return l.walker
+}
+
 // Fuse reports whether v is the condition of the TermBrIf ending the block
 // being lowered, defined by the block's last operation and used nowhere else.
 func (l *lowering) Fuse(v ssa.Value) bool {
@@ -313,7 +319,7 @@ func newLowering(f *ssa.Function, u Unit, m Machine) (*lowering, error) {
 	}
 	l := &lowering{
 		f: f, m: m, a: asm.New(m.Arch()), fn: u.Function, address: u.Address, osr: osr,
-		count: u.Tier == jit.Baseline && !osr, objects: u.Module.Objects,
+		count: u.Tier == jit.Baseline && !osr, objects: u.Module.Objects, walker: u.Module.Walker,
 		states: map[ssa.Value]ssa.Operation{}, consts: map[ssa.Value]uint64{}, raw: map[ssa.Value]bool{},
 		homes: homes, tmp: int32(f.Values()) + 4,
 		remats: map[ssa.Value]bool{},

@@ -53,8 +53,9 @@ type MapIterator struct {
 	epoch   *epoch
 	pos     int
 	gen     uint64
-	current Value
+	key     Boxed
 	value   Boxed
+	wide    bool
 	started bool
 	done    bool
 }
@@ -158,7 +159,7 @@ func NewMapIterator(m *Map) *MapIterator {
 	if t.epoch == nil {
 		t.epoch = &epoch{}
 	}
-	return &MapIterator{m: m, epoch: t.epoch, gen: t.gen, current: BoxedNull, done: true}
+	return &MapIterator{m: m, epoch: t.epoch, gen: t.gen, key: BoxedNull, done: true}
 }
 
 // Accepts reports whether key is a valid key of m. A scalar is valid unless m
@@ -270,13 +271,13 @@ func (m *Map) Range(f func(key, value Boxed) bool) {
 // Next advances to the next entry and reports whether there is one.
 func (it *MapIterator) Next() bool {
 	if it.started && it.done {
-		it.current = BoxedNull
+		it.key, it.wide = BoxedNull, false
 		return false
 	}
 	it.started = true
 	t := &it.m.table
 	if it.gen != t.gen {
-		it.current = BoxedNull
+		it.key, it.wide = BoxedNull, false
 		it.epoch = nil
 		it.done = true
 		return false
@@ -293,19 +294,20 @@ func (it *MapIterator) Next() bool {
 			continue
 		}
 		it.done = false
-		it.current = it.m.cell(t.slots[2*slot])
+		it.key, it.wide = it.m.cell(t.slots[2*slot])
 		it.value = Boxed(t.slots[2*slot+1])
 		return true
 	}
-	it.current = BoxedNull
+	it.key, it.wide = BoxedNull, false
 	it.epoch = nil
 	it.done = true
 	return false
 }
 
-// Current returns the key: a borrowed Boxed, or the I64 an i64 cell holds.
-func (it *MapIterator) Current() Value {
-	return it.current
+// Current returns the key as a borrowed Boxed and whether it is the map's own
+// I64 cell, a wide i64 key the receiver boxes into a fresh cell.
+func (it *MapIterator) Current() (Boxed, bool) {
+	return it.key, it.wide
 }
 
 // Value returns the value of the current entry, borrowed.
@@ -719,16 +721,15 @@ func (m *Map) digest(word uint64) uint64 {
 	return word
 }
 
-// cell returns the key a guest may hold: the I64 an i64 cell holds, else the
-// borrowed key.
-func (m *Map) cell(word uint64) Value {
+// cell returns the borrowed key a stored word stands for and whether it is an
+// I64 cell the map owns.
+func (m *Map) cell(word uint64) (Boxed, bool) {
 	key := m.key(word)
 	if m.Typ.TraceKeys && key.Kind() == KindRef {
-		if v, ok := m.bound().At(key.Ref()).(I64); ok {
-			return v
-		}
+		_, ok := m.bound().At(key.Ref()).(I64)
+		return key, ok
 	}
-	return key
+	return key, false
 }
 
 // key returns the borrowed key a stored word stands for.

@@ -73,6 +73,7 @@ func TestHeap_Layout(t *testing.T) {
 			require.Equal(t, uintptr(128), jit.OffsetMapSeed)
 			require.Equal(t, uintptr(136), jit.OffsetMapCount)
 			require.Equal(t, uintptr(144), jit.OffsetMapUsed)
+			require.Equal(t, uintptr(152), jit.OffsetMapGen)
 		})
 
 		t.Run("reads the fields of every key kind's table", func(t *testing.T) {
@@ -96,6 +97,7 @@ func TestHeap_Layout(t *testing.T) {
 				require.Equal(t, uint64(table.FieldByName("slots").Pointer()), word(jit.OffsetMapSlots))
 				require.Equal(t, uint64(table.FieldByName("order").Pointer()), word(jit.OffsetMapOrder))
 				require.Equal(t, uint64(table.FieldByName("pos").Pointer()), word(jit.OffsetMapPos))
+				require.Equal(t, table.FieldByName("gen").Uint(), word(jit.OffsetMapGen))
 			}
 		})
 
@@ -119,5 +121,30 @@ func TestHeap_Layout(t *testing.T) {
 			require.Equal(t, uint64(jit.SlotDead), table.FieldByName("ctrl").Index(int(home)).Uint())
 		})
 
+		t.Run("pins the words of a walk", func(t *testing.T) {
+			require.Equal(t, uintptr(0), jit.OffsetIteratorMap)
+			require.Equal(t, uintptr(8), jit.OffsetIteratorEpoch)
+			require.Equal(t, uintptr(16), jit.OffsetIteratorPos)
+			require.Equal(t, uintptr(24), jit.OffsetIteratorGen)
+			require.Equal(t, uintptr(49), jit.OffsetIteratorStarted)
+			require.Equal(t, uintptr(50), jit.OffsetIteratorDone)
+			require.Equal(t, uintptr(0), jit.OffsetEpochNext)
+
+			m := types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeI32()), 0)
+			m.Store(types.BoxI32(1), types.BoxI32(2))
+			it := types.NewMapIterator(m)
+			require.True(t, it.Next())
+			base := unsafe.Pointer(it)
+			word := func(offset uintptr) uint64 { return *(*uint64)(unsafe.Add(base, offset)) }
+			flag := func(offset uintptr) bool { return *(*bool)(unsafe.Add(base, offset)) }
+			require.Equal(t, uint64(uintptr(unsafe.Pointer(m))), word(jit.OffsetIteratorMap))
+			require.Equal(t, uint64(1), word(jit.OffsetIteratorPos))
+			require.Equal(t, reflect.ValueOf(m).Elem().FieldByName("table").FieldByName("gen").Uint(), word(jit.OffsetIteratorGen))
+			require.True(t, flag(jit.OffsetIteratorStarted))
+			require.False(t, flag(jit.OffsetIteratorDone))
+			epoch := reflect.ValueOf(it).Elem().FieldByName("epoch")
+			require.Equal(t, uint64(epoch.Pointer()), word(jit.OffsetIteratorEpoch))
+			require.Zero(t, *(*uint64)(unsafe.Add(epoch.UnsafePointer(), jit.OffsetEpochNext)), "a walk no rehash moved is on the last epoch")
+		})
 	})
 }

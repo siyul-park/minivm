@@ -56,6 +56,9 @@ const (
 	resume = asm.Label(98)
 )
 
+// walker is the walker layout every fake site reports.
+var walker = transform.Walker{Itab: 0xC0DE0, Cursor: 0x20, State: 0x70, Family: 0x28, Iterator: 0x18, Container: 0x08, Pos: 0x10, Fresh: 0, Suspended: 1, Map: 4, Array: 5}
+
 func (r regs) Slot(s ssa.Slot) ssa.Type {
 	if s.Space == ssa.SpaceGlobal || s.Space == ssa.SpaceUpval {
 		return ssa.TypeRef
@@ -68,6 +71,8 @@ func (r regs) Fuse(ssa.Value) bool { return false }
 func (r regs) Const(ssa.Value) (uint64, bool) { return 0, false }
 
 func (r regs) Object(ssa.Value) (transform.Object, bool) { return transform.Object{}, false }
+
+func (r regs) Walker() transform.Walker { return walker }
 
 func (r regs) Deopt() asm.Label { return exit }
 
@@ -2286,6 +2291,31 @@ func TestMachine_Lower(t *testing.T) {
 			regs: regs{1: ssa.TypeRef, 2: i32, 3: ssa.TypeRef},
 			op:   ssa.Operation{Op: ssa.OpExec, Code: instr.CONT_NEW, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
 		},
+		{
+			name: "declines a step whose element is not of the array's element kind",
+			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1, 3: i64},
+			op:   ssa.Operation{Op: ssa.OpNext, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32}, Args: []ssa.Value{1}, Results: []ssa.Value{2, 3}},
+		},
+		{
+			name: "declines a step whose index is no i32",
+			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1, 3: i64, 4: i64},
+			op:   ssa.Operation{Op: ssa.OpNext, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI64}, Args: []ssa.Value{1}, Results: []ssa.Value{2, 3, 4}},
+		},
+		{
+			name: "declines a step of a walker of unknown container, which takes its slow path",
+			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1, 3: i32},
+			op:   ssa.Operation{Op: ssa.OpNext, Args: []ssa.Value{1}, Results: []ssa.Value{2, 3}},
+		},
+		{
+			name: "declines a step of a walker over a map of any keys",
+			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1, 3: ssa.TypeRef},
+			op:   ssa.Operation{Op: ssa.OpNext, Shape: ssa.Shape{Form: ssa.FormMap, Key: types.KindAny, Elem: types.KindI32}, Args: []ssa.Value{1}, Results: []ssa.Value{2, 3}},
+		},
+		{
+			name: "declines a step whose value is not of the map's element kind",
+			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1, 3: i32, 4: i64},
+			op:   ssa.Operation{Op: ssa.OpNext, Shape: ssa.Shape{Form: ssa.FormMap, Key: types.KindI32, Elem: types.KindI32}, Args: []ssa.Value{1}, Results: []ssa.Value{2, 3, 4}},
+		},
 	}...)
 
 	i32array := ssa.Operation{Op: ssa.OpGuardShape, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32}, Args: []ssa.Value{1}, Results: []ssa.Value{2}}
@@ -4309,6 +4339,210 @@ func TestMachine_Lower(t *testing.T) {
 			name: "map.len declines an array's shape",
 			regs: regs{1: ref, 2: ref, 3: i32}, guard: &i32array,
 			op: ssa.Operation{Op: ssa.OpMapLen, Args: []ssa.Value{2}, Results: []ssa.Value{3}},
+		},
+	}...)
+
+	// walked is next over a walker whose handle is v1, with registers from
+	// guarded(1): the handle must be the only reference to a fresh or
+	// suspended continuation of the fake's walker layout with a cursor,
+	// guarded(3), of family, else it deopts. body steps the cursor; then the
+	// state is written back, each of refs retained from label skip on, and
+	// present v2 is 1.
+	walked := func(family uint8, body []asm.Instruction, refs []asm.VReg, skip asm.Label) []asm.Instruction {
+		vr := guarded
+		handle := reg(ref, 1)
+		rows := []asm.Instruction{target.LSRI(target.X16, handle, 49)}
+		rows = append(rows, target.LDI(target.X17, types.Mark(types.KindRef)>>49)...)
+		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit), target.SBFX(target.X17, handle, 0, 32))
+		rows = append(rows, counter...)
+		rows = append(rows,
+			target.CMPI(target.X17, 1), target.BCondLabel(target.OpBNE, exit),
+			target.SBFX(vr(1), handle, 0, 32), target.LSLI(vr(1), vr(1), 4),
+			target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)), target.ADD(vr(1), target.X16, vr(1)),
+			target.LDR(target.X16, vr(1), 0),
+		)
+		rows = append(rows, target.LDI(target.X17, uint64(walker.Itab))...)
+		rows = append(rows,
+			target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+			target.LDR(vr(2), vr(1), int16(jit.OffsetData)),
+			target.LDRB(target.X16, vr(2), int16(walker.State)),
+			target.CMPI(target.X16, uint16(walker.Fresh)), target.BCondLabel(target.OpBEQ, 2),
+			target.CMPI(target.X16, uint16(walker.Suspended)), target.BCondLabel(target.OpBNE, exit),
+			target.LDR(vr(3), vr(2), int16(walker.Cursor)), target.CBZLabel(vr(3), exit),
+			target.LDRB(target.X16, vr(3), int16(walker.Family)), target.CMPI(target.X16, uint16(family)), target.BCondLabel(target.OpBNE, exit),
+		)
+		rows = append(rows, body...)
+		rows = append(rows, target.LDI(target.X16, uint64(walker.Suspended))...)
+		rows = append(rows, target.STRB(target.X16, vr(2), int16(walker.State)))
+		for j, r := range refs {
+			rows = append(rows, retained(r, skip+asm.Label(j))...)
+		}
+		return append(rows, target.LDI(reg(ssa.TypeI1, 2), 1)...)
+	}
+	// stepped is walked over a map walker: a finished walk, another
+	// generation, a rehash since the last step, a map of other kinds, and the
+	// end of the order bridge, and label 3 steps past a dead or superseded
+	// position. values load the entry's key and value from guarded(10), its
+	// two words; then the position and the flags are written back.
+	stepped := func(key, elem types.Kind, values []asm.Instruction, refs []asm.VReg, skip asm.Label) []asm.Instruction {
+		vr, it := guarded, int16(walker.Iterator)
+		rows := []asm.Instruction{
+			target.LDRB(target.X16, vr(3), it+int16(jit.OffsetIteratorStarted)), target.LDRB(target.X17, vr(3), it+int16(jit.OffsetIteratorDone)),
+			target.AND(target.X16, target.X16, target.X17), target.CBNZLabel(target.X16, exit),
+			target.LDR(vr(4), vr(3), it+int16(jit.OffsetIteratorMap)),
+			target.LDR(target.X16, vr(3), it+int16(jit.OffsetIteratorGen)), target.LDR(target.X17, vr(4), int16(jit.OffsetMapGen)),
+			target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+			target.LDR(target.X16, vr(3), it+int16(jit.OffsetIteratorEpoch)), target.LDR(target.X16, target.X16, int16(jit.OffsetEpochNext)),
+			target.CBNZLabel(target.X16, exit),
+			target.LDR(target.X16, vr(4), int16(jit.OffsetMapTyp)), target.LDRH(target.X16, target.X16, int16(jit.OffsetMapTypeKinds)),
+		}
+		rows = append(rows, target.LDI(target.X17, uint64(key)|uint64(elem)<<8)...)
+		rows = append(rows,
+			target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+			target.LDR(vr(5), vr(3), it+int16(jit.OffsetIteratorPos)), target.LDR(vr(6), vr(4), int16(jit.OffsetMapUsed)),
+			target.LDR(vr(7), vr(4), int16(jit.OffsetMapOrder)), target.LDR(vr(8), vr(4), int16(jit.OffsetMapCtrl)),
+			target.LDR(vr(9), vr(4), int16(jit.OffsetMapPos)),
+			target.SUBI(vr(5), vr(5), 1),
+			target.ADDI(vr(5), vr(5), 1),
+			target.CMP(vr(5), vr(6)), target.BCondLabel(target.OpBGE, exit),
+			target.LDRR(target.W16, vr(7), vr(5)), target.LDRBR(target.X17, vr(8), target.X16),
+			target.TSTI(target.X17, jit.SlotFull), target.BCondLabel(target.OpBEQ, 3),
+			target.LDRR(target.W17, vr(9), target.X16), target.CMP(target.X17, vr(5)), target.BCondLabel(target.OpBNE, 3),
+			target.LDR(vr(10), vr(4), int16(jit.OffsetMapSlots)), target.LSLI(target.X16, target.X16, 4), target.ADD(vr(10), vr(10), target.X16),
+			target.ADDI(vr(5), vr(5), 1),
+		)
+		rows = append(rows, values...)
+		rows = append(rows, target.STR(vr(5), vr(3), it+int16(jit.OffsetIteratorPos)))
+		rows = append(rows, target.LDI(target.X16, 1)...)
+		rows = append(rows, target.STRB(target.X16, vr(3), it+int16(jit.OffsetIteratorStarted)), target.STRB(target.XZR, vr(3), it+int16(jit.OffsetIteratorDone)))
+		return walked(walker.Map, rows, refs, skip)
+	}
+	// arrayed is walked over an array walker: the array at the cursor's
+	// container must have the representation of an array of elem, so a host
+	// array or another representation bridges, and so does the end of the
+	// walk, checked against the length read at this step. element loads from
+	// the element pointer guarded(7) at the position guarded(9), and index, a
+	// pair's, takes the position before it advances.
+	arrayed := func(elem types.Kind, element []asm.Instruction, index asm.Reg, refs []asm.VReg, skip asm.Label) []asm.Instruction {
+		vr := guarded
+		rows := []asm.Instruction{
+			target.LDR(vr(4), vr(3), int16(walker.Container)),
+			target.SBFX(vr(5), vr(4), 0, 32), target.LSLI(vr(5), vr(5), 4),
+			target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)), target.ADD(vr(5), target.X16, vr(5)),
+			target.LDR(target.X16, vr(5), 0),
+		}
+		var itab uintptr
+		switch elem {
+		case types.KindI8:
+			itab = jit.Itab(types.TypedArray[int8](nil))
+		case types.KindI32:
+			itab = jit.Itab(types.TypedArray[int32](nil))
+		case types.KindI64:
+			itab = jit.Itab(types.TypedArray[int64](nil))
+		default:
+			itab = jit.Itab((*types.Array)(nil))
+		}
+		rows = append(rows, target.LDI(target.X17, uint64(itab))...)
+		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit), target.LDR(vr(6), vr(5), int16(jit.OffsetData)))
+		if elem == types.KindRef {
+			rows = append(rows, target.ADDI(vr(6), vr(6), uint16(jit.OffsetArrayElems)))
+		}
+		rows = append(rows,
+			target.LDR(vr(7), vr(6), 0), target.LDR(vr(8), vr(6), int16(jit.OffsetSliceLen)),
+			target.LDR(vr(9), vr(3), int16(walker.Pos)),
+			target.CMP(vr(9), vr(8)), target.BCondLabel(target.OpBGE, exit),
+		)
+		rows = append(rows, element...)
+		if index != nil {
+			rows = append(rows, target.UXTW(index, vr(9)))
+		}
+		rows = append(rows, target.ADDI(vr(9), vr(9), 1), target.STR(vr(9), vr(3), int16(walker.Pos)))
+		return walked(walker.Array, rows, refs, skip)
+	}
+	// wide loads the i64 word at offset of the entry guarded(10) into dst
+	// through guarded(word), and guarded(word+1) for a cell's heap slot: a word
+	// tagged Ref is an I64 cell whose value it loads, any other sign-extends
+	// its payload; inline and done are its labels.
+	wide := func(offset int16, word int, dst asm.Reg, inline, done asm.Label) []asm.Instruction {
+		vr := guarded
+		rows := []asm.Instruction{target.LDR(vr(word), vr(10), offset), target.LSRI(target.X16, vr(word), types.VBits), target.TSTI(target.X16, 1), target.BCondLabel(target.OpBEQ, inline)}
+		rows = append(rows, target.LDI(target.X17, types.Mark(types.KindRef)>>types.VBits)...)
+		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, inline),
+			target.SBFX(vr(word+1), vr(word), 0, 32), target.LSLI(vr(word+1), vr(word+1), 4),
+			target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)), target.ADD(vr(word+1), target.X16, vr(word+1)),
+			target.LDR(target.X16, vr(word+1), 0))
+		rows = append(rows, target.LDI(target.X17, uint64(jit.Itab(types.I64(0))))...)
+		return append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+			target.LDR(dst, vr(word+1), int16(jit.OffsetData)), target.LDR(dst, dst, 0), target.BLabel(done),
+			target.SBFX(dst, vr(word), 0, types.VBits))
+	}
+	step := func(key, elem types.Kind, results ...ssa.Value) ssa.Operation {
+		return ssa.Operation{Op: ssa.OpNext, Shape: ssa.Shape{Form: ssa.FormMap, Key: key, Elem: elem}, Args: []ssa.Value{1}, Results: results}
+	}
+	over := func(elem types.Kind, results ...ssa.Value) ssa.Operation {
+		return ssa.Operation{Op: ssa.OpNext, Shape: ssa.Shape{Form: ssa.FormArray, Elem: elem}, Args: []ssa.Value{1}, Results: results}
+	}
+	tests = append(tests, []test{
+		{
+			name:  "steps a walker over an i32 map's keys in place",
+			regs:  regs{1: ref, 2: ssa.TypeI1, 3: i32},
+			op:    step(types.KindI32, types.KindI32, 2, 3),
+			rows:  stepped(types.KindI32, types.KindI32, []asm.Instruction{target.LDR(reg(i32, 3), guarded(10), 0)}, nil, 4),
+			lower: true,
+		},
+		{
+			name: "steps a walker over a string map's entries, retaining the key and loading an i64 value raw",
+			regs: regs{1: ref, 2: ssa.TypeI1, 3: ref, 4: i64},
+			op:   step(types.KindRef, types.KindI64, 2, 3, 4),
+			rows: stepped(types.KindRef, types.KindI64,
+				append([]asm.Instruction{target.LDR(reg(ref, 3), guarded(10), 0)}, wide(8, 11, reg(i64, 4), 4, 5)...),
+				[]asm.VReg{reg(ref, 3)}, 6),
+			lower: true,
+		},
+		{
+			name: "steps a walker over an i8 map's entries, sign-extending the key byte and loading an f64 value's bits",
+			regs: regs{1: ref, 2: ssa.TypeI1, 3: ssa.TypeI8, 4: f64},
+			op:   step(types.KindI8, types.KindF64, 2, 3, 4),
+			rows: stepped(types.KindI8, types.KindF64,
+				[]asm.Instruction{target.LDRSB(reg(ssa.TypeI8, 3), guarded(10), 0), target.LDR(reg(f64, 4), guarded(10), 8)}, nil, 4),
+			lower: true,
+		},
+		{
+			name: "steps a walker over an i64 map's keys, loading a wide key from its cell, and retaining a reference value",
+			regs: regs{1: ref, 2: ssa.TypeI1, 3: i64, 4: ref},
+			op:   step(types.KindI64, types.KindRef, 2, 3, 4),
+			rows: stepped(types.KindI64, types.KindRef,
+				append(wide(0, 11, reg(i64, 3), 4, 5), target.LDR(reg(ref, 4), guarded(10), 8)),
+				[]asm.VReg{reg(ref, 4)}, 6),
+			lower: true,
+		},
+		{
+			name:  "steps a walker over a typed i32 array in place",
+			regs:  regs{1: ref, 2: ssa.TypeI1, 3: i32},
+			op:    over(types.KindI32, 2, 3),
+			rows:  arrayed(types.KindI32, []asm.Instruction{target.LDRR(reg(i32, 3), guarded(7), guarded(9))}, nil, nil, 3),
+			lower: true,
+		},
+		{
+			name:  "steps a walker over a typed i8 array's indices and elements, sign-extending the element byte",
+			regs:  regs{1: ref, 2: ssa.TypeI1, 3: i32, 4: ssa.TypeI8},
+			op:    over(types.KindI8, 2, 3, 4),
+			rows:  arrayed(types.KindI8, []asm.Instruction{target.LDRSBR(reg(ssa.TypeI8, 4), guarded(7), guarded(9))}, reg(i32, 3), nil, 3),
+			lower: true,
+		},
+		{
+			name:  "steps a walker over a typed i64 array, loading a wide element raw",
+			regs:  regs{1: ref, 2: ssa.TypeI1, 3: i64},
+			op:    over(types.KindI64, 2, 3),
+			rows:  arrayed(types.KindI64, []asm.Instruction{target.LDRR(reg(i64, 3), guarded(7), guarded(9))}, nil, nil, 3),
+			lower: true,
+		},
+		{
+			name:  "steps a walker over a boxed array's indices and elements, retaining the element",
+			regs:  regs{1: ref, 2: ssa.TypeI1, 3: i32, 4: ref},
+			op:    over(types.KindRef, 2, 3, 4),
+			rows:  arrayed(types.KindRef, []asm.Instruction{target.LDRR(reg(ref, 4), guarded(7), guarded(9))}, reg(i32, 3), []asm.VReg{reg(ref, 4)}, 3),
+			lower: true,
 		},
 	}...)
 

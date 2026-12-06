@@ -12,7 +12,7 @@ import (
 // StringIterator walks a string by rune.
 type StringIterator struct {
 	value   String
-	current Value
+	current rune
 	offset  int
 	done    bool
 }
@@ -51,30 +51,30 @@ func Hashkey() uint64 {
 
 // NewStringIterator returns an iterator over val.
 func NewStringIterator(val String) *StringIterator {
-	return &StringIterator{value: val, current: BoxedNull, done: true}
+	return &StringIterator{value: val, done: true}
 }
 
 // Next advances to the next rune and reports whether there is one.
 func (it *StringIterator) Next() bool {
 	if it.offset >= len(it.value) {
-		it.current = BoxedNull
+		it.current = 0
 		it.done = true
 		return false
 	}
 	r, size := utf8.DecodeRuneInString(string(it.value[it.offset:]))
 	if size == 0 {
-		it.current = BoxedNull
+		it.current = 0
 		it.done = true
 		return false
 	}
 	it.offset += size
-	it.current = I32(r)
+	it.current = r
 	it.done = false
 	return true
 }
 
 // Current returns the rune Next stopped at.
-func (it *StringIterator) Current() Value {
+func (it *StringIterator) Current() rune {
 	return it.current
 }
 

@@ -96,6 +96,8 @@ type Site interface {
 	Const(v ssa.Value) (uint64, bool)
 	// Object reports what the module knows of the constant reference v.
 	Object(v ssa.Value) (transform.Object, bool)
+	// Walker returns the module's layout of a built-in walker.
+	Walker() transform.Walker
 	// Fuse reports whether v's only use is the condition of the TermBrIf
 	// right after its operation, so the machine may leave v in condition
 	// flags instead of a register.

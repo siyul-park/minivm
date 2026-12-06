@@ -172,6 +172,7 @@ var rows = func() []row {
 	plain(instr.MAP_LOOKUP, ssa.OpMapLookup, 0)
 	plain(instr.MAP_SET, ssa.OpMapSet, 0)
 	plain(instr.MAP_DELETE, ssa.OpMapDelete, 0)
+	plain(instr.RESUME, ssa.OpNext, 0)
 
 	out = append(out,
 		row{code: instr.I32_EQZ, op: ssa.OpIntCmp, cond: ssa.CondEQ, arg: ssa.TypeI32, res: ssa.TypeI32, zero: true},
@@ -249,4 +250,10 @@ func invert(code instr.Opcode) (instr.Opcode, bool) {
 	}
 	inverse, ok := performers[key{r.op, r.cond.Invert(), r.arg, r.res}]
 	return inverse.code, ok
+}
+
+// iterates reports whether code makes a built-in walker: map.iter,
+// array.iter, or string.iter.
+func iterates(code instr.Opcode) bool {
+	return code == instr.MAP_ITER || code == instr.ARRAY_ITER || code == instr.STRING_ITER
 }

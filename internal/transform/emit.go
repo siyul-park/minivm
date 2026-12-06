@@ -17,17 +17,24 @@ type emitter struct {
 	declared  []types.Type
 	captures  []types.Type
 
-	subst    map[ssa.Value]ssa.Value
-	ops      [][]ssa.Operation
-	terms    []ssa.Terminator
-	uses     map[ssa.Value]int
-	defined  map[ssa.Value]int
-	homed    map[ssa.Value]bool
-	home     map[ssa.Value]int
-	source   map[ssa.Value]ssa.Operation
-	remat    map[ssa.Value]bool
-	loops    map[int]bool
-	carries  map[int][]ssa.Value
+	subst   map[ssa.Value]ssa.Value
+	ops     [][]ssa.Operation
+	terms   []ssa.Terminator
+	uses    map[ssa.Value]int
+	defined map[ssa.Value]int
+	homed   map[ssa.Value]bool
+	home    map[ssa.Value]int
+	source  map[ssa.Value]ssa.Operation
+	remat   map[ssa.Value]bool
+	loops   map[int]bool
+	carries map[int][]ssa.Value
+	// steps are the walker steps (ssa.OpNext) that end their blocks, by
+	// block: close emits each as the RESUME that branches. walks are the
+	// blocks a walker is held on the operand stack through, beneath every
+	// other value, by block, and walkers those walkers.
+	steps    map[int]ssa.Operation
+	walks    map[int]ssa.Value
+	walkers  map[ssa.Value]bool
 	bodies   map[int]map[int]bool
 	liveIn   []map[ssa.Value]bool
 	placed   bool
@@ -53,8 +60,10 @@ type emitter struct {
 	starts  []int
 	fixes   []fix
 	stack   []ssa.Value
-	needed  ssa.Value
-	failed  bool
+	// base is how many walkers lie beneath the stack's other values.
+	base   int
+	needed ssa.Value
+	failed bool
 }
 
 type fix struct {
@@ -117,7 +126,7 @@ func emit(function *ssa.Function, constants *pool, module bool, source *types.Fu
 			e.remat[e.needed] = true
 			continue
 		}
-		if e.needed == ssa.NoValue || e.homed[e.needed] {
+		if e.needed == ssa.NoValue || e.homed[e.needed] || e.walkers[e.needed] {
 			return emission{}, false
 		}
 		e.homed[e.needed] = true
@@ -160,6 +169,9 @@ func (e *emitter) collect() bool {
 	}
 	e.loads()
 	e.carriers()
+	if !e.stepped() {
+		return false
+	}
 
 	for id := range e.function.Len() {
 		for _, operation := range e.ops[id] {
@@ -170,6 +182,13 @@ func (e *emitter) collect() bool {
 		for _, edge := range term.Edges {
 			e.count(id, edge.Args)
 		}
+	}
+	for _, step := range e.steps {
+		if e.uses[step.Results[0]] != 1 || e.uses[step.Args[0]] != 1 {
+			return false
+		}
+		// The stack holds the walker, never a local.
+		delete(e.homed, step.Args[0])
 	}
 	e.headers()
 	e.refs = e.refTypes()
@@ -417,7 +436,8 @@ func (e *emitter) accept(id int, operation ssa.Operation) bool {
 	case ssa.OpGuardBounds, ssa.OpRefRetain, ssa.OpRefRelease, ssa.OpState:
 		return true
 	case ssa.OpExec:
-		if len(instr.TypeOf(operation.Code).Widths) > 0 {
+		// A *.iter's one operand, its tag, is the operation's Const.
+		if n := len(instr.TypeOf(operation.Code).Widths); n > 1 || n == 1 && !iterates(operation.Code) {
 			return false
 		}
 	case ssa.OpArrayNewDefault, ssa.OpStructNewDefault:
@@ -487,6 +507,86 @@ func (e *emitter) carriers() {
 			e.carries[id] = e.beneath(id)
 		}
 	}
+}
+
+// stepped records each block that ends in a walker step and a branch on its
+// presence, and the blocks its walker is held on the stack through, and
+// reports whether every step can be emitted as the RESUME it came from, which
+// holds the walker on the stack alone, so that it steps in place: a load from
+// a local would leave a second reference. The step is the block's last
+// operation, its presence result only the branch reads, and its two edges go
+// to distinct blocks that it alone enters, that take no params, and that it
+// passes no args. Its walker is the result of a *.iter that only the step
+// reads. The blocks the walker is held through are the one its *.iter's block
+// jumps to, or the hit block when the step ends that block, and every block
+// they reach but through the end of the walk: each is entered only from them
+// or from the *.iter's block, and returns or completes nowhere, so every path
+// ends at the step. A hit leaves the element's values on the stack for the hit
+// block, as carried values.
+func (e *emitter) stepped() bool {
+	e.steps, e.walks, e.walkers = map[int]ssa.Operation{}, map[int]ssa.Value{}, map[ssa.Value]bool{}
+	for id, ops := range e.ops {
+		at := slices.IndexFunc(ops, func(operation ssa.Operation) bool { return operation.Op == ssa.OpNext })
+		if at < 0 {
+			continue
+		}
+		step, term := ops[at], e.terms[id]
+		if at != len(ops)-1 || term.Term != ssa.TermBrIf || term.Args[0] != step.Results[0] || term.Edges[0].Block == term.Edges[1].Block {
+			return false
+		}
+		for _, edge := range term.Edges {
+			if len(edge.Args) > 0 || len(e.function.Block(edge.Block).Params) > 0 || !slices.Equal(e.function.Pred(edge.Block), []int{id}) {
+				return false
+			}
+		}
+		e.steps[id], e.carries[id] = step, step.Results[1:]
+	}
+	for id, step := range e.steps {
+		walker := step.Args[0]
+		made, ok := e.defined[walker]
+		if !ok || e.walkers[walker] || !slices.ContainsFunc(e.ops[made], func(operation ssa.Operation) bool {
+			return operation.Op == ssa.OpExec && iterates(operation.Code) && slices.Contains(operation.Results, walker)
+		}) {
+			return false
+		}
+		e.walkers[walker] = true
+		root := e.terms[id].Edges[0].Block
+		if made != id {
+			if e.terms[made].Term != ssa.TermJump {
+				return false
+			}
+			root = e.terms[made].Edges[0].Block
+		}
+		for queue := []int{root}; len(queue) > 0; queue = queue[1:] {
+			block := queue[0]
+			if held, seen := e.walks[block]; seen {
+				if held != walker {
+					return false
+				}
+				continue
+			}
+			if block == made || block == 0 || e.terms[block].Term == ssa.TermReturn || e.terms[block].Term == ssa.TermComplete {
+				return false
+			}
+			e.walks[block] = walker
+			for i, edge := range e.terms[block].Edges {
+				if block != id || i == 0 {
+					queue = append(queue, edge.Block)
+				}
+			}
+		}
+		for block, held := range e.walks {
+			if held != walker {
+				continue
+			}
+			for _, pred := range e.function.Pred(block) {
+				if e.walks[pred] != walker && pred != made {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // beneath returns the values block id computes, other than the tested value, that
@@ -908,11 +1008,42 @@ func (e *emitter) inverts(id int) bool {
 
 func (e *emitter) open(id int) bool {
 	params := e.function.Block(id).Params
-	e.stack = nil
+	e.stack, e.base = nil, 0
+	if walker, ok := e.walks[id]; ok {
+		e.stack, e.base = []ssa.Value{walker}, 1
+	}
 	if id == 0 {
 		return len(params) == 0
 	}
-	if preds := e.function.Pred(id); len(preds) == 1 {
+	if preds := e.function.Pred(id); len(preds) == 1 && e.steps[preds[0]].Op == ssa.OpNext {
+		step := e.steps[preds[0]]
+		if id != e.terms[preds[0]].Edges[0].Block {
+			// The end of the walk leaves nothing, so nothing there reads an element.
+			if slices.ContainsFunc(step.Results[1:], func(v ssa.Value) bool { return e.liveIn[id][v] }) {
+				e.failed = true
+				return false
+			}
+			return true
+		}
+		// A hit leaves the element's values beneath the walker: each swaps
+		// above it, the deepest staying on the stack and every other stored or
+		// dropped.
+		elems := step.Results[1:]
+		for i := len(elems) - 1; i > 0; i-- {
+			e.write(instr.SWAP)
+			switch v := elems[i]; {
+			case e.homed[v]:
+				e.write(instr.LOCAL_SET, uint64(e.home[v]))
+			case e.uses[v] == 0:
+				e.write(instr.DROP)
+			default:
+				e.needed = v
+				return false
+			}
+		}
+		e.write(instr.SWAP)
+		return e.results(elems[:1])
+	} else if len(preds) == 1 {
 		// What the branch carries that this successor never reads is dropped.
 		e.stack = append(e.stack, e.carried(preds[0])...)
 		if v, ok := e.lifts(preds[0]); ok {
@@ -924,7 +1055,7 @@ func (e *emitter) open(id int) bool {
 			}
 			e.write(instr.DROP)
 		}
-		for len(e.stack) > 0 && !e.liveIn[id][e.stack[len(e.stack)-1]] {
+		for len(e.stack) > e.base && !e.liveIn[id][e.stack[len(e.stack)-1]] {
 			e.write(instr.DROP)
 			e.stack = e.stack[:len(e.stack)-1]
 		}
@@ -1018,6 +1149,9 @@ func (e *emitter) close(id int) bool {
 		e.stack = e.stack[:len(e.stack)-len(moves)]
 		e.leave(id, edge.Block)
 	case ssa.TermBrIf, ssa.TermBrTable:
+		if step, ok := e.steps[id]; ok {
+			return e.resume(id, step)
+		}
 		if term.Term == ssa.TermBrIf && e.kept[term.Args[0]] {
 			args := append(slices.Clone(term.Edges[0].Args), e.carried(id)...)
 			if v, ok := e.lifts(id); ok {
@@ -1083,6 +1217,23 @@ func (e *emitter) close(id int) bool {
 	default:
 		return false
 	}
+	return true
+}
+
+// resume emits the walker step ending block id as the RESUME it came from,
+// with one clause, the walker's tag, to the hit block, and falls through to
+// the end of the walk. The walker is the stack's only value.
+func (e *emitter) resume(id int, step ssa.Operation) bool {
+	if len(e.stack) > e.base {
+		e.needed = e.stack[e.base]
+		return false
+	}
+	term := e.terms[id]
+	e.used[step.Args[0]]++
+	e.write(instr.RESUME, 1, step.Const, 1, 0)
+	e.fixes = append(e.fixes, fix{at: len(e.code) - 1, operand: 3, block: term.Edges[0].Block})
+	e.stack, e.base = nil, 0
+	e.leave(id, term.Edges[1].Block)
 	return true
 }
 
@@ -1234,7 +1385,7 @@ func (e *emitter) consumer(id, root int) (int, []ssa.Value) {
 // elided reports whether the walk emits nothing for operation: a value it
 // rematerializes at each use, or one nothing reads.
 func (e *emitter) elided(operation ssa.Operation) bool {
-	if operation.Op == ssa.OpRefTest && e.kept[operation.Results[0]] {
+	if operation.Op == ssa.OpRefTest && e.kept[operation.Results[0]] || operation.Op == ssa.OpNext {
 		return true
 	}
 	return (operation.Op == ssa.OpConst || operation.Op == ssa.OpLoad) && (e.remat[operation.Results[0]] || e.uses[operation.Results[0]] == 0)
@@ -1256,8 +1407,8 @@ func (e *emitter) carry(args []ssa.Value) bool {
 	if !e.load(args) {
 		return false
 	}
-	if len(e.stack) != len(args) {
-		e.needed = e.stack[0]
+	if len(e.stack) != e.base+len(args) {
+		e.needed = e.stack[e.base]
 		return false
 	}
 	return true
@@ -1325,12 +1476,24 @@ func (e *emitter) perform(operation ssa.Operation) bool {
 			return false
 		}
 		var operands []uint64
-		if operation.Op == ssa.OpRefTest || operation.Op == ssa.OpRefCast {
+		switch {
+		case operation.Op == ssa.OpRefTest || operation.Op == ssa.OpRefCast:
 			operands = append(operands, uint64(operation.Shape.Index))
+		case operation.Op == ssa.OpExec && iterates(operation.Code):
+			operands = append(operands, operation.Const)
 		}
 		e.write(code, operands...)
 	}
 	e.stack = e.stack[:len(e.stack)-len(operation.Args)]
+	if len(operation.Results) == 1 && e.walkers[operation.Results[0]] {
+		// A walker a step reads lies beneath everything until the step.
+		if len(e.stack) > 0 {
+			e.needed = e.stack[0]
+			return false
+		}
+		e.stack, e.base = operation.Results, 1
+		return true
+	}
 	return e.results(operation.Results)
 }
 

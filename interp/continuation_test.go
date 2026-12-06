@@ -3,11 +3,13 @@ package interp_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/internal/testenv"
 	"github.com/siyul-park/minivm/interp"
 	"github.com/siyul-park/minivm/program"
 	"github.com/siyul-park/minivm/types"
@@ -182,6 +184,70 @@ func TestNewContinuation(t *testing.T) {
 		require.Equal(t, types.I32(1009), value)
 		require.Equal(t, 1, calls, "the thrown body is not called again")
 		require.Equal(t, base, liveOf(vm))
+	})
+
+	t.Run("keeps a walker's state in the representation native code steps", func(t *testing.T) {
+		testenv.MustHaveArch(t, "arm64")
+		// Native code takes a walker's offsets and state bytes from the
+		// interpreter (transform.Walker) but assumes their representation:
+		// it loads the pointer to the cursor, the cursor's container
+		// reference and position, and the words of a map walk's
+		// types.MapIterator with 64-bit LDRs, and the state, the cursor's
+		// family, and the iterator's flags with LDRB, all at unsigned
+		// immediate offsets. An LDR's offset is a multiple of 8 below 8*4096,
+		// an LDRB's below 4096.
+		typ := reflect.TypeFor[interp.Continuation]()
+		cursor, ok := typ.FieldByName("cursor")
+		require.True(t, ok)
+		require.Equal(t, reflect.Pointer, cursor.Type.Kind())
+		require.Zero(t, cursor.Offset%8, "the pointer to the cursor is 8-aligned")
+		require.Less(t, cursor.Offset, uintptr(8*4096), "the pointer to the cursor is within an LDR's range")
+		state, ok := typ.FieldByName("state")
+		require.True(t, ok)
+		require.Equal(t, reflect.Uint8, state.Type.Kind())
+		require.Less(t, state.Offset, uintptr(4096), "the state is within an LDRB's range")
+		cur := cursor.Type.Elem()
+		for name, want := range map[string]reflect.Type{"addr": reflect.TypeFor[int](), "pos": reflect.TypeFor[int](), "m": reflect.TypeFor[types.MapIterator]()} {
+			field, ok := cur.FieldByName(name)
+			require.True(t, ok, name)
+			require.Equal(t, want, field.Type, name)
+			require.Zero(t, field.Offset%8, "the cursor's %s is 8-aligned", name)
+		}
+		family, ok := cur.FieldByName("family")
+		require.True(t, ok)
+		require.Equal(t, reflect.Uint8, family.Type.Kind())
+		require.LessOrEqual(t, cur.Size(), uintptr(4096), "every byte of the cursor is within an LDRB's range, and so every word within an LDR's")
+
+		// A step starts from the state of a fresh walker, 0, or of a
+		// suspended one, 1, and leaves the latter. A map walk's family is 0,
+		// an array walk's 1.
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		vm := interp.MustNew(program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.ARRAY_ITER, 0),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.MAP_ITER, 0),
+		}, program.WithConstants(types.TypedArray[int32]{1, 2}), program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32())), program.WithTags(yield)), interp.WithThreshold(-1))
+		defer vm.Close()
+		require.NoError(t, vm.Run(context.Background()))
+		load := func(handle types.Boxed) reflect.Value {
+			value, err := vm.Load(handle.Ref())
+			require.NoError(t, err)
+			return reflect.ValueOf(value).Elem()
+		}
+		stateOf := func(handle types.Boxed) uint64 { return load(handle).FieldByName("state").Uint() }
+		familyOf := func(handle types.Boxed) uint64 {
+			return load(handle).FieldByName("cursor").Elem().FieldByName("family").Uint()
+		}
+		walker, err := vm.PopBoxed()
+		require.NoError(t, err)
+		require.Equal(t, uint64(0), familyOf(walker), "a map walk")
+		walker, err = vm.PopBoxed()
+		require.NoError(t, err)
+		require.Equal(t, uint64(1), familyOf(walker), "an array walk")
+		require.Equal(t, uint64(0), stateOf(walker), "a fresh walker")
+		values, tag, err := vm.Resume(context.Background(), walker)
+		require.NoError(t, err)
+		require.Equal(t, yield, tag)
+		require.Equal(t, uint64(1), stateOf(values[len(values)-1]), "a suspended walker")
 	})
 }
 

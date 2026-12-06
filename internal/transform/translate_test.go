@@ -497,21 +497,185 @@ blk1: (v5:i32) <-- (blk0)
 		require.NoError(t, err)
 	})
 
-	t.Run("declines a continuation body", func(t *testing.T) {
-		for name, emit := range map[string]func(b *instr.Builder){
-			"suspend":      func(b *instr.Builder) { b.Emit(instr.SUSPEND, 0) },
-			"resume":       func(b *instr.Builder) { b.Resume(nil) },
-			"resume_throw": func(b *instr.Builder) { b.ResumeThrow(nil) },
+	t.Run("steps a built-in walker it made through next", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		fn := &types.Function{
+			Typ:    &types.FunctionType{Params: []types.Type{types.NewMapType(types.TypeI32(), types.TypeI32())}, Returns: []types.Type{types.TypeI32()}},
+			Locals: []types.Type{types.TypeI32()},
+			Code: assemble(t, func(b *instr.Builder) {
+				step, got, done := b.Label(), b.Label(), b.Label()
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_ITER, 0)
+				b.Bind(step).Resume([]uint64{0}, got).Br(done)
+				b.Bind(got).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(step)
+				b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+			})}
+
+		out, _, err := transform.Translate(transform.Module{Tags: []*types.Tag{yield}}, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(out))
+		require.Equal(t, `func 1:0
+blk0: ()
+	v1:ref = load local[0]
+	v3:state = state {addr=1 base=0 ip=2 returns=1 stack=[v1]}
+	v2:ref = exec map.iter v1 state v3
+	jump blk1(v2)
+blk1: (v4:ref) <-- (blk0, blk2)
+	v7:state = state {addr=1 base=0 ip=5 returns=1 stack=[v4 owned]}
+	v5:i1, v6:i32 = next v4 map key i32 elem i32 state v7
+	brif v5, blk5(), blk6()
+blk2: (v8:i32, v9:ref) <-- (blk5)
+	v10:i32 = load local[1]
+	v12:state = state {addr=1 base=0 ip=18 returns=1 stack=[v9 owned, v8, v10]}
+	v11:i32 = int.add v8, v10 state v12
+	v13:state = state {addr=1 base=0 ip=19 returns=1 stack=[v9 owned, v11]}
+	store local[1], v11 state v13
+	jump blk1(v9)
+blk3: () <-- (blk6)
+	jump blk4()
+blk4: () <-- (blk3)
+	v14:i32 = load local[1]
+	v15:state = state {addr=1 base=0 ip=26 returns=1 stack=[v14]}
+	return v14 state v15
+blk5: () <-- (blk1)
+	jump blk2(v6, v4)
+blk6: () <-- (blk1)
+	jump blk3()
+`, ssa.Format(out))
+	})
+
+	t.Run("gives a walker step its container's shape only when its tag takes the container's kinds", func(t *testing.T) {
+		i32, i64 := types.TypeI32(), types.TypeI64()
+		for _, tt := range []struct {
+			name      string
+			iter      instr.Opcode
+			container types.Type
+			params    []types.Type
+			next      string
+		}{
+			{"a map walker of its key", instr.MAP_ITER, types.NewMapType(i32, i64), []types.Type{i32}, "next v4 map key i32 elem i64 state"},
+			{"a map walker of its key and element", instr.MAP_ITER, types.NewMapType(i32, i64), []types.Type{i32, i64}, "next v4 map key i32 elem i64 state"},
+			{"a map walker whose tag takes another key kind", instr.MAP_ITER, types.NewMapType(i32, i64), []types.Type{i64}, "next v4 state"},
+			{"a map walker whose tag takes another element kind", instr.MAP_ITER, types.NewMapType(i32, i64), []types.Type{i32, i32}, "next v4 state"},
+			{"an array walker of its element", instr.ARRAY_ITER, types.NewArrayType(i64), []types.Type{i64}, "next v4 kind i64 state"},
+			{"an array walker of its index and element", instr.ARRAY_ITER, types.NewArrayType(i64), []types.Type{i32, i64}, "next v4 kind i64 state"},
+			{"an array walker whose tag takes another element kind", instr.ARRAY_ITER, types.NewArrayType(i64), []types.Type{i32}, "next v4 state"},
+			{"an array walker whose tag takes another index kind", instr.ARRAY_ITER, types.NewArrayType(i64), []types.Type{i64, i64}, "next v4 state"},
+		} {
+			tag := &types.Tag{Name: "item", Type: &types.FunctionType{Params: tt.params}}
+			fn := &types.Function{
+				Typ: &types.FunctionType{Params: []types.Type{tt.container}},
+				Code: assemble(t, func(b *instr.Builder) {
+					step, got, done := b.Label(), b.Label(), b.Label()
+					b.Emit(instr.LOCAL_GET, 0).Emit(tt.iter, 0)
+					b.Bind(step).Resume([]uint64{0}, got).Br(done)
+					b.Bind(got)
+					for range tt.params {
+						b.Emit(instr.SWAP).Emit(instr.DROP)
+					}
+					b.Br(step)
+					b.Bind(done).Emit(instr.RETURN)
+				})}
+
+			out, _, err := transform.Translate(transform.Module{Tags: []*types.Tag{tag}}, nil, 1, fn, 0)
+			require.NoError(t, err, tt.name)
+			require.Contains(t, ssa.Format(out), tt.next, tt.name)
+		}
+	})
+
+	t.Run("falls back at a walker resume its facts do not prove", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		other := &types.Tag{Name: "other", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		m := transform.Module{Tags: []*types.Tag{yield, other}}
+		mapType := types.NewMapType(types.TypeI32(), types.TypeI32())
+		// walk sums a map's keys: made emits the walker, step the resume.
+		walk := func(made func(b *instr.Builder), step func(b *instr.Builder, got instr.Label)) *types.Function {
+			return &types.Function{
+				Typ:    &types.FunctionType{Params: []types.Type{mapType, types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
+				Locals: []types.Type{types.TypeI32()},
+				Code: assemble(t, func(b *instr.Builder) {
+					loop, got, done := b.Label(), b.Label(), b.Label()
+					made(b)
+					b.Bind(loop)
+					step(b, got)
+					b.Br(done)
+					b.Bind(got).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(loop)
+					b.Bind(done).Emit(instr.LOCAL_GET, 2).Emit(instr.RETURN)
+				})}
+		}
+		iter := func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_ITER, 0) }
+		resume := func(b *instr.Builder, got instr.Label) { b.Resume([]uint64{0}, got) }
+		at := len(assemble(t, iter))
+		for name, c := range map[string]struct {
+			fn       *types.Function
+			profiles transform.Profiles
+		}{
+			"at an offset a deopt refuted":        {walk(iter, resume), transform.Profiles{1: {Refuted: map[int]bool{at: true}}}},
+			"whose clauses miss the walker's tag": {walk(iter, func(b *instr.Builder, got instr.Label) { b.Resume([]uint64{1}, got) }), nil},
+			"of walkers of two tags joined": {walk(func(b *instr.Builder) {
+				one, joined := b.Label(), b.Label()
+				b.Emit(instr.LOCAL_GET, 1).BrIf(one)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_ITER, 1).Br(joined)
+				b.Bind(one)
+				iter(b)
+				b.Bind(joined)
+			}, resume), nil},
 		} {
 			t.Run(name, func(t *testing.T) {
-				body := &types.Function{
-					Typ:  &types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-					Code: assemble(t, func(b *instr.Builder) { emit(b); b.Emit(instr.I32_CONST, 1).Emit(instr.RETURN) })}
-				out, _, err := transform.Translate(transform.Module{}, nil, 1, body, 0)
-				require.ErrorIs(t, err, transform.ErrUnsupported)
-				require.Nil(t, out)
+				out, _, err := transform.Translate(m, c.profiles, 1, c.fn, 0)
+				if err != nil {
+					require.ErrorIs(t, err, transform.ErrUnsupported)
+					return
+				}
+				require.NoError(t, ssa.Verify(out))
+				require.NotContains(t, ssa.Format(out), "next")
 			})
 		}
+	})
+
+	t.Run("falls back at a resume of no walker it made and at a resume_throw", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		cont := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
+		for name, emit := range map[string]func(b *instr.Builder, clause instr.Label){
+			"resume": func(b *instr.Builder, clause instr.Label) { b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, clause) },
+			"resume_throw": func(b *instr.Builder, clause instr.Label) {
+				b.Emit(instr.REF_NULL).Emit(instr.LOCAL_GET, 0).ResumeThrow([]uint64{0}, clause)
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				var at int
+				drive := &types.Function{
+					Typ: &types.FunctionType{Params: []types.Type{cont, types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
+					Code: assemble(t, func(b *instr.Builder) {
+						resume, clause := b.Label(), b.Label()
+						b.Emit(instr.LOCAL_GET, 1).BrIf(resume).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+						b.Bind(resume)
+						emit(b, clause)
+						b.Emit(instr.RETURN)
+						b.Bind(clause).Emit(instr.DROP).Emit(instr.RETURN)
+					})}
+				instr.ForEach(drive.Code, func(ip int, inst instr.Instruction) bool {
+					at = ip
+					return inst.Opcode() != instr.RESUME && inst.Opcode() != instr.RESUME_THROW
+				})
+				out, _, err := transform.Translate(transform.Module{Tags: []*types.Tag{yield}}, nil, 1, drive, 0)
+				require.NoError(t, err)
+				require.NoError(t, ssa.Verify(out))
+				require.Contains(t, ssa.Format(out), fmt.Sprintf("ip=%d returns=1 stack=", at))
+				require.Contains(t, ssa.Format(out), " fallback\n")
+				require.NotContains(t, ssa.Format(out), "next")
+			})
+		}
+	})
+
+	t.Run("declines a continuation body", func(t *testing.T) {
+		body := &types.Function{
+			Typ: &types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				b.Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
+			})}
+		out, _, err := transform.Translate(transform.Module{}, nil, 1, body, 0)
+		require.ErrorIs(t, err, transform.ErrUnsupported)
+		require.Nil(t, out)
 	})
 
 	t.Run("translates a tee of a reference", func(t *testing.T) {

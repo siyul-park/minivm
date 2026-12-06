@@ -1,0 +1,146 @@
+.code
+	i32.const 1024
+	map.new_default 0
+	local.set 0
+	i32.const 0
+	local.set 1
+fill:
+	local.get 1
+	i32.const 1024
+	i32.ge_s
+	br_if walks
+	local.get 0
+	local.get 1
+	const.get 0
+	call
+	local.get 2
+	map.set
+	local.get 2
+	i64.const 1
+	i64.add
+	local.set 2
+	local.get 1
+	i32.const 1
+	i32.add
+	local.set 1
+	br fill
+walks:
+	i32.const 0
+	local.set 4
+pass:
+	local.get 4
+	i32.const 32
+	i32.ge_s
+	br_if end
+	local.get 0
+	map.iter 0
+step:
+	resume 1 0 1 got
+	br next
+got:
+	swap
+	local.set 5
+	swap
+	drop
+	local.get 3
+	local.get 5
+	i64.add
+	local.set 3
+	br step
+next:
+	local.get 4
+	i32.const 1
+	i32.add
+	local.set 4
+	br pass
+end:
+	local.get 3
+.locals
+0000:	map[string]i64
+0001:	i32
+0002:	i64
+0003:	i64
+0004:	i32
+0005:	i64
+.constants
+0000:	func(i32) string
+	i32
+	i32
+	[]i32
+	i32
+	i32
+	local.get 0
+	i32.const 0
+	i32.eq
+	br_if zero
+	i32.const 0
+	local.set 1
+	local.get 0
+	local.set 2
+	count:
+	local.get 2
+	i32.const 0
+	i32.le_s
+	br_if made
+	local.get 1
+	i32.const 1
+	i32.add
+	local.set 1
+	local.get 2
+	i32.const 10
+	i32.div_s
+	local.set 2
+	br count
+	made:
+	local.get 1
+	array.new_default 2
+	local.set 3
+	local.get 0
+	local.set 2
+	local.get 1
+	i32.const 1
+	i32.sub
+	local.set 4
+	digits:
+	local.get 2
+	i32.const 0
+	i32.le_s
+	br_if built
+	local.get 3
+	local.get 4
+	local.get 2
+	i32.const 10
+	i32.rem_s
+	i32.const 48
+	i32.add
+	array.set
+	local.get 2
+	i32.const 10
+	i32.div_s
+	local.set 2
+	local.get 4
+	i32.const 1
+	i32.sub
+	local.set 4
+	br digits
+	built:
+	local.get 3
+	string.new_utf32
+	return
+	zero:
+	i32.const 1
+	array.new_default 2
+	local.set 3
+	local.get 3
+	i32.const 0
+	i32.const 48
+	array.set
+	local.get 3
+	string.new_utf32
+	return
+.types
+0000:	map[string]i64
+0001:	[]string
+0002:	[]i32
+.tags
+0000:	each func(string, i64)

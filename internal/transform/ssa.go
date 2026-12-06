@@ -196,6 +196,7 @@ func (p *pool) module() Module {
 		Globals:   types.Kinds(p.prog.Globals),
 		Objects:   p.objects,
 		Types:     p.prog.Types,
+		Tags:      p.prog.Tags,
 	}
 }
 
@@ -233,8 +234,10 @@ func (p *pool) intern(c types.Boxed) (int, bool) {
 }
 
 // expressible reports whether emit can rewrite function: its handler table
-// holds byte offsets that a rewrite would invalidate, and a RETURN_CALL ends
-// in a frame reuse that only native execution lowers.
+// holds byte offsets that a rewrite would invalidate, a RETURN_CALL ends in a
+// frame reuse that only native execution lowers, and of the continuation
+// operations only a RESUME can translate, to a walker step, while any other
+// RESUME translates to an exit, which emit declines.
 func expressible(function *types.Function) bool {
 	if len(function.Handlers) > 0 {
 		return false
@@ -242,7 +245,7 @@ func expressible(function *types.Function) bool {
 	ok := true
 	instr.ForEach(function.Code, func(_ int, inst instr.Instruction) bool {
 		switch inst.Opcode() {
-		case instr.UNREACHABLE, instr.SUSPEND, instr.RESUME, instr.RESUME_THROW, instr.RETURN_CALL:
+		case instr.UNREACHABLE, instr.SUSPEND, instr.RESUME_THROW, instr.RETURN_CALL:
 			ok = false
 			return false
 		default:

@@ -570,6 +570,15 @@ func TestVerify(t *testing.T) {
 		require.NoError(t, data(ssa.Operation{Op: ssa.OpSelect}, []ssa.Type{f64, f64, i32}, []ssa.Type{f64}, true))
 	})
 
+	t.Run("accepts next of a walker into a presence flag and its values and rejects any other typing", func(t *testing.T) {
+		require.NoError(t, data(ssa.Operation{Op: ssa.OpNext}, []ssa.Type{ref}, []ssa.Type{i1}, true))
+		require.NoError(t, data(ssa.Operation{Op: ssa.OpNext, Shape: ssa.Shape{Form: ssa.FormMap, Key: types.KindI32, Elem: types.KindI64}}, []ssa.Type{ref}, []ssa.Type{i1, i32, i64}, true))
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpNext}, []ssa.Type{i32}, []ssa.Type{i1}, true), ssa.ErrType)
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpNext}, []ssa.Type{ref}, []ssa.Type{i32}, true), ssa.ErrType)
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpNext}, []ssa.Type{ref}, nil, true), ssa.ErrType)
+		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpNext}, []ssa.Type{ref, ref}, []ssa.Type{i1}, true), ssa.ErrForm)
+	})
+
 	t.Run("accepts box of a scalar into a ref and rejects any other typing", func(t *testing.T) {
 		for _, scalar := range []ssa.Type{i1, i32, i64, f64} {
 			require.NoError(t, data(ssa.Operation{Op: ssa.OpBox}, []ssa.Type{scalar}, []ssa.Type{ref}, true), scalar.String())
