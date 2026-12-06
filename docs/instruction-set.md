@@ -28,7 +28,7 @@ The following rules `MUST` hold for every opcode:
 
 ## Native Status
 
-Threaded execution defines semantics. `internal/jit/arm64` lowers a subset when the JIT compiles a function. Every other operation becomes an `ExitBridge`: Go runs its threaded handler and native code resumes, except for the operations whose note says they deoptimize (the rest of the call runs threaded). A bridged operation whose handler traps deoptimizes, and threaded code runs it again to report the trap; one with a host-view operand deoptimizes before Go runs it; `jit-internals.md` owns the bridge rules. `RETURN_CALL` deoptimizes directly, except a tail call to a function that can share the unit's frame (the unit's own function, or a member of its tail-call group: `jit-internals.md`), which loops. `YIELD` and `RESUME` make the translator decline the whole unit at compile time, so it never reaches native code.
+Threaded execution defines semantics. `internal/jit/arm64` lowers a subset when the JIT compiles a function. Every other operation becomes an `ExitBridge`: Go runs its threaded handler and native code resumes, except for the operations whose note says they deoptimize (the rest of the call runs threaded). A bridged operation whose handler traps deoptimizes, and threaded code runs it again to report the trap; one with a host-view operand deoptimizes before Go runs it; `jit-internals.md` owns the bridge rules. `RETURN_CALL` deoptimizes directly, except a tail call to a function that can share the unit's frame (the unit's own function, or a member of its tail-call group: `jit-internals.md`), which loops. `SUSPEND`, `RESUME`, and `RESUME_THROW` make the translator decline the whole unit at compile time, so it never reaches native code.
 
 | Status | Meaning |
 |---|---|
@@ -65,15 +65,15 @@ Comparisons, `eqz`, and ref tests `MUST` produce `i1`. `i32.and/or/xor` `MUST` p
 | `Global` | the module's globals |
 | `Upval` | the running closure's captured upvalues |
 | `Heap` | the contents of a heap container |
-| `Frame` | the call frame chain: the opcode enters a function named on the operand stack |
+| `Frame` | the call frame chain: the opcode enters a function or continuation named on the operand stack |
 | `Branch` | the instruction pointer, moved other than by falling through |
 
 Query them with `op.Reads(effect)` and `op.Writes(effect)`. Rules:
 
 - allocating a container writes `Heap`; overwriting the contents of one both reads and writes it, which is where a replaced reference is released;
-- only `call` and `return_call` write `Frame`; resuming a coroutine pushes no frame;
+- `call`, `return_call`, `resume`, and `resume_throw` write `Frame`: each enters a function, a continuation's for the last two, and takes every operand it pops;
 - `op.IsPure()` is derived, not declared: an opcode that reads nothing, writes nothing, and pushes at least one value computes from its operands alone, so a consumer `MAY` number, fold, or reorder it.
-- `op.Traps()` is declared: integer `div` and `rem` trap on a zero divisor, and `ref.cast` on a value its type does not admit. A trapping opcode can still be pure, so a consumer `MAY` number equal occurrences, but it `MUST NOT` remove one whose result is unused or hoist one the program might not run.
+- `op.Traps()` is declared: integer `div` and `rem` trap on a zero divisor, `ref.cast` on a value its type does not admit, and `resume` and `resume_throw` on a consumed, running, or mistyped continuation. A trapping opcode can still be pure, so a consumer `MAY` number equal occurrences, but it `MUST NOT` remove one whose result is unused or hoist one the program might not run.
 
 New opcodes `MUST` declare effects beside stack effects in `instr/type.go`; consumers `MUST` query `instr` rather than re-derive effects.
 
@@ -95,10 +95,10 @@ One opcode per row, in opcode-value order.
 | Control | `CALL` | `call` | ◐ | 🔲 | ARM64 lowers a call to a constant target, to a closure the unit itself built with `CLOSURE_NEW` over a constant function, or to the one function or closure recorded at a dynamic site's feedback, with up to two register-convention arguments/results of any kind (i64 included); a dynamic call at a site with no recorded callee deoptimizes at the call, which records it, and one at a site that saw callees of one function type always takes `ExitCall` and resumes native code; a dynamic call at a site that saw callees of differing types, a direct call of a function with captures, a callee frame beyond the reachable offset range, or an i64 result from a callee with no register convention makes translation or lowering reject the whole unit |
 | Control | `RETURN` | `return` | ✅ | 🔲 | lowered on ARM64 |
 | Control | `RETURN_CALL` | `return_call` | ◐ | 🔲 | a tail call of a constant plain function that can share the unit's frame (`jit-internals.md` tail-call group), with every argument on the stack and no `i64` slot, becomes a loop: the arguments replace the parameters, every other local is zeroed, each store releases what it overwrites, and the back edge spends budget; every other tail call deoptimizes directly on ARM64 |
-| Coroutines | `YIELD` | `yield` | ⬜ | 🔲 | makes the translator decline the whole unit; never reaches native code |
-| Coroutines | `RESUME` | `resume` | ⬜ | 🔲 | makes the translator decline the whole unit; never reaches native code |
-| Coroutines | `CORO_DONE` | `coro.done` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Coroutines | `CORO_VALUE` | `coro.value` | ⬜ | 🔲 | its result kind is not static: the translator declines the whole unit |
+| Continuations | `CONT_NEW` | `cont.new` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
+| Continuations | `SUSPEND` | `suspend` | ⬜ | 🔲 | makes the translator decline the whole unit; never reaches native code |
+| Continuations | `RESUME` | `resume` | ⬜ | 🔲 | makes the translator decline the whole unit; never reaches native code |
+| Continuations | `RESUME_THROW` | `resume_throw` | ⬜ | 🔲 | makes the translator decline the whole unit; never reaches native code |
 | Variables | `GLOBAL_GET` | `global.get` | ✅ | 🔲 | lowered on ARM64 |
 | Variables | `GLOBAL_SET` | `global.set` | ✅ | 🔲 | lowered on ARM64 |
 | Variables | `GLOBAL_TEE` | `global.tee` | ✅ | 🔲 | lowered on ARM64 |
@@ -282,6 +282,7 @@ One opcode per row, in opcode-value order.
 | Arrays | `ARRAY_APPEND` | `array.append` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
 | Arrays | `ARRAY_DELETE` | `array.delete` | ⬜ | 🔲 | bridges and resumes native code on ARM64; an array of unknown element type makes the translator decline the whole unit |
 | Arrays | `ARRAY_SLICE` | `array.slice` | ⬜ | 🔲 | served as a callout and resumes native code on ARM64 (`jit-internals.md`, Exits) |
+| Arrays | `ARRAY_ITER` | `array.iter` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
 | Structs | `STRUCT_NEW` | `struct.new` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
 | Structs | `STRUCT_NEW_DEFAULT` | `struct.new_default` | ⬜ | 🔲 | every field starts as `types.Zero` of its kind, so a `ref` or `any` field is null (`value-representation.md`, Zero); takes a prebuilt default struct from the type's tcache on ARM64 (fast path), else takes the slow path, a callout, and resumes native code (`jit-internals.md`, Reserve) |
 | Structs | `STRUCT_GET` | `struct.get` | ✅ | 🔲 | guarded, else bridges and resumes native code |
@@ -294,7 +295,6 @@ One opcode per row, in opcode-value order.
 | Maps | `MAP_SET` | `map.set` | ◐ | 🔲 | stores into the table of a map of declared `i1`/`i8`/`i32`/`i64`/`f32`/`f64`/`string`/`any` key behind a shape guard (an insert of a wide `i64` or `I64` cell, an `I64` cell of an inline value, null, `f32` boxed in `any`, `NaN`, or non-`String` key of a `string` map bridges; a wide key already present has its value replaced natively); an insert that must rehash and an `i64` value bridge and resume native code, as does any other map |
 | Maps | `MAP_DELETE` | `map.delete` | ◐ | 🔲 | tombstones the slot in the table of a map of declared `i1`/`i8`/`i32`/`i64`/`f32`/`f64`/`string`/`any` key behind a shape guard (a wide `i64` or an `I64` cell of a wide value is matched by value, and bridges only an inserting `MAP_SET`; an `I64` cell of an inline value, null, `f32` boxed in `any`, or non-`String` key of a `string` map bridges; a `NaN` key misses), else bridges and resumes native code |
 | Maps | `MAP_CLEAR` | `map.clear` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Maps | `MAP_KEYS` | `map.keys` | ⬜ | 🔲 | deoptimizes on ARM64: it allocates every key before the result array, so a heap-exhaustion trap between them would repeat those allocations |
 | Closures | `CLOSURE_NEW` | `closure.new` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
 | Maps | `MAP_ITER` | `map.iter` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
 | Structured errors | `THROW` | `throw` | ⬜ | 🔲 | deoptimizes on ARM64: a control transfer |
@@ -311,19 +311,42 @@ Branch offsets are relative to instruction end. Function bodies `MUST` terminate
 
 `RETURN_CALL` transfers ownership to the new activation and releases the retiring activation exactly once.
 
-### Coroutines
+### Continuations
 
-A coroutine function is a function whose body holds `YIELD`; a coroutine is its activation. Calling a coroutine function runs its body to the first `YIELD` and returns the coroutine's handle instead of its results.
+A continuation is a one-shot suspended computation of type `cont[func(P*) -> R*]`. A control tag (`Program.Tags`, the `.tags` section; identity is the pointer) has a function type `func(tp*) -> tr*`: `tp*` are the values a `SUSPEND` of the tag carries out, `tr*` the values it receives when resumed.
 
-| Event | Effect |
+| Instruction | Stack | Effect |
+|---|---|---|
+| `CONT_NEW` | `[fn]` → `[cont]` | wraps a function of type `F`; the body starts at the first `RESUME`, so the continuation has type `cont[F]` |
+| `SUSPEND t` | `[tp*]` → `[tr*]` | suspends to the nearest enclosing `RESUME` whose clause names `t` |
+| `RESUME` | `[P* cont]` → `[R*]` or a clause stack | runs the continuation until it returns or suspends |
+| `RESUME_THROW` | `[exn cont]` → `[R*]` or a clause stack | resumes the continuation by throwing `exn` at its suspension |
+| `MAP_ITER t`, `ARRAY_ITER t`, `STRING_ITER t` | `[container]` → `[cont]` | a continuation of type `cont[func() -> ()]` that suspends once per element with tag `t` |
+
+`RESUME` and `RESUME_THROW` encode `{-2,-2}`: a count and that many `u16` tag indexes, then a count and that many `i16` branch offsets. Clause `i` pairs tag `i` with offset `i`; the counts `MUST` be equal and every tag index `MUST` be in range. An offset follows the `br_table` rule, `target = start + width + offset`, so the clause targets are branch targets. A `RESUME` without clauses propagates every suspend of its continuation to an outer `RESUME`. The text form writes both groups counted, with labels or numeric offsets:
+
+```text
+resume 2 0x0001 0x0003 2 Lyield Lawait
+```
+
+A `RESUME` block ends with the fall-through successor and one successor per clause, and each successor receives its own stack:
+
+| Successor | Entry stack |
 |---|---|
-| `YIELD v` | suspends the coroutine with `v` as its value and returns the handle to the resumer |
-| `RESUME` (`[coro, in]` → `[coro]`) | continues a suspended coroutine; `in` is the result of its pending `YIELD` |
-| `RETURN` | finishes the coroutine; its value is the last declared return, or null for none |
-| `RETURN_CALL` | keeps the coroutine: the tail-called activation continues it |
-| an unwind of its activation: an exception no handler inside the coroutine covers, or a failed host call | finishes the coroutine with a null value; an exception propagates to the resumer's handlers |
+| fall-through (the continuation returned) | `[R*]` with the operands below the resumed values and continuation |
+| clause `i` (it suspended with tag `i`) | `[tp_i* cont']` with `cont'` of type `cont[func(tr_i*) -> R*]` |
 
-`RESUME` traps `ErrCoroutineDone` on a finished coroutine and `ErrCoroutineRunning` on one whose activation is live. `CORO_DONE` and `CORO_VALUE` read a coroutine's state without resuming it. `RESUME`, `CORO_DONE`, and `CORO_VALUE` also accept an iterator from `MAP_ITER` or `STRING_ITER`: `RESUME` advances it and discards `in`. Globals and heap contents `MAY` change while a coroutine is suspended. A host resumes a coroutine through `Interpreter.Resume`, but a coroutine cannot suspend across a host function (`host-integration.md`, Guest Calls).
+The verifier computes both from the continuation's static type; a continuation of unknown type stops its dataflow, as a `CALL` of an unknown callee does. `SUSPEND` pops the tag's params and pushes its returns.
+
+`*.iter` takes a tag with no returns whose params fit the container's static type, and any params when it is unknown:
+
+| Container | Tag params |
+|---|---|
+| `map[K]V` | `[K]` or `[K V]` |
+| array of `E` | `[E]` or `[i32 E]` |
+| `string` | `[i32]` or `[string]` |
+
+A walker suspends as any continuation does: under a `RESUME` without its tag, each element goes to an outer `RESUME`, and resuming that one continues the walk.
 
 ### References
 
@@ -347,7 +370,7 @@ All string comparisons are by content and require string operands. Mismatches `M
 
 `value-representation.md`, Map Key Words, owns the key rule. Missing keys return element zero values. `MAP_LOOKUP` also returns an `i1` presence flag.
 
-`MAP_KEYS` and `MAP_ITER` produce the keys of every map in insertion order, map constants and host-map copies included: an update keeps the key's place, and a key deleted and set again goes last. A host-map copy takes Go's map order. `memory-model.md` owns the guarantee under mutation during `MAP_ITER`.
+`MAP_ITER` walks the entries of every map in insertion order, map constants and host-map copies included: an update keeps the key's place, and a key deleted and set again goes last. A host-map copy takes Go's map order. `memory-model.md` owns the guarantee under mutation during `MAP_ITER`.
 
 ### Structured Errors
 
@@ -373,7 +396,8 @@ Threaded fusion rules are owned by `fusion.md`.
 ## Related
 
 - `docs/guides/add-opcode.md` — checklist for adding or changing an opcode
-- `docs/guides/lower-exceptions.md` — lowering exceptions and generators onto these opcodes
+- `docs/guides/lower-exceptions.md` — lowering exceptions onto these opcodes
+- `docs/guides/lower-continuations.md` — lowering generators, iteration, schedulers, and cancellation onto these opcodes
 - `docs/verification.md` — static validation and stack rules
 - `docs/value-representation.md` — kinds, boxed layout, and boolean representation
 - `docs/jit-internals.md` — native tier status, lowering, and runtime contracts

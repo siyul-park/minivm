@@ -13,7 +13,6 @@ func threaderType(file *jen.File) {
 		jen.Id("types").Index().Qual(typesPkg, "Type"),
 		jen.Id("constants").Index().Qual(typesPkg, "Boxed"),
 		jen.Id("heap").Op("*").Qual(typesPkg, "Heap"),
-		jen.Id("coros").Index().Bool(),
 		jen.Id("locals").Index().Qual(typesPkg, "Kind"),
 		jen.Id("localTypes").Index().Qual(typesPkg, "Type"),
 		jen.Id("globals").Index().Qual(typesPkg, "Kind"),

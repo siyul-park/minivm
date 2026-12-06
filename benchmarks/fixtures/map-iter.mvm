@@ -72,34 +72,29 @@ L0150:
 0002:	i32
 .constants
 0000:	func(map[i32]i32) i32
-	iterator[i32]
 	i32
 	i32
 	0000:	local.get 0x00
-	0002:	map.iter
-	0003:	local.set 0x01
+	0002:	map.iter 0x0000
 	L0005:
-	0005:	local.get 0x01
-	0007:	coro.done
-	0008:	br_if L0041
-	0011:	local.get 0x01
-	0013:	coro.value
-	0014:	local.set 0x03
-	0016:	local.get 0x02
-	0018:	local.get 0x03
-	0020:	i32.add
-	0021:	local.get 0x00
-	0023:	local.get 0x03
-	0025:	map.get
-	0026:	i32.add
-	0027:	local.set 0x02
-	0029:	local.get 0x01
-	0031:	i32.const 0x00000000
-	0036:	resume
-	0037:	drop
-	0038:	br L0005
-	L0041:
-	0041:	local.get 0x02
-	0043:	return
+	0005:	resume 0x01 0x0000 0x01 L0015
+	0012:	br L0034
+	L0015:
+	0015:	swap
+	0016:	local.set 0x02
+	0018:	local.get 0x01
+	0020:	local.get 0x02
+	0022:	i32.add
+	0023:	local.get 0x00
+	0025:	local.get 0x02
+	0027:	map.get
+	0028:	i32.add
+	0029:	local.set 0x01
+	0031:	br L0005
+	L0034:
+	0034:	local.get 0x01
+	0036:	return
 .types
 0000:	map[i32]i32
+.tags
+0000:	yield func(i32)

@@ -227,6 +227,53 @@ func TestBuilder_BrTable(t *testing.T) {
 	})
 }
 
+func TestBuilder_Resume(t *testing.T) {
+	t.Run("clauses", func(t *testing.T) {
+		b := instr.NewBuilder()
+		yield, await := b.Label(), b.Label()
+		b.Resume([]uint64{1, 3}, yield, await).
+			Bind(yield).Emit(instr.NOP).
+			Bind(await).Emit(instr.RETURN)
+
+		instrs, err := b.Assemble()
+		require.NoError(t, err)
+		require.Equal(t, instr.RESUME, instrs[0].Opcode())
+		require.Equal(t, []uint64{2, 1, 3, 2, 0, 1}, instrs[0].Operands())
+	})
+
+	t.Run("no clauses", func(t *testing.T) {
+		b := instr.NewBuilder()
+		instrs, err := b.Resume(nil).Assemble()
+		require.NoError(t, err)
+		require.Equal(t, []instr.Instruction{instr.MustNew(instr.RESUME, 0, 0)}, instrs)
+	})
+
+	t.Run("tag and target counts differ", func(t *testing.T) {
+		b := instr.NewBuilder()
+		_, err := b.Resume([]uint64{1, 2}, b.Label()).Assemble()
+		require.ErrorIs(t, err, instr.ErrOperandCount)
+	})
+
+	t.Run("foreign target", func(t *testing.T) {
+		b := instr.NewBuilder()
+		_, err := b.Resume([]uint64{1}, instr.NewBuilder().Label()).Assemble()
+		require.ErrorIs(t, err, instr.ErrForeignLabel)
+	})
+}
+
+func TestBuilder_ResumeThrow(t *testing.T) {
+	t.Run("clauses", func(t *testing.T) {
+		b := instr.NewBuilder()
+		l := b.Label()
+		b.ResumeThrow([]uint64{4}, l).Bind(l).Emit(instr.RETURN)
+
+		instrs, err := b.Assemble()
+		require.NoError(t, err)
+		require.Equal(t, instr.RESUME_THROW, instrs[0].Opcode())
+		require.Equal(t, []uint64{1, 4, 1, 0}, instrs[0].Operands())
+	})
+}
+
 func TestBuilder_Try(t *testing.T) {
 	t.Run("unbound labels", func(t *testing.T) {
 		b := instr.NewBuilder()

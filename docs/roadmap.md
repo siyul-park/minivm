@@ -19,7 +19,7 @@ Topic docs own current contracts; this document `MUST NOT` override them.
 |---|---|---|
 | P0 | Runtime boundaries | Keep verification, execution, ownership, and fallback contracts explicit. |
 | P1 | Host integration | Improve registration, conversion, errors, and examples. |
-| P1 | Benchmarks | Measure host calls, heap objects, maps, strings, coroutines, and mixed workloads. |
+| P1 | Benchmarks | Measure host calls, heap objects, maps, strings, continuations, and mixed workloads. |
 | P1 | Native execution | Improve native execution only with correctness and benchmark evidence. |
 | P2 | Execution policy | Keep cancellation, fuel, heap limits, and frame limits consistent. |
 | P2 | Other architectures | Add a backend only with target demand and evidence. |

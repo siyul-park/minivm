@@ -13,7 +13,6 @@ import (
 type StringIterator struct {
 	value   String
 	current Value
-	ref     Ref
 	offset  int
 	done    bool
 }
@@ -40,11 +39,6 @@ var hashkey = rand.Uint64()
 
 var _ Value = String("")
 
-var (
-	_ Traceable = (*StringIterator)(nil)
-	_ Iterator  = (*StringIterator)(nil)
-)
-
 // TypeString returns the VM string type.
 func TypeString() Type {
 	return typeString
@@ -55,11 +49,12 @@ func Hashkey() uint64 {
 	return hashkey
 }
 
-// NewStringIterator returns an iterator over val, which is at heap ref.
-func NewStringIterator(ref Ref, val String) *StringIterator {
-	return &StringIterator{value: val, current: BoxedNull, ref: ref, done: true}
+// NewStringIterator returns an iterator over val.
+func NewStringIterator(val String) *StringIterator {
+	return &StringIterator{value: val, current: BoxedNull, done: true}
 }
 
+// Next advances to the next rune and reports whether there is one.
 func (it *StringIterator) Next() bool {
 	if it.offset >= len(it.value) {
 		it.current = BoxedNull
@@ -78,10 +73,12 @@ func (it *StringIterator) Next() bool {
 	return true
 }
 
+// Current returns the rune Next stopped at.
 func (it *StringIterator) Current() Value {
 	return it.current
 }
 
+// Done reports whether the walk has ended.
 func (it *StringIterator) Done() bool {
 	return it.done
 }
@@ -104,25 +101,6 @@ func (s String) Hash() uint64 {
 		a = uint64(s[0])<<16 | uint64(s[n>>1])<<8 | uint64(s[n-1])
 	}
 	return mix(a^HashMix1, b^h^HashMix0)
-}
-
-// Kind returns the value kind.
-func (it *StringIterator) Kind() Kind {
-	return KindRef
-}
-
-// Type returns the value type.
-func (it *StringIterator) Type() Type {
-	return NewIteratorType(TypeI32())
-}
-
-func (it *StringIterator) Refs(dst []Ref) []Ref {
-	return append(dst, it.ref)
-}
-
-// String returns the textual representation.
-func (it *StringIterator) String() string {
-	return "string.iterator"
 }
 
 // Kind returns the value kind.

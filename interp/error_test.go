@@ -16,7 +16,6 @@ func TestErrorCode(t *testing.T) {
 		want types.ErrorCode
 	}{
 		{want: types.ErrorCodeNone},
-		{err: interp.ErrYield, want: types.ErrorCodeNone},
 		{err: types.NewError(42, "guest", types.BoxedNull), want: 42},
 		{err: interp.ErrUnknownOpcode, want: interp.TrapCodeUnknownOpcode},
 		{err: interp.ErrUnreachableExecuted, want: interp.TrapCodeUnreachableExecuted},
@@ -30,8 +29,9 @@ func TestErrorCode(t *testing.T) {
 		{err: interp.ErrIndexOutOfRange, want: interp.TrapCodeIndexOutOfRange},
 		{err: interp.ErrFuelExhausted, want: interp.TrapCodeFuelExhausted},
 		{err: interp.ErrHeapExhausted, want: interp.TrapCodeHeapExhausted},
-		{err: interp.ErrCoroutineDone, want: interp.TrapCodeCoroutineDone},
-		{err: interp.ErrCoroutineRunning, want: interp.TrapCodeCoroutineRunning},
+		{err: interp.ErrContinuationConsumed, want: interp.TrapCodeContinuationConsumed},
+		{err: interp.ErrContinuationRunning, want: interp.TrapCodeContinuationRunning},
+		{err: interp.ErrUnhandledTag, want: interp.TrapCodeUnhandledTag},
 		{err: interp.ErrUncaughtException, want: interp.TrapCodeUncaughtException},
 		{err: errors.New("host"), want: interp.TrapCodeHostError}}
 	for _, tt := range tests {

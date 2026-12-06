@@ -13,7 +13,6 @@ package interp
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -62,6 +61,7 @@ type Interpreter struct {
 	closed bool
 
 	types       []types.Type
+	tags        []*types.Tag
 	constants   []types.Boxed
 	globals     []types.Boxed
 	globalTypes []types.Type
@@ -69,14 +69,21 @@ type Interpreter struct {
 	code        [][]func(*Interpreter)
 	traps       [][]uint8
 	zeros       [][]types.Boxed
-	coros       []bool
 	handlers    [][]instr.Handler
 	module      *types.Function
 	dynamic     map[int]bool
 
 	frames []frame
 	fr     *frame
-	stack  []types.Boxed
+	// prompts are the running continuations, outermost first: each marks the
+	// frame and stack positions its resumer left.
+	prompts []prompt
+	// suspended is the tag a suspend that reached the host root of Resume
+	// carries out; Resume takes it.
+	suspended *types.Tag
+	// scratch is the results buffer a continuation body appends to.
+	scratch []types.Boxed
+	stack   []types.Boxed
 	// heap is assigned once by build and never copied.
 	heap   types.Heap
 	source []types.Value
@@ -124,8 +131,6 @@ type frame struct {
 	ref     int
 	release bool
 
-	coro int
-
 	ip int
 	bp int
 }
@@ -168,22 +173,9 @@ const minHints = 64
 // entries, and the handler reads nothing of the threader.
 var calls = []func(*Interpreter){threaded[instr.CALL](&threader{})}
 
-// peeks is the code that reads [coro] already on the stack as [value, done]
-// without resuming it: DUP, CORO_VALUE, SWAP, and CORO_DONE read the value and
-// the state off the handle and release it. Each handler is built with a
-// throwaway threader, since none reads operands and each advances its frame's
-// ip by its own width.
-var peeks = []func(*Interpreter){
-	threaded[instr.DUP](&threader{}),
-	threaded[instr.CORO_VALUE](&threader{}),
-	threaded[instr.SWAP](&threader{}),
-	threaded[instr.CORO_DONE](&threader{}),
-}
-
-// resumes is the code of a RESUME over [coro, in] already on the stack that
-// leaves [value, done]: RESUME hands control to the coroutine, which leaves its
-// handle in place when it yields or returns, and peeks reads it.
-var resumes = append([]func(*Interpreter){threaded[instr.RESUME](&threader{})}, peeks...)
+// resumes is the code of the host root of Resume over operands [args... cont]:
+// a RESUME with no clause that takes every tag.
+var resumes = []func(*Interpreter){func(i *Interpreter) { i.resume(nil, false) }}
 
 // WithHook installs an execution hook. It runs at a tick in a function's code,
 // never in the code Invoke or Resume runs to enter one.
@@ -337,13 +329,24 @@ func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params ...type
 	return i.enter(ctx, calls, append(params[:len(params):len(params)], fn))
 }
 
-// Resume continues coro with in as the result of its pending YIELD; an
-// iterator from MAP_ITER or STRING_ITER advances and discards in. coro is
-// borrowed; in is taken; the caller releases value. done reports that the
-// coroutine finished, and value is then its return. Outside Run it runs as the
-// root of a Run; inside a host function it runs nested.
-func (i *Interpreter) Resume(ctx context.Context, coro, in types.Boxed) (value types.Boxed, done bool, err error) {
-	return i.drive(ctx, resumes, []types.Boxed{coro, in})
+// Resume continues cont with args as its parameters, or as the values its
+// pending suspend returns. The call is the root prompt: it returns the
+// continuation's returns with a nil tag when it finishes, or the values a
+// suspend of tag carries followed by the continuation to resume next. cont and
+// args are taken, released with the stack when a resume refuses them; the
+// caller owns values, so a suspension hands back the continuation it took,
+// under the same reference unless another one is left. Outside Run it runs as
+// the root of a Run; inside a host function it runs nested.
+func (i *Interpreter) Resume(ctx context.Context, cont types.Boxed, args ...types.Boxed) (values []types.Boxed, tag *types.Tag, err error) {
+	if cont.Kind() != types.KindRef || !i.heap.Alive(cont.Ref()) {
+		for _, arg := range args {
+			i.heap.Release(arg)
+		}
+		return nil, nil, ErrTypeMismatch
+	}
+	values, err = i.enter(ctx, resumes, append(args[:len(args):len(args)], cont))
+	tag, i.suspended = i.suspended, nil
+	return values, tag, err
 }
 
 // Context returns the current execution context.
@@ -526,7 +529,7 @@ func (i *Interpreter) Store(addr int, val types.Value) (err error) {
 	}
 	old := i.heap.At(addr)
 	switch old.(type) {
-	case *types.Function, *types.Closure, *coroutine, types.String,
+	case *types.Function, *types.Closure, *Continuation, types.String,
 		types.I1, types.I8, types.I32, types.I64, types.F32, types.F64:
 		return ErrTypeMismatch
 	}
@@ -708,6 +711,7 @@ func (i *Interpreter) Reset() {
 		i.frames[i.fp] = frame{}
 	}
 	i.sp = 0
+	i.prompts = i.prompts[:0]
 	f := &i.frames[i.fp-1]
 	f.addr = 0
 	f.ref = 0
@@ -799,6 +803,7 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 		profiler:    opt.profiler,
 		samples:     samples,
 		types:       prog.Types,
+		tags:        prog.Tags,
 		source:      prog.Constants,
 		globals:     make([]types.Boxed, len(prog.Globals)),
 		globalTypes: prog.Globals,
@@ -806,7 +811,6 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 		code:        make([][]func(*Interpreter), len(prog.Constants)+1),
 		traps:       make([][]uint8, len(prog.Constants)+1),
 		zeros:       make([][]types.Boxed, len(prog.Constants)+1),
-		coros:       make([]bool, len(prog.Constants)+1),
 		handlers:    make([][]instr.Handler, len(prog.Constants)+1),
 		dynamic:     map[int]bool{},
 		frames:      make([]frame, opt.frame),
@@ -838,7 +842,6 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 	i.instrs[0] = prog.Code
 	i.zeros[0] = types.Zeros(prog.Locals)
 	i.handlers[0] = prog.Handlers
-	i.coros[0] = instr.Contains(i.module.Code, instr.YIELD)
 
 	i.seed()
 
@@ -897,26 +900,6 @@ func (i *Interpreter) resolve(val types.Value) (types.Value, int) {
 	return i.heap.At(boxed.Ref()), boxed.Ref()
 }
 
-// drive runs code over operands, whose first is a coroutine or iterator that
-// code consumes, and returns the [value, done] it leaves. The handle is
-// borrowed, so drive takes the reference code consumes; a call that does not
-// start releases the rest of the operands, as enter does.
-func (i *Interpreter) drive(ctx context.Context, code []func(*Interpreter), operands []types.Boxed) (value types.Boxed, done bool, err error) {
-	coro := operands[0]
-	if coro.Kind() == types.KindRef && !i.heap.Alive(coro.Ref()) {
-		for _, operand := range operands[1:] {
-			i.heap.Release(operand)
-		}
-		return 0, false, ErrTypeMismatch
-	}
-	i.heap.Retain(coro)
-	returns, err := i.enter(ctx, code, operands)
-	if err != nil {
-		return 0, false, err
-	}
-	return returns[0], returns[1].Bool(), nil
-}
-
 // enter runs code over operands pushed on the stack on a synthetic frame.
 // Inside a running host function the frame goes above the running one and the
 // code runs nested on the same interpreter; outside Run the frame replaces the
@@ -963,6 +946,7 @@ func (i *Interpreter) enter(ctx context.Context, code []func(*Interpreter), oper
 				i.discard(&i.frames[i.fp-1])
 				i.fp--
 			}
+			i.finish()
 			for _, value := range i.stack[base:i.sp] {
 				i.heap.Release(value)
 			}
@@ -981,7 +965,7 @@ func (i *Interpreter) enter(ctx context.Context, code []func(*Interpreter), oper
 }
 
 // nest runs code over the operands pushed at base on a synthetic frame above
-// the running one. The floor keeps handler search and the
+// the running one. The floor keeps handler search, prompt search, and the
 // dispatch recover inside the call, so a fault comes back as err and the
 // interpreter returns to the state the host function saw.
 func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpreter)) (returns []types.Boxed, err error) {
@@ -999,6 +983,7 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 			i.discard(&i.frames[i.fp-1])
 			i.fp--
 		}
+		i.finish()
 		for _, value := range i.stack[base:i.sp] {
 			i.heap.Release(value)
 		}
@@ -1011,17 +996,13 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 }
 
 // dispatch runs the threaded loop until the frame ends, a safepoint stops it, or
-// a panic unwinds it. Its recover delivers a yield, lands a catchable throw/trap
+// a panic unwinds it. Its recover lands a catchable throw/trap
 // on a guest handler (reported via caught so Run re-enters here), or wraps an
 // uncatchable failure as a RuntimeError. The loop body is the interpreter's hot
 // path and is intentionally kept identical regardless of exception support.
 func (i *Interpreter) dispatch() (caught bool, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			if e, ok := r.(error); ok && errors.Is(e, errYield) {
-				err = ErrYield
-				return
-			}
 			r = i.locate(r)
 			if i.handle(r) {
 				// Only the panicking host can still be counted: nest saves
@@ -1172,36 +1153,6 @@ func (i *Interpreter) retire(sweep bool) {
 	if i.sp < f.returns {
 		panic(ErrStackUnderflow)
 	}
-	if f.coro != 0 {
-		coAddr := f.coro
-		co, ok := i.heap.At(coAddr).(*coroutine)
-		if !ok {
-			panic(ErrTypeMismatch)
-		}
-		if f.returns > 0 {
-			for _, value := range i.stack[f.bp : i.sp-1] {
-				i.heap.Release(value)
-			}
-			co.value = i.stack[i.sp-1]
-		} else {
-			for _, value := range i.stack[f.bp:i.sp] {
-				i.heap.Release(value)
-			}
-			i.heap.Inc(0, 1)
-			co.value = types.BoxedNull
-		}
-		co.done = true
-		co.running = false
-		co.image = co.image[:0]
-		co.upvals = nil
-		co.ref = 0
-		co.release = false
-		i.stack[f.bp] = types.BoxRef(coAddr)
-		f.upvals = nil
-		f.coro = 0
-		i.leave(f, f.bp+1)
-		return
-	}
 	if sweep {
 		for _, value := range i.stack[f.bp : i.sp-f.returns] {
 			i.heap.Release(value)
@@ -1230,6 +1181,9 @@ func (i *Interpreter) leave(f *frame, sp int) {
 	f.code = nil
 	i.fp--
 	i.fr = &i.frames[i.fp-1]
+	if n := len(i.prompts); n > 0 && i.prompts[n-1].fp >= i.fp {
+		i.finish()
+	}
 }
 
 // encoder and decoder hand out the interpreter's own scratch, reset for one
@@ -1369,7 +1323,6 @@ func (i *Interpreter) load(constants []types.Value) {
 			i.fit(addr + 1)
 			i.instrs[addr] = fn.Code
 			i.handlers[addr] = fn.Handlers
-			i.coros[addr] = instr.Contains(fn.Code, instr.YIELD)
 		}
 	}
 
@@ -1395,7 +1348,6 @@ func (i *Interpreter) load(constants []types.Value) {
 func (i *Interpreter) fit(n int) {
 	i.instrs = slices.Grow(i.instrs, max(n-len(i.instrs), 0))[:max(n, len(i.instrs))]
 	i.handlers = slices.Grow(i.handlers, max(n-len(i.handlers), 0))[:max(n, len(i.handlers))]
-	i.coros = slices.Grow(i.coros, max(n-len(i.coros), 0))[:max(n, len(i.coros))]
 }
 
 // seed restores each global from its declaration rather than its previous value.
@@ -1426,12 +1378,6 @@ func (i *Interpreter) bind(addr int, fn *types.Function, dynamic bool) {
 	if addr >= len(i.handlers) {
 		i.handlers = append(i.handlers, make([][]instr.Handler, n-len(i.handlers))...)
 	}
-	if addr >= len(i.coros) {
-		i.coros = append(i.coros, make([]bool, n-len(i.coros))...)
-	}
-	if dynamic {
-		i.coros[addr] = instr.Contains(fn.Code, instr.YIELD)
-	}
 	i.instrs[addr] = fn.Code
 	i.handlers[addr] = fn.Handlers
 	i.code[addr], i.traps[addr] = i.compile(fn, i.tick == 1)
@@ -1451,7 +1397,6 @@ func (i *Interpreter) compile(fn *types.Function, exact bool) ([]func(*Interpret
 		types:       i.types,
 		constants:   i.constants,
 		heap:        &i.heap,
-		coros:       i.coros,
 		globals:     i.globalDecls(),
 		globalTypes: i.globalTypes,
 		exact:       exact,
@@ -1604,6 +1549,418 @@ func (i *Interpreter) newArrayDefault(typ *types.ArrayType, size types.Boxed) ty
 	default:
 		return types.NewArray(&i.heap, typ, int(n))
 	}
+}
+
+// contNew replaces the callee on top of the stack with a fresh continuation
+// that takes the callee's reference. A host callee becomes a body that runs it
+// once.
+func (i *Interpreter) contNew() {
+	ref := i.stack[i.sp-1]
+	if ref.Kind() != types.KindRef {
+		panic(ErrTypeMismatch)
+	}
+	c := &Continuation{held: ref.Ref()}
+	switch fn := i.heap.At(ref.Ref()).(type) {
+	case *types.Function:
+		c.Typ = fn.Typ
+	case *types.Closure:
+		c.Typ = fn.Typ
+	case *HostFunction:
+		c.Typ = fn.Typ
+		c.Fn = func(i *Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+			results = slices.Grow(results, len(fn.Typ.Returns))[:len(fn.Typ.Returns)]
+			clear(results)
+			return results, nil, fn.Fn(i, params, results)
+		}
+	default:
+		panic(ErrTypeMismatch)
+	}
+	i.stack[i.sp-1] = types.BoxRef(i.heap.Add(c))
+}
+
+// iter replaces the container on top of the stack with a walker over it, a
+// continuation that takes the container's reference and suspends with the tag
+// at idx once per element of the family op names: a map's entries in
+// insertion order, a host map's from a snapshot copy; an array's elements,
+// reading the length at every step so an element appended during the walk is
+// walked too; a string's runes.
+func (i *Interpreter) iter(op instr.Opcode, idx int) {
+	if i.sp == 0 {
+		panic(ErrStackUnderflow)
+	}
+	ref, tag := i.stack[i.sp-1], i.tags[idx]
+	if ref.Kind() != types.KindRef || i.heap.At(ref.Ref()) == nil || len(tag.Type.Returns) != 0 {
+		panic(ErrTypeMismatch)
+	}
+	addr, pair := ref.Ref(), len(tag.Type.Params) == 2
+	var fn func(i *Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error)
+	switch v := i.heap.At(addr); op {
+	case instr.MAP_ITER:
+		typ, ok := v.Type().(*types.MapType)
+		if !ok || !accepts(tag, []types.Type{typ.Key}, []types.Type{typ.Key, typ.Elem}) {
+			panic(ErrTypeMismatch)
+		}
+		m, ok := v.(*types.Map)
+		if !ok {
+			host, ok := v.(*HostMap)
+			if !ok {
+				panic(ErrTypeMismatch)
+			}
+			copied, err := host.Map(i)
+			if err != nil {
+				panic(err)
+			}
+			held := i.heap.Add(copied)
+			i.stack[i.sp-1] = types.BoxRef(held)
+			i.heap.Dec(addr)
+			addr, m = held, copied
+		}
+		it := types.NewMapIterator(m)
+		fn = func(i *Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+			if !it.Next() {
+				return results, nil, nil
+			}
+			// A borrowed key word is retained; a wide i64 comes back as a fresh cell.
+			key, ok := it.Current().(types.Boxed)
+			if ok {
+				i.heap.Retain(key)
+			} else {
+				key = i.box(it.Current())
+			}
+			results = append(results, key)
+			if pair {
+				value := it.Value()
+				i.heap.Retain(value)
+				results = append(results, value)
+			}
+			return results, tag, nil
+		}
+	case instr.ARRAY_ITER:
+		typ, ok := v.Type().(*types.ArrayType)
+		if !ok || !accepts(tag, []types.Type{typ.Elem}, []types.Type{types.TypeI32(), typ.Elem}) {
+			panic(ErrTypeMismatch)
+		}
+		pos := 0
+		fn = func(i *Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+			if pos >= length(i.heap.At(addr)) {
+				return results, nil, nil
+			}
+			elem := i.arrayGet(addr, pos)
+			if pair {
+				results = append(results, types.BoxI32(int32(pos)))
+			}
+			pos++
+			return append(results, elem), tag, nil
+		}
+	default:
+		text, ok := v.(types.String)
+		if !ok || !accepts(tag, []types.Type{types.TypeI32()}, []types.Type{types.TypeString()}) {
+			panic(ErrTypeMismatch)
+		}
+		wide := tag.Type.Params[0].Kind() == types.KindI32
+		it := types.NewStringIterator(text)
+		fn = func(i *Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+			if !it.Next() {
+				return results, nil, nil
+			}
+			r := it.Current().(types.I32)
+			if wide {
+				return append(results, types.BoxI32(int32(r))), tag, nil
+			}
+			return append(results, types.BoxRef(i.heap.Add(types.String(string(rune(r)))))), tag, nil
+		}
+	}
+	i.stack[i.sp-1] = types.BoxRef(i.heap.Add(&Continuation{Typ: walked, Fn: fn, held: addr}))
+}
+
+// resume runs the continuation on top of the operand stack, [args... cont] or
+// [exn cont] when throw, under cl; a nil cl is the host root. It returns with
+// the continuation running above the resumer, finished, or suspended to cl.
+// Resuming a body in Fn or a fresh one by throw ends it and throws at the
+// resumer.
+func (i *Interpreter) resume(cl *clause, throw bool) {
+	if i.sp == 0 {
+		panic(ErrStackUnderflow)
+	}
+	box := i.stack[i.sp-1]
+	if box.Kind() != types.KindRef {
+		panic(ErrTypeMismatch)
+	}
+	addr := box.Ref()
+	c, ok := i.heap.At(addr).(*Continuation)
+	if !ok {
+		panic(ErrTypeMismatch)
+	}
+	n := 1
+	switch {
+	case c.state == consumed:
+		panic(ErrContinuationConsumed)
+	case c.state == running:
+		panic(ErrContinuationRunning)
+	case throw:
+	case c.state == fresh:
+		n = len(c.Typ.Params)
+	default:
+		n = len(c.tag.Type.Returns)
+	}
+	if i.sp < n+1 {
+		panic(ErrStackUnderflow)
+	}
+	base := i.sp - 1 - n
+	if cl == nil && base != i.fr.bp {
+		panic(ErrTypeMismatch)
+	}
+	width := 1
+	if cl != nil {
+		width = cl.width
+	}
+
+	switch {
+	case throw && (c.Fn != nil || c.state == fresh):
+		exc := i.stack[base]
+		c.consume(&i.heap)
+		i.heap.Dec(addr)
+		i.sp = base
+		i.raise(exc)
+	case c.Fn != nil:
+		i.prompts = append(i.prompts, prompt{fp: i.fp, sp: base, cont: addr, clause: cl})
+		i.sp--
+		i.call(c, n, width)
+	case c.state == fresh:
+		i.start(c, cl, addr, base, n, width)
+	default:
+		i.restore(c, cl, addr, base, n, width, throw)
+	}
+}
+
+// start enters the callee of a fresh guest continuation with the n values at
+// base as its arguments.
+func (i *Interpreter) start(c *Continuation, cl *clause, addr, base, n, width int) {
+	code, upvals := c.held, []types.Boxed(nil)
+	if closure, ok := i.heap.At(c.held).(*types.Closure); ok {
+		code, upvals = int(closure.Fn), closure.Upvals
+	}
+	locals := len(i.zeros[code])
+	switch {
+	case i.fp == len(i.frames):
+		panic(ErrFrameOverflow)
+	case base+n+locals > len(i.stack):
+		panic(ErrStackOverflow)
+	}
+	copy(i.stack[base+n:base+n+locals], i.zeros[code])
+	i.prompts = append(i.prompts, prompt{fp: i.fp, sp: base, cont: addr, clause: cl})
+	i.fr.ip += width
+	f := &i.frames[i.fp]
+	*f = frame{addr: code, returns: len(c.Typ.Returns), code: i.code[code], upvals: upvals, ref: c.held, release: true, bp: base}
+	c.state, c.held = running, 0
+	i.sp = base + n + locals
+	i.fp++
+	i.fr = f
+}
+
+// restore re-enters the frames of a suspended guest continuation. The n values
+// at base are delivered as the results of its pending suspend, or, when throw,
+// the one value is thrown at it. When the suspension came from a body in Fn,
+// the innermost captured prompt, that body takes them at its resumer's RESUME
+// instead.
+func (i *Interpreter) restore(c *Continuation, cl *clause, addr, base, n, width int, throw bool) {
+	size, count := len(c.stack), len(c.frames)
+	delivered := n
+	if throw {
+		delivered = 0
+	}
+	switch {
+	case i.fp+count > len(i.frames):
+		panic(ErrFrameOverflow)
+	case base+size+delivered > len(i.stack):
+		panic(ErrStackOverflow)
+	}
+	exc := i.stack[base]
+	copy(i.stack[base+size:base+size+delivered], i.stack[base:base+delivered])
+	copy(i.stack[base:], c.stack)
+	i.fr.ip += width
+	i.prompts = append(i.prompts, prompt{fp: i.fp, sp: base, cont: addr, clause: cl})
+	for _, p := range c.prompts {
+		p.fp += i.fp
+		p.sp += base
+		i.prompts = append(i.prompts, p)
+	}
+	for idx, f := range c.frames {
+		f.bp += base
+		i.frames[i.fp+idx] = f
+	}
+	i.fp += count
+	i.fr = &i.frames[i.fp-1]
+	i.sp = base + size + delivered
+	c.frames, c.stack, c.prompts = c.frames[:0], c.stack[:0], c.prompts[:0]
+	c.state = running
+	if p := i.prompts[len(i.prompts)-1]; p.fp == i.fp {
+		i.fr.ip -= p.clause.width
+		if throw {
+			i.finish()
+			i.raise(exc)
+			return
+		}
+		i.call(i.heap.At(p.cont).(*Continuation), n, p.clause.width)
+		return
+	}
+	if throw {
+		i.fr.ip--
+		i.raise(exc)
+	}
+}
+
+// call runs the Fn of c, whose prompt is the innermost and above every frame,
+// over the n values at the prompt's sp, with the resumer at its RESUME of
+// width. A return falls through the RESUME, a suspension suspends from the
+// prompt, and an error, a panic, or a count of values the type or tag does not
+// take ends c and raises at the RESUME; a panic leaves the scratch to grow
+// again, since restoring it would put a defer on every resume.
+func (i *Interpreter) call(c *Continuation, n, width int) {
+	p := i.prompts[len(i.prompts)-1]
+	scratch := i.scratch[:0]
+	i.scratch = nil
+	c.state = running
+	i.hosts++
+	values, tag, err := c.Fn(i, i.stack[p.sp:p.sp+n:p.sp+n], scratch)
+	i.hosts--
+	i.scratch = values[:0]
+	want := len(c.Typ.Returns)
+	if tag != nil {
+		want = len(tag.Type.Params)
+	}
+	switch {
+	case err != nil:
+	case len(values) != want:
+		err = ErrTypeMismatch
+	case p.sp+len(values)+1 > len(i.stack):
+		err = ErrStackOverflow
+	}
+	if err != nil {
+		for _, v := range values {
+			i.heap.Release(v)
+		}
+		i.finish()
+		panic(err)
+	}
+	for _, arg := range i.stack[p.sp : p.sp+n] {
+		i.heap.Release(arg)
+	}
+	copy(i.stack[p.sp:], values)
+	i.sp = p.sp + len(values)
+	if tag != nil {
+		i.suspend(tag, width)
+		return
+	}
+	i.finish()
+	i.fr.ip += width
+}
+
+// suspend suspends with tag the running frame at an instruction of width, its
+// params on top of the stack, or, when the innermost prompt lies above every
+// frame, the body in Fn that prompt marks, at its resumer's RESUME. It
+// captures the frames, stack, and prompts above the innermost prompt that
+// takes tag, a body in Fn staying the innermost, and delivers the params and
+// the continuation, under the same reference unless another one is left, to
+// that prompt's clause. Nothing changes before the search and the new
+// handle's allocation succeed: a failure ends a body in Fn and raises at the
+// instruction. A host call's floor pins the prompts below it; a native
+// activation's floor escapes, so that engine.reenter searches again once it
+// has materialized the frames below.
+func (i *Interpreter) suspend(tag *types.Tag, width int) {
+	n := len(tag.Type.Params)
+	if i.sp < n {
+		panic(ErrStackUnderflow)
+	}
+	k, at := len(i.prompts)-1, 0
+	for ; k >= 0; k-- {
+		p := &i.prompts[k]
+		if p.fp < i.floor {
+			// A host call stands on a synthetic frame; a native activation's
+			// stand-in runs its function.
+			if i.frames[i.floor-1].addr != synthetic {
+				panic(escape{err: ErrUnhandledTag, retry: func() { i.suspend(tag, width) }})
+			}
+			k = -1
+			break
+		}
+		if p.clause == nil {
+			break
+		}
+		if at = p.clause.find(i, tag); at >= 0 {
+			break
+		}
+	}
+	var (
+		err  error
+		next *Continuation
+		ref  int
+	)
+	switch {
+	case k < 0:
+		err = ErrUnhandledTag
+	case i.prompts[k].sp+n+1 > len(i.stack):
+		err = ErrStackOverflow
+	default:
+		ref = i.prompts[k].cont
+		if i.heap.Count(ref) > 1 {
+			next = &Continuation{}
+			if !completes(func() { ref = i.heap.Add(next) }) {
+				err = ErrHeapExhausted
+			}
+		}
+	}
+	if err != nil {
+		i.finish()
+		panic(err)
+	}
+	i.fr.ip += width
+
+	p := i.prompts[k]
+	c := i.heap.At(p.cont).(*Continuation)
+	end := i.sp - n
+	c.frames = append(c.frames[:0], i.frames[p.fp:i.fp]...)
+	for idx := range c.frames {
+		c.frames[idx].bp -= p.sp
+	}
+	c.stack = append(c.stack[:0], i.stack[p.sp:end]...)
+	c.prompts = append(c.prompts[:0], i.prompts[k+1:]...)
+	for idx := range c.prompts {
+		c.prompts[idx].fp -= p.fp
+		c.prompts[idx].sp -= p.sp
+	}
+	for idx := p.fp; idx < i.fp; idx++ {
+		i.frames[idx] = frame{}
+	}
+	copy(i.stack[p.sp:], i.stack[end:i.sp])
+	clear(i.stack[p.sp+n : i.sp])
+	i.prompts = i.prompts[:k]
+	i.fp = p.fp
+	i.fr = &i.frames[i.fp-1]
+	i.sp = p.sp + n
+
+	c.state, c.tag = suspended, tag
+	if next != nil {
+		*next = Continuation{Typ: c.Typ, Fn: c.Fn, held: c.held, tag: tag, frames: c.frames, stack: c.stack, prompts: c.prompts, state: suspended}
+		c.frames, c.stack, c.prompts, c.held, c.state = nil, nil, nil, 0, consumed
+		i.heap.Dec(p.cont)
+	}
+	i.stack[i.sp] = types.BoxRef(ref)
+	i.sp++
+	if p.clause == nil {
+		i.suspended = tag
+		return
+	}
+	i.fr.ip += p.clause.offsets[at]
+}
+
+// raise throws exc at the running frame as THROW does.
+func (i *Interpreter) raise(exc types.Boxed) {
+	if fp, h, ok := i.handler(); ok {
+		i.land(fp, h, exc)
+		return
+	}
+	panic(escape{err: i.uncaught(exc), retry: func() { i.raise(exc) }})
 }
 
 // arrayGet is the generic ARRAY_GET path for all container representations.
@@ -1832,6 +2189,7 @@ func (i *Interpreter) land(fp int, h instr.Handler, exc types.Boxed) {
 		i.discard(&i.frames[i.fp-1])
 		i.fp--
 	}
+	i.finish()
 	f := &i.frames[fp-1]
 	base := f.bp + h.Depth
 	for s := i.sp - 1; s >= base; s-- {
@@ -1843,25 +2201,27 @@ func (i *Interpreter) land(fp int, h instr.Handler, exc types.Boxed) {
 	i.fr = f
 }
 
-// discard releases an unwound frame's activation: its function reference and any
-// in-flight coroutine handle, finishing that coroutine with a null value as a
-// return without results would. Operand slots are released by land in one sweep.
+// discard releases an unwound frame's function reference. Operand slots are
+// released by land in one sweep, and the continuations the frames ran by
+// finish once the unwinding stops.
 func (i *Interpreter) discard(f *frame) {
 	if f.release {
 		i.heap.Dec(f.ref)
 	}
-	if f.coro != 0 {
-		if co, ok := i.heap.At(f.coro).(*coroutine); ok {
-			i.heap.Inc(0, 1)
-			co.value = types.BoxedNull
-			co.done = true
-			co.running = false
-		}
-		i.heap.Dec(f.coro)
-	}
 	f.code = nil
 	f.upvals = nil
-	f.coro = 0
+}
+
+// finish ends every continuation whose prompt is at or above the frame count:
+// those whose frames left by returning or unwinding, and a body in Fn that
+// failed. It consumes each and releases the reference its prompt owned.
+func (i *Interpreter) finish() {
+	for k := len(i.prompts) - 1; k >= 0 && i.prompts[k].fp >= i.fp; k-- {
+		cont := i.prompts[k].cont
+		i.prompts = i.prompts[:k]
+		i.heap.At(cont).(*Continuation).consume(&i.heap)
+		i.heap.Dec(cont)
+	}
 }
 
 // locate moves the running frame's ip to the instruction a trap names, which a
@@ -2137,7 +2497,6 @@ func (i *Interpreter) remove(addr int) {
 	i.traps[addr] = nil
 	i.zeros[addr] = nil
 	i.handlers[addr] = nil
-	i.coros[addr] = false
 	delete(i.dynamic, addr)
 }
 
@@ -2165,6 +2524,46 @@ func deref[T types.Value](i *Interpreter, val types.Boxed) T {
 		panic(ErrTypeMismatch)
 	}
 	return v
+}
+
+// accepts reports whether the params of tag match one of the shapes.
+func accepts(tag *types.Tag, shapes ...[]types.Type) bool {
+	for _, shape := range shapes {
+		if len(shape) != len(tag.Type.Params) {
+			continue
+		}
+		match := true
+		for idx, want := range tag.Type.Params {
+			match = match && want.Cast(shape[idx])
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+// length is the number of elements of the array value, arrayGet's bound.
+func length(v types.Value) int {
+	switch v := v.(type) {
+	case types.TypedArray[bool]:
+		return len(v)
+	case types.TypedArray[int8]:
+		return len(v)
+	case types.TypedArray[int32]:
+		return len(v)
+	case types.TypedArray[int64]:
+		return len(v)
+	case types.TypedArray[float32]:
+		return len(v)
+	case types.TypedArray[float64]:
+		return len(v)
+	case *types.Array:
+		return v.Len()
+	case *HostArray:
+		return v.Len()
+	}
+	panic(ErrTypeMismatch)
 }
 
 // cut is a copy of the elements start through end of array.

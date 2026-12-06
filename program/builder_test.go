@@ -62,6 +62,28 @@ func TestBuilder_BrTable(t *testing.T) {
 	require.NoError(t, program.Verify(prog))
 }
 
+func TestBuilder_Resume(t *testing.T) {
+	b := program.NewBuilder()
+	yield := b.Label()
+	tag := b.Tag(&types.Tag{Type: &types.FunctionType{}})
+	require.Same(t, b, b.Resume([]uint64{uint64(tag)}, yield))
+	prog, err := b.Emit(instr.RETURN).Bind(yield).Emit(instr.RETURN).Build()
+	require.NoError(t, err)
+	require.Equal(t, []instr.Instruction{
+		instr.MustNew(instr.RESUME, 1, 0, 1, 1),
+		instr.MustNew(instr.RETURN),
+		instr.MustNew(instr.RETURN),
+	}, instr.Unmarshal(prog.Code))
+}
+
+func TestBuilder_ResumeThrow(t *testing.T) {
+	b := program.NewBuilder()
+	require.Same(t, b, b.ResumeThrow(nil))
+	prog, err := b.Build()
+	require.NoError(t, err)
+	require.Equal(t, []instr.Instruction{instr.MustNew(instr.RESUME_THROW, 0, 0)}, instr.Unmarshal(prog.Code))
+}
+
 func TestBuilder_Try(t *testing.T) {
 	b := program.NewBuilder()
 	start, end, catch := b.Label(), b.Label(), b.Label()
@@ -209,6 +231,32 @@ func TestBuilder_Build(t *testing.T) {
 	t.Run("foreign label", func(t *testing.T) {
 		_, err := program.NewBuilder().Br(program.NewBuilder().Label()).Build()
 		require.ErrorIs(t, err, instr.ErrForeignLabel)
+	})
+}
+
+func TestBuilder_Tag(t *testing.T) {
+	t.Run("dedupes by pointer", func(t *testing.T) {
+		b := program.NewBuilder()
+		a := &types.Tag{Name: "a", Type: &types.FunctionType{}}
+		twin := &types.Tag{Name: "a", Type: &types.FunctionType{}}
+
+		require.Equal(t, 0, b.Tag(a))
+		require.Equal(t, 1, b.Tag(twin))
+		require.Equal(t, 0, b.Tag(a))
+
+		prog, err := b.Build()
+		require.NoError(t, err)
+		require.Len(t, prog.Tags, 2)
+		require.Same(t, a, prog.Tags[0])
+		require.Same(t, twin, prog.Tags[1])
+	})
+
+	t.Run("rejects nil", func(t *testing.T) {
+		b := program.NewBuilder()
+		require.Equal(t, -1, b.Tag(nil))
+
+		_, err := b.Build()
+		require.ErrorIs(t, err, program.ErrNilValue)
 	})
 }
 

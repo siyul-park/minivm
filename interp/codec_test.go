@@ -1651,14 +1651,25 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		require.Equal(t, int32(5), got)
 	})
 
-	t.Run("VM function binds an any parameter to a coroutine handle", func(t *testing.T) {
-		gen := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).Append(
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.YIELD), instr.MustNew(instr.DROP),
-			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.YIELD), instr.MustNew(instr.DROP),
+	t.Run("VM function binds an any parameter to a continuation handle", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
+		gen := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.DROP),
+			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.DROP),
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.RETURN)).MustBuild()
-		next := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}).Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RESUME),
-			instr.MustNew(instr.CORO_VALUE), instr.MustNew(instr.RETURN)).MustBuild()
+		maker := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).Append(
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RETURN)).MustBuild()
+		nb := instr.NewBuilder()
+		first, second := nb.Label(), nb.Label()
+		nb.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, first).Emit(instr.UNREACHABLE)
+		nb.Bind(first).Emit(instr.I32_CONST, 0).Emit(instr.SWAP).Resume([]uint64{0}, second).Emit(instr.UNREACHABLE)
+		nb.Bind(second).Emit(instr.DROP).Emit(instr.SWAP).Emit(instr.DROP).Emit(instr.RETURN)
+		ncode, err := nb.Assemble()
+		require.NoError(t, err)
+		next := &types.Function{
+			Typ:  &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}},
+			Code: instr.Marshal(ncode),
+		}
 
 		for _, tt := range []struct {
 			name string
@@ -1674,9 +1685,9 @@ func TestRegistry_Unmarshal(t *testing.T) {
 			{"types.Value", func(t *testing.T, i *interp.Interpreter, r *interp.Registry, handle types.Boxed) {
 				var call func(types.Value) (types.Value, error)
 				require.NoError(t, r.Unmarshal(i, next, &call))
-				coro, err := i.Load(handle.Ref())
+				cont, err := i.Load(handle.Ref())
 				require.NoError(t, err)
-				got, err := call(coro)
+				got, err := call(cont)
 				require.NoError(t, err)
 				require.Equal(t, types.I32(2), got)
 			}},
@@ -1689,11 +1700,11 @@ func TestRegistry_Unmarshal(t *testing.T) {
 			}},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				i := interp.MustNew(program.New(nil))
+				i := interp.MustNew(program.New(nil, program.WithTags(yield), program.WithConstants(gen, maker)))
 				defer i.Close()
-				fn, err := i.Alloc(gen)
+				fn, err := i.Const(1)
 				require.NoError(t, err)
-				returns, err := i.Invoke(context.Background(), types.BoxRef(fn))
+				returns, err := i.Invoke(context.Background(), fn)
 				require.NoError(t, err)
 				handle := returns[0]
 
@@ -1705,12 +1716,18 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		}
 	})
 
-	t.Run("iter.Seq yields each value a coroutine or iterator produces", func(t *testing.T) {
-		gen := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).Append(
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.YIELD), instr.MustNew(instr.DROP),
-			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.YIELD), instr.MustNew(instr.DROP),
-			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.YIELD), instr.MustNew(instr.DROP),
-			instr.MustNew(instr.I32_CONST, 99), instr.MustNew(instr.RETURN)).MustBuild()
+	t.Run("iter.Seq yields each value a continuation produces", func(t *testing.T) {
+		item := &types.Tag{Name: "item", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		gen := types.NewFunctionBuilder(&types.FunctionType{}).Append(
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SUSPEND, 0),
+			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.SUSPEND, 0),
+			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.SUSPEND, 0),
+			instr.MustNew(instr.RETURN)).MustBuild()
+		maker := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).Append(
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RETURN)).MustBuild()
+		newVM := func(consts ...types.Value) *interp.Interpreter {
+			return interp.MustNew(program.New(nil, program.WithTags(item), program.WithConstants(append([]types.Value{gen, maker}, consts...)...)))
+		}
 		live := func(i *interp.Interpreter) (n int) {
 			for addr := 0; addr < i.HeapLen(); addr++ {
 				if refs, err := i.RefCount(addr); err == nil {
@@ -1721,16 +1738,15 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		}
 		start := func(t *testing.T, i *interp.Interpreter) types.Boxed {
 			t.Helper()
-			fn, err := i.Alloc(gen)
+			fn, err := i.Const(1)
 			require.NoError(t, err)
-			returns, err := i.Invoke(context.Background(), types.BoxRef(fn))
+			returns, err := i.Invoke(context.Background(), fn)
 			require.NoError(t, err)
-			require.NoError(t, i.Release(fn))
 			return returns[0]
 		}
 
-		t.Run("coroutine", func(t *testing.T) {
-			i := interp.MustNew(program.New(nil))
+		t.Run("guest continuation", func(t *testing.T) {
+			i := newVM()
 			defer i.Close()
 			before := live(i)
 			handle := start(t, i)
@@ -1738,16 +1754,13 @@ func TestRegistry_Unmarshal(t *testing.T) {
 			var seq iter.Seq[int32]
 			require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
 			require.Equal(t, []int32{1, 2, 3}, slices.Collect(seq))
-			count, err := i.RefCount(handle.Ref())
-			require.NoError(t, err)
-			require.Equal(t, 1, count)
 			require.NoError(t, i.Release(handle.Ref()))
 			require.Equal(t, before, live(i))
 		})
 
-		t.Run("string iterator", func(t *testing.T) {
-			i := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.STRING_ITER)},
-				program.WithConstants(types.String("Hi"))))
+		t.Run("string walker", func(t *testing.T) {
+			i := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.STRING_ITER, 0)},
+				program.WithTags(item), program.WithConstants(types.String("Hi"))))
 			defer i.Close()
 			require.NoError(t, i.Run(context.Background()))
 			handle, err := i.PopBoxed()
@@ -1758,11 +1771,11 @@ func TestRegistry_Unmarshal(t *testing.T) {
 			require.Equal(t, []int32{72, 105}, slices.Collect(seq))
 		})
 
-		t.Run("map iterator", func(t *testing.T) {
+		t.Run("map walker", func(t *testing.T) {
 			i := interp.MustNew(program.New([]instr.Instruction{
 				instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20),
-				instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.MAP_ITER),
-			}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))))
+				instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.MAP_ITER, 0),
+			}, program.WithTags(item), program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))))
 			defer i.Close()
 			require.NoError(t, i.Run(context.Background()))
 			handle, err := i.PopBoxed()
@@ -1773,8 +1786,8 @@ func TestRegistry_Unmarshal(t *testing.T) {
 			require.Equal(t, []int32{1, 2}, slices.Collect(seq))
 		})
 
-		t.Run("stops resuming once the loop breaks", func(t *testing.T) {
-			i := interp.MustNew(program.New(nil))
+		t.Run("takes the first resume from the handle and the rest from the latest continuation", func(t *testing.T) {
+			i := newVM()
 			defer i.Close()
 			handle := start(t, i)
 
@@ -1784,14 +1797,17 @@ func TestRegistry_Unmarshal(t *testing.T) {
 				require.Equal(t, int32(1), v)
 				break
 			}
-			value, done, err := i.Resume(context.Background(), handle, types.BoxI32(0))
-			require.NoError(t, err)
-			require.False(t, done)
-			require.Equal(t, types.BoxI32(2), value)
+			i.Heap().Retain(handle)
+			_, _, err := i.Resume(context.Background(), handle)
+			require.ErrorIs(t, err, interp.ErrContinuationConsumed)
+			require.Panics(t, func() {
+				for range seq {
+				}
+			}, "a second range finds the continuation consumed")
 		})
 
 		t.Run("panics with the decode error", func(t *testing.T) {
-			i := interp.MustNew(program.New(nil))
+			i := newVM()
 			defer i.Close()
 			handle := start(t, i)
 
@@ -1803,7 +1819,28 @@ func TestRegistry_Unmarshal(t *testing.T) {
 			})
 		})
 
-		t.Run("refuses a value that is not a coroutine or iterator", func(t *testing.T) {
+		t.Run("panics when a later suspension carries another tag", func(t *testing.T) {
+			other := &types.Tag{Name: "other", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+			mixed := types.NewFunctionBuilder(&types.FunctionType{}).Append(
+				instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SUSPEND, 0),
+				instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.SUSPEND, 1),
+				instr.MustNew(instr.RETURN)).MustBuild()
+			i := interp.MustNew(program.New(nil, program.WithTags(item, other), program.WithConstants(mixed, maker)))
+			defer i.Close()
+			handle := start(t, i)
+
+			var seq iter.Seq[int32]
+			require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
+			var got []int32
+			require.Panics(t, func() {
+				for v := range seq {
+					got = append(got, v)
+				}
+			})
+			require.Equal(t, []int32{1}, got)
+		})
+
+		t.Run("refuses a value that is not a continuation", func(t *testing.T) {
 			i := interp.MustNew(program.New(nil))
 			defer i.Close()
 			text, err := i.Alloc(types.String("hi"))
@@ -1832,8 +1869,8 @@ func TestRegistry_Unmarshal(t *testing.T) {
 					return nil
 				})
 			i := interp.MustNew(program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
-			}, program.WithConstants(gen, host)))
+				instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL),
+			}, program.WithTags(item), program.WithConstants(gen, maker, host)))
 			defer i.Close()
 
 			require.NoError(t, i.Run(context.Background()))
@@ -1843,9 +1880,9 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		})
 
 		t.Run("stops when the context of the Run it is looped in is canceled", func(t *testing.T) {
-			fb := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}})
+			fb := types.NewFunctionBuilder(&types.FunctionType{})
 			loop := fb.Label()
-			fb.Bind(loop).Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.YIELD), instr.MustNew(instr.DROP)).Br(loop)
+			fb.Bind(loop).Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SUSPEND, 0)).Br(loop)
 			forever := fb.MustBuild()
 
 			ctx, cancel := context.WithCancel(context.Background())
@@ -1870,19 +1907,19 @@ func TestRegistry_Unmarshal(t *testing.T) {
 					return nil
 				})
 			i := interp.MustNew(program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
-			}, program.WithConstants(forever, host)), interp.WithTick(1))
+				instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL),
+			}, program.WithTags(item), program.WithConstants(forever, maker, host)), interp.WithTick(1))
 			defer i.Close()
 
 			require.ErrorIs(t, i.Run(ctx), context.Canceled)
 			require.Less(t, steps, 1000)
 		})
 
-		t.Run("refuses a coroutine that is running before it yields", func(t *testing.T) {
+		t.Run("refuses a continuation that is running", func(t *testing.T) {
 			r := interp.NewRegistry()
 			steps := 0
 			var refused error
-			host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+			host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}},
 				func(vm *interp.Interpreter, params, results []types.Boxed) error {
 					var seq iter.Seq[int32]
 					if err := r.Unmarshal(vm, params[0], &seq); err != nil {
@@ -1894,30 +1931,25 @@ func TestRegistry_Unmarshal(t *testing.T) {
 							steps++
 						}
 					}()
-					results[0] = types.BoxI32(1)
 					return nil
 				})
-			runner := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).Append(
-				instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.YIELD), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
-			i := interp.MustNew(program.New(nil, program.WithConstants(host)))
+			// The body reads its own handle from the global the module stored it in.
+			body := types.NewFunctionBuilder(&types.FunctionType{}).Append(
+				instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
+			i := interp.MustNew(program.New([]instr.Instruction{
+				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.GLOBAL_TEE, 0),
+				instr.MustNew(instr.RESUME, 0, 0),
+			}, program.WithGlobals(types.TypeAny()), program.WithConstants(body, maker, host)))
 			defer i.Close()
-			fn, err := i.Alloc(runner)
-			require.NoError(t, err)
-			returns, err := i.Invoke(context.Background(), types.BoxRef(fn))
-			require.NoError(t, err)
-			handle := returns[0]
-			_, err = i.Retain(handle.Ref())
-			require.NoError(t, err)
 
-			_, _, err = i.Resume(context.Background(), handle, handle)
-			require.NoError(t, err)
-			require.ErrorIs(t, refused, interp.ErrCoroutineRunning)
+			require.NoError(t, i.Run(context.Background()))
+			require.ErrorIs(t, refused, interp.ErrContinuationRunning)
 			require.Zero(t, steps)
 		})
 
 		t.Run("leaves a user-defined func type a function binding", func(t *testing.T) {
 			type mySeq func(func(int32) bool)
-			i := interp.MustNew(program.New(nil))
+			i := newVM()
 			defer i.Close()
 			handle := start(t, i)
 
@@ -1983,37 +2015,29 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		require.Zero(t, i.Len())
 	})
 
-	t.Run("VM function finishes a coroutine an exception escapes", func(t *testing.T) {
-		gen := types.NewFunctionBuilder(nil).Returns(types.TypeAny()).Append(
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.YIELD), instr.MustNew(instr.DROP),
+	t.Run("host Resume consumes a continuation an exception escapes", func(t *testing.T) {
+		item := &types.Tag{Name: "item", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		gen := types.NewFunctionBuilder(&types.FunctionType{}).Append(
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SUSPEND, 0),
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.THROW)).MustBuild()
-		i := interp.MustNew(program.New(nil, program.WithConstants(gen), program.WithGlobals(types.TypeAny())))
-		r := interp.NewRegistry()
+		i := interp.MustNew(program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.GLOBAL_SET, 0),
+		}, program.WithTags(item), program.WithConstants(gen), program.WithGlobals(types.TypeAny())))
 		defer i.Close()
-		vm := func(typ *types.FunctionType, body ...instr.Instruction) *types.Function {
-			return types.NewFunctionBuilder(typ).Append(body...).MustBuild()
-		}
+		require.NoError(t, i.Run(context.Background()))
 
-		var start, step func() error
-		var done func() (bool, error)
-		require.NoError(t, r.Unmarshal(i, vm(&types.FunctionType{},
-			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.GLOBAL_SET, 0), instr.MustNew(instr.RETURN)), &start))
-		require.NoError(t, r.Unmarshal(i, vm(&types.FunctionType{},
-			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.REF_NULL), instr.MustNew(instr.RESUME), instr.MustNew(instr.DROP), instr.MustNew(instr.RETURN)), &step))
-		require.NoError(t, r.Unmarshal(i, vm(&types.FunctionType{Returns: []types.Type{types.TypeI1()}},
-			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.CORO_DONE), instr.MustNew(instr.RETURN)), &done))
-
-		require.NoError(t, start())
-		require.ErrorIs(t, step(), interp.ErrUncaughtException)
 		handle, err := i.Global(0)
 		require.NoError(t, err)
-		count, err := i.RefCount(handle.Ref())
+		i.Heap().Retain(handle)
+		values, tag, err := i.Resume(context.Background(), handle)
 		require.NoError(t, err)
-		require.Equal(t, 1, count, "only the global holds the coroutine once its frame unwinds")
-		finished, err := done()
-		require.NoError(t, err)
-		require.True(t, finished)
-		require.ErrorIs(t, step(), interp.ErrCoroutineDone)
+		require.NotNil(t, tag)
+		require.Len(t, values, 2)
+		i.Heap().Retain(values[1])
+		_, _, err = i.Resume(context.Background(), values[1])
+		require.ErrorIs(t, err, interp.ErrUncaughtException)
+		_, _, err = i.Resume(context.Background(), values[1])
+		require.ErrorIs(t, err, interp.ErrContinuationConsumed)
 	})
 
 	t.Run("VM function canceled context", func(t *testing.T) {
@@ -2153,47 +2177,32 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		}
 	})
 
-	t.Run("VM function resuming a coroutine an exception escapes inside a host function", func(t *testing.T) {
-		gen := types.NewFunctionBuilder(nil).Returns(types.TypeAny()).Append(
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.YIELD), instr.MustNew(instr.DROP),
+	t.Run("host Resume inside a host function consumes a continuation an exception escapes", func(t *testing.T) {
+		item := &types.Tag{Name: "item", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		gen := types.NewFunctionBuilder(&types.FunctionType{}).Append(
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SUSPEND, 0),
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.THROW)).MustBuild()
-		step := types.NewFunctionBuilder(&types.FunctionType{}).Append(
-			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.REF_NULL), instr.MustNew(instr.RESUME), instr.MustNew(instr.DROP), instr.MustNew(instr.RETURN)).MustBuild()
-		done := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI1()}}).Append(
-			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.CORO_DONE), instr.MustNew(instr.RETURN)).MustBuild()
-
-		r := interp.NewRegistry()
-		var stepErr error
-		var finished bool
-		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}},
+		var stepErr, againErr error
+		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}},
 			func(vm *interp.Interpreter, params, results []types.Boxed) error {
-				var stepCall func() error
-				var doneCall func() (bool, error)
-				if err := r.Unmarshal(vm, params[0], &stepCall); err != nil {
+				vm.Heap().Retain(params[0])
+				values, _, err := vm.Resume(context.Background(), params[0])
+				if err != nil {
 					return err
 				}
-				if err := r.Unmarshal(vm, params[1], &doneCall); err != nil {
-					return err
-				}
-				stepErr = stepCall()
-				var err error
-				finished, err = doneCall()
-				return err
+				vm.Heap().Retain(values[1])
+				_, _, stepErr = vm.Resume(context.Background(), values[1])
+				_, _, againErr = vm.Resume(context.Background(), values[1])
+				return nil
 			})
 		i := interp.MustNew(program.New([]instr.Instruction{
-			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.GLOBAL_SET, 0),
-			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.CALL),
-		}, program.WithGlobals(types.TypeAny()), program.WithConstants(gen, step, done, host)))
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+		}, program.WithTags(item), program.WithConstants(gen, host)))
 		defer i.Close()
 
 		require.NoError(t, i.Run(context.Background()))
 		require.ErrorIs(t, stepErr, interp.ErrUncaughtException)
-		require.True(t, finished)
-		handle, err := i.Global(0)
-		require.NoError(t, err)
-		count, err := i.RefCount(handle.Ref())
-		require.NoError(t, err)
-		require.Equal(t, 1, count, "only the global holds the coroutine")
+		require.ErrorIs(t, againErr, interp.ErrContinuationConsumed)
 	})
 
 	t.Run("VM function trap inside a host function reaches the host and the guest", func(t *testing.T) {

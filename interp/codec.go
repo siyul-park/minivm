@@ -600,13 +600,13 @@ func (r *Registry) unmarshalFunc(t reflect.Type, fn *types.FunctionType) Unmarsh
 	}
 }
 
-// unmarshalSeq binds a t of iter.Seq[elem] to the coroutine or iterator val
-// names, which the Go func borrows for as long as the handle lives. It yields
-// the handle's current value while the handle is not done and resumes it only
-// when the loop asks for the next one, as a guest loop of CORO_DONE,
-// CORO_VALUE, and RESUME does, so breaking out leaves the next value to a later
-// Resume. A failed resume or decode panics, since a Seq has no error result to
-// carry it.
+// unmarshalSeq binds a t of iter.Seq[elem] to the continuation val names. The
+// Go func borrows the handle and hands Resume a reference of its own at the
+// first step, then owns the latest continuation and hands it over at each. It
+// resumes the continuation with no arguments: the tag of its first suspension
+// fixes the element tag, which MUST carry one param, and each step yields that
+// param. A return ends the sequence. A second range, another tag, or a failed
+// resume or decode panics, since a Seq has no error result to carry it.
 func (r *Registry) unmarshalSeq(t, elem reflect.Type) UnmarshalerFunc {
 	return func(d *Decoder, val types.Value, p unsafe.Pointer) error {
 		vm := d.interp
@@ -614,12 +614,7 @@ func (r *Registry) unmarshalSeq(t, elem reflect.Type) UnmarshalerFunc {
 		if addr < 0 {
 			addr = vm.owner(loaded)
 		}
-		switch loaded.(type) {
-		case *coroutine, types.Iterator:
-		default:
-			addr = -1
-		}
-		if addr < 0 {
+		if _, ok := loaded.(*Continuation); !ok || addr < 0 {
 			return fmt.Errorf("%w: source=%T target=%s", ErrTypeMismatch, val, t)
 		}
 		handle := types.BoxRef(addr)
@@ -630,30 +625,39 @@ func (r *Registry) unmarshalSeq(t, elem reflect.Type) UnmarshalerFunc {
 			if ctx == nil {
 				ctx = context.Background()
 			}
-			if vm.heap.Alive(addr) {
-				if co, ok := vm.heap.At(addr).(*coroutine); ok && co.running {
-					panic(fmt.Errorf("iter: %w", ErrCoroutineRunning))
-				}
-			}
 			item := reflect.New(elem)
-			value, done, err := vm.drive(ctx, peeks, []types.Boxed{handle})
-			for err == nil && !done {
-				item.Elem().SetZero()
-				err = r.Unmarshal(vm, value, item.Interface())
-				vm.heap.Release(value)
-				if err != nil {
-					break
+			var tag *types.Tag
+			vm.heap.Retain(handle)
+			for current := handle; ; {
+				values, got, err := vm.Resume(ctx, current)
+				if err == nil && got != nil && (tag != nil && got != tag || len(got.Type.Params) != 1) {
+					err = fmt.Errorf("%w: tag %s", ErrTypeMismatch, got)
 				}
-				if !in[0].Call([]reflect.Value{item.Elem()})[0].Bool() {
+				if err != nil {
+					for _, value := range values {
+						vm.heap.Release(value)
+					}
+					panic(fmt.Errorf("iter: %w", err))
+				}
+				if got == nil {
+					for _, value := range values {
+						vm.heap.Release(value)
+					}
 					return nil
 				}
-				value, done, err = vm.Resume(ctx, handle, types.BoxedNull)
+				tag, current = got, values[1]
+				item.Elem().SetZero()
+				err = r.Unmarshal(vm, values[0], item.Interface())
+				vm.heap.Release(values[0])
+				if err != nil {
+					vm.heap.Release(current)
+					panic(fmt.Errorf("iter: %w", err))
+				}
+				if !in[0].Call([]reflect.Value{item.Elem()})[0].Bool() {
+					vm.heap.Release(current)
+					return nil
+				}
 			}
-			if err != nil {
-				panic(fmt.Errorf("iter: %w", err))
-			}
-			vm.heap.Release(value)
-			return nil
 		})
 		reflect.NewAt(t, p).Elem().Set(seq)
 		return nil

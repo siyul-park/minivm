@@ -21,7 +21,7 @@ func vr(n int) asm.VReg { return asm.NewVReg(int32(-1-n), asm.RegTypeInt, asm.Wi
 // TestMachine_Lower's hardcoded 2 for the same reason.
 func retainRows(ref asm.VReg) []asm.Instruction {
 	rows := []asm.Instruction{target.LSRI(target.X16, ref, 49)}
-	rows = append(rows, target.LDI(target.X17, types.Tag(types.KindRef)>>49)...)
+	rows = append(rows, target.LDI(target.X17, types.Mark(types.KindRef)>>49)...)
 	rows = append(rows,
 		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, asm.Label(2)),
 		target.SBFX(target.X17, ref, 0, 32),
@@ -40,7 +40,7 @@ func retainRows(ref asm.VReg) []asm.Instruction {
 // independently.
 func releaseRows(ref asm.VReg) []asm.Instruction {
 	rows := []asm.Instruction{target.LSRI(target.X16, ref, 49)}
-	rows = append(rows, target.LDI(target.X17, types.Tag(types.KindRef)>>49)...)
+	rows = append(rows, target.LDI(target.X17, types.Mark(types.KindRef)>>49)...)
 	rows = append(rows,
 		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, resume),
 		target.SBFX(target.X17, ref, 0, 32),

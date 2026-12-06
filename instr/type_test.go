@@ -41,6 +41,9 @@ func TestTypeOf(t *testing.T) {
 			instr.ARRAY_APPEND: "stops dataflow at its stack-counted arity",
 			instr.MAP_NEW:      "stops dataflow at its stack-counted arity",
 			instr.CLOSURE_NEW:  "stops dataflow at its capture-counted arity",
+			instr.SUSPEND:      "uses the tag's declared params and returns",
+			instr.RESUME:       "uses the continuation's static signature and the clause tags",
+			instr.RESUME_THROW: "uses the continuation's static signature and the clause tags",
 		}
 		for code := 0; code < 256; code++ {
 			op := instr.Opcode(code)
@@ -91,7 +94,7 @@ func TestOpcode_Reads(t *testing.T) {
 		spaces := map[string]instr.Effect{
 			"local": instr.Local, "global": instr.Global, "upval": instr.Upval,
 			"array": instr.Heap, "map": instr.Heap, "struct": instr.Heap,
-			"string": instr.Heap, "error": instr.Heap, "coro": instr.Heap,
+			"string": instr.Heap, "error": instr.Heap, "cont": instr.Heap,
 		}
 		for op := instr.NOP; op <= instr.STRING_ITER; op++ {
 			mnemonic := instr.TypeOf(op).Mnemonic
@@ -113,9 +116,9 @@ func TestOpcode_Writes(t *testing.T) {
 		require.False(t, instr.ARRAY_GET.Writes(instr.Heap))
 	})
 
-	t.Run("enters a frame only where a call does", func(t *testing.T) {
+	t.Run("enters a frame only where a call or resume does", func(t *testing.T) {
 		for op := instr.NOP; op <= instr.STRING_ITER; op++ {
-			want := op == instr.CALL || op == instr.RETURN_CALL
+			want := op == instr.CALL || op == instr.RETURN_CALL || op == instr.RESUME || op == instr.RESUME_THROW
 			require.Equal(t, want, op.Writes(instr.Frame))
 		}
 	})
@@ -125,7 +128,7 @@ func TestOpcode_Writes(t *testing.T) {
 			instr.BR: true, instr.BR_IF: true, instr.BR_TABLE: true,
 			instr.CALL: true, instr.RETURN: true, instr.RETURN_CALL: true,
 			instr.THROW: true, instr.UNREACHABLE: true,
-			instr.YIELD: true, instr.RESUME: true,
+			instr.SUSPEND: true, instr.RESUME: true, instr.RESUME_THROW: true,
 		}
 		for op := instr.NOP; op <= instr.STRING_ITER; op++ {
 			require.Equal(t, leaves[op], op.Writes(instr.Branch))
@@ -165,6 +168,11 @@ func TestOpcode_Traps(t *testing.T) {
 			require.True(t, op.Traps(), instr.TypeOf(op).Mnemonic)
 			require.True(t, op.IsPure(), instr.TypeOf(op).Mnemonic)
 		}
+	})
+
+	t.Run("marks resume and resume_throw, which trap on a consumed, running, or mistyped continuation", func(t *testing.T) {
+		require.True(t, instr.RESUME.Traps())
+		require.True(t, instr.RESUME_THROW.Traps())
 	})
 
 	t.Run("leaves an operation total over its operands unmarked", func(t *testing.T) {
