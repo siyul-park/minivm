@@ -107,7 +107,10 @@ func (w *walker) translate(s span) ssa.Terminator {
 		w.begin(s.end)
 		return ssa.Terminator{Term: ssa.TermJump}
 	}
-	if w.activation.address == 0 {
+	// Only the module's end completes it: a span a trap ends has no
+	// successors either, but its terminator never runs, and a completion
+	// there would claim the module's result count.
+	if w.activation.address == 0 && s.end == len(code) {
 		return w.complete(s.end)
 	}
 	return w.leave(s.end)

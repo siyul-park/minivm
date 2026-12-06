@@ -3815,6 +3815,50 @@ func TestWithThreshold(t *testing.T) {
 		require.ErrorIs(t, run(0), interp.ErrDivideByZero)
 	})
 
+	t.Run("completes module code with the values its end leaves past a trap's span", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// The loop counts local 1 up to 16 over a 7 it never pops, and its
+		// header branches to an UNREACHABLE before the count: the trap's
+		// span, which ends without successors, comes first, and leaves one
+		// value where the module's end leaves two.
+		b := instr.NewBuilder()
+		loop, trap, done := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 7).Br(loop)
+		b.Bind(trap).Emit(instr.UNREACHABLE)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 100).Emit(instr.I32_GT_S).BrIf(trap)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_TEE, 1).Emit(instr.I32_CONST, 16).Emit(instr.I32_EQ).BrIf(done).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithLocals(types.TypeI32(), types.TypeI32()))
+
+		// Module locals are not program semantics (jit-internals.md,
+		// Return): only the values past them are compared.
+		results := func(vm *interp.Interpreter) []types.Boxed {
+			vm.Reset()
+			require.NoError(t, vm.Run(context.Background()))
+			var values []types.Boxed
+			for n := vm.Len() - 3; n >= 0; n-- {
+				v, err := vm.Peek(n)
+				require.NoError(t, err)
+				values = append(values, v)
+			}
+			return values
+		}
+		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer threaded.Close()
+		want := results(threaded)
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		poll(t, func() bool {
+			require.Equal(t, want, results(vm))
+			vm.Flush()
+			return nativeEntries(profiler) > 0
+		})
+		require.Equal(t, want, results(vm))
+	})
+
 	t.Run("runs a call of a leaf callee as threaded does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
