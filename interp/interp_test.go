@@ -10725,6 +10725,179 @@ func TestWithThreshold(t *testing.T) {
 		require.Greater(t, bridges[1], float64(2), "a walk a rehash moves takes the Go step")
 	})
 
+	t.Run("steps a walker in place and in native code after the SSA pass rewrites its loop", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		i32Type, i64Type, strType := types.TypeI32(), types.TypeI64(), types.TypeString()
+		type step func(b *instr.Builder)
+		none := func(*instr.Builder) {}
+		strlen := func(b *instr.Builder) { b.Emit(instr.STRING_LEN) }
+		high := func(b *instr.Builder) { b.Emit(instr.I64_CONST, 40).Emit(instr.I64_SHR_S).Emit(instr.I64_TO_I32) }
+		// A container holds n elements. Constants 1 to 4 are strings; fresh
+		// concatenates two of them, so the container owns the only reference
+		// to it.
+		const n = 16
+		consts := []types.Value{types.String("a"), types.String("bb"), types.String("ccc"), types.String("héyx")}
+		fresh := func(k int) step {
+			return func(b *instr.Builder) {
+				b.Emit(instr.CONST_GET, uint64(1+k%4)).Emit(instr.CONST_GET, uint64(1+k/4%4)).Emit(instr.STRING_CONCAT)
+			}
+		}
+		i32 := func(base int) func(k int) step {
+			return func(k int) step { return func(b *instr.Builder) { b.Emit(instr.I32_CONST, uint64(base*(k+1))) } }
+		}
+		wide := func(k int) step { return func(b *instr.Builder) { b.Emit(instr.I64_CONST, uint64(k+1)<<50) } }
+		pairs := func(key, value func(k int) step) step {
+			return func(b *instr.Builder) {
+				for k := range n {
+					key(k)(b)
+					value(k)(b)
+				}
+				b.Emit(instr.I32_CONST, n).Emit(instr.MAP_NEW, 0)
+			}
+		}
+		elems := func(elem func(k int) step) step {
+			return func(b *instr.Builder) {
+				for k := range n {
+					elem(k)(b)
+				}
+				b.Emit(instr.I32_CONST, n).Emit(instr.ARRAY_NEW, 0)
+			}
+		}
+		text := func(b *instr.Builder) { b.Emit(instr.CONST_GET, 4) }
+		freshMap := types.NewMapType(strType, strType)
+		walks := []struct {
+			name  string
+			iter  instr.Opcode
+			typ   types.Type
+			tag   []types.Type
+			build step
+			conv  []step
+		}{
+			{"i32 map keys", instr.MAP_ITER, types.NewMapType(i32Type, i32Type), []types.Type{i32Type}, pairs(i32(1), i32(10)), []step{none}},
+			{"fresh string map entries", instr.MAP_ITER, freshMap, []types.Type{strType, strType}, pairs(fresh, func(k int) step { return fresh(n - 1 - k) }), []step{strlen, strlen}},
+			{"i32 array entries", instr.ARRAY_ITER, types.NewArrayType(i32Type), []types.Type{i32Type, i32Type}, elems(i32(10)), []step{none, none}},
+			{"wide i64 array elements", instr.ARRAY_ITER, types.NewArrayType(i64Type), []types.Type{i64Type}, elems(wide), []step{high}},
+			{"string runes", instr.STRING_ITER, strType, []types.Type{i32Type}, text, []step{none}},
+			{"string rune strings", instr.STRING_ITER, strType, []types.Type{strType}, text, []step{strlen}},
+		}
+		for _, w := range walks {
+			t.Run(w.name, func(t *testing.T) {
+				// walk sums what each step yields, plus 2*3, which the pass
+				// folds, over the walk of its container.
+				b := instr.NewBuilder()
+				loop, got, done := b.Label(), b.Label(), b.Label()
+				b.Emit(instr.LOCAL_GET, 0).Emit(w.iter, 0)
+				b.Bind(loop).Resume([]uint64{0}, got).Br(done)
+				b.Bind(got)
+				for j := len(w.conv) - 1; j >= 0; j-- {
+					b.Emit(instr.SWAP)
+					w.conv[j](b)
+					b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+				}
+				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 3).Emit(instr.I32_MUL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+				b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+				code, err := b.Assemble()
+				require.NoError(t, err)
+				walk := &types.Function{Typ: &types.FunctionType{Params: []types.Type{w.typ}, Returns: []types.Type{i32Type}}, Locals: []types.Type{i32Type}, Code: instr.Marshal(code)}
+				b = instr.NewBuilder()
+				w.build(b)
+				b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+				code, err = b.Assemble()
+				require.NoError(t, err)
+				tag := &types.Tag{Name: "item", Type: &types.FunctionType{Params: w.tag}}
+				// build is the program over its own copy of walk, which the pass rewrites in place.
+				build := func() *program.Program {
+					copied := *walk
+					opts := []func(*program.Program){program.WithTags(tag), program.WithConstants(append([]types.Value{&copied}, consts...)...)}
+					if w.typ != strType {
+						opts = append(opts, program.WithTypes(w.typ))
+					}
+					return program.New(code, opts...)
+				}
+				prog := build()
+				require.NoError(t, program.Verify(prog))
+				optimized, err := optimize.New(optimize.O3).Optimize(build())
+				require.NoError(t, err)
+				require.NoError(t, program.Verify(optimized))
+				require.NotEqual(t, walk.Code, optimized.Constants[0].(*types.Function).Code, "the pass rewrites the walk")
+
+				// outcome is what one Run leaves: its sum, the heap values
+				// live when the walk ends and once the frame is reset beyond
+				// the program's own, the walker's Fn calls, and the bridge
+				// exits the run took.
+				type outcome struct {
+					sum        types.Value
+					held, live int
+					calls      int
+					bridges    float64
+				}
+				// run measures one Run of prog: threaded at an exact tick,
+				// whose hook wraps the Fn of each continuation it finds,
+				// or, when native, the third Run that entered native code.
+				run := func(prog *program.Program, native bool) outcome {
+					var out outcome
+					wrapped := map[*interp.Continuation]bool{}
+					opts := []interp.Option{interp.WithThreshold(-1), interp.WithTick(1), interp.WithHook(func(vm *interp.Interpreter) error {
+						for addr := 1; addr < vm.HeapLen(); addr++ {
+							value, err := vm.Load(addr)
+							c, ok := value.(*interp.Continuation)
+							if err != nil || !ok || wrapped[c] {
+								continue
+							}
+							wrapped[c] = true
+							body := c.Fn
+							c.Fn = func(vm *interp.Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+								out.calls++
+								return body(vm, params, results)
+							}
+						}
+						return nil
+					})}
+					profiler := prof.New()
+					if native {
+						opts = []interp.Option{interp.WithThreshold(1), interp.WithProfiler(profiler)}
+					}
+					vm := interp.MustNew(prog, opts...)
+					defer vm.Close()
+					base, runs := liveOf(vm), 0
+					poll(t, func() bool {
+						bridges, entries := exitsOf(profiler)["bridge"], nativeEntries(profiler)
+						require.NoError(t, vm.Run(context.Background()))
+						sum, err := vm.Pop()
+						require.NoError(t, err)
+						held := liveOf(vm)
+						vm.Reset()
+						vm.Flush()
+						out.sum, out.held, out.live, out.bridges = sum, held-base, liveOf(vm)-base, exitsOf(profiler)["bridge"]-bridges
+						if native && nativeEntries(profiler) > entries {
+							runs++
+						}
+						return !native || runs == 3
+					})
+					if !native {
+						require.NotEmpty(t, wrapped, "the hook saw the walker")
+					}
+					return out
+				}
+				threaded, rewritten, native := run(prog, false), run(optimized, false), run(optimized, true)
+
+				require.Equal(t, threaded.sum, rewritten.sum, "the rewritten walk yields the same values")
+				require.Equal(t, threaded.sum, native.sum, "native code yields the same values")
+				require.Equal(t, threaded.held, rewritten.held, "the rewritten walk holds the same heap values when it ends")
+				require.Equal(t, threaded.live, rewritten.live, "the rewritten walk leaves the same heap values live")
+				require.Equal(t, threaded.live, native.live, "native code leaves the same heap values live")
+				require.Zero(t, threaded.calls, "the walk steps in place")
+				require.Zero(t, rewritten.calls, "the rewritten walk steps in place")
+				// Building the container bridges once, and its fresh strings
+				// once each; the walk's *.iter and its end bridge, and a
+				// string walk each step.
+				if w.iter != instr.STRING_ITER && w.typ != freshMap {
+					require.Less(t, native.bridges, float64(n), "native code steps the rewritten walk, not bridging each of its %d elements", n)
+				}
+			})
+		}
+	})
+
 	t.Run("invalidates an OSR site whose loop body always bridges", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		const n = 600
@@ -16665,8 +16838,9 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 		// run walks w with mutate once at the first element, with the handle
 		// the stack's only reference, or, when copied, with a second reference
-		// under it at every resume.
-		run := func(t *testing.T, w walk, mutate step, copied bool, threshold int) outcome {
+		// under it at every resume, after the O3 pipeline when optimized. The
+		// pass leaves the walk as it is: the probe reads the walker.
+		run := func(t *testing.T, w walk, mutate step, copied, optimized bool, threshold int) outcome {
 			t.Helper()
 			var out outcome
 			wrapped := false
@@ -16733,6 +16907,11 @@ func TestInterpreter_Run(t *testing.T) {
 			}
 			prog := program.New(code, opts...)
 			require.NoError(t, program.Verify(prog))
+			if optimized {
+				prog, err = optimize.New(optimize.O3).Optimize(prog)
+				require.NoError(t, err)
+				require.NoError(t, program.Verify(prog))
+			}
 			vm := interp.MustNew(prog, interp.WithThreshold(threshold))
 			defer vm.Close()
 			if w.host != nil {
@@ -16753,8 +16932,16 @@ func TestInterpreter_Run(t *testing.T) {
 			for name, m := range w.muts {
 				t.Run(w.name+" "+name, func(t *testing.T) {
 					for _, threshold := range []int{-1, 1} {
-						fast := run(t, w, m.do, false, threshold)
-						slow := run(t, w, m.do, true, threshold)
+						fast := run(t, w, m.do, false, false, threshold)
+						slow := run(t, w, m.do, true, false, threshold)
+						optimized := run(t, w, m.do, false, true, threshold)
+						require.Equal(t, fast.sum, optimized.sum, "the optimized walk yields the same values")
+						require.Equal(t, fast.calls, optimized.calls, "the optimized walk takes the same path")
+						require.Equal(t, fast.liveStart-fast.live, optimized.liveStart-optimized.live, "the optimized walk releases what the walk does")
+						require.Len(t, optimized.refs, len(fast.refs), "the optimized walk takes the same steps")
+						for at := range optimized.refs {
+							require.Equal(t, fast.refs[0] == fast.refs[at], optimized.refs[0] == optimized.refs[at], "step %d keeps or replaces the handle alike", at)
+						}
 						require.Equal(t, types.I32(m.want), fast.sum, "the walk yields the expected sum")
 						require.Equal(t, slow.sum, fast.sum, "both paths yield the same values")
 						require.Equal(t, fast.liveStart-1, fast.live, "the walk leaves only its walker released")

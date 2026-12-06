@@ -17,7 +17,8 @@ type Operation struct {
 	Slot Slot
 	// Const is the value for OpConst: the result type's native word (i1 0/1,
 	// i8/i32/f32 a zero-extended 32-bit lane, i64/f64 the full 64 bits, ref a
-	// types.Boxed word).
+	// types.Boxed word). An OpExec of a *.iter and an OpNext hold the index of
+	// the walker's tag in the program's tag table.
 	Const uint64
 	// Shape is the admitted specialization.
 	Shape Shape

@@ -251,3 +251,9 @@ func invert(code instr.Opcode) (instr.Opcode, bool) {
 	inverse, ok := performers[key{r.op, r.cond.Invert(), r.arg, r.res}]
 	return inverse.code, ok
 }
+
+// iterates reports whether code makes a built-in walker: map.iter,
+// array.iter, or string.iter.
+func iterates(code instr.Opcode) bool {
+	return code == instr.MAP_ITER || code == instr.ARRAY_ITER || code == instr.STRING_ITER
+}

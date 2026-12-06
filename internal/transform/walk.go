@@ -680,6 +680,9 @@ func (w *walker) apply(opcode instr.Opcode, pops, named int, results []fact) {
 	w.stack = w.stack[:len(w.stack)-pops]
 
 	operation := ssa.Operation{Op: ssa.OpExec, Code: opcode, Shape: shape, Args: args, Results: out}
+	if iterates(opcode) {
+		operation.Const = instr.Instruction(w.activation.function.Code[w.ip:]).Operand(0)
+	}
 	if r, ok := models[opcode]; ok {
 		operation.Op, operation.Code, operation.Cond = r.op, 0, r.cond
 		if r.zero {
@@ -903,7 +906,7 @@ func (w *walker) next(inst instr.Instruction) ssa.Terminator {
 	}
 	w.own(n - 1)
 	handle := w.stack[n-1]
-	w.builder.Add(w.block, ssa.Operation{Op: ssa.OpNext, Shape: shape, Args: []ssa.Value{handle.value}, Results: results, State: w.deopt()})
+	w.builder.Add(w.block, ssa.Operation{Op: ssa.OpNext, Const: operands[1+at], Shape: shape, Args: []ssa.Value{handle.value}, Results: results, State: w.deopt()})
 	below := w.stack[:n-1]
 	w.forks = []fork{
 		{succ: at, stack: append(append(slices.Clone(below), elems...), handle)},

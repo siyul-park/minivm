@@ -3073,6 +3073,110 @@ func TestSSAPass_Run(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("rewrites a function that walks a map and keeps its walker steps", func(t *testing.T) {
+		optimized := pass.NewPipeline[*ssa.Function]()
+		for _, p := range transform.O3() {
+			optimized.Add(p)
+		}
+		i32 := types.TypeI32()
+		mapType := types.NewMapType(i32, i32)
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{i32}}}
+		// iterate sums key*(2*3) over the keys of its map.
+		iterate := &types.Function{
+			Typ:    &types.FunctionType{Params: []types.Type{mapType}, Returns: []types.Type{i32}},
+			Locals: []types.Type{i32},
+			Code: assemble(t, func(b *instr.Builder) {
+				loop, got, done := b.Label(), b.Label(), b.Label()
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_ITER, 0)
+				b.Bind(loop).Resume([]uint64{0}, got).Br(done)
+				b.Bind(got).Emit(instr.SWAP).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 3).Emit(instr.I32_MUL).Emit(instr.I32_MUL)
+				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+				b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+			})}
+		root := instr.NewBuilder()
+		for k := range 3 {
+			root.Emit(instr.I32_CONST, uint64(k+1)).Emit(instr.I32_CONST, uint64(10*(k+1)))
+		}
+		root.Emit(instr.I32_CONST, 3).Emit(instr.MAP_NEW, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		code, err := root.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithConstants(iterate), program.WithTypes(mapType), program.WithTags(yield))
+		require.NoError(t, program.Verify(prog))
+		want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+		require.Equal(t, []types.Value{types.I32(36)}, want)
+
+		got := duplicateConstants(prog)
+		_, err = transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+		require.NoError(t, err)
+		require.NoError(t, program.Verify(got))
+		out := got.Constants[0].(*types.Function)
+		var muls int
+		var steps []instr.Instruction
+		instr.ForEach(out.Code, func(_ int, inst instr.Instruction) bool {
+			switch inst.Opcode() {
+			case instr.I32_MUL:
+				muls++
+			case instr.MAP_ITER, instr.RESUME:
+				steps = append(steps, inst)
+			}
+			return true
+		})
+		require.Equal(t, 1, muls, "2*3 folds: %s", instr.Format(out.Code))
+		require.Len(t, steps, 2, instr.Format(out.Code))
+		require.Equal(t, []uint64{0}, steps[0].Operands(), "the walker keeps its tag")
+		require.Equal(t, []uint64{1, 0, 1}, steps[1].Operands()[:3], "the step names the walker's tag in its one clause")
+		for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
+			values, message := executionResult(t, got, opts...)
+			require.Equal(t, wantErr, message)
+			require.Equal(t, want, values, instr.Format(out.Code))
+		}
+	})
+
+	t.Run("declines a function with a continuation operation other than a walker step", func(t *testing.T) {
+		optimized := pass.NewPipeline[*ssa.Function]()
+		for _, p := range transform.O3() {
+			optimized.Add(p)
+		}
+		i32 := types.TypeI32()
+		unit := types.NewContinuationType(&types.FunctionType{})
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{i32}}}
+		// Each body returns 2*3, which a rewrite would fold.
+		for name, tc := range map[string]struct {
+			params []types.Type
+			body   func(b *instr.Builder)
+		}{
+			"a suspend": {nil, func(b *instr.Builder) {
+				b.Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0)
+			}},
+			"a resume of a continuation no walker made": {[]types.Type{unit}, func(b *instr.Builder) {
+				got, done := b.Label(), b.Label()
+				b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, got).Br(done)
+				b.Bind(got).Emit(instr.DROP).Emit(instr.DROP)
+				b.Bind(done)
+			}},
+			"a resume_throw": {[]types.Type{unit}, func(b *instr.Builder) {
+				got, done := b.Label(), b.Label()
+				b.Emit(instr.REF_NULL).Emit(instr.LOCAL_GET, 0).ResumeThrow([]uint64{0}, got).Br(done)
+				b.Bind(got).Emit(instr.DROP).Emit(instr.DROP)
+				b.Bind(done)
+			}},
+		} {
+			fn := &types.Function{
+				Typ: &types.FunctionType{Params: tc.params, Returns: []types.Type{i32}},
+				Code: assemble(t, func(b *instr.Builder) {
+					tc.body(b)
+					b.Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 3).Emit(instr.I32_MUL).Emit(instr.RETURN)
+				})}
+			prog := program.New(nil, program.WithConstants(fn), program.WithTags(yield))
+			require.NoError(t, program.Verify(prog), name)
+
+			got := duplicateConstants(prog)
+			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+			require.NoError(t, err, name)
+			require.Equal(t, fn.Code, got.Constants[0].(*types.Function).Code, name)
+		}
+	})
 }
 
 func (r run[U, R]) Run(m *pass.Manager, unit U) (R, error) {
