@@ -352,7 +352,7 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 		if len(w.stack) == 0 || idx >= len(w.Tags) {
 			return false
 		}
-		made := walk{family: operation, tag: w.Tags[idx]}
+		made := walk{tag: w.Tags[idx]}
 		switch container := w.stack[len(w.stack)-1]; {
 		case operation == instr.MAP_ITER && container.mapType != nil:
 			made.container = container.mapType
@@ -891,8 +891,15 @@ func (w *walker) next(inst instr.Instruction) ssa.Terminator {
 		kinds = append(kinds, out.kind)
 	}
 	var shape ssa.Shape
-	if m, ok := made.container.(*types.MapType); ok && made.family == instr.MAP_ITER && len(kinds) <= 2 && slices.Equal(kinds, []types.Kind{m.KeyKind, m.ElemKind}[:len(kinds)]) {
-		shape = checked(m, 0)
+	switch c := made.container.(type) {
+	case *types.MapType:
+		if len(kinds) <= 2 && slices.Equal(kinds, []types.Kind{c.KeyKind, c.ElemKind}[:len(kinds)]) {
+			shape = checked(c, 0)
+		}
+	case *types.ArrayType:
+		if len(kinds) <= 2 && slices.Equal(kinds, []types.Kind{types.KindI32, c.ElemKind}[2-len(kinds):]) {
+			shape = checked(c, 0)
+		}
 	}
 	w.own(n - 1)
 	handle := w.stack[n-1]

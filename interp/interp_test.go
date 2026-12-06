@@ -10493,7 +10493,7 @@ func TestWithThreshold(t *testing.T) {
 		}
 		strMap, i32Map, i64Map := types.NewMapType(strType, i32Type), types.NewMapType(i32Type, i32Type), types.NewMapType(i64Type, i32Type)
 		textMap := types.NewMapType(strType, strType)
-		i32Array, strArray := types.NewArrayType(i32Type), types.NewArrayType(strType)
+		i32Array, i64Array, strArray := types.NewArrayType(i32Type), types.NewArrayType(i64Type), types.NewArrayType(strType)
 		walks := []struct {
 			name   string
 			iter   instr.Opcode
@@ -10514,6 +10514,8 @@ func TestWithThreshold(t *testing.T) {
 			{"i32 array entries under an append", instr.ARRAY_ITER, i32Array, item(i32Type, i32Type), elems(i32(10), 4), []step{none, none}, appendOne, nil},
 			{"i32 array elements under a delete ahead", instr.ARRAY_ITER, i32Array, item(i32Type), elems(i32(10), 6), []step{none}, removeAt, nil},
 			{"string array elements", instr.ARRAY_ITER, strArray, item(strType), elems(str, 4), []step{strlen}, none, nil},
+			{"fresh string array entries", instr.ARRAY_ITER, strArray, item(i32Type, strType), elems(fresh, 4), []step{none, strlen}, none, nil},
+			{"wide i64 array entries", instr.ARRAY_ITER, i64Array, item(i32Type, i64Type), elems(wide, 4), []step{none, high}, none, nil},
 			{"string runes", instr.STRING_ITER, nil, item(i32Type), func(b *instr.Builder) { b.Emit(instr.CONST_GET, textAt) }, []step{none}, none, nil},
 			{"string rune strings", instr.STRING_ITER, nil, item(strType), func(b *instr.Builder) { b.Emit(instr.CONST_GET, textAt) }, []step{strlen}, none, nil},
 			{"host array elements", instr.ARRAY_ITER, i32Array, item(i32Type), func(b *instr.Builder) { b.Emit(instr.GLOBAL_GET, 0) }, []step{none}, none, []int32{5, 6, 7}},
@@ -10623,7 +10625,7 @@ func TestWithThreshold(t *testing.T) {
 								return true
 							case entered == entries:
 								return false
-							case copied || w.host != nil || w.iter == instr.MAP_ITER:
+							case copied || w.host != nil || w.iter != instr.STRING_ITER:
 								return true
 							}
 							return out.bridges >= float64(yields.(types.I32))
@@ -10647,23 +10649,28 @@ func TestWithThreshold(t *testing.T) {
 		}
 	})
 
-	t.Run("steps a quiet map walk in native code and bridges a walk a rehash moves", func(t *testing.T) {
+	t.Run("steps a quiet map or array walk in native code and bridges a map walk a rehash moves", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		const n = 64
 		i32Type := types.TypeI32()
+		i32Map, i32Array := types.NewMapType(i32Type, i32Type), types.NewArrayType(i32Type)
 		// walk builds a map of keys 0..n-1, sized so building never rehashes,
-		// then sums the keys its walk yields and counts them; a rehashing walk
-		// also inserts key+1000 for every key below 1000, which outgrows the
-		// table during the walk.
-		walk := func(rehash bool) *program.Program {
+		// or an array of elements 0..n-1, then sums the keys or elements its
+		// walk yields and counts them; a rehashing walk also inserts key+1000
+		// for every key below 1000, which outgrows the table during the walk.
+		walk := func(container types.Type, rehash bool) *program.Program {
+			made, set, iter := instr.MAP_NEW_DEFAULT, instr.MAP_SET, instr.MAP_ITER
+			if container == i32Array {
+				made, set, iter = instr.ARRAY_NEW_DEFAULT, instr.ARRAY_SET, instr.ARRAY_ITER
+			}
 			b := instr.NewBuilder()
 			build, walked, loop, got, done, skip := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
-			b.Emit(instr.I32_CONST, n).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 1)
+			b.Emit(instr.I32_CONST, n).Emit(made, 0).Emit(instr.LOCAL_SET, 1)
 			b.Bind(build)
 			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(walked)
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 2).Emit(instr.MAP_SET)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 2).Emit(set)
 			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(build)
-			b.Bind(walked).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_ITER, 0)
+			b.Bind(walked).Emit(instr.LOCAL_GET, 1).Emit(iter, 0)
 			b.Bind(loop).Resume([]uint64{0}, got).Br(done)
 			b.Bind(got)
 			b.Emit(instr.SWAP).Emit(instr.LOCAL_TEE, 4).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
@@ -10677,7 +10684,7 @@ func TestWithThreshold(t *testing.T) {
 			code, err := b.Assemble()
 			require.NoError(t, err)
 			prog := program.New(code, program.WithTags(&types.Tag{Name: "key", Type: &types.FunctionType{Params: []types.Type{i32Type}}}),
-				program.WithTypes(types.NewMapType(i32Type, i32Type)), program.WithLocals(i32Type, types.NewMapType(i32Type, i32Type), i32Type, i32Type, i32Type))
+				program.WithTypes(container), program.WithLocals(i32Type, container, i32Type, i32Type, i32Type))
 			require.NoError(t, program.Verify(prog))
 			return prog
 		}
@@ -10704,14 +10711,18 @@ func TestWithThreshold(t *testing.T) {
 			return bridges, yields
 		}
 
-		bridges, yields := run(walk(false), 8)
-		for i := range bridges {
-			require.Equal(t, int32(n), yields[i])
-			require.LessOrEqual(t, bridges[i], float64(2), "run %d: a quiet walk bridges its map.iter and its end, not its %d elements", i, n)
+		for _, container := range []types.Type{i32Map, i32Array} {
+			bridges, yields := run(walk(container, false), 8)
+			for i := range bridges {
+				require.Equal(t, int32(n), yields[i])
+				require.LessOrEqual(t, bridges[i], float64(2), "%s run %d: a quiet walk bridges its *.iter and its end, not its %d elements", container, i, n)
+			}
 		}
-		bridges, yields = run(walk(true), 1)
-		require.Equal(t, int32(2*n), yields[0])
-		require.Greater(t, bridges[0], float64(2), "a walk a rehash moves takes the Go step")
+		// The first native run may enter its OSR code only late in the walk,
+		// once the compile finishes; the second enters before the walk starts.
+		bridges, yields := run(walk(i32Map, true), 2)
+		require.Equal(t, int32(2*n), yields[1])
+		require.Greater(t, bridges[1], float64(2), "a walk a rehash moves takes the Go step")
 	})
 
 	t.Run("invalidates an OSR site whose loop body always bridges", func(t *testing.T) {

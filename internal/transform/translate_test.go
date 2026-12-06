@@ -543,7 +543,7 @@ blk6: () <-- (blk1)
 `, ssa.Format(out))
 	})
 
-	t.Run("gives a walker step its map's shape only for a map walker whose tag takes the map's kinds", func(t *testing.T) {
+	t.Run("gives a walker step its container's shape only when its tag takes the container's kinds", func(t *testing.T) {
 		i32, i64 := types.TypeI32(), types.TypeI64()
 		for _, tt := range []struct {
 			name      string
@@ -556,7 +556,10 @@ blk6: () <-- (blk1)
 			{"a map walker of its key and element", instr.MAP_ITER, types.NewMapType(i32, i64), []types.Type{i32, i64}, "next v4 map key i32 elem i64 state"},
 			{"a map walker whose tag takes another key kind", instr.MAP_ITER, types.NewMapType(i32, i64), []types.Type{i64}, "next v4 state"},
 			{"a map walker whose tag takes another element kind", instr.MAP_ITER, types.NewMapType(i32, i64), []types.Type{i32, i32}, "next v4 state"},
-			{"an array walker", instr.ARRAY_ITER, types.NewArrayType(i32), []types.Type{i32}, "next v4 state"},
+			{"an array walker of its element", instr.ARRAY_ITER, types.NewArrayType(i64), []types.Type{i64}, "next v4 kind i64 state"},
+			{"an array walker of its index and element", instr.ARRAY_ITER, types.NewArrayType(i64), []types.Type{i32, i64}, "next v4 kind i64 state"},
+			{"an array walker whose tag takes another element kind", instr.ARRAY_ITER, types.NewArrayType(i64), []types.Type{i32}, "next v4 state"},
+			{"an array walker whose tag takes another index kind", instr.ARRAY_ITER, types.NewArrayType(i64), []types.Type{i64, i64}, "next v4 state"},
 		} {
 			tag := &types.Tag{Name: "item", Type: &types.FunctionType{Params: tt.params}}
 			fn := &types.Function{
