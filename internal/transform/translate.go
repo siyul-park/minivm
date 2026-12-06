@@ -34,19 +34,24 @@ type Module struct {
 // Walker is the interpreter's layout of a built-in walker, which only the
 // interpreter can take: Itab is the first word of its continuation's heap
 // value, Cursor the offset of the continuation's pointer to its cursor, State
-// that of its state byte, Iterator that of the cursor's types.MapIterator,
-// Container that of the heap reference of the array it walks, and Pos that of
-// the next index of an array walk. Fresh and Suspended are the state bytes a
-// step starts from; a step leaves Suspended.
+// that of its state byte, Family that of the cursor's family byte, Iterator
+// that of the cursor's types.MapIterator, Container that of the heap
+// reference of the array it walks, and Pos that of the next index of an array
+// walk. Fresh and Suspended are the state bytes a step starts from; a step
+// leaves Suspended. Map and Array are the family bytes of a map and an array
+// walk.
 type Walker struct {
 	Itab      uintptr
 	Cursor    uintptr
 	State     uintptr
+	Family    uintptr
 	Iterator  uintptr
 	Container uintptr
 	Pos       uintptr
 	Fresh     uint8
 	Suspended uint8
+	Map       uint8
+	Array     uint8
 }
 
 // Profile is the runtime feedback recorded for one function, keyed by

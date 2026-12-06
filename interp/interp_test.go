@@ -7,12 +7,14 @@ import (
 	"maps"
 	"math"
 	"math/big"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/testenv"
@@ -10731,7 +10733,6 @@ func TestWithThreshold(t *testing.T) {
 		type step func(b *instr.Builder)
 		none := func(*instr.Builder) {}
 		strlen := func(b *instr.Builder) { b.Emit(instr.STRING_LEN) }
-		high := func(b *instr.Builder) { b.Emit(instr.I64_CONST, 40).Emit(instr.I64_SHR_S).Emit(instr.I64_TO_I32) }
 		// A container holds n elements. Constants 1 to 4 are strings; fresh
 		// concatenates two of them, so the container owns the only reference
 		// to it.
@@ -10742,10 +10743,6 @@ func TestWithThreshold(t *testing.T) {
 				b.Emit(instr.CONST_GET, uint64(1+k%4)).Emit(instr.CONST_GET, uint64(1+k/4%4)).Emit(instr.STRING_CONCAT)
 			}
 		}
-		i32 := func(base int) func(k int) step {
-			return func(k int) step { return func(b *instr.Builder) { b.Emit(instr.I32_CONST, uint64(base*(k+1))) } }
-		}
-		wide := func(k int) step { return func(b *instr.Builder) { b.Emit(instr.I64_CONST, uint64(k+1)<<50) } }
 		pairs := func(key, value func(k int) step) step {
 			return func(b *instr.Builder) {
 				for k := range n {
@@ -10764,21 +10761,53 @@ func TestWithThreshold(t *testing.T) {
 			}
 		}
 		text := func(b *instr.Builder) { b.Emit(instr.CONST_GET, 4) }
-		freshMap := types.NewMapType(strType, strType)
-		walks := []struct {
+		type row struct {
 			name  string
 			iter  instr.Opcode
 			typ   types.Type
 			tag   []types.Type
 			build step
 			conv  []step
-		}{
-			{"i32 map keys", instr.MAP_ITER, types.NewMapType(i32Type, i32Type), []types.Type{i32Type}, pairs(i32(1), i32(10)), []step{none}},
-			{"fresh string map entries", instr.MAP_ITER, freshMap, []types.Type{strType, strType}, pairs(fresh, func(k int) step { return fresh(n - 1 - k) }), []step{strlen, strlen}},
-			{"i32 array entries", instr.ARRAY_ITER, types.NewArrayType(i32Type), []types.Type{i32Type, i32Type}, elems(i32(10)), []step{none, none}},
-			{"wide i64 array elements", instr.ARRAY_ITER, types.NewArrayType(i64Type), []types.Type{i64Type}, elems(wide), []step{high}},
+		}
+		walks := []row{
 			{"string runes", instr.STRING_ITER, strType, []types.Type{i32Type}, text, []step{none}},
 			{"string rune strings", instr.STRING_ITER, strType, []types.Type{strType}, text, []step{strlen}},
+		}
+		// Each scalar kind walks values at its edges, constants from 5 on,
+		// and the string kind fresh strings: a map of every key kind and value
+		// kind, every key kind's keys, and every kind's array by element and
+		// by index and element. conv folds a value into an i32.
+		scalar := func(values ...types.Value) func(k int) step {
+			at := 1 + len(consts)
+			consts = append(consts, values...)
+			return func(k int) step { return func(b *instr.Builder) { b.Emit(instr.CONST_GET, uint64(at+k%len(values))) } }
+		}
+		fold := func(b *instr.Builder) {
+			b.Emit(instr.DUP).Emit(instr.I64_CONST, 32).Emit(instr.I64_SHR_S).Emit(instr.I64_XOR).Emit(instr.I64_TO_I32)
+		}
+		negative, nan := math.Copysign(0, -1), math.NaN()
+		kinds := []struct {
+			typ  types.Type
+			elem func(k int) step
+			conv step
+		}{
+			{types.TypeI1(), scalar(types.I1(false), types.I1(true)), none},
+			{types.TypeI8(), scalar(types.I8(-128), types.I8(-1), types.I8(5), types.I8(127)), none},
+			{i32Type, scalar(types.I32(-1), types.I32(math.MinInt32), types.I32(7), types.I32(math.MaxInt32)), none},
+			{i64Type, scalar(types.I64(-1), types.I64(1<<48), types.I64(-1<<48), types.I64(1<<50), types.I64(-1<<50), types.I64(math.MinInt64), types.I64(math.MaxInt64)), fold},
+			{types.TypeF32(), scalar(types.F32(nan), types.F32(negative), types.F32(math.Inf(1)), types.F32(math.Inf(-1)), types.F32(1.5)), func(b *instr.Builder) { b.Emit(instr.I32_REINTERPRET_F32) }},
+			{types.TypeF64(), scalar(types.F64(nan), types.F64(negative), types.F64(math.Inf(1)), types.F64(math.Inf(-1)), types.F64(1.5)), func(b *instr.Builder) { b.Emit(instr.I64_REINTERPRET_F64); fold(b) }},
+			{strType, fresh, strlen},
+		}
+		for _, key := range kinds {
+			for _, value := range kinds {
+				walks = append(walks, row{fmt.Sprintf("%s to %s map entries", key.typ, value.typ), instr.MAP_ITER, types.NewMapType(key.typ, value.typ), []types.Type{key.typ, value.typ}, pairs(key.elem, value.elem), []step{key.conv, value.conv}})
+			}
+			walks = append(walks,
+				row{fmt.Sprintf("%s map keys", key.typ), instr.MAP_ITER, types.NewMapType(key.typ, i32Type), []types.Type{key.typ}, pairs(key.elem, func(int) step { return func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1) } }), []step{key.conv}},
+				row{fmt.Sprintf("%s array elements", key.typ), instr.ARRAY_ITER, types.NewArrayType(key.typ), []types.Type{key.typ}, elems(key.elem), []step{key.conv}},
+				row{fmt.Sprintf("%s array entries", key.typ), instr.ARRAY_ITER, types.NewArrayType(key.typ), []types.Type{i32Type, key.typ}, elems(key.elem), []step{none, key.conv}},
+			)
 		}
 		for _, w := range walks {
 			t.Run(w.name, func(t *testing.T) {
@@ -10799,7 +10828,9 @@ func TestWithThreshold(t *testing.T) {
 				code, err := b.Assemble()
 				require.NoError(t, err)
 				walk := &types.Function{Typ: &types.FunctionType{Params: []types.Type{w.typ}, Returns: []types.Type{i32Type}}, Locals: []types.Type{i32Type}, Code: instr.Marshal(code)}
+				// The module never compiles.
 				b = instr.NewBuilder()
+				b.Append(refuse()...)
 				w.build(b)
 				b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
 				code, err = b.Assemble()
@@ -10823,17 +10854,20 @@ func TestWithThreshold(t *testing.T) {
 
 				// outcome is what one Run leaves: its sum, the heap values
 				// live when the walk ends and once the frame is reset beyond
-				// the program's own, the walker's Fn calls, and the bridge
-				// exits the run took.
+				// the program's own, and the walker's Fn calls; and the most
+				// bridge exits and all the deopts of the Runs that entered
+				// native code.
 				type outcome struct {
 					sum        types.Value
 					held, live int
 					calls      int
 					bridges    float64
+					deopts     float64
 				}
 				// run measures one Run of prog: threaded at an exact tick,
 				// whose hook wraps the Fn of each continuation it finds,
-				// or, when native, the third Run that entered native code.
+				// or, when native, Runs until the third that enters native
+				// code, whose values it keeps.
 				run := func(prog *program.Program, native bool) outcome {
 					var out outcome
 					wrapped := map[*interp.Continuation]bool{}
@@ -10861,16 +10895,18 @@ func TestWithThreshold(t *testing.T) {
 					defer vm.Close()
 					base, runs := liveOf(vm), 0
 					poll(t, func() bool {
-						bridges, entries := exitsOf(profiler)["bridge"], nativeEntries(profiler)
+						exits, entries := exitsOf(profiler), nativeEntries(profiler)
 						require.NoError(t, vm.Run(context.Background()))
 						sum, err := vm.Pop()
 						require.NoError(t, err)
 						held := liveOf(vm)
 						vm.Reset()
 						vm.Flush()
-						out.sum, out.held, out.live, out.bridges = sum, held-base, liveOf(vm)-base, exitsOf(profiler)["bridge"]-bridges
+						out.sum, out.held, out.live = sum, held-base, liveOf(vm)-base
 						if native && nativeEntries(profiler) > entries {
 							runs++
+							out.bridges = max(out.bridges, exitsOf(profiler)["bridge"]-exits["bridge"])
+							out.deopts += exitsOf(profiler)["deopt"] - exits["deopt"]
 						}
 						return !native || runs == 3
 					})
@@ -10888,14 +10924,97 @@ func TestWithThreshold(t *testing.T) {
 				require.Equal(t, threaded.live, native.live, "native code leaves the same heap values live")
 				require.Zero(t, threaded.calls, "the walk steps in place")
 				require.Zero(t, rewritten.calls, "the rewritten walk steps in place")
-				// Building the container bridges once, and its fresh strings
-				// once each; the walk's *.iter and its end bridge, and a
-				// string walk each step.
-				if w.iter != instr.STRING_ITER && w.typ != freshMap {
-					require.Less(t, native.bridges, float64(n), "native code steps the rewritten walk, not bridging each of its %d elements", n)
+				// Only the walk compiles, so only it bridges: its *.iter, and its
+				// end where Baseline code ends it, and a string walk each step.
+				require.Zero(t, native.deopts, "native code runs the rewritten walk without deopting")
+				if w.iter != instr.STRING_ITER {
+					require.LessOrEqual(t, native.bridges, float64(2), "native code steps each of the walk's %d elements", n)
 				}
 			})
 		}
+	})
+
+	t.Run("deopts a native walker step over a cursor of another family", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// walk sums the keys of a map walk, calling the host tamper after
+		// each. No guest code reaches a walker of another family where a map
+		// walker's step is, so tamper, once armed, turns the walker's cursor
+		// into that of a rune walk over nothing (family walkRune, 2), whose
+		// next step ends the walk.
+		const n = 16
+		b := instr.NewBuilder()
+		loop, got, done := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_ITER, 0)
+		b.Bind(loop).Resume([]uint64{0}, got).Br(done)
+		b.Bind(got).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		mapType := types.NewMapType(types.TypeI32(), types.TypeI32())
+		walk := &types.Function{Typ: &types.FunctionType{Params: []types.Type{mapType}, Returns: []types.Type{types.TypeI32()}}, Locals: []types.Type{types.TypeI32()}, Code: instr.Marshal(code)}
+		armed := false
+		tamper := interp.NewHostFunction(&types.FunctionType{}, func(vm *interp.Interpreter, _, _ []types.Boxed) error {
+			for addr := 1; armed && addr < vm.HeapLen(); addr++ {
+				value, err := vm.Load(addr)
+				if c, ok := value.(*interp.Continuation); err == nil && ok {
+					if cur := reflect.ValueOf(c).Elem().FieldByName("cursor"); !cur.IsNil() {
+						family := cur.Elem().FieldByName("family")
+						reflect.NewAt(family.Type(), unsafe.Pointer(family.UnsafeAddr())).Elem().SetUint(2)
+					}
+				}
+			}
+			return nil
+		})
+		b = instr.NewBuilder()
+		for k := range n {
+			b.Emit(instr.I32_CONST, uint64(k+1)).Emit(instr.I32_CONST, 0)
+		}
+		b.Emit(instr.I32_CONST, n).Emit(instr.MAP_NEW, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		code, err = b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithConstants(walk, tamper), program.WithTypes(mapType),
+			program.WithTags(&types.Tag{Name: "item", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}))
+		require.NoError(t, program.Verify(prog))
+
+		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer threaded.Close()
+		base := liveOf(threaded)
+		armed = true
+		require.NoError(t, threaded.Run(context.Background()))
+		want, err := threaded.Pop()
+		require.NoError(t, err)
+		threaded.Reset()
+		threaded.Flush()
+		require.Equal(t, types.I32(1), want, "the tampered walk ends after its first key")
+		require.Equal(t, base, liveOf(threaded))
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		base, armed = liveOf(vm), false
+		run := func() types.Value {
+			require.NoError(t, vm.Run(context.Background()))
+			sum, err := vm.Pop()
+			require.NoError(t, err)
+			vm.Reset()
+			vm.Flush()
+			return sum
+		}
+		runs := 0
+		poll(t, func() bool {
+			entries := nativeEntries(profiler)
+			require.Equal(t, types.I32(n*(n+1)/2), run())
+			if nativeEntries(profiler) > entries {
+				runs++
+			}
+			return runs == 2
+		})
+		entries, deopts := nativeEntries(profiler), exitsOf(profiler)["deopt"]
+		armed = true
+		require.Equal(t, want, run(), "the native step over the tampered cursor deopts and the interpreter ends the walk")
+		require.Greater(t, nativeEntries(profiler), entries, "the tampered run enters native code")
+		require.Greater(t, exitsOf(profiler)["deopt"], deopts, "the tampered step deopts")
+		require.Equal(t, base, liveOf(vm))
 	})
 
 	t.Run("invalidates an OSR site whose loop body always bridges", func(t *testing.T) {

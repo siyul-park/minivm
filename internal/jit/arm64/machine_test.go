@@ -57,7 +57,7 @@ const (
 )
 
 // walker is the walker layout every fake site reports.
-var walker = transform.Walker{Itab: 0xC0DE0, Cursor: 0x20, State: 0x70, Iterator: 0x18, Container: 0x08, Pos: 0x10, Fresh: 0, Suspended: 1}
+var walker = transform.Walker{Itab: 0xC0DE0, Cursor: 0x20, State: 0x70, Family: 0x28, Iterator: 0x18, Container: 0x08, Pos: 0x10, Fresh: 0, Suspended: 1, Map: 4, Array: 5}
 
 func (r regs) Slot(s ssa.Slot) ssa.Type {
 	if s.Space == ssa.SpaceGlobal || s.Space == ssa.SpaceUpval {
@@ -4345,10 +4345,10 @@ func TestMachine_Lower(t *testing.T) {
 	// walked is next over a walker whose handle is v1, with registers from
 	// guarded(1): the handle must be the only reference to a fresh or
 	// suspended continuation of the fake's walker layout with a cursor,
-	// guarded(3), else it deopts. body steps the cursor; then the state is
-	// written back, each of refs retained from label skip on, and present v2
-	// is 1.
-	walked := func(body []asm.Instruction, refs []asm.VReg, skip asm.Label) []asm.Instruction {
+	// guarded(3), of family, else it deopts. body steps the cursor; then the
+	// state is written back, each of refs retained from label skip on, and
+	// present v2 is 1.
+	walked := func(family uint8, body []asm.Instruction, refs []asm.VReg, skip asm.Label) []asm.Instruction {
 		vr := guarded
 		handle := reg(ref, 1)
 		rows := []asm.Instruction{target.LSRI(target.X16, handle, 49)}
@@ -4369,6 +4369,7 @@ func TestMachine_Lower(t *testing.T) {
 			target.CMPI(target.X16, uint16(walker.Fresh)), target.BCondLabel(target.OpBEQ, 2),
 			target.CMPI(target.X16, uint16(walker.Suspended)), target.BCondLabel(target.OpBNE, exit),
 			target.LDR(vr(3), vr(2), int16(walker.Cursor)), target.CBZLabel(vr(3), exit),
+			target.LDRB(target.X16, vr(3), int16(walker.Family)), target.CMPI(target.X16, uint16(family)), target.BCondLabel(target.OpBNE, exit),
 		)
 		rows = append(rows, body...)
 		rows = append(rows, target.LDI(target.X16, uint64(walker.Suspended))...)
@@ -4414,7 +4415,7 @@ func TestMachine_Lower(t *testing.T) {
 		rows = append(rows, target.STR(vr(5), vr(3), it+int16(jit.OffsetIteratorPos)))
 		rows = append(rows, target.LDI(target.X16, 1)...)
 		rows = append(rows, target.STRB(target.X16, vr(3), it+int16(jit.OffsetIteratorStarted)), target.STRB(target.XZR, vr(3), it+int16(jit.OffsetIteratorDone)))
-		return walked(rows, refs, skip)
+		return walked(walker.Map, rows, refs, skip)
 	}
 	// arrayed is walked over an array walker: the array at the cursor's
 	// container must have the representation of an array of elem, so a host
@@ -4456,7 +4457,7 @@ func TestMachine_Lower(t *testing.T) {
 			rows = append(rows, target.UXTW(index, vr(9)))
 		}
 		rows = append(rows, target.ADDI(vr(9), vr(9), 1), target.STR(vr(9), vr(3), int16(walker.Pos)))
-		return walked(rows, refs, skip)
+		return walked(walker.Array, rows, refs, skip)
 	}
 	// wide loads the i64 word at offset of the entry guarded(10) into dst
 	// through guarded(word), and guarded(word+1) for a cell's heap slot: a word

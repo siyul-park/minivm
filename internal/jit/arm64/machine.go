@@ -1538,8 +1538,8 @@ func (m *Machine) mapDelete(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 // next steps a built-in map or array walker in place, as cursor.next steps it
 // when the walk goes on: the handle must be the only reference to a
 // continuation of the module's walker layout (Site.Walker), fresh or
-// suspended, with a cursor, else it deopts with nothing written. A step the Go
-// step serves bridges, also with nothing written.
+// suspended, with a cursor of the shape's family, else it deopts with nothing
+// written. A step the Go step serves bridges, also with nothing written.
 //
 // A map walk bridges when it ended, is of another generation (map.clear), was
 // moved by a rehash since its last step (its epoch has a next one), is over a
@@ -1600,7 +1600,14 @@ func (m *Machine) next(a *asm.Assembler, op ssa.Operation, s compile.Site) bool 
 		target.CMPI(target.X16, uint16(layout.Suspended)), target.BCondLabel(target.OpBNE, deopt),
 	)
 	a.Bind(steps)
-	a.Emit(target.LDR(cur, c, int16(layout.Cursor)), target.CBZLabel(cur, deopt))
+	family := layout.Array
+	if shape.Form == ssa.FormMap {
+		family = layout.Map
+	}
+	a.Emit(
+		target.LDR(cur, c, int16(layout.Cursor)), target.CBZLabel(cur, deopt),
+		target.LDRB(target.X16, cur, int16(layout.Family)), target.CMPI(target.X16, uint16(family)), target.BCondLabel(target.OpBNE, deopt),
+	)
 	if shape.Form == ssa.FormMap {
 		it, table := int16(layout.Iterator), m.vreg()
 		a.Emit(

@@ -1266,11 +1266,14 @@ func newModule(i *Interpreter) transform.Module {
 			Itab:      jit.Itab((*Continuation)(nil)),
 			Cursor:    unsafe.Offsetof(Continuation{}.cursor),
 			State:     unsafe.Offsetof(Continuation{}.state),
+			Family:    unsafe.Offsetof(cursor{}.family),
 			Iterator:  unsafe.Offsetof(cursor{}.m),
 			Container: unsafe.Offsetof(cursor{}.addr),
 			Pos:       unsafe.Offsetof(cursor{}.pos),
 			Fresh:     uint8(fresh),
 			Suspended: uint8(suspended),
+			Map:       uint8(walkMap),
+			Array:     uint8(walkArray),
 		},
 	}
 }

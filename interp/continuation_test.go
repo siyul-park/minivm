@@ -190,9 +190,10 @@ func TestNewContinuation(t *testing.T) {
 		// interpreter (transform.Walker) but assumes their representation:
 		// it loads the pointer to the cursor, the cursor's container
 		// reference and position, and the words of a map walk's
-		// types.MapIterator with 64-bit LDRs, and the state and the
-		// iterator's flags with LDRB, all at unsigned immediate offsets. An
-		// LDR's offset is a multiple of 8 below 8*4096, an LDRB's below 4096.
+		// types.MapIterator with 64-bit LDRs, and the state, the cursor's
+		// family, and the iterator's flags with LDRB, all at unsigned
+		// immediate offsets. An LDR's offset is a multiple of 8 below 8*4096,
+		// an LDRB's below 4096.
 		typ := reflect.TypeFor[interp.Continuation]()
 		cursor, ok := typ.FieldByName("cursor")
 		require.True(t, ok)
@@ -210,22 +211,36 @@ func TestNewContinuation(t *testing.T) {
 			require.Equal(t, want, field.Type, name)
 			require.Zero(t, field.Offset%8, "the cursor's %s is 8-aligned", name)
 		}
+		family, ok := cur.FieldByName("family")
+		require.True(t, ok)
+		require.Equal(t, reflect.Uint8, family.Type.Kind())
 		require.LessOrEqual(t, cur.Size(), uintptr(4096), "every byte of the cursor is within an LDRB's range, and so every word within an LDR's")
 
 		// A step starts from the state of a fresh walker, 0, or of a
-		// suspended one, 1, and leaves the latter.
+		// suspended one, 1, and leaves the latter. A map walk's family is 0,
+		// an array walk's 1.
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
-		vm := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.ARRAY_ITER, 0)},
-			program.WithConstants(types.TypedArray[int32]{1, 2}), program.WithTags(yield)), interp.WithThreshold(-1))
+		vm := interp.MustNew(program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.ARRAY_ITER, 0),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.MAP_ITER, 0),
+		}, program.WithConstants(types.TypedArray[int32]{1, 2}), program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32())), program.WithTags(yield)), interp.WithThreshold(-1))
 		defer vm.Close()
 		require.NoError(t, vm.Run(context.Background()))
-		stateOf := func(handle types.Boxed) uint64 {
+		load := func(handle types.Boxed) reflect.Value {
 			value, err := vm.Load(handle.Ref())
 			require.NoError(t, err)
-			return reflect.ValueOf(value).Elem().FieldByName("state").Uint()
+			return reflect.ValueOf(value).Elem()
+		}
+		stateOf := func(handle types.Boxed) uint64 { return load(handle).FieldByName("state").Uint() }
+		familyOf := func(handle types.Boxed) uint64 {
+			return load(handle).FieldByName("cursor").Elem().FieldByName("family").Uint()
 		}
 		walker, err := vm.PopBoxed()
 		require.NoError(t, err)
+		require.Equal(t, uint64(0), familyOf(walker), "a map walk")
+		walker, err = vm.PopBoxed()
+		require.NoError(t, err)
+		require.Equal(t, uint64(1), familyOf(walker), "an array walk")
 		require.Equal(t, uint64(0), stateOf(walker), "a fresh walker")
 		values, tag, err := vm.Resume(context.Background(), walker)
 		require.NoError(t, err)
