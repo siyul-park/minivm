@@ -578,7 +578,11 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, ma
 			if exit.Kind != jit.ExitBridge {
 				c = callout{}
 			}
-			if c.serve != nil {
+			walks := exit.Kind == jit.ExitBridge && exit.Code == instr.RESUME
+			switch {
+			case walks:
+				price = priceCallout
+			case c.serve != nil:
 				price = c.price
 			}
 			class := jit.ClassRuntime
@@ -592,6 +596,12 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, ma
 				}
 				var served bool
 				switch {
+				case walks:
+					if fault := e.next(i, exit); fault != nil {
+						deopt(exit)
+						return false, false, fault
+					}
+					served = true
 				case c.serve != nil:
 					served = completes(func() { e.callout(i, exit, c.serve) })
 				case exit.Kind == jit.ExitBridge:
@@ -695,6 +705,11 @@ func (e *engine) sync(i *Interpreter) {
 // conversions are host code. It changes nothing.
 func (e *engine) classify(i *Interpreter, exit *jit.Exit) jit.Class {
 	switch {
+	case exit.Code == instr.RESUME:
+		if c, _ := e.walker(i, exit); c == nil {
+			return jit.ClassDeopt
+		}
+		return jit.ClassRuntime
 	case !bridgeable[exit.Code] && exit.Code.Writes(instr.Branch):
 		return jit.ClassTrap
 	case !bridgeable[exit.Code], i.fp >= len(i.frames):
@@ -802,6 +817,39 @@ func (e *engine) callout(i *Interpreter, exit *jit.Exit, serve func(*Interpreter
 	case instr.ARRAY_SLICE:
 		i.window(v.Ref(), args[0], int(args[1].I32()), int(args[2].I32()))
 	}
+}
+
+// next serves exit, the slow path of a native walker step, with the step
+// threaded RESUME takes (Interpreter.advance): the presence word and the
+// element's values reach native code through Context.Results, and the end of
+// the walk releases the handle native code passed. A panic (heap exhaustion)
+// is fault, which threaded code raises at the RESUME once native code has
+// returned, as its own step would.
+func (e *engine) next(i *Interpreter, exit *jit.Exit) (fault any) {
+	defer func() {
+		fault = recover()
+	}()
+	c, addr := e.walker(i, exit)
+	values, more := i.advance(c, addr, i.scratch[:0])
+	i.scratch = values[:0]
+	e.ctx.Results[0] = toWord(i, types.KindI1, types.BoxI1(more))
+	for j, v := range values {
+		e.ctx.Results[1+j] = toWord(i, exit.Results[1+j], v)
+	}
+	return nil
+}
+
+// walker returns the built-in walker exit, the slow path of a native walker
+// step (ssa.OpNext at a RESUME), steps, and the handle native code passes for
+// it; the walker is nil when it cannot step in place (Continuation.steps): that
+// deopt refutes the site, and threaded code runs the RESUME.
+func (e *engine) walker(i *Interpreter, exit *jit.Exit) (*Continuation, int) {
+	m := exit.Frame
+	addr := types.Boxed(e.ctx.Read(e.ctx.Level()-1, m.Stack[len(m.Stack)-exit.Pops].Value)).Ref()
+	if c, ok := i.heap.At(addr).(*Continuation); ok && c.steps(&i.heap, addr) {
+		return c, addr
+	}
+	return nil, addr
 }
 
 // nests reports whether exit's call to the function at addr can run while its
@@ -1213,6 +1261,7 @@ func newModule(i *Interpreter) transform.Module {
 		Globals:   types.Kinds(i.globalTypes),
 		Objects:   objects,
 		Types:     i.types,
+		Tags:      i.tags,
 	}
 }
 

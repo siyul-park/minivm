@@ -172,6 +172,7 @@ var rows = func() []row {
 	plain(instr.MAP_LOOKUP, ssa.OpMapLookup, 0)
 	plain(instr.MAP_SET, ssa.OpMapSet, 0)
 	plain(instr.MAP_DELETE, ssa.OpMapDelete, 0)
+	plain(instr.RESUME, ssa.OpNext, 0)
 
 	out = append(out,
 		row{code: instr.I32_EQZ, op: ssa.OpIntCmp, cond: ssa.CondEQ, arg: ssa.TypeI32, res: ssa.TypeI32, zero: true},

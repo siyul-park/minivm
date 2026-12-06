@@ -24,6 +24,8 @@ type Module struct {
 	Objects Objects
 	// Types is the declared-type table.
 	Types []types.Type
+	// Tags is the control tag pool, whose identity is the pointer.
+	Tags []*types.Tag
 }
 
 // Profile is the runtime feedback recorded for one function, keyed by
@@ -133,8 +135,8 @@ var (
 // newTranslation), and returns the addresses of those functions, root
 // first: the code depends on each one's profile.
 // It returns ErrEntry for a non-block entry and ErrUnsupported for code it
-// does not express: a continuation body, which suspends or resumes a
-// continuation, a unit that does no native work
+// does not express: a continuation body, which suspends, a unit that does no
+// native work
 // before it falls back (idle), and a unit with a loop whose every iteration
 // falls back (cuts). Any other instruction it cannot translate ends its span
 // in a fallback exit.
@@ -146,7 +148,7 @@ func Translate(module Module, profiles Profiles, address int, function *types.Fu
 	if err != nil {
 		return nil, nil, err
 	}
-	if suspends(function.Code) {
+	if instr.Contains(function.Code, instr.SUSPEND) {
 		return nil, nil, fmt.Errorf("%w: continuation body", ErrUnsupported)
 	}
 	spans, at := split(function.Code, blocks)
@@ -317,23 +319,10 @@ func newTranslation(m Module, root activation, spans []span, profiles Profiles) 
 // so every slot-typed fact stays valid across the jump.
 func (t *translation) admits(target *types.Function) bool {
 	root := t.acts[0].function
-	return target.Typ != nil && len(target.Code) > 0 && len(target.Captures) == 0 && len(target.Handlers) == 0 && !suspends(target.Code) &&
+	return target.Typ != nil && len(target.Code) > 0 && len(target.Captures) == 0 && len(target.Handlers) == 0 && !instr.Contains(target.Code, instr.SUSPEND) &&
 		len(target.Typ.Params) == len(root.Typ.Params) &&
 		slices.EqualFunc(target.Declared(), t.acts[0].slots, types.Type.Equals) &&
 		slices.EqualFunc(target.Typ.Returns, root.Typ.Returns, types.Type.Equals)
-}
-
-// suspends reports whether code suspends or resumes a continuation.
-func suspends(code []byte) bool {
-	found := false
-	instr.ForEach(code, func(_ int, inst instr.Instruction) bool {
-		switch inst.Opcode() {
-		case instr.SUSPEND, instr.RESUME, instr.RESUME_THROW:
-			found = true
-		}
-		return !found
-	})
-	return found
 }
 
 // add appends act and its spans as a member.
@@ -377,11 +366,15 @@ func (t *translation) analyze(root int, in facts) (reach, bool) {
 			r.exits[id], r.falls[id] = true, term.Fallback
 			continue
 		}
-		exit := facts{stack: make([]fact, len(w.stack)), closures: w.closures}
-		for i, o := range w.stack {
-			exit.stack[i] = o.fact
+		succs, stacks, ok := r.forked(t.spans[id], id, w)
+		if !ok {
+			return reach{}, false
 		}
-		for _, succ := range r.flow(t.spans[id], id) {
+		for j, succ := range succs {
+			exit := facts{stack: make([]fact, len(stacks[j])), closures: w.closures}
+			for i, o := range stacks[j] {
+				exit.stack[i] = o.fact
+			}
 			if !r.seen[succ] {
 				r.seen[succ] = true
 				r.states[succ] = facts{stack: slices.Clone(exit.stack), closures: slices.Clone(exit.closures)}
@@ -519,7 +512,13 @@ func (t *translation) build(r reach, root int) *ssa.Function {
 			return nil
 		}
 		term := w.translate(t.spans[id])
-		if term.Term != ssa.TermExit {
+		switch {
+		case term.Term == ssa.TermExit:
+		case w.forks != nil:
+			if term.Edges, ok = t.land(b, w, r, id, ids); !ok {
+				return nil
+			}
+		default:
 			if term.Edges, ok = w.edges(r.succs(t.spans[id], id), r.states, ids); !ok {
 				return nil
 			}
@@ -527,6 +526,29 @@ func (t *translation) build(r reach, root int) *ssa.Function {
 		b.Term(ids[id], term)
 	}
 	return b.Build()
+}
+
+// land gives each fork of w, which ends span id, a block of its own that takes
+// the fork's stack to its successor, and returns the edges into those blocks:
+// what the successor's facts need of the stack (a box, a reference of its
+// own) runs on that fork's path alone, at the successor's start.
+func (t *translation) land(b *ssa.Builder, w *walker, r reach, id int, ids []int) ([]ssa.Edge, bool) {
+	succs, stacks, ok := r.forked(t.spans[id], id, w)
+	if !ok {
+		return nil, false
+	}
+	edges := make([]ssa.Edge, len(succs))
+	for i, succ := range succs {
+		w.block, w.stack = b.Block(), stacks[i]
+		w.begin(t.spans[succ].start)
+		out, ok := w.edges([]int{succ}, r.states, ids)
+		if !ok {
+			return nil, false
+		}
+		b.Term(w.block, ssa.Terminator{Term: ssa.TermJump, Edges: out})
+		edges[i] = ssa.Edge{Block: w.block}
+	}
+	return edges, true
 }
 
 // idle reports whether f does no native work before it leaves, and leaves only
@@ -559,6 +581,30 @@ func (a activation) returns() int {
 		return 0
 	}
 	return len(a.function.Typ.Returns)
+}
+
+// forked pairs each span the facts at s's end flow into with the stack it
+// takes: w's own for every span flow names, or each fork's for a terminator
+// whose successors take different stacks. It fails for a fork past s's
+// successors.
+func (r reach) forked(s span, id int, w *walker) ([]int, [][]operand, bool) {
+	if w.forks == nil {
+		succs := r.flow(s, id)
+		stacks := make([][]operand, len(succs))
+		for i := range stacks {
+			stacks[i] = w.stack
+		}
+		return succs, stacks, true
+	}
+	all := r.succs(s, id)
+	succs, stacks := make([]int, len(w.forks)), make([][]operand, len(w.forks))
+	for i, f := range w.forks {
+		if f.succ >= len(all) {
+			return nil, nil, false
+		}
+		succs[i], stacks[i] = all[f.succ], f.stack
+	}
+	return succs, stacks, true
 }
 
 // flow is the spans facts at s's end flow into: for a tail span, the member

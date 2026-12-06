@@ -46,7 +46,7 @@ type Context struct {
 	// address of Records[limit]. SetEdge converts a record count.
 	Edge    uintptr
 	Budget  int64
-	Results [Convention]uint64
+	Results [Staged]uint64
 	Records [256]Record
 }
 
@@ -84,8 +84,12 @@ const Sizes = 8
 // Convention is how many values a native function passes or returns in
 // registers; more travel through its VM frame. It is VM ABI policy shared by
 // every backend: each compile.Machine picks which registers carry them.
-// Context.Results stages that many words.
 const Convention = 2
+
+// Staged is how many words Context.Results holds: the results of a call of
+// the register convention, or the presence word and up to two element values
+// of a walker step's exit.
+const Staged = Convention + 1
 
 // Offsets of the Context fields native code reads or writes around an exit.
 const (

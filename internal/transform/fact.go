@@ -33,6 +33,18 @@ type fact struct {
 	// representation, so a slot declared one may hold the boxed tag of
 	// another, and the kind alone does not say which tag threaded holds.
 	inexact bool
+	// walk is the built-in walker this unit made that the value holds, zero
+	// when unknown.
+	walk walk
+}
+
+// walk is a built-in walker a *.iter of this unit made: the tag it suspends
+// with, and the declared type of its container, nil when unknown. A RESUME's
+// clause stack carries the walker's handle with the same walk, since a step
+// re-arms the handle or moves the walker to a new one.
+type walk struct {
+	tag       *types.Tag
+	container types.Type
 }
 
 type backing uint8
@@ -123,6 +135,10 @@ func (f *fact) merge(src fact) (bool, bool) {
 	}
 	if f.closure != src.closure && f.closure != 0 {
 		f.closure = 0
+		changed = true
+	}
+	if f.walk != src.walk && f.walk.tag != nil {
+		f.walk = walk{}
 		changed = true
 	}
 	if src.inexact && !f.inexact {

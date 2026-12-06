@@ -163,6 +163,13 @@ func (c *Continuation) consume(heap *types.Heap) {
 	}
 }
 
+// steps reports whether c, whose handle is addr, is a built-in walker that
+// steps in place (Interpreter.advance): not running or consumed, with no
+// reference but its resumer's, and not over a live host array.
+func (c *Continuation) steps(heap *types.Heap, addr int) bool {
+	return c.cursor != nil && !c.cursor.host && (c.state == fresh || c.state == suspended) && heap.Count(addr) == 1
+}
+
 // find returns the clause of tag, or -1.
 func (cl *clause) find(i *Interpreter, tag *types.Tag) int {
 	for idx, t := range cl.tags {

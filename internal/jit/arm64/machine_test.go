@@ -2286,6 +2286,11 @@ func TestMachine_Lower(t *testing.T) {
 			regs: regs{1: ssa.TypeRef, 2: i32, 3: ssa.TypeRef},
 			op:   ssa.Operation{Op: ssa.OpExec, Code: instr.CONT_NEW, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
 		},
+		{
+			name: "declines a walker step, which takes its slow path",
+			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1, 3: i32},
+			op:   ssa.Operation{Op: ssa.OpNext, Shape: ssa.Shape{Form: ssa.FormMap, Key: types.KindI32, Elem: types.KindI32}, Args: []ssa.Value{1}, Results: []ssa.Value{2, 3}},
+		},
 	}...)
 
 	i32array := ssa.Operation{Op: ssa.OpGuardShape, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32}, Args: []ssa.Value{1}, Results: []ssa.Value{2}}

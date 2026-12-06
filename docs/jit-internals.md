@@ -92,6 +92,7 @@ One wake (analysis, the first compiles, their garbage) costs ~0.3–0.6 ms of in
 |---|---|
 | `I32_CONST` | `OpConst` |
 | `BR_IF` | `TermBrIf` |
+| `RESUME` of a walker the unit made: a `*.iter` result reaching it on the operand stack, of one tag a clause names, at an offset no deopt refuted | `next` (`ssa.OpNext`) of the handle, then `TermBrIf` on its presence result: the clause's successor receives the stack below the handle, the element's values, and the handle; the fall-through receives the stack below the handle. Each successor is entered through a landing block of its own, so a fork's boxing and retains run on its edge alone. `Shape` carries the container's declared type when known |
 | any other modelled opcode | its operation, by `transform/opcode.go`; an opcode it does not map is an `exec` |
 
 | Join | Rule |
@@ -105,7 +106,8 @@ One wake (analysis, the first compiles, their garbage) costs ~0.3–0.6 ms of in
 | a unit that does no native work before a fallback: no path returns, completes, calls, or takes a back edge, the work units a ledger credits, and every exit it reaches is a fallback, so nothing could pay for them | declines the unit, `ErrUnsupported` |
 | a loop whose every path from its header back to it ends in a fallback | declines the unit: each entry would carry the loop to its first fallback and leave the rest to a materialized frame, which runs unfused threaded code without observers, slower than the fused code the declined unit keeps; a deopt exit does not cut a loop, since its feedback lets a recompile run past it |
 | a join or edge that cannot merge | declines the unit |
-| a body that suspends or resumes: a `SUSPEND`, `RESUME`, or `RESUME_THROW`, whose prompt search and capture run threaded | declines the unit |
+| a `RESUME` the `next` row does not cover, or a `RESUME_THROW`: its prompt search and capture run threaded | ends its span in a fallback `exit` at that instruction |
+| a continuation body: a unit whose code holds a `SUSPEND` | declines the unit |
 
 A loop header `MUST` have state before its budget check. An OSR unit loads block-0 parameters from the current operand stack and starts no locals. Its operand-stack facts are those analysis found at the header from ip 0; analysis flows nothing past an exit, which the interpreter runs on from, so the translator declines an OSR unit whose header holds operands when a span that exits, or that analysis never reached, can flow into it.
 
@@ -137,7 +139,7 @@ A function with captures runs natively only through its closure:
 | OSR | declines unless the frame holds its captures |
 | Native call | lowering rejects a direct call of it |
 
-A static `RETURN_CALL` loops, as threaded frame reuse does, when its callee can share the frame; the unit then translates the callee's spans with the root's, and the loop jumps to the callee's first span. A callee joins the translation as a member (at most 4 functions, the root included) when it is a constant plain function with code, no captures or handlers, not a body that suspends or resumes, the root's `Declared()` slots and `Returns`, and a call that has every argument on the stack and no `i64` slot. A self tail call is the one-member translation. Any other `RETURN_CALL` ends in a fallback exit.
+A static `RETURN_CALL` loops, as threaded frame reuse does, when its callee can share the frame; the unit then translates the callee's spans with the root's, and the loop jumps to the callee's first span. A callee joins the translation as a member (at most 4 functions, the root included) when it is a constant plain function with code, no captures or handlers, not a continuation body, the root's `Declared()` slots and `Returns`, and a call that has every argument on the stack and no `i64` slot. A self tail call is the one-member translation. Any other `RETURN_CALL` ends in a fallback exit.
 
 | Membership rule | Contract |
 |---|---|
@@ -189,6 +191,7 @@ A deopt stub sits out of line after the next terminator that does not fall throu
 |---|---|
 | Callout | A bridge of `STRING_CONCAT`, `STRING_NEW_UTF32`, `STRING_ENCODE_UTF32`, `ARRAY_NEW_DEFAULT`, `STRUCT_NEW_DEFAULT`, `ARRAY_SLICE`, `MAP_NEW_DEFAULT`, `REF_TEST` or `REF_CAST` is served by `engine.callout`: the op's own `Interpreter` helper (the one its threaded handler calls; for `REF_TEST` and `REF_CAST`, `testCallout` and `castCallout`, which `internal/codegen` renders in `interp/threaded.go` from the fragments of those handlers, so one template owns each test and cast rule) computes the result word from the operand words, an allocating one adds the object to the heap itself, and the word reaches native code through `Context.Results`; no scratch frame, operand retain, or handler run. The helper writes no operand count, so a panic (heap exhaustion, the op's own fault) deopts as a trap with every count unchanged and threaded code reports it. A `STRUCT_NEW_DEFAULT` or `ARRAY_NEW_DEFAULT` callout also fills the type's bin (Reserve). |
 | Bridge | `engine.bridge` runs the op's threaded handler once in Go, then native resumes, for every op `bridgeable` admits. It denies a control transfer (the op writes `Branch`) and `ARRAY_NEW` (its declared two-operand arity does not cover the `1+count` it pops); their bridges deopt. An op with a host-view operand deopts before its handler runs: a view runs `Registry` conversions, which are host code. |
+| Walker step | `next` is a bridge of `RESUME` the machine always declines. `engine.next` serves it with `Interpreter.advance`, the step threaded `RESUME` takes when it re-arms the handle: `Context.Results[0]` is the presence word, `Results[1:]` the element's values (`jit.Staged` words in all), and the end of the walk consumes the walker and releases the handle native code passed. A handle that cannot re-arm (another reference holds it, a host walker, a walker running or consumed) deopts (`ClassDeopt`) before any write, so the recompile falls back at that `RESUME`. A panic in the step (heap exhaustion) deopts and is raised at the `RESUME`, as threaded code raises it. |
 | Release | The stub stores the last ref in `Context.Results[0]`; interpreter owns reclamation, then native resumes. |
 | Box | The stub stores the wide i64 in `Context.Results[0]`; interpreter boxes it there in place, then native resumes and loads the ref. |
 | Trap | A bridge whose handler panics restores each heap operand to the count it saved before the attempt, then deopts; threaded code runs the op again and reports its trap. The declined attempt leaves only heap and count storage growth, stack slots above the frame, and the scratch frame changed: no admitted handler writes heap contents, allocates, or retains anything but its operands before its last panic point. A box trap deopts the same way. |
@@ -237,7 +240,7 @@ A batch is stored so native code takes its lowest address first, so a single-typ
 | Outcome | Class | Cost |
 |---|---|---|
 | served bridge or box | runtime | `priceBridge` |
-| served callout | runtime | `priceCallout`; `priceCast` for `REF_TEST` and `REF_CAST` |
+| served callout or walker step | runtime | `priceCallout`; `priceCast` for `REF_TEST` and `REF_CAST` |
 | release | runtime | `priceRelease` |
 | served `ExitCall` | runtime | `priceCall`; nothing while the callee has no code but may still compile (`pending`), which a host function never does |
 | `ExitDeopt` with `ClassTrap`; a bridge or box whose handler panicked; a denied control-transfer bridge (`THROW`, `UNREACHABLE`); a cancelled safepoint; a safepoint whose tick runs threaded; an `ExitCall` under a hook; a trap, throw, or cancellation in a served call's callee | trap | none |
@@ -312,7 +315,7 @@ Entry reuses the current frame (`FB = bp`, `Context.Level` = `engine.depth`); ex
 - i64 results use X0/X1 only for one or two results; wider result sets stay boxed.
 - A wide (>49-bit) i64 takes `ExitBox` at the sites listed in Exits above.
 - Container lowering requires `guard.shape`; null or mismatched representation deopts.
-- Bridges resume except the denied ops in Exits (above). The `ExitDeopt` of a `RETURN_CALL` to a non-member does not resume. A body that contains `SUSPEND`, `RESUME`, or `RESUME_THROW` is never translated, so a suspension always starts in threaded code.
+- Bridges resume except the denied ops in Exits (above). The `ExitDeopt` of a `RETURN_CALL` to a non-member does not resume. A body that contains `SUSPEND` is never translated, so a suspension always starts in threaded code; a `RESUME` steps a walker natively only through its slow path (Walker step).
 - A catch block never runs natively: the interpreter runs it after the deopt.
 - A host callee is recorded as its signature alone, never as a function address, so a dynamic `CALL` site of a host function stays generic and is served through `engine.reenter`; the callee is never compiled or speculated.
 - A hoisted `guard.shape` deopts at its loop header's state, an offset no op guards: its refutation falls back to the `tolerance` count instead of a generic site.

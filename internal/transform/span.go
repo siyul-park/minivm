@@ -58,7 +58,8 @@ func split(code []byte, blocks []*analysis.BasicBlock) ([]span, map[int]int) {
 }
 
 // past reports whether control can continue from inside code to its end as a
-// successor edge: a branch targets it, or a final BR_IF falls through to it.
+// successor edge: a branch targets it, or a final BR_IF or RESUME falls through
+// to it.
 func past(code []byte) bool {
 	found := false
 	instr.ForEach(code, func(ip int, inst instr.Instruction) bool {
@@ -69,7 +70,7 @@ func past(code []byte) bool {
 			}
 		}
 		next := ip + inst.Width()
-		if next == len(code) && inst.Opcode() == instr.BR_IF {
+		if next == len(code) && (inst.Opcode() == instr.BR_IF || inst.Opcode() == instr.RESUME || inst.Opcode() == instr.RESUME_THROW) {
 			found = true
 			return false
 		}
@@ -81,7 +82,8 @@ func past(code []byte) bool {
 // successors lists the spans block's last instruction, inst at offset last
 // (-1 for an empty block), can continue into. A RETURN_CALL has none here: the
 // tail call the walker lowers as a loop continues into the first span of the
-// function it names.
+// function it names. A RESUME or RESUME_THROW lists its clause targets in
+// clause order, then its fall-through.
 func successors(code []byte, block *analysis.BasicBlock, inst instr.Instruction, last int, at map[int]int) []int {
 	if last >= 0 {
 		switch inst.Opcode() {
@@ -89,7 +91,7 @@ func successors(code []byte, block *analysis.BasicBlock, inst instr.Instruction,
 			return nil
 		case instr.BR, instr.BR_TABLE:
 			return targets(instr.Targets(code, last), at)
-		case instr.BR_IF:
+		case instr.BR_IF, instr.RESUME, instr.RESUME_THROW:
 			return targets(append(instr.Targets(code, last), last+inst.Width()), at)
 		}
 	}

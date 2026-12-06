@@ -27,6 +27,17 @@ type walker struct {
 	ip     int
 	before []operand
 	state  ssa.Value
+	// forks are the stacks a terminator whose successors take different
+	// stacks hands each of them, nil when every successor takes the walker's
+	// own stack.
+	forks []fork
+}
+
+// fork is the stack one successor of a terminator takes: succ indexes the
+// span's successors.
+type fork struct {
+	succ  int
+	stack []operand
 }
 
 // admission is a callee speculate admitted from feedback and the function it
@@ -78,6 +89,10 @@ func (w *walker) translate(s span) ssa.Terminator {
 			return w.leave(ip)
 		case instr.RETURN_CALL:
 			return w.tail(ip)
+		case instr.RESUME:
+			return w.next(inst)
+		case instr.RESUME_THROW:
+			return w.fallback()
 		case instr.CALL:
 			if w.unseen() {
 				return w.exit(ip)
@@ -332,6 +347,19 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 	case instr.MAP_NEW_DEFAULT:
 		mapType, _ := w.named(inst).(*types.MapType)
 		return w.emit(operation, 1, []fact{{kind: types.KindRef, mapType: mapType}})
+	case instr.MAP_ITER, instr.ARRAY_ITER, instr.STRING_ITER:
+		idx := int(inst.Operand(0))
+		if len(w.stack) == 0 || idx >= len(w.Tags) {
+			return false
+		}
+		made := walk{tag: w.Tags[idx]}
+		switch container := w.stack[len(w.stack)-1]; {
+		case operation == instr.MAP_ITER && container.mapType != nil:
+			made.container = container.mapType
+		case operation == instr.ARRAY_ITER && container.arrayType != nil:
+			made.container = container.arrayType
+		}
+		return w.emit(operation, 1, []fact{{kind: types.KindRef, walk: made}})
 
 	case instr.CALL:
 		if len(w.stack) == 0 {
@@ -821,6 +849,56 @@ func (w *walker) tail(ip int) ssa.Terminator {
 		return w.fallback()
 	}
 	return w.loop(ip, member)
+}
+
+// next ends the span at a RESUME. One whose continuation is a built-in walker
+// this unit made (walk), that names the walker's tag, and whose offset no
+// deopt refuted, becomes OpNext and a TermBrIf: to the RESUME's first clause
+// of that tag with the element's values under the handle, or through it with
+// the handle consumed (forks). Any other RESUME falls back: its prompt search
+// and capture run threaded.
+func (w *walker) next(inst instr.Instruction) ssa.Terminator {
+	n := len(w.stack)
+	if n == 0 || w.stack[n-1].walk.tag == nil || w.activation.profile.Refuted[w.ip] {
+		return w.fallback()
+	}
+	made := w.stack[n-1].walk
+	operands := inst.Operands()
+	count, at := int(operands[0]), -1
+	for i := range count {
+		if t := int(operands[1+i]); t < len(w.Tags) && w.Tags[t] == made.tag {
+			at = i
+			break
+		}
+	}
+	if at < 0 {
+		return w.fallback()
+	}
+	results := []ssa.Value{w.builder.Value(ssa.TypeI1)}
+	elems := make([]operand, 0, len(made.tag.Type.Params))
+	for _, param := range made.tag.Type.Params {
+		out := holds(param)
+		t, ok := typ(out.kind)
+		if !ok {
+			return w.fallback()
+		}
+		value := w.builder.Value(t)
+		results = append(results, value)
+		elems = append(elems, operand{value: value, fact: out})
+	}
+	var shape ssa.Shape
+	if made.container != nil {
+		shape = checked(made.container, 0)
+	}
+	w.own(n - 1)
+	handle := w.stack[n-1]
+	w.builder.Add(w.block, ssa.Operation{Op: ssa.OpNext, Shape: shape, Args: []ssa.Value{handle.value}, Results: results, State: w.deopt()})
+	below := w.stack[:n-1]
+	w.forks = []fork{
+		{succ: at, stack: append(append(slices.Clone(below), elems...), handle)},
+		{succ: count, stack: slices.Clone(below)},
+	}
+	return ssa.Terminator{Term: ssa.TermBrIf, Args: results[:1]}
 }
 
 // fallback ends the span at the current instruction with the interpreter

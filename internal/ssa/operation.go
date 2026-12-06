@@ -286,6 +286,12 @@ const (
 	OpMapLookup
 	OpMapSet
 	OpMapDelete
+	// OpNext steps the built-in walker its argument holds, as a RESUME whose
+	// clause takes the walker's tag: its first result is i1 1 with the
+	// element's values in the rest, or 0 at the end of the walk, which consumes
+	// the walker and the argument's reference. Shape is the container's
+	// declared type when the translator knows it.
+	OpNext
 )
 
 const (
@@ -389,6 +395,7 @@ var opNames = [...]string{
 	OpArrayNewDefault: "array.new_default", OpArrayGet: "array.get", OpArraySet: "array.set", OpArrayLen: "array.len",
 	OpStructNewDefault: "struct.new_default", OpStructGet: "struct.get", OpStructSet: "struct.set",
 	OpMapLen: "map.len", OpMapGet: "map.get", OpMapLookup: "map.lookup", OpMapSet: "map.set", OpMapDelete: "map.delete",
+	OpNext: "next",
 }
 
 var termNames = [...]string{
@@ -434,6 +441,7 @@ var effects = map[Op]effect{
 	OpMapLookup:        {reads: EffectHeap},
 	OpMapSet:           {reads: EffectHeap, writes: EffectHeap},
 	OpMapDelete:        {reads: EffectHeap, writes: EffectHeap},
+	OpNext:             {reads: EffectHeap, writes: EffectHeap, traps: true},
 }
 
 // Reads returns the machine parts o reads. OpLoad and OpStore touch the
@@ -511,11 +519,11 @@ func (t Terminator) Uses() []Value {
 	return values
 }
 
-// Data reports whether o is a data operation: OpSelect, OpCall, or one of the
-// int, float, ref, string, array, struct, or map operations that mirror a guest
-// opcode. OpExec performs the opcodes none of them models.
+// Data reports whether o is a data operation: OpSelect, OpCall, OpNext, or one
+// of the int, float, ref, string, array, struct, or map operations that mirror
+// a guest opcode. OpExec performs the opcodes none of them models.
 func (o Op) Data() bool {
-	return o >= OpSelect && o <= OpMapDelete
+	return o >= OpSelect && o <= OpNext
 }
 
 // Invert returns the condition true exactly when c is false.

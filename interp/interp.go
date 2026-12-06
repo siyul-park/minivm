@@ -1709,35 +1709,42 @@ func (i *Interpreter) resume(cl *clause, throw bool) {
 
 // step runs the built-in walker c, whose handle addr is on top of the stack,
 // one step in place, as call and suspend would, and reports whether it did.
-// It does when c is not running or consumed, the stack holds the only
-// reference, cl takes the walker's tag, and the walker does not read a live
-// host array, and declines otherwise before anything changes. An element goes
-// under the same handle and the frame jumps to the clause. The end of the walk
-// consumes the walker, releases the handle, and falls through the RESUME.
+// It does when c steps in place (Continuation.steps) and cl takes the walker's
+// tag, and declines otherwise before anything changes. An element goes under
+// the same handle and the frame jumps to the clause. The end of the walk falls
+// through the RESUME.
 func (i *Interpreter) step(c *Continuation, cl *clause, addr int) bool {
-	cur := c.cursor
 	base := i.sp - 1
-	if cur.host || (c.state != fresh && c.state != suspended) || i.heap.Count(addr) != 1 || base+len(c.tag.Type.Params)+1 > len(i.stack) {
-		return false
-	}
 	at := cl.find(i, c.tag)
-	if at < 0 {
+	if at < 0 || !c.steps(&i.heap, addr) || base+len(c.tag.Type.Params)+1 > len(i.stack) {
 		return false
 	}
-	c.state = running
-	values, ok := cur.next(i, i.stack[base:base:len(i.stack)])
-	if !ok {
-		c.consume(&i.heap)
-		i.heap.Dec(addr)
+	values, more := i.advance(c, addr, i.stack[base:base:len(i.stack)])
+	if !more {
 		i.sp = base
 		i.fr.ip += cl.width
 		return true
 	}
-	c.state = suspended
 	i.stack[base+len(values)] = types.BoxRef(addr)
 	i.sp = base + len(values) + 1
 	i.fr.ip += cl.width + cl.offsets[at]
 	return true
+}
+
+// advance runs one step of the built-in walker c, which steps in place, through
+// its handle addr: it appends the element's values to dst and reports true, or,
+// at the end of the walk, consumes c and releases addr, the reference its
+// resumer held. The threaded step and the native walker step both run it.
+func (i *Interpreter) advance(c *Continuation, addr int, dst []types.Boxed) ([]types.Boxed, bool) {
+	c.state = running
+	values, more := c.cursor.next(i, dst)
+	if !more {
+		c.consume(&i.heap)
+		i.heap.Dec(addr)
+		return values, false
+	}
+	c.state = suspended
+	return values, true
 }
 
 // start enters the callee of a fresh guest continuation with the n values at
