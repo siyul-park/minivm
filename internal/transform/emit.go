@@ -576,8 +576,11 @@ func (e *emitter) stepped() bool {
 			}
 		}
 		for block, held := range e.walks {
+			if held != walker {
+				continue
+			}
 			for _, pred := range e.function.Pred(block) {
-				if e.walks[pred] != held && pred != made {
+				if e.walks[pred] != walker && pred != made {
 					return false
 				}
 			}

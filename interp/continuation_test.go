@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/internal/testenv"
 	"github.com/siyul-park/minivm/interp"
 	"github.com/siyul-park/minivm/program"
 	"github.com/siyul-park/minivm/types"
@@ -186,6 +187,7 @@ func TestNewContinuation(t *testing.T) {
 	})
 
 	t.Run("keeps a walker's state in the representation native code steps", func(t *testing.T) {
+		testenv.MustHaveArch(t, "arm64")
 		// Native code takes a walker's offsets and state bytes from the
 		// interpreter (transform.Walker) but assumes their representation:
 		// it loads the pointer to the cursor, the cursor's container

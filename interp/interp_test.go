@@ -18407,7 +18407,7 @@ func TestInterpreter_Resume(t *testing.T) {
 		require.Equal(t, base-1, liveOf(vm), "the finished continuation released the handle it took")
 	})
 
-	t.Run("traps the walker a failed step left behind as running", func(t *testing.T) {
+	t.Run("consumes the walker a failed step ends", func(t *testing.T) {
 		tag := &types.Tag{Name: "item", Type: &types.FunctionType{Params: []types.Type{types.TypeString()}}}
 		b := instr.NewBuilder()
 		next, end := b.Label(), b.Label()
@@ -18425,7 +18425,7 @@ func TestInterpreter_Resume(t *testing.T) {
 		require.NoError(t, err)
 
 		_, _, err = vm.Resume(context.Background(), cont)
-		require.ErrorIs(t, err, interp.ErrContinuationRunning)
+		require.ErrorIs(t, err, interp.ErrContinuationConsumed)
 	})
 
 	t.Run("traps a handle the continuation left behind", func(t *testing.T) {
@@ -20169,6 +20169,7 @@ func FuzzMapIterParity(f *testing.F) {
 			})
 			return out
 		}
+		testenv.MustHaveJIT(t)
 		require.Equal(t, run(-1), run(1), "fold, final length, held and live heap values")
 	})
 }

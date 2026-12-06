@@ -856,7 +856,8 @@ func (w *walker) tail(ip int) ssa.Terminator {
 
 // next ends the span at a RESUME. One whose continuation is a built-in walker
 // this unit made (walk), that names the walker's tag, and whose offset no
-// deopt refuted, becomes OpNext and a TermBrIf: to the RESUME's first clause
+// deopt refuted, and whose tag takes an element (*.iter traps on a tag that
+// takes none), becomes OpNext and a TermBrIf: to the RESUME's first clause
 // of that tag with the element's values under the handle, or through it with
 // the handle consumed (forks). Any other RESUME falls back: its prompt search
 // and capture run threaded. The step carries its map's Shape, which native code
@@ -876,7 +877,7 @@ func (w *walker) next(inst instr.Instruction) ssa.Terminator {
 			break
 		}
 	}
-	if at < 0 {
+	if at < 0 || len(made.tag.Type.Params) == 0 {
 		return w.fallback()
 	}
 	results := []ssa.Value{w.builder.Value(ssa.TypeI1)}

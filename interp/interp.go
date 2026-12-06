@@ -1734,9 +1734,12 @@ func (i *Interpreter) step(c *Continuation, cl *clause, addr int) bool {
 // advance runs one step of the built-in walker c, which steps in place, through
 // its handle addr: it appends the element's values to dst and reports true, or,
 // at the end of the walk, consumes c and releases addr, the reference its
-// resumer held. The threaded step and the native walker step both run it.
+// resumer held. The threaded step and the native walker step both run it. No
+// guest code runs inside a step, so c is marked consumed while it runs: a step
+// that panics, on an allocation the heap refuses, leaves c consumed, as a
+// failed body is.
 func (i *Interpreter) advance(c *Continuation, addr int, dst []types.Boxed) ([]types.Boxed, bool) {
-	c.state = running
+	c.state = consumed
 	values, more := c.cursor.next(i, dst)
 	if !more {
 		c.consume(&i.heap)
