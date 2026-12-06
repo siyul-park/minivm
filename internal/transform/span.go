@@ -17,14 +17,25 @@ type span struct {
 	tail bool
 }
 
+// split cuts code into one span per block, and a block at each SUSPEND
+// inside it: the code past a SUSPEND starts a span, since a unit resumes
+// there.
 func split(code []byte, blocks []*analysis.BasicBlock) ([]span, map[int]int) {
 	var spans []span
 	first := make([]int, len(blocks))
 	last := make([]int, len(blocks))
 	for i, block := range blocks {
 		first[i] = len(spans)
+		start := block.Start
+		instr.ForEach(code[block.Start:block.End], func(offset int, inst instr.Instruction) bool {
+			if next := block.Start + offset + inst.Width(); inst.Opcode() == instr.SUSPEND && next < block.End {
+				spans = append(spans, span{start: start, end: next})
+				start = next
+			}
+			return true
+		})
 		last[i] = len(spans)
-		spans = append(spans, span{start: block.Start, end: block.End})
+		spans = append(spans, span{start: start, end: block.End})
 	}
 	at := make(map[int]int, len(spans))
 	for i, s := range spans {

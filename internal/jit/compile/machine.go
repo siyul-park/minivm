@@ -51,6 +51,8 @@ type Machine interface {
 	Results(a *asm.Assembler, regs []asm.VReg)
 	// Call emits call site c and reports false when the target cannot.
 	Call(a *asm.Assembler, c Call, s Site) bool
+	// Suspend ends the function with the TermSuspend s describes.
+	Suspend(a *asm.Assembler, c Suspend, s Site)
 	// Move copies one virtual register to another.
 	Move(a *asm.Assembler, dst, src asm.VReg)
 	// Const loads word into dst, by dst's register bank. Reg calls it at
@@ -120,6 +122,11 @@ type Site interface {
 	// wide i64 to heap-box, and the label the machine binds where native
 	// code resumes with the boxed ref in the same register as word.
 	Box(word asm.VReg) (exit, resume asm.Label)
+	// Prepare returns the label of an ExitSuspend exit that hands the
+	// interpreter cont, the handle of the continuation a TermSuspend writes
+	// the image of, and the label the machine binds where native code
+	// resumes.
+	Prepare(cont asm.VReg) (exit, resume asm.Label)
 }
 
 // Call describes a CALL: one to a statically resolved callee, or, when
@@ -176,18 +183,68 @@ type Call struct {
 	// captures: the call writes the closure's upvals base to
 	// Context.Upvals.
 	Upvals bool
-	// Start reports a RESUME that starts the body of a fresh continuation:
-	// Target is the continuation's handle, Callee the plain function its body
-	// runs. The call deopts unless the handle is a fresh guest continuation
-	// over Callee, marks it running and moves its reference to Callee into the
-	// callee frame before the branch, and once the callee returns marks it
-	// consumed and releases that reference and, as Owned, the handle. Stub
-	// falls back to the RESUME, which the interpreter runs.
+	// Start reports a RESUME of a continuation: Target is the
+	// continuation's handle, Callee the plain function its body runs, and Args
+	// the values the RESUME passes. The call deopts unless the handle is a
+	// guest continuation over Callee, fresh or, when Tags is nonzero,
+	// suspended. A fresh one is marked running and its reference to Callee
+	// moves into the callee frame before the branch to Callee. A suspended one
+	// whose image is one frame of Callee with a resume entry (Context.Resumes)
+	// has the image's slots copied in under Args and is marked running before
+	// the branch to the entry; any other falls back through Stub to the
+	// RESUME, which the interpreter runs. Once the callee returns, the call
+	// marks the continuation consumed and releases the frame's reference to
+	// Callee and, as Owned, the handle.
 	Start bool
+	// Tags is the tags the prompt of a Start call delivers, bit t for the
+	// module's tag t (ssa.Operation.Const): a nonzero Tags pushes a
+	// jit.Prompt for the callee and pops it once the callee returns or
+	// suspends to it.
+	Tags uint64
+	// Clauses are the values a suspension to the prompt with each delivered
+	// tag, in bit order, hands back in the callee frame's slots: the tag's
+	// params, then the handle. Selector is the index of the clause the
+	// callee suspended to, len(Clauses) when it returned; a value of a path
+	// not taken is zero.
+	Clauses  []Clause
+	Selector ssa.Value
 	// Generic reports that the callee is unknown: the call stores its
 	// arguments and always takes Stub, which serves it and resumes at Join,
 	// where results are read from slots. Safepoint and Resume are unset.
 	Generic bool
+}
+
+// Clause is the values a suspension with Tag, a *types.Tag, hands a Start
+// call.
+type Clause struct {
+	Tag    uintptr
+	Values []ssa.Value
+}
+
+// Suspend describes a TermSuspend of a plain function that owns its
+// params. The function's own activation hands its continuation's image and
+// Values, its operand stack whose top Params values are the tag's params, to
+// the innermost jit.Prompt when that prompt is its own resumer's (Next is
+// its records' end) and delivers Bit, the tag's bit, and the handle has one
+// reference: it writes Locals and the stack below the params to their slots,
+// copies the first Slots+len(Values)-Params slots into the image as the
+// frame of Function at IP, past the SUSPEND, returning Returns values, marks
+// the continuation suspended, writes the params and the handle at the frame
+// base, and returns to the resumer, which takes the clause. When the image
+// lacks the frame or stack capacity, or its tag is not Tag, a *types.Tag, it
+// first takes Prepare's exit, which never fails. Any other case takes
+// Fallback, before any write.
+type Suspend struct {
+	Tag      uintptr
+	Bit      int
+	Function int
+	Returns  int
+	IP       int
+	Values   []ssa.Value
+	Params   int
+	Locals   []ssa.Local
+	Slots    int
+	Fallback asm.Label
 }
 
 var (

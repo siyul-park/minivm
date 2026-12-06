@@ -1783,7 +1783,8 @@ func (i *Interpreter) start(c *Continuation, cl *clause, addr, base, n, width in
 // at base are delivered as the results of its pending suspend, or, when throw,
 // the one value is thrown at it. When the suspension came from a body in Fn,
 // the innermost captured prompt, that body takes them at its resumer's RESUME
-// instead.
+// instead. The engine counts a one-frame image toward the OSR unit a native
+// RESUME rewinds it through (policy.resumed).
 func (i *Interpreter) restore(c *Continuation, cl *clause, addr, base, n, width int, throw bool) {
 	size, count := len(c.stack), len(c.frames)
 	delivered := n
@@ -1795,6 +1796,9 @@ func (i *Interpreter) restore(c *Continuation, cl *clause, addr, base, n, width 
 		panic(ErrFrameOverflow)
 	case base+size+delivered > len(i.stack):
 		panic(ErrStackOverflow)
+	}
+	if i.jit != nil && i.jit.policy.live() && count == 1 && len(c.prompts) == 0 {
+		i.jit.policy.resumed(i, c.frames[0].addr, c.frames[0].ip)
 	}
 	exc := i.stack[base]
 	copy(i.stack[base+size:base+size+delivered], i.stack[base:base+delivered])

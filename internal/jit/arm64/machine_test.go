@@ -57,7 +57,12 @@ const (
 )
 
 // continuation is the continuation layout every fake site reports.
-var continuation = transform.Continuation{Itab: 0xC0DE0, Fn: 0x30, Held: 0x38, Cursor: 0x20, State: 0x70, Family: 0x28, Iterator: 0x18, Container: 0x08, Pos: 0x10, Fresh: 0, Suspended: 1, Running: 2, Consumed: 3, Map: 4, Array: 5}
+var continuation = transform.Continuation{
+	Itab: 0xC0DE0, Fn: 0x30, Held: 0x38, Cursor: 0x20, State: 0x70, Family: 0x28, Iterator: 0x18, Container: 0x08, Pos: 0x10,
+	Tag: 0x40, Frames: 0x48, Stack: 0x60, Prompts: 0x78,
+	Frame: transform.Frame{Size: 0x48, Addr: 0x00, Returns: 0x08, Ref: 0x30, Release: 0x38, IP: 0x40, BP: 0x48 - 0x08},
+	Fresh: 0, Suspended: 1, Running: 2, Consumed: 3, Map: 4, Array: 5,
+}
 
 func (r regs) Slot(s ssa.Slot) ssa.Type {
 	if s.Space == ssa.SpaceGlobal || s.Space == ssa.SpaceUpval {
@@ -83,6 +88,8 @@ func (r regs) Bridge() (asm.Label, asm.Label) { return exit, resume }
 func (r regs) Release(asm.VReg) (asm.Label, asm.Label) { return exit, resume }
 
 func (r regs) Box(asm.VReg) (asm.Label, asm.Label) { return exit, resume }
+
+func (r regs) Prepare(asm.VReg) (asm.Label, asm.Label) { return exit, resume }
 
 func (fused) Fuse(ssa.Value) bool { return true }
 
@@ -5819,6 +5826,37 @@ func TestMachine_Results(t *testing.T) {
 func TestMachine_Call(t *testing.T) {
 	r := regs{1: ssa.TypeI32, 2: ssa.TypeRef, 3: ssa.TypeF64}
 	live := asm.NewVReg(9, asm.RegTypeInt, asm.Width32)
+	// released is the release of ref: a decrement, or the release exit
+	// for its last reference.
+	released := func(ref asm.VReg) []asm.Instruction {
+		return slices.Concat(
+			[]asm.Instruction{target.LSRI(target.X16, ref, 49)},
+			target.LDI(target.X17, types.Mark(types.KindRef)>>49),
+			[]asm.Instruction{
+				target.CMP(target.X16, target.X17),
+				target.BCondLabel(target.OpBNE, resume),
+				target.SBFX(target.X17, ref, 0, 32),
+				target.CBZLabel(target.X17, resume),
+				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetRC)),
+				target.LSLI(target.X17, target.X17, 3),
+				target.ADD(target.X16, target.X16, target.X17),
+				target.LDR(target.X17, target.X16, 0),
+				target.CMPI(target.X17, 1),
+				target.BCondLabel(target.OpBLE, exit),
+				target.SUBI(target.X17, target.X17, 1),
+				target.STR(target.X17, target.X16, 0),
+			},
+		)
+	}
+	// slot is the address of the handle's heap slot in dst.
+	slot := func(dst asm.VReg) []asm.Instruction {
+		return []asm.Instruction{
+			target.SBFX(dst, r.Reg(2), 0, 32),
+			target.LSLI(dst, dst, 4),
+			target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
+			target.ADD(dst, target.X16, dst),
+		}
+	}
 
 	t.Run("calls through the natives table and bridges when it cannot", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
@@ -5890,50 +5928,13 @@ func TestMachine_Call(t *testing.T) {
 			Base: 4, Size: 3, Exit: 7, Live: []asm.VReg{live}, Stub: fallback, Safepoint: safe, Resume: next, Return: back, Owned: true, Start: true,
 		}, r))
 
-		// released is the release of ref: a decrement, or the release exit
-		// for its last reference.
-		released := func(ref asm.VReg) []asm.Instruction {
-			return slices.Concat(
-				[]asm.Instruction{target.LSRI(target.X16, ref, 49)},
-				target.LDI(target.X17, types.Mark(types.KindRef)>>49),
-				[]asm.Instruction{
-					target.CMP(target.X16, target.X17),
-					target.BCondLabel(target.OpBNE, resume),
-					target.SBFX(target.X17, ref, 0, 32),
-					target.CBZLabel(target.X17, resume),
-					target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetRC)),
-					target.LSLI(target.X17, target.X17, 3),
-					target.ADD(target.X16, target.X16, target.X17),
-					target.LDR(target.X17, target.X16, 0),
-					target.CMPI(target.X17, 1),
-					target.BCondLabel(target.OpBLE, exit),
-					target.SUBI(target.X17, target.X17, 1),
-					target.STR(target.X17, target.X16, 0),
-				},
-			)
-		}
-		// slot is the address of the handle's heap slot in dst.
-		slot := func(dst asm.VReg) []asm.Instruction {
-			return []asm.Instruction{
-				target.SBFX(dst, r.Reg(2), 0, 32),
-				target.LSLI(dst, dst, 4),
-				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
-				target.ADD(dst, target.X16, dst),
-			}
-		}
-		code, heap, cont, callee, again, data := vr(1), vr(2), vr(3), vr(4), vr(5), vr(6)
+		heap, cont, code, callee, again, data := vr(1), vr(2), vr(3), vr(4), vr(5), vr(6)
 		require.Equal(t, slices.Concat(
 			[]asm.Instruction{target.UXTW(target.X16, r.Reg(1))},
 			target.LDI(target.X17, types.Mark(types.KindI32)),
 			[]asm.Instruction{
 				target.ORR(target.X16, target.X16, target.X17),
 				target.STR(target.X16, target.X25, 32),
-				target.LDR(code, arm64.Ctx, int16(jit.OffsetNatives)),
-			},
-			target.LDI(target.X16, 5),
-			[]asm.Instruction{
-				target.LDRR(code, code, target.X16),
-				target.CBZLabel(code, fallback),
 				target.ADDI(target.X16, target.X25, 56),
 				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
 				target.CMP(target.X16, target.X17),
@@ -5951,17 +5952,23 @@ func TestMachine_Call(t *testing.T) {
 				target.CMP(target.X16, target.X17),
 				target.BCondLabel(target.OpBNE, exit),
 				target.LDR(cont, heap, int16(jit.OffsetData)),
+				target.LDR(target.X16, cont, int16(continuation.Fn)),
+				target.CBNZLabel(target.X16, exit),
 				target.LDRB(target.X16, cont, int16(continuation.State)),
 				target.CMPI(target.X16, uint16(continuation.Fresh)),
 				target.BCondLabel(target.OpBNE, exit),
-				target.LDR(target.X16, cont, int16(continuation.Fn)),
-				target.CBNZLabel(target.X16, exit),
 				target.LDR(target.X16, cont, int16(continuation.Held)),
 			},
 			target.LDI(target.X17, 5),
 			[]asm.Instruction{
 				target.CMP(target.X16, target.X17),
 				target.BCondLabel(target.OpBNE, exit),
+				target.LDR(code, arm64.Ctx, int16(jit.OffsetNatives)),
+			},
+			target.LDI(target.X16, 5),
+			[]asm.Instruction{
+				target.LDRR(code, code, target.X16),
+				target.CBZLabel(code, fallback),
 			},
 			target.LDI(target.X16, uint64(continuation.Running)),
 			[]asm.Instruction{
@@ -5980,6 +5987,193 @@ func TestMachine_Call(t *testing.T) {
 			[]asm.Instruction{target.STRB(target.X16, data, int16(continuation.State))},
 			released(r.Reg(2)),
 			[]asm.Instruction{target.LDR(r.Reg(3), target.X25, 32)},
+		), a.Rows()[start:])
+	})
+
+	t.Run("rewinds a suspended continuation's body under its RESUME and reads the clause it suspends to", func(t *testing.T) {
+		r := regs{1: ssa.TypeI32, 2: ssa.TypeRef, 3: ssa.TypeI32, 6: ssa.TypeI32, 7: ssa.TypeRef, 8: ssa.TypeI32, 9: ssa.TypeI32}
+		m, a := arm64.New(), asm.New(target.New())
+		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		fallback := a.Label()
+		safe, next, back, join := a.Label(), a.Label(), a.Label(), a.Label()
+		start := len(a.Rows())
+		require.True(t, m.Call(a, compile.Call{
+			Callee: 5, Target: 2, Args: []ssa.Value{1}, Results: []ssa.Value{3},
+			Base: 4, Size: 3, Exit: 7, Live: []asm.VReg{live}, Stub: fallback, Safepoint: safe, Resume: next, Return: back, Join: join, Owned: true, Start: true,
+			Tags: 0b11, Clauses: []compile.Clause{{Tag: 0xA0, Values: []ssa.Value{6, 7}}, {Tag: 0xB0, Values: []ssa.Value{9}}}, Selector: 8,
+		}, r))
+
+		heap, cont, frames, ip, table, code, size, data, entry := vr(1), vr(2), vr(3), vr(4), vr(5), vr(6), vr(7), vr(8), vr(9)
+		handle, state, callee, again, consumed := vr(10), vr(11), vr(12), vr(13), vr(14)
+		// Call makes its own labels after join, in order: start's fresh and
+		// run, rewind's found, one per resume point and its copy loop's,
+		// then finish's suspended and one past each clause's.
+		fresh, run, found := join+1, join+2, join+3
+		scan := []asm.Label{join + 4, join + 5, join + 6, join + 7}
+		loop, done, suspended, other := join+8, join+9, join+10, join+11
+		points := []asm.Instruction{}
+		for j := range jit.Points {
+			points = append(points,
+				target.LDR(target.X16, table, int16(16*j)), target.CMP(target.X16, ip), target.BCondLabel(target.OpBNE, scan[j]),
+				target.LDR(code, table, int16(16*j+8)), target.BLabel(found),
+			)
+		}
+		require.Equal(t, slices.Concat(
+			[]asm.Instruction{target.UXTW(target.X16, r.Reg(1))},
+			target.LDI(target.X17, types.Mark(types.KindI32)),
+			[]asm.Instruction{
+				target.ORR(target.X16, target.X16, target.X17),
+				target.STR(target.X16, target.X25, 32),
+				target.ADDI(target.X16, target.X25, 56),
+				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
+				target.CMP(target.X16, target.X17),
+				target.BCondLabel(target.OpBHI, fallback),
+				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetEdge)),
+				target.CMP(target.X27, target.X17),
+				target.BCondLabel(target.OpBCS, fallback),
+				target.SUBSI(target.X24, target.X24, 1),
+				target.BCondLabel(target.OpBLE, safe),
+			},
+			slot(heap),
+			[]asm.Instruction{target.LDR(target.X16, heap, 0)},
+			target.LDI(target.X17, uint64(continuation.Itab)),
+			[]asm.Instruction{
+				target.CMP(target.X16, target.X17),
+				target.BCondLabel(target.OpBNE, exit),
+				target.LDR(cont, heap, int16(jit.OffsetData)),
+				target.LDR(target.X16, cont, int16(continuation.Fn)),
+				target.CBNZLabel(target.X16, exit),
+				target.LDRB(target.X16, cont, int16(continuation.State)),
+				target.CMPI(target.X16, uint16(continuation.Fresh)),
+				target.BCondLabel(target.OpBEQ, fresh),
+				target.CMPI(target.X16, uint16(continuation.Suspended)),
+				target.BCondLabel(target.OpBNE, exit),
+				target.LDR(target.X16, cont, int16(continuation.Frames+jit.OffsetSliceLen)),
+				target.CMPI(target.X16, 1),
+				target.BCondLabel(target.OpBNE, fallback),
+				target.LDR(target.X16, cont, int16(continuation.Prompts+jit.OffsetSliceLen)),
+				target.CBNZLabel(target.X16, fallback),
+				target.LDR(frames, cont, int16(continuation.Frames)),
+				target.LDR(target.X16, frames, int16(continuation.Frame.Addr)),
+			},
+			target.LDI(target.X17, 5),
+			[]asm.Instruction{
+				target.CMP(target.X16, target.X17),
+				target.BCondLabel(target.OpBNE, fallback),
+				target.LDR(ip, frames, int16(continuation.Frame.IP)),
+				target.LDR(table, arm64.Ctx, int16(jit.OffsetResumes)),
+			},
+			target.LDI(target.X16, 2*8*jit.Points*5),
+			[]asm.Instruction{target.ADD(table, table, target.X16)},
+			points,
+			[]asm.Instruction{
+				target.BLabel(fallback),
+				target.CBZLabel(code, fallback),
+				target.LDR(size, cont, int16(continuation.Stack+jit.OffsetSliceLen)),
+				target.LSLI(target.X17, size, 3),
+				target.ADD(target.X16, target.X25, target.X17),
+				target.ADDI(target.X16, target.X16, 40),
+				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
+				target.CMP(target.X16, target.X17),
+				target.BCondLabel(target.OpBHI, fallback),
+				target.LSLI(target.X17, size, 3),
+				target.ADD(target.X16, target.X25, target.X17),
+				target.LDR(target.X17, target.X25, 32),
+				target.STR(target.X17, target.X16, 32),
+				target.LDR(data, cont, int16(continuation.Stack)),
+				target.ADDI(target.X16, target.X25, 32),
+				target.CBZLabel(size, done),
+				target.LDR(target.X17, data, 0),
+				target.STR(target.X17, target.X16, 0),
+				target.ADDI(data, data, 8),
+				target.ADDI(target.X16, target.X16, 8),
+				target.SUBI(size, size, 1),
+				target.BLabel(loop),
+				target.STR(target.XZR, cont, int16(continuation.Stack+jit.OffsetSliceLen)),
+				target.STR(target.XZR, cont, int16(continuation.Frames+jit.OffsetSliceLen)),
+			},
+			target.LDI(target.X16, uint64(continuation.Running)),
+			[]asm.Instruction{
+				target.STRB(target.X16, cont, int16(continuation.State)),
+				target.BLabel(run),
+				target.LDR(target.X16, cont, int16(continuation.Held)),
+			},
+			target.LDI(target.X17, 5),
+			[]asm.Instruction{
+				target.CMP(target.X16, target.X17),
+				target.BCondLabel(target.OpBNE, exit),
+				target.LDR(entry, arm64.Ctx, int16(jit.OffsetNatives)),
+			},
+			target.LDI(target.X16, 5),
+			[]asm.Instruction{
+				target.LDRR(entry, entry, target.X16),
+				target.CBZLabel(entry, fallback),
+				target.MOV(code, entry),
+			},
+			target.LDI(target.X16, uint64(continuation.Running)),
+			[]asm.Instruction{
+				target.STRB(target.X16, cont, int16(continuation.State)),
+				target.STR(target.XZR, cont, int16(continuation.Held)),
+				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetPrompt)),
+				target.ADDI(target.X17, target.X27, uint16(jit.SizeofRecord)),
+				target.STR(target.X17, target.X16, int16(jit.PromptNext)),
+				target.STR(r.Reg(2), target.X16, int16(jit.PromptCont)),
+			},
+			target.LDI(target.X17, 0b11),
+			[]asm.Instruction{
+				target.STR(target.X17, target.X16, int16(jit.PromptTags)),
+				target.ADDI(target.X16, target.X16, uint16(jit.SizeofPrompt)),
+				target.STR(target.X16, arm64.Ctx, int16(jit.OffsetPrompt)),
+				target.ADDI(target.X25, target.X25, 32),
+				target.BLR(code),
+				target.USE(live),
+				target.SUBI(target.X25, target.X25, 32),
+				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetPrompt)),
+				target.SUBI(target.X16, target.X16, uint16(jit.SizeofPrompt)),
+				target.STR(target.X16, arm64.Ctx, int16(jit.OffsetPrompt)),
+			},
+			slot(handle),
+			[]asm.Instruction{
+				target.LDR(state, handle, int16(jit.OffsetData)),
+				target.LDRB(target.X16, state, int16(continuation.State)),
+				target.CMPI(target.X16, uint16(continuation.Suspended)),
+				target.BCondLabel(target.OpBEQ, suspended),
+			},
+			target.LDI(callee, uint64(types.BoxRef(5))),
+			released(callee),
+			slot(again),
+			[]asm.Instruction{target.LDR(consumed, again, int16(jit.OffsetData))},
+			target.LDI(target.X16, uint64(continuation.Consumed)),
+			[]asm.Instruction{target.STRB(target.X16, consumed, int16(continuation.State))},
+			released(r.Reg(2)),
+			[]asm.Instruction{target.LDR(r.Reg(3), target.X25, 32)},
+			target.LDI(r.Reg(6), 0),
+			target.LDI(r.Reg(7), 0),
+			target.LDI(r.Reg(9), 0),
+			target.LDI(r.Reg(8), 2),
+			[]asm.Instruction{
+				target.BLabel(join),
+				target.LDR(target.X16, state, int16(continuation.Tag)),
+			},
+			target.LDI(target.X17, 0xA0),
+			[]asm.Instruction{
+				target.CMP(target.X16, target.X17),
+				target.BCondLabel(target.OpBNE, other),
+			},
+			target.LDI(r.Reg(3), 0),
+			target.LDI(r.Reg(9), 0),
+			[]asm.Instruction{
+				target.LDR(r.Reg(6), target.X25, 32),
+				target.LDR(r.Reg(7), target.X25, 40),
+			},
+			target.LDI(r.Reg(8), 0),
+			[]asm.Instruction{target.BLabel(join)},
+			target.LDI(r.Reg(3), 0),
+			target.LDI(r.Reg(6), 0),
+			target.LDI(r.Reg(7), 0),
+			[]asm.Instruction{target.LDR(r.Reg(9), target.X25, 32)},
+			target.LDI(r.Reg(8), 1),
+			[]asm.Instruction{target.BLabel(join)},
 		), a.Rows()[start:])
 	})
 
@@ -6374,6 +6568,117 @@ func TestMachine_Const(t *testing.T) {
 			require.Equal(t, c.rows, a.Rows())
 		})
 	}
+}
+
+func TestMachine_Suspend(t *testing.T) {
+	t.Run("writes its continuation's image and returns to its resumer with the params and the handle", func(t *testing.T) {
+		r := regs{1: ssa.TypeI32, 3: ssa.TypeI32, 4: ssa.TypeRef}
+		m, a := arm64.New(), asm.New(target.New())
+		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		fallback := a.Label()
+		start := len(a.Rows())
+		m.Suspend(a, compile.Suspend{
+			Tag: 0xA0, Bit: 1, Function: 5, Returns: 1, IP: 12, Values: []ssa.Value{1, 3}, Params: 1,
+			Locals: []ssa.Local{{Index: 0, Value: 4}}, Slots: 2, Fallback: fallback,
+		}, r)
+
+		// boxed stores i32 value v to slot.
+		boxed := func(v ssa.Value, slot int16) []asm.Instruction {
+			return slices.Concat(
+				[]asm.Instruction{target.UXTW(target.X16, r.Reg(v))},
+				target.LDI(target.X17, types.Mark(types.KindI32)),
+				[]asm.Instruction{target.ORR(target.X16, target.X16, target.X17), target.STR(target.X16, target.X25, slot)},
+			)
+		}
+		// field stores word to base at offset.
+		field := func(base asm.Reg, offset uintptr, word uint64) []asm.Instruction {
+			return append(target.LDI(target.X16, word), target.STR(target.X16, base, int16(offset)))
+		}
+		retry, end := fallback+1, asm.Label(0)
+		prompt, handle, heap, cont, frames, data := vr(1), vr(2), vr(3), vr(4), vr(5), vr(6)
+		require.Equal(t, slices.Concat(
+			[]asm.Instruction{
+				target.LDR(prompt, arm64.Ctx, int16(jit.OffsetPrompt)),
+				target.SUBI(prompt, prompt, uint16(jit.SizeofPrompt)),
+				target.LDR(target.X16, prompt, int16(jit.PromptNext)),
+				target.CMP(target.X16, target.X27),
+				target.BCondLabel(target.OpBNE, fallback),
+				target.LDR(target.X16, prompt, int16(jit.PromptTags)),
+				target.TSTI(target.X16, 1<<1),
+				target.BCondLabel(target.OpBEQ, fallback),
+				target.LDR(handle, prompt, int16(jit.PromptCont)),
+				target.LSRI(target.X16, handle, 49),
+			},
+			target.LDI(target.X17, types.Mark(types.KindRef)>>49),
+			[]asm.Instruction{
+				target.CMP(target.X16, target.X17),
+				target.BCondLabel(target.OpBNE, fallback),
+				target.SBFX(target.X17, handle, 0, 32),
+				target.CBZLabel(target.X17, fallback),
+				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetRC)),
+				target.LSLI(target.X17, target.X17, 3),
+				target.ADD(target.X16, target.X16, target.X17),
+				target.LDR(target.X17, target.X16, 0),
+				target.CMPI(target.X17, 1),
+				target.BCondLabel(target.OpBNE, fallback),
+				target.SBFX(heap, handle, 0, 32),
+				target.LSLI(heap, heap, 4),
+				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
+				target.ADD(heap, target.X16, heap),
+				target.LDR(cont, heap, int16(jit.OffsetData)),
+				target.LDR(target.X16, cont, int16(continuation.Tag)),
+			},
+			target.LDI(target.X17, 0xA0),
+			[]asm.Instruction{
+				target.CMP(target.X16, target.X17),
+				target.BCondLabel(target.OpBNE, exit),
+				target.LDR(target.X16, cont, int16(continuation.Frames+jit.OffsetSliceCap)),
+				target.CBZLabel(target.X16, exit),
+				target.LDR(frames, cont, int16(continuation.Frames)),
+				target.LDR(target.X16, frames, int16(continuation.Frame.Addr)),
+			},
+			target.LDI(target.X17, 5),
+			[]asm.Instruction{
+				target.CMP(target.X16, target.X17),
+				target.BCondLabel(target.OpBNE, exit),
+				target.LDR(target.X16, cont, int16(continuation.Stack+jit.OffsetSliceCap)),
+			},
+			target.LDI(target.X17, 3),
+			[]asm.Instruction{
+				target.CMP(target.X16, target.X17),
+				target.BCondLabel(target.OpBCC, exit),
+				target.STR(r.Reg(4), target.X25, 0),
+			},
+			boxed(1, 16),
+			[]asm.Instruction{
+				target.LDR(data, cont, int16(continuation.Stack)),
+				target.LDR(target.X16, target.X25, 0), target.STR(target.X16, data, 0),
+				target.LDR(target.X16, target.X25, 8), target.STR(target.X16, data, 8),
+				target.LDR(target.X16, target.X25, 16), target.STR(target.X16, data, 16),
+			},
+			field(cont, continuation.Stack+jit.OffsetSliceLen, 3),
+			field(frames, continuation.Frame.IP, 12),
+			field(frames, continuation.Frame.Returns, 1),
+			field(frames, continuation.Frame.Ref, 5),
+			field(frames, continuation.Frame.BP, 0),
+			field(cont, continuation.Frames+jit.OffsetSliceLen, 1),
+			[]asm.Instruction{
+				target.MOVZ(target.X16, 1, 0),
+				target.STRB(target.X16, frames, int16(continuation.Frame.Release)),
+			},
+			target.LDI(target.X16, uint64(continuation.Suspended)),
+			[]asm.Instruction{target.STRB(target.X16, cont, int16(continuation.State))},
+			boxed(3, 0),
+			[]asm.Instruction{
+				target.STR(handle, target.X25, 8),
+				target.STR(target.XZR, target.X25, 16),
+				target.STR(target.XZR, target.X25, 24),
+				target.SUBI(target.X24, target.X24, 1),
+				target.BLabel(end),
+				target.BLabel(retry),
+			},
+		), a.Rows()[start:])
+	})
 }
 
 // fibonacci is fib(n) = n < 2 ? n : fib(n-1) + fib(n-2) at function

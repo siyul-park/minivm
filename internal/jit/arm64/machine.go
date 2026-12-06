@@ -486,11 +486,8 @@ func (m *Machine) Call(a *asm.Assembler, c compile.Call, s compile.Site) bool {
 		return true
 	}
 	var code asm.VReg
-	if !c.Self {
-		code = m.vreg()
-		a.Emit(target.LDR(code, Ctx, int16(jit.OffsetNatives)))
-		a.Emit(target.LDI(target.X16, uint64(c.Callee))...)
-		a.Emit(target.LDRR(code, code, target.X16), target.CBZLabel(code, c.Stub))
+	if !c.Self && !c.Start {
+		code = m.native(a, c)
 	}
 	a.Emit(
 		target.ADDI(target.X16, target.X25, uint16(8*(c.Base+c.Size))),
@@ -504,7 +501,7 @@ func (m *Machine) Call(a *asm.Assembler, c compile.Call, s compile.Site) bool {
 	a.Emit(target.SUBSI(target.X24, target.X24, 1), target.BCondLabel(target.OpBLE, c.Safepoint))
 	a.Bind(c.Resume)
 	if c.Start {
-		m.start(a, c, s)
+		code = m.start(a, c, s)
 	}
 	if c.Upvals {
 		upvals := m.container(a, s.Reg(c.Target))
@@ -543,7 +540,8 @@ func (m *Machine) Call(a *asm.Assembler, c compile.Call, s compile.Site) bool {
 	}
 	a.Emit(target.SUBI(target.X25, target.X25, uint16(8*c.Base)))
 	if c.Start {
-		m.consume(a, c, s)
+		m.finish(a, c, s)
+		return true
 	}
 	if c.Owned {
 		m.release(a, s.Reg(c.Target), s)
@@ -583,37 +581,290 @@ func (m *Machine) Const(a *asm.Assembler, dst asm.VReg, word uint64) {
 	a.Emit(target.FMOV(dst, target.X16))
 }
 
-// start deopts unless the handle c.Target holds is a fresh guest
-// continuation over c.Callee, then marks it running and moves its reference
-// to c.Callee to the callee frame, as Interpreter.start does.
-func (m *Machine) start(a *asm.Assembler, c compile.Call, s compile.Site) {
+// Suspend writes the image of the function's own continuation and returns to
+// its resumer's clause, as compile.Suspend describes: the checks first, then
+// the image Interpreter.suspend writes, scalar by scalar.
+func (m *Machine) Suspend(a *asm.Assembler, c compile.Suspend, s compile.Site) {
+	layout := s.Continuation()
+	size := c.Slots + len(c.Values) - c.Params
+	retry := a.Label()
+	a.Bind(retry)
+	prompt, handle := m.vreg(), m.vreg()
+	a.Emit(
+		target.LDR(prompt, Ctx, int16(jit.OffsetPrompt)),
+		target.SUBI(prompt, prompt, uint16(jit.SizeofPrompt)),
+		target.LDR(target.X16, prompt, int16(jit.PromptNext)),
+		target.CMP(target.X16, target.X27),
+		target.BCondLabel(target.OpBNE, c.Fallback),
+		target.LDR(target.X16, prompt, int16(jit.PromptTags)),
+		target.TSTI(target.X16, 1<<c.Bit),
+		target.BCondLabel(target.OpBEQ, c.Fallback),
+		target.LDR(handle, prompt, int16(jit.PromptCont)),
+	)
+	m.count(a, handle, c.Fallback, false)
+	a.Emit(target.CMPI(target.X17, 1), target.BCondLabel(target.OpBNE, c.Fallback))
+	cont, frames := m.container(a, handle), m.vreg()
+	prepare, resume := s.Prepare(handle)
+	a.Emit(target.LDR(target.X16, cont, int16(layout.Tag)))
+	expect(a, uint64(c.Tag), prepare)
+	a.Emit(
+		target.LDR(target.X16, cont, int16(layout.Frames+jit.OffsetSliceCap)),
+		target.CBZLabel(target.X16, prepare),
+		target.LDR(frames, cont, int16(layout.Frames)),
+		target.LDR(target.X16, frames, int16(layout.Frame.Addr)),
+	)
+	expect(a, uint64(c.Function), prepare)
+	a.Emit(target.LDR(target.X16, cont, int16(layout.Stack+jit.OffsetSliceCap)))
+	a.Emit(target.LDI(target.X17, uint64(size))...)
+	a.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBCC, prepare))
+
+	for _, local := range c.Locals {
+		a.Emit(target.STR(box(a, s, local.Value), target.X25, int16(8*local.Index)))
+	}
+	params := len(c.Values) - c.Params
+	for i, v := range c.Values[:params] {
+		a.Emit(target.STR(box(a, s, v), target.X25, int16(8*(c.Slots+i))))
+	}
+	data := m.vreg()
+	a.Emit(target.LDR(data, cont, int16(layout.Stack)))
+	for j := range size {
+		a.Emit(target.LDR(target.X16, target.X25, int16(8*j)), target.STR(target.X16, data, int16(8*j)))
+	}
+	for _, field := range []struct {
+		base   asm.Reg
+		offset uintptr
+		word   uint64
+	}{
+		{cont, layout.Stack + jit.OffsetSliceLen, uint64(size)},
+		{frames, layout.Frame.IP, uint64(c.IP)},
+		{frames, layout.Frame.Returns, uint64(c.Returns)},
+		{frames, layout.Frame.Ref, uint64(c.Function)},
+		{frames, layout.Frame.BP, 0},
+		{cont, layout.Frames + jit.OffsetSliceLen, 1},
+	} {
+		a.Emit(target.LDI(target.X16, field.word)...)
+		a.Emit(target.STR(target.X16, field.base, int16(field.offset)))
+	}
+	a.Emit(target.MOVZ(target.X16, 1, 0), target.STRB(target.X16, frames, int16(layout.Frame.Release)))
+	a.Emit(target.LDI(target.X16, uint64(layout.Suspended))...)
+	a.Emit(target.STRB(target.X16, cont, int16(layout.State)))
+	for j, v := range c.Values[params:] {
+		a.Emit(target.STR(box(a, s, v), target.X25, int16(8*j)))
+	}
+	a.Emit(target.STR(handle, target.X25, int16(8*c.Params)))
+	for j := c.Params + 1; j < size+c.Params; j++ {
+		a.Emit(target.STR(target.XZR, target.X25, int16(8*j)))
+	}
+	a.Emit(target.SUBI(target.X24, target.X24, 1), target.BLabel(m.end))
+	a.Bind(resume)
+	a.Emit(target.BLabel(retry))
+}
+
+// start deopts unless the handle c.Target holds is a guest continuation over
+// c.Callee, fresh or, when c.Tags is nonzero, suspended, and returns the code
+// the call enters. A fresh one is marked running and its reference to
+// c.Callee moves to the callee frame, as Interpreter.start does; a suspended
+// one is rewound. A nonzero c.Tags then pushes the callee's prompt.
+func (m *Machine) start(a *asm.Assembler, c compile.Call, s compile.Site) asm.VReg {
 	layout, deopt := s.Continuation(), s.Deopt()
 	slot := m.heap(a, s.Reg(c.Target))
 	a.Emit(target.LDR(target.X16, slot, 0))
 	expect(a, uint64(layout.Itab), deopt)
-	cont := m.vreg()
+	cont, code := m.vreg(), asm.VReg{}
 	a.Emit(
 		target.LDR(cont, slot, int16(jit.OffsetData)),
-		target.LDRB(target.X16, cont, int16(layout.State)), target.CMPI(target.X16, uint16(layout.Fresh)), target.BCondLabel(target.OpBNE, deopt),
 		target.LDR(target.X16, cont, int16(layout.Fn)), target.CBNZLabel(target.X16, deopt),
-		target.LDR(target.X16, cont, int16(layout.Held)),
+		target.LDRB(target.X16, cont, int16(layout.State)), target.CMPI(target.X16, uint16(layout.Fresh)),
 	)
+	fresh, run := a.Label(), a.Label()
+	if c.Tags == 0 {
+		a.Emit(target.BCondLabel(target.OpBNE, deopt))
+	} else {
+		a.Emit(target.BCondLabel(target.OpBEQ, fresh), target.CMPI(target.X16, uint16(layout.Suspended)), target.BCondLabel(target.OpBNE, deopt))
+		code = m.rewind(a, c, s, cont)
+		a.Emit(target.BLabel(run))
+	}
+	a.Bind(fresh)
+	a.Emit(target.LDR(target.X16, cont, int16(layout.Held)))
 	expect(a, uint64(c.Callee), deopt)
+	entry := m.native(a, c)
+	if code == (asm.VReg{}) {
+		code = entry
+	} else {
+		a.Emit(target.MOV(code, entry))
+	}
 	a.Emit(target.LDI(target.X16, uint64(layout.Running))...)
 	a.Emit(target.STRB(target.X16, cont, int16(layout.State)), target.STR(target.XZR, cont, int16(layout.Held)))
+	a.Bind(run)
+	if c.Tags == 0 {
+		return code
+	}
+	a.Emit(
+		target.LDR(target.X16, Ctx, int16(jit.OffsetPrompt)),
+		target.ADDI(target.X17, target.X27, uint16(jit.SizeofRecord)),
+		target.STR(target.X17, target.X16, int16(jit.PromptNext)),
+		target.STR(s.Reg(c.Target), target.X16, int16(jit.PromptCont)),
+	)
+	a.Emit(target.LDI(target.X17, c.Tags)...)
+	a.Emit(
+		target.STR(target.X17, target.X16, int16(jit.PromptTags)),
+		target.ADDI(target.X16, target.X16, uint16(jit.SizeofPrompt)),
+		target.STR(target.X16, Ctx, int16(jit.OffsetPrompt)),
+	)
+	return code
 }
 
-// consume ends the continuation whose body start began, once the body
-// returned: it releases the callee frame's reference to c.Callee, as
-// Interpreter.leave does, and marks the continuation consumed, as
-// Interpreter.finish does before it releases the handle.
-func (m *Machine) consume(a *asm.Assembler, c compile.Call, s compile.Site) {
+// rewind returns the resume entry of cont, the suspended continuation
+// c.Target holds, once it has copied cont's image in under c.Args and marked
+// it running, as Interpreter.restore does: an image of one frame of
+// c.Callee, with no prompt, whose offset has an entry in Context.Resumes
+// and whose slots fit below Context.Top. Any other falls back through
+// c.Stub before any write.
+func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont asm.VReg) asm.VReg {
+	layout := s.Continuation()
+	frames, ip, table, code, size := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
+	a.Emit(
+		target.LDR(target.X16, cont, int16(layout.Frames+jit.OffsetSliceLen)), target.CMPI(target.X16, 1), target.BCondLabel(target.OpBNE, c.Stub),
+		target.LDR(target.X16, cont, int16(layout.Prompts+jit.OffsetSliceLen)), target.CBNZLabel(target.X16, c.Stub),
+		target.LDR(frames, cont, int16(layout.Frames)),
+		target.LDR(target.X16, frames, int16(layout.Frame.Addr)),
+	)
+	expect(a, uint64(c.Callee), c.Stub)
+	a.Emit(target.LDR(ip, frames, int16(layout.Frame.IP)), target.LDR(table, Ctx, int16(jit.OffsetResumes)))
+	a.Emit(target.LDI(target.X16, uint64(2*8*jit.Points*c.Callee))...)
+	a.Emit(target.ADD(table, table, target.X16))
+	found := a.Label()
+	for j := range jit.Points {
+		next := a.Label()
+		a.Emit(
+			target.LDR(target.X16, table, int16(16*j)), target.CMP(target.X16, ip), target.BCondLabel(target.OpBNE, next),
+			target.LDR(code, table, int16(16*j+8)), target.BLabel(found),
+		)
+		a.Bind(next)
+	}
+	a.Emit(target.BLabel(c.Stub))
+	a.Bind(found)
+	n := len(c.Args)
+	a.Emit(
+		target.CBZLabel(code, c.Stub),
+		target.LDR(size, cont, int16(layout.Stack+jit.OffsetSliceLen)),
+		target.LSLI(target.X17, size, 3),
+		target.ADD(target.X16, target.X25, target.X17),
+		target.ADDI(target.X16, target.X16, uint16(8*(c.Base+n))),
+		target.LDR(target.X17, Ctx, int16(jit.OffsetTop)),
+		target.CMP(target.X16, target.X17),
+		target.BCondLabel(target.OpBHI, c.Stub),
+		target.LSLI(target.X17, size, 3),
+		target.ADD(target.X16, target.X25, target.X17),
+	)
+	for j := n - 1; j >= 0; j-- {
+		a.Emit(target.LDR(target.X17, target.X25, int16(8*(c.Base+j))), target.STR(target.X17, target.X16, int16(8*(c.Base+j))))
+	}
+	data := m.vreg()
+	loop, done := a.Label(), a.Label()
+	a.Emit(target.LDR(data, cont, int16(layout.Stack)), target.ADDI(target.X16, target.X25, uint16(8*c.Base)))
+	a.Bind(loop)
+	a.Emit(
+		target.CBZLabel(size, done),
+		target.LDR(target.X17, data, 0), target.STR(target.X17, target.X16, 0),
+		target.ADDI(data, data, 8), target.ADDI(target.X16, target.X16, 8), target.SUBI(size, size, 1),
+		target.BLabel(loop),
+	)
+	a.Bind(done)
+	a.Emit(
+		target.STR(target.XZR, cont, int16(layout.Stack+jit.OffsetSliceLen)),
+		target.STR(target.XZR, cont, int16(layout.Frames+jit.OffsetSliceLen)),
+	)
+	a.Emit(target.LDI(target.X16, uint64(layout.Running))...)
+	a.Emit(target.STRB(target.X16, cont, int16(layout.State)))
+	return code
+}
+
+// finish closes a Start call once its callee returned or suspended to its
+// prompt. A return consumes the continuation, releasing the callee frame's
+// reference to c.Callee, as Interpreter.leave does, and, as Owned, the
+// handle, as Interpreter.finish does, and moves the results; a suspension
+// reads the clause's values from the callee frame's slots. With c.Tags
+// nonzero it pops the prompt first and sets c.Selector, zeroing every
+// value of the paths not taken.
+func (m *Machine) finish(a *asm.Assembler, c compile.Call, s compile.Site) {
+	layout := s.Continuation()
+	var cont asm.VReg
+	suspended := a.Label()
+	if c.Tags != 0 {
+		a.Emit(
+			target.LDR(target.X16, Ctx, int16(jit.OffsetPrompt)),
+			target.SUBI(target.X16, target.X16, uint16(jit.SizeofPrompt)),
+			target.STR(target.X16, Ctx, int16(jit.OffsetPrompt)),
+		)
+		cont = m.container(a, s.Reg(c.Target))
+		a.Emit(
+			target.LDRB(target.X16, cont, int16(layout.State)), target.CMPI(target.X16, uint16(layout.Suspended)),
+			target.BCondLabel(target.OpBEQ, suspended),
+		)
+	}
 	callee := m.vreg()
 	m.Const(a, callee, uint64(types.BoxRef(c.Callee)))
 	m.release(a, callee, s)
-	cont := m.container(a, s.Reg(c.Target))
-	a.Emit(target.LDI(target.X16, uint64(s.Continuation().Consumed))...)
-	a.Emit(target.STRB(target.X16, cont, int16(s.Continuation().State)))
+	consumed := m.container(a, s.Reg(c.Target))
+	a.Emit(target.LDI(target.X16, uint64(layout.Consumed))...)
+	a.Emit(target.STRB(target.X16, consumed, int16(layout.State)))
+	if c.Owned {
+		m.release(a, s.Reg(c.Target), s)
+	}
+	for j, v := range c.Results {
+		if len(c.Registers) == 0 {
+			a.Emit(target.LDR(s.Reg(v), target.X25, int16((c.Base+j)*8)))
+			continue
+		}
+		convention(a, s.Reg(v), j, true)
+	}
+	if c.Tags == 0 {
+		a.Bind(c.Join)
+		return
+	}
+	zero := func(skip int) {
+		for j, cl := range c.Clauses {
+			if j == skip {
+				continue
+			}
+			for _, v := range cl.Values {
+				m.Const(a, s.Reg(v), 0)
+			}
+		}
+	}
+	zero(-1)
+	m.Const(a, s.Reg(c.Selector), uint64(len(c.Clauses)))
+	a.Emit(target.BLabel(c.Join))
+	a.Bind(suspended)
+	for j, cl := range c.Clauses {
+		next := a.Label()
+		if j < len(c.Clauses)-1 {
+			a.Emit(target.LDR(target.X16, cont, int16(layout.Tag)))
+			expect(a, uint64(cl.Tag), next)
+		}
+		for _, v := range c.Results {
+			m.Const(a, s.Reg(v), 0)
+		}
+		zero(j)
+		for i, v := range cl.Values {
+			a.Emit(target.LDR(s.Reg(v), target.X25, int16((c.Base+i)*8)))
+		}
+		m.Const(a, s.Reg(c.Selector), uint64(j))
+		a.Emit(target.BLabel(c.Join))
+		a.Bind(next)
+	}
+	a.Bind(c.Join)
+}
+
+// native loads c.Callee's entry from Context.Natives, branching to c.Stub
+// when it has none.
+func (m *Machine) native(a *asm.Assembler, c compile.Call) asm.VReg {
+	code := m.vreg()
+	a.Emit(target.LDR(code, Ctx, int16(jit.OffsetNatives)))
+	a.Emit(target.LDI(target.X16, uint64(c.Callee))...)
+	a.Emit(target.LDRR(code, code, target.X16), target.CBZLabel(code, c.Stub))
+	return code
 }
 
 // load unboxes a slot: a narrow or f32 payload is the slot's low 32 bits,

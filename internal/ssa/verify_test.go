@@ -77,6 +77,32 @@ func TestVerify(t *testing.T) {
 		}
 	})
 
+	t.Run("accepts a suspension handing its operand stack to its resumer", func(t *testing.T) {
+		b := ssa.New("f")
+		entry := b.Block()
+		value := b.Value(ssa.TypeI32)
+		state := b.Value(ssa.TypeState)
+		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 1, Results: []ssa.Value{value}})
+		b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, Stack: []ssa.Operand{{Value: value}}}}, Results: []ssa.Value{state}})
+		b.Term(entry, ssa.Terminator{Term: ssa.TermSuspend, Args: []ssa.Value{value}, State: state})
+		require.NoError(t, ssa.Verify(b.Build()))
+	})
+
+	t.Run("rejects a suspension with a successor or no state", func(t *testing.T) {
+		b := ssa.New("f")
+		entry, next := b.Block(), b.Block()
+		state := b.Value(ssa.TypeState)
+		b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1}}, Results: []ssa.Value{state}})
+		b.Term(entry, ssa.Terminator{Term: ssa.TermSuspend, State: state, Edges: []ssa.Edge{{Block: next}}})
+		b.Term(next, ssa.Terminator{Term: ssa.TermSuspend})
+		require.ErrorIs(t, ssa.Verify(b.Build()), ssa.ErrForm)
+
+		b = ssa.New("f")
+		entry = b.Block()
+		b.Term(entry, ssa.Terminator{Term: ssa.TermSuspend})
+		require.ErrorIs(t, ssa.Verify(b.Build()), ssa.ErrState)
+	})
+
 	t.Run("rejects a return resuming into a value that is no state", func(t *testing.T) {
 		b := ssa.New("f")
 		entry := b.Block()
@@ -116,7 +142,7 @@ func TestVerify(t *testing.T) {
 	t.Run("rejects an operation used where a terminator belongs", func(t *testing.T) {
 		b := ssa.New("f")
 		entry := b.Block()
-		b.Term(entry, ssa.Terminator{Term: ssa.TermUnreachable + 1})
+		b.Term(entry, ssa.Terminator{Term: ssa.TermSuspend + 1})
 		require.ErrorIs(t, ssa.Verify(b.Build()), ssa.ErrForm)
 	})
 

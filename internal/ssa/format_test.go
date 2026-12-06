@@ -246,6 +246,33 @@ func TestFormat(t *testing.T) {
 			"\tcomplete\n", ssa.Format(f))
 	})
 
+	t.Run("prints a switching RESUME's tag mask and a suspension", func(t *testing.T) {
+		b := ssa.New("switch")
+		entry, clause, done := b.Block(), b.Block(), b.Block()
+		state := b.Value(ssa.TypeState)
+		handle := b.Value(ssa.TypeRef)
+		got, param, by, selector := b.Value(ssa.TypeI32), b.Value(ssa.TypeI32), b.Value(ssa.TypeRef), b.Value(ssa.TypeI32)
+		b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 2, IP: 3}}, Results: []ssa.Value{state}})
+		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Results: []ssa.Value{handle}})
+		b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormResume, Function: 4}, Const: 0b101, Args: []ssa.Value{handle}, State: state, Results: []ssa.Value{got, param, by, selector}})
+		b.Term(entry, ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{selector}, Edges: []ssa.Edge{{Block: clause}, {Block: done}}})
+		b.Term(clause, ssa.Terminator{Term: ssa.TermSuspend, Args: []ssa.Value{param}, State: state})
+		b.Term(done, ssa.Terminator{Term: ssa.TermReturn, State: state})
+
+		f := b.Build()
+		require.NoError(t, ssa.Verify(f))
+		require.Equal(t, "func switch\n"+
+			"blk0: ()\n"+
+			"\tv1:state = state {addr=2 base=0 ip=3 returns=0 stack=[]}\n"+
+			"\tv2:ref = load local[0]\n"+
+			"\tv3:i32, v4:i32, v5:ref, v6:i32 = call v2 resume 4 tags 0x5 state v1\n"+
+			"\tbr_table v6, blk1(), blk2()\n"+
+			"blk1: () <-- (blk0)\n"+
+			"\tsuspend v4 state v1\n"+
+			"blk2: () <-- (blk0)\n"+
+			"\treturn state v1\n", ssa.Format(f))
+	})
+
 	t.Run("prints a compare with its condition", func(t *testing.T) {
 		b := ssa.New("f")
 		entry := b.Block()

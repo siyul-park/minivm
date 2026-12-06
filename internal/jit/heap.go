@@ -25,6 +25,8 @@ const (
 	// (a TypedArray[T]'s data word points at one) or inline (an Array's
 	// elements).
 	OffsetSliceLen = unsafe.Sizeof(uintptr(0))
+	// OffsetSliceCap is a Go slice header's capacity word.
+	OffsetSliceCap = 2 * unsafe.Sizeof(uintptr(0))
 	// OffsetStringLen is a Go string header's length word: a types.String
 	// slot's data word points at a heap-boxed header.
 	OffsetStringLen = unsafe.Sizeof(uintptr(0))

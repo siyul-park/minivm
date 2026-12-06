@@ -1,6 +1,8 @@
 package jit_test
 
 import (
+	"reflect"
+	"slices"
 	"sync"
 	"testing"
 
@@ -9,6 +11,17 @@ import (
 	"github.com/siyul-park/minivm/internal/asm/arm64"
 	"github.com/siyul-park/minivm/internal/jit"
 )
+
+// osrCode returns a fresh, unpublished OSR Code at address rooted at ip.
+// resumes is a copy of s's resume table, read through reflection.
+func resumes(s *jit.Cache) []uintptr {
+	table := reflect.ValueOf(s).Elem().FieldByName("resumes")
+	out := make([]uintptr, table.Len())
+	for j := range out {
+		out[j] = uintptr(table.Index(j).Uint())
+	}
+	return out
+}
 
 func TestNewCache(t *testing.T) {
 	t.Run("serves the given number of addresses", func(t *testing.T) {
@@ -20,6 +33,14 @@ func TestNewCache(t *testing.T) {
 	t.Run("rejects a non-positive size", func(t *testing.T) {
 		require.Panics(t, func() { jit.NewCache(0) })
 	})
+}
+
+func TestCache_Resumes(t *testing.T) {
+	s := jit.NewCache(2)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+	require.Equal(t, reflect.ValueOf(s).Elem().FieldByName("resumes").Index(0).UnsafeAddr(), s.Resumes())
+	require.Equal(t, make([]uintptr, 2*2*jit.Points), resumes(s))
 }
 
 func TestCache_Natives(t *testing.T) {
@@ -98,6 +119,22 @@ func TestCache_Publish(t *testing.T) {
 		require.False(t, s.Publish(stale))
 		require.Equal(t, first, s.Code(0))
 		require.NoError(t, stale.Free())
+	})
+
+	t.Run("enters an OSR code past ip 0 as its ip's resume pair, while its address has a pair free", func(t *testing.T) {
+		s := jit.NewCache(2)
+		t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+		require.True(t, s.Publish(osrCode(t, 1, 0, jit.Optimized)))
+		var want []uintptr
+		for j := range jit.Points + 1 {
+			c := osrCode(t, 1, 12+j, jit.Optimized)
+			require.True(t, s.Publish(c))
+			if j < jit.Points {
+				want = append(want, uintptr(12+j), c.Native())
+			}
+		}
+		require.Equal(t, slices.Concat(make([]uintptr, 2*jit.Points), want), resumes(s))
 	})
 
 	t.Run("refuses a zero tier even when nothing is published", func(t *testing.T) {
@@ -250,6 +287,20 @@ func TestCache_InvalidateAt(t *testing.T) {
 		require.Equal(t, c, s.Find(c.Entry()))
 	})
 
+	t.Run("clears its resume entry and keeps the pair's ip for its next code", func(t *testing.T) {
+		s := jit.NewCache(1)
+		t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+		require.True(t, s.Publish(osrCode(t, 0, 12, jit.Optimized)))
+		s.InvalidateAt(0, 12)
+		require.Equal(t, uintptr(12), resumes(s)[0])
+		require.Zero(t, resumes(s)[1])
+
+		c := osrCode(t, 0, 12, jit.Optimized)
+		require.True(t, s.Publish(c))
+		require.Equal(t, []uintptr{12, c.Native()}, resumes(s)[:2])
+	})
+
 	t.Run("is a no-op when nothing is published there", func(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
@@ -400,7 +451,6 @@ func code(t *testing.T, address int, tier jit.Tier) *jit.Code {
 	return c
 }
 
-// osrCode returns a fresh, unpublished OSR Code at address rooted at ip.
 func osrCode(t *testing.T, address, ip int, tier jit.Tier) *jit.Code {
 	t.Helper()
 	c, err := jit.NewCode(arm64.New(), address, ip, true, tier, jit.Assembly{Bytes: ret()})

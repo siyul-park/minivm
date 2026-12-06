@@ -227,6 +227,35 @@ func TestNewContinuation(t *testing.T) {
 		require.Equal(t, reflect.Uint8, family.Type.Kind())
 		require.LessOrEqual(t, cur.Size(), uintptr(4096), "every byte of the cursor is within an LDRB's range, and so every word within an LDR's")
 
+		// A native SUSPEND writes, and a native RESUME rewinds, a one-frame
+		// image in the slices Interpreter.suspend fills: it loads the tag as
+		// a word, the words of the frames, stack, and prompts slice headers,
+		// and stores a frame's addr, returns, ref, ip, and bp words and its
+		// release byte.
+		latest, ok := typ.FieldByName("tag")
+		require.True(t, ok)
+		require.Equal(t, reflect.Pointer, latest.Type.Kind())
+		require.Zero(t, latest.Offset%8, "the tag is 8-aligned")
+		for _, name := range []string{"frames", "stack", "prompts"} {
+			field, ok := typ.FieldByName(name)
+			require.True(t, ok, name)
+			require.Equal(t, reflect.Slice, field.Type.Kind(), name)
+			require.Zero(t, field.Offset%8, "the %s header is 8-aligned", name)
+			require.Less(t, field.Offset+field.Type.Size(), uintptr(8*4096), "the %s header is within an LDR's range", name)
+		}
+		frames, _ := typ.FieldByName("frames")
+		fr := frames.Type.Elem()
+		for _, name := range []string{"addr", "returns", "ref", "ip", "bp"} {
+			field, ok := fr.FieldByName(name)
+			require.True(t, ok, name)
+			require.Equal(t, reflect.Int, field.Type.Kind(), name)
+			require.Zero(t, field.Offset%8, "the frame's %s is 8-aligned", name)
+		}
+		release, ok := fr.FieldByName("release")
+		require.True(t, ok)
+		require.Equal(t, reflect.Bool, release.Type.Kind())
+		require.LessOrEqual(t, fr.Size(), uintptr(4096), "every field of a frame is within an LDRB's range")
+
 		// A step starts from the state of a fresh walker, 0, or of a
 		// suspended one, 1, and leaves the latter. A map walk's family is 0,
 		// an array walk's 1.

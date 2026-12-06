@@ -11,7 +11,8 @@ import (
 )
 
 // BoxPass boxes the raw i64 results a return or complete terminator hands
-// its caller as references. A wide i64's box can be refused, which deopts at
+// its caller, and the raw i64 operands a suspension hands its continuation's
+// image, as references. A wide i64's box can be refused, which deopts at
 // the state it was taken in: each box gets a state of its own naming the
 // earlier boxes as owned operands, so the interpreter finishes the return
 // holding, and releasing, every cell already made.
@@ -49,7 +50,7 @@ func (p *BoxPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
 			r.builder.Add(id, operation)
 		}
 		term := r.terminator(b.Terminator)
-		if term.Term == ssa.TermReturn || term.Term == ssa.TermComplete {
+		if term.Term == ssa.TermReturn || term.Term == ssa.TermComplete || term.Term == ssa.TermSuspend {
 			boxed, err := p.box(r, id, function, states, &term)
 			if err != nil {
 				return false, err

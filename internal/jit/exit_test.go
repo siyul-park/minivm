@@ -36,6 +36,7 @@ func TestKind_String(t *testing.T) {
 		{jit.ExitSafepoint, "safepoint"},
 		{jit.ExitRelease, "release"},
 		{jit.ExitCall, "call"},
+		{jit.ExitSuspend, "suspend"},
 		{jit.Kind(99), "invalid"},
 	}
 	for _, tt := range tests {

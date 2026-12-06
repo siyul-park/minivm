@@ -20,6 +20,10 @@ type Context struct {
 	Globals uintptr
 	RC      uintptr
 	Natives uintptr
+	// Resumes is the base of the Cache's table of resume entries, Points
+	// (ip, entry) pairs per address: what native code enters a suspended
+	// continuation's frame through.
+	Resumes uintptr
 	// Entries is the base of a per-address int64 table the prologue
 	// increments on every entry, interpreted-CALL or native-to-native, so
 	// tiering sees a callee reached only from native code too.
@@ -44,10 +48,26 @@ type Context struct {
 	Next uintptr
 	// Edge is the address from which Next may not advance a call: the
 	// address of Records[limit]. SetEdge converts a record count.
-	Edge    uintptr
-	Budget  int64
+	Edge   uintptr
+	Budget int64
+	// Prompt is the address of the prompt the next native RESUME pushes,
+	// &Prompts[n+1] with n prompts live: Prompts[0] is never one, so native
+	// code reads the innermost prompt without testing for none.
+	Prompt  uintptr
 	Results [Staged]uint64
 	Records [256]Record
+	Prompts [256]Prompt
+}
+
+// Prompt marks a continuation body a native RESUME runs: the body's own
+// activation records end at Next, Cont is the boxed handle the prompt owns,
+// and Tags has bit t set for each tag t the RESUME's clauses take that
+// native code delivers. A SUSPEND switches natively only to the innermost
+// prompt, and only from the body's own activation.
+type Prompt struct {
+	Next uintptr
+	Cont uint64
+	Tags uint64
 }
 
 // Record identifies one native activation. Its prologue writes every field,
@@ -100,6 +120,7 @@ const (
 	OffsetGlobals = unsafe.Offsetof(Context{}.Globals)
 	OffsetRC      = unsafe.Offsetof(Context{}.RC)
 	OffsetNatives = unsafe.Offsetof(Context{}.Natives)
+	OffsetResumes = unsafe.Offsetof(Context{}.Resumes)
 	OffsetEntries = unsafe.Offsetof(Context{}.Entries)
 	OffsetTop     = unsafe.Offsetof(Context{}.Top)
 	OffsetFB      = unsafe.Offsetof(Context{}.FB)
@@ -108,6 +129,7 @@ const (
 	OffsetNext    = unsafe.Offsetof(Context{}.Next)
 	OffsetEdge    = unsafe.Offsetof(Context{}.Edge)
 	OffsetBudget  = unsafe.Offsetof(Context{}.Budget)
+	OffsetPrompt  = unsafe.Offsetof(Context{}.Prompt)
 	OffsetResults = unsafe.Offsetof(Context{}.Results)
 	OffsetRecords = unsafe.Offsetof(Context{}.Records)
 
@@ -119,7 +141,17 @@ const (
 	RecordFB     = unsafe.Offsetof(Record{}.FB)
 	RecordSP     = unsafe.Offsetof(Record{}.SP)
 	RecordPC     = unsafe.Offsetof(Record{}.PC)
+
+	SizeofPrompt = unsafe.Sizeof(Prompt{})
+	PromptNext   = unsafe.Offsetof(Prompt{}.Next)
+	PromptCont   = unsafe.Offsetof(Prompt{}.Cont)
+	PromptTags   = unsafe.Offsetof(Prompt{}.Tags)
 )
+
+// Points is how many resume entries the Cache holds per address: a
+// continuation suspended at a fifth distinct offset of one function resumes
+// threaded.
+const Points = 4
 
 // The trampoline addresses the Context through go_asm.h's State-relative
 // offsets, so State must lead.
@@ -148,6 +180,7 @@ func NewContext(size int) (*Context, error) {
 	}
 	c := &Context{State: s}
 	c.SetLevel(0)
+	c.Truncate(0)
 	return c, nil
 }
 
@@ -159,6 +192,17 @@ func (c *Context) Level() int {
 // SetLevel sets Next to the record after n live activations.
 func (c *Context) SetLevel(n int) {
 	c.Next = uintptr(unsafe.Pointer(&c.Records[0])) + uintptr(n)*SizeofRecord
+}
+
+// Truncate drops every prompt whose body runs at activation level n or
+// above, so the prompts left belong to the n activations below.
+func (c *Context) Truncate(n int) {
+	limit := uintptr(unsafe.Pointer(&c.Records[0])) + uintptr(n)*SizeofRecord
+	k := 1
+	for k < len(c.Prompts) && uintptr(unsafe.Pointer(&c.Prompts[k])) < c.Prompt && c.Prompts[k].Next <= limit {
+		k++
+	}
+	c.Prompt = uintptr(unsafe.Pointer(&c.Prompts[k]))
 }
 
 // SetEdge sets Edge so that native calls stop once n records are live.

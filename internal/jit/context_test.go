@@ -44,6 +44,10 @@ func TestContext_Layout(t *testing.T) {
 		{"record fb", jit.RecordFB, 0},
 		{"record sp", jit.RecordSP, 8},
 		{"record pc", jit.RecordPC, 16},
+		{"prompt size", jit.SizeofPrompt, 24},
+		{"prompt next", jit.PromptNext, 0},
+		{"prompt cont", jit.PromptCont, 8},
+		{"prompt tags", jit.PromptTags, 16},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -257,6 +261,12 @@ func TestNewContext(t *testing.T) {
 		require.Zero(t, ctx.Exit())
 	})
 
+	t.Run("starts with no prompt", func(t *testing.T) {
+		ctx, err := jit.NewContext(4096)
+		require.NoError(t, err)
+		require.Equal(t, uintptr(unsafe.Pointer(&ctx.Prompts[1])), ctx.Prompt)
+	})
+
 	t.Run("names the exit stub", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
@@ -288,6 +298,39 @@ func TestContext_SetLevel(t *testing.T) {
 		require.Equal(t, uintptr(unsafe.Pointer(&ctx.Records[2])), ctx.Next)
 		require.Equal(t, 2, ctx.Level())
 	})
+}
+
+func TestContext_Truncate(t *testing.T) {
+	// pushed is a context whose prompts are those of bodies at levels, in
+	// push order, as a native RESUME pushes them.
+	pushed := func(t *testing.T, levels ...int) *jit.Context {
+		ctx, err := jit.NewContext(4096)
+		require.NoError(t, err)
+		for k, level := range levels {
+			ctx.Prompts[k+1] = jit.Prompt{Next: uintptr(unsafe.Pointer(&ctx.Records[level+1]))}
+		}
+		ctx.Prompt = uintptr(unsafe.Pointer(&ctx.Prompts[len(levels)+1]))
+		return ctx
+	}
+	tests := []struct {
+		name   string
+		levels []int
+		n      int
+		want   int
+	}{
+		{name: "drops the prompts of bodies at level n and above", levels: []int{0, 2, 3}, n: 2, want: 1},
+		{name: "keeps an outer run's prompts when a nested entry at level n abandons", levels: []int{0, 1, 2, 2}, n: 2, want: 2},
+		{name: "keeps the prompts of bodies below level n", levels: []int{0, 2}, n: 3, want: 2},
+		{name: "drops every prompt at level 0", levels: []int{0, 1}, n: 0, want: 0},
+		{name: "never drops past the live prompts", levels: nil, n: 4, want: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := pushed(t, tt.levels...)
+			ctx.Truncate(tt.n)
+			require.Equal(t, uintptr(unsafe.Pointer(&ctx.Prompts[tt.want+1])), ctx.Prompt)
+		})
+	}
 }
 
 func TestContext_SetEdge(t *testing.T) {

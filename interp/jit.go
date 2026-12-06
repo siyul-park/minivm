@@ -428,6 +428,7 @@ func (e *engine) materialize(i *Interpreter, exit *jit.Exit, start, ref int, rel
 	}
 	i.fp = start + len(maps)
 	i.fr = &i.frames[i.fp-1]
+	ctx.Truncate(floor)
 	ctx.Abandon()
 }
 
@@ -579,6 +580,11 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, ma
 			mark = ctx.Budget
 			e.policy.drain(i)
 			exited = jit.Resume(ctx)
+		case jit.ExitSuspend:
+			ledger.Charge(priceCallout)
+			e.prepare(i, exit)
+			e.sync(i)
+			exited = jit.Resume(ctx)
 		case jit.ExitRelease:
 
 			ledger.Charge(priceRelease)
@@ -699,11 +705,13 @@ func (e *engine) load(i *Interpreter, bp, spare int) {
 	e.sync(i)
 	ctx.Globals = base(i.globals)
 	ctx.Natives = e.policy.cache().Natives()
+	ctx.Resumes = e.policy.cache().Resumes()
 	ctx.Entries = e.policy.counters()
 	ctx.Top = end(i.stack)
 	ctx.FB = base(i.stack[bp:])
 	ctx.SetEdge(min(len(ctx.Records), int(e.depth)+len(i.frames)-i.fp+spare))
 	ctx.SetLevel(int(e.depth))
+	ctx.Truncate(int(e.depth))
 }
 
 // sync points the native context at i's heap and counts, which a bridge or a
@@ -866,6 +874,25 @@ func (e *engine) walker(i *Interpreter, exit *jit.Exit) (*Continuation, int) {
 	return nil, addr
 }
 
+// prepare serves exit, an ExitSuspend, for the continuation whose handle
+// native code passes in Context.Results[0]: it gives the image what a native
+// suspension at exit's SUSPEND writes only scalars beside, as
+// Interpreter.suspend would leave it: a frame of the suspending function
+// with its threaded code, room for its slots, and the tag.
+func (e *engine) prepare(i *Interpreter, exit *jit.Exit) {
+	m := exit.Frame
+	c := i.heap.At(types.Boxed(e.ctx.Results[0]).Ref()).(*Continuation)
+	fn := i.function(m.Address)
+	tag := i.tags[instr.Instruction(fn.Code[m.IP:]).Operand(0)]
+	if cap(c.frames) == 0 || c.frames[:1][0].addr != m.Address {
+		c.frames = append(c.frames[:0], frame{addr: m.Address, code: i.code[m.Address], ref: m.Address, release: true, returns: m.Returns})[:0]
+	}
+	if size := slots(fn) + len(m.Stack) - len(tag.Type.Params); cap(c.stack) < size {
+		c.stack = make([]types.Boxed, 0, size)
+	}
+	c.tag = tag
+}
+
 // nests reports whether exit's call to the function at addr can run while its
 // caller stays suspended: with room to push the callee.
 func (e *engine) nests(i *Interpreter, exit *jit.Exit) bool {
@@ -892,7 +919,7 @@ func (e *engine) reenter(i *Interpreter, exit *jit.Exit, ref, start int, deopt f
 	at := start + k - int(e.depth)
 	bp := e.frameBase(i, k)
 
-	state, edge, depth, floor := ctx.State, ctx.Edge, e.depth, i.floor
+	state, edge, mark, depth, floor := ctx.State, ctx.Edge, ctx.Prompt, e.depth, i.floor
 	fr, fp, sp, saved := i.fr, i.fp, i.sp, i.frames[at]
 
 	code := e.unfusedCode(i, m.Address)
@@ -915,7 +942,7 @@ func (e *engine) reenter(i *Interpreter, exit *jit.Exit, ref, start int, deopt f
 			ctx.Results[j] = toWord(i, kind, i.stack[i.sp-len(exit.Results)+j])
 		}
 		i.fr, i.fp, i.sp, i.frames[at] = fr, fp, sp, saved
-		ctx.State, ctx.Edge = state, edge
+		ctx.State, ctx.Edge, ctx.Prompt = state, edge, mark
 		ctx.SetLevel(k + 1)
 		return nil, true
 	}
@@ -926,7 +953,7 @@ func (e *engine) reenter(i *Interpreter, exit *jit.Exit, ref, start int, deopt f
 
 	ip, live := i.frames[at].ip, [...]int{i.fp, i.sp}
 	inner := i.fr
-	ctx.State = state
+	ctx.State, ctx.Prompt = state, mark
 	ctx.SetLevel(k + 1)
 	i.fr, i.fp, i.sp, i.frames[at] = fr, fp, sp, saved
 	deopt(exit)
@@ -1286,6 +1313,19 @@ func newModule(i *Interpreter) transform.Module {
 			Iterator:  unsafe.Offsetof(cursor{}.m),
 			Container: unsafe.Offsetof(cursor{}.addr),
 			Pos:       unsafe.Offsetof(cursor{}.pos),
+			Tag:       unsafe.Offsetof(Continuation{}.tag),
+			Frames:    unsafe.Offsetof(Continuation{}.frames),
+			Stack:     unsafe.Offsetof(Continuation{}.stack),
+			Prompts:   unsafe.Offsetof(Continuation{}.prompts),
+			Frame: transform.Frame{
+				Size:    unsafe.Sizeof(frame{}),
+				Addr:    unsafe.Offsetof(frame{}.addr),
+				Returns: unsafe.Offsetof(frame{}.returns),
+				Ref:     unsafe.Offsetof(frame{}.ref),
+				Release: unsafe.Offsetof(frame{}.release),
+				IP:      unsafe.Offsetof(frame{}.ip),
+				BP:      unsafe.Offsetof(frame{}.bp),
+			},
 			Fresh:     uint8(fresh),
 			Suspended: uint8(suspended),
 			Running:   uint8(running),

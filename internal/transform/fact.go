@@ -37,8 +37,11 @@ type fact struct {
 	// when unknown.
 	walk walk
 	// body is the plain function the continuation this unit made with
-	// CONT_NEW runs, 0 when unknown.
-	body int
+	// CONT_NEW runs, 0 when unknown, and arity the values a RESUME of it
+	// passes: the function's params while it is fresh, the tag's returns once
+	// a clause delivered it.
+	body  int
+	arity int
 }
 
 // walk is a built-in walker a *.iter of this unit made: the tag it suspends
@@ -144,8 +147,8 @@ func (f *fact) merge(src fact) (bool, bool) {
 		f.walk = walk{}
 		changed = true
 	}
-	if f.body != src.body && f.body != 0 {
-		f.body = 0
+	if (f.body != src.body || f.arity != src.arity) && f.body != 0 {
+		f.body, f.arity = 0, 0
 		changed = true
 	}
 	if src.inexact && !f.inexact {

@@ -57,6 +57,17 @@ type policy struct {
 	// sites indexes every observed OSR site by (address, ip): drain looks a
 	// failed OSR unit's site up here to restore its threaded handler.
 	sites map[key]*site
+	// resumes holds each (address, ip) a suspended frame resumed at
+	// threaded (resumed).
+	resumes map[key]*resume
+}
+
+// resume is one point a suspended frame resumes at: whether its unit is
+// queued, the code published there, and how many units were submitted.
+type resume struct {
+	queued bool
+	code   *jit.Code
+	tries  int
 }
 
 // key identifies one OSR site by its loop header's (address, ip): how drain
@@ -181,6 +192,7 @@ func (p *policy) wake(i *Interpreter) bool {
 	p.failed = make([][2]bool, len(i.code))
 	p.built = make([][2][]jit.Dep, len(i.code))
 	p.sites = map[key]*site{}
+	p.resumes = map[key]*resume{}
 	p.feedback.profiles = make([]*transform.Profile, len(i.code))
 	p.trivial = trivial
 	p.gates = slices.Clone(trivial)
@@ -315,6 +327,39 @@ func (p *policy) started(i *Interpreter, addr int) {
 	}
 }
 
+// resumed counts a suspended frame of the function at addr that threaded
+// code re-enters at ip, pool-wide, and requests the OSR unit rooted there,
+// which a native RESUME enters such a frame through (Context.Resumes), once
+// the count reaches threshold, again once its code is invalidated, up to
+// tolerance units. A loop header's site compiles its own. It drains while the
+// unit is queued and before it submits: a native resumer leaves a threaded
+// restore the only place the unit's job is published.
+func (p *policy) resumed(i *Interpreter, addr, ip int) {
+	k := key{addr, ip}
+	if _, ok := p.sites[k]; ok {
+		return
+	}
+	r := p.resumes[k]
+	if r == nil {
+		r = &resume{}
+		p.resumes[k] = r
+	}
+	if r.queued {
+		p.drain(i)
+	}
+	if r.queued || r.code != nil && !r.code.Invalidated() || r.tries >= tolerance {
+		return
+	}
+	if p.shared.total(k).Add(1) < int64(p.threshold)<<p.raise(addr) {
+		return
+	}
+	p.drain(i)
+	r.queued = p.shared.queue.Submit(compile.Unit{Address: addr, Function: i.function(addr), Module: p.shared.module, Profiles: p.feedback.snapshot(), Tier: jit.Optimized, IP: ip, OSR: true})
+	if r.queued {
+		r.tries++
+	}
+}
+
 // count tracks cold calls, pool-wide, and requests Baseline compilation once
 // the total across every native sharing addr's code reaches threshold.
 func (p *policy) count(i *Interpreter, addr int, fn *types.Function) {
@@ -336,20 +381,50 @@ func (p *policy) account(i *Interpreter, exit *jit.Exit, class jit.Class, entere
 	case jit.ClassTrap:
 		return false
 	case jit.ClassFallback:
-		if p.ledger(code, s).Charge(priceFallback) {
+		if p.warming(i) || p.ledger(code, s).Charge(priceFallback) {
 			return false
 		}
 		if entered == code {
 			return true
 		}
 		if !entered.Invalidated() {
-			p.invalidate(entered.Address, entered.Tier)
+			p.retire(entered)
 		}
 		return false
 	case jit.ClassDeopt:
 		return p.reject(i, exit, entered, code, s)
 	}
 	panic("interp: account of an exit that is not a fallback, a deopt, or a trap")
+}
+
+// warming reports whether the interpreter stands at a RESUME that fell back
+// only because its body's native code may still come: a fresh body whose
+// function is pending, or a suspended one-frame image whose resume point has
+// no entry yet but may get one (resumed). Such a fallback is the body's
+// warm-up, which costs its resumer nothing, as a served call to a pending
+// callee does.
+func (p *policy) warming(i *Interpreter) bool {
+	code := i.function(i.fr.addr).Code
+	if i.fr.ip >= len(code) || instr.Opcode(code[i.fr.ip]) != instr.RESUME || i.stack[i.sp-1].Kind() != types.KindRef {
+		return false
+	}
+	c, ok := i.heap.At(i.stack[i.sp-1].Ref()).(*Continuation)
+	if !ok || c.Fn != nil || c.cursor != nil {
+		return false
+	}
+	switch {
+	case c.state == fresh:
+		return p.pending(c.held)
+	case c.state == suspended && len(c.frames) == 1 && len(c.prompts) == 0:
+		k := key{c.frames[0].addr, c.frames[0].ip}
+		if p.shared.cache.CodeAt(k.address, k.ip) != nil {
+			return false
+		}
+		_, site := p.sites[k]
+		r := p.resumes[k]
+		return site || r == nil || r.tries < tolerance
+	}
+	return false
 }
 
 // ledger is the native-work ledger of code entered at s, or, with s nil, at
@@ -396,9 +471,20 @@ func (p *policy) judge(entered, code *jit.Code, s *site) bool {
 		return p.refute(code, s)
 	}
 	if !entered.Invalidated() && p.refute(entered, nil) {
-		p.invalidate(entered.Address, entered.Tier)
+		p.retire(entered)
 	}
 	return false
+}
+
+// retire invalidates c, the code of a native callee: an OSR unit, which a
+// RESUME entered a suspended frame through, at its (address, ip), any other
+// at its address and tier.
+func (p *policy) retire(c *jit.Code) {
+	if c.OSR {
+		p.shared.cache.InvalidateAt(c.Address, c.IP)
+		return
+	}
+	p.invalidate(c.Address, c.Tier)
 }
 
 // refute counts one refuted speculation of code, entered at s or, with s
@@ -545,6 +631,10 @@ func (p *policy) tick(i *Interpreter, s *site) bool {
 // A candidate leaves once it is no longer Baseline or Optimized has failed.
 func (p *policy) drain(i *Interpreter) {
 	for _, job := range p.shared.queue.Drain() {
+		r := p.resumes[key{job.Unit.Address, job.Unit.IP}]
+		if job.Unit.OSR && r != nil {
+			r.queued = false
+		}
 		if job.Err != nil {
 
 			if job.Unit.OSR {
@@ -563,7 +653,9 @@ func (p *policy) drain(i *Interpreter) {
 			metric(i, metricCompiles, 1, prof.Label{Key: "tier", Value: job.Unit.Tier.String()}, prof.Label{Key: "outcome", Value: outcome})
 			continue
 		}
-		p.shared.cache.Publish(job.Code)
+		if p.shared.cache.Publish(job.Code) && job.Unit.OSR && r != nil {
+			r.code = job.Code
+		}
 		if !job.Unit.OSR {
 			p.built[job.Unit.Address][job.Code.Tier-1] = job.Code.Deps
 		} else if s, ok := p.sites[key{job.Unit.Address, job.Unit.IP}]; ok {

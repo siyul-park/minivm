@@ -135,6 +135,11 @@ const (
 	// i64 outside the inline range native code stores in Context.Results[0],
 	// leaving the boxed ref there.
 	ExitBox
+	// ExitSuspend suspends native code at a SUSPEND for the interpreter to
+	// ready the image of the continuation whose handle native code stores in
+	// Context.Results[0]: the frame and stack capacity and the tag a native
+	// suspension writes only scalars beside. It never fails.
+	ExitSuspend
 )
 
 // Resumes reports whether native code continues after k: only ExitDeopt
@@ -158,6 +163,8 @@ func (k Kind) String() string {
 		return "call"
 	case ExitBox:
 		return "box"
+	case ExitSuspend:
+		return "suspend"
 	default:
 		return "invalid"
 	}

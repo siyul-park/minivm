@@ -4,6 +4,7 @@ package compile
 import (
 	"fmt"
 	"slices"
+	"unsafe"
 
 	"github.com/siyul-park/minivm/analysis"
 	"github.com/siyul-park/minivm/instr"
@@ -37,6 +38,7 @@ type lowering struct {
 	// upvals reports that f reads or writes its upvals.
 	upvals       bool
 	objects      transform.Objects
+	tags         []*types.Tag
 	continuation transform.Continuation
 	states       map[ssa.Value]ssa.Operation
 	consts       map[ssa.Value]uint64
@@ -273,6 +275,11 @@ func (l *lowering) Box(word asm.VReg) (exit, resume asm.Label) {
 	return l.word(jit.ExitBox, word)
 }
 
+// Prepare places an ExitSuspend stub for cont, at the terminator's state.
+func (l *lowering) Prepare(cont asm.VReg) (exit, resume asm.Label) {
+	return l.word(jit.ExitSuspend, cont)
+}
+
 // Succ returns block's successors in layout's visiting order.
 func (g laid) Succ(block int) []int {
 	return g.succs[block]
@@ -319,7 +326,7 @@ func newLowering(f *ssa.Function, u Unit, m Machine) (*lowering, error) {
 	}
 	l := &lowering{
 		f: f, m: m, a: asm.New(m.Arch()), fn: u.Function, address: u.Address, osr: osr,
-		count: u.Tier == jit.Baseline && !osr, objects: u.Module.Objects, continuation: u.Module.Continuation,
+		count: u.Tier == jit.Baseline && !osr, objects: u.Module.Objects, tags: u.Module.Tags, continuation: u.Module.Continuation,
 		states: map[ssa.Value]ssa.Operation{}, consts: map[ssa.Value]uint64{}, raw: map[ssa.Value]bool{},
 		homes: homes, tmp: int32(f.Values()) + 4,
 		remats: map[ssa.Value]bool{},
@@ -634,6 +641,12 @@ func (l *lowering) terminator(t ssa.Terminator, labels []asm.Label, next asm.Lab
 		l.emit(id)
 		l.deopt()
 		return l.err
+	case ssa.TermSuspend:
+		if err := l.suspend(t); err != nil {
+			return err
+		}
+		l.deopt()
+		return l.err
 	case ssa.TermJump, ssa.TermBrIf, ssa.TermBrTable:
 	default:
 		return fmt.Errorf("%w: %s", ErrUnsupported, t.Term)
@@ -726,9 +739,15 @@ func (l *lowering) call(op ssa.Operation) error {
 			return fmt.Errorf("%w: call of %d", ErrUnsupported, ref)
 		}
 	}
+	results := op.Results
+	var clauses []Clause
+	var selector ssa.Value
+	if start && op.Const != 0 {
+		results, clauses, selector = l.deliveries(op, len(target.Typ.Returns))
+	}
 	regs := registers(target)
 	if regs == nil {
-		for _, v := range op.Results {
+		for _, v := range results {
 			if l.f.Type(v) == ssa.TypeI64 {
 				return fmt.Errorf("%w: i64 call result v%d", ErrUnsupported, v)
 			}
@@ -772,7 +791,7 @@ func (l *lowering) call(op ssa.Operation) error {
 		}
 	}
 	if regs != nil {
-		for _, v := range op.Results {
+		for _, v := range results {
 			out.exit.Results = append(out.exit.Results, l.f.Type(v).Kind())
 			out.results = append(out.results, l.Reg(v))
 		}
@@ -788,7 +807,7 @@ func (l *lowering) call(op ssa.Operation) error {
 		Callee:    ref,
 		Target:    callee,
 		Args:      op.Args[:len(op.Args)-1],
-		Results:   op.Results,
+		Results:   results,
 		Base:      len(l.fn.Slots()) + below,
 		Exit:      id,
 		Stub:      bridge,
@@ -798,6 +817,9 @@ func (l *lowering) call(op ssa.Operation) error {
 		Arguments: arguments(target),
 		Generic:   generic,
 		Start:     start,
+		Tags:      op.Const,
+		Clauses:   clauses,
+		Selector:  selector,
 	}
 	if generic {
 		site.Size = max(len(op.Args)-1, len(op.Results))
@@ -815,6 +837,51 @@ func (l *lowering) call(op ssa.Operation) error {
 		return fmt.Errorf("%w: call of %d", ErrUnsupported, ref)
 	}
 	return l.err
+}
+
+// deliveries splits the results of op, a FormResume call whose prompt
+// delivers the tags of op.Const, into the body's returns, the first returns
+// of them, each delivered tag's clause values, and the selector, last.
+func (l *lowering) deliveries(op ssa.Operation, returns int) ([]ssa.Value, []Clause, ssa.Value) {
+	var clauses []Clause
+	at := returns
+	for bit := range 64 {
+		if op.Const&(1<<bit) == 0 {
+			continue
+		}
+		tag := l.tags[bit]
+		n := len(tag.Type.Params) + 1
+		clauses = append(clauses, Clause{Tag: uintptr(unsafe.Pointer(tag)), Values: op.Results[at : at+n]})
+		at += n
+	}
+	return op.Results[:returns], clauses, op.Results[at]
+}
+
+// suspend lowers t, a TermSuspend of the unit's own function at its state's
+// SUSPEND, and places its fallback exit there.
+func (l *lowering) suspend(t ssa.Terminator) error {
+	state, ok := l.states[t.State]
+	if !ok || len(state.Frames) != 1 || state.Frames[0].Address != l.address {
+		return fmt.Errorf("%w: suspend outside its own frame", ErrUnsupported)
+	}
+	frame := state.Frames[0]
+	inst := instr.Instruction(l.fn.Code[frame.IP:])
+	tag, bit, ok := transform.Deliverable(l.tags, int(inst.Operand(0)))
+	if inst.Opcode() != instr.SUSPEND || !ok {
+		return fmt.Errorf("%w: suspend at ip %d", ErrUnsupported, frame.IP)
+	}
+	for _, local := range frame.Locals {
+		if l.f.Type(local.Value) == ssa.TypeI64 {
+			return fmt.Errorf("%w: suspend over i64 local %d", ErrUnsupported, local.Index)
+		}
+	}
+	fallback := l.Deopt()
+	l.outlets[l.deopts[len(l.deopts)-1].id].exit.Class = jit.ClassFallback
+	l.m.Suspend(l.a, Suspend{
+		Tag: uintptr(unsafe.Pointer(tag)), Bit: bit, Function: l.address, Returns: len(l.fn.Typ.Returns), IP: frame.IP + inst.Width(),
+		Values: t.Args, Params: len(tag.Type.Params), Locals: frame.Locals, Slots: len(l.fn.Slots()), Fallback: fallback,
+	}, l)
+	return nil
 }
 
 // stub places the stub of exit id; a resumable one continues at resume,
@@ -934,7 +1001,7 @@ func (l *lowering) exit(k jit.Kind) int {
 		to := &f.Locals[j]
 		to.Index = local.Index
 
-		if k == jit.ExitCall || k == jit.ExitSafepoint || slices.Contains(l.op.Args, local.Value) {
+		if k == jit.ExitCall || k == jit.ExitSafepoint || k == jit.ExitSuspend || slices.Contains(l.op.Args, local.Value) {
 			l.place(id, &to.Value, local.Value)
 			continue
 		}

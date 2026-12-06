@@ -22,6 +22,11 @@ type Cache struct {
 	// osr publishes OSR code per (address, IP): never a call target, so it
 	// is never in natives, and is looked up only through Find or CodeAt.
 	osr map[key]*Code
+	// resumes is the table native code enters a suspended continuation's
+	// frame through: Points (ip, entry) pairs per address, each the published
+	// OSR code at a nonzero ip. A pair's ip is claimed once and never
+	// changes, so a reader that matched it reads that ip's entry, or zero.
+	resumes []uintptr
 	// invalidated is in invalidation order, so its epochs ascend.
 	invalidated []*Code
 	readers     []*Reader
@@ -59,7 +64,13 @@ func NewCache(size int) *Cache {
 	if size < 1 {
 		panic("jit: cache size must be positive")
 	}
-	return &Cache{natives: make([]uintptr, size), codes: make([]atomic.Pointer[Code], size), osr: map[key]*Code{}}
+	return &Cache{natives: make([]uintptr, size), codes: make([]atomic.Pointer[Code], size), osr: map[key]*Code{}, resumes: make([]uintptr, 2*Points*size)}
+}
+
+// Resumes returns the address of the resume table, stable for the Cache's
+// life: Context.Resumes.
+func (s *Cache) Resumes() uintptr {
+	return uintptr(unsafe.Pointer(&s.resumes[0]))
 }
 
 // Natives returns the address of the natives table, stable for the Cache's
@@ -107,7 +118,8 @@ func (s *Cache) Find(pc uintptr) *Code {
 }
 
 // Publish takes ownership of c. An OSR code (c.OSR) is never a call target:
-// it installs into the (address, IP) map, once, instead of natives[c.Address].
+// it installs into the (address, IP) map, once, instead of natives[c.Address],
+// and into the resume table while a pair of its address is free or its own.
 // Otherwise it installs c — natives[c.Address] = c.Native() — when c.Tier is
 // above the published code's tier (none published counts as zero), invalidating
 // the code it replaces. Either way it reports whether c installed; a stale c,
@@ -120,6 +132,9 @@ func (s *Cache) Publish(c *Code) bool {
 			k := key{c.Address, c.IP}
 			if installed = s.osr[k] == nil; installed {
 				s.osr[k] = c
+				if pair := s.pair(c.Address, c.IP, true); pair != nil {
+					atomic.StoreUintptr(&pair[1], c.Native())
+				}
 			}
 		} else {
 			old := s.codes[c.Address].Load()
@@ -175,6 +190,9 @@ func (s *Cache) InvalidateAt(address, ip int) {
 		return
 	}
 	delete(s.osr, k)
+	if pair := s.pair(address, ip, false); pair != nil {
+		atomic.StoreUintptr(&pair[1], 0)
+	}
 	s.invalidate(c)
 }
 
@@ -282,6 +300,28 @@ func newReader(cache *Cache, epoch uint64) *Reader {
 	r := &Reader{cache: cache}
 	r.seen.Store(epoch)
 	return r
+}
+
+// pair returns the resume pair of ip at address, claiming a free one when
+// claim; nil for ip 0, which no suspension resumes at, and when none is.
+func (s *Cache) pair(address, ip int, claim bool) []uintptr {
+	if ip == 0 {
+		return nil
+	}
+	pairs := s.resumes[2*Points*address : 2*Points*(address+1)]
+	for j := 0; j < len(pairs); j += 2 {
+		switch pairs[j] {
+		case uintptr(ip):
+			return pairs[j : j+2]
+		case 0:
+			if !claim {
+				return nil
+			}
+			atomic.StoreUintptr(&pairs[j], uintptr(ip))
+			return pairs[j : j+2]
+		}
+	}
+	return nil
 }
 
 func (s *Cache) invalidate(c *Code) {

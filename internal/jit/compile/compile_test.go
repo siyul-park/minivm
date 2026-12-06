@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"unsafe"
 
 	"github.com/stretchr/testify/require"
 
@@ -33,7 +34,9 @@ type machine struct {
 	words     [][]asm.VReg
 	spills    []int
 	sites     []compile.Call
-	consts    []uint64
+	// suspends records every Suspend lowered.
+	suspends []compile.Suspend
+	consts   []uint64
 	// objects records what Site.Object reported for each operand of a lowered op.
 	objects map[ssa.Value]transform.Object
 	// operands records every Site.Operand a lowering read.
@@ -183,6 +186,14 @@ func (m *machine) Call(a *asm.Assembler, c compile.Call, s compile.Site) bool {
 	}
 	a.Bind(c.Join)
 	return true
+}
+
+func (m *machine) Suspend(a *asm.Assembler, c compile.Suspend, s compile.Site) {
+	m.calls = append(m.calls, "suspend")
+	m.suspends = append(m.suspends, c)
+	exit, resume := s.Prepare(s.Reg(c.Values[0]))
+	a.Emit(arm64.BLabel(c.Fallback), arm64.BLabel(exit))
+	a.Bind(resume)
 }
 
 func (m *machine) Move(a *asm.Assembler, dst, src asm.VReg) {
@@ -903,6 +914,93 @@ func TestLower(t *testing.T) {
 		require.Len(t, fallback.Frame.Stack, 2)
 	})
 
+	t.Run("splits a switching RESUME's results into the body's returns, each delivered clause's values and the selector", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		ask := &types.Tag{Name: "ask", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
+		b := ssa.New("f")
+		entry := b.Block()
+		handle := b.Value(ssa.TypeRef)
+		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Results: []ssa.Value{handle}})
+		at := state(b, entry, 0, ssa.Operand{Value: handle, Owned: true})
+		got, yielded, by, asked, from, selector := b.Value(ssa.TypeI32), b.Value(ssa.TypeI32), b.Value(ssa.TypeRef), b.Value(ssa.TypeI32), b.Value(ssa.TypeRef), b.Value(ssa.TypeI32)
+		b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormResume, Function: 2}, Const: 0b11, Args: []ssa.Value{handle}, State: at, Results: []ssa.Value{got, yielded, by, asked, from, selector}})
+		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
+
+		code, err := instr.NewBuilder().Resume(nil).Assemble()
+		require.NoError(t, err)
+		m := new(machine)
+		caller := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
+		_, err = compile.Lower(b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: function(0, 0)}}, Tags: []*types.Tag{yield, ask}}, Address: 1, Tier: jit.Baseline}, m)
+		require.NoError(t, err)
+		require.Len(t, m.sites, 1)
+		site := m.sites[0]
+		require.Equal(t, uint64(0b11), site.Tags)
+		require.Equal(t, []ssa.Value{got}, site.Results)
+		require.Equal(t, []compile.Clause{
+			{Tag: uintptr(unsafe.Pointer(yield)), Values: []ssa.Value{yielded, by}},
+			{Tag: uintptr(unsafe.Pointer(ask)), Values: []ssa.Value{asked, from}},
+		}, site.Clauses)
+		require.Equal(t, selector, site.Selector)
+	})
+
+	t.Run("suspends the unit's own frame past its SUSPEND, falling back to the SUSPEND and preparing the image at its state", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		b := ssa.New("f")
+		entry := b.Block()
+		below, param := constant(b, entry, types.BoxI32(1)), constant(b, entry, types.BoxI32(2))
+		at := state(b, entry, 0, ssa.Operand{Value: below}, ssa.Operand{Value: param})
+		b.Term(entry, ssa.Terminator{Term: ssa.TermSuspend, Args: []ssa.Value{below, param}, State: at})
+
+		suspend := instr.MustNew(instr.SUSPEND, 0)
+		m := new(machine)
+		assembly, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 1, suspend), Module: transform.Module{Tags: []*types.Tag{yield}}, Address: 1, Tier: jit.Baseline}, m)
+		require.NoError(t, err)
+		require.Equal(t, []compile.Suspend{{
+			Tag: uintptr(unsafe.Pointer(yield)), Bit: 0, Function: 1, Returns: 1, IP: suspend.Width(),
+			Values: []ssa.Value{below, param}, Params: 1, Slots: 1, Fallback: m.suspends[0].Fallback,
+		}}, m.suspends)
+
+		var prepare, fallback *jit.Exit
+		for k := range assembly.Exits {
+			switch e := &assembly.Exits[k]; {
+			case e.Kind == jit.ExitSuspend:
+				prepare = e
+			case e.Kind == jit.ExitDeopt && e.Class == jit.ClassFallback:
+				fallback = e
+			}
+		}
+		require.NotNil(t, prepare, "the image is prepared at the state")
+		require.Equal(t, 0, prepare.Frame.IP)
+		require.NotNil(t, fallback, "the suspension falls back to the SUSPEND")
+		require.Equal(t, 0, fallback.Frame.IP)
+		require.Len(t, fallback.Frame.Stack, 2)
+	})
+
+	t.Run("rejects a suspension native code cannot hand over", func(t *testing.T) {
+		wide := &types.Tag{Name: "wide", Type: &types.FunctionType{Params: []types.Type{types.TypeI64()}}}
+		narrow := &types.Tag{Name: "narrow", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		tests := []struct {
+			name    string
+			tag     *types.Tag
+			address int
+		}{
+			{name: "an i64 tag", tag: wide, address: 1},
+			{name: "a frame of another function", tag: narrow, address: 2},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				b := ssa.New("f")
+				entry := b.Block()
+				param := constant(b, entry, types.BoxI32(2))
+				at := state(b, entry, 0, ssa.Operand{Value: param})
+				b.Term(entry, ssa.Terminator{Term: ssa.TermSuspend, Args: []ssa.Value{param}, State: at})
+
+				_, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.SUSPEND, 0)), Module: transform.Module{Tags: []*types.Tag{tt.tag}}, Address: tt.address, Tier: jit.Baseline}, new(machine))
+				require.ErrorIs(t, err, compile.ErrUnsupported)
+			})
+		}
+	})
+
 	t.Run("rejects a direct call of a function that captures", func(t *testing.T) {
 		target := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, Captures: []types.Type{types.TypeI32()}}
 		b := ssa.New("f")
@@ -1397,7 +1495,7 @@ func TestLower(t *testing.T) {
 		b := ssa.New("f")
 		entry := b.Block()
 		at := state(b, entry, 0)
-		b.Term(entry, ssa.Terminator{Term: ssa.TermUnreachable + 1, State: at})
+		b.Term(entry, ssa.Terminator{Term: ssa.TermSuspend + 1, State: at})
 
 		_, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, new(machine))
 		require.ErrorIs(t, err, compile.ErrUnsupported)

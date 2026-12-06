@@ -39,9 +39,12 @@ type Module struct {
 // walker's cursor, State that of its state byte, Family that of the cursor's
 // family byte, Iterator that of the cursor's types.MapIterator, Container that
 // of the heap reference of the array it walks, and Pos that of the next index
-// of an array walk. Fresh, Suspended, Running, and Consumed are its state
-// bytes; a walker step starts from Fresh or Suspended and leaves Suspended.
-// Map and Array are the family bytes of a map and an array walk.
+// of an array walk. Tag is the offset of its latest suspension's tag pointer,
+// and Frames, Stack, and Prompts those of the slice headers of its suspended
+// image, whose frames Frame lays out. Fresh, Suspended, Running, and Consumed
+// are its state bytes; a walker step starts from Fresh or Suspended and
+// leaves Suspended. Map and Array are the family bytes of a map and an array
+// walk.
 type Continuation struct {
 	Itab      uintptr
 	Fn        uintptr
@@ -52,12 +55,31 @@ type Continuation struct {
 	Iterator  uintptr
 	Container uintptr
 	Pos       uintptr
+	Tag       uintptr
+	Frames    uintptr
+	Stack     uintptr
+	Prompts   uintptr
+	Frame     Frame
 	Fresh     uint8
 	Suspended uint8
 	Running   uint8
 	Consumed  uint8
 	Map       uint8
 	Array     uint8
+}
+
+// Frame is the interpreter's layout of one captured frame of a suspended
+// continuation: Size is its size, and Addr, Returns, Ref, Release (a byte),
+// IP, and BP the offsets of its scalar fields, the only ones native code
+// writes.
+type Frame struct {
+	Size    uintptr
+	Addr    uintptr
+	Returns uintptr
+	Ref     uintptr
+	Release uintptr
+	IP      uintptr
+	BP      uintptr
 }
 
 // Profile is the runtime feedback recorded for one function, keyed by
@@ -135,15 +157,16 @@ type activation struct {
 
 // reach is what analysis learned: the facts live at each span's entry, which
 // spans were reached and which of those end in an exit, a fallback one or
-// not, the tail call targets it proved, and, per tail span whose call loops,
-// the member span it jumps to.
+// not, or a suspension, the tail call targets it proved, and, per tail span
+// whose call loops, the member span it jumps to.
 type reach struct {
-	states []facts
-	seen   []bool
-	exits  []bool
-	falls  []bool
-	proofs []proof
-	jumps  map[int]int
+	states   []facts
+	seen     []bool
+	exits    []bool
+	falls    []bool
+	suspends []bool
+	proofs   []proof
+	jumps    map[int]int
 }
 
 // proof is a tail call target the walker resolved with its own facts.
@@ -167,10 +190,10 @@ var (
 // newTranslation), and returns the addresses of those functions, root
 // first: the code depends on each one's profile.
 // It returns ErrEntry for a non-block entry and ErrUnsupported for code it
-// does not express: a continuation body, which suspends, a unit that does no
-// native work
-// before it falls back (idle), and a unit with a loop whose every iteration
-// falls back (cuts). Any other instruction it cannot translate ends its span
+// does not express: a unit that does no native work before it falls back
+// (idle), and a unit with a loop whose every iteration falls back (cuts). A
+// unit may be rooted past a SUSPEND, where a suspended continuation's frame
+// resumes. Any other instruction it cannot translate ends its span
 // in a fallback exit.
 func Translate(module Module, profiles Profiles, address int, function *types.Function, entry int) (*ssa.Function, []int, error) {
 	if function == nil || len(function.Code) == 0 {
@@ -179,9 +202,6 @@ func Translate(module Module, profiles Profiles, address int, function *types.Fu
 	blocks, err := analysis.Blocks(function)
 	if err != nil {
 		return nil, nil, err
-	}
-	if instr.Contains(function.Code, instr.SUSPEND) {
-		return nil, nil, fmt.Errorf("%w: continuation body", ErrUnsupported)
 	}
 	spans, at := split(function.Code, blocks)
 	root, ok := at[entry]
@@ -252,6 +272,27 @@ func Borrows(function *types.Function) []bool {
 		borrows[i] = param.Kind() == types.KindRef && !written[i] && !tail
 	}
 	return borrows
+}
+
+// Deliverable reports the tag at index of tags and its bit, the lowest index
+// of the same tag, when native code delivers it: within the first 64 tags,
+// with every param and return of a kind a slot word unboxes to without a
+// guard (no i64).
+func Deliverable(tags []*types.Tag, index int) (*types.Tag, int, bool) {
+	if index < 0 || index >= len(tags) {
+		return nil, 0, false
+	}
+	tag := tags[index]
+	bit := slices.Index(tags, tag)
+	if bit >= 64 || tag.Type == nil {
+		return nil, 0, false
+	}
+	for _, t := range append(slices.Clone(tag.Type.Params), tag.Type.Returns...) {
+		if k, ok := typ(t.Kind()); !ok || k == ssa.TypeI64 {
+			return nil, 0, false
+		}
+	}
+	return tag, bit, true
 }
 
 // Adopts returns the number of code's topmost popped operands whose
@@ -347,7 +388,7 @@ func newTranslation(m Module, root activation, spans []span, profiles Profiles) 
 
 // admits reports whether target can share the root's frame: a plain function
 // (no captures, so no upvals, and no handlers, and not a continuation body,
-// which Translate declines) with code, and the root's parameters, slots and results,
+// whose suspension would capture the root's frame) with code, and the root's parameters, slots and results,
 // so every slot-typed fact stays valid across the jump.
 func (t *translation) admits(target *types.Function) bool {
 	root := t.acts[0].function
@@ -377,7 +418,7 @@ func (t *translation) add(act activation, spans []span) {
 // call's span continues into the first span of the member it loops to,
 // found as it is translated.
 func (t *translation) analyze(root int, in facts) (reach, bool) {
-	r := reach{states: make([]facts, len(t.spans)), seen: make([]bool, len(t.spans)), exits: make([]bool, len(t.spans)), falls: make([]bool, len(t.spans)), jumps: map[int]int{}}
+	r := reach{states: make([]facts, len(t.spans)), seen: make([]bool, len(t.spans)), exits: make([]bool, len(t.spans)), falls: make([]bool, len(t.spans)), suspends: make([]bool, len(t.spans)), jumps: map[int]int{}}
 	r.seen[root] = true
 	r.states[root] = in
 	work := []int{root}
@@ -398,6 +439,7 @@ func (t *translation) analyze(root int, in facts) (reach, bool) {
 			r.exits[id], r.falls[id] = true, term.Fallback
 			continue
 		}
+		r.suspends[id] = term.Term == ssa.TermSuspend
 		succs, stacks, ok := r.forked(t.spans[id], id, w)
 		if !ok {
 			return reach{}, false
@@ -514,12 +556,15 @@ func (t *translation) cuts(r reach) bool {
 }
 
 // build emits the spans r reached, in the order a walk from root over their
-// successors visits them.
+// successors visits them; a suspension has none in the unit.
 func (t *translation) build(r reach, root int) *ssa.Function {
 	queued := make([]bool, len(t.spans))
 	queued[root] = true
 	order := []int{root}
 	for n := 0; n < len(order); n++ {
+		if r.suspends[order[n]] {
+			continue
+		}
 		for _, successor := range r.succs(t.spans[order[n]], order[n]) {
 			if r.seen[successor] && !queued[successor] {
 				queued[successor] = true
@@ -545,7 +590,7 @@ func (t *translation) build(r reach, root int) *ssa.Function {
 		}
 		term := w.translate(t.spans[id])
 		switch {
-		case term.Term == ssa.TermExit:
+		case term.Term == ssa.TermExit, term.Term == ssa.TermSuspend:
 		case w.forks != nil:
 			if term.Edges, ok = t.land(b, w, r, id, ids); !ok {
 				return nil
@@ -584,8 +629,9 @@ func (t *translation) land(b *ssa.Builder, w *walker, r reach, id int, ids []int
 }
 
 // idle reports whether f does no native work before it leaves, and leaves only
-// by fallbacks: no path returns, completes, calls, or takes a back edge, which
-// are the work units a ledger credits, so nothing could pay for its exits. A
+// by fallbacks: no path returns, completes, suspends, calls, or takes a back
+// edge, which are the work units a ledger credits, so nothing could pay for
+// its exits. A
 // deopt exit keeps f: the feedback it records lets a recompile run further.
 func idle(f *ssa.Function) bool {
 	order := graph.Order(f)
@@ -598,7 +644,7 @@ func idle(f *ssa.Function) bool {
 			return false
 		}
 		term := f.Block(block).Terminator
-		if term.Term == ssa.TermReturn || term.Term == ssa.TermComplete || term.Term == ssa.TermExit && !term.Fallback {
+		if term.Term == ssa.TermReturn || term.Term == ssa.TermComplete || term.Term == ssa.TermSuspend || term.Term == ssa.TermExit && !term.Fallback {
 			return false
 		}
 		if slices.ContainsFunc(f.Succ(block), func(succ int) bool { return at[succ] <= at[block] }) {

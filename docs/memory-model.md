@@ -38,6 +38,7 @@ While native code runs, the tcache (`jit-internals.md`, Reserve) owns the struct
 | `RETURN` | releases frame-owned values |
 | native call to a borrowed parameter | caller keeps ownership; materialization restores it |
 | native `RESUME` of a fresh body | moves the handle's reference to the prompt and the callee reference to the body's frame, as threaded `RESUME` does; materialization rebuilds both |
+| native `SUSPEND` and `RESUME` of a suspended body | moves the body's slots and stack into the handle's image and back, and the handle between the prompt and the clause, as threaded `SUSPEND` and `RESUME` do; the handle is re-armed, never copied, so it `MUST` have one reference |
 | container opcode (`array.*`, `struct.*`, `map.*`) | as the container method it runs (Container Ownership) |
 
 Transfers `MUST` preserve counts exactly. Native execution `MAY` borrow backing storage, but deopt/exits `MUST` restore interpreter ownership.

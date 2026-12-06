@@ -123,6 +123,9 @@ func shape(o Operation) string {
 	case FormClosure:
 		return fmt.Sprintf(" closure %d type 0x%x captures %d", s.Function, s.Type, s.Captures)
 	case FormResume:
+		if o.Const != 0 {
+			return fmt.Sprintf(" resume %d tags 0x%x", s.Function, o.Const)
+		}
 		return fmt.Sprintf(" resume %d", s.Function)
 	case FormStruct:
 		return fmt.Sprintf(" struct type 0x%x", s.Type)
