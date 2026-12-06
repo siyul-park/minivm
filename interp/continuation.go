@@ -16,6 +16,11 @@ import (
 // value carries one owned reference per KindRef word, as a HostFunction result
 // does. A non-nil error, a panic, or a count of values the type or tag does not
 // take ends the continuation.
+//
+// A built-in walker (map.iter, array.iter, string.iter) keeps its state in a
+// cursor, and a resume with a clause that takes its tag steps the cursor in
+// place without calling Fn. Fn is the walker's view for every other resume, so
+// a host that replaces it does not change the in-place step.
 type Continuation struct {
 	Typ *types.FunctionType
 	Fn  func(i *Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error)
@@ -25,8 +30,11 @@ type Continuation struct {
 	// host callee cont.new made the body of, or the container a built-in
 	// walker reads.
 	held int
-	// tag is the tag of the latest suspension, whose returns a resume delivers.
+	// tag is the tag of the latest suspension, whose returns a resume delivers;
+	// a built-in walker's is set when it is made.
 	tag *types.Tag
+	// cursor is the state of a built-in walker, nil for any other body.
+	cursor *cursor
 	// frames, stack, and prompts are the image of a suspended guest body:
 	// frame bp and prompt fp and sp are relative to the stack image's start.
 	frames  []frame
@@ -57,11 +65,37 @@ type clause struct {
 	width   int
 }
 
+// family is the kind of container a walker reads and the value it delivers.
+type family uint8
+
+// cursor is the position of a built-in walker over the container at addr. Its
+// next is the only step: the walker's Fn and the in-place step of resume both
+// run it, so the cursor, not Fn, is the walker's state. host marks a walker
+// over a live HostArray, which never steps in place: its Element and Len are
+// host code, which re-enters the VM only while i.hosts is above zero, and only
+// the generic call raises it.
+type cursor struct {
+	family family
+	pair   bool
+	host   bool
+	addr   int
+	pos    int
+	m      types.MapIterator
+	s      types.StringIterator
+}
+
 const (
 	fresh state = iota
 	suspended
 	running
 	consumed
+)
+
+const (
+	walkMap family = iota
+	walkArray
+	walkRune
+	walkString
 )
 
 var (
@@ -137,4 +171,50 @@ func (cl *clause) find(i *Interpreter, tag *types.Tag) int {
 		}
 	}
 	return -1
+}
+
+// next appends the values of the walker's next element to results and reports
+// whether there was one; at the end of the walk it appends nothing. A key or
+// element reference is retained for the receiver, and a wide i64 key is a fresh
+// cell.
+func (cur *cursor) next(i *Interpreter, results []types.Boxed) ([]types.Boxed, bool) {
+	switch cur.family {
+	case walkMap:
+		if !cur.m.Next() {
+			return results, false
+		}
+		key, wide := cur.m.Current()
+		if wide {
+			key = i.boxI64(int64(i.heap.At(key.Ref()).(types.I64)))
+		} else {
+			i.heap.Retain(key)
+		}
+		results = append(results, key)
+		if cur.pair {
+			value := cur.m.Value()
+			i.heap.Retain(value)
+			results = append(results, value)
+		}
+	case walkArray:
+		if cur.pos >= length(i.heap.At(cur.addr)) {
+			return results, false
+		}
+		elem := i.arrayGet(cur.addr, cur.pos)
+		if cur.pair {
+			results = append(results, types.BoxI32(int32(cur.pos)))
+		}
+		cur.pos++
+		results = append(results, elem)
+	case walkRune:
+		if !cur.s.Next() {
+			return results, false
+		}
+		results = append(results, types.BoxI32(cur.s.Current()))
+	default:
+		if !cur.s.Next() {
+			return results, false
+		}
+		results = append(results, types.BoxRef(i.heap.Add(types.String(string(cur.s.Current())))))
+	}
+	return results, true
 }

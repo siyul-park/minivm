@@ -16215,6 +16215,341 @@ func TestInterpreter_Run(t *testing.T) {
 		require.Equal(t, types.I32(4), both(t, prog))
 	})
 
+	t.Run("steps a built-in walker in place when its handle is the stack's only reference", func(t *testing.T) {
+		const insertAt, textAt = 5, 25
+		str := func(k int) uint64 { return uint64(1 + k) }
+		consts := []types.Value{nil, types.String("a"), types.String("bb"), types.String("ccc"), types.String("dddd")}
+		for k := range 20 {
+			consts = append(consts, types.String(fmt.Sprintf("n%d", k)))
+		}
+		consts = append(consts, types.String("héyx"))
+		item := func(params ...types.Type) *types.Tag {
+			return &types.Tag{Name: "item", Type: &types.FunctionType{Params: params}}
+		}
+		strType, i32Type := types.TypeString(), types.TypeI32()
+		strMap, i32Map := types.NewMapType(strType, i32Type), types.NewMapType(i32Type, i32Type)
+		strArray, i32Array := types.NewArrayType(strType), types.NewArrayType(i32Type)
+		none := func(*instr.Builder) {}
+		strlen := func(b *instr.Builder) { b.Emit(instr.STRING_LEN) }
+		type step func(b *instr.Builder)
+		// mut is a change to the container made once after the first element,
+		// and the sum the walk then yields.
+		type mut struct {
+			do   step
+			want int32
+		}
+		type walk struct {
+			name  string
+			iter  instr.Opcode
+			typ   types.Type
+			tag   *types.Tag
+			build step
+			conv  []step
+			muts  map[string]mut
+			host  []int32
+		}
+		insert := func(key func(k int) step) step {
+			return func(b *instr.Builder) {
+				for k := range 20 {
+					b.Emit(instr.LOCAL_GET, 2)
+					key(k)(b)
+					b.Emit(instr.I32_CONST, uint64(k)).Emit(instr.MAP_SET)
+				}
+			}
+		}
+		strKey := func(k int) step { return func(b *instr.Builder) { b.Emit(instr.CONST_GET, uint64(insertAt+k)) } }
+		i32Key := func(k int) step { return func(b *instr.Builder) { b.Emit(instr.I32_CONST, uint64(100+k)) } }
+		clearMap := func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 2).Emit(instr.MAP_CLEAR) }
+		deleteKey := func(key step) step {
+			return func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 2); key(b); b.Emit(instr.MAP_DELETE) }
+		}
+		removeAt := func(index uint64) step {
+			return func(b *instr.Builder) {
+				b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, index).Emit(instr.ARRAY_DELETE).Emit(instr.DROP)
+			}
+		}
+		appendOf := func(elem step) step {
+			return func(b *instr.Builder) {
+				b.Emit(instr.LOCAL_GET, 2)
+				elem(b)
+				b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+			}
+		}
+		mapMuts := func(key func(k int) step, last step, wants ...int32) map[string]mut {
+			return map[string]mut{
+				"": {none, wants[0]}, "insert with a rehash": {insert(key), wants[1]},
+				"clear": {clearMap, wants[2]}, "delete ahead": {deleteKey(last), wants[3]},
+			}
+		}
+		arrayMuts := func(elem step, wants ...int32) map[string]mut {
+			return map[string]mut{
+				"": {none, wants[0]}, "append": {appendOf(elem), wants[1]},
+				"delete ahead": {removeAt(3), wants[2]}, "delete behind": {removeAt(0), wants[3]},
+			}
+		}
+		buildStrMap := func(b *instr.Builder) {
+			for k := range 4 {
+				b.Emit(instr.CONST_GET, str(k)).Emit(instr.I32_CONST, uint64(k+1))
+			}
+			b.Emit(instr.I32_CONST, 4).Emit(instr.MAP_NEW, 0)
+		}
+		buildI32Map := func(b *instr.Builder) {
+			for k := range 4 {
+				b.Emit(instr.I32_CONST, uint64(k+1)).Emit(instr.I32_CONST, uint64(10*(k+1)))
+			}
+			b.Emit(instr.I32_CONST, 4).Emit(instr.MAP_NEW, 0)
+		}
+		buildStrArray := func(b *instr.Builder) {
+			for k := range 4 {
+				b.Emit(instr.CONST_GET, str(k))
+			}
+			b.Emit(instr.I32_CONST, 4).Emit(instr.ARRAY_NEW, 0)
+		}
+		buildI32Array := func(b *instr.Builder) {
+			for k := range 4 {
+				b.Emit(instr.I32_CONST, uint64(10*(k+1)))
+			}
+			b.Emit(instr.I32_CONST, 4).Emit(instr.ARRAY_NEW, 0)
+		}
+		buildText := func(b *instr.Builder) { b.Emit(instr.CONST_GET, textAt) }
+		buildHost := func(b *instr.Builder) { b.Emit(instr.GLOBAL_GET, 0) }
+		lastStr := func(b *instr.Builder) { b.Emit(instr.CONST_GET, str(3)) }
+		lastI32 := func(b *instr.Builder) { b.Emit(instr.I32_CONST, 4) }
+		strElem := func(b *instr.Builder) { b.Emit(instr.CONST_GET, insertAt) }
+		i32Elem := func(b *instr.Builder) { b.Emit(instr.I32_CONST, 99) }
+		one := func(want int32) map[string]mut { return map[string]mut{"": {none, want}} }
+		// A wide i64 is the part of its high word the sum keeps or the low one.
+		low := func(b *instr.Builder) { b.Emit(instr.I64_TO_I32) }
+		high := func(b *instr.Builder) { b.Emit(instr.I64_CONST, 40).Emit(instr.I64_SHR_S).Emit(instr.I64_TO_I32) }
+		wides := []uint64{1 << 50, 2, -(1 << 50) & (1<<64 - 1), 1<<60 | 7}
+		buildI64Map := func(b *instr.Builder) {
+			for k, key := range wides {
+				b.Emit(instr.I64_CONST, key).Emit(instr.I32_CONST, uint64(k+1))
+			}
+			b.Emit(instr.I32_CONST, 4).Emit(instr.MAP_NEW, 0)
+		}
+		buildI64Array := func(b *instr.Builder) {
+			for _, elem := range wides {
+				b.Emit(instr.I64_CONST, elem)
+			}
+			b.Emit(instr.I32_CONST, 4).Emit(instr.ARRAY_NEW, 0)
+		}
+		i64Map, i64Array := types.NewMapType(types.TypeI64(), i32Type), types.NewArrayType(types.TypeI64())
+		walks := []walk{
+			{"string map keys", instr.MAP_ITER, strMap, item(strType), buildStrMap, []step{strlen}, mapMuts(strKey, lastStr, 10, 60, 1, 6), nil},
+			{"string map entries", instr.MAP_ITER, strMap, item(strType, i32Type), buildStrMap, []step{strlen, none}, mapMuts(strKey, lastStr, 20, 260, 2, 12), nil},
+			{"i32 map keys", instr.MAP_ITER, i32Map, item(i32Type), buildI32Map, []step{none}, mapMuts(i32Key, lastI32, 10, 2200, 1, 6), nil},
+			{"i32 map entries", instr.MAP_ITER, i32Map, item(i32Type, i32Type), buildI32Map, []step{none, none}, mapMuts(i32Key, lastI32, 110, 2490, 11, 66), nil},
+			{"wide i64 map keys low word", instr.MAP_ITER, i64Map, item(types.TypeI64()), buildI64Map, []step{low}, one(9), nil},
+			{"wide i64 map keys high word", instr.MAP_ITER, i64Map, item(types.TypeI64()), buildI64Map, []step{high}, one(1 << 20), nil},
+			{"wide i64 map entries", instr.MAP_ITER, i64Map, item(types.TypeI64(), i32Type), buildI64Map, []step{high, none}, one(1<<20 + 10), nil},
+			{"string array elements", instr.ARRAY_ITER, strArray, item(strType), buildStrArray, []step{strlen}, arrayMuts(strElem, 10, 12, 6, 8), nil},
+			{"string array entries", instr.ARRAY_ITER, strArray, item(i32Type, strType), buildStrArray, []step{none, strlen}, arrayMuts(strElem, 16, 22, 9, 11), nil},
+			{"i32 array elements", instr.ARRAY_ITER, i32Array, item(i32Type), buildI32Array, []step{none}, arrayMuts(i32Elem, 100, 199, 60, 80), nil},
+			{"i32 array entries", instr.ARRAY_ITER, i32Array, item(i32Type, i32Type), buildI32Array, []step{none, none}, arrayMuts(i32Elem, 106, 209, 63, 83), nil},
+			{"wide i64 array elements low word", instr.ARRAY_ITER, i64Array, item(types.TypeI64()), buildI64Array, []step{low}, one(9), nil},
+			{"wide i64 array elements high word", instr.ARRAY_ITER, i64Array, item(types.TypeI64()), buildI64Array, []step{high}, one(1 << 20), nil},
+			{"string runes", instr.STRING_ITER, nil, item(i32Type), buildText, []step{none}, one(104 + 233 + 121 + 120), nil},
+			{"string rune strings", instr.STRING_ITER, nil, item(strType), buildText, []step{strlen}, one(5), nil},
+			{"host array elements", instr.ARRAY_ITER, i32Array, item(i32Type), buildHost, []step{none}, one(18), []int32{5, 6, 7}},
+		}
+
+		// outcome is what a run leaves: the sum of every value the walk
+		// yielded, the calls the walker's Fn took, the handle each step saw,
+		// and the heap values still live.
+		type outcome struct {
+			sum       types.Value
+			calls     int
+			refs      []int
+			liveStart int
+			live      int
+		}
+		// run walks w with mutate once at the first element, with the handle
+		// the stack's only reference, or, when copied, with a second reference
+		// under it at every resume.
+		run := func(t *testing.T, w walk, mutate step, copied bool, threshold int) outcome {
+			t.Helper()
+			var out outcome
+			wrapped := false
+			probe := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{unit}},
+				func(vm *interp.Interpreter, params, _ []types.Boxed) error {
+					out.refs = append(out.refs, params[0].Ref())
+					if wrapped {
+						return nil
+					}
+					wrapped = true
+					out.liveStart = live(vm)
+					value, err := vm.Load(params[0].Ref())
+					require.NoError(t, err)
+					cont := value.(*interp.Continuation)
+					body := cont.Fn
+					cont.Fn = func(vm *interp.Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+						out.calls++
+						return body(vm, params, results)
+					}
+					return nil
+				})
+			b := instr.NewBuilder()
+			loop, next, done, skip := b.Label(), b.Label(), b.Label(), b.Label()
+			w.build(b)
+			b.Emit(instr.LOCAL_SET, 2).Emit(instr.LOCAL_GET, 2).Emit(w.iter, 0)
+			b.Bind(loop).Emit(instr.DUP).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+			if copied {
+				b.Emit(instr.DUP)
+			}
+			b.Resume([]uint64{0}, next).Br(done)
+			b.Bind(next)
+			for j := len(w.conv) - 1; j >= 0; j-- {
+				b.Emit(instr.SWAP)
+				w.conv[j](b)
+				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+			}
+			if copied {
+				b.Emit(instr.SWAP).Emit(instr.DROP)
+			}
+			b.Emit(instr.LOCAL_GET, 3).BrIf(skip).Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_SET, 3)
+			mutate(b)
+			b.Bind(skip).Br(loop)
+			b.Bind(done)
+			if copied {
+				b.Emit(instr.DROP)
+			}
+			b.Emit(instr.LOCAL_GET, 1)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+
+			container := w.typ
+			if container == nil {
+				container = strType
+			}
+			opts := []func(*program.Program){
+				program.WithTags(w.tag), program.WithConstants(append([]types.Value{probe}, consts[1:]...)...),
+				program.WithLocals(unit, i32Type, container, i32Type),
+			}
+			if w.typ != nil {
+				opts = append(opts, program.WithTypes(w.typ))
+			}
+			if w.host != nil {
+				opts = append(opts, program.WithGlobals(w.typ))
+			}
+			prog := program.New(code, opts...)
+			require.NoError(t, program.Verify(prog))
+			vm := interp.MustNew(prog, interp.WithThreshold(threshold))
+			defer vm.Close()
+			if w.host != nil {
+				value, err := interp.NewRegistry().Marshal(vm, w.host)
+				require.NoError(t, err)
+				addr, err := vm.Alloc(value)
+				require.NoError(t, err)
+				require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+			}
+			require.NoError(t, vm.Run(context.Background()))
+			out.sum, err = vm.Pop()
+			require.NoError(t, err)
+			out.live = live(vm)
+			return out
+		}
+
+		for _, w := range walks {
+			for name, m := range w.muts {
+				t.Run(w.name+" "+name, func(t *testing.T) {
+					for _, threshold := range []int{-1, 1} {
+						fast := run(t, w, m.do, false, threshold)
+						slow := run(t, w, m.do, true, threshold)
+						require.Equal(t, types.I32(m.want), fast.sum, "the walk yields the expected sum")
+						require.Equal(t, slow.sum, fast.sum, "both paths yield the same values")
+						require.Equal(t, fast.liveStart-1, fast.live, "the walk leaves only its walker released")
+						require.Equal(t, slow.liveStart-1, slow.live, "the generic walk leaves only its walker released")
+						require.Len(t, fast.refs, len(slow.refs), "both paths take the same steps")
+						if w.host != nil {
+							require.Equal(t, slow.calls, fast.calls, "a host array walker takes the generic path")
+							continue
+						}
+						require.Zero(t, fast.calls, "the fast path never runs the walker's Fn")
+						require.Equal(t, len(slow.refs), slow.calls, "the generic path runs the Fn once per step")
+						for at := range fast.refs {
+							require.Equal(t, fast.refs[0], fast.refs[at], "step %d re-armed the handle", at)
+						}
+						for at := 1; at < len(slow.refs); at++ {
+							require.NotEqual(t, slow.refs[at-1], slow.refs[at], "step %d took a new handle", at)
+						}
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("steps a walker in place under a clause that takes another tag first", func(t *testing.T) {
+		code := assemble(t, func(b *instr.Builder) {
+			loop, other, next, done := b.Label(), b.Label(), b.Label(), b.Label()
+			b.Emit(instr.CONST_GET, 0).Emit(instr.ARRAY_ITER, 1)
+			b.Bind(loop).Resume([]uint64{0, 1}, other, next).Br(done)
+			b.Bind(other).Emit(instr.UNREACHABLE)
+			b.Bind(next).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+			b.Bind(done).Emit(instr.LOCAL_GET, 0)
+		})
+		prog := program.New(code, program.WithTags(tagOf(types.TypeString()), tagOf(types.TypeI32())),
+			program.WithConstants(types.TypedArray[int32]{10, 20, 30}), program.WithLocals(types.TypeI32()))
+		require.NoError(t, program.Verify(prog))
+		require.Equal(t, types.I32(60), both(t, prog))
+	})
+
+	t.Run("runs a walker's Fn once per step under a resume that lacks its tag", func(t *testing.T) {
+		mapType := types.NewMapType(types.TypeI32(), types.TypeI32())
+		calls := 0
+		probe := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{unit}},
+			func(vm *interp.Interpreter, params, _ []types.Boxed) error {
+				value, err := vm.Load(params[0].Ref())
+				require.NoError(t, err)
+				cont := value.(*interp.Continuation)
+				body := cont.Fn
+				cont.Fn = func(vm *interp.Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+					calls++
+					return body(vm, params, results)
+				}
+				return nil
+			})
+		gen := fnOf(t, &types.FunctionType{}, nil, func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 10).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 20).Emit(instr.I32_CONST, 3).Emit(instr.I32_CONST, 30)
+			b.Emit(instr.I32_CONST, 3).Emit(instr.MAP_NEW, 0).Emit(instr.MAP_ITER, 0)
+			b.Emit(instr.DUP).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Resume(nil).Emit(instr.RETURN)
+		})
+		code := assemble(t, func(b *instr.Builder) {
+			loop, next, done := b.Label(), b.Label(), b.Label()
+			b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
+			b.Bind(loop).Resume([]uint64{0}, next).Br(done)
+			b.Bind(next).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+			b.Bind(done).Emit(instr.LOCAL_GET, 0)
+		})
+		prog := program.New(code, program.WithTypes(mapType), program.WithTags(tagOf(types.TypeI32())), program.WithConstants(gen, probe), program.WithLocals(types.TypeI32()))
+		require.NoError(t, program.Verify(prog))
+		vm := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer vm.Close()
+		require.NoError(t, vm.Run(context.Background()))
+		value, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(6), value)
+		require.Equal(t, 4, calls, "three elements and the end")
+	})
+
+	t.Run("traps the handle a copied walker left behind after a step in place", func(t *testing.T) {
+		code := assemble(t, func(b *instr.Builder) {
+			first, second, stale, end := b.Label(), b.Label(), b.Label(), b.Label()
+			b.Emit(instr.CONST_GET, 0).Emit(instr.ARRAY_ITER, 0).Resume([]uint64{0}, first).Br(end)
+			b.Bind(first).Emit(instr.SWAP).Emit(instr.DROP).Emit(instr.DUP).Emit(instr.LOCAL_SET, 0)
+			b.Resume([]uint64{0}, second).Br(end)
+			b.Bind(second).Emit(instr.SWAP).Emit(instr.DROP).Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, stale).Br(end)
+			b.Bind(stale).Emit(instr.DROP).Emit(instr.DROP)
+			b.Bind(end)
+		})
+		prog := program.New(code, program.WithTags(tagOf(types.TypeI32())), program.WithConstants(types.TypedArray[int32]{10, 20, 30}), program.WithLocals(unit))
+		require.NoError(t, program.Verify(prog))
+		for _, threshold := range []int{-1, 1} {
+			require.ErrorIs(t, runProgramErr(t, prog, interp.WithThreshold(threshold)), interp.ErrContinuationConsumed)
+		}
+	})
+
 	t.Run("traps an iterator whose tag does not fit the container", func(t *testing.T) {
 		for _, tt := range []struct {
 			name string
@@ -17465,6 +17800,27 @@ func TestInterpreter_Resume(t *testing.T) {
 		require.Nil(t, got)
 		require.Equal(t, []types.Boxed{types.BoxI32(42)}, next)
 		require.Equal(t, base-1, liveOf(vm), "the finished continuation released the handle it took")
+	})
+
+	t.Run("traps the walker a failed step left behind as running", func(t *testing.T) {
+		tag := &types.Tag{Name: "item", Type: &types.FunctionType{Params: []types.Type{types.TypeString()}}}
+		b := instr.NewBuilder()
+		next, end := b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.STRING_ITER, 0).Resume([]uint64{0}, next).Br(end)
+		b.Bind(next).Emit(instr.DROP).Emit(instr.DROP)
+		b.Bind(end)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		// A heap of three values holds the null slot, the string, and the
+		// walker, so the first step fails to allocate its one-rune string.
+		vm := interp.MustNew(program.New(code, program.WithTags(tag), program.WithConstants(types.String("ab"))), interp.WithThreshold(-1), interp.WithHeapLimit(3))
+		defer vm.Close()
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrHeapExhausted)
+		cont, err := vm.Peek(0)
+		require.NoError(t, err)
+
+		_, _, err = vm.Resume(context.Background(), cont)
+		require.ErrorIs(t, err, interp.ErrContinuationRunning)
 	})
 
 	t.Run("traps a handle the continuation left behind", func(t *testing.T) {

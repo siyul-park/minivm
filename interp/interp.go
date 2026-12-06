@@ -1593,7 +1593,7 @@ func (i *Interpreter) iter(op instr.Opcode, idx int) {
 		panic(ErrTypeMismatch)
 	}
 	addr, pair := ref.Ref(), len(tag.Type.Params) == 2
-	var fn func(i *Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error)
+	cur := &cursor{pair: pair}
 	switch v := i.heap.At(addr); op {
 	case instr.MAP_ITER:
 		typ, ok := v.Type().(*types.MapType)
@@ -1615,62 +1615,33 @@ func (i *Interpreter) iter(op instr.Opcode, idx int) {
 			i.heap.Dec(addr)
 			addr, m = held, copied
 		}
-		it := types.NewMapIterator(m)
-		fn = func(i *Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
-			if !it.Next() {
-				return results, nil, nil
-			}
-			// A borrowed key word is retained; a wide i64 comes back as a fresh cell.
-			key, wide := it.Current()
-			if wide {
-				key = i.boxI64(int64(i.heap.At(key.Ref()).(types.I64)))
-			} else {
-				i.heap.Retain(key)
-			}
-			results = append(results, key)
-			if pair {
-				value := it.Value()
-				i.heap.Retain(value)
-				results = append(results, value)
-			}
-			return results, tag, nil
-		}
+		cur.family, cur.m = walkMap, *types.NewMapIterator(m)
 	case instr.ARRAY_ITER:
 		typ, ok := v.Type().(*types.ArrayType)
 		if !ok || !accepts(tag, []types.Type{typ.Elem}, []types.Type{types.TypeI32(), typ.Elem}) {
 			panic(ErrTypeMismatch)
 		}
-		pos := 0
-		fn = func(i *Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
-			if pos >= length(i.heap.At(addr)) {
-				return results, nil, nil
-			}
-			elem := i.arrayGet(addr, pos)
-			if pair {
-				results = append(results, types.BoxI32(int32(pos)))
-			}
-			pos++
-			return append(results, elem), tag, nil
-		}
+		_, cur.host = v.(*HostArray)
+		cur.family = walkArray
 	default:
 		text, ok := v.(types.String)
 		if !ok || !accepts(tag, []types.Type{types.TypeI32()}, []types.Type{types.TypeString()}) {
 			panic(ErrTypeMismatch)
 		}
-		wide := tag.Type.Params[0].Kind() == types.KindI32
-		it := types.NewStringIterator(text)
-		fn = func(i *Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
-			if !it.Next() {
-				return results, nil, nil
-			}
-			r := it.Current()
-			if wide {
-				return append(results, types.BoxI32(r)), tag, nil
-			}
-			return append(results, types.BoxRef(i.heap.Add(types.String(string(r))))), tag, nil
+		cur.family, cur.s = walkString, *types.NewStringIterator(text)
+		if tag.Type.Params[0].Kind() == types.KindI32 {
+			cur.family = walkRune
 		}
 	}
-	i.stack[i.sp-1] = types.BoxRef(i.heap.Add(&Continuation{Typ: walked, Fn: fn, held: addr}))
+	cur.addr = addr
+	fn := func(i *Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+		results, ok := cur.next(i, results)
+		if !ok {
+			return results, nil, nil
+		}
+		return results, tag, nil
+	}
+	i.stack[i.sp-1] = types.BoxRef(i.heap.Add(&Continuation{Typ: walked, Fn: fn, held: addr, tag: tag, cursor: cur}))
 }
 
 // resume runs the continuation on top of the operand stack, [args... cont] or
@@ -1690,6 +1661,9 @@ func (i *Interpreter) resume(cl *clause, throw bool) {
 	c, ok := i.heap.At(addr).(*Continuation)
 	if !ok {
 		panic(ErrTypeMismatch)
+	}
+	if !throw && cl != nil && c.cursor != nil && i.step(c, cl, addr) {
+		return
 	}
 	n := 1
 	switch {
@@ -1731,6 +1705,39 @@ func (i *Interpreter) resume(cl *clause, throw bool) {
 	default:
 		i.restore(c, cl, addr, base, n, width, throw)
 	}
+}
+
+// step runs the built-in walker c, whose handle addr is on top of the stack,
+// one step in place, as call and suspend would, and reports whether it did.
+// It does when c is not running or consumed, the stack holds the only
+// reference, cl takes the walker's tag, and the walker does not read a live
+// host array, and declines otherwise before anything changes. An element goes
+// under the same handle and the frame jumps to the clause. The end of the walk
+// consumes the walker, releases the handle, and falls through the RESUME.
+func (i *Interpreter) step(c *Continuation, cl *clause, addr int) bool {
+	cur := c.cursor
+	base := i.sp - 1
+	if cur.host || (c.state != fresh && c.state != suspended) || i.heap.Count(addr) != 1 || base+len(c.tag.Type.Params)+1 > len(i.stack) {
+		return false
+	}
+	at := cl.find(i, c.tag)
+	if at < 0 {
+		return false
+	}
+	c.state = running
+	values, ok := cur.next(i, i.stack[base:base:len(i.stack)])
+	if !ok {
+		c.consume(&i.heap)
+		i.heap.Dec(addr)
+		i.sp = base
+		i.fr.ip += cl.width
+		return true
+	}
+	c.state = suspended
+	i.stack[base+len(values)] = types.BoxRef(addr)
+	i.sp = base + len(values) + 1
+	i.fr.ip += cl.width + cl.offsets[at]
+	return true
 }
 
 // start enters the callee of a fresh guest continuation with the n values at
@@ -1941,7 +1948,7 @@ func (i *Interpreter) suspend(tag *types.Tag, width int) {
 
 	c.state, c.tag = suspended, tag
 	if next != nil {
-		*next = Continuation{Typ: c.Typ, Fn: c.Fn, held: c.held, tag: tag, frames: c.frames, stack: c.stack, prompts: c.prompts, state: suspended}
+		*next = Continuation{Typ: c.Typ, Fn: c.Fn, held: c.held, tag: tag, cursor: c.cursor, frames: c.frames, stack: c.stack, prompts: c.prompts, state: suspended}
 		c.frames, c.stack, c.prompts, c.held, c.state = nil, nil, nil, 0, consumed
 		i.heap.Dec(p.cont)
 	}
