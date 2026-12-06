@@ -13,7 +13,10 @@ type Exit struct {
 	// ClassFallback or ClassTrap. It is zero for any other kind, whose class is decided when
 	// the interpreter serves it.
 	Class Class
-	// Code is the opcode resumed by an ExitBridge.
+	// Code is the opcode resumed by an ExitBridge, or RESUME for the ExitCall
+	// of a RESUME that starts a fresh continuation's body: Callee is the
+	// body's function, which the callee frame owns a reference to, and
+	// Target the continuation's handle, which the body's prompt owns.
 	Code instr.Opcode
 	// Pops is Code's own operand count: the number of Frame.Stack's own
 	// trailing entries, top frame, an ExitBridge resume reads as arguments.

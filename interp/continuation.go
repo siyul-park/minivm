@@ -1,6 +1,7 @@
 package interp
 
 import (
+	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/types"
 )
 
@@ -168,6 +169,27 @@ func (c *Continuation) consume(heap *types.Heap) {
 // reference but its resumer's, and not over a live host array.
 func (c *Continuation) steps(heap *types.Heap, addr int) bool {
 	return c.cursor != nil && !c.cursor.host && (c.state == fresh || c.state == suspended) && heap.Count(addr) == 1
+}
+
+// clauseAt decodes the clause of the RESUME of code that ends at end, as the
+// RESUME's threaded handler builds it.
+func clauseAt(code []byte, end int) *clause {
+	cl := &clause{}
+	instr.ForEach(code, func(ip int, inst instr.Instruction) bool {
+		if ip+inst.Width() < end {
+			return true
+		}
+		operands := inst.Operands()
+		for _, tag := range operands[1 : 1+operands[0]] {
+			cl.tags = append(cl.tags, int(tag))
+		}
+		for _, target := range instr.Targets(code, ip) {
+			cl.offsets = append(cl.offsets, target-end)
+		}
+		cl.width = inst.Width()
+		return false
+	})
+	return cl
 }
 
 // find returns the clause of tag, or -1.

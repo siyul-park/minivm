@@ -96,8 +96,8 @@ type Site interface {
 	Const(v ssa.Value) (uint64, bool)
 	// Object reports what the module knows of the constant reference v.
 	Object(v ssa.Value) (transform.Object, bool)
-	// Walker returns the module's layout of a built-in walker.
-	Walker() transform.Walker
+	// Continuation returns the module's layout of a continuation.
+	Continuation() transform.Continuation
 	// Fuse reports whether v's only use is the condition of the TermBrIf
 	// right after its operation, so the machine may leave v in condition
 	// flags instead of a register.
@@ -176,6 +176,14 @@ type Call struct {
 	// captures: the call writes the closure's upvals base to
 	// Context.Upvals.
 	Upvals bool
+	// Start reports a RESUME that starts the body of a fresh continuation:
+	// Target is the continuation's handle, Callee the plain function its body
+	// runs. The call deopts unless the handle is a fresh guest continuation
+	// over Callee, marks it running and moves its reference to Callee into the
+	// callee frame before the branch, and once the callee returns marks it
+	// consumed and releases that reference and, as Owned, the handle. Stub
+	// falls back to the RESUME, which the interpreter runs.
+	Start bool
 	// Generic reports that the callee is unknown: the call stores its
 	// arguments and always takes Stub, which serves it and resumes at Join,
 	// where results are read from slots. Safepoint and Resume are unset.

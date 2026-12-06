@@ -11053,6 +11053,139 @@ func TestWithThreshold(t *testing.T) {
 		}
 	})
 
+	t.Run("starts a fresh continuation body natively under its RESUME's prompt", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const n = 64
+		unary := &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		// helper yields its argument and returns it once resumed.
+		b := instr.NewBuilder()
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		helper := &types.Function{Typ: unary, Code: instr.Marshal(code)}
+
+		tests := []struct {
+			name string
+			// body emits the body's code: f(x) i32 with two i32 locals,
+			// calling helper through constant 1.
+			body func(b *instr.Builder)
+			hook bool
+			// steady reports that a run starts every body natively: no
+			// deopt, and no call the interpreter serves.
+			steady bool
+			// exit is the exit kind only a natively started body takes, none
+			// for a body whose own loop enters native code anyway.
+			exit string
+		}{
+			{
+				name: "a body that returns",
+				body: func(b *instr.Builder) {
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.I32_MUL).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
+				},
+				steady: true,
+			},
+			{
+				name: "a body whose helper suspends",
+				body: func(b *instr.Builder) {
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
+				},
+				exit: "call",
+			},
+			{
+				name: "a body that traps under the RESUME's handler",
+				body: func(b *instr.Builder) {
+					b.Emit(instr.I32_CONST, 100).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_SUB).Emit(instr.I32_DIV_S).Emit(instr.RETURN)
+				},
+				exit: "deopt",
+			},
+			{
+				name: "a body that loops under a hook",
+				body: func(b *instr.Builder) {
+					loop, done := b.Label(), b.Label()
+					b.Bind(loop).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_GE_S).BrIf(done)
+					b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+					b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(loop)
+					b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+				},
+				hook: true,
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				b := instr.NewBuilder()
+				tt.body(b)
+				code, err := b.Assemble()
+				require.NoError(t, err)
+				body := &types.Function{Typ: unary, Locals: []types.Type{types.TypeI32(), types.TypeI32()}, Code: instr.Marshal(code)}
+
+				// The driver sums, for i in [0, n), what a fresh continuation
+				// over body yields or returns for i, 1000 for a trap.
+				b = instr.NewBuilder()
+				loop, from, to, got, catch, next, done := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+				b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+				b.Bind(from).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, got)
+				b.Bind(to).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(next)
+				b.Bind(got).Emit(instr.DROP).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(next)
+				b.Bind(catch).Emit(instr.DROP).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1000).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+				b.Bind(next).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+				b.Bind(done).Emit(instr.LOCAL_GET, 1)
+				b.Try(from, to, catch, 2)
+				code, err = b.Assemble()
+				require.NoError(t, err)
+				prog := program.New(code, program.WithConstants(body, helper), program.WithLocals(types.TypeI32(), types.TypeI32()),
+					program.WithHandlers(b.Handlers()...), program.WithTags(yield))
+				require.NoError(t, program.Verify(prog))
+
+				threaded := interp.MustNew(prog, interp.WithThreshold(-1))
+				defer threaded.Close()
+				base := liveOf(threaded)
+				require.NoError(t, threaded.Run(context.Background()))
+				want, err := threaded.Pop()
+				require.NoError(t, err)
+				held := liveOf(threaded) - base
+				threaded.Reset()
+				threaded.Flush()
+				live := liveOf(threaded) - base
+
+				profiler := prof.New()
+				opts := []interp.Option{interp.WithThreshold(1), interp.WithProfiler(profiler)}
+				if tt.hook {
+					opts = append(opts, interp.WithHook(func(*interp.Interpreter) error { return nil }))
+				}
+				vm := interp.MustNew(prog, opts...)
+				defer vm.Close()
+				base, runs, taken := liveOf(vm), 0, 0.0
+				poll(t, func() bool {
+					entries, exits := nativeEntries(profiler), exitsOf(profiler)
+					require.NoError(t, vm.Run(context.Background()))
+					got, err := vm.Pop()
+					require.NoError(t, err)
+					require.Equal(t, held, liveOf(vm)-base, "native code holds the heap values threaded code does when the run ends")
+					vm.Reset()
+					vm.Flush()
+					require.Equal(t, want, got, "native code sums what threaded code does")
+					require.Equal(t, live, liveOf(vm)-base, "native code leaves the heap values threaded code does")
+					if nativeEntries(profiler) == entries {
+						return false
+					}
+					runs++
+					after := exitsOf(profiler)
+					if tt.steady {
+						return after["deopt"] == exits["deopt"] && after["call"] == exits["call"]
+					}
+					if tt.exit != "" {
+						taken += after[tt.exit] - exits[tt.exit]
+					}
+					return runs == 3
+				})
+				if tt.exit != "" {
+					require.Positive(t, taken, "a natively started body takes a %s exit", tt.exit)
+				}
+			})
+		}
+	})
+
 	t.Run("deopts a native walker step over a cursor of another family", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		// walk sums the keys of a map walk, calling the host tamper after

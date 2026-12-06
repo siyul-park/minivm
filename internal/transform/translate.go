@@ -26,22 +26,26 @@ type Module struct {
 	Types []types.Type
 	// Tags is the control tag pool, whose identity is the pointer.
 	Tags []*types.Tag
-	// Walker is where native code finds a built-in walker's state; the zero
-	// Walker knows none, so every walker step takes its slow path.
-	Walker Walker
+	// Continuation is where native code finds a continuation's state; the
+	// zero Continuation knows none, so every walker step takes its slow path
+	// and every RESUME of a fresh body falls back.
+	Continuation Continuation
 }
 
-// Walker is the interpreter's layout of a built-in walker, which only the
-// interpreter can take: Itab is the first word of its continuation's heap
-// value, Cursor the offset of the continuation's pointer to its cursor, State
-// that of its state byte, Family that of the cursor's family byte, Iterator
-// that of the cursor's types.MapIterator, Container that of the heap
-// reference of the array it walks, and Pos that of the next index of an array
-// walk. Fresh and Suspended are the state bytes a step starts from; a step
-// leaves Suspended. Map and Array are the family bytes of a map and an array
-// walk.
-type Walker struct {
+// Continuation is the interpreter's layout of a continuation, which only the
+// interpreter can take: Itab is the first word of its heap value, Fn the
+// offset of its host body, nil for a guest one, Held that of the heap
+// reference its body depends on, Cursor that of its pointer to a built-in
+// walker's cursor, State that of its state byte, Family that of the cursor's
+// family byte, Iterator that of the cursor's types.MapIterator, Container that
+// of the heap reference of the array it walks, and Pos that of the next index
+// of an array walk. Fresh, Suspended, Running, and Consumed are its state
+// bytes; a walker step starts from Fresh or Suspended and leaves Suspended.
+// Map and Array are the family bytes of a map and an array walk.
+type Continuation struct {
 	Itab      uintptr
+	Fn        uintptr
+	Held      uintptr
 	Cursor    uintptr
 	State     uintptr
 	Family    uintptr
@@ -50,6 +54,8 @@ type Walker struct {
 	Pos       uintptr
 	Fresh     uint8
 	Suspended uint8
+	Running   uint8
+	Consumed  uint8
 	Map       uint8
 	Array     uint8
 }

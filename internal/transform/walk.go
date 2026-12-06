@@ -91,6 +91,9 @@ func (w *walker) translate(s span) ssa.Terminator {
 		case instr.RETURN_CALL:
 			return w.tail(ip)
 		case instr.RESUME:
+			if n := len(w.stack); n > 0 && w.stack[n-1].body != 0 {
+				return w.resume(inst)
+			}
 			return w.next(inst)
 		case instr.RESUME_THROW:
 			return w.fallback()
@@ -367,6 +370,17 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 			made.container = container.arrayType
 		}
 		return w.emit(operation, 1, []fact{{kind: types.KindRef, walk: made}})
+	case instr.CONT_NEW:
+		if len(w.stack) == 0 {
+			return false
+		}
+		var body int
+		if callee := w.stack[len(w.stack)-1]; callee.referenceKnown && callee.closure == 0 {
+			if target := w.Objects[callee.reference].Function; target != nil && target.Typ != nil && len(target.Captures) == 0 {
+				body = callee.reference
+			}
+		}
+		return w.emit(operation, 1, []fact{{kind: types.KindRef, body: body}})
 
 	case instr.CALL:
 		if len(w.stack) == 0 {
@@ -921,6 +935,59 @@ func (w *walker) next(inst instr.Instruction) ssa.Terminator {
 		{succ: count, stack: slices.Clone(below)},
 	}
 	return ssa.Terminator{Term: ssa.TermBrIf, Args: results[:1]}
+}
+
+// resume ends the span at a RESUME of a continuation this unit made over a
+// plain function (fact.body) whose code holds no SUSPEND. It becomes an
+// OpCall of FormResume whose callee argument is the handle: native code
+// starts the body as a callee under the RESUME's prompt, and the body's return
+// falls through the RESUME with its results and consumes the continuation. A
+// suspension from inside the body runs threaded, so no clause is reached
+// natively. The RESUME falls back when the module has no continuation layout
+// or a deopt refuted its check.
+func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
+	n := len(w.stack)
+	ref := w.stack[n-1].body
+	body := w.Objects[ref].Function
+	params := len(body.Typ.Params)
+	if w.Continuation.Itab == 0 || w.activation.profile.Refuted[w.ip] || instr.Contains(body.Code, instr.SUSPEND) || n < 1+params {
+		return w.fallback()
+	}
+	results := make([]operand, len(body.Typ.Returns))
+	for i, t := range body.Typ.Returns {
+		out := holds(t)
+		t, ok := typ(out.kind)
+		if !ok {
+			return w.fallback()
+		}
+		results[i] = operand{value: w.builder.Value(t), fact: out}
+	}
+	base := n - 1 - params
+	borrows := Borrows(body)
+	for i, borrowed := range borrows {
+		// A borrowed parameter takes a raw i64 boxed, as call does.
+		if borrowed && w.stack[base+i].kind == types.KindI64 {
+			w.box(base + i)
+		}
+	}
+	for i := base; i < n; i++ {
+		w.own(i)
+	}
+	args := slices.Clone(w.stack[base:])
+	w.builder.Add(w.block, ssa.Operation{
+		Op:      ssa.OpCall,
+		Shape:   ssa.Shape{Form: ssa.FormResume, Function: ref},
+		Args:    values(args),
+		Results: values(results),
+		State:   w.deopt(),
+	})
+	for i, borrowed := range borrows {
+		if borrowed {
+			w.release(args[i])
+		}
+	}
+	w.forks = []fork{{succ: int(inst.Operand(0)), stack: append(slices.Clone(w.stack[:base]), results...)}}
+	return ssa.Terminator{Term: ssa.TermJump}
 }
 
 // fallback ends the span at the current instruction with the interpreter

@@ -56,8 +56,8 @@ const (
 	resume = asm.Label(98)
 )
 
-// walker is the walker layout every fake site reports.
-var walker = transform.Walker{Itab: 0xC0DE0, Cursor: 0x20, State: 0x70, Family: 0x28, Iterator: 0x18, Container: 0x08, Pos: 0x10, Fresh: 0, Suspended: 1, Map: 4, Array: 5}
+// continuation is the continuation layout every fake site reports.
+var continuation = transform.Continuation{Itab: 0xC0DE0, Fn: 0x30, Held: 0x38, Cursor: 0x20, State: 0x70, Family: 0x28, Iterator: 0x18, Container: 0x08, Pos: 0x10, Fresh: 0, Suspended: 1, Running: 2, Consumed: 3, Map: 4, Array: 5}
 
 func (r regs) Slot(s ssa.Slot) ssa.Type {
 	if s.Space == ssa.SpaceGlobal || s.Space == ssa.SpaceUpval {
@@ -72,7 +72,7 @@ func (r regs) Const(ssa.Value) (uint64, bool) { return 0, false }
 
 func (r regs) Object(ssa.Value) (transform.Object, bool) { return transform.Object{}, false }
 
-func (r regs) Walker() transform.Walker { return walker }
+func (r regs) Continuation() transform.Continuation { return continuation }
 
 func (r regs) Deopt() asm.Label { return exit }
 
@@ -4361,19 +4361,19 @@ func TestMachine_Lower(t *testing.T) {
 			target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)), target.ADD(vr(1), target.X16, vr(1)),
 			target.LDR(target.X16, vr(1), 0),
 		)
-		rows = append(rows, target.LDI(target.X17, uint64(walker.Itab))...)
+		rows = append(rows, target.LDI(target.X17, uint64(continuation.Itab))...)
 		rows = append(rows,
 			target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
 			target.LDR(vr(2), vr(1), int16(jit.OffsetData)),
-			target.LDRB(target.X16, vr(2), int16(walker.State)),
-			target.CMPI(target.X16, uint16(walker.Fresh)), target.BCondLabel(target.OpBEQ, 2),
-			target.CMPI(target.X16, uint16(walker.Suspended)), target.BCondLabel(target.OpBNE, exit),
-			target.LDR(vr(3), vr(2), int16(walker.Cursor)), target.CBZLabel(vr(3), exit),
-			target.LDRB(target.X16, vr(3), int16(walker.Family)), target.CMPI(target.X16, uint16(family)), target.BCondLabel(target.OpBNE, exit),
+			target.LDRB(target.X16, vr(2), int16(continuation.State)),
+			target.CMPI(target.X16, uint16(continuation.Fresh)), target.BCondLabel(target.OpBEQ, 2),
+			target.CMPI(target.X16, uint16(continuation.Suspended)), target.BCondLabel(target.OpBNE, exit),
+			target.LDR(vr(3), vr(2), int16(continuation.Cursor)), target.CBZLabel(vr(3), exit),
+			target.LDRB(target.X16, vr(3), int16(continuation.Family)), target.CMPI(target.X16, uint16(family)), target.BCondLabel(target.OpBNE, exit),
 		)
 		rows = append(rows, body...)
-		rows = append(rows, target.LDI(target.X16, uint64(walker.Suspended))...)
-		rows = append(rows, target.STRB(target.X16, vr(2), int16(walker.State)))
+		rows = append(rows, target.LDI(target.X16, uint64(continuation.Suspended))...)
+		rows = append(rows, target.STRB(target.X16, vr(2), int16(continuation.State)))
 		for j, r := range refs {
 			rows = append(rows, retained(r, skip+asm.Label(j))...)
 		}
@@ -4385,7 +4385,7 @@ func TestMachine_Lower(t *testing.T) {
 	// position. values load the entry's key and value from guarded(10), its
 	// two words; then the position and the flags are written back.
 	stepped := func(key, elem types.Kind, values []asm.Instruction, refs []asm.VReg, skip asm.Label) []asm.Instruction {
-		vr, it := guarded, int16(walker.Iterator)
+		vr, it := guarded, int16(continuation.Iterator)
 		rows := []asm.Instruction{
 			target.LDRB(target.X16, vr(3), it+int16(jit.OffsetIteratorStarted)), target.LDRB(target.X17, vr(3), it+int16(jit.OffsetIteratorDone)),
 			target.AND(target.X16, target.X16, target.X17), target.CBNZLabel(target.X16, exit),
@@ -4415,7 +4415,7 @@ func TestMachine_Lower(t *testing.T) {
 		rows = append(rows, target.STR(vr(5), vr(3), it+int16(jit.OffsetIteratorPos)))
 		rows = append(rows, target.LDI(target.X16, 1)...)
 		rows = append(rows, target.STRB(target.X16, vr(3), it+int16(jit.OffsetIteratorStarted)), target.STRB(target.XZR, vr(3), it+int16(jit.OffsetIteratorDone)))
-		return walked(walker.Map, rows, refs, skip)
+		return walked(continuation.Map, rows, refs, skip)
 	}
 	// arrayed is walked over an array walker: the array at the cursor's
 	// container must have the representation of an array of elem, so a host
@@ -4426,7 +4426,7 @@ func TestMachine_Lower(t *testing.T) {
 	arrayed := func(elem types.Kind, element []asm.Instruction, index asm.Reg, refs []asm.VReg, skip asm.Label) []asm.Instruction {
 		vr := guarded
 		rows := []asm.Instruction{
-			target.LDR(vr(4), vr(3), int16(walker.Container)),
+			target.LDR(vr(4), vr(3), int16(continuation.Container)),
 			target.SBFX(vr(5), vr(4), 0, 32), target.LSLI(vr(5), vr(5), 4),
 			target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)), target.ADD(vr(5), target.X16, vr(5)),
 			target.LDR(target.X16, vr(5), 0),
@@ -4449,15 +4449,15 @@ func TestMachine_Lower(t *testing.T) {
 		}
 		rows = append(rows,
 			target.LDR(vr(7), vr(6), 0), target.LDR(vr(8), vr(6), int16(jit.OffsetSliceLen)),
-			target.LDR(vr(9), vr(3), int16(walker.Pos)),
+			target.LDR(vr(9), vr(3), int16(continuation.Pos)),
 			target.CMP(vr(9), vr(8)), target.BCondLabel(target.OpBGE, exit),
 		)
 		rows = append(rows, element...)
 		if index != nil {
 			rows = append(rows, target.UXTW(index, vr(9)))
 		}
-		rows = append(rows, target.ADDI(vr(9), vr(9), 1), target.STR(vr(9), vr(3), int16(walker.Pos)))
-		return walked(walker.Array, rows, refs, skip)
+		rows = append(rows, target.ADDI(vr(9), vr(9), 1), target.STR(vr(9), vr(3), int16(continuation.Pos)))
+		return walked(continuation.Array, rows, refs, skip)
 	}
 	// wide loads the i64 word at offset of the entry guarded(10) into dst
 	// through guarded(word), and guarded(word+1) for a cell's heap slot: a word
@@ -5876,6 +5876,110 @@ func TestMachine_Call(t *testing.T) {
 				target.STR(target.X17, target.X16, 0),
 				target.LDR(r.Reg(3), target.X25, 32),
 			},
+		), a.Rows()[start:])
+	})
+
+	t.Run("starts a fresh continuation's body under its RESUME and consumes it on return", func(t *testing.T) {
+		m, a := arm64.New(), asm.New(target.New())
+		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		fallback := a.Label()
+		safe, next, back := a.Label(), a.Label(), a.Label()
+		start := len(a.Rows())
+		require.True(t, m.Call(a, compile.Call{
+			Callee: 5, Target: 2, Args: []ssa.Value{1}, Results: []ssa.Value{3},
+			Base: 4, Size: 3, Exit: 7, Live: []asm.VReg{live}, Stub: fallback, Safepoint: safe, Resume: next, Return: back, Owned: true, Start: true,
+		}, r))
+
+		// released is the release of ref: a decrement, or the release exit
+		// for its last reference.
+		released := func(ref asm.VReg) []asm.Instruction {
+			return slices.Concat(
+				[]asm.Instruction{target.LSRI(target.X16, ref, 49)},
+				target.LDI(target.X17, types.Mark(types.KindRef)>>49),
+				[]asm.Instruction{
+					target.CMP(target.X16, target.X17),
+					target.BCondLabel(target.OpBNE, resume),
+					target.SBFX(target.X17, ref, 0, 32),
+					target.CBZLabel(target.X17, resume),
+					target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetRC)),
+					target.LSLI(target.X17, target.X17, 3),
+					target.ADD(target.X16, target.X16, target.X17),
+					target.LDR(target.X17, target.X16, 0),
+					target.CMPI(target.X17, 1),
+					target.BCondLabel(target.OpBLE, exit),
+					target.SUBI(target.X17, target.X17, 1),
+					target.STR(target.X17, target.X16, 0),
+				},
+			)
+		}
+		// slot is the address of the handle's heap slot in dst.
+		slot := func(dst asm.VReg) []asm.Instruction {
+			return []asm.Instruction{
+				target.SBFX(dst, r.Reg(2), 0, 32),
+				target.LSLI(dst, dst, 4),
+				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
+				target.ADD(dst, target.X16, dst),
+			}
+		}
+		code, heap, cont, callee, again, data := vr(1), vr(2), vr(3), vr(4), vr(5), vr(6)
+		require.Equal(t, slices.Concat(
+			[]asm.Instruction{target.UXTW(target.X16, r.Reg(1))},
+			target.LDI(target.X17, types.Mark(types.KindI32)),
+			[]asm.Instruction{
+				target.ORR(target.X16, target.X16, target.X17),
+				target.STR(target.X16, target.X25, 32),
+				target.LDR(code, arm64.Ctx, int16(jit.OffsetNatives)),
+			},
+			target.LDI(target.X16, 5),
+			[]asm.Instruction{
+				target.LDRR(code, code, target.X16),
+				target.CBZLabel(code, fallback),
+				target.ADDI(target.X16, target.X25, 56),
+				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
+				target.CMP(target.X16, target.X17),
+				target.BCondLabel(target.OpBHI, fallback),
+				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetEdge)),
+				target.CMP(target.X27, target.X17),
+				target.BCondLabel(target.OpBCS, fallback),
+				target.SUBSI(target.X24, target.X24, 1),
+				target.BCondLabel(target.OpBLE, safe),
+			},
+			slot(heap),
+			[]asm.Instruction{target.LDR(target.X16, heap, 0)},
+			target.LDI(target.X17, uint64(continuation.Itab)),
+			[]asm.Instruction{
+				target.CMP(target.X16, target.X17),
+				target.BCondLabel(target.OpBNE, exit),
+				target.LDR(cont, heap, int16(jit.OffsetData)),
+				target.LDRB(target.X16, cont, int16(continuation.State)),
+				target.CMPI(target.X16, uint16(continuation.Fresh)),
+				target.BCondLabel(target.OpBNE, exit),
+				target.LDR(target.X16, cont, int16(continuation.Fn)),
+				target.CBNZLabel(target.X16, exit),
+				target.LDR(target.X16, cont, int16(continuation.Held)),
+			},
+			target.LDI(target.X17, 5),
+			[]asm.Instruction{
+				target.CMP(target.X16, target.X17),
+				target.BCondLabel(target.OpBNE, exit),
+			},
+			target.LDI(target.X16, uint64(continuation.Running)),
+			[]asm.Instruction{
+				target.STRB(target.X16, cont, int16(continuation.State)),
+				target.STR(target.XZR, cont, int16(continuation.Held)),
+				target.ADDI(target.X25, target.X25, 32),
+				target.BLR(code),
+				target.USE(live),
+				target.SUBI(target.X25, target.X25, 32),
+			},
+			target.LDI(callee, uint64(types.BoxRef(5))),
+			released(callee),
+			slot(again),
+			[]asm.Instruction{target.LDR(data, again, int16(jit.OffsetData))},
+			target.LDI(target.X16, uint64(continuation.Consumed)),
+			[]asm.Instruction{target.STRB(target.X16, data, int16(continuation.State))},
+			released(r.Reg(2)),
+			[]asm.Instruction{target.LDR(r.Reg(3), target.X25, 32)},
 		), a.Rows()[start:])
 	})
 

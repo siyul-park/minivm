@@ -307,6 +307,14 @@ func (p *policy) reached(i *Interpreter, ref int) {
 	}
 }
 
+// started counts the function at addr a fresh continuation's body runs, as
+// count does a cold call, while it has no code.
+func (p *policy) started(i *Interpreter, addr int) {
+	if p.shared.cache.Code(addr) == nil {
+		p.count(i, addr, i.function(addr))
+	}
+}
+
 // count tracks cold calls, pool-wide, and requests Baseline compilation once
 // the total across every native sharing addr's code reaches threshold.
 func (p *policy) count(i *Interpreter, addr int, fn *types.Function) {

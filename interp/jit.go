@@ -377,7 +377,9 @@ func (e *engine) enter(i *Interpreter, s *site) bool {
 // materialize materializes every native activation of the current run, from
 // depth upward, as frames from start and positions the interpreter at the
 // innermost one. The run's first activation was entered through ref, and
-// release reports whether it owns that reference.
+// release reports whether it owns that reference. An activation a RESUME
+// started runs under its prompt, which goes to i.prompts below every prompt
+// of a frame above the run.
 func (e *engine) materialize(i *Interpreter, exit *jit.Exit, start, ref int, release bool) {
 	ctx := e.ctx
 	floor, depth := int(e.depth), ctx.Level()
@@ -387,15 +389,27 @@ func (e *engine) materialize(i *Interpreter, exit *jit.Exit, start, ref int, rel
 	owns := make([]bool, depth-floor)
 
 	lent := make([][]int, depth-floor)
+	var prompts []prompt
 	maps[depth-floor-1] = exit.Frame
 	refs[0], owns[0] = ref, release
 	for k := depth - 2; k >= floor; k-- {
 		call := e.site(k)
 		maps[k-floor] = call.Frame
 		refs[k-floor+1] = e.callee(k, call)
-		owns[k-floor+1] = call.Owned
+		owns[k-floor+1] = call.Owned || call.Code == instr.RESUME
 		lent[k-floor+1] = call.Lent
+		if call.Code == instr.RESUME {
+			cont := types.Boxed(ctx.Read(k, *call.Target)).Ref()
+			cl := clauseAt(i.function(call.Frame.Address).Code, call.Frame.IP)
+			prompts = append(prompts, prompt{fp: start + k - floor + 1, sp: e.frameBase(i, k+1), cont: cont, clause: cl})
+		}
 	}
+	slices.Reverse(prompts)
+	at := len(i.prompts)
+	for at > 0 && i.prompts[at-1].fp > start {
+		at--
+	}
+	i.prompts = slices.Insert(i.prompts, at, prompts...)
 
 	// Materialization must not fail: threaded code would already have paid for
 	// these values, so their boxes may pass the heap limit. The next allocation
@@ -964,9 +978,9 @@ func (e *engine) replay(i *Interpreter, exit *jit.Exit, ref int) {
 }
 
 // callee is the reference activation k's ExitCall call goes through: the
-// closure it maps, or else its function.
+// body's function of a RESUME, the closure it maps, or else its function.
 func (e *engine) callee(k int, call *jit.Exit) int {
-	if call.Target == nil {
+	if call.Target == nil || call.Code == instr.RESUME {
 		return call.Callee
 	}
 	return types.Boxed(e.ctx.Read(k, *call.Target)).Ref()
@@ -1262,8 +1276,10 @@ func newModule(i *Interpreter) transform.Module {
 		Objects:   objects,
 		Types:     i.types,
 		Tags:      i.tags,
-		Walker: transform.Walker{
+		Continuation: transform.Continuation{
 			Itab:      jit.Itab((*Continuation)(nil)),
+			Fn:        unsafe.Offsetof(Continuation{}.Fn),
+			Held:      unsafe.Offsetof(Continuation{}.held),
 			Cursor:    unsafe.Offsetof(Continuation{}.cursor),
 			State:     unsafe.Offsetof(Continuation{}.state),
 			Family:    unsafe.Offsetof(cursor{}.family),
@@ -1272,6 +1288,8 @@ func newModule(i *Interpreter) transform.Module {
 			Pos:       unsafe.Offsetof(cursor{}.pos),
 			Fresh:     uint8(fresh),
 			Suspended: uint8(suspended),
+			Running:   uint8(running),
+			Consumed:  uint8(consumed),
 			Map:       uint8(walkMap),
 			Array:     uint8(walkArray),
 		},

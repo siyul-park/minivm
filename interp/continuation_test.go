@@ -186,17 +186,26 @@ func TestNewContinuation(t *testing.T) {
 		require.Equal(t, base, liveOf(vm))
 	})
 
-	t.Run("keeps a walker's state in the representation native code steps", func(t *testing.T) {
+	t.Run("keeps a continuation's state in the representation native code reads", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
-		// Native code takes a walker's offsets and state bytes from the
-		// interpreter (transform.Walker) but assumes their representation:
-		// it loads the pointer to the cursor, the cursor's container
-		// reference and position, and the words of a map walk's
-		// types.MapIterator with 64-bit LDRs, and the state, the cursor's
-		// family, and the iterator's flags with LDRB, all at unsigned
-		// immediate offsets. An LDR's offset is a multiple of 8 below 8*4096,
-		// an LDRB's below 4096.
+		// Native code takes a continuation's offsets and state bytes from the
+		// interpreter (transform.Continuation) but assumes their representation:
+		// it loads the host body, nil as a zero word, the held reference, the
+		// pointer to the cursor, the cursor's container reference and
+		// position, and the words of a map walk's types.MapIterator with
+		// 64-bit LDRs, stores the held reference with STR, and loads and
+		// stores the state, and loads the cursor's family and the iterator's
+		// flags, with LDRB and STRB, all at unsigned immediate offsets. An
+		// LDR's offset is a multiple of 8 below 8*4096, an LDRB's below 4096.
 		typ := reflect.TypeFor[interp.Continuation]()
+		for name, kind := range map[string]reflect.Kind{"Fn": reflect.Func, "held": reflect.Int} {
+			field, ok := typ.FieldByName(name)
+			require.True(t, ok, name)
+			require.Equal(t, kind, field.Type.Kind(), name)
+			require.Equal(t, uintptr(8), field.Type.Size(), "the %s is one word", name)
+			require.Zero(t, field.Offset%8, "the %s is 8-aligned", name)
+			require.Less(t, field.Offset, uintptr(8*4096), "the %s is within an LDR's range", name)
+		}
 		cursor, ok := typ.FieldByName("cursor")
 		require.True(t, ok)
 		require.Equal(t, reflect.Pointer, cursor.Type.Kind())

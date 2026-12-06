@@ -565,6 +565,87 @@ blk6: () <-- (blk1)
 `, ssa.Format(out))
 	})
 
+	t.Run("starts the body of a continuation it made over a plain function as a call", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		body := &types.Function{
+			Typ:  &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
+			Code: assemble(t, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN) }),
+		}
+		fn := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				got := b.Label()
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, got).Emit(instr.RETURN)
+				b.Bind(got).Emit(instr.DROP).Emit(instr.RETURN)
+			})}
+		m := transform.Module{
+			Constants:    []types.Boxed{types.BoxRef(2)},
+			Objects:      transform.Objects{2: {Function: body}},
+			Tags:         []*types.Tag{yield},
+			Continuation: transform.Continuation{Itab: 1},
+		}
+
+		out, _, err := transform.Translate(m, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(out))
+		require.Equal(t, `func 1:0
+blk0: ()
+	v1:i32 = load local[0]
+	v2:ref = const 2
+	v4:state = state {addr=1 base=0 ip=5 returns=1 stack=[v1, v2]}
+	v3:ref = exec cont.new v2 state v4
+	v6:state = state {addr=1 base=0 ip=6 returns=1 stack=[v1, v3 owned]}
+	v5:i32 = call v1, v3 resume 2 state v6
+	jump blk2()
+blk1: (v7:i32) <-- (blk2)
+	v8:state = state {addr=1 base=0 ip=13 returns=1 stack=[v7]}
+	return v7 state v8
+blk2: () <-- (blk0)
+	jump blk1(v5)
+`, ssa.Format(out))
+	})
+
+	t.Run("falls back at the RESUME of a fresh body native code cannot start", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		unary := &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}
+		plain := &types.Function{Typ: unary, Code: assemble(t, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN) })}
+		suspends := &types.Function{Typ: unary, Code: assemble(t, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		})}
+		// fn returns its argument when it is zero, so it is never idle, and
+		// otherwise resumes a fresh continuation over constant 0 with it.
+		fn := &types.Function{
+			Typ: unary,
+			Code: assemble(t, func(b *instr.Builder) {
+				run, got := b.Label(), b.Label()
+				b.Emit(instr.LOCAL_GET, 0).BrIf(run).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+				b.Bind(run).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, got).Emit(instr.RETURN)
+				b.Bind(got).Emit(instr.DROP).Emit(instr.RETURN)
+			})}
+		at := width(instr.LOCAL_GET, 0) + width(instr.BR_IF, 0) + width(instr.LOCAL_GET, 0) + width(instr.RETURN) +
+			width(instr.LOCAL_GET, 0) + width(instr.CONST_GET, 0) + width(instr.CONT_NEW)
+		layout := transform.Continuation{Itab: 1}
+		for _, tt := range []struct {
+			name     string
+			body     *types.Function
+			layout   transform.Continuation
+			profiles transform.Profiles
+		}{
+			{"a body that suspends", suspends, layout, nil},
+			{"a module with no continuation layout", plain, transform.Continuation{}, nil},
+			{"a RESUME a deopt refuted", plain, layout, transform.Profiles{1: {Refuted: map[int]bool{at: true}}}},
+		} {
+			m := transform.Module{Constants: []types.Boxed{types.BoxRef(2)}, Objects: transform.Objects{2: {Function: tt.body}}, Tags: []*types.Tag{yield}, Continuation: tt.layout}
+			out, _, err := transform.Translate(m, tt.profiles, 1, fn, 0)
+			require.NoError(t, err, tt.name)
+			require.NoError(t, ssa.Verify(out), tt.name)
+			text := ssa.Format(out)
+			require.NotContains(t, text, "resume 2", tt.name)
+			require.Contains(t, text, fmt.Sprintf("ip=%d returns=1 stack=", at), tt.name)
+			require.Contains(t, text, " fallback\n", tt.name)
+		}
+	})
+
 	t.Run("gives a walker step its container's shape only when its tag takes the container's kinds", func(t *testing.T) {
 		i32, i64 := types.TypeI32(), types.TypeI64()
 		for _, tt := range []struct {

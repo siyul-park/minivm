@@ -857,6 +857,52 @@ func TestLower(t *testing.T) {
 		require.Equal(t, types.KindRef, exits[0].Target.Kind)
 	})
 
+	t.Run("starts a fresh continuation's body, mapping its handle on the call exit and falling back to the RESUME", func(t *testing.T) {
+		b := ssa.New("f")
+		entry := b.Block()
+		arg := constant(b, entry, types.BoxI32(7))
+		handle := b.Value(ssa.TypeRef)
+		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal, Index: 1}, Results: []ssa.Value{handle}})
+		at := state(b, entry, 0, ssa.Operand{Value: arg}, ssa.Operand{Value: handle, Owned: true})
+		got := b.Value(ssa.TypeI32)
+		b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormResume, Function: 2}, Args: []ssa.Value{arg, handle}, State: at, Results: []ssa.Value{got}})
+		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
+
+		code, err := instr.NewBuilder().Resume(nil).Assemble()
+		require.NoError(t, err)
+		resume := code[0]
+		m := new(machine)
+		caller := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
+		assembly, err := compile.Lower(b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: function(1, 0)}}}, Address: 1, Tier: jit.Baseline}, m)
+		require.NoError(t, err)
+		require.Len(t, m.sites, 1)
+		site := m.sites[0]
+		require.True(t, site.Start)
+		require.Equal(t, 2, site.Callee)
+		require.Equal(t, handle, site.Target)
+		require.True(t, site.Owned)
+
+		var call, fallback *jit.Exit
+		for k := range assembly.Exits {
+			switch e := &assembly.Exits[k]; {
+			case e.Kind == jit.ExitCall:
+				call = e
+			case e.Kind == jit.ExitDeopt && e.Class == jit.ClassFallback:
+				fallback = e
+			}
+		}
+		require.NotNil(t, call)
+		require.Equal(t, instr.RESUME, call.Code, "the call exit marks a RESUME's body start")
+		require.Equal(t, 2, call.Callee)
+		require.NotNil(t, call.Target, "the call exit maps the handle its prompt owns")
+		require.Equal(t, types.KindRef, call.Target.Kind)
+		require.Equal(t, resume.Width(), call.Frame.IP, "the resumer continues past the RESUME")
+		require.Empty(t, call.Frame.Stack)
+		require.NotNil(t, fallback, "the stub falls back to the RESUME")
+		require.Equal(t, 0, fallback.Frame.IP)
+		require.Len(t, fallback.Frame.Stack, 2)
+	})
+
 	t.Run("rejects a direct call of a function that captures", func(t *testing.T) {
 		target := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, Captures: []types.Type{types.TypeI32()}}
 		b := ssa.New("f")

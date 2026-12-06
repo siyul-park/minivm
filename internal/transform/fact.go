@@ -36,6 +36,9 @@ type fact struct {
 	// walk is the built-in walker this unit made that the value holds, zero
 	// when unknown.
 	walk walk
+	// body is the plain function the continuation this unit made with
+	// CONT_NEW runs, 0 when unknown.
+	body int
 }
 
 // walk is a built-in walker a *.iter of this unit made: the tag it suspends
@@ -139,6 +142,10 @@ func (f *fact) merge(src fact) (bool, bool) {
 	}
 	if f.walk != src.walk && f.walk.tag != nil {
 		f.walk = walk{}
+		changed = true
+	}
+	if f.body != src.body && f.body != 0 {
+		f.body = 0
 		changed = true
 	}
 	if src.inexact && !f.inexact {

@@ -98,7 +98,9 @@ type Slot struct {
 // Captures upvals. An array.new_default or struct.new_default names the
 // declared type it allocates by a FormArray or FormStruct. A call whose
 // callee is unknown carries FormSignature: Type alone, the function type
-// every callee shares. A ref.test or ref.cast names the type it
+// every callee shares. A call that is a RESUME starting a fresh continuation
+// carries FormResume: its callee argument is the continuation's handle, and
+// Function the plain function the continuation's body runs. A ref.test or ref.cast names the type it
 // checks by Index, and a scalar type by its kind in Elem; a reference type is
 // its Form: FormArray (Elem the element kind, Type the *types.ArrayType),
 // FormMap (Key, Elem, and Type the *types.MapType), FormStruct, FormSignature
@@ -115,7 +117,8 @@ type Shape struct {
 	// Type identifies the struct type of a FormStruct or the function type
 	// of a FormClosure or FormSignature.
 	Type uintptr
-	// Function is the address of the function a FormClosure calls.
+	// Function is the address of the function a FormClosure or FormResume
+	// calls.
 	Function int
 	// Captures is the upvals count a FormClosure holds at least.
 	Captures int
@@ -350,6 +353,7 @@ const (
 	FormString
 	FormError
 	FormAny
+	FormResume
 )
 
 const (
@@ -632,6 +636,8 @@ func (f Form) String() string {
 		return "error"
 	case FormAny:
 		return "any"
+	case FormResume:
+		return "resume"
 	default:
 		return "invalid"
 	}

@@ -503,6 +503,9 @@ func (m *Machine) Call(a *asm.Assembler, c compile.Call, s compile.Site) bool {
 	)
 	a.Emit(target.SUBSI(target.X24, target.X24, 1), target.BCondLabel(target.OpBLE, c.Safepoint))
 	a.Bind(c.Resume)
+	if c.Start {
+		m.start(a, c, s)
+	}
 	if c.Upvals {
 		upvals := m.container(a, s.Reg(c.Target))
 		a.Emit(
@@ -539,6 +542,9 @@ func (m *Machine) Call(a *asm.Assembler, c compile.Call, s compile.Site) bool {
 		a.Emit(target.USE(u))
 	}
 	a.Emit(target.SUBI(target.X25, target.X25, uint16(8*c.Base)))
+	if c.Start {
+		m.consume(a, c, s)
+	}
 	if c.Owned {
 		m.release(a, s.Reg(c.Target), s)
 	}
@@ -575,6 +581,39 @@ func (m *Machine) Const(a *asm.Assembler, dst asm.VReg, word uint64) {
 	}
 	a.Emit(target.LDI(target.X16, word)...)
 	a.Emit(target.FMOV(dst, target.X16))
+}
+
+// start deopts unless the handle c.Target holds is a fresh guest
+// continuation over c.Callee, then marks it running and moves its reference
+// to c.Callee to the callee frame, as Interpreter.start does.
+func (m *Machine) start(a *asm.Assembler, c compile.Call, s compile.Site) {
+	layout, deopt := s.Continuation(), s.Deopt()
+	slot := m.heap(a, s.Reg(c.Target))
+	a.Emit(target.LDR(target.X16, slot, 0))
+	expect(a, uint64(layout.Itab), deopt)
+	cont := m.vreg()
+	a.Emit(
+		target.LDR(cont, slot, int16(jit.OffsetData)),
+		target.LDRB(target.X16, cont, int16(layout.State)), target.CMPI(target.X16, uint16(layout.Fresh)), target.BCondLabel(target.OpBNE, deopt),
+		target.LDR(target.X16, cont, int16(layout.Fn)), target.CBNZLabel(target.X16, deopt),
+		target.LDR(target.X16, cont, int16(layout.Held)),
+	)
+	expect(a, uint64(c.Callee), deopt)
+	a.Emit(target.LDI(target.X16, uint64(layout.Running))...)
+	a.Emit(target.STRB(target.X16, cont, int16(layout.State)), target.STR(target.XZR, cont, int16(layout.Held)))
+}
+
+// consume ends the continuation whose body start began, once the body
+// returned: it releases the callee frame's reference to c.Callee, as
+// Interpreter.leave does, and marks the continuation consumed, as
+// Interpreter.finish does before it releases the handle.
+func (m *Machine) consume(a *asm.Assembler, c compile.Call, s compile.Site) {
+	callee := m.vreg()
+	m.Const(a, callee, uint64(types.BoxRef(c.Callee)))
+	m.release(a, callee, s)
+	cont := m.container(a, s.Reg(c.Target))
+	a.Emit(target.LDI(target.X16, uint64(s.Continuation().Consumed))...)
+	a.Emit(target.STRB(target.X16, cont, int16(s.Continuation().State)))
 }
 
 // load unboxes a slot: a narrow or f32 payload is the slot's low 32 bits,
@@ -1537,7 +1576,7 @@ func (m *Machine) mapDelete(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 // mapOf is the shape of map operand v when a map guard admitted it.
 // next steps a built-in map or array walker in place, as cursor.next steps it
 // when the walk goes on: the handle must be the only reference to a
-// continuation of the module's walker layout (Site.Walker), fresh or
+// continuation of the module's walker layout (Site.Continuation), fresh or
 // suspended, with a cursor of the shape's family, else it deopts with nothing
 // written. A step the Go step serves bridges, also with nothing written.
 //
@@ -1560,7 +1599,7 @@ func (m *Machine) mapDelete(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 // Then it writes the state byte and retains a reference key, value, or
 // element. The shape's kinds are the tag's, which the translator checked.
 func (m *Machine) next(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	layout, shape := s.Walker(), op.Shape
+	layout, shape := s.Continuation(), op.Shape
 	if layout.Itab == 0 || len(op.Args) != 1 || len(op.Results) < 2 || len(op.Results) > 3 {
 		return false
 	}

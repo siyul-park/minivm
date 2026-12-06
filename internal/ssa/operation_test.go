@@ -305,7 +305,7 @@ func TestForm_String(t *testing.T) {
 	for form, want := range map[ssa.Form]string{
 		ssa.FormNone: "none", ssa.FormArray: "array", ssa.FormMap: "map", ssa.FormStruct: "struct",
 		ssa.FormClosure: "closure", ssa.FormSignature: "signature", ssa.FormString: "string", ssa.FormError: "error", ssa.FormAny: "any",
-		ssa.FormAny + 1: "invalid",
+		ssa.FormResume: "resume", ssa.FormResume + 1: "invalid",
 	} {
 		t.Run("names "+want, func(t *testing.T) {
 			require.Equal(t, want, form.String())

@@ -37,6 +37,7 @@ While native code runs, the tcache (`jit-internals.md`, Reserve) owns the struct
 | `CLOSURE_NEW` | transfers function/capture ownership |
 | `RETURN` | releases frame-owned values |
 | native call to a borrowed parameter | caller keeps ownership; materialization restores it |
+| native `RESUME` of a fresh body | moves the handle's reference to the prompt and the callee reference to the body's frame, as threaded `RESUME` does; materialization rebuilds both |
 | container opcode (`array.*`, `struct.*`, `map.*`) | as the container method it runs (Container Ownership) |
 
 Transfers `MUST` preserve counts exactly. Native execution `MAY` borrow backing storage, but deopt/exits `MUST` restore interpreter ownership.

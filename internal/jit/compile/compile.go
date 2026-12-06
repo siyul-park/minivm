@@ -35,13 +35,13 @@ type lowering struct {
 	gate    bool
 	block   int
 	// upvals reports that f reads or writes its upvals.
-	upvals  bool
-	objects transform.Objects
-	walker  transform.Walker
-	states  map[ssa.Value]ssa.Operation
-	consts  map[ssa.Value]uint64
-	raw     map[ssa.Value]bool
-	homes   map[int]int
+	upvals       bool
+	objects      transform.Objects
+	continuation transform.Continuation
+	states       map[ssa.Value]ssa.Operation
+	consts       map[ssa.Value]uint64
+	raw          map[ssa.Value]bool
+	homes        map[int]int
 	// outlets hold one build state per exit, in exit id order; exit ids
 	// index it instead of parallel slices.
 	outlets []outlet
@@ -231,9 +231,9 @@ func (l *lowering) Object(v ssa.Value) (transform.Object, bool) {
 	return o, ok
 }
 
-// Walker returns the module's layout of a built-in walker.
-func (l *lowering) Walker() transform.Walker {
-	return l.walker
+// Continuation returns the module's layout of a continuation.
+func (l *lowering) Continuation() transform.Continuation {
+	return l.continuation
 }
 
 // Fuse reports whether v is the condition of the TermBrIf ending the block
@@ -319,7 +319,7 @@ func newLowering(f *ssa.Function, u Unit, m Machine) (*lowering, error) {
 	}
 	l := &lowering{
 		f: f, m: m, a: asm.New(m.Arch()), fn: u.Function, address: u.Address, osr: osr,
-		count: u.Tier == jit.Baseline && !osr, objects: u.Module.Objects, walker: u.Module.Walker,
+		count: u.Tier == jit.Baseline && !osr, objects: u.Module.Objects, continuation: u.Module.Continuation,
 		states: map[ssa.Value]ssa.Operation{}, consts: map[ssa.Value]uint64{}, raw: map[ssa.Value]bool{},
 		homes: homes, tmp: int32(f.Values()) + 4,
 		remats: map[ssa.Value]bool{},
@@ -710,11 +710,11 @@ func (l *lowering) jump(label asm.Label) {
 // through its closure: called directly, it has no upvals to read.
 func (l *lowering) call(op ssa.Operation) error {
 	callee := op.Args[len(op.Args)-1]
-	generic := op.Shape.Form == ssa.FormSignature
+	generic, start := op.Shape.Form == ssa.FormSignature, op.Shape.Form == ssa.FormResume
 	ref, closure := op.Shape.Function, op.Shape.Form == ssa.FormClosure
 	var target *types.Function
 	if !generic {
-		if !closure {
+		if !closure && !start {
 			c, ok := l.consts[callee]
 			if !ok || l.f.Type(callee) != ssa.TypeRef {
 				return fmt.Errorf("%w: call of v%d", ErrUnsupported, callee)
@@ -750,7 +750,10 @@ func (l *lowering) call(op ssa.Operation) error {
 	out.exit.Callee = ref
 	out.exit.Args = len(op.Args) - 1
 	out.exit.Owned = owned
-	if closure || generic {
+	if start {
+		out.exit.Code = instr.RESUME
+	}
+	if closure || generic || start {
 		out.exit.Target = &jit.Value{}
 		l.place(id, out.exit.Target, callee)
 	}
@@ -774,7 +777,13 @@ func (l *lowering) call(op ssa.Operation) error {
 			out.results = append(out.results, l.Reg(v))
 		}
 	}
-	bridge, join := l.stub(id)
+	var bridge, join asm.Label
+	if start {
+		bridge, join = l.Deopt(), l.a.Label()
+		l.outlets[l.deopts[len(l.deopts)-1].id].exit.Class = jit.ClassFallback
+	} else {
+		bridge, join = l.stub(id)
+	}
 	site := Call{
 		Callee:    ref,
 		Target:    callee,
@@ -788,6 +797,7 @@ func (l *lowering) call(op ssa.Operation) error {
 		Registers: regs,
 		Arguments: arguments(target),
 		Generic:   generic,
+		Start:     start,
 	}
 	if generic {
 		site.Size = max(len(op.Args)-1, len(op.Results))
