@@ -874,23 +874,33 @@ func (e *engine) walker(i *Interpreter, exit *jit.Exit) (*Continuation, int) {
 	return nil, addr
 }
 
-// prepare serves exit, an ExitSuspend, for the continuation whose handle
-// native code passes in Context.Results[0]: it gives the image what a native
-// suspension at exit's SUSPEND writes only scalars beside, as
-// Interpreter.suspend would leave it: a frame of the suspending function
-// with its threaded code, room for its slots, and the tag.
+// prepare serves exit, an ExitSuspend of a native suspension in flight
+// (jit.Unwind): it gives the image of the continuation the suspension's
+// prompt holds what native code writes only scalars beside, as
+// Interpreter.suspend would leave it. At the SUSPEND it makes room for every
+// frame and the image's slots and sets the tag; in every case it makes the
+// frame of exit's activation one of its function, entered through the
+// function's own reference: its threaded code, reference, and return count.
 func (e *engine) prepare(i *Interpreter, exit *jit.Exit) {
-	m := exit.Frame
-	c := i.heap.At(types.Boxed(e.ctx.Results[0]).Ref()).(*Continuation)
+	ctx, m := e.ctx, exit.Frame
+	p, root := ctx.Suspending()
+	c := i.heap.At(types.Boxed(p.Cont).Ref()).(*Continuation)
 	fn := i.function(m.Address)
-	tag := i.tags[instr.Instruction(fn.Code[m.IP:]).Operand(0)]
-	if cap(c.frames) == 0 || c.frames[:1][0].addr != m.Address {
-		c.frames = append(c.frames[:0], frame{addr: m.Address, code: i.code[m.Address], ref: m.Address, release: true, returns: m.Returns})[:0]
+	if inst := instr.Instruction(fn.Code[m.IP:]); inst.Opcode() == instr.SUSPEND {
+		if n := int(ctx.Unwind.Frames); cap(c.frames) < n {
+			frames := make([]frame, n)
+			copy(frames, c.frames[:cap(c.frames)])
+			c.frames = frames[:0]
+		}
+		if n := int(ctx.Unwind.End-ctx.Records[root].FB) / 8; cap(c.stack) < n {
+			c.stack = make([]types.Boxed, 0, n)
+		}
+		c.tag = i.tags[inst.Operand(0)]
 	}
-	if size := slots(fn) + len(m.Stack) - len(tag.Type.Params); cap(c.stack) < size {
-		c.stack = make([]types.Boxed, 0, size)
+	f := &c.frames[:cap(c.frames)][ctx.Level()-1-root]
+	if f.addr != m.Address || f.ref != m.Address {
+		*f = frame{addr: m.Address, code: i.code[m.Address], ref: m.Address, returns: m.Returns}
 	}
-	c.tag = tag
 }
 
 // nests reports whether exit's call to the function at addr can run while its
@@ -1297,7 +1307,7 @@ func newModule(i *Interpreter) transform.Module {
 			}
 		}
 	}
-	return transform.Module{
+	module := transform.Module{
 		Constants: i.constants,
 		Globals:   types.Kinds(i.globalTypes),
 		Objects:   objects,
@@ -1320,7 +1330,6 @@ func newModule(i *Interpreter) transform.Module {
 			Frame: transform.Frame{
 				Size:    unsafe.Sizeof(frame{}),
 				Addr:    unsafe.Offsetof(frame{}.addr),
-				Returns: unsafe.Offsetof(frame{}.returns),
 				Ref:     unsafe.Offsetof(frame{}.ref),
 				Release: unsafe.Offsetof(frame{}.release),
 				IP:      unsafe.Offsetof(frame{}.ip),
@@ -1334,6 +1343,8 @@ func newModule(i *Interpreter) transform.Module {
 			Array:     uint8(walkArray),
 		},
 	}
+	transform.MarkSuspends(module)
+	return module
 }
 
 func metric(i *Interpreter, name string, value float64, labels ...prof.Label) {

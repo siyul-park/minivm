@@ -22,10 +22,11 @@ type Cache struct {
 	// osr publishes OSR code per (address, IP): never a call target, so it
 	// is never in natives, and is looked up only through Find or CodeAt.
 	osr map[key]*Code
-	// resumes is the table native code enters a suspended continuation's
-	// frame through: Points (ip, entry) pairs per address, each the published
-	// OSR code at a nonzero ip. A pair's ip is claimed once and never
-	// changes, so a reader that matched it reads that ip's entry, or zero.
+	// resumes is the table native code enters each frame of a suspended
+	// continuation's image through: Points (ip, entry) pairs per address,
+	// each a rewind entry of the code published there (Code.Entries). A
+	// pair's ip is claimed once and never changes, so a reader that matched
+	// it reads that ip's entry, or zero.
 	resumes []uintptr
 	// invalidated is in invalidation order, so its epochs ascend.
 	invalidated []*Code
@@ -118,12 +119,13 @@ func (s *Cache) Find(pc uintptr) *Code {
 }
 
 // Publish takes ownership of c. An OSR code (c.OSR) is never a call target:
-// it installs into the (address, IP) map, once, instead of natives[c.Address],
-// and into the resume table while a pair of its address is free or its own.
-// Otherwise it installs c — natives[c.Address] = c.Native() — when c.Tier is
-// above the published code's tier (none published counts as zero), invalidating
-// the code it replaces. Either way it reports whether c installed; a stale c,
-// or one whose address is out of range, is freed instead.
+// it installs into the (address, IP) map, once, instead of natives[c.Address].
+// Otherwise it installs c — natives[c.Address] = c.Native(), and its rewind
+// entries into the resume table while a pair of its address is free or of
+// the same ip — when c.Tier is above the published code's tier (none
+// published counts as zero), invalidating the code it replaces. Either way it
+// reports whether c installed; a stale c, or one whose address is out of
+// range, is freed instead.
 func (s *Cache) Publish(c *Code) bool {
 	installed := false
 	if c.Address >= 0 && c.Address < len(s.natives) {
@@ -132,9 +134,6 @@ func (s *Cache) Publish(c *Code) bool {
 			k := key{c.Address, c.IP}
 			if installed = s.osr[k] == nil; installed {
 				s.osr[k] = c
-				if pair := s.pair(c.Address, c.IP, true); pair != nil {
-					atomic.StoreUintptr(&pair[1], c.Native())
-				}
 			}
 		} else {
 			old := s.codes[c.Address].Load()
@@ -145,6 +144,7 @@ func (s *Cache) Publish(c *Code) bool {
 			if installed = c.Tier > published; installed {
 				atomic.StoreUintptr(&s.natives[c.Address], c.Native())
 				s.codes[c.Address].Store(c)
+				s.rewind(c.Address, c)
 				if old != nil {
 					s.invalidate(old)
 				}
@@ -160,8 +160,8 @@ func (s *Cache) Publish(c *Code) bool {
 	return installed
 }
 
-// Invalidate clears natives[address] and moves the published code to the
-// invalidated list; a no-op when nothing is published at address. A invalidated
+// Invalidate clears natives[address] and its rewind entries and moves the
+// published code to the invalidated list; a no-op when nothing is published at address. A invalidated
 // code stays findable until Reclaim: suspended activations still run it.
 func (s *Cache) Invalidate(address int) {
 	s.mu.Lock()
@@ -175,6 +175,7 @@ func (s *Cache) Invalidate(address int) {
 	}
 	atomic.StoreUintptr(&s.natives[address], 0)
 	s.codes[address].Store(nil)
+	s.rewind(address, nil)
 	s.invalidate(c)
 }
 
@@ -190,9 +191,6 @@ func (s *Cache) InvalidateAt(address, ip int) {
 		return
 	}
 	delete(s.osr, k)
-	if pair := s.pair(address, ip, false); pair != nil {
-		atomic.StoreUintptr(&pair[1], 0)
-	}
 	s.invalidate(c)
 }
 
@@ -302,26 +300,27 @@ func newReader(cache *Cache, epoch uint64) *Reader {
 	return r
 }
 
-// pair returns the resume pair of ip at address, claiming a free one when
-// claim; nil for ip 0, which no suspension resumes at, and when none is.
-func (s *Cache) pair(address, ip int, claim bool) []uintptr {
-	if ip == 0 {
-		return nil
-	}
+// rewind points address's resume pairs at c's rewind entries, or at none
+// when c is nil: a pair of an ip c has no entry at reads zero, and an entry
+// with no pair of its ip claims a free one, or goes unpublished when none is.
+func (s *Cache) rewind(address int, c *Code) {
 	pairs := s.resumes[2*Points*address : 2*Points*(address+1)]
-	for j := 0; j < len(pairs); j += 2 {
-		switch pairs[j] {
-		case uintptr(ip):
-			return pairs[j : j+2]
-		case 0:
-			if !claim {
-				return nil
+	for j := 0; j < len(pairs) && pairs[j] != 0; j += 2 {
+		atomic.StoreUintptr(&pairs[j+1], 0)
+	}
+	if c == nil {
+		return
+	}
+	for _, e := range c.Entries {
+		for j := 0; j < len(pairs); j += 2 {
+			if pairs[j] != 0 && pairs[j] != uintptr(e.IP) {
+				continue
 			}
-			atomic.StoreUintptr(&pairs[j], uintptr(ip))
-			return pairs[j : j+2]
+			atomic.StoreUintptr(&pairs[j], uintptr(e.IP))
+			atomic.StoreUintptr(&pairs[j+1], c.Native()+uintptr(e.Offset))
+			break
 		}
 	}
-	return nil
 }
 
 func (s *Cache) invalidate(c *Code) {

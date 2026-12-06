@@ -20,9 +20,9 @@ type Context struct {
 	Globals uintptr
 	RC      uintptr
 	Natives uintptr
-	// Resumes is the base of the Cache's table of resume entries, Points
-	// (ip, entry) pairs per address: what native code enters a suspended
-	// continuation's frame through.
+	// Resumes is the base of the Cache's table of rewind entries, Points
+	// (ip, entry) pairs per address: what native code enters each frame of a
+	// suspended continuation's image through.
 	Resumes uintptr
 	// Entries is the base of a per-address int64 table the prologue
 	// increments on every entry, interpreted-CALL or native-to-native, so
@@ -53,10 +53,26 @@ type Context struct {
 	// Prompt is the address of the prompt the next native RESUME pushes,
 	// &Prompts[n+1] with n prompts live: Prompts[0] is never one, so native
 	// code reads the innermost prompt without testing for none.
-	Prompt  uintptr
+	Prompt uintptr
+	// Unwind is what a native suspension hands down the activations it
+	// captures, written before its first check.
+	Unwind  Unwind
 	Results [Staged]uint64
 	Records [256]Record
 	Prompts [256]Prompt
+}
+
+// Unwind is a native suspension in flight: Prompt is the address of the
+// jit.Prompt it suspends to, whose body's activation records end at
+// Prompt.Next; Frames is how many activations it captures, the suspending
+// one last; End is the address past the suspending activation's operand
+// stack below the tag's params, the end of the image's slots; and Params is
+// the tag's param count, the values above End it delivers.
+type Unwind struct {
+	Prompt uintptr
+	Frames uint64
+	End    uintptr
+	Params uint64
 }
 
 // Prompt marks a continuation body a native RESUME runs: the body's own
@@ -79,8 +95,11 @@ type Record struct {
 	SP uintptr
 	// PC is the caller return address.
 	PC uintptr
-	// The record is padded to a power of two, so records stay aligned.
-	_ uintptr
+	// Entry is the rewind entry a resumption enters the activation at this
+	// record through: the resumer writes it for every frame of the image
+	// before it enters the first, and each rewind entry branches to the next
+	// record's. No prologue writes it.
+	Entry uintptr
 }
 
 // Bin is one size bin of a type's default objects built ahead of native
@@ -130,6 +149,7 @@ const (
 	OffsetEdge    = unsafe.Offsetof(Context{}.Edge)
 	OffsetBudget  = unsafe.Offsetof(Context{}.Budget)
 	OffsetPrompt  = unsafe.Offsetof(Context{}.Prompt)
+	OffsetUnwind  = unsafe.Offsetof(Context{}.Unwind)
 	OffsetResults = unsafe.Offsetof(Context{}.Results)
 	OffsetRecords = unsafe.Offsetof(Context{}.Records)
 
@@ -141,6 +161,12 @@ const (
 	RecordFB     = unsafe.Offsetof(Record{}.FB)
 	RecordSP     = unsafe.Offsetof(Record{}.SP)
 	RecordPC     = unsafe.Offsetof(Record{}.PC)
+	RecordEntry  = unsafe.Offsetof(Record{}.Entry)
+
+	UnwindPrompt = unsafe.Offsetof(Unwind{}.Prompt)
+	UnwindFrames = unsafe.Offsetof(Unwind{}.Frames)
+	UnwindEnd    = unsafe.Offsetof(Unwind{}.End)
+	UnwindParams = unsafe.Offsetof(Unwind{}.Params)
 
 	SizeofPrompt = unsafe.Sizeof(Prompt{})
 	PromptNext   = unsafe.Offsetof(Prompt{}.Next)
@@ -148,10 +174,9 @@ const (
 	PromptTags   = unsafe.Offsetof(Prompt{}.Tags)
 )
 
-// Points is how many resume entries the Cache holds per address: a
-// continuation suspended at a fifth distinct offset of one function resumes
-// threaded.
-const Points = 4
+// Points is how many rewind entries the Cache holds per address: a frame
+// suspended at a ninth distinct offset of one function resumes threaded.
+const Points = 8
 
 // The trampoline addresses the Context through go_asm.h's State-relative
 // offsets, so State must lead.
@@ -192,6 +217,14 @@ func (c *Context) Level() int {
 // SetLevel sets Next to the record after n live activations.
 func (c *Context) SetLevel(n int) {
 	c.Next = uintptr(unsafe.Pointer(&c.Records[0])) + uintptr(n)*SizeofRecord
+}
+
+// Suspending returns the prompt the native suspension in flight suspends to
+// (Unwind.Prompt) and the activation level of its body's root.
+func (c *Context) Suspending() (Prompt, int) {
+	k := (c.Unwind.Prompt - uintptr(unsafe.Pointer(&c.Prompts[0]))) / SizeofPrompt
+	p := c.Prompts[k]
+	return p, int((p.Next-uintptr(unsafe.Pointer(&c.Records[0])))/SizeofRecord) - 1
 }
 
 // Truncate drops every prompt whose body runs at activation level n or

@@ -3,6 +3,7 @@ package compile
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"unsafe"
 
@@ -81,8 +82,25 @@ type lowering struct {
 	// when the block's last operation defines it and nothing else uses it.
 	fuse ssa.Value
 
-	// op is the operation or terminator being lowered.
+	// op is the operation or terminator being lowered, at index at of its
+	// block's operations.
 	op ssa.Operation
+	at int
+
+	// points are the call sites and SUSPENDs a native suspension may unwind
+	// through, whose pads and rewind entries function emits out of line;
+	// lives is f's liveness, built for the first.
+	points []*point
+	lives  []map[ssa.Value]bool
+}
+
+// point is a Point under construction: the operation it is at, and whether
+// a resumption can rewind it, every value the code past it reads being one
+// the rewind entry reloads.
+type point struct {
+	Point
+	op      ssa.Operation
+	rewinds bool
 }
 
 // outlet is one exit under construction: its published map plus the rows
@@ -167,6 +185,10 @@ func Lower(f *ssa.Function, u Unit, m Machine) (jit.Assembly, error) {
 	if !ok {
 		return jit.Assembly{}, fmt.Errorf("%w: unresolved entry stub", ErrUnsupported)
 	}
+	entries, err := l.entries()
+	if err != nil {
+		return jit.Assembly{}, err
+	}
 	sites := make([]jit.Site, len(l.returns))
 	for i, r := range l.returns {
 		offset, ok := l.a.Offset(r.label)
@@ -188,7 +210,7 @@ func Lower(f *ssa.Function, u Unit, m Machine) (jit.Assembly, error) {
 		exits[id] = *o.exit
 	}
 	return jit.Assembly{
-		Bytes: code, Exits: exits, Sites: sites, Start: entry,
+		Bytes: code, Exits: exits, Sites: sites, Entries: entries, Start: entry,
 		Results: completion(f), Registers: l.prologue.Registers, Arguments: l.prologue.Arguments, Borrows: l.prologue.Borrows,
 	}, nil
 }
@@ -476,7 +498,8 @@ func (l *lowering) function() error {
 			}
 		}
 		counted := !slices.Contains(l.headers, block)
-		for _, op := range b.Operations {
+		for at, op := range b.Operations {
+			l.at = at
 			if !counted && op.State != ssa.NoValue {
 				l.op = op
 				safepoint, resume := l.stub(l.exit(jit.ExitSafepoint))
@@ -504,6 +527,15 @@ func (l *lowering) function() error {
 		l.a.Bind(e.label)
 		l.shuffle(e.moves)
 		l.jump(labels[e.block])
+	}
+	for _, p := range l.points {
+		l.op = p.op
+		if p.op.Shape.Form != ssa.FormSuspend {
+			l.m.Pad(l.a, p.Point, l)
+		}
+		if p.rewinds {
+			l.m.Rewind(l.a, p.Point, l)
+		}
 	}
 	for _, s := range l.stubs {
 		l.a.Bind(s.label)
@@ -641,12 +673,6 @@ func (l *lowering) terminator(t ssa.Terminator, labels []asm.Label, next asm.Lab
 		l.emit(id)
 		l.deopt()
 		return l.err
-	case ssa.TermSuspend:
-		if err := l.suspend(t); err != nil {
-			return err
-		}
-		l.deopt()
-		return l.err
 	case ssa.TermJump, ssa.TermBrIf, ssa.TermBrTable:
 	default:
 		return fmt.Errorf("%w: %s", ErrUnsupported, t.Term)
@@ -722,6 +748,9 @@ func (l *lowering) jump(label asm.Label) {
 // type, and records the post-call state. A function with captures runs only
 // through its closure: called directly, it has no upvals to read.
 func (l *lowering) call(op ssa.Operation) error {
+	if op.Shape.Form == ssa.FormSuspend {
+		return l.suspend(op)
+	}
 	callee := op.Args[len(op.Args)-1]
 	generic, start := op.Shape.Form == ssa.FormSignature, op.Shape.Form == ssa.FormResume
 	ref, closure := op.Shape.Function, op.Shape.Form == ssa.FormClosure
@@ -831,6 +860,12 @@ func (l *lowering) call(op ssa.Operation) error {
 		site.Size = max(len(target.Slots()), len(target.Typ.Returns))
 		site.Self = !l.osr && ref == l.address
 		site.Upvals = closure && len(target.Captures) > 0
+		if !start && !closure && l.objects[ref].Suspends != 0 {
+			if p := l.point(op, frame, len(op.Args)); p != nil {
+				p.Owned, p.Lent, p.Return, p.Pad = owned, out.exit.Lent, site.Return, l.a.Label()
+				site.Point = &p.Point
+			}
+		}
 	}
 	site.Live = l.live(id)
 	if !l.m.Call(l.a, site, l) {
@@ -857,31 +892,217 @@ func (l *lowering) deliveries(op ssa.Operation, returns int) ([]ssa.Value, []Cla
 	return op.Results[:returns], clauses, op.Results[at]
 }
 
-// suspend lowers t, a TermSuspend of the unit's own function at its state's
-// SUSPEND, and places its fallback exit there.
-func (l *lowering) suspend(t ssa.Terminator) error {
-	state, ok := l.states[t.State]
+// suspend lowers op, an OpCall of FormSuspend in the unit's own function at
+// its state's SUSPEND, with its fallback exit there. A SUSPEND whose Point
+// native code cannot write takes the fallback.
+func (l *lowering) suspend(op ssa.Operation) error {
+	state, ok := l.states[op.State]
 	if !ok || len(state.Frames) != 1 || state.Frames[0].Address != l.address {
 		return fmt.Errorf("%w: suspend outside its own frame", ErrUnsupported)
 	}
 	frame := state.Frames[0]
 	inst := instr.Instruction(l.fn.Code[frame.IP:])
-	tag, bit, ok := transform.Deliverable(l.tags, int(inst.Operand(0)))
-	if inst.Opcode() != instr.SUSPEND || !ok {
+	tag, bit, ok := transform.Deliverable(l.tags, int(op.Const))
+	if inst.Opcode() != instr.SUSPEND || !ok || len(op.Args) != len(tag.Type.Params) {
 		return fmt.Errorf("%w: suspend at ip %d", ErrUnsupported, frame.IP)
-	}
-	for _, local := range frame.Locals {
-		if l.f.Type(local.Value) == ssa.TypeI64 {
-			return fmt.Errorf("%w: suspend over i64 local %d", ErrUnsupported, local.Index)
-		}
 	}
 	fallback := l.Deopt()
 	l.outlets[l.deopts[len(l.deopts)-1].id].exit.Class = jit.ClassFallback
-	l.m.Suspend(l.a, Suspend{
-		Tag: uintptr(unsafe.Pointer(tag)), Bit: bit, Function: l.address, Returns: len(l.fn.Typ.Returns), IP: frame.IP + inst.Width(),
-		Values: t.Args, Params: len(tag.Type.Params), Locals: frame.Locals, Slots: len(l.fn.Slots()), Fallback: fallback,
-	}, l)
+	p := l.point(op, frame, len(op.Args))
+	if p == nil {
+		l.m.Branch(l.a, ssa.Terminator{Term: ssa.TermJump}, l, []asm.Label{fallback}, l.a.Label())
+		return nil
+	}
+	p.Results, p.Return = op.Results, l.a.Label()
+	l.m.Suspend(l.a, Suspend{Tag: uintptr(unsafe.Pointer(tag)), Bit: bit, Params: op.Args, Point: p.Point, Fallback: fallback}, l)
 	return nil
+}
+
+// point records the Point of op, a call or a SUSPEND at frame, its state's
+// innermost frame, popping args operands; nil when native code cannot write
+// it: in an OSR unit or one that reads upvals, with a raw i64 among its
+// values, which an unwind would have to box on the heap, or a borrowed
+// reference among them, which the image would not own.
+func (l *lowering) point(op ssa.Operation, frame ssa.Frame, args int) *point {
+	if l.osr || l.upvals || frame.Address != l.address || len(frame.Stack) < args {
+		return nil
+	}
+	below := frame.Stack[:len(frame.Stack)-args]
+	restored := map[ssa.Value]bool{}
+	for _, v := range op.Results {
+		restored[v] = true
+	}
+	for _, o := range below {
+		if l.f.Type(o.Value) == ssa.TypeI64 || !o.Owned && l.f.Type(o.Value) == ssa.TypeRef {
+			return nil
+		}
+		restored[o.Value] = true
+	}
+	for _, local := range frame.Locals {
+		if l.f.Type(local.Value) == ssa.TypeI64 {
+			return nil
+		}
+		restored[local.Value] = true
+	}
+	p := &point{
+		Point: Point{
+			Function: l.address, IP: frame.IP + instr.Instruction(l.fn.Code[frame.IP:]).Width(), Slots: len(l.fn.Slots()), Base: len(l.fn.Slots()) + len(below),
+			Stack: below, Locals: frame.Locals, Params: slices.Clone(l.args), Arguments: l.prologue.Arguments, Entry: l.a.Label(),
+		},
+		op: op, rewinds: true,
+	}
+	for v := range l.after() {
+		if restored[v] || l.f.Type(v) == ssa.TypeState {
+			continue
+		}
+		if _, ok := l.consts[v]; !ok {
+			p.rewinds = false
+			continue
+		}
+		if !l.remats[v] {
+			p.Consts = append(p.Consts, v)
+		}
+	}
+	slices.Sort(p.Consts)
+	l.points = append(l.points, p)
+	return p
+}
+
+// after returns the values live past the operation being lowered.
+func (l *lowering) after() map[ssa.Value]bool {
+	if l.lives == nil {
+		l.liveness()
+	}
+	b := l.f.Block(l.block)
+	live := maps.Clone(l.lives[l.block])
+	l.kill(live, ssa.Operation{Args: l.terminal(b.Terminator), State: b.Terminator.State})
+	for k := len(b.Operations) - 1; k > l.at; k-- {
+		l.kill(live, b.Operations[k])
+	}
+	return live
+}
+
+// liveness fills lives with the values live out of each block, by the
+// backward dataflow to a fixed point: an operation reads its arguments and,
+// through its deopt state, every value the state's frames name.
+func (l *lowering) liveness() {
+	f := l.f
+	l.lives = make([]map[ssa.Value]bool, f.Len())
+	in := make([]map[ssa.Value]bool, f.Len())
+	for b := range f.Len() {
+		l.lives[b], in[b] = map[ssa.Value]bool{}, map[ssa.Value]bool{}
+	}
+	order := graph.Order(f)
+	for changed := true; changed; {
+		changed = false
+		for i := len(order) - 1; i >= 0; i-- {
+			id := order[i]
+			b := f.Block(id)
+			for _, succ := range f.Succ(id) {
+				for v := range in[succ] {
+					l.lives[id][v] = true
+				}
+			}
+			live := maps.Clone(l.lives[id])
+			l.kill(live, ssa.Operation{Args: l.terminal(b.Terminator), State: b.Terminator.State})
+			for k := len(b.Operations) - 1; k >= 0; k-- {
+				l.kill(live, b.Operations[k])
+			}
+			for _, p := range b.Params {
+				delete(live, p)
+			}
+			if len(live) != len(in[id]) {
+				in[id], changed = live, true
+			}
+		}
+	}
+}
+
+// terminal is the values t reads: its arguments and its edges'.
+func (l *lowering) terminal(t ssa.Terminator) []ssa.Value {
+	args := slices.Clone(t.Args)
+	for _, e := range t.Edges {
+		args = append(args, e.Args...)
+	}
+	return args
+}
+
+// kill steps live back over op: what op defines is not live before it, and
+// what it reads is.
+func (l *lowering) kill(live map[ssa.Value]bool, op ssa.Operation) {
+	for _, v := range op.Results {
+		delete(live, v)
+	}
+	for _, v := range op.Args {
+		live[v] = true
+	}
+	for _, frame := range l.frames(op.State) {
+		for _, o := range frame.Stack {
+			live[o.Value] = true
+		}
+		for _, local := range frame.Locals {
+			live[local.Value] = true
+		}
+	}
+}
+
+// frames returns the frames of the deopt state v names, found anywhere in
+// f: liveness runs ahead of the lowering that records states.
+func (l *lowering) frames(v ssa.Value) []ssa.Frame {
+	if v == ssa.NoValue {
+		return nil
+	}
+	if state, ok := l.states[v]; ok {
+		return state.Frames
+	}
+	for b := range l.f.Len() {
+		for _, op := range l.f.Block(b).Operations {
+			if op.Op == ssa.OpState && op.Results[0] == v {
+				l.states[v] = op
+				return op.Frames
+			}
+		}
+	}
+	return nil
+}
+
+// entries resolves the rewind entries of points a resumption can enter: one
+// whose return reads only values its entry reloads, by the rows' own
+// liveness, which also sees the registers the machine holds outside SSA.
+func (l *lowering) entries() ([]jit.Entry, error) {
+	var points []*point
+	var labels []asm.Label
+	for _, p := range l.points {
+		if p.rewinds {
+			points, labels = append(points, p), append(labels, p.Return)
+		}
+	}
+	var entries []jit.Entry
+	for i, live := range l.a.Live(labels...) {
+		p := points[i]
+		reloads := map[asm.VReg]bool{}
+		for _, v := range slices.Concat(p.Results, p.Consts) {
+			reloads[l.Reg(v)] = true
+		}
+		for _, o := range p.Stack {
+			reloads[l.Reg(o.Value)] = true
+		}
+		for _, local := range p.Locals {
+			reloads[l.Reg(local.Value)] = true
+		}
+		for _, r := range p.Params {
+			reloads[r] = true
+		}
+		if slices.ContainsFunc(live, func(r asm.VReg) bool { return !reloads[r] }) {
+			continue
+		}
+		offset, ok := l.a.Offset(p.Entry)
+		if !ok {
+			return nil, fmt.Errorf("%w: unresolved rewind entry at ip %d", ErrUnsupported, p.IP)
+		}
+		entries = append(entries, jit.Entry{IP: p.IP, Offset: offset})
+	}
+	return entries, nil
 }
 
 // stub places the stub of exit id; a resumable one continues at resume,
@@ -964,6 +1185,9 @@ func (l *lowering) exit(k jit.Kind) int {
 	frame := state.Frames[len(state.Frames)-1]
 	f := &e.Frame
 	*f = jit.Frame{Address: frame.Address, IP: frame.IP, Returns: frame.Returns}
+	if k == jit.ExitSuspend {
+		return id
+	}
 	stack := frame.Stack
 	code := l.fn.Code
 	if member := l.objects[f.Address].Function; f.Address != l.address && member != nil {
@@ -1001,7 +1225,7 @@ func (l *lowering) exit(k jit.Kind) int {
 		to := &f.Locals[j]
 		to.Index = local.Index
 
-		if k == jit.ExitCall || k == jit.ExitSafepoint || k == jit.ExitSuspend || slices.Contains(l.op.Args, local.Value) {
+		if k == jit.ExitCall || k == jit.ExitSafepoint || slices.Contains(l.op.Args, local.Value) {
 			l.place(id, &to.Value, local.Value)
 			continue
 		}

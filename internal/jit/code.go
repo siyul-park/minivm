@@ -48,6 +48,10 @@ type Assembly struct {
 	Exits []Exit
 	// Sites are the native call sites by ascending Offset.
 	Sites []Site
+	// Entries are the rewind entries a resumption enters a suspended frame
+	// of the function through, one per IP, the frame's resume point: a
+	// native call's or a SUSPEND's. An OSR unit has none.
+	Entries []Entry
 	// Start is the Go entry stub's byte offset, where Code.Entry points.
 	Start int
 	// Results is the value count a return leaves: module code's own
@@ -75,6 +79,13 @@ type Assembly struct {
 type Site struct {
 	Offset int
 	Exit   int
+}
+
+// Entry is one rewind entry: Offset is its byte offset into the code, and IP
+// the bytecode offset a suspended frame resumes at through it.
+type Entry struct {
+	IP     int
+	Offset int
 }
 
 // Dep names the generation of one function's profile compiled code read.

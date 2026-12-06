@@ -255,8 +255,10 @@ func TestFormat(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 2, IP: 3}}, Results: []ssa.Value{state}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Results: []ssa.Value{handle}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormResume, Function: 4}, Const: 0b101, Args: []ssa.Value{handle}, State: state, Results: []ssa.Value{got, param, by, selector}})
+		resumed := b.Value(ssa.TypeI32)
 		b.Term(entry, ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{selector}, Edges: []ssa.Edge{{Block: clause}, {Block: done}}})
-		b.Term(clause, ssa.Terminator{Term: ssa.TermSuspend, Args: []ssa.Value{param}, State: state})
+		b.Add(clause, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormSuspend}, Const: 2, Args: []ssa.Value{param}, State: state, Results: []ssa.Value{resumed}})
+		b.Term(clause, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: done}}})
 		b.Term(done, ssa.Terminator{Term: ssa.TermReturn, State: state})
 
 		f := b.Build()
@@ -268,8 +270,9 @@ func TestFormat(t *testing.T) {
 			"\tv3:i32, v4:i32, v5:ref, v6:i32 = call v2 resume 4 tags 0x5 state v1\n"+
 			"\tbr_table v6, blk1(), blk2()\n"+
 			"blk1: () <-- (blk0)\n"+
-			"\tsuspend v4 state v1\n"+
-			"blk2: () <-- (blk0)\n"+
+			"\tv7:i32 = call v4 suspend tag 2 state v1\n"+
+			"\tjump blk2()\n"+
+			"blk2: () <-- (blk0, blk1)\n"+
 			"\treturn state v1\n", ssa.Format(f))
 	})
 

@@ -12,7 +12,6 @@ import (
 	"github.com/siyul-park/minivm/internal/jit"
 )
 
-// osrCode returns a fresh, unpublished OSR Code at address rooted at ip.
 // resumes is a copy of s's resume table, read through reflection.
 func resumes(s *jit.Cache) []uintptr {
 	table := reflect.ValueOf(s).Elem().FieldByName("resumes")
@@ -121,20 +120,35 @@ func TestCache_Publish(t *testing.T) {
 		require.NoError(t, stale.Free())
 	})
 
-	t.Run("enters an OSR code past ip 0 as its ip's resume pair, while its address has a pair free", func(t *testing.T) {
+	t.Run("enters a code's rewind entries as its address's resume pairs, while a pair is free or of the same ip", func(t *testing.T) {
 		s := jit.NewCache(2)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		require.True(t, s.Publish(osrCode(t, 1, 0, jit.Optimized)))
-		var want []uintptr
+		var entries []jit.Entry
 		for j := range jit.Points + 1 {
-			c := osrCode(t, 1, 12+j, jit.Optimized)
-			require.True(t, s.Publish(c))
-			if j < jit.Points {
-				want = append(want, uintptr(12+j), c.Native())
-			}
+			entries = append(entries, jit.Entry{IP: 12 + j, Offset: 4 * j})
+		}
+		low := entered(t, 1, jit.Baseline, entries[:2]...)
+		require.True(t, s.Publish(low))
+		require.Equal(t, slices.Concat(make([]uintptr, 2*jit.Points), []uintptr{12, low.Native(), 13, low.Native() + 4}, make([]uintptr, 2*jit.Points-4)), resumes(s))
+
+		high := entered(t, 1, jit.Optimized, entries[1:]...)
+		require.True(t, s.Publish(high))
+		want := []uintptr{12, 0}
+		for j := 1; j < jit.Points; j++ {
+			want = append(want, uintptr(12+j), high.Native()+uintptr(4*j))
 		}
 		require.Equal(t, slices.Concat(make([]uintptr, 2*jit.Points), want), resumes(s))
+	})
+
+	t.Run("enters no rewind entry of an OSR code", func(t *testing.T) {
+		s := jit.NewCache(1)
+		t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+		c, err := jit.NewCode(arm64.New(), 0, 12, true, jit.Optimized, jit.Assembly{Bytes: ret(), Entries: []jit.Entry{{IP: 12}}})
+		require.NoError(t, err)
+		require.True(t, s.Publish(c))
+		require.Equal(t, make([]uintptr, 2*jit.Points), resumes(s))
 	})
 
 	t.Run("refuses a zero tier even when nothing is published", func(t *testing.T) {
@@ -255,6 +269,19 @@ func TestCache_Invalidate(t *testing.T) {
 		require.True(t, s.Publish(low))
 	})
 
+	t.Run("clears its rewind entries and keeps their pairs' ips for its next code", func(t *testing.T) {
+		s := jit.NewCache(1)
+		t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+		require.True(t, s.Publish(entered(t, 0, jit.Optimized, jit.Entry{IP: 12, Offset: 4})))
+		s.Invalidate(0)
+		require.Equal(t, []uintptr{12, 0}, resumes(s)[:2])
+
+		c := entered(t, 0, jit.Baseline, jit.Entry{IP: 12, Offset: 8})
+		require.True(t, s.Publish(c))
+		require.Equal(t, []uintptr{12, c.Native() + 8}, resumes(s)[:2])
+	})
+
 	t.Run("is a no-op when nothing is published", func(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
@@ -285,20 +312,6 @@ func TestCache_InvalidateAt(t *testing.T) {
 		s.InvalidateAt(0, 12)
 		require.Nil(t, s.CodeAt(0, 12))
 		require.Equal(t, c, s.Find(c.Entry()))
-	})
-
-	t.Run("clears its resume entry and keeps the pair's ip for its next code", func(t *testing.T) {
-		s := jit.NewCache(1)
-		t.Cleanup(func() { require.NoError(t, s.Close()) })
-
-		require.True(t, s.Publish(osrCode(t, 0, 12, jit.Optimized)))
-		s.InvalidateAt(0, 12)
-		require.Equal(t, uintptr(12), resumes(s)[0])
-		require.Zero(t, resumes(s)[1])
-
-		c := osrCode(t, 0, 12, jit.Optimized)
-		require.True(t, s.Publish(c))
-		require.Equal(t, []uintptr{12, c.Native()}, resumes(s)[:2])
 	})
 
 	t.Run("is a no-op when nothing is published there", func(t *testing.T) {
@@ -451,6 +464,16 @@ func code(t *testing.T, address int, tier jit.Tier) *jit.Code {
 	return c
 }
 
+// entered returns a fresh, unpublished, non-OSR Code at address of tier with
+// rewind entries.
+func entered(t *testing.T, address int, tier jit.Tier, entries ...jit.Entry) *jit.Code {
+	t.Helper()
+	c, err := jit.NewCode(arm64.New(), address, 0, false, tier, jit.Assembly{Bytes: slices.Repeat(ret(), 2*jit.Points+2), Entries: entries})
+	require.NoError(t, err)
+	return c
+}
+
+// osrCode returns a fresh, unpublished OSR Code at address rooted at ip.
 func osrCode(t *testing.T, address, ip int, tier jit.Tier) *jit.Code {
 	t.Helper()
 	c, err := jit.NewCode(arm64.New(), address, ip, true, tier, jit.Assembly{Bytes: ret()})

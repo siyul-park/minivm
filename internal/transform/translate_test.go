@@ -625,6 +625,8 @@ blk2: () <-- (blk0)
 			Continuation: transform.Continuation{Itab: 1},
 		}
 
+		transform.MarkSuspends(m)
+
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
 		require.NoError(t, ssa.Verify(out))
@@ -652,44 +654,38 @@ blk4: () <-- (blk0)
 `, ssa.Format(out))
 	})
 
-	t.Run("suspends a body natively and roots a unit where it resumes", func(t *testing.T) {
+	t.Run("suspends in line and continues with the values a resumption delivers", func(t *testing.T) {
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
-		body := &types.Function{
-			Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-			Code: assemble(t, func(b *instr.Builder) {
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.I32_ADD).Emit(instr.RETURN)
-			}),
-		}
+		borrows := &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}
+		code := assemble(t, func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.SUSPEND, 0).Emit(instr.I32_ADD).Emit(instr.RETURN)
+		})
 		m := transform.Module{Tags: []*types.Tag{yield}, Continuation: transform.Continuation{Itab: 1}}
-
-		out, _, err := transform.Translate(m, nil, 2, body, 0)
-		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(out))
-		require.Equal(t, `func 2:0
+		for _, fn := range []*types.Function{
+			{Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}, Code: code},
+			{Typ: borrows, Code: code},
+		} {
+			out, _, err := transform.Translate(m, nil, 2, fn, 0)
+			require.NoError(t, err)
+			require.NoError(t, ssa.Verify(out))
+			require.Equal(t, `func 2:0
 blk0: ()
-	v1:i32 = load local[0]
-	v2:i32 = load local[0]
-	v3:state = state {addr=2 base=0 ip=4 returns=1 stack=[v1, v2]}
-	suspend v1, v2 state v3
+	v1:i32 = const 1
+	v2:i32 = const 2
+	v3:state = state {addr=2 base=0 ip=10 returns=1 stack=[v1, v2]}
+	v4:i32 = call v2 suspend tag 0 state v3
+	v6:state = state {addr=2 base=0 ip=13 returns=1 stack=[v1, v4]}
+	v5:i32 = int.add v1, v4 state v6
+	v7:state = state {addr=2 base=0 ip=14 returns=1 stack=[v5]}
+	return v5 state v7
 `, ssa.Format(out))
-
-		out, _, err = transform.Translate(m, nil, 2, body, 2*width(instr.LOCAL_GET, 0)+width(instr.SUSPEND, 0))
-		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(out))
-		require.Equal(t, `func 2:7
-blk0: (v1:i32, v2:i32)
-	v4:state = state {addr=2 base=0 ip=7 returns=1 stack=[v1, v2]}
-	v3:i32 = int.add v1, v2 state v4
-	v5:state = state {addr=2 base=0 ip=8 returns=1 stack=[v3]}
-	return v3 state v5
-`, ssa.Format(out))
+		}
 	})
 
 	t.Run("falls back at a SUSPEND native code cannot hand over", func(t *testing.T) {
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
 		wide := &types.Tag{Name: "wide", Type: &types.FunctionType{Params: []types.Type{types.TypeI64()}}}
 		i32 := &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}
-		any := &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}
 		suspend := func(tag uint64, push instr.Opcode, operand uint64) []byte {
 			return assemble(t, func(b *instr.Builder) {
 				b.Emit(push, operand).Emit(instr.SUSPEND, tag).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
@@ -702,7 +698,7 @@ blk0: (v1:i32, v2:i32)
 		}{
 			{"a tag with an i64 param", &types.Function{Typ: i32, Code: suspend(1, instr.I64_CONST, 1)}, transform.Continuation{Itab: 1}},
 			{"a module with no continuation layout", &types.Function{Typ: i32, Code: suspend(0, instr.I32_CONST, 1)}, transform.Continuation{}},
-			{"a function that borrows a param", &types.Function{Typ: any, Code: suspend(0, instr.I32_CONST, 1)}, transform.Continuation{Itab: 1}},
+			{"a closure", &types.Function{Typ: i32, Code: suspend(0, instr.I32_CONST, 1), Captures: []types.Type{types.TypeI32()}}, transform.Continuation{Itab: 1}},
 		} {
 			m := transform.Module{Tags: []*types.Tag{yield, wide}, Continuation: tt.layout}
 			out, _, err := transform.Translate(m, nil, 2, tt.fn, 0)
@@ -1519,6 +1515,7 @@ blk6: () <-- (blk4)
 				m := transform.Module{
 					Constants: []types.Boxed{types.BoxRef(1), types.BoxRef(2)},
 					Objects:   transform.Objects{1: {Function: ping}, 2: {Function: pong}}}
+				transform.MarkSuspends(m)
 
 				out, members, err := transform.Translate(m, nil, 1, ping, 0)
 				require.NoError(t, err)
@@ -2334,6 +2331,76 @@ func TestDeliverable(t *testing.T) {
 				require.Same(t, tags[tt.index], tag)
 				require.Equal(t, tt.bit, bit)
 			}
+		})
+	}
+}
+
+func TestMarkSuspends(t *testing.T) {
+	unary := &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}
+	yield := &types.Tag{Name: "yield", Type: unary}
+	ask := &types.Tag{Name: "ask", Type: unary}
+	function := func(emit func(b *instr.Builder)) *types.Function {
+		return &types.Function{Typ: unary, Code: assemble(t, emit)}
+	}
+	suspends := func(tag uint64) *types.Function {
+		return function(func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, tag).Emit(instr.RETURN) })
+	}
+	calls := func(k uint64) *types.Function {
+		return function(func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, k).Emit(instr.CALL).Emit(instr.RETURN)
+		})
+	}
+	resumes := function(func(b *instr.Builder) {
+		got := b.Label()
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, got).Emit(instr.RETURN)
+		b.Bind(got).Emit(instr.DROP).Emit(instr.RETURN)
+	})
+	unknown := function(func(b *instr.Builder) {
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.CALL).Emit(instr.RETURN)
+	})
+	plain := function(func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN) })
+
+	tests := []struct {
+		name    string
+		objects transform.Objects
+		want    map[int]uint64
+	}{
+		{
+			name: "suspends the tags its code and its constant callees name",
+			objects: transform.Objects{
+				1: {Function: suspends(0)}, 2: {Function: calls(0)}, 3: {Function: calls(1)}, 4: {Function: suspends(1)}, 5: {Function: plain},
+			},
+			want: map[int]uint64{1: 0b01, 2: 0b01, 3: 0b01, 4: 0b10, 5: 0},
+		},
+		{
+			name: "passes on the tags a RESUME does not take and every tag past an unknown call",
+			objects: transform.Objects{
+				1: {Function: suspends(0)}, 2: {Function: resumes}, 3: {Function: unknown}, 4: {Function: suspends(1)},
+			},
+			want: map[int]uint64{1: 0b01, 2: 0b10, 3: 0b11, 4: 0b10},
+		},
+		{
+			name: "suspends nothing in a module without a SUSPEND",
+			objects: transform.Objects{
+				2: {Function: resumes}, 3: {Function: unknown}, 5: {Function: plain},
+			},
+			want: map[int]uint64{2: 0, 3: 0, 5: 0},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := transform.Module{
+				Constants: []types.Boxed{types.BoxRef(1), types.BoxRef(2)},
+				Objects:   tt.objects,
+				Tags:      []*types.Tag{yield, ask},
+			}
+			transform.MarkSuspends(m)
+
+			got := map[int]uint64{}
+			for ref, o := range m.Objects {
+				got[ref] = o.Suspends
+			}
+			require.Equal(t, tt.want, got)
 		})
 	}
 }

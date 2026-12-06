@@ -135,10 +135,12 @@ const (
 	// i64 outside the inline range native code stores in Context.Results[0],
 	// leaving the boxed ref there.
 	ExitBox
-	// ExitSuspend suspends native code at a SUSPEND for the interpreter to
-	// ready the image of the continuation whose handle native code stores in
-	// Context.Results[0]: the frame and stack capacity and the tag a native
-	// suspension writes only scalars beside. It never fails.
+	// ExitSuspend suspends a native suspension (Context.Unwind) for the
+	// interpreter to ready the image of the continuation its prompt holds
+	// the handle of, with what native code writes only scalars beside: at
+	// the SUSPEND, the capacity of every frame, the stack, and the tag; in
+	// each activation it captures, the frame's function, threaded code, and
+	// reference. It never fails.
 	ExitSuspend
 )
 

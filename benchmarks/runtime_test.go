@@ -479,7 +479,7 @@ func benchmarkYaegi(b *testing.B, name string, source registry.Source, result ty
 			b.Skip("Yaegi does not support generic type instantiation in this fixture")
 		case "recursive-fib-35":
 			b.Skip("Yaegi execution is impractical for this recursive workload")
-		case "coroutine-gen":
+		case "coroutine-gen", "coroutine-pingpong":
 			b.Skip("Yaegi does not provide the iter package")
 		}
 

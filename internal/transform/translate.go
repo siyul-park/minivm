@@ -69,13 +69,12 @@ type Continuation struct {
 }
 
 // Frame is the interpreter's layout of one captured frame of a suspended
-// continuation: Size is its size, and Addr, Returns, Ref, Release (a byte),
-// IP, and BP the offsets of its scalar fields, the only ones native code
-// writes.
+// continuation: Size is its size, Addr and Ref the offsets of the function
+// and reference native code checks a frame against, and Release (a byte),
+// IP, and BP those of the scalar fields it writes.
 type Frame struct {
 	Size    uintptr
 	Addr    uintptr
-	Returns uintptr
 	Ref     uintptr
 	Release uintptr
 	IP      uintptr
@@ -130,6 +129,10 @@ type Object struct {
 	I64 *types.I64
 	// String is the referenced string, when known.
 	String *types.String
+	// Suspends is the tags a call of the referenced function may suspend
+	// with, its own SUSPENDs' and its callees', bit t for the tag
+	// Deliverable gives bit t; all bits when unknown (see MarkSuspends).
+	Suspends uint64
 }
 
 // translation is what one Translate call compiles: a root function and the
@@ -157,16 +160,15 @@ type activation struct {
 
 // reach is what analysis learned: the facts live at each span's entry, which
 // spans were reached and which of those end in an exit, a fallback one or
-// not, or a suspension, the tail call targets it proved, and, per tail span
-// whose call loops, the member span it jumps to.
+// not, the tail call targets it proved, and, per tail span whose call loops,
+// the member span it jumps to.
 type reach struct {
-	states   []facts
-	seen     []bool
-	exits    []bool
-	falls    []bool
-	suspends []bool
-	proofs   []proof
-	jumps    map[int]int
+	states []facts
+	seen   []bool
+	exits  []bool
+	falls  []bool
+	proofs []proof
+	jumps  map[int]int
 }
 
 // proof is a tail call target the walker resolved with its own facts.
@@ -191,10 +193,9 @@ var (
 // first: the code depends on each one's profile.
 // It returns ErrEntry for a non-block entry and ErrUnsupported for code it
 // does not express: a unit that does no native work before it falls back
-// (idle), and a unit with a loop whose every iteration falls back (cuts). A
-// unit may be rooted past a SUSPEND, where a suspended continuation's frame
-// resumes. Any other instruction it cannot translate ends its span
-// in a fallback exit.
+// (idle), and a unit with a loop whose every iteration falls back (cuts).
+// Any other instruction it cannot translate ends its span in a fallback
+// exit.
 func Translate(module Module, profiles Profiles, address int, function *types.Function, entry int) (*ssa.Function, []int, error) {
 	if function == nil || len(function.Code) == 0 {
 		return nil, nil, fmt.Errorf("%w: no code", ErrUnsupported)
@@ -295,6 +296,70 @@ func Deliverable(tags []*types.Tag, index int) (*types.Tag, int, bool) {
 	return tag, bit, true
 }
 
+// MarkSuspends sets the Suspends of every function object of m by a fixed
+// point over its constant call graph: a function suspends the tag of each
+// SUSPEND in its code, all tags for a tag Deliverable refuses, every tag but
+// those a RESUME or RESUME_THROW of it takes, which its prompt passes on, all
+// tags for a CALL of a callee other than a constant function, and what its
+// constant callees suspend. A function suspends only tags some SUSPEND of m
+// names.
+func MarkSuspends(m Module) {
+	own := map[int]uint64{}
+	callees := map[int][]int{}
+	var named uint64
+	for ref, o := range m.Objects {
+		if o.Function == nil {
+			continue
+		}
+		var mask uint64
+		var last instr.Instruction
+		instr.ForEach(o.Function.Code, func(_ int, inst instr.Instruction) bool {
+			switch inst.Opcode() {
+			case instr.SUSPEND:
+				bit := ^uint64(0)
+				if _, b, ok := Deliverable(m.Tags, int(inst.Operand(0))); ok {
+					bit = 1 << b
+				}
+				mask, named = mask|bit, named|bit
+			case instr.RESUME, instr.RESUME_THROW:
+				operands := inst.Operands()
+				taken := ^uint64(0)
+				for _, index := range operands[1 : 1+operands[0]] {
+					if _, b, ok := Deliverable(m.Tags, int(index)); ok {
+						taken &^= 1 << b
+					}
+				}
+				mask |= taken
+			case instr.CALL:
+				if callee, ok := constant(m, last); ok {
+					callees[ref] = append(callees[ref], callee)
+				} else {
+					mask = ^uint64(0)
+				}
+			}
+			last = inst
+			return true
+		})
+		own[ref] = mask
+	}
+	for changed := true; changed; {
+		changed = false
+		for ref, mask := range own {
+			for _, callee := range callees[ref] {
+				mask |= own[callee]
+			}
+			if mask != own[ref] {
+				own[ref], changed = mask, true
+			}
+		}
+	}
+	for ref, mask := range own {
+		o := m.Objects[ref]
+		o.Suspends = mask & named
+		m.Objects[ref] = o
+	}
+}
+
 // Adopts returns the number of code's topmost popped operands whose
 // ownership it takes: every one when it enters a frame, the stored value
 // when it overwrites heap contents and yields nothing, the operand a cast
@@ -318,6 +383,19 @@ func (p Profiles) Of(address int) Profile {
 		return Profile{}
 	}
 	return *p[address]
+}
+
+// constant reports the function a CONST_GET inst pushes, by its address.
+func constant(m Module, inst instr.Instruction) (int, bool) {
+	if inst == nil || inst.Opcode() != instr.CONST_GET {
+		return 0, false
+	}
+	k := int(inst.Operand(0))
+	if k >= len(m.Constants) || m.Constants[k].Kind() != types.KindRef {
+		return 0, false
+	}
+	ref := m.Constants[k].Ref()
+	return ref, m.Objects[ref].Function != nil
 }
 
 // rotate prepends an empty block ahead of f's own block 0 when it has a
@@ -362,7 +440,7 @@ func newTranslation(m Module, root activation, spans []span, profiles Profiles) 
 	queue := reached.proofs
 	for q := 0; q < len(queue) && len(t.acts) < memberMax; q++ {
 		target := queue[q]
-		if _, known := t.acts.find(target.address); known || !t.admits(target.function) {
+		if _, known := t.acts.find(target.address); known || !t.admits(target.address, target.function) {
 			continue
 		}
 		blocks, err := analysis.Blocks(target.function)
@@ -386,13 +464,15 @@ func newTranslation(m Module, root activation, spans []span, profiles Profiles) 
 	return t, true
 }
 
-// admits reports whether target can share the root's frame: a plain function
-// (no captures, so no upvals, and no handlers, and not a continuation body,
-// whose suspension would capture the root's frame) with code, and the root's parameters, slots and results,
-// so every slot-typed fact stays valid across the jump.
-func (t *translation) admits(target *types.Function) bool {
+// admits reports whether target, the function at address, can share the
+// root's frame: a plain function (no captures, so no upvals, and no
+// handlers, and one no call of which suspends, since a suspension would
+// capture the root's frame as target's) with code, and the root's
+// parameters, slots and results, so every slot-typed fact stays valid across
+// the jump.
+func (t *translation) admits(address int, target *types.Function) bool {
 	root := t.acts[0].function
-	return target.Typ != nil && len(target.Code) > 0 && len(target.Captures) == 0 && len(target.Handlers) == 0 && !instr.Contains(target.Code, instr.SUSPEND) &&
+	return target.Typ != nil && len(target.Code) > 0 && len(target.Captures) == 0 && len(target.Handlers) == 0 && t.module.Objects[address].Suspends == 0 &&
 		len(target.Typ.Params) == len(root.Typ.Params) &&
 		slices.EqualFunc(target.Declared(), t.acts[0].slots, types.Type.Equals) &&
 		slices.EqualFunc(target.Typ.Returns, root.Typ.Returns, types.Type.Equals)
@@ -418,7 +498,7 @@ func (t *translation) add(act activation, spans []span) {
 // call's span continues into the first span of the member it loops to,
 // found as it is translated.
 func (t *translation) analyze(root int, in facts) (reach, bool) {
-	r := reach{states: make([]facts, len(t.spans)), seen: make([]bool, len(t.spans)), exits: make([]bool, len(t.spans)), falls: make([]bool, len(t.spans)), suspends: make([]bool, len(t.spans)), jumps: map[int]int{}}
+	r := reach{states: make([]facts, len(t.spans)), seen: make([]bool, len(t.spans)), exits: make([]bool, len(t.spans)), falls: make([]bool, len(t.spans)), jumps: map[int]int{}}
 	r.seen[root] = true
 	r.states[root] = in
 	work := []int{root}
@@ -439,7 +519,6 @@ func (t *translation) analyze(root int, in facts) (reach, bool) {
 			r.exits[id], r.falls[id] = true, term.Fallback
 			continue
 		}
-		r.suspends[id] = term.Term == ssa.TermSuspend
 		succs, stacks, ok := r.forked(t.spans[id], id, w)
 		if !ok {
 			return reach{}, false
@@ -556,15 +635,12 @@ func (t *translation) cuts(r reach) bool {
 }
 
 // build emits the spans r reached, in the order a walk from root over their
-// successors visits them; a suspension has none in the unit.
+// successors visits them.
 func (t *translation) build(r reach, root int) *ssa.Function {
 	queued := make([]bool, len(t.spans))
 	queued[root] = true
 	order := []int{root}
 	for n := 0; n < len(order); n++ {
-		if r.suspends[order[n]] {
-			continue
-		}
 		for _, successor := range r.succs(t.spans[order[n]], order[n]) {
 			if r.seen[successor] && !queued[successor] {
 				queued[successor] = true
@@ -590,7 +666,7 @@ func (t *translation) build(r reach, root int) *ssa.Function {
 		}
 		term := w.translate(t.spans[id])
 		switch {
-		case term.Term == ssa.TermExit, term.Term == ssa.TermSuspend:
+		case term.Term == ssa.TermExit:
 		case w.forks != nil:
 			if term.Edges, ok = t.land(b, w, r, id, ids); !ok {
 				return nil
@@ -629,10 +705,9 @@ func (t *translation) land(b *ssa.Builder, w *walker, r reach, id int, ids []int
 }
 
 // idle reports whether f does no native work before it leaves, and leaves only
-// by fallbacks: no path returns, completes, suspends, calls, or takes a back
-// edge, which are the work units a ledger credits, so nothing could pay for
-// its exits. A
-// deopt exit keeps f: the feedback it records lets a recompile run further.
+// by fallbacks: no path returns, completes, calls or suspends, or takes a
+// back edge, which are the work units a ledger credits, so nothing could pay
+// for its exits. A deopt exit keeps f: the feedback it records lets a recompile run further.
 func idle(f *ssa.Function) bool {
 	order := graph.Order(f)
 	at := make([]int, f.Len())
@@ -644,7 +719,7 @@ func idle(f *ssa.Function) bool {
 			return false
 		}
 		term := f.Block(block).Terminator
-		if term.Term == ssa.TermReturn || term.Term == ssa.TermComplete || term.Term == ssa.TermSuspend || term.Term == ssa.TermExit && !term.Fallback {
+		if term.Term == ssa.TermReturn || term.Term == ssa.TermComplete || term.Term == ssa.TermExit && !term.Fallback {
 			return false
 		}
 		if slices.ContainsFunc(f.Succ(block), func(succ int) bool { return at[succ] <= at[block] }) {

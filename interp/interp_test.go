@@ -11074,9 +11074,9 @@ func TestWithThreshold(t *testing.T) {
 			// steady reports that a run starts every body natively: no
 			// deopt, and no call the interpreter serves.
 			steady bool
-			// exit is the exit kind only a natively started body takes, none
-			// for a body whose own loop enters native code anyway.
-			exit string
+			// exits are the exit kinds only a natively started body takes,
+			// none for a body whose own loop enters native code anyway.
+			exits []string
 		}{
 			{
 				name: "a body that returns",
@@ -11090,14 +11090,16 @@ func TestWithThreshold(t *testing.T) {
 				body: func(b *instr.Builder) {
 					b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
 				},
-				exit: "call",
+				// The helper's suspension leaves through the call until the
+				// helper compiles, then through a fallback at its SUSPEND.
+				exits: []string{"call", "deopt"},
 			},
 			{
 				name: "a body that traps under the RESUME's handler",
 				body: func(b *instr.Builder) {
 					b.Emit(instr.I32_CONST, 100).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_SUB).Emit(instr.I32_DIV_S).Emit(instr.RETURN)
 				},
-				exit: "deopt",
+				exits: []string{"deopt"},
 			},
 			{
 				name: "a body that loops under a hook",
@@ -11174,13 +11176,13 @@ func TestWithThreshold(t *testing.T) {
 					if tt.steady {
 						return after["deopt"] == exits["deopt"] && after["call"] == exits["call"]
 					}
-					if tt.exit != "" {
-						taken += after[tt.exit] - exits[tt.exit]
+					for _, kind := range tt.exits {
+						taken += after[kind] - exits[kind]
 					}
 					return runs == 3
 				})
-				if tt.exit != "" {
-					require.Positive(t, taken, "a natively started body takes a %s exit", tt.exit)
+				if tt.exits != nil {
+					require.Positive(t, taken, "a natively started body takes a %v exit", tt.exits)
 				}
 			})
 		}
@@ -11215,6 +11217,51 @@ func TestWithThreshold(t *testing.T) {
 				results[0] = returns[0]
 				return nil
 			})
+
+		// helper is a function of params whose code emit writes, with locals.
+		helper := func(params, locals, returns []types.Type, emit func(b *instr.Builder)) *types.Function {
+			b := instr.NewBuilder()
+			emit(b)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			return &types.Function{Typ: &types.FunctionType{Params: params, Returns: returns}, Locals: locals, Code: instr.Marshal(code)}
+		}
+		i32 := []types.Type{types.TypeI32()}
+		// Constants 3 to 6 are await helpers 1 to 4 deep: helper 1 yields
+		// its param, helper k calls helper k-1 with it.
+		awaits := []types.Value{helper(i32, nil, nil, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.RETURN) })}
+		for k := 1; k < 4; k++ {
+			awaits = append(awaits, helper(i32, nil, nil, func(b *instr.Builder) {
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, uint64(2+k)).Emit(instr.CALL).Emit(instr.RETURN)
+			}))
+		}
+		// Constant 7 asks with its param and returns the answer; 8 yields its
+		// first param and reads its second, a borrowed reference, past the
+		// suspension; 9 yields with an i64 local live across the SUSPEND,
+		// which only the interpreter captures; 10 is the string 8 borrows; 11
+		// yields its param from a nested host invocation of constant 3.
+		answer := helper(i32, nil, i32, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 1).Emit(instr.RETURN) })
+		borrow := helper([]types.Type{types.TypeI32(), types.TypeAny()}, nil, nil, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.DROP).Emit(instr.RETURN)
+		})
+		wide := helper(i32, []types.Type{types.TypeI64()}, nil, func(b *instr.Builder) {
+			b.Emit(instr.I64_CONST, 5).Emit(instr.LOCAL_SET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.DROP).Emit(instr.RETURN)
+		})
+		hosted := helper(i32, nil, nil, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 3).Emit(instr.CONST_GET, 12).Emit(instr.CALL).Emit(instr.DROP).Emit(instr.RETURN)
+		})
+		invoke := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeAny()}, Returns: i32},
+			func(vm *interp.Interpreter, params, results []types.Boxed) error {
+				if _, err := vm.Invoke(vm.Context(), params[1], params[0]); err != nil {
+					return err
+				}
+				results[0] = types.BoxI32(0)
+				return nil
+			})
+		await := func(depth int) func(b *instr.Builder) {
+			return func(b *instr.Builder) { b.Emit(instr.CONST_GET, uint64(2+depth)).Emit(instr.CALL) }
+		}
 
 		tests := []struct {
 			name string
@@ -11280,6 +11327,93 @@ func TestWithThreshold(t *testing.T) {
 				exit: "deopt",
 			},
 			{
+				name:  "a generator whose helper awaits 1 deep",
+				step:  await(1),
+				exits: map[string]float64{},
+			},
+			{
+				name:  "a generator whose helper awaits 2 deep",
+				step:  await(2),
+				exits: map[string]float64{},
+			},
+			{
+				name:  "a generator whose helper awaits 3 deep",
+				step:  await(3),
+				exits: map[string]float64{},
+			},
+			{
+				name:  "a generator whose helper awaits 4 deep",
+				step:  await(4),
+				exits: map[string]float64{},
+			},
+			{
+				// The driver's first RESUME, ahead of its loop, runs threaded:
+				// the helper's first ask, entered from Go under that threaded
+				// prompt, falls back once a run.
+				name: "a two-way generator whose helper asks",
+				step: func(b *instr.Builder) {
+					b.Emit(instr.CONST_GET, 7).Emit(instr.CALL).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+				},
+				ask:   true,
+				exits: map[string]float64{"deopt": 1},
+			},
+			{
+				name:  "a generator whose helper borrows a reference across its suspension",
+				step:  func(b *instr.Builder) { b.Emit(instr.CONST_GET, 10).Emit(instr.CONST_GET, 8).Emit(instr.CALL) },
+				exits: map[string]float64{},
+			},
+			{
+				name: "a generator holding a reference under its helper's await",
+				step: func(b *instr.Builder) {
+					b.Emit(instr.CONST_GET, 10).Emit(instr.SWAP).Emit(instr.CONST_GET, 4).Emit(instr.CALL).Emit(instr.DROP)
+				},
+				exits: map[string]float64{},
+			},
+			{
+				name: "a generator holding an array it made under its helper's await",
+				step: func(b *instr.Builder) {
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.I32_AND).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.ARRAY_NEW_DEFAULT, 0)
+					b.Emit(instr.SWAP).Emit(instr.CONST_GET, 4).Emit(instr.CALL)
+					b.Emit(instr.ARRAY_LEN).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+				},
+				exits: map[string]float64{},
+			},
+			{
+				name: "a generator lending a local's array to its helper across the helper's suspension",
+				step: func(b *instr.Builder) {
+					b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 2)
+					b.Emit(instr.LOCAL_GET, 2).Emit(instr.CONST_GET, 8).Emit(instr.CALL)
+					b.Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_LEN).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+				},
+				exits: map[string]float64{},
+			},
+			{
+				name: "a generator alternating a helper it unwinds natively with one the interpreter captures",
+				step: func(b *instr.Builder) {
+					captured, after := b.Label(), b.Label()
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_AND).BrIf(captured)
+					b.Emit(instr.CONST_GET, 4).Emit(instr.CALL).Br(after)
+					b.Bind(captured).Emit(instr.CONST_GET, 9).Emit(instr.CALL)
+					b.Bind(after)
+				},
+				exit: "deopt",
+			},
+			{
+				// Inner prompts are not native yet: the suspension crosses
+				// the inner RESUME threaded.
+				name: "a nested generator whose inner body suspends a tag only the outer prompt takes",
+				step: func(b *instr.Builder) {
+					other, after := b.Label(), b.Label()
+					b.Emit(instr.CONST_GET, 3).Emit(instr.CONT_NEW).Resume([]uint64{2}, other).Br(after)
+					b.Bind(other).Emit(instr.DROP).Emit(instr.DROP)
+					b.Bind(after)
+				},
+			},
+			{
+				name: "a generator whose helper suspends under a host call",
+				step: func(b *instr.Builder) { b.Emit(instr.CONST_GET, 11).Emit(instr.CALL) },
+			},
+			{
 				name: "a generator that suspends a tag no clause takes",
 				step: func(b *instr.Builder) { b.Emit(instr.SUSPEND, 2) },
 			},
@@ -11309,7 +11443,7 @@ func TestWithThreshold(t *testing.T) {
 				b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 				code, err := b.Assemble()
 				require.NoError(t, err)
-				body := &types.Function{Typ: gen, Locals: []types.Type{types.TypeI32(), types.TypeI32()}, Code: instr.Marshal(code)}
+				body := &types.Function{Typ: gen, Locals: []types.Type{types.TypeI32(), types.TypeI32(), types.TypeAny()}, Code: instr.Marshal(code)}
 
 				// The driver sums what the body yields, or answers each ask
 				// with 3v+1 when the body asks, and adds what the body
@@ -11344,8 +11478,9 @@ func TestWithThreshold(t *testing.T) {
 				code, err = b.Assemble()
 				require.NoError(t, err)
 				handle := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
-				prog := program.New(code, program.WithConstants(body, nest, nested), program.WithLocals(types.TypeI32(), types.TypeI32(), handle),
-					program.WithTags(yield, ask, other))
+				constants := slices.Concat([]types.Value{body, nest, nested}, awaits, []types.Value{answer, borrow, wide, types.String("x"), hosted, invoke})
+				prog := program.New(code, program.WithConstants(constants...), program.WithLocals(types.TypeI32(), types.TypeI32(), handle),
+					program.WithTags(yield, ask, other), program.WithTypes(types.NewArrayType(types.TypeI32())))
 				require.NoError(t, program.Verify(prog))
 
 				threaded := interp.MustNew(prog, interp.WithThreshold(-1))
@@ -17687,7 +17822,8 @@ func TestInterpreter_Run(t *testing.T) {
 	// suspender is the C(i32) that suspends its argument with tag 0, and
 	// forwarder the C(i32) whose walker over a one-element array of it does
 	// under a resume without clauses; relay is the B(i32) that calls constant 0
-	// with its argument: B compiles, and its call to C leaves native code.
+	// with its argument: B compiles, and the suspension under its call to C
+	// leaves native code, through the call or a fallback at the SUSPEND.
 	suspender := fnOf(t, &types.FunctionType{Params: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
 	})
@@ -17746,7 +17882,10 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, err)
 		return value, live(vm)
 	}
-	calls := func(profiler *prof.Profiler) bool { return exitsOf(profiler)["call"] > 0 }
+	left := func(profiler *prof.Profiler) bool {
+		exits := exitsOf(profiler)
+		return exits["call"]+exits["deopt"] > 0
+	}
 
 	t.Run("suspends from a callee of native code to a prompt below it", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
@@ -17767,7 +17906,7 @@ func TestInterpreter_Run(t *testing.T) {
 				want, held := settled(t, prog, nil)
 				require.Equal(t, tt.want, want)
 
-				value, after := settled(t, prog, calls)
+				value, after := settled(t, prog, left)
 				require.Equal(t, want, value)
 				require.Equal(t, held, after)
 			})

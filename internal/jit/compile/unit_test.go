@@ -58,6 +58,10 @@ func (stub) Call(*asm.Assembler, compile.Call, compile.Site) bool { panic("unuse
 
 func (stub) Suspend(*asm.Assembler, compile.Suspend, compile.Site) { panic("unused") }
 
+func (stub) Pad(*asm.Assembler, compile.Point, compile.Site) { panic("unused") }
+
+func (stub) Rewind(*asm.Assembler, compile.Point, compile.Site) { panic("unused") }
+
 func (stub) Move(*asm.Assembler, asm.VReg, asm.VReg) { panic("unused") }
 
 func (stub) Const(*asm.Assembler, asm.VReg, uint64) { panic("unused") }

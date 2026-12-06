@@ -18,8 +18,9 @@ type Operation struct {
 	// Const is the value for OpConst: the result type's native word (i1 0/1,
 	// i8/i32/f32 a zero-extended 32-bit lane, i64/f64 the full 64 bits, ref a
 	// types.Boxed word). An OpExec of a *.iter and an OpNext hold the index of
-	// the walker's tag in the program's tag table, and an OpCall of FormResume
-	// the tags its prompt delivers, bit t for the tag at index t.
+	// the walker's tag in the program's tag table, an OpCall of FormResume
+	// the tags its prompt delivers, bit t for the tag at index t, and an
+	// OpCall of FormSuspend the index of its tag.
 	Const uint64
 	// Shape is the admitted specialization.
 	Shape Shape
@@ -101,7 +102,11 @@ type Slot struct {
 // callee is unknown carries FormSignature: Type alone, the function type
 // every callee shares. A call that is a RESUME of a continuation carries
 // FormResume: its callee argument is the continuation's handle, and
-// Function the plain function the continuation's body runs. A ref.test or ref.cast names the type it
+// Function the plain function the continuation's body runs. A call that is a
+// SUSPEND carries FormSuspend and has no callee argument: its Args are the
+// tag's params, its Results the tag's returns, which a resumption delivers,
+// and Const the tag's index in the program's tag table; the frame leaves for
+// its resumer's clause there and continues past it once resumed. A ref.test or ref.cast names the type it
 // checks by Index, and a scalar type by its kind in Elem; a reference type is
 // its Form: FormArray (Elem the element kind, Type the *types.ArrayType),
 // FormMap (Key, Elem, and Type the *types.MapType), FormStruct, FormSignature
@@ -310,11 +315,6 @@ const (
 	// THROW or UNREACHABLE trap): no path reaches it, so it passes, returns,
 	// and releases nothing.
 	TermUnreachable
-	// TermSuspend runs a SUSPEND: Args are the operand stack, bottom first,
-	// the tag's params on top, and State is the frame at the SUSPEND. The
-	// frame leaves for its resumer's clause, so it has no successor in the
-	// function; it continues past the SUSPEND only in a unit rooted there.
-	TermSuspend
 )
 
 const (
@@ -360,6 +360,7 @@ const (
 	FormError
 	FormAny
 	FormResume
+	FormSuspend
 )
 
 const (
@@ -416,7 +417,7 @@ var opNames = [...]string{
 var termNames = [...]string{
 	TermJump: "jump", TermBrIf: "brif", TermBrTable: "br_table",
 	TermReturn: "return", TermComplete: "complete", TermExit: "exit",
-	TermUnreachable: "unreachable", TermSuspend: "suspend",
+	TermUnreachable: "unreachable",
 }
 
 var condNames = [...]string{
@@ -644,6 +645,8 @@ func (f Form) String() string {
 		return "any"
 	case FormResume:
 		return "resume"
+	case FormSuspend:
+		return "suspend"
 	default:
 		return "invalid"
 	}

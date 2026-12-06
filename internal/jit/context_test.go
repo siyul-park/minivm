@@ -44,6 +44,11 @@ func TestContext_Layout(t *testing.T) {
 		{"record fb", jit.RecordFB, 0},
 		{"record sp", jit.RecordSP, 8},
 		{"record pc", jit.RecordPC, 16},
+		{"record entry", jit.RecordEntry, 24},
+		{"unwind prompt", jit.UnwindPrompt, 0},
+		{"unwind frames", jit.UnwindFrames, 8},
+		{"unwind end", jit.UnwindEnd, 16},
+		{"unwind params", jit.UnwindParams, 24},
 		{"prompt size", jit.SizeofPrompt, 24},
 		{"prompt next", jit.PromptNext, 0},
 		{"prompt cont", jit.PromptCont, 8},
@@ -297,6 +302,19 @@ func TestContext_SetLevel(t *testing.T) {
 		ctx.SetLevel(2)
 		require.Equal(t, uintptr(unsafe.Pointer(&ctx.Records[2])), ctx.Next)
 		require.Equal(t, 2, ctx.Level())
+	})
+}
+
+func TestContext_Suspending(t *testing.T) {
+	t.Run("returns the prompt a native suspension suspends to and its body root's level", func(t *testing.T) {
+		ctx, err := jit.NewContext(4096)
+		require.NoError(t, err)
+		ctx.Prompts[2] = jit.Prompt{Next: uintptr(unsafe.Pointer(&ctx.Records[4])), Cont: 7, Tags: 1}
+		ctx.Unwind.Prompt = uintptr(unsafe.Pointer(&ctx.Prompts[2]))
+
+		p, root := ctx.Suspending()
+		require.Equal(t, ctx.Prompts[2], p)
+		require.Equal(t, 3, root)
 	})
 }
 
