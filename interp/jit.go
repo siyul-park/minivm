@@ -882,11 +882,26 @@ func (e *engine) walker(i *Interpreter, exit *jit.Exit) (*Continuation, int) {
 // RESUME it makes the inner prompt the RESUME's pad pops one of its clause;
 // in every case it makes the frame of exit's activation one of its function,
 // entered through the function's own reference: its threaded code,
-// reference, and return count.
+// reference, and return count. A handle with another reference stays with
+// its other holders consumed, as Interpreter.suspend leaves it, and the
+// prompt owns a new handle the image moves to; without room for one, the
+// prompt stops delivering, so the suspension falls back and threaded code
+// reports the failure.
 func (e *engine) prepare(i *Interpreter, exit *jit.Exit) {
 	ctx, m := e.ctx, exit.Frame
 	p, root := ctx.Suspending()
-	c := i.heap.At(types.Boxed(p.Cont).Ref()).(*Continuation)
+	ref := types.Boxed(p.Cont).Ref()
+	c := i.heap.At(ref).(*Continuation)
+	if i.heap.Count(ref) > 1 {
+		next := &Continuation{Typ: c.Typ, Fn: c.Fn, cursor: c.cursor, frames: c.frames, stack: c.stack, prompts: c.prompts, state: c.state}
+		if !completes(func() { ref = i.heap.Add(next) }) {
+			p.Tags = 0
+			return
+		}
+		c.frames, c.stack, c.prompts, c.state = nil, nil, nil, consumed
+		i.heap.Dec(types.Boxed(p.Cont).Ref())
+		p.Cont, c = uint64(types.BoxRef(ref)), next
+	}
 	fn := i.function(m.Address)
 	switch inst := instr.Instruction(fn.Code[m.IP:]); inst.Opcode() {
 	case instr.SUSPEND:

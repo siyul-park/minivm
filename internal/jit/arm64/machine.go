@@ -636,10 +636,12 @@ func (m *Machine) Suspend(a *asm.Assembler, c compile.Suspend, s compile.Site) {
 		target.LDR(handle, prompt, int16(jit.PromptCont)),
 	)
 	m.count(a, handle, c.Fallback, false)
-	a.Emit(target.CMPI(target.X17, 1), target.BCondLabel(target.OpBNE, c.Fallback))
 	cont := m.container(a, handle)
 	prepare, resume := s.Prepare(handle)
-	a.Emit(target.CMP(next, target.X27), target.BCondLabel(target.OpBNE, deep))
+	a.Emit(
+		target.CMP(next, target.X27), target.BCondLabel(target.OpBNE, deep),
+		target.CMPI(target.X17, 1), target.BCondLabel(target.OpBNE, ready),
+	)
 
 	a.Emit(target.LDR(target.X16, cont, int16(layout.Tag)))
 	expect(a, uint64(c.Tag), ready)
@@ -723,6 +725,8 @@ func (m *Machine) Suspend(a *asm.Assembler, c compile.Suspend, s compile.Site) {
 		target.STR(target.X16, Ctx, int16(jit.OffsetUnwind+jit.UnwindFrames)),
 	)
 	m.limit(a, size)
+	m.count(a, handle, c.Fallback, false)
+	a.Emit(target.CMPI(target.X17, 1), target.BCondLabel(target.OpBNE, prepare))
 	a.Emit(target.LDR(target.X16, cont, int16(layout.Tag)))
 	expect(a, uint64(c.Tag), prepare)
 	a.Emit(
@@ -1315,8 +1319,10 @@ func (m *Machine) prompts(a *asm.Assembler, c compile.Call, cont, count, n asm.R
 // reference to c.Callee, as Interpreter.leave does, and, as Owned, the
 // handle, as Interpreter.finish does, and moves the results; a suspension
 // reads the clause's values from the callee frame's slots. It pops the
-// prompt start pushed first, and with c.Tags nonzero sets c.Selector,
-// zeroing every value of the paths not taken.
+// prompt start pushed first, and with c.Tags nonzero reloads c.Target from
+// it, since a suspension of a shared handle left a new one there
+// (engine.prepare), and sets c.Selector, zeroing every value of the paths
+// not taken.
 func (m *Machine) finish(a *asm.Assembler, c compile.Call, s compile.Site) {
 	layout := s.Continuation()
 	var cont asm.VReg
@@ -1329,6 +1335,7 @@ func (m *Machine) finish(a *asm.Assembler, c compile.Call, s compile.Site) {
 		)
 	}
 	if c.Tags != 0 {
+		a.Emit(target.LDR(s.Reg(c.Target), target.X16, int16(jit.PromptCont)))
 		cont = m.container(a, s.Reg(c.Target))
 		a.Emit(
 			target.LDRB(target.X16, cont, int16(layout.State)), target.CMPI(target.X16, uint16(layout.Suspended)),

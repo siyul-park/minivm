@@ -229,10 +229,10 @@ func (c *Context) SetLevel(n int) {
 }
 
 // Suspending returns the prompt the native suspension in flight suspends to
-// (Unwind.Prompt) and the activation level of its body's root.
-func (c *Context) Suspending() (Prompt, int) {
+// (Unwind.Prompt), in place, and the activation level of its body's root.
+func (c *Context) Suspending() (*Prompt, int) {
 	k := (c.Unwind.Prompt - uintptr(unsafe.Pointer(&c.Prompts[0]))) / SizeofPrompt
-	p := c.Prompts[k]
+	p := &c.Prompts[k]
 	return p, int((p.Next-uintptr(unsafe.Pointer(&c.Records[0])))/SizeofRecord) - 1
 }
 

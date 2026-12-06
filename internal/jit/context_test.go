@@ -314,14 +314,14 @@ func TestContext_SetLevel(t *testing.T) {
 }
 
 func TestContext_Suspending(t *testing.T) {
-	t.Run("returns the prompt a native suspension suspends to and its body root's level", func(t *testing.T) {
+	t.Run("returns the prompt a native suspension suspends to, in place, and its body root's level", func(t *testing.T) {
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
 		ctx.Prompts[2] = jit.Prompt{Next: uintptr(unsafe.Pointer(&ctx.Records[4])), Cont: 7, Tags: 1}
 		ctx.Unwind.Prompt = uintptr(unsafe.Pointer(&ctx.Prompts[2]))
 
 		p, root := ctx.Suspending()
-		require.Equal(t, ctx.Prompts[2], p)
+		require.Same(t, &ctx.Prompts[2], p)
 		require.Equal(t, 3, root)
 	})
 }
