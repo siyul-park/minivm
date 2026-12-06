@@ -793,6 +793,14 @@ func (l *lowering) call(op ssa.Operation) error {
 	}
 
 	owned := frame.Stack[len(frame.Stack)-1].Owned
+	var takes uint64
+	if start {
+		code := l.fn.Code
+		if member := l.objects[frame.Address].Function; frame.Address != l.address && member != nil {
+			code = member.Code
+		}
+		takes = transform.Takes(l.tags, instr.Instruction(code[frame.IP:]))
+	}
 	id := l.exit(jit.ExitCall)
 	out := &l.outlets[id]
 	out.exit.Callee = ref
@@ -847,6 +855,7 @@ func (l *lowering) call(op ssa.Operation) error {
 		Generic:   generic,
 		Start:     start,
 		Tags:      op.Const,
+		Takes:     takes,
 		Clauses:   clauses,
 		Selector:  selector,
 	}
@@ -860,9 +869,12 @@ func (l *lowering) call(op ssa.Operation) error {
 		site.Size = max(len(target.Slots()), len(target.Typ.Returns))
 		site.Self = !l.osr && ref == l.address
 		site.Upvals = closure && len(target.Captures) > 0
-		if !start && !closure && l.objects[ref].Suspends != 0 {
+		if !closure && l.objects[ref].Suspends != 0 && (!start || owned) {
 			if p := l.point(op, frame, len(op.Args)); p != nil {
 				p.Owned, p.Lent, p.Return, p.Pad = owned, out.exit.Lent, site.Return, l.a.Label()
+				if start {
+					p.Start = &site
+				}
 				site.Point = &p.Point
 			}
 		}
@@ -1068,7 +1080,8 @@ func (l *lowering) frames(v ssa.Value) []ssa.Frame {
 
 // entries resolves the rewind entries of points a resumption can enter: one
 // whose return reads only values its entry reloads, by the rows' own
-// liveness, which also sees the registers the machine holds outside SSA.
+// liveness, which also sees the registers the machine holds outside SSA. A
+// Start call's entry also reloads the call's Target and names its Callee.
 func (l *lowering) entries() ([]jit.Entry, error) {
 	var points []*point
 	var labels []asm.Label
@@ -1093,6 +1106,10 @@ func (l *lowering) entries() ([]jit.Entry, error) {
 		for _, r := range p.Params {
 			reloads[r] = true
 		}
+		var callee int
+		if p.Start != nil {
+			reloads[l.Reg(p.Start.Target)], callee = true, p.Start.Callee
+		}
 		if slices.ContainsFunc(live, func(r asm.VReg) bool { return !reloads[r] }) {
 			continue
 		}
@@ -1100,7 +1117,7 @@ func (l *lowering) entries() ([]jit.Entry, error) {
 		if !ok {
 			return nil, fmt.Errorf("%w: unresolved rewind entry at ip %d", ErrUnsupported, p.IP)
 		}
-		entries = append(entries, jit.Entry{IP: p.IP, Offset: offset})
+		entries = append(entries, jit.Entry{IP: p.IP, Offset: offset, Callee: callee})
 	}
 	return entries, nil
 }

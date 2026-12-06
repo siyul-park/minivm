@@ -141,6 +141,15 @@ func TestCache_Publish(t *testing.T) {
 		require.Equal(t, slices.Concat(make([]uintptr, 2*jit.Points), want), resumes(s))
 	})
 
+	t.Run("keys a RESUME's rewind entry by its ip and its body's callee", func(t *testing.T) {
+		s := jit.NewCache(1)
+		t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+		c := entered(t, 0, jit.Optimized, jit.Entry{IP: 12, Offset: 4, Callee: 3}, jit.Entry{IP: 12, Offset: 8})
+		require.True(t, s.Publish(c))
+		require.Equal(t, []uintptr{12 | 3<<32, c.Native() + 4, 12, c.Native() + 8}, resumes(s)[:4])
+	})
+
 	t.Run("enters no rewind entry of an OSR code", func(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })

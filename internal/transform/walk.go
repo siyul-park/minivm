@@ -952,16 +952,17 @@ func (w *walker) next(inst instr.Instruction) ssa.Terminator {
 // delivers (deliveries): a suspension with one of them, from the body or a
 // callee of it, returns to the clause that takes it, through a TermBrTable on the call's last result,
 // with the tag's params and the handle in the results before it, clause by
-// clause in tag order, past the body's returns. Any other suspension runs
+// clause in tag order, past the body's returns. A suspension with a tag no
+// clause takes passes the prompt on to an outer one; any other runs
 // threaded. The RESUME falls back when the module has no continuation
-// layout, a deopt refuted its check, or the body suspends but its prompt
-// delivers no tag.
+// layout, a deopt refuted its check, or the body suspends a tag a clause
+// takes but the prompt delivers no tag.
 func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 	n := len(w.stack)
 	handle := w.stack[n-1]
 	body := w.Objects[handle.body].Function
 	mask, clauses := w.deliveries(inst, handle.body)
-	if w.Continuation.Itab == 0 || w.activation.profile.Refuted[w.ip] || mask == 0 && instr.Contains(body.Code, instr.SUSPEND) || n < 1+handle.arity {
+	if w.Continuation.Itab == 0 || w.activation.profile.Refuted[w.ip] || mask == 0 && w.Objects[handle.body].Suspends&Takes(w.Tags, inst) != 0 || n < 1+handle.arity {
 		return w.fallback()
 	}
 	results := make([]operand, len(body.Typ.Returns))
@@ -1038,23 +1039,17 @@ func (w *walker) deliveries(inst instr.Instruction, body int) (uint64, []int) {
 	if slices.Contains(Borrows(w.Objects[body].Function), true) {
 		return 0, nil
 	}
+	mask := Takes(w.Tags, inst) & w.Objects[body].Suspends
 	operands := inst.Operands()
-	at := map[int]int{}
-	var mask uint64
-	for k, index := range operands[1 : 1+operands[0]] {
-		if _, bit, ok := Deliverable(w.Tags, int(index)); ok {
-			if _, seen := at[bit]; !seen {
-				at[bit] = k
-				mask |= 1 << bit
-			}
-		}
-	}
-	mask &= w.Objects[body].Suspends
 	var clauses []int
 	for bit := range 64 {
-		if mask&(1<<bit) != 0 {
-			clauses = append(clauses, at[bit])
+		if mask&(1<<bit) == 0 {
+			continue
 		}
+		clauses = append(clauses, slices.IndexFunc(operands[1:1+operands[0]], func(index uint64) bool {
+			_, b, ok := Deliverable(w.Tags, int(index))
+			return ok && b == bit
+		}))
 	}
 	return mask, clauses
 }

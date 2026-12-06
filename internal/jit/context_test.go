@@ -49,10 +49,12 @@ func TestContext_Layout(t *testing.T) {
 		{"unwind frames", jit.UnwindFrames, 8},
 		{"unwind end", jit.UnwindEnd, 16},
 		{"unwind params", jit.UnwindParams, 24},
-		{"prompt size", jit.SizeofPrompt, 24},
+		{"unwind prompts", jit.UnwindPrompts, 32},
+		{"prompt size", jit.SizeofPrompt, 32},
 		{"prompt next", jit.PromptNext, 0},
 		{"prompt cont", jit.PromptCont, 8},
 		{"prompt tags", jit.PromptTags, 16},
+		{"prompt takes", jit.PromptTakes, 24},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -270,6 +272,12 @@ func TestNewContext(t *testing.T) {
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
 		require.Equal(t, uintptr(unsafe.Pointer(&ctx.Prompts[1])), ctx.Prompt)
+	})
+
+	t.Run("ends every prompt search below the first prompt", func(t *testing.T) {
+		ctx, err := jit.NewContext(4096)
+		require.NoError(t, err)
+		require.Equal(t, jit.Prompt{Takes: ^uint64(0)}, ctx.Prompts[0])
 	})
 
 	t.Run("names the exit stub", func(t *testing.T) {

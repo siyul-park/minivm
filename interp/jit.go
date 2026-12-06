@@ -878,15 +878,18 @@ func (e *engine) walker(i *Interpreter, exit *jit.Exit) (*Continuation, int) {
 // (jit.Unwind): it gives the image of the continuation the suspension's
 // prompt holds what native code writes only scalars beside, as
 // Interpreter.suspend would leave it. At the SUSPEND it makes room for every
-// frame and the image's slots and sets the tag; in every case it makes the
-// frame of exit's activation one of its function, entered through the
-// function's own reference: its threaded code, reference, and return count.
+// frame, every inner prompt, and the image's slots and sets the tag; at a
+// RESUME it makes the inner prompt the RESUME's pad pops one of its clause;
+// in every case it makes the frame of exit's activation one of its function,
+// entered through the function's own reference: its threaded code,
+// reference, and return count.
 func (e *engine) prepare(i *Interpreter, exit *jit.Exit) {
 	ctx, m := e.ctx, exit.Frame
 	p, root := ctx.Suspending()
 	c := i.heap.At(types.Boxed(p.Cont).Ref()).(*Continuation)
 	fn := i.function(m.Address)
-	if inst := instr.Instruction(fn.Code[m.IP:]); inst.Opcode() == instr.SUSPEND {
+	switch inst := instr.Instruction(fn.Code[m.IP:]); inst.Opcode() {
+	case instr.SUSPEND:
 		if n := int(ctx.Unwind.Frames); cap(c.frames) < n {
 			frames := make([]frame, n)
 			copy(frames, c.frames[:cap(c.frames)])
@@ -895,7 +898,19 @@ func (e *engine) prepare(i *Interpreter, exit *jit.Exit) {
 		if n := int(ctx.Unwind.End-ctx.Records[root].FB) / 8; cap(c.stack) < n {
 			c.stack = make([]types.Boxed, 0, n)
 		}
+		if n := int(ctx.Unwind.Prompts); cap(c.prompts) < n {
+			prompts := make([]prompt, n)
+			copy(prompts, c.prompts[:cap(c.prompts)])
+			c.prompts = prompts[:0]
+		}
 		c.tag = i.tags[inst.Operand(0)]
+	case instr.RESUME:
+		first := uintptr(unsafe.Pointer(&ctx.Prompts[0]))
+		q := int((ctx.Prompt-first)/jit.SizeofPrompt) - int((ctx.Unwind.Prompt-first)/jit.SizeofPrompt) - 2
+		end := m.IP + inst.Width()
+		cl := clauseAt(fn.Code, end)
+		cl.site = m.Address<<32 | end
+		c.prompts[:cap(c.prompts)][q] = prompt{clause: cl}
 	}
 	f := &c.frames[:cap(c.frames)][ctx.Level()-1-root]
 	if f.addr != m.Address || f.ref != m.Address {
@@ -1334,6 +1349,14 @@ func newModule(i *Interpreter) transform.Module {
 				Release: unsafe.Offsetof(frame{}.release),
 				IP:      unsafe.Offsetof(frame{}.ip),
 				BP:      unsafe.Offsetof(frame{}.bp),
+			},
+			Prompt: transform.Prompt{
+				Size:   unsafe.Sizeof(prompt{}),
+				FP:     unsafe.Offsetof(prompt{}.fp),
+				SP:     unsafe.Offsetof(prompt{}.sp),
+				Cont:   unsafe.Offsetof(prompt{}.cont),
+				Clause: unsafe.Offsetof(prompt{}.clause),
+				Site:   unsafe.Offsetof(clause{}.site),
 			},
 			Fresh:     uint8(fresh),
 			Suspended: uint8(suspended),

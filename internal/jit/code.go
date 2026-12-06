@@ -81,11 +81,14 @@ type Site struct {
 	Exit   int
 }
 
-// Entry is one rewind entry: Offset is its byte offset into the code, and IP
-// the bytecode offset a suspended frame resumes at through it.
+// Entry is one rewind entry: Offset is its byte offset into the code, IP
+// the bytecode offset a suspended frame resumes at through it, and Callee,
+// at a RESUME, the function its body's root frame must run, zero
+// elsewhere.
 type Entry struct {
 	IP     int
 	Offset int
+	Callee int
 }
 
 // Dep names the generation of one function's profile compiled code read.

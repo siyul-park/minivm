@@ -23,10 +23,11 @@ type Cache struct {
 	// is never in natives, and is looked up only through Find or CodeAt.
 	osr map[key]*Code
 	// resumes is the table native code enters each frame of a suspended
-	// continuation's image through: Points (ip, entry) pairs per address,
-	// each a rewind entry of the code published there (Code.Entries). A
-	// pair's ip is claimed once and never changes, so a reader that matched
-	// it reads that ip's entry, or zero.
+	// continuation's image through: Points (key, entry) pairs per address,
+	// each a rewind entry of the code published there (Code.Entries), keyed
+	// by its IP in the low half and its Callee in the high half. A pair's
+	// key is claimed once and never changes, so a reader that matched it
+	// reads that key's entry, or zero.
 	resumes []uintptr
 	// invalidated is in invalidation order, so its epochs ascend.
 	invalidated []*Code
@@ -301,8 +302,9 @@ func newReader(cache *Cache, epoch uint64) *Reader {
 }
 
 // rewind points address's resume pairs at c's rewind entries, or at none
-// when c is nil: a pair of an ip c has no entry at reads zero, and an entry
-// with no pair of its ip claims a free one, or goes unpublished when none is.
+// when c is nil: a pair of a key c has no entry of reads zero, and an entry
+// with no pair of its key claims a free one, or goes unpublished when none
+// is.
 func (s *Cache) rewind(address int, c *Code) {
 	pairs := s.resumes[2*Points*address : 2*Points*(address+1)]
 	for j := 0; j < len(pairs) && pairs[j] != 0; j += 2 {
@@ -312,11 +314,12 @@ func (s *Cache) rewind(address int, c *Code) {
 		return
 	}
 	for _, e := range c.Entries {
+		key := uintptr(e.IP) | uintptr(e.Callee)<<32
 		for j := 0; j < len(pairs); j += 2 {
-			if pairs[j] != 0 && pairs[j] != uintptr(e.IP) {
+			if pairs[j] != 0 && pairs[j] != key {
 				continue
 			}
-			atomic.StoreUintptr(&pairs[j], uintptr(e.IP))
+			atomic.StoreUintptr(&pairs[j], key)
 			atomic.StoreUintptr(&pairs[j+1], c.Native()+uintptr(e.Offset))
 			break
 		}

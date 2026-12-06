@@ -202,10 +202,11 @@ type Call struct {
 	// and releases the frame's reference to Callee and, as Owned, the handle.
 	Start bool
 	// Tags is the tags the prompt of a Start call delivers, bit t for the
-	// module's tag t (ssa.Operation.Const): a nonzero Tags pushes a
-	// jit.Prompt for the callee and pops it once the callee returns or
-	// suspends to it.
-	Tags uint64
+	// module's tag t (ssa.Operation.Const), and Takes the tags its clauses
+	// take (transform.Takes): a nonzero Tags or a Point pushes a jit.Prompt
+	// for the callee and pops it once the callee returns or suspends to it
+	// or past it.
+	Tags, Takes uint64
 	// Clauses are the values a suspension to the prompt with each delivered
 	// tag, in bit order, hands back in the callee frame's slots: the tag's
 	// params, then the handle. Selector is the index of the clause the
@@ -267,7 +268,10 @@ type Suspend struct {
 // reference's release, and its parameters Lent (jit.Exit.Lent) are retained
 // by an unwind and released by a rewind. Return is where the activation
 // continues past the point, Pad where an unwind through a call enters the
-// activation, and Entry the rewind entry.
+// activation, and Entry the rewind entry. Start is the Start call the point
+// is at, nil elsewhere: its pad pops the call's prompt into the image's
+// inner prompts, and its rewind entry pushes it back, reloading the call's
+// Target from it.
 type Point struct {
 	Function  int
 	IP        int
@@ -284,6 +288,7 @@ type Point struct {
 	Return    asm.Label
 	Pad       asm.Label
 	Entry     asm.Label
+	Start     *Call
 }
 
 var (

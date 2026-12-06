@@ -59,11 +59,15 @@ type prompt struct {
 }
 
 // clause is the tag-to-offset table of one RESUME. width is the instruction's
-// bytes and each offset is relative to its end.
+// bytes and each offset is relative to its end. site names that RESUME,
+// addr<<32 | the ip past it, in a clause native code captured
+// (engine.prepare), and is zero in a threaded one: native code reuses a
+// prompt's clause only under the same site.
 type clause struct {
 	tags    []int
 	offsets []int
 	width   int
+	site    int
 }
 
 // family is the kind of container a walker reads and the value it delivers.

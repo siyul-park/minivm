@@ -711,13 +711,44 @@ blk0: ()
 		}
 	})
 
+	t.Run("starts the body of a continuation whose suspensions no clause takes as a call its prompt passes them through", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		other := &types.Tag{Name: "other", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		unary := &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}
+		body := &types.Function{Typ: unary, Code: assemble(t, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		})}
+		fn := &types.Function{
+			Typ: unary,
+			Code: assemble(t, func(b *instr.Builder) {
+				got := b.Label()
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, got).Emit(instr.RETURN)
+				b.Bind(got).Emit(instr.DROP).Emit(instr.RETURN)
+			})}
+		m := transform.Module{
+			Constants:    []types.Boxed{types.BoxRef(2)},
+			Objects:      transform.Objects{2: {Function: body, Suspends: 2}},
+			Tags:         []*types.Tag{yield, other},
+			Continuation: transform.Continuation{Itab: 1},
+		}
+
+		out, _, err := transform.Translate(m, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(out))
+		text := ssa.Format(out)
+		require.Contains(t, text, "resume 2 state")
+		require.NotContains(t, text, " fallback\n")
+	})
+
 	t.Run("falls back at the RESUME of a body native code cannot run", func(t *testing.T) {
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
 		other := &types.Tag{Name: "other", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
 		unary := &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}
 		plain := &types.Function{Typ: unary, Code: assemble(t, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN) })}
-		suspends := &types.Function{Typ: unary, Code: assemble(t, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		// borrows borrows its param, which a suspended frame must own, and
+		// suspends the tag fn's clause takes.
+		borrows := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, Code: assemble(t, func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
 		})}
 		// fn returns its argument when it is zero, so it is never idle, and
 		// otherwise resumes a fresh continuation over constant 0 with it.
@@ -734,15 +765,15 @@ blk0: ()
 		layout := transform.Continuation{Itab: 1}
 		for _, tt := range []struct {
 			name     string
-			body     *types.Function
+			body     transform.Object
 			layout   transform.Continuation
 			profiles transform.Profiles
 		}{
-			{"a body that suspends a tag no clause takes", suspends, layout, nil},
-			{"a module with no continuation layout", plain, transform.Continuation{}, nil},
-			{"a RESUME a deopt refuted", plain, layout, transform.Profiles{1: {Refuted: map[int]bool{at: true}}}},
+			{"a body that suspends a tag its clause takes from a frame that borrows a param", transform.Object{Function: borrows, Suspends: 1}, layout, nil},
+			{"a module with no continuation layout", transform.Object{Function: plain}, transform.Continuation{}, nil},
+			{"a RESUME a deopt refuted", transform.Object{Function: plain}, layout, transform.Profiles{1: {Refuted: map[int]bool{at: true}}}},
 		} {
-			m := transform.Module{Constants: []types.Boxed{types.BoxRef(2)}, Objects: transform.Objects{2: {Function: tt.body}}, Tags: []*types.Tag{yield, other}, Continuation: tt.layout}
+			m := transform.Module{Constants: []types.Boxed{types.BoxRef(2)}, Objects: transform.Objects{2: tt.body}, Tags: []*types.Tag{yield, other}, Continuation: tt.layout}
 			out, _, err := transform.Translate(m, tt.profiles, 1, fn, 0)
 			require.NoError(t, err, tt.name)
 			require.NoError(t, ssa.Verify(out), tt.name)
@@ -2331,6 +2362,40 @@ func TestDeliverable(t *testing.T) {
 				require.Same(t, tags[tt.index], tag)
 				require.Equal(t, tt.bit, bit)
 			}
+		})
+	}
+}
+
+func TestTakes(t *testing.T) {
+	i32, i64 := types.TypeI32(), types.TypeI64()
+	yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{i32}}}
+	ask := &types.Tag{Name: "ask", Type: &types.FunctionType{Params: []types.Type{i32}, Returns: []types.Type{i32}}}
+	wide := &types.Tag{Name: "wide", Type: &types.FunctionType{Returns: []types.Type{i64}}}
+	tags := []*types.Tag{wide, yield, ask, yield}
+	tests := []struct {
+		name    string
+		clauses []uint64
+		want    uint64
+	}{
+		{"no clause", nil, 0},
+		{"each clause's tag", []uint64{2, 1}, 0b110},
+		{"a tag again under its first index", []uint64{3}, 0b10},
+		{"no bit for a tag native code does not deliver", []uint64{0, 2}, 0b100},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := instr.NewBuilder()
+			labels := make([]instr.Label, len(tt.clauses))
+			for k := range labels {
+				labels[k] = b.Label()
+			}
+			b.Resume(tt.clauses, labels...)
+			for _, l := range labels {
+				b.Bind(l)
+			}
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			require.Equal(t, tt.want, transform.Takes(tags, instr.Instruction(instr.Marshal(code))))
 		})
 	}
 }

@@ -41,7 +41,7 @@ type Module struct {
 // of the heap reference of the array it walks, and Pos that of the next index
 // of an array walk. Tag is the offset of its latest suspension's tag pointer,
 // and Frames, Stack, and Prompts those of the slice headers of its suspended
-// image, whose frames Frame lays out. Fresh, Suspended, Running, and Consumed
+// image, whose frames Frame lays out and whose prompts Prompt does. Fresh, Suspended, Running, and Consumed
 // are its state bytes; a walker step starts from Fresh or Suspended and
 // leaves Suspended. Map and Array are the family bytes of a map and an array
 // walk.
@@ -60,6 +60,7 @@ type Continuation struct {
 	Stack     uintptr
 	Prompts   uintptr
 	Frame     Frame
+	Prompt    Prompt
 	Fresh     uint8
 	Suspended uint8
 	Running   uint8
@@ -79,6 +80,21 @@ type Frame struct {
 	Release uintptr
 	IP      uintptr
 	BP      uintptr
+}
+
+// Prompt is the interpreter's layout of one inner prompt of a suspended
+// continuation's image: Size is its size, FP, SP, and Cont the offsets of the
+// scalar fields native code writes, Clause that of the pointer to its clause,
+// and Site the offset, in that clause, of the word naming the RESUME it was
+// decoded from, Function<<32 | IP past the RESUME, which native code checks
+// a prompt against.
+type Prompt struct {
+	Size   uintptr
+	FP     uintptr
+	SP     uintptr
+	Cont   uintptr
+	Clause uintptr
+	Site   uintptr
 }
 
 // Profile is the runtime feedback recorded for one function, keyed by
@@ -296,6 +312,21 @@ func Deliverable(tags []*types.Tag, index int) (*types.Tag, int, bool) {
 	return tag, bit, true
 }
 
+// Takes returns the bits (Deliverable) of the tags the clauses of inst, a
+// RESUME or RESUME_THROW, take: a suspension with a tag outside them passes
+// the prompt on. A tag Deliverable refuses is never one a native suspension
+// searches for, so it has no bit.
+func Takes(tags []*types.Tag, inst instr.Instruction) uint64 {
+	operands := inst.Operands()
+	var mask uint64
+	for _, index := range operands[1 : 1+operands[0]] {
+		if _, bit, ok := Deliverable(tags, int(index)); ok {
+			mask |= 1 << bit
+		}
+	}
+	return mask
+}
+
 // MarkSuspends sets the Suspends of every function object of m by a fixed
 // point over its constant call graph: a function suspends the tag of each
 // SUSPEND in its code, all tags for a tag Deliverable refuses, every tag but
@@ -322,14 +353,7 @@ func MarkSuspends(m Module) {
 				}
 				mask, named = mask|bit, named|bit
 			case instr.RESUME, instr.RESUME_THROW:
-				operands := inst.Operands()
-				taken := ^uint64(0)
-				for _, index := range operands[1 : 1+operands[0]] {
-					if _, b, ok := Deliverable(m.Tags, int(index)); ok {
-						taken &^= 1 << b
-					}
-				}
-				mask |= taken
+				mask |= ^Takes(m.Tags, inst)
 			case instr.CALL:
 				if callee, ok := constant(m, last); ok {
 					callees[ref] = append(callees[ref], callee)

@@ -21,7 +21,8 @@ type Context struct {
 	RC      uintptr
 	Natives uintptr
 	// Resumes is the base of the Cache's table of rewind entries, Points
-	// (ip, entry) pairs per address: what native code enters each frame of a
+	// (key, entry) pairs per address, a key's low half the ip and its high
+	// half the Entry.Callee: what native code enters each frame of a
 	// suspended continuation's image through.
 	Resumes uintptr
 	// Entries is the base of a per-address int64 table the prologue
@@ -52,7 +53,8 @@ type Context struct {
 	Budget int64
 	// Prompt is the address of the prompt the next native RESUME pushes,
 	// &Prompts[n+1] with n prompts live: Prompts[0] is never one, so native
-	// code reads the innermost prompt without testing for none.
+	// code reads the innermost prompt without testing for none, and takes
+	// every tag while delivering none, so a search for a tag ends there.
 	Prompt uintptr
 	// Unwind is what a native suspension hands down the activations it
 	// captures, written before its first check.
@@ -66,24 +68,28 @@ type Context struct {
 // jit.Prompt it suspends to, whose body's activation records end at
 // Prompt.Next; Frames is how many activations it captures, the suspending
 // one last; End is the address past the suspending activation's operand
-// stack below the tag's params, the end of the image's slots; and Params is
-// the tag's param count, the values above End it delivers.
+// stack below the tag's params, the end of the image's slots; Params is
+// the tag's param count, the values above End it delivers; and Prompts is
+// how many prompts above Prompt it captures, the image's inner prompts.
 type Unwind struct {
-	Prompt uintptr
-	Frames uint64
-	End    uintptr
-	Params uint64
+	Prompt  uintptr
+	Frames  uint64
+	End     uintptr
+	Params  uint64
+	Prompts uint64
 }
 
 // Prompt marks a continuation body a native RESUME runs: the body's own
 // activation records end at Next, Cont is the boxed handle the prompt owns,
-// and Tags has bit t set for each tag t the RESUME's clauses take that
-// native code delivers. A SUSPEND switches natively only to the innermost
-// prompt, and only from the body's own activation.
+// Tags has bit t set for each tag t the RESUME's clauses take that native
+// code delivers, and Takes for each tag t they take. A SUSPEND switches
+// natively to the innermost prompt that takes its tag when that prompt
+// delivers it, skipping the prompts above, which the image captures.
 type Prompt struct {
-	Next uintptr
-	Cont uint64
-	Tags uint64
+	Next  uintptr
+	Cont  uint64
+	Tags  uint64
+	Takes uint64
 }
 
 // Record identifies one native activation. Its prologue writes every field,
@@ -163,15 +169,17 @@ const (
 	RecordPC     = unsafe.Offsetof(Record{}.PC)
 	RecordEntry  = unsafe.Offsetof(Record{}.Entry)
 
-	UnwindPrompt = unsafe.Offsetof(Unwind{}.Prompt)
-	UnwindFrames = unsafe.Offsetof(Unwind{}.Frames)
-	UnwindEnd    = unsafe.Offsetof(Unwind{}.End)
-	UnwindParams = unsafe.Offsetof(Unwind{}.Params)
+	UnwindPrompt  = unsafe.Offsetof(Unwind{}.Prompt)
+	UnwindFrames  = unsafe.Offsetof(Unwind{}.Frames)
+	UnwindEnd     = unsafe.Offsetof(Unwind{}.End)
+	UnwindParams  = unsafe.Offsetof(Unwind{}.Params)
+	UnwindPrompts = unsafe.Offsetof(Unwind{}.Prompts)
 
 	SizeofPrompt = unsafe.Sizeof(Prompt{})
 	PromptNext   = unsafe.Offsetof(Prompt{}.Next)
 	PromptCont   = unsafe.Offsetof(Prompt{}.Cont)
 	PromptTags   = unsafe.Offsetof(Prompt{}.Tags)
+	PromptTakes  = unsafe.Offsetof(Prompt{}.Takes)
 )
 
 // Points is how many rewind entries the Cache holds per address: a frame
@@ -204,6 +212,7 @@ func NewContext(size int) (*Context, error) {
 		return nil, err
 	}
 	c := &Context{State: s}
+	c.Prompts[0].Takes = ^uint64(0)
 	c.SetLevel(0)
 	c.Truncate(0)
 	return c, nil

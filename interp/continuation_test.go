@@ -256,6 +256,29 @@ func TestNewContinuation(t *testing.T) {
 		require.Equal(t, reflect.Bool, release.Type.Kind())
 		require.LessOrEqual(t, fr.Size(), uintptr(4096), "every field of a frame is within an LDRB's range")
 
+		// A native RESUME pops the prompt it pushed into an inner prompt of
+		// the image, and rewinds it back, with 64-bit LDRs and STRs of its
+		// fp, sp, and cont words, once an LDR of its clause pointer and of
+		// that clause's site word names the RESUME.
+		prompts, _ := typ.FieldByName("prompts")
+		pr := prompts.Type.Elem()
+		for _, name := range []string{"fp", "sp", "cont"} {
+			field, ok := pr.FieldByName(name)
+			require.True(t, ok, name)
+			require.Equal(t, reflect.Int, field.Type.Kind(), name)
+			require.Zero(t, field.Offset%8, "the prompt's %s is 8-aligned", name)
+		}
+		require.LessOrEqual(t, pr.Size(), uintptr(8*4096), "every word of a prompt is within an LDR's range")
+		cl, ok := pr.FieldByName("clause")
+		require.True(t, ok)
+		require.Equal(t, reflect.Pointer, cl.Type.Kind())
+		require.Zero(t, cl.Offset%8, "the prompt's clause is 8-aligned")
+		site, ok := cl.Type.Elem().FieldByName("site")
+		require.True(t, ok)
+		require.Equal(t, reflect.Int, site.Type.Kind())
+		require.Zero(t, site.Offset%8, "the clause's site is 8-aligned")
+		require.Less(t, site.Offset, uintptr(8*4096), "the clause's site is within an LDR's range")
+
 		// A step starts from the state of a fresh walker, 0, or of a
 		// suspended one, 1, and leaves the latter. A map walk's family is 0,
 		// an array walk's 1.

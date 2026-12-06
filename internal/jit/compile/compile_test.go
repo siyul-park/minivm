@@ -186,6 +186,10 @@ func (m *machine) Call(a *asm.Assembler, c compile.Call, s compile.Site) bool {
 		a.Bind(c.Return)
 		a.Bind(c.Resume)
 	}
+	if c.Start {
+		// A Start call reads its handle once the body returns.
+		a.Emit(arm64.USE(s.Reg(c.Target)))
+	}
 	for _, v := range c.Results {
 		a.Emit(arm64.LDI(s.Reg(v), 0)...)
 	}
@@ -1077,6 +1081,60 @@ func TestLower(t *testing.T) {
 				require.Len(t, m.pads, 1)
 				require.Equal(t, point.Pad, m.pads[0].Pad)
 				require.Equal(t, []jit.Entry{{IP: call.Width(), Offset: assembly.Entries[0].Offset}}, assembly.Entries)
+			})
+		}
+	})
+
+	t.Run("pads a RESUME whose body may suspend and enters it past the RESUME under its body's callee", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		other := &types.Tag{Name: "other", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		tests := []struct {
+			name     string
+			suspends uint64
+			owned    bool
+			pads     bool
+		}{
+			{name: "a body that may suspend", suspends: 1, owned: true, pads: true},
+			{name: "a body that never suspends", owned: true},
+			{name: "a handle the state borrows", suspends: 1},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				b := ssa.New("f")
+				entry := b.Block()
+				handle := b.Value(ssa.TypeRef)
+				b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Results: []ssa.Value{handle}})
+				at := state(b, entry, 0, ssa.Operand{Value: handle, Owned: tt.owned})
+				got := b.Value(ssa.TypeI32)
+				b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormResume, Function: 2}, Args: []ssa.Value{handle}, State: at, Results: []ssa.Value{got}})
+				b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
+
+				ib := instr.NewBuilder()
+				taken := ib.Label()
+				ib.Resume([]uint64{1}, taken)
+				ib.Bind(taken)
+				code, err := ib.Assemble()
+				require.NoError(t, err)
+				resume := instr.Instruction(instr.Marshal(code))
+				m := new(machine)
+				caller := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
+				objects := transform.Objects{2: {Function: function(0, 0), Suspends: tt.suspends}}
+				assembly, err := compile.Lower(b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: objects, Tags: []*types.Tag{yield, other}}, Address: 1, Tier: jit.Baseline}, m)
+				require.NoError(t, err)
+				require.Len(t, m.sites, 1)
+				site := m.sites[0]
+				require.Equal(t, uint64(0b10), site.Takes, "the prompt takes the tags of its clauses")
+				if !tt.pads {
+					require.Nil(t, site.Point)
+					require.Empty(t, assembly.Entries)
+					return
+				}
+				require.NotNil(t, site.Point)
+				require.NotNil(t, site.Point.Start, "the point pops and pushes back the call's prompt")
+				require.Equal(t, 2, site.Point.Start.Callee)
+				require.Equal(t, handle, site.Point.Start.Target)
+				require.True(t, site.Point.Owned, "the body root frame owns its function's reference")
+				require.Equal(t, []jit.Entry{{IP: resume.Width(), Offset: assembly.Entries[0].Offset, Callee: 2}}, assembly.Entries)
 			})
 		}
 	})

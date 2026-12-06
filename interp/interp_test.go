@@ -11262,6 +11262,34 @@ func TestWithThreshold(t *testing.T) {
 		await := func(depth int) func(b *instr.Builder) {
 			return func(b *instr.Builder) { b.Emit(instr.CONST_GET, uint64(2+depth)).Emit(instr.CALL) }
 		}
+		// Constant 13 calls its second param, a function, on its first;
+		// 14 yields its param, then, as a nested body resumed past its
+		// suspension, divides by its param less 170 under a handler that
+		// catches the trap.
+		apply := helper([]types.Type{types.TypeI32(), types.TypeAny()}, nil, nil, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.CALL).Emit(instr.RETURN)
+		})
+		throwing := func() *types.Function {
+			b := instr.NewBuilder()
+			from, to, catch := b.Label(), b.Label(), b.Label()
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0)
+			b.Bind(from).Emit(instr.I32_CONST, 100).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 170).Emit(instr.I32_SUB).Emit(instr.I32_DIV_S).Emit(instr.DROP).Emit(instr.RETURN)
+			b.Bind(to).Bind(catch).Emit(instr.DROP).Emit(instr.RETURN)
+			b.Try(from, to, catch, 1)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			return &types.Function{Typ: &types.FunctionType{Params: i32}, Code: instr.Marshal(code), Handlers: b.Handlers()}
+		}()
+		// inner resumes a fresh continuation over constant body with the
+		// yielded value under a prompt that takes only other.
+		inner := func(body uint64) func(b *instr.Builder) {
+			return func(b *instr.Builder) {
+				other, after := b.Label(), b.Label()
+				b.Emit(instr.CONST_GET, body).Emit(instr.CONT_NEW).Resume([]uint64{2}, other).Br(after)
+				b.Bind(other).Emit(instr.DROP).Emit(instr.DROP)
+				b.Bind(after)
+			}
+		}
 
 		tests := []struct {
 			name string
@@ -11280,7 +11308,8 @@ func TestWithThreshold(t *testing.T) {
 			hook      bool
 			automatic bool
 			// exits bounds each exit kind of a steady run, in which every
-			// switch stays native; nil for a body that leaves native code.
+			// switch stays native, past the prepare exits of its image; nil
+			// for a body that leaves native code.
 			exits map[string]float64
 			// exit is an exit kind a run takes, none for a steady body.
 			exit string
@@ -11399,15 +11428,45 @@ func TestWithThreshold(t *testing.T) {
 				exit: "deopt",
 			},
 			{
-				// Inner prompts are not native yet: the suspension crosses
-				// the inner RESUME threaded.
-				name: "a nested generator whose inner body suspends a tag only the outer prompt takes",
+				name:  "a nested generator whose inner body suspends a tag only the outer prompt takes",
+				step:  inner(3),
+				exits: map[string]float64{},
+			},
+			{
+				name: "a nested generator whose inner handle has a second reference",
 				step: func(b *instr.Builder) {
 					other, after := b.Label(), b.Label()
-					b.Emit(instr.CONST_GET, 3).Emit(instr.CONT_NEW).Resume([]uint64{2}, other).Br(after)
+					b.Emit(instr.CONST_GET, 3).Emit(instr.CONT_NEW).Emit(instr.LOCAL_TEE, 2).Resume([]uint64{2}, other).Br(after)
 					b.Bind(other).Emit(instr.DROP).Emit(instr.DROP)
 					b.Bind(after)
 				},
+				exits: map[string]float64{},
+			},
+			{
+				name:  "a nested generator whose inner body traps under its handler once resumed",
+				step:  inner(14),
+				exits: map[string]float64{"deopt": 1},
+			},
+			{
+				name: "a nested generator under a hook",
+				step: inner(3),
+				hook: true,
+			},
+			{
+				name:      "a generator whose helper awaits 3 deep under the automatic policy",
+				step:      await(3),
+				automatic: true,
+				exits:     map[string]float64{},
+			},
+			{
+				name: "a generator whose helper awaits through a closure call",
+				step: func(b *instr.Builder) { b.Emit(instr.CONST_GET, 3).Emit(instr.CLOSURE_NEW).Emit(instr.CALL) },
+				exit: "deopt",
+			},
+			{
+				name: "a generator whose helper awaits through a dynamic call",
+				step: func(b *instr.Builder) { b.Emit(instr.CONST_GET, 3).Emit(instr.CONST_GET, 13).Emit(instr.CALL) },
+				exit: "deopt",
 			},
 			{
 				name: "a generator whose helper suspends under a host call",
@@ -11478,7 +11537,7 @@ func TestWithThreshold(t *testing.T) {
 				code, err = b.Assemble()
 				require.NoError(t, err)
 				handle := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
-				constants := slices.Concat([]types.Value{body, nest, nested}, awaits, []types.Value{answer, borrow, wide, types.String("x"), hosted, invoke})
+				constants := slices.Concat([]types.Value{body, nest, nested}, awaits, []types.Value{answer, borrow, wide, types.String("x"), hosted, invoke, apply, throwing})
 				prog := program.New(code, program.WithConstants(constants...), program.WithLocals(types.TypeI32(), types.TypeI32(), handle),
 					program.WithTags(yield, ask, other), program.WithTypes(types.NewArrayType(types.TypeI32())))
 				require.NoError(t, program.Verify(prog))
@@ -11534,6 +11593,13 @@ func TestWithThreshold(t *testing.T) {
 					if tt.exits == nil {
 						return runs == 3
 					}
+					// Each run's continuation is fresh, so a native suspension
+					// prepares its image once, unless an asking driver's first
+					// RESUME, threaded ahead of its loop, captured it first: a
+					// run with none switched threaded.
+					if !tt.ask && after["suspend"] == exits["suspend"] {
+						return false
+					}
 					for _, kind := range []string{"deopt", "call"} {
 						if after[kind]-exits[kind] != tt.exits[kind] {
 							return false
@@ -11546,6 +11612,94 @@ func TestWithThreshold(t *testing.T) {
 				}
 			})
 		}
+	})
+
+	t.Run("resumes threaded the inner prompts of an image native code captured", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const n, k = 64, 16
+		gen := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		other := &types.Tag{Name: "other", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		// Constant 1 yields its param, then suspends it with other;
+		// constant 0, the outer body, resumes a fresh continuation over it
+		// with 3i+1 for i in [0, n) under a prompt that takes only other,
+		// which drops it, so each yield crosses that prompt and each other
+		// stops there, and returns n.
+		b := instr.NewBuilder()
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 1).Emit(instr.RETURN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		inner := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
+		b = instr.NewBuilder()
+		loop, done, taken, after := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.I32_MUL).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD)
+		b.Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Resume([]uint64{1}, taken).Br(after)
+		b.Bind(taken).Emit(instr.DROP).Emit(instr.DROP)
+		b.Bind(after).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		code, err = b.Assemble()
+		require.NoError(t, err)
+		body := &types.Function{Typ: gen, Locals: []types.Type{types.TypeI32()}, Code: instr.Marshal(code)}
+
+		// Constant 2, the driver, sums the first k values the body yields
+		// and returns the sum and the suspended handle; the module calls it.
+		b = instr.NewBuilder()
+		first, got, stop := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
+		b.Bind(first).Resume([]uint64{0}, got).Emit(instr.UNREACHABLE)
+		b.Bind(got).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_TEE, 1).Emit(instr.I32_CONST, k).Emit(instr.I32_EQ).BrIf(stop)
+		b.Br(first)
+		b.Bind(stop).Emit(instr.LOCAL_GET, 0).Emit(instr.SWAP).Emit(instr.RETURN)
+		code, err = b.Assemble()
+		require.NoError(t, err)
+		drive := &types.Function{
+			Typ:    &types.FunctionType{Returns: []types.Type{types.TypeI32(), types.NewContinuationType(gen)}},
+			Locals: []types.Type{types.TypeI32(), types.TypeI32()},
+			Code:   instr.Marshal(code),
+		}
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
+			program.WithConstants(body, inner, drive), program.WithTags(yield, other))
+		require.NoError(t, program.Verify(prog))
+
+		want := 0
+		for i := range n {
+			want += 3*i + 1
+		}
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		base := liveOf(vm)
+		poll(t, func() bool {
+			entries, exits := nativeEntries(profiler), exitsOf(profiler)
+			require.NoError(t, vm.Run(context.Background()))
+			handle, err := vm.PopBoxed()
+			require.NoError(t, err)
+			sum, err := vm.Pop()
+			require.NoError(t, err)
+			// Go resumes the rest threaded, from the host root prompt.
+			total := int(sum.(types.I32))
+			for {
+				values, tag, err := vm.Resume(context.Background(), handle)
+				require.NoError(t, err)
+				if tag == nil {
+					require.Equal(t, []types.Boxed{types.BoxI32(n)}, values, "the body returns once every inner body returned")
+					break
+				}
+				require.Equal(t, yield, tag)
+				total += int(values[0].I32())
+				handle = values[1]
+			}
+			require.Equal(t, want, total, "every value the inner bodies yield reaches a resumer once")
+			vm.Reset()
+			vm.Flush()
+			require.Equal(t, base, liveOf(vm), "the inner continuations and their prompts' references are released")
+			// The run's continuation is fresh, so a native capture prepared
+			// its image once; the Go resumes run threaded.
+			after := exitsOf(profiler)
+			return nativeEntries(profiler) != entries && after["deopt"] == exits["deopt"] && after["call"] == exits["call"] && after["suspend"] != exits["suspend"]
+		})
 	})
 
 	t.Run("deopts a native walker step over a cursor of another family", func(t *testing.T) {

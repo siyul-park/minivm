@@ -183,7 +183,7 @@ done:
 
 With several tasks the run queue holds continuations as `any`; the scheduler casts one back (`ref.cast`) before each `RESUME`, and `parked` appends the suspended continuation to the queue instead of branching back. A queue slot is a second reference, so each suspension allocates a new handle; that is correct, only slower than the operand-stack loop.
 
-On ARM64 a suspension switches natively when it reaches its `RESUME` through constant calls of plain functions (a task's `await` helper included) and the handle has one reference, as in the operand-stack loop. A queue slot's second reference, a closure or generic call on the way, or an inner `RESUME` that does not take the tag runs the suspension threaded (`jit-internals.md`, Limits).
+On ARM64 a suspension switches natively when it reaches its `RESUME` through constant calls of plain functions (a task's `await` helper included) and inner `RESUME`s whose clauses do not take its tag (a deep handler), and the handle has one reference, as in the operand-stack loop. A queue slot's second reference or a closure or generic call on the way runs the suspension threaded (`jit-internals.md`, Limits).
 
 A tag nobody handles traps `ErrUnhandledTag`, as does a suspension that would cross a host function; a front end that wants a default service installs the outermost `RESUME` with every tag it uses.
 
