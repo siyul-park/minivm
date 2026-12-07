@@ -16,13 +16,13 @@ func (r *Runtime) Run(ctx context.Context) (types.Value, error)
 | Outcome | `Run` returns |
 |---|---|
 | the root scope fails | its first error |
-| the root task returns | its value, detached as `Interpreter.Pop` detaches |
+| the root task returns | its value, detached as `Interpreter.Pop` detaches: a Go value that stays valid after `Run` returns and the pool reuses the interpreter |
 | the root task raises | the exception as an error; `interp.ErrorCode` reports its code |
-| `ctx` ends | `ctx.Err()`; the guest stops without running `finally` bodies, as for `Interpreter.Run` |
+| `ctx` ends | `ctx.Err()`, checked before each resume, so tasks that only yield stop too; the guest stops without running `finally` bodies, as for `Interpreter.Run` |
 
 One goroutine owns a `Run`: every task runs on it, one at a time, and a task runs until it suspends, returns, or raises. `Run` returns when every task has ended. A suspension whose tag the scheduler does not serve raises `interp.ErrUnhandledTag` at that suspension, so `finally` bodies run and an exception no handler catches ends the task.
 
-The scheduler is found through the context of the running call, so `Spawn` and `Cancel` outside a `Run`, and inside a nested host call that does not derive its context from `Interpreter.Context`, return `interp.ErrUnhandledTag`. A task tag suspended inside a nested `Invoke` has no prompt to reach and traps with the same error.
+The scheduler is found through the context of the running call, so `Spawn`, `Cancel`, and `Blocking` functions called outside a `Run`, in the top-level code of a `Run` (it runs before the scheduler starts), and inside a nested host call that does not derive its context from `Interpreter.Context`, return `interp.ErrUnhandledTag`. A task tag suspended inside a nested `Invoke` has no prompt to reach and traps with the same error.
 
 ## Services
 
@@ -103,6 +103,7 @@ func Blocking(typ *types.FunctionType, fn func(ctx context.Context, params []typ
 | values | the scheduler goroutine converts each parameter to an immutable Go value (a wide `i64` and a `string` included) before `fn` starts, and each result to a VM value after it returns; `fn` shares no memory with the heap |
 | context | `fn`'s context ends when its task is cancelled or the `Run` ends; `fn` `MUST` return when it ends |
 | error | `fn`'s error is raised in the guest with `interp.ErrorCode(err)` as its code |
+| interpreter | `fn` `MUST NOT` hold the `Interpreter` or any VM value |
 
 `Run` returns only after every `fn` has returned. Other tasks run while `fn` blocks, and a `Run` with a running `fn` is never a deadlock.
 
@@ -126,7 +127,9 @@ A `finally` body therefore runs to its end as long as it does not wait on unfini
 
 ## Deadlock
 
-When no task is ready and none is sleeping while the root scope has live tasks, they wait on each other. `Run` records `ErrDeadlock` as the root scope's first error and cancels the scope, so each waiting task raises `Cancelled` and runs its `finally` bodies.
+When no task is ready, no timer is pending, and no `Blocking` function is running while the root scope has live tasks, they wait on each other. `Run` records `ErrDeadlock` as the root scope's first error and cancels the scope, so each waiting task raises `Cancelled` and runs its `finally` bodies.
+
+Any pending timer suppresses detection until it fires, a scope deadline included: a deadlock inside a scope with a one-hour deadline is found when the deadline passes. A running `Blocking` function suppresses it until the function returns. A second deadlock after the cancellation, which means a task waits again in a `finally` body, stops `Run` with `ErrDeadlock` without running the remaining `finally` bodies.
 
 ## Errors
 
@@ -149,11 +152,11 @@ Guest code filters on `error.code`; Go code on `interp.ErrorCode(err)`. Codes `1
 | ready queue, timers, scopes, tasks | the goroutine that runs `Run` |
 | a task's continuation | the task, released when it ends |
 | a task's future | the task until it ends, then its holders |
-| a parked task's reference to a future or channel | the task, released when it wakes |
+| a parked task's reference to a future or channel | the scheduler, released when the task wakes |
 | a Blocking function's goroutine | the scheduler: joined before `Run` returns |
-| a parked sender's value | the channel, released when the receiver takes it or the sender is cancelled |
+| a parked sender's value | the scheduler, released when a receiver takes it, the sender is cancelled, or the channel closes |
 
-The scheduler holds references that `Refs` does not report; `memory-model.md` owns how the collector counts them.
+The scheduler owns every reference above, and `Refs` of a future or channel does not report them; the collector counts them as external roots (`memory-model.md`). A hard abort, when `ctx` ends or a second deadlock stops `Run`, releases none of them: `Pool.Put` resets the interpreter and reclaims them with the heap.
 
 ## Related
 

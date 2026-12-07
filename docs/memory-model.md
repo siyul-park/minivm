@@ -165,7 +165,7 @@ Constants load through one path at construction and at `Reset`. A constant `Arra
 
 Host-backed views (`HostArray`, `HostStruct`, `HostMap`) are the exception: they address Go memory and are not cloned, so a host view used as a constant stays shared with the host and with other interpreters, and `Reset` `MUST NOT` be expected to restore what writes through it changed.
 
-Host refs use the same retain/release model. Host values `MUST NOT` implicitly own VM refs; a value returned by `Marshal` owns the refs it holds until the VM takes it. A host value that is `types.Traceable` owns exactly the refs its `Refs` reports. A scheduler, such as `task`, also owns refs `Refs` does not report, for example a parked task's continuation; the collector counts them as external roots and the scheduler releases each when it wakes the task. Per-API ownership belongs to `host-integration.md`.
+Host refs use the same retain/release model. Host values `MUST NOT` implicitly own VM refs; a value returned by `Marshal` owns the refs it holds until the VM takes it. A host value that is `types.Traceable` owns exactly the refs its `Refs` reports. A scheduler, such as `task`, also owns refs `Refs` does not report, for example a parked task's continuation; the collector counts them as external roots. `tasks.md` Ownership owns who releases each. Per-API ownership belongs to `host-integration.md`.
 
 ## Related
 

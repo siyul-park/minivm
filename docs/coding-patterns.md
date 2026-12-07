@@ -118,7 +118,6 @@ Concurrency rules prevent races and leaks by making shared state and shutdown ow
 - Long-lived goroutines MUST have an explicit shutdown path.
 - Blocking, I/O, and process-boundary operations MUST take context first.
 - Request contexts MUST NOT be stored in long-lived objects.
-- A goroutine that works for a VM `MUST` share no VM state with it: values cross the boundary immutable, and the owner goroutine joins it before the owner returns.
 
 ## Errors
 

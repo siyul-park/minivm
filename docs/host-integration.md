@@ -118,7 +118,7 @@ A suspension propagates past a `RESUME` without a clause for its tag, as for a g
 
 ## Blocking Work
 
-`task.Blocking` wraps a Go function as a `HostFunction` that a guest task awaits without stopping other tasks (`tasks.md`). It copies no VM state: parameters and results cross as immutable Go values, so the function `MUST NOT` hold the `Interpreter`.
+`task.Blocking` wraps a Go function as a `HostFunction` that a guest task awaits without stopping other tasks; `tasks.md` Blocking owns its contract.
 
 ## Guest Calls
 

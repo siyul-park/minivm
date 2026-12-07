@@ -246,7 +246,7 @@ Lower `async def f(...)` to a function that returns `any`, and start it as a tas
 | `async with timeout(d):` | a closure over the body returning `any`, `const.get closure; cont.new; i64.const ns; suspend task.scope`; `Timeout` is raised after the body when `d` passed first |
 | `async with` task group | the same with deadline `0`; tasks the body spawns end before the block continues |
 
-A source `finally` around an `await` or `sleep` lowers as in `guides/lower-exceptions.md`. A task cancelled while it waits has `Cancelled` raised at that wait, and `finally` bodies run; every later wait of a cancelled task raises again, so a `finally` that must wait does not.
+A source `finally` around an `await` or `sleep` lowers as in `guides/lower-exceptions.md`. A cancelled task raises `Cancelled` at its waits (`tasks.md` Cancellation), so a `finally` that must wait does not.
 
 A task that ends in a loop with no wait never lets another task run. Lower a loop that can run long with a `sleep(0)` per iteration.
 
