@@ -145,7 +145,7 @@ func TestParse(t *testing.T) {
 	})
 
 	t.Run("named struct field colon is not an index prefix", func(t *testing.T) {
-		// parseTypes strips the "NNNN:" index Format writes. A struct field
+		// parseIndexed strips the "NNNN:" index Format writes. A struct field
 		// name also carries a colon, so a hand-written line without an index
 		// must not lose everything up to it.
 		src := "\n.types\nstruct {value: i64; left: any}\n.code\n\tnop\n"

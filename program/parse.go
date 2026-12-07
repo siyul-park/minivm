@@ -210,25 +210,25 @@ func parseSection(prog *Program, section string, lineStart int, lines []string) 
 		}
 		prog.Code = instr.Marshal(code)
 	case ".locals":
-		prog.Locals, err = parseTypes(lines)
+		prog.Locals, err = parseIndexed(lines, types.Parse)
 	case ".globals":
-		prog.Globals, err = parseTypes(lines)
+		prog.Globals, err = parseIndexed(lines, types.Parse)
 	case ".constants":
 		prog.Constants, err = parseConstants(lines)
 	case ".types":
-		prog.Types, err = parseTypes(lines)
+		prog.Types, err = parseIndexed(lines, types.Parse)
 	case ".tags":
-		prog.Tags, err = parseTags(lines)
+		prog.Tags, err = parseIndexed(lines, parseTag)
 	case ".handlers":
-		prog.Handlers, err = parseHandlers(lines)
+		prog.Handlers, err = parseIndexed(lines, parseHandler)
 	case ".positions":
-		prog.Positions, err = parsePositions(lines)
+		prog.Positions, err = parseIndexed(lines, instr.ParsePosition)
 	case ".imports":
-		prog.Imports, err = parseSymbols(lines)
+		prog.Imports, err = parseIndexed(lines, parseSymbol)
 	case ".exports":
-		prog.Exports, err = parseSymbols(lines)
+		prog.Exports, err = parseIndexed(lines, parseSymbol)
 	case ".origins":
-		prog.Origins, err = parseOrigins(lines)
+		prog.Origins, err = parseIndexed(lines, parseOrigin)
 	default:
 		return fmt.Errorf("line %d: unknown section %s", lineStart, section)
 	}
@@ -236,6 +236,119 @@ func parseSection(prog *Program, section string, lineStart int, lines []string) 
 		return fmt.Errorf("%s (line %d): %w", section, lineStart, err)
 	}
 	return nil
+}
+
+// parseIndexed reads one entry per non-blank line of a section, after the index
+// prefix writeIndexed puts there.
+func parseIndexed[T any](lines []string, parse func(string) (T, error)) ([]T, error) {
+	var result []T
+	for _, line := range lines {
+		trimmed := stripIndexPrefix(strings.TrimSpace(line))
+		if trimmed == "" {
+			continue
+		}
+		v, err := parse(trimmed)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, v)
+	}
+	return result, nil
+}
+
+// parseTag reads "<name> <functype>"; the name is optional.
+func parseTag(line string) (*types.Tag, error) {
+	name := ""
+	if !strings.HasPrefix(line, "func(") {
+		name, line, _ = strings.Cut(line, " ")
+	}
+	t, err := types.Parse(line)
+	if err != nil {
+		return nil, err
+	}
+	fn, ok := t.(*types.FunctionType)
+	if !ok {
+		return nil, fmt.Errorf("tag type must be a func type: %q", line)
+	}
+	return &types.Tag{Name: name, Type: fn}, nil
+}
+
+// parseSymbol reads "<space> <index> <name>"; the name is the rest of the line
+// and may hold spaces.
+func parseSymbol(line string) (Symbol, error) {
+	fields := strings.SplitN(line, " ", 3)
+	if len(fields) < 3 {
+		return Symbol{}, fmt.Errorf("invalid symbol %q (expected <space> <index> <name>)", line)
+	}
+	var sym Symbol
+	for space := instr.SpaceConst; space <= instr.SpaceUpval; space++ {
+		if space.String() == fields[0] {
+			sym.Space = space
+		}
+	}
+	if sym.Space == 0 {
+		return Symbol{}, fmt.Errorf("unknown symbol space %q", fields[0])
+	}
+	index, err := strconv.Atoi(fields[1])
+	if err != nil || index < 0 {
+		return Symbol{}, fmt.Errorf("invalid symbol index %q", fields[1])
+	}
+	sym.Index, sym.Name = index, fields[2]
+	return sym, nil
+}
+
+// parseOrigin reads "constants=N globals=N tags=N".
+func parseOrigin(line string) (Origin, error) {
+	var o Origin
+	for _, f := range strings.Fields(line) {
+		key, val, ok := strings.Cut(f, "=")
+		if !ok {
+			return Origin{}, fmt.Errorf("invalid origin field %q (expected key=value)", f)
+		}
+		v, err := strconv.Atoi(val)
+		if err != nil || v < 0 {
+			return Origin{}, fmt.Errorf("invalid origin value %q", val)
+		}
+		switch key {
+		case "constants":
+			o.Constants = v
+		case "globals":
+			o.Globals = v
+		case "tags":
+			o.Tags = v
+		default:
+			return Origin{}, fmt.Errorf("unknown origin field %q", key)
+		}
+	}
+	return o, nil
+}
+
+// parseHandler reads "start=N end=N catch=N depth=N".
+func parseHandler(line string) (instr.Handler, error) {
+	var h instr.Handler
+	for _, f := range strings.Fields(line) {
+		key, val, ok := strings.Cut(f, "=")
+		if !ok {
+			return instr.Handler{}, fmt.Errorf("invalid handler field %q (expected key=value)", f)
+		}
+		v, err := strconv.Atoi(val)
+		if err != nil {
+			return instr.Handler{}, fmt.Errorf("invalid handler value %q: %w", val, err)
+		}
+		switch key {
+		case "start":
+			h.Start = v
+		case "end":
+			h.End = v
+		case "catch":
+			h.Catch = v
+		case "depth":
+			h.Depth = v
+		default:
+			return instr.Handler{}, fmt.Errorf("unknown handler field %q", key)
+		}
+	}
+	return h, nil
 }
 
 func legacy(text string) (*Program, error) {
@@ -339,51 +452,6 @@ func scanError(err error, line int) error {
 	return fmt.Errorf("line %d: %w", line, err)
 }
 
-func parseTypes(lines []string) ([]types.Type, error) {
-	var result []types.Type
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		trimmed = stripIndexPrefix(trimmed)
-		if trimmed == "" {
-			continue
-		}
-		t, err := types.Parse(trimmed)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, t)
-	}
-	return result, nil
-}
-
-// parseTags reads "<name> <functype>" entries; the name is optional.
-func parseTags(lines []string) ([]*types.Tag, error) {
-	var tags []*types.Tag
-	for _, line := range lines {
-		trimmed := stripIndexPrefix(strings.TrimSpace(line))
-		if trimmed == "" {
-			continue
-		}
-		name := ""
-		if !strings.HasPrefix(trimmed, "func(") {
-			name, trimmed, _ = strings.Cut(trimmed, " ")
-		}
-		t, err := types.Parse(trimmed)
-		if err != nil {
-			return nil, err
-		}
-		fn, ok := t.(*types.FunctionType)
-		if !ok {
-			return nil, fmt.Errorf("tag type must be a func type: %q", trimmed)
-		}
-		tags = append(tags, &types.Tag{Name: name, Type: fn})
-	}
-	return tags, nil
-}
-
 func parseConstants(lines []string) ([]types.Value, error) {
 	var entries [][]string
 	var current []string
@@ -433,127 +501,6 @@ func parseConstants(lines []string) ([]types.Value, error) {
 		}
 	}
 	return result, nil
-}
-
-// parseSymbols reads "<space> <index> <name>" entries; the name is the rest of
-// the line and may hold spaces.
-func parseSymbols(lines []string) ([]Symbol, error) {
-	var symbols []Symbol
-	for _, line := range lines {
-		trimmed := stripIndexPrefix(strings.TrimSpace(line))
-		if trimmed == "" {
-			continue
-		}
-		fields := strings.SplitN(trimmed, " ", 3)
-		if len(fields) < 3 {
-			return nil, fmt.Errorf("invalid symbol %q (expected <space> <index> <name>)", trimmed)
-		}
-		var sym Symbol
-		for space := instr.SpaceConst; space <= instr.SpaceUpval; space++ {
-			if space.String() == fields[0] {
-				sym.Space = space
-			}
-		}
-		if sym.Space == 0 {
-			return nil, fmt.Errorf("unknown symbol space %q", fields[0])
-		}
-		index, err := strconv.Atoi(fields[1])
-		if err != nil || index < 0 {
-			return nil, fmt.Errorf("invalid symbol index %q", fields[1])
-		}
-		sym.Index, sym.Name = index, fields[2]
-		symbols = append(symbols, sym)
-	}
-	return symbols, nil
-}
-
-func parseOrigins(lines []string) ([]Origin, error) {
-	var origins []Origin
-	for _, line := range lines {
-		trimmed := stripIndexPrefix(strings.TrimSpace(line))
-		if trimmed == "" {
-			continue
-		}
-		var o Origin
-		for _, f := range strings.Fields(trimmed) {
-			key, val, ok := strings.Cut(f, "=")
-			if !ok {
-				return nil, fmt.Errorf("invalid origin field %q (expected key=value)", f)
-			}
-			v, err := strconv.Atoi(val)
-			if err != nil || v < 0 {
-				return nil, fmt.Errorf("invalid origin value %q", val)
-			}
-			switch key {
-			case "constants":
-				o.Constants = v
-			case "globals":
-				o.Globals = v
-			case "tags":
-				o.Tags = v
-			default:
-				return nil, fmt.Errorf("unknown origin field %q", key)
-			}
-		}
-		origins = append(origins, o)
-	}
-	return origins, nil
-}
-
-func parseHandlers(lines []string) ([]instr.Handler, error) {
-	var handlers []instr.Handler
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		trimmed = stripIndexPrefix(trimmed)
-		if trimmed == "" {
-			continue
-		}
-
-		var h instr.Handler
-		for _, f := range strings.Fields(trimmed) {
-			key, val, ok := strings.Cut(f, "=")
-			if !ok {
-				return nil, fmt.Errorf("invalid handler field %q (expected key=value)", f)
-			}
-			v, err := strconv.Atoi(val)
-			if err != nil {
-				return nil, fmt.Errorf("invalid handler value %q: %w", val, err)
-			}
-			switch key {
-			case "start":
-				h.Start = v
-			case "end":
-				h.End = v
-			case "catch":
-				h.Catch = v
-			case "depth":
-				h.Depth = v
-			default:
-				return nil, fmt.Errorf("unknown handler field %q", key)
-			}
-		}
-		handlers = append(handlers, h)
-	}
-	return handlers, nil
-}
-
-func parsePositions(lines []string) ([]instr.Position, error) {
-	var positions []instr.Position
-	for _, line := range lines {
-		trimmed := stripIndexPrefix(strings.TrimSpace(line))
-		if trimmed == "" {
-			continue
-		}
-		p, err := instr.ParsePosition(trimmed)
-		if err != nil {
-			return nil, err
-		}
-		positions = append(positions, p)
-	}
-	return positions, nil
 }
 
 func parseLiteral(s string) (types.Value, error) {
