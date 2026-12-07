@@ -5,6 +5,7 @@ package task
 import (
 	"container/heap"
 	"context"
+	"errors"
 	"time"
 
 	"github.com/siyul-park/minivm/interp"
@@ -193,6 +194,10 @@ func (s *sched) step(w wake) {
 			w, ok = sleep(s, t, values[:n])
 		case Scope:
 			w, ok = open(s, t, values[:n])
+		case Send:
+			w, ok = send(s, t, values[:n])
+		case Recv:
+			w, ok = recv(s, t, values[:n])
 		default:
 			for _, value := range values[:n] {
 				s.vm.Heap().Release(value)
@@ -224,6 +229,7 @@ func (s *sched) fail(t *task, err error) {
 		s.fault = s.ctx.Err()
 		return
 	}
+	s.reclaim(err)
 	sc := t.scope
 	if interp.ErrorCode(err) != Cancelled && sc.err == nil {
 		sc.err = err
@@ -236,6 +242,23 @@ func (s *sched) fail(t *task, err error) {
 		sc.exc = err
 	}
 	s.exit(t)
+}
+
+// reclaim releases the heap slot of the exception err carries. The interpreter
+// leaves the reference an uncaught exception held until Reset, which would
+// exhaust a heap bounded by WithHeapLimit under many failures or cancellations.
+func (s *sched) reclaim(err error) {
+	var exc *types.Error
+	if !errors.As(err, &exc) {
+		return
+	}
+	h := s.vm.Heap()
+	for addr := 1; addr < s.vm.HeapLen(); addr++ {
+		if h.Alive(addr) && h.At(addr) == types.Value(exc) {
+			h.Release(types.BoxRef(addr))
+			return
+		}
+	}
 }
 
 // cancelScope cancels every task of sc, in spawn order.
@@ -273,6 +296,10 @@ func (s *sched) unpark(t *task) {
 	t.wait = wait{}
 	if f := w.fut; f != nil {
 		f.remove(t)
+		s.vm.Heap().Release(w.ref)
+	}
+	if ch := w.ch; ch != nil {
+		ch.remove(s, t)
 		s.vm.Heap().Release(w.ref)
 	}
 	if w.timer != nil {

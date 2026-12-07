@@ -166,6 +166,27 @@ func TestCancel(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []int32{1, 2}, marks, "a finished future is awaited even when cancelled")
 	})
+
+	t.Run("releases the exception of a cancelled task", func(t *testing.T) {
+		sleeper := fn(t, func(b *instr.Builder) {
+			sleep(b, hour)
+			b.Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
+		})
+		root := fn(t, func(b *instr.Builder) {
+			loop, done := b.Label(), b.Label()
+			b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 10000).Emit(instr.I32_GE_S).BrIf(done)
+			spawn(b, cChild)
+			b.Emit(instr.GLOBAL_SET, 0)
+			sleep(b, 0)
+			b.Emit(instr.GLOBAL_GET, 0).Emit(instr.CONST_GET, cCancel).Emit(instr.CALL)
+			sleep(b, 0)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+			b.Bind(done).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		}, types.TypeI32())
+
+		_, _, err := play(t, context.Background(), []interp.Option{interp.WithHeapLimit(256)}, root, sleeper)
+		require.NoError(t, err)
+	})
 }
 
 func TestProgram(t *testing.T) {
@@ -213,6 +234,6 @@ func TestProgram(t *testing.T) {
 		for _, sym := range task.Program().Exports {
 			names = append(names, sym.Name)
 		}
-		require.ElementsMatch(t, []string{"task.spawn", "task.cancel", "task.await", "task.sleep", "task.scope"}, names)
+		require.ElementsMatch(t, []string{"task.spawn", "task.cancel", "task.channel", "task.close", "task.await", "task.sleep", "task.scope", "task.send", "task.recv"}, names)
 	})
 }

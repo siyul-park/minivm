@@ -26,16 +26,18 @@ type task struct {
 type wait struct {
 	fut   *future
 	timer *timer
+	ch    *channel
 	ref   types.Boxed
 	// join is the scope the opener waits for; cancellation does not wake it.
 	join *scope
 }
 
-// Cancelled and Timeout are the codes of the exceptions the runtime raises. The
+// Cancelled, Timeout, and Closed are the codes of the exceptions the runtime raises. The
 // codes below types.ErrorCodeUserBase are the runtime library's.
 const (
 	Cancelled types.ErrorCode = 1
 	Timeout   types.ErrorCode = 2
+	Closed    types.ErrorCode = 3
 )
 
 // ErrDeadlock is the first error of a Run whose live tasks all wait on each
@@ -62,11 +64,13 @@ var body = types.NewContinuationType(&types.FunctionType{Returns: []types.Type{t
 var messages = map[types.ErrorCode]string{
 	Cancelled: "task cancelled",
 	Timeout:   "task timeout",
+	Closed:    "channel closed",
 }
 
-// Program returns a program without code that exports the library: task.spawn
-// and task.cancel as constants, task.await, task.sleep, and task.scope as tags, for
-// program.Link.
+// Program returns a program without code that exports the library, for
+// program.Link: task.spawn, task.cancel, task.channel, and task.close as
+// constants; task.await, task.sleep, task.scope, task.send, and task.recv as
+// tags.
 func Program() *program.Program {
 	b := program.NewBuilder()
 	b.Export("task.spawn", instr.SpaceConst, b.Const(Spawn))
@@ -74,6 +78,10 @@ func Program() *program.Program {
 	b.Export("task.await", instr.SpaceTag, b.Tag(Await))
 	b.Export("task.sleep", instr.SpaceTag, b.Tag(Sleep))
 	b.Export("task.scope", instr.SpaceTag, b.Tag(Scope))
+	b.Export("task.channel", instr.SpaceConst, b.Const(Channel))
+	b.Export("task.close", instr.SpaceConst, b.Const(Close))
+	b.Export("task.send", instr.SpaceTag, b.Tag(Send))
+	b.Export("task.recv", instr.SpaceTag, b.Tag(Recv))
 	return b.MustBuild()
 }
 

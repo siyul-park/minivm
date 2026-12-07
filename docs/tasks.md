@@ -34,6 +34,10 @@ Guest code reaches the runtime through the constants and tags `task.Program` exp
 | `task.await` | tag | `func(any) -> any` | resumes with a done future's value, raises its error, or parks until it is done |
 | `task.cancel` | constant | `func(any) -> ()` | cancels the future's task |
 | `task.sleep` | tag | `func(i64) -> ()` | parks for a duration in nanoseconds; `0` or less yields |
+| `task.channel` | constant | `func(i32) -> any` | returns a channel of the given capacity; a negative capacity is `interp.ErrIndexOutOfRange`; needs no scheduler |
+| `task.close` | constant | `func(any) -> ()` | closes the channel |
+| `task.send` | tag | `func(any, any) -> ()` | gives the channel a value |
+| `task.recv` | tag | `func(any) -> (any, i1)` | takes a value from the channel |
 | `task.scope` | tag | `func(cont[func() -> any], i64) -> any` | opens a scope with the continuation as its first task and a deadline in nanoseconds; parks until the scope joins |
 
 A future and a channel are `any` to the guest, so a program imports each service with a type it can write in `.mvm` text. `await` of a value that is not a future raises `interp.ErrTypeMismatch`.
@@ -69,6 +73,20 @@ The opener receives a new exception with the code and message of the one that en
 
 Timers fire in deadline order, and ties in creation order, so the order of events follows the deadlines. The clock decides only when they happen.
 
+## Channels
+
+A channel carries values between tasks in order. Its capacity is the number of values it buffers; a capacity of `0` hands each value from a sender to a receiver directly.
+
+| Operation | Without waiting when | Otherwise |
+|---|---|---|
+| `send` | the channel is closed (raises `Closed`), a receiver is parked, or the buffer has room | the sender parks |
+| `recv` | the buffer holds a value, a sender is parked, or the channel is closed and empty (`(null, false)`) | the receiver parks |
+| `close` | always | |
+
+A receive that empties a full buffer moves the first parked sender's value into it and makes that sender ready. `close` is idempotent: parked receivers resume with `(null, false)`, parked senders raise `Closed`, and the buffered values stay to be received, so a closed channel drains before it reports `(null, false)`.
+
+The verifier accepts only a reference for an `any` parameter of a tag, so a scalar reaches `send` through an `any`-typed local or global.
+
 ## Cancellation
 
 Cancelling a task marks it cancelled. Cancellation is level-triggered: a cancelled task, or a task of a cancelled scope, raises `Cancelled` at every operation that would make it wait, and never again parks. An operation that completes without waiting completes even when cancelled.
@@ -78,8 +96,10 @@ Cancelling a task marks it cancelled. Cancellation is level-triggered: a cancell
 | `await` | the future is not done |
 | `sleep` | always, a duration of `0` included |
 | `scope` | always |
+| `send` | the channel is open, no receiver is parked, and the buffer is full |
+| `recv` | the buffer is empty, no sender is parked, and the channel is open |
 
-`spawn` and `cancel` never wait. `spawn` into a cancelled scope returns a future that has failed with `Cancelled` and starts nothing. A cancelled task that is already parked is woken at once with `Cancelled`; one that is ready or running raises at its next wait. `Cancelled` is not a failure: it is never a scope's first error.
+`spawn`, `cancel`, `channel`, and `close` never wait. `spawn` into a cancelled scope returns a future that has failed with `Cancelled` and starts nothing. A cancelled task that is already parked is woken at once with `Cancelled`; one that is ready or running raises at its next wait. `Cancelled` is not a failure: it is never a scope's first error.
 
 A `finally` body therefore runs to its end as long as it does not wait on unfinished work: starting, cancelling, and awaiting finished work complete.
 
@@ -93,6 +113,7 @@ When no task is ready and none is sleeping while the root scope has live tasks, 
 |---|---|---|---|
 | `1` | `Cancelled` | `task cancelled` | by a wait of a cancelled task |
 | `2` | `Timeout` | `task timeout` | at the opener of a scope whose deadline passed before its first task returned |
+| `3` | `Closed` | `channel closed` | by a send on a closed channel, or to a sender parked on a channel that closes |
 
 Guest code filters on `error.code`; Go code on `interp.ErrorCode(err)`. Codes `1` to `3` belong to this package.
 
@@ -107,7 +128,9 @@ Guest code filters on `error.code`; Go code on `interp.ErrorCode(err)`. Codes `1
 | ready queue, timers, scopes, tasks | the goroutine that runs `Run` |
 | a task's continuation | the task, released when it ends |
 | a task's future | the task until it ends, then its holders |
-| a parked task's reference to a future | the task, released when it wakes |
+| a parked task's reference to a future or channel | the task, released when it wakes |
+| a parked sender's value | the channel, released when the receiver takes it or the sender is cancelled |
+| an uncaught exception's heap slot | the scheduler, released when the task ends; the interpreter otherwise keeps it until `Reset` |
 
 The scheduler holds references that `Refs` does not report; `memory-model.md` owns how the collector counts them.
 

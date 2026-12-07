@@ -19,6 +19,8 @@ const (
 	cMark
 	cSpawn
 	cCancel
+	cChannel
+	cClose
 	cChild // the first function after the root
 )
 
@@ -26,6 +28,8 @@ const (
 	tAwait = iota
 	tSleep
 	tScope
+	tSend
+	tRecv
 )
 
 // fn assembles a func() -> any from emit; locals are its local slots.
@@ -51,6 +55,23 @@ func spawn(b *instr.Builder, child int) {
 // scoped emits a scope over constant child with a deadline of ns, leaving its result.
 func scoped(b *instr.Builder, child int, ns int64) {
 	b.Emit(instr.CONST_GET, uint64(child)).Emit(instr.CONT_NEW).Emit(instr.I64_CONST, uint64(ns)).Emit(instr.SUSPEND, tScope)
+}
+
+// boxed emits the i32 v as an any.
+func boxed(b *instr.Builder, v int32) {
+	b.Emit(instr.I32_CONST, uint64(uint32(v))).Emit(instr.GLOBAL_SET, 3).Emit(instr.GLOBAL_GET, 3)
+}
+
+// recvMark emits a receive from the channel in global g that records the value
+// it gets, or -1 when the channel is closed and empty.
+func recvMark(b *instr.Builder, g uint64) {
+	got, end := b.Label(), b.Label()
+	b.Emit(instr.GLOBAL_GET, g).Emit(instr.SUSPEND, tRecv).BrIf(got)
+	b.Emit(instr.DROP)
+	mark(b, -1)
+	b.Br(end)
+	b.Bind(got).Emit(instr.CONST_GET, cMark).Emit(instr.CALL)
+	b.Bind(end)
 }
 
 // sleep emits a sleep of ns.
@@ -96,11 +117,12 @@ func catchCode(b *instr.Builder, body func()) {
 	b.Try(from, to, catch, 0)
 }
 
-// play runs fns[0] as the root task of a program whose constants are the
-// root, a host function recording its i32 argument, task.Spawn, task.Cancel,
-// and the rest of fns, whose tags are task.Await, task.Sleep, and task.Scope, and whose
-// globals are two any slots. It returns the root's result and the recorded
-// values.
+// play runs fns[0] as the root task of a program whose constants are the root,
+// a host function recording its i32 argument, task.Spawn, task.Cancel,
+// task.Channel, task.Close, and the rest of fns; whose tags are task.Await,
+// task.Sleep, task.Scope, task.Send, and task.Recv; and whose globals are four
+// any slots, the last a scratch slot for boxed. It returns the root's result
+// and the recorded values.
 func play(t *testing.T, ctx context.Context, opts []interp.Option, fns ...*types.Function) (types.Value, []int32, error) {
 	t.Helper()
 	var marks []int32
@@ -109,12 +131,12 @@ func play(t *testing.T, ctx context.Context, opts []interp.Option, fns ...*types
 			marks = append(marks, params[0].I32())
 			return nil
 		})
-	consts := []types.Value{fns[0], record, task.Spawn, task.Cancel}
+	consts := []types.Value{fns[0], record, task.Spawn, task.Cancel, task.Channel, task.Close}
 	for _, f := range fns[1:] {
 		consts = append(consts, f)
 	}
 	prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, cRoot), instr.MustNew(instr.CONT_NEW)},
-		program.WithTags(task.Await, task.Sleep, task.Scope), program.WithConstants(consts...), program.WithGlobals(types.TypeAny(), types.TypeAny()))
+		program.WithTags(task.Await, task.Sleep, task.Scope, task.Send, task.Recv), program.WithConstants(consts...), program.WithGlobals(types.TypeAny(), types.TypeAny(), types.TypeAny(), types.TypeAny()))
 	pool, err := interp.NewPool(prog, 1, opts...)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, pool.Close()) })
