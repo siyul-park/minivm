@@ -14662,6 +14662,14 @@ func TestMustNew(t *testing.T) {
 }
 
 func TestNew(t *testing.T) {
+	t.Run("rejects a program with unresolved imports", func(t *testing.T) {
+		prog := program.New(nil, program.WithConstants(&types.Function{Typ: &types.FunctionType{}}))
+		prog.Imports = []program.Symbol{{Name: "task.spawn", Space: instr.SpaceConst, Index: 0}}
+		i, err := interp.New(prog)
+		require.ErrorIs(t, err, program.ErrUnresolved)
+		require.Nil(t, i)
+	})
+
 	t.Run("reports constants past the heap limit", func(t *testing.T) {
 		pb := program.NewBuilder()
 		pb.Const(types.String("constant"))

@@ -229,6 +229,21 @@ func (s Symbol) String() string {
 	return fmt.Sprintf("%s %d %s", s.Space, s.Index, s.Name)
 }
 
+// size returns the length of the pool space indexes, or 0 for a frame space.
+func (p *Program) size(space instr.Space) int {
+	switch space {
+	case instr.SpaceConst:
+		return len(p.Constants)
+	case instr.SpaceGlobal:
+		return len(p.Globals)
+	case instr.SpaceType:
+		return len(p.Types)
+	case instr.SpaceTag:
+		return len(p.Tags)
+	}
+	return 0
+}
+
 func writeIndexed[T fmt.Stringer](sb *strings.Builder, items []T) {
 	for i, item := range items {
 		writeEntry(sb, i, item.String())

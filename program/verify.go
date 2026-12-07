@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/types"
@@ -100,6 +101,17 @@ var (
 	ErrConstantRef = errors.New("constant holds a reference")
 	// ErrTag reports a nil control tag or one without a type.
 	ErrTag = errors.New("invalid control tag")
+	// ErrSymbol reports an import or export with an empty name, a space that
+	// cannot be linked, an index outside its pool, or a const import that does
+	// not name a body-less function.
+	ErrSymbol = errors.New("invalid symbol")
+	// ErrUndefined reports a body-less function outside a const import slot.
+	ErrUndefined = errors.New("function has no body")
+	// ErrDuplicate reports an export name defined twice.
+	ErrDuplicate = errors.New("duplicate export")
+	// ErrUnresolved reports an import with no definition, or a re-export cycle;
+	// Snapshot also reports it for a program that still has imports.
+	ErrUnresolved = errors.New("unresolved import")
 	// ErrNil reports a nil program.
 	ErrNil = errors.New("nil program")
 )
@@ -117,6 +129,9 @@ func Verify(prog *Program) error {
 			return &VerifyError{Err: ErrTag}
 		}
 	}
+	if err := declarations(prog); err != nil {
+		return err
+	}
 	top := &types.Function{Typ: &types.FunctionType{}, Locals: prog.Locals, Code: prog.Code, Handlers: prog.Handlers, Positions: prog.Positions}
 	if err := newChecker(prog, 0, top).run(); err != nil {
 		return err
@@ -126,8 +141,16 @@ func Verify(prog *Program) error {
 			if err := newChecker(prog, j+1, fn).run(); err != nil {
 				return err
 			}
-		} else if heap(v) != nil || !nullOnly(v) {
+			continue
+		}
+		if heap(v) != nil || !nullOnly(v) {
 			return &VerifyError{Slot: j + 1, Err: ErrConstantRef}
+		}
+		elems, _ := children(v)
+		for _, elem := range elems {
+			if fn, ok := elem.(*types.Function); ok && len(fn.Code) == 0 {
+				return &VerifyError{Slot: j + 1, Err: ErrUndefined}
+			}
 		}
 	}
 	return nil
@@ -135,11 +158,19 @@ func Verify(prog *Program) error {
 
 // Snapshot returns a verified copy of prog: Clone, then Verify, so the copy
 // that passed verification is the only one a caller runs. It returns Verify's
-// errors.
+// errors, and ErrUnresolved naming every import when prog still has any: such a
+// program runs nowhere.
 func Snapshot(prog *Program) (*Program, error) {
 	snap := prog.Clone()
 	if err := Verify(snap); err != nil {
 		return nil, err
+	}
+	if len(snap.Imports) > 0 {
+		names := make([]string, len(snap.Imports))
+		for i, sym := range snap.Imports {
+			names[i] = sym.Name
+		}
+		return nil, fmt.Errorf("%w: %s", ErrUnresolved, strings.Join(names, ", "))
 	}
 	return snap, nil
 }
@@ -150,6 +181,55 @@ func (e *VerifyError) Error() string {
 
 func (e *VerifyError) Unwrap() error {
 	return e.Err
+}
+
+// declarations checks prog's import and export tables and that a body-less
+// function sits only at a const import slot.
+func declarations(prog *Program) error {
+	declared := make(map[int]bool)
+	for _, sym := range prog.Imports {
+		if err := checkSymbol(prog, sym); err != nil {
+			return err
+		}
+		if sym.Space != instr.SpaceConst {
+			continue
+		}
+		if fn, ok := prog.Constants[sym.Index].(*types.Function); !ok || len(fn.Code) != 0 {
+			return fmt.Errorf("%w: %q: const %d is not a body-less function", ErrSymbol, sym.Name, sym.Index)
+		}
+		declared[sym.Index] = true
+	}
+	names := make(map[string]bool, len(prog.Exports))
+	for _, sym := range prog.Exports {
+		if err := checkSymbol(prog, sym); err != nil {
+			return err
+		}
+		if names[sym.Name] {
+			return fmt.Errorf("%w: %q", ErrDuplicate, sym.Name)
+		}
+		names[sym.Name] = true
+	}
+	for j, c := range prog.Constants {
+		if fn, ok := c.(*types.Function); ok && len(fn.Code) == 0 && !declared[j] {
+			return &VerifyError{Slot: j + 1, Err: ErrUndefined}
+		}
+	}
+	return nil
+}
+
+// checkSymbol checks that sym has a name, a linkable space, and an index inside
+// its pool.
+func checkSymbol(prog *Program, sym Symbol) error {
+	if sym.Name == "" {
+		return fmt.Errorf("%w: empty name", ErrSymbol)
+	}
+	if sym.Space != instr.SpaceConst && sym.Space != instr.SpaceGlobal && sym.Space != instr.SpaceTag {
+		return fmt.Errorf("%w: %q: %s is not linkable", ErrSymbol, sym.Name, sym.Space)
+	}
+	if sym.Index < 0 || sym.Index >= prog.size(sym.Space) {
+		return fmt.Errorf("%w: %q: %s index %d out of range", ErrSymbol, sym.Name, sym.Space, sym.Index)
+	}
+	return nil
 }
 
 func newChecker(prog *Program, slot int, fn *types.Function) *checker {
@@ -253,16 +333,8 @@ func (c *checker) bounds(ip int, op instr.Opcode) error {
 		}
 	}
 	for index, space := range inst.Spaces() {
-		var size int
+		size := c.prog.size(space)
 		switch space {
-		case instr.SpaceConst:
-			size = len(c.prog.Constants)
-		case instr.SpaceGlobal:
-			size = len(c.prog.Globals)
-		case instr.SpaceType:
-			size = len(c.prog.Types)
-		case instr.SpaceTag:
-			size = len(c.prog.Tags)
 		case instr.SpaceLocal:
 			size = len(c.locals)
 		case instr.SpaceUpval:
