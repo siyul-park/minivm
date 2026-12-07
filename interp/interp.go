@@ -114,6 +114,24 @@ type Interpreter struct {
 
 	tick int
 	fuel int64
+
+	// scheduler runs the top-level code of Run as the root continuation. spent
+	// marks a scheduled Run that failed: its top-level code is consumed, so a
+	// later Run is refused until Reset.
+	scheduler Scheduler
+	spent     bool
+}
+
+// Scheduler runs the top-level code of a Run as a continuation, the root. Run
+// owns root, a fresh continuation that takes nothing. It continues root with
+// Resume and Throw, serving the tags its suspensions carry, until root returns,
+// and returns root's returns: the values the top-level code leaves, any
+// number, which the caller owns. It MUST NOT give root to guest code, whose
+// RESUME assumes a continuation returns as many values as its type declares. A
+// Scheduler installed in a Pool runs for every Interpreter of the Pool at
+// once, so it MUST keep the state of one Run inside that call.
+type Scheduler interface {
+	Run(ctx context.Context, i *Interpreter, root types.Boxed) ([]types.Boxed, error)
 }
 
 // Option configures an Interpreter or Pool at construction. Only the With
@@ -147,6 +165,7 @@ type option struct {
 	tick      int
 	fuel      uint64
 	threshold int
+	scheduler Scheduler
 }
 
 // copier copies the values of src that one root reaches into dst. seen maps a
@@ -238,6 +257,12 @@ func WithTick(val int) Option {
 	return func(o *option) { o.tick = val }
 }
 
+// WithScheduler runs the top-level code under s (Scheduler). Without one, a
+// suspension that reaches the top level is ErrUnhandledTag.
+func WithScheduler(s Scheduler) Option {
+	return func(o *option) { o.scheduler = s }
+}
+
 // WithFuel sets the execution fuel.
 func WithFuel(val uint64) Option {
 	return func(o *option) { o.fuel = val }
@@ -277,35 +302,38 @@ func New(prog *program.Program, opts ...Option) (*Interpreter, error) {
 	return build(snap, opts...)
 }
 
-// Run executes the program until it returns or exits.
-func (i *Interpreter) Run(ctx context.Context) (err error) {
-	i.ctx = ctx
-	i.done = nil
-	if ctx != nil {
-		i.done = ctx.Done()
+// Run executes the program until it returns or exits. With a Scheduler, the
+// first Run after New or Reset hands the top-level code to it as the root
+// continuation and pushes what it returns; the top-level code runs once, so a
+// later Run after a success runs nothing until Reset, and one after a failure
+// is refused with ErrInterpreterBusy.
+func (i *Interpreter) Run(ctx context.Context) error {
+	switch {
+	case i.spent:
+		return ErrInterpreterBusy
+	case i.scheduler == nil || i.ctx != nil || i.fp != 1 || i.fr.ip != 0:
+		return i.run(ctx)
 	}
-	if i.attach() != nil {
-		i.spend(dormancy / 32)
-	}
-	for {
-
-		caught, err := i.dispatch()
-		if caught {
-			continue
-		}
-		i.ctx = nil
-		i.done = nil
-		i.hosts = 0
-		if i.jit != nil {
-			// A panic out of native code skips the return that releases
-			// the tcache; dispatch recovered it, so return it here.
-			if i.jit.tcache.dirty {
-				i.jit.tcache.flush(i)
-			}
-			i.jit.quiesce()
-		}
+	i.fr.ip = len(i.fr.code)
+	addr, err := i.Alloc(&Continuation{Typ: i.module.Typ})
+	if err != nil {
+		i.spent = true
 		return err
 	}
+	values, err := i.scheduler.Run(ctx, i, types.BoxRef(addr))
+	if err == nil && i.sp+len(values) > len(i.stack) {
+		for _, value := range values {
+			i.heap.Release(value)
+		}
+		err = ErrStackOverflow
+	}
+	if err != nil {
+		i.spent = true
+		return err
+	}
+	copy(i.stack[i.sp:], values)
+	i.sp += len(values)
+	return nil
 }
 
 // Invoke calls fn with params. fn is borrowed; params are taken: a call it
@@ -775,6 +803,7 @@ func (i *Interpreter) Reset() {
 	}
 
 	i.gas = i.fuel
+	i.spent = false
 
 	// Constants reload from the program into the same addresses, so no
 	// mutable constant keeps a ref into the freed dynamic region.
@@ -851,6 +880,7 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 		samples:     samples,
 		types:       prog.Types,
 		tags:        prog.Tags,
+		scheduler:   opt.scheduler,
 		source:      prog.Constants,
 		globals:     make([]types.Boxed, len(prog.Globals)),
 		globalTypes: prog.Globals,
@@ -1018,11 +1048,42 @@ func (i *Interpreter) enter(ctx context.Context, code []func(*Interpreter), oper
 	}()
 
 	*i.fr = frame{addr: synthetic, code: code, bp: base}
-	if err = i.Run(ctx); err != nil {
+	if err = i.run(ctx); err != nil {
 		return nil, err
 	}
 	returns = append([]types.Boxed(nil), i.stack[base:i.sp]...)
 	return returns, nil
+}
+
+// run executes the code of the current frame until it returns or exits.
+func (i *Interpreter) run(ctx context.Context) (err error) {
+	i.ctx = ctx
+	i.done = nil
+	if ctx != nil {
+		i.done = ctx.Done()
+	}
+	if i.attach() != nil {
+		i.spend(dormancy / 32)
+	}
+	for {
+
+		caught, err := i.dispatch()
+		if caught {
+			continue
+		}
+		i.ctx = nil
+		i.done = nil
+		i.hosts = 0
+		if i.jit != nil {
+			// A panic out of native code skips the return that releases
+			// the tcache; dispatch recovered it, so return it here.
+			if i.jit.tcache.dirty {
+				i.jit.tcache.flush(i)
+			}
+			i.jit.quiesce()
+		}
+		return err
+	}
 }
 
 // nest runs code over the operands pushed at base on a synthetic frame above
@@ -1093,7 +1154,13 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 				code = f.code
 			}
 			if f.ip != park {
-				return false, nil
+				if f.addr != 0 || i.fp == 1 {
+					return false, nil
+				}
+				i.complete()
+				f = i.fr
+				code = f.code
+				continue
 			}
 			i.unpark()
 		}
@@ -1117,12 +1184,26 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 			code = f.code
 		}
 		if f.ip != park {
-			return false, nil
+			if f.addr != 0 || i.fp == 1 {
+				return false, nil
+			}
+			i.complete()
+			f = i.fr
+			code = f.code
+			continue
 		}
 		if i.unpark() {
 			tick = 1
 		}
 	}
+}
+
+// complete ends the module code a Scheduler's root runs, which falls off its
+// end: its results are every value it left after its locals, as native module
+// completion defines them.
+func (i *Interpreter) complete() {
+	i.fr.returns = i.sp - i.fr.bp - len(i.zeros[0])
+	i.retire(true)
 }
 
 // metered reports whether a tick has work beyond cancellation: fuel, a hook,
@@ -1966,7 +2047,7 @@ func (i *Interpreter) start(c *Continuation, cl *clause, addr, base, n, width in
 	i.prompts = append(i.prompts, prompt{fp: i.fp, sp: base, cont: addr, clause: cl})
 	i.fr.ip += width
 	f := &i.frames[i.fp]
-	*f = frame{addr: code, returns: len(c.Typ.Returns), code: i.code[code], upvals: upvals, ref: c.held, release: true, bp: base}
+	*f = frame{addr: code, returns: len(c.Typ.Returns), code: i.code[code], upvals: upvals, ref: c.held, release: c.held != 0, bp: base}
 	c.state, c.held = running, 0
 	i.sp = base + n + locals
 	i.fp++

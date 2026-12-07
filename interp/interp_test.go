@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -23,6 +24,7 @@ import (
 	"github.com/siyul-park/minivm/prof"
 	"github.com/siyul-park/minivm/program"
 	"github.com/siyul-park/minivm/types"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -31,6 +33,17 @@ type upperCodec byte
 type trackedValue struct {
 	refs   []types.Ref
 	closed int
+}
+
+// askScheduler is a Scheduler that answers every suspension of the root with
+// reply. With code set it throws an error of that code instead of resuming at
+// step at; with fail set it returns that error at the first suspension, root
+// unfinished.
+type askScheduler struct {
+	reply int32
+	code  types.ErrorCode
+	at    int
+	fail  error
 }
 
 // plainValue is an opaque host value: it holds no reference and has no Close.
@@ -2619,6 +2632,32 @@ func (v *traceOnly) String() string { return "traceOnly" }
 
 func (v *traceOnly) Refs(dst []types.Ref) []types.Ref { return dst }
 
+func (s *askScheduler) Run(ctx context.Context, i *interp.Interpreter, root types.Boxed) ([]types.Boxed, error) {
+	cont, args := root, []types.Boxed(nil)
+	for step := 0; ; step++ {
+		var values []types.Boxed
+		var tag *types.Tag
+		var err error
+		if s.code != 0 && step == s.at {
+			addr, aerr := i.Alloc(types.NewError(s.code, "thrown", types.BoxedNull))
+			if aerr != nil {
+				return nil, aerr
+			}
+			values, tag, err = i.Throw(ctx, cont, types.BoxRef(addr))
+		} else {
+			values, tag, err = i.Resume(ctx, cont, args...)
+		}
+		if err != nil || tag == nil {
+			return values, err
+		}
+		if s.fail != nil {
+			return nil, s.fail
+		}
+		cont = values[len(tag.Type.Params)]
+		args = []types.Boxed{types.BoxI32(s.reply)}
+	}
+}
+
 func (v *plainValue) Kind() types.Kind { return types.KindRef }
 
 func (v *plainValue) Type() types.Type { return types.TypeAny() }
@@ -3835,6 +3874,179 @@ func TestWithTick(t *testing.T) {
 
 	require.NoError(t, i.Run(context.Background()))
 	require.Equal(t, 2, calls)
+}
+
+func TestWithScheduler(t *testing.T) {
+	i32 := types.TypeI32()
+	ask := &types.Tag{Name: "ask", Type: &types.FunctionType{Returns: []types.Type{i32}}}
+	// topLevel is a program whose top-level code is emit, with the ask tag.
+	topLevel := func(t *testing.T, emit func(b *instr.Builder), opts ...func(*program.Program)) *program.Program {
+		t.Helper()
+		b := instr.NewBuilder()
+		emit(b)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		return program.New(code, append(opts, program.WithTags(ask), program.WithHandlers(b.Handlers()...))...)
+	}
+	run := func(t *testing.T, prog *program.Program, s interp.Scheduler, opts ...interp.Option) *interp.Interpreter {
+		t.Helper()
+		vm := interp.MustNew(prog, append(opts, interp.WithScheduler(s))...)
+		t.Cleanup(func() { require.NoError(t, vm.Close()) })
+		return vm
+	}
+	twice := func(b *instr.Builder) {
+		b.Emit(instr.SUSPEND, 0).Emit(instr.SUSPEND, 0).Emit(instr.I32_ADD)
+	}
+
+	t.Run("serves the suspensions of the top level and leaves its result", func(t *testing.T) {
+		vm := run(t, topLevel(t, twice), &askScheduler{reply: 7})
+
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(14), got)
+	})
+
+	t.Run("serves a suspension inside a callee of the top level", func(t *testing.T) {
+		callee := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{i32}}).Append(
+			instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+		prog := topLevel(t, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0).Emit(instr.CALL) }, program.WithConstants(callee))
+		vm := run(t, prog, &askScheduler{reply: 7})
+
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(8), got)
+	})
+
+	t.Run("lets the top level catch what the scheduler throws", func(t *testing.T) {
+		prog := topLevel(t, func(b *instr.Builder) {
+			from, to, catch, end := b.Label(), b.Label(), b.Label(), b.Label()
+			b.Bind(from).Emit(instr.SUSPEND, 0).Emit(instr.DROP)
+			b.Bind(to).Emit(instr.I32_CONST, 0).Br(end)
+			b.Bind(catch).Emit(instr.DROP).Emit(instr.I32_CONST, 99)
+			b.Bind(end)
+			b.Try(from, to, catch, 0)
+		})
+		vm := run(t, prog, &askScheduler{code: 5, at: 1})
+
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(99), got)
+	})
+
+	t.Run("leaves every value the top level leaves in the order it would without one", func(t *testing.T) {
+		emit := func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2) }
+		plain := interp.MustNew(topLevel(t, emit))
+		t.Cleanup(func() { require.NoError(t, plain.Close()) })
+		require.NoError(t, plain.Run(context.Background()))
+		vm := run(t, topLevel(t, emit), &askScheduler{})
+		require.NoError(t, vm.Run(context.Background()))
+
+		require.Equal(t, plain.Len(), vm.Len())
+		for range plain.Len() {
+			want, err := plain.Pop()
+			require.NoError(t, err)
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+		}
+	})
+
+	t.Run("returns the scheduler's error, refuses a later Run until Reset, and runs once per Reset", func(t *testing.T) {
+		boom := errors.New("boom")
+		prog := topLevel(t, func(b *instr.Builder) {
+			twice(b)
+			b.Emit(instr.GLOBAL_SET, 0)
+		}, program.WithGlobals(i32))
+		s := &askScheduler{reply: 7, fail: boom}
+		vm := run(t, prog, s)
+
+		require.ErrorIs(t, vm.Run(context.Background()), boom)
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrInterpreterBusy)
+
+		vm.Reset()
+		s.fail = nil
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Global(0)
+		require.NoError(t, err)
+		require.Equal(t, types.BoxI32(14), got)
+		require.NoError(t, vm.Run(context.Background()), "a completed top level is not run again")
+		got, err = vm.Global(0)
+		require.NoError(t, err)
+		require.Equal(t, types.BoxI32(14), got)
+	})
+
+	t.Run("does not run the top level when the root is thrown at before it starts", func(t *testing.T) {
+		prog := topLevel(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.GLOBAL_SET, 0) }, program.WithGlobals(i32))
+		vm := run(t, prog, &askScheduler{code: 5, at: 0})
+
+		require.Error(t, vm.Run(context.Background()))
+		got, err := vm.Global(0)
+		require.NoError(t, err)
+		require.Equal(t, types.BoxI32(0), got)
+	})
+
+	t.Run("leaves no more live values than a top level without a scheduler", func(t *testing.T) {
+		plain := interp.MustNew(topLevel(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 14) }))
+		t.Cleanup(func() { require.NoError(t, plain.Close()) })
+		require.NoError(t, plain.Run(context.Background()))
+		vm := run(t, topLevel(t, twice), &askScheduler{reply: 7})
+		require.NoError(t, vm.Run(context.Background()))
+
+		require.Equal(t, liveOf(plain), liveOf(vm))
+	})
+
+	t.Run("gives the native and the threaded tier the same result for a top level that suspends in a loop", func(t *testing.T) {
+		loop := func(b *instr.Builder) {
+			head, done := b.Label(), b.Label()
+			b.Bind(head).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 200).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(head)
+			b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		}
+		prog := topLevel(t, loop, program.WithLocals(i32, i32))
+		threaded := run(t, prog, &askScheduler{reply: 7}, interp.WithThreshold(-1))
+		require.NoError(t, threaded.Run(context.Background()))
+		want, err := threaded.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(1400), want)
+
+		profiler := prof.New()
+		vm := run(t, prog, &askScheduler{reply: 7}, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		poll(t, func() bool {
+			require.NoError(t, vm.Run(context.Background()))
+			got, perr := vm.Pop()
+			require.NoError(t, perr)
+			require.Equal(t, want, got)
+			vm.Reset()
+			vm.Flush()
+			return nativeEntries(profiler) > 0
+		})
+	})
+
+	t.Run("serves the interpreters of a pool at once", func(t *testing.T) {
+		pool, err := interp.NewPool(topLevel(t, twice), 2, interp.WithScheduler(&askScheduler{reply: 7}))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, pool.Close()) })
+
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				vm, err := pool.Get(context.Background())
+				assert.NoError(t, err)
+				defer pool.Put(vm)
+				assert.NoError(t, vm.Run(context.Background()))
+				got, err := vm.Pop()
+				assert.NoError(t, err)
+				assert.Equal(t, types.I32(14), got)
+			}()
+		}
+		wg.Wait()
+	})
 }
 
 func TestWithFuel(t *testing.T) {
@@ -20964,7 +21176,7 @@ func TestInterpreter_Copy(t *testing.T) {
 		suspended := call(t, src, 1)
 		_, _, err = src.Resume(context.Background(), suspended)
 		require.NoError(t, err)
-		running, err := src.Alloc(interp.NewContinuation(&types.FunctionType{Returns: []types.Type{i32}}, nil))
+		running, err := src.Alloc(interp.NewContinuation(&types.FunctionType{Returns: []types.Type{i32}}, idle))
 		require.NoError(t, err)
 		sealed := types.NewArray(src.Heap(), anyArray, 2)
 		sealed.SetIndex(0, alloc(t, src, types.String("ok")))

@@ -15,6 +15,11 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
+// idle is a continuation body that returns nothing.
+func idle(*interp.Interpreter, []types.Boxed, []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+	return nil, nil, nil
+}
+
 func TestNewContinuation(t *testing.T) {
 	answer := &types.Tag{Name: "answer", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
 	typ := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
@@ -36,6 +41,10 @@ func TestNewContinuation(t *testing.T) {
 		require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
 		return vm
 	}
+
+	t.Run("panics for a body that is nil, which would run the module", func(t *testing.T) {
+		require.Panics(t, func() { interp.NewContinuation(typ, nil) })
+	})
 
 	t.Run("returns the body's results to a guest resume", func(t *testing.T) {
 		vm := resumeOnce(t, interp.NewContinuation(typ, func(_ *interp.Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
@@ -313,12 +322,12 @@ func TestNewContinuation(t *testing.T) {
 }
 
 func TestContinuation_Kind(t *testing.T) {
-	require.Equal(t, types.KindRef, interp.NewContinuation(&types.FunctionType{}, nil).Kind())
+	require.Equal(t, types.KindRef, interp.NewContinuation(&types.FunctionType{}, idle).Kind())
 }
 
 func TestContinuation_Type(t *testing.T) {
 	typ := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
-	require.Equal(t, types.NewContinuationType(typ), interp.NewContinuation(typ, nil).Type())
+	require.Equal(t, types.NewContinuationType(typ), interp.NewContinuation(typ, idle).Type())
 	require.Equal(t, types.NewContinuationType(&types.FunctionType{}), (&interp.Continuation{}).Type())
 }
 
@@ -335,7 +344,7 @@ func TestContinuation_Refs(t *testing.T) {
 	}
 
 	t.Run("reports nothing for a host body", func(t *testing.T) {
-		require.Empty(t, interp.NewContinuation(&types.FunctionType{}, nil).Refs(nil))
+		require.Empty(t, interp.NewContinuation(&types.FunctionType{}, idle).Refs(nil))
 	})
 
 	t.Run("reports the container a walker reads", func(t *testing.T) {
@@ -392,5 +401,5 @@ func TestContinuation_Refs(t *testing.T) {
 }
 
 func TestContinuation_String(t *testing.T) {
-	require.Equal(t, "continuation", interp.NewContinuation(&types.FunctionType{}, nil).String())
+	require.Equal(t, "continuation", interp.NewContinuation(&types.FunctionType{}, idle).String())
 }
