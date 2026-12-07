@@ -389,7 +389,7 @@ All string comparisons are by content and require string operands. Mismatches `M
 
 ### Structured Errors
 
-Handler tables own exception routing. `types.Error` is the structured payload. Code `0` is unclassified; VM traps use negative codes; source errors use `types.ErrorCodeUserBase` and above.
+Handler tables own exception routing. `types.Error` is the structured payload. Code `0` is unclassified; VM traps use negative codes; codes from `1` below `types.ErrorCodeUserBase` belong to runtime libraries, `task` owning `1` to `3` (`tasks.md`); source errors use `types.ErrorCodeUserBase` and above.
 
 A handler entry (`instr.Handler`) covers the byte range `[Start, End)` and catches every exception raised there; a filter compares and rethrows with `THROW`. Handler search walks frames innermost first and matches the top frame at its faulting instruction and each suspended frame at its call site (`CALL`, `RETURN_CALL`, or `RESUME`). On a match the frame's operand stack is cut to `Depth` slots above its base (parameters and locals included), the exception is pushed, and execution continues at `Catch`.
 

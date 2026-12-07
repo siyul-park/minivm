@@ -3,7 +3,9 @@
 package task
 
 import (
+	"container/heap"
 	"context"
+	"time"
 
 	"github.com/siyul-park/minivm/interp"
 	"github.com/siyul-park/minivm/types"
@@ -15,19 +17,19 @@ type Runtime struct {
 	pool *interp.Pool
 }
 
-// sched is the state of one Run: the owner goroutine's ready queue and the
-// root task's outcome.
+// sched is the state of one Run, owned by the goroutine that runs it.
 type sched struct {
 	vm     *interp.Interpreter
 	ctx    context.Context
 	ready  []wake
-	result types.Value
-	err    error
-}
-
-// task is one continuation under the scheduler.
-type task struct {
-	cont types.Boxed
+	timers timers
+	root   *scope
+	cur    *task
+	// fault stops the loop: the context's error or a failure of the scheduler's
+	// own allocation.
+	fault error
+	// stuck reports that a deadlock was already broken once.
+	stuck bool
 }
 
 // wake is a ready task and what resumes it: args, or exc thrown at its
@@ -48,10 +50,10 @@ func New(p *interp.Pool) *Runtime {
 }
 
 // Run runs the program's top-level code, which leaves the root task's
-// cont[func() -> any], then every task until the root task ends. It returns the
-// root task's result, detached as Interpreter.Pop detaches, or its exception.
-// Canceling ctx aborts the guest without running its finally bodies and returns
-// ctx.Err().
+// cont[func() -> any], then every task until the root scope is empty. It
+// returns the root scope's first error, else the root task's result, detached
+// as Interpreter.Pop detaches, or its exception. Canceling ctx aborts the guest
+// without running its finally bodies and returns ctx.Err().
 func (r *Runtime) Run(ctx context.Context) (types.Value, error) {
 	vm, err := r.pool.Get(ctx)
 	if err != nil {
@@ -59,75 +61,258 @@ func (r *Runtime) Run(ctx context.Context) (types.Value, error) {
 	}
 	defer r.pool.Put(vm)
 
-	s := &sched{vm: vm}
+	s := &sched{vm: vm, root: newScope()}
 	s.ctx = context.WithValue(ctx, key{}, s)
 	if err := vm.Run(s.ctx); err != nil {
 		return nil, err
 	}
-	root, err := s.root()
+	root, err := s.start()
 	if err != nil {
 		return nil, err
 	}
 	s.ready = append(s.ready, wake{task: root})
-	for len(s.ready) > 0 && s.err == nil && s.result == nil {
-		w := s.ready[0]
-		s.ready = s.ready[1:]
-		s.step(w)
-	}
-	if s.err != nil && ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	return s.result, s.err
+	s.loop()
+	return s.outcome()
 }
 
-// root pops the continuation the top-level code left and checks it takes
-// nothing and returns one value.
-func (s *sched) root() (*task, error) {
+// of returns the scheduler of the Run that i executes, or nil outside one.
+func of(i *interp.Interpreter) *sched {
+	ctx := i.Context()
+	if ctx == nil {
+		return nil
+	}
+	s, _ := ctx.Value(key{}).(*sched)
+	return s
+}
+
+// start pops the continuation the top-level code left, checks it takes nothing
+// and returns one value, and makes it the root scope's first task.
+func (s *sched) start() (*task, error) {
 	cont, err := s.vm.PopBoxed()
 	if err != nil {
 		return nil, interp.ErrTypeMismatch
 	}
 	if cont.Kind() == types.KindRef && s.vm.Heap().Alive(cont.Ref()) {
 		if c, ok := s.vm.Heap().At(cont.Ref()).(*interp.Continuation); ok && len(c.Typ.Params) == 0 && len(c.Typ.Returns) == 1 {
-			return &task{cont: cont}, nil
+			t := &task{cont: cont, scope: s.root}
+			s.root.add(t)
+			return t, nil
 		}
 	}
 	s.vm.Heap().Release(cont)
 	return nil, interp.ErrTypeMismatch
 }
 
-// step resumes w's task and acts on how it stops.
-func (s *sched) step(w wake) {
-	var values []types.Boxed
-	var tag *types.Tag
-	var err error
-	if w.throw {
-		values, tag, err = s.vm.Throw(s.ctx, w.task.cont, w.exc)
-	} else {
-		values, tag, err = s.vm.Resume(s.ctx, w.task.cont, w.args...)
-	}
-	switch {
-	case err != nil:
-		s.err = err
-	case tag == nil:
-		s.result, s.err = s.detach(values[0])
-	default:
-		for _, value := range values[:len(tag.Type.Params)] {
-			s.vm.Heap().Release(value)
+// loop runs ready tasks, wakes due sleepers, and waits for the next timer until
+// the root scope is empty or the Run faults.
+func (s *sched) loop() {
+	for s.fault == nil && s.root.tasks.Len() > 0 {
+		s.fire()
+		if len(s.ready) > 0 {
+			w := s.ready[0]
+			s.ready = s.ready[1:]
+			s.step(w)
+			continue
 		}
-		w.task.cont = values[len(tag.Type.Params)]
-		s.throw(w.task, types.WrapError(interp.TrapCodeUnhandledTag, interp.ErrUnhandledTag))
+		s.idle()
 	}
 }
 
-// throw makes t ready to resume by raising err at its suspension.
-func (s *sched) throw(t *task, err *types.Error) {
-	addr, allocErr := s.vm.Alloc(err)
-	if allocErr != nil {
-		s.err = allocErr
+// fire makes ready every sleeper whose deadline has passed, in deadline order.
+func (s *sched) fire() {
+	if s.timers.Len() == 0 {
 		return
 	}
-	s.ready = append(s.ready, wake{task: t, exc: types.BoxRef(addr), throw: true})
+	at := now()
+	for s.timers.Len() > 0 && !s.timers.top().when.After(at) {
+		t := heap.Pop(&s.timers).(*timer).task
+		t.wait = wait{}
+		s.ready = append(s.ready, wake{task: t})
+	}
+}
+
+// idle blocks until the next deadline. With no task ready and no deadline the
+// live tasks wait on each other: it cancels the root scope with ErrDeadlock as
+// its first error, and faults if that was already done.
+func (s *sched) idle() {
+	if s.timers.Len() == 0 {
+		if s.stuck {
+			s.fault = ErrDeadlock
+			return
+		}
+		s.stuck = true
+		if s.root.err == nil {
+			s.root.err = ErrDeadlock
+		}
+		s.cancelScope(s.root)
+		return
+	}
+	wait := time.NewTimer(time.Until(s.timers.top().when))
+	defer wait.Stop()
+	select {
+	case <-wait.C:
+	case <-s.ctx.Done():
+		s.fault = s.ctx.Err()
+	}
+}
+
+// step resumes w's task, then serves what it suspends for, and keeps resuming
+// it while the service completes without waiting.
+func (s *sched) step(w wake) {
+	for {
+		t := w.task
+		s.cur = t
+		var values []types.Boxed
+		var tag *types.Tag
+		var err error
+		if w.throw {
+			values, tag, err = s.vm.Throw(s.ctx, t.cont, w.exc)
+		} else {
+			values, tag, err = s.vm.Resume(s.ctx, t.cont, w.args...)
+		}
+		switch {
+		case err != nil:
+			s.fail(t, err)
+			return
+		case tag == nil:
+			s.finish(t, values[0])
+			return
+		}
+		n := len(tag.Type.Params)
+		t.cont = values[n]
+		var ok bool
+		switch tag {
+		case Await:
+			w, ok = await(s, t, values[:n])
+		case Sleep:
+			w, ok = sleep(s, t, values[:n])
+		default:
+			for _, value := range values[:n] {
+				s.vm.Heap().Release(value)
+			}
+			w, ok = s.raise(t, interp.ErrUnhandledTag)
+		}
+		if !ok {
+			return
+		}
+	}
+}
+
+// finish ends t with its return value: it settles t's future, else it is the
+// scope's first task and the value is the scope's result.
+func (s *sched) finish(t *task, value types.Boxed) {
+	if f := t.fut; f != nil {
+		f.done, f.value = true, value
+		f.settle(s)
+	} else {
+		t.scope.result, t.scope.returned = value, true
+	}
+	s.exit(t)
+}
+
+// fail ends t with err. The first error that is not a cancellation fails the
+// scope and cancels the rest of it.
+func (s *sched) fail(t *task, err error) {
+	if s.ctx.Err() != nil {
+		s.fault = s.ctx.Err()
+		return
+	}
+	sc := t.scope
+	if interp.ErrorCode(err) != Cancelled && sc.err == nil {
+		sc.err = err
+		s.cancelScope(sc)
+	}
+	if f := t.fut; f != nil {
+		f.done, f.err = true, err
+		f.settle(s)
+	} else {
+		sc.exc = err
+	}
+	s.exit(t)
+}
+
+// cancelScope cancels every task of sc, in spawn order.
+func (s *sched) cancelScope(sc *scope) {
+	sc.cancelled = true
+	for e := sc.tasks.Front(); e != nil; e = e.Next() {
+		s.cancel(e.Value.(*task))
+	}
+}
+
+// cancel marks t cancelled and, when it waits, wakes it with Cancelled.
+func (s *sched) cancel(t *task) {
+	t.cancelled = true
+	if t.wait == (wait{}) {
+		return
+	}
+	s.unpark(t)
+	if w, ok := s.raise(t, failure(Cancelled)); ok {
+		s.ready = append(s.ready, w)
+	}
+}
+
+// cancelled reports whether a wait of t must throw Cancelled.
+func (s *sched) cancelled(t *task) bool {
+	return t.cancelled || t.scope.cancelled
+}
+
+// unpark takes the waiting task t out of what it waits on and releases the
+// reference it holds there.
+func (s *sched) unpark(t *task) {
+	w := t.wait
+	t.wait = wait{}
+	if f := w.fut; f != nil {
+		f.remove(t)
+		s.vm.Heap().Release(w.ref)
+	}
+	if w.timer != nil {
+		heap.Remove(&s.timers, w.timer.index)
+	}
+}
+
+// raise returns the wake that throws err at t's suspension, or false after
+// faulting when the exception cannot be allocated.
+func (s *sched) raise(t *task, err error) (wake, bool) {
+	addr, allocErr := s.vm.Alloc(types.WrapError(interp.ErrorCode(err), err))
+	if allocErr != nil {
+		s.fault = allocErr
+		return wake{}, false
+	}
+	return wake{task: t, exc: types.BoxRef(addr), throw: true}, true
+}
+
+// exit removes the ended task t from its scope and releases its future.
+func (s *sched) exit(t *task) {
+	t.scope.remove(t)
+	if t.fut != nil {
+		s.vm.Heap().Release(types.BoxRef(t.fut.addr))
+	}
+}
+
+// i64 takes an i64 operand, inline or on the heap, and releases it.
+func (s *sched) i64(value types.Boxed) int64 {
+	if value.Kind() != types.KindRef {
+		return value.I64()
+	}
+	val, err := s.vm.Load(value.Ref())
+	s.vm.Heap().Release(value)
+	if wide, ok := val.(types.I64); err == nil && ok {
+		return int64(wide)
+	}
+	return 0
+}
+
+// outcome is what Run returns once the loop ends.
+func (s *sched) outcome() (types.Value, error) {
+	switch {
+	case s.fault != nil:
+		return nil, s.fault
+	case s.root.err != nil:
+		return nil, s.root.err
+	case s.root.returned:
+		return s.detach(s.root.result)
+	}
+	return nil, s.root.exc
 }
 
 // detach releases the reference to value and returns what it held.

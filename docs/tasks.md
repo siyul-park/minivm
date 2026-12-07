@@ -4,7 +4,7 @@ Owns the `task` package contract: the runtime that schedules continuations as ta
 
 ## Runtime
 
-`task.New(pool)` returns a `Runtime` that runs each `Run` on one `Interpreter` borrowed from `pool`. The program's own options, such as fuel, heap limit, and hook, apply; the interpreter returns to the pool, reset, when `Run` returns.
+`task.New(pool)` returns a `Runtime` that runs each `Run` on one `Interpreter` borrowed from `pool`. The pool's options, such as fuel, heap limit, and hook, apply; the interpreter returns to the pool, reset, when `Run` returns.
 
 ```go
 func New(p *interp.Pool) *Runtime
@@ -15,14 +15,82 @@ func (r *Runtime) Run(ctx context.Context) (types.Value, error)
 
 | Outcome | `Run` returns |
 |---|---|
+| the root scope fails | its first error |
 | the root task returns | its value, detached as `Interpreter.Pop` detaches |
 | the root task raises | the exception as an error; `interp.ErrorCode` reports its code |
 | `ctx` ends | `ctx.Err()`; the guest stops without running `finally` bodies, as for `Interpreter.Run` |
 
-One goroutine owns a `Run`: every task runs on it, one at a time, and a task runs until it suspends, returns, or raises. A suspension whose tag the scheduler does not serve raises `interp.ErrUnhandledTag` at that suspension, so `finally` bodies run and an exception no handler catches ends the task.
+One goroutine owns a `Run`: every task runs on it, one at a time, and a task runs until it suspends, returns, or raises. `Run` returns when every task has ended. A suspension whose tag the scheduler does not serve raises `interp.ErrUnhandledTag` at that suspension, so `finally` bodies run and an exception no handler catches ends the task.
+
+The scheduler is found through the context of the running call, so `Spawn` and `Cancel` outside a `Run`, and inside a nested host call that does not derive its context from `Interpreter.Context`, return `interp.ErrUnhandledTag`. A task tag suspended inside a nested `Invoke` has no prompt to reach and traps with the same error.
+
+## Services
+
+Guest code reaches the runtime through the constants and tags `task.Program` exports, or directly through the package variables.
+
+| Name | Kind | Type | Behavior |
+|---|---|---|---|
+| `task.spawn` | constant | `func(cont[func() -> any]) -> any` | starts the continuation as a task of the current scope and returns its future; tasks first run in spawn order |
+| `task.await` | tag | `func(any) -> any` | resumes with a done future's value, raises its error, or parks until it is done |
+| `task.cancel` | constant | `func(any) -> ()` | cancels the future's task |
+| `task.sleep` | tag | `func(i64) -> ()` | parks for a duration in nanoseconds; `0` or less yields |
+
+A future and a channel are `any` to the guest, so a program imports each service with a type it can write in `.mvm` text. `await` of a value that is not a future raises `interp.ErrTypeMismatch`.
+
+## Futures
+
+A future holds the outcome of one task: its return value or the error it ended with. `await` of a done future never waits. A task that ended with an error raises a new exception in each awaiter, with the same code and message; the guest payload of the original does not cross. A front end `MUST` distinguish errors by code and message.
+
+## Scopes
+
+Tasks belong to a scope; the root task starts the root scope. A task spawned by a task belongs to that task's scope, and a scope ends when its last task has ended.
+
+The first task of a scope to end with an error other than `Cancelled` is the scope's first error, and it cancels every other task of the scope. `Run` returns the root scope's first error.
+
+## Cancellation
+
+Cancelling a task marks it cancelled. Cancellation is level-triggered: a cancelled task, or a task of a cancelled scope, raises `Cancelled` at every operation that would make it wait, and never again parks. An operation that completes without waiting completes even when cancelled.
+
+| Operation | Waits when |
+|---|---|
+| `await` | the future is not done |
+| `sleep` | always, a duration of `0` included |
+
+`spawn` and `cancel` never wait. `spawn` into a cancelled scope returns a future that has failed with `Cancelled` and starts nothing. A cancelled task that is already parked is woken at once with `Cancelled`; one that is ready or running raises at its next wait. `Cancelled` is not a failure: it is never a scope's first error.
+
+A `finally` body therefore runs to its end as long as it does not wait on unfinished work: starting, cancelling, and awaiting finished work complete.
+
+## Deadlock
+
+When no task is ready and none is sleeping while the root scope has live tasks, they wait on each other. `Run` records `ErrDeadlock` as the root scope's first error and cancels the scope, so each waiting task raises `Cancelled` and runs its `finally` bodies.
+
+## Errors
+
+| Code | Constant | Message | Raised |
+|---|---|---|---|
+| `1` | `Cancelled` | `task cancelled` | by a wait of a cancelled task |
+
+Guest code filters on `error.code`; Go code on `interp.ErrorCode(err)`. Codes `1` to `3` belong to this package.
+
+## Linking
+
+`task.Program()` returns a program with no code that exports the services above. `program.Link(task.Program(), app)` resolves the imports of `app` (`linking.md`); the result runs under `Runtime` exactly as a program that uses the package variables directly.
+
+## Ownership
+
+| State | Owner |
+|---|---|
+| ready queue, timers, scopes, tasks | the goroutine that runs `Run` |
+| a task's continuation | the task, released when it ends |
+| a task's future | the task until it ends, then its holders |
+| a parked task's reference to a future | the task, released when it wakes |
+
+The scheduler holds references that `Refs` does not report; `memory-model.md` owns how the collector counts them.
 
 ## Related
 
 - `host-integration.md` — `Resume`, `Throw`, and ownership across the host boundary
 - `guides/lower-continuations.md` — lowering async code onto continuations
 - `architecture.md` — package ownership
+- `linking.md` — resolving the imports of a program
+- `memory-model.md` — references the scheduler owns
