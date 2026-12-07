@@ -1164,10 +1164,6 @@ func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont 
 	roomy, nested, checked := a.Label(), a.Label(), a.Label()
 	a.Emit(
 		target.LDR(count, cont, int16(layout.Frames+jit.OffsetSliceLen)), target.CBZLabel(count, c.Stub),
-		target.LDR(target.X16, cont, int16(layout.Prompts+jit.OffsetSliceLen)), target.CBNZLabel(target.X16, nested),
-	)
-	a.Bind(checked)
-	a.Emit(
 		target.CMPI(count, 1), target.BCondLabel(target.OpBEQ, roomy),
 		target.LSLI(target.X16, count, uint8(bits.TrailingZeros64(uint64(jit.SizeofRecord)))),
 		target.ADD(target.X16, target.X27, target.X16),
@@ -1175,6 +1171,8 @@ func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont 
 		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBHI, c.Stub),
 	)
 	a.Bind(roomy)
+	a.Emit(target.LDR(target.X16, cont, int16(layout.Prompts+jit.OffsetSliceLen)), target.CBNZLabel(target.X16, nested))
+	a.Bind(checked)
 	a.Emit(
 		target.LDR(frames, cont, int16(layout.Frames)),
 		target.LDR(target.X16, frames, int16(layout.Frame.Addr)),
@@ -1251,18 +1249,21 @@ func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont 
 	return code
 }
 
-// prompts checks the n inner prompts of cont's image of count frames before
-// rewind writes anything, falling back through c.Stub: each prompt's frame,
-// the root of its body, lies above the first and runs the function it owns
-// a reference to, the Callee of the first rewind entry (Context.Resumes)
+// prompts checks the n inner prompts of cont's image of count frames, which
+// rewind checked fit below Context.Edge, before rewind writes anything,
+// falling back through c.Stub: fewer prompts than frames, each prompt's
+// frame, the root of its body, lies above the first and runs the function it
+// owns a reference to, the Callee of the first rewind entry (Context.Resumes)
 // keyed by its resumer's ip. It leaves each prompt's handle in the jit.Prompt
 // it becomes, past the one start pushes, for the resumer's rewind entry to
-// push (Rewind).
+// push (Rewind): a live prompt's body holds a record, so n < count keeps
+// every such jit.Prompt inside Context.Prompts.
 func (m *Machine) prompts(a *asm.Assembler, c compile.Call, cont, count, n asm.Reg) {
 	layout := m.layout
 	pl, fl := layout.Prompt, layout.Frame
 	at, slot, left, frame, resumer, pair, pairs := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
 	a.Emit(
+		target.CMP(n, count), target.BCondLabel(target.OpBCS, c.Stub),
 		target.MOV(left, n),
 		target.LDR(at, cont, int16(layout.Prompts)),
 		target.LDR(slot, Ctx, int16(jit.OffsetPrompt)),
