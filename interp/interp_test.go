@@ -4807,13 +4807,16 @@ func TestWithThreshold(t *testing.T) {
 			code, err := b.Assemble()
 			require.NoError(t, err)
 
-			exits, _ := compareOptimized(t, program.New(code, program.WithConstants(apply, inc), program.WithTypes(inc.Typ)), false, false)
 			// A closure's function compiles only through the calls loop exits to,
 			// since the threaded closure CALL has no hook: only a function callee
-			// leaves no call exit once loop translates.
-			if !closure {
-				require.Zero(t, exits["call"], "loop translates, so the module calls it natively")
-			}
+			// leaves no call exit once loop translates, so the module calls it
+			// natively, which the poll waits for.
+			var before float64
+			compareRuns(t, program.New(code, program.WithConstants(apply, inc), program.WithTypes(inc.Typ)), false, func(r run) bool {
+				ok := r.optimized > 0 && before >= 2 && r.exits["deopt"] == 0 && (closure || r.exits["call"] == 0)
+				before = r.compiled
+				return ok
+			})
 		}
 	})
 
