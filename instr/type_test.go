@@ -21,6 +21,41 @@ func TestTypeOf(t *testing.T) {
 		require.Zero(t, instr.TypeOf(instr.Opcode(0xff)))
 	})
 
+	t.Run("operand spaces name every indexing operand", func(t *testing.T) {
+		spaces := map[instr.Opcode][]instr.Space{
+			instr.CONST_GET:          {instr.SpaceConst},
+			instr.GLOBAL_GET:         {instr.SpaceGlobal},
+			instr.GLOBAL_SET:         {instr.SpaceGlobal},
+			instr.GLOBAL_TEE:         {instr.SpaceGlobal},
+			instr.LOCAL_GET:          {instr.SpaceLocal},
+			instr.LOCAL_SET:          {instr.SpaceLocal},
+			instr.LOCAL_TEE:          {instr.SpaceLocal},
+			instr.UPVAL_GET:          {instr.SpaceUpval},
+			instr.UPVAL_SET:          {instr.SpaceUpval},
+			instr.REF_TEST:           {instr.SpaceType},
+			instr.REF_CAST:           {instr.SpaceType},
+			instr.ARRAY_NEW:          {instr.SpaceType},
+			instr.ARRAY_NEW_DEFAULT:  {instr.SpaceType},
+			instr.STRUCT_NEW:         {instr.SpaceType},
+			instr.STRUCT_NEW_DEFAULT: {instr.SpaceType},
+			instr.MAP_NEW:            {instr.SpaceType},
+			instr.MAP_NEW_DEFAULT:    {instr.SpaceType},
+			instr.SUSPEND:            {instr.SpaceTag},
+			instr.ARRAY_ITER:         {instr.SpaceTag},
+			instr.MAP_ITER:           {instr.SpaceTag},
+			instr.STRING_ITER:        {instr.SpaceTag},
+			instr.RESUME:             {instr.SpaceTag},
+			instr.RESUME_THROW:       {instr.SpaceTag},
+		}
+		for code := 0; code < 256; code++ {
+			op := instr.Opcode(code)
+			if !instr.Valid(op) {
+				continue
+			}
+			require.Equal(t, spaces[op], instr.TypeOf(op).Spaces, instr.TypeOf(op).Mnemonic)
+		}
+	})
+
 	t.Run("opcodes without a static effect have a verifier policy", func(t *testing.T) {
 		policies := map[instr.Opcode]string{
 			instr.NOP:          "fixed zero effect",
@@ -180,4 +215,18 @@ func TestOpcode_Traps(t *testing.T) {
 		require.False(t, instr.F64_DIV.Traps())
 		require.False(t, instr.NOP.Traps())
 	})
+}
+
+func TestSpace_String(t *testing.T) {
+	for space, name := range map[instr.Space]string{
+		instr.SpaceConst:  "const",
+		instr.SpaceGlobal: "global",
+		instr.SpaceType:   "type",
+		instr.SpaceTag:    "tag",
+		instr.SpaceLocal:  "local",
+		instr.SpaceUpval:  "upval",
+	} {
+		require.Equal(t, name, space.String())
+	}
+	require.Equal(t, "space(0)", instr.Space(0).String())
 }

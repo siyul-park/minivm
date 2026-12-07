@@ -152,6 +152,38 @@ func TestInstruction_Operands(t *testing.T) {
 	})
 }
 
+func TestInstruction_Spaces(t *testing.T) {
+	collect := func(inst instr.Instruction) map[int]instr.Space {
+		got := map[int]instr.Space{}
+		for index, space := range inst.Spaces() {
+			got[index] = space
+		}
+		return got
+	}
+
+	t.Run("none", func(t *testing.T) {
+		require.Empty(t, collect(instr.MustNew(instr.I32_CONST, 1)))
+		require.Empty(t, collect(instr.MustNew(instr.BR, 0)))
+		require.Empty(t, collect(instr.MustNew(instr.BR_TABLE, 2, 0, 1, 0)))
+	})
+	t.Run("single", func(t *testing.T) {
+		require.Equal(t, map[int]instr.Space{0: instr.SpaceConst}, collect(instr.MustNew(instr.CONST_GET, 3)))
+		require.Equal(t, map[int]instr.Space{0: instr.SpaceLocal}, collect(instr.MustNew(instr.LOCAL_GET, 1)))
+	})
+	t.Run("tag group of a resume skips the counts and offsets", func(t *testing.T) {
+		inst := instr.MustNew(instr.RESUME, 2, 1, 3, 2, 4, 0xFFFE)
+		require.Equal(t, map[int]instr.Space{1: instr.SpaceTag, 2: instr.SpaceTag}, collect(inst))
+	})
+	t.Run("stop", func(t *testing.T) {
+		n := 0
+		for range instr.MustNew(instr.RESUME, 2, 1, 3, 2, 4, 0xFFFE).Spaces() {
+			n++
+			break
+		}
+		require.Equal(t, 1, n)
+	})
+}
+
 func TestInstruction_Opcode(t *testing.T) {
 	instruction := instr.MustNew(instr.NOP)
 	require.Equal(t, instr.NOP, instruction.Opcode())

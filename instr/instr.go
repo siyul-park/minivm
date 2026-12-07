@@ -3,6 +3,7 @@ package instr
 import (
 	"errors"
 	"fmt"
+	"iter"
 	"math"
 	"strings"
 	"unsafe"
@@ -197,6 +198,34 @@ func (i Instruction) Operands() []uint64 {
 		}
 	}
 	return operands
+}
+
+// Spaces yields the operand index and space of every operand that indexes a
+// pool or frame slot; the indices are those Operand and SetOperand take.
+func (i Instruction) Spaces() iter.Seq2[int, Space] {
+	return func(yield func(int, Space) bool) {
+		typ := i.Type()
+		offset, idx := 1, 0
+		for group, w := range typ.Widths {
+			n := 1
+			if w < 0 {
+				n, w = int(i[offset]), -w
+				offset++
+				idx++
+			}
+			var space Space
+			if group < len(typ.Spaces) {
+				space = typ.Spaces[group]
+			}
+			for ; n > 0; n-- {
+				if space != 0 && !yield(idx, space) {
+					return
+				}
+				idx++
+				offset += w
+			}
+		}
+	}
 }
 
 // Opcode returns the leading opcode.

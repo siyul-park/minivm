@@ -25,7 +25,10 @@ type Builder struct {
 	err       error
 	constants []types.Value
 	typs      []types.Type
+	keys      map[string]int
 	tags      []*types.Tag
+	imports   []Symbol
+	exports   []Symbol
 	locals    []types.Type
 	globals   []types.Type
 }
@@ -35,7 +38,7 @@ var ErrNilValue = errors.New("nil value")
 
 // NewBuilder returns an empty program builder.
 func NewBuilder() *Builder {
-	return &Builder{code: instr.NewBuilder()}
+	return &Builder{code: instr.NewBuilder(), keys: make(map[string]int)}
 }
 
 // Label allocates an unbound branch target.
@@ -181,6 +184,8 @@ func (b *Builder) Build() (*Program, error) {
 		Types:     b.typs,
 		Tags:      b.tags,
 		Handlers:  b.code.Handlers(),
+		Imports:   b.imports,
+		Exports:   b.exports,
 	}, nil
 }
 
@@ -198,19 +203,32 @@ func (b *Builder) Tag(t *types.Tag) int {
 	return len(b.tags) - 1
 }
 
+// Import declares slot index of space as the import name; the slot holds the
+// declaration, built with Const, Globals, or Tag.
+func (b *Builder) Import(name string, space instr.Space, index int) *Builder {
+	b.imports = append(b.imports, Symbol{Name: name, Space: space, Index: index})
+	return b
+}
+
+// Export offers slot index of space as name.
+func (b *Builder) Export(name string, space instr.Space, index int) *Builder {
+	b.exports = append(b.exports, Symbol{Name: name, Space: space, Index: index})
+	return b
+}
+
 // Type interns t into the type pool and returns its index, reusing an existing
-// slot when an equal type is already present. It returns -1 and records
+// slot when a type with the same String, field names included, is present. It returns -1 and records
 // ErrNilValue when t is nil.
 func (b *Builder) Type(t types.Type) int {
 	if t == nil {
 		return b.fail("type")
 	}
-	for idx, existing := range b.typs {
-		if existing.Equals(t) {
-			return idx
-		}
+	key := t.String()
+	if idx, ok := b.keys[key]; ok {
+		return idx
 	}
 	idx := len(b.typs)
+	b.keys[key] = idx
 	b.typs = append(b.typs, t)
 	return idx
 }

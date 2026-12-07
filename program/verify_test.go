@@ -23,6 +23,15 @@ func TestVerify(t *testing.T) {
 		require.NoError(t, err)
 		return prog
 	}
+	// Declares a function by its signature alone.
+	decl := func(typ *types.FunctionType) *types.Function {
+		return &types.Function{Typ: typ}
+	}
+	// Attaches import and export tables to prog.
+	with := func(prog *program.Program, imports, exports []program.Symbol) *program.Program {
+		prog.Imports, prog.Exports = imports, exports
+		return prog
+	}
 	// Builds the if/else merge skeleton; the else arm pushes extra before the merge.
 	merge := func(extra ...uint64) *program.Program {
 		return assemble(func(b *program.Builder) {
@@ -793,6 +802,118 @@ func TestVerify(t *testing.T) {
 			name: "continuations/iter unknown typed string",
 			prog: iterate(instr.STRING_ITER, types.TypeAny(), []types.Type{types.TypeI64()}, nil),
 		},
+		{
+			name: "symbols/import-bearing program verifies and calls its declaration",
+			prog: with(program.New(
+				[]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+				program.WithConstants(decl(&types.FunctionType{Params: []types.Type{types.TypeI32()}})),
+			), []program.Symbol{{Name: "f", Space: instr.SpaceConst, Index: 0}}, []program.Symbol{{Name: "g", Space: instr.SpaceConst, Index: 0}}),
+		},
+		{
+			name: "symbols/declaration is typed by its signature",
+			prog: with(program.New(
+				[]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+				program.WithConstants(decl(&types.FunctionType{Params: []types.Type{types.TypeI32()}})),
+			), []program.Symbol{{Name: "f", Space: instr.SpaceConst, Index: 0}}, nil),
+			wantErr: program.ErrStackUnderflow,
+		},
+		{
+			name:    "symbols/empty name",
+			prog:    with(program.New(nil, program.WithGlobals(types.TypeI32())), nil, []program.Symbol{{Space: instr.SpaceGlobal}}),
+			wantErr: program.ErrSymbol,
+		},
+		{
+			name:    "symbols/unlinkable space",
+			prog:    with(program.New(nil, program.WithTypes(types.TypeI32())), nil, []program.Symbol{{Name: "t", Space: instr.SpaceType}}),
+			wantErr: program.ErrSymbol,
+		},
+		{
+			name:    "symbols/zero space",
+			prog:    with(program.New(nil), []program.Symbol{{Name: "t"}}, nil),
+			wantErr: program.ErrSymbol,
+		},
+		{
+			name:    "symbols/index past the pool",
+			prog:    with(program.New(nil, program.WithGlobals(types.TypeI32())), nil, []program.Symbol{{Name: "g", Space: instr.SpaceGlobal, Index: 1}}),
+			wantErr: program.ErrSymbol,
+		},
+		{
+			name:    "symbols/negative index",
+			prog:    with(program.New(nil, program.WithGlobals(types.TypeI32())), nil, []program.Symbol{{Name: "g", Space: instr.SpaceGlobal, Index: -1}}),
+			wantErr: program.ErrSymbol,
+		},
+		{
+			name:    "symbols/const import names a value that is not a function",
+			prog:    with(program.New(nil, program.WithConstants(types.I32(1))), []program.Symbol{{Name: "c", Space: instr.SpaceConst}}, nil),
+			wantErr: program.ErrSymbol,
+		},
+		{
+			name: "symbols/const import names a function with a body",
+			prog: with(program.New(nil, program.WithConstants(
+				types.NewFunction(nil, nil, []instr.Instruction{instr.MustNew(instr.RETURN)}),
+			)), []program.Symbol{{Name: "c", Space: instr.SpaceConst}}, nil),
+			wantErr: program.ErrSymbol,
+		},
+		{
+			name: "symbols/slot imported twice",
+			prog: with(program.New(nil, program.WithConstants(decl(&types.FunctionType{}))),
+				[]program.Symbol{{Name: "a", Space: instr.SpaceConst}, {Name: "b", Space: instr.SpaceConst}}, nil),
+			wantErr: program.ErrSymbol,
+		},
+		{
+			name: "symbols/duplicate export name",
+			prog: with(program.New(nil, program.WithGlobals(types.TypeI32(), types.TypeI32())), nil, []program.Symbol{
+				{Name: "x", Space: instr.SpaceGlobal, Index: 0},
+				{Name: "x", Space: instr.SpaceGlobal, Index: 1},
+			}),
+			wantErr: program.ErrDuplicate,
+		},
+		{
+			name: "symbols/duplicate name across spaces is a duplicate",
+			prog: with(program.New(nil, program.WithGlobals(types.TypeI32()), program.WithTags(&types.Tag{Type: &types.FunctionType{}})), nil, []program.Symbol{
+				{Name: "x", Space: instr.SpaceGlobal, Index: 0},
+				{Name: "x", Space: instr.SpaceTag, Index: 0},
+			}),
+			wantErr: program.ErrDuplicate,
+		},
+		{
+			name: "symbols/same name as import and export is allowed",
+			prog: with(program.New(nil, program.WithConstants(decl(&types.FunctionType{}))),
+				[]program.Symbol{{Name: "x", Space: instr.SpaceConst}}, []program.Symbol{{Name: "x", Space: instr.SpaceConst}}),
+		},
+		{
+			name:     "declarations/body-less function outside an import slot",
+			prog:     program.New(nil, program.WithConstants(types.I32(1), decl(&types.FunctionType{}))),
+			wantErr:  program.ErrUndefined,
+			wantSlot: 2,
+		},
+		{
+			name: "declarations/import slot declaration reused at another slot",
+			prog: func() *program.Program {
+				decl := decl(&types.FunctionType{})
+				return with(program.New(nil, program.WithConstants(decl, decl)), []program.Symbol{{Name: "f", Space: instr.SpaceConst}}, nil)
+			}(),
+			wantErr:  program.ErrUndefined,
+			wantSlot: 2,
+		},
+		{
+			name: "declarations/body-less function in a literal",
+			prog: program.New(nil, program.WithConstants(
+				&types.ArrayLiteral{Typ: types.NewArrayType(types.TypeAny()), Elems: []types.Value{decl(&types.FunctionType{})}},
+			)),
+			wantErr:  program.ErrUndefined,
+			wantSlot: 1,
+		},
+		{
+			name: "declarations/import slot declaration also held by a literal",
+			prog: func() *program.Program {
+				decl := decl(&types.FunctionType{})
+				lit := &types.ArrayLiteral{Typ: types.NewArrayType(types.TypeAny()), Elems: []types.Value{decl}}
+				return with(program.New(nil, program.WithConstants(decl, lit)), []program.Symbol{{Name: "f", Space: instr.SpaceConst}}, nil)
+			}(),
+			wantErr:  program.ErrUndefined,
+			wantSlot: 2,
+		},
 	}
 
 	cyclic := &types.ArrayLiteral{Typ: types.NewArrayType(types.TypeAny())}
@@ -812,9 +933,12 @@ func TestVerify(t *testing.T) {
 				return
 			}
 			require.ErrorIs(t, err, tt.wantErr)
+			if tt.prog == nil {
+				return
+			}
+			var ve *program.VerifyError
+			require.ErrorAs(t, err, &ve)
 			if tt.wantSlot > 0 {
-				var ve *program.VerifyError
-				require.ErrorAs(t, err, &ve)
 				require.Equal(t, tt.wantSlot, ve.Slot)
 			}
 		})
@@ -837,6 +961,16 @@ func TestSnapshot(t *testing.T) {
 		snap, err := program.Snapshot(prog)
 		var verr *program.VerifyError
 		require.ErrorAs(t, err, &verr)
+		require.Nil(t, snap)
+	})
+
+	t.Run("rejects a program with imports and names them", func(t *testing.T) {
+		prog := program.New(nil, program.WithConstants(&types.Function{Typ: &types.FunctionType{}}, &types.Function{Typ: &types.FunctionType{}}))
+		prog.Imports = []program.Symbol{{Name: "task.spawn", Space: instr.SpaceConst, Index: 0}, {Name: "task.await", Space: instr.SpaceConst, Index: 1}}
+		snap, err := program.Snapshot(prog)
+		require.ErrorIs(t, err, program.ErrUnresolved)
+		require.ErrorContains(t, err, "task.spawn")
+		require.ErrorContains(t, err, "task.await")
 		require.Nil(t, snap)
 	})
 

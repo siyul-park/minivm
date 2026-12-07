@@ -2,6 +2,7 @@ package program
 
 import (
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 
@@ -20,6 +21,25 @@ type Program struct {
 	Tags      []*types.Tag
 	Handlers  []instr.Handler
 	Positions []instr.Position
+	Imports   []Symbol
+	Exports   []Symbol
+	Origins   []Origin
+}
+
+// Origin is the first slot one link input holds in each pool. Only Link writes
+// origins and the VM never reads them; they let a debugger attribute a slot to
+// its input. No origins means one input starting at 0.
+type Origin struct {
+	Constants int
+	Globals   int
+	Tags      int
+}
+
+// Symbol names slot Index of space Space for linking. Name is uninterpreted.
+type Symbol struct {
+	Name  string
+	Space instr.Space
+	Index int
 }
 
 // WithConstants sets the constant pool.
@@ -87,8 +107,58 @@ func New(instrs []instr.Instruction, options ...func(*Program)) *Program {
 	return p
 }
 
+// Lookup returns the export named name.
+func (p *Program) Lookup(name string) (Symbol, bool) {
+	for _, sym := range p.Exports {
+		if sym.Name == name {
+			return sym, true
+		}
+	}
+	return Symbol{}, false
+}
+
+// Module returns the top-level code as a function taking and returning nothing,
+// sharing p's code, locals, handlers, and positions.
+func (p *Program) Module() *types.Function {
+	return &types.Function{Typ: &types.FunctionType{}, Locals: p.Locals, Code: p.Code, Handlers: p.Handlers, Positions: p.Positions}
+}
+
+// Values yields every value reachable from p.Constants with the index of the
+// top-level constant it hangs from: each constant in slot order, then the
+// elements of an array, map, or struct literal depth-first. A value reachable
+// from several positions is yielded once, at its first.
+func (p *Program) Values() iter.Seq2[int, types.Value] {
+	return func(yield func(int, types.Value) bool) {
+		seen := make(map[any]bool)
+		var walk func(slot int, v types.Value) bool
+		walk = func(slot int, v types.Value) bool {
+			if id, ok := types.Identity(v); ok {
+				if seen[id] {
+					return true
+				}
+				seen[id] = true
+			}
+			if !yield(slot, v) {
+				return false
+			}
+			elems, _ := children(v)
+			for _, elem := range elems {
+				if !walk(slot, elem) {
+					return false
+				}
+			}
+			return true
+		}
+		for slot, v := range p.Constants {
+			if !walk(slot, v) {
+				return
+			}
+		}
+	}
+}
+
 // Clone returns a snapshot that shares no mutable state with p: Code, Locals,
-// Globals, Constants, Types, Tags, Handlers, and Positions get fresh slices, and the constant
+// Globals, Constants, Types, Tags, Handlers, Positions, Imports, and Exports get fresh slices, and the constant
 // graph is copied. Every *types.Function, including one nested in an array,
 // map, or struct literal, is replaced by a copy owning its Code, Locals,
 // Captures, Handlers, and Positions; literals are rebuilt around copied children and other
@@ -110,6 +180,9 @@ func (p *Program) Clone() *Program {
 		Tags:      slices.Clone(p.Tags),
 		Handlers:  slices.Clone(p.Handlers),
 		Positions: slices.Clone(p.Positions),
+		Imports:   slices.Clone(p.Imports),
+		Exports:   slices.Clone(p.Exports),
+		Origins:   slices.Clone(p.Origins),
 	}
 	copies := make(map[any]types.Value)
 	for i, v := range c.Constants {
@@ -158,7 +231,42 @@ func (p *Program) String() string {
 		sb.WriteString(".positions\n")
 		writeIndexed(&sb, p.Positions)
 	}
+	if len(p.Imports) > 0 {
+		sb.WriteString(".imports\n")
+		writeIndexed(&sb, p.Imports)
+	}
+	if len(p.Exports) > 0 {
+		sb.WriteString(".exports\n")
+		writeIndexed(&sb, p.Exports)
+	}
+	if len(p.Origins) > 0 {
+		sb.WriteString(".origins\n")
+		writeIndexed(&sb, p.Origins)
+	}
 	return sb.String()
+}
+
+func (o Origin) String() string {
+	return fmt.Sprintf("constants=%d globals=%d tags=%d", o.Constants, o.Globals, o.Tags)
+}
+
+func (s Symbol) String() string {
+	return fmt.Sprintf("%s %d %s", s.Space, s.Index, s.Name)
+}
+
+// size returns the length of the pool space indexes, or 0 for a frame space.
+func (p *Program) size(space instr.Space) int {
+	switch space {
+	case instr.SpaceConst:
+		return len(p.Constants)
+	case instr.SpaceGlobal:
+		return len(p.Globals)
+	case instr.SpaceType:
+		return len(p.Types)
+	case instr.SpaceTag:
+		return len(p.Tags)
+	}
+	return 0
 }
 
 func writeIndexed[T fmt.Stringer](sb *strings.Builder, items []T) {

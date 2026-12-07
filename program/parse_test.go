@@ -145,7 +145,7 @@ func TestParse(t *testing.T) {
 	})
 
 	t.Run("named struct field colon is not an index prefix", func(t *testing.T) {
-		// parseTypes strips the "NNNN:" index Format writes. A struct field
+		// parseIndexed strips the "NNNN:" index Format writes. A struct field
 		// name also carries a colon, so a hand-written line without an index
 		// must not lose everything up to it.
 		src := "\n.types\nstruct {value: i64; left: any}\n.code\n\tnop\n"
@@ -416,6 +416,69 @@ func TestParse(t *testing.T) {
 		require.Same(t, structType, fn.Typ.Returns[0])
 	})
 
+	t.Run("keeps struct types that differ only in field names distinct", func(t *testing.T) {
+		src := "\n.types\nstruct {x: i64}\nstruct {y: i64}\nstruct {x: i64}\n.code\n\tnop\n"
+		prog, err := program.Parse(strings.NewReader(src))
+		require.NoError(t, err)
+		require.NotSame(t, prog.Types[0], prog.Types[1])
+		require.Same(t, prog.Types[0], prog.Types[2])
+		require.Equal(t, "struct {y: i64}", prog.Types[1].String())
+	})
+
+	t.Run("round trip preserves symbols and a body-less constant", func(t *testing.T) {
+		decl := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny()}}, Name: "task.spawn"}
+		impl := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
+			Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.RETURN)).
+			MustBuild()
+		p0 := program.New(nil,
+			program.WithConstants(decl, impl),
+			program.WithGlobals(types.TypeI32()),
+			program.WithTags(&types.Tag{Name: "await", Type: &types.FunctionType{}}),
+		)
+		p0.Imports = []program.Symbol{{Name: "task.spawn", Space: instr.SpaceConst, Index: 0}, {Name: "task.await", Space: instr.SpaceTag, Index: 0}}
+		p0.Exports = []program.Symbol{{Name: "main run", Space: instr.SpaceConst, Index: 1}, {Name: "main.state", Space: instr.SpaceGlobal, Index: 0}}
+
+		p1, err := program.Parse(strings.NewReader(p0.String()))
+		require.NoError(t, err)
+		require.Equal(t, p0.Imports, p1.Imports)
+		require.Equal(t, p0.Exports, p1.Exports)
+		require.Equal(t, p0.String(), p1.String())
+		require.Empty(t, p1.Constants[0].(*types.Function).Code)
+	})
+
+	t.Run("round trip preserves origins", func(t *testing.T) {
+		p0 := program.New(nil)
+		p0.Origins = []program.Origin{{}, {Constants: 2, Globals: 1, Tags: 3}}
+		p1, err := program.Parse(strings.NewReader(p0.String()))
+		require.NoError(t, err)
+		require.Equal(t, p0.Origins, p1.Origins)
+		require.Equal(t, p0.String(), p1.String())
+	})
+
+	t.Run("rejects a malformed origin", func(t *testing.T) {
+		for _, src := range []string{
+			".origins\n0000:\tconstants\n",
+			".origins\n0000:\tconstants=x\n",
+			".origins\n0000:\tconstants=-1\n",
+			".origins\n0000:\tbogus=1\n",
+		} {
+			_, err := program.Parse(strings.NewReader(src))
+			require.Error(t, err, src)
+		}
+	})
+
+	t.Run("rejects a malformed symbol", func(t *testing.T) {
+		for _, src := range []string{
+			".imports\n0000:\tconst 0\n",
+			".exports\n0000:\tbogus 0 name\n",
+			".exports\n0000:\tconst x name\n",
+			".imports\n0000:\tconst -1 name\n",
+		} {
+			_, err := program.Parse(strings.NewReader(src))
+			require.Error(t, err, src)
+		}
+	})
+
 	t.Run("oversized code line", func(t *testing.T) {
 		prefix, suffix := "i32.const ", "1"
 		line := prefix + strings.Repeat(" ", parseLineLimit+1-len(prefix)-len(suffix)) + suffix
@@ -438,6 +501,13 @@ func FuzzParseProgram(f *testing.F) {
 			types.NewStructField(types.TypeAny(), types.FieldWithName("left")),
 		)),
 	).String())
+	f.Add(func() string {
+		prog := program.New(nil, program.WithConstants(&types.Function{Typ: &types.FunctionType{}}))
+		prog.Imports = []program.Symbol{{Name: "a b", Space: instr.SpaceConst, Index: 0}}
+		prog.Exports = []program.Symbol{{Name: "main", Space: instr.SpaceConst, Index: 0}}
+		prog.Origins = []program.Origin{{}, {Constants: 1}}
+		return prog.String()
+	}())
 	f.Add("invalid")
 
 	f.Fuzz(func(t *testing.T, text string) {

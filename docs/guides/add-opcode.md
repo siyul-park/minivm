@@ -32,7 +32,7 @@ The agent `MUST` add one entry to `instr/type.go`:
 I32_MY_OP: {Mnemonic: "i32.my_op", Pop: []Kind{KindI32}, Push: []Kind{KindI32}},
 ```
 
-The entry `MUST` declare fixed `Widths`. The agent `MUST` leave stack effects dynamic when they depend on operands, constants, declared types, or runtime values.
+The entry `MUST` declare fixed `Widths`, and `Spaces` for every operand that indexes a pool or frame slot (`docs/instruction-set.md` Operand Spaces); an opcode without `Spaces` loses its bounds check and is not relocated by the linker. The agent `MUST` leave stack effects dynamic when they depend on operands, constants, declared types, or runtime values.
 
 ## Verification
 

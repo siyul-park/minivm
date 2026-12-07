@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,14 +12,13 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// canon deduplicates the *types.StructType pointers a parsed program reaches,
-// so structurally equal struct literals collapse to one pointer per equality
-// class. Parse gives every struct literal it reads a distinct pointer; the JIT
-// guards struct.get on pointer identity against the declared type, so
-// duplicate pointers defeat that guard even though the types are equal.
-type canon struct {
-	seen []*types.StructType
-}
+// canon maps a type's String, which names its whole structure and every field
+// name, to the one object that stands for it. Parse gives every type it reads a
+// distinct pointer; the JIT guards struct.get on pointer identity against the
+// declared type, so duplicate pointers defeat that guard even though the types
+// are equal. canon never writes a type object it did not create: a type whose
+// child changes is copied.
+type canon map[string]types.Type
 
 const maxParseLineBytes = 1 << 20 // 1 MiB
 
@@ -47,14 +47,18 @@ func Parse(r io.Reader) (*Program, error) {
 	if err != nil {
 		return nil, err
 	}
-	(&canon{}).program(prog)
+	c := canon{}
+	c.program(prog)
+	for _, tag := range prog.Tags {
+		tag.Type, _ = c.typ(tag.Type).(*types.FunctionType)
+	}
 	return prog, nil
 }
 
-// program canonicalizes every type prog's parsed data reaches. .types is
-// walked first so its pointers become canonical; children are canonicalized
-// before their parent is compared.
-func (c *canon) program(prog *Program) {
+// program canonicalizes the types of prog's pools and values, replacing
+// pointers in prog and its values but never mutating a type. Tags are identity
+// and are left to the caller.
+func (c canon) program(prog *Program) {
 	for i, t := range prog.Types {
 		prog.Types[i] = c.typ(t)
 	}
@@ -64,15 +68,14 @@ func (c *canon) program(prog *Program) {
 	for i, t := range prog.Globals {
 		prog.Globals[i] = c.typ(t)
 	}
-	for _, tag := range prog.Tags {
-		c.typ(tag.Type)
-	}
-	for i, v := range prog.Constants {
-		prog.Constants[i] = c.value(v)
+	for _, v := range prog.Values() {
+		c.value(v)
 	}
 }
 
-func (c *canon) value(v types.Value) types.Value {
+// value retypes v in place; Values reaches every nested value, so it does not
+// descend.
+func (c canon) value(v types.Value) {
 	switch v := v.(type) {
 	case *types.Function:
 		v.Typ, _ = c.typ(v.Typ).(*types.FunctionType)
@@ -84,63 +87,71 @@ func (c *canon) value(v types.Value) types.Value {
 		}
 	case *types.ArrayLiteral:
 		v.Typ, _ = c.typ(v.Typ).(*types.ArrayType)
-		for i, elem := range v.Elems {
-			v.Elems[i] = c.value(elem)
-		}
 	case *types.MapLiteral:
 		v.Typ, _ = c.typ(v.Typ).(*types.MapType)
-		for i, key := range v.Keys {
-			v.Keys[i] = c.value(key)
-			v.Values[i] = c.value(v.Values[i])
-		}
 	case *types.StructLiteral:
 		v.Typ, _ = c.typ(v.Typ).(*types.StructType)
-		for i, field := range v.Fields {
-			v.Fields[i] = c.value(field)
-		}
 	case *types.Struct:
 		v.Typ, _ = c.typ(v.Typ).(*types.StructType)
 	}
-	return v
 }
 
-// typ canonicalizes t and every struct type nested inside it, returning the
-// canonical pointer when t is itself a struct type.
-func (c *canon) typ(t types.Type) types.Type {
+// typ returns the canonical object for t, canonicalizing its children first.
+func (c canon) typ(t types.Type) types.Type {
+	if t == nil {
+		return nil
+	}
+	key := t.String()
+	if canonical, ok := c[key]; ok {
+		return canonical
+	}
 	switch v := t.(type) {
 	case *types.StructType:
-		for i := range v.Fields {
-			v.Fields[i].Type = c.typ(v.Fields[i].Type)
+		fields, changed := slices.Clone(v.Fields), false
+		for i, f := range fields {
+			if typ := c.typ(f.Type); typ != f.Type {
+				fields[i].Type, changed = typ, true
+			}
 		}
-		return c.intern(v)
+		if changed {
+			t = &types.StructType{Fields: fields}
+		}
 	case *types.ArrayType:
-		v.Elem = c.typ(v.Elem)
-	case *types.MapType:
-		v.Key = c.typ(v.Key)
-		v.Elem = c.typ(v.Elem)
-	case *types.ContinuationType:
-		c.typ(v.Func)
-	case *types.FunctionType:
-		for i := range v.Params {
-			v.Params[i] = c.typ(v.Params[i])
+		if elem := c.typ(v.Elem); elem != v.Elem {
+			copied := *v
+			copied.Elem = elem
+			t = &copied
 		}
-		for i := range v.Returns {
-			v.Returns[i] = c.typ(v.Returns[i])
+	case *types.MapType:
+		if key, elem := c.typ(v.Key), c.typ(v.Elem); key != v.Key || elem != v.Elem {
+			copied := *v
+			copied.Key, copied.Elem = key, elem
+			t = &copied
+		}
+	case *types.ContinuationType:
+		if fn := c.typ(v.Func).(*types.FunctionType); fn != v.Func {
+			t = &types.ContinuationType{Func: fn}
+		}
+	case *types.FunctionType:
+		params, paramsChanged := c.list(v.Params)
+		returns, returnsChanged := c.list(v.Returns)
+		if paramsChanged || returnsChanged {
+			t = &types.FunctionType{Params: params, Returns: returns}
 		}
 	}
+	c[key] = t
 	return t
 }
 
-// intern returns the first-seen pointer structurally equal to t, recording t
-// as canonical when none matches yet.
-func (c *canon) intern(t *types.StructType) *types.StructType {
-	for _, s := range c.seen {
-		if s.Equals(t) {
-			return s
+// list returns a copy of ts holding canonical elements and whether any changed.
+func (c canon) list(ts []types.Type) ([]types.Type, bool) {
+	out, changed := slices.Clone(ts), false
+	for i, t := range ts {
+		if typ := c.typ(t); typ != t {
+			out[i], changed = typ, true
 		}
 	}
-	c.seen = append(c.seen, t)
-	return t
+	return out, changed
 }
 
 func sections(text string) (*Program, error) {
@@ -199,19 +210,25 @@ func parseSection(prog *Program, section string, lineStart int, lines []string) 
 		}
 		prog.Code = instr.Marshal(code)
 	case ".locals":
-		prog.Locals, err = parseTypes(lines)
+		prog.Locals, err = parseIndexed(lines, types.Parse)
 	case ".globals":
-		prog.Globals, err = parseTypes(lines)
+		prog.Globals, err = parseIndexed(lines, types.Parse)
 	case ".constants":
 		prog.Constants, err = parseConstants(lines)
 	case ".types":
-		prog.Types, err = parseTypes(lines)
+		prog.Types, err = parseIndexed(lines, types.Parse)
 	case ".tags":
-		prog.Tags, err = parseTags(lines)
+		prog.Tags, err = parseIndexed(lines, parseTag)
 	case ".handlers":
-		prog.Handlers, err = parseHandlers(lines)
+		prog.Handlers, err = parseIndexed(lines, parseHandler)
 	case ".positions":
-		prog.Positions, err = parsePositions(lines)
+		prog.Positions, err = parseIndexed(lines, instr.ParsePosition)
+	case ".imports":
+		prog.Imports, err = parseIndexed(lines, parseSymbol)
+	case ".exports":
+		prog.Exports, err = parseIndexed(lines, parseSymbol)
+	case ".origins":
+		prog.Origins, err = parseIndexed(lines, parseOrigin)
 	default:
 		return fmt.Errorf("line %d: unknown section %s", lineStart, section)
 	}
@@ -219,6 +236,119 @@ func parseSection(prog *Program, section string, lineStart int, lines []string) 
 		return fmt.Errorf("%s (line %d): %w", section, lineStart, err)
 	}
 	return nil
+}
+
+// parseIndexed reads one entry per non-blank line of a section, after the index
+// prefix writeIndexed puts there.
+func parseIndexed[T any](lines []string, parse func(string) (T, error)) ([]T, error) {
+	var result []T
+	for _, line := range lines {
+		trimmed := stripIndexPrefix(strings.TrimSpace(line))
+		if trimmed == "" {
+			continue
+		}
+		v, err := parse(trimmed)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, v)
+	}
+	return result, nil
+}
+
+// parseTag reads "<name> <functype>"; the name is optional.
+func parseTag(line string) (*types.Tag, error) {
+	name := ""
+	if !strings.HasPrefix(line, "func(") {
+		name, line, _ = strings.Cut(line, " ")
+	}
+	t, err := types.Parse(line)
+	if err != nil {
+		return nil, err
+	}
+	fn, ok := t.(*types.FunctionType)
+	if !ok {
+		return nil, fmt.Errorf("tag type must be a func type: %q", line)
+	}
+	return &types.Tag{Name: name, Type: fn}, nil
+}
+
+// parseSymbol reads "<space> <index> <name>"; the name is the rest of the line
+// and may hold spaces.
+func parseSymbol(line string) (Symbol, error) {
+	fields := strings.SplitN(line, " ", 3)
+	if len(fields) < 3 {
+		return Symbol{}, fmt.Errorf("invalid symbol %q (expected <space> <index> <name>)", line)
+	}
+	var sym Symbol
+	for space := instr.SpaceConst; space <= instr.SpaceUpval; space++ {
+		if space.String() == fields[0] {
+			sym.Space = space
+		}
+	}
+	if sym.Space == 0 {
+		return Symbol{}, fmt.Errorf("unknown symbol space %q", fields[0])
+	}
+	index, err := strconv.Atoi(fields[1])
+	if err != nil || index < 0 {
+		return Symbol{}, fmt.Errorf("invalid symbol index %q", fields[1])
+	}
+	sym.Index, sym.Name = index, fields[2]
+	return sym, nil
+}
+
+// parseOrigin reads "constants=N globals=N tags=N".
+func parseOrigin(line string) (Origin, error) {
+	var o Origin
+	for _, f := range strings.Fields(line) {
+		key, val, ok := strings.Cut(f, "=")
+		if !ok {
+			return Origin{}, fmt.Errorf("invalid origin field %q (expected key=value)", f)
+		}
+		v, err := strconv.Atoi(val)
+		if err != nil || v < 0 {
+			return Origin{}, fmt.Errorf("invalid origin value %q", val)
+		}
+		switch key {
+		case "constants":
+			o.Constants = v
+		case "globals":
+			o.Globals = v
+		case "tags":
+			o.Tags = v
+		default:
+			return Origin{}, fmt.Errorf("unknown origin field %q", key)
+		}
+	}
+	return o, nil
+}
+
+// parseHandler reads "start=N end=N catch=N depth=N".
+func parseHandler(line string) (instr.Handler, error) {
+	var h instr.Handler
+	for _, f := range strings.Fields(line) {
+		key, val, ok := strings.Cut(f, "=")
+		if !ok {
+			return instr.Handler{}, fmt.Errorf("invalid handler field %q (expected key=value)", f)
+		}
+		v, err := strconv.Atoi(val)
+		if err != nil {
+			return instr.Handler{}, fmt.Errorf("invalid handler value %q: %w", val, err)
+		}
+		switch key {
+		case "start":
+			h.Start = v
+		case "end":
+			h.End = v
+		case "catch":
+			h.Catch = v
+		case "depth":
+			h.Depth = v
+		default:
+			return instr.Handler{}, fmt.Errorf("unknown handler field %q", key)
+		}
+	}
+	return h, nil
 }
 
 func legacy(text string) (*Program, error) {
@@ -322,51 +452,6 @@ func scanError(err error, line int) error {
 	return fmt.Errorf("line %d: %w", line, err)
 }
 
-func parseTypes(lines []string) ([]types.Type, error) {
-	var result []types.Type
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		trimmed = stripIndexPrefix(trimmed)
-		if trimmed == "" {
-			continue
-		}
-		t, err := types.Parse(trimmed)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, t)
-	}
-	return result, nil
-}
-
-// parseTags reads "<name> <functype>" entries; the name is optional.
-func parseTags(lines []string) ([]*types.Tag, error) {
-	var tags []*types.Tag
-	for _, line := range lines {
-		trimmed := stripIndexPrefix(strings.TrimSpace(line))
-		if trimmed == "" {
-			continue
-		}
-		name := ""
-		if !strings.HasPrefix(trimmed, "func(") {
-			name, trimmed, _ = strings.Cut(trimmed, " ")
-		}
-		t, err := types.Parse(trimmed)
-		if err != nil {
-			return nil, err
-		}
-		fn, ok := t.(*types.FunctionType)
-		if !ok {
-			return nil, fmt.Errorf("tag type must be a func type: %q", trimmed)
-		}
-		tags = append(tags, &types.Tag{Name: name, Type: fn})
-	}
-	return tags, nil
-}
-
 func parseConstants(lines []string) ([]types.Value, error) {
 	var entries [][]string
 	var current []string
@@ -416,62 +501,6 @@ func parseConstants(lines []string) ([]types.Value, error) {
 		}
 	}
 	return result, nil
-}
-
-func parseHandlers(lines []string) ([]instr.Handler, error) {
-	var handlers []instr.Handler
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		trimmed = stripIndexPrefix(trimmed)
-		if trimmed == "" {
-			continue
-		}
-
-		var h instr.Handler
-		for _, f := range strings.Fields(trimmed) {
-			key, val, ok := strings.Cut(f, "=")
-			if !ok {
-				return nil, fmt.Errorf("invalid handler field %q (expected key=value)", f)
-			}
-			v, err := strconv.Atoi(val)
-			if err != nil {
-				return nil, fmt.Errorf("invalid handler value %q: %w", val, err)
-			}
-			switch key {
-			case "start":
-				h.Start = v
-			case "end":
-				h.End = v
-			case "catch":
-				h.Catch = v
-			case "depth":
-				h.Depth = v
-			default:
-				return nil, fmt.Errorf("unknown handler field %q", key)
-			}
-		}
-		handlers = append(handlers, h)
-	}
-	return handlers, nil
-}
-
-func parsePositions(lines []string) ([]instr.Position, error) {
-	var positions []instr.Position
-	for _, line := range lines {
-		trimmed := stripIndexPrefix(strings.TrimSpace(line))
-		if trimmed == "" {
-			continue
-		}
-		p, err := instr.ParsePosition(trimmed)
-		if err != nil {
-			return nil, err
-		}
-		positions = append(positions, p)
-	}
-	return positions, nil
 }
 
 func parseLiteral(s string) (types.Value, error) {

@@ -60,6 +60,61 @@ func TestCompactPass_Run(t *testing.T) {
 						instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0)})},
 				program.WithTypes(types.NewStructType(types.NewStructField(types.TypeF64()))))},
 		{
+			name: "struct types differing only in field names",
+			program: program.New(
+				[]instr.Instruction{
+					instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0),
+					instr.MustNew(instr.STRUCT_NEW_DEFAULT, 1)},
+				program.WithTypes(
+					types.NewStructType(types.StructField{Name: "x", Type: types.TypeF64()}),
+					types.NewStructType(types.StructField{Name: "y", Type: types.TypeF64()}))),
+			preserved: true,
+		},
+		{
+			name: "exported constant no code reads survives and its symbol follows",
+			program: func() *program.Program {
+				prog := program.New(nil, program.WithConstants(types.String("unused"), types.String("kept")))
+				prog.Exports = []program.Symbol{{Name: "kept", Space: instr.SpaceConst, Index: 1}}
+				return prog
+			}(),
+			expected: func() *program.Program {
+				prog := program.New(nil, program.WithConstants(types.String("unused"), types.String("kept")))
+				prog.Constants = prog.Constants[1:]
+				prog.Exports = []program.Symbol{{Name: "kept", Space: instr.SpaceConst, Index: 0}}
+				return prog
+			}(),
+		},
+		{
+			name: "imported declaration survives and its symbol follows",
+			program: func() *program.Program {
+				prog := program.New(nil, program.WithConstants(types.String("unused"), &types.Function{Typ: &types.FunctionType{}}))
+				prog.Imports = []program.Symbol{{Name: "f", Space: instr.SpaceConst, Index: 1}}
+				return prog
+			}(),
+			expected: func() *program.Program {
+				prog := program.New(nil, program.WithConstants(&types.Function{Typ: &types.FunctionType{}}))
+				prog.Imports = []program.Symbol{{Name: "f", Space: instr.SpaceConst, Index: 0}}
+				return prog
+			}(),
+		},
+		{
+			name: "origins boundary moves with compaction",
+			program: func() *program.Program {
+				prog := program.New(
+					[]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 2)},
+					program.WithConstants(types.String("a"), types.String("b"), types.String("c")))
+				prog.Origins = []program.Origin{{}, {Constants: 2, Globals: 1, Tags: 1}}
+				return prog
+			}(),
+			expected: func() *program.Program {
+				prog := program.New(
+					[]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1)},
+					program.WithConstants(types.String("b"), types.String("c")))
+				prog.Origins = []program.Origin{{}, {Constants: 1, Globals: 1, Tags: 1}}
+				return prog
+			}(),
+		},
+		{
 			name: "all type operands",
 			program: program.New(
 				[]instr.Instruction{
@@ -113,6 +168,24 @@ func TestCompactPass_Run(t *testing.T) {
 					instr.MustNew(instr.CONST_GET, 1),
 					instr.MustNew(instr.I32_ADD)},
 				program.WithConstants(types.I32(21), types.I32(21))),
+			preserved: false,
+			run:       true,
+		},
+		{
+			name: "function nested in a literal",
+			program: func() *program.Program {
+				fnType := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+				nested := types.NewFunctionBuilder(fnType).
+					Append(instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.RETURN)).
+					MustBuild()
+				lit := &types.ArrayLiteral{Typ: types.NewArrayType(fnType), Elems: []types.Value{nested}}
+				return program.New([]instr.Instruction{
+					instr.MustNew(instr.CONST_GET, 1),
+					instr.MustNew(instr.I32_CONST, 0),
+					instr.MustNew(instr.ARRAY_GET),
+					instr.MustNew(instr.CALL),
+				}, program.WithConstants(types.String("unused"), lit, types.I32(7)))
+			}(),
 			preserved: false,
 			run:       true,
 		},

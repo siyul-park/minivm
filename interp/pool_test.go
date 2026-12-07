@@ -39,6 +39,14 @@ func TestNewPool(t *testing.T) {
 		require.ErrorAs(t, err, &ve)
 	})
 
+	t.Run("rejects a program with unresolved imports", func(t *testing.T) {
+		prog := program.New(nil, program.WithConstants(&types.Function{Typ: &types.FunctionType{}}))
+		prog.Imports = []program.Symbol{{Name: "task.spawn", Space: instr.SpaceConst, Index: 0}}
+		p, err := interp.NewPool(prog, 1)
+		require.Nil(t, p)
+		require.ErrorIs(t, err, program.ErrUnresolved)
+	})
+
 	t.Run("rejects a nil program", func(t *testing.T) {
 		p, err := interp.NewPool(nil, 1)
 		require.Nil(t, p)
