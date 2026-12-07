@@ -146,7 +146,9 @@ const (
 	// the handle of, with what native code writes only scalars beside: at
 	// the SUSPEND, the capacity of every frame, the stack, and the tag; in
 	// each activation it captures, the frame's function, threaded code, and
-	// reference. It never fails.
+	// reference. It always resumes native code: with no heap room for a
+	// shared handle's new one, it clears the prompt's Tags, so the search
+	// native code retries falls back.
 	ExitSuspend
 	// ExitResume suspends native code for the interpreter to run a RESUME
 	// or RESUME_THROW native code does not, Code at Frame.IP over the Args

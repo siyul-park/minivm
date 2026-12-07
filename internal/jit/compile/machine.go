@@ -247,7 +247,8 @@ type Clause struct {
 // the params and the handle at the root's frame base to the resumer, which
 // takes the clause; above it, it leaves for the caller's unwind pad. When
 // the image lacks frame or stack capacity, its tag is not Tag, or its frame
-// names another function, it first takes Prepare's exit, which never fails.
+// names another function, it first takes Prepare's exit, which always
+// resumes it to check again.
 // Any other case takes Fallback, before any write.
 type Suspend struct {
 	Tag      uintptr
