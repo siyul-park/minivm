@@ -76,12 +76,14 @@ func (p *CompactPass) Run(_ *pass.Manager, prog *program.Program) (bool, error) 
 		}
 	}
 	// A boundary is the number of compacted slots the slots before it became.
-	for i, origin := range prog.Origins {
-		boundary := 0
-		for _, v := range constIndex[:min(origin.Constants, len(constIndex))] {
-			boundary = max(boundary, v+1)
+	if len(prog.Origins) > 0 {
+		boundary := make([]int, len(constIndex)+1)
+		for i, v := range constIndex {
+			boundary[i+1] = max(boundary[i], v+1)
 		}
-		prog.Origins[i].Constants = boundary
+		for i, origin := range prog.Origins {
+			prog.Origins[i].Constants = boundary[min(origin.Constants, len(constIndex))]
+		}
 	}
 
 	unchanged := len(constants) == constSize && len(typs) == typeSize
