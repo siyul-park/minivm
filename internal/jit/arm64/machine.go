@@ -601,12 +601,21 @@ func (m *Machine) Const(a *asm.Assembler, dst asm.VReg, word uint64) {
 // first, then the image Interpreter.suspend writes, scalar by scalar. At the
 // prompt's body root, the common case, the image's sizes are static; deeper,
 // the activations between unwind through their callers' pads, and the
-// prompts the search skipped become the image's inner prompts.
+// prompts the search skipped become the image's inner prompts. Its stores
+// reach past the operands below the SUSPEND to its values and the handle,
+// slots the call checked against Context.Top only for the function's own,
+// so a suspension they would overrun falls back before any of them.
 func (m *Machine) Suspend(a *asm.Assembler, c compile.Suspend, s compile.Site) {
 	m.layout = s.Continuation()
 	layout, p := m.layout, c.Point
 	size, n := p.Base, len(c.Params)
 	retry, search, skip, deep, ready := a.Label(), a.Label(), a.Label(), a.Label(), a.Label()
+	a.Emit(target.LDI(target.X16, uint64(8*max(size+n, n+1)))...)
+	a.Emit(
+		target.ADD(target.X16, target.X25, target.X16),
+		target.LDR(target.X17, Ctx, int16(jit.OffsetTop)),
+		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBHI, c.Fallback),
+	)
 	a.Bind(retry)
 	prompt, next, handle := m.vreg(), m.vreg(), m.vreg()
 	a.Emit(target.LDR(prompt, Ctx, int16(jit.OffsetPrompt)))

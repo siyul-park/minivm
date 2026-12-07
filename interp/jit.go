@@ -517,6 +517,9 @@ func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release 
 	f.upvals = i.upvals(ref, m.Address)
 
 	sp := f.bp + slots(i.function(m.Address))
+	if sp+len(m.Stack) > len(i.stack) {
+		panic(ErrStackOverflow)
+	}
 	for j, o := range m.Stack {
 		boxed := fromWord(i, o.Value.Kind, ctx.Read(k, o.Value))
 
@@ -535,9 +538,6 @@ func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release 
 	}
 
 	if k == ctx.Level()-1 {
-		if sp > len(i.stack) {
-			panic(ErrStackOverflow)
-		}
 		i.sp = sp
 	}
 }

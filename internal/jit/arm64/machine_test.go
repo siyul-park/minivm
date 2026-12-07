@@ -6775,7 +6775,14 @@ func TestMachine_Suspend(t *testing.T) {
 		skip, deep, ready := fallback+5, fallback+6, fallback+7
 		prompt, next, handle, heap, cont, frames, data := vr(1), vr(2), vr(3), vr(4), vr(5), vr(6), vr(7)
 		require.Equal(t, slices.Concat(
+			// The point's three slots and the one value the stores reach
+			// past them fit below Context.Top.
+			target.LDI(target.X16, 8*4),
 			[]asm.Instruction{
+				target.ADD(target.X16, target.X25, target.X16),
+				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
+				target.CMP(target.X16, target.X17),
+				target.BCondLabel(target.OpBHI, fallback),
 				target.LDR(prompt, arm64.Ctx, int16(jit.OffsetPrompt)),
 				target.SUBI(prompt, prompt, uint16(jit.SizeofPrompt)),
 				target.LDR(target.X16, prompt, int16(jit.PromptTags)),

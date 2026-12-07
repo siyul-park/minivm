@@ -3291,6 +3291,53 @@ func TestWithStack(t *testing.T) {
 		require.ErrorIs(t, i.Run(context.Background()), interp.ErrStackOverflow)
 	})
 
+	t.Run("reports overflow where a native body suspends past the stack", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const depth = 5
+		i32 := types.TypeI32()
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{i32}}}
+		// body, constant 1, suspends 7 above depth operands: the stack holds
+		// the operands but not the value, which native code keeps in a
+		// register until the SUSPEND writes the image.
+		b := instr.NewBuilder()
+		for range depth {
+			b.Emit(instr.I32_CONST, 1)
+		}
+		b.Emit(instr.I32_CONST, 7).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		body := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{i32}}, Code: instr.Marshal(code)}
+		// drive, constant 0, starts body and returns what it yields.
+		b = instr.NewBuilder()
+		got := b.Label()
+		b.Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Resume([]uint64{0}, got).Emit(instr.RETURN)
+		b.Bind(got).Emit(instr.DROP).Emit(instr.RETURN)
+		code, err = b.Assemble()
+		require.NoError(t, err)
+		drive := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{i32}}, Code: instr.Marshal(code)}
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+			program.WithConstants(drive, body), program.WithTags(yield))
+		require.NoError(t, program.Verify(prog))
+		threaded := interp.MustNew(prog, interp.WithStack(depth), interp.WithThreshold(-1))
+		defer threaded.Close()
+		require.ErrorIs(t, threaded.Run(context.Background()), interp.ErrStackOverflow)
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithStack(depth), interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		var errs []error
+		poll(t, func() bool {
+			entries := nativeEntries(profiler)
+			errs = append(errs, vm.Run(context.Background()))
+			vm.Reset()
+			vm.Flush()
+			return nativeEntries(profiler) > entries
+		})
+		for _, err := range errs {
+			require.ErrorIs(t, err, interp.ErrStackOverflow)
+		}
+	})
+
 	t.Run("zero normalizes to one slot", func(t *testing.T) {
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1),
