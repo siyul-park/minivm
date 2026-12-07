@@ -11179,11 +11179,10 @@ func TestWithThreshold(t *testing.T) {
 					for _, kind := range tt.exits {
 						taken += after[kind] - exits[kind]
 					}
-					return runs == 3
+					// A run can enter native code before the body compiles, so
+					// the poll waits for the exit a native body takes.
+					return runs >= 3 && (tt.exits == nil || taken > 0)
 				})
-				if tt.exits != nil {
-					require.Positive(t, taken, "a natively started body takes a %v exit", tt.exits)
-				}
 			})
 		}
 	})
@@ -11593,7 +11592,7 @@ func TestWithThreshold(t *testing.T) {
 						taken += after[tt.exit] - exits[tt.exit]
 					}
 					if tt.exits == nil {
-						return runs == 3
+						return runs >= 3 && (tt.exit == "" || taken > 0)
 					}
 					// Each run's continuation is fresh, so a native suspension
 					// prepares its image once, unless an asking driver's first
