@@ -302,6 +302,10 @@ const (
 	TermReturn
 	TermComplete
 	TermExit
+	// TermUnreachable ends a block whose last operation never returns (a
+	// THROW or UNREACHABLE trap): no path reaches it, so it passes, returns,
+	// and releases nothing.
+	TermUnreachable
 )
 
 const (
@@ -402,6 +406,7 @@ var opNames = [...]string{
 var termNames = [...]string{
 	TermJump: "jump", TermBrIf: "brif", TermBrTable: "br_table",
 	TermReturn: "return", TermComplete: "complete", TermExit: "exit",
+	TermUnreachable: "unreachable",
 }
 
 var condNames = [...]string{

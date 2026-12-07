@@ -546,6 +546,14 @@ func terminator(function *Function, sites []position, t Terminator) error {
 			return counted(t.Term.String(), args, edges)
 		}
 		deopts = true
+	case TermUnreachable:
+		if args != 0 || edges != 0 {
+			return counted(t.Term.String(), args, edges)
+		}
+		if t.State != NoValue {
+			return fmt.Errorf("%w: %s names a resume state", ErrForm, t.Term)
+		}
+		return nil
 	default:
 		return fmt.Errorf("%w: %s is not a terminator", ErrForm, t.Term)
 	}

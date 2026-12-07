@@ -2446,9 +2446,6 @@ func TestSSAPass_Run(t *testing.T) {
 		guarded.Bind(catch).Append(instr.MustNew(instr.DROP), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RETURN))
 		guarded.Try(start, end, catch, 0)
 		for name, input := range map[string]*program.Program{
-			"a trap the IR does not represent": program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(body(
-				instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.RETURN), instr.MustNew(instr.UNREACHABLE)))),
 			"an opcode with an immediate operand": program.New([]instr.Instruction{
 				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(body(
 				instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
@@ -3185,6 +3182,59 @@ func TestSSAPass_Run(t *testing.T) {
 			values, message := executionResult(t, got, opts...)
 			require.Equal(t, wantErr, message)
 			require.Equal(t, want, values, instr.Format(out.Code))
+		}
+	})
+
+	t.Run("rewrites a function with a trap arm and ends the arm at its trap", func(t *testing.T) {
+		optimized := pass.NewPipeline[*ssa.Function]()
+		for _, p := range transform.O3() {
+			optimized.Add(p)
+		}
+		i32 := types.TypeI32()
+		for _, trap := range []instr.Opcode{instr.THROW, instr.UNREACHABLE} {
+			// guard returns its param times 2*3, or traps on a negative one
+			// with an i32 left beneath the trap.
+			guard := &types.Function{
+				Typ: &types.FunctionType{Params: []types.Type{i32}, Returns: []types.Type{i32}},
+				Code: assemble(t, func(b *instr.Builder) {
+					fail := b.Label()
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_LT_S).BrIf(fail)
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 3).Emit(instr.I32_MUL).Emit(instr.I32_MUL).Emit(instr.RETURN)
+					b.Bind(fail).Emit(instr.I32_CONST, 1)
+					if trap == instr.THROW {
+						b.Emit(instr.REF_NULL)
+					}
+					b.Emit(trap)
+				})}
+			root := instr.NewBuilder()
+			root.Emit(instr.I32_CONST, 7).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+			code, err := root.Assemble()
+			require.NoError(t, err)
+			prog := program.New(code, program.WithConstants(guard))
+			require.NoError(t, program.Verify(prog))
+			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+			require.Equal(t, []types.Value{types.I32(42)}, want)
+
+			got := duplicateConstants(prog)
+			_, err = transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+			require.NoError(t, err)
+			require.NoError(t, program.Verify(got))
+			out := got.Constants[0].(*types.Function)
+			var muls, returns int
+			instr.ForEach(out.Code, func(_ int, inst instr.Instruction) bool {
+				switch inst.Opcode() {
+				case instr.I32_MUL:
+					muls++
+				case instr.RETURN:
+					returns++
+				}
+				return true
+			})
+			require.Equal(t, 1, muls, "%s: 2*3 folds: %s", trap, instr.Format(out.Code))
+			require.Equal(t, 1, returns, "%s: nothing follows the trap: %s", trap, instr.Format(out.Code))
+			values, message := executionResult(t, got, interp.WithThreshold(-1))
+			require.Equal(t, wantErr, message)
+			require.Equal(t, want, values)
 		}
 	})
 

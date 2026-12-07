@@ -278,8 +278,8 @@ func TestTerm_String(t *testing.T) {
 		want string
 	}{
 		{ssa.TermJump, "jump"}, {ssa.TermBrIf, "brif"}, {ssa.TermBrTable, "br_table"},
-		{ssa.TermReturn, "return"}, {ssa.TermComplete, "complete"}, {ssa.TermExit, "exit"},
-		{ssa.TermExit + 1, "invalid"},
+		{ssa.TermReturn, "return"}, {ssa.TermComplete, "complete"}, {ssa.TermExit, "exit"}, {ssa.TermUnreachable, "unreachable"},
+		{ssa.TermUnreachable + 1, "invalid"},
 	} {
 		t.Run("names "+tt.want, func(t *testing.T) {
 			require.Equal(t, tt.want, tt.term.String())

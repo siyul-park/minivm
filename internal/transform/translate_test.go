@@ -243,18 +243,40 @@ blk3: (v6:ref) <-- (blk1)
 		require.Nil(t, out)
 	})
 
-	t.Run("ends a throw without continuing into the code after it", func(t *testing.T) {
-		fn := &types.Function{
-			Typ: &types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-			Code: assemble(t, func(b *instr.Builder) {
-				b.Emit(instr.REF_NULL).Emit(instr.THROW)
-				b.Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
-			})}
+	t.Run("ends a trap's span unreachable, not continuing into the code after it", func(t *testing.T) {
+		// Each trap arm holds an owned array, which a return would have to
+		// release: an unreachable end neither returns nor releases.
+		for _, trap := range []instr.Opcode{instr.THROW, instr.UNREACHABLE} {
+			for _, module := range []bool{false, true} {
+				fn := &types.Function{
+					Typ:    &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
+					Locals: []types.Type{types.TypeI32()},
+					Code: assemble(t, func(b *instr.Builder) {
+						done := b.Label()
+						b.Emit(instr.LOCAL_GET, 0).BrIf(done)
+						b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0)
+						if trap == instr.THROW {
+							b.Emit(instr.REF_NULL)
+						}
+						b.Emit(trap)
+						b.Bind(done).Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
+					})}
+				address := 1
+				if module {
+					fn.Code = fn.Code[:len(fn.Code)-1]
+					address = 0
+				}
 
-		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
-		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(out))
-		require.Equal(t, 1, out.Len())
+				out, _, err := transform.Translate(transform.Module{Types: []types.Type{types.NewArrayType(types.TypeI32())}}, nil, address, fn, 0)
+				require.NoError(t, err, "%s module=%v", trap, module)
+				require.NoError(t, ssa.Verify(out))
+				var ends []ssa.Term
+				for id := range out.Len() {
+					ends = append(ends, out.Block(id).Terminator.Term)
+				}
+				require.Contains(t, ends, ssa.TermUnreachable, "%s module=%v: %s", trap, module, ssa.Format(out))
+			}
+		}
 	})
 
 	t.Run("declines what bytecode alone cannot resolve/no code", func(t *testing.T) {

@@ -565,7 +565,7 @@ func (e *emitter) stepped() bool {
 				}
 				continue
 			}
-			if block == made || block == 0 || e.terms[block].Term == ssa.TermReturn || e.terms[block].Term == ssa.TermComplete {
+			if term := e.terms[block].Term; block == made || block == 0 || term == ssa.TermReturn || term == ssa.TermComplete || term == ssa.TermUnreachable {
 				return false
 			}
 			e.walks[block] = walker
@@ -935,7 +935,7 @@ func (e *emitter) layout() {
 				if next < 0 {
 					next = id
 				}
-				if op := e.terms[id].Term; op != ssa.TermComplete && op != ssa.TermReturn {
+				if op := e.terms[id].Term; op != ssa.TermComplete && op != ssa.TermReturn && op != ssa.TermUnreachable {
 					next = id
 					break
 				}
@@ -1120,6 +1120,8 @@ func (e *emitter) close(id int) bool {
 			return false
 		}
 		e.write(instr.RETURN)
+	case ssa.TermUnreachable:
+		// The trap the block ends in is already written; nothing follows it.
 	case ssa.TermComplete:
 		if !e.module || !e.carry(term.Args) {
 			return false

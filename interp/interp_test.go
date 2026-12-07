@@ -3859,6 +3859,81 @@ func TestWithThreshold(t *testing.T) {
 		require.Equal(t, want, results(vm))
 	})
 
+	t.Run("compiles code whose trap arm holds an owned value", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// A trap arm that holds a fresh array never returns or completes, so
+		// it must not make a return over owned values decline the unit: in a
+		// module loop, and in a function a refused module loop calls.
+		arrayType := types.NewArrayType(types.TypeI32())
+		// The array sits beneath an i32, where no return would take it.
+		trapArm := func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 0).Emit(instr.UNREACHABLE)
+		}
+		loop := func(b *instr.Builder, body func(b *instr.Builder)) {
+			head, done := b.Label(), b.Label()
+			b.Bind(head)
+			body(b)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_TEE, 0).Emit(instr.I32_CONST, 64).Emit(instr.I32_EQ).BrIf(done).Br(head)
+			b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		}
+		f := instr.NewBuilder()
+		trap := f.Label()
+		f.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GT_S).BrIf(trap)
+		f.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
+		f.Bind(trap)
+		trapArm(f)
+		body, err := f.Assemble()
+		require.NoError(t, err)
+		callee := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(body)}
+
+		for name, module := range map[string]func(b *instr.Builder){
+			"module": func(b *instr.Builder) {
+				loop(b, func(b *instr.Builder) {
+					skip := b.Label()
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_LE_S).BrIf(skip)
+					trapArm(b)
+					b.Bind(skip).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+				})
+			},
+			"function": func(b *instr.Builder) {
+				loop(b, func(b *instr.Builder) {
+					// Inside the loop, refuse keeps the loop's OSR unit too
+					// from compiling, so only the callee can enter natively.
+					b.Append(refuse()...)
+					b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+				})
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				b := instr.NewBuilder()
+				module(b)
+				code, err := b.Assemble()
+				require.NoError(t, err)
+				prog := program.New(code, program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithTypes(arrayType), program.WithConstants(callee))
+				require.NoError(t, program.Verify(prog))
+
+				threaded := interp.MustNew(prog, interp.WithThreshold(-1))
+				defer threaded.Close()
+				require.NoError(t, threaded.Run(context.Background()))
+				want, err := threaded.Pop()
+				require.NoError(t, err)
+
+				profiler := prof.New()
+				vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+				defer vm.Close()
+				poll(t, func() bool {
+					vm.Reset()
+					require.NoError(t, vm.Run(context.Background()))
+					got, err := vm.Pop()
+					require.NoError(t, err)
+					require.Equal(t, want, got)
+					vm.Flush()
+					return nativeEntries(profiler) > 0
+				})
+			})
+		}
+	})
+
 	t.Run("runs a call of a leaf callee as threaded does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 

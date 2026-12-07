@@ -66,6 +66,7 @@ func newWalker(t *translation, b *ssa.Builder, block int, s span, in facts) (*wa
 // failing the unit; nothing after it in s is reachable natively.
 func (w *walker) translate(s span) ssa.Terminator {
 	code := w.activation.function.Code
+	last := instr.NOP
 	for ip := s.start; ip < s.end; {
 		inst := instr.Instruction(code[ip:])
 		w.begin(ip)
@@ -101,16 +102,19 @@ func (w *walker) translate(s span) ssa.Terminator {
 		if !w.instruction(inst) {
 			return w.fallback()
 		}
+		last = inst.Opcode()
 		ip += inst.Width()
 	}
 	if len(s.succs) > 0 {
 		w.begin(s.end)
 		return ssa.Terminator{Term: ssa.TermJump}
 	}
-	// Only the module's end completes it: a span a trap ends has no
-	// successors either, but its terminator never runs, and a completion
-	// there would claim the module's result count.
-	if w.activation.address == 0 && s.end == len(code) {
+	if last == instr.UNREACHABLE || last == instr.THROW {
+		// A trap never returns: the span neither leaves nor completes, so it
+		// releases nothing and claims no result count.
+		return ssa.Terminator{Term: ssa.TermUnreachable}
+	}
+	if w.activation.address == 0 {
 		return w.complete(s.end)
 	}
 	return w.leave(s.end)

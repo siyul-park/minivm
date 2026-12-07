@@ -1351,7 +1351,7 @@ func TestLower(t *testing.T) {
 		b := ssa.New("f")
 		entry := b.Block()
 		at := state(b, entry, 0)
-		b.Term(entry, ssa.Terminator{Term: ssa.TermExit + 1, State: at})
+		b.Term(entry, ssa.Terminator{Term: ssa.TermUnreachable + 1, State: at})
 
 		_, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, new(machine))
 		require.ErrorIs(t, err, compile.ErrUnsupported)
