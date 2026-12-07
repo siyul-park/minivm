@@ -335,8 +335,8 @@ func Takes(tags []*types.Tag, inst instr.Instruction) uint64 {
 // point over its constant call graph: a function suspends the tag of each
 // SUSPEND in its code, all tags for a tag Deliverable refuses, every tag but
 // those a RESUME or RESUME_THROW of it takes, which its prompt passes on, all
-// tags for a CALL of a callee other than a constant function, and what its
-// constant callees suspend. A function suspends only tags some SUSPEND of m
+// tags for a CALL or RETURN_CALL of a callee other than a constant function,
+// and what its constant callees suspend. A function suspends only tags some SUSPEND of m
 // names.
 func MarkSuspends(m Module) {
 	own := map[int]uint64{}
@@ -358,7 +358,7 @@ func MarkSuspends(m Module) {
 				mask, named = mask|bit, named|bit
 			case instr.RESUME, instr.RESUME_THROW:
 				mask |= ^Takes(m.Tags, inst)
-			case instr.CALL:
+			case instr.CALL, instr.RETURN_CALL:
 				if callee, ok := constant(m, last); ok {
 					callees[ref] = append(callees[ref], callee)
 				} else {

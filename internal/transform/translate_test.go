@@ -784,6 +784,103 @@ blk0: ()
 		}
 	})
 
+	t.Run("resumes the handle a served RESUME's clause delivers with the tag's returns, not the body's params", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		// borrows borrows both its params and suspends the tag fn's clause
+		// takes, so fn's first RESUME is served.
+		borrows := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, Code: assemble(t, func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 2).Emit(instr.RETURN)
+		})}
+		// fn resumes a fresh continuation over constant 0 with two refs, drops
+		// what it yields, and resumes the handle its clause delivers with no
+		// clause.
+		fn := &types.Function{
+			Typ: &types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				got := b.Label()
+				b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, got).Emit(instr.RETURN)
+				b.Bind(got).Emit(instr.SWAP).Emit(instr.DROP).Resume(nil).Emit(instr.RETURN)
+			})}
+		m := transform.Module{
+			Constants:    []types.Boxed{types.BoxRef(2)},
+			Objects:      transform.Objects{2: {Function: borrows}},
+			Tags:         []*types.Tag{yield},
+			Continuation: transform.Continuation{Itab: 1},
+		}
+		transform.MarkSuspends(m)
+
+		out, _, err := transform.Translate(m, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(out))
+		require.Equal(t, `func 1:0
+blk0: ()
+	v1:ref = const 2
+	v2:ref = const 2
+	v3:ref = const 2
+	v5:state = state {addr=1 base=0 ip=9 returns=1 stack=[v1, v2, v3]}
+	v4:ref = exec cont.new v3 state v5
+	ref.retain v1
+	ref.retain v2
+	v10:state = state {addr=1 base=0 ip=10 returns=1 stack=[v1 owned, v2 owned, v4 owned]}
+	v6:i32, v7:i32, v8:ref, v9:i32 = call v1, v2, v4 resume 0 tags 0x1 state v10
+	br_table v9, blk4(), blk5()
+blk1: (v11:i32, v12:ref) <-- (blk4)
+	v14:state = state {addr=1 base=0 ip=20 returns=1 stack=[v12 owned]}
+	v13:i32 = call v12 resume 2 state v14
+	jump blk6()
+blk2: (v15:i32) <-- (blk5)
+	v16:state = state {addr=1 base=0 ip=17 returns=1 stack=[v15]}
+	return v15 state v16
+blk3: (v17:i32) <-- (blk6)
+	v18:state = state {addr=1 base=0 ip=23 returns=1 stack=[v17]}
+	return v17 state v18
+blk4: () <-- (blk0)
+	jump blk1(v7, v8)
+blk5: () <-- (blk0)
+	jump blk2(v6)
+blk6: () <-- (blk1)
+	jump blk3(v13)
+`, ssa.Format(out))
+	})
+
+	t.Run("owns a global-backed value below a RESUME's operands, which the body may overwrite", func(t *testing.T) {
+		body := &types.Function{
+			Typ:  &types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+			Code: assemble(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7).Emit(instr.RETURN) }),
+		}
+		fn := &types.Function{
+			Code: assemble(t, func(b *instr.Builder) {
+				b.Emit(instr.GLOBAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume(nil)
+			}),
+		}
+		m := transform.Module{
+			Constants:    []types.Boxed{types.BoxRef(2)},
+			Objects:      transform.Objects{2: {Function: body}},
+			Globals:      []types.Kind{types.KindRef},
+			Continuation: transform.Continuation{Itab: 1},
+		}
+
+		out, _, err := transform.Translate(m, nil, 0, fn, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(out))
+		require.Equal(t, `func 0:0
+blk0: ()
+	v1:ref = load global[0]
+	v2:ref = const 2
+	v4:state = state {addr=0 base=0 ip=6 returns=0 stack=[v1, v2]}
+	v3:ref = exec cont.new v2 state v4
+	ref.retain v1
+	v6:state = state {addr=0 base=0 ip=7 returns=0 stack=[v1 owned, v3 owned]}
+	v5:i32 = call v3 resume 2 state v6
+	jump blk2()
+blk1: (v7:ref, v8:i32) <-- (blk2)
+	v9:state = state {addr=0 base=0 ip=10 returns=0 stack=[v7 owned, v8]}
+	complete v7, v8 state v9
+blk2: () <-- (blk0)
+	jump blk1(v1, v5)
+`, ssa.Format(out))
+	})
+
 	t.Run("gives a walker step its container's shape only when its tag takes the container's kinds", func(t *testing.T) {
 		i32, i64 := types.TypeI32(), types.TypeI64()
 		for _, tt := range []struct {
@@ -2475,6 +2572,12 @@ func TestMarkSuspends(t *testing.T) {
 	unknown := function(func(b *instr.Builder) {
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.CALL).Emit(instr.RETURN)
 	})
+	tails := func(k uint64) *types.Function {
+		return function(func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, k).Emit(instr.RETURN_CALL) })
+	}
+	tailsUnknown := function(func(b *instr.Builder) {
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN_CALL)
+	})
 	plain := function(func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN) })
 
 	tests := []struct {
@@ -2495,6 +2598,13 @@ func TestMarkSuspends(t *testing.T) {
 				1: {Function: suspends(0)}, 2: {Function: resumes}, 3: {Function: unknown}, 4: {Function: suspends(1)},
 			},
 			want: map[int]uint64{1: 0b01, 2: 0b10, 3: 0b11, 4: 0b10},
+		},
+		{
+			name: "suspends what its constant tail callees name and every tag past an unknown tail call",
+			objects: transform.Objects{
+				1: {Function: suspends(0)}, 2: {Function: tails(0)}, 3: {Function: tailsUnknown}, 4: {Function: suspends(1)},
+			},
+			want: map[int]uint64{1: 0b01, 2: 0b01, 3: 0b11, 4: 0b10},
 		},
 		{
 			name: "suspends nothing in a module without a SUSPEND",

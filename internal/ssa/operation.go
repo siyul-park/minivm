@@ -125,8 +125,10 @@ type Shape struct {
 	Key types.Kind
 	// Elem is the element kind of a FormArray or FormMap.
 	Elem types.Kind
-	// Type identifies the struct type of a FormStruct or the function type
-	// of a FormClosure or FormSignature.
+	// Type identifies the struct type of a FormStruct, the function type of
+	// a FormClosure or FormSignature, or that of a FormResume's
+	// continuation: its body's own while the continuation is fresh, its
+	// arguments the body's params.
 	Type uintptr
 	// Function is the address of the function a FormClosure or FormResume
 	// calls, 0 for a FormResume the interpreter serves.

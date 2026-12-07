@@ -976,10 +976,15 @@ func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 	}
 	// A body native code runs delivers every tag a call of it may suspend
 	// with (Object.Suspends) when it owns all its params (Borrows), as a
-	// suspended frame does; a body the interpreter runs, every tag.
+	// suspended frame does; a body the interpreter runs, every tag. Only a
+	// fresh handle, whose params are the body's own (fact.cont), passes
+	// them for the body to borrow.
 	body, mask, clauses, borrows := handle.body, uint64(0), []int(nil), []bool(nil)
 	if body != 0 && inst.Opcode() == instr.RESUME && w.Continuation.Itab != 0 && !w.activation.profile.Refuted[w.ip] {
-		if borrows = Borrows(w.Objects[body].Function); !slices.Contains(borrows, true) {
+		if fn := w.Objects[body].Function; handle.cont == fn.Typ {
+			borrows = Borrows(fn)
+		}
+		if !slices.Contains(borrows, true) {
 			mask, clauses = w.deliveries(inst, w.Objects[body].Suspends)
 		}
 		if mask == 0 && w.Objects[body].Suspends&Takes(w.Tags, inst) != 0 {
@@ -1003,6 +1008,15 @@ func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 		results[i] = operand{value: w.builder.Value(t), fact: out}
 	}
 	base := n - 1 - passes
+	for i, borrowed := range borrows {
+		// A borrowed parameter takes a raw i64 boxed, as call does.
+		if borrowed && w.stack[base+i].kind == types.KindI64 {
+			w.box(base + i)
+		}
+	}
+	// The body may overwrite any cell, so every entry is owned across it, as
+	// call adopts the entries below its arguments.
+	w.adopt()
 	below := slices.Clone(w.stack[:base])
 	forks := make([]fork, 0, len(clauses)+1)
 	outs := values(results)
@@ -1022,15 +1036,6 @@ func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 		}
 		forks = append(forks, fork{succ: at, stack: stack})
 	}
-	for i, borrowed := range borrows {
-		// A borrowed parameter takes a raw i64 boxed, as call does.
-		if borrowed && w.stack[base+i].kind == types.KindI64 {
-			w.box(base + i)
-		}
-	}
-	for i := base; i < n; i++ {
-		w.own(i)
-	}
 	args := slices.Clone(w.stack[base:])
 	var selector ssa.Value
 	if mask != 0 {
@@ -1039,7 +1044,7 @@ func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 	}
 	w.builder.Add(w.block, ssa.Operation{
 		Op:      ssa.OpCall,
-		Shape:   ssa.Shape{Form: ssa.FormResume, Function: body},
+		Shape:   ssa.Shape{Form: ssa.FormResume, Function: body, Type: uintptr(unsafe.Pointer(handle.cont))},
 		Const:   mask,
 		Args:    values(args),
 		Results: outs,
