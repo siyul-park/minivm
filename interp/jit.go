@@ -1071,10 +1071,12 @@ func (e *engine) reenter(i *Interpreter, exit *jit.Exit, ref, start int, deopt f
 	deopt(exit)
 	if s != nil {
 		// Clause offsets are relative to the RESUME's own end, where the
-		// materialized resumer stands.
+		// materialized resumer stands. Only the prompts this stand-in pushed
+		// give way: an outer activation of the same RESUME shares syn and
+		// still stands in.
 		ip += m.IP
 		for j := range i.prompts {
-			if i.prompts[j].clause == s.syn {
+			if i.prompts[j].clause == s.syn && i.prompts[j].fp > at {
 				i.prompts[j].clause = s.cl
 			}
 		}

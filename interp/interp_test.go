@@ -9642,6 +9642,39 @@ func TestWithThreshold(t *testing.T) {
 		require.Equal(t, types.I32(7), result)
 	})
 
+	t.Run("starts a continuation of a function allocated after construction interpreted", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		b := instr.NewBuilder()
+		b.Emit(instr.I32_CONST, 7).Emit(instr.RETURN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		fn := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
+		b = instr.NewBuilder()
+		b.Emit(instr.GLOBAL_GET, 0).Emit(instr.CONT_NEW).Resume(nil)
+		code, err = b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithGlobals(types.TypeAny()))
+
+		vm := interp.MustNew(prog, interp.WithThreshold(1))
+		defer vm.Close()
+		// The first run wakes the JIT sized to the heap; the second runs a
+		// body allocated past it.
+		for _, padding := range []int{0, 4} {
+			vm.Reset()
+			for range padding {
+				_, err = vm.Alloc(types.String("padding"))
+				require.NoError(t, err)
+			}
+			addr, err := vm.Alloc(&types.Function{Typ: fn.Typ, Code: fn.Code})
+			require.NoError(t, err)
+			require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+			require.NoError(t, vm.Run(context.Background()))
+			result, err := vm.Pop()
+			require.NoError(t, err)
+			require.Equal(t, types.I32(7), result)
+		}
+	})
+
 	t.Run("keeps a callee alive across a boxed wide i64 argument", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()
@@ -11806,6 +11839,53 @@ func TestWithThreshold(t *testing.T) {
 				})
 			})
 		}
+	})
+
+	t.Run("keeps an outer served RESUME's clause when a nested one at the same site fails", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		i32 := types.TypeI32()
+		gen := &types.FunctionType{Returns: []types.Type{i32}}
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{i32}}}
+		// drive, constant 0, resumes the continuation it takes, whose RESUME
+		// native code serves, and returns what it returns plus 1000 or what it
+		// yields plus 100; the real clause's offset is not the stand-in's.
+		b := instr.NewBuilder()
+		got := b.Label()
+		b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, got).Emit(instr.I32_CONST, 1000).Emit(instr.I32_ADD).Emit(instr.RETURN)
+		b.Bind(got).Emit(instr.DROP).Emit(instr.I32_CONST, 100).Emit(instr.I32_ADD).Emit(instr.RETURN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		drive := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.NewContinuationType(gen)}, Returns: []types.Type{i32}}, Code: instr.Marshal(code)}
+		// outer, constant 1, drives inner under a handler that catches its
+		// throw and yields 5 to the drive running outer.
+		b = instr.NewBuilder()
+		from, to, catch := b.Label(), b.Label(), b.Label()
+		b.Bind(from).Emit(instr.CONST_GET, 2).Emit(instr.CONT_NEW).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.RETURN)
+		b.Bind(to).Bind(catch).Emit(instr.DROP).Emit(instr.I32_CONST, 5).Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		b.Try(from, to, catch, 0)
+		code, err = b.Assemble()
+		require.NoError(t, err)
+		outer := &types.Function{Typ: gen, Code: instr.Marshal(code), Handlers: b.Handlers()}
+		// inner, constant 2, throws.
+		b = instr.NewBuilder()
+		b.Emit(instr.I32_CONST, 9).Emit(instr.THROW)
+		code, err = b.Assemble()
+		require.NoError(t, err)
+		inner := &types.Function{Typ: gen, Code: instr.Marshal(code)}
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+			program.WithConstants(drive, outer, inner), program.WithTags(yield))
+		require.NoError(t, program.Verify(prog))
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		require.Equal(t, types.I32(105), parity(t, prog, vm, profiler, func(vm *interp.Interpreter) (any, error) {
+			if err := vm.Run(context.Background()); err != nil {
+				return nil, err
+			}
+			return vm.Pop()
+		}, func(exits map[string]float64) bool {
+			return exits["resume"] == 2
+		}))
 	})
 
 	t.Run("moves a shared handle's image to a new handle and traps the old one as stale", func(t *testing.T) {

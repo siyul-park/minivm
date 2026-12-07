@@ -305,9 +305,11 @@ func (p *policy) reached(i *Interpreter, ref int) {
 }
 
 // cold counts a call of the function at addr no native hook counts, a
-// closure call or a fresh continuation's start, while it has no code.
+// closure call or a fresh continuation's start, while it has no code. A
+// function allocated after the policy woke stays uncounted, as engine.call
+// leaves it.
 func (p *policy) cold(i *Interpreter, addr int) {
-	if p.shared.cache.Code(addr) == nil {
+	if addr < len(p.gates) && p.shared.cache.Code(addr) == nil {
 		p.count(i, addr, i.function(addr))
 	}
 }
