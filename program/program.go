@@ -21,6 +21,15 @@ type Program struct {
 	Tags      []*types.Tag
 	Handlers  []instr.Handler
 	Positions []instr.Position
+	Imports   []Symbol
+	Exports   []Symbol
+}
+
+// Symbol names slot Index of space Space for linking. Name is uninterpreted.
+type Symbol struct {
+	Name  string
+	Space instr.Space
+	Index int
 }
 
 // WithConstants sets the constant pool.
@@ -88,6 +97,16 @@ func New(instrs []instr.Instruction, options ...func(*Program)) *Program {
 	return p
 }
 
+// Lookup returns the export named name.
+func (p *Program) Lookup(name string) (Symbol, bool) {
+	for _, sym := range p.Exports {
+		if sym.Name == name {
+			return sym, true
+		}
+	}
+	return Symbol{}, false
+}
+
 // Values yields every value reachable from p.Constants with the index of the
 // top-level constant it hangs from: each constant in slot order, then the
 // elements of an array, map, or struct literal depth-first. A value reachable
@@ -123,7 +142,7 @@ func (p *Program) Values() iter.Seq2[int, types.Value] {
 }
 
 // Clone returns a snapshot that shares no mutable state with p: Code, Locals,
-// Globals, Constants, Types, Tags, Handlers, and Positions get fresh slices, and the constant
+// Globals, Constants, Types, Tags, Handlers, Positions, Imports, and Exports get fresh slices, and the constant
 // graph is copied. Every *types.Function, including one nested in an array,
 // map, or struct literal, is replaced by a copy owning its Code, Locals,
 // Captures, Handlers, and Positions; literals are rebuilt around copied children and other
@@ -145,6 +164,8 @@ func (p *Program) Clone() *Program {
 		Tags:      slices.Clone(p.Tags),
 		Handlers:  slices.Clone(p.Handlers),
 		Positions: slices.Clone(p.Positions),
+		Imports:   slices.Clone(p.Imports),
+		Exports:   slices.Clone(p.Exports),
 	}
 	copies := make(map[any]types.Value)
 	for i, v := range c.Constants {
@@ -193,7 +214,19 @@ func (p *Program) String() string {
 		sb.WriteString(".positions\n")
 		writeIndexed(&sb, p.Positions)
 	}
+	if len(p.Imports) > 0 {
+		sb.WriteString(".imports\n")
+		writeIndexed(&sb, p.Imports)
+	}
+	if len(p.Exports) > 0 {
+		sb.WriteString(".exports\n")
+		writeIndexed(&sb, p.Exports)
+	}
 	return sb.String()
+}
+
+func (s Symbol) String() string {
+	return fmt.Sprintf("%s %d %s", s.Space, s.Index, s.Name)
 }
 
 func writeIndexed[T fmt.Stringer](sb *strings.Builder, items []T) {

@@ -223,6 +223,10 @@ func parseSection(prog *Program, section string, lineStart int, lines []string) 
 		prog.Handlers, err = parseHandlers(lines)
 	case ".positions":
 		prog.Positions, err = parsePositions(lines)
+	case ".imports":
+		prog.Imports, err = parseSymbols(lines)
+	case ".exports":
+		prog.Exports, err = parseSymbols(lines)
 	default:
 		return fmt.Errorf("line %d: unknown section %s", lineStart, section)
 	}
@@ -427,6 +431,38 @@ func parseConstants(lines []string) ([]types.Value, error) {
 		}
 	}
 	return result, nil
+}
+
+// parseSymbols reads "<space> <index> <name>" entries; the name is the rest of
+// the line and may hold spaces.
+func parseSymbols(lines []string) ([]Symbol, error) {
+	var symbols []Symbol
+	for _, line := range lines {
+		trimmed := stripIndexPrefix(strings.TrimSpace(line))
+		if trimmed == "" {
+			continue
+		}
+		fields := strings.SplitN(trimmed, " ", 3)
+		if len(fields) < 3 {
+			return nil, fmt.Errorf("invalid symbol %q (expected <space> <index> <name>)", trimmed)
+		}
+		var sym Symbol
+		for space := instr.SpaceConst; space <= instr.SpaceUpval; space++ {
+			if space.String() == fields[0] {
+				sym.Space = space
+			}
+		}
+		if sym.Space == 0 {
+			return nil, fmt.Errorf("unknown symbol space %q", fields[0])
+		}
+		index, err := strconv.Atoi(fields[1])
+		if err != nil || index < 0 {
+			return nil, fmt.Errorf("invalid symbol index %q", fields[1])
+		}
+		sym.Index, sym.Name = index, fields[2]
+		symbols = append(symbols, sym)
+	}
+	return symbols, nil
 }
 
 func parseHandlers(lines []string) ([]instr.Handler, error) {

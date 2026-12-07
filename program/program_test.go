@@ -65,6 +65,18 @@ func TestNew(t *testing.T) {
 	require.Equal(t, []types.Type{types.TypeAny()}, prog.Globals)
 }
 
+func TestProgram_Lookup(t *testing.T) {
+	prog := program.New(nil)
+	prog.Exports = []program.Symbol{{Name: "a", Space: instr.SpaceConst, Index: 2}, {Name: "b", Space: instr.SpaceGlobal, Index: 1}}
+
+	sym, ok := prog.Lookup("b")
+	require.True(t, ok)
+	require.Equal(t, program.Symbol{Name: "b", Space: instr.SpaceGlobal, Index: 1}, sym)
+
+	_, ok = prog.Lookup("c")
+	require.False(t, ok)
+}
+
 func TestProgram_Values(t *testing.T) {
 	collect := func(prog *program.Program) (slots []int, values []types.Value) {
 		for slot, v := range prog.Values() {
@@ -201,6 +213,19 @@ func TestProgram_Clone(t *testing.T) {
 		require.Equal(t, byte(instr.DROP), got.Code[0])
 	})
 
+	t.Run("copies symbols", func(t *testing.T) {
+		prog := program.New(nil)
+		prog.Imports = []program.Symbol{{Name: "i", Space: instr.SpaceConst, Index: 0}}
+		prog.Exports = []program.Symbol{{Name: "e", Space: instr.SpaceTag, Index: 1}}
+		clone := prog.Clone()
+		require.Equal(t, prog, clone)
+
+		clone.Imports[0].Name = "x"
+		clone.Exports[0].Name = "x"
+		require.Equal(t, "i", prog.Imports[0].Name)
+		require.Equal(t, "e", prog.Exports[0].Name)
+	})
+
 	t.Run("copies functions nested in literals", func(t *testing.T) {
 		fn := types.NewFunction(nil, nil, []instr.Instruction{instr.MustNew(instr.NOP)})
 		lit := &types.ArrayLiteral{Typ: types.NewArrayType(types.TypeAny()), Elems: []types.Value{fn}}
@@ -292,4 +317,9 @@ func TestProgram_String(t *testing.T) {
 		prog := program.New(nil, program.WithPositions(instr.Position{IP: 0, Source: 7}, instr.Position{IP: 3, Source: 0}))
 		require.Equal(t, ".code\n.positions\n0000:\tip=0 source=7\n0001:\tip=3 source=0\n", prog.String())
 	})
+}
+
+func TestSymbol_String(t *testing.T) {
+	require.Equal(t, "const 0 task.spawn", program.Symbol{Name: "task.spawn", Space: instr.SpaceConst}.String())
+	require.Equal(t, "tag 3 a b", program.Symbol{Name: "a b", Space: instr.SpaceTag, Index: 3}.String())
 }

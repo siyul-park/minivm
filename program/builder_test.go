@@ -260,6 +260,28 @@ func TestBuilder_Tag(t *testing.T) {
 	})
 }
 
+func TestBuilder_Import(t *testing.T) {
+	b := program.NewBuilder()
+	decl := b.Const(&types.Function{Typ: &types.FunctionType{}})
+	require.Same(t, b, b.Import("task.spawn", instr.SpaceConst, decl))
+
+	prog, err := b.Build()
+	require.NoError(t, err)
+	require.Equal(t, []program.Symbol{{Name: "task.spawn", Space: instr.SpaceConst, Index: 0}}, prog.Imports)
+	require.Empty(t, prog.Exports)
+}
+
+func TestBuilder_Export(t *testing.T) {
+	b := program.NewBuilder()
+	b.Globals(types.TypeI32())
+	require.Same(t, b, b.Export("main.state", instr.SpaceGlobal, 0))
+
+	prog, err := b.Build()
+	require.NoError(t, err)
+	require.Equal(t, []program.Symbol{{Name: "main.state", Space: instr.SpaceGlobal, Index: 0}}, prog.Exports)
+	require.Empty(t, prog.Imports)
+}
+
 func TestBuilder_Type(t *testing.T) {
 	t.Run("interns type", func(t *testing.T) {
 		b := program.NewBuilder()

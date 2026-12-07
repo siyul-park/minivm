@@ -27,6 +27,8 @@ type Builder struct {
 	typs      []types.Type
 	keys      map[string]int
 	tags      []*types.Tag
+	imports   []Symbol
+	exports   []Symbol
 	locals    []types.Type
 	globals   []types.Type
 }
@@ -182,6 +184,8 @@ func (b *Builder) Build() (*Program, error) {
 		Types:     b.typs,
 		Tags:      b.tags,
 		Handlers:  b.code.Handlers(),
+		Imports:   b.imports,
+		Exports:   b.exports,
 	}, nil
 }
 
@@ -197,6 +201,19 @@ func (b *Builder) Tag(t *types.Tag) int {
 	}
 	b.tags = append(b.tags, t)
 	return len(b.tags) - 1
+}
+
+// Import declares slot index of space as the import name; the slot holds the
+// declaration, built with Const, Globals, or Tag.
+func (b *Builder) Import(name string, space instr.Space, index int) *Builder {
+	b.imports = append(b.imports, Symbol{Name: name, Space: space, Index: index})
+	return b
+}
+
+// Export offers slot index of space as name.
+func (b *Builder) Export(name string, space instr.Space, index int) *Builder {
+	b.exports = append(b.exports, Symbol{Name: name, Space: space, Index: index})
+	return b
 }
 
 // Type interns t into the type pool and returns its index, reusing an existing
