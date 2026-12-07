@@ -38,20 +38,22 @@ var (
 	Close = interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}}, closeChannel)
 )
 
-// Send suspends a task until a channel takes a value: a parked receiver, else
-// buffer room, else a receiver that arrives. A closed channel raises Closed.
-var Send = &types.Tag{
-	Name: "task.send",
-	Type: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}},
-}
+var (
+	// Send suspends a task until a channel takes a value: a parked receiver, else
+	// buffer room, else a receiver that arrives. A closed channel raises Closed.
+	Send = &types.Tag{
+		Name: "task.send",
+		Type: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}},
+	}
 
-// Recv suspends a task until a channel gives a value: a buffered one, else a
-// parked sender's. It resumes with (value, true), or with (null, false) when
-// the channel is closed and empty.
-var Recv = &types.Tag{
-	Name: "task.recv",
-	Type: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny(), types.TypeI1()}},
-}
+	// Recv suspends a task until a channel gives a value: a buffered one, else a
+	// parked sender's. It resumes with (value, true), or with (null, false) when
+	// the channel is closed and empty.
+	Recv = &types.Tag{
+		Name: "task.recv",
+		Type: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny(), types.TypeI1()}},
+	}
+)
 
 var _ types.Traceable = (*channel)(nil)
 
@@ -97,7 +99,7 @@ func send(s *sched, t *task, args []types.Boxed) (wake, bool) {
 		r := ch.recvq[0]
 		ch.recvq = ch.recvq[1:]
 		s.unpark(r)
-		s.ready = append(s.ready, wake{task: r, args: []types.Boxed{args[1], types.BoxI1(true)}})
+		s.ready = append(s.ready, wake{task: r, args: [2]types.Boxed{args[1], types.BoxI1(true)}, n: 2})
 	case len(ch.buf) < ch.cap:
 		ch.buf = append(ch.buf, args[1])
 	case s.cancelled(t):
@@ -126,13 +128,13 @@ func recv(s *sched, t *task, args []types.Boxed) (wake, bool) {
 		value = ch.buf[0]
 		ch.buf = ch.buf[1:]
 		if len(ch.sendq) > 0 {
-			ch.buf = append(ch.buf, ch.wakeSender(s))
+			ch.buf = append(ch.buf, ch.pop(s))
 		}
 	case len(ch.sendq) > 0:
-		value = ch.wakeSender(s)
+		value = ch.pop(s)
 	case ch.closed:
 		s.vm.Heap().Release(args[0])
-		return wake{task: t, args: []types.Boxed{types.BoxedNull, types.BoxI1(false)}}, true
+		return wake{task: t, args: [2]types.Boxed{types.BoxedNull, types.BoxI1(false)}, n: 2}, true
 	case s.cancelled(t):
 		s.vm.Heap().Release(args[0])
 		return s.raise(t, failure(Cancelled))
@@ -142,7 +144,7 @@ func recv(s *sched, t *task, args []types.Boxed) (wake, bool) {
 		return wake{}, false
 	}
 	s.vm.Heap().Release(args[0])
-	return wake{task: t, args: []types.Boxed{value, types.BoxI1(true)}}, true
+	return wake{task: t, args: [2]types.Boxed{value, types.BoxI1(true)}, n: 2}, true
 }
 
 func makeChannel(i *interp.Interpreter, params, results []types.Boxed) error {
@@ -188,7 +190,7 @@ func (ch *channel) close(s *sched) {
 	ch.recvq, ch.sendq = nil, nil
 	for _, r := range recvq {
 		s.unpark(r)
-		s.ready = append(s.ready, wake{task: r, args: []types.Boxed{types.BoxedNull, types.BoxI1(false)}})
+		s.ready = append(s.ready, wake{task: r, args: [2]types.Boxed{types.BoxedNull, types.BoxI1(false)}, n: 2})
 	}
 	for _, sd := range sendq {
 		s.unpark(sd.task)
@@ -199,8 +201,8 @@ func (ch *channel) close(s *sched) {
 	}
 }
 
-// wakeSender takes the first parked sender's value and makes the sender ready.
-func (ch *channel) wakeSender(s *sched) types.Boxed {
+// pop takes the first parked sender's value and makes the sender ready.
+func (ch *channel) pop(s *sched) types.Boxed {
 	sd := ch.sendq[0]
 	ch.sendq = ch.sendq[1:]
 	s.unpark(sd.task)

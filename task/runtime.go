@@ -35,15 +35,18 @@ type sched struct {
 	// fault stops the loop: the context's error or a failure of the scheduler's
 	// own allocation.
 	fault error
+	// alarm is the timer idle waits on, reset for each wait.
+	alarm *time.Timer
 	// stuck reports that a deadlock was already broken once.
 	stuck bool
 }
 
-// wake is a ready task and what resumes it: args, or exc thrown at its
-// suspension. It owns what it carries.
+// wake is a ready task and what resumes it: the first n of args, or exc thrown
+// at its suspension. It owns what it carries.
 type wake struct {
 	task  *task
-	args  []types.Boxed
+	args  [2]types.Boxed
+	n     int
 	exc   types.Boxed
 	throw bool
 }
@@ -73,6 +76,9 @@ func (r *Runtime) Run(ctx context.Context) (types.Value, error) {
 	s := &sched{vm: vm, base: base, inbox: make(chan completion), root: newScope()}
 	defer func() {
 		halt()
+		if s.alarm != nil {
+			s.alarm.Stop()
+		}
 		s.wg.Wait()
 	}()
 	if err := vm.Run(base); err != nil {
@@ -146,7 +152,7 @@ func (s *sched) fire() {
 		tm := heap.Pop(&s.timers).(*timer)
 		if tm.scope != nil {
 			tm.scope.expired = true
-			s.cancelScope(tm.scope)
+			tm.scope.cancel(s)
 			continue
 		}
 		tm.task.wait = wait{}
@@ -162,9 +168,13 @@ func (s *sched) idle() {
 	var due <-chan time.Time
 	var inbox <-chan completion
 	if s.timers.Len() > 0 {
-		wait := time.NewTimer(time.Until(s.timers.top().when))
-		defer wait.Stop()
-		due = wait.C
+		d := time.Until(s.timers.top().when)
+		if s.alarm == nil {
+			s.alarm = time.NewTimer(d)
+		} else {
+			s.alarm.Reset(d)
+		}
+		due = s.alarm.C
 	}
 	if s.outstanding > 0 {
 		inbox = s.inbox
@@ -178,7 +188,7 @@ func (s *sched) idle() {
 		if s.root.err == nil {
 			s.root.err = ErrDeadlock
 		}
-		s.cancelScope(s.root)
+		s.root.cancel(s)
 		return
 	}
 	select {
@@ -223,7 +233,7 @@ func (s *sched) step(w wake) {
 		if w.throw {
 			values, tag, err = s.vm.Throw(s.ctx, t.cont, w.exc)
 		} else {
-			values, tag, err = s.vm.Resume(s.ctx, t.cont, w.args...)
+			values, tag, err = s.vm.Resume(s.ctx, t.cont, w.args[:w.n]...)
 		}
 		switch {
 		case err != nil:
@@ -281,7 +291,7 @@ func (s *sched) fail(t *task, err error) {
 	sc := t.scope
 	if interp.ErrorCode(err) != Cancelled && sc.err == nil {
 		sc.err = err
-		s.cancelScope(sc)
+		sc.cancel(s)
 	}
 	if f := t.fut; f != nil {
 		f.done, f.err = true, err
@@ -292,21 +302,14 @@ func (s *sched) fail(t *task, err error) {
 	s.exit(t)
 }
 
-// cancelScope cancels every task of sc, in spawn order.
-func (s *sched) cancelScope(sc *scope) {
-	sc.cancelled = true
-	for e := sc.tasks.Front(); e != nil; e = e.Next() {
-		s.cancel(e.Value.(*task))
-	}
-}
-
 // cancel marks t cancelled and, when it waits, wakes it with Cancelled.
 func (s *sched) cancel(t *task) {
 	t.cancelled = true
-	if t.child != nil {
-		s.cancelScope(t.child)
+	if sc := t.wait.join; sc != nil {
+		sc.cancel(s)
+		return
 	}
-	if t.wait == (wait{}) || t.wait.join != nil {
+	if t.wait == (wait{}) {
 		return
 	}
 	s.unpark(t)
@@ -359,8 +362,8 @@ func (s *sched) join(sc *scope) {
 		heap.Remove(&s.timers, sc.timer.index)
 	}
 	t := sc.opener
-	t.child, t.wait = nil, wait{}
-	w, ok := wake{task: t, args: []types.Boxed{sc.result}}, true
+	t.wait = wait{}
+	w, ok := wake{task: t, args: [2]types.Boxed{sc.result}, n: 1}, true
 	switch {
 	case sc.err != nil:
 		if sc.returned {
@@ -391,15 +394,10 @@ func (s *sched) raise(t *task, err error) (wake, bool) {
 
 // i64 takes an i64 operand, inline or on the heap, and releases it.
 func (s *sched) i64(value types.Boxed) int64 {
-	if value.Kind() != types.KindRef {
-		return value.I64()
-	}
-	val, err := s.vm.Load(value.Ref())
+	val, _ := load(s.vm.Heap(), value)
 	s.vm.Heap().Release(value)
-	if wide, ok := val.(types.I64); err == nil && ok {
-		return int64(wide)
-	}
-	return 0
+	wide, _ := val.(types.I64)
+	return int64(wide)
 }
 
 // outcome is what Run returns once the loop ends.

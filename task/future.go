@@ -106,7 +106,7 @@ func (f *future) result(s *sched, t *task) (wake, bool) {
 		return s.raise(t, f.err)
 	}
 	s.vm.Heap().Retain(f.value)
-	return wake{task: t, args: []types.Boxed{f.value}}, true
+	return wake{task: t, args: [2]types.Boxed{f.value}, n: 1}, true
 }
 
 // remove takes t out of the tasks parked on f.

@@ -18,8 +18,6 @@ type task struct {
 	fut       *future
 	cancelled bool
 	wait      wait
-	// child is the scope the task opened and waits to join.
-	child *scope
 }
 
 // wait is what a parked task waits on and the reference it holds there.
@@ -60,12 +58,6 @@ var (
 
 // body is the type of the continuation that starts a task.
 var body = types.NewContinuationType(&types.FunctionType{Returns: []types.Type{types.TypeAny()}})
-
-var messages = map[types.ErrorCode]string{
-	Cancelled: "task cancelled",
-	Timeout:   "task timeout",
-	Closed:    "channel closed",
-}
 
 // Program returns a program without code that exports the library, for
 // program.Link: task.spawn, task.cancel, task.channel, and task.close as
@@ -128,5 +120,14 @@ func cancel(i *interp.Interpreter, params, _ []types.Boxed) error {
 
 // failure is the exception a task raises for code.
 func failure(code types.ErrorCode) *types.Error {
-	return types.NewError(code, messages[code], types.BoxedNull)
+	var msg string
+	switch code {
+	case Cancelled:
+		msg = "task cancelled"
+	case Timeout:
+		msg = "task timeout"
+	case Closed:
+		msg = "channel closed"
+	}
+	return types.NewError(code, msg, types.BoxedNull)
 }

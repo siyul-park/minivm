@@ -56,7 +56,7 @@ func open(s *sched, t *task, args []types.Boxed) (wake, bool) {
 	if ns > 0 {
 		sc.timer = s.timers.add(now().Add(time.Duration(ns)), nil, sc)
 	}
-	t.child, t.wait = sc, wait{join: sc}
+	t.wait = wait{join: sc}
 	s.ready = append(s.ready, wake{task: first})
 	return wake{}, false
 }
@@ -73,4 +73,12 @@ func (sc *scope) add(t *task) {
 // remove takes the ended task t out of sc.
 func (sc *scope) remove(t *task) {
 	sc.tasks.Remove(t.elem)
+}
+
+// cancel cancels every task of sc, in spawn order.
+func (sc *scope) cancel(s *sched) {
+	sc.cancelled = true
+	for e := sc.tasks.Front(); e != nil; e = e.Next() {
+		s.cancel(e.Value.(*task))
+	}
 }

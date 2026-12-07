@@ -101,14 +101,43 @@ func load(h *types.Heap, param types.Boxed) (types.Value, error) {
 }
 
 // store boxes the returns of a function, one per type of types, allocating a
-// wide i64 and a string on the heap.
+// wide i64 and a string on the heap. A value that is not a Go value of its type
+// is interp.ErrTypeMismatch.
 func store(i *interp.Interpreter, typs []types.Type, vals []types.Value) ([]types.Boxed, error) {
 	if len(vals) != len(typs) {
 		return nil, interp.ErrTypeMismatch
 	}
 	out := make([]types.Boxed, 0, len(vals))
 	for idx, val := range vals {
-		boxed, err := box(i, typs[idx], val)
+		typ := typs[idx]
+		var boxed types.Boxed
+		var err error
+		switch v := val.(type) {
+		case types.I1:
+			boxed, err = types.BoxI1(bool(v)), kindErr(typ, types.KindI1)
+		case types.I8:
+			boxed, err = types.BoxI8(int8(v)), kindErr(typ, types.KindI8)
+		case types.I32:
+			boxed, err = types.BoxI32(int32(v)), kindErr(typ, types.KindI32)
+		case types.I64:
+			if err = kindErr(typ, types.KindI64); err == nil {
+				boxed = types.BoxI64(int64(v))
+				if !types.IsBoxable(int64(v)) {
+					boxed, err = alloc(i, v)
+				}
+			}
+		case types.F32:
+			boxed, err = types.BoxF32(float32(v)), kindErr(typ, types.KindF32)
+		case types.F64:
+			boxed, err = types.BoxF64(float64(v)), kindErr(typ, types.KindF64)
+		case types.String:
+			err = interp.ErrTypeMismatch
+			if typ.Equals(types.TypeString()) {
+				boxed, err = alloc(i, v)
+			}
+		default:
+			err = interp.ErrTypeMismatch
+		}
 		if err != nil {
 			for _, b := range out {
 				i.Heap().Release(b)
@@ -120,42 +149,12 @@ func store(i *interp.Interpreter, typs []types.Type, vals []types.Value) ([]type
 	return out, nil
 }
 
-// box returns val as a word of type typ, or interp.ErrTypeMismatch when val is
-// not a Go value of typ.
-func box(i *interp.Interpreter, typ types.Type, val types.Value) (types.Boxed, error) {
-	switch v := val.(type) {
-	case types.I1:
-		if typ.Kind() == types.KindI1 {
-			return types.BoxI1(bool(v)), nil
-		}
-	case types.I8:
-		if typ.Kind() == types.KindI8 {
-			return types.BoxI8(int8(v)), nil
-		}
-	case types.I32:
-		if typ.Kind() == types.KindI32 {
-			return types.BoxI32(int32(v)), nil
-		}
-	case types.I64:
-		if typ.Kind() == types.KindI64 && types.IsBoxable(int64(v)) {
-			return types.BoxI64(int64(v)), nil
-		} else if typ.Kind() == types.KindI64 {
-			return alloc(i, v)
-		}
-	case types.F32:
-		if typ.Kind() == types.KindF32 {
-			return types.BoxF32(float32(v)), nil
-		}
-	case types.F64:
-		if typ.Kind() == types.KindF64 {
-			return types.BoxF64(float64(v)), nil
-		}
-	case types.String:
-		if typ.Equals(types.TypeString()) {
-			return alloc(i, v)
-		}
+// kindErr is interp.ErrTypeMismatch unless typ is of kind.
+func kindErr(typ types.Type, kind types.Kind) error {
+	if typ.Kind() != kind {
+		return interp.ErrTypeMismatch
 	}
-	return 0, interp.ErrTypeMismatch
+	return nil
 }
 
 // alloc puts val on the heap and returns the reference.
