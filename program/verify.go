@@ -197,14 +197,14 @@ func declarations(prog *Program) error {
 		}
 		slot := Symbol{Space: sym.Space, Index: sym.Index}
 		if slots[slot] {
-			return fmt.Errorf("%w: %q: %s %d is imported twice", ErrSymbol, sym.Name, sym.Space, sym.Index)
+			return &VerifyError{Err: fmt.Errorf("%w: %q: %s %d is imported twice", ErrSymbol, sym.Name, sym.Space, sym.Index)}
 		}
 		slots[slot] = true
 		if sym.Space != instr.SpaceConst {
 			continue
 		}
 		if fn, ok := prog.Constants[sym.Index].(*types.Function); !ok || len(fn.Code) != 0 {
-			return fmt.Errorf("%w: %q: const %d is not a body-less function", ErrSymbol, sym.Name, sym.Index)
+			return &VerifyError{Err: fmt.Errorf("%w: %q: const %d is not a body-less function", ErrSymbol, sym.Name, sym.Index)}
 		}
 		declared[sym.Index] = true
 	}
@@ -214,7 +214,7 @@ func declarations(prog *Program) error {
 			return err
 		}
 		if names[sym.Name] {
-			return fmt.Errorf("%w: %q", ErrDuplicate, sym.Name)
+			return &VerifyError{Err: fmt.Errorf("%w: %q", ErrDuplicate, sym.Name)}
 		}
 		names[sym.Name] = true
 	}
@@ -230,13 +230,13 @@ func declarations(prog *Program) error {
 // its pool.
 func checkSymbol(prog *Program, sym Symbol) error {
 	if sym.Name == "" {
-		return fmt.Errorf("%w: empty name", ErrSymbol)
+		return &VerifyError{Err: fmt.Errorf("%w: empty name", ErrSymbol)}
 	}
 	if sym.Space != instr.SpaceConst && sym.Space != instr.SpaceGlobal && sym.Space != instr.SpaceTag {
-		return fmt.Errorf("%w: %q: %s is not linkable", ErrSymbol, sym.Name, sym.Space)
+		return &VerifyError{Err: fmt.Errorf("%w: %q: %s is not linkable", ErrSymbol, sym.Name, sym.Space)}
 	}
 	if sym.Index < 0 || sym.Index >= prog.size(sym.Space) {
-		return fmt.Errorf("%w: %q: %s index %d out of range", ErrSymbol, sym.Name, sym.Space, sym.Index)
+		return &VerifyError{Err: fmt.Errorf("%w: %q: %s index %d out of range", ErrSymbol, sym.Name, sym.Space, sym.Index)}
 	}
 	return nil
 }

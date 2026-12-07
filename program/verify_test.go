@@ -933,9 +933,12 @@ func TestVerify(t *testing.T) {
 				return
 			}
 			require.ErrorIs(t, err, tt.wantErr)
+			if tt.prog == nil {
+				return
+			}
+			var ve *program.VerifyError
+			require.ErrorAs(t, err, &ve)
 			if tt.wantSlot > 0 {
-				var ve *program.VerifyError
-				require.ErrorAs(t, err, &ve)
 				require.Equal(t, tt.wantSlot, ve.Slot)
 			}
 		})
