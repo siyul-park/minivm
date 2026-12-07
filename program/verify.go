@@ -121,10 +121,13 @@ func Verify(prog *Program) error {
 	if err := newChecker(prog, 0, top).run(); err != nil {
 		return err
 	}
-	seen := make(map[any]bool)
-	for j, c := range prog.Constants {
-		if err := verifyConstant(prog, j+1, c, seen); err != nil {
-			return err
+	for j, v := range prog.Values() {
+		if fn, ok := v.(*types.Function); ok {
+			if err := newChecker(prog, j+1, fn).run(); err != nil {
+				return err
+			}
+		} else if heap(v) != nil || !nullOnly(v) {
+			return &VerifyError{Slot: j + 1, Err: ErrConstantRef}
 		}
 	}
 	return nil
@@ -147,29 +150,6 @@ func (e *VerifyError) Error() string {
 
 func (e *VerifyError) Unwrap() error {
 	return e.Err
-}
-
-// verifyConstant checks the functions reachable from v, each reported at slot.
-func verifyConstant(prog *Program, slot int, v types.Value, seen map[any]bool) error {
-	if id, ok := types.Identity(v); ok {
-		if seen[id] {
-			return nil
-		}
-		seen[id] = true
-	}
-	if fn, ok := v.(*types.Function); ok {
-		return newChecker(prog, slot, fn).run()
-	}
-	if heap(v) != nil || !nullOnly(v) {
-		return &VerifyError{Slot: slot, Err: ErrConstantRef}
-	}
-	elems, _ := children(v)
-	for _, elem := range elems {
-		if err := verifyConstant(prog, slot, elem, seen); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func newChecker(prog *Program, slot int, fn *types.Function) *checker {

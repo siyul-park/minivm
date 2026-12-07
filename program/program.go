@@ -2,6 +2,7 @@ package program
 
 import (
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 
@@ -85,6 +86,40 @@ func New(instrs []instr.Instruction, options ...func(*Program)) *Program {
 		opt(p)
 	}
 	return p
+}
+
+// Values yields every value reachable from p.Constants with the index of the
+// top-level constant it hangs from: each constant in slot order, then the
+// elements of an array, map, or struct literal depth-first. A value reachable
+// from several positions is yielded once, at its first.
+func (p *Program) Values() iter.Seq2[int, types.Value] {
+	return func(yield func(int, types.Value) bool) {
+		seen := make(map[any]bool)
+		var walk func(slot int, v types.Value) bool
+		walk = func(slot int, v types.Value) bool {
+			if id, ok := types.Identity(v); ok {
+				if seen[id] {
+					return true
+				}
+				seen[id] = true
+			}
+			if !yield(slot, v) {
+				return false
+			}
+			elems, _ := children(v)
+			for _, elem := range elems {
+				if !walk(slot, elem) {
+					return false
+				}
+			}
+			return true
+		}
+		for slot, v := range p.Constants {
+			if !walk(slot, v) {
+				return
+			}
+		}
+	}
 }
 
 // Clone returns a snapshot that shares no mutable state with p: Code, Locals,

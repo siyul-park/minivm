@@ -116,6 +116,24 @@ func TestCompactPass_Run(t *testing.T) {
 			preserved: false,
 			run:       true,
 		},
+		{
+			name: "function nested in a literal",
+			program: func() *program.Program {
+				fnType := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+				nested := types.NewFunctionBuilder(fnType).
+					Append(instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.RETURN)).
+					MustBuild()
+				lit := &types.ArrayLiteral{Typ: types.NewArrayType(fnType), Elems: []types.Value{nested}}
+				return program.New([]instr.Instruction{
+					instr.MustNew(instr.CONST_GET, 1),
+					instr.MustNew(instr.I32_CONST, 0),
+					instr.MustNew(instr.ARRAY_GET),
+					instr.MustNew(instr.CALL),
+				}, program.WithConstants(types.String("unused"), lit, types.I32(7)))
+			}(),
+			preserved: false,
+			run:       true,
+		},
 	}
 
 	for _, tt := range tests {

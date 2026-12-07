@@ -67,12 +67,14 @@ func (c *canon) program(prog *Program) {
 	for _, tag := range prog.Tags {
 		c.typ(tag.Type)
 	}
-	for i, v := range prog.Constants {
-		prog.Constants[i] = c.value(v)
+	for _, v := range prog.Values() {
+		c.value(v)
 	}
 }
 
-func (c *canon) value(v types.Value) types.Value {
+// value retypes v in place; Values reaches every nested value, so it does not
+// descend.
+func (c *canon) value(v types.Value) {
 	switch v := v.(type) {
 	case *types.Function:
 		v.Typ, _ = c.typ(v.Typ).(*types.FunctionType)
@@ -84,24 +86,13 @@ func (c *canon) value(v types.Value) types.Value {
 		}
 	case *types.ArrayLiteral:
 		v.Typ, _ = c.typ(v.Typ).(*types.ArrayType)
-		for i, elem := range v.Elems {
-			v.Elems[i] = c.value(elem)
-		}
 	case *types.MapLiteral:
 		v.Typ, _ = c.typ(v.Typ).(*types.MapType)
-		for i, key := range v.Keys {
-			v.Keys[i] = c.value(key)
-			v.Values[i] = c.value(v.Values[i])
-		}
 	case *types.StructLiteral:
 		v.Typ, _ = c.typ(v.Typ).(*types.StructType)
-		for i, field := range v.Fields {
-			v.Fields[i] = c.value(field)
-		}
 	case *types.Struct:
 		v.Typ, _ = c.typ(v.Typ).(*types.StructType)
 	}
-	return v
 }
 
 // typ canonicalizes t and every struct type nested inside it, returning the

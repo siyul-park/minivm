@@ -22,7 +22,7 @@ func NewCompactPass() *CompactPass {
 // Run compacts a program's constant and type pools.
 func (p *CompactPass) Run(_ *pass.Manager, prog *program.Program) (bool, error) {
 	codes := [][]byte{prog.Code}
-	for _, v := range prog.Constants {
+	for _, v := range prog.Values() {
 		if function, ok := v.(*types.Function); ok {
 			codes = append(codes, function.Code)
 		}

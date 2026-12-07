@@ -65,6 +65,54 @@ func TestNew(t *testing.T) {
 	require.Equal(t, []types.Type{types.TypeAny()}, prog.Globals)
 }
 
+func TestProgram_Values(t *testing.T) {
+	collect := func(prog *program.Program) (slots []int, values []types.Value) {
+		for slot, v := range prog.Values() {
+			slots = append(slots, slot)
+			values = append(values, v)
+		}
+		return slots, values
+	}
+
+	t.Run("yields constants in slot order", func(t *testing.T) {
+		slots, values := collect(program.New(nil, program.WithConstants(types.I32(1), types.String("a"))))
+		require.Equal(t, []int{0, 1}, slots)
+		require.Equal(t, []types.Value{types.I32(1), types.String("a")}, values)
+	})
+
+	t.Run("descends literals depth-first with the top-level slot", func(t *testing.T) {
+		fn := types.NewFunction(nil, nil, []instr.Instruction{instr.MustNew(instr.NOP)})
+		arr := &types.ArrayLiteral{Typ: types.NewArrayType(types.TypeAny()), Elems: []types.Value{fn, types.I32(1)}}
+		mapLit := &types.MapLiteral{Typ: types.NewMapType(types.TypeI32(), types.TypeAny()), Keys: []types.Value{types.I32(2)}, Values: []types.Value{arr}}
+		slots, values := collect(program.New(nil, program.WithConstants(types.I32(0), mapLit)))
+		require.Equal(t, []int{0, 1, 1, 1, 1, 1}, slots)
+		require.Equal(t, []types.Value{types.I32(0), mapLit, types.I32(2), arr, fn, types.I32(1)}, values)
+	})
+
+	t.Run("yields a shared value once at its first position", func(t *testing.T) {
+		fn := types.NewFunction(nil, nil, []instr.Instruction{instr.MustNew(instr.NOP)})
+		lit := &types.ArrayLiteral{Typ: types.NewArrayType(types.TypeAny()), Elems: []types.Value{fn, fn}}
+		slots, _ := collect(program.New(nil, program.WithConstants(fn, lit)))
+		require.Equal(t, []int{0, 1}, slots)
+	})
+
+	t.Run("terminates on a literal that contains itself", func(t *testing.T) {
+		lit := &types.ArrayLiteral{Typ: types.NewArrayType(types.TypeAny())}
+		lit.Elems = []types.Value{lit}
+		slots, _ := collect(program.New(nil, program.WithConstants(lit)))
+		require.Equal(t, []int{0}, slots)
+	})
+
+	t.Run("stops when the consumer stops", func(t *testing.T) {
+		n := 0
+		for range program.New(nil, program.WithConstants(types.I32(1), types.I32(2))).Values() {
+			n++
+			break
+		}
+		require.Equal(t, 1, n)
+	})
+}
+
 func TestProgram_Clone(t *testing.T) {
 	t.Run("nil receiver", func(t *testing.T) {
 		var prog *program.Program
