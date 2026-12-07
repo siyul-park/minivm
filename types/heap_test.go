@@ -2,7 +2,6 @@ package types_test
 
 import (
 	"math"
-	"runtime"
 	"testing"
 
 	types "github.com/siyul-park/minivm/types"
@@ -607,23 +606,31 @@ func TestHeap_Undo(t *testing.T) {
 
 	t.Run("keeps the storage of a generic array without releasing its nulls", func(t *testing.T) {
 		typ := types.NewArrayType(types.TypeAny())
-		h := types.NewHeap(4, 0, types.Hooks{})
-		h.Add(types.Null)
-		array := newArray(nil, typ, types.BoxedNull, types.BoxedNull)
-		addr := h.Add(array)
-
-		h.Undo(addr)
+		// undo adds an array of two nulls to a fresh heap and undoes it, and
+		// returns the heap and the array.
+		undo := func() (*types.Heap, *types.Array) {
+			h := types.NewHeap(4, 0, types.Hooks{})
+			h.Add(types.Null)
+			array := newArray(nil, typ, types.BoxedNull, types.BoxedNull)
+			h.Undo(h.Add(array))
+			return h, array
+		}
+		h, array := undo()
 		require.Equal(t, 1, h.Count(0))
 		reused := types.NewArray(h, typ, 0)
 		require.Same(t, array, reused)
 		require.Zero(t, reused.Len())
-		// AllocsPerRun warms up once, which would hide an allocation of the
-		// first append, so the first append is measured on its own.
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		reused.Append(types.BoxedNull, types.BoxedNull)
-		runtime.ReadMemStats(&after)
-		require.Equal(t, before.Mallocs, after.Mallocs)
+		// Each run reuses a fresh array, so every run measures a first
+		// append; the reuse alone is the baseline.
+		alone := testing.AllocsPerRun(100, func() {
+			h, _ := undo()
+			types.NewArray(h, typ, 0)
+		})
+		appended := testing.AllocsPerRun(100, func() {
+			h, _ := undo()
+			types.NewArray(h, typ, 0).Append(types.BoxedNull, types.BoxedNull)
+		})
+		require.Equal(t, alone, appended)
 	})
 }
 
