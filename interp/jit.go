@@ -923,7 +923,7 @@ func (e *engine) walker(i *Interpreter, exit *jit.Exit) (*Continuation, int) {
 // reports the failure.
 func (e *engine) prepare(i *Interpreter, exit *jit.Exit) {
 	ctx, m := e.ctx, exit.Frame
-	p, root := ctx.Suspending()
+	p, root, inner := ctx.Suspending()
 	ref := types.Boxed(p.Cont).Ref()
 	c := i.heap.At(ref).(*Continuation)
 	if i.heap.Count(ref) > 1 {
@@ -950,11 +950,9 @@ func (e *engine) prepare(i *Interpreter, exit *jit.Exit) {
 		}
 		c.tag = i.tags[inst.Operand(0)]
 	case instr.RESUME:
-		first := uintptr(unsafe.Pointer(&ctx.Prompts[0]))
-		q := int((ctx.Prompt-first)/jit.SizeofPrompt) - int((ctx.Unwind.Prompt-first)/jit.SizeofPrompt) - 2
 		cl := newClause(fn.Code, m.IP)
 		cl.site = m.Address<<32 | (m.IP + cl.width)
-		c.prompts[:cap(c.prompts)][q] = prompt{clause: cl}
+		c.prompts[:cap(c.prompts)][inner] = prompt{clause: cl}
 	}
 	f := &c.frames[:cap(c.frames)][ctx.Level()-1-root]
 	if f.addr != m.Address || f.ref != m.Address {

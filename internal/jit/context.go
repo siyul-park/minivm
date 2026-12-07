@@ -229,11 +229,14 @@ func (c *Context) SetLevel(n int) {
 }
 
 // Suspending returns the prompt the native suspension in flight suspends to
-// (Unwind.Prompt), in place, and the activation level of its body's root.
-func (c *Context) Suspending() (*Prompt, int) {
-	k := (c.Unwind.Prompt - uintptr(unsafe.Pointer(&c.Prompts[0]))) / SizeofPrompt
-	p := &c.Prompts[k]
-	return p, int((p.Next-uintptr(unsafe.Pointer(&c.Records[0])))/SizeofRecord) - 1
+// (Unwind.Prompt), in place, the activation level of its body's root, and
+// the index of the innermost live prompt among those above it, the image's
+// inner prompts: the one a pad pops.
+func (c *Context) Suspending() (p *Prompt, root, inner int) {
+	first := uintptr(unsafe.Pointer(&c.Prompts[0]))
+	k := (c.Unwind.Prompt - first) / SizeofPrompt
+	p = &c.Prompts[k]
+	return p, int((p.Next-uintptr(unsafe.Pointer(&c.Records[0])))/SizeofRecord) - 1, int((c.Prompt-first)/SizeofPrompt-k) - 2
 }
 
 // Truncate drops every prompt whose body runs at activation level n or

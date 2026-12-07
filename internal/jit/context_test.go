@@ -314,15 +314,17 @@ func TestContext_SetLevel(t *testing.T) {
 }
 
 func TestContext_Suspending(t *testing.T) {
-	t.Run("returns the prompt a native suspension suspends to, in place, and its body root's level", func(t *testing.T) {
+	t.Run("returns the prompt a native suspension suspends to, in place, its body root's level, and the inner prompt a pad pops", func(t *testing.T) {
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
 		ctx.Prompts[2] = jit.Prompt{Next: uintptr(unsafe.Pointer(&ctx.Records[4])), Cont: 7, Tags: 1}
 		ctx.Unwind.Prompt = uintptr(unsafe.Pointer(&ctx.Prompts[2]))
+		ctx.Prompt = uintptr(unsafe.Pointer(&ctx.Prompts[5]))
 
-		p, root := ctx.Suspending()
+		p, root, inner := ctx.Suspending()
 		require.Same(t, &ctx.Prompts[2], p)
 		require.Equal(t, 3, root)
+		require.Equal(t, 1, inner, "Prompts[4], the innermost live prompt, is the second above Prompts[2]")
 	})
 }
 
