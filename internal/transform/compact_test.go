@@ -71,6 +71,50 @@ func TestCompactPass_Run(t *testing.T) {
 			preserved: true,
 		},
 		{
+			name: "exported constant no code reads survives and its symbol follows",
+			program: func() *program.Program {
+				prog := program.New(nil, program.WithConstants(types.String("unused"), types.String("kept")))
+				prog.Exports = []program.Symbol{{Name: "kept", Space: instr.SpaceConst, Index: 1}}
+				return prog
+			}(),
+			expected: func() *program.Program {
+				prog := program.New(nil, program.WithConstants(types.String("unused"), types.String("kept")))
+				prog.Constants = prog.Constants[1:]
+				prog.Exports = []program.Symbol{{Name: "kept", Space: instr.SpaceConst, Index: 0}}
+				return prog
+			}(),
+		},
+		{
+			name: "imported declaration survives and its symbol follows",
+			program: func() *program.Program {
+				prog := program.New(nil, program.WithConstants(types.String("unused"), &types.Function{Typ: &types.FunctionType{}}))
+				prog.Imports = []program.Symbol{{Name: "f", Space: instr.SpaceConst, Index: 1}}
+				return prog
+			}(),
+			expected: func() *program.Program {
+				prog := program.New(nil, program.WithConstants(&types.Function{Typ: &types.FunctionType{}}))
+				prog.Imports = []program.Symbol{{Name: "f", Space: instr.SpaceConst, Index: 0}}
+				return prog
+			}(),
+		},
+		{
+			name: "origins boundary moves with compaction",
+			program: func() *program.Program {
+				prog := program.New(
+					[]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 2)},
+					program.WithConstants(types.String("a"), types.String("b"), types.String("c")))
+				prog.Origins = []program.Origin{{}, {Constants: 2, Globals: 1, Tags: 1}}
+				return prog
+			}(),
+			expected: func() *program.Program {
+				prog := program.New(
+					[]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1)},
+					program.WithConstants(types.String("b"), types.String("c")))
+				prog.Origins = []program.Origin{{}, {Constants: 1, Globals: 1, Tags: 1}}
+				return prog
+			}(),
+		},
+		{
 			name: "all type operands",
 			program: program.New(
 				[]instr.Instruction{

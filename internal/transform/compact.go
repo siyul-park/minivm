@@ -2,6 +2,7 @@ package transform
 
 import (
 	"reflect"
+	"slices"
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/pass"
@@ -39,6 +40,13 @@ func (p *CompactPass) Run(_ *pass.Manager, prog *program.Program) (bool, error) 
 		}
 	})
 
+	// An imported or exported constant slot is named for linking, so it is used.
+	for _, sym := range slices.Concat(prog.Imports, prog.Exports) {
+		if sym.Space == instr.SpaceConst {
+			constUsed[sym.Index] = true
+		}
+	}
+
 	constIndex, constSize := compactValues(constants, constUsed)
 	typeIndex, typeSize := compactTypes(typs, typeUsed)
 	for i, v := range constIndex {
@@ -59,6 +67,22 @@ func (p *CompactPass) Run(_ *pass.Manager, prog *program.Program) (bool, error) 
 			inst.SetOperand(index, uint64(typeIndex[inst.Operand(index)]))
 		}
 	})
+
+	for _, symbols := range [][]program.Symbol{prog.Imports, prog.Exports} {
+		for i, sym := range symbols {
+			if sym.Space == instr.SpaceConst {
+				symbols[i].Index = constIndex[sym.Index]
+			}
+		}
+	}
+	// A boundary is the number of compacted slots the slots before it became.
+	for i, origin := range prog.Origins {
+		boundary := 0
+		for _, v := range constIndex[:min(origin.Constants, len(constIndex))] {
+			boundary = max(boundary, v+1)
+		}
+		prog.Origins[i].Constants = boundary
+	}
 
 	unchanged := len(constants) == constSize && len(typs) == typeSize
 	prog.Constants, prog.Types = constants[:constSize], typs[:typeSize]
