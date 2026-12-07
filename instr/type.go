@@ -1,15 +1,21 @@
 package instr
 
+import "fmt"
+
 // Type is opcode metadata: mnemonic, operand widths, stack effect, and machine
 // effects. Pop is top-first; Push is bottom-first. Nil Pop/Push means the
 // verifier derives the effect from context. Boolean-producing opcodes push I1.
 type Type struct {
 	Mnemonic string
 	Widths   []int
-	Pop      []Kind
-	Push     []Kind
-	Reads    Effect
-	Writes   Effect
+	// Spaces names the index space of every operand of each width group, in
+	// step with Widths; a missing or zero entry indexes nothing. A count byte
+	// and a branch offset are never in a space.
+	Spaces []Space
+	Pop    []Kind
+	Push   []Kind
+	Reads  Effect
+	Writes Effect
 	// Traps marks an opcode that raises a trap for some operand values.
 	Traps bool
 }
@@ -19,6 +25,10 @@ type Type struct {
 // Writes, so an opcode that touches nothing says so by holding neither - and is
 // pure by that fact rather than by a bit of its own.
 type Effect uint8
+
+// Space is the index space an operand addresses: a pool of the program or a
+// slot of the running frame.
+type Space uint8
 
 const (
 	// Local is the running frame's local slots.
@@ -39,6 +49,23 @@ const (
 	Branch
 )
 
+const (
+	// SpaceConst is the constant pool.
+	SpaceConst Space = iota + 1
+	// SpaceGlobal is the global slots.
+	SpaceGlobal
+	// SpaceType is the type pool.
+	SpaceType
+	// SpaceTag is the tag pool.
+	SpaceTag
+	// SpaceLocal is the running frame's local slots.
+	SpaceLocal
+	// SpaceUpval is the running closure's captured upvalues.
+	SpaceUpval
+)
+
+var spaceNames = [...]string{SpaceConst: "const", SpaceGlobal: "global", SpaceType: "type", SpaceTag: "tag", SpaceLocal: "local", SpaceUpval: "upval"}
+
 var types = map[Opcode]Type{
 	NOP:         {Mnemonic: "nop"},
 	UNREACHABLE: {Mnemonic: "unreachable", Writes: Branch},
@@ -58,24 +85,24 @@ var types = map[Opcode]Type{
 	RETURN_CALL: {Mnemonic: "return_call", Reads: Global | Upval | Heap, Writes: Global | Upval | Heap | Frame | Branch},
 
 	CONT_NEW:     {Mnemonic: "cont.new", Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Writes: Heap},
-	SUSPEND:      {Mnemonic: "suspend", Widths: []int{2}, Reads: Global | Upval | Heap, Writes: Global | Upval | Heap | Branch},
-	RESUME:       {Mnemonic: "resume", Widths: []int{-2, -2}, Reads: Global | Upval | Heap, Writes: Global | Upval | Heap | Frame | Branch, Traps: true},
-	RESUME_THROW: {Mnemonic: "resume_throw", Widths: []int{-2, -2}, Reads: Global | Upval | Heap, Writes: Global | Upval | Heap | Frame | Branch, Traps: true},
+	SUSPEND:      {Mnemonic: "suspend", Widths: []int{2}, Spaces: []Space{SpaceTag}, Reads: Global | Upval | Heap, Writes: Global | Upval | Heap | Branch},
+	RESUME:       {Mnemonic: "resume", Widths: []int{-2, -2}, Spaces: []Space{SpaceTag}, Reads: Global | Upval | Heap, Writes: Global | Upval | Heap | Frame | Branch, Traps: true},
+	RESUME_THROW: {Mnemonic: "resume_throw", Widths: []int{-2, -2}, Spaces: []Space{SpaceTag}, Reads: Global | Upval | Heap, Writes: Global | Upval | Heap | Frame | Branch, Traps: true},
 
-	GLOBAL_GET: {Mnemonic: "global.get", Widths: []int{2}, Push: []Kind{KindAny}, Reads: Global},
-	GLOBAL_SET: {Mnemonic: "global.set", Widths: []int{2}, Pop: []Kind{KindAny}, Writes: Global},
-	GLOBAL_TEE: {Mnemonic: "global.tee", Widths: []int{2}, Writes: Global},
+	GLOBAL_GET: {Mnemonic: "global.get", Widths: []int{2}, Spaces: []Space{SpaceGlobal}, Push: []Kind{KindAny}, Reads: Global},
+	GLOBAL_SET: {Mnemonic: "global.set", Widths: []int{2}, Spaces: []Space{SpaceGlobal}, Pop: []Kind{KindAny}, Writes: Global},
+	GLOBAL_TEE: {Mnemonic: "global.tee", Widths: []int{2}, Spaces: []Space{SpaceGlobal}, Writes: Global},
 
-	LOCAL_GET: {Mnemonic: "local.get", Widths: []int{1}, Reads: Local},
-	LOCAL_SET: {Mnemonic: "local.set", Widths: []int{1}, Pop: []Kind{KindAny}, Writes: Local},
-	LOCAL_TEE: {Mnemonic: "local.tee", Widths: []int{1}, Writes: Local},
+	LOCAL_GET: {Mnemonic: "local.get", Widths: []int{1}, Spaces: []Space{SpaceLocal}, Reads: Local},
+	LOCAL_SET: {Mnemonic: "local.set", Widths: []int{1}, Spaces: []Space{SpaceLocal}, Pop: []Kind{KindAny}, Writes: Local},
+	LOCAL_TEE: {Mnemonic: "local.tee", Widths: []int{1}, Spaces: []Space{SpaceLocal}, Writes: Local},
 
-	CONST_GET: {Mnemonic: "const.get", Widths: []int{2}},
+	CONST_GET: {Mnemonic: "const.get", Widths: []int{2}, Spaces: []Space{SpaceConst}},
 
 	REF_NULL: {Mnemonic: "ref.null", Push: []Kind{KindRef}},
 
-	REF_TEST: {Mnemonic: "ref.test", Widths: []int{2}, Pop: []Kind{KindAny}, Push: []Kind{KindI1}, Reads: Heap},
-	REF_CAST: {Mnemonic: "ref.cast", Widths: []int{2}, Pop: []Kind{KindAny}, Push: []Kind{KindAny}, Reads: Heap, Traps: true},
+	REF_TEST: {Mnemonic: "ref.test", Widths: []int{2}, Spaces: []Space{SpaceType}, Pop: []Kind{KindAny}, Push: []Kind{KindI1}, Reads: Heap},
+	REF_CAST: {Mnemonic: "ref.cast", Widths: []int{2}, Spaces: []Space{SpaceType}, Pop: []Kind{KindAny}, Push: []Kind{KindAny}, Reads: Heap, Traps: true},
 
 	REF_IS_NULL: {Mnemonic: "ref.is_null", Pop: []Kind{KindRef}, Push: []Kind{KindI1}},
 	REF_EQ:      {Mnemonic: "ref.eq", Pop: []Kind{KindRef, KindRef}, Push: []Kind{KindI1}},
@@ -272,10 +299,10 @@ var types = map[Opcode]Type{
 	STRING_GE: {Mnemonic: "string.ge", Pop: []Kind{KindRef, KindRef}, Push: []Kind{KindI1}, Reads: Heap},
 
 	STRING_ENCODE_UTF32: {Mnemonic: "string.encode_utf32", Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
-	STRING_ITER:         {Mnemonic: "string.iter", Widths: []int{2}, Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
+	STRING_ITER:         {Mnemonic: "string.iter", Widths: []int{2}, Spaces: []Space{SpaceTag}, Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
 
-	ARRAY_NEW:         {Mnemonic: "array.new", Widths: []int{2}, Pop: []Kind{KindI32, KindAny}, Push: []Kind{KindRef}, Writes: Heap},
-	ARRAY_NEW_DEFAULT: {Mnemonic: "array.new_default", Widths: []int{2}, Pop: []Kind{KindI32}, Push: []Kind{KindRef}, Writes: Heap},
+	ARRAY_NEW:         {Mnemonic: "array.new", Widths: []int{2}, Spaces: []Space{SpaceType}, Pop: []Kind{KindI32, KindAny}, Push: []Kind{KindRef}, Writes: Heap},
+	ARRAY_NEW_DEFAULT: {Mnemonic: "array.new_default", Widths: []int{2}, Spaces: []Space{SpaceType}, Pop: []Kind{KindI32}, Push: []Kind{KindRef}, Writes: Heap},
 
 	ARRAY_LEN:    {Mnemonic: "array.len", Pop: []Kind{KindRef}, Push: []Kind{KindI32}, Reads: Heap},
 	ARRAY_GET:    {Mnemonic: "array.get", Pop: []Kind{KindI32, KindRef}, Push: []Kind{KindAny}, Reads: Heap},
@@ -285,16 +312,16 @@ var types = map[Opcode]Type{
 	ARRAY_APPEND: {Mnemonic: "array.append", Reads: Heap, Writes: Heap},
 	ARRAY_DELETE: {Mnemonic: "array.delete", Pop: []Kind{KindI32, KindRef}, Push: []Kind{KindAny}, Reads: Heap, Writes: Heap},
 	ARRAY_SLICE:  {Mnemonic: "array.slice", Pop: []Kind{KindI32, KindI32, KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
-	ARRAY_ITER:   {Mnemonic: "array.iter", Widths: []int{2}, Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
+	ARRAY_ITER:   {Mnemonic: "array.iter", Widths: []int{2}, Spaces: []Space{SpaceTag}, Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
 
-	STRUCT_NEW:         {Mnemonic: "struct.new", Widths: []int{2}, Writes: Heap},
-	STRUCT_NEW_DEFAULT: {Mnemonic: "struct.new_default", Widths: []int{2}, Push: []Kind{KindRef}, Writes: Heap},
+	STRUCT_NEW:         {Mnemonic: "struct.new", Widths: []int{2}, Spaces: []Space{SpaceType}, Writes: Heap},
+	STRUCT_NEW_DEFAULT: {Mnemonic: "struct.new_default", Widths: []int{2}, Spaces: []Space{SpaceType}, Push: []Kind{KindRef}, Writes: Heap},
 
 	STRUCT_GET: {Mnemonic: "struct.get", Pop: []Kind{KindI32, KindRef}, Push: []Kind{KindAny}, Reads: Heap},
 	STRUCT_SET: {Mnemonic: "struct.set", Pop: []Kind{KindAny, KindI32, KindRef}, Reads: Heap, Writes: Heap},
 
-	MAP_NEW:         {Mnemonic: "map.new", Widths: []int{2}, Writes: Heap},
-	MAP_NEW_DEFAULT: {Mnemonic: "map.new_default", Widths: []int{2}, Pop: []Kind{KindI32}, Push: []Kind{KindRef}, Writes: Heap},
+	MAP_NEW:         {Mnemonic: "map.new", Widths: []int{2}, Spaces: []Space{SpaceType}, Writes: Heap},
+	MAP_NEW_DEFAULT: {Mnemonic: "map.new_default", Widths: []int{2}, Spaces: []Space{SpaceType}, Pop: []Kind{KindI32}, Push: []Kind{KindRef}, Writes: Heap},
 
 	MAP_LEN:    {Mnemonic: "map.len", Pop: []Kind{KindRef}, Push: []Kind{KindI32}, Reads: Heap},
 	MAP_GET:    {Mnemonic: "map.get", Pop: []Kind{KindAny, KindRef}, Push: []Kind{KindAny}, Reads: Heap},
@@ -302,7 +329,7 @@ var types = map[Opcode]Type{
 	MAP_SET:    {Mnemonic: "map.set", Pop: []Kind{KindAny, KindAny, KindRef}, Reads: Heap, Writes: Heap},
 	MAP_DELETE: {Mnemonic: "map.delete", Pop: []Kind{KindAny, KindRef}, Reads: Heap, Writes: Heap},
 	MAP_CLEAR:  {Mnemonic: "map.clear", Pop: []Kind{KindRef}, Reads: Heap, Writes: Heap},
-	MAP_ITER:   {Mnemonic: "map.iter", Widths: []int{2}, Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
+	MAP_ITER:   {Mnemonic: "map.iter", Widths: []int{2}, Spaces: []Space{SpaceTag}, Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
 
 	CLOSURE_NEW: {Mnemonic: "closure.new", Writes: Heap},
 
@@ -312,8 +339,8 @@ var types = map[Opcode]Type{
 	ERROR_GET:  {Mnemonic: "error.get", Pop: []Kind{KindRef}, Push: []Kind{KindAny}, Reads: Heap},
 	ERROR_CODE: {Mnemonic: "error.code", Pop: []Kind{KindRef}, Push: []Kind{KindI32}, Reads: Heap},
 
-	UPVAL_GET: {Mnemonic: "upval.get", Widths: []int{1}, Reads: Upval},
-	UPVAL_SET: {Mnemonic: "upval.set", Widths: []int{1}, Pop: []Kind{KindAny}, Writes: Upval},
+	UPVAL_GET: {Mnemonic: "upval.get", Widths: []int{1}, Spaces: []Space{SpaceUpval}, Reads: Upval},
+	UPVAL_SET: {Mnemonic: "upval.set", Widths: []int{1}, Spaces: []Space{SpaceUpval}, Pop: []Kind{KindAny}, Writes: Upval},
 }
 
 // TypeOf returns the encoding metadata of op, or the zero Type when undefined.
@@ -352,4 +379,12 @@ func (op Opcode) IsPure() bool {
 // that the program might not.
 func (op Opcode) Traps() bool {
 	return TypeOf(op).Traps
+}
+
+// String returns the text name of the space.
+func (s Space) String() string {
+	if int(s) < len(spaceNames) && spaceNames[s] != "" {
+		return spaceNames[s]
+	}
+	return fmt.Sprintf("space(%d)", s)
 }

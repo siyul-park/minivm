@@ -12,13 +12,6 @@ import (
 // CompactPass removes unused and duplicate constants and types.
 type CompactPass struct{}
 
-// An opcode indexes at most one pool: none, constants, or types.
-const (
-	poolNone = iota
-	poolConst
-	poolType
-)
-
 var _ pass.Pass[*program.Program] = (*CompactPass)(nil)
 
 // NewCompactPass returns the pass.
@@ -38,12 +31,11 @@ func (p *CompactPass) Run(_ *pass.Manager, prog *program.Program) (bool, error) 
 	constants, typs := prog.Constants, prog.Types
 	constUsed := make([]bool, len(constants))
 	typeUsed := make([]bool, len(typs))
-	scan(codes, func(pool int, inst instr.Instruction) {
-		switch pool {
-		case poolConst:
-			constUsed[inst.Operand(0)] = true
-		case poolType:
-			typeUsed[inst.Operand(0)] = true
+	scan(codes, func(inst instr.Instruction, index int, space instr.Space) {
+		if space == instr.SpaceConst {
+			constUsed[inst.Operand(index)] = true
+		} else {
+			typeUsed[inst.Operand(index)] = true
 		}
 	})
 
@@ -60,12 +52,11 @@ func (p *CompactPass) Run(_ *pass.Manager, prog *program.Program) (bool, error) 
 		}
 	}
 
-	scan(codes, func(pool int, inst instr.Instruction) {
-		switch pool {
-		case poolConst:
-			inst.SetOperand(0, uint64(constIndex[inst.Operand(0)]))
-		case poolType:
-			inst.SetOperand(0, uint64(typeIndex[inst.Operand(0)]))
+	scan(codes, func(inst instr.Instruction, index int, space instr.Space) {
+		if space == instr.SpaceConst {
+			inst.SetOperand(index, uint64(constIndex[inst.Operand(index)]))
+		} else {
+			inst.SetOperand(index, uint64(typeIndex[inst.Operand(index)]))
 		}
 	})
 
@@ -80,22 +71,16 @@ func (p *CompactPass) Run(_ *pass.Manager, prog *program.Program) (bool, error) 
 	return unchanged, nil
 }
 
-// scan calls visit for every instruction of codes with the pool its operand
-// indexes.
-func scan(codes [][]byte, visit func(pool int, inst instr.Instruction)) {
+// scan calls visit for every constant or type operand of codes with its index
+// space and operand index.
+func scan(codes [][]byte, visit func(inst instr.Instruction, index int, space instr.Space)) {
 	for _, code := range codes {
 		instr.ForEach(code, func(_ int, inst instr.Instruction) bool {
-			pool := poolNone
-			switch inst.Opcode() {
-			case instr.CONST_GET:
-				pool = poolConst
-			case instr.REF_TEST, instr.REF_CAST,
-				instr.ARRAY_NEW, instr.ARRAY_NEW_DEFAULT,
-				instr.STRUCT_NEW, instr.STRUCT_NEW_DEFAULT,
-				instr.MAP_NEW, instr.MAP_NEW_DEFAULT:
-				pool = poolType
+			for index, space := range inst.Spaces() {
+				if space == instr.SpaceConst || space == instr.SpaceType {
+					visit(inst, index, space)
+				}
 			}
-			visit(pool, inst)
 			return true
 		})
 	}

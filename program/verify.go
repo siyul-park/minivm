@@ -266,43 +266,29 @@ func (c *checker) structure() error {
 
 func (c *checker) bounds(ip int, op instr.Opcode) error {
 	inst := instr.Instruction(c.code[ip:])
-	switch op {
-	case instr.CONST_GET:
-		if int(inst.Operand(0)) >= len(c.prog.Constants) {
-			return c.fail(ip, op, ErrIndexOutOfRange)
-		}
-	case instr.REF_TEST, instr.REF_CAST,
-		instr.ARRAY_NEW, instr.ARRAY_NEW_DEFAULT,
-		instr.STRUCT_NEW, instr.STRUCT_NEW_DEFAULT,
-		instr.MAP_NEW, instr.MAP_NEW_DEFAULT:
-		if int(inst.Operand(0)) >= len(c.prog.Types) {
-			return c.fail(ip, op, ErrIndexOutOfRange)
-		}
-	case instr.SUSPEND, instr.MAP_ITER, instr.ARRAY_ITER, instr.STRING_ITER:
-		if int(inst.Operand(0)) >= len(c.prog.Tags) {
-			return c.fail(ip, op, ErrIndexOutOfRange)
-		}
-	case instr.RESUME, instr.RESUME_THROW:
+	if op == instr.RESUME || op == instr.RESUME_THROW {
 		operands := inst.Operands()
-		tags := int(operands[0])
-		if uint64(tags) != operands[1+tags] {
+		if tags := operands[0]; tags != operands[1+tags] {
 			return c.fail(ip, op, instr.ErrOperandCount)
 		}
-		for _, tag := range operands[1 : 1+tags] {
-			if int(tag) >= len(c.prog.Tags) {
-				return c.fail(ip, op, ErrIndexOutOfRange)
-			}
+	}
+	for index, space := range inst.Spaces() {
+		var size int
+		switch space {
+		case instr.SpaceConst:
+			size = len(c.prog.Constants)
+		case instr.SpaceGlobal:
+			size = len(c.prog.Globals)
+		case instr.SpaceType:
+			size = len(c.prog.Types)
+		case instr.SpaceTag:
+			size = len(c.prog.Tags)
+		case instr.SpaceLocal:
+			size = len(c.locals)
+		case instr.SpaceUpval:
+			size = len(c.captures)
 		}
-	case instr.LOCAL_GET, instr.LOCAL_SET, instr.LOCAL_TEE:
-		if int(inst.Operand(0)) >= len(c.locals) {
-			return c.fail(ip, op, ErrIndexOutOfRange)
-		}
-	case instr.GLOBAL_GET, instr.GLOBAL_SET, instr.GLOBAL_TEE:
-		if int(inst.Operand(0)) >= len(c.prog.Globals) {
-			return c.fail(ip, op, ErrIndexOutOfRange)
-		}
-	case instr.UPVAL_GET, instr.UPVAL_SET:
-		if int(inst.Operand(0)) >= len(c.captures) {
+		if inst.Operand(index) >= uint64(size) {
 			return c.fail(ip, op, ErrIndexOutOfRange)
 		}
 	}

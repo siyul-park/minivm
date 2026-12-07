@@ -7,7 +7,7 @@ Opcode reference for minivm bytecode.
 | Concern | File |
 |---|---|
 | opcode byte values | `instr/opcode.go` |
-| mnemonic, operand widths, fixed stack effects, machine effects | `instr/type.go` |
+| mnemonic, operand widths, operand spaces, fixed stack effects, machine effects | `instr/type.go` |
 | dynamic verification rules | `program/verify.go` |
 | runtime semantics | `interp/threaded.go` |
 | ARM64 encoding | `internal/asm/arm64/` |
@@ -48,6 +48,21 @@ Declared in `instr/type.go`. `{}` has no operands; `{n}` has one fixed-width ope
 ```text
 target = instruction_start + instruction_width + operand
 ```
+
+## Operand Spaces
+
+`Type.Spaces` parallels `Widths`: `Spaces[g]` is the index space of every operand of width group `g`. A missing or zero entry indexes nothing. A count byte and a branch offset are never in a space. `Instruction.Spaces` yields each indexed operand's operand index and space.
+
+| Space | Indexes | Opcodes |
+|---|---|---|
+| `SpaceConst` | constants | `const.get` |
+| `SpaceGlobal` | globals | `global.get`, `global.set`, `global.tee` |
+| `SpaceType` | types | `ref.test`, `ref.cast`, `array.new`, `array.new_default`, `struct.new`, `struct.new_default`, `map.new`, `map.new_default` |
+| `SpaceTag` | tags | `suspend`, `array.iter`, `map.iter`, `string.iter`, and the tag group of `resume` and `resume_throw` |
+| `SpaceLocal` | frame locals | `local.get`, `local.set`, `local.tee` |
+| `SpaceUpval` | closure captures | `upval.get`, `upval.set` |
+
+The verifier bounds-checks every indexed operand against its space, and `CompactPass` renumbers constant and type operands, from this one table.
 
 ## Operand Kinds
 
