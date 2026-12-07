@@ -579,17 +579,6 @@ func (p *policy) resolved(addr int, ips []int) bool {
 	return true
 }
 
-// tick counts one entry of s and, at its cadence, drains: a callee called only
-// from native code would otherwise tier up only at a safepoint. It reports
-// whether it drained.
-func (p *policy) tick(i *Interpreter, s *site) bool {
-	if !s.onCadence() {
-		return false
-	}
-	p.drain(i)
-	return true
-}
-
 // drain publishes completed jobs, records permanent compile failures, and
 // tiers every Baseline candidate whose prologue count reached graduate.
 // A candidate leaves once it is no longer Baseline or Optimized has failed.

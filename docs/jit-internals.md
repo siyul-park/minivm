@@ -359,7 +359,7 @@ A native safepoint is the interpreter's tick (`WithTick`) when the interpreter h
 
 ## OSR
 
-Every loop header, including module code, has an observer; module code also has one at ip 0, whether or not it has loops. Each site fixes its threshold and cadence when the JIT wakes (Entries table); an automatic re-arm raises the threshold (Policy). Past the threshold it retries submission and looks up `Cache.CodeAt` at its cadence; a resolved site also drains at that cadence on entry, so a callee reached only from its native code still tiers up. Compile failure, or an invalidation whose feedback has not moved, restores the threaded handler and disables the site; an invalidation whose feedback moved re-arms it (Exit policy).
+Every loop header, including module code, has an observer; module code also has one at ip 0, whether or not it has loops. Each site fixes its threshold and cadence when the JIT wakes (Entries table); an automatic re-arm raises the threshold (Policy). Past the threshold it retries submission and looks up `Cache.CodeAt` at its cadence; a resolved site drains on every entry, as a Go-entered `CALL` does, so a callee or a `RESUME`'s body reached only from its native code tiers up as soon as its compile finishes, and quiesces at its cadence. Compile failure, or an invalidation whose feedback has not moved, restores the threaded handler and disables the site; an invalidation whose feedback moved re-arms it (Exit policy).
 
 Loop-free code reaches no safepoint, so its ip-0 site drains on every entry and declines an already-cancelled Run, leaving threaded code to report it. Its threshold floor of 2 keeps a module run once from compiling ahead of its callees.
 
