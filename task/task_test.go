@@ -167,6 +167,21 @@ func TestCancel(t *testing.T) {
 		require.Equal(t, []int32{1, 2}, marks, "a finished future is awaited even when cancelled")
 	})
 
+	t.Run("does nothing to the future of a blocking call", func(t *testing.T) {
+		quick, err := task.Blocking(&types.FunctionType{}, func(context.Context, []types.Value) ([]types.Value, error) { return nil, nil })
+		require.NoError(t, err)
+		root := fn(t, func(b *instr.Builder) {
+			got, end := b.Label(), b.Label()
+			b.Emit(instr.CONST_GET, cChild).Emit(instr.CALL).Resume([]uint64{tAwait}, got).Br(end)
+			b.Bind(got).Emit(instr.SWAP).Emit(instr.CONST_GET, cCancel).Emit(instr.CALL).Emit(instr.DROP)
+			b.Bind(end)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		_, _, err = play(t, context.Background(), nil, root, quick)
+		require.NoError(t, err)
+	})
+
 	t.Run("releases the exception of a cancelled task", func(t *testing.T) {
 		sleeper := fn(t, func(b *instr.Builder) {
 			sleep(b, hour)

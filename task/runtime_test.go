@@ -3,6 +3,7 @@ package task_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -31,16 +32,6 @@ const (
 	tSend
 	tRecv
 )
-
-// fn assembles a func() -> any from emit; locals are its local slots.
-func fn(t *testing.T, emit func(b *instr.Builder), locals ...types.Type) *types.Function {
-	t.Helper()
-	b := instr.NewBuilder()
-	emit(b)
-	code, err := b.Assemble()
-	require.NoError(t, err)
-	return &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeAny()}}, Locals: locals, Code: instr.Marshal(code), Handlers: b.Handlers()}
-}
 
 // mark emits a call that records id.
 func mark(b *instr.Builder, id int32) {
@@ -117,33 +108,6 @@ func catchCode(b *instr.Builder, body func()) {
 	b.Try(from, to, catch, 0)
 }
 
-// play runs fns[0] as the root task of a program whose constants are the root,
-// a host function recording its i32 argument, task.Spawn, task.Cancel,
-// task.Channel, task.Close, and the rest of fns, which may be host functions; whose tags are task.Await,
-// task.Sleep, task.Scope, task.Send, and task.Recv; and whose globals are four
-// any slots, the last a scratch slot for boxed. It returns the root's result
-// and the recorded values.
-func play(t *testing.T, ctx context.Context, opts []interp.Option, fns ...types.Value) (types.Value, []int32, error) {
-	t.Helper()
-	var marks []int32
-	record := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}},
-		func(_ *interp.Interpreter, params, _ []types.Boxed) error {
-			marks = append(marks, params[0].I32())
-			return nil
-		})
-	consts := []types.Value{fns[0], record, task.Spawn, task.Cancel, task.Channel, task.Close}
-	for _, f := range fns[1:] {
-		consts = append(consts, f)
-	}
-	prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, cRoot), instr.MustNew(instr.CONT_NEW)},
-		program.WithTags(task.Await, task.Sleep, task.Scope, task.Send, task.Recv), program.WithConstants(consts...), program.WithGlobals(types.TypeAny(), types.TypeAny(), types.TypeAny(), types.TypeAny()))
-	pool, err := interp.NewPool(prog, 1, opts...)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, pool.Close()) })
-	value, err := task.New(pool).Run(ctx)
-	return value, marks, err
-}
-
 func TestNew(t *testing.T) {
 	pool, err := interp.NewPool(program.New(nil), 1)
 	require.NoError(t, err)
@@ -180,10 +144,10 @@ func TestRuntime_Run(t *testing.T) {
 		} {
 			pool, err := interp.NewPool(prog, 1)
 			require.NoError(t, err, name)
+			t.Cleanup(func() { require.NoError(t, pool.Close()) })
 
 			_, err = task.New(pool).Run(context.Background())
 			require.ErrorIs(t, err, interp.ErrTypeMismatch, name)
-			require.NoError(t, pool.Close())
 		}
 	})
 
@@ -235,4 +199,104 @@ func TestRuntime_Run(t *testing.T) {
 		_, err = runtime(t, program.WithConstants(fn, stop)).Run(ctx)
 		require.ErrorIs(t, err, context.Canceled)
 	})
+
+	t.Run("stops tasks that keep yielding when the context ends", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		t.Cleanup(cancel)
+		spin := fn(t, func(b *instr.Builder) {
+			loop := b.Label()
+			b.Bind(loop)
+			sleep(b, 0)
+			b.Br(loop)
+		})
+
+		_, _, err := play(t, ctx, nil, spin)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+
+	t.Run("returns a struct that a later Run does not reuse", func(t *testing.T) {
+		record := types.NewStructType(types.NewStructField(types.TypeI32()))
+		count := int32(0)
+		next := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+			func(_ *interp.Interpreter, _, results []types.Boxed) error {
+				count++
+				results[0] = types.BoxI32(count)
+				return nil
+			})
+		fn := types.NewFunctionBuilder(root).Append(
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.STRUCT_NEW, 0), instr.MustNew(instr.RETURN)).MustBuild()
+		rt := runtime(t, program.WithTypes(record), program.WithConstants(fn, next))
+
+		first, err := rt.Run(context.Background())
+		require.NoError(t, err)
+		_, err = rt.Run(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, types.BoxI32(1), first.(*types.Struct).Field(0))
+	})
+
+	t.Run("gives the top level no scheduler", func(t *testing.T) {
+		child := types.NewFunctionBuilder(root).Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RETURN)).MustBuild()
+		called := false
+		blocked, err := task.Blocking(&types.FunctionType{}, func(context.Context, []types.Value) ([]types.Value, error) {
+			called = true
+			return nil, nil
+		})
+		require.NoError(t, err)
+		b := instr.NewBuilder()
+		b.Emit(instr.CONST_GET, 2).Emit(instr.CALL).Resume(nil).Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		for name, prog := range map[string]*program.Program{
+			"spawn": program.New([]instr.Instruction{
+				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.DROP), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW),
+			}, program.WithConstants(child, task.Spawn, blocked)),
+			"blocking": program.New(code, program.WithConstants(child, task.Spawn, blocked)),
+		} {
+			pool, err := interp.NewPool(prog, 1)
+			require.NoError(t, err, name)
+			t.Cleanup(func() { require.NoError(t, pool.Close()) })
+
+			_, err = task.New(pool).Run(context.Background())
+			require.ErrorIs(t, err, interp.ErrUnhandledTag, name)
+			require.False(t, called, name)
+		}
+	})
+}
+
+// fn assembles a func() -> any from emit; locals are its local slots.
+func fn(t *testing.T, emit func(b *instr.Builder), locals ...types.Type) *types.Function {
+	t.Helper()
+	b := instr.NewBuilder()
+	emit(b)
+	code, err := b.Assemble()
+	require.NoError(t, err)
+	return &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeAny()}}, Locals: locals, Code: instr.Marshal(code), Handlers: b.Handlers()}
+}
+
+// play runs fns[0] as the root task of a program whose constants are the root,
+// a host function recording its i32 argument, task.Spawn, task.Cancel,
+// task.Channel, task.Close, and the rest of fns, which may be host functions; whose tags are task.Await,
+// task.Sleep, task.Scope, task.Send, and task.Recv; and whose globals are four
+// any slots, the last a scratch slot for boxed. It returns the root's result
+// and the recorded values.
+func play(t *testing.T, ctx context.Context, opts []interp.Option, fns ...types.Value) (types.Value, []int32, error) {
+	t.Helper()
+	var marks []int32
+	record := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}},
+		func(_ *interp.Interpreter, params, _ []types.Boxed) error {
+			marks = append(marks, params[0].I32())
+			return nil
+		})
+	consts := []types.Value{fns[0], record, task.Spawn, task.Cancel, task.Channel, task.Close}
+	for _, f := range fns[1:] {
+		consts = append(consts, f)
+	}
+	prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, cRoot), instr.MustNew(instr.CONT_NEW)},
+		program.WithTags(task.Await, task.Sleep, task.Scope, task.Send, task.Recv), program.WithConstants(consts...), program.WithGlobals(types.TypeAny(), types.TypeAny(), types.TypeAny(), types.TypeAny()))
+	pool, err := interp.NewPool(prog, 1, opts...)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	value, err := task.New(pool).Run(ctx)
+	return value, marks, err
 }

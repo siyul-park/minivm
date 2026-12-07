@@ -120,7 +120,7 @@ func cancel(i *interp.Interpreter, params, _ []types.Boxed) error {
 	if f == nil {
 		return interp.ErrTypeMismatch
 	}
-	if !f.done {
+	if !f.done && f.task != nil {
 		s.cancel(f.task)
 	}
 	return nil

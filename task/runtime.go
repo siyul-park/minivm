@@ -59,7 +59,8 @@ func New(p *interp.Pool) *Runtime {
 // Run runs the program's top-level code, which leaves the root task's
 // cont[func() -> any], then every task until the root scope is empty. It
 // returns the root scope's first error, else the root task's result, detached
-// as Interpreter.Pop detaches, or its exception. Canceling ctx aborts the guest
+// as Interpreter.Pop detaches, or its exception. The top-level code runs
+// without a scheduler. Canceling ctx aborts the guest
 // without running its finally bodies and returns ctx.Err().
 func (r *Runtime) Run(ctx context.Context) (types.Value, error) {
 	vm, err := r.pool.Get(ctx)
@@ -69,20 +70,21 @@ func (r *Runtime) Run(ctx context.Context) (types.Value, error) {
 	defer r.pool.Put(vm)
 
 	base, halt := context.WithCancel(ctx)
-	defer halt()
 	s := &sched{vm: vm, base: base, inbox: make(chan completion), root: newScope()}
-	s.ctx = context.WithValue(base, key{}, s)
-	if err := vm.Run(s.ctx); err != nil {
+	defer func() {
+		halt()
+		s.wg.Wait()
+	}()
+	if err := vm.Run(base); err != nil {
 		return nil, err
 	}
 	root, err := s.start()
 	if err != nil {
 		return nil, err
 	}
+	s.ctx = context.WithValue(base, key{}, s)
 	s.ready = append(s.ready, wake{task: root})
 	s.loop()
-	halt()
-	s.wg.Wait()
 	return s.outcome()
 }
 
@@ -118,6 +120,10 @@ func (s *sched) start() (*task, error) {
 // the root scope is empty or the Run faults.
 func (s *sched) loop() {
 	for s.fault == nil && s.root.tasks.Len() > 0 {
+		if err := s.ctx.Err(); err != nil {
+			s.fault = err
+			break
+		}
 		s.fire()
 		s.drain()
 		if len(s.ready) > 0 {
@@ -404,19 +410,10 @@ func (s *sched) outcome() (types.Value, error) {
 	case s.root.err != nil:
 		return nil, s.root.err
 	case s.root.returned:
-		return s.detach(s.root.result)
+		if err := s.vm.Push(s.root.result); err != nil {
+			return nil, err
+		}
+		return s.vm.Pop()
 	}
 	return nil, s.root.exc
-}
-
-// detach releases the reference to value and returns what it held.
-func (s *sched) detach(value types.Boxed) (types.Value, error) {
-	if value.Kind() != types.KindRef {
-		return types.Unbox(value), nil
-	}
-	val, err := s.vm.Load(value.Ref())
-	if err != nil {
-		return nil, err
-	}
-	return val, s.vm.Release(value.Ref())
 }

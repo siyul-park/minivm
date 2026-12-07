@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -155,6 +156,38 @@ func TestBlocking(t *testing.T) {
 		case <-stopped:
 		default:
 			require.Fail(t, "the function's context was not done when Run returned")
+		}
+	})
+
+	t.Run("cancels a function that a cancelled task starts", func(t *testing.T) {
+		stopped := make(chan struct{})
+		hang, err := task.Blocking(&types.FunctionType{}, func(ctx context.Context, _ []types.Value) ([]types.Value, error) {
+			<-ctx.Done()
+			close(stopped)
+			return nil, nil
+		})
+		require.NoError(t, err)
+		child := fn(t, func(b *instr.Builder) {
+			call(b, cChild)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		root := fn(t, func(b *instr.Builder) {
+			channel(b, 0, 1)
+			spawn(b, cChild+1)
+			b.Emit(instr.GLOBAL_SET, 0)
+			b.Emit(instr.GLOBAL_GET, 0).Emit(instr.CONST_GET, cCancel).Emit(instr.CALL)
+			recvMark(b, 1)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		t.Cleanup(cancel)
+
+		_, _, err = play(t, ctx, nil, root, hang, child)
+		require.ErrorIs(t, err, task.ErrDeadlock, "the function ended with its task, so nothing is left to wait for")
+		select {
+		case <-stopped:
+		default:
+			require.Fail(t, "the function was not stopped")
 		}
 	})
 

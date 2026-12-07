@@ -68,6 +68,9 @@ func await(s *sched, t *task, args []types.Boxed) (wake, bool) {
 		s.vm.Heap().Release(args[0])
 		return f.result(s, t)
 	case s.cancelled(t):
+		if f.stop != nil {
+			f.stop()
+		}
 		s.vm.Heap().Release(args[0])
 		return s.raise(t, failure(Cancelled))
 	}
