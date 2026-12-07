@@ -364,7 +364,11 @@ func (e *engine) enter(i *Interpreter, s *site) bool {
 	if (s.entry && len(s.headers) == 0 && cancelled(i)) || len(i.fr.upvals) < len(s.fn.Captures) || e.depth >= uint64(len(e.ctx.Records)) {
 		return false
 	}
-	if e.policy.tick(i, s) && e.depth == 0 {
+	// Every entry drains, as a Go-entered CALL's admit does: a callee or body
+	// reached only from this native code would otherwise publish only at a
+	// safepoint or this site's cadence, which counts entries, not time.
+	e.policy.drain(i)
+	if s.onCadence() && e.depth == 0 {
 		e.quiesce()
 	}
 	c := e.policy.refresh(s)

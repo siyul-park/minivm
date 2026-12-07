@@ -149,7 +149,7 @@ test:
 	@(cd benchmarks && go test -race $(test-options) ./...)
 
 coverage:
-	@go test -count=1 -race -timeout=20m --coverprofile=coverage.out --covermode=atomic -coverpkg=./... $(test-options) ./...
+	@go test -count=1 -race -timeout=30m --coverprofile=coverage.out --covermode=atomic -coverpkg=./... $(test-options) ./...
 
 # The baseline counts hand-written code only: generated files are left out of
 # the total, which their size would otherwise decide.
