@@ -4,12 +4,15 @@ Owns the `task` package contract: the runtime that schedules continuations as ta
 
 ## Runtime
 
-`task.New(pool)` returns a `Runtime` that runs each `Run` on one `Interpreter` borrowed from `pool`. The pool's options, such as fuel, heap limit, and hook, apply; the interpreter returns to the pool, reset, when `Run` returns.
+`task.New(pool, opts...)` returns a `Runtime` that runs each `Run` on one `Interpreter` borrowed from `pool`. The pool's options, such as fuel, heap limit, and hook, apply; the interpreter returns to the pool, reset, when `Run` returns.
 
 ```go
-func New(p *interp.Pool) *Runtime
+func New(p *interp.Pool, opts ...Option) *Runtime
+func WithWorkers(n int) Option
 func (r *Runtime) Run(ctx context.Context) (types.Value, error)
 ```
+
+`WithWorkers(n)` lets up to `n` submitted tasks run at once, each in an isolate on a goroutine of its own (Workers). It is off by default, and `n <= 0` is off. A `Run` whose `n` is positive and not below `Pool.Size()` returns `ErrWorkers` before anything runs, since the root and the workers need `n + 1` interpreters.
 
 `Run` executes the program's top-level code as ordinary synchronous initialization. The top-level code `MUST` leave one `cont[func() -> any]` on the stack; that continuation is the root task. A top level that leaves anything else is `interp.ErrTypeMismatch`.
 

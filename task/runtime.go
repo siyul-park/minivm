@@ -5,6 +5,7 @@ package task
 import (
 	"container/heap"
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -15,8 +16,12 @@ import (
 // Runtime runs a program's root task and every task it spawns on one
 // Interpreter of a Pool.
 type Runtime struct {
-	pool *interp.Pool
+	pool    *interp.Pool
+	workers int
 }
+
+// Option configures a Runtime.
+type Option func(*Runtime)
 
 // sched is the state of one Run, owned by the goroutine that runs it.
 type sched struct {
@@ -54,9 +59,24 @@ type wake struct {
 // key is the context key under which a Run reaches its scheduler.
 type key struct{}
 
-// New returns a runtime that runs each Run on an Interpreter of p.
-func New(p *interp.Pool) *Runtime {
-	return &Runtime{pool: p}
+// ErrWorkers is the error of a Run whose pool lends fewer Interpreters than its
+// workers and the root need.
+var ErrWorkers = errors.New("task: pool smaller than workers")
+
+// WithWorkers lets up to n submitted tasks run at once, each in an isolate of
+// its own on a goroutine of its own. Without it, or with n <= 0, task.submit
+// is interp.ErrUnhandledTag.
+func WithWorkers(n int) Option {
+	return func(r *Runtime) { r.workers = n }
+}
+
+// New returns a runtime that runs each Run on an Interpreter of p, with opts.
+func New(p *interp.Pool, opts ...Option) *Runtime {
+	r := &Runtime{pool: p}
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r
 }
 
 // Run runs the program's top-level code, which leaves the root task's
@@ -66,6 +86,9 @@ func New(p *interp.Pool) *Runtime {
 // without a scheduler. Canceling ctx aborts the guest
 // without running its finally bodies and returns ctx.Err().
 func (r *Runtime) Run(ctx context.Context) (types.Value, error) {
+	if r.workers > 0 && r.workers >= r.pool.Size() {
+		return nil, ErrWorkers
+	}
 	vm, err := r.pool.Get(ctx)
 	if err != nil {
 		return nil, err

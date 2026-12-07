@@ -108,6 +108,51 @@ func catchCode(b *instr.Builder, body func()) {
 	b.Try(from, to, catch, 0)
 }
 
+func TestWithWorkers(t *testing.T) {
+	root := &types.FunctionType{Returns: []types.Type{types.TypeAny()}}
+	// run runs a program whose top level records a call before it leaves the
+	// root, on a pool of the given size, and returns the calls and the error.
+	run := func(t *testing.T, size int, opts ...task.Option) (int, error) {
+		t.Helper()
+		calls := 0
+		record := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) error {
+			calls++
+			return nil
+		})
+		fn := types.NewFunctionBuilder(root).Emit(instr.I32_CONST, 1).Emit(instr.RETURN).MustBuild()
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW),
+		}, program.WithConstants(fn, record))
+		pool, err := interp.NewPool(prog, size)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, pool.Close()) })
+		_, err = task.New(pool, opts...).Run(context.Background())
+		return calls, err
+	}
+
+	t.Run("rejects workers the pool cannot lend before the top level runs", func(t *testing.T) {
+		for _, size := range []int{1, 2} {
+			calls, err := run(t, size, task.WithWorkers(2))
+			require.ErrorIs(t, err, task.ErrWorkers)
+			require.Zero(t, calls)
+		}
+	})
+
+	t.Run("accepts workers and a root that fit the pool", func(t *testing.T) {
+		calls, err := run(t, 3, task.WithWorkers(2))
+		require.NoError(t, err)
+		require.Equal(t, 1, calls)
+	})
+
+	t.Run("ignores a count that is not positive", func(t *testing.T) {
+		for _, n := range []int{0, -1} {
+			_, err := run(t, 1, task.WithWorkers(n))
+			require.NoError(t, err)
+		}
+	})
+}
+
 func TestNew(t *testing.T) {
 	pool, err := interp.NewPool(program.New(nil), 1)
 	require.NoError(t, err)

@@ -608,3 +608,21 @@ func applyGlobalProgram(t *testing.T, calls int) *program.Program {
 	return program.New(code, program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithGlobals(types.TypeAny(), types.TypeI32()),
 		program.WithConstants(applyFunction(), incFunction(), decFunction()))
 }
+
+func TestPool_Size(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		size, want int
+	}{
+		{"reports the size", 3, 3},
+		{"normalizes a non-positive size", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := interp.NewPool(program.New(nil), tc.size)
+			require.NoError(t, err)
+			defer p.Close()
+
+			require.Equal(t, tc.want, p.Size())
+		})
+	}
+}

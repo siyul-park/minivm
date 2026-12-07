@@ -143,6 +143,11 @@ func (p *Pool) Close() error {
 	return errors.Join(errs...)
 }
 
+// Size returns the most Interpreters the pool lends at once.
+func (p *Pool) Size() int {
+	return p.size
+}
+
 // grow reserves a slot below the size cap and returns a fresh Interpreter, or
 // nil when the cap is reached so the caller waits. A failed build gives its
 // slot back.
