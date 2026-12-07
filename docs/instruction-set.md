@@ -62,7 +62,7 @@ target = instruction_start + instruction_width + operand
 | `SpaceLocal` | frame locals | `local.get`, `local.set`, `local.tee` |
 | `SpaceUpval` | closure captures | `upval.get`, `upval.set` |
 
-The verifier bounds-checks every indexed operand against its space, and `CompactPass` renumbers constant and type operands, from this one table.
+`verification.md` bounds-checks indexed operands and `pass-system.md` renumbers constant and type operands from this table.
 
 ## Operand Kinds
 

@@ -213,26 +213,19 @@ func TestProgram_Clone(t *testing.T) {
 		require.Equal(t, byte(instr.DROP), got.Code[0])
 	})
 
-	t.Run("copies symbols", func(t *testing.T) {
+	t.Run("copies symbols and origins", func(t *testing.T) {
 		prog := program.New(nil)
 		prog.Imports = []program.Symbol{{Name: "i", Space: instr.SpaceConst, Index: 0}}
 		prog.Exports = []program.Symbol{{Name: "e", Space: instr.SpaceTag, Index: 1}}
+		prog.Origins = []program.Origin{{Constants: 1}}
 		clone := prog.Clone()
 		require.Equal(t, prog, clone)
 
 		clone.Imports[0].Name = "x"
 		clone.Exports[0].Name = "x"
+		clone.Origins[0].Constants = 9
 		require.Equal(t, "i", prog.Imports[0].Name)
 		require.Equal(t, "e", prog.Exports[0].Name)
-	})
-
-	t.Run("copies origins", func(t *testing.T) {
-		prog := program.New(nil)
-		prog.Origins = []program.Origin{{Constants: 1}}
-		clone := prog.Clone()
-		require.Equal(t, prog, clone)
-
-		clone.Origins[0].Constants = 9
 		require.Equal(t, 1, prog.Origins[0].Constants)
 	})
 
