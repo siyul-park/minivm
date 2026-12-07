@@ -135,8 +135,7 @@ func Verify(prog *Program) error {
 	if err := declarations(prog); err != nil {
 		return err
 	}
-	top := &types.Function{Typ: &types.FunctionType{}, Locals: prog.Locals, Code: prog.Code, Handlers: prog.Handlers, Positions: prog.Positions}
-	if err := newChecker(prog, 0, top).run(); err != nil {
+	if err := newChecker(prog, 0, prog.Module()).run(); err != nil {
 		return err
 	}
 	for j, v := range prog.Values() {

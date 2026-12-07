@@ -117,6 +117,12 @@ func (p *Program) Lookup(name string) (Symbol, bool) {
 	return Symbol{}, false
 }
 
+// Module returns the top-level code as a function taking and returning nothing,
+// sharing p's code, locals, handlers, and positions.
+func (p *Program) Module() *types.Function {
+	return &types.Function{Typ: &types.FunctionType{}, Locals: p.Locals, Code: p.Code, Handlers: p.Handlers, Positions: p.Positions}
+}
+
 // Values yields every value reachable from p.Constants with the index of the
 // top-level constant it hangs from: each constant in slot order, then the
 // elements of an array, map, or struct literal depth-first. A value reachable

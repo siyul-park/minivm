@@ -77,6 +77,19 @@ func TestProgram_Lookup(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestProgram_Module(t *testing.T) {
+	prog := program.New([]instr.Instruction{instr.MustNew(instr.NOP)},
+		program.WithLocals(types.TypeI32()),
+		program.WithHandlers(instr.Handler{Start: 0, End: 1, Catch: 0}),
+		program.WithPositions(instr.Position{IP: 0, Source: 7}))
+	fn := prog.Module()
+	require.Equal(t, &types.FunctionType{}, fn.Typ)
+	require.Equal(t, prog.Code, fn.Code)
+	require.Equal(t, prog.Locals, fn.Locals)
+	require.Equal(t, prog.Handlers, fn.Handlers)
+	require.Equal(t, prog.Positions, fn.Positions)
+}
+
 func TestProgram_Values(t *testing.T) {
 	collect := func(prog *program.Program) (slots []int, values []types.Value) {
 		for slot, v := range prog.Values() {

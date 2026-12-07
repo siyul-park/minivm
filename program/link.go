@@ -137,7 +137,8 @@ func Link(progs ...*Program) (*Program, error) {
 		}
 
 		if k < n-1 && len(p.Code) > 0 {
-			wrappers[k] = &types.Function{Typ: &types.FunctionType{}, Locals: p.Locals, Handlers: p.Handlers, Positions: p.Positions, Name: "init"}
+			wrappers[k] = p.Module()
+			wrappers[k].Name = "init"
 			inits = append(inits, len(out.Constants))
 			out.Constants = append(out.Constants, wrappers[k])
 		}

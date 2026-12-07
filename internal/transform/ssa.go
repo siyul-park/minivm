@@ -75,7 +75,7 @@ func (p *SSAPass) Run(_ *pass.Manager, prog *program.Program) (bool, error) {
 	manager := pass.NewManager()
 
 	var changes []change
-	root := &types.Function{Typ: &types.FunctionType{}, Locals: prog.Locals, Code: prog.Code, Handlers: prog.Handlers, Positions: prog.Positions}
+	root := prog.Module()
 	before := original{root.Code, root.Locals, root.Positions}
 	changed, err := p.roundtrip(manager, constants, 0, root)
 	if err != nil {

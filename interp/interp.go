@@ -838,7 +838,7 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 		return nil, err
 	}
 
-	i.module = &types.Function{Typ: &types.FunctionType{}, Locals: prog.Locals, Code: prog.Code, Handlers: prog.Handlers}
+	i.module = prog.Module()
 	i.instrs[0] = prog.Code
 	i.zeros[0] = types.Zeros(prog.Locals)
 	i.handlers[0] = prog.Handlers
