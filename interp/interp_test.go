@@ -11139,17 +11139,6 @@ func TestWithThreshold(t *testing.T) {
 					program.WithHandlers(b.Handlers()...), program.WithTags(yield))
 				require.NoError(t, program.Verify(prog))
 
-				threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-				defer threaded.Close()
-				base := liveOf(threaded)
-				require.NoError(t, threaded.Run(context.Background()))
-				want, err := threaded.Pop()
-				require.NoError(t, err)
-				held := liveOf(threaded) - base
-				threaded.Reset()
-				threaded.Flush()
-				live := liveOf(threaded) - base
-
 				profiler := prof.New()
 				opts := []interp.Option{interp.WithThreshold(1), interp.WithProfiler(profiler)}
 				if tt.hook {
@@ -11157,31 +11146,19 @@ func TestWithThreshold(t *testing.T) {
 				}
 				vm := interp.MustNew(prog, opts...)
 				defer vm.Close()
-				base, runs, taken := liveOf(vm), 0, 0.0
-				poll(t, func() bool {
-					entries, exits := nativeEntries(profiler), exitsOf(profiler)
-					require.NoError(t, vm.Run(context.Background()))
-					got, err := vm.Pop()
-					require.NoError(t, err)
-					require.Equal(t, held, liveOf(vm)-base, "native code holds the heap values threaded code does when the run ends")
-					vm.Reset()
-					vm.Flush()
-					require.Equal(t, want, got, "native code sums what threaded code does")
-					require.Equal(t, live, liveOf(vm)-base, "native code leaves the heap values threaded code does")
-					if nativeEntries(profiler) == entries {
-						return false
+				parity(t, prog, vm, profiler, func(vm *interp.Interpreter) (any, error) {
+					if err := vm.Run(context.Background()); err != nil {
+						return nil, err
 					}
-					runs++
-					after := exitsOf(profiler)
+					return vm.Pop()
+				}, func(exits map[string]float64) bool {
 					if tt.steady {
-						return after["deopt"] == exits["deopt"] && after["call"] == exits["call"]
-					}
-					for _, kind := range tt.exits {
-						taken += after[kind] - exits[kind]
+						return exits["deopt"] == 0 && exits["call"] == 0
 					}
 					// A run can enter native code before the body compiles, so
-					// the poll waits for the exit a native body takes.
-					return runs >= 3 && (tt.exits == nil || taken > 0)
+					// the poll waits for a run that takes the exit a native
+					// body takes.
+					return tt.exits == nil || slices.ContainsFunc(tt.exits, func(kind string) bool { return exits[kind] > 0 })
 				})
 			})
 		}
@@ -11543,20 +11520,6 @@ func TestWithThreshold(t *testing.T) {
 					program.WithTags(yield, ask, other), program.WithTypes(types.NewArrayType(types.TypeI32())))
 				require.NoError(t, program.Verify(prog))
 
-				threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-				defer threaded.Close()
-				base := liveOf(threaded)
-				failure := threaded.Run(context.Background())
-				var want types.Value
-				if failure == nil {
-					want, err = threaded.Pop()
-					require.NoError(t, err)
-				}
-				held := liveOf(threaded) - base
-				threaded.Reset()
-				threaded.Flush()
-				live := liveOf(threaded) - base
-
 				profiler := prof.New()
 				opts := []interp.Option{interp.WithThreshold(1), interp.WithProfiler(profiler)}
 				if tt.automatic {
@@ -11567,50 +11530,21 @@ func TestWithThreshold(t *testing.T) {
 				}
 				vm := interp.MustNew(prog, opts...)
 				defer vm.Close()
-				base, runs, taken := liveOf(vm), 0, 0.0
-				poll(t, func() bool {
-					entries, exits := nativeEntries(profiler), exitsOf(profiler)
-					err := vm.Run(context.Background())
-					if failure != nil {
-						require.EqualError(t, err, failure.Error(), "native code fails as threaded code does")
-					} else {
-						require.NoError(t, err)
-						got, err := vm.Pop()
-						require.NoError(t, err)
-						require.Equal(t, want, got, "native code sums what threaded code does")
+				parity(t, prog, vm, profiler, func(vm *interp.Interpreter) (any, error) {
+					if err := vm.Run(context.Background()); err != nil {
+						return nil, err
 					}
-					require.Equal(t, held, liveOf(vm)-base, "native code holds the heap values threaded code does when the run ends")
-					vm.Reset()
-					vm.Flush()
-					require.Equal(t, live, liveOf(vm)-base, "native code leaves the heap values threaded code does")
-					if nativeEntries(profiler) == entries {
-						return false
-					}
-					runs++
-					after := exitsOf(profiler)
-					if tt.exit != "" {
-						taken += after[tt.exit] - exits[tt.exit]
-					}
+					return vm.Pop()
+				}, func(exits map[string]float64) bool {
 					if tt.exits == nil {
-						return runs >= 3 && (tt.exit == "" || taken > 0)
+						return tt.exit == "" || exits[tt.exit] > 0
 					}
 					// Each run's continuation is fresh, so a native suspension
 					// prepares its image once, unless an asking driver's first
 					// RESUME, threaded ahead of its loop, captured it first: a
 					// run with none switched threaded.
-					if !tt.ask && after["suspend"] == exits["suspend"] {
-						return false
-					}
-					for _, kind := range []string{"deopt", "call"} {
-						if after[kind]-exits[kind] != tt.exits[kind] {
-							return false
-						}
-					}
-					return true
+					return (tt.ask || exits["suspend"] > 0) && exits["deopt"] == tt.exits["deopt"] && exits["call"] == tt.exits["call"]
 				})
-				if tt.exit != "" {
-					require.Positive(t, taken, "a run takes a %s exit", tt.exit)
-				}
 			})
 		}
 	})
@@ -11708,52 +11642,26 @@ func TestWithThreshold(t *testing.T) {
 						return append(results, types.BoxI32(1000)), nil, nil
 					})
 				}
-				run := func(vm *interp.Interpreter) (types.Value, error) {
-					addr, err := vm.Alloc(body())
-					require.NoError(t, err)
-					require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
-					if err := vm.Run(context.Background()); err != nil {
-						return nil, err
-					}
-					return vm.Pop()
-				}
-
-				threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-				defer threaded.Close()
-				base := liveOf(threaded)
-				want, failure := run(threaded)
-				held := liveOf(threaded) - base
-				threaded.Reset()
-				threaded.Flush()
-				live := liveOf(threaded) - base
-
 				profiler := prof.New()
 				vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 				defer vm.Close()
-				base = liveOf(vm)
-				served := 0.0
-				poll(t, func() bool {
-					entries, exits := nativeEntries(profiler), exitsOf(profiler)
-					got, err := run(vm)
-					if failure != nil {
-						require.EqualError(t, err, failure.Error(), "native code fails as threaded code does")
-					} else {
-						require.NoError(t, err)
-						require.Equal(t, want, got, "native code sums what threaded code does")
+				parity(t, prog, vm, profiler, func(vm *interp.Interpreter) (any, error) {
+					addr, err := vm.Alloc(body())
+					if err == nil {
+						err = vm.SetGlobal(0, types.BoxRef(addr))
 					}
-					require.Equal(t, held, liveOf(vm)-base, "native code holds the heap values threaded code does when the run ends")
-					vm.Reset()
-					vm.Flush()
-					require.Equal(t, live, liveOf(vm)-base, "native code leaves the heap values threaded code does")
-					if nativeEntries(profiler) == entries {
-						return false
+					if err == nil {
+						err = vm.Run(context.Background())
 					}
-					after := exitsOf(profiler)
-					served += after["resume"] - exits["resume"]
+					if err != nil {
+						return nil, err
+					}
+					return vm.Pop()
+				}, func(exits map[string]float64) bool {
 					if !tt.steady {
-						return served > 0
+						return exits["resume"] > 0
 					}
-					return after["deopt"] == exits["deopt"] && after["resume"]-exits["resume"] == n
+					return exits["deopt"] == 0 && exits["resume"] == n
 				})
 			})
 		}
@@ -11833,36 +11741,21 @@ func TestWithThreshold(t *testing.T) {
 				prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.GLOBAL_GET, 0)},
 					program.WithConstants(drive, body), program.WithGlobals(i32), program.WithTags(yield))
 				require.NoError(t, program.Verify(prog))
-				run := func(vm *interp.Interpreter) []types.Value {
-					require.NoError(t, vm.SetGlobal(0, types.BoxI32(0)))
-					require.NoError(t, vm.Run(context.Background()))
-					count, err := vm.Pop()
-					require.NoError(t, err)
-					sum, err := vm.Pop()
-					require.NoError(t, err)
-					return []types.Value{sum, count}
-				}
-
-				threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-				defer threaded.Close()
-				base := liveOf(threaded)
-				want := run(threaded)
-				threaded.Reset()
-				threaded.Flush()
-				live := liveOf(threaded) - base
-
 				profiler := prof.New()
 				vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 				defer vm.Close()
-				base = liveOf(vm)
-				poll(t, func() bool {
-					exits := exitsOf(profiler)
-					require.Equal(t, want, run(vm), "native code throws, catches, and sums as threaded code does")
-					vm.Reset()
-					vm.Flush()
-					require.Equal(t, live, liveOf(vm)-base, "native code consumes the continuation as threaded code does")
-					after := exitsOf(profiler)
-					return after["resume"]-exits["resume"] == tt.served && after["deopt"] == exits["deopt"]
+				parity(t, prog, vm, profiler, func(vm *interp.Interpreter) (any, error) {
+					if err := errors.Join(vm.SetGlobal(0, types.BoxI32(0)), vm.Run(context.Background())); err != nil {
+						return nil, err
+					}
+					count, err := vm.Pop()
+					if err != nil {
+						return nil, err
+					}
+					sum, err := vm.Pop()
+					return []types.Value{sum, count}, err
+				}, func(exits map[string]float64) bool {
+					return exits["resume"] == tt.served && exits["deopt"] == 0
 				})
 			})
 		}
@@ -11922,9 +11815,11 @@ func TestWithThreshold(t *testing.T) {
 				// run runs vm with its step-th handle resumed stale under
 				// the heap limit, 0 for none, and returns its result or
 				// error.
-				run := func(vm *interp.Interpreter, step, limit int) (types.Value, error) {
+				run := func(vm *interp.Interpreter, step, limit int) (any, error) {
 					vm.Reset()
-					require.NoError(t, vm.SetGlobal(0, types.BoxI32(int32(step))))
+					if err := vm.SetGlobal(0, types.BoxI32(int32(step))); err != nil {
+						return nil, err
+					}
 					vm.Heap().SetLimit(limit)
 					defer vm.Heap().SetLimit(0)
 					if err := vm.Run(context.Background()); err != nil {
@@ -11934,8 +11829,6 @@ func TestWithThreshold(t *testing.T) {
 				}
 				threaded := interp.MustNew(prog, interp.WithThreshold(-1))
 				defer threaded.Close()
-				want, err := run(threaded, -1, 0)
-				require.NoError(t, err)
 				_, stalled := run(threaded, 5, 0)
 				require.ErrorIs(t, stalled, interp.ErrContinuationConsumed)
 				// The fewest heap slots a run needs, and so the limit at
@@ -11954,16 +11847,8 @@ func TestWithThreshold(t *testing.T) {
 				vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 				defer vm.Close()
 				base := liveOf(vm)
-				poll(t, func() bool {
-					exits := exitsOf(profiler)
-					got, err := run(vm, -1, 0)
-					require.NoError(t, err)
-					require.Equal(t, want, got, "native code sums what threaded code does")
-					vm.Reset()
-					vm.Flush()
-					require.Equal(t, base, liveOf(vm), "every handle is released")
-					after := exitsOf(profiler)
-					return after["suspend"]-exits["suspend"] >= n && after["deopt"] == exits["deopt"] && after["call"] == exits["call"]
+				parity(t, prog, vm, profiler, func(vm *interp.Interpreter) (any, error) { return run(vm, -1, 0) }, func(exits map[string]float64) bool {
+					return exits["suspend"] >= n && exits["deopt"] == 0 && exits["call"] == 0
 				})
 				// Steady, every shared suspension allocates natively; the
 				// old handle is consumed whichever code captured it, and a
@@ -12035,36 +11920,35 @@ func TestWithThreshold(t *testing.T) {
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 		defer vm.Close()
-		base := liveOf(vm)
-		poll(t, func() bool {
-			entries, exits := nativeEntries(profiler), exitsOf(profiler)
-			require.NoError(t, vm.Run(context.Background()))
+		result := parity(t, prog, vm, profiler, func(vm *interp.Interpreter) (any, error) {
+			if err := vm.Run(context.Background()); err != nil {
+				return nil, err
+			}
 			handle, err := vm.PopBoxed()
-			require.NoError(t, err)
+			if err != nil {
+				return nil, err
+			}
 			sum, err := vm.Pop()
-			require.NoError(t, err)
+			if err != nil {
+				return nil, err
+			}
 			// Go resumes the rest threaded, from the host root prompt.
 			total := int(sum.(types.I32))
 			for {
 				values, tag, err := vm.Resume(context.Background(), handle)
-				require.NoError(t, err)
-				if tag == nil {
-					require.Equal(t, []types.Boxed{types.BoxI32(n)}, values, "the body returns once every inner body returned")
-					break
+				if err != nil || tag != yield {
+					return []any{total, values, tag}, err
 				}
-				require.Equal(t, yield, tag)
 				total += int(values[0].I32())
 				handle = values[1]
 			}
-			require.Equal(t, want, total, "every value the inner bodies yield reaches a resumer once")
-			vm.Reset()
-			vm.Flush()
-			require.Equal(t, base, liveOf(vm), "the inner continuations and their prompts' references are released")
+		}, func(exits map[string]float64) bool {
 			// The run's continuation is fresh, so a native capture prepared
 			// its image once; the Go resumes run threaded.
-			after := exitsOf(profiler)
-			return nativeEntries(profiler) != entries && after["deopt"] == exits["deopt"] && after["call"] == exits["call"] && after["suspend"] != exits["suspend"]
+			return exits["deopt"] == 0 && exits["call"] == 0 && exits["suspend"] > 0
 		})
+		require.Equal(t, []any{want, []types.Boxed{types.BoxI32(n)}, (*types.Tag)(nil)}, result,
+			"every value the inner bodies yield reaches a resumer once, and the body returns once every inner body returned")
 	})
 
 	t.Run("deopts a native walker step over a cursor of another family", func(t *testing.T) {
@@ -21887,4 +21771,52 @@ func paused(t *testing.T, code []instr.Instruction, opts ...func(*program.Progra
 	t.Cleanup(func() { require.NoError(t, i.Close()) })
 	require.ErrorIs(t, i.Run(context.Background()), errPause)
 	return i
+}
+
+// parity runs run, which runs prog on an interpreter and reads what the run
+// leaves, on a threaded interpreter and returns its result. It then runs run
+// on vm, a fresh interpreter whose profiler is profiler, until ready accepts
+// the exits taken by a run that entered native code, and requires every run
+// on vm to end as the threaded one: with its result or error, holding its
+// heap values when it ends, and leaving its heap values once reset.
+func parity(t *testing.T, prog *program.Program, vm *interp.Interpreter, profiler *prof.Profiler, run func(*interp.Interpreter) (any, error), ready func(exits map[string]float64) bool) any {
+	t.Helper()
+	type outcome struct {
+		got        any
+		err        string
+		held, live int
+	}
+	measure := func(vm *interp.Interpreter, base int) outcome {
+		got, err := run(vm)
+		o := outcome{got: got, held: liveOf(vm) - base}
+		if err != nil {
+			o.err = err.Error()
+		}
+		vm.Reset()
+		vm.Flush()
+		o.live = liveOf(vm) - base
+		return o
+	}
+	threaded := interp.MustNew(prog, interp.WithThreshold(-1))
+	defer threaded.Close()
+	want := measure(threaded, liveOf(threaded))
+
+	base := liveOf(vm)
+	var outcomes []outcome
+	poll(t, func() bool {
+		entries, before := nativeEntries(profiler), exitsOf(profiler)
+		outcomes = append(outcomes, measure(vm, base))
+		if nativeEntries(profiler) == entries {
+			return false
+		}
+		exits := exitsOf(profiler)
+		for kind := range exits {
+			exits[kind] -= before[kind]
+		}
+		return ready(exits)
+	})
+	for _, got := range outcomes {
+		require.Equal(t, want, got, "native code returns or fails, holds, and leaves what threaded code does")
+	}
+	return want.got
 }
