@@ -21930,17 +21930,23 @@ func parity(t *testing.T, prog *program.Program, vm *interp.Interpreter, profile
 
 	base := liveOf(vm)
 	var outcomes []outcome
+	var last map[string]float64
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the last native run's exits: %v", last)
+		}
+	})
 	poll(t, func() bool {
 		entries, before := nativeEntries(profiler), exitsOf(profiler)
 		outcomes = append(outcomes, measure(vm, base))
 		if nativeEntries(profiler) == entries {
 			return false
 		}
-		exits := exitsOf(profiler)
-		for kind := range exits {
-			exits[kind] -= before[kind]
+		last = exitsOf(profiler)
+		for kind := range last {
+			last[kind] -= before[kind]
 		}
-		return ready(exits)
+		return ready(last)
 	})
 	for _, got := range outcomes {
 		require.Equal(t, want, got, "native code returns or fails, holds, and leaves what threaded code does")
