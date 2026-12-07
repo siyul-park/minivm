@@ -20,6 +20,7 @@ Bytecode is what the VM executes, SSA is the meaning to optimize, and the machin
 | `types` | VM values, kinds, boxed values, heap types |
 | `program` | bytecode, builders, linking, verification boundary |
 | `interp` | runtime state, threaded execution, host calls |
+| `task` | async task runtime over continuations: scheduler, scopes, channels, `Blocking` |
 | `internal/codegen` | generated threaded handlers and fusion |
 | `internal/graph` | CFG analysis |
 | `internal/ssa` | SSA IR and verification |
