@@ -69,16 +69,16 @@ func NewCache(size int) *Cache {
 	return &Cache{natives: make([]uintptr, size), codes: make([]atomic.Pointer[Code], size), osr: map[key]*Code{}, resumes: make([]uintptr, 2*Rewinds*size)}
 }
 
-// Resumes returns the address of the resume table, stable for the Cache's
-// life: Context.Resumes.
-func (s *Cache) Resumes() uintptr {
-	return uintptr(unsafe.Pointer(&s.resumes[0]))
+// Resumes returns the first word of the resume table, 2*Rewinds words per
+// address, stable for the Cache's life: Context.Resumes.
+func (s *Cache) Resumes() unsafe.Pointer {
+	return unsafe.Pointer(&s.resumes[0])
 }
 
-// Natives returns the address of the natives table, stable for the Cache's
-// life: Context.Natives.
-func (s *Cache) Natives() uintptr {
-	return uintptr(unsafe.Pointer(&s.natives[0]))
+// Natives returns the first word of the natives table, one word per address,
+// stable for the Cache's life: Context.Natives.
+func (s *Cache) Natives() unsafe.Pointer {
+	return unsafe.Pointer(&s.natives[0])
 }
 
 // Code returns the published code at address, or nil. It never blocks.
@@ -314,7 +314,7 @@ func (s *Cache) rewind(address int, c *Code) {
 		return
 	}
 	for _, e := range c.Entries {
-		key := uintptr(e.IP) | uintptr(e.Callee)<<32
+		key := uintptr(uint64(e.IP) | uint64(e.Callee)<<32)
 		for j := 0; j < len(pairs); j += 2 {
 			if pairs[j] != 0 && pairs[j] != key {
 				continue

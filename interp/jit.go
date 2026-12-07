@@ -738,8 +738,8 @@ func (e *engine) load(i *Interpreter, bp, spare int) {
 	ctx := e.ctx
 	e.sync(i)
 	ctx.Globals = base(i.globals)
-	ctx.Natives = e.policy.cache().Natives()
-	ctx.Resumes = e.policy.cache().Resumes()
+	ctx.Natives = uintptr(e.policy.cache().Natives())
+	ctx.Resumes = uintptr(e.policy.cache().Resumes())
 	ctx.Entries = e.policy.counters()
 	ctx.Top = end(i.stack)
 	ctx.FB = base(i.stack[bp:])
@@ -951,7 +951,7 @@ func (e *engine) prepare(i *Interpreter, exit *jit.Exit) {
 		c.tag = i.tags[inst.Operand(0)]
 	case instr.RESUME:
 		cl := newClause(fn.Code, m.IP)
-		cl.site = m.Address<<32 | (m.IP + cl.width)
+		cl.site = int(uint64(m.Address)<<32 | uint64(m.IP+cl.width))
 		c.prompts[:cap(c.prompts)][inner] = prompt{clause: cl}
 	}
 	f := &c.frames[:cap(c.frames)][ctx.Level()-1-root]

@@ -240,14 +240,16 @@ func (c *Context) Suspending() (p *Prompt, root, inner int) {
 }
 
 // Truncate drops every prompt whose body runs at activation level n or
-// above, so the prompts left belong to the n activations below.
+// above, so the prompts left belong to the n activations below. With none
+// dropped from a full table, Prompt stays one past its end.
 func (c *Context) Truncate(n int) {
 	limit := uintptr(unsafe.Pointer(&c.Records[0])) + uintptr(n)*SizeofRecord
+	first := uintptr(unsafe.Pointer(&c.Prompts[0]))
 	k := 1
-	for k < len(c.Prompts) && uintptr(unsafe.Pointer(&c.Prompts[k])) < c.Prompt && c.Prompts[k].Next <= limit {
+	for k < len(c.Prompts) && first+uintptr(k)*SizeofPrompt < c.Prompt && c.Prompts[k].Next <= limit {
 		k++
 	}
-	c.Prompt = uintptr(unsafe.Pointer(&c.Prompts[k]))
+	c.Prompt = first + uintptr(k)*SizeofPrompt
 }
 
 // SetEdge sets Edge so that native calls stop once n records are live.

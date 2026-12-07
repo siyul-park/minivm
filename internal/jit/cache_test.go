@@ -2,6 +2,7 @@ package jit_test
 
 import (
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"unsafe"
@@ -13,11 +14,9 @@ import (
 )
 
 // resumes is a copy of the resume table of s, a cache of size addresses,
-// read where native code reads it (Cache.Resumes): s keeps the table alive,
-// so its address reads back as a pointer.
+// read where native code reads it (Cache.Resumes).
 func resumes(s *jit.Cache, size int) []uintptr {
-	base := s.Resumes()
-	return slices.Clone(unsafe.Slice(*(**uintptr)(unsafe.Pointer(&base)), 2*jit.Rewinds*size))
+	return slices.Clone(unsafe.Slice((*uintptr)(s.Resumes()), 2*jit.Rewinds*size))
 }
 
 func TestNewCache(t *testing.T) {
@@ -44,7 +43,7 @@ func TestCache_Natives(t *testing.T) {
 	s := jit.NewCache(2)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-	require.NotZero(t, s.Natives())
+	require.NotNil(t, s.Natives())
 	require.Equal(t, s.Natives(), s.Natives())
 }
 
@@ -143,9 +142,13 @@ func TestCache_Publish(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		c := code(t, 0, jit.Optimized, jit.Entry{IP: 12, Offset: 4, Callee: 3}, jit.Entry{IP: 12, Offset: 8})
+		if strconv.IntSize < 64 {
+			t.Skip("a rewind key packs the callee into the high half of a 64-bit word")
+		}
+		callee := uint64(3)
+		c := code(t, 0, jit.Optimized, jit.Entry{IP: 12, Offset: 4, Callee: int(callee)}, jit.Entry{IP: 12, Offset: 8})
 		require.True(t, s.Publish(c))
-		require.Equal(t, []uintptr{12 | 3<<32, c.Native() + 4, 12, c.Native() + 8}, resumes(s, 1)[:4])
+		require.Equal(t, []uintptr{uintptr(12 | callee<<32), c.Native() + 4, 12, c.Native() + 8}, resumes(s, 1)[:4])
 	})
 
 	t.Run("enters no rewind entry of an OSR code", func(t *testing.T) {

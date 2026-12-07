@@ -329,6 +329,11 @@ func TestContext_Suspending(t *testing.T) {
 }
 
 func TestContext_Truncate(t *testing.T) {
+	// cursor is the address of ctx.Prompts[k], one past the table at its
+	// length.
+	cursor := func(ctx *jit.Context, k int) uintptr {
+		return uintptr(unsafe.Pointer(&ctx.Prompts[0])) + uintptr(k)*jit.SizeofPrompt
+	}
 	// pushed is a context whose prompts are those of bodies at levels, in
 	// push order, as a native RESUME pushes them.
 	pushed := func(t *testing.T, levels ...int) *jit.Context {
@@ -337,8 +342,13 @@ func TestContext_Truncate(t *testing.T) {
 		for k, level := range levels {
 			ctx.Prompts[k+1] = jit.Prompt{Next: uintptr(unsafe.Pointer(&ctx.Records[level+1]))}
 		}
-		ctx.Prompt = uintptr(unsafe.Pointer(&ctx.Prompts[len(levels)+1]))
+		ctx.Prompt = cursor(ctx, len(levels)+1)
 		return ctx
+	}
+	// full is a body at each level that leaves a record above it.
+	full := make([]int, len(jit.Context{}.Prompts)-1)
+	for level := range full {
+		full[level] = level
 	}
 	tests := []struct {
 		name   string
@@ -351,12 +361,13 @@ func TestContext_Truncate(t *testing.T) {
 		{name: "keeps the prompts of bodies below level n", levels: []int{0, 2}, n: 3, want: 2},
 		{name: "drops every prompt at level 0", levels: []int{0, 1}, n: 0, want: 0},
 		{name: "never drops past the live prompts", levels: nil, n: 4, want: 0},
+		{name: "keeps a full table's prompts below level n", levels: full, n: len(jit.Context{}.Records), want: len(full)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := pushed(t, tt.levels...)
 			ctx.Truncate(tt.n)
-			require.Equal(t, uintptr(unsafe.Pointer(&ctx.Prompts[tt.want+1])), ctx.Prompt)
+			require.Equal(t, cursor(ctx, tt.want+1), ctx.Prompt)
 		})
 	}
 }
