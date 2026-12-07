@@ -1,0 +1,110 @@
+.code
+0000:	const.get 0x0002
+0003:	cont.new
+.globals
+0000:	i32
+.constants
+0000:	func(cont[func() any]) any
+0001:	func() any
+	i32
+	i32
+	i32
+	0000:	global.get 0x0000
+	0003:	local.set 0x00
+	0005:	global.get 0x0000
+	0008:	i32.const 0x00000001
+	0013:	i32.add
+	0014:	global.set 0x0000
+	0017:	local.get 0x00
+	0019:	local.get 0x00
+	0021:	i32.mul
+	0022:	i32.const 0x00000007
+	0027:	local.get 0x00
+	0029:	i32.mul
+	0030:	i32.add
+	0031:	i32.const 0x000003F1
+	0036:	i32.rem_s
+	0037:	local.set 0x01
+	L0039:
+	0039:	local.get 0x02
+	0041:	i32.const 0x00000008
+	0046:	i32.ge_s
+	0047:	br_if L0094
+	0050:	local.get 0x01
+	0052:	i32.const 0x00000003
+	0057:	i32.mul
+	0058:	local.get 0x00
+	0060:	i32.add
+	0061:	i32.const 0x0000FFF1
+	0066:	i32.rem_s
+	0067:	local.set 0x01
+	0069:	i64.const 0x0000000000000000
+	0078:	suspend 0x0001
+	0081:	local.get 0x02
+	0083:	i32.const 0x00000001
+	0088:	i32.add
+	0089:	local.set 0x02
+	0091:	br L0039
+	L0094:
+	0094:	local.get 0x01
+	0096:	return
+0002:	func() any
+	[]any
+	i32
+	i32
+	0000:	i32.const 0x00000040
+	0005:	array.new_default 0x0001
+	0008:	local.set 0x00
+	L0010:
+	0010:	local.get 0x01
+	0012:	i32.const 0x00000040
+	0017:	i32.ge_s
+	0018:	br_if L0047
+	0021:	local.get 0x00
+	0023:	local.get 0x01
+	0025:	const.get 0x0001
+	0028:	cont.new
+	0029:	const.get 0x0000
+	0032:	call
+	0033:	array.set
+	0034:	local.get 0x01
+	0036:	i32.const 0x00000001
+	0041:	i32.add
+	0042:	local.set 0x01
+	0044:	br L0010
+	L0047:
+	0047:	i32.const 0x00000000
+	0052:	local.set 0x01
+	L0054:
+	0054:	local.get 0x01
+	0056:	i32.const 0x00000040
+	0061:	i32.ge_s
+	0062:	br_if L0100
+	0065:	local.get 0x02
+	0067:	local.get 0x00
+	0069:	local.get 0x01
+	0071:	array.get
+	0072:	suspend 0x0000
+	0075:	ref.cast 0x0000
+	0078:	i32.add
+	0079:	i32.const 0x0000FFF1
+	0084:	i32.rem_s
+	0085:	local.set 0x02
+	0087:	local.get 0x01
+	0089:	i32.const 0x00000001
+	0094:	i32.add
+	0095:	local.set 0x01
+	0097:	br L0054
+	L0100:
+	0100:	local.get 0x02
+	0102:	return
+.types
+0000:	i32
+0001:	[]any
+.tags
+0000:	task.await func(any) any
+0001:	task.sleep func(i64)
+.imports
+0000:	const 0 task.spawn
+0001:	tag 0 task.await
+0002:	tag 1 task.sleep
