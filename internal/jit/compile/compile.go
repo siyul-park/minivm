@@ -771,6 +771,13 @@ func (l *lowering) call(op ssa.Operation) error {
 			return fmt.Errorf("%w: call of %d", ErrUnsupported, ref)
 		}
 	}
+	// A RESUME of a suspended body passes what its tag returns, not the
+	// body's params (ssa.Shape.Type): nothing travels by the body's
+	// convention or is borrowed by it.
+	params := target
+	if start && op.Shape.Type != uintptr(unsafe.Pointer(target.Typ)) {
+		params = nil
+	}
 	results := op.Results
 	var clauses []Clause
 	var selector ssa.Value
@@ -817,7 +824,7 @@ func (l *lowering) call(op ssa.Operation) error {
 			out.exit.Returns = append(out.exit.Returns, l.f.Type(v).Kind())
 		}
 	}
-	for j, b := range transform.Borrows(target) {
+	for j, b := range transform.Borrows(params) {
 		switch {
 		case !b:
 		case frame.Stack[below+j].Owned:
@@ -852,7 +859,7 @@ func (l *lowering) call(op ssa.Operation) error {
 		Join:      join,
 		Owned:     owned,
 		Registers: regs,
-		Arguments: arguments(target),
+		Arguments: arguments(params),
 		Generic:   generic,
 		Start:     start,
 		Tags:      op.Const,
@@ -1013,7 +1020,9 @@ func (l *lowering) fallback() asm.Label {
 // innermost frame, popping args operands; nil when native code cannot write
 // it: in an OSR unit or one that reads upvals, with a raw i64 among its
 // values, which an unwind would have to box on the heap, or a borrowed
-// reference among them, which the image would not own.
+// reference among them, which the image would not own. It has no rewind
+// entry while an i64 parameter is still current in its register, since the
+// parameter's slot may hold a heap cell its raw reload would misread.
 func (l *lowering) point(op ssa.Operation, frame ssa.Frame, args int) *point {
 	if l.osr || l.upvals || frame.Address != l.address || len(frame.Stack) < args {
 		return nil
@@ -1041,6 +1050,11 @@ func (l *lowering) point(op ssa.Operation, frame ssa.Frame, args int) *point {
 			Stack: below, Locals: frame.Locals, Params: slices.Clone(l.args), Arguments: l.prologue.Arguments, Entry: l.a.Label(),
 		},
 		op: op, rewinds: true,
+	}
+	for i, r := range l.args {
+		if r != (asm.VReg{}) && l.prologue.Arguments[i].Repr() == types.KindI64 {
+			p.rewinds = false
+		}
 	}
 	for v := range l.after() {
 		if restored[v] || l.f.Type(v) == ssa.TypeState {

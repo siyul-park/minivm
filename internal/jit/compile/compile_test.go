@@ -919,7 +919,8 @@ func TestLower(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal, Index: 1}, Results: []ssa.Value{handle}})
 		at := state(b, entry, 0, ssa.Operand{Value: arg}, ssa.Operand{Value: handle, Owned: true})
 		got := b.Value(ssa.TypeI32)
-		b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormResume, Function: 2}, Args: []ssa.Value{arg, handle}, State: at, Results: []ssa.Value{got}})
+		body := function(1, 0)
+		b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormResume, Function: 2, Type: uintptr(unsafe.Pointer(body.Typ))}, Args: []ssa.Value{arg, handle}, State: at, Results: []ssa.Value{got}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
 
 		code, err := instr.NewBuilder().Resume(nil).Assemble()
@@ -927,7 +928,7 @@ func TestLower(t *testing.T) {
 		resume := code[0]
 		m := new(machine)
 		caller := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
-		assembly, err := compile.Lower(b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: function(1, 0)}}}, Address: 1, Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: body}}}, Address: 1, Tier: jit.Baseline}, m)
 		require.NoError(t, err)
 		require.Len(t, m.sites, 1)
 		site := m.sites[0]
@@ -935,6 +936,7 @@ func TestLower(t *testing.T) {
 		require.Equal(t, 2, site.Callee)
 		require.Equal(t, handle, site.Target)
 		require.True(t, site.Owned)
+		require.Equal(t, []types.Kind{types.KindI32}, site.Arguments, "a fresh body takes its params by its convention")
 
 		var call, served *jit.Exit
 		for k := range assembly.Exits {
@@ -1092,12 +1094,17 @@ func TestLower(t *testing.T) {
 			suspends uint64
 			osr      bool
 			borrowed bool
-			pads     bool
+			// wide is an i64 param the code past the call reads from its
+			// register, whose slot may hold a heap cell no rewind entry
+			// reloads.
+			wide bool
+			pads bool
 		}{
 			{name: "a callee that may suspend", suspends: 1, pads: true},
 			{name: "a callee that never suspends", suspends: 0},
 			{name: "an OSR unit", suspends: 1, osr: true},
 			{name: "a borrowed reference below the call", suspends: 1, borrowed: true},
+			{name: "an i64 param read past the call", suspends: 1, wide: true, pads: true},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
@@ -1112,12 +1119,17 @@ func TestLower(t *testing.T) {
 				got, sum := b.Value(ssa.TypeI32), b.Value(ssa.TypeI32)
 				b.Add(entry, ssa.Operation{Op: ssa.OpCall, Args: []ssa.Value{callee}, State: at, Results: []ssa.Value{got}})
 				b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{below, got}, Results: []ssa.Value{sum}})
+				fn := function(0, 0, instr.MustNew(instr.CALL))
+				if tt.wide {
+					fn.Typ = &types.FunctionType{Params: []types.Type{types.TypeI64()}, Returns: fn.Typ.Returns}
+					b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Results: []ssa.Value{b.Value(ssa.TypeI64)}})
+				}
 				b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum}})
 
 				call := instr.MustNew(instr.CALL)
 				m := new(machine)
 				objects := transform.Objects{2: {Function: function(0, 0), Suspends: tt.suspends}}
-				assembly, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 0, call), Module: transform.Module{Objects: objects}, Address: 1, OSR: tt.osr, Tier: jit.Baseline}, m)
+				assembly, err := compile.Lower(b.Build(), compile.Unit{Function: fn, Module: transform.Module{Objects: objects}, Address: 1, OSR: tt.osr, Tier: jit.Baseline}, m)
 				require.NoError(t, err)
 				require.Len(t, m.sites, 1)
 				if !tt.pads {
@@ -1129,11 +1141,15 @@ func TestLower(t *testing.T) {
 				require.NotNil(t, m.sites[0].Point)
 				point := *m.sites[0].Point
 				require.Equal(t, call.Width(), point.IP)
-				require.Equal(t, 1, point.Base)
+				require.Equal(t, len(fn.Slots())+1, point.Base)
 				require.Equal(t, []ssa.Operand{{Value: below}}, point.Stack)
 				require.Equal(t, m.sites[0].Return, point.Return)
 				require.Len(t, m.pads, 1)
 				require.Equal(t, point.Pad, m.pads[0].Pad)
+				if tt.wide {
+					require.Empty(t, assembly.Entries)
+					return
+				}
 				require.Equal(t, []jit.Entry{{IP: call.Width(), Offset: assembly.Entries[0].Offset}}, assembly.Entries)
 			})
 		}
@@ -1172,11 +1188,14 @@ func TestLower(t *testing.T) {
 				resume := instr.Instruction(instr.Marshal(code))
 				m := new(machine)
 				caller := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
-				objects := transform.Objects{2: {Function: function(0, 0), Suspends: tt.suspends}}
+				// The handle is suspended: it passes nothing the body's param
+				// takes.
+				objects := transform.Objects{2: {Function: function(1, 0), Suspends: tt.suspends}}
 				assembly, err := compile.Lower(b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: objects, Tags: []*types.Tag{yield, other}}, Address: 1, Tier: jit.Baseline}, m)
 				require.NoError(t, err)
 				require.Len(t, m.sites, 1)
 				site := m.sites[0]
+				require.Empty(t, site.Arguments, "a suspended body takes no param by its convention")
 				require.Equal(t, uint64(0b10), site.Takes, "the prompt takes the tags of its clauses")
 				if !tt.pads {
 					require.Nil(t, site.Point)
