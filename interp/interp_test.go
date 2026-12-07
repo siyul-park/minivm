@@ -3815,6 +3815,125 @@ func TestWithThreshold(t *testing.T) {
 		require.ErrorIs(t, run(0), interp.ErrDivideByZero)
 	})
 
+	t.Run("completes module code with the values its end leaves past a trap's span", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// The loop counts local 1 up to 16 over a 7 it never pops, and its
+		// header branches to an UNREACHABLE before the count: the trap's
+		// span, which ends without successors, comes first, and leaves one
+		// value where the module's end leaves two.
+		b := instr.NewBuilder()
+		loop, trap, done := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 7).Br(loop)
+		b.Bind(trap).Emit(instr.UNREACHABLE)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 100).Emit(instr.I32_GT_S).BrIf(trap)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_TEE, 1).Emit(instr.I32_CONST, 16).Emit(instr.I32_EQ).BrIf(done).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithLocals(types.TypeI32(), types.TypeI32()))
+
+		// Module locals are not program semantics (jit-internals.md,
+		// Return): only the values past them are compared.
+		results := func(vm *interp.Interpreter) []types.Boxed {
+			vm.Reset()
+			require.NoError(t, vm.Run(context.Background()))
+			var values []types.Boxed
+			for n := vm.Len() - 3; n >= 0; n-- {
+				v, err := vm.Peek(n)
+				require.NoError(t, err)
+				values = append(values, v)
+			}
+			return values
+		}
+		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer threaded.Close()
+		want := results(threaded)
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		poll(t, func() bool {
+			require.Equal(t, want, results(vm))
+			vm.Flush()
+			return nativeEntries(profiler) > 0
+		})
+		require.Equal(t, want, results(vm))
+	})
+
+	t.Run("compiles code whose trap arm holds an owned value", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// A trap arm that holds a fresh array never returns or completes, so
+		// it must not make a return over owned values decline the unit: in a
+		// module loop, and in a function a refused module loop calls.
+		arrayType := types.NewArrayType(types.TypeI32())
+		// The array sits beneath an i32, where no return would take it.
+		trapArm := func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 0).Emit(instr.UNREACHABLE)
+		}
+		loop := func(b *instr.Builder, body func(b *instr.Builder)) {
+			head, done := b.Label(), b.Label()
+			b.Bind(head)
+			body(b)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_TEE, 0).Emit(instr.I32_CONST, 64).Emit(instr.I32_EQ).BrIf(done).Br(head)
+			b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		}
+		f := instr.NewBuilder()
+		trap := f.Label()
+		f.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GT_S).BrIf(trap)
+		f.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
+		f.Bind(trap)
+		trapArm(f)
+		body, err := f.Assemble()
+		require.NoError(t, err)
+		callee := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(body)}
+
+		for name, module := range map[string]func(b *instr.Builder){
+			"module": func(b *instr.Builder) {
+				loop(b, func(b *instr.Builder) {
+					skip := b.Label()
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_LE_S).BrIf(skip)
+					trapArm(b)
+					b.Bind(skip).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+				})
+			},
+			"function": func(b *instr.Builder) {
+				loop(b, func(b *instr.Builder) {
+					// Inside the loop, refuse keeps the loop's OSR unit too
+					// from compiling, so only the callee can enter natively.
+					b.Append(refuse()...)
+					b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+				})
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				b := instr.NewBuilder()
+				module(b)
+				code, err := b.Assemble()
+				require.NoError(t, err)
+				prog := program.New(code, program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithTypes(arrayType), program.WithConstants(callee))
+				require.NoError(t, program.Verify(prog))
+
+				threaded := interp.MustNew(prog, interp.WithThreshold(-1))
+				defer threaded.Close()
+				require.NoError(t, threaded.Run(context.Background()))
+				want, err := threaded.Pop()
+				require.NoError(t, err)
+
+				profiler := prof.New()
+				vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+				defer vm.Close()
+				poll(t, func() bool {
+					vm.Reset()
+					require.NoError(t, vm.Run(context.Background()))
+					got, err := vm.Pop()
+					require.NoError(t, err)
+					require.Equal(t, want, got)
+					vm.Flush()
+					return nativeEntries(profiler) > 0
+				})
+			})
+		}
+	})
+
 	t.Run("runs a call of a leaf callee as threaded does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
@@ -11000,14 +11119,12 @@ func TestWithThreshold(t *testing.T) {
 			vm.Flush()
 			return sum
 		}
-		runs := 0
+		// The run before the tampered one steps every key natively: its loop
+		// serves each call to tamper, so the next run's step is native too.
 		poll(t, func() bool {
-			entries := nativeEntries(profiler)
+			entries, calls := nativeEntries(profiler), exitsOf(profiler)["call"]
 			require.Equal(t, types.I32(n*(n+1)/2), run())
-			if nativeEntries(profiler) > entries {
-				runs++
-			}
-			return runs == 2
+			return nativeEntries(profiler) > entries && exitsOf(profiler)["call"]-calls == n
 		})
 		entries, deopts := nativeEntries(profiler), exitsOf(profiler)["deopt"]
 		armed = true

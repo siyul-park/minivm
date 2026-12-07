@@ -189,7 +189,7 @@ func leaf(target *types.Function, body *ssa.Function) bool {
 			}
 		}
 		switch block.Terminator.Term {
-		case ssa.TermJump, ssa.TermBrIf, ssa.TermBrTable:
+		case ssa.TermJump, ssa.TermBrIf, ssa.TermBrTable, ssa.TermUnreachable:
 		case ssa.TermReturn:
 			if len(block.Terminator.Args) != len(target.Typ.Returns) {
 				return false

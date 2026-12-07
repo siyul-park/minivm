@@ -94,6 +94,7 @@ One wake (analysis, the first compiles, their garbage) costs ~0.3–0.6 ms of in
 | `I32_CONST` | `OpConst` |
 | `BR_IF` | `TermBrIf` |
 | `RESUME` of a walker the unit made: a `*.iter` result reaching it on the operand stack, of one tag a clause names, at an offset no deopt refuted | `next` (`ssa.OpNext`) of the handle, then `TermBrIf` on its presence result: the clause's successor receives the stack below the handle, the element's values, and the handle; the fall-through receives the stack below the handle. Each successor is entered through a landing block of its own, so a fork's boxing and retains run on its edge alone. `next` holds the tag's index in `Const`, as the `*.iter`'s `exec` does, so `transform.SSAPass` can re-emit both (`pass-system.md`, Bytecode). `Shape` carries the container's declared type only when the walker's tag takes its kinds: a map's key kind, and its element kind when it takes two values; an array's element kind, after an `i32` index when it takes two values. Any other step, a string walker's included, has none and takes its slow path |
+| `THROW` or `UNREACHABLE` | its `exec`, then an `unreachable` terminator (`ssa.TermUnreachable`): the trap never returns, so the span, in a function or in module code, neither returns nor completes. It passes, releases, and boxes nothing, holds no state, and claims no result count; native code emits nothing for it |
 | any other modelled opcode | its operation, by `transform/opcode.go`; an opcode it does not map is an `exec` |
 
 | Join | Rule |

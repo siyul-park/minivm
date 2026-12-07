@@ -43,6 +43,40 @@ func TestVerify(t *testing.T) {
 		require.NoError(t, ssa.Verify(b.Build()))
 	})
 
+	t.Run("accepts an unreachable terminator after a trap and rejects one that passes, returns, or resumes", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			args, edge, state bool
+			ok                bool
+		}{
+			"bare": {ok: true}, "with an arg": {args: true}, "with an edge": {edge: true}, "with a state": {state: true},
+		} {
+			b := ssa.New("f")
+			entry := b.Block()
+			value, state := b.Value(ssa.TypeI32), b.Value(ssa.TypeState)
+			b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 1, Results: []ssa.Value{value}})
+			b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1}}, Results: []ssa.Value{state}})
+			b.Add(entry, ssa.Operation{Op: ssa.OpExec, Code: instr.UNREACHABLE, State: state})
+			term := ssa.Terminator{Term: ssa.TermUnreachable}
+			if tc.args {
+				term.Args = []ssa.Value{value}
+			}
+			if tc.edge {
+				next := b.Block()
+				b.Term(next, ssa.Terminator{Term: ssa.TermComplete})
+				term.Edges = []ssa.Edge{{Block: next}}
+			}
+			if tc.state {
+				term.State = state
+			}
+			b.Term(entry, term)
+			if tc.ok {
+				require.NoError(t, ssa.Verify(b.Build()), name)
+			} else {
+				require.ErrorIs(t, ssa.Verify(b.Build()), ssa.ErrForm, name)
+			}
+		}
+	})
+
 	t.Run("rejects a return resuming into a value that is no state", func(t *testing.T) {
 		b := ssa.New("f")
 		entry := b.Block()
@@ -82,7 +116,7 @@ func TestVerify(t *testing.T) {
 	t.Run("rejects an operation used where a terminator belongs", func(t *testing.T) {
 		b := ssa.New("f")
 		entry := b.Block()
-		b.Term(entry, ssa.Terminator{Term: ssa.TermExit + 1})
+		b.Term(entry, ssa.Terminator{Term: ssa.TermUnreachable + 1})
 		require.ErrorIs(t, ssa.Verify(b.Build()), ssa.ErrForm)
 	})
 
