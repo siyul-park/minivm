@@ -2,7 +2,6 @@ package types_test
 
 import (
 	"fmt"
-	"runtime"
 	"testing"
 
 	types "github.com/siyul-park/minivm/types"
@@ -93,20 +92,25 @@ func TestNewArray(t *testing.T) {
 	})
 
 	t.Run("reuses a header the heap kept with its storage at size zero", func(t *testing.T) {
-		h := types.NewHeap(2, 0, types.Hooks{})
-		kept := newArray(nil, typ, types.BoxRef(1), types.BoxRef(2))
-		h.Undo(h.Add(kept))
-
-		array := types.NewArray(h, typ, 0)
+		// reuse takes back, at size zero, the header of two elements a heap
+		// kept, and returns it with what it kept.
+		reuse := func() (*types.Array, *types.Array) {
+			h := types.NewHeap(2, 0, types.Hooks{})
+			kept := newArray(nil, typ, types.BoxRef(1), types.BoxRef(2))
+			h.Undo(h.Add(kept))
+			return types.NewArray(h, typ, 0), kept
+		}
+		array, kept := reuse()
 		require.Same(t, kept, array)
 		require.Zero(t, array.Len())
-		// AllocsPerRun warms up once, which would hide an allocation of the
-		// first append, so the first append is measured on its own.
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		array.Append(types.BoxedNull, types.BoxedNull)
-		runtime.ReadMemStats(&after)
-		require.Equal(t, before.Mallocs, after.Mallocs)
+		// Each run reuses a fresh header, so every run measures a first
+		// append; the reuse alone is the baseline.
+		alone := testing.AllocsPerRun(100, func() { reuse() })
+		appended := testing.AllocsPerRun(100, func() {
+			array, _ := reuse()
+			array.Append(types.BoxedNull, types.BoxedNull)
+		})
+		require.Equal(t, alone, appended)
 	})
 
 	t.Run("builds a new header without a heap", func(t *testing.T) {

@@ -4807,13 +4807,16 @@ func TestWithThreshold(t *testing.T) {
 			code, err := b.Assemble()
 			require.NoError(t, err)
 
-			exits, _ := compareOptimized(t, program.New(code, program.WithConstants(apply, inc), program.WithTypes(inc.Typ)), false, false)
 			// A closure's function compiles only through the calls loop exits to,
 			// since the threaded closure CALL has no hook: only a function callee
-			// leaves no call exit once loop translates.
-			if !closure {
-				require.Zero(t, exits["call"], "loop translates, so the module calls it natively")
-			}
+			// leaves no call exit once loop translates, so the module calls it
+			// natively, which the poll waits for.
+			var before float64
+			compareRuns(t, program.New(code, program.WithConstants(apply, inc), program.WithTypes(inc.Typ)), false, func(r run) bool {
+				ok := r.optimized > 0 && before >= 2 && r.exits["deopt"] == 0 && (closure || r.exits["call"] == 0)
+				before = r.compiled
+				return ok
+			})
 		}
 	})
 
@@ -11152,7 +11155,7 @@ func TestWithThreshold(t *testing.T) {
 			body func(b *instr.Builder)
 			hook bool
 			// steady reports that a run starts every body natively: no
-			// deopt, and no call the interpreter serves.
+			// deopt, and no call or RESUME the interpreter serves.
 			steady bool
 			// exits are the exit kinds only a natively started body takes,
 			// none for a body whose own loop enters native code anyway.
@@ -11233,7 +11236,7 @@ func TestWithThreshold(t *testing.T) {
 					return vm.Pop()
 				}, func(exits map[string]float64) bool {
 					if tt.steady {
-						return exits["deopt"] == 0 && exits["call"] == 0
+						return exits["deopt"] == 0 && exits["call"] == 0 && exits["resume"] == 0
 					}
 					// A run can enter native code before the body compiles, so
 					// the poll waits for a run that takes the exit a native
@@ -11241,6 +11244,68 @@ func TestWithThreshold(t *testing.T) {
 					return tt.exits == nil || slices.ContainsFunc(tt.exits, func(kind string) bool { return exits[kind] > 0 })
 				})
 			})
+		}
+	})
+
+	t.Run("starts a body natively once it compiles under a native driver that served its RESUME", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const n = 64
+		unary := &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}
+		b := instr.NewBuilder()
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.I32_MUL).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		body := &types.Function{Typ: unary, Code: instr.Marshal(code)}
+		// The driver sums, for i in [0, n), what a fresh continuation over
+		// body returns for i, but only while global 0 is set: until then the
+		// body has never run, so it compiles after the driver does.
+		b = instr.NewBuilder()
+		loop, next, done := b.Label(), b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_EQZ).BrIf(next)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume(nil)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Bind(next).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		code, err = b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithConstants(body), program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithGlobals(types.TypeI32()))
+		require.NoError(t, program.Verify(prog))
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		// run runs the driver with global 0 at on and reports whether the
+		// run entered native code and the exits it took.
+		run := func(on int32) (bool, map[string]float64) {
+			entries, before := nativeEntries(profiler), exitsOf(profiler)
+			require.NoError(t, vm.SetGlobal(0, types.BoxI32(on)))
+			require.NoError(t, vm.Run(context.Background()))
+			_, err := vm.Pop()
+			require.NoError(t, err)
+			vm.Reset()
+			vm.Flush()
+			exits := exitsOf(profiler)
+			for kind := range exits {
+				exits[kind] -= before[kind]
+			}
+			return nativeEntries(profiler) > entries, exits
+		}
+		poll(t, func() bool {
+			native, _ := run(0)
+			return native
+		})
+		// The driver runs natively and serves the body's RESUME, which
+		// submits the body. Its code must start the body natively well
+		// before the driver's entry site would drain on its own cadence.
+		const runs = 128
+		for k := range runs {
+			native, exits := run(1)
+			if native && exits["resume"] == 0 {
+				return
+			}
+			require.Less(t, k, runs-1, "the body never starts natively: %v", exits)
+			time.Sleep(time.Millisecond)
 		}
 	})
 
