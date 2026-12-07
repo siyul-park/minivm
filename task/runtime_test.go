@@ -25,6 +25,7 @@ const (
 const (
 	tAwait = iota
 	tSleep
+	tScope
 )
 
 // fn assembles a func() -> any from emit; locals are its local slots.
@@ -45,6 +46,11 @@ func mark(b *instr.Builder, id int32) {
 // spawn emits a spawn of constant child, leaving its future.
 func spawn(b *instr.Builder, child int) {
 	b.Emit(instr.CONST_GET, uint64(child)).Emit(instr.CONT_NEW).Emit(instr.CONST_GET, cSpawn).Emit(instr.CALL)
+}
+
+// scoped emits a scope over constant child with a deadline of ns, leaving its result.
+func scoped(b *instr.Builder, child int, ns int64) {
+	b.Emit(instr.CONST_GET, uint64(child)).Emit(instr.CONT_NEW).Emit(instr.I64_CONST, uint64(ns)).Emit(instr.SUSPEND, tScope)
 }
 
 // sleep emits a sleep of ns.
@@ -92,7 +98,7 @@ func catchCode(b *instr.Builder, body func()) {
 
 // play runs fns[0] as the root task of a program whose constants are the
 // root, a host function recording its i32 argument, task.Spawn, task.Cancel,
-// and the rest of fns, whose tags are task.Await and task.Sleep, and whose
+// and the rest of fns, whose tags are task.Await, task.Sleep, and task.Scope, and whose
 // globals are two any slots. It returns the root's result and the recorded
 // values.
 func play(t *testing.T, ctx context.Context, opts []interp.Option, fns ...*types.Function) (types.Value, []int32, error) {
@@ -108,7 +114,7 @@ func play(t *testing.T, ctx context.Context, opts []interp.Option, fns ...*types
 		consts = append(consts, f)
 	}
 	prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, cRoot), instr.MustNew(instr.CONT_NEW)},
-		program.WithTags(task.Await, task.Sleep), program.WithConstants(consts...), program.WithGlobals(types.TypeAny(), types.TypeAny()))
+		program.WithTags(task.Await, task.Sleep, task.Scope), program.WithConstants(consts...), program.WithGlobals(types.TypeAny(), types.TypeAny()))
 	pool, err := interp.NewPool(prog, 1, opts...)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, pool.Close()) })

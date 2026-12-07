@@ -125,9 +125,14 @@ func (s *sched) fire() {
 	}
 	at := now()
 	for s.timers.Len() > 0 && !s.timers.top().when.After(at) {
-		t := heap.Pop(&s.timers).(*timer).task
-		t.wait = wait{}
-		s.ready = append(s.ready, wake{task: t})
+		tm := heap.Pop(&s.timers).(*timer)
+		if tm.scope != nil {
+			tm.scope.expired = true
+			s.cancelScope(tm.scope)
+			continue
+		}
+		tm.task.wait = wait{}
+		s.ready = append(s.ready, wake{task: tm.task})
 	}
 }
 
@@ -186,6 +191,8 @@ func (s *sched) step(w wake) {
 			w, ok = await(s, t, values[:n])
 		case Sleep:
 			w, ok = sleep(s, t, values[:n])
+		case Scope:
+			w, ok = open(s, t, values[:n])
 		default:
 			for _, value := range values[:n] {
 				s.vm.Heap().Release(value)
@@ -242,7 +249,10 @@ func (s *sched) cancelScope(sc *scope) {
 // cancel marks t cancelled and, when it waits, wakes it with Cancelled.
 func (s *sched) cancel(t *task) {
 	t.cancelled = true
-	if t.wait == (wait{}) {
+	if t.child != nil {
+		s.cancelScope(t.child)
+	}
+	if t.wait == (wait{}) || t.wait.join != nil {
 		return
 	}
 	s.unpark(t)
@@ -270,6 +280,43 @@ func (s *sched) unpark(t *task) {
 	}
 }
 
+// exit removes the ended task t from its scope and releases its future.
+func (s *sched) exit(t *task) {
+	sc := t.scope
+	sc.remove(t)
+	if t.fut != nil {
+		s.vm.Heap().Release(types.BoxRef(t.fut.addr))
+	}
+	if sc.opener != nil && sc.tasks.Len() == 0 {
+		s.join(sc)
+	}
+}
+
+// join resumes the opener of sc, now empty, with the outcome of the scope.
+func (s *sched) join(sc *scope) {
+	if sc.timer != nil && sc.timer.index >= 0 {
+		heap.Remove(&s.timers, sc.timer.index)
+	}
+	t := sc.opener
+	t.child, t.wait = nil, wait{}
+	w, ok := wake{task: t, args: []types.Boxed{sc.result}}, true
+	switch {
+	case sc.err != nil:
+		if sc.returned {
+			s.vm.Heap().Release(sc.result)
+		}
+		w, ok = s.raise(t, sc.err)
+	case sc.returned:
+	case sc.expired:
+		w, ok = s.raise(t, failure(Timeout))
+	default:
+		w, ok = s.raise(t, sc.exc)
+	}
+	if ok {
+		s.ready = append(s.ready, w)
+	}
+}
+
 // raise returns the wake that throws err at t's suspension, or false after
 // faulting when the exception cannot be allocated.
 func (s *sched) raise(t *task, err error) (wake, bool) {
@@ -279,14 +326,6 @@ func (s *sched) raise(t *task, err error) (wake, bool) {
 		return wake{}, false
 	}
 	return wake{task: t, exc: types.BoxRef(addr), throw: true}, true
-}
-
-// exit removes the ended task t from its scope and releases its future.
-func (s *sched) exit(t *task) {
-	t.scope.remove(t)
-	if t.fut != nil {
-		s.vm.Heap().Release(types.BoxRef(t.fut.addr))
-	}
 }
 
 // i64 takes an i64 operand, inline or on the heap, and releases it.

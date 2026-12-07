@@ -18,6 +18,8 @@ type task struct {
 	fut       *future
 	cancelled bool
 	wait      wait
+	// child is the scope the task opened and waits to join.
+	child *scope
 }
 
 // wait is what a parked task waits on and the reference it holds there.
@@ -25,12 +27,15 @@ type wait struct {
 	fut   *future
 	timer *timer
 	ref   types.Boxed
+	// join is the scope the opener waits for; cancellation does not wake it.
+	join *scope
 }
 
-// Cancelled is the code of the exception a wait raises in a cancelled task.
-// The codes below types.ErrorCodeUserBase are the runtime library's.
+// Cancelled and Timeout are the codes of the exceptions the runtime raises. The
+// codes below types.ErrorCodeUserBase are the runtime library's.
 const (
 	Cancelled types.ErrorCode = 1
+	Timeout   types.ErrorCode = 2
 )
 
 // ErrDeadlock is the first error of a Run whose live tasks all wait on each
@@ -42,7 +47,7 @@ var (
 	// returns its future. In a cancelled scope the future has already failed as
 	// cancelled and the task never runs.
 	Spawn = interp.NewHostFunction(&types.FunctionType{
-		Params:  []types.Type{types.NewContinuationType(&types.FunctionType{Returns: []types.Type{types.TypeAny()}})},
+		Params:  []types.Type{body},
 		Returns: []types.Type{types.TypeAny()},
 	}, spawn)
 
@@ -51,12 +56,16 @@ var (
 	Cancel = interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}}, cancel)
 )
 
+// body is the type of the continuation that starts a task.
+var body = types.NewContinuationType(&types.FunctionType{Returns: []types.Type{types.TypeAny()}})
+
 var messages = map[types.ErrorCode]string{
 	Cancelled: "task cancelled",
+	Timeout:   "task timeout",
 }
 
 // Program returns a program without code that exports the library: task.spawn
-// and task.cancel as constants, task.await and task.sleep as tags, for
+// and task.cancel as constants, task.await, task.sleep, and task.scope as tags, for
 // program.Link.
 func Program() *program.Program {
 	b := program.NewBuilder()
@@ -64,6 +73,7 @@ func Program() *program.Program {
 	b.Export("task.cancel", instr.SpaceConst, b.Const(Cancel))
 	b.Export("task.await", instr.SpaceTag, b.Tag(Await))
 	b.Export("task.sleep", instr.SpaceTag, b.Tag(Sleep))
+	b.Export("task.scope", instr.SpaceTag, b.Tag(Scope))
 	return b.MustBuild()
 }
 

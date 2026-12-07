@@ -240,6 +240,8 @@ Lower `async def f(...)` to a function that returns `any`, and start it as a tas
 | `await x` | `suspend task.await` with the future on the stack; the value, or the raised error, is the result |
 | `sleep(d)` | `i64.const ns; suspend task.sleep`; a duration of `0` is the source's yield |
 | `task.cancel()` | `const.get task.cancel; call` |
+| `async with timeout(d):` | a closure over the body returning `any`, `const.get closure; cont.new; i64.const ns; suspend task.scope`; `Timeout` is raised after the body when `d` passed first |
+| `async with` task group | the same with deadline `0`; tasks the body spawns end before the block continues |
 
 A source `finally` around an `await` or `sleep` lowers as in `guides/lower-exceptions.md`. A task cancelled while it waits has `Cancelled` raised at that wait, and `finally` bodies run; every later wait of a cancelled task raises again, so a `finally` that must wait does not.
 

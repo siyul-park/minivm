@@ -34,6 +34,7 @@ Guest code reaches the runtime through the constants and tags `task.Program` exp
 | `task.await` | tag | `func(any) -> any` | resumes with a done future's value, raises its error, or parks until it is done |
 | `task.cancel` | constant | `func(any) -> ()` | cancels the future's task |
 | `task.sleep` | tag | `func(i64) -> ()` | parks for a duration in nanoseconds; `0` or less yields |
+| `task.scope` | tag | `func(cont[func() -> any], i64) -> any` | opens a scope with the continuation as its first task and a deadline in nanoseconds; parks until the scope joins |
 
 A future and a channel are `any` to the guest, so a program imports each service with a type it can write in `.mvm` text. `await` of a value that is not a future raises `interp.ErrTypeMismatch`.
 
@@ -47,6 +48,27 @@ Tasks belong to a scope; the root task starts the root scope. A task spawned by 
 
 The first task of a scope to end with an error other than `Cancelled` is the scope's first error, and it cancels every other task of the scope. `Run` returns the root scope's first error.
 
+`task.scope` makes the current task the opener of a new scope. The continuation is the scope's first task, and tasks it spawns belong to the scope. The opener parks until every task of the scope has ended, then continues with the first. Cancelling the opener cancels the scope, and cancellation does not wake the opener before the join.
+
+| Deadline | Meaning |
+|---|---|
+| `0` | none |
+| positive | nanoseconds from the scope's opening, on the monotonic clock; when it passes the scope is cancelled |
+| negative | already passed: the first task never runs |
+
+The join resumes the opener with the first of these that applies:
+
+| Order | Condition | Opener |
+|---|---|---|
+| 1 | a task failed the scope | raises that error |
+| 2 | the first task returned | resumes with its value |
+| 3 | the deadline passed | raises `Timeout` |
+| 4 | the first task ended with an exception, `Cancelled` included | raises it |
+
+The opener receives a new exception with the code and message of the one that ended the task, as for a future (`Futures`).
+
+Timers fire in deadline order, and ties in creation order, so the order of events follows the deadlines. The clock decides only when they happen.
+
 ## Cancellation
 
 Cancelling a task marks it cancelled. Cancellation is level-triggered: a cancelled task, or a task of a cancelled scope, raises `Cancelled` at every operation that would make it wait, and never again parks. An operation that completes without waiting completes even when cancelled.
@@ -55,6 +77,7 @@ Cancelling a task marks it cancelled. Cancellation is level-triggered: a cancell
 |---|---|
 | `await` | the future is not done |
 | `sleep` | always, a duration of `0` included |
+| `scope` | always |
 
 `spawn` and `cancel` never wait. `spawn` into a cancelled scope returns a future that has failed with `Cancelled` and starts nothing. A cancelled task that is already parked is woken at once with `Cancelled`; one that is ready or running raises at its next wait. `Cancelled` is not a failure: it is never a scope's first error.
 
@@ -69,6 +92,7 @@ When no task is ready and none is sleeping while the root scope has live tasks, 
 | Code | Constant | Message | Raised |
 |---|---|---|---|
 | `1` | `Cancelled` | `task cancelled` | by a wait of a cancelled task |
+| `2` | `Timeout` | `task timeout` | at the opener of a scope whose deadline passed before its first task returned |
 
 Guest code filters on `error.code`; Go code on `interp.ErrorCode(err)`. Codes `1` to `3` belong to this package.
 

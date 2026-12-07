@@ -16,9 +16,11 @@ type timers struct {
 
 // timer wakes its task at when. Timers fire in (when, seq) order.
 type timer struct {
-	when  time.Time
-	seq   uint64
+	when time.Time
+	seq  uint64
+	// task is the sleeper to wake; a deadline has the scope to expire instead.
 	task  *task
+	scope *scope
 	index int
 }
 
@@ -60,6 +62,7 @@ func (h *timers) Push(x any) {
 func (h *timers) Pop() any {
 	last := len(h.items) - 1
 	tm := h.items[last]
+	tm.index = -1
 	h.items[last] = nil
 	h.items = h.items[:last]
 	return tm
@@ -74,15 +77,15 @@ func sleep(s *sched, t *task, args []types.Boxed) (wake, bool) {
 	case ns <= 0:
 		s.ready = append(s.ready, wake{task: t})
 	default:
-		t.wait = wait{timer: s.timers.add(now().Add(time.Duration(ns)), t)}
+		t.wait = wait{timer: s.timers.add(now().Add(time.Duration(ns)), t, nil)}
 	}
 	return wake{}, false
 }
 
-// add schedules a wake of t at when.
-func (h *timers) add(when time.Time, t *task) *timer {
+// add schedules a wake of t, or the expiry of sc, at when.
+func (h *timers) add(when time.Time, t *task, sc *scope) *timer {
 	h.seq++
-	tm := &timer{when: when, seq: h.seq, task: t}
+	tm := &timer{when: when, seq: h.seq, task: t, scope: sc}
 	heap.Push(h, tm)
 	return tm
 }
