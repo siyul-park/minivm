@@ -253,6 +253,7 @@ func benchmarkVM(b *testing.B, spec registry.Spec, want types.Value) {
 func newMachine(tb testing.TB, spec registry.Spec, prog *program.Program, opts []interp.Option) *machine {
 	tb.Helper()
 	if len(prog.Imports) > 0 {
+		require.Nil(tb, spec.Host, "task.Runtime owns its Interpreter: a task fixture cannot wire a host function")
 		linked, err := program.Link(task.Program(), prog)
 		require.NoError(tb, err)
 		pool, err := interp.NewPool(linked, 1, opts...)
