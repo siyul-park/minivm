@@ -154,8 +154,9 @@ type Call struct {
 	Exit int
 	Live []asm.VReg
 	// Stub is the ExitCall stub the call takes when the callee is not native,
-	// the activation is too deep, or the frame does not fit. The interpreter
-	// runs the call itself, and native code resumes at Join.
+	// the activation is too deep, or the frame does not fit, or a Start
+	// call's ExitResume stub. The interpreter runs the call itself, and
+	// native code resumes at Join.
 	Stub asm.Label
 	// Safepoint is taken when the call spends the last budget unit.
 	Safepoint asm.Label
@@ -166,7 +167,8 @@ type Call struct {
 	Return asm.Label
 	// Join is where Stub resumes: past the callee's release, where slot
 	// results are read, or past the moves of register results, which Stub
-	// loads itself.
+	// loads itself. A Start or Generic call reads each Clause's values from
+	// slots there too.
 	Join asm.Label
 	// Owned reports whether the call's state owns Target's reference, so
 	// the call releases it once the callee returns.
@@ -197,8 +199,8 @@ type Call struct {
 	// whose image has no prompt and a rewind entry (Context.Resumes) for each
 	// frame, the first of Callee, has the image's slots copied in under Args
 	// and is marked running before the branch to the first frame's entry; any
-	// other falls back through Stub to the RESUME, which the interpreter
-	// runs. Once the callee returns, the call marks the continuation consumed
+	// other takes Stub, before any write, where the interpreter serves the
+	// RESUME. Once the callee returns, the call marks the continuation consumed
 	// and releases the frame's reference to Callee and, as Owned, the handle.
 	Start bool
 	// Tags is the tags the prompt of a Start call delivers, bit t for the
@@ -211,12 +213,15 @@ type Call struct {
 	// tag, in bit order, hands back in the callee frame's slots: the tag's
 	// params, then the handle. Selector is the index of the clause the
 	// callee suspended to, len(Clauses) when it returned; a value of a path
-	// not taken is zero.
+	// not taken is zero, except past Join, where every value reads its
+	// slot.
 	Clauses  []Clause
 	Selector ssa.Value
 	// Generic reports that the callee is unknown: the call stores its
 	// arguments and always takes Stub, which serves it and resumes at Join,
-	// where results are read from slots. Safepoint and Resume are unset.
+	// where results are read from slots. Safepoint and Resume are unset. A
+	// Generic call with Clauses is a RESUME the interpreter serves:
+	// Target is the handle, and Stub loads Selector.
 	Generic bool
 	// Point is the call's Point when a native suspension may unwind through
 	// it: the return address carries a marker naming Point.Pad. Nil

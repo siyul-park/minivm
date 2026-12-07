@@ -751,6 +751,9 @@ func (l *lowering) call(op ssa.Operation) error {
 	if op.Shape.Form == ssa.FormSuspend {
 		return l.suspend(op)
 	}
+	if op.Shape.Form == ssa.FormResume && op.Shape.Function == 0 {
+		return l.serve(op)
+	}
 	callee := op.Args[len(op.Args)-1]
 	generic, start := op.Shape.Form == ssa.FormSignature, op.Shape.Form == ssa.FormResume
 	ref, closure := op.Shape.Function, op.Shape.Form == ssa.FormClosure
@@ -772,7 +775,7 @@ func (l *lowering) call(op ssa.Operation) error {
 	var clauses []Clause
 	var selector ssa.Value
 	if start && op.Const != 0 {
-		results, clauses, selector = l.deliveries(op, len(target.Typ.Returns))
+		results, clauses, selector = l.deliveries(op)
 	}
 	regs := registers(target)
 	if regs == nil {
@@ -834,10 +837,13 @@ func (l *lowering) call(op ssa.Operation) error {
 		}
 	}
 	var bridge, join asm.Label
-	if start {
+	switch {
+	case start && !slices.Contains(out.exit.Results, types.KindI64):
+		bridge, join = l.resumption(op, results, op.Const, selector, out.exit.Kept)
+	case start:
 		bridge, join = l.Deopt(), l.a.Label()
 		l.outlets[l.deopts[len(l.deopts)-1].id].exit.Class = jit.ClassFallback
-	} else {
+	default:
 		bridge, join = l.stub(id)
 	}
 	site := Call{
@@ -886,12 +892,88 @@ func (l *lowering) call(op ssa.Operation) error {
 	return l.err
 }
 
+// serve lowers op, a FormResume call the interpreter serves: the call
+// stores the RESUME's values and always takes its ExitResume stub, which
+// resumes where the results and the clauses' values are read from slots.
+func (l *lowering) serve(op ssa.Operation) error {
+	results, clauses, selector := op.Results, []Clause(nil), ssa.NoValue
+	if op.Const != 0 {
+		results, clauses, selector = l.deliveries(op)
+	}
+	state, ok := l.states[op.State]
+	if !ok || len(state.Frames) == 0 {
+		return fmt.Errorf("%w: resume without a state", ErrUnsupported)
+	}
+	frame := state.Frames[len(state.Frames)-1]
+	below := len(frame.Stack) - len(op.Args)
+	if below < 0 {
+		return fmt.Errorf("%w: resume state without its operands", ErrUnsupported)
+	}
+	stub, join := l.resumption(op, results, op.Const, selector, nil)
+	size := max(len(op.Args)-1, len(results))
+	for _, cl := range clauses {
+		size = max(size, len(cl.Values))
+	}
+	site := Call{
+		Target:   op.Args[len(op.Args)-1],
+		Args:     op.Args[:len(op.Args)-1],
+		Results:  results,
+		Base:     len(l.fn.Slots()) + below,
+		Size:     size,
+		Stub:     stub,
+		Join:     join,
+		Generic:  true,
+		Clauses:  clauses,
+		Selector: selector,
+	}
+	if !l.m.Call(l.a, site, l) {
+		return fmt.Errorf("%w: resume at ip %d", ErrUnsupported, frame.IP)
+	}
+	return l.err
+}
+
+// resumption places the ExitResume stub of op, a FormResume call at its
+// state's RESUME or RESUME_THROW whose body returns results and whose prompt
+// delivers tags, the clause's index in selector: the interpreter serves the
+// instruction over the values the call stores in slots, retaining the kept
+// ones for the callee frame (jit.Exit.Kept), and native code resumes where
+// the call reads them back.
+func (l *lowering) resumption(op ssa.Operation, results []ssa.Value, tags uint64, selector ssa.Value, kept []int) (exit, resume asm.Label) {
+	id := l.exit(jit.ExitResume)
+	out := &l.outlets[id]
+	frame := l.states[op.State].Frames[len(l.states[op.State].Frames)-1]
+	code := l.fn.Code
+	if member := l.objects[frame.Address].Function; frame.Address != l.address && member != nil {
+		code = member.Code
+	}
+	out.exit.Code = instr.Opcode(code[frame.IP])
+	out.exit.Owned = frame.Stack[len(frame.Stack)-1].Owned
+	out.exit.Args = len(op.Args) - 1
+	out.exit.Tags = tags
+	out.exit.Kept = kept
+	out.exit.Target = &jit.Value{}
+	l.place(id, out.exit.Target, op.Args[len(op.Args)-1])
+	for _, v := range results {
+		out.exit.Returns = append(out.exit.Returns, l.f.Type(v).Kind())
+	}
+	if tags != 0 {
+		out.results = []asm.VReg{l.Reg(selector)}
+	}
+	return l.stub(id)
+}
+
 // deliveries splits the results of op, a FormResume call whose prompt
-// delivers the tags of op.Const, into the body's returns, the first returns
-// of them, each delivered tag's clause values, and the selector, last.
-func (l *lowering) deliveries(op ssa.Operation, returns int) ([]ssa.Value, []Clause, ssa.Value) {
+// delivers the tags of op.Const, into the body's returns, the first of them,
+// each delivered tag's clause values, and the selector, last.
+func (l *lowering) deliveries(op ssa.Operation) ([]ssa.Value, []Clause, ssa.Value) {
 	var clauses []Clause
-	at := returns
+	at := len(op.Results) - 1
+	for bit := range 64 {
+		if op.Const&(1<<bit) != 0 {
+			at -= len(l.tags[bit].Type.Params) + 1
+		}
+	}
+	returns := at
 	for bit := range 64 {
 		if op.Const&(1<<bit) == 0 {
 			continue
@@ -1224,8 +1306,10 @@ func (l *lowering) exit(k jit.Kind) int {
 			return id
 		}
 	}
-	if k == jit.ExitCall {
+	if k == jit.ExitCall || k == jit.ExitResume {
 		stack = stack[:len(stack)-len(l.op.Args)]
+	}
+	if k == jit.ExitCall {
 		f.IP += instr.Instruction(code[f.IP:]).Width()
 	}
 	if len(stack) > 0 {
@@ -1242,7 +1326,7 @@ func (l *lowering) exit(k jit.Kind) int {
 		to := &f.Locals[j]
 		to.Index = local.Index
 
-		if k == jit.ExitCall || k == jit.ExitSafepoint || slices.Contains(l.op.Args, local.Value) {
+		if k == jit.ExitCall || k == jit.ExitResume || k == jit.ExitSafepoint || slices.Contains(l.op.Args, local.Value) {
 			l.place(id, &to.Value, local.Value)
 			continue
 		}

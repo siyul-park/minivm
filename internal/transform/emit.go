@@ -442,6 +442,10 @@ func (e *emitter) accept(id int, operation ssa.Operation) bool {
 		}
 	case ssa.OpArrayNewDefault, ssa.OpStructNewDefault:
 		return false
+	case ssa.OpCall:
+		if operation.Shape.Form == ssa.FormResume {
+			return false
+		}
 	case ssa.OpConst:
 	case ssa.OpLoad, ssa.OpStore:
 		if operation.Slot.Base != 0 || int(operation.Slot.Space) >= len(spaceOps) {

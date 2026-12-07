@@ -6021,7 +6021,7 @@ func TestMachine_Call(t *testing.T) {
 		// run, rewind's one-frame skip, inner prompt check and its return,
 		// frame loop, and found, one per resume point, its copy loop's and
 		// its end, the inner prompt check's loop, pair scan, and hit, then
-		// finish's suspended and one past each clause's.
+		// finish's suspended, its merge, and one past each clause's.
 		fresh, run, roomy, nested, checked, each, found := join+1, join+2, join+3, join+4, join+5, join+6, join+7
 		var scan []asm.Label
 		for j := range jit.Points {
@@ -6029,7 +6029,7 @@ func TestMachine_Call(t *testing.T) {
 		}
 		loop, done, end := join+8+jit.Points, join+9+jit.Points, join+10+jit.Points
 		inner, look, hit := join+11+jit.Points, join+12+jit.Points, join+13+jit.Points
-		suspended, other := join+14+jit.Points, join+15+jit.Points
+		suspended, merge, other := join+14+jit.Points, join+15+jit.Points, join+16+jit.Points
 		points := []asm.Instruction{}
 		for j := range jit.Points {
 			points = append(points,
@@ -6237,7 +6237,12 @@ func TestMachine_Call(t *testing.T) {
 			target.LDI(r.Reg(9), 0),
 			target.LDI(r.Reg(8), 2),
 			[]asm.Instruction{
-				target.BLabel(join),
+				target.BLabel(merge),
+				target.LDR(r.Reg(3), target.X25, 32),
+				target.LDR(r.Reg(6), target.X25, 32),
+				target.LDR(r.Reg(7), target.X25, 40),
+				target.LDR(r.Reg(9), target.X25, 32),
+				target.BLabel(merge),
 				target.LDR(target.X16, state, int16(continuation.Tag)),
 			},
 			target.LDI(target.X17, 0xA0),
@@ -6252,13 +6257,13 @@ func TestMachine_Call(t *testing.T) {
 				target.LDR(r.Reg(7), target.X25, 40),
 			},
 			target.LDI(r.Reg(8), 0),
-			[]asm.Instruction{target.BLabel(join)},
+			[]asm.Instruction{target.BLabel(merge)},
 			target.LDI(r.Reg(3), 0),
 			target.LDI(r.Reg(6), 0),
 			target.LDI(r.Reg(7), 0),
 			[]asm.Instruction{target.LDR(r.Reg(9), target.X25, 32)},
 			target.LDI(r.Reg(8), 1),
-			[]asm.Instruction{target.BLabel(join)},
+			[]asm.Instruction{target.BLabel(merge)},
 		), a.Rows()[start:])
 	})
 
@@ -6321,6 +6326,31 @@ func TestMachine_Call(t *testing.T) {
 				target.LDR(r.Reg(3), target.X25, 32),
 			},
 		), a.Rows()[start:])
+	})
+
+	t.Run("stores a served RESUME's values and reads its results and every clause's values from slots", func(t *testing.T) {
+		r := regs{1: ssa.TypeI32, 2: ssa.TypeRef, 3: ssa.TypeF64, 6: ssa.TypeI32, 7: ssa.TypeRef, 8: ssa.TypeI32}
+		m, a := arm64.New(), asm.New(target.New())
+		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		stub, join := a.Label(), a.Label()
+		start := len(a.Rows())
+		require.True(t, m.Call(a, compile.Call{
+			Target: 2, Args: []ssa.Value{1}, Results: []ssa.Value{3}, Base: 4, Size: 2, Stub: stub, Join: join, Generic: true,
+			Clauses: []compile.Clause{{Tag: 0xA0, Values: []ssa.Value{6, 7}}}, Selector: 8,
+		}, r))
+
+		require.Equal(t, slices.Concat(
+			[]asm.Instruction{target.UXTW(target.X16, r.Reg(1))},
+			target.LDI(target.X17, types.Mark(types.KindI32)),
+			[]asm.Instruction{
+				target.ORR(target.X16, target.X16, target.X17),
+				target.STR(target.X16, target.X25, 32),
+				target.BLabel(stub),
+				target.LDR(r.Reg(3), target.X25, 32),
+				target.LDR(r.Reg(6), target.X25, 32),
+				target.LDR(r.Reg(7), target.X25, 40),
+			},
+		), a.Rows()[start:], "the stub loads the selector itself")
 	})
 
 	t.Run("passes a closure callee's upvals base through the context", func(t *testing.T) {

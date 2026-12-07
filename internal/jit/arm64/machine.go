@@ -1322,7 +1322,8 @@ func (m *Machine) prompts(a *asm.Assembler, c compile.Call, cont, count, n asm.R
 // prompt start pushed first, and with c.Tags nonzero reloads c.Target from
 // it, since a suspension of a shared handle left a new one there
 // (engine.prepare), and sets c.Selector, zeroing every value of the paths
-// not taken.
+// not taken. c.Stub, the RESUME the interpreter serves, resumes at c.Join,
+// which reads the results and every clause's values from the slots (join).
 func (m *Machine) finish(a *asm.Assembler, c compile.Call, s compile.Site) {
 	layout := s.Continuation()
 	var cont asm.VReg
@@ -1351,16 +1352,17 @@ func (m *Machine) finish(a *asm.Assembler, c compile.Call, s compile.Site) {
 	if c.Owned {
 		m.release(a, s.Reg(c.Target), s)
 	}
+	if c.Tags == 0 && len(c.Registers) == 0 {
+		m.join(a, c, s)
+		return
+	}
+	merge := a.Label()
 	for j, v := range c.Results {
 		if len(c.Registers) == 0 {
 			a.Emit(target.LDR(s.Reg(v), target.X25, int16((c.Base+j)*8)))
 			continue
 		}
 		convention(a, s.Reg(v), j, true)
-	}
-	if c.Tags == 0 {
-		a.Bind(c.Join)
-		return
 	}
 	zero := func(skip int) {
 		for j, cl := range c.Clauses {
@@ -1372,9 +1374,17 @@ func (m *Machine) finish(a *asm.Assembler, c compile.Call, s compile.Site) {
 			}
 		}
 	}
-	zero(-1)
-	m.Const(a, s.Reg(c.Selector), uint64(len(c.Clauses)))
-	a.Emit(target.BLabel(c.Join))
+	if c.Tags != 0 {
+		zero(-1)
+		m.Const(a, s.Reg(c.Selector), uint64(len(c.Clauses)))
+	}
+	a.Emit(target.BLabel(merge))
+	m.join(a, c, s)
+	if c.Tags == 0 {
+		a.Bind(merge)
+		return
+	}
+	a.Emit(target.BLabel(merge))
 	a.Bind(suspended)
 	for j, cl := range c.Clauses {
 		next := a.Label()
@@ -1390,10 +1400,10 @@ func (m *Machine) finish(a *asm.Assembler, c compile.Call, s compile.Site) {
 			a.Emit(target.LDR(s.Reg(v), target.X25, int16((c.Base+i)*8)))
 		}
 		m.Const(a, s.Reg(c.Selector), uint64(j))
-		a.Emit(target.BLabel(c.Join))
+		a.Emit(target.BLabel(merge))
 		a.Bind(next)
 	}
-	a.Bind(c.Join)
+	a.Bind(merge)
 }
 
 // native loads c.Callee's entry from Context.Natives, branching to c.Stub
@@ -1787,6 +1797,11 @@ func (m *Machine) join(a *asm.Assembler, c compile.Call, s compile.Site) {
 	a.Bind(c.Join)
 	for j, v := range c.Results {
 		a.Emit(target.LDR(s.Reg(v), target.X25, int16((c.Base+j)*8)))
+	}
+	for _, cl := range c.Clauses {
+		for i, v := range cl.Values {
+			a.Emit(target.LDR(s.Reg(v), target.X25, int16((c.Base+i)*8)))
+		}
 	}
 }
 

@@ -37,11 +37,13 @@ type fact struct {
 	// when unknown.
 	walk walk
 	// body is the plain function the continuation this unit made with
-	// CONT_NEW runs, 0 when unknown, and arity the values a RESUME of it
-	// passes: the function's params while it is fresh, the tag's returns once
-	// a clause delivered it.
-	body  int
-	arity int
+	// CONT_NEW runs, 0 when unknown; cont, set whenever body is, is the
+	// function type of the continuation the value holds, nil when unknown:
+	// a RESUME of it passes cont's params, the body's own while it is fresh
+	// and the tag's returns once a clause delivered it, and falls through
+	// with cont's returns.
+	body int
+	cont *types.FunctionType
 }
 
 // walk is a built-in walker a *.iter of this unit made: the tag it suspends
@@ -147,8 +149,12 @@ func (f *fact) merge(src fact) (bool, bool) {
 		f.walk = walk{}
 		changed = true
 	}
-	if (f.body != src.body || f.arity != src.arity) && f.body != 0 {
-		f.body, f.arity = 0, 0
+	if f.body != src.body && f.body != 0 {
+		f.body = 0
+		changed = true
+	}
+	if f.cont != nil && (src.cont == nil || !f.cont.Equals(src.cont)) {
+		f.cont, f.body = nil, 0
 		changed = true
 	}
 	if src.inexact && !f.inexact {
@@ -166,5 +172,8 @@ func holds(t types.Type) fact {
 	f.structType, _ = t.(*types.StructType)
 	f.arrayType, _ = t.(*types.ArrayType)
 	f.mapType, _ = t.(*types.MapType)
+	if c, ok := t.(*types.ContinuationType); ok {
+		f.cont = c.Func
+	}
 	return f
 }

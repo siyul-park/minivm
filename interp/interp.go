@@ -2285,7 +2285,7 @@ func (i *Interpreter) trace() []types.Frame {
 // suspended native activation leaves stale reads its call site.
 func (i *Interpreter) apparent(slot int) types.Frame {
 	if i.jit != nil {
-		if f, ok := i.jit.suspended(slot); ok {
+		if f, ok := i.jit.suspended(i, slot); ok {
 			return f
 		}
 	}

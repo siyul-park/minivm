@@ -91,12 +91,12 @@ func (w *walker) translate(s span) ssa.Terminator {
 		case instr.RETURN_CALL:
 			return w.tail(ip)
 		case instr.RESUME:
-			if n := len(w.stack); n > 0 && w.stack[n-1].body != 0 {
-				return w.resume(inst)
+			if n := len(w.stack); n > 0 && w.stack[n-1].walk.tag != nil {
+				return w.next(inst)
 			}
-			return w.next(inst)
+			return w.resume(inst)
 		case instr.RESUME_THROW:
-			return w.fallback()
+			return w.resume(inst)
 		case instr.SUSPEND:
 			if !w.suspend(inst) {
 				return w.fallback()
@@ -381,9 +381,10 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 			return false
 		}
 		made := fact{kind: types.KindRef}
-		if callee := w.stack[len(w.stack)-1]; callee.referenceKnown && callee.closure == 0 {
-			if target := w.Objects[callee.reference].Function; target != nil && target.Typ != nil && len(target.Captures) == 0 {
-				made.body, made.arity = callee.reference, len(target.Typ.Params)
+		if target := w.callee(len(w.stack) - 1); target != nil {
+			made.cont = target.Typ
+			if callee := w.stack[len(w.stack)-1]; callee.closure == 0 && len(target.Captures) == 0 {
+				made.body = callee.reference
 			}
 		}
 		return w.emit(operation, 1, []fact{made})
@@ -886,8 +887,8 @@ func (w *walker) tail(ip int) ssa.Terminator {
 // deopt refuted, and whose tag takes an element (*.iter traps on a tag that
 // takes none), becomes OpNext and a TermBrIf: to the RESUME's first clause
 // of that tag with the element's values under the handle, or through it with
-// the handle consumed (forks). Any other RESUME falls back: its prompt search
-// and capture run threaded. The step carries its map's Shape, which native code
+// the handle consumed (forks). Any other RESUME of a walker falls back: its
+// prompt search and capture run threaded. The step carries its map's Shape, which native code
 // steps a map by, only for a map walker whose tag takes the map's key kind,
 // and its element kind when it takes two values.
 func (w *walker) next(inst instr.Instruction) ssa.Terminator {
@@ -943,38 +944,59 @@ func (w *walker) next(inst instr.Instruction) ssa.Terminator {
 	return ssa.Terminator{Term: ssa.TermBrIf, Args: results[:1]}
 }
 
-// resume ends the span at a RESUME of a continuation this unit made over a
-// plain function (fact.body). It becomes an OpCall of FormResume whose callee
-// argument is the handle: native code runs the body as a callee under the
-// RESUME's prompt, starting a fresh one and entering a suspended one where
-// it suspended, and the body's return falls through the RESUME with its
-// results and consumes the continuation. Const is the tags the prompt
-// delivers (deliveries): a suspension with one of them, from the body or a
-// callee of it, returns to the clause that takes it, through a TermBrTable on the call's last result,
+// resume ends the span at a RESUME or RESUME_THROW of a continuation whose
+// function type F the unit knows (fact.cont). It becomes an OpCall of
+// FormResume whose callee argument is the handle; the body's return falls
+// through with F's returns and consumes the continuation. Const is the tags
+// the prompt delivers (deliveries): a suspension with one of them returns to
+// the clause that takes it, through a TermBrTable on the call's last result,
 // with the tag's params and the handle in the results before it, clause by
-// clause in tag order, past the body's returns. A suspension with a tag no
-// clause takes passes the prompt on to an outer one; any other runs
-// threaded. The RESUME falls back when the module has no continuation
-// layout, a deopt refuted its check, or the body suspends a tag a clause
-// takes but the prompt delivers no tag.
+// clause in tag order, past F's returns. Function is the plain function the
+// body runs when native code runs it under the RESUME's prompt: a RESUME of
+// a continuation this unit made over one (fact.body), starting a fresh one
+// and entering a suspended one where it suspended, unless the module has no
+// continuation layout, a deopt refuted its check, or the body suspends a tag
+// a clause takes but the prompt delivers no tag. Function is 0 for any other:
+// the interpreter serves the RESUME (jit.ExitResume), and the prompt
+// delivers every tag a clause takes. A suspension with a tag no clause takes
+// passes the prompt on. The RESUME falls back when F is unknown or a return
+// has no native representation, a served body's i64 included.
 func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 	n := len(w.stack)
-	handle := w.stack[n-1]
-	body := w.Objects[handle.body].Function
-	mask, clauses := w.deliveries(inst, handle.body)
-	if w.Continuation.Itab == 0 || w.activation.profile.Refuted[w.ip] || mask == 0 && w.Objects[handle.body].Suspends&Takes(w.Tags, inst) != 0 || n < 1+handle.arity {
+	if n == 0 || w.stack[n-1].cont == nil {
 		return w.fallback()
 	}
-	results := make([]operand, len(body.Typ.Returns))
-	for i, t := range body.Typ.Returns {
+	handle := w.stack[n-1]
+	passes := len(handle.cont.Params)
+	if inst.Opcode() == instr.RESUME_THROW {
+		passes = 1
+	}
+	if n < 1+passes {
+		return w.fallback()
+	}
+	body, mask, clauses := handle.body, uint64(0), []int(nil)
+	if body != 0 && inst.Opcode() == instr.RESUME && w.Continuation.Itab != 0 && !w.activation.profile.Refuted[w.ip] {
+		mask, clauses = w.deliveries(inst, body)
+		if mask == 0 && w.Objects[body].Suspends&Takes(w.Tags, inst) != 0 {
+			body = 0
+		}
+	} else {
+		body = 0
+	}
+	if body == 0 {
+		mask, clauses = w.deliveries(inst, 0)
+	}
+	results := make([]operand, len(handle.cont.Returns))
+	for i, t := range handle.cont.Returns {
 		out := holds(t)
 		t, ok := typ(out.kind)
-		if !ok {
+		// The interpreter returns a served body's results boxed in slots.
+		if !ok || t == ssa.TypeI64 && body == 0 {
 			return w.fallback()
 		}
 		results[i] = operand{value: w.builder.Value(t), fact: out}
 	}
-	base := n - 1 - handle.arity
+	base := n - 1 - passes
 	below := slices.Clone(w.stack[:base])
 	forks := make([]fork, 0, len(clauses)+1)
 	outs := values(results)
@@ -987,13 +1009,17 @@ func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 			t, _ := typ(out.kind)
 			stack = append(stack, operand{value: w.builder.Value(t), fact: out})
 		}
-		stack = append(stack, operand{value: w.builder.Value(ssa.TypeRef), fact: fact{kind: types.KindRef, body: handle.body, arity: len(tag.Type.Returns)}})
+		next := &types.FunctionType{Params: tag.Type.Returns, Returns: handle.cont.Returns}
+		stack = append(stack, operand{value: w.builder.Value(ssa.TypeRef), fact: fact{kind: types.KindRef, body: handle.body, cont: next}})
 		for _, o := range stack[base:] {
 			outs = append(outs, o.value)
 		}
 		forks = append(forks, fork{succ: at, stack: stack})
 	}
-	borrows := Borrows(body)
+	var borrows []bool
+	if body != 0 {
+		borrows = Borrows(w.Objects[body].Function)
+	}
 	for i, borrowed := range borrows {
 		// A borrowed parameter takes a raw i64 boxed, as call does.
 		if borrowed && w.stack[base+i].kind == types.KindI64 {
@@ -1011,7 +1037,7 @@ func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 	}
 	w.builder.Add(w.block, ssa.Operation{
 		Op:      ssa.OpCall,
-		Shape:   ssa.Shape{Form: ssa.FormResume, Function: handle.body},
+		Shape:   ssa.Shape{Form: ssa.FormResume, Function: body},
 		Const:   mask,
 		Args:    values(args),
 		Results: outs,
@@ -1029,17 +1055,21 @@ func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 	return ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{selector}}
 }
 
-// deliveries returns the tags the prompt of inst, a RESUME of a continuation
-// over the function at body, delivers natively, as a mask of their bits
-// (Deliverable), and the clause each takes, in bit order: every deliverable
-// tag a call of body may suspend with (Object.Suspends) that a clause of
-// inst takes, when body owns all its params (Borrows), as a suspended frame
-// does.
+// deliveries returns the tags the prompt of inst, a RESUME or RESUME_THROW
+// of a continuation, delivers natively, as a mask of their bits
+// (Deliverable), and the clause each takes, in bit order. A body native code
+// runs, the function at body, delivers every tag a call of it may suspend
+// with (Object.Suspends) that a clause of inst takes, when it owns all its
+// params (Borrows), as a suspended frame does; a body the interpreter runs,
+// body 0, every tag a clause takes.
 func (w *walker) deliveries(inst instr.Instruction, body int) (uint64, []int) {
-	if slices.Contains(Borrows(w.Objects[body].Function), true) {
-		return 0, nil
+	mask := Takes(w.Tags, inst)
+	if body != 0 {
+		if slices.Contains(Borrows(w.Objects[body].Function), true) {
+			return 0, nil
+		}
+		mask &= w.Objects[body].Suspends
 	}
-	mask := Takes(w.Tags, inst) & w.Objects[body].Suspends
 	operands := inst.Operands()
 	var clauses []int
 	for bit := range 64 {

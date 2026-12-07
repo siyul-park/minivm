@@ -63,7 +63,7 @@ const castLoops = 1000
 const castInlineLimit = 1 << (types.VBits - 1)
 
 // exitKinds are the vm_jit_exits_total labels.
-var exitKinds = []string{"bridge", "deopt", "release", "call", "safepoint", "box", "suspend"}
+var exitKinds = []string{"bridge", "deopt", "release", "call", "safepoint", "box", "suspend", "resume"}
 
 var (
 	castScalars = []types.Type{types.TypeI1(), types.TypeI8(), types.TypeI32(), types.TypeI64(), types.TypeF32(), types.TypeF64()}

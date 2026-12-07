@@ -911,7 +911,7 @@ func TestLower(t *testing.T) {
 		require.Equal(t, types.KindRef, exits[0].Target.Kind)
 	})
 
-	t.Run("starts a fresh continuation's body, mapping its handle on the call exit and falling back to the RESUME", func(t *testing.T) {
+	t.Run("starts a fresh continuation's body, mapping its handle on the call exit and serving the RESUME through its stub", func(t *testing.T) {
 		b := ssa.New("f")
 		entry := b.Block()
 		arg := constant(b, entry, types.BoxI32(7))
@@ -936,13 +936,13 @@ func TestLower(t *testing.T) {
 		require.Equal(t, handle, site.Target)
 		require.True(t, site.Owned)
 
-		var call, fallback *jit.Exit
+		var call, served *jit.Exit
 		for k := range assembly.Exits {
-			switch e := &assembly.Exits[k]; {
-			case e.Kind == jit.ExitCall:
+			switch e := &assembly.Exits[k]; e.Kind {
+			case jit.ExitCall:
 				call = e
-			case e.Kind == jit.ExitDeopt && e.Class == jit.ClassFallback:
-				fallback = e
+			case jit.ExitResume:
+				served = e
 			}
 		}
 		require.NotNil(t, call)
@@ -952,9 +952,63 @@ func TestLower(t *testing.T) {
 		require.Equal(t, types.KindRef, call.Target.Kind)
 		require.Equal(t, resume.Width(), call.Frame.IP, "the resumer continues past the RESUME")
 		require.Empty(t, call.Frame.Stack)
-		require.NotNil(t, fallback, "the stub falls back to the RESUME")
-		require.Equal(t, 0, fallback.Frame.IP)
-		require.Len(t, fallback.Frame.Stack, 2)
+		require.NotNil(t, served, "the stub has the interpreter serve the RESUME")
+		require.Equal(t, instr.RESUME, served.Code)
+		require.Equal(t, 0, served.Frame.IP, "the interpreter serves the RESUME itself")
+		require.Empty(t, served.Frame.Stack, "the RESUME's values and handle are in the callee frame's slots")
+		require.Equal(t, 1, served.Args)
+		require.NotNil(t, served.Target, "the stub maps the handle the RESUME passes")
+		require.True(t, served.Owned)
+		require.Equal(t, []types.Kind{types.KindI32}, served.Returns)
+		require.Zero(t, served.Tags)
+	})
+
+	t.Run("serves a RESUME_THROW or a RESUME of a body native code cannot run, reading its values from slots", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		for _, op := range []instr.Opcode{instr.RESUME, instr.RESUME_THROW} {
+			b := ssa.New("f")
+			entry := b.Block()
+			below, exn := constant(b, entry, types.BoxI32(5)), constant(b, entry, types.BoxI32(7))
+			handle := b.Value(ssa.TypeRef)
+			b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Results: []ssa.Value{handle}})
+			at := state(b, entry, 0, ssa.Operand{Value: below}, ssa.Operand{Value: exn}, ssa.Operand{Value: handle, Owned: true})
+			got, yielded, by, selector := b.Value(ssa.TypeI32), b.Value(ssa.TypeI32), b.Value(ssa.TypeRef), b.Value(ssa.TypeI32)
+			b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormResume}, Const: 0b1, Args: []ssa.Value{exn, handle}, State: at, Results: []ssa.Value{got, yielded, by, selector}})
+			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
+
+			code, err := instr.NewBuilder().Emit(op, 0, 0).Assemble()
+			require.NoError(t, err)
+			m := new(machine)
+			caller := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
+			assembly, err := compile.Lower(b.Build(), compile.Unit{Function: caller, Module: transform.Module{Tags: []*types.Tag{yield}}, Address: 1, Tier: jit.Baseline}, m)
+			require.NoError(t, err, op)
+			require.Len(t, m.sites, 1, op)
+			site := m.sites[0]
+			require.True(t, site.Generic, op)
+			require.False(t, site.Start, op)
+			require.Equal(t, handle, site.Target, op)
+			require.Equal(t, []ssa.Value{exn}, site.Args, op)
+			require.Equal(t, []ssa.Value{got}, site.Results, op)
+			require.Equal(t, []compile.Clause{{Tag: uintptr(unsafe.Pointer(yield)), Values: []ssa.Value{yielded, by}}}, site.Clauses, op)
+			require.Equal(t, selector, site.Selector, op)
+			require.Equal(t, 2, site.Base, op)
+			require.Equal(t, 2, site.Size, op)
+
+			var served *jit.Exit
+			for k := range assembly.Exits {
+				if e := &assembly.Exits[k]; e.Kind == jit.ExitResume {
+					served = e
+				}
+			}
+			require.NotNil(t, served, op)
+			require.Equal(t, op, served.Code)
+			require.Equal(t, 0, served.Frame.IP, op)
+			require.Len(t, served.Frame.Stack, 1, "the operand below the RESUME's own")
+			require.Equal(t, 1, served.Args, op)
+			require.Equal(t, uint64(0b1), served.Tags, op)
+			require.Equal(t, []types.Kind{types.KindI32}, served.Returns, op)
+			require.True(t, served.Owned, op)
+		}
 	})
 
 	t.Run("splits a switching RESUME's results into the body's returns, each delivered clause's values and the selector", func(t *testing.T) {

@@ -100,9 +100,10 @@ type Slot struct {
 // Captures upvals. An array.new_default or struct.new_default names the
 // declared type it allocates by a FormArray or FormStruct. A call whose
 // callee is unknown carries FormSignature: Type alone, the function type
-// every callee shares. A call that is a RESUME of a continuation carries
-// FormResume: its callee argument is the continuation's handle, and
-// Function the plain function the continuation's body runs. A call that is a
+// every callee shares. A call that is a RESUME or RESUME_THROW of a
+// continuation carries FormResume: its callee argument is the
+// continuation's handle, and Function the plain function the continuation's
+// body runs natively, 0 when the interpreter serves the instruction. A call that is a
 // SUSPEND carries FormSuspend and has no callee argument: its Args are the
 // tag's params, its Results the tag's returns, which a resumption delivers,
 // and Const the tag's index in the program's tag table; the frame leaves for
@@ -124,7 +125,7 @@ type Shape struct {
 	// of a FormClosure or FormSignature.
 	Type uintptr
 	// Function is the address of the function a FormClosure or FormResume
-	// calls.
+	// calls, 0 for a FormResume the interpreter serves.
 	Function int
 	// Captures is the upvals count a FormClosure holds at least.
 	Captures int

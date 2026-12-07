@@ -374,7 +374,14 @@ func (p *policy) warming(i *Interpreter, entered *jit.Code) bool {
 		return false
 	}
 	c, ok := i.heap.At(i.stack[i.sp-1].Ref()).(*Continuation)
-	if !ok || c.Fn != nil || c.cursor != nil {
+	return ok && p.waits(c)
+}
+
+// waits reports whether native code for c's body may still come: a fresh
+// guest body whose function is pending, or a suspended image a frame of
+// which runs a pending function, whose code brings the frame's rewind entry.
+func (p *policy) waits(c *Continuation) bool {
+	if c.Fn != nil || c.cursor != nil {
 		return false
 	}
 	switch c.state {
