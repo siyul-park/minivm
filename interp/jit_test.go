@@ -1605,6 +1605,11 @@ func compareRuns(t *testing.T, prog *program.Program, live bool, done func(run) 
 	var last run
 	var deopts float64
 	prior, priorEntries, priorOptimized := map[string]float64{}, 0.0, 0.0
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the last native run: %+v", last)
+		}
+	})
 	poll(t, func() bool {
 		seedCell(t, vm, prog)
 		require.NoError(t, vm.Run(context.Background()))
