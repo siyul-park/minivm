@@ -296,14 +296,21 @@ func (p *policy) reached(i *Interpreter, ref int) {
 	p.see(i, ref)
 	switch callee := i.heap.At(ref).(type) {
 	case *types.Closure:
-		addr := int(callee.Fn)
-		if p.shared.cache.Code(addr) == nil {
-			p.count(i, addr, i.function(addr))
-		}
+		p.cold(i, int(callee.Fn))
 	case *types.Function:
 		if ref < len(p.trivial) && p.trivial[ref] && p.shared.cache.Code(ref) == nil {
 			p.count(i, ref, callee)
 		}
+	}
+}
+
+// cold counts a call of the function at addr no native hook counts, a
+// closure call or a fresh continuation's start, while it has no code. A
+// function allocated after the policy woke stays uncounted, as engine.call
+// leaves it.
+func (p *policy) cold(i *Interpreter, addr int) {
+	if addr < len(p.gates) && p.shared.cache.Code(addr) == nil {
+		p.count(i, addr, i.function(addr))
 	}
 }
 
@@ -328,20 +335,61 @@ func (p *policy) account(i *Interpreter, exit *jit.Exit, class jit.Class, entere
 	case jit.ClassTrap:
 		return false
 	case jit.ClassFallback:
-		if p.ledger(code, s).Charge(priceFallback) {
+		if p.warming(i, entered) || p.ledger(code, s).Charge(priceFallback) {
 			return false
 		}
 		if entered == code {
 			return true
 		}
 		if !entered.Invalidated() {
-			p.invalidate(entered.Address, entered.Tier)
+			p.retire(entered)
 		}
 		return false
 	case jit.ClassDeopt:
 		return p.reject(i, exit, entered, code, s)
 	}
 	panic("interp: account of an exit that is not a fallback, a deopt, or a trap")
+}
+
+// warming reports whether the interpreter stands at a RESUME that fell back
+// only because its body's native code may still come: a fresh body whose
+// function is pending, or a suspended image a frame of which runs a pending
+// function, whose code brings the frame's rewind entry. Such a fallback is
+// the body's warm-up, which costs its resumer nothing, as a served call to a
+// pending callee does. So is a fallback at a SUSPEND of entered, the code
+// that left, that rewinds past it: entered writes its activation's image,
+// and takes the suspension natively once every activation up to the prompt
+// that takes it is native, a resumer's warm-up, not entered's.
+func (p *policy) warming(i *Interpreter, entered *jit.Code) bool {
+	code := i.function(i.fr.addr).Code
+	if i.fr.ip >= len(code) {
+		return false
+	}
+	if inst := instr.Instruction(code[i.fr.ip:]); inst.Opcode() == instr.SUSPEND {
+		past := i.fr.ip + inst.Width()
+		return entered.Address == i.fr.addr && slices.ContainsFunc(entered.Entries, func(e jit.Entry) bool { return e.IP == past })
+	}
+	if instr.Opcode(code[i.fr.ip]) != instr.RESUME || i.stack[i.sp-1].Kind() != types.KindRef {
+		return false
+	}
+	c, ok := i.heap.At(i.stack[i.sp-1].Ref()).(*Continuation)
+	return ok && p.waits(c)
+}
+
+// waits reports whether native code for c's body may still come: a fresh
+// guest body whose function is pending, or a suspended image a frame of
+// which runs a pending function, whose code brings the frame's rewind entry.
+func (p *policy) waits(c *Continuation) bool {
+	if c.Fn != nil || c.cursor != nil {
+		return false
+	}
+	switch c.state {
+	case fresh:
+		return p.pending(c.held)
+	case suspended:
+		return slices.ContainsFunc(c.frames, func(f frame) bool { return p.pending(f.addr) })
+	}
+	return false
 }
 
 // ledger is the native-work ledger of code entered at s, or, with s nil, at
@@ -388,9 +436,19 @@ func (p *policy) judge(entered, code *jit.Code, s *site) bool {
 		return p.refute(code, s)
 	}
 	if !entered.Invalidated() && p.refute(entered, nil) {
-		p.invalidate(entered.Address, entered.Tier)
+		p.retire(entered)
 	}
 	return false
+}
+
+// retire invalidates c, the code of a native callee: an OSR unit at its
+// (address, ip), any other at its address and tier.
+func (p *policy) retire(c *jit.Code) {
+	if c.OSR {
+		p.shared.cache.InvalidateAt(c.Address, c.IP)
+		return
+	}
+	p.invalidate(c.Address, c.Tier)
 }
 
 // refute counts one refuted speculation of code, entered at s or, with s

@@ -1,0 +1,66 @@
+.code
+0000:	const.get 0x0000
+0003:	cont.new
+0004:	const.get 0x0000
+0007:	cont.new
+L0008:
+0008:	resume 0x01 0x0000 0x01 L0018
+0015:	br L0057
+L0018:
+0018:	swap
+0019:	local.get 0x00
+0021:	i32.add
+0022:	i32.const 0x0000FFF1
+0027:	i32.rem_s
+0028:	local.set 0x00
+0030:	swap
+0031:	resume 0x01 0x0000 0x01 L0041
+0038:	br L0057
+L0041:
+0041:	swap
+0042:	local.get 0x00
+0044:	i32.add
+0045:	i32.const 0x0000FFF1
+0050:	i32.rem_s
+0051:	local.set 0x00
+0053:	swap
+0054:	br L0008
+L0057:
+0057:	drop
+0058:	drop
+0059:	local.get 0x00
+.locals
+0000:	i32
+.constants
+0000:	func() i32
+	i32
+	L0000:
+	0000:	local.get 0x00
+	0002:	i32.const 0x00000200
+	0007:	i32.ge_s
+	0008:	br_if L0048
+	0011:	local.get 0x00
+	0013:	local.get 0x00
+	0015:	i32.mul
+	0016:	i32.const 0x00000007
+	0021:	local.get 0x00
+	0023:	i32.mul
+	0024:	i32.add
+	0025:	i32.const 0x000003F1
+	0030:	i32.rem_s
+	0031:	const.get 0x0001
+	0034:	call
+	0035:	local.get 0x00
+	0037:	i32.const 0x00000001
+	0042:	i32.add
+	0043:	local.set 0x00
+	0045:	br L0000
+	L0048:
+	0048:	i32.const 0x00000000
+	0053:	return
+0001:	func(i32)
+	0000:	local.get 0x00
+	0002:	suspend 0x0000
+	0005:	return
+.tags
+0000:	yield func(i32)

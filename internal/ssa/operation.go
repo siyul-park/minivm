@@ -18,7 +18,9 @@ type Operation struct {
 	// Const is the value for OpConst: the result type's native word (i1 0/1,
 	// i8/i32/f32 a zero-extended 32-bit lane, i64/f64 the full 64 bits, ref a
 	// types.Boxed word). An OpExec of a *.iter and an OpNext hold the index of
-	// the walker's tag in the program's tag table.
+	// the walker's tag in the program's tag table, an OpCall of FormResume
+	// the tags its prompt delivers, bit t for the tag at index t, and an
+	// OpCall of FormSuspend the index of its tag.
 	Const uint64
 	// Shape is the admitted specialization.
 	Shape Shape
@@ -98,7 +100,18 @@ type Slot struct {
 // Captures upvals. An array.new_default or struct.new_default names the
 // declared type it allocates by a FormArray or FormStruct. A call whose
 // callee is unknown carries FormSignature: Type alone, the function type
-// every callee shares. A ref.test or ref.cast names the type it
+// every callee shares. A call that is a RESUME or RESUME_THROW of a
+// continuation carries FormResume: its callee argument is the
+// continuation's handle, and Function the plain function the continuation's
+// body runs natively, 0 when the interpreter serves the instruction; its
+// Results are the body's returns, then, for each tag Const delivers in bit
+// order, the tag's params and the handle its clause takes, and, with Const
+// nonzero, last the selector: the index of the delivered tag taken, or the
+// delivered tag count on a return. A call that is a
+// SUSPEND carries FormSuspend and has no callee argument: its Args are the
+// tag's params, its Results the tag's returns, which a resumption delivers,
+// and Const the tag's index in the program's tag table; the frame leaves for
+// its resumer's clause there and continues past it once resumed. A ref.test or ref.cast names the type it
 // checks by Index, and a scalar type by its kind in Elem; a reference type is
 // its Form: FormArray (Elem the element kind, Type the *types.ArrayType),
 // FormMap (Key, Elem, and Type the *types.MapType), FormStruct, FormSignature
@@ -112,10 +125,13 @@ type Shape struct {
 	Key types.Kind
 	// Elem is the element kind of a FormArray or FormMap.
 	Elem types.Kind
-	// Type identifies the struct type of a FormStruct or the function type
-	// of a FormClosure or FormSignature.
+	// Type identifies the struct type of a FormStruct, the function type of
+	// a FormClosure or FormSignature, or that of a FormResume's
+	// continuation: its body's own while the continuation is fresh, its
+	// arguments the body's params.
 	Type uintptr
-	// Function is the address of the function a FormClosure calls.
+	// Function is the address of the function a FormClosure or FormResume
+	// calls, 0 for a FormResume the interpreter serves.
 	Function int
 	// Captures is the upvals count a FormClosure holds at least.
 	Captures int
@@ -350,6 +366,8 @@ const (
 	FormString
 	FormError
 	FormAny
+	FormResume
+	FormSuspend
 )
 
 const (
@@ -632,6 +650,10 @@ func (f Form) String() string {
 		return "error"
 	case FormAny:
 		return "any"
+	case FormResume:
+		return "resume"
+	case FormSuspend:
+		return "suspend"
 	default:
 		return "invalid"
 	}

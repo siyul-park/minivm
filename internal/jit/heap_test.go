@@ -54,6 +54,8 @@ func TestHeap_Layout(t *testing.T) {
 		require.LessOrEqual(t, unsafe.Sizeof(types.Struct{}), uintptr(64))
 		require.Equal(t, unsafe.Offsetof(types.StructType{}.Fields), jit.OffsetStructTypeFields)
 		require.Equal(t, unsafe.Sizeof(struct{ a, b uintptr }{}), jit.SizeofValue)
+		slice := make([]byte, 1, 3)
+		require.Equal(t, cap(slice), *(*int)(unsafe.Add(unsafe.Pointer(&slice), jit.OffsetSliceCap)))
 		text := "hello"
 		require.Equal(t, len(text), *(*int)(unsafe.Add(unsafe.Pointer(&text), jit.OffsetStringLen)))
 	})

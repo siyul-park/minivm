@@ -37,6 +37,9 @@ While native code runs, the tcache (`jit-internals.md`, Reserve) owns the struct
 | `CLOSURE_NEW` | transfers function/capture ownership |
 | `RETURN` | releases frame-owned values |
 | native call to a borrowed parameter | caller keeps ownership; materialization restores it |
+| native `RESUME` of a fresh body | moves the handle's reference to the prompt and the callee reference to the body's frame, as threaded `RESUME` does; materialization rebuilds both |
+| native `SUSPEND` and `RESUME` of a suspended body | moves the slots and stacks of the body's frame and of every frame above it into the handle's image and back, and the handle between the prompt and the clause, as threaded `SUSPEND` and `RESUME` do; each unwinding activation retains the arguments it lent its callee, which the image's callee frame then owns, as materialization does, and its rewind releases them; an inner prompt's handle moves into the image with its reference, as threaded `SUSPEND` captures it, and back to a native prompt on rewind; native code and Go share writing the image (`jit-internals.md`, Exits, Suspend); the handle suspended to is re-armed when the prompt holds its only reference, and otherwise Go moves the image to a new handle the prompt then owns and leaves the old one consumed with its other holders (`ExitSuspend`), as threaded `SUSPEND` does |
+| served `RESUME` or `RESUME_THROW` (`ExitResume`) | native code hands the values and the handle, each owned, to threaded `RESUME`, which runs on a stand-in frame and leaves the results or the clause's values and handle owned in the callee frame's slots, as a served call leaves its results |
 | container opcode (`array.*`, `struct.*`, `map.*`) | as the container method it runs (Container Ownership) |
 
 Transfers `MUST` preserve counts exactly. Native execution `MAY` borrow backing storage, but deopt/exits `MUST` restore interpreter ownership.

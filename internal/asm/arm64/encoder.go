@@ -896,6 +896,32 @@ func (Encoder) Encode(inst asm.Instruction) ([]byte, error) {
 	case OpDMB:
 		return enc(0xD5033BBF), nil
 
+	case OpADR:
+		var o operands
+		d, offset := o.reg(inst.Dst, ErrMissingDestinationReg), o.imm(inst.Src2, ErrMissingBranchOffset)
+		if o.err != nil {
+			return nil, o.err
+		}
+		if d.Type() != asm.RegTypeInt || d.Width() != asm.Width64 {
+			return nil, asm.ErrInvalidOperand
+		}
+		if offset < -(1<<20) || offset >= 1<<20 {
+			return nil, fmt.Errorf("%w: op=%v offset=%d", asm.ErrBranchOutOfRange, op, offset)
+		}
+		word := uint32(offset)
+		return enc(0x10000000 | (word&3)<<29 | (word>>2&0x7FFFF)<<5 | reg(d)), nil
+
+	case OpMARK:
+		var o operands
+		offset := o.imm(inst.Src2, ErrMissingBranchOffset)
+		if o.err != nil {
+			return nil, o.err
+		}
+		if offset < 0 || offset%4 != 0 || offset/4 > 0xFFFF {
+			return nil, fmt.Errorf("%w: op=%v offset=%d", asm.ErrBranchOutOfRange, op, offset)
+		}
+		return enc(MarkBits | uint32(offset/4)<<5), nil
+
 	default:
 		return nil, ErrUnsupportedOpcode
 	}

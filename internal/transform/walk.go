@@ -91,9 +91,18 @@ func (w *walker) translate(s span) ssa.Terminator {
 		case instr.RETURN_CALL:
 			return w.tail(ip)
 		case instr.RESUME:
-			return w.next(inst)
+			if n := len(w.stack); n > 0 && w.stack[n-1].walk.tag != nil {
+				return w.next(inst)
+			}
+			return w.resume(inst)
 		case instr.RESUME_THROW:
-			return w.fallback()
+			return w.resume(inst)
+		case instr.SUSPEND:
+			if !w.suspend(inst) {
+				return w.fallback()
+			}
+			ip += inst.Width()
+			continue
 		case instr.CALL:
 			if w.unseen() {
 				return w.exit(ip)
@@ -367,6 +376,18 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 			made.container = container.arrayType
 		}
 		return w.emit(operation, 1, []fact{{kind: types.KindRef, walk: made}})
+	case instr.CONT_NEW:
+		if len(w.stack) == 0 {
+			return false
+		}
+		made := fact{kind: types.KindRef}
+		if target := w.callee(len(w.stack) - 1); target != nil {
+			made.cont = target.Typ
+			if callee := w.stack[len(w.stack)-1]; callee.closure == 0 && len(target.Captures) == 0 {
+				made.body = callee.reference
+			}
+		}
+		return w.emit(operation, 1, []fact{made})
 
 	case instr.CALL:
 		if len(w.stack) == 0 {
@@ -866,8 +887,8 @@ func (w *walker) tail(ip int) ssa.Terminator {
 // deopt refuted, and whose tag takes an element (*.iter traps on a tag that
 // takes none), becomes OpNext and a TermBrIf: to the RESUME's first clause
 // of that tag with the element's values under the handle, or through it with
-// the handle consumed (forks). Any other RESUME falls back: its prompt search
-// and capture run threaded. The step carries its map's Shape, which native code
+// the handle consumed (forks). Any other RESUME of a walker falls back: its
+// prompt search and capture run threaded. The step carries its map's Shape, which native code
 // steps a map by, only for a map walker whose tag takes the map's key kind,
 // and its element kind when it takes two values.
 func (w *walker) next(inst instr.Instruction) ssa.Terminator {
@@ -921,6 +942,174 @@ func (w *walker) next(inst instr.Instruction) ssa.Terminator {
 		{succ: count, stack: slices.Clone(below)},
 	}
 	return ssa.Terminator{Term: ssa.TermBrIf, Args: results[:1]}
+}
+
+// resume ends the span at a RESUME or RESUME_THROW of a continuation whose
+// function type F the unit knows (fact.cont). It becomes an OpCall of
+// FormResume whose callee argument is the handle; the body's return falls
+// through with F's returns and consumes the continuation. Const is the tags
+// the prompt delivers (deliveries): a suspension with one of them returns to
+// the clause that takes it, through a TermBrTable on the call's last result,
+// with the tag's params and the handle in the results before it, clause by
+// clause in tag order, past F's returns. Function is the plain function the
+// body runs when native code runs it under the RESUME's prompt: a RESUME of
+// a continuation this unit made over one (fact.body), starting a fresh one
+// and entering a suspended one where it suspended, unless the module has no
+// continuation layout, a deopt refuted its check, or the body suspends a tag
+// a clause takes but the prompt delivers no tag. Function is 0 for any other:
+// the interpreter serves the RESUME (jit.ExitResume), and the prompt
+// delivers every tag a clause takes. A suspension with a tag no clause takes
+// passes the prompt on. The RESUME falls back when F is unknown or a return
+// has no native representation, a served body's i64 included.
+func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
+	n := len(w.stack)
+	if n == 0 || w.stack[n-1].cont == nil {
+		return w.fallback()
+	}
+	handle := w.stack[n-1]
+	passes := len(handle.cont.Params)
+	if inst.Opcode() == instr.RESUME_THROW {
+		passes = 1
+	}
+	if n < 1+passes {
+		return w.fallback()
+	}
+	// A body native code runs delivers every tag a call of it may suspend
+	// with (Object.Suspends) when it owns all its params (Borrows), as a
+	// suspended frame does; a body the interpreter runs, every tag. Only a
+	// fresh handle, whose params are the body's own (fact.cont), passes
+	// them for the body to borrow.
+	body, mask, clauses, borrows := handle.body, uint64(0), []int(nil), []bool(nil)
+	if body != 0 && inst.Opcode() == instr.RESUME && w.Continuation.Itab != 0 && !w.activation.profile.Refuted[w.ip] {
+		if fn := w.Objects[body].Function; handle.cont == fn.Typ {
+			borrows = Borrows(fn)
+		}
+		if !slices.Contains(borrows, true) {
+			mask, clauses = w.deliveries(inst, w.Objects[body].Suspends)
+		}
+		if mask == 0 && w.Objects[body].Suspends&Takes(w.Tags, inst) != 0 {
+			body = 0
+		}
+	} else {
+		body = 0
+	}
+	if body == 0 {
+		borrows = nil
+		mask, clauses = w.deliveries(inst, ^uint64(0))
+	}
+	results := make([]operand, len(handle.cont.Returns))
+	for i, t := range handle.cont.Returns {
+		out := holds(t)
+		t, ok := typ(out.kind)
+		// The interpreter returns a served body's results boxed in slots.
+		if !ok || t == ssa.TypeI64 && body == 0 {
+			return w.fallback()
+		}
+		results[i] = operand{value: w.builder.Value(t), fact: out}
+	}
+	base := n - 1 - passes
+	for i, borrowed := range borrows {
+		// A borrowed parameter takes a raw i64 boxed, as call does.
+		if borrowed && w.stack[base+i].kind == types.KindI64 {
+			w.box(base + i)
+		}
+	}
+	// The body may overwrite any cell, so every entry is owned across it, as
+	// call adopts the entries below its arguments.
+	w.adopt()
+	below := slices.Clone(w.stack[:base])
+	forks := make([]fork, 0, len(clauses)+1)
+	outs := values(results)
+	operands := inst.Operands()
+	for _, at := range clauses {
+		tag := w.Tags[operands[1+at]]
+		stack := slices.Clone(below)
+		for _, param := range tag.Type.Params {
+			out := holds(param)
+			t, _ := typ(out.kind)
+			stack = append(stack, operand{value: w.builder.Value(t), fact: out})
+		}
+		next := &types.FunctionType{Params: tag.Type.Returns, Returns: handle.cont.Returns}
+		stack = append(stack, operand{value: w.builder.Value(ssa.TypeRef), fact: fact{kind: types.KindRef, body: handle.body, cont: next}})
+		for _, o := range stack[base:] {
+			outs = append(outs, o.value)
+		}
+		forks = append(forks, fork{succ: at, stack: stack})
+	}
+	args := slices.Clone(w.stack[base:])
+	var selector ssa.Value
+	if mask != 0 {
+		selector = w.builder.Value(ssa.TypeI32)
+		outs = append(outs, selector)
+	}
+	w.builder.Add(w.block, ssa.Operation{
+		Op:      ssa.OpCall,
+		Shape:   ssa.Shape{Form: ssa.FormResume, Function: body, Type: uintptr(unsafe.Pointer(handle.cont))},
+		Const:   mask,
+		Args:    values(args),
+		Results: outs,
+		State:   w.deopt(),
+	})
+	for i, borrowed := range borrows {
+		if borrowed {
+			w.release(args[i])
+		}
+	}
+	w.forks = append(forks, fork{succ: int(inst.Operand(0)), stack: append(below, results...)})
+	if mask == 0 {
+		return ssa.Terminator{Term: ssa.TermJump}
+	}
+	return ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{selector}}
+}
+
+// deliveries returns the tags among those of mask that the prompt of inst, a
+// RESUME or RESUME_THROW of a continuation, delivers natively, as a mask of
+// their bits (Deliverable), and the first clause that takes each, in bit
+// order.
+func (w *walker) deliveries(inst instr.Instruction, mask uint64) (uint64, []int) {
+	operands := inst.Operands()
+	var takes uint64
+	var at [64]int
+	for k, index := range operands[1 : 1+operands[0]] {
+		if _, bit, ok := Deliverable(w.Tags, int(index)); ok && takes&(1<<bit) == 0 {
+			takes, at[bit] = takes|1<<bit, k
+		}
+	}
+	mask &= takes
+	var clauses []int
+	for bit := range 64 {
+		if mask&(1<<bit) != 0 {
+			clauses = append(clauses, at[bit])
+		}
+	}
+	return mask, clauses
+}
+
+// suspend translates a SUSPEND of a plain function into an OpCall of
+// FormSuspend, every reference on the stack owned: native code hands the
+// stack to the native prompt that takes the tag, through the activations
+// between, and the frame continues past it with the tag's returns on top
+// once a resumption delivers them. It reports false, before any change, for
+// a tag native code does not deliver.
+func (w *walker) suspend(inst instr.Instruction) bool {
+	tag, _, ok := Deliverable(w.Tags, int(inst.Operand(0)))
+	if !ok || w.Continuation.Itab == 0 || len(w.activation.function.Captures) > 0 || len(w.stack) < len(tag.Type.Params) {
+		return false
+	}
+	w.adopt()
+	state := w.deopt()
+	n := len(w.stack) - len(tag.Type.Params)
+	args := values(w.stack[n:])
+	w.stack = w.stack[:n]
+	results := make([]ssa.Value, len(tag.Type.Returns))
+	for i, t := range tag.Type.Returns {
+		out := holds(t)
+		k, _ := typ(out.kind)
+		results[i] = w.builder.Value(k)
+		w.push(results[i], out)
+	}
+	w.builder.Add(w.block, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormSuspend}, Const: inst.Operand(0), Args: args, Results: results, State: state})
+	return true
 }
 
 // fallback ends the span at the current instruction with the interpreter

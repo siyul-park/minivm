@@ -152,6 +152,7 @@ func newPool(prog *program.Program) *pool {
 			p.at[boxed] = i
 		}
 	}
+	MarkSuspends(p.module())
 	return p
 }
 
@@ -237,7 +238,8 @@ func (p *pool) intern(c types.Boxed) (int, bool) {
 // holds byte offsets that a rewrite would invalidate, a RETURN_CALL ends in a
 // frame reuse that only native execution lowers, and of the continuation
 // operations only a RESUME can translate, to a walker step, while any other
-// RESUME translates to an exit, which emit declines.
+// RESUME translates to a call native code runs or the interpreter serves,
+// which emit declines.
 func expressible(function *types.Function) bool {
 	if len(function.Handlers) > 0 {
 		return false

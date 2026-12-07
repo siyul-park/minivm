@@ -244,7 +244,7 @@ func attributes(o Operation) error {
 		used(compares || o.Cond == 0, "condition"),
 		used(o.Op == OpExec || o.Code == 0, "opcode"),
 		used(o.Op == OpLoad || o.Op == OpStore || o.Slot == Slot{}, "slot"),
-		used(o.Op == OpConst || o.Const == 0, "constant"),
+		used(o.Op == OpConst || o.Op == OpCall && (o.Shape.Form == FormResume || o.Shape.Form == FormSuspend) || o.Const == 0, "constant"),
 		used(o.Op == OpState || len(o.Frames) == 0, "frame"),
 		used(callee || shaped || o.Shape == Shape{}, "shape"),
 	} {
@@ -364,7 +364,7 @@ func modelled(function *Function, o Operation) error {
 		if arg(2).Lane() != TypeI32 || arg(0) != arg(1) || res(0) != arg(0) {
 			return bad("selects between differing types on a non-lane condition")
 		}
-	case o.Op == OpCall:
+	case o.Op == OpCall && o.Shape.Form != FormSuspend:
 		if len(o.Args) == 0 || arg(len(o.Args)-1) != TypeRef {
 			return bad("takes no callee")
 		}

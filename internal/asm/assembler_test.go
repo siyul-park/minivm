@@ -75,6 +75,17 @@ func TestAssembler_Build(t *testing.T) {
 		require.NoError(t, err)
 		require.Greater(t, len(code), 1<<20)
 	})
+	t.Run("resolves an address and a marker to a forward label", func(t *testing.T) {
+		assembler := asm.New(arm64.New())
+		target := assembler.Label()
+		assembler.Emit(arm64.ADRLabel(arm64.X30, target), arm64.MARK(target), arm64.NOP())
+		assembler.Bind(target)
+		assembler.Emit(arm64.RET())
+
+		code, err := assembler.Build()
+		require.NoError(t, err)
+		require.Equal(t, []byte{0x7e, 0x00, 0x00, 0x10, 0x5f, 0x00, 0x80, 0xf2}, code[:8])
+	})
 	t.Run("straight line", func(t *testing.T) {
 		a := asm.New(arm64.New())
 		a.Emit(
@@ -718,6 +729,30 @@ func TestAssembler_Build(t *testing.T) {
 			arm64.ADDI(arm64.SP, arm64.SP, 16),
 			arm64.RET(),
 		), code)
+	})
+}
+
+func TestAssembler_Live(t *testing.T) {
+	t.Run("reports the virtual registers live into a label", func(t *testing.T) {
+		a := asm.New(arm64.New())
+		join := a.Label()
+		a.Emit(
+			slots(arm64.OpSUBI),
+			arm64.MOVI(vint(0), 1),
+			arm64.MOVI(vint(1), 2),
+			arm64.STR(vint(1), arm64.X17, 0),
+			arm64.BLabel(join),
+		)
+		a.Bind(join)
+		a.Emit(arm64.STR(vint(0), arm64.X17, 8), slots(arm64.OpADDI), arm64.RET())
+
+		require.Equal(t, [][]asm.VReg{{vint(0)}}, a.Live(join))
+	})
+	t.Run("reports nothing for an unbound label", func(t *testing.T) {
+		a := asm.New(arm64.New())
+		a.Emit(arm64.RET())
+
+		require.Equal(t, [][]asm.VReg{nil}, a.Live(a.Label()))
 	})
 }
 

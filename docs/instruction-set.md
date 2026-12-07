@@ -28,7 +28,7 @@ The following rules `MUST` hold for every opcode:
 
 ## Native Status
 
-Threaded execution defines semantics. `internal/jit/arm64` lowers a subset when the JIT compiles a function. Every other operation becomes an `ExitBridge`: Go runs its threaded handler and native code resumes, except for the operations whose note says they deoptimize or fall back (the rest of the call runs threaded). A bridged operation whose handler traps deoptimizes, and threaded code runs it again to report the trap; one with a host-view operand deoptimizes before Go runs it; `jit-internals.md` owns the bridge rules. `RETURN_CALL` deoptimizes directly, except a tail call to a function that can share the unit's frame (the unit's own function, or a member of its tail-call group: `jit-internals.md`), which loops. `SUSPEND` makes the translator decline the whole unit at compile time, so it never reaches native code. A `RESUME` of a built-in walker the unit made steps a map or an array in native code and bridges each step of a string walker, resuming native code; any other `RESUME`, and every `RESUME_THROW`, falls back: its span ends in a fallback exit and the rest of the call runs threaded (`jit-internals.md`).
+Threaded execution defines semantics. `internal/jit/arm64` lowers a subset when the JIT compiles a function. Every other operation becomes an `ExitBridge`: Go runs its threaded handler and native code resumes, except for the operations whose note says they deoptimize or fall back (the rest of the call runs threaded). A bridged operation whose handler traps deoptimizes, and threaded code runs it again to report the trap; one with a host-view operand deoptimizes before Go runs it; `jit-internals.md` owns the bridge rules. `RETURN_CALL` deoptimizes directly, except a tail call to a function that can share the unit's frame (the unit's own function, or a member of its tail-call group: `jit-internals.md`), which loops. `RESUME` and `SUSPEND` run natively, are served on a stand-in frame, or fall back as `jit-internals.md` Limits states.
 
 | Status | Meaning |
 |---|---|
@@ -96,9 +96,9 @@ One opcode per row, in opcode-value order.
 | Control | `RETURN` | `return` | ✅ | 🔲 | lowered on ARM64 |
 | Control | `RETURN_CALL` | `return_call` | ◐ | 🔲 | a tail call of a constant plain function that can share the unit's frame (`jit-internals.md` tail-call group), with every argument on the stack and no `i64` slot, becomes a loop: the arguments replace the parameters, every other local is zeroed, each store releases what it overwrites, and the back edge spends budget; every other tail call deoptimizes directly on ARM64 |
 | Continuations | `CONT_NEW` | `cont.new` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Continuations | `SUSPEND` | `suspend` | ⬜ | 🔲 | makes the translator decline the whole unit; never reaches native code |
-| Continuations | `RESUME` | `resume` | ◐ | 🔲 | ARM64 lowers a step of a map or array walker the unit made, whose tag a clause names and takes the container's kinds; a step of another built-in walker the unit made bridges and resumes native code; any other `RESUME` falls back |
-| Continuations | `RESUME_THROW` | `resume_throw` | ⬜ | 🔲 | falls back |
+| Continuations | `SUSPEND` | `suspend` | ◐ | 🔲 | ARM64 switches to a native `RESUME` that takes its tag; any other suspension falls back (`jit-internals.md`, Limits) |
+| Continuations | `RESUME` | `resume` | ◐ | 🔲 | ARM64 steps a map or array walker and starts or rewinds a plain function's body natively; any other `RESUME` of a known continuation type is served, one of no known type falls back (`jit-internals.md`, Limits) |
+| Continuations | `RESUME_THROW` | `resume_throw` | ⬜ | 🔲 | served on ARM64 for a continuation of a known type; a handle of no known type falls back (`jit-internals.md`, Limits) |
 | Variables | `GLOBAL_GET` | `global.get` | ✅ | 🔲 | lowered on ARM64 |
 | Variables | `GLOBAL_SET` | `global.set` | ✅ | 🔲 | lowered on ARM64 |
 | Variables | `GLOBAL_TEE` | `global.tee` | ✅ | 🔲 | lowered on ARM64 |

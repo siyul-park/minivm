@@ -40,7 +40,10 @@ type engine struct {
 	// spans are the native activations reenter suspends, outermost
 	// first: frame slots their materialization would fill hold stale state
 	// until then, which stale reads from the activations instead.
-	spans   []span
+	spans []span
+	// resumes caches the stand-in code of the RESUMEs the interpreter
+	// serves (jit.ExitResume), by function, offset, and delivered tags.
+	resumes map[resumption]*served
 	freeErr error
 	// tcache is the default structs and arrays built ahead for native code; it is built
 	// with ctx, which first reads it.
@@ -53,9 +56,31 @@ type engine struct {
 }
 
 // span is one reenter's suspended native activations: levels from
-// depth fill frame slots from start, below the stand-in frame at.
+// depth fill frame slots from start, below the stand-in frame at, which
+// serves a RESUME at ip, or a call when resume is nil.
 type span struct {
 	start, at, depth int
+	ip               int
+	resume           *served
+}
+
+// served is the stand-in code of a RESUME the interpreter serves for native
+// code (jit.ExitResume): one handler that resumes under syn, which takes the
+// exit's Tags, the j-th at offset j+1, and has the RESUME's width, so that
+// the stand-in's ip is the RESUME's own less its offset until it ends: at
+// the width on a return, past it at a clause, where dispatch stops. cl is
+// the RESUME's own clause, which syn gives way to when the frame
+// materializes.
+type served struct {
+	code    []func(*Interpreter)
+	syn, cl *clause
+}
+
+// resumption names the RESUME a served stand-in runs: its function, its
+// offset, and the tags native code delivers there.
+type resumption struct {
+	addr, ip int
+	tags     uint64
 }
 
 // hold is one heap operand of a bridge attempt and its count before it.
@@ -377,7 +402,9 @@ func (e *engine) enter(i *Interpreter, s *site) bool {
 // materialize materializes every native activation of the current run, from
 // depth upward, as frames from start and positions the interpreter at the
 // innermost one. The run's first activation was entered through ref, and
-// release reports whether it owns that reference.
+// release reports whether it owns that reference. An activation a RESUME
+// started runs under its prompt, which goes to i.prompts below every prompt
+// of a frame above the run.
 func (e *engine) materialize(i *Interpreter, exit *jit.Exit, start, ref int, release bool) {
 	ctx := e.ctx
 	floor, depth := int(e.depth), ctx.Level()
@@ -387,15 +414,33 @@ func (e *engine) materialize(i *Interpreter, exit *jit.Exit, start, ref int, rel
 	owns := make([]bool, depth-floor)
 
 	lent := make([][]int, depth-floor)
+	var prompts []prompt
 	maps[depth-floor-1] = exit.Frame
 	refs[0], owns[0] = ref, release
 	for k := depth - 2; k >= floor; k-- {
 		call := e.site(k)
 		maps[k-floor] = call.Frame
 		refs[k-floor+1] = e.callee(k, call)
-		owns[k-floor+1] = call.Owned
+		owns[k-floor+1] = call.Owned || call.Code == instr.RESUME
 		lent[k-floor+1] = call.Lent
+		if call.Code == instr.RESUME {
+			cont := types.Boxed(ctx.Read(k, *call.Target)).Ref()
+			// The call's frame stands past its RESUME.
+			code, at := i.function(call.Frame.Address).Code, 0
+			instr.ForEach(code, func(ip int, inst instr.Instruction) bool {
+				at = ip
+				return ip+inst.Width() < call.Frame.IP
+			})
+			cl := newClause(code, at)
+			prompts = append(prompts, prompt{fp: start + k - floor + 1, sp: e.frameBase(i, k+1), cont: cont, clause: cl})
+		}
 	}
+	slices.Reverse(prompts)
+	at := len(i.prompts)
+	for at > 0 && i.prompts[at-1].fp > start {
+		at--
+	}
+	i.prompts = slices.Insert(i.prompts, at, prompts...)
 
 	// Materialization must not fail: threaded code would already have paid for
 	// these values, so their boxes may pass the heap limit. The next allocation
@@ -414,16 +459,22 @@ func (e *engine) materialize(i *Interpreter, exit *jit.Exit, start, ref int, rel
 	}
 	i.fp = start + len(maps)
 	i.fr = &i.frames[i.fp-1]
+	ctx.Truncate(floor)
 	ctx.Abandon()
 }
 
 // suspended reports the frame a suspended native activation leaves stale in
-// frame slot, read from its call site, and whether slot is such a frame.
-func (e *engine) suspended(slot int) (types.Frame, bool) {
+// frame slot, read from its call site, or the frame a served RESUME's
+// stand-in in slot runs at that RESUME's offset, and whether slot is such a
+// frame.
+func (e *engine) suspended(i *Interpreter, slot int) (types.Frame, bool) {
 	for _, s := range e.spans {
 		if slot >= s.start && slot < s.at {
 			m := e.site(s.depth + slot - s.start).Frame
 			return types.Frame{Func: m.Address, IP: m.IP}, true
+		}
+		if slot == s.at && s.resume != nil {
+			return types.Frame{Func: i.frames[slot].addr, IP: s.ip + i.frames[slot].ip}, true
 		}
 	}
 	return types.Frame{}, false
@@ -466,6 +517,9 @@ func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release 
 	f.upvals = i.upvals(ref, m.Address)
 
 	sp := f.bp + slots(i.function(m.Address))
+	if sp+len(m.Stack) > len(i.stack) {
+		panic(ErrStackOverflow)
+	}
 	for j, o := range m.Stack {
 		boxed := fromWord(i, o.Value.Kind, ctx.Read(k, o.Value))
 
@@ -484,9 +538,6 @@ func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release 
 	}
 
 	if k == ctx.Level()-1 {
-		if sp > len(i.stack) {
-			panic(ErrStackOverflow)
-		}
 		i.sp = sp
 	}
 }
@@ -565,6 +616,11 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, ma
 			mark = ctx.Budget
 			e.policy.drain(i)
 			exited = jit.Resume(ctx)
+		case jit.ExitSuspend:
+			ledger.Charge(priceCallout)
+			e.prepare(i, exit)
+			e.sync(i)
+			exited = jit.Resume(ctx)
 		case jit.ExitRelease:
 
 			ledger.Charge(priceRelease)
@@ -620,7 +676,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, ma
 			}
 			deopt(exit)
 			return false, e.policy.account(i, exit, class, entered, code, s), nil
-		case jit.ExitCall:
+		case jit.ExitCall, jit.ExitResume:
 			ref := e.callee(ctx.Level()-1, exit)
 			if i.hook != nil {
 
@@ -629,15 +685,13 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, ma
 				e.rethread(i, start)
 				return false, false, nil
 			}
-			addr, ok := target(i, exit, ref)
-			if !ok || !e.nests(i, exit) {
+			free, ok := e.admits(i, exit, ref)
+			if !ok {
 				deopt(exit)
 				e.replay(i, exit, ref)
 				return false, e.policy.account(i, exit, jit.ClassFallback, entered, code, s), nil
 			}
-			// A host callee never compiles, so it is never pending.
-			_, host := i.heap.At(ref).(*HostFunction)
-			if (host || !e.policy.pending(addr)) && !ledger.Charge(priceCall) {
+			if !free && !ledger.Charge(priceCall) {
 				deopt(exit)
 				e.replay(i, exit, ref)
 				return false, true, nil
@@ -684,12 +738,14 @@ func (e *engine) load(i *Interpreter, bp, spare int) {
 	ctx := e.ctx
 	e.sync(i)
 	ctx.Globals = base(i.globals)
-	ctx.Natives = e.policy.cache().Natives()
+	ctx.Natives = uintptr(e.policy.cache().Natives())
+	ctx.Resumes = uintptr(e.policy.cache().Resumes())
 	ctx.Entries = e.policy.counters()
 	ctx.Top = end(i.stack)
 	ctx.FB = base(i.stack[bp:])
 	ctx.SetEdge(min(len(ctx.Records), int(e.depth)+len(i.frames)-i.fp+spare))
 	ctx.SetLevel(int(e.depth))
+	ctx.Truncate(int(e.depth))
 }
 
 // sync points the native context at i's heap and counts, which a bridge or a
@@ -852,12 +908,96 @@ func (e *engine) walker(i *Interpreter, exit *jit.Exit) (*Continuation, int) {
 	return nil, addr
 }
 
-// nests reports whether exit's call to the function at addr can run while its
-// caller stays suspended: with room to push the callee.
-func (e *engine) nests(i *Interpreter, exit *jit.Exit) bool {
-	k := e.ctx.Level() - 1
-	bp := e.frameBase(i, k)
-	return bp+slots(i.function(exit.Frame.Address))+len(exit.Frame.Stack)+exit.Args < len(i.stack)
+// prepare serves exit, an ExitSuspend of a native suspension in flight
+// (jit.Unwind): it gives the image of the continuation the suspension's
+// prompt holds what native code writes only scalars beside, as
+// Interpreter.suspend would leave it. At the SUSPEND it makes room for every
+// frame, every inner prompt, and the image's slots and sets the tag; at a
+// RESUME it makes the inner prompt the RESUME's pad pops one of its clause;
+// in every case it makes the frame of exit's activation one of its function,
+// entered through the function's own reference: its threaded code,
+// reference, and return count. A handle with another reference stays with
+// its other holders consumed, as Interpreter.suspend leaves it, and the
+// prompt owns a new handle the image moves to; without room for one, the
+// prompt stops delivering, so the suspension falls back and threaded code
+// reports the failure.
+func (e *engine) prepare(i *Interpreter, exit *jit.Exit) {
+	ctx, m := e.ctx, exit.Frame
+	p, root, inner := ctx.Suspending()
+	ref := types.Boxed(p.Cont).Ref()
+	c := i.heap.At(ref).(*Continuation)
+	if i.heap.Count(ref) > 1 {
+		next := &Continuation{}
+		if !completes(func() { ref = i.heap.Add(next) }) {
+			p.Tags = 0
+			return
+		}
+		c.move(next)
+		i.heap.Dec(types.Boxed(p.Cont).Ref())
+		p.Cont, c = uint64(types.BoxRef(ref)), next
+	}
+	fn := i.function(m.Address)
+	switch inst := instr.Instruction(fn.Code[m.IP:]); inst.Opcode() {
+	case instr.SUSPEND:
+		if n := int(ctx.Unwind.Frames); cap(c.frames) < n {
+			c.frames = slices.Grow(c.frames[:cap(c.frames)], n-cap(c.frames))[:0]
+		}
+		if n := int(ctx.Unwind.End-ctx.Records[root].FB) / 8; cap(c.stack) < n {
+			c.stack = make([]types.Boxed, 0, n)
+		}
+		if n := int(ctx.Unwind.Prompts); cap(c.prompts) < n {
+			c.prompts = slices.Grow(c.prompts[:cap(c.prompts)], n-cap(c.prompts))[:0]
+		}
+		c.tag = i.tags[inst.Operand(0)]
+	case instr.RESUME:
+		cl := newClause(fn.Code, m.IP)
+		cl.site = int(uint64(m.Address)<<32 | uint64(m.IP+cl.width))
+		c.prompts[:cap(c.prompts)][inner] = prompt{clause: cl}
+	}
+	f := &c.frames[:cap(c.frames)][ctx.Level()-1-root]
+	if f.addr != m.Address || f.ref != m.Address {
+		*f = frame{addr: m.Address, code: i.code[m.Address], ref: m.Address, returns: m.Returns}
+	}
+}
+
+// admits reports whether exit's call or RESUME through ref can run while its
+// native caller stays suspended (ok): with room to push the callee or the
+// handle, for a callee target resolves, or a continuation that takes the
+// values exit passes and returns the kinds native code reads back, unless
+// threaded code raises at its RESUME anyway. free reports a guest callee or
+// body whose native code may still come: its warm-up costs the caller nothing.
+func (e *engine) admits(i *Interpreter, exit *jit.Exit, ref int) (free, ok bool) {
+	bp := e.frameBase(i, e.ctx.Level()-1)
+	if bp+slots(i.function(exit.Frame.Address))+len(exit.Frame.Stack)+exit.Args >= len(i.stack) {
+		return false, false
+	}
+	if exit.Kind == jit.ExitCall {
+		addr, ok := target(i, exit, ref)
+		if !ok {
+			return false, false
+		}
+		// A host callee never compiles, so it is never pending.
+		_, host := i.heap.At(ref).(*HostFunction)
+		return !host && e.policy.pending(addr), true
+	}
+	if ref <= 0 || ref >= i.heap.Len() {
+		return false, false
+	}
+	c, ok := i.heap.At(ref).(*Continuation)
+	if !ok || c.state == consumed || c.state == running {
+		return false, true
+	}
+	passes := len(c.Typ.Params)
+	switch {
+	case exit.Code == instr.RESUME_THROW:
+		passes = 1
+	case c.state == suspended:
+		passes = len(c.tag.Type.Returns)
+	}
+	if passes != exit.Args || !slices.Equal(types.Kinds(c.Typ.Returns), exit.Returns) {
+		return false, false
+	}
+	return e.policy.waits(c), true
 }
 
 // reenter runs exit's call in the interpreter while its native caller stays
@@ -878,11 +1018,17 @@ func (e *engine) reenter(i *Interpreter, exit *jit.Exit, ref, start int, deopt f
 	at := start + k - int(e.depth)
 	bp := e.frameBase(i, k)
 
-	state, edge, depth, floor := ctx.State, ctx.Edge, e.depth, i.floor
+	state, edge, mark, depth, floor := ctx.State, ctx.Edge, ctx.Prompt, e.depth, i.floor
 	fr, fp, sp, saved := i.fr, i.fp, i.sp, i.frames[at]
 
-	code := e.unfusedCode(i, m.Address)
-	i.frames[at] = frame{addr: m.Address, code: code[:m.IP], bp: bp, ip: m.IP, returns: m.Returns}
+	var s *served
+	if exit.Kind == jit.ExitResume {
+		s = e.stand(i, exit)
+		i.frames[at] = frame{addr: m.Address, code: s.code, bp: bp, returns: m.Returns}
+	} else {
+		code := e.unfusedCode(i, m.Address)
+		i.frames[at] = frame{addr: m.Address, code: code[:m.IP], bp: bp, ip: m.IP, returns: m.Returns}
+	}
 	i.fr, i.fp = &i.frames[at], at+1
 	args := bp + slots(i.function(m.Address)) + len(m.Stack)
 	i.sp = args
@@ -891,17 +1037,24 @@ func (e *engine) reenter(i *Interpreter, exit *jit.Exit, ref, start int, deopt f
 		i.heap.Retain(i.stack[args+p])
 	}
 	e.depth, i.floor = uint64(k+1), at+1
-	e.spans = append(e.spans, span{start: start, at: at, depth: int(depth)})
+	e.spans = append(e.spans, span{start: start, at: at, depth: int(depth), ip: m.IP, resume: s})
 	fault, err := dispatch(i)
 	e.spans = e.spans[:len(e.spans)-1]
 	e.depth, i.floor = depth, floor
 
 	if err == nil && fault == nil {
+		if s != nil {
+			selector := len(s.syn.tags)
+			if ip := i.frames[at].ip; ip > s.syn.width {
+				selector = ip - s.syn.width - 1
+			}
+			ctx.Results[0] = uint64(selector)
+		}
 		for j, kind := range exit.Results {
 			ctx.Results[j] = toWord(i, kind, i.stack[i.sp-len(exit.Results)+j])
 		}
 		i.fr, i.fp, i.sp, i.frames[at] = fr, fp, sp, saved
-		ctx.State, ctx.Edge = state, edge
+		ctx.State, ctx.Edge, ctx.Prompt = state, edge, mark
 		ctx.SetLevel(k + 1)
 		return nil, true
 	}
@@ -912,10 +1065,22 @@ func (e *engine) reenter(i *Interpreter, exit *jit.Exit, ref, start int, deopt f
 
 	ip, live := i.frames[at].ip, [...]int{i.fp, i.sp}
 	inner := i.fr
-	ctx.State = state
+	ctx.State, ctx.Prompt = state, mark
 	ctx.SetLevel(k + 1)
 	i.fr, i.fp, i.sp, i.frames[at] = fr, fp, sp, saved
 	deopt(exit)
+	if s != nil {
+		// Clause offsets are relative to the RESUME's own end, where the
+		// materialized resumer stands. Only the prompts this stand-in pushed
+		// give way: an outer activation of the same RESUME shares syn and
+		// still stands in.
+		ip += m.IP
+		for j := range i.prompts {
+			if i.prompts[j].clause == s.syn && i.prompts[j].fp > at {
+				i.prompts[j].clause = s.cl
+			}
+		}
+	}
 	i.frames[at].ip = ip
 	i.fr, i.fp, i.sp = inner, live[0], live[1]
 	if e, ok := fault.(escape); ok {
@@ -926,6 +1091,32 @@ func (e *engine) reenter(i *Interpreter, exit *jit.Exit, ref, start int, deopt f
 		}()
 	}
 	return fault, false
+}
+
+// stand returns the stand-in code of exit, an ExitResume, building and
+// caching it the first time its RESUME is served.
+func (e *engine) stand(i *Interpreter, exit *jit.Exit) *served {
+	m := exit.Frame
+	key := resumption{addr: m.Address, ip: m.IP, tags: exit.Tags}
+	if s := e.resumes[key]; s != nil {
+		return s
+	}
+	code := i.function(m.Address).Code
+	cl := newClause(code, m.IP)
+	syn := &clause{width: cl.width}
+	for bit := range 64 {
+		if exit.Tags&(1<<bit) != 0 {
+			syn.tags = append(syn.tags, bit)
+			syn.offsets = append(syn.offsets, len(syn.offsets)+1)
+		}
+	}
+	throw := instr.Opcode(code[m.IP]) == instr.RESUME_THROW
+	s := &served{code: []func(*Interpreter){func(i *Interpreter) { i.resume(syn, throw) }}, syn: syn, cl: cl}
+	if e.resumes == nil {
+		e.resumes = map[resumption]*served{}
+	}
+	e.resumes[key] = s
+	return s
 }
 
 // unfusedCode returns addr's threaded code compiled unfused, building and caching
@@ -944,9 +1135,10 @@ func (e *engine) frameBase(i *Interpreter, k int) int {
 	return int((e.ctx.Records[k].FB - base(i.stack)) / unsafe.Sizeof(types.Boxed(0)))
 }
 
-// replay pushes exit's callee over its arguments at i.fr's CALL, which the
-// interpreter then runs: it retains each lent argument and a borrowed ref,
-// since the CALL adopts both. The policy counts the callee (reached).
+// replay pushes exit's callee over its arguments at i.fr's CALL, or the
+// handle over the values of its RESUME, which the interpreter then runs: it
+// retains each lent argument and a borrowed ref, since the instruction
+// adopts both. The policy counts a callee (reached).
 func (e *engine) replay(i *Interpreter, exit *jit.Exit, ref int) {
 	for _, p := range exit.Lent {
 		i.heap.Retain(i.stack[i.sp+p])
@@ -959,14 +1151,17 @@ func (e *engine) replay(i *Interpreter, exit *jit.Exit, ref int) {
 	i.stack[i.sp] = boxed
 	i.sp++
 
-	i.fr.ip--
-	e.policy.reached(i, ref)
+	if exit.Kind == jit.ExitCall {
+		i.fr.ip--
+		e.policy.reached(i, ref)
+	}
 }
 
 // callee is the reference activation k's ExitCall call goes through: the
-// closure it maps, or else its function.
+// body's function of a RESUME, the closure it maps, or else its function;
+// or the handle of the continuation an ExitResume resumes.
 func (e *engine) callee(k int, call *jit.Exit) int {
-	if call.Target == nil {
+	if call.Target == nil || call.Kind == jit.ExitCall && call.Code == instr.RESUME {
 		return call.Callee
 	}
 	return types.Boxed(e.ctx.Read(k, *call.Target)).Ref()
@@ -1256,26 +1451,52 @@ func newModule(i *Interpreter) transform.Module {
 			}
 		}
 	}
-	return transform.Module{
+	module := transform.Module{
 		Constants: i.constants,
 		Globals:   types.Kinds(i.globalTypes),
 		Objects:   objects,
 		Types:     i.types,
 		Tags:      i.tags,
-		Walker: transform.Walker{
+		Continuation: transform.Continuation{
 			Itab:      jit.Itab((*Continuation)(nil)),
+			Fn:        unsafe.Offsetof(Continuation{}.Fn),
+			Held:      unsafe.Offsetof(Continuation{}.held),
 			Cursor:    unsafe.Offsetof(Continuation{}.cursor),
 			State:     unsafe.Offsetof(Continuation{}.state),
 			Family:    unsafe.Offsetof(cursor{}.family),
 			Iterator:  unsafe.Offsetof(cursor{}.m),
 			Container: unsafe.Offsetof(cursor{}.addr),
 			Pos:       unsafe.Offsetof(cursor{}.pos),
+			Tag:       unsafe.Offsetof(Continuation{}.tag),
+			Frames:    unsafe.Offsetof(Continuation{}.frames),
+			Stack:     unsafe.Offsetof(Continuation{}.stack),
+			Prompts:   unsafe.Offsetof(Continuation{}.prompts),
+			Frame: transform.Frame{
+				Size:    unsafe.Sizeof(frame{}),
+				Addr:    unsafe.Offsetof(frame{}.addr),
+				Ref:     unsafe.Offsetof(frame{}.ref),
+				Release: unsafe.Offsetof(frame{}.release),
+				IP:      unsafe.Offsetof(frame{}.ip),
+				BP:      unsafe.Offsetof(frame{}.bp),
+			},
+			Prompt: transform.Prompt{
+				Size:   unsafe.Sizeof(prompt{}),
+				FP:     unsafe.Offsetof(prompt{}.fp),
+				SP:     unsafe.Offsetof(prompt{}.sp),
+				Cont:   unsafe.Offsetof(prompt{}.cont),
+				Clause: unsafe.Offsetof(prompt{}.clause),
+				Site:   unsafe.Offsetof(clause{}.site),
+			},
 			Fresh:     uint8(fresh),
 			Suspended: uint8(suspended),
+			Running:   uint8(running),
+			Consumed:  uint8(consumed),
 			Map:       uint8(walkMap),
 			Array:     uint8(walkArray),
 		},
 	}
+	transform.MarkSuspends(module)
+	return module
 }
 
 func metric(i *Interpreter, name string, value float64, labels ...prof.Label) {

@@ -1027,3 +1027,15 @@ func TestDMB(t *testing.T) {
 	require.Equal(t, uint16(arm64.OpDMB), inst.Op)
 	require.NotEmpty(t, inst.String())
 }
+
+func TestADRLabel(t *testing.T) {
+	inst := arm64.ADRLabel(arm64.X30, asm.Label(1))
+	require.Equal(t, uint16(arm64.OpADR), inst.Op)
+	require.NotEmpty(t, inst.String())
+}
+
+func TestMARK(t *testing.T) {
+	inst := arm64.MARK(asm.Label(1))
+	require.Equal(t, uint16(arm64.OpMARK), inst.Op)
+	require.NotEmpty(t, inst.String())
+}

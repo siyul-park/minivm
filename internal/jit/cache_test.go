@@ -1,14 +1,23 @@
 package jit_test
 
 import (
+	"slices"
+	"strconv"
 	"sync"
 	"testing"
+	"unsafe"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/siyul-park/minivm/internal/asm/arm64"
 	"github.com/siyul-park/minivm/internal/jit"
 )
+
+// resumes is a copy of the resume table of s, a cache of size addresses,
+// read where native code reads it (Cache.Resumes).
+func resumes(s *jit.Cache, size int) []uintptr {
+	return slices.Clone(unsafe.Slice((*uintptr)(s.Resumes()), 2*jit.Rewinds*size))
+}
 
 func TestNewCache(t *testing.T) {
 	t.Run("serves the given number of addresses", func(t *testing.T) {
@@ -22,11 +31,19 @@ func TestNewCache(t *testing.T) {
 	})
 }
 
+func TestCache_Resumes(t *testing.T) {
+	s := jit.NewCache(2)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+	require.Equal(t, s.Resumes(), s.Resumes())
+	require.Equal(t, make([]uintptr, 2*2*jit.Rewinds), resumes(s, 2))
+}
+
 func TestCache_Natives(t *testing.T) {
 	s := jit.NewCache(2)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-	require.NotZero(t, s.Natives())
+	require.NotNil(t, s.Natives())
 	require.Equal(t, s.Natives(), s.Natives())
 }
 
@@ -98,6 +115,50 @@ func TestCache_Publish(t *testing.T) {
 		require.False(t, s.Publish(stale))
 		require.Equal(t, first, s.Code(0))
 		require.NoError(t, stale.Free())
+	})
+
+	t.Run("enters a code's rewind entries as its address's resume pairs, while a pair is free or of the same ip", func(t *testing.T) {
+		s := jit.NewCache(2)
+		t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+		var entries []jit.Entry
+		for j := range jit.Rewinds + 1 {
+			entries = append(entries, jit.Entry{IP: 12 + j, Offset: 4 * j})
+		}
+		low := code(t, 1, jit.Baseline, entries[:2]...)
+		require.True(t, s.Publish(low))
+		require.Equal(t, slices.Concat(make([]uintptr, 2*jit.Rewinds), []uintptr{12, low.Native(), 13, low.Native() + 4}, make([]uintptr, 2*jit.Rewinds-4)), resumes(s, 2))
+
+		high := code(t, 1, jit.Optimized, entries[1:]...)
+		require.True(t, s.Publish(high))
+		want := []uintptr{12, 0}
+		for j := 1; j < jit.Rewinds; j++ {
+			want = append(want, uintptr(12+j), high.Native()+uintptr(4*j))
+		}
+		require.Equal(t, slices.Concat(make([]uintptr, 2*jit.Rewinds), want), resumes(s, 2))
+	})
+
+	t.Run("keys a RESUME's rewind entry by its ip and its body's callee", func(t *testing.T) {
+		s := jit.NewCache(1)
+		t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+		if strconv.IntSize < 64 {
+			t.Skip("a rewind key packs the callee into the high half of a 64-bit word")
+		}
+		callee := uint64(3)
+		c := code(t, 0, jit.Optimized, jit.Entry{IP: 12, Offset: 4, Callee: int(callee)}, jit.Entry{IP: 12, Offset: 8})
+		require.True(t, s.Publish(c))
+		require.Equal(t, []uintptr{uintptr(12 | callee<<32), c.Native() + 4, 12, c.Native() + 8}, resumes(s, 1)[:4])
+	})
+
+	t.Run("enters no rewind entry of an OSR code", func(t *testing.T) {
+		s := jit.NewCache(1)
+		t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+		c, err := jit.NewCode(arm64.New(), 0, 12, true, jit.Optimized, jit.Assembly{Bytes: ret(), Entries: []jit.Entry{{IP: 12}}})
+		require.NoError(t, err)
+		require.True(t, s.Publish(c))
+		require.Equal(t, make([]uintptr, 2*jit.Rewinds), resumes(s, 1))
 	})
 
 	t.Run("refuses a zero tier even when nothing is published", func(t *testing.T) {
@@ -216,6 +277,19 @@ func TestCache_Invalidate(t *testing.T) {
 		// Nothing is published at 0 anymore, so even a lower tier installs.
 		low := code(t, 0, jit.Baseline)
 		require.True(t, s.Publish(low))
+	})
+
+	t.Run("clears its rewind entries and keeps their pairs' ips for its next code", func(t *testing.T) {
+		s := jit.NewCache(1)
+		t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+		require.True(t, s.Publish(code(t, 0, jit.Optimized, jit.Entry{IP: 12, Offset: 4})))
+		s.Invalidate(0)
+		require.Equal(t, []uintptr{12, 0}, resumes(s, 1)[:2])
+
+		c := code(t, 0, jit.Baseline, jit.Entry{IP: 12, Offset: 8})
+		require.True(t, s.Publish(c))
+		require.Equal(t, []uintptr{12, c.Native() + 8}, resumes(s, 1)[:2])
 	})
 
 	t.Run("is a no-op when nothing is published", func(t *testing.T) {
@@ -392,10 +466,15 @@ func TestReader_Detach(t *testing.T) {
 	require.Nil(t, s.Find(c.Entry()))
 }
 
-// code returns a fresh, unpublished, non-OSR Code at address of tier.
-func code(t *testing.T, address int, tier jit.Tier) *jit.Code {
+// code returns a fresh, unpublished, non-OSR Code at address of tier with
+// rewind entries: RETs up to the last entry's offset.
+func code(t *testing.T, address int, tier jit.Tier, entries ...jit.Entry) *jit.Code {
 	t.Helper()
-	c, err := jit.NewCode(arm64.New(), address, 0, false, tier, jit.Assembly{Bytes: ret()})
+	n := 1
+	for _, e := range entries {
+		n = max(n, e.Offset/len(ret())+1)
+	}
+	c, err := jit.NewCode(arm64.New(), address, 0, false, tier, jit.Assembly{Bytes: slices.Repeat(ret(), n), Entries: entries})
 	require.NoError(t, err)
 	return c
 }

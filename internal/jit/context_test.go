@@ -44,6 +44,17 @@ func TestContext_Layout(t *testing.T) {
 		{"record fb", jit.RecordFB, 0},
 		{"record sp", jit.RecordSP, 8},
 		{"record pc", jit.RecordPC, 16},
+		{"record entry", jit.RecordEntry, 24},
+		{"unwind prompt", jit.UnwindPrompt, 0},
+		{"unwind frames", jit.UnwindFrames, 8},
+		{"unwind end", jit.UnwindEnd, 16},
+		{"unwind params", jit.UnwindParams, 24},
+		{"unwind prompts", jit.UnwindPrompts, 32},
+		{"prompt size", jit.SizeofPrompt, 32},
+		{"prompt next", jit.PromptNext, 0},
+		{"prompt cont", jit.PromptCont, 8},
+		{"prompt tags", jit.PromptTags, 16},
+		{"prompt takes", jit.PromptTakes, 24},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -257,6 +268,18 @@ func TestNewContext(t *testing.T) {
 		require.Zero(t, ctx.Exit())
 	})
 
+	t.Run("starts with no prompt", func(t *testing.T) {
+		ctx, err := jit.NewContext(4096)
+		require.NoError(t, err)
+		require.Equal(t, uintptr(unsafe.Pointer(&ctx.Prompts[1])), ctx.Prompt)
+	})
+
+	t.Run("ends every prompt search below the first prompt", func(t *testing.T) {
+		ctx, err := jit.NewContext(4096)
+		require.NoError(t, err)
+		require.Equal(t, jit.Prompt{Takes: ^uint64(0)}, ctx.Prompts[0])
+	})
+
 	t.Run("names the exit stub", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
@@ -288,6 +311,65 @@ func TestContext_SetLevel(t *testing.T) {
 		require.Equal(t, uintptr(unsafe.Pointer(&ctx.Records[2])), ctx.Next)
 		require.Equal(t, 2, ctx.Level())
 	})
+}
+
+func TestContext_Suspending(t *testing.T) {
+	t.Run("returns the prompt a native suspension suspends to, in place, its body root's level, and the inner prompt a pad pops", func(t *testing.T) {
+		ctx, err := jit.NewContext(4096)
+		require.NoError(t, err)
+		ctx.Prompts[2] = jit.Prompt{Next: uintptr(unsafe.Pointer(&ctx.Records[4])), Cont: 7, Tags: 1}
+		ctx.Unwind.Prompt = uintptr(unsafe.Pointer(&ctx.Prompts[2]))
+		ctx.Prompt = uintptr(unsafe.Pointer(&ctx.Prompts[5]))
+
+		p, root, inner := ctx.Suspending()
+		require.Same(t, &ctx.Prompts[2], p)
+		require.Equal(t, 3, root)
+		require.Equal(t, 1, inner, "Prompts[4], the innermost live prompt, is the second above Prompts[2]")
+	})
+}
+
+func TestContext_Truncate(t *testing.T) {
+	// cursor is the address of ctx.Prompts[k], one past the table at its
+	// length.
+	cursor := func(ctx *jit.Context, k int) uintptr {
+		return uintptr(unsafe.Pointer(&ctx.Prompts[0])) + uintptr(k)*jit.SizeofPrompt
+	}
+	// pushed is a context whose prompts are those of bodies at levels, in
+	// push order, as a native RESUME pushes them.
+	pushed := func(t *testing.T, levels ...int) *jit.Context {
+		ctx, err := jit.NewContext(4096)
+		require.NoError(t, err)
+		for k, level := range levels {
+			ctx.Prompts[k+1] = jit.Prompt{Next: uintptr(unsafe.Pointer(&ctx.Records[level+1]))}
+		}
+		ctx.Prompt = cursor(ctx, len(levels)+1)
+		return ctx
+	}
+	// full is a body at each level that leaves a record above it.
+	full := make([]int, len(jit.Context{}.Prompts)-1)
+	for level := range full {
+		full[level] = level
+	}
+	tests := []struct {
+		name   string
+		levels []int
+		n      int
+		want   int
+	}{
+		{name: "drops the prompts of bodies at level n and above", levels: []int{0, 2, 3}, n: 2, want: 1},
+		{name: "keeps an outer run's prompts when a nested entry at level n abandons", levels: []int{0, 1, 2, 2}, n: 2, want: 2},
+		{name: "keeps the prompts of bodies below level n", levels: []int{0, 2}, n: 3, want: 2},
+		{name: "drops every prompt at level 0", levels: []int{0, 1}, n: 0, want: 0},
+		{name: "never drops past the live prompts", levels: nil, n: 4, want: 0},
+		{name: "keeps a full table's prompts below level n", levels: full, n: len(jit.Context{}.Records), want: len(full)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := pushed(t, tt.levels...)
+			ctx.Truncate(tt.n)
+			require.Equal(t, cursor(ctx, tt.want+1), ctx.Prompt)
+		})
+	}
 }
 
 func TestContext_SetEdge(t *testing.T) {

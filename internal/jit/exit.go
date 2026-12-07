@@ -13,7 +13,11 @@ type Exit struct {
 	// ClassFallback or ClassTrap. It is zero for any other kind, whose class is decided when
 	// the interpreter serves it.
 	Class Class
-	// Code is the opcode resumed by an ExitBridge.
+	// Code is the opcode resumed by an ExitBridge, RESUME for the ExitCall
+	// of a RESUME that starts a fresh continuation's body: Callee is the
+	// body's function, which the callee frame owns a reference to, and
+	// Target the continuation's handle, which the body's prompt owns; or the
+	// RESUME or RESUME_THROW an ExitResume serves.
 	Code instr.Opcode
 	// Pops is Code's own operand count: the number of Frame.Stack's own
 	// trailing entries, top frame, an ExitBridge resume reads as arguments.
@@ -28,15 +32,20 @@ type Exit struct {
 	// names Callee directly: a closure over Callee, or any function or
 	// closure of the call's signature when Callee is zero. The interpreter
 	// calls through it, and a callee materialized from this call runs
-	// through it.
+	// through it. An ExitResume's Target is the continuation's handle.
 	Target *Value
 	// Args is how many arguments an ExitCall passes: the callee's parameter
-	// count.
+	// count; or how many values an ExitResume passes below the handle.
 	Args int
-	// Returns are the kinds of the results a generic ExitCall reads back from
-	// the callee frame's slots, nil for any other: the interpreter serves it
-	// only for a callee that returns exactly these.
+	// Returns are the kinds of the results a generic ExitCall or an
+	// ExitResume reads back from the callee frame's slots, nil for any
+	// other: the interpreter serves it only for a callee that returns
+	// exactly these.
 	Returns []types.Kind
+	// Tags are the tags an ExitResume delivers, bit t for the module's tag
+	// t: native code reads the values a suspension with the tag of the
+	// j-th set bit hands over as clause j.
+	Tags uint64
 	// Owned reports whether the call site retained its callee's reference: the
 	// interpreter must retain a borrowed callee's reference itself before
 	// pushing it, so its own CALL has one of its own to release.
@@ -132,6 +141,23 @@ const (
 	// i64 outside the inline range native code stores in Context.Results[0],
 	// leaving the boxed ref there.
 	ExitBox
+	// ExitSuspend suspends a native suspension (Context.Unwind) for the
+	// interpreter to ready the image of the continuation its prompt holds
+	// the handle of, with what native code writes only scalars beside: at
+	// the SUSPEND, the capacity of every frame, the stack, and the tag; in
+	// each activation it captures, the frame's function, threaded code, and
+	// reference. It always resumes native code: with no heap room for a
+	// shared handle's new one, it clears the prompt's Tags, so the search
+	// native code retries falls back.
+	ExitSuspend
+	// ExitResume suspends native code for the interpreter to run a RESUME
+	// or RESUME_THROW native code does not, Code at Frame.IP over the Args
+	// values in the callee frame's slots and the handle in Target. It
+	// resumes native code with the values the continuation returns, or
+	// those a suspension with one of Tags hands over, in those slots, and
+	// the clause's index in Context.Results[0], the number of Tags when it
+	// returned. Frames are the caller's state without the RESUME's operands.
+	ExitResume
 )
 
 // Resumes reports whether native code continues after k: only ExitDeopt
@@ -155,6 +181,10 @@ func (k Kind) String() string {
 		return "call"
 	case ExitBox:
 		return "box"
+	case ExitSuspend:
+		return "suspend"
+	case ExitResume:
+		return "resume"
 	default:
 		return "invalid"
 	}

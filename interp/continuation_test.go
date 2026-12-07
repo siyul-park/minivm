@@ -186,17 +186,26 @@ func TestNewContinuation(t *testing.T) {
 		require.Equal(t, base, liveOf(vm))
 	})
 
-	t.Run("keeps a walker's state in the representation native code steps", func(t *testing.T) {
+	t.Run("keeps a continuation's state in the representation native code reads", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
-		// Native code takes a walker's offsets and state bytes from the
-		// interpreter (transform.Walker) but assumes their representation:
-		// it loads the pointer to the cursor, the cursor's container
-		// reference and position, and the words of a map walk's
-		// types.MapIterator with 64-bit LDRs, and the state, the cursor's
-		// family, and the iterator's flags with LDRB, all at unsigned
-		// immediate offsets. An LDR's offset is a multiple of 8 below 8*4096,
-		// an LDRB's below 4096.
+		// Native code takes a continuation's offsets and state bytes from the
+		// interpreter (transform.Continuation) but assumes their representation:
+		// it loads the host body, nil as a zero word, the held reference, the
+		// pointer to the cursor, the cursor's container reference and
+		// position, and the words of a map walk's types.MapIterator with
+		// 64-bit LDRs, stores the held reference with STR, and loads and
+		// stores the state, and loads the cursor's family and the iterator's
+		// flags, with LDRB and STRB, all at unsigned immediate offsets. An
+		// LDR's offset is a multiple of 8 below 8*4096, an LDRB's below 4096.
 		typ := reflect.TypeFor[interp.Continuation]()
+		for name, kind := range map[string]reflect.Kind{"Fn": reflect.Func, "held": reflect.Int} {
+			field, ok := typ.FieldByName(name)
+			require.True(t, ok, name)
+			require.Equal(t, kind, field.Type.Kind(), name)
+			require.Equal(t, uintptr(8), field.Type.Size(), "the %s is one word", name)
+			require.Zero(t, field.Offset%8, "the %s is 8-aligned", name)
+			require.Less(t, field.Offset, uintptr(8*4096), "the %s is within an LDR's range", name)
+		}
 		cursor, ok := typ.FieldByName("cursor")
 		require.True(t, ok)
 		require.Equal(t, reflect.Pointer, cursor.Type.Kind())
@@ -217,6 +226,58 @@ func TestNewContinuation(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, reflect.Uint8, family.Type.Kind())
 		require.LessOrEqual(t, cur.Size(), uintptr(4096), "every byte of the cursor is within an LDRB's range, and so every word within an LDR's")
+
+		// A native SUSPEND writes, and a native RESUME rewinds, a one-frame
+		// image in the slices Interpreter.suspend fills: it loads the tag as
+		// a word, the words of the frames, stack, and prompts slice headers,
+		// and stores a frame's addr, returns, ref, ip, and bp words and its
+		// release byte.
+		latest, ok := typ.FieldByName("tag")
+		require.True(t, ok)
+		require.Equal(t, reflect.Pointer, latest.Type.Kind())
+		require.Zero(t, latest.Offset%8, "the tag is 8-aligned")
+		for _, name := range []string{"frames", "stack", "prompts"} {
+			field, ok := typ.FieldByName(name)
+			require.True(t, ok, name)
+			require.Equal(t, reflect.Slice, field.Type.Kind(), name)
+			require.Zero(t, field.Offset%8, "the %s header is 8-aligned", name)
+			require.Less(t, field.Offset+field.Type.Size(), uintptr(8*4096), "the %s header is within an LDR's range", name)
+		}
+		frames, _ := typ.FieldByName("frames")
+		fr := frames.Type.Elem()
+		for _, name := range []string{"addr", "returns", "ref", "ip", "bp"} {
+			field, ok := fr.FieldByName(name)
+			require.True(t, ok, name)
+			require.Equal(t, reflect.Int, field.Type.Kind(), name)
+			require.Zero(t, field.Offset%8, "the frame's %s is 8-aligned", name)
+		}
+		release, ok := fr.FieldByName("release")
+		require.True(t, ok)
+		require.Equal(t, reflect.Bool, release.Type.Kind())
+		require.LessOrEqual(t, fr.Size(), uintptr(4096), "every field of a frame is within an LDRB's range")
+
+		// A native RESUME pops the prompt it pushed into an inner prompt of
+		// the image, and rewinds it back, with 64-bit LDRs and STRs of its
+		// fp, sp, and cont words, once an LDR of its clause pointer and of
+		// that clause's site word names the RESUME.
+		prompts, _ := typ.FieldByName("prompts")
+		pr := prompts.Type.Elem()
+		for _, name := range []string{"fp", "sp", "cont"} {
+			field, ok := pr.FieldByName(name)
+			require.True(t, ok, name)
+			require.Equal(t, reflect.Int, field.Type.Kind(), name)
+			require.Zero(t, field.Offset%8, "the prompt's %s is 8-aligned", name)
+		}
+		require.LessOrEqual(t, pr.Size(), uintptr(8*4096), "every word of a prompt is within an LDR's range")
+		cl, ok := pr.FieldByName("clause")
+		require.True(t, ok)
+		require.Equal(t, reflect.Pointer, cl.Type.Kind())
+		require.Zero(t, cl.Offset%8, "the prompt's clause is 8-aligned")
+		site, ok := cl.Type.Elem().FieldByName("site")
+		require.True(t, ok)
+		require.Equal(t, reflect.Int, site.Type.Kind())
+		require.Zero(t, site.Offset%8, "the clause's site is 8-aligned")
+		require.Less(t, site.Offset, uintptr(8*4096), "the clause's site is within an LDR's range")
 
 		// A step starts from the state of a fresh walker, 0, or of a
 		// suspended one, 1, and leaves the latter. A map walk's family is 0,

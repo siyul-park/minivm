@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"unsafe"
 
 	"github.com/stretchr/testify/require"
 
@@ -33,7 +34,14 @@ type machine struct {
 	words     [][]asm.VReg
 	spills    []int
 	sites     []compile.Call
-	consts    []uint64
+	// suspends records every Suspend lowered.
+	suspends []compile.Suspend
+	// pads and rewinds record every Pad and Rewind emitted.
+	pads    []compile.Point
+	rewinds []compile.Point
+	// held keeps a register of the machine's own live across a Suspend.
+	held   bool
+	consts []uint64
 	// objects records what Site.Object reported for each operand of a lowered op.
 	objects map[ssa.Value]transform.Object
 	// operands records every Site.Operand a lowering read.
@@ -178,11 +186,57 @@ func (m *machine) Call(a *asm.Assembler, c compile.Call, s compile.Site) bool {
 		a.Bind(c.Return)
 		a.Bind(c.Resume)
 	}
+	if c.Start {
+		// A Start call reads its handle once the body returns.
+		a.Emit(arm64.USE(s.Reg(c.Target)))
+	}
 	for _, v := range c.Results {
 		a.Emit(arm64.LDI(s.Reg(v), 0)...)
 	}
 	a.Bind(c.Join)
 	return true
+}
+
+func (m *machine) Suspend(a *asm.Assembler, c compile.Suspend, s compile.Site) {
+	m.calls = append(m.calls, "suspend")
+	m.suspends = append(m.suspends, c)
+	held := i64(1 << 20)
+	if m.held {
+		a.Emit(arm64.MOVI(held, 1))
+	}
+	exit, resume := s.Prepare(s.Reg(c.Params[0]))
+	a.Emit(arm64.BLabel(c.Fallback), arm64.BLabel(exit))
+	a.Bind(resume)
+	a.Bind(c.Point.Return)
+	if m.held {
+		a.Emit(arm64.USE(held))
+	}
+	for _, v := range c.Point.Results {
+		a.Emit(arm64.LDI(s.Reg(v), 0)...)
+	}
+}
+
+func (m *machine) Pad(a *asm.Assembler, p compile.Point, _ compile.Site) {
+	m.calls = append(m.calls, "pad")
+	m.pads = append(m.pads, p)
+	a.Bind(p.Pad)
+	a.Emit(arm64.RET())
+}
+
+func (m *machine) Rewind(a *asm.Assembler, p compile.Point, s compile.Site) {
+	m.calls = append(m.calls, "rewind")
+	m.rewinds = append(m.rewinds, p)
+	a.Bind(p.Entry)
+	for _, o := range p.Stack {
+		a.Emit(arm64.LDI(s.Reg(o.Value), 0)...)
+	}
+	for _, local := range p.Locals {
+		a.Emit(arm64.LDI(s.Reg(local.Value), 0)...)
+	}
+	for _, v := range slices.Concat(p.Results, p.Consts) {
+		a.Emit(arm64.LDI(s.Reg(v), 0)...)
+	}
+	a.Emit(arm64.BLabel(p.Return))
 }
 
 func (m *machine) Move(a *asm.Assembler, dst, src asm.VReg) {
@@ -855,6 +909,368 @@ func TestLower(t *testing.T) {
 		require.Equal(t, 2, exits[0].Callee)
 		require.NotNil(t, exits[0].Target)
 		require.Equal(t, types.KindRef, exits[0].Target.Kind)
+	})
+
+	t.Run("starts a fresh continuation's body, mapping its handle on the call exit and serving the RESUME through its stub", func(t *testing.T) {
+		b := ssa.New("f")
+		entry := b.Block()
+		arg := constant(b, entry, types.BoxI32(7))
+		handle := b.Value(ssa.TypeRef)
+		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal, Index: 1}, Results: []ssa.Value{handle}})
+		at := state(b, entry, 0, ssa.Operand{Value: arg}, ssa.Operand{Value: handle, Owned: true})
+		got := b.Value(ssa.TypeI32)
+		body := function(1, 0)
+		b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormResume, Function: 2, Type: uintptr(unsafe.Pointer(body.Typ))}, Args: []ssa.Value{arg, handle}, State: at, Results: []ssa.Value{got}})
+		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
+
+		code, err := instr.NewBuilder().Resume(nil).Assemble()
+		require.NoError(t, err)
+		resume := code[0]
+		m := new(machine)
+		caller := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
+		assembly, err := compile.Lower(b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: body}}}, Address: 1, Tier: jit.Baseline}, m)
+		require.NoError(t, err)
+		require.Len(t, m.sites, 1)
+		site := m.sites[0]
+		require.True(t, site.Start)
+		require.Equal(t, 2, site.Callee)
+		require.Equal(t, handle, site.Target)
+		require.True(t, site.Owned)
+		require.Equal(t, []types.Kind{types.KindI32}, site.Arguments, "a fresh body takes its params by its convention")
+
+		var call, served *jit.Exit
+		for k := range assembly.Exits {
+			switch e := &assembly.Exits[k]; e.Kind {
+			case jit.ExitCall:
+				call = e
+			case jit.ExitResume:
+				served = e
+			}
+		}
+		require.NotNil(t, call)
+		require.Equal(t, instr.RESUME, call.Code, "the call exit marks a RESUME's body start")
+		require.Equal(t, 2, call.Callee)
+		require.NotNil(t, call.Target, "the call exit maps the handle its prompt owns")
+		require.Equal(t, types.KindRef, call.Target.Kind)
+		require.Equal(t, resume.Width(), call.Frame.IP, "the resumer continues past the RESUME")
+		require.Empty(t, call.Frame.Stack)
+		require.NotNil(t, served, "the stub has the interpreter serve the RESUME")
+		require.Equal(t, instr.RESUME, served.Code)
+		require.Equal(t, 0, served.Frame.IP, "the interpreter serves the RESUME itself")
+		require.Empty(t, served.Frame.Stack, "the RESUME's values and handle are in the callee frame's slots")
+		require.Equal(t, 1, served.Args)
+		require.NotNil(t, served.Target, "the stub maps the handle the RESUME passes")
+		require.True(t, served.Owned)
+		require.Equal(t, []types.Kind{types.KindI32}, served.Returns)
+		require.Zero(t, served.Tags)
+	})
+
+	t.Run("serves a RESUME_THROW or a RESUME of a body native code cannot run, reading its values from slots", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		for _, op := range []instr.Opcode{instr.RESUME, instr.RESUME_THROW} {
+			b := ssa.New("f")
+			entry := b.Block()
+			below, exn := constant(b, entry, types.BoxI32(5)), constant(b, entry, types.BoxI32(7))
+			handle := b.Value(ssa.TypeRef)
+			b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Results: []ssa.Value{handle}})
+			at := state(b, entry, 0, ssa.Operand{Value: below}, ssa.Operand{Value: exn}, ssa.Operand{Value: handle, Owned: true})
+			got, yielded, by, selector := b.Value(ssa.TypeI32), b.Value(ssa.TypeI32), b.Value(ssa.TypeRef), b.Value(ssa.TypeI32)
+			b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormResume}, Const: 0b1, Args: []ssa.Value{exn, handle}, State: at, Results: []ssa.Value{got, yielded, by, selector}})
+			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
+
+			code, err := instr.NewBuilder().Emit(op, 0, 0).Assemble()
+			require.NoError(t, err)
+			m := new(machine)
+			caller := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
+			assembly, err := compile.Lower(b.Build(), compile.Unit{Function: caller, Module: transform.Module{Tags: []*types.Tag{yield}}, Address: 1, Tier: jit.Baseline}, m)
+			require.NoError(t, err, op)
+			require.Len(t, m.sites, 1, op)
+			site := m.sites[0]
+			require.True(t, site.Generic, op)
+			require.False(t, site.Start, op)
+			require.Equal(t, handle, site.Target, op)
+			require.Equal(t, []ssa.Value{exn}, site.Args, op)
+			require.Equal(t, []ssa.Value{got}, site.Results, op)
+			require.Equal(t, []compile.Clause{{Tag: uintptr(unsafe.Pointer(yield)), Values: []ssa.Value{yielded, by}}}, site.Clauses, op)
+			require.Equal(t, selector, site.Selector, op)
+			require.Equal(t, 2, site.Base, op)
+			require.Equal(t, 2, site.Size, op)
+
+			var served *jit.Exit
+			for k := range assembly.Exits {
+				if e := &assembly.Exits[k]; e.Kind == jit.ExitResume {
+					served = e
+				}
+			}
+			require.NotNil(t, served, op)
+			require.Equal(t, op, served.Code)
+			require.Equal(t, 0, served.Frame.IP, op)
+			require.Len(t, served.Frame.Stack, 1, "the operand below the RESUME's own")
+			require.Equal(t, 1, served.Args, op)
+			require.Equal(t, uint64(0b1), served.Tags, op)
+			require.Equal(t, []types.Kind{types.KindI32}, served.Returns, op)
+			require.True(t, served.Owned, op)
+		}
+	})
+
+	t.Run("splits a switching RESUME's results into the body's returns, each delivered clause's values and the selector", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		ask := &types.Tag{Name: "ask", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
+		b := ssa.New("f")
+		entry := b.Block()
+		handle := b.Value(ssa.TypeRef)
+		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Results: []ssa.Value{handle}})
+		at := state(b, entry, 0, ssa.Operand{Value: handle, Owned: true})
+		got, yielded, by, asked, from, selector := b.Value(ssa.TypeI32), b.Value(ssa.TypeI32), b.Value(ssa.TypeRef), b.Value(ssa.TypeI32), b.Value(ssa.TypeRef), b.Value(ssa.TypeI32)
+		b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormResume, Function: 2}, Const: 0b11, Args: []ssa.Value{handle}, State: at, Results: []ssa.Value{got, yielded, by, asked, from, selector}})
+		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
+
+		code, err := instr.NewBuilder().Resume(nil).Assemble()
+		require.NoError(t, err)
+		m := new(machine)
+		caller := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
+		_, err = compile.Lower(b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: function(0, 0)}}, Tags: []*types.Tag{yield, ask}}, Address: 1, Tier: jit.Baseline}, m)
+		require.NoError(t, err)
+		require.Len(t, m.sites, 1)
+		site := m.sites[0]
+		require.Equal(t, uint64(0b11), site.Tags)
+		require.Equal(t, []ssa.Value{got}, site.Results)
+		require.Equal(t, []compile.Clause{
+			{Tag: uintptr(unsafe.Pointer(yield)), Values: []ssa.Value{yielded, by}},
+			{Tag: uintptr(unsafe.Pointer(ask)), Values: []ssa.Value{asked, from}},
+		}, site.Clauses)
+		require.Equal(t, selector, site.Selector)
+	})
+
+	t.Run("suspends at a SUSPEND through its Point, falling back to the SUSPEND and preparing the image at its state", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
+		b := ssa.New("f")
+		entry := b.Block()
+		below, param := constant(b, entry, types.BoxI32(1)), constant(b, entry, types.BoxI32(2))
+		at := state(b, entry, 0, ssa.Operand{Value: below}, ssa.Operand{Value: param})
+		resumed, sum := b.Value(ssa.TypeI32), b.Value(ssa.TypeI32)
+		b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormSuspend}, Args: []ssa.Value{param}, State: at, Results: []ssa.Value{resumed}})
+		b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{below, resumed}, Results: []ssa.Value{sum}})
+		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum}})
+
+		suspend := instr.MustNew(instr.SUSPEND, 0)
+		m := new(machine)
+		assembly, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 1, suspend), Module: transform.Module{Tags: []*types.Tag{yield}}, Address: 1, Tier: jit.Baseline}, m)
+		require.NoError(t, err)
+		require.Len(t, m.suspends, 1)
+		got := m.suspends[0]
+		require.Equal(t, uintptr(unsafe.Pointer(yield)), got.Tag)
+		require.Equal(t, 0, got.Bit)
+		require.Equal(t, []ssa.Value{param}, got.Params)
+		require.Equal(t, 1, got.Point.Function)
+		require.Equal(t, suspend.Width(), got.Point.IP)
+		require.Equal(t, 1, got.Point.Slots)
+		require.Equal(t, 2, got.Point.Base)
+		require.Equal(t, []ssa.Operand{{Value: below}}, got.Point.Stack)
+		require.Equal(t, []ssa.Value{resumed}, got.Point.Results)
+		require.Empty(t, m.pads, "a SUSPEND has no unwind pad")
+		require.Len(t, m.rewinds, 1)
+		require.Equal(t, []jit.Entry{{IP: suspend.Width(), Offset: assembly.Entries[0].Offset}}, assembly.Entries)
+
+		var prepare, fallback *jit.Exit
+		for k := range assembly.Exits {
+			switch e := &assembly.Exits[k]; {
+			case e.Kind == jit.ExitSuspend:
+				prepare = e
+			case e.Kind == jit.ExitDeopt && e.Class == jit.ClassFallback:
+				fallback = e
+			}
+		}
+		require.NotNil(t, prepare, "the image is prepared at the state")
+		require.Equal(t, 0, prepare.Frame.IP)
+		require.NotNil(t, fallback, "the suspension falls back to the SUSPEND")
+		require.Equal(t, 0, fallback.Frame.IP)
+		require.Len(t, fallback.Frame.Stack, 2)
+	})
+
+	t.Run("pads a call of a function that may suspend and enters it past the call", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			suspends uint64
+			osr      bool
+			borrowed bool
+			// wide is an i64 param the code past the call reads from its
+			// register, whose slot may hold a heap cell no rewind entry
+			// reloads.
+			wide bool
+			pads bool
+		}{
+			{name: "a callee that may suspend", suspends: 1, pads: true},
+			{name: "a callee that never suspends", suspends: 0},
+			{name: "an OSR unit", suspends: 1, osr: true},
+			{name: "a borrowed reference below the call", suspends: 1, borrowed: true},
+			{name: "an i64 param read past the call", suspends: 1, wide: true, pads: true},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				b := ssa.New("f")
+				entry := b.Block()
+				below, callee := constant(b, entry, types.BoxI32(1)), constant(b, entry, types.BoxRef(2))
+				operand := ssa.Operand{Value: below}
+				if tt.borrowed {
+					operand = ssa.Operand{Value: constant(b, entry, types.BoxRef(3))}
+				}
+				at := state(b, entry, 0, operand, ssa.Operand{Value: callee})
+				got, sum := b.Value(ssa.TypeI32), b.Value(ssa.TypeI32)
+				b.Add(entry, ssa.Operation{Op: ssa.OpCall, Args: []ssa.Value{callee}, State: at, Results: []ssa.Value{got}})
+				b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{below, got}, Results: []ssa.Value{sum}})
+				fn := function(0, 0, instr.MustNew(instr.CALL))
+				if tt.wide {
+					fn.Typ = &types.FunctionType{Params: []types.Type{types.TypeI64()}, Returns: fn.Typ.Returns}
+					b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Results: []ssa.Value{b.Value(ssa.TypeI64)}})
+				}
+				b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum}})
+
+				call := instr.MustNew(instr.CALL)
+				m := new(machine)
+				objects := transform.Objects{2: {Function: function(0, 0), Suspends: tt.suspends}}
+				assembly, err := compile.Lower(b.Build(), compile.Unit{Function: fn, Module: transform.Module{Objects: objects}, Address: 1, OSR: tt.osr, Tier: jit.Baseline}, m)
+				require.NoError(t, err)
+				require.Len(t, m.sites, 1)
+				if !tt.pads {
+					require.Nil(t, m.sites[0].Point)
+					require.Empty(t, m.pads)
+					require.Empty(t, assembly.Entries)
+					return
+				}
+				require.NotNil(t, m.sites[0].Point)
+				point := *m.sites[0].Point
+				require.Equal(t, call.Width(), point.IP)
+				require.Equal(t, len(fn.Slots())+1, point.Base)
+				require.Equal(t, []ssa.Operand{{Value: below}}, point.Stack)
+				require.Equal(t, m.sites[0].Return, point.Return)
+				require.Len(t, m.pads, 1)
+				require.Equal(t, point.Pad, m.pads[0].Pad)
+				if tt.wide {
+					require.Empty(t, assembly.Entries)
+					return
+				}
+				require.Equal(t, []jit.Entry{{IP: call.Width(), Offset: assembly.Entries[0].Offset}}, assembly.Entries)
+			})
+		}
+	})
+
+	t.Run("pads a RESUME whose body may suspend and enters it past the RESUME under its body's callee", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		other := &types.Tag{Name: "other", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		tests := []struct {
+			name     string
+			suspends uint64
+			owned    bool
+			pads     bool
+		}{
+			{name: "a body that may suspend", suspends: 1, owned: true, pads: true},
+			{name: "a body that never suspends", owned: true},
+			{name: "a handle the state borrows", suspends: 1},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				b := ssa.New("f")
+				entry := b.Block()
+				handle := b.Value(ssa.TypeRef)
+				b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Results: []ssa.Value{handle}})
+				at := state(b, entry, 0, ssa.Operand{Value: handle, Owned: tt.owned})
+				got := b.Value(ssa.TypeI32)
+				b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormResume, Function: 2}, Args: []ssa.Value{handle}, State: at, Results: []ssa.Value{got}})
+				b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
+
+				ib := instr.NewBuilder()
+				taken := ib.Label()
+				ib.Resume([]uint64{1}, taken)
+				ib.Bind(taken)
+				code, err := ib.Assemble()
+				require.NoError(t, err)
+				resume := instr.Instruction(instr.Marshal(code))
+				m := new(machine)
+				caller := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
+				// The handle is suspended: it passes nothing the body's param
+				// takes.
+				objects := transform.Objects{2: {Function: function(1, 0), Suspends: tt.suspends}}
+				assembly, err := compile.Lower(b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: objects, Tags: []*types.Tag{yield, other}}, Address: 1, Tier: jit.Baseline}, m)
+				require.NoError(t, err)
+				require.Len(t, m.sites, 1)
+				site := m.sites[0]
+				require.Empty(t, site.Arguments, "a suspended body takes no param by its convention")
+				require.Equal(t, uint64(0b10), site.Takes, "the prompt takes the tags of its clauses")
+				if !tt.pads {
+					require.Nil(t, site.Point)
+					require.Empty(t, assembly.Entries)
+					return
+				}
+				require.NotNil(t, site.Point)
+				require.NotNil(t, site.Point.Start, "the point pops and pushes back the call's prompt")
+				require.Equal(t, 2, site.Point.Start.Callee)
+				require.Equal(t, handle, site.Point.Start.Target)
+				require.True(t, site.Point.Owned, "the body root frame owns its function's reference")
+				require.Equal(t, []jit.Entry{{IP: resume.Width(), Offset: assembly.Entries[0].Offset, Callee: 2}}, assembly.Entries)
+			})
+		}
+	})
+
+	t.Run("enters no rewind entry past a point whose code reads a value the entry cannot reload", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
+		tests := []struct {
+			name   string
+			hidden bool
+			held   bool
+		}{
+			{name: "an SSA value outside the point's exit map", hidden: true},
+			{name: "a register the machine holds across the point", held: true},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				b := ssa.New("f")
+				entry := b.Block()
+				one, param := constant(b, entry, types.BoxI32(1)), constant(b, entry, types.BoxI32(2))
+				read := one
+				if tt.hidden {
+					read = b.Value(ssa.TypeI32)
+					b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{one, param}, Results: []ssa.Value{read}})
+				}
+				at := state(b, entry, 0, ssa.Operand{Value: param})
+				resumed, sum := b.Value(ssa.TypeI32), b.Value(ssa.TypeI32)
+				b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormSuspend}, Args: []ssa.Value{param}, State: at, Results: []ssa.Value{resumed}})
+				b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{read, resumed}, Results: []ssa.Value{sum}})
+				b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum}})
+
+				m := &machine{held: tt.held}
+				assembly, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 1, instr.MustNew(instr.SUSPEND, 0)), Module: transform.Module{Tags: []*types.Tag{yield}}, Address: 1, Tier: jit.Baseline}, m)
+				require.NoError(t, err)
+				require.Len(t, m.suspends, 1)
+				require.Empty(t, assembly.Entries)
+			})
+		}
+	})
+
+	t.Run("rejects a suspension native code cannot hand over", func(t *testing.T) {
+		wide := &types.Tag{Name: "wide", Type: &types.FunctionType{Params: []types.Type{types.TypeI64()}}}
+		narrow := &types.Tag{Name: "narrow", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		tests := []struct {
+			name    string
+			tag     *types.Tag
+			address int
+		}{
+			{name: "an i64 tag", tag: wide, address: 1},
+			{name: "a frame of another function", tag: narrow, address: 2},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				b := ssa.New("f")
+				entry := b.Block()
+				param := constant(b, entry, types.BoxI32(2))
+				at := state(b, entry, 0, ssa.Operand{Value: param})
+				b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormSuspend}, Args: []ssa.Value{param}, State: at})
+				b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
+
+				_, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.SUSPEND, 0)), Module: transform.Module{Tags: []*types.Tag{tt.tag}}, Address: tt.address, Tier: jit.Baseline}, new(machine))
+				require.ErrorIs(t, err, compile.ErrUnsupported)
+			})
+		}
 	})
 
 	t.Run("rejects a direct call of a function that captures", func(t *testing.T) {

@@ -26,32 +26,75 @@ type Module struct {
 	Types []types.Type
 	// Tags is the control tag pool, whose identity is the pointer.
 	Tags []*types.Tag
-	// Walker is where native code finds a built-in walker's state; the zero
-	// Walker knows none, so every walker step takes its slow path.
-	Walker Walker
+	// Continuation is where native code finds a continuation's state; the
+	// zero Continuation knows none, so every walker step takes its slow path
+	// and every RESUME of a fresh body falls back.
+	Continuation Continuation
 }
 
-// Walker is the interpreter's layout of a built-in walker, which only the
-// interpreter can take: Itab is the first word of its continuation's heap
-// value, Cursor the offset of the continuation's pointer to its cursor, State
-// that of its state byte, Family that of the cursor's family byte, Iterator
-// that of the cursor's types.MapIterator, Container that of the heap
-// reference of the array it walks, and Pos that of the next index of an array
-// walk. Fresh and Suspended are the state bytes a step starts from; a step
+// Continuation is the interpreter's layout of a continuation, which only the
+// interpreter can take: Itab is the first word of its heap value, Fn the
+// offset of its host body, nil for a guest one, Held that of the heap
+// reference its body depends on, Cursor that of its pointer to a built-in
+// walker's cursor, State that of its state byte, Family that of the cursor's
+// family byte, Iterator that of the cursor's types.MapIterator, Container that
+// of the heap reference of the array it walks, and Pos that of the next index
+// of an array walk. Tag is the offset of its latest suspension's tag pointer,
+// and Frames, Stack, and Prompts those of the slice headers of its suspended
+// image, whose frames Frame lays out and whose prompts Prompt does. Fresh, Suspended, Running, and Consumed
+// are its state bytes; a walker step starts from Fresh or Suspended and
 // leaves Suspended. Map and Array are the family bytes of a map and an array
 // walk.
-type Walker struct {
+type Continuation struct {
 	Itab      uintptr
+	Fn        uintptr
+	Held      uintptr
 	Cursor    uintptr
 	State     uintptr
 	Family    uintptr
 	Iterator  uintptr
 	Container uintptr
 	Pos       uintptr
+	Tag       uintptr
+	Frames    uintptr
+	Stack     uintptr
+	Prompts   uintptr
+	Frame     Frame
+	Prompt    Prompt
 	Fresh     uint8
 	Suspended uint8
+	Running   uint8
+	Consumed  uint8
 	Map       uint8
 	Array     uint8
+}
+
+// Frame is the interpreter's layout of one captured frame of a suspended
+// continuation: Size is its size, Addr and Ref the offsets of the function
+// and reference native code checks a frame against, and Release (a byte),
+// IP, and BP those of the scalar fields it writes.
+type Frame struct {
+	Size    uintptr
+	Addr    uintptr
+	Ref     uintptr
+	Release uintptr
+	IP      uintptr
+	BP      uintptr
+}
+
+// Prompt is the interpreter's layout of one inner prompt of a suspended
+// continuation's image: Size is its size, FP, SP, and Cont the offsets of the
+// scalar fields native code writes, Clause that of the pointer to its clause,
+// and Site the offset, in that clause, of the word naming the RESUME it was
+// decoded from, Function<<32 | IP past the RESUME, which native code checks
+// a prompt against.
+type Prompt struct {
+	Size   uintptr
+	FP     uintptr
+	SP     uintptr
+	Cont   uintptr
+	Clause uintptr
+	Site   uintptr
 }
 
 // Profile is the runtime feedback recorded for one function, keyed by
@@ -102,6 +145,12 @@ type Object struct {
 	I64 *types.I64
 	// String is the referenced string, when known.
 	String *types.String
+	// Suspends is the tags a call of the referenced function may suspend
+	// with, its own SUSPENDs' and its callees', bit t for the tag
+	// Deliverable gives bit t. MarkSuspends sets it; until then it is zero,
+	// which claims a call suspends nothing, so a Module MUST be marked
+	// before Translate reads it.
+	Suspends uint64
 }
 
 // translation is what one Translate call compiles: a root function and the
@@ -161,11 +210,10 @@ var (
 // newTranslation), and returns the addresses of those functions, root
 // first: the code depends on each one's profile.
 // It returns ErrEntry for a non-block entry and ErrUnsupported for code it
-// does not express: a continuation body, which suspends, a unit that does no
-// native work
-// before it falls back (idle), and a unit with a loop whose every iteration
-// falls back (cuts). Any other instruction it cannot translate ends its span
-// in a fallback exit.
+// does not express: a unit that does no native work before it falls back
+// (idle), and a unit with a loop whose every iteration falls back (cuts).
+// Any other instruction it cannot translate ends its span in a fallback
+// exit.
 func Translate(module Module, profiles Profiles, address int, function *types.Function, entry int) (*ssa.Function, []int, error) {
 	if function == nil || len(function.Code) == 0 {
 		return nil, nil, fmt.Errorf("%w: no code", ErrUnsupported)
@@ -173,9 +221,6 @@ func Translate(module Module, profiles Profiles, address int, function *types.Fu
 	blocks, err := analysis.Blocks(function)
 	if err != nil {
 		return nil, nil, err
-	}
-	if instr.Contains(function.Code, instr.SUSPEND) {
-		return nil, nil, fmt.Errorf("%w: continuation body", ErrUnsupported)
 	}
 	spans, at := split(function.Code, blocks)
 	root, ok := at[entry]
@@ -248,6 +293,101 @@ func Borrows(function *types.Function) []bool {
 	return borrows
 }
 
+// Deliverable reports the tag at index of tags and its bit, the lowest index
+// of the same tag, when native code delivers it: within the first 64 tags,
+// with every param and return of a kind a slot word unboxes to without a
+// guard (no i64).
+func Deliverable(tags []*types.Tag, index int) (*types.Tag, int, bool) {
+	if index < 0 || index >= len(tags) {
+		return nil, 0, false
+	}
+	tag := tags[index]
+	bit := slices.Index(tags, tag)
+	if bit >= 64 || tag.Type == nil {
+		return nil, 0, false
+	}
+	for _, list := range [...][]types.Type{tag.Type.Params, tag.Type.Returns} {
+		for _, t := range list {
+			if k, ok := typ(t.Kind()); !ok || k == ssa.TypeI64 {
+				return nil, 0, false
+			}
+		}
+	}
+	return tag, bit, true
+}
+
+// Takes returns the bits (Deliverable) of the tags the clauses of inst, a
+// RESUME or RESUME_THROW, take: a suspension with a tag outside them passes
+// the prompt on. A tag Deliverable refuses is never one a native suspension
+// searches for, so it has no bit.
+func Takes(tags []*types.Tag, inst instr.Instruction) uint64 {
+	operands := inst.Operands()
+	var mask uint64
+	for _, index := range operands[1 : 1+operands[0]] {
+		if _, bit, ok := Deliverable(tags, int(index)); ok {
+			mask |= 1 << bit
+		}
+	}
+	return mask
+}
+
+// MarkSuspends sets the Suspends of every function object of m by a fixed
+// point over its constant call graph: a function suspends the tag of each
+// SUSPEND in its code, all tags for a tag Deliverable refuses, every tag but
+// those a RESUME or RESUME_THROW of it takes, which its prompt passes on, all
+// tags for a CALL or RETURN_CALL of a callee other than a constant function,
+// and what its constant callees suspend. A function suspends only tags some SUSPEND of m
+// names.
+func MarkSuspends(m Module) {
+	own := map[int]uint64{}
+	callees := map[int][]int{}
+	var named uint64
+	for ref, o := range m.Objects {
+		if o.Function == nil {
+			continue
+		}
+		var mask uint64
+		var last instr.Instruction
+		instr.ForEach(o.Function.Code, func(_ int, inst instr.Instruction) bool {
+			switch inst.Opcode() {
+			case instr.SUSPEND:
+				bit := ^uint64(0)
+				if _, b, ok := Deliverable(m.Tags, int(inst.Operand(0))); ok {
+					bit = 1 << b
+				}
+				mask, named = mask|bit, named|bit
+			case instr.RESUME, instr.RESUME_THROW:
+				mask |= ^Takes(m.Tags, inst)
+			case instr.CALL, instr.RETURN_CALL:
+				if callee, ok := constant(m, last); ok {
+					callees[ref] = append(callees[ref], callee)
+				} else {
+					mask = ^uint64(0)
+				}
+			}
+			last = inst
+			return true
+		})
+		own[ref] = mask
+	}
+	for changed := true; changed; {
+		changed = false
+		for ref, mask := range own {
+			for _, callee := range callees[ref] {
+				mask |= own[callee]
+			}
+			if mask != own[ref] {
+				own[ref], changed = mask, true
+			}
+		}
+	}
+	for ref, mask := range own {
+		o := m.Objects[ref]
+		o.Suspends = mask & named
+		m.Objects[ref] = o
+	}
+}
+
 // Adopts returns the number of code's topmost popped operands whose
 // ownership it takes: every one when it enters a frame, the stored value
 // when it overwrites heap contents and yields nothing, the operand a cast
@@ -271,6 +411,19 @@ func (p Profiles) Of(address int) Profile {
 		return Profile{}
 	}
 	return *p[address]
+}
+
+// constant reports the function a CONST_GET inst pushes, by its address.
+func constant(m Module, inst instr.Instruction) (int, bool) {
+	if inst == nil || inst.Opcode() != instr.CONST_GET {
+		return 0, false
+	}
+	k := int(inst.Operand(0))
+	if k >= len(m.Constants) || m.Constants[k].Kind() != types.KindRef {
+		return 0, false
+	}
+	ref := m.Constants[k].Ref()
+	return ref, m.Objects[ref].Function != nil
 }
 
 // rotate prepends an empty block ahead of f's own block 0 when it has a
@@ -315,7 +468,7 @@ func newTranslation(m Module, root activation, spans []span, profiles Profiles) 
 	queue := reached.proofs
 	for q := 0; q < len(queue) && len(t.acts) < memberMax; q++ {
 		target := queue[q]
-		if _, known := t.acts.find(target.address); known || !t.admits(target.function) {
+		if _, known := t.acts.find(target.address); known || !t.admits(target.address, target.function) {
 			continue
 		}
 		blocks, err := analysis.Blocks(target.function)
@@ -339,13 +492,15 @@ func newTranslation(m Module, root activation, spans []span, profiles Profiles) 
 	return t, true
 }
 
-// admits reports whether target can share the root's frame: a plain function
-// (no captures, so no upvals, and no handlers, and not a continuation body,
-// which Translate declines) with code, and the root's parameters, slots and results,
-// so every slot-typed fact stays valid across the jump.
-func (t *translation) admits(target *types.Function) bool {
+// admits reports whether target, the function at address, can share the
+// root's frame: a plain function (no captures, so no upvals, and no
+// handlers, and one no call of which suspends, since a suspension would
+// capture the root's frame as target's) with code, and the root's
+// parameters, slots and results, so every slot-typed fact stays valid across
+// the jump.
+func (t *translation) admits(address int, target *types.Function) bool {
 	root := t.acts[0].function
-	return target.Typ != nil && len(target.Code) > 0 && len(target.Captures) == 0 && len(target.Handlers) == 0 && !instr.Contains(target.Code, instr.SUSPEND) &&
+	return target.Typ != nil && len(target.Code) > 0 && len(target.Captures) == 0 && len(target.Handlers) == 0 && t.module.Objects[address].Suspends == 0 &&
 		len(target.Typ.Params) == len(root.Typ.Params) &&
 		slices.EqualFunc(target.Declared(), t.acts[0].slots, types.Type.Equals) &&
 		slices.EqualFunc(target.Typ.Returns, root.Typ.Returns, types.Type.Equals)
@@ -578,9 +733,9 @@ func (t *translation) land(b *ssa.Builder, w *walker, r reach, id int, ids []int
 }
 
 // idle reports whether f does no native work before it leaves, and leaves only
-// by fallbacks: no path returns, completes, calls, or takes a back edge, which
-// are the work units a ledger credits, so nothing could pay for its exits. A
-// deopt exit keeps f: the feedback it records lets a recompile run further.
+// by fallbacks: no path returns, completes, calls or suspends, or takes a
+// back edge, which are the work units a ledger credits, so nothing could pay
+// for its exits. A deopt exit keeps f: the feedback it records lets a recompile run further.
 func idle(f *ssa.Function) bool {
 	order := graph.Order(f)
 	at := make([]int, f.Len())

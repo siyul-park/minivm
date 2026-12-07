@@ -1,6 +1,7 @@
 package interp
 
 import (
+	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/types"
 )
 
@@ -58,11 +59,15 @@ type prompt struct {
 }
 
 // clause is the tag-to-offset table of one RESUME. width is the instruction's
-// bytes and each offset is relative to its end.
+// bytes and each offset is relative to its end. site names that RESUME,
+// addr<<32 | the ip past it, in a clause native code captured
+// (engine.prepare), and is zero in a threaded one: native code reuses a
+// prompt's clause only under the same site.
 type clause struct {
 	tags    []int
 	offsets []int
 	width   int
+	site    int
 }
 
 // family is the kind of container a walker reads and the value it delivers.
@@ -163,11 +168,32 @@ func (c *Continuation) consume(heap *types.Heap) {
 	}
 }
 
+// move moves c's image, with the reference its body holds, to next, and
+// leaves c consumed to its other holders.
+func (c *Continuation) move(next *Continuation) {
+	*next = Continuation{Typ: c.Typ, Fn: c.Fn, held: c.held, tag: c.tag, cursor: c.cursor, frames: c.frames, stack: c.stack, prompts: c.prompts, state: c.state}
+	c.frames, c.stack, c.prompts, c.held, c.state = nil, nil, nil, 0, consumed
+}
+
 // steps reports whether c, whose handle is addr, is a built-in walker that
 // steps in place (Interpreter.advance): not running or consumed, with no
 // reference but its resumer's, and not over a live host array.
 func (c *Continuation) steps(heap *types.Heap, addr int) bool {
 	return c.cursor != nil && !c.cursor.host && (c.state == fresh || c.state == suspended) && heap.Count(addr) == 1
+}
+
+// newClause decodes the clause of the RESUME or RESUME_THROW at ip of code.
+func newClause(code []byte, ip int) *clause {
+	inst := instr.Instruction(code[ip:])
+	operands := inst.Operands()
+	cl := &clause{width: inst.Width()}
+	for _, tag := range operands[1 : 1+operands[0]] {
+		cl.tags = append(cl.tags, int(tag))
+	}
+	for _, target := range instr.Targets(code, ip) {
+		cl.offsets = append(cl.offsets, target-ip-cl.width)
+	}
+	return cl
 }
 
 // find returns the clause of tag, or -1.

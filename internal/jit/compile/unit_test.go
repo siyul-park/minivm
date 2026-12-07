@@ -56,6 +56,12 @@ func (stub) Results(*asm.Assembler, []asm.VReg) { panic("unused") }
 
 func (stub) Call(*asm.Assembler, compile.Call, compile.Site) bool { panic("unused") }
 
+func (stub) Suspend(*asm.Assembler, compile.Suspend, compile.Site) { panic("unused") }
+
+func (stub) Pad(*asm.Assembler, compile.Point, compile.Site) { panic("unused") }
+
+func (stub) Rewind(*asm.Assembler, compile.Point, compile.Site) { panic("unused") }
+
 func (stub) Move(*asm.Assembler, asm.VReg, asm.VReg) { panic("unused") }
 
 func (stub) Const(*asm.Assembler, asm.VReg, uint64) { panic("unused") }
@@ -592,7 +598,7 @@ func run(t *testing.T, u compile.Unit, stack []types.Boxed, callees ...compile.U
 	ctx.Top = ctx.FB + uintptr(len(stack))*unsafe.Sizeof(stack[0])
 	ctx.SetEdge(len(ctx.Records))
 	ctx.Budget = 1 << 20
-	ctx.Natives = cache.Natives()
+	ctx.Natives = uintptr(cache.Natives())
 	ctx.RC = address(t, rc)
 	ctx.Entries = address(t, entries)
 

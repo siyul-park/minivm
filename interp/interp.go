@@ -1751,11 +1751,15 @@ func (i *Interpreter) advance(c *Continuation, addr int, dst []types.Boxed) ([]t
 }
 
 // start enters the callee of a fresh guest continuation with the n values at
-// base as its arguments.
+// base as its arguments. The engine counts the callee, which no CALL hook
+// counts, toward its native code, which a native RESUME starts.
 func (i *Interpreter) start(c *Continuation, cl *clause, addr, base, n, width int) {
 	code, upvals := c.held, []types.Boxed(nil)
 	if closure, ok := i.heap.At(c.held).(*types.Closure); ok {
 		code, upvals = int(closure.Fn), closure.Upvals
+	}
+	if i.jit != nil && i.jit.policy.live() {
+		i.jit.policy.cold(i, code)
 	}
 	locals := len(i.zeros[code])
 	switch {
@@ -1889,24 +1893,24 @@ func (i *Interpreter) suspend(tag *types.Tag, width int) {
 	if i.sp < n {
 		panic(ErrStackUnderflow)
 	}
-	k, at := len(i.prompts)-1, 0
-	for ; k >= 0; k-- {
-		p := &i.prompts[k]
-		if p.fp < i.floor {
-			// A host call stands on a synthetic frame; a native activation's
-			// stand-in runs its function.
-			if i.frames[i.floor-1].addr != synthetic {
-				panic(escape{err: ErrUnhandledTag, retry: func() { i.suspend(tag, width) }})
-			}
-			k = -1
+	k, at := len(i.prompts)-1, -1
+	for ; k >= 0 && i.prompts[k].fp >= i.floor; k-- {
+		cl := i.prompts[k].clause
+		if cl == nil {
+			at = 0
 			break
 		}
-		if p.clause == nil {
+		if at = cl.find(i, tag); at >= 0 {
 			break
 		}
-		if at = p.clause.find(i, tag); at >= 0 {
-			break
+	}
+	if at < 0 {
+		// A host call stands on a synthetic frame; a native activation's
+		// stand-in runs its function, whose run may hold prompts of its own.
+		if i.floor > 0 && i.frames[i.floor-1].addr != synthetic {
+			panic(escape{err: ErrUnhandledTag, retry: func() { i.suspend(tag, width) }})
 		}
+		k = -1
 	}
 	var (
 		err  error
@@ -1958,8 +1962,7 @@ func (i *Interpreter) suspend(tag *types.Tag, width int) {
 
 	c.state, c.tag = suspended, tag
 	if next != nil {
-		*next = Continuation{Typ: c.Typ, Fn: c.Fn, held: c.held, tag: tag, cursor: c.cursor, frames: c.frames, stack: c.stack, prompts: c.prompts, state: suspended}
-		c.frames, c.stack, c.prompts, c.held, c.state = nil, nil, nil, 0, consumed
+		c.move(next)
 		i.heap.Dec(p.cont)
 	}
 	i.stack[i.sp] = types.BoxRef(ref)
@@ -2281,7 +2284,7 @@ func (i *Interpreter) trace() []types.Frame {
 // suspended native activation leaves stale reads its call site.
 func (i *Interpreter) apparent(slot int) types.Frame {
 	if i.jit != nil {
-		if f, ok := i.jit.suspended(slot); ok {
+		if f, ok := i.jit.suspended(i, slot); ok {
 			return f
 		}
 	}

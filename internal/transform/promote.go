@@ -286,9 +286,11 @@ store:
 				}
 				casts[index] = t
 			case ssa.OpCall:
-				callee := len(operation.Args) - 1
-				if index, ok := loads[operation.Args[callee]]; ok {
-					misused[index] = true
+				args := passed(operation)
+				if len(args) < len(operation.Args) {
+					if index, ok := loads[operation.Args[len(args)]]; ok {
+						misused[index] = true
+					}
 				}
 				state := chain.states[operation.State]
 				var stack []ssa.Operand
@@ -296,7 +298,7 @@ store:
 					stack = state.Frames[entry(state)].Stack
 				}
 				below := len(stack) - len(operation.Args)
-				for j, arg := range operation.Args[:callee] {
+				for j, arg := range args {
 					index, ok := loads[arg]
 					if ok && (below < 0 || stack[below+j].Value != arg || slices.Index(operation.Args, arg) != j) {
 						misused[index] = true
@@ -530,7 +532,7 @@ func build(function *ssa.Function, chain *chains, slots map[int]slot, indexes []
 					break
 				}
 				key := original.Results[0]
-				for j, arg := range call.Args[:len(call.Args)-1] {
+				for j, arg := range passed(call) {
 					if !loaded[arg] {
 						continue
 					}
@@ -554,7 +556,7 @@ func build(function *ssa.Function, chain *chains, slots map[int]slot, indexes []
 					stack[below+j] = ssa.Operand{Value: box, Owned: true}
 				}
 			case operation.Op == ssa.OpCall:
-				for j, arg := range original.Args[:len(original.Args)-1] {
+				for j, arg := range passed(original) {
 					if box, ok := boxes[original.State][arg]; ok {
 						operation.Args[j] = box
 					}
@@ -678,4 +680,13 @@ func entry(operation ssa.Operation) int {
 		}
 	}
 	return -1
+}
+
+// passed is the arguments call passes: every one but the callee, which a
+// suspension has none of.
+func passed(call ssa.Operation) []ssa.Value {
+	if call.Shape.Form == ssa.FormSuspend {
+		return call.Args
+	}
+	return call.Args[:len(call.Args)-1]
 }

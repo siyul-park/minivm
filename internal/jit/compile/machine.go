@@ -40,7 +40,7 @@ type Machine interface {
 	// Budget counts one loop iteration down and branches to safepoint when
 	// the budget is spent.
 	Budget(a *asm.Assembler, safepoint asm.Label)
-	// Exit stores words, at most jit.Convention, to Context.Results in order,
+	// Exit stores words, at most jit.Staged, to Context.Results in order,
 	// and leaves native code through exit id of kind k; uses must stay live
 	// up to it. Control continues after Exit when the interpreter resumes.
 	// It saves every register the function's Layout can hold live.
@@ -51,6 +51,13 @@ type Machine interface {
 	Results(a *asm.Assembler, regs []asm.VReg)
 	// Call emits call site c and reports false when the target cannot.
 	Call(a *asm.Assembler, c Call, s Site) bool
+	// Suspend emits the SUSPEND c describes, binding c.Point.Return where
+	// the function continues once resumed.
+	Suspend(a *asm.Assembler, c Suspend, s Site)
+	// Pad emits the unwind pad of p, a call's Point, at p.Pad.
+	Pad(a *asm.Assembler, p Point, s Site)
+	// Rewind emits the rewind entry of p at p.Entry.
+	Rewind(a *asm.Assembler, p Point, s Site)
 	// Move copies one virtual register to another.
 	Move(a *asm.Assembler, dst, src asm.VReg)
 	// Const loads word into dst, by dst's register bank. Reg calls it at
@@ -96,8 +103,8 @@ type Site interface {
 	Const(v ssa.Value) (uint64, bool)
 	// Object reports what the module knows of the constant reference v.
 	Object(v ssa.Value) (transform.Object, bool)
-	// Walker returns the module's layout of a built-in walker.
-	Walker() transform.Walker
+	// Continuation returns the module's layout of a continuation.
+	Continuation() transform.Continuation
 	// Fuse reports whether v's only use is the condition of the TermBrIf
 	// right after its operation, so the machine may leave v in condition
 	// flags instead of a register.
@@ -120,6 +127,11 @@ type Site interface {
 	// wide i64 to heap-box, and the label the machine binds where native
 	// code resumes with the boxed ref in the same register as word.
 	Box(word asm.VReg) (exit, resume asm.Label)
+	// Prepare returns the label of an ExitSuspend exit that hands the
+	// interpreter cont, the handle of the continuation a native suspension
+	// (jit.Unwind) writes the image of, and the label the machine binds where
+	// native code resumes.
+	Prepare(cont asm.VReg) (exit, resume asm.Label)
 }
 
 // Call describes a CALL: one to a statically resolved callee, or, when
@@ -142,8 +154,9 @@ type Call struct {
 	Exit int
 	Live []asm.VReg
 	// Stub is the ExitCall stub the call takes when the callee is not native,
-	// the activation is too deep, or the frame does not fit. The interpreter
-	// runs the call itself, and native code resumes at Join.
+	// the activation is too deep, or the frame does not fit, or a Start
+	// call's ExitResume stub. The interpreter runs the call itself, and
+	// native code resumes at Join.
 	Stub asm.Label
 	// Safepoint is taken when the call spends the last budget unit.
 	Safepoint asm.Label
@@ -154,7 +167,8 @@ type Call struct {
 	Return asm.Label
 	// Join is where Stub resumes: past the callee's release, where slot
 	// results are read, or past the moves of register results, which Stub
-	// loads itself.
+	// loads itself. A Start or Generic call reads each Clause's values from
+	// slots there too.
 	Join asm.Label
 	// Owned reports whether the call's state owns Target's reference, so
 	// the call releases it once the callee returns.
@@ -176,10 +190,111 @@ type Call struct {
 	// captures: the call writes the closure's upvals base to
 	// Context.Upvals.
 	Upvals bool
+	// Start reports a RESUME of a continuation: Target is the
+	// continuation's handle, Callee the plain function its body runs, and Args
+	// the values the RESUME passes. The call deopts unless the handle is a
+	// guest continuation over Callee, fresh or, when Tags is nonzero,
+	// suspended. A fresh one is marked running and its reference to Callee
+	// moves into the callee frame before the branch to Callee. A suspended one
+	// whose image has no prompt and a rewind entry (Context.Resumes) for each
+	// frame, the first of Callee, has the image's slots copied in under Args
+	// and is marked running before the branch to the first frame's entry; any
+	// other takes Stub, before any write, where the interpreter serves the
+	// RESUME. Once the callee returns, the call marks the continuation consumed
+	// and releases the frame's reference to Callee and, as Owned, the handle.
+	Start bool
+	// Tags is the tags the prompt of a Start call delivers, bit t for the
+	// module's tag t (ssa.Operation.Const), and Takes the tags its clauses
+	// take (transform.Takes): a nonzero Tags or a Point pushes a jit.Prompt
+	// for the callee and pops it once the callee returns or suspends to it
+	// or past it.
+	Tags, Takes uint64
+	// Clauses are the values a suspension to the prompt with each delivered
+	// tag, in bit order, hands back in the callee frame's slots: the tag's
+	// params, then the handle. Selector is the index of the clause the
+	// callee suspended to, len(Clauses) when it returned; a value of a path
+	// not taken is zero, except past Join, where every value reads its
+	// slot.
+	Clauses  []Clause
+	Selector ssa.Value
 	// Generic reports that the callee is unknown: the call stores its
 	// arguments and always takes Stub, which serves it and resumes at Join,
-	// where results are read from slots. Safepoint and Resume are unset.
+	// where results are read from slots. Safepoint and Resume are unset. A
+	// Generic call with Clauses is a RESUME the interpreter serves:
+	// Target is the handle, and Stub loads Selector.
 	Generic bool
+	// Point is the call's Point when a native suspension may unwind through
+	// it: the return address carries a marker naming Point.Pad. Nil
+	// otherwise.
+	Point *Point
+}
+
+// Clause is the values a suspension with Tag, a *types.Tag, hands a Start
+// call.
+type Clause struct {
+	Tag    uintptr
+	Values []ssa.Value
+}
+
+// Suspend describes a SUSPEND of a plain function, which suspends with Tag,
+// a *types.Tag of bit Bit, handing its params Params, the topmost operands,
+// to the innermost jit.Prompt when that prompt takes Bit, every activation
+// between them was entered through a call that carries a marker, and the
+// prompt's handle has one reference. It then flushes its Point's values to
+// their slots, the params above them, writes its frame of the image, the
+// last one, and unwinds: at the prompt's body root it finishes the image, a
+// suspended continuation of its copied slots and its frames, and delivers
+// the params and the handle at the root's frame base to the resumer, which
+// takes the clause; above it, it leaves for the caller's unwind pad. When
+// the image lacks frame or stack capacity, its tag is not Tag, or its frame
+// names another function, it first takes Prepare's exit, which always
+// resumes it to check again.
+// Any other case takes Fallback, before any write.
+type Suspend struct {
+	Tag      uintptr
+	Bit      int
+	Params   []ssa.Value
+	Point    Point
+	Fallback asm.Label
+}
+
+// Point is where an activation leaves for a native suspension and is
+// re-entered by a resumption: a call that may suspend, or a SUSPEND.
+// Function is the activation's function, IP the bytecode offset its image
+// frame resumes at, past the instruction, Slots its slot count, and Base
+// the slot its callee's frame starts at, or, at a SUSPEND, the values a
+// resumption delivers. Stack and Locals are the point's exit map values: the
+// operands below the instruction's own, every reference among them owned,
+// and the locals native code holds, which an unwind writes to their slots,
+// boxed, and a rewind loads back. Consts are the other
+// constants the code past the point reads, and Params the function's
+// register-convention parameters (Arguments) still equal to their slots, a
+// zero register when stale: a rewind reloads both. Results are a SUSPEND's
+// delivered values, nil at a call. A call's callee frame takes Owned as its
+// reference's release, and its parameters Lent (jit.Exit.Lent) are retained
+// by an unwind and released by a rewind. Return is where the activation
+// continues past the point, Pad where an unwind through a call enters the
+// activation, and Entry the rewind entry. Start is the Start call the point
+// is at, nil elsewhere: its pad pops the call's prompt into the image's
+// inner prompts, and its rewind entry pushes it back, reloading the call's
+// Target from it.
+type Point struct {
+	Function  int
+	IP        int
+	Slots     int
+	Base      int
+	Stack     []ssa.Operand
+	Locals    []ssa.Local
+	Consts    []ssa.Value
+	Params    []asm.VReg
+	Arguments []types.Kind
+	Results   []ssa.Value
+	Owned     bool
+	Lent      []int
+	Return    asm.Label
+	Pad       asm.Label
+	Entry     asm.Label
+	Start     *Call
 }
 
 var (

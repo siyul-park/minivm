@@ -2,6 +2,7 @@
 package arm64
 
 import (
+	"math/bits"
 	"slices"
 
 	"github.com/siyul-park/minivm/internal/asm"
@@ -9,6 +10,7 @@ import (
 	"github.com/siyul-park/minivm/internal/jit"
 	"github.com/siyul-park/minivm/internal/jit/compile"
 	"github.com/siyul-park/minivm/internal/ssa"
+	"github.com/siyul-park/minivm/internal/transform"
 	"github.com/siyul-park/minivm/types"
 )
 
@@ -49,6 +51,14 @@ type Machine struct {
 	// under cond, for the TermBrIf right after it.
 	flag ssa.Value
 	cond uint8
+	// unwind and completion are the blocks Epilogue emits once a SUSPEND or
+	// a pad made their labels (unwinds, completes): the activation's epilogue
+	// without its return, leaving for its caller's pad, and the image's
+	// completion at the body root. layout is the continuation layout they
+	// write.
+	unwind, completion asm.Label
+	unwinds, completes bool
+	layout             transform.Continuation
 }
 
 // bound is an index register proven within the slice an OpArrayBound names.
@@ -139,15 +149,7 @@ func (m *Machine) Prologue(a *asm.Assembler, address int, count bool, l compile.
 
 	*m = Machine{kinds: l.Kinds, temp: -1, end: a.Label(), entry: a.Label(), guards: map[ssa.Value]ssa.Shape{}, slices: map[ssa.Value][2]asm.VReg{}, bounds: map[ssa.Value]bound{}, registers: l.Registers, borrows: l.Borrows, ints: l.Ints}
 	a.Bind(m.entry)
-	a.Emit(
-		target.ADDI(target.X16, target.SP, 0),
-		target.SUBI(target.SP, target.SP, 16),
-		target.STR(target.LR, target.SP, 8),
-		asm.Instruction{Op: uint16(target.OpSUBI), Dst: asm.Physical(target.SP), Src1: asm.Physical(target.SP), Src2: asm.Slots()},
-		target.STP(target.X25, target.X16, target.X27, int16(jit.RecordFB)),
-		target.STR(target.LR, target.X27, int16(jit.RecordPC)),
-		target.ADDI(target.X27, target.X27, uint16(jit.SizeofRecord)),
-	)
+	push(a)
 	if count {
 		a.Emit(target.LDR(target.X16, Ctx, int16(jit.OffsetEntries)))
 		off := int16(8 * address)
@@ -191,16 +193,27 @@ func (m *Machine) Prologue(a *asm.Assembler, address int, count bool, l compile.
 }
 
 // Epilogue ends a function: every return branches here to pop the record
-// and the frame.
+// and the frame. Before it go the unwind and completion blocks a native
+// suspension branched to.
 func (m *Machine) Epilogue(a *asm.Assembler) {
+	if m.unwinds {
+		a.Bind(m.unwind)
+		pop(a)
+		a.Emit(
+			target.LDR(target.W16, target.LR, 0),
+			target.LSRI(target.X16, target.X16, 5),
+			target.ANDI(target.X16, target.X16, 0xFFFF),
+			target.LSLI(target.X16, target.X16, 2),
+			target.ADD(target.X16, target.LR, target.X16),
+			target.BR(target.X16),
+		)
+	}
+	if m.completes {
+		m.complete(a)
+	}
 	a.Bind(m.end)
-	a.Emit(
-		target.SUBI(target.X27, target.X27, uint16(jit.SizeofRecord)),
-		asm.Instruction{Op: uint16(target.OpADDI), Dst: asm.Physical(target.SP), Src1: asm.Physical(target.SP), Src2: asm.Slots()},
-		target.LDR(target.LR, target.SP, 8),
-		target.ADDI(target.SP, target.SP, 16),
-		target.RET(),
-	)
+	pop(a)
+	a.Emit(target.RET())
 }
 
 // Enter emits the Go entry stub after the epilogue so native-to-native calls
@@ -486,11 +499,8 @@ func (m *Machine) Call(a *asm.Assembler, c compile.Call, s compile.Site) bool {
 		return true
 	}
 	var code asm.VReg
-	if !c.Self {
-		code = m.vreg()
-		a.Emit(target.LDR(code, Ctx, int16(jit.OffsetNatives)))
-		a.Emit(target.LDI(target.X16, uint64(c.Callee))...)
-		a.Emit(target.LDRR(code, code, target.X16), target.CBZLabel(code, c.Stub))
+	if !c.Self && !c.Start {
+		code = m.native(a, c)
 	}
 	a.Emit(
 		target.ADDI(target.X16, target.X25, uint16(8*(c.Base+c.Size))),
@@ -503,6 +513,9 @@ func (m *Machine) Call(a *asm.Assembler, c compile.Call, s compile.Site) bool {
 	)
 	a.Emit(target.SUBSI(target.X24, target.X24, 1), target.BCondLabel(target.OpBLE, c.Safepoint))
 	a.Bind(c.Resume)
+	if c.Start {
+		code = m.start(a, c, s)
+	}
 	if c.Upvals {
 		upvals := m.container(a, s.Reg(c.Target))
 		a.Emit(
@@ -531,6 +544,9 @@ func (m *Machine) Call(a *asm.Assembler, c compile.Call, s compile.Site) bool {
 		a.Emit(target.BLR(code))
 	}
 	a.Bind(c.Return)
+	if c.Point != nil {
+		a.Emit(target.MARK(c.Point.Pad))
+	}
 
 	for i := range c.Registers {
 		a.Emit(target.DEF(register(i)))
@@ -539,6 +555,10 @@ func (m *Machine) Call(a *asm.Assembler, c compile.Call, s compile.Site) bool {
 		a.Emit(target.USE(u))
 	}
 	a.Emit(target.SUBI(target.X25, target.X25, uint16(8*c.Base)))
+	if c.Start {
+		m.finish(a, c, s)
+		return true
+	}
 	if c.Owned {
 		m.release(a, s.Reg(c.Target), s)
 	}
@@ -575,6 +595,811 @@ func (m *Machine) Const(a *asm.Assembler, dst asm.VReg, word uint64) {
 	}
 	a.Emit(target.LDI(target.X16, word)...)
 	a.Emit(target.FMOV(dst, target.X16))
+}
+
+// Suspend emits c as compile.Suspend describes: the search and checks
+// first, then the image Interpreter.suspend writes, scalar by scalar. At the
+// prompt's body root, the common case, the image's sizes are static; deeper,
+// the activations between unwind through their callers' pads, and the
+// prompts the search skipped become the image's inner prompts. Its stores
+// reach past the operands below the SUSPEND to its values and the handle,
+// slots the call checked against Context.Top only for the function's own,
+// so a suspension they would overrun falls back before any of them.
+func (m *Machine) Suspend(a *asm.Assembler, c compile.Suspend, s compile.Site) {
+	m.layout = s.Continuation()
+	layout, p := m.layout, c.Point
+	size, n := p.Base, len(c.Params)
+	retry, search, skip, deep, ready := a.Label(), a.Label(), a.Label(), a.Label(), a.Label()
+	a.Emit(target.LDI(target.X16, uint64(8*max(size+n, n+1)))...)
+	a.Emit(
+		target.ADD(target.X16, target.X25, target.X16),
+		target.LDR(target.X17, Ctx, int16(jit.OffsetTop)),
+		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBHI, c.Fallback),
+	)
+	a.Bind(retry)
+	prompt, next, handle := m.vreg(), m.vreg(), m.vreg()
+	a.Emit(target.LDR(prompt, Ctx, int16(jit.OffsetPrompt)))
+	a.Bind(search)
+	a.Emit(
+		target.SUBI(prompt, prompt, uint16(jit.SizeofPrompt)),
+		target.LDR(target.X16, prompt, int16(jit.PromptTags)),
+		target.TSTI(target.X16, 1<<c.Bit),
+		target.BCondLabel(target.OpBEQ, skip),
+		target.LDR(next, prompt, int16(jit.PromptNext)),
+		target.LDR(handle, prompt, int16(jit.PromptCont)),
+	)
+	m.count(a, handle, c.Fallback, false)
+	cont := m.container(a, handle)
+	prepare, resume := s.Prepare(handle)
+	a.Emit(
+		target.CMP(next, target.X27), target.BCondLabel(target.OpBNE, deep),
+		target.CMPI(target.X17, 1), target.BCondLabel(target.OpBNE, ready),
+	)
+
+	a.Emit(target.LDR(target.X16, cont, int16(layout.Tag)))
+	expect(a, uint64(c.Tag), ready)
+	a.Emit(
+		target.LDR(target.X16, cont, int16(layout.Frames+jit.OffsetSliceCap)),
+		target.CBZLabel(target.X16, ready),
+	)
+	frames := m.vreg()
+	a.Emit(target.LDR(frames, cont, int16(layout.Frames)))
+	m.owner(a, frames, p.Function, ready)
+	a.Emit(target.LDR(target.X16, cont, int16(layout.Stack+jit.OffsetSliceCap)))
+	a.Emit(target.LDI(target.X17, uint64(size))...)
+	a.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBCC, ready))
+	m.flush(a, p, s)
+	data := m.vreg()
+	a.Emit(target.LDR(data, cont, int16(layout.Stack)))
+	for j := range size {
+		a.Emit(target.LDR(target.X16, target.X25, int16(8*j)), target.STR(target.X16, data, int16(8*j)))
+	}
+	for _, field := range []struct {
+		base   asm.Reg
+		offset uintptr
+		word   uint64
+	}{
+		{cont, layout.Stack + jit.OffsetSliceLen, uint64(size)},
+		{frames, layout.Frame.IP, uint64(p.IP)},
+		{frames, layout.Frame.BP, 0},
+		{cont, layout.Frames + jit.OffsetSliceLen, 1},
+	} {
+		a.Emit(target.LDI(target.X16, field.word)...)
+		a.Emit(target.STR(target.X16, field.base, int16(field.offset)))
+	}
+	a.Emit(target.MOVZ(target.X16, 1, 0), target.STRB(target.X16, frames, int16(layout.Frame.Release)))
+	a.Emit(target.LDI(target.X16, uint64(layout.Suspended))...)
+	a.Emit(target.STRB(target.X16, cont, int16(layout.State)))
+	for j, v := range c.Params {
+		a.Emit(target.STR(box(a, s, v), target.X25, int16(8*j)))
+	}
+	a.Emit(target.STR(handle, target.X25, int16(8*n)))
+	for j := n + 1; j < size+n; j++ {
+		a.Emit(target.STR(target.XZR, target.X25, int16(8*j)))
+	}
+	a.Emit(target.SUBI(target.X24, target.X24, 1), target.BLabel(m.end))
+
+	a.Bind(ready)
+	a.Emit(
+		target.STR(prompt, Ctx, int16(jit.OffsetUnwind+jit.UnwindPrompt)),
+		target.MOVZ(target.X16, 1, 0), target.STR(target.X16, Ctx, int16(jit.OffsetUnwind+jit.UnwindFrames)),
+		target.STR(target.XZR, Ctx, int16(jit.OffsetUnwind+jit.UnwindPrompts)),
+	)
+	m.limit(a, size)
+	a.Emit(target.BLabel(prepare))
+
+	a.Bind(deep)
+	a.Emit(
+		target.CMP(next, target.X27), target.BCondLabel(target.OpBHI, c.Fallback),
+		target.STR(prompt, Ctx, int16(jit.OffsetUnwind+jit.UnwindPrompt)),
+		target.LDR(target.X16, Ctx, int16(jit.OffsetPrompt)),
+		target.SUB(target.X16, target.X16, prompt),
+		target.LSRI(target.X16, target.X16, uint8(bits.TrailingZeros64(uint64(jit.SizeofPrompt)))),
+		target.SUBI(target.X16, target.X16, 1),
+		target.STR(target.X16, Ctx, int16(jit.OffsetUnwind+jit.UnwindPrompts)),
+	)
+	walk, walked := a.Label(), a.Label()
+	at := m.vreg()
+	a.Emit(target.MOV(at, next))
+	a.Bind(walk)
+	a.Emit(
+		target.CMP(at, target.X27), target.BCondLabel(target.OpBEQ, walked),
+		target.LDR(target.X16, at, int16(jit.RecordPC)),
+		target.LDR(target.W16, target.X16, 0),
+	)
+	a.Emit(target.LDI(target.X17, target.MarkMask)...)
+	a.Emit(target.AND(target.X16, target.X16, target.X17))
+	expect(a, target.MarkBits, c.Fallback)
+	a.Emit(target.ADDI(at, at, uint16(jit.SizeofRecord)), target.BLabel(walk))
+	a.Bind(walked)
+	j := m.depth(a, next)
+	a.Emit(
+		target.ADDI(target.X16, j, 1),
+		target.STR(target.X16, Ctx, int16(jit.OffsetUnwind+jit.UnwindFrames)),
+	)
+	m.limit(a, size)
+	m.count(a, handle, c.Fallback, false)
+	a.Emit(target.CMPI(target.X17, 1), target.BCondLabel(target.OpBNE, prepare))
+	a.Emit(target.LDR(target.X16, cont, int16(layout.Tag)))
+	expect(a, uint64(c.Tag), prepare)
+	a.Emit(
+		target.LDR(target.X16, cont, int16(layout.Frames+jit.OffsetSliceCap)),
+		target.CMP(target.X16, j), target.BCondLabel(target.OpBLS, prepare),
+		target.LDR(target.X16, cont, int16(layout.Prompts+jit.OffsetSliceCap)),
+		target.LDR(target.X17, Ctx, int16(jit.OffsetUnwind+jit.UnwindPrompts)),
+		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBCC, prepare),
+	)
+	frame := m.frame(a, cont, j)
+	m.owner(a, frame, p.Function, prepare)
+	root := m.root(a, next)
+	a.Emit(
+		target.LDR(target.X16, Ctx, int16(jit.OffsetUnwind+jit.UnwindEnd)),
+		target.SUB(target.X16, target.X16, root),
+		target.LSRI(target.X16, target.X16, 3),
+		target.LDR(target.X17, cont, int16(layout.Stack+jit.OffsetSliceCap)),
+		target.CMP(target.X17, target.X16), target.BCondLabel(target.OpBCC, prepare),
+	)
+	m.flush(a, p, s)
+	for j, v := range c.Params {
+		a.Emit(target.STR(box(a, s, v), target.X25, int16(8*(size+j))))
+	}
+	m.place(a, frame, root, p.IP)
+	if !m.unwinds {
+		m.unwind, m.unwinds = a.Label(), true
+	}
+	a.Emit(target.LDI(target.X16, uint64(n))...)
+	a.Emit(
+		target.STR(target.X16, Ctx, int16(jit.OffsetUnwind+jit.UnwindParams)),
+		target.BLabel(m.unwind),
+	)
+	a.Bind(skip)
+	a.Emit(
+		target.LDR(target.X16, prompt, int16(jit.PromptTakes)),
+		target.TSTI(target.X16, 1<<c.Bit),
+		target.BCondLabel(target.OpBNE, c.Fallback),
+		target.BLabel(search),
+	)
+	a.Bind(resume)
+	a.Emit(target.BLabel(retry))
+	a.Bind(p.Return)
+}
+
+// Pad emits the unwind pad of p, a call's Point: entered from the callee's
+// unwind with X25 at the callee frame, it flushes p's values to their slots,
+// retains each parameter the callee borrowed of a lent value, writes this
+// activation's frame of the image and the callee frame's release, at a
+// Start call pops the call's prompt into the image's inner prompts, and
+// unwinds on: at the body root it finishes the image, else it leaves for
+// its own caller's pad. A frame of another function, or an inner prompt
+// whose clause is another RESUME's, takes the prepare exit first.
+func (m *Machine) Pad(a *asm.Assembler, p compile.Point, s compile.Site) {
+	m.layout = s.Continuation()
+	a.Bind(p.Pad)
+	a.Emit(target.SUBI(target.X25, target.X25, uint16(8*p.Base)))
+	m.flush(a, p, s)
+	for _, q := range p.Lent {
+		lent := m.vreg()
+		a.Emit(target.LDR(lent, target.X25, int16(8*(p.Base+q))))
+		m.retain(a, lent)
+	}
+	prompt, next, handle := m.vreg(), m.vreg(), m.vreg()
+	a.Emit(
+		target.LDR(prompt, Ctx, int16(jit.OffsetUnwind+jit.UnwindPrompt)),
+		target.LDR(next, prompt, int16(jit.PromptNext)),
+		target.LDR(handle, prompt, int16(jit.PromptCont)),
+	)
+	check := a.Label()
+	a.Bind(check)
+	cont := m.container(a, handle)
+	prepare, resume := s.Prepare(handle)
+	j := m.depth(a, next)
+	frame := m.frame(a, cont, j)
+	m.owner(a, frame, p.Function, prepare)
+	var inner, slot asm.VReg
+	if p.Start != nil {
+		inner, slot = m.inner(a, cont, prepare, p)
+	}
+	root := m.root(a, next)
+	m.place(a, frame, root, p.IP)
+	if p.Start != nil {
+		pl := m.layout.Prompt
+		a.Emit(target.ADDI(target.X16, j, 1), target.STR(target.X16, slot, int16(pl.FP)))
+		a.Emit(target.LDI(target.X16, uint64(8*p.Base))...)
+		a.Emit(
+			target.ADD(target.X16, target.X25, target.X16),
+			target.SUB(target.X16, target.X16, root),
+			target.LSRI(target.X16, target.X16, 3),
+			target.STR(target.X16, slot, int16(pl.SP)),
+			target.LDR(target.X16, inner, int16(jit.PromptCont)),
+			target.SBFX(target.X16, target.X16, 0, 32),
+			target.STR(target.X16, slot, int16(pl.Cont)),
+			target.STR(inner, Ctx, int16(jit.OffsetPrompt)),
+		)
+	}
+	if p.Owned {
+		a.Emit(target.MOVZ(target.X16, 1, 0))
+	} else {
+		a.Emit(target.MOV(target.X16, target.XZR))
+	}
+	if !m.unwinds {
+		m.unwind, m.unwinds = a.Label(), true
+	}
+	if !m.completes {
+		m.completion, m.completes = a.Label(), true
+	}
+	a.Emit(
+		target.STRB(target.X16, frame, int16(m.layout.Frame.Size+m.layout.Frame.Release)),
+		target.CMP(target.X27, next), target.BCondLabel(target.OpBEQ, m.completion),
+		target.BLabel(m.unwind),
+	)
+	a.Bind(resume)
+	a.Emit(target.BLabel(check))
+}
+
+// Rewind emits the rewind entry of p: the activation's prologue, without
+// zeroing its locals, then the reload of every value the code past p reads,
+// each lent parameter released, as Pad retained them.
+// At a call it enters the callee frame's own entry, the next record's
+// Entry, with the call's return address as its link, at a Start call once
+// it pushed the call's prompt, whose handle the resumer left in the slot
+// (rewind); at a SUSPEND it loads the delivered values and continues past
+// it.
+func (m *Machine) Rewind(a *asm.Assembler, p compile.Point, s compile.Site) {
+	a.Bind(p.Entry)
+	push(a)
+	for i, o := range p.Stack {
+		a.Emit(target.LDR(s.Reg(o.Value), target.X25, int16(8*(p.Slots+i))))
+	}
+	for _, local := range p.Locals {
+		a.Emit(target.LDR(s.Reg(local.Value), target.X25, int16(8*local.Index)))
+	}
+	for _, v := range p.Consts {
+		word, _ := s.Const(v)
+		m.Const(a, s.Reg(v), word)
+	}
+	for i, r := range p.Params {
+		if r == (asm.VReg{}) {
+			continue
+		}
+		a.Emit(target.LDR(r, target.X25, int16(8*i)))
+		if p.Arguments[i].Repr() == types.KindI64 {
+			a.Emit(target.SBFX(r, r, 0, types.VBits))
+		}
+	}
+	for _, q := range p.Lent {
+		lent := m.vreg()
+		a.Emit(target.LDR(lent, target.X25, int16(8*(p.Base+q))))
+		m.release(a, lent, s)
+	}
+	if c := p.Start; c != nil {
+		prompt := m.vreg()
+		a.Emit(
+			target.LDR(prompt, Ctx, int16(jit.OffsetPrompt)),
+			target.ADDI(target.X16, target.X27, uint16(jit.SizeofRecord)),
+			target.STR(target.X16, prompt, int16(jit.PromptNext)),
+			target.LDR(s.Reg(c.Target), prompt, int16(jit.PromptCont)),
+		)
+		m.tags(a, prompt, c)
+		a.Emit(
+			target.ADDI(prompt, prompt, uint16(jit.SizeofPrompt)),
+			target.STR(prompt, Ctx, int16(jit.OffsetPrompt)),
+		)
+	}
+	if p.Results != nil {
+		for i, v := range p.Results {
+			a.Emit(target.LDR(s.Reg(v), target.X25, int16(8*(p.Base+i))))
+		}
+		a.Emit(target.BLabel(p.Return))
+		return
+	}
+	a.Emit(
+		target.ADDI(target.X25, target.X25, uint16(8*p.Base)),
+		target.LDR(target.X16, target.X27, int16(jit.RecordEntry)),
+		target.ADRLabel(target.LR, p.Return),
+		target.BR(target.X16),
+	)
+}
+
+// inner returns the prompt a Start call's pad pops, the innermost, and its
+// slot of the image's inner prompts, past those of the prompts below it the
+// suspension skipped, once the slot's clause has p's site: else it takes
+// prepare.
+func (m *Machine) inner(a *asm.Assembler, cont asm.VReg, prepare asm.Label, p compile.Point) (prompt, slot asm.VReg) {
+	pl := m.layout.Prompt
+	prompt, slot = m.vreg(), m.vreg()
+	a.Emit(
+		target.LDR(prompt, Ctx, int16(jit.OffsetPrompt)),
+		target.SUBI(prompt, prompt, uint16(jit.SizeofPrompt)),
+		target.LDR(target.X16, Ctx, int16(jit.OffsetUnwind+jit.UnwindPrompt)),
+		target.SUB(target.X16, prompt, target.X16),
+		target.LSRI(target.X16, target.X16, uint8(bits.TrailingZeros64(uint64(jit.SizeofPrompt)))),
+		target.SUBI(target.X16, target.X16, 1),
+	)
+	a.Emit(target.LDI(target.X17, uint64(pl.Size))...)
+	a.Emit(
+		target.MUL(target.X16, target.X16, target.X17),
+		target.LDR(slot, cont, int16(m.layout.Prompts)),
+		target.ADD(slot, slot, target.X16),
+		target.LDR(target.X16, slot, int16(pl.Clause)),
+		target.CBZLabel(target.X16, prepare),
+		target.LDR(target.X16, target.X16, int16(pl.Site)),
+	)
+	expect(a, uint64(p.Function)<<32|uint64(p.IP), prepare)
+	return prompt, slot
+}
+
+// flush writes p's values, every reference among them owned, to their
+// slots, boxed: what engine.frame does with an exit map.
+func (m *Machine) flush(a *asm.Assembler, p compile.Point, s compile.Site) {
+	for i, o := range p.Stack {
+		a.Emit(target.STR(box(a, s, o.Value), target.X25, int16(8*(p.Slots+i))))
+	}
+	for _, local := range p.Locals {
+		a.Emit(target.STR(box(a, s, local.Value), target.X25, int16(8*local.Index)))
+	}
+}
+
+// limit stores the address past the activation's slots below base,
+// Context.Unwind.End: where the image's slots end at a SUSPEND.
+func (m *Machine) limit(a *asm.Assembler, base int) {
+	a.Emit(target.LDI(target.X16, uint64(8*base))...)
+	a.Emit(
+		target.ADD(target.X16, target.X25, target.X16),
+		target.STR(target.X16, Ctx, int16(jit.OffsetUnwind+jit.UnwindEnd)),
+	)
+}
+
+// depth is the image index of the running activation's frame: its records
+// past next, the end of the body root's record.
+func (m *Machine) depth(a *asm.Assembler, next asm.VReg) asm.VReg {
+	j := m.vreg()
+	a.Emit(target.SUB(j, target.X27, next), target.LSRI(j, j, uint8(bits.TrailingZeros64(uint64(jit.SizeofRecord)))))
+	return j
+}
+
+// root is the frame base of the body root whose record ends at next.
+func (m *Machine) root(a *asm.Assembler, next asm.VReg) asm.VReg {
+	fb := m.vreg()
+	a.Emit(
+		target.SUBI(fb, next, uint16(jit.SizeofRecord)),
+		target.LDR(fb, fb, int16(jit.RecordFB)),
+	)
+	return fb
+}
+
+// frame is the address of frame j of cont's image.
+func (m *Machine) frame(a *asm.Assembler, cont, j asm.VReg) asm.VReg {
+	f := m.vreg()
+	a.Emit(target.LDI(target.X16, uint64(m.layout.Frame.Size))...)
+	a.Emit(
+		target.MUL(target.X16, j, target.X16),
+		target.LDR(f, cont, int16(m.layout.Frames)),
+		target.ADD(f, f, target.X16),
+	)
+	return f
+}
+
+// owner branches to miss unless frame, a frame of an image, runs the
+// function at addr through its own reference, so its threaded code and
+// upvals are already the function's.
+func (m *Machine) owner(a *asm.Assembler, frame asm.VReg, addr int, miss asm.Label) {
+	a.Emit(target.LDR(target.X16, frame, int16(m.layout.Frame.Addr)))
+	expect(a, uint64(addr), miss)
+	a.Emit(target.LDR(target.X16, frame, int16(m.layout.Frame.Ref)))
+	expect(a, uint64(addr), miss)
+}
+
+// complete emits the completion block: at the body root, X25 its frame base, it
+// copies the image's slots up to Context.Unwind.End, sets the image's
+// lengths, its inner prompts' included, the root frame's release, and the
+// suspended state, delivers the
+// tag's params and the handle at the frame base, zeroing the slots above
+// them up to the params' old end, and returns to the resumer.
+func (m *Machine) complete(a *asm.Assembler) {
+	layout := m.layout
+	a.Bind(m.completion)
+	handle, cont, data, at, end := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
+	a.Emit(
+		target.LDR(target.X16, Ctx, int16(jit.OffsetUnwind+jit.UnwindPrompt)),
+		target.LDR(handle, target.X16, int16(jit.PromptCont)),
+	)
+	a.Emit(target.SBFX(cont, handle, 0, 32), target.LSLI(cont, cont, 4))
+	a.Emit(
+		target.LDR(target.X16, Ctx, int16(jit.OffsetHeap)),
+		target.ADD(cont, target.X16, cont),
+		target.LDR(cont, cont, int16(jit.OffsetData)),
+		target.LDR(target.X16, cont, int16(layout.Frames)),
+		target.MOVZ(target.X17, 1, 0),
+		target.STRB(target.X17, target.X16, int16(layout.Frame.Release)),
+		target.LDR(end, Ctx, int16(jit.OffsetUnwind+jit.UnwindEnd)),
+		target.LDR(data, cont, int16(layout.Stack)),
+		target.MOV(at, target.X25),
+	)
+	copied, moved, cleared := a.Label(), a.Label(), a.Label()
+	copying, moving, clearing := a.Label(), a.Label(), a.Label()
+	a.Bind(copying)
+	a.Emit(
+		target.CMP(at, end), target.BCondLabel(target.OpBEQ, copied),
+		target.LDR(target.X16, at, 0), target.STR(target.X16, data, 0),
+		target.ADDI(at, at, 8), target.ADDI(data, data, 8), target.BLabel(copying),
+	)
+	a.Bind(copied)
+	a.Emit(
+		target.SUB(target.X16, end, target.X25), target.LSRI(target.X16, target.X16, 3),
+		target.STR(target.X16, cont, int16(layout.Stack+jit.OffsetSliceLen)),
+		target.LDR(target.X16, Ctx, int16(jit.OffsetUnwind+jit.UnwindFrames)),
+		target.STR(target.X16, cont, int16(layout.Frames+jit.OffsetSliceLen)),
+		target.LDR(target.X16, Ctx, int16(jit.OffsetUnwind+jit.UnwindPrompts)),
+		target.STR(target.X16, cont, int16(layout.Prompts+jit.OffsetSliceLen)),
+	)
+	a.Emit(target.LDI(target.X16, uint64(layout.Suspended))...)
+	params := m.vreg()
+	a.Emit(
+		target.STRB(target.X16, cont, int16(layout.State)),
+		target.LDR(params, Ctx, int16(jit.OffsetUnwind+jit.UnwindParams)),
+		target.MOV(at, target.X25),
+	)
+	a.Bind(moving)
+	a.Emit(
+		target.CBZLabel(params, moved),
+		target.LDR(target.X16, end, 0), target.STR(target.X16, at, 0),
+		target.ADDI(end, end, 8), target.ADDI(at, at, 8), target.SUBI(params, params, 1), target.BLabel(moving),
+	)
+	a.Bind(moved)
+	a.Emit(target.STR(handle, at, 0), target.ADDI(at, at, 8))
+	a.Bind(clearing)
+	a.Emit(
+		target.CMP(at, end), target.BCondLabel(target.OpBCS, cleared),
+		target.STR(target.XZR, at, 0), target.ADDI(at, at, 8), target.BLabel(clearing),
+	)
+	a.Bind(cleared)
+	a.Emit(target.SUBI(target.X24, target.X24, 1), target.BLabel(m.end))
+}
+
+// place writes frame's resume ip and its base relative to root, the body
+// root's frame base.
+func (m *Machine) place(a *asm.Assembler, frame, root asm.VReg, ip int) {
+	a.Emit(target.LDI(target.X16, uint64(ip))...)
+	a.Emit(
+		target.STR(target.X16, frame, int16(m.layout.Frame.IP)),
+		target.SUB(target.X16, target.X25, root),
+		target.LSRI(target.X16, target.X16, 3),
+		target.STR(target.X16, frame, int16(m.layout.Frame.BP)),
+	)
+}
+
+// start deopts unless the handle c.Target holds is a guest continuation over
+// c.Callee, fresh or, when c.Tags is nonzero, suspended, and returns the code
+// the call enters. A fresh one is marked running and its reference to
+// c.Callee moves to the callee frame, as Interpreter.start does; a suspended
+// one is rewound. A nonzero c.Tags or a Point then pushes the callee's
+// prompt.
+func (m *Machine) start(a *asm.Assembler, c compile.Call, s compile.Site) asm.VReg {
+	layout, deopt := s.Continuation(), s.Deopt()
+	slot := m.heap(a, s.Reg(c.Target))
+	a.Emit(target.LDR(target.X16, slot, 0))
+	expect(a, uint64(layout.Itab), deopt)
+	cont, code := m.vreg(), asm.VReg{}
+	a.Emit(
+		target.LDR(cont, slot, int16(jit.OffsetData)),
+		target.LDR(target.X16, cont, int16(layout.Fn)), target.CBNZLabel(target.X16, deopt),
+		target.LDRB(target.X16, cont, int16(layout.State)), target.CMPI(target.X16, uint16(layout.Fresh)),
+	)
+	fresh, run := a.Label(), a.Label()
+	if c.Tags == 0 {
+		a.Emit(target.BCondLabel(target.OpBNE, deopt))
+	} else {
+		a.Emit(target.BCondLabel(target.OpBEQ, fresh), target.CMPI(target.X16, uint16(layout.Suspended)), target.BCondLabel(target.OpBNE, deopt))
+		code = m.rewind(a, c, s, cont)
+		a.Emit(target.BLabel(run))
+	}
+	a.Bind(fresh)
+	a.Emit(target.LDR(target.X16, cont, int16(layout.Held)))
+	expect(a, uint64(c.Callee), deopt)
+	entry := m.native(a, c)
+	if code == (asm.VReg{}) {
+		code = entry
+	} else {
+		a.Emit(target.MOV(code, entry))
+	}
+	a.Emit(target.LDI(target.X16, uint64(layout.Running))...)
+	a.Emit(target.STRB(target.X16, cont, int16(layout.State)), target.STR(target.XZR, cont, int16(layout.Held)))
+	a.Bind(run)
+	if c.Tags == 0 && c.Point == nil {
+		return code
+	}
+	a.Emit(
+		target.LDR(target.X16, Ctx, int16(jit.OffsetPrompt)),
+		target.ADDI(target.X17, target.X27, uint16(jit.SizeofRecord)),
+		target.STR(target.X17, target.X16, int16(jit.PromptNext)),
+		target.STR(s.Reg(c.Target), target.X16, int16(jit.PromptCont)),
+	)
+	m.tags(a, target.X16, &c)
+	a.Emit(
+		target.ADDI(target.X16, target.X16, uint16(jit.SizeofPrompt)),
+		target.STR(target.X16, Ctx, int16(jit.OffsetPrompt)),
+	)
+	return code
+}
+
+// tags writes c's Tags and Takes to the jit.Prompt at prompt.
+func (m *Machine) tags(a *asm.Assembler, prompt asm.Reg, c *compile.Call) {
+	a.Emit(target.LDI(target.X17, c.Tags)...)
+	takes := asm.Reg(target.X17)
+	if c.Takes != c.Tags {
+		takes = m.vreg()
+		a.Emit(target.LDI(takes, c.Takes)...)
+	}
+	a.Emit(target.STP(target.X17, takes, prompt, int16(jit.PromptTags)))
+}
+
+// rewind returns the rewind entry of the first frame of cont, the suspended
+// continuation c.Target holds, once it has copied cont's image in under
+// c.Args and marked it running, as Interpreter.restore does: an image of
+// frames whose first runs c.Callee, with inner prompts prompts admits, each
+// frame's resume point having a rewind entry (Context.Resumes), which it
+// writes to the frame's record-to-be, and whose records and slots fit below
+// Context.Edge and Context.Top. Any other falls back through c.Stub before
+// any write.
+func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont asm.VReg) asm.VReg {
+	m.layout = s.Continuation()
+	layout := m.layout
+	frames, count, record, table, code, size := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
+	// The call checked room for one record already.
+	roomy, nested, checked := a.Label(), a.Label(), a.Label()
+	a.Emit(
+		target.LDR(count, cont, int16(layout.Frames+jit.OffsetSliceLen)), target.CBZLabel(count, c.Stub),
+		target.CMPI(count, 1), target.BCondLabel(target.OpBEQ, roomy),
+		target.LSLI(target.X16, count, uint8(bits.TrailingZeros64(uint64(jit.SizeofRecord)))),
+		target.ADD(target.X16, target.X27, target.X16),
+		target.LDR(target.X17, Ctx, int16(jit.OffsetEdge)),
+		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBHI, c.Stub),
+	)
+	a.Bind(roomy)
+	a.Emit(target.LDR(target.X16, cont, int16(layout.Prompts+jit.OffsetSliceLen)), target.CBNZLabel(target.X16, nested))
+	a.Bind(checked)
+	a.Emit(
+		target.LDR(frames, cont, int16(layout.Frames)),
+		target.LDR(target.X16, frames, int16(layout.Frame.Addr)),
+	)
+	expect(a, uint64(c.Callee), c.Stub)
+	a.Emit(target.MOV(record, target.X27))
+	frame := a.Label()
+	a.Bind(frame)
+	a.Emit(
+		target.LDR(table, frames, int16(layout.Frame.Addr)),
+		target.LDR(target.X17, frames, int16(layout.Frame.IP)),
+	)
+	m.seek(a, table, c.Stub)
+	a.Emit(
+		target.LDR(code, table, 8),
+		target.CBZLabel(code, c.Stub),
+		target.STR(code, record, int16(jit.RecordEntry)),
+		target.ADDI(record, record, uint16(jit.SizeofRecord)),
+		target.ADDI(frames, frames, uint16(layout.Frame.Size)),
+		target.SUBSI(count, count, 1), target.BCondLabel(target.OpBNE, frame),
+		target.LDR(code, target.X27, int16(jit.RecordEntry)),
+	)
+	n := len(c.Args)
+	a.Emit(
+		target.CBZLabel(code, c.Stub),
+		target.LDR(size, cont, int16(layout.Stack+jit.OffsetSliceLen)),
+		target.LSLI(target.X17, size, 3),
+		target.ADD(target.X16, target.X25, target.X17),
+		target.ADDI(target.X16, target.X16, uint16(8*(c.Base+n))),
+		target.LDR(target.X17, Ctx, int16(jit.OffsetTop)),
+		target.CMP(target.X16, target.X17),
+		target.BCondLabel(target.OpBHI, c.Stub),
+		target.LSLI(target.X17, size, 3),
+		target.ADD(target.X16, target.X25, target.X17),
+	)
+	for j := n - 1; j >= 0; j-- {
+		a.Emit(target.LDR(target.X17, target.X25, int16(8*(c.Base+j))), target.STR(target.X17, target.X16, int16(8*(c.Base+j))))
+	}
+	data := m.vreg()
+	loop, done := a.Label(), a.Label()
+	a.Emit(target.LDR(data, cont, int16(layout.Stack)), target.ADDI(target.X16, target.X25, uint16(8*c.Base)))
+	a.Bind(loop)
+	a.Emit(
+		target.CBZLabel(size, done),
+		target.LDR(target.X17, data, 0), target.STR(target.X17, target.X16, 0),
+		target.ADDI(data, data, 8), target.ADDI(target.X16, target.X16, 8), target.SUBI(size, size, 1),
+		target.BLabel(loop),
+	)
+	a.Bind(done)
+	a.Emit(
+		target.STR(target.XZR, cont, int16(layout.Stack+jit.OffsetSliceLen)),
+		target.STR(target.XZR, cont, int16(layout.Frames+jit.OffsetSliceLen)),
+		target.STR(target.XZR, cont, int16(layout.Prompts+jit.OffsetSliceLen)),
+	)
+	a.Emit(target.LDI(target.X16, uint64(layout.Running))...)
+	a.Emit(target.STRB(target.X16, cont, int16(layout.State)))
+	end := a.Label()
+	a.Emit(target.BLabel(end))
+	a.Bind(nested)
+	m.prompts(a, c, cont, count, target.X16)
+	a.Emit(target.BLabel(checked))
+	a.Bind(end)
+	return code
+}
+
+// prompts checks the n inner prompts of cont's image of count frames, which
+// rewind checked fit below Context.Edge, before rewind writes anything,
+// falling back through c.Stub: fewer prompts than frames, each prompt's
+// frame, the root of its body, lies above the first and runs the function it
+// owns a reference to, the Callee of the first rewind entry (Context.Resumes)
+// keyed by its resumer's ip. It leaves each prompt's handle in the jit.Prompt
+// it becomes, past the one start pushes, for the resumer's rewind entry to
+// push (Rewind): a live prompt's body holds a record, so n < count keeps
+// every such jit.Prompt inside Context.Prompts.
+func (m *Machine) prompts(a *asm.Assembler, c compile.Call, cont, count, n asm.Reg) {
+	layout := m.layout
+	pl, fl := layout.Prompt, layout.Frame
+	at, slot, left, frame, resumer, pair := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
+	a.Emit(
+		target.CMP(n, count), target.BCondLabel(target.OpBCS, c.Stub),
+		target.MOV(left, n),
+		target.LDR(at, cont, int16(layout.Prompts)),
+		target.LDR(slot, Ctx, int16(jit.OffsetPrompt)),
+	)
+	loop := a.Label()
+	a.Bind(loop)
+	a.Emit(
+		target.ADDI(slot, slot, uint16(jit.SizeofPrompt)),
+		target.LDR(frame, at, int16(pl.FP)),
+		target.CBZLabel(frame, c.Stub),
+		target.CMP(frame, count), target.BCondLabel(target.OpBCS, c.Stub),
+	)
+	a.Emit(target.LDI(target.X16, uint64(fl.Size))...)
+	a.Emit(
+		target.MUL(frame, frame, target.X16),
+		target.LDR(target.X16, cont, int16(layout.Frames)),
+		target.ADD(frame, frame, target.X16),
+		target.LDR(target.X16, frame, int16(fl.Addr)),
+		target.LDR(target.X17, frame, int16(fl.Ref)),
+		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, c.Stub),
+		target.LDRB(target.X17, frame, int16(fl.Release)), target.CBZLabel(target.X17, c.Stub),
+		target.SUBI(resumer, frame, uint16(fl.Size)),
+		target.LDR(pair, resumer, int16(fl.Addr)),
+		target.LDR(target.X17, resumer, int16(fl.IP)),
+	)
+	m.seek(a, pair, c.Stub)
+	a.Emit(
+		target.LDR(target.W16, pair, 4),
+		target.LDR(target.X17, frame, int16(fl.Addr)),
+		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, c.Stub),
+		target.LDR(target.X16, at, int16(pl.Cont)),
+	)
+	a.Emit(target.LDI(target.X17, types.Mark(types.KindRef))...)
+	a.Emit(
+		target.ORR(target.X16, target.X16, target.X17),
+		target.STR(target.X16, slot, int16(jit.PromptCont)),
+		target.ADDI(at, at, uint16(pl.Size)),
+		target.SUBSI(left, left, 1), target.BCondLabel(target.OpBNE, loop),
+	)
+}
+
+// seek advances pair, which holds a function's address, to the first of
+// that function's rewind pairs (Context.Resumes) whose key's low half, the
+// ip, is X17's low word; none branches to miss.
+func (m *Machine) seek(a *asm.Assembler, pair asm.VReg, miss asm.Label) {
+	pairs := m.vreg()
+	look, hit := a.Label(), a.Label()
+	a.Emit(
+		target.LSLI(pair, pair, uint8(bits.TrailingZeros64(16*jit.Rewinds))),
+		target.LDR(target.X16, Ctx, int16(jit.OffsetResumes)),
+		target.ADD(pair, pair, target.X16),
+		target.MOVZ(pairs, jit.Rewinds, 0),
+	)
+	a.Bind(look)
+	a.Emit(
+		target.LDR(target.W16, pair, 0), target.CMP(target.W16, target.W17), target.BCondLabel(target.OpBEQ, hit),
+		target.ADDI(pair, pair, 16), target.SUBSI(pairs, pairs, 1), target.BCondLabel(target.OpBNE, look),
+		target.BLabel(miss),
+	)
+	a.Bind(hit)
+}
+
+// finish closes a Start call once its callee returned or suspended to its
+// prompt. A return consumes the continuation, releasing the callee frame's
+// reference to c.Callee, as Interpreter.leave does, and, as Owned, the
+// handle, as Interpreter.finish does, and moves the results; a suspension
+// reads the clause's values from the callee frame's slots. It pops the
+// prompt start pushed first, and with c.Tags nonzero reloads c.Target from
+// it, since a suspension of a shared handle left a new one there
+// (engine.prepare), and sets c.Selector, zeroing every value of the paths
+// not taken. c.Stub, the RESUME the interpreter serves, resumes at c.Join,
+// which reads the results and every clause's values from the slots (join).
+func (m *Machine) finish(a *asm.Assembler, c compile.Call, s compile.Site) {
+	layout := s.Continuation()
+	var cont asm.VReg
+	suspended := a.Label()
+	if c.Tags != 0 || c.Point != nil {
+		a.Emit(
+			target.LDR(target.X16, Ctx, int16(jit.OffsetPrompt)),
+			target.SUBI(target.X16, target.X16, uint16(jit.SizeofPrompt)),
+			target.STR(target.X16, Ctx, int16(jit.OffsetPrompt)),
+		)
+	}
+	if c.Tags != 0 {
+		a.Emit(target.LDR(s.Reg(c.Target), target.X16, int16(jit.PromptCont)))
+		cont = m.container(a, s.Reg(c.Target))
+		a.Emit(
+			target.LDRB(target.X16, cont, int16(layout.State)), target.CMPI(target.X16, uint16(layout.Suspended)),
+			target.BCondLabel(target.OpBEQ, suspended),
+		)
+	}
+	callee := m.vreg()
+	m.Const(a, callee, uint64(types.BoxRef(c.Callee)))
+	m.release(a, callee, s)
+	consumed := m.container(a, s.Reg(c.Target))
+	a.Emit(target.LDI(target.X16, uint64(layout.Consumed))...)
+	a.Emit(target.STRB(target.X16, consumed, int16(layout.State)))
+	if c.Owned {
+		m.release(a, s.Reg(c.Target), s)
+	}
+	if c.Tags == 0 && len(c.Registers) == 0 {
+		m.join(a, c, s)
+		return
+	}
+	merge := a.Label()
+	for j, v := range c.Results {
+		if len(c.Registers) == 0 {
+			a.Emit(target.LDR(s.Reg(v), target.X25, int16((c.Base+j)*8)))
+			continue
+		}
+		convention(a, s.Reg(v), j, true)
+	}
+	zero := func(skip int) {
+		for j, cl := range c.Clauses {
+			if j == skip {
+				continue
+			}
+			for _, v := range cl.Values {
+				m.Const(a, s.Reg(v), 0)
+			}
+		}
+	}
+	if c.Tags != 0 {
+		zero(-1)
+		m.Const(a, s.Reg(c.Selector), uint64(len(c.Clauses)))
+	}
+	a.Emit(target.BLabel(merge))
+	m.join(a, c, s)
+	if c.Tags == 0 {
+		a.Bind(merge)
+		return
+	}
+	a.Emit(target.BLabel(merge))
+	a.Bind(suspended)
+	for j, cl := range c.Clauses {
+		next := a.Label()
+		if j < len(c.Clauses)-1 {
+			a.Emit(target.LDR(target.X16, cont, int16(layout.Tag)))
+			expect(a, uint64(cl.Tag), next)
+		}
+		for _, v := range c.Results {
+			m.Const(a, s.Reg(v), 0)
+		}
+		zero(j)
+		for i, v := range cl.Values {
+			a.Emit(target.LDR(s.Reg(v), target.X25, int16((c.Base+i)*8)))
+		}
+		m.Const(a, s.Reg(c.Selector), uint64(j))
+		a.Emit(target.BLabel(merge))
+		a.Bind(next)
+	}
+	a.Bind(merge)
+}
+
+// native loads c.Callee's entry from Context.Natives, branching to c.Stub
+// when it has none.
+func (m *Machine) native(a *asm.Assembler, c compile.Call) asm.VReg {
+	code := m.vreg()
+	a.Emit(target.LDR(code, Ctx, int16(jit.OffsetNatives)))
+	a.Emit(target.LDI(target.X16, uint64(c.Callee))...)
+	a.Emit(target.LDRR(code, code, target.X16), target.CBZLabel(code, c.Stub))
+	return code
 }
 
 // load unboxes a slot: a narrow or f32 payload is the slot's low 32 bits,
@@ -958,6 +1783,11 @@ func (m *Machine) join(a *asm.Assembler, c compile.Call, s compile.Site) {
 	a.Bind(c.Join)
 	for j, v := range c.Results {
 		a.Emit(target.LDR(s.Reg(v), target.X25, int16((c.Base+j)*8)))
+	}
+	for _, cl := range c.Clauses {
+		for i, v := range cl.Values {
+			a.Emit(target.LDR(s.Reg(v), target.X25, int16((c.Base+i)*8)))
+		}
 	}
 }
 
@@ -1537,7 +2367,7 @@ func (m *Machine) mapDelete(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 // mapOf is the shape of map operand v when a map guard admitted it.
 // next steps a built-in map or array walker in place, as cursor.next steps it
 // when the walk goes on: the handle must be the only reference to a
-// continuation of the module's walker layout (Site.Walker), fresh or
+// continuation of the module's walker layout (Site.Continuation), fresh or
 // suspended, with a cursor of the shape's family, else it deopts with nothing
 // written. A step the Go step serves bridges, also with nothing written.
 //
@@ -1560,7 +2390,7 @@ func (m *Machine) mapDelete(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 // Then it writes the state byte and retains a reference key, value, or
 // element. The shape's kinds are the tag's, which the translator checked.
 func (m *Machine) next(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	layout, shape := s.Walker(), op.Shape
+	layout, shape := s.Continuation(), op.Shape
 	if layout.Itab == 0 || len(op.Args) != 1 || len(op.Results) < 2 || len(op.Results) > 3 {
 		return false
 	}
@@ -2255,7 +3085,8 @@ func (m *Machine) release(a *asm.Assembler, ref asm.VReg, s compile.Site) {
 
 // count points X16 at the reference count of ref and loads it into X17. A
 // value that is no reference skips; so does the null reference, a zero index,
-// unless null is counted.
+// unless null is counted. The count stays in X17 past rows that write only
+// X16, as container's do: Suspend tests it after them.
 func (m *Machine) count(a *asm.Assembler, ref asm.VReg, skip asm.Label, null bool) {
 	expectRef(a, ref, skip)
 	a.Emit(target.SBFX(target.X17, ref, 0, 32))
@@ -2624,4 +3455,29 @@ func has(op ssa.Operation, args, results int) bool {
 func expect(a *asm.Assembler, word uint64, miss asm.Label) {
 	a.Emit(target.LDI(target.X17, word)...)
 	a.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, miss))
+}
+
+// push records an activation and builds its frame, as a prologue does: the
+// caller's spill base, stack pointer, and return address.
+func push(a *asm.Assembler) {
+	a.Emit(
+		target.ADDI(target.X16, target.SP, 0),
+		target.SUBI(target.SP, target.SP, 16),
+		target.STR(target.LR, target.SP, 8),
+		asm.Instruction{Op: uint16(target.OpSUBI), Dst: asm.Physical(target.SP), Src1: asm.Physical(target.SP), Src2: asm.Slots()},
+		target.STP(target.X25, target.X16, target.X27, int16(jit.RecordFB)),
+		target.STR(target.LR, target.X27, int16(jit.RecordPC)),
+		target.ADDI(target.X27, target.X27, uint16(jit.SizeofRecord)),
+	)
+}
+
+// pop drops the activation's record and frame and reloads its return
+// address.
+func pop(a *asm.Assembler) {
+	a.Emit(
+		target.SUBI(target.X27, target.X27, uint16(jit.SizeofRecord)),
+		asm.Instruction{Op: uint16(target.OpADDI), Dst: asm.Physical(target.SP), Src1: asm.Physical(target.SP), Src2: asm.Slots()},
+		target.LDR(target.LR, target.SP, 8),
+		target.ADDI(target.SP, target.SP, 16),
+	)
 }

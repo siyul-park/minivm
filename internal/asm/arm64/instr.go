@@ -209,6 +209,10 @@ const (
 	OpISB
 	OpDSB
 	OpDMB
+
+	// PC-relative address and call-site marker
+	OpADR
+	OpMARK
 )
 
 // ARM64 condition codes.
@@ -228,6 +232,13 @@ const (
 	CondGT uint8 = 0xC
 	CondLE uint8 = 0xD
 	CondAL uint8 = 0xE
+)
+
+// MarkMask and MarkBits identify a MARK's encoding: MOVK of a 64-bit
+// register at shift 0 into XZR, whatever its immediate.
+const (
+	MarkMask = 0xFFE0001F
+	MarkBits = 0xF280001F
 )
 
 // ADD returns an ARM64 instruction.
@@ -1086,6 +1097,20 @@ func DSB() asm.Instruction {
 // DMB returns an ARM64 instruction.
 func DMB() asm.Instruction {
 	return newInst(OpDMB, nil)
+}
+
+// ADRLabel loads the address of id into dst; Build resolves the
+// displacement, within ±1 MiB.
+func ADRLabel(dst asm.Reg, id asm.Label) asm.Instruction {
+	return asm.Instruction{Op: uint16(OpADR), Dst: regOperand(dst), Src2: asm.LabelOperand{ID: id}}
+}
+
+// MARK is MOVK XZR, #n, a no-op whose immediate n is id's word offset from
+// the instruction: a call site's marker, which names its unwind pad at id,
+// later in the code by less than 256 KiB. Nothing else emits MOVK XZR, so a
+// word whose bits under MarkMask are MarkBits is a MARK.
+func MARK(id asm.Label) asm.Instruction {
+	return asm.Instruction{Op: uint16(OpMARK), Src2: asm.LabelOperand{ID: id}}
 }
 
 func branchLabel(op Op, reg asm.Reg, id asm.Label) asm.Instruction {
