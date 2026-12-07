@@ -249,6 +249,6 @@ func TestProgram(t *testing.T) {
 		for _, sym := range task.Program().Exports {
 			names = append(names, sym.Name)
 		}
-		require.ElementsMatch(t, []string{"task.spawn", "task.cancel", "task.channel", "task.close", "task.await", "task.sleep", "task.scope", "task.send", "task.recv"}, names)
+		require.ElementsMatch(t, []string{"task.spawn", "task.cancel", "task.submit", "task.channel", "task.close", "task.await", "task.sleep", "task.scope", "task.send", "task.recv"}, names)
 	})
 }

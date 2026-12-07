@@ -35,6 +35,7 @@ Guest code reaches the runtime through the constants and tags `task.Program` exp
 |---|---|---|---|
 | `task.spawn` | constant | `func(cont[func() -> any]) -> any` | starts the continuation as a task of the current scope and returns its future; tasks first run in spawn order |
 | `task.await` | tag | `func(any) -> any` | resumes with a done future's value, raises its error, or parks until it is done |
+| `task.submit` | constant | `func(cont[func() -> any]) -> any` | starts a copy of the fresh continuation as a task of the current scope in a worker isolate and returns its future (Workers); without workers it is `interp.ErrUnhandledTag` |
 | `task.cancel` | constant | `func(any) -> ()` | cancels the future's task |
 | `task.sleep` | tag | `func(i64) -> ()` | parks for a duration in nanoseconds; `0` or less yields |
 | `task.channel` | constant | `func(i32) -> any` | returns a channel of the given capacity; a negative capacity is `interp.ErrIndexOutOfRange`; needs no scheduler |
@@ -112,6 +113,25 @@ func Blocking(typ *types.FunctionType, fn func(ctx context.Context, params []typ
 
 A mutable container cannot cross, since it would need a deep copy.
 
+## Workers
+
+`WithWorkers(n)` gives a `Run` up to `n` worker isolates. `task.submit` starts a task in one: the owner copies the continuation, and with it the closure and its captures, into the worker's heap with `Interpreter.Copy` (`memory-model.md` Copy), and the worker runs it as the root task of a scheduler of its own on a goroutine of its own. The pool lends the worker, so the program, constants, and tags are the owner's.
+
+| Aspect | Contract |
+|---|---|
+| what crosses | a fresh continuation; a suspended one, a channel, or a future in a capture is `interp.ErrTypeMismatch` raised at the `submit` |
+| when | at the call. A task that finds every worker busy waits in a FIFO queue as a copy within the owner's heap, so a change after the call is never seen and the result does not depend on `n` |
+| waiting | `submit` never waits; the task is a member of the current scope, so scope joins, first errors, and `Run`'s end apply to it |
+| isolate | each submitted task gets a fresh one: globals are their declared zero, top-level code does not run, constants are the program's. The task gets state through captures only |
+| inside a worker | the worker's scheduler serves `spawn`, `await`, `sleep`, `scope`, channels of that isolate, and `Blocking`; `submit` is `interp.ErrUnhandledTag`, since a bounded pool that waits on itself starves |
+| result | the value is copied back into the owner's heap when the task ends; a value that cannot be copied fails the future with `interp.ErrTypeMismatch` |
+| error | an exception the worker's task does not catch fails the future as any task's does: awaiters get the same code and message, and the scope's first error cancels its other tasks |
+| deadlock | a running submitted task counts like a running `Blocking` function: it suppresses detection |
+| host functions | a host function a worker task calls runs on the worker's goroutine and `MUST` be safe for concurrent use, as for a `Pool` |
+| pool | a `Runtime` with workers `MUST` have a pool of its own: a `Get` that another `Run` holds up would stall the owner |
+
+Channels and futures belong to one isolate. A value one holds cannot be sent or captured across.
+
 ## Cancellation
 
 Cancelling a task marks it cancelled. Cancellation is level-triggered: a cancelled task, or a task of a cancelled scope, raises `Cancelled` at every operation that would make it wait, and never again parks. An operation that completes without waiting completes even when cancelled.
@@ -124,7 +144,7 @@ Cancelling a task marks it cancelled. Cancellation is level-triggered: a cancell
 | `send` | the channel is open, no receiver is parked, and the buffer is full |
 | `recv` | the buffer is empty, no sender is parked, and the channel is open |
 
-`spawn`, `cancel`, `channel`, and `close` never wait. `spawn` into a cancelled scope returns a future that has failed with `Cancelled` and starts nothing. A cancelled task that is already parked is woken at once with `Cancelled`; one that is ready or running raises at its next wait. `Cancelled` is not a failure: it is never a scope's first error.
+`spawn`, `submit`, `cancel`, `channel`, and `close` never wait. `spawn` into a cancelled scope returns a future that has failed with `Cancelled` and starts nothing. A cancelled task that is already parked is woken at once with `Cancelled`; one that is ready or running raises at its next wait. `Cancelled` is not a failure: it is never a scope's first error.
 
 A `finally` body therefore runs to its end as long as it does not wait on unfinished work: starting, cancelling, and awaiting finished work complete.
 
@@ -157,6 +177,8 @@ Guest code filters on `error.code`; Go code on `interp.ErrorCode(err)`. Codes `1
 | a task's future | the task until it ends, then its holders |
 | a parked task's reference to a future or channel | the scheduler, released when the task wakes |
 | a Blocking function's goroutine | the scheduler: joined before `Run` returns |
+| a worker, its goroutine, and the tasks in it | the owner's scheduler: the goroutine is joined and the interpreter returned to the pool before `Run` returns |
+| a queued task's continuation | the owner's heap, released when a worker takes it or the task is cancelled |
 | a parked sender's value | the scheduler, released when a receiver takes it, the sender is cancelled, or the channel closes |
 
 The scheduler owns every reference above, and `Refs` of a future or channel does not report them; the collector counts them as external roots (`memory-model.md`). A hard abort, when `ctx` ends or a second deadlock stops `Run`, releases none of them: `Pool.Put` resets the interpreter and reclaims them with the heap.

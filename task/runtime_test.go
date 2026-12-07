@@ -2,6 +2,7 @@ package task_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ const (
 	cCancel
 	cChannel
 	cClose
+	cSubmit
 	cChild // the first function after the root
 )
 
@@ -321,27 +323,40 @@ func fn(t *testing.T, emit func(b *instr.Builder), locals ...types.Type) *types.
 
 // play runs fns[0] as the root task of a program whose constants are the root,
 // a host function recording its i32 argument, task.Spawn, task.Cancel,
-// task.Channel, task.Close, and the rest of fns, which may be host functions; whose tags are task.Await,
-// task.Sleep, task.Scope, task.Send, and task.Recv; and whose globals are four
-// any slots, the last a scratch slot for boxed. It returns the root's result
-// and the recorded values.
+// task.Channel, task.Close, task.Submit, and the rest of fns, which may be host
+// functions; whose tags are task.Await, task.Sleep, task.Scope, task.Send, and
+// task.Recv; and whose globals are four any slots, the last a scratch slot for
+// boxed. It returns the root's result and the recorded values.
 func play(t *testing.T, ctx context.Context, opts []interp.Option, fns ...types.Value) (types.Value, []int32, error) {
 	t.Helper()
+	return work(t, ctx, 0, opts, fns...)
+}
+
+// work is play on a pool that lends the root and the given number of workers,
+// which a runtime of that many may run at once. The recorder is safe for the
+// workers' goroutines.
+func work(t *testing.T, ctx context.Context, workers int, opts []interp.Option, fns ...types.Value) (types.Value, []int32, error) {
+	t.Helper()
+	var mu sync.Mutex
 	var marks []int32
 	record := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}},
 		func(_ *interp.Interpreter, params, _ []types.Boxed) error {
+			mu.Lock()
+			defer mu.Unlock()
 			marks = append(marks, params[0].I32())
 			return nil
 		})
-	consts := []types.Value{fns[0], record, task.Spawn, task.Cancel, task.Channel, task.Close}
+	consts := []types.Value{fns[0], record, task.Spawn, task.Cancel, task.Channel, task.Close, task.Submit}
 	for _, f := range fns[1:] {
 		consts = append(consts, f)
 	}
 	prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, cRoot), instr.MustNew(instr.CONT_NEW)},
 		program.WithTags(task.Await, task.Sleep, task.Scope, task.Send, task.Recv), program.WithConstants(consts...), program.WithGlobals(types.TypeAny(), types.TypeAny(), types.TypeAny(), types.TypeAny()))
-	pool, err := interp.NewPool(prog, 1, opts...)
+	pool, err := interp.NewPool(prog, workers+1, opts...)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, pool.Close()) })
-	value, err := task.New(pool).Run(ctx)
+	value, err := task.New(pool, task.WithWorkers(workers)).Run(ctx)
+	mu.Lock()
+	defer mu.Unlock()
 	return value, marks, err
 }

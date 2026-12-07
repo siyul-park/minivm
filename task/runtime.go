@@ -6,6 +6,7 @@ import (
 	"container/heap"
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -42,6 +43,15 @@ type sched struct {
 	fault error
 	// alarm is the timer idle waits on, reset for each wait.
 	alarm *time.Timer
+	// pool, limit, workers, spare, and queue are the owner's worker isolates:
+	// the pool they come from, how many may run at once, every one borrowed, the
+	// borrowed ones that are idle, and the submitted tasks that wait for one. A
+	// worker's own scheduler has a limit of zero.
+	pool    *interp.Pool
+	limit   int
+	workers []*interp.Interpreter
+	spare   []*interp.Interpreter
+	queue   []*task
 	// stuck reports that a deadlock was already broken once.
 	stuck bool
 }
@@ -96,13 +106,16 @@ func (r *Runtime) Run(ctx context.Context) (types.Value, error) {
 	defer r.pool.Put(vm)
 
 	base, halt := context.WithCancel(ctx)
-	s := &sched{vm: vm, base: base, inbox: make(chan completion), root: newScope()}
+	s := &sched{vm: vm, base: base, inbox: make(chan completion), root: newScope(), pool: r.pool, limit: r.workers}
 	defer func() {
 		halt()
 		if s.alarm != nil {
 			s.alarm.Stop()
 		}
 		s.wg.Wait()
+		for _, w := range s.workers {
+			r.pool.Put(w)
+		}
 	}()
 	if err := vm.Run(base); err != nil {
 		return nil, err
@@ -111,10 +124,15 @@ func (r *Runtime) Run(ctx context.Context) (types.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.ctx = context.WithValue(base, key{}, s)
-	s.ready = append(s.ready, wake{task: root})
-	s.loop()
-	return s.outcome()
+	s.drive(root)
+	value, err := s.result()
+	if err != nil {
+		return nil, err
+	}
+	if err := vm.Push(value); err != nil {
+		return nil, err
+	}
+	return vm.Pop()
 }
 
 // of returns the scheduler of the Run that i executes, or nil outside one.
@@ -143,6 +161,13 @@ func (s *sched) start() (*task, error) {
 	}
 	s.vm.Heap().Release(cont)
 	return nil, interp.ErrTypeMismatch
+}
+
+// drive runs the scheduler over root until its scope is empty or it faults.
+func (s *sched) drive(root *task) {
+	s.ctx = context.WithValue(s.base, key{}, s)
+	s.ready = append(s.ready, wake{task: root})
+	s.loop()
 }
 
 // loop runs ready tasks, wakes due sleepers, and waits for the next timer until
@@ -238,6 +263,10 @@ func (s *sched) drain() {
 // complete settles the future of a Blocking function that has returned.
 func (s *sched) complete(c completion) {
 	s.outstanding--
+	if c.vm != nil {
+		s.land(c)
+		return
+	}
 	f := c.future
 	f.out, f.err, f.done = c.out, c.err, true
 	f.value = types.BoxedNull
@@ -365,6 +394,9 @@ func (s *sched) unpark(t *task) {
 	if w.timer != nil {
 		heap.Remove(&s.timers, w.timer.index)
 	}
+	if w.worker {
+		s.queue = slices.DeleteFunc(s.queue, func(q *task) bool { return q == t })
+	}
 }
 
 // exit removes the ended task t from its scope and releases its future.
@@ -423,18 +455,16 @@ func (s *sched) i64(value types.Boxed) int64 {
 	return int64(wide)
 }
 
-// outcome is what Run returns once the loop ends.
-func (s *sched) outcome() (types.Value, error) {
+// result is the root task's value, which the caller owns, or the error that
+// ended the loop: a fault, the root scope's first error, or the root's exception.
+func (s *sched) result() (types.Boxed, error) {
 	switch {
 	case s.fault != nil:
-		return nil, s.fault
+		return 0, s.fault
 	case s.root.err != nil:
-		return nil, s.root.err
+		return 0, s.root.err
 	case s.root.returned:
-		if err := s.vm.Push(s.root.result); err != nil {
-			return nil, err
-		}
-		return s.vm.Pop()
+		return s.root.result, nil
 	}
-	return nil, s.root.exc
+	return 0, s.root.exc
 }

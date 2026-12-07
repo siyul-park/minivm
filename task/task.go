@@ -28,6 +28,8 @@ type wait struct {
 	ref   types.Boxed
 	// join is the scope the opener waits for; cancellation does not wake it.
 	join *scope
+	// worker marks a submitted task that waits in the queue for a worker.
+	worker bool
 }
 
 // Cancelled, Timeout, and Closed are the codes of the exceptions the runtime raises. The
@@ -60,13 +62,14 @@ var (
 var body = types.NewContinuationType(&types.FunctionType{Returns: []types.Type{types.TypeAny()}})
 
 // Program returns a program without code that exports the library, for
-// program.Link: task.spawn, task.cancel, task.channel, and task.close as
+// program.Link: task.spawn, task.cancel, task.submit, task.channel, and task.close as
 // constants; task.await, task.sleep, task.scope, task.send, and task.recv as
 // tags.
 func Program() *program.Program {
 	b := program.NewBuilder()
 	b.Export("task.spawn", instr.SpaceConst, b.Const(Spawn))
 	b.Export("task.cancel", instr.SpaceConst, b.Const(Cancel))
+	b.Export("task.submit", instr.SpaceConst, b.Const(Submit))
 	b.Export("task.await", instr.SpaceTag, b.Tag(Await))
 	b.Export("task.sleep", instr.SpaceTag, b.Tag(Sleep))
 	b.Export("task.scope", instr.SpaceTag, b.Tag(Scope))
@@ -82,12 +85,11 @@ func spawn(i *interp.Interpreter, params, results []types.Boxed) error {
 	if s == nil {
 		return interp.ErrUnhandledTag
 	}
-	f := &future{}
-	addr, err := i.Alloc(f)
+	f, err := newFuture(i)
 	if err != nil {
 		return err
 	}
-	f.addr = addr
+	addr := f.addr
 	results[0] = types.BoxRef(addr)
 	sc := s.cur.scope
 	if sc.cancelled {

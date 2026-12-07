@@ -12,6 +12,9 @@ type completion struct {
 	future *future
 	out    []types.Value
 	err    error
+	// vm and value are a submitted task's worker and the result in its heap.
+	vm    *interp.Interpreter
+	value types.Boxed
 }
 
 // Blocking returns a host function that runs fn on its own goroutine and does
@@ -63,7 +66,10 @@ func Blocking(typ *types.FunctionType, fn func(ctx context.Context, params []typ
 				return nil, nil, err
 			}
 			f.addr = addr
-			launch(s, f, fn, vals)
+			f.stop = launch(s, func(ctx context.Context) completion {
+				out, err := fn(ctx, vals)
+				return completion{future: f, out: out, err: err}
+			})
 			return append(results, types.BoxRef(addr)), Await, nil
 		}))
 		results[0] = types.BoxRef(addr)
@@ -71,22 +77,23 @@ func Blocking(typ *types.FunctionType, fn func(ctx context.Context, params []typ
 	}), nil
 }
 
-// launch runs fn over vals on a new goroutine, whose completion reaches the
-// scheduler through its inbox. f.stop ends fn's context.
-func launch(s *sched, f *future, fn func(ctx context.Context, params []types.Value) ([]types.Value, error), vals []types.Value) {
+// launch runs work on a new goroutine, whose completion reaches the scheduler
+// through its inbox, and returns the cancel of the context work receives. The
+// Run waits for work to return.
+func launch(s *sched, work func(ctx context.Context) completion) context.CancelFunc {
 	ctx, stop := context.WithCancel(s.base)
-	f.stop = stop
 	s.outstanding++
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		defer stop()
-		out, err := fn(ctx, vals)
+		c := work(ctx)
 		select {
-		case s.inbox <- completion{future: f, out: out, err: err}:
+		case s.inbox <- c:
 		case <-s.base.Done():
 		}
 	}()
+	return stop
 }
 
 // load returns the Go value of a scalar or string parameter.

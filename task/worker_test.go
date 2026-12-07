@@ -1,0 +1,303 @@
+package task_test
+
+import (
+	"context"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/interp"
+	"github.com/siyul-park/minivm/task"
+	"github.com/siyul-park/minivm/types"
+)
+
+// submit emits a submit of constant child as a closure over the values the
+// stack holds, leaving its future.
+func submit(b *instr.Builder, child int) {
+	b.Emit(instr.CONST_GET, uint64(child)).Emit(instr.CLOSURE_NEW).Emit(instr.CONT_NEW).Emit(instr.CONST_GET, cSubmit).Emit(instr.CALL)
+}
+
+func TestSubmit(t *testing.T) {
+	i32Array := types.TypeI32Array()
+	// numbers makes the array [3, 4].
+	numbers := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{i32Array}},
+		func(i *interp.Interpreter, _, results []types.Boxed) error {
+			a := types.NewArray(i.Heap(), i32Array, 2)
+			a.SetIndex(0, types.BoxI32(3))
+			a.SetIndex(1, types.BoxI32(4))
+			addr, err := i.Alloc(a)
+			results[0] = types.BoxRef(addr)
+			return err
+		})
+	thrower := func(t *testing.T) *types.Function {
+		return fn(t, func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 7).Emit(instr.ERROR_NEW).Emit(instr.THROW)
+		})
+	}
+	marker := func(t *testing.T, id int32) *types.Function {
+		return fn(t, func(b *instr.Builder) {
+			mark(b, id)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+	}
+	// stuck sleeps for an hour under a record of 5 when it is cancelled.
+	stuck := func(t *testing.T) *types.Function {
+		return fn(t, func(b *instr.Builder) {
+			guard(b, 5, func() { sleep(b, hour) })
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+	}
+	code := func(err error) int32 { return int32(interp.ErrorCode(err)) }
+
+	t.Run("runs a closure over an i32 and an array in a worker", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 40).Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL)
+			submit(b, cChild)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+		})
+		sum := capturing(t, []types.Type{types.TypeI32(), i32Array}, func(b *instr.Builder) {
+			b.Emit(instr.UPVAL_GET, 0)
+			b.Emit(instr.UPVAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.I32_ADD)
+			b.Emit(instr.UPVAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_GET).Emit(instr.I32_ADD)
+			b.Emit(instr.RETURN)
+		})
+
+		got, _, err := work(t, context.Background(), 1, nil, root, sum, numbers)
+		require.NoError(t, err)
+		require.Equal(t, types.I32(47), got)
+	})
+
+	t.Run("returns a string result", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			submit(b, cChild)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+		})
+		text := fn(t, func(b *instr.Builder) { b.Emit(instr.CONST_GET, cChild+1).Emit(instr.RETURN) })
+
+		got, _, err := work(t, context.Background(), 2, nil, root, text, types.String("done"))
+		require.NoError(t, err)
+		require.Equal(t, types.String("done"), got)
+	})
+
+	t.Run("isolates the worker from the owner's arrays and globals", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+2).Emit(instr.CALL).Emit(instr.LOCAL_SET, 0)
+			boxed(b, 5)
+			b.Emit(instr.GLOBAL_SET, 1)
+			b.Emit(instr.LOCAL_GET, 0)
+			submit(b, cChild)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.DROP)
+			submit(b, cChild+1)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.RETURN)
+		}, i32Array)
+		writer := capturing(t, []types.Type{i32Array}, func(b *instr.Builder) {
+			b.Emit(instr.UPVAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 99).Emit(instr.ARRAY_SET)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		reader := fn(t, func(b *instr.Builder) {
+			zero, end := b.Label(), b.Label()
+			b.Emit(instr.GLOBAL_GET, 1).Emit(instr.REF_IS_NULL).BrIf(zero)
+			mark(b, 2)
+			b.Br(end)
+			b.Bind(zero)
+			mark(b, 1)
+			b.Bind(end)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		got, marks, err := work(t, context.Background(), 1, nil, root, writer, reader, numbers)
+		require.NoError(t, err)
+		require.Equal(t, types.I32(3), got, "the owner's array is as it was")
+		require.Equal(t, []int32{1}, marks, "the worker's globals are zero")
+	})
+
+	t.Run("copies at submit, so a later change does not reach a queued task", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+2).Emit(instr.CALL).Emit(instr.LOCAL_SET, 0)
+			submit(b, cChild)
+			b.Emit(instr.LOCAL_SET, 1)
+			b.Emit(instr.LOCAL_GET, 0)
+			submit(b, cChild+1)
+			b.Emit(instr.LOCAL_SET, 2)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 77).Emit(instr.ARRAY_SET)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.SUSPEND, tAwait).Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 2).Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+		}, i32Array, types.TypeAny(), types.TypeAny())
+		slow := fn(t, func(b *instr.Builder) {
+			sleep(b, int64(20*time.Millisecond))
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		reader := capturing(t, []types.Type{i32Array}, func(b *instr.Builder) {
+			b.Emit(instr.UPVAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.RETURN)
+		})
+
+		got, _, err := work(t, context.Background(), 1, nil, root, slow, reader, numbers)
+		require.NoError(t, err)
+		require.Equal(t, types.I32(3), got)
+	})
+
+	t.Run("raises a worker's exception at an awaiter outside its scope and cancels the siblings", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			catchCode(b, func() { scoped(b, cChild, 0); b.Emit(instr.DROP) })
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		inner := fn(t, func(b *instr.Builder) {
+			spawn(b, cChild+1)
+			b.Emit(instr.DROP)
+			submit(b, cChild+2)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+		})
+
+		_, marks, err := work(t, context.Background(), 1, nil, root, inner, stuck(t), thrower(t))
+		require.NoError(t, err)
+		require.ElementsMatch(t, []int32{5, 7}, marks, "the opener got the code and the sibling was cancelled")
+	})
+
+	t.Run("refuses a channel or future in a capture or a result", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, cChannel).Emit(instr.CALL)
+			catchCode(b, func() { submit(b, cChild); b.Emit(instr.DROP) })
+			submit(b, cChild+1)
+			b.Emit(instr.GLOBAL_SET, 0)
+			catchCode(b, func() { b.Emit(instr.GLOBAL_GET, 0).Emit(instr.SUSPEND, tAwait).Emit(instr.DROP) })
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		holder := capturing(t, []types.Type{types.TypeAny()}, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN) })
+		maker := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, cChannel).Emit(instr.CALL).Emit(instr.RETURN)
+		})
+
+		_, marks, err := work(t, context.Background(), 1, nil, root, holder, maker)
+		require.Equal(t, code(interp.ErrTypeMismatch), code(err))
+		require.Equal(t, []int32{code(interp.ErrTypeMismatch), int32(task.Cancelled)}, marks, "the failed task cancelled its scope, awaiter included")
+	})
+
+	t.Run("runs spawn, await, sleep, and a blocking function in a worker, but not a submit", func(t *testing.T) {
+		var called atomic.Bool
+		hang, err := task.Blocking(&types.FunctionType{}, func(context.Context, []types.Value) ([]types.Value, error) {
+			called.Store(true)
+			return nil, nil
+		})
+		require.NoError(t, err)
+		root := fn(t, func(b *instr.Builder) {
+			submit(b, cChild)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+		})
+		inner := capturing(t, nil, func(b *instr.Builder) {
+			spawn(b, cChild+1)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.DROP)
+			sleep(b, 0)
+			mark(b, 2)
+			call(b, cChild+2)
+			catchCode(b, func() { submit(b, cChild+1); b.Emit(instr.DROP) })
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		_, marks, err := work(t, context.Background(), 1, nil, root, inner, marker(t, 1), hang)
+		require.NoError(t, err)
+		require.Equal(t, []int32{1, 2, code(interp.ErrUnhandledTag)}, marks)
+		require.True(t, called.Load())
+	})
+
+	t.Run("needs workers", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			catchCode(b, func() { submit(b, cChild); b.Emit(instr.DROP) })
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		_, marks, err := play(t, context.Background(), nil, root, marker(t, 9))
+		require.NoError(t, err)
+		require.Equal(t, []int32{code(interp.ErrUnhandledTag)}, marks)
+	})
+
+	t.Run("fails a submit into a cancelled scope without running it", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			spawn(b, cChild)
+			b.Emit(instr.DROP)
+			sleep(b, 0)
+			submit(b, cChild+1)
+			b.Emit(instr.GLOBAL_SET, 0)
+			catchCode(b, func() { b.Emit(instr.GLOBAL_GET, 0).Emit(instr.SUSPEND, tAwait).Emit(instr.DROP) })
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		_, marks, err := work(t, context.Background(), 1, nil, root, thrower(t), marker(t, 9))
+		require.Equal(t, types.ErrorCode(7), interp.ErrorCode(err))
+		require.Equal(t, []int32{int32(task.Cancelled)}, marks)
+	})
+
+	t.Run("starts queued tasks in submit order", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			for id := range 3 {
+				submit(b, cChild+id)
+				b.Emit(instr.DROP)
+			}
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		_, marks, err := work(t, context.Background(), 1, nil, root, marker(t, 1), marker(t, 2), marker(t, 3))
+		require.NoError(t, err)
+		require.Equal(t, []int32{1, 2, 3}, marks)
+	})
+
+	t.Run("gives one worker and four workers the same result", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			for k := range 3 {
+				b.Emit(instr.I32_CONST, uint64(k+1))
+				submit(b, cChild)
+				b.Emit(instr.GLOBAL_SET, uint64(k))
+			}
+			for k := range 3 {
+				b.Emit(instr.GLOBAL_GET, uint64(k)).Emit(instr.SUSPEND, tAwait).Emit(instr.DROP)
+			}
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		square := capturing(t, []types.Type{types.TypeI32()}, func(b *instr.Builder) {
+			b.Emit(instr.UPVAL_GET, 0).Emit(instr.UPVAL_GET, 0).Emit(instr.I32_MUL).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD)
+			b.Emit(instr.GLOBAL_SET, 3).Emit(instr.GLOBAL_GET, 3).Emit(instr.CONST_GET, cMark).Emit(instr.CALL)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		var one []int32
+		for _, n := range []int{1, 4} {
+			_, marks, err := work(t, context.Background(), n, nil, root, square)
+			require.NoError(t, err)
+			require.ElementsMatch(t, []int32{2, 5, 10}, marks)
+			if n == 1 {
+				one = marks
+			} else {
+				require.ElementsMatch(t, one, marks)
+			}
+		}
+	})
+
+	t.Run("releases what a submit holds in the owner and the worker", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			loop, done := b.Label(), b.Label()
+			b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL)
+			submit(b, cChild)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+			b.Bind(done).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		}, types.TypeI32())
+		echo := capturing(t, []types.Type{i32Array}, func(b *instr.Builder) {
+			b.Emit(instr.UPVAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_GET).Emit(instr.RETURN)
+		})
+
+		_, _, err := work(t, context.Background(), 1, []interp.Option{interp.WithHeapLimit(256)}, root, echo, numbers)
+		require.NoError(t, err)
+	})
+}
+
+// capturing returns the function fn builds, closed over captures.
+func capturing(t *testing.T, captures []types.Type, emit func(b *instr.Builder), locals ...types.Type) *types.Function {
+	t.Helper()
+	f := fn(t, emit, locals...)
+	f.Captures = captures
+	return f
+}

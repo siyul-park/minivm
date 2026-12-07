@@ -240,6 +240,7 @@ Lower `async def f(...)` to a function that returns `any`, and start it as a tas
 | `await x` | `suspend task.await` with the future on the stack; the value, or the raised error, is the result |
 | `sleep(d)` | `i64.const ns; suspend task.sleep`; a duration of `0` is the source's yield |
 | `task.cancel()` | `const.get task.cancel; call` |
+| `spawn_thread(f, args)` | the same closure as for `f(args)` with `const.get task.submit; call` in place of `task.spawn`, for a runtime with workers; the task sees only what the closure captured, since globals are zero in a worker and nothing at top level runs there |
 | `ch.send(v)` | `suspend task.send` with the channel and the boxed value |
 | `v = ch.recv()` | `suspend task.recv`; the `i1` is false when the channel is closed and empty |
 | `for v in ch` | a loop of `suspend task.recv` that leaves on a false `i1` |

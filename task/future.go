@@ -79,6 +79,17 @@ func await(s *sched, t *task, args []types.Boxed) (wake, bool) {
 	return wake{}, false
 }
 
+// newFuture allocates a future whose reference the caller owns.
+func newFuture(i *interp.Interpreter) (*future, error) {
+	f := &future{}
+	addr, err := i.Alloc(f)
+	if err != nil {
+		return nil, err
+	}
+	f.addr = addr
+	return f, nil
+}
+
 // futureOf returns the future that value refers to, or nil.
 func futureOf(h *types.Heap, value types.Boxed) *future {
 	if value.Kind() != types.KindRef || !h.Alive(value.Ref()) {
