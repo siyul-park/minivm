@@ -119,11 +119,11 @@ func catchCode(b *instr.Builder, body func()) {
 
 // play runs fns[0] as the root task of a program whose constants are the root,
 // a host function recording its i32 argument, task.Spawn, task.Cancel,
-// task.Channel, task.Close, and the rest of fns; whose tags are task.Await,
+// task.Channel, task.Close, and the rest of fns, which may be host functions; whose tags are task.Await,
 // task.Sleep, task.Scope, task.Send, and task.Recv; and whose globals are four
 // any slots, the last a scratch slot for boxed. It returns the root's result
 // and the recorded values.
-func play(t *testing.T, ctx context.Context, opts []interp.Option, fns ...*types.Function) (types.Value, []int32, error) {
+func play(t *testing.T, ctx context.Context, opts []interp.Option, fns ...types.Value) (types.Value, []int32, error) {
 	t.Helper()
 	var marks []int32
 	record := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}},

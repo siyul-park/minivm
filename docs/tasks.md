@@ -87,6 +87,27 @@ A receive that empties a full buffer moves the first parked sender's value into 
 
 The verifier accepts only a reference for an `any` parameter of a tag, so a scalar reaches `send` through an `any`-typed local or global.
 
+## Blocking
+
+`task.Blocking(typ, fn)` returns a host function that runs `fn` on its own goroutine, so blocking Go work does not stop the scheduler.
+
+```go
+func Blocking(typ *types.FunctionType, fn func(ctx context.Context, params []types.Value) ([]types.Value, error)) (*interp.HostFunction, error)
+```
+
+| Aspect | Contract |
+|---|---|
+| guest type | `func(typ.Params) -> cont[func() -> typ.Returns]` |
+| use | `call` the function, then `resume` the continuation it returns with no clause; the task parks until `fn` returns, and the `resume` yields `typ.Returns` or raises `fn`'s error |
+| types | `i1`, `i8`, `i32`, `i64`, `f32`, `f64`, `string`; any other type in `typ` is `interp.ErrTypeMismatch` at creation |
+| values | the scheduler goroutine converts each parameter to an immutable Go value (a wide `i64` and a `string` included) before `fn` starts, and each result to a VM value after it returns; `fn` shares no memory with the heap |
+| context | `fn`'s context ends when its task is cancelled or the `Run` ends; `fn` `MUST` return when it ends |
+| error | `fn`'s error is raised in the guest with `interp.ErrorCode(err)` as its code |
+
+`Run` returns only after every `fn` has returned. Other tasks run while `fn` blocks, and a `Run` with a running `fn` is never a deadlock.
+
+A mutable container cannot cross, since it would need a deep copy.
+
 ## Cancellation
 
 Cancelling a task marks it cancelled. Cancellation is level-triggered: a cancelled task, or a task of a cancelled scope, raises `Cancelled` at every operation that would make it wait, and never again parks. An operation that completes without waiting completes even when cancelled.
@@ -129,6 +150,7 @@ Guest code filters on `error.code`; Go code on `interp.ErrorCode(err)`. Codes `1
 | a task's continuation | the task, released when it ends |
 | a task's future | the task until it ends, then its holders |
 | a parked task's reference to a future or channel | the task, released when it wakes |
+| a Blocking function's goroutine | the scheduler: joined before `Run` returns |
 | a parked sender's value | the channel, released when the receiver takes it or the sender is cancelled |
 | an uncaught exception's heap slot | the scheduler, released when the task ends; the interpreter otherwise keeps it until `Reset` |
 

@@ -6,6 +6,7 @@ import (
 	"container/heap"
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/siyul-park/minivm/interp"
@@ -22,10 +23,16 @@ type Runtime struct {
 type sched struct {
 	vm     *interp.Interpreter
 	ctx    context.Context
+	base   context.Context
 	ready  []wake
 	timers timers
 	root   *scope
 	cur    *task
+	// inbox receives the completions of Blocking functions: outstanding counts
+	// those not yet received and wg those still running.
+	inbox       chan completion
+	outstanding int
+	wg          sync.WaitGroup
 	// fault stops the loop: the context's error or a failure of the scheduler's
 	// own allocation.
 	fault error
@@ -62,8 +69,10 @@ func (r *Runtime) Run(ctx context.Context) (types.Value, error) {
 	}
 	defer r.pool.Put(vm)
 
-	s := &sched{vm: vm, root: newScope()}
-	s.ctx = context.WithValue(ctx, key{}, s)
+	base, halt := context.WithCancel(ctx)
+	defer halt()
+	s := &sched{vm: vm, base: base, inbox: make(chan completion), root: newScope()}
+	s.ctx = context.WithValue(base, key{}, s)
 	if err := vm.Run(s.ctx); err != nil {
 		return nil, err
 	}
@@ -73,6 +82,8 @@ func (r *Runtime) Run(ctx context.Context) (types.Value, error) {
 	}
 	s.ready = append(s.ready, wake{task: root})
 	s.loop()
+	halt()
+	s.wg.Wait()
 	return s.outcome()
 }
 
@@ -109,6 +120,7 @@ func (s *sched) start() (*task, error) {
 func (s *sched) loop() {
 	for s.fault == nil && s.root.tasks.Len() > 0 {
 		s.fire()
+		s.drain()
 		if len(s.ready) > 0 {
 			w := s.ready[0]
 			s.ready = s.ready[1:]
@@ -137,11 +149,22 @@ func (s *sched) fire() {
 	}
 }
 
-// idle blocks until the next deadline. With no task ready and no deadline the
-// live tasks wait on each other: it cancels the root scope with ErrDeadlock as
-// its first error, and faults if that was already done.
+// idle blocks until a timer fires or a Blocking function completes. With
+// neither to wait for and no task ready the live tasks wait on each other: it
+// cancels the root scope with ErrDeadlock as its first error, and faults if
+// that was already done.
 func (s *sched) idle() {
-	if s.timers.Len() == 0 {
+	var due <-chan time.Time
+	var inbox <-chan completion
+	if s.timers.Len() > 0 {
+		wait := time.NewTimer(time.Until(s.timers.top().when))
+		defer wait.Stop()
+		due = wait.C
+	}
+	if s.outstanding > 0 {
+		inbox = s.inbox
+	}
+	if due == nil && inbox == nil {
 		if s.stuck {
 			s.fault = ErrDeadlock
 			return
@@ -153,13 +176,34 @@ func (s *sched) idle() {
 		s.cancelScope(s.root)
 		return
 	}
-	wait := time.NewTimer(time.Until(s.timers.top().when))
-	defer wait.Stop()
 	select {
-	case <-wait.C:
+	case c := <-inbox:
+		s.complete(c)
+	case <-due:
 	case <-s.ctx.Done():
 		s.fault = s.ctx.Err()
 	}
+}
+
+// drain completes the Blocking functions that have returned, without waiting.
+func (s *sched) drain() {
+	for s.outstanding > 0 {
+		select {
+		case c := <-s.inbox:
+			s.complete(c)
+		default:
+			return
+		}
+	}
+}
+
+// complete settles the future of a Blocking function that has returned.
+func (s *sched) complete(c completion) {
+	s.outstanding--
+	f := c.future
+	f.out, f.err, f.done = c.out, c.err, true
+	f.value = types.BoxedNull
+	f.settle(s)
 }
 
 // step resumes w's task, then serves what it suspends for, and keeps resuming
@@ -296,6 +340,9 @@ func (s *sched) unpark(t *task) {
 	t.wait = wait{}
 	if f := w.fut; f != nil {
 		f.remove(t)
+		if f.stop != nil {
+			f.stop()
+		}
 		s.vm.Heap().Release(w.ref)
 	}
 	if ch := w.ch; ch != nil {

@@ -114,6 +114,10 @@ func(vm *interp.Interpreter, params, results []types.Boxed) ([]types.Boxed, *typ
 
 A suspension propagates past a `RESUME` without a clause for its tag, as for a guest body.
 
+## Blocking Work
+
+`task.Blocking` wraps a Go function as a `HostFunction` that a guest task awaits without stopping other tasks (`tasks.md`). It copies no VM state: parameters and results cross as immutable Go values, so the function `MUST NOT` hold the `Interpreter`.
+
 ## Guest Calls
 
 `Invoke` calls a VM function, closure, or host function with `params` that fit its signature, else returns `ErrTypeMismatch`; `Resume` continues a continuation, a `CONT_NEW` callee or a `MAP_ITER`, `ARRAY_ITER`, or `STRING_ITER` walker, as the root prompt, which takes every tag; `Throw` continues it by throwing at its pending `SUSPEND`, as `RESUME_THROW` does. `program.Program.Lookup` finds an export of a linked program by name (`linking.md`). A Go func bound to a VM function calls `Invoke`, and an `iter.Seq` bound to a walker calls `Resume`.

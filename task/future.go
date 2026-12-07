@@ -1,6 +1,7 @@
 package task
 
 import (
+	"context"
 	"slices"
 
 	"github.com/siyul-park/minivm/interp"
@@ -16,6 +17,10 @@ type future struct {
 	err     error
 	task    *task
 	waiters []*task
+	// out and stop belong to a future a Blocking function completes: its
+	// returns, and the cancel of its context.
+	out  []types.Value
+	stop context.CancelFunc
 }
 
 // Await suspends a task until a future is done: it resumes with the future's
