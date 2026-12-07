@@ -65,7 +65,7 @@ An unmarshalled Go func returns a failed call as its trailing `error`. A func ty
 | `Load` | borrows; the count is unchanged |
 | `Store` | transfers a concrete value of the slot's representation (Go type and declared type) to the slot and releases the replaced value; any other value is `ErrTypeMismatch`, and so is any value stored over an immutable target (Representation in `memory-model.md`) |
 | `Push` | transfers the value or its ref to the stack |
-| `Pop` | releases the stack ref and returns the detached value |
+| `Pop` | releases the stack ref and returns the detached value; a struct that release frees is not kept for reuse, so the host may keep it past later allocations |
 | `PopBoxed` | transfers the stack ref to the caller |
 | `SetGlobal` / `SetLocal` | transfer a different ref to the slot and release the replaced ref; `SetLocal` inside a host function or a finalizer is `ErrHostCall`, since the optimizer assumes only a call writes a caller local, and `SetGlobal` inside a finalizer is too |
 | `Global` / `Local` / `Const` | borrow; the slot keeps its ref |

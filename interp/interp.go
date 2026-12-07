@@ -666,10 +666,11 @@ func (i *Interpreter) Pop() (types.Value, error) {
 	}
 	i.sp--
 	boxed := i.stack[i.sp]
-	val := i.unbox(boxed)
-	if boxed.Kind() == types.KindRef {
-		i.own(boxed.Ref(), val)
+	if boxed.Kind() != types.KindRef {
+		return types.Unbox(boxed), nil
 	}
+	val := i.heap.Detach(boxed.Ref())
+	i.own(boxed.Ref(), val)
 	return val, nil
 }
 

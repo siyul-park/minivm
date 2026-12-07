@@ -368,6 +368,29 @@ func TestHeap_Dec(t *testing.T) {
 	})
 }
 
+func TestHeap_Detach(t *testing.T) {
+	typ := types.NewStructType(types.NewStructField(types.TypeI32()))
+
+	t.Run("returns the value and removes one reference", func(t *testing.T) {
+		h := types.NewHeap(4, 0, types.Hooks{})
+		addr := h.Add(types.String("a"))
+		h.Inc(addr, 1)
+		require.Equal(t, types.String("a"), h.Detach(addr))
+		require.Equal(t, 1, h.Count(addr))
+		h.Detach(addr)
+		require.False(t, h.Alive(addr))
+	})
+
+	t.Run("does not keep a struct it hands to the caller for reuse", func(t *testing.T) {
+		h := types.NewHeap(4, 0, types.Hooks{})
+		first := types.NewStruct(h, typ, types.BoxI32(7))
+		held := h.Detach(h.Add(first))
+		second := types.NewStruct(h, typ, types.BoxI32(9))
+		require.NotSame(t, held, second)
+		require.Equal(t, types.BoxI32(7), held.(*types.Struct).Field(0))
+	})
+}
+
 func TestHeap_Retain(t *testing.T) {
 	t.Run("counts a reference", func(t *testing.T) {
 		h := types.NewHeap(2, 0, types.Hooks{})
