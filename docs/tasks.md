@@ -152,7 +152,6 @@ Guest code filters on `error.code`; Go code on `interp.ErrorCode(err)`. Codes `1
 | a parked task's reference to a future or channel | the task, released when it wakes |
 | a Blocking function's goroutine | the scheduler: joined before `Run` returns |
 | a parked sender's value | the channel, released when the receiver takes it or the sender is cancelled |
-| an uncaught exception's heap slot | the scheduler, released when the task ends; the interpreter otherwise keeps it until `Reset` |
 
 The scheduler holds references that `Refs` does not report; `memory-model.md` owns how the collector counts them.
 

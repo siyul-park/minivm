@@ -1997,7 +1997,7 @@ func (i *Interpreter) raise(exc types.Boxed) {
 		i.land(fp, h, exc)
 		return
 	}
-	panic(escape{err: i.uncaught(exc), retry: func() { i.raise(exc) }})
+	panic(escape{err: i.uncaught(exc), exc: exc, retry: func() { i.raise(exc) }})
 }
 
 // arrayGet is the generic ARRAY_GET path for all container representations.
@@ -2283,6 +2283,9 @@ func (i *Interpreter) locate(r any) any {
 }
 
 func (i *Interpreter) fault(r any) error {
+	if e, ok := r.(escape); ok {
+		i.heap.Release(e.exc)
+	}
 	return &RuntimeError{Err: i.cause(r), Frames: i.trace()}
 }
 

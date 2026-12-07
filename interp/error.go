@@ -17,11 +17,12 @@ type RuntimeError struct {
 
 // escape carries a throw that found no handler, or a suspend that found no
 // prompt, above the floor out of the dispatch loop. dispatch's recover turns it
-// into the returned error without searching again; engine.reenter, which frees
-// the frames below the floor, runs retry, the search again from where it
-// stopped.
+// into the returned error without searching again, releasing exc, the thrown
+// value's one reference; engine.reenter, which frees the frames below the
+// floor, runs retry, the search again from where it stopped.
 type escape struct {
 	err   error
+	exc   types.Boxed
 	retry func()
 }
 

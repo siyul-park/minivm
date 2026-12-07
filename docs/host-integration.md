@@ -79,6 +79,8 @@ A value from `Marshal` owns the refs of its fields until the VM takes it. The ca
 
 `Pop` frees the refs a value holds with its last reference, so read them before `Pop` or `Retain` them.
 
+An exception that escapes `Run`, `Invoke`, `Resume`, or `Throw` is released before the call returns, its payload included. The returned error keeps the code, message, and frames; its `Value` names a released slot, so read the payload in a guest handler.
+
 ## Containers
 
 A host builds a VM container with the interpreter's heap: `types.NewArray(vm.Heap(), typ, size)` and `Append`, `types.NewStruct(vm.Heap(), typ, fields...)`, or `types.NewMap(vm.Heap(), types.NewMapType(key, elem), capacity)`. A container owns the refs its words hold (`memory-model.md`, Container Ownership, owns the per-method contract). One built with a nil heap is unbound until `Alloc`, `Push`, or `Store` takes it; a container bound to another interpreter's heap is `ErrTypeMismatch` there. A host `MAY` change a container through its methods while it holds a counted ref to it. `HostMap.Map` returns a VM-owned copy of the Go map, which iterates in Go's order.

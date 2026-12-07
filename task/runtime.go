@@ -5,7 +5,6 @@ package task
 import (
 	"container/heap"
 	"context"
-	"errors"
 	"sync"
 	"time"
 
@@ -273,7 +272,6 @@ func (s *sched) fail(t *task, err error) {
 		s.fault = s.ctx.Err()
 		return
 	}
-	s.reclaim(err)
 	sc := t.scope
 	if interp.ErrorCode(err) != Cancelled && sc.err == nil {
 		sc.err = err
@@ -286,23 +284,6 @@ func (s *sched) fail(t *task, err error) {
 		sc.exc = err
 	}
 	s.exit(t)
-}
-
-// reclaim releases the heap slot of the exception err carries. The interpreter
-// leaves the reference an uncaught exception held until Reset, which would
-// exhaust a heap bounded by WithHeapLimit under many failures or cancellations.
-func (s *sched) reclaim(err error) {
-	var exc *types.Error
-	if !errors.As(err, &exc) {
-		return
-	}
-	h := s.vm.Heap()
-	for addr := 1; addr < s.vm.HeapLen(); addr++ {
-		if h.Alive(addr) && h.At(addr) == types.Value(exc) {
-			h.Release(types.BoxRef(addr))
-			return
-		}
-	}
 }
 
 // cancelScope cancels every task of sc, in spawn order.

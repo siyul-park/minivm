@@ -18984,6 +18984,19 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, want.err)
 		require.Len(t, want.seen, 3*64)
 	})
+
+	t.Run("releases an uncaught exception and its payload", func(t *testing.T) {
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.I64_CONST, 1<<60), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.ERROR_NEW), instr.MustNew(instr.THROW),
+		})
+		vm := interp.MustNew(prog)
+		defer vm.Close()
+		live := liveOf(vm)
+
+		err := vm.Run(context.Background())
+		require.Equal(t, types.ErrorCode(7), interp.ErrorCode(err))
+		require.Equal(t, live, liveOf(vm))
+	})
 }
 
 func TestInterpreter_Invoke(t *testing.T) {
