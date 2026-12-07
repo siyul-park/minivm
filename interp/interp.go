@@ -149,6 +149,17 @@ type option struct {
 	threshold int
 }
 
+// copier copies the values of src that one root reaches into dst. seen maps a
+// copied address of src to the word dst holds for it, so a value shared or
+// cyclic in src is shared or cyclic in dst; todo lists the addresses of src
+// whose copy exists but is not filled yet. An object is linked to its parent
+// as soon as it is made, so one reference to the root owns the whole copy.
+type copier struct {
+	dst, src *Interpreter
+	seen     map[int]types.Boxed
+	todo     []int
+}
+
 // park is the ip a frame waits at while the JIT wakes: past any code.
 const park = math.MaxInt
 
@@ -618,6 +629,38 @@ func (i *Interpreter) RefCount(addr int) (int, error) {
 		return 0, ErrSegmentationFault
 	}
 	return i.heap.Count(addr), nil
+}
+
+// Copy brings v, a value of src, into i's heap and returns it: a container is
+// rebuilt and an immutable or opaque value is shared. The caller owns
+// the result's reference in i and keeps its own reference to v in src. src and
+// i MUST come from one program, as interpreters of one Pool do, and src MAY be
+// i, which makes a copy within one heap. The calling goroutine MUST own both
+// while Copy runs. A value that cannot be copied is ErrTypeMismatch, and then i
+// keeps nothing of the partial copy. docs/memory-model.md owns what copies.
+func (i *Interpreter) Copy(src *Interpreter, v types.Boxed) (out types.Boxed, err error) {
+	if v.Kind() != types.KindRef || v.Ref() == 0 {
+		return v, nil
+	}
+	if unsafe.SliceData(i.source) != unsafe.SliceData(src.source) {
+		return 0, ErrTypeMismatch
+	}
+	c := &copier{dst: i, src: src, seen: map[int]types.Boxed{}}
+	defer func() {
+		if r := recover(); r != nil {
+			out, err = 0, i.cause(r)
+			if root, ok := c.seen[v.Ref()]; ok {
+				i.heap.Release(root)
+			}
+		}
+	}()
+	out = c.word(v)
+	for len(c.todo) > 0 {
+		addr := c.todo[len(c.todo)-1]
+		c.todo = c.todo[:len(c.todo)-1]
+		c.fill(addr)
+	}
+	return out, nil
 }
 
 // HeapLen returns one past the highest heap address the interpreter has
@@ -1577,8 +1620,141 @@ func (i *Interpreter) contNew() {
 	if ref.Kind() != types.KindRef {
 		panic(ErrTypeMismatch)
 	}
-	c := &Continuation{held: ref.Ref()}
-	switch fn := i.heap.At(ref.Ref()).(type) {
+	i.stack[i.sp-1] = types.BoxRef(i.heap.Add(i.over(ref.Ref())))
+}
+
+// fill copies what the container at addr of src holds into its copy.
+func (c *copier) fill(addr int) {
+	h := &c.dst.heap
+	d := h.At(c.seen[addr].Ref())
+	switch v := c.src.heap.At(addr).(type) {
+	case *types.Array:
+		a := d.(*types.Array)
+		for k := range v.Len() {
+			a.SetIndex(k, c.word(v.Index(k)))
+		}
+	case *types.Struct:
+		s := d.(*types.Struct)
+		for k, f := range v.Typ.Fields {
+			if f.Kind == types.KindRef {
+				s.SetField(k, c.word(types.Boxed(v.Raw(k))))
+			} else {
+				s.SetRaw(k, v.Raw(k))
+			}
+		}
+	case *types.Map:
+		m := d.(*types.Map)
+		v.Range(func(key, value types.Boxed) bool {
+			m.Store(c.word(key), c.word(value))
+			return true
+		})
+	case *types.Closure:
+		cl := d.(*types.Closure)
+		cl.Fn = types.Ref(c.word(types.BoxRef(int(v.Fn))).Ref())
+		for k, u := range v.Upvals {
+			cl.Upvals[k] = c.word(u)
+		}
+	}
+}
+
+// word returns the word dst holds for w, a word of src: a scalar and null
+// are the same word, a reference is a reference to the copy, which the caller
+// now owns.
+func (c *copier) word(w types.Boxed) types.Boxed {
+	if w.Kind() != types.KindRef || w.Ref() == 0 {
+		return w
+	}
+	addr := w.Ref()
+	if d, ok := c.seen[addr]; ok {
+		c.dst.heap.Inc(d.Ref(), 1)
+		return d
+	}
+	if !c.src.heap.Alive(addr) {
+		panic(ErrSegmentationFault)
+	}
+	h := &c.dst.heap
+	var d int
+	switch v := c.src.heap.At(addr).(type) {
+	case types.String, types.I64:
+		d = h.Add(v)
+	case types.TypedArray[bool]:
+		d = h.Add(v.Clone())
+	case types.TypedArray[int8]:
+		d = h.Add(v.Clone())
+	case types.TypedArray[int32]:
+		d = h.Add(v.Clone())
+	case types.TypedArray[int64]:
+		d = h.Add(v.Clone())
+	case types.TypedArray[float32]:
+		d = h.Add(v.Clone())
+	case types.TypedArray[float64]:
+		d = h.Add(v.Clone())
+	case *types.Array:
+		d = h.Add(types.NewArray(h, v.Typ, v.Len()))
+		c.todo = append(c.todo, addr)
+	case *types.Struct:
+		d = h.Add(types.NewStruct(h, v.Typ))
+		c.todo = append(c.todo, addr)
+	case *types.Map:
+		d = h.Add(types.NewMap(h, v.Typ, v.Len()))
+		c.todo = append(c.todo, addr)
+	case *types.Closure:
+		d = h.Add(types.NewClosure(v.Typ, 0, make([]types.Boxed, len(v.Upvals))))
+		c.todo = append(c.todo, addr)
+	case *Continuation:
+		d = c.cont(v)
+	case *types.Error, *HostArray, *HostStruct, *HostMap, types.Traceable, io.Closer:
+		panic(ErrTypeMismatch)
+	default:
+		d = c.share(addr, v)
+	}
+	out := types.BoxRef(d)
+	c.seen[addr] = out
+	return out
+}
+
+// cont returns dst's address of a fresh continuation over a copy of v's
+// callee. A continuation that has run, a walker, and a host body are not
+// copied.
+func (c *copier) cont(v *Continuation) int {
+	if v.state != fresh || v.held == 0 || v.cursor != nil {
+		panic(ErrTypeMismatch)
+	}
+	callee := c.word(types.BoxRef(v.held))
+	defer func() {
+		if r := recover(); r != nil {
+			c.dst.heap.Release(callee)
+			panic(r)
+		}
+	}()
+	return c.dst.heap.Add(c.dst.over(callee.Ref()))
+}
+
+// share returns dst's address of the immutable or opaque value v at addr of
+// src, owned by the caller: the slot that holds the same Go value when dst has
+// one, such as the constant of a function, else a new slot over that value.
+func (c *copier) share(addr int, v types.Value) int {
+	h := &c.dst.heap
+	if h.Alive(addr) && h.At(addr) == v {
+		h.Inc(addr, 1)
+		return addr
+	}
+	if owner := c.dst.owner(v); owner >= 0 {
+		h.Inc(owner, 1)
+		return owner
+	}
+	d, err := c.dst.Alloc(v)
+	if err != nil {
+		panic(err)
+	}
+	return d
+}
+
+// over returns the fresh continuation over the callee at addr, which takes
+// the callee's reference. A host callee becomes a body that runs it once.
+func (i *Interpreter) over(addr int) *Continuation {
+	c := &Continuation{held: addr}
+	switch fn := i.heap.At(addr).(type) {
 	case *types.Function:
 		c.Typ = fn.Typ
 	case *types.Closure:
@@ -1593,7 +1769,7 @@ func (i *Interpreter) contNew() {
 	default:
 		panic(ErrTypeMismatch)
 	}
-	i.stack[i.sp-1] = types.BoxRef(i.heap.Add(c))
+	return c
 }
 
 // iter replaces the container on top of the stack with a walker over it, a

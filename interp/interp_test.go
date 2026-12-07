@@ -33,6 +33,12 @@ type trackedValue struct {
 	closed int
 }
 
+// plainValue is an opaque host value: it holds no reference and has no Close.
+type plainValue struct{ n int }
+
+// traceOnly is a host value that reports references but has no Close.
+type traceOnly struct{ n int }
+
 // panicCloser is a host value whose Close panics.
 type panicCloser struct{ trackedValue }
 
@@ -2604,6 +2610,20 @@ var runTests = []struct {
 		values: []types.Value{types.I1(true)},
 	},
 }
+
+func (v *traceOnly) Kind() types.Kind { return types.KindRef }
+
+func (v *traceOnly) Type() types.Type { return types.TypeAny() }
+
+func (v *traceOnly) String() string { return "traceOnly" }
+
+func (v *traceOnly) Refs(dst []types.Ref) []types.Ref { return dst }
+
+func (v *plainValue) Kind() types.Kind { return types.KindRef }
+
+func (v *plainValue) Type() types.Type { return types.TypeAny() }
+
+func (v *plainValue) String() string { return "plain" }
 
 func (v *trackedValue) Kind() types.Kind { return types.KindRef }
 
@@ -20701,6 +20721,310 @@ func TestInterpreter_RefCount(t *testing.T) {
 
 		_, err = i.RefCount(addr)
 		require.ErrorIs(t, err, interp.ErrSegmentationFault)
+	})
+}
+
+func TestInterpreter_Copy(t *testing.T) {
+	i32 := types.TypeI32()
+	yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{i32}, Returns: []types.Type{i32}}}
+	item := &types.Tag{Name: "item", Type: &types.FunctionType{Params: []types.Type{types.TypeString()}}}
+	contType := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{i32}})
+	closureType := &types.FunctionType{Returns: []types.Type{i32}}
+	// answer returns 42; echo suspends 5; adder returns its capture plus one.
+	answer := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{i32}}).Append(
+		instr.MustNew(instr.I32_CONST, 42), instr.MustNew(instr.RETURN)).MustBuild()
+	echo := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{i32}}).Append(
+		instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.RETURN)).MustBuild()
+	adder := types.NewFunctionBuilder(closureType).Captures(i32).Append(
+		instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+	// makeCont returns a fresh continuation over answer; makeClosure a closure
+	// of adder over 7.
+	makeCont := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{contType}}).Append(
+		instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RETURN)).MustBuild()
+	makeClosure := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{closureType}}).Append(
+		instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.RETURN)).MustBuild()
+	// pair returns two interpreters of one pool; the module code leaves a
+	// walker over a string on src's stack.
+	pair := func(t *testing.T, opts ...interp.Option) (src, dst *interp.Interpreter) {
+		t.Helper()
+		code := []instr.Instruction{instr.MustNew(instr.CONST_GET, 4), instr.MustNew(instr.STRING_ITER, 1)}
+		prog := program.New(code, program.WithTags(yield, item), program.WithConstants(answer, makeCont, adder, makeClosure, types.String("ab"), echo))
+		pool, err := interp.NewPool(prog, 2, append(opts, interp.WithThreshold(-1))...)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, pool.Close()) })
+		src, err = pool.Get(context.Background())
+		require.NoError(t, err)
+		require.NoError(t, src.Run(context.Background()))
+		dst, err = pool.Get(context.Background())
+		require.NoError(t, err)
+		return src, dst
+	}
+	call := func(t *testing.T, vm *interp.Interpreter, idx int) types.Boxed {
+		t.Helper()
+		fn, err := vm.Const(idx)
+		require.NoError(t, err)
+		returns, err := vm.Invoke(context.Background(), fn)
+		require.NoError(t, err)
+		return returns[0]
+	}
+	alloc := func(t *testing.T, vm *interp.Interpreter, val types.Value) types.Boxed {
+		t.Helper()
+		addr, err := vm.Alloc(val)
+		require.NoError(t, err)
+		return types.BoxRef(addr)
+	}
+	load := func(t *testing.T, vm *interp.Interpreter, w types.Boxed) types.Value {
+		t.Helper()
+		val, err := vm.Load(w.Ref())
+		require.NoError(t, err)
+		return val
+	}
+	anyArray := types.NewArrayType(types.TypeAny())
+
+	t.Run("returns a scalar and null as they are", func(t *testing.T) {
+		src, dst := pair(t)
+
+		for _, w := range []types.Boxed{types.BoxI32(5), types.BoxF64(1.5), types.BoxedNull} {
+			got, err := dst.Copy(src, w)
+			require.NoError(t, err)
+			require.Equal(t, w, got)
+		}
+	})
+
+	t.Run("copies a string, a wide i64, and a typed array", func(t *testing.T) {
+		src, dst := pair(t)
+
+		for _, val := range []types.Value{types.String("hi"), types.I64(1 << 60), types.TypedArray[int32]{1, 2, 3}} {
+			got, err := dst.Copy(src, alloc(t, src, val))
+			require.NoError(t, err)
+			require.Equal(t, val, load(t, dst, got))
+		}
+	})
+
+	t.Run("shares a string, a host value, and a function as the identical Go value", func(t *testing.T) {
+		src, dst := pair(t)
+		str := types.String("shared")
+		plain := &plainValue{n: 3}
+		fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{i32}}).Append(
+			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.RETURN)).MustBuild()
+
+		got, err := dst.Copy(src, alloc(t, src, str))
+		require.NoError(t, err)
+		require.Same(t, unsafe.StringData(string(str)), unsafe.StringData(string(load(t, dst, got).(types.String))))
+
+		for _, val := range []types.Value{plain, fn} {
+			from := alloc(t, src, val)
+			got, err = dst.Copy(src, from)
+			require.NoError(t, err)
+			require.Same(t, val, load(t, dst, got))
+			count, err := dst.RefCount(got.Ref())
+			require.NoError(t, err)
+			require.Equal(t, 1, count)
+		}
+	})
+
+	t.Run("copies a typed array apart from its source", func(t *testing.T) {
+		src, dst := pair(t)
+		from := alloc(t, src, types.TypedArray[int32]{1, 2, 3})
+
+		got, err := dst.Copy(src, from)
+		require.NoError(t, err)
+		load(t, dst, got).(types.TypedArray[int32])[0] = 9
+		require.Equal(t, types.TypedArray[int32]{1, 2, 3}, load(t, src, from))
+	})
+
+	t.Run("copies a struct with a reference field apart from its source", func(t *testing.T) {
+		src, dst := pair(t)
+		typ := types.NewStructType(types.NewStructField(i32), types.NewStructField(types.TypeString()))
+		from := alloc(t, src, types.NewStruct(src.Heap(), typ, types.BoxI32(5), alloc(t, src, types.String("hi"))))
+
+		got, err := dst.Copy(src, from)
+		require.NoError(t, err)
+		s := load(t, dst, got).(*types.Struct)
+		require.Equal(t, types.BoxI32(5), s.Field(0))
+		require.Equal(t, types.String("hi"), load(t, dst, s.Field(1)))
+		s.SetField(0, types.BoxI32(9))
+		require.Equal(t, types.BoxI32(5), load(t, src, from).(*types.Struct).Field(0))
+	})
+
+	t.Run("copies a map in insertion order", func(t *testing.T) {
+		src, dst := pair(t)
+		m := types.NewMap(src.Heap(), types.NewMapType(types.TypeString(), i32), 3)
+		for k, key := range []string{"b", "a", "c"} {
+			m.Store(alloc(t, src, types.String(key)), types.BoxI32(int32(k)))
+		}
+		from := alloc(t, src, m)
+
+		got, err := dst.Copy(src, from)
+		require.NoError(t, err)
+		var keys []types.Value
+		load(t, dst, got).(*types.Map).Range(func(key, value types.Boxed) bool {
+			keys = append(keys, load(t, dst, key))
+			return true
+		})
+		require.Equal(t, []types.Value{types.String("b"), types.String("a"), types.String("c")}, keys)
+	})
+
+	t.Run("keeps a shared value shared and a cycle a cycle", func(t *testing.T) {
+		src, dst := pair(t)
+		typ := types.NewStructType(types.NewStructField(i32))
+		shared := alloc(t, src, types.NewStruct(src.Heap(), typ, types.BoxI32(1)))
+		a := types.NewArray(src.Heap(), anyArray, 2)
+		a.SetIndex(0, shared)
+		_, err := src.Retain(shared.Ref())
+		require.NoError(t, err)
+		a.SetIndex(1, shared)
+		from := alloc(t, src, a)
+
+		got, err := dst.Copy(src, from)
+		require.NoError(t, err)
+		b := load(t, dst, got).(*types.Array)
+		require.Equal(t, b.Index(0), b.Index(1))
+		count, err := dst.RefCount(b.Index(0).Ref())
+		require.NoError(t, err)
+		require.Equal(t, 2, count)
+
+		loop := types.NewArray(src.Heap(), anyArray, 1)
+		self := alloc(t, src, loop)
+		_, err = src.Retain(self.Ref())
+		require.NoError(t, err)
+		loop.SetIndex(0, self)
+		got, err = dst.Copy(src, self)
+		require.NoError(t, err)
+		c := load(t, dst, got).(*types.Array)
+		require.Equal(t, got, c.Index(0))
+	})
+
+	t.Run("copies a closure over a constant function", func(t *testing.T) {
+		src, dst := pair(t)
+		from := call(t, src, 3)
+
+		got, err := dst.Copy(src, from)
+		require.NoError(t, err)
+		cl := load(t, dst, got).(*types.Closure)
+		want, err := dst.Const(2)
+		require.NoError(t, err)
+		require.Equal(t, want.Ref(), int(cl.Fn), "the closure names the constant of dst")
+		returns, err := dst.Invoke(context.Background(), got)
+		require.NoError(t, err)
+		require.Equal(t, []types.Boxed{types.BoxI32(8)}, returns)
+	})
+
+	t.Run("copies a fresh continuation that dst resumes", func(t *testing.T) {
+		src, dst := pair(t)
+		from := call(t, src, 1)
+
+		got, err := dst.Copy(src, from)
+		require.NoError(t, err)
+		returns, tag, err := dst.Resume(context.Background(), got)
+		require.NoError(t, err)
+		require.Nil(t, tag)
+		require.Equal(t, []types.Boxed{types.BoxI32(42)}, returns)
+		_, tag, err = src.Resume(context.Background(), from)
+		require.NoError(t, err)
+		require.Nil(t, tag, "the source continuation is not consumed")
+	})
+
+	t.Run("copies a function a host allocated", func(t *testing.T) {
+		src, dst := pair(t)
+		fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{i32}}).Append(
+			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.RETURN)).MustBuild()
+		host := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{i32}}, func(_ *interp.Interpreter, _, results []types.Boxed) error {
+			results[0] = types.BoxI32(4)
+			return nil
+		})
+
+		for k, val := range []types.Value{fn, host} {
+			got, err := dst.Copy(src, alloc(t, src, val))
+			require.NoError(t, err)
+			returns, err := dst.Invoke(context.Background(), got)
+			require.NoError(t, err)
+			require.Equal(t, []types.Boxed{types.BoxI32(int32(3 + k))}, returns)
+		}
+	})
+
+	t.Run("copies within one heap to an independent value", func(t *testing.T) {
+		src, _ := pair(t)
+		a := types.NewArray(src.Heap(), anyArray, 1)
+		a.SetIndex(0, alloc(t, src, types.String("hi")))
+		from := alloc(t, src, a)
+
+		got, err := src.Copy(src, from)
+		require.NoError(t, err)
+		require.NotEqual(t, from, got)
+		b := load(t, src, got).(*types.Array)
+		b.SetIndex(0, types.BoxedNull)
+		require.Equal(t, types.String("hi"), load(t, src, a.Index(0)))
+	})
+
+	t.Run("rejects what cannot be copied and keeps nothing", func(t *testing.T) {
+		src, dst := pair(t)
+		walker, err := src.PopBoxed()
+		require.NoError(t, err)
+		suspended := call(t, src, 1)
+		_, _, err = src.Resume(context.Background(), suspended)
+		require.NoError(t, err)
+		running, err := src.Alloc(interp.NewContinuation(&types.FunctionType{Returns: []types.Type{i32}}, nil))
+		require.NoError(t, err)
+		sealed := types.NewArray(src.Heap(), anyArray, 2)
+		sealed.SetIndex(0, alloc(t, src, types.String("ok")))
+		sealed.SetIndex(1, alloc(t, src, &traceOnly{}))
+		base := liveOf(dst)
+
+		for name, from := range map[string]types.Boxed{
+			"walker":    walker,
+			"body":      types.BoxRef(running),
+			"error":     alloc(t, src, types.NewError(1, "no", types.BoxedNull)),
+			"closer":    alloc(t, src, &trackedValue{}),
+			"traceable": alloc(t, src, &traceOnly{}),
+			"container": alloc(t, src, sealed),
+		} {
+			_, err := dst.Copy(src, from)
+			require.ErrorIs(t, err, interp.ErrTypeMismatch, name)
+			require.Equal(t, base, liveOf(dst), name)
+		}
+	})
+
+	t.Run("rejects an interpreter of another program", func(t *testing.T) {
+		src, _ := pair(t)
+		other := interp.MustNew(program.New(nil))
+		defer other.Close()
+
+		_, err := other.Copy(src, alloc(t, src, types.String("hi")))
+		require.ErrorIs(t, err, interp.ErrTypeMismatch)
+	})
+
+	t.Run("fails with the heap limit and leaks nothing", func(t *testing.T) {
+		src, dst := pair(t, interp.WithHeapLimit(256))
+		a := types.NewArray(src.Heap(), anyArray, 8)
+		for k := range 8 {
+			a.SetIndex(k, alloc(t, src, types.String("hi")))
+		}
+		self := alloc(t, src, a)
+		_, err := src.Retain(self.Ref())
+		require.NoError(t, err)
+		a.SetIndex(0, self)
+
+		for range 1000 {
+			got, err := dst.Copy(src, self)
+			require.NoError(t, err)
+			require.NoError(t, dst.Release(got.Ref()))
+		}
+
+		big := types.NewArray(src.Heap(), anyArray, 100)
+		for k := range 100 {
+			big.SetIndex(k, alloc(t, src, types.I64(int64(1<<60+k))))
+		}
+		huge := alloc(t, src, big)
+		first, err := dst.Copy(src, huge)
+		require.NoError(t, err)
+		held := liveOf(dst)
+		_, err = dst.Copy(src, huge)
+		require.NoError(t, err)
+		_, err = dst.Copy(src, huge)
+		require.ErrorIs(t, err, interp.ErrHeapExhausted)
+		require.NoError(t, dst.Release(first.Ref()))
+		require.Equal(t, held, liveOf(dst), "a failed copy keeps nothing, and the released copy is gone")
 	})
 }
 

@@ -61,6 +61,7 @@ An unmarshalled Go func returns a failed call as its trailing `error`. A func ty
 | `HostFunction.Fn` results | the caller's slice, borrowed for the call; each `KindRef` word `Fn` sets is one owned ref of its own, transferred to the caller; returning a param means `Retain`ing it first |
 | `Alloc` | transfers a concrete value to a new slot and returns one caller-owned ref; an existing ref gains an owner |
 | `Retain` | adds one caller-owned ref |
+| `Copy` | copies a value of another interpreter of the same program into this heap and returns one caller-owned ref; `v` keeps its ref in the source (`memory-model.md` Copy) |
 | `Release` | drops one caller-owned ref |
 | `Load` | borrows; the count is unchanged |
 | `Store` | transfers a concrete value of the slot's representation (Go type and declared type) to the slot and releases the replaced value; any other value is `ErrTypeMismatch`, and so is any value stored over an immutable target (Representation in `memory-model.md`) |
