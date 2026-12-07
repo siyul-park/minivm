@@ -122572,41 +122572,17 @@ var (
 			}
 		},
 		instr.RESUME: func(c *threader) func(i *Interpreter) {
-			v0 := int(c.code[c.ip+1])
-			v1 := int(c.code[c.ip+2+v0*2])
-			v2 := &clause{
-				offsets: make([]int, v1),
-				tags:    make([]int, v0),
-				width:   3 + v0*2 + v1*2,
-			}
-			for v0 := range v2.tags {
-				v2.tags[v0] = int(instr.ParseU16(c.code, c.ip+2+v0*2))
-			}
-			for v1 := range v2.offsets {
-				v2.offsets[v1] = instr.ParseI16(c.code, c.ip+3+v0*2+v1*2)
-			}
-			c.ip += v2.width
+			v0 := newClause(c.code, c.ip)
+			c.ip += v0.width
 			return func(i *Interpreter) {
-				i.resume(v2, false)
+				i.resume(v0, false)
 			}
 		},
 		instr.RESUME_THROW: func(c *threader) func(i *Interpreter) {
-			v0 := int(c.code[c.ip+1])
-			v1 := int(c.code[c.ip+2+v0*2])
-			v2 := &clause{
-				offsets: make([]int, v1),
-				tags:    make([]int, v0),
-				width:   3 + v0*2 + v1*2,
-			}
-			for v0 := range v2.tags {
-				v2.tags[v0] = int(instr.ParseU16(c.code, c.ip+2+v0*2))
-			}
-			for v1 := range v2.offsets {
-				v2.offsets[v1] = instr.ParseI16(c.code, c.ip+3+v0*2+v1*2)
-			}
-			c.ip += v2.width
+			v0 := newClause(c.code, c.ip)
+			c.ip += v0.width
 			return func(i *Interpreter) {
-				i.resume(v2, true)
+				i.resume(v0, true)
 			}
 		},
 		instr.GLOBAL_GET: func(c *threader) func(i *Interpreter) {

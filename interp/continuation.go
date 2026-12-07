@@ -168,6 +168,13 @@ func (c *Continuation) consume(heap *types.Heap) {
 	}
 }
 
+// move moves c's image, with the reference its body holds, to next, and
+// leaves c consumed to its other holders.
+func (c *Continuation) move(next *Continuation) {
+	*next = Continuation{Typ: c.Typ, Fn: c.Fn, held: c.held, tag: c.tag, cursor: c.cursor, frames: c.frames, stack: c.stack, prompts: c.prompts, state: c.state}
+	c.frames, c.stack, c.prompts, c.held, c.state = nil, nil, nil, 0, consumed
+}
+
 // steps reports whether c, whose handle is addr, is a built-in walker that
 // steps in place (Interpreter.advance): not running or consumed, with no
 // reference but its resumer's, and not over a live host array.
@@ -175,24 +182,17 @@ func (c *Continuation) steps(heap *types.Heap, addr int) bool {
 	return c.cursor != nil && !c.cursor.host && (c.state == fresh || c.state == suspended) && heap.Count(addr) == 1
 }
 
-// clauseAt decodes the clause of the RESUME of code that ends at end, as the
-// RESUME's threaded handler builds it.
-func clauseAt(code []byte, end int) *clause {
-	cl := &clause{}
-	instr.ForEach(code, func(ip int, inst instr.Instruction) bool {
-		if ip+inst.Width() < end {
-			return true
-		}
-		operands := inst.Operands()
-		for _, tag := range operands[1 : 1+operands[0]] {
-			cl.tags = append(cl.tags, int(tag))
-		}
-		for _, target := range instr.Targets(code, ip) {
-			cl.offsets = append(cl.offsets, target-end)
-		}
-		cl.width = inst.Width()
-		return false
-	})
+// newClause decodes the clause of the RESUME or RESUME_THROW at ip of code.
+func newClause(code []byte, ip int) *clause {
+	inst := instr.Instruction(code[ip:])
+	operands := inst.Operands()
+	cl := &clause{width: inst.Width()}
+	for _, tag := range operands[1 : 1+operands[0]] {
+		cl.tags = append(cl.tags, int(tag))
+	}
+	for _, target := range instr.Targets(code, ip) {
+		cl.offsets = append(cl.offsets, target-ip-cl.width)
+	}
 	return cl
 }
 

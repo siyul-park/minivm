@@ -425,7 +425,13 @@ func (e *engine) materialize(i *Interpreter, exit *jit.Exit, start, ref int, rel
 		lent[k-floor+1] = call.Lent
 		if call.Code == instr.RESUME {
 			cont := types.Boxed(ctx.Read(k, *call.Target)).Ref()
-			cl := clauseAt(i.function(call.Frame.Address).Code, call.Frame.IP)
+			// The call's frame stands past its RESUME.
+			code, at := i.function(call.Frame.Address).Code, 0
+			instr.ForEach(code, func(ip int, inst instr.Instruction) bool {
+				at = ip
+				return ip+inst.Width() < call.Frame.IP
+			})
+			cl := newClause(code, at)
 			prompts = append(prompts, prompt{fp: start + k - floor + 1, sp: e.frameBase(i, k+1), cont: cont, clause: cl})
 		}
 	}
@@ -921,12 +927,12 @@ func (e *engine) prepare(i *Interpreter, exit *jit.Exit) {
 	ref := types.Boxed(p.Cont).Ref()
 	c := i.heap.At(ref).(*Continuation)
 	if i.heap.Count(ref) > 1 {
-		next := &Continuation{Typ: c.Typ, Fn: c.Fn, cursor: c.cursor, frames: c.frames, stack: c.stack, prompts: c.prompts, state: c.state}
+		next := &Continuation{}
 		if !completes(func() { ref = i.heap.Add(next) }) {
 			p.Tags = 0
 			return
 		}
-		c.frames, c.stack, c.prompts, c.state = nil, nil, nil, consumed
+		c.move(next)
 		i.heap.Dec(types.Boxed(p.Cont).Ref())
 		p.Cont, c = uint64(types.BoxRef(ref)), next
 	}
@@ -934,25 +940,20 @@ func (e *engine) prepare(i *Interpreter, exit *jit.Exit) {
 	switch inst := instr.Instruction(fn.Code[m.IP:]); inst.Opcode() {
 	case instr.SUSPEND:
 		if n := int(ctx.Unwind.Frames); cap(c.frames) < n {
-			frames := make([]frame, n)
-			copy(frames, c.frames[:cap(c.frames)])
-			c.frames = frames[:0]
+			c.frames = slices.Grow(c.frames[:cap(c.frames)], n-cap(c.frames))[:0]
 		}
 		if n := int(ctx.Unwind.End-ctx.Records[root].FB) / 8; cap(c.stack) < n {
 			c.stack = make([]types.Boxed, 0, n)
 		}
 		if n := int(ctx.Unwind.Prompts); cap(c.prompts) < n {
-			prompts := make([]prompt, n)
-			copy(prompts, c.prompts[:cap(c.prompts)])
-			c.prompts = prompts[:0]
+			c.prompts = slices.Grow(c.prompts[:cap(c.prompts)], n-cap(c.prompts))[:0]
 		}
 		c.tag = i.tags[inst.Operand(0)]
 	case instr.RESUME:
 		first := uintptr(unsafe.Pointer(&ctx.Prompts[0]))
 		q := int((ctx.Prompt-first)/jit.SizeofPrompt) - int((ctx.Unwind.Prompt-first)/jit.SizeofPrompt) - 2
-		end := m.IP + inst.Width()
-		cl := clauseAt(fn.Code, end)
-		cl.site = m.Address<<32 | end
+		cl := newClause(fn.Code, m.IP)
+		cl.site = m.Address<<32 | (m.IP + cl.width)
 		c.prompts[:cap(c.prompts)][q] = prompt{clause: cl}
 	}
 	f := &c.frames[:cap(c.frames)][ctx.Level()-1-root]
@@ -1024,7 +1025,7 @@ func (e *engine) reenter(i *Interpreter, exit *jit.Exit, ref, start int, deopt f
 
 	var s *served
 	if exit.Kind == jit.ExitResume {
-		s = e.served(i, exit)
+		s = e.stand(i, exit)
 		i.frames[at] = frame{addr: m.Address, code: s.code, bp: bp, returns: m.Returns}
 	} else {
 		code := e.unfusedCode(i, m.Address)
@@ -1092,17 +1093,16 @@ func (e *engine) reenter(i *Interpreter, exit *jit.Exit, ref, start int, deopt f
 	return fault, false
 }
 
-// served returns the stand-in code of exit, an ExitResume, building and
+// stand returns the stand-in code of exit, an ExitResume, building and
 // caching it the first time its RESUME is served.
-func (e *engine) served(i *Interpreter, exit *jit.Exit) *served {
+func (e *engine) stand(i *Interpreter, exit *jit.Exit) *served {
 	m := exit.Frame
 	key := resumption{addr: m.Address, ip: m.IP, tags: exit.Tags}
 	if s := e.resumes[key]; s != nil {
 		return s
 	}
 	code := i.function(m.Address).Code
-	inst := instr.Instruction(code[m.IP:])
-	cl := clauseAt(code, m.IP+inst.Width())
+	cl := newClause(code, m.IP)
 	syn := &clause{width: cl.width}
 	for bit := range 64 {
 		if exit.Tags&(1<<bit) != 0 {
@@ -1110,7 +1110,7 @@ func (e *engine) served(i *Interpreter, exit *jit.Exit) *served {
 			syn.offsets = append(syn.offsets, len(syn.offsets)+1)
 		}
 	}
-	throw := inst.Opcode() == instr.RESUME_THROW
+	throw := instr.Opcode(code[m.IP]) == instr.RESUME_THROW
 	s := &served{code: []func(*Interpreter){func(i *Interpreter) { i.resume(syn, throw) }}, syn: syn, cl: cl}
 	if e.resumes == nil {
 		e.resumes = map[resumption]*served{}

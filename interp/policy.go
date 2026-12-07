@@ -296,10 +296,7 @@ func (p *policy) reached(i *Interpreter, ref int) {
 	p.see(i, ref)
 	switch callee := i.heap.At(ref).(type) {
 	case *types.Closure:
-		addr := int(callee.Fn)
-		if p.shared.cache.Code(addr) == nil {
-			p.count(i, addr, i.function(addr))
-		}
+		p.cold(i, int(callee.Fn))
 	case *types.Function:
 		if ref < len(p.trivial) && p.trivial[ref] && p.shared.cache.Code(ref) == nil {
 			p.count(i, ref, callee)
@@ -307,9 +304,9 @@ func (p *policy) reached(i *Interpreter, ref int) {
 	}
 }
 
-// started counts the function at addr a fresh continuation's body runs, as
-// count does a cold call, while it has no code.
-func (p *policy) started(i *Interpreter, addr int) {
+// cold counts a call of the function at addr no native hook counts, a
+// closure call or a fresh continuation's start, while it has no code.
+func (p *policy) cold(i *Interpreter, addr int) {
 	if p.shared.cache.Code(addr) == nil {
 		p.count(i, addr, i.function(addr))
 	}

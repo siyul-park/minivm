@@ -1759,7 +1759,7 @@ func (i *Interpreter) start(c *Continuation, cl *clause, addr, base, n, width in
 		code, upvals = int(closure.Fn), closure.Upvals
 	}
 	if i.jit != nil && i.jit.policy.live() {
-		i.jit.policy.started(i, code)
+		i.jit.policy.cold(i, code)
 	}
 	locals := len(i.zeros[code])
 	switch {
@@ -1962,8 +1962,7 @@ func (i *Interpreter) suspend(tag *types.Tag, width int) {
 
 	c.state, c.tag = suspended, tag
 	if next != nil {
-		*next = Continuation{Typ: c.Typ, Fn: c.Fn, held: c.held, tag: tag, cursor: c.cursor, frames: c.frames, stack: c.stack, prompts: c.prompts, state: suspended}
-		c.frames, c.stack, c.prompts, c.held, c.state = nil, nil, nil, 0, consumed
+		c.move(next)
 		i.heap.Dec(p.cont)
 	}
 	i.stack[i.sp] = types.BoxRef(ref)
