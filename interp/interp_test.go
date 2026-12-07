@@ -11119,14 +11119,12 @@ func TestWithThreshold(t *testing.T) {
 			vm.Flush()
 			return sum
 		}
-		runs := 0
+		// The run before the tampered one steps every key natively: its loop
+		// serves each call to tamper, so the next run's step is native too.
 		poll(t, func() bool {
-			entries := nativeEntries(profiler)
+			entries, calls := nativeEntries(profiler), exitsOf(profiler)["call"]
 			require.Equal(t, types.I32(n*(n+1)/2), run())
-			if nativeEntries(profiler) > entries {
-				runs++
-			}
-			return runs == 2
+			return nativeEntries(profiler) > entries && exitsOf(profiler)["call"]-calls == n
 		})
 		entries, deopts := nativeEntries(profiler), exitsOf(profiler)["deopt"]
 		armed = true
