@@ -23,6 +23,16 @@ type Program struct {
 	Positions []instr.Position
 	Imports   []Symbol
 	Exports   []Symbol
+	Origins   []Origin
+}
+
+// Origin is the first slot one link input holds in each pool. Only Link writes
+// origins and the VM never reads them; they let a debugger attribute a slot to
+// its input. No origins means one input starting at 0.
+type Origin struct {
+	Constants int
+	Globals   int
+	Tags      int
 }
 
 // Symbol names slot Index of space Space for linking. Name is uninterpreted.
@@ -166,6 +176,7 @@ func (p *Program) Clone() *Program {
 		Positions: slices.Clone(p.Positions),
 		Imports:   slices.Clone(p.Imports),
 		Exports:   slices.Clone(p.Exports),
+		Origins:   slices.Clone(p.Origins),
 	}
 	copies := make(map[any]types.Value)
 	for i, v := range c.Constants {
@@ -222,7 +233,15 @@ func (p *Program) String() string {
 		sb.WriteString(".exports\n")
 		writeIndexed(&sb, p.Exports)
 	}
+	if len(p.Origins) > 0 {
+		sb.WriteString(".origins\n")
+		writeIndexed(&sb, p.Origins)
+	}
 	return sb.String()
+}
+
+func (o Origin) String() string {
+	return fmt.Sprintf("constants=%d globals=%d tags=%d", o.Constants, o.Globals, o.Tags)
 }
 
 func (s Symbol) String() string {

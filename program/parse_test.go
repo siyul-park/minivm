@@ -446,6 +446,27 @@ func TestParse(t *testing.T) {
 		require.Empty(t, p1.Constants[0].(*types.Function).Code)
 	})
 
+	t.Run("round trip preserves origins", func(t *testing.T) {
+		p0 := program.New(nil)
+		p0.Origins = []program.Origin{{}, {Constants: 2, Globals: 1, Tags: 3}}
+		p1, err := program.Parse(strings.NewReader(p0.String()))
+		require.NoError(t, err)
+		require.Equal(t, p0.Origins, p1.Origins)
+		require.Equal(t, p0.String(), p1.String())
+	})
+
+	t.Run("rejects a malformed origin", func(t *testing.T) {
+		for _, src := range []string{
+			".origins\n0000:\tconstants\n",
+			".origins\n0000:\tconstants=x\n",
+			".origins\n0000:\tconstants=-1\n",
+			".origins\n0000:\tbogus=1\n",
+		} {
+			_, err := program.Parse(strings.NewReader(src))
+			require.Error(t, err, src)
+		}
+	})
+
 	t.Run("rejects a malformed symbol", func(t *testing.T) {
 		for _, src := range []string{
 			".imports\n0000:\tconst 0\n",
@@ -484,6 +505,7 @@ func FuzzParseProgram(f *testing.F) {
 		prog := program.New(nil, program.WithConstants(&types.Function{Typ: &types.FunctionType{}}))
 		prog.Imports = []program.Symbol{{Name: "a b", Space: instr.SpaceConst, Index: 0}}
 		prog.Exports = []program.Symbol{{Name: "main", Space: instr.SpaceConst, Index: 0}}
+		prog.Origins = []program.Origin{{}, {Constants: 1}}
 		return prog.String()
 	}())
 	f.Add("invalid")

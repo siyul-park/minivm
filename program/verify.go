@@ -112,6 +112,9 @@ var (
 	// ErrUnresolved reports an import with no definition, or a re-export cycle;
 	// Snapshot also reports it for a program that still has imports.
 	ErrUnresolved = errors.New("unresolved import")
+	// ErrIncompatible reports an import and its export that differ in space or
+	// type.
+	ErrIncompatible = errors.New("incompatible import")
 	// ErrNil reports a nil program.
 	ErrNil = errors.New("nil program")
 )
@@ -187,10 +190,16 @@ func (e *VerifyError) Unwrap() error {
 // function sits only at a const import slot.
 func declarations(prog *Program) error {
 	declared := make(map[int]bool)
+	slots := make(map[Symbol]bool, len(prog.Imports))
 	for _, sym := range prog.Imports {
 		if err := checkSymbol(prog, sym); err != nil {
 			return err
 		}
+		slot := Symbol{Space: sym.Space, Index: sym.Index}
+		if slots[slot] {
+			return fmt.Errorf("%w: %q: %s %d is imported twice", ErrSymbol, sym.Name, sym.Space, sym.Index)
+		}
+		slots[slot] = true
 		if sym.Space != instr.SpaceConst {
 			continue
 		}

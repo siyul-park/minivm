@@ -37,6 +37,7 @@ Operand indices are bounds-checked from `instr.Type.Spaces` (`instruction-set.md
 | Rule | Error |
 |---|---|
 | a symbol has a non-empty name, a linkable space (`const`, `global`, `tag`), and an index inside its pool | `ErrSymbol` |
+| a slot is imported at most once | `ErrSymbol` |
 | a const import names a top-level constant that is a `*types.Function` with no code | `ErrSymbol` |
 | export names are unique within a program, whatever their space | `ErrDuplicate` |
 | a function with no code sits only at a top-level constant that is a const import slot; a literal holds none | `ErrUndefined` at slot `j+1` |

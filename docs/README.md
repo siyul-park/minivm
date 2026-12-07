@@ -9,6 +9,7 @@ Owns the topic-to-document map for contributors and agents looking for the owner
 | architecture | `architecture.md` |
 | opcode semantics/status | `instruction-set.md` |
 | bytecode verification | `verification.md` |
+| linking | `linking.md` |
 | value representation | `value-representation.md` |
 | memory/ownership | `memory-model.md` |
 | JIT | `jit-internals.md` |

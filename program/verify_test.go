@@ -855,6 +855,12 @@ func TestVerify(t *testing.T) {
 			wantErr: program.ErrSymbol,
 		},
 		{
+			name: "symbols/slot imported twice",
+			prog: withSymbols(program.New(nil, program.WithConstants(declaration(&types.FunctionType{}))),
+				[]program.Symbol{{Name: "a", Space: instr.SpaceConst}, {Name: "b", Space: instr.SpaceConst}}, nil),
+			wantErr: program.ErrSymbol,
+		},
+		{
 			name: "symbols/duplicate export name",
 			prog: withSymbols(program.New(nil, program.WithGlobals(types.TypeI32(), types.TypeI32())), nil, []program.Symbol{
 				{Name: "x", Space: instr.SpaceGlobal, Index: 0},

@@ -226,6 +226,16 @@ func TestProgram_Clone(t *testing.T) {
 		require.Equal(t, "e", prog.Exports[0].Name)
 	})
 
+	t.Run("copies origins", func(t *testing.T) {
+		prog := program.New(nil)
+		prog.Origins = []program.Origin{{Constants: 1}}
+		clone := prog.Clone()
+		require.Equal(t, prog, clone)
+
+		clone.Origins[0].Constants = 9
+		require.Equal(t, 1, prog.Origins[0].Constants)
+	})
+
 	t.Run("copies functions nested in literals", func(t *testing.T) {
 		fn := types.NewFunction(nil, nil, []instr.Instruction{instr.MustNew(instr.NOP)})
 		lit := &types.ArrayLiteral{Typ: types.NewArrayType(types.TypeAny()), Elems: []types.Value{fn}}
@@ -317,6 +327,10 @@ func TestProgram_String(t *testing.T) {
 		prog := program.New(nil, program.WithPositions(instr.Position{IP: 0, Source: 7}, instr.Position{IP: 3, Source: 0}))
 		require.Equal(t, ".code\n.positions\n0000:\tip=0 source=7\n0001:\tip=3 source=0\n", prog.String())
 	})
+}
+
+func TestOrigin_String(t *testing.T) {
+	require.Equal(t, "constants=1 globals=2 tags=3", program.Origin{Constants: 1, Globals: 2, Tags: 3}.String())
 }
 
 func TestSymbol_String(t *testing.T) {

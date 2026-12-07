@@ -18,7 +18,7 @@ Bytecode is what the VM executes, SSA is the meaning to optimize, and the machin
 |---|---|
 | `instr` | opcode vocabulary, widths, encoding, metadata |
 | `types` | VM values, kinds, boxed values, heap types |
-| `program` | bytecode, builders, verification boundary |
+| `program` | bytecode, builders, linking, verification boundary |
 | `interp` | runtime state, threaded execution, host calls |
 | `internal/codegen` | generated threaded handlers and fusion |
 | `internal/graph` | CFG analysis |
@@ -53,7 +53,7 @@ Behavior `MUST` follow dominant ownership, not import convenience; an owner `MUS
 ## Execution
 
 ```text
-program → optimize? → interp.New (Verify of a Clone) → threaded ⇄ native
+program → Link? → optimize? → interp.New (Verify of a Clone) → threaded ⇄ native
 ```
 
 Threaded execution is the semantic baseline. On ARM64 the JIT, on by default (`WithThreshold`), may compile hot functions; native execution returns to threaded execution at unsupported or non-native boundaries.

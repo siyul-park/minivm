@@ -227,6 +227,8 @@ func parseSection(prog *Program, section string, lineStart int, lines []string) 
 		prog.Imports, err = parseSymbols(lines)
 	case ".exports":
 		prog.Exports, err = parseSymbols(lines)
+	case ".origins":
+		prog.Origins, err = parseOrigins(lines)
 	default:
 		return fmt.Errorf("line %d: unknown section %s", lineStart, section)
 	}
@@ -463,6 +465,39 @@ func parseSymbols(lines []string) ([]Symbol, error) {
 		symbols = append(symbols, sym)
 	}
 	return symbols, nil
+}
+
+func parseOrigins(lines []string) ([]Origin, error) {
+	var origins []Origin
+	for _, line := range lines {
+		trimmed := stripIndexPrefix(strings.TrimSpace(line))
+		if trimmed == "" {
+			continue
+		}
+		var o Origin
+		for _, f := range strings.Fields(trimmed) {
+			key, val, ok := strings.Cut(f, "=")
+			if !ok {
+				return nil, fmt.Errorf("invalid origin field %q (expected key=value)", f)
+			}
+			v, err := strconv.Atoi(val)
+			if err != nil || v < 0 {
+				return nil, fmt.Errorf("invalid origin value %q", val)
+			}
+			switch key {
+			case "constants":
+				o.Constants = v
+			case "globals":
+				o.Globals = v
+			case "tags":
+				o.Tags = v
+			default:
+				return nil, fmt.Errorf("unknown origin field %q", key)
+			}
+		}
+		origins = append(origins, o)
+	}
+	return origins, nil
 }
 
 func parseHandlers(lines []string) ([]instr.Handler, error) {
