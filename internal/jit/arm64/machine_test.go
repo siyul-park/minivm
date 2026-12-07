@@ -6014,29 +6014,18 @@ func TestMachine_Call(t *testing.T) {
 			Tags: 0b11, Takes: 0b11, Clauses: []compile.Clause{{Tag: 0xA0, Values: []ssa.Value{6, 7}}, {Tag: 0xB0, Values: []ssa.Value{9}}}, Selector: 8,
 		}, r))
 
-		heap, cont, frames, count, record, table, code, size, data := vr(1), vr(2), vr(3), vr(4), vr(5), vr(6), vr(7), vr(8), vr(9)
-		at, slots, left, frame, resumer, pair, pairs := vr(10), vr(11), vr(12), vr(13), vr(14), vr(15), vr(16)
-		entry, handle, state, callee, again, consumed := vr(17), vr(18), vr(19), vr(20), vr(21), vr(22)
+		heap, cont, frames, count, record, table, code, size, scans, data := vr(1), vr(2), vr(3), vr(4), vr(5), vr(6), vr(7), vr(8), vr(9), vr(10)
+		at, slots, left, frame, resumer, pair, pairs := vr(11), vr(12), vr(13), vr(14), vr(15), vr(16), vr(17)
+		entry, handle, state, callee, again, consumed := vr(18), vr(19), vr(20), vr(21), vr(22), vr(23)
 		// Call makes its own labels after join, in order: start's fresh and
 		// run, rewind's one-frame skip, inner prompt check and its return,
-		// frame loop, and found, one per resume point, its copy loop's and
-		// its end, the inner prompt check's loop, pair scan, and hit, then
-		// finish's suspended, its merge, and one past each clause's.
-		fresh, run, roomy, nested, checked, each, found := join+1, join+2, join+3, join+4, join+5, join+6, join+7
-		var scan []asm.Label
-		for j := range jit.Points {
-			scan = append(scan, join+8+asm.Label(j))
-		}
-		loop, done, end := join+8+jit.Points, join+9+jit.Points, join+10+jit.Points
-		inner, look, hit := join+11+jit.Points, join+12+jit.Points, join+13+jit.Points
-		suspended, merge, other := join+14+jit.Points, join+15+jit.Points, join+16+jit.Points
-		points := []asm.Instruction{}
-		for j := range jit.Points {
-			points = append(points,
-				target.LDR(target.W16, table, int16(16*j)), target.CMP(target.W16, target.W17), target.BCondLabel(target.OpBNE, scan[j]),
-				target.LDR(code, table, int16(16*j+8)), target.BLabel(found),
-			)
-		}
+		// frame loop, its pair scan and hit, its copy loop's and its end, the
+		// inner prompt check's loop, its pair scan and hit, then finish's
+		// suspended, its merge, and one past each clause's.
+		fresh, run, roomy, nested, checked, each, scan, found := join+1, join+2, join+3, join+4, join+5, join+6, join+7, join+8
+		loop, done, end := join+9, join+10, join+11
+		inner, look, hit := join+12, join+13, join+14
+		suspended, merge, other := join+15, join+16, join+17
 		require.Equal(t, slices.Concat(
 			[]asm.Instruction{target.UXTW(target.X16, r.Reg(1))},
 			target.LDI(target.X17, types.Mark(types.KindI32)),
@@ -6087,14 +6076,19 @@ func TestMachine_Call(t *testing.T) {
 				target.BCondLabel(target.OpBNE, fallback),
 				target.MOV(record, target.X27),
 				target.LDR(table, frames, int16(continuation.Frame.Addr)),
+				target.LDR(target.X17, frames, int16(continuation.Frame.IP)),
 				target.LSLI(table, table, 7),
 				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetResumes)),
 				target.ADD(table, table, target.X16),
-				target.LDR(target.X17, frames, int16(continuation.Frame.IP)),
-			},
-			points,
-			[]asm.Instruction{
+				target.MOVZ(scans, jit.Points, 0),
+				target.LDR(target.W16, table, 0),
+				target.CMP(target.W16, target.W17),
+				target.BCondLabel(target.OpBEQ, found),
+				target.ADDI(table, table, 16),
+				target.SUBSI(scans, scans, 1),
+				target.BCondLabel(target.OpBNE, scan),
 				target.BLabel(fallback),
+				target.LDR(code, table, 8),
 				target.CBZLabel(code, fallback),
 				target.STR(code, record, int16(jit.RecordEntry)),
 				target.ADDI(record, record, uint16(jit.SizeofRecord)),
@@ -6155,11 +6149,11 @@ func TestMachine_Call(t *testing.T) {
 				target.CBZLabel(target.X17, fallback),
 				target.SUBI(resumer, frame, uint16(continuation.Frame.Size)),
 				target.LDR(pair, resumer, int16(continuation.Frame.Addr)),
-				target.LSLI(pair, pair, 7),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetResumes)),
-				target.ADD(pair, pair, target.X17),
-				target.MOVZ(pairs, jit.Points, 0),
 				target.LDR(target.X17, resumer, int16(continuation.Frame.IP)),
+				target.LSLI(pair, pair, 7),
+				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetResumes)),
+				target.ADD(pair, pair, target.X16),
+				target.MOVZ(pairs, jit.Points, 0),
 				target.LDR(target.W16, pair, 0),
 				target.CMP(target.W16, target.W17),
 				target.BCondLabel(target.OpBEQ, hit),

@@ -149,15 +149,7 @@ func (m *Machine) Prologue(a *asm.Assembler, address int, count bool, l compile.
 
 	*m = Machine{kinds: l.Kinds, temp: -1, end: a.Label(), entry: a.Label(), guards: map[ssa.Value]ssa.Shape{}, slices: map[ssa.Value][2]asm.VReg{}, bounds: map[ssa.Value]bound{}, registers: l.Registers, borrows: l.Borrows, ints: l.Ints}
 	a.Bind(m.entry)
-	a.Emit(
-		target.ADDI(target.X16, target.SP, 0),
-		target.SUBI(target.SP, target.SP, 16),
-		target.STR(target.LR, target.SP, 8),
-		asm.Instruction{Op: uint16(target.OpSUBI), Dst: asm.Physical(target.SP), Src1: asm.Physical(target.SP), Src2: asm.Slots()},
-		target.STP(target.X25, target.X16, target.X27, int16(jit.RecordFB)),
-		target.STR(target.LR, target.X27, int16(jit.RecordPC)),
-		target.ADDI(target.X27, target.X27, uint16(jit.SizeofRecord)),
-	)
+	push(a)
 	if count {
 		a.Emit(target.LDR(target.X16, Ctx, int16(jit.OffsetEntries)))
 		off := int16(8 * address)
@@ -201,16 +193,13 @@ func (m *Machine) Prologue(a *asm.Assembler, address int, count bool, l compile.
 }
 
 // Epilogue ends a function: every return branches here to pop the record
-// and the frame. Before it go the unwind and finish blocks a native
+// and the frame. Before it go the unwind and completion blocks a native
 // suspension branched to.
 func (m *Machine) Epilogue(a *asm.Assembler) {
 	if m.unwinds {
 		a.Bind(m.unwind)
+		pop(a)
 		a.Emit(
-			target.SUBI(target.X27, target.X27, uint16(jit.SizeofRecord)),
-			asm.Instruction{Op: uint16(target.OpADDI), Dst: asm.Physical(target.SP), Src1: asm.Physical(target.SP), Src2: asm.Slots()},
-			target.LDR(target.LR, target.SP, 8),
-			target.ADDI(target.SP, target.SP, 16),
 			target.LDR(target.W16, target.LR, 0),
 			target.LSRI(target.X16, target.X16, 5),
 			target.ANDI(target.X16, target.X16, 0xFFFF),
@@ -223,13 +212,8 @@ func (m *Machine) Epilogue(a *asm.Assembler) {
 		m.complete(a)
 	}
 	a.Bind(m.end)
-	a.Emit(
-		target.SUBI(target.X27, target.X27, uint16(jit.SizeofRecord)),
-		asm.Instruction{Op: uint16(target.OpADDI), Dst: asm.Physical(target.SP), Src1: asm.Physical(target.SP), Src2: asm.Slots()},
-		target.LDR(target.LR, target.SP, 8),
-		target.ADDI(target.SP, target.SP, 16),
-		target.RET(),
-	)
+	pop(a)
+	a.Emit(target.RET())
 }
 
 // Enter emits the Go entry stub after the epilogue so native-to-native calls
@@ -853,15 +837,7 @@ func (m *Machine) Pad(a *asm.Assembler, p compile.Point, s compile.Site) {
 // it.
 func (m *Machine) Rewind(a *asm.Assembler, p compile.Point, s compile.Site) {
 	a.Bind(p.Entry)
-	a.Emit(
-		target.ADDI(target.X16, target.SP, 0),
-		target.SUBI(target.SP, target.SP, 16),
-		target.STR(target.LR, target.SP, 8),
-		asm.Instruction{Op: uint16(target.OpSUBI), Dst: asm.Physical(target.SP), Src1: asm.Physical(target.SP), Src2: asm.Slots()},
-		target.STP(target.X25, target.X16, target.X27, int16(jit.RecordFB)),
-		target.STR(target.LR, target.X27, int16(jit.RecordPC)),
-		target.ADDI(target.X27, target.X27, uint16(jit.SizeofRecord)),
-	)
+	push(a)
 	for i, o := range p.Stack {
 		a.Emit(target.LDR(s.Reg(o.Value), target.X25, int16(8*(p.Slots+i))))
 	}
@@ -1004,7 +980,7 @@ func (m *Machine) owner(a *asm.Assembler, frame asm.VReg, addr int, miss asm.Lab
 	expect(a, uint64(addr), miss)
 }
 
-// complete emits the finish block: at the body root, X25 its frame base, it
+// complete emits the completion block: at the body root, X25 its frame base, it
 // copies the image's slots up to Context.Unwind.End, sets the image's
 // lengths, its inner prompts' included, the root frame's release, and the
 // suspended state, delivers the
@@ -1179,26 +1155,15 @@ func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont 
 	)
 	expect(a, uint64(c.Callee), c.Stub)
 	a.Emit(target.MOV(record, target.X27))
-	frame, found := a.Label(), a.Label()
+	frame := a.Label()
 	a.Bind(frame)
 	a.Emit(
 		target.LDR(table, frames, int16(layout.Frame.Addr)),
-		target.LSLI(table, table, uint8(bits.TrailingZeros64(16*jit.Points))),
-		target.LDR(target.X16, Ctx, int16(jit.OffsetResumes)),
-		target.ADD(table, table, target.X16),
 		target.LDR(target.X17, frames, int16(layout.Frame.IP)),
 	)
-	for j := range jit.Points {
-		next := a.Label()
-		a.Emit(
-			target.LDR(target.W16, table, int16(16*j)), target.CMP(target.W16, target.W17), target.BCondLabel(target.OpBNE, next),
-			target.LDR(code, table, int16(16*j+8)), target.BLabel(found),
-		)
-		a.Bind(next)
-	}
-	a.Emit(target.BLabel(c.Stub))
-	a.Bind(found)
+	m.seek(a, table, c.Stub)
 	a.Emit(
+		target.LDR(code, table, 8),
 		target.CBZLabel(code, c.Stub),
 		target.STR(code, record, int16(jit.RecordEntry)),
 		target.ADDI(record, record, uint16(jit.SizeofRecord)),
@@ -1261,14 +1226,14 @@ func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont 
 func (m *Machine) prompts(a *asm.Assembler, c compile.Call, cont, count, n asm.Reg) {
 	layout := m.layout
 	pl, fl := layout.Prompt, layout.Frame
-	at, slot, left, frame, resumer, pair, pairs := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
+	at, slot, left, frame, resumer, pair := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
 	a.Emit(
 		target.CMP(n, count), target.BCondLabel(target.OpBCS, c.Stub),
 		target.MOV(left, n),
 		target.LDR(at, cont, int16(layout.Prompts)),
 		target.LDR(slot, Ctx, int16(jit.OffsetPrompt)),
 	)
-	loop, look, hit := a.Label(), a.Label(), a.Label()
+	loop := a.Label()
 	a.Bind(loop)
 	a.Emit(
 		target.ADDI(slot, slot, uint16(jit.SizeofPrompt)),
@@ -1287,19 +1252,9 @@ func (m *Machine) prompts(a *asm.Assembler, c compile.Call, cont, count, n asm.R
 		target.LDRB(target.X17, frame, int16(fl.Release)), target.CBZLabel(target.X17, c.Stub),
 		target.SUBI(resumer, frame, uint16(fl.Size)),
 		target.LDR(pair, resumer, int16(fl.Addr)),
-		target.LSLI(pair, pair, uint8(bits.TrailingZeros64(16*jit.Points))),
-		target.LDR(target.X17, Ctx, int16(jit.OffsetResumes)),
-		target.ADD(pair, pair, target.X17),
-		target.MOVZ(pairs, jit.Points, 0),
 		target.LDR(target.X17, resumer, int16(fl.IP)),
 	)
-	a.Bind(look)
-	a.Emit(
-		target.LDR(target.W16, pair, 0), target.CMP(target.W16, target.W17), target.BCondLabel(target.OpBEQ, hit),
-		target.ADDI(pair, pair, 16), target.SUBSI(pairs, pairs, 1), target.BCondLabel(target.OpBNE, look),
-		target.BLabel(c.Stub),
-	)
-	a.Bind(hit)
+	m.seek(a, pair, c.Stub)
 	a.Emit(
 		target.LDR(target.W16, pair, 4),
 		target.LDR(target.X17, frame, int16(fl.Addr)),
@@ -1313,6 +1268,27 @@ func (m *Machine) prompts(a *asm.Assembler, c compile.Call, cont, count, n asm.R
 		target.ADDI(at, at, uint16(pl.Size)),
 		target.SUBSI(left, left, 1), target.BCondLabel(target.OpBNE, loop),
 	)
+}
+
+// seek advances pair, which holds a function's address, to the first of
+// that function's rewind pairs (Context.Resumes) whose key's low half, the
+// ip, is X17's low word; none branches to miss.
+func (m *Machine) seek(a *asm.Assembler, pair asm.VReg, miss asm.Label) {
+	pairs := m.vreg()
+	look, hit := a.Label(), a.Label()
+	a.Emit(
+		target.LSLI(pair, pair, uint8(bits.TrailingZeros64(16*jit.Points))),
+		target.LDR(target.X16, Ctx, int16(jit.OffsetResumes)),
+		target.ADD(pair, pair, target.X16),
+		target.MOVZ(pairs, jit.Points, 0),
+	)
+	a.Bind(look)
+	a.Emit(
+		target.LDR(target.W16, pair, 0), target.CMP(target.W16, target.W17), target.BCondLabel(target.OpBEQ, hit),
+		target.ADDI(pair, pair, 16), target.SUBSI(pairs, pairs, 1), target.BCondLabel(target.OpBNE, look),
+		target.BLabel(miss),
+	)
+	a.Bind(hit)
 }
 
 // finish closes a Start call once its callee returned or suspended to its
@@ -3100,7 +3076,8 @@ func (m *Machine) release(a *asm.Assembler, ref asm.VReg, s compile.Site) {
 
 // count points X16 at the reference count of ref and loads it into X17. A
 // value that is no reference skips; so does the null reference, a zero index,
-// unless null is counted.
+// unless null is counted. The count stays in X17 past rows that write only
+// X16, as container's do: Suspend tests it after them.
 func (m *Machine) count(a *asm.Assembler, ref asm.VReg, skip asm.Label, null bool) {
 	expectRef(a, ref, skip)
 	a.Emit(target.SBFX(target.X17, ref, 0, 32))
@@ -3469,4 +3446,29 @@ func has(op ssa.Operation, args, results int) bool {
 func expect(a *asm.Assembler, word uint64, miss asm.Label) {
 	a.Emit(target.LDI(target.X17, word)...)
 	a.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, miss))
+}
+
+// push records an activation and builds its frame, as a prologue does: the
+// caller's spill base, stack pointer, and return address.
+func push(a *asm.Assembler) {
+	a.Emit(
+		target.ADDI(target.X16, target.SP, 0),
+		target.SUBI(target.SP, target.SP, 16),
+		target.STR(target.LR, target.SP, 8),
+		asm.Instruction{Op: uint16(target.OpSUBI), Dst: asm.Physical(target.SP), Src1: asm.Physical(target.SP), Src2: asm.Slots()},
+		target.STP(target.X25, target.X16, target.X27, int16(jit.RecordFB)),
+		target.STR(target.LR, target.X27, int16(jit.RecordPC)),
+		target.ADDI(target.X27, target.X27, uint16(jit.SizeofRecord)),
+	)
+}
+
+// pop drops the activation's record and frame and reloads its return
+// address.
+func pop(a *asm.Assembler) {
+	a.Emit(
+		target.SUBI(target.X27, target.X27, uint16(jit.SizeofRecord)),
+		asm.Instruction{Op: uint16(target.OpADDI), Dst: asm.Physical(target.SP), Src1: asm.Physical(target.SP), Src2: asm.Slots()},
+		target.LDR(target.LR, target.SP, 8),
+		target.ADDI(target.SP, target.SP, 16),
+	)
 }
