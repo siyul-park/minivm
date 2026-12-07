@@ -1277,10 +1277,10 @@ func (m *Machine) seek(a *asm.Assembler, pair asm.VReg, miss asm.Label) {
 	pairs := m.vreg()
 	look, hit := a.Label(), a.Label()
 	a.Emit(
-		target.LSLI(pair, pair, uint8(bits.TrailingZeros64(16*jit.Points))),
+		target.LSLI(pair, pair, uint8(bits.TrailingZeros64(16*jit.Rewinds))),
 		target.LDR(target.X16, Ctx, int16(jit.OffsetResumes)),
 		target.ADD(pair, pair, target.X16),
-		target.MOVZ(pairs, jit.Points, 0),
+		target.MOVZ(pairs, jit.Rewinds, 0),
 	)
 	a.Bind(look)
 	a.Emit(

@@ -39,7 +39,7 @@ func TestCache_Resumes(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 
 	require.Equal(t, reflect.ValueOf(s).Elem().FieldByName("resumes").Index(0).UnsafeAddr(), s.Resumes())
-	require.Equal(t, make([]uintptr, 2*2*jit.Points), resumes(s))
+	require.Equal(t, make([]uintptr, 2*2*jit.Rewinds), resumes(s))
 }
 
 func TestCache_Natives(t *testing.T) {
@@ -125,20 +125,20 @@ func TestCache_Publish(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
 		var entries []jit.Entry
-		for j := range jit.Points + 1 {
+		for j := range jit.Rewinds + 1 {
 			entries = append(entries, jit.Entry{IP: 12 + j, Offset: 4 * j})
 		}
 		low := entered(t, 1, jit.Baseline, entries[:2]...)
 		require.True(t, s.Publish(low))
-		require.Equal(t, slices.Concat(make([]uintptr, 2*jit.Points), []uintptr{12, low.Native(), 13, low.Native() + 4}, make([]uintptr, 2*jit.Points-4)), resumes(s))
+		require.Equal(t, slices.Concat(make([]uintptr, 2*jit.Rewinds), []uintptr{12, low.Native(), 13, low.Native() + 4}, make([]uintptr, 2*jit.Rewinds-4)), resumes(s))
 
 		high := entered(t, 1, jit.Optimized, entries[1:]...)
 		require.True(t, s.Publish(high))
 		want := []uintptr{12, 0}
-		for j := 1; j < jit.Points; j++ {
+		for j := 1; j < jit.Rewinds; j++ {
 			want = append(want, uintptr(12+j), high.Native()+uintptr(4*j))
 		}
-		require.Equal(t, slices.Concat(make([]uintptr, 2*jit.Points), want), resumes(s))
+		require.Equal(t, slices.Concat(make([]uintptr, 2*jit.Rewinds), want), resumes(s))
 	})
 
 	t.Run("keys a RESUME's rewind entry by its ip and its body's callee", func(t *testing.T) {
@@ -157,7 +157,7 @@ func TestCache_Publish(t *testing.T) {
 		c, err := jit.NewCode(arm64.New(), 0, 12, true, jit.Optimized, jit.Assembly{Bytes: ret(), Entries: []jit.Entry{{IP: 12}}})
 		require.NoError(t, err)
 		require.True(t, s.Publish(c))
-		require.Equal(t, make([]uintptr, 2*jit.Points), resumes(s))
+		require.Equal(t, make([]uintptr, 2*jit.Rewinds), resumes(s))
 	})
 
 	t.Run("refuses a zero tier even when nothing is published", func(t *testing.T) {
@@ -477,7 +477,7 @@ func code(t *testing.T, address int, tier jit.Tier) *jit.Code {
 // rewind entries.
 func entered(t *testing.T, address int, tier jit.Tier, entries ...jit.Entry) *jit.Code {
 	t.Helper()
-	c, err := jit.NewCode(arm64.New(), address, 0, false, tier, jit.Assembly{Bytes: slices.Repeat(ret(), 2*jit.Points+2), Entries: entries})
+	c, err := jit.NewCode(arm64.New(), address, 0, false, tier, jit.Assembly{Bytes: slices.Repeat(ret(), 2*jit.Rewinds+2), Entries: entries})
 	require.NoError(t, err)
 	return c
 }

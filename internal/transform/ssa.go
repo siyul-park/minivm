@@ -152,6 +152,7 @@ func newPool(prog *program.Program) *pool {
 			p.at[boxed] = i
 		}
 	}
+	MarkSuspends(p.module())
 	return p
 }
 

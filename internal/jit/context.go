@@ -20,7 +20,7 @@ type Context struct {
 	Globals uintptr
 	RC      uintptr
 	Natives uintptr
-	// Resumes is the base of the Cache's table of rewind entries, Points
+	// Resumes is the base of the Cache's table of rewind entries, Rewinds
 	// (key, entry) pairs per address, a key's low half the ip and its high
 	// half the Entry.Callee: what native code enters each frame of a
 	// suspended continuation's image through.
@@ -182,9 +182,9 @@ const (
 	PromptTakes  = unsafe.Offsetof(Prompt{}.Takes)
 )
 
-// Points is how many rewind entries the Cache holds per address: a frame
+// Rewinds is how many rewind entries the Cache holds per address: a frame
 // suspended at a ninth distinct offset of one function resumes threaded.
-const Points = 8
+const Rewinds = 8
 
 // The trampoline addresses the Context through go_asm.h's State-relative
 // offsets, so State must lead.

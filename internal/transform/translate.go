@@ -147,7 +147,9 @@ type Object struct {
 	String *types.String
 	// Suspends is the tags a call of the referenced function may suspend
 	// with, its own SUSPENDs' and its callees', bit t for the tag
-	// Deliverable gives bit t; all bits when unknown (see MarkSuspends).
+	// Deliverable gives bit t. MarkSuspends sets it; until then it is zero,
+	// which claims a call suspends nothing, so a Module MUST be marked
+	// before Translate reads it.
 	Suspends uint64
 }
 
@@ -304,9 +306,11 @@ func Deliverable(tags []*types.Tag, index int) (*types.Tag, int, bool) {
 	if bit >= 64 || tag.Type == nil {
 		return nil, 0, false
 	}
-	for _, t := range append(slices.Clone(tag.Type.Params), tag.Type.Returns...) {
-		if k, ok := typ(t.Kind()); !ok || k == ssa.TypeI64 {
-			return nil, 0, false
+	for _, list := range [...][]types.Type{tag.Type.Params, tag.Type.Returns} {
+		for _, t := range list {
+			if k, ok := typ(t.Kind()); !ok || k == ssa.TypeI64 {
+				return nil, 0, false
+			}
 		}
 	}
 	return tag, bit, true

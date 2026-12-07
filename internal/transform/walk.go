@@ -974,9 +974,14 @@ func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 	if n < 1+passes {
 		return w.fallback()
 	}
-	body, mask, clauses := handle.body, uint64(0), []int(nil)
+	// A body native code runs delivers every tag a call of it may suspend
+	// with (Object.Suspends) when it owns all its params (Borrows), as a
+	// suspended frame does; a body the interpreter runs, every tag.
+	body, mask, clauses, borrows := handle.body, uint64(0), []int(nil), []bool(nil)
 	if body != 0 && inst.Opcode() == instr.RESUME && w.Continuation.Itab != 0 && !w.activation.profile.Refuted[w.ip] {
-		mask, clauses = w.deliveries(inst, body)
+		if borrows = Borrows(w.Objects[body].Function); !slices.Contains(borrows, true) {
+			mask, clauses = w.deliveries(inst, w.Objects[body].Suspends)
+		}
 		if mask == 0 && w.Objects[body].Suspends&Takes(w.Tags, inst) != 0 {
 			body = 0
 		}
@@ -984,7 +989,8 @@ func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 		body = 0
 	}
 	if body == 0 {
-		mask, clauses = w.deliveries(inst, 0)
+		borrows = nil
+		mask, clauses = w.deliveries(inst, ^uint64(0))
 	}
 	results := make([]operand, len(handle.cont.Returns))
 	for i, t := range handle.cont.Returns {
@@ -1015,10 +1021,6 @@ func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 			outs = append(outs, o.value)
 		}
 		forks = append(forks, fork{succ: at, stack: stack})
-	}
-	var borrows []bool
-	if body != 0 {
-		borrows = Borrows(w.Objects[body].Function)
 	}
 	for i, borrowed := range borrows {
 		// A borrowed parameter takes a raw i64 boxed, as call does.
@@ -1055,31 +1057,25 @@ func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 	return ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{selector}}
 }
 
-// deliveries returns the tags the prompt of inst, a RESUME or RESUME_THROW
-// of a continuation, delivers natively, as a mask of their bits
-// (Deliverable), and the clause each takes, in bit order. A body native code
-// runs, the function at body, delivers every tag a call of it may suspend
-// with (Object.Suspends) that a clause of inst takes, when it owns all its
-// params (Borrows), as a suspended frame does; a body the interpreter runs,
-// body 0, every tag a clause takes.
-func (w *walker) deliveries(inst instr.Instruction, body int) (uint64, []int) {
-	mask := Takes(w.Tags, inst)
-	if body != 0 {
-		if slices.Contains(Borrows(w.Objects[body].Function), true) {
-			return 0, nil
-		}
-		mask &= w.Objects[body].Suspends
-	}
+// deliveries returns the tags among those of mask that the prompt of inst, a
+// RESUME or RESUME_THROW of a continuation, delivers natively, as a mask of
+// their bits (Deliverable), and the first clause that takes each, in bit
+// order.
+func (w *walker) deliveries(inst instr.Instruction, mask uint64) (uint64, []int) {
 	operands := inst.Operands()
+	var takes uint64
+	var at [64]int
+	for k, index := range operands[1 : 1+operands[0]] {
+		if _, bit, ok := Deliverable(w.Tags, int(index)); ok && takes&(1<<bit) == 0 {
+			takes, at[bit] = takes|1<<bit, k
+		}
+	}
+	mask &= takes
 	var clauses []int
 	for bit := range 64 {
-		if mask&(1<<bit) == 0 {
-			continue
+		if mask&(1<<bit) != 0 {
+			clauses = append(clauses, at[bit])
 		}
-		clauses = append(clauses, slices.IndexFunc(operands[1:1+operands[0]], func(index uint64) bool {
-			_, b, ok := Deliverable(w.Tags, int(index))
-			return ok && b == bit
-		}))
 	}
 	return mask, clauses
 }

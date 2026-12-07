@@ -23,7 +23,7 @@ type Cache struct {
 	// is never in natives, and is looked up only through Find or CodeAt.
 	osr map[key]*Code
 	// resumes is the table native code enters each frame of a suspended
-	// continuation's image through: Points (key, entry) pairs per address,
+	// continuation's image through: Rewinds (key, entry) pairs per address,
 	// each a rewind entry of the code published there (Code.Entries), keyed
 	// by its IP in the low half and its Callee in the high half. A pair's
 	// key is claimed once and never changes, so a reader that matched it
@@ -66,7 +66,7 @@ func NewCache(size int) *Cache {
 	if size < 1 {
 		panic("jit: cache size must be positive")
 	}
-	return &Cache{natives: make([]uintptr, size), codes: make([]atomic.Pointer[Code], size), osr: map[key]*Code{}, resumes: make([]uintptr, 2*Points*size)}
+	return &Cache{natives: make([]uintptr, size), codes: make([]atomic.Pointer[Code], size), osr: map[key]*Code{}, resumes: make([]uintptr, 2*Rewinds*size)}
 }
 
 // Resumes returns the address of the resume table, stable for the Cache's
@@ -306,7 +306,7 @@ func newReader(cache *Cache, epoch uint64) *Reader {
 // with no pair of its key claims a free one, or goes unpublished when none
 // is.
 func (s *Cache) rewind(address int, c *Code) {
-	pairs := s.resumes[2*Points*address : 2*Points*(address+1)]
+	pairs := s.resumes[2*Rewinds*address : 2*Rewinds*(address+1)]
 	for j := 0; j < len(pairs) && pairs[j] != 0; j += 2 {
 		atomic.StoreUintptr(&pairs[j+1], 0)
 	}
