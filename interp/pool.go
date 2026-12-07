@@ -163,6 +163,7 @@ func (p *Pool) grow() (*Interpreter, error) {
 				p.live.Add(-1)
 				return nil, err
 			}
+			i.pool = p
 			p.share(i)
 			return i, nil
 		}

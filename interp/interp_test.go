@@ -21286,6 +21286,31 @@ func TestInterpreter_HeapLen(t *testing.T) {
 	})
 }
 
+func TestInterpreter_Pool(t *testing.T) {
+	t.Run("is nil for an interpreter New built", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+
+		require.Nil(t, i.Pool())
+	})
+
+	t.Run("is the pool that lent the interpreter, before and after a Put", func(t *testing.T) {
+		pool, err := interp.NewPool(program.New(nil), 1)
+		require.NoError(t, err)
+		defer pool.Close()
+
+		i, err := pool.Get(context.Background())
+		require.NoError(t, err)
+		require.Same(t, pool, i.Pool())
+		pool.Put(i)
+		again, err := pool.Get(context.Background())
+		require.NoError(t, err)
+		require.Same(t, i, again)
+		require.Same(t, pool, again.Pool())
+		pool.Put(again)
+	})
+}
+
 func TestInterpreter_Heap(t *testing.T) {
 	t.Run("returns the heap the interpreter allocates in", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))

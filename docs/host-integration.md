@@ -141,7 +141,7 @@ type Scheduler interface {
 | reentry | a `Run` inside the scheduler or a host function is refused; a suspension that reaches the floor of a nested `Invoke` or `Resume` is an `ErrUnhandledTag` trap |
 | fuel and context | `WithFuel` bounds the whole `Run`, every resume; `ctx` reaches every `Resume`, so cancellation stops the guest |
 | frames | root runs on a frame above the host root's, so the module's locals take stack twice and `WithFrame(1)` is `ErrFrameOverflow` |
-| `Pool` | the scheduler of a `Pool`'s options serves every interpreter at once and `MUST` keep the state of one `Run` inside that call |
+| `Pool` | the scheduler of a `Pool`'s options serves every interpreter at once and `MUST` keep the state of one `Run` inside that call; one that needs more interpreters of the same program borrows them from `Interpreter.Pool`, since only a `Pool`'s interpreters share a snapshot |
 
 ## Guest Calls
 

@@ -120,6 +120,8 @@ type Interpreter struct {
 	// later Run is refused until Reset.
 	scheduler Scheduler
 	spent     bool
+	// pool is the Pool that lent the interpreter, nil for one New built.
+	pool *Pool
 }
 
 // Scheduler runs the top-level code of a Run as a continuation, the root. Run
@@ -699,6 +701,12 @@ func (i *Interpreter) Copy(src *Interpreter, v types.Boxed) (out types.Boxed, er
 // the only way to observe memory pressure before allocation fails.
 func (i *Interpreter) HeapLen() int {
 	return i.heap.Len()
+}
+
+// Pool returns the Pool that lent i, or nil when New built it. A Scheduler
+// that needs more interpreters of the same program borrows them from it.
+func (i *Interpreter) Pool() *Pool {
+	return i.pool
 }
 
 // Heap returns the interpreter's heap, whose unchecked methods are for the
