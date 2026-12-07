@@ -145,7 +145,7 @@ func TestLink(t *testing.T) {
 
 	t.Run("resolves imports in both directions", func(t *testing.T) {
 		// even and odd call each other across two inputs.
-		parity := func(base uint64, other string) *types.Function {
+		parity := func(base uint64) *types.Function {
 			b := types.NewFunctionBuilder(fn1)
 			done := b.Label()
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_EQZ).BrIf(done)
@@ -153,11 +153,11 @@ func TestLink(t *testing.T) {
 			b.Bind(done).Emit(instr.I32_CONST, base).Emit(instr.RETURN)
 			return b.MustBuild()
 		}
-		a := with(program.New(nil, program.WithConstants(parity(1, "odd"), decl(fn1))),
+		a := with(program.New(nil, program.WithConstants(parity(1), decl(fn1))),
 			[]program.Symbol{sym("odd", instr.SpaceConst, 1)}, []program.Symbol{sym("even", instr.SpaceConst, 0)})
 		b := with(program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
-		}, program.WithConstants(parity(0, "even"), decl(fn1))),
+		}, program.WithConstants(parity(0), decl(fn1))),
 			[]program.Symbol{sym("even", instr.SpaceConst, 1)}, []program.Symbol{sym("odd", instr.SpaceConst, 0)})
 
 		linked, err := program.Link(a, b)
@@ -201,35 +201,43 @@ func TestLink(t *testing.T) {
 		require.ErrorContains(t, err, "input 0 and input 1")
 	})
 
-	t.Run("rejects an incompatible import", func(t *testing.T) {
-		lib := func(prog *program.Program) *program.Program { return prog }
-		tests := map[string]*program.Program{
-			"signature": lib(with(program.New(nil, program.WithConstants(body(&types.FunctionType{}, instr.MustNew(instr.RETURN)))),
-				nil, []program.Symbol{sym("inc", instr.SpaceConst, 0)})),
-			"space": lib(with(program.New(nil, program.WithGlobals(i32)), nil, []program.Symbol{sym("inc", instr.SpaceGlobal, 0)})),
-			"value": lib(with(program.New(nil, program.WithConstants(types.I32(1))), nil, []program.Symbol{sym("inc", instr.SpaceConst, 0)})),
+	t.Run("rejects an incompatible import naming both inputs", func(t *testing.T) {
+		tests := []struct {
+			name         string
+			export, user *program.Program
+		}{
+			{
+				"signature",
+				with(program.New(nil, program.WithConstants(body(&types.FunctionType{}, instr.MustNew(instr.RETURN)))), nil, []program.Symbol{sym("inc", instr.SpaceConst, 0)}),
+				callInc(),
+			},
+			{
+				"space",
+				with(program.New(nil, program.WithGlobals(i32)), nil, []program.Symbol{sym("inc", instr.SpaceGlobal, 0)}),
+				callInc(),
+			},
+			{
+				"value",
+				with(program.New(nil, program.WithConstants(types.I32(1))), nil, []program.Symbol{sym("inc", instr.SpaceConst, 0)}),
+				callInc(),
+			},
+			{
+				"global type",
+				with(program.New(nil, program.WithGlobals(types.TypeI64())), nil, []program.Symbol{sym("inc", instr.SpaceGlobal, 0)}),
+				with(program.New(nil, program.WithGlobals(i32)), []program.Symbol{sym("inc", instr.SpaceGlobal, 0)}, nil),
+			},
+			{
+				"tag type",
+				with(program.New(nil, program.WithTags(&types.Tag{Type: &types.FunctionType{}})), nil, []program.Symbol{sym("inc", instr.SpaceTag, 0)}),
+				with(program.New(nil, program.WithTags(&types.Tag{Type: &types.FunctionType{Params: []types.Type{i32}}})), []program.Symbol{sym("inc", instr.SpaceTag, 0)}, nil),
+			},
 		}
-		for name, export := range tests {
-			t.Run(name, func(t *testing.T) {
-				_, err := program.Link(export, callInc())
-				require.ErrorIs(t, err, program.ErrIncompatible)
-				require.ErrorContains(t, err, `import "inc"`)
-			})
+		for _, tt := range tests {
+			_, err := program.Link(tt.export, tt.user)
+			require.ErrorIs(t, err, program.ErrIncompatible, tt.name)
+			require.ErrorContains(t, err, `input 1 import "inc"`, tt.name)
+			require.ErrorContains(t, err, "input 0", tt.name)
 		}
-
-		t.Run("global type", func(t *testing.T) {
-			state := with(program.New(nil, program.WithGlobals(types.TypeI64())), nil, []program.Symbol{sym("state", instr.SpaceGlobal, 0)})
-			user := with(program.New(nil, program.WithGlobals(i32)), []program.Symbol{sym("state", instr.SpaceGlobal, 0)}, nil)
-			_, err := program.Link(state, user)
-			require.ErrorIs(t, err, program.ErrIncompatible)
-		})
-
-		t.Run("tag type", func(t *testing.T) {
-			defined := with(program.New(nil, program.WithTags(&types.Tag{Type: &types.FunctionType{}})), nil, []program.Symbol{sym("yield", instr.SpaceTag, 0)})
-			user := with(program.New(nil, program.WithTags(&types.Tag{Type: &types.FunctionType{Params: []types.Type{i32}}})), []program.Symbol{sym("yield", instr.SpaceTag, 0)}, nil)
-			_, err := program.Link(defined, user)
-			require.ErrorIs(t, err, program.ErrIncompatible)
-		})
 	})
 
 	t.Run("resolves global and tag imports to the exporter's slot", func(t *testing.T) {
@@ -333,6 +341,18 @@ func TestLink(t *testing.T) {
 		require.Equal(t, abc.Origins, again.Origins)
 	})
 
+	t.Run("relinked origins count the slots a shared tag does not add", func(t *testing.T) {
+		shared := &types.Tag{Name: "shared", Type: &types.FunctionType{}}
+		own := &types.Tag{Name: "own", Type: &types.FunctionType{}}
+		a := program.New(nil, program.WithTags(shared))
+		b := program.New(nil, program.WithTags(own))
+		c := program.New(nil, program.WithTags(shared))
+
+		flat := must(t, c, a, b)
+		require.Equal(t, []program.Origin{{}, {Tags: 1}, {Tags: 1}}, flat.Origins)
+		require.Equal(t, flat.Origins, must(t, c, must(t, a, b)).Origins)
+	})
+
 	t.Run("keeps structs that differ only in field names apart and shares one tag pointer", func(t *testing.T) {
 		tag := &types.Tag{Name: "yield", Type: &types.FunctionType{}}
 		field := func(name string) types.Type { return types.NewStructType(types.StructField{Name: name, Type: i32}) }
@@ -348,7 +368,23 @@ func TestLink(t *testing.T) {
 		require.Len(t, linked.Tags, 1)
 		exported, _ := linked.Lookup("yield")
 		require.Equal(t, 0, exported.Index)
-		require.Same(t, x, a.Types[0])
+	})
+
+	t.Run("never mutates a type object of an input", func(t *testing.T) {
+		field := func() types.Type { return types.NewStructType(types.StructField{Name: "x", Type: i32}) }
+		canonical := program.New(nil, program.WithTypes(field()))
+		other := field()
+		array := types.NewArrayType(other)
+		fn := &types.Function{Typ: &types.FunctionType{Params: []types.Type{other}}}
+		fn.Code = instr.Marshal([]instr.Instruction{instr.MustNew(instr.RETURN)})
+		user := program.New(nil, program.WithTypes(array, other), program.WithConstants(fn))
+
+		linked, err := program.Link(canonical, user)
+		require.NoError(t, err)
+		require.Same(t, canonical.Types[0], linked.Types[0])
+		require.Same(t, other, array.Elem)
+		require.Same(t, other, fn.Typ.Params[0])
+		require.Same(t, other, user.Types[1])
 	})
 
 	t.Run("rejects a pool past 65536 entries", func(t *testing.T) {

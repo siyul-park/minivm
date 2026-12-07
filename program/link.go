@@ -8,13 +8,9 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// remap holds, per index space, the final slot of every slot of one input.
-type remap struct {
-	constants []int
-	globals   []int
-	types     []int
-	tags      []int
-}
+// remap holds, per pool space, the final slot of every slot of one input;
+// frame spaces have none.
+type remap map[instr.Space][]int
 
 // site is a definition: the input that exports a symbol and the symbol.
 type site struct {
@@ -70,47 +66,41 @@ func Link(progs ...*Program) (*Program, error) {
 		return nil, fmt.Errorf("link: %w", err)
 	}
 
-	// Lay out every input's own slots; an import slot is a declaration and has
-	// no slot of its own.
 	out := &Program{}
 	canonical := canon{}
-	typeAt := make(map[string]int)
+	typeAt := make(map[types.Type]int)
 	tagAt := make(map[*types.Tag]int)
 	maps := make([]remap, n)
+	for k := range maps {
+		maps[k] = make(remap, 4)
+	}
 	wrappers := make([]*types.Function, n)
 	var inits []int
 	for k, p := range in {
 		base := Origin{Constants: len(out.Constants), Globals: len(out.Globals), Tags: len(out.Tags)}
-		if len(p.Origins) == 0 {
-			out.Origins = append(out.Origins, base)
-		}
-		for _, o := range p.Origins {
-			out.Origins = append(out.Origins, Origin{Constants: base.Constants + o.Constants, Globals: base.Globals + o.Globals, Tags: base.Tags + o.Tags})
-		}
-
-		m := &maps[k]
-		m.constants = make([]int, len(p.Constants))
+		m := maps[k]
+		m[instr.SpaceConst] = make([]int, len(p.Constants))
 		for i, v := range p.Constants {
 			if _, ok := imported[k][Symbol{Space: instr.SpaceConst, Index: i}]; ok {
-				m.constants[i] = -1
+				m[instr.SpaceConst][i] = -1
 				continue
 			}
-			m.constants[i] = len(out.Constants)
+			m[instr.SpaceConst][i] = len(out.Constants)
 			out.Constants = append(out.Constants, v)
 		}
-		m.globals = make([]int, len(p.Globals))
+		m[instr.SpaceGlobal] = make([]int, len(p.Globals))
 		for i, t := range p.Globals {
 			if _, ok := imported[k][Symbol{Space: instr.SpaceGlobal, Index: i}]; ok {
-				m.globals[i] = -1
+				m[instr.SpaceGlobal][i] = -1
 				continue
 			}
-			m.globals[i] = len(out.Globals)
+			m[instr.SpaceGlobal][i] = len(out.Globals)
 			out.Globals = append(out.Globals, t)
 		}
-		m.tags = make([]int, len(p.Tags))
+		m[instr.SpaceTag] = make([]int, len(p.Tags))
 		for i, tag := range p.Tags {
 			if _, ok := imported[k][Symbol{Space: instr.SpaceTag, Index: i}]; ok {
-				m.tags[i] = -1
+				m[instr.SpaceTag][i] = -1
 				continue
 			}
 			j, ok := tagAt[tag]
@@ -119,18 +109,31 @@ func Link(progs ...*Program) (*Program, error) {
 				tagAt[tag] = j
 				out.Tags = append(out.Tags, tag)
 			}
-			m.tags[i] = j
+			m[instr.SpaceTag][i] = j
 		}
-		m.types = make([]int, len(p.Types))
+		m[instr.SpaceType] = make([]int, len(p.Types))
 		for i, t := range p.Types {
 			t = canonical.typ(t)
-			j, ok := typeAt[t.String()]
+			j, ok := typeAt[t]
 			if !ok {
 				j = len(out.Types)
-				typeAt[t.String()] = j
+				typeAt[t] = j
 				out.Types = append(out.Types, t)
 			}
-			m.types[i] = j
+			m[instr.SpaceType][i] = j
+		}
+
+		// An origin is the count of final slots the input's slots before it became.
+		origins := p.Origins
+		if len(origins) == 0 {
+			origins = []Origin{{}}
+		}
+		for _, o := range origins {
+			out.Origins = append(out.Origins, Origin{
+				Constants: boundary(m[instr.SpaceConst][:min(o.Constants, len(p.Constants))], base.Constants),
+				Globals:   boundary(m[instr.SpaceGlobal][:min(o.Globals, len(p.Globals))], base.Globals),
+				Tags:      boundary(m[instr.SpaceTag][:min(o.Tags, len(p.Tags))], base.Tags),
+			})
 		}
 
 		if k < n-1 && len(p.Code) > 0 {
@@ -140,35 +143,26 @@ func Link(progs ...*Program) (*Program, error) {
 		}
 	}
 
-	// Point every import slot at the final slot of its definition.
 	for k, p := range in {
 		for _, imp := range p.Imports {
 			def, err := resolve(exports, imported, imp.Name)
 			if err == nil {
-				err = compatible(p, imp, in[def.input], def.sym)
+				err = compatible(p, imp, in[def.input], def)
 			}
 			if err != nil {
 				errs = append(errs, fmt.Errorf("input %d import %q: %w", k, imp.Name, err))
 				continue
 			}
-			maps[k].of(imp.Space)[imp.Index] = maps[def.input].of(def.sym.Space)[def.sym.Index]
+			maps[k][imp.Space][imp.Index] = maps[def.input][def.sym.Space][def.sym.Index]
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("link: %w", err)
 	}
 
-	for _, pool := range []struct {
-		space instr.Space
-		size  int
-	}{
-		{instr.SpaceConst, len(out.Constants)},
-		{instr.SpaceGlobal, len(out.Globals)},
-		{instr.SpaceType, len(out.Types)},
-		{instr.SpaceTag, len(out.Tags)},
-	} {
-		if pool.size > poolLimit {
-			return nil, fmt.Errorf("link: %w: %d %s entries exceed %d", instr.ErrOperandRange, pool.size, pool.space, poolLimit)
+	for _, space := range []instr.Space{instr.SpaceConst, instr.SpaceGlobal, instr.SpaceType, instr.SpaceTag} {
+		if size := out.size(space); size > poolLimit {
+			return nil, fmt.Errorf("link: %w: %d %s entries exceed %d", instr.ErrOperandRange, size, space, poolLimit)
 		}
 	}
 
@@ -184,7 +178,6 @@ func Link(progs ...*Program) (*Program, error) {
 		}
 	}
 
-	// Main's top level runs each init first; the prefix shifts its code offsets.
 	main := in[n-1]
 	var prefix []byte
 	for _, k := range inits {
@@ -206,7 +199,7 @@ func Link(progs ...*Program) (*Program, error) {
 
 	for k, p := range in {
 		for _, sym := range p.Exports {
-			out.Exports = append(out.Exports, Symbol{Name: sym.Name, Space: sym.Space, Index: maps[k].of(sym.Space)[sym.Index]})
+			out.Exports = append(out.Exports, Symbol{Name: sym.Name, Space: sym.Space, Index: maps[k][sym.Space][sym.Index]})
 		}
 	}
 
@@ -235,15 +228,15 @@ func resolve(exports map[string]site, imported []map[Symbol]string, name string)
 	return site{}, fmt.Errorf("%w: re-export cycle through %q", ErrUnresolved, name)
 }
 
-// compatible checks that definition def of input q has the space and type
-// import imp of p declares.
-func compatible(p *Program, imp Symbol, q *Program, def Symbol) error {
-	if imp.Space != def.Space {
-		return fmt.Errorf("%w: declared as %s, exported as %s", ErrIncompatible, imp.Space, def.Space)
+// compatible checks that definition def has the space and type import imp of
+// p declares.
+func compatible(p *Program, imp Symbol, q *Program, def site) error {
+	if imp.Space != def.sym.Space {
+		return fmt.Errorf("%w: declared as %s, exported by input %d as %s", ErrIncompatible, imp.Space, def.input, def.sym.Space)
 	}
-	want, have := slotType(p, imp), slotType(q, def)
+	want, have := slotType(p, imp), slotType(q, def.sym)
 	if !want.Equals(have) {
-		return fmt.Errorf("%w: declared %s, exported %s", ErrIncompatible, want, have)
+		return fmt.Errorf("%w: declared %s, exported by input %d as %s", ErrIncompatible, want, def.input, have)
 	}
 	return nil
 }
@@ -260,10 +253,10 @@ func slotType(p *Program, sym Symbol) types.Type {
 }
 
 // relocate rewrites every pool operand of code in place to its final slot.
-func (m *remap) relocate(code []byte) {
+func (m remap) relocate(code []byte) {
 	instr.ForEach(code, func(_ int, inst instr.Instruction) bool {
 		for index, space := range inst.Spaces() {
-			if to := m.of(space); to != nil {
+			if to := m[space]; to != nil {
 				inst.SetOperand(index, uint64(to[inst.Operand(index)]))
 			}
 		}
@@ -271,17 +264,10 @@ func (m *remap) relocate(code []byte) {
 	})
 }
 
-// of returns the slot map of space, or nil for a frame space.
-func (m *remap) of(space instr.Space) []int {
-	switch space {
-	case instr.SpaceConst:
-		return m.constants
-	case instr.SpaceGlobal:
-		return m.globals
-	case instr.SpaceType:
-		return m.types
-	case instr.SpaceTag:
-		return m.tags
+// boundary returns the first final slot after those slots map to, at least base.
+func boundary(slots []int, base int) int {
+	for _, s := range slots {
+		base = max(base, s+1)
 	}
-	return nil
+	return base
 }

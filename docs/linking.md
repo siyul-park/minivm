@@ -23,13 +23,12 @@ The slot is an ordinary pool slot, so program code uses it with `const.get`, `ca
 
 | Space | Declaration at an import slot | Definition |
 |---|---|---|
-| `const` | a `*types.Function` with no code | a function with code, a host function, or any other constant |
+| `const` | a body-less function (`verification.md`) | a function with code or a host function; a non-function constant `MAY` be exported for `Lookup`, but no import resolves to it |
 | `global` | the global slot, typed by `Globals` | the exporter's global slot |
 | `tag` | a `*types.Tag` with the signature | the exporter's `*types.Tag` |
 
 - An export `MAY` name an import slot of its own program; that re-exports the name and is followed to its definition.
-- A slot `MUST NOT` be imported twice; export names `MUST` be unique within a program (`verification.md`).
-- A program with `Imports` verifies and runs nowhere: `interp.New` returns `ErrUnresolved`.
+- `verification.md` owns the rules on declarations, unique export names, and the `ErrUnresolved` that stops a program with `Imports` from running.
 
 ## Link Order
 
@@ -38,7 +37,7 @@ The slot is an ordinary pool slot, so program code uses it with `const.get`, `ca
 1. Every input is verified, then cloned; inputs are never mutated.
 2. Exports are collected by name; a name defined twice is `ErrDuplicate`, naming both inputs.
 3. Each import resolves to the export of the same name, in any input order, so inputs may call each other.
-4. The import and its definition `MUST` agree on space and, by `Equals`, on type, else `ErrIncompatible` with both locations.
+4. The import and its definition `MUST` agree on space and, by `Equals`, on type, else `ErrIncompatible` naming the importing and the exporting input.
 5. An import with no export, or a re-export cycle, is `ErrUnresolved`; the error lists every such import.
 6. Constants, globals, and tags are concatenated in argument order. A declaration has no slot of its own and maps to its definition's slot. A `*types.Tag` pointer shared by two inputs is one slot.
 7. Each final pool `MUST` hold at most 65536 entries, else `instr.ErrOperandRange`, checked before any operand is rewritten.
@@ -65,7 +64,7 @@ Two pool types are one entry when their `String()` is equal, field names include
 
 ## Origins
 
-`Program.Origins` holds one `Origin` per link input: the first constant, global, and tag slot that input holds. Empty means one input at 0. Relinking a linked program adds each of its origins to the input's base. The VM never reads origins and `Verify` does not check them. A debugger maps a function slot to its input from them, then resolves `Position.Source` with that input's own source map: `Name`, `Positions`, and source IDs pass through unchanged.
+`Program.Origins` holds one `Origin` per link input: the first constant, global, and tag slot that input holds. Empty means one input at 0. An origin of an input that already has `Origins` is the count of final slots that input's slots before it became, so a tag pointer the link shares does not move it. The VM never reads origins and `Verify` does not check them. A debugger maps a function slot to its input from them, then resolves `Position.Source` with that input's own source map: `Name`, `Positions`, and source IDs pass through unchanged.
 
 ## Text Form
 
