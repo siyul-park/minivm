@@ -18,6 +18,7 @@ Owns the topic-to-document map for contributors and agents looking for the owner
 | profiling/hotness | `profile.md` |
 | optimization passes | `pass-system.md` |
 | host integration | `host-integration.md` |
+| async tasks | `tasks.md` |
 | platform support | `compatibility.md` |
 | testing/validation | `testing.md` |
 | structural review/simplification | `refactoring.md` |

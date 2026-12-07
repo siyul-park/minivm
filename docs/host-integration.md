@@ -11,7 +11,7 @@ Use the first layer that fits; descend only for the stated need.
 | Order | Layer | APIs | Use |
 |---|---|---|---|
 | 1 | Codec | `Registry`, `Interpreter.Marshal`, `Interpreter.Unmarshal` | Go values and funcs in either direction; the default path |
-| 2 | Host function | `HostFunction`, `NewHostFunction`, `Continuation`, `NewContinuation`, `Interpreter.Invoke`, `Interpreter.Resume`, `types.Boxed` | hot paths, calls that need no conversion, and a Go body the guest resumes and suspends |
+| 2 | Host function | `HostFunction`, `NewHostFunction`, `Continuation`, `NewContinuation`, `Interpreter.Invoke`, `Interpreter.Resume`, `Interpreter.Throw`, `types.Boxed` | hot paths, calls that need no conversion, and a Go body the guest resumes and suspends |
 | 3 | Manual refs | `Alloc`, `Retain`, `Release`, `Load`, `Store` | holding refs across calls |
 
 Runnable examples for each layer are in `interp/example_test.go`.
@@ -65,7 +65,7 @@ An unmarshalled Go func returns a failed call as its trailing `error`. A func ty
 | `Load` | borrows; the count is unchanged |
 | `Store` | transfers a concrete value of the slot's representation (Go type and declared type) to the slot and releases the replaced value; any other value is `ErrTypeMismatch`, and so is any value stored over an immutable target (Representation in `memory-model.md`) |
 | `Push` | transfers the value or its ref to the stack |
-| `Pop` | releases the stack ref and returns the detached value |
+| `Pop` | releases the stack ref and returns the detached value; a struct that release frees is not kept for reuse, so the host may keep it past later allocations |
 | `PopBoxed` | transfers the stack ref to the caller |
 | `SetGlobal` / `SetLocal` | transfer a different ref to the slot and release the replaced ref; `SetLocal` inside a host function or a finalizer is `ErrHostCall`, since the optimizer assumes only a call writes a caller local, and `SetGlobal` inside a finalizer is too |
 | `Global` / `Local` / `Const` | borrow; the slot keeps its ref |
@@ -73,10 +73,13 @@ An unmarshalled Go func returns a failed call as its trailing `error`. A func ty
 | `Continuation.Fn` results | the VM scratch it receives with length zero; `Fn` appends and returns the grown slice, each `KindRef` word one owned ref of its own, transferred to the resumer as a `HostFunction` result is; a non-nil error, a panic, or a count of values the type or tag does not take ends the continuation |
 | `Invoke` | borrows `fn`; transfers `params`, released with the stack or on refusal; transfers the returns to the caller |
 | `Resume` | transfers `cont` and `args`, released with the stack or on refusal; transfers the values to the caller, a suspension's continuation included, under `cont`'s reference unless another one is left (one-shot) |
+| `Throw` | as `Resume`, with `exc` in place of `args` |
 
 A value from `Marshal` owns the refs of its fields until the VM takes it. The caller `MUST` hand it to `Push`, `Alloc`, or `Store`, or drop it with `Alloc` then `Release`. Values with no refs, such as scalars, strings, slices, maps, and funcs, need nothing.
 
 `Pop` frees the refs a value holds with its last reference, so read them before `Pop` or `Retain` them.
+
+An exception that escapes `Run`, `Invoke`, `Resume`, or `Throw` is released before the call returns, its payload included. The returned error keeps the code, message, and frames; its `Value` names a released slot, so read the payload in a guest handler.
 
 ## Containers
 
@@ -113,13 +116,18 @@ func(vm *interp.Interpreter, params, results []types.Boxed) ([]types.Boxed, *typ
 
 A suspension propagates past a `RESUME` without a clause for its tag, as for a guest body.
 
+## Blocking Work
+
+`task.Blocking` wraps a Go function as a `HostFunction` that a guest task awaits without stopping other tasks; `tasks.md` Blocking owns its contract.
+
 ## Guest Calls
 
-`Invoke` calls a VM function, closure, or host function with `params` that fit its signature, else returns `ErrTypeMismatch`; `Resume` continues a continuation, a `CONT_NEW` callee or a `MAP_ITER`, `ARRAY_ITER`, or `STRING_ITER` walker, as the root prompt, which takes every tag. `program.Program.Lookup` finds an export of a linked program by name (`linking.md`). A Go func bound to a VM function calls `Invoke`, and an `iter.Seq` bound to a walker calls `Resume`.
+`Invoke` calls a VM function, closure, or host function with `params` that fit its signature, else returns `ErrTypeMismatch`; `Resume` continues a continuation, a `CONT_NEW` callee or a `MAP_ITER`, `ARRAY_ITER`, or `STRING_ITER` walker, as the root prompt, which takes every tag; `Throw` continues it by throwing at its pending `SUSPEND`, as `RESUME_THROW` does. `program.Program.Lookup` finds an export of a linked program by name (`linking.md`). A Go func bound to a VM function calls `Invoke`, and an `iter.Seq` bound to a walker calls `Resume`.
 
 ```go
 func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params ...types.Boxed) ([]types.Boxed, error)
 func (i *Interpreter) Resume(ctx context.Context, cont types.Boxed, args ...types.Boxed) (values []types.Boxed, tag *types.Tag, err error)
+func (i *Interpreter) Throw(ctx context.Context, cont, exc types.Boxed) (values []types.Boxed, tag *types.Tag, err error)
 ```
 
 | Caller | Runs |
@@ -131,6 +139,8 @@ func (i *Interpreter) Resume(ctx context.Context, cont types.Boxed, args ...type
 | after a `Run` that stopped with live frames (trap, hook stop, cancellation, fuel), until `Reset` | refused with `ErrInterpreterBusy` |
 
 `Resume` passes `args` as the continuation's params on its first resume, else as the returns of its pending `SUSPEND`. A nil `tag` reports that it returned, `values` being its returns; otherwise `values` holds the params of `tag` followed by the continuation to resume next. A consumed or running continuation and a value that is not one are the errors `RESUME` traps with.
+
+`Throw` raises `exc` at the pending `SUSPEND`, so the guest's handlers and `finally` bodies run; the continuation is consumed unless a handler suspends again, and the results are `Resume`'s. A fresh continuation or a host body ends without running, and `Throw` returns the exception as the error.
 
 A trap, throw, cancellation, or fuel exhaustion returns as the error, its frames the guest's above those of the host function's caller, if any, and the interpreter returns to the state the caller saw. A continuation whose activation the error unwinds is consumed. The hook and the profiler see only VM function instructions. A host function that receives a nested call's error decides whether to return it: if it does, the outer call raises it as above.
 

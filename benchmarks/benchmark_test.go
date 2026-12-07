@@ -16,9 +16,19 @@ import (
 	"github.com/siyul-park/minivm/interp"
 	"github.com/siyul-park/minivm/optimize"
 	"github.com/siyul-park/minivm/program"
+	"github.com/siyul-park/minivm/task"
 	"github.com/siyul-park/minivm/types"
 	"github.com/stretchr/testify/require"
 )
+
+// machine runs one fixture program to its result: a program that imports the
+// task library runs under task.Runtime, any other on one Interpreter.
+type machine struct {
+	run    func(ctx context.Context) error
+	result func() types.Value
+	reset  func()
+	close  func()
+}
 
 // modes lists the minivm execution modes shared by tests and benchmarks;
 // optimized runs the O3 bytecode optimizer, then the threaded interpreter.
@@ -144,20 +154,16 @@ func TestKernels(t *testing.T) {
 				t.Run(mode.name, func(t *testing.T) {
 					prog := readProgram(spec, mode.optimize)
 					require.NoError(t, program.Verify(prog))
-					vm := interp.MustNew(prog, mode.opts...)
-					defer vm.Close()
-					wireHost(t, vm, spec.Host)
+					vm := newMachine(t, spec, prog, mode.opts)
+					defer vm.close()
 					const minimum = 5
 					const maximum = 50
 					const budget = 200 * time.Millisecond
 					start := time.Now()
 					for round := 0; round < minimum || (round < maximum && time.Since(start) < budget); round++ {
-						require.NoError(t, vm.Run(t.Context()))
-						got, err := vm.PopBoxed()
-						require.NoError(t, err)
-						require.Equal(t, result, resolve(t, vm, got))
-						vm.Reset()
-						wireHost(t, vm, spec.Host)
+						require.NoError(t, vm.run(t.Context()))
+						require.Equal(t, result, vm.result())
+						vm.reset()
 					}
 				})
 			}
@@ -179,21 +185,16 @@ func BenchmarkKernels(b *testing.B) {
 
 func benchmarkVM(b *testing.B, spec registry.Spec, want types.Value) {
 	b.Helper()
-	host := spec.Host
 	for _, mode := range modes {
 		b.Run(mode.name, func(b *testing.B) {
 			prog := readProgram(spec, mode.optimize)
-			vm := interp.MustNew(prog, mode.opts...)
-			defer vm.Close()
+			vm := newMachine(b, spec, prog, mode.opts)
+			defer vm.close()
 			ctx := context.Background()
 
-			wireHost(b, vm, host)
-			require.NoError(b, vm.Run(ctx))
-			got, err := vm.PopBoxed()
-			require.NoError(b, err)
-			require.Equal(b, want, resolve(b, vm, got))
-			vm.Reset()
-			wireHost(b, vm, host)
+			require.NoError(b, vm.run(ctx))
+			require.Equal(b, want, vm.result())
+			vm.reset()
 
 			const warmups = 4
 			const allocations = 32
@@ -202,13 +203,10 @@ func benchmarkVM(b *testing.B, spec registry.Spec, want types.Value) {
 			for index := range warmups + allocations {
 				var before, after runtime.MemStats
 				runtime.ReadMemStats(&before)
-				require.NoError(b, vm.Run(ctx))
+				require.NoError(b, vm.run(ctx))
 				runtime.ReadMemStats(&after)
-				got, err := vm.PopBoxed()
-				require.NoError(b, err)
-				require.Equal(b, want, resolve(b, vm, got))
-				vm.Reset()
-				wireHost(b, vm, host)
+				require.Equal(b, want, vm.result())
+				vm.reset()
 				if index >= warmups {
 					byteSamples = append(byteSamples, after.TotalAlloc-before.TotalAlloc)
 					allocSamples = append(allocSamples, after.Mallocs-before.Mallocs)
@@ -227,24 +225,18 @@ func benchmarkVM(b *testing.B, spec registry.Spec, want types.Value) {
 			}
 			overhead /= samples
 
-			var runErr, popErr error
+			var runErr error
 			var elapsed time.Duration
-			var value types.Boxed
 			b.ReportAllocs()
 			b.ResetTimer()
 			for first := true; b.Loop(); first = false {
 				if !first {
-					vm.Reset()
-					wireHost(b, vm, host)
+					vm.reset()
 				}
 				start := time.Now()
-				runErr = vm.Run(ctx)
+				runErr = vm.run(ctx)
 				elapsed += time.Since(start)
 				if runErr != nil {
-					break
-				}
-				value, popErr = vm.PopBoxed()
-				if popErr != nil {
 					break
 				}
 			}
@@ -253,9 +245,44 @@ func benchmarkVM(b *testing.B, spec registry.Spec, want types.Value) {
 			b.ReportMetric(float64(bytes), "B/op")
 			b.ReportMetric(float64(allocs), "allocs/op")
 			require.NoError(b, runErr)
-			require.NoError(b, popErr)
-			require.Equal(b, want, resolve(b, vm, value))
+			require.Equal(b, want, vm.result())
 		})
+	}
+}
+
+func newMachine(tb testing.TB, spec registry.Spec, prog *program.Program, opts []interp.Option) *machine {
+	tb.Helper()
+	if len(prog.Imports) > 0 {
+		require.Nil(tb, spec.Host, "task.Runtime owns its Interpreter: a task fixture cannot wire a host function")
+		linked, err := program.Link(task.Program(), prog)
+		require.NoError(tb, err)
+		pool, err := interp.NewPool(linked, 1, opts...)
+		require.NoError(tb, err)
+		rt, value := task.New(pool), types.Value(nil)
+		return &machine{
+			run: func(ctx context.Context) (err error) {
+				value, err = rt.Run(ctx)
+				return err
+			},
+			result: func() types.Value { return value },
+			reset:  func() {},
+			close:  func() { _ = pool.Close() },
+		}
+	}
+	vm := interp.MustNew(prog, opts...)
+	wireHost(tb, vm, spec.Host)
+	return &machine{
+		run: vm.Run,
+		result: func() types.Value {
+			got, err := vm.PopBoxed()
+			require.NoError(tb, err)
+			return resolve(tb, vm, got)
+		},
+		reset: func() {
+			vm.Reset()
+			wireHost(tb, vm, spec.Host)
+		},
+		close: func() { _ = vm.Close() },
 	}
 }
 

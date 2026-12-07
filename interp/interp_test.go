@@ -18984,6 +18984,19 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, want.err)
 		require.Len(t, want.seen, 3*64)
 	})
+
+	t.Run("releases an uncaught exception and its payload", func(t *testing.T) {
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.I64_CONST, 1<<60), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.ERROR_NEW), instr.MustNew(instr.THROW),
+		})
+		vm := interp.MustNew(prog)
+		defer vm.Close()
+		live := liveOf(vm)
+
+		err := vm.Run(context.Background())
+		require.Equal(t, types.ErrorCode(7), interp.ErrorCode(err))
+		require.Equal(t, live, liveOf(vm))
+	})
 }
 
 func TestInterpreter_Invoke(t *testing.T) {
@@ -19001,6 +19014,27 @@ func TestInterpreter_Invoke(t *testing.T) {
 		require.NoError(t, err)
 		return n
 	}
+
+	t.Run("releases an exception that escapes a nested call", func(t *testing.T) {
+		boom := types.NewFunctionBuilder(&types.FunctionType{}).Append(
+			instr.MustNew(instr.I64_CONST, 1<<60), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.ERROR_NEW), instr.MustNew(instr.THROW)).MustBuild()
+		var nested error
+		host := interp.NewHostFunction(&types.FunctionType{}, func(vm *interp.Interpreter, _, _ []types.Boxed) error {
+			fn, err := vm.Const(0)
+			if err != nil {
+				return err
+			}
+			_, nested = vm.Invoke(vm.Context(), fn)
+			return nil
+		})
+		vm := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}, program.WithConstants(boom, host)))
+		defer vm.Close()
+		live := liveOf(vm)
+
+		require.NoError(t, vm.Run(context.Background()))
+		require.Equal(t, types.ErrorCode(7), interp.ErrorCode(nested))
+		require.Equal(t, live, liveOf(vm))
+	})
 
 	t.Run("runs a function as the root of a Run outside Run", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
@@ -19829,6 +19863,146 @@ func TestInterpreter_Resume(t *testing.T) {
 		require.Nil(t, tag)
 		require.Equal(t, []types.Boxed{types.BoxI32(10)}, values)
 		require.False(t, vm.Heap().Alive(addr), "the finished body released the handle it took")
+	})
+}
+
+func TestInterpreter_Throw(t *testing.T) {
+	yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
+	contType := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
+	i32 := types.TypeI32()
+	const code = types.ErrorCode(7)
+	build := func(b *instr.Builder) *types.Function {
+		assembled, err := b.Assemble()
+		require.NoError(t, err)
+		return &types.Function{Typ: &types.FunctionType{Returns: []types.Type{i32}}, Code: instr.Marshal(assembled), Handlers: b.Handlers()}
+	}
+	// finally suspends inside a protected range whose handler writes global 0
+	// and rethrows; it returns 0 when nothing throws.
+	finally := func() *types.Function {
+		b := instr.NewBuilder()
+		from, to, catch := b.Label(), b.Label(), b.Label()
+		b.Bind(from).Emit(instr.I32_CONST, 5).Emit(instr.SUSPEND, 0).Emit(instr.DROP).Bind(to).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		b.Bind(catch).Emit(instr.DROP).Emit(instr.I32_CONST, 1).Emit(instr.GLOBAL_SET, 0).Emit(instr.I32_CONST, 2).Emit(instr.RETURN)
+		b.Try(from, to, catch, 0)
+		return build(b)
+	}()
+	// catcher catches the throw and suspends again with 9.
+	catcher := func() *types.Function {
+		b := instr.NewBuilder()
+		from, to, catch := b.Label(), b.Label(), b.Label()
+		b.Bind(from).Emit(instr.I32_CONST, 5).Emit(instr.SUSPEND, 0).Emit(instr.DROP).Bind(to).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		b.Bind(catch).Emit(instr.DROP).Emit(instr.I32_CONST, 9).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
+		b.Try(from, to, catch, 0)
+		return build(b)
+	}()
+	// marker writes global 0 before it suspends.
+	marker := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{i32}}).Append(
+		instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.GLOBAL_SET, 0),
+		instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.RETURN)).MustBuild()
+	maker := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{contType}}).Append(
+		instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RETURN)).MustBuild()
+	// start builds a continuation over body, resumed once to its suspend when run.
+	start := func(t *testing.T, body *types.Function, run bool) (*interp.Interpreter, types.Boxed) {
+		t.Helper()
+		prog := program.New(nil, program.WithTags(yield), program.WithGlobals(i32), program.WithConstants(body, maker))
+		vm := interp.MustNew(prog, interp.WithThreshold(-1))
+		t.Cleanup(func() { require.NoError(t, vm.Close()) })
+		fn, err := vm.Const(1)
+		require.NoError(t, err)
+		returns, err := vm.Invoke(context.Background(), fn)
+		require.NoError(t, err)
+		cont := returns[0]
+		if run {
+			values, _, err := vm.Resume(context.Background(), cont)
+			require.NoError(t, err)
+			cont = values[1]
+		}
+		return vm, cont
+	}
+	exception := func(t *testing.T, vm *interp.Interpreter) types.Boxed {
+		t.Helper()
+		addr, err := vm.Alloc(types.NewError(code, "boom", types.BoxedNull))
+		require.NoError(t, err)
+		return types.BoxRef(addr)
+	}
+	global := func(t *testing.T, vm *interp.Interpreter) int32 {
+		t.Helper()
+		value, err := vm.Global(0)
+		require.NoError(t, err)
+		return value.I32()
+	}
+
+	t.Run("raises at the suspension, runs its finally, and consumes the continuation", func(t *testing.T) {
+		vm, cont := start(t, finally, true)
+		vm.Heap().Retain(cont)
+		exc := exception(t, vm)
+		base := liveOf(vm)
+
+		_, _, err := vm.Throw(context.Background(), cont, exc)
+		require.NoError(t, err, "the handler returns normally")
+		require.Equal(t, int32(1), global(t, vm))
+		_, _, err = vm.Resume(context.Background(), cont)
+		require.ErrorIs(t, err, interp.ErrContinuationConsumed)
+		require.Equal(t, base-2, liveOf(vm), "the exception and the finished continuation are released")
+	})
+
+	t.Run("returns the suspend a handler reaches next", func(t *testing.T) {
+		vm, cont := start(t, catcher, true)
+		exc := exception(t, vm)
+
+		values, tag, err := vm.Throw(context.Background(), cont, exc)
+		require.NoError(t, err)
+		require.Same(t, yield, tag)
+		require.Equal(t, int32(9), values[0].I32())
+		require.Len(t, values, 2)
+	})
+
+	t.Run("returns the exception that escapes the body", func(t *testing.T) {
+		vm, cont := start(t, marker, true)
+		exc := exception(t, vm)
+		base := liveOf(vm)
+
+		_, _, err := vm.Throw(context.Background(), cont, exc)
+		require.Equal(t, code, interp.ErrorCode(err))
+		require.Equal(t, base-2, liveOf(vm), "the exception and the continuation are released")
+	})
+
+	t.Run("ends a fresh continuation without running its body", func(t *testing.T) {
+		vm, cont := start(t, marker, false)
+		exc := exception(t, vm)
+
+		_, _, err := vm.Throw(context.Background(), cont, exc)
+		require.Equal(t, code, interp.ErrorCode(err))
+		require.Zero(t, global(t, vm))
+	})
+
+	t.Run("ends a host body without calling it again", func(t *testing.T) {
+		vm, _ := start(t, marker, false)
+		calls := 0
+		body := interp.NewContinuation(&types.FunctionType{Returns: []types.Type{i32}},
+			func(_ *interp.Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+				calls++
+				return append(results, types.BoxI32(1)), yield, nil
+			})
+		addr, err := vm.Alloc(body)
+		require.NoError(t, err)
+		values, _, err := vm.Resume(context.Background(), types.BoxRef(addr))
+		require.NoError(t, err)
+		exc := exception(t, vm)
+
+		_, _, err = vm.Throw(context.Background(), values[1], exc)
+		require.Equal(t, code, interp.ErrorCode(err))
+		require.Equal(t, 1, calls)
+	})
+
+	t.Run("rejects an operand that is not a continuation and releases the exception", func(t *testing.T) {
+		vm, _ := start(t, marker, false)
+		base := liveOf(vm)
+		exc := exception(t, vm)
+
+		_, _, err := vm.Throw(context.Background(), types.BoxI32(1), exc)
+		require.ErrorIs(t, err, interp.ErrTypeMismatch)
+		require.Equal(t, base, liveOf(vm))
 	})
 }
 
@@ -20668,6 +20842,29 @@ func TestInterpreter_Pop(t *testing.T) {
 		require.Equal(t, types.String("value"), value)
 		_, err = i.Load(boxed.Ref())
 		require.ErrorIs(t, err, interp.ErrSegmentationFault)
+	})
+
+	t.Run("returns a struct that later allocations do not reuse", func(t *testing.T) {
+		record := types.NewStructType(types.NewStructField(types.TypeI32()))
+		make := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{record}}).Append(
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.STRUCT_NEW, 0), instr.MustNew(instr.RETURN)).MustBuild()
+		i := interp.MustNew(program.New(nil, program.WithTypes(record), program.WithConstants(make)))
+		defer i.Close()
+		fn, err := i.Const(0)
+		require.NoError(t, err)
+		pop := func(n int32) *types.Struct {
+			returns, err := i.Invoke(context.Background(), fn, types.BoxI32(n))
+			require.NoError(t, err)
+			require.NoError(t, i.Push(returns[0]))
+			value, err := i.Pop()
+			require.NoError(t, err)
+			return value.(*types.Struct)
+		}
+
+		first := pop(7)
+		second := pop(9)
+		require.NotSame(t, first, second)
+		require.Equal(t, types.BoxI32(7), first.Field(0))
 	})
 
 	t.Run("stack underflow", func(t *testing.T) {

@@ -1,0 +1,167 @@
+# Tasks
+
+Owns the `task` package contract: the runtime that schedules continuations as tasks, for embedders that run a program under it and front-end authors that lower async code onto it.
+
+## Runtime
+
+`task.New(pool)` returns a `Runtime` that runs each `Run` on one `Interpreter` borrowed from `pool`. The pool's options, such as fuel, heap limit, and hook, apply; the interpreter returns to the pool, reset, when `Run` returns.
+
+```go
+func New(p *interp.Pool) *Runtime
+func (r *Runtime) Run(ctx context.Context) (types.Value, error)
+```
+
+`Run` executes the program's top-level code as ordinary synchronous initialization. The top-level code `MUST` leave one `cont[func() -> any]` on the stack; that continuation is the root task. A top level that leaves anything else is `interp.ErrTypeMismatch`.
+
+| Outcome | `Run` returns |
+|---|---|
+| the root scope fails | its first error |
+| the root task returns | its value, detached as `Interpreter.Pop` detaches: a Go value that stays valid after `Run` returns and the pool reuses the interpreter |
+| the root task raises | the exception as an error; `interp.ErrorCode` reports its code |
+| `ctx` ends | `ctx.Err()`, checked before each resume, so tasks that only yield stop too; the guest stops without running `finally` bodies, as for `Interpreter.Run` |
+
+One goroutine owns a `Run`: every task runs on it, one at a time, and a task runs until it suspends, returns, or raises. `Run` returns when every task has ended. A suspension whose tag the scheduler does not serve raises `interp.ErrUnhandledTag` at that suspension, so `finally` bodies run and an exception no handler catches ends the task.
+
+The scheduler is found through the context of the running call, so `Spawn`, `Cancel`, and `Blocking` functions called outside a `Run`, in the top-level code of a `Run` (it runs before the scheduler starts), and inside a nested host call that does not derive its context from `Interpreter.Context`, return `interp.ErrUnhandledTag`. A task tag suspended inside a nested `Invoke` has no prompt to reach and traps with the same error.
+
+## Services
+
+Guest code reaches the runtime through the constants and tags `task.Program` exports, or directly through the package variables.
+
+| Name | Kind | Type | Behavior |
+|---|---|---|---|
+| `task.spawn` | constant | `func(cont[func() -> any]) -> any` | starts the continuation as a task of the current scope and returns its future; tasks first run in spawn order |
+| `task.await` | tag | `func(any) -> any` | resumes with a done future's value, raises its error, or parks until it is done |
+| `task.cancel` | constant | `func(any) -> ()` | cancels the future's task |
+| `task.sleep` | tag | `func(i64) -> ()` | parks for a duration in nanoseconds; `0` or less yields |
+| `task.channel` | constant | `func(i32) -> any` | returns a channel of the given capacity; a negative capacity is `interp.ErrIndexOutOfRange`; needs no scheduler |
+| `task.close` | constant | `func(any) -> ()` | closes the channel |
+| `task.send` | tag | `func(any, any) -> ()` | gives the channel a value |
+| `task.recv` | tag | `func(any) -> (any, i1)` | takes a value from the channel |
+| `task.scope` | tag | `func(cont[func() -> any], i64) -> any` | opens a scope with the continuation as its first task and a deadline in nanoseconds; parks until the scope joins |
+
+A future and a channel are `any` to the guest, so a program imports each service with a type it can write in `.mvm` text. `await` of a value that is not a future raises `interp.ErrTypeMismatch`.
+
+## Futures
+
+A future holds the outcome of one task: its return value or the error it ended with. `await` of a done future never waits. A task that ended with an error raises a new exception in each awaiter, with the same code and message; the guest payload of the original does not cross. A front end `MUST` distinguish errors by code and message.
+
+## Scopes
+
+Tasks belong to a scope; the root task starts the root scope. A task spawned by a task belongs to that task's scope, and a scope ends when its last task has ended.
+
+The first task of a scope to end with an error other than `Cancelled` is the scope's first error, and it cancels every other task of the scope. `Run` returns the root scope's first error.
+
+`task.scope` makes the current task the opener of a new scope. The continuation is the scope's first task, and tasks it spawns belong to the scope. The opener parks until every task of the scope has ended, then continues with the first. Cancelling the opener cancels the scope, and cancellation does not wake the opener before the join.
+
+| Deadline | Meaning |
+|---|---|
+| `0` | none |
+| positive | nanoseconds from the scope's opening, on the monotonic clock; when it passes the scope is cancelled |
+| negative | already passed: the first task never runs |
+
+The join resumes the opener with the first of these that applies:
+
+| Order | Condition | Opener |
+|---|---|---|
+| 1 | a task failed the scope | raises that error |
+| 2 | the first task returned | resumes with its value |
+| 3 | the deadline passed | raises `Timeout` |
+| 4 | the first task ended with an exception, `Cancelled` included | raises it |
+
+The opener receives a new exception with the code and message of the one that ended the task, as for a future (`Futures`).
+
+Timers fire in deadline order, and ties in creation order, so the order of events follows the deadlines. The clock decides only when they happen.
+
+## Channels
+
+A channel carries values between tasks in order. Its capacity is the number of values it buffers; a capacity of `0` hands each value from a sender to a receiver directly.
+
+| Operation | Without waiting when | Otherwise |
+|---|---|---|
+| `send` | the channel is closed (raises `Closed`), a receiver is parked, or the buffer has room | the sender parks |
+| `recv` | the buffer holds a value, a sender is parked, or the channel is closed and empty (`(null, false)`) | the receiver parks |
+| `close` | always | |
+
+A receive that empties a full buffer moves the first parked sender's value into it and makes that sender ready. `close` is idempotent: parked receivers resume with `(null, false)`, parked senders raise `Closed`, and the buffered values stay to be received, so a closed channel drains before it reports `(null, false)`.
+
+The verifier accepts only a reference for an `any` parameter of a tag, so a scalar reaches `send` through an `any`-typed local or global.
+
+## Blocking
+
+`task.Blocking(typ, fn)` returns a host function that runs `fn` on its own goroutine, so blocking Go work does not stop the scheduler.
+
+```go
+func Blocking(typ *types.FunctionType, fn func(ctx context.Context, params []types.Value) ([]types.Value, error)) (*interp.HostFunction, error)
+```
+
+| Aspect | Contract |
+|---|---|
+| guest type | `func(typ.Params) -> cont[func() -> typ.Returns]` |
+| use | `call` the function, then `resume` the continuation it returns with no clause; the task parks until `fn` returns, and the `resume` yields `typ.Returns` or raises `fn`'s error |
+| types | `i1`, `i8`, `i32`, `i64`, `f32`, `f64`, `string`; any other type in `typ` is `interp.ErrTypeMismatch` at creation |
+| values | the scheduler goroutine converts each parameter to an immutable Go value (a wide `i64` and a `string` included) before `fn` starts, and each result to a VM value after it returns; `fn` shares no memory with the heap |
+| context | `fn`'s context ends when its task is cancelled or the `Run` ends; `fn` `MUST` return when it ends |
+| error | `fn`'s error is raised in the guest with `interp.ErrorCode(err)` as its code |
+| interpreter | `fn` `MUST NOT` hold the `Interpreter` or any VM value |
+
+`Run` returns only after every `fn` has returned. Other tasks run while `fn` blocks, and a `Run` with a running `fn` is never a deadlock.
+
+A mutable container cannot cross, since it would need a deep copy.
+
+## Cancellation
+
+Cancelling a task marks it cancelled. Cancellation is level-triggered: a cancelled task, or a task of a cancelled scope, raises `Cancelled` at every operation that would make it wait, and never again parks. An operation that completes without waiting completes even when cancelled.
+
+| Operation | Waits when |
+|---|---|
+| `await` | the future is not done |
+| `sleep` | always, a duration of `0` included |
+| `scope` | always |
+| `send` | the channel is open, no receiver is parked, and the buffer is full |
+| `recv` | the buffer is empty, no sender is parked, and the channel is open |
+
+`spawn`, `cancel`, `channel`, and `close` never wait. `spawn` into a cancelled scope returns a future that has failed with `Cancelled` and starts nothing. A cancelled task that is already parked is woken at once with `Cancelled`; one that is ready or running raises at its next wait. `Cancelled` is not a failure: it is never a scope's first error.
+
+A `finally` body therefore runs to its end as long as it does not wait on unfinished work: starting, cancelling, and awaiting finished work complete.
+
+## Deadlock
+
+When no task is ready, no timer is pending, and no `Blocking` function is running while the root scope has live tasks, they wait on each other. `Run` records `ErrDeadlock` as the root scope's first error and cancels the scope, so each waiting task raises `Cancelled` and runs its `finally` bodies.
+
+Any pending timer suppresses detection until it fires, a scope deadline included: a deadlock inside a scope with a one-hour deadline is found when the deadline passes. A running `Blocking` function suppresses it until the function returns. A second deadlock after the cancellation, which means a task waits again in a `finally` body, stops `Run` with `ErrDeadlock` without running the remaining `finally` bodies.
+
+## Errors
+
+| Code | Constant | Message | Raised |
+|---|---|---|---|
+| `1` | `Cancelled` | `task cancelled` | by a wait of a cancelled task |
+| `2` | `Timeout` | `task timeout` | at the opener of a scope whose deadline passed before its first task returned |
+| `3` | `Closed` | `channel closed` | by a send on a closed channel, or to a sender parked on a channel that closes |
+
+Guest code filters on `error.code`; Go code on `interp.ErrorCode(err)`. Codes `1` to `3` belong to this package.
+
+## Linking
+
+`task.Program()` returns a program with no code that exports the services above. `program.Link(task.Program(), app)` resolves the imports of `app` (`linking.md`); the result runs under `Runtime` exactly as a program that uses the package variables directly.
+
+## Ownership
+
+| State | Owner |
+|---|---|
+| ready queue, timers, scopes, tasks | the goroutine that runs `Run` |
+| a task's continuation | the task, released when it ends |
+| a task's future | the task until it ends, then its holders |
+| a parked task's reference to a future or channel | the scheduler, released when the task wakes |
+| a Blocking function's goroutine | the scheduler: joined before `Run` returns |
+| a parked sender's value | the scheduler, released when a receiver takes it, the sender is cancelled, or the channel closes |
+
+The scheduler owns every reference above, and `Refs` of a future or channel does not report them; the collector counts them as external roots (`memory-model.md`). A hard abort, when `ctx` ends or a second deadlock stops `Run`, releases none of them: `Pool.Put` resets the interpreter and reclaims them with the heap.
+
+## Related
+
+- `host-integration.md` — `Resume`, `Throw`, and ownership across the host boundary
+- `guides/lower-continuations.md` — lowering async code onto continuations
+- `architecture.md` — package ownership
+- `linking.md` — resolving the imports of a program
+- `memory-model.md` — references the scheduler owns

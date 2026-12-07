@@ -15,6 +15,8 @@ Each workload uses one flat, lower-kebab-case stem under `benchmarks/fixtures/`.
 | `.js` | Goja fixture |
 | `.py` | gpython and CPython fixture |
 
+`async-gather.mvm` and `channel-pingpong.mvm` import the `task` library (`../docs/tasks.md`); the runner links them with `task.Program()` and runs them under `task.Runtime`. `Runtime.Run` takes its Interpreter from a pool and `Put` resets it, so a task fixture's timed region includes that reset, which the other fixtures run outside it; compare a task fixture across modes, not against other fixtures. `async-gather` spawns 64 tasks that each compute and `sleep(0)` eight times, then awaits them in order; `channel-pingpong` exchanges a counter 512 times between two tasks over two capacity-0 channels. Native Go and Yaegi use goroutines, `sync.WaitGroup`, and channels. `async-gather` has a round-robin generator scheduler in JavaScript, Lua, and Python; `channel-pingpong` has no script-runtime fixture, since those runtimes have no channels to compare.
+
 `naive-checksum.mvm` is written the way an unoptimizing frontend emits code (a constant-false debug branch, a self-copied local, identity operands, a commuted duplicate product, a global stored then reloaded), so the `optimized` mode has work to remove; the other runtimes compute the same checksum plainly.
 
 `checked-sum.mvm` checks every i64 addition for overflow (`i64.add_ovf_s; br_if`), as a frontend with checked arithmetic emits it, so `optimized` against `threaded` shows whether the bytecode optimizer keeps such a loop as cheap as its input.
@@ -42,21 +44,21 @@ Yaegi supplies the compiled `registry.Register` and dependency symbols, evaluate
 
 ## Runtimes
 
-The corpus contains 38 workloads.
+The corpus contains 40 workloads.
 
 | Runtime | Coverage | Notes |
 |---|---:|---|
-| Threaded | 38 | minivm interpreter with JIT disabled |
-| Optimized | 38 | minivm interpreter with JIT disabled, after the O3 bytecode optimizer (`optimize.New(optimize.O3)`) runs on a separately parsed program |
-| JIT | 38 | minivm default execution |
-| Native Go | 38 | direct compiled Go implementation |
+| Threaded | 40 | minivm interpreter with JIT disabled |
+| Optimized | 40 | minivm interpreter with JIT disabled, after the O3 bytecode optimizer (`optimize.New(optimize.O3)`) runs on a separately parsed program |
+| JIT | 40 | minivm default execution |
+| Native Go | 40 | direct compiled Go implementation |
 | Wazero | 7 | exact WebAssembly implementations |
-| Tengo | 30 | string-keyed maps only; `map-ops`, `map-churn`, `map-iter`, `coroutine-gen`, and `coroutine-pingpong` have no Tengo equivalent |
-| GopherLua | 31 | I32 workloads; exact I64 values are outside Lua's numeric model |
-| Goja | 35 | I32 plus BigInt-based I64 fixtures |
-| gpython | 35 | Python fixture; three cases are intentionally unmeasured |
-| CPython | 35 | same Python fixture through `python3.13`; one case is intentionally unmeasured |
-| Yaegi | 38 | Go fixture; four cases are intentionally unmeasured |
+| Tengo | 30 | string-keyed maps only; `map-ops`, `map-churn`, `map-iter`, `coroutine-gen`, `coroutine-pingpong`, `async-gather`, and `channel-pingpong` have no Tengo equivalent |
+| GopherLua | 32 | I32 workloads; exact I64 values are outside Lua's numeric model |
+| Goja | 36 | I32 plus BigInt-based I64 fixtures |
+| gpython | 36 | Python fixture; three cases are intentionally unmeasured |
+| CPython | 36 | same Python fixture through `python3.13`; one case is intentionally unmeasured |
+| Yaegi | 40 | Go fixture; four cases are intentionally unmeasured |
 
 A runtime cell is `—` only when no meaningful implementation exists or the benchmark is intentionally inapplicable. Yaegi skips `typed-array-sum` because its generic typed-array program is outside Yaegi's supported syntax, `recursive-fib-35` because the interpreted workload is impractical, and `coroutine-gen` and `coroutine-pingpong` because Yaegi's standard library has no `iter` package. gpython skips `map-ops`, `map-churn`, and `map-iter` because its dicts accept only string keys. CPython skips `host-call` because it runs out of process and cannot call a Go function.
 

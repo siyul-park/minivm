@@ -173,9 +173,13 @@ const minHints = 64
 // entries, and the handler reads nothing of the threader.
 var calls = []func(*Interpreter){threaded[instr.CALL](&threader{})}
 
-// resumes is the code of the host root of Resume over operands [args... cont]:
-// a RESUME with no clause that takes every tag.
-var resumes = []func(*Interpreter){func(i *Interpreter) { i.resume(nil, false) }}
+// resumes and throws are the code of the host root of Resume over operands
+// [args... cont] and of Throw over [exc cont]: a RESUME and a RESUME_THROW with
+// no clause, which takes every tag.
+var (
+	resumes = []func(*Interpreter){func(i *Interpreter) { i.resume(nil, false) }}
+	throws  = []func(*Interpreter){func(i *Interpreter) { i.resume(nil, true) }}
+)
 
 // WithHook installs an execution hook. It runs at a tick in a function's code,
 // never in the code Invoke or Resume runs to enter one.
@@ -338,15 +342,14 @@ func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params ...type
 // under the same reference unless another one is left. Outside Run it runs as
 // the root of a Run; inside a host function it runs nested.
 func (i *Interpreter) Resume(ctx context.Context, cont types.Boxed, args ...types.Boxed) (values []types.Boxed, tag *types.Tag, err error) {
-	if cont.Kind() != types.KindRef || !i.heap.Alive(cont.Ref()) {
-		for _, arg := range args {
-			i.heap.Release(arg)
-		}
-		return nil, nil, ErrTypeMismatch
-	}
-	values, err = i.enter(ctx, resumes, append(args[:len(args):len(args)], cont))
-	tag, i.suspended = i.suspended, nil
-	return values, tag, err
+	return i.root(ctx, resumes, cont, args)
+}
+
+// Throw continues cont by throwing exc at its pending suspend, as RESUME_THROW
+// does, as the root prompt. A fresh continuation or a host body ends without
+// running. exc is taken like Resume's args; ownership and results follow Resume.
+func (i *Interpreter) Throw(ctx context.Context, cont, exc types.Boxed) (values []types.Boxed, tag *types.Tag, err error) {
+	return i.root(ctx, throws, cont, []types.Boxed{exc})
 }
 
 // Context returns the current execution context.
@@ -663,10 +666,11 @@ func (i *Interpreter) Pop() (types.Value, error) {
 	}
 	i.sp--
 	boxed := i.stack[i.sp]
-	val := i.unbox(boxed)
-	if boxed.Kind() == types.KindRef {
-		i.own(boxed.Ref(), val)
+	if boxed.Kind() != types.KindRef {
+		return types.Unbox(boxed), nil
 	}
+	val := i.heap.Detach(boxed.Ref())
+	i.own(boxed.Ref(), val)
 	return val, nil
 }
 
@@ -898,6 +902,20 @@ func (i *Interpreter) resolve(val types.Value) (types.Value, int) {
 		return nil, -1
 	}
 	return i.heap.At(boxed.Ref()), boxed.Ref()
+}
+
+// root runs code over [args... cont] as the root prompt and takes the tag a
+// suspension leaves, refusing a cont that is not a live reference.
+func (i *Interpreter) root(ctx context.Context, code []func(*Interpreter), cont types.Boxed, args []types.Boxed) (values []types.Boxed, tag *types.Tag, err error) {
+	if cont.Kind() != types.KindRef || !i.heap.Alive(cont.Ref()) {
+		for _, arg := range args {
+			i.heap.Release(arg)
+		}
+		return nil, nil, ErrTypeMismatch
+	}
+	values, err = i.enter(ctx, code, append(args[:len(args):len(args)], cont))
+	tag, i.suspended = i.suspended, nil
+	return values, tag, err
 }
 
 // enter runs code over operands pushed on the stack on a synthetic frame.
@@ -1980,7 +1998,7 @@ func (i *Interpreter) raise(exc types.Boxed) {
 		i.land(fp, h, exc)
 		return
 	}
-	panic(escape{err: i.uncaught(exc), retry: func() { i.raise(exc) }})
+	panic(escape{err: i.uncaught(exc), exc: exc, retry: func() { i.raise(exc) }})
 }
 
 // arrayGet is the generic ARRAY_GET path for all container representations.
@@ -2266,6 +2284,9 @@ func (i *Interpreter) locate(r any) any {
 }
 
 func (i *Interpreter) fault(r any) error {
+	if e, ok := r.(escape); ok {
+		i.heap.Release(e.exc)
+	}
 	return &RuntimeError{Err: i.cause(r), Frames: i.trace()}
 }
 

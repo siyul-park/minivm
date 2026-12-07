@@ -1,0 +1,96 @@
+.code
+0000:	const.get 0x0004
+0003:	cont.new
+.globals
+0000:	any
+0001:	any
+.constants
+0000:	func(cont[func() any]) any
+0001:	func(i32) any
+0002:	func() any
+	i32
+	any
+	0000:	i32.const 0x00000001
+	0005:	local.set 0x01
+	L0007:
+	0007:	local.get 0x00
+	0009:	i32.const 0x00000200
+	0014:	i32.ge_s
+	0015:	br_if L0048
+	0018:	global.get 0x0000
+	0021:	local.get 0x01
+	0023:	suspend 0x0001
+	0026:	global.get 0x0001
+	0029:	suspend 0x0002
+	0032:	drop
+	0033:	local.set 0x01
+	0035:	local.get 0x00
+	0037:	i32.const 0x00000001
+	0042:	i32.add
+	0043:	local.set 0x00
+	0045:	br L0007
+	L0048:
+	0048:	local.get 0x01
+	0050:	return
+0003:	func() any
+	i32
+	any
+	L0000:
+	0000:	local.get 0x00
+	0002:	i32.const 0x00000200
+	0007:	i32.ge_s
+	0008:	br_if L0062
+	0011:	global.get 0x0000
+	0014:	suspend 0x0002
+	0017:	drop
+	0018:	ref.cast 0x0000
+	0021:	i32.const 0x00000003
+	0026:	i32.mul
+	0027:	i32.const 0x00000001
+	0032:	i32.add
+	0033:	i32.const 0x0000FFF1
+	0038:	i32.rem_s
+	0039:	local.set 0x01
+	0041:	global.get 0x0001
+	0044:	local.get 0x01
+	0046:	suspend 0x0001
+	0049:	local.get 0x00
+	0051:	i32.const 0x00000001
+	0056:	i32.add
+	0057:	local.set 0x00
+	0059:	br L0000
+	L0062:
+	0062:	i32.const 0x00000000
+	0067:	return
+0004:	func() any
+	0000:	i32.const 0x00000000
+	0005:	const.get 0x0001
+	0008:	call
+	0009:	global.set 0x0000
+	0012:	i32.const 0x00000000
+	0017:	const.get 0x0001
+	0020:	call
+	0021:	global.set 0x0001
+	0024:	const.get 0x0003
+	0027:	cont.new
+	0028:	const.get 0x0000
+	0031:	call
+	0032:	drop
+	0033:	const.get 0x0002
+	0036:	cont.new
+	0037:	const.get 0x0000
+	0040:	call
+	0041:	suspend 0x0000
+	0044:	return
+.types
+0000:	i32
+.tags
+0000:	task.await func(any) any
+0001:	task.send func(any, any)
+0002:	task.recv func(any) (any, i1)
+.imports
+0000:	const 0 task.spawn
+0001:	const 1 task.channel
+0002:	tag 0 task.await
+0003:	tag 1 task.send
+0004:	tag 2 task.recv

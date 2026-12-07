@@ -32,6 +32,9 @@ type Heap struct {
 	// reloaded reports a Reset since NewHeap, after which Recount paces from
 	// the live set alone.
 	reloaded bool
+	// detached is the value Detach hands to its caller, which recycle must not
+	// keep.
+	detached Value
 }
 
 // Hooks are the runtime a heap serves, fixed at NewHeap. A nil Exhaust or
@@ -187,6 +190,17 @@ func (h *Heap) Dec(addr int) {
 			h.reclaim(next, v)
 		}
 	}
+}
+
+// Detach removes one reference from addr as Dec does and returns its value,
+// which the caller holds from then on: a struct the last reference frees is
+// not kept for reuse.
+func (h *Heap) Detach(addr int) Value {
+	v := h.objects[addr]
+	h.detached = v
+	h.Dec(addr)
+	h.detached = nil
+	return v
 }
 
 // Retain adds one reference to the value v refers to, null included, and
@@ -532,6 +546,9 @@ func (h *Heap) recycle(v Value, escaped bool) {
 			return
 		}
 		h.structs.remove()
+		if v == h.detached {
+			return
+		}
 		if escaped {
 			h.structs.put(v)
 		} else if h.structs.room() {
