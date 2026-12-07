@@ -416,6 +416,15 @@ func TestParse(t *testing.T) {
 		require.Same(t, structType, fn.Typ.Returns[0])
 	})
 
+	t.Run("keeps struct types that differ only in field names distinct", func(t *testing.T) {
+		src := "\n.types\nstruct {x: i64}\nstruct {y: i64}\nstruct {x: i64}\n.code\n\tnop\n"
+		prog, err := program.Parse(strings.NewReader(src))
+		require.NoError(t, err)
+		require.NotSame(t, prog.Types[0], prog.Types[1])
+		require.Same(t, prog.Types[0], prog.Types[2])
+		require.Equal(t, "struct {y: i64}", prog.Types[1].String())
+	})
+
 	t.Run("oversized code line", func(t *testing.T) {
 		prefix, suffix := "i32.const ", "1"
 		line := prefix + strings.Repeat(" ", parseLineLimit+1-len(prefix)-len(suffix)) + suffix

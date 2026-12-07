@@ -113,35 +113,21 @@ func compactValues(items []types.Value, used []bool) ([]int, int) {
 
 func compactTypes(items []types.Type, used []bool) ([]int, int) {
 	index := make([]int, len(items))
-	for i := range index {
-		index[i] = -1
-		if used[i] {
-			index[i] = i
-		}
-	}
-
-	for i := range items {
-		if index[i] == -1 {
-			continue
-		}
-		for j := i + 1; j < len(items); j++ {
-			if used[j] && items[j].Equals(items[i]) {
-				index[j] = index[i]
-			}
-		}
-	}
-
+	seen := make(map[string]int, len(items))
 	size := 0
-	for i := range index {
-		if index[i] == -1 {
+	for i, t := range items {
+		index[i] = -1
+		if !used[i] {
 			continue
 		}
-		if index[i] != i {
-			index[i] = index[index[i]]
-		} else {
-			index[i] = size
-			size++
+		key := t.String()
+		if j, ok := seen[key]; ok {
+			index[i] = j
+			continue
 		}
+		seen[key] = size
+		index[i] = size
+		size++
 	}
 	return index, size
 }

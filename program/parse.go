@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,14 +12,13 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// canon deduplicates the *types.StructType pointers a parsed program reaches,
-// so structurally equal struct literals collapse to one pointer per equality
-// class. Parse gives every struct literal it reads a distinct pointer; the JIT
-// guards struct.get on pointer identity against the declared type, so
-// duplicate pointers defeat that guard even though the types are equal.
-type canon struct {
-	seen []*types.StructType
-}
+// canon maps a type's String, which names its whole structure and every field
+// name, to the one object that stands for it. Parse gives every type it reads a
+// distinct pointer; the JIT guards struct.get on pointer identity against the
+// declared type, so duplicate pointers defeat that guard even though the types
+// are equal. canon never writes a type object it did not create: a type whose
+// child changes is copied.
+type canon map[string]types.Type
 
 const maxParseLineBytes = 1 << 20 // 1 MiB
 
@@ -47,14 +47,18 @@ func Parse(r io.Reader) (*Program, error) {
 	if err != nil {
 		return nil, err
 	}
-	(&canon{}).program(prog)
+	c := canon{}
+	c.program(prog)
+	for _, tag := range prog.Tags {
+		tag.Type, _ = c.typ(tag.Type).(*types.FunctionType)
+	}
 	return prog, nil
 }
 
-// program canonicalizes every type prog's parsed data reaches. .types is
-// walked first so its pointers become canonical; children are canonicalized
-// before their parent is compared.
-func (c *canon) program(prog *Program) {
+// program canonicalizes the types of prog's pools and values, replacing
+// pointers in prog and its values but never mutating a type. Tags are identity
+// and are left to the caller.
+func (c canon) program(prog *Program) {
 	for i, t := range prog.Types {
 		prog.Types[i] = c.typ(t)
 	}
@@ -64,9 +68,6 @@ func (c *canon) program(prog *Program) {
 	for i, t := range prog.Globals {
 		prog.Globals[i] = c.typ(t)
 	}
-	for _, tag := range prog.Tags {
-		c.typ(tag.Type)
-	}
 	for _, v := range prog.Values() {
 		c.value(v)
 	}
@@ -74,7 +75,7 @@ func (c *canon) program(prog *Program) {
 
 // value retypes v in place; Values reaches every nested value, so it does not
 // descend.
-func (c *canon) value(v types.Value) {
+func (c canon) value(v types.Value) {
 	switch v := v.(type) {
 	case *types.Function:
 		v.Typ, _ = c.typ(v.Typ).(*types.FunctionType)
@@ -95,43 +96,62 @@ func (c *canon) value(v types.Value) {
 	}
 }
 
-// typ canonicalizes t and every struct type nested inside it, returning the
-// canonical pointer when t is itself a struct type.
-func (c *canon) typ(t types.Type) types.Type {
+// typ returns the canonical object for t, canonicalizing its children first.
+func (c canon) typ(t types.Type) types.Type {
+	if t == nil {
+		return nil
+	}
+	key := t.String()
+	if canonical, ok := c[key]; ok {
+		return canonical
+	}
 	switch v := t.(type) {
 	case *types.StructType:
-		for i := range v.Fields {
-			v.Fields[i].Type = c.typ(v.Fields[i].Type)
+		fields, changed := slices.Clone(v.Fields), false
+		for i, f := range fields {
+			if typ := c.typ(f.Type); typ != f.Type {
+				fields[i].Type, changed = typ, true
+			}
 		}
-		return c.intern(v)
+		if changed {
+			t = &types.StructType{Fields: fields}
+		}
 	case *types.ArrayType:
-		v.Elem = c.typ(v.Elem)
-	case *types.MapType:
-		v.Key = c.typ(v.Key)
-		v.Elem = c.typ(v.Elem)
-	case *types.ContinuationType:
-		c.typ(v.Func)
-	case *types.FunctionType:
-		for i := range v.Params {
-			v.Params[i] = c.typ(v.Params[i])
+		if elem := c.typ(v.Elem); elem != v.Elem {
+			copied := *v
+			copied.Elem = elem
+			t = &copied
 		}
-		for i := range v.Returns {
-			v.Returns[i] = c.typ(v.Returns[i])
+	case *types.MapType:
+		if key, elem := c.typ(v.Key), c.typ(v.Elem); key != v.Key || elem != v.Elem {
+			copied := *v
+			copied.Key, copied.Elem = key, elem
+			t = &copied
+		}
+	case *types.ContinuationType:
+		if fn := c.typ(v.Func).(*types.FunctionType); fn != v.Func {
+			t = &types.ContinuationType{Func: fn}
+		}
+	case *types.FunctionType:
+		params, paramsChanged := c.list(v.Params)
+		returns, returnsChanged := c.list(v.Returns)
+		if paramsChanged || returnsChanged {
+			t = &types.FunctionType{Params: params, Returns: returns}
 		}
 	}
+	c[key] = t
 	return t
 }
 
-// intern returns the first-seen pointer structurally equal to t, recording t
-// as canonical when none matches yet.
-func (c *canon) intern(t *types.StructType) *types.StructType {
-	for _, s := range c.seen {
-		if s.Equals(t) {
-			return s
+// list returns a copy of ts holding canonical elements and whether any changed.
+func (c canon) list(ts []types.Type) ([]types.Type, bool) {
+	out, changed := slices.Clone(ts), false
+	for i, t := range ts {
+		if typ := c.typ(t); typ != t {
+			out[i], changed = typ, true
 		}
 	}
-	c.seen = append(c.seen, t)
-	return t
+	return out, changed
 }
 
 func sections(text string) (*Program, error) {

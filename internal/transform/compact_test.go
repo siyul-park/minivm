@@ -60,6 +60,17 @@ func TestCompactPass_Run(t *testing.T) {
 						instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0)})},
 				program.WithTypes(types.NewStructType(types.NewStructField(types.TypeF64()))))},
 		{
+			name: "struct types differing only in field names",
+			program: program.New(
+				[]instr.Instruction{
+					instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0),
+					instr.MustNew(instr.STRUCT_NEW_DEFAULT, 1)},
+				program.WithTypes(
+					types.NewStructType(types.StructField{Name: "x", Type: types.TypeF64()}),
+					types.NewStructType(types.StructField{Name: "y", Type: types.TypeF64()}))),
+			preserved: true,
+		},
+		{
 			name: "all type operands",
 			program: program.New(
 				[]instr.Instruction{

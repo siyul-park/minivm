@@ -269,6 +269,14 @@ func TestBuilder_Type(t *testing.T) {
 		require.Equal(t, 0, b.Type(types.TypeI32()))
 	})
 
+	t.Run("separates struct types that differ only in field names", func(t *testing.T) {
+		b := program.NewBuilder()
+
+		require.Equal(t, 0, b.Type(types.NewStructType(types.StructField{Name: "x", Type: types.TypeI32()})))
+		require.Equal(t, 1, b.Type(types.NewStructType(types.StructField{Name: "y", Type: types.TypeI32()})))
+		require.Equal(t, 0, b.Type(types.NewStructType(types.StructField{Name: "x", Type: types.TypeI32()})))
+	})
+
 	t.Run("rejects nil", func(t *testing.T) {
 		b := program.NewBuilder()
 		require.Equal(t, -1, b.Type(nil))
