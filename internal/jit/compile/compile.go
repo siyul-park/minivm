@@ -775,7 +775,7 @@ func (l *lowering) call(op ssa.Operation) error {
 	var clauses []Clause
 	var selector ssa.Value
 	if start && op.Const != 0 {
-		results, clauses, selector = l.deliveries(op)
+		results, clauses, selector = l.split(op)
 	}
 	regs := registers(target)
 	if regs == nil {
@@ -798,11 +798,7 @@ func (l *lowering) call(op ssa.Operation) error {
 	owned := frame.Stack[len(frame.Stack)-1].Owned
 	var takes uint64
 	if start {
-		code := l.fn.Code
-		if member := l.objects[frame.Address].Function; frame.Address != l.address && member != nil {
-			code = member.Code
-		}
-		takes = transform.Takes(l.tags, instr.Instruction(code[frame.IP:]))
+		takes = transform.Takes(l.tags, instr.Instruction(l.code(frame.Address)[frame.IP:]))
 	}
 	id := l.exit(jit.ExitCall)
 	out := &l.outlets[id]
@@ -839,10 +835,9 @@ func (l *lowering) call(op ssa.Operation) error {
 	var bridge, join asm.Label
 	switch {
 	case start && !slices.Contains(out.exit.Results, types.KindI64):
-		bridge, join = l.resumption(op, results, op.Const, selector, out.exit.Kept)
+		bridge, join = l.resumption(op, frame, results, op.Const, selector, out.exit.Kept)
 	case start:
-		bridge, join = l.Deopt(), l.a.Label()
-		l.outlets[l.deopts[len(l.deopts)-1].id].exit.Class = jit.ClassFallback
+		bridge, join = l.fallback(), l.a.Label()
 	default:
 		bridge, join = l.stub(id)
 	}
@@ -898,7 +893,7 @@ func (l *lowering) call(op ssa.Operation) error {
 func (l *lowering) serve(op ssa.Operation) error {
 	results, clauses, selector := op.Results, []Clause(nil), ssa.NoValue
 	if op.Const != 0 {
-		results, clauses, selector = l.deliveries(op)
+		results, clauses, selector = l.split(op)
 	}
 	state, ok := l.states[op.State]
 	if !ok || len(state.Frames) == 0 {
@@ -909,7 +904,7 @@ func (l *lowering) serve(op ssa.Operation) error {
 	if below < 0 {
 		return fmt.Errorf("%w: resume state without its operands", ErrUnsupported)
 	}
-	stub, join := l.resumption(op, results, op.Const, selector, nil)
+	stub, join := l.resumption(op, frame, results, op.Const, selector, nil)
 	size := max(len(op.Args)-1, len(results))
 	for _, cl := range clauses {
 		size = max(size, len(cl.Values))
@@ -932,21 +927,16 @@ func (l *lowering) serve(op ssa.Operation) error {
 	return l.err
 }
 
-// resumption places the ExitResume stub of op, a FormResume call at its
-// state's RESUME or RESUME_THROW whose body returns results and whose prompt
-// delivers tags, the clause's index in selector: the interpreter serves the
-// instruction over the values the call stores in slots, retaining the kept
-// ones for the callee frame (jit.Exit.Kept), and native code resumes where
-// the call reads them back.
-func (l *lowering) resumption(op ssa.Operation, results []ssa.Value, tags uint64, selector ssa.Value, kept []int) (exit, resume asm.Label) {
+// resumption places the ExitResume stub of op, a FormResume call at the
+// RESUME or RESUME_THROW of frame, its state's innermost, whose body returns
+// results and whose prompt delivers tags, the clause's index in selector: the
+// interpreter serves the instruction over the values the call stores in
+// slots, retaining the kept ones for the callee frame (jit.Exit.Kept), and
+// native code resumes where the call reads them back.
+func (l *lowering) resumption(op ssa.Operation, frame ssa.Frame, results []ssa.Value, tags uint64, selector ssa.Value, kept []int) (exit, resume asm.Label) {
 	id := l.exit(jit.ExitResume)
 	out := &l.outlets[id]
-	frame := l.states[op.State].Frames[len(l.states[op.State].Frames)-1]
-	code := l.fn.Code
-	if member := l.objects[frame.Address].Function; frame.Address != l.address && member != nil {
-		code = member.Code
-	}
-	out.exit.Code = instr.Opcode(code[frame.IP])
+	out.exit.Code = instr.Opcode(l.code(frame.Address)[frame.IP])
 	out.exit.Owned = frame.Stack[len(frame.Stack)-1].Owned
 	out.exit.Args = len(op.Args) - 1
 	out.exit.Tags = tags
@@ -962,10 +952,10 @@ func (l *lowering) resumption(op ssa.Operation, results []ssa.Value, tags uint64
 	return l.stub(id)
 }
 
-// deliveries splits the results of op, a FormResume call whose prompt
-// delivers the tags of op.Const, into the body's returns, the first of them,
-// each delivered tag's clause values, and the selector, last.
-func (l *lowering) deliveries(op ssa.Operation) ([]ssa.Value, []Clause, ssa.Value) {
+// split splits the results of op, a FormResume call whose prompt delivers
+// the tags of op.Const, into the body's returns, each delivered tag's clause
+// values, and the selector (ssa.Shape).
+func (l *lowering) split(op ssa.Operation) ([]ssa.Value, []Clause, ssa.Value) {
 	var clauses []Clause
 	at := len(op.Results) - 1
 	for bit := range 64 {
@@ -1000,8 +990,7 @@ func (l *lowering) suspend(op ssa.Operation) error {
 	if inst.Opcode() != instr.SUSPEND || !ok || len(op.Args) != len(tag.Type.Params) {
 		return fmt.Errorf("%w: suspend at ip %d", ErrUnsupported, frame.IP)
 	}
-	fallback := l.Deopt()
-	l.outlets[l.deopts[len(l.deopts)-1].id].exit.Class = jit.ClassFallback
+	fallback := l.fallback()
 	p := l.point(op, frame, len(op.Args))
 	if p == nil {
 		l.m.Branch(l.a, ssa.Terminator{Term: ssa.TermJump}, l, []asm.Label{fallback}, l.a.Label())
@@ -1010,6 +999,14 @@ func (l *lowering) suspend(op ssa.Operation) error {
 	p.Results, p.Return = op.Results, l.a.Label()
 	l.m.Suspend(l.a, Suspend{Tag: uintptr(unsafe.Pointer(tag)), Bit: bit, Params: op.Args, Point: p.Point, Fallback: fallback}, l)
 	return nil
+}
+
+// fallback places a deopt stub that falls back rather than refutes a
+// speculation (jit.ClassFallback).
+func (l *lowering) fallback() asm.Label {
+	label := l.Deopt()
+	l.outlets[l.deopts[len(l.deopts)-1].id].exit.Class = jit.ClassFallback
+	return label
 }
 
 // point records the Point of op, a call or a SUSPEND at frame, its state's
@@ -1069,22 +1066,28 @@ func (l *lowering) after() map[ssa.Value]bool {
 	}
 	b := l.f.Block(l.block)
 	live := maps.Clone(l.lives[l.block])
-	l.kill(live, ssa.Operation{Args: l.terminal(b.Terminator), State: b.Terminator.State})
+	l.kill(live, nil, b.Terminator.Uses())
 	for k := len(b.Operations) - 1; k > l.at; k-- {
-		l.kill(live, b.Operations[k])
+		l.kill(live, b.Operations[k].Results, b.Operations[k].Uses())
 	}
 	return live
 }
 
 // liveness fills lives with the values live out of each block, by the
 // backward dataflow to a fixed point: an operation reads its arguments and,
-// through its deopt state, every value the state's frames name.
+// through its deopt state, every value the state's frames name. It records
+// every state first: liveness runs ahead of the lowering that records them.
 func (l *lowering) liveness() {
 	f := l.f
 	l.lives = make([]map[ssa.Value]bool, f.Len())
 	in := make([]map[ssa.Value]bool, f.Len())
 	for b := range f.Len() {
 		l.lives[b], in[b] = map[ssa.Value]bool{}, map[ssa.Value]bool{}
+		for _, op := range f.Block(b).Operations {
+			if op.Op == ssa.OpState {
+				l.states[op.Results[0]] = op
+			}
+		}
 	}
 	order := graph.Order(f)
 	for changed := true; changed; {
@@ -1098,9 +1101,9 @@ func (l *lowering) liveness() {
 				}
 			}
 			live := maps.Clone(l.lives[id])
-			l.kill(live, ssa.Operation{Args: l.terminal(b.Terminator), State: b.Terminator.State})
+			l.kill(live, nil, b.Terminator.Uses())
 			for k := len(b.Operations) - 1; k >= 0; k-- {
-				l.kill(live, b.Operations[k])
+				l.kill(live, b.Operations[k].Results, b.Operations[k].Uses())
 			}
 			for _, p := range b.Params {
 				delete(live, p)
@@ -1112,52 +1115,24 @@ func (l *lowering) liveness() {
 	}
 }
 
-// terminal is the values t reads: its arguments and its edges'.
-func (l *lowering) terminal(t ssa.Terminator) []ssa.Value {
-	args := slices.Clone(t.Args)
-	for _, e := range t.Edges {
-		args = append(args, e.Args...)
-	}
-	return args
-}
-
-// kill steps live back over op: what op defines is not live before it, and
-// what it reads is.
-func (l *lowering) kill(live map[ssa.Value]bool, op ssa.Operation) {
-	for _, v := range op.Results {
+// kill steps live back over an operation that defines results and reads
+// uses: what it defines is not live before it, and what it reads is, with
+// every value the frames of a deopt state it reads name.
+func (l *lowering) kill(live map[ssa.Value]bool, results, uses []ssa.Value) {
+	for _, v := range results {
 		delete(live, v)
 	}
-	for _, v := range op.Args {
+	for _, v := range uses {
 		live[v] = true
-	}
-	for _, frame := range l.frames(op.State) {
-		for _, o := range frame.Stack {
-			live[o.Value] = true
-		}
-		for _, local := range frame.Locals {
-			live[local.Value] = true
-		}
-	}
-}
-
-// frames returns the frames of the deopt state v names, found anywhere in
-// f: liveness runs ahead of the lowering that records states.
-func (l *lowering) frames(v ssa.Value) []ssa.Frame {
-	if v == ssa.NoValue {
-		return nil
-	}
-	if state, ok := l.states[v]; ok {
-		return state.Frames
-	}
-	for b := range l.f.Len() {
-		for _, op := range l.f.Block(b).Operations {
-			if op.Op == ssa.OpState && op.Results[0] == v {
-				l.states[v] = op
-				return op.Frames
+		for _, frame := range l.states[v].Frames {
+			for _, o := range frame.Stack {
+				live[o.Value] = true
+			}
+			for _, local := range frame.Locals {
+				live[local.Value] = true
 			}
 		}
 	}
-	return nil
 }
 
 // entries resolves the rewind entries of points a resumption can enter: one
@@ -1287,11 +1262,7 @@ func (l *lowering) exit(k jit.Kind) int {
 	if k == jit.ExitSuspend {
 		return id
 	}
-	stack := frame.Stack
-	code := l.fn.Code
-	if member := l.objects[f.Address].Function; f.Address != l.address && member != nil {
-		code = member.Code
-	}
+	stack, code := frame.Stack, l.code(f.Address)
 	var performs instr.Opcode
 	if k == jit.ExitBridge {
 		if f.IP >= len(code) {
@@ -1352,6 +1323,15 @@ func (l *lowering) exit(k jit.Kind) int {
 		e.Adopts = transform.Adopts(performs, len(l.op.Args), e.Results)
 	}
 	return id
+}
+
+// code returns the bytecode of the function at address: the unit's own, or
+// that of a member inlined into it.
+func (l *lowering) code(address int) []byte {
+	if member := l.objects[address].Function; address != l.address && member != nil {
+		return member.Code
+	}
+	return l.fn.Code
 }
 
 func (l *lowering) place(id int, to *jit.Value, v ssa.Value) {

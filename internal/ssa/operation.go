@@ -103,7 +103,11 @@ type Slot struct {
 // every callee shares. A call that is a RESUME or RESUME_THROW of a
 // continuation carries FormResume: its callee argument is the
 // continuation's handle, and Function the plain function the continuation's
-// body runs natively, 0 when the interpreter serves the instruction. A call that is a
+// body runs natively, 0 when the interpreter serves the instruction; its
+// Results are the body's returns, then, for each tag Const delivers in bit
+// order, the tag's params and the handle its clause takes, and, with Const
+// nonzero, last the selector: the index of the delivered tag taken, or the
+// delivered tag count on a return. A call that is a
 // SUSPEND carries FormSuspend and has no callee argument: its Args are the
 // tag's params, its Results the tag's returns, which a resumption delivers,
 // and Const the tag's index in the program's tag table; the frame leaves for
