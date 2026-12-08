@@ -22,7 +22,8 @@ import (
 )
 
 // machine runs one fixture program to its result on one Interpreter: a program
-// that imports the task library is linked to it and runs under task.New().
+// that imports the task library is linked to it and runs under task.New() on an
+// Interpreter of a pool that lends four workers.
 type machine struct {
 	run    func(ctx context.Context) error
 	result func() types.Value
@@ -252,12 +253,23 @@ func benchmarkVM(b *testing.B, spec registry.Spec, want types.Value) {
 
 func newMachine(tb testing.TB, spec registry.Spec, prog *program.Program, opts []interp.Option) *machine {
 	tb.Helper()
+	vm, closer := (*interp.Interpreter)(nil), func() {}
 	if len(prog.Imports) > 0 {
 		linked, err := program.Link(task.Program(), prog)
 		require.NoError(tb, err)
-		prog, opts = linked, append(slices.Clone(opts), interp.WithScheduler(task.New()))
+		const workers = 4
+		pool, err := interp.NewPool(linked, workers+1, append(slices.Clone(opts), interp.WithScheduler(task.New(task.WithWorkers(workers))))...)
+		require.NoError(tb, err)
+		vm, err = pool.Get(context.Background())
+		require.NoError(tb, err)
+		closer = func() {
+			pool.Put(vm)
+			_ = pool.Close()
+		}
+	} else {
+		vm = interp.MustNew(prog, opts...)
+		closer = func() { _ = vm.Close() }
 	}
-	vm := interp.MustNew(prog, opts...)
 	wireHost(tb, vm, spec.Host)
 	return &machine{
 		run: vm.Run,
@@ -270,7 +282,7 @@ func newMachine(tb testing.TB, spec registry.Spec, prog *program.Program, opts [
 			vm.Reset()
 			wireHost(tb, vm, spec.Host)
 		},
-		close: func() { _ = vm.Close() },
+		close: closer,
 	}
 }
 

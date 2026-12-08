@@ -1,0 +1,13 @@
+result := func() {
+    jobs := 8
+    rounds := 32768
+    sum := 0
+    for seed := 0; seed < jobs; seed++ {
+        acc := seed
+        for index := 0; index < rounds; index++ {
+            acc = (acc * 31 + index + seed) % 65521
+        }
+        sum = (sum + acc) % 65521
+    }
+    return sum
+}()
