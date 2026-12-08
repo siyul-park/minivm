@@ -41,7 +41,10 @@ var Scope = &types.Tag{
 // until the scope joins.
 func open(s *sched, t *task, args []types.Boxed) (wake, bool) {
 	ns := s.i64(args[1])
-	switch {
+	switch err := single(s.vm.Heap(), args[0]); {
+	case err != nil:
+		s.vm.Heap().Release(args[0])
+		return s.raise(t, err)
 	case s.cancelled(t):
 		s.vm.Heap().Release(args[0])
 		return s.raise(t, failure(Cancelled))

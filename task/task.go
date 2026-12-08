@@ -89,24 +89,55 @@ func spawn(i *interp.Interpreter, params, results []types.Boxed) error {
 	if s == nil {
 		return interp.ErrUnhandledTag
 	}
-	f, err := newFuture(i)
+	f, t, err := enlist(s, params[0])
 	if err != nil {
 		return err
 	}
-	addr := f.addr
-	results[0] = types.BoxRef(addr)
-	sc := s.cur.scope
-	if sc.cancelled {
-		f.done, f.err = true, failure(Cancelled)
+	results[0] = types.BoxRef(f.addr)
+	if t == nil {
 		return nil
 	}
 	i.Heap().Retain(params[0])
-	i.Heap().Inc(addr, 1)
-	t := &task{cont: params[0], fut: f}
-	f.task = t
-	sc.add(t)
+	t.cont = params[0]
 	s.ready = append(s.ready, wake{task: t})
 	return nil
+}
+
+// enlist adds a task over the continuation cont to the current task's scope,
+// as Spawn and Submit do, and returns its future, whose reference the caller
+// owns, and the task, which holds one more. A scope that is cancelled gets a
+// future that has failed as cancelled and no task. A continuation that does not
+// return exactly one value is ErrTypeMismatch.
+func enlist(s *sched, cont types.Boxed) (*future, *task, error) {
+	if err := single(s.vm.Heap(), cont); err != nil {
+		return nil, nil, err
+	}
+	f, err := newFuture(s.vm)
+	if err != nil {
+		return nil, nil, err
+	}
+	sc := s.cur.scope
+	if sc.cancelled {
+		f.done, f.err = true, failure(Cancelled)
+		return f, nil, nil
+	}
+	s.vm.Heap().Inc(f.addr, 1)
+	t := &task{fut: f}
+	f.task = t
+	sc.add(t)
+	return f, t, nil
+}
+
+// single reports ErrTypeMismatch unless cont is a continuation that returns
+// exactly one value, the shape every task's body has: its first task's result
+// is the one value its future or scope hands on.
+func single(h *types.Heap, cont types.Boxed) error {
+	if cont.Kind() == types.KindRef && h.Alive(cont.Ref()) {
+		if c, ok := h.At(cont.Ref()).(*interp.Continuation); ok && len(c.Typ.Returns) == 1 {
+			return nil
+		}
+	}
+	return interp.ErrTypeMismatch
 }
 
 func cancel(i *interp.Interpreter, params, _ []types.Boxed) error {

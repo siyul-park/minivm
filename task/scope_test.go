@@ -51,6 +51,14 @@ func TestScope(t *testing.T) {
 		})
 	}
 
+	t.Run("refuses a continuation that does not return one value", func(t *testing.T) {
+		none := bare(t, func(b *instr.Builder) { b.Emit(instr.RETURN) })
+
+		_, marks, err := play(t, context.Background(), nil, catching(t, 0), none)
+		require.NoError(t, err)
+		require.Equal(t, []int32{int32(interp.ErrorCode(interp.ErrTypeMismatch))}, marks)
+	})
+
 	t.Run("returns the first task's result after every task of the scope ends", func(t *testing.T) {
 		slow := fn(t, func(b *instr.Builder) {
 			sleep(b, 5e6)

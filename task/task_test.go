@@ -60,6 +60,18 @@ func TestSpawn(t *testing.T) {
 		require.Equal(t, []int32{int32(task.Cancelled)}, marks, "the future failed as cancelled and the task never ran")
 	})
 
+	t.Run("refuses a continuation that does not return one value", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			catchCode(b, func() { spawn(b, cChild); b.Emit(instr.DROP) })
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		none := bare(t, func(b *instr.Builder) { b.Emit(instr.RETURN) })
+
+		_, marks, err := play(t, context.Background(), nil, root, none)
+		require.NoError(t, err)
+		require.Equal(t, []int32{int32(interp.ErrorCode(interp.ErrTypeMismatch))}, marks)
+	})
+
 	t.Run("needs a runtime", func(t *testing.T) {
 		child := fn(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN) })
 		prog := program.New([]instr.Instruction{

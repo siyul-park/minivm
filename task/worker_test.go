@@ -203,6 +203,18 @@ func TestSubmit(t *testing.T) {
 		require.True(t, called.Load())
 	})
 
+	t.Run("refuses a continuation that does not return one value", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			catchCode(b, func() { submit(b, cChild); b.Emit(instr.DROP) })
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		none := bare(t, func(b *instr.Builder) { b.Emit(instr.RETURN) })
+
+		_, marks, err := work(t, context.Background(), 1, nil, root, none)
+		require.NoError(t, err)
+		require.Equal(t, []int32{code(interp.ErrTypeMismatch)}, marks)
+	})
+
 	t.Run("needs workers", func(t *testing.T) {
 		root := fn(t, func(b *instr.Builder) {
 			catchCode(b, func() { submit(b, cChild); b.Emit(instr.DROP) })

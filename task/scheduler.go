@@ -105,32 +105,32 @@ func (x *scheduler) Run(ctx context.Context, vm *interp.Interpreter, root types.
 		vm.Heap().Release(root)
 		return nil, ErrWorkers
 	}
-	base, halt := context.WithCancel(ctx)
-	s := &sched{vm: vm, base: base, inbox: make(chan completion), root: newScope(), pool: pool, limit: x.workers}
+	s := &sched{vm: vm, base: ctx, inbox: make(chan completion), root: newScope(), pool: pool, limit: x.workers}
+	defer func() {
+		for _, w := range s.workers {
+			pool.Put(w)
+		}
+	}()
+	return s.run(root)
+}
+
+// run runs root as the root task of s's root scope until the scope is empty or
+// the Run faults, then stops and joins everything the Run started, and returns
+// the result. s.base is the context the Run is under; run ends it.
+func (s *sched) run(root types.Boxed) ([]types.Boxed, error) {
+	base, halt := context.WithCancel(s.base)
+	s.base = base
 	defer func() {
 		halt()
 		if s.alarm != nil {
 			s.alarm.Stop()
 		}
 		s.wg.Wait()
-		for _, w := range s.workers {
-			pool.Put(w)
-		}
 	}()
 	t := &task{cont: root, scope: s.root}
 	s.root.add(t)
 	s.drive(t)
 	return s.result()
-}
-
-// of returns the scheduler of the Run that i executes, or nil outside one.
-func of(i *interp.Interpreter) *sched {
-	ctx := i.Context()
-	if ctx == nil {
-		return nil
-	}
-	s, _ := ctx.Value(key{}).(*sched)
-	return s
 }
 
 // drive runs the scheduler over root until its scope is empty or it faults.
@@ -452,4 +452,14 @@ func (s *sched) result() ([]types.Boxed, error) {
 		return s.root.result, nil
 	}
 	return nil, s.root.exc
+}
+
+// of returns the scheduler of the Run that i executes, or nil outside one.
+func of(i *interp.Interpreter) *sched {
+	ctx := i.Context()
+	if ctx == nil {
+		return nil
+	}
+	s, _ := ctx.Value(key{}).(*sched)
+	return s
 }

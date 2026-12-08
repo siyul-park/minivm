@@ -343,6 +343,14 @@ func TestWithWorkers(t *testing.T) {
 	})
 }
 
+// bare assembles a func() with no result from emit.
+func bare(t *testing.T, emit func(b *instr.Builder)) *types.Function {
+	t.Helper()
+	f := fn(t, emit)
+	f.Typ = &types.FunctionType{}
+	return f
+}
+
 // fn assembles a func() -> any from emit; locals are its local slots.
 func fn(t *testing.T, emit func(b *instr.Builder), locals ...types.Type) *types.Function {
 	t.Helper()

@@ -23,13 +23,11 @@ func submit(i *interp.Interpreter, params, results []types.Boxed) error {
 	if s == nil || s.limit == 0 {
 		return interp.ErrUnhandledTag
 	}
-	sc := s.cur.scope
-	if sc.cancelled {
-		f, err := newFuture(i)
-		if err != nil {
-			return err
-		}
-		f.done, f.err = true, failure(Cancelled)
+	f, t, err := enlist(s, params[0])
+	if err != nil {
+		return err
+	}
+	if t == nil {
 		results[0] = types.BoxRef(f.addr)
 		return nil
 	}
@@ -41,19 +39,11 @@ func submit(i *interp.Interpreter, params, results []types.Boxed) error {
 	cont, err := dst.Copy(s.vm, params[0])
 	if err != nil {
 		s.give(w)
-		return err
-	}
-	f, err := newFuture(i)
-	if err != nil {
-		dst.Heap().Release(cont)
-		s.give(w)
+		s.exit(t)
+		i.Heap().Release(types.BoxRef(f.addr))
 		return err
 	}
 	results[0] = types.BoxRef(f.addr)
-	i.Heap().Inc(f.addr, 1)
-	t := &task{fut: f}
-	f.task = t
-	sc.add(t)
 	if w == nil {
 		t.cont, t.wait = cont, wait{worker: true}
 		s.queue = append(s.queue, t)
@@ -105,34 +95,21 @@ func (s *sched) dispatch() {
 }
 
 // start runs the submitted task t, whose continuation cont is already in the
-// heap of the worker w, on a goroutine of its own. The owner cancels the task
-// through t.stop.
+// heap of the worker w, on a goroutine of its own, as the root task of a
+// scheduler of its own that reports the task's result, which lives in w's heap.
+// The owner cancels the task through t.stop.
 func (s *sched) start(t *task, w *interp.Interpreter, cont types.Boxed) {
 	quit, stop := context.WithCancel(context.Background())
 	t.stop = stop
-	launch(s, run(t.fut, w, cont, quit.Done()))
-}
-
-// run returns the work that runs the continuation cont on the worker w as the
-// root task of a scheduler of its own, then tears that scheduler down, and
-// reports the task's result, which lives in w's heap.
-func run(f *future, w *interp.Interpreter, cont types.Boxed, quit <-chan struct{}) func(ctx context.Context) completion {
-	return func(ctx context.Context) completion {
-		ctx, halt := context.WithCancel(ctx)
-		defer halt()
-		ws := &sched{vm: w, base: ctx, inbox: make(chan completion), root: newScope(), quit: quit}
-		root := &task{cont: cont, scope: ws.root}
-		ws.root.add(root)
-		ws.drive(root)
-		halt()
-		ws.wg.Wait()
-		values, err := ws.result()
+	launch(s, func(ctx context.Context) completion {
+		ws := &sched{vm: w, base: ctx, inbox: make(chan completion), root: newScope(), quit: quit.Done()}
+		values, err := ws.run(cont)
 		var value types.Boxed
 		if err == nil {
 			value = values[0]
 		}
-		return completion{future: f, vm: w, value: value, err: err}
-	}
+		return completion{future: t.fut, vm: w, value: value, err: err}
+	})
 }
 
 // worker returns an idle worker, borrowing one from the pool while fewer than
