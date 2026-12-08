@@ -129,7 +129,7 @@ A suspension searches prompts innermost first and captures the frames, operand s
 
 ## Copy
 
-`Interpreter.Copy(src, v)` brings the graph one value reaches from the heap of `src` into the heap of the receiver, so a value crosses between interpreters of one `Pool`. Each heap keeps its own slot and its own count over a Go value both point at, and Go's collector owns the Go value's lifetime across heaps. Both interpreters `MUST` come from one program: a function's constant index means the same function only then. `src` `MAY` be the receiver, which copies within one heap. The calling goroutine `MUST` own both interpreters while `Copy` runs. The caller owns one reference to the result in the receiver and keeps its own to `v`.
+`Interpreter.Copy(src, v)` brings the graph one value reaches from the heap of `src` into the heap of the receiver, so a value crosses between interpreters of one `Pool`. Each heap keeps its own slot and its own count over a Go value both point at, and Go's collector owns the Go value's lifetime across heaps. Both interpreters `MUST` come from one snapshot of a program, which is the interpreters of one `Pool`: a function's constant index means the same function only then. `src` `MAY` be the receiver, which copies within one heap. The calling goroutine `MUST` own both interpreters while `Copy` runs. The caller owns one reference to the result in the receiver and keeps its own to `v`.
 
 A container is bound to one heap and holds addresses of it, so `Copy` builds a new one and recurses; a value that holds no address and is immutable, or is opaque, is shared.
 

@@ -313,8 +313,11 @@ func (i *Interpreter) Run(ctx context.Context) error {
 	switch {
 	case i.spent:
 		return ErrInterpreterBusy
-	case i.scheduler == nil || i.ctx != nil || i.fp != 1 || i.fr.ip != 0:
+	case i.scheduler == nil || i.ctx != nil || i.fp != 1 || i.fr.ip != 0 || len(i.fr.code) == 0:
 		return i.run(ctx)
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	i.fr.ip = len(i.fr.code)
 	addr, err := i.Alloc(&Continuation{Typ: i.module.Typ})
@@ -664,7 +667,7 @@ func (i *Interpreter) RefCount(addr int) (int, error) {
 // Copy brings v, a value of src, into i's heap and returns it: a container is
 // rebuilt and an immutable or opaque value is shared. The caller owns
 // the result's reference in i and keeps its own reference to v in src. src and
-// i MUST come from one program, as interpreters of one Pool do, and src MAY be
+// i MUST come from one snapshot of a program, as interpreters of one Pool do, and src MAY be
 // i, which makes a copy within one heap. The calling goroutine MUST own both
 // while Copy runs. A value that cannot be copied is ErrTypeMismatch, and then i
 // keeps nothing of the partial copy. docs/memory-model.md owns what copies.
@@ -1795,7 +1798,21 @@ func (c *copier) word(w types.Boxed) types.Boxed {
 	case *types.Error, *HostArray, *HostStruct, *HostMap, types.Traceable, io.Closer:
 		panic(ErrTypeMismatch)
 	default:
-		d = c.share(addr, v)
+		// An immutable or opaque value is shared as the same Go value: the
+		// slot of dst that holds it, such as the constant of a function, else
+		// a new slot over it.
+		if aliasable(v) && h.Alive(addr) && h.At(addr) == v {
+			h.Inc(addr, 1)
+			d = addr
+		} else if owner := c.dst.owner(v); owner >= 0 {
+			h.Inc(owner, 1)
+			d = owner
+		} else {
+			var err error
+			if d, err = c.dst.Alloc(v); err != nil {
+				panic(err)
+			}
+		}
 	}
 	out := types.BoxRef(d)
 	c.seen[addr] = out
@@ -1817,26 +1834,6 @@ func (c *copier) cont(v *Continuation) int {
 		}
 	}()
 	return c.dst.heap.Add(c.dst.over(callee.Ref()))
-}
-
-// share returns dst's address of the immutable or opaque value v at addr of
-// src, owned by the caller: the slot that holds the same Go value when dst has
-// one, such as the constant of a function, else a new slot over that value.
-func (c *copier) share(addr int, v types.Value) int {
-	h := &c.dst.heap
-	if h.Alive(addr) && h.At(addr) == v {
-		h.Inc(addr, 1)
-		return addr
-	}
-	if owner := c.dst.owner(v); owner >= 0 {
-		h.Inc(owner, 1)
-		return owner
-	}
-	d, err := c.dst.Alloc(v)
-	if err != nil {
-		panic(err)
-	}
-	return d
 }
 
 // over returns the fresh continuation over the callee at addr, which takes

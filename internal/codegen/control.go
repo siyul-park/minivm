@@ -212,10 +212,12 @@ func returnCompile() []jen.Code {
 	}
 }
 
-// returnRun is the run-time half of RETURN: it traps at the root frame, then retires the frame.
+// returnRun is the run-time half of RETURN: it traps in the module frame, which
+// is at address 0 whether it runs in slot 0 or as a Scheduler's root, then
+// retires the frame.
 func returnRun() []jen.Code {
 	return []jen.Code{
-		jen.If(jen.Id("i").Dot("fp").Op("==").Lit(1)).Block(jen.Panic(jen.Id("ErrFrameUnderflow"))),
+		jen.If(jen.Id("i").Dot("fr").Dot("addr").Op("==").Lit(0)).Block(jen.Panic(jen.Id("ErrFrameUnderflow"))),
 		jen.Id("f").Op(":=").Id("i").Dot("fr"),
 		jen.Id("i").Dot("retire").Call(jen.Id("owned").Op("||").Id("i").Dot("sp").Op("!=").Id("f").Dot("bp").Op("+").Id("slots").Op("+").Id("f").Dot("returns")),
 	}

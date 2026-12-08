@@ -46,11 +46,21 @@ type askScheduler struct {
 	fail  error
 }
 
+// countScheduler is a Scheduler that counts its Runs, keeps the context of the
+// last, and resumes the root once.
+type countScheduler struct {
+	runs int
+	ctx  context.Context
+}
+
 // plainValue is an opaque host value: it holds no reference and has no Close.
 type plainValue struct{ n int }
 
 // traceOnly is a host value that reports references but has no Close.
 type traceOnly struct{ n int }
+
+// blob is an opaque host value that is not comparable.
+type blob []byte
 
 // panicCloser is a host value whose Close panics.
 type panicCloser struct{ trackedValue }
@@ -2658,11 +2668,24 @@ func (s *askScheduler) Run(ctx context.Context, i *interp.Interpreter, root type
 	}
 }
 
+func (s *countScheduler) Run(ctx context.Context, i *interp.Interpreter, root types.Boxed) ([]types.Boxed, error) {
+	s.runs++
+	s.ctx = ctx
+	values, _, err := i.Resume(ctx, root)
+	return values, err
+}
+
 func (v *plainValue) Kind() types.Kind { return types.KindRef }
 
 func (v *plainValue) Type() types.Type { return types.TypeAny() }
 
 func (v *plainValue) String() string { return "plain" }
+
+func (blob) Kind() types.Kind { return types.KindRef }
+
+func (blob) Type() types.Type { return types.TypeAny() }
+
+func (blob) String() string { return "blob" }
 
 func (v *trackedValue) Kind() types.Kind { return types.KindRef }
 
@@ -4024,6 +4047,60 @@ func TestWithScheduler(t *testing.T) {
 			vm.Flush()
 			return nativeEntries(profiler) > 0
 		})
+	})
+
+	t.Run("traps a top-level return as it does without a scheduler", func(t *testing.T) {
+		emit := func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.RETURN) }
+		plain := interp.MustNew(topLevel(t, emit))
+		t.Cleanup(func() { require.NoError(t, plain.Close()) })
+		require.ErrorIs(t, plain.Run(context.Background()), interp.ErrFrameUnderflow)
+		vm := run(t, topLevel(t, emit), &askScheduler{})
+
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrFrameUnderflow)
+	})
+
+	t.Run("runs an empty top level without a scheduler as the plain one does", func(t *testing.T) {
+		s := &countScheduler{}
+		vm := run(t, topLevel(t, func(*instr.Builder) {}), s)
+
+		require.NoError(t, vm.Run(context.Background()))
+		require.NoError(t, vm.Run(context.Background()))
+		require.LessOrEqual(t, s.runs, 1)
+	})
+
+	t.Run("accepts a nil context as it does without a scheduler", func(t *testing.T) {
+		var ctx context.Context
+		s := &countScheduler{}
+		vm := run(t, topLevel(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1) }), s)
+
+		require.NoError(t, vm.Run(ctx))
+		require.NotNil(t, s.ctx)
+	})
+
+	t.Run("refuses the values of a top level that do not fit the stack", func(t *testing.T) {
+		prog := topLevel(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2) }, program.WithLocals(i32))
+		vm := run(t, prog, &askScheduler{}, interp.WithStack(2))
+
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrStackOverflow)
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrInterpreterBusy)
+	})
+
+	t.Run("refuses a root the heap cannot hold", func(t *testing.T) {
+		prog := topLevel(t, twice)
+		for limit := 0; limit < 64; limit++ {
+			vm, err := interp.New(prog, interp.WithScheduler(&askScheduler{reply: 7}), interp.WithHeapLimit(limit))
+			if err != nil {
+				continue
+			}
+			err = vm.Run(context.Background())
+			require.NoError(t, vm.Close())
+			if err == nil {
+				continue
+			}
+			require.ErrorIs(t, err, interp.ErrHeapExhausted)
+			return
+		}
+		t.Fatal("no heap limit admits the program but not its root")
 	})
 
 	t.Run("serves the interpreters of a pool at once", func(t *testing.T) {
@@ -21033,6 +21110,21 @@ func TestInterpreter_Copy(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 1, count)
 		}
+	})
+
+	t.Run("copies a host value that is not comparable though the target holds one at the same address", func(t *testing.T) {
+		src, dst := pair(t)
+		from, held := alloc(t, src, blob("a")), alloc(t, dst, blob("b"))
+		for from.Ref() < held.Ref() {
+			from = alloc(t, src, blob("a"))
+		}
+		for held.Ref() < from.Ref() {
+			held = alloc(t, dst, blob("b"))
+		}
+
+		got, err := dst.Copy(src, from)
+		require.NoError(t, err)
+		require.Equal(t, blob("a"), load(t, dst, got))
 	})
 
 	t.Run("copies a typed array apart from its source", func(t *testing.T) {

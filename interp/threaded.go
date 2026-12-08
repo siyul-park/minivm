@@ -36116,7 +36116,7 @@ func fuseGlobalGet745(c *threader, start int) func(*Interpreter) {
 			v1 := i.globals[v0]
 			i.stack[i.sp] = v1
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v4 := i.fr
@@ -36156,7 +36156,7 @@ func fuseGlobalGet746(c *threader, start int) func(*Interpreter) {
 			v1 := i.globals[v0]
 			i.stack[i.sp] = v1
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v4 := i.fr
@@ -36196,7 +36196,7 @@ func fuseGlobalGet747(c *threader, start int) func(*Interpreter) {
 			v1 := i.globals[v0]
 			i.stack[i.sp] = v1
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v4 := i.fr
@@ -36237,7 +36237,7 @@ func fuseGlobalGet748(c *threader, start int) func(*Interpreter) {
 			i.heap.Retain(v1)
 			i.stack[i.sp] = v1
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v4 := i.fr
@@ -36278,7 +36278,7 @@ func fuseGlobalGet749(c *threader, start int) func(*Interpreter) {
 			i.heap.Retain(v1)
 			i.stack[i.sp] = v1
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v4 := i.fr
@@ -64789,7 +64789,7 @@ func fuseLocalGet589(c *threader, start int) func(*Interpreter) {
 			v4 := i.stack[v1]
 			i.stack[i.sp] = v4
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v5 := i.fr
@@ -64830,7 +64830,7 @@ func fuseLocalGet590(c *threader, start int) func(*Interpreter) {
 			v4 := i.stack[v1]
 			i.stack[i.sp] = v4
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v5 := i.fr
@@ -64871,7 +64871,7 @@ func fuseLocalGet591(c *threader, start int) func(*Interpreter) {
 			v4 := i.stack[v1]
 			i.stack[i.sp] = v4
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v5 := i.fr
@@ -64913,7 +64913,7 @@ func fuseLocalGet592(c *threader, start int) func(*Interpreter) {
 			i.heap.Retain(v4)
 			i.stack[i.sp] = v4
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v5 := i.fr
@@ -64955,7 +64955,7 @@ func fuseLocalGet593(c *threader, start int) func(*Interpreter) {
 			i.heap.Retain(v4)
 			i.stack[i.sp] = v4
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v5 := i.fr
@@ -76431,7 +76431,7 @@ func fuseConstGet216(c *threader, start int) func(*Interpreter) {
 			i.heap.Retain(v0)
 			i.stack[i.sp] = v0
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v1 := i.fr
@@ -76870,7 +76870,7 @@ func fuseConstGet232(c *threader, start int) func(*Interpreter) {
 			i.heap.Retain(v0)
 			i.stack[i.sp] = v0
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v1 := i.fr
@@ -77309,7 +77309,7 @@ func fuseConstGet248(c *threader, start int) func(*Interpreter) {
 			i.heap.Retain(v0)
 			i.stack[i.sp] = v0
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v1 := i.fr
@@ -78055,7 +78055,7 @@ func fuseConstGet276(c *threader, start int) func(*Interpreter) {
 			i.heap.Retain(v0)
 			i.stack[i.sp] = v0
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v1 := i.fr
@@ -114558,7 +114558,7 @@ func fuseUpvalGet745(c *threader, start int) func(*Interpreter) {
 			v1 := i.fr.upvals[v0]
 			i.stack[i.sp] = v1
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v4 := i.fr
@@ -114598,7 +114598,7 @@ func fuseUpvalGet746(c *threader, start int) func(*Interpreter) {
 			v1 := i.fr.upvals[v0]
 			i.stack[i.sp] = v1
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v4 := i.fr
@@ -114638,7 +114638,7 @@ func fuseUpvalGet747(c *threader, start int) func(*Interpreter) {
 			v1 := i.fr.upvals[v0]
 			i.stack[i.sp] = v1
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v4 := i.fr
@@ -114679,7 +114679,7 @@ func fuseUpvalGet748(c *threader, start int) func(*Interpreter) {
 			i.heap.Retain(v1)
 			i.stack[i.sp] = v1
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v4 := i.fr
@@ -114720,7 +114720,7 @@ func fuseUpvalGet749(c *threader, start int) func(*Interpreter) {
 			i.heap.Retain(v1)
 			i.stack[i.sp] = v1
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v4 := i.fr
@@ -115301,7 +115301,7 @@ func fuseI32Const10(c *threader, start int) func(*Interpreter) {
 			}
 			i.stack[i.sp] = types.BoxI32(v0)
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -115975,7 +115975,7 @@ func fuseI32Add0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxI32(i.stack[i.sp-2].I32() + i.stack[i.sp-1].I32())
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -116036,7 +116036,7 @@ func fuseI32Sub0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxI32(i.stack[i.sp-2].I32() - i.stack[i.sp-1].I32())
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -116097,7 +116097,7 @@ func fuseI32Mul0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxI32(i.stack[i.sp-2].I32() * i.stack[i.sp-1].I32())
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -116158,7 +116158,7 @@ func fuseI32Shl0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxI32(i.stack[i.sp-2].I32() << (i.stack[i.sp-1].I32() & 31))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -116219,7 +116219,7 @@ func fuseI32ShrS0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxI32(i.stack[i.sp-2].I32() >> (i.stack[i.sp-1].I32() & 31))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -116280,7 +116280,7 @@ func fuseI32ShrU0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxI32(int32(uint32(i.stack[i.sp-2].I32()) >> (i.stack[i.sp-1].I32() & 31)))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -116341,7 +116341,7 @@ func fuseI32Xor0(c *threader, start int) func(*Interpreter) {
 			v2 := types.Bitwise(i.stack[i.sp-2], i.stack[i.sp-1], uint64(i.stack[i.sp-2])^uint64(i.stack[i.sp-1]))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -116402,7 +116402,7 @@ func fuseI32And0(c *threader, start int) func(*Interpreter) {
 			v2 := types.Bitwise(i.stack[i.sp-2], i.stack[i.sp-1], uint64(i.stack[i.sp-2])&uint64(i.stack[i.sp-1]))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -116463,7 +116463,7 @@ func fuseI32Or0(c *threader, start int) func(*Interpreter) {
 			v2 := types.Bitwise(i.stack[i.sp-2], i.stack[i.sp-1], uint64(i.stack[i.sp-2])|uint64(i.stack[i.sp-1]))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -116524,7 +116524,7 @@ func fuseI32Rotl0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxI32(int32(bits.RotateLeft32(uint32(i.stack[i.sp-2].I32()), int(i.stack[i.sp-1].I32()))))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -116585,7 +116585,7 @@ func fuseI32Rotr0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxI32(int32(bits.RotateLeft32(uint32(i.stack[i.sp-2].I32()), -int(i.stack[i.sp-1].I32()))))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -117622,7 +117622,7 @@ func fuseI64Const10(c *threader, start int) func(*Interpreter) {
 			}
 			i.stack[i.sp] = i.boxI64(v0)
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -118203,7 +118203,7 @@ func fuseI64Add0(c *threader, start int) func(*Interpreter) {
 			v2 := i.boxI64(i.unboxI64(i.stack[i.sp-2]) + i.unboxI64(i.stack[i.sp-1]))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -118268,7 +118268,7 @@ func fuseI64Sub0(c *threader, start int) func(*Interpreter) {
 			v2 := i.boxI64(i.unboxI64(i.stack[i.sp-2]) - i.unboxI64(i.stack[i.sp-1]))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -118333,7 +118333,7 @@ func fuseI64Mul0(c *threader, start int) func(*Interpreter) {
 			v2 := i.boxI64(i.unboxI64(i.stack[i.sp-2]) * i.unboxI64(i.stack[i.sp-1]))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -118398,7 +118398,7 @@ func fuseI64Shl0(c *threader, start int) func(*Interpreter) {
 			v2 := i.boxI64(i.unboxI64(i.stack[i.sp-2]) << (i.unboxI64(i.stack[i.sp-1]) & 63))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -118463,7 +118463,7 @@ func fuseI64ShrS0(c *threader, start int) func(*Interpreter) {
 			v2 := i.boxI64(i.unboxI64(i.stack[i.sp-2]) >> (i.unboxI64(i.stack[i.sp-1]) & 63))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -118528,7 +118528,7 @@ func fuseI64ShrU0(c *threader, start int) func(*Interpreter) {
 			v2 := i.boxI64(int64(uint64(i.unboxI64(i.stack[i.sp-2])) >> (i.unboxI64(i.stack[i.sp-1]) & 63)))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -118593,7 +118593,7 @@ func fuseI64Xor0(c *threader, start int) func(*Interpreter) {
 			v2 := i.boxI64(i.unboxI64(i.stack[i.sp-2]) ^ i.unboxI64(i.stack[i.sp-1]))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -118658,7 +118658,7 @@ func fuseI64And0(c *threader, start int) func(*Interpreter) {
 			v2 := i.boxI64(i.unboxI64(i.stack[i.sp-2]) & i.unboxI64(i.stack[i.sp-1]))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -118723,7 +118723,7 @@ func fuseI64Or0(c *threader, start int) func(*Interpreter) {
 			v2 := i.boxI64(i.unboxI64(i.stack[i.sp-2]) | i.unboxI64(i.stack[i.sp-1]))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -118788,7 +118788,7 @@ func fuseI64Rotl0(c *threader, start int) func(*Interpreter) {
 			v2 := i.boxI64(int64(bits.RotateLeft64(uint64(i.unboxI64(i.stack[i.sp-2])), int(i.unboxI64(i.stack[i.sp-1])))))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -118853,7 +118853,7 @@ func fuseI64Rotr0(c *threader, start int) func(*Interpreter) {
 			v2 := i.boxI64(int64(bits.RotateLeft64(uint64(i.unboxI64(i.stack[i.sp-2])), -int(i.unboxI64(i.stack[i.sp-1])))))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -119706,7 +119706,7 @@ func fuseF32Const6(c *threader, start int) func(*Interpreter) {
 			}
 			i.stack[i.sp] = types.BoxF32(v0)
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -120081,7 +120081,7 @@ func fuseF32Add0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxF32(i.stack[i.sp-2].F32() + i.stack[i.sp-1].F32())
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -120142,7 +120142,7 @@ func fuseF32Sub0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxF32(i.stack[i.sp-2].F32() - i.stack[i.sp-1].F32())
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -120203,7 +120203,7 @@ func fuseF32Mul0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxF32(i.stack[i.sp-2].F32() * i.stack[i.sp-1].F32())
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -120264,7 +120264,7 @@ func fuseF32Min0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxF32(min(i.stack[i.sp-2].F32(), i.stack[i.sp-1].F32()))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -120325,7 +120325,7 @@ func fuseF32Max0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxF32(max(i.stack[i.sp-2].F32(), i.stack[i.sp-1].F32()))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -120386,7 +120386,7 @@ func fuseF32Copysign0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxF32(float32(math.Copysign(float64(i.stack[i.sp-2].F32()), float64(i.stack[i.sp-1].F32()))))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -121005,7 +121005,7 @@ func fuseF64Const6(c *threader, start int) func(*Interpreter) {
 			}
 			i.stack[i.sp] = types.BoxF64(v0)
 			i.sp++
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -121380,7 +121380,7 @@ func fuseF64Add0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxF64(i.stack[i.sp-2].F64() + i.stack[i.sp-1].F64())
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -121441,7 +121441,7 @@ func fuseF64Sub0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxF64(i.stack[i.sp-2].F64() - i.stack[i.sp-1].F64())
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -121502,7 +121502,7 @@ func fuseF64Mul0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxF64(i.stack[i.sp-2].F64() * i.stack[i.sp-1].F64())
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -121563,7 +121563,7 @@ func fuseF64Min0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxF64(math.Min(i.stack[i.sp-2].F64(), i.stack[i.sp-1].F64()))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -121624,7 +121624,7 @@ func fuseF64Max0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxF64(math.Max(i.stack[i.sp-2].F64(), i.stack[i.sp-1].F64()))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -121685,7 +121685,7 @@ func fuseF64Copysign0(c *threader, start int) func(*Interpreter) {
 			v2 := types.BoxF64(math.Copysign(i.stack[i.sp-2].F64(), i.stack[i.sp-1].F64()))
 			i.sp -= 1
 			i.stack[i.sp-1] = v2
-			if i.fp == 1 {
+			if i.fr.addr == 0 {
 				panic(ErrFrameUnderflow)
 			}
 			v3 := i.fr
@@ -122306,7 +122306,7 @@ var (
 				}
 			}
 			return func(i *Interpreter) {
-				if i.fp == 1 {
+				if i.fr.addr == 0 {
 					panic(ErrFrameUnderflow)
 				}
 				v2 := i.fr
