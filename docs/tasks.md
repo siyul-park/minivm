@@ -59,7 +59,7 @@ A future holds the outcome of one task: its return value or the error it ended w
 
 ## Scopes
 
-Tasks belong to a scope; the root task starts the root scope. A task spawned by a task belongs to that task's scope, and a scope ends when its last task has ended.
+`spawn`, `submit`, and `scope` refuse a continuation that does not return exactly one value with `ErrTypeMismatch`. Tasks belong to a scope; the root task starts the root scope. A task spawned by a task belongs to that task's scope, and a scope ends when its last task has ended.
 
 The first task of a scope to end with an error other than `Cancelled` is the scope's first error, and it cancels every other task of the scope. `Run` returns the root scope's first error.
 
@@ -190,7 +190,7 @@ Guest code filters on `error.code`; Go code on `interp.ErrorCode(err)`. Codes `1
 | a queued task's continuation | the owner's heap, released when a worker takes it or the task is cancelled |
 | a parked sender's value | the scheduler, released when a receiver takes it, the sender is cancelled, or the channel closes |
 
-The scheduler owns every reference above, and `Refs` of a future or channel does not report them; the collector counts them as external roots (`memory-model.md`). A hard abort, when `ctx` ends or a second deadlock stops `Run`, releases none of them: `Pool.Put` resets the interpreter and reclaims them with the heap.
+The scheduler owns every reference above, and `Refs` of a future or channel does not report them; the collector counts them as external roots (`memory-model.md`). A hard abort, when `ctx` ends or a second deadlock stops `Run`, releases none of them: `Reset`, or `Pool.Put`, which resets, reclaims them with the heap; until then a later `Run` is `ErrInterpreterBusy` (`host-integration.md` Scheduler).
 
 ## Related
 

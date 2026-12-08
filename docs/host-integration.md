@@ -138,7 +138,7 @@ type Scheduler interface {
 | result | `Run` pushes the values the scheduler returns, which it owns, after the module's locals, in the order a top level without a scheduler leaves them, so `Pop`, `PopBoxed`, and `Len` read them as before |
 | once | the top-level code runs once per `Reset`: a `Run` after a success runs nothing, and a `Run` after a failure, whose top level is consumed, is refused with `ErrInterpreterBusy` until `Reset`, as after a `Run` that stopped with live frames |
 | failure | `Run` returns the scheduler's error, or `ErrHeapExhausted` when root cannot be allocated, and leaves the module's locals only; what the scheduler held is reclaimed by `Reset` or `Pool.Put` |
-| reentry | a `Run` inside the scheduler or a host function is refused; a suspension that reaches the floor of a nested `Invoke` or `Resume` is an `ErrUnhandledTag` trap |
+| reentry | a `Run` inside the scheduler returns nil without running, since the top level is consumed; a `Run` inside a host function `MUST NOT` be made and is not refused; a suspension that reaches the floor of a nested `Invoke` or `Resume` is an `ErrUnhandledTag` trap |
 | fuel and context | `WithFuel` bounds the whole `Run`, every resume; `ctx` reaches every `Resume`, so cancellation stops the guest |
 | frames | root runs on a frame above the host root's, so the module's locals take stack twice and `WithFrame(1)` is `ErrFrameOverflow` |
 | `Pool` | the scheduler of a `Pool`'s options serves every interpreter at once and `MUST` keep the state of one `Run` inside that call; one that needs more interpreters of the same program borrows them from `Interpreter.Pool`, since only a `Pool`'s interpreters share a snapshot |
