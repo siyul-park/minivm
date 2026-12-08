@@ -4246,6 +4246,116 @@ func TestWithFuel(t *testing.T) {
 }
 
 func TestWithThreshold(t *testing.T) {
+	t.Run("runs a body a threaded resumer starts in native code with threaded parity", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
+		item := &types.Tag{Name: "item", Type: &types.FunctionType{Params: []types.Type{types.TypeString()}}}
+		typ := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+		contType := types.NewContinuationType(typ)
+		body := func(code ...instr.Instruction) *types.Function {
+			return types.NewFunctionBuilder(typ).Append(code...).MustBuild()
+		}
+		// Constant 0 is the body, 1 a string, 2 a helper that yields 9.
+		helper := body(instr.MustNew(instr.I32_CONST, 9), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.RETURN))
+		// A body whose suspension no clause of the module takes runs at the
+		// host root alone.
+		bodies := []struct {
+			name string
+			fn   *types.Function
+			root bool
+		}{
+			{"yields an i32 and returns", body(instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)), false},
+			{"suspends a string", body(instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.SUSPEND, 1), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.RETURN)), true},
+			{"yields from a helper frame", body(instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)), false},
+			{"returns without suspending", body(instr.MustNew(instr.I32_CONST, 8), instr.MustNew(instr.RETURN)), false},
+		}
+		// The module resumes the body under a clause of yield, delivering 41,
+		// or leaves the handle in global 0 for the host root.
+		b := instr.NewBuilder()
+		handled, done := b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, handled).Br(done)
+		b.Bind(handled).Emit(instr.LOCAL_SET, 0).Emit(instr.DROP).Emit(instr.I32_CONST, 41).Emit(instr.LOCAL_GET, 0).Resume(nil)
+		b.Bind(done)
+		clause, err := b.Assemble()
+		require.NoError(t, err)
+		root := []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.GLOBAL_SET, 0)}
+
+		// drive runs prog once and reports what each suspension and the return
+		// delivered, the host root resuming a handle it holds a second
+		// reference to when shared, and the live values left.
+		drive := func(vm *interp.Interpreter, host, shared bool) ([]string, int) {
+			vm.Reset()
+			require.NoError(t, vm.Run(context.Background()))
+			var trace []string
+			if !host {
+				v, err := vm.Pop()
+				require.NoError(t, err)
+				trace = append(trace, fmt.Sprint(v))
+				vm.Flush()
+				return trace, liveOf(vm)
+			}
+			cont, err := vm.Global(0)
+			require.NoError(t, err)
+			if shared {
+				vm.Heap().Retain(cont)
+				defer vm.Heap().Release(cont)
+			}
+			values, args := make([]types.Boxed, 2), []types.Boxed(nil)
+			for {
+				n, tag, err := vm.Resume(context.Background(), cont, args, values)
+				require.NoError(t, err)
+				if tag == nil {
+					return append(trace, fmt.Sprint(values[:n])), liveOf(vm)
+				}
+				var got any
+				require.NoError(t, vm.Unmarshal(values[0], &got))
+				trace = append(trace, tag.Name, fmt.Sprint(got))
+				vm.Heap().Release(values[0])
+				cont, args = values[n-1], nil
+				if tag == yield {
+					args = []types.Boxed{types.BoxI32(41)}
+				}
+			}
+		}
+		for _, tt := range bodies {
+			for _, mode := range []struct {
+				name         string
+				host, shared bool
+			}{{"under a clause", false, false}, {"at the host root", true, false}, {"at the host root over a shared handle", true, true}} {
+				if tt.root && !mode.host {
+					continue
+				}
+				t.Run(tt.name+" "+mode.name, func(t *testing.T) {
+					code := clause
+					if mode.host {
+						code = root
+					}
+					prog := program.New(code, program.WithTags(yield, item), program.WithConstants(tt.fn, types.String("s"), helper),
+						program.WithGlobals(contType), program.WithLocals(contType))
+					want := interp.MustNew(prog, interp.WithThreshold(-1))
+					defer want.Close()
+					wantTrace, wantLive := drive(want, mode.host, mode.shared)
+
+					profiler := prof.New()
+					vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+					defer vm.Close()
+					poll(t, func() bool {
+						trace, live := drive(vm, mode.host, mode.shared)
+						require.Equal(t, wantTrace, trace)
+						require.Equal(t, wantLive, live)
+						vm.Flush()
+						return nativeEntries(profiler) > 0
+					})
+					for range 4 {
+						trace, live := drive(vm, mode.host, mode.shared)
+						require.Equal(t, wantTrace, trace)
+						require.Equal(t, wantLive, live)
+					}
+				})
+			}
+		}
+	})
+
 	t.Run("raises a divide by zero whose quotient native code drops", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
@@ -11591,9 +11701,9 @@ func TestWithThreshold(t *testing.T) {
 				body: func(b *instr.Builder) {
 					b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
 				},
-				// The helper's suspension leaves through the call until the
-				// helper compiles, then through a fallback at its SUSPEND.
-				exits: []string{"call", "deopt"},
+				// The helper's suspension switches natively to the body's
+				// prompt, which Go pushes under the threaded RESUME.
+				steady: true,
 			},
 			{
 				name: "a body that traps under the RESUME's handler",
@@ -11915,15 +12025,15 @@ func TestWithThreshold(t *testing.T) {
 				exits: map[string]float64{},
 			},
 			{
-				// The driver's first RESUME, ahead of its loop, runs threaded:
-				// the helper's first ask, entered from Go under that threaded
-				// prompt, falls back once a run.
+				// The driver's first RESUME, ahead of its loop, runs threaded
+				// and starts the body in its native code under a prompt Go
+				// pushes, so the helper's first ask switches natively too.
 				name: "a two-way generator whose helper asks",
 				step: func(b *instr.Builder) {
 					b.Emit(instr.CONST_GET, 7).Emit(instr.CALL).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
 				},
 				ask:   true,
-				exits: map[string]float64{"deopt": 1},
+				exits: map[string]float64{},
 			},
 			{
 				name:  "a generator whose helper borrows a reference across its suspension",
@@ -12103,10 +12213,10 @@ func TestWithThreshold(t *testing.T) {
 						return tt.exit == "" || exits[tt.exit] > 0
 					}
 					// Each run's continuation is fresh, so a native suspension
-					// prepares its image once, unless an asking driver's first
-					// RESUME, threaded ahead of its loop, captured it first: a
-					// run with none switched threaded.
-					return (tt.ask || exits["suspend"] > 0) && exits["deopt"] == tt.exits["deopt"] && exits["call"] == tt.exits["call"]
+					// prepares its image once, an asking driver's first RESUME,
+					// threaded ahead of its loop, included: a run with none
+					// switched threaded.
+					return exits["suspend"] > 0 && exits["deopt"] == tt.exits["deopt"] && exits["call"] == tt.exits["call"]
 				})
 			})
 		}
@@ -20482,6 +20592,65 @@ func TestInterpreter_Resume(t *testing.T) {
 		require.Nil(t, tag)
 		require.Equal(t, []types.Boxed{types.BoxI32(10)}, values[:n])
 		require.False(t, vm.Heap().Alive(addr), "the finished body released the handle it took")
+	})
+
+	t.Run("starts a body only Resume runs in its native code, which suspends to the root natively", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// The module makes one fresh continuation per global, so every
+		// native entry while the host resumes them is a body's start.
+		const handles = 16
+		var code []instr.Instruction
+		globals := make([]types.Type, handles)
+		for k := range handles {
+			code = append(code, instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.GLOBAL_SET, uint64(k)))
+			globals[k] = contType
+		}
+		prog := program.New(code, program.WithTags(yield), program.WithConstants(echo), program.WithGlobals(globals...))
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		metric := func(name string, labels ...prof.Label) float64 {
+			vm.Flush()
+			v, _ := profiler.Metric(name, labels...)
+			return v
+		}
+		deopt := prof.Label{Key: "kind", Value: "deopt"}
+		// run resumes each continuation the module made through its suspend
+		// and its return, and reports the native entries and deopts they took
+		// and the heap's live values left.
+		run := func() (float64, float64, int) {
+			vm.Reset()
+			require.NoError(t, vm.Run(context.Background()))
+			deopts := metric("vm_jit_exits_total", deopt)
+			entries := nativeEntries(profiler)
+			values := make([]types.Boxed, 2)
+			for k := range handles {
+				cont, err := vm.Global(k)
+				require.NoError(t, err)
+				n, tag, err := vm.Resume(context.Background(), cont, nil, values)
+				require.NoError(t, err)
+				require.Same(t, prog.Tags[0], tag)
+				require.Equal(t, 2, n)
+				require.Equal(t, types.BoxI32(5), values[0])
+				n, tag, err = vm.Resume(context.Background(), values[1], []types.Boxed{types.BoxI32(41)}, values)
+				require.NoError(t, err)
+				require.Nil(t, tag)
+				require.Equal(t, []types.Boxed{types.BoxI32(42)}, values[:n])
+			}
+			deopts = metric("vm_jit_exits_total", deopt) - deopts
+			return nativeEntries(profiler) - entries, deopts, liveOf(vm)
+		}
+		_, _, live := run()
+		poll(t, func() bool {
+			entered, _, after := run()
+			require.Equal(t, live, after)
+			return entered > 0
+		})
+
+		entered, deopts, after := run()
+		require.Equal(t, float64(handles), entered, "each start enters the body's native code")
+		require.Zero(t, deopts, "the body suspends natively, not through a SUSPEND fallback")
+		require.Equal(t, live, after)
 	})
 }
 

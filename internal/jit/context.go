@@ -79,10 +79,10 @@ type Unwind struct {
 	Prompts uint64
 }
 
-// Prompt marks a continuation body a native RESUME runs: the body's own
-// activation records end at Next, Cont is the boxed handle the prompt owns,
-// Tags has bit t set for each tag t the RESUME's clauses take that native
-// code delivers, and Takes for each tag t they take. A SUSPEND switches
+// Prompt marks a continuation body a native RESUME, or Go (Push), runs:
+// the body's own activation records end at Next, Cont is the boxed handle
+// the prompt owns, Tags has bit t set for each tag t the RESUME's clauses
+// take that native code delivers, and Takes for each tag t they take. A SUSPEND switches
 // natively to the innermost prompt that takes its tag when that prompt
 // delivers it, skipping the prompts above, which the image captures.
 type Prompt struct {
@@ -237,6 +237,20 @@ func (c *Context) Suspending() (p *Prompt, root, inner int) {
 	k := (c.Unwind.Prompt - first) / SizeofPrompt
 	p = &c.Prompts[k]
 	return p, int((p.Next-uintptr(unsafe.Pointer(&c.Records[0])))/SizeofRecord) - 1, int((c.Prompt-first)/SizeofPrompt-k) - 2
+}
+
+// Push pushes the prompt of the body the next activation runs, entered from
+// Go, as a native RESUME pushes its body's: the body's own records end at
+// Next, cont is its handle, and tags and takes its Tags and Takes. It returns
+// the prompt, in place, for Go to read Cont back from once the body returned
+// or suspended to it, and Truncate at the body's level pops it. Each live
+// prompt is a body's below that level, so Push panics only past the last
+// record.
+func (c *Context) Push(cont, tags, takes uint64) *Prompt {
+	p := &c.Prompts[(c.Prompt-uintptr(unsafe.Pointer(&c.Prompts[0])))/SizeofPrompt]
+	*p = Prompt{Next: c.Next + SizeofRecord, Cont: cont, Tags: tags, Takes: takes}
+	c.Prompt += SizeofPrompt
+	return p
 }
 
 // Truncate drops every prompt whose body runs at activation level n or

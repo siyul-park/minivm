@@ -328,6 +328,20 @@ func TestContext_Suspending(t *testing.T) {
 	})
 }
 
+func TestContext_Push(t *testing.T) {
+	ctx, err := jit.NewContext(4096)
+	require.NoError(t, err)
+	ctx.SetLevel(2)
+
+	p := ctx.Push(7, 0b10, ^uint64(0))
+	require.Same(t, &ctx.Prompts[1], p)
+	require.Equal(t, jit.Prompt{Next: uintptr(unsafe.Pointer(&ctx.Records[3])), Cont: 7, Tags: 0b10, Takes: ^uint64(0)}, *p, "the body the next activation runs ends its records at Next")
+	require.Equal(t, uintptr(unsafe.Pointer(&ctx.Prompts[2])), ctx.Prompt)
+
+	ctx.Truncate(2)
+	require.Equal(t, uintptr(unsafe.Pointer(&ctx.Prompts[1])), ctx.Prompt, "an entry at its level pops it")
+}
+
 func TestContext_Truncate(t *testing.T) {
 	// cursor is the address of ctx.Prompts[k], one past the table at its
 	// length.

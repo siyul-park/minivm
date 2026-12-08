@@ -44,6 +44,10 @@ type engine struct {
 	// resumes caches the stand-in code of the RESUMEs the interpreter
 	// serves (jit.ExitResume), by function, offset, and delivered tags.
 	resumes map[resumption]*served
+	// bits is the bit (transform.Deliverable) of each tag, by index, that
+	// native code delivers, zero for any other: what a prompt Go pushes
+	// (engine.start) takes and delivers.
+	bits    []uint64
 	freeErr error
 	// tcache is the default structs and arrays built ahead for native code; it is built
 	// with ctx, which first reads it.
@@ -232,6 +236,12 @@ func (e *engine) wake(i *Interpreter) bool {
 	}
 	e.reader = e.policy.cache().Attach()
 	e.unfused = make([][]func(*Interpreter), len(i.code))
+	e.bits = make([]uint64, len(i.tags))
+	for t := range i.tags {
+		if _, bit, ok := transform.Deliverable(i.tags, t); ok {
+			e.bits[t] = 1 << bit
+		}
+	}
 
 	e.policy.observe(i, 0, i.module, e.enter)
 	for addr, obj := range e.policy.runtime().module.Objects {
@@ -294,7 +304,7 @@ func (e *engine) attempt(i *Interpreter, addr int, fn *types.Function, release b
 			return false
 		}
 	}
-	invalidate, fault := e.run(i, addr, fn, code, bp, release, advance)
+	invalidate, fault := e.run(i, addr, fn, code, bp, release, advance, prompt{}, 0)
 	if fault != nil {
 		panic(fault)
 	}
@@ -304,13 +314,89 @@ func (e *engine) attempt(i *Interpreter, addr int, fn *types.Function, release b
 	return true
 }
 
+// start is Interpreter.start's hook for c, a fresh body of a plain function
+// whose handle cont stands above its params at base, resumed under cl by a
+// RESUME of width or, with cl nil, by the host root. It runs the body in its
+// native code under the prompt Interpreter.start would push and a native one
+// over the same handle, and reports whether it did; it declines, before
+// anything changes, a body with captures or no code, one that borrows a
+// param (a native suspension owns every value it captures), one that may
+// suspend a tag the native prompt does not deliver (the suspension would
+// cross the Go entry, which only threaded code does), an i64 param that is a
+// heap cell, and no frame or prompt to spare.
+func (e *engine) start(i *Interpreter, c *Continuation, cl *clause, cont, base, width int) bool {
+	addr := c.held
+	if addr <= 0 || addr >= len(e.policy.gates) || e.policy.gates[addr] || i.fp == len(i.frames) || e.depth+1 >= uint64(len(e.ctx.Records)) {
+		return false
+	}
+	// The host root reaches no other drain: a body only Resume runs would
+	// never publish its code.
+	e.policy.drain(i)
+	code, fn, tags := e.policy.cache().Code(addr), i.function(addr), e.tags(i, cl)
+	if code == nil || len(fn.Captures) > 0 || slices.Contains(code.Borrows, true) || e.policy.runtime().module.Objects[addr].Suspends&^tags != 0 {
+		return false
+	}
+	for index, k := range code.Arguments {
+		if k == types.KindI64 && i.stack[base+index].Kind() == types.KindRef {
+			return false
+		}
+	}
+	p := prompt{fp: i.fp, sp: base, cont: cont, clause: cl}
+	i.prompts = append(i.prompts, p)
+	c.state, c.held = running, 0
+	invalidate, fault := e.run(i, addr, fn, code, base, true, width, p, tags)
+	if fault != nil {
+		panic(fault)
+	}
+	if invalidate {
+		e.policy.invalidate(addr, code.Tier)
+	}
+	return true
+}
+
+// tags returns the tags the native prompt of a body resumed under cl
+// delivers: a RESUME's clause, those of its clauses native code delivers,
+// and no other it takes; the host root, which takes every tag, those whose
+// params and handle fit the results its caller holds, the room of the
+// synthetic frame that resumes, so threaded code raises any other.
+func (e *engine) tags(i *Interpreter, cl *clause) uint64 {
+	var tags uint64
+	if cl != nil {
+		for _, t := range cl.tags {
+			tags |= e.bits[t]
+		}
+		return tags
+	}
+	for t, bit := range e.bits {
+		if bit != 0 && len(i.tags[t].Type.Params) < i.fr.returns {
+			tags |= bit
+		}
+	}
+	return tags
+}
+
 // run executes one native call whose frame starts at bp and reports whether
-// it should invalidate and the fault settle reports.
-func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Code, bp int, release bool, advance int) (bool, any) {
+// it should invalidate and the fault settle reports. A continuation body
+// runs under body, the threaded prompt its resumer pushed, and a native
+// prompt over body's handle that delivers tags (engine.tags) and takes those
+// of body's clause or, at the host root, all: a return ends the continuation as
+// Interpreter.leave does, and a suspension to it, which leaves the tag's
+// params and the handle, the one the native prompt holds then, at bp, pops
+// both prompts and delivers as Interpreter.suspend does. A CALL's body has
+// no cont.
+func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Code, bp int, release bool, advance int, body prompt, tags uint64) (bool, any) {
 	returns := len(fn.Typ.Returns)
 
 	e.load(i, bp, 0)
 	ctx := e.ctx
+	var native *jit.Prompt
+	if body.cont != 0 {
+		takes := tags
+		if body.clause == nil {
+			takes = ^uint64(0)
+		}
+		native = ctx.Push(uint64(types.BoxRef(body.cont)), tags, takes)
+	}
 	mark := ctx.Budget
 
 	e.metricEntry(i, code)
@@ -345,12 +431,25 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 	for _, v := range owned {
 		i.heap.Release(v)
 	}
+	if native != nil {
+		ctx.Truncate(int(e.depth))
+		if c := i.heap.At(types.Boxed(native.Cont).Ref()).(*Continuation); c.state == suspended {
+			i.prompts = i.prompts[:len(i.prompts)-1]
+			i.sp = bp + len(c.tag.Type.Params) + 1
+			i.fr.ip += advance
+			i.deliver(body.clause, c.tag)
+			return false, nil
+		}
+	}
 	boxRegisters(i, ctx, code, bp)
 	if release {
 		i.heap.Dec(addr)
 	}
 	i.sp = bp + returns
 	i.fr.ip += advance
+	if native != nil {
+		i.finish()
+	}
 	return false, nil
 }
 

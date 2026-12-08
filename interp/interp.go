@@ -2141,7 +2141,8 @@ func (i *Interpreter) advance(c *Continuation, addr int, dst []types.Boxed) ([]t
 
 // start enters the callee of a fresh guest continuation with the n values at
 // base as its arguments. The engine counts the callee, which no CALL hook
-// counts, toward its native code, which a native RESUME starts.
+// counts, toward its native code, and runs a plain function's body in that
+// code when it can (engine.start).
 func (i *Interpreter) start(c *Continuation, cl *clause, addr, base, n, width int) {
 	code, upvals := c.held, []types.Boxed(nil)
 	if closure, ok := i.heap.At(c.held).(*types.Closure); ok {
@@ -2149,6 +2150,9 @@ func (i *Interpreter) start(c *Continuation, cl *clause, addr, base, n, width in
 	}
 	if i.jit != nil && i.jit.policy.live() {
 		i.jit.policy.cold(i, code)
+		if code == c.held && i.jit.start(i, c, cl, addr, base, width) {
+			return
+		}
 	}
 	locals := len(i.zeros[code])
 	switch {
@@ -2421,11 +2425,19 @@ func (i *Interpreter) suspend(tag *types.Tag, width int) {
 	}
 	i.stack[i.sp] = types.BoxRef(ref)
 	i.sp++
-	if p.clause == nil {
+	i.deliver(p.clause, tag)
+}
+
+// deliver ends a suspension with tag to cl, whose params and handle are on
+// top of the stack: the host root, a nil cl, leaves tag to its caller, and a
+// RESUME's clause moves the resumer, past the RESUME, to the clause that
+// takes tag.
+func (i *Interpreter) deliver(cl *clause, tag *types.Tag) {
+	if cl == nil {
 		i.suspended = tag
 		return
 	}
-	i.fr.ip += p.clause.offsets[at]
+	i.fr.ip += cl.offsets[cl.find(i, tag)]
 }
 
 // raise throws exc at the running frame as THROW does.
