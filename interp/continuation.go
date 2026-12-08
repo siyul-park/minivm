@@ -10,13 +10,12 @@ import (
 // Fn. Fn runs until it suspends with tag (results holds the tag's params) or
 // returns (tag == nil, results holds its returns).
 //
-// Fn MUST append its values to results, the VM scratch it receives with
-// length zero, and return the grown slice; it MUST NOT keep either slice.
-// params are borrowed for the call: the first resume passes the function
-// type's params, a later one the values the previous tag delivers. A returned
-// value carries one owned reference per KindRef word, as a HostFunction result
-// does. A non-nil error, a panic, or a count of values the type or tag does not
-// take ends the continuation.
+// Fn has HostFunction.Fn's shape and contract: it writes results[:n] and
+// returns n, and it MUST NOT keep either slice. params are borrowed for the
+// call: the first resume passes the function type's params, a later one the
+// values the previous tag delivers, with which Fn runs on rather than returning
+// them as a HostFunction's suspension does. A non-nil error, a panic, or a
+// count of values the type or tag does not take ends the continuation.
 //
 // A built-in walker (map.iter, array.iter, string.iter) keeps its state in a
 // cursor, and a resume with a clause that takes its tag steps the cursor in
@@ -24,7 +23,7 @@ import (
 // a host that replaces it does not change the in-place step.
 type Continuation struct {
 	Typ *types.FunctionType
-	Fn  func(i *Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error)
+	Fn  func(i *Interpreter, params, results []types.Boxed) (n int, tag *types.Tag, err error)
 
 	// held is the heap ref the body depends on: a fresh guest continuation's
 	// callee until its first resume moves the reference to the frame, the
@@ -117,7 +116,7 @@ var walked = &types.FunctionType{}
 // follows the Continuation.Fn contract. fn MUST NOT be nil: NewContinuation
 // panics on a nil body. A continuation made here holds no callee, so Copy
 // refuses it.
-func NewContinuation(typ *types.FunctionType, fn func(i *Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error)) *Continuation {
+func NewContinuation(typ *types.FunctionType, fn func(i *Interpreter, params, results []types.Boxed) (n int, tag *types.Tag, err error)) *Continuation {
 	if fn == nil {
 		panic("interp: nil continuation body")
 	}

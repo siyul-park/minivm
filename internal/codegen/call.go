@@ -353,27 +353,36 @@ func invoke(targetSlots, advance int, tail bool) []jen.Code {
 	}
 	// The results sit above the arguments and the callee slot, inside sp, so
 	// the host function sees them reserved and a VM call it makes runs above
-	// both slices.
+	// both slices. They hold room for either outcome: the returns, or the
+	// params of the widest tag of the program.
 	body = append(body,
 		jen.Id("top").Op(":=").Id("i").Dot("sp"),
-		jen.If(jen.Id("top").Op("+").Id("returns").Op(">").Len(jen.Id("i").Dot("stack"))).Block(jen.Panic(jen.Id("ErrStackOverflow"))),
-		jen.Id("args").Op(":=").Id("i").Dot("stack").Index(adjust(jen.Id("top").Op("-").Id("params"), -targetSlots).Op(":").Add(adjust(jen.Id("top"), -targetSlots))),
-		jen.Id("results").Op(":=").Id("i").Dot("stack").Index(jen.Id("top").Op(":").Id("top").Op("+").Id("returns")),
+		jen.Id("room").Op(":=").Id("max").Call(jen.Id("returns"), jen.Id("i").Dot("breadth")),
+		jen.If(jen.Id("top").Op("+").Id("room").Op(">").Len(jen.Id("i").Dot("stack"))).Block(jen.Panic(jen.Id("ErrStackOverflow"))),
+		jen.Id("base").Op(":=").Add(adjust(jen.Id("top").Op("-").Id("params"), -targetSlots)),
+		jen.Id("args").Op(":=").Id("i").Dot("stack").Index(jen.Id("base").Op(":").Add(adjust(jen.Id("top"), -targetSlots))),
+		jen.Id("results").Op(":=").Id("i").Dot("stack").Index(jen.Id("top").Op(":").Id("top").Op("+").Id("room")),
 		jen.Clear(jen.Id("results")),
-		jen.Id("i").Dot("sp").Op("=").Id("top").Op("+").Id("returns"),
+		jen.Id("i").Dot("sp").Op("=").Id("top").Op("+").Id("room"),
 	)
 	// While the host function runs, its caller's ip names the CALL, as in
 	// unfused code, whatever handler the CALL was fused into.
 	if advance > 1 {
 		body = append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance-1))
 	}
+	// A suspension, or a count other than the returns, leaves through pause,
+	// which suspends at the CALL or raises there.
 	body = append(body,
 		jen.Id("i").Dot("hosts").Op("++"),
-		jen.Id("err").Op(":=").Id("fn").Dot("Fn").Call(jen.Id("i"), jen.Id("args"), jen.Id("results")),
+		jen.List(jen.Id("n"), jen.Id("tag"), jen.Id("err")).Op(":=").Id("fn").Dot("Fn").Call(jen.Id("i"), jen.Id("args"), jen.Id("results")),
 		jen.Id("i").Dot("hosts").Op("--"),
 		jen.If(jen.Id("err").Op("!=").Nil()).Block(
 			jen.Id("i").Dot("sp").Op("=").Id("top"),
 			jen.Panic(jen.Id("err")),
+		),
+		jen.If(jen.Id("tag").Op("!=").Nil().Op("||").Id("n").Op("!=").Id("returns")).Block(
+			jen.Id("i").Dot("pause").Call(jen.Id("fn"), jen.Id("tag"), jen.Id("n"), jen.Id("base"), jen.Id("top")),
+			jen.Return(),
 		),
 		releaseArgs(jen.Id("args")),
 	)
@@ -381,8 +390,7 @@ func invoke(targetSlots, advance int, tail bool) []jen.Code {
 		body = append(body, releaseArgs(jen.Id("i").Dot("stack").Index(jen.Id("top").Op("-").Lit(targetSlots).Op(":").Id("top"))))
 	}
 	body = append(body,
-		jen.Id("base").Op(":=").Add(adjust(jen.Id("top").Op("-").Id("params"), -targetSlots)),
-		jen.Copy(jen.Id("i").Dot("stack").Index(jen.Id("base").Op(":")), jen.Id("results")),
+		jen.Copy(jen.Id("i").Dot("stack").Index(jen.Id("base").Op(":")), jen.Id("results").Index(jen.Op(":").Id("returns"))),
 		jen.Id("i").Dot("sp").Op("=").Id("base").Op("+").Id("returns"),
 	)
 	body = append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(1))

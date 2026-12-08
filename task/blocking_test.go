@@ -86,9 +86,9 @@ func TestBlocking(t *testing.T) {
 			return nil, nil
 		})
 		require.NoError(t, err)
-		open := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) error {
+		open := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
 			close(gate)
-			return nil
+			return 0, nil, nil
 		})
 		blocked := fn(t, func(b *instr.Builder) {
 			call(b, cChild)

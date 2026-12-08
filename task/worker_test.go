@@ -25,13 +25,13 @@ func TestSubmit(t *testing.T) {
 	i32Array := types.TypeI32Array()
 	// numbers makes the array [3, 4].
 	numbers := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{i32Array}},
-		func(i *interp.Interpreter, _, results []types.Boxed) error {
+		func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 			a := types.NewArray(i.Heap(), i32Array, 2)
 			a.SetIndex(0, types.BoxI32(3))
 			a.SetIndex(1, types.BoxI32(4))
 			addr, err := i.Alloc(a)
 			results[0] = types.BoxRef(addr)
-			return err
+			return 1, nil, err
 		})
 	thrower := func(t *testing.T) *types.Function {
 		return fn(t, func(b *instr.Builder) {
@@ -273,9 +273,9 @@ func TestSubmit(t *testing.T) {
 	t.Run("ends the run when the last task finishes in its worker while the root still runs", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			// settle returns once the worker has finished and waits to report it.
-			settle := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) error {
+			settle := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
 				synctest.Wait()
-				return nil
+				return 0, nil, nil
 			})
 			root := fn(t, func(b *instr.Builder) {
 				submit(b, cChild)

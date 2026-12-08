@@ -375,9 +375,9 @@ func (e *Encoder) wrap(fn reflect.Value, typ *types.FunctionType) *HostFunction 
 	sig := fn.Type()
 	frames := sync.Pool{New: func() any { return newCallFrame(sig) }}
 
-	return NewHostFunction(typ, func(i *Interpreter, params, results []types.Boxed) error {
-		if len(params) != len(typ.Params) || len(results) != len(typ.Returns) {
-			return mismatch(typ, params, results)
+	return NewHostFunction(typ, func(i *Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
+		if len(params) != len(typ.Params) || len(results) < len(typ.Returns) {
+			return 0, nil, mismatch(typ, params, results)
 		}
 		f := frames.Get().(*callFrame)
 		defer func() {
@@ -403,7 +403,7 @@ func (e *Encoder) wrap(fn reflect.Value, typ *types.FunctionType) *HostFunction 
 				err = slot(dec, c, params[at], f.args[idx].UnsafePointer())
 			}
 			if err != nil {
-				return fmt.Errorf("function param %d: %w", at, err)
+				return 0, nil, fmt.Errorf("function param %d: %w", at, err)
 			}
 			at++
 		}
@@ -412,7 +412,7 @@ func (e *Encoder) wrap(fn reflect.Value, typ *types.FunctionType) *HostFunction 
 		if len(out) > 0 && out[len(out)-1].Type().Implements(typeError) {
 			last := out[len(out)-1]
 			if err := hostError(last); err != nil {
-				return err
+				return 0, nil, err
 			}
 			out = out[:len(out)-1]
 		}
@@ -421,11 +421,11 @@ func (e *Encoder) wrap(fn reflect.Value, typ *types.FunctionType) *HostFunction 
 			boxed, err := enc.slot(out[idx], typ.Returns[idx], f.holders[idx])
 			if err != nil {
 				enc.discard()
-				return fmt.Errorf("function return %d: %w", idx, err)
+				return 0, nil, fmt.Errorf("function return %d: %w", idx, err)
 			}
 			results[idx] = boxed
 		}
-		return nil
+		return len(typ.Returns), nil, nil
 	})
 }
 
@@ -459,9 +459,9 @@ func (e *Encoder) direct(fn reflect.Value, typ *types.FunctionType) *HostFunctio
 	// which the closure keeps alive.
 	value := fn.Interface()
 	word := (*[2]unsafe.Pointer)(unsafe.Pointer(&value))[1]
-	return NewHostFunction(typ, func(i *Interpreter, args, results []types.Boxed) error {
-		if len(args) != len(typ.Params) || len(results) != len(typ.Returns) {
-			return mismatch(typ, args, results)
+	return NewHostFunction(typ, func(i *Interpreter, args, results []types.Boxed) (int, *types.Tag, error) {
+		if len(args) != len(typ.Params) || len(results) < len(typ.Returns) {
+			return 0, nil, mismatch(typ, args, results)
 		}
 		var regs abi.Regs
 		base := unsafe.Pointer(&regs)
@@ -479,7 +479,7 @@ func (e *Encoder) direct(fn reflect.Value, typ *types.FunctionType) *HostFunctio
 			// after, so regs never escapes and only this path allocates.
 			v := reflect.New(c.typ).UnsafePointer()
 			if err := slot(&Decoder{interp: i, registry: registry}, c, args[idx], v); err != nil {
-				return fmt.Errorf("function param %d: %w", idx, err)
+				return 0, nil, fmt.Errorf("function param %d: %w", idx, err)
 			}
 			size := c.typ.Size()
 			copy(unsafe.Slice((*byte)(p), size), unsafe.Slice((*byte)(v), size))
@@ -492,11 +492,11 @@ func (e *Encoder) direct(fn reflect.Value, typ *types.FunctionType) *HostFunctio
 			boxed, err := enc.scalar(c.kind, unsafe.Add(base, resultAt[idx]))
 			if err != nil {
 				enc.discard()
-				return fmt.Errorf("function return %d: %w", idx, err)
+				return 0, nil, fmt.Errorf("function return %d: %w", idx, err)
 			}
 			results[idx] = boxed
 		}
-		return nil
+		return len(typ.Returns), nil, nil
 	})
 }
 

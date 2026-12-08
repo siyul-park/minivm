@@ -16,8 +16,8 @@ import (
 )
 
 // idle is a continuation body that returns nothing.
-func idle(*interp.Interpreter, []types.Boxed, []types.Boxed) ([]types.Boxed, *types.Tag, error) {
-	return nil, nil, nil
+func idle(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+	return 0, nil, nil
 }
 
 func TestNewContinuation(t *testing.T) {
@@ -47,8 +47,9 @@ func TestNewContinuation(t *testing.T) {
 	})
 
 	t.Run("returns the body's results to a guest resume", func(t *testing.T) {
-		vm := resumeOnce(t, interp.NewContinuation(typ, func(_ *interp.Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
-			return append(results, types.BoxI32(42)), nil, nil
+		vm := resumeOnce(t, interp.NewContinuation(typ, func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+			results[0] = types.BoxI32(42)
+			return 1, nil, nil
 		}))
 
 		require.NoError(t, vm.Run(context.Background()))
@@ -58,8 +59,9 @@ func TestNewContinuation(t *testing.T) {
 	})
 
 	t.Run("suspends the body's tag to the clause that takes it", func(t *testing.T) {
-		vm := resumeOnce(t, interp.NewContinuation(typ, func(_ *interp.Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
-			return append(results, types.BoxI32(7)), answer, nil
+		vm := resumeOnce(t, interp.NewContinuation(typ, func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+			results[0] = types.BoxI32(7)
+			return 1, answer, nil
 		}))
 
 		require.NoError(t, vm.Run(context.Background()))
@@ -70,8 +72,8 @@ func TestNewContinuation(t *testing.T) {
 
 	t.Run("raises the body's error in the resumer", func(t *testing.T) {
 		boom := errors.New("boom")
-		vm := resumeOnce(t, interp.NewContinuation(typ, func(_ *interp.Interpreter, _, _ []types.Boxed) ([]types.Boxed, *types.Tag, error) {
-			return nil, nil, boom
+		vm := resumeOnce(t, interp.NewContinuation(typ, func(_ *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
+			return 0, nil, boom
 		}))
 
 		require.ErrorIs(t, vm.Run(context.Background()), boom)
@@ -87,8 +89,9 @@ func TestNewContinuation(t *testing.T) {
 			{name: "no params for one", tag: answer},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				vm := resumeOnce(t, interp.NewContinuation(typ, func(_ *interp.Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
-					return append(results, tt.values...), tt.tag, nil
+				vm := resumeOnce(t, interp.NewContinuation(typ, func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+					copy(results, tt.values)
+					return len(tt.values), tt.tag, nil
 				}))
 
 				require.ErrorIs(t, vm.Run(context.Background()), interp.ErrTypeMismatch)
@@ -98,7 +101,7 @@ func TestNewContinuation(t *testing.T) {
 
 	t.Run("consumes a body that panics", func(t *testing.T) {
 		boom := errors.New("boom")
-		body := interp.NewContinuation(typ, func(_ *interp.Interpreter, _, _ []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+		body := interp.NewContinuation(typ, func(_ *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
 			panic(boom)
 		})
 		b := instr.NewBuilder()
@@ -147,13 +150,15 @@ func TestNewContinuation(t *testing.T) {
 
 	t.Run("propagates a suspension its resume does not take to an outer handler", func(t *testing.T) {
 		var got []int32
-		body := interp.NewContinuation(typ, func(_ *interp.Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+		body := interp.NewContinuation(typ, func(_ *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
 			if len(got) == 0 {
 				got = append(got, 0)
-				return append(results, types.BoxI32(7)), ask, nil
+				results[0] = types.BoxI32(7)
+				return 1, ask, nil
 			}
 			got = append(got, params[0].I32())
-			return append(results, types.BoxI32(params[0].I32()*2)), nil, nil
+			results[0] = types.BoxI32(params[0].I32() * 2)
+			return 1, nil, nil
 		})
 		gb := instr.NewBuilder()
 		gb.Emit(instr.GLOBAL_GET, 0).Resume(nil).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
@@ -172,9 +177,10 @@ func TestNewContinuation(t *testing.T) {
 
 	t.Run("throws resume_throw at the inner resume of a body suspended to an outer handler", func(t *testing.T) {
 		calls := 0
-		body := interp.NewContinuation(typ, func(_ *interp.Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+		body := interp.NewContinuation(typ, func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 			calls++
-			return append(results, types.BoxI32(7)), ask, nil
+			results[0] = types.BoxI32(7)
+			return 1, ask, nil
 		})
 		gb := instr.NewBuilder()
 		from, to, catch := gb.Label(), gb.Label(), gb.Label()
@@ -314,10 +320,11 @@ func TestNewContinuation(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, uint64(1), familyOf(walker), "an array walk")
 		require.Equal(t, uint64(0), stateOf(walker), "a fresh walker")
-		values, tag, err := vm.Resume(context.Background(), walker)
+		values := make([]types.Boxed, 8)
+		n, tag, err := vm.Resume(context.Background(), walker, nil, values)
 		require.NoError(t, err)
 		require.Equal(t, yield, tag)
-		require.Equal(t, uint64(1), stateOf(values[len(values)-1]), "a suspended walker")
+		require.Equal(t, uint64(1), stateOf(values[n-1]), "a suspended walker")
 	})
 }
 

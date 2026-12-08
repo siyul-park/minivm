@@ -21,7 +21,7 @@ pool, _ := interp.NewPool(prog, 5, interp.WithScheduler(task.New(task.WithWorker
 
 `WithWorkers(n)` lets up to `n` submitted tasks run at once, each in an isolate on a goroutine of its own, borrowed from the `Pool` that lent the interpreter (Workers). It is off by default, and `n <= 0` is off. A `Run` whose `n` is positive on an interpreter no `Pool` lent, or on a pool with `Size()` not above `n`, returns `ErrWorkers` before the top-level code runs, since the root and the workers need `n + 1` interpreters.
 
-The top-level code is the root task, so it can `spawn`, `await`, `sleep`, and call a `Blocking` function. It leaves any number of values, which `Run` pushes for `Pop`.
+The top-level code is the root task, so it can `spawn`, `await`, `sleep`, and call a `Blocking` function. It leaves up to 64 values, which `Run` pushes for `Pop`; one step of a task delivers at most 64 values, so a top level that leaves more, or a suspension whose tag carries 64 params or more, raises `interp.ErrStackOverflow` there (`host-integration.md` Guest Calls).
 
 | Outcome | `Run` returns |
 |---|---|
@@ -32,7 +32,7 @@ The top-level code is the root task, so it can `spawn`, `await`, `sleep`, and ca
 
 One goroutine owns a `Run`: every task runs on it, one at a time, and a task runs until it suspends, returns, or raises. `Run` returns when every task has ended. A suspension whose tag the scheduler does not serve raises `interp.ErrUnhandledTag` at that suspension, so `finally` bodies run and an exception no handler catches ends the task.
 
-The scheduler is found through the context of the running call, so `Spawn`, `Cancel`, and `Blocking` functions called on an interpreter without this scheduler, and inside a nested host call that does not derive its context from `Interpreter.Context`, return `interp.ErrUnhandledTag`. A task tag suspended inside a nested `Invoke` has no prompt to reach and traps with the same error.
+The scheduler is found through the context of the running call, so `Spawn`, `Cancel`, and `Blocking` functions called on an interpreter without this scheduler, and inside a nested host call that does not derive its context from `Interpreter.Context`, return `interp.ErrUnhandledTag`. A task tag suspended inside a nested `Invoke` reaches that `Invoke`'s root prompt, which returns it to the host function that called `Invoke`, not to the scheduler.
 
 ## Services
 

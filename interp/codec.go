@@ -574,9 +574,18 @@ func (r *Registry) unmarshalFunc(t reflect.Type, fn *types.FunctionType) Unmarsh
 				}
 				return fail(err)
 			}
-			returns, err := d.interp.Invoke(ctx, callee, params...)
+			returns := make([]types.Boxed, len(fn.Returns))
+			n, tag, err := d.interp.Invoke(ctx, callee, params, returns)
 			if owned {
 				d.interp.heap.Release(callee)
+			}
+			if err == nil && tag != nil {
+				// A Go func cannot suspend: the suspension ends with its
+				// continuation.
+				for _, value := range returns[:n] {
+					d.interp.heap.Release(value)
+				}
+				err = fmt.Errorf("%w: tag %s", ErrUnhandledTag, tag)
 			}
 			if err != nil {
 				return fail(err)
@@ -614,7 +623,8 @@ func (r *Registry) unmarshalSeq(t, elem reflect.Type) UnmarshalerFunc {
 		if addr < 0 {
 			addr = vm.owner(loaded)
 		}
-		if _, ok := loaded.(*Continuation); !ok || addr < 0 {
+		cont, ok := loaded.(*Continuation)
+		if !ok || addr < 0 {
 			return fmt.Errorf("%w: source=%T target=%s", ErrTypeMismatch, val, t)
 		}
 		handle := types.BoxRef(addr)
@@ -627,20 +637,23 @@ func (r *Registry) unmarshalSeq(t, elem reflect.Type) UnmarshalerFunc {
 			}
 			item := reflect.New(elem)
 			var tag *types.Tag
+			// A step delivers its one param and the continuation; the end, the
+			// continuation's returns.
+			values := make([]types.Boxed, max(2, len(cont.Typ.Returns)))
 			vm.heap.Retain(handle)
 			for current := handle; ; {
-				values, got, err := vm.Resume(ctx, current)
+				n, got, err := vm.Resume(ctx, current, nil, values)
 				if err == nil && got != nil && (tag != nil && got != tag || len(got.Type.Params) != 1) {
 					err = fmt.Errorf("%w: tag %s", ErrTypeMismatch, got)
 				}
 				if err != nil {
-					for _, value := range values {
+					for _, value := range values[:n] {
 						vm.heap.Release(value)
 					}
 					panic(fmt.Errorf("iter: %w", err))
 				}
 				if got == nil {
-					for _, value := range values {
+					for _, value := range values[:n] {
 						vm.heap.Release(value)
 					}
 					return nil

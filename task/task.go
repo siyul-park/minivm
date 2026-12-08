@@ -84,23 +84,23 @@ func Program() *program.Program {
 	return b.MustBuild()
 }
 
-func spawn(i *interp.Interpreter, params, results []types.Boxed) error {
+func spawn(i *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
 	s := of(i)
 	if s == nil {
-		return interp.ErrUnhandledTag
+		return 0, nil, interp.ErrUnhandledTag
 	}
 	f, t, err := enlist(s, params[0])
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	results[0] = types.BoxRef(f.addr)
 	if t == nil {
-		return nil
+		return 1, nil, nil
 	}
 	i.Heap().Retain(params[0])
 	t.cont = params[0]
 	s.ready = append(s.ready, wake{task: t})
-	return nil
+	return 1, nil, nil
 }
 
 // enlist adds a task over the continuation cont to the current task's scope,
@@ -140,19 +140,19 @@ func single(h *types.Heap, cont types.Boxed) error {
 	return interp.ErrTypeMismatch
 }
 
-func cancel(i *interp.Interpreter, params, _ []types.Boxed) error {
+func cancel(i *interp.Interpreter, params, _ []types.Boxed) (int, *types.Tag, error) {
 	s := of(i)
 	if s == nil {
-		return interp.ErrUnhandledTag
+		return 0, nil, interp.ErrUnhandledTag
 	}
 	f := futureOf(i.Heap(), params[0])
 	if f == nil {
-		return interp.ErrTypeMismatch
+		return 0, nil, interp.ErrTypeMismatch
 	}
 	if !f.done && f.task != nil {
 		s.cancel(f.task)
 	}
-	return nil
+	return 0, nil, nil
 }
 
 // failure is the exception a task raises for code.

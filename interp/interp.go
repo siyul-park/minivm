@@ -60,8 +60,11 @@ type Interpreter struct {
 	due    bool
 	closed bool
 
-	types       []types.Type
-	tags        []*types.Tag
+	types []types.Type
+	tags  []*types.Tag
+	// breadth is the most params a tag of the program carries: a host body's
+	// results hold max(its returns, breadth) values, room for either outcome.
+	breadth     int
 	constants   []types.Boxed
 	globals     []types.Boxed
 	globalTypes []types.Type
@@ -81,7 +84,7 @@ type Interpreter struct {
 	// suspended is the tag a suspend that reached the host root of Resume
 	// carries out; Resume takes it.
 	suspended *types.Tag
-	// scratch is the results buffer a continuation body appends to.
+	// scratch is the buffer a native step of a built-in walker appends to.
 	scratch []types.Boxed
 	stack   []types.Boxed
 	// heap is assigned once by build and never copied.
@@ -206,11 +209,23 @@ const (
 // minHints is the fewest owner hints own keeps before it trims.
 const minHints = 64
 
-// calls is the code of a CALL over operands already on the stack. It is built
-// once with a throwaway threader at package initialization: threaded[instr.CALL]
-// is set by its composite literal, the init that follows fills only nil
-// entries, and the handler reads nothing of the threader.
-var calls = []func(*Interpreter){threaded[instr.CALL](&threader{})}
+// calls is the code of Invoke over operands already on the stack: a CALL under
+// a prompt that takes every tag and owns no continuation until a suspension
+// reaches it (suspend), which the frame's return or the code's end pops. The
+// CALL is built once with a throwaway threader at package initialization:
+// threaded[instr.CALL] is set by its composite literal, the init that follows
+// fills only nil entries, and the handler reads nothing of the threader.
+var calls = []func(*Interpreter){
+	func(i *Interpreter) {
+		i.prompts = append(i.prompts, prompt{fp: i.fp, sp: i.fr.bp})
+		i.fr.ip++
+	},
+	threaded[instr.CALL](&threader{}),
+	func(i *Interpreter) {
+		i.finish()
+		i.fr.ip++
+	},
+}
 
 // resumes and throws are the code of the host root of Resume over operands
 // [args... cont] and of Throw over [exc cont]: a RESUME and a RESUME_THROW with
@@ -348,12 +363,23 @@ func (i *Interpreter) Run(ctx context.Context) error {
 	return nil
 }
 
-// Invoke calls fn with params. fn is borrowed; params are taken: a call it
-// starts releases them with the stack, a refused one releases them here. The
-// caller releases the returns. Outside Run it runs fn as the root of a Run;
-// inside a host function it runs nested.
-func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params ...types.Boxed) ([]types.Boxed, error) {
-	target, ok := i.callable(fn)
+// Invoke calls fn with params as the root prompt, as Resume does a fresh
+// continuation over fn: it writes to results[:n] fn's returns with a nil tag,
+// or the values a suspend of tag carries followed by the continuation of the
+// call, which only a suspension allocates. fn is borrowed; params are taken: a
+// call it starts releases them with the stack, a refused one releases them
+// here. The caller owns results[:n]. results short of fn's returns refuses the
+// call with ErrStackOverflow, and a suspension that delivers more raises it as
+// Resume's does. Outside Run it runs fn as the root of a Run; inside a host
+// function it runs nested.
+func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params, results []types.Boxed) (n int, tag *types.Tag, err error) {
+	// fn is resolved before callable sees it, since a Boxed in an interface
+	// allocates.
+	var target types.Value
+	ok := fn.Kind() == types.KindRef && i.heap.Alive(fn.Ref())
+	if ok {
+		target, ok = i.callable(i.heap.At(fn.Ref()))
+	}
 	var typ *types.FunctionType
 	if ok {
 		typ, ok = target.Type().(*types.FunctionType)
@@ -378,29 +404,40 @@ func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params ...type
 		for _, param := range params {
 			i.heap.Release(param)
 		}
-		return nil, ErrTypeMismatch
+		return 0, nil, ErrTypeMismatch
+	}
+	if len(typ.Returns) > len(results) {
+		for _, param := range params {
+			i.heap.Release(param)
+		}
+		return 0, nil, ErrStackOverflow
 	}
 	i.heap.Inc(fn.Ref(), 1)
-	return i.enter(ctx, calls, append(params[:len(params):len(params)], fn))
+	return i.enter(ctx, calls, params, fn, results)
 }
 
-// Resume continues cont with args as its parameters, or as the values its
-// pending suspend returns. The call is the root prompt: it returns the
-// continuation's returns with a nil tag when it finishes, or the values a
+// Resume continues cont with params as its parameters, or as the values its
+// pending suspend returns. The call is the root prompt: it writes to results[:n]
+// the continuation's returns with a nil tag when it finishes, or the values a
 // suspend of tag carries followed by the continuation to resume next. cont and
-// args are taken, released with the stack when a resume refuses them; the
-// caller owns values, so a suspension hands back the continuation it took,
-// under the same reference unless another one is left. Outside Run it runs as
-// the root of a Run; inside a host function it runs nested.
-func (i *Interpreter) Resume(ctx context.Context, cont types.Boxed, args ...types.Boxed) (values []types.Boxed, tag *types.Tag, err error) {
-	return i.root(ctx, resumes, cont, args)
+// params are taken, released with the stack when a resume refuses them; the
+// caller owns results[:n], so a suspension hands back the continuation it
+// took, under the same reference unless another one is left. A continuation
+// whose type returns more values than results holds is refused with
+// ErrStackOverflow; a suspension or a module body's completion that delivers
+// more raises ErrStackOverflow where it delivers them, as a full stack does.
+// Outside Run it runs as the root of a Run; inside a host function it runs
+// nested.
+func (i *Interpreter) Resume(ctx context.Context, cont types.Boxed, params, results []types.Boxed) (n int, tag *types.Tag, err error) {
+	return i.root(ctx, resumes, cont, params, results)
 }
 
 // Throw continues cont by throwing exc at its pending suspend, as RESUME_THROW
 // does, as the root prompt. A fresh continuation or a host body ends without
-// running. exc is taken like Resume's args; ownership and results follow Resume.
-func (i *Interpreter) Throw(ctx context.Context, cont, exc types.Boxed) (values []types.Boxed, tag *types.Tag, err error) {
-	return i.root(ctx, throws, cont, []types.Boxed{exc})
+// running. exc is taken like Resume's params; ownership and results follow
+// Resume.
+func (i *Interpreter) Throw(ctx context.Context, cont, exc types.Boxed, results []types.Boxed) (n int, tag *types.Tag, err error) {
+	return i.root(ctx, throws, cont, []types.Boxed{exc}, results)
 }
 
 // Context returns the current execution context.
@@ -893,7 +930,12 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 		fuel = int64(min(ticks, 1<<63-1))
 	}
 
+	breadth := 0
+	for _, tag := range prog.Tags {
+		breadth = max(breadth, len(tag.Type.Params))
+	}
 	i := &Interpreter{
+		breadth:     breadth,
 		hook:        opt.hook,
 		codec:       activeCodec,
 		profiler:    opt.profiler,
@@ -998,30 +1040,33 @@ func (i *Interpreter) resolve(val types.Value) (types.Value, int) {
 	return i.heap.At(boxed.Ref()), boxed.Ref()
 }
 
-// root runs code over [args... cont] as the root prompt and takes the tag a
-// suspension leaves, refusing a cont that is not a live reference.
-func (i *Interpreter) root(ctx context.Context, code []func(*Interpreter), cont types.Boxed, args []types.Boxed) (values []types.Boxed, tag *types.Tag, err error) {
+// root runs code over [args... cont] as the root prompt, refusing a cont that
+// is not a live reference.
+func (i *Interpreter) root(ctx context.Context, code []func(*Interpreter), cont types.Boxed, args, results []types.Boxed) (n int, tag *types.Tag, err error) {
 	if cont.Kind() != types.KindRef || !i.heap.Alive(cont.Ref()) {
 		for _, arg := range args {
 			i.heap.Release(arg)
 		}
-		return nil, nil, ErrTypeMismatch
+		return 0, nil, ErrTypeMismatch
 	}
-	values, err = i.enter(ctx, code, append(args[:len(args):len(args)], cont))
-	tag, i.suspended = i.suspended, nil
-	return values, tag, err
+	return i.enter(ctx, code, args, cont, results)
 }
 
-// enter runs code over operands pushed on the stack on a synthetic frame.
-// Inside a running host function the frame goes above the running one and the
-// code runs nested on the same interpreter; outside Run the frame replaces the
+// enter runs code over args and top pushed on the stack on a synthetic frame,
+// moves the values it leaves to results, returning their count, and takes the
+// tag a suspension to its root prompt leaves. The frame's returns is the room
+// of results, the most values a suspension to the root prompt or a module
+// body's completion may deliver to it; its ref is top, borrowed, whose type a
+// continuation Invoke's prompt makes takes. Inside a
+// running host function the frame goes above the running one and the code
+// runs nested on the same interpreter; outside Run the frame replaces the
 // module's in slot 0 until the code, run as the root of a Run, returns. Inside
 // a finalizer it is ErrHostCall, since VM code may write a global, and any
 // other call during Run is ErrInterpreterBusy.
 //
-// enter takes operands: a call it starts releases them with the stack, and a
-// refused one releases them here.
-func (i *Interpreter) enter(ctx context.Context, code []func(*Interpreter), operands []types.Boxed) (returns []types.Boxed, err error) {
+// enter takes args and top: a call it starts releases them with the stack, and
+// a refused one releases them here.
+func (i *Interpreter) enter(ctx context.Context, code []func(*Interpreter), args []types.Boxed, top types.Boxed, results []types.Boxed) (n int, tag *types.Tag, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1035,20 +1080,24 @@ func (i *Interpreter) enter(ctx context.Context, code []func(*Interpreter), oper
 		err = ErrInterpreterBusy
 	case nested && i.fp == len(i.frames):
 		err = ErrFrameOverflow
-	case base+len(operands) > len(i.stack):
+	case base+len(args)+1 > len(i.stack):
 		err = ErrStackOverflow
 	}
 	if err != nil {
-		for _, operand := range operands {
-			i.heap.Release(operand)
+		for _, arg := range args {
+			i.heap.Release(arg)
 		}
-		return nil, err
+		i.heap.Release(top)
+		return 0, nil, err
 	}
 
-	copy(i.stack[base:], operands)
-	i.sp = base + len(operands)
+	copy(i.stack[base:], args)
+	i.stack[base+len(args)] = top
+	i.sp = base + len(args) + 1
 	if nested {
-		return i.nest(ctx, base, code)
+		n, err = i.nest(ctx, base, code, top.Ref(), results)
+		tag, i.suspended = i.suspended, nil
+		return n, tag, err
 	}
 
 	saved := *i.fr
@@ -1068,12 +1117,13 @@ func (i *Interpreter) enter(ctx context.Context, code []func(*Interpreter), oper
 		*i.fr = saved
 	}()
 
-	*i.fr = frame{addr: synthetic, code: code, bp: base}
-	if err = i.run(ctx); err != nil {
-		return nil, err
+	*i.fr = frame{addr: synthetic, returns: len(results), code: code, ref: top.Ref(), bp: base}
+	err = i.run(ctx)
+	tag, i.suspended = i.suspended, nil
+	if err != nil {
+		return 0, nil, err
 	}
-	returns = append([]types.Boxed(nil), i.stack[base:i.sp]...)
-	return returns, nil
+	return copy(results, i.stack[base:i.sp]), tag, nil
 }
 
 // run executes the code of the current frame until it returns or exits.
@@ -1108,12 +1158,13 @@ func (i *Interpreter) run(ctx context.Context) (err error) {
 }
 
 // nest runs code over the operands pushed at base on a synthetic frame above
-// the running one. The floor keeps handler search, prompt search, and the
-// dispatch recover inside the call, so a fault comes back as err and the
-// interpreter returns to the state the host function saw.
-func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpreter)) (returns []types.Boxed, err error) {
+// the running one and moves the values it leaves to results, as enter does.
+// The floor keeps handler search, prompt search, and the dispatch recover
+// inside the call, so a fault comes back as err and the interpreter returns to
+// the state the host function saw.
+func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpreter), ref int, results []types.Boxed) (n int, err error) {
 	fr, fp, floor, hosts, outer, done, saved := i.fr, i.fp, i.floor, i.hosts, i.ctx, i.done, i.frames[i.fp]
-	i.frames[fp] = frame{addr: synthetic, code: code, bp: base}
+	i.frames[fp] = frame{addr: synthetic, returns: len(results), code: code, ref: ref, bp: base}
 	i.fr, i.fp, i.floor, i.hosts = &i.frames[fp], fp+1, fp+1, 0
 	i.ctx, i.done = ctx, ctx.Done()
 
@@ -1131,11 +1182,11 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 			i.heap.Release(value)
 		}
 	} else {
-		returns = append([]types.Boxed(nil), i.stack[base:i.sp]...)
+		n = copy(results, i.stack[base:i.sp])
 	}
 	i.sp = base
 	i.fr, i.fp, i.floor, i.hosts, i.ctx, i.done, i.frames[fp] = fr, fp, floor, hosts, outer, done, saved
-	return returns, err
+	return n, err
 }
 
 // dispatch runs the threaded loop until the frame ends, a safepoint stops it, or
@@ -1226,9 +1277,14 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 
 // complete ends the module code a Scheduler's root runs, which falls off its
 // end: its results are every value it left after its locals, as native module
-// completion defines them.
+// completion defines them. Under the root prompt, more results than the
+// caller's room raise ErrStackOverflow before anything changes.
 func (i *Interpreter) complete() {
-	i.fr.returns = i.sp - i.fr.bp - len(i.zeros[0])
+	returns := i.sp - i.fr.bp - len(i.zeros[0])
+	if k := len(i.prompts) - 1; k >= 0 && i.prompts[k].clause == nil && returns > i.frames[i.prompts[k].fp-1].returns {
+		panic(ErrStackOverflow)
+	}
+	i.fr.returns = returns
 	i.retire(true)
 }
 
@@ -1859,7 +1915,9 @@ func (c *copier) cont(v *Continuation) int {
 }
 
 // over returns the fresh continuation over the callee at addr, which takes
-// the callee's reference. A host callee becomes a body that runs it once.
+// the callee's reference. A host callee becomes a body that runs it once; a
+// resume after it suspends returns the values it delivers, the tag's returns,
+// as the call's own, as a suspended host call at a CALL does.
 func (i *Interpreter) over(addr int) *Continuation {
 	c := &Continuation{held: addr}
 	switch fn := i.heap.At(addr).(type) {
@@ -1869,10 +1927,22 @@ func (i *Interpreter) over(addr int) *Continuation {
 		c.Typ = fn.Typ
 	case *HostFunction:
 		c.Typ = fn.Typ
-		c.Fn = func(i *Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
-			results = slices.Grow(results, len(fn.Typ.Returns))[:len(fn.Typ.Returns)]
-			clear(results)
-			return results, nil, fn.Fn(i, params, results)
+		called := false
+		c.Fn = func(i *Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
+			if !called {
+				called = true
+				n, tag, err := fn.Fn(i, params, results)
+				if err == nil && tag != nil && !slices.EqualFunc(tag.Type.Returns, fn.Typ.Returns, types.Type.Equals) {
+					i.drop(results, n)
+					return 0, nil, ErrTypeMismatch
+				}
+				return n, tag, err
+			}
+			for k, param := range params {
+				i.heap.Retain(param)
+				results[k] = param
+			}
+			return len(params), nil, nil
 		}
 	default:
 		panic(ErrTypeMismatch)
@@ -1936,12 +2006,12 @@ func (i *Interpreter) iter(op instr.Opcode, idx int) {
 		}
 	}
 	cur.addr = addr
-	fn := func(i *Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
-		results, ok := cur.next(i, results)
+	fn := func(i *Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+		values, ok := cur.next(i, results[:0])
 		if !ok {
-			return results, nil, nil
+			return len(values), nil, nil
 		}
-		return results, tag, nil
+		return len(values), tag, nil
 	}
 	i.stack[i.sp-1] = types.BoxRef(i.heap.Add(&Continuation{Typ: walked, Fn: fn, held: addr, tag: tag, cursor: cur}))
 }
@@ -1983,21 +2053,32 @@ func (i *Interpreter) resume(cl *clause, throw bool) {
 		panic(ErrStackUnderflow)
 	}
 	base := i.sp - 1 - n
-	if cl == nil && base != i.fr.bp {
+	switch {
+	case cl == nil && base != i.fr.bp:
 		panic(ErrTypeMismatch)
+	case cl == nil && len(c.Typ.Returns) > i.fr.returns:
+		panic(ErrStackOverflow)
 	}
 	width := 1
 	if cl != nil {
 		width = cl.width
 	}
 
+	// A host function's suspension at Invoke's prompt left no frames: the
+	// values a resume delivers are the call's returns.
+	bare := c.Fn == nil && c.state == suspended && len(c.frames) == 0
 	switch {
-	case throw && (c.Fn != nil || c.state == fresh):
+	case throw && (c.Fn != nil || c.state == fresh || bare):
 		exc := i.stack[base]
 		c.consume(&i.heap)
 		i.heap.Dec(addr)
 		i.sp = base
 		i.raise(exc)
+	case bare:
+		c.consume(&i.heap)
+		i.heap.Dec(addr)
+		i.sp--
+		i.fr.ip += width
 	case c.Fn != nil:
 		i.prompts = append(i.prompts, prompt{fp: i.fp, sp: base, cont: addr, clause: cl})
 		i.sp--
@@ -2142,48 +2223,79 @@ func (i *Interpreter) restore(c *Continuation, cl *clause, addr, base, n, width 
 
 // call runs the Fn of c, whose prompt is the innermost and above every frame,
 // over the n values at the prompt's sp, with the resumer at its RESUME of
-// width. A return falls through the RESUME, a suspension suspends from the
-// prompt, and an error, a panic, or a count of values the type or tag does not
-// take ends c and raises at the RESUME; a panic leaves the scratch to grow
-// again, since restoring it would put a defer on every resume.
+// width. Fn's results sit above the values, max(c's returns, breadth) of them
+// zeroed, inside sp, as a HostFunction's do. A return falls through the
+// RESUME, a suspension suspends from the prompt, and an error, a panic, or a
+// count of values the type or tag does not take ends c and raises at the
+// RESUME.
 func (i *Interpreter) call(c *Continuation, n, width int) {
 	p := i.prompts[len(i.prompts)-1]
-	scratch := i.scratch[:0]
-	i.scratch = nil
+	top := p.sp + n
+	room := max(len(c.Typ.Returns), i.breadth)
+	if top+room > len(i.stack) {
+		i.finish()
+		panic(ErrStackOverflow)
+	}
+	results := i.stack[top : top+room : top+room]
+	clear(results)
+	i.sp = top + room
 	c.state = running
 	i.hosts++
-	values, tag, err := c.Fn(i, i.stack[p.sp:p.sp+n:p.sp+n], scratch)
+	k, tag, err := c.Fn(i, i.stack[p.sp:top:top], results)
 	i.hosts--
-	i.scratch = values[:0]
 	want := len(c.Typ.Returns)
 	if tag != nil {
 		want = len(tag.Type.Params)
 	}
-	switch {
-	case err != nil:
-	case len(values) != want:
+	if err == nil && (k != want || k > room) {
+		i.drop(results, k)
 		err = ErrTypeMismatch
-	case p.sp+len(values)+1 > len(i.stack):
-		err = ErrStackOverflow
 	}
 	if err != nil {
-		for _, v := range values {
-			i.heap.Release(v)
-		}
+		i.sp = top
 		i.finish()
 		panic(err)
 	}
-	for _, arg := range i.stack[p.sp : p.sp+n] {
+	for _, arg := range i.stack[p.sp:top] {
 		i.heap.Release(arg)
 	}
-	copy(i.stack[p.sp:], values)
-	i.sp = p.sp + len(values)
+	copy(i.stack[p.sp:], results[:k])
+	i.sp = p.sp + k
 	if tag != nil {
 		i.suspend(tag, width)
 		return
 	}
 	i.finish()
 	i.fr.ip += width
+}
+
+// pause ends the call of fn at a CALL whose Fn wrote k values to the results at
+// top with tag, or with a nil tag and a count other than fn's returns: it
+// suspends with tag when the values are tag's params and tag returns fn's
+// returns, which a resume delivers as the call's own, and otherwise releases
+// them and raises ErrTypeMismatch at the CALL, as a wrong count ends a
+// continuation body. base is where the call's arguments and callee start.
+func (i *Interpreter) pause(fn *HostFunction, tag *types.Tag, k, base, top int) {
+	room := i.sp - top
+	if tag == nil || k != len(tag.Type.Params) || k > room || !slices.EqualFunc(tag.Type.Returns, fn.Typ.Returns, types.Type.Equals) {
+		i.drop(i.stack[top:i.sp], k)
+		i.sp = top
+		panic(ErrTypeMismatch)
+	}
+	for _, arg := range i.stack[base:top] {
+		i.heap.Release(arg)
+	}
+	copy(i.stack[base:], i.stack[top:top+k])
+	i.sp = base + k
+	i.suspend(tag, 1)
+}
+
+// drop releases the values a host body wrote to results before the count k it
+// reported proved wrong, at most every value results holds.
+func (i *Interpreter) drop(results []types.Boxed, k int) {
+	for _, v := range results[:min(max(k, 0), len(results))] {
+		i.heap.Release(v)
+	}
 }
 
 // suspend suspends with tag the running frame at an instruction of width, its
@@ -2229,15 +2341,20 @@ func (i *Interpreter) suspend(tag *types.Tag, width int) {
 	switch {
 	case k < 0:
 		err = ErrUnhandledTag
-	case i.prompts[k].sp+n+1 > len(i.stack):
+	case i.prompts[k].sp+n+1 > len(i.stack), i.prompts[k].clause == nil && n+1 > i.frames[i.prompts[k].fp-1].returns:
+		// The root prompt delivers to the caller's results, whose room
+		// bounds it as the stack does.
 		err = ErrStackOverflow
 	default:
+		// Invoke's prompt makes its continuation now, of its callee's type.
 		ref = i.prompts[k].cont
-		if i.heap.Count(ref) > 1 {
+		if ref == 0 {
+			next = &Continuation{Typ: i.heap.At(i.frames[i.prompts[k].fp-1].ref).Type().(*types.FunctionType)}
+		} else if i.heap.Count(ref) > 1 {
 			next = &Continuation{}
-			if !completes(func() { ref = i.heap.Add(next) }) {
-				err = ErrHeapExhausted
-			}
+		}
+		if next != nil && !completes(func() { ref = i.heap.Add(next) }) {
+			err = ErrHeapExhausted
 		}
 	}
 	if err != nil {
@@ -2247,7 +2364,10 @@ func (i *Interpreter) suspend(tag *types.Tag, width int) {
 	i.fr.ip += width
 
 	p := i.prompts[k]
-	c := i.heap.At(p.cont).(*Continuation)
+	c := next
+	if p.cont != 0 {
+		c = i.heap.At(p.cont).(*Continuation)
+	}
 	end := i.sp - n
 	c.frames = append(c.frames[:0], i.frames[p.fp:i.fp]...)
 	for idx := range c.frames {
@@ -2270,7 +2390,7 @@ func (i *Interpreter) suspend(tag *types.Tag, width int) {
 	i.sp = p.sp + n
 
 	c.state, c.tag = suspended, tag
-	if next != nil {
+	if c != next && next != nil {
 		c.move(next)
 		i.heap.Dec(p.cont)
 	}
@@ -2543,11 +2663,15 @@ func (i *Interpreter) discard(f *frame) {
 
 // finish ends every continuation whose prompt is at or above the frame count:
 // those whose frames left by returning or unwinding, and a body in Fn that
-// failed. It consumes each and releases the reference its prompt owned.
+// failed. It consumes each and releases the reference its prompt owned; the
+// prompt of an Invoke owns none.
 func (i *Interpreter) finish() {
 	for k := len(i.prompts) - 1; k >= 0 && i.prompts[k].fp >= i.fp; k-- {
 		cont := i.prompts[k].cont
 		i.prompts = i.prompts[:k]
+		if cont == 0 {
+			continue // Invoke's prompt owns no continuation until it suspends.
+		}
 		i.heap.At(cont).(*Continuation).consume(&i.heap)
 		i.heap.Dec(cont)
 	}

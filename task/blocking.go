@@ -41,39 +41,43 @@ func Blocking(typ *types.FunctionType, fn func(ctx context.Context, params []typ
 	return interp.NewHostFunction(&types.FunctionType{
 		Params:  typ.Params,
 		Returns: []types.Type{types.NewContinuationType(body)},
-	}, func(i *interp.Interpreter, params, results []types.Boxed) error {
+	}, func(i *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
 		vals := make([]types.Value, len(params))
 		for idx, param := range params {
 			val, err := load(i.Heap(), param)
 			if err != nil {
-				return err
+				return 0, nil, err
 			}
 			vals[idx] = val
 		}
 		var f *future
-		addr, err := i.Alloc(interp.NewContinuation(body, func(i *interp.Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+		addr, err := i.Alloc(interp.NewContinuation(body, func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 			if f != nil {
 				out, err := store(i, typ.Returns, f.out)
-				return append(results, out...), nil, err
+				return copy(results, out), nil, err
 			}
 			s := of(i)
 			if s == nil {
-				return nil, nil, interp.ErrUnhandledTag
+				return 0, nil, interp.ErrUnhandledTag
 			}
 			f = &future{}
 			addr, err := i.Alloc(f)
 			if err != nil {
-				return nil, nil, err
+				return 0, nil, err
 			}
 			f.addr = addr
 			f.stop = launch(s, func(ctx context.Context) completion {
 				out, err := fn(ctx, vals)
 				return completion{future: f, out: out, err: err}
 			})
-			return append(results, types.BoxRef(addr)), Await, nil
+			results[0] = types.BoxRef(addr)
+			return 1, Await, nil
 		}))
+		if err != nil {
+			return 0, nil, err
+		}
 		results[0] = types.BoxRef(addr)
-		return err
+		return 1, nil, nil
 	}), nil
 }
 
