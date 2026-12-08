@@ -91,6 +91,17 @@ func TestScope(t *testing.T) {
 		require.Equal(t, []int32{6, 5, int32(task.Timeout)}, marks)
 	})
 
+	t.Run("cancels a submitted task in its worker when the deadline passes", func(t *testing.T) {
+		first := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CLOSURE_NEW).Emit(instr.CONT_NEW).Emit(instr.CONST_GET, cSubmit).Emit(instr.CALL)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+		})
+
+		_, marks, err := work(t, context.Background(), 1, nil, catching(t, 1e6), first, stuck(t, 5))
+		require.NoError(t, err)
+		require.Equal(t, []int32{5, int32(task.Timeout)}, marks, "the worker's finally ran before the opener saw Timeout")
+	})
+
 	t.Run("returns the first task's value even when the deadline expired", func(t *testing.T) {
 		got, marks, err := play(t, context.Background(), nil, opener(t, 1e6), returns7(t, cChild+1), stuck(t, 5))
 		require.NoError(t, err)

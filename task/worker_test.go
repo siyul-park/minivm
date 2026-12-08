@@ -275,6 +275,35 @@ func TestSubmit(t *testing.T) {
 		}
 	})
 
+	t.Run("stops and joins a worker's blocking function when the run's context ends", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		stopped := make(chan struct{})
+		hang, err := task.Blocking(&types.FunctionType{}, func(fctx context.Context, _ []types.Value) ([]types.Value, error) {
+			cancel()
+			<-fctx.Done()
+			close(stopped)
+			return nil, nil
+		})
+		require.NoError(t, err)
+		root := fn(t, func(b *instr.Builder) {
+			submit(b, cChild)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+		})
+		inner := fn(t, func(b *instr.Builder) {
+			call(b, cChild+1)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		_, _, err = work(t, ctx, 1, nil, root, inner, hang)
+		require.ErrorIs(t, err, context.Canceled)
+		select {
+		case <-stopped:
+		default:
+			require.Fail(t, "the function was not joined")
+		}
+	})
+
 	t.Run("releases what a submit holds in the owner and the worker", func(t *testing.T) {
 		root := fn(t, func(b *instr.Builder) {
 			loop, done := b.Label(), b.Label()

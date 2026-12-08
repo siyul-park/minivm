@@ -113,6 +113,46 @@ func TestCancel(t *testing.T) {
 		require.Equal(t, []int32{7, int32(task.Cancelled)}, marks, "the finally ran, then the awaiter saw Cancelled")
 	})
 
+	t.Run("cancels a submitted task in its worker and runs its finally there", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild).Emit(instr.CLOSURE_NEW).Emit(instr.CONT_NEW).Emit(instr.CONST_GET, cSubmit).Emit(instr.CALL)
+			b.Emit(instr.GLOBAL_SET, 0)
+			sleep(b, 0)
+			b.Emit(instr.GLOBAL_GET, 0).Emit(instr.CONST_GET, cCancel).Emit(instr.CALL)
+			catchCode(b, func() { b.Emit(instr.GLOBAL_GET, 0).Emit(instr.SUSPEND, tAwait).Emit(instr.DROP) })
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		got, marks, err := work(t, context.Background(), 1, nil, root, stuck(t, 7))
+		require.NoError(t, err)
+		require.Equal(t, types.I32(0), got)
+		require.Equal(t, []int32{7, int32(task.Cancelled)}, marks, "the worker's finally ran, then the awaiter saw Cancelled")
+	})
+
+	t.Run("does not start a submitted task that is still queued", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			for child := cChild; child < cChild+2; child++ {
+				b.Emit(instr.CONST_GET, uint64(child)).Emit(instr.CLOSURE_NEW).Emit(instr.CONT_NEW).Emit(instr.CONST_GET, cSubmit).Emit(instr.CALL)
+				b.Emit(instr.GLOBAL_SET, uint64(child-cChild))
+			}
+			for _, g := range []uint64{1, 0} {
+				b.Emit(instr.GLOBAL_GET, g).Emit(instr.CONST_GET, cCancel).Emit(instr.CALL)
+			}
+			for _, g := range []uint64{0, 1} {
+				catchCode(b, func() { b.Emit(instr.GLOBAL_GET, g).Emit(instr.SUSPEND, tAwait).Emit(instr.DROP) })
+			}
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		queued := fn(t, func(b *instr.Builder) {
+			mark(b, 9)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		_, marks, err := work(t, context.Background(), 1, nil, root, stuck(t, 7), queued)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []int32{7, int32(task.Cancelled), int32(task.Cancelled)}, marks, "the queued task never ran")
+	})
+
 	t.Run("cancels again at every wait after a catch", func(t *testing.T) {
 		twice := fn(t, func(b *instr.Builder) {
 			swallow(b, 1, func() { sleep(b, hour) })

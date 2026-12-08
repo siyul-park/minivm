@@ -59,7 +59,7 @@ func submit(i *interp.Interpreter, params, results []types.Boxed) error {
 		s.queue = append(s.queue, t)
 		return nil
 	}
-	launch(s, run(f, w, cont))
+	s.start(t, w, cont)
 	return nil
 }
 
@@ -67,6 +67,7 @@ func submit(i *interp.Interpreter, params, results []types.Boxed) error {
 // owner's heap, recycles the worker, and finishes or fails the task.
 func (s *sched) land(c completion) {
 	t, err := c.future.task, c.err
+	t.stop()
 	var value types.Boxed
 	if err == nil {
 		value, err = s.vm.Copy(c.vm, c.value)
@@ -99,18 +100,27 @@ func (s *sched) dispatch() {
 			s.fail(t, err)
 			continue
 		}
-		launch(s, run(t.fut, w, cont))
+		s.start(t, w, cont)
 	}
+}
+
+// start runs the submitted task t, whose continuation cont is already in the
+// heap of the worker w, on a goroutine of its own. The owner cancels the task
+// through t.stop.
+func (s *sched) start(t *task, w *interp.Interpreter, cont types.Boxed) {
+	quit, stop := context.WithCancel(context.Background())
+	t.stop = stop
+	launch(s, run(t.fut, w, cont, quit.Done()))
 }
 
 // run returns the work that runs the continuation cont on the worker w as the
 // root task of a scheduler of its own, then tears that scheduler down, and
 // reports the task's result, which lives in w's heap.
-func run(f *future, w *interp.Interpreter, cont types.Boxed) func(ctx context.Context) completion {
+func run(f *future, w *interp.Interpreter, cont types.Boxed, quit <-chan struct{}) func(ctx context.Context) completion {
 	return func(ctx context.Context) completion {
 		ctx, halt := context.WithCancel(ctx)
 		defer halt()
-		ws := &sched{vm: w, base: ctx, inbox: make(chan completion), root: newScope()}
+		ws := &sched{vm: w, base: ctx, inbox: make(chan completion), root: newScope(), quit: quit}
 		root := &task{cont: cont, scope: ws.root}
 		ws.root.add(root)
 		ws.drive(root)

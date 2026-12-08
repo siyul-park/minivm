@@ -133,6 +133,8 @@ A mutable container cannot cross, since it would need a deep copy.
 | inside a worker | the worker's scheduler serves `spawn`, `await`, `sleep`, `scope`, channels of that isolate, and `Blocking`; `submit` is `interp.ErrUnhandledTag`, since a bounded pool that waits on itself starves |
 | result | the value is copied back into the owner's heap when the task ends; a value that cannot be copied fails the future with `interp.ErrTypeMismatch` |
 | error | an exception the worker's task does not catch fails the future as any task's does: awaiters get the same code and message, and the scope's first error cancels its other tasks |
+| cancellation | cancelling a submitted task, its scope, or a scope whose deadline passes, signals its worker, whose scheduler cancels its root scope once: the worker's tasks raise `Cancelled` at their next wait and their `finally` bodies run, as in any scope; a task still queued never starts and fails as cancelled. The join waits for the worker to finish |
+| context | the `ctx` of `Run` reaches the workers: it aborts them without running `finally` bodies, and `Run` returns after every worker goroutine, with its `Blocking` functions, has returned |
 | deadlock | a running submitted task counts like a running `Blocking` function: it suppresses detection |
 | host functions | a host function a worker task calls runs on the worker's goroutine and `MUST` be safe for concurrent use, as for a `Pool` |
 | pool | the `Size()` of the pool `MUST` cover `n + 1` for every concurrent `Run` that submits: a `Get` that other runs hold up would stall the owner |
@@ -151,7 +153,7 @@ Cancelling a task marks it cancelled. Cancellation is level-triggered: a cancell
 | `send` | the channel is open, no receiver is parked, and the buffer is full |
 | `recv` | the buffer is empty, no sender is parked, and the channel is open |
 
-`spawn`, `submit`, `cancel`, `channel`, and `close` never wait. `spawn` into a cancelled scope returns a future that has failed with `Cancelled` and starts nothing. A cancelled task that is already parked is woken at once with `Cancelled`; one that is ready or running raises at its next wait. `Cancelled` is not a failure: it is never a scope's first error.
+`spawn`, `submit`, `cancel`, `channel`, and `close` never wait. `spawn` into a cancelled scope returns a future that has failed with `Cancelled` and starts nothing. A cancelled task that is already parked is woken at once with `Cancelled`; one that is ready or running raises at its next wait; one running in a worker is signaled, and the worker's scheduler cancels its own scope (Workers). `Cancelled` is not a failure: it is never a scope's first error.
 
 A `finally` body therefore runs to its end as long as it does not wait on unfinished work: starting, cancelling, and awaiting finished work complete.
 

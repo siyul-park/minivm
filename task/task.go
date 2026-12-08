@@ -2,6 +2,7 @@ package task
 
 import (
 	"container/list"
+	"context"
 	"errors"
 
 	"github.com/siyul-park/minivm/instr"
@@ -17,7 +18,10 @@ type task struct {
 	elem      *list.Element
 	fut       *future
 	cancelled bool
-	wait      wait
+	// stop cancels a submitted task running in a worker: it ends the context
+	// the worker's scheduler watches. It is nil for any other task.
+	stop context.CancelFunc
+	wait wait
 }
 
 // wait is what a parked task waits on and the reference it holds there.

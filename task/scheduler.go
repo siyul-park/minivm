@@ -51,6 +51,10 @@ type sched struct {
 	workers []*interp.Interpreter
 	spare   []*interp.Interpreter
 	queue   []*task
+	// quit is closed when the owner cancels the submitted task this worker's
+	// scheduler runs; the loop then cancels its root scope once. It is nil for
+	// the owner's scheduler.
+	quit <-chan struct{}
 	// stuck reports that a deadlock was already broken once.
 	stuck bool
 }
@@ -144,6 +148,12 @@ func (s *sched) loop() {
 			s.fault = err
 			break
 		}
+		select {
+		case <-s.quit:
+			s.quit = nil
+			s.root.cancel(s)
+		default:
+		}
 		s.fire()
 		s.drain()
 		if len(s.ready) > 0 {
@@ -209,6 +219,9 @@ func (s *sched) idle() {
 	case c := <-inbox:
 		s.complete(c)
 	case <-due:
+	case <-s.quit:
+		s.quit = nil
+		s.root.cancel(s)
 	case <-s.ctx.Done():
 		s.fault = s.ctx.Err()
 	}
@@ -323,6 +336,10 @@ func (s *sched) fail(t *task, err error) {
 // cancel marks t cancelled and, when it waits, wakes it with Cancelled.
 func (s *sched) cancel(t *task) {
 	t.cancelled = true
+	if t.stop != nil {
+		t.stop()
+		return
+	}
 	if sc := t.wait.join; sc != nil {
 		sc.cancel(s)
 		return
