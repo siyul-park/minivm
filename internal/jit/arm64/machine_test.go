@@ -1392,6 +1392,19 @@ func TestMachine_Epilogue(t *testing.T) {
 }
 
 func TestMachine_Enter(t *testing.T) {
+	// The stub calls the body through its record's Entry, a rewind entry Go
+	// wrote there, or the body's own entry when Go wrote zero; the call
+	// label is the third, past the body's entry and the stub's own.
+	call := asm.Label(3)
+	enter := func(entry asm.Label) []asm.Instruction {
+		return []asm.Instruction{
+			target.LDR(target.X16, target.X27, int16(jit.RecordEntry)),
+			target.CBNZLabel(target.X16, call),
+			target.ADRLabel(target.X16, entry),
+			target.BLR(target.X16),
+		}
+	}
+
 	t.Run("loads the pinned registers, calls the body, and returns with no results", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
 		m.Prologue(a, 0, true, compile.Layout{}, nil)
@@ -1406,12 +1419,14 @@ func TestMachine_Enter(t *testing.T) {
 			target.LDR(target.X24, arm64.Ctx, int16(jit.OffsetBudget)),
 			target.SUBI(target.SP, target.SP, 16),
 			target.STR(target.LR, target.SP, 8),
-			target.BLLabel(entry),
+		}, a.Rows()[start:start+5])
+		require.Equal(t, enter(entry), a.Rows()[start+5:start+9])
+		require.Equal(t, []asm.Instruction{
 			target.STR(target.X24, arm64.Ctx, int16(jit.OffsetBudget)),
 			target.LDR(target.LR, target.SP, 8),
 			target.ADDI(target.SP, target.SP, 16),
 			target.RET(),
-		}, a.Rows()[start:])
+		}, a.Rows()[start+9:])
 
 		code, err := a.Build()
 		require.NoError(t, err)
@@ -1422,15 +1437,13 @@ func TestMachine_Enter(t *testing.T) {
 	})
 
 	t.Run("stages register results raw in Context.Results for Go to box, leaving every slot", func(t *testing.T) {
-		head := []asm.Instruction{
+		head := slices.Concat([]asm.Instruction{
 			target.LDR(target.X25, arm64.Ctx, int16(jit.OffsetFB)),
 			target.LDR(target.X27, arm64.Ctx, int16(jit.OffsetNext)),
 			target.LDR(target.X24, arm64.Ctx, int16(jit.OffsetBudget)),
 			target.SUBI(target.SP, target.SP, 16),
 			target.STR(target.LR, target.SP, 8),
-			target.BLLabel(1),
-			target.STR(target.X24, arm64.Ctx, int16(jit.OffsetBudget)),
-		}
+		}, enter(1), []asm.Instruction{target.STR(target.X24, arm64.Ctx, int16(jit.OffsetBudget))})
 		tail := []asm.Instruction{
 			target.LDR(target.LR, target.SP, 8),
 			target.ADDI(target.SP, target.SP, 16),
@@ -1459,15 +1472,15 @@ func TestMachine_Enter(t *testing.T) {
 			target.LDR(target.X27, arm64.Ctx, int16(jit.OffsetNext)),
 			target.LDR(target.X24, arm64.Ctx, int16(jit.OffsetBudget)),
 		}
-		call := []asm.Instruction{
+		tail := slices.Concat([]asm.Instruction{
 			target.SUBI(target.SP, target.SP, 16),
 			target.STR(target.LR, target.SP, 8),
-			target.BLLabel(1),
+		}, enter(1), []asm.Instruction{
 			target.STR(target.X24, arm64.Ctx, int16(jit.OffsetBudget)),
 			target.LDR(target.LR, target.SP, 8),
 			target.ADDI(target.SP, target.SP, 16),
 			target.RET(),
-		}
+		})
 		narrow := []asm.Instruction{
 			target.LDR(asm.NewPReg(target.X0.ID(), asm.RegTypeInt, asm.Width32), target.X25, 0),
 			target.LDR(target.X1, target.X25, 8),
@@ -1488,7 +1501,7 @@ func TestMachine_Enter(t *testing.T) {
 			m.Epilogue(a)
 			start := len(a.Rows())
 			m.Enter(a, compile.Layout{Arguments: c.arguments})
-			require.Equal(t, slices.Concat(pin, c.loads, call), a.Rows()[start:])
+			require.Equal(t, slices.Concat(pin, c.loads, tail), a.Rows()[start:])
 		}
 	})
 }

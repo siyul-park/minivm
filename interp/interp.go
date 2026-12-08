@@ -2179,12 +2179,16 @@ func (i *Interpreter) start(c *Continuation, cl *clause, addr, base, n, width in
 	i.fr = f
 }
 
-// restore re-enters the frames of a suspended guest continuation. The n values
-// at base are delivered as the results of its pending suspend, or, when throw,
-// the one value is thrown at it. When the suspension came from a body in Fn,
+// restore re-enters the frames of a suspended guest continuation, in their
+// native code when it can (engine.restore). The n values at base are
+// delivered as the results of its pending suspend, or, when throw, the one
+// value is thrown at it. When the suspension came from a body in Fn,
 // the innermost captured prompt, that body takes them at its resumer's RESUME
 // instead.
 func (i *Interpreter) restore(c *Continuation, cl *clause, addr, base, n, width int, throw bool) {
+	if !throw && i.jit != nil && i.jit.policy.live() && i.jit.restore(i, c, cl, addr, base, n, width) {
+		return
+	}
 	size, count := len(c.stack), len(c.frames)
 	delivered := n
 	if throw {

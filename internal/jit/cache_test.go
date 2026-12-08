@@ -39,6 +39,27 @@ func TestCache_Resumes(t *testing.T) {
 	require.Equal(t, make([]uintptr, 2*2*jit.Rewinds), resumes(s, 2))
 }
 
+func TestCache_Seek(t *testing.T) {
+	s := jit.NewCache(2)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	c := code(t, 1, jit.Baseline, jit.Entry{IP: 7, Offset: 4}, jit.Entry{IP: 9, Offset: 8, Callee: 3})
+	require.True(t, s.Publish(c))
+
+	entry, callee := s.Seek(1, 7)
+	require.Equal(t, c.Native()+4, entry)
+	require.Zero(t, callee)
+	entry, callee = s.Seek(1, 9)
+	require.Equal(t, c.Native()+8, entry)
+	require.Equal(t, 3, callee, "a RESUME's entry names its body's function")
+	entry, _ = s.Seek(1, 8)
+	require.Zero(t, entry, "no entry of that ip")
+
+	s.Invalidate(1)
+	entry, callee = s.Seek(1, 9)
+	require.Zero(t, entry, "an invalidated code's pair keeps its key and reads no entry")
+	require.Equal(t, 3, callee)
+}
+
 func TestCache_Natives(t *testing.T) {
 	s := jit.NewCache(2)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })

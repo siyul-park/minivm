@@ -342,6 +342,19 @@ func TestContext_Push(t *testing.T) {
 	require.Equal(t, uintptr(unsafe.Pointer(&ctx.Prompts[1])), ctx.Prompt, "an entry at its level pops it")
 }
 
+func TestContext_Stage(t *testing.T) {
+	ctx, err := jit.NewContext(4096)
+	require.NoError(t, err)
+	ctx.Push(7, 0, 0)
+
+	ctx.Stage(0, 8)
+	ctx.Stage(1, 9)
+	require.Equal(t, uint64(8), ctx.Prompts[2].Cont, "the first inner prompt's handle waits where its resumer's rewind entry pushes")
+	require.Equal(t, uint64(9), ctx.Prompts[3].Cont)
+	require.Equal(t, uint64(7), ctx.Prompts[1].Cont)
+	require.Equal(t, uintptr(unsafe.Pointer(&ctx.Prompts[2])), ctx.Prompt, "staging pushes nothing")
+}
+
 func TestContext_Truncate(t *testing.T) {
 	// cursor is the address of ctx.Prompts[k], one past the table at its
 	// length.

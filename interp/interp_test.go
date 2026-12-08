@@ -4246,7 +4246,7 @@ func TestWithFuel(t *testing.T) {
 }
 
 func TestWithThreshold(t *testing.T) {
-	t.Run("runs a body a threaded resumer starts in native code with threaded parity", func(t *testing.T) {
+	t.Run("runs a body a threaded resumer starts or restores in native code with threaded parity", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
 		item := &types.Tag{Name: "item", Type: &types.FunctionType{Params: []types.Type{types.TypeString()}}}
@@ -4257,18 +4257,44 @@ func TestWithThreshold(t *testing.T) {
 		}
 		// Constant 0 is the body, 1 a string, 2 a helper that yields 9.
 		helper := body(instr.MustNew(instr.I32_CONST, 9), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.RETURN))
-		// A body whose suspension no clause of the module takes runs at the
-		// host root alone; so does one that never suspends, whose module code
-		// compiles and starts it under its own native RESUME instead.
+		// loop yields 0, 1, and 2 and returns the sum of what it is resumed
+		// with.
+		loop := func() *types.Function {
+			b := types.NewFunctionBuilder(typ).Locals(types.TypeI32(), types.TypeI32())
+			top, done := b.Label(), b.Label()
+			b.Bind(top).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(top)
+			b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+			return b.MustBuild()
+		}()
+		// inner resumes the helper under a prompt that takes only item, so
+		// its yield crosses that prompt, and adds one to what it returns.
+		inner := func() *types.Function {
+			b := instr.NewBuilder()
+			other := b.Label()
+			b.Emit(instr.CONST_GET, 2).Emit(instr.CONT_NEW).Resume([]uint64{1}, other).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
+			b.Bind(other).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			return &types.Function{Typ: typ, Code: instr.Marshal(code)}
+		}()
+		// A body whose suspension no clause of the module takes, or that
+		// suspends more than once, runs at the host root alone; so does one
+		// that never suspends, whose module code compiles and starts it under
+		// its own native RESUME instead.
 		bodies := []struct {
-			name string
-			fn   *types.Function
-			root bool
+			name     string
+			fn       *types.Function
+			root     bool
+			suspends int
 		}{
-			{"yields an i32 and returns", body(instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)), false},
-			{"suspends a string", body(instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.SUSPEND, 1), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.RETURN)), true},
-			{"yields from a helper frame", body(instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)), false},
-			{"returns without suspending", body(instr.MustNew(instr.I32_CONST, 8), instr.MustNew(instr.RETURN)), true},
+			{"yields an i32 and returns", body(instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)), false, 1},
+			{"suspends a string", body(instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.SUSPEND, 1), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.RETURN)), true, 1},
+			{"yields from a helper frame", body(instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)), false, 1},
+			{"returns without suspending", body(instr.MustNew(instr.I32_CONST, 8), instr.MustNew(instr.RETURN)), true, 0},
+			{"yields from a loop", loop, true, 3},
+			{"yields through an inner prompt", inner, false, 1},
 		}
 		// The module resumes the body under a clause of yield, delivering 41,
 		// or leaves the handle in global 0 for the host root.
@@ -4347,11 +4373,17 @@ func TestWithThreshold(t *testing.T) {
 					vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 					defer vm.Close()
 					// steady drives vm once with threaded parity and reports
-					// whether its resumes entered native code and took no
-					// deopt, call, or RESUME exit: the body started natively,
-					// and its helper, suspension, and return stayed native. A
-					// body threaded code runs takes none of these entries, and
-					// its helper's suspension would cross a Go entry.
+					// whether each resume entered native code once and took no
+					// deopt, call, or RESUME exit: the body started and
+					// restored natively, and its helper, suspension, and return
+					// stayed native. A body threaded code runs takes none of
+					// these entries, and its helper's suspension would cross a
+					// Go entry. Under the module's clause only the start enters:
+					// its second RESUME takes no tag the body may suspend.
+					resumes := tt.suspends + 1
+					if !mode.host {
+						resumes = 1
+					}
 					steady := func() bool {
 						var entries float64
 						var before map[string]float64
@@ -4368,7 +4400,7 @@ func TestWithThreshold(t *testing.T) {
 								return false
 							}
 						}
-						return nativeEntries(profiler) > entries
+						return nativeEntries(profiler)-entries == float64(resumes)
 					}
 					poll(t, steady)
 					for range 4 {
@@ -19050,15 +19082,22 @@ func TestInterpreter_Run(t *testing.T) {
 
 	t.Run("suspends from a callee of native code to a prompt below it", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
+		// A body the module's threaded RESUME starts or restores in its native
+		// code switches natively past relay's native call instead of leaving.
+		switched := func(profiler *prof.Profiler) bool {
+			exits := exitsOf(profiler)
+			return exits["call"]+exits["deopt"]+exits["suspend"] > 0
+		}
 		for _, tt := range []struct {
 			name   string
 			callee *types.Function
 			body   *types.Function
 			want   types.I32
+			ready  func(*prof.Profiler) bool
 		}{
-			{name: "threaded body", callee: suspender, body: counter(t, 200, true), want: 199*200/2 + 1000 + 200},
-			{name: "body entered by OSR", callee: suspender, body: counter(t, 200, false), want: 199*200/2 + 200},
-			{name: "walker suspended in a callee", callee: forwarder, body: counter(t, 200, false), want: 199*200/2 + 200},
+			{name: "body the threaded module starts and restores", callee: suspender, body: counter(t, 200, true), want: 199*200/2 + 1000 + 200, ready: switched},
+			{name: "body entered by OSR", callee: suspender, body: counter(t, 200, false), want: 199*200/2 + 200, ready: switched},
+			{name: "walker suspended in a callee", callee: forwarder, body: counter(t, 200, false), want: 199*200/2 + 200, ready: left},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				prog := program.New(summing, program.WithTypes(types.NewArrayType(types.TypeI32())), program.WithTags(yield),
@@ -19067,7 +19106,7 @@ func TestInterpreter_Run(t *testing.T) {
 				want, held := settled(t, prog, nil)
 				require.Equal(t, tt.want, want)
 
-				value, after := settled(t, prog, left)
+				value, after := settled(t, prog, tt.ready)
 				require.Equal(t, want, value)
 				require.Equal(t, held, after)
 			})
@@ -20671,9 +20710,54 @@ func TestInterpreter_Resume(t *testing.T) {
 		})
 
 		entered, deopts, after := run()
-		require.Equal(t, float64(handles), entered, "each start enters the body's native code")
+		require.Equal(t, float64(2*handles), entered, "each start, and each restore past it, enters the body's native code")
 		require.Zero(t, deopts, "the body suspends natively, not through a SUSPEND fallback")
 		require.Equal(t, live, after)
+	})
+
+	t.Run("restores a suspended body in its native code, which suspends to the root natively again", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// gen suspends its running sum and adds what it is resumed with.
+		gen := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32())
+		loop := gen.Label()
+		gen.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.GLOBAL_SET, 0)},
+			program.WithTags(yield), program.WithConstants(gen.MustBuild()), program.WithGlobals(contType))
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		metric := func(name string, labels ...prof.Label) float64 {
+			vm.Flush()
+			v, _ := profiler.Metric(name, labels...)
+			return v
+		}
+		require.NoError(t, vm.Run(context.Background()))
+		cont, err := vm.Global(0)
+		require.NoError(t, err)
+		values, sum, args := make([]types.Boxed, 2), int32(0), []types.Boxed(nil)
+		// step resumes the generator once, delivering 3 past its first
+		// suspension, and reports the native entries and deopts it took.
+		step := func() (float64, float64) {
+			deopts := metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "deopt"})
+			entries := nativeEntries(profiler)
+			n, tag, err := vm.Resume(context.Background(), cont, args, values)
+			require.NoError(t, err)
+			require.Same(t, prog.Tags[0], tag)
+			require.Equal(t, []types.Boxed{types.BoxI32(sum), values[1]}, values[:n])
+			cont, args = values[1], []types.Boxed{types.BoxI32(3)}
+			sum += 3
+			deopts = metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "deopt"}) - deopts
+			return nativeEntries(profiler) - entries, deopts
+		}
+		poll(t, func() bool {
+			entered, deopts := step()
+			return entered == 1 && deopts == 0
+		})
+		for range 64 {
+			entered, deopts := step()
+			require.Equal(t, 1.0, entered, "each resume rewinds the image into the body's native code")
+			require.Zero(t, deopts, "the body suspends natively, not through a SUSPEND fallback")
+		}
 	})
 }
 

@@ -102,9 +102,10 @@ type Record struct {
 	// PC is the caller return address.
 	PC uintptr
 	// Entry is the rewind entry a resumption enters the activation at this
-	// record through: the resumer writes it for every frame of the image
-	// before it enters the first, and each rewind entry branches to the next
-	// record's. No prologue writes it.
+	// record through: the resumer, a native RESUME or Go, writes it for every
+	// frame of the image before it enters the first, and each rewind entry
+	// branches to the next record's. No prologue writes it; the Go entry
+	// stub calls through it, Go writing zero for an entry at the body.
 	Entry uintptr
 }
 
@@ -251,6 +252,14 @@ func (c *Context) Push(cont, tags, takes uint64) *Prompt {
 	*p = Prompt{Next: c.Next + SizeofRecord, Cont: cont, Tags: tags, Takes: takes}
 	c.Prompt += SizeofPrompt
 	return p
+}
+
+// Stage leaves cont, the handle of the k-th inner prompt of an image Go
+// rewinds, in the k-th prompt past the innermost, where the rewind entry of
+// that prompt's resumer pushes it back, as a native RESUME's rewind leaves
+// it. It pushes nothing.
+func (c *Context) Stage(k int, cont uint64) {
+	c.Prompts[(c.Prompt-uintptr(unsafe.Pointer(&c.Prompts[0])))/SizeofPrompt+uintptr(k)].Cont = cont
 }
 
 // Truncate drops every prompt whose body runs at activation level n or

@@ -75,6 +75,20 @@ func (s *Cache) Resumes() unsafe.Pointer {
 	return unsafe.Pointer(&s.resumes[0])
 }
 
+// Seek returns the rewind entry of the code published at address that
+// resumes a frame suspended at ip, zero for none, and the function that
+// entry's key names as a RESUME's body, as native code's seek finds them:
+// the first of address's pairs whose key's low half is ip.
+func (s *Cache) Seek(address, ip int) (entry uintptr, callee int) {
+	pairs := s.resumes[2*Rewinds*address : 2*Rewinds*(address+1)]
+	for j := 0; j < len(pairs); j += 2 {
+		if key := atomic.LoadUintptr(&pairs[j]); uint32(key) == uint32(ip) {
+			return atomic.LoadUintptr(&pairs[j+1]), int(uint64(key) >> 32)
+		}
+	}
+	return 0, 0
+}
+
 // Natives returns the first word of the natives table, one word per address,
 // stable for the Cache's life: Context.Natives.
 func (s *Cache) Natives() unsafe.Pointer {

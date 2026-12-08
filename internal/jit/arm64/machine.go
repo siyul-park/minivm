@@ -218,7 +218,9 @@ func (m *Machine) Epilogue(a *asm.Assembler) {
 
 // Enter emits the Go entry stub after the epilogue so native-to-native calls
 // still enter at offset 0. The stub loads pinned state and register arguments,
-// calls the body, then stages its register results raw in Context.Results,
+// calls the body through the Entry of its record, a rewind entry Go wrote
+// there to resume a suspended continuation, or the body's own entry when Go
+// wrote zero, then stages its register results raw in Context.Results,
 // which Go boxes: no slot is written, so a body that returned by suspending
 // leaves the image and params it wrote at the frame base as they are.
 func (m *Machine) Enter(a *asm.Assembler, l compile.Layout) asm.Label {
@@ -241,10 +243,17 @@ func (m *Machine) Enter(a *asm.Assembler, l compile.Layout) asm.Label {
 			a.Emit(target.LDR(asm.NewPReg(dst.ID(), asm.RegTypeInt, asm.Width32), target.X25, int16(8*i)))
 		}
 	}
+	call := a.Label()
 	a.Emit(
 		target.SUBI(target.SP, target.SP, 16),
 		target.STR(target.LR, target.SP, 8),
-		target.BLLabel(m.entry),
+		target.LDR(target.X16, target.X27, int16(jit.RecordEntry)),
+		target.CBNZLabel(target.X16, call),
+		target.ADRLabel(target.X16, m.entry),
+	)
+	a.Bind(call)
+	a.Emit(
+		target.BLR(target.X16),
 		target.STR(target.X24, Ctx, int16(jit.OffsetBudget)),
 	)
 	switch len(l.Registers) {

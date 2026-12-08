@@ -354,6 +354,58 @@ func (e *engine) start(i *Interpreter, c *Continuation, cl *clause, cont, base, 
 	return true
 }
 
+// restore is Interpreter.restore's hook for c, a suspended guest body whose
+// handle cont stands above the n values a resumption delivers at base,
+// resumed under cl by a RESUME of width or, with cl nil, by the host root. It
+// rewinds the image into native code under the prompt Interpreter.restore
+// would push and a native one over the same handle, as engine.start runs a
+// fresh body, and reports whether it did. It declines, before anything
+// changes, what a native RESUME's rewind declines (an image whose root frame
+// does not run its function through a reference of its own, a frame with no
+// rewind entry, an inner prompt whose body root frame is not one its
+// resumer's entry names or does not own its reference, as many inner
+// prompts as frames, no room for the records or the slots), and a body that
+// may suspend a tag the native prompt does not deliver.
+func (e *engine) restore(i *Interpreter, c *Continuation, cl *clause, cont, base, n, width int) bool {
+	e.policy.drain(i)
+	count, cache := len(c.frames), e.policy.cache()
+	if count == 0 || len(c.prompts) >= count || i.fp+count > len(i.frames) || e.depth+uint64(count) >= uint64(len(e.ctx.Records)) || base+len(c.stack)+n > len(i.stack) {
+		return false
+	}
+	root, tags := c.frames[0], e.tags(i, cl)
+	if root.ref != root.addr || !root.release || root.addr >= len(e.policy.gates) || e.policy.gates[root.addr] || e.policy.runtime().module.Objects[root.addr].Suspends&^tags != 0 {
+		return false
+	}
+	code := cache.Code(root.addr)
+	if code == nil {
+		return false
+	}
+	for _, p := range c.prompts {
+		if p.fp <= 0 || p.fp >= count {
+			return false
+		}
+		f, resumer := c.frames[p.fp], c.frames[p.fp-1]
+		if _, callee := cache.Seek(resumer.addr, resumer.ip); f.ref != f.addr || !f.release || callee != f.addr {
+			return false
+		}
+	}
+	for _, f := range c.frames {
+		if entry, _ := cache.Seek(f.addr, f.ip); entry == 0 {
+			return false
+		}
+	}
+	p := prompt{fp: i.fp, sp: base, cont: cont, clause: cl}
+	i.prompts = append(i.prompts, p)
+	invalidate, fault := e.run(i, root.addr, i.function(root.addr), code, base, true, width, p, tags)
+	if fault != nil {
+		panic(fault)
+	}
+	if invalidate {
+		e.policy.invalidate(root.addr, code.Tier)
+	}
+	return true
+}
+
 // tags returns the tags the native prompt of a body resumed under cl
 // delivers: a RESUME's clause, those of its clauses native code delivers,
 // and no other it takes; the host root, which takes every tag, those whose
@@ -396,6 +448,9 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 			takes = ^uint64(0)
 		}
 		native = ctx.Push(uint64(types.BoxRef(body.cont)), tags, takes)
+		if c := i.heap.At(body.cont).(*Continuation); c.state == suspended {
+			e.rewind(i, c, bp)
+		}
 	}
 	mark := ctx.Budget
 
@@ -451,6 +506,27 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 		i.finish()
 	}
 	return false, nil
+}
+
+// rewind moves the values a resumption of c delivers at bp above c's image,
+// copies the image in under them, writes each frame's rewind entry to the
+// record its activation fills and leaves each inner prompt's handle where its
+// resumer's rewind entry pushes it back, and marks c running, as a native
+// RESUME's rewind and Interpreter.restore do: the stub enters the first
+// frame through its record.
+func (e *engine) rewind(i *Interpreter, c *Continuation, bp int) {
+	ctx, cache := e.ctx, e.policy.cache()
+	size, n := len(c.stack), len(c.tag.Type.Returns)
+	copy(i.stack[bp+size:bp+size+n], i.stack[bp:bp+n])
+	copy(i.stack[bp:], c.stack)
+	for k, f := range c.frames {
+		ctx.Records[int(e.depth)+k].Entry, _ = cache.Seek(f.addr, f.ip)
+	}
+	for k, p := range c.prompts {
+		ctx.Stage(k, uint64(types.BoxRef(p.cont)))
+	}
+	c.frames, c.stack, c.prompts = c.frames[:0], c.stack[:0], c.prompts[:0]
+	c.state = running
 }
 
 // enter runs the current frame as s's cached OSR activation. Loop-free
@@ -849,6 +925,9 @@ func (e *engine) load(i *Interpreter, bp, spare int) {
 	ctx.SetEdge(min(len(ctx.Records), int(e.depth)+len(i.frames)-i.fp+spare))
 	ctx.SetLevel(int(e.depth))
 	ctx.Truncate(int(e.depth))
+	// A native rewind left rewind entries in the records it filled; the stub
+	// enters the body itself through a zero one.
+	ctx.Records[e.depth].Entry = 0
 }
 
 // sync points the native context at i's heap and counts, which a bridge or a
