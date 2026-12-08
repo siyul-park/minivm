@@ -4022,6 +4022,7 @@ func TestWithScheduler(t *testing.T) {
 	})
 
 	t.Run("gives the native and the threaded tier the same result for a top level that suspends in a loop", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
 		loop := func(b *instr.Builder) {
 			head, done := b.Label(), b.Label()
 			b.Bind(head).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 200).Emit(instr.I32_GE_S).BrIf(done)
