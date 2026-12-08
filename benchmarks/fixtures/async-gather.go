@@ -22,15 +22,7 @@ func asyncGather(count, rounds int32) int32 {
 	var group sync.WaitGroup
 	for index := int32(0); index < count; index++ {
 		group.Add(1)
-		go func() {
-			defer group.Done()
-			acc := (index*index + 7*index) % 1009
-			for round := int32(0); round < rounds; round++ {
-				acc = (acc*3 + index) % 65521
-				runtime.Gosched()
-			}
-			results[index] = acc
-		}()
+		go asyncTask(&group, results, index, rounds)
 	}
 	group.Wait()
 
@@ -39,4 +31,15 @@ func asyncGather(count, rounds int32) int32 {
 		sum = (sum + value) % 65521
 	}
 	return sum
+}
+
+// asyncTask is one gathered task: a small computation that yields every round.
+func asyncTask(group *sync.WaitGroup, results []int32, index, rounds int32) {
+	defer group.Done()
+	acc := (index*index + 7*index) % 1009
+	for round := int32(0); round < rounds; round++ {
+		acc = (acc*3 + index) % 65521
+		runtime.Gosched()
+	}
+	results[index] = acc
 }

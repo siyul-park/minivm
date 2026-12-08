@@ -21,14 +21,7 @@ func parallelFanout(jobs, rounds int32) int32 {
 	var group sync.WaitGroup
 	for seed := int32(0); seed < jobs; seed++ {
 		group.Add(1)
-		go func() {
-			defer group.Done()
-			acc := seed
-			for index := int32(0); index < rounds; index++ {
-				acc = (acc*31 + index + seed) % 65521
-			}
-			results[seed] = acc
-		}()
+		go fanoutJob(&group, results, seed, rounds)
 	}
 	group.Wait()
 
@@ -37,4 +30,14 @@ func parallelFanout(jobs, rounds int32) int32 {
 		sum = (sum + value) % 65521
 	}
 	return sum
+}
+
+// fanoutJob is one fanned-out job: a loop of arithmetic over its seed.
+func fanoutJob(group *sync.WaitGroup, results []int32, seed, rounds int32) {
+	defer group.Done()
+	acc := seed
+	for index := int32(0); index < rounds; index++ {
+		acc = (acc*31 + index + seed) % 65521
+	}
+	results[seed] = acc
 }
