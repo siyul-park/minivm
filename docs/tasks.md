@@ -137,7 +137,7 @@ A mutable container cannot cross, since it would need a deep copy.
 | context | the `ctx` of `Run` reaches the workers: it aborts them without running `finally` bodies, and `Run` returns after every worker goroutine, with its `Blocking` functions, has returned |
 | deadlock | a running submitted task counts like a running `Blocking` function: it suppresses detection |
 | host functions | a host function a worker task calls runs on the worker's goroutine and `MUST` be safe for concurrent use, as for a `Pool` |
-| pool | the `Size()` of the pool `MUST` cover `n + 1` for every concurrent `Run` that submits: a `Get` that other runs hold up would stall the owner |
+| pool | a `Run` with workers `MUST` find `n + 1` interpreters of its pool for itself: run one `Run` with workers per pool at a time, or give the pool `n + 1` for every `Run` that is in progress at once. Roots that hold all the interpreters can each wait in `Get` for a worker the other holds, and neither returns before its context ends |
 
 Channels and futures belong to one isolate. A value one holds cannot be sent or captured across.
 

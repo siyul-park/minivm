@@ -129,7 +129,7 @@ A suspension searches prompts innermost first and captures the frames, operand s
 
 ## Copy
 
-`Interpreter.Copy(src, v)` brings the graph one value reaches from the heap of `src` into the heap of the receiver, so a value crosses between interpreters of one `Pool`. Each heap keeps its own slot and its own count over a Go value both point at, and Go's collector owns the Go value's lifetime across heaps. Both interpreters `MUST` come from one snapshot of a program, which is the interpreters of one `Pool`: a function's constant index means the same function only then. `src` `MAY` be the receiver, which copies within one heap. The calling goroutine `MUST` own both interpreters while `Copy` runs. The caller owns one reference to the result in the receiver and keeps its own to `v`.
+`Interpreter.Copy(src, v)` brings the graph one value reaches from the heap of `src` into the heap of the receiver, so a value crosses between interpreters of one `Pool`. Each heap keeps its own slot and its own count over a Go value both point at, and Go's collector owns the Go value's lifetime across heaps. Both interpreters `MUST` come from one snapshot of a program, which is the interpreters of one `Pool`: a function's constant index and a tag mean the same only then, and two pools never share a snapshot, even over one program or one without constants. `src` `MAY` be the receiver, which copies within one heap. The calling goroutine `MUST` own both interpreters while `Copy` runs. The caller owns one reference to the result in the receiver and keeps its own to `v`.
 
 A container is bound to one heap and holds addresses of it, so `Copy` builds a new one and recurses; a value that holds no address and is immutable, or is opaque, is shared.
 
@@ -141,9 +141,9 @@ A container is bound to one heap and holds addresses of it, so `Copy` builds a n
 | any other host value that is not `Traceable` and has no `Close` | shared |
 | array, typed array, struct, map | a new container filled with copies, a map in insertion order |
 | closure | a new closure over the function and copies of its upvalues |
-| fresh continuation | a new fresh continuation over a copy of its callee |
+| fresh continuation | a new fresh continuation over a copy of its callee; a guest `CONT_NEW` over a host function is copied, and the host function is shared |
 
-Nothing else copies and is `ErrTypeMismatch`: a continuation that has run, a walker, a host-bodied continuation, an error, which is mutable, a host view (a constant one included, which stays visible through `const.get`), a value with a `Close`, which each heap's finalizer would run, and a `Traceable` host value, whose `Refs` name addresses of `src`, such as a task future or channel. A host value shared across interpreters, `HostFunction` included, `MUST` be safe for concurrent use. A value reached twice is copied once, so sharing and cycles survive. A failed copy, `ErrTypeMismatch` or `ErrHeapExhausted`, keeps nothing in the receiver: the one reference to the partial root is released.
+Nothing else copies and is `ErrTypeMismatch`: a continuation that has run or is suspended, a walker, a continuation whose body is a Go function made by `NewContinuation`, which holds no callee to copy, an error, which is mutable, a host view (a constant one included, which stays visible through `const.get`), a value with a `Close`, which each heap's finalizer would run, and a `Traceable` host value, whose `Refs` name addresses of `src`, such as a task future or channel. A host value shared across interpreters, `HostFunction` included, `MUST` be safe for concurrent use. A value reached twice is copied once, so sharing and cycles survive. A failed copy, `ErrTypeMismatch` or `ErrHeapExhausted`, leaves the receiver no reference to the partial copy: the one reference to the partial root is released, and a container the copy had already linked into a cycle is garbage until the next collection frees it.
 
 ## Representation
 

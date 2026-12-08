@@ -135,6 +135,7 @@ type Scheduler interface {
 |---|---|
 | root | a fresh continuation over the module code that takes nothing; its returns are whatever values the top-level code leaves, any number, which a type cannot state, so the scheduler `MUST NOT` give root to guest code |
 | loop | the scheduler continues root with `Resume` and `Throw`, as the host root, until it returns; `Run` is idle meanwhile, so `Invoke`, `Resume`, `Throw`, `Copy`, and the heap API work |
+| locals | root starts with the locals the host set on the module frame before `Run`, as an unscheduled top level reads them, taking over their references; the module frame's own slots are zero afterward |
 | result | `Run` pushes the values the scheduler returns, which it owns, after the module's locals, in the order a top level without a scheduler leaves them, so `Pop`, `PopBoxed`, and `Len` read them as before |
 | once | the top-level code runs once per `Reset`: a `Run` after a success runs nothing, and a `Run` after a failure, whose top level is consumed, is refused with `ErrInterpreterBusy` until `Reset`, as after a `Run` that stopped with live frames |
 | failure | `Run` returns the scheduler's error, or `ErrHeapExhausted` when root cannot be allocated, and leaves the module's locals only; what the scheduler held is reclaimed by `Reset` or `Pool.Put` |
