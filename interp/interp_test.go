@@ -6840,7 +6840,7 @@ func TestWithThreshold(t *testing.T) {
 		// are compared, not where the heap holds them.
 		compareOptimized(t, program.New(code,
 			program.WithConstants(low.MustBuild(), sum.MustBuild()),
-			program.WithTypes(types.TypeI64())), true, false)
+			program.WithTypes(types.TypeI64())), true)
 	})
 
 	t.Run("keeps the kind its operands share through a bitwise operation stored to an any local", func(t *testing.T) {
@@ -7486,7 +7486,7 @@ func TestWithThreshold(t *testing.T) {
 			// A refuted entry guess deopts once and recompiles without the
 			// promotion, so the last run, which enters optimized code, takes none.
 			t.Log(tt.name)
-			compareOptimized(t, build(tt), tt.live, tt.wrong != nil)
+			compareOptimized(t, build(tt), tt.live)
 		}
 	})
 
@@ -7508,8 +7508,8 @@ func TestWithThreshold(t *testing.T) {
 			use              int
 			overflow, direct bool
 			// refuted is whether a ref reaching the slot is of another kind or a
-			// wide i64's cell, which the guard refuses, so a run deopts once and
-			// the next recovers unpromoted; live compares the counts of the
+			// wide i64's cell, which the guard refuses, so a run may deopt once
+			// and the next recovers unpromoted; live compares the counts of the
 			// objects left alive, not their places.
 			refuted, live bool
 		}
@@ -7642,7 +7642,7 @@ func TestWithThreshold(t *testing.T) {
 		)
 		for _, tt := range rows {
 			t.Log(tt.name)
-			exits, deopts := compareOptimized(t, build(tt), tt.live, tt.refuted)
+			exits, deopts := compareOptimized(t, build(tt), tt.live)
 			require.Zero(t, exits["bridge"], "%s: a promoted slot's test and cast fold away", tt.name)
 			if !tt.refuted {
 				require.Zero(t, deopts, tt.name)
@@ -7674,7 +7674,7 @@ func TestWithThreshold(t *testing.T) {
 		compareOptimized(t, program.New(code,
 			program.WithConstants(f.MustBuild()),
 			program.WithLocals(types.TypeAny()),
-			program.WithTypes(types.TypeI64())), false, true)
+			program.WithTypes(types.TypeI64())), false)
 	})
 
 	t.Run("releases an argument kept for a borrowed parameter when the callee deopts boxing its result as threaded does", func(t *testing.T) {

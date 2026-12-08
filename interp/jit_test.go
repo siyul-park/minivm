@@ -1558,18 +1558,18 @@ func compareNative(t *testing.T, prog *program.Program) map[string]float64 {
 // compareOptimized is compareNative until a run that started after two
 // optimized compiles, the module's and the function's, entered
 // optimized code and took no deopt: promotion runs only in that tier, and a
-// refuted guess recompiles before such a run. With refuted, a deopt must also
-// have happened in an earlier run: the program guesses wrong once, and a run
-// after that recovers. With live it compares the counts of the objects left
+// refuted guess recompiles before such a run. Earlier runs MAY have deopted: the program guesses wrong once and a run after that recovers,
+// or, when the compile lands after the profile has seen the wide cell, it
+// guesses right from the start and never deopts. With live it compares the counts of the objects left
 // alive and not where the heap holds them or how many freed slots it grew, for
 // a program whose native code avoids cells threaded allocates and frees, such
 // as a wide i64 kept raw. It returns the exits of that run and the deopts of
 // every run.
-func compareOptimized(t *testing.T, prog *program.Program, live, refuted bool) (map[string]float64, float64) {
+func compareOptimized(t *testing.T, prog *program.Program, live bool) (map[string]float64, float64) {
 	t.Helper()
 	var before float64
 	return compareRuns(t, prog, live, func(r run) bool {
-		ok := r.optimized > 0 && before >= 2 && r.exits["deopt"] == 0 && (!refuted || r.deopts > 0)
+		ok := r.optimized > 0 && before >= 2 && r.exits["deopt"] == 0
 		before = r.compiled
 		return ok
 	})
