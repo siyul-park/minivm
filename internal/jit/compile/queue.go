@@ -83,11 +83,16 @@ func (q *Queue) Close() []Job {
 }
 
 // Drain returns every finished job in finish order and frees its address
-// for Submit.
+// for Submit. Its empty case inlines into the caller.
 func (q *Queue) Drain() []Job {
 	if q.ready.Load() == 0 {
 		return nil
 	}
+	return q.take()
+}
+
+// take is Drain under the lock.
+func (q *Queue) take() []Job {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	jobs := q.done

@@ -47,7 +47,11 @@ type engine struct {
 	// bits is the bit (transform.Deliverable) of each tag, by index, that
 	// native code delivers, zero for any other: what a prompt Go pushes
 	// (engine.start) takes and delivers.
-	bits    []uint64
+	bits []uint64
+	// rooms is, by the returns of the host root's synthetic frame up to
+	// breadth+1, the bits of the tags whose params and handle fit them: what
+	// a prompt Go pushes at the host root delivers.
+	rooms   []uint64
 	freeErr error
 	// tcache is the default structs and arrays built ahead for native code; it is built
 	// with ctx, which first reads it.
@@ -109,6 +113,10 @@ type shared struct {
 	cache  *jit.Cache
 	queue  *compile.Queue
 	module transform.Module
+	// suspends is the Suspends of module's function at each address, zero
+	// for any other: what every native start and restore reads without a
+	// map lookup.
+	suspends []uint64
 
 	// candidates holds every address, pool-wide, with published Baseline
 	// code not yet promoted or permanently blocked. Any native sharing r
@@ -242,6 +250,12 @@ func (e *engine) wake(i *Interpreter) bool {
 			e.bits[t] = 1 << bit
 		}
 	}
+	e.rooms = make([]uint64, i.breadth+2)
+	for t, bit := range e.bits {
+		for r := len(i.tags[t].Type.Params) + 1; r < len(e.rooms); r++ {
+			e.rooms[r] |= bit
+		}
+	}
 
 	e.policy.observe(i, 0, i.module, e.enter)
 	for addr, obj := range e.policy.runtime().module.Objects {
@@ -333,7 +347,7 @@ func (e *engine) start(i *Interpreter, c *Continuation, cl *clause, cont, base, 
 		return false
 	}
 	code, fn, tags := e.policy.cache().Code(addr), i.function(addr), e.tags(i, cl)
-	if code == nil || len(fn.Captures) > 0 || slices.Contains(code.Borrows, true) || e.policy.runtime().module.Objects[addr].Suspends&^tags != 0 {
+	if code == nil || len(fn.Captures) > 0 || slices.Contains(code.Borrows, true) || e.policy.runtime().suspends[addr]&^tags != 0 {
 		return false
 	}
 	for index, k := range code.Arguments {
@@ -373,7 +387,7 @@ func (e *engine) restore(i *Interpreter, c *Continuation, cl *clause, cont, base
 		return false
 	}
 	root, tags := c.frames[0], e.tags(i, cl)
-	if root.ref != root.addr || !root.release || root.addr >= len(e.policy.gates) || e.policy.gates[root.addr] || e.policy.runtime().module.Objects[root.addr].Suspends&^tags != 0 {
+	if root.ref != root.addr || !root.release || root.addr >= len(e.policy.gates) || e.policy.gates[root.addr] || e.policy.runtime().suspends[root.addr]&^tags != 0 {
 		return false
 	}
 	code := cache.Code(root.addr)
@@ -419,12 +433,7 @@ func (e *engine) tags(i *Interpreter, cl *clause) uint64 {
 		}
 		return tags
 	}
-	for t, bit := range e.bits {
-		if bit != 0 && len(i.tags[t].Type.Params) < i.fr.returns {
-			tags |= bit
-		}
-	}
-	return tags
+	return e.rooms[min(i.fr.returns, len(e.rooms)-1)]
 }
 
 // run executes one native call whose frame starts at bp and reports whether
@@ -1119,7 +1128,7 @@ func (e *engine) prepare(i *Interpreter, exit *jit.Exit) {
 		p.Cont, c = uint64(types.BoxRef(ref)), next
 	}
 	fn := i.function(m.Address)
-	switch inst := instr.Instruction(fn.Code[m.IP:]); inst.Opcode() {
+	switch instr.Opcode(fn.Code[m.IP]) {
 	case instr.SUSPEND:
 		if n := int(ctx.Unwind.Frames); cap(c.frames) < n {
 			c.frames = slices.Grow(c.frames[:cap(c.frames)], n-cap(c.frames))[:0]
@@ -1130,7 +1139,7 @@ func (e *engine) prepare(i *Interpreter, exit *jit.Exit) {
 		if n := int(ctx.Unwind.Prompts); cap(c.prompts) < n {
 			c.prompts = slices.Grow(c.prompts[:cap(c.prompts)], n-cap(c.prompts))[:0]
 		}
-		c.tag = i.tags[inst.Operand(0)]
+		c.tag = i.tags[index(fn.Code[m.IP:])]
 	case instr.RESUME:
 		cl := newClause(fn.Code, m.IP)
 		cl.site = int(uint64(m.Address)<<32 | uint64(m.IP+cl.width))
@@ -1376,6 +1385,12 @@ func newShared(i *Interpreter) *shared {
 		module: newModule(i),
 		calls:  make([]atomic.Int64, len(i.code)),
 	}
+	r.suspends = make([]uint64, len(i.code))
+	for addr, obj := range r.module.Objects {
+		if obj.Function != nil {
+			r.suspends[addr] = obj.Suspends
+		}
+	}
 	r.refs.Store(1)
 	return r
 }
@@ -1431,11 +1446,17 @@ func (r *shared) nominate(addr int) {
 }
 
 // sweep calls visit on every candidate and keeps only the ones it reports
-// live, under one lock for the whole pass.
+// live, under one lock for the whole pass. Its empty case inlines into the
+// caller.
 func (r *shared) sweep(visit func(addr int) (live bool)) {
 	if r.nominated.Load() == 0 {
 		return
 	}
+	r.keep(visit)
+}
+
+// keep is sweep under the lock.
+func (r *shared) keep(visit func(addr int) (live bool)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	live := r.candidates[:0]
@@ -1594,8 +1615,8 @@ func jitEnabled(opt option) bool {
 	return opt.threshold >= 0 && hasJIT && opt.tick > 1
 }
 
-// index is the two-byte type index the operation at code[0] carries, read
-// as the threader reads it.
+// index is the two-byte type or tag index the operation at code[0]
+// carries, read as the threader reads it, without decoding its operands.
 func index(code []byte) int {
 	return int(*(*uint16)(unsafe.Pointer(&code[1])))
 }

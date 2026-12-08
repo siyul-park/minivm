@@ -20715,14 +20715,21 @@ func TestInterpreter_Resume(t *testing.T) {
 		require.Equal(t, live, after)
 	})
 
-	t.Run("restores a suspended body in its native code, which suspends to the root natively again", func(t *testing.T) {
+	t.Run("restores a suspended body in its native code, which suspends to the root natively again with its image prepared without allocating", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		// gen suspends its running sum and adds what it is resumed with.
+		// gen suspends its running sum under yield and twin in turn and adds
+		// what it is resumed with: each suspension finds the image holding the
+		// other tag, so Go prepares it.
+		twin := &types.Tag{Name: "twin", Type: yield.Type}
 		gen := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32())
 		loop := gen.Label()
-		gen.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		gen.Bind(loop)
+		for tag := range uint64(2) {
+			gen.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, tag).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		}
+		gen.Br(loop)
 		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.GLOBAL_SET, 0)},
-			program.WithTags(yield), program.WithConstants(gen.MustBuild()), program.WithGlobals(contType))
+			program.WithTags(yield, twin), program.WithConstants(gen.MustBuild()), program.WithGlobals(contType))
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 		defer vm.Close()
@@ -20742,7 +20749,7 @@ func TestInterpreter_Resume(t *testing.T) {
 			entries := nativeEntries(profiler)
 			n, tag, err := vm.Resume(context.Background(), cont, args, values)
 			require.NoError(t, err)
-			require.Same(t, prog.Tags[0], tag)
+			require.Same(t, prog.Tags[sum/3%2], tag)
 			require.Equal(t, []types.Boxed{types.BoxI32(sum), values[1]}, values[:n])
 			cont, args = values[1], []types.Boxed{types.BoxI32(3)}
 			sum += 3
@@ -20758,6 +20765,18 @@ func TestInterpreter_Resume(t *testing.T) {
 			require.Equal(t, 1.0, entered, "each resume rewinds the image into the body's native code")
 			require.Zero(t, deopts, "the body suspends natively, not through a SUSPEND fallback")
 		}
+		// Go prepares the image of each suspension and allocates nothing. AllocsPerRun counts every goroutine, so a background
+		// compile only adds: the least of three runs is the step's own cost.
+		three := []types.Boxed{types.BoxI32(3)}
+		resume := func() float64 {
+			return testing.AllocsPerRun(100, func() {
+				n, _, err := vm.Resume(context.Background(), cont, three, values)
+				require.NoError(t, err)
+				require.Equal(t, 2, n)
+				cont = values[1]
+			})
+		}
+		require.Zero(t, min(resume(), resume(), resume()))
 	})
 }
 
