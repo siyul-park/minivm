@@ -4258,7 +4258,8 @@ func TestWithThreshold(t *testing.T) {
 		// Constant 0 is the body, 1 a string, 2 a helper that yields 9.
 		helper := body(instr.MustNew(instr.I32_CONST, 9), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.RETURN))
 		// A body whose suspension no clause of the module takes runs at the
-		// host root alone.
+		// host root alone; so does one that never suspends, whose module code
+		// compiles and starts it under its own native RESUME instead.
 		bodies := []struct {
 			name string
 			fn   *types.Function
@@ -4267,7 +4268,7 @@ func TestWithThreshold(t *testing.T) {
 			{"yields an i32 and returns", body(instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)), false},
 			{"suspends a string", body(instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.SUSPEND, 1), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.RETURN)), true},
 			{"yields from a helper frame", body(instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)), false},
-			{"returns without suspending", body(instr.MustNew(instr.I32_CONST, 8), instr.MustNew(instr.RETURN)), false},
+			{"returns without suspending", body(instr.MustNew(instr.I32_CONST, 8), instr.MustNew(instr.RETURN)), true},
 		}
 		// The module resumes the body under a clause of yield, delivering 41,
 		// or leaves the handle in global 0 for the host root.
@@ -4282,9 +4283,14 @@ func TestWithThreshold(t *testing.T) {
 
 		// drive runs prog once and reports what each suspension and the return
 		// delivered, the host root resuming a handle it holds a second
-		// reference to when shared, and the live values left.
-		drive := func(vm *interp.Interpreter, host, shared bool) ([]string, int) {
+		// reference to when shared, and the live values left. It calls mark
+		// where the resumes begin: before the Run under a clause, past it at
+		// the host root, where the module's own native code is done.
+		drive := func(vm *interp.Interpreter, host, shared bool, mark func()) ([]string, int) {
 			vm.Reset()
+			if !host {
+				mark()
+			}
 			require.NoError(t, vm.Run(context.Background()))
 			var trace []string
 			if !host {
@@ -4300,6 +4306,7 @@ func TestWithThreshold(t *testing.T) {
 				vm.Heap().Retain(cont)
 				defer vm.Heap().Release(cont)
 			}
+			mark()
 			values, args := make([]types.Boxed, 2), []types.Boxed(nil)
 			for {
 				n, tag, err := vm.Resume(context.Background(), cont, args, values)
@@ -4334,22 +4341,38 @@ func TestWithThreshold(t *testing.T) {
 						program.WithGlobals(contType), program.WithLocals(contType))
 					want := interp.MustNew(prog, interp.WithThreshold(-1))
 					defer want.Close()
-					wantTrace, wantLive := drive(want, mode.host, mode.shared)
+					wantTrace, wantLive := drive(want, mode.host, mode.shared, func() {})
 
 					profiler := prof.New()
 					vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 					defer vm.Close()
-					poll(t, func() bool {
-						trace, live := drive(vm, mode.host, mode.shared)
+					// steady drives vm once with threaded parity and reports
+					// whether its resumes entered native code and took no
+					// deopt, call, or RESUME exit: the body started natively,
+					// and its helper, suspension, and return stayed native. A
+					// body threaded code runs takes none of these entries, and
+					// its helper's suspension would cross a Go entry.
+					steady := func() bool {
+						var entries float64
+						var before map[string]float64
+						trace, live := drive(vm, mode.host, mode.shared, func() {
+							vm.Flush()
+							entries, before = nativeEntries(profiler), exitsOf(profiler)
+						})
 						require.Equal(t, wantTrace, trace)
 						require.Equal(t, wantLive, live)
 						vm.Flush()
-						return nativeEntries(profiler) > 0
-					})
+						after := exitsOf(profiler)
+						for _, kind := range []string{"deopt", "call", "resume"} {
+							if after[kind] != before[kind] {
+								return false
+							}
+						}
+						return nativeEntries(profiler) > entries
+					}
+					poll(t, steady)
 					for range 4 {
-						trace, live := drive(vm, mode.host, mode.shared)
-						require.Equal(t, wantTrace, trace)
-						require.Equal(t, wantLive, live)
+						require.True(t, steady(), "every warm drive starts the body natively and stays native")
 					}
 				})
 			}

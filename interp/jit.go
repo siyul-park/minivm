@@ -325,13 +325,13 @@ func (e *engine) attempt(i *Interpreter, addr int, fn *types.Function, release b
 // cross the Go entry, which only threaded code does), an i64 param that is a
 // heap cell, and no frame or prompt to spare.
 func (e *engine) start(i *Interpreter, c *Continuation, cl *clause, cont, base, width int) bool {
+	// The host root reaches no other drain: a body only Resume runs would
+	// never publish its code.
+	e.policy.drain(i)
 	addr := c.held
 	if addr <= 0 || addr >= len(e.policy.gates) || e.policy.gates[addr] || i.fp == len(i.frames) || e.depth+1 >= uint64(len(e.ctx.Records)) {
 		return false
 	}
-	// The host root reaches no other drain: a body only Resume runs would
-	// never publish its code.
-	e.policy.drain(i)
 	code, fn, tags := e.policy.cache().Code(addr), i.function(addr), e.tags(i, cl)
 	if code == nil || len(fn.Captures) > 0 || slices.Contains(code.Borrows, true) || e.policy.runtime().module.Objects[addr].Suspends&^tags != 0 {
 		return false
@@ -378,8 +378,8 @@ func (e *engine) tags(i *Interpreter, cl *clause) uint64 {
 // run executes one native call whose frame starts at bp and reports whether
 // it should invalidate and the fault settle reports. A continuation body
 // runs under body, the threaded prompt its resumer pushed, and a native
-// prompt over body's handle that delivers tags (engine.tags) and takes those
-// of body's clause or, at the host root, all: a return ends the continuation as
+// prompt over body's handle that delivers tags (engine.tags) and takes them
+// alone, or, at the host root, every tag: a return ends the continuation as
 // Interpreter.leave does, and a suspension to it, which leaves the tag's
 // params and the handle, the one the native prompt holds then, at bp, pops
 // both prompts and delivers as Interpreter.suspend does. A CALL's body has
