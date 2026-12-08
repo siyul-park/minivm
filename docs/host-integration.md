@@ -11,7 +11,7 @@ Use the first layer that fits; descend only for the stated need.
 | Order | Layer | APIs | Use |
 |---|---|---|---|
 | 1 | Codec | `Registry`, `Interpreter.Marshal`, `Interpreter.Unmarshal` | Go values and funcs in either direction; the default path |
-| 2 | Host function | `HostFunction`, `NewHostFunction`, `Continuation`, `NewContinuation`, `Interpreter.Invoke`, `Interpreter.Resume`, `Interpreter.Throw`, `types.Boxed` | hot paths, calls that need no conversion, and a Go body the guest resumes and suspends |
+| 2 | Host function | `HostFunction`, `NewHostFunction`, `Continuation`, `NewContinuation`, `Interpreter.Invoke`, `Interpreter.Resume`, `Interpreter.Throw`, `Scheduler`, `WithScheduler`, `types.Boxed` | hot paths, calls that need no conversion, and a Go body the guest resumes and suspends |
 | 3 | Manual refs | `Alloc`, `Retain`, `Release`, `Load`, `Store` | holding refs across calls |
 
 Runnable examples for each layer are in `interp/example_test.go`.
@@ -61,6 +61,7 @@ An unmarshalled Go func returns a failed call as its trailing `error`. A func ty
 | `HostFunction.Fn` results | the caller's slice, borrowed for the call; each `KindRef` word `Fn` sets is one owned ref of its own, transferred to the caller; returning a param means `Retain`ing it first |
 | `Alloc` | transfers a concrete value to a new slot and returns one caller-owned ref; an existing ref gains an owner |
 | `Retain` | adds one caller-owned ref |
+| `Copy` | copies a value of another interpreter of the same program into this heap and returns one caller-owned ref; `v` keeps its ref in the source (`memory-model.md` Copy) |
 | `Release` | drops one caller-owned ref |
 | `Load` | borrows; the count is unchanged |
 | `Store` | transfers a concrete value of the slot's representation (Go type and declared type) to the slot and releases the replaced value; any other value is `ErrTypeMismatch`, and so is any value stored over an immutable target (Representation in `memory-model.md`) |
@@ -119,6 +120,29 @@ A suspension propagates past a `RESUME` without a clause for its tag, as for a g
 ## Blocking Work
 
 `task.Blocking` wraps a Go function as a `HostFunction` that a guest task awaits without stopping other tasks; `tasks.md` Blocking owns its contract.
+
+## Scheduler
+
+`WithScheduler(s)` runs the top-level code of `Run` as a continuation, so the top level can suspend and a scheduler such as `task` can serve it. Without one, a suspension that reaches the top level is `ErrUnhandledTag` and nothing here applies.
+
+```go
+type Scheduler interface {
+	Run(ctx context.Context, i *Interpreter, root types.Boxed) ([]types.Boxed, error)
+}
+```
+
+| Aspect | Contract |
+|---|---|
+| root | a fresh continuation over the module code that takes nothing; its returns are whatever values the top-level code leaves, any number, which a type cannot state, so the scheduler `MUST NOT` give root to guest code |
+| loop | the scheduler continues root with `Resume` and `Throw`, as the host root, until it returns; `Run` is idle meanwhile, so `Invoke`, `Resume`, `Throw`, `Copy`, and the heap API work |
+| locals | root starts with the locals the host set on the module frame before `Run`, as an unscheduled top level reads them, taking over their references; the module frame's own slots are zero afterward |
+| result | `Run` pushes the values the scheduler returns, which it owns, after the module's locals, in the order a top level without a scheduler leaves them, so `Pop`, `PopBoxed`, and `Len` read them as before |
+| once | the top-level code runs once per `Reset`: a `Run` after a success runs nothing, and a `Run` after a failure, whose top level is consumed, is refused with `ErrInterpreterBusy` until `Reset`, as after a `Run` that stopped with live frames |
+| failure | `Run` returns the scheduler's error, or `ErrHeapExhausted` when root cannot be allocated, and leaves the module's locals only; what the scheduler held is reclaimed by `Reset` or `Pool.Put` |
+| reentry | a `Run` inside the scheduler returns nil without running, since the top level is consumed; a `Run` inside a host function `MUST NOT` be made and is not refused; a suspension that reaches the floor of a nested `Invoke` or `Resume` is an `ErrUnhandledTag` trap |
+| fuel and context | `WithFuel` bounds the whole `Run`, every resume; `ctx` reaches every `Resume`, so cancellation stops the guest |
+| frames | root runs on a frame above the host root's, so the module's locals take stack twice and `WithFrame(1)` is `ErrFrameOverflow` |
+| `Pool` | the scheduler of a `Pool`'s options serves every interpreter at once and `MUST` keep the state of one `Run` inside that call; one that needs more interpreters of the same program borrows them from `Interpreter.Pool`, since only a `Pool`'s interpreters share a snapshot |
 
 ## Guest Calls
 

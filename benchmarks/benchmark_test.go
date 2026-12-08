@@ -21,8 +21,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// machine runs one fixture program to its result: a program that imports the
-// task library runs under task.Runtime, any other on one Interpreter.
+// machine runs one fixture program to its result on one Interpreter: a program
+// that imports the task library is linked to it and runs under task.New() on an
+// Interpreter of a pool that lends four workers.
 type machine struct {
 	run    func(ctx context.Context) error
 	result func() types.Value
@@ -252,24 +253,23 @@ func benchmarkVM(b *testing.B, spec registry.Spec, want types.Value) {
 
 func newMachine(tb testing.TB, spec registry.Spec, prog *program.Program, opts []interp.Option) *machine {
 	tb.Helper()
+	vm, closer := (*interp.Interpreter)(nil), func() {}
 	if len(prog.Imports) > 0 {
-		require.Nil(tb, spec.Host, "task.Runtime owns its Interpreter: a task fixture cannot wire a host function")
 		linked, err := program.Link(task.Program(), prog)
 		require.NoError(tb, err)
-		pool, err := interp.NewPool(linked, 1, opts...)
+		const workers = 4
+		pool, err := interp.NewPool(linked, workers+1, append(slices.Clone(opts), interp.WithScheduler(task.New(task.WithWorkers(workers))))...)
 		require.NoError(tb, err)
-		rt, value := task.New(pool), types.Value(nil)
-		return &machine{
-			run: func(ctx context.Context) (err error) {
-				value, err = rt.Run(ctx)
-				return err
-			},
-			result: func() types.Value { return value },
-			reset:  func() {},
-			close:  func() { _ = pool.Close() },
+		vm, err = pool.Get(context.Background())
+		require.NoError(tb, err)
+		closer = func() {
+			pool.Put(vm)
+			_ = pool.Close()
 		}
+	} else {
+		vm = interp.MustNew(prog, opts...)
+		closer = func() { _ = vm.Close() }
 	}
-	vm := interp.MustNew(prog, opts...)
 	wireHost(tb, vm, spec.Host)
 	return &machine{
 		run: vm.Run,
@@ -282,7 +282,7 @@ func newMachine(tb testing.TB, spec registry.Spec, prog *program.Program, opts [
 			vm.Reset()
 			wireHost(tb, vm, spec.Host)
 		},
-		close: func() { _ = vm.Close() },
+		close: closer,
 	}
 }
 

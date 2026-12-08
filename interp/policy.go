@@ -309,7 +309,7 @@ func (p *policy) reached(i *Interpreter, ref int) {
 // function allocated after the policy woke stays uncounted, as engine.call
 // leaves it.
 func (p *policy) cold(i *Interpreter, addr int) {
-	if addr < len(p.gates) && p.shared.cache.Code(addr) == nil {
+	if addr > 0 && addr < len(p.gates) && p.shared.cache.Code(addr) == nil {
 		p.count(i, addr, i.function(addr))
 	}
 }

@@ -232,7 +232,7 @@ after:
 
 ## Async Tasks
 
-Lower `async def f(...)` to a function that returns `any`, and start it as a task with `task.spawn` over a `CONT_NEW` of it. `tasks.md` owns the contract of every service named here.
+Lower `async def f(...)` to a function that returns `any`, and start it as a task with `task.spawn` over a `CONT_NEW` of it. `tasks.md` owns the contract of every service named here. The program's top-level code is the root task, so it can `await` too, and the values it leaves are what `Run` leaves for `Pop`.
 
 | Source | Lowering |
 |---|---|
@@ -240,6 +240,7 @@ Lower `async def f(...)` to a function that returns `any`, and start it as a tas
 | `await x` | `suspend task.await` with the future on the stack; the value, or the raised error, is the result |
 | `sleep(d)` | `i64.const ns; suspend task.sleep`; a duration of `0` is the source's yield |
 | `task.cancel()` | `const.get task.cancel; call` |
+| `spawn_thread(f, args)` | the same closure as for `f(args)` with `const.get task.submit; call` in place of `task.spawn`, for a scheduler with workers; the task sees only what the closure captured, since globals are zero in a worker and nothing at top level runs there |
 | `ch.send(v)` | `suspend task.send` with the channel and the boxed value |
 | `v = ch.recv()` | `suspend task.recv`; the `i1` is false when the channel is closed and empty |
 | `for v in ch` | a loop of `suspend task.recv` that leaves on a false `i1` |
@@ -256,4 +257,4 @@ A task that ends in a loop with no wait never lets another task run. Lower a loo
 - `guides/lower-exceptions.md` — handler ranges, `Catch`, and `Finally`
 - `memory-model.md` — continuation ownership and iteration under mutation
 - `host-integration.md` — resuming a continuation from Go
-- `tasks.md` — the async task runtime these lowerings target
+- `tasks.md` — the async task scheduler these lowerings target

@@ -29,7 +29,8 @@ type Continuation struct {
 	// held is the heap ref the body depends on: a fresh guest continuation's
 	// callee until its first resume moves the reference to the frame, the
 	// host callee cont.new made the body of, or the container a built-in
-	// walker reads.
+	// walker reads. It is zero for a host body, and for the module body Run
+	// hands a Scheduler.
 	held int
 	// tag is the tag of the latest suspension, whose returns a resume delivers;
 	// a built-in walker's is set when it is made.
@@ -113,8 +114,13 @@ var (
 var walked = &types.FunctionType{}
 
 // NewContinuation builds a continuation of type typ whose body is fn, which
-// follows the Continuation.Fn contract.
+// follows the Continuation.Fn contract. fn MUST NOT be nil: NewContinuation
+// panics on a nil body. A continuation made here holds no callee, so Copy
+// refuses it.
 func NewContinuation(typ *types.FunctionType, fn func(i *Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error)) *Continuation {
+	if fn == nil {
+		panic("interp: nil continuation body")
+	}
 	return &Continuation{Typ: typ, Fn: fn}
 }
 

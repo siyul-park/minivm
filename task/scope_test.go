@@ -3,6 +3,7 @@ package task_test
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
 
@@ -51,6 +52,14 @@ func TestScope(t *testing.T) {
 		})
 	}
 
+	t.Run("refuses a continuation that does not return one value", func(t *testing.T) {
+		none := bare(t, func(b *instr.Builder) { b.Emit(instr.RETURN) })
+
+		_, marks, err := play(t, context.Background(), nil, catching(t, 0), none)
+		require.NoError(t, err)
+		require.Equal(t, []int32{int32(interp.ErrorCode(interp.ErrTypeMismatch))}, marks)
+	})
+
 	t.Run("returns the first task's result after every task of the scope ends", func(t *testing.T) {
 		slow := fn(t, func(b *instr.Builder) {
 			sleep(b, 5e6)
@@ -89,6 +98,19 @@ func TestScope(t *testing.T) {
 		_, marks, err := play(t, context.Background(), nil, catching(t, 1e6), first, stuck(t, 5))
 		require.NoError(t, err)
 		require.Equal(t, []int32{6, 5, int32(task.Timeout)}, marks)
+	})
+
+	t.Run("cancels a submitted task in its worker when the deadline passes", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			first := fn(t, func(b *instr.Builder) {
+				b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CLOSURE_NEW).Emit(instr.CONT_NEW).Emit(instr.CONST_GET, cSubmit).Emit(instr.CALL)
+				b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+			})
+
+			_, marks, err := work(t, context.Background(), 1, nil, catching(t, 1e6), first, stuck(t, 5))
+			require.NoError(t, err)
+			require.Equal(t, []int32{5, int32(task.Timeout)}, marks, "the worker's finally ran before the opener saw Timeout")
+		})
 	})
 
 	t.Run("returns the first task's value even when the deadline expired", func(t *testing.T) {

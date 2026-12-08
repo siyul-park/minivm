@@ -87,6 +87,9 @@ type Interpreter struct {
 	// heap is assigned once by build and never copied.
 	heap   types.Heap
 	source []types.Value
+	// snap is the verified snapshot i was built from: interpreters share it
+	// only when one Pool built them, which Copy requires.
+	snap   *program.Program
 	owners map[types.Value]int
 
 	// enc and dec are the scratch a host value converts through. A conversion
@@ -113,7 +116,31 @@ type Interpreter struct {
 	gas   int64
 
 	tick int
+	// left is the countdown to the next tick that dispatch stopped at, so the
+	// short slices of Resume, Invoke, and Throw share one count and reach the
+	// safepoint a long slice does. Zero means a full interval.
+	left int
 	fuel int64
+
+	// scheduler runs the top-level code of Run as the root continuation. spent
+	// marks a scheduled Run that failed: its top-level code is consumed, so a
+	// later Run is refused until Reset.
+	scheduler Scheduler
+	spent     bool
+	// pool is the Pool that lent the interpreter, nil for one New built.
+	pool *Pool
+}
+
+// Scheduler runs the top-level code of a Run as a continuation, the root. Run
+// owns root, a fresh continuation that takes nothing. It continues root with
+// Resume and Throw, serving the tags its suspensions carry, until root returns,
+// and returns root's returns: the values the top-level code leaves, any
+// number, which the caller owns. It MUST NOT give root to guest code, whose
+// RESUME assumes a continuation returns as many values as its type declares. A
+// Scheduler installed in a Pool runs for every Interpreter of the Pool at
+// once, so it MUST keep the state of one Run inside that call.
+type Scheduler interface {
+	Run(ctx context.Context, i *Interpreter, root types.Boxed) ([]types.Boxed, error)
 }
 
 // Option configures an Interpreter or Pool at construction. Only the With
@@ -147,6 +174,18 @@ type option struct {
 	tick      int
 	fuel      uint64
 	threshold int
+	scheduler Scheduler
+}
+
+// copier copies the values of src that one root reaches into dst. seen maps a
+// copied address of src to the word dst holds for it, so a value shared or
+// cyclic in src is shared or cyclic in dst; todo lists the addresses of src
+// whose copy exists but is not filled yet. An object is linked to its parent
+// as soon as it is made, so one reference to the root owns the whole copy.
+type copier struct {
+	dst, src *Interpreter
+	seen     map[int]types.Boxed
+	todo     []int
 }
 
 // park is the ip a frame waits at while the JIT wakes: past any code.
@@ -227,6 +266,12 @@ func WithTick(val int) Option {
 	return func(o *option) { o.tick = val }
 }
 
+// WithScheduler runs the top-level code under s (Scheduler). Without one, a
+// suspension that reaches the top level is ErrUnhandledTag.
+func WithScheduler(s Scheduler) Option {
+	return func(o *option) { o.scheduler = s }
+}
+
 // WithFuel sets the execution fuel.
 func WithFuel(val uint64) Option {
 	return func(o *option) { o.fuel = val }
@@ -266,35 +311,41 @@ func New(prog *program.Program, opts ...Option) (*Interpreter, error) {
 	return build(snap, opts...)
 }
 
-// Run executes the program until it returns or exits.
-func (i *Interpreter) Run(ctx context.Context) (err error) {
-	i.ctx = ctx
-	i.done = nil
-	if ctx != nil {
-		i.done = ctx.Done()
+// Run executes the program until it returns or exits. With a Scheduler, the
+// first Run after New or Reset hands the top-level code to it as the root
+// continuation and pushes what it returns; the top-level code runs once, so a
+// later Run after a success runs nothing until Reset, and one after a failure
+// is refused with ErrInterpreterBusy.
+func (i *Interpreter) Run(ctx context.Context) error {
+	switch {
+	case i.spent:
+		return ErrInterpreterBusy
+	case i.scheduler == nil || i.ctx != nil || i.fp != 1 || i.fr.ip != 0 || len(i.fr.code) == 0:
+		return i.run(ctx)
 	}
-	if i.attach() != nil {
-		i.spend(dormancy / 32)
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	for {
-
-		caught, err := i.dispatch()
-		if caught {
-			continue
-		}
-		i.ctx = nil
-		i.done = nil
-		i.hosts = 0
-		if i.jit != nil {
-			// A panic out of native code skips the return that releases
-			// the tcache; dispatch recovered it, so return it here.
-			if i.jit.tcache.dirty {
-				i.jit.tcache.flush(i)
-			}
-			i.jit.quiesce()
-		}
+	i.fr.ip = len(i.fr.code)
+	addr, err := i.Alloc(&Continuation{Typ: i.module.Typ})
+	if err != nil {
+		i.spent = true
 		return err
 	}
+	values, err := i.scheduler.Run(ctx, i, types.BoxRef(addr))
+	if err == nil && i.sp+len(values) > len(i.stack) {
+		for _, value := range values {
+			i.heap.Release(value)
+		}
+		err = ErrStackOverflow
+	}
+	if err != nil {
+		i.spent = true
+		return err
+	}
+	copy(i.stack[i.sp:], values)
+	i.sp += len(values)
+	return nil
 }
 
 // Invoke calls fn with params. fn is borrowed; params are taken: a call it
@@ -620,6 +671,39 @@ func (i *Interpreter) RefCount(addr int) (int, error) {
 	return i.heap.Count(addr), nil
 }
 
+// Copy brings v, a value of src, into i's heap and returns it: a container is
+// rebuilt and an immutable or opaque value is shared. The caller owns
+// the result's reference in i and keeps its own reference to v in src. src and
+// i MUST come from one snapshot of a program, as interpreters of one Pool do, and src MAY be
+// i, which makes a copy within one heap. The calling goroutine MUST own both
+// while Copy runs. A value that cannot be copied is ErrTypeMismatch, and then i
+// holds no reference to the partial copy; a cycle the copy had linked stays
+// garbage until the next collection. docs/memory-model.md owns what copies.
+func (i *Interpreter) Copy(src *Interpreter, v types.Boxed) (out types.Boxed, err error) {
+	if v.Kind() != types.KindRef || v.Ref() == 0 {
+		return v, nil
+	}
+	if i.snap != src.snap {
+		return 0, ErrTypeMismatch
+	}
+	c := &copier{dst: i, src: src, seen: map[int]types.Boxed{}}
+	defer func() {
+		if r := recover(); r != nil {
+			out, err = 0, i.cause(r)
+			if root, ok := c.seen[v.Ref()]; ok {
+				i.heap.Release(root)
+			}
+		}
+	}()
+	out = c.word(v)
+	for len(c.todo) > 0 {
+		addr := c.todo[len(c.todo)-1]
+		c.todo = c.todo[:len(c.todo)-1]
+		c.fill(addr)
+	}
+	return out, nil
+}
+
 // HeapLen returns one past the highest heap address the interpreter has
 // allocated, so an embedder can walk live addresses with RefCount or Load.
 // It bounds a scan; it is not a count of live values, because released slots
@@ -628,6 +712,12 @@ func (i *Interpreter) RefCount(addr int) (int, error) {
 // the only way to observe memory pressure before allocation fails.
 func (i *Interpreter) HeapLen() int {
 	return i.heap.Len()
+}
+
+// Pool returns the Pool that lent i, or nil when New built it. A Scheduler
+// that needs more interpreters of the same program borrows them from it.
+func (i *Interpreter) Pool() *Pool {
+	return i.pool
 }
 
 // Heap returns the interpreter's heap, whose unchecked methods are for the
@@ -732,6 +822,8 @@ func (i *Interpreter) Reset() {
 	}
 
 	i.gas = i.fuel
+	i.left = 0
+	i.spent = false
 
 	// Constants reload from the program into the same addresses, so no
 	// mutable constant keeps a ref into the freed dynamic region.
@@ -808,7 +900,9 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 		samples:     samples,
 		types:       prog.Types,
 		tags:        prog.Tags,
+		scheduler:   opt.scheduler,
 		source:      prog.Constants,
+		snap:        prog,
 		globals:     make([]types.Boxed, len(prog.Globals)),
 		globalTypes: prog.Globals,
 		instrs:      make([][]byte, len(prog.Constants)+1),
@@ -975,11 +1069,42 @@ func (i *Interpreter) enter(ctx context.Context, code []func(*Interpreter), oper
 	}()
 
 	*i.fr = frame{addr: synthetic, code: code, bp: base}
-	if err = i.Run(ctx); err != nil {
+	if err = i.run(ctx); err != nil {
 		return nil, err
 	}
 	returns = append([]types.Boxed(nil), i.stack[base:i.sp]...)
 	return returns, nil
+}
+
+// run executes the code of the current frame until it returns or exits.
+func (i *Interpreter) run(ctx context.Context) (err error) {
+	i.ctx = ctx
+	i.done = nil
+	if ctx != nil {
+		i.done = ctx.Done()
+	}
+	if i.attach() != nil {
+		i.spend(dormancy / 32)
+	}
+	for {
+
+		caught, err := i.dispatch()
+		if caught {
+			continue
+		}
+		i.ctx = nil
+		i.done = nil
+		i.hosts = 0
+		if i.jit != nil {
+			// A panic out of native code skips the return that releases
+			// the tcache; dispatch recovered it, so return it here.
+			if i.jit.tcache.dirty {
+				i.jit.tcache.flush(i)
+			}
+			i.jit.quiesce()
+		}
+		return err
+	}
 }
 
 // nest runs code over the operands pushed at base on a synthetic frame above
@@ -1050,13 +1175,22 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 				code = f.code
 			}
 			if f.ip != park {
-				return false, nil
+				if f.addr != 0 || i.fp == 1 {
+					return false, nil
+				}
+				i.complete()
+				f = i.fr
+				code = f.code
+				continue
 			}
 			i.unpark()
 		}
 	}
 
-	tick := i.tick
+	tick := i.left
+	if tick == 0 {
+		tick = i.tick
+	}
 
 	for {
 		for f.ip < len(code) {
@@ -1064,6 +1198,7 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 			if tick == 0 {
 				tick = i.tick
 				if err := i.safepoint(); err != nil {
+					i.left = tick
 					return false, err
 				}
 			}
@@ -1074,12 +1209,27 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 			code = f.code
 		}
 		if f.ip != park {
-			return false, nil
+			if f.addr != 0 || i.fp == 1 {
+				i.left = tick
+				return false, nil
+			}
+			i.complete()
+			f = i.fr
+			code = f.code
+			continue
 		}
 		if i.unpark() {
 			tick = 1
 		}
 	}
+}
+
+// complete ends the module code a Scheduler's root runs, which falls off its
+// end: its results are every value it left after its locals, as native module
+// completion defines them.
+func (i *Interpreter) complete() {
+	i.fr.returns = i.sp - i.fr.bp - len(i.zeros[0])
+	i.retire(true)
 }
 
 // metered reports whether a tick has work beyond cancellation: fuel, a hook,
@@ -1577,8 +1727,142 @@ func (i *Interpreter) contNew() {
 	if ref.Kind() != types.KindRef {
 		panic(ErrTypeMismatch)
 	}
-	c := &Continuation{held: ref.Ref()}
-	switch fn := i.heap.At(ref.Ref()).(type) {
+	i.stack[i.sp-1] = types.BoxRef(i.heap.Add(i.over(ref.Ref())))
+}
+
+// fill copies what the container at addr of src holds into its copy.
+func (c *copier) fill(addr int) {
+	h := &c.dst.heap
+	d := h.At(c.seen[addr].Ref())
+	switch v := c.src.heap.At(addr).(type) {
+	case *types.Array:
+		a := d.(*types.Array)
+		for k := range v.Len() {
+			a.SetIndex(k, c.word(v.Index(k)))
+		}
+	case *types.Struct:
+		s := d.(*types.Struct)
+		for k, f := range v.Typ.Fields {
+			if f.Kind == types.KindRef {
+				s.SetField(k, c.word(types.Boxed(v.Raw(k))))
+			} else {
+				s.SetRaw(k, v.Raw(k))
+			}
+		}
+	case *types.Map:
+		m := d.(*types.Map)
+		v.Range(func(key, value types.Boxed) bool {
+			k := c.word(key)
+			defer func() {
+				if r := recover(); r != nil {
+					c.dst.heap.Release(k)
+					panic(r)
+				}
+			}()
+			m.Store(k, c.word(value))
+			return true
+		})
+	case *types.Closure:
+		cl := d.(*types.Closure)
+		cl.Fn = types.Ref(c.word(types.BoxRef(int(v.Fn))).Ref())
+		for k, u := range v.Upvals {
+			cl.Upvals[k] = c.word(u)
+		}
+	}
+}
+
+// word returns the word dst holds for w, a word of src: a scalar and null
+// are the same word, a reference is a reference to the copy, which the caller
+// now owns.
+func (c *copier) word(w types.Boxed) types.Boxed {
+	if w.Kind() != types.KindRef || w.Ref() == 0 {
+		return w
+	}
+	addr := w.Ref()
+	if d, ok := c.seen[addr]; ok {
+		c.dst.heap.Inc(d.Ref(), 1)
+		return d
+	}
+	if !c.src.heap.Alive(addr) {
+		panic(ErrSegmentationFault)
+	}
+	h := &c.dst.heap
+	var d int
+	switch v := c.src.heap.At(addr).(type) {
+	case types.String, types.I64:
+		d = h.Add(v)
+	case types.TypedArray[bool]:
+		d = h.Add(v.Clone())
+	case types.TypedArray[int8]:
+		d = h.Add(v.Clone())
+	case types.TypedArray[int32]:
+		d = h.Add(v.Clone())
+	case types.TypedArray[int64]:
+		d = h.Add(v.Clone())
+	case types.TypedArray[float32]:
+		d = h.Add(v.Clone())
+	case types.TypedArray[float64]:
+		d = h.Add(v.Clone())
+	case *types.Array:
+		d = h.Add(types.NewArray(h, v.Typ, v.Len()))
+		c.todo = append(c.todo, addr)
+	case *types.Struct:
+		d = h.Add(types.NewStruct(h, v.Typ))
+		c.todo = append(c.todo, addr)
+	case *types.Map:
+		d = h.Add(types.NewMap(h, v.Typ, v.Len()))
+		c.todo = append(c.todo, addr)
+	case *types.Closure:
+		d = h.Add(types.NewClosure(v.Typ, 0, make([]types.Boxed, len(v.Upvals))))
+		c.todo = append(c.todo, addr)
+	case *Continuation:
+		d = c.cont(v)
+	case *types.Error, *HostArray, *HostStruct, *HostMap, types.Traceable, io.Closer:
+		panic(ErrTypeMismatch)
+	default:
+		// An immutable or opaque value is shared as the same Go value: the
+		// slot of dst that holds it, such as the constant of a function, else
+		// a new slot over it.
+		if aliasable(v) && h.Alive(addr) && h.At(addr) == v {
+			h.Inc(addr, 1)
+			d = addr
+		} else if owner := c.dst.owner(v); owner >= 0 {
+			h.Inc(owner, 1)
+			d = owner
+		} else {
+			var err error
+			if d, err = c.dst.Alloc(v); err != nil {
+				panic(err)
+			}
+		}
+	}
+	out := types.BoxRef(d)
+	c.seen[addr] = out
+	return out
+}
+
+// cont returns dst's address of a fresh continuation over a copy of v's
+// callee. A continuation that has run, a walker, and a host body are not
+// copied.
+func (c *copier) cont(v *Continuation) int {
+	if v.state != fresh || v.held == 0 || v.cursor != nil {
+		panic(ErrTypeMismatch)
+	}
+	callee := c.word(types.BoxRef(v.held))
+	defer func() {
+		if r := recover(); r != nil {
+			c.dst.heap.Release(callee)
+			panic(r)
+		}
+	}()
+	return c.dst.heap.Add(c.dst.over(callee.Ref()))
+}
+
+// over returns the fresh continuation over the callee at addr, which takes
+// the callee's reference. A host callee becomes a body that runs it once.
+func (i *Interpreter) over(addr int) *Continuation {
+	c := &Continuation{held: addr}
+	switch fn := i.heap.At(addr).(type) {
 	case *types.Function:
 		c.Typ = fn.Typ
 	case *types.Closure:
@@ -1593,7 +1877,7 @@ func (i *Interpreter) contNew() {
 	default:
 		panic(ErrTypeMismatch)
 	}
-	i.stack[i.sp-1] = types.BoxRef(i.heap.Add(c))
+	return c
 }
 
 // iter replaces the container on top of the stack with a walker over it, a
@@ -1786,11 +2070,18 @@ func (i *Interpreter) start(c *Continuation, cl *clause, addr, base, n, width in
 	case base+n+locals > len(i.stack):
 		panic(ErrStackOverflow)
 	}
-	copy(i.stack[base+n:base+n+locals], i.zeros[code])
+	if code == 0 {
+		// The module body Run hands a Scheduler takes over the module frame's
+		// locals, host-set ones included, and leaves zeros in their place.
+		copy(i.stack[base+n:base+n+locals], i.stack[:locals])
+		copy(i.stack[:locals], i.zeros[0])
+	} else {
+		copy(i.stack[base+n:base+n+locals], i.zeros[code])
+	}
 	i.prompts = append(i.prompts, prompt{fp: i.fp, sp: base, cont: addr, clause: cl})
 	i.fr.ip += width
 	f := &i.frames[i.fp]
-	*f = frame{addr: code, returns: len(c.Typ.Returns), code: i.code[code], upvals: upvals, ref: c.held, release: true, bp: base}
+	*f = frame{addr: code, returns: len(c.Typ.Returns), code: i.code[code], upvals: upvals, ref: c.held, release: c.held != 0, bp: base}
 	c.state, c.held = running, 0
 	i.sp = base + n + locals
 	i.fp++

@@ -60,6 +60,18 @@ func TestSpawn(t *testing.T) {
 		require.Equal(t, []int32{int32(task.Cancelled)}, marks, "the future failed as cancelled and the task never ran")
 	})
 
+	t.Run("refuses a continuation that does not return one value", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			catchCode(b, func() { spawn(b, cChild); b.Emit(instr.DROP) })
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		none := bare(t, func(b *instr.Builder) { b.Emit(instr.RETURN) })
+
+		_, marks, err := play(t, context.Background(), nil, root, none)
+		require.NoError(t, err)
+		require.Equal(t, []int32{int32(interp.ErrorCode(interp.ErrTypeMismatch))}, marks)
+	})
+
 	t.Run("needs a runtime", func(t *testing.T) {
 		child := fn(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN) })
 		prog := program.New([]instr.Instruction{
@@ -111,6 +123,46 @@ func TestCancel(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, types.I32(0), got)
 		require.Equal(t, []int32{7, int32(task.Cancelled)}, marks, "the finally ran, then the awaiter saw Cancelled")
+	})
+
+	t.Run("cancels a submitted task in its worker and runs its finally there", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild).Emit(instr.CLOSURE_NEW).Emit(instr.CONT_NEW).Emit(instr.CONST_GET, cSubmit).Emit(instr.CALL)
+			b.Emit(instr.GLOBAL_SET, 0)
+			sleep(b, 0)
+			b.Emit(instr.GLOBAL_GET, 0).Emit(instr.CONST_GET, cCancel).Emit(instr.CALL)
+			catchCode(b, func() { b.Emit(instr.GLOBAL_GET, 0).Emit(instr.SUSPEND, tAwait).Emit(instr.DROP) })
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		got, marks, err := work(t, context.Background(), 1, nil, root, stuck(t, 7))
+		require.NoError(t, err)
+		require.Equal(t, types.I32(0), got)
+		require.Equal(t, []int32{7, int32(task.Cancelled)}, marks, "the worker's finally ran, then the awaiter saw Cancelled")
+	})
+
+	t.Run("does not start a submitted task that is still queued", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			for child := cChild; child < cChild+2; child++ {
+				b.Emit(instr.CONST_GET, uint64(child)).Emit(instr.CLOSURE_NEW).Emit(instr.CONT_NEW).Emit(instr.CONST_GET, cSubmit).Emit(instr.CALL)
+				b.Emit(instr.GLOBAL_SET, uint64(child-cChild))
+			}
+			for _, g := range []uint64{1, 0} {
+				b.Emit(instr.GLOBAL_GET, g).Emit(instr.CONST_GET, cCancel).Emit(instr.CALL)
+			}
+			for _, g := range []uint64{0, 1} {
+				catchCode(b, func() { b.Emit(instr.GLOBAL_GET, g).Emit(instr.SUSPEND, tAwait).Emit(instr.DROP) })
+			}
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		queued := fn(t, func(b *instr.Builder) {
+			mark(b, 9)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		_, marks, err := work(t, context.Background(), 1, nil, root, stuck(t, 7), queued)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []int32{7, int32(task.Cancelled), int32(task.Cancelled)}, marks, "the queued task never ran")
 	})
 
 	t.Run("cancels again at every wait after a catch", func(t *testing.T) {
@@ -219,7 +271,7 @@ func TestProgram(t *testing.T) {
 		require.NoError(t, err)
 
 		// app declares what it imports: constant 1 is task.spawn, tag 0 is task.await.
-		app := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW)},
+		app := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 			program.WithTags(&types.Tag{Name: "await", Type: task.Await.Type}),
 			program.WithConstants(
 				types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).Append(
@@ -234,11 +286,11 @@ func TestProgram(t *testing.T) {
 		}
 		linked, err := program.Link(task.Program(), app)
 		require.NoError(t, err)
-		pool, err := interp.NewPool(linked, 1)
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, pool.Close()) })
+		vm := interp.MustNew(linked, interp.WithScheduler(task.New()))
+		t.Cleanup(func() { require.NoError(t, vm.Close()) })
 
-		got, err := task.New(pool).Run(context.Background())
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Pop()
 		require.NoError(t, err)
 		require.Equal(t, direct, got)
 		require.Equal(t, types.I32(7), got)
@@ -249,6 +301,6 @@ func TestProgram(t *testing.T) {
 		for _, sym := range task.Program().Exports {
 			names = append(names, sym.Name)
 		}
-		require.ElementsMatch(t, []string{"task.spawn", "task.cancel", "task.channel", "task.close", "task.await", "task.sleep", "task.scope", "task.send", "task.recv"}, names)
+		require.ElementsMatch(t, []string{"task.spawn", "task.cancel", "task.submit", "task.channel", "task.close", "task.await", "task.sleep", "task.scope", "task.send", "task.recv"}, names)
 	})
 }

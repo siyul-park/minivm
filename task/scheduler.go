@@ -5,6 +5,8 @@ package task
 import (
 	"container/heap"
 	"context"
+	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -12,10 +14,13 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// Runtime runs a program's root task and every task it spawns on one
-// Interpreter of a Pool.
-type Runtime struct {
-	pool *interp.Pool
+// Option configures the scheduler New returns.
+type Option func(*scheduler)
+
+// scheduler is the interp.Scheduler New returns: the options every Run shares.
+// Each Run keeps its own state in a sched.
+type scheduler struct {
+	workers int
 }
 
 // sched is the state of one Run, owned by the goroutine that runs it.
@@ -37,6 +42,19 @@ type sched struct {
 	fault error
 	// alarm is the timer idle waits on, reset for each wait.
 	alarm *time.Timer
+	// pool, limit, workers, spare, and queue are the owner's worker isolates:
+	// the pool they come from, how many may run at once, every one borrowed, the
+	// borrowed ones that are idle, and the submitted tasks that wait for one. A
+	// worker's own scheduler has a limit of zero.
+	pool    *interp.Pool
+	limit   int
+	workers []*interp.Interpreter
+	spare   []*interp.Interpreter
+	queue   []*task
+	// quit is closed when the owner cancels the submitted task this worker's
+	// scheduler runs; the loop then cancels its root scope once. It is nil for
+	// the owner's scheduler.
+	quit <-chan struct{}
 	// stuck reports that a deadlock was already broken once.
 	stuck bool
 }
@@ -54,26 +72,54 @@ type wake struct {
 // key is the context key under which a Run reaches its scheduler.
 type key struct{}
 
-// New returns a runtime that runs each Run on an Interpreter of p.
-func New(p *interp.Pool) *Runtime {
-	return &Runtime{pool: p}
+// ErrWorkers is the error of a Run whose Interpreter no Pool lent, or whose
+// Pool lends fewer Interpreters than its workers and the root need.
+var ErrWorkers = errors.New("task: pool smaller than workers")
+
+// New returns a Scheduler that runs the top-level code as the root task of the
+// root scope, and every task it starts, with opts. It returns the root scope's
+// first error, else the values the root task returns, or its exception. The
+// top-level code is the root task, so it can spawn and await. Canceling the
+// context of Run aborts the guest without running its finally bodies and
+// returns ctx.Err().
+func New(opts ...Option) interp.Scheduler {
+	x := &scheduler{}
+	for _, opt := range opts {
+		opt(x)
+	}
+	return x
 }
 
-// Run runs the program's top-level code, which leaves the root task's
-// cont[func() -> any], then every task until the root scope is empty. It
-// returns the root scope's first error, else the root task's result, detached
-// as Interpreter.Pop detaches, or its exception. The top-level code runs
-// without a scheduler. Canceling ctx aborts the guest
-// without running its finally bodies and returns ctx.Err().
-func (r *Runtime) Run(ctx context.Context) (types.Value, error) {
-	vm, err := r.pool.Get(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer r.pool.Put(vm)
+// WithWorkers lets up to n submitted tasks run at once, each in an isolate of
+// its own on a goroutine of its own, borrowed from the Pool that lent the
+// Interpreter. Without it, or with n <= 0, task.submit is
+// interp.ErrUnhandledTag.
+func WithWorkers(n int) Option {
+	return func(x *scheduler) { x.workers = max(0, n) }
+}
 
-	base, halt := context.WithCancel(ctx)
-	s := &sched{vm: vm, base: base, inbox: make(chan completion), root: newScope()}
+// Run runs root as the root task of a Run of vm until the root scope is empty.
+func (x *scheduler) Run(ctx context.Context, vm *interp.Interpreter, root types.Boxed) ([]types.Boxed, error) {
+	pool := vm.Pool()
+	if x.workers > 0 && (pool == nil || x.workers >= pool.Size()) {
+		vm.Heap().Release(root)
+		return nil, ErrWorkers
+	}
+	s := &sched{vm: vm, base: ctx, inbox: make(chan completion), root: newScope(), pool: pool, limit: x.workers}
+	defer func() {
+		for _, w := range s.workers {
+			pool.Put(w)
+		}
+	}()
+	return s.run(root)
+}
+
+// run runs root as the root task of s's root scope until the scope is empty or
+// the Run faults, then stops and joins everything the Run started, and returns
+// the result. s.base is the context the Run is under; run ends it.
+func (s *sched) run(root types.Boxed) ([]types.Boxed, error) {
+	base, halt := context.WithCancel(s.base)
+	s.base = base
 	defer func() {
 		halt()
 		if s.alarm != nil {
@@ -81,45 +127,17 @@ func (r *Runtime) Run(ctx context.Context) (types.Value, error) {
 		}
 		s.wg.Wait()
 	}()
-	if err := vm.Run(base); err != nil {
-		return nil, err
-	}
-	root, err := s.start()
-	if err != nil {
-		return nil, err
-	}
-	s.ctx = context.WithValue(base, key{}, s)
+	t := &task{cont: root, scope: s.root}
+	s.root.add(t)
+	s.drive(t)
+	return s.result()
+}
+
+// drive runs the scheduler over root until its scope is empty or it faults.
+func (s *sched) drive(root *task) {
+	s.ctx = context.WithValue(s.base, key{}, s)
 	s.ready = append(s.ready, wake{task: root})
 	s.loop()
-	return s.outcome()
-}
-
-// of returns the scheduler of the Run that i executes, or nil outside one.
-func of(i *interp.Interpreter) *sched {
-	ctx := i.Context()
-	if ctx == nil {
-		return nil
-	}
-	s, _ := ctx.Value(key{}).(*sched)
-	return s
-}
-
-// start pops the continuation the top-level code left, checks it takes nothing
-// and returns one value, and makes it the root scope's first task.
-func (s *sched) start() (*task, error) {
-	cont, err := s.vm.PopBoxed()
-	if err != nil {
-		return nil, interp.ErrTypeMismatch
-	}
-	if cont.Kind() == types.KindRef && s.vm.Heap().Alive(cont.Ref()) {
-		if c, ok := s.vm.Heap().At(cont.Ref()).(*interp.Continuation); ok && len(c.Typ.Params) == 0 && len(c.Typ.Returns) == 1 {
-			t := &task{cont: cont, scope: s.root}
-			s.root.add(t)
-			return t, nil
-		}
-	}
-	s.vm.Heap().Release(cont)
-	return nil, interp.ErrTypeMismatch
 }
 
 // loop runs ready tasks, wakes due sleepers, and waits for the next timer until
@@ -130,15 +148,23 @@ func (s *sched) loop() {
 			s.fault = err
 			break
 		}
+		select {
+		case <-s.quit:
+			s.quit = nil
+			s.root.cancel(s)
+		default:
+		}
 		s.fire()
 		s.drain()
-		if len(s.ready) > 0 {
+		switch {
+		case len(s.ready) > 0:
 			w := s.ready[0]
 			s.ready = s.ready[1:]
 			s.step(w)
-			continue
+		case s.root.tasks.Len() > 0:
+			// A completion drain took may have ended the last task.
+			s.idle()
 		}
-		s.idle()
 	}
 }
 
@@ -195,6 +221,9 @@ func (s *sched) idle() {
 	case c := <-inbox:
 		s.complete(c)
 	case <-due:
+	case <-s.quit:
+		s.quit = nil
+		s.root.cancel(s)
 	case <-s.ctx.Done():
 		s.fault = s.ctx.Err()
 	}
@@ -215,6 +244,10 @@ func (s *sched) drain() {
 // complete settles the future of a Blocking function that has returned.
 func (s *sched) complete(c completion) {
 	s.outstanding--
+	if c.vm != nil {
+		s.land(c)
+		return
+	}
 	f := c.future
 	f.out, f.err, f.done = c.out, c.err, true
 	f.value = types.BoxedNull
@@ -240,7 +273,7 @@ func (s *sched) step(w wake) {
 			s.fail(t, err)
 			return
 		case tag == nil:
-			s.finish(t, values[0])
+			s.finish(t, values)
 			return
 		}
 		n := len(tag.Type.Params)
@@ -269,14 +302,14 @@ func (s *sched) step(w wake) {
 	}
 }
 
-// finish ends t with its return value: it settles t's future, else it is the
-// scope's first task and the value is the scope's result.
-func (s *sched) finish(t *task, value types.Boxed) {
+// finish ends t with its returns: it settles t's future with the one value, else
+// it is the scope's first task and the values are the scope's result.
+func (s *sched) finish(t *task, values []types.Boxed) {
 	if f := t.fut; f != nil {
-		f.done, f.value = true, value
+		f.done, f.value = true, values[0]
 		f.settle(s)
 	} else {
-		t.scope.result, t.scope.returned = value, true
+		t.scope.result, t.scope.returned = values, true
 	}
 	s.exit(t)
 }
@@ -305,6 +338,10 @@ func (s *sched) fail(t *task, err error) {
 // cancel marks t cancelled and, when it waits, wakes it with Cancelled.
 func (s *sched) cancel(t *task) {
 	t.cancelled = true
+	if t.stop != nil {
+		t.stop()
+		return
+	}
 	if sc := t.wait.join; sc != nil {
 		sc.cancel(s)
 		return
@@ -342,6 +379,9 @@ func (s *sched) unpark(t *task) {
 	if w.timer != nil {
 		heap.Remove(&s.timers, w.timer.index)
 	}
+	if w.worker {
+		s.queue = slices.DeleteFunc(s.queue, func(q *task) bool { return q == t })
+	}
 }
 
 // exit removes the ended task t from its scope and releases its future.
@@ -363,14 +403,15 @@ func (s *sched) join(sc *scope) {
 	}
 	t := sc.opener
 	t.wait = wait{}
-	w, ok := wake{task: t, args: [2]types.Boxed{sc.result}, n: 1}, true
+	w, ok := wake{task: t}, true
 	switch {
 	case sc.err != nil:
-		if sc.returned {
-			s.vm.Heap().Release(sc.result)
+		for _, value := range sc.result {
+			s.vm.Heap().Release(value)
 		}
 		w, ok = s.raise(t, sc.err)
 	case sc.returned:
+		w.args[0], w.n = sc.result[0], 1
 	case sc.expired:
 		w, ok = s.raise(t, failure(Timeout))
 	default:
@@ -400,18 +441,27 @@ func (s *sched) i64(value types.Boxed) int64 {
 	return int64(wide)
 }
 
-// outcome is what Run returns once the loop ends.
-func (s *sched) outcome() (types.Value, error) {
+// result is the values the root task returned, which the caller owns, or the
+// error that ended the loop: a fault, the root scope's first error, or the
+// root's exception.
+func (s *sched) result() ([]types.Boxed, error) {
 	switch {
 	case s.fault != nil:
 		return nil, s.fault
 	case s.root.err != nil:
 		return nil, s.root.err
 	case s.root.returned:
-		if err := s.vm.Push(s.root.result); err != nil {
-			return nil, err
-		}
-		return s.vm.Pop()
+		return s.root.result, nil
 	}
 	return nil, s.root.exc
+}
+
+// of returns the scheduler of the Run that i executes, or nil outside one.
+func of(i *interp.Interpreter) *sched {
+	ctx := i.Context()
+	if ctx == nil {
+		return nil
+	}
+	s, _ := ctx.Value(key{}).(*sched)
+	return s
 }

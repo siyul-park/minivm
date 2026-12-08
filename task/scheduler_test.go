@@ -2,6 +2,7 @@ package task_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ const (
 	cCancel
 	cChannel
 	cClose
+	cSubmit
 	cChild // the first function after the root
 )
 
@@ -109,45 +111,64 @@ func catchCode(b *instr.Builder, body func()) {
 }
 
 func TestNew(t *testing.T) {
-	pool, err := interp.NewPool(program.New(nil), 1)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, pool.Close()) })
-
-	require.NotNil(t, task.New(pool))
-}
-
-func TestRuntime_Run(t *testing.T) {
 	any := types.TypeAny()
 	root := &types.FunctionType{Returns: []types.Type{any}}
-	// runtime is a runtime over a program whose top level leaves the cont of constant 0.
-	runtime := func(t *testing.T, opts ...func(*program.Program)) *task.Runtime {
+	// scheduled is an interpreter of a program with the given top level and
+	// constants that runs it under the task scheduler.
+	scheduled := func(t *testing.T, code []instr.Instruction, opts ...func(*program.Program)) *interp.Interpreter {
 		t.Helper()
-		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW)}, opts...)
-		pool, err := interp.NewPool(prog, 1)
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, pool.Close()) })
-		return task.New(pool)
+		vm := interp.MustNew(program.New(code, append([]func(*program.Program){program.WithTags(task.Await, task.Sleep, task.Scope, task.Send, task.Recv)}, opts...)...), interp.WithScheduler(task.New()))
+		t.Cleanup(func() { require.NoError(t, vm.Close()) })
+		return vm
 	}
+	call := []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}
 
-	t.Run("returns the result of the root continuation", func(t *testing.T) {
+	t.Run("returns the scheduler that runs the top level", func(t *testing.T) {
+		require.NotNil(t, task.New())
+	})
+
+	t.Run("leaves the value the root returns", func(t *testing.T) {
 		fn := types.NewFunctionBuilder(root).Emit(instr.I32_CONST, 42).Emit(instr.RETURN).MustBuild()
+		vm := scheduled(t, call, program.WithConstants(fn))
 
-		got, err := runtime(t, program.WithConstants(fn)).Run(context.Background())
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Pop()
 		require.NoError(t, err)
 		require.Equal(t, types.I32(42), got)
 	})
 
-	t.Run("rejects a top level that leaves no continuation", func(t *testing.T) {
-		for name, prog := range map[string]*program.Program{
-			"nothing": program.New(nil),
-			"a value": program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1)}),
-		} {
-			pool, err := interp.NewPool(prog, 1)
-			require.NoError(t, err, name)
-			t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	t.Run("lets the top level spawn and await a task", func(t *testing.T) {
+		child := types.NewFunctionBuilder(root).Emit(instr.I32_CONST, 7).Emit(instr.RETURN).MustBuild()
+		vm := scheduled(t, []instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+			instr.MustNew(instr.SUSPEND, 0),
+		}, program.WithConstants(child, task.Spawn))
 
-			_, err = task.New(pool).Run(context.Background())
-			require.ErrorIs(t, err, interp.ErrTypeMismatch, name)
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(7), got)
+	})
+
+	t.Run("leaves as many values as the top level does, in order", func(t *testing.T) {
+		for _, code := range [][]instr.Instruction{
+			nil,
+			{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2)},
+		} {
+			plain := interp.MustNew(program.New(code))
+			t.Cleanup(func() { require.NoError(t, plain.Close()) })
+			require.NoError(t, plain.Run(context.Background()))
+			vm := scheduled(t, code)
+			require.NoError(t, vm.Run(context.Background()))
+
+			require.Equal(t, plain.Len(), vm.Len())
+			for range plain.Len() {
+				want, err := plain.Pop()
+				require.NoError(t, err)
+				got, err := vm.Pop()
+				require.NoError(t, err)
+				require.Equal(t, want, got)
+			}
 		}
 	})
 
@@ -155,9 +176,9 @@ func TestRuntime_Run(t *testing.T) {
 		const code = types.ErrorCode(7)
 		fn := types.NewFunctionBuilder(root).
 			Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, uint64(code)).Emit(instr.ERROR_NEW).Emit(instr.THROW).MustBuild()
+		vm := scheduled(t, call, program.WithConstants(fn))
 
-		_, err := runtime(t, program.WithConstants(fn)).Run(context.Background())
-		require.Equal(t, code, interp.ErrorCode(err))
+		require.Equal(t, code, interp.ErrorCode(vm.Run(context.Background())))
 	})
 
 	t.Run("throws a tag no task owns at the root and runs its finally", func(t *testing.T) {
@@ -170,15 +191,15 @@ func TestRuntime_Run(t *testing.T) {
 		tag := &types.Tag{Name: "own", Type: &types.FunctionType{}}
 		b := instr.NewBuilder()
 		from, to, catch := b.Label(), b.Label(), b.Label()
-		b.Bind(from).Emit(instr.SUSPEND, 0).Bind(to).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		b.Bind(from).Emit(instr.SUSPEND, 5).Bind(to).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
 		b.Bind(catch).Emit(instr.I32_CONST, 1).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.THROW)
 		b.Try(from, to, catch, 0)
 		code, err := b.Assemble()
 		require.NoError(t, err)
 		fn := &types.Function{Typ: root, Code: instr.Marshal(code), Handlers: b.Handlers()}
+		vm := scheduled(t, call, program.WithTags(task.Await, task.Sleep, task.Scope, task.Send, task.Recv, tag), program.WithConstants(fn, mark))
 
-		_, err = runtime(t, program.WithTags(tag), program.WithConstants(fn, mark)).Run(context.Background())
-		require.ErrorIs(t, err, interp.ErrUnhandledTag)
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrUnhandledTag)
 		require.Equal(t, []int32{1}, marks)
 	})
 
@@ -195,9 +216,9 @@ func TestRuntime_Run(t *testing.T) {
 		code, err := b.Assemble()
 		require.NoError(t, err)
 		fn := &types.Function{Typ: root, Code: instr.Marshal(code)}
+		vm := scheduled(t, call, program.WithConstants(fn, stop))
 
-		_, err = runtime(t, program.WithConstants(fn, stop)).Run(ctx)
-		require.ErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, vm.Run(ctx), context.Canceled)
 	})
 
 	t.Run("stops tasks that keep yielding when the context ends", func(t *testing.T) {
@@ -214,7 +235,7 @@ func TestRuntime_Run(t *testing.T) {
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 	})
 
-	t.Run("returns a struct that a later Run does not reuse", func(t *testing.T) {
+	t.Run("leaves a struct that a later Run does not reuse", func(t *testing.T) {
 		record := types.NewStructType(types.NewStructField(types.TypeI32()))
 		count := int32(0)
 		next := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
@@ -225,16 +246,17 @@ func TestRuntime_Run(t *testing.T) {
 			})
 		fn := types.NewFunctionBuilder(root).Append(
 			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.STRUCT_NEW, 0), instr.MustNew(instr.RETURN)).MustBuild()
-		rt := runtime(t, program.WithTypes(record), program.WithConstants(fn, next))
+		vm := scheduled(t, call, program.WithTypes(record), program.WithConstants(fn, next))
 
-		first, err := rt.Run(context.Background())
+		require.NoError(t, vm.Run(context.Background()))
+		first, err := vm.Pop()
 		require.NoError(t, err)
-		_, err = rt.Run(context.Background())
-		require.NoError(t, err)
+		vm.Reset()
+		require.NoError(t, vm.Run(context.Background()))
 		require.Equal(t, types.BoxI32(1), first.(*types.Struct).Field(0))
 	})
 
-	t.Run("gives the top level no scheduler", func(t *testing.T) {
+	t.Run("gives the top level a scheduler for spawn and a blocking function", func(t *testing.T) {
 		child := types.NewFunctionBuilder(root).Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RETURN)).MustBuild()
 		called := false
 		blocked, err := task.Blocking(&types.FunctionType{}, func(context.Context, []types.Value) ([]types.Value, error) {
@@ -243,25 +265,90 @@ func TestRuntime_Run(t *testing.T) {
 		})
 		require.NoError(t, err)
 		b := instr.NewBuilder()
-		b.Emit(instr.CONST_GET, 2).Emit(instr.CALL).Resume(nil).Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
+		b.Emit(instr.CONST_GET, 2).Emit(instr.CALL).Resume(nil)
 		code, err := b.Assemble()
 		require.NoError(t, err)
-		for name, prog := range map[string]*program.Program{
-			"spawn": program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
-				instr.MustNew(instr.DROP), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW),
-			}, program.WithConstants(child, task.Spawn, blocked)),
-			"blocking": program.New(code, program.WithConstants(child, task.Spawn, blocked)),
-		} {
-			pool, err := interp.NewPool(prog, 1)
-			require.NoError(t, err, name)
-			t.Cleanup(func() { require.NoError(t, pool.Close()) })
+		vm := scheduled(t, code, program.WithConstants(child, task.Spawn, blocked))
 
-			_, err = task.New(pool).Run(context.Background())
-			require.ErrorIs(t, err, interp.ErrUnhandledTag, name)
-			require.False(t, called, name)
+		require.NoError(t, vm.Run(context.Background()))
+		require.True(t, called)
+	})
+
+	t.Run("refuses a task call outside a scheduler", func(t *testing.T) {
+		child := types.NewFunctionBuilder(root).Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RETURN)).MustBuild()
+		vm := interp.MustNew(program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+		}, program.WithConstants(child, task.Spawn)))
+		t.Cleanup(func() { require.NoError(t, vm.Close()) })
+
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrUnhandledTag)
+	})
+}
+
+func TestWithWorkers(t *testing.T) {
+	root := &types.FunctionType{Returns: []types.Type{types.TypeAny()}}
+	// program records a call before it runs the root, which returns 1.
+	prog := func(calls *int) *program.Program {
+		record := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) error {
+			*calls++
+			return nil
+		})
+		fn := types.NewFunctionBuilder(root).Emit(instr.I32_CONST, 1).Emit(instr.RETURN).MustBuild()
+		return program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
+		}, program.WithConstants(fn, record))
+	}
+	// run runs the program on an interpreter of a pool of the given size.
+	run := func(t *testing.T, size int, opts ...task.Option) (int, error) {
+		t.Helper()
+		calls := 0
+		pool, err := interp.NewPool(prog(&calls), size, interp.WithScheduler(task.New(opts...)))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, pool.Close()) })
+		vm, err := pool.Get(context.Background())
+		require.NoError(t, err)
+		defer pool.Put(vm)
+		return calls, vm.Run(context.Background())
+	}
+
+	t.Run("rejects workers the pool cannot lend before the top level runs", func(t *testing.T) {
+		for _, size := range []int{1, 2} {
+			calls, err := run(t, size, task.WithWorkers(2))
+			require.ErrorIs(t, err, task.ErrWorkers)
+			require.Zero(t, calls)
 		}
 	})
+
+	t.Run("rejects workers for an interpreter no pool lent", func(t *testing.T) {
+		calls := 0
+		vm := interp.MustNew(prog(&calls), interp.WithScheduler(task.New(task.WithWorkers(1))))
+		t.Cleanup(func() { require.NoError(t, vm.Close()) })
+
+		require.ErrorIs(t, vm.Run(context.Background()), task.ErrWorkers)
+		require.Zero(t, calls)
+	})
+
+	t.Run("accepts workers and a root that fit the pool", func(t *testing.T) {
+		calls, err := run(t, 3, task.WithWorkers(2))
+		require.NoError(t, err)
+		require.Equal(t, 1, calls)
+	})
+
+	t.Run("ignores a count that is not positive", func(t *testing.T) {
+		for _, n := range []int{0, -1} {
+			_, err := run(t, 1, task.WithWorkers(n))
+			require.NoError(t, err)
+		}
+	})
+}
+
+// bare assembles a func() with no result from emit.
+func bare(t *testing.T, emit func(b *instr.Builder)) *types.Function {
+	t.Helper()
+	f := fn(t, emit)
+	f.Typ = &types.FunctionType{}
+	return f
 }
 
 // fn assembles a func() -> any from emit; locals are its local slots.
@@ -276,27 +363,46 @@ func fn(t *testing.T, emit func(b *instr.Builder), locals ...types.Type) *types.
 
 // play runs fns[0] as the root task of a program whose constants are the root,
 // a host function recording its i32 argument, task.Spawn, task.Cancel,
-// task.Channel, task.Close, and the rest of fns, which may be host functions; whose tags are task.Await,
-// task.Sleep, task.Scope, task.Send, and task.Recv; and whose globals are four
-// any slots, the last a scratch slot for boxed. It returns the root's result
-// and the recorded values.
+// task.Channel, task.Close, task.Submit, and the rest of fns, which may be host
+// functions; whose tags are task.Await, task.Sleep, task.Scope, task.Send, and
+// task.Recv; and whose globals are four any slots, the last a scratch slot for
+// boxed. It returns the root's result and the recorded values.
 func play(t *testing.T, ctx context.Context, opts []interp.Option, fns ...types.Value) (types.Value, []int32, error) {
 	t.Helper()
+	return work(t, ctx, 0, opts, fns...)
+}
+
+// work is play on a pool that lends the root and the given number of workers,
+// which a scheduler of that many may run at once. The recorder is safe for the
+// workers' goroutines.
+func work(t *testing.T, ctx context.Context, workers int, opts []interp.Option, fns ...types.Value) (types.Value, []int32, error) {
+	t.Helper()
+	var mu sync.Mutex
 	var marks []int32
 	record := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}},
 		func(_ *interp.Interpreter, params, _ []types.Boxed) error {
+			mu.Lock()
+			defer mu.Unlock()
 			marks = append(marks, params[0].I32())
 			return nil
 		})
-	consts := []types.Value{fns[0], record, task.Spawn, task.Cancel, task.Channel, task.Close}
+	consts := []types.Value{fns[0], record, task.Spawn, task.Cancel, task.Channel, task.Close, task.Submit}
 	for _, f := range fns[1:] {
 		consts = append(consts, f)
 	}
-	prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, cRoot), instr.MustNew(instr.CONT_NEW)},
+	prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, cRoot), instr.MustNew(instr.CALL)},
 		program.WithTags(task.Await, task.Sleep, task.Scope, task.Send, task.Recv), program.WithConstants(consts...), program.WithGlobals(types.TypeAny(), types.TypeAny(), types.TypeAny(), types.TypeAny()))
-	pool, err := interp.NewPool(prog, 1, opts...)
+	pool, err := interp.NewPool(prog, workers+1, append(opts, interp.WithScheduler(task.New(task.WithWorkers(workers))))...)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, pool.Close()) })
-	value, err := task.New(pool).Run(ctx)
+	vm, err := pool.Get(ctx)
+	require.NoError(t, err)
+	defer pool.Put(vm)
+	var value types.Value
+	if err = vm.Run(ctx); err == nil {
+		value, err = vm.Pop()
+	}
+	mu.Lock()
+	defer mu.Unlock()
 	return value, marks, err
 }

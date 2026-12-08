@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -23,6 +25,7 @@ import (
 	"github.com/siyul-park/minivm/prof"
 	"github.com/siyul-park/minivm/program"
 	"github.com/siyul-park/minivm/types"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -32,6 +35,48 @@ type trackedValue struct {
 	refs   []types.Ref
 	closed int
 }
+
+// askScheduler is a Scheduler that answers every suspension of the root with
+// reply. With code set it throws an error of that code instead of resuming at
+// step at; with fail set it returns that error at the first suspension, root
+// unfinished.
+type askScheduler struct {
+	reply int32
+	code  types.ErrorCode
+	at    int
+	fail  error
+}
+
+// sliceScheduler is a Scheduler that resumes the root in at most slices short
+// slices, answering every suspension with 0, and then stops with stop.
+type sliceScheduler struct {
+	slices int
+	stop   error
+}
+
+// meetScheduler is an askScheduler whose every Run waits until two Runs have
+// entered, and fails when they do not within a bound.
+type meetScheduler struct {
+	askScheduler
+	entered atomic.Int32
+	both    chan struct{}
+}
+
+// countScheduler is a Scheduler that counts its Runs, keeps the context of the
+// last, and resumes the root once.
+type countScheduler struct {
+	runs int
+	ctx  context.Context
+}
+
+// plainValue is an opaque host value: it holds no reference and has no Close.
+type plainValue struct{ n int }
+
+// traceOnly is a host value that reports references but has no Close.
+type traceOnly struct{ n int }
+
+// blob is an opaque host value that is not comparable.
+type blob []byte
 
 // panicCloser is a host value whose Close panics.
 type panicCloser struct{ trackedValue }
@@ -2605,6 +2650,84 @@ var runTests = []struct {
 	},
 }
 
+func (v *traceOnly) Kind() types.Kind { return types.KindRef }
+
+func (v *traceOnly) Type() types.Type { return types.TypeAny() }
+
+func (v *traceOnly) String() string { return "traceOnly" }
+
+func (v *traceOnly) Refs(dst []types.Ref) []types.Ref { return dst }
+
+func (s *askScheduler) Run(ctx context.Context, i *interp.Interpreter, root types.Boxed) ([]types.Boxed, error) {
+	cont, args := root, []types.Boxed(nil)
+	for step := 0; ; step++ {
+		var values []types.Boxed
+		var tag *types.Tag
+		var err error
+		if s.code != 0 && step == s.at {
+			addr, aerr := i.Alloc(types.NewError(s.code, "thrown", types.BoxedNull))
+			if aerr != nil {
+				return nil, aerr
+			}
+			values, tag, err = i.Throw(ctx, cont, types.BoxRef(addr))
+		} else {
+			values, tag, err = i.Resume(ctx, cont, args...)
+		}
+		if err != nil || tag == nil {
+			return values, err
+		}
+		if s.fail != nil {
+			return nil, s.fail
+		}
+		cont = values[len(tag.Type.Params)]
+		args = []types.Boxed{types.BoxI32(s.reply)}
+	}
+}
+
+func (s *sliceScheduler) Run(ctx context.Context, i *interp.Interpreter, root types.Boxed) ([]types.Boxed, error) {
+	cont, args := root, []types.Boxed(nil)
+	for range s.slices {
+		values, tag, err := i.Resume(ctx, cont, args...)
+		if err != nil || tag == nil {
+			return values, err
+		}
+		cont = values[len(tag.Type.Params)]
+		args = []types.Boxed{types.BoxI32(0)}
+	}
+	return nil, s.stop
+}
+
+func (s *meetScheduler) Run(ctx context.Context, i *interp.Interpreter, root types.Boxed) ([]types.Boxed, error) {
+	if s.entered.Add(1) == 2 {
+		close(s.both)
+	}
+	select {
+	case <-s.both:
+	case <-time.After(5 * time.Second):
+		return nil, errors.New("the scheduler calls did not overlap")
+	}
+	return s.askScheduler.Run(ctx, i, root)
+}
+
+func (s *countScheduler) Run(ctx context.Context, i *interp.Interpreter, root types.Boxed) ([]types.Boxed, error) {
+	s.runs++
+	s.ctx = ctx
+	values, _, err := i.Resume(ctx, root)
+	return values, err
+}
+
+func (v *plainValue) Kind() types.Kind { return types.KindRef }
+
+func (v *plainValue) Type() types.Type { return types.TypeAny() }
+
+func (v *plainValue) String() string { return "plain" }
+
+func (blob) Kind() types.Kind { return types.KindRef }
+
+func (blob) Type() types.Type { return types.TypeAny() }
+
+func (blob) String() string { return "blob" }
+
 func (v *trackedValue) Kind() types.Kind { return types.KindRef }
 
 func (v *trackedValue) Type() types.Type { return types.TypeAny() }
@@ -3815,6 +3938,285 @@ func TestWithTick(t *testing.T) {
 
 	require.NoError(t, i.Run(context.Background()))
 	require.Equal(t, 2, calls)
+}
+
+func TestWithScheduler(t *testing.T) {
+	i32 := types.TypeI32()
+	ask := &types.Tag{Name: "ask", Type: &types.FunctionType{Returns: []types.Type{i32}}}
+	// topLevel is a program whose top-level code is emit, with the ask tag.
+	topLevel := func(t *testing.T, emit func(b *instr.Builder), opts ...func(*program.Program)) *program.Program {
+		t.Helper()
+		b := instr.NewBuilder()
+		emit(b)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		return program.New(code, append(opts, program.WithTags(ask), program.WithHandlers(b.Handlers()...))...)
+	}
+	run := func(t *testing.T, prog *program.Program, s interp.Scheduler, opts ...interp.Option) *interp.Interpreter {
+		t.Helper()
+		vm := interp.MustNew(prog, append(opts, interp.WithScheduler(s))...)
+		t.Cleanup(func() { require.NoError(t, vm.Close()) })
+		return vm
+	}
+	twice := func(b *instr.Builder) {
+		b.Emit(instr.SUSPEND, 0).Emit(instr.SUSPEND, 0).Emit(instr.I32_ADD)
+	}
+
+	t.Run("serves the suspensions of the top level and leaves its result", func(t *testing.T) {
+		vm := run(t, topLevel(t, twice), &askScheduler{reply: 7})
+
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(14), got)
+	})
+
+	t.Run("serves a suspension inside a callee of the top level", func(t *testing.T) {
+		callee := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{i32}}).Append(
+			instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+		prog := topLevel(t, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0).Emit(instr.CALL) }, program.WithConstants(callee))
+		vm := run(t, prog, &askScheduler{reply: 7})
+
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(8), got)
+	})
+
+	t.Run("lets the top level catch what the scheduler throws", func(t *testing.T) {
+		prog := topLevel(t, func(b *instr.Builder) {
+			from, to, catch, end := b.Label(), b.Label(), b.Label(), b.Label()
+			b.Bind(from).Emit(instr.SUSPEND, 0).Emit(instr.DROP)
+			b.Bind(to).Emit(instr.I32_CONST, 0).Br(end)
+			b.Bind(catch).Emit(instr.DROP).Emit(instr.I32_CONST, 99)
+			b.Bind(end)
+			b.Try(from, to, catch, 0)
+		})
+		vm := run(t, prog, &askScheduler{code: 5, at: 1})
+
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(99), got)
+	})
+
+	t.Run("leaves every value the top level leaves in the order it would without one", func(t *testing.T) {
+		emit := func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2) }
+		plain := interp.MustNew(topLevel(t, emit))
+		t.Cleanup(func() { require.NoError(t, plain.Close()) })
+		require.NoError(t, plain.Run(context.Background()))
+		vm := run(t, topLevel(t, emit), &askScheduler{})
+		require.NoError(t, vm.Run(context.Background()))
+
+		require.Equal(t, plain.Len(), vm.Len())
+		for range plain.Len() {
+			want, err := plain.Pop()
+			require.NoError(t, err)
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+		}
+	})
+
+	t.Run("returns the scheduler's error, refuses a later Run until Reset, and runs once per Reset", func(t *testing.T) {
+		boom := errors.New("boom")
+		prog := topLevel(t, func(b *instr.Builder) {
+			twice(b)
+			b.Emit(instr.DROP).Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.GLOBAL_SET, 0)
+		}, program.WithGlobals(i32))
+		s := &askScheduler{reply: 7, fail: boom}
+		vm := run(t, prog, s)
+
+		require.ErrorIs(t, vm.Run(context.Background()), boom)
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrInterpreterBusy)
+
+		vm.Reset()
+		s.fail = nil
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Global(0)
+		require.NoError(t, err)
+		require.Equal(t, types.BoxI32(1), got)
+		require.NoError(t, vm.Run(context.Background()), "a completed top level is not run again")
+		got, err = vm.Global(0)
+		require.NoError(t, err)
+		require.Equal(t, types.BoxI32(1), got)
+	})
+
+	t.Run("does not run the top level when the root is thrown at before it starts", func(t *testing.T) {
+		prog := topLevel(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.GLOBAL_SET, 0) }, program.WithGlobals(i32))
+		vm := run(t, prog, &askScheduler{code: 5, at: 0})
+
+		require.Error(t, vm.Run(context.Background()))
+		got, err := vm.Global(0)
+		require.NoError(t, err)
+		require.Equal(t, types.BoxI32(0), got)
+	})
+
+	t.Run("leaves no more live values than a top level without a scheduler", func(t *testing.T) {
+		plain := interp.MustNew(topLevel(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 14) }))
+		t.Cleanup(func() { require.NoError(t, plain.Close()) })
+		require.NoError(t, plain.Run(context.Background()))
+		vm := run(t, topLevel(t, twice), &askScheduler{reply: 7})
+		require.NoError(t, vm.Run(context.Background()))
+
+		require.Equal(t, liveOf(plain), liveOf(vm))
+	})
+
+	t.Run("gives the native and the threaded tier the same result for a top level that suspends in a loop", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		loop := func(b *instr.Builder) {
+			head, done := b.Label(), b.Label()
+			b.Bind(head).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 200).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(head)
+			b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		}
+		prog := topLevel(t, loop, program.WithLocals(i32, i32))
+		threaded := run(t, prog, &askScheduler{reply: 7}, interp.WithThreshold(-1))
+		require.NoError(t, threaded.Run(context.Background()))
+		want, err := threaded.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(1400), want)
+
+		profiler := prof.New()
+		vm := run(t, prog, &askScheduler{reply: 7}, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		poll(t, func() bool {
+			require.NoError(t, vm.Run(context.Background()))
+			got, perr := vm.Pop()
+			require.NoError(t, perr)
+			require.Equal(t, want, got)
+			vm.Reset()
+			vm.Flush()
+			return nativeEntries(profiler) > 0
+		})
+	})
+
+	t.Run("traps a top-level return as it does without a scheduler", func(t *testing.T) {
+		emit := func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.RETURN) }
+		plain := interp.MustNew(topLevel(t, emit))
+		t.Cleanup(func() { require.NoError(t, plain.Close()) })
+		require.ErrorIs(t, plain.Run(context.Background()), interp.ErrFrameUnderflow)
+		vm := run(t, topLevel(t, emit), &askScheduler{})
+
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrFrameUnderflow)
+	})
+
+	t.Run("runs an empty top level without a scheduler as the plain one does", func(t *testing.T) {
+		s := &countScheduler{}
+		vm := run(t, topLevel(t, func(*instr.Builder) {}), s)
+
+		require.NoError(t, vm.Run(context.Background()))
+		require.NoError(t, vm.Run(context.Background()))
+		require.LessOrEqual(t, s.runs, 1)
+	})
+
+	t.Run("accepts a nil context as it does without a scheduler", func(t *testing.T) {
+		var ctx context.Context
+		s := &countScheduler{}
+		vm := run(t, topLevel(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1) }), s)
+
+		require.NoError(t, vm.Run(ctx))
+		require.NotNil(t, s.ctx)
+	})
+
+	t.Run("refuses the values of a top level that do not fit the stack", func(t *testing.T) {
+		prog := topLevel(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2) }, program.WithLocals(i32))
+		vm := run(t, prog, &askScheduler{}, interp.WithStack(2))
+
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrStackOverflow)
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrInterpreterBusy)
+	})
+
+	t.Run("refuses a root the heap cannot hold", func(t *testing.T) {
+		prog := topLevel(t, twice)
+		for limit := 0; limit < 64; limit++ {
+			vm, err := interp.New(prog, interp.WithScheduler(&askScheduler{reply: 7}), interp.WithHeapLimit(limit))
+			if err != nil {
+				continue
+			}
+			err = vm.Run(context.Background())
+			require.NoError(t, vm.Close())
+			if err == nil {
+				continue
+			}
+			require.ErrorIs(t, err, interp.ErrHeapExhausted)
+			return
+		}
+		t.Fatal("no heap limit admits the program but not its root")
+	})
+
+	t.Run("reaches a safepoint across short resumed slices", func(t *testing.T) {
+		errSlices := errors.New("slices")
+		loop := func(b *instr.Builder) {
+			head := b.Label()
+			b.Bind(head).Emit(instr.SUSPEND, 0).Emit(instr.DROP).Br(head)
+		}
+
+		vm := run(t, topLevel(t, loop), &sliceScheduler{slices: 2000, stop: errSlices}, interp.WithFuel(1), interp.WithThreshold(-1))
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrFuelExhausted)
+
+		var ticks int
+		hooked := run(t, topLevel(t, loop), &sliceScheduler{slices: 200, stop: errSlices},
+			interp.WithTick(8), interp.WithThreshold(-1), interp.WithHook(func(*interp.Interpreter) error { ticks++; return nil }))
+		require.ErrorIs(t, hooked.Run(context.Background()), errSlices)
+		require.Positive(t, ticks)
+	})
+
+	t.Run("gives the top level the locals the host set before Run as it does without a scheduler", func(t *testing.T) {
+		emit := func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.GLOBAL_SET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.GLOBAL_SET, 1)
+		}
+		prog := func(t *testing.T) *program.Program {
+			return topLevel(t, emit, program.WithLocals(i32, types.TypeString()), program.WithGlobals(i32, types.TypeString()))
+		}
+		seen := func(t *testing.T, vm *interp.Interpreter) (types.Boxed, types.Value) {
+			t.Helper()
+			require.NoError(t, vm.SetLocal(0, types.BoxI32(5)))
+			addr, err := vm.Alloc(types.String("hi"))
+			require.NoError(t, err)
+			require.NoError(t, vm.SetLocal(1, types.BoxRef(addr)))
+			require.NoError(t, vm.Run(context.Background()))
+			scalar, err := vm.Global(0)
+			require.NoError(t, err)
+			ref, err := vm.Global(1)
+			require.NoError(t, err)
+			val, err := vm.Load(ref.Ref())
+			require.NoError(t, err)
+			return scalar, val
+		}
+		plain := interp.MustNew(prog(t))
+		t.Cleanup(func() { require.NoError(t, plain.Close()) })
+		wantScalar, wantRef := seen(t, plain)
+		vm := run(t, prog(t), &askScheduler{})
+
+		gotScalar, gotRef := seen(t, vm)
+		require.Equal(t, wantScalar, gotScalar)
+		require.Equal(t, wantRef, gotRef)
+		require.Equal(t, liveOf(plain), liveOf(vm))
+	})
+
+	t.Run("serves the interpreters of a pool at once", func(t *testing.T) {
+		meet := &meetScheduler{askScheduler: askScheduler{reply: 7}, both: make(chan struct{})}
+		pool, err := interp.NewPool(topLevel(t, twice), 2, interp.WithScheduler(meet))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, pool.Close()) })
+
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				vm, err := pool.Get(context.Background())
+				assert.NoError(t, err)
+				defer pool.Put(vm)
+				assert.NoError(t, vm.Run(context.Background()))
+				got, err := vm.Pop()
+				assert.NoError(t, err)
+				assert.Equal(t, types.I32(14), got)
+			}()
+		}
+		wg.Wait()
+	})
 }
 
 func TestWithFuel(t *testing.T) {
@@ -6530,7 +6932,7 @@ func TestWithThreshold(t *testing.T) {
 		// are compared, not where the heap holds them.
 		compareOptimized(t, program.New(code,
 			program.WithConstants(low.MustBuild(), sum.MustBuild()),
-			program.WithTypes(types.TypeI64())), true, false)
+			program.WithTypes(types.TypeI64())), true)
 	})
 
 	t.Run("keeps the kind its operands share through a bitwise operation stored to an any local", func(t *testing.T) {
@@ -7176,7 +7578,7 @@ func TestWithThreshold(t *testing.T) {
 			// A refuted entry guess deopts once and recompiles without the
 			// promotion, so the last run, which enters optimized code, takes none.
 			t.Log(tt.name)
-			compareOptimized(t, build(tt), tt.live, tt.wrong != nil)
+			compareOptimized(t, build(tt), tt.live)
 		}
 	})
 
@@ -7198,8 +7600,8 @@ func TestWithThreshold(t *testing.T) {
 			use              int
 			overflow, direct bool
 			// refuted is whether a ref reaching the slot is of another kind or a
-			// wide i64's cell, which the guard refuses, so a run deopts once and
-			// the next recovers unpromoted; live compares the counts of the
+			// wide i64's cell, which the guard refuses, so a run may deopt once
+			// and the next recovers unpromoted; live compares the counts of the
 			// objects left alive, not their places.
 			refuted, live bool
 		}
@@ -7332,7 +7734,7 @@ func TestWithThreshold(t *testing.T) {
 		)
 		for _, tt := range rows {
 			t.Log(tt.name)
-			exits, deopts := compareOptimized(t, build(tt), tt.live, tt.refuted)
+			exits, deopts := compareOptimized(t, build(tt), tt.live)
 			require.Zero(t, exits["bridge"], "%s: a promoted slot's test and cast fold away", tt.name)
 			if !tt.refuted {
 				require.Zero(t, deopts, tt.name)
@@ -7364,7 +7766,7 @@ func TestWithThreshold(t *testing.T) {
 		compareOptimized(t, program.New(code,
 			program.WithConstants(f.MustBuild()),
 			program.WithLocals(types.TypeAny()),
-			program.WithTypes(types.TypeI64())), false, true)
+			program.WithTypes(types.TypeI64())), false)
 	})
 
 	t.Run("releases an argument kept for a borrowed parameter when the callee deopts boxing its result as threaded does", func(t *testing.T) {
@@ -20704,6 +21106,384 @@ func TestInterpreter_RefCount(t *testing.T) {
 	})
 }
 
+func TestInterpreter_Copy(t *testing.T) {
+	i32 := types.TypeI32()
+	yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{i32}, Returns: []types.Type{i32}}}
+	item := &types.Tag{Name: "item", Type: &types.FunctionType{Params: []types.Type{types.TypeString()}}}
+	contType := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{i32}})
+	closureType := &types.FunctionType{Returns: []types.Type{i32}}
+	// answer returns 42; echo suspends 5; adder returns its capture plus one.
+	answer := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{i32}}).Append(
+		instr.MustNew(instr.I32_CONST, 42), instr.MustNew(instr.RETURN)).MustBuild()
+	echo := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{i32}}).Append(
+		instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.RETURN)).MustBuild()
+	adder := types.NewFunctionBuilder(closureType).Captures(i32).Append(
+		instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+	// makeCont returns a fresh continuation over answer; makeClosure a closure
+	// of adder over 7.
+	makeCont := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{contType}}).Append(
+		instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RETURN)).MustBuild()
+	makeClosure := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{closureType}}).Append(
+		instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.RETURN)).MustBuild()
+	// makeEcho returns a fresh continuation over echo; makeHost one over a host
+	// function that returns 4.
+	makeEcho := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{contType}}).Append(
+		instr.MustNew(instr.CONST_GET, 5), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RETURN)).MustBuild()
+	hostFour := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{i32}}, func(_ *interp.Interpreter, _, results []types.Boxed) error {
+		results[0] = types.BoxI32(4)
+		return nil
+	})
+	makeHost := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{contType}}).Append(
+		instr.MustNew(instr.CONST_GET, 7), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RETURN)).MustBuild()
+	// pair returns two interpreters of one pool; the module code leaves a
+	// walker over a string on src's stack.
+	pair := func(t *testing.T, opts ...interp.Option) (src, dst *interp.Interpreter) {
+		t.Helper()
+		code := []instr.Instruction{instr.MustNew(instr.CONST_GET, 4), instr.MustNew(instr.STRING_ITER, 1)}
+		prog := program.New(code, program.WithTags(yield, item), program.WithConstants(answer, makeCont, adder, makeClosure, types.String("ab"), echo, makeEcho, hostFour, makeHost))
+		pool, err := interp.NewPool(prog, 2, append(opts, interp.WithThreshold(-1))...)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, pool.Close()) })
+		src, err = pool.Get(context.Background())
+		require.NoError(t, err)
+		require.NoError(t, src.Run(context.Background()))
+		dst, err = pool.Get(context.Background())
+		require.NoError(t, err)
+		return src, dst
+	}
+	call := func(t *testing.T, vm *interp.Interpreter, idx int) types.Boxed {
+		t.Helper()
+		fn, err := vm.Const(idx)
+		require.NoError(t, err)
+		returns, err := vm.Invoke(context.Background(), fn)
+		require.NoError(t, err)
+		return returns[0]
+	}
+	alloc := func(t *testing.T, vm *interp.Interpreter, val types.Value) types.Boxed {
+		t.Helper()
+		addr, err := vm.Alloc(val)
+		require.NoError(t, err)
+		return types.BoxRef(addr)
+	}
+	load := func(t *testing.T, vm *interp.Interpreter, w types.Boxed) types.Value {
+		t.Helper()
+		val, err := vm.Load(w.Ref())
+		require.NoError(t, err)
+		return val
+	}
+	anyArray := types.NewArrayType(types.TypeAny())
+
+	t.Run("returns a scalar and null as they are", func(t *testing.T) {
+		src, dst := pair(t)
+
+		for _, w := range []types.Boxed{types.BoxI32(5), types.BoxF64(1.5), types.BoxedNull} {
+			got, err := dst.Copy(src, w)
+			require.NoError(t, err)
+			require.Equal(t, w, got)
+		}
+	})
+
+	t.Run("copies a string, a wide i64, and a typed array", func(t *testing.T) {
+		src, dst := pair(t)
+
+		for _, val := range []types.Value{types.String("hi"), types.I64(1 << 60), types.TypedArray[int32]{1, 2, 3}} {
+			got, err := dst.Copy(src, alloc(t, src, val))
+			require.NoError(t, err)
+			require.Equal(t, val, load(t, dst, got))
+		}
+	})
+
+	t.Run("shares a string, a host value, and a function as the identical Go value", func(t *testing.T) {
+		src, dst := pair(t)
+		str := types.String("shared")
+		plain := &plainValue{n: 3}
+		fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{i32}}).Append(
+			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.RETURN)).MustBuild()
+
+		got, err := dst.Copy(src, alloc(t, src, str))
+		require.NoError(t, err)
+		require.Same(t, unsafe.StringData(string(str)), unsafe.StringData(string(load(t, dst, got).(types.String))))
+
+		for _, val := range []types.Value{plain, fn} {
+			from := alloc(t, src, val)
+			got, err = dst.Copy(src, from)
+			require.NoError(t, err)
+			require.Same(t, val, load(t, dst, got))
+			count, err := dst.RefCount(got.Ref())
+			require.NoError(t, err)
+			require.Equal(t, 1, count)
+		}
+	})
+
+	t.Run("copies a host value that is not comparable though the target holds one at the same address", func(t *testing.T) {
+		src, dst := pair(t)
+		from, held := alloc(t, src, blob("a")), alloc(t, dst, blob("b"))
+		for from.Ref() < held.Ref() {
+			from = alloc(t, src, blob("a"))
+		}
+		for held.Ref() < from.Ref() {
+			held = alloc(t, dst, blob("b"))
+		}
+
+		got, err := dst.Copy(src, from)
+		require.NoError(t, err)
+		require.Equal(t, blob("a"), load(t, dst, got))
+	})
+
+	t.Run("copies a typed array apart from its source", func(t *testing.T) {
+		src, dst := pair(t)
+		from := alloc(t, src, types.TypedArray[int32]{1, 2, 3})
+
+		got, err := dst.Copy(src, from)
+		require.NoError(t, err)
+		load(t, dst, got).(types.TypedArray[int32])[0] = 9
+		require.Equal(t, types.TypedArray[int32]{1, 2, 3}, load(t, src, from))
+	})
+
+	t.Run("copies a struct with a reference field apart from its source", func(t *testing.T) {
+		src, dst := pair(t)
+		typ := types.NewStructType(types.NewStructField(i32), types.NewStructField(types.TypeString()))
+		from := alloc(t, src, types.NewStruct(src.Heap(), typ, types.BoxI32(5), alloc(t, src, types.String("hi"))))
+
+		got, err := dst.Copy(src, from)
+		require.NoError(t, err)
+		s := load(t, dst, got).(*types.Struct)
+		require.Equal(t, types.BoxI32(5), s.Field(0))
+		require.Equal(t, types.String("hi"), load(t, dst, s.Field(1)))
+		s.SetField(0, types.BoxI32(9))
+		require.Equal(t, types.BoxI32(5), load(t, src, from).(*types.Struct).Field(0))
+	})
+
+	t.Run("copies a map in insertion order", func(t *testing.T) {
+		src, dst := pair(t)
+		m := types.NewMap(src.Heap(), types.NewMapType(types.TypeString(), i32), 3)
+		for k, key := range []string{"b", "a", "c"} {
+			m.Store(alloc(t, src, types.String(key)), types.BoxI32(int32(k)))
+		}
+		from := alloc(t, src, m)
+
+		got, err := dst.Copy(src, from)
+		require.NoError(t, err)
+		var keys []types.Value
+		load(t, dst, got).(*types.Map).Range(func(key, value types.Boxed) bool {
+			keys = append(keys, load(t, dst, key))
+			return true
+		})
+		require.Equal(t, []types.Value{types.String("b"), types.String("a"), types.String("c")}, keys)
+	})
+
+	t.Run("keeps a shared value shared and a cycle a cycle", func(t *testing.T) {
+		src, dst := pair(t)
+		typ := types.NewStructType(types.NewStructField(i32))
+		shared := alloc(t, src, types.NewStruct(src.Heap(), typ, types.BoxI32(1)))
+		a := types.NewArray(src.Heap(), anyArray, 2)
+		a.SetIndex(0, shared)
+		_, err := src.Retain(shared.Ref())
+		require.NoError(t, err)
+		a.SetIndex(1, shared)
+		from := alloc(t, src, a)
+
+		got, err := dst.Copy(src, from)
+		require.NoError(t, err)
+		b := load(t, dst, got).(*types.Array)
+		require.Equal(t, b.Index(0), b.Index(1))
+		count, err := dst.RefCount(b.Index(0).Ref())
+		require.NoError(t, err)
+		require.Equal(t, 2, count)
+
+		loop := types.NewArray(src.Heap(), anyArray, 1)
+		self := alloc(t, src, loop)
+		_, err = src.Retain(self.Ref())
+		require.NoError(t, err)
+		loop.SetIndex(0, self)
+		got, err = dst.Copy(src, self)
+		require.NoError(t, err)
+		c := load(t, dst, got).(*types.Array)
+		require.Equal(t, got, c.Index(0))
+	})
+
+	t.Run("copies a closure over a constant function", func(t *testing.T) {
+		src, dst := pair(t)
+		from := call(t, src, 3)
+
+		got, err := dst.Copy(src, from)
+		require.NoError(t, err)
+		cl := load(t, dst, got).(*types.Closure)
+		want, err := dst.Const(2)
+		require.NoError(t, err)
+		require.Equal(t, want.Ref(), int(cl.Fn), "the closure names the constant of dst")
+		returns, err := dst.Invoke(context.Background(), got)
+		require.NoError(t, err)
+		require.Equal(t, []types.Boxed{types.BoxI32(8)}, returns)
+	})
+
+	t.Run("copies a fresh continuation that dst resumes", func(t *testing.T) {
+		src, dst := pair(t)
+		from := call(t, src, 1)
+
+		got, err := dst.Copy(src, from)
+		require.NoError(t, err)
+		returns, tag, err := dst.Resume(context.Background(), got)
+		require.NoError(t, err)
+		require.Nil(t, tag)
+		require.Equal(t, []types.Boxed{types.BoxI32(42)}, returns)
+		_, tag, err = src.Resume(context.Background(), from)
+		require.NoError(t, err)
+		require.Nil(t, tag, "the source continuation is not consumed")
+	})
+
+	t.Run("copies a guest continuation over a host function and shares the host function", func(t *testing.T) {
+		src, dst := pair(t)
+		from := call(t, src, 8)
+
+		got, err := dst.Copy(src, from)
+		require.NoError(t, err)
+		returns, tag, err := dst.Resume(context.Background(), got)
+		require.NoError(t, err)
+		require.Nil(t, tag)
+		require.Equal(t, []types.Boxed{types.BoxI32(4)}, returns)
+	})
+
+	t.Run("copies a function a host allocated", func(t *testing.T) {
+		src, dst := pair(t)
+		fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{i32}}).Append(
+			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.RETURN)).MustBuild()
+		host := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{i32}}, func(_ *interp.Interpreter, _, results []types.Boxed) error {
+			results[0] = types.BoxI32(4)
+			return nil
+		})
+
+		for k, val := range []types.Value{fn, host} {
+			got, err := dst.Copy(src, alloc(t, src, val))
+			require.NoError(t, err)
+			returns, err := dst.Invoke(context.Background(), got)
+			require.NoError(t, err)
+			require.Equal(t, []types.Boxed{types.BoxI32(int32(3 + k))}, returns)
+		}
+	})
+
+	t.Run("copies within one heap to an independent value", func(t *testing.T) {
+		src, _ := pair(t)
+		a := types.NewArray(src.Heap(), anyArray, 1)
+		a.SetIndex(0, alloc(t, src, types.String("hi")))
+		from := alloc(t, src, a)
+
+		got, err := src.Copy(src, from)
+		require.NoError(t, err)
+		require.NotEqual(t, from, got)
+		b := load(t, src, got).(*types.Array)
+		b.SetIndex(0, types.BoxedNull)
+		require.Equal(t, types.String("hi"), load(t, src, a.Index(0)))
+	})
+
+	t.Run("rejects what cannot be copied and keeps nothing", func(t *testing.T) {
+		src, dst := pair(t)
+		walker, err := src.PopBoxed()
+		require.NoError(t, err)
+		consumed := call(t, src, 1)
+		_, _, err = src.Resume(context.Background(), consumed)
+		require.NoError(t, err)
+		values, tag, err := src.Resume(context.Background(), call(t, src, 6))
+		require.NoError(t, err)
+		require.Equal(t, yield, tag)
+		suspended := values[1]
+		running, err := src.Alloc(interp.NewContinuation(&types.FunctionType{Returns: []types.Type{i32}}, idle))
+		require.NoError(t, err)
+		sealed := types.NewArray(src.Heap(), anyArray, 2)
+		sealed.SetIndex(0, alloc(t, src, types.String("ok")))
+		sealed.SetIndex(1, alloc(t, src, &traceOnly{}))
+		base := liveOf(dst)
+
+		for name, from := range map[string]types.Boxed{
+			"walker":    walker,
+			"consumed":  consumed,
+			"suspended": suspended,
+			"body":      types.BoxRef(running),
+			"error":     alloc(t, src, types.NewError(1, "no", types.BoxedNull)),
+			"closer":    alloc(t, src, &trackedValue{}),
+			"traceable": alloc(t, src, &traceOnly{}),
+			"container": alloc(t, src, sealed),
+		} {
+			_, err := dst.Copy(src, from)
+			require.ErrorIs(t, err, interp.ErrTypeMismatch, name)
+			require.Equal(t, base, liveOf(dst), name)
+		}
+	})
+
+	t.Run("rejects an interpreter of another snapshot though neither has constants", func(t *testing.T) {
+		pools := make([]*interp.Interpreter, 2)
+		for k := range pools {
+			pool, err := interp.NewPool(program.New(nil), 1)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, pool.Close()) })
+			pools[k], err = pool.Get(context.Background())
+			require.NoError(t, err)
+		}
+		fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{i32}}).Append(
+			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.RETURN)).MustBuild()
+		from := alloc(t, pools[0], fn)
+
+		_, err := pools[1].Copy(pools[0], from)
+		require.ErrorIs(t, err, interp.ErrTypeMismatch)
+		_, err = pools[0].Copy(pools[0], from)
+		require.NoError(t, err)
+	})
+
+	t.Run("releases the copied key of a map entry whose value cannot be copied", func(t *testing.T) {
+		src, dst := pair(t)
+		m := types.NewMap(src.Heap(), types.NewMapType(types.TypeString(), types.TypeAny()), 1)
+		m.Store(alloc(t, src, types.String("k")), alloc(t, src, types.NewError(1, "no", types.BoxedNull)))
+		from := alloc(t, src, m)
+		base := liveOf(dst)
+
+		_, err := dst.Copy(src, from)
+		require.ErrorIs(t, err, interp.ErrTypeMismatch)
+		require.Equal(t, base, liveOf(dst))
+	})
+
+	t.Run("rejects an interpreter of another program", func(t *testing.T) {
+		src, _ := pair(t)
+		other := interp.MustNew(program.New(nil))
+		defer other.Close()
+
+		_, err := other.Copy(src, alloc(t, src, types.String("hi")))
+		require.ErrorIs(t, err, interp.ErrTypeMismatch)
+	})
+
+	t.Run("fails with the heap limit and leaks nothing", func(t *testing.T) {
+		src, dst := pair(t, interp.WithHeapLimit(256))
+		a := types.NewArray(src.Heap(), anyArray, 8)
+		for k := range 8 {
+			a.SetIndex(k, alloc(t, src, types.String("hi")))
+		}
+		self := alloc(t, src, a)
+		_, err := src.Retain(self.Ref())
+		require.NoError(t, err)
+		a.SetIndex(0, self)
+
+		for range 1000 {
+			got, err := dst.Copy(src, self)
+			require.NoError(t, err)
+			require.NoError(t, dst.Release(got.Ref()))
+		}
+
+		big := types.NewArray(src.Heap(), anyArray, 100)
+		for k := range 100 {
+			big.SetIndex(k, alloc(t, src, types.I64(int64(1<<60+k))))
+		}
+		huge := alloc(t, src, big)
+		first, err := dst.Copy(src, huge)
+		require.NoError(t, err)
+		held := liveOf(dst)
+		_, err = dst.Copy(src, huge)
+		require.NoError(t, err)
+		_, err = dst.Copy(src, huge)
+		require.ErrorIs(t, err, interp.ErrHeapExhausted)
+		require.NoError(t, dst.Release(first.Ref()))
+		require.Equal(t, held, liveOf(dst), "a failed copy keeps nothing, and the released copy is gone")
+	})
+}
+
 func TestInterpreter_HeapLen(t *testing.T) {
 	t.Run("grows to cover a new allocation", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
@@ -20747,6 +21527,31 @@ func TestInterpreter_HeapLen(t *testing.T) {
 		require.Less(t, addr, i.HeapLen())
 		_, err = i.RefCount(addr)
 		require.ErrorIs(t, err, interp.ErrSegmentationFault)
+	})
+}
+
+func TestInterpreter_Pool(t *testing.T) {
+	t.Run("is nil for an interpreter New built", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+
+		require.Nil(t, i.Pool())
+	})
+
+	t.Run("is the pool that lent the interpreter, before and after a Put", func(t *testing.T) {
+		pool, err := interp.NewPool(program.New(nil), 1)
+		require.NoError(t, err)
+		defer pool.Close()
+
+		i, err := pool.Get(context.Background())
+		require.NoError(t, err)
+		require.Same(t, pool, i.Pool())
+		pool.Put(i)
+		again, err := pool.Get(context.Background())
+		require.NoError(t, err)
+		require.Same(t, i, again)
+		require.Same(t, pool, again.Pool())
+		pool.Put(again)
 	})
 }
 

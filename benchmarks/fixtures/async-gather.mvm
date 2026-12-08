@@ -1,6 +1,6 @@
 .code
 0000:	const.get 0x0002
-0003:	cont.new
+0003:	call
 .globals
 0000:	i32
 .constants

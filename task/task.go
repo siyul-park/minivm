@@ -2,6 +2,7 @@ package task
 
 import (
 	"container/list"
+	"context"
 	"errors"
 
 	"github.com/siyul-park/minivm/instr"
@@ -17,7 +18,10 @@ type task struct {
 	elem      *list.Element
 	fut       *future
 	cancelled bool
-	wait      wait
+	// stop cancels a submitted task running in a worker: it ends the context
+	// the worker's scheduler watches. It is nil for any other task.
+	stop context.CancelFunc
+	wait wait
 }
 
 // wait is what a parked task waits on and the reference it holds there.
@@ -28,6 +32,8 @@ type wait struct {
 	ref   types.Boxed
 	// join is the scope the opener waits for; cancellation does not wake it.
 	join *scope
+	// worker marks a submitted task that waits in the queue for a worker.
+	worker bool
 }
 
 // Cancelled, Timeout, and Closed are the codes of the exceptions the runtime raises. The
@@ -60,13 +66,14 @@ var (
 var body = types.NewContinuationType(&types.FunctionType{Returns: []types.Type{types.TypeAny()}})
 
 // Program returns a program without code that exports the library, for
-// program.Link: task.spawn, task.cancel, task.channel, and task.close as
+// program.Link: task.spawn, task.cancel, task.submit, task.channel, and task.close as
 // constants; task.await, task.sleep, task.scope, task.send, and task.recv as
 // tags.
 func Program() *program.Program {
 	b := program.NewBuilder()
 	b.Export("task.spawn", instr.SpaceConst, b.Const(Spawn))
 	b.Export("task.cancel", instr.SpaceConst, b.Const(Cancel))
+	b.Export("task.submit", instr.SpaceConst, b.Const(Submit))
 	b.Export("task.await", instr.SpaceTag, b.Tag(Await))
 	b.Export("task.sleep", instr.SpaceTag, b.Tag(Sleep))
 	b.Export("task.scope", instr.SpaceTag, b.Tag(Scope))
@@ -82,25 +89,55 @@ func spawn(i *interp.Interpreter, params, results []types.Boxed) error {
 	if s == nil {
 		return interp.ErrUnhandledTag
 	}
-	f := &future{}
-	addr, err := i.Alloc(f)
+	f, t, err := enlist(s, params[0])
 	if err != nil {
 		return err
 	}
-	f.addr = addr
-	results[0] = types.BoxRef(addr)
-	sc := s.cur.scope
-	if sc.cancelled {
-		f.done, f.err = true, failure(Cancelled)
+	results[0] = types.BoxRef(f.addr)
+	if t == nil {
 		return nil
 	}
 	i.Heap().Retain(params[0])
-	i.Heap().Inc(addr, 1)
-	t := &task{cont: params[0], fut: f}
-	f.task = t
-	sc.add(t)
+	t.cont = params[0]
 	s.ready = append(s.ready, wake{task: t})
 	return nil
+}
+
+// enlist adds a task over the continuation cont to the current task's scope,
+// as Spawn and Submit do, and returns its future, whose reference the caller
+// owns, and the task, which holds one more. A scope that is cancelled gets a
+// future that has failed as cancelled and no task. A continuation that does not
+// return exactly one value is ErrTypeMismatch.
+func enlist(s *sched, cont types.Boxed) (*future, *task, error) {
+	if err := single(s.vm.Heap(), cont); err != nil {
+		return nil, nil, err
+	}
+	f, err := newFuture(s.vm)
+	if err != nil {
+		return nil, nil, err
+	}
+	sc := s.cur.scope
+	if sc.cancelled {
+		f.done, f.err = true, failure(Cancelled)
+		return f, nil, nil
+	}
+	s.vm.Heap().Inc(f.addr, 1)
+	t := &task{fut: f}
+	f.task = t
+	sc.add(t)
+	return f, t, nil
+}
+
+// single reports ErrTypeMismatch unless cont is a continuation that returns
+// exactly one value, the shape every task's body has: its first task's result
+// is the one value its future or scope hands on.
+func single(h *types.Heap, cont types.Boxed) error {
+	if cont.Kind() == types.KindRef && h.Alive(cont.Ref()) {
+		if c, ok := h.At(cont.Ref()).(*interp.Continuation); ok && len(c.Typ.Returns) == 1 {
+			return nil
+		}
+	}
+	return interp.ErrTypeMismatch
 }
 
 func cancel(i *interp.Interpreter, params, _ []types.Boxed) error {

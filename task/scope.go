@@ -16,9 +16,9 @@ type scope struct {
 	err       error
 	cancelled bool
 	expired   bool
-	// result is the first task's return value once returned; exc is the error
-	// it ended with.
-	result   types.Boxed
+	// result is the first task's returns once returned, which the root scope's
+	// task leaves in any number; exc is the error it ended with.
+	result   []types.Boxed
 	returned bool
 	exc      error
 }
@@ -41,7 +41,10 @@ var Scope = &types.Tag{
 // until the scope joins.
 func open(s *sched, t *task, args []types.Boxed) (wake, bool) {
 	ns := s.i64(args[1])
-	switch {
+	switch err := single(s.vm.Heap(), args[0]); {
+	case err != nil:
+		s.vm.Heap().Release(args[0])
+		return s.raise(t, err)
 	case s.cancelled(t):
 		s.vm.Heap().Release(args[0])
 		return s.raise(t, failure(Cancelled))
