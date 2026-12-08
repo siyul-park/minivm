@@ -59,8 +59,8 @@ type Assembly struct {
 	// has no Typ.Returns to read it from otherwise.
 	Results int
 	// Registers is the function's register-convention result kinds, nil
-	// when Return boxes to the frame. An i64 one reaches its frame slot as
-	// a raw word the caller must box.
+	// when Return boxes to the frame. The Go entry stub stages them raw in
+	// Context.Results for its caller to box.
 	Registers []types.Kind
 	// Arguments is the function's register-convention parameter kinds, nil
 	// when Prologue reads only slots. A caller whose i64 argument slot holds

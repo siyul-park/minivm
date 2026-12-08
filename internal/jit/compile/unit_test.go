@@ -173,7 +173,7 @@ func TestCompile(t *testing.T) {
 			ctx := context(t, stack, []types.Value{nil, tt.array})
 			require.Equal(t, tt.exited, jit.Enter(code.Entry(), ctx))
 			if !tt.exited {
-				require.Equal(t, types.BoxI32(10), stack[0])
+				require.Equal(t, types.BoxI32(10), types.BoxWord(types.KindI32, ctx.Results[0]))
 				continue
 			}
 			exit := code.Exits[ctx.Exit()]
@@ -273,7 +273,7 @@ func TestCompile(t *testing.T) {
 		require.False(t, exited)
 
 		want := int64(0 ^ 0 ^ 1 ^ 2 ^ 3 ^ 4)
-		require.Equal(t, types.Boxed(uint64(want)), stack[0])
+		require.Equal(t, types.BoxI64(want), stack[0])
 		require.Zero(t, ctx.Level())
 	})
 
@@ -566,7 +566,9 @@ func context(t *testing.T, stack []types.Boxed, heap []types.Value) *jit.Context
 }
 
 // run compiles u and every callee with m, publishes them in a Cache of
-// their own natives table, and runs u over stack.
+// their own natives table, and runs u over stack. A return boxes the
+// register results the Go entry stub staged in Context.Results into stack, as
+// the interpreter does.
 func run(t *testing.T, u compile.Unit, stack []types.Boxed, callees ...compile.Unit) (*jit.Context, bool) {
 	t.Helper()
 	size := u.Address + 1
@@ -602,7 +604,13 @@ func run(t *testing.T, u compile.Unit, stack []types.Boxed, callees ...compile.U
 	ctx.RC = address(t, rc)
 	ctx.Entries = address(t, entries)
 
-	return ctx, jit.Enter(c.Entry(), ctx)
+	if jit.Enter(c.Entry(), ctx) {
+		return ctx, true
+	}
+	for i, k := range c.Registers {
+		stack[i] = types.BoxWord(k, ctx.Results[i])
+	}
+	return ctx, false
 }
 
 // address is the base of s kept on the heap for the test's life: native code

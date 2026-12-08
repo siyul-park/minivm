@@ -218,7 +218,9 @@ func (m *Machine) Epilogue(a *asm.Assembler) {
 
 // Enter emits the Go entry stub after the epilogue so native-to-native calls
 // still enter at offset 0. The stub loads pinned state and register arguments,
-// calls the body, then boxes register results into the VM frame.
+// calls the body, then stages its register results raw in Context.Results,
+// which Go boxes: no slot is written, so a body that returned by suspending
+// leaves the image and params it wrote at the frame base as they are.
 func (m *Machine) Enter(a *asm.Assembler, l compile.Layout) asm.Label {
 	label := a.Label()
 	a.Bind(label)
@@ -245,20 +247,12 @@ func (m *Machine) Enter(a *asm.Assembler, l compile.Layout) asm.Label {
 		target.BLLabel(m.entry),
 		target.STR(target.X24, Ctx, int16(jit.OffsetBudget)),
 	)
-	for i, k := range l.Registers {
-		src := register(i)
-		switch k.Repr() {
-		case types.KindRef, types.KindI64:
-			a.Emit(target.STR(src, target.X25, int16(8*i)))
-		case types.KindF64:
-			a.Emit(target.MOV(target.X16, src))
-			canonical(a)
-			a.Emit(target.STR(target.X16, target.X25, int16(8*i)))
-		default:
-			a.Emit(target.UXTW(target.X16, src))
-			a.Emit(target.LDI(target.X17, types.Mark(k))...)
-			a.Emit(target.ORR(target.X16, target.X16, target.X17), target.STR(target.X16, target.X25, int16(8*i)))
-		}
+	switch len(l.Registers) {
+	case 0:
+	case 1:
+		a.Emit(target.STR(register(0), Ctx, int16(jit.OffsetResults)))
+	default:
+		a.Emit(target.STP(register(0), register(1), Ctx, int16(jit.OffsetResults)))
 	}
 	a.Emit(
 		target.LDR(target.LR, target.SP, 8),

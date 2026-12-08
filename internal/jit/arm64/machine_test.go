@@ -204,6 +204,12 @@ func scalars[K types.Scalar](box func(K) types.Boxed, keyOf func(int) K) func(*t
 	return func(_ *types.Heap, n int) []types.Boxed { return []types.Boxed{box(keyOf(n))} }
 }
 
+// found is the (i32, i1) results of a map lookup that Go boxes from
+// Context.Results; a function of one i32 result reads the first alone.
+func found(ctx *jit.Context) []types.Boxed {
+	return []types.Boxed{types.BoxWord(types.KindI32, ctx.Results[0]), types.BoxWord(types.KindI1, ctx.Results[1])}
+}
+
 // index is the first position of want as a run in rows, or -1.
 func index(rows, want []asm.Instruction) int {
 	for i := 0; i+len(want) <= len(rows); i++ {
@@ -227,7 +233,7 @@ func TestNew(t *testing.T) {
 		ctx := enter(t, stack)
 
 		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, types.BoxI32(43), stack[0])
+		require.Equal(t, types.BoxI32(43), types.BoxWord(types.KindI32, ctx.Results[0]))
 		require.Zero(t, ctx.Level())
 	})
 
@@ -253,7 +259,7 @@ func TestNew(t *testing.T) {
 			safepoints++
 			ctx.Budget = 3
 		}
-		require.Equal(t, types.BoxI32(45), stack[0])
+		require.Equal(t, types.BoxI32(45), types.BoxWord(types.KindI32, ctx.Results[0]))
 		require.Equal(t, 3, safepoints)
 	})
 
@@ -370,11 +376,12 @@ func TestNew(t *testing.T) {
 		fn.Typ.Returns = []types.Type{types.TypeI64()}
 		code, exits := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
 
-		// A register-convention i64 result reaches the slot raw.
+		// A register-convention i64 result reaches Context.Results raw.
 		inline := []types.Boxed{types.BoxI64(-42)}
-		require.False(t, jit.Enter(code, enter(t, inline)))
+		ctx := enter(t, inline)
+		require.False(t, jit.Enter(code, ctx))
 		raw := int64(-41)
-		require.Equal(t, types.Boxed(uint64(raw)), inline[0])
+		require.Equal(t, uint64(raw), ctx.Results[0])
 
 		// A heap-promoted i64 (a wide value, from a threaded caller) unboxes
 		// by borrow: no refcount change from the read itself. RETURN still
@@ -382,12 +389,12 @@ func TestNew(t *testing.T) {
 		promoted := []types.Boxed{types.BoxRef(3)}
 		heap := []types.Value{nil, nil, nil, types.I64(1 << 50)}
 		rc := []int{0, 0, 0, 2}
-		ctx := enter(t, promoted)
+		ctx = enter(t, promoted)
 		ctx.Heap = address(t, heap)
 		ctx.RC = address(t, rc)
 		require.False(t, jit.Enter(code, ctx))
 		raw = int64(1<<50) + 1
-		require.Equal(t, types.Boxed(uint64(raw)), promoted[0])
+		require.Equal(t, uint64(raw), ctx.Results[0])
 		require.Equal(t, 1, rc[3])
 
 		mismatched := []types.Boxed{types.BoxRef(3)}
@@ -470,13 +477,13 @@ func TestNew(t *testing.T) {
 		ctx.RC = address(t, rc)
 		require.False(t, jit.Enter(code, ctx))
 		require.Equal(t, []int{0, 0, 0, 1}, rc)
-		require.Equal(t, types.BoxI32(1), stack[0])
+		require.Equal(t, types.BoxI32(1), types.BoxWord(types.KindI32, ctx.Results[0]))
 
 		stack[0] = types.BoxRef(3)
 		require.True(t, jit.Enter(code, ctx))
 		require.Equal(t, uint64(types.BoxRef(3)), ctx.Results[0])
 		require.False(t, jit.Resume(ctx))
-		require.Equal(t, types.BoxI32(1), stack[0])
+		require.Equal(t, types.BoxI32(1), types.BoxWord(types.KindI32, ctx.Results[0]))
 	})
 
 	t.Run("calls its own entry directly, bypassing the natives table", func(t *testing.T) {
@@ -495,7 +502,7 @@ func TestNew(t *testing.T) {
 		ctx.RC = address(t, rc)
 
 		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, types.BoxI32(55), stack[0])
+		require.Equal(t, types.BoxI32(55), types.BoxWord(types.KindI32, ctx.Results[0]))
 		require.Zero(t, ctx.Level())
 		require.Equal(t, []int{0, 0, 1}, rc)
 	})
@@ -558,7 +565,7 @@ func TestNew(t *testing.T) {
 			exited = jit.Resume(ctx)
 		}
 		require.Equal(t, []int32{9, 8}, args)
-		require.Equal(t, types.BoxI32(55), stack[0])
+		require.Equal(t, types.BoxI32(55), types.BoxWord(types.KindI32, ctx.Results[0]))
 		// The borrowed callee's retain is never emitted, so a served call
 		// costs no RC movement.
 		require.Equal(t, []int{0, 0, 1}, rc)
@@ -608,7 +615,7 @@ func TestNew(t *testing.T) {
 		require.Equal(t, consts, stack)
 	})
 
-	t.Run("returns each kind through Return's X0 and the Go entry stub's boxing", func(t *testing.T) {
+	t.Run("returns each kind through Return's X0 and the Go entry stub's Context.Results", func(t *testing.T) {
 		for _, c := range []struct {
 			word types.Boxed
 			typ  types.Type
@@ -624,10 +631,10 @@ func TestNew(t *testing.T) {
 			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{v}, State: at})
 
 			fn := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{c.typ}}}
-			stack := make([]types.Boxed, 1)
+			ctx := enter(t, make([]types.Boxed, 1))
 			code, _ := lower(t, arm64.New(), b.Build(), fn, nil, 0, false)
-			require.False(t, jit.Enter(code, enter(t, stack)))
-			require.Equal(t, c.word, stack[0])
+			require.False(t, jit.Enter(code, ctx))
+			require.Equal(t, c.word, types.BoxWord(c.word.Kind(), ctx.Results[0]))
 		}
 	})
 
@@ -642,10 +649,10 @@ func TestNew(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{x, y}, State: at})
 
 		fn := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeF64(), types.TypeString()}}}
-		stack := make([]types.Boxed, 2)
+		ctx := enter(t, make([]types.Boxed, 2))
 		code, _ := lower(t, arm64.New(), b.Build(), fn, nil, 0, false)
-		require.False(t, jit.Enter(code, enter(t, stack)))
-		require.Equal(t, []types.Boxed{types.BoxF64(2.5), types.BoxRef(4)}, stack)
+		require.False(t, jit.Enter(code, ctx))
+		require.Equal(t, [2]uint64{math.Float64bits(2.5), uint64(types.BoxRef(4))}, [2]uint64(ctx.Results[:2]))
 	})
 
 	t.Run("a native call reads a register-convention result and forwards it through its own return", func(t *testing.T) {
@@ -700,7 +707,7 @@ func TestNew(t *testing.T) {
 		ctx.Natives = address(t, natives)
 
 		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, types.BoxI32(42), stack[0])
+		require.Equal(t, types.BoxI32(42), types.BoxWord(types.KindI32, ctx.Results[0]))
 	})
 
 	t.Run("lowers each function afresh on one machine", func(t *testing.T) {
@@ -718,8 +725,9 @@ func TestNew(t *testing.T) {
 
 		stack := []types.Boxed{types.BoxI32(0)}
 		code, _ := lower(t, m, translate(t, second), second, nil, 0, false)
-		require.False(t, jit.Enter(code, enter(t, stack)))
-		require.Equal(t, types.BoxI32(1), stack[0])
+		ctx := enter(t, stack)
+		require.False(t, jit.Enter(code, ctx))
+		require.Equal(t, types.BoxI32(1), types.BoxWord(types.KindI32, ctx.Results[0]))
 	})
 
 	t.Run("sums a typed i32 array through a guarded loop", func(t *testing.T) {
@@ -751,7 +759,7 @@ func TestNew(t *testing.T) {
 		ctx.RC = address(t, rc)
 
 		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, types.BoxI32(100), stack[0])
+		require.Equal(t, types.BoxI32(100), types.BoxWord(types.KindI32, ctx.Results[0]))
 		require.Zero(t, ctx.Level())
 	})
 
@@ -811,7 +819,7 @@ func TestNew(t *testing.T) {
 			heap = moved
 			ctx.Heap = address(t, heap)
 		}
-		require.Equal(t, types.BoxI32(280+7*3), stack[0])
+		require.Equal(t, types.BoxI32(280+7*3), types.BoxWord(types.KindI32, ctx.Results[0]))
 		require.Equal(t, 7, bridges)
 		require.Positive(t, safepoints)
 	})
@@ -839,7 +847,7 @@ func TestNew(t *testing.T) {
 		ctx.RC = address(t, rc)
 
 		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, types.BoxI32(5*6), stack[0])
+		require.Equal(t, types.BoxI32(5*6), types.BoxWord(types.KindI32, ctx.Results[0]))
 		require.Equal(t, 1, rc[1])
 	})
 
@@ -882,7 +890,7 @@ func TestNew(t *testing.T) {
 		ctx.RC = address(t, rc)
 
 		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, types.BoxRef(2), stack[0])
+		require.Equal(t, types.BoxRef(2), types.BoxWord(types.KindRef, ctx.Results[0]))
 		require.Equal(t, 2, rc[2])
 	})
 
@@ -916,7 +924,7 @@ func TestNew(t *testing.T) {
 		ctx.Heap = address(t, heap)
 
 		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, types.BoxI32(6), stack[0])
+		require.Equal(t, types.BoxI32(6), types.BoxWord(types.KindI32, ctx.Results[0]))
 		require.Equal(t, uint64(6), s.Raw(0))
 	})
 
@@ -1091,7 +1099,7 @@ func TestNew(t *testing.T) {
 		ctx.RC = address(t, rc)
 
 		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, types.BoxI1(true), stack[0])
+		require.Equal(t, types.BoxI1(true), types.BoxWord(types.KindI1, ctx.Results[0]))
 	})
 
 	t.Run("deopts an out-of-bounds array.get, matching threaded ErrIndexOutOfRange", func(t *testing.T) {
@@ -1137,7 +1145,7 @@ func TestNew(t *testing.T) {
 
 		require.False(t, jit.Enter(code, ctx))
 		// A cleared bonus (an entry-0 prologue's mistake here) would return 2.
-		require.Equal(t, types.BoxI32(105), stack[0])
+		require.Equal(t, types.BoxI32(105), types.BoxWord(types.KindI32, ctx.Results[0]))
 		require.Zero(t, ctx.Level())
 	})
 
@@ -1155,12 +1163,12 @@ func TestNew(t *testing.T) {
 
 		code, exits := lower(t, arm64.New(), f, fn, nil, 1, true)
 
-		ok := []types.Boxed{types.BoxI32(6), types.BoxI32(3)}
-		require.False(t, jit.Enter(code, enter(t, ok)))
-		require.Equal(t, types.BoxI32(2), ok[0])
+		ctx := enter(t, []types.Boxed{types.BoxI32(6), types.BoxI32(3)})
+		require.False(t, jit.Enter(code, ctx))
+		require.Equal(t, types.BoxI32(2), types.BoxWord(types.KindI32, ctx.Results[0]))
 
 		bad := []types.Boxed{types.BoxI32(6), types.BoxI32(0)}
-		ctx := enter(t, bad)
+		ctx = enter(t, bad)
 		require.True(t, jit.Enter(code, ctx))
 		exit := exits[ctx.Exit()]
 		require.Equal(t, jit.ExitDeopt, exit.Kind)
@@ -1209,7 +1217,7 @@ func TestNew(t *testing.T) {
 		ctx.Entries = address(t, entries)
 
 		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, types.BoxI32(3), stack[0])
+		require.Equal(t, types.BoxI32(3), types.BoxWord(types.KindI32, ctx.Results[0]))
 		require.Equal(t, int64(1), entries[at])
 	})
 }
@@ -1413,7 +1421,7 @@ func TestMachine_Enter(t *testing.T) {
 		require.Len(t, code, len(a.Rows())*4)
 	})
 
-	t.Run("boxes results by kind: a narrow one by tag in slot 0, a ref raw in slot 1, a wide one raw", func(t *testing.T) {
+	t.Run("stages register results raw in Context.Results for Go to box, leaving every slot", func(t *testing.T) {
 		head := []asm.Instruction{
 			target.LDR(target.X25, arm64.Ctx, int16(jit.OffsetFB)),
 			target.LDR(target.X27, arm64.Ctx, int16(jit.OffsetNext)),
@@ -1432,21 +1440,9 @@ func TestMachine_Enter(t *testing.T) {
 			results []types.Kind
 			body    []asm.Instruction
 		}{
-			{[]types.Kind{types.KindI32, types.KindRef}, slices.Concat(
-				[]asm.Instruction{target.UXTW(target.X16, target.X0)},
-				target.LDI(target.X17, types.Mark(types.KindI32)),
-				[]asm.Instruction{
-					target.ORR(target.X16, target.X16, target.X17),
-					target.STR(target.X16, target.X25, 0),
-					target.STR(target.X1, target.X25, 8),
-				},
-			)},
-			{[]types.Kind{types.KindF64}, slices.Concat(
-				[]asm.Instruction{target.MOV(target.X16, target.X0)},
-				canonical(),
-				[]asm.Instruction{target.STR(target.X16, target.X25, 0)},
-			)},
-			{[]types.Kind{types.KindI64}, []asm.Instruction{target.STR(target.X0, target.X25, 0)}},
+			{[]types.Kind{types.KindI32, types.KindRef}, []asm.Instruction{target.STP(target.X0, target.X1, arm64.Ctx, int16(jit.OffsetResults))}},
+			{[]types.Kind{types.KindF64}, []asm.Instruction{target.STR(target.X0, arm64.Ctx, int16(jit.OffsetResults))}},
+			{[]types.Kind{types.KindI64}, []asm.Instruction{target.STR(target.X0, arm64.Ctx, int16(jit.OffsetResults))}},
 		} {
 			m, a := arm64.New(), asm.New(target.New())
 			m.Prologue(a, 0, true, compile.Layout{}, nil)
@@ -4769,7 +4765,7 @@ func TestMachine_Lower(t *testing.T) {
 						copy(ctx.Results[:], results)
 						bridges++
 					}
-					return stack, bridges
+					return found(ctx), bridges
 				}
 
 				for _, k := range tt.keys {
@@ -5000,8 +4996,9 @@ func TestMachine_Lower(t *testing.T) {
 		heap.Inc(addr, 1<<20)
 		m.Store(types.BoxI32(1), types.BoxI32(7))
 		before := snapshot(m)
-		call := func(code uintptr, exits []jit.Exit) (stack []types.Boxed, bridges int) {
-			stack = []types.Boxed{types.BoxRef(addr), types.BoxedNaN, types.BoxI32(9), 0, 0}
+		call := func(code uintptr, exits []jit.Exit) ([]types.Boxed, int) {
+			bridges := 0
+			stack := []types.Boxed{types.BoxRef(addr), types.BoxedNaN, types.BoxI32(9), 0, 0}
 			ctx := enter(t, stack)
 			ctx.Heap, ctx.RC = heap.Bases()
 			for exited := jit.Enter(code, ctx); exited; exited = jit.Resume(ctx) {
@@ -5010,7 +5007,7 @@ func TestMachine_Lower(t *testing.T) {
 				require.Equal(t, before, snapshot(m), "native code wrote the table before it bridged")
 				bridges++
 			}
-			return stack, bridges
+			return found(ctx), bridges
 		}
 		_, bridges := call(del, nil)
 		require.Zero(t, bridges)
@@ -5120,8 +5117,9 @@ func TestMachine_Lower(t *testing.T) {
 				m := types.NewMap(nil, typ, 0)
 				m.Store(tt.one, types.BoxI32(7))
 				before := snapshot(m)
-				call := func(code uintptr, exits []jit.Exit, op instr.Opcode) (stack []types.Boxed, bridges int) {
-					stack = []types.Boxed{types.BoxRef(1), tt.nan, types.BoxI32(9), 0, 0}
+				call := func(code uintptr, exits []jit.Exit, op instr.Opcode) ([]types.Boxed, int) {
+					bridges := 0
+					stack := []types.Boxed{types.BoxRef(1), tt.nan, types.BoxI32(9), 0, 0}
 					ctx := enter(t, stack)
 					ctx.Heap = address(t, []types.Value{nil, m})
 					ctx.RC = address(t, []int{0, 1 << 20})
@@ -5133,7 +5131,7 @@ func TestMachine_Lower(t *testing.T) {
 						require.Equal(t, before, snapshot(m), "native code wrote the table before it bridged")
 						bridges++
 					}
-					return stack, bridges
+					return found(ctx), bridges
 				}
 
 				_, bridges := call(del, delExits, instr.MAP_DELETE)
@@ -5193,8 +5191,9 @@ func TestMachine_Lower(t *testing.T) {
 				m := types.NewMap(nil, typ, 0)
 				m.Store(types.BoxI64(1), types.BoxI32(7))
 				before := snapshot(m)
-				call := func(code uintptr, exits []jit.Exit, op instr.Opcode, results ...uint64) (stack []types.Boxed, bridges int) {
-					stack = []types.Boxed{types.BoxRef(1), types.BoxI64(tt.base), types.BoxI64(tt.offset), types.BoxI32(9), 0, 0}
+				call := func(code uintptr, exits []jit.Exit, op instr.Opcode, results ...uint64) ([]types.Boxed, int) {
+					bridges := 0
+					stack := []types.Boxed{types.BoxRef(1), types.BoxI64(tt.base), types.BoxI64(tt.offset), types.BoxI32(9), 0, 0}
 					ctx := enter(t, stack)
 					ctx.Heap = address(t, []types.Value{nil, m})
 					ctx.RC = address(t, []int{0, 1 << 20})
@@ -5207,7 +5206,7 @@ func TestMachine_Lower(t *testing.T) {
 						copy(ctx.Results[:], results)
 						bridges++
 					}
-					return stack, bridges
+					return found(ctx), bridges
 				}
 
 				_, bridges := call(del, delExits, instr.MAP_DELETE)
@@ -5296,7 +5295,7 @@ func TestMachine_Lower(t *testing.T) {
 					ctx := enter(t, stack)
 					ctx.Heap, ctx.RC = heap.Bases()
 					require.False(t, jit.Enter(code, ctx), "a hit or a delete never bridges")
-					return stack
+					return found(ctx)
 				}
 				for i := range keys {
 					out := call(lookup, i, 0)
@@ -5371,7 +5370,7 @@ func mirror(t *testing.T, key types.Type, keyOf func(h *types.Heap, n int) []typ
 				rng := rand.New(rand.NewPCG(uint64(initial), uint64(space)))
 
 				// call runs code on got with key k and value v, serving each bridge it
-				// takes with serve, and returns the result words and the bridges served.
+				// takes with serve, and returns its found results and the bridges served.
 				call := func(code uintptr, exits []jit.Exit, k types.Boxed, v int32, serve func(jit.Exit)) ([]types.Boxed, int) {
 					// The function owns its reference params and releases them as it returns.
 					heap.Retain(k)
@@ -5387,7 +5386,7 @@ func mirror(t *testing.T, key types.Type, keyOf func(h *types.Heap, n int) []typ
 						serve(exit)
 						bridges++
 					}
-					return stack, bridges
+					return found(ctx), bridges
 				}
 				never := func(jit.Exit) { require.Fail(t, "bridged an operation native code serves") }
 				bridged := 0

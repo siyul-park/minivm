@@ -345,7 +345,7 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 	for _, v := range owned {
 		i.heap.Release(v)
 	}
-	boxRegisters(i, code, bp)
+	boxRegisters(i, ctx, code, bp)
 	if release {
 		i.heap.Dec(addr)
 	}
@@ -1185,7 +1185,7 @@ func (e *engine) finish(i *Interpreter, s *site, c *jit.Code) {
 		i.sp = f.bp + slots(s.fn) + c.Results
 		return
 	}
-	boxRegisters(i, c, f.bp)
+	boxRegisters(i, e.ctx, c, f.bp)
 	i.leave(f, f.bp+len(s.fn.Typ.Returns))
 }
 
@@ -1302,29 +1302,6 @@ func hosted(v types.Value) bool {
 	}
 }
 
-// fromWord converts a native word to the interpreter's Boxed representation.
-// Wide i64 values use the normal heap-promotion path.
-func fromWord(i *Interpreter, kind types.Kind, word uint64) types.Boxed {
-	if kind == types.KindI64 {
-		return i.boxI64(int64(word))
-	}
-	return types.BoxWord(kind, word)
-}
-
-// toWord converts v, a value a handler pushed, to the native word of kind,
-// consuming a heap-boxed i64's reference; fromWord is its inverse. The word of
-// a ref is v itself, whatever kind v holds.
-func toWord(i *Interpreter, kind types.Kind, v types.Boxed) uint64 {
-	switch kind {
-	case types.KindI64:
-		return uint64(i.unboxI64(v))
-	case types.KindRef:
-		return uint64(v)
-	default:
-		return v.Word()
-	}
-}
-
 // dispatch runs the threaded loop for reenter until its stand-in frame's CALL
 // completes, reporting a cancellation as err and any panic no handler above
 // the floor caught as fault.
@@ -1365,13 +1342,35 @@ func slots(fn *types.Function) int {
 	return len(fn.Typ.Params) + len(fn.Locals)
 }
 
-// boxRegisters boxes each i64 register-convention result at bp, which the
-// Go entry stub left as a raw word, as threaded RETURN would: inline or heap.
-func boxRegisters(i *Interpreter, code *jit.Code, bp int) {
+// boxRegisters boxes each register-convention result the Go entry stub staged
+// raw in ctx.Results into its slot at bp, as threaded RETURN would: a wide i64
+// inline or on the heap.
+func boxRegisters(i *Interpreter, ctx *jit.Context, code *jit.Code, bp int) {
 	for index, k := range code.Registers {
-		if k == types.KindI64 {
-			i.stack[bp+index] = i.boxI64(int64(i.stack[bp+index]))
-		}
+		i.stack[bp+index] = fromWord(i, k, ctx.Results[index])
+	}
+}
+
+// fromWord converts a native word to the interpreter's Boxed representation.
+// Wide i64 values use the normal heap-promotion path.
+func fromWord(i *Interpreter, kind types.Kind, word uint64) types.Boxed {
+	if kind == types.KindI64 {
+		return i.boxI64(int64(word))
+	}
+	return types.BoxWord(kind, word)
+}
+
+// toWord converts v, a value a handler pushed, to the native word of kind,
+// consuming a heap-boxed i64's reference; fromWord is its inverse. The word of
+// a ref is v itself, whatever kind v holds.
+func toWord(i *Interpreter, kind types.Kind, v types.Boxed) uint64 {
+	switch kind {
+	case types.KindI64:
+		return uint64(i.unboxI64(v))
+	case types.KindRef:
+		return uint64(v)
+	default:
+		return v.Word()
 	}
 }
 
