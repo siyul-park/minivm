@@ -87,6 +87,9 @@ type Interpreter struct {
 	// heap is assigned once by build and never copied.
 	heap   types.Heap
 	source []types.Value
+	// snap is the verified snapshot i was built from: interpreters share it
+	// only when one Pool built them, which Copy requires.
+	snap   *program.Program
 	owners map[types.Value]int
 
 	// enc and dec are the scratch a host value converts through. A conversion
@@ -113,6 +116,10 @@ type Interpreter struct {
 	gas   int64
 
 	tick int
+	// left is the countdown to the next tick that dispatch stopped at, so the
+	// short slices of Resume, Invoke, and Throw share one count and reach the
+	// safepoint a long slice does. Zero means a full interval.
+	left int
 	fuel int64
 
 	// scheduler runs the top-level code of Run as the root continuation. spent
@@ -670,12 +677,13 @@ func (i *Interpreter) RefCount(addr int) (int, error) {
 // i MUST come from one snapshot of a program, as interpreters of one Pool do, and src MAY be
 // i, which makes a copy within one heap. The calling goroutine MUST own both
 // while Copy runs. A value that cannot be copied is ErrTypeMismatch, and then i
-// keeps nothing of the partial copy. docs/memory-model.md owns what copies.
+// holds no reference to the partial copy; a cycle the copy had linked stays
+// garbage until the next collection. docs/memory-model.md owns what copies.
 func (i *Interpreter) Copy(src *Interpreter, v types.Boxed) (out types.Boxed, err error) {
 	if v.Kind() != types.KindRef || v.Ref() == 0 {
 		return v, nil
 	}
-	if unsafe.SliceData(i.source) != unsafe.SliceData(src.source) {
+	if i.snap != src.snap {
 		return 0, ErrTypeMismatch
 	}
 	c := &copier{dst: i, src: src, seen: map[int]types.Boxed{}}
@@ -814,6 +822,7 @@ func (i *Interpreter) Reset() {
 	}
 
 	i.gas = i.fuel
+	i.left = 0
 	i.spent = false
 
 	// Constants reload from the program into the same addresses, so no
@@ -893,6 +902,7 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 		tags:        prog.Tags,
 		scheduler:   opt.scheduler,
 		source:      prog.Constants,
+		snap:        prog,
 		globals:     make([]types.Boxed, len(prog.Globals)),
 		globalTypes: prog.Globals,
 		instrs:      make([][]byte, len(prog.Constants)+1),
@@ -1177,7 +1187,10 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 		}
 	}
 
-	tick := i.tick
+	tick := i.left
+	if tick == 0 {
+		tick = i.tick
+	}
 
 	for {
 		for f.ip < len(code) {
@@ -1185,6 +1198,7 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 			if tick == 0 {
 				tick = i.tick
 				if err := i.safepoint(); err != nil {
+					i.left = tick
 					return false, err
 				}
 			}
@@ -1196,6 +1210,7 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 		}
 		if f.ip != park {
 			if f.addr != 0 || i.fp == 1 {
+				i.left = tick
 				return false, nil
 			}
 			i.complete()
@@ -1737,7 +1752,14 @@ func (c *copier) fill(addr int) {
 	case *types.Map:
 		m := d.(*types.Map)
 		v.Range(func(key, value types.Boxed) bool {
-			m.Store(c.word(key), c.word(value))
+			k := c.word(key)
+			defer func() {
+				if r := recover(); r != nil {
+					c.dst.heap.Release(k)
+					panic(r)
+				}
+			}()
+			m.Store(k, c.word(value))
 			return true
 		})
 	case *types.Closure:
@@ -2048,7 +2070,14 @@ func (i *Interpreter) start(c *Continuation, cl *clause, addr, base, n, width in
 	case base+n+locals > len(i.stack):
 		panic(ErrStackOverflow)
 	}
-	copy(i.stack[base+n:base+n+locals], i.zeros[code])
+	if code == 0 {
+		// The module body Run hands a Scheduler takes over the module frame's
+		// locals, host-set ones included, and leaves zeros in their place.
+		copy(i.stack[base+n:base+n+locals], i.stack[:locals])
+		copy(i.stack[:locals], i.zeros[0])
+	} else {
+		copy(i.stack[base+n:base+n+locals], i.zeros[code])
+	}
 	i.prompts = append(i.prompts, prompt{fp: i.fp, sp: base, cont: addr, clause: cl})
 	i.fr.ip += width
 	f := &i.frames[i.fp]

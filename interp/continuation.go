@@ -114,7 +114,9 @@ var (
 var walked = &types.FunctionType{}
 
 // NewContinuation builds a continuation of type typ whose body is fn, which
-// follows the Continuation.Fn contract.
+// follows the Continuation.Fn contract. fn MUST NOT be nil: NewContinuation
+// panics on a nil body. A continuation made here holds no callee, so Copy
+// refuses it.
 func NewContinuation(typ *types.FunctionType, fn func(i *Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error)) *Continuation {
 	if fn == nil {
 		panic("interp: nil continuation body")

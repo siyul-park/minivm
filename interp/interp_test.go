@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -44,6 +45,21 @@ type askScheduler struct {
 	code  types.ErrorCode
 	at    int
 	fail  error
+}
+
+// sliceScheduler is a Scheduler that resumes the root in at most slices short
+// slices, answering every suspension with 0, and then stops with stop.
+type sliceScheduler struct {
+	slices int
+	stop   error
+}
+
+// meetScheduler is an askScheduler whose every Run waits until two Runs have
+// entered, and fails when they do not within a bound.
+type meetScheduler struct {
+	askScheduler
+	entered atomic.Int32
+	both    chan struct{}
 }
 
 // countScheduler is a Scheduler that counts its Runs, keeps the context of the
@@ -2668,6 +2684,31 @@ func (s *askScheduler) Run(ctx context.Context, i *interp.Interpreter, root type
 	}
 }
 
+func (s *sliceScheduler) Run(ctx context.Context, i *interp.Interpreter, root types.Boxed) ([]types.Boxed, error) {
+	cont, args := root, []types.Boxed(nil)
+	for range s.slices {
+		values, tag, err := i.Resume(ctx, cont, args...)
+		if err != nil || tag == nil {
+			return values, err
+		}
+		cont = values[len(tag.Type.Params)]
+		args = []types.Boxed{types.BoxI32(0)}
+	}
+	return nil, s.stop
+}
+
+func (s *meetScheduler) Run(ctx context.Context, i *interp.Interpreter, root types.Boxed) ([]types.Boxed, error) {
+	if s.entered.Add(1) == 2 {
+		close(s.both)
+	}
+	select {
+	case <-s.both:
+	case <-time.After(5 * time.Second):
+		return nil, errors.New("the scheduler calls did not overlap")
+	}
+	return s.askScheduler.Run(ctx, i, root)
+}
+
 func (s *countScheduler) Run(ctx context.Context, i *interp.Interpreter, root types.Boxed) ([]types.Boxed, error) {
 	s.runs++
 	s.ctx = ctx
@@ -3981,7 +4022,7 @@ func TestWithScheduler(t *testing.T) {
 		boom := errors.New("boom")
 		prog := topLevel(t, func(b *instr.Builder) {
 			twice(b)
-			b.Emit(instr.GLOBAL_SET, 0)
+			b.Emit(instr.DROP).Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.GLOBAL_SET, 0)
 		}, program.WithGlobals(i32))
 		s := &askScheduler{reply: 7, fail: boom}
 		vm := run(t, prog, s)
@@ -3994,11 +4035,11 @@ func TestWithScheduler(t *testing.T) {
 		require.NoError(t, vm.Run(context.Background()))
 		got, err := vm.Global(0)
 		require.NoError(t, err)
-		require.Equal(t, types.BoxI32(14), got)
+		require.Equal(t, types.BoxI32(1), got)
 		require.NoError(t, vm.Run(context.Background()), "a completed top level is not run again")
 		got, err = vm.Global(0)
 		require.NoError(t, err)
-		require.Equal(t, types.BoxI32(14), got)
+		require.Equal(t, types.BoxI32(1), got)
 	})
 
 	t.Run("does not run the top level when the root is thrown at before it starts", func(t *testing.T) {
@@ -4104,8 +4145,59 @@ func TestWithScheduler(t *testing.T) {
 		t.Fatal("no heap limit admits the program but not its root")
 	})
 
+	t.Run("reaches a safepoint across short resumed slices", func(t *testing.T) {
+		errSlices := errors.New("slices")
+		loop := func(b *instr.Builder) {
+			head := b.Label()
+			b.Bind(head).Emit(instr.SUSPEND, 0).Emit(instr.DROP).Br(head)
+		}
+
+		vm := run(t, topLevel(t, loop), &sliceScheduler{slices: 2000, stop: errSlices}, interp.WithFuel(1), interp.WithThreshold(-1))
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrFuelExhausted)
+
+		var ticks int
+		hooked := run(t, topLevel(t, loop), &sliceScheduler{slices: 200, stop: errSlices},
+			interp.WithTick(8), interp.WithThreshold(-1), interp.WithHook(func(*interp.Interpreter) error { ticks++; return nil }))
+		require.ErrorIs(t, hooked.Run(context.Background()), errSlices)
+		require.Positive(t, ticks)
+	})
+
+	t.Run("gives the top level the locals the host set before Run as it does without a scheduler", func(t *testing.T) {
+		emit := func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.GLOBAL_SET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.GLOBAL_SET, 1)
+		}
+		prog := func(t *testing.T) *program.Program {
+			return topLevel(t, emit, program.WithLocals(i32, types.TypeString()), program.WithGlobals(i32, types.TypeString()))
+		}
+		seen := func(t *testing.T, vm *interp.Interpreter) (types.Boxed, types.Value) {
+			t.Helper()
+			require.NoError(t, vm.SetLocal(0, types.BoxI32(5)))
+			addr, err := vm.Alloc(types.String("hi"))
+			require.NoError(t, err)
+			require.NoError(t, vm.SetLocal(1, types.BoxRef(addr)))
+			require.NoError(t, vm.Run(context.Background()))
+			scalar, err := vm.Global(0)
+			require.NoError(t, err)
+			ref, err := vm.Global(1)
+			require.NoError(t, err)
+			val, err := vm.Load(ref.Ref())
+			require.NoError(t, err)
+			return scalar, val
+		}
+		plain := interp.MustNew(prog(t))
+		t.Cleanup(func() { require.NoError(t, plain.Close()) })
+		wantScalar, wantRef := seen(t, plain)
+		vm := run(t, prog(t), &askScheduler{})
+
+		gotScalar, gotRef := seen(t, vm)
+		require.Equal(t, wantScalar, gotScalar)
+		require.Equal(t, wantRef, gotRef)
+		require.Equal(t, liveOf(plain), liveOf(vm))
+	})
+
 	t.Run("serves the interpreters of a pool at once", func(t *testing.T) {
-		pool, err := interp.NewPool(topLevel(t, twice), 2, interp.WithScheduler(&askScheduler{reply: 7}))
+		meet := &meetScheduler{askScheduler: askScheduler{reply: 7}, both: make(chan struct{})}
+		pool, err := interp.NewPool(topLevel(t, twice), 2, interp.WithScheduler(meet))
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, pool.Close()) })
 
@@ -21033,12 +21125,22 @@ func TestInterpreter_Copy(t *testing.T) {
 		instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RETURN)).MustBuild()
 	makeClosure := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{closureType}}).Append(
 		instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.RETURN)).MustBuild()
+	// makeEcho returns a fresh continuation over echo; makeHost one over a host
+	// function that returns 4.
+	makeEcho := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{contType}}).Append(
+		instr.MustNew(instr.CONST_GET, 5), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RETURN)).MustBuild()
+	hostFour := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{i32}}, func(_ *interp.Interpreter, _, results []types.Boxed) error {
+		results[0] = types.BoxI32(4)
+		return nil
+	})
+	makeHost := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{contType}}).Append(
+		instr.MustNew(instr.CONST_GET, 7), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RETURN)).MustBuild()
 	// pair returns two interpreters of one pool; the module code leaves a
 	// walker over a string on src's stack.
 	pair := func(t *testing.T, opts ...interp.Option) (src, dst *interp.Interpreter) {
 		t.Helper()
 		code := []instr.Instruction{instr.MustNew(instr.CONST_GET, 4), instr.MustNew(instr.STRING_ITER, 1)}
-		prog := program.New(code, program.WithTags(yield, item), program.WithConstants(answer, makeCont, adder, makeClosure, types.String("ab"), echo))
+		prog := program.New(code, program.WithTags(yield, item), program.WithConstants(answer, makeCont, adder, makeClosure, types.String("ab"), echo, makeEcho, hostFour, makeHost))
 		pool, err := interp.NewPool(prog, 2, append(opts, interp.WithThreshold(-1))...)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, pool.Close()) })
@@ -21230,6 +21332,18 @@ func TestInterpreter_Copy(t *testing.T) {
 		require.Nil(t, tag, "the source continuation is not consumed")
 	})
 
+	t.Run("copies a guest continuation over a host function and shares the host function", func(t *testing.T) {
+		src, dst := pair(t)
+		from := call(t, src, 8)
+
+		got, err := dst.Copy(src, from)
+		require.NoError(t, err)
+		returns, tag, err := dst.Resume(context.Background(), got)
+		require.NoError(t, err)
+		require.Nil(t, tag)
+		require.Equal(t, []types.Boxed{types.BoxI32(4)}, returns)
+	})
+
 	t.Run("copies a function a host allocated", func(t *testing.T) {
 		src, dst := pair(t)
 		fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{i32}}).Append(
@@ -21266,9 +21380,13 @@ func TestInterpreter_Copy(t *testing.T) {
 		src, dst := pair(t)
 		walker, err := src.PopBoxed()
 		require.NoError(t, err)
-		suspended := call(t, src, 1)
-		_, _, err = src.Resume(context.Background(), suspended)
+		consumed := call(t, src, 1)
+		_, _, err = src.Resume(context.Background(), consumed)
 		require.NoError(t, err)
+		values, tag, err := src.Resume(context.Background(), call(t, src, 6))
+		require.NoError(t, err)
+		require.Equal(t, yield, tag)
+		suspended := values[1]
 		running, err := src.Alloc(interp.NewContinuation(&types.FunctionType{Returns: []types.Type{i32}}, idle))
 		require.NoError(t, err)
 		sealed := types.NewArray(src.Heap(), anyArray, 2)
@@ -21278,6 +21396,8 @@ func TestInterpreter_Copy(t *testing.T) {
 
 		for name, from := range map[string]types.Boxed{
 			"walker":    walker,
+			"consumed":  consumed,
+			"suspended": suspended,
 			"body":      types.BoxRef(running),
 			"error":     alloc(t, src, types.NewError(1, "no", types.BoxedNull)),
 			"closer":    alloc(t, src, &trackedValue{}),
@@ -21288,6 +21408,37 @@ func TestInterpreter_Copy(t *testing.T) {
 			require.ErrorIs(t, err, interp.ErrTypeMismatch, name)
 			require.Equal(t, base, liveOf(dst), name)
 		}
+	})
+
+	t.Run("rejects an interpreter of another snapshot though neither has constants", func(t *testing.T) {
+		pools := make([]*interp.Interpreter, 2)
+		for k := range pools {
+			pool, err := interp.NewPool(program.New(nil), 1)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, pool.Close()) })
+			pools[k], err = pool.Get(context.Background())
+			require.NoError(t, err)
+		}
+		fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{i32}}).Append(
+			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.RETURN)).MustBuild()
+		from := alloc(t, pools[0], fn)
+
+		_, err := pools[1].Copy(pools[0], from)
+		require.ErrorIs(t, err, interp.ErrTypeMismatch)
+		_, err = pools[0].Copy(pools[0], from)
+		require.NoError(t, err)
+	})
+
+	t.Run("releases the copied key of a map entry whose value cannot be copied", func(t *testing.T) {
+		src, dst := pair(t)
+		m := types.NewMap(src.Heap(), types.NewMapType(types.TypeString(), types.TypeAny()), 1)
+		m.Store(alloc(t, src, types.String("k")), alloc(t, src, types.NewError(1, "no", types.BoxedNull)))
+		from := alloc(t, src, m)
+		base := liveOf(dst)
+
+		_, err := dst.Copy(src, from)
+		require.ErrorIs(t, err, interp.ErrTypeMismatch)
+		require.Equal(t, base, liveOf(dst))
 	})
 
 	t.Run("rejects an interpreter of another program", func(t *testing.T) {
