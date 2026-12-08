@@ -19489,6 +19489,27 @@ func TestInterpreter_Invoke(t *testing.T) {
 		require.Equal(t, live, liveOf(i))
 	})
 
+	t.Run("spends one tick of fuel and fails no call that ran", func(t *testing.T) {
+		for fuel := uint64(1); fuel <= 3; fuel++ {
+			calls := 0
+			host := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+				func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+					calls++
+					results[0] = types.BoxI32(7)
+					return 1, nil, nil
+				})
+			i := interp.MustNew(program.New(nil, program.WithConstants(host)), interp.WithTick(1), interp.WithFuel(fuel), interp.WithThreshold(-1))
+			fn, err := i.Const(0)
+			require.NoError(t, err)
+			results := make([]types.Boxed, 1)
+			n, _, err := i.Invoke(context.Background(), fn, nil, results)
+			require.NoError(t, err, "fuel %d", fuel)
+			require.Equal(t, 1, n)
+			require.Equal(t, 1, calls)
+			require.NoError(t, i.Close())
+		}
+	})
+
 	t.Run("calls without allocating when nothing suspends", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
 		defer i.Close()
@@ -20272,18 +20293,30 @@ func TestInterpreter_Resume(t *testing.T) {
 		require.Zero(t, allocs)
 	})
 
-	t.Run("refuses a continuation whose returns do not fit the results", func(t *testing.T) {
+	t.Run("refuses a continuation whose returns do not fit the results and leaves it with the caller", func(t *testing.T) {
 		vm, cont, _ := start(t, echo)
-		vm.Heap().Retain(cont)
+		wide, err := vm.Alloc(types.I64(1 << 60))
+		require.NoError(t, err)
+		base := liveOf(vm)
 
-		_, _, err := vm.Resume(context.Background(), cont, nil, nil)
+		_, _, err = vm.Resume(context.Background(), cont, nil, nil)
 		require.ErrorIs(t, err, interp.ErrStackOverflow)
 		count, err := vm.RefCount(cont.Ref())
 		require.NoError(t, err)
-		require.Equal(t, 1, count, "the refused resume released the handle it took")
-		n, _, err := vm.Resume(context.Background(), cont, nil, make([]types.Boxed, 2))
+		require.Equal(t, 1, count, "the refused resume took nothing")
+		results := make([]types.Boxed, 2)
+		n, tag, err := vm.Resume(context.Background(), cont, nil, results)
 		require.NoError(t, err, "the refused resume left it fresh")
 		require.Equal(t, 2, n)
+		require.NotNil(t, tag)
+
+		_, _, err = vm.Resume(context.Background(), results[1], []types.Boxed{types.BoxRef(wide)}, results[:0])
+		require.ErrorIs(t, err, interp.ErrStackOverflow)
+		require.Equal(t, base-1, liveOf(vm), "the params are released as Invoke's are")
+		n, tag, err = vm.Resume(context.Background(), results[1], []types.Boxed{types.BoxI32(41)}, results)
+		require.NoError(t, err, "the refused resume kept the suspended continuation")
+		require.Nil(t, tag)
+		require.Equal(t, []types.Boxed{types.BoxI32(42)}, results[:n])
 	})
 
 	t.Run("raises a suspension that does not fit the results at the suspend and releases its values", func(t *testing.T) {
@@ -20519,6 +20552,36 @@ func TestInterpreter_Throw(t *testing.T) {
 		require.NoError(t, err)
 		return value.I32()
 	}
+
+	t.Run("throws at a fresh continuation or a host function's suspension without a buffer", func(t *testing.T) {
+		vm, cont := start(t, finally, false)
+		base := liveOf(vm)
+		_, _, err := vm.Throw(context.Background(), cont, exception(t, vm), nil)
+		require.Equal(t, code, interp.ErrorCode(err), "a fresh continuation ends without running")
+		require.Equal(t, base-1, liveOf(vm))
+
+		asking := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{i32}},
+			func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				addr, err := vm.Alloc(types.String("owned"))
+				if err != nil {
+					return 0, nil, err
+				}
+				results[0] = types.BoxRef(addr)
+				return 1, yield, nil
+			})
+		addr, err := vm.Alloc(asking)
+		require.NoError(t, err)
+		base = liveOf(vm)
+		results := make([]types.Boxed, 2)
+		n, tag, err := vm.Invoke(context.Background(), types.BoxRef(addr), nil, results)
+		require.NoError(t, err)
+		require.Same(t, yield, tag)
+		require.Equal(t, 2, n)
+		vm.Heap().Release(results[0])
+		_, _, err = vm.Throw(context.Background(), results[1], exception(t, vm), nil)
+		require.Equal(t, code, interp.ErrorCode(err), "the suspended host call raises at its resumer")
+		require.Equal(t, base, liveOf(vm))
+	})
 
 	t.Run("raises at the suspension, runs its finally, and consumes the continuation", func(t *testing.T) {
 		vm, cont := start(t, finally, true)

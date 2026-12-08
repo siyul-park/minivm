@@ -1726,6 +1726,52 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		}
 	})
 
+	t.Run("a func throws ErrUnhandledTag at a suspension of its callee, whose handlers run", func(t *testing.T) {
+		for _, params := range [][]types.Type{nil, {types.TypeI32()}, {types.TypeI32(), types.TypeI32()}} {
+			tag := &types.Tag{Name: "t", Type: &types.FunctionType{Params: params, Returns: []types.Type{types.TypeI32()}}}
+			// guarded suspends with tag inside a try whose catch calls mark and
+			// returns -1; bare suspends with no handler.
+			gb := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
+			from, to, catch := gb.Label(), gb.Label(), gb.Label()
+			gb.Bind(from)
+			for range params {
+				gb.Emit(instr.I32_CONST, 5)
+			}
+			gb.Emit(instr.SUSPEND, 0).Bind(to).Emit(instr.RETURN)
+			gb.Bind(catch).Emit(instr.DROP).Emit(instr.CONST_GET, 2).Emit(instr.CALL).Emit(instr.I32_CONST, 0xffffffff).Emit(instr.RETURN)
+			gb.Try(from, to, catch, 0)
+			bb := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
+			for range params {
+				bb.Emit(instr.I32_CONST, 5)
+			}
+			bb.Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
+			marked := 0
+			mark := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+				marked++
+				return 0, nil, nil
+			})
+			vm := interp.MustNew(program.New(nil, program.WithTags(tag), program.WithConstants(gb.MustBuild(), bb.MustBuild(), mark)), interp.WithThreshold(-1))
+			live := liveOf(vm)
+
+			var guarded, unguarded func() (int32, error)
+			fn, err := vm.Const(0)
+			require.NoError(t, err)
+			require.NoError(t, interp.NewRegistry().Unmarshal(vm, fn, &guarded))
+			fn, err = vm.Const(1)
+			require.NoError(t, err)
+			require.NoError(t, interp.NewRegistry().Unmarshal(vm, fn, &unguarded))
+
+			got, err := guarded()
+			require.NoError(t, err, "%d params", len(params))
+			require.Equal(t, int32(-1), got)
+			require.Equal(t, 1, marked, "the catch ran")
+			_, err = unguarded()
+			require.ErrorIs(t, err, interp.ErrUnhandledTag)
+			require.Equal(t, live, liveOf(vm))
+			require.NoError(t, vm.Close())
+		}
+	})
+
 	t.Run("iter.Seq yields each value a continuation produces", func(t *testing.T) {
 		item := &types.Tag{Name: "item", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
 		gen := types.NewFunctionBuilder(&types.FunctionType{}).Append(
@@ -1849,6 +1895,26 @@ func TestRegistry_Unmarshal(t *testing.T) {
 				}
 			})
 			require.Equal(t, []int32{1}, got)
+		})
+
+		t.Run("panics with ErrTypeMismatch at a tag of more than one value and releases the continuation", func(t *testing.T) {
+			pair := &types.Tag{Name: "pair", Type: &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32()}}}
+			wide := types.NewFunctionBuilder(&types.FunctionType{}).Append(
+				instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.SUSPEND, 1),
+				instr.MustNew(instr.RETURN)).MustBuild()
+			i := interp.MustNew(program.New(nil, program.WithTags(item, pair), program.WithConstants(wide, maker)))
+			defer i.Close()
+			before := live(i)
+			handle := start(t, i)
+
+			var seq iter.Seq[int32]
+			require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
+			require.PanicsWithError(t, "iter: type mismatch: tag pair func(i32, i32)", func() {
+				for range seq {
+				}
+			})
+			i.Heap().Release(handle)
+			require.Equal(t, before, live(i))
 		})
 
 		t.Run("refuses a value that is not a continuation", func(t *testing.T) {

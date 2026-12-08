@@ -58,6 +58,62 @@ func TestNewHostFunction(t *testing.T) {
 		}
 	})
 
+	t.Run("suspends a tail call as its frame's caller would, fused or not", func(t *testing.T) {
+		for name, body := range map[string][]instr.Instruction{
+			"fused":   {instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.RETURN_CALL)},
+			"unfused": {instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.DROP), instr.MustNew(instr.RETURN_CALL)},
+		} {
+			tail := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(body...).MustBuild()
+			// outer calls tail and adds 100.
+			outer := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
+				instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+			vm := interp.MustNew(program.New(nil, program.WithTags(ask), program.WithConstants(asking, tail, outer)), interp.WithThreshold(-1))
+			live := liveOf(vm)
+			for _, tt := range []struct {
+				slot int
+				want int32
+			}{{slot: 2, want: 141}, {slot: 1, want: 41}} {
+				fn, err := vm.Const(tt.slot)
+				require.NoError(t, err)
+				results := make([]types.Boxed, 2)
+				n, tag, err := vm.Invoke(context.Background(), fn, nil, results)
+				require.NoError(t, err, name)
+				require.Same(t, ask, tag)
+				require.Equal(t, 2, n)
+
+				n, tag, err = vm.Resume(context.Background(), results[1], []types.Boxed{types.BoxI32(41)}, results)
+				require.NoError(t, err, name)
+				require.Nil(t, tag)
+				require.Equal(t, []types.Boxed{types.BoxI32(tt.want)}, results[:n], "%s from slot %d", name, tt.slot)
+			}
+			require.Equal(t, live, liveOf(vm), name)
+			require.NoError(t, vm.Close())
+		}
+	})
+
+	t.Run("runs once under CONT_NEW, a resume returning what it delivers", func(t *testing.T) {
+		b := instr.NewBuilder()
+		on, done := b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, on).Br(done)
+		b.Bind(on).Emit(instr.SWAP).Emit(instr.I32_CONST, 10).Emit(instr.I32_ADD).Emit(instr.SWAP).Resume([]uint64{0}, on).Br(done)
+		b.Bind(done)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		for _, threshold := range []int{-1, 1} {
+			vm := interp.MustNew(program.New(code, program.WithTags(ask), program.WithConstants(asking)), interp.WithThreshold(threshold))
+			live := liveOf(vm)
+			for range 10 {
+				require.NoError(t, vm.Run(context.Background()))
+				v, err := vm.Pop()
+				require.NoError(t, err)
+				require.Equal(t, types.I32(15), v)
+				vm.Reset()
+			}
+			require.Equal(t, live, liveOf(vm))
+			require.NoError(t, vm.Close())
+		}
+	})
+
 	t.Run("raises a suspension whose tag does not return the call's returns", func(t *testing.T) {
 		other := &types.Tag{Name: "other", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
 		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},

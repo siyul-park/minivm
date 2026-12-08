@@ -185,7 +185,7 @@ With several tasks the run queue holds continuations as `any`; the scheduler cas
 
 On ARM64, keep a task's `await` helpers plain functions reached through constant calls, and keep the driver's `RESUME` over a continuation it made with `CONT_NEW`: `jit-internals.md` Limits lists which suspensions switch natively and which `RESUME`s the interpreter serves, each served one costing about a served call that the loop's own native work must pay for.
 
-A tag nobody handles traps `ErrUnhandledTag`, as does a suspension that would cross a host function; a front end that wants a default service installs the outermost `RESUME` with every tag it uses.
+A tag nobody handles traps `ErrUnhandledTag`; a front end that wants a default service installs the outermost `RESUME` with every tag it uses. A suspension inside a host function's nested `Invoke` or `Resume` returns to that host function, which decides: a Go func the codec binds throws `ErrUnhandledTag` back at it (`host-integration.md` Codec).
 
 ## Cancellation
 

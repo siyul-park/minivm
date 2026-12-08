@@ -173,6 +173,18 @@ func (c *Continuation) consume(heap *types.Heap) {
 	}
 }
 
+// runs reports whether a resume of c, a throw when throw, runs code: a throw at
+// a fresh continuation, a host body, or a bare one ends it without running.
+func (c *Continuation) runs(throw bool) bool {
+	return !throw || c.Fn == nil && c.state != fresh && !c.bare()
+}
+
+// bare reports whether c is a host function's suspension at Invoke's prompt,
+// which left no frames: the values a resume delivers are the call's returns.
+func (c *Continuation) bare() bool {
+	return c.Fn == nil && c.state == suspended && len(c.frames) == 0
+}
+
 // move moves c's image, with the reference its body holds, to next, and
 // leaves c consumed to its other holders.
 func (c *Continuation) move(next *Continuation) {

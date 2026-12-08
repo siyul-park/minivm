@@ -102,7 +102,7 @@ func (s *sched) start(t *task, w *interp.Interpreter, cont types.Boxed) {
 	quit, stop := context.WithCancel(context.Background())
 	t.stop = stop
 	launch(s, func(ctx context.Context) completion {
-		ws := &sched{vm: w, base: ctx, inbox: make(chan completion), root: newScope(), quit: quit.Done()}
+		ws := &sched{vm: w, base: ctx, inbox: make(chan completion), root: newScope(), quit: quit.Done(), results: make([]types.Boxed, served)}
 		values, err := ws.run(cont)
 		var value types.Boxed
 		if err == nil {

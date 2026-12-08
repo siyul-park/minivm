@@ -23,7 +23,7 @@ Runnable examples for each layer are in `interp/example_test.go`.
 | Direction | Go | VM |
 |---|---|---|
 | `Marshal` | func | `HostFunction`; a `context.Context` first param is the active `Run` context and is not a VM param; a trailing `error` result is not a VM result |
-| `Unmarshal` | VM function | typed Go func, called through `Invoke` with the context of its leading `context.Context` param, or `context.Background()` without one; a Go func cannot suspend, so a suspension that reaches its `Invoke` ends the continuation and fails the call with `ErrUnhandledTag` |
+| `Unmarshal` | VM function | typed Go func, called through `Invoke` with the context of its leading `context.Context` param, or `context.Background()` without one; a Go func cannot suspend, so a suspension that reaches its `Invoke` is thrown `ErrUnhandledTag` where it suspended, as a guest suspension with no prompt to reach traps, and the callee's handlers and `finally` bodies run; one it does not catch fails the call with `ErrUnhandledTag` |
 | `Unmarshal` | continuation whose every suspension carries one value under one tag, such as a `MAP_ITER`, `ARRAY_ITER`, or `STRING_ITER` walker | `iter.Seq[V]` over the borrowed handle, which `MUST` outlive it: each loop resumes it through `Resume`, under the active `Run` context, or `context.Background()` outside `Run`, and yields each suspended value until it returns; a consumed or running continuation, a failed resume, a second tag, or a failed conversion panics |
 
 A `Marshal`ed func becomes callable by `Alloc` then `SetGlobal`, or as a program constant.
@@ -94,7 +94,7 @@ A host builds a VM container with the interpreter's heap: `types.NewArray(vm.Hea
 func(vm *interp.Interpreter, params, results []types.Boxed) (n int, tag *types.Tag, err error)
 ```
 
-`NewHostFunction` constructs it; `Typ` and `Fn` are public. `Invoke`, `Resume`, `Throw`, and `Continuation.Fn` share this shape: outputs go to `results[:n]`, as `io.Reader` reads. Native code that calls a host function stays native: the call is served through the same path as a VM callee, without a deopt. The caller sizes `params` to `len(Typ.Params)` and `results` to at least `len(Typ.Returns)`; the built-in wrappers report `ErrTypeMismatch` for `params` of another length or `results` too short.
+`NewHostFunction` constructs it; `Typ` and `Fn` are public. `Invoke`, `Resume`, `Throw`, and `Continuation.Fn` share this shape: outputs go to `results[:n]`, as `io.Reader` reads. Native code that calls a host function stays native: the call is served through the same path as a VM callee, without a deopt, unless the host function suspends, which materializes its native callers and continues threaded (`jit-internals.md` Served calls). The caller sizes `params` to `len(Typ.Params)` and `results` to at least `len(Typ.Returns)`; the built-in wrappers report `ErrTypeMismatch` for `params` of another length or `results` too short.
 
 | `Fn` returns | `n` | The call |
 |---|---|---|
@@ -176,12 +176,12 @@ The calls write their outputs to the caller's `results` and allocate nothing of 
 
 `Resume` passes `params` as the continuation's params on its first resume, else as the returns of its pending `SUSPEND`. A nil `tag` reports that it returned, `results[:n]` being its returns; otherwise `results[:n]` holds the params of `tag` followed by the continuation to resume next. A consumed or running continuation and a value that is not one are the errors `RESUME` traps with.
 
-`results` bounds what the root prompt delivers, as the stack bounds a guest `RESUME`, so no value or continuation is lost to a short buffer:
+`results` bounds what the root prompt delivers, as the stack bounds a guest `RESUME`; no value is leaked:
 
 | Short `results` | Outcome |
 |---|---|
-| fewer slots than the continuation's or `fn`'s type returns | `ErrStackOverflow` before it runs; `cont` and `params` are released as on any refusal |
-| fewer than a suspension's tag params plus one, or than the values a module body leaves (Scheduler) | an `ErrStackOverflow` trap at the `SUSPEND`, the host body's suspension, or the end of the module code; a guest handler `MAY` catch it, otherwise the continuation unwinds, is consumed, and its values are released |
+| fewer slots than the continuation's or `fn`'s type returns | `ErrStackOverflow` before it runs; `cont` and `fn` stay with the caller and `params` are released, as on `Invoke`'s refusal. A `Throw` that ends the continuation without running (a fresh one, a host body, a host function's suspension) is not refused |
+| fewer than a suspension's tag params plus one, or than the values a module body leaves (Scheduler) | an `ErrStackOverflow` trap at the `SUSPEND`, the host function's suspension, or the end of the module code; a guest handler `MAY` catch it, otherwise the continuation unwinds as for any trap, its handlers and `finally` bodies running, is consumed, and its values are released |
 
 `Throw` raises `exc` at the pending `SUSPEND`, so the guest's handlers and `finally` bodies run; the continuation is consumed unless a handler suspends again, and the results are `Resume`'s. A fresh continuation or a host body ends without running, and `Throw` returns the exception as the error.
 
