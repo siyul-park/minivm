@@ -1,35 +1,42 @@
 # Tasks
 
-Owns the `task` package contract: the runtime that schedules continuations as tasks, for embedders that run a program under it and front-end authors that lower async code onto it.
+Owns the `task` package contract: the scheduler that runs continuations as tasks, for embedders that run a program under it and front-end authors that lower async code onto it.
 
-## Runtime
+## Scheduler
 
-`task.New(pool, opts...)` returns a `Runtime` that runs each `Run` on one `Interpreter` borrowed from `pool`. The pool's options, such as fuel, heap limit, and hook, apply; the interpreter returns to the pool, reset, when `Run` returns.
+`task.New(opts...)` returns an `interp.Scheduler` (`host-integration.md` Scheduler) that runs the top-level code of `Run` as the root task of the root scope, and every task it starts. The interpreter's options, such as fuel, heap limit, and hook, apply.
 
 ```go
-func New(p *interp.Pool, opts ...Option) *Runtime
+func New(opts ...Option) interp.Scheduler
 func WithWorkers(n int) Option
-func (r *Runtime) Run(ctx context.Context) (types.Value, error)
 ```
 
-`WithWorkers(n)` lets up to `n` submitted tasks run at once, each in an isolate on a goroutine of its own (Workers). It is off by default, and `n <= 0` is off. A `Run` whose `n` is positive and not below `Pool.Size()` returns `ErrWorkers` before anything runs, since the root and the workers need `n + 1` interpreters.
+```go
+vm := interp.MustNew(prog, interp.WithScheduler(task.New()))
+if err := vm.Run(ctx); err != nil { /* ... */ }
+v, err := vm.Pop()
 
-`Run` executes the program's top-level code as ordinary synchronous initialization. The top-level code `MUST` leave one `cont[func() -> any]` on the stack; that continuation is the root task. A top level that leaves anything else is `interp.ErrTypeMismatch`.
+pool, _ := interp.NewPool(prog, 5, interp.WithScheduler(task.New(task.WithWorkers(4))))
+```
+
+`WithWorkers(n)` lets up to `n` submitted tasks run at once, each in an isolate on a goroutine of its own, borrowed from the `Pool` that lent the interpreter (Workers). It is off by default, and `n <= 0` is off. A `Run` whose `n` is positive on an interpreter no `Pool` lent, or on a pool with `Size()` not above `n`, returns `ErrWorkers` before the top-level code runs, since the root and the workers need `n + 1` interpreters.
+
+The top-level code is the root task, so it can `spawn`, `await`, `sleep`, and call a `Blocking` function. It leaves any number of values, which `Run` pushes for `Pop`.
 
 | Outcome | `Run` returns |
 |---|---|
 | the root scope fails | its first error |
-| the root task returns | its value, detached as `Interpreter.Pop` detaches: a Go value that stays valid after `Run` returns and the pool reuses the interpreter |
+| the root task returns | `nil`; the values it left are on the stack, read by `Pop` |
 | the root task raises | the exception as an error; `interp.ErrorCode` reports its code |
 | `ctx` ends | `ctx.Err()`, checked before each resume, so tasks that only yield stop too; the guest stops without running `finally` bodies, as for `Interpreter.Run` |
 
 One goroutine owns a `Run`: every task runs on it, one at a time, and a task runs until it suspends, returns, or raises. `Run` returns when every task has ended. A suspension whose tag the scheduler does not serve raises `interp.ErrUnhandledTag` at that suspension, so `finally` bodies run and an exception no handler catches ends the task.
 
-The scheduler is found through the context of the running call, so `Spawn`, `Cancel`, and `Blocking` functions called outside a `Run`, in the top-level code of a `Run` (it runs before the scheduler starts), and inside a nested host call that does not derive its context from `Interpreter.Context`, return `interp.ErrUnhandledTag`. A task tag suspended inside a nested `Invoke` has no prompt to reach and traps with the same error.
+The scheduler is found through the context of the running call, so `Spawn`, `Cancel`, and `Blocking` functions called on an interpreter without this scheduler, and inside a nested host call that does not derive its context from `Interpreter.Context`, return `interp.ErrUnhandledTag`. A task tag suspended inside a nested `Invoke` has no prompt to reach and traps with the same error.
 
 ## Services
 
-Guest code reaches the runtime through the constants and tags `task.Program` exports, or directly through the package variables.
+Guest code reaches the scheduler through the constants and tags `task.Program` exports, or directly through the package variables.
 
 | Name | Kind | Type | Behavior |
 |---|---|---|---|
@@ -128,7 +135,7 @@ A mutable container cannot cross, since it would need a deep copy.
 | error | an exception the worker's task does not catch fails the future as any task's does: awaiters get the same code and message, and the scope's first error cancels its other tasks |
 | deadlock | a running submitted task counts like a running `Blocking` function: it suppresses detection |
 | host functions | a host function a worker task calls runs on the worker's goroutine and `MUST` be safe for concurrent use, as for a `Pool` |
-| pool | a `Runtime` with workers `MUST` have a pool of its own: a `Get` that another `Run` holds up would stall the owner |
+| pool | the `Size()` of the pool `MUST` cover `n + 1` for every concurrent `Run` that submits: a `Get` that other runs hold up would stall the owner |
 
 Channels and futures belong to one isolate. A value one holds cannot be sent or captured across.
 
@@ -166,7 +173,7 @@ Guest code filters on `error.code`; Go code on `interp.ErrorCode(err)`. Codes `1
 
 ## Linking
 
-`task.Program()` returns a program with no code that exports the services above. `program.Link(task.Program(), app)` resolves the imports of `app` (`linking.md`); the result runs under `Runtime` exactly as a program that uses the package variables directly.
+`task.Program()` returns a program with no code that exports the services above. `program.Link(task.Program(), app)` resolves the imports of `app` (`linking.md`); the result runs under `task.New()` exactly as a program that uses the package variables directly.
 
 ## Ownership
 

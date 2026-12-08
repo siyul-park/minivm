@@ -16,9 +16,9 @@ type scope struct {
 	err       error
 	cancelled bool
 	expired   bool
-	// result is the first task's return value once returned; exc is the error
-	// it ended with.
-	result   types.Boxed
+	// result is the first task's returns once returned, which the root scope's
+	// task leaves in any number; exc is the error it ended with.
+	result   []types.Boxed
 	returned bool
 	exc      error
 }

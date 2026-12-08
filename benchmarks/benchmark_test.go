@@ -21,8 +21,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// machine runs one fixture program to its result: a program that imports the
-// task library runs under task.Runtime, any other on one Interpreter.
+// machine runs one fixture program to its result on one Interpreter: a program
+// that imports the task library is linked to it and runs under task.New().
 type machine struct {
 	run    func(ctx context.Context) error
 	result func() types.Value
@@ -253,21 +253,9 @@ func benchmarkVM(b *testing.B, spec registry.Spec, want types.Value) {
 func newMachine(tb testing.TB, spec registry.Spec, prog *program.Program, opts []interp.Option) *machine {
 	tb.Helper()
 	if len(prog.Imports) > 0 {
-		require.Nil(tb, spec.Host, "task.Runtime owns its Interpreter: a task fixture cannot wire a host function")
 		linked, err := program.Link(task.Program(), prog)
 		require.NoError(tb, err)
-		pool, err := interp.NewPool(linked, 1, opts...)
-		require.NoError(tb, err)
-		rt, value := task.New(pool), types.Value(nil)
-		return &machine{
-			run: func(ctx context.Context) (err error) {
-				value, err = rt.Run(ctx)
-				return err
-			},
-			result: func() types.Value { return value },
-			reset:  func() {},
-			close:  func() { _ = pool.Close() },
-		}
+		prog, opts = linked, append(slices.Clone(opts), interp.WithScheduler(task.New()))
 	}
 	vm := interp.MustNew(prog, opts...)
 	wireHost(tb, vm, spec.Host)

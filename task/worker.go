@@ -77,7 +77,7 @@ func (s *sched) land(c completion) {
 	if err != nil {
 		s.fail(t, err)
 	} else {
-		s.finish(t, value)
+		s.finish(t, []types.Boxed{value})
 	}
 	s.dispatch()
 }
@@ -116,7 +116,11 @@ func run(f *future, w *interp.Interpreter, cont types.Boxed) func(ctx context.Co
 		ws.drive(root)
 		halt()
 		ws.wg.Wait()
-		value, err := ws.result()
+		values, err := ws.result()
+		var value types.Boxed
+		if err == nil {
+			value = values[0]
+		}
 		return completion{future: f, vm: w, value: value, err: err}
 	}
 }

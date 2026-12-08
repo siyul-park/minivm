@@ -219,7 +219,7 @@ func TestProgram(t *testing.T) {
 		require.NoError(t, err)
 
 		// app declares what it imports: constant 1 is task.spawn, tag 0 is task.await.
-		app := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW)},
+		app := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 			program.WithTags(&types.Tag{Name: "await", Type: task.Await.Type}),
 			program.WithConstants(
 				types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).Append(
@@ -234,11 +234,11 @@ func TestProgram(t *testing.T) {
 		}
 		linked, err := program.Link(task.Program(), app)
 		require.NoError(t, err)
-		pool, err := interp.NewPool(linked, 1)
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, pool.Close()) })
+		vm := interp.MustNew(linked, interp.WithScheduler(task.New()))
+		t.Cleanup(func() { require.NoError(t, vm.Close()) })
 
-		got, err := task.New(pool).Run(context.Background())
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Pop()
 		require.NoError(t, err)
 		require.Equal(t, direct, got)
 		require.Equal(t, types.I32(7), got)
