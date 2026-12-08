@@ -95,7 +95,7 @@ func New(opts ...Option) interp.Scheduler {
 // Interpreter. Without it, or with n <= 0, task.submit is
 // interp.ErrUnhandledTag.
 func WithWorkers(n int) Option {
-	return func(x *scheduler) { x.workers = n }
+	return func(x *scheduler) { x.workers = max(0, n) }
 }
 
 // Run runs root as the root task of a Run of vm until the root scope is empty.

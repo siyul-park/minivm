@@ -227,6 +227,19 @@ func TestSubmit(t *testing.T) {
 		require.Equal(t, []int32{code(interp.ErrUnhandledTag)}, marks)
 	})
 
+	t.Run("treats a negative worker count as none", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			catchCode(b, func() { submit(b, cChild); b.Emit(instr.DROP) })
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		t.Cleanup(cancel)
+
+		_, marks, err := work(t, ctx, -1, nil, root, marker(t, 9))
+		require.NoError(t, err)
+		require.Equal(t, []int32{code(interp.ErrUnhandledTag)}, marks)
+	})
+
 	t.Run("fails a submit into a cancelled scope without running it", func(t *testing.T) {
 		root := fn(t, func(b *instr.Builder) {
 			spawn(b, cChild)
