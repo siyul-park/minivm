@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -254,6 +255,25 @@ func TestSubmit(t *testing.T) {
 		_, marks, err := work(t, context.Background(), 1, nil, root, marker(t, 1), marker(t, 2), marker(t, 3))
 		require.NoError(t, err)
 		require.Equal(t, []int32{1, 2, 3}, marks)
+	})
+
+	t.Run("ends the run when the last task finishes in its worker while the root still runs", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			// settle returns once the worker has finished and waits to report it.
+			settle := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) error {
+				synctest.Wait()
+				return nil
+			})
+			root := fn(t, func(b *instr.Builder) {
+				submit(b, cChild)
+				b.Emit(instr.DROP).Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL)
+				b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			})
+
+			_, marks, err := work(t, context.Background(), 1, nil, root, marker(t, 1), settle)
+			require.NoError(t, err)
+			require.Equal(t, []int32{1}, marks)
+		})
 	})
 
 	t.Run("gives one worker and four workers the same result", func(t *testing.T) {

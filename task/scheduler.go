@@ -156,13 +156,15 @@ func (s *sched) loop() {
 		}
 		s.fire()
 		s.drain()
-		if len(s.ready) > 0 {
+		switch {
+		case len(s.ready) > 0:
 			w := s.ready[0]
 			s.ready = s.ready[1:]
 			s.step(w)
-			continue
+		case s.root.tasks.Len() > 0:
+			// A completion drain took may have ended the last task.
+			s.idle()
 		}
-		s.idle()
 	}
 }
 
