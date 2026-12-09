@@ -198,7 +198,7 @@ A throw (`RESUME_THROW`, `Throw`) restores threaded.
 
 Rewind, of a suspended handle when `Call.Tags` is nonzero, as `Interpreter.restore` does:
 
-1. Take `ExitResume` unless the image's first frame runs the body's function, its records fit below `Context.Edge`, it has fewer inner prompts than frames, each inner prompt's body root frame lies above the first and runs, through a reference of its own, the `Entry.Callee` of the first `Context.Resumes` entry keyed by its resumer frame's `ip`, each frame's `(addr, ip)` has a `Context.Resumes` entry, and its slots fit below `Context.Top`. `Context.Resumes` keys a `RESUME`'s entry by its ip and its body's function.
+1. Take `ExitResume` unless the image's first frame runs the body's function through a reference of its own, which a return releases (a threaded tail call of a constant leaves the frame owning none), its records fit below `Context.Edge`, it has fewer inner prompts than frames, each inner prompt's body root frame lies above the first and runs, through a reference of its own, the `Entry.Callee` of the first `Context.Resumes` entry keyed by its resumer frame's `ip`, each frame's `(addr, ip)` has a `Context.Resumes` entry, and its slots fit below `Context.Top`. `Context.Resumes` keys a `RESUME`'s entry by its ip and its body's function.
 2. Leave each inner prompt's handle in the `jit.Prompt` it becomes, past the call's own.
 3. Write each frame's entry to the `Record.Entry` of the record its activation will push.
 4. Move the arguments above the image, copy the image's slots in, and write the image's lengths zero and the state running.

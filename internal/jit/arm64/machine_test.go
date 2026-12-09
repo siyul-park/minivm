@@ -6086,6 +6086,16 @@ func TestMachine_Call(t *testing.T) {
 			[]asm.Instruction{
 				target.CMP(target.X16, target.X17),
 				target.BCondLabel(target.OpBNE, fallback),
+				// The root frame runs the callee through a reference of its
+				// own, which the return releases.
+				target.LDR(target.X16, frames, int16(continuation.Frame.Ref)),
+			},
+			target.LDI(target.X17, 5),
+			[]asm.Instruction{
+				target.CMP(target.X16, target.X17),
+				target.BCondLabel(target.OpBNE, fallback),
+				target.LDRB(target.X16, frames, int16(continuation.Frame.Release)),
+				target.CBZLabel(target.X16, fallback),
 				target.MOV(record, target.X27),
 				target.LDR(table, frames, int16(continuation.Frame.Addr)),
 				target.LDR(target.X17, frames, int16(continuation.Frame.IP)),
