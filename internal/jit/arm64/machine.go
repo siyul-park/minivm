@@ -1138,12 +1138,13 @@ func (m *Machine) tags(a *asm.Assembler, prompt asm.Reg, c *compile.Call) {
 // rewind returns the rewind entry of the first frame of cont, the suspended
 // continuation c.Target holds, once it has copied cont's image in under
 // c.Args and marked it running, as Interpreter.restore does: an image of
-// frames whose first runs c.Callee through a reference of its own, which
-// finish releases on a return, with inner prompts prompts admits, each
-// frame's resume point having a rewind entry (Context.Resumes), which it
-// writes to the frame's record-to-be, and whose records and slots fit below
-// Context.Edge and Context.Top. Any other falls back through c.Stub before
-// any write.
+// frames whose first runs c.Callee through c.Callee's own reference, which
+// every image's root frame owns and finish releases on a return (a frame
+// whose reference is a function runs that function), with inner prompts
+// prompts admits, each frame's resume point having a rewind entry
+// (Context.Resumes), which it writes to the frame's record-to-be, and whose
+// records and slots fit below Context.Edge and Context.Top. Any other falls
+// back through c.Stub before any write.
 func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont asm.VReg) asm.VReg {
 	m.layout = s.Continuation()
 	layout := m.layout
@@ -1163,15 +1164,10 @@ func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont 
 	a.Bind(checked)
 	a.Emit(
 		target.LDR(frames, cont, int16(layout.Frames)),
-		target.LDR(target.X16, frames, int16(layout.Frame.Addr)),
+		target.LDR(target.X16, frames, int16(layout.Frame.Ref)),
 	)
 	expect(a, uint64(c.Callee), c.Stub)
-	a.Emit(target.LDR(target.X16, frames, int16(layout.Frame.Ref)))
-	expect(a, uint64(c.Callee), c.Stub)
-	a.Emit(
-		target.LDRB(target.X16, frames, int16(layout.Frame.Release)), target.CBZLabel(target.X16, c.Stub),
-		target.MOV(record, target.X27),
-	)
+	a.Emit(target.MOV(record, target.X27))
 	frame := a.Label()
 	a.Bind(frame)
 	a.Emit(

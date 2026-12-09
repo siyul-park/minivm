@@ -2407,6 +2407,12 @@ func (i *Interpreter) suspend(tag *types.Tag, width int) {
 	for idx := range c.frames {
 		c.frames[idx].bp -= p.sp
 	}
+	// The image's root frame owns its function's reference, as native
+	// suspensions write it, though a threaded tail call left the frame none.
+	if len(c.frames) > 0 && c.frames[0].ref > 0 && !c.frames[0].release {
+		i.heap.Inc(c.frames[0].ref, 1)
+		c.frames[0].release = true
+	}
 	c.stack = append(c.stack[:0], i.stack[p.sp:end]...)
 	c.prompts = append(c.prompts[:0], i.prompts[k+1:]...)
 	for idx := range c.prompts {

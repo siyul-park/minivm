@@ -378,7 +378,7 @@ func (e *engine) start(i *Interpreter, c *Continuation, cl *clause, cont, base, 
 // would push and a native one over the same handle, as engine.start runs a
 // fresh body, and reports whether it did. It declines, before anything
 // changes, what a native RESUME's rewind declines (an image whose root frame
-// does not run its function through a reference of its own, a frame with no
+// runs its function through another reference, a closure's, a frame with no
 // rewind entry, an inner prompt whose body root frame is not one its
 // resumer's entry names or does not own its reference, as many inner
 // prompts as frames, no room for the records or the slots), and a body that
@@ -394,7 +394,7 @@ func (e *engine) restore(i *Interpreter, c *Continuation, cl *clause, cont, base
 		return false
 	}
 	root, tags := c.frames[0], e.tags(i, cl)
-	if root.ref != root.addr || !root.release || root.addr >= len(e.policy.gates) || e.policy.gates[root.addr] {
+	if root.ref != root.addr || root.addr >= len(e.policy.gates) || e.policy.gates[root.addr] {
 		return false
 	}
 	code := cache.Code(root.addr)

@@ -190,7 +190,7 @@ Start from Go, of a fresh handle that threaded code resumes, at a `RESUME` (a se
 
 Restore from Go, of a suspended handle that threaded code resumes without a throw, there (`engine.restore`, from `Interpreter.restore`):
 
-1. Run threaded, before anything else and without draining, an image without frames or whose root frame's function may suspend a tag the prompt does not deliver. Drain the policy. Run threaded unless the image passes what a native rewind checks (Rewind, 1), with the image's root frame running its function through a reference of its own in place of the call's `Callee`, and that function's code is published.
+1. Run threaded, before anything else and without draining, an image without frames or whose root frame's function may suspend a tag the prompt does not deliver. Drain the policy. Run threaded unless the image passes what a native rewind checks (Rewind, 1), with the image's root frame's function in place of the call's `Callee`, which the frame must run through the function's own reference, and that function's code is published.
 2. Push the prompts as Start from Go does; past the `jit.Prompt`, move the delivered values above the image, copy the image in, write each frame's rewind entry (`Cache.Seek`) to the record its activation will fill, leave each inner prompt's handle where its resumer's rewind entry pushes it back (`Context.Stage`), and mark the handle running with the image's lengths zero.
 3. Enter through the Go entry stub, which calls through the first frame's record, and tell a return from a suspension as Start from Go does.
 
@@ -198,7 +198,7 @@ A throw (`RESUME_THROW`, `Throw`) restores threaded.
 
 Rewind, of a suspended handle when `Call.Tags` is nonzero, as `Interpreter.restore` does:
 
-1. Take `ExitResume` unless the image's first frame runs the body's function through a reference of its own, which a return releases (a threaded tail call of a constant leaves the frame owning none), its records fit below `Context.Edge`, it has fewer inner prompts than frames, each inner prompt's body root frame lies above the first and runs, through a reference of its own, the `Entry.Callee` of the first `Context.Resumes` entry keyed by its resumer frame's `ip`, each frame's `(addr, ip)` has a `Context.Resumes` entry, and its slots fit below `Context.Top`. `Context.Resumes` keys a `RESUME`'s entry by its ip and its body's function.
+1. Take `ExitResume` unless the image's first frame's reference is the body's function, which a return releases: a frame whose reference is a function runs that function, and every image's root frame owns its reference, since `Interpreter.suspend` takes one for a root a threaded tail call of a constant left owning none, as a native suspension writes it. Its records fit below `Context.Edge`, it has fewer inner prompts than frames, each inner prompt's body root frame lies above the first and runs, through a reference of its own, the `Entry.Callee` of the first `Context.Resumes` entry keyed by its resumer frame's `ip`, each frame's `(addr, ip)` has a `Context.Resumes` entry, and its slots fit below `Context.Top`. `Context.Resumes` keys a `RESUME`'s entry by its ip and its body's function.
 2. Leave each inner prompt's handle in the `jit.Prompt` it becomes, past the call's own.
 3. Write each frame's entry to the `Record.Entry` of the record its activation will push.
 4. Move the arguments above the image, copy the image's slots in, and write the image's lengths zero and the state running.

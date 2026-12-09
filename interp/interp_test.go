@@ -12450,6 +12450,55 @@ func TestWithThreshold(t *testing.T) {
 
 	})
 
+	t.Run("rewinds natively, past an OSR entry, an image a threaded tail call back to its body left, releasing the root reference once", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// f suspends 1 and tail-calls g, which suspends 2 and tail-calls f.
+		// Run threaded, g's tail call leaves f's frame running f through no
+		// reference of its own, and the driver, entering its loop's native
+		// code mid-run, rewinds the image f then suspends: a return or a
+		// suspension that released f's reference there would free f.
+		ping := &types.Tag{Name: "ping", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		typ := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+		body := func(value, next uint64) *types.Function {
+			return types.NewFunctionBuilder(typ).Append(
+				instr.MustNew(instr.I32_CONST, value), instr.MustNew(instr.SUSPEND, 0),
+				instr.MustNew(instr.CONST_GET, next), instr.MustNew(instr.RETURN_CALL),
+			).MustBuild()
+		}
+		const steps = 200000
+		b := instr.NewBuilder()
+		next, pinged, done := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
+		b.Bind(next).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, steps).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Resume([]uint64{0}, pinged).Br(done)
+		b.Bind(pinged).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(next)
+		b.Bind(done).Emit(instr.DROP).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		driver := &types.Function{Typ: typ, Locals: []types.Type{types.TypeI32(), types.TypeI32()}, Code: instr.Marshal(code)}
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
+			program.WithTags(ping), program.WithConstants(body(1, 1), body(2, 0), driver))
+
+		// The driver runs once per interpreter, so each attempt is a fresh
+		// one: the threaded sum and the heap's live values must hold, and
+		// the attempt counts once the driver entered native code.
+		poll(t, func() bool {
+			profiler := prof.New()
+			vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+			defer vm.Close()
+			live := liveOf(vm)
+			require.NoError(t, vm.Run(context.Background()))
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			require.Equal(t, types.I32(steps/2*1+steps/2*2), got)
+			vm.Reset()
+			require.Equal(t, live, liveOf(vm))
+			vm.Flush()
+			return nativeEntries(profiler) > 0
+		})
+	})
+
 	t.Run("serves a RESUME_THROW at a natively switched body's suspension", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		const n = 64
