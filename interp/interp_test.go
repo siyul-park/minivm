@@ -19,6 +19,7 @@ import (
 	"unsafe"
 
 	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/internal/jit"
 	"github.com/siyul-park/minivm/internal/testenv"
 	"github.com/siyul-park/minivm/interp"
 	"github.com/siyul-park/minivm/optimize"
@@ -20876,6 +20877,264 @@ func TestInterpreter_Resume(t *testing.T) {
 			})
 		}
 		require.Zero(t, min(resume(), resume(), resume()))
+	})
+
+	t.Run("decides a native RESUME's rewind of each image as the Go entry's restore does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		ping := &types.Tag{Name: "ping", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		other := &types.Tag{Name: "other", Type: &types.FunctionType{}}
+		typ := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+		void := &types.FunctionType{}
+		build := func(typ *types.FunctionType, emit func(b *instr.Builder)) *types.Function {
+			b := instr.NewBuilder()
+			emit(b)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			return &types.Function{Typ: typ, Code: instr.Marshal(code)}
+		}
+		// Each body suspends ping, its value the step's, forever; constant 0
+		// is the body a continuation starts. A decision is all for every
+		// steady resume rewound natively, some for at least one declined and
+		// one rewound, and none for every one declined.
+		tests := []struct {
+			name   string
+			bodies []*types.Function
+			// host is the Go entry's decision, site the native RESUME's; they
+			// differ only where the RESUME names its body statically.
+			host, site string
+		}{
+			{
+				name: "a root frame",
+				bodies: []*types.Function{build(typ, func(b *instr.Builder) {
+					loop := b.Label()
+					b.Bind(loop).Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Br(loop)
+				})},
+				host: "all", site: "all",
+			},
+			{
+				name: "a callee frame above the root",
+				bodies: []*types.Function{
+					build(typ, func(b *instr.Builder) {
+						loop := b.Label()
+						b.Bind(loop).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Br(loop)
+					}),
+					build(void, func(b *instr.Builder) {
+						b.Emit(instr.I32_CONST, 2).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
+					}),
+				},
+				host: "all", site: "all",
+			},
+			{
+				name: "an inner prompt whose body suspends past it",
+				bodies: []*types.Function{
+					// f resumes its own inner body each time it suspends
+					// other to f's prompt, so a rewind that left the inner
+					// prompt another handle resumes the wrong body.
+					build(typ, func(b *instr.Builder) {
+						start, resume, handled := b.Label(), b.Label(), b.Label()
+						b.Bind(start).Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW)
+						b.Bind(resume).Resume([]uint64{1}, handled).Emit(instr.DROP).Br(start)
+						b.Bind(handled).Br(resume)
+					}),
+					func() *types.Function {
+						// The inner body counts its suspensions, pinging
+						// past f's prompt but every third, which f takes.
+						f := build(typ, func(b *instr.Builder) {
+							loop, other := b.Label(), b.Label()
+							b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+							b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.I32_REM_S).Emit(instr.I32_EQZ).BrIf(other)
+							b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Br(loop)
+							b.Bind(other).Emit(instr.SUSPEND, 1).Br(loop)
+						})
+						f.Locals = []types.Type{types.TypeI32()}
+						return f
+					}(),
+				},
+				host: "all", site: "all",
+			},
+			{
+				name: "a frame suspended at more offsets than have rewind entries",
+				bodies: []*types.Function{build(typ, func(b *instr.Builder) {
+					loop := b.Label()
+					b.Bind(loop)
+					for k := range jit.Rewinds + 2 {
+						b.Emit(instr.I32_CONST, uint64(k)).Emit(instr.SUSPEND, 0)
+					}
+					b.Br(loop)
+				})},
+				host: "some", site: "some",
+			},
+			{
+				name: "a root that tail-calls itself",
+				bodies: []*types.Function{build(typ, func(b *instr.Builder) {
+					loop := b.Label()
+					b.Bind(loop).Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 0).BrIf(loop)
+					b.Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL)
+				})},
+				host: "all", site: "all",
+			},
+			{
+				name: "a root that tail-calls away and back",
+				bodies: []*types.Function{
+					build(typ, func(b *instr.Builder) {
+						loop := b.Label()
+						b.Bind(loop).Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 0).BrIf(loop)
+						b.Emit(instr.CONST_GET, 1).Emit(instr.RETURN_CALL)
+					}),
+					build(typ, func(b *instr.Builder) {
+						loop := b.Label()
+						b.Bind(loop).Emit(instr.I32_CONST, 2).Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 0).BrIf(loop)
+						b.Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL)
+					}),
+				},
+				// Neither body publishes code of its own, which only the Go
+				// entry needs; the RESUME names f, so g's images are served.
+				host: "none", site: "some",
+			},
+		}
+		const steps = 200
+		decision := func(rewound, declined int) string {
+			switch {
+			case declined == 0:
+				return "all"
+			case rewound == 0:
+				return "none"
+			default:
+				return "some"
+			}
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				constants := make([]types.Value, 0, len(tt.bodies)+1)
+				for _, body := range tt.bodies {
+					constants = append(constants, body)
+				}
+				// steady runs run until the compiles and what it reports hold
+				// for several runs in a row, so no compile lands past it.
+				steady := func(profiler *prof.Profiler, run func() string) string {
+					var last string
+					var compiled float64
+					streak(t, 8, func() bool {
+						got := run()
+						var now float64
+						for _, tier := range []string{"baseline", "optimized"} {
+							v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: tier}, prof.Label{Key: "outcome", Value: "ok"})
+							now += v
+						}
+						same := got == last && now == compiled
+						last, compiled = got, now
+						return same
+					})
+					return last
+				}
+				// host resumes two bodies steps times from the host root, the
+				// first twice for each time the second, so a resume of one
+				// may find the other's leftovers in the native context, and
+				// reports the sum of the values they suspended
+				// with and the Go entry's decision over the resumes past each
+				// one's first; the heap's live values must hold.
+				host := func(opts ...interp.Option) (int32, string) {
+					contType := types.NewContinuationType(typ)
+					prog := program.New([]instr.Instruction{
+						instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.GLOBAL_SET, 0),
+						instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.GLOBAL_SET, 1),
+					}, program.WithTags(ping, other), program.WithConstants(constants...), program.WithGlobals(contType, contType))
+					profiler := prof.New()
+					vm := interp.MustNew(prog, append(opts, interp.WithProfiler(profiler))...)
+					defer vm.Close()
+					var sum int32
+					live := liveOf(vm)
+					got := steady(profiler, func() string {
+						vm.Reset()
+						require.Equal(t, live, liveOf(vm))
+						require.NoError(t, vm.Run(context.Background()))
+						conts := make([]types.Boxed, 2)
+						for k := range conts {
+							var err error
+							conts[k], err = vm.Global(k)
+							require.NoError(t, err)
+						}
+						values := make([]types.Boxed, 2)
+						sum = 0
+						var rewound, declined int
+						for step := range steps {
+							k := step % 3 / 2
+							vm.Flush()
+							entries := nativeEntries(profiler)
+							n, tag, err := vm.Resume(context.Background(), conts[k], nil, values)
+							require.NoError(t, err)
+							require.Same(t, ping, tag)
+							require.Equal(t, 2, n)
+							sum += values[0].I32()
+							conts[k] = values[1]
+							vm.Flush()
+							switch {
+							case step < 3:
+							case nativeEntries(profiler) > entries:
+								rewound++
+							default:
+								declined++
+							}
+						}
+						return decision(rewound, declined)
+					})
+					return sum, got
+				}
+				// site runs a driver whose RESUME takes the handle back
+				// through its clause steps times, and reports the sum and
+				// whether its native code ran without serving or deopting at
+				// a RESUME.
+				site := func(opts ...interp.Option) (int32, string) {
+					b := instr.NewBuilder()
+					next, pinged, done := b.Label(), b.Label(), b.Label()
+					b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
+					b.Bind(next).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, steps).Emit(instr.I32_GE_S).BrIf(done)
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+					b.Resume([]uint64{0}, pinged).Br(done)
+					b.Bind(pinged).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(next)
+					b.Bind(done).Emit(instr.DROP).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+					code, err := b.Assemble()
+					require.NoError(t, err)
+					driver := &types.Function{Typ: typ, Locals: []types.Type{types.TypeI32(), types.TypeI32()}, Code: instr.Marshal(code)}
+					prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, uint64(len(constants))), instr.MustNew(instr.CALL)},
+						program.WithTags(ping, other), program.WithConstants(append(slices.Clone(constants), driver)...))
+					profiler := prof.New()
+					vm := interp.MustNew(prog, append(opts, interp.WithProfiler(profiler))...)
+					defer vm.Close()
+					var sum int32
+					got := steady(profiler, func() string {
+						vm.Flush()
+						entries, before := nativeEntries(profiler), exitsOf(profiler)
+						require.NoError(t, vm.Run(context.Background()))
+						got, err := vm.Pop()
+						require.NoError(t, err)
+						sum = int32(got.(types.I32))
+						vm.Reset()
+						vm.Flush()
+						after := exitsOf(profiler)
+						switch {
+						case nativeEntries(profiler) == entries:
+							return "threaded"
+						case after["resume"] == before["resume"] && after["deopt"] == before["deopt"]:
+							return "all"
+						default:
+							return "some"
+						}
+					})
+					return sum, got
+				}
+
+				want, _ := host(interp.WithThreshold(-1))
+				got, decided := host(interp.WithThreshold(1))
+				require.Equal(t, want, got)
+				require.Equal(t, tt.host, decided, "the Go entry")
+
+				want, _ = site(interp.WithThreshold(-1))
+				got, decided = site(interp.WithThreshold(1))
+				require.Equal(t, want, got)
+				require.Equal(t, tt.site, decided, "the native RESUME")
+			})
+		}
 	})
 }
 

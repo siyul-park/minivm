@@ -30,6 +30,10 @@ type Machine interface {
 	// l.Registers are the function's register-convention parameters and
 	// results, empty when none apply.
 	Enter(a *asm.Assembler, l Layout) asm.Label
+	// Restore emits, after Enter, the stub through which Go resumes a
+	// suspended body of the function, as a native RESUME's Start call
+	// rewinds it, and returns its label.
+	Restore(a *asm.Assembler, s Site) asm.Label
 	// Lower emits op and reports false when the target cannot lower it.
 	Lower(a *asm.Assembler, op ssa.Operation, s Site) bool
 	// Branch transfers control to labels, one per edge of t. next is the

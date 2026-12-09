@@ -318,7 +318,7 @@ func (e *engine) attempt(i *Interpreter, addr int, fn *types.Function, release b
 			return false
 		}
 	}
-	invalidate, fault := e.run(i, addr, fn, code, bp, release, advance, prompt{}, 0)
+	_, invalidate, fault := e.run(i, addr, fn, code, bp, release, advance, prompt{}, 0)
 	if fault != nil {
 		panic(fault)
 	}
@@ -361,7 +361,7 @@ func (e *engine) start(i *Interpreter, c *Continuation, cl *clause, cont, base, 
 	p := prompt{fp: i.fp, sp: base, cont: cont, clause: cl}
 	i.prompts = append(i.prompts, p)
 	c.state, c.held = running, 0
-	invalidate, fault := e.run(i, addr, fn, code, base, true, width, p, e.tags(i, cl))
+	_, invalidate, fault := e.run(i, addr, fn, code, base, true, width, p, e.tags(i, cl))
 	if fault != nil {
 		panic(fault)
 	}
@@ -372,57 +372,42 @@ func (e *engine) start(i *Interpreter, c *Continuation, cl *clause, cont, base, 
 }
 
 // restore is Interpreter.restore's hook for c, a suspended guest body whose
-// handle cont stands above the n values a resumption delivers at base,
-// resumed under cl by a RESUME of width or, with cl nil, by the host root. It
-// rewinds the image into native code under the prompt Interpreter.restore
-// would push and a native one over the same handle, as engine.start runs a
-// fresh body, and reports whether it did. It declines, before anything
-// changes, what a native RESUME's rewind declines (an image whose root frame
-// runs its function through another reference, a closure's, a frame with no
-// rewind entry, an inner prompt whose body root frame is not one its
-// resumer's entry names or does not own its reference, as many inner
-// prompts as frames, no room for the records or the slots), and a body that
-// may suspend a tag the native prompt does not deliver.
-func (e *engine) restore(i *Interpreter, c *Continuation, cl *clause, cont, base, n, width int) bool {
+// handle cont stands above the values a resumption delivers at base, resumed
+// under cl by a RESUME of width or, with cl nil, by the host root. It enters
+// the restore stub of the image's root function (Machine.Restore) under the
+// prompt Interpreter.restore would push and a native one over the same
+// handle, which rewinds the image as a native RESUME of that function does,
+// and reports whether it did. Before anything changes it declines what only
+// the Go entry checks: an image without frames, a body that may suspend a
+// tag the native prompt does not deliver, a gated root function or one with
+// no restore stub published, and no interpreter frames for the image or
+// record for its root; the stub declines the rest before any write.
+func (e *engine) restore(i *Interpreter, c *Continuation, cl *clause, cont, base, width int) bool {
 	count := len(c.frames)
 	if count == 0 || e.crosses(i, c.frames[0].addr, cl) {
 		return false
 	}
 	e.policy.drain(i)
-	cache := e.policy.cache()
-	if len(c.prompts) >= count || i.fp+count > len(i.frames) || e.depth+uint64(count) >= uint64(len(e.ctx.Records)) || base+len(c.stack)+n > len(i.stack) {
+	addr := c.frames[0].addr
+	if i.fp+count > len(i.frames) || e.depth+1 >= uint64(len(e.ctx.Records)) || addr >= len(e.policy.gates) || e.policy.gates[addr] {
 		return false
 	}
-	root, tags := c.frames[0], e.tags(i, cl)
-	if root.ref != root.addr || root.addr >= len(e.policy.gates) || e.policy.gates[root.addr] {
+	code := e.policy.cache().Code(addr)
+	if code == nil || code.Restore() == 0 {
 		return false
-	}
-	code := cache.Code(root.addr)
-	if code == nil {
-		return false
-	}
-	for _, p := range c.prompts {
-		if p.fp <= 0 || p.fp >= count {
-			return false
-		}
-		f, resumer := c.frames[p.fp], c.frames[p.fp-1]
-		if _, callee := cache.Seek(resumer.addr, resumer.ip); f.ref != f.addr || !f.release || callee != f.addr {
-			return false
-		}
-	}
-	for _, f := range c.frames {
-		if entry, _ := cache.Seek(f.addr, f.ip); entry == 0 {
-			return false
-		}
 	}
 	p := prompt{fp: i.fp, sp: base, cont: cont, clause: cl}
 	i.prompts = append(i.prompts, p)
-	invalidate, fault := e.run(i, root.addr, i.function(root.addr), code, base, true, width, p, tags)
+	ran, invalidate, fault := e.run(i, addr, i.function(addr), code, base, true, width, p, e.tags(i, cl))
+	if !ran {
+		i.prompts = i.prompts[:len(i.prompts)-1]
+		return false
+	}
 	if fault != nil {
 		panic(fault)
 	}
 	if invalidate {
-		e.policy.invalidate(root.addr, code.Tier)
+		e.policy.invalidate(addr, code.Tier)
 	}
 	return true
 }
@@ -454,19 +439,22 @@ func (e *engine) tags(i *Interpreter, cl *clause) uint64 {
 }
 
 // run executes one native call whose frame starts at bp and reports whether
-// it should invalidate and the fault settle reports. A continuation body
-// runs under body, the threaded prompt its resumer pushed, and a native
-// prompt over body's handle that delivers tags (engine.tags) and takes them
-// alone, or, at the host root, every tag: a return ends the continuation as
-// Interpreter.leave does, and a suspension to it, which leaves the tag's
-// params and the handle, the one the native prompt holds then, at bp, pops
-// both prompts and delivers as Interpreter.suspend does. A CALL's body has
-// no cont.
-func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Code, bp int, release bool, advance int, body prompt, tags uint64) (bool, any) {
+// it ran, whether it should invalidate, and the fault settle reports. A
+// continuation body runs under body, the threaded prompt its resumer pushed,
+// and a native prompt over body's handle that delivers tags (engine.tags)
+// and takes them alone, or, at the host root, every tag: a return ends the
+// continuation as Interpreter.leave does, and a suspension to it, which
+// leaves the tag's params and the handle, the one the native prompt holds
+// then, at bp, pops both prompts and delivers as Interpreter.suspend does. A
+// suspended body enters through code's restore stub, under the values its
+// tag's returns deliver at bp; an image the stub declines leaves everything
+// as it was and does not run. A CALL's body has no cont.
+func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Code, bp int, release bool, advance int, body prompt, tags uint64) (bool, bool, any) {
 	returns := len(fn.Typ.Returns)
 
 	e.load(i, bp, 0)
 	ctx := e.ctx
+	entry := code.Entry()
 	var native *jit.Prompt
 	if body.cont != 0 {
 		takes := tags
@@ -475,12 +463,10 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 		}
 		native = ctx.Push(uint64(types.BoxRef(body.cont)), tags, takes)
 		if c := i.heap.At(body.cont).(*Continuation); c.state == suspended {
-			e.rewind(i, c, bp)
+			ctx.Rewind, entry = uint64(len(c.label(i.tags).Type.Returns))+1, code.Restore()
 		}
 	}
 	mark := ctx.Budget
-
-	e.metricEntry(i, code)
 
 	// Threaded code pushed every argument owned, but a return above depth 1
 	// releases no borrowed parameter: Go releases each once it returns.
@@ -498,14 +484,22 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 	// frames a served call records see the return address threaded code would.
 	i.fr.ip += advance
 	start := i.fp
-	ok, invalidate, fault := e.settle(i, code, nil, jit.Enter(code.Entry(), ctx), mark, start,
+	exited := jit.Enter(entry, ctx)
+	if ctx.Rewind != 0 {
+		ctx.Rewind = 0
+		ctx.Truncate(int(e.depth))
+		i.fr.ip -= advance
+		return false, false, nil
+	}
+	e.metricEntry(i, code)
+	ok, invalidate, fault := e.settle(i, code, nil, exited, mark, start,
 		func(exit *jit.Exit) { e.materialize(i, exit, start, addr, release) },
 	)
 	if e.depth == 0 && e.tcache.dirty {
 		e.tcache.flush(i)
 	}
 	if !ok {
-		return invalidate, fault
+		return true, invalidate, fault
 	}
 	// Native execution finished; any fault during return cleanup belongs to CALL.
 	i.fr.ip -= advance
@@ -520,7 +514,7 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 			i.sp = bp + len(tag.Type.Params) + 1
 			i.fr.ip += advance
 			i.deliver(body.clause, tag)
-			return false, nil
+			return true, false, nil
 		}
 	}
 	boxRegisters(i, ctx, code, bp)
@@ -532,28 +526,7 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 	if native != nil {
 		i.finish()
 	}
-	return false, nil
-}
-
-// rewind moves the values a resumption of c delivers at bp above c's image,
-// copies the image in under them, writes each frame's rewind entry to the
-// record its activation fills and leaves each inner prompt's handle where its
-// resumer's rewind entry pushes it back, and marks c running, as a native
-// RESUME's rewind and Interpreter.restore do: the stub enters the first
-// frame through its record.
-func (e *engine) rewind(i *Interpreter, c *Continuation, bp int) {
-	ctx, cache := e.ctx, e.policy.cache()
-	size, n := len(c.stack), len(c.label(i.tags).Type.Returns)
-	copy(i.stack[bp+size:bp+size+n], i.stack[bp:bp+n])
-	copy(i.stack[bp:], c.stack)
-	for k, f := range c.frames {
-		ctx.Records[int(e.depth)+k].Entry, _ = cache.Seek(f.addr, f.ip)
-	}
-	for k, p := range c.prompts {
-		ctx.Stage(k, uint64(types.BoxRef(p.cont)))
-	}
-	c.frames, c.stack, c.prompts = c.frames[:0], c.stack[:0], c.prompts[:0]
-	c.state = running
+	return true, false, nil
 }
 
 // enter runs the current frame as s's cached OSR activation. Loop-free

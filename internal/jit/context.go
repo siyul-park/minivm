@@ -56,6 +56,10 @@ type Context struct {
 	// code reads the innermost prompt without testing for none, and takes
 	// every tag while delivering none, so a search for a tag ends there.
 	Prompt uintptr
+	// Rewind is, while Go enters a Code's restore stub, one more than the
+	// count of values Go delivered to the suspended body it resumes: the stub
+	// zeroes it as it reads it and sets it again when it declines the image.
+	Rewind uint64
 	// Unwind is what a native suspension hands down the activations it
 	// captures, written before its first check.
 	Unwind  Unwind
@@ -156,6 +160,7 @@ const (
 	OffsetEdge    = unsafe.Offsetof(Context{}.Edge)
 	OffsetBudget  = unsafe.Offsetof(Context{}.Budget)
 	OffsetPrompt  = unsafe.Offsetof(Context{}.Prompt)
+	OffsetRewind  = unsafe.Offsetof(Context{}.Rewind)
 	OffsetUnwind  = unsafe.Offsetof(Context{}.Unwind)
 	OffsetResults = unsafe.Offsetof(Context{}.Results)
 	OffsetRecords = unsafe.Offsetof(Context{}.Records)
@@ -252,14 +257,6 @@ func (c *Context) Push(cont, tags, takes uint64) *Prompt {
 	*p = Prompt{Next: c.Next + SizeofRecord, Cont: cont, Tags: tags, Takes: takes}
 	c.Prompt += SizeofPrompt
 	return p
-}
-
-// Stage leaves cont, the handle of the k-th inner prompt of an image Go
-// rewinds, in the k-th prompt past the innermost, where the rewind entry of
-// that prompt's resumer pushes it back, as a native RESUME's rewind leaves
-// it. It pushes nothing.
-func (c *Context) Stage(k int, cont uint64) {
-	c.Prompts[(c.Prompt-uintptr(unsafe.Pointer(&c.Prompts[0])))/SizeofPrompt+uintptr(k)].Cont = cont
 }
 
 // Truncate drops every prompt whose body runs at activation level n or

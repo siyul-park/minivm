@@ -54,6 +54,9 @@ type Assembly struct {
 	Entries []Entry
 	// Start is the Go entry stub's byte offset, where Code.Entry points.
 	Start int
+	// Restore is the Go entry's rewind stub's byte offset, where
+	// Code.Restore points, zero for a function with no rewind entry.
+	Restore int
 	// Results is the value count a return leaves: module code's own
 	// TermComplete carries it on the operand stack past the locals, since it
 	// has no Typ.Returns to read it from otherwise.
@@ -110,8 +113,8 @@ const (
 // value with its identity, signature metadata, exits, and Go entry stub. The
 // code takes a's slices; the caller must not change them.
 func NewCode(arch asm.Arch, address, ip int, osr bool, tier Tier, a Assembly) (*Code, error) {
-	if a.Start < 0 || a.Start > len(a.Bytes) {
-		return nil, fmt.Errorf("%w: entry stub offset %d", asm.ErrInvalidArgs, a.Start)
+	if a.Start < 0 || a.Start > len(a.Bytes) || a.Restore < 0 || a.Restore > len(a.Bytes) {
+		return nil, fmt.Errorf("%w: entry stub offset %d or restore stub offset %d", asm.ErrInvalidArgs, a.Start, a.Restore)
 	}
 	buffer, err := asm.NewBuffer(arch, len(a.Bytes))
 	if err != nil {
@@ -139,6 +142,15 @@ func (c *Code) Native() uintptr {
 // OSR entry, crosses into native code.
 func (c *Code) Entry() uintptr {
 	return c.entry
+}
+
+// Restore returns c's restore stub address, where Go resumes a suspended
+// body of c's function, and zero when c has none.
+func (c *Code) Restore() uintptr {
+	if c.Assembly.Restore == 0 {
+		return 0
+	}
+	return c.native + uintptr(c.Assembly.Restore)
 }
 
 // Site returns the exit id of the native call that returns to pc, and false

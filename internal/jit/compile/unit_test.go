@@ -37,6 +37,7 @@ func (stub) Prologue(*asm.Assembler, int, bool, compile.Layout, []asm.VReg) { pa
 func (stub) Epilogue(*asm.Assembler) { panic("unused") }
 
 func (stub) Enter(*asm.Assembler, compile.Layout) asm.Label { panic("unused") }
+func (stub) Restore(*asm.Assembler, compile.Site) asm.Label { panic("unused") }
 
 func (stub) Lower(*asm.Assembler, ssa.Operation, compile.Site) bool { panic("unused") }
 

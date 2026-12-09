@@ -2187,7 +2187,7 @@ func (i *Interpreter) start(c *Continuation, cl *clause, addr, base, n, width in
 // the innermost captured prompt, that body takes them at its resumer's RESUME
 // instead.
 func (i *Interpreter) restore(c *Continuation, cl *clause, addr, base, n, width int, throw bool) {
-	if !throw && i.jit != nil && i.jit.policy.live() && i.jit.restore(i, c, cl, addr, base, n, width) {
+	if !throw && i.jit != nil && i.jit.policy.live() && i.jit.restore(i, c, cl, addr, base, width) {
 		return
 	}
 	size, count := len(c.stack), len(c.frames)

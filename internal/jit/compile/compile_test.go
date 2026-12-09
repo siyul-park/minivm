@@ -83,6 +83,13 @@ func (m *machine) Enter(a *asm.Assembler, l compile.Layout) asm.Label {
 	return label
 }
 
+func (m *machine) Restore(a *asm.Assembler, _ compile.Site) asm.Label {
+	m.calls = append(m.calls, "restore")
+	label := a.Label()
+	a.Bind(label)
+	return label
+}
+
 func (m *machine) Lower(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	if op.Op == ssa.OpMapGet || op.Op == ssa.OpMapSet && !m.native || op.Op == ssa.OpExec && op.Code == instr.MAP_NEW_DEFAULT {
 		return false
@@ -1070,6 +1077,9 @@ func TestLower(t *testing.T) {
 		require.Empty(t, m.pads, "a SUSPEND has no unwind pad")
 		require.Len(t, m.rewinds, 1)
 		require.Equal(t, []jit.Entry{{IP: suspend.Width(), Offset: assembly.Entries[0].Offset}}, assembly.Entries)
+		enter := slices.Index(m.calls, "enter")
+		require.Equal(t, []string{"enter", "restore"}, m.calls[enter:enter+2], "a function with a rewind entry gets a restore stub")
+		require.NotZero(t, assembly.Restore)
 
 		var prepare, fallback *jit.Exit
 		for k := range assembly.Exits {

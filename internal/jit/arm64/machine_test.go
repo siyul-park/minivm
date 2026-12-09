@@ -1506,6 +1506,45 @@ func TestMachine_Enter(t *testing.T) {
 	})
 }
 
+func TestMachine_Restore(t *testing.T) {
+	t.Run("rewinds the innermost prompt's continuation under Context.Rewind values and calls the body past Enter's loads, or declines to Go", func(t *testing.T) {
+		m, a := arm64.New(), asm.New(target.New())
+		m.Prologue(a, 7, true, compile.Layout{}, nil)
+		m.Epilogue(a)
+		m.Enter(a, compile.Layout{})
+		start := len(a.Rows())
+		m.Restore(a, regs{})
+		rows := a.Rows()[start:]
+
+		// Context.Rewind is read and zeroed before anything else, and the
+		// handle comes from the prompt Go pushed.
+		require.Equal(t, []asm.Instruction{
+			target.LDR(target.X25, arm64.Ctx, int16(jit.OffsetFB)),
+			target.LDR(target.X27, arm64.Ctx, int16(jit.OffsetNext)),
+			target.LDR(target.X24, arm64.Ctx, int16(jit.OffsetBudget)),
+		}, rows[:3])
+		require.Equal(t, target.STR(target.XZR, arm64.Ctx, int16(jit.OffsetRewind)), rows[4])
+		require.Equal(t, target.SUBI(target.X16, target.X16, uint16(jit.SizeofPrompt)), rows[7])
+		// The root frame must run the function's own reference, 7, which a
+		// load compares against.
+		own := target.LDI(target.X17, 7)
+		at := slices.IndexFunc(rows, func(row asm.Instruction) bool { return row == own[0] })
+		require.Positive(t, at)
+		require.Equal(t, own, rows[at:at+len(own)])
+		require.Equal(t, uint16(target.OpLDR), rows[at-1].Op)
+		// A rewound image calls the body through Enter's call; a declined one
+		// sets Context.Rewind again and returns.
+		require.Equal(t, []asm.Instruction{
+			target.BLabel(asm.Label(4)),
+			target.MOVZ(target.X16, 1, 0),
+			target.STR(target.X16, arm64.Ctx, int16(jit.OffsetRewind)),
+			target.RET(),
+		}, rows[len(rows)-4:])
+		_, err := a.Build()
+		require.NoError(t, err)
+	})
+}
+
 func TestMachine_Lower(t *testing.T) {
 	type emit2 = func(dst, src asm.Reg) asm.Instruction
 	type emit3 = func(dst, src1, src2 asm.Reg) asm.Instruction
