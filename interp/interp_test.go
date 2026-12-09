@@ -12400,6 +12400,60 @@ func TestWithThreshold(t *testing.T) {
 		}
 	})
 
+	t.Run("selects a native RESUME's clause by the tag each native suspension records", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// gen suspends ping with 1 and pong with 2 in turn; the driver's ping
+		// clause adds the delivered value and its pong clause adds 100 times
+		// it, so a clause taken for the other tag changes the sum.
+		ping := &types.Tag{Name: "ping", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		pong := &types.Tag{Name: "pong", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		typ := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+		gen := types.NewFunctionBuilder(typ)
+		loop := gen.Label()
+		gen.Bind(loop).Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 2).Emit(instr.SUSPEND, 1).Br(loop)
+		// The driver keeps the handle on the stack, its one reference, and
+		// counts steps in local 0 and the sum in local 1.
+		b := instr.NewBuilder()
+		next, pinged, ponged, done := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
+		b.Bind(next).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Resume([]uint64{0, 1}, pinged, ponged).Br(done)
+		b.Bind(pinged).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(next)
+		b.Bind(ponged).Emit(instr.SWAP).Emit(instr.I32_CONST, 100).Emit(instr.I32_MUL).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(next)
+		b.Bind(done).Emit(instr.DROP).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		driver := &types.Function{Typ: typ, Locals: []types.Type{types.TypeI32(), types.TypeI32()}, Code: instr.Marshal(code)}
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)},
+			program.WithTags(ping, pong), program.WithConstants(gen.MustBuild(), driver))
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		// run runs prog once, requires the threaded sum, and reports whether
+		// the driver ran natively and rewound gen in native code every step:
+		// no RESUME exit, no deopt, and no Go preparation of the image
+		// (ExitSuspend) but the fresh image's first.
+		run := func() bool {
+			vm.Flush()
+			entries, before := nativeEntries(profiler), exitsOf(profiler)
+			require.NoError(t, vm.Run(context.Background()))
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			require.Equal(t, types.I32(500*1+500*2*100), got)
+			vm.Reset()
+			vm.Flush()
+			after := exitsOf(profiler)
+			return nativeEntries(profiler) > entries && after["resume"] == before["resume"] && after["deopt"] == before["deopt"] && after["suspend"]-before["suspend"] <= 1
+		}
+		poll(t, run)
+		for range 4 {
+			require.True(t, run(), "the driver rewinds gen and takes each clause natively")
+		}
+
+	})
+
 	t.Run("serves a RESUME_THROW at a natively switched body's suspension", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		const n = 64
