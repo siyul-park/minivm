@@ -20715,11 +20715,11 @@ func TestInterpreter_Resume(t *testing.T) {
 		require.Equal(t, live, after)
 	})
 
-	t.Run("restores a suspended body in its native code, which suspends to the root natively again with its image prepared without allocating", func(t *testing.T) {
+	t.Run("restores a suspended body in its native code, which suspends to the root natively again under a new tag without Go and allocating nothing", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		// gen suspends its running sum under yield and twin in turn and adds
 		// what it is resumed with: each suspension finds the image holding the
-		// other tag, so Go prepares it.
+		// other tag, which native code records itself.
 		twin := &types.Tag{Name: "twin", Type: yield.Type}
 		gen := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32())
 		loop := gen.Label()
@@ -20743,9 +20743,11 @@ func TestInterpreter_Resume(t *testing.T) {
 		require.NoError(t, err)
 		values, sum, args := make([]types.Boxed, 2), int32(0), []types.Boxed(nil)
 		// step resumes the generator once, delivering 3 past its first
-		// suspension, and reports the native entries and deopts it took.
-		step := func() (float64, float64) {
+		// suspension, and reports the native entries, deopts, and Go
+		// preparations of the image (ExitSuspend) it took.
+		step := func() (float64, float64, float64) {
 			deopts := metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "deopt"})
+			prepares := metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "suspend"})
 			entries := nativeEntries(profiler)
 			n, tag, err := vm.Resume(context.Background(), cont, args, values)
 			require.NoError(t, err)
@@ -20754,19 +20756,24 @@ func TestInterpreter_Resume(t *testing.T) {
 			cont, args = values[1], []types.Boxed{types.BoxI32(3)}
 			sum += 3
 			deopts = metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "deopt"}) - deopts
-			return nativeEntries(profiler) - entries, deopts
+			prepares = metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "suspend"}) - prepares
+			return nativeEntries(profiler) - entries, deopts, prepares
 		}
 		poll(t, func() bool {
-			entered, deopts := step()
+			entered, deopts, _ := step()
 			return entered == 1 && deopts == 0
 		})
+		// The image took its first tag by now; it has every capacity it needs.
+		step()
 		for range 64 {
-			entered, deopts := step()
+			entered, deopts, prepares := step()
 			require.Equal(t, 1.0, entered, "each resume rewinds the image into the body's native code")
 			require.Zero(t, deopts, "the body suspends natively, not through a SUSPEND fallback")
+			require.Zero(t, prepares, "native code records the new tag without Go")
 		}
-		// Go prepares the image of each suspension and allocates nothing. AllocsPerRun counts every goroutine, so a background
-		// compile only adds: the least of three runs is the step's own cost.
+		// A step allocates nothing. AllocsPerRun counts every goroutine, so a
+		// background compile only adds: the least of three runs is the step's
+		// own cost.
 		three := []types.Boxed{types.BoxI32(3)}
 		resume := func() float64 {
 			return testing.AllocsPerRun(100, func() {

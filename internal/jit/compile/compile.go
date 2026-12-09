@@ -975,9 +975,8 @@ func (l *lowering) split(op ssa.Operation) ([]ssa.Value, []Clause, ssa.Value) {
 		if op.Const&(1<<bit) == 0 {
 			continue
 		}
-		tag := l.tags[bit]
-		n := len(tag.Type.Params) + 1
-		clauses = append(clauses, Clause{Tag: uintptr(unsafe.Pointer(tag)), Values: op.Results[at : at+n]})
+		n := len(l.tags[bit].Type.Params) + 1
+		clauses = append(clauses, Clause{Bit: bit, Values: op.Results[at : at+n]})
 		at += n
 	}
 	return op.Results[:returns], clauses, op.Results[at]
@@ -1004,7 +1003,7 @@ func (l *lowering) suspend(op ssa.Operation) error {
 		return nil
 	}
 	p.Results, p.Return = op.Results, l.a.Label()
-	l.m.Suspend(l.a, Suspend{Tag: uintptr(unsafe.Pointer(tag)), Bit: bit, Params: op.Args, Point: p.Point, Fallback: fallback}, l)
+	l.m.Suspend(l.a, Suspend{Bit: bit, Params: op.Args, Point: p.Point, Fallback: fallback}, l)
 	return nil
 }
 

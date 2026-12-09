@@ -639,8 +639,6 @@ func (m *Machine) Suspend(a *asm.Assembler, c compile.Suspend, s compile.Site) {
 		target.CMPI(target.X17, 1), target.BCondLabel(target.OpBNE, ready),
 	)
 
-	a.Emit(target.LDR(target.X16, cont, int16(layout.Tag)))
-	expect(a, uint64(c.Tag), ready)
 	a.Emit(
 		target.LDR(target.X16, cont, int16(layout.Frames+jit.OffsetSliceCap)),
 		target.CBZLabel(target.X16, ready),
@@ -666,6 +664,7 @@ func (m *Machine) Suspend(a *asm.Assembler, c compile.Suspend, s compile.Site) {
 		{frames, layout.Frame.IP, uint64(p.IP)},
 		{frames, layout.Frame.BP, 0},
 		{cont, layout.Frames + jit.OffsetSliceLen, 1},
+		{cont, layout.Mark, uint64(c.Bit) + 1},
 	} {
 		a.Emit(target.LDI(target.X16, field.word)...)
 		a.Emit(target.STR(target.X16, field.base, int16(field.offset)))
@@ -723,8 +722,6 @@ func (m *Machine) Suspend(a *asm.Assembler, c compile.Suspend, s compile.Site) {
 	m.limit(a, size)
 	m.count(a, handle, c.Fallback, false)
 	a.Emit(target.CMPI(target.X17, 1), target.BCondLabel(target.OpBNE, prepare))
-	a.Emit(target.LDR(target.X16, cont, int16(layout.Tag)))
-	expect(a, uint64(c.Tag), prepare)
 	a.Emit(
 		target.LDR(target.X16, cont, int16(layout.Frames+jit.OffsetSliceCap)),
 		target.CMP(target.X16, j), target.BCondLabel(target.OpBLS, prepare),
@@ -742,6 +739,8 @@ func (m *Machine) Suspend(a *asm.Assembler, c compile.Suspend, s compile.Site) {
 		target.LDR(target.X17, cont, int16(layout.Stack+jit.OffsetSliceCap)),
 		target.CMP(target.X17, target.X16), target.BCondLabel(target.OpBCC, prepare),
 	)
+	a.Emit(target.LDI(target.X16, uint64(c.Bit)+1)...)
+	a.Emit(target.STR(target.X16, cont, int16(layout.Mark)))
 	m.flush(a, p, s)
 	for j, v := range c.Params {
 		a.Emit(target.STR(box(a, s, v), target.X25, int16(8*(size+j))))
@@ -1378,8 +1377,8 @@ func (m *Machine) finish(a *asm.Assembler, c compile.Call, s compile.Site) {
 	for j, cl := range c.Clauses {
 		next := a.Label()
 		if j < len(c.Clauses)-1 {
-			a.Emit(target.LDR(target.X16, cont, int16(layout.Tag)))
-			expect(a, uint64(cl.Tag), next)
+			a.Emit(target.LDR(target.X16, cont, int16(layout.Mark)))
+			expect(a, uint64(cl.Bit)+1, next)
 		}
 		for _, v := range c.Results {
 			m.Const(a, s.Reg(v), 0)

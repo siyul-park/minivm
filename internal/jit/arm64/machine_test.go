@@ -59,7 +59,7 @@ const (
 // continuation is the continuation layout every fake site reports.
 var continuation = transform.Continuation{
 	Itab: 0xC0DE0, Fn: 0x30, Held: 0x38, Cursor: 0x20, State: 0x70, Family: 0x28, Iterator: 0x18, Container: 0x08, Pos: 0x10,
-	Tag: 0x40, Frames: 0x48, Stack: 0x60, Prompts: 0x78,
+	Mark: 0x40, Frames: 0x48, Stack: 0x60, Prompts: 0x78,
 	Frame:  transform.Frame{Size: 0x50, Addr: 0x00, Ref: 0x30, Release: 0x38, IP: 0x40, BP: 0x48},
 	Prompt: transform.Prompt{Size: 0x20, FP: 0x00, SP: 0x08, Cont: 0x10, Clause: 0x18, Site: 0x38},
 	Fresh:  0, Suspended: 1, Running: 2, Consumed: 3, Map: 4, Array: 5,
@@ -6023,7 +6023,7 @@ func TestMachine_Call(t *testing.T) {
 		require.True(t, m.Call(a, compile.Call{
 			Callee: 5, Target: 2, Args: []ssa.Value{1}, Results: []ssa.Value{3},
 			Base: 4, Size: 3, Exit: 7, Live: []asm.VReg{live}, Stub: fallback, Safepoint: safe, Resume: next, Return: back, Join: join, Owned: true, Start: true,
-			Tags: 0b11, Takes: 0b11, Clauses: []compile.Clause{{Tag: 0xA0, Values: []ssa.Value{6, 7}}, {Tag: 0xB0, Values: []ssa.Value{9}}}, Selector: 8,
+			Tags: 0b11, Takes: 0b11, Clauses: []compile.Clause{{Bit: 0, Values: []ssa.Value{6, 7}}, {Bit: 1, Values: []ssa.Value{9}}}, Selector: 8,
 		}, r))
 
 		heap, cont, frames, count, record, table, code, size, scans, data := vr(1), vr(2), vr(3), vr(4), vr(5), vr(6), vr(7), vr(8), vr(9), vr(10)
@@ -6251,9 +6251,9 @@ func TestMachine_Call(t *testing.T) {
 				target.LDR(r.Reg(7), target.X25, 40),
 				target.LDR(r.Reg(9), target.X25, 32),
 				target.BLabel(merge),
-				target.LDR(target.X16, state, int16(continuation.Tag)),
+				target.LDR(target.X16, state, int16(continuation.Mark)),
 			},
-			target.LDI(target.X17, 0xA0),
+			target.LDI(target.X17, 1),
 			[]asm.Instruction{
 				target.CMP(target.X16, target.X17),
 				target.BCondLabel(target.OpBNE, other),
@@ -6344,7 +6344,7 @@ func TestMachine_Call(t *testing.T) {
 		start := len(a.Rows())
 		require.True(t, m.Call(a, compile.Call{
 			Target: 2, Args: []ssa.Value{1}, Results: []ssa.Value{3}, Base: 4, Size: 2, Stub: stub, Join: join, Generic: true,
-			Clauses: []compile.Clause{{Tag: 0xA0, Values: []ssa.Value{6, 7}}}, Selector: 8,
+			Clauses: []compile.Clause{{Bit: 0, Values: []ssa.Value{6, 7}}}, Selector: 8,
 		}, r))
 
 		require.Equal(t, slices.Concat(
@@ -6762,7 +6762,7 @@ func TestMachine_Suspend(t *testing.T) {
 			Results: []ssa.Value{1}, Return: a.Label(), Entry: a.Label(),
 		}
 		start := len(a.Rows())
-		m.Suspend(a, compile.Suspend{Tag: 0xA0, Bit: 1, Params: []ssa.Value{3}, Point: p, Fallback: fallback}, r)
+		m.Suspend(a, compile.Suspend{Bit: 1, Params: []ssa.Value{3}, Point: p, Fallback: fallback}, r)
 		return m, a, fallback, p, start
 	}
 	// boxed stores i32 value v to slot.
@@ -6823,12 +6823,6 @@ func TestMachine_Suspend(t *testing.T) {
 				target.BCondLabel(target.OpBNE, deep),
 				target.CMPI(target.X17, 1),
 				target.BCondLabel(target.OpBNE, ready),
-				target.LDR(target.X16, cont, int16(continuation.Tag)),
-			},
-			target.LDI(target.X17, 0xA0),
-			[]asm.Instruction{
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBNE, ready),
 				target.LDR(target.X16, cont, int16(continuation.Frames+jit.OffsetSliceCap)),
 				target.CBZLabel(target.X16, ready),
 				target.LDR(frames, cont, int16(continuation.Frames)),
@@ -6860,6 +6854,7 @@ func TestMachine_Suspend(t *testing.T) {
 			field(frames, continuation.Frame.IP, 12),
 			field(frames, continuation.Frame.BP, 0),
 			field(cont, continuation.Frames+jit.OffsetSliceLen, 1),
+			field(cont, continuation.Mark, 2),
 			[]asm.Instruction{
 				target.MOVZ(target.X16, 1, 0),
 				target.STRB(target.X16, frames, int16(continuation.Frame.Release)),
@@ -6901,6 +6896,17 @@ func TestMachine_Suspend(t *testing.T) {
 			target.CMP(target.X16, target.X17),
 			target.BCondLabel(target.OpBCC, exit),
 		}), "an image without room for its inner prompts takes the prepare exit")
+	})
+
+	t.Run("records its tag's mark in the image at the body root and deeper, comparing no tag the image held", func(t *testing.T) {
+		_, a, _, _, start := suspend()
+
+		rows := a.Rows()[start:]
+		mark := field(vr(5), continuation.Mark, 2)
+		at := index(rows, mark)
+		require.NotEqual(t, -1, at, "the body root writes the mark")
+		require.NotEqual(t, -1, index(rows[at+len(mark):], mark), "a deeper activation writes the mark")
+		require.NotContains(t, rows, target.LDR(target.X16, vr(5), int16(continuation.Mark)), "no path reads the image's tag")
 	})
 
 	t.Run("walks the records above its prompt's and falls back at an activation its caller entered without a marker", func(t *testing.T) {

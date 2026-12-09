@@ -991,7 +991,7 @@ func TestLower(t *testing.T) {
 			require.Equal(t, handle, site.Target, op)
 			require.Equal(t, []ssa.Value{exn}, site.Args, op)
 			require.Equal(t, []ssa.Value{got}, site.Results, op)
-			require.Equal(t, []compile.Clause{{Tag: uintptr(unsafe.Pointer(yield)), Values: []ssa.Value{yielded, by}}}, site.Clauses, op)
+			require.Equal(t, []compile.Clause{{Bit: 0, Values: []ssa.Value{yielded, by}}}, site.Clauses, op)
 			require.Equal(t, selector, site.Selector, op)
 			require.Equal(t, 2, site.Base, op)
 			require.Equal(t, 2, site.Size, op)
@@ -1036,8 +1036,8 @@ func TestLower(t *testing.T) {
 		require.Equal(t, uint64(0b11), site.Tags)
 		require.Equal(t, []ssa.Value{got}, site.Results)
 		require.Equal(t, []compile.Clause{
-			{Tag: uintptr(unsafe.Pointer(yield)), Values: []ssa.Value{yielded, by}},
-			{Tag: uintptr(unsafe.Pointer(ask)), Values: []ssa.Value{asked, from}},
+			{Bit: 0, Values: []ssa.Value{yielded, by}},
+			{Bit: 1, Values: []ssa.Value{asked, from}},
 		}, site.Clauses)
 		require.Equal(t, selector, site.Selector)
 	})
@@ -1059,7 +1059,6 @@ func TestLower(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, m.suspends, 1)
 		got := m.suspends[0]
-		require.Equal(t, uintptr(unsafe.Pointer(yield)), got.Tag)
 		require.Equal(t, 0, got.Bit)
 		require.Equal(t, []ssa.Value{param}, got.Params)
 		require.Equal(t, 1, got.Point.Function)

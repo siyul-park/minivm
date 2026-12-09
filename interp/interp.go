@@ -2059,7 +2059,7 @@ func (i *Interpreter) resume(cl *clause, throw bool) {
 	case c.state == fresh:
 		n = len(c.Typ.Params)
 	default:
-		n = len(c.tag.Type.Returns)
+		n = len(c.label(i.tags).Type.Returns)
 	}
 	if i.sp < n+1 {
 		panic(ErrStackUnderflow)
@@ -2104,8 +2104,9 @@ func (i *Interpreter) resume(cl *clause, throw bool) {
 // through the RESUME.
 func (i *Interpreter) step(c *Continuation, cl *clause, addr int) bool {
 	base := i.sp - 1
-	at := cl.find(i, c.tag)
-	if at < 0 || !c.steps(&i.heap, addr) || base+len(c.tag.Type.Params)+1 > len(i.stack) {
+	tag := c.label(i.tags)
+	at := cl.find(i, tag)
+	if at < 0 || !c.steps(&i.heap, addr) || base+len(tag.Type.Params)+1 > len(i.stack) {
 		return false
 	}
 	values, more := i.advance(c, addr, i.stack[base:base:len(i.stack)])
@@ -2422,7 +2423,7 @@ func (i *Interpreter) suspend(tag *types.Tag, width int) {
 	i.fr = &i.frames[i.fp-1]
 	i.sp = p.sp + n
 
-	c.state, c.tag = suspended, tag
+	c.state, c.tag, c.mark = suspended, tag, 0
 	if c != next && next != nil {
 		c.move(next)
 		i.heap.Dec(p.cont)

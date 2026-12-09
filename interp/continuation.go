@@ -31,9 +31,13 @@ type Continuation struct {
 	// walker reads. It is zero for a host body, and for the module body Run
 	// hands a Scheduler.
 	held int
-	// tag is the tag of the latest suspension, whose returns a resume delivers;
-	// a built-in walker's is set when it is made.
-	tag *types.Tag
+	// tag is the tag of the latest suspension Go made, whose returns a resume
+	// delivers; a built-in walker's is set when it is made. mark is 1 + the
+	// bit (transform.Deliverable) of the tag of a native suspension, which
+	// native code records instead, since it writes no Go pointer; Go's
+	// suspension clears it. label reads the two.
+	tag  *types.Tag
+	mark uint64
 	// cursor is the state of a built-in walker, nil for any other body.
 	cursor *cursor
 	// frames, stack, and prompts are the image of a suspended guest body:
@@ -188,7 +192,7 @@ func (c *Continuation) bare() bool {
 // move moves c's image, with the reference its body holds, to next, and
 // leaves c consumed to its other holders.
 func (c *Continuation) move(next *Continuation) {
-	*next = Continuation{Typ: c.Typ, Fn: c.Fn, held: c.held, tag: c.tag, cursor: c.cursor, frames: c.frames, stack: c.stack, prompts: c.prompts, state: c.state}
+	*next = Continuation{Typ: c.Typ, Fn: c.Fn, held: c.held, tag: c.tag, mark: c.mark, cursor: c.cursor, frames: c.frames, stack: c.stack, prompts: c.prompts, state: c.state}
 	c.frames, c.stack, c.prompts, c.held, c.state = nil, nil, nil, 0, consumed
 }
 
@@ -197,6 +201,15 @@ func (c *Continuation) move(next *Continuation) {
 // reference but its resumer's, and not over a live host array.
 func (c *Continuation) steps(heap *types.Heap, addr int) bool {
 	return c.cursor != nil && !c.cursor.host && (c.state == fresh || c.state == suspended) && heap.Count(addr) == 1
+}
+
+// label returns the tag of c's latest suspension: the program tag of tags
+// native code recorded in mark, or tag.
+func (c *Continuation) label(tags []*types.Tag) *types.Tag {
+	if c.mark != 0 {
+		return tags[c.mark-1]
+	}
+	return c.tag
 }
 
 // newClause decodes the clause of the RESUME or RESUME_THROW at ip of code.

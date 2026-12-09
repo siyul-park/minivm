@@ -499,9 +499,10 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 		ctx.Truncate(int(e.depth))
 		if c := i.heap.At(types.Boxed(native.Cont).Ref()).(*Continuation); c.state == suspended {
 			i.prompts = i.prompts[:len(i.prompts)-1]
-			i.sp = bp + len(c.tag.Type.Params) + 1
+			tag := c.label(i.tags)
+			i.sp = bp + len(tag.Type.Params) + 1
 			i.fr.ip += advance
-			i.deliver(body.clause, c.tag)
+			i.deliver(body.clause, tag)
 			return false, nil
 		}
 	}
@@ -525,7 +526,7 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 // frame through its record.
 func (e *engine) rewind(i *Interpreter, c *Continuation, bp int) {
 	ctx, cache := e.ctx, e.policy.cache()
-	size, n := len(c.stack), len(c.tag.Type.Returns)
+	size, n := len(c.stack), len(c.label(i.tags).Type.Returns)
 	copy(i.stack[bp+size:bp+size+n], i.stack[bp:bp+n])
 	copy(i.stack[bp:], c.stack)
 	for k, f := range c.frames {
@@ -1103,8 +1104,9 @@ func (e *engine) walker(i *Interpreter, exit *jit.Exit) (*Continuation, int) {
 // (jit.Unwind): it gives the image of the continuation the suspension's
 // prompt holds what native code writes only scalars beside, as
 // Interpreter.suspend would leave it. At the SUSPEND it makes room for every
-// frame, every inner prompt, and the image's slots and sets the tag; at a
-// RESUME it makes the inner prompt the RESUME's pad pops one of its clause;
+// frame, every inner prompt, and the image's slots, whose tag native code
+// records itself (Continuation.mark); at a RESUME it makes the inner prompt
+// the RESUME's pad pops one of its clause;
 // in every case it makes the frame of exit's activation one of its function,
 // entered through the function's own reference: its threaded code,
 // reference, and return count. A handle with another reference stays with
@@ -1139,7 +1141,6 @@ func (e *engine) prepare(i *Interpreter, exit *jit.Exit) {
 		if n := int(ctx.Unwind.Prompts); cap(c.prompts) < n {
 			c.prompts = slices.Grow(c.prompts[:cap(c.prompts)], n-cap(c.prompts))[:0]
 		}
-		c.tag = i.tags[index(fn.Code[m.IP:])]
 	case instr.RESUME:
 		cl := newClause(fn.Code, m.IP)
 		cl.site = int(uint64(m.Address)<<32 | uint64(m.IP+cl.width))
@@ -1183,7 +1184,7 @@ func (e *engine) admits(i *Interpreter, exit *jit.Exit, ref int) (free, ok bool)
 	case exit.Code == instr.RESUME_THROW:
 		passes = 1
 	case c.state == suspended:
-		passes = len(c.tag.Type.Returns)
+		passes = len(c.label(i.tags).Type.Returns)
 	}
 	if passes != exit.Args || !slices.Equal(types.Kinds(c.Typ.Returns), exit.Returns) {
 		return false, false
@@ -1615,8 +1616,8 @@ func jitEnabled(opt option) bool {
 	return opt.threshold >= 0 && hasJIT && opt.tick > 1
 }
 
-// index is the two-byte type or tag index the operation at code[0]
-// carries, read as the threader reads it, without decoding its operands.
+// index is the two-byte type index the operation at code[0] carries, read
+// as the threader reads it.
 func index(code []byte) int {
 	return int(*(*uint16)(unsafe.Pointer(&code[1])))
 }
@@ -1669,7 +1670,7 @@ func newModule(i *Interpreter) transform.Module {
 			Iterator:  unsafe.Offsetof(cursor{}.m),
 			Container: unsafe.Offsetof(cursor{}.addr),
 			Pos:       unsafe.Offsetof(cursor{}.pos),
-			Tag:       unsafe.Offsetof(Continuation{}.tag),
+			Mark:      unsafe.Offsetof(Continuation{}.mark),
 			Frames:    unsafe.Offsetof(Continuation{}.frames),
 			Stack:     unsafe.Offsetof(Continuation{}.stack),
 			Prompts:   unsafe.Offsetof(Continuation{}.prompts),
