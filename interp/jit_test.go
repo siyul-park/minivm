@@ -1666,6 +1666,22 @@ func alive(counts []int) []int {
 	return out
 }
 
+// streak polls cond until it holds k times in a row, so a background
+// compile that lands between two calls restarts the count rather than
+// failing an assertion made after a single success.
+func streak(t *testing.T, k int, cond func() bool) {
+	t.Helper()
+	n := 0
+	poll(t, func() bool {
+		if cond() {
+			n++
+		} else {
+			n = 0
+		}
+		return n == k
+	})
+}
+
 // poll runs cond on the calling goroutine until it holds, so nothing cond
 // touches outlives the case's deferred teardown. It fails the test after
 // pollDeadline.

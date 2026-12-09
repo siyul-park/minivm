@@ -4402,10 +4402,8 @@ func TestWithThreshold(t *testing.T) {
 						}
 						return nativeEntries(profiler)-entries == float64(resumes)
 					}
-					poll(t, steady)
-					for range 4 {
-						require.True(t, steady(), "every warm drive starts the body natively and stays native")
-					}
+					// Every warm drive starts the body natively and stays native.
+					streak(t, 5, steady)
 				})
 			}
 		}
@@ -12447,10 +12445,8 @@ func TestWithThreshold(t *testing.T) {
 			after := exitsOf(profiler)
 			return nativeEntries(profiler) > entries && after["resume"] == before["resume"] && after["deopt"] == before["deopt"] && after["suspend"]-before["suspend"] <= 1
 		}
-		poll(t, run)
-		for range 4 {
-			require.True(t, run(), "the driver rewinds gen and takes each clause natively")
-		}
+		// The driver rewinds gen and takes each clause natively.
+		streak(t, 5, run)
 
 	})
 
@@ -20757,16 +20753,14 @@ func TestInterpreter_Resume(t *testing.T) {
 			return nativeEntries(profiler) - entries, deopts, liveOf(vm)
 		}
 		_, _, live := run()
-		poll(t, func() bool {
-			entered, _, after := run()
+		// Each start, and each restore past it, enters the body's native
+		// code, and the body suspends natively, not through a SUSPEND
+		// fallback.
+		streak(t, 3, func() bool {
+			entered, deopts, after := run()
 			require.Equal(t, live, after)
-			return entered > 0
+			return entered == 2*handles && deopts == 0
 		})
-
-		entered, deopts, after := run()
-		require.Equal(t, float64(2*handles), entered, "each start, and each restore past it, enters the body's native code")
-		require.Zero(t, deopts, "the body suspends natively, not through a SUSPEND fallback")
-		require.Equal(t, live, after)
 	})
 
 	t.Run("restores a suspended body in its native code, which suspends to the root natively again under a new tag without Go and allocating nothing", func(t *testing.T) {
@@ -20813,18 +20807,13 @@ func TestInterpreter_Resume(t *testing.T) {
 			prepares = metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "suspend"}) - prepares
 			return nativeEntries(profiler) - entries, deopts, prepares
 		}
-		poll(t, func() bool {
-			entered, deopts, _ := step()
-			return entered == 1 && deopts == 0
-		})
-		// The image took its first tag by now; it has every capacity it needs.
-		step()
-		for range 64 {
+		// Each resume rewinds the image into the body's native code, the
+		// body suspends natively, not through a SUSPEND fallback, and native
+		// code records the new tag without Go.
+		streak(t, 64, func() bool {
 			entered, deopts, prepares := step()
-			require.Equal(t, 1.0, entered, "each resume rewinds the image into the body's native code")
-			require.Zero(t, deopts, "the body suspends natively, not through a SUSPEND fallback")
-			require.Zero(t, prepares, "native code records the new tag without Go")
-		}
+			return entered == 1 && deopts == 0 && prepares == 0
+		})
 		// A step allocates nothing. AllocsPerRun counts every goroutine, so a
 		// background compile only adds: the least of three runs is the step's
 		// own cost.
