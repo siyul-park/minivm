@@ -339,15 +339,18 @@ func (e *engine) attempt(i *Interpreter, addr int, fn *types.Function, release b
 // cross the Go entry, which only threaded code does), an i64 param that is a
 // heap cell, and no frame or prompt to spare.
 func (e *engine) start(i *Interpreter, c *Continuation, cl *clause, cont, base, width int) bool {
+	addr := c.held
+	if e.crosses(i, addr, cl) {
+		return false
+	}
 	// The host root reaches no other drain: a body only Resume runs would
 	// never publish its code.
 	e.policy.drain(i)
-	addr := c.held
-	if addr <= 0 || addr >= len(e.policy.gates) || e.policy.gates[addr] || i.fp == len(i.frames) || e.depth+1 >= uint64(len(e.ctx.Records)) {
+	if addr >= len(e.policy.gates) || e.policy.gates[addr] || i.fp == len(i.frames) || e.depth+1 >= uint64(len(e.ctx.Records)) {
 		return false
 	}
-	code, fn, tags := e.policy.cache().Code(addr), i.function(addr), e.tags(i, cl)
-	if code == nil || len(fn.Captures) > 0 || slices.Contains(code.Borrows, true) || e.policy.runtime().suspends[addr]&^tags != 0 {
+	code, fn := e.policy.cache().Code(addr), i.function(addr)
+	if code == nil || len(fn.Captures) > 0 || slices.Contains(code.Borrows, true) {
 		return false
 	}
 	for index, k := range code.Arguments {
@@ -358,7 +361,7 @@ func (e *engine) start(i *Interpreter, c *Continuation, cl *clause, cont, base, 
 	p := prompt{fp: i.fp, sp: base, cont: cont, clause: cl}
 	i.prompts = append(i.prompts, p)
 	c.state, c.held = running, 0
-	invalidate, fault := e.run(i, addr, fn, code, base, true, width, p, tags)
+	invalidate, fault := e.run(i, addr, fn, code, base, true, width, p, e.tags(i, cl))
 	if fault != nil {
 		panic(fault)
 	}
@@ -381,13 +384,17 @@ func (e *engine) start(i *Interpreter, c *Continuation, cl *clause, cont, base, 
 // prompts as frames, no room for the records or the slots), and a body that
 // may suspend a tag the native prompt does not deliver.
 func (e *engine) restore(i *Interpreter, c *Continuation, cl *clause, cont, base, n, width int) bool {
+	count := len(c.frames)
+	if count == 0 || e.crosses(i, c.frames[0].addr, cl) {
+		return false
+	}
 	e.policy.drain(i)
-	count, cache := len(c.frames), e.policy.cache()
-	if count == 0 || len(c.prompts) >= count || i.fp+count > len(i.frames) || e.depth+uint64(count) >= uint64(len(e.ctx.Records)) || base+len(c.stack)+n > len(i.stack) {
+	cache := e.policy.cache()
+	if len(c.prompts) >= count || i.fp+count > len(i.frames) || e.depth+uint64(count) >= uint64(len(e.ctx.Records)) || base+len(c.stack)+n > len(i.stack) {
 		return false
 	}
 	root, tags := c.frames[0], e.tags(i, cl)
-	if root.ref != root.addr || !root.release || root.addr >= len(e.policy.gates) || e.policy.gates[root.addr] || e.policy.runtime().suspends[root.addr]&^tags != 0 {
+	if root.ref != root.addr || !root.release || root.addr >= len(e.policy.gates) || e.policy.gates[root.addr] {
 		return false
 	}
 	code := cache.Code(root.addr)
@@ -418,6 +425,16 @@ func (e *engine) restore(i *Interpreter, c *Continuation, cl *clause, cont, base
 		e.policy.invalidate(root.addr, code.Tier)
 	}
 	return true
+}
+
+// crosses reports whether a body of the function at addr may suspend a tag
+// the native prompt of cl does not deliver (tags), or addr names no
+// function of the module: the suspension would cross the Go entry, which
+// only threaded code does. It reads one word, so a start or restore it
+// declines drains nothing.
+func (e *engine) crosses(i *Interpreter, addr int, cl *clause) bool {
+	suspends := e.policy.runtime().suspends
+	return addr <= 0 || addr >= len(suspends) || suspends[addr]&^e.tags(i, cl) != 0
 }
 
 // tags returns the tags the native prompt of a body resumed under cl
