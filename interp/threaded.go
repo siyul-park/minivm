@@ -76167,7 +76167,7 @@ func fuseConstGet213(c *threader, start int) func(*Interpreter) {
 				v7, v8, v9 := v0.Fn(i, v5, v6)
 				i.hosts--
 				v10 := v4 - v1
-				if v9 != nil || v8 != nil || v7 != v2 {
+				if v7 != v2 || v8 != nil || v9 != nil {
 					i.pause(v0, v8, v7, v9, v10, v4, true)
 					return
 				}
@@ -76387,7 +76387,7 @@ func fuseConstGet215(c *threader, start int) func(*Interpreter) {
 				v7, v8, v9 := v0.Fn(i, v5, v6)
 				i.hosts--
 				v10 := v4 - v1
-				if v9 != nil || v8 != nil || v7 != v2 {
+				if v7 != v2 || v8 != nil || v9 != nil {
 					i.pause(v0, v8, v7, v9, v10, v4, false)
 					return
 				}
@@ -122271,7 +122271,7 @@ var (
 						v8, v9, v10 := v0.Fn(i, v6, v7)
 						i.hosts--
 						v11 := v5 - v2 - 1
-						if v10 != nil || v9 != nil || v8 != v3 {
+						if v8 != v3 || v9 != nil || v10 != nil {
 							i.pause(v0, v9, v8, v10, v11, v5, false)
 							return
 						}
@@ -122506,7 +122506,7 @@ var (
 						v8, v9, v10 := v0.Fn(i, v6, v7)
 						i.hosts--
 						v11 := v5 - v2 - 1
-						if v10 != nil || v9 != nil || v8 != v3 {
+						if v8 != v3 || v9 != nil || v10 != nil {
 							i.pause(v0, v9, v8, v10, v11, v5, true)
 							return
 						}

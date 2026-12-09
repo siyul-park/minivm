@@ -496,7 +496,7 @@ func (e *Encoder) direct(fn reflect.Value, typ *types.FunctionType) *HostFunctio
 			}
 			results[idx] = boxed
 		}
-		return len(typ.Returns), nil, nil
+		return len(out), nil, nil
 	})
 }
 

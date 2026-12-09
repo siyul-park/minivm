@@ -382,7 +382,7 @@ func invoke(targetSlots, advance int, tail bool) []jen.Code {
 		jen.List(jen.Id("n"), jen.Id("tag"), jen.Id("err")).Op(":=").Id("fn").Dot("Fn").Call(jen.Id("i"), jen.Id("args"), jen.Id("results")),
 		jen.Id("i").Dot("hosts").Op("--"),
 		jen.Id("base").Op(":=").Add(adjust(jen.Id("top").Op("-").Id("params"), -targetSlots)),
-		jen.If(jen.Id("err").Op("!=").Nil().Op("||").Id("tag").Op("!=").Nil().Op("||").Id("n").Op("!=").Id("returns")).Block(
+		jen.If(jen.Id("n").Op("!=").Id("returns").Op("||").Id("tag").Op("!=").Nil().Op("||").Id("err").Op("!=").Nil()).Block(
 			jen.Id("i").Dot("pause").Call(jen.Id("fn"), jen.Id("tag"), jen.Id("n"), jen.Id("err"), jen.Id("base"), jen.Id("top"), jen.Lit(tail)),
 			jen.Return(),
 		),
