@@ -438,6 +438,13 @@ func (i *Interpreter) Throw(ctx context.Context, cont, exc types.Boxed, results 
 	return i.root(ctx, true, cont, []types.Boxed{exc}, results)
 }
 
+// Breadth returns the most params a tag of the program carries, so that
+// results of Breadth()+1 hold the params and continuation of any suspension
+// Invoke, Resume, or Throw delivers.
+func (i *Interpreter) Breadth() int {
+	return i.breadth
+}
+
 // Context returns the current execution context.
 func (i *Interpreter) Context() context.Context {
 	return i.ctx
@@ -1039,13 +1046,15 @@ func (i *Interpreter) resolve(val types.Value) (types.Value, int) {
 }
 
 // root runs resumes, or throws when throw, over [args... cont] as the root
-// prompt. It refuses a cont that is not a live reference, and, leaving cont
-// with the caller, one whose returns results cannot hold when it would run;
-// either refusal releases args.
+// prompt. It refuses a cont that is not a live reference or names a
+// continuation without a type, and, leaving cont with the caller, one whose
+// returns results cannot hold when it would run; either refusal releases args.
 func (i *Interpreter) root(ctx context.Context, throw bool, cont types.Boxed, args, results []types.Boxed) (n int, tag *types.Tag, err error) {
 	if cont.Kind() != types.KindRef || !i.heap.Alive(cont.Ref()) {
 		err = ErrTypeMismatch
-	} else if c, ok := i.heap.At(cont.Ref()).(*Continuation); ok && (c.state == fresh || c.state == suspended) && c.runs(throw) && len(c.Typ.Returns) > len(results) {
+	} else if c, ok := i.heap.At(cont.Ref()).(*Continuation); ok && c.Typ == nil {
+		err = ErrTypeMismatch
+	} else if ok && (c.state == fresh || c.state == suspended) && c.runs(throw) && len(c.Typ.Returns) > len(results) {
 		err = ErrStackOverflow
 	}
 	if err != nil {
@@ -2185,7 +2194,8 @@ func (i *Interpreter) start(c *Continuation, cl *clause, addr, base, n, width in
 // delivered as the results of its pending suspend, or, when throw, the one
 // value is thrown at it. When the suspension came from a body in Fn,
 // the innermost captured prompt, that body takes them at its resumer's RESUME
-// instead.
+// instead; when that prompt marks a guest body whose tail call suspended,
+// leaving it no frames, they are its returns.
 func (i *Interpreter) restore(c *Continuation, cl *clause, addr, base, n, width int, throw bool) {
 	if !throw && i.jit != nil && i.jit.policy.live() && i.jit.restore(i, c, cl, addr, base, width) {
 		return
@@ -2221,13 +2231,20 @@ func (i *Interpreter) restore(c *Continuation, cl *clause, addr, base, n, width 
 	c.frames, c.stack, c.prompts = c.frames[:0], c.stack[:0], c.prompts[:0]
 	c.state = running
 	if p := i.prompts[len(i.prompts)-1]; p.fp == i.fp {
+		inner := i.heap.At(p.cont).(*Continuation)
+		if inner.Fn == nil && !throw {
+			// A guest body whose tail call suspended left no frames: the
+			// values are its returns, past its resumer's RESUME.
+			i.finish()
+			return
+		}
 		i.fr.ip -= p.clause.width
 		if throw {
 			i.finish()
 			i.raise(exc)
 			return
 		}
-		i.call(i.heap.At(p.cont).(*Continuation), n, p.clause.width)
+		i.call(inner, n, p.clause.width)
 		return
 	}
 	if throw {
@@ -2277,7 +2294,7 @@ func (i *Interpreter) call(c *Continuation, n, width int) {
 	copy(i.stack[p.sp:], results[:k])
 	i.sp = p.sp + k
 	if tag != nil {
-		i.suspend(tag, width)
+		i.suspend(tag, width, false)
 		return
 	}
 	i.finish()
@@ -2290,9 +2307,10 @@ func (i *Interpreter) call(c *Continuation, n, width int) {
 // when the values are tag's params and tag returns fn's returns, which a
 // resume delivers as the call's own; and otherwise it releases them and raises
 // ErrTypeMismatch at the CALL, as a wrong count ends a continuation body. base is where the call's arguments and callee start. A
-// tail call's frame leaves first, as its return would, so that the resume
-// delivers to its caller, past that caller's CALL; a frame that is a root's
-// leaves its prompt nothing to resume but the delivered values.
+// tail call's frame leaves as its return would once the suspension cannot
+// fail (suspend), so that the resume delivers to its caller, past that
+// caller's CALL; a frame that is a root's leaves its prompt nothing to resume
+// but the delivered values.
 func (i *Interpreter) pause(fn *HostFunction, tag *types.Tag, k int, err error, base, top int, tail bool) {
 	if err != nil {
 		i.sp = top
@@ -2304,30 +2322,22 @@ func (i *Interpreter) pause(fn *HostFunction, tag *types.Tag, k int, err error, 
 		i.sp = top
 		panic(ErrTypeMismatch)
 	}
-	width := 1
-	if tail && i.fp > 1 {
-		// The module frame never retires; any other leaves here.
-		f := i.fr
-		base, width = f.bp, 0
-		if f.release {
-			i.heap.Dec(f.ref)
-		}
-		f.code = nil
-		i.fp--
-		i.fr = &i.frames[i.fp-1]
-	}
 	for _, arg := range i.stack[base:top] {
 		i.heap.Release(arg)
 	}
 	copy(i.stack[base:], i.stack[top:top+k])
 	i.sp = base + k
-	i.suspend(tag, width)
+	i.suspend(tag, 1, tail)
 }
 
 // drop releases the values a host body wrote to results before the count k it
-// reported proved wrong, at most every value results holds.
+// reported proved wrong, at most every value results holds. It clears each
+// slot before releasing it, so a stack sweep after a panicking release (a
+// value's Close) does not release a value again.
 func (i *Interpreter) drop(results []types.Boxed, k int) {
-	for _, v := range results[:min(max(k, 0), len(results))] {
+	for j := range results[:min(max(k, 0), len(results))] {
+		v := results[j]
+		results[j] = 0
 		i.heap.Release(v)
 	}
 }
@@ -2342,8 +2352,11 @@ func (i *Interpreter) drop(results []types.Boxed, k int) {
 // handle's allocation succeed: a failure ends a body in Fn and raises at the
 // instruction. A host call's floor pins the prompts below it; a native
 // activation's floor escapes, so that engine.reenter searches again once it
-// has materialized the frames below.
-func (i *Interpreter) suspend(tag *types.Tag, width int) {
+// has materialized the frames below. With tail, the running frame, unless it
+// is the module's, made the instruction as a tail call: it leaves, as its
+// return would, once the suspension cannot fail, so its handlers see a
+// failure, and the resume delivers to its caller.
+func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
 	n := len(tag.Type.Params)
 	if i.sp < n {
 		panic(ErrStackUnderflow)
@@ -2363,7 +2376,7 @@ func (i *Interpreter) suspend(tag *types.Tag, width int) {
 		// A host call stands on a synthetic frame; a native activation's
 		// stand-in runs its function, whose run may hold prompts of its own.
 		if i.floor > 0 && i.frames[i.floor-1].addr != synthetic {
-			panic(escape{err: ErrUnhandledTag, retry: func() { i.suspend(tag, width) }})
+			panic(escape{err: ErrUnhandledTag, retry: func() { i.suspend(tag, width, tail) }})
 		}
 		k = -1
 	}
@@ -2395,7 +2408,22 @@ func (i *Interpreter) suspend(tag *types.Tag, width int) {
 		i.finish()
 		panic(err)
 	}
-	i.fr.ip += width
+	if tail && i.fp > 1 {
+		f, end := i.fr, i.sp-n
+		for _, v := range i.stack[f.bp:end] {
+			i.heap.Release(v)
+		}
+		copy(i.stack[f.bp:], i.stack[end:i.sp])
+		i.sp = f.bp + n
+		if f.release {
+			i.heap.Dec(f.ref)
+		}
+		f.code = nil
+		i.fp--
+		i.fr = &i.frames[i.fp-1]
+	} else {
+		i.fr.ip += width
+	}
 
 	p := i.prompts[k]
 	c := next

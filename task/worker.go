@@ -102,7 +102,9 @@ func (s *sched) start(t *task, w *interp.Interpreter, cont types.Boxed) {
 	quit, stop := context.WithCancel(context.Background())
 	t.stop = stop
 	launch(s, func(ctx context.Context) completion {
-		ws := &sched{vm: w, base: ctx, inbox: make(chan completion), root: newScope(), quit: quit.Done(), results: make([]types.Boxed, served)}
+		// A Blocking body suspends with Await from Go, which the program need
+		// not declare: one param and the handle.
+		ws := &sched{vm: w, base: ctx, inbox: make(chan completion), root: newScope(), quit: quit.Done(), results: make([]types.Boxed, max(2, w.Breadth()+1))}
 		values, err := ws.run(cont)
 		var value types.Boxed
 		if err == nil {

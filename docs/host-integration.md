@@ -162,6 +162,7 @@ type Scheduler interface {
 func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params, results []types.Boxed) (n int, tag *types.Tag, err error)
 func (i *Interpreter) Resume(ctx context.Context, cont types.Boxed, params, results []types.Boxed) (n int, tag *types.Tag, err error)
 func (i *Interpreter) Throw(ctx context.Context, cont, exc types.Boxed, results []types.Boxed) (n int, tag *types.Tag, err error)
+func (i *Interpreter) Breadth() int
 ```
 
 | Caller | Runs |
@@ -182,6 +183,8 @@ The calls write their outputs to the caller's `results` and allocate nothing of 
 |---|---|
 | fewer slots than the continuation's or `fn`'s type returns | `ErrStackOverflow` before it runs; `cont` and `fn` stay with the caller and `params` are released, as on `Invoke`'s refusal. A `Throw` that ends the continuation without running (a fresh one, a host body, a host function's suspension) is not refused |
 | fewer than a suspension's tag params plus one, or than the values a module body leaves (Scheduler) | an `ErrStackOverflow` trap at the `SUSPEND`, the host function's suspension, or the end of the module code; a guest handler `MAY` catch it, otherwise the continuation unwinds as for any trap, its handlers and `finally` bodies running, is consumed, and its values are released |
+
+`Breadth` returns the most params a tag of the program carries, so `results` of `Breadth()+1` hold any suspension the root prompt delivers.
 
 `Throw` raises `exc` at the pending `SUSPEND`, so the guest's handlers and `finally` bodies run; the continuation is consumed unless a handler suspends again, and the results are `Resume`'s. A fresh continuation or a host body ends without running, and `Throw` returns the exception as the error.
 

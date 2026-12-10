@@ -11,6 +11,7 @@ import (
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/interp"
+	"github.com/siyul-park/minivm/program"
 	"github.com/siyul-park/minivm/task"
 	"github.com/siyul-park/minivm/types"
 )
@@ -201,6 +202,57 @@ func TestSubmit(t *testing.T) {
 		_, marks, err := work(t, context.Background(), 1, nil, root, inner, marker(t, 1), hang)
 		require.NoError(t, err)
 		require.Equal(t, []int32{1, 2, code(interp.ErrUnhandledTag)}, marks)
+		require.True(t, called.Load())
+	})
+
+	t.Run("raises a tag the worker does not serve as unhandled, however many params it carries", func(t *testing.T) {
+		wide := &types.Tag{Name: "wide", Type: &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32(), types.TypeI32()}}}
+		root := fn(t, func(b *instr.Builder) {
+			submit(b, cChild)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+		})
+		child := capturing(t, nil, func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 3).Emit(instr.SUSPEND, tRecv+1)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, cRoot), instr.MustNew(instr.CALL)},
+			program.WithTags(task.Await, task.Sleep, task.Scope, task.Send, task.Recv, wide),
+			program.WithConstants(root, marker(t, 0), task.Spawn, task.Cancel, task.Channel, task.Close, task.Submit, child))
+		pool, err := interp.NewPool(prog, 2, interp.WithScheduler(task.New(task.WithWorkers(1))))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, pool.Close()) })
+		vm, err := pool.Get(context.Background())
+		require.NoError(t, err)
+		defer pool.Put(vm)
+
+		require.Equal(t, code(interp.ErrUnhandledTag), code(vm.Run(context.Background())))
+	})
+
+	t.Run("runs a returning blocking function in a worker of a program whose tags carry no param", func(t *testing.T) {
+		var called atomic.Bool
+		blocking, err := task.Blocking(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, func(context.Context, []types.Value) ([]types.Value, error) {
+			called.Store(true)
+			return []types.Value{types.I32(1)}, nil
+		})
+		require.NoError(t, err)
+		root := fn(t, func(b *instr.Builder) {
+			submit(b, cChild)
+			b.Emit(instr.RETURN)
+		})
+		child := capturing(t, nil, func(b *instr.Builder) {
+			call(b, cChild+1)
+			b.Emit(instr.RETURN)
+		})
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, cRoot), instr.MustNew(instr.CALL)},
+			program.WithConstants(root, marker(t, 0), task.Spawn, task.Cancel, task.Channel, task.Close, task.Submit, child, blocking))
+		pool, err := interp.NewPool(prog, 2, interp.WithScheduler(task.New(task.WithWorkers(1))))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, pool.Close()) })
+		vm, err := pool.Get(context.Background())
+		require.NoError(t, err)
+		defer pool.Put(vm)
+
+		require.NoError(t, vm.Run(context.Background()))
 		require.True(t, called.Load())
 	})
 

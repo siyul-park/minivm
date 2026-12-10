@@ -122573,7 +122573,7 @@ var (
 			v0 := int(*(*uint16)(unsafe.Pointer(&c.code[c.ip+1])))
 			c.ip += 3
 			return func(i *Interpreter) {
-				i.suspend(i.tags[v0], 3)
+				i.suspend(i.tags[v0], 3, false)
 			}
 		},
 		instr.RESUME: func(c *threader) func(i *Interpreter) {

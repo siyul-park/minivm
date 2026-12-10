@@ -65,7 +65,10 @@ type Context struct {
 	Unwind  Unwind
 	Results [Staged]uint64
 	Records [256]Record
-	Prompts [256]Prompt
+	// Prompts holds one more than Records: each live prompt but Prompts[0]
+	// is a body's, whose root holds a record of its own, so a body at every
+	// record fills the table.
+	Prompts [257]Prompt
 }
 
 // Unwind is a native suspension in flight: Prompt is the address of the
@@ -251,7 +254,7 @@ func (c *Context) Suspending() (p *Prompt, root, inner int) {
 // the prompt, in place, for Go to read Cont back from once the body returned
 // or suspended to it, and Truncate at the body's level pops it. Each live
 // prompt is a body's below that level, so Push panics only past the last
-// record.
+// record (Prompts).
 func (c *Context) Push(cont, tags, takes uint64) *Prompt {
 	p := &c.Prompts[(c.Prompt-uintptr(unsafe.Pointer(&c.Prompts[0])))/SizeofPrompt]
 	*p = Prompt{Next: c.Next + SizeofRecord, Cont: cont, Tags: tags, Takes: takes}

@@ -329,17 +329,30 @@ func TestContext_Suspending(t *testing.T) {
 }
 
 func TestContext_Push(t *testing.T) {
-	ctx, err := jit.NewContext(4096)
-	require.NoError(t, err)
-	ctx.SetLevel(2)
+	t.Run("pushes the prompt of the body the next activation runs", func(t *testing.T) {
+		ctx, err := jit.NewContext(4096)
+		require.NoError(t, err)
+		ctx.SetLevel(2)
 
-	p := ctx.Push(7, 0b10, ^uint64(0))
-	require.Same(t, &ctx.Prompts[1], p)
-	require.Equal(t, jit.Prompt{Next: uintptr(unsafe.Pointer(&ctx.Records[3])), Cont: 7, Tags: 0b10, Takes: ^uint64(0)}, *p, "the body the next activation runs ends its records at Next")
-	require.Equal(t, uintptr(unsafe.Pointer(&ctx.Prompts[2])), ctx.Prompt)
+		p := ctx.Push(7, 0b10, ^uint64(0))
+		require.Same(t, &ctx.Prompts[1], p)
+		require.Equal(t, jit.Prompt{Next: uintptr(unsafe.Pointer(&ctx.Records[3])), Cont: 7, Tags: 0b10, Takes: ^uint64(0)}, *p, "the body the next activation runs ends its records at Next")
+		require.Equal(t, uintptr(unsafe.Pointer(&ctx.Prompts[2])), ctx.Prompt)
 
-	ctx.Truncate(2)
-	require.Equal(t, uintptr(unsafe.Pointer(&ctx.Prompts[1])), ctx.Prompt, "an entry at its level pops it")
+		ctx.Truncate(2)
+		require.Equal(t, uintptr(unsafe.Pointer(&ctx.Prompts[1])), ctx.Prompt, "an entry at its level pops it")
+	})
+
+	t.Run("holds the prompt of a body at every record", func(t *testing.T) {
+		ctx, err := jit.NewContext(4096)
+		require.NoError(t, err)
+
+		for level := range ctx.Records {
+			ctx.SetLevel(level)
+			ctx.Push(uint64(level), 0, 0)
+		}
+		require.Equal(t, uintptr(unsafe.Pointer(&ctx.Prompts[0]))+uintptr(len(ctx.Records)+1)*jit.SizeofPrompt, ctx.Prompt)
+	})
 }
 
 func TestContext_Truncate(t *testing.T) {
@@ -354,12 +367,12 @@ func TestContext_Truncate(t *testing.T) {
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
 		for k, level := range levels {
-			ctx.Prompts[k+1] = jit.Prompt{Next: uintptr(unsafe.Pointer(&ctx.Records[level+1]))}
+			ctx.Prompts[k+1] = jit.Prompt{Next: uintptr(unsafe.Pointer(&ctx.Records[0])) + uintptr(level+1)*jit.SizeofRecord}
 		}
 		ctx.Prompt = cursor(ctx, len(levels)+1)
 		return ctx
 	}
-	// full is a body at each level that leaves a record above it.
+	// full is a body at every record.
 	full := make([]int, len(jit.Context{}.Prompts)-1)
 	for level := range full {
 		full[level] = level

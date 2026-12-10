@@ -58,8 +58,9 @@ type sched struct {
 	// stuck reports that a deadlock was already broken once.
 	stuck bool
 	// results receives what each step of a task delivers: room values for the
-	// owner, whose root task returns what the top level leaves, served for a
-	// worker.
+	// owner, whose root task returns what the top level leaves; for a worker,
+	// whose tasks return one value, the params of the program's widest tag,
+	// or Await's one, and the continuation (Interpreter.Breadth).
 	results []types.Boxed
 }
 
@@ -78,14 +79,10 @@ type key struct{}
 
 // room is the most values one step of a task of the owner's scheduler
 // delivers: the params of its suspension and the continuation, or its returns,
-// the top level's included; served is a worker's, whose tasks return one value
-// and suspend with the tags it serves, of at most two params. A step that
-// delivers more raises interp.ErrStackOverflow where it delivers them; a task
-// type that returns more is refused with it.
-const (
-	room   = 64
-	served = 3
-)
+// the top level's included. A step that delivers more raises
+// interp.ErrStackOverflow where it delivers them; a task type that returns
+// more is refused with it.
+const room = 64
 
 // ErrWorkers is the error of a Run whose Interpreter no Pool lent, or whose
 // Pool lends fewer Interpreters than its workers and the root need.

@@ -91,6 +91,56 @@ func TestNewHostFunction(t *testing.T) {
 		}
 	})
 
+	t.Run("suspends a continuation's tail call past a RESUME without a clause, whose resume delivers the continuation's returns", func(t *testing.T) {
+		tail := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.RETURN_CALL)).MustBuild()
+		b := instr.NewBuilder()
+		b.Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Resume(nil).Emit(instr.I32_CONST, 100).Emit(instr.I32_ADD).Emit(instr.RETURN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		// outer resumes a continuation over tail without a clause and adds 100.
+		outer := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(code...).MustBuild()
+		for _, threshold := range []int{-1, 1} {
+			vm := interp.MustNew(program.New(nil, program.WithTags(ask), program.WithConstants(asking, tail, outer)), interp.WithThreshold(threshold))
+			live := liveOf(vm)
+			fn, err := vm.Const(2)
+			require.NoError(t, err)
+			for range 3 {
+				results := make([]types.Boxed, 2)
+				n, tag, err := vm.Invoke(context.Background(), fn, nil, results)
+				require.NoError(t, err, "threshold %d", threshold)
+				require.Same(t, ask, tag)
+				require.Equal(t, 2, n)
+
+				n, tag, err = vm.Resume(context.Background(), results[1], []types.Boxed{types.BoxI32(41)}, results)
+				require.NoError(t, err, "threshold %d", threshold)
+				require.Nil(t, tag)
+				require.Equal(t, []types.Boxed{types.BoxI32(141)}, results[:n], "threshold %d", threshold)
+			}
+			require.Equal(t, live, liveOf(vm), "threshold %d", threshold)
+			require.NoError(t, vm.Close())
+		}
+	})
+
+	t.Run("lets a tail caller catch a suspension of its tail call that does not fit the results", func(t *testing.T) {
+		b := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
+		begin, end, catch := b.Label(), b.Label(), b.Label()
+		b.Bind(begin).Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL)
+		b.Bind(end).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		b.Bind(catch).Emit(instr.DROP).Emit(instr.I32_CONST, 9).Emit(instr.RETURN)
+		b.Try(begin, end, catch, 0)
+		vm := interp.MustNew(program.New(nil, program.WithTags(ask), program.WithConstants(asking, b.MustBuild())), interp.WithThreshold(-1))
+		defer vm.Close()
+		fn, err := vm.Const(1)
+		require.NoError(t, err)
+
+		results := make([]types.Boxed, 1)
+		n, tag, err := vm.Invoke(context.Background(), fn, nil, results)
+		require.NoError(t, err)
+		require.Nil(t, tag)
+		require.Equal(t, []types.Boxed{types.BoxI32(9)}, results[:n])
+	})
+
 	t.Run("runs once under CONT_NEW, a resume returning what it delivers", func(t *testing.T) {
 		b := instr.NewBuilder()
 		on, done := b.Label(), b.Label()
@@ -142,6 +192,38 @@ func TestNewHostFunction(t *testing.T) {
 
 		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrTypeMismatch)
 		require.Equal(t, live, liveOf(vm))
+	})
+
+	t.Run("releases each value of a wrong return count once when releasing one panics into a guest try", func(t *testing.T) {
+		errClose := errors.New("close")
+		var owned, closer int
+		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny(), types.TypeAny()}},
+			func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				var err error
+				if owned, err = vm.Alloc(types.String("owned")); err != nil {
+					return 0, nil, err
+				}
+				if closer, err = vm.Alloc(&observerCloser{observe: func() { panic(errClose) }}); err != nil {
+					return 0, nil, err
+				}
+				results[0], results[1] = types.BoxRef(owned), types.BoxRef(closer)
+				return 3, nil, nil
+			})
+		b := instr.NewBuilder()
+		start, end, catch, done := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Bind(start).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		b.Bind(end).Br(done)
+		b.Bind(catch).Emit(instr.DROP)
+		b.Bind(done)
+		b.Try(start, end, catch, 0)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		vm := interp.MustNew(program.New(code, program.WithConstants(fn), program.WithHandlers(b.Handlers()...)), interp.WithThreshold(-1))
+		defer vm.Close()
+
+		require.NoError(t, vm.Run(context.Background()))
+		require.Zero(t, vm.Heap().Count(owned), "released once")
+		require.Zero(t, vm.Heap().Count(closer), "released once")
 	})
 
 	t.Run("wraps the signature and callback", func(t *testing.T) {

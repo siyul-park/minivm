@@ -27,6 +27,11 @@ type completion struct {
 // any other type is interp.ErrTypeMismatch. fn receives and returns Go values
 // that no heap holds, so it shares nothing with the VM. Its context ends when
 // the task is cancelled or the Run ends, and Run waits for fn to return.
+//
+// The resume suspends with task.Await, whose param needs room in the results
+// the program's widest tag sizes, so the program MUST declare or link
+// task.Await: a typ without returns in a program whose tags carry no param
+// makes the resume interp.ErrStackOverflow before fn starts.
 func Blocking(typ *types.FunctionType, fn func(ctx context.Context, params []types.Value) ([]types.Value, error)) (*interp.HostFunction, error) {
 	for _, t := range append(append([]types.Type(nil), typ.Params...), typ.Returns...) {
 		switch t.Kind() {
@@ -59,6 +64,9 @@ func Blocking(typ *types.FunctionType, fn func(ctx context.Context, params []typ
 			s := of(i)
 			if s == nil {
 				return 0, nil, interp.ErrUnhandledTag
+			}
+			if len(results) == 0 {
+				return 0, nil, interp.ErrStackOverflow
 			}
 			f = &future{}
 			addr, err := i.Alloc(f)

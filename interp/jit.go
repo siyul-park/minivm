@@ -506,12 +506,11 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 	}
 	// Native execution finished; any fault during return cleanup belongs to CALL.
 	i.fr.ip -= advance
-	for _, v := range owned {
-		i.heap.Release(v)
-	}
 	if native != nil {
 		ctx.Truncate(int(e.depth))
 		if c := i.heap.At(types.Boxed(native.Cont).Ref()).(*Continuation); c.state == suspended {
+			// The suspension moved the borrowed parameters into the new
+			// image, which owns them now.
 			i.prompts = i.prompts[:len(i.prompts)-1]
 			tag := c.label(i.tags)
 			i.sp = bp + len(tag.Type.Params) + 1
@@ -520,8 +519,23 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 			return true, false, nil
 		}
 	}
+	for _, v := range owned {
+		i.heap.Release(v)
+	}
+	if native != nil {
+		// A body's callee reference is its frame's and its handle the
+		// prompt's, and its return released the frame, so neither stays on
+		// the stack for a box the heap refuses to release again; a CALL's
+		// callee stays there until the box succeeds.
+		if release {
+			i.heap.Dec(addr)
+		}
+		if len(code.Registers) > 0 {
+			clear(i.stack[bp:i.sp])
+		}
+	}
 	boxRegisters(i, ctx, code, bp)
-	if release {
+	if release && native == nil {
 		i.heap.Dec(addr)
 	}
 	i.sp = bp + returns
