@@ -1601,8 +1601,10 @@ func (m *Machine) data(a *asm.Assembler, op ssa.Operation, s compile.Site) bool 
 		return convert(a, op, s, target.SCVTF)
 	case ssa.OpIntUIToFP:
 		return convert(a, op, s, target.UCVTF)
-	case ssa.OpFloatFPExt, ssa.OpFloatFPTrunc:
+	case ssa.OpFloatFPExt:
 		return convert(a, op, s, target.FCVT)
+	case ssa.OpFloatFPTrunc:
+		return demote(a, op, s)
 	case ssa.OpIntWrap:
 		return narrow(a, op, s)
 	case ssa.OpIntBitcast, ssa.OpFloatBitcast:
@@ -1622,7 +1624,7 @@ func (m *Machine) data(a *asm.Assembler, op ssa.Operation, s compile.Site) bool 
 	case ssa.OpFloatAbs:
 		return unary(a, op, s, target.FABS)
 	case ssa.OpFloatNeg:
-		return unary(a, op, s, target.FNEG)
+		return negate(a, op, s)
 	case ssa.OpFloatSqrt:
 		return unary(a, op, s, target.FSQRT)
 	case ssa.OpFloatCeil:
@@ -1768,6 +1770,9 @@ func (m *Machine) copysign(a *asm.Assembler, op ssa.Operation, s compile.Site, w
 	}
 	mag, sign := m.ivreg(width), m.ivreg(width)
 	a.Emit(target.FMOV(mag, x))
+	if width == asm.Width64 {
+		canonical(a, mag)
+	}
 	a.Emit(target.FMOV(sign, y))
 	a.Emit(target.ANDI(mag, mag, magMask))
 	a.Emit(target.ANDI(sign, sign, signBit))
@@ -3400,6 +3405,48 @@ func reinterpret(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 		return false
 	}
 	a.Emit(target.FMOV(dst, x))
+	if x.Type() == asm.RegTypeFloat && x.Width() == asm.Width64 {
+		canonical(a, dst)
+	}
+	return true
+}
+
+// negate flips the sign of an f32, or of an f64 whose positive NaN it first
+// makes types.BoxedNaN, the NaN threaded code negates.
+func negate(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
+	if !has(op, 1, 1) {
+		return false
+	}
+	x, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
+	if !match(asm.RegTypeFloat, x.Width(), x, dst) {
+		return false
+	}
+	if x.Width() != asm.Width64 {
+		a.Emit(target.FNEG(dst, x))
+		return true
+	}
+	a.Emit(target.FMOV(target.X16, x))
+	canonical(a, target.X16)
+	a.Emit(target.EORI(target.X16, target.X16, 1<<63), target.FMOV(dst, target.X16))
+	return true
+}
+
+// demote narrows an f64 to an f32, the f32 of types.BoxedNaN for a positive
+// NaN, whose payload FCVT would otherwise keep.
+func demote(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
+	if !has(op, 1, 1) {
+		return false
+	}
+	x, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
+	if !match(asm.RegTypeFloat, asm.Width64, x) || !match(asm.RegTypeFloat, asm.Width32, dst) {
+		return false
+	}
+	a.Emit(target.FCVT(dst, x), target.FMOV(target.X16, x))
+	a.Emit(target.LDI(target.X17, uint64(types.BoxedNaN)-1)...)
+	a.Emit(target.CMP(target.X16, target.X17), target.FMOV(target.W16, dst))
+	// 0x7FC00000 is FCVT of BoxedNaN: the quiet f32 NaN, none of its payload.
+	a.Emit(target.LDI(target.X17, 0x7FC00000)...)
+	a.Emit(target.CSEL(target.W16, target.W17, target.W16, target.CondGT), target.FMOV(dst, target.W16))
 	return true
 }
 
@@ -3459,7 +3506,7 @@ func box(a *asm.Assembler, s compile.Site, v ssa.Value) asm.Reg {
 		return src
 	case types.KindF64:
 		a.Emit(target.FMOV(target.X16, src))
-		canonical(a)
+		canonical(a, target.X16)
 		return target.X16
 	case types.KindI64:
 		a.Emit(target.LDI(target.X16, 1<<(types.VBits-1))...)
@@ -3483,12 +3530,12 @@ func box(a *asm.Assembler, s compile.Site, v ssa.Value) asm.Reg {
 	return target.X16
 }
 
-// canonical replaces the f64 bits in X16 with types.BoxedNaN when they are a
-// positive NaN, as BoxF64 does: one signed compare against +Inf, whose
-// successor is BoxedNaN. X17 is scratch.
-func canonical(a *asm.Assembler) {
+// canonical replaces the f64 bits in reg with types.BoxedNaN when they are a
+// positive NaN, as BoxF64 does after every threaded f64 op: one signed compare
+// against +Inf, whose successor is BoxedNaN. X17 is scratch.
+func canonical(a *asm.Assembler, reg asm.Reg) {
 	a.Emit(target.LDI(target.X17, uint64(types.BoxedNaN)-1)...)
-	a.Emit(target.CMP(target.X16, target.X17), target.CSINC(target.X16, target.X16, target.X17, target.CondLE))
+	a.Emit(target.CMP(reg, target.X17), target.CSINC(reg, reg, target.X17, target.CondLE))
 }
 
 // expectRef branches to miss unless ref is tagged Ref, leaving its tag in X16.
