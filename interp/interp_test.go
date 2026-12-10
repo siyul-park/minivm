@@ -21065,9 +21065,16 @@ func TestInterpreter_Resume(t *testing.T) {
 					constants = append(constants, body)
 				}
 				// steady runs run until the compiles and what it reports hold
-				// for several runs in a row, so no compile lands past it.
-				steady := func(profiler *prof.Profiler, run func() string) string {
+				// for several runs in a row, so no compile lands past it, and,
+				// when want is set, until what it reports is want: a slow build
+				// may not have compiled anything for the first runs.
+				steady := func(profiler *prof.Profiler, want string, run func() string) string {
 					var last string
+					defer func() {
+						if t.Failed() {
+							t.Logf("last decision %q, want %q", last, want)
+						}
+					}()
 					var compiled float64
 					streak(t, 8, func() bool {
 						got := run()
@@ -21076,7 +21083,7 @@ func TestInterpreter_Resume(t *testing.T) {
 							v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: tier}, prof.Label{Key: "outcome", Value: "ok"})
 							now += v
 						}
-						same := got == last && now == compiled
+						same := got == last && now == compiled && (want == "" || got == want)
 						last, compiled = got, now
 						return same
 					})
@@ -21088,7 +21095,7 @@ func TestInterpreter_Resume(t *testing.T) {
 				// reports the sum of the values they suspended
 				// with and the Go entry's decision over the resumes past each
 				// one's first; the heap's live values must hold.
-				host := func(opts ...interp.Option) (int32, string) {
+				host := func(want string, opts ...interp.Option) (int32, string) {
 					contType := types.NewContinuationType(typ)
 					prog := program.New([]instr.Instruction{
 						instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.GLOBAL_SET, 0),
@@ -21099,7 +21106,7 @@ func TestInterpreter_Resume(t *testing.T) {
 					defer vm.Close()
 					var sum int32
 					live := liveOf(vm)
-					got := steady(profiler, func() string {
+					got := steady(profiler, want, func() string {
 						vm.Reset()
 						require.Equal(t, live, liveOf(vm))
 						require.NoError(t, vm.Run(context.Background()))
@@ -21139,7 +21146,7 @@ func TestInterpreter_Resume(t *testing.T) {
 				// through its clause steps times, and reports the sum and
 				// whether its native code ran without serving or deopting at
 				// a RESUME.
-				site := func(opts ...interp.Option) (int32, string) {
+				site := func(want string, opts ...interp.Option) (int32, string) {
 					b := instr.NewBuilder()
 					next, pinged, done := b.Label(), b.Label(), b.Label()
 					b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
@@ -21157,7 +21164,7 @@ func TestInterpreter_Resume(t *testing.T) {
 					vm := interp.MustNew(prog, append(opts, interp.WithProfiler(profiler))...)
 					defer vm.Close()
 					var sum int32
-					got := steady(profiler, func() string {
+					got := steady(profiler, want, func() string {
 						vm.Flush()
 						entries, before := nativeEntries(profiler), exitsOf(profiler)
 						require.NoError(t, vm.Run(context.Background()))
@@ -21179,13 +21186,13 @@ func TestInterpreter_Resume(t *testing.T) {
 					return sum, got
 				}
 
-				want, _ := host(interp.WithThreshold(-1))
-				got, decided := host(interp.WithThreshold(1))
+				want, _ := host("", interp.WithThreshold(-1))
+				got, decided := host(tt.host, interp.WithThreshold(1))
 				require.Equal(t, want, got)
 				require.Equal(t, tt.host, decided, "the Go entry")
 
-				want, _ = site(interp.WithThreshold(-1))
-				got, decided = site(interp.WithThreshold(1))
+				want, _ = site("", interp.WithThreshold(-1))
+				got, decided = site(tt.site, interp.WithThreshold(1))
 				require.Equal(t, want, got)
 				require.Equal(t, tt.site, decided, "the native RESUME")
 			})
