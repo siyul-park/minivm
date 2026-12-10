@@ -171,7 +171,7 @@ A reference parameter its function never writes (`transform.Borrows`) is borrowe
 
 ### Continuations
 
-A native `RESUME` (Resume) runs under a `jit.Prompt` it pushes when `Call.Tags` is nonzero or the call has a `Point`; a native `SUSPEND` returns to that prompt's call. Every check runs before any write. Limits owns which continuations take this path.
+A native `RESUME` (Resume) runs under a `jit.Prompt` it pushes when `Call.Tags` is nonzero or the call has a `Point`; a native `SUSPEND` returns to that prompt's call. Every check runs before any write a reader sees: the rewind entries and inner handles a rewind writes while it checks lie past the record `Context.Next` and the prompt `Context.Prompt` name, which it has not moved yet. Limits owns which continuations take this path.
 
 Start, of a fresh handle:
 
@@ -192,7 +192,7 @@ Restore from Go, of a suspended handle that threaded code resumes without a thro
 
 1. Run threaded, before anything else and without draining, an image without frames or whose root frame's function may suspend a tag the prompt does not deliver. Drain the policy. Run threaded unless the image's root frame's function is ungated and has published code with a restore stub, and interpreter frames for the image and a record for its root are to spare. These are the Go entry's own conditions; the stub checks the rest.
 2. Push the prompts as Start from Go does, and leave in `Context.Rewind` one more than the values the image's tag returns deliver at the frame base.
-3. Enter the root function's restore stub (`Code.Restore`, `Machine.Restore`): it reads and zeroes `Context.Rewind`, takes the handle from the innermost `jit.Prompt`, and runs the rewind a native `RESUME` of the function runs (Rewind), the function's own address its `Callee`, the values in a register its arguments, and its inner prompts' handles left past the prompt Go pushed. A rewound image calls the body through its first record as the Go entry stub does; tell a return from a suspension as Start from Go does. A declined one sets `Context.Rewind` again and returns before any write, and Go pops both prompts and runs threaded.
+3. Enter the root function's restore stub (`Code.Restore`, `Machine.Restore`): it reads and zeroes `Context.Rewind`, takes the handle from the innermost `jit.Prompt`, and runs the rewind a native `RESUME` of the function runs (Rewind), the function's own address its `Callee`, the values in a register its arguments, and its inner prompts' handles left past the prompt Go pushed. A rewound image calls the body through its first record as the Go entry stub does; tell a return from a suspension as Start from Go does. A declined one sets `Context.Rewind` again and returns before any write a reader sees, and Go pops both prompts and runs threaded.
 
 A throw (`RESUME_THROW`, `Throw`) restores threaded.
 

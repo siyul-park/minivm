@@ -381,7 +381,8 @@ func (e *engine) start(i *Interpreter, c *Continuation, cl *clause, cont, base, 
 // the Go entry checks: an image without frames, a body that may suspend a
 // tag the native prompt does not deliver, a gated root function or one with
 // no restore stub published, and no interpreter frames for the image or
-// record for its root; the stub declines the rest before any write.
+// record for its root; the stub declines the rest before any write a reader
+// sees.
 func (e *engine) restore(i *Interpreter, c *Continuation, cl *clause, cont, base, width int) bool {
 	count := len(c.frames)
 	if count == 0 || e.crosses(i, c.frames[0].addr, cl) {
@@ -455,6 +456,7 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 	e.load(i, bp, 0)
 	ctx := e.ctx
 	entry := code.Entry()
+	params := i.stack[bp:]
 	var native *jit.Prompt
 	if body.cont != 0 {
 		takes := tags
@@ -463,19 +465,20 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 		}
 		native = ctx.Push(uint64(types.BoxRef(body.cont)), tags, takes)
 		if c := i.heap.At(body.cont).(*Continuation); c.state == suspended {
-			ctx.Rewind, entry = uint64(len(c.label(i.tags).Type.Returns))+1, code.Restore()
+			ctx.Rewind, entry, params = uint64(len(c.label(i.tags).Type.Returns))+1, code.Restore(), c.stack
 		}
 	}
 	mark := ctx.Budget
 
 	// Threaded code pushed every argument owned, but a return above depth 1
-	// releases no borrowed parameter: Go releases each once it returns.
+	// releases no borrowed parameter: Go releases each once it returns. A
+	// suspended body's parameters are its image's, which the stub copies in.
 	var buf [4]types.Boxed
 	owned := buf[:0]
 	if e.depth > 0 {
 		for p, b := range code.Borrows {
 			if b {
-				owned = append(owned, i.stack[bp+p])
+				owned = append(owned, params[p])
 			}
 		}
 	}

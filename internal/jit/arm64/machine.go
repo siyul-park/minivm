@@ -284,7 +284,7 @@ func (m *Machine) Enter(a *asm.Assembler, l compile.Layout) asm.Label {
 // base, as a native RESUME of the function does, and calls the body through
 // the rewind entry it wrote to the first record, past Enter's loads. It
 // zeroes Context.Rewind first; an image rewind declines it leaves set and
-// returns to Go before any write.
+// returns to Go before any write a reader sees.
 func (m *Machine) Restore(a *asm.Assembler, s compile.Site) asm.Label {
 	label, decline := a.Label(), a.Label()
 	a.Bind(label)
@@ -1181,7 +1181,10 @@ func (m *Machine) tags(a *asm.Assembler, prompt asm.Reg, c *compile.Call) {
 // prompts admits, each frame's resume point having a rewind entry
 // (Context.Resumes), which it writes to the frame's record-to-be, and whose
 // records and slots fit below Context.Edge and Context.Top. Any other falls
-// back through c.Stub before any write. A native RESUME delivers c.Args, and
+// back through c.Stub before any write a reader sees: the rewind entries and
+// inner handles it writes while it checks lie past the record Context.Next
+// names and the prompt Context.Prompt names, neither of which it has moved
+// yet. A native RESUME delivers c.Args, and
 // rewinds before it pushes its prompt; Restore, the Go entry's, passes count,
 // which holds how many values Go delivered, once Go pushed the prompt.
 func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont, count asm.VReg) asm.VReg {

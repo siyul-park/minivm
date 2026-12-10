@@ -12500,6 +12500,61 @@ func TestWithThreshold(t *testing.T) {
 		})
 	})
 
+	t.Run("releases the borrowed parameter of an image it rewinds natively above depth 1 once", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// Bodies b1, b2 borrow their parameter, suspend 3 times, and return
+		// 7 and 9. A driver d(h, s) starts h with s and resumes it at one
+		// RESUME site; the module calls d on a b1 handle and a b2 handle, so
+		// a served RESUME above depth 1 rewinds each body through the Go
+		// entry, and the parameter Go releases on its return is the image's.
+		i32, anyT := types.TypeI32(), types.TypeAny()
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{i32}}}
+		typ := &types.FunctionType{Params: []types.Type{anyT}, Returns: []types.Type{i32}}
+		body := func(ret uint64) *types.Function {
+			fb := types.NewFunctionBuilder(typ)
+			loop, done := fb.Label(), fb.Label()
+			fb.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.I32_GE_S).BrIf(done)
+			fb.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+			fb.Emit(instr.LOCAL_GET, 1).Emit(instr.SUSPEND, 0).Br(loop)
+			fb.Bind(done).Emit(instr.I32_CONST, ret).Emit(instr.RETURN)
+			f := fb.MustBuild()
+			f.Locals = []types.Type{i32}
+			return f
+		}
+		b := instr.NewBuilder()
+		on, done := b.Label(), b.Label()
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, on).Br(done)
+		b.Bind(on).Emit(instr.SWAP).Emit(instr.DROP).Resume([]uint64{0}, on).Br(done)
+		b.Bind(done).Emit(instr.RETURN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		driver := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.NewContinuationType(typ), anyT}, Returns: []types.Type{i32}}).Append(code...).MustBuild()
+		// constants: 0 b1, 1 b2, 2 the parameter, 3 driver
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.CALL),
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.CALL),
+			instr.MustNew(instr.I32_ADD),
+		}, program.WithTags(yield), program.WithConstants(body(7), body(9), body(0), driver))
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		_, counts := heapOf(vm)
+		runs := 0
+		poll(t, func() bool {
+			require.NoError(t, vm.Run(context.Background()), "run %d", runs)
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			require.Equal(t, types.I32(16), got)
+			vm.Reset()
+			vm.Flush()
+			_, now := heapOf(vm)
+			require.Equal(t, counts, now[:len(counts)], "run %d", runs)
+			runs++
+			return runs >= 50 && nativeEntries(profiler) >= 300
+		})
+	})
+
 	t.Run("serves a RESUME_THROW at a natively switched body's suspension", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		const n = 64
@@ -21135,6 +21190,104 @@ func TestInterpreter_Resume(t *testing.T) {
 				require.Equal(t, tt.site, decided, "the native RESUME")
 			})
 		}
+	})
+
+	t.Run("stages each image's own inner handle when the Go entry rewinds two images in turn", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// Outer bodies f1, f2 each run their own inner body g1, g2 under an
+		// inner prompt whose clause takes other. g counts and alternates
+		// other, which f's clause resumes, and ping, which passes f's prompt
+		// to the host, so every Go entry into an image [f, g] first suspends
+		// other natively to the inner prompt it staged. g1 pings its count,
+		// g2 1000 plus it: a handle staged from the wrong image resumes the
+		// other g.
+		i32 := types.TypeI32()
+		ping := &types.Tag{Name: "ping", Type: &types.FunctionType{Params: []types.Type{i32}}}
+		other := &types.Tag{Name: "other", Type: &types.FunctionType{}}
+		typ := &types.FunctionType{Returns: []types.Type{i32}}
+		build := func(emit func(b *instr.Builder), locals ...types.Type) *types.Function {
+			b := instr.NewBuilder()
+			emit(b)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			return &types.Function{Typ: typ, Code: instr.Marshal(code), Locals: locals}
+		}
+		outer := func(g uint64) *types.Function {
+			return build(func(b *instr.Builder) {
+				start, resume, handled := b.Label(), b.Label(), b.Label()
+				b.Bind(start).Emit(instr.CONST_GET, g).Emit(instr.CONT_NEW)
+				b.Bind(resume).Resume([]uint64{1}, handled).Emit(instr.DROP).Br(start)
+				b.Bind(handled).Br(resume)
+			})
+		}
+		inner := func(offset uint64) *types.Function {
+			return build(func(b *instr.Builder) {
+				loop, pinging := b.Label(), b.Label()
+				b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_REM_S).Emit(instr.I32_EQZ).BrIf(pinging)
+				b.Emit(instr.SUSPEND, 1).Br(loop)
+				b.Bind(pinging).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, offset).Emit(instr.I32_ADD).Emit(instr.SUSPEND, 0).Br(loop)
+			}, i32)
+		}
+		contType := types.NewContinuationType(typ)
+		// constants: 0 f1, 1 f2, 2 g1, 3 g2
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.GLOBAL_SET, 0),
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.GLOBAL_SET, 1),
+		}, program.WithTags(ping, other), program.WithConstants(outer(2), outer(3), inner(0), inner(1000)), program.WithGlobals(contType, contType))
+
+		// run resumes f1 and f2 in turn and hashes what they ping.
+		const steps = 200
+		run := func(vm *interp.Interpreter) int32 {
+			vm.Reset()
+			require.NoError(t, vm.Run(context.Background()))
+			conts := make([]types.Boxed, 2)
+			for k := range conts {
+				var err error
+				conts[k], err = vm.Global(k)
+				require.NoError(t, err)
+			}
+			values := make([]types.Boxed, 2)
+			var sum int32
+			for step := range steps {
+				k := step % 2
+				n, tag, err := vm.Resume(context.Background(), conts[k], nil, values)
+				require.NoError(t, err)
+				require.Same(t, ping, tag)
+				require.Equal(t, 2, n)
+				sum = sum*31 + values[0].I32()
+				conts[k] = values[1]
+			}
+			vm.Reset()
+			vm.Flush()
+			return sum
+		}
+		ref := interp.MustNew(prog, interp.WithThreshold(-1))
+		want := run(ref)
+		ref.Close()
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		run(vm)
+		_, counts := heapOf(vm)
+		runs := 0
+		poll(t, func() bool {
+			require.Equal(t, want, run(vm), "run %d", runs)
+			_, now := heapOf(vm)
+			require.Equal(t, counts, now[:len(counts)], "run %d", runs)
+			runs++
+			return runs >= 20 && nativeEntries(profiler) >= 2000
+		})
+		// The Go entry rewinds natively with no deopt, and the inner body
+		// suspends other natively to the staged handle: a staged handle
+		// native code cannot use deopts or exits at each suspension.
+		streak(t, 3, func() bool {
+			entries, before := nativeEntries(profiler), exitsOf(profiler)
+			require.Equal(t, want, run(vm))
+			after := exitsOf(profiler)
+			return nativeEntries(profiler) > entries && after["deopt"] == before["deopt"] && after["suspend"]-before["suspend"] < steps/4
+		})
 	})
 }
 
