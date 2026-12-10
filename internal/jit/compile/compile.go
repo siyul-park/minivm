@@ -60,6 +60,10 @@ type lowering struct {
 	// enter is the Go entry stub Enter binds, resolved to a byte offset
 	// after Build.
 	enter asm.Label
+	// restore is the Go entry's rewind stub Restore binds when restores: a
+	// function with a rewind entry, which a suspended body may resume at.
+	restore  asm.Label
+	restores bool
 	// remats holds each constant loaded at each use (see remat).
 	remats map[ssa.Value]bool
 	// tmp is the next one-use register id, past the SSA values and the four
@@ -185,6 +189,12 @@ func Lower(f *ssa.Function, u Unit, m Machine) (jit.Assembly, error) {
 	if !ok {
 		return jit.Assembly{}, fmt.Errorf("%w: unresolved entry stub", ErrUnsupported)
 	}
+	restore := 0
+	if l.restores {
+		if restore, ok = l.a.Offset(l.restore); !ok {
+			return jit.Assembly{}, fmt.Errorf("%w: unresolved restore stub", ErrUnsupported)
+		}
+	}
 	entries, err := l.entries()
 	if err != nil {
 		return jit.Assembly{}, err
@@ -210,7 +220,7 @@ func Lower(f *ssa.Function, u Unit, m Machine) (jit.Assembly, error) {
 		exits[id] = *o.exit
 	}
 	return jit.Assembly{
-		Bytes: code, Exits: exits, Sites: sites, Entries: entries, Start: entry,
+		Bytes: code, Exits: exits, Sites: sites, Entries: entries, Start: entry, Restore: restore,
 		Results: completion(f), Registers: l.prologue.Registers, Arguments: l.prologue.Arguments, Borrows: l.prologue.Borrows,
 	}, nil
 }
@@ -546,6 +556,9 @@ func (l *lowering) function() error {
 	}
 	l.m.Epilogue(l.a)
 	l.enter = l.m.Enter(l.a, l.prologue)
+	if l.restores = slices.ContainsFunc(l.points, func(p *point) bool { return p.rewinds }); l.restores {
+		l.restore = l.m.Restore(l.a, l)
+	}
 	return l.err
 }
 
@@ -975,9 +988,8 @@ func (l *lowering) split(op ssa.Operation) ([]ssa.Value, []Clause, ssa.Value) {
 		if op.Const&(1<<bit) == 0 {
 			continue
 		}
-		tag := l.tags[bit]
-		n := len(tag.Type.Params) + 1
-		clauses = append(clauses, Clause{Tag: uintptr(unsafe.Pointer(tag)), Values: op.Results[at : at+n]})
+		n := len(l.tags[bit].Type.Params) + 1
+		clauses = append(clauses, Clause{Bit: bit, Values: op.Results[at : at+n]})
 		at += n
 	}
 	return op.Results[:returns], clauses, op.Results[at]
@@ -1004,7 +1016,7 @@ func (l *lowering) suspend(op ssa.Operation) error {
 		return nil
 	}
 	p.Results, p.Return = op.Results, l.a.Label()
-	l.m.Suspend(l.a, Suspend{Tag: uintptr(unsafe.Pointer(tag)), Bit: bit, Params: op.Args, Point: p.Point, Fallback: fallback}, l)
+	l.m.Suspend(l.a, Suspend{Bit: bit, Params: op.Args, Point: p.Point, Fallback: fallback}, l)
 	return nil
 }
 

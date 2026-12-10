@@ -21,7 +21,7 @@ pool, _ := interp.NewPool(prog, 5, interp.WithScheduler(task.New(task.WithWorker
 
 `WithWorkers(n)` lets up to `n` submitted tasks run at once, each in an isolate on a goroutine of its own, borrowed from the `Pool` that lent the interpreter (Workers). It is off by default, and `n <= 0` is off. A `Run` whose `n` is positive on an interpreter no `Pool` lent, or on a pool with `Size()` not above `n`, returns `ErrWorkers` before the top-level code runs, since the root and the workers need `n + 1` interpreters.
 
-The top-level code is the root task, so it can `spawn`, `await`, `sleep`, and call a `Blocking` function. It leaves any number of values, which `Run` pushes for `Pop`.
+The top-level code is the root task, so it can `spawn`, `await`, `sleep`, and call a `Blocking` function. It leaves up to 64 values, which `Run` pushes for `Pop`; one step of a task delivers at most 64 values, so a top level that leaves more, or a suspension whose tag carries 64 params or more, raises `interp.ErrStackOverflow` there (`host-integration.md` Guest Calls).
 
 | Outcome | `Run` returns |
 |---|---|
@@ -32,7 +32,7 @@ The top-level code is the root task, so it can `spawn`, `await`, `sleep`, and ca
 
 One goroutine owns a `Run`: every task runs on it, one at a time, and a task runs until it suspends, returns, or raises. `Run` returns when every task has ended. A suspension whose tag the scheduler does not serve raises `interp.ErrUnhandledTag` at that suspension, so `finally` bodies run and an exception no handler catches ends the task.
 
-The scheduler is found through the context of the running call, so `Spawn`, `Cancel`, and `Blocking` functions called on an interpreter without this scheduler, and inside a nested host call that does not derive its context from `Interpreter.Context`, return `interp.ErrUnhandledTag`. A task tag suspended inside a nested `Invoke` has no prompt to reach and traps with the same error.
+The scheduler is found through the context of the running call, so `Spawn`, `Cancel`, and `Blocking` functions called on an interpreter without this scheduler, and inside a nested host call that does not derive its context from `Interpreter.Context`, return `interp.ErrUnhandledTag`. A task tag suspended inside a nested `Invoke` reaches that `Invoke`'s root prompt, which returns it to the host function that called `Invoke`, not to the scheduler.
 
 ## Services
 
@@ -110,6 +110,7 @@ func Blocking(typ *types.FunctionType, fn func(ctx context.Context, params []typ
 |---|---|
 | guest type | `func(typ.Params) -> cont[func() -> typ.Returns]` |
 | use | `call` the function, then `resume` the continuation it returns with no clause; the task parks until `fn` returns, and the `resume` yields `typ.Returns` or raises `fn`'s error |
+| program | the `resume` suspends with `task.await`, whose param needs room the program's widest tag sizes, so a program `MUST` declare or link `task.await`; a `typ` without returns in a program without a tag param raises `interp.ErrStackOverflow` at the `resume` before `fn` starts |
 | types | `i1`, `i8`, `i32`, `i64`, `f32`, `f64`, `string`; any other type in `typ` is `interp.ErrTypeMismatch` at creation |
 | values | the scheduler goroutine converts each parameter to an immutable Go value (a wide `i64` and a `string` included) before `fn` starts, and each result to a VM value after it returns; `fn` shares no memory with the heap |
 | context | `fn`'s context ends when its task is cancelled or the `Run` ends; `fn` `MUST` return when it ends |
@@ -130,7 +131,7 @@ A mutable container cannot cross, since it would need a deep copy.
 | when | at the call. A task that finds every worker busy waits in a FIFO queue as a copy within the owner's heap, so a change after the call is never seen and the result does not depend on `n` |
 | waiting | `submit` never waits; the task is a member of the current scope, so scope joins, first errors, and `Run`'s end apply to it |
 | isolate | each submitted task gets a fresh one: globals are their declared zero, top-level code does not run, constants are the program's. The task gets state through captures only |
-| inside a worker | the worker's scheduler serves `spawn`, `await`, `sleep`, `scope`, channels of that isolate, and `Blocking`; `submit` is `interp.ErrUnhandledTag`, since a bounded pool that waits on itself starves |
+| inside a worker | the worker's scheduler serves `spawn`, `await`, `sleep`, `scope`, channels of that isolate, and `Blocking`; `submit` is `interp.ErrUnhandledTag`, since a bounded pool that waits on itself starves; a step holds the params of the program's widest tag (`Interpreter.Breadth`), and at least `task.await`'s, so any other tag raises `interp.ErrUnhandledTag` at its suspension, whatever its params |
 | result | the value is copied back into the owner's heap when the task ends; a value that cannot be copied fails the future with `interp.ErrTypeMismatch` |
 | error | an exception the worker's task does not catch fails the future as any task's does: awaiters get the same code and message, and the scope's first error cancels its other tasks |
 | cancellation | cancelling a submitted task, its scope, or a scope whose deadline passes, signals its worker, whose scheduler cancels its root scope once: the worker's tasks raise `Cancelled` at their next wait and their `finally` bodies run, as in any scope; a task still queued never starts and fails as cancelled. The join waits for the worker to finish |

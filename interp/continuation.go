@@ -10,13 +10,12 @@ import (
 // Fn. Fn runs until it suspends with tag (results holds the tag's params) or
 // returns (tag == nil, results holds its returns).
 //
-// Fn MUST append its values to results, the VM scratch it receives with
-// length zero, and return the grown slice; it MUST NOT keep either slice.
-// params are borrowed for the call: the first resume passes the function
-// type's params, a later one the values the previous tag delivers. A returned
-// value carries one owned reference per KindRef word, as a HostFunction result
-// does. A non-nil error, a panic, or a count of values the type or tag does not
-// take ends the continuation.
+// Fn has HostFunction.Fn's shape and contract: it writes results[:n] and
+// returns n, and it MUST NOT keep either slice. params are borrowed for the
+// call: the first resume passes the function type's params, a later one the
+// values the previous tag delivers, with which Fn runs on rather than returning
+// them as a HostFunction's suspension does. A non-nil error, a panic, or a
+// count of values the type or tag does not take ends the continuation.
 //
 // A built-in walker (map.iter, array.iter, string.iter) keeps its state in a
 // cursor, and a resume with a clause that takes its tag steps the cursor in
@@ -24,7 +23,7 @@ import (
 // a host that replaces it does not change the in-place step.
 type Continuation struct {
 	Typ *types.FunctionType
-	Fn  func(i *Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error)
+	Fn  func(i *Interpreter, params, results []types.Boxed) (n int, tag *types.Tag, err error)
 
 	// held is the heap ref the body depends on: a fresh guest continuation's
 	// callee until its first resume moves the reference to the frame, the
@@ -32,9 +31,13 @@ type Continuation struct {
 	// walker reads. It is zero for a host body, and for the module body Run
 	// hands a Scheduler.
 	held int
-	// tag is the tag of the latest suspension, whose returns a resume delivers;
-	// a built-in walker's is set when it is made.
-	tag *types.Tag
+	// tag is the tag of the latest suspension Go made, whose returns a resume
+	// delivers; a built-in walker's is set when it is made. mark is 1 + the
+	// bit (transform.Deliverable) of the tag of a native suspension, which
+	// native code records instead, since it writes no Go pointer; Go's
+	// suspension clears it. label reads the two.
+	tag  *types.Tag
+	mark uint64
 	// cursor is the state of a built-in walker, nil for any other body.
 	cursor *cursor
 	// frames, stack, and prompts are the image of a suspended guest body:
@@ -117,7 +120,7 @@ var walked = &types.FunctionType{}
 // follows the Continuation.Fn contract. fn MUST NOT be nil: NewContinuation
 // panics on a nil body. A continuation made here holds no callee, so Copy
 // refuses it.
-func NewContinuation(typ *types.FunctionType, fn func(i *Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error)) *Continuation {
+func NewContinuation(typ *types.FunctionType, fn func(i *Interpreter, params, results []types.Boxed) (n int, tag *types.Tag, err error)) *Continuation {
 	if fn == nil {
 		panic("interp: nil continuation body")
 	}
@@ -174,10 +177,22 @@ func (c *Continuation) consume(heap *types.Heap) {
 	}
 }
 
+// runs reports whether a resume of c, a throw when throw, runs code: a throw at
+// a fresh continuation, a host body, or a bare one ends it without running.
+func (c *Continuation) runs(throw bool) bool {
+	return !throw || c.Fn == nil && c.state != fresh && !c.bare()
+}
+
+// bare reports whether c is a host function's suspension at Invoke's prompt,
+// which left no frames: the values a resume delivers are the call's returns.
+func (c *Continuation) bare() bool {
+	return c.Fn == nil && c.state == suspended && len(c.frames) == 0
+}
+
 // move moves c's image, with the reference its body holds, to next, and
 // leaves c consumed to its other holders.
 func (c *Continuation) move(next *Continuation) {
-	*next = Continuation{Typ: c.Typ, Fn: c.Fn, held: c.held, tag: c.tag, cursor: c.cursor, frames: c.frames, stack: c.stack, prompts: c.prompts, state: c.state}
+	*next = Continuation{Typ: c.Typ, Fn: c.Fn, held: c.held, tag: c.tag, mark: c.mark, cursor: c.cursor, frames: c.frames, stack: c.stack, prompts: c.prompts, state: c.state}
 	c.frames, c.stack, c.prompts, c.held, c.state = nil, nil, nil, 0, consumed
 }
 
@@ -186,6 +201,15 @@ func (c *Continuation) move(next *Continuation) {
 // reference but its resumer's, and not over a live host array.
 func (c *Continuation) steps(heap *types.Heap, addr int) bool {
 	return c.cursor != nil && !c.cursor.host && (c.state == fresh || c.state == suspended) && heap.Count(addr) == 1
+}
+
+// label returns the tag of c's latest suspension: the program tag of tags
+// native code recorded in mark, or tag.
+func (c *Continuation) label(tags []*types.Tag) *types.Tag {
+	if c.mark != 0 {
+		return tags[c.mark-1]
+	}
+	return c.tag
 }
 
 // newClause decodes the clause of the RESUME or RESUME_THROW at ip of code.

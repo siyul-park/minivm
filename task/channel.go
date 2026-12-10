@@ -147,31 +147,31 @@ func recv(s *sched, t *task, args []types.Boxed) (wake, bool) {
 	return wake{task: t, args: [2]types.Boxed{value, types.BoxI1(true)}, n: 2}, true
 }
 
-func makeChannel(i *interp.Interpreter, params, results []types.Boxed) error {
+func makeChannel(i *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
 	if params[0].I32() < 0 {
-		return interp.ErrIndexOutOfRange
+		return 0, nil, interp.ErrIndexOutOfRange
 	}
 	addr, err := i.Alloc(&channel{cap: int(params[0].I32())})
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	results[0] = types.BoxRef(addr)
-	return nil
+	return 1, nil, nil
 }
 
-func closeChannel(i *interp.Interpreter, params, _ []types.Boxed) error {
+func closeChannel(i *interp.Interpreter, params, _ []types.Boxed) (int, *types.Tag, error) {
 	ch := channelOf(i.Heap(), params[0])
 	if ch == nil {
-		return interp.ErrTypeMismatch
+		return 0, nil, interp.ErrTypeMismatch
 	}
 	if ch.closed {
-		return nil
+		return 0, nil, nil
 	}
 	ch.closed = true
 	if s := of(i); s != nil {
 		ch.close(s)
 	}
-	return nil
+	return 0, nil, nil
 }
 
 // channelOf returns the channel that value refers to, or nil.

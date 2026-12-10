@@ -3,6 +3,7 @@ package task_test
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/interp"
+	"github.com/siyul-park/minivm/program"
 	"github.com/siyul-park/minivm/task"
 	"github.com/siyul-park/minivm/types"
 )
@@ -86,9 +88,9 @@ func TestBlocking(t *testing.T) {
 			return nil, nil
 		})
 		require.NoError(t, err)
-		open := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) error {
+		open := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
 			close(gate)
-			return nil
+			return 0, nil, nil
 		})
 		blocked := fn(t, func(b *instr.Builder) {
 			call(b, cChild)
@@ -220,6 +222,24 @@ func TestBlocking(t *testing.T) {
 		_, err := task.Blocking(&types.FunctionType{Params: []types.Type{types.NewArrayType(types.TypeI32())}},
 			func(context.Context, []types.Value) ([]types.Value, error) { return nil, nil })
 		require.ErrorIs(t, err, interp.ErrTypeMismatch)
+	})
+
+	t.Run("refuses a call without room for the await before starting the function", func(t *testing.T) {
+		var called atomic.Bool
+		hang, err := task.Blocking(&types.FunctionType{}, func(context.Context, []types.Value) ([]types.Value, error) {
+			called.Store(true)
+			return nil, nil
+		})
+		require.NoError(t, err)
+		b := instr.NewBuilder()
+		call(b, 0)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		vm := interp.MustNew(program.New(code, program.WithConstants(hang)), interp.WithScheduler(task.New()))
+		defer vm.Close()
+
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrStackOverflow, "a program without task.Await has no room for its param")
+		require.False(t, called.Load())
 	})
 
 	t.Run("releases what a call holds", func(t *testing.T) {

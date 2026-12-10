@@ -57,6 +57,11 @@ type sched struct {
 	quit <-chan struct{}
 	// stuck reports that a deadlock was already broken once.
 	stuck bool
+	// results receives what each step of a task delivers: room values for the
+	// owner, whose root task returns what the top level leaves; for a worker,
+	// whose tasks return one value, the params of the program's widest tag,
+	// or Await's one, and the continuation (Interpreter.Breadth).
+	results []types.Boxed
 }
 
 // wake is a ready task and what resumes it: the first n of args, or exc thrown
@@ -71,6 +76,13 @@ type wake struct {
 
 // key is the context key under which a Run reaches its scheduler.
 type key struct{}
+
+// room is the most values one step of a task of the owner's scheduler
+// delivers: the params of its suspension and the continuation, or its returns,
+// the top level's included. A step that delivers more raises
+// interp.ErrStackOverflow where it delivers them; a task type that returns
+// more is refused with it.
+const room = 64
 
 // ErrWorkers is the error of a Run whose Interpreter no Pool lent, or whose
 // Pool lends fewer Interpreters than its workers and the root need.
@@ -105,7 +117,7 @@ func (x *scheduler) Run(ctx context.Context, vm *interp.Interpreter, root types.
 		vm.Heap().Release(root)
 		return nil, ErrWorkers
 	}
-	s := &sched{vm: vm, base: ctx, inbox: make(chan completion), root: newScope(), pool: pool, limit: x.workers}
+	s := &sched{vm: vm, base: ctx, inbox: make(chan completion), root: newScope(), pool: pool, limit: x.workers, results: make([]types.Boxed, room)}
 	defer func() {
 		for _, w := range s.workers {
 			pool.Put(w)
@@ -260,14 +272,15 @@ func (s *sched) step(w wake) {
 	for {
 		t := w.task
 		s.cur = t
-		var values []types.Boxed
+		var count int
 		var tag *types.Tag
 		var err error
 		if w.throw {
-			values, tag, err = s.vm.Throw(s.ctx, t.cont, w.exc)
+			count, tag, err = s.vm.Throw(s.ctx, t.cont, w.exc, s.results)
 		} else {
-			values, tag, err = s.vm.Resume(s.ctx, t.cont, w.args[:w.n]...)
+			count, tag, err = s.vm.Resume(s.ctx, t.cont, w.args[:w.n], s.results)
 		}
+		values := s.results[:count]
 		switch {
 		case err != nil:
 			s.fail(t, err)
@@ -303,13 +316,13 @@ func (s *sched) step(w wake) {
 }
 
 // finish ends t with its returns: it settles t's future with the one value, else
-// it is the scope's first task and the values are the scope's result.
+// it is the scope's first task and a copy of the values is the scope's result.
 func (s *sched) finish(t *task, values []types.Boxed) {
 	if f := t.fut; f != nil {
 		f.done, f.value = true, values[0]
 		f.settle(s)
 	} else {
-		t.scope.result, t.scope.returned = values, true
+		t.scope.result, t.scope.returned = slices.Clone(values), true
 	}
 	s.exit(t)
 }

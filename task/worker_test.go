@@ -11,6 +11,7 @@ import (
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/interp"
+	"github.com/siyul-park/minivm/program"
 	"github.com/siyul-park/minivm/task"
 	"github.com/siyul-park/minivm/types"
 )
@@ -25,13 +26,13 @@ func TestSubmit(t *testing.T) {
 	i32Array := types.TypeI32Array()
 	// numbers makes the array [3, 4].
 	numbers := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{i32Array}},
-		func(i *interp.Interpreter, _, results []types.Boxed) error {
+		func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 			a := types.NewArray(i.Heap(), i32Array, 2)
 			a.SetIndex(0, types.BoxI32(3))
 			a.SetIndex(1, types.BoxI32(4))
 			addr, err := i.Alloc(a)
 			results[0] = types.BoxRef(addr)
-			return err
+			return 1, nil, err
 		})
 	thrower := func(t *testing.T) *types.Function {
 		return fn(t, func(b *instr.Builder) {
@@ -204,6 +205,57 @@ func TestSubmit(t *testing.T) {
 		require.True(t, called.Load())
 	})
 
+	t.Run("raises a tag the worker does not serve as unhandled, however many params it carries", func(t *testing.T) {
+		wide := &types.Tag{Name: "wide", Type: &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32(), types.TypeI32()}}}
+		root := fn(t, func(b *instr.Builder) {
+			submit(b, cChild)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+		})
+		child := capturing(t, nil, func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 3).Emit(instr.SUSPEND, tRecv+1)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, cRoot), instr.MustNew(instr.CALL)},
+			program.WithTags(task.Await, task.Sleep, task.Scope, task.Send, task.Recv, wide),
+			program.WithConstants(root, marker(t, 0), task.Spawn, task.Cancel, task.Channel, task.Close, task.Submit, child))
+		pool, err := interp.NewPool(prog, 2, interp.WithScheduler(task.New(task.WithWorkers(1))))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, pool.Close()) })
+		vm, err := pool.Get(context.Background())
+		require.NoError(t, err)
+		defer pool.Put(vm)
+
+		require.Equal(t, code(interp.ErrUnhandledTag), code(vm.Run(context.Background())))
+	})
+
+	t.Run("runs a returning blocking function in a worker of a program whose tags carry no param", func(t *testing.T) {
+		var called atomic.Bool
+		blocking, err := task.Blocking(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, func(context.Context, []types.Value) ([]types.Value, error) {
+			called.Store(true)
+			return []types.Value{types.I32(1)}, nil
+		})
+		require.NoError(t, err)
+		root := fn(t, func(b *instr.Builder) {
+			submit(b, cChild)
+			b.Emit(instr.RETURN)
+		})
+		child := capturing(t, nil, func(b *instr.Builder) {
+			call(b, cChild+1)
+			b.Emit(instr.RETURN)
+		})
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, cRoot), instr.MustNew(instr.CALL)},
+			program.WithConstants(root, marker(t, 0), task.Spawn, task.Cancel, task.Channel, task.Close, task.Submit, child, blocking))
+		pool, err := interp.NewPool(prog, 2, interp.WithScheduler(task.New(task.WithWorkers(1))))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, pool.Close()) })
+		vm, err := pool.Get(context.Background())
+		require.NoError(t, err)
+		defer pool.Put(vm)
+
+		require.NoError(t, vm.Run(context.Background()))
+		require.True(t, called.Load())
+	})
+
 	t.Run("refuses a continuation that does not return one value", func(t *testing.T) {
 		root := fn(t, func(b *instr.Builder) {
 			catchCode(b, func() { submit(b, cChild); b.Emit(instr.DROP) })
@@ -273,9 +325,9 @@ func TestSubmit(t *testing.T) {
 	t.Run("ends the run when the last task finishes in its worker while the root still runs", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			// settle returns once the worker has finished and waits to report it.
-			settle := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) error {
+			settle := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
 				synctest.Wait()
-				return nil
+				return 0, nil, nil
 			})
 			root := fn(t, func(b *instr.Builder) {
 				submit(b, cChild)

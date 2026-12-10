@@ -27,6 +27,11 @@ type completion struct {
 // any other type is interp.ErrTypeMismatch. fn receives and returns Go values
 // that no heap holds, so it shares nothing with the VM. Its context ends when
 // the task is cancelled or the Run ends, and Run waits for fn to return.
+//
+// The resume suspends with task.Await, whose param needs room in the results
+// the program's widest tag sizes, so the program MUST declare or link
+// task.Await: a typ without returns in a program whose tags carry no param
+// makes the resume interp.ErrStackOverflow before fn starts.
 func Blocking(typ *types.FunctionType, fn func(ctx context.Context, params []types.Value) ([]types.Value, error)) (*interp.HostFunction, error) {
 	for _, t := range append(append([]types.Type(nil), typ.Params...), typ.Returns...) {
 		switch t.Kind() {
@@ -41,39 +46,46 @@ func Blocking(typ *types.FunctionType, fn func(ctx context.Context, params []typ
 	return interp.NewHostFunction(&types.FunctionType{
 		Params:  typ.Params,
 		Returns: []types.Type{types.NewContinuationType(body)},
-	}, func(i *interp.Interpreter, params, results []types.Boxed) error {
+	}, func(i *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
 		vals := make([]types.Value, len(params))
 		for idx, param := range params {
 			val, err := load(i.Heap(), param)
 			if err != nil {
-				return err
+				return 0, nil, err
 			}
 			vals[idx] = val
 		}
 		var f *future
-		addr, err := i.Alloc(interp.NewContinuation(body, func(i *interp.Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+		addr, err := i.Alloc(interp.NewContinuation(body, func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 			if f != nil {
 				out, err := store(i, typ.Returns, f.out)
-				return append(results, out...), nil, err
+				return copy(results, out), nil, err
 			}
 			s := of(i)
 			if s == nil {
-				return nil, nil, interp.ErrUnhandledTag
+				return 0, nil, interp.ErrUnhandledTag
+			}
+			if len(results) == 0 {
+				return 0, nil, interp.ErrStackOverflow
 			}
 			f = &future{}
 			addr, err := i.Alloc(f)
 			if err != nil {
-				return nil, nil, err
+				return 0, nil, err
 			}
 			f.addr = addr
 			f.stop = launch(s, func(ctx context.Context) completion {
 				out, err := fn(ctx, vals)
 				return completion{future: f, out: out, err: err}
 			})
-			return append(results, types.BoxRef(addr)), Await, nil
+			results[0] = types.BoxRef(addr)
+			return 1, Await, nil
 		}))
+		if err != nil {
+			return 0, nil, err
+		}
 		results[0] = types.BoxRef(addr)
-		return err
+		return 1, nil, nil
 	}), nil
 }
 

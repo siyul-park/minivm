@@ -19,6 +19,7 @@ import (
 	"unsafe"
 
 	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/internal/jit"
 	"github.com/siyul-park/minivm/internal/testenv"
 	"github.com/siyul-park/minivm/interp"
 	"github.com/siyul-park/minivm/optimize"
@@ -2381,9 +2382,9 @@ var runTests = []struct {
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
 		}, program.WithConstants(interp.NewHostFunction(
 			&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-			func(_ *interp.Interpreter, args, results []types.Boxed) error {
+			func(_ *interp.Interpreter, args, results []types.Boxed) (int, *types.Tag, error) {
 				results[0] = types.BoxI32(args[0].I32() + args[1].I32())
-				return nil
+				return 1, nil, nil
 			},
 		))),
 		values: []types.Value{types.I32(7)},
@@ -2660,8 +2661,9 @@ func (v *traceOnly) Refs(dst []types.Ref) []types.Ref { return dst }
 
 func (s *askScheduler) Run(ctx context.Context, i *interp.Interpreter, root types.Boxed) ([]types.Boxed, error) {
 	cont, args := root, []types.Boxed(nil)
+	values := make([]types.Boxed, 8)
 	for step := 0; ; step++ {
-		var values []types.Boxed
+		var n int
 		var tag *types.Tag
 		var err error
 		if s.code != 0 && step == s.at {
@@ -2669,12 +2671,12 @@ func (s *askScheduler) Run(ctx context.Context, i *interp.Interpreter, root type
 			if aerr != nil {
 				return nil, aerr
 			}
-			values, tag, err = i.Throw(ctx, cont, types.BoxRef(addr))
+			n, tag, err = i.Throw(ctx, cont, types.BoxRef(addr), values)
 		} else {
-			values, tag, err = i.Resume(ctx, cont, args...)
+			n, tag, err = i.Resume(ctx, cont, args, values)
 		}
 		if err != nil || tag == nil {
-			return values, err
+			return values[:n], err
 		}
 		if s.fail != nil {
 			return nil, s.fail
@@ -2686,10 +2688,11 @@ func (s *askScheduler) Run(ctx context.Context, i *interp.Interpreter, root type
 
 func (s *sliceScheduler) Run(ctx context.Context, i *interp.Interpreter, root types.Boxed) ([]types.Boxed, error) {
 	cont, args := root, []types.Boxed(nil)
+	values := make([]types.Boxed, 8)
 	for range s.slices {
-		values, tag, err := i.Resume(ctx, cont, args...)
+		n, tag, err := i.Resume(ctx, cont, args, values)
 		if err != nil || tag == nil {
-			return values, err
+			return values[:n], err
 		}
 		cont = values[len(tag.Type.Params)]
 		args = []types.Boxed{types.BoxI32(0)}
@@ -2712,8 +2715,9 @@ func (s *meetScheduler) Run(ctx context.Context, i *interp.Interpreter, root typ
 func (s *countScheduler) Run(ctx context.Context, i *interp.Interpreter, root types.Boxed) ([]types.Boxed, error) {
 	s.runs++
 	s.ctx = ctx
-	values, _, err := i.Resume(ctx, root)
-	return values, err
+	values := make([]types.Boxed, 8)
+	n, _, err := i.Resume(ctx, root, nil, values)
+	return values[:n], err
 }
 
 func (v *plainValue) Kind() types.Kind { return types.KindRef }
@@ -3383,9 +3387,9 @@ func TestWithFrame(t *testing.T) {
 
 	t.Run("host call succeeds once frames are exhausted", func(t *testing.T) {
 		hostFn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-			func(_ *interp.Interpreter, _, results []types.Boxed) error {
+			func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 				results[0] = types.BoxI32(1)
-				return nil
+				return 1, nil, nil
 			})
 		fillFn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
 			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN),
@@ -3601,6 +3605,46 @@ func TestWithHeap(t *testing.T) {
 }
 
 func TestWithHeapLimit(t *testing.T) {
+	t.Run("releases the handle of a native body whose boxed return finds the heap full once", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		i64 := types.TypeI64()
+		body := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{i64}}).Append(
+			instr.MustNew(instr.I64_CONST, uint64(1)<<60), instr.MustNew(instr.RETURN)).MustBuild()
+		maker := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.NewContinuationType(body.Typ)}}).Append(
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RETURN)).MustBuild()
+		profiler := prof.New()
+		vm := interp.MustNew(program.New(nil, program.WithConstants(body, maker)), interp.WithThreshold(1), interp.WithProfiler(profiler), interp.WithHeapLimit(64))
+		defer vm.Close()
+		fn, err := vm.Const(1)
+		require.NoError(t, err)
+		results := make([]types.Boxed, 1)
+		poll(t, func() bool {
+			_, _, err := vm.Invoke(context.Background(), fn, nil, results)
+			require.NoError(t, err)
+			_, _, err = vm.Resume(context.Background(), results[0], nil, results)
+			require.NoError(t, err)
+			vm.Heap().Release(results[0])
+			vm.Flush()
+			return nativeEntries(profiler) > 10
+		})
+		callee, err := vm.Const(0)
+		require.NoError(t, err)
+		count := vm.Heap().Count(callee.Ref())
+		_, _, err = vm.Invoke(context.Background(), fn, nil, results)
+		require.NoError(t, err)
+		cont := results[0]
+		for {
+			if _, err := vm.Alloc(types.String("x")); err != nil {
+				break
+			}
+		}
+
+		_, _, err = vm.Resume(context.Background(), cont, nil, results)
+		require.ErrorIs(t, err, interp.ErrHeapExhausted)
+		require.Zero(t, vm.Heap().Count(cont.Ref()), "the handle")
+		require.Equal(t, count, vm.Heap().Count(callee.Ref()), "the callee")
+	})
+
 	t.Run("leaves every operand counted when a container allocation traps", func(t *testing.T) {
 		arr, rec := types.NewArrayType(types.TypeAny()), types.NewStructType(types.NewStructField(types.TypeAny()), types.NewStructField(types.TypeAny()))
 		tests := []struct {
@@ -4127,6 +4171,19 @@ func TestWithScheduler(t *testing.T) {
 		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrInterpreterBusy)
 	})
 
+	t.Run("raises the values of a top level that do not fit the scheduler's results", func(t *testing.T) {
+		prog := topLevel(t, func(b *instr.Builder) {
+			for range 9 {
+				b.Emit(instr.I64_CONST, 1<<60)
+			}
+		})
+		vm := run(t, prog, &countScheduler{})
+		live := liveOf(vm)
+
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrStackOverflow, "the scheduler's buffer holds 8")
+		require.Equal(t, live, liveOf(vm), "the unwound top level released its values")
+	})
+
 	t.Run("refuses a root the heap cannot hold", func(t *testing.T) {
 		prog := topLevel(t, twice)
 		for limit := 0; limit < 64; limit++ {
@@ -4230,6 +4287,169 @@ func TestWithFuel(t *testing.T) {
 }
 
 func TestWithThreshold(t *testing.T) {
+	t.Run("runs a body a threaded resumer starts or restores in native code with threaded parity", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
+		item := &types.Tag{Name: "item", Type: &types.FunctionType{Params: []types.Type{types.TypeString()}}}
+		typ := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+		contType := types.NewContinuationType(typ)
+		body := func(code ...instr.Instruction) *types.Function {
+			return types.NewFunctionBuilder(typ).Append(code...).MustBuild()
+		}
+		// Constant 0 is the body, 1 a string, 2 a helper that yields 9.
+		helper := body(instr.MustNew(instr.I32_CONST, 9), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.RETURN))
+		// loop yields 0, 1, and 2 and returns the sum of what it is resumed
+		// with.
+		loop := func() *types.Function {
+			b := types.NewFunctionBuilder(typ).Locals(types.TypeI32(), types.TypeI32())
+			top, done := b.Label(), b.Label()
+			b.Bind(top).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(top)
+			b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+			return b.MustBuild()
+		}()
+		// inner resumes the helper under a prompt that takes only item, so
+		// its yield crosses that prompt, and adds one to what it returns.
+		inner := func() *types.Function {
+			b := instr.NewBuilder()
+			other := b.Label()
+			b.Emit(instr.CONST_GET, 2).Emit(instr.CONT_NEW).Resume([]uint64{1}, other).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
+			b.Bind(other).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			return &types.Function{Typ: typ, Code: instr.Marshal(code)}
+		}()
+		// A body whose suspension no clause of the module takes, or that
+		// suspends more than once, runs at the host root alone; so does one
+		// that never suspends, whose module code compiles and starts it under
+		// its own native RESUME instead.
+		bodies := []struct {
+			name     string
+			fn       *types.Function
+			root     bool
+			suspends int
+		}{
+			{"yields an i32 and returns", body(instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)), false, 1},
+			{"suspends a string", body(instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.SUSPEND, 1), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.RETURN)), true, 1},
+			{"yields from a helper frame", body(instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)), false, 1},
+			{"returns without suspending", body(instr.MustNew(instr.I32_CONST, 8), instr.MustNew(instr.RETURN)), true, 0},
+			{"yields from a loop", loop, true, 3},
+			{"yields through an inner prompt", inner, false, 1},
+		}
+		// The module resumes the body under a clause of yield, delivering 41,
+		// or leaves the handle on the stack for the host root.
+		b := instr.NewBuilder()
+		handled, done := b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, handled).Br(done)
+		b.Bind(handled).Emit(instr.LOCAL_SET, 0).Emit(instr.DROP).Emit(instr.I32_CONST, 41).Emit(instr.LOCAL_GET, 0).Resume(nil)
+		b.Bind(done)
+		clause, err := b.Assemble()
+		require.NoError(t, err)
+		root := []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW)}
+
+		// drive runs prog once and reports what each suspension and the return
+		// delivered, the host root resuming a handle it holds a second
+		// reference to when shared, and the live values left. It calls mark
+		// where the resumes begin: before the Run under a clause, past it at
+		// the host root, where the module's own native code is done.
+		drive := func(vm *interp.Interpreter, host, shared bool, mark func()) ([]string, int) {
+			vm.Reset()
+			if !host {
+				mark()
+			}
+			require.NoError(t, vm.Run(context.Background()))
+			var trace []string
+			if !host {
+				v, err := vm.Pop()
+				require.NoError(t, err)
+				trace = append(trace, fmt.Sprint(v))
+				vm.Flush()
+				return trace, liveOf(vm)
+			}
+			cont, err := vm.PopBoxed()
+			require.NoError(t, err)
+			if shared {
+				vm.Heap().Retain(cont)
+				defer vm.Heap().Release(cont)
+			}
+			mark()
+			values, args := make([]types.Boxed, 2), []types.Boxed(nil)
+			for {
+				n, tag, err := vm.Resume(context.Background(), cont, args, values)
+				require.NoError(t, err)
+				if tag == nil {
+					return append(trace, fmt.Sprint(values[:n])), liveOf(vm)
+				}
+				var got any
+				require.NoError(t, vm.Unmarshal(values[0], &got))
+				trace = append(trace, tag.Name, fmt.Sprint(got))
+				vm.Heap().Release(values[0])
+				cont, args = values[n-1], nil
+				if tag == yield {
+					args = []types.Boxed{types.BoxI32(41)}
+				}
+			}
+		}
+		for _, tt := range bodies {
+			for _, mode := range []struct {
+				name         string
+				host, shared bool
+			}{{"under a clause", false, false}, {"at the host root", true, false}, {"at the host root over a shared handle", true, true}} {
+				if tt.root && !mode.host {
+					continue
+				}
+				t.Run(tt.name+" "+mode.name, func(t *testing.T) {
+					code := clause
+					if mode.host {
+						code = root
+					}
+					prog := program.New(code, program.WithTags(yield, item), program.WithConstants(tt.fn, types.String("s"), helper),
+						program.WithLocals(contType))
+					want := interp.MustNew(prog, interp.WithThreshold(-1))
+					defer want.Close()
+					wantTrace, wantLive := drive(want, mode.host, mode.shared, func() {})
+
+					profiler := prof.New()
+					vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+					defer vm.Close()
+					// steady drives vm once with threaded parity and reports
+					// whether each resume entered native code once and took no
+					// deopt, call, or RESUME exit: the body started and
+					// restored natively, and its helper, suspension, and return
+					// stayed native. A body threaded code runs takes none of
+					// these entries, and its helper's suspension would cross a
+					// Go entry. Under the module's clause only the start enters:
+					// its second RESUME takes no tag the body may suspend.
+					resumes := tt.suspends + 1
+					if !mode.host {
+						resumes = 1
+					}
+					steady := func() bool {
+						var entries float64
+						var before map[string]float64
+						trace, live := drive(vm, mode.host, mode.shared, func() {
+							vm.Flush()
+							entries, before = nativeEntries(profiler), exitsOf(profiler)
+						})
+						require.Equal(t, wantTrace, trace)
+						require.Equal(t, wantLive, live)
+						vm.Flush()
+						after := exitsOf(profiler)
+						for _, kind := range []string{"deopt", "call", "resume"} {
+							if after[kind] != before[kind] {
+								return false
+							}
+						}
+						return nativeEntries(profiler)-entries == float64(resumes)
+					}
+					// Every warm drive starts the body natively and stays native.
+					streak(t, 5, steady)
+				})
+			}
+		}
+	})
+
 	t.Run("raises a divide by zero whose quotient native code drops", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
@@ -11142,9 +11362,9 @@ func TestWithThreshold(t *testing.T) {
 				t.Run(fmt.Sprintf("%s copied=%v", w.name, copied), func(t *testing.T) {
 					var refs []int
 					probe := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{unit}},
-						func(_ *interp.Interpreter, params, _ []types.Boxed) error {
+						func(_ *interp.Interpreter, params, _ []types.Boxed) (int, *types.Tag, error) {
 							refs = append(refs, params[0].Ref())
-							return nil
+							return 0, nil, nil
 						})
 					// The walk sums what each step yields and counts the
 					// yields; its first yield mutates the container, and its
@@ -11484,7 +11704,7 @@ func TestWithThreshold(t *testing.T) {
 							}
 							wrapped[c] = true
 							body := c.Fn
-							c.Fn = func(vm *interp.Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+							c.Fn = func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
 								out.calls++
 								return body(vm, params, results)
 							}
@@ -11575,9 +11795,9 @@ func TestWithThreshold(t *testing.T) {
 				body: func(b *instr.Builder) {
 					b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
 				},
-				// The helper's suspension leaves through the call until the
-				// helper compiles, then through a fallback at its SUSPEND.
-				exits: []string{"call", "deopt"},
+				// The helper's suspension switches natively to the body's
+				// prompt, which Go pushes under the threaded RESUME.
+				steady: true,
 			},
 			{
 				name: "a body that traps under the RESUME's handler",
@@ -11732,13 +11952,13 @@ func TestWithThreshold(t *testing.T) {
 			return &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code), Handlers: b.Handlers()}
 		}()
 		nest := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
-			func(vm *interp.Interpreter, params, results []types.Boxed) error {
-				returns, err := vm.Invoke(vm.Context(), params[1], params[0])
-				if err != nil {
-					return err
+			func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
+				returns := make([]types.Boxed, 1)
+				if _, _, err := vm.Invoke(vm.Context(), params[1], []types.Boxed{params[0]}, returns); err != nil {
+					return 0, nil, err
 				}
 				results[0] = returns[0]
-				return nil
+				return 1, nil, nil
 			})
 
 		// helper is a function of params whose code emit writes, with locals.
@@ -11775,12 +11995,25 @@ func TestWithThreshold(t *testing.T) {
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 3).Emit(instr.CONST_GET, 12).Emit(instr.CALL).Emit(instr.DROP).Emit(instr.RETURN)
 		})
 		invoke := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeAny()}, Returns: i32},
-			func(vm *interp.Interpreter, params, results []types.Boxed) error {
-				if _, err := vm.Invoke(vm.Context(), params[1], params[0]); err != nil {
-					return err
+			func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
+				// The suspension delivers its param and the continuation,
+				// which the host declines.
+				delivered := make([]types.Boxed, 2)
+				n, tag, err := vm.Invoke(vm.Context(), params[1], []types.Boxed{params[0]}, delivered)
+				if err != nil {
+					return 0, nil, err
+				}
+				if tag != nil {
+					if tag != yield || n != 2 {
+						return 0, nil, fmt.Errorf("delivered %d values of %v", n, tag)
+					}
+					if err := vm.Release(delivered[1].Ref()); err != nil {
+						return 0, nil, err
+					}
+					return 0, nil, interp.ErrUnhandledTag
 				}
 				results[0] = types.BoxI32(0)
-				return nil
+				return 1, nil, nil
 			})
 		await := func(depth int) func(b *instr.Builder) {
 			return func(b *instr.Builder) { b.Emit(instr.CONST_GET, uint64(2+depth)).Emit(instr.CALL) }
@@ -11899,15 +12132,15 @@ func TestWithThreshold(t *testing.T) {
 				exits: map[string]float64{},
 			},
 			{
-				// The driver's first RESUME, ahead of its loop, runs threaded:
-				// the helper's first ask, entered from Go under that threaded
-				// prompt, falls back once a run.
+				// The driver's first RESUME, ahead of its loop, runs threaded
+				// and starts the body in its native code under a prompt Go
+				// pushes, so the helper's first ask switches natively too.
 				name: "a two-way generator whose helper asks",
 				step: func(b *instr.Builder) {
 					b.Emit(instr.CONST_GET, 7).Emit(instr.CALL).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
 				},
 				ask:   true,
-				exits: map[string]float64{"deopt": 1},
+				exits: map[string]float64{},
 			},
 			{
 				name:  "a generator whose helper borrows a reference across its suspension",
@@ -12087,10 +12320,10 @@ func TestWithThreshold(t *testing.T) {
 						return tt.exit == "" || exits[tt.exit] > 0
 					}
 					// Each run's continuation is fresh, so a native suspension
-					// prepares its image once, unless an asking driver's first
-					// RESUME, threaded ahead of its loop, captured it first: a
-					// run with none switched threaded.
-					return (tt.ask || exits["suspend"] > 0) && exits["deopt"] == tt.exits["deopt"] && exits["call"] == tt.exits["call"]
+					// prepares its image once, an asking driver's first RESUME,
+					// threaded ahead of its loop, included: a run with none
+					// switched threaded.
+					return exits["suspend"] > 0 && exits["deopt"] == tt.exits["deopt"] && exits["call"] == tt.exits["call"]
 				})
 			})
 		}
@@ -12137,7 +12370,7 @@ func TestWithThreshold(t *testing.T) {
 		tests := []struct {
 			name string
 			// end is what the body does at step 5 instead of yielding.
-			end func(results []types.Boxed) ([]types.Boxed, *types.Tag, error)
+			end func(results []types.Boxed) (int, *types.Tag, error)
 			// steady reports a run in which every step stays native.
 			steady bool
 		}{
@@ -12147,28 +12380,31 @@ func TestWithThreshold(t *testing.T) {
 			},
 			{
 				name: "a host body that returns an error",
-				end:  func([]types.Boxed) ([]types.Boxed, *types.Tag, error) { return nil, nil, boom },
+				end:  func([]types.Boxed) (int, *types.Tag, error) { return 0, nil, boom },
 			},
 			{
 				name: "a host body that panics",
-				end:  func([]types.Boxed) ([]types.Boxed, *types.Tag, error) { panic(boom) },
+				end:  func([]types.Boxed) (int, *types.Tag, error) { panic(boom) },
 			},
 			{
 				name: "a host body that returns more values than its type takes",
-				end: func(results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
-					return append(results, types.BoxI32(1), types.BoxI32(2)), nil, nil
+				end: func(results []types.Boxed) (int, *types.Tag, error) {
+					copy(results, []types.Boxed{types.BoxI32(1), types.BoxI32(2)})
+					return 2, nil, nil
 				},
 			},
 			{
 				name: "a host body that suspends a tag only an outer prompt takes",
-				end: func(results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
-					return append(results, types.BoxI32(5)), other, nil
+				end: func(results []types.Boxed) (int, *types.Tag, error) {
+					results[0] = types.BoxI32(5)
+					return 1, other, nil
 				},
 			},
 			{
 				name: "a host body that suspends a tag no prompt takes",
-				end: func(results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
-					return append(results, types.BoxI32(5)), third, nil
+				end: func(results []types.Boxed) (int, *types.Tag, error) {
+					results[0] = types.BoxI32(5)
+					return 1, third, nil
 				},
 			},
 		}
@@ -12178,15 +12414,17 @@ func TestWithThreshold(t *testing.T) {
 				// then returns 1000.
 				body := func() *interp.Continuation {
 					k := 0
-					return interp.NewContinuation(gen, func(_ *interp.Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+					return interp.NewContinuation(gen, func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 						k++
 						switch {
 						case k-1 == 5 && tt.end != nil:
 							return tt.end(results)
 						case k-1 < n:
-							return append(results, types.BoxI32(int32((k-1)*(k-1)%97))), yield, nil
+							results[0] = types.BoxI32(int32((k - 1) * (k - 1) % 97))
+							return 1, yield, nil
 						}
-						return append(results, types.BoxI32(1000)), nil, nil
+						results[0] = types.BoxI32(1000)
+						return 1, nil, nil
 					})
 				}
 				profiler := prof.New()
@@ -12212,6 +12450,234 @@ func TestWithThreshold(t *testing.T) {
 				})
 			})
 		}
+	})
+
+	t.Run("selects a native RESUME's clause by the tag each native suspension records", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// gen suspends ping with 1 and pong with 2 in turn; the driver's ping
+		// clause adds the delivered value and its pong clause adds 100 times
+		// it, so a clause taken for the other tag changes the sum.
+		ping := &types.Tag{Name: "ping", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		pong := &types.Tag{Name: "pong", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		typ := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+		gen := types.NewFunctionBuilder(typ)
+		loop := gen.Label()
+		gen.Bind(loop).Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 2).Emit(instr.SUSPEND, 1).Br(loop)
+		// The driver keeps the handle on the stack, its one reference, and
+		// counts steps in local 0 and the sum in local 1.
+		b := instr.NewBuilder()
+		next, pinged, ponged, done := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
+		b.Bind(next).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Resume([]uint64{0, 1}, pinged, ponged).Br(done)
+		b.Bind(pinged).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(next)
+		b.Bind(ponged).Emit(instr.SWAP).Emit(instr.I32_CONST, 100).Emit(instr.I32_MUL).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(next)
+		b.Bind(done).Emit(instr.DROP).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		driver := &types.Function{Typ: typ, Locals: []types.Type{types.TypeI32(), types.TypeI32()}, Code: instr.Marshal(code)}
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)},
+			program.WithTags(ping, pong), program.WithConstants(gen.MustBuild(), driver))
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		// run runs prog once, requires the threaded sum, and reports whether
+		// the driver ran natively and rewound gen in native code every step:
+		// no RESUME exit, no deopt, and no Go preparation of the image
+		// (ExitSuspend) but the fresh image's first.
+		run := func() bool {
+			vm.Flush()
+			entries, before := nativeEntries(profiler), exitsOf(profiler)
+			require.NoError(t, vm.Run(context.Background()))
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			require.Equal(t, types.I32(500*1+500*2*100), got)
+			vm.Reset()
+			vm.Flush()
+			after := exitsOf(profiler)
+			return nativeEntries(profiler) > entries && after["resume"] == before["resume"] && after["deopt"] == before["deopt"] && after["suspend"]-before["suspend"] <= 1
+		}
+		// The driver rewinds gen and takes each clause natively.
+		streak(t, 5, run)
+
+	})
+
+	t.Run("rewinds natively, past an OSR entry, an image a threaded tail call back to its body left, releasing the root reference once", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// f suspends 1 and tail-calls g, which suspends 2 and tail-calls f.
+		// Run threaded, g's tail call leaves f's frame running f through no
+		// reference of its own, and the driver, entering its loop's native
+		// code mid-run, rewinds the image f then suspends: a return or a
+		// suspension that released f's reference there would free f.
+		ping := &types.Tag{Name: "ping", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		typ := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+		body := func(value, next uint64) *types.Function {
+			return types.NewFunctionBuilder(typ).Append(
+				instr.MustNew(instr.I32_CONST, value), instr.MustNew(instr.SUSPEND, 0),
+				instr.MustNew(instr.CONST_GET, next), instr.MustNew(instr.RETURN_CALL),
+			).MustBuild()
+		}
+		const steps = 200000
+		b := instr.NewBuilder()
+		next, pinged, done := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
+		b.Bind(next).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, steps).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Resume([]uint64{0}, pinged).Br(done)
+		b.Bind(pinged).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(next)
+		b.Bind(done).Emit(instr.DROP).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		driver := &types.Function{Typ: typ, Locals: []types.Type{types.TypeI32(), types.TypeI32()}, Code: instr.Marshal(code)}
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
+			program.WithTags(ping), program.WithConstants(body(1, 1), body(2, 0), driver))
+
+		// The driver runs once per interpreter, so each attempt is a fresh
+		// one: the threaded sum and the heap's live values must hold, and
+		// the attempt counts once the driver entered native code.
+		poll(t, func() bool {
+			profiler := prof.New()
+			vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+			defer vm.Close()
+			live := liveOf(vm)
+			require.NoError(t, vm.Run(context.Background()))
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			require.Equal(t, types.I32(steps/2*1+steps/2*2), got)
+			vm.Reset()
+			require.Equal(t, live, liveOf(vm))
+			vm.Flush()
+			return nativeEntries(profiler) > 0
+		})
+	})
+
+	t.Run("keeps the borrowed parameter of an image a nested Resume restores natively above depth 1 and that suspends again", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// A body borrows its parameter and suspends 3 times before it
+		// returns 7. The native driver d(h, s) calls the host function r,
+		// whose nested Resumes start h with s and restore it through the Go
+		// entry above depth 1; each restored body suspends natively again,
+		// moving the parameter into its new image, which owns it. r records
+		// the parameter's count after each step against its count at entry,
+		// which a native caller that lends it leaves one lower.
+		i32, anyT := types.TypeI32(), types.TypeAny()
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{i32}}}
+		typ := &types.FunctionType{Params: []types.Type{anyT}, Returns: []types.Type{i32}}
+		contType := types.NewContinuationType(typ)
+		fb := types.NewFunctionBuilder(typ)
+		loop, done := fb.Label(), fb.Label()
+		fb.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.I32_GE_S).BrIf(done)
+		fb.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		fb.Emit(instr.LOCAL_GET, 1).Emit(instr.SUSPEND, 0).Br(loop)
+		fb.Bind(done).Emit(instr.I32_CONST, 7).Emit(instr.RETURN)
+		body := fb.MustBuild()
+		body.Locals = []types.Type{i32}
+		var counts []int
+		r := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{contType, anyT}, Returns: []types.Type{i32}},
+			func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
+				entry := vm.Heap().Count(params[1].Ref())
+				vm.Heap().Retain(params[0])
+				vm.Heap().Retain(params[1])
+				cont, args, values := params[0], []types.Boxed{params[1]}, make([]types.Boxed, 2)
+				for {
+					n, tag, err := vm.Resume(vm.Context(), cont, args, values)
+					if err != nil {
+						return 0, nil, err
+					}
+					counts = append(counts, vm.Heap().Count(params[1].Ref())-entry)
+					if tag == nil {
+						results[0] = values[0]
+						return n, nil, nil
+					}
+					cont, args = values[1], nil
+				}
+			})
+		driver := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{contType, anyT}, Returns: []types.Type{i32}}).Append(
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
+		// constants: 0 body, 1 driver, 2 the parameter, 3 r
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+		}, program.WithTags(yield), program.WithConstants(body, driver, types.String("p"), r))
+		run := func(vm *interp.Interpreter) []int {
+			counts = nil
+			require.NoError(t, vm.Run(context.Background()))
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			require.Equal(t, types.I32(7), got)
+			vm.Reset()
+			vm.Flush()
+			return counts
+		}
+		ref := interp.MustNew(prog, interp.WithThreshold(-1))
+		want := run(ref)
+		ref.Close()
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		runs := 0
+		poll(t, func() bool {
+			require.Equal(t, want, run(vm), "run %d", runs)
+			runs++
+			return runs >= 50 && nativeEntries(profiler) >= 300
+		})
+	})
+
+	t.Run("releases the borrowed parameter of an image it rewinds natively above depth 1 once", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// Bodies b1, b2 borrow their parameter, suspend 3 times, and return
+		// 7 and 9. A driver d(h, s) starts h with s and resumes it at one
+		// RESUME site; the module calls d on a b1 handle and a b2 handle, so
+		// a served RESUME above depth 1 rewinds each body through the Go
+		// entry, and the parameter Go releases on its return is the image's.
+		i32, anyT := types.TypeI32(), types.TypeAny()
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{i32}}}
+		typ := &types.FunctionType{Params: []types.Type{anyT}, Returns: []types.Type{i32}}
+		body := func(ret uint64) *types.Function {
+			fb := types.NewFunctionBuilder(typ)
+			loop, done := fb.Label(), fb.Label()
+			fb.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.I32_GE_S).BrIf(done)
+			fb.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+			fb.Emit(instr.LOCAL_GET, 1).Emit(instr.SUSPEND, 0).Br(loop)
+			fb.Bind(done).Emit(instr.I32_CONST, ret).Emit(instr.RETURN)
+			f := fb.MustBuild()
+			f.Locals = []types.Type{i32}
+			return f
+		}
+		b := instr.NewBuilder()
+		on, done := b.Label(), b.Label()
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, on).Br(done)
+		b.Bind(on).Emit(instr.SWAP).Emit(instr.DROP).Resume([]uint64{0}, on).Br(done)
+		b.Bind(done).Emit(instr.RETURN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		driver := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.NewContinuationType(typ), anyT}, Returns: []types.Type{i32}}).Append(code...).MustBuild()
+		// constants: 0 b1, 1 b2, 2 the parameter, 3 driver
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.CALL),
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.CALL),
+			instr.MustNew(instr.I32_ADD),
+		}, program.WithTags(yield), program.WithConstants(body(7), body(9), body(0), driver))
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		_, counts := heapOf(vm)
+		runs := 0
+		poll(t, func() bool {
+			require.NoError(t, vm.Run(context.Background()), "run %d", runs)
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			require.Equal(t, types.I32(16), got)
+			vm.Reset()
+			vm.Flush()
+			_, now := heapOf(vm)
+			require.Equal(t, counts, now[:len(counts)], "run %d", runs)
+			runs++
+			return runs >= 50 && nativeEntries(profiler) >= 300
+		})
 	})
 
 	t.Run("serves a RESUME_THROW at a natively switched body's suspension", func(t *testing.T) {
@@ -12529,7 +12995,9 @@ func TestWithThreshold(t *testing.T) {
 			// Go resumes the rest threaded, from the host root prompt.
 			total := int(sum.(types.I32))
 			for {
-				values, tag, err := vm.Resume(context.Background(), handle)
+				values := make([]types.Boxed, 2)
+				n, tag, err := vm.Resume(context.Background(), handle, nil, values)
+				values = values[:n]
 				if err != nil || tag != yield {
 					return []any{total, values, tag}, err
 				}
@@ -12564,7 +13032,7 @@ func TestWithThreshold(t *testing.T) {
 		mapType := types.NewMapType(types.TypeI32(), types.TypeI32())
 		walk := &types.Function{Typ: &types.FunctionType{Params: []types.Type{mapType}, Returns: []types.Type{types.TypeI32()}}, Locals: []types.Type{types.TypeI32()}, Code: instr.Marshal(code)}
 		armed := false
-		tamper := interp.NewHostFunction(&types.FunctionType{}, func(vm *interp.Interpreter, _, _ []types.Boxed) error {
+		tamper := interp.NewHostFunction(&types.FunctionType{}, func(vm *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
 			for addr := 1; armed && addr < vm.HeapLen(); addr++ {
 				value, err := vm.Load(addr)
 				if c, ok := value.(*interp.Continuation); err == nil && ok {
@@ -12574,7 +13042,7 @@ func TestWithThreshold(t *testing.T) {
 					}
 				}
 			}
-			return nil
+			return 0, nil, nil
 		})
 		b = instr.NewBuilder()
 		for k := range n {
@@ -15896,8 +16364,8 @@ func TestInterpreter_Run(t *testing.T) {
 			}
 		}
 		fails := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-			func(_ *interp.Interpreter, _, _ []types.Boxed) error {
-				return errors.New("boom")
+			func(_ *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
+				return 0, nil, errors.New("boom")
 			})
 
 		callees := map[string]types.Value{"trap": divFunction(t), "host error": fails, "throw": throws(t)}
@@ -16094,7 +16562,7 @@ func TestInterpreter_Run(t *testing.T) {
 
 	t.Run("clears the host count when a handler catches a host panic", func(t *testing.T) {
 		fired := false
-		boom := interp.NewHostFunction(&types.FunctionType{}, func(_ *interp.Interpreter, _, _ []types.Boxed) error {
+		boom := interp.NewHostFunction(&types.FunctionType{}, func(_ *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
 			fired = true
 			panic(errors.New("boom"))
 		})
@@ -17397,9 +17865,9 @@ func TestInterpreter_Run(t *testing.T) {
 
 	t.Run("calls a host function with a scalar signature on the generic path", func(t *testing.T) {
 		hostFn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-			func(_ *interp.Interpreter, args, results []types.Boxed) error {
+			func(_ *interp.Interpreter, args, results []types.Boxed) (int, *types.Tag, error) {
 				results[0] = types.BoxI32(args[0].I32() * args[1].I32())
-				return nil
+				return 1, nil, nil
 			})
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 6), instr.MustNew(instr.I32_CONST, 7),
@@ -17423,9 +17891,9 @@ func TestInterpreter_Run(t *testing.T) {
 			{name: "generic", opts: []interp.Option{interp.WithTick(1)}},
 		} {
 			hostFn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
-				func(_ *interp.Interpreter, _, results []types.Boxed) error {
+				func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 					results[0] = types.BoxI32(1)
-					return nil
+					return 1, nil, nil
 				})
 			prog := program.New([]instr.Instruction{
 				instr.MustNew(instr.I64_CONST, 1<<60|9),
@@ -17449,9 +17917,9 @@ func TestInterpreter_Run(t *testing.T) {
 			{name: "generic", opts: []interp.Option{interp.WithTick(1)}},
 		} {
 			hostFn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-				func(_ *interp.Interpreter, args, results []types.Boxed) error {
+				func(_ *interp.Interpreter, args, results []types.Boxed) (int, *types.Tag, error) {
 					results[0] = args[0]
-					return nil
+					return 1, nil, nil
 				})
 			prog := program.New([]instr.Instruction{
 				instr.MustNew(instr.I32_CONST, 9),
@@ -17478,10 +17946,10 @@ func TestInterpreter_Run(t *testing.T) {
 			var callIPs []int
 			getHost := instr.MustNew(instr.CONST_GET, 0)
 			hostFn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-				func(vm *interp.Interpreter, _, results []types.Boxed) error {
+				func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 					callIPs = append(callIPs, vm.IP())
 					results[0] = types.BoxI32(7)
-					return nil
+					return 1, nil, nil
 				})
 			prog := program.New([]instr.Instruction{
 				getHost, instr.MustNew(instr.RETURN_CALL),
@@ -17503,9 +17971,9 @@ func TestInterpreter_Run(t *testing.T) {
 		for _, op := range []instr.Opcode{instr.CALL, instr.RETURN_CALL} {
 			for _, tick := range []int{128, 1} {
 				calls := 0
-				fn := interp.NewHostFunction(&types.FunctionType{}, func(_ *interp.Interpreter, _, _ []types.Boxed) error {
+				fn := interp.NewHostFunction(&types.FunctionType{}, func(_ *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
 					calls++
-					return boom
+					return 0, nil, boom
 				})
 				prog := program.New([]instr.Instruction{getHost, instr.MustNew(op)}, program.WithConstants(fn))
 				i := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithTick(tick))
@@ -17523,12 +17991,12 @@ func TestInterpreter_Run(t *testing.T) {
 
 	t.Run("generic host call can return the consumed callable ref after retaining it", func(t *testing.T) {
 		hostFn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
-			func(vm *interp.Interpreter, _, results []types.Boxed) error {
+			func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 				if _, err := vm.Retain(1); err != nil {
-					return err
+					return 0, nil, err
 				}
 				results[0] = types.BoxRef(1)
-				return nil
+				return 1, nil, nil
 			})
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
@@ -17545,9 +18013,9 @@ func TestInterpreter_Run(t *testing.T) {
 	t.Run("host call releases a promoted i64 param", func(t *testing.T) {
 		huge := int64(1) << 50
 		hostFn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI64()}, Returns: []types.Type{types.TypeI32()}},
-			func(_ *interp.Interpreter, _, results []types.Boxed) error {
+			func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 				results[0] = types.BoxI32(1)
-				return nil
+				return 1, nil, nil
 			})
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(huge)),
@@ -18215,7 +18683,7 @@ func TestInterpreter_Run(t *testing.T) {
 
 	t.Run("consumes a continuation over a host function that fails", func(t *testing.T) {
 		boom := errors.New("boom")
-		host := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) error { return boom })
+		host := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) { return 0, nil, boom })
 		b := instr.NewBuilder()
 		from, to, catch := b.Label(), b.Label(), b.Label()
 		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
@@ -18228,25 +18696,26 @@ func TestInterpreter_Run(t *testing.T) {
 		require.ErrorIs(t, runProgramErr(t, prog, interp.WithThreshold(-1)), interp.ErrContinuationConsumed)
 	})
 
-	t.Run("lets a guest handler inside a host call catch a suspension no prompt there takes", func(t *testing.T) {
+	t.Run("lets a guest handler inside a host call catch a suspension whose payload and continuation the host's results cannot hold", func(t *testing.T) {
+		// The handler returns the code of the trap it catches.
 		fb := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
 		from, to, catch := fb.Label(), fb.Label(), fb.Label()
 		fb.Bind(from).Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Bind(to).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-		fb.Bind(catch).Emit(instr.DROP).Emit(instr.I32_CONST, 99).Emit(instr.RETURN)
+		fb.Bind(catch).Emit(instr.ERROR_CODE).Emit(instr.RETURN)
 		fb.Try(from, to, catch, 0)
 		guarded := fb.MustBuild()
 		host := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-			func(vm *interp.Interpreter, _, results []types.Boxed) error {
+			func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 				fn, err := vm.Const(0)
 				if err != nil {
-					return err
+					return 0, nil, err
 				}
-				returns, err := vm.Invoke(vm.Context(), fn)
-				if err != nil {
-					return err
+				returns := make([]types.Boxed, 1)
+				if _, _, err = vm.Invoke(vm.Context(), fn, nil, returns); err != nil {
+					return 0, nil, err
 				}
 				results[0] = returns[0]
-				return nil
+				return 1, nil, nil
 			})
 		body := fnOf(t, &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
 			b.Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.RETURN)
@@ -18265,7 +18734,7 @@ func TestInterpreter_Run(t *testing.T) {
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				prog := program.New(tt.code, program.WithTags(yield), program.WithConstants(guarded, host, body))
-				require.Equal(t, types.I32(99), both(t, prog))
+				require.Equal(t, types.I32(interp.ErrorCode(interp.ErrStackOverflow)), both(t, prog))
 			})
 		}
 	})
@@ -18303,11 +18772,11 @@ func TestInterpreter_Run(t *testing.T) {
 			t.Helper()
 			var refs, lens []int
 			probe := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{numbers}, Returns: []types.Type{numbers}},
-				func(vm *interp.Interpreter, params, results []types.Boxed) error {
+				func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
 					refs, lens = append(refs, params[0].Ref()), append(lens, vm.HeapLen())
 					vm.Heap().Retain(params[0])
 					results[0] = params[0]
-					return nil
+					return 1, nil, nil
 				})
 			prog := program.New(code, program.WithTags(yield), program.WithConstants(gen, probe), program.WithLocals(numbers, types.TypeI32()))
 			require.NoError(t, program.Verify(prog))
@@ -18581,10 +19050,10 @@ func TestInterpreter_Run(t *testing.T) {
 			var out outcome
 			wrapped := false
 			probe := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{unit}},
-				func(vm *interp.Interpreter, params, _ []types.Boxed) error {
+				func(vm *interp.Interpreter, params, _ []types.Boxed) (int, *types.Tag, error) {
 					out.refs = append(out.refs, params[0].Ref())
 					if wrapped {
-						return nil
+						return 0, nil, nil
 					}
 					wrapped = true
 					out.liveStart = live(vm)
@@ -18592,11 +19061,11 @@ func TestInterpreter_Run(t *testing.T) {
 					require.NoError(t, err)
 					cont := value.(*interp.Continuation)
 					body := cont.Fn
-					cont.Fn = func(vm *interp.Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+					cont.Fn = func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
 						out.calls++
 						return body(vm, params, results)
 					}
-					return nil
+					return 0, nil, nil
 				})
 			b := instr.NewBuilder()
 			loop, next, done, skip := b.Label(), b.Label(), b.Label(), b.Label()
@@ -18720,16 +19189,16 @@ func TestInterpreter_Run(t *testing.T) {
 		mapType := types.NewMapType(types.TypeI32(), types.TypeI32())
 		calls := 0
 		probe := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{unit}},
-			func(vm *interp.Interpreter, params, _ []types.Boxed) error {
+			func(vm *interp.Interpreter, params, _ []types.Boxed) (int, *types.Tag, error) {
 				value, err := vm.Load(params[0].Ref())
 				require.NoError(t, err)
 				cont := value.(*interp.Continuation)
 				body := cont.Fn
-				cont.Fn = func(vm *interp.Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+				cont.Fn = func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
 					calls++
 					return body(vm, params, results)
 				}
-				return nil
+				return 0, nil, nil
 			})
 		gen := fnOf(t, &types.FunctionType{}, nil, func(b *instr.Builder) {
 			b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 10).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 20).Emit(instr.I32_CONST, 3).Emit(instr.I32_CONST, 30)
@@ -18894,15 +19363,22 @@ func TestInterpreter_Run(t *testing.T) {
 
 	t.Run("suspends from a callee of native code to a prompt below it", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
+		// A body the module's threaded RESUME starts or restores in its native
+		// code switches natively past relay's native call instead of leaving.
+		switched := func(profiler *prof.Profiler) bool {
+			exits := exitsOf(profiler)
+			return exits["call"]+exits["deopt"]+exits["suspend"] > 0
+		}
 		for _, tt := range []struct {
 			name   string
 			callee *types.Function
 			body   *types.Function
 			want   types.I32
+			ready  func(*prof.Profiler) bool
 		}{
-			{name: "threaded body", callee: suspender, body: counter(t, 200, true), want: 199*200/2 + 1000 + 200},
-			{name: "body entered by OSR", callee: suspender, body: counter(t, 200, false), want: 199*200/2 + 200},
-			{name: "walker suspended in a callee", callee: forwarder, body: counter(t, 200, false), want: 199*200/2 + 200},
+			{name: "body the threaded module starts and restores", callee: suspender, body: counter(t, 200, true), want: 199*200/2 + 1000 + 200, ready: switched},
+			{name: "body entered by OSR", callee: suspender, body: counter(t, 200, false), want: 199*200/2 + 200, ready: switched},
+			{name: "walker suspended in a callee", callee: forwarder, body: counter(t, 200, false), want: 199*200/2 + 200, ready: left},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				prog := program.New(summing, program.WithTypes(types.NewArrayType(types.TypeI32())), program.WithTags(yield),
@@ -18911,7 +19387,7 @@ func TestInterpreter_Run(t *testing.T) {
 				want, held := settled(t, prog, nil)
 				require.Equal(t, tt.want, want)
 
-				value, after := settled(t, prog, left)
+				value, after := settled(t, prog, tt.ready)
 				require.Equal(t, want, value)
 				require.Equal(t, held, after)
 			})
@@ -18921,13 +19397,22 @@ func TestInterpreter_Run(t *testing.T) {
 	t.Run("pins a suspension inside a host call under native code", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}},
-			func(vm *interp.Interpreter, params, _ []types.Boxed) error {
+			func(vm *interp.Interpreter, params, _ []types.Boxed) (int, *types.Tag, error) {
 				fn, err := vm.Const(3)
 				if err != nil {
-					return err
+					return 0, nil, err
 				}
-				_, err = vm.Invoke(vm.Context(), fn, params[0])
-				return err
+				// The suspension stops at the Invoke's prompt, below the guest's
+				// clause, and this host refuses it.
+				values := make([]types.Boxed, 2)
+				n, tag, err := vm.Invoke(vm.Context(), fn, []types.Boxed{params[0]}, values)
+				for _, value := range values[:n] {
+					vm.Heap().Release(value)
+				}
+				if err == nil && tag != nil {
+					err = interp.ErrUnhandledTag
+				}
+				return 0, nil, err
 			})
 		prog := program.New(summing, program.WithTags(yield), program.WithConstants(host, relay, counter(t, 200, false), suspender), program.WithLocals(numbers, types.TypeI32()))
 		require.ErrorIs(t, runProgramErr(t, prog, interp.WithThreshold(-1)), interp.ErrUnhandledTag)
@@ -19153,13 +19638,13 @@ func TestInterpreter_Run(t *testing.T) {
 		calls := 0
 		boom := errors.New("boom")
 		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-			func(_ *interp.Interpreter, _, results []types.Boxed) error {
+			func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 				calls++
 				if calls == failAt {
 					panic(boom)
 				}
 				results[0] = types.BoxI32(1)
-				return nil
+				return 1, nil, nil
 			})
 		prog := hostLoop(t, 64, func(*instr.Builder) {}, fn)
 		want := compareHost(t, prog, hostRun{frames: true, observe: func() []int { n := calls; calls = 0; return []int{n} }})
@@ -19184,17 +19669,17 @@ func TestInterpreter_Run(t *testing.T) {
 	t.Run("a boxed host function taking and returning a ref runs the same natively", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		typ := &types.FunctionType{Params: []types.Type{types.TypeString()}, Returns: []types.Type{types.TypeString()}}
-		fn := interp.NewHostFunction(typ, func(i *interp.Interpreter, params, results []types.Boxed) error {
+		fn := interp.NewHostFunction(typ, func(i *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
 			v, err := i.Load(params[0].Ref())
 			if err != nil {
-				return err
+				return 0, nil, err
 			}
 			addr, err := i.Alloc(types.String(string(v.(types.String)) + "x"))
 			if err != nil {
-				return err
+				return 0, nil, err
 			}
 			results[0] = types.BoxRef(addr)
-			return nil
+			return 1, nil, nil
 		})
 		b := instr.NewBuilder()
 		loop, done := b.Label(), b.Label()
@@ -19254,16 +19739,16 @@ func TestInterpreter_Run(t *testing.T) {
 				var call func(int32) (int32, error)
 				var cancel context.CancelFunc
 				fn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-					func(_ *interp.Interpreter, params, results []types.Boxed) error {
+					func(_ *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
 						if tt.cancel {
 							cancel()
 						}
 						r, err := call(params[0].I32())
 						if err != nil {
-							return err
+							return 0, nil, err
 						}
 						results[0] = types.BoxI32(r)
-						return nil
+						return 1, nil, nil
 					})
 				prog := hostLoop(t, 64, func(b *instr.Builder) { b.Emit(instr.I32_CONST, tt.arg) }, fn)
 				want := compareHost(t, prog, hostRun{frames: !tt.cancel, bind: func(vm *interp.Interpreter, c context.CancelFunc) {
@@ -19283,9 +19768,9 @@ func TestInterpreter_Run(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		events := 0
 		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-			func(_ *interp.Interpreter, _, results []types.Boxed) error {
+			func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 				results[0] = types.BoxI32(1)
-				return nil
+				return 1, nil, nil
 			})
 		prog := hostLoop(t, 64, func(*instr.Builder) {}, fn)
 		want := compareHost(t, prog, hostRun{
@@ -19300,9 +19785,9 @@ func TestInterpreter_Run(t *testing.T) {
 	t.Run("a loop of served host calls pays for them and goes threaded", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-			func(_ *interp.Interpreter, _, results []types.Boxed) error {
+			func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 				results[0] = types.BoxI32(1)
-				return nil
+				return 1, nil, nil
 			})
 		profiler := prof.New()
 		vm := interp.MustNew(hostLoop(t, 1<<12, func(*instr.Builder) {}, fn), interp.WithThreshold(1), interp.WithProfiler(profiler))
@@ -19322,9 +19807,9 @@ func TestInterpreter_Run(t *testing.T) {
 	t.Run("a host-calling loop exhausts fuel natively as threaded does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-			func(_ *interp.Interpreter, _, results []types.Boxed) error {
+			func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 				results[0] = types.BoxI32(1)
-				return nil
+				return 1, nil, nil
 			})
 		prog := hostLoop(t, 1<<20, func(*instr.Builder) {}, fn)
 		want := compareHost(t, prog, hostRun{opts: []interp.Option{interp.WithFuel(1000)}})
@@ -19358,18 +19843,18 @@ func TestInterpreter_Run(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		var seen []int
 		fn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-			func(i *interp.Interpreter, _, results []types.Boxed) error {
+			func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 				local, err := i.Local(0)
 				if err != nil {
-					return err
+					return 0, nil, err
 				}
 				addr, ip, err := i.Frame(1)
 				if err != nil {
-					return err
+					return 0, nil, err
 				}
 				seen = append(seen, int(local.I32()), addr, ip)
 				results[0] = types.BoxI32(1)
-				return nil
+				return 1, nil, nil
 			})
 		b := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32())
 		loop, done := b.Label(), b.Label()
@@ -19417,17 +19902,100 @@ func TestInterpreter_Invoke(t *testing.T) {
 		return n
 	}
 
+	t.Run("refuses results short of the returns and releases the params", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		addr, err := i.Alloc(drop)
+		require.NoError(t, err)
+		live := liveOf(i)
+		wide, err := i.Alloc(types.I64(1 << 60))
+		require.NoError(t, err)
+
+		_, _, err = i.Invoke(context.Background(), types.BoxRef(addr), []types.Boxed{types.BoxRef(wide)}, nil)
+		require.ErrorIs(t, err, interp.ErrStackOverflow)
+		require.Equal(t, live, liveOf(i))
+	})
+
+	t.Run("returns a suspension as the root prompt, making its continuation only then", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
+		// echo suspends 5 and returns what it is resumed with plus one.
+		echo := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
+			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+		i := interp.MustNew(program.New(nil, program.WithTags(yield)), interp.WithThreshold(-1))
+		defer i.Close()
+		addr, err := i.Alloc(echo)
+		require.NoError(t, err)
+		live := liveOf(i)
+
+		results := make([]types.Boxed, 2)
+		n, tag, err := i.Invoke(context.Background(), types.BoxRef(addr), nil, results)
+		require.NoError(t, err)
+		require.Same(t, yield, tag)
+		require.Equal(t, 2, n)
+		require.Equal(t, types.BoxI32(5), results[0])
+		require.Equal(t, live+1, liveOf(i), "the suspension made the continuation")
+
+		n, tag, err = i.Resume(context.Background(), results[1], []types.Boxed{types.BoxI32(41)}, results)
+		require.NoError(t, err)
+		require.Nil(t, tag)
+		require.Equal(t, []types.Boxed{types.BoxI32(42)}, results[:n])
+		require.Equal(t, live, liveOf(i))
+	})
+
+	t.Run("spends one tick of fuel and fails no call that ran", func(t *testing.T) {
+		for fuel := uint64(1); fuel <= 3; fuel++ {
+			calls := 0
+			host := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+				func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+					calls++
+					results[0] = types.BoxI32(7)
+					return 1, nil, nil
+				})
+			i := interp.MustNew(program.New(nil, program.WithConstants(host)), interp.WithTick(1), interp.WithFuel(fuel), interp.WithThreshold(-1))
+			fn, err := i.Const(0)
+			require.NoError(t, err)
+			results := make([]types.Boxed, 1)
+			n, _, err := i.Invoke(context.Background(), fn, nil, results)
+			require.NoError(t, err, "fuel %d", fuel)
+			require.Equal(t, 1, n)
+			require.Equal(t, 1, calls)
+			for range fuel - 1 {
+				_, _, err = i.Invoke(context.Background(), fn, nil, results)
+				require.NoError(t, err, "fuel %d", fuel)
+			}
+			_, _, err = i.Invoke(context.Background(), fn, nil, results)
+			require.ErrorIs(t, err, interp.ErrFuelExhausted, "fuel %d", fuel)
+			require.Equal(t, int(fuel), calls)
+			require.NoError(t, i.Close())
+		}
+	})
+
+	t.Run("calls without allocating when nothing suspends", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
+		defer i.Close()
+		addr, err := i.Alloc(inc)
+		require.NoError(t, err)
+		params, results := []types.Boxed{types.BoxI32(41)}, make([]types.Boxed, 1)
+
+		allocs := testing.AllocsPerRun(100, func() {
+			_, _, err = i.Invoke(context.Background(), types.BoxRef(addr), params, results)
+		})
+		require.NoError(t, err)
+		require.Zero(t, allocs)
+		require.Equal(t, types.BoxI32(42), results[0])
+	})
+
 	t.Run("releases an exception that escapes a nested call", func(t *testing.T) {
 		boom := types.NewFunctionBuilder(&types.FunctionType{}).Append(
 			instr.MustNew(instr.I64_CONST, 1<<60), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.ERROR_NEW), instr.MustNew(instr.THROW)).MustBuild()
 		var nested error
-		host := interp.NewHostFunction(&types.FunctionType{}, func(vm *interp.Interpreter, _, _ []types.Boxed) error {
+		host := interp.NewHostFunction(&types.FunctionType{}, func(vm *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
 			fn, err := vm.Const(0)
 			if err != nil {
-				return err
+				return 0, nil, err
 			}
-			_, nested = vm.Invoke(vm.Context(), fn)
-			return nil
+			_, _, nested = vm.Invoke(vm.Context(), fn, nil, nil)
+			return 0, nil, nil
 		})
 		vm := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}, program.WithConstants(boom, host)))
 		defer vm.Close()
@@ -19445,7 +20013,8 @@ func TestInterpreter_Invoke(t *testing.T) {
 		require.NoError(t, err)
 
 		for range 2 {
-			returns, err := i.Invoke(context.Background(), types.BoxRef(addr), types.BoxI32(41))
+			returns := make([]types.Boxed, 1)
+			_, _, err = i.Invoke(context.Background(), types.BoxRef(addr), []types.Boxed{types.BoxI32(41)}, returns)
 			require.NoError(t, err)
 			require.Equal(t, []types.Boxed{types.BoxI32(42)}, returns)
 		}
@@ -19459,7 +20028,8 @@ func TestInterpreter_Invoke(t *testing.T) {
 		require.NoError(t, err)
 		length := i.HeapLen()
 
-		returns, err := i.Invoke(context.Background(), types.BoxRef(addr), types.BoxI64(5))
+		returns := make([]types.Boxed, 1)
+		_, _, err = i.Invoke(context.Background(), types.BoxRef(addr), []types.Boxed{types.BoxI64(5)}, returns)
 		require.NoError(t, err)
 		require.Len(t, returns, 1)
 		require.Equal(t, types.KindI64, returns[0].Kind())
@@ -19470,15 +20040,16 @@ func TestInterpreter_Invoke(t *testing.T) {
 	t.Run("runs nested inside a host function and shows the result to the guest", func(t *testing.T) {
 		var before, after int
 		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
-			func(vm *interp.Interpreter, params, results []types.Boxed) error {
+			func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
 				before = count(t, vm, params[0].Ref())
-				returns, err := vm.Invoke(vm.Context(), params[0], types.BoxI32(41))
+				returns := make([]types.Boxed, 1)
+				_, _, err := vm.Invoke(vm.Context(), params[0], []types.Boxed{types.BoxI32(41)}, returns)
 				after = count(t, vm, params[0].Ref())
 				if err != nil {
-					return err
+					return 0, nil, err
 				}
 				results[0] = returns[0]
-				return nil
+				return 1, nil, nil
 			})
 		i := interp.MustNew(program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
@@ -19502,7 +20073,8 @@ func TestInterpreter_Invoke(t *testing.T) {
 		_, err = i.Retain(text)
 		require.NoError(t, err)
 
-		returns, err := i.Invoke(context.Background(), types.BoxRef(fn), types.BoxRef(text))
+		returns := make([]types.Boxed, 1)
+		_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxRef(text)}, returns)
 		require.NoError(t, err)
 		require.Equal(t, 1, count(t, i, fn))
 		require.Equal(t, 2, count(t, i, text), "the caller's reference and the return's")
@@ -19514,7 +20086,7 @@ func TestInterpreter_Invoke(t *testing.T) {
 		require.NoError(t, err)
 		_, err = i.Retain(text)
 		require.NoError(t, err)
-		_, err = i.Invoke(context.Background(), types.BoxRef(dropFn), types.BoxRef(text))
+		_, _, err = i.Invoke(context.Background(), types.BoxRef(dropFn), []types.Boxed{types.BoxRef(text)}, make([]types.Boxed, 1))
 		require.NoError(t, err)
 		require.Equal(t, 1, count(t, i, text), "the callee's frame released the param")
 	})
@@ -19528,7 +20100,7 @@ func TestInterpreter_Invoke(t *testing.T) {
 		for name, val := range map[string]types.Boxed{"scalar": types.BoxI32(1), "heap value": types.BoxRef(note)} {
 			text, err := i.Alloc(types.String("hi"))
 			require.NoError(t, err)
-			_, err = i.Invoke(context.Background(), val, types.BoxRef(text))
+			_, _, err = i.Invoke(context.Background(), val, []types.Boxed{types.BoxRef(text)}, make([]types.Boxed, 1))
 			require.ErrorIs(t, err, interp.ErrTypeMismatch, name)
 			_, err = i.Load(text)
 			require.ErrorIs(t, err, interp.ErrSegmentationFault, name)
@@ -19544,7 +20116,7 @@ func TestInterpreter_Invoke(t *testing.T) {
 			if text, err = vm.Alloc(types.String("hi")); err != nil {
 				return err
 			}
-			_, busy = vm.Invoke(context.Background(), types.BoxRef(fn), types.BoxRef(text))
+			_, _, busy = vm.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxRef(text)}, make([]types.Boxed, 1))
 			return nil
 		}))
 		defer i.Close()
@@ -19563,16 +20135,16 @@ func TestInterpreter_Invoke(t *testing.T) {
 		var refused error
 		var text, before, after int
 		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
-			func(vm *interp.Interpreter, params, results []types.Boxed) error {
+			func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
 				var err error
 				if text, err = vm.Alloc(types.String("hi")); err != nil {
-					return err
+					return 0, nil, err
 				}
 				before = count(t, vm, params[0].Ref())
-				_, refused = vm.Invoke(vm.Context(), params[0], types.BoxRef(text))
+				_, _, refused = vm.Invoke(vm.Context(), params[0], []types.Boxed{types.BoxRef(text)}, make([]types.Boxed, 1))
 				after = count(t, vm, params[0].Ref())
 				results[0] = types.BoxI32(1)
-				return nil
+				return 1, nil, nil
 			})
 		fill := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
 			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
@@ -19602,7 +20174,7 @@ func TestInterpreter_Invoke(t *testing.T) {
 			text, err := i.Alloc(types.String("hi"))
 			require.NoError(t, err)
 
-			_, err = i.Invoke(context.Background(), types.BoxRef(fn), types.BoxI32(1), types.BoxRef(text))
+			_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxI32(1), types.BoxRef(text)}, make([]types.Boxed, 1))
 			require.ErrorIs(t, err, interp.ErrTypeMismatch)
 			_, err = i.Load(text)
 			require.ErrorIs(t, err, interp.ErrSegmentationFault)
@@ -19614,14 +20186,14 @@ func TestInterpreter_Invoke(t *testing.T) {
 			var refused error
 			var text int
 			host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
-				func(vm *interp.Interpreter, params, results []types.Boxed) error {
+				func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
 					var err error
 					if text, err = vm.Alloc(types.String("hi")); err != nil {
-						return err
+						return 0, nil, err
 					}
-					_, refused = vm.Invoke(vm.Context(), params[0], types.BoxRef(text))
+					_, _, refused = vm.Invoke(vm.Context(), params[0], []types.Boxed{types.BoxRef(text)}, make([]types.Boxed, 1))
 					results[0] = types.BoxI32(5)
-					return nil
+					return 1, nil, nil
 				})
 			i := interp.MustNew(program.New([]instr.Instruction{
 				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
@@ -19646,9 +20218,9 @@ func TestInterpreter_Invoke(t *testing.T) {
 			text, err := i.Alloc(types.String("hi"))
 			require.NoError(t, err)
 
-			_, err = i.Invoke(context.Background(), types.BoxRef(fn), types.BoxF64(1.5))
+			_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxF64(1.5)}, make([]types.Boxed, 1))
 			require.ErrorIs(t, err, interp.ErrTypeMismatch)
-			_, err = i.Invoke(context.Background(), types.BoxRef(fn), types.BoxRef(text))
+			_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxRef(text)}, make([]types.Boxed, 1))
 			require.ErrorIs(t, err, interp.ErrTypeMismatch)
 			_, err = i.Load(text)
 			require.ErrorIs(t, err, interp.ErrSegmentationFault)
@@ -19665,11 +20237,12 @@ func TestInterpreter_Invoke(t *testing.T) {
 			big, err := i.Alloc(types.I64(1 << 62))
 			require.NoError(t, err)
 
-			_, err = i.Invoke(context.Background(), types.BoxRef(fn), types.BoxRef(big))
+			_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxRef(big)}, make([]types.Boxed, 1))
 			require.ErrorIs(t, err, interp.ErrTypeMismatch)
 			_, err = i.Load(big)
 			require.ErrorIs(t, err, interp.ErrSegmentationFault)
-			returns, err := i.Invoke(context.Background(), types.BoxRef(fn), types.BoxedNull)
+			returns := make([]types.Boxed, 1)
+			_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxedNull}, returns)
 			require.NoError(t, err)
 			require.Equal(t, []types.Boxed{types.BoxedNull}, returns)
 		})
@@ -19682,9 +20255,15 @@ func TestInterpreter_Invoke(t *testing.T) {
 			big, err := i.Alloc(types.I64(1 << 62))
 			require.NoError(t, err)
 
-			returns, err := i.Invoke(context.Background(), types.BoxRef(fn), types.BoxRef(big))
+			returns := make([]types.Boxed, 1)
+			n, _, err := i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxRef(big)}, returns)
 			require.NoError(t, err)
-			require.Len(t, returns, 1)
+			require.Equal(t, 1, n)
+			require.Equal(t, types.KindRef, returns[0].Kind())
+			v, err := i.Load(returns[0].Ref())
+			require.NoError(t, err)
+			require.Equal(t, types.I64(1<<62), v)
+			require.NoError(t, i.Release(returns[0].Ref()))
 		})
 	})
 
@@ -19696,11 +20275,12 @@ func TestInterpreter_Invoke(t *testing.T) {
 		ok, err := i.Alloc(inc)
 		require.NoError(t, err)
 
-		_, got := i.Invoke(context.Background(), types.BoxRef(fn), types.BoxI32(0))
+		_, _, got := i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxI32(0)}, make([]types.Boxed, 1))
 		require.ErrorIs(t, got, interp.ErrDivideByZero)
 		require.Equal(t, 0, i.Len())
 
-		returns, err := i.Invoke(context.Background(), types.BoxRef(ok), types.BoxI32(1))
+		returns := make([]types.Boxed, 1)
+		_, _, err = i.Invoke(context.Background(), types.BoxRef(ok), []types.Boxed{types.BoxI32(1)}, returns)
 		require.NoError(t, err)
 		require.Equal(t, []types.Boxed{types.BoxI32(2)}, returns)
 
@@ -19725,9 +20305,10 @@ func TestInterpreter_Invoke(t *testing.T) {
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.THROW)).MustBuild())
 		require.NoError(t, err)
 
-		returns, err := i.Invoke(context.Background(), types.BoxRef(fn))
+		returns := make([]types.Boxed, 1)
+		_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), nil, returns)
 		require.ErrorIs(t, err, interp.ErrUncaughtException)
-		require.Nil(t, returns)
+		require.Equal(t, make([]types.Boxed, 1), returns)
 		require.Equal(t, 0, i.Len())
 	})
 
@@ -19740,7 +20321,8 @@ func TestInterpreter_Invoke(t *testing.T) {
 		fn, err := i.Alloc(inc)
 		require.NoError(t, err)
 
-		returns, err := i.Invoke(context.Background(), types.BoxRef(fn), types.BoxI32(41))
+		returns := make([]types.Boxed, 1)
+		_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxI32(41)}, returns)
 		require.NoError(t, err)
 		require.Equal(t, []types.Boxed{types.BoxI32(42)}, returns)
 	})
@@ -19758,7 +20340,7 @@ func TestInterpreter_Invoke(t *testing.T) {
 			if text, err = vm.Alloc(types.String("hi")); err != nil {
 				return err
 			}
-			_, err = vm.Invoke(context.Background(), types.BoxRef(fn), types.BoxRef(text))
+			_, _, err = vm.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxRef(text)}, make([]types.Boxed, 1))
 			return err
 		}
 		addr, err := vm.Alloc(closer)
@@ -19781,7 +20363,7 @@ func TestInterpreter_Invoke(t *testing.T) {
 		text, err := i.Alloc(types.String("hi"))
 		require.NoError(t, err)
 
-		_, err = i.Invoke(context.Background(), types.BoxRef(fn), types.BoxRef(text))
+		_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxRef(text)}, make([]types.Boxed, 1))
 		require.ErrorIs(t, err, interp.ErrStackOverflow)
 		require.Equal(t, 1, count(t, i, fn))
 		_, err = i.Load(text)
@@ -19799,19 +20381,19 @@ func TestInterpreter_Invoke(t *testing.T) {
 		defer root.Close()
 		addr, err := root.Alloc(spin)
 		require.NoError(t, err)
-		_, err = root.Invoke(canceled, types.BoxRef(addr))
+		_, _, err = root.Invoke(canceled, types.BoxRef(addr), nil, make([]types.Boxed, 1))
 		require.ErrorIs(t, err, context.Canceled)
 		require.Equal(t, 0, root.Len())
 
 		var nested error
 		var before, after int
 		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
-			func(vm *interp.Interpreter, params, results []types.Boxed) error {
+			func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
 				before = vm.Len()
-				_, nested = vm.Invoke(canceled, params[0])
+				_, _, nested = vm.Invoke(canceled, params[0], nil, make([]types.Boxed, 1))
 				after = vm.Len()
 				results[0] = types.BoxI32(1)
-				return nil
+				return 1, nil, nil
 			})
 		i := interp.MustNew(program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
@@ -19830,7 +20412,8 @@ func TestInterpreter_Invoke(t *testing.T) {
 		require.NoError(t, err)
 		params := []types.Boxed{types.BoxI32(1), types.BoxI32(99)}
 
-		returns, err := i.Invoke(context.Background(), types.BoxRef(addr), params[:1]...)
+		returns := make([]types.Boxed, 1)
+		_, _, err = i.Invoke(context.Background(), types.BoxRef(addr), params[:1], returns)
 		require.NoError(t, err)
 		require.Equal(t, []types.Boxed{types.BoxI32(2)}, returns)
 		require.Equal(t, types.BoxI32(99), params[1])
@@ -19840,13 +20423,14 @@ func TestInterpreter_Invoke(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		defer i.Close()
 		host, err := i.Alloc(interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-			func(_ *interp.Interpreter, params, results []types.Boxed) error {
+			func(_ *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
 				results[0] = types.BoxI32(params[0].I32() + 1)
-				return nil
+				return 1, nil, nil
 			}))
 		require.NoError(t, err)
 
-		returns, err := i.Invoke(context.Background(), types.BoxRef(host), types.BoxI32(41))
+		returns := make([]types.Boxed, 1)
+		_, _, err = i.Invoke(context.Background(), types.BoxRef(host), []types.Boxed{types.BoxI32(41)}, returns)
 		require.NoError(t, err)
 		require.Equal(t, []types.Boxed{types.BoxI32(42)}, returns)
 	})
@@ -19857,18 +20441,20 @@ func TestInterpreter_Invoke(t *testing.T) {
 		fn, err := i.Alloc(inc)
 		require.NoError(t, err)
 		host, err := i.Alloc(interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-			func(vm *interp.Interpreter, _, results []types.Boxed) error {
-				returns, err := vm.Invoke(vm.Context(), types.BoxRef(fn), types.BoxI32(41))
+			func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				returns := make([]types.Boxed, 1)
+				_, _, err = vm.Invoke(vm.Context(), types.BoxRef(fn), []types.Boxed{types.BoxI32(41)}, returns)
 				if err != nil {
-					return err
+					return 0, nil, err
 				}
 				results[0] = returns[0]
-				return nil
+				return 1, nil, nil
 			}))
 		require.NoError(t, err)
 
+		returns := make([]types.Boxed, 1)
 		//nolint:staticcheck // a nil context is the case under test
-		returns, err := i.Invoke(nil, types.BoxRef(host))
+		_, _, err = i.Invoke(nil, types.BoxRef(host), nil, returns)
 		require.NoError(t, err)
 		require.Equal(t, []types.Boxed{types.BoxI32(42)}, returns)
 	})
@@ -19877,13 +20463,14 @@ func TestInterpreter_Invoke(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		const n = 2000
 		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
-			func(vm *interp.Interpreter, params, results []types.Boxed) error {
-				returns, err := vm.Invoke(vm.Context(), params[0], types.BoxI32(1))
+			func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
+				returns := make([]types.Boxed, 1)
+				_, _, err := vm.Invoke(vm.Context(), params[0], []types.Boxed{types.BoxI32(1)}, returns)
 				if err != nil {
-					return err
+					return 0, nil, err
 				}
 				results[0] = returns[0]
-				return nil
+				return 1, nil, nil
 			})
 		b := instr.NewBuilder()
 		loop, done := b.Label(), b.Label()
@@ -20041,7 +20628,8 @@ func TestInterpreter_Resume(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, vm.Close()) })
 		fn, err := vm.Const(1)
 		require.NoError(t, err)
-		returns, err := vm.Invoke(context.Background(), fn)
+		returns := make([]types.Boxed, 1)
+		_, _, err = vm.Invoke(context.Background(), fn, nil, returns)
 		require.NoError(t, err)
 		return vm, returns[0], prog.Tags[0]
 	}
@@ -20050,15 +20638,17 @@ func TestInterpreter_Resume(t *testing.T) {
 		vm, cont, tag := start(t, echo)
 		base := liveOf(vm)
 
-		values, got, err := vm.Resume(context.Background(), cont)
+		values := make([]types.Boxed, 2)
+		n, got, err := vm.Resume(context.Background(), cont, nil, values)
 		require.NoError(t, err)
 		require.Same(t, tag, got)
-		require.Equal(t, []types.Boxed{types.BoxI32(5), cont}, values, "the taken handle comes back as the continuation")
+		require.Equal(t, []types.Boxed{types.BoxI32(5), cont}, values[:n], "the taken handle comes back as the continuation")
 
-		next, got, err := vm.Resume(context.Background(), values[1], types.BoxI32(41))
+		next := make([]types.Boxed, 2)
+		n, got, err = vm.Resume(context.Background(), values[1], []types.Boxed{types.BoxI32(41)}, next)
 		require.NoError(t, err)
 		require.Nil(t, got)
-		require.Equal(t, []types.Boxed{types.BoxI32(42)}, next)
+		require.Equal(t, []types.Boxed{types.BoxI32(42)}, next[:n])
 		require.Equal(t, base-1, liveOf(vm), "the finished continuation released the handle it took")
 	})
 
@@ -20079,7 +20669,7 @@ func TestInterpreter_Resume(t *testing.T) {
 		cont, err := vm.Peek(0)
 		require.NoError(t, err)
 
-		_, _, err = vm.Resume(context.Background(), cont)
+		_, _, err = vm.Resume(context.Background(), cont, nil, make([]types.Boxed, 2))
 		require.ErrorIs(t, err, interp.ErrContinuationConsumed)
 	})
 
@@ -20087,16 +20677,17 @@ func TestInterpreter_Resume(t *testing.T) {
 		vm, cont, _ := start(t, echo)
 		vm.Heap().Retain(cont)
 
-		values, _, err := vm.Resume(context.Background(), cont)
+		values := make([]types.Boxed, 2)
+		_, _, err := vm.Resume(context.Background(), cont, nil, values)
 		require.NoError(t, err)
 		require.NotEqual(t, cont, values[1], "a second handle re-arms the continuation elsewhere")
-		_, _, err = vm.Resume(context.Background(), cont)
+		_, _, err = vm.Resume(context.Background(), cont, nil, make([]types.Boxed, 2))
 		require.ErrorIs(t, err, interp.ErrContinuationConsumed)
 
 		vm.Heap().Retain(values[1])
-		_, _, err = vm.Resume(context.Background(), values[1], types.BoxI32(0))
+		_, _, err = vm.Resume(context.Background(), values[1], []types.Boxed{types.BoxI32(0)}, make([]types.Boxed, 2))
 		require.NoError(t, err)
-		_, _, err = vm.Resume(context.Background(), values[1], types.BoxI32(0))
+		_, _, err = vm.Resume(context.Background(), values[1], []types.Boxed{types.BoxI32(0)}, make([]types.Boxed, 2))
 		require.ErrorIs(t, err, interp.ErrContinuationConsumed, "the continuation returned")
 	})
 
@@ -20117,7 +20708,7 @@ func TestInterpreter_Resume(t *testing.T) {
 
 		// The global keeps the first handle, so the suspension needs a new one, and the heap has no slot for it.
 		vm.Heap().Retain(handle)
-		_, _, err = vm.Resume(context.Background(), handle)
+		_, _, err = vm.Resume(context.Background(), handle, nil, make([]types.Boxed, 2))
 		require.ErrorIs(t, err, interp.ErrHeapExhausted)
 		var rerr *interp.RuntimeError
 		require.ErrorAs(t, err, &rerr)
@@ -20135,15 +20726,95 @@ func TestInterpreter_Resume(t *testing.T) {
 		gen := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32()).Append(code...).MustBuild()
 		vm, cont, _ := start(t, gen)
 
-		values, _, err := vm.Resume(context.Background(), cont)
+		values := make([]types.Boxed, 2)
+		_, _, err = vm.Resume(context.Background(), cont, nil, values)
 		require.NoError(t, err)
 		heap := vm.HeapLen()
 		for step := 1; step <= 100; step++ {
-			values, _, err = vm.Resume(context.Background(), values[1], types.BoxI32(1))
+			n, _, err := vm.Resume(context.Background(), values[1], []types.Boxed{types.BoxI32(1)}, values)
 			require.NoError(t, err)
-			require.Equal(t, []types.Boxed{types.BoxI32(int32(step)), cont}, values)
+			require.Equal(t, []types.Boxed{types.BoxI32(int32(step)), cont}, values[:n])
 		}
 		require.Equal(t, heap, vm.HeapLen())
+	})
+
+	t.Run("resumes into the caller's buffer without allocating", func(t *testing.T) {
+		b := instr.NewBuilder()
+		loop := b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		gen := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32()).Append(code...).MustBuild()
+		vm, cont, _ := start(t, gen)
+		values := make([]types.Boxed, 2)
+		_, _, err = vm.Resume(context.Background(), cont, nil, values)
+		require.NoError(t, err)
+		params := []types.Boxed{types.BoxI32(1)}
+
+		allocs := testing.AllocsPerRun(100, func() {
+			_, _, err = vm.Resume(context.Background(), values[1], params, values)
+		})
+		require.NoError(t, err)
+		require.Zero(t, allocs)
+	})
+
+	t.Run("refuses a continuation whose returns do not fit the results and leaves it with the caller", func(t *testing.T) {
+		vm, cont, _ := start(t, echo)
+		wide, err := vm.Alloc(types.I64(1 << 60))
+		require.NoError(t, err)
+		base := liveOf(vm)
+
+		_, _, err = vm.Resume(context.Background(), cont, nil, nil)
+		require.ErrorIs(t, err, interp.ErrStackOverflow)
+		count, err := vm.RefCount(cont.Ref())
+		require.NoError(t, err)
+		require.Equal(t, 1, count, "the refused resume took nothing")
+		results := make([]types.Boxed, 2)
+		n, tag, err := vm.Resume(context.Background(), cont, nil, results)
+		require.NoError(t, err, "the refused resume left it fresh")
+		require.Equal(t, 2, n)
+		require.NotNil(t, tag)
+
+		_, _, err = vm.Resume(context.Background(), results[1], []types.Boxed{types.BoxRef(wide)}, results[:0])
+		require.ErrorIs(t, err, interp.ErrStackOverflow)
+		require.Equal(t, base-1, liveOf(vm), "the params are released as Invoke's are")
+		n, tag, err = vm.Resume(context.Background(), results[1], []types.Boxed{types.BoxI32(41)}, results)
+		require.NoError(t, err, "the refused resume kept the suspended continuation")
+		require.Nil(t, tag)
+		require.Equal(t, []types.Boxed{types.BoxI32(42)}, results[:n])
+	})
+
+	t.Run("raises a suspension that does not fit the results at the suspend and releases its values", func(t *testing.T) {
+		vm, cont, _ := start(t, echo)
+		base := liveOf(vm)
+		vm.Heap().Retain(cont)
+		fn, err := vm.Const(0)
+		require.NoError(t, err)
+
+		_, _, err = vm.Resume(context.Background(), cont, nil, make([]types.Boxed, 1))
+		require.ErrorIs(t, err, interp.ErrStackOverflow)
+		var rerr *interp.RuntimeError
+		require.ErrorAs(t, err, &rerr)
+		require.Equal(t, fn.Ref(), rerr.Frames[0].Func, "the suspend raised it")
+		_, _, err = vm.Resume(context.Background(), cont, nil, make([]types.Boxed, 2))
+		require.ErrorIs(t, err, interp.ErrContinuationConsumed)
+		require.Equal(t, base-1, liveOf(vm), "the unwound continuation released the handle it took")
+	})
+
+	t.Run("lets the body catch a suspension that does not fit the results", func(t *testing.T) {
+		b := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
+		begin, end, catch := b.Label(), b.Label(), b.Label()
+		b.Bind(begin).Emit(instr.I32_CONST, 5).Emit(instr.SUSPEND, 0)
+		b.Bind(end).Emit(instr.RETURN)
+		b.Bind(catch).Emit(instr.DROP).Emit(instr.I32_CONST, 9).Emit(instr.RETURN)
+		b.Try(begin, end, catch, 0)
+		vm, cont, _ := start(t, b.MustBuild())
+
+		results := make([]types.Boxed, 1)
+		n, tag, err := vm.Resume(context.Background(), cont, nil, results)
+		require.NoError(t, err)
+		require.Nil(t, tag)
+		require.Equal(t, []types.Boxed{types.BoxI32(9)}, results[:n])
 	})
 
 	t.Run("rejects an operand that is not a live continuation and releases the arguments", func(t *testing.T) {
@@ -20152,19 +20823,28 @@ func TestInterpreter_Resume(t *testing.T) {
 		wide, err := vm.Alloc(types.I64(1 << 60))
 		require.NoError(t, err)
 
-		_, _, err = vm.Resume(context.Background(), types.BoxI32(1), types.BoxRef(wide))
+		_, _, err = vm.Resume(context.Background(), types.BoxI32(1), []types.Boxed{types.BoxRef(wide)}, make([]types.Boxed, 2))
 		require.ErrorIs(t, err, interp.ErrTypeMismatch)
-		_, _, err = vm.Resume(context.Background(), types.BoxRef(wide))
+		_, _, err = vm.Resume(context.Background(), types.BoxRef(wide), nil, make([]types.Boxed, 2))
 		require.ErrorIs(t, err, interp.ErrTypeMismatch, "the cell is not a continuation")
 		require.Equal(t, base, liveOf(vm))
 
+		blank, err := vm.Alloc(&interp.Continuation{})
+		require.NoError(t, err)
+		wide, err = vm.Alloc(types.I64(1 << 60))
+		require.NoError(t, err)
+		_, _, err = vm.Resume(context.Background(), types.BoxRef(blank), []types.Boxed{types.BoxRef(wide)}, make([]types.Boxed, 2))
+		require.ErrorIs(t, err, interp.ErrTypeMismatch, "a continuation without a type")
+		require.NoError(t, vm.Release(blank))
+		require.Equal(t, base, liveOf(vm))
+
 		vm.Heap().Retain(cont)
-		_, _, err = vm.Resume(context.Background(), cont, types.BoxI32(1))
+		_, _, err = vm.Resume(context.Background(), cont, []types.Boxed{types.BoxI32(1)}, make([]types.Boxed, 2))
 		require.ErrorIs(t, err, interp.ErrTypeMismatch, "a fresh echo takes no arguments")
 		count, err := vm.RefCount(cont.Ref())
 		require.NoError(t, err)
 		require.Equal(t, 1, count, "the refused resume released the handle it took")
-		_, _, err = vm.Resume(context.Background(), cont)
+		_, _, err = vm.Resume(context.Background(), cont, nil, make([]types.Boxed, 2))
 		require.NoError(t, err, "the refused resume left it fresh")
 	})
 
@@ -20173,30 +20853,31 @@ func TestInterpreter_Resume(t *testing.T) {
 		base := liveOf(vm)
 		vm.Heap().Retain(cont)
 
-		_, _, err := vm.Resume(context.Background(), cont)
+		_, _, err := vm.Resume(context.Background(), cont, nil, make([]types.Boxed, 2))
 		require.ErrorIs(t, err, interp.ErrUncaughtException)
-		_, _, err = vm.Resume(context.Background(), cont)
+		_, _, err = vm.Resume(context.Background(), cont, nil, make([]types.Boxed, 2))
 		require.ErrorIs(t, err, interp.ErrContinuationConsumed)
 		require.Equal(t, base-1, liveOf(vm))
 	})
 
 	t.Run("resumes a continuation nested inside a host function", func(t *testing.T) {
 		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{contType}, Returns: []types.Type{types.TypeI32()}},
-			func(vm *interp.Interpreter, params, results []types.Boxed) error {
+			func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
 				vm.Heap().Retain(params[0])
-				first, _, err := vm.Resume(vm.Context(), params[0])
-				if err != nil {
-					return err
+				first := make([]types.Boxed, 2)
+				if _, _, err := vm.Resume(vm.Context(), params[0], nil, first); err != nil {
+					return 0, nil, err
 				}
-				last, tag, err := vm.Resume(vm.Context(), first[1], types.BoxI32(41))
+				last := make([]types.Boxed, 2)
+				_, tag, err := vm.Resume(vm.Context(), first[1], []types.Boxed{types.BoxI32(41)}, last)
 				if err != nil {
-					return err
+					return 0, nil, err
 				}
 				if tag != nil {
-					return interp.ErrTypeMismatch
+					return 0, nil, interp.ErrTypeMismatch
 				}
 				results[0] = types.BoxI32(first[0].I32() + last[0].I32())
-				return nil
+				return 1, nil, nil
 			})
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL),
@@ -20212,18 +20893,23 @@ func TestInterpreter_Resume(t *testing.T) {
 		require.Equal(t, base, liveOf(vm))
 	})
 
-	t.Run("pins the host call: a suspend inside Invoke has no prompt to reach", func(t *testing.T) {
+	t.Run("pins the host call: a suspend inside Invoke reaches the Invoke's prompt", func(t *testing.T) {
 		pinned := types.NewFunctionBuilder(&types.FunctionType{}).Append(
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.DROP), instr.MustNew(instr.RETURN)).MustBuild()
-		var invoked error
+		var got *types.Tag
 		host := interp.NewHostFunction(&types.FunctionType{},
-			func(vm *interp.Interpreter, _, _ []types.Boxed) error {
+			func(vm *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
 				fn, err := vm.Const(0)
 				if err != nil {
-					return err
+					return 0, nil, err
 				}
-				_, invoked = vm.Invoke(vm.Context(), fn)
-				return invoked
+				values := make([]types.Boxed, 2)
+				n, tag, err := vm.Invoke(vm.Context(), fn, nil, values)
+				got = tag
+				for _, value := range values[:n] {
+					vm.Heap().Release(value)
+				}
+				return 0, nil, err
 			})
 		b := instr.NewBuilder()
 		handled, done := b.Label(), b.Label()
@@ -20236,9 +20922,11 @@ func TestInterpreter_Resume(t *testing.T) {
 		prog := program.New(code, program.WithTags(yield), program.WithConstants(pinned, body, host))
 		vm := interp.MustNew(prog, interp.WithThreshold(-1))
 		defer vm.Close()
+		live := liveOf(vm)
 
-		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrUnhandledTag)
-		require.ErrorIs(t, invoked, interp.ErrUnhandledTag)
+		require.NoError(t, vm.Run(context.Background()), "the guest's clause never runs")
+		require.Same(t, prog.Tags[0], got)
+		require.Equal(t, live, liveOf(vm), "the host released the continuation it took")
 	})
 
 	t.Run("takes the tag of a host continuation body at the root", func(t *testing.T) {
@@ -20246,25 +20934,512 @@ func TestInterpreter_Resume(t *testing.T) {
 		answer := &types.Tag{Name: "answer", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
 		step := 0
 		body := interp.NewContinuation(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-			func(_ *interp.Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+			func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 				step++
 				if step == 1 {
-					return append(results, types.BoxI32(9)), answer, nil
+					results[0] = types.BoxI32(9)
+					return 1, answer, nil
 				}
-				return append(results, types.BoxI32(10)), nil, nil
+				results[0] = types.BoxI32(10)
+				return 1, nil, nil
 			})
 		addr, err := vm.Alloc(body)
 		require.NoError(t, err)
 
-		values, tag, err := vm.Resume(context.Background(), types.BoxRef(addr))
+		values := make([]types.Boxed, 2)
+		n, tag, err := vm.Resume(context.Background(), types.BoxRef(addr), nil, values)
 		require.NoError(t, err)
 		require.Same(t, answer, tag)
-		require.Equal(t, []types.Boxed{types.BoxI32(9), types.BoxRef(addr)}, values)
-		values, tag, err = vm.Resume(context.Background(), values[1])
+		require.Equal(t, []types.Boxed{types.BoxI32(9), types.BoxRef(addr)}, values[:n])
+		n, tag, err = vm.Resume(context.Background(), values[1], nil, values)
 		require.NoError(t, err)
 		require.Nil(t, tag)
-		require.Equal(t, []types.Boxed{types.BoxI32(10)}, values)
+		require.Equal(t, []types.Boxed{types.BoxI32(10)}, values[:n])
 		require.False(t, vm.Heap().Alive(addr), "the finished body released the handle it took")
+	})
+
+	t.Run("starts a body only Resume runs in its native code, which suspends to the root natively", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// The module leaves handles fresh continuations on the stack, so
+		// every native entry while the host resumes them is a body's start.
+		const handles = 16
+		var code []instr.Instruction
+		for range handles {
+			code = append(code, instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW))
+		}
+		prog := program.New(code, program.WithTags(yield), program.WithConstants(echo))
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		metric := func(name string, labels ...prof.Label) float64 {
+			vm.Flush()
+			v, _ := profiler.Metric(name, labels...)
+			return v
+		}
+		deopt := prof.Label{Key: "kind", Value: "deopt"}
+		// run resumes each continuation the module made through its suspend
+		// and its return, and reports the native entries and deopts they took
+		// and the heap's live values left.
+		run := func() (float64, float64, int) {
+			vm.Reset()
+			require.NoError(t, vm.Run(context.Background()))
+			deopts := metric("vm_jit_exits_total", deopt)
+			entries := nativeEntries(profiler)
+			values := make([]types.Boxed, 2)
+			for range handles {
+				cont, err := vm.PopBoxed()
+				require.NoError(t, err)
+				n, tag, err := vm.Resume(context.Background(), cont, nil, values)
+				require.NoError(t, err)
+				require.Same(t, prog.Tags[0], tag)
+				require.Equal(t, 2, n)
+				require.Equal(t, types.BoxI32(5), values[0])
+				n, tag, err = vm.Resume(context.Background(), values[1], []types.Boxed{types.BoxI32(41)}, values)
+				require.NoError(t, err)
+				require.Nil(t, tag)
+				require.Equal(t, []types.Boxed{types.BoxI32(42)}, values[:n])
+			}
+			deopts = metric("vm_jit_exits_total", deopt) - deopts
+			return nativeEntries(profiler) - entries, deopts, liveOf(vm)
+		}
+		_, _, live := run()
+		// Each start, and each restore past it, enters the body's native
+		// code, and the body suspends natively, not through a SUSPEND
+		// fallback.
+		streak(t, 3, func() bool {
+			entered, deopts, after := run()
+			require.Equal(t, live, after)
+			return entered == 2*handles && deopts == 0
+		})
+	})
+
+	t.Run("restores a suspended body in its native code, which suspends to the root natively again under a new tag without Go and allocating nothing", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// gen suspends its running sum under yield and twin in turn and adds
+		// what it is resumed with: each suspension finds the image holding the
+		// other tag, which native code records itself.
+		twin := &types.Tag{Name: "twin", Type: yield.Type}
+		gen := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32())
+		loop := gen.Label()
+		gen.Bind(loop)
+		for tag := range uint64(2) {
+			gen.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, tag).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		}
+		gen.Br(loop)
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW)},
+			program.WithTags(yield, twin), program.WithConstants(gen.MustBuild()))
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		metric := func(name string, labels ...prof.Label) float64 {
+			vm.Flush()
+			v, _ := profiler.Metric(name, labels...)
+			return v
+		}
+		require.NoError(t, vm.Run(context.Background()))
+		cont, err := vm.PopBoxed()
+		require.NoError(t, err)
+		values, sum, args := make([]types.Boxed, 2), int32(0), []types.Boxed(nil)
+		// step resumes the generator once, delivering 3 past its first
+		// suspension, and reports the native entries, deopts, and Go
+		// preparations of the image (ExitSuspend) it took.
+		step := func() (float64, float64, float64) {
+			deopts := metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "deopt"})
+			prepares := metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "suspend"})
+			entries := nativeEntries(profiler)
+			n, tag, err := vm.Resume(context.Background(), cont, args, values)
+			require.NoError(t, err)
+			require.Same(t, prog.Tags[sum/3%2], tag)
+			require.Equal(t, []types.Boxed{types.BoxI32(sum), values[1]}, values[:n])
+			cont, args = values[1], []types.Boxed{types.BoxI32(3)}
+			sum += 3
+			deopts = metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "deopt"}) - deopts
+			prepares = metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "suspend"}) - prepares
+			return nativeEntries(profiler) - entries, deopts, prepares
+		}
+		// Each resume rewinds the image into the body's native code, the
+		// body suspends natively, not through a SUSPEND fallback, and native
+		// code records the new tag without Go.
+		streak(t, 64, func() bool {
+			entered, deopts, prepares := step()
+			return entered == 1 && deopts == 0 && prepares == 0
+		})
+		// A step allocates nothing. AllocsPerRun counts every goroutine, so a
+		// background compile only adds: the least of three runs is the step's
+		// own cost.
+		three := []types.Boxed{types.BoxI32(3)}
+		resume := func() float64 {
+			return testing.AllocsPerRun(100, func() {
+				n, _, err := vm.Resume(context.Background(), cont, three, values)
+				require.NoError(t, err)
+				require.Equal(t, 2, n)
+				cont = values[1]
+			})
+		}
+		require.Zero(t, min(resume(), resume(), resume()))
+	})
+
+	t.Run("decides a native RESUME's rewind of each image as the Go entry's restore does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		ping := &types.Tag{Name: "ping", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		other := &types.Tag{Name: "other", Type: &types.FunctionType{}}
+		typ := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+		void := &types.FunctionType{}
+		build := func(typ *types.FunctionType, emit func(b *instr.Builder)) *types.Function {
+			b := instr.NewBuilder()
+			emit(b)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			return &types.Function{Typ: typ, Code: instr.Marshal(code)}
+		}
+		// Each body suspends ping, its value the step's, forever; constant 0
+		// is the body a continuation starts. A decision is all for every
+		// steady resume rewound natively, some for at least one declined and
+		// one rewound, and none for every one declined.
+		tests := []struct {
+			name   string
+			bodies []*types.Function
+			// host is the Go entry's decision, site the native RESUME's.
+			host, site string
+		}{
+			{
+				name: "a root frame",
+				bodies: []*types.Function{build(typ, func(b *instr.Builder) {
+					loop := b.Label()
+					b.Bind(loop).Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Br(loop)
+				})},
+				host: "all", site: "all",
+			},
+			{
+				name: "a callee frame above the root",
+				bodies: []*types.Function{
+					build(typ, func(b *instr.Builder) {
+						loop := b.Label()
+						b.Bind(loop).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Br(loop)
+					}),
+					build(void, func(b *instr.Builder) {
+						b.Emit(instr.I32_CONST, 2).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
+					}),
+				},
+				host: "all", site: "all",
+			},
+			{
+				name: "an inner prompt whose body suspends past it",
+				bodies: []*types.Function{
+					// f resumes its own inner body each time it suspends
+					// other to f's prompt, so a rewind that left the inner
+					// prompt another handle resumes the wrong body.
+					build(typ, func(b *instr.Builder) {
+						start, resume, handled := b.Label(), b.Label(), b.Label()
+						b.Bind(start).Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW)
+						b.Bind(resume).Resume([]uint64{1}, handled).Emit(instr.DROP).Br(start)
+						b.Bind(handled).Br(resume)
+					}),
+					func() *types.Function {
+						// The inner body counts its suspensions, pinging
+						// past f's prompt but every third, which f takes.
+						f := build(typ, func(b *instr.Builder) {
+							loop, other := b.Label(), b.Label()
+							b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+							b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.I32_REM_S).Emit(instr.I32_EQZ).BrIf(other)
+							b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Br(loop)
+							b.Bind(other).Emit(instr.SUSPEND, 1).Br(loop)
+						})
+						f.Locals = []types.Type{types.TypeI32()}
+						return f
+					}(),
+				},
+				host: "all", site: "all",
+			},
+			{
+				name: "a frame suspended at more offsets than have rewind entries",
+				bodies: []*types.Function{build(typ, func(b *instr.Builder) {
+					loop := b.Label()
+					b.Bind(loop)
+					for k := range jit.Rewinds + 2 {
+						b.Emit(instr.I32_CONST, uint64(k)).Emit(instr.SUSPEND, 0)
+					}
+					b.Br(loop)
+				})},
+				host: "some", site: "some",
+			},
+			{
+				name: "a root that tail-calls itself",
+				bodies: []*types.Function{build(typ, func(b *instr.Builder) {
+					loop := b.Label()
+					b.Bind(loop).Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 0).BrIf(loop)
+					b.Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL)
+				})},
+				host: "all", site: "all",
+			},
+			{
+				name: "a root that tail-calls away and back",
+				bodies: []*types.Function{
+					build(typ, func(b *instr.Builder) {
+						loop := b.Label()
+						b.Bind(loop).Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 0).BrIf(loop)
+						b.Emit(instr.CONST_GET, 1).Emit(instr.RETURN_CALL)
+					}),
+					build(typ, func(b *instr.Builder) {
+						loop := b.Label()
+						b.Bind(loop).Emit(instr.I32_CONST, 2).Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 0).BrIf(loop)
+						b.Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL)
+					}),
+				},
+				// Neither body publishes code of its own, and the RESUME
+				// starts f only through it: each image is served.
+				host: "none", site: "none",
+			},
+		}
+		const steps = 200
+		decision := func(rewound, declined int) string {
+			switch {
+			case declined == 0:
+				return "all"
+			case rewound == 0:
+				return "none"
+			default:
+				return "some"
+			}
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				constants := make([]types.Value, 0, len(tt.bodies)+1)
+				for _, body := range tt.bodies {
+					constants = append(constants, body)
+				}
+				// steady runs run until the compiles and what it reports hold
+				// for several runs in a row, so no compile lands past it, and,
+				// when want is set, until what it reports is want: a slow build
+				// may not have compiled anything for the first runs.
+				steady := func(profiler *prof.Profiler, want string, run func() string) string {
+					var last string
+					defer func() {
+						if t.Failed() {
+							t.Logf("last decision %q, want %q", last, want)
+						}
+					}()
+					var compiled float64
+					streak(t, 8, func() bool {
+						got := run()
+						var now float64
+						for _, tier := range []string{"baseline", "optimized"} {
+							v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: tier}, prof.Label{Key: "outcome", Value: "ok"})
+							now += v
+						}
+						same := got == last && now == compiled && (want == "" || got == want)
+						last, compiled = got, now
+						return same
+					})
+					return last
+				}
+				// host resumes two bodies steps times from the host root, the
+				// first twice for each time the second, so a resume of one
+				// may find the other's leftovers in the native context, and
+				// reports the sum of the values they suspended
+				// with and the Go entry's decision over the resumes past each
+				// one's first; the heap's live values must hold.
+				host := func(want string, opts ...interp.Option) (int32, string) {
+					prog := program.New([]instr.Instruction{
+						instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW),
+						instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW),
+					}, program.WithTags(ping, other), program.WithConstants(constants...))
+					profiler := prof.New()
+					vm := interp.MustNew(prog, append(opts, interp.WithProfiler(profiler))...)
+					defer vm.Close()
+					var sum int32
+					live := liveOf(vm)
+					got := steady(profiler, want, func() string {
+						vm.Reset()
+						require.Equal(t, live, liveOf(vm))
+						require.NoError(t, vm.Run(context.Background()))
+						conts := make([]types.Boxed, 2)
+						for k := len(conts) - 1; k >= 0; k-- {
+							var err error
+							conts[k], err = vm.PopBoxed()
+							require.NoError(t, err)
+						}
+						values := make([]types.Boxed, 2)
+						sum = 0
+						var rewound, declined int
+						for step := range steps {
+							k := step % 3 / 2
+							vm.Flush()
+							entries := nativeEntries(profiler)
+							n, tag, err := vm.Resume(context.Background(), conts[k], nil, values)
+							require.NoError(t, err)
+							require.Same(t, ping, tag)
+							require.Equal(t, 2, n)
+							sum += values[0].I32()
+							conts[k] = values[1]
+							vm.Flush()
+							switch {
+							case step < 3:
+							case nativeEntries(profiler) > entries:
+								rewound++
+							default:
+								declined++
+							}
+						}
+						return decision(rewound, declined)
+					})
+					return sum, got
+				}
+				// site runs a driver whose RESUME takes the handle back
+				// through its clause steps times, and reports the sum and
+				// the decision of its native code's RESUMEs: threaded for a
+				// run that never entered it, deopt for one that left it.
+				site := func(want string, opts ...interp.Option) (int32, string) {
+					b := instr.NewBuilder()
+					next, pinged, done := b.Label(), b.Label(), b.Label()
+					b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
+					b.Bind(next).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, steps).Emit(instr.I32_GE_S).BrIf(done)
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+					b.Resume([]uint64{0}, pinged).Br(done)
+					b.Bind(pinged).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(next)
+					b.Bind(done).Emit(instr.DROP).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+					code, err := b.Assemble()
+					require.NoError(t, err)
+					driver := &types.Function{Typ: typ, Locals: []types.Type{types.TypeI32(), types.TypeI32()}, Code: instr.Marshal(code)}
+					prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, uint64(len(constants))), instr.MustNew(instr.CALL)},
+						program.WithTags(ping, other), program.WithConstants(append(slices.Clone(constants), driver)...))
+					profiler := prof.New()
+					vm := interp.MustNew(prog, append(opts, interp.WithProfiler(profiler))...)
+					defer vm.Close()
+					var sum int32
+					got := steady(profiler, want, func() string {
+						vm.Flush()
+						entries, before := nativeEntries(profiler), exitsOf(profiler)
+						require.NoError(t, vm.Run(context.Background()))
+						got, err := vm.Pop()
+						require.NoError(t, err)
+						sum = int32(got.(types.I32))
+						vm.Reset()
+						vm.Flush()
+						after := exitsOf(profiler)
+						switch {
+						case nativeEntries(profiler) == entries:
+							return "threaded"
+						case after["deopt"] != before["deopt"]:
+							return "deopt"
+						}
+						// The driver, entered natively, starts the body at its
+						// first RESUME and rewinds an image at each other one,
+						// or serves it.
+						declined := int(after["resume"] - before["resume"])
+						return decision(max(steps-1-declined, 0), declined)
+					})
+					return sum, got
+				}
+
+				want, _ := host("", interp.WithThreshold(-1))
+				got, decided := host(tt.host, interp.WithThreshold(1))
+				require.Equal(t, want, got)
+				require.Equal(t, tt.host, decided, "the Go entry")
+
+				want, _ = site("", interp.WithThreshold(-1))
+				got, decided = site(tt.site, interp.WithThreshold(1))
+				require.Equal(t, want, got)
+				require.Equal(t, tt.site, decided, "the native RESUME")
+			})
+		}
+	})
+
+	t.Run("stages each image's own inner handle when the Go entry rewinds two images in turn", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// Outer bodies f1, f2 each run their own inner body g1, g2 under an
+		// inner prompt whose clause takes other. g counts and alternates
+		// other, which f's clause resumes, and ping, which passes f's prompt
+		// to the host, so every Go entry into an image [f, g] first suspends
+		// other natively to the inner prompt it staged. g1 pings its count,
+		// g2 1000 plus it: a handle staged from the wrong image resumes the
+		// other g.
+		i32 := types.TypeI32()
+		ping := &types.Tag{Name: "ping", Type: &types.FunctionType{Params: []types.Type{i32}}}
+		other := &types.Tag{Name: "other", Type: &types.FunctionType{}}
+		typ := &types.FunctionType{Returns: []types.Type{i32}}
+		build := func(emit func(b *instr.Builder), locals ...types.Type) *types.Function {
+			b := instr.NewBuilder()
+			emit(b)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			return &types.Function{Typ: typ, Code: instr.Marshal(code), Locals: locals}
+		}
+		outer := func(g uint64) *types.Function {
+			return build(func(b *instr.Builder) {
+				start, resume, handled := b.Label(), b.Label(), b.Label()
+				b.Bind(start).Emit(instr.CONST_GET, g).Emit(instr.CONT_NEW)
+				b.Bind(resume).Resume([]uint64{1}, handled).Emit(instr.DROP).Br(start)
+				b.Bind(handled).Br(resume)
+			})
+		}
+		inner := func(offset uint64) *types.Function {
+			return build(func(b *instr.Builder) {
+				loop, pinging := b.Label(), b.Label()
+				b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_REM_S).Emit(instr.I32_EQZ).BrIf(pinging)
+				b.Emit(instr.SUSPEND, 1).Br(loop)
+				b.Bind(pinging).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, offset).Emit(instr.I32_ADD).Emit(instr.SUSPEND, 0).Br(loop)
+			}, i32)
+		}
+		// constants: 0 f1, 1 f2, 2 g1, 3 g2
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW),
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONT_NEW),
+		}, program.WithTags(ping, other), program.WithConstants(outer(2), outer(3), inner(0), inner(1000)))
+
+		// run resumes f1 and f2 in turn and hashes what they ping.
+		const steps = 200
+		run := func(vm *interp.Interpreter) int32 {
+			vm.Reset()
+			require.NoError(t, vm.Run(context.Background()))
+			conts := make([]types.Boxed, 2)
+			for k := len(conts) - 1; k >= 0; k-- {
+				var err error
+				conts[k], err = vm.PopBoxed()
+				require.NoError(t, err)
+			}
+			values := make([]types.Boxed, 2)
+			var sum int32
+			for step := range steps {
+				k := step % 2
+				n, tag, err := vm.Resume(context.Background(), conts[k], nil, values)
+				require.NoError(t, err)
+				require.Same(t, ping, tag)
+				require.Equal(t, 2, n)
+				sum = sum*31 + values[0].I32()
+				conts[k] = values[1]
+			}
+			vm.Reset()
+			vm.Flush()
+			return sum
+		}
+		ref := interp.MustNew(prog, interp.WithThreshold(-1))
+		want := run(ref)
+		ref.Close()
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		run(vm)
+		_, counts := heapOf(vm)
+		runs := 0
+		poll(t, func() bool {
+			require.Equal(t, want, run(vm), "run %d", runs)
+			_, now := heapOf(vm)
+			require.Equal(t, counts, now[:len(counts)], "run %d", runs)
+			runs++
+			return runs >= 20 && nativeEntries(profiler) >= 2000
+		})
+		// The Go entry rewinds natively with no deopt, and the inner body
+		// suspends other natively to the staged handle: a staged handle
+		// native code cannot use deopts or exits at each suspension.
+		streak(t, 3, func() bool {
+			entries, before := nativeEntries(profiler), exitsOf(profiler)
+			require.Equal(t, want, run(vm))
+			after := exitsOf(profiler)
+			return nativeEntries(profiler) > entries && after["deopt"] == before["deopt"] && after["suspend"]-before["suspend"] < steps/4
+		})
 	})
 }
 
@@ -20311,11 +21486,13 @@ func TestInterpreter_Throw(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, vm.Close()) })
 		fn, err := vm.Const(1)
 		require.NoError(t, err)
-		returns, err := vm.Invoke(context.Background(), fn)
+		returns := make([]types.Boxed, 1)
+		_, _, err = vm.Invoke(context.Background(), fn, nil, returns)
 		require.NoError(t, err)
 		cont := returns[0]
 		if run {
-			values, _, err := vm.Resume(context.Background(), cont)
+			values := make([]types.Boxed, 2)
+			_, _, err := vm.Resume(context.Background(), cont, nil, values)
 			require.NoError(t, err)
 			cont = values[1]
 		}
@@ -20334,16 +21511,48 @@ func TestInterpreter_Throw(t *testing.T) {
 		return value.I32()
 	}
 
+	t.Run("throws at a fresh continuation or a host function's suspension without a buffer", func(t *testing.T) {
+		vm, cont := start(t, finally, false)
+		base := liveOf(vm)
+		_, _, err := vm.Throw(context.Background(), cont, exception(t, vm), nil)
+		require.Equal(t, code, interp.ErrorCode(err), "a fresh continuation ends without running")
+		require.Equal(t, base-1, liveOf(vm))
+
+		// ask suspends with a reference the throw's resumer must release.
+		ask := &types.Tag{Name: "ask", Type: &types.FunctionType{Params: []types.Type{types.TypeString()}, Returns: []types.Type{i32}}}
+		asking := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{i32}},
+			func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				addr, err := vm.Alloc(types.String("owned"))
+				if err != nil {
+					return 0, nil, err
+				}
+				results[0] = types.BoxRef(addr)
+				return 1, ask, nil
+			})
+		addr, err := vm.Alloc(asking)
+		require.NoError(t, err)
+		base = liveOf(vm)
+		results := make([]types.Boxed, 2)
+		n, tag, err := vm.Invoke(context.Background(), types.BoxRef(addr), nil, results)
+		require.NoError(t, err)
+		require.Same(t, ask, tag)
+		require.Equal(t, 2, n)
+		vm.Heap().Release(results[0])
+		_, _, err = vm.Throw(context.Background(), results[1], exception(t, vm), nil)
+		require.Equal(t, code, interp.ErrorCode(err), "the suspended host call raises at its resumer")
+		require.Equal(t, base, liveOf(vm))
+	})
+
 	t.Run("raises at the suspension, runs its finally, and consumes the continuation", func(t *testing.T) {
 		vm, cont := start(t, finally, true)
 		vm.Heap().Retain(cont)
 		exc := exception(t, vm)
 		base := liveOf(vm)
 
-		_, _, err := vm.Throw(context.Background(), cont, exc)
+		_, _, err := vm.Throw(context.Background(), cont, exc, make([]types.Boxed, 2))
 		require.NoError(t, err, "the handler returns normally")
 		require.Equal(t, int32(1), global(t, vm))
-		_, _, err = vm.Resume(context.Background(), cont)
+		_, _, err = vm.Resume(context.Background(), cont, nil, make([]types.Boxed, 2))
 		require.ErrorIs(t, err, interp.ErrContinuationConsumed)
 		require.Equal(t, base-2, liveOf(vm), "the exception and the finished continuation are released")
 	})
@@ -20352,11 +21561,12 @@ func TestInterpreter_Throw(t *testing.T) {
 		vm, cont := start(t, catcher, true)
 		exc := exception(t, vm)
 
-		values, tag, err := vm.Throw(context.Background(), cont, exc)
+		values := make([]types.Boxed, 2)
+		n, tag, err := vm.Throw(context.Background(), cont, exc, values)
 		require.NoError(t, err)
 		require.Same(t, yield, tag)
 		require.Equal(t, int32(9), values[0].I32())
-		require.Len(t, values, 2)
+		require.Equal(t, 2, n)
 	})
 
 	t.Run("returns the exception that escapes the body", func(t *testing.T) {
@@ -20364,7 +21574,7 @@ func TestInterpreter_Throw(t *testing.T) {
 		exc := exception(t, vm)
 		base := liveOf(vm)
 
-		_, _, err := vm.Throw(context.Background(), cont, exc)
+		_, _, err := vm.Throw(context.Background(), cont, exc, make([]types.Boxed, 2))
 		require.Equal(t, code, interp.ErrorCode(err))
 		require.Equal(t, base-2, liveOf(vm), "the exception and the continuation are released")
 	})
@@ -20373,7 +21583,7 @@ func TestInterpreter_Throw(t *testing.T) {
 		vm, cont := start(t, marker, false)
 		exc := exception(t, vm)
 
-		_, _, err := vm.Throw(context.Background(), cont, exc)
+		_, _, err := vm.Throw(context.Background(), cont, exc, make([]types.Boxed, 2))
 		require.Equal(t, code, interp.ErrorCode(err))
 		require.Zero(t, global(t, vm))
 	})
@@ -20382,17 +21592,19 @@ func TestInterpreter_Throw(t *testing.T) {
 		vm, _ := start(t, marker, false)
 		calls := 0
 		body := interp.NewContinuation(&types.FunctionType{Returns: []types.Type{i32}},
-			func(_ *interp.Interpreter, _, results []types.Boxed) ([]types.Boxed, *types.Tag, error) {
+			func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 				calls++
-				return append(results, types.BoxI32(1)), yield, nil
+				results[0] = types.BoxI32(1)
+				return 1, yield, nil
 			})
 		addr, err := vm.Alloc(body)
 		require.NoError(t, err)
-		values, _, err := vm.Resume(context.Background(), types.BoxRef(addr))
+		values := make([]types.Boxed, 2)
+		_, _, err = vm.Resume(context.Background(), types.BoxRef(addr), nil, values)
 		require.NoError(t, err)
 		exc := exception(t, vm)
 
-		_, _, err = vm.Throw(context.Background(), values[1], exc)
+		_, _, err = vm.Throw(context.Background(), values[1], exc, make([]types.Boxed, 2))
 		require.Equal(t, code, interp.ErrorCode(err))
 		require.Equal(t, 1, calls)
 	})
@@ -20402,10 +21614,32 @@ func TestInterpreter_Throw(t *testing.T) {
 		base := liveOf(vm)
 		exc := exception(t, vm)
 
-		_, _, err := vm.Throw(context.Background(), types.BoxI32(1), exc)
+		_, _, err := vm.Throw(context.Background(), types.BoxI32(1), exc, make([]types.Boxed, 2))
 		require.ErrorIs(t, err, interp.ErrTypeMismatch)
 		require.Equal(t, base, liveOf(vm))
 	})
+}
+
+func TestInterpreter_Breadth(t *testing.T) {
+	i32 := types.TypeI32()
+	for _, tt := range []struct {
+		name string
+		tags []*types.Tag
+		want int
+	}{
+		{name: "no tags", want: 0},
+		{name: "the widest tag's params", tags: []*types.Tag{
+			{Name: "one", Type: &types.FunctionType{Params: []types.Type{i32}, Returns: []types.Type{i32, i32, i32, i32}}},
+			{Name: "three", Type: &types.FunctionType{Params: []types.Type{i32, i32, i32}}},
+		}, want: 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			vm := interp.MustNew(program.New(nil, program.WithTags(tt.tags...)))
+			defer vm.Close()
+
+			require.Equal(t, tt.want, vm.Breadth())
+		})
+	}
 }
 
 func TestInterpreter_Context(t *testing.T) {
@@ -20591,9 +21825,9 @@ func TestInterpreter_SetLocal(t *testing.T) {
 	t.Run("rejects a write from a host function", func(t *testing.T) {
 		var got error
 		hostFn := interp.NewHostFunction(&types.FunctionType{},
-			func(i *interp.Interpreter, _, _ []types.Boxed) error {
+			func(i *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
 				got = i.SetLocal(0, types.BoxI32(9))
-				return nil
+				return 0, nil, nil
 			})
 		i := paused(t, []instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.LOCAL_SET, 0),
@@ -21129,9 +22363,9 @@ func TestInterpreter_Copy(t *testing.T) {
 	// function that returns 4.
 	makeEcho := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{contType}}).Append(
 		instr.MustNew(instr.CONST_GET, 5), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RETURN)).MustBuild()
-	hostFour := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{i32}}, func(_ *interp.Interpreter, _, results []types.Boxed) error {
+	hostFour := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{i32}}, func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 		results[0] = types.BoxI32(4)
-		return nil
+		return 1, nil, nil
 	})
 	makeHost := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{contType}}).Append(
 		instr.MustNew(instr.CONST_GET, 7), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RETURN)).MustBuild()
@@ -21155,7 +22389,8 @@ func TestInterpreter_Copy(t *testing.T) {
 		t.Helper()
 		fn, err := vm.Const(idx)
 		require.NoError(t, err)
-		returns, err := vm.Invoke(context.Background(), fn)
+		returns := make([]types.Boxed, 1)
+		_, _, err = vm.Invoke(context.Background(), fn, nil, returns)
 		require.NoError(t, err)
 		return returns[0]
 	}
@@ -21312,7 +22547,8 @@ func TestInterpreter_Copy(t *testing.T) {
 		want, err := dst.Const(2)
 		require.NoError(t, err)
 		require.Equal(t, want.Ref(), int(cl.Fn), "the closure names the constant of dst")
-		returns, err := dst.Invoke(context.Background(), got)
+		returns := make([]types.Boxed, 1)
+		_, _, err = dst.Invoke(context.Background(), got, nil, returns)
 		require.NoError(t, err)
 		require.Equal(t, []types.Boxed{types.BoxI32(8)}, returns)
 	})
@@ -21323,11 +22559,12 @@ func TestInterpreter_Copy(t *testing.T) {
 
 		got, err := dst.Copy(src, from)
 		require.NoError(t, err)
-		returns, tag, err := dst.Resume(context.Background(), got)
+		returns := make([]types.Boxed, 2)
+		n, tag, err := dst.Resume(context.Background(), got, nil, returns)
 		require.NoError(t, err)
 		require.Nil(t, tag)
-		require.Equal(t, []types.Boxed{types.BoxI32(42)}, returns)
-		_, tag, err = src.Resume(context.Background(), from)
+		require.Equal(t, []types.Boxed{types.BoxI32(42)}, returns[:n])
+		_, tag, err = src.Resume(context.Background(), from, nil, make([]types.Boxed, 2))
 		require.NoError(t, err)
 		require.Nil(t, tag, "the source continuation is not consumed")
 	})
@@ -21338,25 +22575,27 @@ func TestInterpreter_Copy(t *testing.T) {
 
 		got, err := dst.Copy(src, from)
 		require.NoError(t, err)
-		returns, tag, err := dst.Resume(context.Background(), got)
+		returns := make([]types.Boxed, 2)
+		n, tag, err := dst.Resume(context.Background(), got, nil, returns)
 		require.NoError(t, err)
 		require.Nil(t, tag)
-		require.Equal(t, []types.Boxed{types.BoxI32(4)}, returns)
+		require.Equal(t, []types.Boxed{types.BoxI32(4)}, returns[:n])
 	})
 
 	t.Run("copies a function a host allocated", func(t *testing.T) {
 		src, dst := pair(t)
 		fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{i32}}).Append(
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.RETURN)).MustBuild()
-		host := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{i32}}, func(_ *interp.Interpreter, _, results []types.Boxed) error {
+		host := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{i32}}, func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 			results[0] = types.BoxI32(4)
-			return nil
+			return 1, nil, nil
 		})
 
 		for k, val := range []types.Value{fn, host} {
 			got, err := dst.Copy(src, alloc(t, src, val))
 			require.NoError(t, err)
-			returns, err := dst.Invoke(context.Background(), got)
+			returns := make([]types.Boxed, 1)
+			_, _, err = dst.Invoke(context.Background(), got, nil, returns)
 			require.NoError(t, err)
 			require.Equal(t, []types.Boxed{types.BoxI32(int32(3 + k))}, returns)
 		}
@@ -21381,9 +22620,10 @@ func TestInterpreter_Copy(t *testing.T) {
 		walker, err := src.PopBoxed()
 		require.NoError(t, err)
 		consumed := call(t, src, 1)
-		_, _, err = src.Resume(context.Background(), consumed)
+		_, _, err = src.Resume(context.Background(), consumed, nil, make([]types.Boxed, 2))
 		require.NoError(t, err)
-		values, tag, err := src.Resume(context.Background(), call(t, src, 6))
+		values := make([]types.Boxed, 2)
+		_, tag, err := src.Resume(context.Background(), call(t, src, 6), nil, values)
 		require.NoError(t, err)
 		require.Equal(t, yield, tag)
 		suspended := values[1]
@@ -21651,14 +22891,15 @@ func TestInterpreter_Pop(t *testing.T) {
 
 	t.Run("returns a struct that later allocations do not reuse", func(t *testing.T) {
 		record := types.NewStructType(types.NewStructField(types.TypeI32()))
-		make := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{record}}).Append(
+		build := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{record}}).Append(
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.STRUCT_NEW, 0), instr.MustNew(instr.RETURN)).MustBuild()
-		i := interp.MustNew(program.New(nil, program.WithTypes(record), program.WithConstants(make)))
+		i := interp.MustNew(program.New(nil, program.WithTypes(record), program.WithConstants(build)))
 		defer i.Close()
 		fn, err := i.Const(0)
 		require.NoError(t, err)
 		pop := func(n int32) *types.Struct {
-			returns, err := i.Invoke(context.Background(), fn, types.BoxI32(n))
+			returns := make([]types.Boxed, 1)
+			_, _, err = i.Invoke(context.Background(), fn, []types.Boxed{types.BoxI32(n)}, returns)
 			require.NoError(t, err)
 			require.NoError(t, i.Push(returns[0]))
 			value, err := i.Pop()
@@ -22566,6 +23807,35 @@ func BenchmarkInterpreter_Run(b *testing.B) {
 			})
 		}
 	})
+}
+
+func BenchmarkInterpreter_Resume(b *testing.B) {
+	yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
+	contType := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
+	// gen suspends its running sum and adds what it is resumed with.
+	gen := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32())
+	loop := gen.Label()
+	gen.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+	prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.GLOBAL_SET, 0)},
+		program.WithTags(yield), program.WithConstants(gen.MustBuild()), program.WithGlobals(contType))
+	vm := interp.MustNew(prog)
+	defer vm.Close()
+	require.NoError(b, vm.Run(context.Background()))
+	cont, err := vm.Global(0)
+	require.NoError(b, err)
+	vm.Heap().Retain(cont)
+
+	results := make([]types.Boxed, 2)
+	_, _, err = vm.Resume(context.Background(), cont, nil, results)
+	require.NoError(b, err)
+	params := []types.Boxed{types.BoxI32(1)}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, _, err := vm.Resume(context.Background(), results[1], params, results); err != nil {
+			b.Fatal(err)
+		}
+	}
 }
 
 func BenchmarkInterpreter_Reset(b *testing.B) {

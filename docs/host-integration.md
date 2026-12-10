@@ -23,7 +23,7 @@ Runnable examples for each layer are in `interp/example_test.go`.
 | Direction | Go | VM |
 |---|---|---|
 | `Marshal` | func | `HostFunction`; a `context.Context` first param is the active `Run` context and is not a VM param; a trailing `error` result is not a VM result |
-| `Unmarshal` | VM function | typed Go func, called through `Invoke` with the context of its leading `context.Context` param, or `context.Background()` without one |
+| `Unmarshal` | VM function | typed Go func, called through `Invoke` with the context of its leading `context.Context` param, or `context.Background()` without one; a Go func cannot suspend, so a suspension that reaches its `Invoke` is thrown `ErrUnhandledTag` where it suspended, as a guest suspension with no prompt to reach traps, and the callee's handlers and `finally` bodies run; one it does not catch fails the call with `ErrUnhandledTag` |
 | `Unmarshal` | continuation whose every suspension carries one value under one tag, such as a `MAP_ITER`, `ARRAY_ITER`, or `STRING_ITER` walker | `iter.Seq[V]` over the borrowed handle, which `MUST` outlive it: each loop resumes it through `Resume`, under the active `Run` context, or `context.Background()` outside `Run`, and yields each suspended value until it returns; a consumed or running continuation, a failed resume, a second tag, or a failed conversion panics |
 
 A `Marshal`ed func becomes callable by `Alloc` then `SetGlobal`, or as a program constant.
@@ -58,7 +58,7 @@ An unmarshalled Go func returns a failed call as its trailing `error`. A func ty
 | `Marshal` | transfers the heap refs the result holds to the caller |
 | `Unmarshal` | borrows the VM value; the Go value holds no VM ref |
 | `HostFunction.Fn` params | borrowed for the call; `Fn` `MUST NOT` retain the slice |
-| `HostFunction.Fn` results | the caller's slice, borrowed for the call; each `KindRef` word `Fn` sets is one owned ref of its own, transferred to the caller; returning a param means `Retain`ing it first |
+| `HostFunction.Fn` results | the caller's slice, borrowed for the call; each `KindRef` word `Fn` sets in `results[:n]` is one owned ref of its own, transferred to the caller, or with a suspension to the prompt that takes it; returning a param means `Retain`ing it first |
 | `Alloc` | transfers a concrete value to a new slot and returns one caller-owned ref; an existing ref gains an owner |
 | `Retain` | adds one caller-owned ref |
 | `Copy` | copies a value of another interpreter of the same program into this heap and returns one caller-owned ref; `v` keeps its ref in the source (`memory-model.md` Copy) |
@@ -71,10 +71,10 @@ An unmarshalled Go func returns a failed call as its trailing `error`. A func ty
 | `SetGlobal` / `SetLocal` | transfer a different ref to the slot and release the replaced ref; `SetLocal` inside a host function or a finalizer is `ErrHostCall`, since the optimizer assumes only a call writes a caller local, and `SetGlobal` inside a finalizer is too |
 | `Global` / `Local` / `Const` | borrow; the slot keeps its ref |
 | `Continuation.Fn` params | borrowed for the call; `Fn` `MUST NOT` retain the slice |
-| `Continuation.Fn` results | the VM scratch it receives with length zero; `Fn` appends and returns the grown slice, each `KindRef` word one owned ref of its own, transferred to the resumer as a `HostFunction` result is; a non-nil error, a panic, or a count of values the type or tag does not take ends the continuation |
-| `Invoke` | borrows `fn`; transfers `params`, released with the stack or on refusal; transfers the returns to the caller |
-| `Resume` | transfers `cont` and `args`, released with the stack or on refusal; transfers the values to the caller, a suspension's continuation included, under `cont`'s reference unless another one is left (one-shot) |
-| `Throw` | as `Resume`, with `exc` in place of `args` |
+| `Continuation.Fn` results | as `HostFunction.Fn`'s: `Fn` writes `results[:n]` and returns `n`, each `KindRef` word one owned ref of its own, transferred to the resumer; a non-nil error, a panic, or a count of values the type or tag does not take ends the continuation |
+| `Invoke` | borrows `fn`; transfers `params`, released with the stack or on refusal; writes the values to the caller's `results[:n]` as `Resume` does, a suspension's continuation included |
+| `Resume` | transfers `cont` and `params`, released with the stack or on refusal; writes the values to the caller's `results[:n]`, each `KindRef` word one owned ref, a suspension's continuation included, under `cont`'s reference unless another one is left (one-shot) |
+| `Throw` | as `Resume`, with `exc` in place of `params` |
 
 A value from `Marshal` owns the refs of its fields until the VM takes it. The caller `MUST` hand it to `Push`, `Alloc`, or `Store`, or drop it with `Alloc` then `Release`. Values with no refs, such as scalars, strings, slices, maps, and funcs, need nothing.
 
@@ -91,12 +91,20 @@ A host builds a VM container with the interpreter's heap: `types.NewArray(vm.Hea
 `HostFunction` bridges `CALL` to Go:
 
 ```go
-func(vm *interp.Interpreter, params, results []types.Boxed) error
+func(vm *interp.Interpreter, params, results []types.Boxed) (n int, tag *types.Tag, err error)
 ```
 
-`NewHostFunction` constructs it; `Typ` and `Fn` are public. Native code that calls a host function stays native: the call is served through the same path as a VM callee, without a deopt. The caller sizes `params` to `len(Typ.Params)` and `results` to `len(Typ.Returns)`; the built-in wrappers report `ErrTypeMismatch` for either of another length.
+`NewHostFunction` constructs it; `Typ` and `Fn` are public. `Invoke`, `Resume`, `Throw`, and `Continuation.Fn` share this shape: outputs go to `results[:n]`, as `io.Reader` reads. Native code that calls a host function stays native: the call is served through the same path as a VM callee, without a deopt, unless the host function suspends, which materializes its native callers and continues threaded (`jit-internals.md` Served calls). The caller sizes `params` to `len(Typ.Params)` and `results` to at least `len(Typ.Returns)`; the built-in wrappers report `ErrTypeMismatch` for `params` of another length or `results` too short.
 
-`Fn` `MUST NOT` keep either slice after it returns. The slices never overlap, so `Fn` `MAY` write a result before it reads a param. Params are borrowed and results are owned. On success `Fn` `MUST` set every `results[k]`; each `KindRef` word it writes carries one owned ref of its own, so `Fn` `MUST` `Retain` a param before it writes that param's word as a result. The caller releases every argument, including one passed twice. On error the results hold no ref `Fn` owns, since `Fn` releases what it wrote, and the caller ignores them. A panic propagates: the VM zeroed the results before the call, and on a panic the words in `results` are the VM's, as the arguments are, each `KindRef` word released once when a guest handler catches the panic or by `Reset` or `Close`. Because the slices live on the VM stack, a VM call made from inside `Fn` runs above both, and `Push`, `Pop`, and `Peek` see the stack with the results reserved above the arguments, so `Fn` `MUST NOT` use them. Host functions `MUST NOT` call `vm.Run`.
+| `Fn` returns | `n` | The call |
+|---|---|---|
+| `tag == nil` | `len(Typ.Returns)` | returns `results[:n]` |
+| `tag != nil` | `len(tag.Type.Params)` | suspends with `tag` over `results[:n]`, as `SUSPEND` does at the `CALL`: the handler search, an unhandled tag, and a host call's floor apply. A resume delivers the tag's returns as the call's returns, so `tag.Type.Returns` `MUST` equal `Typ.Returns` |
+| any other | | raises `ErrTypeMismatch` at the `CALL`, as a wrong count ends a `Continuation.Fn`; the VM releases `results[:n]` |
+
+The VM's `results` hold `max(len(Typ.Returns), p)` values, `p` the most params a tag of the program carries, so a suspension with a tag of the program fits; a tag with more params cannot be written.
+
+`Fn` `MUST NOT` keep either slice after it returns. The slices never overlap, so `Fn` `MAY` write a result before it reads a param. Params are borrowed and results are owned. On success `Fn` `MUST` set every `results[k]` for `k < n`; each `KindRef` word it writes carries one owned ref of its own, so `Fn` `MUST` `Retain` a param before it writes that param's word as a result. The caller releases every argument, including one passed twice. On error the results hold no ref `Fn` owns, since `Fn` releases what it wrote, and the caller ignores them. A panic propagates: the VM zeroed the results before the call, and on a panic the words in `results` are the VM's, as the arguments are, each `KindRef` word released once when a guest handler catches the panic or by `Reset` or `Close`. Because the slices live on the VM stack, a VM call made from inside `Fn` runs above both, and `Push`, `Pop`, and `Peek` see the stack with the results reserved above the arguments, so `Fn` `MUST NOT` use them. Host functions `MUST NOT` call `vm.Run`.
 
 A value's `Close` (`io.Closer`) runs when the VM frees the value, from an instruction that releases, such as a dropped global or array element, from `Reset`, or from a collection, and so can run in the middle of such an instruction. It runs as host code: `SetLocal` inside it is `ErrHostCall`, as in a host function, and so are `SetGlobal` and a call of a VM function, which a host function may make. The optimizer keeps locals and globals across a release, so `Close` `MUST NOT` write them. A panic in `Close` leaves the interpreter's host state as it was.
 
@@ -107,13 +115,15 @@ A non-nil error ends the call and is raised as a VM trap with code `TrapCodeHost
 `Continuation` is a one-shot resumable computation whose body is Go; `NewContinuation(typ, fn)` constructs it, `Typ` is its function type, and a guest resumes it with `RESUME` as it resumes a `CONT_NEW` continuation. The built-in `MAP_ITER`, `ARRAY_ITER`, and `STRING_ITER` walkers are `Fn` bodies.
 
 ```go
-func(vm *interp.Interpreter, params, results []types.Boxed) ([]types.Boxed, *types.Tag, error)
+func(vm *interp.Interpreter, params, results []types.Boxed) (n int, tag *types.Tag, err error)
 ```
+
+`Fn` has the shape, `results` window, and ownership of `HostFunction.Fn`. Unlike a host function, a body runs on after a suspension: a later resume calls `Fn` again with the delivered values. A `CONT_NEW` over a host function runs it once, and a resume after its suspension returns the delivered values, as the suspended call would.
 
 | Call | `params` | Return |
 |---|---|---|
-| first resume | the params of `Typ` | `tag == nil`: `Typ`'s returns, the continuation ends |
-| later resume | the returns of the tag the previous call suspended with | `tag != nil`: the tag's params, the continuation suspends |
+| first resume | the params of `Typ` | `tag == nil`: `Typ`'s returns in `results[:n]`, the continuation ends |
+| later resume | the returns of the tag the previous call suspended with | `tag != nil`: the tag's params in `results[:n]`, the continuation suspends |
 
 A suspension propagates past a `RESUME` without a clause for its tag, as for a guest body.
 
@@ -133,25 +143,26 @@ type Scheduler interface {
 
 | Aspect | Contract |
 |---|---|
-| root | a fresh continuation over the module code that takes nothing; its returns are whatever values the top-level code leaves, any number, which a type cannot state, so the scheduler `MUST NOT` give root to guest code |
+| root | a fresh continuation over the module code that takes nothing; its returns are whatever values the top-level code leaves, any number up to the `results` the scheduler resumes it with (Guest Calls), which a type cannot state, so the scheduler `MUST NOT` give root to guest code |
 | loop | the scheduler continues root with `Resume` and `Throw`, as the host root, until it returns; `Run` is idle meanwhile, so `Invoke`, `Resume`, `Throw`, `Copy`, and the heap API work |
 | locals | root starts with the locals the host set on the module frame before `Run`, as an unscheduled top level reads them, taking over their references; the module frame's own slots are zero afterward |
 | result | `Run` pushes the values the scheduler returns, which it owns, after the module's locals, in the order a top level without a scheduler leaves them, so `Pop`, `PopBoxed`, and `Len` read them as before |
 | once | the top-level code runs once per `Reset`: a `Run` after a success runs nothing, and a `Run` after a failure, whose top level is consumed, is refused with `ErrInterpreterBusy` until `Reset`, as after a `Run` that stopped with live frames |
 | failure | `Run` returns the scheduler's error, or `ErrHeapExhausted` when root cannot be allocated, and leaves the module's locals only; what the scheduler held is reclaimed by `Reset` or `Pool.Put` |
-| reentry | a `Run` inside the scheduler returns nil without running, since the top level is consumed; a `Run` inside a host function `MUST NOT` be made and is not refused; a suspension that reaches the floor of a nested `Invoke` or `Resume` is an `ErrUnhandledTag` trap |
+| reentry | a `Run` inside the scheduler returns nil without running, since the top level is consumed; a `Run` inside a host function `MUST NOT` be made and is not refused; a nested `Invoke` or `Resume` is a root prompt of its own, so a suspension inside it returns to the host function that made it |
 | fuel and context | `WithFuel` bounds the whole `Run`, every resume; `ctx` reaches every `Resume`, so cancellation stops the guest |
 | frames | root runs on a frame above the host root's, so the module's locals take stack twice and `WithFrame(1)` is `ErrFrameOverflow` |
 | `Pool` | the scheduler of a `Pool`'s options serves every interpreter at once and `MUST` keep the state of one `Run` inside that call; one that needs more interpreters of the same program borrows them from `Interpreter.Pool`, since only a `Pool`'s interpreters share a snapshot |
 
 ## Guest Calls
 
-`Invoke` calls a VM function, closure, or host function with `params` that fit its signature, else returns `ErrTypeMismatch`; `Resume` continues a continuation, a `CONT_NEW` callee or a `MAP_ITER`, `ARRAY_ITER`, or `STRING_ITER` walker, as the root prompt, which takes every tag; `Throw` continues it by throwing at its pending `SUSPEND`, as `RESUME_THROW` does. `program.Program.Lookup` finds an export of a linked program by name (`linking.md`). A Go func bound to a VM function calls `Invoke`, and an `iter.Seq` bound to a walker calls `Resume`.
+`Invoke` calls a VM function, closure, or host function with `params` that fit its signature, else returns `ErrTypeMismatch` before it runs, as the root prompt: it behaves as `Resume` of a fresh continuation over `fn`, which only a suspension allocates; `Resume` continues a continuation, a `CONT_NEW` callee or a `MAP_ITER`, `ARRAY_ITER`, or `STRING_ITER` walker, as the root prompt, which takes every tag; `Throw` continues it by throwing at its pending `SUSPEND`, as `RESUME_THROW` does. `program.Program.Lookup` finds an export of a linked program by name (`linking.md`). A Go func bound to a VM function calls `Invoke`, and an `iter.Seq` bound to a walker calls `Resume`.
 
 ```go
-func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params ...types.Boxed) ([]types.Boxed, error)
-func (i *Interpreter) Resume(ctx context.Context, cont types.Boxed, args ...types.Boxed) (values []types.Boxed, tag *types.Tag, err error)
-func (i *Interpreter) Throw(ctx context.Context, cont, exc types.Boxed) (values []types.Boxed, tag *types.Tag, err error)
+func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params, results []types.Boxed) (n int, tag *types.Tag, err error)
+func (i *Interpreter) Resume(ctx context.Context, cont types.Boxed, params, results []types.Boxed) (n int, tag *types.Tag, err error)
+func (i *Interpreter) Throw(ctx context.Context, cont, exc types.Boxed, results []types.Boxed) (n int, tag *types.Tag, err error)
+func (i *Interpreter) Breadth() int
 ```
 
 | Caller | Runs |
@@ -162,7 +173,18 @@ func (i *Interpreter) Throw(ctx context.Context, cont, exc types.Boxed) (values 
 | during `Run`, outside a host function | refused with `ErrInterpreterBusy`, for example from another goroutine or a hook |
 | after a `Run` that stopped with live frames (trap, hook stop, cancellation, fuel), until `Reset` | refused with `ErrInterpreterBusy` |
 
-`Resume` passes `args` as the continuation's params on its first resume, else as the returns of its pending `SUSPEND`. A nil `tag` reports that it returned, `values` being its returns; otherwise `values` holds the params of `tag` followed by the continuation to resume next. A consumed or running continuation and a value that is not one are the errors `RESUME` traps with.
+The calls write their outputs to the caller's `results` and allocate nothing of their own, so a caller that reuses one buffer resumes without allocating.
+
+`Resume` passes `params` as the continuation's params on its first resume, else as the returns of its pending `SUSPEND`. A nil `tag` reports that it returned, `results[:n]` being its returns; otherwise `results[:n]` holds the params of `tag` followed by the continuation to resume next. A consumed or running continuation and a value that is not one are the errors `RESUME` traps with.
+
+`results` bounds what the root prompt delivers, as the stack bounds a guest `RESUME`; no value is leaked:
+
+| Short `results` | Outcome |
+|---|---|
+| fewer slots than the continuation's or `fn`'s type returns | `ErrStackOverflow` before it runs; `cont` and `fn` stay with the caller and `params` are released, as on `Invoke`'s refusal. A `Throw` that ends the continuation without running (a fresh one, a host body, a host function's suspension) is not refused |
+| fewer than a suspension's tag params plus one, or than the values a module body leaves (Scheduler) | an `ErrStackOverflow` trap at the `SUSPEND`, the host function's suspension, or the end of the module code; a guest handler `MAY` catch it, otherwise the continuation unwinds as for any trap, its handlers and `finally` bodies running, is consumed, and its values are released |
+
+`Breadth` returns the most params a tag of the program carries, so `results` of `Breadth()+1` hold any suspension the root prompt delivers.
 
 `Throw` raises `exc` at the pending `SUSPEND`, so the guest's handlers and `finally` bodies run; the continuation is consumed unless a handler suspends again, and the results are `Resume`'s. A fresh continuation or a host body ends without running, and `Throw` returns the exception as the error.
 
