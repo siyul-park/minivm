@@ -17233,6 +17233,75 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps f64 NaN bits natively as threaded does", func(t *testing.T) {
+		// bits(x) returns the bits of ops applied to x - x, called with +Inf:
+		// a positive quiet NaN in hardware, BoxedNaN once threaded boxes it.
+		nan := []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.F64_SUB)}
+		f64 := func(v float64) instr.Instruction { return instr.MustNew(instr.F64_CONST, math.Float64bits(v)) }
+		neg, f32 := instr.MustNew(instr.F64_NEG), instr.MustNew(instr.I32_REINTERPRET_F32)
+		rows := []struct {
+			name string
+			ops  []instr.Instruction
+		}{
+			{"nan", nil},
+			{"neg", []instr.Instruction{neg}},
+			{"neg neg", []instr.Instruction{neg, neg}},
+			{"neg add", []instr.Instruction{neg, f64(1), instr.MustNew(instr.F64_ADD)}},
+			{"neg mul", []instr.Instruction{neg, f64(-1), instr.MustNew(instr.F64_MUL)}},
+			{"neg sqrt", []instr.Instruction{neg, instr.MustNew(instr.F64_SQRT)}},
+			{"neg nearest", []instr.Instruction{neg, instr.MustNew(instr.F64_NEAREST)}},
+			{"abs neg", []instr.Instruction{instr.MustNew(instr.F64_ABS), neg}},
+			{"neg abs", []instr.Instruction{neg, instr.MustNew(instr.F64_ABS)}},
+			{"copysign negative", []instr.Instruction{f64(-1), instr.MustNew(instr.F64_COPYSIGN)}},
+			{"neg min", []instr.Instruction{neg, f64(1), instr.MustNew(instr.F64_MIN)}},
+			{"min neg", []instr.Instruction{f64(1), instr.MustNew(instr.SWAP), neg, instr.MustNew(instr.F64_MIN)}},
+			{"neg max", []instr.Instruction{neg, f64(1), instr.MustNew(instr.F64_MAX)}},
+			{"neg to f32", []instr.Instruction{neg, instr.MustNew(instr.F64_TO_F32), f32, instr.MustNew(instr.I32_TO_I64_U), instr.MustNew(instr.F64_REINTERPRET_I64)}},
+			{"payload to f32", []instr.Instruction{instr.MustNew(instr.DROP), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I64_REINTERPRET_F64), instr.MustNew(instr.I64_CONST, 0x0008123456780000), instr.MustNew(instr.I64_OR), instr.MustNew(instr.F64_REINTERPRET_I64), instr.MustNew(instr.F64_TO_F32), f32, instr.MustNew(instr.I32_TO_I64_U), instr.MustNew(instr.F64_REINTERPRET_I64)}},
+			{"f32 neg", []instr.Instruction{instr.MustNew(instr.F64_TO_F32), instr.MustNew(instr.F32_NEG), f32, instr.MustNew(instr.I32_TO_I64_U), instr.MustNew(instr.F64_REINTERPRET_I64)}},
+		}
+		for _, row := range rows {
+			t.Run(row.name, func(t *testing.T) {
+				fb := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeF64()}, Returns: []types.Type{types.TypeI64()}})
+				fb.Append(nan...).Append(row.ops...).Append(instr.MustNew(instr.I64_REINTERPRET_F64), instr.MustNew(instr.RETURN))
+				bits := fb.MustBuild()
+				b := instr.NewBuilder()
+				loop, done := b.Label(), b.Label()
+				b.Bind(loop)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 200).Emit(instr.I32_GE_S).BrIf(done)
+				b.Emit(instr.F64_CONST, math.Float64bits(math.Inf(1))).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.LOCAL_SET, 1)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+				b.Br(loop)
+				b.Bind(done).Emit(instr.LOCAL_GET, 1)
+				code, err := b.Assemble()
+				require.NoError(t, err)
+				prog := program.New(code, program.WithConstants(bits), program.WithLocals(types.TypeI32(), types.TypeI64()))
+				run := func(vm *interp.Interpreter) types.Value {
+					require.NoError(t, vm.Run(t.Context()))
+					v, err := vm.Pop()
+					require.NoError(t, err)
+					vm.Reset()
+					return v
+				}
+
+				threaded := interp.MustNew(prog, interp.WithThreshold(-1))
+				defer threaded.Close()
+				want := run(threaded)
+
+				testenv.MustHaveJIT(t)
+				profiler := prof.New()
+				vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+				defer vm.Close()
+				poll(t, func() bool {
+					vm.Flush()
+					entries := nativeEntries(profiler)
+					require.Equal(t, want, run(vm), "%#x", want)
+					return entries > 0
+				})
+			})
+		}
+	})
+
 	t.Run("casts a reference to a scalar type into its value", func(t *testing.T) {
 		// run casts the cell value, which a host allocated and global 0 holds, to
 		// typ; the stack's reference to the cell is its own.

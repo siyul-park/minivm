@@ -183,12 +183,12 @@ func snapshot(m any) table {
 	return t
 }
 
-// canonical is the rows that replace a positive NaN in X16 with
+// canonical is the rows that replace a positive NaN in reg with
 // types.BoxedNaN.
-func canonical() []asm.Instruction {
+func canonical(reg asm.Reg) []asm.Instruction {
 	return slices.Concat(
 		target.LDI(target.X17, uint64(types.BoxedNaN)-1),
-		[]asm.Instruction{target.CMP(target.X16, target.X17), target.CSINC(target.X16, target.X16, target.X17, target.CondLE)},
+		[]asm.Instruction{target.CMP(reg, target.X17), target.CSINC(reg, reg, target.X17, target.CondLE)},
 	)
 }
 
@@ -1799,7 +1799,7 @@ func TestMachine_Lower(t *testing.T) {
 		{ssa.OpFloatAbs, 0, f32, f32, target.FABS}, {ssa.OpFloatNeg, 0, f32, f32, target.FNEG}, {ssa.OpFloatSqrt, 0, f32, f32, target.FSQRT},
 		{ssa.OpFloatCeil, 0, f32, f32, target.FRINTP}, {ssa.OpFloatFloor, 0, f32, f32, target.FRINTM},
 		{ssa.OpFloatTrunc, 0, f32, f32, target.FRINTZ}, {ssa.OpFloatNearest, 0, f32, f32, target.FRINTN},
-		{ssa.OpFloatAbs, 0, f64, f64, target.FABS}, {ssa.OpFloatNeg, 0, f64, f64, target.FNEG}, {ssa.OpFloatSqrt, 0, f64, f64, target.FSQRT},
+		{ssa.OpFloatAbs, 0, f64, f64, target.FABS}, {ssa.OpFloatSqrt, 0, f64, f64, target.FSQRT},
 		{ssa.OpFloatCeil, 0, f64, f64, target.FRINTP}, {ssa.OpFloatFloor, 0, f64, f64, target.FRINTM},
 		{ssa.OpFloatTrunc, 0, f64, f64, target.FRINTZ}, {ssa.OpFloatNearest, 0, f64, f64, target.FRINTN},
 		{ssa.OpIntSExt, 0, i32, i64, target.SXTW}, {ssa.OpIntZExt, 0, i32, i64, target.UXTW},
@@ -1812,9 +1812,9 @@ func TestMachine_Lower(t *testing.T) {
 		{ssa.OpFloatFPToSISat, 0, f32, i64, target.FCVTZS}, {ssa.OpFloatFPToUISat, 0, f32, i64, target.FCVTZU},
 		{ssa.OpFloatFPToSISat, 0, f64, i32, target.FCVTZS}, {ssa.OpFloatFPToUISat, 0, f64, i32, target.FCVTZU},
 		{ssa.OpFloatFPToSISat, 0, f64, i64, target.FCVTZS}, {ssa.OpFloatFPToUISat, 0, f64, i64, target.FCVTZU},
-		{ssa.OpFloatFPExt, 0, f32, f64, target.FCVT}, {ssa.OpFloatFPTrunc, 0, f64, f32, target.FCVT},
+		{ssa.OpFloatFPExt, 0, f32, f64, target.FCVT},
 		{ssa.OpIntBitcast, 0, f32, i32, target.FMOV}, {ssa.OpFloatBitcast, 0, i32, f32, target.FMOV},
-		{ssa.OpIntBitcast, 0, f64, i64, target.FMOV}, {ssa.OpFloatBitcast, 0, i64, f64, target.FMOV},
+		{ssa.OpFloatBitcast, 0, i64, f64, target.FMOV},
 	} {
 		tests = append(tests, test{
 			name: c.op.String() + " " + c.cond.String(),
@@ -1823,6 +1823,33 @@ func TestMachine_Lower(t *testing.T) {
 			rows: []asm.Instruction{c.emit(reg(c.to, 2), reg(c.from, 1))}, lower: true,
 		})
 	}
+	tests = append(tests,
+		test{
+			name: "float.neg f64 negates a positive NaN as BoxedNaN",
+			regs: regs{1: f64, 2: f64},
+			op:   exec(ssa.OpFloatNeg, 0, 1),
+			rows: slices.Concat([]asm.Instruction{target.FMOV(target.X16, reg(f64, 1))}, canonical(target.X16),
+				[]asm.Instruction{target.EORI(target.X16, target.X16, 1<<63), target.FMOV(reg(f64, 2), target.X16)}), lower: true,
+		},
+		test{
+			name: "float.fptrunc narrows a positive NaN as BoxedNaN",
+			regs: regs{1: f64, 2: f32},
+			op:   exec(ssa.OpFloatFPTrunc, 0, 1),
+			rows: slices.Concat(
+				[]asm.Instruction{target.FCVT(reg(f32, 2), reg(f64, 1)), target.FMOV(target.X16, reg(f64, 1))},
+				target.LDI(target.X17, uint64(types.BoxedNaN)-1),
+				[]asm.Instruction{target.CMP(target.X16, target.X17), target.FMOV(target.W16, reg(f32, 2))},
+				target.LDI(target.X17, uint64(math.Float32bits(float32(math.Float64frombits(uint64(types.BoxedNaN)))))),
+				[]asm.Instruction{target.CSEL(target.W16, target.W17, target.W16, target.CondGT), target.FMOV(reg(f32, 2), target.W16)},
+			), lower: true,
+		},
+		test{
+			name: "int.bitcast f64 reads a positive NaN as BoxedNaN",
+			regs: regs{1: f64, 2: i64},
+			op:   exec(ssa.OpIntBitcast, 0, 1),
+			rows: slices.Concat([]asm.Instruction{target.FMOV(reg(i64, 2), reg(f64, 1))}, canonical(reg(i64, 2))), lower: true,
+		},
+	)
 	overflowing := func(op ssa.Op) ssa.Operation {
 		return ssa.Operation{Op: op, Args: []ssa.Value{1, 2}, Results: []ssa.Value{3, 4}}
 	}
@@ -2227,7 +2254,7 @@ func TestMachine_Lower(t *testing.T) {
 			name: "store f64 writes its bits, a positive NaN canonical",
 			regs: regs{1: f64},
 			op:   ssa.Operation{Op: ssa.OpStore, Slot: local(1), Args: []ssa.Value{1}},
-			rows: slices.Concat([]asm.Instruction{target.FMOV(target.X16, reg(f64, 1))}, canonical(), []asm.Instruction{target.STR(target.X16, target.X25, 8)}), lower: true,
+			rows: slices.Concat([]asm.Instruction{target.FMOV(target.X16, reg(f64, 1))}, canonical(target.X16), []asm.Instruction{target.STR(target.X16, target.X25, 8)}), lower: true,
 		},
 		{
 			name: "box i64 boxes outside the inline range into an owned reference",
@@ -2250,7 +2277,7 @@ func TestMachine_Lower(t *testing.T) {
 			name: "box f64 writes its bits, a positive NaN canonical",
 			regs: regs{1: f64, 2: ssa.TypeRef},
 			op:   ssa.Operation{Op: ssa.OpBox, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
-			rows: slices.Concat([]asm.Instruction{target.FMOV(target.X16, reg(f64, 1))}, canonical(), []asm.Instruction{target.MOV(x(2), target.X16)}), lower: true,
+			rows: slices.Concat([]asm.Instruction{target.FMOV(target.X16, reg(f64, 1))}, canonical(target.X16), []asm.Instruction{target.MOV(x(2), target.X16)}), lower: true,
 		},
 		{
 			name: "store global addresses the globals base",
@@ -3531,22 +3558,27 @@ func TestMachine_Lower(t *testing.T) {
 		width   asm.RegWidth
 		signBit uint64
 		magMask uint64
+		// canonical makes the f64 magnitude's positive NaN BoxedNaN.
+		canonical []asm.Instruction
 	}{
-		{ssa.OpFloatCopysign, 0, f32, asm.Width32, 1 << 31, 1<<31 - 1},
-		{ssa.OpFloatCopysign, 0, f64, asm.Width64, 1 << 63, 1<<63 - 1},
+		{ssa.OpFloatCopysign, 0, f32, asm.Width32, 1 << 31, 1<<31 - 1, nil},
+		{ssa.OpFloatCopysign, 0, f64, asm.Width64, 1 << 63, 1<<63 - 1, canonical(iv(0, asm.Width64))},
 	} {
 		tests = append(tests, test{
 			name: c.op.String() + " " + c.cond.String(),
 			regs: regs{1: c.typ, 2: c.typ, 3: c.typ},
 			op:   exec(c.op, c.cond, 1, 2),
-			rows: []asm.Instruction{
-				target.FMOV(iv(0, c.width), reg(c.typ, 1)),
-				target.FMOV(iv(1, c.width), reg(c.typ, 2)),
-				target.ANDI(iv(0, c.width), iv(0, c.width), c.magMask),
-				target.ANDI(iv(1, c.width), iv(1, c.width), c.signBit),
-				target.ORR(iv(0, c.width), iv(0, c.width), iv(1, c.width)),
-				target.FMOV(reg(c.typ, 3), iv(0, c.width)),
-			}, lower: true,
+			rows: slices.Concat(
+				[]asm.Instruction{target.FMOV(iv(0, c.width), reg(c.typ, 1))},
+				c.canonical,
+				[]asm.Instruction{
+					target.FMOV(iv(1, c.width), reg(c.typ, 2)),
+					target.ANDI(iv(0, c.width), iv(0, c.width), c.magMask),
+					target.ANDI(iv(1, c.width), iv(1, c.width), c.signBit),
+					target.ORR(iv(0, c.width), iv(0, c.width), iv(1, c.width)),
+					target.FMOV(reg(c.typ, 3), iv(0, c.width)),
+				},
+			), lower: true,
 		})
 	}
 
@@ -6628,7 +6660,7 @@ func TestMachine_Call(t *testing.T) {
 				target.STR(target.X16, target.X25, 32),
 			},
 			[]asm.Instruction{target.FMOV(target.X16, r.Reg(3))},
-			canonical(),
+			canonical(target.X16),
 			[]asm.Instruction{
 				target.STR(target.X16, target.X25, 40),
 				target.ADDI(target.X16, target.X25, 56),
