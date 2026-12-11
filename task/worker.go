@@ -18,18 +18,18 @@ var Submit = interp.NewHostFunction(&types.FunctionType{
 	Returns: []types.Type{types.TypeAny()},
 }, submit)
 
-func submit(i *interp.Interpreter, params, results []types.Boxed) error {
+func submit(i *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
 	s := of(i)
 	if s == nil || s.limit == 0 {
-		return interp.ErrUnhandledTag
+		return 0, nil, interp.ErrUnhandledTag
 	}
 	f, t, err := enlist(s, params[0])
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	if t == nil {
 		results[0] = types.BoxRef(f.addr)
-		return nil
+		return 1, nil, nil
 	}
 	w := s.worker()
 	dst := s.vm
@@ -41,16 +41,16 @@ func submit(i *interp.Interpreter, params, results []types.Boxed) error {
 		s.give(w)
 		s.exit(t)
 		i.Heap().Release(types.BoxRef(f.addr))
-		return err
+		return 0, nil, err
 	}
 	results[0] = types.BoxRef(f.addr)
 	if w == nil {
 		t.cont, t.wait = cont, wait{worker: true}
 		s.queue = append(s.queue, t)
-		return nil
+		return 1, nil, nil
 	}
 	s.start(t, w, cont)
-	return nil
+	return 1, nil, nil
 }
 
 // land ends the submitted task of c: it copies the worker's result into the
@@ -102,7 +102,9 @@ func (s *sched) start(t *task, w *interp.Interpreter, cont types.Boxed) {
 	quit, stop := context.WithCancel(context.Background())
 	t.stop = stop
 	launch(s, func(ctx context.Context) completion {
-		ws := &sched{vm: w, base: ctx, inbox: make(chan completion), root: newScope(), quit: quit.Done()}
+		// A Blocking body suspends with Await from Go, which the program need
+		// not declare: one param and the handle.
+		ws := &sched{vm: w, base: ctx, inbox: make(chan completion), root: newScope(), quit: quit.Done(), results: make([]types.Boxed, max(2, w.Breadth()+1))}
 		values, err := ws.run(cont)
 		var value types.Boxed
 		if err == nil {

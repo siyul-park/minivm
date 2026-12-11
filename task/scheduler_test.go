@@ -137,6 +137,19 @@ func TestNew(t *testing.T) {
 		require.Equal(t, types.I32(42), got)
 	})
 
+	t.Run("leaves the values of the top level up to the room of a step", func(t *testing.T) {
+		code := make([]instr.Instruction, 64)
+		for idx := range code {
+			code[idx] = instr.MustNew(instr.I32_CONST, uint64(idx))
+		}
+		vm := scheduled(t, code)
+		require.NoError(t, vm.Run(context.Background()))
+		require.Equal(t, 64, vm.Len())
+
+		vm = scheduled(t, append(code, instr.MustNew(instr.I32_CONST, 64)))
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrStackOverflow)
+	})
+
 	t.Run("lets the top level spawn and await a task", func(t *testing.T) {
 		child := types.NewFunctionBuilder(root).Emit(instr.I32_CONST, 7).Emit(instr.RETURN).MustBuild()
 		vm := scheduled(t, []instr.Instruction{
@@ -184,9 +197,9 @@ func TestNew(t *testing.T) {
 	t.Run("throws a tag no task owns at the root and runs its finally", func(t *testing.T) {
 		var marks []int32
 		mark := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}},
-			func(_ *interp.Interpreter, params, _ []types.Boxed) error {
+			func(_ *interp.Interpreter, params, _ []types.Boxed) (int, *types.Tag, error) {
 				marks = append(marks, params[0].I32())
-				return nil
+				return 0, nil, nil
 			})
 		tag := &types.Tag{Name: "own", Type: &types.FunctionType{}}
 		b := instr.NewBuilder()
@@ -206,9 +219,9 @@ func TestNew(t *testing.T) {
 	t.Run("aborts a running root when the context ends", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
-		stop := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) error {
+		stop := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
 			cancel()
-			return nil
+			return 0, nil, nil
 		})
 		b := instr.NewBuilder()
 		loop := b.Label()
@@ -239,10 +252,10 @@ func TestNew(t *testing.T) {
 		record := types.NewStructType(types.NewStructField(types.TypeI32()))
 		count := int32(0)
 		next := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-			func(_ *interp.Interpreter, _, results []types.Boxed) error {
+			func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 				count++
 				results[0] = types.BoxI32(count)
-				return nil
+				return 1, nil, nil
 			})
 		fn := types.NewFunctionBuilder(root).Append(
 			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.STRUCT_NEW, 0), instr.MustNew(instr.RETURN)).MustBuild()
@@ -289,9 +302,9 @@ func TestWithWorkers(t *testing.T) {
 	root := &types.FunctionType{Returns: []types.Type{types.TypeAny()}}
 	// program records a call before it runs the root, which returns 1.
 	prog := func(calls *int) *program.Program {
-		record := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) error {
+		record := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
 			*calls++
-			return nil
+			return 0, nil, nil
 		})
 		fn := types.NewFunctionBuilder(root).Emit(instr.I32_CONST, 1).Emit(instr.RETURN).MustBuild()
 		return program.New([]instr.Instruction{
@@ -380,11 +393,11 @@ func work(t *testing.T, ctx context.Context, workers int, opts []interp.Option, 
 	var mu sync.Mutex
 	var marks []int32
 	record := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}},
-		func(_ *interp.Interpreter, params, _ []types.Boxed) error {
+		func(_ *interp.Interpreter, params, _ []types.Boxed) (int, *types.Tag, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			marks = append(marks, params[0].I32())
-			return nil
+			return 0, nil, nil
 		})
 	consts := []types.Value{fns[0], record, task.Spawn, task.Cancel, task.Channel, task.Close, task.Submit}
 	for _, f := range fns[1:] {

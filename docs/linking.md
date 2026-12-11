@@ -90,7 +90,8 @@ An entry is `<space> <index> <name>`; the name is the rest of the line. An origi
 ```go
 sym, ok := linked.Lookup("main.run") // Symbol{Space: instr.SpaceConst}
 fn, err := vm.Const(sym.Index)
-out, err := vm.Invoke(ctx, fn)
+out := make([]types.Boxed, 1) // one per return of main.run
+n, tag, err := vm.Invoke(ctx, fn, nil, out) // tag != nil: main.run suspended
 ```
 
 A global export goes through `Interpreter.Global` and `SetGlobal`; a tag export is `linked.Tags[sym.Index]`.

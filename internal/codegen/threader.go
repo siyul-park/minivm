@@ -23,6 +23,9 @@ func threaderType(file *jen.File) {
 		jen.Id("ip").Int(),
 		jen.Id("exact").Bool(),
 		jen.Id("traps").Index().Uint8(),
+		// breadth is the most params a tag of the program carries, which a
+		// host call's results make room for.
+		jen.Id("breadth").Int(),
 	)
 }
 

@@ -574,13 +574,31 @@ func (r *Registry) unmarshalFunc(t reflect.Type, fn *types.FunctionType) Unmarsh
 				}
 				return fail(err)
 			}
-			returns, err := d.interp.Invoke(ctx, callee, params...)
+			// A Go func cannot suspend, so a suspension of the callee raises
+			// ErrUnhandledTag where it suspended, as a guest's with no prompt
+			// to reach, and the callee's handlers run. The buffer holds the
+			// widest suspension, so every one comes back to be thrown at.
+			returns := make([]types.Boxed, max(len(fn.Returns), d.interp.breadth+1))
+			n, tag, err := d.interp.Invoke(ctx, callee, params, returns)
+			for err == nil && tag != nil {
+				cont := returns[n-1]
+				for _, value := range returns[:n-1] {
+					d.interp.heap.Release(value)
+				}
+				var exc int
+				if exc, err = d.interp.Alloc(types.WrapError(ErrorCode(ErrUnhandledTag), ErrUnhandledTag)); err != nil {
+					d.interp.heap.Release(cont)
+					break
+				}
+				n, tag, err = d.interp.Throw(ctx, cont, types.BoxRef(exc), returns)
+			}
 			if owned {
 				d.interp.heap.Release(callee)
 			}
 			if err != nil {
 				return fail(err)
 			}
+			returns = returns[:n]
 			defer func() {
 				for _, value := range returns {
 					d.interp.heap.Release(value)
@@ -614,7 +632,8 @@ func (r *Registry) unmarshalSeq(t, elem reflect.Type) UnmarshalerFunc {
 		if addr < 0 {
 			addr = vm.owner(loaded)
 		}
-		if _, ok := loaded.(*Continuation); !ok || addr < 0 {
+		cont, ok := loaded.(*Continuation)
+		if !ok || addr < 0 {
 			return fmt.Errorf("%w: source=%T target=%s", ErrTypeMismatch, val, t)
 		}
 		handle := types.BoxRef(addr)
@@ -627,20 +646,24 @@ func (r *Registry) unmarshalSeq(t, elem reflect.Type) UnmarshalerFunc {
 			}
 			item := reflect.New(elem)
 			var tag *types.Tag
+			// A step delivers its one param and the continuation, the end the
+			// continuation's returns; the buffer holds the widest suspension,
+			// so a tag of other params comes back to be refused.
+			values := make([]types.Boxed, max(2, len(cont.Typ.Returns), vm.breadth+1))
 			vm.heap.Retain(handle)
 			for current := handle; ; {
-				values, got, err := vm.Resume(ctx, current)
+				n, got, err := vm.Resume(ctx, current, nil, values)
 				if err == nil && got != nil && (tag != nil && got != tag || len(got.Type.Params) != 1) {
 					err = fmt.Errorf("%w: tag %s", ErrTypeMismatch, got)
 				}
 				if err != nil {
-					for _, value := range values {
+					for _, value := range values[:n] {
 						vm.heap.Release(value)
 					}
 					panic(fmt.Errorf("iter: %w", err))
 				}
 				if got == nil {
-					for _, value := range values {
+					for _, value := range values[:n] {
 						vm.heap.Release(value)
 					}
 					return nil

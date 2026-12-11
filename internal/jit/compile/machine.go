@@ -30,6 +30,10 @@ type Machine interface {
 	// l.Registers are the function's register-convention parameters and
 	// results, empty when none apply.
 	Enter(a *asm.Assembler, l Layout) asm.Label
+	// Restore emits, after Enter, the stub through which Go resumes a
+	// suspended body of the function, as a native RESUME's Start call
+	// rewinds it, and returns its label.
+	Restore(a *asm.Assembler, s Site) asm.Label
 	// Lower emits op and reports false when the target cannot lower it.
 	Lower(a *asm.Assembler, op ssa.Operation, s Site) bool
 	// Branch transfers control to labels, one per edge of t. next is the
@@ -229,29 +233,28 @@ type Call struct {
 	Point *Point
 }
 
-// Clause is the values a suspension with Tag, a *types.Tag, hands a Start
-// call.
+// Clause is the values a suspension with the tag of bit Bit
+// (transform.Deliverable) hands a Start call.
 type Clause struct {
-	Tag    uintptr
+	Bit    int
 	Values []ssa.Value
 }
 
-// Suspend describes a SUSPEND of a plain function, which suspends with Tag,
-// a *types.Tag of bit Bit, handing its params Params, the topmost operands,
-// to the innermost jit.Prompt when that prompt takes Bit, every activation
-// between them was entered through a call that carries a marker, and the
-// prompt's handle has one reference. It then flushes its Point's values to
-// their slots, the params above them, writes its frame of the image, the
-// last one, and unwinds: at the prompt's body root it finishes the image, a
-// suspended continuation of its copied slots and its frames, and delivers
-// the params and the handle at the root's frame base to the resumer, which
-// takes the clause; above it, it leaves for the caller's unwind pad. When
-// the image lacks frame or stack capacity, its tag is not Tag, or its frame
-// names another function, it first takes Prepare's exit, which always
-// resumes it to check again.
+// Suspend describes a SUSPEND of a plain function, which suspends with the
+// tag of bit Bit (transform.Deliverable), handing its params Params, the
+// topmost operands, to the innermost jit.Prompt when that prompt takes Bit,
+// every activation between them was entered through a call that carries a
+// marker, and the prompt's handle has one reference. It then flushes its
+// Point's values to their slots, the params above them, writes its frame of
+// the image, the last one, and the tag's mark (transform.Continuation.Mark),
+// and unwinds: at the prompt's body root it finishes the image, a suspended
+// continuation of its copied slots and its frames, and delivers the params
+// and the handle at the root's frame base to the resumer, which takes the
+// clause; above it, it leaves for the caller's unwind pad. When the image
+// lacks frame or stack capacity or its frame names another function, it
+// first takes Prepare's exit, which always resumes it to check again.
 // Any other case takes Fallback, before any write.
 type Suspend struct {
-	Tag      uintptr
 	Bit      int
 	Params   []ssa.Value
 	Point    Point

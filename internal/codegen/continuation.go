@@ -16,7 +16,7 @@ func suspend() jen.Code {
 	return threaderFunc(
 		u16("idx", jen.Id("c").Dot("ip")),
 		jen.Id("c").Dot("ip").Op("+=").Lit(3),
-		jen.Return(closure(jen.Id("i").Dot("suspend").Call(jen.Id("i").Dot("tags").Index(jen.Id("idx")), jen.Lit(3)))),
+		jen.Return(closure(jen.Id("i").Dot("suspend").Call(jen.Id("i").Dot("tags").Index(jen.Id("idx")), jen.Lit(3), jen.False()))),
 	)
 }
 

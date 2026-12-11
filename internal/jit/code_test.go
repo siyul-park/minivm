@@ -51,6 +51,12 @@ func TestNewCode(t *testing.T) {
 		require.Nil(t, c)
 	})
 
+	t.Run("rejects a restore stub offset past the code", func(t *testing.T) {
+		c, err := jit.NewCode(arm64.New(), 0, 0, false, jit.Baseline, jit.Assembly{Bytes: ret(), Restore: len(ret()) + 4})
+		require.ErrorIs(t, err, asm.ErrInvalidArgs)
+		require.Nil(t, c)
+	})
+
 	t.Run("links code and keeps its metadata", func(t *testing.T) {
 		registers := []types.Kind{types.KindI32}
 		arguments := []types.Kind{types.KindRef}
@@ -107,6 +113,22 @@ func TestNewCode(t *testing.T) {
 	t.Run("rejects an entry stub offset outside the code", func(t *testing.T) {
 		_, err := jit.NewCode(arm64.New(), 0, 0, false, jit.Baseline, jit.Assembly{Bytes: ret(), Start: len(ret()) + 1})
 		require.Error(t, err)
+	})
+}
+
+func TestCode_Restore(t *testing.T) {
+	t.Run("points at the restore stub", func(t *testing.T) {
+		c, err := jit.NewCode(arm64.New(), 3, 0, false, jit.Baseline, jit.Assembly{Bytes: slices.Concat(ret(), ret()), Restore: 4})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, c.Free()) })
+		require.Equal(t, c.Native()+4, c.Restore())
+	})
+
+	t.Run("is zero for code with no restore stub", func(t *testing.T) {
+		c, err := jit.NewCode(arm64.New(), 3, 0, false, jit.Baseline, jit.Assembly{Bytes: ret()})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, c.Free()) })
+		require.Zero(t, c.Restore())
 	})
 }
 

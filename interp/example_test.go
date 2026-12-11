@@ -203,9 +203,9 @@ func ExampleNewHostFunction() {
 	typ := &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}
 	// params are borrowed for the call; an i32 carries no heap reference, so
 	// the result needs no ownership handling.
-	double := interp.NewHostFunction(typ, func(_ *interp.Interpreter, params, results []types.Boxed) error {
+	double := interp.NewHostFunction(typ, func(_ *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
 		results[0] = types.BoxI32(params[0].I32() * 2)
-		return nil
+		return 1, nil, nil
 	})
 	prog := program.NewBuilder().
 		Emit(instr.I32_CONST, 21).

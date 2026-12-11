@@ -83,6 +83,13 @@ func (m *machine) Enter(a *asm.Assembler, l compile.Layout) asm.Label {
 	return label
 }
 
+func (m *machine) Restore(a *asm.Assembler, _ compile.Site) asm.Label {
+	m.calls = append(m.calls, "restore")
+	label := a.Label()
+	a.Bind(label)
+	return label
+}
+
 func (m *machine) Lower(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	if op.Op == ssa.OpMapGet || op.Op == ssa.OpMapSet && !m.native || op.Op == ssa.OpExec && op.Code == instr.MAP_NEW_DEFAULT {
 		return false
@@ -991,7 +998,7 @@ func TestLower(t *testing.T) {
 			require.Equal(t, handle, site.Target, op)
 			require.Equal(t, []ssa.Value{exn}, site.Args, op)
 			require.Equal(t, []ssa.Value{got}, site.Results, op)
-			require.Equal(t, []compile.Clause{{Tag: uintptr(unsafe.Pointer(yield)), Values: []ssa.Value{yielded, by}}}, site.Clauses, op)
+			require.Equal(t, []compile.Clause{{Bit: 0, Values: []ssa.Value{yielded, by}}}, site.Clauses, op)
 			require.Equal(t, selector, site.Selector, op)
 			require.Equal(t, 2, site.Base, op)
 			require.Equal(t, 2, site.Size, op)
@@ -1036,8 +1043,8 @@ func TestLower(t *testing.T) {
 		require.Equal(t, uint64(0b11), site.Tags)
 		require.Equal(t, []ssa.Value{got}, site.Results)
 		require.Equal(t, []compile.Clause{
-			{Tag: uintptr(unsafe.Pointer(yield)), Values: []ssa.Value{yielded, by}},
-			{Tag: uintptr(unsafe.Pointer(ask)), Values: []ssa.Value{asked, from}},
+			{Bit: 0, Values: []ssa.Value{yielded, by}},
+			{Bit: 1, Values: []ssa.Value{asked, from}},
 		}, site.Clauses)
 		require.Equal(t, selector, site.Selector)
 	})
@@ -1059,7 +1066,6 @@ func TestLower(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, m.suspends, 1)
 		got := m.suspends[0]
-		require.Equal(t, uintptr(unsafe.Pointer(yield)), got.Tag)
 		require.Equal(t, 0, got.Bit)
 		require.Equal(t, []ssa.Value{param}, got.Params)
 		require.Equal(t, 1, got.Point.Function)
@@ -1071,6 +1077,9 @@ func TestLower(t *testing.T) {
 		require.Empty(t, m.pads, "a SUSPEND has no unwind pad")
 		require.Len(t, m.rewinds, 1)
 		require.Equal(t, []jit.Entry{{IP: suspend.Width(), Offset: assembly.Entries[0].Offset}}, assembly.Entries)
+		enter := slices.Index(m.calls, "enter")
+		require.Equal(t, []string{"enter", "restore"}, m.calls[enter:enter+2], "a function with a rewind entry gets a restore stub")
+		require.NotZero(t, assembly.Restore)
 
 		var prepare, fallback *jit.Exit
 		for k := range assembly.Exits {

@@ -44,6 +44,14 @@ type engine struct {
 	// resumes caches the stand-in code of the RESUMEs the interpreter
 	// serves (jit.ExitResume), by function, offset, and delivered tags.
 	resumes map[resumption]*served
+	// bits is the bit (transform.Deliverable) of each tag, by index, that
+	// native code delivers, zero for any other: what a prompt Go pushes
+	// (engine.start) takes and delivers.
+	bits []uint64
+	// rooms is, by the returns of the host root's synthetic frame up to
+	// breadth+1, the bits of the tags whose params and handle fit them: what
+	// a prompt Go pushes at the host root delivers.
+	rooms   []uint64
 	freeErr error
 	// tcache is the default structs and arrays built ahead for native code; it is built
 	// with ctx, which first reads it.
@@ -105,6 +113,10 @@ type shared struct {
 	cache  *jit.Cache
 	queue  *compile.Queue
 	module transform.Module
+	// suspends is the Suspends of module's function at each address, zero
+	// for any other: what every native start and restore reads without a
+	// map lookup.
+	suspends []uint64
 
 	// candidates holds every address, pool-wide, with published Baseline
 	// code not yet promoted or permanently blocked. Any native sharing r
@@ -232,6 +244,18 @@ func (e *engine) wake(i *Interpreter) bool {
 	}
 	e.reader = e.policy.cache().Attach()
 	e.unfused = make([][]func(*Interpreter), len(i.code))
+	e.bits = make([]uint64, len(i.tags))
+	for t := range i.tags {
+		if _, bit, ok := transform.Deliverable(i.tags, t); ok {
+			e.bits[t] = 1 << bit
+		}
+	}
+	e.rooms = make([]uint64, i.breadth+2)
+	for t, bit := range e.bits {
+		for r := len(i.tags[t].Type.Params) + 1; r < len(e.rooms); r++ {
+			e.rooms[r] |= bit
+		}
+	}
 
 	e.policy.observe(i, 0, i.module, e.enter)
 	for addr, obj := range e.policy.runtime().module.Objects {
@@ -294,7 +318,7 @@ func (e *engine) attempt(i *Interpreter, addr int, fn *types.Function, release b
 			return false
 		}
 	}
-	invalidate, fault := e.run(i, addr, fn, code, bp, release, advance)
+	_, invalidate, fault := e.run(i, addr, fn, code, bp, release, advance, prompt{}, 0)
 	if fault != nil {
 		panic(fault)
 	}
@@ -304,25 +328,157 @@ func (e *engine) attempt(i *Interpreter, addr int, fn *types.Function, release b
 	return true
 }
 
+// start is Interpreter.start's hook for c, a fresh body of a plain function
+// whose handle cont stands above its params at base, resumed under cl by a
+// RESUME of width or, with cl nil, by the host root. It runs the body in its
+// native code under the prompt Interpreter.start would push and a native one
+// over the same handle, and reports whether it did; it declines, before
+// anything changes, a body with captures or no code, one that borrows a
+// param (a native suspension owns every value it captures), one that may
+// suspend a tag the native prompt does not deliver (the suspension would
+// cross the Go entry, which only threaded code does), an i64 param that is a
+// heap cell, and no frame or prompt to spare.
+func (e *engine) start(i *Interpreter, c *Continuation, cl *clause, cont, base, width int) bool {
+	addr := c.held
+	if e.crosses(i, addr, cl) {
+		return false
+	}
+	// The host root reaches no other drain: a body only Resume runs would
+	// never publish its code.
+	e.policy.drain(i)
+	if addr >= len(e.policy.gates) || e.policy.gates[addr] || i.fp == len(i.frames) || e.depth+1 >= uint64(len(e.ctx.Records)) {
+		return false
+	}
+	code, fn := e.policy.cache().Code(addr), i.function(addr)
+	if code == nil || len(fn.Captures) > 0 || slices.Contains(code.Borrows, true) {
+		return false
+	}
+	for index, k := range code.Arguments {
+		if k == types.KindI64 && i.stack[base+index].Kind() == types.KindRef {
+			return false
+		}
+	}
+	p := prompt{fp: i.fp, sp: base, cont: cont, clause: cl}
+	i.prompts = append(i.prompts, p)
+	c.state, c.held = running, 0
+	_, invalidate, fault := e.run(i, addr, fn, code, base, true, width, p, e.tags(i, cl))
+	if fault != nil {
+		panic(fault)
+	}
+	if invalidate {
+		e.policy.invalidate(addr, code.Tier)
+	}
+	return true
+}
+
+// restore is Interpreter.restore's hook for c, a suspended guest body whose
+// handle cont stands above the values a resumption delivers at base, resumed
+// under cl by a RESUME of width or, with cl nil, by the host root. It enters
+// the restore stub of the image's root function (Machine.Restore) under the
+// prompt Interpreter.restore would push and a native one over the same
+// handle, which rewinds the image as a native RESUME of that function does,
+// and reports whether it did. Before anything changes it declines what only
+// the Go entry checks: an image without frames, a body that may suspend a
+// tag the native prompt does not deliver, a gated root function or one with
+// no restore stub published, and no interpreter frames for the image or
+// record for its root; the stub declines the rest before any write a reader
+// sees.
+func (e *engine) restore(i *Interpreter, c *Continuation, cl *clause, cont, base, width int) bool {
+	count := len(c.frames)
+	if count == 0 || e.crosses(i, c.frames[0].addr, cl) {
+		return false
+	}
+	e.policy.drain(i)
+	addr := c.frames[0].addr
+	if i.fp+count > len(i.frames) || e.depth+1 >= uint64(len(e.ctx.Records)) || addr >= len(e.policy.gates) || e.policy.gates[addr] {
+		return false
+	}
+	code := e.policy.cache().Code(addr)
+	if code == nil || code.Restore() == 0 {
+		return false
+	}
+	p := prompt{fp: i.fp, sp: base, cont: cont, clause: cl}
+	i.prompts = append(i.prompts, p)
+	ran, invalidate, fault := e.run(i, addr, i.function(addr), code, base, true, width, p, e.tags(i, cl))
+	if !ran {
+		i.prompts = i.prompts[:len(i.prompts)-1]
+		return false
+	}
+	if fault != nil {
+		panic(fault)
+	}
+	if invalidate {
+		e.policy.invalidate(addr, code.Tier)
+	}
+	return true
+}
+
+// crosses reports whether a body of the function at addr may suspend a tag
+// the native prompt of cl does not deliver (tags), or addr names no
+// function of the module: the suspension would cross the Go entry, which
+// only threaded code does. It reads one word, so a start or restore it
+// declines drains nothing.
+func (e *engine) crosses(i *Interpreter, addr int, cl *clause) bool {
+	suspends := e.policy.runtime().suspends
+	return addr <= 0 || addr >= len(suspends) || suspends[addr]&^e.tags(i, cl) != 0
+}
+
+// tags returns the tags the native prompt of a body resumed under cl
+// delivers: a RESUME's clause, those of its clauses native code delivers,
+// and no other it takes; the host root, which takes every tag, those whose
+// params and handle fit the results its caller holds, the room of the
+// synthetic frame that resumes, so threaded code raises any other.
+func (e *engine) tags(i *Interpreter, cl *clause) uint64 {
+	var tags uint64
+	if cl != nil {
+		for _, t := range cl.tags {
+			tags |= e.bits[t]
+		}
+		return tags
+	}
+	return e.rooms[min(i.fr.returns, len(e.rooms)-1)]
+}
+
 // run executes one native call whose frame starts at bp and reports whether
-// it should invalidate and the fault settle reports.
-func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Code, bp int, release bool, advance int) (bool, any) {
+// it ran, whether it should invalidate, and the fault settle reports. A
+// continuation body runs under body, the threaded prompt its resumer pushed,
+// and a native prompt over body's handle that delivers tags (engine.tags)
+// and takes them alone, or, at the host root, every tag: a return ends the
+// continuation as Interpreter.leave does, and a suspension to it, which
+// leaves the tag's params and the handle, the one the native prompt holds
+// then, at bp, pops both prompts and delivers as Interpreter.suspend does. A
+// suspended body enters through code's restore stub, under the values its
+// tag's returns deliver at bp; an image the stub declines leaves everything
+// as it was and does not run. A CALL's body has no cont.
+func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Code, bp int, release bool, advance int, body prompt, tags uint64) (bool, bool, any) {
 	returns := len(fn.Typ.Returns)
 
 	e.load(i, bp, 0)
 	ctx := e.ctx
+	entry := code.Entry()
+	params := i.stack[bp:]
+	var native *jit.Prompt
+	if body.cont != 0 {
+		takes := tags
+		if body.clause == nil {
+			takes = ^uint64(0)
+		}
+		native = ctx.Push(uint64(types.BoxRef(body.cont)), tags, takes)
+		if c := i.heap.At(body.cont).(*Continuation); c.state == suspended {
+			ctx.Rewind, entry, params = uint64(len(c.label(i.tags).Type.Returns))+1, code.Restore(), c.stack
+		}
+	}
 	mark := ctx.Budget
 
-	e.metricEntry(i, code)
-
 	// Threaded code pushed every argument owned, but a return above depth 1
-	// releases no borrowed parameter: Go releases each once it returns.
+	// releases no borrowed parameter: Go releases each once it returns. A
+	// suspended body's parameters are its image's, which the stub copies in.
 	var buf [4]types.Boxed
 	owned := buf[:0]
 	if e.depth > 0 {
 		for p, b := range code.Borrows {
 			if b {
-				owned = append(owned, i.stack[bp+p])
+				owned = append(owned, params[p])
 			}
 		}
 	}
@@ -331,27 +487,63 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 	// frames a served call records see the return address threaded code would.
 	i.fr.ip += advance
 	start := i.fp
-	ok, invalidate, fault := e.settle(i, code, nil, jit.Enter(code.Entry(), ctx), mark, start,
+	exited := jit.Enter(entry, ctx)
+	if ctx.Rewind != 0 {
+		ctx.Rewind = 0
+		ctx.Truncate(int(e.depth))
+		i.fr.ip -= advance
+		return false, false, nil
+	}
+	e.metricEntry(i, code)
+	ok, invalidate, fault := e.settle(i, code, nil, exited, mark, start,
 		func(exit *jit.Exit) { e.materialize(i, exit, start, addr, release) },
 	)
 	if e.depth == 0 && e.tcache.dirty {
 		e.tcache.flush(i)
 	}
 	if !ok {
-		return invalidate, fault
+		return true, invalidate, fault
 	}
 	// Native execution finished; any fault during return cleanup belongs to CALL.
 	i.fr.ip -= advance
+	if native != nil {
+		ctx.Truncate(int(e.depth))
+		if c := i.heap.At(types.Boxed(native.Cont).Ref()).(*Continuation); c.state == suspended {
+			// The suspension moved the borrowed parameters into the new
+			// image, which owns them now.
+			i.prompts = i.prompts[:len(i.prompts)-1]
+			tag := c.label(i.tags)
+			i.sp = bp + len(tag.Type.Params) + 1
+			i.fr.ip += advance
+			i.deliver(body.clause, tag)
+			return true, false, nil
+		}
+	}
 	for _, v := range owned {
 		i.heap.Release(v)
 	}
-	boxRegisters(i, code, bp)
-	if release {
+	if native != nil {
+		// A body's callee reference is its frame's and its handle the
+		// prompt's, and its return released the frame, so neither stays on
+		// the stack for a box the heap refuses to release again; a CALL's
+		// callee stays there until the box succeeds.
+		if release {
+			i.heap.Dec(addr)
+		}
+		if len(code.Registers) > 0 {
+			clear(i.stack[bp:i.sp])
+		}
+	}
+	boxRegisters(i, ctx, code, bp)
+	if release && native == nil {
 		i.heap.Dec(addr)
 	}
 	i.sp = bp + returns
 	i.fr.ip += advance
-	return false, nil
+	if native != nil {
+		i.finish()
+	}
+	return true, false, nil
 }
 
 // enter runs the current frame as s's cached OSR activation. Loop-free
@@ -750,6 +942,9 @@ func (e *engine) load(i *Interpreter, bp, spare int) {
 	ctx.SetEdge(min(len(ctx.Records), int(e.depth)+len(i.frames)-i.fp+spare))
 	ctx.SetLevel(int(e.depth))
 	ctx.Truncate(int(e.depth))
+	// A native rewind left rewind entries in the records it filled; the stub
+	// enters the body itself through a zero one.
+	ctx.Records[e.depth].Entry = 0
 }
 
 // sync points the native context at i's heap and counts, which a bridge or a
@@ -916,8 +1111,9 @@ func (e *engine) walker(i *Interpreter, exit *jit.Exit) (*Continuation, int) {
 // (jit.Unwind): it gives the image of the continuation the suspension's
 // prompt holds what native code writes only scalars beside, as
 // Interpreter.suspend would leave it. At the SUSPEND it makes room for every
-// frame, every inner prompt, and the image's slots and sets the tag; at a
-// RESUME it makes the inner prompt the RESUME's pad pops one of its clause;
+// frame, every inner prompt, and the image's slots, whose tag native code
+// records itself (Continuation.mark); at a RESUME it makes the inner prompt
+// the RESUME's pad pops one of its clause;
 // in every case it makes the frame of exit's activation one of its function,
 // entered through the function's own reference: its threaded code,
 // reference, and return count. A handle with another reference stays with
@@ -941,7 +1137,7 @@ func (e *engine) prepare(i *Interpreter, exit *jit.Exit) {
 		p.Cont, c = uint64(types.BoxRef(ref)), next
 	}
 	fn := i.function(m.Address)
-	switch inst := instr.Instruction(fn.Code[m.IP:]); inst.Opcode() {
+	switch instr.Opcode(fn.Code[m.IP]) {
 	case instr.SUSPEND:
 		if n := int(ctx.Unwind.Frames); cap(c.frames) < n {
 			c.frames = slices.Grow(c.frames[:cap(c.frames)], n-cap(c.frames))[:0]
@@ -952,7 +1148,6 @@ func (e *engine) prepare(i *Interpreter, exit *jit.Exit) {
 		if n := int(ctx.Unwind.Prompts); cap(c.prompts) < n {
 			c.prompts = slices.Grow(c.prompts[:cap(c.prompts)], n-cap(c.prompts))[:0]
 		}
-		c.tag = i.tags[inst.Operand(0)]
 	case instr.RESUME:
 		cl := newClause(fn.Code, m.IP)
 		cl.site = int(uint64(m.Address)<<32 | uint64(m.IP+cl.width))
@@ -996,7 +1191,7 @@ func (e *engine) admits(i *Interpreter, exit *jit.Exit, ref int) (free, ok bool)
 	case exit.Code == instr.RESUME_THROW:
 		passes = 1
 	case c.state == suspended:
-		passes = len(c.tag.Type.Returns)
+		passes = len(c.label(i.tags).Type.Returns)
 	}
 	if passes != exit.Args || !slices.Equal(types.Kinds(c.Typ.Returns), exit.Returns) {
 		return false, false
@@ -1185,7 +1380,7 @@ func (e *engine) finish(i *Interpreter, s *site, c *jit.Code) {
 		i.sp = f.bp + slots(s.fn) + c.Results
 		return
 	}
-	boxRegisters(i, c, f.bp)
+	boxRegisters(i, e.ctx, c, f.bp)
 	i.leave(f, f.bp+len(s.fn.Typ.Returns))
 }
 
@@ -1197,6 +1392,12 @@ func newShared(i *Interpreter) *shared {
 		queue:  compile.NewQueue(func() compile.Machine { m, _ := host.New(); return m }, 1),
 		module: newModule(i),
 		calls:  make([]atomic.Int64, len(i.code)),
+	}
+	r.suspends = make([]uint64, len(i.code))
+	for addr, obj := range r.module.Objects {
+		if obj.Function != nil {
+			r.suspends[addr] = obj.Suspends
+		}
 	}
 	r.refs.Store(1)
 	return r
@@ -1253,11 +1454,17 @@ func (r *shared) nominate(addr int) {
 }
 
 // sweep calls visit on every candidate and keeps only the ones it reports
-// live, under one lock for the whole pass.
+// live, under one lock for the whole pass. Its empty case inlines into the
+// caller.
 func (r *shared) sweep(visit func(addr int) (live bool)) {
 	if r.nominated.Load() == 0 {
 		return
 	}
+	r.keep(visit)
+}
+
+// keep is sweep under the lock.
+func (r *shared) keep(visit func(addr int) (live bool)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	live := r.candidates[:0]
@@ -1302,29 +1509,6 @@ func hosted(v types.Value) bool {
 	}
 }
 
-// fromWord converts a native word to the interpreter's Boxed representation.
-// Wide i64 values use the normal heap-promotion path.
-func fromWord(i *Interpreter, kind types.Kind, word uint64) types.Boxed {
-	if kind == types.KindI64 {
-		return i.boxI64(int64(word))
-	}
-	return types.BoxWord(kind, word)
-}
-
-// toWord converts v, a value a handler pushed, to the native word of kind,
-// consuming a heap-boxed i64's reference; fromWord is its inverse. The word of
-// a ref is v itself, whatever kind v holds.
-func toWord(i *Interpreter, kind types.Kind, v types.Boxed) uint64 {
-	switch kind {
-	case types.KindI64:
-		return uint64(i.unboxI64(v))
-	case types.KindRef:
-		return uint64(v)
-	default:
-		return v.Word()
-	}
-}
-
 // dispatch runs the threaded loop for reenter until its stand-in frame's CALL
 // completes, reporting a cancellation as err and any panic no handler above
 // the floor caught as fault.
@@ -1365,13 +1549,35 @@ func slots(fn *types.Function) int {
 	return len(fn.Typ.Params) + len(fn.Locals)
 }
 
-// boxRegisters boxes each i64 register-convention result at bp, which the
-// Go entry stub left as a raw word, as threaded RETURN would: inline or heap.
-func boxRegisters(i *Interpreter, code *jit.Code, bp int) {
+// boxRegisters boxes each register-convention result the Go entry stub staged
+// raw in ctx.Results into its slot at bp, as threaded RETURN would: a wide i64
+// inline or on the heap.
+func boxRegisters(i *Interpreter, ctx *jit.Context, code *jit.Code, bp int) {
 	for index, k := range code.Registers {
-		if k == types.KindI64 {
-			i.stack[bp+index] = i.boxI64(int64(i.stack[bp+index]))
-		}
+		i.stack[bp+index] = fromWord(i, k, ctx.Results[index])
+	}
+}
+
+// fromWord converts a native word to the interpreter's Boxed representation.
+// Wide i64 values use the normal heap-promotion path.
+func fromWord(i *Interpreter, kind types.Kind, word uint64) types.Boxed {
+	if kind == types.KindI64 {
+		return i.boxI64(int64(word))
+	}
+	return types.BoxWord(kind, word)
+}
+
+// toWord converts v, a value a handler pushed, to the native word of kind,
+// consuming a heap-boxed i64's reference; fromWord is its inverse. The word of
+// a ref is v itself, whatever kind v holds.
+func toWord(i *Interpreter, kind types.Kind, v types.Boxed) uint64 {
+	switch kind {
+	case types.KindI64:
+		return uint64(i.unboxI64(v))
+	case types.KindRef:
+		return uint64(v)
+	default:
+		return v.Word()
 	}
 }
 
@@ -1471,7 +1677,7 @@ func newModule(i *Interpreter) transform.Module {
 			Iterator:  unsafe.Offsetof(cursor{}.m),
 			Container: unsafe.Offsetof(cursor{}.addr),
 			Pos:       unsafe.Offsetof(cursor{}.pos),
-			Tag:       unsafe.Offsetof(Continuation{}.tag),
+			Mark:      unsafe.Offsetof(Continuation{}.mark),
 			Frames:    unsafe.Offsetof(Continuation{}.frames),
 			Stack:     unsafe.Offsetof(Continuation{}.stack),
 			Prompts:   unsafe.Offsetof(Continuation{}.prompts),

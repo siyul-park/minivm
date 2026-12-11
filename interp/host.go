@@ -12,18 +12,26 @@ import (
 // marshaled Go function, and host code may build one directly with
 // NewHostFunction.
 //
-// A caller sizes params to len(Typ.Params) and results to len(Typ.Returns); the
-// built-in wrappers report ErrTypeMismatch for either of another length.
+// Fn returns as an io.Reader reads: it writes results[:n] and returns n with a
+// nil tag, its n == len(Typ.Returns) returns, or with tag, its n ==
+// len(tag.Type.Params) params, to suspend the call as SUSPEND does: a resume
+// delivers tag's returns, which MUST be Typ's returns, as the call's own. Any
+// other n, or tag's returns other than Typ's, raises ErrTypeMismatch at the
+// call. A caller sizes params to len(Typ.Params) and results to at least
+// len(Typ.Returns); the VM's results hold max(len(Typ.Returns), the most
+// params a tag of the program carries), so a tag of the program fits. The
+// built-in wrappers report ErrTypeMismatch for params of another length or
+// results too short.
 //
 // Fn MUST NOT keep either slice after it returns. The slices never overlap, so
 // Fn may write a result before it reads a param. Params are borrowed and
-// results are owned: on success Fn sets every results[k], and
-// each KindRef word it writes carries one owned reference of its own. To
-// return a param, Fn retains it first. The caller releases every argument. On
-// error results hold no reference Fn owns, since Fn releases what it wrote,
-// and the caller ignores them. On a panic the arguments and the results are
-// the VM's, each KindRef word once; they are released when a guest handler
-// catches the panic, or by Reset or Close.
+// results are owned: on success Fn sets every results[k] for k < n, and each
+// KindRef word it writes carries one owned reference of its own. To return a
+// param, Fn retains it first. The caller releases every argument. On error
+// results hold no reference Fn owns, since Fn releases what it wrote, and the
+// caller ignores them. On a panic the arguments and the results are the VM's,
+// each KindRef word once; they are released when a guest handler catches the
+// panic, or by Reset or Close.
 //
 // Fn may call a VM function through a func Unmarshal bound: the call runs
 // nested on i and returns the callee's failure as an error. Fn MUST NOT call
@@ -32,7 +40,7 @@ import (
 // arguments.
 type HostFunction struct {
 	Typ *types.FunctionType
-	Fn  func(i *Interpreter, params, results []types.Boxed) error
+	Fn  func(i *Interpreter, params, results []types.Boxed) (n int, tag *types.Tag, err error)
 }
 
 // HostStruct is a live Go-struct view. The traced pointer keeps the source alive,
@@ -80,7 +88,7 @@ var (
 
 // NewHostFunction exposes fn to the VM as a function of type typ. fn follows
 // the HostFunction.Fn contract.
-func NewHostFunction(typ *types.FunctionType, fn func(i *Interpreter, params, results []types.Boxed) error) *HostFunction {
+func NewHostFunction(typ *types.FunctionType, fn func(i *Interpreter, params, results []types.Boxed) (n int, tag *types.Tag, err error)) *HostFunction {
 	return &HostFunction{Typ: typ, Fn: fn}
 }
 

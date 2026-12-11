@@ -56,12 +56,19 @@ type Context struct {
 	// code reads the innermost prompt without testing for none, and takes
 	// every tag while delivering none, so a search for a tag ends there.
 	Prompt uintptr
+	// Rewind is, while Go enters a Code's restore stub, one more than the
+	// count of values Go delivered to the suspended body it resumes: the stub
+	// zeroes it as it reads it and sets it again when it declines the image.
+	Rewind uint64
 	// Unwind is what a native suspension hands down the activations it
 	// captures, written before its first check.
 	Unwind  Unwind
 	Results [Staged]uint64
 	Records [256]Record
-	Prompts [256]Prompt
+	// Prompts holds one more than Records: each live prompt but Prompts[0]
+	// is a body's, whose root holds a record of its own, so a body at every
+	// record fills the table.
+	Prompts [257]Prompt
 }
 
 // Unwind is a native suspension in flight: Prompt is the address of the
@@ -79,10 +86,10 @@ type Unwind struct {
 	Prompts uint64
 }
 
-// Prompt marks a continuation body a native RESUME runs: the body's own
-// activation records end at Next, Cont is the boxed handle the prompt owns,
-// Tags has bit t set for each tag t the RESUME's clauses take that native
-// code delivers, and Takes for each tag t they take. A SUSPEND switches
+// Prompt marks a continuation body a native RESUME, or Go (Push), runs:
+// the body's own activation records end at Next, Cont is the boxed handle
+// the prompt owns, Tags has bit t set for each tag t the RESUME's clauses
+// take that native code delivers, and Takes for each tag t they take. A SUSPEND switches
 // natively to the innermost prompt that takes its tag when that prompt
 // delivers it, skipping the prompts above, which the image captures.
 type Prompt struct {
@@ -102,9 +109,10 @@ type Record struct {
 	// PC is the caller return address.
 	PC uintptr
 	// Entry is the rewind entry a resumption enters the activation at this
-	// record through: the resumer writes it for every frame of the image
-	// before it enters the first, and each rewind entry branches to the next
-	// record's. No prologue writes it.
+	// record through: the resumer, a native RESUME or Go, writes it for every
+	// frame of the image before it enters the first, and each rewind entry
+	// branches to the next record's. No prologue writes it; the Go entry
+	// stub calls through it, Go writing zero for an entry at the body.
 	Entry uintptr
 }
 
@@ -155,6 +163,7 @@ const (
 	OffsetEdge    = unsafe.Offsetof(Context{}.Edge)
 	OffsetBudget  = unsafe.Offsetof(Context{}.Budget)
 	OffsetPrompt  = unsafe.Offsetof(Context{}.Prompt)
+	OffsetRewind  = unsafe.Offsetof(Context{}.Rewind)
 	OffsetUnwind  = unsafe.Offsetof(Context{}.Unwind)
 	OffsetResults = unsafe.Offsetof(Context{}.Results)
 	OffsetRecords = unsafe.Offsetof(Context{}.Records)
@@ -237,6 +246,20 @@ func (c *Context) Suspending() (p *Prompt, root, inner int) {
 	k := (c.Unwind.Prompt - first) / SizeofPrompt
 	p = &c.Prompts[k]
 	return p, int((p.Next-uintptr(unsafe.Pointer(&c.Records[0])))/SizeofRecord) - 1, int((c.Prompt-first)/SizeofPrompt-k) - 2
+}
+
+// Push pushes the prompt of the body the next activation runs, entered from
+// Go, as a native RESUME pushes its body's: the body's own records end at
+// Next, cont is its handle, and tags and takes its Tags and Takes. It returns
+// the prompt, in place, for Go to read Cont back from once the body returned
+// or suspended to it, and Truncate at the body's level pops it. Each live
+// prompt is a body's below that level, so Push panics only past the last
+// record (Prompts).
+func (c *Context) Push(cont, tags, takes uint64) *Prompt {
+	p := &c.Prompts[(c.Prompt-uintptr(unsafe.Pointer(&c.Prompts[0])))/SizeofPrompt]
+	*p = Prompt{Next: c.Next + SizeofRecord, Cont: cont, Tags: tags, Takes: takes}
+	c.Prompt += SizeofPrompt
+	return p
 }
 
 // Truncate drops every prompt whose body runs at activation level n or
