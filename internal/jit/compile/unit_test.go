@@ -47,7 +47,7 @@ func (stub) Branch(*asm.Assembler, ssa.Terminator, compile.Site, []asm.Label, as
 
 func (stub) Return(*asm.Assembler, ssa.Terminator, compile.Site) { panic("unused") }
 
-func (stub) Budget(*asm.Assembler, asm.Label) { panic("unused") }
+func (stub) Budget(*asm.Assembler, asm.Label, int64) { panic("unused") }
 
 func (stub) Exit(*asm.Assembler, int, jit.Kind, []asm.VReg, []asm.VReg) { panic("unused") }
 

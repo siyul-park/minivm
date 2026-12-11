@@ -458,13 +458,16 @@ func (m *Machine) Return(a *asm.Assembler, t ssa.Terminator, s compile.Site) {
 	a.Emit(target.SUBI(target.X24, target.X24, 1), target.BLabel(m.end))
 }
 
-// Budget counts X24, the pinned budget, down and branches to safepoint when
-// it is spent.
-func (m *Machine) Budget(a *asm.Assembler, safepoint asm.Label) {
-	a.Emit(
-		target.SUBSI(target.X24, target.X24, 1),
-		target.BCondLabel(target.OpBLE, safepoint),
-	)
+// Budget counts units off X24, the pinned budget, and branches to safepoint
+// when it is spent.
+func (m *Machine) Budget(a *asm.Assembler, safepoint asm.Label, units int64) {
+	if units < 1<<12 {
+		a.Emit(target.SUBSI(target.X24, target.X24, uint16(units)))
+	} else {
+		a.Emit(target.LDI(target.X16, uint64(units))...)
+		a.Emit(target.SUBS(target.X24, target.X24, target.X16))
+	}
+	a.Emit(target.BCondLabel(target.OpBLE, safepoint))
 }
 
 // Exit stores words to Context.Results, X27 to Context.Next and X24 to
