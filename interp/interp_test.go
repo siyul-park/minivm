@@ -19804,6 +19804,15 @@ func TestInterpreter_Run(t *testing.T) {
 		})
 	})
 
+	// Each iteration does sixteen arithmetic groups besides its call:
+	// native time it saves outweighs the call's round trip.
+	arithmeticWork := func(b *instr.Builder) {
+		for j := range 16 {
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, uint64(31+j)).Emit(instr.I32_MUL).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_XOR)
+			b.Emit(instr.I32_CONST, 7).Emit(instr.I32_SHR_U).Emit(instr.LOCAL_SET, 1)
+		}
+	}
+
 	t.Run("a loop of served host calls stays native while its body's work pays for them", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
@@ -19811,22 +19820,14 @@ func TestInterpreter_Run(t *testing.T) {
 				results[0] = types.BoxI32(1)
 				return 1, nil, nil
 			})
-		// Each iteration does sixteen arithmetic groups besides its call:
-		// native time it saves outweighs the call's round trip.
 		const n = 1 << 12
-		work := func(b *instr.Builder) {
-			for j := range 16 {
-				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, uint64(31+j)).Emit(instr.I32_MUL).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_XOR)
-				b.Emit(instr.I32_CONST, 7).Emit(instr.I32_SHR_U).Emit(instr.LOCAL_SET, 1)
-			}
-		}
 		// A function's loop is entered by a call and keeps the ledger of its
 		// address; the module's loop is an OSR site with its own.
 		b := instr.NewBuilder()
 		loop, done := b.Label(), b.Label()
 		b.Bind(loop)
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
-		work(b)
+		arithmeticWork(b)
 		b.Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.LOCAL_SET, 2)
 		b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
@@ -19836,7 +19837,7 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, err)
 		body := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, Locals: []types.Type{types.TypeI32(), types.TypeI32(), types.TypeI32()}, Code: instr.Marshal(code)}
 		called := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(body, fn))
-		for name, prog := range map[string]*program.Program{"module loop": hostLoop(t, n, work, fn), "function loop": called} {
+		for name, prog := range map[string]*program.Program{"module loop": hostLoop(t, n, arithmeticWork, fn), "function loop": called} {
 			t.Run(name, func(t *testing.T) {
 				profiler := prof.New()
 				vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
@@ -19869,15 +19870,9 @@ func TestInterpreter_Run(t *testing.T) {
 				results[0] = types.BoxI32(1)
 				return 1, nil, nil
 			})
-		work := func(b *instr.Builder) {
-			for j := range 16 {
-				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, uint64(31+j)).Emit(instr.I32_MUL).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_XOR)
-				b.Emit(instr.I32_CONST, 7).Emit(instr.I32_SHR_U).Emit(instr.LOCAL_SET, 1)
-			}
-		}
 		const fuel, tick = 1 << 14, 2
 		profiler := prof.New()
-		vm := interp.MustNew(hostLoop(t, 1<<30, work, fn), interp.WithThreshold(1), interp.WithProfiler(profiler), interp.WithFuel(fuel), interp.WithTick(tick))
+		vm := interp.MustNew(hostLoop(t, 1<<30, arithmeticWork, fn), interp.WithThreshold(1), interp.WithProfiler(profiler), interp.WithFuel(fuel), interp.WithTick(tick))
 		defer vm.Close()
 		var served float64
 		poll(t, func() bool {
