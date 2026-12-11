@@ -29,10 +29,11 @@ type lowering struct {
 	count bool
 	// prologue is the layout Prologue and Enter were handed.
 	prologue Layout
-	// headers are f's loop headers and inner maps every block in a loop
-	// body to the body of its innermost loop; gate rejects a bridge or box
-	// exit outside them (see scan); block is the block being lowered.
-	headers []int
+	// headers maps f's loop headers to the work units an iteration spends
+	// (see work) and inner maps every block in a loop body to the body of its
+	// innermost loop; gate rejects a bridge or box exit outside them (see
+	// scan); block is the block being lowered.
+	headers map[int]int64
 	inner   []map[int]bool
 	gate    bool
 	block   int
@@ -166,6 +167,16 @@ type laid struct {
 	*ssa.Function
 	succs [][]int
 }
+
+// grain is the SSA operations of a loop body one work unit stands for,
+// counting those that emit code (not a state or a constant). A jit.Ledger
+// price is measured against the native time a short loop's back edge saves,
+// so an iteration spends its innermost body's operations over grain, rounded
+// up and at least one unit. Every arm of a branching body counts, though one
+// runs. A host-calling function loop calibrates it: at Optimized, a body that
+// native code runs faster than threaded despite the served call spends the
+// call's price.
+const grain = 16
 
 // Lower emits code for f and its exit maps. address is the unit's own
 // function address: a call to it is its own recursion. count requests its
@@ -386,15 +397,23 @@ func (l *lowering) word(k jit.Kind, reg asm.VReg) (exit, resume asm.Label) {
 func (l *lowering) scan() {
 	f := l.f
 	dom := graph.NewDominance(f)
-	l.headers = nil
+	loops := graph.Loops(f, dom)
+	l.headers = make(map[int]int64, len(loops))
 	l.inner = make([]map[int]bool, f.Len())
-	for _, loop := range graph.Loops(f, dom) {
-		l.headers = append(l.headers, loop.Header)
+	for _, loop := range loops {
+		ops := 0
 		for block := range loop.Body {
-			if l.inner[block] == nil {
-				l.inner[block] = loop.Body
+			if l.inner[block] != nil {
+				continue
+			}
+			l.inner[block] = loop.Body
+			for _, op := range f.Block(block).Operations {
+				if op.Op != ssa.OpState && op.Op != ssa.OpConst {
+					ops++
+				}
 			}
 		}
+		l.headers[loop.Header] = int64(max((ops+grain-1)/grain, 1))
 	}
 
 	entry := f.Entry().IP
@@ -507,13 +526,14 @@ func (l *lowering) function() error {
 				l.fuse = results[0]
 			}
 		}
-		counted := !slices.Contains(l.headers, block)
+		weight, header := l.headers[block]
+		counted := !header
 		for at, op := range b.Operations {
 			l.at = at
 			if !counted && op.State != ssa.NoValue {
 				l.op = op
 				safepoint, resume := l.stub(l.exit(jit.ExitSafepoint))
-				l.m.Budget(l.a, safepoint)
+				l.m.Budget(l.a, safepoint, weight)
 				l.a.Bind(resume)
 				counted = true
 			}

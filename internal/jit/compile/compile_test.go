@@ -3,6 +3,7 @@ package compile_test
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -155,8 +156,8 @@ func (m *machine) Return(a *asm.Assembler, t ssa.Terminator, _ compile.Site) {
 	a.Emit(arm64.RET())
 }
 
-func (m *machine) Budget(a *asm.Assembler, safepoint asm.Label) {
-	m.calls = append(m.calls, "budget")
+func (m *machine) Budget(a *asm.Assembler, safepoint asm.Label, units int64) {
+	m.calls = append(m.calls, fmt.Sprintf("budget %d", units))
 	a.Emit(arm64.BCondLabel(arm64.OpBLE, safepoint))
 }
 
@@ -460,7 +461,7 @@ func TestLower(t *testing.T) {
 			m := new(machine)
 			_, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 1), Tier: jit.Baseline}, m)
 			require.NoError(t, err)
-			require.Equal(t, []string{"prologue", "jump", "const", "budget", "store", "brif", "jump", "return", "exit 0 2", "jump", "epilogue", "enter"}, m.calls, "body first: %v", first)
+			require.Equal(t, []string{"prologue", "jump", "const", "budget 1", "store", "brif", "jump", "return", "exit 0 2", "jump", "epilogue", "enter"}, m.calls, "body first: %v", first)
 		}
 	})
 
@@ -504,7 +505,7 @@ func TestLower(t *testing.T) {
 		m := new(machine)
 		_, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 1), Tier: jit.Baseline}, m)
 		require.NoError(t, err)
-		require.Equal(t, []string{"prologue", "jump", "const", "budget", "store", "br_table", "return", "jump", "exit 0 2", "jump", "epilogue", "enter"}, m.calls)
+		require.Equal(t, []string{"prologue", "jump", "const", "budget 1", "store", "br_table", "return", "jump", "exit 0 2", "jump", "epilogue", "enter"}, m.calls)
 	})
 
 	t.Run("falls through into an inner loop's body before the outer loop's latch", func(t *testing.T) {
@@ -525,7 +526,7 @@ func TestLower(t *testing.T) {
 		m := new(machine)
 		_, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 1), Tier: jit.Baseline}, m)
 		require.NoError(t, err)
-		require.Equal(t, []string{"prologue", "jump", "const", "budget", "store", "brif", "const", "budget", "store", "brif", "const", "jump", "jump", "return", "exit 0 2", "jump", "exit 1 2", "jump", "epilogue", "enter"}, m.calls)
+		require.Equal(t, []string{"prologue", "jump", "const", "budget 1", "store", "brif", "const", "budget 1", "store", "brif", "const", "jump", "jump", "return", "exit 0 2", "jump", "exit 1 2", "jump", "epilogue", "enter"}, m.calls)
 	})
 
 	t.Run("fuses a compare whose only use is the branch right after it", func(t *testing.T) {
@@ -1450,6 +1451,39 @@ func TestLower(t *testing.T) {
 		require.Equal(t, []types.Kind{types.KindI64, types.KindRef}, m.kinds)
 	})
 
+	t.Run("weighs a loop header's budget by its innermost body's operations", func(t *testing.T) {
+		// outer holds 40 stores and loops through inner, which holds 70:
+		// outer spends ⌈40/16⌉ units, inner ⌈70/16⌉, and neither counts its
+		// constant or state, nor outer inner's stores.
+		b := ssa.New("f")
+		outer, inner, exit := b.Block(), b.Block(), b.Block()
+		body := func(block, ops, ip int) ssa.Value {
+			value := constant(b, block, types.BoxI32(1))
+			at := state(b, block, ip, ssa.Operand{Value: value})
+			b.Add(block, ssa.Operation{Op: ssa.OpStore, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Args: []ssa.Value{value}, State: at})
+			for range ops - 1 {
+				b.Add(block, ssa.Operation{Op: ssa.OpStore, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Args: []ssa.Value{value}, State: at})
+			}
+			return value
+		}
+		cond := body(outer, 40, 9)
+		b.Term(outer, ssa.Terminator{Term: ssa.TermBrIf, Args: []ssa.Value{cond}, Edges: []ssa.Edge{{Block: inner}, {Block: exit}}})
+		cond = body(inner, 70, 12)
+		b.Term(inner, ssa.Terminator{Term: ssa.TermBrIf, Args: []ssa.Value{cond}, Edges: []ssa.Edge{{Block: inner}, {Block: outer}}})
+		b.Term(exit, ssa.Terminator{Term: ssa.TermReturn})
+
+		m := new(machine)
+		_, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 1), Tier: jit.Baseline}, m)
+		require.NoError(t, err)
+		var budgets []string
+		for _, call := range m.calls {
+			if strings.HasPrefix(call, "budget") {
+				budgets = append(budgets, call)
+			}
+		}
+		require.Equal(t, []string{"budget 3", "budget 5"}, budgets)
+	})
+
 	t.Run("counts the budget in a loop header before its first stateful operation", func(t *testing.T) {
 		b := ssa.New("f")
 		header, exit := b.Block(), b.Block()
@@ -1463,7 +1497,7 @@ func TestLower(t *testing.T) {
 		assembly, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 1), Tier: jit.Baseline}, m)
 		require.NoError(t, err)
 		exits := assembly.Exits
-		require.Equal(t, []string{"prologue", "const", "budget", "store", "brif", "return", "exit 0 2", "jump", "epilogue", "enter"}, m.calls)
+		require.Equal(t, []string{"prologue", "const", "budget 1", "store", "brif", "return", "exit 0 2", "jump", "epilogue", "enter"}, m.calls)
 		require.Equal(t, jit.ExitSafepoint, exits[0].Kind)
 		require.Equal(t, 9, exits[0].Frame.IP)
 	})
@@ -1487,7 +1521,7 @@ func TestLower(t *testing.T) {
 		require.NoError(t, err)
 		// value is lowered once at its definition, not at the store and the
 		// branch; arg, outside the loop, is loaded at the call only.
-		require.Equal(t, []string{"prologue", "const", "budget", "store", "brif", "call"}, m.calls[:6])
+		require.Equal(t, []string{"prologue", "const", "budget 1", "store", "brif", "call"}, m.calls[:6])
 	})
 
 	t.Run("deopts at an exit terminator as a refuted speculation, not a trap", func(t *testing.T) {

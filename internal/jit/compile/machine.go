@@ -41,9 +41,9 @@ type Machine interface {
 	Branch(a *asm.Assembler, t ssa.Terminator, s Site, labels []asm.Label, next asm.Label)
 	// Return ends the function with an TermReturn or TermComplete t.
 	Return(a *asm.Assembler, t ssa.Terminator, s Site)
-	// Budget counts one loop iteration down and branches to safepoint when
-	// the budget is spent.
-	Budget(a *asm.Assembler, safepoint asm.Label)
+	// Budget spends units work units of one loop iteration and branches to
+	// safepoint when the budget is spent.
+	Budget(a *asm.Assembler, safepoint asm.Label, units int64)
 	// Exit stores words, at most jit.Staged, to Context.Results in order,
 	// and leaves native code through exit id of kind k; uses must stay live
 	// up to it. Control continues after Exit when the interpreter resumes.

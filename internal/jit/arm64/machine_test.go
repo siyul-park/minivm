@@ -5803,14 +5803,23 @@ func TestMachine_Return(t *testing.T) {
 }
 
 func TestMachine_Budget(t *testing.T) {
-	m, a := arm64.New(), asm.New(target.New())
-	m.Prologue(a, 0, true, compile.Layout{}, nil)
-	start := len(a.Rows())
-	m.Budget(a, exit)
-	require.Equal(t, []asm.Instruction{
-		target.SUBSI(target.X24, target.X24, 1),
-		target.BCondLabel(target.OpBLE, exit),
-	}, a.Rows()[start:])
+	for _, tt := range []struct {
+		name  string
+		units int64
+		rows  []asm.Instruction
+	}{
+		{"an immediate", 1, []asm.Instruction{target.SUBSI(target.X24, target.X24, 1)}},
+		{"the widest immediate", 1<<12 - 1, []asm.Instruction{target.SUBSI(target.X24, target.X24, 1<<12-1)}},
+		{"a register past the immediate", 1 << 12, slices.Concat(target.LDI(target.X16, 1<<12), []asm.Instruction{target.SUBS(target.X24, target.X24, target.X16)})},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, a := arm64.New(), asm.New(target.New())
+			m.Prologue(a, 0, true, compile.Layout{}, nil)
+			start := len(a.Rows())
+			m.Budget(a, exit, tt.units)
+			require.Equal(t, append(tt.rows, target.BCondLabel(target.OpBLE, exit)), a.Rows()[start:])
+		})
+	}
 }
 
 func TestMachine_Exit(t *testing.T) {

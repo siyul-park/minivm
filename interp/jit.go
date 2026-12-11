@@ -797,9 +797,18 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, ma
 				deopt(exit)
 				return false, false, nil
 			}
-			ctx.Budget += e.quota
+			// A back edge heavier than the quota owes a tick per quota it
+			// spent.
+			ticks := 1
+			for ctx.Budget += e.quota; ctx.Budget <= 0; ctx.Budget += e.quota {
+				ticks++
+			}
 			if i.metered() {
-				if i.hook != nil || !i.burn() {
+				spent := i.hook != nil
+				for t := 0; t < ticks && !spent; t++ {
+					spent = !i.burn()
+				}
+				if spent {
 
 					deopt(exit)
 					e.rethread(i, start)
