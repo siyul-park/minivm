@@ -7,7 +7,6 @@
 LIGHTHOUSE_VERSION := $(shell cat .lighthouse-version)
 RUFF_VERSION := 0.17.3
 LYCHEE_VERSION := 0.24.2
-GCASSERT_VERSION := v0.0.0-20260313214104-ad3fae17affe
 TARGETS := x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin
 LIGHTHOUSE_SHA256_x86_64-unknown-linux-gnu := 385a163e0fe75b99f1c7c2d907c95a771f0c99a1d4984bf97bf4eeec8bec1ac7
 LIGHTHOUSE_SHA256_aarch64-unknown-linux-gnu := b759c4d89995cfc37035fe452178585d9f38f9075cc6bd57b85a4e2774854134
@@ -81,8 +80,7 @@ install-hooks:
 
 install-tools:
 	@go install golang.org/x/tools/cmd/godoc@latest
-	@go install golang.org/x/tools/cmd/goimports@latest
-	@go install github.com/jordanlewis/gcassert/cmd/gcassert@$(GCASSERT_VERSION)
+	@go install tool
 
 # Lighthouse keeps its plugins next to the real executable, so the archive goes
 # to <prefix>/lib/lighthouse/<version>/ and bin/lighthouse links to it.
@@ -107,8 +105,12 @@ install-lint-tools:
 	mkdir -p $(PREFIX)/bin && \
 	install "$$(find "$$work/out" -name lychee -type f | head -n 1)" $(PREFIX)/bin/lychee
 
+# go/mod-tidy runs offline in Lighthouse's sandbox: `go mod tidy -diff` caches
+# the whole module graph of each module, the test dependencies of dependencies
+# included, and fails when a module is not tidy.
 install-modules:
 	@go install -v ./...
+	@go mod tidy -diff && cd benchmarks && go mod tidy -diff
 
 generate:
 	@go run ./internal/cmd/codegen
