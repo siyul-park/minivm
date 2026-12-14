@@ -1,2 +1,2 @@
-.lighthouse/decisions.jsonl merge=union
+.lighthouse/judgments.jsonl merge=union
 package-lock.json linguist-generated=true
