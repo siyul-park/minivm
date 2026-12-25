@@ -92,12 +92,13 @@ type Interpreter struct {
 	snap   *program.Program
 	owners map[types.Value]int
 
-	// enc and dec are the scratch a host value converts through. A conversion
-	// takes a pointer, so building one per field access would allocate on every
-	// read; the interpreter executing the access owns it instead, which also
-	// keeps a host value shared by pooled interpreters off a single encoder.
-	enc Encoder
-	dec Decoder
+	// enc and dec are the scratch a host value converts through, lent to one
+	// conversion at a time. A conversion takes a pointer, so building one per
+	// field access would allocate on every read; the interpreter executing the
+	// access owns it instead, which also keeps a host value shared by pooled
+	// interpreters off a single encoder.
+	enc *Encoder
+	dec *Decoder
 
 	// tail is the append-only byte buffer the most recent string.concat
 	// published from. A join whose left operand ends exactly where tail ends
@@ -1430,17 +1431,25 @@ func (i *Interpreter) leave(f *frame, sp int) {
 	}
 }
 
-// encoder and decoder hand out the interpreter's own scratch, reset for one
-// conversion. A conversion that can nest another owns one instead, which is why
-// Marshal and Unmarshal build their own.
+// encoder and decoder lend the interpreter's scratch, reset for one
+// conversion; the caller gives it back by assigning it to enc or dec when the
+// conversion is done. A nested conversion finds none and gets its own.
 func (i *Interpreter) encoder(r *Registry) *Encoder {
-	e := &i.enc
+	e := i.enc
+	if e == nil {
+		e = &Encoder{}
+	}
+	i.enc = nil
 	e.reset(i, r)
 	return e
 }
 
 func (i *Interpreter) decoder(r *Registry) *Decoder {
-	d := &i.dec
+	d := i.dec
+	if d == nil {
+		d = &Decoder{}
+	}
+	i.dec = nil
 	*d = Decoder{interp: i, registry: r}
 	return d
 }

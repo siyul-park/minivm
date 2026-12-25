@@ -265,6 +265,7 @@ func (r *Registry) Marshal(i *Interpreter, v any) (val types.Value, err error) {
 	defer runtime.KeepAlive(holder)
 
 	e := i.encoder(r)
+	defer func() { i.enc = e }()
 	val, err = c.value(e, holder.UnsafePointer())
 	if err != nil {
 		e.discard()
@@ -296,7 +297,9 @@ func (r *Registry) Unmarshal(i *Interpreter, val types.Value, dst any) (err erro
 	if err != nil {
 		return fmt.Errorf("unmarshal %T into %s: %w", val, elem, err)
 	}
-	if err := c.set(i.decoder(r), value, rv.UnsafePointer()); err != nil {
+	d := i.decoder(r)
+	defer func() { i.dec = d }()
+	if err := c.set(d, value, rv.UnsafePointer()); err != nil {
 		return fmt.Errorf("unmarshal %T into %s: %w", val, elem, err)
 	}
 	return nil

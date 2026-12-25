@@ -1472,6 +1472,28 @@ func TestRegistry_Marshal(t *testing.T) {
 		}
 	})
 
+	t.Run("a failed conversion releases what it published around a nested one", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
+		defer i.Close()
+		var r *interp.Registry
+		r = interp.NewRegistry(interp.WithMarshaler(reflect.TypeFor[marshalTag](), types.TypeAny(), interp.MarshalerFunc(
+			func(e *interp.Encoder, _ unsafe.Pointer) (types.Value, error) {
+				if _, err := r.Marshal(e.Interp(), "inner"); err != nil {
+					return nil, err
+				}
+				return nil, errors.New("inner fails after a nested marshal")
+			})))
+		before := liveRefs(i)
+
+		_, err := r.Marshal(i, struct {
+			S string
+			X marshalTag
+		}{S: "outer"})
+
+		require.ErrorContains(t, err, "inner fails")
+		require.Equal(t, before, liveRefs(i))
+	})
+
 	t.Run("recursive type", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		r := interp.NewRegistry()
@@ -1565,6 +1587,30 @@ func TestRegistry_Marshal(t *testing.T) {
 }
 
 func TestRegistry_Unmarshal(t *testing.T) {
+	t.Run("a nested Unmarshal leaves the outer conversion its registry", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
+		defer i.Close()
+		other := interp.NewRegistry()
+		r := interp.NewRegistry(
+			interp.WithUnmarshaler(reflect.TypeFor[marshalTag](), interp.UnmarshalerFunc(
+				func(_ *interp.Decoder, val types.Value, p unsafe.Pointer) error {
+					*(*marshalTag)(p) = marshalTag(val.(types.I32) * 1000)
+					return nil
+				})),
+			interp.WithUnmarshaler(reflect.TypeFor[marshalCustom](), interp.UnmarshalerFunc(
+				func(d *interp.Decoder, val types.Value, p unsafe.Pointer) error {
+					var n int32
+					if err := other.Unmarshal(d.Interp(), types.I32(1), &n); err != nil {
+						return err
+					}
+					return d.Decode(val, reflect.TypeFor[marshalTag](), p)
+				})))
+		var got marshalCustom
+
+		require.NoError(t, r.Unmarshal(i, types.I32(7), &got))
+		require.Equal(t, marshalCustom(7000), got)
+	})
+
 	t.Run("converts VM values to Go values", func(t *testing.T) {
 		var i32 int32
 		var custom marshalCustom
