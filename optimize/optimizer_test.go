@@ -65,6 +65,28 @@ func TestOptimizer_Optimize(t *testing.T) {
 		require.Contains(t, instr.Format(optimized.Constants[0].(*types.Function).Code), "i32.div_s")
 	})
 
+	t.Run("takes a br_table edge over dead code", func(t *testing.T) {
+		f := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
+		taken, fallback := f.Label(), f.Label()
+		f.Emit(instr.LOCAL_GET, 0).BrTable(fallback, taken).Emit(instr.NOP).
+			Bind(taken).Emit(instr.I32_CONST, 1).Emit(instr.RETURN).
+			Bind(fallback).Emit(instr.I32_CONST, 2).Emit(instr.RETURN)
+		prog := program.New(
+			[]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+			program.WithConstants(f.MustBuild()))
+
+		for _, level := range []optimize.Level{optimize.O1, optimize.O3} {
+			optimized, err := optimize.New(level).Optimize(prog)
+			require.NoError(t, err)
+			vm := interp.MustNew(optimized, interp.WithThreshold(-1))
+			require.NoError(t, vm.Run(context.Background()))
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			require.Equal(t, types.I32(2), got)
+			require.NoError(t, vm.Close())
+		}
+	})
+
 	t.Run("keeps a source on every instruction and still optimizes", func(t *testing.T) {
 		i32 := &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}
 		corpus := []struct {

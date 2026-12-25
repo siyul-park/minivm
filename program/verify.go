@@ -383,7 +383,7 @@ func (c *checker) blocks() ([]*block, error) {
 			}
 		}
 		switch op {
-		case instr.UNREACHABLE, instr.RETURN, instr.THROW, instr.BR, instr.BR_IF, instr.RESUME, instr.RESUME_THROW:
+		case instr.UNREACHABLE, instr.RETURN, instr.RETURN_CALL, instr.THROW, instr.BR, instr.BR_IF, instr.BR_TABLE, instr.RESUME, instr.RESUME_THROW:
 			if next < len(c.code) {
 				offsets = append(offsets, next)
 			}
@@ -414,7 +414,7 @@ func (c *checker) blocks() ([]*block, error) {
 	for j, b := range blocks {
 		op, ip := c.last(b)
 		switch op {
-		case instr.UNREACHABLE, instr.RETURN, instr.THROW:
+		case instr.UNREACHABLE, instr.RETURN, instr.RETURN_CALL, instr.THROW:
 		case instr.BR, instr.BR_IF, instr.BR_TABLE, instr.RESUME, instr.RESUME_THROW:
 			for _, target := range instr.Targets(c.code, ip) {
 				if err := c.link(blocks, j, target); err != nil {

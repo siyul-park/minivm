@@ -1848,6 +1848,18 @@ func TestLower(t *testing.T) {
 		require.ErrorIs(t, err, compile.ErrUnsupported)
 	})
 
+	t.Run("binds the deopt stubs of a last block that traps", func(t *testing.T) {
+		b := ssa.New("f")
+		entry := b.Block()
+		dividend, divisor := constant(b, entry, types.BoxI32(8)), constant(b, entry, types.BoxI32(2))
+		at := state(b, entry, 1)
+		b.Add(entry, ssa.Operation{Op: ssa.OpIntSDiv, Args: []ssa.Value{dividend, divisor}, State: at, Results: []ssa.Value{b.Value(ssa.TypeI32)}})
+		b.Term(entry, ssa.Terminator{Term: ssa.TermUnreachable, State: at})
+
+		_, err := compile.Lower(b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, new(machine))
+		require.NoError(t, err)
+	})
+
 	t.Run("rejects an ip-0 OSR unit whose loop-free prefix bridges", func(t *testing.T) {
 		b := ssa.New("f")
 		entry, header, exit := b.Block(), b.Block(), b.Block()

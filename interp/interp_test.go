@@ -4483,6 +4483,23 @@ func TestWithThreshold(t *testing.T) {
 		require.Equal(t, want, got)
 	})
 
+	t.Run("takes a br_table edge over dead code natively as threaded does", func(t *testing.T) {
+		t.Parallel()
+		testenv.MustHaveJIT(t)
+
+		f := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
+		taken, fallback := f.Label(), f.Label()
+		f.Emit(instr.LOCAL_GET, 0).BrTable(fallback, taken).Emit(instr.NOP).
+			Bind(taken).Emit(instr.I32_CONST, 1).Emit(instr.RETURN).
+			Bind(fallback).Emit(instr.I32_CONST, 2).Emit(instr.RETURN)
+		prog := program.New(
+			[]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+			program.WithConstants(f.MustBuild()))
+
+		require.Equal(t, types.I32(2), runProgram(t, prog))
+		requireNative(t, prog)
+	})
+
 	t.Run("raises a divide by zero whose quotient native code drops", func(t *testing.T) {
 		t.Parallel()
 		testenv.MustHaveJIT(t)
@@ -11342,6 +11359,39 @@ func TestWithThreshold(t *testing.T) {
 		for _, m := range profiler.Metrics() {
 			require.NotContains(t, m.Name, "vm_jit_")
 		}
+	})
+
+	t.Run("compiles a module loop whose exit block allocates and throws", func(t *testing.T) {
+		t.Parallel()
+		testenv.MustHaveJIT(t)
+
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.DUP).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.STRUCT_SET).Emit(instr.THROW)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithLocals(types.TypeI32()),
+			program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()))))
+		require.NoError(t, program.Verify(prog))
+		want := runProgramErr(t, prog, interp.WithThreshold(-1))
+		require.Error(t, want)
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		var got error
+		var failed float64
+		poll(t, func() bool {
+			got = vm.Run(context.Background())
+			vm.Reset()
+			vm.Flush()
+			failed, _ = profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "failed"})
+			return !errorsEqual(got, want) || failed > 0 || nativeEntries(profiler) > 0
+		})
+		require.True(t, errorsEqual(got, want), "got %v, want %v", got, want)
+		require.Zero(t, failed)
 	})
 
 	t.Run("enters a module loop by OSR", func(t *testing.T) {

@@ -916,6 +916,30 @@ func TestVerify(t *testing.T) {
 		},
 	}
 
+	// br_table(1, 0) over a dead nop: the default target drops more than the
+	// function holds.
+	table := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
+	taken, fallback := table.Label(), table.Label()
+	table.Emit(instr.LOCAL_GET, 0).BrTable(fallback, taken).Emit(instr.NOP).
+		Bind(taken).Emit(instr.I32_CONST, 1).Emit(instr.RETURN).
+		Bind(fallback).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.I32_CONST, 2).Emit(instr.RETURN)
+	// A branch reaches the code after return_call with another stack depth.
+	tail := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
+	other := tail.Label()
+	tail.Emit(instr.LOCAL_GET, 0).BrIf(other).Emit(instr.I32_CONST, 9).Emit(instr.I32_CONST, 5).Emit(instr.CONST_GET, 1).Emit(instr.RETURN_CALL).
+		Bind(other).Emit(instr.I32_CONST, 7).Emit(instr.RETURN)
+	id := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
+		Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+	tests = append(tests, []struct {
+		name     string
+		prog     *program.Program
+		wantErr  error
+		wantSlot int
+	}{
+		{name: "control/dead code after br_table keeps its edges", prog: withFunction(table.MustBuild()), wantErr: program.ErrStackUnderflow},
+		{name: "control/return_call ends its block", prog: program.New(nil, program.WithConstants(tail.MustBuild(), id.MustBuild()))},
+	}...)
+
 	cyclic := &types.ArrayLiteral{Typ: types.NewArrayType(types.TypeAny())}
 	cyclic.Elems = []types.Value{cyclic}
 	tests = append(tests, struct {

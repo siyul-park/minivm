@@ -281,8 +281,9 @@ func TestCFG_Run(t *testing.T) {
 				instr.MustNew(instr.I32_CONST, 3),
 			).MustBuild(),
 			blocks: []*analysis.BasicBlock{
-				{Start: 0, End: 18, Succs: []int{1}, Preds: nil},
-				{Start: 18, End: 23, Succs: nil, Preds: []int{0}},
+				{Start: 0, End: 13, Succs: []int{2}, Preds: nil},
+				{Start: 13, End: 18, Succs: []int{2}, Preds: nil},
+				{Start: 18, End: 23, Succs: nil, Preds: []int{0, 1}},
 			},
 		},
 		{

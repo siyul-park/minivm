@@ -697,7 +697,8 @@ func (l *lowering) terminator(t ssa.Terminator, labels []asm.Label, next asm.Lab
 		return l.err
 	case ssa.TermUnreachable:
 		// The trap before it leaves native code and never returns to it.
-		return nil
+		l.deopt()
+		return l.err
 	case ssa.TermExit:
 		id := l.exit(jit.ExitDeopt)
 		if t.Fallback {

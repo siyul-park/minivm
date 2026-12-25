@@ -47,7 +47,7 @@ func Blocks(function *types.Function) ([]*BasicBlock, error) {
 					offsets = append(offsets, offset)
 				}
 			}
-			if inst.Opcode() != instr.BR_TABLE && next < len(function.Code) {
+			if next < len(function.Code) {
 				offsets = append(offsets, next)
 			}
 		}
