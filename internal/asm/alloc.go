@@ -276,15 +276,11 @@ func (a *allocator) access(row int) (reads, writes []value) {
 // the longest-lived non-tiny value live alongside the one being assigned.
 func (a *allocator) scan(ivs []interval) (map[value]PReg, []value, error) {
 	var spilled []value
-	fixed := map[value][]interval{}
 	by := map[value]interval{}
 	for _, iv := range ivs {
 		by[iv.value] = iv
 		if iv.value.virtual && iv.call {
 			spilled = append(spilled, iv.value)
-		}
-		if !iv.value.virtual {
-			fixed[iv.value] = append(fixed[iv.value], iv)
 		}
 	}
 	if len(spilled) > 0 {
@@ -299,7 +295,7 @@ func (a *allocator) scan(ivs []interval) (map[value]PReg, []value, error) {
 		}
 		active = slices.DeleteFunc(active, func(o interval) bool { return o.end < iv.start })
 		for {
-			r, ok := a.free(iv, active, assigned, fixed, by)
+			r, ok := a.free(iv, active, assigned, by)
 			if ok {
 				assigned[iv.value] = r
 				active = append(active, iv)
@@ -323,7 +319,7 @@ func (a *allocator) scan(ivs []interval) (map[value]PReg, []value, error) {
 // free returns the register for iv: one that the value on the other side of
 // a copy at iv's first or last row holds, when iv can share it there, else
 // the first register of iv's bank that fits.
-func (a *allocator) free(iv interval, active []interval, assigned map[value]PReg, fixed map[value][]interval, by map[value]interval) (PReg, bool) {
+func (a *allocator) free(iv interval, active []interval, assigned map[value]PReg, by map[value]interval) (PReg, bool) {
 	for _, p := range a.partners(iv, by) {
 		id, ok := int32(0), false
 		if p.value.virtual {
@@ -338,13 +334,13 @@ func (a *allocator) free(iv interval, active []interval, assigned map[value]PReg
 			continue
 		}
 		for _, r := range a.registers[iv.value.typ] {
-			if int32(r.ID()) == id && a.fits(r, iv.without(p.row), active, assigned, fixed, p.value) {
+			if int32(r.ID()) == id && a.fits(r, iv.without(p.row), active, assigned, by, p.value) {
 				return r, true
 			}
 		}
 	}
 	for _, r := range a.registers[iv.value.typ] {
-		if a.fits(r, iv, active, assigned, fixed, value{}) {
+		if a.fits(r, iv, active, assigned, by, value{}) {
 			return r, true
 		}
 	}
@@ -355,22 +351,21 @@ func (a *allocator) free(iv interval, active []interval, assigned map[value]PReg
 // and no fixed interval occupies r anywhere within span. A fixed interval of
 // partner, the copy's other side, conflicts only where its live rows meet
 // span's.
-func (a *allocator) fits(r PReg, span interval, active []interval, assigned map[value]PReg, fixed map[value][]interval, partner value) bool {
+func (a *allocator) fits(r PReg, span interval, active []interval, assigned map[value]PReg, by map[value]interval, partner value) bool {
 	for _, o := range active {
 		if h, ok := assigned[o.value]; ok && h.ID() == r.ID() && o.value.typ == span.value.typ && span.overlaps(o) {
 			return false
 		}
 	}
-	for _, f := range fixed[physical(r)] {
-		if f.value == partner {
-			if span.overlaps(f) {
-				return false
-			}
-		} else if f.start <= span.end && span.start <= f.end {
-			return false
-		}
+	f, ok := by[physical(r)]
+	switch {
+	case !ok:
+		return true
+	case f.value == partner:
+		return !span.overlaps(f)
+	default:
+		return f.start > span.end || span.start > f.end
 	}
-	return true
 }
 
 // partners lists the values iv may share a register with at a copy: the
