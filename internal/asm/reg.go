@@ -13,8 +13,7 @@ type Reg interface {
 // identifier, bank, and width so register names can be constants.
 type PReg uint32
 
-// VReg is a virtual register. Build assigns it a PReg or a spill slot when the
-// target is a Frame, and rejects it otherwise.
+// VReg is a virtual register. Build assigns it a PReg or a spill slot.
 type VReg struct {
 	id    int32
 	typ   RegType

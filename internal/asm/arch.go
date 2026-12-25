@@ -1,26 +1,13 @@
 package asm
 
 // Arch bundles everything an Assembler needs to target a specific
-// architecture.
+// architecture: how to encode its rows, how they move control, which
+// registers a bank offers, how a register is parked in and recovered from the
+// frame's spill area, and how a branch out of range is rewritten.
 type Arch interface {
 	Encoder() Encoder
 	// Flush makes newly written code visible to instruction fetch.
 	Flush(code []byte)
-}
-
-// Encoder turns one architecture-neutral Instruction into its machine
-// encoding. Implementations are pure.
-type Encoder interface {
-	Encode(inst Instruction) ([]byte, error)
-}
-
-// Flow is how control leaves a row.
-type Flow uint8
-
-// Frame is the Arch capability Build needs to allocate registers: how the
-// target's rows move control, which registers a bank offers, and how a
-// register is parked in and recovered from the frame's spill area.
-type Frame interface {
 	// Flow reports how control leaves inst.
 	Flow(inst Instruction) Flow
 	// Writes reports, per operand slot (Dst, Src1, Src2, Src3), whether inst
@@ -42,14 +29,6 @@ type Frame interface {
 	// between prologue and epilogue.
 	Spill(r Reg, slot int) Instruction
 	Reload(r Reg, slot int) Instruction
-}
-
-// Relaxer is an optional Arch capability implemented by architectures that
-// can rewrite a branch instruction with an out-of-range immediate
-// displacement into an equivalent multi-instruction sequence that fits.
-// Build type-asserts Arch for Relaxer and, when present, runs a fixpoint
-// pass over label branches before final encoding.
-type Relaxer interface {
 	// Relax inspects a PC-relative label-branch instruction and its
 	// resolved byte displacement (target - instruction address). It
 	// returns a replacement instruction sequence when disp does not fit
@@ -57,6 +36,15 @@ type Relaxer interface {
 	// label branch or the displacement already fits.
 	Relax(inst Instruction, disp int64) ([]Instruction, bool)
 }
+
+// Encoder turns one architecture-neutral Instruction into its machine
+// encoding. Implementations are pure.
+type Encoder interface {
+	Encode(inst Instruction) ([]byte, error)
+}
+
+// Flow is how control leaves a row.
+type Flow uint8
 
 const (
 	// FlowNext falls through to the next row.

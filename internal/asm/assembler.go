@@ -35,7 +35,6 @@ var (
 	ErrInvalidOperand       = errors.New("invalid operand")
 	ErrInvalidArgs          = errors.New("invalid arguments")
 	ErrBranchOutOfRange     = errors.New("branch offset out of range")
-	ErrUnallocated          = errors.New("unallocated register")
 	ErrUnresolvedLabel      = errors.New("unresolved label")
 	ErrNoRegistersAvailable = errors.New("no registers available")
 )
@@ -83,24 +82,19 @@ func (a *Assembler) ReserveSlots(n int) {
 	a.slots = max(a.slots, n)
 }
 
-// Build finalizes the instruction list into machine code. When the
-// architecture is a Frame, every virtual register is allocated first and
-// every Slots operand becomes the spill area's size; otherwise a virtual
-// register is ErrUnallocated.
+// Build finalizes the instruction list into machine code: it allocates every
+// virtual register and makes every Slots operand the spill area's size.
 func (a *Assembler) Build() ([]byte, error) {
 	if a.arch == nil {
 		return nil, fmt.Errorf("%w: nil architecture", ErrInvalidArgs)
 	}
-	insts, labels, slots := slices.Clone(a.insts), maps.Clone(a.labels), a.slots
-	if frame, ok := a.arch.(Frame); ok {
-		alloc := newAllocator(frame, insts, labels, a.reserved, a.slots)
-		var err error
-		if insts, labels, err = alloc.allocate(); err != nil {
-			return nil, err
-		}
-		a.locs, slots = alloc.locs, alloc.slots
+	alloc := newAllocator(a.arch, slices.Clone(a.insts), maps.Clone(a.labels), a.reserved, a.slots)
+	insts, labels, err := alloc.allocate()
+	if err != nil {
+		return nil, err
 	}
-	size := int64((slots*8 + 15) &^ 15)
+	a.locs = alloc.locs
+	size := int64((alloc.slots*8 + 15) &^ 15)
 	for i := range insts {
 		for _, op := range insts[i].operands() {
 			if _, ok := (*op).(SlotsOperand); ok {
@@ -122,15 +116,10 @@ func (a *Assembler) Loc(v VReg) (Loc, bool) {
 
 // Live reports, per label of ids, the virtual registers live on entry to it
 // in the rows Emit appended, before allocation: what every branch to it must
-// have defined. It is nil per label when the architecture allocates nothing
-// or the label is unbound.
+// have defined. It is nil per label when the label is unbound.
 func (a *Assembler) Live(ids ...Label) [][]VReg {
 	live := make([][]VReg, len(ids))
-	frame, ok := a.arch.(Frame)
-	if !ok {
-		return live
-	}
-	alloc := newAllocator(frame, a.insts, a.labels, a.reserved, a.slots)
+	alloc := newAllocator(a.arch, a.insts, a.labels, a.reserved, a.slots)
 	blocks, out := alloc.liveness()
 	for i, id := range ids {
 		pos, bound := a.labels[id]
@@ -168,21 +157,18 @@ func (a *Assembler) Offset(id Label) (int, bool) {
 	return off, ok
 }
 
-// encode drafts instructions with label placeholders, then asks the target
-// Relaxer to rewrite out-of-range branches. Each branch relaxes at most once,
+// encode drafts instructions with label placeholders, then asks the
+// architecture to rewrite out-of-range branches. Each branch relaxes at most once,
 // and all splices for a pass are batched.
 func (a *Assembler) encode(insts []Instruction, labels map[Label]int) ([]byte, error) {
-	relaxer, relaxes := a.arch.(Relaxer)
 	for {
 		draft, offsets, err := a.draft(insts)
 		if err != nil {
 			return nil, err
 		}
-		if relaxes {
-			if at, repl := collect(relaxer, insts, labels, offsets); len(at) > 0 {
-				insts, labels = splice(insts, labels, at, repl)
-				continue
-			}
+		if at, repl := collect(a.arch, insts, labels, offsets); len(at) > 0 {
+			insts, labels = splice(insts, labels, at, repl)
+			continue
 		}
 		a.offsets = make(map[Label]int, len(labels))
 		for id, pos := range labels {
@@ -245,8 +231,6 @@ func validate(op Operand) error {
 	switch op := op.(type) {
 	case nil, PRegOperand, ImmOperand, LabelOperand:
 		return nil
-	case VRegOperand:
-		return fmt.Errorf("%w: %v", ErrUnallocated, op.Reg)
 	case MemOperand:
 		return validate(op.Base)
 	default:
@@ -254,11 +238,11 @@ func validate(op Operand) error {
 	}
 }
 
-// collect drafts a Relaxer replacement for every label branch whose
+// collect drafts a relaxed replacement for every label branch whose
 // displacement is out of range, in instruction order. at and repl are
 // parallel: at[k] is the index of the branch replaced by repl[k].
 func collect(
-	relaxer Relaxer, insts []Instruction, labels map[Label]int, offsets []int,
+	arch Arch, insts []Instruction, labels map[Label]int, offsets []int,
 ) (at []int, repl [][]Instruction) {
 	for i, inst := range insts {
 		lbl, ok := inst.Src2.(LabelOperand)
@@ -269,7 +253,7 @@ func collect(
 		if !bound {
 			continue
 		}
-		replacement, relaxed := relaxer.Relax(inst, int64(offsets[target]-offsets[i]))
+		replacement, relaxed := arch.Relax(inst, int64(offsets[target]-offsets[i]))
 		if !relaxed {
 			continue
 		}

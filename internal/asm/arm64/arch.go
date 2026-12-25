@@ -40,10 +40,6 @@ var invertOp = map[Op]Op{
 
 var _ asm.Arch = Arch{}
 
-var _ asm.Frame = Arch{}
-
-var _ asm.Relaxer = Arch{}
-
 // New returns the ARM64 assembler architecture.
 func New() Arch {
 	return Arch{}
@@ -128,7 +124,7 @@ func (a Arch) Reload(r asm.Reg, slot int) asm.Instruction {
 	return LDR(r, SP, int16(8*slot))
 }
 
-// Relax implements asm.Relaxer for ARM64 conditional label branches.
+// Relax rewrites an ARM64 conditional label branch that is out of range.
 // Out-of-range branches become an inverted skip plus an unconditional B.
 func (a Arch) Relax(inst asm.Instruction, disp int64) ([]asm.Instruction, bool) {
 	op := Op(inst.Op)

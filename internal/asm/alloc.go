@@ -17,7 +17,7 @@ type Loc struct {
 // allocator assigns whole-life locations by linear scan. Spilled values are
 // rewritten around each use/definition, then allocation repeats.
 type allocator struct {
-	frame     Frame
+	arch      Arch
 	insts     []Instruction
 	labels    map[Label]int
 	usable    map[value]bool
@@ -54,9 +54,9 @@ type partner struct {
 	row   int
 }
 
-func newAllocator(frame Frame, insts []Instruction, labels map[Label]int, reserved map[PReg]bool, slots int) *allocator {
+func newAllocator(arch Arch, insts []Instruction, labels map[Label]int, reserved map[PReg]bool, slots int) *allocator {
 	a := &allocator{
-		frame:  frame,
+		arch:   arch,
 		insts:  insts,
 		labels: labels,
 		usable: map[value]bool{},
@@ -65,7 +65,7 @@ func newAllocator(frame Frame, insts []Instruction, labels map[Label]int, reserv
 		slots:  slots,
 	}
 	for _, typ := range []RegType{RegTypeInt, RegTypeFloat} {
-		registers := slices.Clone(frame.Registers(typ))
+		registers := slices.Clone(arch.Registers(typ))
 		a.registers[typ] = slices.DeleteFunc(registers, func(r PReg) bool { return reserved[r] })
 		for _, r := range a.registers[typ] {
 			a.usable[physical(r)] = true
@@ -121,7 +121,7 @@ func (a *allocator) intervals() []interval {
 			}
 			for v := range live {
 				rows[v] = append(rows[v], row)
-				if v.virtual && after[v] && a.frame.Flow(a.insts[row]) == FlowCall {
+				if v.virtual && after[v] && a.arch.Flow(a.insts[row]) == FlowCall {
 					calls[v] = true
 				}
 			}
@@ -218,7 +218,7 @@ func (a *allocator) blocks() ([][2]int, [][]int) {
 		starts[pos] = true
 	}
 	for row, inst := range a.insts {
-		switch a.frame.Flow(inst) {
+		switch a.arch.Flow(inst) {
 		case FlowJump, FlowBranch, FlowEnd:
 			starts[row+1] = true
 		}
@@ -238,7 +238,7 @@ func (a *allocator) blocks() ([][2]int, [][]int) {
 	succs := make([][]int, len(blocks))
 	for b, blk := range blocks {
 		last := a.insts[blk[1]-1]
-		flow := a.frame.Flow(last)
+		flow := a.arch.Flow(last)
 		if flow != FlowEnd && flow != FlowJump && blk[1] < len(a.insts) {
 			succs[b] = append(succs[b], at[blk[1]])
 		}
@@ -256,7 +256,7 @@ func (a *allocator) blocks() ([][2]int, [][]int) {
 // access lists the values row reads and the values it writes.
 func (a *allocator) access(row int) (reads, writes []value) {
 	inst := a.insts[row]
-	written := a.frame.Writes(inst)
+	written := a.arch.Writes(inst)
 	for i, op := range inst.operands() {
 		v, ok := a.value(register(*op))
 		if !ok {
@@ -389,7 +389,7 @@ func (a *allocator) partners(iv interval, by map[value]interval) []partner {
 
 // copy reports the values a copy row moves between.
 func (a *allocator) copy(row int) (dst, src value, ok bool) {
-	d, s, ok := a.frame.Copy(a.insts[row])
+	d, s, ok := a.arch.Copy(a.insts[row])
 	if !ok {
 		return value{}, value{}, false
 	}
@@ -436,7 +436,7 @@ func (a *allocator) rewrite(spilled []value) {
 	var repl [][]Instruction
 	for row, inst := range a.insts {
 		var before, after []Instruction
-		written := a.frame.Writes(inst)
+		written := a.arch.Writes(inst)
 		fresh := map[value]VReg{}
 		reloaded, parked := map[value]bool{}, map[value]bool{}
 		for i, op := range inst.operands() {
@@ -456,11 +456,11 @@ func (a *allocator) rewrite(spilled []value) {
 			*op = replace(*op, t)
 			if _, mem := (*op).(MemOperand); !mem && written[i] {
 				if !parked[v] {
-					after = append(after, a.frame.Spill(t, n))
+					after = append(after, a.arch.Spill(t, n))
 					parked[v] = true
 				}
 			} else if !reloaded[v] {
-				before = append(before, a.frame.Reload(t, n))
+				before = append(before, a.arch.Reload(t, n))
 				reloaded[v] = true
 			}
 		}
@@ -524,7 +524,7 @@ func (a *allocator) assign(assigned map[value]PReg) {
 func (a *allocator) redundant(assigned map[value]PReg) []int {
 	var rows []int
 	for row, inst := range a.insts {
-		dst, src, ok := a.frame.Copy(inst)
+		dst, src, ok := a.arch.Copy(inst)
 		if !ok || !(isVirtual(dst) || isVirtual(src)) {
 			continue
 		}

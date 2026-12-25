@@ -11,7 +11,6 @@ import (
 // narrow is an ARM64 frame whose integer bank holds one register.
 type narrow struct {
 	asm.Arch
-	asm.Frame
 }
 
 func (narrow) Registers(typ asm.RegType) []asm.PReg {
@@ -51,12 +50,7 @@ func branch(op arm64.Op, offset int32, reg asm.Reg) asm.Instruction {
 }
 
 func TestAssembler_Reserve(t *testing.T) {
-	type pair struct {
-		asm.Arch
-		asm.Frame
-	}
-	frame := pair{Arch: arm64.New(), Frame: arm64.New()}
-	a := asm.New(frame)
+	a := asm.New(arm64.New())
 	a.Emit(
 		arm64.MOVZ(vint(0), 1, 0),
 		arm64.MOVZ(vint(1), 2, 0),

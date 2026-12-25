@@ -598,14 +598,6 @@ func TestAssembler_Build(t *testing.T) {
 		require.Equal(t, encode(t, arm64.SUBI(arm64.SP, arm64.SP, 0), arm64.RET()), code)
 	})
 
-	t.Run("needs the Frame capability", func(t *testing.T) {
-		a := asm.New(struct{ asm.Arch }{arm64.New()})
-		a.Emit(arm64.MOV(vint(0), arm64.X0))
-
-		_, err := a.Build()
-		require.ErrorIs(t, err, asm.ErrUnallocated)
-	})
-
 	t.Run("keeps a value in its register past a call it is not live at", func(t *testing.T) {
 		a := asm.New(arm64.New())
 		other, join := a.Label(), a.Label()
@@ -657,7 +649,7 @@ func TestAssembler_Build(t *testing.T) {
 	})
 
 	t.Run("fails when one row needs more registers than the bank holds", func(t *testing.T) {
-		a := asm.New(narrow{arm64.New(), arm64.New()})
+		a := asm.New(narrow{arm64.New()})
 		a.Emit(
 			arm64.MOVZ(vint(0), 1, 0),
 			arm64.MOVZ(vint(1), 2, 0),
