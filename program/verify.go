@@ -413,8 +413,9 @@ func (c *checker) terminate(g *cfg.Graph) error {
 // fixpoint, checking for underflow, operand type confusion, and height
 // disagreement at merges. When an instruction's stack effect cannot be
 // determined statically (a dynamic-arity CALL, a stack-counted MAP_NEW, an
-// extension op), it stops without a verdict: the structural passes already
-// hold, and the interpreter guards the rest at runtime.
+// extension op), its block hands on no state: code reached only through it is
+// not checked, the structural passes already hold, and the interpreter guards
+// the rest at runtime.
 func (c *checker) flow(g *cfg.Graph) error {
 	entries := make([]*stack, g.Len())
 	entries[0] = &stack{}
@@ -450,12 +451,10 @@ func (c *checker) flow(g *cfg.Graph) error {
 			return err
 		}
 		if done {
-			return nil
+			continue
 		}
 		if edges == nil {
-			// The walk stops at the first indeterminate block, so the order
-			// successors are visited in is part of the verdict.
-			for _, s := range slices.Sorted(slices.Values(g.Blocks[i].Succs)) {
+			for _, s := range g.Blocks[i].Succs {
 				edges = append(edges, edge{to: g.Blocks[s].Start, st: st})
 			}
 		}
@@ -483,7 +482,7 @@ func (c *checker) flow(g *cfg.Graph) error {
 }
 
 // exec simulates one block's stack effect, returning done when an
-// indeterminate op halts the dataflow. A terminator that hands its successors
+// indeterminate op ends the dataflow of its path. A terminator that hands its successors
 // different stacks returns one edge per successor; otherwise edges is nil and
 // every successor receives st.
 func (c *checker) exec(b cfg.Block, st *stack) (done bool, edges []edge, err error) {
@@ -646,7 +645,7 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 
 // call resolves a CALL or RETURN_CALL: it pops the callee reference and, when
 // the callee signature is statically known, the arguments, pushing the
-// declared results. A dynamic target whose arity is unknown stops the dataflow.
+// declared results. A dynamic target whose arity is unknown ends the dataflow of the path.
 func (c *checker) call(st *stack, ip int, op instr.Opcode, tail bool) (bool, error) {
 	if st.len() == 0 {
 		return false, c.fail(ip, op, ErrStackUnderflow)
@@ -667,7 +666,7 @@ func (c *checker) call(st *stack, ip int, op instr.Opcode, tail bool) (bool, err
 }
 
 // cont resolves CONT_NEW: it pops the callee and, when the callee signature is
-// statically known, pushes the continuation over it. A dynamic callee stops the
+// statically known, pushes the continuation over it. A dynamic callee ends the
 // dataflow, as it does for CALL.
 func (c *checker) cont(st *stack, ip int, op instr.Opcode) (bool, error) {
 	if st.len() == 0 {
@@ -701,7 +700,7 @@ func (c *checker) suspend(st *stack, inst instr.Instruction, ip int, op instr.Op
 // RESUME_THROW. The fall-through successor, taken when the continuation
 // returns, gets F.Returns. The successor of clause i gets the tag's params
 // and the new continuation, which expects the tag's returns. A continuation of
-// unknown signature stops the dataflow, as an unknown callee does for CALL.
+// unknown signature ends the dataflow of the path, as an unknown callee does for CALL.
 func (c *checker) resume(st *stack, inst instr.Instruction, ip int) (bool, []edge, error) {
 	op := inst.Opcode()
 	if st.len() == 0 {

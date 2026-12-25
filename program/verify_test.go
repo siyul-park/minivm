@@ -73,6 +73,10 @@ func TestVerify(t *testing.T) {
 			b.Locals(container).Emit(instr.LOCAL_GET, 0).Emit(op, uint64(tag)).Emit(instr.DROP)
 		})
 	}
+	// A CALL through a reference of unknown signature cannot be typed; an
+	// I32_ADD on an empty stack is refused.
+	untypable := func(b *program.Builder) { b.Emit(instr.REF_NULL).Emit(instr.CALL) }
+	bad := func(b *program.Builder) { b.Emit(instr.I32_ADD) }
 	f32 := instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(1)))
 
 	tests := []struct {
@@ -938,14 +942,24 @@ func TestVerify(t *testing.T) {
 	}{
 		{name: "control/dead code after br_table keeps its edges", prog: withFunction(table.MustBuild()), wantErr: program.ErrStackUnderflow},
 		{name: "control/return_call ends its block", prog: program.New(nil, program.WithConstants(tail.MustBuild(), id.MustBuild()))},
-		{name: "control/branch target is checked before a fall-through that ends the walk", prog: assemble(func(b *program.Builder) {
-			bad, end := b.Label(), b.Label()
+		{name: "control/a bad fall-through is refused when the target cannot be typed", prog: assemble(func(b *program.Builder) {
+			target, end := b.Label(), b.Label()
 			b.Emit(instr.I32_CONST, 1)
-			b.BrIf(bad)
-			b.Emit(instr.REF_NULL).Emit(instr.CALL)
+			b.BrIf(target)
+			bad(b)
 			b.Br(end)
-			b.Bind(bad)
-			b.Emit(instr.I32_ADD)
+			b.Bind(target)
+			untypable(b)
+			b.Bind(end)
+		}), wantErr: program.ErrStackUnderflow},
+		{name: "control/a bad target is refused when the fall-through cannot be typed", prog: assemble(func(b *program.Builder) {
+			target, end := b.Label(), b.Label()
+			b.Emit(instr.I32_CONST, 1)
+			b.BrIf(target)
+			untypable(b)
+			b.Br(end)
+			b.Bind(target)
+			bad(b)
 			b.Bind(end)
 		}), wantErr: program.ErrStackUnderflow},
 	}...)

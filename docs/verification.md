@@ -18,7 +18,7 @@ Static validation of untrusted bytecode.
 | Rule | Requirement |
 |---|---|
 | Admission | Malformed bytecode `MUST` be rejected before execution. |
-| Independence | Verification `MUST NOT` depend on interpretation, `analysis`, or `pass`. |
+| Independence | Verification `MUST NOT` depend on interpretation, `analysis`, `pass`, or `internal/transform`. |
 | Structure | Boundaries, widths, targets, handler ranges, source positions, and termination `MUST` be valid. |
 | Stack | Height and statically known kinds `MUST` be tracked conservatively. |
 | Dynamic effects | Arity `MUST` resolve only from known operands/metadata and `MUST NOT` be guessed; an op whose count is a runtime value `MUST` end stack tracking on its path, leaving the rest to its runtime guard. |
@@ -30,7 +30,7 @@ Order: structure → control flow → termination → stack → calls.
 
 Every operand index is bounds-checked against its pool or frame from `instr.Type.Spaces` (`instruction-set.md` Operand Spaces).
 
-Dynamic arity `MUST` use statically known counts/metadata and never a guessed count. An op whose pop count is a runtime value (`array.new`, `map.new`, `closure.new`, `struct.new` of a non-struct type) ends stack tracking on its path; its runtime underflow guard covers the rest. Every function `Program.Values` yields is verified, including one nested in an array, map, or struct literal; it reports slot `j+1` of its top-level constant `j`. Errors `MUST` identify the location and violated rule. A constant `Array`, `Struct`, or `Map` bound to a heap or holding a reference other than null is rejected with `ErrConstantRef` at its top-level slot. Heap, dynamic refs, and host state remain runtime concerns.
+Dynamic arity `MUST` use statically known counts/metadata and never a guessed count. An op whose pop count is a runtime value (`array.new`, `map.new`, `closure.new`, `struct.new` of a non-struct type) ends stack tracking on its path; its runtime underflow guard covers the rest. Code reached only through an instruction that cannot be typed is not checked; every other path is. Every function `Program.Values` yields is verified, including one nested in an array, map, or struct literal; it reports slot `j+1` of its top-level constant `j`. Errors `MUST` identify the location and violated rule. A constant `Array`, `Struct`, or `Map` bound to a heap or holding a reference other than null is rejected with `ErrConstantRef` at its top-level slot. Heap, dynamic refs, and host state remain runtime concerns.
 
 ## Symbols and Declarations
 
