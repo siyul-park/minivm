@@ -205,8 +205,8 @@ func TestWithUnmarshaler(t *testing.T) {
 		defer i.Close()
 		src := types.NewStruct(nil,
 			types.NewStructType(
-				types.NewStructField(types.TypeI64(), types.FieldWithName("Delay")),
-				types.NewStructField(types.TypeI32(), types.FieldWithName("Count"))),
+				types.NewStructField(types.TypeI64(), types.WithName("Delay")),
+				types.NewStructField(types.TypeI32(), types.WithName("Count"))),
 			types.BoxI64(3000), types.BoxI32(4))
 
 		var dst codecPair
@@ -1424,7 +1424,7 @@ func TestRegistry_Marshal(t *testing.T) {
 
 		// Not a host value: the receiver decodes into a fresh Go struct, so the
 		// call still runs and the mutation stays on that copy.
-		typ := types.NewStructType(types.NewStructField(types.TypeI32(), types.FieldWithName("Count")))
+		typ := types.NewStructType(types.NewStructField(types.TypeI32(), types.WithName("Count")))
 		recv, err := i.Alloc(types.NewStruct(nil, typ, types.BoxI32(5)))
 		require.NoError(t, err)
 

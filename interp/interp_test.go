@@ -2924,9 +2924,9 @@ func i64operand(v int64) uint64 {
 // local-container fusion specializes.
 func structSumTree(depth, repeats int32) *program.Program {
 	nodeType := types.NewStructType(
-		types.NewStructField(types.TypeI32(), types.FieldWithName("value")),
-		types.NewStructField(types.TypeAny(), types.FieldWithName("left")),
-		types.NewStructField(types.TypeAny(), types.FieldWithName("right")),
+		types.NewStructField(types.TypeI32(), types.WithName("value")),
+		types.NewStructField(types.TypeAny(), types.WithName("left")),
+		types.NewStructField(types.TypeAny(), types.WithName("right")),
 	)
 
 	buildBuilder := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).
@@ -9649,7 +9649,7 @@ func TestWithThreshold(t *testing.T) {
 	t.Run("deopts a deep recursion at its frame limit", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
-		record := types.NewStructType(types.NewStructField(types.TypeI32(), types.FieldWithName("n")))
+		record := types.NewStructType(types.NewStructField(types.TypeI32(), types.WithName("n")))
 		fb := instr.NewBuilder()
 		loop, done, small := fb.Label(), fb.Label(), fb.Label()
 		fb.Bind(loop)

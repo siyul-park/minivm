@@ -105,14 +105,14 @@ func TestParseFunction(t *testing.T) {
 func TestParse(t *testing.T) {
 	nested := types.NewStructType(
 		types.NewStructField(types.NewStructType(
-			types.NewStructField(types.TypeI32(), types.FieldWithName("x")),
-			types.NewStructField(types.TypeI32(), types.FieldWithName("y")),
-		), types.FieldWithName("a")),
-		types.NewStructField(types.TypeI32(), types.FieldWithName("b")),
+			types.NewStructField(types.TypeI32(), types.WithName("x")),
+			types.NewStructField(types.TypeI32(), types.WithName("y")),
+		), types.WithName("a")),
+		types.NewStructField(types.TypeI32(), types.WithName("b")),
 	)
 	named := types.NewStructType(
-		types.NewStructField(types.TypeI64(), types.FieldWithName("value")),
-		types.NewStructField(types.TypeAny(), types.FieldWithName("left")),
+		types.NewStructField(types.TypeI64(), types.WithName("value")),
+		types.NewStructField(types.TypeAny(), types.WithName("left")),
 		types.NewStructField(types.TypeAny()),
 	)
 
@@ -120,7 +120,7 @@ func TestParse(t *testing.T) {
 	pair := &types.FunctionType{Params: []types.Type{i32, i32}, Returns: []types.Type{i32}}
 	folds := &types.FunctionType{Params: []types.Type{pair, i32}, Returns: []types.Type{i32}}
 	deep := &types.FunctionType{Params: []types.Type{folds, i32}, Returns: []types.Type{pair, i32}}
-	fields := types.NewStructType(types.NewStructField(deep, types.FieldWithName("f")), types.NewStructField(pair, types.FieldWithName("g")))
+	fields := types.NewStructType(types.NewStructField(deep, types.WithName("f")), types.NewStructField(pair, types.WithName("g")))
 	containers := &types.FunctionType{Params: []types.Type{types.NewArrayType(pair), types.NewMapType(types.TypeString(), folds), fields}}
 
 	tests := []struct {
@@ -152,7 +152,7 @@ func TestParse(t *testing.T) {
 		{"func(i32, f64) i32", &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeF64()}, Returns: []types.Type{types.TypeI32()}}, false},
 		{"func(i32) (i32, i64)", &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32(), types.TypeI64()}}, false},
 		{"struct {i32; f64}", types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())), false},
-		{"struct {value: i64; any}", types.NewStructType(types.NewStructField(types.TypeI64(), types.FieldWithName("value")), types.NewStructField(types.TypeAny())), false},
+		{"struct {value: i64; any}", types.NewStructType(types.NewStructField(types.TypeI64(), types.WithName("value")), types.NewStructField(types.TypeAny())), false},
 		{"ref", nil, true},
 		{"map[]i32", nil, true},
 		{"map[i32]", nil, true},

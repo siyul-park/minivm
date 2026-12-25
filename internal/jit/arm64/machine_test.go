@@ -895,7 +895,7 @@ func TestNew(t *testing.T) {
 	})
 
 	t.Run("reads and writes a struct field through its resolved record", func(t *testing.T) {
-		record := types.NewStructType(types.NewStructField(types.TypeI32(), types.FieldWithName("x")))
+		record := types.NewStructType(types.NewStructField(types.TypeI32(), types.WithName("x")))
 		b := instr.NewBuilder()
 		b.Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 0).
 			Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET).
@@ -933,7 +933,7 @@ func TestNew(t *testing.T) {
 		// uint64(uint32(int32(val.I8()))): sign-extend to 32 bits, then
 		// zero-extend to 64. A raw 64-bit sign extension (SBFX into a
 		// 64-bit destination) diverges for any negative int8.
-		record := types.NewStructType(types.NewStructField(types.TypeI8(), types.FieldWithName("x")))
+		record := types.NewStructType(types.NewStructField(types.TypeI8(), types.WithName("x")))
 		b := ssa.New("f")
 		entry := b.Block()
 		ref := b.Value(ssa.TypeRef)
@@ -963,7 +963,7 @@ func TestNew(t *testing.T) {
 
 	t.Run("deopts a struct.set whose value kind differs from the field's declared kind", func(t *testing.T) {
 		// Threaded SetField converts by the declared kind: i32 2 into an i1 field stores 1.
-		record := types.NewStructType(types.NewStructField(types.TypeI1(), types.FieldWithName("x")))
+		record := types.NewStructType(types.NewStructField(types.TypeI1(), types.WithName("x")))
 		b := ssa.New("f")
 		entry := b.Block()
 		ref := b.Value(ssa.TypeRef)

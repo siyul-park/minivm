@@ -159,8 +159,8 @@ func TestParse(t *testing.T) {
 		p0 := program.New(
 			nil,
 			program.WithTypes(types.NewStructType(
-				types.NewStructField(types.TypeI64(), types.FieldWithName("value")),
-				types.NewStructField(types.TypeAny(), types.FieldWithName("left")),
+				types.NewStructField(types.TypeI64(), types.WithName("value")),
+				types.NewStructField(types.TypeAny(), types.WithName("left")),
 				types.NewStructField(types.TypeAny()),
 			)),
 		)
@@ -314,8 +314,8 @@ func TestParse(t *testing.T) {
 			program.WithGlobals(types.TypeAny()),
 			program.WithConstants(fn, types.String("a;b\";c")),
 			program.WithTypes(types.NewStructType(
-				types.NewStructField(types.TypeI64(), types.FieldWithName("value")),
-				types.NewStructField(types.TypeAny(), types.FieldWithName("left")),
+				types.NewStructField(types.TypeI64(), types.WithName("value")),
+				types.NewStructField(types.TypeAny(), types.WithName("left")),
 			)),
 			program.WithHandlers(instr.Handler{Start: 0, End: 5, Catch: 6, Depth: 0}),
 			program.WithPositions(instr.Position{IP: 0, Source: 7}),
@@ -497,8 +497,8 @@ func FuzzParseProgram(f *testing.F) {
 		[]instr.Instruction{instr.MustNew(instr.NOP)},
 		program.WithConstants(types.String("has  spaces, \"quotes\", and a \t tab")),
 		program.WithTypes(types.NewStructType(
-			types.NewStructField(types.TypeI64(), types.FieldWithName("value")),
-			types.NewStructField(types.TypeAny(), types.FieldWithName("left")),
+			types.NewStructField(types.TypeI64(), types.WithName("value")),
+			types.NewStructField(types.TypeAny(), types.WithName("left")),
 		)),
 	).String())
 	f.Add(func() string {

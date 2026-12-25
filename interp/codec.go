@@ -206,12 +206,12 @@ var leaves = [...]conversion{
 
 var (
 	complexF32 = types.NewStructType(
-		types.NewStructField(types.TypeF32(), types.FieldWithName("Real")),
-		types.NewStructField(types.TypeF32(), types.FieldWithName("Imag")),
+		types.NewStructField(types.TypeF32(), types.WithName("Real")),
+		types.NewStructField(types.TypeF32(), types.WithName("Imag")),
 	)
 	complexF64 = types.NewStructType(
-		types.NewStructField(types.TypeF64(), types.FieldWithName("Real")),
-		types.NewStructField(types.TypeF64(), types.FieldWithName("Imag")),
+		types.NewStructField(types.TypeF64(), types.WithName("Real")),
+		types.NewStructField(types.TypeF64(), types.WithName("Imag")),
 	)
 )
 
@@ -472,7 +472,7 @@ func (r *Registry) layout(t reflect.Type, seen map[reflect.Type]*conversion) (*t
 		if err != nil {
 			return nil, nil, fmt.Errorf("struct field %s: %w", f.Name, err)
 		}
-		slots = append(slots, types.NewStructField(child.vm, types.FieldWithName(f.Name)))
+		slots = append(slots, types.NewStructField(child.vm, types.WithName(f.Name)))
 		fields = append(fields, field{name: f.Name, offset: f.Offset, conversion: child})
 	}
 	return types.NewStructType(slots...), fields, nil

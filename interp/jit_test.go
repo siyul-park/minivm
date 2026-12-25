@@ -244,8 +244,8 @@ func applyFunction() *types.Function {
 // counter and an any-typed held reference.
 func node() *types.StructType {
 	return types.NewStructType(
-		types.NewStructField(types.TypeI32(), types.FieldWithName("n")),
-		types.NewStructField(types.TypeAny(), types.FieldWithName("held")),
+		types.NewStructField(types.TypeI32(), types.WithName("n")),
+		types.NewStructField(types.TypeAny(), types.WithName("held")),
 	)
 }
 
@@ -829,7 +829,7 @@ func refArrayProgram(t *testing.T, warm int) *program.Program {
 // interpreter loads it.
 func structTreeProgram(t *testing.T, warm int) *program.Program {
 	t.Helper()
-	record := types.NewStructType(types.NewStructField(types.TypeI32(), types.FieldWithName("value")), types.NewStructField(types.TypeAny(), types.FieldWithName("next")))
+	record := types.NewStructType(types.NewStructField(types.TypeI32(), types.WithName("value")), types.NewStructField(types.TypeAny(), types.WithName("next")))
 
 	record.Fields[1].Type = record
 

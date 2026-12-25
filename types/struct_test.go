@@ -12,8 +12,8 @@ func TestStructLiteral(t *testing.T) {
 	require.Len(t, value.Fields, 1)
 }
 
-func TestFieldWithName(t *testing.T) {
-	field := types.NewStructField(types.TypeI32(), types.FieldWithName("value"))
+func TestWithName(t *testing.T) {
+	field := types.NewStructField(types.TypeI32(), types.WithName("value"))
 	require.Equal(t, "value", field.Name)
 }
 
@@ -91,12 +91,12 @@ func TestNewStructType(t *testing.T) {
 }
 
 func TestNewStructField(t *testing.T) {
-	field := types.NewStructField(types.TypeI8(), types.FieldWithName("small"))
+	field := types.NewStructField(types.TypeI8(), types.WithName("small"))
 	require.Equal(t, types.StructField{Name: "small", Type: types.TypeI8(), Kind: types.KindI8}, field)
 }
 
 func TestStruct_FieldByName(t *testing.T) {
-	s := types.NewStruct(nil, types.NewStructType(types.NewStructField(types.TypeI32(), types.FieldWithName("foo"))))
+	s := types.NewStruct(nil, types.NewStructType(types.NewStructField(types.TypeI32(), types.WithName("foo"))))
 
 	require.Equal(t, int32(0), s.FieldByName("foo").I32())
 	require.Zero(t, s.FieldByName("missing"))
@@ -220,7 +220,7 @@ func TestStruct_SetRaw(t *testing.T) {
 }
 
 func TestStructType_FieldByName(t *testing.T) {
-	typ := types.NewStructType(types.NewStructField(types.TypeI32(), types.FieldWithName("foo")))
+	typ := types.NewStructType(types.NewStructField(types.TypeI32(), types.WithName("foo")))
 
 	field, ok := typ.FieldByName("foo")
 	require.True(t, ok)
@@ -231,7 +231,7 @@ func TestStructType_FieldByName(t *testing.T) {
 }
 
 func TestStructType_FieldIndex(t *testing.T) {
-	typ := types.NewStructType(types.NewStructField(types.TypeI32(), types.FieldWithName("foo")))
+	typ := types.NewStructType(types.NewStructField(types.TypeI32(), types.WithName("foo")))
 
 	require.Equal(t, 0, typ.FieldIndex("foo"))
 	require.Equal(t, -1, typ.FieldIndex("missing"))
@@ -366,15 +366,15 @@ func TestStructType_String(t *testing.T) {
 
 	t.Run("named fields render with their names", func(t *testing.T) {
 		typ := types.NewStructType(
-			types.NewStructField(types.TypeI64(), types.FieldWithName("value")),
-			types.NewStructField(types.TypeAny(), types.FieldWithName("left")),
+			types.NewStructField(types.TypeI64(), types.WithName("value")),
+			types.NewStructField(types.TypeAny(), types.WithName("left")),
 		)
 		require.Equal(t, "struct {value: i64; left: any}", typ.String())
 	})
 
 	t.Run("named and unnamed fields mix", func(t *testing.T) {
 		typ := types.NewStructType(
-			types.NewStructField(types.TypeI64(), types.FieldWithName("value")),
+			types.NewStructField(types.TypeI64(), types.WithName("value")),
 			types.NewStructField(types.TypeAny()),
 		)
 		require.Equal(t, "struct {value: i64; any}", typ.String())

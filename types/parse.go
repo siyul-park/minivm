@@ -264,7 +264,7 @@ func parseStructType(s string) (*StructType, error) {
 		}
 		var opts []func(*StructField)
 		if name != "" {
-			opts = append(opts, FieldWithName(name))
+			opts = append(opts, WithName(name))
 		}
 		fields = append(fields, NewStructField(t, opts...))
 	}
