@@ -28,25 +28,25 @@ func TestArch_Writes(t *testing.T) {
 	tests := []struct {
 		name string
 		inst asm.Instruction
-		want [4]bool
+		want bool
 	}{
-		{"ADD", arm64.ADD(arm64.X0, arm64.X1, arm64.X2), [4]bool{true, false, false, false}},
-		{"LDR", arm64.LDR(arm64.X0, arm64.X1, 0), [4]bool{true, false, false, false}},
-		{"STR", arm64.STR(arm64.X0, arm64.X1, 0), [4]bool{}},
-		{"STRW", arm64.STRW(arm64.W0, arm64.X1, 0), [4]bool{}},
-		{"STRR", arm64.STRR(arm64.X0, arm64.X1, arm64.X2), [4]bool{}},
-		{"STRBR", arm64.STRBR(arm64.W0, arm64.X1, arm64.X2), [4]bool{}},
-		{"STRWR", arm64.STRWR(arm64.W0, arm64.X1, arm64.X2), [4]bool{}},
-		{"LDRBR", arm64.LDRBR(arm64.W0, arm64.X1, arm64.X2), [4]bool{true, false, false, false}},
-		{"STP", arm64.STP(arm64.X0, arm64.X1, arm64.X2, 0), [4]bool{}},
-		{"CMP", arm64.CMP(arm64.X0, arm64.X1), [4]bool{}},
-		{"CMPI", arm64.CMPI(arm64.X0, 1), [4]bool{}},
-		{"FCMP", arm64.FCMP(arm64.D0, arm64.D1), [4]bool{}},
-		{"CBZ", arm64.CBZLabel(arm64.X0, 0), [4]bool{}},
-		{"BLR", arm64.BLR(arm64.X0), [4]bool{}},
-		{"EXIT", arm64.EXIT(arm64.X0), [4]bool{}},
-		{"FMOV", arm64.FMOV(arm64.D0, arm64.X0), [4]bool{true, false, false, false}},
-		{"USE", arm64.USE(arm64.X0), [4]bool{}},
+		{"ADD", arm64.ADD(arm64.X0, arm64.X1, arm64.X2), true},
+		{"LDR", arm64.LDR(arm64.X0, arm64.X1, 0), true},
+		{"STR", arm64.STR(arm64.X0, arm64.X1, 0), false},
+		{"STRW", arm64.STRW(arm64.W0, arm64.X1, 0), false},
+		{"STRR", arm64.STRR(arm64.X0, arm64.X1, arm64.X2), false},
+		{"STRBR", arm64.STRBR(arm64.W0, arm64.X1, arm64.X2), false},
+		{"STRWR", arm64.STRWR(arm64.W0, arm64.X1, arm64.X2), false},
+		{"LDRBR", arm64.LDRBR(arm64.W0, arm64.X1, arm64.X2), true},
+		{"STP", arm64.STP(arm64.X0, arm64.X1, arm64.X2, 0), false},
+		{"CMP", arm64.CMP(arm64.X0, arm64.X1), false},
+		{"CMPI", arm64.CMPI(arm64.X0, 1), false},
+		{"FCMP", arm64.FCMP(arm64.D0, arm64.D1), false},
+		{"CBZ", arm64.CBZLabel(arm64.X0, 0), false},
+		{"BLR", arm64.BLR(arm64.X0), false},
+		{"EXIT", arm64.EXIT(arm64.X0), false},
+		{"FMOV", arm64.FMOV(arm64.D0, arm64.X0), true},
+		{"USE", arm64.USE(arm64.X0), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

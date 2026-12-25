@@ -10,10 +10,10 @@ type Arch interface {
 	Flush(code []byte)
 	// Flow reports how control leaves inst.
 	Flow(inst Instruction) Flow
-	// Writes reports, per operand slot (Dst, Src1, Src2, Src3), whether inst
-	// writes that operand rather than reads it. A MemOperand is always read,
-	// whatever slot it sits in: its base register is a use.
-	Writes(inst Instruction) [4]bool
+	// Writes reports whether inst writes its Dst rather than reads it; every
+	// other operand is read. A MemOperand is always read, whatever slot it
+	// sits in: its base register is a use.
+	Writes(inst Instruction) bool
 	// Copy reports the destination and source of inst when it is a plain
 	// register-to-register copy within one bank: dst takes src's value,
 	// narrowed to dst's width, and bits of dst above its width are

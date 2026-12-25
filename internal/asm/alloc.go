@@ -262,7 +262,7 @@ func (a *allocator) access(row int) (reads, writes []value) {
 		if !ok {
 			continue
 		}
-		if _, mem := (*op).(MemOperand); !mem && written[i] {
+		if _, mem := (*op).(MemOperand); !mem && written && i == 0 {
 			writes = append(writes, v)
 		} else {
 			reads = append(reads, v)
@@ -454,7 +454,7 @@ func (a *allocator) rewrite(spilled []value) {
 				fresh[v] = t
 			}
 			*op = replace(*op, t)
-			if _, mem := (*op).(MemOperand); !mem && written[i] {
+			if _, mem := (*op).(MemOperand); !mem && written && i == 0 {
 				if !parked[v] {
 					after = append(after, a.arch.Spill(t, n))
 					parked[v] = true

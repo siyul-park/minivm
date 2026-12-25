@@ -50,14 +50,14 @@ func (a Arch) Encoder() asm.Encoder {
 	return Encoder{}
 }
 
-// Writes reports which instruction operands are written.
-func (a Arch) Writes(inst asm.Instruction) [4]bool {
+// Writes reports whether an instruction writes its destination.
+func (a Arch) Writes(inst asm.Instruction) bool {
 	switch Op(inst.Op) {
 	case OpSTR, OpSTRB, OpSTRW, OpSTRR, OpSTRBR, OpSTRWR, OpSTP,
 		OpCMP, OpCMPI, OpCMNI, OpTSTI, OpFCMP:
-		return [4]bool{}
+		return false
 	default:
-		return [4]bool{inst.Dst != nil && a.Flow(inst) == asm.FlowNext}
+		return inst.Dst != nil && a.Flow(inst) == asm.FlowNext
 	}
 }
 
