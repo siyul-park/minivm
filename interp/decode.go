@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"unsafe"
 
 	"github.com/siyul-park/minivm/types"
@@ -259,7 +260,7 @@ func (d *Decoder) elements(val types.Value) (int, func(int) (types.Value, error)
 	case types.TypedArray[bool]:
 		return len(v), func(i int) (types.Value, error) { return types.I1(v[i]), nil }, nil
 	case types.TypedArray[int8]:
-		return len(v), func(i int) (types.Value, error) { return types.I32(v[i]), nil }, nil
+		return len(v), func(i int) (types.Value, error) { return types.I8(v[i]), nil }, nil
 	case types.TypedArray[int32]:
 		return len(v), func(i int) (types.Value, error) { return types.I32(v[i]), nil }, nil
 	case types.TypedArray[int64]:
@@ -331,7 +332,7 @@ func unmarshalStruct(fields []field) UnmarshalerFunc {
 		}
 		used := make([]bool, len(src.Typ.Fields))
 		for _, f := range fields {
-			at, ok := fieldIndex(src.Typ, f.name, used)
+			at, ok := fieldIndex(src.Typ, fields, f.name, used)
 			if !ok {
 				continue
 			}
@@ -351,8 +352,9 @@ func unmarshalStruct(fields []field) UnmarshalerFunc {
 }
 
 // fieldIndex locates the field a Go field reads from: the one sharing its name,
-// or the next unused slot that does not hold a function.
-func fieldIndex(typ *types.StructType, name string, used []bool) (int, bool) {
+// or the next unused slot that does not hold a function and that no other Go
+// field names.
+func fieldIndex(typ *types.StructType, fields []field, name string, used []bool) (int, bool) {
 	for idx, f := range typ.Fields {
 		if f.Name == name {
 			return idx, true
@@ -363,6 +365,9 @@ func fieldIndex(typ *types.StructType, name string, used []bool) (int, bool) {
 			continue
 		}
 		if _, callable := f.Type.(*types.FunctionType); callable {
+			continue
+		}
+		if slices.ContainsFunc(fields, func(g field) bool { return g.name == f.Name }) {
 			continue
 		}
 		return idx, true

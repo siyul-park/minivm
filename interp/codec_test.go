@@ -1635,6 +1635,8 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		var i32 int32
 		var custom marshalCustom
 		var stamp time.Time
+		var values []types.Value
+		var pair struct{ A, B int32 }
 
 		for _, tt := range []struct {
 			name  string
@@ -1645,6 +1647,12 @@ func TestRegistry_Unmarshal(t *testing.T) {
 			{name: "scalar", value: types.I32(7), dst: &i32, want: int32(7)},
 			{name: "value unmarshaler", value: types.I32(11), dst: &custom, want: marshalCustom(11)},
 			{name: "standard library default", value: types.I64(123), dst: &stamp, want: time.Unix(0, 123)},
+			{name: "i8 array element", value: types.TypedArray[int8]{-1}, dst: &values, want: []types.Value{types.I8(-1)}},
+			{name: "named field is not taken by position", value: types.NewStruct(nil,
+				types.NewStructType(
+					types.NewStructField(types.TypeI32(), types.WithName("B")),
+					types.NewStructField(types.TypeI32(), types.WithName("X"))),
+				types.BoxI32(1), types.BoxI32(2)), dst: &pair, want: struct{ A, B int32 }{A: 2, B: 1}},
 		} {
 			i := interp.MustNew(program.New(nil))
 			r := interp.NewRegistry()
