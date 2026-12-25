@@ -33,9 +33,7 @@ func TestArch_Writes(t *testing.T) {
 		want [4]bool
 	}{
 		{"ADD", arm64.ADD(arm64.X0, arm64.X1, arm64.X2), [4]bool{true, false, false, false}},
-		{"MOVI", arm64.MOVI(arm64.X0, 1), [4]bool{true, false, false, false}},
 		{"LDR", arm64.LDR(arm64.X0, arm64.X1, 0), [4]bool{true, false, false, false}},
-		{"LDP", arm64.LDP(arm64.X0, arm64.X1, arm64.X2, 0), [4]bool{true, false, true, false}},
 		{"STR", arm64.STR(arm64.X0, arm64.X1, 0), [4]bool{}},
 		{"STRW", arm64.STRW(arm64.W0, arm64.X1, 0), [4]bool{}},
 		{"STRR", arm64.STRR(arm64.X0, arm64.X1, arm64.X2), [4]bool{}},
@@ -45,7 +43,6 @@ func TestArch_Writes(t *testing.T) {
 		{"STP", arm64.STP(arm64.X0, arm64.X1, arm64.X2, 0), [4]bool{}},
 		{"CMP", arm64.CMP(arm64.X0, arm64.X1), [4]bool{}},
 		{"CMPI", arm64.CMPI(arm64.X0, 1), [4]bool{}},
-		{"TST", arm64.TST(arm64.X0, arm64.X1), [4]bool{}},
 		{"FCMP", arm64.FCMP(arm64.D0, arm64.D1), [4]bool{}},
 		{"CBZ", arm64.CBZLabel(arm64.X0, 0), [4]bool{}},
 		{"BLR", arm64.BLR(arm64.X0), [4]bool{}},
@@ -78,7 +75,6 @@ func TestArch_Copy(t *testing.T) {
 		{"MOVW widening", arm64.MOVW(arm64.X0, arm64.W1), nil, nil, false},
 		{"FMOV into int", arm64.FMOV(arm64.X0, arm64.D1), nil, nil, false},
 		{"FMOV from int", arm64.FMOV(arm64.D0, arm64.X1), nil, nil, false},
-		{"MOVI", arm64.MOVI(arm64.X0, 1), nil, nil, false},
 		{"ADD", arm64.ADD(arm64.X0, arm64.X1, arm64.X2), nil, nil, false},
 	}
 	for _, tt := range tests {
@@ -104,16 +100,13 @@ func TestArch_Flow(t *testing.T) {
 		{"B label", arm64.BLabel(0), asm.FlowJump},
 		{"B", arm64.B(8), asm.FlowJump},
 		{"BR", arm64.BR(arm64.X0), asm.FlowEnd},
-		{"BL", arm64.BL(8), asm.FlowCall},
 		{"BLR", arm64.BLR(arm64.X0), asm.FlowCall},
 		{"EXIT", arm64.EXIT(arm64.X0), asm.FlowNext},
 		{"RET", arm64.RET(), asm.FlowEnd},
 		{"BRK", arm64.BRK(0), asm.FlowEnd},
 		{"CBZ", arm64.CBZLabel(arm64.X0, 0), asm.FlowBranch},
 		{"CBNZ", arm64.CBNZLabel(arm64.X0, 0), asm.FlowBranch},
-		{"TBZ", arm64.TBZ(arm64.X0, 1, 8), asm.FlowBranch},
 		{"B.NE", arm64.BCondLabel(arm64.OpBNE, 0), asm.FlowBranch},
-		{"B.GE", arm64.BGE(8), asm.FlowBranch},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -238,14 +231,6 @@ func TestArch_Relax(t *testing.T) {
 		require.Equal(t, uint16(arm64.OpCBZ), repl[0].Op)
 		require.Equal(t, asm.Physical(arm64.X3), repl[0].Src1)
 		require.Equal(t, skip, repl[0].Src2)
-	})
-
-	t.Run("TBZ/TBNZ never carry a label operand and are never relaxed", func(t *testing.T) {
-		_, relaxed := relaxer.Relax(arm64.TBZ(arm64.X1, 3, 1<<17), 1<<17)
-		require.False(t, relaxed)
-
-		_, relaxed = relaxer.Relax(arm64.TBNZ(arm64.X1, 3, 1<<17), 1<<17)
-		require.False(t, relaxed)
 	})
 
 	t.Run("target beyond the B range is rejected", func(t *testing.T) {

@@ -28,12 +28,6 @@ func TestADDS(t *testing.T) {
 	require.NotEmpty(t, inst.String())
 }
 
-func TestADDSI(t *testing.T) {
-	inst := arm64.ADDSI(arm64.X0, arm64.X0, 1)
-	require.Equal(t, uint16(arm64.OpADDSI), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
 func TestSUB(t *testing.T) {
 	inst := arm64.SUB(arm64.X0, arm64.X0, arm64.X0)
 	require.Equal(t, uint16(arm64.OpSUB), inst.Op)
@@ -61,12 +55,6 @@ func TestSUBSI(t *testing.T) {
 func TestNEG(t *testing.T) {
 	inst := arm64.NEG(arm64.X0, arm64.X0)
 	require.Equal(t, uint16(arm64.OpNEG), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestNEGS(t *testing.T) {
-	inst := arm64.NEGS(arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpNEGS), inst.Op)
 	require.NotEmpty(t, inst.String())
 }
 
@@ -100,12 +88,6 @@ func TestMSUB(t *testing.T) {
 	require.NotEmpty(t, inst.String())
 }
 
-func TestMNEG(t *testing.T) {
-	inst := arm64.MNEG(arm64.X0, arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpMNEG), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
 func TestSMULH(t *testing.T) {
 	inst := arm64.SMULH(arm64.X0, arm64.X0, arm64.X0)
 	require.Equal(t, uint16(arm64.OpSMULH), inst.Op)
@@ -130,30 +112,6 @@ func TestUMULL(t *testing.T) {
 	require.NotEmpty(t, inst.String())
 }
 
-func TestADC(t *testing.T) {
-	inst := arm64.ADC(arm64.X0, arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpADC), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestADCS(t *testing.T) {
-	inst := arm64.ADCS(arm64.X0, arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpADCS), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestSBC(t *testing.T) {
-	inst := arm64.SBC(arm64.X0, arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpSBC), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestSBCS(t *testing.T) {
-	inst := arm64.SBCS(arm64.X0, arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpSBCS), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
 func TestAND(t *testing.T) {
 	inst := arm64.AND(arm64.X0, arm64.X0, arm64.X0)
 	require.Equal(t, uint16(arm64.OpAND), inst.Op)
@@ -163,18 +121,6 @@ func TestAND(t *testing.T) {
 func TestANDI(t *testing.T) {
 	inst := arm64.ANDI(arm64.X0, arm64.X0, 1)
 	require.Equal(t, uint16(arm64.OpANDI), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestANDS(t *testing.T) {
-	inst := arm64.ANDS(arm64.X0, arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpANDS), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestANDSI(t *testing.T) {
-	inst := arm64.ANDSI(arm64.X0, arm64.X0, 1)
-	require.Equal(t, uint16(arm64.OpANDSI), inst.Op)
 	require.NotEmpty(t, inst.String())
 }
 
@@ -199,42 +145,6 @@ func TestEOR(t *testing.T) {
 func TestEORI(t *testing.T) {
 	inst := arm64.EORI(arm64.X0, arm64.X0, 1)
 	require.Equal(t, uint16(arm64.OpEORI), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestBIC(t *testing.T) {
-	inst := arm64.BIC(arm64.X0, arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpBIC), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestBICS(t *testing.T) {
-	inst := arm64.BICS(arm64.X0, arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpBICS), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestEON(t *testing.T) {
-	inst := arm64.EON(arm64.X0, arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpEON), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestORN(t *testing.T) {
-	inst := arm64.ORN(arm64.X0, arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpORN), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestMVN(t *testing.T) {
-	inst := arm64.MVN(arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpMVN), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestTST(t *testing.T) {
-	inst := arm64.TST(arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpTST), inst.Op)
 	require.NotEmpty(t, inst.String())
 }
 
@@ -286,12 +196,6 @@ func TestASRI(t *testing.T) {
 	require.NotEmpty(t, inst.String())
 }
 
-func TestRORI(t *testing.T) {
-	inst := arm64.RORI(arm64.X0, arm64.X0, 1)
-	require.Equal(t, uint16(arm64.OpRORI), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
 func TestSBFX(t *testing.T) {
 	inst := arm64.SBFX(arm64.X0, arm64.X0, 1, 1)
 	require.Equal(t, uint16(arm64.OpSBFX), inst.Op)
@@ -313,18 +217,6 @@ func TestRBIT(t *testing.T) {
 func TestREV(t *testing.T) {
 	inst := arm64.REV(arm64.X0, arm64.X0)
 	require.Equal(t, uint16(arm64.OpREV), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestREV16(t *testing.T) {
-	inst := arm64.REV16(arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpREV16), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestREV32(t *testing.T) {
-	inst := arm64.REV32(arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpREV32), inst.Op)
 	require.NotEmpty(t, inst.String())
 }
 
@@ -352,12 +244,6 @@ func TestUXTB(t *testing.T) {
 	require.NotEmpty(t, inst.String())
 }
 
-func TestUXTH(t *testing.T) {
-	inst := arm64.UXTH(arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpUXTH), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
 func TestUXTW(t *testing.T) {
 	inst := arm64.UXTW(arm64.X0, arm64.X0)
 	require.Equal(t, uint16(arm64.OpUXTW), inst.Op)
@@ -373,12 +259,6 @@ func TestMOV(t *testing.T) {
 func TestMOVW(t *testing.T) {
 	inst := arm64.MOVW(arm64.X0, arm64.X0)
 	require.Equal(t, uint16(arm64.OpMOVW), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestMOVI(t *testing.T) {
-	inst := arm64.MOVI(arm64.X0, 1)
-	require.Equal(t, uint16(arm64.OpMOVI), inst.Op)
 	require.NotEmpty(t, inst.String())
 }
 
@@ -446,27 +326,9 @@ func TestCMPI(t *testing.T) {
 	require.NotEmpty(t, inst.String())
 }
 
-func TestCMN(t *testing.T) {
-	inst := arm64.CMN(arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpCMN), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
 func TestCMNI(t *testing.T) {
 	inst := arm64.CMNI(arm64.X0, 1)
 	require.Equal(t, uint16(arm64.OpCMNI), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestCCMP(t *testing.T) {
-	inst := arm64.CCMP(arm64.X0, arm64.X0, 1, 1)
-	require.Equal(t, uint16(arm64.OpCCMP), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestCCMPI(t *testing.T) {
-	inst := arm64.CCMPI(arm64.X0, 1, 1, 1)
-	require.Equal(t, uint16(arm64.OpCCMPI), inst.Op)
 	require.NotEmpty(t, inst.String())
 }
 
@@ -503,24 +365,6 @@ func TestSTRB(t *testing.T) {
 func TestLDRH(t *testing.T) {
 	inst := arm64.LDRH(arm64.X0, arm64.X0, 1)
 	require.Equal(t, uint16(arm64.OpLDRH), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestLDRSH(t *testing.T) {
-	inst := arm64.LDRSH(arm64.X0, arm64.X0, 1)
-	require.Equal(t, uint16(arm64.OpLDRSH), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestSTRH(t *testing.T) {
-	inst := arm64.STRH(arm64.X0, arm64.X0, 1)
-	require.Equal(t, uint16(arm64.OpSTRH), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestLDRSW(t *testing.T) {
-	inst := arm64.LDRSW(arm64.X0, arm64.X0, 1)
-	require.Equal(t, uint16(arm64.OpLDRSW), inst.Op)
 	require.NotEmpty(t, inst.String())
 }
 
@@ -563,12 +407,6 @@ func TestSTRBR(t *testing.T) {
 func TestSTRWR(t *testing.T) {
 	inst := arm64.STRWR(arm64.X0, arm64.X0, arm64.X0)
 	require.Equal(t, uint16(arm64.OpSTRWR), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestLDP(t *testing.T) {
-	inst := arm64.LDP(arm64.X0, arm64.X0, arm64.X0, 1)
-	require.Equal(t, uint16(arm64.OpLDP), inst.Op)
 	require.NotEmpty(t, inst.String())
 }
 
@@ -644,30 +482,6 @@ func TestFMAX(t *testing.T) {
 	require.NotEmpty(t, inst.String())
 }
 
-func TestFMADD(t *testing.T) {
-	inst := arm64.FMADD(arm64.X0, arm64.X0, arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpFMADD), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestFMSUB(t *testing.T) {
-	inst := arm64.FMSUB(arm64.X0, arm64.X0, arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpFMSUB), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestFNMADD(t *testing.T) {
-	inst := arm64.FNMADD(arm64.X0, arm64.X0, arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpFNMADD), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestFNMSUB(t *testing.T) {
-	inst := arm64.FNMSUB(arm64.X0, arm64.X0, arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpFNMSUB), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
 func TestFABS(t *testing.T) {
 	inst := arm64.FABS(arm64.X0, arm64.X0)
 	require.Equal(t, uint16(arm64.OpFABS), inst.Op)
@@ -734,12 +548,6 @@ func TestFCMP(t *testing.T) {
 	require.NotEmpty(t, inst.String())
 }
 
-func TestFCMPE(t *testing.T) {
-	inst := arm64.FCMPE(arm64.X0, arm64.X0)
-	require.Equal(t, uint16(arm64.OpFCMPE), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
 func TestCSEL(t *testing.T) {
 	inst := arm64.CSEL(arm64.X0, arm64.X0, arm64.X0, 1)
 	require.Equal(t, uint16(arm64.OpCSEL), inst.Op)
@@ -752,27 +560,9 @@ func TestCSINC(t *testing.T) {
 	require.NotEmpty(t, inst.String())
 }
 
-func TestCSINV(t *testing.T) {
-	inst := arm64.CSINV(arm64.X0, arm64.X0, arm64.X0, 1)
-	require.Equal(t, uint16(arm64.OpCSINV), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestCSNEG(t *testing.T) {
-	inst := arm64.CSNEG(arm64.X0, arm64.X0, arm64.X0, 1)
-	require.Equal(t, uint16(arm64.OpCSNEG), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
 func TestCSET(t *testing.T) {
 	inst := arm64.CSET(arm64.X0, 1)
 	require.Equal(t, uint16(arm64.OpCSET), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestCSETM(t *testing.T) {
-	inst := arm64.CSETM(arm64.X0, 1)
-	require.Equal(t, uint16(arm64.OpCSETM), inst.Op)
 	require.NotEmpty(t, inst.String())
 }
 
@@ -785,12 +575,6 @@ func TestFCSEL(t *testing.T) {
 func TestB(t *testing.T) {
 	inst := arm64.B(1)
 	require.Equal(t, uint16(arm64.OpB), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestBL(t *testing.T) {
-	inst := arm64.BL(1)
-	require.Equal(t, uint16(arm64.OpBL), inst.Op)
 	require.NotEmpty(t, inst.String())
 }
 
@@ -836,18 +620,6 @@ func TestBCondLabel(t *testing.T) {
 	require.NotEmpty(t, inst.String())
 }
 
-func TestCBZ(t *testing.T) {
-	inst := arm64.CBZ(arm64.X0, 1)
-	require.Equal(t, uint16(arm64.OpCBZ), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestCBNZ(t *testing.T) {
-	inst := arm64.CBNZ(arm64.X0, 1)
-	require.Equal(t, uint16(arm64.OpCBNZ), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
 func TestCBZLabel(t *testing.T) {
 	inst := arm64.CBZLabel(arm64.X0, asm.Label(1))
 	require.Equal(t, uint16(arm64.OpCBZ), inst.Op)
@@ -860,111 +632,9 @@ func TestCBNZLabel(t *testing.T) {
 	require.NotEmpty(t, inst.String())
 }
 
-func TestTBZ(t *testing.T) {
-	inst := arm64.TBZ(arm64.X0, 1, 1)
-	require.Equal(t, uint16(arm64.OpTBZ), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestTBNZ(t *testing.T) {
-	inst := arm64.TBNZ(arm64.X0, 1, 1)
-	require.Equal(t, uint16(arm64.OpTBNZ), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestBEQ(t *testing.T) {
-	inst := arm64.BEQ(1)
-	require.Equal(t, uint16(arm64.OpBEQ), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestBNE(t *testing.T) {
-	inst := arm64.BNE(1)
-	require.Equal(t, uint16(arm64.OpBNE), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestBLT(t *testing.T) {
-	inst := arm64.BLT(1)
-	require.Equal(t, uint16(arm64.OpBLT), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestBGT(t *testing.T) {
-	inst := arm64.BGT(1)
-	require.Equal(t, uint16(arm64.OpBGT), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestBLE(t *testing.T) {
-	inst := arm64.BLE(1)
-	require.Equal(t, uint16(arm64.OpBLE), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestBGE(t *testing.T) {
-	inst := arm64.BGE(1)
-	require.Equal(t, uint16(arm64.OpBGE), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestBMI(t *testing.T) {
-	inst := arm64.BMI(1)
-	require.Equal(t, uint16(arm64.OpBMI), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestBPL(t *testing.T) {
-	inst := arm64.BPL(1)
-	require.Equal(t, uint16(arm64.OpBPL), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestBVS(t *testing.T) {
-	inst := arm64.BVS(1)
-	require.Equal(t, uint16(arm64.OpBVS), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestBVC(t *testing.T) {
-	inst := arm64.BVC(1)
-	require.Equal(t, uint16(arm64.OpBVC), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestBHI(t *testing.T) {
-	inst := arm64.BHI(1)
-	require.Equal(t, uint16(arm64.OpBHI), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestBLS(t *testing.T) {
-	inst := arm64.BLS(1)
-	require.Equal(t, uint16(arm64.OpBLS), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestBCS(t *testing.T) {
-	inst := arm64.BCS(1)
-	require.Equal(t, uint16(arm64.OpBCS), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestBCC(t *testing.T) {
-	inst := arm64.BCC(1)
-	require.Equal(t, uint16(arm64.OpBCC), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
 func TestNOP(t *testing.T) {
 	inst := arm64.NOP()
 	require.Equal(t, uint16(arm64.OpNOP), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestHLT(t *testing.T) {
-	inst := arm64.HLT()
-	require.Equal(t, uint16(arm64.OpHLT), inst.Op)
 	require.NotEmpty(t, inst.String())
 }
 
@@ -983,48 +653,6 @@ func TestDEF(t *testing.T) {
 func TestBRK(t *testing.T) {
 	inst := arm64.BRK(1)
 	require.Equal(t, uint16(arm64.OpBRK), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestSVC(t *testing.T) {
-	inst := arm64.SVC(1)
-	require.Equal(t, uint16(arm64.OpSVC), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestERET(t *testing.T) {
-	inst := arm64.ERET()
-	require.Equal(t, uint16(arm64.OpERET), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestMRS(t *testing.T) {
-	inst := arm64.MRS(arm64.X0, 1)
-	require.Equal(t, uint16(arm64.OpMRS), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestMSR(t *testing.T) {
-	inst := arm64.MSR(1, arm64.X0)
-	require.Equal(t, uint16(arm64.OpMSR), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestISB(t *testing.T) {
-	inst := arm64.ISB()
-	require.Equal(t, uint16(arm64.OpISB), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestDSB(t *testing.T) {
-	inst := arm64.DSB()
-	require.Equal(t, uint16(arm64.OpDSB), inst.Op)
-	require.NotEmpty(t, inst.String())
-}
-
-func TestDMB(t *testing.T) {
-	inst := arm64.DMB()
-	require.Equal(t, uint16(arm64.OpDMB), inst.Op)
 	require.NotEmpty(t, inst.String())
 }
 

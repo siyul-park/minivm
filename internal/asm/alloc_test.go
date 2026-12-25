@@ -41,6 +41,15 @@ func encode(t *testing.T, insts ...asm.Instruction) []byte {
 	return code
 }
 
+// branch spells a conditional branch to a byte offset, as Build resolves one.
+func branch(op arm64.Op, offset int32, reg asm.Reg) asm.Instruction {
+	inst := asm.Instruction{Op: uint16(op), Src2: asm.Imm(int64(offset))}
+	if r, ok := reg.(asm.PReg); ok {
+		inst.Src1 = asm.Physical(r)
+	}
+	return inst
+}
+
 func TestAssembler_Reserve(t *testing.T) {
 	type pair struct {
 		asm.Arch
@@ -49,8 +58,8 @@ func TestAssembler_Reserve(t *testing.T) {
 	frame := pair{Arch: arm64.New(), Frame: arm64.New()}
 	a := asm.New(frame)
 	a.Emit(
-		arm64.MOVI(vint(0), 1),
-		arm64.MOVI(vint(1), 2),
+		arm64.MOVZ(vint(0), 1, 0),
+		arm64.MOVZ(vint(1), 2, 0),
 		arm64.ADD(vint(2), vint(0), vint(1)),
 		arm64.STR(vint(2), arm64.X17, 0),
 	)
@@ -67,7 +76,7 @@ func TestAssembler_ReserveSlots(t *testing.T) {
 	a := asm.New(arm64.New())
 	a.ReserveSlots(2)
 	a.Emit(
-		arm64.MOVI(vint(0), 1),
+		arm64.MOVZ(vint(0), 1, 0),
 		arm64.BLR(arm64.X1),
 		arm64.STR(vint(0), arm64.SP, 16),
 		arm64.RET(),
@@ -85,8 +94,8 @@ func TestAssembler_Loc(t *testing.T) {
 		a := asm.New(arm64.New())
 		a.Emit(
 			slots(arm64.OpSUBI),
-			arm64.MOVI(vint(0), 1),
-			arm64.MOVI(vint(1), 2),
+			arm64.MOVZ(vint(0), 1, 0),
+			arm64.MOVZ(vint(1), 2, 0),
 			arm64.BLR(arm64.X1),
 			arm64.ADD(vint(2), vint(0), vint(1)),
 			arm64.STR(vint(2), arm64.X17, 0),

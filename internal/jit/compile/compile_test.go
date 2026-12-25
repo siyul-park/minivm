@@ -175,7 +175,7 @@ func (m *machine) Exit(a *asm.Assembler, id int, k jit.Kind, words, uses []asm.V
 	for _, u := range uses {
 		a.Emit(arm64.USE(u))
 	}
-	a.Emit(arm64.BL(0))
+	a.Emit(arm64.BLR(arm64.X16))
 }
 
 func (m *machine) Results(a *asm.Assembler, regs []asm.VReg) {
@@ -212,7 +212,7 @@ func (m *machine) Suspend(a *asm.Assembler, c compile.Suspend, s compile.Site) {
 	m.suspends = append(m.suspends, c)
 	held := i64(1 << 20)
 	if m.held {
-		a.Emit(arm64.MOVI(held, 1))
+		a.Emit(arm64.MOVZ(held, 1, 0))
 	}
 	exit, resume := s.Prepare(s.Reg(c.Params[0]))
 	a.Emit(arm64.BLabel(c.Fallback), arm64.BLabel(exit))

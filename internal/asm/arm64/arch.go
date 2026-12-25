@@ -57,11 +57,9 @@ func (a Arch) Encoder() asm.Encoder {
 // Writes reports which instruction operands are written.
 func (a Arch) Writes(inst asm.Instruction) [4]bool {
 	switch Op(inst.Op) {
-	case OpSTR, OpSTRB, OpSTRH, OpSTRW, OpSTRR, OpSTRBR, OpSTRWR, OpSTP,
-		OpCMP, OpCMPI, OpCMN, OpCMNI, OpTST, OpTSTI, OpCCMP, OpCCMPI, OpFCMP, OpFCMPE:
+	case OpSTR, OpSTRB, OpSTRW, OpSTRR, OpSTRBR, OpSTRWR, OpSTP,
+		OpCMP, OpCMPI, OpCMNI, OpTSTI, OpFCMP:
 		return [4]bool{}
-	case OpLDP:
-		return [4]bool{true, false, true}
 	default:
 		return [4]bool{inst.Dst != nil && a.Flow(inst) == asm.FlowNext}
 	}
@@ -98,10 +96,9 @@ func (a Arch) Flow(inst asm.Instruction) asm.Flow {
 		return asm.FlowJump
 	case OpBL, OpBLR:
 		return asm.FlowCall
-	case OpBR, OpRET, OpBRK, OpHLT, OpERET:
+	case OpBR, OpRET, OpBRK:
 		return asm.FlowEnd
-	case OpCBZ, OpCBNZ, OpTBZ, OpTBNZ,
-		OpBEQ, OpBNE, OpBLT, OpBGT, OpBLE, OpBGE, OpBMI, OpBPL, OpBVS, OpBVC, OpBHI, OpBLS, OpBCS, OpBCC:
+	case OpCBZ, OpCBNZ, OpBEQ, OpBNE, OpBLT, OpBGT, OpBLE, OpBGE, OpBMI, OpBPL, OpBVS, OpBVC, OpBHI, OpBLS, OpBCS, OpBCC:
 		return asm.FlowBranch
 	default:
 		return asm.FlowNext

@@ -35,7 +35,7 @@ func TestAssembler_Emit(t *testing.T) {
 
 func TestAssembler_Rows(t *testing.T) {
 	a := asm.New(arm64.New())
-	want := []asm.Instruction{arm64.MOVI(arm64.X0, 1), arm64.MOVI(arm64.X1, 2), arm64.ADD(arm64.X2, arm64.X0, arm64.X1)}
+	want := []asm.Instruction{arm64.MOVZ(arm64.X0, 1, 0), arm64.MOVZ(arm64.X1, 2, 0), arm64.ADD(arm64.X2, arm64.X0, arm64.X1)}
 	a.Emit(want...)
 	require.Equal(t, want, a.Rows())
 	_, err := a.Build()
@@ -90,7 +90,7 @@ func TestAssembler_Build(t *testing.T) {
 		a := asm.New(arm64.New())
 		a.Emit(
 			slots(arm64.OpSUBI),
-			arm64.MOVI(vint(0), 1),
+			arm64.MOVZ(vint(0), 1, 0),
 			arm64.ADDI(vint(1), vint(0), 2),
 			arm64.STR(vint(1), arm64.X17, 8),
 			slots(arm64.OpADDI),
@@ -101,7 +101,7 @@ func TestAssembler_Build(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, encode(t,
 			arm64.SUBI(arm64.SP, arm64.SP, 0),
-			arm64.MOVI(arm64.X0, 1),
+			arm64.MOVZ(arm64.X0, 1, 0),
 			arm64.ADDI(arm64.X1, arm64.X0, 2),
 			arm64.STR(arm64.X1, arm64.X17, 8),
 			arm64.ADDI(arm64.SP, arm64.SP, 0),
@@ -112,9 +112,9 @@ func TestAssembler_Build(t *testing.T) {
 	t.Run("reuses a register after its value dies", func(t *testing.T) {
 		a := asm.New(arm64.New())
 		a.Emit(
-			arm64.MOVI(vint(0), 1),
+			arm64.MOVZ(vint(0), 1, 0),
 			arm64.STR(vint(0), arm64.X17, 0),
-			arm64.MOVI(vint(1), 2),
+			arm64.MOVZ(vint(1), 2, 0),
 			arm64.STR(vint(1), arm64.X17, 8),
 			arm64.RET(),
 		)
@@ -122,9 +122,9 @@ func TestAssembler_Build(t *testing.T) {
 		code, err := a.Build()
 		require.NoError(t, err)
 		require.Equal(t, encode(t,
-			arm64.MOVI(arm64.X0, 1),
+			arm64.MOVZ(arm64.X0, 1, 0),
 			arm64.STR(arm64.X0, arm64.X17, 0),
-			arm64.MOVI(arm64.X0, 2),
+			arm64.MOVZ(arm64.X0, 2, 0),
 			arm64.STR(arm64.X0, arm64.X17, 8),
 			arm64.RET(),
 		), code)
@@ -133,7 +133,7 @@ func TestAssembler_Build(t *testing.T) {
 	t.Run("drops a copy whose source dies", func(t *testing.T) {
 		a := asm.New(arm64.New())
 		a.Emit(
-			arm64.MOVI(vint(0), 1),
+			arm64.MOVZ(vint(0), 1, 0),
 			arm64.MOV(vint(1), vint(0)),
 			arm64.STR(vint(1), arm64.X17, 0),
 			arm64.RET(),
@@ -142,7 +142,7 @@ func TestAssembler_Build(t *testing.T) {
 		code, err := a.Build()
 		require.NoError(t, err)
 		require.Equal(t, encode(t,
-			arm64.MOVI(arm64.X0, 1),
+			arm64.MOVZ(arm64.X0, 1, 0),
 			arm64.STR(arm64.X0, arm64.X17, 0),
 			arm64.RET(),
 		), code)
@@ -151,7 +151,7 @@ func TestAssembler_Build(t *testing.T) {
 	t.Run("drops a chain of copies", func(t *testing.T) {
 		a := asm.New(arm64.New())
 		a.Emit(
-			arm64.MOVI(vint(0), 1),
+			arm64.MOVZ(vint(0), 1, 0),
 			arm64.MOV(vint(1), vint(0)),
 			arm64.MOV(vint(2), vint(1)),
 			arm64.STR(vint(2), arm64.X17, 0),
@@ -161,7 +161,7 @@ func TestAssembler_Build(t *testing.T) {
 		code, err := a.Build()
 		require.NoError(t, err)
 		require.Equal(t, encode(t,
-			arm64.MOVI(arm64.X0, 1),
+			arm64.MOVZ(arm64.X0, 1, 0),
 			arm64.STR(arm64.X0, arm64.X17, 0),
 			arm64.RET(),
 		), code)
@@ -188,7 +188,7 @@ func TestAssembler_Build(t *testing.T) {
 	t.Run("keeps a copy whose source stays live", func(t *testing.T) {
 		a := asm.New(arm64.New())
 		a.Emit(
-			arm64.MOVI(vint(0), 1),
+			arm64.MOVZ(vint(0), 1, 0),
 			arm64.MOV(vint(1), vint(0)),
 			arm64.STR(vint(1), arm64.X17, 0),
 			arm64.STR(vint(0), arm64.X17, 8),
@@ -198,7 +198,7 @@ func TestAssembler_Build(t *testing.T) {
 		code, err := a.Build()
 		require.NoError(t, err)
 		require.Equal(t, encode(t,
-			arm64.MOVI(arm64.X0, 1),
+			arm64.MOVZ(arm64.X0, 1, 0),
 			arm64.MOV(arm64.X1, arm64.X0),
 			arm64.STR(arm64.X1, arm64.X17, 0),
 			arm64.STR(arm64.X0, arm64.X17, 8),
@@ -209,7 +209,7 @@ func TestAssembler_Build(t *testing.T) {
 	t.Run("drops a narrowing move whose source dies", func(t *testing.T) {
 		a := asm.New(arm64.New())
 		a.Emit(
-			arm64.MOVI(vint(0), 1),
+			arm64.MOVZ(vint(0), 1, 0),
 			arm64.MOVW(asm.NewVReg(1, asm.RegTypeInt, asm.Width32), vint(0)),
 			arm64.STRW(asm.NewVReg(1, asm.RegTypeInt, asm.Width32), arm64.X17, 0),
 			arm64.RET(),
@@ -218,7 +218,7 @@ func TestAssembler_Build(t *testing.T) {
 		code, err := a.Build()
 		require.NoError(t, err)
 		require.Equal(t, encode(t,
-			arm64.MOVI(arm64.X0, 1),
+			arm64.MOVZ(arm64.X0, 1, 0),
 			arm64.STRW(arm64.W0, arm64.X17, 0),
 			arm64.RET(),
 		), code)
@@ -227,7 +227,7 @@ func TestAssembler_Build(t *testing.T) {
 	t.Run("keeps a move between banks", func(t *testing.T) {
 		a := asm.New(arm64.New())
 		a.Emit(
-			arm64.MOVI(vint(0), 1),
+			arm64.MOVZ(vint(0), 1, 0),
 			arm64.FMOV(vfloat(1), vint(0)),
 			arm64.STR(vfloat(1), arm64.X17, 0),
 			arm64.RET(),
@@ -236,7 +236,7 @@ func TestAssembler_Build(t *testing.T) {
 		code, err := a.Build()
 		require.NoError(t, err)
 		require.Equal(t, encode(t,
-			arm64.MOVI(arm64.X0, 1),
+			arm64.MOVZ(arm64.X0, 1, 0),
 			arm64.FMOV(arm64.D0, arm64.X0),
 			arm64.STR(arm64.D0, arm64.X17, 0),
 			arm64.RET(),
@@ -262,7 +262,7 @@ func TestAssembler_Build(t *testing.T) {
 	t.Run("takes a fixed destination's register", func(t *testing.T) {
 		a := asm.New(arm64.New())
 		a.Emit(
-			arm64.MOVI(vint(0), 1),
+			arm64.MOVZ(vint(0), 1, 0),
 			arm64.MOV(arm64.X0, vint(0)),
 			arm64.USE(arm64.X0),
 			arm64.RET(),
@@ -271,7 +271,7 @@ func TestAssembler_Build(t *testing.T) {
 		code, err := a.Build()
 		require.NoError(t, err)
 		require.Equal(t, encode(t,
-			arm64.MOVI(arm64.X0, 1),
+			arm64.MOVZ(arm64.X0, 1, 0),
 			arm64.USE(arm64.X0),
 			arm64.RET(),
 		), code)
@@ -280,9 +280,9 @@ func TestAssembler_Build(t *testing.T) {
 	t.Run("keeps a copy whose hinted register a fixed value occupies", func(t *testing.T) {
 		a := asm.New(arm64.New())
 		a.Emit(
-			arm64.MOVI(vint(0), 1),
+			arm64.MOVZ(vint(0), 1, 0),
 			arm64.MOV(vint(1), vint(0)),
-			arm64.MOVI(arm64.X0, 5),
+			arm64.MOVZ(arm64.X0, 5, 0),
 			arm64.USE(arm64.X0),
 			arm64.STR(vint(1), arm64.X17, 0),
 			arm64.RET(),
@@ -291,9 +291,9 @@ func TestAssembler_Build(t *testing.T) {
 		code, err := a.Build()
 		require.NoError(t, err)
 		require.Equal(t, encode(t,
-			arm64.MOVI(arm64.X0, 1),
+			arm64.MOVZ(arm64.X0, 1, 0),
 			arm64.MOV(arm64.X1, arm64.X0),
-			arm64.MOVI(arm64.X0, 5),
+			arm64.MOVZ(arm64.X0, 5, 0),
 			arm64.USE(arm64.X0),
 			arm64.STR(arm64.X1, arm64.X17, 0),
 			arm64.RET(),
@@ -304,7 +304,7 @@ func TestAssembler_Build(t *testing.T) {
 		a := asm.New(arm64.New())
 		target := a.Label()
 		a.Emit(
-			arm64.MOVI(vint(0), 1),
+			arm64.MOVZ(vint(0), 1, 0),
 			arm64.MOV(vint(1), vint(0)),
 			arm64.BLabel(target),
 			arm64.NOP(),
@@ -324,7 +324,7 @@ func TestAssembler_Build(t *testing.T) {
 		want := asm.New(arm64.New())
 		skip := want.Label()
 		want.Emit(
-			arm64.MOVI(arm64.X0, 1),
+			arm64.MOVZ(arm64.X0, 1, 0),
 			arm64.BLabel(skip),
 			arm64.NOP(),
 		)
@@ -342,9 +342,9 @@ func TestAssembler_Build(t *testing.T) {
 		regs := arm64.New().Registers(asm.RegTypeInt)
 		a := asm.New(arm64.New())
 		other, join := a.Label(), a.Label()
-		a.Emit(slots(arm64.OpSUBI), arm64.MOVI(vint(0), 7), arm64.CBZLabel(arm64.X1, other))
+		a.Emit(slots(arm64.OpSUBI), arm64.MOVZ(vint(0), 7, 0), arm64.CBZLabel(arm64.X1, other))
 		for i := range int32(len(regs)) {
-			a.Emit(arm64.MOVI(vint(1+i), int64(i)))
+			a.Emit(arm64.MOVZ(vint(1+i), uint16(i), 0))
 		}
 		for i := int32(len(regs)) - 1; i >= 0; i-- {
 			a.Emit(arm64.STR(vint(1+i), arm64.X17, int16(8*i)))
@@ -359,12 +359,12 @@ func TestAssembler_Build(t *testing.T) {
 		require.NoError(t, err)
 		want := []asm.Instruction{
 			arm64.SUBI(arm64.SP, arm64.SP, 16),
-			arm64.MOVI(arm64.X0, 7),
+			arm64.MOVZ(arm64.X0, 7, 0),
 			arm64.STR(arm64.X0, arm64.SP, 0),
-			arm64.CBZ(arm64.X1, int32(4*(2*len(regs)+4))),
+			branch(arm64.OpCBZ, int32(4*(2*len(regs)+4)), arm64.X1),
 		}
 		for i, r := range regs {
-			want = append(want, arm64.MOVI(r, int64(i)))
+			want = append(want, arm64.MOVZ(r, uint16(i), 0))
 		}
 		for i := len(regs) - 1; i >= 0; i-- {
 			want = append(want, arm64.STR(regs[i], arm64.X17, int16(8*i)))
@@ -387,10 +387,10 @@ func TestAssembler_Build(t *testing.T) {
 		regs := arm64.New().Registers(asm.RegTypeInt)
 		a := asm.New(arm64.New())
 		cold, use := a.Label(), a.Label()
-		a.Emit(slots(arm64.OpSUBI), arm64.MOVI(vint(0), 7), arm64.CBZLabel(arm64.X1, cold), arm64.BLabel(use))
+		a.Emit(slots(arm64.OpSUBI), arm64.MOVZ(vint(0), 7, 0), arm64.CBZLabel(arm64.X1, cold), arm64.BLabel(use))
 		a.Bind(cold)
 		for i := range int32(len(regs)) {
-			a.Emit(arm64.MOVI(vint(1+i), int64(i)))
+			a.Emit(arm64.MOVZ(vint(1+i), uint16(i), 0))
 		}
 		for i := int32(len(regs)) - 1; i >= 0; i-- {
 			a.Emit(arm64.STR(vint(1+i), arm64.X17, int16(8*i)))
@@ -403,12 +403,12 @@ func TestAssembler_Build(t *testing.T) {
 		require.NoError(t, err)
 		want := []asm.Instruction{
 			arm64.SUBI(arm64.SP, arm64.SP, 0),
-			arm64.MOVI(arm64.X0, 7),
-			arm64.CBZ(arm64.X1, 8),
+			arm64.MOVZ(arm64.X0, 7, 0),
+			branch(arm64.OpCBZ, 8, arm64.X1),
 			arm64.B(int32(4 * (2*len(regs) + 3))),
 		}
 		for i, r := range regs {
-			want = append(want, arm64.MOVI(r, int64(i)))
+			want = append(want, arm64.MOVZ(r, uint16(i), 0))
 		}
 		for i := len(regs) - 1; i >= 0; i-- {
 			want = append(want, arm64.STR(regs[i], arm64.X17, int16(8*i)))
@@ -426,7 +426,7 @@ func TestAssembler_Build(t *testing.T) {
 	t.Run("keeps a loop-carried value in one register", func(t *testing.T) {
 		a := asm.New(arm64.New())
 		loop := a.Label()
-		a.Emit(arm64.MOVI(vint(0), 0))
+		a.Emit(arm64.MOVZ(vint(0), 0, 0))
 		a.Bind(loop)
 		a.Emit(
 			arm64.ADDI(vint(0), vint(0), 1),
@@ -439,10 +439,10 @@ func TestAssembler_Build(t *testing.T) {
 		code, err := a.Build()
 		require.NoError(t, err)
 		require.Equal(t, encode(t,
-			arm64.MOVI(arm64.X0, 0),
+			arm64.MOVZ(arm64.X0, 0, 0),
 			arm64.ADDI(arm64.X0, arm64.X0, 1),
 			arm64.CMPI(arm64.X0, 10),
-			arm64.BNE(-8),
+			branch(arm64.OpBNE, -8, nil),
 			arm64.STR(arm64.X0, arm64.X17, 0),
 			arm64.RET(),
 		), code)
@@ -452,7 +452,7 @@ func TestAssembler_Build(t *testing.T) {
 		a := asm.New(arm64.New())
 		a.Emit(
 			slots(arm64.OpSUBI),
-			arm64.MOVI(vint(0), 5),
+			arm64.MOVZ(vint(0), 5, 0),
 			arm64.BLR(arm64.X1),
 			arm64.STR(vint(0), arm64.X17, 0),
 			slots(arm64.OpADDI),
@@ -463,7 +463,7 @@ func TestAssembler_Build(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, encode(t,
 			arm64.SUBI(arm64.SP, arm64.SP, 16),
-			arm64.MOVI(arm64.X0, 5),
+			arm64.MOVZ(arm64.X0, 5, 0),
 			arm64.STR(arm64.X0, arm64.SP, 0),
 			arm64.BLR(arm64.X1),
 			arm64.LDR(arm64.X0, arm64.SP, 0),
@@ -528,8 +528,8 @@ func TestAssembler_Build(t *testing.T) {
 	t.Run("keeps a physical register its rows write", func(t *testing.T) {
 		a := asm.New(arm64.New())
 		a.Emit(
-			arm64.MOVI(vint(0), 1),
-			arm64.MOVI(arm64.X0, 2),
+			arm64.MOVZ(vint(0), 1, 0),
+			arm64.MOVZ(arm64.X0, 2, 0),
 			arm64.STR(arm64.X0, arm64.X17, 0),
 			arm64.STR(vint(0), arm64.X17, 8),
 			arm64.RET(),
@@ -538,8 +538,8 @@ func TestAssembler_Build(t *testing.T) {
 		code, err := a.Build()
 		require.NoError(t, err)
 		require.Equal(t, encode(t,
-			arm64.MOVI(arm64.X1, 1),
-			arm64.MOVI(arm64.X0, 2),
+			arm64.MOVZ(arm64.X1, 1, 0),
+			arm64.MOVZ(arm64.X0, 2, 0),
 			arm64.STR(arm64.X0, arm64.X17, 0),
 			arm64.STR(arm64.X1, arm64.X17, 8),
 			arm64.RET(),
@@ -549,7 +549,7 @@ func TestAssembler_Build(t *testing.T) {
 	t.Run("allocates each bank on its own", func(t *testing.T) {
 		a := asm.New(arm64.New())
 		a.Emit(
-			arm64.MOVI(vint(0), 1),
+			arm64.MOVZ(vint(0), 1, 0),
 			arm64.FMOV(vfloat(0), arm64.X2),
 			arm64.STR(vint(0), arm64.X17, 0),
 			arm64.STR(vfloat(0), arm64.X17, 8),
@@ -559,7 +559,7 @@ func TestAssembler_Build(t *testing.T) {
 		code, err := a.Build()
 		require.NoError(t, err)
 		require.Equal(t, encode(t,
-			arm64.MOVI(arm64.X0, 1),
+			arm64.MOVZ(arm64.X0, 1, 0),
 			arm64.FMOV(arm64.D0, arm64.X2),
 			arm64.STR(arm64.X0, arm64.X17, 0),
 			arm64.STR(arm64.D0, arm64.X17, 8),
@@ -571,7 +571,7 @@ func TestAssembler_Build(t *testing.T) {
 		a := asm.New(arm64.New())
 		w := asm.NewVReg(0, asm.RegTypeInt, asm.Width32)
 		a.Emit(
-			arm64.MOVI(w, 1),
+			arm64.MOVZ(w, 1, 0),
 			arm64.BLR(arm64.X1),
 			arm64.STRW(w, arm64.X17, 0),
 			arm64.RET(),
@@ -580,7 +580,7 @@ func TestAssembler_Build(t *testing.T) {
 		code, err := a.Build()
 		require.NoError(t, err)
 		require.Equal(t, encode(t,
-			arm64.MOVI(arm64.W0, 1),
+			arm64.MOVZ(arm64.W0, 1, 0),
 			arm64.STRW(arm64.W0, arm64.SP, 0),
 			arm64.BLR(arm64.X1),
 			arm64.LDR(arm64.W0, arm64.SP, 0),
@@ -606,36 +606,11 @@ func TestAssembler_Build(t *testing.T) {
 		require.ErrorIs(t, err, asm.ErrUnallocated)
 	})
 
-	t.Run("parks both registers a pair load writes", func(t *testing.T) {
-		a := asm.New(arm64.New())
-		a.Emit(
-			arm64.LDP(vint(0), vint(1), arm64.X17, 0),
-			arm64.BLR(arm64.X1),
-			arm64.ADD(vint(2), vint(0), vint(1)),
-			arm64.STR(vint(2), arm64.X17, 16),
-			arm64.RET(),
-		)
-
-		code, err := a.Build()
-		require.NoError(t, err)
-		require.Equal(t, encode(t,
-			arm64.LDP(arm64.X0, arm64.X2, arm64.X17, 0),
-			arm64.STR(arm64.X0, arm64.SP, 0),
-			arm64.STR(arm64.X2, arm64.SP, 8),
-			arm64.BLR(arm64.X1),
-			arm64.LDR(arm64.X0, arm64.SP, 0),
-			arm64.LDR(arm64.X1, arm64.SP, 8),
-			arm64.ADD(arm64.X2, arm64.X0, arm64.X1),
-			arm64.STR(arm64.X2, arm64.X17, 16),
-			arm64.RET(),
-		), code)
-	})
-
 	t.Run("keeps a value in its register past a call it is not live at", func(t *testing.T) {
 		a := asm.New(arm64.New())
 		other, join := a.Label(), a.Label()
 		a.Emit(
-			arm64.MOVI(vint(0), 7),
+			arm64.MOVZ(vint(0), 7, 0),
 			arm64.CBZLabel(arm64.X1, other),
 			arm64.BLR(arm64.X2),
 			arm64.BLabel(join),
@@ -648,8 +623,8 @@ func TestAssembler_Build(t *testing.T) {
 		code, err := a.Build()
 		require.NoError(t, err)
 		require.Equal(t, encode(t,
-			arm64.MOVI(arm64.X0, 7),
-			arm64.CBZ(arm64.X1, 12),
+			arm64.MOVZ(arm64.X0, 7, 0),
+			branch(arm64.OpCBZ, 12, arm64.X1),
 			arm64.BLR(arm64.X2),
 			arm64.B(8),
 			arm64.STR(arm64.X0, arm64.X17, 0),
@@ -684,8 +659,8 @@ func TestAssembler_Build(t *testing.T) {
 	t.Run("fails when one row needs more registers than the bank holds", func(t *testing.T) {
 		a := asm.New(narrow{arm64.New(), arm64.New()})
 		a.Emit(
-			arm64.MOVI(vint(0), 1),
-			arm64.MOVI(vint(1), 2),
+			arm64.MOVZ(vint(0), 1, 0),
+			arm64.MOVZ(vint(1), 2, 0),
 			arm64.ADD(vint(2), vint(0), vint(1)),
 			arm64.STR(vint(2), arm64.X17, 0),
 			arm64.RET(),
@@ -703,10 +678,10 @@ func TestAssembler_Build(t *testing.T) {
 		a := asm.New(arm64.New())
 		a.Emit(
 			slots(arm64.OpSUBI),
-			arm64.MOVI(vint(0), 1),
-			arm64.MOVI(vint(1), 2),
+			arm64.MOVZ(vint(0), 1, 0),
+			arm64.MOVZ(vint(1), 2, 0),
 			arm64.BLR(arm64.X2),
-			arm64.MOVI(vint(2), 3),
+			arm64.MOVZ(vint(2), 3, 0),
 			arm64.EXIT(arm64.X16),
 			arm64.USE(vint(0)), arm64.USE(vint(1)), arm64.USE(vint(2)),
 			slots(arm64.OpADDI),
@@ -717,12 +692,12 @@ func TestAssembler_Build(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, encode(t,
 			arm64.SUBI(arm64.SP, arm64.SP, 16),
-			arm64.MOVI(arm64.X0, 1),
+			arm64.MOVZ(arm64.X0, 1, 0),
 			arm64.STR(arm64.X0, arm64.SP, 0),
-			arm64.MOVI(arm64.X0, 2),
+			arm64.MOVZ(arm64.X0, 2, 0),
 			arm64.STR(arm64.X0, arm64.SP, 8),
 			arm64.BLR(arm64.X2),
-			arm64.MOVI(arm64.X0, 3),
+			arm64.MOVZ(arm64.X0, 3, 0),
 			arm64.EXIT(arm64.X16),
 			arm64.LDR(arm64.X1, arm64.SP, 0),
 			arm64.LDR(arm64.X1, arm64.SP, 8),
@@ -738,8 +713,8 @@ func TestAssembler_Live(t *testing.T) {
 		join := a.Label()
 		a.Emit(
 			slots(arm64.OpSUBI),
-			arm64.MOVI(vint(0), 1),
-			arm64.MOVI(vint(1), 2),
+			arm64.MOVZ(vint(0), 1, 0),
+			arm64.MOVZ(vint(1), 2, 0),
 			arm64.STR(vint(1), arm64.X17, 0),
 			arm64.BLabel(join),
 		)

@@ -75,7 +75,7 @@ func TestState_Reg(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
-		code := link(t, append([]asm.Instruction{arm64.MOVI(arm64.X5, 7), arm64.MOVN(arm64.X3, 0, 0)}, exit(1)...)...)
+		code := link(t, append([]asm.Instruction{arm64.MOVZ(arm64.X5, 7, 0), arm64.MOVN(arm64.X3, 0, 0)}, exit(1)...)...)
 
 		require.True(t, jit.Enter(code, ctx))
 		require.Equal(t, uint64(7), ctx.Reg(arm64.X5))
@@ -88,8 +88,8 @@ func TestState_Reg(t *testing.T) {
 		require.NoError(t, err)
 		second, err := jit.NewContext(4096)
 		require.NoError(t, err)
-		require.True(t, jit.Enter(link(t, append([]asm.Instruction{arm64.MOVI(arm64.X3, 42)}, exit(1)...)...), first))
-		require.True(t, jit.Enter(link(t, append([]asm.Instruction{arm64.MOVI(arm64.X3, 84)}, exit(1)...)...), second))
+		require.True(t, jit.Enter(link(t, append([]asm.Instruction{arm64.MOVZ(arm64.X3, 42, 0)}, exit(1)...)...), first))
+		require.True(t, jit.Enter(link(t, append([]asm.Instruction{arm64.MOVZ(arm64.X3, 84, 0)}, exit(1)...)...), second))
 
 		require.Equal(t, uint64(42), first.Reg(arm64.X3))
 		require.Equal(t, uint64(84), second.Reg(arm64.X3))
@@ -100,8 +100,8 @@ func TestState_Reg(t *testing.T) {
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
 		d3 := asm.NewPReg(3, asm.RegTypeFloat, asm.Width64)
-		set := func(bits int64) []asm.Instruction {
-			return []asm.Instruction{arm64.MOVI(arm64.X5, bits), arm64.FMOV(d3, arm64.X5)}
+		set := func(bits uint16) []asm.Instruction {
+			return []asm.Instruction{arm64.MOVZ(arm64.X5, bits, 0), arm64.FMOV(d3, arm64.X5)}
 		}
 		ints := exit(1)
 		ints[2] = arm64.LDR(arm64.X16, machine.Ctx, int16(jit.OffsetInts))
@@ -127,7 +127,7 @@ func TestState_Slot(t *testing.T) {
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
 		code := link(t, append([]asm.Instruction{
-			arm64.MOVI(arm64.X0, 42),
+			arm64.MOVZ(arm64.X0, 42, 0),
 			arm64.STR(arm64.X0, arm64.SP, 0),
 		}, exit(1)...)...)
 
@@ -142,7 +142,7 @@ func TestState_Word(t *testing.T) {
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
 		code := link(t, append([]asm.Instruction{
-			arm64.MOVI(arm64.X1, 42),
+			arm64.MOVZ(arm64.X1, 42, 0),
 			arm64.STR(arm64.X1, arm64.SP, 0),
 			arm64.ADDI(arm64.X0, arm64.SP, 0),
 		}, exit(1)...)...)
