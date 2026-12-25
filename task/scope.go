@@ -57,7 +57,7 @@ func open(s *sched, t *task, args []types.Boxed) (wake, bool) {
 	first := &task{cont: args[0]}
 	sc.add(first)
 	if ns > 0 {
-		sc.timer = s.timers.add(now().Add(time.Duration(ns)), nil, sc)
+		sc.timer = s.timers.add(time.Now().Add(time.Duration(ns)), nil, sc)
 	}
 	t.wait = wait{join: sc}
 	s.ready = append(s.ready, wake{task: first})

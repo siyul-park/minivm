@@ -68,17 +68,16 @@ func Blocking(typ *types.FunctionType, fn func(ctx context.Context, params []typ
 			if len(results) == 0 {
 				return 0, nil, interp.ErrStackOverflow
 			}
-			f = &future{}
-			addr, err := i.Alloc(f)
+			pending, err := newFuture(i)
 			if err != nil {
 				return 0, nil, err
 			}
-			f.addr = addr
+			f = pending
 			f.stop = launch(s, func(ctx context.Context) completion {
 				out, err := fn(ctx, vals)
 				return completion{future: f, out: out, err: err}
 			})
-			results[0] = types.BoxRef(addr)
+			results[0] = types.BoxRef(f.addr)
 			return 1, Await, nil
 		}))
 		if err != nil {

@@ -85,16 +85,12 @@ func (ch *channel) Refs(dst []types.Ref) []types.Ref {
 // send serves Send for t: it takes the channel's reference and the value, and
 // hands the value over without waiting when it can.
 func send(s *sched, t *task, args []types.Boxed) (wake, bool) {
-	ch := channelOf(s.vm.Heap(), args[0])
+	ch := deref[*channel](s.vm.Heap(), args[0])
 	switch {
 	case ch == nil:
-		s.vm.Heap().Release(args[0])
-		s.vm.Heap().Release(args[1])
-		return s.raise(t, interp.ErrTypeMismatch)
+		return s.refuse(t, args, interp.ErrTypeMismatch)
 	case ch.closed:
-		s.vm.Heap().Release(args[0])
-		s.vm.Heap().Release(args[1])
-		return s.raise(t, failure(Closed))
+		return s.refuse(t, args, failure(Closed))
 	case len(ch.recvq) > 0:
 		r := ch.recvq[0]
 		ch.recvq = ch.recvq[1:]
@@ -103,9 +99,7 @@ func send(s *sched, t *task, args []types.Boxed) (wake, bool) {
 	case len(ch.buf) < ch.cap:
 		ch.buf = append(ch.buf, args[1])
 	case s.cancelled(t):
-		s.vm.Heap().Release(args[0])
-		s.vm.Heap().Release(args[1])
-		return s.raise(t, failure(Cancelled))
+		return s.refuse(t, args, failure(Cancelled))
 	default:
 		ch.sendq = append(ch.sendq, sender{task: t, value: args[1]})
 		t.wait = wait{ch: ch, ref: args[0]}
@@ -118,12 +112,11 @@ func send(s *sched, t *task, args []types.Boxed) (wake, bool) {
 // recv serves Recv for t: it takes the channel's reference and receives
 // without waiting when it can.
 func recv(s *sched, t *task, args []types.Boxed) (wake, bool) {
-	ch := channelOf(s.vm.Heap(), args[0])
+	ch := deref[*channel](s.vm.Heap(), args[0])
 	var value types.Boxed
 	switch {
 	case ch == nil:
-		s.vm.Heap().Release(args[0])
-		return s.raise(t, interp.ErrTypeMismatch)
+		return s.refuse(t, args, interp.ErrTypeMismatch)
 	case len(ch.buf) > 0:
 		value = ch.buf[0]
 		ch.buf = ch.buf[1:]
@@ -136,8 +129,7 @@ func recv(s *sched, t *task, args []types.Boxed) (wake, bool) {
 		s.vm.Heap().Release(args[0])
 		return wake{task: t, args: [2]types.Boxed{types.BoxedNull, types.BoxI1(false)}, n: 2}, true
 	case s.cancelled(t):
-		s.vm.Heap().Release(args[0])
-		return s.raise(t, failure(Cancelled))
+		return s.refuse(t, args, failure(Cancelled))
 	default:
 		ch.recvq = append(ch.recvq, t)
 		t.wait = wait{ch: ch, ref: args[0]}
@@ -160,7 +152,7 @@ func makeChannel(i *interp.Interpreter, params, results []types.Boxed) (int, *ty
 }
 
 func closeChannel(i *interp.Interpreter, params, _ []types.Boxed) (int, *types.Tag, error) {
-	ch := channelOf(i.Heap(), params[0])
+	ch := deref[*channel](i.Heap(), params[0])
 	if ch == nil {
 		return 0, nil, interp.ErrTypeMismatch
 	}
@@ -172,15 +164,6 @@ func closeChannel(i *interp.Interpreter, params, _ []types.Boxed) (int, *types.T
 		ch.close(s)
 	}
 	return 0, nil, nil
-}
-
-// channelOf returns the channel that value refers to, or nil.
-func channelOf(h *types.Heap, value types.Boxed) *channel {
-	if value.Kind() != types.KindRef || !h.Alive(value.Ref()) {
-		return nil
-	}
-	ch, _ := h.At(value.Ref()).(*channel)
-	return ch
 }
 
 // close wakes every parked receiver with (null, false) and every parked sender

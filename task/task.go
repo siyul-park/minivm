@@ -145,7 +145,7 @@ func cancel(i *interp.Interpreter, params, _ []types.Boxed) (int, *types.Tag, er
 	if s == nil {
 		return 0, nil, interp.ErrUnhandledTag
 	}
-	f := futureOf(i.Heap(), params[0])
+	f := deref[*future](i.Heap(), params[0])
 	if f == nil {
 		return 0, nil, interp.ErrTypeMismatch
 	}

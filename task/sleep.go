@@ -77,7 +77,7 @@ func sleep(s *sched, t *task, args []types.Boxed) (wake, bool) {
 	case ns <= 0:
 		s.ready = append(s.ready, wake{task: t})
 	default:
-		t.wait = wait{timer: s.timers.add(now().Add(time.Duration(ns)), t, nil)}
+		t.wait = wait{timer: s.timers.add(time.Now().Add(time.Duration(ns)), t, nil)}
 	}
 	return wake{}, false
 }
@@ -93,9 +93,4 @@ func (h *timers) add(when time.Time, t *task, sc *scope) *timer {
 // top returns the earliest timer.
 func (h *timers) top() *timer {
 	return h.items[0]
-}
-
-// now is the only clock the scheduler reads.
-func now() time.Time {
-	return time.Now()
 }
