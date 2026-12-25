@@ -1,12 +1,9 @@
 package pass_test
 
 import (
-	"errors"
 	"testing"
 
-	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/pass"
-	"github.com/siyul-park/minivm/program"
 	"github.com/stretchr/testify/require"
 )
 
@@ -16,114 +13,39 @@ func (r runner[U, R]) Run(m *pass.Manager, unit U) (R, error) {
 	return r(m, unit)
 }
 
-func TestRegister(t *testing.T) {
-	m := pass.NewManager()
-	pass.Register[*program.Program, int](m, runner[*program.Program, int](func(_ *pass.Manager, prog *program.Program) (int, error) {
-		return len(prog.Code), nil
-	}))
-
-	got, err := pass.GetResult[int](m, program.New([]instr.Instruction{instr.MustNew(instr.NOP)}))
-	require.NoError(t, err)
-	require.Equal(t, 1, got)
-}
-
-func TestGetResult(t *testing.T) {
-	t.Run("caches a nil interface result", func(t *testing.T) {
+func TestAnalysis_Get(t *testing.T) {
+	t.Run("computes each unit once", func(t *testing.T) {
 		calls := 0
+		double := &pass.Analysis[int, int]{Run: func(_ *pass.Manager, n int) int { calls++; return 2 * n }}
 		m := pass.NewManager()
-		pass.Register(m, runner[int, any](func(*pass.Manager, int) (any, error) {
-			calls++
-			return nil, nil
-		}))
 
-		first, err := pass.GetResult[any](m, 1)
-		require.NoError(t, err)
-		require.Nil(t, first)
-		second, err := pass.GetResult[any](m, 1)
-		require.NoError(t, err)
-		require.Nil(t, second)
-		require.Equal(t, 1, calls)
-	})
-
-	t.Run("computes and caches", func(t *testing.T) {
-		calls := 0
-		m := pass.NewManager()
-		pass.Register[*program.Program, int](m, runner[*program.Program, int](func(_ *pass.Manager, prog *program.Program) (int, error) {
-			calls++
-			return len(prog.Code), nil
-		}))
-
-		prog := program.New([]instr.Instruction{instr.MustNew(instr.NOP)})
-		first, err := pass.GetResult[int](m, prog)
-		require.NoError(t, err)
-		second, err := pass.GetResult[int](m, prog)
-		require.NoError(t, err)
-
-		require.Equal(t, first, second)
-		require.Equal(t, 1, calls)
-	})
-
-	t.Run("unregistered analysis", func(t *testing.T) {
-		m := pass.NewManager()
-		_, err := pass.GetResult[int](m, program.New(nil))
-		require.ErrorIs(t, err, pass.ErrUnregisteredAnalysis)
-	})
-
-	t.Run("propagates error", func(t *testing.T) {
-		want := errors.New("fail")
-		m := pass.NewManager()
-		pass.Register[*program.Program, int](m, runner[*program.Program, int](func(*pass.Manager, *program.Program) (int, error) {
-			return 0, want
-		}))
-
-		_, err := pass.GetResult[int](m, program.New(nil))
-		require.ErrorIs(t, err, want)
-	})
-
-	t.Run("does not cache a failing run", func(t *testing.T) {
-		want := errors.New("fail")
-		calls := 0
-		m := pass.NewManager()
-		pass.Register[*program.Program, int](m, runner[*program.Program, int](func(_ *pass.Manager, prog *program.Program) (int, error) {
-			calls++
-			if calls == 1 {
-				return 0, want
-			}
-			return len(prog.Code), nil
-		}))
-
-		prog := program.New([]instr.Instruction{instr.MustNew(instr.NOP)})
-		_, err := pass.GetResult[int](m, prog)
-		require.ErrorIs(t, err, want)
-		got, err := pass.GetResult[int](m, prog)
-		require.NoError(t, err)
-		require.Equal(t, 1, got)
+		require.Equal(t, 2, double.Get(m, 1))
+		require.Equal(t, 2, double.Get(m, 1))
+		require.Equal(t, 4, double.Get(m, 2))
 		require.Equal(t, 2, calls)
 	})
-}
 
-func TestNewManager(t *testing.T) {
-	require.NotNil(t, pass.NewManager())
+	t.Run("tells analyses of one result type apart", func(t *testing.T) {
+		next := &pass.Analysis[int, int]{Run: func(_ *pass.Manager, n int) int { return n + 1 }}
+		after := &pass.Analysis[int, int]{Run: func(m *pass.Manager, n int) int { return next.Get(m, n) + 1 }}
+		m := pass.NewManager()
+
+		require.Equal(t, 3, after.Get(m, 1))
+		require.Equal(t, 2, next.Get(m, 1))
+	})
 }
 
 func TestManager_Invalidate(t *testing.T) {
 	calls := 0
+	double := &pass.Analysis[int, int]{Run: func(_ *pass.Manager, n int) int { calls++; return 2 * n }}
 	m := pass.NewManager()
-	pass.Register[*program.Program, int](m, runner[*program.Program, int](func(_ *pass.Manager, prog *program.Program) (int, error) {
-		calls++
-		return len(prog.Code), nil
-	}))
-	prog := program.New([]instr.Instruction{instr.MustNew(instr.NOP)})
-	_, err := pass.GetResult[int](m, prog)
-	require.NoError(t, err)
+	double.Get(m, 1)
 
 	m.Invalidate(true)
-	_, err = pass.GetResult[int](m, prog)
-	require.NoError(t, err)
+	double.Get(m, 1)
 	require.Equal(t, 1, calls)
 
 	m.Invalidate(false)
-	_, err = pass.GetResult[int](m, prog)
-	require.NoError(t, err)
+	double.Get(m, 1)
 	require.Equal(t, 2, calls)
 }

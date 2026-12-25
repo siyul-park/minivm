@@ -922,13 +922,12 @@ func TestSSAPass_Run(t *testing.T) {
 	t.Run("does not invalidate program analyses while a temporary SSA pass runs", func(t *testing.T) {
 		calls := 0
 		manager := pass.NewManager()
-		pass.Register[*program.Program, int](manager, run[*program.Program, int](func(_ *pass.Manager, prog *program.Program) (int, error) {
+		size := &pass.Analysis[*program.Program, int]{Run: func(_ *pass.Manager, prog *program.Program) int {
 			calls++
-			return len(prog.Code), nil
-		}))
+			return len(prog.Code)
+		}}
 		prog := program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1)})
-		_, err := pass.GetResult[int](manager, prog)
-		require.NoError(t, err)
+		size.Get(manager, prog)
 
 		inner := pass.NewPipeline[*ssa.Function]()
 		inner.Add(run[*ssa.Function, bool](func(*pass.Manager, *ssa.Function) (bool, error) {
@@ -936,11 +935,10 @@ func TestSSAPass_Run(t *testing.T) {
 		}))
 		outer := pass.NewPipeline[*program.Program]()
 		outer.Add(transform.NewSSAPass(inner, false))
-		_, err = outer.Run(manager, prog)
+		_, err := outer.Run(manager, prog)
 		require.NoError(t, err)
 
-		_, err = pass.GetResult[int](manager, prog)
-		require.NoError(t, err)
+		size.Get(manager, prog)
 		require.Equal(t, 1, calls)
 	})
 

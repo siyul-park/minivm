@@ -30,7 +30,7 @@ type probe struct {
 }
 
 func (p *probe) Run(m *pass.Manager, prog *program.Program) (bool, error) {
-	blocks, err := pass.GetResult[[]*analysis.BasicBlock](m, prog.Constants[0])
+	blocks, err := analysis.CFG(m, prog.Constants[0].(*types.Function))
 	p.blocks = blocks
 	return true, err
 }

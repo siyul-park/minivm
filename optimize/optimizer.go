@@ -2,7 +2,6 @@
 package optimize
 
 import (
-	"github.com/siyul-park/minivm/analysis"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/internal/transform"
 	"github.com/siyul-park/minivm/pass"
@@ -12,7 +11,6 @@ import (
 // Optimizer runs the selected optimization level.
 type Optimizer struct {
 	pipeline *pass.Pipeline[*program.Program]
-	manager  *pass.Manager
 
 	level Level
 }
@@ -32,11 +30,9 @@ const (
 func New(level Level) *Optimizer {
 	o := &Optimizer{
 		pipeline: pass.NewPipeline[*program.Program](),
-		manager:  pass.NewManager(),
 		level:    level,
 	}
 
-	pass.Register(o.manager, analysis.NewCFG())
 	for _, p := range o.passes() {
 		o.pipeline.Add(p)
 	}
@@ -46,7 +42,7 @@ func New(level Level) *Optimizer {
 
 // Optimize runs the configured passes in place and returns prog.
 func (o *Optimizer) Optimize(prog *program.Program) (*program.Program, error) {
-	return o.pipeline.Run(o.manager, prog)
+	return o.pipeline.Run(pass.NewManager(), prog)
 }
 
 // Level returns the configured optimization level.

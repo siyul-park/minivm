@@ -60,11 +60,7 @@ func TestBlocks(t *testing.T) {
 	}
 }
 
-func TestNewCFG(t *testing.T) {
-	require.NotNil(t, analysis.NewCFG())
-}
-
-func TestCFG_Run(t *testing.T) {
+func TestCFG(t *testing.T) {
 	tests := []struct {
 		fn     *types.Function
 		blocks []*analysis.BasicBlock
@@ -319,10 +315,9 @@ func TestCFG_Run(t *testing.T) {
 
 	for _, tt := range tests {
 		m := pass.NewManager()
-		pass.Register[*types.Function, []*analysis.BasicBlock](m, analysis.NewCFG())
 
 		t.Run(tt.fn.String(), func(t *testing.T) {
-			actual, err := pass.GetResult[[]*analysis.BasicBlock](m, tt.fn)
+			actual, err := analysis.CFG(m, tt.fn)
 			if tt.err != nil {
 				require.ErrorIs(t, err, tt.err)
 				return
@@ -333,7 +328,7 @@ func TestCFG_Run(t *testing.T) {
 	}
 }
 
-func BenchmarkCFG_Run(b *testing.B) {
+func BenchmarkBlocks(b *testing.B) {
 	b.Run("many_blocks", func(b *testing.B) {
 		const n = 10000
 		emit := make([]instr.Instruction, 0, n)
@@ -342,13 +337,10 @@ func BenchmarkCFG_Run(b *testing.B) {
 		}
 		fn := types.NewFunctionBuilder(nil).Append(emit...).MustBuild()
 
-		m := pass.NewManager()
-		blocksAnalysis := analysis.NewCFG()
-
 		var err error
 		b.ResetTimer()
 		for b.Loop() {
-			_, err = blocksAnalysis.Run(m, fn)
+			_, err = analysis.Blocks(fn)
 			if err != nil {
 				break
 			}

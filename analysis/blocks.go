@@ -6,12 +6,8 @@ import (
 	"slices"
 
 	"github.com/siyul-park/minivm/instr"
-	"github.com/siyul-park/minivm/pass"
 	"github.com/siyul-park/minivm/types"
 )
-
-// CFG computes the control-flow blocks of a function.
-type CFG struct{}
 
 // BasicBlock is one control-flow region and its predecessor/successor ids.
 type BasicBlock struct {
@@ -23,8 +19,6 @@ type BasicBlock struct {
 
 // ErrInvalidJump reports a jump target that is not a valid instruction boundary.
 var ErrInvalidJump = errors.New("invalid jump")
-
-var _ pass.Analysis[*types.Function, []*BasicBlock] = (*CFG)(nil)
 
 // Blocks builds the control-flow blocks for function.
 func Blocks(function *types.Function) ([]*BasicBlock, error) {
@@ -123,16 +117,6 @@ func Blocks(function *types.Function) ([]*BasicBlock, error) {
 		block.Preds = slices.Compact(block.Preds)
 	}
 	return blocks, nil
-}
-
-// NewCFG returns a control-flow analysis.
-func NewCFG() *CFG {
-	return &CFG{}
-}
-
-// Run computes the control-flow blocks of function.
-func (p *CFG) Run(_ *pass.Manager, function *types.Function) ([]*BasicBlock, error) {
-	return Blocks(function)
 }
 
 func link(blocks []*BasicBlock, indexByStart map[int]int, src, dst int) bool {
