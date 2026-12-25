@@ -758,7 +758,7 @@ func TestOptimizer_Add(t *testing.T) {
 		require.NotEqual(t, before, got.String())
 	})
 
-	t.Run("reads the analyses registered by New", func(t *testing.T) {
+	t.Run("runs an added pass that reads the CFG", func(t *testing.T) {
 		fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
 			instr.MustNew(instr.I32_CONST, 1),
 			instr.MustNew(instr.RETURN)).MustBuild()

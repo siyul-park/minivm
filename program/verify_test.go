@@ -962,6 +962,18 @@ func TestVerify(t *testing.T) {
 			bad(b)
 			b.Bind(end)
 		}), wantErr: program.ErrStackUnderflow},
+		{name: "control/a join is checked with the signature that reaches it before a merge drops it", prog: assemble(func(b *program.Builder) {
+			none := types.NewFunction(nil, nil, []instr.Instruction{instr.MustNew(instr.RETURN)})
+			one := types.NewFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}}, nil, []instr.Instruction{instr.MustNew(instr.RETURN)})
+			target, join := b.Label(), b.Label()
+			b.Emit(instr.I32_CONST, 1)
+			b.BrIf(target)
+			b.ConstGet(none).Br(join)
+			b.Bind(target)
+			b.ConstGet(one)
+			b.Bind(join)
+			b.Emit(instr.CALL)
+		}), wantErr: program.ErrStackUnderflow},
 	}...)
 
 	cyclic := &types.ArrayLiteral{Typ: types.NewArrayType(types.TypeAny())}

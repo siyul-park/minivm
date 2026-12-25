@@ -454,7 +454,9 @@ func (c *checker) flow(g *cfg.Graph) error {
 			continue
 		}
 		if edges == nil {
-			for _, s := range g.Blocks[i].Succs {
+			// A join is checked with the state that reaches it first, before
+			// a later merge weakens it, so the order can decide the verdict.
+			for _, s := range slices.Sorted(slices.Values(g.Blocks[i].Succs)) {
 				edges = append(edges, edge{to: g.Blocks[s].Start, st: st})
 			}
 		}
