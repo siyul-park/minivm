@@ -26,12 +26,12 @@ import (
 // probe reads the CFG of the program's first constant function, as a pass
 // added through Optimizer.Add would.
 type probe struct {
-	blocks []*analysis.BasicBlock
+	graph *analysis.Graph
 }
 
 func (p *probe) Run(m *pass.Manager, prog *program.Program) (bool, error) {
-	blocks, err := analysis.CFG(m, prog.Constants[0].(*types.Function))
-	p.blocks = blocks
+	g, err := analysis.CFG(m, prog.Constants[0].(*types.Function))
+	p.graph = g
 	return true, err
 }
 
@@ -770,7 +770,7 @@ func TestOptimizer_Add(t *testing.T) {
 
 		_, err := o.Optimize(prog)
 		require.NoError(t, err)
-		require.Len(t, p.blocks, 1)
+		require.Len(t, p.graph.Blocks, 1)
 	})
 }
 

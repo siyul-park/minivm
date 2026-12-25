@@ -5,8 +5,8 @@ import (
 	"slices"
 	"sync/atomic"
 
-	"github.com/siyul-park/minivm/analysis"
 	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/internal/cfg"
 	"github.com/siyul-park/minivm/internal/jit"
 	"github.com/siyul-park/minivm/internal/jit/compile"
 	"github.com/siyul-park/minivm/internal/transform"
@@ -499,11 +499,12 @@ func (p *policy) moved(addr int, tier jit.Tier) bool {
 // resolve first (resolved), so it never takes the queue's one address-0
 // slot ahead of them.
 func (p *policy) observe(i *Interpreter, addr int, fn *types.Function, enter func(*Interpreter, *site) bool) {
-	headers, err := analysis.Headers(fn)
+	g, err := cfg.New(fn.Code, fn.Handlers)
 	if err != nil {
 		metric(i, metricCompiles, 1, prof.Label{Key: "tier", Value: jit.Optimized.String()}, prof.Label{Key: "outcome", Value: outcomeFailed})
 		return
 	}
+	headers := g.Headers()
 	code := i.code[addr]
 
 	install := func(ip int, entry bool) {

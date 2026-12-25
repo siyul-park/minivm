@@ -67,7 +67,7 @@ func newWalker(t *translation, b *ssa.Builder, block int, s span, in facts) (*wa
 func (w *walker) translate(s span) ssa.Terminator {
 	code := w.activation.function.Code
 	last := instr.NOP
-	for ip := s.start; ip < s.end; {
+	for ip := s.Start; ip < s.End; {
 		inst := instr.Instruction(code[ip:])
 		w.begin(ip)
 		switch inst.Opcode() {
@@ -114,8 +114,8 @@ func (w *walker) translate(s span) ssa.Terminator {
 		last = inst.Opcode()
 		ip += inst.Width()
 	}
-	if len(s.succs) > 0 {
-		w.begin(s.end)
+	if len(s.Succs) > 0 {
+		w.begin(s.End)
 		return ssa.Terminator{Term: ssa.TermJump}
 	}
 	if last == instr.UNREACHABLE || last == instr.THROW {
@@ -124,9 +124,9 @@ func (w *walker) translate(s span) ssa.Terminator {
 		return ssa.Terminator{Term: ssa.TermUnreachable}
 	}
 	if w.activation.address == 0 {
-		return w.complete(s.end)
+		return w.complete(s.End)
 	}
-	return w.leave(s.end)
+	return w.leave(s.End)
 }
 
 func (w *walker) edges(succs []int, states []facts, ids []int) ([]ssa.Edge, bool) {

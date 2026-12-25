@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/siyul-park/minivm/analysis"
 	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/internal/cfg"
 	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/types"
@@ -163,6 +163,18 @@ type translation struct {
 	spans  []span
 }
 
+// span is one block of a member, its ids those of the translation's spans.
+type span struct {
+	// act indexes the translation member whose code the span covers.
+	act int
+	cfg.Block
+	// flow is Succs ascending, each once.
+	flow []int
+	// tail marks a span that ends in RETURN_CALL: it continues into the
+	// first span of the member it loops to, which only translation knows.
+	tail bool
+}
+
 // members are a translation's functions, root first.
 type members []activation
 
@@ -218,19 +230,15 @@ func Translate(module Module, profiles Profiles, address int, function *types.Fu
 	if function == nil || len(function.Code) == 0 {
 		return nil, nil, fmt.Errorf("%w: no code", ErrUnsupported)
 	}
-	blocks, err := analysis.Blocks(function)
+	g, err := cfg.New(function.Code, function.Handlers)
 	if err != nil {
 		return nil, nil, err
 	}
-	spans, at := split(function.Code, blocks)
-	root, ok := at[entry]
+	root, ok := g.At(entry)
 	if !ok {
 		return nil, nil, fmt.Errorf("%w: entry %d starts no block", ErrEntry, entry)
 	}
-	if spans[0].start != 0 {
-		return nil, nil, fmt.Errorf("%w: code before the first block", ErrUnsupported)
-	}
-	t, ok := newTranslation(module, activation{function: function, address: address, slots: function.Declared(), profile: profiles.Of(address)}, spans, profiles)
+	t, ok := newTranslation(module, activation{function: function, address: address, slots: function.Declared(), profile: profiles.Of(address)}, g.Blocks, profiles)
 	if !ok {
 		return nil, nil, fmt.Errorf("%w: analysis", ErrUnsupported)
 	}
@@ -458,9 +466,9 @@ func rotate(f *ssa.Function) *ssa.Function {
 // that member proves in turn. A target proven only by facts that flow across
 // members is missed, which leaves its call an exit. It fails when the root
 // itself does not translate.
-func newTranslation(m Module, root activation, spans []span, profiles Profiles) (*translation, bool) {
+func newTranslation(m Module, root activation, blocks []cfg.Block, profiles Profiles) (*translation, bool) {
 	t := &translation{module: m}
-	t.add(root, spans)
+	t.add(root, blocks)
 	reached, ok := t.analyze(0, facts{closures: make([]int, len(root.slots))})
 	if !ok {
 		return nil, false
@@ -471,22 +479,18 @@ func newTranslation(m Module, root activation, spans []span, profiles Profiles) 
 		if _, known := t.acts.find(target.address); known || !t.admits(target.address, target.function) {
 			continue
 		}
-		blocks, err := analysis.Blocks(target.function)
+		g, err := cfg.New(target.function.Code, target.function.Handlers)
 		if err != nil {
-			continue
-		}
-		spans, _ := split(target.function.Code, blocks)
-		if spans[0].start != 0 {
 			continue
 		}
 		act := activation{function: target.function, address: target.address, slots: target.function.Declared(), profile: profiles.Of(target.address)}
 		alone := &translation{module: m}
-		alone.add(act, spans)
+		alone.add(act, g.Blocks)
 		reached, ok := alone.analyze(0, facts{closures: make([]int, len(act.slots))})
 		if !ok {
 			continue
 		}
-		t.add(act, spans)
+		t.add(act, g.Blocks)
 		queue = append(queue, reached.proofs...)
 	}
 	return t, true
@@ -506,13 +510,17 @@ func (t *translation) admits(address int, target *types.Function) bool {
 		slices.EqualFunc(target.Typ.Returns, root.Typ.Returns, types.Type.Equals)
 }
 
-// add appends act and its spans as a member.
-func (t *translation) add(act activation, spans []span) {
+// add appends act and blocks, those of its code, as a member.
+func (t *translation) add(act activation, blocks []cfg.Block) {
 	offset := len(t.spans)
 	act.first = offset
-	for _, s := range spans {
-		s.act = len(t.acts)
-		s.flow, s.succs = shifted(s.flow, offset), shifted(s.succs, offset)
+	for _, b := range blocks {
+		s := span{act: len(t.acts), Block: b}
+		s.tail = b.Start < b.End && instr.Opcode(act.function.Code[b.Last]) == instr.RETURN_CALL
+		s.Succs, s.Preds = shifted(b.Succs, offset), shifted(b.Preds, offset)
+		s.flow = slices.Clone(s.Succs)
+		slices.Sort(s.flow)
+		s.flow = slices.Compact(s.flow)
 		t.spans = append(t.spans, s)
 	}
 	t.acts = append(t.acts, act)
@@ -653,7 +661,7 @@ func (t *translation) cuts(r reach) bool {
 	for header, s := range t.spans {
 		// A loop's header is the target of a branch at or after it.
 		backward := slices.ContainsFunc(t.spans, func(pred span) bool {
-			return pred.act == s.act && pred.start >= s.start && slices.Contains(pred.flow, header)
+			return pred.act == s.act && pred.Start >= s.Start && slices.Contains(pred.flow, header)
 		})
 		if r.seen[header] && backward && returns(header, none) && !returns(header, r.falls) {
 			return true
@@ -681,8 +689,8 @@ func (t *translation) build(r reach, root int) *ssa.Function {
 		ids[i] = -1
 	}
 	act := t.acts[0]
-	b := ssa.New(fmt.Sprintf("%d:%d", act.address, t.spans[root].start))
-	b.Entry(ssa.Frame{Address: act.address, IP: t.spans[root].start, Returns: act.returns()})
+	b := ssa.New(fmt.Sprintf("%d:%d", act.address, t.spans[root].Start))
+	b.Entry(ssa.Frame{Address: act.address, IP: t.spans[root].Start, Returns: act.returns()})
 	for _, id := range order {
 		ids[id] = b.Block()
 	}
@@ -721,7 +729,7 @@ func (t *translation) land(b *ssa.Builder, w *walker, r reach, id int, ids []int
 	edges := make([]ssa.Edge, len(succs))
 	for i, succ := range succs {
 		w.block, w.stack = b.Block(), stacks[i]
-		w.begin(t.spans[succ].start)
+		w.begin(t.spans[succ].Start)
 		out, ok := w.edges([]int{succ}, r.states, ids)
 		if !ok {
 			return nil, false
@@ -802,7 +810,7 @@ func (r reach) succs(s span, id int) []int {
 	if s.tail {
 		return r.jumped(id)
 	}
-	return s.succs
+	return s.Succs
 }
 
 func (r reach) jumped(id int) []int {

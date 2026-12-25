@@ -7,9 +7,9 @@ import (
 	"slices"
 	"unsafe"
 
-	"github.com/siyul-park/minivm/analysis"
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/asm"
+	"github.com/siyul-park/minivm/internal/cfg"
 	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/jit"
 	"github.com/siyul-park/minivm/internal/ssa"
@@ -419,7 +419,7 @@ func (l *lowering) scan() {
 	entry := f.Entry().IP
 	l.gate = l.osr && entry == 0 && len(l.headers) > 0
 	if l.gate {
-		if bytecode, err := analysis.Headers(l.fn); err == nil && slices.Contains(bytecode, entry) {
+		if g, err := cfg.New(l.fn.Code, l.fn.Handlers); err == nil && slices.Contains(g.Headers(), entry) {
 			l.gate = false
 		}
 	}

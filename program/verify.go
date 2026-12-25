@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/internal/cfg"
 	"github.com/siyul-park/minivm/types"
 )
 
@@ -36,15 +37,6 @@ type checker struct {
 
 	slot    int
 	returns int
-}
-
-// block is one node of the control-flow graph: a maximal straight-line run of
-// code [start, end) plus the indices of its successor and predecessor blocks.
-type block struct {
-	start int
-	end   int
-	succs []int
-	preds []int
 }
 
 // stack is the abstract operand stack threaded through a basic block.
@@ -265,14 +257,14 @@ func (c *checker) run() error {
 	if err := c.sources(); err != nil {
 		return err
 	}
-	blocks, err := c.blocks()
+	g, err := c.graph()
 	if err != nil {
 		return err
 	}
-	if err := c.terminate(blocks); err != nil {
+	if err := c.terminate(g); err != nil {
 		return err
 	}
-	return c.flow(blocks)
+	return c.flow(g)
 }
 
 // handlers validates the exception table: each protected region is a non-empty
@@ -355,84 +347,26 @@ func (c *checker) bounds(ip int, op instr.Opcode) error {
 	return nil
 }
 
-// blocks builds the control-flow graph over the leaders of the code and
-// validates that every branch target lands on an instruction boundary.
-// Throws and traps transfer out of band, so no edges are added for them; the
-// flow pass seeds catch blocks directly.
-func (c *checker) blocks() ([]*block, error) {
-	// Leaders are the sorted offsets where blocks start: branch targets,
-	// instructions after terminators, and protected-region boundaries.
-	// Top-level branches may target the virtual exit at len(code); function
-	// branches must stay inside their body.
-	offsets := []int{0}
-	starts := c.starts()
-	var failure error
-	instr.ForEach(c.code, func(ip int, inst instr.Instruction) bool {
-		next := ip + inst.Width()
-		op := inst.Opcode()
-		switch op {
-		case instr.BR, instr.BR_IF, instr.BR_TABLE, instr.RESUME, instr.RESUME_THROW:
-			for _, target := range instr.Targets(c.code, ip) {
-				if target < 0 || target > len(c.code) || (target == len(c.code) && c.slot != 0) || !starts[target] {
-					failure = c.fail(ip, op, ErrInvalidJump)
-					return false
-				}
-				if target < len(c.code) {
-					offsets = append(offsets, target)
-				}
-			}
-		}
-		switch op {
-		case instr.UNREACHABLE, instr.RETURN, instr.RETURN_CALL, instr.THROW, instr.BR, instr.BR_IF, instr.BR_TABLE, instr.RESUME, instr.RESUME_THROW:
-			if next < len(c.code) {
-				offsets = append(offsets, next)
-			}
-		}
-		return true
-	})
-	if failure != nil {
-		return nil, failure
+// graph builds the control-flow graph. Top-level code may branch to its end;
+// a function branch must stay inside its body.
+func (c *checker) graph() (*cfg.Graph, error) {
+	g, err := cfg.New(c.code, c.table)
+	var jump *cfg.JumpError
+	if errors.As(err, &jump) {
+		return nil, c.fail(jump.IP, instr.Opcode(c.code[jump.IP]), ErrInvalidJump)
 	}
-	for _, h := range c.table {
-		for _, off := range []int{h.Start, h.End, h.Catch} {
-			if off > 0 && off < len(c.code) {
-				offsets = append(offsets, off)
+	if err != nil {
+		return nil, err
+	}
+	if c.slot != 0 && g.Exit >= 0 {
+		for _, pred := range g.Pred(g.Exit) {
+			ip := g.Blocks[pred].Last
+			if slices.Contains(instr.Targets(c.code, ip), len(c.code)) {
+				return nil, c.fail(ip, instr.Opcode(c.code[ip]), ErrInvalidJump)
 			}
 		}
 	}
-	slices.Sort(offsets)
-	offsets = slices.Compact(offsets)
-
-	blocks := make([]*block, len(offsets))
-	for j := range offsets {
-		end := len(c.code)
-		if j+1 < len(offsets) {
-			end = offsets[j+1]
-		}
-		blocks[j] = &block{start: offsets[j], end: end}
-	}
-	for j, b := range blocks {
-		op, ip := c.last(b)
-		switch op {
-		case instr.UNREACHABLE, instr.RETURN, instr.RETURN_CALL, instr.THROW:
-		case instr.BR, instr.BR_IF, instr.BR_TABLE, instr.RESUME, instr.RESUME_THROW:
-			for _, target := range instr.Targets(c.code, ip) {
-				if err := c.link(blocks, j, target); err != nil {
-					return nil, err
-				}
-			}
-			if op == instr.BR_IF || op == instr.RESUME || op == instr.RESUME_THROW {
-				c.chain(blocks, j)
-			}
-		default:
-			c.chain(blocks, j)
-		}
-	}
-	for _, b := range blocks {
-		slices.Sort(b.succs)
-		slices.Sort(b.preds)
-	}
-	return blocks, nil
+	return g, nil
 }
 
 // starts is the set of byte offsets that begin an instruction, plus the
@@ -446,39 +380,18 @@ func (c *checker) starts() map[int]bool {
 	return starts
 }
 
-// link records an edge from block src to the block containing dst, failing when
-// dst is not the start of any block (a jump into the middle of an instruction).
-func (c *checker) link(blocks []*block, src, dst int) error {
-	if dst == len(c.code) && c.slot == 0 {
-		return nil
-	}
-	for i, b := range blocks {
-		if b.start <= dst && dst < b.end {
-			blocks[src].succs = append(blocks[src].succs, i)
-			blocks[i].preds = append(blocks[i].preds, src)
-			return nil
-		}
-	}
-	return c.fail(blocks[src].start, instr.Opcode(c.code[blocks[src].start]), ErrInvalidJump)
-}
-
-// chain links block j to its textual successor j+1.
-func (c *checker) chain(blocks []*block, j int) {
-	if j+1 < len(blocks) {
-		blocks[j].succs = append(blocks[j].succs, j+1)
-		blocks[j+1].preds = append(blocks[j+1].preds, j)
-	}
-}
-
 // terminate requires every exit block of a function body to end in a real
 // terminator. Top-level code (slot 0) is exempt: the interpreter ends it by
 // running off the end of the code, so a trailing fall-through is expected.
-func (c *checker) terminate(blocks []*block) error {
+func (c *checker) terminate(g *cfg.Graph) error {
 	if c.slot == 0 {
 		return nil
 	}
-	for _, b := range blocks {
-		op, ip := c.last(b)
+	for i, b := range g.Blocks {
+		if i == g.Exit {
+			continue
+		}
+		op, ip := instr.Opcode(c.code[b.Last]), b.Last
 		switch {
 		case op == instr.BR_IF, op == instr.RESUME, op == instr.RESUME_THROW:
 			// A conditional branch that ends the code falls off it when
@@ -487,7 +400,7 @@ func (c *checker) terminate(blocks []*block) error {
 			if ip+instr.Instruction(c.code[ip:]).Width() == len(c.code) {
 				return c.fail(ip, op, ErrFallThrough)
 			}
-		case len(b.succs) > 0:
+		case len(b.Succs) > 0:
 		case op == instr.RETURN, op == instr.RETURN_CALL, op == instr.UNREACHABLE, op == instr.THROW:
 		default:
 			return c.fail(ip, op, ErrFallThrough)
@@ -502,8 +415,8 @@ func (c *checker) terminate(blocks []*block) error {
 // determined statically (a dynamic-arity CALL, a stack-counted MAP_NEW, an
 // extension op), it stops without a verdict: the structural passes already
 // hold, and the interpreter guards the rest at runtime.
-func (c *checker) flow(blocks []*block) error {
-	entries := make([]*stack, len(blocks))
+func (c *checker) flow(g *cfg.Graph) error {
+	entries := make([]*stack, g.Len())
 	entries[0] = &stack{}
 
 	// Every catch block is entered with the exception payload above the
@@ -515,8 +428,8 @@ func (c *checker) flow(blocks []*block) error {
 		for range operands + 1 {
 			seed.push(slot{kind: anyKind})
 		}
-		idx := slices.IndexFunc(blocks, func(b *block) bool { return b.start == h.Catch })
-		if idx < 0 {
+		idx, ok := g.At(h.Catch)
+		if !ok {
 			continue
 		}
 		if entries[idx] == nil {
@@ -532,7 +445,7 @@ func (c *checker) flow(blocks []*block) error {
 		work = work[:len(work)-1]
 
 		st := entries[i].clone()
-		done, edges, err := c.exec(blocks[i], st)
+		done, edges, err := c.exec(g.Blocks[i], st)
 		if err != nil {
 			return err
 		}
@@ -540,13 +453,15 @@ func (c *checker) flow(blocks []*block) error {
 			return nil
 		}
 		if edges == nil {
-			for _, s := range blocks[i].succs {
-				edges = append(edges, edge{to: blocks[s].start, st: st})
+			// The walk stops at the first indeterminate block, so the order
+			// successors are visited in is part of the verdict.
+			for _, s := range slices.Sorted(slices.Values(g.Blocks[i].Succs)) {
+				edges = append(edges, edge{to: g.Blocks[s].Start, st: st})
 			}
 		}
 		for _, e := range edges {
-			s := slices.IndexFunc(blocks, func(b *block) bool { return b.start == e.to })
-			if s < 0 {
+			s, ok := g.At(e.to)
+			if !ok || s == g.Exit {
 				continue
 			}
 			if entries[s] == nil {
@@ -556,7 +471,8 @@ func (c *checker) flow(blocks []*block) error {
 			}
 			changed, balanced := entries[s].merge(e.st)
 			if !balanced {
-				return c.fail(blocks[s].start, instr.Opcode(c.code[blocks[s].start]), ErrStackMismatch)
+				start := g.Blocks[s].Start
+				return c.fail(start, instr.Opcode(c.code[start]), ErrStackMismatch)
 			}
 			if changed {
 				work = append(work, s)
@@ -570,8 +486,8 @@ func (c *checker) flow(blocks []*block) error {
 // indeterminate op halts the dataflow. A terminator that hands its successors
 // different stacks returns one edge per successor; otherwise edges is nil and
 // every successor receives st.
-func (c *checker) exec(b *block, st *stack) (done bool, edges []edge, err error) {
-	for ip := b.start; ip < b.end; {
+func (c *checker) exec(b cfg.Block, st *stack) (done bool, edges []edge, err error) {
+	for ip := b.Start; ip < b.End; {
 		inst := instr.Instruction(c.code[ip:])
 		op := inst.Opcode()
 		if op == instr.RESUME || op == instr.RESUME_THROW {
@@ -867,18 +783,6 @@ func (c *checker) iter(st *stack, inst instr.Instruction, ip int, op instr.Opcod
 // contSlot is the slot of a continuation over fn.
 func contSlot(fn *types.FunctionType) slot {
 	return slot{kind: types.KindRef, typ: types.NewContinuationType(fn)}
-}
-
-// last returns the final instruction of a block. run has already checked
-// the code's structure, so the block is safe to walk with instr.ForEach.
-func (c *checker) last(b *block) (instr.Opcode, int) {
-	op, ip := instr.Opcode(0), b.start
-	code := c.code[b.start:b.end]
-	instr.ForEach(code, func(offset int, inst instr.Instruction) bool {
-		op, ip = inst.Opcode(), b.start+offset
-		return offset+inst.Width() < len(code)
-	})
-	return op, ip
 }
 
 // pushAll pushes one slot per type.
