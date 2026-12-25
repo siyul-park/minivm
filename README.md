@@ -190,7 +190,7 @@ if err != nil {
 defer vm.Close()
 ```
 
-Use hooks for policy checks and `debug.NewDebugger` with `WithHook(dbg.Hook)` and `WithTick(1)` for instruction-accurate breakpoints and stepping ([Debugging](docs/debugging.md)).
+Use hooks for policy checks and `debug.New` with `WithHook(dbg.Hook)` and `WithTick(1)` for instruction-accurate breakpoints and stepping ([Debugging](docs/debugging.md)).
 
 ## Architecture
 

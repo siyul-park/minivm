@@ -11,8 +11,8 @@ import (
 	"github.com/siyul-park/minivm/program"
 )
 
-func ExampleNewDebugger() {
-	debugger := debug.NewDebugger()
+func ExampleNew() {
+	debugger := debug.New()
 	debugger.Break(0, 0)
 	prog := program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 42)})
 	vm := interp.MustNew(prog, interp.WithHook(debugger.Hook), interp.WithTick(1))

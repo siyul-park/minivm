@@ -40,11 +40,11 @@ The REPL `MUST` accept one instruction per line; the accumulated program runs an
 | `.help` | help |
 | `.quit` / `.exit` | exit |
 
-`.load` `MUST` replace state; merging would renumber embedded constant/type indexes. `.save` `MUST` reject host-value constants and live views without textual representations.
+`.load` `MUST` replace state; merging would renumber embedded constant/type indexes. `.save` `MUST` write every section of the program `.load` read.
 
 ## Debugging
 
-`.debug` installs a `debug.NewDebugger` through `interp.WithHook(dbg.Hook)`; breakpoints persist across debug sessions and `.reset` clears them.
+`.debug` installs a `debug.New` through `interp.WithHook(dbg.Hook)`; breakpoints persist across debug sessions and `.reset` clears them.
 
 ### Breakpoints
 

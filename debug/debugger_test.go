@@ -12,12 +12,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestNewDebugger(t *testing.T) {
-	require.NotNil(t, debug.NewDebugger())
+func TestNew(t *testing.T) {
+	require.NotNil(t, debug.New())
 }
 
 func TestDebugger_Hook(t *testing.T) {
-	dbg := debug.NewDebugger()
+	dbg := debug.New()
 	id := dbg.Break(0, 0)
 	vm := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 7)}),
 		interp.WithHook(dbg.Hook), interp.WithTick(1))
@@ -29,7 +29,7 @@ func TestDebugger_Hook(t *testing.T) {
 }
 
 func TestDebugger_Stop(t *testing.T) {
-	dbg := debug.NewDebugger()
+	dbg := debug.New()
 	require.Zero(t, dbg.Stop())
 	id := dbg.Break(0, 0)
 	vm := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.NOP)}),
@@ -41,7 +41,7 @@ func TestDebugger_Stop(t *testing.T) {
 }
 
 func TestDebugger_Reset(t *testing.T) {
-	dbg := debug.NewDebugger()
+	dbg := debug.New()
 	id := dbg.Break(0, 1)
 	prog := program.New([]instr.Instruction{instr.MustNew(instr.NOP), instr.MustNew(instr.NOP)})
 	vm := interp.MustNew(prog, interp.WithHook(dbg.Hook), interp.WithTick(1))
@@ -68,7 +68,7 @@ func TestDebugger_Reset(t *testing.T) {
 }
 
 func TestDebugger_Continue(t *testing.T) {
-	dbg := debug.NewDebugger()
+	dbg := debug.New()
 	dbg.Continue()
 	dbg.Break(0, 0)
 	vm := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 7)}),
@@ -88,7 +88,7 @@ func TestDebugger_Step(t *testing.T) {
 		instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN)).MustBuild()
 	prog := program.New([]instr.Instruction{
 		instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP)}, program.WithConstants(callee))
-	dbg := debug.NewDebugger()
+	dbg := debug.New()
 	dbg.Break(0, 3)
 	vm := interp.MustNew(prog, interp.WithHook(dbg.Hook), interp.WithTick(1))
 	defer vm.Close()
@@ -102,12 +102,12 @@ func TestDebugger_Step(t *testing.T) {
 }
 
 func TestDebugger_Next(t *testing.T) {
-	debug.NewDebugger().Next()
+	debug.New().Next()
 	callee := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
 		instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN)).MustBuild()
 	prog := program.New([]instr.Instruction{
 		instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP)}, program.WithConstants(callee))
-	dbg := debug.NewDebugger()
+	dbg := debug.New()
 	dbg.Break(0, 3)
 	vm := interp.MustNew(prog, interp.WithHook(dbg.Hook), interp.WithTick(1))
 	defer vm.Close()
@@ -122,12 +122,12 @@ func TestDebugger_Next(t *testing.T) {
 }
 
 func TestDebugger_Finish(t *testing.T) {
-	debug.NewDebugger().Finish()
+	debug.New().Finish()
 	callee := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
 		instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN)).MustBuild()
 	prog := program.New([]instr.Instruction{
 		instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP)}, program.WithConstants(callee))
-	dbg := debug.NewDebugger()
+	dbg := debug.New()
 	dbg.Break(0, 3)
 	vm := interp.MustNew(prog, interp.WithHook(dbg.Hook), interp.WithTick(1))
 	defer vm.Close()
@@ -143,7 +143,7 @@ func TestDebugger_Finish(t *testing.T) {
 }
 
 func TestDebugger_Break(t *testing.T) {
-	dbg := debug.NewDebugger()
+	dbg := debug.New()
 	first := dbg.Break(0, 1)
 	second := dbg.Break(2, 3)
 	require.NotEqual(t, first, second)
@@ -154,7 +154,7 @@ func TestDebugger_Break(t *testing.T) {
 
 func TestDebugger_BreakIf(t *testing.T) {
 	t.Run("stops when condition matches", func(t *testing.T) {
-		dbg := debug.NewDebugger()
+		dbg := debug.New()
 		id := dbg.BreakIf(0, 5, func(vm *interp.Interpreter) bool { return vm.Len() == 1 })
 		vm := interp.MustNew(program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.DROP)}), interp.WithHook(dbg.Hook), interp.WithTick(1))
@@ -165,8 +165,21 @@ func TestDebugger_BreakIf(t *testing.T) {
 		require.Equal(t, 1, vm.Len())
 	})
 
+	t.Run("lets a condition clear its breakpoint", func(t *testing.T) {
+		dbg := debug.New()
+		first, second := 0, 0
+		first = dbg.BreakIf(0, 0, func(*interp.Interpreter) bool { return !dbg.Clear(first) })
+		second = dbg.Break(0, 0)
+		vm := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.NOP)}), interp.WithHook(dbg.Hook), interp.WithTick(1))
+		defer vm.Close()
+
+		require.ErrorIs(t, vm.Run(context.Background()), debug.ErrStopped)
+		require.Equal(t, second, dbg.Stop().Breakpoint)
+		require.Len(t, dbg.Breakpoints(), 1)
+	})
+
 	t.Run("continues when condition does not match", func(t *testing.T) {
-		dbg := debug.NewDebugger()
+		dbg := debug.New()
 		dbg.BreakIf(0, 5, func(*interp.Interpreter) bool { return false })
 		vm := interp.MustNew(program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.DROP)}), interp.WithHook(dbg.Hook), interp.WithTick(1))
@@ -177,7 +190,7 @@ func TestDebugger_BreakIf(t *testing.T) {
 }
 
 func TestDebugger_Clear(t *testing.T) {
-	dbg := debug.NewDebugger()
+	dbg := debug.New()
 	id := dbg.Break(0, 0)
 	require.True(t, dbg.Clear(id))
 	require.False(t, dbg.Clear(id))
@@ -185,7 +198,7 @@ func TestDebugger_Clear(t *testing.T) {
 }
 
 func TestDebugger_Enable(t *testing.T) {
-	dbg := debug.NewDebugger()
+	dbg := debug.New()
 	id := dbg.Break(0, 0)
 	require.True(t, dbg.Enable(id, false))
 	require.False(t, dbg.Breakpoints()[0].Enabled)

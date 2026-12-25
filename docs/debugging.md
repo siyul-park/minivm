@@ -8,7 +8,7 @@ Bytecode-level debugger for `interp.Run`.
 
 | Concern | Owner |
 |---|---|
-| debugger | `debug.NewDebugger` |
+| debugger | `debug.New` |
 | runtime integration | `interp.WithHook(dbg.Hook)`, `interp.WithTick(1)` |
 | stop result | `debug.ErrStopped` |
 | REPL commands | `guides/repl.md` |
@@ -18,7 +18,7 @@ The debugger exposes breakpoints, stepping, bytecode location, frames, stack, lo
 ## Setup
 
 ```go
-dbg := debug.NewDebugger()
+dbg := debug.New()
 dbg.Break(0, 5)
 vm, err := interp.New(prog, interp.WithHook(dbg.Hook), interp.WithTick(1))
 if err != nil { return err }

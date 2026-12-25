@@ -6,8 +6,6 @@
 package cli
 
 import (
-	"os"
-
 	"github.com/spf13/cobra"
 )
 
@@ -38,7 +36,7 @@ func Root(opts ...Option) *cobra.Command {
 		Short:        "MiniVM — interactive assembly REPL",
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return NewREPL(os.Stdin, os.Stdout, o.fs).Run(cmd.Context())
+			return NewREPL(cmd.InOrStdin(), cmd.OutOrStdout(), o.fs).Run(cmd.Context())
 		},
 	}
 	cmd.AddCommand(NewRunCommand(o.fs))

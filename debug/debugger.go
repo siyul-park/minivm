@@ -2,23 +2,20 @@ package debug
 
 import (
 	"errors"
-	"sort"
+	"slices"
 
 	"github.com/siyul-park/minivm/interp"
 )
 
 // Debugger pauses an interpreter at breakpoints and single-step boundaries through its Hook.
 type Debugger struct {
-	mode debugMode
+	mode        mode
+	breakpoints []*Breakpoint // in ID order
+	next        int           // the last ID given
 
-	breakpoints map[int]*Breakpoint
-
-	stop       *Stop
-	skip       *skipPoint
-	pauseDepth int
-	depth      int
-
-	next int
+	stop  *position // where the debugger paused, nil while running
+	skip  *position // the instruction a resumed debugger steps over once
+	depth int       // the frame depth Next and Finish compare with
 }
 
 // Stop identifies where a debugger paused: function, instruction pointer, and the breakpoint ID that fired (0 for a step).
@@ -38,56 +35,57 @@ type Breakpoint struct {
 	Cond    func(*interp.Interpreter) bool
 }
 
-type debugMode int
+type mode int
 
-// skipPoint marks the instruction a resumed debugger steps over once so it
-// does not immediately re-trigger at the position it stopped on.
-type skipPoint struct {
-	fn    int
-	ip    int
+// position is a pause: where, and at which frame depth.
+type position struct {
+	Stop
 	depth int
 }
 
 const (
-	debugContinue debugMode = iota
-	debugStep
-	debugNext
-	debugFinish
+	running mode = iota
+	stepping
+	nexting
+	finishing
 )
 
 // ErrStopped is returned by Hook when execution pauses.
 var ErrStopped = errors.New("debug stopped")
 
-// NewDebugger returns a debugger with no breakpoints that runs until the first one is hit.
-func NewDebugger() *Debugger {
+// New returns a debugger with no breakpoints that runs until the first one is hit.
+func New() *Debugger {
 	return &Debugger{}
 }
 
 // Hook is the interpreter instruction hook; it returns ErrStopped when the position pauses.
 func (d *Debugger) Hook(i *interp.Interpreter) error {
-	fn, ip, fp := i.Func(), i.IP(), i.FP()
+	at := position{Stop: Stop{Func: i.Func(), IP: i.IP()}, depth: i.FP()}
 	if s := d.skip; s != nil {
 		d.skip = nil
-		if s.fn == fn && s.ip == ip && s.depth == fp {
+		if s.Func == at.Func && s.IP == at.IP && s.depth == at.depth {
 			return nil
 		}
 	}
 
-	if bp := d.breakpoint(i, fn, ip); bp != nil {
-		bp.Hits++
-		return d.pause(fn, ip, fp, bp.ID)
+	for _, bp := range d.breakpoints {
+		if bp.Enabled && bp.Func == at.Func && bp.IP == at.IP && (bp.Cond == nil || bp.Cond(i)) {
+			bp.Hits++
+			at.Breakpoint = bp.ID
+			return d.pause(at)
+		}
 	}
 
 	switch d.mode {
-	case debugStep:
-		return d.pause(fn, ip, fp, 0)
-	case debugNext:
-		if fp <= d.depth {
-			return d.pause(fn, ip, fp, 0)
+	case stepping:
+		return d.pause(at)
+	case nexting:
+		if at.depth <= d.depth {
+			return d.pause(at)
 		}
-	case debugFinish:
-		if fp < d.depth {
-			return d.pause(fn, ip, fp, 0)
+	case finishing:
+		if at.depth < d.depth {
+			return d.pause(at)
 		}
 	}
 	return nil
@@ -98,42 +96,32 @@ func (d *Debugger) Stop() Stop {
 	if d.stop == nil {
 		return Stop{}
 	}
-	return *d.stop
+	return d.stop.Stop
 }
 
 // Reset clears the pause state and returns to continue mode; breakpoints remain.
 func (d *Debugger) Reset() {
-	d.mode = debugContinue
-	d.stop = nil
-	d.skip = nil
-	d.pauseDepth = 0
-	d.depth = 0
+	*d = Debugger{breakpoints: d.breakpoints, next: d.next}
 }
 
 // Continue resumes until the next breakpoint.
 func (d *Debugger) Continue() {
-	d.mode = debugContinue
-	d.resume()
+	d.resume(running)
 }
 
 // Step resumes until the next instruction.
 func (d *Debugger) Step() {
-	d.mode = debugStep
-	d.resume()
+	d.resume(stepping)
 }
 
 // Next resumes until the next instruction at the current call depth or shallower, stepping over calls.
 func (d *Debugger) Next() {
-	d.mode = debugNext
-	d.depth = d.stopDepth()
-	d.resume()
+	d.resume(nexting)
 }
 
 // Finish resumes until the current function returns.
 func (d *Debugger) Finish() {
-	d.mode = debugFinish
-	d.depth = d.stopDepth()
-	d.resume()
+	d.resume(finishing)
 }
 
 // Break adds an unconditional breakpoint and returns its ID.
@@ -143,108 +131,59 @@ func (d *Debugger) Break(fn, ip int) int {
 
 // BreakIf adds a breakpoint that pauses only when cond reports true, and returns its ID.
 func (d *Debugger) BreakIf(fn, ip int, cond func(*interp.Interpreter) bool) int {
-	d.init()
-	id := d.next
 	d.next++
-	d.breakpoints[id] = &Breakpoint{
-		ID:      id,
-		Func:    fn,
-		IP:      ip,
-		Enabled: true,
-		Cond:    cond,
-	}
-	return id
+	d.breakpoints = append(d.breakpoints, &Breakpoint{ID: d.next, Func: fn, IP: ip, Enabled: true, Cond: cond})
+	return d.next
 }
 
 // Clear removes the breakpoint id and reports whether it existed.
 func (d *Debugger) Clear(id int) bool {
-	if d.lookup(id) == nil {
+	n := d.index(id)
+	if n < 0 {
 		return false
 	}
-	delete(d.breakpoints, id)
+	// Hook may be walking the slice: a condition can clear a breakpoint.
+	d.breakpoints = slices.Delete(slices.Clone(d.breakpoints), n, n+1)
 	return true
 }
 
 // Enable sets whether the breakpoint id can fire and reports whether it exists.
 func (d *Debugger) Enable(id int, enabled bool) bool {
-	bp := d.lookup(id)
-	if bp == nil {
+	n := d.index(id)
+	if n < 0 {
 		return false
 	}
-	bp.Enabled = enabled
+	d.breakpoints[n].Enabled = enabled
 	return true
 }
 
 // Breakpoints returns a snapshot of all breakpoints ordered by ID.
 func (d *Debugger) Breakpoints() []Breakpoint {
-	d.init()
-	out := make([]Breakpoint, 0, len(d.breakpoints))
-	for _, bp := range d.breakpoints {
-		out = append(out, *bp)
+	out := make([]Breakpoint, len(d.breakpoints))
+	for n, bp := range d.breakpoints {
+		out[n] = *bp
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].ID < out[j].ID
-	})
 	return out
 }
 
-func (d *Debugger) lookup(id int) *Breakpoint {
-	d.init()
-	return d.breakpoints[id]
+func (d *Debugger) index(id int) int {
+	return slices.IndexFunc(d.breakpoints, func(bp *Breakpoint) bool { return bp.ID == id })
 }
 
-func (d *Debugger) breakpoint(i *interp.Interpreter, fn, ip int) *Breakpoint {
-	d.init()
-	var hit *Breakpoint
-	for _, bp := range d.breakpoints {
-		if !bp.Enabled || bp.Func != fn || bp.IP != ip {
-			continue
-		}
-		if bp.Cond != nil && !bp.Cond(i) {
-			continue
-		}
-		if hit == nil || bp.ID < hit.ID {
-			hit = bp
-		}
-	}
-	return hit
-}
-
-func (d *Debugger) pause(fn, ip, depth, bp int) error {
-	d.stop = &Stop{
-		Func:       fn,
-		IP:         ip,
-		Breakpoint: bp,
-	}
-	d.pauseDepth = depth
-	d.mode = debugContinue
+func (d *Debugger) pause(at position) error {
+	d.stop = &at
+	d.mode = running
 	return ErrStopped
 }
 
-func (d *Debugger) resume() {
+// resume leaves the stop in mode m. The depth Next and Finish compare with is
+// the stop's, or the module frame's before the first stop.
+func (d *Debugger) resume(m mode) {
+	d.mode = m
 	if d.stop == nil {
+		d.depth = max(d.depth, 1)
 		return
 	}
-	d.skip = &skipPoint{
-		fn:    d.stop.Func,
-		ip:    d.stop.IP,
-		depth: d.stopDepth(),
-	}
-	d.stop = nil
-}
-
-func (d *Debugger) stopDepth() int {
-	if d.pauseDepth > 0 {
-		return d.pauseDepth
-	}
-	return 1
-}
-
-func (d *Debugger) init() {
-	if d.breakpoints == nil {
-		d.breakpoints = make(map[int]*Breakpoint)
-	}
-	if d.next == 0 {
-		d.next = 1
-	}
+	d.depth = d.stop.depth
+	d.skip, d.stop = d.stop, nil
 }

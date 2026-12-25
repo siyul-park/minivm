@@ -190,7 +190,7 @@ if err != nil {
 defer vm.Close()
 ```
 
-정책 검사는 hook으로 처리합니다. 명령어 단위 중단점과 단계 실행은 `debug.NewDebugger`를 `WithHook(dbg.Hook)`, `WithTick(1)`과 함께 사용합니다([디버깅](docs/debugging.md)).
+정책 검사는 hook으로 처리합니다. 명령어 단위 중단점과 단계 실행은 `debug.New`를 `WithHook(dbg.Hook)`, `WithTick(1)`과 함께 사용합니다([디버깅](docs/debugging.md)).
 
 ## 아키텍처
 
