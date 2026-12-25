@@ -16,8 +16,11 @@ type Pass[U any] interface {
 // last invalidated. The result is read-only.
 func (a *Analysis[U, R]) Get(m *Manager, unit U) R {
 	k := key{a, unit}
-	if result, ok := m.cache[k]; ok {
-		return result.(R)
+	if cached, ok := m.cache[k]; ok {
+		// A key holds only its own analysis's type; the two-value form
+		// reads the nil of an interface R.
+		result, _ := cached.(R)
+		return result
 	}
 	result := a.Run(m, unit)
 	m.cache[k] = result

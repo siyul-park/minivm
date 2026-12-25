@@ -25,6 +25,16 @@ func TestAnalysis_Get(t *testing.T) {
 		require.Equal(t, 2, calls)
 	})
 
+	t.Run("caches a nil interface result", func(t *testing.T) {
+		calls := 0
+		failure := &pass.Analysis[int, error]{Run: func(*pass.Manager, int) error { calls++; return nil }}
+		m := pass.NewManager()
+
+		require.NoError(t, failure.Get(m, 1))
+		require.NoError(t, failure.Get(m, 1))
+		require.Equal(t, 1, calls)
+	})
+
 	t.Run("tells analyses of one result type apart", func(t *testing.T) {
 		next := &pass.Analysis[int, int]{Run: func(_ *pass.Manager, n int) int { return n + 1 }}
 		after := &pass.Analysis[int, int]{Run: func(m *pass.Manager, n int) int { return next.Get(m, n) + 1 }}
