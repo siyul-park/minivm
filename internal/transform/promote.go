@@ -70,7 +70,7 @@ func NewSpeculativePromotePass(profiles Profiles) *PromotePass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *PromotePass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
+func (p *PromotePass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
 	chain := &chains{
 		boxes:    map[ssa.Value]ssa.Value{},
 		uses:     map[ssa.Value]int{},
@@ -115,15 +115,15 @@ func (p *PromotePass) Run(_ *pass.Manager, function *ssa.Function) (bool, error)
 			}
 		}
 	}
-	slots := promotable(function, chain, p.profiles, p.speculative)
+	slots := promotable(m, function, chain, p.profiles, p.speculative)
 	if len(slots) == 0 {
 		return true, nil
 	}
-	*function = *promote(function, chain, slots)
+	*function = *promote(m, function, chain, slots)
 	return false, nil
 }
 
-func promotable(function *ssa.Function, chain *chains, profiles Profiles, speculative bool) map[int]slot {
+func promotable(m *pass.Manager, function *ssa.Function, chain *chains, profiles Profiles, speculative bool) map[int]slot {
 	kinds, stored, blocked := map[int]ssa.Type{}, map[int]bool{}, map[int]bool{}
 	boxed, loaded, loads := map[int]bool{}, map[int]bool{}, map[ssa.Value]int{}
 	// A raw i1, i8, or i32 keeps no tag, so an any slot holds one only when
@@ -131,7 +131,7 @@ func promotable(function *ssa.Function, chain *chains, profiles Profiles, specul
 	// ref.test would not fold and would bridge on every pass.
 	var exact map[ssa.Value]bool
 	if speculative {
-		exact = exactness(function)
+		exact = exactness(m, function)
 	}
 	inexact := map[int]bool{}
 	var stores []site
@@ -346,7 +346,7 @@ store:
 
 // promote rewrites function with slots as SSA values. The first build keeps
 // every entry value; the second keeps only those a load or a join reads.
-func promote(function *ssa.Function, chain *chains, slots map[int]slot) *ssa.Function {
+func promote(m *pass.Manager, function *ssa.Function, chain *chains, slots map[int]slot) *ssa.Function {
 	indexes := slices.Sorted(maps.Keys(slots))
 	live := map[int]bool{}
 	for _, index := range indexes {
@@ -370,11 +370,11 @@ func promote(function *ssa.Function, chain *chains, slots map[int]slot) *ssa.Fun
 			}
 		}
 	}
-	next, read := build(function, chain, slots, indexes, live, edit)
+	next, read := build(m, function, chain, slots, indexes, live, edit)
 	if len(read) == len(indexes) {
 		return next
 	}
-	next, _ = build(function, chain, slots, indexes, read, edit)
+	next, _ = build(m, function, chain, slots, indexes, read, edit)
 	return next
 }
 
@@ -384,10 +384,10 @@ func promote(function *ssa.Function, chain *chains, slots map[int]slot) *ssa.Fun
 // omits the local, since its slot keeps the word. The entry word of an any
 // slot stays in memory, so the exit that writes a local back, and the return
 // that releases the slot, account for it.
-func build(function *ssa.Function, chain *chains, slots map[int]slot, indexes []int, live map[int]bool, edit *edits) (*ssa.Function, map[int]bool) {
+func build(m *pass.Manager, function *ssa.Function, chain *chains, slots map[int]slot, indexes []int, live map[int]bool, edit *edits) (*ssa.Function, map[int]bool) {
 	guards := slices.ContainsFunc(indexes, func(index int) bool { return live[index] && (slots[index].boxed || slots[index].kind == ssa.TypeI64) })
 
-	params, children := placements(function, slots, indexes)
+	params, children := placements(m, function, slots, indexes)
 	retyped, dropped := edit.retyped, edit.dropped
 
 	r := newRebuilder(function)
@@ -629,8 +629,8 @@ func seed(r *rebuilder, id int) ssa.Value {
 
 // placements returns the slots each block takes a param for, and the blocks it
 // dominates directly.
-func placements(function *ssa.Function, slots map[int]slot, indexes []int) (params, children [][]int) {
-	dominance := graph.NewDominance(function)
+func placements(m *pass.Manager, function *ssa.Function, slots map[int]slot, indexes []int) (params, children [][]int) {
+	dominance := ssa.Dominance.Get(m, function)
 	stored := map[int][]int{}
 	for block := range function.Len() {
 		for _, operation := range function.Block(block).Operations {

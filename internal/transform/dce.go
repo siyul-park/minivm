@@ -1,7 +1,6 @@
 package transform
 
 import (
-	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
 )
@@ -18,8 +17,8 @@ func NewDCEPass() *DCEPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *DCEPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
-	blocks := graph.Order(function)
+func (p *DCEPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
+	blocks := ssa.Order.Get(m, function)
 	live, params := liveness(function, blocks)
 
 	r := newRebuilder(function)

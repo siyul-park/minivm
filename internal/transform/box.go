@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
 	"github.com/siyul-park/minivm/types"
@@ -33,11 +32,11 @@ func NewBoxPass(kinds []types.Kind) *BoxPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *BoxPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
+func (p *BoxPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
 	changed := false
 	r := newRebuilder(function)
 	states := map[ssa.Value]ssa.Operation{}
-	for _, block := range graph.Order(function) {
+	for _, block := range ssa.Order.Get(m, function) {
 		id := r.open(block)
 		b := function.Block(block)
 		for _, operation := range b.Operations {

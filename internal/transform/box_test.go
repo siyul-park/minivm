@@ -54,7 +54,7 @@ func TestBoxPass_Run(t *testing.T) {
 
 		require.NoError(t, err)
 		require.False(t, preserved)
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 2, countOperations(fn, ssa.OpBox))
 		term := fn.Block(0).Terminator
 		for _, arg := range term.Args {

@@ -2,6 +2,8 @@ package transform_test
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -9,9 +11,30 @@ import (
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/internal/transform"
 	"github.com/siyul-park/minivm/pass"
+	"github.com/siyul-park/minivm/program"
 	"github.com/siyul-park/minivm/types"
 	"github.com/stretchr/testify/require"
 )
+
+// checked runs a pass over a manager that holds every analysis, and requires
+// that what the pass reports preserved is what a new manager computes.
+type checked struct {
+	pass.Pass[*ssa.Function]
+	t testing.TB
+}
+
+func (c checked) Run(m *pass.Manager, f *ssa.Function) (bool, error) {
+	results(m, f)
+	preserved, err := c.Pass.Run(m, f)
+	if preserved {
+		require.Equal(c.t, results(pass.NewManager(), f), results(m, f), fmt.Sprintf("%T", c.Pass))
+	}
+	return preserved, err
+}
+
+func results(m *pass.Manager, f *ssa.Function) []any {
+	return []any{ssa.Order.Get(m, f), ssa.Dominance.Get(m, f), ssa.Loops.Get(m, f)}
+}
 
 func names(passes []pass.Pass[*ssa.Function]) []string {
 	out := make([]string, len(passes))
@@ -55,7 +78,7 @@ func TestO2(t *testing.T) {
 
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum1, sum2, second}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		pipeline := pass.NewPipeline[*ssa.Function]()
 		for _, p := range transform.O2() {
@@ -65,7 +88,7 @@ func TestO2(t *testing.T) {
 
 		require.NoError(t, err)
 		require.Same(t, fn, out)
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		got := ssa.Format(fn)
 		require.NotContains(t, got, "int.add")
@@ -125,7 +148,7 @@ func TestO3(t *testing.T) {
 
 		b.Term(exit, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{counter}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		pipeline := pass.NewPipeline[*ssa.Function]()
 		for _, p := range transform.O3() {
@@ -135,12 +158,31 @@ func TestO3(t *testing.T) {
 
 		require.NoError(t, err)
 		require.Same(t, fn, out)
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		got := ssa.Format(fn)
 		require.Equal(t, 1, strings.Count(got, "guard.shape"))
 		require.Equal(t, 2, strings.Count(got, "int.add"))
 		require.Equal(t, 1, strings.Count(blockChunk(got, 0), "int.add"))
+	})
+
+	t.Run("reports preserved only what a new manager computes", func(t *testing.T) {
+		files, err := filepath.Glob("../../benchmarks/fixtures/*.mvm")
+		require.NoError(t, err)
+		require.NotEmpty(t, files)
+		for _, file := range files {
+			source, err := os.Open(file)
+			require.NoError(t, err)
+			prog, err := program.Parse(source)
+			require.NoError(t, err)
+			require.NoError(t, source.Close())
+			pipeline := pass.NewPipeline[*ssa.Function]()
+			for _, p := range transform.O3() {
+				pipeline.Add(checked{p, t})
+			}
+			_, err = transform.NewSSAPass(pipeline, true).Run(pass.NewManager(), prog)
+			require.NoError(t, err, filepath.Base(file))
+		}
 	})
 }
 

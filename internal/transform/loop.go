@@ -3,6 +3,7 @@ package transform
 import (
 	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
+	"github.com/siyul-park/minivm/pass"
 )
 
 // nest is one function's natural loops with the definition index its loop
@@ -21,10 +22,10 @@ type site struct {
 	index int
 }
 
-func newNest(function *ssa.Function) *nest {
+func newNest(m *pass.Manager, function *ssa.Function) *nest {
 	n := &nest{function: function, sites: map[ssa.Value]site{}, params: map[ssa.Value]int{}}
-	n.dominance = graph.NewDominance(function)
-	n.loops = graph.Loops(function, n.dominance)
+	n.dominance = ssa.Dominance.Get(m, function)
+	n.loops = ssa.Loops.Get(m, function)
 	for b := 0; b < function.Len(); b++ {
 		for _, v := range function.Block(b).Params {
 			n.params[v] = b

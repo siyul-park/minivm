@@ -3,7 +3,6 @@ package transform
 import (
 	"slices"
 
-	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
 )
@@ -27,15 +26,15 @@ func NewLICMPass() *LICMPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *LICMPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
-	nest := newNest(function)
+func (p *LICMPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
+	nest := newNest(m, function)
 	dominance := nest.dominance
 	loops := nest.loops
 	if len(loops) == 0 {
 		return true, nil
 	}
 
-	blocks := graph.Order(function)
+	blocks := ssa.Order.Get(m, function)
 	calling := make([]bool, len(loops))
 	quiets := make([]bool, len(loops))
 	stored := make([]map[ssa.Slot]bool, len(loops))

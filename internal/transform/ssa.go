@@ -72,12 +72,10 @@ func (p *SSAPass) Run(_ *pass.Manager, prog *program.Program) (bool, error) {
 		}
 	}
 
-	manager := pass.NewManager()
-
 	var changes []change
 	root := prog.Module()
 	before := original{root.Code, root.Locals, root.Positions}
-	changed, err := p.roundtrip(manager, constants, 0, root)
+	changed, err := p.roundtrip(constants, 0, root)
 	if err != nil {
 		return false, err
 	}
@@ -93,7 +91,7 @@ func (p *SSAPass) Run(_ *pass.Manager, prog *program.Program) (bool, error) {
 		}
 		seen[function] = true
 		before := original{function.Code, function.Locals, function.Positions}
-		done, err := p.roundtrip(manager, constants, i+1, function)
+		done, err := p.roundtrip(constants, i+1, function)
 		if err != nil {
 			return false, err
 		}
@@ -156,7 +154,7 @@ func newPool(prog *program.Program) *pool {
 	return p
 }
 
-func (p *SSAPass) roundtrip(manager *pass.Manager, constants *pool, address int, function *types.Function) (bool, error) {
+func (p *SSAPass) roundtrip(constants *pool, address int, function *types.Function) (bool, error) {
 	if !expressible(function) {
 		return false, nil
 	}
@@ -167,20 +165,21 @@ func (p *SSAPass) roundtrip(manager *pass.Manager, constants *pool, address int,
 	if err != nil {
 		return false, err
 	}
+	manager := pass.NewManager()
+	prepare := pass.NewPipeline[*ssa.Function]()
 	if p.inline {
 		module := constants.module()
 		module.Objects = constants.callees
-		if _, err := (&InlinePass{module: module, trapless: true}).Run(manager, f); err != nil {
-			return false, err
-		}
+		prepare.Add(&InlinePass{module: module, trapless: true})
 	}
-	if _, err := NewStripPass().Run(manager, f); err != nil {
+	prepare.Add(NewStripPass())
+	if _, err := prepare.Run(manager, f); err != nil {
 		return false, err
 	}
 	if _, err := p.pipeline.Run(manager, f); err != nil {
 		return false, err
 	}
-	out, ok := emit(f, constants, address == 0, function)
+	out, ok := emit(manager, f, constants, address == 0, function)
 	if !ok || (len(out.locals) == 0 && slices.Equal(out.code, function.Code)) {
 		return false, nil
 	}

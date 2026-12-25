@@ -3,7 +3,6 @@ package transform
 import (
 	"slices"
 
-	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
 )
@@ -43,9 +42,9 @@ func NewSplitPass() *SplitPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *SplitPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
-	nest, read := newNest(function), readers(function)
-	blocks := graph.Order(function)
+func (p *SplitPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
+	nest, read := newNest(m, function), readers(function)
+	blocks := ssa.Order.Get(m, function)
 	heads, hits, taken := map[int]conjunction{}, map[int]conjunction{}, map[int]bool{}
 	for _, b := range blocks {
 		c, ok := splits(nest, read, b)

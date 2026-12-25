@@ -1,7 +1,6 @@
 package transform
 
 import (
-	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
 )
@@ -19,8 +18,8 @@ func NewSimplifyPass() *SimplifyPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *SimplifyPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
-	blocks := graph.Order(function)
+func (p *SimplifyPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
+	blocks := ssa.Order.Get(m, function)
 	incoming := map[int][]ssa.Edge{}
 	for _, b := range blocks {
 		for _, e := range function.Block(b).Terminator.Edges {

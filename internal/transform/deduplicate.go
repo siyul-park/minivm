@@ -1,12 +1,12 @@
 package transform
 
 import (
-	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
+	"github.com/siyul-park/minivm/pass"
 )
 
-func deduplicate(function *ssa.Function, key func(*ssa.Function, ssa.Operation) (string, bool)) (*ssa.Function, bool) {
-	children := graph.NewDominance(function).Children()
+func deduplicate(m *pass.Manager, function *ssa.Function, key func(*ssa.Function, ssa.Operation) (string, bool)) (*ssa.Function, bool) {
+	children := ssa.Dominance.Get(m, function).Children()
 
 	r := newRebuilder(function)
 	table := map[string][]ssa.Value{}

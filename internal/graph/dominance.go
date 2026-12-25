@@ -31,12 +31,11 @@ func Frontier(g Graph, d *Dominance) [][]int {
 	return frontier
 }
 
-// NewDominance computes the immediate dominator of every node reachable
-// from node 0 using the iterative algorithm of Cooper, Harvey, and Kennedy
+// NewDominance computes, from order, the graph's Order, the immediate dominator
+// of every node reachable from node 0 using the iterative algorithm of Cooper, Harvey, and Kennedy
 // (2001). A node unreachable from the entry keeps idom -1 and Dominates
 // treats it as dominating nothing, not even itself.
-func NewDominance(g Graph) *Dominance {
-	order := Order(g)
+func NewDominance(g Graph, order []int) *Dominance {
 	rpoNum := make([]int, g.Len())
 	for i := range rpoNum {
 		rpoNum[i] = -1

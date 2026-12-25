@@ -129,7 +129,7 @@ func (g *Graph) At(ip int) (int, bool) {
 // Headers returns the offset of every loop header: a block some back edge
 // targets, in the sense of graph.Loops.
 func (g *Graph) Headers() []int {
-	loops := graph.Loops(g, graph.NewDominance(g))
+	loops := graph.Loops(g, graph.NewDominance(g, graph.Order(g)))
 	out := make([]int, len(loops))
 	for i, loop := range loops {
 		out[i] = g.Blocks[loop.Header].Start

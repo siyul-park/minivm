@@ -2,7 +2,6 @@ package transform
 
 import (
 	"github.com/siyul-park/minivm/instr"
-	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
 	"github.com/siyul-park/minivm/types"
@@ -33,7 +32,7 @@ func NewInlinePass(module Module) *InlinePass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *InlinePass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
+func (p *InlinePass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
 	consts := constants(function)
 	bodies := map[int]*ssa.Function{}
 	callee := func(operation ssa.Operation) *ssa.Function {
@@ -83,7 +82,7 @@ func (p *InlinePass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) 
 	}
 
 	r := newRebuilder(function)
-	for _, block := range graph.Order(function) {
+	for _, block := range ssa.Order.Get(m, function) {
 		id := r.open(block)
 		b := function.Block(block)
 		for _, operation := range b.Operations {
@@ -109,7 +108,7 @@ func (p *InlinePass) body(ref int, target *types.Function) *ssa.Function {
 	if err != nil {
 		return nil
 	}
-	if _, err := NewPromotePass().Run(nil, body); err != nil {
+	if _, err := NewPromotePass().Run(pass.NewManager(), body); err != nil {
 		return nil
 	}
 	if !leaf(target, body) || p.trapless && traps(body) {

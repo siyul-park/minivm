@@ -5,8 +5,8 @@ import (
 	"slices"
 
 	"github.com/siyul-park/minivm/instr"
-	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
+	"github.com/siyul-park/minivm/pass"
 	"github.com/siyul-park/minivm/types"
 )
 
@@ -93,12 +93,12 @@ var spaceOps = [...]struct{ read, write instr.Opcode }{
 	ssa.SpaceUpval:  {instr.UPVAL_GET, instr.UPVAL_SET},
 }
 
-func emit(function *ssa.Function, constants *pool, module bool, source *types.Function) (emission, bool) {
+func emit(m *pass.Manager, function *ssa.Function, constants *pool, module bool, source *types.Function) (emission, bool) {
 	e := &emitter{function: function, constants: constants, module: module, declared: source.Declared(), captures: source.Captures}
 	if !e.collect() {
 		return emission{}, false
 	}
-	e.layout()
+	e.layout(m)
 	e.liveness()
 	for range len(e.uses) + 1 {
 		e.params()
@@ -917,13 +917,12 @@ func (e *emitter) preload(roots []int, id int) bool {
 // successor of the block just placed (see following), else the lowest block
 // not yet placed that does not return or complete, or, when only those
 // remain, the lowest.
-func (e *emitter) layout() {
+func (e *emitter) layout(m *pass.Manager) {
 	n := e.function.Len()
 	placed := make([]bool, n)
 	e.order, e.after = nil, make([]int, n)
-	dominance := graph.NewDominance(e.function)
 	e.bodies = map[int]map[int]bool{}
-	for _, loop := range graph.Loops(e.function, dominance) {
+	for _, loop := range ssa.Loops.Get(m, e.function) {
 		e.bodies[loop.Header] = loop.Body
 	}
 	for len(e.order) < n {

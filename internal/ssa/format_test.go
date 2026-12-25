@@ -4,6 +4,8 @@ import (
 	"math"
 	"testing"
 
+	"github.com/siyul-park/minivm/pass"
+
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/types"
 	"github.com/stretchr/testify/require"
@@ -49,7 +51,7 @@ func TestFormat(t *testing.T) {
 		b.Term(done, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{result}})
 
 		f := b.Build()
-		require.NoError(t, ssa.Verify(f))
+		require.NoError(t, ssa.Verify(pass.NewManager(), f))
 		require.Equal(t, "func sum\n"+
 			"blk0: ()\n"+
 			"\tv1:state = state {addr=1 base=0 ip=0 returns=1 stack=[]}\n"+
@@ -86,7 +88,7 @@ func TestFormat(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
 
 		f := b.Build()
-		require.NoError(t, ssa.Verify(f))
+		require.NoError(t, ssa.Verify(pass.NewManager(), f))
 		require.Equal(t, "func own\n"+
 			"blk0: ()\n"+
 			"\tv1:ref = load local[0]\n"+
@@ -107,7 +109,7 @@ func TestFormat(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
 
 		f := b.Build()
-		require.NoError(t, ssa.Verify(f))
+		require.NoError(t, ssa.Verify(pass.NewManager(), f))
 		require.Equal(t, "func promoted\n"+
 			"blk0: ()\n"+
 			"\tv1:i32 = const 7\n"+
@@ -136,7 +138,7 @@ func TestFormat(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{i1}})
 
 		f := b.Build()
-		require.NoError(t, ssa.Verify(f))
+		require.NoError(t, ssa.Verify(pass.NewManager(), f))
 		require.Equal(t, "func consts\n"+
 			"blk0: ()\n"+
 			"\tv1:i1 = const true\n"+
@@ -173,7 +175,7 @@ func TestFormat(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{checked}})
 
 		f := b.Build()
-		require.NoError(t, ssa.Verify(f))
+		require.NoError(t, ssa.Verify(pass.NewManager(), f))
 		require.Equal(t, "func f64shape\n"+
 			"blk0: ()\n"+
 			"\tv1:state = state {addr=1 base=0 ip=0 returns=1 stack=[]}\n"+
@@ -219,7 +221,7 @@ func TestFormat(t *testing.T) {
 		b.Term(end, ssa.Terminator{Term: ssa.TermComplete})
 
 		f := b.Build()
-		require.NoError(t, ssa.Verify(f))
+		require.NoError(t, ssa.Verify(pass.NewManager(), f))
 		require.Equal(t, "func forms\n"+
 			"blk0: ()\n"+
 			"\tv1:state = state {addr=2 base=4 ip=3 returns=0 stack=[]}\n"+
@@ -262,7 +264,7 @@ func TestFormat(t *testing.T) {
 		b.Term(done, ssa.Terminator{Term: ssa.TermReturn, State: state})
 
 		f := b.Build()
-		require.NoError(t, ssa.Verify(f))
+		require.NoError(t, ssa.Verify(pass.NewManager(), f))
 		require.Equal(t, "func switch\n"+
 			"blk0: ()\n"+
 			"\tv1:state = state {addr=2 base=0 ip=3 returns=0 stack=[]}\n"+

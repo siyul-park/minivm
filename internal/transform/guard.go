@@ -18,8 +18,8 @@ func NewGuardPass() *GuardPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *GuardPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
-	next, changed := deduplicate(function, guardKey)
+func (p *GuardPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
+	next, changed := deduplicate(m, function, guardKey)
 	if !changed {
 		return true, nil
 	}

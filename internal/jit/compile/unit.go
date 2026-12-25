@@ -48,7 +48,8 @@ func build(u Unit, m Machine, inline bool) (*jit.Code, error) {
 	if err != nil {
 		return nil, fmt.Errorf("compile: translate: %w", err)
 	}
-	if err := ssa.Verify(f); err != nil {
+	manager := pass.NewManager()
+	if err := ssa.Verify(manager, f); err != nil {
 		return nil, fmt.Errorf("compile: verify: %w", err)
 	}
 
@@ -60,14 +61,14 @@ func build(u Unit, m Machine, inline bool) (*jit.Code, error) {
 	for _, p := range stages {
 		pipeline.Add(p)
 	}
-	if _, err := pipeline.Run(pass.NewManager(), f); err != nil {
+	if _, err := pipeline.Run(manager, f); err != nil {
 		return nil, fmt.Errorf("compile: optimize: %w", err)
 	}
-	if err := ssa.Verify(f); err != nil {
+	if err := ssa.Verify(manager, f); err != nil {
 		return nil, fmt.Errorf("compile: verify: %w", err)
 	}
 
-	assembly, err := Lower(f, u, m)
+	assembly, err := Lower(manager, f, u, m)
 	if err != nil {
 		return nil, err
 	}

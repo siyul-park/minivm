@@ -119,12 +119,12 @@ func TestBCEPass_Run(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fn := tt.loop.build()
-			require.NoError(t, ssa.Verify(fn))
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 			_, err := transform.NewBCEPass(tt.refuted).Run(pass.NewManager(), fn)
 
 			require.NoError(t, err)
-			require.NoError(t, ssa.Verify(fn))
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 			out := ssa.Format(fn)
 			induction := fn.Block(headerBlock).Params[0]
 			require.Equal(t, tt.guards, strings.Count(out, "guard.bounds"), out)

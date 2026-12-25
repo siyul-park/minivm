@@ -493,9 +493,37 @@ func TestCompile(t *testing.T) {
 	})
 }
 
+func BenchmarkCompile(b *testing.B) {
+	testenv.MustHaveArch(b, "arm64")
+	caller, module := leafCall(b, instr.F64_ADD)
+	units := []struct {
+		name string
+		unit compile.Unit
+	}{
+		{name: "sum", unit: compile.Unit{Function: sum(b)}},
+		{name: "total", unit: compile.Unit{Function: total(b)}},
+		{name: "leaf call", unit: compile.Unit{Address: 1, Function: caller, Module: module}},
+	}
+	for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {
+		for _, tt := range units {
+			b.Run(tier.String()+" "+tt.name, func(b *testing.B) {
+				u := tt.unit
+				u.Tier = tier
+				m := arm64.New()
+				b.ReportAllocs()
+				for b.Loop() {
+					code, err := compile.Compile(u, m)
+					require.NoError(b, err)
+					require.NoError(b, code.Free())
+				}
+			})
+		}
+	}
+}
+
 // noop is a function of one RETURN and no parameters: valid enough for
 // translation and verification to succeed.
-func noop(t *testing.T) *types.Function {
+func noop(t testing.TB) *types.Function {
 	t.Helper()
 	b := instr.NewBuilder()
 	b.Emit(instr.RETURN)
@@ -505,7 +533,7 @@ func noop(t *testing.T) *types.Function {
 }
 
 // sum is sum(n) = 0 + 1 + ... + n-1 over one parameter and two locals.
-func sum(t *testing.T) *types.Function {
+func sum(t testing.TB) *types.Function {
 	t.Helper()
 	b := instr.NewBuilder()
 	loop, done := b.Label(), b.Label()
@@ -525,7 +553,7 @@ func sum(t *testing.T) *types.Function {
 }
 
 // total sums the first four elements of its i32 array parameter.
-func total(t *testing.T) *types.Function {
+func total(t testing.TB) *types.Function {
 	t.Helper()
 	b := instr.NewBuilder()
 	loop, done := b.Label(), b.Label()
@@ -623,7 +651,7 @@ func address[T any](t *testing.T, s []T) uintptr {
 
 // leafCall is a caller of one f64 parameter whose only work is a call of a
 // leaf computing op over two f64 values, and the module resolving the leaf.
-func leafCall(t *testing.T, op instr.Opcode) (*types.Function, transform.Module) {
+func leafCall(t testing.TB, op instr.Opcode) (*types.Function, transform.Module) {
 	t.Helper()
 	f64 := &types.FunctionType{Params: []types.Type{types.TypeF64()}, Returns: []types.Type{types.TypeF64()}}
 	b := instr.NewBuilder()

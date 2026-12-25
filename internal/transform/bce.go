@@ -39,14 +39,14 @@ func NewBCEPass(profiles Profiles) *BCEPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *BCEPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
-	bounded, guards := newNest(function).bounds(p.profiles)
+func (p *BCEPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
+	bounded, guards := newNest(m, function).bounds(p.profiles)
 	if len(bounded) == 0 {
 		return true, nil
 	}
 
 	r := newRebuilder(function)
-	for _, b := range graph.Order(function) {
+	for _, b := range ssa.Order.Get(m, function) {
 		id := r.open(b)
 		for i, operation := range function.Block(b).Operations {
 			operation = r.operation(operation)
