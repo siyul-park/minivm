@@ -328,7 +328,7 @@ Branch offsets are relative to instruction end. Function bodies `MUST` terminate
 
 ### Continuations
 
-A continuation is a one-shot suspended computation of type `cont[func(P*) -> R*]`. A control tag (`Program.Tags`, the `.tags` section; identity is the pointer) has a function type `func(tp*) -> tr*`: `tp*` are the values a `SUSPEND` of the tag carries out, `tr*` the values it receives when resumed.
+A continuation is a one-shot suspended computation of type `cont[func(P*) -> R*]`. A control tag (`Program.Tags`, the `.tags` section; identity is the pointer) has a function type `func(tp*) -> tr*`: `tp*` are the values a `SUSPEND` of the tag carries out, `tr*` the values it receives when resumed. A `tp` of `any` takes a value of every kind.
 
 | Instruction | Stack | Effect |
 |---|---|---|

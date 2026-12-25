@@ -629,7 +629,7 @@ func verify(val types.Value, typ types.Type) error {
 	if val == nil {
 		return fmt.Errorf("%w: source=<nil> target=%s", ErrTypeMismatch, typ)
 	}
-	if actual := val.Type(); actual == nil || !actual.Equals(typ) {
+	if actual := val.Type(); actual == nil || !typ.Cast(actual) {
 		return fmt.Errorf("%w: source=%T target=%s", ErrTypeMismatch, val, typ)
 	}
 	return nil

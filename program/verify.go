@@ -455,7 +455,9 @@ func (c *checker) flow(g *cfg.Graph) error {
 		}
 		if edges == nil {
 			// A join is checked with the state that reaches it first, before
-			// a later merge weakens it, so the order can decide the verdict.
+			// a later merge weakens it, so the order can decide the verdict:
+			// a refusal is always on a real path, but code whose callee the
+			// check cannot type may pass.
 			for _, s := range slices.Sorted(slices.Values(g.Blocks[i].Succs)) {
 				edges = append(edges, edge{to: g.Blocks[s].Start, st: st})
 			}
@@ -689,7 +691,8 @@ func (c *checker) suspend(st *stack, inst instr.Instruction, ip int, op instr.Op
 		return false, c.fail(ip, op, ErrStackUnderflow)
 	}
 	for i := len(tag.Params) - 1; i >= 0; i-- {
-		if !accepts(st.pop().kind, tag.Params[i].Kind()) {
+		// Every word is an any value, so a param of any takes a scalar too.
+		if got := st.pop().kind; !tag.Params[i].Equals(types.TypeAny()) && !accepts(got, tag.Params[i].Kind()) {
 			return false, c.fail(ip, op, ErrTypeMismatch)
 		}
 	}

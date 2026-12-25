@@ -682,6 +682,13 @@ func TestVerify(t *testing.T) {
 			wantErr: program.ErrTypeMismatch,
 		},
 		{
+			name: "continuations/suspend passes a scalar as any",
+			prog: assemble(func(b *program.Builder) {
+				tag := b.Tag(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeAny()}}})
+				b.Emit(instr.I64_CONST, 1).Emit(instr.SUSPEND, uint64(tag))
+			}),
+		},
+		{
 			name:    "continuations/suspend tag out of range",
 			prog:    program.New([]instr.Instruction{instr.MustNew(instr.SUSPEND, 0)}),
 			wantErr: program.ErrIndexOutOfRange,

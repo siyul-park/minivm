@@ -19355,6 +19355,38 @@ func TestInterpreter_Run(t *testing.T) {
 		require.Equal(t, first, live(vm))
 	})
 
+	t.Run("suspends a scalar under a tag of any and reads it back", func(t *testing.T) {
+		tag := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}}
+		tests := []struct {
+			name  string
+			typ   types.Type
+			value []instr.Instruction
+			want  types.Value
+		}{
+			{name: "inline i64", typ: types.TypeI64(), value: []instr.Instruction{instr.MustNew(instr.I64_CONST, 1)}, want: types.I64(1)},
+			{name: "wide i64", typ: types.TypeI64(), value: []instr.Instruction{instr.MustNew(instr.I64_CONST, 1<<60)}, want: types.I64(1 << 60)},
+			{name: "f64", typ: types.TypeF64(), value: []instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(1.5))}, want: types.F64(1.5)},
+			{name: "i1", typ: types.TypeI1(), value: []instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_EQZ)}, want: types.I1(true)},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				body := fnOf(t, &types.FunctionType{Returns: []types.Type{types.TypeAny()}}, nil, func(b *instr.Builder) {
+					for _, inst := range tt.value {
+						b.Emit(inst.Opcode(), inst.Operands()...)
+					}
+					b.Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
+				})
+				code := assemble(t, func(b *instr.Builder) {
+					yielded := b.Label()
+					b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, yielded).Emit(instr.UNREACHABLE)
+					b.Bind(yielded).Emit(instr.DROP).Emit(instr.REF_CAST, 0)
+				})
+				prog := program.New(code, program.WithTags(tag), program.WithTypes(tt.typ), program.WithConstants(body))
+				require.Equal(t, tt.want, both(t, prog))
+			})
+		}
+	})
+
 	t.Run("suspends across nested guest calls", func(t *testing.T) {
 		inner := fnOf(t, &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
 			b.Emit(instr.I32_CONST, 7).Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 40).Emit(instr.RETURN)
@@ -20789,6 +20821,29 @@ func TestInterpreter_Invoke(t *testing.T) {
 		require.NoError(t, err)
 		return n
 	}
+
+	t.Run("takes a struct that extends the parameter type", func(t *testing.T) {
+		field := types.NewStructField(types.TypeI32())
+		base, extending, other := types.NewStructType(field), types.NewStructType(field, field), types.NewStructType(types.NewStructField(types.TypeF32()))
+		first := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{base}, Returns: []types.Type{types.TypeI32()}}).Append(
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.STRUCT_GET), instr.MustNew(instr.RETURN)).MustBuild()
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		fn, err := i.Alloc(first)
+		require.NoError(t, err)
+		sub, err := i.Alloc(types.NewStruct(nil, extending, types.BoxI32(7), types.BoxI32(8)))
+		require.NoError(t, err)
+		unrelated, err := i.Alloc(types.NewStruct(nil, other, types.BoxF32(1)))
+		require.NoError(t, err)
+
+		results := make([]types.Boxed, 1)
+		_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxRef(sub)}, results)
+		require.NoError(t, err)
+		require.Equal(t, types.BoxI32(7), results[0])
+
+		_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxRef(unrelated)}, results)
+		require.ErrorIs(t, err, interp.ErrTypeMismatch)
+	})
 
 	t.Run("refuses results short of the returns and releases the params", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
