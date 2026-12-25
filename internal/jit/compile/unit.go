@@ -58,9 +58,7 @@ func build(u Unit, m Machine, inline bool) (*jit.Code, error) {
 		return nil, fmt.Errorf("%w: tier %d", ErrUnsupported, u.Tier)
 	}
 	pipeline := pass.NewPipeline[*ssa.Function]()
-	for _, p := range stages {
-		pipeline.Add(p)
-	}
+	pipeline.Add(stages...)
 	if _, err := pipeline.Run(manager, f); err != nil {
 		return nil, fmt.Errorf("compile: optimize: %w", err)
 	}

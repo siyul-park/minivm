@@ -33,9 +33,7 @@ func New(level Level) *Optimizer {
 		level:    level,
 	}
 
-	for _, p := range o.passes() {
-		o.pipeline.Add(p)
-	}
+	o.pipeline.Add(o.passes()...)
 
 	return o
 }
@@ -50,9 +48,9 @@ func (o *Optimizer) Level() Level {
 	return o.level
 }
 
-// Add appends a program-level pass.
-func (o *Optimizer) Add(p pass.Pass[*program.Program]) {
-	o.pipeline.Add(p)
+// Add appends program-level passes.
+func (o *Optimizer) Add(passes ...pass.Pass[*program.Program]) {
+	o.pipeline.Add(passes...)
 }
 
 func (o *Optimizer) passes() []pass.Pass[*program.Program] {
@@ -70,8 +68,6 @@ func (o *Optimizer) passes() []pass.Pass[*program.Program] {
 
 func compose(passes []pass.Pass[*ssa.Function], inline bool) []pass.Pass[*program.Program] {
 	pipeline := pass.NewPipeline[*ssa.Function]()
-	for _, p := range passes {
-		pipeline.Add(p)
-	}
+	pipeline.Add(passes...)
 	return []pass.Pass[*program.Program]{transform.NewSSAPass(pipeline, inline), transform.NewCompactPass()}
 }

@@ -81,9 +81,7 @@ func TestO2(t *testing.T) {
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		pipeline := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O2() {
-			pipeline.Add(p)
-		}
+		pipeline.Add(transform.O2()...)
 		out, err := pipeline.Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
@@ -151,9 +149,7 @@ func TestO3(t *testing.T) {
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		pipeline := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			pipeline.Add(p)
-		}
+		pipeline.Add(transform.O3()...)
 		out, err := pipeline.Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)

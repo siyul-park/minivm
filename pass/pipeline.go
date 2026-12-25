@@ -11,9 +11,9 @@ func NewPipeline[U any]() *Pipeline[U] {
 	return &Pipeline[U]{}
 }
 
-// Add appends a transform to the pipeline.
-func (p *Pipeline[U]) Add(pass Pass[U]) {
-	p.passes = append(p.passes, pass)
+// Add appends transforms to the pipeline.
+func (p *Pipeline[U]) Add(passes ...Pass[U]) {
+	p.passes = append(p.passes, passes...)
 }
 
 // Run executes each transform in order and returns the transformed unit.

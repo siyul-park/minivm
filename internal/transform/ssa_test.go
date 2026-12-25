@@ -227,9 +227,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("a local load whose slot no store reaches before a use is not homed", func(t *testing.T) {
 		o3 := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			o3.Add(p)
-		}
+		o3.Add(transform.O3()...)
 		build := func(emit func(b *program.Builder)) *program.Program {
 			b := program.NewBuilder()
 			emit(b)
@@ -351,9 +349,7 @@ func TestSSAPass_Run(t *testing.T) {
 			want, wantErr := executionResult(t, prog)
 
 			o3 := pass.NewPipeline[*ssa.Function]()
-			for _, p := range transform.O3() {
-				o3.Add(p)
-			}
+			o3.Add(transform.O3()...)
 			for _, pipeline := range []*pass.Pipeline[*ssa.Function]{pipeline(), o3} {
 				got := duplicateConstants(prog)
 				preserved, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
@@ -801,9 +797,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("keeps the value a checked operation leaves beneath its overflow branch on the stack", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O2() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O2()...)
 		for _, tc := range []struct {
 			name     string
 			start    int64
@@ -851,9 +845,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("homes the value a checked operation leaves beneath a branch to a shared overflow path", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O2() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O2()...)
 		for _, start := range []int64{1, math.MaxInt64 - 10, math.MaxInt64 - 4, math.MaxInt64 - 9} {
 			i64 := types.TypeI64()
 			fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{i64, i64}, Returns: []types.Type{i64}})
@@ -884,9 +876,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("keeps the reference a map lookup leaves beneath its branch on the stack", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O2() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O2()...)
 		typ := types.NewMapType(types.TypeI32(), types.TypeString())
 		fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{typ, types.TypeI32()}, Returns: []types.Type{types.TypeString()}})
 		found := fn.Label()
@@ -944,9 +934,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("rematerializes constants and unstored loads and falls through a branch", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O3()...)
 		run := func(prog *program.Program, opts ...interp.Option) types.Value {
 			vm := interp.MustNew(prog, opts...)
 			defer vm.Close()
@@ -1036,9 +1024,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("keeps a load homed when a store reaches it before a later use", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O3()...)
 		params := &types.FunctionType{
 			Params:  []types.Type{types.TypeI32(), types.TypeI32()},
 			Returns: []types.Type{types.TypeI32()}}
@@ -1230,9 +1216,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("homes loop-carried values in the locals the loop already had", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O3()...)
 		run := func(prog *program.Program) []types.Value {
 			threaded, message := executionResult(t, prog, interp.WithThreshold(-1), interp.WithFuel(1<<24))
 			require.Empty(t, message)
@@ -1372,9 +1356,7 @@ func TestSSAPass_Run(t *testing.T) {
 		// 332ms for this function. Coverage instrumentation slows it past any bound.
 		const locals, inner = 100, 12
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O3()...)
 		fn := types.NewFunctionBuilder(&types.FunctionType{
 			Params:  []types.Type{types.TypeI32()},
 			Returns: []types.Type{types.TypeI32()}})
@@ -1426,9 +1408,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("types a homed reference by what its definitions guarantee", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O3()...)
 		arrayType := types.NewArrayType(types.TypeI32())
 		run := func(prog *program.Program) []types.Value {
 			threaded, message := executionResult(t, prog, interp.WithThreshold(-1), interp.WithFuel(1<<24))
@@ -1630,9 +1610,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("duplicates a value its uses consume in turn instead of homing it", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O3()...)
 		arrayType := types.NewArrayType(types.TypeI32())
 		// outcome runs prog and returns what it leaves with the live reference total.
 		outcome := func(prog *program.Program, opts ...interp.Option) ([]types.Value, int) {
@@ -1922,9 +1900,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("emits only code that verifies", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O3()...)
 		bytes := types.NewArrayType(types.TypeI8())
 		// The slice is checked by kind alone, so the original verifies whatever the array's type.
 		build := func(array types.Type) *program.Program {
@@ -2162,9 +2138,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 			got := duplicateConstants(prog)
 			passes := pass.NewPipeline[*ssa.Function]()
-			for _, p := range transform.O3() {
-				passes.Add(p)
-			}
+			passes.Add(transform.O3()...)
 			_, err := transform.NewSSAPass(passes, false).Run(pass.NewManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
@@ -2218,9 +2192,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 			got := duplicateConstants(prog)
 			passes := pass.NewPipeline[*ssa.Function]()
-			for _, p := range transform.O3() {
-				passes.Add(p)
-			}
+			passes.Add(transform.O3()...)
 			_, err := transform.NewSSAPass(passes, false).Run(pass.NewManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
@@ -2290,9 +2262,7 @@ func TestSSAPass_Run(t *testing.T) {
 	} {
 		t.Run("emits a type test branch in a loop whose tested values are local loads, "+tt.name, func(t *testing.T) {
 			o3 := pass.NewPipeline[*ssa.Function]()
-			for _, p := range transform.O3() {
-				o3.Add(p)
-			}
+			o3.Add(transform.O3()...)
 			anyType, i64 := types.TypeAny(), types.TypeI64()
 			fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{i64}}).Locals(anyType, types.TypeI32(), anyType)
 			head, done, slowA, slowB, over, fail := fn.Label(), fn.Label(), fn.Label(), fn.Label(), fn.Label(), fn.Label()
@@ -2511,9 +2481,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("keeps the sources of a callee inlined into its caller", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O3()...)
 		leaf := types.NewFunctionBuilder(&types.FunctionType{
 			Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
@@ -2538,9 +2506,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("gives an inlined callee without positions the source of the call", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O3()...)
 		leaf := types.NewFunctionBuilder(&types.FunctionType{
 			Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
@@ -2645,9 +2611,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("round-trips a function held at two constant slots once", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O3()...)
 		fn := types.NewFunctionBuilder(&types.FunctionType{
 			Params:  []types.Type{types.TypeAny(), types.TypeI32()},
 			Returns: []types.Type{types.TypeI32(), types.TypeI32()}}).Append(
@@ -2682,9 +2646,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("drops the constants a declined function added", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O3()...)
 		fn := types.NewFunctionBuilder(&types.FunctionType{
 			Params:  []types.Type{types.TypeAny(), types.TypeI32()},
 			Returns: []types.Type{types.TypeI32(), types.TypeI1()}}).Append(
@@ -2801,9 +2763,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 		got := duplicateConstants(prog)
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O3()...)
 		_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
@@ -2818,9 +2778,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("inlines a pure scalar leaf only when asked, and keeps a trapping one", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O3()...)
 		pair := func(divisor instr.Instruction) *program.Program {
 			leaf := types.NewFunctionBuilder(&types.FunctionType{
 				Params: []types.Type{types.TypeI32(), types.TypeI32()}, Returns: []types.Type{types.TypeF64()}}).Append(
@@ -2925,9 +2883,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("lays out a loop so its hot path takes no unconditional branch but the back edge", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O3()...)
 		f64 := types.TypeF64()
 		fn := types.NewFunctionBuilder(&types.FunctionType{
 			Params:  []types.Type{f64, f64, types.TypeI32()},
@@ -2985,9 +2941,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("stores a loop value as soon as it is computed unless a later reader needs its local", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O3()...)
 		i32 := types.TypeI32()
 		const counter, first, second = 1, 2, 3
 		build := func(update ...instr.Instruction) *types.Function {
@@ -3071,9 +3025,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("rewrites a function that walks a map and keeps its walker steps", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O3()...)
 		i32 := types.TypeI32()
 		mapType := types.NewMapType(i32, i32)
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{i32}}}
@@ -3130,9 +3082,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("rewrites a function that walks a map twice in disjoint loops", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O3()...)
 		i32 := types.TypeI32()
 		mapType := types.NewMapType(i32, i32)
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{i32}}}
@@ -3185,9 +3135,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("rewrites a function with a trap arm and ends the arm at its trap", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O3()...)
 		i32 := types.TypeI32()
 		for _, trap := range []instr.Opcode{instr.THROW, instr.UNREACHABLE} {
 			// guard returns its param times 2*3, or traps on a negative one
@@ -3238,9 +3186,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("declines a function with a continuation operation other than a walker step", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O3()...)
 		i32 := types.TypeI32()
 		unit := types.NewContinuationType(&types.FunctionType{})
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{i32}}}

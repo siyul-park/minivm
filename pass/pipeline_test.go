@@ -15,14 +15,20 @@ func TestNewPipeline(t *testing.T) {
 
 func TestPipeline_Add(t *testing.T) {
 	var log []string
+	add := func(name string) pass.Pass[*program.Program] {
+		return runner[*program.Program, bool](func(*pass.Manager, *program.Program) (bool, error) {
+			log = append(log, name)
+			return true, nil
+		})
+	}
 	pipeline := pass.NewPipeline[*program.Program]()
-	pipeline.Add(runner[*program.Program, bool](func(*pass.Manager, *program.Program) (bool, error) {
-		log = append(log, "added")
-		return true, nil
-	}))
+	pipeline.Add(add("a"), add("b"))
+	pipeline.Add(add("c"))
+
 	_, err := pipeline.Run(pass.NewManager(), program.New(nil))
+
 	require.NoError(t, err)
-	require.Equal(t, []string{"added"}, log)
+	require.Equal(t, []string{"a", "b", "c"}, log)
 }
 
 func TestPipeline_Run(t *testing.T) {
