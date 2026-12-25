@@ -5,8 +5,8 @@ import (
 	"errors"
 	"math"
 	"reflect"
-	"slices"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,11 +50,29 @@ type run struct {
 // scalar cell but a wide i64's and a host call keeps native code out.
 type heapCell struct{ types.Value }
 
+// ending is what a finished run left: its value as plain data and the heap's
+// ref counts.
+type ending struct {
+	value  any
+	counts []int
+}
+
+// exceeded is how far one input of a map case passes its exit bounds.
+type exceeded struct{ Bridges, Deopts float64 }
+
+// nativeProg is one input of a case that runs many: its name and its program.
+type nativeProg struct {
+	name string
+	prog *program.Program
+}
+
 // pollDeadline bounds poll. It is a hang guard, not a performance budget: a
 // condition holds in milliseconds, but -race plus atomic coverage on a loaded
 // CI runner slows native warmup by an order of magnitude over the 5s a plain
-// run needs.
-const pollDeadline = 60 * time.Second
+// run needs, and the parallel cases of TestWithThreshold share the runner's
+// cores, so an automatic-policy case waits out 2^21 dormant events under that
+// load.
+const pollDeadline = 180 * time.Second
 
 // castLoops is the iterations of a cast program's loop.
 const castLoops = 1000
@@ -71,7 +89,7 @@ var (
 )
 
 // castCells are the heap cells host runs seed into local 0 of a castProgram.
-var castCells = map[*program.Program]types.Value{}
+var castCells sync.Map
 
 // castValues are the operands cast programs test and cast: each with the index
 // in castScalars of the type a ref.cast of it yields, or -1 for none.
@@ -1212,37 +1230,68 @@ func fib(t *testing.T, n int) *program.Program {
 	return program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(fib))
 }
 
-// requireNative runs prog threaded for the want result, then under the
-// optimizing tier until a Run enters native code and never bridges or deopts. It requires
-// the native result and the heap's ref counts to equal threaded's.
+// requireNative requires nativeEndings' native ending to equal threaded's.
 func requireNative(t *testing.T, prog *program.Program) {
+	t.Helper()
+	want, got := nativeEndings(t, prog)
+	require.Equal(t, want, got)
+}
+
+// over is exits' bridges past limit and its deopts.
+func over(exits map[string]float64, limit int) exceeded {
+	return exceeded{max(exits["bridge"]-float64(limit), 0), exits["deopt"]}
+}
+
+// requireNatives is requireNative for each of progs, compared in one
+// assertion so a mismatch names its input.
+func requireNatives(t *testing.T, progs []nativeProg) {
+	t.Helper()
+	type outcome struct {
+		Name   string
+		Ending ending
+	}
+	var want, got []outcome
+	for _, p := range progs {
+		w, g := nativeEndings(t, p.prog)
+		want, got = append(want, outcome{p.name, w}), append(got, outcome{p.name, g})
+	}
+	require.Equal(t, want, got)
+}
+
+// nativeEndings runs prog threaded, then under the optimizing tier until a Run
+// enters native code and never bridges or deopts, and returns threaded's ending
+// and that Run's.
+func nativeEndings(t *testing.T, prog *program.Program) (want, got ending) {
 	t.Helper()
 
 	threaded := interp.MustNew(prog, interp.WithThreshold(-1))
 	defer threaded.Close()
-	seedCell(t, threaded, prog)
+	require.NoError(t, seedCell(threaded, prog))
 	require.NoError(t, threaded.Run(context.Background()))
-	want, err := threaded.Pop()
+	value, err := threaded.Pop()
 	require.NoError(t, err)
-	wantCounts := make([]int, threaded.HeapLen()-1)
-	for i := range wantCounts {
-		wantCounts[i], _ = threaded.RefCount(i + 1)
+	want = ending{plain(value), make([]int, threaded.HeapLen()-1)}
+	for i := range want.counts {
+		want.counts[i], _ = threaded.RefCount(i + 1)
 	}
 
 	profiler := prof.New()
 	vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 	defer vm.Close()
-	var got types.Value
-	var counts []int
 	var priorBridges, priorDeopts, priorEntries, bridges, deopts, entries float64
 	poll(t, func() bool {
-		seedCell(t, vm, prog)
-		require.NoError(t, vm.Run(context.Background()))
-		got, err = vm.Pop()
-		require.NoError(t, err)
-		counts = make([]int, vm.HeapLen()-1)
-		for i := range counts {
-			counts[i], _ = vm.RefCount(i + 1)
+		if err = seedCell(vm, prog); err != nil {
+			return true
+		}
+		if err = vm.Run(context.Background()); err != nil {
+			return true
+		}
+		if value, err = vm.Pop(); err != nil {
+			return true
+		}
+		got = ending{plain(value), make([]int, vm.HeapLen()-1)}
+		for i := range got.counts {
+			got.counts[i], _ = vm.RefCount(i + 1)
 		}
 		vm.Reset()
 		vm.Flush()
@@ -1254,8 +1303,8 @@ func requireNative(t *testing.T, prog *program.Program) {
 		entries, priorEntries = total-priorEntries, total
 		return entries > 0 && bridges == 0 && deopts == 0
 	})
-	require.Equal(t, want, got)
-	require.Equal(t, wantCounts, counts)
+	require.NoError(t, err)
+	return want, got
 }
 
 // requireFallsBack compares f(0, arg) against threaded and requires it to
@@ -1309,13 +1358,19 @@ func requireFallback(t *testing.T, prog *program.Program) {
 	profiler := prof.New()
 	vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 	defer vm.Close()
+	var got types.Value
+	var err error
 	poll(t, func() bool {
-		require.Equal(t, want, cycle(t, vm))
-		return nativeEntries(profiler) > 0 && exitsOf(profiler)["deopt"] > 0
+		got, err = cycle(vm)
+		return err != nil || !sameValue(want, got) || nativeEntries(profiler) > 0 && exitsOf(profiler)["deopt"] > 0
 	})
+	require.NoError(t, err)
+	requireEqualValue(t, want, got)
 	entries, deopts := nativeEntries(profiler), exitsOf(profiler)["deopt"]
 	for range runs {
-		require.Equal(t, want, cycle(t, vm))
+		got, err = cycle(vm)
+		require.NoError(t, err)
+		requireEqualValue(t, want, got)
 	}
 	require.GreaterOrEqual(t, nativeEntries(profiler)-entries, float64(runs), "every run still enters native code")
 	require.GreaterOrEqual(t, exitsOf(profiler)["deopt"]-deopts, float64(runs), "every run still falls back")
@@ -1531,7 +1586,7 @@ func castProgram(t *testing.T, load func(b *instr.Builder), value types.Value, b
 	}
 	prog := program.New(code, opts...)
 	if isCell {
-		castCells[prog] = cell.Value
+		castCells.Store(prog, cell.Value)
 	}
 	return prog
 }
@@ -1575,53 +1630,68 @@ func compareOptimized(t *testing.T, prog *program.Program, live bool) (map[strin
 	})
 }
 
-// compareRuns runs prog threaded once and natively at threshold 1 until done
-// holds for a run, requiring the threaded value and counts from every run. It
+// compareRuns requires compareEndings' native ending to equal threaded's, and
 // returns the exits of the last run and the deopts of all runs.
 func compareRuns(t *testing.T, prog *program.Program, live bool, done func(run) bool) (map[string]float64, float64) {
 	t.Helper()
+	want, got, exits, deopts := compareEndings(t, prog, live, done)
+	require.Equal(t, want, got)
+	return exits, deopts
+}
 
-	release := func(vm *interp.Interpreter) {
-		for j := range prog.Locals {
-			require.NoError(t, vm.SetLocal(j, types.BoxI64(0)))
-		}
-	}
+// compareEndings runs prog threaded once and natively at threshold 1 until done
+// holds for a run, and returns threaded's ending, the last native run's, the
+// exits of the last run and the deopts of all runs.
+func compareEndings(t *testing.T, prog *program.Program, live bool, done func(run) bool) (want, got ending, exits map[string]float64, deopts float64) {
+	t.Helper()
 
 	threaded := interp.MustNew(prog, interp.WithThreshold(-1))
 	defer threaded.Close()
-	seedCell(t, threaded, prog)
+	require.NoError(t, seedCell(threaded, prog))
 	require.NoError(t, threaded.Run(context.Background()))
-	want, err := threaded.Pop()
+	value, err := threaded.Pop()
 	require.NoError(t, err)
-	release(threaded)
-	_, wantCounts := heapOf(threaded)
-	if live {
-		wantCounts = alive(wantCounts)
+	release := func(vm *interp.Interpreter) error {
+		for j := range prog.Locals {
+			if err := vm.SetLocal(j, types.BoxI64(0)); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
+	require.NoError(t, release(threaded))
+	_, counts := heapOf(threaded)
+	if live {
+		counts = alive(counts)
+	}
+	want = ending{plain(value), counts}
 
 	profiler := prof.New()
 	vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 	defer vm.Close()
 	var last run
-	var deopts float64
 	prior, priorEntries, priorOptimized := map[string]float64{}, 0.0, 0.0
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("the last native run: %+v", last)
-		}
-	})
 	poll(t, func() bool {
-		seedCell(t, vm, prog)
-		require.NoError(t, vm.Run(context.Background()))
-		got, err := vm.Pop()
-		require.NoError(t, err)
-		release(vm)
-		_, counts := heapOf(vm)
-		requireEqualValue(t, want, got)
+		if err = seedCell(vm, prog); err != nil {
+			return true
+		}
+		if err = vm.Run(context.Background()); err != nil {
+			return true
+		}
+		if value, err = vm.Pop(); err != nil {
+			return true
+		}
+		if err = release(vm); err != nil {
+			return true
+		}
+		_, counts = heapOf(vm)
 		if live {
 			counts = alive(counts)
 		}
-		require.Equal(t, wantCounts, counts)
+		got = ending{plain(value), counts}
+		if !reflect.DeepEqual(want, got) {
+			return true
+		}
 		vm.Reset()
 		vm.Flush()
 		total := exitsOf(profiler)
@@ -1637,20 +1707,22 @@ func compareRuns(t *testing.T, prog *program.Program, live bool, done func(run) 
 		last.compiled, _ = profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "ok"})
 		return done(last)
 	})
-	return last.exits, deopts
+	require.NoError(t, err)
+	return want, got, last.exits, deopts
 }
 
 // seedCell allocates the heap cell prog's operand is, when it is one, into
 // local 0 of vm before a run.
-func seedCell(t *testing.T, vm *interp.Interpreter, prog *program.Program) {
-	t.Helper()
-	cell, ok := castCells[prog]
+func seedCell(vm *interp.Interpreter, prog *program.Program) error {
+	cell, ok := castCells.Load(prog)
 	if !ok {
-		return
+		return nil
 	}
-	addr, err := vm.Alloc(cell)
-	require.NoError(t, err)
-	require.NoError(t, vm.SetLocal(0, types.BoxRef(addr)))
+	addr, err := vm.Alloc(cell.(types.Value))
+	if err != nil {
+		return err
+	}
+	return vm.SetLocal(0, types.BoxRef(addr))
 }
 
 // optimizedEntries is the number of native entries at the optimized tier.
@@ -1659,11 +1731,14 @@ func optimizedEntries(profiler *prof.Profiler) float64 {
 	return optimized
 }
 
-// alive is the sorted counts of the objects counts holds that are alive.
+// alive is counts without its trailing freed slots, so objects keep their
+// slots but a heap that grew freed slots compares equal.
 func alive(counts []int) []int {
-	out := slices.DeleteFunc(slices.Clone(counts), func(count int) bool { return count <= 0 })
-	slices.Sort(out)
-	return out
+	end := len(counts)
+	for end > 0 && counts[end-1] <= 0 {
+		end--
+	}
+	return counts[:end]
 }
 
 // streak polls cond until it holds k times in a row, so a background
@@ -1682,6 +1757,40 @@ func streak(t *testing.T, k int, cond func() bool) {
 	})
 }
 
+// requireEqualValue requires got to equal want, a container as plain data.
+func requireEqualValue(t *testing.T, want, got types.Value, msgAndArgs ...any) {
+	t.Helper()
+	require.Equal(t, plain(want), plain(got), msgAndArgs...)
+}
+
+// sameValue is requireEqualValue's comparison as a predicate, for a poll
+// condition that must not assert.
+func sameValue(want, got types.Value) bool {
+	return reflect.DeepEqual(plain(want), plain(got))
+}
+
+// plain is v as comparable data: the interpreter binds the containers it
+// builds to its heap, so an array or struct is its type and words.
+func plain(v types.Value) any {
+	switch v := v.(type) {
+	case *types.Array:
+		return struct {
+			Typ   types.Type
+			Words []types.Boxed
+		}{v.Typ, words(v)}
+	case *types.Struct:
+		fields := make([]uint64, len(v.Typ.Fields))
+		for i := range fields {
+			fields[i] = v.Raw(i)
+		}
+		return struct {
+			Typ    types.Type
+			Fields []uint64
+		}{v.Typ, fields}
+	}
+	return v
+}
+
 // poll runs cond on the calling goroutine until it holds, so nothing cond
 // touches outlives the case's deferred teardown. It fails the test after
 // pollDeadline.
@@ -1692,7 +1801,7 @@ func poll(t *testing.T, cond func() bool) {
 		if time.Now().After(deadline) {
 			require.FailNow(t, "condition never satisfied")
 		}
-		time.Sleep(time.Millisecond)
+		time.Sleep(time.Millisecond) //nolint:forbidigo // poll's back-off between observations
 	}
 }
 
@@ -1816,14 +1925,13 @@ func fold(b *instr.Builder, kind int, scratch uint64) {
 
 // cycle runs vm once, pops its result, and resets and flushes it for the next
 // run.
-func cycle(t *testing.T, vm *interp.Interpreter) types.Value {
-	t.Helper()
-	require.NoError(t, vm.Run(context.Background()))
-	result, err := vm.Pop()
-	require.NoError(t, err)
-	vm.Reset()
-	vm.Flush()
-	return result
+func cycle(vm *interp.Interpreter) (types.Value, error) {
+	defer vm.Flush()
+	defer vm.Reset()
+	if err := vm.Run(context.Background()); err != nil {
+		return nil, err
+	}
+	return vm.Pop()
 }
 
 // compiles is the number of units compiled at either tier.
