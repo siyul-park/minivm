@@ -12,7 +12,7 @@ pipeline   ordered transforms + invalidation
 
 An analysis is a `pass.Analysis` variable, and `pass.Manager` caches its results per unit; `pass.Pipeline` owns transform order/invalidation. Analyses `MUST NOT` mutate IR. A transform returns `true` only when all cached analyses remain valid; errors `MUST` invalidate them because an in-place transform may have partially mutated IR.
 
-`internal/ssa` declares the analyses of a function: `Order`, `Dominance` and `Loops`. One manager serves one unit while it is worked on. A pass reads its analyses, builds a new function, assigns it once as its last act, and returns `false`.
+`internal/ssa` declares the analyses of a function: `Order`, `Dominance`, `Loops`, `Definitions` and `Incoming`. One manager serves one unit while it is worked on. A pass reads its analyses, builds a new function, assigns it once as its last act, and returns `false`.
 
 ## Standard pipelines
 

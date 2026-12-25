@@ -181,11 +181,11 @@ func splits(nest *nest, read map[ssa.Value]int, b int) (conjunction, bool) {
 // owned returns the operation of block b that defines v, with its index, when
 // nothing but one read uses v.
 func owned(nest *nest, read map[ssa.Value]int, b int, v ssa.Value) (int, ssa.Operation, bool) {
-	at, ok := nest.sites[v]
-	if !ok || at.block != b || read[v] != 1 {
+	at := nest.definitions[v]
+	if at.Block != b || at.Index < 0 || read[v] != 1 {
 		return 0, ssa.Operation{}, false
 	}
-	return at.index, nest.function.Block(b).Operations[at.index], true
+	return at.Index, nest.function.Block(b).Operations[at.Index], true
 }
 
 // cast returns the index in ops of the cast of the value test checks to the

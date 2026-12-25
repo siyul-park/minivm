@@ -62,13 +62,11 @@ func (p *LICMPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
 		return s.block
 	}
 	location := func(v ssa.Value) (int, bool) {
-		if b, ok := nest.params[v]; ok {
-			return b, true
+		at := nest.definitions[v]
+		if at.Index < 0 {
+			return at.Block, at.Block >= 0
 		}
-		if s, ok := nest.sites[v]; ok {
-			return current(s), true
-		}
-		return 0, false
+		return current(site{at.Block, at.Index}), true
 	}
 	outside := func(v ssa.Value, body map[int]bool) bool {
 		loc, ok := location(v)
@@ -105,12 +103,12 @@ func (p *LICMPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
 					}) {
 						continue
 					}
-					entry, ok := inlet(function, nest.sites, loop.Header, preheader, invariant)
+					entry, ok := inlet(function, nest.definitions, loop.Header, preheader, invariant)
 					if !ok {
 						continue
 					}
 					frames[k], entries[s] = entry, k
-				case sliceable(function, nest.sites, operation):
+				case sliceable(function, nest.definitions, operation):
 					if quiets[k] && invariant(operation.Args[0]) {
 						sliced[s] = k
 						changed = true
@@ -205,17 +203,17 @@ func quiet(function *ssa.Function, operation ssa.Operation) bool {
 // sliceable reports whether operation is an array op whose container is a
 // guard admitting an array: it reads the container only through the array's
 // element pointer and length.
-func sliceable(function *ssa.Function, sites map[ssa.Value]site, operation ssa.Operation) bool {
+func sliceable(function *ssa.Function, definitions []ssa.Definition, operation ssa.Operation) bool {
 	switch operation.Op {
 	case ssa.OpArrayGet, ssa.OpArraySet, ssa.OpArrayLen:
 	default:
 		return false
 	}
-	s, ok := sites[operation.Args[0]]
-	if !ok {
+	s := definitions[operation.Args[0]]
+	if s.Index < 0 {
 		return false
 	}
-	guard := function.Block(s.block).Operations[s.index]
+	guard := function.Block(s.Block).Operations[s.Index]
 	return guard.Op == ssa.OpGuardShape && guard.Shape.Form == ssa.FormArray
 }
 

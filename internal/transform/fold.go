@@ -333,7 +333,7 @@ func exactness(m *pass.Manager, function *ssa.Function) map[ssa.Value]bool {
 		}
 	}
 	var params []site
-	incoming := map[int][]ssa.Edge{}
+	incoming := ssa.Incoming.Get(m, function)
 	for id := 0; id < function.Len(); id++ {
 		b := function.Block(id)
 		if id != 0 {
@@ -343,9 +343,6 @@ func exactness(m *pass.Manager, function *ssa.Function) map[ssa.Value]bool {
 					exact[param] = true
 				}
 			}
-		}
-		for _, edge := range b.Terminator.Edges {
-			incoming[edge.Block] = append(incoming[edge.Block], edge)
 		}
 	}
 	// Decided in reverse postorder, a bitwise operation reads the exactness of

@@ -33,7 +33,7 @@ func (c checked) Run(m *pass.Manager, f *ssa.Function) (bool, error) {
 }
 
 func results(m *pass.Manager, f *ssa.Function) []any {
-	return []any{ssa.Order.Get(m, f), ssa.Dominance.Get(m, f), ssa.Loops.Get(m, f)}
+	return []any{ssa.Order.Get(m, f), ssa.Dominance.Get(m, f), ssa.Loops.Get(m, f), ssa.Definitions.Get(m, f), ssa.Incoming.Get(m, f)}
 }
 
 func names(passes []pass.Pass[*ssa.Function]) []string {

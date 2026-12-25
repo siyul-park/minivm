@@ -35,7 +35,7 @@ type chains struct {
 	states   map[ssa.Value]ssa.Operation
 	calls    map[ssa.Value]ssa.Operation
 	params   map[ssa.Value]site
-	incoming map[int][]ssa.Edge
+	incoming [][]ssa.Edge
 	forked   map[ssa.Value]bool
 }
 
@@ -78,7 +78,7 @@ func (p *PromotePass) Run(m *pass.Manager, function *ssa.Function) (bool, error)
 		states:   map[ssa.Value]ssa.Operation{},
 		calls:    map[ssa.Value]ssa.Operation{},
 		params:   map[ssa.Value]site{},
-		incoming: map[int][]ssa.Edge{},
+		incoming: ssa.Incoming.Get(m, function),
 		forked:   map[ssa.Value]bool{},
 	}
 	for b := range function.Len() {
@@ -108,7 +108,6 @@ func (p *PromotePass) Run(m *pass.Manager, function *ssa.Function) (bool, error)
 			chain.uses[arg]++
 		}
 		for _, edge := range block.Terminator.Edges {
-			chain.incoming[edge.Block] = append(chain.incoming[edge.Block], edge)
 			for _, arg := range edge.Args {
 				chain.uses[arg]++
 				chain.forked[arg] = chain.forked[arg] || len(block.Terminator.Edges) > 1
