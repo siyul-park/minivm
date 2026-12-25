@@ -439,6 +439,12 @@ func TestREPL_Run(t *testing.T) {
 			excludes: []string{"error:"},
 			wantFile: map[string]string{"out.mvm": withGlobals}},
 		{
+			name:     "show prints a program without code",
+			input:    ".load $DIR/globals.mvm\n.show\n.quit\n",
+			files:    map[string]string{"globals.mvm": program.New(nil, program.WithGlobals(types.TypeI32())).String()},
+			contains: []string{".globals"},
+			excludes: []string{"(empty)"}},
+		{
 			name:     "save reports a failed close",
 			input:    "i32.const 1\n.save $DIR/prog.mvm\n.quit\n",
 			closeErr: errors.New("disk full"),

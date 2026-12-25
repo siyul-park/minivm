@@ -55,7 +55,7 @@ Commands:
   .show               show disassembly of accumulated program
   .profile            profile accumulated program
   .load <file>        replace REPL state with the program parsed from <file>
-  .save <file>        write the current program (code, constants, types) to <file>
+  .save <file>        write the whole current program to <file>
   .reset              clear all accumulated instructions, stack, constants, types, and breakpoints
 
 Debug commands:
@@ -310,11 +310,12 @@ func (r *REPL) save(path string) error {
 }
 
 func (r *REPL) show() {
-	if len(r.prog.Code) == 0 && len(r.prog.Constants) == 0 && len(r.prog.Types) == 0 {
+	text := r.prog.String()
+	if text == (&program.Program{}).String() {
 		fmt.Fprintln(r.out, "(empty)")
 		return
 	}
-	fmt.Fprint(r.out, r.prog.String())
+	fmt.Fprint(r.out, text)
 }
 
 func (r *REPL) profile(ctx context.Context) error {
