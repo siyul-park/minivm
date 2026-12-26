@@ -23,7 +23,7 @@ type tcache struct {
 	table []jit.Bin
 	refs  [][]types.Boxed
 	// batch is how many objects each bin's next fill builds; zero until
-	// the bin's first miss, which only arms it.
+	// the bin's first miss of an entry.
 	batch []int
 	// built and left are how many objects each bin's fills built in an
 	// entry and how many of them the entry did not take; missed is how many
@@ -51,8 +51,6 @@ const (
 	// wide is the longest array a bin holds, so that a fill of long
 	// arrays cannot outgrow the memory the heap limit counts in slots.
 	wide = 1 << 12
-	// covered is the batch of a type whose last entry needed no fill.
-	covered = -1
 	// unset is the Len of a bin with no length yet. Native code
 	// compares a requested length with it, and no length is negative.
 	unset = -1
@@ -69,37 +67,28 @@ func newTcache(n int) tcache {
 }
 
 // fill serves type t's slow path: a miss of an object of the given length,
-// which a struct has none of, in the bin of its size. The first miss of an
-// entry only arms the bin, so a call that allocates once builds nothing ahead; the next builds what the
-// last entry needed beyond the two misses served so far, at least minBatch, and
-// each later miss in the entry doubles that. A fill stops early, without
-// failing, when the heap is exhausted, after returning a bin of arrays of
-// another length. A bin whose length changes a second time in an entry
-// alternates, and builds nothing more until flush, so each of its allocations
-// costs the callout alone. Native code takes the batch's lowest address first,
-// so a batch is stored last first.
+// which a struct has none of, in the bin of its size. A bin whose use the last
+// entry learned builds that many, less the one this miss serves, at its first
+// miss. Any other bin is only armed by its first miss, so a call that allocates
+// once builds nothing ahead. Each later miss builds minBatch, then twice as
+// much again. A fill stops early, without failing, when the heap is exhausted,
+// after returning a bin of arrays of another length. A bin whose length changes
+// a second time in an entry alternates, and builds nothing more until flush, so
+// each of its allocations costs the callout alone. Native code takes the
+// batch's lowest address first, so a batch is stored last first.
 func (c *tcache) fill(i *Interpreter, t, length int) {
 	b := t*jit.Sizes + min(length, jit.Sizes-1)
 	c.dirty = true
 	c.missed[b]++
-	if c.batch[b] == 0 {
-		// Two misses are served before the first fill, the arming one and
-		// the one that fills. An entry that learned it needs no more than
-		// those two builds nothing.
-		switch want := c.learned[b] - 2; {
-		case c.learned[b] == 0:
-			c.batch[b] = minBatch
-		case want <= 0:
-			c.batch[b] = covered
-		default:
-			c.batch[b] = min(want, maxBatch)
+	size := c.batch[b]
+	next := min(2*size, maxBatch)
+	if size == 0 {
+		next = minBatch
+		if c.learned[b] == 0 {
+			c.batch[b] = next
+			return
 		}
-		return
-	}
-	if c.batch[b] == covered {
-		// The entry needs more than it learned: fall back to doubling.
-		c.batch[b] = minBatch
-		return
+		size = min(c.learned[b]-1, maxBatch)
 	}
 	if length > wide || c.changes[b] > 1 {
 		return
@@ -115,8 +104,7 @@ func (c *tcache) fill(i *Interpreter, t, length int) {
 			return
 		}
 	}
-	size := c.batch[b]
-	c.batch[b] = min(2*size, maxBatch)
+	c.batch[b] = next
 	// A fill must not collect: it builds at most half of what the heap holds
 	// before the collection threaded code would run at this live count, and
 	// leaves the rest to the program's own allocations.

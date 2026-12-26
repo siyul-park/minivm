@@ -15163,6 +15163,53 @@ func TestWithThreshold(t *testing.T) {
 		require.LessOrEqual(t, after-before, runs*want)
 	})
 
+	t.Run("builds one smallest batch past what the last entry used", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// The loop allocates as many arrays as global 0 says.
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Br(loop)
+		b.Bind(done)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithGlobals(types.TypeI32()), program.WithLocals(types.TypeI32()), program.WithTypes(types.NewArrayType(types.TypeI32())))
+		const learned, batch = 24, 16
+		// allocs counts the Go allocations of an entry that uses what the one
+		// before it did and of an entry that uses one more.
+		allocs := func(vm *interp.Interpreter) float64 {
+			return testing.AllocsPerRun(20, func() {
+				for _, n := range []int32{learned, learned + 1} {
+					require.NoError(t, vm.SetGlobal(0, types.BoxI32(n)))
+					require.NoError(t, vm.Run(context.Background()))
+					vm.Reset()
+				}
+			})
+		}
+
+		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer threaded.Close()
+		allocs(threaded)
+		want := allocs(threaded)
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		require.NoError(t, vm.SetGlobal(0, types.BoxI32(learned)))
+		warm(t, vm, profiler)
+
+		vm.Flush()
+		entered := nativeEntries(profiler)
+		got := allocs(vm)
+		vm.Flush()
+		require.Greater(t, nativeEntries(profiler), entered)
+		// An array is a slice and its interface value: two allocations for
+		// each one built and returned unused.
+		require.LessOrEqual(t, got, want+2*batch+8)
+	})
+
 	t.Run("fills a bin with as many arrays as the last entry used", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		prog := chains(t, 128, 0, 1, 1)
