@@ -79,49 +79,46 @@ func Link(progs ...*Program) (*Program, error) {
 	for k, p := range in {
 		base := Origin{Constants: len(out.Constants), Globals: len(out.Globals), Tags: len(out.Tags)}
 		m := maps[k]
-		m[instr.SpaceConst] = make([]int, len(p.Constants))
-		for i, v := range p.Constants {
-			if _, ok := imported[k][Symbol{Space: instr.SpaceConst, Index: i}]; ok {
-				m[instr.SpaceConst][i] = -1
-				continue
+		// place records the final slot of each of the input's n slots of space:
+		// -1 for an import, resolved below, otherwise what slot appends.
+		place := func(space instr.Space, n int, slot func(i int) int) {
+			m[space] = make([]int, n)
+			for i := range n {
+				if _, ok := imported[k][Symbol{Space: space, Index: i}]; ok {
+					m[space][i] = -1
+					continue
+				}
+				m[space][i] = slot(i)
 			}
-			m[instr.SpaceConst][i] = len(out.Constants)
-			out.Constants = append(out.Constants, v)
 		}
-		m[instr.SpaceGlobal] = make([]int, len(p.Globals))
-		for i, t := range p.Globals {
-			if _, ok := imported[k][Symbol{Space: instr.SpaceGlobal, Index: i}]; ok {
-				m[instr.SpaceGlobal][i] = -1
-				continue
-			}
-			m[instr.SpaceGlobal][i] = len(out.Globals)
-			out.Globals = append(out.Globals, t)
-		}
-		m[instr.SpaceTag] = make([]int, len(p.Tags))
-		for i, tag := range p.Tags {
-			if _, ok := imported[k][Symbol{Space: instr.SpaceTag, Index: i}]; ok {
-				m[instr.SpaceTag][i] = -1
-				continue
-			}
+		place(instr.SpaceConst, len(p.Constants), func(i int) int {
+			out.Constants = append(out.Constants, p.Constants[i])
+			return len(out.Constants) - 1
+		})
+		place(instr.SpaceGlobal, len(p.Globals), func(i int) int {
+			out.Globals = append(out.Globals, p.Globals[i])
+			return len(out.Globals) - 1
+		})
+		place(instr.SpaceTag, len(p.Tags), func(i int) int {
+			tag := p.Tags[i]
 			j, ok := tagAt[tag]
 			if !ok {
 				j = len(out.Tags)
 				tagAt[tag] = j
 				out.Tags = append(out.Tags, tag)
 			}
-			m[instr.SpaceTag][i] = j
-		}
-		m[instr.SpaceType] = make([]int, len(p.Types))
-		for i, t := range p.Types {
-			t = canonical.typ(t)
+			return j
+		})
+		place(instr.SpaceType, len(p.Types), func(i int) int {
+			t := canonical.typ(p.Types[i])
 			j, ok := typeAt[t]
 			if !ok {
 				j = len(out.Types)
 				typeAt[t] = j
 				out.Types = append(out.Types, t)
 			}
-			m[instr.SpaceType][i] = j
-		}
+			return j
+		})
 
 		// An origin is the count of final slots the input's slots before it became.
 		origins := p.Origins
