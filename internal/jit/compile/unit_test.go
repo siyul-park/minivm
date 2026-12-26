@@ -150,7 +150,7 @@ func TestCompile(t *testing.T) {
 
 	t.Run("counts Baseline function entries", func(t *testing.T) {
 		m := new(machine)
-		c, err := compile.Compile(compile.Unit{Function: noop(t), Tier: jit.Baseline}, m)
+		c, err := compile.Compile(compile.Unit{Address: 1, Function: noop(t), Tier: jit.Baseline}, m)
 		require.NoError(t, err)
 		require.NoError(t, c.Free())
 		require.True(t, m.count)
@@ -158,7 +158,7 @@ func TestCompile(t *testing.T) {
 
 	t.Run("does not count Optimized function entries", func(t *testing.T) {
 		m := new(machine)
-		c, err := compile.Compile(compile.Unit{Function: noop(t), Tier: jit.Optimized}, m)
+		c, err := compile.Compile(compile.Unit{Address: 1, Function: noop(t), Tier: jit.Optimized}, m)
 		require.NoError(t, err)
 		require.NoError(t, c.Free())
 		require.False(t, m.count)
@@ -166,7 +166,7 @@ func TestCompile(t *testing.T) {
 
 	t.Run("does not count OSR entries", func(t *testing.T) {
 		m := new(machine)
-		c, err := compile.Compile(compile.Unit{Function: noop(t), Tier: jit.Baseline, OSR: true}, m)
+		c, err := compile.Compile(compile.Unit{Address: 1, Function: noop(t), Tier: jit.Baseline, OSR: true}, m)
 		require.NoError(t, err)
 		require.NoError(t, c.Free())
 		require.False(t, m.count)
@@ -179,7 +179,7 @@ func TestCompile(t *testing.T) {
 		code, err := b.Assemble()
 		require.NoError(t, err)
 		wide := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeI64()}}, Code: instr.Marshal(code)}
-		c, err := compile.Compile(compile.Unit{Function: wide, Tier: jit.Baseline}, m)
+		c, err := compile.Compile(compile.Unit{Address: 1, Function: wide, Tier: jit.Baseline}, m)
 		require.NoError(t, err)
 		require.NoError(t, c.Free())
 		require.Equal(t, []types.Kind{types.KindI64}, c.Registers)
@@ -187,7 +187,7 @@ func TestCompile(t *testing.T) {
 
 	t.Run("leaves Registers nil for a function outside the register shape", func(t *testing.T) {
 		m := new(machine)
-		c, err := compile.Compile(compile.Unit{Function: noop(t), Tier: jit.Baseline}, m)
+		c, err := compile.Compile(compile.Unit{Address: 1, Function: noop(t), Tier: jit.Baseline}, m)
 		require.NoError(t, err)
 		require.NoError(t, c.Free())
 		require.Nil(t, c.Registers)
@@ -372,7 +372,7 @@ func TestCompile(t *testing.T) {
 	})
 
 	t.Run("leaves an ordinary function's completion value count at zero", func(t *testing.T) {
-		c, err := compile.Compile(compile.Unit{Function: noop(t), Tier: jit.Baseline}, arm64.New())
+		c, err := compile.Compile(compile.Unit{Address: 1, Function: noop(t), Tier: jit.Baseline}, arm64.New())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, c.Free()) })
 		require.Zero(t, c.Results)
@@ -580,8 +580,8 @@ func BenchmarkCompile(b *testing.B) {
 		name string
 		unit compile.Unit
 	}{
-		{name: "sum", unit: compile.Unit{Function: sum(b)}},
-		{name: "total", unit: compile.Unit{Function: total(b)}},
+		{name: "sum", unit: compile.Unit{Address: 1, Function: sum(b)}},
+		{name: "total", unit: compile.Unit{Address: 1, Function: total(b)}},
 		{name: "leaf call", unit: compile.Unit{Address: 1, Function: caller, Module: module}},
 	}
 	for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {

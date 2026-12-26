@@ -4170,6 +4170,12 @@ var runTests = slices.Concat([]runTest{
 		program: immediateEdges(true),
 		values:  []types.Value{types.I32(1547362185)},
 	},
+	{
+		name:    "traps on a return from the module",
+		program: returnAfterLoop(),
+		err:     interp.ErrFrameUnderflow,
+		exits:   []string{"deopt"},
+	},
 }, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
@@ -7452,6 +7458,16 @@ func primitiveRows() []runTest {
 		}
 	}
 	return rows
+}
+
+// returnAfterLoop returns from the module once a hot loop ends.
+func returnAfterLoop() *program.Program {
+	b := program.NewBuilder().Locals(types.TypeI32())
+	loop, done := b.Label(), b.Label()
+	b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, hot).Emit(instr.I32_GE_S).BrIf(done)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+	b.Bind(done).Emit(instr.RETURN)
+	return b.MustBuild()
 }
 
 // digestScalar folds the k on the stack into an i32, as fold does, but a

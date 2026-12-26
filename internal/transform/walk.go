@@ -84,7 +84,8 @@ func (w *walker) translate(s span) ssa.Terminator {
 			}
 			return ssa.Terminator{Term: ssa.TermBrIf, Args: args}
 		case instr.RETURN:
-			if len(w.stack) < w.activation.returns() {
+			// The module has no caller to return to: threaded raises the trap.
+			if w.activation.address == 0 || len(w.stack) < w.activation.returns() {
 				return w.fallback()
 			}
 			return w.leave(ip)
