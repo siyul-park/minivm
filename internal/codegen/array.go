@@ -22,7 +22,7 @@ var typedElems = []typedElem{
 	{"bool", instr.KindI1, func(word jen.Code) jen.Code { return jen.Add(word).Dot("Bool").Call() }},
 	{"int8", instr.KindI8, func(word jen.Code) jen.Code { return jen.Id("int8").Call(jen.Add(word).Dot("I32").Call()) }},
 	{"int32", instr.KindI32, func(word jen.Code) jen.Code { return jen.Add(word).Dot("I32").Call() }},
-	{"int64", instr.KindI64, func(word jen.Code) jen.Code { return jen.Id("i").Dot("unboxI64").Call(word) }},
+	{"int64", instr.KindI64, func(word jen.Code) jen.Code { return unboxI64(word) }},
 	{"float32", instr.KindF32, func(word jen.Code) jen.Code { return jen.Add(word).Dot("F32").Call() }},
 	{"float64", instr.KindF64, func(word jen.Code) jen.Code { return jen.Add(word).Dot("F64").Call() }},
 }
@@ -269,11 +269,12 @@ func arrayLen() jen.Code {
 	}
 	return handler(underflow(1),
 		jen.Var().Id("n").Id("int32"),
-		arraySwitch(jen.Id("arr").Op(":=").Id("i").Dot("unbox").Call(top(1)).Assert(jen.Type()),
+		arraySwitch(jen.Id("arr").Op(":=").Id("deref").Index(jen.Qual(typesPkg, "Value")).Call(jen.Id("i"), top(1)).Assert(jen.Type()),
 			func(typedElem) []jen.Code { return length(jen.Id("len").Call(jen.Id("arr"))) },
 			genericArrayCase(length(jen.Id("arr").Dot("Len").Call())...),
 			hostArrayCase(length(jen.Id("arr").Dot("Len").Call())...),
 		),
+		jen.Id("i").Dot("heap").Dot("Dec").Call(top(1).Dot("Ref").Call()),
 		top(1).Op("=").Qual(typesPkg, "BoxI32").Call(jen.Id("n")),
 		next(),
 	)
@@ -288,7 +289,7 @@ func arrayFill() jen.Code {
 		arrayHeap(func(e typedElem) []jen.Code {
 			return []jen.Code{
 				bounds(jen.Id("idx"), jen.Id("size"), jen.Id("arr")),
-				jen.Id("v").Op(":=").Add(e.read(jen.Id("val"))),
+				jen.Id("v").Op(":=").Add(e.read(top(2))),
 				jen.For(jen.Id("k").Op(":=").Id("idx"), jen.Id("k").Op("<").Id("idx").Op("+").Id("size"), jen.Id("k").Op("++")).Block(jen.Id("arr").Index(jen.Id("k")).Op("=").Id("v")),
 			}
 		},

@@ -115,7 +115,7 @@ func structNew() jen.Code {
 			jen.Id("s").Op(":=").Qual(typesPkg, "NewStruct").Call(jen.Op("&").Id("i").Dot("heap"), jen.Id("typ")),
 			jen.Id("addr").Op(":=").Id("i").Dot("heap").Dot("Add").Call(jen.Id("s")),
 			jen.For(jen.List(jen.Id("j"), jen.Id("f")).Op(":=").Range().Id("typ").Dot("Fields")).Block(jen.Id("val").Op(":=").Id("i").Dot("stack").Index(jen.Id("i").Dot("sp").Op("-").Id("size").Op("+").Id("j")),
-				jen.If(jen.Id("f").Dot("Kind").Op("==").Qual(typesPkg, "KindI64")).Block(jen.Id("s").Dot("SetRaw").Call(jen.Id("j"), jen.Id("uint64").Call(jen.Id("i").Dot("unboxI64").Call(jen.Id("val"))))).Else().Block(jen.Id("s").Dot("SetField").Call(jen.Id("j"), jen.Id("val")))),
+				jen.If(jen.Id("f").Dot("Kind").Op("==").Qual(typesPkg, "KindI64")).Block(jen.Id("s").Dot("SetRaw").Call(jen.Id("j"), jen.Id("uint64").Call(unboxI64(jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp").Op("-").Id("size").Op("+").Id("j")))))).Else().Block(jen.Id("s").Dot("SetField").Call(jen.Id("j"), jen.Id("val")))),
 			jen.Id("i").Dot("sp").Op("-=").Id("size").Op("-").Lit(1),
 			top(1).Op("=").Qual(typesPkg, "BoxRef").Call(jen.Id("addr")),
 			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(3))))
@@ -141,7 +141,7 @@ func structSet() jen.Code {
 			jen.Switch(jen.Id("field").Dot("Kind")).Block(jen.Case(jen.Qual(typesPkg, "KindI32")).Block(jen.Id("s").Dot("SetRaw").Call(jen.Id("idx"), jen.Id("uint64").Call(jen.Id("uint32").Call(jen.Id("val").Dot("I32").Call())))),
 				jen.Case(jen.Qual(typesPkg, "KindI8")).Block(jen.Id("s").Dot("SetRaw").Call(jen.Id("idx"), jen.Id("uint64").Call(jen.Id("uint32").Call(jen.Id("int32").Call(jen.Id("val").Dot("I8").Call()))))),
 				jen.Case(jen.Qual(typesPkg, "KindI1")).Block(jen.If(jen.Id("val").Dot("Bool").Call()).Block(jen.Id("s").Dot("SetRaw").Call(jen.Id("idx"), jen.Lit(1))).Else().Block(jen.Id("s").Dot("SetRaw").Call(jen.Id("idx"), jen.Lit(0)))),
-				jen.Case(jen.Qual(typesPkg, "KindI64")).Block(jen.Id("s").Dot("SetRaw").Call(jen.Id("idx"), jen.Id("uint64").Call(jen.Id("i").Dot("unboxI64").Call(jen.Id("val"))))),
+				jen.Case(jen.Qual(typesPkg, "KindI64")).Block(jen.Id("s").Dot("SetRaw").Call(jen.Id("idx"), jen.Id("uint64").Call(unboxI64(top(1))))),
 				jen.Case(jen.Qual(typesPkg, "KindF32")).Block(jen.Id("s").Dot("SetRaw").Call(jen.Id("idx"), jen.Id("uint64").Call(jen.Qual("math", "Float32bits").Call(jen.Id("val").Dot("F32").Call())))),
 				jen.Case(jen.Qual(typesPkg, "KindF64")).Block(jen.Id("s").Dot("SetRaw").Call(jen.Id("idx"), jen.Qual("math", "Float64bits").Call(jen.Id("val").Dot("F64").Call()))),
 				jen.Case(jen.Qual(typesPkg, "KindRef")).Block(jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("s").Dot("SwapField").Call(jen.Id("idx"), jen.Id("val")))),

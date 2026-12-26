@@ -1626,7 +1626,7 @@ func fromWord(i *Interpreter, kind types.Kind, word uint64) types.Boxed {
 func toWord(i *Interpreter, kind types.Kind, v types.Boxed) uint64 {
 	switch kind {
 	case types.KindI64:
-		return uint64(i.unboxI64(v))
+		return uint64(i.unboxI64(&v))
 	case types.KindRef:
 		return uint64(v)
 	default:
