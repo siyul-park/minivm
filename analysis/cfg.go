@@ -13,18 +13,14 @@ type (
 	JumpError = cfg.JumpError
 )
 
-type outcome struct {
-	graph *Graph
-	err   error
+// Result is the control-flow graph of a function, or why its code has none.
+type Result struct {
+	Graph *Graph
+	Err   error
 }
 
-var graphs = &pass.Analysis[*types.Function, outcome]{Run: func(_ *pass.Manager, function *types.Function) outcome {
+// CFG is the control-flow graph of a function.
+var CFG = &pass.Analysis[*types.Function, Result]{Run: func(_ *pass.Manager, function *types.Function) Result {
 	g, err := cfg.New(function.Code, function.Handlers)
-	return outcome{g, err}
+	return Result{g, err}
 }}
-
-// CFG returns the control-flow graph of function, which m caches.
-func CFG(m *pass.Manager, function *types.Function) (*Graph, error) {
-	r := graphs.Get(m, function)
-	return r.graph, r.err
-}

@@ -30,9 +30,9 @@ type probe struct {
 }
 
 func (p *probe) Run(m *pass.Manager, prog *program.Program) (pass.Preserved, error) {
-	g, err := analysis.CFG(m, prog.Constants[0].(*types.Function))
-	p.graph = g
-	return pass.All, err
+	r := analysis.CFG.Get(m, prog.Constants[0].(*types.Function))
+	p.graph = r.Graph
+	return pass.All, r.Err
 }
 
 func TestNew(t *testing.T) {
