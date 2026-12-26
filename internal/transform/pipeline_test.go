@@ -27,7 +27,7 @@ func (c checked) Run(m *pass.AnalysisManager, f *ssa.Function) (pass.Preserved, 
 	results(m, f)
 	preserved, err := c.Pass.Run(m, f)
 	m.Invalidate(preserved)
-	require.Equal(c.t, results(pass.NewAnalysisManager(), f), results(m, f), fmt.Sprintf("%T", c.Pass))
+	require.Equal(c.t, results(pass.NewAnalysisManager(), f), results(m, f), "%T", c.Pass)
 	return preserved, err
 }
 

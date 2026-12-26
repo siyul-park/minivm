@@ -68,7 +68,7 @@ func TestQueue_Submit(t *testing.T) {
 		accepted, _ = q.Submit(unlowerable(1))
 		require.False(t, accepted)
 
-		poll(t, func() bool { return len(q.Drain()) == 1 })
+		require.Eventually(t, func() bool { return len(q.Drain()) == 1 }, 60*time.Second, time.Millisecond)
 		accepted, _ = q.Submit(unlowerable(1))
 		require.True(t, accepted)
 	})
@@ -101,7 +101,7 @@ func TestQueue_Submit(t *testing.T) {
 				require.True(t, accepted && !compiled, tt.name)
 			}
 			if tt.waiting > 0 {
-				poll(t, func() bool { return built.Load() == 1 })
+				require.Eventually(t, func() bool { return built.Load() == 1 }, 60*time.Second, time.Millisecond)
 			}
 
 			accepted, compiled := q.Submit(unlowerable(tt.waiting + 1))
@@ -164,14 +164,14 @@ func TestQueue_Close(t *testing.T) {
 		closed := make(chan []compile.Job, 1)
 		go func() { closed <- q.Close() }()
 		var jobs []compile.Job
-		poll(t, func() bool {
+		require.Eventually(t, func() bool {
 			select {
 			case jobs = <-closed:
 				return true
 			default:
 				return false
 			}
-		})
+		}, 60*time.Second, time.Millisecond)
 
 		require.Empty(t, jobs)
 		accepted, _ = q.Submit(unlowerable(1))
@@ -207,10 +207,10 @@ func TestQueue_Drain(t *testing.T) {
 	require.True(t, accepted)
 
 	var jobs []compile.Job
-	poll(t, func() bool {
+	require.Eventually(t, func() bool {
 		jobs = append(jobs, q.Drain()...)
 		return len(jobs) == 2
-	})
+	}, 60*time.Second, time.Millisecond)
 
 	addresses := map[int]bool{}
 	for _, j := range jobs {
@@ -222,18 +222,4 @@ func TestQueue_Drain(t *testing.T) {
 
 	accepted, _ = q.Submit(unlowerable(1))
 	require.True(t, accepted)
-}
-
-// poll runs cond on the calling goroutine until it holds, so Drain never runs
-// after the case's deferred Close. It fails the test after a hang-guard
-// deadline.
-func poll(t *testing.T, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(60 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			require.FailNow(t, "condition never satisfied")
-		}
-		time.Sleep(time.Millisecond)
-	}
 }

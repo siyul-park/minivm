@@ -78,18 +78,22 @@ func TestIdentity(t *testing.T) {
 		a, ok := types.Identity(arr)
 		require.True(t, ok)
 		b, _ := types.Identity(arr)
-		require.True(t, a == b)
+		same := a == b
+		require.True(t, same)
 		c, _ := types.Identity(types.NewArray(nil, types.NewArrayType(types.TypeI32()), 0))
-		require.False(t, a == c)
+		sameOther := a == c
+		require.False(t, sameOther)
 	})
 
 	t.Run("slice backing array", func(t *testing.T) {
 		a, ok := types.Identity(typed)
 		require.True(t, ok)
 		b, _ := types.Identity(typed[:2])
-		require.True(t, a == b)
+		same := a == b
+		require.True(t, same)
 		c, _ := types.Identity(types.TypedArray[int32]{1, 2})
-		require.False(t, a == c)
+		sameOther := a == c
+		require.False(t, sameOther)
 	})
 
 	t.Run("not aliasable", func(t *testing.T) {

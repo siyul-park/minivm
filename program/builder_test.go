@@ -17,7 +17,8 @@ func TestNewBuilder(t *testing.T) {
 
 func TestBuilder_Label(t *testing.T) {
 	b := program.NewBuilder()
-	require.NotEqual(t, b.Label(), b.Label())
+	first := b.Label()
+	require.NotEqual(t, first, b.Label())
 }
 
 func TestBuilder_Bind(t *testing.T) {

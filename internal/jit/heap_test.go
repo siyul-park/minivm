@@ -28,7 +28,8 @@ func TestItab(t *testing.T) {
 		f := (*face)(unsafe.Pointer(&v))
 
 		require.Equal(t, f.tab, jit.Itab(v))
-		require.Equal(t, int64(1<<50), *(*int64)(f.data))
+		got := *(*int64)(f.data)
+		require.Equal(t, int64(1<<50), got)
 	})
 
 	t.Run("distinguishes concrete types sharing the same interface", func(t *testing.T) {
@@ -47,25 +48,27 @@ func TestItab(t *testing.T) {
 func TestHeap_Layout(t *testing.T) {
 	t.Run("pins object headers", func(t *testing.T) {
 		require.Equal(t, uintptr(8), jit.OffsetArrayElems)
-		require.Equal(t, unsafe.Offsetof(types.Struct{}.Typ), jit.OffsetStructTyp)
-		require.Equal(t, unsafe.Offsetof(types.Array{}.Typ), jit.OffsetArrayTyp)
-		require.Equal(t, unsafe.Offsetof(types.Function{}.Typ), jit.OffsetFunctionTyp)
+		require.Equal(t, jit.OffsetStructTyp, unsafe.Offsetof(types.Struct{}.Typ))
+		require.Equal(t, jit.OffsetArrayTyp, unsafe.Offsetof(types.Array{}.Typ))
+		require.Equal(t, jit.OffsetFunctionTyp, unsafe.Offsetof(types.Function{}.Typ))
 		require.Equal(t, uintptr(8), jit.OffsetStructData)
 		require.LessOrEqual(t, unsafe.Sizeof(types.Struct{}), uintptr(64))
-		require.Equal(t, unsafe.Offsetof(types.StructType{}.Fields), jit.OffsetStructTypeFields)
-		require.Equal(t, unsafe.Sizeof(struct{ a, b uintptr }{}), jit.SizeofValue)
+		require.Equal(t, jit.OffsetStructTypeFields, unsafe.Offsetof(types.StructType{}.Fields))
+		require.Equal(t, jit.SizeofValue, unsafe.Sizeof(struct{ a, b uintptr }{}))
 		slice := make([]byte, 1, 3)
-		require.Equal(t, cap(slice), *(*int)(unsafe.Add(unsafe.Pointer(&slice), jit.OffsetSliceCap)))
+		capacity := *(*int)(unsafe.Add(unsafe.Pointer(&slice), jit.OffsetSliceCap))
+		require.Equal(t, cap(slice), capacity)
 		text := "hello"
-		require.Equal(t, len(text), *(*int)(unsafe.Add(unsafe.Pointer(&text), jit.OffsetStringLen)))
+		length := *(*int)(unsafe.Add(unsafe.Pointer(&text), jit.OffsetStringLen))
+		require.Equal(t, len(text), length)
 	})
 
 	t.Run("pins a map", func(t *testing.T) {
 		t.Run("pins every table field to its offset", func(t *testing.T) {
-			require.Equal(t, uintptr(0), jit.OffsetMapTyp)
-			require.Equal(t, unsafe.Offsetof(types.MapType{}.KeyKind), jit.OffsetMapTypeKinds)
+			require.Equal(t, jit.OffsetMapTyp, uintptr(0))
+			require.Equal(t, jit.OffsetMapTypeKinds, unsafe.Offsetof(types.MapType{}.KeyKind))
 			require.Equal(t, jit.OffsetMapTypeKinds+1, unsafe.Offsetof(types.MapType{}.ElemKind))
-			require.Equal(t, uintptr(8), jit.OffsetMapZero)
+			require.Equal(t, jit.OffsetMapZero, uintptr(8))
 			require.Equal(t, uintptr(16), jit.OffsetMapCtrl)
 			require.Equal(t, uintptr(40), jit.OffsetMapSlots)
 			require.Equal(t, uintptr(64), jit.OffsetMapOrder)
