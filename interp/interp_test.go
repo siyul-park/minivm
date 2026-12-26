@@ -3496,6 +3496,18 @@ var runTests = slices.Concat([]runTest{
 		values:  []types.Value{types.I32(1)},
 		exits:   []string{"call"},
 	},
+	{
+		name:    "i64.div_s of a wide value by zero traps",
+		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 1<<60), instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.I64_DIV_S)}),
+		err:     interp.ErrDivideByZero,
+		exits:   []string{"deopt"},
+	},
+	{
+		name:    "i64.rem_u of a wide value by zero traps",
+		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 1<<60), instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.I64_REM_U)}),
+		err:     interp.ErrDivideByZero,
+		exits:   []string{"deopt"},
+	},
 }, keptArguments(), loopTraps(), stringRelations())
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
@@ -4622,7 +4634,14 @@ func bare(v types.Value) types.Value {
 // so what stays alive past it shows what the run leaked.
 func drain(vm *interp.Interpreter, prog *program.Program) {
 	for vm.Len() > 0 {
-		_, err := vm.Pop()
+		// A value the run left on the stack is still alive.
+		word, err := vm.Peek(0)
+		must(err)
+		if word.Kind() == types.KindRef && word != types.BoxedNull {
+			_, err = vm.RefCount(word.Ref())
+			must(err)
+		}
+		_, err = vm.Pop()
 		must(err)
 	}
 	for i := range prog.Globals {
