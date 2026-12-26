@@ -47,7 +47,7 @@ func TestPipeline_Run(t *testing.T) {
 			runs, computed := 0, 0
 			size := &pass.Analysis[int, int]{Run: func(*pass.Manager, int) int { computed++; return 0 }}
 			m := pass.NewManager()
-			size.Get(m, 1)
+			m.Get(size, 1)
 			pipeline := pass.NewPipeline[int]()
 			for _, preserved := range tt.reports {
 				pipeline.Add(runner[int, pass.Preserved](func(*pass.Manager, int) (pass.Preserved, error) { runs++; return preserved, tt.err }))
@@ -58,7 +58,7 @@ func TestPipeline_Run(t *testing.T) {
 			require.Equal(t, tt.err, err)
 			require.Equal(t, tt.preserved, preserved)
 			require.Equal(t, tt.runs, runs)
-			size.Get(m, 1)
+			m.Get(size, 1)
 			require.Equal(t, preserved == pass.All, computed == 1)
 		})
 	}

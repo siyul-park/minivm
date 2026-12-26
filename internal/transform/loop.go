@@ -22,7 +22,7 @@ type site struct {
 }
 
 func newNest(m *pass.Manager, function *ssa.Function) *nest {
-	return &nest{function: function, dominance: ssa.Dominance.Get(m, function), loops: ssa.Loops.Get(m, function), definitions: ssa.Definitions.Get(m, function)}
+	return &nest{function: function, dominance: m.Get(ssa.Dominance, function), loops: m.Get(ssa.Loops, function), definitions: m.Get(ssa.Definitions, function)}
 }
 
 // op is the operation that defines v.

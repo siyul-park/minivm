@@ -82,7 +82,7 @@ func (p *InlinePass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserve
 	}
 
 	r := newRebuilder(function)
-	for _, block := range ssa.Order.Get(m, function) {
+	for _, block := range m.Get(ssa.Order, function) {
 		id := r.open(block)
 		b := function.Block(block)
 		for _, operation := range b.Operations {

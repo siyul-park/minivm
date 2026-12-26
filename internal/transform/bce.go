@@ -46,7 +46,7 @@ func (p *BCEPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, 
 	}
 
 	r := newRebuilder(function)
-	for _, b := range ssa.Order.Get(m, function) {
+	for _, b := range m.Get(ssa.Order, function) {
 		id := r.open(b)
 		for i, operation := range function.Block(b).Operations {
 			operation = r.operation(operation)

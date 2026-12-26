@@ -55,7 +55,7 @@ func foldBlocks(m *pass.Manager, function *ssa.Function, collapsing bool) (next 
 	r := newRebuilder(function)
 	exact := exactness(m, function)
 
-	order := ssa.Order.Get(m, function)
+	order := m.Get(ssa.Order, function)
 	index := make(map[int]int, len(order))
 	for i, block := range order {
 		index[block] = i
@@ -332,7 +332,7 @@ func exactness(m *pass.Manager, function *ssa.Function) map[ssa.Value]bool {
 		}
 	}
 	var params []site
-	incoming := ssa.Incoming.Get(m, function)
+	incoming := m.Get(ssa.Incoming, function)
 	for id := 0; id < function.Len(); id++ {
 		b := function.Block(id)
 		if id != 0 {
@@ -347,7 +347,7 @@ func exactness(m *pass.Manager, function *ssa.Function) map[ssa.Value]bool {
 	// Decided in reverse postorder, a bitwise operation reads the exactness of
 	// its operands, which dominate it and so are decided before it, except a
 	// param, which is optimistic until the fixed point below refutes it.
-	order := ssa.Order.Get(m, function)
+	order := m.Get(ssa.Order, function)
 	settle := func() {
 		for _, id := range order {
 			for _, o := range function.Block(id).Operations {

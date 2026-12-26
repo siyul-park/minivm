@@ -29,18 +29,3 @@ const (
 	// All is every analysis: the pass changed nothing.
 	All
 )
-
-// Get returns the result for unit, computed when m holds no valid one. The
-// result is read-only.
-func (a *Analysis[U, R]) Get(m *Manager, unit U) R {
-	k := key{a, unit}
-	if cached, ok := m.cache[k]; ok {
-		// A key holds only its own analysis's type; the two-value form
-		// reads the nil of an interface R.
-		result, _ := cached.result.(R)
-		return result
-	}
-	result := a.Run(m, unit)
-	m.cache[k] = entry{result, a.CFG}
-	return result
-}

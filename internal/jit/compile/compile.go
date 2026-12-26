@@ -398,7 +398,7 @@ func (l *lowering) word(k jit.Kind, reg asm.VReg) (exit, resume asm.Label) {
 // encodes it as an immediate and never loads it.
 func (l *lowering) scan() {
 	f := l.f
-	loops := ssa.Loops.Get(l.manager, f)
+	loops := l.manager.Get(ssa.Loops, f)
 	l.headers = make(map[int]int64, len(loops))
 	l.inner = make([]map[int]bool, f.Len())
 	for _, loop := range loops {
@@ -1137,7 +1137,7 @@ func (l *lowering) liveness() {
 			}
 		}
 	}
-	order := ssa.Order.Get(l.manager, f)
+	order := l.manager.Get(ssa.Order, f)
 	for changed := true; changed; {
 		changed = false
 		for i := len(order) - 1; i >= 0; i-- {

@@ -92,7 +92,7 @@ func (p *PromotePass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserv
 		states:   map[ssa.Value]ssa.Operation{},
 		calls:    map[ssa.Value]ssa.Operation{},
 		params:   map[ssa.Value]site{},
-		incoming: ssa.Incoming.Get(m, function),
+		incoming: m.Get(ssa.Incoming, function),
 		forked:   map[ssa.Value]bool{},
 	}
 	for b := range function.Len() {
@@ -640,7 +640,7 @@ func seed(r *rebuilder, id int) ssa.Value {
 // placements returns the slots each block takes a param for, and the blocks it
 // dominates directly.
 func placements(m *pass.Manager, function *ssa.Function, slots map[int]slot, indexes []int) (params, children [][]int) {
-	dominance := ssa.Dominance.Get(m, function)
+	dominance := m.Get(ssa.Dominance, function)
 	stored := map[int][]int{}
 	for block := range function.Len() {
 		for _, operation := range function.Block(block).Operations {

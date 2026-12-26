@@ -44,7 +44,7 @@ func NewSplitPass() *SplitPass {
 // Run applies the pass to one SSA function.
 func (p *SplitPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	nest, read := newNest(m, function), readers(function)
-	blocks := ssa.Order.Get(m, function)
+	blocks := m.Get(ssa.Order, function)
 	heads, hits, taken := map[int]conjunction{}, map[int]conjunction{}, map[int]bool{}
 	for _, b := range blocks {
 		c, ok := splits(nest, read, b)

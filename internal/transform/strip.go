@@ -24,7 +24,7 @@ func NewStripPass() *StripPass {
 func (p *StripPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	changed := false
 	r := newRebuilder(function)
-	for _, block := range ssa.Order.Get(m, function) {
+	for _, block := range m.Get(ssa.Order, function) {
 		id := r.open(block)
 		b := function.Block(block)
 		for _, operation := range b.Operations {

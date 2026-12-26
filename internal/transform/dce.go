@@ -18,7 +18,7 @@ func NewDCEPass() *DCEPass {
 
 // Run applies the pass to one SSA function.
 func (p *DCEPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
-	blocks := ssa.Order.Get(m, function)
+	blocks := m.Get(ssa.Order, function)
 	live, params := marked(m, function, blocks)
 
 	r := newRebuilder(function)
@@ -53,7 +53,7 @@ func (p *DCEPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, 
 // param is always live; any other is live when an operation, a terminator or a
 // live param's incoming edge reads it.
 func marked(m *pass.Manager, function *ssa.Function, blocks []int) (map[site]bool, map[ssa.Value]bool) {
-	definitions, incoming := ssa.Definitions.Get(m, function), ssa.Incoming.Get(m, function)
+	definitions, incoming := m.Get(ssa.Definitions, function), m.Get(ssa.Incoming, function)
 	params := map[ssa.Value]bool{}
 	for _, param := range function.Block(0).Params {
 		params[param] = true

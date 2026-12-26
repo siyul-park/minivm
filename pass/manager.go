@@ -22,6 +22,21 @@ func NewManager() *Manager {
 	return &Manager{cache: map[key]entry{}}
 }
 
+// Get returns a's result for unit, computed when m holds no valid one. The
+// result is read-only.
+func (m *Manager) Get[U comparable, R any](a *Analysis[U, R], unit U) R {
+	k := key{a, unit}
+	if cached, ok := m.cache[k]; ok {
+		// A key holds only its own analysis's type; the two-value form
+		// reads the nil of an interface R.
+		result, _ := cached.result.(R)
+		return result
+	}
+	result := a.Run(m, unit)
+	m.cache[k] = entry{result, a.CFG}
+	return result
+}
+
 // Invalidate drops the cached results that are not in preserved, those of the
 // units within the unit included.
 func (m *Manager) Invalidate(preserved Preserved) {

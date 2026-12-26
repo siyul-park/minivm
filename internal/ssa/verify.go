@@ -32,7 +32,7 @@ func Verify(m *pass.Manager, function *Function) error {
 	if function == nil || function.Len() == 0 {
 		return fmt.Errorf("%w: no entry block", ErrForm)
 	}
-	dominance := Dominance.Get(m, function)
+	dominance := m.Get(Dominance, function)
 	for id := range function.Len() {
 		if !dominance.Dominates(0, id) {
 			return fmt.Errorf("%w: blk%d is unreachable from the entry", ErrForm, id)

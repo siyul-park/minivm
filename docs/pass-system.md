@@ -10,7 +10,7 @@ transform IR → mutation
 pipeline   ordered transforms + invalidation
 ```
 
-An analysis is a `pass.Analysis` variable, and `pass.Manager` caches its results per unit; `pass.Pipeline` runs passes in order, invalidates between them, and is itself a pass. Analyses `MUST NOT` mutate IR. A pass returns what it preserved: `pass.All` when it changed nothing, `pass.CFG` when it kept every block, its id, and the edges, and `pass.None` otherwise. An analysis that depends on nothing else is marked `CFG`, gets only analyses so marked, and survives `pass.CFG`. An error preserves nothing, because an in-place transform may have partially mutated IR.
+An analysis is a `pass.Analysis` variable, and `pass.Manager.Get` returns its result for a unit, cached; `pass.Pipeline` runs passes in order, invalidates between them, and is itself a pass. Analyses `MUST NOT` mutate IR. A pass returns what it preserved: `pass.All` when it changed nothing, `pass.CFG` when it kept every block, its id, and the edges, and `pass.None` otherwise. An analysis that depends on nothing else is marked `CFG`, gets only analyses so marked, and survives `pass.CFG`. An error preserves nothing, because an in-place transform may have partially mutated IR.
 
 `internal/ssa` declares the analyses of a function: `Order`, `Dominance`, `Loops`, `Definitions` and `Incoming`. `Order`, `Dominance` and `Loops` are marked `CFG`. One manager serves one unit while it is worked on. A pass reads its analyses, builds a new function, and ends with `replace`, which puts it in place and compares the two graphs to report `pass.CFG` or `pass.None`: a rebuild may renumber blocks, so no pass claims `pass.CFG` itself.
 

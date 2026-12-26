@@ -1289,7 +1289,7 @@ func TestSSAPass_Run(t *testing.T) {
 			return len(prog.Code)
 		}}
 		prog := program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1)})
-		size.Get(manager, prog)
+		manager.Get(size, prog)
 
 		inner := pass.NewPipeline[*ssa.Function]()
 		inner.Add(run[*ssa.Function, pass.Preserved](func(*pass.Manager, *ssa.Function) (pass.Preserved, error) {
@@ -1300,7 +1300,7 @@ func TestSSAPass_Run(t *testing.T) {
 		_, err := outer.Run(manager, prog)
 		require.NoError(t, err)
 
-		size.Get(manager, prog)
+		manager.Get(size, prog)
 		require.Equal(t, 1, calls)
 	})
 

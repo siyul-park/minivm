@@ -34,7 +34,7 @@ func (p *LICMPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved,
 		return pass.All, nil
 	}
 
-	blocks := ssa.Order.Get(m, function)
+	blocks := m.Get(ssa.Order, function)
 	calling := make([]bool, len(loops))
 	quiets := make([]bool, len(loops))
 	stored := make([]map[ssa.Slot]bool, len(loops))

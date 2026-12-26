@@ -922,7 +922,7 @@ func (e *emitter) layout(m *pass.Manager) {
 	placed := make([]bool, n)
 	e.order, e.after = nil, make([]int, n)
 	e.bodies = map[int]map[int]bool{}
-	for _, loop := range ssa.Loops.Get(m, e.function) {
+	for _, loop := range m.Get(ssa.Loops, e.function) {
 		e.bodies[loop.Header] = loop.Body
 	}
 	for len(e.order) < n {

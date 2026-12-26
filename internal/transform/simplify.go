@@ -19,8 +19,8 @@ func NewSimplifyPass() *SimplifyPass {
 
 // Run applies the pass to one SSA function.
 func (p *SimplifyPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
-	blocks := ssa.Order.Get(m, function)
-	incoming := ssa.Incoming.Get(m, function)
+	blocks := m.Get(ssa.Order, function)
+	incoming := m.Get(ssa.Incoming, function)
 	same := trivial(function, blocks, incoming)
 	next := merges(function, blocks, same, incoming)
 	if len(same) == 0 && len(next) == 0 && len(blocks) == function.Len() {

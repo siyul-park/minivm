@@ -17,11 +17,11 @@ var (
 	Order = &pass.Analysis[*Function, []int]{CFG: true, Run: func(_ *pass.Manager, f *Function) []int { return graph.Order(f) }}
 	// Dominance is the dominator tree.
 	Dominance = &pass.Analysis[*Function, *graph.Dominance]{CFG: true, Run: func(m *pass.Manager, f *Function) *graph.Dominance {
-		return graph.NewDominance(f, Order.Get(m, f))
+		return graph.NewDominance(f, m.Get(Order, f))
 	}}
 	// Loops are the natural loops.
 	Loops = &pass.Analysis[*Function, []graph.Loop]{CFG: true, Run: func(m *pass.Manager, f *Function) []graph.Loop {
-		return graph.Loops(f, Dominance.Get(m, f))
+		return graph.Loops(f, m.Get(Dominance, f))
 	}}
 	// Definitions are the definitions of the values, by value.
 	Definitions = &pass.Analysis[*Function, []Definition]{Run: func(_ *pass.Manager, f *Function) []Definition { return newDefinitions(f) }}
