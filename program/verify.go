@@ -51,6 +51,9 @@ type stack struct {
 type slot struct {
 	kind types.Kind
 	typ  types.Type
+	// fn is the constant function the slot holds, whose captures
+	// CLOSURE_NEW checks.
+	fn *types.Function
 }
 
 // edge is the stack a terminator hands to the block that starts at byte offset to.
@@ -545,7 +548,8 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 			t = c.prog.Globals[inst.Operand(0)]
 		default:
 			v := c.prog.Constants[inst.Operand(0)]
-			st.push(slot{kind: v.Kind(), typ: v.Type()})
+			fn, _ := v.(*types.Function)
+			st.push(slot{kind: v.Kind(), typ: v.Type(), fn: fn})
 			return false, nil
 		}
 		st.push(slot{kind: t.Kind(), typ: t})
@@ -619,8 +623,10 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 		st.drop(len(t.Fields))
 		st.push(slot{kind: types.KindRef, typ: t})
 		return false, nil
-	case instr.ARRAY_NEW, instr.MAP_NEW, instr.CLOSURE_NEW:
+	case instr.ARRAY_NEW, instr.MAP_NEW:
 		return true, nil
+	case instr.CLOSURE_NEW:
+		return c.closure(st, ip)
 	case instr.CONT_NEW:
 		return c.cont(st, ip, op)
 	case instr.SUSPEND:
@@ -643,6 +649,11 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 	}
 	for _, k := range t.Push {
 		st.push(slot{kind: k})
+	}
+	if op == instr.ARRAY_NEW_DEFAULT {
+		if typ, ok := c.prog.Types[inst.Operand(0)].(*types.ArrayType); ok {
+			st.slots[len(st.slots)-1].typ = typ
+		}
 	}
 	return false, nil
 }
@@ -667,6 +678,28 @@ func (c *checker) call(st *stack, ip int, op instr.Opcode, tail bool) (bool, err
 	}
 	pushAll(st, fn.Returns)
 	return false, nil
+}
+
+// closure resolves CLOSURE_NEW: it pops the callee and, when the callee is a
+// constant function, its captures, each of which must fit its declared type.
+// The path's dataflow ends either way.
+func (c *checker) closure(st *stack, ip int) (bool, error) {
+	if st.len() == 0 {
+		return false, c.fail(ip, instr.CLOSURE_NEW, ErrStackUnderflow)
+	}
+	fn := st.pop().fn
+	if fn == nil {
+		return true, nil
+	}
+	if st.len() < len(fn.Captures) {
+		return false, c.fail(ip, instr.CLOSURE_NEW, ErrStackUnderflow)
+	}
+	for i := len(fn.Captures) - 1; i >= 0; i-- {
+		if !acceptsType(st.pop(), fn.Captures[i]) {
+			return false, c.fail(ip, instr.CLOSURE_NEW, ErrTypeMismatch)
+		}
+	}
+	return true, nil
 }
 
 // cont resolves CONT_NEW: it pops the callee and, when the callee signature is
@@ -863,6 +896,10 @@ func (s *stack) merge(other *stack) (changed, balanced bool) {
 		}
 		if s.slots[i].typ != nil && !s.slots[i].typ.Equals(other.slots[i].typ) {
 			s.slots[i].typ = nil
+			changed = true
+		}
+		if s.slots[i].fn != nil && s.slots[i].fn != other.slots[i].fn {
+			s.slots[i].fn = nil
 			changed = true
 		}
 	}

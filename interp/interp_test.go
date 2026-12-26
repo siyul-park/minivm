@@ -1834,10 +1834,10 @@ var runTests = []struct {
 			instr.MustNew(instr.GLOBAL_SET, 0),
 			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET),
 		},
-			program.WithTypes(types.NewArrayType(types.TypeAny())),
+			program.WithTypes(types.TypeI32Array()),
 			program.WithGlobals(types.TypeI32Array()),
 		),
-		values: []types.Value{types.Null},
+		values: []types.Value{types.I32(0)},
 	},
 	{
 
@@ -1888,13 +1888,13 @@ var runTests = []struct {
 			instr.MustNew(instr.CLOSURE_NEW),
 			instr.MustNew(instr.CALL),
 		},
-			program.WithTypes(types.NewArrayType(types.TypeAny())),
+			program.WithTypes(types.TypeI32Array()),
 			program.WithConstants(types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
 				Captures(types.TypeI32Array()).
 				Append(instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET), instr.MustNew(instr.RETURN)).
 				MustBuild()),
 		),
-		values: []types.Value{types.Null},
+		values: []types.Value{types.I32(0)},
 	},
 	{
 
@@ -1907,7 +1907,7 @@ var runTests = []struct {
 			program.WithConstants(
 				types.TypedArray[float32]{1.5},
 				types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeF32()}}).
-					Captures(types.TypeI32Array()).
+					Captures(types.TypeF32Array()).
 					Append(instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET), instr.MustNew(instr.RETURN)).
 					MustBuild(),
 			),
@@ -1916,11 +1916,13 @@ var runTests = []struct {
 	},
 	{
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 5),
+			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET),
 			instr.MustNew(instr.CONST_GET, 0),
 			instr.MustNew(instr.CLOSURE_NEW),
 			instr.MustNew(instr.CALL),
 		},
+			program.WithTypes(types.NewArrayType(types.TypeAny())),
 			program.WithConstants(types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
 				Captures(types.TypeI32Array()).
 				Append(instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET), instr.MustNew(instr.RETURN)).
@@ -1930,11 +1932,13 @@ var runTests = []struct {
 	},
 	{
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 5),
+			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET),
 			instr.MustNew(instr.CONST_GET, 0),
 			instr.MustNew(instr.CLOSURE_NEW),
 			instr.MustNew(instr.CALL),
 		},
+			program.WithTypes(types.NewArrayType(types.TypeAny())),
 			program.WithConstants(types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
 				Captures(types.NewStructType(types.NewStructField(types.TypeI32()))).
 				Append(instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.STRUCT_GET), instr.MustNew(instr.RETURN)).
