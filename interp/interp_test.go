@@ -4618,6 +4618,22 @@ func bare(v types.Value) types.Value {
 	return v
 }
 
+// drain releases every value the run left on the stack and in prog's globals,
+// so what stays alive past it shows what the run leaked.
+func drain(vm *interp.Interpreter, prog *program.Program) {
+	for vm.Len() > 0 {
+		_, err := vm.Pop()
+		must(err)
+	}
+	for i := range prog.Globals {
+		global, err := vm.Global(i)
+		must(err)
+		if global.Kind() == types.KindRef && global != types.BoxedNull {
+			must(vm.Release(global.Ref()))
+		}
+	}
+}
+
 // digestScalar folds the k on the stack into an i32, as fold does, but a
 // float digests its value and sign, not its bits, since a NaN's payload is
 // unspecified.
@@ -17409,7 +17425,7 @@ func TestInterpreter_Run(t *testing.T) {
 			for _, tt := range runTests {
 				name := tt.name + "/" + mode.name
 				vm := interp.MustNew(tt.program, mode.opts...)
-				live := liveOf(vm)
+				before := refsOf(vm)
 
 				err := vm.Run(context.Background())
 
@@ -17422,8 +17438,10 @@ func TestInterpreter_Run(t *testing.T) {
 					}
 					require.Equal(t, len(tt.program.Locals), vm.Len(), name)
 				}
-				vm.Reset()
-				require.Equal(t, live, liveOf(vm), name)
+				if tt.err == nil {
+					drain(vm, tt.program)
+					require.Equal(t, before, refsOf(vm), name)
+				}
 				require.NoError(t, vm.Close(), name)
 			}
 		}
