@@ -25137,29 +25137,20 @@ func FuzzMapIterParity(f *testing.F) {
 			program.WithLocals(table, types.NewArrayType(i32Type), i32Type, i32Type, i32Type, i32Type, i32Type, strType))
 		require.NoError(t, program.Verify(prog))
 
-		// run is a Run of prog, the first that enters the walk's native code
-		// when native: its fold, the final length, and the heap values held
-		// when it ends and once it resets.
+		// run is one Run of prog: its fold, the final length, and the heap
+		// values held when it ends and once it resets. A native one compiles in
+		// place, so the walk steps natively from its first loop.
 		run := func(threshold int) [4]any {
-			profiler := prof.New()
-			vm := interp.MustNew(prog, interp.WithThreshold(threshold), interp.WithProfiler(profiler))
+			vm := interp.MustNew(prog, interp.WithThreshold(threshold), interp.WithQueue(0))
 			defer vm.Close()
-			var out [4]any
-			poll(t, func() bool {
-				entries, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
-				require.NoError(t, vm.Run(context.Background()))
-				length, err := vm.Pop()
-				require.NoError(t, err)
-				folded, err := vm.Pop()
-				require.NoError(t, err)
-				held := liveOf(vm)
-				vm.Reset()
-				vm.Flush()
-				out = [4]any{folded, length, held, liveOf(vm)}
-				entered, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
-				return threshold < 0 || entered > entries
-			})
-			return out
+			require.NoError(t, vm.Run(context.Background()))
+			length, err := vm.Pop()
+			require.NoError(t, err)
+			folded, err := vm.Pop()
+			require.NoError(t, err)
+			held := liveOf(vm)
+			vm.Reset()
+			return [4]any{folded, length, held, liveOf(vm)}
 		}
 		testenv.MustHaveJIT(t)
 		require.Equal(t, run(-1), run(1), "fold, final length, held and live heap values")
@@ -25180,20 +25171,18 @@ func BenchmarkInterpreter_Run(b *testing.B) {
 				vm := interp.MustNew(tt.program, mode.opts...)
 				b.Cleanup(func() { require.NoError(b, vm.Close()) })
 
-				for range 1 {
-					err := vm.Run(ctx)
-					if tt.err != nil {
-						require.ErrorIs(b, err, tt.err)
-					} else {
+				err := vm.Run(ctx)
+				if tt.err != nil {
+					require.ErrorIs(b, err, tt.err)
+				} else {
+					require.NoError(b, err)
+					for _, want := range tt.values {
+						got, err := vm.Pop()
 						require.NoError(b, err)
-						for _, want := range tt.values {
-							got, err := vm.Pop()
-							require.NoError(b, err)
-							require.Equal(b, want, got)
-						}
+						require.Equal(b, want, got)
 					}
-					vm.Reset()
 				}
+				vm.Reset()
 
 				var runErr error
 				var elapsed time.Duration
