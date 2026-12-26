@@ -173,11 +173,7 @@ func Translate(module Module, profiles Profiles, address int, function *types.Fu
 	if !ok {
 		return nil, nil, fmt.Errorf("%w: entry %d starts no block", ErrEntry, entry)
 	}
-	t, ok := newTranslation(module, activation{function: function, address: address, slots: function.Declared(), profile: profiles.Of(address)}, g.Blocks, profiles)
-	if !ok {
-		return nil, nil, fmt.Errorf("%w: analysis", ErrUnsupported)
-	}
-	reached, ok := t.analyze(0, facts{closures: make([]int, len(t.acts[0].slots))})
+	t, reached, ok := newTranslation(module, activation{function: function, address: address, slots: function.Declared(), profile: profiles.Of(address)}, g.Blocks, profiles)
 	if !ok {
 		return nil, nil, fmt.Errorf("%w: analysis", ErrUnsupported)
 	}
@@ -418,14 +414,15 @@ func rotate(f *ssa.Function) *ssa.Function {
 // then, breadth first up to memberMax functions, it admits each target that
 // can share the root's frame and translates alone, and collects the targets
 // that member proves in turn. A target proven only by facts that flow across
-// members is missed, which leaves its call an exit. It fails when the root
-// itself does not translate.
-func newTranslation(m Module, root activation, blocks []cfg.Block, profiles Profiles) (*translation, bool) {
+// members is missed, which leaves its call an exit. It returns the analysis of
+// the members from the root's entry, and fails when the root itself does not
+// translate or the members do not analyze together.
+func newTranslation(m Module, root activation, blocks []cfg.Block, profiles Profiles) (*translation, reach, bool) {
 	t := &translation{module: m}
 	t.add(root, blocks)
 	reached, ok := t.analyze(0, facts{closures: make([]int, len(root.slots))})
 	if !ok {
-		return nil, false
+		return nil, reach{}, false
 	}
 	queue := reached.proofs
 	for q := 0; q < len(queue) && len(t.acts) < memberMax; q++ {
@@ -440,14 +437,18 @@ func newTranslation(m Module, root activation, blocks []cfg.Block, profiles Prof
 		act := activation{function: target.function, address: target.address, slots: target.function.Declared(), profile: profiles.Of(target.address)}
 		alone := &translation{module: m}
 		alone.add(act, g.Blocks)
-		reached, ok := alone.analyze(0, facts{closures: make([]int, len(act.slots))})
+		found, ok := alone.analyze(0, facts{closures: make([]int, len(act.slots))})
 		if !ok {
 			continue
 		}
 		t.add(act, g.Blocks)
-		queue = append(queue, reached.proofs...)
+		queue = append(queue, found.proofs...)
 	}
-	return t, true
+	// Admitted members add spans the root's analysis did not see.
+	if len(t.acts) > 1 {
+		reached, ok = t.analyze(0, facts{closures: make([]int, len(root.slots))})
+	}
+	return t, reached, ok
 }
 
 // admits reports whether target, the function at address, can share the
