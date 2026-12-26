@@ -557,7 +557,7 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 // module has loops reaches one at each header, so settle already reports
 // cancellation there. Native code reads a word per capture without a
 // bounds check, so a frame without its captures declines too.
-func (e *engine) enter(i *Interpreter, s *site) bool {
+func (e *engine) enter(i *Interpreter, s *header) bool {
 	if (s.entry && len(s.headers) == 0 && cancelled(i)) || len(i.fr.upvals) < len(s.fn.Captures) || e.depth >= uint64(len(e.ctx.Records)) {
 		return false
 	}
@@ -777,7 +777,7 @@ func (e *engine) quiesce() {
 // its refutation (judge); a fallback its price; a runtime exit its price,
 // charged to its ledger before it is served. Either price invalidates the code
 // once its work no longer pays.
-func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, mark int64, start int, deopt func(*jit.Exit)) (ok, invalidate bool, fault any) {
+func (e *engine) settle(i *Interpreter, code *jit.Code, s *header, exited bool, mark int64, start int, deopt func(*jit.Exit)) (ok, invalidate bool, fault any) {
 	ctx := e.ctx
 	ledger := e.policy.ledger(code, s)
 	for {
@@ -1387,7 +1387,7 @@ func (e *engine) metricEntry(i *Interpreter, c *jit.Code) {
 // finish closes an OSR activation after it returned. Ordinary RETURN results are
 // already at the frame base; module completion leaves results past locals and
 // advances IP past code so threaded dispatch completes.
-func (e *engine) finish(i *Interpreter, s *site, c *jit.Code) {
+func (e *engine) finish(i *Interpreter, s *header, c *jit.Code) {
 	f := i.fr
 	if s.module {
 		f.ip = len(s.fn.Code)

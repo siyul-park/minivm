@@ -390,7 +390,7 @@ func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params, result
 		case want.Equals(types.TypeAny()):
 		case want.Kind() == types.KindRef && got.Kind() == types.KindRef:
 			// A null fits any ref type; a live ref must hold a value of it.
-			ok = got.Ref() == 0 || i.heap.Alive(got.Ref()) && verify(i.heap.At(got.Ref()), want) == nil
+			ok = got.Ref() == 0 || i.heap.Alive(got.Ref()) && assignable(i.heap.At(got.Ref()), want) == nil
 		case got.Kind() == want.Kind():
 		case want.Kind() == types.KindI64 && got.Kind() == types.KindRef && i.heap.Alive(got.Ref()):
 			// A wide i64 lives on the heap.

@@ -41,7 +41,7 @@ type policy struct {
 	entries []int64
 	// sites indexes every observed OSR site by (address, ip): drain looks a
 	// failed OSR unit's site up here to restore its threaded handler.
-	sites map[key]*site
+	sites map[key]*header
 }
 
 // unit is what the policy knows of one address.
@@ -69,10 +69,10 @@ type key struct {
 	address, ip int
 }
 
-// site is one OSR entry's observation state — a loop header, or loop-free
+// header is one OSR entry's observation state — a loop header, or loop-free
 // module code's ip 0 — owned by the wrapper closure that replaces its
 // threaded handler when the JIT is constructed.
-type site struct {
+type header struct {
 	address, ip int
 	fn          *types.Function
 	// module reports whether fn completes through TermComplete instead of
@@ -178,7 +178,7 @@ func (p *policy) wake(i *Interpreter) bool {
 	p.shared = newShared(i)
 	p.units = units
 	p.entries = make([]int64, len(i.code))
-	p.sites = map[key]*site{}
+	p.sites = map[key]*header{}
 	p.feedback.table = &p.shared.profiles
 	p.gates = make([]bool, len(i.code))
 	for addr, u := range units {
@@ -321,7 +321,7 @@ func (p *policy) count(i *Interpreter, addr int, fn *types.Function) {
 // native callees' work is credited to as well; a refusal invalidates the code
 // that took the exit, a native callee's in place. A deopt is judged against
 // that code. It reports whether the run's own code is invalidated.
-func (p *policy) account(i *Interpreter, exit *jit.Exit, class jit.Class, entered, code *jit.Code, s *site) bool {
+func (p *policy) account(i *Interpreter, exit *jit.Exit, class jit.Class, entered, code *jit.Code, s *header) bool {
 	switch class {
 	case jit.ClassTrap:
 		return false
@@ -386,7 +386,7 @@ func (p *policy) waits(c *Continuation) bool {
 // ledger is the native-work ledger of code entered at s, or, with s nil, at
 // its address across Go entries: a site's is independent of native CALL
 // entries at the same address.
-func (p *policy) ledger(code *jit.Code, s *site) *jit.Ledger {
+func (p *policy) ledger(code *jit.Code, s *header) *jit.Ledger {
 	if s != nil {
 		return &s.ledger
 	}
@@ -397,7 +397,7 @@ func (p *policy) ledger(code *jit.Code, s *site) *jit.Ledger {
 // deopt at a CALL also records the callee on the materialized stack with see:
 // the threaded CALL records none when its callee's hook is gated, or is a
 // closure's, so this deopt is how a compiled site learns its callee.
-func (p *policy) reject(i *Interpreter, exit *jit.Exit, entered, code *jit.Code, s *site) bool {
+func (p *policy) reject(i *Interpreter, exit *jit.Exit, entered, code *jit.Code, s *header) bool {
 	p.feedback.record(exit)
 	if body := i.function(i.fr.addr).Code; i.fr.ip < len(body) && instr.Opcode(body[i.fr.ip]) == instr.CALL && i.stack[i.sp-1].Kind() == types.KindRef {
 		p.see(i, i.stack[i.sp-1].Ref())
@@ -422,7 +422,7 @@ func (p *policy) see(i *Interpreter, ref int) {
 // exit, and reports whether the run's own code is invalidated. refute judges the
 // run's own code; a native callee's code that is still published is judged
 // against its own feedback and count, and invalidated here.
-func (p *policy) judge(entered, code *jit.Code, s *site) bool {
+func (p *policy) judge(entered, code *jit.Code, s *header) bool {
 	if entered == code {
 		return p.refute(code, s)
 	}
@@ -437,7 +437,7 @@ func (p *policy) judge(entered, code *jit.Code, s *site) bool {
 // a profile it was compiled from moved, which a recompile can use, else at
 // the tolerance count. An address's count restarts at its invalidation; a
 // site's never does, so it also bounds the site's recompiles.
-func (p *policy) refute(code *jit.Code, s *site) bool {
+func (p *policy) refute(code *jit.Code, s *header) bool {
 	refutes := &p.units[code.Address].refutes
 	if s != nil {
 		refutes = &s.refutes
@@ -475,7 +475,7 @@ func (p *policy) invalidate(code *jit.Code) {
 // entry site's submit waits for every header site of the same address to
 // resolve first (resolved), so it never takes the queue's one address-0
 // slot ahead of them.
-func (p *policy) observe(i *Interpreter, addr int, fn *types.Function, enter func(*Interpreter, *site) bool) {
+func (p *policy) observe(i *Interpreter, addr int, fn *types.Function, enter func(*Interpreter, *header) bool) {
 	g, err := cfg.New(fn.Code, fn.Handlers)
 	if err != nil {
 		metric(i, metricCompiles, 1, prof.Label{Key: "tier", Value: jit.Optimized.String()}, prof.Label{Key: "outcome", Value: outcomeFailed})
@@ -498,7 +498,7 @@ func (p *policy) observe(i *Interpreter, addr int, fn *types.Function, enter fun
 				cadence = interval
 			}
 		}
-		s := &site{address: addr, ip: ip, fn: fn, module: addr == 0, inner: code[ip], entry: entry, headers: own, threshold: threshold, cadence: cadence}
+		s := &header{address: addr, ip: ip, fn: fn, module: addr == 0, inner: code[ip], entry: entry, headers: own, threshold: threshold, cadence: cadence}
 		p.sites[key{addr, ip}] = s
 		code[ip] = p.observer(s, enter)
 	}
@@ -516,7 +516,7 @@ func (p *policy) observe(i *Interpreter, addr int, fn *types.Function, enter fun
 // or straight through to the handler; a site that enters native code never
 // falls through to it itself, since native code always leaves the interpreter
 // at the right next instruction, materialized or not.
-func (p *policy) observer(s *site, enter func(*Interpreter, *site) bool) func(*Interpreter) {
+func (p *policy) observer(s *header, enter func(*Interpreter, *header) bool) func(*Interpreter) {
 	return func(i *Interpreter) {
 		if s.code != nil && enter(i, s) {
 			return
@@ -601,7 +601,7 @@ func (p *policy) drain(i *Interpreter) {
 
 // refresh returns s's published code, looked up again once invalidated; nil
 // when none is, which clears s.code.
-func (p *policy) refresh(s *site) *jit.Code {
+func (p *policy) refresh(s *header) *jit.Code {
 	c := s.code
 	if c.Invalidated() {
 		if c = p.shared.cache.CodeAt(s.address, s.ip); c == nil {
@@ -616,7 +616,7 @@ func (p *policy) refresh(s *site) *jit.Code {
 // invalidateSite unpublishes s's code, of which code just ran. Feedback that
 // moved re-arms s for a recompile, bounded by tolerance and, under the
 // automatic policy, spaced by a raised threshold; otherwise s is disabled.
-func (p *policy) invalidateSite(i *Interpreter, s *site, code *jit.Code) {
+func (p *policy) invalidateSite(i *Interpreter, s *header, code *jit.Code) {
 	p.shared.cache.InvalidateAt(s.address, s.ip)
 	s.code = nil
 	if s.refutes < tolerance && p.feedback.stale(code.Deps) {
@@ -633,7 +633,7 @@ func (p *policy) invalidateSite(i *Interpreter, s *site, code *jit.Code) {
 }
 
 // disable restores s's threaded handler and forgets s.
-func (p *policy) disable(i *Interpreter, s *site) {
+func (p *policy) disable(i *Interpreter, s *header) {
 	i.code[s.address][s.ip] = s.inner
 	delete(p.sites, key{s.address, s.ip})
 }
@@ -664,7 +664,7 @@ func (p *policy) markFailed(addr int, tier jit.Tier) {
 	}
 }
 
-func (s *site) onCadence() bool {
+func (s *header) onCadence() bool {
 	s.count++
 	return s.count%s.cadence == 0
 }
