@@ -8643,6 +8643,34 @@ func nestedSuspension() *program.Program {
 	return program.New(code, program.WithTags(yield), program.WithConstants(inner, body))
 }
 
+// lastReference suspends from a function that only the element of a constant
+// array holds and that clears that element: its handler serves the trap past
+// the suspension only while its frame keeps it alive.
+func lastReference() *program.Program {
+	yield := named("yield", types.TypeI32())
+	b := instr.NewBuilder()
+	from, to, catch := b.Label(), b.Label(), b.Label()
+	b.Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.ARRAY_SET)
+	b.Emit(instr.I32_CONST, 7).Emit(instr.SUSPEND, 0)
+	b.Bind(from).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 0).Emit(instr.I32_DIV_S).Emit(instr.RETURN)
+	b.Bind(to).Bind(catch).Emit(instr.DROP).Emit(instr.I32_CONST, 40).Emit(instr.RETURN)
+	b.Try(from, to, catch, 0)
+	code := assembled(b)
+	inner := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code), Handlers: b.Handlers()}
+	body := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+		b.Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.CALL).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
+	})
+	root := assembledBy(func(b *instr.Builder) {
+		next, never, end := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Emit(instr.UNREACHABLE)
+		b.Bind(next).Resume([]uint64{0}, never).Emit(instr.I32_ADD).Br(end)
+		b.Bind(never).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
+		b.Bind(end)
+	})
+	elements := &types.ArrayLiteral{Typ: types.NewArrayType(inner.Typ), Elems: []types.Value{inner}}
+	return program.New(root, program.WithTags(yield), program.WithConstants(elements, body))
+}
+
 // innerHandler suspends past an inner prompt that takes another tag.
 func innerHandler() *program.Program {
 	yield := named("yield", types.TypeI32())
@@ -17700,6 +17728,19 @@ func TestInterpreter_Run(t *testing.T) {
 			require.Equal(t, types.I64(tt.value), vm.Heap().At(alias.Ref()), tt.name)
 			require.Equal(t, alias, word, tt.name)
 			require.Equal(t, 2, vm.Heap().Count(alias.Ref()), tt.name)
+		}
+	})
+
+	t.Run("keeps a function alive while a suspended frame holds its last reference", func(t *testing.T) {
+		for _, threshold := range []int{-1, 1} {
+			vm := interp.MustNew(lastReference(), interp.WithThreshold(threshold))
+			t.Cleanup(func() { require.NoError(t, vm.Close()) })
+
+			require.NoError(t, vm.Run(context.Background()))
+
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			require.Equal(t, types.I32(7+40+1), got)
 		}
 	})
 

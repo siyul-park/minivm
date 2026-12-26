@@ -63,9 +63,12 @@ type Interpreter struct {
 	due    bool
 	closed bool
 
-	types       []types.Type
-	tags        []*types.Tag
-	constants   []types.Boxed
+	types     []types.Type
+	tags      []*types.Tag
+	constants []types.Boxed
+	// pinned bounds the addresses of the constant functions, which i.constants
+	// holds for as long as the heap does.
+	pinned      int
 	globals     []types.Boxed
 	globalTypes []types.Type
 	instrs      [][]byte
@@ -1482,6 +1485,7 @@ func (i *Interpreter) load(constants []types.Value) {
 	queue := append([]types.Value(nil), constants...)
 	// A background compile reads the previous slice, so reloading builds a new one.
 	i.constants = make([]types.Boxed, len(constants))
+	i.pinned = 0
 	slots := make([]func(types.Boxed), len(queue))
 	for index := range queue {
 		slots[index] = func(value types.Boxed) {
@@ -1585,6 +1589,10 @@ func (i *Interpreter) load(constants []types.Value) {
 			i.fit(addr + 1)
 			i.instrs[addr] = fn.Code
 			i.handlers[addr] = fn.Handlers
+			// The pool's own entries load before what they nest.
+			if head < len(constants) {
+				i.pinned = addr + 1
+			}
 		}
 	}
 
@@ -2450,20 +2458,28 @@ func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
 	}
 	end := i.sp - n
 	c.frames = append(c.frames[:0], i.frames[p.fp:i.fp]...)
+	// An image is the same whichever tier wrote it, so either resumes it: the
+	// root frame of each continuation in it (anchor below) owns its
+	// function's reference, though a threaded tail call left it none, and
+	// every other frame borrows a plain function the constant pool holds, as
+	// a native call of one releases nothing.
 	for idx := range c.frames {
-		c.frames[idx].bp -= p.sp
-	}
-	// The image's root frame owns its function's reference, as native
-	// suspensions write it, though a threaded tail call left the frame none.
-	if len(c.frames) > 0 && c.frames[0].ref > 0 && !c.frames[0].release {
-		i.heap.Inc(c.frames[0].ref, 1)
-		c.frames[0].release = true
+		f := &c.frames[idx]
+		f.bp -= p.sp
+		if idx > 0 && f.release && f.ref == f.addr && f.ref < i.pinned {
+			i.heap.Dec(f.ref)
+			f.release = false
+		}
 	}
 	c.stack = append(c.stack[:0], i.stack[p.sp:end]...)
 	c.prompts = append(c.prompts[:0], i.prompts[k+1:]...)
 	for idx := range c.prompts {
 		c.prompts[idx].fp -= p.fp
 		c.prompts[idx].sp -= p.sp
+	}
+	i.anchor(c.frames, 0)
+	for _, q := range c.prompts {
+		i.anchor(c.frames, q.fp)
 	}
 	for idx := p.fp; idx < i.fp; idx++ {
 		i.frames[idx] = frame{}
@@ -2689,6 +2705,15 @@ func (i *Interpreter) handle(r any) bool {
 	}
 	i.land(fp, h, exc)
 	return true
+}
+
+// anchor makes the frame at of an image own its function's reference. A
+// continuation whose tail call suspended left the image no frame there.
+func (i *Interpreter) anchor(frames []frame, at int) {
+	if at < len(frames) && frames[at].ref > 0 && !frames[at].release {
+		i.heap.Inc(frames[at].ref, 1)
+		frames[at].release = true
+	}
 }
 
 // handler walks frames from innermost outward, down to floor, for the first

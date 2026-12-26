@@ -1198,11 +1198,6 @@ func (l *lowering) entries() ([]jit.Entry, error) {
 	var entries []jit.Entry
 	for i, live := range l.a.Live(labels...) {
 		p := points[i]
-		// A call that releases its callee's reference rewinds threaded:
-		// the image's frame may hold none (arm64 rewind, settle).
-		if p.Start == nil && p.Owned {
-			continue
-		}
 		reloads := map[asm.VReg]bool{}
 		for _, v := range slices.Concat(p.Results, p.Consts) {
 			reloads[l.Reg(v)] = true

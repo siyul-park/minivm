@@ -5731,20 +5731,18 @@ func TestMachine_Call(t *testing.T) {
 			Tags: 0b11, Takes: 0b11, Clauses: []compile.Clause{{Bit: 0, Values: []ssa.Value{6, 7}}, {Bit: 1, Values: []ssa.Value{9}}}, Selector: 8,
 		}, r))
 
-		heap, cont, frames, count, record, table, code, size, scans, data := vr(1), vr(2), vr(3), vr(4), vr(5), vr(6), vr(7), vr(8), vr(10), vr(11)
-		settling, remaining, returned, tag, ref, dirty := vr(12), vr(13), vr(14), vr(15), vr(16), vr(9)
-		at, slots, left, frame, resumer, pair, pairs := vr(17), vr(18), vr(19), vr(20), vr(21), vr(22), vr(23)
-		entry, handle, state, callee, again, consumed := vr(24), vr(25), vr(26), vr(27), vr(28), vr(29)
+		heap, cont, frames, count, record, table, code, size, scans, data := vr(1), vr(2), vr(3), vr(4), vr(5), vr(6), vr(7), vr(8), vr(9), vr(10)
+		at, slots, left, frame, resumer, pair, pairs := vr(11), vr(12), vr(13), vr(14), vr(15), vr(16), vr(17)
+		entry, handle, state, callee, again, consumed := vr(18), vr(19), vr(20), vr(21), vr(22), vr(23)
 		// Call makes its own labels after join, in order: start's fresh and
 		// run, rewind's one-frame skip, inner prompt check and its return,
 		// frame loop, its pair scan and hit, its copy loop's and its end, the
 		// inner prompt check's loop, its pair scan and hit, then finish's
 		// suspended, its merge, and one past each clause's.
 		fresh, run, roomy, nested, checked, each, scan, found := join+1, join+2, join+3, join+4, join+5, join+6, join+7, join+8
-		settled, loop, done := join+9, join+10, join+11
-		again2, next2, counted, end := join+12, join+13, join+14, join+15
-		inner, look, hit := join+16, join+17, join+18
-		suspended, merge, other := join+19, join+20, join+21
+		loop, done, end := join+9, join+10, join+11
+		inner, look, hit := join+12, join+13, join+14
+		suspended, merge, other := join+15, join+16, join+17
 		require.Equal(t, slices.Concat(
 			[]asm.Instruction{target.UXTW(target.X16, r.Reg(1))},
 			target.LDI(target.X17, types.Mark(types.KindI32)),
@@ -5796,7 +5794,6 @@ func TestMachine_Call(t *testing.T) {
 				target.CMP(target.X16, target.X17),
 				target.BCondLabel(target.OpBNE, fallback),
 				target.MOV(record, target.X27),
-				target.MOVZ(dirty, 0, 0),
 				target.LDR(table, frames, int16(continuation.Frame.Addr)),
 				target.LDR(target.X17, frames, int16(continuation.Frame.IP)),
 				target.LSLI(table, table, 7),
@@ -5812,18 +5809,6 @@ func TestMachine_Call(t *testing.T) {
 				target.BLabel(fallback),
 				target.LDR(code, table, 8),
 				target.CBZLabel(code, fallback),
-				target.CMPI(count, 1),
-				target.BCondLabel(target.OpBEQ, settled),
-				target.LDR(target.W16, table, 4),
-				target.CBNZLabel(target.W16, settled),
-				target.LDRB(target.X17, frames, int16(continuation.Frame.Size+continuation.Frame.Release)),
-				target.CBZLabel(target.X17, settled),
-				target.LDR(target.X16, frames, int16(continuation.Frame.Size+continuation.Frame.Addr)),
-				target.LDR(target.X17, frames, int16(continuation.Frame.Size+continuation.Frame.Ref)),
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBNE, settled),
-				target.ADDI(code, code, 1),
-				target.MOVZ(dirty, 1, 0),
 				target.STR(code, record, int16(jit.RecordEntry)),
 				target.ADDI(record, record, uint16(jit.SizeofRecord)),
 				target.ADDI(frames, frames, uint16(continuation.Frame.Size)),
@@ -5851,27 +5836,6 @@ func TestMachine_Call(t *testing.T) {
 				target.ADDI(target.X16, target.X16, 8),
 				target.SUBI(size, size, 1),
 				target.BLabel(loop),
-				target.CBZLabel(dirty, counted),
-				target.LDR(settling, cont, int16(continuation.Frames)),
-				target.LDR(remaining, cont, int16(continuation.Frames+jit.OffsetSliceLen)),
-				target.MOV(returned, target.X27),
-				target.LDR(target.X16, returned, int16(jit.RecordEntry)),
-				target.ANDI(tag, target.X16, 1),
-				target.SUB(target.X16, target.X16, tag),
-				target.STR(target.X16, returned, int16(jit.RecordEntry)),
-				target.CBZLabel(tag, next2),
-				target.LDR(ref, settling, int16(continuation.Frame.Size+continuation.Frame.Ref)),
-				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetRC)),
-				target.LSLI(target.X17, ref, 3),
-				target.ADD(target.X16, target.X16, target.X17),
-				target.LDR(target.X17, target.X16, 0),
-				target.SUBI(target.X17, target.X17, 1),
-				target.STR(target.X17, target.X16, 0),
-				target.ADDI(returned, returned, uint16(jit.SizeofRecord)),
-				target.ADDI(settling, settling, uint16(continuation.Frame.Size)),
-				target.SUBSI(remaining, remaining, 1),
-				target.BCondLabel(target.OpBNE, again2),
-				target.LDR(code, target.X27, int16(jit.RecordEntry)),
 				target.STR(target.XZR, cont, int16(continuation.Stack+jit.OffsetSliceLen)),
 				target.STR(target.XZR, cont, int16(continuation.Frames+jit.OffsetSliceLen)),
 				target.STR(target.XZR, cont, int16(continuation.Prompts+jit.OffsetSliceLen)),

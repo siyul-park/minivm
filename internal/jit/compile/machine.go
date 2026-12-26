@@ -280,9 +280,9 @@ type Suspend struct {
 // activation, and Entry the rewind entry. Start is the Start call the point
 // is at, nil elsewhere: its pad pops the call's prompt into the image's
 // inner prompts, and its rewind entry pushes it back, reloading the call's
-// Target from it. A plain call's point that is Owned has no rewind entry, so
-// every call a rewind resumes past owns no reference of its callee: a frame
-// the interpreter captured does, and the rewind takes it back.
+// Target from it. A plain call's point is never Owned: a call that owns its
+// callee's reference is generic, and has no point. A rewind therefore resumes
+// no plain call past one that releases its callee.
 type Point struct {
 	Function  int
 	IP        int
