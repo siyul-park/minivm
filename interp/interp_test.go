@@ -5227,7 +5227,7 @@ func TestWithThreshold(t *testing.T) {
 		want := runProgram(t, prog)
 
 		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithProfiler(profiler))
+		vm := interp.MustNew(prog, interp.WithProfiler(profiler), interp.WithQueue(0))
 		defer vm.Close()
 		require.NoError(t, vm.Run(context.Background()))
 		got, err := vm.Pop()
@@ -5250,7 +5250,7 @@ func TestWithThreshold(t *testing.T) {
 			want := runProgram(t, prog)
 
 			profiler := prof.New()
-			vm := interp.MustNew(prog, interp.WithProfiler(profiler), interp.WithTick(1<<30))
+			vm := interp.MustNew(prog, interp.WithProfiler(profiler), interp.WithTick(1<<30), interp.WithQueue(0))
 			require.NoError(t, vm.Run(context.Background()))
 			got, err := vm.Pop()
 			require.NoError(t, err)
@@ -10851,31 +10851,17 @@ func TestWithThreshold(t *testing.T) {
 
 		wantValue, wantCount := runProgramString(t, refArrayProgram(t, 20000))
 
-		var runErr, popErr error
-		var value string
-		var count int
-		var entries float64
 		profiler := prof.New()
-		vm := interp.MustNew(refArrayProgram(t, 20000), interp.WithThreshold(1), interp.WithProfiler(profiler))
+		vm := interp.MustNew(refArrayProgram(t, 20000), interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
 		defer vm.Close()
-		poll(t, func() bool {
-			runErr = vm.Run(context.Background())
-			if runErr != nil {
-				return true
-			}
-			value, count, popErr = popString(vm)
-			if popErr != nil {
-				return true
-			}
-			vm.Reset()
-			vm.Flush()
-			entries, _ = profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "baseline"})
-			return entries > 0
-		})
-		require.NoError(t, runErr)
-		require.NoError(t, popErr)
+		require.NoError(t, vm.Run(context.Background()))
+		value, count, err := popString(vm)
+		require.NoError(t, err)
+		vm.Flush()
+
 		require.Equal(t, wantValue, value)
 		require.Equal(t, wantCount, count)
+		require.Positive(t, nativeEntries(profiler))
 	})
 
 	t.Run("stores and overwrites null in containers as threaded does", func(t *testing.T) {
@@ -16135,6 +16121,76 @@ func TestWithThreshold(t *testing.T) {
 			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
 		}, program.WithTypes(types.TypeI32(), record), program.WithConstants(f, types.NewStruct(nil, record, types.BoxI32(1), types.BoxI64(100)), types.NewArray(nil, types.TypeI32Array(), 1)))
 		compareNative(t, prog)
+	})
+}
+
+func TestWithQueue(t *testing.T) {
+	t.Run("compiles with a queue of 0 before the program goes on", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		prog := fibCallsProgram(t, 4)
+		var entries []float64
+		for range 2 {
+			profiler := prof.New()
+			vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+
+			require.NoError(t, vm.Run(context.Background()))
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			vm.Flush()
+			require.NoError(t, vm.Close())
+
+			require.Equal(t, types.I32(4*610), got)
+			require.Positive(t, nativeEntries(profiler))
+			entries = append(entries, nativeEntries(profiler))
+		}
+		require.Equal(t, entries[0], entries[1])
+	})
+
+	t.Run("enters a loop it compiled with a queue of 0 at the same visit", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// Too few iterations for the site's next look at the cache.
+		prog := iterativeFibProgram(t, 8)
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+		defer vm.Close()
+
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		vm.Flush()
+
+		require.Equal(t, runProgram(t, prog), got)
+		require.Positive(t, nativeEntries(profiler))
+	})
+
+	t.Run("shares one publication between the members of a pool", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		profiler := prof.New()
+		pool, err := interp.NewPool(fibCallsProgram(t, 4), 2, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+		require.NoError(t, err)
+		defer pool.Close()
+		var members []*interp.Interpreter
+		var published float64
+		for range 2 {
+			vm, err := pool.Get(context.Background())
+			require.NoError(t, err)
+			members = append(members, vm)
+
+			require.NoError(t, vm.Run(context.Background()))
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			vm.Flush()
+
+			require.Equal(t, types.I32(4*610), got)
+			if published == 0 {
+				published = compiles(profiler)
+			}
+		}
+		require.Positive(t, published)
+		require.Equal(t, published, compiles(profiler))
+		for _, vm := range members {
+			pool.Put(vm)
+		}
 	})
 }
 

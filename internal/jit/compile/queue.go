@@ -13,6 +13,8 @@ type Queue struct {
 	// workers is how many workers the first accepted Submit starts; zero
 	// once started.
 	workers int
+	// limit is how many units may wait for a worker; negative is no limit.
+	limit int
 
 	pending []Unit
 	// active holds every address queued, compiling, or finished but not
@@ -37,37 +39,44 @@ type Job struct {
 
 // NewQueue returns a Queue whose workers each own one machine(). Workers
 // start at the first accepted Submit, so a Queue never used costs no
-// goroutine or machine. A nil machine or fewer than one worker is a
-// programmer error and panics.
-func NewQueue(machine func() Machine, workers int) *Queue {
+// goroutine or machine. At most limit units wait for a worker, the ones being
+// compiled not counted; a negative limit sets none. A nil machine or fewer
+// than one worker is a programmer error and panics.
+func NewQueue(machine func() Machine, workers, limit int) *Queue {
 	if machine == nil {
 		panic("compile: nil machine factory")
 	}
 	if workers < 1 {
 		panic("compile: at least one worker is required")
 	}
-	q := &Queue{machine: machine, workers: workers, active: map[int]bool{}}
+	q := &Queue{machine: machine, workers: workers, limit: limit, active: map[int]bool{}}
 	q.cond = sync.NewCond(&q.mu)
 	return q
 }
 
-// Submit queues u for compilation. It reports false, never blocking, when a
-// unit of u.Address is queued, compiling, or finished but not drained, or
-// the queue is closed.
-func (q *Queue) Submit(u Unit) bool {
+// Submit hands u to a worker or, when limit units already wait, compiles it
+// before returning, and then reports compiled: u's job is ready for Drain. It
+// does not accept u when a unit of u.Address is queued, compiling, or finished
+// but not drained, or the queue is closed.
+func (q *Queue) Submit(u Unit) (accepted, compiled bool) {
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	if q.closed || q.active[u.Address] {
-		return false
+		q.mu.Unlock()
+		return false, false
 	}
 	q.active[u.Address] = true
+	if q.limit >= 0 && len(q.pending) >= q.limit {
+		q.mu.Unlock()
+		return true, q.compile(u, q.machine())
+	}
+	defer q.mu.Unlock()
 	q.pending = append(q.pending, u)
 	for range q.workers {
 		go q.work()
 	}
 	q.workers = 0
 	q.cond.Signal()
-	return true
+	return true, false
 }
 
 // Close stops accepting units, discards units no worker has started, and
@@ -119,18 +128,24 @@ func (q *Queue) work() {
 		q.pending = q.pending[1:]
 		q.mu.Unlock()
 
-		code, err := Compile(u, m)
-
-		q.mu.Lock()
-		closed := q.closed
-		if !closed {
-			q.done = append(q.done, Job{Unit: u, Code: code, Err: err})
-			q.ready.Add(1)
-		}
-		q.mu.Unlock()
-		if closed && code != nil {
-
-			_ = code.Free()
-		}
+		q.compile(u, m)
 	}
+}
+
+// compile compiles u with m and adds its job to done. A queue closed meanwhile
+// takes no job: compile frees the code and reports false.
+func (q *Queue) compile(u Unit, m Machine) bool {
+	code, err := Compile(u, m)
+
+	q.mu.Lock()
+	closed := q.closed
+	if !closed {
+		q.done = append(q.done, Job{Unit: u, Code: code, Err: err})
+		q.ready.Add(1)
+	}
+	q.mu.Unlock()
+	if closed && code != nil {
+		_ = code.Free()
+	}
+	return !closed
 }

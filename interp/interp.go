@@ -48,6 +48,8 @@ type Interpreter struct {
 	// threshold is the JIT's WithThreshold setting, or -1 where the JIT
 	// cannot run; attach builds native from it.
 	threshold int
+	// queue is the JIT's WithQueue setting.
+	queue int
 	// heat is the work an automatic JIT lets pass, dormant, before it wakes:
 	// threaded code spends one at each frame entry and taken back edge, a Run
 	// start dormancy/32 (spend). Zero once the JIT is live, fixed, or off.
@@ -179,6 +181,7 @@ type option struct {
 	tick      int
 	fuel      uint64
 	threshold int
+	queue     int
 	scheduler Scheduler
 }
 
@@ -299,6 +302,14 @@ func WithFuel(val uint64) Option {
 // WithTick above 1.
 func WithThreshold(n int) Option {
 	return func(o *option) { o.threshold = n }
+}
+
+// WithQueue sets how many compiles may wait for the JIT's worker. A compile
+// that finds no place runs where it was requested, before the program goes on;
+// with 0 every compile does, so the same program takes the same native code on
+// every run. A negative n, the default, sets no limit.
+func WithQueue(n int) Option {
+	return func(o *option) { o.queue = n }
 }
 
 // MustNew is New for known-good programs, such as tests and fixtures. It
@@ -914,6 +925,7 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 		stack: 1024,
 		heap:  128,
 		tick:  128,
+		queue: -1,
 	}
 	for _, o := range opts {
 		o(&opt)
@@ -1014,7 +1026,7 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 
 	i.threshold = -1
 	if jitEnabled(opt) {
-		i.threshold = opt.threshold
+		i.threshold, i.queue = opt.threshold, opt.queue
 		if opt.threshold == 0 {
 			i.heat = dormancy
 		}

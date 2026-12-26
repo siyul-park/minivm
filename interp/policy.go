@@ -532,7 +532,12 @@ func (p *policy) observer(s *site, enter func(*Interpreter, *site) bool) func(*I
 
 				p.drain(i)
 				u := compile.Unit{Address: s.address, Function: s.fn, Module: p.shared.module, Continuation: p.shared.layout, Profiles: p.feedback.snapshot(), Tier: jit.Optimized, IP: s.ip, OSR: true}
-				s.submitted = p.shared.queue.Submit(u)
+				var compiled bool
+				s.submitted, compiled = p.shared.queue.Submit(u)
+				if compiled {
+					p.drain(i)
+					s.code = p.shared.cache.CodeAt(s.address, s.ip)
+				}
 			}
 		case due:
 			p.drain(i)
