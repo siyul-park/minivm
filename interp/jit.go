@@ -118,6 +118,9 @@ type shared struct {
 	// map lookup.
 	suspends []uint64
 
+	// profiles is the feedback compile requests snapshot.
+	profiles profiles
+
 	// candidates holds every address, pool-wide, with published Baseline
 	// code not yet promoted or permanently blocked. Any native sharing r
 	// may nominate or sweep it, not only the one that published the job.
@@ -323,7 +326,7 @@ func (e *engine) attempt(i *Interpreter, addr int, fn *types.Function, release b
 		panic(fault)
 	}
 	if invalidate {
-		e.policy.invalidate(addr, code.Tier)
+		e.policy.invalidate(code)
 	}
 	return true
 }
@@ -366,7 +369,7 @@ func (e *engine) start(i *Interpreter, c *Continuation, cl *clause, cont, base, 
 		panic(fault)
 	}
 	if invalidate {
-		e.policy.invalidate(addr, code.Tier)
+		e.policy.invalidate(code)
 	}
 	return true
 }
@@ -408,7 +411,7 @@ func (e *engine) restore(i *Interpreter, c *Continuation, cl *clause, cont, base
 		panic(fault)
 	}
 	if invalidate {
-		e.policy.invalidate(addr, code.Tier)
+		e.policy.invalidate(code)
 	}
 	return true
 }
@@ -587,7 +590,7 @@ func (e *engine) enter(i *Interpreter, s *site) bool {
 		e.finish(i, s, c)
 	}
 	if invalidate {
-		e.policy.invalidateSite(i, s)
+		e.policy.invalidateSite(i, s, c)
 	}
 	if fault != nil {
 		panic(fault)
@@ -1402,6 +1405,7 @@ func newShared(i *Interpreter) *shared {
 		module: newModule(i),
 		calls:  make([]atomic.Int64, len(i.code)),
 	}
+	r.profiles.entries = make([]atomic.Pointer[transform.Profile], len(i.code))
 	r.suspends = make([]uint64, len(i.code))
 	for addr, obj := range r.module.Objects {
 		if obj.Function != nil {

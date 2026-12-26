@@ -2,6 +2,7 @@ package interp_test
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -237,6 +238,75 @@ func TestPool_Get(t *testing.T) {
 
 		// Invalidated sites stop deopting long before every round does.
 		require.Less(t, deopts(), float64(2*round))
+	})
+
+	t.Run("refutes code another member compiled at its first deopt", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		i32 := types.TypeI32()
+		unary := &types.FunctionType{Params: []types.Type{i32}, Returns: []types.Type{i32}}
+		inc := types.NewFunctionBuilder(unary).Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+		apply := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{i32, unary}, Returns: []types.Type{i32}}).Append(
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
+		// The module calls apply over the callee global 0 selects: a function,
+		// or a host function of its signature, which never compiles.
+		sub := interp.NewHostFunction(unary, func(_ *interp.Interpreter, args, results []types.Boxed) (int, *types.Tag, error) {
+			results[0] = types.BoxI32(args[0].I32() - 1)
+			return 1, nil, nil
+		})
+		b := instr.NewBuilder()
+		second, call2 := b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 1).Emit(instr.GLOBAL_GET, 0).BrIf(second)
+		b.Emit(instr.CONST_GET, 0).Br(call2)
+		b.Bind(second).Emit(instr.CONST_GET, 1)
+		b.Bind(call2).Emit(instr.CONST_GET, 2).Emit(instr.CALL)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		profiler := prof.New()
+		p, err := interp.NewPool(program.New(code, program.WithConstants(inc, sub, apply), program.WithGlobals(i32)), 2, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		require.NoError(t, err)
+		defer p.Close()
+		first, err := p.Get(context.Background())
+		require.NoError(t, err)
+		defer p.Put(first)
+		other, err := p.Get(context.Background())
+		require.NoError(t, err)
+		defer p.Put(other)
+
+		var errs []error
+		var got types.Value
+		call := func(vm *interp.Interpreter, selector int32) {
+			errs = append(errs, vm.SetGlobal(0, types.BoxI32(selector)), vm.Run(context.Background()))
+			got, err = vm.Pop()
+			errs = append(errs, err)
+			vm.Reset()
+			vm.Flush()
+		}
+		deopts := func() float64 {
+			v, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "deopt"})
+			return v
+		}
+		// first compiles apply speculating on the function.
+		poll(t, func() bool {
+			call(first, 0)
+			v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "ok"})
+			return v > 0
+		})
+
+		// other, which saw none of first's feedback, finds the speculation
+		// refuted: feedback moved since the compile, so the code goes at once
+		// rather than after a count of refutations.
+		before := deopts()
+		poll(t, func() bool {
+			call(other, 1)
+			return deopts() > before
+		})
+		for range 16 {
+			call(other, 1)
+		}
+
+		require.LessOrEqual(t, deopts()-before, float64(2))
+		require.NoError(t, errors.Join(errs...))
+		require.Equal(t, types.I32(0), got)
 	})
 
 	t.Run("pooled interpreters entering and invalidating shared code concurrently match threaded", func(t *testing.T) {

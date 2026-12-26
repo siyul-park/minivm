@@ -39,9 +39,6 @@ type policy struct {
 	// Baseline function prologue increments its own address there, including
 	// native-to-native entries.
 	entries []int64
-	// built is the profiles each address's published code was compiled from,
-	// per tier: an invalidation blocks a recompile only when none has moved since.
-	built [][2][]jit.Dep
 	// sites indexes every observed OSR site by (address, ip): drain looks a
 	// failed OSR unit's site up here to restore its threaded handler.
 	sites map[key]*site
@@ -106,8 +103,6 @@ type site struct {
 	// code is the published code once a cache lookup has found it; nil
 	// until then, and again once the site fails.
 	code *jit.Code
-	// built is the profiles s's published code was compiled from.
-	built []jit.Dep
 	// refutes counts s's refuted speculations and re-arms: never reset, so
 	// they bound s's recompiles.
 	refutes int
@@ -183,9 +178,8 @@ func (p *policy) wake(i *Interpreter) bool {
 	p.shared = newShared(i)
 	p.units = units
 	p.entries = make([]int64, len(i.code))
-	p.built = make([][2][]jit.Dep, len(i.code))
 	p.sites = map[key]*site{}
-	p.feedback.profiles = make([]*transform.Profile, len(i.code))
+	p.feedback.table = &p.shared.profiles
 	p.gates = make([]bool, len(i.code))
 	for addr, u := range units {
 		p.gates[addr] = u.trivial
@@ -244,6 +238,7 @@ func (p *policy) length(i *Interpreter, addr int, lengths map[int]int) int {
 func (p *policy) join(r *shared) *shared {
 	own := p.shared
 	p.shared = r
+	p.feedback = feedback{table: &r.profiles}
 	return own
 }
 
@@ -348,7 +343,7 @@ func (p *policy) account(i *Interpreter, exit *jit.Exit, class jit.Class, entere
 			return true
 		}
 		if !entered.Invalidated() {
-			p.invalidate(entered.Address, entered.Tier)
+			p.invalidate(entered)
 		}
 		return false
 	case jit.ClassDeopt:
@@ -442,7 +437,7 @@ func (p *policy) judge(entered, code *jit.Code, s *site) bool {
 		return p.refute(code, s)
 	}
 	if !entered.Invalidated() && p.refute(entered, nil) {
-		p.invalidate(entered.Address, entered.Tier)
+		p.invalidate(entered)
 	}
 	return false
 }
@@ -453,24 +448,25 @@ func (p *policy) judge(entered, code *jit.Code, s *site) bool {
 // the tolerance count. An address's count restarts at its invalidation; a
 // site's never does, so it also bounds the site's recompiles.
 func (p *policy) refute(code *jit.Code, s *site) bool {
-	refutes, built := &p.units[code.Address].refutes, p.built[code.Address][code.Tier-1]
+	refutes := &p.units[code.Address].refutes
 	if s != nil {
-		refutes, built = &s.refutes, s.built
+		refutes = &s.refutes
 	}
-	if p.feedback.stale(built) {
+	if p.feedback.stale(code.Deps) {
 		return true
 	}
 	*refutes++
 	return *refutes >= tolerance
 }
 
-// invalidate unpublishes addr's code at tier and restarts its counters. The tier
-// fails only when no profile it was built from moved: a recompile would get
-// no new input.
-func (p *policy) invalidate(addr int, tier jit.Tier) {
+// invalidate unpublishes the code at code's address and restarts its counters.
+// code's tier fails only when no profile it was built from moved: a recompile
+// would get no new input.
+func (p *policy) invalidate(code *jit.Code) {
+	addr := code.Address
 	p.shared.cache.Invalidate(addr)
-	if !p.moved(addr, tier) {
-		p.markFailed(addr, tier)
+	if !p.feedback.stale(code.Deps) {
+		p.markFailed(addr, code.Tier)
 	}
 	u := &p.units[addr]
 	if p.auto && u.backoff < steps {
@@ -478,12 +474,6 @@ func (p *policy) invalidate(addr int, tier jit.Tier) {
 	}
 	p.shared.calls[addr].Store(0)
 	p.entries[addr], u.refutes, u.ledger = 0, 0, jit.Ledger{}
-}
-
-// moved reports whether a profile addr's code at tier was built from changed
-// since: a recompile at that tier has new input.
-func (p *policy) moved(addr int, tier jit.Tier) bool {
-	return p.feedback.stale(p.built[addr][tier-1])
 }
 
 // observe wraps every loop header's threaded handler of fn at addr with OSR
@@ -601,11 +591,6 @@ func (p *policy) drain(i *Interpreter) {
 			continue
 		}
 		p.shared.cache.Publish(job.Code)
-		if !job.Unit.OSR {
-			p.built[job.Unit.Address][job.Code.Tier-1] = job.Code.Deps
-		} else if s, ok := p.sites[key{job.Unit.Address, job.Unit.IP}]; ok {
-			s.built = job.Code.Deps
-		}
 		if job.Code.Tier == jit.Baseline {
 			p.shared.nominate(job.Unit.Address)
 		}
@@ -638,13 +623,13 @@ func (p *policy) refresh(s *site) *jit.Code {
 	return c
 }
 
-// invalidateSite unpublishes s's code. Feedback that moved re-arms s for a
-// recompile, bounded by tolerance and, under the automatic policy, spaced by a
-// raised threshold; otherwise s is disabled.
-func (p *policy) invalidateSite(i *Interpreter, s *site) {
+// invalidateSite unpublishes s's code, of which code just ran. Feedback that
+// moved re-arms s for a recompile, bounded by tolerance and, under the
+// automatic policy, spaced by a raised threshold; otherwise s is disabled.
+func (p *policy) invalidateSite(i *Interpreter, s *site, code *jit.Code) {
 	p.shared.cache.InvalidateAt(s.address, s.ip)
 	s.code = nil
-	if s.refutes < tolerance && p.feedback.stale(s.built) {
+	if s.refutes < tolerance && p.feedback.stale(code.Deps) {
 
 		s.refutes++
 		s.submitted = false
