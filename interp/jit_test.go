@@ -714,8 +714,7 @@ func concatFunction() *types.Function {
 // "ab" through string.encode_utf32 and string.new_utf32 so the ops see
 // borrowed, constant, and owned operands, and chains one struct per pass so
 // the heap grows. An inner loop amortizes the bridges.
-func texts(t *testing.T, n int) *program.Program {
-	t.Helper()
+func texts(n int) *program.Program {
 	record := node()
 	b := instr.NewBuilder()
 	loop, done, inner, innerDone := b.Label(), b.Label(), b.Label(), b.Label()
@@ -735,15 +734,14 @@ func texts(t *testing.T, n int) *program.Program {
 	b.Br(loop)
 	b.Bind(done).Emit(instr.LOCAL_GET, 0)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return program.New(code, program.WithLocals(types.TypeString(), record, types.TypeI32(), types.TypeI32()), program.WithTypes(record),
 		program.WithConstants(types.String(""), types.String("ab")))
 }
 
 // store loops a module-level header, overwriting an any local with a ref
 // and then an i32 each pass. Native OpStore must release the ref.
-func store(t *testing.T, n int) *program.Program {
-	t.Helper()
+func store(n int) *program.Program {
 	b := instr.NewBuilder()
 	loop, done := b.Label(), b.Label()
 	b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 0)
@@ -755,7 +753,7 @@ func store(t *testing.T, n int) *program.Program {
 	b.Br(loop)
 	b.Bind(done)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return program.New(code, program.WithLocals(types.TypeI32(), types.TypeAny()), program.WithConstants(types.String("leaked")))
 }
 
@@ -794,8 +792,7 @@ func fnvProgram(t *testing.T, n int, op instr.Opcode, operand uint64, constants 
 // element: array.get and array.set over KindRef elements, whose ownership
 // this proves through RefCount. Constant 1 is a two-element ref array whose
 // elements are throwaway strings the warmup loop replaces every time.
-func refArrayProgram(t *testing.T, warm int) *program.Program {
-	t.Helper()
+func refArrayProgram(warm int) *program.Program {
 	rw := types.NewFunctionBuilder(&types.FunctionType{
 		Params: []types.Type{types.NewArrayType(types.TypeAny())}, Returns: []types.Type{types.TypeAny()},
 	})
@@ -819,7 +816,7 @@ func refArrayProgram(t *testing.T, warm int) *program.Program {
 	b.Br(loop)
 	b.Bind(done).Emit(instr.CONST_GET, 3).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return program.New(code, program.WithLocals(types.TypeI32()),
 		program.WithConstants(rwFn, types.String("held-"), types.String("open"), arr))
 }
@@ -831,8 +828,7 @@ func refArrayProgram(t *testing.T, warm int) *program.Program {
 // root->mid->leaf->null once, through struct.set, before ever calling
 // walkFn, since a struct constant's heap address exists only once the
 // interpreter loads it.
-func structTreeProgram(t *testing.T, warm int) *program.Program {
-	t.Helper()
+func structTreeProgram(warm int) *program.Program {
 	record := types.NewStructType(types.NewStructField(types.TypeI32(), types.WithName("value")), types.NewStructField(types.TypeAny(), types.WithName("next")))
 
 	record.Fields[1].Type = record
@@ -865,7 +861,7 @@ func structTreeProgram(t *testing.T, warm int) *program.Program {
 	b.Br(loop)
 	b.Bind(done2).Emit(instr.CONST_GET, 3).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return program.New(code, program.WithLocals(types.TypeI32()),
 		program.WithTypes(record), program.WithConstants(walkFn, leaf, mid, root))
 }
@@ -1184,8 +1180,7 @@ func descent(warm int) *program.Program {
 // counterProgram builds one closure over an i32 counter and a string, calls
 // it 64 times from loop-free module code, and leaves the last call's
 // results: the ClosureCounter shape.
-func counterProgram(t *testing.T) *program.Program {
-	t.Helper()
+func counterProgram() *program.Program {
 	fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeString(), types.TypeI32()}}).
 		Captures(types.TypeI32(), types.TypeString()).
 		Append(
@@ -1200,7 +1195,7 @@ func counterProgram(t *testing.T) *program.Program {
 	}
 	b.Emit(instr.LOCAL_GET, 0).Emit(instr.CALL)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return program.New(code, program.WithLocals(types.TypeAny()), program.WithConstants(fn, types.String("held")))
 }
 
