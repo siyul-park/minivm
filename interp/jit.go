@@ -1658,21 +1658,7 @@ func newModule(i *Interpreter) transform.Module {
 		if c.Kind() != types.KindRef {
 			continue
 		}
-		addr := c.Ref()
-		switch v := i.heap.At(addr).(type) {
-		case *types.Function:
-			objects[addr] = transform.Object{Function: v}
-		case *types.Struct:
-			objects[addr] = transform.Object{Struct: v.Typ}
-		case types.I64:
-			objects[addr] = transform.Object{I64: &v}
-		case types.String:
-			objects[addr] = transform.Object{String: &v}
-		default:
-			if at, ok := v.Type().(*types.ArrayType); ok {
-				objects[addr] = transform.Object{Array: at}
-			}
-		}
+		objects[c.Ref()] = transform.NewObject(i.heap.At(c.Ref()))
 	}
 	module := transform.Module{
 		Constants: i.constants,

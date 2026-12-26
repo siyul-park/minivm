@@ -143,7 +143,7 @@ func newPool(prog *program.Program) *pool {
 		boxed, ok := box(v)
 		if !ok {
 			boxed = types.BoxRef(i + 1)
-			p.objects[i+1] = resolved(v)
+			p.objects[i+1] = NewObject(v)
 		}
 		p.boxed[i] = boxed
 		if _, seen := p.at[boxed]; !seen {
@@ -274,21 +274,5 @@ func box(v types.Value) (types.Boxed, bool) {
 		return types.BoxF64(float64(v)), true
 	default:
 		return 0, false
-	}
-}
-
-func resolved(v types.Value) Object {
-	switch v := v.(type) {
-	case *types.Function:
-		return Object{Function: v}
-	case *types.Struct:
-		return Object{Struct: v.Typ}
-	case types.I64:
-		return Object{I64: &v}
-	default:
-		if at, ok := v.Type().(*types.ArrayType); ok {
-			return Object{Array: at}
-		}
-		return Object{}
 	}
 }

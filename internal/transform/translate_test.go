@@ -2655,6 +2655,31 @@ func TestAdopts(t *testing.T) {
 	}
 }
 
+func TestNewObject(t *testing.T) {
+	fn := &types.Function{Typ: &types.FunctionType{}}
+	record := types.NewStructType()
+	array := types.NewArrayType(types.TypeString())
+	wide := types.I64(1 << 60)
+	text := types.String("s")
+
+	for _, tt := range []struct {
+		name  string
+		value types.Value
+		want  transform.Object
+	}{
+		{"a function", fn, transform.Object{Function: fn}},
+		{"a struct", &types.Struct{Typ: record}, transform.Object{Struct: record}},
+		{"an i64", wide, transform.Object{I64: &wide}},
+		{"a string", text, transform.Object{String: &text}},
+		{"an array", types.NewArray(nil, array, 0), transform.Object{Array: array}},
+		{"a value of no known fact", types.F64(1), transform.Object{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, transform.NewObject(tt.value))
+		})
+	}
+}
+
 func TestProfiles_Of(t *testing.T) {
 	profiles := transform.Profiles{1: {Refuted: map[int]bool{4: true}, Generation: 2}, 2: nil}
 

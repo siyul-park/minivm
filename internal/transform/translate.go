@@ -412,6 +412,25 @@ func Adopts(code instr.Opcode, pops int, results []types.Kind) int {
 	}
 }
 
+// NewObject returns what is known of a cell holding v.
+func NewObject(v types.Value) Object {
+	switch v := v.(type) {
+	case *types.Function:
+		return Object{Function: v}
+	case *types.Struct:
+		return Object{Struct: v.Typ}
+	case types.I64:
+		return Object{I64: &v}
+	case types.String:
+		return Object{String: &v}
+	default:
+		if at, ok := v.Type().(*types.ArrayType); ok {
+			return Object{Array: at}
+		}
+		return Object{}
+	}
+}
+
 // Of returns the profile of the function at address: the zero Profile when
 // none was recorded.
 func (p Profiles) Of(address int) Profile {
