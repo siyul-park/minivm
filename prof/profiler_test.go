@@ -18,7 +18,7 @@ func TestNew(t *testing.T) {
 func TestProfiler_Flush(t *testing.T) {
 	t.Run("folds and resets collector", func(t *testing.T) {
 		local := prof.NewCollector()
-		local.Add(0, 0, byte(instr.NOP))
+		local.Add(0, 0, instr.NOP)
 		profiler := prof.New()
 		profiler.Flush(local)
 
@@ -58,9 +58,9 @@ func TestProfiler_Flush(t *testing.T) {
 	t.Run("merges sparse ranges", func(t *testing.T) {
 		local := prof.NewCollector()
 		profiler := prof.New()
-		local.Add(7, 10_000, byte(instr.NOP))
+		local.Add(7, 10_000, instr.NOP)
 		profiler.Flush(local)
-		local.Add(7, 20_000, byte(instr.NOP))
+		local.Add(7, 20_000, instr.NOP)
 		profiler.Flush(local)
 
 		first, ok := profiler.Metric("vm_func_ip_samples_total",
@@ -76,10 +76,10 @@ func TestProfiler_Flush(t *testing.T) {
 	t.Run("reuses collector storage", func(t *testing.T) {
 		local := prof.NewCollector()
 		profiler := prof.New()
-		local.Add(3, 1_000, byte(instr.NOP))
+		local.Add(3, 1_000, instr.NOP)
 		profiler.Flush(local)
 		allocs := testing.AllocsPerRun(100, func() {
-			local.Add(3, 1_000, byte(instr.NOP))
+			local.Add(3, 1_000, instr.NOP)
 			profiler.Flush(local)
 		})
 		require.Zero(t, allocs)
@@ -94,7 +94,7 @@ func TestProfiler_Flush(t *testing.T) {
 			go func() {
 				defer group.Done()
 				local := prof.NewCollector()
-				local.Add(0, 0, byte(instr.NOP))
+				local.Add(0, 0, instr.NOP)
 				profiler.Flush(local)
 				_ = profiler.Metrics()
 			}()
@@ -120,7 +120,7 @@ func TestProfiler_Metric(t *testing.T) {
 
 func TestProfiler_Metrics(t *testing.T) {
 	local := prof.NewCollector()
-	local.Add(0, 0, byte(instr.I32_CONST))
+	local.Add(0, 0, instr.I32_CONST)
 	labels := []prof.Label{{Key: "mode", Value: "profile"}}
 	local.AddMetric("custom", 2, labels...)
 	profiler := prof.New()
@@ -139,7 +139,7 @@ func TestProfiler_Metrics(t *testing.T) {
 
 func TestProfiler_Snapshot(t *testing.T) {
 	local := prof.NewCollector()
-	local.Add(2, 4, byte(instr.NOP))
+	local.Add(2, 4, instr.NOP)
 	local.AddMetric("custom", 3)
 	profiler := prof.New()
 	profiler.Flush(local)
@@ -147,9 +147,9 @@ func TestProfiler_Snapshot(t *testing.T) {
 	snap := profiler.Snapshot()
 	require.Equal(t, uint64(1), snap.Total())
 	require.Equal(t, uint64(1), snap.IP(2, 4))
-	require.Equal(t, float64(3), snap.Value("custom"))
+	requireMetric(t, snap, 3, "custom")
 
-	snap.Add(2, 4, byte(instr.NOP))
+	snap.Add(2, 4, instr.NOP)
 	value, _ := profiler.Metric("vm_samples_total")
 	require.Equal(t, float64(1), value)
 }

@@ -1357,7 +1357,7 @@ func (i *Interpreter) burn() bool {
 // sample records the instruction at addr's ip with the profiler, if any.
 func (i *Interpreter) sample(addr, ip int) {
 	if i.profiler != nil {
-		i.samples.Add(addr, ip, i.instrs[addr][ip])
+		i.samples.Add(addr, ip, instr.Opcode(i.instrs[addr][ip]))
 	}
 }
 

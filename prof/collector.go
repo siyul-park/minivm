@@ -25,12 +25,6 @@ func NewCollector() *Collector {
 	return &Collector{}
 }
 
-// Value returns the metric value, or 0 when absent.
-func (c *Collector) Value(name string, labels ...Label) float64 {
-	v, _ := c.Metric(name, labels...)
-	return v
-}
-
 // Metric returns the metric matching name and labels and whether it exists.
 func (c *Collector) Metric(name string, labels ...Label) (float64, bool) {
 	for _, m := range c.Metrics() {
@@ -72,7 +66,7 @@ func (c *Collector) Metrics() []Metric {
 		}
 		out = append(out, Metric{
 			Name:   "vm_opcode_samples_total",
-			Labels: []Label{{Key: "opcode", Value: opcodeLabel(byte(code))}},
+			Labels: []Label{{Key: "opcode", Value: opcodeLabel(instr.Opcode(code))}},
 			Value:  float64(n),
 		})
 	}
@@ -84,7 +78,7 @@ func (c *Collector) Metrics() []Metric {
 }
 
 // Add records one execution sample at (fn, ip) for op.
-func (c *Collector) Add(fn, ip int, op byte) {
+func (c *Collector) Add(fn, ip int, op instr.Opcode) {
 	if fn < 0 || ip < 0 {
 		return
 	}
@@ -156,9 +150,9 @@ func (c *Collector) IP(fn, ip int) uint64 {
 	return c.funcs[fn].ips[ip]
 }
 
-// Opcode returns the number of samples whose instruction has opcode code.
-func (c *Collector) Opcode(code byte) uint64 {
-	return c.ops[code]
+// Opcode returns the number of samples whose instruction has opcode op.
+func (c *Collector) Opcode(op instr.Opcode) uint64 {
+	return c.ops[op]
 }
 
 func (c *Collector) merge(o *Collector) {
@@ -221,9 +215,9 @@ func extend[S ~[]E, E any](s S, need int) S {
 	return grown
 }
 
-func opcodeLabel(code byte) string {
-	if typ := instr.TypeOf(instr.Opcode(code)); typ.Mnemonic != "" {
+func opcodeLabel(op instr.Opcode) string {
+	if typ := instr.TypeOf(op); typ.Mnemonic != "" {
 		return typ.Mnemonic
 	}
-	return "0x" + strconv.FormatInt(int64(code), 16)
+	return "0x" + strconv.FormatInt(int64(op), 16)
 }
