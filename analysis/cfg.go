@@ -8,8 +8,11 @@ import (
 
 // The control-flow graph of bytecode.
 type (
-	Graph     = cfg.Graph
-	Block     = cfg.Block
+	// Graph is the blocks of one code, in offset order.
+	Graph = cfg.Graph
+	// Block is one straight-line region of the code.
+	Block = cfg.Block
+	// JumpError reports a branch whose target starts no instruction.
 	JumpError = cfg.JumpError
 )
 
