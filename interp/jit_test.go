@@ -255,8 +255,7 @@ func node() *types.StructType {
 // divides by zero in that iteration; spare also keeps one default struct of a
 // second type, whose bin the loop never takes. Every node stays live to the
 // end, so the heap a run leaves is a function of n alone.
-func links(t *testing.T, n, trap int, spare bool) *program.Program {
-	t.Helper()
+func links(n, trap int, spare bool) *program.Program {
 	record := node()
 	second := types.NewStructType(types.NewStructField(types.TypeI32()))
 	b := instr.NewBuilder()
@@ -280,7 +279,7 @@ func links(t *testing.T, n, trap int, spare bool) *program.Program {
 	b.Br(loop)
 	b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return program.New(code, program.WithLocals(types.TypeI32(), record, record, second), program.WithTypes(record, second))
 }
 
@@ -289,8 +288,7 @@ func links(t *testing.T, n, trap int, spare bool) *program.Program {
 // last array's length on the stack. The first split arrays have length short
 // and the rest length long. Every array stays live to the end, so the heap a
 // run leaves is a function of n alone.
-func chains(t *testing.T, n, split, short, long int) *program.Program {
-	t.Helper()
+func chains(n, split, short, long int) *program.Program {
 	array := types.NewArrayType(types.TypeAny())
 	b := instr.NewBuilder()
 	loop, done, wide, made := b.Label(), b.Label(), b.Label(), b.Label()
@@ -308,7 +306,7 @@ func chains(t *testing.T, n, split, short, long int) *program.Program {
 	b.Br(loop)
 	b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return program.New(code, program.WithLocals(array, types.TypeI32()), program.WithTypes(array))
 }
 

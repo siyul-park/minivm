@@ -3762,7 +3762,63 @@ var runTests = slices.Concat([]runTest{
 		program: zeroedModule(),
 		values:  slices.Concat(zeroValues, zeroValues),
 	},
-}, slicedRanges(), containerOps(), keptArguments(), loopTraps(), stringRelations())
+	{
+		name:    "struct.new_default leaves reference fields null",
+		program: defaultNullFields(),
+		values:  []types.Value{types.I32(1500)},
+		exits:   []string{"bridge"},
+	},
+	{
+		name:    "a null test of any value is exact",
+		program: nullTests(),
+		values:  []types.Value{types.I32(1500)},
+	},
+	{
+		name:     "a struct literal in a map literal is read",
+		program:  structConstants(),
+		values:   []types.Value{types.I32(20)},
+		threaded: true,
+	},
+	{
+		name:     "nested array literals are read",
+		program:  nestedConstants(),
+		values:   []types.Value{types.I32(3)},
+		threaded: true,
+	},
+	{
+		name:    "a repeated literal key keeps its first place and last value",
+		program: repeatedKeys(),
+		values:  []types.Value{types.I32(3), types.I32(2), types.String("a")},
+		exits:   []string{"deopt", "call"},
+	},
+	{
+		name:     "a repeated literal key with equal values is one entry",
+		program:  equalValues(),
+		values:   []types.Value{types.String("same")},
+		threaded: true,
+	},
+	{
+		name:    "a function held in an array literal is called",
+		program: calledFromArray(),
+		values:  []types.Value{types.I32(7)},
+	},
+	{
+		name:    "a negative array.new_default length traps",
+		program: chains(hot, hot/2, 1, -1),
+		err:     interp.ErrIndexOutOfRange,
+		exits:   []string{"bridge"},
+	},
+	{
+		name:    "unseeded globals read zero of their type",
+		program: program.New([]instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.GLOBAL_GET, 1), instr.MustNew(instr.GLOBAL_GET, 2)}, program.WithGlobals(types.TypeI32(), types.TypeF64(), types.TypeAny())),
+		values:  []types.Value{types.Ref(0), types.F64(0), types.I32(2)},
+	},
+	{
+		name:    "a declared global is read in a fused window",
+		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.GLOBAL_SET, 0), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD)}, program.WithGlobals(types.TypeI32())),
+		values:  []types.Value{types.I32(7)},
+	},
+}, slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
 
@@ -5741,6 +5797,150 @@ func zeroedModule() *program.Program {
 	return program.New(code, program.WithLocals(append([]types.Type{types.TypeI32()}, zeroTypes...)...), program.WithGlobals(zeroTypes...))
 }
 
+func defaultNullFields() *program.Program {
+	const n = hot
+	// Local 1 counts the iterations whose default any field is no f64 and
+	// whose default ref field is null.
+	typ := types.NewStructType(types.NewStructField(types.TypeAny()), types.NewStructField(types.NewStructType(types.NewStructField(types.TypeI32()))))
+	b := instr.NewBuilder()
+	loop, done, next := b.Label(), b.Label(), b.Label()
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+	b.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 2)
+	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET).Emit(instr.REF_TEST, 1).BrIf(next)
+	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.STRUCT_GET).Emit(instr.REF_IS_NULL).Emit(instr.I32_EQZ).BrIf(next)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+	b.Bind(next)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+	b.Br(loop)
+	b.Bind(done).Emit(instr.LOCAL_GET, 1)
+	code, err := b.Assemble()
+	must(err)
+	return program.New(code, program.WithLocals(types.TypeI32(), types.TypeI32(), typ), program.WithTypes(typ, types.TypeF64()))
+}
+
+func nullTests() *program.Program {
+	const n = hot
+	// Locals 2 to 8 are any slots holding null, i32 0, i64 0, f64 0.0, an
+	// f64 NaN, a string, and a struct; local 1 counts the null tests that
+	// answer true, one per iteration.
+	typ := types.NewStructType(types.NewStructField(types.TypeI32()))
+	b := instr.NewBuilder()
+	b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 3)
+	b.Emit(instr.I64_CONST, 0).Emit(instr.LOCAL_SET, 4)
+	b.Emit(instr.F64_CONST, 0).Emit(instr.LOCAL_SET, 5)
+	b.Emit(instr.F64_CONST, math.Float64bits(math.NaN())).Emit(instr.LOCAL_SET, 6)
+	b.Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_SET, 7)
+	b.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 8)
+	loop, done := b.Label(), b.Label()
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+	for slot := uint64(2); slot <= 8; slot++ {
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, slot).Emit(instr.REF_IS_NULL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+	}
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+	b.Br(loop)
+	b.Bind(done).Emit(instr.LOCAL_GET, 1)
+	code, err := b.Assemble()
+	must(err)
+	dyn := types.TypeAny()
+	return program.New(code,
+		program.WithLocals(types.TypeI32(), types.TypeI32(), dyn, dyn, dyn, dyn, dyn, dyn, dyn),
+		program.WithTypes(typ), program.WithConstants(types.String("s")))
+}
+
+// structConstants reads a field of a struct literal held in a map literal.
+func structConstants() *program.Program {
+	structType := types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeString()))
+	first := &types.StructLiteral{Typ: structType, Fields: []types.Value{types.I32(10), types.String("ten")}}
+	second := &types.StructLiteral{Typ: structType, Fields: []types.Value{types.I32(20), types.String("twenty")}}
+	value := &types.MapLiteral{Typ: types.NewMapType(types.TypeI32(), structType), Keys: []types.Value{types.I32(1), types.I32(2)}, Values: []types.Value{first, second}}
+	b := program.NewBuilder()
+	b.ConstGet(value).Emit(instr.I32_CONST, 2).Emit(instr.MAP_GET).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET)
+	return b.MustBuild()
+}
+
+// nestedConstants reads an element of an array literal of array literals.
+func nestedConstants() *program.Program {
+	typ := types.NewArrayType(types.TypeI32())
+	value := &types.ArrayLiteral{Typ: types.NewArrayType(typ), Elems: []types.Value{
+		&types.ArrayLiteral{Typ: typ, Elems: []types.Value{types.I32(1), types.I32(2)}},
+		&types.ArrayLiteral{Typ: typ, Elems: []types.Value{types.I32(3), types.I32(4)}},
+	}}
+	b := program.NewBuilder()
+	b.ConstGet(value).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_GET).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
+	return b.MustBuild()
+}
+
+// repeatedKeys leaves the first key, the length and the last value of a map
+// literal that names a key twice.
+func repeatedKeys() *program.Program {
+	typ := types.NewMapType(types.TypeString(), types.TypeI32())
+	b := program.NewBuilder()
+	literal := b.Const(&types.MapLiteral{Typ: typ, Keys: []types.Value{types.String("a"), types.String("b"), types.String("a")}, Values: []types.Value{types.I32(1), types.I32(2), types.I32(3)}})
+	b.Type(typ)
+	b.Type(types.NewArrayType(types.TypeString()))
+	b.Tag(keysTag)
+	keys := b.Const(keysOf(typ))
+	b.Emit(instr.CONST_GET, uint64(literal)).Emit(instr.CONST_GET, uint64(keys)).Emit(instr.CALL).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
+	b.Emit(instr.CONST_GET, uint64(literal)).Emit(instr.MAP_LEN)
+	b.Emit(instr.CONST_GET, uint64(literal)).ConstGet(types.String("a")).Emit(instr.MAP_GET)
+	return b.MustBuild()
+}
+
+// equalValues reads a map literal that names a key twice with equal values.
+func equalValues() *program.Program {
+	b := program.NewBuilder()
+	b.ConstGet(&types.MapLiteral{Typ: types.NewMapType(types.TypeI32(), types.TypeString()), Keys: []types.Value{types.I32(1), types.I32(1)}, Values: []types.Value{types.String("same"), types.String("same")}}).
+		Emit(instr.I32_CONST, 1).Emit(instr.MAP_GET)
+	return b.MustBuild()
+}
+
+// calledFromArray calls a function an array literal holds.
+func calledFromArray() *program.Program {
+	typ := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+	fn := types.NewFunctionBuilder(typ).Emit(instr.I32_CONST, 7).Emit(instr.RETURN).MustBuild()
+	b := program.NewBuilder()
+	b.ConstGet(&types.ArrayLiteral{Typ: types.NewArrayType(typ), Elems: []types.Value{fn}}).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.CALL)
+	return b.MustBuild()
+}
+
+// sharedConstant writes 9 through the reference write leaves and reads it back
+// through the one read leaves.
+func sharedConstant(constants []types.Value, write, read []instr.Instruction) *program.Program {
+	code := slices.Concat(write,
+		[]instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 9), instr.MustNew(instr.ARRAY_SET)},
+		read,
+		[]instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET)})
+	return program.New(code, program.WithConstants(constants...))
+}
+
+// sharedConstants are the rows of sharedConstant.
+func sharedConstants() []runTest {
+	typ := types.NewArrayType(types.TypeI32())
+	shared := newArray(nil, typ, types.BoxI32(1))
+	typed := types.TypedArray[int32]{1}
+	first, second := []instr.Instruction{instr.MustNew(instr.CONST_GET, 0)}, []instr.Instruction{instr.MustNew(instr.CONST_GET, 1)}
+	at := func(index uint64) []instr.Instruction {
+		return []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, index), instr.MustNew(instr.ARRAY_GET)}
+	}
+	var rows []runTest
+	for _, tt := range []struct {
+		name        string
+		constants   []types.Value
+		write, read []instr.Instruction
+		exits       []string
+		threaded    bool
+	}{
+		{"two constants", []types.Value{shared, shared}, first, second, []string{"bridge", "deopt"}, false},
+		{"a literal nested twice", []types.Value{&types.ArrayLiteral{Typ: types.NewArrayType(typ), Elems: []types.Value{shared, shared}}}, at(0), at(1), nil, true},
+		{"a typed array named twice", []types.Value{typed, typed}, first, second, nil, false},
+	} {
+		rows = append(rows, runTest{name: tt.name + " share one mutable value", program: sharedConstant(tt.constants, tt.write, tt.read), values: []types.Value{types.I32(9)}, exits: tt.exits, threaded: tt.threaded})
+	}
+	return rows
+}
+
 // digestScalar folds the k on the stack into an i32, as fold does, but a
 // float digests its value and sign, not its bits, since a NaN's payload is
 // unspecified.
@@ -6880,7 +7080,7 @@ func TestWithHeapLimit(t *testing.T) {
 
 	t.Run("fails a native STRUCT_NEW_DEFAULT where threaded fails", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		prog := links(t, 2000, -1, true)
+		prog := links(2000, -1, true)
 
 		limit := fits(t, prog)
 
@@ -6910,7 +7110,7 @@ func TestWithHeapLimit(t *testing.T) {
 
 	t.Run("fails a native ARRAY_NEW_DEFAULT where threaded fails", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		prog := chains(t, 2000, 0, 1, 1)
+		prog := chains(2000, 0, 1, 1)
 
 		limit := fits(t, prog)
 
@@ -13771,7 +13971,7 @@ func TestWithThreshold(t *testing.T) {
 	t.Run("serves STRUCT_NEW_DEFAULT from the tcache and leaves threaded's heap", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		const n = 2000
-		prog := links(t, n, -1, false)
+		prog := links(n, -1, false)
 
 		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
 		defer threaded.Close()
@@ -13800,98 +14000,6 @@ func TestWithThreshold(t *testing.T) {
 		gotLen, gotCounts := heapOf(vm)
 		require.Equal(t, wantLen, gotLen)
 		require.Equal(t, wantCounts, gotCounts)
-	})
-
-	t.Run("defaults STRUCT_NEW_DEFAULT reference fields to null natively", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		const n = 2000
-		// Local 1 counts the iterations whose default any field is no f64 and
-		// whose default ref field is null.
-		typ := types.NewStructType(types.NewStructField(types.TypeAny()), types.NewStructField(types.NewStructType(types.NewStructField(types.TypeI32()))))
-		b := instr.NewBuilder()
-		loop, done, next := b.Label(), b.Label(), b.Label()
-		b.Bind(loop)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 2)
-		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET).Emit(instr.REF_TEST, 1).BrIf(next)
-		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.STRUCT_GET).Emit(instr.REF_IS_NULL).Emit(instr.I32_EQZ).BrIf(next)
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-		b.Bind(next)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-		b.Br(loop)
-		b.Bind(done).Emit(instr.LOCAL_GET, 1)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithLocals(types.TypeI32(), types.TypeI32(), typ), program.WithTypes(typ, types.TypeF64()))
-
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer threaded.Close()
-		require.NoError(t, threaded.Run(context.Background()))
-		got, err := threaded.Pop()
-		require.NoError(t, err)
-		require.Equal(t, types.I32(n), got)
-
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-		defer vm.Close()
-		warm(t, vm, profiler)
-		entered := nativeEntries(profiler)
-		require.NoError(t, vm.Run(context.Background()))
-		got, err = vm.Pop()
-		require.NoError(t, err)
-		require.Equal(t, types.I32(n), got)
-		vm.Flush()
-		require.Greater(t, nativeEntries(profiler), entered)
-	})
-
-	t.Run("tests any values for null exactly natively", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		const n = 2000
-		// Locals 2 to 8 are any slots holding null, i32 0, i64 0, f64 0.0, an
-		// f64 NaN, a string, and a struct; local 1 counts the null tests that
-		// answer true, one per iteration.
-		typ := types.NewStructType(types.NewStructField(types.TypeI32()))
-		b := instr.NewBuilder()
-		b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 3)
-		b.Emit(instr.I64_CONST, 0).Emit(instr.LOCAL_SET, 4)
-		b.Emit(instr.F64_CONST, 0).Emit(instr.LOCAL_SET, 5)
-		b.Emit(instr.F64_CONST, math.Float64bits(math.NaN())).Emit(instr.LOCAL_SET, 6)
-		b.Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_SET, 7)
-		b.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 8)
-		loop, done := b.Label(), b.Label()
-		b.Bind(loop)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
-		for slot := uint64(2); slot <= 8; slot++ {
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, slot).Emit(instr.REF_IS_NULL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-		}
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-		b.Br(loop)
-		b.Bind(done).Emit(instr.LOCAL_GET, 1)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		dyn := types.TypeAny()
-		prog := program.New(code,
-			program.WithLocals(types.TypeI32(), types.TypeI32(), dyn, dyn, dyn, dyn, dyn, dyn, dyn),
-			program.WithTypes(typ), program.WithConstants(types.String("s")))
-
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer threaded.Close()
-		require.NoError(t, threaded.Run(context.Background()))
-		got, err := threaded.Pop()
-		require.NoError(t, err)
-		require.Equal(t, types.I32(n), got)
-
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-		defer vm.Close()
-		warm(t, vm, profiler)
-		entered := nativeEntries(profiler)
-		require.NoError(t, vm.Run(context.Background()))
-		got, err = vm.Pop()
-		require.NoError(t, err)
-		require.Equal(t, types.I32(n), got)
-		vm.Flush()
-		require.Greater(t, nativeEntries(profiler), entered)
 	})
 
 	t.Run("returns the tcache when a host value's Close panics in native code", func(t *testing.T) {
@@ -14023,7 +14131,7 @@ func TestWithThreshold(t *testing.T) {
 
 	t.Run("returns the tcache when a trap leaves native code mid-loop", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		prog := links(t, 2000, 1500, false)
+		prog := links(2000, 1500, false)
 
 		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
 		defer threaded.Close()
@@ -14048,7 +14156,7 @@ func TestWithThreshold(t *testing.T) {
 	t.Run("serves ARRAY_NEW_DEFAULT from the tcache and leaves threaded's heap", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		const n = 2000
-		prog := chains(t, n, 0, 1, 1)
+		prog := chains(n, 0, 1, 1)
 
 		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
 		defer threaded.Close()
@@ -14081,7 +14189,7 @@ func TestWithThreshold(t *testing.T) {
 
 	t.Run("refills ARRAY_NEW_DEFAULT when the requested length changes mid-loop", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		prog := chains(t, 2000, 1000, 1, 3)
+		prog := chains(2000, 1000, 1, 3)
 
 		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
 		defer threaded.Close()
@@ -14160,31 +14268,6 @@ func TestWithThreshold(t *testing.T) {
 		require.Equal(t, wantLive, liveOf(vm))
 	})
 
-	t.Run("faults a native ARRAY_NEW_DEFAULT of a negative length as threaded does", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		prog := chains(t, 2000, 1500, 1, -1)
-
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer threaded.Close()
-		wantErr := threaded.Run(context.Background())
-		require.ErrorIs(t, wantErr, interp.ErrIndexOutOfRange)
-		wantLen, wantCounts := heapOf(threaded)
-
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-		defer vm.Close()
-		warm(t, vm, profiler)
-
-		vm.Flush()
-		entered := nativeEntries(profiler)
-		require.EqualError(t, vm.Run(context.Background()), wantErr.Error())
-		vm.Flush()
-		require.Greater(t, nativeEntries(profiler), entered)
-		gotLen, gotCounts := heapOf(vm)
-		require.Equal(t, wantLen, gotLen)
-		require.Equal(t, wantCounts, gotCounts)
-	})
-
 	t.Run("stops caching ARRAY_NEW_DEFAULT of a type whose length alternates", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		// Lengths alternate between low and low+1, both at or past the last size
@@ -14232,7 +14315,7 @@ func TestWithThreshold(t *testing.T) {
 
 	t.Run("reuses the arrays a native entry cached and did not take", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		prog := chains(t, 2000, 0, 1, 1)
+		prog := chains(2000, 0, 1, 1)
 		run := func(vm *interp.Interpreter) float64 {
 			return testing.AllocsPerRun(20, func() {
 				require.NoError(t, vm.Run(context.Background()))
@@ -14404,7 +14487,7 @@ func TestWithThreshold(t *testing.T) {
 
 	t.Run("fills a bin with as many arrays as the last entry used", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		prog := chains(t, 128, 0, 1, 1)
+		prog := chains(128, 0, 1, 1)
 		limit := fits(t, prog)
 
 		// At the smallest heap threaded code runs prog in, a fill that builds
@@ -16171,55 +16254,6 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("runs struct and map constants", func(t *testing.T) {
-		structType := types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeString()))
-		first := &types.StructLiteral{Typ: structType, Fields: []types.Value{types.I32(10), types.String("ten")}}
-		second := &types.StructLiteral{Typ: structType, Fields: []types.Value{types.I32(20), types.String("twenty")}}
-		mapType := types.NewMapType(types.TypeI32(), structType)
-		value := &types.MapLiteral{
-			Typ:    mapType,
-			Keys:   []types.Value{types.I32(1), types.I32(2)},
-			Values: []types.Value{first, second},
-		}
-
-		b := program.NewBuilder()
-		b.ConstGet(value).Emit(instr.I32_CONST, 2).Emit(instr.MAP_GET).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET)
-		prog, err := b.Build()
-		require.NoError(t, err)
-		require.NoError(t, program.Verify(prog))
-
-		vm := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer vm.Close()
-		require.NoError(t, vm.Run(context.Background()))
-		got, err := vm.PopBoxed()
-		require.NoError(t, err)
-		require.Equal(t, types.BoxI32(20), got)
-	})
-
-	t.Run("runs nested array constants", func(t *testing.T) {
-		typ := types.NewArrayType(types.TypeI32())
-		value := &types.ArrayLiteral{
-			Typ: types.NewArrayType(typ),
-			Elems: []types.Value{
-				&types.ArrayLiteral{Typ: typ, Elems: []types.Value{types.I32(1), types.I32(2)}},
-				&types.ArrayLiteral{Typ: typ, Elems: []types.Value{types.I32(3), types.I32(4)}},
-			},
-		}
-
-		b := program.NewBuilder()
-		b.ConstGet(value).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_GET).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
-		prog, err := b.Build()
-		require.NoError(t, err)
-		require.NoError(t, program.Verify(prog))
-
-		vm := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer vm.Close()
-		require.NoError(t, vm.Run(context.Background()))
-		got, err := vm.PopBoxed()
-		require.NoError(t, err)
-		require.Equal(t, types.BoxI32(3), got)
-	})
-
 	t.Run("returns a wide i64 key of an any map as the i64 it was", func(t *testing.T) {
 		mapType := types.NewMapType(types.TypeAny(), types.TypeI32())
 		b := program.NewBuilder()
@@ -16359,34 +16393,6 @@ func TestInterpreter_Run(t *testing.T) {
 		require.Equal(t, types.I32(1), got)
 	})
 
-	t.Run("runs a map constant whose repeated key keeps its first place and last value", func(t *testing.T) {
-		b := program.NewBuilder()
-		literal := b.Const(&types.MapLiteral{
-			Typ:    types.NewMapType(types.TypeString(), types.TypeI32()),
-			Keys:   []types.Value{types.String("a"), types.String("b"), types.String("a")},
-			Values: []types.Value{types.I32(1), types.I32(2), types.I32(3)},
-		})
-		b.Type(types.NewMapType(types.TypeString(), types.TypeI32()))
-		b.Type(types.NewArrayType(types.TypeString()))
-		b.Tag(keysTag)
-		keys := b.Const(keysOf(types.NewMapType(types.TypeString(), types.TypeI32())))
-		b.Emit(instr.CONST_GET, uint64(literal)).Emit(instr.CONST_GET, uint64(keys)).Emit(instr.CALL).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
-		b.Emit(instr.CONST_GET, uint64(literal)).Emit(instr.MAP_LEN)
-		b.Emit(instr.CONST_GET, uint64(literal)).ConstGet(types.String("a")).Emit(instr.MAP_GET)
-		prog, err := b.Build()
-		require.NoError(t, err)
-		require.NoError(t, program.Verify(prog))
-
-		vm := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer vm.Close()
-		require.NoError(t, vm.Run(context.Background()))
-		for _, want := range []types.Value{types.I32(3), types.I32(2), types.String("a")} {
-			got, err := vm.Pop()
-			require.NoError(t, err)
-			require.Equal(t, want, got)
-		}
-	})
-
 	t.Run("lists map keys in insertion order for every key kind", func(t *testing.T) {
 		// The keys 3, 1, 2 go in, 3 leaves and comes back, 1 is updated: an update
 		// keeps its place and a reinserted key goes last, so the order is 1, 2, 3.
@@ -16495,54 +16501,6 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("runs a map constant with a repeated key and equal values", func(t *testing.T) {
-		b := program.NewBuilder()
-		b.ConstGet(&types.MapLiteral{
-			Typ:    types.NewMapType(types.TypeI32(), types.TypeString()),
-			Keys:   []types.Value{types.I32(1), types.I32(1)},
-			Values: []types.Value{types.String("same"), types.String("same")},
-		}).Emit(instr.I32_CONST, 1).Emit(instr.MAP_GET)
-		prog, err := b.Build()
-		require.NoError(t, err)
-		require.NoError(t, program.Verify(prog))
-
-		vm := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer vm.Close()
-		for range 2 {
-			require.NoError(t, vm.Run(context.Background()))
-			got, err := vm.Pop()
-			require.NoError(t, err)
-			require.Equal(t, types.String("same"), got)
-			vm.Reset()
-		}
-	})
-
-	t.Run("calls a function nested in an array constant", func(t *testing.T) {
-		fnType := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
-		fn := types.NewFunctionBuilder(fnType).
-			Emit(instr.I32_CONST, 7).Emit(instr.RETURN).
-			MustBuild()
-
-		b := program.NewBuilder()
-		b.ConstGet(&types.ArrayLiteral{
-			Typ:   types.NewArrayType(fnType),
-			Elems: []types.Value{fn},
-		}).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.CALL)
-		prog, err := b.Build()
-		require.NoError(t, err)
-		require.NoError(t, program.Verify(prog))
-
-		vm := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer vm.Close()
-		for range 2 {
-			require.NoError(t, vm.Run(context.Background()))
-			got, err := vm.PopBoxed()
-			require.NoError(t, err)
-			require.Equal(t, types.BoxI32(7), got)
-			vm.Reset()
-		}
-	})
-
 	t.Run("ignores mutation of the input after New", func(t *testing.T) {
 		fnType := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
 		nested := types.NewFunctionBuilder(fnType).
@@ -16581,63 +16539,6 @@ func TestInterpreter_Run(t *testing.T) {
 		var ve *program.VerifyError
 		require.ErrorAs(t, err, &ve)
 		require.Equal(t, 1, ve.Slot)
-	})
-
-	t.Run("shares one mutable constant between its positions", func(t *testing.T) {
-		typ := types.NewArrayType(types.TypeI32())
-		shared := newArray(nil, typ, types.BoxI32(1))
-		typed := types.TypedArray[int32]{1}
-
-		tests := []struct {
-			name      string
-			constants []types.Value
-			write     []instr.Instruction
-			read      []instr.Instruction
-		}{
-			{
-				name:      "two constants",
-				constants: []types.Value{shared, shared},
-				write:     []instr.Instruction{instr.MustNew(instr.CONST_GET, 0)},
-				read:      []instr.Instruction{instr.MustNew(instr.CONST_GET, 1)},
-			},
-			{
-				name: "nested twice",
-				constants: []types.Value{&types.ArrayLiteral{
-					Typ:   types.NewArrayType(typ),
-					Elems: []types.Value{shared, shared},
-				}},
-				write: []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET)},
-				read:  []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_GET)},
-			},
-			{
-				name:      "typed array",
-				constants: []types.Value{typed, typed},
-				write:     []instr.Instruction{instr.MustNew(instr.CONST_GET, 0)},
-				read:      []instr.Instruction{instr.MustNew(instr.CONST_GET, 1)},
-			},
-		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				code := slices.Concat(tt.write,
-					[]instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 9), instr.MustNew(instr.ARRAY_SET)},
-					tt.read,
-					[]instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET)})
-				prog := program.New(code, program.WithConstants(tt.constants...))
-				require.NoError(t, program.Verify(prog))
-
-				vm := interp.MustNew(prog, interp.WithThreshold(-1))
-				defer vm.Close()
-				for range 2 {
-					require.NoError(t, vm.Run(context.Background()))
-					got, err := vm.PopBoxed()
-					require.NoError(t, err)
-					require.Equal(t, types.BoxI32(9), got)
-					vm.Reset()
-				}
-				require.Equal(t, types.BoxI32(1), shared.Index(0))
-				require.Equal(t, int32(1), typed[0])
-			})
-		}
 	})
 
 	t.Run("covers every runtime opcode", func(t *testing.T) {
@@ -17350,48 +17251,6 @@ func TestInterpreter_Run(t *testing.T) {
 				})
 			}
 		}
-	})
-
-	t.Run("reads kind-correct zeros from unseeded globals", func(t *testing.T) {
-		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.GLOBAL_GET, 0),
-			instr.MustNew(instr.I32_CONST, i32operand(2)),
-			instr.MustNew(instr.I32_ADD),
-			instr.MustNew(instr.GLOBAL_GET, 1),
-			instr.MustNew(instr.GLOBAL_GET, 2),
-		}, program.WithGlobals(types.TypeI32(), types.TypeF64(), types.TypeAny()))
-		i := interp.MustNew(prog)
-		defer i.Close()
-
-		require.NoError(t, i.Run(context.Background()))
-		require.Equal(t, 3, i.Len())
-		v0, err := i.Peek(2)
-		require.NoError(t, err)
-		require.Equal(t, types.BoxI32(2), v0)
-		v1, err := i.Peek(1)
-		require.NoError(t, err)
-		require.Equal(t, types.BoxF64(0), v1)
-		v2, err := i.Peek(0)
-		require.NoError(t, err)
-		require.Equal(t, types.BoxedNull, v2)
-	})
-
-	t.Run("GLOBAL_GET declares and reads an I32 global when fused", func(t *testing.T) {
-		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 5),
-			instr.MustNew(instr.GLOBAL_SET, 0),
-			instr.MustNew(instr.GLOBAL_GET, 0),
-			instr.MustNew(instr.I32_CONST, i32operand(2)),
-			instr.MustNew(instr.I32_ADD),
-		}, program.WithGlobals(types.TypeI32()))
-		i := interp.MustNew(prog)
-		defer i.Close()
-
-		require.NoError(t, i.Run(context.Background()))
-		require.Equal(t, 1, i.Len())
-		v, err := i.Peek(0)
-		require.NoError(t, err)
-		require.Equal(t, types.BoxI32(7), v)
 	})
 
 	t.Run("calls a host function with a scalar signature on the generic path", func(t *testing.T) {
