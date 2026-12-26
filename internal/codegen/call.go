@@ -359,8 +359,7 @@ func allocClosure(targetSlots int, borrowed bool, advance int) []jen.Code {
 	}
 	body = append(body,
 		jen.Id("i").Dot("sp").Op("=").Id("base"),
-		jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Qual(typesPkg, "BoxRef").Call(jen.Id("ref")),
-		jen.Id("i").Dot("sp").Op("++"),
+		push(jen.Qual(typesPkg, "BoxRef").Call(jen.Id("ref"))),
 		jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance),
 	)
 	return body

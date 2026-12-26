@@ -186,7 +186,6 @@ const (
 	CondLT uint8 = 0xB
 	CondGT uint8 = 0xC
 	CondLE uint8 = 0xD
-	CondAL uint8 = 0xE
 )
 
 // MarkMask and MarkBits identify a MARK's encoding: MOVK of a 64-bit

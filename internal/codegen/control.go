@@ -185,12 +185,8 @@ func returnOp(state *state, current step) (value, error) {
 	body := stage(input, input.retain)
 	body = append(body, returnRun()...)
 	compile := append(append([]jen.Code(nil), input.compile...), returnCompile()...)
-	compile = append(compile,
-		jen.Id("c").Dot("ip").Op("+=").Lit(width(input.head)),
-		jen.Return(closure(body...)),
-	)
 	state.stack = nil
-	return value{op: current.op, head: input.head, compile: compile}, nil
+	return value{op: current.op, head: input.head, compile: fused(input.head, compile, body...)}, nil
 }
 
 // returnCompile is the threading-time half of RETURN: whether the frame can hold refs, which

@@ -19338,6 +19338,111 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 1, rc)
 	})
+
+	t.Run("a caught trap keeps the count of a constant", func(t *testing.T) {
+		wide := types.I64(1 << 60)
+		consts := []types.Value{wide, types.String("s"), types.TypedArray[int64]{1}}
+		ints := types.NewArrayType(types.TypeI64())
+		// full holds the three constants and the null slot, so the next
+		// allocation traps.
+		const full = 4
+		op := instr.MustNew
+		get0, get1, get2 := op(instr.CONST_GET, 0), op(instr.CONST_GET, 1), op(instr.CONST_GET, 2)
+		one, swap := op(instr.I64_CONST, 1), op(instr.SWAP)
+
+		for _, tt := range []struct {
+			name  string
+			limit int
+			want  error
+			code  []instr.Instruction
+		}{
+			{"i64.div_s by zero", 0, interp.ErrDivideByZero, []instr.Instruction{get0, op(instr.I64_CONST, 0), op(instr.I64_DIV_S)}},
+			{"i64.rem_u by zero", 0, interp.ErrDivideByZero, []instr.Instruction{get0, op(instr.I64_CONST, 0), op(instr.I64_REM_U)}},
+			{"i64.add at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, get0, swap, op(instr.I64_ADD)}},
+			{"i64.add_ovf_s at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, get0, swap, op(instr.I64_ADD_OVF_S)}},
+			{"i64.shl at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, one, swap, swap, op(instr.I64_SHL)}},
+			{"a fused i64.add at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, one, op(instr.I64_ADD)}},
+			{"array.new at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, op(instr.I32_CONST, 1), op(instr.ARRAY_NEW, 0)}},
+			{"array.new of a later string", 0, interp.ErrTypeMismatch, []instr.Instruction{get0, get1, op(instr.I32_CONST, 2), op(instr.ARRAY_NEW, 0)}},
+			{"array.append of a later string", 0, interp.ErrTypeMismatch, []instr.Instruction{get2, get0, get1, op(instr.I32_CONST, 2), op(instr.ARRAY_APPEND)}},
+			{"array.len of a string", 0, interp.ErrTypeMismatch, []instr.Instruction{get1, op(instr.ARRAY_LEN)}},
+			{"string.eq of an i64", 0, interp.ErrTypeMismatch, []instr.Instruction{get1, get0, op(instr.LOCAL_SET, 0), op(instr.LOCAL_GET, 0), op(instr.STRING_EQ)}},
+		} {
+			b := instr.NewBuilder()
+			start, end := b.Label(), b.Label()
+			b.Bind(start)
+			for _, inst := range tt.code {
+				b.Emit(inst.Opcode(), inst.Operands()...)
+			}
+			b.Emit(instr.UNREACHABLE)
+			b.Bind(end).Emit(instr.ERROR_CODE)
+			b.Try(start, end, end, 0)
+			code, err := b.Assemble()
+			require.NoError(t, err, tt.name)
+			prog := program.New(code, program.WithLocals(types.TypeAny()), program.WithConstants(consts...), program.WithTypes(ints), program.WithHandlers(b.Handlers()...))
+			options := []interp.Option{interp.WithThreshold(-1)}
+			if tt.limit > 0 {
+				options = append(options, interp.WithHeapLimit(tt.limit))
+			}
+			vm := interp.MustNew(prog, options...)
+			before := constantRefs(vm, prog)
+
+			require.NoError(t, vm.Run(context.Background()), tt.name)
+
+			got, err := vm.Pop()
+			require.NoError(t, err, tt.name)
+			require.Equal(t, types.I32(interp.ErrorCode(tt.want)), got, tt.name)
+			require.Equal(t, before, constantRefs(vm, prog), tt.name)
+			word, err := vm.Const(0)
+			require.NoError(t, err, tt.name)
+			value, err := vm.Load(word.Ref())
+			require.NoError(t, err, tt.name)
+			require.Equal(t, wide, value, tt.name)
+			require.NoError(t, vm.Close(), tt.name)
+		}
+	})
+
+	t.Run("a trap in a bridged operation leaves the heap as threaded does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// The loop fills a []i64 with a wide i64 and its second pass runs past
+		// the end of the array.
+		b := instr.NewBuilder()
+		start, end, done := b.Label(), b.Label(), b.Label()
+		b.Bind(start)
+		b.Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I64_CONST, 1<<60)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 8).Emit(instr.I32_MUL).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD)
+		b.Emit(instr.ARRAY_FILL)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_LT_S).BrIf(start)
+		b.Emit(instr.I32_CONST, 0).Br(done)
+		b.Bind(end).Emit(instr.ERROR_CODE)
+		b.Bind(done)
+		b.Try(start, end, end, 0)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(types.TypedArray[int64]{0, 0}), program.WithHandlers(b.Handlers()...))
+
+		type state struct {
+			code types.Value
+			refs []int
+			heap int
+		}
+		run := func(threshold int, profiler *prof.Profiler) state {
+			vm := interp.MustNew(prog, interp.WithThreshold(threshold), interp.WithQueue(0), interp.WithProfiler(profiler))
+			defer vm.Close()
+			require.NoError(t, vm.Run(context.Background()))
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			vm.Flush()
+			return state{code: got, refs: constantRefs(vm, prog), heap: vm.HeapLen()}
+		}
+		profiler := prof.New()
+
+		require.Equal(t, run(-1, prof.New()), run(1, profiler))
+
+		bridged, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
+		require.Positive(t, bridged)
+	})
 }
 
 func TestInterpreter_Invoke(t *testing.T) {

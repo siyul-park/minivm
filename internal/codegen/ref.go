@@ -31,8 +31,7 @@ func produce(state *state, current step) (value, error) {
 		result.push = append(result.push, result.check...)
 		result.push = append(result.push,
 			jen.Id("i").Dot("heap").Dot("Inc").Call(jen.Lit(0), jen.Lit(1)),
-			jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Add(result.boxed),
-			jen.Id("i").Dot("sp").Op("++"),
+			push(result.boxed),
 			next(),
 		)
 	case instr.DUP:
@@ -48,8 +47,7 @@ func produce(state *state, current step) (value, error) {
 		result.push = append(result.push, result.body...)
 		result.push = append(result.push,
 			jen.Id("i").Dot("heap").Dot("Retain").Call(jen.Id("value")),
-			jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Id("value"),
-			jen.Id("i").Dot("sp").Op("++"),
+			push(jen.Id("value")),
 			next(),
 		)
 	}

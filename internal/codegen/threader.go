@@ -218,8 +218,8 @@ func slotMethod(file *jen.File, op instr.Opcode) {
 	).Params(jen.Int(), jen.Bool()).Block(
 		jen.Id("idx").Op(":=").Add(at),
 		jen.If(
-			jen.Id("idx").Op(">=").Len(jen.Id("c").Dot(info.field)).Op("||").
-				Id("c").Dot(info.field).Index(jen.Id("idx")).Dot("Repr").Call().Op("!=").Id("kind"),
+			jen.Id("idx").Op(">=").Len(jen.Id("c").Dot(info.kinds)).Op("||").
+				Id("c").Dot(info.kinds).Index(jen.Id("idx")).Dot("Repr").Call().Op("!=").Id("kind"),
 		).Block(jen.Return(jen.Lit(0), jen.False())),
 		jen.Return(jen.Id("idx"), jen.True()),
 	)

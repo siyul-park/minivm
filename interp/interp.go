@@ -204,13 +204,6 @@ const park = math.MaxInt
 // traces pass over the frame.
 const synthetic = -1
 
-// negZeroF32 and negZeroF64 are the bit patterns of -0.0. A map key folds them
-// onto +0.0 so both spellings of zero index one entry.
-const (
-	negZeroF32 = uint32(1) << 31
-	negZeroF64 = uint64(1) << 63
-)
-
 // minHints is the fewest owner hints own keeps before it trims.
 const minHints = 64
 
@@ -2590,7 +2583,7 @@ func (i *Interpreter) arraySet(addr, at int, val types.Boxed) {
 		if at < 0 || at >= len(array) {
 			panic(ErrIndexOutOfRange)
 		}
-		array[at] = i.unboxI64(val)
+		array[at] = i.unboxI64(&val)
 	case types.TypedArray[float32]:
 		if at < 0 || at >= len(array) {
 			panic(ErrIndexOutOfRange)
@@ -2896,19 +2889,12 @@ func (i *Interpreter) boxI64(val int64) types.Boxed {
 	return types.BoxRef(i.heap.Add(types.I64(val)))
 }
 
-func (i *Interpreter) unbox(val types.Boxed) types.Value {
-	if val.Kind() != types.KindRef {
-		return types.Unbox(val)
-	}
-	addr := val.Ref()
-	v := i.heap.At(addr)
-	i.heap.Dec(addr)
-	return v
-}
-
-// unboxI64 does not use unboxRef: its generic assertion costs threaded wide i64
-// kernels 5%.
-func (i *Interpreter) unboxI64(val types.Boxed) int64 {
+// unboxI64 consumes the i64 in slot: a slot whose heap cell it releases is
+// left holding none, so a trap that unwinds the stack does not release the cell
+// again. It does not use unboxRef: its generic assertion costs threaded wide
+// i64 kernels 5%.
+func (i *Interpreter) unboxI64(slot *types.Boxed) int64 {
+	val := *slot
 	if val.Kind() != types.KindRef {
 		return val.I64()
 	}
@@ -2917,6 +2903,7 @@ func (i *Interpreter) unboxI64(val types.Boxed) int64 {
 	if !ok {
 		panic(ErrTypeMismatch)
 	}
+	*slot = types.BoxI64(0)
 	i.heap.Dec(addr)
 	return int64(v)
 }

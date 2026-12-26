@@ -91,11 +91,6 @@ type resumption struct {
 	tags     uint64
 }
 
-// hold is one heap operand of a bridge attempt and its count before it.
-type hold struct {
-	ref, count int
-}
-
 // callout serves an operation's bridge: serve computes its result word from
 // its operands, args holding the deepest first, from code, the operation's
 // bytecode, and a served exit costs price. An operation that allocates its
@@ -122,6 +117,10 @@ type shared struct {
 
 	// profiles is the feedback compile requests snapshot.
 	profiles profiles
+
+	// failures holds each failure of a compile: the interpreter that drains a
+	// job is not the only one that waits for it.
+	failures sync.Map
 
 	// candidates holds every address, pool-wide, with published Baseline
 	// code not yet promoted or permanently blocked. Any native sharing r
@@ -1016,13 +1015,12 @@ func (e *engine) classify(i *Interpreter, exit *jit.Exit) jit.Class {
 // for skip.
 //
 // A handler that panics traps: threaded code runs the op again after the
-// deopt and reports its trap. Before running it, bridge saves each heap
-// operand and its count and retains every ref operand for the handler; on a
-// panic it releases each back to its saved count, whatever the handler
-// released or overwrote. A trapped attempt can leave changed only heap and
-// count storage growth, stack slots above the frame, and i.frames[i.fp]:
-// bridgeable admits no handler that writes heap contents, allocates, or
-// retains anything but its operands before its last panic point.
+// deopt and reports its trap. Before running it, bridge retains every ref
+// operand for the handler; on a panic it releases the operand slots, which own
+// what they still hold (docs/memory-model.md). A trapped attempt can leave
+// changed only heap and count storage growth, stack slots above the frame, and
+// i.frames[i.fp]: bridgeable admits no handler that writes heap contents,
+// allocates, or retains anything but its operands before its last panic point.
 func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, next int, ok bool) {
 	ctx := e.ctx
 	k := ctx.Level() - 1
@@ -1031,19 +1029,8 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, 
 	sp := bp + slots(i.function(m.Address))
 
 	tail := m.Stack[len(m.Stack)-exit.Pops:]
-	var buf [8]hold
-	holds := buf[:0]
 	for j, o := range tail {
-		v := fromWord(i, o.Value.Kind, ctx.Read(k, o.Value))
-		i.stack[sp+j] = v
-		if v.Kind() != types.KindRef {
-			continue
-		}
-		count := 0
-		if o.Value.Kind == types.KindRef {
-			count = i.heap.Count(v.Ref())
-		}
-		holds = append(holds, hold{ref: v.Ref(), count: count})
+		i.stack[sp+j] = fromWord(i, o.Value.Kind, ctx.Read(k, o.Value))
 	}
 	for j, o := range tail {
 		if o.Value.Kind == types.KindRef {
@@ -1078,7 +1065,11 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, 
 			}
 		}
 	} else {
-		rollback(i, holds)
+		// The operand slots own what they hold, so a release of each undoes
+		// the retain and drops a cell fromWord boxed.
+		for _, v := range i.stack[sp : sp+len(tail)] {
+			i.heap.Release(v)
+		}
 	}
 	i.fr, i.sp = savedFr, savedSP
 	return nil, 0, ok
@@ -1530,15 +1521,6 @@ func (r *shared) keep(visit func(addr int) (live bool)) {
 	r.nominated.Store(int64(len(live)))
 }
 
-// rollback releases each held operand back down to its saved count.
-func rollback(i *Interpreter, holds []hold) {
-	for _, h := range holds {
-		for i.heap.Count(h.ref) > h.count {
-			i.heap.Dec(h.ref)
-		}
-	}
-}
-
 // completes runs fn and reports whether it completed: a panic in fn is
 // recovered and reported as false.
 func completes(fn func()) (ok bool) {
@@ -1626,7 +1608,7 @@ func fromWord(i *Interpreter, kind types.Kind, word uint64) types.Boxed {
 func toWord(i *Interpreter, kind types.Kind, v types.Boxed) uint64 {
 	switch kind {
 	case types.KindI64:
-		return uint64(i.unboxI64(v))
+		return uint64(i.unboxI64(&v))
 	case types.KindRef:
 		return uint64(v)
 	default:
@@ -1691,9 +1673,9 @@ func index(code []byte) int {
 	return int(*(*uint16)(unsafe.Pointer(&code[1])))
 }
 
-// base is the address of s's backing array. The heap's is jit.SizeofValue
-// bytes (an interface word pair) per address, read-only to native code except
-// for the non-pointer element and field words a guarded exec op writes in place.
+// base is the address of s's backing array. The heap's is an interface word
+// pair per address, read-only to native code except for the non-pointer
+// element and field words a guarded exec op writes in place.
 func base[T any](s []T) uintptr {
 	return uintptr(unsafe.Pointer(unsafe.SliceData(s)))
 }

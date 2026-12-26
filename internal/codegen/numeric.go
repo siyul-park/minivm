@@ -130,7 +130,7 @@ func numeric(consumer instr.Opcode, inputs []value, state *state, conditional bo
 		)
 	} else {
 		if delta > 0 {
-			body = append(body, jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Id(result), jen.Id("i").Dot("sp").Op("++"))
+			body = append(body, push(jen.Id(result)))
 		} else {
 			if delta < 0 {
 				body = append(body, jen.Id("i").Dot("sp").Op("-=").Lit(-delta))
@@ -145,11 +145,7 @@ func numeric(consumer instr.Opcode, inputs []value, state *state, conditional bo
 		}
 	}
 
-	compile = append(compile,
-		jen.Id("c").Dot("ip").Op("+=").Lit(width(first)),
-		jen.Return(closure(body...)),
-	)
-	return compile, nil
+	return fused(first, compile, body...), nil
 }
 
 // stores reports whether the sink writes a local slot rather than ending a handler.
@@ -163,21 +159,11 @@ func trapping(consumer instr.Opcode, inputs []value, kind instr.Kind) ([]jen.Cod
 		compile = append(compile, source.compile...)
 		body = append(body, source.push...)
 	}
-	body = append(body, underflow(2))
-	zero := jen.If(jen.Id("rhs").Op("==").Lit(0)).Block(jen.Panic(jen.Id("ErrDivideByZero")))
-	// Unboxing a wide i64 releases it, so its divisor is checked first and a
-	// trap leaves both operands with the stack.
-	if kind == instr.KindI64 {
-		body = append(body, jen.If(jen.Id("i").Dot("borrowI64").Call(jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp").Op("-").Lit(1))).Op("==").Lit(0)).Block(jen.Panic(jen.Id("ErrDivideByZero"))))
-	}
 	body = append(body,
+		underflow(2),
 		jen.Id("rhs").Op(":=").Add(unbox(kind, jen.Id("i").Dot("sp").Op("-").Lit(1))),
 		jen.Id("lhs").Op(":=").Add(unbox(kind, jen.Id("i").Dot("sp").Op("-").Lit(2))),
-	)
-	if kind != instr.KindI64 {
-		body = append(body, zero)
-	}
-	body = append(body,
+		jen.If(jen.Id("rhs").Op("==").Lit(0)).Block(jen.Panic(jen.Id("ErrDivideByZero"))),
 		jen.Id("result").Op(":=").Add(compute(consumer, jen.Id("lhs"), jen.Id("rhs"))),
 		jen.Id("i").Dot("sp").Op("--"),
 		top(1).Op("=").Id("result"),
@@ -187,11 +173,7 @@ func trapping(consumer instr.Opcode, inputs []value, kind instr.Kind) ([]jen.Cod
 	if len(inputs) > 0 {
 		first = inputs[0].op
 	}
-	compile = append(compile,
-		jen.Id("c").Dot("ip").Op("+=").Lit(width(first)),
-		jen.Return(closure(body...)),
-	)
-	return compile, nil
+	return fused(first, compile, body...), nil
 }
 
 // bitwise reports whether op is an i32 logical operation, which takes its operands as boxed words.
@@ -498,11 +480,16 @@ func checked(op instr.Opcode) jen.Code {
 func unbox(kind instr.Kind, index jen.Code) jen.Code {
 	value := jen.Id("i").Dot("stack").Index(index)
 	if kind.Repr() == instr.KindI64 {
-		return jen.Id("i").Dot("unboxI64").Call(value)
+		return unboxI64(value)
 	}
 	name, ok := kindName(kind)
 	if !ok {
 		panic(fmt.Sprintf("unsupported consumed kind %s", kind))
 	}
 	return value.Dot(name).Call()
+}
+
+// unboxI64 consumes the i64 in slot, an operand stack slot.
+func unboxI64(slot jen.Code) jen.Code {
+	return jen.Id("i").Dot("unboxI64").Call(jen.Op("&").Add(slot))
 }

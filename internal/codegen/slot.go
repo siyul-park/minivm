@@ -21,26 +21,19 @@ type loader struct {
 	at         int
 }
 
-// slot is where a slot-writing opcode keeps its slot: the threader field with
-// its declared kinds, the operand width, the run-time bounds check, and the
-// slot itself.
+// slot is one of the three slot spaces: the threader field with the declared
+// kinds, the one with the declared types, the bounds-checking decoder of a slot
+// operand, the operand width, the run-time bounds check, and the slot itself.
 type slot struct {
-	kinds  string
-	wide   bool
-	check  func() []jen.Code
-	target func() *jen.Statement
-}
-
-// slotSpace names what the threader holds for one of the three slot spaces:
-// field the declared kind of each slot, types its declared type, and method the
-// bounds-checking decoder of a slot operand.
-type slotSpace struct {
-	field, method, types string
+	kinds, types, method string
+	wide                 bool
+	check                func() []jen.Code
+	target               func() *jen.Statement
 }
 
 var (
 	localSlot = slot{
-		kinds: "locals",
+		kinds: "locals", types: "localTypes", method: "local",
 		check: func() []jen.Code {
 			return []jen.Code{
 				jen.Id("addr").Op(":=").Id("i").Dot("fr").Dot("bp").Op("+").Id("idx"),
@@ -50,15 +43,15 @@ var (
 		target: func() *jen.Statement { return jen.Id("i").Dot("stack").Index(jen.Id("addr")) },
 	}
 	globalSlot = slot{
-		kinds: "globals",
-		wide:  true,
+		kinds: "globals", types: "globalTypes", method: "global",
+		wide: true,
 		check: func() []jen.Code {
 			return []jen.Code{jen.If(jen.Id("idx").Op(">=").Id("len").Call(jen.Id("i").Dot("globals"))).Block(jen.Panic(jen.Id("ErrSegmentationFault")))}
 		},
 		target: func() *jen.Statement { return jen.Id("i").Dot("globals").Index(jen.Id("idx")) },
 	}
 	upvalSlot = slot{
-		kinds: "captures",
+		kinds: "captures", types: "captureTypes", method: "upval",
 		check: func() []jen.Code {
 			return []jen.Code{jen.If(jen.Id("idx").Op(">=").Id("len").Call(jen.Id("i").Dot("fr").Dot("upvals"))).Block(jen.Panic(jen.Id("ErrSegmentationFault")))}
 		},
@@ -87,7 +80,7 @@ func slotRead(state *state, current step) (value, error) {
 		if current.op == instr.CONST_GET {
 			result.handler = constStandalone(current, result)
 		} else if info, ok := slotInfo(current.op); ok {
-			result.handler = slotStandalone(current, result, info.field)
+			result.handler = slotStandalone(current, result, info.kinds)
 		} else {
 			result.handler = standalone(current.op, result.compile, result.push)
 		}
@@ -167,7 +160,7 @@ func (l loader) read(result *value, current step) error {
 		return fmt.Errorf("unsupported slot opcode %s", instr.TypeOf(current.op).Mnemonic)
 	}
 	if current.op == instr.LOCAL_GET || !l.standalone {
-		guard, err := l.slotBounds(current, info.field)
+		guard, err := l.slotBounds(current, info.kinds)
 		if err != nil {
 			return err
 		}
@@ -394,8 +387,7 @@ func (l loader) finish(result value, current step, ok bool) (value, error) {
 		result.push = append(result.push, jen.Id("i").Dot("heap").Dot("Retain").Call(result.boxed))
 	}
 	result.push = append(result.push,
-		jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Add(result.boxed),
-		jen.Id("i").Dot("sp").Op("++"),
+		push(result.boxed),
 		jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(l.width),
 	)
 	return result, nil
@@ -458,8 +450,7 @@ func constStandalone(current step, input value) jen.Code {
 	owned = append(owned, input.body...)
 	owned = append(owned,
 		jen.Id("i").Dot("heap").Dot("Inc").Call(jen.Id("addr"), jen.Lit(1)),
-		jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Add(input.boxed),
-		jen.Id("i").Dot("sp").Op("++"),
+		push(input.boxed),
 		jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(width(current.op)),
 	)
 	compile = append(compile,
@@ -490,8 +481,7 @@ func stage(input value, retain bool) []jen.Code {
 		body = append(body, jen.Id("i").Dot("heap").Dot("Retain").Call(input.boxed))
 	}
 	return append(body,
-		jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Add(input.boxed),
-		jen.Id("i").Dot("sp").Op("++"),
+		push(input.boxed),
 	)
 }
 
@@ -588,15 +578,15 @@ func isContainerSource(op instr.Opcode) bool {
 	return ok
 }
 
-func slotInfo(op instr.Opcode) (slotSpace, bool) {
+func slotInfo(op instr.Opcode) (slot, bool) {
 	switch op {
 	case instr.LOCAL_GET:
-		return slotSpace{field: "locals", method: "local", types: "localTypes"}, true
+		return localSlot, true
 	case instr.GLOBAL_GET:
-		return slotSpace{field: "globals", method: "global", types: "globalTypes"}, true
+		return globalSlot, true
 	case instr.UPVAL_GET:
-		return slotSpace{field: "captures", method: "upval", types: "captureTypes"}, true
+		return upvalSlot, true
 	default:
-		return slotSpace{}, false
+		return slot{}, false
 	}
 }

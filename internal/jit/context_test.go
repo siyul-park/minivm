@@ -42,7 +42,7 @@ func TestContext_Layout(t *testing.T) {
 		{"state", unsafe.Offsetof(jit.Context{}.State), 0},
 		{"record size", jit.SizeofRecord, 32},
 		{"record fb", jit.RecordFB, 0},
-		{"record sp", jit.RecordSP, 8},
+		{"record sp", unsafe.Offsetof(jit.Record{}.SP), 8},
 		{"record pc", jit.RecordPC, 16},
 		{"record entry", jit.RecordEntry, 24},
 		{"unwind prompt", jit.UnwindPrompt, 0},

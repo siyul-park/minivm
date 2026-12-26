@@ -3,6 +3,7 @@ package codegen
 import (
 	"fmt"
 	"reflect"
+	"slices"
 
 	"github.com/dave/jennifer/jen"
 	"github.com/siyul-park/minivm/instr"
@@ -361,8 +362,7 @@ func settle(state *state, input value, result jen.Code) []jen.Code {
 		body = append(body, top(1).Op("=").Add(result))
 	} else {
 		body = append(body,
-			jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Add(result),
-			jen.Id("i").Dot("sp").Op("++"),
+			push(result),
 		)
 	}
 	body = append(body, input.drop...)
@@ -375,11 +375,7 @@ func conclude(state *state, current step, input value, compile, body []jen.Code)
 	if state.standalone {
 		return value{op: current.op, head: current.op, handler: standalone(current.op, compile, body)}
 	}
-	compile = append(compile,
-		jen.Id("c").Dot("ip").Op("+=").Lit(width(input.head)),
-		jen.Return(closure(body...)),
-	)
-	return value{op: current.op, head: input.head, compile: compile}
+	return value{op: current.op, head: input.head, compile: fused(input.head, compile, body...)}
 }
 
 func compose(pattern pattern) ([]jen.Code, int, error) {
@@ -619,12 +615,7 @@ func condition(op instr.Opcode) bool {
 }
 
 func standalone(op instr.Opcode, compile, body []jen.Code) jen.Code {
-	code := append([]jen.Code(nil), compile...)
-	code = append(code,
-		jen.Id("c").Dot("ip").Op("+=").Lit(width(op)),
-		jen.Return(closure(body...)),
-	)
-	return threaderFunc(code...)
+	return threaderFunc(fused(op, slices.Clone(compile), body...)...)
 }
 
 // handler wraps body as the one-byte opcode shape: the compile step skips the
@@ -664,6 +655,12 @@ func threaderFunc(body ...jen.Code) jen.Code {
 }
 
 // closure is the runtime handler a compile step returns.
+// fused ends compile: the threader moves past head and returns the handler
+// that runs body.
+func fused(head instr.Opcode, compile []jen.Code, body ...jen.Code) []jen.Code {
+	return append(compile, jen.Id("c").Dot("ip").Op("+=").Lit(width(head)), jen.Return(closure(body...)))
+}
+
 func closure(body ...jen.Code) jen.Code {
 	return jen.Func().Params(jen.Id("i").Op("*").Id("Interpreter")).Block(body...)
 }
@@ -676,6 +673,11 @@ func u8(name string, pos jen.Code) jen.Code {
 
 func u16(name string, pos jen.Code) jen.Code {
 	return jen.Id(name).Op(":=").Id("int").Call(jen.Op("*").Parens(jen.Op("*").Id("uint16")).Call(jen.Qual("unsafe", "Pointer").Call(jen.Op("&").Id("c").Dot("code").Index(jen.Add(pos).Op("+").Lit(1)))))
+}
+
+// push stores result on top of the operand stack, as two statements.
+func push(result jen.Code) jen.Code {
+	return jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Add(result).Line().Id("i").Dot("sp").Op("++")
 }
 
 // next moves the running frame past the current instruction.
@@ -755,18 +757,6 @@ func check(call jen.Code) jen.Code {
 	return jen.If(jen.Id("err").Op(":=").Add(call), jen.Id("err").Op("!=").Nil()).Block(jen.Panic(jen.Id("err")))
 }
 
-// typeSwitch dispatches on the dynamic type behind subject: one case per
-// element of table, then rest, then a trap for any other type.
-func typeSwitch[T any](subject jen.Code, table []T, instance func(T) jen.Code, body func(T) []jen.Code, rest ...jen.Code) jen.Code {
-	cases := make([]jen.Code, 0, len(table)+len(rest)+1)
-	for _, entry := range table {
-		cases = append(cases, jen.Case(instance(entry)).Block(body(entry)...))
-	}
-	cases = append(cases, rest...)
-	cases = append(cases, jen.Default().Block(jen.Panic(jen.Id("ErrTypeMismatch"))))
-	return jen.Switch(subject).Block(cases...)
-}
-
 func width(op instr.Opcode) int {
 	width := 1
 	for _, operand := range instr.TypeOf(op).Widths {
@@ -804,22 +794,12 @@ func numericKind(op instr.Opcode) (instr.Kind, bool) {
 }
 
 func arrayKind(typ reflect.Type) (instr.Kind, bool) {
-	switch typ {
-	case reflect.TypeFor[types.TypedArray[bool]]():
-		return instr.KindI1, true
-	case reflect.TypeFor[types.TypedArray[int8]]():
-		return instr.KindI8, true
-	case reflect.TypeFor[types.TypedArray[int32]]():
-		return instr.KindI32, true
-	case reflect.TypeFor[types.TypedArray[int64]]():
-		return instr.KindI64, true
-	case reflect.TypeFor[types.TypedArray[float32]]():
-		return instr.KindF32, true
-	case reflect.TypeFor[types.TypedArray[float64]]():
-		return instr.KindF64, true
-	default:
-		return instr.KindAny, false
+	for _, e := range typedElems {
+		if e.typ == typ {
+			return e.kind, true
+		}
 	}
+	return instr.KindAny, false
 }
 
 // fieldKindName names the types.Kind constant for kind, keeping i1 and i8

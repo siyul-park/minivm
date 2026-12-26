@@ -205,7 +205,7 @@ func marshalStruct(vm *types.StructType, fields []field) MarshalerFunc {
 				return nil, fmt.Errorf("struct field %s: %w", f.name, err)
 			}
 			if vm.Fields[idx].Kind == types.KindI64 {
-				out.SetRaw(idx, uint64(e.interp.unboxI64(boxed)))
+				out.SetRaw(idx, uint64(e.interp.unboxI64(&boxed)))
 			} else {
 				out.SetField(idx, boxed)
 			}

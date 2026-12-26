@@ -7,24 +7,25 @@ import (
 
 	"github.com/dave/jennifer/jen"
 	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/types"
 )
 
 // typedElem is one types.TypedArray instantiation: the Go type its elements
 // have, the instr.Kind it stores, and how a boxed operand reads as an element.
 type typedElem struct {
-	typ  string
+	typ  reflect.Type
 	kind instr.Kind
 	read func(word jen.Code) jen.Code
 }
 
 // typedElems lists the instantiations in dispatch order.
 var typedElems = []typedElem{
-	{"bool", instr.KindI1, func(word jen.Code) jen.Code { return jen.Add(word).Dot("Bool").Call() }},
-	{"int8", instr.KindI8, func(word jen.Code) jen.Code { return jen.Id("int8").Call(jen.Add(word).Dot("I32").Call()) }},
-	{"int32", instr.KindI32, func(word jen.Code) jen.Code { return jen.Add(word).Dot("I32").Call() }},
-	{"int64", instr.KindI64, func(word jen.Code) jen.Code { return jen.Id("i").Dot("unboxI64").Call(word) }},
-	{"float32", instr.KindF32, func(word jen.Code) jen.Code { return jen.Add(word).Dot("F32").Call() }},
-	{"float64", instr.KindF64, func(word jen.Code) jen.Code { return jen.Add(word).Dot("F64").Call() }},
+	{reflect.TypeFor[types.TypedArray[bool]](), instr.KindI1, func(word jen.Code) jen.Code { return jen.Add(word).Dot("Bool").Call() }},
+	{reflect.TypeFor[types.TypedArray[int8]](), instr.KindI8, func(word jen.Code) jen.Code { return jen.Id("int8").Call(jen.Add(word).Dot("I32").Call()) }},
+	{reflect.TypeFor[types.TypedArray[int32]](), instr.KindI32, func(word jen.Code) jen.Code { return jen.Add(word).Dot("I32").Call() }},
+	{reflect.TypeFor[types.TypedArray[int64]](), instr.KindI64, func(word jen.Code) jen.Code { return unboxI64(word) }},
+	{reflect.TypeFor[types.TypedArray[float32]](), instr.KindF32, func(word jen.Code) jen.Code { return jen.Add(word).Dot("F32").Call() }},
+	{reflect.TypeFor[types.TypedArray[float64]](), instr.KindF64, func(word jen.Code) jen.Code { return jen.Add(word).Dot("F64").Call() }},
 }
 
 func containerGet(state *state, current step) (value, error) {
@@ -37,35 +38,20 @@ func containerGet(state *state, current step) (value, error) {
 		body = append(body, containerFallback(current.op, jen.Id("index"), width(current.op))...)
 		return value{op: current.op, head: current.op, handler: standalone(current.op, nil, body)}, nil
 	}
-	if len(state.stack) == 2 && current.op == instr.ARRAY_GET && state.stack[0].object != nil {
-		container := state.stack[0]
-		index := state.stack[1]
-		read := slices.Concat(index.check, index.body, []jen.Code{
-			jen.List(jen.Id("array"), jen.Id("ok")).Op(":=").Id("i").Dot("heap").Dot("At").Call(container.object).Assert(typeName(container.typ)),
-			jen.If(jen.Op("!").Id("ok")).Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
-			jen.Id("at").Op(":=").Int().Call(index.raw),
-			indexGuard(jen.Id("at"), jen.Lit(1), jen.Len(jen.Id("array"))),
-			jen.Id("result").Op(":=").Add(boxElem(current.kind, jen.Id("array"), jen.Id("at"))),
-		}, push(state, jen.Id("result")))
-		return fusedGet(state, current, read), nil
-	}
-	if len(state.stack) == 2 && current.op == instr.ARRAY_GET && isContainerSource(state.stack[0].op) && state.stack[0].typ != nil {
-		container := state.stack[0]
-		index := state.stack[1]
-		tail := func(result jen.Code) []jen.Code {
-			return append(push(state, result), jen.Return())
+	if len(state.stack) == 2 && current.op == instr.ARRAY_GET && typed(state.stack[0]) {
+		container, index := state.stack[0], state.stack[1]
+		box := boxElem(current.kind, jen.Id("array"), jen.Id("at"))
+		hit := push(box)
+		if container.object != nil {
+			// The constant form names the element it boxes.
+			hit = jen.Id("result").Op(":=").Add(box).Line().Add(push(jen.Id("result")))
 		}
-		read := slices.Concat(container.check, container.body, index.check, index.body, []jen.Code{
-			reference(container.boxed),
-			jen.Id("at").Op(":=").Int().Call(index.raw),
-			jen.If(
-				jen.List(jen.Id("array"), jen.Id("ok")).Op(":=").Id("i").Dot("heap").Dot("At").Call(container.raw).Assert(typeName(container.typ)),
-				jen.Id("ok"),
-			).Block(append([]jen.Code{
-				indexGuard(jen.Id("at"), jen.Lit(1), jen.Len(jen.Id("array"))),
-			}, tail(boxElem(current.kind, jen.Id("array"), jen.Id("at")))...)...),
-		}, tail(jen.Id("i").Dot("arrayGet").Call(container.raw, jen.Id("at"))))
-		return fusedGet(state, current, read), nil
+		read := append([]jen.Code{overflowAt(0)}, element(state, container, index, slices.Concat(index.check, index.body),
+			hit,
+			push(jen.Id("i").Dot("arrayGet").Call(container.raw, jen.Id("at"))),
+		)...)
+		state.stack = nil
+		return value{op: current.op, head: container.head, compile: fused(container.head, slices.Concat(container.compile, index.compile), read...)}, nil
 	}
 	if len(state.stack) == 2 && current.op == instr.STRUCT_GET && isContainerSource(state.stack[0].op) && state.stack[0].declared != nil {
 		return structGet(state, current)
@@ -78,34 +64,8 @@ func containerGet(state *state, current step) (value, error) {
 	body := append([]jen.Code(nil), index.check...)
 	body = append(body, index.body...)
 	body = append(body, containerFallback(current.op, jen.Int().Call(index.raw), state.width)...)
-	compile = append(compile,
-		jen.Id("c").Dot("ip").Op("+=").Lit(width(index.head)),
-		jen.Return(closure(body...)),
-	)
 	state.stack = nil
-	return value{op: current.op, head: index.head, compile: compile}, nil
-}
-
-// fusedGet compiles the container and the index on the stack into one handler,
-// installed at the container's head, that runs read.
-func fusedGet(state *state, current step, read []jen.Code) value {
-	container := state.stack[0]
-	index := state.stack[1]
-	compile := slices.Concat(container.compile, index.compile, []jen.Code{
-		jen.Id("c").Dot("ip").Op("+=").Lit(width(container.head)),
-		jen.Return(closure(append([]jen.Code{overflowAt(0)}, read...)...)),
-	})
-	state.stack = nil
-	return value{op: current.op, head: container.head, compile: compile}
-}
-
-// push stores result on the stack and advances past the fused instructions.
-func push(state *state, result jen.Code) []jen.Code {
-	return []jen.Code{
-		jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Add(result),
-		jen.Id("i").Dot("sp").Op("++"),
-		jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width),
-	}
+	return value{op: current.op, head: index.head, compile: fused(index.head, compile, body...)}, nil
 }
 
 // containerFallback emits ARRAY_GET and STRUCT_GET from a resolved index expression,
@@ -126,8 +86,7 @@ func containerFallback(op instr.Opcode, index jen.Code, advance int) []jen.Code 
 		jen.Id("result").Op(":=").Id("i").Dot(method).Call(jen.Id("addr"), index),
 		jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("addr")),
 		jen.Id("i").Dot("sp").Op("--"),
-		jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Id("result"),
-		jen.Id("i").Dot("sp").Op("++"),
+		push(jen.Id("result")),
 		jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance),
 	}
 }
@@ -150,63 +109,18 @@ func arrayStore(state *state, current step) (value, error) {
 		raw = val.boxed
 	}
 
-	compile := append(append(append([]jen.Code(nil), container.compile...), index.compile...), val.compile...)
-	body := []jen.Code{overflowAt(0)}
-
-	tail := func(array jen.Code) []jen.Code {
-		return []jen.Code{
-			indexGuard(jen.Id("at"), jen.Lit(1), jen.Len(array)),
-			storeElem(kind, array, jen.Id("at"), raw),
-			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width),
-			jen.Return(),
-		}
-	}
-
-	switch {
-	case container.object != nil:
-		body = append(body, index.check...)
-		body = append(body, index.body...)
-		body = append(body, val.check...)
-		body = append(body, val.body...)
-		body = append(body,
-			jen.List(jen.Id("array"), jen.Id("ok")).Op(":=").Id("i").Dot("heap").Dot("At").Call(container.object).Assert(typeName(container.typ)),
-			jen.If(jen.Op("!").Id("ok")).Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
-			jen.Id("at").Op(":=").Int().Call(index.raw),
-		)
-		body = append(body, tail(jen.Id("array"))...)
-
-	case isContainerSource(container.op) && container.typ != nil:
-		body = append(body, container.check...)
-		body = append(body, container.body...)
-		body = append(body, index.check...)
-		body = append(body, index.body...)
-		body = append(body, val.check...)
-		body = append(body, val.body...)
-		body = append(body,
-			reference(container.boxed),
-			jen.Id("at").Op(":=").Int().Call(index.raw),
-		)
-
-		body = append(body, jen.If(
-			jen.List(jen.Id("array"), jen.Id("ok")).Op(":=").Id("i").Dot("heap").Dot("At").Call(container.raw).Assert(typeName(container.typ)),
-			jen.Id("ok"),
-		).Block(tail(jen.Id("array"))...))
-		body = append(body,
-			jen.Id("i").Dot("arraySet").Call(container.raw, jen.Id("at"), val.boxed),
-			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width),
-			jen.Return(),
-		)
-
-	default:
+	if !typed(container) {
 		return value{}, fmt.Errorf("no fusion lowering for %s", instr.TypeOf(current.op).Mnemonic)
 	}
 
-	compile = append(compile,
-		jen.Id("c").Dot("ip").Op("+=").Lit(width(container.head)),
-		jen.Return(closure(body...)),
-	)
+	compile := slices.Concat(container.compile, index.compile, val.compile)
+	body := append([]jen.Code{overflowAt(0)}, element(state, container, index, slices.Concat(index.check, index.body, val.check, val.body),
+		storeElem(kind, jen.Id("array"), jen.Id("at"), raw),
+		jen.Id("i").Dot("arraySet").Call(container.raw, jen.Id("at"), val.boxed),
+		jen.Return(),
+	)...)
 	state.stack = nil
-	return value{op: current.op, head: container.head, compile: compile}, nil
+	return value{op: current.op, head: container.head, compile: fused(container.head, compile, body...)}, nil
 }
 
 func arraySet() jen.Code {
@@ -221,6 +135,35 @@ func arraySet() jen.Code {
 		jen.Id("i").Dot("sp").Op("-=").Lit(3),
 		next(),
 	)
+}
+
+// typed reports whether container names the typed array it holds: a constant,
+// or a slot of a declared type.
+func typed(container value) bool {
+	return container.object != nil || isContainerSource(container.op) && container.typ != nil
+}
+
+// element evaluates the container and operands, runs hit on the element at
+// index of array, the typed array container holds, and moves past the
+// instruction. A constant container of another type traps, and ends with done;
+// a slot's takes miss instead.
+func element(state *state, container, index value, operands []jen.Code, hit, miss jen.Code, done ...jen.Code) []jen.Code {
+	advance := jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width)
+	array := jen.List(jen.Id("array"), jen.Id("ok")).Op(":=").Id("i").Dot("heap").Dot("At")
+	at := jen.Id("at").Op(":=").Int().Call(index.raw)
+	guard := indexGuard(jen.Id("at"), jen.Lit(1), jen.Len(jen.Id("array")))
+	if container.object != nil {
+		return append(append(operands,
+			array.Call(container.object).Assert(typeName(container.typ)),
+			jen.If(jen.Op("!").Id("ok")).Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
+			at, guard, hit, advance,
+		), done...)
+	}
+	return slices.Concat(container.check, container.body, operands, []jen.Code{
+		reference(container.boxed), at,
+		jen.If(array.Call(container.raw).Assert(typeName(container.typ)), jen.Id("ok")).Block(guard, hit, advance, jen.Return()),
+		miss, advance, jen.Return(),
+	})
 }
 
 func arrayNew() jen.Code {
@@ -269,11 +212,12 @@ func arrayLen() jen.Code {
 	}
 	return handler(underflow(1),
 		jen.Var().Id("n").Id("int32"),
-		arraySwitch(jen.Id("arr").Op(":=").Id("i").Dot("unbox").Call(top(1)).Assert(jen.Type()),
+		arraySwitch(jen.Id("arr").Op(":=").Id("deref").Index(jen.Qual(typesPkg, "Value")).Call(jen.Id("i"), top(1)).Assert(jen.Type()),
 			func(typedElem) []jen.Code { return length(jen.Id("len").Call(jen.Id("arr"))) },
 			genericArrayCase(length(jen.Id("arr").Dot("Len").Call())...),
 			hostArrayCase(length(jen.Id("arr").Dot("Len").Call())...),
 		),
+		jen.Id("i").Dot("heap").Dot("Dec").Call(top(1).Dot("Ref").Call()),
 		top(1).Op("=").Qual(typesPkg, "BoxI32").Call(jen.Id("n")),
 		next(),
 	)
@@ -288,7 +232,7 @@ func arrayFill() jen.Code {
 		arrayHeap(func(e typedElem) []jen.Code {
 			return []jen.Code{
 				bounds(jen.Id("idx"), jen.Id("size"), jen.Id("arr")),
-				jen.Id("v").Op(":=").Add(e.read(jen.Id("val"))),
+				jen.Id("v").Op(":=").Add(e.read(top(2))),
 				jen.For(jen.Id("k").Op(":=").Id("idx"), jen.Id("k").Op("<").Id("idx").Op("+").Id("size"), jen.Id("k").Op("++")).Block(jen.Id("arr").Index(jen.Id("k")).Op("=").Id("v")),
 			}
 		},
@@ -458,7 +402,13 @@ func arrayHeap(body func(typedElem) []jen.Code, rest ...jen.Code) jen.Code {
 // arraySwitch dispatches on the array behind subject: each typed instantiation
 // lowers through typed, and rest handles the others.
 func arraySwitch(subject jen.Code, body func(typedElem) []jen.Code, rest ...jen.Code) jen.Code {
-	return typeSwitch(subject, typedElems, typedElem.instance, body, rest...)
+	cases := make([]jen.Code, 0, len(typedElems)+len(rest)+1)
+	for _, e := range typedElems {
+		cases = append(cases, jen.Case(e.array()).Block(body(e)...))
+	}
+	cases = append(cases, rest...)
+	cases = append(cases, jen.Default().Block(jen.Panic(jen.Id("ErrTypeMismatch"))))
+	return jen.Switch(subject).Block(cases...)
 }
 
 // hostArrayCase is the type-switch case of a host array view.
@@ -487,14 +437,9 @@ func copyCases() []jen.Code {
 	return cases
 }
 
-// instance is the type-switch case of a typed array of e.
-func (e typedElem) instance() jen.Code {
-	return e.array()
-}
-
 // array is the type of a typed array of e.
-func (e typedElem) array() *jen.Statement {
-	return jen.Qual(typesPkg, "TypedArray").Index(jen.Id(e.typ))
+func (e typedElem) array() jen.Code {
+	return jen.Qual(typesPkg, "TypedArray").Index(jen.Id(e.typ.Elem().Name()))
 }
 
 // arrayKindCases dispatches on the element kind of typ: each typed kind lowers

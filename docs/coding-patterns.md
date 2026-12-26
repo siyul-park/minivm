@@ -6,8 +6,6 @@ Code design minimizes conceptual surface while keeping responsibility and owners
 
 ## Design
 
-Design minimizes conceptual surface while keeping responsibility and ownership boundaries explicit.
-
 - Required behavior MUST use the fewest necessary symbols and least necessary code without weakening boundaries.
 - Every symbol MUST earn its existence through a distinct responsibility, invariant, ownership boundary, or reusable abstraction.
 - Each behavior MUST have one implementation and each semantic rule MUST have one owner.
