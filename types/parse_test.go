@@ -116,6 +116,13 @@ func TestParse(t *testing.T) {
 		types.NewStructField(types.TypeAny()),
 	)
 
+	i32 := types.TypeI32()
+	pair := &types.FunctionType{Params: []types.Type{i32, i32}, Returns: []types.Type{i32}}
+	folds := &types.FunctionType{Params: []types.Type{pair, i32}, Returns: []types.Type{i32}}
+	deep := &types.FunctionType{Params: []types.Type{folds, i32}, Returns: []types.Type{pair, i32}}
+	fields := types.NewStructType(types.NewStructField(deep, types.FieldWithName("f")), types.NewStructField(pair, types.FieldWithName("g")))
+	containers := &types.FunctionType{Params: []types.Type{types.NewArrayType(pair), types.NewMapType(types.TypeString(), folds), fields}}
+
 	tests := []struct {
 		input   string
 		want    types.Type
@@ -156,6 +163,9 @@ func TestParse(t *testing.T) {
 		{nested.String(), nested, false},
 		// StructType.Equals ignores field names; String equality below pins them.
 		{named.String(), named, false},
+		// A comma inside a nested type separates nothing of the outer one.
+		{deep.String(), deep, false},
+		{containers.String(), containers, false},
 		// "notaname" is not followed by ": ", so it must not be read as a field name.
 		{"struct {notaname i32}", nil, true},
 	}
