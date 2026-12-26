@@ -83,8 +83,8 @@ func (n *nest) bounds(profiles Profiles) (map[site]bool, map[int][]ssa.Operation
 			continue
 		}
 		guarded := map[ssa.Value]bool{}
-		for b := range body {
-			if !n.dominance.Dominates(loop.stay, b) {
+		for b := range n.function.Len() {
+			if !body[b] || !n.dominance.Dominates(loop.stay, b) {
 				continue
 			}
 			for i, operation := range n.function.Block(b).Operations {
