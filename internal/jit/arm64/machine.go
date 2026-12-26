@@ -1299,9 +1299,8 @@ func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont,
 		target.BLabel(loop),
 	)
 	a.Bind(done)
-	m.settle(a, cont, dirty)
+	m.settle(a, cont, dirty, code)
 	a.Emit(
-		target.LDR(code, target.X27, int16(jit.RecordEntry)),
 		target.STR(target.XZR, cont, int16(layout.Stack+jit.OffsetSliceLen)),
 		target.STR(target.XZR, cont, int16(layout.Frames+jit.OffsetSliceLen)),
 		target.STR(target.XZR, cont, int16(layout.Prompts+jit.OffsetSliceLen)),
@@ -1319,8 +1318,9 @@ func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont,
 
 // settle drops, unless dirty is zero, the reference of each plain function
 // the frame after a tagged record of cont's image holds, and untags the
-// record: every record a rewind enters is untagged past it.
-func (m *Machine) settle(a *asm.Assembler, cont, dirty asm.VReg) {
+// record: every record a rewind enters, the one code holds among them, is
+// untagged past it.
+func (m *Machine) settle(a *asm.Assembler, cont, dirty, code asm.VReg) {
 	fl := m.layout.Frame
 	frames, left, record, tag, ref := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
 	loop, next, done := a.Label(), a.Label(), a.Label()
@@ -1350,6 +1350,7 @@ func (m *Machine) settle(a *asm.Assembler, cont, dirty asm.VReg) {
 		target.ADDI(record, record, uint16(jit.SizeofRecord)),
 		target.ADDI(frames, frames, uint16(fl.Size)),
 		target.SUBSI(left, left, 1), target.BCondLabel(target.OpBNE, loop),
+		target.LDR(code, target.X27, int16(jit.RecordEntry)),
 	)
 	a.Bind(done)
 }
