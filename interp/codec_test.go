@@ -144,6 +144,46 @@ func liveRefs(i *interp.Interpreter) int {
 	return n
 }
 
+// generator returns a function that suspends 1, 2 and 3 to the item tag, and
+// one that returns a continuation of the function at constant 0.
+func generator() (item *types.Tag, gen, maker *types.Function) {
+	item = &types.Tag{Name: "item", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+	gen = types.NewFunctionBuilder(&types.FunctionType{}).Append(
+		instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SUSPEND, 0),
+		instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.SUSPEND, 0),
+		instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.SUSPEND, 0),
+		instr.MustNew(instr.RETURN)).MustBuild()
+	maker = types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).Append(
+		instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RETURN)).MustBuild()
+	return item, gen, maker
+}
+
+// generatorVM holds generator's functions at constants 0 and 1.
+func generatorVM() *interp.Interpreter {
+	item, gen, maker := generator()
+	return interp.MustNew(program.New(nil, program.WithTags(item), program.WithConstants(gen, maker)))
+}
+
+// dividingByZero returns a VM function that divides 1 by its param, and a host
+// function that calls the function it is given, keeping the error in got.
+func dividingByZero(got *error) (*types.Function, *interp.HostFunction) {
+	div := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
+		instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_DIV_S), instr.MustNew(instr.RETURN)).MustBuild()
+	r := interp.NewRegistry()
+	host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
+		func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
+			var call func(int32) (int32, error)
+			if err := r.Unmarshal(vm, params[0], &call); err != nil {
+				return 0, nil, err
+			}
+			value, err := call(params[1].I32())
+			*got = err
+			results[0] = types.BoxI32(value)
+			return 1, nil, err
+		})
+	return div, host
+}
+
 func TestWithMarshaler(t *testing.T) {
 	millis := interp.WithMarshaler(
 		reflect.TypeFor[codecMillis](), types.TypeI64(),
@@ -895,57 +935,55 @@ func TestRegistry_Marshal(t *testing.T) {
 		require.Equal(t, []types.Boxed{types.BoxI32(7000)}, got)
 	})
 
-	{
-		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
-		r := interp.NewRegistry()
-		defer i.Close()
+	for name, tc := range map[string]struct {
+		fn   any
+		want types.Value
+	}{
+		"bool":       {func() bool { return true }, types.I1(true)},
+		"named bool": {func() marshalBool { return true }, types.I1(true)},
+		"int8":       {func() int8 { return -7 }, types.I8(-7)},
+		"int16":      {func() int16 { return -300 }, types.I32(-300)},
+		"named i32":  {func() marshalInt { return -9 }, types.I32(-9)},
+		"uint8":      {func() uint8 { return 255 }, types.I32(255)},
+		"named u8":   {func() marshalU8 { return 200 }, types.I32(200)},
+		"uint32":     {func() uint32 { return math.MaxUint32 }, types.I32(-1)},
+		"int":        {func() int { return math.MaxInt64 }, types.I64(math.MaxInt64)},
+		"min int64":  {func() int64 { return math.MinInt64 }, types.I64(math.MinInt64)},
+		"small i64":  {func() int64 { return -2 }, types.I64(-2)},
+		"max uint":   {func() uint { return math.MaxUint64 }, types.I64(-1)},
+		"high bit":   {func() uint64 { return 1 << 63 }, types.I64(math.MinInt64)},
+		"f32 inf":    {func() float32 { return float32(math.Inf(1)) }, types.F32(float32(math.Inf(1)))},
+		"f32 -inf":   {func() float32 { return float32(math.Inf(-1)) }, types.F32(float32(math.Inf(-1)))},
+		"named f32":  {func() marshalF32 { return 2.5 }, types.F32(2.5)},
+		"f32 nan":    {func() float32 { return float32(math.NaN()) }, types.F32(float32(math.NaN()))},
+		"f64 -inf":   {func() float64 { return math.Inf(-1) }, types.F64(math.Inf(-1))},
+		"string":     {func() string { return "s" }, types.String("s")},
+	} {
+		t.Run("a "+name+" result keeps its slot form", func(t *testing.T) {
+			i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
+			r := interp.NewRegistry()
+			defer i.Close()
 
-		for name, tc := range map[string]struct {
-			fn   any
-			want types.Value
-		}{
-			"bool":       {func() bool { return true }, types.I1(true)},
-			"named bool": {func() marshalBool { return true }, types.I1(true)},
-			"int8":       {func() int8 { return -7 }, types.I8(-7)},
-			"int16":      {func() int16 { return -300 }, types.I32(-300)},
-			"named i32":  {func() marshalInt { return -9 }, types.I32(-9)},
-			"uint8":      {func() uint8 { return 255 }, types.I32(255)},
-			"named u8":   {func() marshalU8 { return 200 }, types.I32(200)},
-			"uint32":     {func() uint32 { return math.MaxUint32 }, types.I32(-1)},
-			"int":        {func() int { return math.MaxInt64 }, types.I64(math.MaxInt64)},
-			"min int64":  {func() int64 { return math.MinInt64 }, types.I64(math.MinInt64)},
-			"small i64":  {func() int64 { return -2 }, types.I64(-2)},
-			"max uint":   {func() uint { return math.MaxUint64 }, types.I64(-1)},
-			"high bit":   {func() uint64 { return 1 << 63 }, types.I64(math.MinInt64)},
-			"f32 inf":    {func() float32 { return float32(math.Inf(1)) }, types.F32(float32(math.Inf(1)))},
-			"f32 -inf":   {func() float32 { return float32(math.Inf(-1)) }, types.F32(float32(math.Inf(-1)))},
-			"named f32":  {func() marshalF32 { return 2.5 }, types.F32(2.5)},
-			"f32 nan":    {func() float32 { return float32(math.NaN()) }, types.F32(float32(math.NaN()))},
-			"f64 -inf":   {func() float64 { return math.Inf(-1) }, types.F64(math.Inf(-1))},
-			"string":     {func() string { return "s" }, types.String("s")},
-		} {
-			t.Run("a primitive result keeps its slot form: "+name, func(t *testing.T) {
-				fn, err := r.Marshal(i, tc.fn)
+			fn, err := r.Marshal(i, tc.fn)
+			require.NoError(t, err)
+			got := make([]types.Boxed, 1)
+			_, _, err = fn.(*interp.HostFunction).Fn(i, nil, got)
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			var have types.Value = types.Unbox(got[0])
+			if got[0].Kind() == types.KindRef {
+				have, err = i.Load(got[0].Ref())
 				require.NoError(t, err)
-				got := make([]types.Boxed, 1)
-				_, _, err = fn.(*interp.HostFunction).Fn(i, nil, got)
-				require.NoError(t, err)
-				require.Len(t, got, 1)
-				var have types.Value = types.Unbox(got[0])
-				if got[0].Kind() == types.KindRef {
-					have, err = i.Load(got[0].Ref())
-					require.NoError(t, err)
-				}
-				if f, ok := tc.want.(types.F32); ok && math.IsNaN(float64(f)) {
-					require.True(t, math.IsNaN(float64(have.(types.F32))))
-					return
-				}
-				require.Equal(t, tc.want, have)
-			})
-		}
+			}
+			if f, ok := tc.want.(types.F32); ok && math.IsNaN(float64(f)) {
+				require.True(t, math.IsNaN(float64(have.(types.F32))))
+				return
+			}
+			require.Equal(t, tc.want, have)
+		})
 	}
 
-	{
+	t.Run("a scalar func converts params and results by Go kind", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
 		r := interp.NewRegistry()
 		defer i.Close()
@@ -977,40 +1015,38 @@ func TestRegistry_Marshal(t *testing.T) {
 			{"sin -0", math.Sin, []types.Boxed{types.BoxF64(math.Copysign(0, -1))}, []types.Value{types.F64(math.Copysign(0, -1))}, ""},
 			{"sin subnormal", math.Sin, []types.Boxed{types.BoxF64(math.Float64frombits(1))}, []types.Value{types.F64(math.Float64frombits(1))}, ""},
 		} {
-			t.Run("a scalar func converts params and results by Go kind: "+tc.name, func(t *testing.T) {
-				fn, err := r.Marshal(i, tc.fn)
-				require.NoError(t, err)
-				before := liveRefs(i)
+			fn, err := r.Marshal(i, tc.fn)
+			require.NoError(t, err, tc.name)
+			before := liveRefs(i)
 
-				host := fn.(*interp.HostFunction)
-				got := make([]types.Boxed, len(host.Typ.Returns))
-				_, _, err = host.Fn(i, tc.params, got)
-				if tc.err != "" {
-					require.EqualError(t, err, tc.err)
-					require.Equal(t, before, liveRefs(i))
-					return
+			host := fn.(*interp.HostFunction)
+			got := make([]types.Boxed, len(host.Typ.Returns))
+			_, _, err = host.Fn(i, tc.params, got)
+			if tc.err != "" {
+				require.EqualError(t, err, tc.err, tc.name)
+				require.Equal(t, before, liveRefs(i), tc.name)
+				continue
+			}
+			require.NoError(t, err, tc.name)
+			require.Len(t, got, len(tc.want), tc.name)
+			for idx, want := range tc.want {
+				var have types.Value = types.Unbox(got[idx])
+				if got[idx].Kind() == types.KindRef {
+					have, err = i.Load(got[idx].Ref())
+					require.NoError(t, err, tc.name)
 				}
-				require.NoError(t, err)
-				require.Len(t, got, len(tc.want))
-				for idx, want := range tc.want {
-					var have types.Value = types.Unbox(got[idx])
-					if got[idx].Kind() == types.KindRef {
-						have, err = i.Load(got[idx].Ref())
-						require.NoError(t, err)
-					}
-					if f, ok := want.(types.F64); ok && math.IsNaN(float64(f)) {
-						require.True(t, math.IsNaN(float64(have.(types.F64))))
-						continue
-					}
-					if f, ok := want.(types.F64); ok {
-						require.Equal(t, math.Float64bits(float64(f)), math.Float64bits(float64(have.(types.F64))))
-						continue
-					}
-					require.Equal(t, want, have)
+				if f, ok := want.(types.F64); ok && math.IsNaN(float64(f)) {
+					require.True(t, math.IsNaN(float64(have.(types.F64))), tc.name)
+					continue
 				}
-			})
+				if f, ok := want.(types.F64); ok {
+					require.Equal(t, math.Float64bits(float64(f)), math.Float64bits(float64(have.(types.F64))), tc.name)
+					continue
+				}
+				require.Equal(t, want, have, tc.name)
+			}
 		}
-	}
+	})
 
 	t.Run("scalar results keep their order at and beyond the ABI register limit", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -1733,7 +1769,7 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		require.Equal(t, int32(5), got)
 	})
 
-	{
+	t.Run("VM function binds an any parameter to a continuation handle", func(t *testing.T) {
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
 		gen := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.DROP),
@@ -1781,23 +1817,21 @@ func TestRegistry_Unmarshal(t *testing.T) {
 				require.Equal(t, types.I32(2), got)
 			}},
 		} {
-			t.Run("VM function binds an any parameter to a continuation handle: "+tt.name, func(t *testing.T) {
-				i := interp.MustNew(program.New(nil, program.WithTags(yield), program.WithConstants(gen, maker)))
-				defer i.Close()
-				fn, err := i.Const(1)
-				require.NoError(t, err)
-				returns := make([]types.Boxed, 1)
-				_, _, err = i.Invoke(context.Background(), fn, nil, returns)
-				require.NoError(t, err)
-				handle := returns[0]
+			i := interp.MustNew(program.New(nil, program.WithTags(yield), program.WithConstants(gen, maker)))
+			fn, err := i.Const(1)
+			require.NoError(t, err, tt.name)
+			returns := make([]types.Boxed, 1)
+			_, _, err = i.Invoke(context.Background(), fn, nil, returns)
+			require.NoError(t, err, tt.name)
+			handle := returns[0]
 
-				tt.call(t, i, interp.NewRegistry(), handle)
-				count, err := i.RefCount(handle.Ref())
-				require.NoError(t, err)
-				require.Equal(t, 1, count, "the binding leaves the caller's reference alone")
-			})
+			tt.call(t, i, interp.NewRegistry(), handle)
+			count, err := i.RefCount(handle.Ref())
+			require.NoError(t, err, tt.name)
+			require.Equal(t, 1, count, "the binding leaves the caller's reference alone", tt.name)
+			require.NoError(t, i.Close(), tt.name)
 		}
-	}
+	})
 
 	t.Run("a func throws ErrUnhandledTag at a suspension of its callee, whose handlers run", func(t *testing.T) {
 		for _, params := range [][]types.Type{nil, {types.TypeI32()}, {types.TypeI32(), types.TypeI32()}} {
@@ -1845,268 +1879,244 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		}
 	})
 
-	{
-		item := &types.Tag{Name: "item", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
-		gen := types.NewFunctionBuilder(&types.FunctionType{}).Append(
+	t.Run("iter.Seq yields each value a continuation produces", func(t *testing.T) {
+		i := generatorVM()
+		defer i.Close()
+		before := liveRefs(i)
+		handle := startContinuation(t, i)
+
+		var seq iter.Seq[int32]
+		require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
+		require.Equal(t, []int32{1, 2, 3}, slices.Collect(seq))
+		require.NoError(t, i.Release(handle.Ref()))
+		require.Equal(t, before, liveRefs(i))
+	})
+
+	t.Run("iter.Seq yields the runes of a string walker", func(t *testing.T) {
+		item, _, _ := generator()
+		i := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.STRING_ITER, 0)},
+			program.WithTags(item), program.WithConstants(types.String("Hi"))))
+		defer i.Close()
+		require.NoError(t, i.Run(context.Background()))
+		handle, err := i.PopBoxed()
+		require.NoError(t, err)
+
+		var seq iter.Seq[int32]
+		require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
+		require.Equal(t, []int32{72, 105}, slices.Collect(seq))
+	})
+
+	t.Run("iter.Seq yields the keys of a map walker", func(t *testing.T) {
+		item, _, _ := generator()
+		i := interp.MustNew(program.New([]instr.Instruction{
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20),
+			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.MAP_ITER, 0),
+		}, program.WithTags(item), program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))))
+		defer i.Close()
+		require.NoError(t, i.Run(context.Background()))
+		handle, err := i.PopBoxed()
+		require.NoError(t, err)
+
+		var seq iter.Seq[int32]
+		require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
+		require.Equal(t, []int32{1, 2}, slices.Collect(seq))
+	})
+
+	t.Run("iter.Seq takes the first resume from the handle and the rest from the latest continuation", func(t *testing.T) {
+		i := generatorVM()
+		defer i.Close()
+		handle := startContinuation(t, i)
+
+		var seq iter.Seq[int32]
+		require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
+		for v := range seq {
+			require.Equal(t, int32(1), v)
+			break
+		}
+		i.Heap().Retain(handle)
+		_, _, err := i.Resume(context.Background(), handle, nil, make([]types.Boxed, 2))
+		require.ErrorIs(t, err, interp.ErrContinuationConsumed)
+		require.Panics(t, func() {
+			for range seq {
+			}
+		}, "a second range finds the continuation consumed")
+	})
+
+	t.Run("iter.Seq panics with the decode error", func(t *testing.T) {
+		i := generatorVM()
+		defer i.Close()
+		handle := startContinuation(t, i)
+
+		var seq iter.Seq[string]
+		require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
+		require.Panics(t, func() {
+			for range seq {
+			}
+		})
+	})
+
+	t.Run("iter.Seq panics when a later suspension carries another tag", func(t *testing.T) {
+		item, _, maker := generator()
+		other := &types.Tag{Name: "other", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		mixed := types.NewFunctionBuilder(&types.FunctionType{}).Append(
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SUSPEND, 0),
-			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.SUSPEND, 0),
-			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.SUSPEND, 0),
+			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.SUSPEND, 1),
 			instr.MustNew(instr.RETURN)).MustBuild()
-		maker := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).Append(
-			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RETURN)).MustBuild()
-		newVM := func(consts ...types.Value) *interp.Interpreter {
-			return interp.MustNew(program.New(nil, program.WithTags(item), program.WithConstants(append([]types.Value{gen, maker}, consts...)...)))
-		}
-		live := func(i *interp.Interpreter) (n int) {
-			for addr := 0; addr < i.HeapLen(); addr++ {
-				if refs, err := i.RefCount(addr); err == nil {
-					n += refs
-				}
-			}
-			return n
-		}
-		start := func(t *testing.T, i *interp.Interpreter) types.Boxed {
-			t.Helper()
-			fn, err := i.Const(1)
-			require.NoError(t, err)
-			returns := make([]types.Boxed, 1)
-			_, _, err = i.Invoke(context.Background(), fn, nil, returns)
-			require.NoError(t, err)
-			return returns[0]
-		}
+		i := interp.MustNew(program.New(nil, program.WithTags(item, other), program.WithConstants(mixed, maker)))
+		defer i.Close()
+		handle := startContinuation(t, i)
 
-		t.Run("iter.Seq yields each value a continuation produces: guest continuation", func(t *testing.T) {
-			i := newVM()
-			defer i.Close()
-			before := live(i)
-			handle := start(t, i)
-
-			var seq iter.Seq[int32]
-			require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
-			require.Equal(t, []int32{1, 2, 3}, slices.Collect(seq))
-			require.NoError(t, i.Release(handle.Ref()))
-			require.Equal(t, before, live(i))
-		})
-
-		t.Run("iter.Seq yields each value a continuation produces: string walker", func(t *testing.T) {
-			i := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.STRING_ITER, 0)},
-				program.WithTags(item), program.WithConstants(types.String("Hi"))))
-			defer i.Close()
-			require.NoError(t, i.Run(context.Background()))
-			handle, err := i.PopBoxed()
-			require.NoError(t, err)
-
-			var seq iter.Seq[int32]
-			require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
-			require.Equal(t, []int32{72, 105}, slices.Collect(seq))
-		})
-
-		t.Run("iter.Seq yields each value a continuation produces: map walker", func(t *testing.T) {
-			i := interp.MustNew(program.New([]instr.Instruction{
-				instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20),
-				instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.MAP_ITER, 0),
-			}, program.WithTags(item), program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))))
-			defer i.Close()
-			require.NoError(t, i.Run(context.Background()))
-			handle, err := i.PopBoxed()
-			require.NoError(t, err)
-
-			var seq iter.Seq[int32]
-			require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
-			require.Equal(t, []int32{1, 2}, slices.Collect(seq))
-		})
-
-		t.Run("iter.Seq yields each value a continuation produces: takes the first resume from the handle and the rest from the latest continuation", func(t *testing.T) {
-			i := newVM()
-			defer i.Close()
-			handle := start(t, i)
-
-			var seq iter.Seq[int32]
-			require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
+		var seq iter.Seq[int32]
+		require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
+		var got []int32
+		require.Panics(t, func() {
 			for v := range seq {
-				require.Equal(t, int32(1), v)
-				break
+				got = append(got, v)
 			}
-			i.Heap().Retain(handle)
-			_, _, err := i.Resume(context.Background(), handle, nil, make([]types.Boxed, 2))
-			require.ErrorIs(t, err, interp.ErrContinuationConsumed)
-			require.Panics(t, func() {
-				for range seq {
-				}
-			}, "a second range finds the continuation consumed")
 		})
+		require.Equal(t, []int32{1}, got)
+	})
 
-		t.Run("iter.Seq yields each value a continuation produces: panics with the decode error", func(t *testing.T) {
-			i := newVM()
-			defer i.Close()
-			handle := start(t, i)
+	t.Run("iter.Seq panics with ErrTypeMismatch at a tag of more than one value and releases the continuation", func(t *testing.T) {
+		item, _, maker := generator()
+		pair := &types.Tag{Name: "pair", Type: &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32()}}}
+		wide := types.NewFunctionBuilder(&types.FunctionType{}).Append(
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.SUSPEND, 1),
+			instr.MustNew(instr.RETURN)).MustBuild()
+		i := interp.MustNew(program.New(nil, program.WithTags(item, pair), program.WithConstants(wide, maker)))
+		defer i.Close()
+		before := liveRefs(i)
+		handle := startContinuation(t, i)
 
-			var seq iter.Seq[string]
-			require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
-			require.Panics(t, func() {
-				for range seq {
-				}
-			})
+		var seq iter.Seq[int32]
+		require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
+		require.PanicsWithError(t, "iter: type mismatch: tag pair func(i32, i32)", func() {
+			for range seq {
+			}
 		})
+		i.Heap().Release(handle)
+		require.Equal(t, before, liveRefs(i))
+	})
 
-		t.Run("iter.Seq yields each value a continuation produces: panics when a later suspension carries another tag", func(t *testing.T) {
-			other := &types.Tag{Name: "other", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
-			mixed := types.NewFunctionBuilder(&types.FunctionType{}).Append(
-				instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SUSPEND, 0),
-				instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.SUSPEND, 1),
-				instr.MustNew(instr.RETURN)).MustBuild()
-			i := interp.MustNew(program.New(nil, program.WithTags(item, other), program.WithConstants(mixed, maker)))
-			defer i.Close()
-			handle := start(t, i)
+	t.Run("iter.Seq refuses a value that is not a continuation", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		text, err := i.Alloc(types.String("hi"))
+		require.NoError(t, err)
 
-			var seq iter.Seq[int32]
-			require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
-			var got []int32
-			require.Panics(t, func() {
+		var seq iter.Seq[int32]
+		r := interp.NewRegistry()
+		require.ErrorIs(t, r.Unmarshal(i, types.BoxRef(text), &seq), interp.ErrTypeMismatch)
+		require.ErrorIs(t, r.Unmarshal(i, types.BoxI32(1), &seq), interp.ErrTypeMismatch)
+		require.ErrorIs(t, r.Unmarshal(i, types.String("hi"), &seq), interp.ErrTypeMismatch)
+	})
+
+	t.Run("iter.Seq runs nested inside a host function", func(t *testing.T) {
+		item, gen, maker := generator()
+		r := interp.NewRegistry()
+		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+			func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
+				var seq iter.Seq[int32]
+				if err := r.Unmarshal(vm, params[0], &seq); err != nil {
+					return 0, nil, err
+				}
+				sum := int32(0)
 				for v := range seq {
-					got = append(got, v)
+					sum += v
 				}
+				results[0] = types.BoxI32(sum)
+				return 1, nil, nil
 			})
-			require.Equal(t, []int32{1}, got)
-		})
+		i := interp.MustNew(program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL),
+		}, program.WithTags(item), program.WithConstants(gen, maker, host)))
+		defer i.Close()
 
-		t.Run("iter.Seq yields each value a continuation produces: panics with ErrTypeMismatch at a tag of more than one value and releases the continuation", func(t *testing.T) {
-			pair := &types.Tag{Name: "pair", Type: &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32()}}}
-			wide := types.NewFunctionBuilder(&types.FunctionType{}).Append(
-				instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.SUSPEND, 1),
-				instr.MustNew(instr.RETURN)).MustBuild()
-			i := interp.MustNew(program.New(nil, program.WithTags(item, pair), program.WithConstants(wide, maker)))
-			defer i.Close()
-			before := live(i)
-			handle := start(t, i)
+		require.NoError(t, i.Run(context.Background()))
+		got, err := i.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(6), got)
+	})
 
-			var seq iter.Seq[int32]
-			require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
-			require.PanicsWithError(t, "iter: type mismatch: tag pair func(i32, i32)", func() {
+	t.Run("iter.Seq stops when the context of its Run is canceled", func(t *testing.T) {
+		item, _, maker := generator()
+		fb := types.NewFunctionBuilder(&types.FunctionType{})
+		loop := fb.Label()
+		fb.Bind(loop).Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SUSPEND, 0)).Br(loop)
+		forever := fb.MustBuild()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		r := interp.NewRegistry()
+		steps := 0
+		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}},
+			func(vm *interp.Interpreter, params, _ []types.Boxed) (int, *types.Tag, error) {
+				var seq iter.Seq[int32]
+				if err := r.Unmarshal(vm, params[0], &seq); err != nil {
+					return 0, nil, err
+				}
 				for range seq {
+					steps++
+					if steps == 1 {
+						cancel()
+					}
+					if steps == 1000 {
+						break
+					}
 				}
+				return 0, nil, nil
 			})
-			i.Heap().Release(handle)
-			require.Equal(t, before, live(i))
-		})
+		i := interp.MustNew(program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL),
+		}, program.WithTags(item), program.WithConstants(forever, maker, host)), interp.WithTick(1))
+		defer i.Close()
 
-		t.Run("iter.Seq yields each value a continuation produces: refuses a value that is not a continuation", func(t *testing.T) {
-			i := interp.MustNew(program.New(nil))
-			defer i.Close()
-			text, err := i.Alloc(types.String("hi"))
-			require.NoError(t, err)
+		require.ErrorIs(t, i.Run(ctx), context.Canceled)
+		require.Less(t, steps, 1000)
+	})
 
-			var seq iter.Seq[int32]
-			r := interp.NewRegistry()
-			require.ErrorIs(t, r.Unmarshal(i, types.BoxRef(text), &seq), interp.ErrTypeMismatch)
-			require.ErrorIs(t, r.Unmarshal(i, types.BoxI32(1), &seq), interp.ErrTypeMismatch)
-			require.ErrorIs(t, r.Unmarshal(i, types.String("hi"), &seq), interp.ErrTypeMismatch)
-		})
-
-		t.Run("iter.Seq yields each value a continuation produces: runs nested inside a host function", func(t *testing.T) {
-			r := interp.NewRegistry()
-			host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
-				func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
-					var seq iter.Seq[int32]
-					if err := r.Unmarshal(vm, params[0], &seq); err != nil {
-						return 0, nil, err
-					}
-					sum := int32(0)
-					for v := range seq {
-						sum += v
-					}
-					results[0] = types.BoxI32(sum)
-					return 1, nil, nil
-				})
-			i := interp.MustNew(program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL),
-			}, program.WithTags(item), program.WithConstants(gen, maker, host)))
-			defer i.Close()
-
-			require.NoError(t, i.Run(context.Background()))
-			got, err := i.Pop()
-			require.NoError(t, err)
-			require.Equal(t, types.I32(6), got)
-		})
-
-		t.Run("iter.Seq yields each value a continuation produces: stops when the context of the Run it is looped in is canceled", func(t *testing.T) {
-			fb := types.NewFunctionBuilder(&types.FunctionType{})
-			loop := fb.Label()
-			fb.Bind(loop).Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SUSPEND, 0)).Br(loop)
-			forever := fb.MustBuild()
-
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			r := interp.NewRegistry()
-			steps := 0
-			host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}},
-				func(vm *interp.Interpreter, params, _ []types.Boxed) (int, *types.Tag, error) {
-					var seq iter.Seq[int32]
-					if err := r.Unmarshal(vm, params[0], &seq); err != nil {
-						return 0, nil, err
-					}
+	t.Run("iter.Seq refuses a continuation that is running", func(t *testing.T) {
+		_, _, maker := generator()
+		r := interp.NewRegistry()
+		steps := 0
+		var refused error
+		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}},
+			func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
+				var seq iter.Seq[int32]
+				if err := r.Unmarshal(vm, params[0], &seq); err != nil {
+					return 0, nil, err
+				}
+				func() {
+					defer func() { refused, _ = recover().(error) }()
 					for range seq {
 						steps++
-						if steps == 1 {
-							cancel()
-						}
-						if steps == 1000 {
-							break
-						}
 					}
-					return 0, nil, nil
-				})
-			i := interp.MustNew(program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL),
-			}, program.WithTags(item), program.WithConstants(forever, maker, host)), interp.WithTick(1))
-			defer i.Close()
+				}()
+				return 0, nil, nil
+			})
+		// The body reads its own handle from the global the module stored it in.
+		body := types.NewFunctionBuilder(&types.FunctionType{}).Append(
+			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
+		i := interp.MustNew(program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.GLOBAL_TEE, 0),
+			instr.MustNew(instr.RESUME, 0, 0),
+		}, program.WithGlobals(types.TypeAny()), program.WithConstants(body, maker, host)))
+		defer i.Close()
 
-			require.ErrorIs(t, i.Run(ctx), context.Canceled)
-			require.Less(t, steps, 1000)
-		})
+		require.NoError(t, i.Run(context.Background()))
+		require.ErrorIs(t, refused, interp.ErrContinuationRunning)
+		require.Zero(t, steps)
+	})
 
-		t.Run("iter.Seq yields each value a continuation produces: refuses a continuation that is running", func(t *testing.T) {
-			r := interp.NewRegistry()
-			steps := 0
-			var refused error
-			host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}},
-				func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
-					var seq iter.Seq[int32]
-					if err := r.Unmarshal(vm, params[0], &seq); err != nil {
-						return 0, nil, err
-					}
-					func() {
-						defer func() { refused, _ = recover().(error) }()
-						for range seq {
-							steps++
-						}
-					}()
-					return 0, nil, nil
-				})
-			// The body reads its own handle from the global the module stored it in.
-			body := types.NewFunctionBuilder(&types.FunctionType{}).Append(
-				instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
-			i := interp.MustNew(program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.GLOBAL_TEE, 0),
-				instr.MustNew(instr.RESUME, 0, 0),
-			}, program.WithGlobals(types.TypeAny()), program.WithConstants(body, maker, host)))
-			defer i.Close()
+	t.Run("iter.Seq leaves a user-defined func type a function binding", func(t *testing.T) {
+		type mySeq func(func(int32) bool)
+		i := generatorVM()
+		defer i.Close()
+		handle := startContinuation(t, i)
 
-			require.NoError(t, i.Run(context.Background()))
-			require.ErrorIs(t, refused, interp.ErrContinuationRunning)
-			require.Zero(t, steps)
-		})
-
-		t.Run("iter.Seq yields each value a continuation produces: leaves a user-defined func type a function binding", func(t *testing.T) {
-			type mySeq func(func(int32) bool)
-			i := newVM()
-			defer i.Close()
-			handle := start(t, i)
-
-			var seq mySeq
-			require.ErrorIs(t, interp.NewRegistry().Unmarshal(i, handle, &seq), interp.ErrTypeMismatch)
-		})
-	}
+		var seq mySeq
+		require.ErrorIs(t, interp.NewRegistry().Unmarshal(i, handle, &seq), interp.ErrTypeMismatch)
+	})
 
 	t.Run("VM function context", func(t *testing.T) {
 		var got context.Context
@@ -2357,66 +2367,43 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		require.ErrorIs(t, againErr, interp.ErrContinuationConsumed)
 	})
 
-	{
-		div := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_DIV_S), instr.MustNew(instr.RETURN)).MustBuild()
-		r := interp.NewRegistry()
+	t.Run("an uncaught VM function trap inside a host function reaches the host and fails the Run", func(t *testing.T) {
 		var hostErr error
-		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-			func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
-				var call func(int32) (int32, error)
-				if err := r.Unmarshal(vm, params[0], &call); err != nil {
-					return 0, nil, err
-				}
-				got, err := call(params[1].I32())
-				hostErr = err
-				results[0] = types.BoxI32(got)
-				return 1, nil, err
-			})
+		div, host := dividingByZero(&hostErr)
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 0),
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+		}, program.WithConstants(div, host))
+		i := interp.MustNew(prog)
+		i.Reset()
+		before := liveRefs(i)
 
-		t.Run("VM function trap inside a host function reaches the host and the guest: uncaught", func(t *testing.T) {
-			prog := program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 0),
-				instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
-			}, program.WithConstants(div, host))
-			i := interp.MustNew(prog)
-			live := func() (n int) {
-				for addr := 0; addr < i.HeapLen(); addr++ {
-					if count, err := i.RefCount(addr); err == nil {
-						n += count
-					}
-				}
-				return n
-			}
-			i.Reset()
-			before := live()
+		err := i.Run(context.Background())
+		require.ErrorIs(t, err, interp.ErrDivideByZero)
+		require.ErrorIs(t, hostErr, interp.ErrDivideByZero)
+		i.Reset()
+		require.Equal(t, before, liveRefs(i))
+		require.NoError(t, i.Close())
+	})
 
-			err := i.Run(context.Background())
-			require.ErrorIs(t, err, interp.ErrDivideByZero)
-			require.ErrorIs(t, hostErr, interp.ErrDivideByZero)
-			i.Reset()
-			require.Equal(t, before, live())
-			require.NoError(t, i.Close())
-		})
+	t.Run("a guest try catches the trap of a VM function a host function calls", func(t *testing.T) {
+		div, host := dividingByZero(new(error))
+		b := instr.NewBuilder()
+		start, end, catch := b.Label(), b.Label(), b.Label()
+		b.Bind(start).Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+		b.Bind(end)
+		b.Bind(catch).Emit(instr.ERROR_CODE)
+		b.Try(start, end, catch, 0)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		i := interp.MustNew(program.New(code, program.WithConstants(div, host), program.WithHandlers(b.Handlers()...)))
+		defer i.Close()
 
-		t.Run("VM function trap inside a host function reaches the host and the guest: caught", func(t *testing.T) {
-			b := instr.NewBuilder()
-			start, end, catch := b.Label(), b.Label(), b.Label()
-			b.Bind(start).Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, 1).Emit(instr.CALL)
-			b.Bind(end)
-			b.Bind(catch).Emit(instr.ERROR_CODE)
-			b.Try(start, end, catch, 0)
-			code, err := b.Assemble()
-			require.NoError(t, err)
-			i := interp.MustNew(program.New(code, program.WithConstants(div, host), program.WithHandlers(b.Handlers()...)))
-			defer i.Close()
-
-			require.NoError(t, i.Run(context.Background()))
-			got, err := i.Pop()
-			require.NoError(t, err)
-			require.Equal(t, types.I32(int32(interp.TrapCodeDivideByZero)), got)
-		})
-	}
+		require.NoError(t, i.Run(context.Background()))
+		got, err := i.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(int32(interp.TrapCodeDivideByZero)), got)
+	})
 
 	t.Run("VM function in a host function honors its context", func(t *testing.T) {
 		spin := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
@@ -2541,3 +2528,15 @@ func (c *codecCounted) Bump() int32 { c.Count++; return c.Count }
 func (v *marshalHostFields) mark(n int32) { v.hidden = n }
 
 func (v marshalHostFields) marked() int32 { return v.hidden }
+
+// startContinuation calls the function at constant 1 and returns the
+// continuation it returns.
+func startContinuation(t *testing.T, i *interp.Interpreter) types.Boxed {
+	t.Helper()
+	fn, err := i.Const(1)
+	require.NoError(t, err)
+	returns := make([]types.Boxed, 1)
+	_, _, err = i.Invoke(context.Background(), fn, nil, returns)
+	require.NoError(t, err)
+	return returns[0]
+}
