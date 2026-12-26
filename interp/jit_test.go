@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"reflect"
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -320,6 +321,15 @@ func heapOf(vm *interp.Interpreter) (int, []int) {
 	return vm.HeapLen(), counts
 }
 
+// refsOf is the reference counts of the objects alive, in order: what a run
+// keeps, wherever in the heap it put it.
+func refsOf(vm *interp.Interpreter) []int {
+	_, counts := heapOf(vm)
+	refs := slices.DeleteFunc(counts, func(count int) bool { return count <= 0 })
+	slices.Sort(refs)
+	return refs
+}
+
 // liveOf is how many objects a finished run left alive.
 func liveOf(vm *interp.Interpreter) int {
 	_, counts := heapOf(vm)
@@ -631,9 +641,7 @@ func applyProgram(t *testing.T, warm int) *program.Program {
 // so a refute's deopt rebuilds two native activations, not one. Constants
 // are [apply, a, inc, dec]. Module locals [0] the counter and [1] the
 // running sum, left on the stack.
-func lentProgram(t *testing.T, warm int) *program.Program {
-	t.Helper()
-
+func lentProgram(warm int) *program.Program {
 	a := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
 	a.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN))
 	b := instr.NewBuilder()
@@ -651,7 +659,7 @@ func lentProgram(t *testing.T, warm int) *program.Program {
 	}
 	b.Emit(instr.LOCAL_GET, 1)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return program.New(code, program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithGlobals(types.TypeAny()),
 		program.WithConstants(applyFunction(), a.MustBuild(), incFunction(), decFunction()))
 }
@@ -679,12 +687,11 @@ func sumFunction(t *testing.T) *types.Function {
 // divFunction returns 10 / n (i32), so a zero divisor traps inside the
 // function body threaded, and inside native code as an ExitDeopt at the
 // I32_DIV_S check.
-func divFunction(t *testing.T) *types.Function {
-	t.Helper()
+func divFunction() *types.Function {
 	b := instr.NewBuilder()
 	b.Emit(instr.I32_CONST, 10).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_DIV_S).Emit(instr.RETURN)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return &types.Function{
 		Typ:  &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
 		Code: instr.Marshal(code),
@@ -694,12 +701,11 @@ func divFunction(t *testing.T) *types.Function {
 // concatFunction returns the STRING_CONCAT of its two parameters. arm64's
 // machine lowers no string opcode, so a compiled call to it always bridges:
 // the interpreter performs STRING_CONCAT itself once native code exits.
-func concatFunction(t *testing.T) *types.Function {
-	t.Helper()
+func concatFunction() *types.Function {
 	b := instr.NewBuilder()
 	b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.STRING_CONCAT).Emit(instr.RETURN)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return &types.Function{
 		Typ:  &types.FunctionType{Params: []types.Type{types.TypeString(), types.TypeString()}, Returns: []types.Type{types.TypeString()}},
 		Code: instr.Marshal(code),
@@ -870,8 +876,7 @@ func structTreeProgram(t *testing.T, warm int) *program.Program {
 // warm times, then f(s, final) once, and leaves the running sum under s.
 // When try, the last call sits in a Try region whose handler drops the
 // exception and leaves -1.
-func loopProgram(t *testing.T, warm, n, final int, try bool, constants ...types.Value) *program.Program {
-	t.Helper()
+func loopProgram(warm, n, final int, try bool, constants ...types.Value) *program.Program {
 	b := instr.NewBuilder()
 	loop, done, start, end, catch, after := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
 	b.Emit(instr.CONST_GET, 2).Emit(instr.GLOBAL_SET, 0)
@@ -892,7 +897,7 @@ func loopProgram(t *testing.T, warm, n, final int, try bool, constants ...types.
 	}
 	b.Bind(after).Emit(instr.CONST_GET, 2)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return program.New(code, program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithGlobals(types.TypeString()), program.WithConstants(constants...), program.WithHandlers(b.Handlers()...))
 }
 
@@ -902,8 +907,7 @@ func loopProgram(t *testing.T, warm, n, final int, try bool, constants ...types.
 // another signature. Constants are [relay, bump1, bump3, s, pair]. Module
 // locals [0] the counter, [1] the running sum, and [2] s, left under the sum
 // on the stack.
-func mixedProgram(t *testing.T, warm int, other bool) *program.Program {
-	t.Helper()
+func mixedProgram(warm int, other bool) *program.Program {
 	b := instr.NewBuilder()
 	loop, done, high, chosen := b.Label(), b.Label(), b.Label(), b.Label()
 	b.Emit(instr.CONST_GET, 3).Emit(instr.LOCAL_SET, 2)
@@ -924,7 +928,7 @@ func mixedProgram(t *testing.T, warm int, other bool) *program.Program {
 	}
 	b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	pairBuilder := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
 	pairBuilder.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN))
 	pair := pairBuilder.MustBuild()
@@ -935,12 +939,11 @@ func mixedProgram(t *testing.T, warm int, other bool) *program.Program {
 // tailRefProgram calls tailRefFunction(n, 0, "held") through a wrapper that
 // lends it its own ref parameter, and leaves the result; constant 1 is the
 // string the call carries.
-func tailRefProgram(t *testing.T, n int) *program.Program {
-	t.Helper()
+func tailRefProgram(n int) *program.Program {
 	b := instr.NewBuilder()
 	b.Emit(instr.I32_CONST, uint64(uint32(n))).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.RETURN)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	wrapper := &types.Function{
 		Typ:  &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
 		Code: instr.Marshal(code),
@@ -948,15 +951,14 @@ func tailRefProgram(t *testing.T, n int) *program.Program {
 	b = instr.NewBuilder()
 	b.Emit(instr.CONST_GET, 1).Emit(instr.CONST_GET, 2).Emit(instr.CALL)
 	code, err = b.Assemble()
-	require.NoError(t, err)
-	return program.New(code, program.WithConstants(tailRefFunction(t), types.String("held"), wrapper))
+	must(err)
+	return program.New(code, program.WithConstants(tailRefFunction(), types.String("held"), wrapper))
 }
 
 // tailRefFunction is sum(n, acc, held) = n == 0 ? acc : sum(n-1, acc+n, held),
 // a self tail call through constant 0 that carries a ref parameter and parks
 // it in a ref local first, so the call must release the old ref slots.
-func tailRefFunction(t *testing.T) *types.Function {
-	t.Helper()
+func tailRefFunction() *types.Function {
 	b := instr.NewBuilder()
 	base := b.Label()
 	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_EQ).BrIf(base)
@@ -966,7 +968,7 @@ func tailRefFunction(t *testing.T) *types.Function {
 	b.Emit(instr.LOCAL_GET, 2).Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL)
 	b.Bind(base).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return &types.Function{
 		Typ:    &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
 		Locals: []types.Type{types.TypeAny()},
@@ -981,8 +983,7 @@ func tailRefFunction(t *testing.T) *types.Function {
 // pong and fails the Run. A dynamic program enters ping through a ref
 // parameter its call owns; the other names ping as a constant, which its
 // call borrows.
-func pingPongProgram(t *testing.T, n, slow int, dynamic bool) *program.Program {
-	t.Helper()
+func pingPongProgram(n, slow int, dynamic bool) *program.Program {
 	member := func(other uint64, slow int) *types.Function {
 		b := instr.NewBuilder()
 		base, rare, next := b.Label(), b.Label(), b.Label()
@@ -996,7 +997,7 @@ func pingPongProgram(t *testing.T, n, slow int, dynamic bool) *program.Program {
 		b.Bind(base).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 		b.Bind(rare).Emit(instr.I32_CONST, 10).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, uint64(uint32(slow))).Emit(instr.I32_SUB).Emit(instr.I32_DIV_S).Emit(instr.LOCAL_SET, 1).Br(next)
 		code, err := b.Assemble()
-		require.NoError(t, err)
+		must(err)
 		return &types.Function{
 			Typ:    &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
 			Locals: []types.Type{types.TypeAny()},
@@ -1019,13 +1020,13 @@ func pingPongProgram(t *testing.T, n, slow int, dynamic bool) *program.Program {
 		main.Emit(instr.CONST_GET, 2).Emit(instr.CONST_GET, 3).Emit(instr.CALL)
 	}
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	wrapper := &types.Function{
 		Typ:  &types.FunctionType{Params: params, Returns: []types.Type{types.TypeI32()}},
 		Code: instr.Marshal(code),
 	}
 	entry, err := main.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return program.New(entry, program.WithConstants(member(1, -1), member(0, slow), types.String("held"), wrapper))
 }
 
@@ -1939,4 +1940,11 @@ func compiles(profiler *prof.Profiler) float64 {
 		total += n
 	}
 	return total
+}
+
+// must panics on err, for the fixtures that table rows build.
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
 }
