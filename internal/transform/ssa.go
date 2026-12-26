@@ -13,8 +13,8 @@ import (
 
 // SSAPass translates, optimizes, and re-emits expressible functions.
 type SSAPass struct {
-	pipeline *pass.Pipeline[*ssa.Function]
-	inline   bool
+	pass   pass.Pass[*ssa.Function]
+	inline bool
 }
 
 type pool struct {
@@ -47,9 +47,9 @@ var _ pass.Pass[*program.Program] = (*SSAPass)(nil)
 
 // NewSSAPass returns an SSA round-trip pass. Each function first has each call
 // of a pure scalar leaf that cannot trap inlined, when inline, and its deopt
-// states stripped, which emission never reads, then runs pipeline.
-func NewSSAPass(pipeline *pass.Pipeline[*ssa.Function], inline bool) *SSAPass {
-	return &SSAPass{pipeline: pipeline, inline: inline}
+// states stripped, which emission never reads, then runs p.
+func NewSSAPass(p pass.Pass[*ssa.Function], inline bool) *SSAPass {
+	return &SSAPass{pass: p, inline: inline}
 }
 
 // Run applies the SSA round trip. The program is verified once afterwards.
@@ -166,18 +166,15 @@ func (p *SSAPass) roundtrip(constants *pool, address int, function *types.Functi
 	if err != nil {
 		return false, err
 	}
-	manager := pass.NewManager()
-	prepare := pass.NewPipeline[*ssa.Function]()
+	pipeline := pass.NewPipeline[*ssa.Function]()
 	if p.inline {
 		module := constants.module()
 		module.Objects = constants.callees
-		prepare.Add(&InlinePass{module: module, trapless: true})
+		pipeline.Add(&InlinePass{module: module, trapless: true})
 	}
-	prepare.Add(NewStripPass())
-	if _, err := prepare.Run(manager, f); err != nil {
-		return false, err
-	}
-	if _, err := p.pipeline.Run(manager, f); err != nil {
+	pipeline.Add(NewStripPass(), p.pass)
+	manager := pass.NewManager()
+	if _, err := pipeline.Run(manager, f); err != nil {
 		return false, err
 	}
 	out, ok := emit(manager, f, constants, address == 0, function)
