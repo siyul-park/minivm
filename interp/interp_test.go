@@ -4176,7 +4176,13 @@ var runTests = slices.Concat([]runTest{
 		err:     interp.ErrFrameUnderflow,
 		exits:   []string{"deopt"},
 	},
-}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
+	{
+		name:    "reads back the i64 keys of an any map",
+		program: wideAnyKeys(),
+		values:  []types.Value{types.I64(1 << 50), types.I64(5)},
+		exits:   []string{"bridge", "call"},
+	},
+}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), keyOrderRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
 
@@ -7360,6 +7366,15 @@ func immediateEdges(first bool) *program.Program {
 		types.TypeI32(), types.TypeI32(), types.TypeI32(), types.TypeI32(), types.TypeI64(), types.TypeI64()))
 }
 
+// boxed is the exits of a run whose result is v: an i64 outside the inline
+// range leaves native code boxed.
+func boxed(v types.Value) []string {
+	if n, ok := v.(types.I64); ok && (n < -castInlineLimit || n >= castInlineLimit) {
+		return []string{"box"}
+	}
+	return nil
+}
+
 // primitive calls op on args in a function 1000 times, then runs end, whose
 // call applies op once more and leaves the result.
 func primitive(op instr.Opcode, end func(b *instr.Builder, call func()), args ...types.Value) *program.Program {
@@ -7403,12 +7418,7 @@ func primitive(op instr.Opcode, end func(b *instr.Builder, call func()), args ..
 func primitiveRows() []runTest {
 	var rows []runTest
 	row := func(want types.Value, op instr.Opcode, args ...types.Value) {
-		// An i64 outside the inline range leaves native code boxed.
-		var exits []string
-		if v, ok := want.(types.I64); ok && (v < -castInlineLimit || v >= castInlineLimit) {
-			exits = []string{"box"}
-		}
-		rows = append(rows, runTest{name: fmt.Sprintf("%s of %v", instr.TypeOf(op).Mnemonic, args), program: primitive(op, func(_ *instr.Builder, call func()) { call() }, args...), values: []types.Value{want}, exits: exits})
+		rows = append(rows, runTest{name: fmt.Sprintf("%s of %v", instr.TypeOf(op).Mnemonic, args), program: primitive(op, func(_ *instr.Builder, call func()) { call() }, args...), values: []types.Value{want}, exits: boxed(want)})
 	}
 	for _, x := range []int32{0, -1, math.MinInt32} {
 		row(types.I32(bits.LeadingZeros32(uint32(x))), instr.I32_CLZ, types.I32(x))
@@ -7752,6 +7762,190 @@ func returnAfterLoop() *program.Program {
 	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
 	b.Bind(done).Emit(instr.RETURN)
 	return b.MustBuild()
+}
+
+// orderedKeys is a map of keys given by push, updated and reinserted, whose
+// three keys it leaves in order: a reinserted key goes last and an updated one
+// keeps its place.
+func orderedKeys(key types.Type, push []func(b *program.Builder)) *program.Program {
+	mapType := types.NewMapType(key, types.TypeI32())
+	b := program.NewBuilder()
+	b.Locals(mapType, types.NewArrayType(key))
+	typ := b.Type(mapType)
+	b.Type(types.NewArrayType(key))
+	b.Tag(keysTag)
+	keys := b.Const(keysOf(mapType))
+	b.Emit(instr.I32_CONST, 0).Emit(instr.MAP_NEW_DEFAULT, uint64(typ)).Emit(instr.LOCAL_SET, 0)
+	set := func(at int, value uint64) {
+		b.Emit(instr.LOCAL_GET, 0)
+		push[at](b)
+		b.Emit(instr.I32_CONST, value).Emit(instr.MAP_SET)
+	}
+	for _, at := range []int{2, 0, 1} {
+		set(at, uint64(at+1))
+	}
+	b.Emit(instr.LOCAL_GET, 0)
+	push[2](b)
+	b.Emit(instr.MAP_DELETE)
+	set(2, 30)
+	set(0, 10)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, uint64(keys)).Emit(instr.CALL).Emit(instr.LOCAL_SET, 1)
+	for i := range 3 {
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, uint64(i)).Emit(instr.ARRAY_GET)
+	}
+	return b.MustBuild()
+}
+
+// keyOrderRows list the keys of a map of each key kind.
+func keyOrderRows() []runTest {
+	i32s := []func(b *program.Builder){
+		func(b *program.Builder) { b.Emit(instr.I32_CONST, 1) },
+		func(b *program.Builder) { b.Emit(instr.I32_CONST, 2) },
+		func(b *program.Builder) { b.Emit(instr.I32_CONST, 3) },
+	}
+	f64s := []func(b *program.Builder){
+		func(b *program.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.I32_TO_F64_S) },
+		func(b *program.Builder) { b.Emit(instr.I32_CONST, 2).Emit(instr.I32_TO_F64_S) },
+		func(b *program.Builder) { b.Emit(instr.I32_CONST, 3).Emit(instr.I32_TO_F64_S) },
+	}
+	strs := []func(b *program.Builder){
+		func(b *program.Builder) { b.ConstGet(types.String("one")) },
+		func(b *program.Builder) { b.ConstGet(types.String("two")) },
+		func(b *program.Builder) { b.ConstGet(types.String("three")) },
+	}
+	anys := []func(b *program.Builder){i32s[0], strs[1], func(b *program.Builder) { b.Emit(instr.I64_CONST, 1<<50) }}
+	return []runTest{
+		{name: "keeps i32 keys in insertion order", exits: []string{"bridge", "call"}, program: orderedKeys(types.TypeI32(), i32s), values: []types.Value{types.I32(3), types.I32(2), types.I32(1)}},
+		{name: "keeps i8 keys in insertion order", exits: []string{"bridge", "call"}, program: orderedKeys(types.TypeI8(), i32s), values: []types.Value{types.I8(3), types.I8(2), types.I8(1)}},
+		{name: "keeps f64 keys in insertion order", exits: []string{"bridge", "call"}, program: orderedKeys(types.TypeF64(), f64s), values: []types.Value{types.F64(3), types.F64(2), types.F64(1)}},
+		{name: "keeps string keys in insertion order", exits: []string{"bridge", "call"}, program: orderedKeys(types.TypeString(), strs), values: []types.Value{types.String("three"), types.String("two"), types.String("one")}},
+		{name: "keeps any keys in insertion order", exits: []string{"bridge", "call"}, program: orderedKeys(types.TypeAny(), anys), values: []types.Value{types.I64(1 << 50), types.String("two"), types.I32(1)}},
+	}
+}
+
+// wideAnyKeys reads back the i64 keys of an any map, one inline and one wide.
+func wideAnyKeys() *program.Program {
+	mapType := types.NewMapType(types.TypeAny(), types.TypeI32())
+	b := program.NewBuilder()
+	b.Locals(types.NewArrayType(types.TypeAny()))
+	b.Emit(instr.I64_CONST, 5).Emit(instr.I32_CONST, 1).Emit(instr.I64_CONST, 1<<50).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 2).Emit(instr.MAP_NEW, uint64(b.Type(mapType)))
+	b.Type(types.NewArrayType(types.TypeAny()))
+	b.Tag(keysTag)
+	b.Emit(instr.CONST_GET, uint64(b.Const(keysOf(mapType)))).Emit(instr.CALL).Emit(instr.LOCAL_SET, 0)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_GET)
+	return b.MustBuild()
+}
+
+// checkedCasts adds the operands a and b push as i64 behind ref.test branches,
+// which unwind the cast operand on a miss.
+func checkedCasts(a, b func(b *instr.Builder)) *program.Program {
+	c := instr.NewBuilder()
+	slowA, slowB, over, done := c.Label(), c.Label(), c.Label(), c.Label()
+	a(c)
+	b(c)
+	c.Emit(instr.SWAP)
+	castOrBranch(c, 3, slowA)
+	c.Emit(instr.SWAP)
+	castOrBranch(c, 3, slowB)
+	c.Emit(instr.I64_ADD_OVF_S).BrIf(over)
+	c.Emit(instr.I64_TO_I32).Br(done)
+	c.Bind(over).Emit(instr.DROP).Emit(instr.I32_CONST, 1).Br(done)
+	c.Bind(slowB).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.I32_CONST, 2).Br(done)
+	c.Bind(slowA).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.I32_CONST, 3)
+	c.Bind(done)
+	code, err := c.Assemble()
+	must(err)
+	return program.New(code, program.WithConstants(types.String("x")), program.WithTypes(castScalars...))
+}
+
+// castMissBackEdge takes a cast's miss edge back to the loop head until the
+// loop ends on an i64.
+func castMissBackEdge() *program.Program {
+	b := instr.NewBuilder()
+	start, back, more, cast := b.Label(), b.Label(), b.Label(), b.Label()
+	b.Br(start)
+	b.Bind(back).Emit(instr.DROP)
+	b.Bind(start)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, hot).Emit(instr.I32_LT_S).BrIf(more)
+	b.Emit(instr.I64_CONST, 0).Br(cast)
+	b.Bind(more).Emit(instr.CONST_GET, 0)
+	b.Bind(cast)
+	castOrBranch(b, 3, back)
+	b.Emit(instr.DROP).Emit(instr.LOCAL_GET, 1)
+	code, err := b.Assemble()
+	must(err)
+	return program.New(code, program.WithConstants(types.String("x")), program.WithLocals(types.TypeAny(), types.TypeI32()), program.WithTypes(castScalars...))
+}
+
+// castSequenceRows are the shapes of a sum of two casts.
+func castSequenceRows() []runTest {
+	i64 := func(v uint64) func(b *instr.Builder) {
+		return func(b *instr.Builder) { b.Emit(instr.I64_CONST, v) }
+	}
+	str := func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }
+	row := func(name string, a, b func(b *instr.Builder), want int32) runTest {
+		return runTest{name: "sums two casts with " + name, program: checkedCasts(a, b), values: []types.Value{types.I32(want)}}
+	}
+	return []runTest{
+		row("inline operands", i64(5), i64(7), 12),
+		row("heap operands", i64(1<<60|5), i64(1<<59|7), 12),
+		row("an overflow", i64(math.MaxInt64), i64(1), 1),
+		row("a second operand that misses", i64(5), str, 2),
+		row("a first operand that misses", str, i64(7), 3),
+		{name: "takes a cast's miss edge back to the loop head", program: castMissBackEdge(), values: []types.Value{types.I32(hot)}},
+	}
+}
+
+// nanBits returns the bits of ops applied to Inf - Inf, a positive quiet NaN
+// in hardware, from a function called in a loop.
+func nanBits(ops []instr.Instruction) *program.Program {
+	fb := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeF64()}, Returns: []types.Type{types.TypeI64()}})
+	fb.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.F64_SUB)).Append(ops...).Append(instr.MustNew(instr.I64_REINTERPRET_F64), instr.MustNew(instr.RETURN))
+	b := instr.NewBuilder()
+	loop, done := b.Label(), b.Label()
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 200).Emit(instr.I32_GE_S).BrIf(done)
+	b.Emit(instr.F64_CONST, math.Float64bits(math.Inf(1))).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.LOCAL_SET, 1)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+	b.Br(loop)
+	b.Bind(done).Emit(instr.LOCAL_GET, 1)
+	code, err := b.Assemble()
+	must(err)
+	return program.New(code, program.WithConstants(fb.MustBuild()), program.WithLocals(types.TypeI32(), types.TypeI64()))
+}
+
+// nanRows state the bits each operator leaves of a NaN.
+func nanRows() []runTest {
+	f64 := func(v float64) instr.Instruction { return instr.MustNew(instr.F64_CONST, math.Float64bits(v)) }
+	neg, f32 := instr.MustNew(instr.F64_NEG), instr.MustNew(instr.I32_REINTERPRET_F32)
+	var rows []runTest
+	for _, tt := range []struct {
+		name string
+		bits types.I64
+		ops  []instr.Instruction
+	}{
+		{"nan", 9218868437227405313, nil},
+		{"neg", -4503599627370495, []instr.Instruction{neg}},
+		{"neg neg", 9218868437227405313, []instr.Instruction{neg, neg}},
+		{"neg add", -2251799813685247, []instr.Instruction{neg, f64(1), instr.MustNew(instr.F64_ADD)}},
+		{"neg mul", -2251799813685247, []instr.Instruction{neg, f64(-1), instr.MustNew(instr.F64_MUL)}},
+		{"neg sqrt", -2251799813685247, []instr.Instruction{neg, instr.MustNew(instr.F64_SQRT)}},
+		{"neg nearest", -2251799813685247, []instr.Instruction{neg, instr.MustNew(instr.F64_NEAREST)}},
+		{"abs neg", -4503599627370495, []instr.Instruction{instr.MustNew(instr.F64_ABS), neg}},
+		{"neg abs", 9218868437227405313, []instr.Instruction{neg, instr.MustNew(instr.F64_ABS)}},
+		{"copysign negative", -4503599627370495, []instr.Instruction{f64(-1), instr.MustNew(instr.F64_COPYSIGN)}},
+		{"neg min", -2251799813685247, []instr.Instruction{neg, f64(1), instr.MustNew(instr.F64_MIN)}},
+		{"min neg", -2251799813685247, []instr.Instruction{f64(1), instr.MustNew(instr.SWAP), neg, instr.MustNew(instr.F64_MIN)}},
+		{"neg max", -2251799813685247, []instr.Instruction{neg, f64(1), instr.MustNew(instr.F64_MAX)}},
+		{"neg to f32", 4290772992, []instr.Instruction{neg, instr.MustNew(instr.F64_TO_F32), f32, instr.MustNew(instr.I32_TO_I64_U), instr.MustNew(instr.F64_REINTERPRET_I64)}},
+		{"payload to f32", 2143289344, []instr.Instruction{instr.MustNew(instr.DROP), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I64_REINTERPRET_F64), instr.MustNew(instr.I64_CONST, 0x0008123456780000), instr.MustNew(instr.I64_OR), instr.MustNew(instr.F64_REINTERPRET_I64), instr.MustNew(instr.F64_TO_F32), f32, instr.MustNew(instr.I32_TO_I64_U), instr.MustNew(instr.F64_REINTERPRET_I64)}},
+		{"f32 neg", 4290772992, []instr.Instruction{instr.MustNew(instr.F64_TO_F32), instr.MustNew(instr.F32_NEG), f32, instr.MustNew(instr.I32_TO_I64_U), instr.MustNew(instr.F64_REINTERPRET_I64)}},
+	} {
+		rows = append(rows, runTest{name: "keeps the NaN bits of " + tt.name, program: nanBits(tt.ops), values: []types.Value{tt.bits}, exits: boxed(tt.bits)})
+	}
+	return rows
 }
 
 // digestScalar folds the k on the stack into an i32, as fold does, but a
@@ -16032,61 +16226,6 @@ func TestInterpreter_Run(t *testing.T) {
 		})
 	})
 
-	t.Run("the cast sequence", func(t *testing.T) {
-		i64c := func(v uint64) func(b *instr.Builder) {
-			return func(b *instr.Builder) { b.Emit(instr.I64_CONST, v) }
-		}
-		str := func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }
-		for _, tt := range []struct {
-			name string
-			a, b func(b *instr.Builder)
-			want types.Value
-		}{
-			{"inline operands", i64c(5), i64c(7), types.I32(12)},
-			{"heap operands", i64c(1<<60 | 5), i64c(1<<59 | 7), types.I32(12)},
-			{"overflow", i64c(math.MaxInt64), i64c(1), types.I32(1)},
-			{"second operand misses", i64c(5), str, types.I32(2)},
-			{"first operand misses", str, i64c(7), types.I32(3)},
-		} {
-			t.Run("a ref.test branch adds checked i64 operands and unwinds the cast operand on a miss, "+tt.name, func(t *testing.T) {
-				got, _ := run(t, func(c *instr.Builder) {
-					slowA, slowB, over, done := c.Label(), c.Label(), c.Label(), c.Label()
-					tt.a(c)
-					tt.b(c)
-					c.Emit(instr.SWAP)
-					castOrBranch(c, 3, slowA)
-					c.Emit(instr.SWAP)
-					castOrBranch(c, 3, slowB)
-					c.Emit(instr.I64_ADD_OVF_S).BrIf(over)
-					c.Emit(instr.I64_TO_I32).Br(done)
-					c.Bind(over).Emit(instr.DROP).Emit(instr.I32_CONST, 1).Br(done)
-					c.Bind(slowB).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.I32_CONST, 2).Br(done)
-					c.Bind(slowA).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.I32_CONST, 3)
-					c.Bind(done)
-				})
-				requireEqualValue(t, tt.want, got)
-			})
-		}
-
-		t.Run("a ref.test branch loops over a miss back edge to termination", func(t *testing.T) {
-			const n = 200000
-			got, _ := run(t, func(b *instr.Builder) {
-				start, back, more, cast := b.Label(), b.Label(), b.Label(), b.Label()
-				b.Br(start)
-				b.Bind(back).Emit(instr.DROP)
-				b.Bind(start)
-				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_LT_S).BrIf(more)
-				b.Emit(instr.I64_CONST, 0).Br(cast)
-				b.Bind(more).Emit(instr.CONST_GET, 0)
-				b.Bind(cast)
-				castOrBranch(b, 3, back)
-				b.Emit(instr.DROP).Emit(instr.LOCAL_GET, 1)
-			})
-			requireEqualValue(t, types.I32(n), got)
-		})
-	})
-
 	t.Run("binds a constant container to its heap", func(t *testing.T) {
 		arr, rec := types.NewArrayType(types.TypeAny()), types.NewStructType(types.NewStructField(types.TypeAny()))
 		tests := []struct {
@@ -16442,31 +16581,6 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("returns a wide i64 key of an any map as the i64 it was", func(t *testing.T) {
-		mapType := types.NewMapType(types.TypeAny(), types.TypeI32())
-		b := program.NewBuilder()
-		b.Locals(types.NewArrayType(types.TypeAny()))
-		b.Emit(instr.I64_CONST, 5).Emit(instr.I32_CONST, 1).Emit(instr.I64_CONST, 1<<50).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 2).Emit(instr.MAP_NEW, uint64(b.Type(mapType)))
-		b.Type(types.NewArrayType(types.TypeAny()))
-		b.Tag(keysTag)
-		b.Emit(instr.CONST_GET, uint64(b.Const(keysOf(mapType)))).Emit(instr.CALL).Emit(instr.LOCAL_SET, 0)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_GET)
-		prog, err := b.Build()
-		require.NoError(t, err)
-		require.NoError(t, program.Verify(prog))
-
-		vm := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer vm.Close()
-		require.NoError(t, vm.Run(context.Background()))
-		wide, err := vm.Pop()
-		require.NoError(t, err)
-		require.Equal(t, types.I64(1<<50), wide)
-		inline, err := vm.Pop()
-		require.NoError(t, err)
-		require.Equal(t, types.I64(5), inline)
-	})
-
 	t.Run("map.new leaves every count exact when a later allocation traps", func(t *testing.T) {
 		mapType := types.NewMapType(types.TypeAny(), types.TypeAny())
 		fn := types.NewFunctionBuilder(&types.FunctionType{}).Append(
@@ -16560,135 +16674,6 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("keeps a string constant a map literal also holds as a key after the map deletes it", func(t *testing.T) {
-		b := program.NewBuilder()
-		b.ConstGet(&types.MapLiteral{
-			Typ:    types.NewMapType(types.TypeString(), types.TypeI32()),
-			Keys:   []types.Value{types.String("a")},
-			Values: []types.Value{types.I32(1)},
-		})
-		b.ConstGet(types.String("a")).Emit(instr.MAP_DELETE)
-		b.ConstGet(types.String("a")).Emit(instr.STRING_LEN)
-		prog, err := b.Build()
-		require.NoError(t, err)
-		require.NoError(t, program.Verify(prog))
-
-		vm := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer vm.Close()
-		require.NoError(t, vm.Run(context.Background()))
-		got, err := vm.Pop()
-		require.NoError(t, err)
-		require.Equal(t, types.I32(1), got)
-	})
-
-	t.Run("lists map keys in insertion order for every key kind", func(t *testing.T) {
-		// The keys 3, 1, 2 go in, 3 leaves and comes back, 1 is updated: an update
-		// keeps its place and a reinserted key goes last, so the order is 1, 2, 3.
-		tests := []struct {
-			name string
-			key  types.Type
-			push []func(b *program.Builder)
-			want []string
-		}{
-			{"i32", types.TypeI32(), []func(b *program.Builder){
-				func(b *program.Builder) { b.Emit(instr.I32_CONST, 1) },
-				func(b *program.Builder) { b.Emit(instr.I32_CONST, 2) },
-				func(b *program.Builder) { b.Emit(instr.I32_CONST, 3) },
-			}, []string{"1", "2", "3"}},
-			{"i8", types.TypeI8(), []func(b *program.Builder){
-				func(b *program.Builder) { b.Emit(instr.I32_CONST, 1) },
-				func(b *program.Builder) { b.Emit(instr.I32_CONST, 2) },
-				func(b *program.Builder) { b.Emit(instr.I32_CONST, 3) },
-			}, []string{"1", "2", "3"}},
-			{"f64", types.TypeF64(), []func(b *program.Builder){
-				func(b *program.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.I32_TO_F64_S) },
-				func(b *program.Builder) { b.Emit(instr.I32_CONST, 2).Emit(instr.I32_TO_F64_S) },
-				func(b *program.Builder) { b.Emit(instr.I32_CONST, 3).Emit(instr.I32_TO_F64_S) },
-			}, []string{"1", "2", "3"}},
-			{"string", types.TypeString(), []func(b *program.Builder){
-				func(b *program.Builder) { b.ConstGet(types.String("one")) },
-				func(b *program.Builder) { b.ConstGet(types.String("two")) },
-				func(b *program.Builder) { b.ConstGet(types.String("three")) },
-			}, []string{`"one"`, `"two"`, `"three"`}},
-			{"any", types.TypeAny(), []func(b *program.Builder){
-				func(b *program.Builder) { b.Emit(instr.I32_CONST, 1) },
-				func(b *program.Builder) { b.ConstGet(types.String("two")) },
-				func(b *program.Builder) { b.Emit(instr.I64_CONST, 1<<50) },
-			}, []string{"1", `"two"`, "1125899906842624"}},
-		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				mapType := types.NewMapType(tt.key, types.TypeI32())
-				build := func() *program.Program {
-					b := program.NewBuilder()
-					b.Locals(mapType)
-					typ := b.Type(mapType)
-					b.Type(types.NewArrayType(tt.key))
-					b.Tag(keysTag)
-					keys := b.Const(keysOf(mapType))
-					b.Emit(instr.I32_CONST, 0).Emit(instr.MAP_NEW_DEFAULT, uint64(typ)).Emit(instr.LOCAL_SET, 0)
-					for _, at := range []int{2, 0, 1} {
-						b.Emit(instr.LOCAL_GET, 0)
-						tt.push[at](b)
-						b.Emit(instr.I32_CONST, uint64(at+1)).Emit(instr.MAP_SET)
-					}
-					b.Emit(instr.LOCAL_GET, 0)
-					tt.push[2](b)
-					b.Emit(instr.MAP_DELETE)
-					b.Emit(instr.LOCAL_GET, 0)
-					tt.push[2](b)
-					b.Emit(instr.I32_CONST, 30).Emit(instr.MAP_SET)
-					b.Emit(instr.LOCAL_GET, 0)
-					tt.push[0](b)
-					b.Emit(instr.I32_CONST, 10).Emit(instr.MAP_SET)
-					b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, uint64(keys)).Emit(instr.CALL)
-					prog, err := b.Build()
-					require.NoError(t, err)
-					require.NoError(t, program.Verify(prog))
-					return prog
-				}
-				keys := func(vm *interp.Interpreter) []string {
-					boxed, err := vm.PopBoxed()
-					require.NoError(t, err)
-					got, err := vm.Load(boxed.Ref())
-					require.NoError(t, err)
-					var out []string
-					switch arr := got.(type) {
-					case *types.Array:
-						for _, elem := range words(arr) {
-							if elem.Kind() != types.KindRef {
-								out = append(out, types.Unbox(elem).String())
-								continue
-							}
-							v, err := vm.Load(elem.Ref())
-							require.NoError(t, err)
-							out = append(out, v.String())
-						}
-					case types.TypedArray[int32]:
-						for _, v := range arr {
-							out = append(out, types.I32(v).String())
-						}
-					case types.TypedArray[int8]:
-						for _, v := range arr {
-							out = append(out, types.I8(v).String())
-						}
-					case types.TypedArray[float64]:
-						for _, v := range arr {
-							out = append(out, types.F64(v).String())
-						}
-					default:
-						require.FailNowf(t, "unexpected keys", "got %T", got)
-					}
-					return out
-				}
-				vm := interp.MustNew(build(), interp.WithThreshold(-1))
-				defer vm.Close()
-				require.NoError(t, vm.Run(context.Background()))
-				require.Equal(t, tt.want, keys(vm))
-			})
-		}
-	})
-
 	t.Run("ignores mutation of the input after New", func(t *testing.T) {
 		fnType := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
 		nested := types.NewFunctionBuilder(fnType).
@@ -16767,6 +16752,27 @@ func TestInterpreter_Run(t *testing.T) {
 		for name, count := range names {
 			require.Equal(t, 1, count, name)
 		}
+	})
+
+	t.Run("keeps a string constant a map literal also holds as a key after the map deletes it", func(t *testing.T) {
+		b := program.NewBuilder()
+		b.ConstGet(&types.MapLiteral{
+			Typ:    types.NewMapType(types.TypeString(), types.TypeI32()),
+			Keys:   []types.Value{types.String("a")},
+			Values: []types.Value{types.I32(1)},
+		})
+		b.ConstGet(types.String("a")).Emit(instr.MAP_DELETE)
+		b.ConstGet(types.String("a")).Emit(instr.STRING_LEN)
+		prog, err := b.Build()
+		require.NoError(t, err)
+		require.NoError(t, program.Verify(prog))
+
+		vm := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer vm.Close()
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(1), got)
 	})
 
 	t.Run("map walker resumed after clear retains no released key", func(t *testing.T) {
@@ -16881,75 +16887,6 @@ func TestInterpreter_Run(t *testing.T) {
 					vm.Flush()
 					entries := nativeEntries(profiler)
 					run(t, vm)
-					return entries > 0
-				})
-			})
-		}
-	})
-
-	t.Run("keeps f64 NaN bits natively as threaded does", func(t *testing.T) {
-		// bits(x) returns the bits of ops applied to x - x, called with +Inf:
-		// a positive quiet NaN in hardware, BoxedNaN once threaded boxes it.
-		nan := []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.F64_SUB)}
-		f64 := func(v float64) instr.Instruction { return instr.MustNew(instr.F64_CONST, math.Float64bits(v)) }
-		neg, f32 := instr.MustNew(instr.F64_NEG), instr.MustNew(instr.I32_REINTERPRET_F32)
-		rows := []struct {
-			name string
-			ops  []instr.Instruction
-		}{
-			{"nan", nil},
-			{"neg", []instr.Instruction{neg}},
-			{"neg neg", []instr.Instruction{neg, neg}},
-			{"neg add", []instr.Instruction{neg, f64(1), instr.MustNew(instr.F64_ADD)}},
-			{"neg mul", []instr.Instruction{neg, f64(-1), instr.MustNew(instr.F64_MUL)}},
-			{"neg sqrt", []instr.Instruction{neg, instr.MustNew(instr.F64_SQRT)}},
-			{"neg nearest", []instr.Instruction{neg, instr.MustNew(instr.F64_NEAREST)}},
-			{"abs neg", []instr.Instruction{instr.MustNew(instr.F64_ABS), neg}},
-			{"neg abs", []instr.Instruction{neg, instr.MustNew(instr.F64_ABS)}},
-			{"copysign negative", []instr.Instruction{f64(-1), instr.MustNew(instr.F64_COPYSIGN)}},
-			{"neg min", []instr.Instruction{neg, f64(1), instr.MustNew(instr.F64_MIN)}},
-			{"min neg", []instr.Instruction{f64(1), instr.MustNew(instr.SWAP), neg, instr.MustNew(instr.F64_MIN)}},
-			{"neg max", []instr.Instruction{neg, f64(1), instr.MustNew(instr.F64_MAX)}},
-			{"neg to f32", []instr.Instruction{neg, instr.MustNew(instr.F64_TO_F32), f32, instr.MustNew(instr.I32_TO_I64_U), instr.MustNew(instr.F64_REINTERPRET_I64)}},
-			{"payload to f32", []instr.Instruction{instr.MustNew(instr.DROP), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I64_REINTERPRET_F64), instr.MustNew(instr.I64_CONST, 0x0008123456780000), instr.MustNew(instr.I64_OR), instr.MustNew(instr.F64_REINTERPRET_I64), instr.MustNew(instr.F64_TO_F32), f32, instr.MustNew(instr.I32_TO_I64_U), instr.MustNew(instr.F64_REINTERPRET_I64)}},
-			{"f32 neg", []instr.Instruction{instr.MustNew(instr.F64_TO_F32), instr.MustNew(instr.F32_NEG), f32, instr.MustNew(instr.I32_TO_I64_U), instr.MustNew(instr.F64_REINTERPRET_I64)}},
-		}
-		for _, row := range rows {
-			t.Run(row.name, func(t *testing.T) {
-				fb := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeF64()}, Returns: []types.Type{types.TypeI64()}})
-				fb.Append(nan...).Append(row.ops...).Append(instr.MustNew(instr.I64_REINTERPRET_F64), instr.MustNew(instr.RETURN))
-				bits := fb.MustBuild()
-				b := instr.NewBuilder()
-				loop, done := b.Label(), b.Label()
-				b.Bind(loop)
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 200).Emit(instr.I32_GE_S).BrIf(done)
-				b.Emit(instr.F64_CONST, math.Float64bits(math.Inf(1))).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.LOCAL_SET, 1)
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-				b.Br(loop)
-				b.Bind(done).Emit(instr.LOCAL_GET, 1)
-				code, err := b.Assemble()
-				require.NoError(t, err)
-				prog := program.New(code, program.WithConstants(bits), program.WithLocals(types.TypeI32(), types.TypeI64()))
-				run := func(vm *interp.Interpreter) types.Value {
-					require.NoError(t, vm.Run(t.Context()))
-					v, err := vm.Pop()
-					require.NoError(t, err)
-					vm.Reset()
-					return v
-				}
-
-				threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-				defer threaded.Close()
-				want := run(threaded)
-
-				testenv.MustHaveJIT(t)
-				profiler := prof.New()
-				vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-				defer vm.Close()
-				poll(t, func() bool {
-					vm.Flush()
-					entries := nativeEntries(profiler)
-					require.Equal(t, want, run(vm), "%#x", want)
 					return entries > 0
 				})
 			})
