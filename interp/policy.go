@@ -28,15 +28,10 @@ type policy struct {
 	// each OSR site's back-edge count: WithThreshold's n, or floor when auto.
 	threshold int
 	// auto reports WithThreshold(0): an invalidation raises the address's thresholds
-	// (backoffs), and the engine stays dormant until the interpreter's heat runs out.
+	// (unit.backoff), and the engine stays dormant until the interpreter's heat runs out.
 	auto bool
-	// backoffs counts each address's invalidations, up to steps: each raises its
-	// automatic call and promotion thresholds 4×.
-	backoffs []uint8
-	// trivial marks, under the automatic policy, each address whose every run
-	// executes fewer than short instructions (length): Go runs it threaded,
-	// and only its native callers' served calls count it (replay).
-	trivial []bool
+	// units is what the policy knows of each address.
+	units []unit
 	// gates closes the CALL hook per address: a failed Baseline or trivial
 	// code. It folds both into one load to keep call inlinable.
 	gates []bool
@@ -44,19 +39,31 @@ type policy struct {
 	// Baseline function prologue increments its own address there, including
 	// native-to-native entries.
 	entries []int64
-	// refutes counts each address's refuted speculations since its last invalidation.
-	refutes []int
-	// ledgers weighs each address's native work against its exits' cost
-	// across Go entries.
-	ledgers []jit.Ledger
-	// failed records permanent compile failure per address and tier.
-	failed [][2]bool
 	// built is the profiles each address's published code was compiled from,
 	// per tier: an invalidation blocks a recompile only when none has moved since.
 	built [][2][]jit.Dep
 	// sites indexes every observed OSR site by (address, ip): drain looks a
 	// failed OSR unit's site up here to restore its threaded handler.
 	sites map[key]*site
+}
+
+// unit is what the policy knows of one address.
+type unit struct {
+	// backoff counts the address's invalidations, up to steps: each raises its
+	// automatic call and promotion thresholds 4×.
+	backoff uint8
+	// trivial marks, under the automatic policy, an address whose every run
+	// executes fewer than short instructions (length): Go runs it threaded,
+	// and only its native callers' served calls count it (replay).
+	trivial bool
+	// refutes counts the address's refuted speculations since its last
+	// invalidation.
+	refutes int
+	// ledger weighs the address's native work against its exits' cost across
+	// Go entries.
+	ledger jit.Ledger
+	// failed records a permanent compile failure per tier.
+	failed [2]bool
 }
 
 // key identifies one OSR site by its loop header's (address, ip): how drain
@@ -155,18 +162,18 @@ func newPolicy(threshold int) policy {
 // is live. Under the automatic policy a program whose code is all trivial has
 // nothing a Go entry could repay: it stays dormant, unchanged.
 func (p *policy) wake(i *Interpreter) bool {
-	trivial := make([]bool, len(i.code))
+	units := make([]unit, len(i.code))
 	if p.auto {
 		lengths := map[int]int{}
-		trivial[0] = p.length(i, 0, lengths) < short
-		all := trivial[0]
+		units[0].trivial = p.length(i, 0, lengths) < short
+		all := units[0].trivial
 		for _, c := range i.constants {
 			if c.Kind() != types.KindRef {
 				continue
 			}
 			if _, ok := i.heap.At(c.Ref()).(*types.Function); ok {
-				trivial[c.Ref()] = p.length(i, c.Ref(), lengths) < short
-				all = all && trivial[c.Ref()]
+				units[c.Ref()].trivial = p.length(i, c.Ref(), lengths) < short
+				all = all && units[c.Ref()].trivial
 			}
 		}
 		if all {
@@ -174,16 +181,15 @@ func (p *policy) wake(i *Interpreter) bool {
 		}
 	}
 	p.shared = newShared(i)
-	p.backoffs = make([]uint8, len(i.code))
+	p.units = units
 	p.entries = make([]int64, len(i.code))
-	p.refutes = make([]int, len(i.code))
-	p.ledgers = make([]jit.Ledger, len(i.code))
-	p.failed = make([][2]bool, len(i.code))
 	p.built = make([][2][]jit.Dep, len(i.code))
 	p.sites = map[key]*site{}
 	p.feedback.profiles = make([]*transform.Profile, len(i.code))
-	p.trivial = trivial
-	p.gates = slices.Clone(trivial)
+	p.gates = make([]bool, len(i.code))
+	for addr, u := range units {
+		p.gates[addr] = u.trivial
+	}
 	return true
 }
 
@@ -298,7 +304,7 @@ func (p *policy) reached(i *Interpreter, ref int) {
 	case *types.Closure:
 		p.cold(i, int(callee.Fn))
 	case *types.Function:
-		if ref < len(p.trivial) && p.trivial[ref] && p.shared.cache.Code(ref) == nil {
+		if ref < len(p.units) && p.units[ref].trivial && p.shared.cache.Code(ref) == nil {
 			p.count(i, ref, callee)
 		}
 	}
@@ -342,7 +348,7 @@ func (p *policy) account(i *Interpreter, exit *jit.Exit, class jit.Class, entere
 			return true
 		}
 		if !entered.Invalidated() {
-			p.retire(entered)
+			p.invalidate(entered.Address, entered.Tier)
 		}
 		return false
 	case jit.ClassDeopt:
@@ -399,7 +405,7 @@ func (p *policy) ledger(code *jit.Code, s *site) *jit.Ledger {
 	if s != nil {
 		return &s.ledger
 	}
-	return &p.ledgers[code.Address]
+	return &p.units[code.Address].ledger
 }
 
 // reject records exit, a deopt that refuted a speculation, and judges it. A
@@ -436,19 +442,9 @@ func (p *policy) judge(entered, code *jit.Code, s *site) bool {
 		return p.refute(code, s)
 	}
 	if !entered.Invalidated() && p.refute(entered, nil) {
-		p.retire(entered)
+		p.invalidate(entered.Address, entered.Tier)
 	}
 	return false
-}
-
-// retire invalidates c, the code of a native callee: an OSR unit at its
-// (address, ip), any other at its address and tier.
-func (p *policy) retire(c *jit.Code) {
-	if c.OSR {
-		p.shared.cache.InvalidateAt(c.Address, c.IP)
-		return
-	}
-	p.invalidate(c.Address, c.Tier)
 }
 
 // refute counts one refuted speculation of code, entered at s or, with s
@@ -457,7 +453,7 @@ func (p *policy) retire(c *jit.Code) {
 // the tolerance count. An address's count restarts at its invalidation; a
 // site's never does, so it also bounds the site's recompiles.
 func (p *policy) refute(code *jit.Code, s *site) bool {
-	refutes, built := &p.refutes[code.Address], p.built[code.Address][code.Tier-1]
+	refutes, built := &p.units[code.Address].refutes, p.built[code.Address][code.Tier-1]
 	if s != nil {
 		refutes, built = &s.refutes, s.built
 	}
@@ -476,11 +472,12 @@ func (p *policy) invalidate(addr int, tier jit.Tier) {
 	if !p.moved(addr, tier) {
 		p.markFailed(addr, tier)
 	}
-	if p.auto && p.backoffs[addr] < steps {
-		p.backoffs[addr]++
+	u := &p.units[addr]
+	if p.auto && u.backoff < steps {
+		u.backoff++
 	}
 	p.shared.calls[addr].Store(0)
-	p.entries[addr], p.refutes[addr], p.ledgers[addr] = 0, 0, jit.Ledger{}
+	p.entries[addr], u.refutes, u.ledger = 0, 0, jit.Ledger{}
 }
 
 // moved reports whether a profile addr's code at tier was built from changed
@@ -529,7 +526,7 @@ func (p *policy) observe(i *Interpreter, addr int, fn *types.Function, enter fun
 		install(ip, false)
 	}
 
-	if addr == 0 && !slices.Contains(headers, 0) && !p.trivial[0] {
+	if addr == 0 && !slices.Contains(headers, 0) && !p.units[0].trivial {
 		install(0, true)
 	}
 }
@@ -669,23 +666,23 @@ func (p *policy) disable(i *Interpreter, s *site) {
 // pending reports whether addr has no code yet but may still compile: a
 // served call to it is its callee's warm-up, which costs the caller nothing.
 func (p *policy) pending(addr int) bool {
-	return addr < len(p.failed) && !p.hasFailed(addr, jit.Baseline) && p.shared.cache.Code(addr) == nil
+	return addr < len(p.units) && !p.hasFailed(addr, jit.Baseline) && p.shared.cache.Code(addr) == nil
 }
 
 // raise is the shift addr's invalidations apply to its call and promotion
 // thresholds: 4× per invalidation under the automatic policy, none when fixed.
 func (p *policy) raise(addr int) uint {
-	return 2 * uint(p.backoffs[addr])
+	return 2 * uint(p.units[addr].backoff)
 }
 
 // hasFailed reports whether addr's compile at tier permanently failed.
 func (p *policy) hasFailed(addr int, tier jit.Tier) bool {
-	return p.failed[addr][tier-1]
+	return p.units[addr].failed[tier-1]
 }
 
 // markFailed permanently marks addr's compile at tier as failed.
 func (p *policy) markFailed(addr int, tier jit.Tier) {
-	p.failed[addr][tier-1] = true
+	p.units[addr].failed[tier-1] = true
 	if tier == jit.Baseline {
 
 		p.gates[addr] = true

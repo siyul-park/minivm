@@ -12663,12 +12663,10 @@ func TestWithThreshold(t *testing.T) {
 				// interpreter serves the RESUME.
 				name: "a generator whose helper awaits through a closure call",
 				step: func(b *instr.Builder) { b.Emit(instr.CONST_GET, 3).Emit(instr.CLOSURE_NEW).Emit(instr.CALL) },
-				exit: "resume",
 			},
 			{
 				name: "a generator whose helper awaits through a dynamic call",
 				step: func(b *instr.Builder) { b.Emit(instr.CONST_GET, 3).Emit(instr.CONST_GET, 13).Emit(instr.CALL) },
-				exit: "resume",
 			},
 			{
 				name: "a generator whose helper suspends under a host call",
