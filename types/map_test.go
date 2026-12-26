@@ -318,6 +318,12 @@ func TestMapLiteral(t *testing.T) {
 	require.Len(t, value.Values, 1)
 }
 
+func TestNewMapIterator(t *testing.T) {
+	m := types.NewMap(nil, types.NewMapType(types.TypeI64(), types.TypeI32()), 0)
+	it := types.NewMapIterator(m)
+	require.True(t, it.Done())
+}
+
 func TestNewMap(t *testing.T) {
 	typ := types.NewMapType(types.TypeI32(), types.TypeI32())
 
@@ -391,9 +397,299 @@ func TestNewMapType(t *testing.T) {
 	})
 }
 
-func TestNewMapIterator(t *testing.T) {
-	m := types.NewMap(nil, types.NewMapType(types.TypeI64(), types.TypeI32()), 0)
+func TestMapIterator_Next(t *testing.T) {
+	i32 := func() *types.Map { return types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeI32()), 0) }
+
+	t.Run("exhausted iterator after clear", func(t *testing.T) {
+		m := i32()
+		m.Store(types.BoxI32(1), types.BoxI32(2))
+		it := types.NewMapIterator(m)
+		require.True(t, it.Next())
+		require.False(t, it.Next())
+		m.Clear()
+		require.Zero(t, m.Len())
+		require.False(t, it.Next())
+		require.True(t, it.Done())
+		require.Equal(t, types.BoxedNull, current(it))
+		require.False(t, it.Next())
+	})
+
+	t.Run("clear then two stores ends the walk", func(t *testing.T) {
+		m := types.NewMap(nil, types.NewMapType(types.TypeF64(), types.TypeI32()), 0)
+		for range 10 {
+			m.Store(types.BoxF64(math.NaN()), 1)
+		}
+		it := types.NewMapIterator(m)
+		require.True(t, it.Next())
+		m.Clear()
+		m.Store(types.BoxF64(100), 1)
+		m.Store(types.BoxF64(101), 1)
+		require.False(t, it.Next())
+		require.True(t, it.Done())
+	})
+
+	t.Run("float keys survive a rehash mid-walk", func(t *testing.T) {
+		m := types.NewMap(nil, types.NewMapType(types.TypeF64(), types.TypeI32()), 0)
+		for range 5 {
+			m.Store(types.BoxF64(math.NaN()), 1)
+		}
+		for _, key := range []float64{0, 1.5, -2.5, math.Inf(1), math.Inf(-1), math.SmallestNonzeroFloat64} {
+			m.Store(types.BoxF64(key), 1)
+		}
+		it := types.NewMapIterator(m)
+		produced := map[float64]int{}
+		nans := 0
+		record := func() {
+			key := current(it).F64()
+			if math.IsNaN(key) {
+				nans++
+				return
+			}
+			produced[key]++
+		}
+		require.True(t, it.Next())
+		record()
+		for i := range 1000 {
+			m.Store(types.BoxF64(float64(i)+10), 1)
+		}
+		deleted := math.NaN()
+		for _, key := range []float64{1.5, -2.5, math.Inf(1)} {
+			if produced[key] == 0 {
+				m.Delete(types.BoxF64(key))
+				deleted = key
+				break
+			}
+		}
+		for it.Next() {
+			record()
+		}
+		require.Equal(t, 5, nans)
+		for key, count := range produced {
+			require.Equal(t, 1, count, "key %v", key)
+			require.NotEqual(t, deleted, key)
+		}
+		for _, key := range []float64{0, 1.5, -2.5, math.Inf(1), math.Inf(-1), math.SmallestNonzeroFloat64} {
+			if key != deleted {
+				require.Equal(t, 1, produced[key], "key %v", key)
+			}
+		}
+	})
+
+	t.Run("entries inserted during the walk are produced once, across rehashes", func(t *testing.T) {
+		m := i32()
+		for k := range int32(4) {
+			m.Store(types.BoxI32(k), 1)
+		}
+		it := types.NewMapIterator(m)
+		var produced []int32
+		for it.Next() {
+			key := current(it).I32()
+			produced = append(produced, key)
+			if key < 100 {
+				m.Delete(types.BoxI32(key))
+				m.Store(types.BoxI32(key+100), 1)
+				m.Store(types.BoxI32(key+200), 1)
+				m.Delete(types.BoxI32(key + 200))
+			}
+		}
+		require.Equal(t, []int32{0, 1, 2, 3, 100, 101, 102, 103}, produced)
+	})
+
+	t.Run("two walks follow the same rehashes", func(t *testing.T) {
+		m := i32()
+		for k := range int32(6) {
+			m.Store(types.BoxI32(k), 1)
+		}
+		first, second := types.NewMapIterator(m), types.NewMapIterator(m)
+		require.True(t, first.Next())
+		require.True(t, second.Next())
+		require.True(t, second.Next())
+		m.Delete(types.BoxI32(0))
+		m.Delete(types.BoxI32(1))
+		var want []int32
+		for k := range int32(4) {
+			want = append(want, k+2)
+		}
+		for k := range int32(100) {
+			m.Store(types.BoxI32(k+100), 1)
+			want = append(want, k+100)
+		}
+		for _, it := range []*types.MapIterator{first, second} {
+			var produced []int32
+			for it.Next() {
+				produced = append(produced, current(it).I32())
+			}
+			require.Equal(t, want, produced)
+		}
+	})
+
+	t.Run("a text key is borrowed and a wide i64 key is a fresh value", func(t *testing.T) {
+		h := newHeap()
+		str := types.NewMap(h, types.NewMapType(types.TypeString(), types.TypeI32()), 0)
+		key := text(h, "a")
+		str.Store(key, 1)
+		it := types.NewMapIterator(str)
+		require.True(t, it.Next())
+		require.Equal(t, key, current(it))
+		_, isWide := it.Current()
+		require.False(t, isWide)
+
+		wide := types.NewMap(h, types.NewMapType(types.TypeI64(), types.TypeI32()), 0)
+		wide.Store(cell(h, 1<<50), 1)
+		it = types.NewMapIterator(wide)
+		require.True(t, it.Next())
+		got, isWide := it.Current()
+		require.True(t, isWide)
+		require.Equal(t, types.I64(1<<50), h.At(got.Ref()))
+	})
+
+	t.Run("every key kind visits each entry once", func(t *testing.T) {
+		h := newHeap()
+		drain := func(m *types.Map) []string {
+			var out []string
+			for it := types.NewMapIterator(m); it.Next(); {
+				key, wide := it.Current()
+				if wide {
+					out = append(out, fmt.Sprint(h.At(key.Ref())))
+					continue
+				}
+				out = append(out, fmt.Sprint(key))
+			}
+			return out
+		}
+		i64 := types.NewMap(h, types.NewMapType(types.TypeI64(), types.TypeI32()), 0)
+		i64.Store(cell(h, math.MinInt64), 0)
+		i64.Store(types.BoxI64(5), 0)
+		f64 := types.NewMap(h, types.NewMapType(types.TypeF64(), types.TypeI32()), 0)
+		f64.Store(types.BoxF64(math.NaN()), 0)
+		f64.Store(types.BoxF64(math.NaN()), 0)
+		f64.Store(types.BoxF64(-2.5), 0)
+		str := types.NewMap(h, types.NewMapType(types.TypeString(), types.TypeI32()), 0)
+		str.Store(text(h, "a"), 0)
+		str.Store(text(h, "b"), 0)
+		anyMap := types.NewMap(h, types.NewMapType(types.TypeAny(), types.TypeI32()), 0)
+		anyMap.Store(types.BoxI8(1), 0)
+		anyMap.Store(types.BoxedNull, 0)
+		require.Equal(t, []string{"-9223372036854775808", "5"}, drain(i64))
+		require.Len(t, drain(f64), 3)
+		require.Len(t, drain(str), 2)
+		require.Len(t, drain(anyMap), 2)
+	})
+
+	t.Run("mutation during iteration", func(t *testing.T) {
+		const present = 200
+		tests := []struct {
+			name   string
+			mutate func(m *types.Map, rng *rand.Rand, del func(int32))
+		}{
+			{"set and delete", func(m *types.Map, rng *rand.Rand, del func(int32)) {
+				key := int32(rng.IntN(2 * present))
+				if rng.IntN(2) == 0 {
+					m.Store(types.BoxI32(key), 1)
+				} else {
+					del(key)
+				}
+			}},
+			{"growth every step", func(m *types.Map, rng *rand.Rand, del func(int32)) {
+				for range 64 {
+					m.Store(types.BoxI32(int32(present+rng.IntN(4096))), 1)
+				}
+				del(int32(rng.IntN(present)))
+			}},
+			{"delete churn", func(m *types.Map, rng *rand.Rand, del func(int32)) {
+				for range 8 {
+					key := int32(present + rng.IntN(64))
+					m.Store(types.BoxI32(key), 1)
+					del(key)
+				}
+				del(int32(rng.IntN(present)))
+			}},
+		}
+		for _, tt := range tests {
+			for seed := uint64(1); seed <= 20; seed++ {
+				rng := rand.New(rand.NewPCG(seed, 7))
+				m := i32()
+				for k := range int32(present) {
+					m.Store(types.BoxI32(k), 1)
+				}
+				deleted := map[int32]bool{}
+				del := func(key int32) {
+					if _, ok := m.LoadAndDelete(types.BoxI32(key)); ok {
+						deleted[key] = true
+					}
+				}
+				visited := map[int32]bool{}
+				it := types.NewMapIterator(m)
+				for it.Next() {
+					key := current(it).I32()
+					_, live := m.Load(types.BoxI32(key))
+					require.True(t, live, "%s: produced a deleted key %d", tt.name, key)
+					require.False(t, visited[key] && !deleted[key], "%s: key %d visited twice without a delete", tt.name, key)
+					visited[key] = true
+					tt.mutate(m, rng, del)
+				}
+				for key := range int32(present) {
+					require.True(t, visited[key] || deleted[key], "%s: present-throughout key %d skipped", tt.name, key)
+				}
+			}
+		}
+	})
+
+	t.Run("a walk allocates nothing per element", func(t *testing.T) {
+		const count = 256
+		h := newHeap()
+		keys := map[string]*types.Map{
+			"i32":    types.NewMap(h, types.NewMapType(types.TypeI32(), types.TypeI32()), count),
+			"string": types.NewMap(h, types.NewMapType(types.TypeString(), types.TypeI32()), count),
+			"i64":    types.NewMap(h, types.NewMapType(types.TypeI64(), types.TypeI32()), count),
+		}
+		for n := range int32(count) {
+			keys["i32"].Store(types.BoxI32(n), types.BoxI32(n))
+			keys["string"].Store(text(h, strconv.Itoa(int(n))), types.BoxI32(n))
+			keys["i64"].Store(types.BoxI64(int64(n)), types.BoxI32(n))
+		}
+		for name, m := range keys {
+			walk := func() {
+				for it := types.NewMapIterator(m); it.Next(); {
+					_, _ = it.Current()
+				}
+			}
+			// One allocation is the iterator itself.
+			require.LessOrEqual(t, testing.AllocsPerRun(10, walk), float64(1), name)
+		}
+	})
+}
+
+func TestMapIterator_Current(t *testing.T) {
+	m := types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeI32()), 0)
+	m.Store(types.BoxI32(3), types.BoxI32(4))
 	it := types.NewMapIterator(m)
+	require.Equal(t, types.BoxedNull, current(it))
+	require.True(t, it.Next())
+	require.Equal(t, types.BoxI32(3), current(it))
+}
+
+func TestMapIterator_Value(t *testing.T) {
+	m := types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeI32()), 0)
+	m.Store(types.BoxI32(1), types.BoxI32(10))
+	m.Store(types.BoxI32(2), types.BoxI32(20))
+	it := types.NewMapIterator(m)
+
+	for _, want := range []types.Boxed{types.BoxI32(10), types.BoxI32(20)} {
+		require.True(t, it.Next())
+		require.Equal(t, want, it.Value())
+	}
+	require.False(t, it.Next())
+}
+
+func TestMapIterator_Done(t *testing.T) {
+	m := types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeI32()), 0)
+	m.Store(types.BoxI32(3), types.BoxI32(4))
+	it := types.NewMapIterator(m)
+	require.True(t, it.Done())
+	require.True(t, it.Next())
+	require.False(t, it.Done())
+	require.False(t, it.Next())
 	require.True(t, it.Done())
 }
 
@@ -915,306 +1211,6 @@ func TestMap_Range(t *testing.T) {
 		})
 		require.Equal(t, before, h.Len())
 	})
-}
-
-func TestMapIterator_Next(t *testing.T) {
-	i32 := func() *types.Map { return types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeI32()), 0) }
-
-	t.Run("exhausted iterator after clear", func(t *testing.T) {
-		m := i32()
-		m.Store(types.BoxI32(1), types.BoxI32(2))
-		it := types.NewMapIterator(m)
-		require.True(t, it.Next())
-		require.False(t, it.Next())
-		m.Clear()
-		require.Zero(t, m.Len())
-		require.False(t, it.Next())
-		require.True(t, it.Done())
-		require.Equal(t, types.BoxedNull, current(it))
-		require.False(t, it.Next())
-	})
-
-	t.Run("clear then two stores ends the walk", func(t *testing.T) {
-		m := types.NewMap(nil, types.NewMapType(types.TypeF64(), types.TypeI32()), 0)
-		for range 10 {
-			m.Store(types.BoxF64(math.NaN()), 1)
-		}
-		it := types.NewMapIterator(m)
-		require.True(t, it.Next())
-		m.Clear()
-		m.Store(types.BoxF64(100), 1)
-		m.Store(types.BoxF64(101), 1)
-		require.False(t, it.Next())
-		require.True(t, it.Done())
-	})
-
-	t.Run("float keys survive a rehash mid-walk", func(t *testing.T) {
-		m := types.NewMap(nil, types.NewMapType(types.TypeF64(), types.TypeI32()), 0)
-		for range 5 {
-			m.Store(types.BoxF64(math.NaN()), 1)
-		}
-		for _, key := range []float64{0, 1.5, -2.5, math.Inf(1), math.Inf(-1), math.SmallestNonzeroFloat64} {
-			m.Store(types.BoxF64(key), 1)
-		}
-		it := types.NewMapIterator(m)
-		produced := map[float64]int{}
-		nans := 0
-		record := func() {
-			key := current(it).F64()
-			if math.IsNaN(key) {
-				nans++
-				return
-			}
-			produced[key]++
-		}
-		require.True(t, it.Next())
-		record()
-		for i := range 1000 {
-			m.Store(types.BoxF64(float64(i)+10), 1)
-		}
-		deleted := math.NaN()
-		for _, key := range []float64{1.5, -2.5, math.Inf(1)} {
-			if produced[key] == 0 {
-				m.Delete(types.BoxF64(key))
-				deleted = key
-				break
-			}
-		}
-		for it.Next() {
-			record()
-		}
-		require.Equal(t, 5, nans)
-		for key, count := range produced {
-			require.Equal(t, 1, count, "key %v", key)
-			require.NotEqual(t, deleted, key)
-		}
-		for _, key := range []float64{0, 1.5, -2.5, math.Inf(1), math.Inf(-1), math.SmallestNonzeroFloat64} {
-			if key != deleted {
-				require.Equal(t, 1, produced[key], "key %v", key)
-			}
-		}
-	})
-
-	t.Run("entries inserted during the walk are produced once, across rehashes", func(t *testing.T) {
-		m := i32()
-		for k := range int32(4) {
-			m.Store(types.BoxI32(k), 1)
-		}
-		it := types.NewMapIterator(m)
-		var produced []int32
-		for it.Next() {
-			key := current(it).I32()
-			produced = append(produced, key)
-			if key < 100 {
-				m.Delete(types.BoxI32(key))
-				m.Store(types.BoxI32(key+100), 1)
-				m.Store(types.BoxI32(key+200), 1)
-				m.Delete(types.BoxI32(key + 200))
-			}
-		}
-		require.Equal(t, []int32{0, 1, 2, 3, 100, 101, 102, 103}, produced)
-	})
-
-	t.Run("two walks follow the same rehashes", func(t *testing.T) {
-		m := i32()
-		for k := range int32(6) {
-			m.Store(types.BoxI32(k), 1)
-		}
-		first, second := types.NewMapIterator(m), types.NewMapIterator(m)
-		require.True(t, first.Next())
-		require.True(t, second.Next())
-		require.True(t, second.Next())
-		m.Delete(types.BoxI32(0))
-		m.Delete(types.BoxI32(1))
-		var want []int32
-		for k := range int32(4) {
-			want = append(want, k+2)
-		}
-		for k := range int32(100) {
-			m.Store(types.BoxI32(k+100), 1)
-			want = append(want, k+100)
-		}
-		for _, it := range []*types.MapIterator{first, second} {
-			var produced []int32
-			for it.Next() {
-				produced = append(produced, current(it).I32())
-			}
-			require.Equal(t, want, produced)
-		}
-	})
-
-	t.Run("a text key is borrowed and a wide i64 key is a fresh value", func(t *testing.T) {
-		h := newHeap()
-		str := types.NewMap(h, types.NewMapType(types.TypeString(), types.TypeI32()), 0)
-		key := text(h, "a")
-		str.Store(key, 1)
-		it := types.NewMapIterator(str)
-		require.True(t, it.Next())
-		require.Equal(t, key, current(it))
-		_, isWide := it.Current()
-		require.False(t, isWide)
-
-		wide := types.NewMap(h, types.NewMapType(types.TypeI64(), types.TypeI32()), 0)
-		wide.Store(cell(h, 1<<50), 1)
-		it = types.NewMapIterator(wide)
-		require.True(t, it.Next())
-		got, isWide := it.Current()
-		require.True(t, isWide)
-		require.Equal(t, types.I64(1<<50), h.At(got.Ref()))
-	})
-
-	t.Run("every key kind visits each entry once", func(t *testing.T) {
-		h := newHeap()
-		drain := func(m *types.Map) []string {
-			var out []string
-			for it := types.NewMapIterator(m); it.Next(); {
-				key, wide := it.Current()
-				if wide {
-					out = append(out, fmt.Sprint(h.At(key.Ref())))
-					continue
-				}
-				out = append(out, fmt.Sprint(key))
-			}
-			return out
-		}
-		i64 := types.NewMap(h, types.NewMapType(types.TypeI64(), types.TypeI32()), 0)
-		i64.Store(cell(h, math.MinInt64), 0)
-		i64.Store(types.BoxI64(5), 0)
-		f64 := types.NewMap(h, types.NewMapType(types.TypeF64(), types.TypeI32()), 0)
-		f64.Store(types.BoxF64(math.NaN()), 0)
-		f64.Store(types.BoxF64(math.NaN()), 0)
-		f64.Store(types.BoxF64(-2.5), 0)
-		str := types.NewMap(h, types.NewMapType(types.TypeString(), types.TypeI32()), 0)
-		str.Store(text(h, "a"), 0)
-		str.Store(text(h, "b"), 0)
-		anyMap := types.NewMap(h, types.NewMapType(types.TypeAny(), types.TypeI32()), 0)
-		anyMap.Store(types.BoxI8(1), 0)
-		anyMap.Store(types.BoxedNull, 0)
-		require.Equal(t, []string{"-9223372036854775808", "5"}, drain(i64))
-		require.Len(t, drain(f64), 3)
-		require.Len(t, drain(str), 2)
-		require.Len(t, drain(anyMap), 2)
-	})
-
-	t.Run("mutation during iteration", func(t *testing.T) {
-		const present = 200
-		tests := []struct {
-			name   string
-			mutate func(m *types.Map, rng *rand.Rand, del func(int32))
-		}{
-			{"set and delete", func(m *types.Map, rng *rand.Rand, del func(int32)) {
-				key := int32(rng.IntN(2 * present))
-				if rng.IntN(2) == 0 {
-					m.Store(types.BoxI32(key), 1)
-				} else {
-					del(key)
-				}
-			}},
-			{"growth every step", func(m *types.Map, rng *rand.Rand, del func(int32)) {
-				for range 64 {
-					m.Store(types.BoxI32(int32(present+rng.IntN(4096))), 1)
-				}
-				del(int32(rng.IntN(present)))
-			}},
-			{"delete churn", func(m *types.Map, rng *rand.Rand, del func(int32)) {
-				for range 8 {
-					key := int32(present + rng.IntN(64))
-					m.Store(types.BoxI32(key), 1)
-					del(key)
-				}
-				del(int32(rng.IntN(present)))
-			}},
-		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				for seed := uint64(1); seed <= 20; seed++ {
-					rng := rand.New(rand.NewPCG(seed, 7))
-					m := i32()
-					for k := range int32(present) {
-						m.Store(types.BoxI32(k), 1)
-					}
-					deleted := map[int32]bool{}
-					del := func(key int32) {
-						if _, ok := m.LoadAndDelete(types.BoxI32(key)); ok {
-							deleted[key] = true
-						}
-					}
-					visited := map[int32]bool{}
-					it := types.NewMapIterator(m)
-					for it.Next() {
-						key := current(it).I32()
-						_, live := m.Load(types.BoxI32(key))
-						require.True(t, live, "produced a deleted key %d", key)
-						require.False(t, visited[key] && !deleted[key], "key %d visited twice without a delete", key)
-						visited[key] = true
-						tt.mutate(m, rng, del)
-					}
-					for key := range int32(present) {
-						require.True(t, visited[key] || deleted[key], "present-throughout key %d skipped", key)
-					}
-				}
-			})
-		}
-	})
-
-	t.Run("a walk allocates nothing per element", func(t *testing.T) {
-		const count = 256
-		h := newHeap()
-		keys := map[string]*types.Map{
-			"i32":    types.NewMap(h, types.NewMapType(types.TypeI32(), types.TypeI32()), count),
-			"string": types.NewMap(h, types.NewMapType(types.TypeString(), types.TypeI32()), count),
-			"i64":    types.NewMap(h, types.NewMapType(types.TypeI64(), types.TypeI32()), count),
-		}
-		for n := range int32(count) {
-			keys["i32"].Store(types.BoxI32(n), types.BoxI32(n))
-			keys["string"].Store(text(h, strconv.Itoa(int(n))), types.BoxI32(n))
-			keys["i64"].Store(types.BoxI64(int64(n)), types.BoxI32(n))
-		}
-		for name, m := range keys {
-			t.Run(name, func(t *testing.T) {
-				walk := func() {
-					for it := types.NewMapIterator(m); it.Next(); {
-						_, _ = it.Current()
-					}
-				}
-				// One allocation is the iterator itself.
-				require.LessOrEqual(t, testing.AllocsPerRun(10, walk), float64(1))
-			})
-		}
-	})
-}
-
-func TestMapIterator_Current(t *testing.T) {
-	m := types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeI32()), 0)
-	m.Store(types.BoxI32(3), types.BoxI32(4))
-	it := types.NewMapIterator(m)
-	require.Equal(t, types.BoxedNull, current(it))
-	require.True(t, it.Next())
-	require.Equal(t, types.BoxI32(3), current(it))
-}
-
-func TestMapIterator_Value(t *testing.T) {
-	m := types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeI32()), 0)
-	m.Store(types.BoxI32(1), types.BoxI32(10))
-	m.Store(types.BoxI32(2), types.BoxI32(20))
-	it := types.NewMapIterator(m)
-
-	for _, want := range []types.Boxed{types.BoxI32(10), types.BoxI32(20)} {
-		require.True(t, it.Next())
-		require.Equal(t, want, it.Value())
-	}
-	require.False(t, it.Next())
-}
-
-func TestMapIterator_Done(t *testing.T) {
-	m := types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeI32()), 0)
-	m.Store(types.BoxI32(3), types.BoxI32(4))
-	it := types.NewMapIterator(m)
-	require.True(t, it.Done())
-	require.True(t, it.Next())
-	require.False(t, it.Done())
-	require.False(t, it.Next())
-	require.True(t, it.Done())
 }
 
 func TestMap_Kind(t *testing.T) {

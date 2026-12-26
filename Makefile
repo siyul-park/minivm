@@ -7,11 +7,12 @@
 LIGHTHOUSE_VERSION := $(shell cat .lighthouse-version)
 RUFF_VERSION := 0.17.3
 LYCHEE_VERSION := 0.24.2
+GOLANGCI_LINT_VERSION := 2.16.0
 TARGETS := x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin
-LIGHTHOUSE_SHA256_x86_64-unknown-linux-gnu := c578d0060bb36958e643d77bd2b31c64cf3ef39881f72c494d6aae032dd082d7
-LIGHTHOUSE_SHA256_aarch64-unknown-linux-gnu := f8cb49b1045ed59ffcd78646baf1d5025f080ae15cac6a6aeabe63454851a074
-LIGHTHOUSE_SHA256_aarch64-apple-darwin := cd344317dc565c5d7deb61df382c26f7dfe0108399dd444bca66f1e1f0881d5b
-LIGHTHOUSE_SHA256_x86_64-apple-darwin := ba9770be04d6a630897411fd6e2b879ec7b4f6c0d2bbf603cf4e848e644fab92
+LIGHTHOUSE_SHA256_x86_64-unknown-linux-gnu := d3d14cdfcbb8f95c6f95089d783dc6bc54ea4e47adf637109cd05d8a8a478998
+LIGHTHOUSE_SHA256_aarch64-unknown-linux-gnu := ac86eb7db43a9f4a282e711efeae787e2c91a2dd64103ed6753c4d15b5086f85
+LIGHTHOUSE_SHA256_aarch64-apple-darwin := f1e3e119ff3c2603de67f79807a8195b1a4b4e15021cd7840fdf6a37106f420f
+LIGHTHOUSE_SHA256_x86_64-apple-darwin := 6073d926a2879baa2b143ffb5c350d80ab009cc526bb0a99f018fa60d7550adf
 RUFF_SHA256_x86_64-unknown-linux-gnu := 2b0890f5a55900af741f133918c2656919bbf18c2ab7741b4ca8403a90e647a9
 RUFF_SHA256_aarch64-unknown-linux-gnu := 3f4639152c0e42bb5938e6c23d53d527a38f3133e000102934518f90529fa299
 RUFF_SHA256_aarch64-apple-darwin := 118f7121aa838785672bf612487f755a89108bb5f44e0f3df96c5967a72614f9
@@ -20,19 +21,24 @@ LYCHEE_SHA256_x86_64-unknown-linux-gnu := 1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98
 LYCHEE_SHA256_aarch64-unknown-linux-gnu := 91a7bd65685da41b90ccb9bc867a3d649a7818042dae04ff405e55a25bddee4c
 LYCHEE_SHA256_aarch64-apple-darwin := c9d3740ea2d891854d37116c9fba840f37b6e7c89d330e7db84ac333631c4977
 LYCHEE_SHA256_x86_64-apple-darwin := 887503a9cff667d322b8d0892b40bf49976eb9507af8483220a3706cdad55978
+GOLANGCI_LINT_SHA256_x86_64-unknown-linux-gnu := 9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758
+GOLANGCI_LINT_SHA256_aarch64-unknown-linux-gnu := 528fd13315d32c624407cbd1f8e0193cbb469c3911ff5c998fbc5a40091e1066
+GOLANGCI_LINT_SHA256_aarch64-apple-darwin := 8f3104e0d219eab74e020263cc3b7a19f5b8868bbf4778ccce2eaaa86bfe5bcf
+GOLANGCI_LINT_SHA256_x86_64-apple-darwin := 7710ab59de86192b35ec8426689c2f872a76ee4bd9bb32d1b5250a46bcdbe073
 # Where install-lighthouse and install-lint-tools put executables (<prefix>/bin).
 PREFIX ?= $(HOME)/.local
 export PATH := $(CURDIR)/node_modules/.bin:$(PREFIX)/bin:$(PATH)
 
-# fetch-release(TOOL,url,archive): sets $$target, downloads the archive into a
-# fresh $$work, and checks it against TOOL's pinned digest for $$target.
+# fetch-release(TOOL,url,archive): sets $$target and $$platform (the host as a
+# Rust triple and as GOOS-GOARCH), downloads the archive into a fresh $$work,
+# and checks it against TOOL's pinned digest for $$target.
 # The caller extracts and places the result, and $$work is removed on exit.
 define fetch-release
 case "$$(uname -s)-$$(uname -m)" in \
-	Linux-x86_64) target=x86_64-unknown-linux-gnu ;; \
-	Linux-aarch64|Linux-arm64) target=aarch64-unknown-linux-gnu ;; \
-	Darwin-arm64) target=aarch64-apple-darwin ;; \
-	Darwin-x86_64) target=x86_64-apple-darwin ;; \
+	Linux-x86_64) target=x86_64-unknown-linux-gnu platform=linux-amd64 ;; \
+	Linux-aarch64|Linux-arm64) target=aarch64-unknown-linux-gnu platform=linux-arm64 ;; \
+	Darwin-arm64) target=aarch64-apple-darwin platform=darwin-arm64 ;; \
+	Darwin-x86_64) target=x86_64-apple-darwin platform=darwin-amd64 ;; \
 	*) echo "$(1) has no release for $$(uname -s)-$$(uname -m)" >&2; exit 1 ;; \
 esac; \
 $(foreach t,$(TARGETS),test "$$target" != $(t) || sha=$($(1)_SHA256_$(t)); )\
@@ -91,8 +97,9 @@ install-lighthouse:
 	tar -xzf "$$work/archive.tar.gz" -C "$$home" --strip-components=1 && \
 	ln -sf "$$home/lighthouse" "$(PREFIX)/bin/lighthouse"
 
-# ruff and lychee are single executables from release archives for the host OS
-# and arch (ubuntu-24.04 marks the system Python externally managed, so no pip).
+# ruff, lychee and golangci-lint are single executables from release archives
+# for the host OS and arch (ubuntu-24.04 marks the system Python externally
+# managed, so no pip).
 # npm ci --include=dev installs the lockfile's tools even under NODE_ENV=production.
 install-lint-tools:
 	@npm ci --include=dev
@@ -104,6 +111,10 @@ install-lint-tools:
 	tar -xzf "$$work/archive.tar.gz" -C "$$work/out" && \
 	mkdir -p $(PREFIX)/bin && \
 	install "$$(find "$$work/out" -name lychee -type f | head -n 1)" $(PREFIX)/bin/lychee
+	@$(call fetch-release,GOLANGCI_LINT,https://github.com/golangci/golangci-lint/releases/download/v$(GOLANGCI_LINT_VERSION)/golangci-lint-$(GOLANGCI_LINT_VERSION)-$$platform.tar.gz) && \
+	tar -xzf "$$work/archive.tar.gz" -C "$$work/out" && \
+	mkdir -p $(PREFIX)/bin && \
+	install "$$(find "$$work/out" -name golangci-lint -type f | head -n 1)" $(PREFIX)/bin/golangci-lint
 
 # go/mod-tidy runs offline in Lighthouse's sandbox: `go mod tidy -diff` caches
 # the whole module graph of each module, the test dependencies of dependencies

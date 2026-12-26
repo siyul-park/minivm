@@ -58,7 +58,7 @@ func (f *future) Refs(dst []types.Ref) []types.Ref {
 // await serves Await for t: it takes the future's reference, resumes t at once
 // with a done future's outcome, and parks t on a pending one unless t is
 // cancelled.
-func await(s *sched, t *task, args []types.Boxed) (wake, bool) {
+func (s *sched) await(t *task, args []types.Boxed) (wake, bool) {
 	f := deref[*future](s.vm.Heap(), args[0])
 	switch {
 	case f == nil:

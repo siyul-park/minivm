@@ -35,7 +35,8 @@ func TestCache_Resumes(t *testing.T) {
 	s := jit.NewCache(2)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-	require.Equal(t, s.Resumes(), s.Resumes())
+	first := s.Resumes()
+	require.Equal(t, first, s.Resumes())
 	require.Equal(t, make([]uintptr, 2*2*jit.Rewinds), resumes(s, 2))
 }
 
@@ -44,7 +45,8 @@ func TestCache_Natives(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 
 	require.NotNil(t, s.Natives())
-	require.Equal(t, s.Natives(), s.Natives())
+	first := s.Natives()
+	require.Equal(t, first, s.Natives())
 }
 
 func TestCache_Code(t *testing.T) {

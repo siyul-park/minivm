@@ -1119,51 +1119,49 @@ func TestLower(t *testing.T) {
 			{name: "an i64 param read past the call", suspends: 1, wide: true, pads: true},
 		}
 		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				b := ssa.New("f")
-				entry := b.Block()
-				below, callee := constant(b, entry, types.BoxI32(1)), constant(b, entry, types.BoxRef(2))
-				operand := ssa.Operand{Value: below}
-				if tt.borrowed {
-					operand = ssa.Operand{Value: constant(b, entry, types.BoxRef(3))}
-				}
-				at := state(b, entry, 0, operand, ssa.Operand{Value: callee})
-				got, sum := b.Value(ssa.TypeI32), b.Value(ssa.TypeI32)
-				b.Add(entry, ssa.Operation{Op: ssa.OpCall, Args: []ssa.Value{callee}, State: at, Results: []ssa.Value{got}})
-				b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{below, got}, Results: []ssa.Value{sum}})
-				fn := function(0, 0, instr.MustNew(instr.CALL))
-				if tt.wide {
-					fn.Typ = &types.FunctionType{Params: []types.Type{types.TypeI64()}, Returns: fn.Typ.Returns}
-					b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Results: []ssa.Value{b.Value(ssa.TypeI64)}})
-				}
-				b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum}})
+			b := ssa.New("f")
+			entry := b.Block()
+			below, callee := constant(b, entry, types.BoxI32(1)), constant(b, entry, types.BoxRef(2))
+			operand := ssa.Operand{Value: below}
+			if tt.borrowed {
+				operand = ssa.Operand{Value: constant(b, entry, types.BoxRef(3))}
+			}
+			at := state(b, entry, 0, operand, ssa.Operand{Value: callee})
+			got, sum := b.Value(ssa.TypeI32), b.Value(ssa.TypeI32)
+			b.Add(entry, ssa.Operation{Op: ssa.OpCall, Args: []ssa.Value{callee}, State: at, Results: []ssa.Value{got}})
+			b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{below, got}, Results: []ssa.Value{sum}})
+			fn := function(0, 0, instr.MustNew(instr.CALL))
+			if tt.wide {
+				fn.Typ = &types.FunctionType{Params: []types.Type{types.TypeI64()}, Returns: fn.Typ.Returns}
+				b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Results: []ssa.Value{b.Value(ssa.TypeI64)}})
+			}
+			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum}})
 
-				call := instr.MustNew(instr.CALL)
-				m := new(machine)
-				objects := transform.Objects{2: {Function: function(0, 0), Suspends: tt.suspends}}
-				assembly, err := compile.Lower(pass.NewAnalysisManager(), b.Build(), compile.Unit{Function: fn, Module: transform.Module{Objects: objects}, Address: 1, OSR: tt.osr, Tier: jit.Baseline}, m)
-				require.NoError(t, err)
-				require.Len(t, m.sites, 1)
-				if !tt.pads {
-					require.Nil(t, m.sites[0].Point)
-					require.Empty(t, m.pads)
-					require.Empty(t, assembly.Entries)
-					return
-				}
-				require.NotNil(t, m.sites[0].Point)
-				point := *m.sites[0].Point
-				require.Equal(t, call.Width(), point.IP)
-				require.Equal(t, len(fn.Slots())+1, point.Base)
-				require.Equal(t, []ssa.Operand{{Value: below}}, point.Stack)
-				require.Equal(t, m.sites[0].Return, point.Return)
-				require.Len(t, m.pads, 1)
-				require.Equal(t, point.Pad, m.pads[0].Pad)
-				if tt.wide {
-					require.Empty(t, assembly.Entries)
-					return
-				}
-				require.Equal(t, []jit.Entry{{IP: call.Width(), Offset: assembly.Entries[0].Offset}}, assembly.Entries)
-			})
+			call := instr.MustNew(instr.CALL)
+			m := new(machine)
+			objects := transform.Objects{2: {Function: function(0, 0), Suspends: tt.suspends}}
+			assembly, err := compile.Lower(pass.NewAnalysisManager(), b.Build(), compile.Unit{Function: fn, Module: transform.Module{Objects: objects}, Address: 1, OSR: tt.osr, Tier: jit.Baseline}, m)
+			require.NoError(t, err, tt.name)
+			require.Len(t, m.sites, 1, tt.name)
+			if !tt.pads {
+				require.Nil(t, m.sites[0].Point, tt.name)
+				require.Empty(t, m.pads, tt.name)
+				require.Empty(t, assembly.Entries, tt.name)
+				continue
+			}
+			require.NotNil(t, m.sites[0].Point, tt.name)
+			point := *m.sites[0].Point
+			require.Equal(t, call.Width(), point.IP, tt.name)
+			require.Equal(t, len(fn.Slots())+1, point.Base, tt.name)
+			require.Equal(t, []ssa.Operand{{Value: below}}, point.Stack, tt.name)
+			require.Equal(t, m.sites[0].Return, point.Return, tt.name)
+			require.Len(t, m.pads, 1, tt.name)
+			require.Equal(t, point.Pad, m.pads[0].Pad, tt.name)
+			if tt.wide {
+				require.Empty(t, assembly.Entries, tt.name)
+				continue
+			}
+			require.Equal(t, []jit.Entry{{IP: call.Width(), Offset: assembly.Entries[0].Offset}}, assembly.Entries, tt.name)
 		}
 	})
 
@@ -1181,46 +1179,44 @@ func TestLower(t *testing.T) {
 			{name: "a handle the state borrows", suspends: 1},
 		}
 		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				b := ssa.New("f")
-				entry := b.Block()
-				handle := b.Value(ssa.TypeRef)
-				b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Results: []ssa.Value{handle}})
-				at := state(b, entry, 0, ssa.Operand{Value: handle, Owned: tt.owned})
-				got := b.Value(ssa.TypeI32)
-				b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormResume, Function: 2}, Args: []ssa.Value{handle}, State: at, Results: []ssa.Value{got}})
-				b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
+			b := ssa.New("f")
+			entry := b.Block()
+			handle := b.Value(ssa.TypeRef)
+			b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Results: []ssa.Value{handle}})
+			at := state(b, entry, 0, ssa.Operand{Value: handle, Owned: tt.owned})
+			got := b.Value(ssa.TypeI32)
+			b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormResume, Function: 2}, Args: []ssa.Value{handle}, State: at, Results: []ssa.Value{got}})
+			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
 
-				ib := instr.NewBuilder()
-				taken := ib.Label()
-				ib.Resume([]uint64{1}, taken)
-				ib.Bind(taken)
-				code, err := ib.Assemble()
-				require.NoError(t, err)
-				resume := instr.Instruction(instr.Marshal(code))
-				m := new(machine)
-				caller := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
-				// The handle is suspended: it passes nothing the body's param
-				// takes.
-				objects := transform.Objects{2: {Function: function(1, 0), Suspends: tt.suspends}}
-				assembly, err := compile.Lower(pass.NewAnalysisManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: objects, Tags: []*types.Tag{yield, other}}, Address: 1, Tier: jit.Baseline}, m)
-				require.NoError(t, err)
-				require.Len(t, m.sites, 1)
-				site := m.sites[0]
-				require.Empty(t, site.Arguments, "a suspended body takes no param by its convention")
-				require.Equal(t, uint64(0b10), site.Takes, "the prompt takes the tags of its clauses")
-				if !tt.pads {
-					require.Nil(t, site.Point)
-					require.Empty(t, assembly.Entries)
-					return
-				}
-				require.NotNil(t, site.Point)
-				require.NotNil(t, site.Point.Start, "the point pops and pushes back the call's prompt")
-				require.Equal(t, 2, site.Point.Start.Callee)
-				require.Equal(t, handle, site.Point.Start.Target)
-				require.True(t, site.Point.Owned, "the body root frame owns its function's reference")
-				require.Equal(t, []jit.Entry{{IP: resume.Width(), Offset: assembly.Entries[0].Offset, Callee: 2}}, assembly.Entries)
-			})
+			ib := instr.NewBuilder()
+			taken := ib.Label()
+			ib.Resume([]uint64{1}, taken)
+			ib.Bind(taken)
+			code, err := ib.Assemble()
+			require.NoError(t, err, tt.name)
+			resume := instr.Instruction(instr.Marshal(code))
+			m := new(machine)
+			caller := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
+			// The handle is suspended: it passes nothing the body's param
+			// takes.
+			objects := transform.Objects{2: {Function: function(1, 0), Suspends: tt.suspends}}
+			assembly, err := compile.Lower(pass.NewAnalysisManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: objects, Tags: []*types.Tag{yield, other}}, Address: 1, Tier: jit.Baseline}, m)
+			require.NoError(t, err, tt.name)
+			require.Len(t, m.sites, 1, tt.name)
+			site := m.sites[0]
+			require.Empty(t, site.Arguments, "%s: a suspended body takes no param by its convention", tt.name)
+			require.Equal(t, uint64(0b10), site.Takes, "%s: the prompt takes the tags of its clauses", tt.name)
+			if !tt.pads {
+				require.Nil(t, site.Point, tt.name)
+				require.Empty(t, assembly.Entries, tt.name)
+				continue
+			}
+			require.NotNil(t, site.Point, tt.name)
+			require.NotNil(t, site.Point.Start, "%s: the point pops and pushes back the call's prompt", tt.name)
+			require.Equal(t, 2, site.Point.Start.Callee, tt.name)
+			require.Equal(t, handle, site.Point.Start.Target, tt.name)
+			require.True(t, site.Point.Owned, "%s: the body root frame owns its function's reference", tt.name)
+			require.Equal(t, []jit.Entry{{IP: resume.Width(), Offset: assembly.Entries[0].Offset, Callee: 2}}, assembly.Entries, tt.name)
 		}
 	})
 
@@ -1235,27 +1231,25 @@ func TestLower(t *testing.T) {
 			{name: "a register the machine holds across the point", held: true},
 		}
 		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				b := ssa.New("f")
-				entry := b.Block()
-				one, param := constant(b, entry, types.BoxI32(1)), constant(b, entry, types.BoxI32(2))
-				read := one
-				if tt.hidden {
-					read = b.Value(ssa.TypeI32)
-					b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{one, param}, Results: []ssa.Value{read}})
-				}
-				at := state(b, entry, 0, ssa.Operand{Value: param})
-				resumed, sum := b.Value(ssa.TypeI32), b.Value(ssa.TypeI32)
-				b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormSuspend}, Args: []ssa.Value{param}, State: at, Results: []ssa.Value{resumed}})
-				b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{read, resumed}, Results: []ssa.Value{sum}})
-				b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum}})
+			b := ssa.New("f")
+			entry := b.Block()
+			one, param := constant(b, entry, types.BoxI32(1)), constant(b, entry, types.BoxI32(2))
+			read := one
+			if tt.hidden {
+				read = b.Value(ssa.TypeI32)
+				b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{one, param}, Results: []ssa.Value{read}})
+			}
+			at := state(b, entry, 0, ssa.Operand{Value: param})
+			resumed, sum := b.Value(ssa.TypeI32), b.Value(ssa.TypeI32)
+			b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormSuspend}, Args: []ssa.Value{param}, State: at, Results: []ssa.Value{resumed}})
+			b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{read, resumed}, Results: []ssa.Value{sum}})
+			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum}})
 
-				m := &machine{held: tt.held}
-				assembly, err := compile.Lower(pass.NewAnalysisManager(), b.Build(), compile.Unit{Function: function(0, 1, instr.MustNew(instr.SUSPEND, 0)), Module: transform.Module{Tags: []*types.Tag{yield}}, Address: 1, Tier: jit.Baseline}, m)
-				require.NoError(t, err)
-				require.Len(t, m.suspends, 1)
-				require.Empty(t, assembly.Entries)
-			})
+			m := &machine{held: tt.held}
+			assembly, err := compile.Lower(pass.NewAnalysisManager(), b.Build(), compile.Unit{Function: function(0, 1, instr.MustNew(instr.SUSPEND, 0)), Module: transform.Module{Tags: []*types.Tag{yield}}, Address: 1, Tier: jit.Baseline}, m)
+			require.NoError(t, err, tt.name)
+			require.Len(t, m.suspends, 1, tt.name)
+			require.Empty(t, assembly.Entries, tt.name)
 		}
 	})
 
@@ -1271,17 +1265,15 @@ func TestLower(t *testing.T) {
 			{name: "a frame of another function", tag: narrow, address: 2},
 		}
 		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				b := ssa.New("f")
-				entry := b.Block()
-				param := constant(b, entry, types.BoxI32(2))
-				at := state(b, entry, 0, ssa.Operand{Value: param})
-				b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormSuspend}, Args: []ssa.Value{param}, State: at})
-				b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
+			b := ssa.New("f")
+			entry := b.Block()
+			param := constant(b, entry, types.BoxI32(2))
+			at := state(b, entry, 0, ssa.Operand{Value: param})
+			b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormSuspend}, Args: []ssa.Value{param}, State: at})
+			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 
-				_, err := compile.Lower(pass.NewAnalysisManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.SUSPEND, 0)), Module: transform.Module{Tags: []*types.Tag{tt.tag}}, Address: tt.address, Tier: jit.Baseline}, new(machine))
-				require.ErrorIs(t, err, compile.ErrUnsupported)
-			})
+			_, err := compile.Lower(pass.NewAnalysisManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.SUSPEND, 0)), Module: transform.Module{Tags: []*types.Tag{tt.tag}}, Address: tt.address, Tier: jit.Baseline}, new(machine))
+			require.ErrorIs(t, err, compile.ErrUnsupported, tt.name)
 		}
 	})
 

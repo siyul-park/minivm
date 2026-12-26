@@ -74,9 +74,6 @@ type clause struct {
 	site    int
 }
 
-// family is the kind of container a walker reads and the value it delivers.
-type family uint8
-
 // cursor is the position of a built-in walker over the container at addr. Its
 // next is the only step: the walker's Fn and the in-place step of resume both
 // run it, so the cursor, not Fn, is the walker's state. host marks a walker
@@ -92,6 +89,9 @@ type cursor struct {
 	m      types.MapIterator
 	s      types.StringIterator
 }
+
+// family is the kind of container a walker reads and the value it delivers.
+type family uint8
 
 const (
 	fresh state = iota

@@ -1,0 +1,99 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/siyul-park/lighthouse/main/schema/rule.schema.json
+apiVersion: lighthouse/v1alpha1
+kind: Rule
+metadata:
+  name: local/golangci-lint
+  uid: a4fa36ee-9f15-4fc5-8835-1f2ea8f0ee4f
+spec:
+  title: Go code passes the configured golangci-lint linters
+  context: >-
+    .golangci.yml owns which standard linters judge the Go code and how; this
+    rule makes their findings part of every check, so a rule that a
+    maintained linter already decides is configured there instead of written
+    again as a rule. The configuration's own comments say why each linter
+    and setting is there.
+  scope:
+    subject: project
+    tests: include
+    examples: exclude
+  requirement: Go code MUST pass every linter .golangci.yml enables.
+  severity: error
+  languages:
+    go: {}
+  check:
+    type: command
+    command:
+      - golangci-lint
+      - run
+      - "--output.sarif.path=stdout"
+      - "--show-stats=false"
+      - "./..."
+    output: sarif
+    sarif:
+      columns: bytes
+  provenance:
+    wasDerivedFrom:
+      - >-
+        golangci-lint v2: https://golangci-lint.run (SARIF output verified in
+        Lighthouse docs/wrapping-linters.md)
+  examples:
+    - name: a configured linter reports
+      language: go
+      kind: invalid
+      files:
+        - path: go.mod
+          body: |
+            module sample
+
+            go 1.23
+        - path: ".golangci.yml"
+          body: |
+            version: "2"
+            linters:
+              default: none
+              enable:
+                - forbidigo
+              settings:
+                forbidigo:
+                  analyze-types: true
+                  forbid:
+                    - pattern: ^time\.Sleep$
+        - path: sample.go
+          body: |
+            package sample
+
+            import "time"
+
+            // Wait waits a millisecond.
+            func Wait() { time.Sleep(time.Millisecond) }
+      expect:
+        - path: sample.go
+          line: 6
+    - name: every configured linter passes
+      language: go
+      kind: valid
+      files:
+        - path: go.mod
+          body: |
+            module sample
+
+            go 1.23
+        - path: ".golangci.yml"
+          body: |
+            version: "2"
+            linters:
+              default: none
+              enable:
+                - forbidigo
+              settings:
+                forbidigo:
+                  analyze-types: true
+                  forbid:
+                    - pattern: ^time\.Sleep$
+        - path: sample.go
+          body: |
+            package sample
+
+            // Get returns one.
+            func Get() int { return 1 }
+      canonical: true

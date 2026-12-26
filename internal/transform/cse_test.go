@@ -53,27 +53,25 @@ func TestCSEPass_Run(t *testing.T) {
 			{ssa.OpIntSub, 0, ssa.TypeI32, 2},
 			{ssa.OpIntCmp, ssa.CondSLT, ssa.TypeI64, 2},
 		} {
-			t.Run(c.op.String()+" "+c.cond.String(), func(t *testing.T) {
-				b := ssa.New("f")
-				entry := b.Block()
-				x, y := b.Param(entry, c.typ), b.Param(entry, c.typ)
-				rt := c.typ
-				if c.op == ssa.OpIntCmp {
-					rt = ssa.TypeI1
-				}
-				first, second := b.Value(rt), b.Value(rt)
-				b.Add(entry, ssa.Operation{Op: c.op, Cond: c.cond, Args: []ssa.Value{x, y}, State: deoptState(b, entry), Results: []ssa.Value{first}})
-				b.Add(entry, ssa.Operation{Op: c.op, Cond: c.cond, Args: []ssa.Value{y, x}, State: deoptState(b, entry), Results: []ssa.Value{second}})
-				b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{first, second}})
-				fn := b.Build()
-				require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+			b := ssa.New("f")
+			entry := b.Block()
+			x, y := b.Param(entry, c.typ), b.Param(entry, c.typ)
+			rt := c.typ
+			if c.op == ssa.OpIntCmp {
+				rt = ssa.TypeI1
+			}
+			first, second := b.Value(rt), b.Value(rt)
+			b.Add(entry, ssa.Operation{Op: c.op, Cond: c.cond, Args: []ssa.Value{x, y}, State: deoptState(b, entry), Results: []ssa.Value{first}})
+			b.Add(entry, ssa.Operation{Op: c.op, Cond: c.cond, Args: []ssa.Value{y, x}, State: deoptState(b, entry), Results: []ssa.Value{second}})
+			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{first, second}})
+			fn := b.Build()
+			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), c.op.String()+" "+c.cond.String())
 
-				_, err := transform.NewCSEPass().Run(pass.NewAnalysisManager(), fn)
+			_, err := transform.NewCSEPass().Run(pass.NewAnalysisManager(), fn)
 
-				require.NoError(t, err)
-				require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
-				require.Equal(t, c.want, strings.Count(ssa.Format(fn), c.op.String()))
-			})
+			require.NoError(t, err, c.op.String()+" "+c.cond.String())
+			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), c.op.String()+" "+c.cond.String())
+			require.Equal(t, c.want, strings.Count(ssa.Format(fn), c.op.String()), c.op.String()+" "+c.cond.String())
 		}
 	})
 

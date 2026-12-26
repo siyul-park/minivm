@@ -84,7 +84,7 @@ func (ch *channel) Refs(dst []types.Ref) []types.Ref {
 
 // send serves Send for t: it takes the channel's reference and the value, and
 // hands the value over without waiting when it can.
-func send(s *sched, t *task, args []types.Boxed) (wake, bool) {
+func (s *sched) send(t *task, args []types.Boxed) (wake, bool) {
 	ch := deref[*channel](s.vm.Heap(), args[0])
 	switch {
 	case ch == nil:
@@ -111,7 +111,7 @@ func send(s *sched, t *task, args []types.Boxed) (wake, bool) {
 
 // recv serves Recv for t: it takes the channel's reference and receives
 // without waiting when it can.
-func recv(s *sched, t *task, args []types.Boxed) (wake, bool) {
+func (s *sched) recv(t *task, args []types.Boxed) (wake, bool) {
 	ch := deref[*channel](s.vm.Heap(), args[0])
 	var value types.Boxed
 	switch {
