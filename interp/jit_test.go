@@ -1814,8 +1814,7 @@ func (k mapKey) emit(b *instr.Builder, mul, space uint64) {
 // mapProgram runs iterations of body over local 0, a map of typ made with
 // capacity, with local 1 the iteration, local 2 an i32 accumulator, and extra
 // locals after them. It leaves the accumulator times 1000 plus the map's length.
-func mapProgram(t *testing.T, typ *types.MapType, capacity, iterations int, constants []types.Value, extra []types.Type, body func(b *instr.Builder)) *program.Program {
-	t.Helper()
+func mapProgram(typ *types.MapType, capacity, iterations int, constants []types.Value, extra []types.Type, body func(b *instr.Builder)) *program.Program {
 	return mapProgramFrom(typ, func(b *instr.Builder) {
 		b.Emit(instr.I32_CONST, uint64(capacity)).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
 	}, iterations, constants, extra, body)

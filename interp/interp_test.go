@@ -3839,6 +3839,167 @@ var runTests = slices.Concat([]runTest{
 		program: dynamicAnyFib(),
 		values:  []types.Value{types.I64(610)},
 	},
+	{
+		name:    "maps i1 keys",
+		program: mapOps(types.TypeI1(), 0, 2, 4096),
+		values:  []types.Value{types.I32(1707032706)},
+	},
+	{
+		name:    "maps negative i8 keys",
+		program: mapOps(types.TypeI8(), 30, 61, 4096),
+		values:  []types.Value{types.I32(-1251416541)},
+	},
+	{
+		name:    "maps i32 keys",
+		program: mapOps(types.TypeI32(), 0, 61, 4096),
+		values:  []types.Value{types.I32(-1251416541)},
+	},
+	{
+		name:    "rehashes a map that churns past its capacity",
+		program: mapOps(types.TypeI32(), 0, 61, 128),
+		values:  []types.Value{types.I32(-1251416541)},
+		exits:   []string{"bridge"},
+	},
+	{
+		name:    "maps i64 keys",
+		program: mapOps(types.TypeI64(), 0, 61, 4096),
+		values:  []types.Value{types.I32(-1251416541)},
+	},
+	{
+		name:    "maps f32 keys with both zeros one key",
+		program: mapOps(types.TypeF32(), 15, 31, 4096),
+		values:  []types.Value{types.I32(-1408456567)},
+	},
+	{
+		name:    "maps f64 keys with both zeros one key",
+		program: mapOps(types.TypeF64(), 15, 31, 4096),
+		values:  []types.Value{types.I32(-1408456567)},
+	},
+	{
+		name:    "bridges a NaN f32 map key",
+		program: nanKeys(types.TypeF32(), func(b *instr.Builder) { b.Emit(instr.F32_CONST, uint64(math.Float32bits(float32(math.NaN())))) }),
+		values:  []types.Value{types.I32(3000)},
+		exits:   []string{"bridge"},
+	},
+	{
+		name:    "bridges a NaN f64 map key",
+		program: nanKeys(types.TypeF64(), func(b *instr.Builder) { b.Emit(instr.F64_CONST, math.Float64bits(math.NaN())) }),
+		values:  []types.Value{types.I32(3000)},
+		exits:   []string{"bridge"},
+	},
+	{
+		name:    "finds a string key through another ref of equal content",
+		program: stringKeys(4096),
+		values:  []types.Value{types.I32(-1204762567)},
+	},
+	{
+		name:    "rehashes string keys and releases the refs it drops",
+		program: stringKeys(128),
+		values:  []types.Value{types.I32(-1204762567)},
+		exits:   []string{"bridge"},
+	},
+	{
+		name:    "matches literal string keys with keys built at run time",
+		program: builtKeys(types.TypeString()),
+		values:  []types.Value{types.I32(2065327045)},
+		exits:   []string{"bridge"},
+	},
+	{
+		name:    "matches literal and built strings as any keys",
+		program: builtKeys(types.TypeAny()),
+		values:  []types.Value{types.I32(2065327045)},
+		exits:   []string{"bridge"},
+	},
+	{
+		name:    "maps any keys of every kind",
+		program: anyKeys(4096),
+		values:  []types.Value{types.I32(-1118419557)},
+	},
+	{
+		name:    "rehashes any keys and releases the refs it drops",
+		program: anyKeys(128),
+		values:  []types.Value{types.I32(-1118419557)},
+		exits:   []string{"bridge"},
+	},
+	{
+		name:    "reads a scalar any element under a wide i64 key",
+		program: wideKeyedAny(),
+		values:  []types.Value{types.I32(300001)},
+	},
+	{
+		name:    "lists i32 map keys in insertion order",
+		program: keyOrder(types.TypeI32()),
+		values:  []types.Value{types.TypedArray[int32]{1, 2, 3}},
+		exits:   []string{"bridge", "call"},
+	},
+	{
+		name:    "lists i8 map keys in insertion order",
+		program: keyOrder(types.TypeI8()),
+		values:  []types.Value{types.TypedArray[int8]{1, 2, 3}},
+		exits:   []string{"bridge", "call"},
+	},
+	{
+		name:    "keeps f32 map elements",
+		program: mapElements(types.TypeF32(), func(b *instr.Builder) { b.Emit(instr.I32_TO_F32_S) }, func(b *instr.Builder) { b.Emit(instr.F32_TO_I32_S) }),
+		values:  []types.Value{types.I32(-1251416541)},
+	},
+	{
+		name:    "keeps f64 map elements",
+		program: mapElements(types.TypeF64(), func(b *instr.Builder) { b.Emit(instr.I32_TO_F64_S) }, func(b *instr.Builder) { b.Emit(instr.F64_TO_I32_S) }),
+		values:  []types.Value{types.I32(-1251416541)},
+	},
+	{
+		name:    "keeps wide i64 map elements",
+		program: mapElements(types.TypeI64(), func(b *instr.Builder) { b.Emit(instr.I32_TO_I64_S).Emit(instr.I64_CONST, 1<<50+5).Emit(instr.I64_MUL) }, func(b *instr.Builder) { b.Emit(instr.I64_CONST, 1<<50+5).Emit(instr.I64_DIV_S).Emit(instr.I64_TO_I32) }),
+		values:  []types.Value{types.I32(-1251416541)},
+		exits:   []string{"bridge"},
+	},
+	{
+		name:    "counts the refs of string map elements",
+		program: mapRefs(types.TypeString(), 4096),
+		values:  []types.Value{types.I32(2466051)},
+	},
+	{
+		name:    "counts the refs of any map elements",
+		program: mapRefs(types.TypeAny(), 4096),
+		values:  []types.Value{types.I32(2466051)},
+	},
+	{
+		name:    "counts the refs a rehash moves",
+		program: mapRefs(types.TypeString(), 128),
+		values:  []types.Value{types.I32(2466051)},
+		exits:   []string{"bridge"},
+	},
+	{
+		name:    "deopts a map with another element kind than declared",
+		program: otherMap(types.TypeI32(), types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeF64()), 0)),
+		values:  []types.Value{types.I32(-1251416541)},
+		exits:   []string{"deopt"},
+	},
+	{
+		name:    "deopts a map with another key kind than declared",
+		program: otherMap(types.TypeI32(), types.NewMap(nil, types.NewMapType(types.TypeI8(), types.TypeI32()), 0)),
+		values:  []types.Value{types.I32(-1251416541)},
+		exits:   []string{"deopt"},
+	},
+	{
+		name:    "deopts a map with a wider key kind than declared",
+		program: otherMap(types.TypeI8(), types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeI32()), 0)),
+		values:  []types.Value{types.I32(-1251416541)},
+		exits:   []string{"deopt"},
+	},
+	{
+		name:    "deopts a set through a local that declares another element kind",
+		program: splitMap(),
+		values:  []types.Value{types.I32(7)},
+		exits:   []string{"deopt"},
+	},
+	{
+		name:    "walks a map that native code sets and deletes in",
+		program: walkedMap(),
+		values:  []types.Value{types.I32(5370)},
+		exits:   []string{"bridge"},
+	},
 }, boxedAddRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
@@ -6142,6 +6303,343 @@ func dynamicAnyFib() *program.Program {
 		[]instr.Instruction{instr.MustNew(instr.I64_CONST, 15), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 		program.WithConstants(fib.MustBuild(), f.MustBuild()),
 		program.WithTypes(types.TypeI64()))
+}
+
+// mapOps sets, deletes, gets and looks up i32 elements under space keys of key's
+// kind, in a map built for capacity entries.
+func mapOps(key types.Type, shift, space uint64, capacity int) *program.Program {
+	return mapProgram(types.NewMapType(key, types.TypeI32()), capacity, 3000, nil, nil, mapBody(mapKey{key, shift}, space, identity, identity))
+}
+
+// mapElements is mapOps over i32 keys with elements of elem, which in and out
+// convert from and to i32.
+func mapElements(elem types.Type, in, out func(b *instr.Builder)) *program.Program {
+	return mapProgram(types.NewMapType(types.TypeI32(), elem), 4096, 3000, nil, nil, mapBody(mapKey{types.TypeI32(), 0}, 61, in, out))
+}
+
+// nanKeys sets, deletes and gets a NaN key of a float map.
+func nanKeys(key types.Type, nan func(b *instr.Builder)) *program.Program {
+	return mapProgram(types.NewMapType(key, types.TypeI32()), 4096, 3000, nil, nil, func(b *instr.Builder) {
+		b.Emit(instr.LOCAL_GET, 0)
+		nan(b)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_SET)
+		b.Emit(instr.LOCAL_GET, 0)
+		nan(b)
+		b.Emit(instr.MAP_DELETE)
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0)
+		nan(b)
+		b.Emit(instr.MAP_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+	})
+}
+
+// stringKeys maps strings of 1 to 20 bytes, each key having two refs of equal
+// content: a literal and one string.concat built from two halves.
+func stringKeys(capacity int) *program.Program {
+	const space = 31
+	strs := types.NewArrayType(types.TypeString())
+	var constants []types.Value
+	for i := range space {
+		text := strings.Repeat("k", i%20) + strconv.Itoa(i)
+		constants = append(constants, types.String(text), types.String(text[:len(text)/2]), types.String(text[len(text)/2:]))
+	}
+	key := func(array uint64, mul uint64) func(b *instr.Builder) {
+		return func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, array).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, mul).Emit(instr.I32_MUL).Emit(instr.I32_CONST, space).Emit(instr.I32_REM_S).Emit(instr.ARRAY_GET)
+		}
+	}
+	typ := types.NewMapType(types.TypeString(), types.TypeI32())
+	prog := mapProgramFrom(typ, func(b *instr.Builder) {
+		b.Emit(instr.I32_CONST, uint64(capacity)).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+		for i := range space {
+			b.Emit(instr.CONST_GET, uint64(3*i))
+		}
+		b.Emit(instr.I32_CONST, space).Emit(instr.ARRAY_NEW, 1).Emit(instr.LOCAL_SET, 3)
+		for i := range space {
+			b.Emit(instr.CONST_GET, uint64(3*i+1)).Emit(instr.CONST_GET, uint64(3*i+2)).Emit(instr.STRING_CONCAT)
+		}
+		b.Emit(instr.I32_CONST, space).Emit(instr.ARRAY_NEW, 1).Emit(instr.LOCAL_SET, 4)
+	}, 3000, constants, []types.Type{strs, strs}, func(b *instr.Builder) {
+		skip, hit, next := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.LOCAL_GET, 0)
+		key(3, 37)(b)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_SET)
+
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.I32_REM_S).BrIf(skip)
+		b.Emit(instr.LOCAL_GET, 0)
+		key(4, 5)(b)
+		b.Emit(instr.MAP_DELETE)
+		b.Bind(skip)
+
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0)
+		key(4, 11)(b)
+		b.Emit(instr.MAP_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+
+		b.Emit(instr.LOCAL_GET, 0)
+		key(3, 13)(b)
+		b.Emit(instr.MAP_LOOKUP).BrIf(hit)
+		b.Emit(instr.DROP).Br(next)
+		b.Bind(hit)
+		b.Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+		b.Bind(next)
+	}, strs)
+	return prog
+}
+
+// builtKeys stores literal string keys and probes them with keys built at run
+// time, and the reverse, in a map with keys of key.
+func builtKeys(key types.Type) *program.Program {
+	lengths := []int{1, 3, 8, 17, 20}
+	var constants []types.Value
+	for i, n := range lengths {
+		text := strings.Repeat("k", n-1) + strconv.Itoa(i)[:1]
+		constants = append(constants, types.String(text), types.String(text[:len(text)/2]), types.String(text[len(text)/2:]))
+	}
+	body := func(b *instr.Builder) {
+		built := func(j int) {
+			b.Emit(instr.CONST_GET, uint64(3*j+1)).Emit(instr.CONST_GET, uint64(3*j+2)).Emit(instr.STRING_CONCAT)
+		}
+		for j := range lengths {
+			skip, hit, next := b.Label(), b.Label(), b.Label()
+			// A literal key stored is probed through the built key.
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, uint64(3*j)).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_SET)
+			b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0)
+			built(j)
+			b.Emit(instr.MAP_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+			// A built key stored is probed through the literal.
+			b.Emit(instr.LOCAL_GET, 0)
+			built(j)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_ADD).Emit(instr.MAP_SET)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, uint64(3*j)).Emit(instr.MAP_LOOKUP).BrIf(hit)
+			b.Emit(instr.DROP).Br(next)
+			b.Bind(hit)
+			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+			b.Bind(next)
+			// Every third iteration leaves the literal deleted.
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.I32_REM_S).BrIf(skip)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, uint64(3*j)).Emit(instr.MAP_DELETE)
+			b.Bind(skip)
+		}
+	}
+	return mapProgram(types.NewMapType(key, types.TypeI32()), 4096, 3000, constants, nil, body)
+}
+
+// anyKeys maps keys of every kind through any: strings held by two refs,
+// integers also set through an i32 operand, both zeros, a float and two structs.
+func anyKeys(capacity int) *program.Program {
+	const space = 20
+	const count = 2*space + 3
+	anys := types.NewArrayType(types.TypeAny())
+	shape := types.NewStructType(types.NewStructField(types.TypeI32()))
+	var constants []types.Value
+	for i := range space {
+		text := strings.Repeat("k", i%12) + strconv.Itoa(i)
+		constants = append(constants, types.String(text), types.String(text[:len(text)/2]), types.String(text[len(text)/2:]))
+	}
+	key := func(array uint64, mul uint64) func(b *instr.Builder) {
+		return func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, array).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, mul).Emit(instr.I32_MUL).Emit(instr.I32_CONST, count).Emit(instr.I32_REM_S).Emit(instr.ARRAY_GET)
+		}
+	}
+	typ := types.NewMapType(types.TypeAny(), types.TypeI32())
+	prog := mapProgramFrom(typ, func(b *instr.Builder) {
+		b.Emit(instr.I32_CONST, uint64(capacity)).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+		for i := range space {
+			b.Emit(instr.CONST_GET, uint64(3*i))
+		}
+		for i := range space {
+			b.Emit(instr.I32_CONST, uint64(i))
+		}
+		b.Emit(instr.F64_CONST, 1<<63).Emit(instr.F64_CONST, math.Float64bits(1.5)).Emit(instr.STRUCT_NEW_DEFAULT, 2)
+		b.Emit(instr.I32_CONST, count).Emit(instr.ARRAY_NEW, 1).Emit(instr.LOCAL_SET, 3)
+		for i := range space {
+			b.Emit(instr.CONST_GET, uint64(3*i+1)).Emit(instr.CONST_GET, uint64(3*i+2)).Emit(instr.STRING_CONCAT)
+		}
+		for i := range space {
+			b.Emit(instr.I32_CONST, uint64(i))
+		}
+		b.Emit(instr.F64_CONST, 0).Emit(instr.F64_CONST, math.Float64bits(1.5)).Emit(instr.STRUCT_NEW_DEFAULT, 2)
+		b.Emit(instr.I32_CONST, count).Emit(instr.ARRAY_NEW, 1).Emit(instr.LOCAL_SET, 4)
+	}, 3000, constants, []types.Type{anys, anys}, func(b *instr.Builder) {
+		skip, hit, next := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.LOCAL_GET, 0)
+		key(3, 37)(b)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_SET)
+
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 5).Emit(instr.I32_REM_S).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_SET)
+
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.I32_REM_S).BrIf(skip)
+		b.Emit(instr.LOCAL_GET, 0)
+		key(4, 5)(b)
+		b.Emit(instr.MAP_DELETE)
+		b.Bind(skip)
+
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0)
+		key(4, 11)(b)
+		b.Emit(instr.MAP_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+
+		b.Emit(instr.LOCAL_GET, 0)
+		key(3, 13)(b)
+		b.Emit(instr.MAP_LOOKUP).BrIf(hit)
+		b.Emit(instr.DROP).Br(next)
+		b.Bind(hit)
+		b.Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+		b.Bind(next)
+	}, anys, shape)
+	return prog
+}
+
+// wideKeyedAny reads a scalar any element under a wide i64 key.
+func wideKeyedAny() *program.Program {
+	typ := types.NewMapType(types.TypeI64(), types.TypeAny())
+	prog := mapProgramFrom(typ, func(b *instr.Builder) {
+		b.Emit(instr.I32_CONST, 8).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 1<<60).Emit(instr.I64_CONST, 5).Emit(instr.MAP_SET)
+	}, 300, nil, []types.Type{types.TypeAny()}, func(b *instr.Builder) {
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 1<<60).Emit(instr.MAP_GET).Emit(instr.LOCAL_SET, 3)
+		b.Emit(instr.LOCAL_GET, 3).Emit(instr.REF_TEST, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+	}, types.TypeI64())
+	return prog
+}
+
+// keyOrder rebuilds a map with deletes and overwrites in one function and
+// leaves its keys.
+func keyOrder(key types.Type) *program.Program {
+	mapType := types.NewMapType(key, types.TypeI32())
+	fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{mapType}, Returns: []types.Type{mapType}})
+	fn.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_CLEAR)
+	for _, k := range []uint64{3, 1, 2} {
+		fn.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, k).Emit(instr.I32_CONST, k).Emit(instr.MAP_SET)
+	}
+	fn.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.MAP_DELETE)
+	fn.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.I32_CONST, 30).Emit(instr.MAP_SET)
+	fn.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 10).Emit(instr.MAP_SET)
+	fn.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+
+	b := program.NewBuilder()
+	b.Locals(mapType, types.TypeI32())
+	call := b.Const(fn.MustBuild())
+	keys := b.Const(keysOf(mapType))
+	b.Type(mapType)
+	b.Type(types.NewArrayType(key))
+	b.Tag(keysTag)
+	loop, done := b.Label(), b.Label()
+	b.Emit(instr.I32_CONST, 0).Emit(instr.MAP_NEW_DEFAULT, uint64(b.Type(mapType))).Emit(instr.LOCAL_SET, 0)
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 300).Emit(instr.I32_GE_S).BrIf(done)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, uint64(call)).Emit(instr.CALL).Emit(instr.DROP)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+	b.Bind(done)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, uint64(call)).Emit(instr.CALL).Emit(instr.CONST_GET, uint64(keys)).Emit(instr.CALL)
+	prog := b.MustBuild()
+	return prog
+}
+
+// mapRefs stores, replaces, deletes and reads ref elements of elem.
+func mapRefs(elem types.Type, capacity int) *program.Program {
+	typ := types.NewMapType(types.TypeI32(), elem)
+	key := mapKey{types.TypeI32(), 0}
+	prog := mapProgram(typ, capacity, 3000, []types.Value{types.String("a"), types.String("bb")}, []types.Type{elem}, func(b *instr.Builder) {
+		skip, hit, next := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.LOCAL_GET, 0)
+		key.emit(b, 37, 61)
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_REM_S).Emit(instr.SELECT)
+		b.Emit(instr.MAP_SET)
+
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.I32_REM_S).BrIf(skip)
+		b.Emit(instr.LOCAL_GET, 0)
+		key.emit(b, 5, 61)
+		b.Emit(instr.MAP_DELETE)
+		b.Bind(skip)
+
+		b.Emit(instr.LOCAL_GET, 0)
+		key.emit(b, 11, 61)
+		b.Emit(instr.MAP_GET).Emit(instr.LOCAL_SET, 3)
+
+		b.Emit(instr.LOCAL_GET, 0)
+		key.emit(b, 13, 61)
+		b.Emit(instr.MAP_LOOKUP).BrIf(hit)
+		b.Emit(instr.DROP).Br(next)
+		b.Bind(hit)
+		b.Emit(instr.LOCAL_SET, 3).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+		b.Bind(next)
+	})
+	return prog
+}
+
+// otherMap runs map operations declared for key on a constant of another map
+// type.
+func otherMap(key types.Type, actual types.Value) *program.Program {
+	return mapProgramFrom(types.NewMapType(key, types.TypeI32()), func(b *instr.Builder) {
+		b.Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_SET, 0)
+	}, 3000, []types.Value{actual}, nil, mapBody(mapKey{key, 0}, 61, identity, identity))
+}
+
+// splitMap holds one map[i32]string in two locals, the second declared
+// map[i32]i32, and sets through both.
+func splitMap() *program.Program {
+	strMap := types.NewMapType(types.TypeI32(), types.TypeString())
+	intMap := types.NewMapType(types.TypeI32(), types.TypeI32())
+	b := instr.NewBuilder()
+	loop, done := b.Label(), b.Label()
+	b.Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_SET, 0)
+	b.Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_SET, 3)
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 2000).Emit(instr.I32_GE_S).BrIf(done)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 7).Emit(instr.I32_REM_S)
+	b.Emit(instr.CONST_GET, 1).Emit(instr.CONST_GET, 2).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_REM_S).Emit(instr.SELECT).Emit(instr.MAP_SET)
+	b.Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 7).Emit(instr.I32_REM_S).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_SET)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+	b.Bind(done)
+	b.Emit(instr.LOCAL_GET, 3).Emit(instr.MAP_LEN)
+	code, err := b.Assemble()
+	must(err)
+	prog := program.New(code,
+		program.WithLocals(strMap, types.TypeI32(), types.TypeI32(), intMap),
+		program.WithTypes(strMap, intMap),
+		program.WithConstants(types.NewMap(nil, strMap, 0), types.String("a"), types.String("bb")))
+	return prog
+}
+
+// walkedMap walks a map while a call deletes the key just produced and inserts
+// one above 1000, and leaves the sum of the original keys.
+func walkedMap() *program.Program {
+	typ := types.NewMapType(types.TypeI32(), types.TypeI32())
+	mutate := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{typ, types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
+	mutate.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.MAP_SET)
+	mutate.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.I32_CONST, 1).Emit(instr.MAP_SET)
+	mutate.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_DELETE)
+	mutate.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_LEN).Emit(instr.RETURN)
+
+	// The module fills a small map, walks it, and calls mutate on each key
+	// below 1000 it produces: the key just produced is deleted and a key above
+	// 1000 inserted, which the walk may or may not produce. The sum of the
+	// original keys does not depend on that.
+	b := instr.NewBuilder()
+	fill, fillDone, walk, next, walked := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+	b.Emit(instr.I32_CONST, 0).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+	b.Bind(fill)
+	b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 60).Emit(instr.I32_GE_S).BrIf(fillDone)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 3).Emit(instr.I32_MUL).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_GET, 3).Emit(instr.MAP_SET)
+	b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3).Br(fill)
+	b.Bind(fillDone)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_ITER, 0).Emit(instr.LOCAL_SET, 1)
+	b.Bind(walk)
+	b.Emit(instr.LOCAL_GET, 1).Resume([]uint64{0}, next).Br(walked)
+	b.Bind(next)
+	b.Emit(instr.LOCAL_SET, 1).Emit(instr.LOCAL_SET, 4)
+	b.Emit(instr.LOCAL_GET, 4).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(walk)
+	b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 4).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 4).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
+	b.Br(walk)
+	b.Bind(walked)
+	b.Emit(instr.LOCAL_GET, 2)
+	code, err := b.Assemble()
+	must(err)
+	return program.New(code,
+		program.WithLocals(typ, types.NewContinuationType(&types.FunctionType{}), types.TypeI32(), types.TypeI32(), types.TypeI32()),
+		program.WithTypes(typ),
+		program.WithTags(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}),
+		program.WithConstants(mutate.MustBuild()))
 }
 
 // digestScalar folds the k on the stack into an i32, as fold does, but a
@@ -14592,266 +15090,6 @@ func TestWithThreshold(t *testing.T) {
 		require.Equal(t, runs*want, after-before)
 	})
 
-	t.Run("runs map operations natively for every integer key kind", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		want, got := map[string]exceeded{}, map[string]exceeded{}
-		for _, tt := range []struct {
-			name  string
-			key   types.Type
-			shift uint64
-			space uint64
-		}{
-			{"i1", types.TypeI1(), 0, 2},
-			{"i8 with negative keys", types.TypeI8(), 30, 61},
-			{"i32", types.TypeI32(), 0, 61},
-			{"i64", types.TypeI64(), 0, 61},
-		} {
-			typ := types.NewMapType(tt.key, types.TypeI32())
-			prog := mapProgram(t, typ, 128, 3000, nil, nil, mapBody(mapKey{tt.key, tt.shift}, tt.space, identity, identity))
-			got[tt.name], want[tt.name] = over(compareNative(t, prog), rehashes(128, 3000, 61)), exceeded{}
-		}
-		require.Equal(t, want, got)
-	})
-
-	t.Run("runs map operations natively for float keys, with -0 and +0 one key", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		want, got := map[string]exceeded{}, map[string]exceeded{}
-		for _, key := range []types.Type{types.TypeF32(), types.TypeF64()} {
-			typ := types.NewMapType(key, types.TypeI32())
-			prog := mapProgram(t, typ, 128, 3000, nil, nil, mapBody(mapKey{key, 15}, 31, identity, identity))
-			got[key.String()], want[key.String()] = over(compareNative(t, prog), rehashes(128, 3000, 61)), exceeded{}
-		}
-		require.Equal(t, want, got)
-	})
-
-	t.Run("bridges a NaN float map key and serves it as threaded does", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		bridged, deopts := map[string]bool{}, map[string]float64{}
-		for _, key := range []types.Type{types.TypeF32(), types.TypeF64()} {
-			typ := types.NewMapType(key, types.TypeI32())
-			nan := func(b *instr.Builder) {
-				if key.Kind() == types.KindF32 {
-					b.Emit(instr.F32_CONST, uint64(math.Float32bits(float32(math.NaN()))))
-				} else {
-					b.Emit(instr.F64_CONST, math.Float64bits(math.NaN()))
-				}
-			}
-			prog := mapProgram(t, typ, 4096, 3000, nil, nil, func(b *instr.Builder) {
-				b.Emit(instr.LOCAL_GET, 0)
-				nan(b)
-				b.Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_SET)
-				b.Emit(instr.LOCAL_GET, 0)
-				nan(b)
-				b.Emit(instr.MAP_DELETE)
-				b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0)
-				nan(b)
-				b.Emit(instr.MAP_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
-			})
-			exits := compareNative(t, prog)
-			bridged[key.String()], deopts[key.String()] = exits["bridge"] > 0, exits["deopt"]
-		}
-		require.Equal(t, map[string]bool{"f32": true, "f64": true}, bridged)
-		require.Equal(t, map[string]float64{"f32": 0, "f64": 0}, deopts)
-	})
-
-	t.Run("runs map operations natively for string keys behind refs of equal content, as threaded does", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		// Two arrays name the same strings: one holds literals, the other
-		// strings string.concat built from two halves, so each key has two refs of
-		// equal content and every operation picks one of them. The strings differ
-		// in length from 1 to 20 bytes, which takes every path of the hash and of
-		// the content compare.
-		const space = 31
-		strs := types.NewArrayType(types.TypeString())
-		var constants []types.Value
-		want, got := map[string]exceeded{}, map[string]exceeded{}
-		for i := range space {
-			text := strings.Repeat("k", i%20) + strconv.Itoa(i)
-			constants = append(constants, types.String(text), types.String(text[:len(text)/2]), types.String(text[len(text)/2:]))
-		}
-		key := func(array uint64, mul uint64) func(b *instr.Builder) {
-			return func(b *instr.Builder) {
-				b.Emit(instr.LOCAL_GET, array).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, mul).Emit(instr.I32_MUL).Emit(instr.I32_CONST, space).Emit(instr.I32_REM_S).Emit(instr.ARRAY_GET)
-			}
-		}
-		typ := types.NewMapType(types.TypeString(), types.TypeI32())
-		for _, capacity := range []int{128, 4096} {
-			prog := mapProgramFrom(typ, func(b *instr.Builder) {
-				b.Emit(instr.I32_CONST, uint64(capacity)).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
-				for i := range space {
-					b.Emit(instr.CONST_GET, uint64(3*i))
-				}
-				b.Emit(instr.I32_CONST, space).Emit(instr.ARRAY_NEW, 1).Emit(instr.LOCAL_SET, 3)
-				for i := range space {
-					b.Emit(instr.CONST_GET, uint64(3*i+1)).Emit(instr.CONST_GET, uint64(3*i+2)).Emit(instr.STRING_CONCAT)
-				}
-				b.Emit(instr.I32_CONST, space).Emit(instr.ARRAY_NEW, 1).Emit(instr.LOCAL_SET, 4)
-			}, 3000, constants, []types.Type{strs, strs}, func(b *instr.Builder) {
-				skip, hit, next := b.Label(), b.Label(), b.Label()
-				b.Emit(instr.LOCAL_GET, 0)
-				key(3, 37)(b)
-				b.Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_SET)
-
-				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.I32_REM_S).BrIf(skip)
-				b.Emit(instr.LOCAL_GET, 0)
-				key(4, 5)(b)
-				b.Emit(instr.MAP_DELETE)
-				b.Bind(skip)
-
-				b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0)
-				key(4, 11)(b)
-				b.Emit(instr.MAP_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
-
-				b.Emit(instr.LOCAL_GET, 0)
-				key(3, 13)(b)
-				b.Emit(instr.MAP_LOOKUP).BrIf(hit)
-				b.Emit(instr.DROP).Br(next)
-				b.Bind(hit)
-				b.Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
-				b.Bind(next)
-			}, strs)
-			got[strconv.Itoa(capacity)], want[strconv.Itoa(capacity)] = over(compareNative(t, prog), rehashes(capacity, 3000, space)), exceeded{}
-		}
-		require.Equal(t, want, got)
-	})
-
-	t.Run("runs map operations natively for literal string keys against keys built at run time, as threaded does", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		// Each key is a literal and the same text string.concat built from two
-		// halves, so a literal stored is probed through the built key and the
-		// reverse, in a string map and in an any map. The lengths take every path
-		// of the hash and of the content compare.
-		lengths := []int{1, 3, 8, 17, 20}
-		var constants []types.Value
-		for i, n := range lengths {
-			text := strings.Repeat("k", n-1) + strconv.Itoa(i)[:1]
-			constants = append(constants, types.String(text), types.String(text[:len(text)/2]), types.String(text[len(text)/2:]))
-		}
-		body := func(b *instr.Builder) {
-			built := func(j int) {
-				b.Emit(instr.CONST_GET, uint64(3*j+1)).Emit(instr.CONST_GET, uint64(3*j+2)).Emit(instr.STRING_CONCAT)
-			}
-			for j := range lengths {
-				skip, hit, next := b.Label(), b.Label(), b.Label()
-				// A literal key stored is probed through the built key.
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, uint64(3*j)).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_SET)
-				b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0)
-				built(j)
-				b.Emit(instr.MAP_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
-				// A built key stored is probed through the literal.
-				b.Emit(instr.LOCAL_GET, 0)
-				built(j)
-				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_ADD).Emit(instr.MAP_SET)
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, uint64(3*j)).Emit(instr.MAP_LOOKUP).BrIf(hit)
-				b.Emit(instr.DROP).Br(next)
-				b.Bind(hit)
-				b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
-				b.Bind(next)
-				// Every third iteration leaves the literal deleted.
-				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.I32_REM_S).BrIf(skip)
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, uint64(3*j)).Emit(instr.MAP_DELETE)
-				b.Bind(skip)
-			}
-		}
-		deopts := map[string]float64{}
-		for name, key := range map[string]types.Type{"string": types.TypeString(), "any": types.TypeAny()} {
-			deopts[name] = compareNative(t, mapProgram(t, types.NewMapType(key, types.TypeI32()), 128, 3000, constants, nil, body))["deopt"]
-		}
-		require.Equal(t, map[string]float64{"string": 0, "any": 0}, deopts)
-	})
-
-	t.Run("runs map operations natively for any keys of every kind, as threaded does", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		// Two arrays of any hold the keys: strings (a literal and one string.concat
-		// built, so two refs of equal content), the integers below space, -0 and +0,
-		// 1.5, and a struct (each array its own, so another key). A set through an
-		// i32 operand lands on the same keys as the integers.
-		const space = 20
-		const count = 2*space + 3
-		anys := types.NewArrayType(types.TypeAny())
-		shape := types.NewStructType(types.NewStructField(types.TypeI32()))
-		var constants []types.Value
-		want, got := map[string]exceeded{}, map[string]exceeded{}
-		for i := range space {
-			text := strings.Repeat("k", i%12) + strconv.Itoa(i)
-			constants = append(constants, types.String(text), types.String(text[:len(text)/2]), types.String(text[len(text)/2:]))
-		}
-		key := func(array uint64, mul uint64) func(b *instr.Builder) {
-			return func(b *instr.Builder) {
-				b.Emit(instr.LOCAL_GET, array).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, mul).Emit(instr.I32_MUL).Emit(instr.I32_CONST, count).Emit(instr.I32_REM_S).Emit(instr.ARRAY_GET)
-			}
-		}
-		typ := types.NewMapType(types.TypeAny(), types.TypeI32())
-		for _, capacity := range []int{128, 4096} {
-			prog := mapProgramFrom(typ, func(b *instr.Builder) {
-				b.Emit(instr.I32_CONST, uint64(capacity)).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
-				for i := range space {
-					b.Emit(instr.CONST_GET, uint64(3*i))
-				}
-				for i := range space {
-					b.Emit(instr.I32_CONST, uint64(i))
-				}
-				b.Emit(instr.F64_CONST, 1<<63).Emit(instr.F64_CONST, math.Float64bits(1.5)).Emit(instr.STRUCT_NEW_DEFAULT, 2)
-				b.Emit(instr.I32_CONST, count).Emit(instr.ARRAY_NEW, 1).Emit(instr.LOCAL_SET, 3)
-				for i := range space {
-					b.Emit(instr.CONST_GET, uint64(3*i+1)).Emit(instr.CONST_GET, uint64(3*i+2)).Emit(instr.STRING_CONCAT)
-				}
-				for i := range space {
-					b.Emit(instr.I32_CONST, uint64(i))
-				}
-				b.Emit(instr.F64_CONST, 0).Emit(instr.F64_CONST, math.Float64bits(1.5)).Emit(instr.STRUCT_NEW_DEFAULT, 2)
-				b.Emit(instr.I32_CONST, count).Emit(instr.ARRAY_NEW, 1).Emit(instr.LOCAL_SET, 4)
-			}, 3000, constants, []types.Type{anys, anys}, func(b *instr.Builder) {
-				skip, hit, next := b.Label(), b.Label(), b.Label()
-				b.Emit(instr.LOCAL_GET, 0)
-				key(3, 37)(b)
-				b.Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_SET)
-
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 5).Emit(instr.I32_REM_S).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_SET)
-
-				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.I32_REM_S).BrIf(skip)
-				b.Emit(instr.LOCAL_GET, 0)
-				key(4, 5)(b)
-				b.Emit(instr.MAP_DELETE)
-				b.Bind(skip)
-
-				b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0)
-				key(4, 11)(b)
-				b.Emit(instr.MAP_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
-
-				b.Emit(instr.LOCAL_GET, 0)
-				key(3, 13)(b)
-				b.Emit(instr.MAP_LOOKUP).BrIf(hit)
-				b.Emit(instr.DROP).Br(next)
-				b.Bind(hit)
-				b.Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
-				b.Bind(next)
-			}, anys, shape)
-			got[strconv.Itoa(capacity)], want[strconv.Itoa(capacity)] = over(compareNative(t, prog), rehashes(capacity, 3000, count)), exceeded{}
-		}
-		require.Equal(t, want, got)
-	})
-
-	t.Run("reads a wide i64 key whose any value holds a scalar natively as threaded does", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		typ := types.NewMapType(types.TypeI64(), types.TypeAny())
-		prog := mapProgramFrom(typ, func(b *instr.Builder) {
-			b.Emit(instr.I32_CONST, 8).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 1<<60).Emit(instr.I64_CONST, 5).Emit(instr.MAP_SET)
-		}, 300, nil, []types.Type{types.TypeAny()}, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 1<<60).Emit(instr.MAP_GET).Emit(instr.LOCAL_SET, 3)
-			b.Emit(instr.LOCAL_GET, 3).Emit(instr.REF_TEST, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
-		}, types.TypeI64())
-		require.Zero(t, compareNative(t, prog)["bridge"])
-	})
-
 	t.Run("runs map operations natively for an i64 key beyond the inline range", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
@@ -14917,246 +15155,11 @@ func TestWithThreshold(t *testing.T) {
 		}
 	})
 
-	t.Run("keeps map insertion order natively", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		for _, key := range []types.Type{types.TypeI32(), types.TypeI8()} {
-			mapType := types.NewMapType(key, types.TypeI32())
-			fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{mapType}, Returns: []types.Type{mapType}})
-			fn.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_CLEAR)
-			for _, k := range []uint64{3, 1, 2} {
-				fn.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, k).Emit(instr.I32_CONST, k).Emit(instr.MAP_SET)
-			}
-			fn.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.MAP_DELETE)
-			fn.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.I32_CONST, 30).Emit(instr.MAP_SET)
-			fn.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 10).Emit(instr.MAP_SET)
-			fn.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
-
-			b := program.NewBuilder()
-			b.Locals(mapType, types.TypeI32())
-			call := b.Const(fn.MustBuild())
-			keys := b.Const(keysOf(mapType))
-			b.Type(mapType)
-			b.Type(types.NewArrayType(key))
-			b.Tag(keysTag)
-			loop, done := b.Label(), b.Label()
-			b.Emit(instr.I32_CONST, 0).Emit(instr.MAP_NEW_DEFAULT, uint64(b.Type(mapType))).Emit(instr.LOCAL_SET, 0)
-			b.Bind(loop)
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 300).Emit(instr.I32_GE_S).BrIf(done)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, uint64(call)).Emit(instr.CALL).Emit(instr.DROP)
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
-			b.Bind(done)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, uint64(call)).Emit(instr.CALL).Emit(instr.CONST_GET, uint64(keys)).Emit(instr.CALL)
-			prog := b.MustBuild()
-			require.NoError(t, program.Verify(prog))
-
-			want := runProgram(t, prog)
-			if key.Kind() == types.KindI8 {
-				require.Equal(t, types.TypedArray[int8]{1, 2, 3}, want)
-			} else {
-				require.Equal(t, types.TypedArray[int32]{1, 2, 3}, want)
-			}
-			compareNative(t, prog)
-		}
-	})
-
-	t.Run("runs map operations natively for every element kind", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		want, got := map[string]exceeded{}, map[string]exceeded{}
-		for _, tt := range []struct {
-			name    string
-			elem    types.Type
-			in, out func(b *instr.Builder)
-		}{
-			{"f32", types.TypeF32(), func(b *instr.Builder) { b.Emit(instr.I32_TO_F32_S) }, func(b *instr.Builder) { b.Emit(instr.F32_TO_I32_S) }},
-			{"f64", types.TypeF64(), func(b *instr.Builder) { b.Emit(instr.I32_TO_F64_S) }, func(b *instr.Builder) { b.Emit(instr.F64_TO_I32_S) }},
-		} {
-			typ := types.NewMapType(types.TypeI32(), tt.elem)
-			prog := mapProgram(t, typ, 128, 3000, nil, nil, mapBody(mapKey{types.TypeI32(), 0}, 61, tt.in, tt.out))
-			got[tt.name], want[tt.name] = over(compareNative(t, prog), rehashes(128, 3000, 61)), exceeded{}
-		}
-		require.Equal(t, want, got)
-	})
-
-	t.Run("keeps i64 elements, boxed beyond the inline range, equal to threaded code", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		typ := types.NewMapType(types.TypeI32(), types.TypeI64())
-		in := func(b *instr.Builder) { b.Emit(instr.I32_TO_I64_S).Emit(instr.I64_CONST, 1<<50+5).Emit(instr.I64_MUL) }
-		out := func(b *instr.Builder) { b.Emit(instr.I64_CONST, 1<<50+5).Emit(instr.I64_DIV_S).Emit(instr.I64_TO_I32) }
-		prog := mapProgram(t, typ, 128, 3000, nil, nil, mapBody(mapKey{types.TypeI32(), 0}, 61, in, out))
-		compareNative(t, prog)
-	})
-
-	t.Run("counts references through ref-valued map operations as threaded code does", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		// Each iteration stores one of two constant strings under a key, so a
-		// stored key replaces an element, deletes drop one, and every get and
-		// lookup keeps the element it reads in local 3.
-		want, got := map[string]exceeded{}, map[string]exceeded{}
-		for _, tt := range []struct {
-			name string
-			elem types.Type
-		}{
-			{"string", types.TypeString()},
-			{"any", types.TypeAny()},
-		} {
-			typ := types.NewMapType(types.TypeI32(), tt.elem)
-			key := mapKey{types.TypeI32(), 0}
-			prog := mapProgram(t, typ, 128, 3000, []types.Value{types.String("a"), types.String("bb")}, []types.Type{tt.elem}, func(b *instr.Builder) {
-				skip, hit, next := b.Label(), b.Label(), b.Label()
-				b.Emit(instr.LOCAL_GET, 0)
-				key.emit(b, 37, 61)
-				b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_REM_S).Emit(instr.SELECT)
-				b.Emit(instr.MAP_SET)
-
-				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.I32_REM_S).BrIf(skip)
-				b.Emit(instr.LOCAL_GET, 0)
-				key.emit(b, 5, 61)
-				b.Emit(instr.MAP_DELETE)
-				b.Bind(skip)
-
-				b.Emit(instr.LOCAL_GET, 0)
-				key.emit(b, 11, 61)
-				b.Emit(instr.MAP_GET).Emit(instr.LOCAL_SET, 3)
-
-				b.Emit(instr.LOCAL_GET, 0)
-				key.emit(b, 13, 61)
-				b.Emit(instr.MAP_LOOKUP).BrIf(hit)
-				b.Emit(instr.DROP).Br(next)
-				b.Bind(hit)
-				b.Emit(instr.LOCAL_SET, 3).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
-				b.Bind(next)
-			})
-			got[tt.name], want[tt.name] = over(compareNative(t, prog), rehashes(128, 3000, 61)), exceeded{}
-		}
-		require.Equal(t, want, got)
-	})
-
-	t.Run("falls back to the interpreter behind a guard when the map is not the declared representation", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		got := map[string]bool{}
-		for _, tt := range []struct {
-			name   string
-			key    types.Type
-			actual types.Value
-		}{
-			{"another element kind", types.TypeI32(), types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeF64()), 0)},
-			{"another key kind", types.TypeI32(), types.NewMap(nil, types.NewMapType(types.TypeI8(), types.TypeI32()), 0)},
-			{"a wider key kind", types.TypeI8(), types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeI32()), 0)},
-		} {
-			typ := types.NewMapType(tt.key, types.TypeI32())
-			prog := mapProgramFrom(typ, func(b *instr.Builder) {
-				b.Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_SET, 0)
-			}, 3000, []types.Value{tt.actual}, nil, mapBody(mapKey{tt.key, 0}, 61, identity, identity))
-			got[tt.name] = compareNative(t, prog)["deopt"] > 0
-		}
-		require.Equal(t, map[string]bool{"another element kind": true, "another key kind": true, "a wider key kind": true}, got)
-	})
-
-	t.Run("keeps ownership of a map read through a local declared with another element kind", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		// One map[i32]string sits in two locals, the second
-		// declared map[i32]i32 (the verifier admits both through CONST_GET). The
-		// key kind alone would admit the second local's map.set, which would then
-		// overwrite a string reference without releasing it.
-		strMap := types.NewMapType(types.TypeI32(), types.TypeString())
-		intMap := types.NewMapType(types.TypeI32(), types.TypeI32())
-		b := instr.NewBuilder()
-		loop, done := b.Label(), b.Label()
-		b.Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_SET, 0)
-		b.Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_SET, 3)
-		b.Bind(loop)
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 2000).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 7).Emit(instr.I32_REM_S)
-		b.Emit(instr.CONST_GET, 1).Emit(instr.CONST_GET, 2).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_REM_S).Emit(instr.SELECT).Emit(instr.MAP_SET)
-		b.Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 7).Emit(instr.I32_REM_S).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_SET)
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
-		b.Bind(done)
-		b.Emit(instr.LOCAL_GET, 3).Emit(instr.MAP_LEN)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code,
-			program.WithLocals(strMap, types.TypeI32(), types.TypeI32(), intMap),
-			program.WithTypes(strMap, intMap),
-			program.WithConstants(types.NewMap(nil, strMap, 0), types.String("a"), types.String("bb")))
-		exits := compareNative(t, prog)
-		require.Positive(t, exits["deopt"], "the guard refuses the map declared with another element kind")
-	})
-
-	t.Run("walks a map with map.iter while native code sets and deletes in it", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		typ := types.NewMapType(types.TypeI32(), types.TypeI32())
-		mutate := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{typ, types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
-		mutate.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.MAP_SET)
-		mutate.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.I32_CONST, 1).Emit(instr.MAP_SET)
-		mutate.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_DELETE)
-		mutate.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_LEN).Emit(instr.RETURN)
-
-		// The module fills a small map, walks it, and calls mutate on each key
-		// below 1000 it produces: the key just produced is deleted and a key above
-		// 1000 inserted, which the walk may or may not produce. The sum of the
-		// original keys does not depend on that.
-		b := instr.NewBuilder()
-		fill, fillDone, walk, next, walked := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
-		b.Emit(instr.I32_CONST, 0).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
-		b.Bind(fill)
-		b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 60).Emit(instr.I32_GE_S).BrIf(fillDone)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 3).Emit(instr.I32_MUL).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_GET, 3).Emit(instr.MAP_SET)
-		b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3).Br(fill)
-		b.Bind(fillDone)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_ITER, 0).Emit(instr.LOCAL_SET, 1)
-		b.Bind(walk)
-		b.Emit(instr.LOCAL_GET, 1).Resume([]uint64{0}, next).Br(walked)
-		b.Bind(next)
-		b.Emit(instr.LOCAL_SET, 1).Emit(instr.LOCAL_SET, 4)
-		b.Emit(instr.LOCAL_GET, 4).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(walk)
-		b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 4).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 4).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
-		b.Br(walk)
-		b.Bind(walked)
-		b.Emit(instr.LOCAL_GET, 2)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code,
-			program.WithLocals(typ, types.NewContinuationType(&types.FunctionType{}), types.TypeI32(), types.TypeI32(), types.TypeI32()),
-			program.WithTypes(typ),
-			program.WithTags(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}),
-			program.WithConstants(mutate.MustBuild()))
-
-		want := int32(0)
-		for n := range 60 {
-			want += int32(n*3 + 1)
-		}
-		require.Equal(t, types.I32(want), runProgram(t, prog))
-
-		// Which inserted keys the walk produces depends on slot order, so only
-		// the sum is compared, not the reference counts that follow that order.
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-		defer vm.Close()
-		var got types.Value
-		poll(t, func() bool {
-			got, err = cycle(vm)
-			if err != nil || !sameValue(types.I32(want), got) {
-				return true
-			}
-			return nativeEntries(profiler) > 0
-		})
-		require.NoError(t, err)
-		requireEqualValue(t, types.I32(want), got)
-	})
-
 	t.Run("grows a map past the load factor mid-loop through the interpreter and keeps running natively", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
 		typ := types.NewMapType(types.TypeI32(), types.TypeI32())
-		prog := mapProgram(t, typ, 0, 600, nil, nil, func(b *instr.Builder) {
+		prog := mapProgram(typ, 0, 600, nil, nil, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 7).Emit(instr.I32_MUL).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_SET)
 			b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 7).Emit(instr.I32_MUL).Emit(instr.MAP_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
 		})
