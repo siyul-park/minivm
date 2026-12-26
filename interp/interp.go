@@ -549,6 +549,9 @@ func (i *Interpreter) SetGlobal(idx int, val types.Boxed) error {
 }
 
 // Local borrows the local at idx; the slot keeps its reference.
+// After a Run, or anywhere native or optimized module code ran, a module
+// local's value is unspecified; a program returns values on the stack or in
+// globals.
 func (i *Interpreter) Local(idx int) (types.Boxed, error) {
 	f := i.fr
 	addr := f.bp + idx
