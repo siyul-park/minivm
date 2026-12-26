@@ -8439,6 +8439,7 @@ func continuationRows() []runTest {
 		{name: "passes a value into each suspension", program: echoing(), values: []types.Value{types.I32(1 + 100 + 1000)}, exits: []string{"bridge", "suspend", "resume"}},
 		{name: "round-robins two green threads", program: greenThreads(), values: []types.Value{types.I32(121212)}, exits: []string{"suspend"}},
 		{name: "leaves the heap as it found it once a generator finishes", program: drainedGenerator(), exits: []string{"suspend", "resume"}},
+		{name: "suspends across nested guest calls", program: nestedSuspension(), values: []types.Value{types.I32(7 + 40 + 1)}, exits: []string{"bridge", "suspend"}},
 		{name: "keeps an inner handler across a suspension it does not handle", program: innerHandler(), values: []types.Value{types.I32(5 + 100 + 1)}, exits: []string{"bridge", "suspend", "resume"}},
 		{name: "raises resume_throw at the suspension of a suspended continuation", program: throwAtSuspension(), values: []types.Value{types.I32(9 + 1000)}, exits: []string{"bridge", "suspend", "resume"}},
 		{name: "raises resume_throw in the resumer of a continuation that never started", program: throwUnstarted(), values: []types.Value{types.I32(9 + 2)}, exits: []string{"bridge", "resume"}},
@@ -8583,6 +8584,25 @@ func drainedGenerator() *program.Program {
 		b.Bind(done)
 	})
 	return program.New(code, program.WithTags(yield), program.WithConstants(gen), program.WithLocals(unit))
+}
+
+// nestedSuspension suspends from a callee of a continuation body.
+func nestedSuspension() *program.Program {
+	yield := named("yield", types.TypeI32())
+	inner := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+		b.Emit(instr.I32_CONST, 7).Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 40).Emit(instr.RETURN)
+	})
+	body := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
+	})
+	code := assembledBy(func(b *instr.Builder) {
+		next, never, end := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Emit(instr.UNREACHABLE)
+		b.Bind(next).Resume([]uint64{0}, never).Emit(instr.I32_ADD).Br(end)
+		b.Bind(never).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
+		b.Bind(end)
+	})
+	return program.New(code, program.WithTags(yield), program.WithConstants(inner, body))
 }
 
 // innerHandler suspends past an inner prompt that takes another tag.
@@ -18479,24 +18499,6 @@ func TestInterpreter_Run(t *testing.T) {
 		return &types.Tag{Name: "item", Type: &types.FunctionType{Params: params}}
 	}
 	walker := program.WithLocals(unit, types.TypeI32())
-
-	t.Run("suspends across nested guest calls", func(t *testing.T) {
-		inner := fnOf(t, &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
-			b.Emit(instr.I32_CONST, 7).Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 40).Emit(instr.RETURN)
-		})
-		body := fnOf(t, &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
-			b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
-		})
-		code := assemble(t, func(b *instr.Builder) {
-			next, never, end := b.Label(), b.Label(), b.Label()
-			b.Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Emit(instr.UNREACHABLE)
-			b.Bind(next).Resume([]uint64{0}, never).Emit(instr.I32_ADD).Br(end)
-			b.Bind(never).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
-			b.Bind(end)
-		})
-		prog := program.New(code, program.WithTags(yield), program.WithConstants(inner, body))
-		require.Equal(t, types.I32(48), both(t, prog))
-	})
 
 	t.Run("steps a built-in walker in place when its handle is the stack's only reference", func(t *testing.T) {
 		const insertAt, textAt = 5, 25

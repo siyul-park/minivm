@@ -314,12 +314,17 @@ func (s *Cache) rewind(address int, c *Code) {
 		return
 	}
 	for _, e := range c.Entries {
-		key := uintptr(uint64(e.IP) | uint64(e.Callee)<<32)
+		key := uint64(e.IP) | uint64(e.Callee)<<32
+		var owned uint64
+		if e.Owned {
+			owned = 1 << 63
+		}
 		for j := 0; j < len(pairs); j += 2 {
-			if pairs[j] != 0 && pairs[j] != key {
+			// A recompile may change who owns: the pair stays the call's.
+			if pairs[j] != 0 && uint64(pairs[j])&^(1<<63) != key {
 				continue
 			}
-			atomic.StoreUintptr(&pairs[j], key)
+			atomic.StoreUintptr(&pairs[j], uintptr(key|owned))
 			atomic.StoreUintptr(&pairs[j+1], c.Native()+uintptr(e.Offset))
 			break
 		}

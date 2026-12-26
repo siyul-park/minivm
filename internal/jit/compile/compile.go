@@ -1212,7 +1212,9 @@ func (l *lowering) entries() ([]jit.Entry, error) {
 			reloads[r] = true
 		}
 		var callee int
+		owned := p.Owned
 		if p.Start != nil {
+			owned = false // Owned is the handle's: the callee frame is the body's.
 			reloads[l.Reg(p.Start.Target)], callee = true, p.Start.Callee
 		}
 		if slices.ContainsFunc(live, func(r asm.VReg) bool { return !reloads[r] }) {
@@ -1222,7 +1224,7 @@ func (l *lowering) entries() ([]jit.Entry, error) {
 		if !ok {
 			return nil, fmt.Errorf("%w: unresolved rewind entry at ip %d", ErrUnsupported, p.IP)
 		}
-		entries = append(entries, jit.Entry{IP: p.IP, Offset: offset, Callee: callee})
+		entries = append(entries, jit.Entry{IP: p.IP, Offset: offset, Callee: callee, Owned: owned})
 	}
 	return entries, nil
 }

@@ -87,11 +87,14 @@ type Site struct {
 // Entry is one rewind entry: Offset is its byte offset into the code, IP
 // the bytecode offset a suspended frame resumes at through it, and Callee,
 // at a RESUME, the function its body's root frame must run, zero
-// elsewhere.
+// elsewhere. Owned reports that the call at IP releases its callee's
+// reference once the callee returns, which the image's callee frame must
+// agree on.
 type Entry struct {
 	IP     int
 	Offset int
 	Callee int
+	Owned  bool
 }
 
 // Dep names the generation of one function's profile compiled code read.

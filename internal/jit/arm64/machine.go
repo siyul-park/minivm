@@ -1281,6 +1281,7 @@ func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont,
 		target.BLabel(loop),
 	)
 	a.Bind(done)
+	m.settle(a, cont)
 	a.Emit(
 		target.STR(target.XZR, cont, int16(layout.Stack+jit.OffsetSliceLen)),
 		target.STR(target.XZR, cont, int16(layout.Frames+jit.OffsetSliceLen)),
@@ -1295,6 +1296,60 @@ func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont,
 	a.Emit(target.BLabel(checked))
 	a.Bind(end)
 	return code
+}
+
+// settle moves the count of each plain function of cont's image to what the
+// call below its frame releases: the interpreter's frames always own their
+// callee's reference, a native call only where it is Owned, the high word of
+// its resume pair (its Callee, zero at a call, below Owned). It runs past
+// every check, so a pair gone meanwhile only ends it.
+func (m *Machine) settle(a *asm.Assembler, cont asm.VReg) {
+	fl := m.layout.Frame
+	frames, left, pair, ref := m.vreg(), m.vreg(), m.vreg(), m.vreg()
+	loop, next, add, store, done := a.Label(), a.Label(), a.Label(), a.Label(), a.Label()
+	a.Emit(
+		target.LDR(frames, cont, int16(m.layout.Frames)),
+		target.LDR(left, cont, int16(m.layout.Frames+jit.OffsetSliceLen)),
+	)
+	a.Bind(loop)
+	a.Emit(
+		target.CMPI(left, 1), target.BCondLabel(target.OpBLE, done),
+		target.LDR(pair, frames, int16(fl.Addr)),
+		target.LDR(target.X17, frames, int16(fl.IP)),
+	)
+	m.seek(a, pair, done)
+	a.Emit(
+		target.LDR(target.W16, pair, 4),
+		target.LDRB(target.X17, frames, int16(fl.Size+fl.Release)),
+		target.LSLI(target.X17, target.X17, 31),
+		target.EOR(target.X16, target.X16, target.X17),
+	)
+	a.Emit(target.LDI(target.X17, 1<<31)...)
+	a.Emit(
+		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, next),
+		target.LDR(ref, frames, int16(fl.Size+fl.Ref)),
+		target.LDR(target.X16, frames, int16(fl.Size+fl.Addr)),
+		target.CMP(ref, target.X16), target.BCondLabel(target.OpBNE, next),
+		target.LDR(target.X16, Ctx, int16(jit.OffsetRC)),
+		target.LSLI(target.X17, ref, 3),
+		target.ADD(target.X16, target.X16, target.X17),
+		target.LDR(target.X17, target.X16, 0),
+		target.LDRB(ref, frames, int16(fl.Size+fl.Release)),
+		target.CBZLabel(ref, add),
+		target.SUBI(target.X17, target.X17, 1),
+		target.BLabel(store),
+	)
+	a.Bind(add)
+	a.Emit(target.ADDI(target.X17, target.X17, 1))
+	a.Bind(store)
+	a.Emit(target.STR(target.X17, target.X16, 0))
+	a.Bind(next)
+	a.Emit(
+		target.ADDI(frames, frames, uint16(fl.Size)),
+		target.SUBI(left, left, 1),
+		target.BLabel(loop),
+	)
+	a.Bind(done)
 }
 
 // prompts checks the n inner prompts of cont's image of count frames, which
