@@ -690,12 +690,10 @@ func TestRegistry_Marshal(t *testing.T) {
 
 		obj, err := r.Marshal(i, src)
 		require.NoError(t, err)
-		fn, err := r.Marshal(i, (*marshalHostFields).Bump)
-		require.NoError(t, err)
 		recv, err := i.Alloc(obj)
 		require.NoError(t, err)
 
-		_, _, err = fn.(*interp.HostFunction).Fn(i, []types.Boxed{types.BoxRef(recv), types.BoxI32(2)}, make([]types.Boxed, 1))
+		_, err = call(t, i, r, (*marshalHostFields).Bump, types.BoxRef(recv), types.BoxI32(2))
 		require.NoError(t, err)
 		require.Equal(t, int32(2), src.Count)
 	})
@@ -708,12 +706,10 @@ func TestRegistry_Marshal(t *testing.T) {
 
 		obj, err := r.Marshal(i, src)
 		require.NoError(t, err)
-		fn, err := r.Marshal(i, (*marshalHostFields).Bump)
-		require.NoError(t, err)
 		recv, err := i.Alloc(obj)
 		require.NoError(t, err)
 
-		_, _, err = fn.(*interp.HostFunction).Fn(i, []types.Boxed{types.BoxRef(recv), types.BoxI32(2)}, make([]types.Boxed, 1))
+		_, err = call(t, i, r, (*marshalHostFields).Bump, types.BoxRef(recv), types.BoxI32(2))
 		require.NoError(t, err)
 		require.Zero(t, src.Count)
 	})
@@ -923,21 +919,18 @@ func TestRegistry_Marshal(t *testing.T) {
 				return 1, nil, nil
 			})
 
-		fn, err := scaled.Marshal(i, func(cb func(marshalTag) (int32, error)) (int32, error) {
+		addr, err := i.Alloc(echo)
+		require.NoError(t, err)
+
+		got, err := call(t, i, scaled, func(cb func(marshalTag) (int32, error)) (int32, error) {
 			var other int32
 			if err := plain.Unmarshal(i, types.I32(1), &other); err != nil {
 				return 0, err
 			}
 			return cb(7)
-		})
+		}, types.BoxRef(addr))
 		require.NoError(t, err)
-		addr, err := i.Alloc(echo)
-		require.NoError(t, err)
-
-		got := make([]types.Boxed, 1)
-		_, _, err = fn.(*interp.HostFunction).Fn(i, []types.Boxed{types.BoxRef(addr)}, got)
-		require.NoError(t, err)
-		require.Equal(t, []types.Boxed{types.BoxI32(7000)}, got)
+		require.Equal(t, []types.Value{types.I32(7000)}, got)
 	})
 
 	t.Run("a func converts its params and results", func(t *testing.T) {
@@ -954,77 +947,70 @@ func TestRegistry_Marshal(t *testing.T) {
 			params []types.Boxed
 			want   []types.Value
 			err    string
+			is     error
 		}{
-			{"bool result", func() bool { return true }, nil, []types.Value{types.I1(true)}, ""},
-			{"named bool result", func() marshalBool { return true }, nil, []types.Value{types.I1(true)}, ""},
-			{"int8 result", func() int8 { return -7 }, nil, []types.Value{types.I8(-7)}, ""},
-			{"int16 result", func() int16 { return -300 }, nil, []types.Value{types.I32(-300)}, ""},
-			{"named i32 result", func() marshalInt { return -9 }, nil, []types.Value{types.I32(-9)}, ""},
-			{"uint8 result", func() uint8 { return 255 }, nil, []types.Value{types.I32(255)}, ""},
-			{"named u8 result", func() marshalU8 { return 200 }, nil, []types.Value{types.I32(200)}, ""},
-			{"uint32 result", func() uint32 { return math.MaxUint32 }, nil, []types.Value{types.I32(-1)}, ""},
-			{"int result", func() int { return math.MaxInt64 }, nil, []types.Value{types.I64(math.MaxInt64)}, ""},
-			{"min int64 result", func() int64 { return math.MinInt64 }, nil, []types.Value{types.I64(math.MinInt64)}, ""},
-			{"small i64 result", func() int64 { return -2 }, nil, []types.Value{types.I64(-2)}, ""},
-			{"max uint result", func() uint { return math.MaxUint64 }, nil, []types.Value{types.I64(-1)}, ""},
-			{"high bit result", func() uint64 { return 1 << 63 }, nil, []types.Value{types.I64(math.MinInt64)}, ""},
-			{"f32 inf result", func() float32 { return float32(math.Inf(1)) }, nil, []types.Value{types.F32(float32(math.Inf(1)))}, ""},
-			{"f32 -inf result", func() float32 { return float32(math.Inf(-1)) }, nil, []types.Value{types.F32(float32(math.Inf(-1)))}, ""},
-			{"named f32 result", func() marshalF32 { return 2.5 }, nil, []types.Value{types.F32(2.5)}, ""},
-			{"f32 nan result", func() float32 { return float32(math.NaN()) }, nil, []types.Value{types.F32(float32(math.NaN()))}, ""},
-			{"f64 -inf result", func() float64 { return math.Inf(-1) }, nil, []types.Value{types.F64(math.Inf(-1))}, ""},
-			{"string result", func() string { return "s" }, nil, []types.Value{types.String("s")}, ""},
-			{"wide i64 param", func(x int64) int64 { return x + 1 }, []types.Boxed{types.BoxRef(cell)}, []types.Value{types.I64(5<<50 + 1)}, ""},
-			{"bool normalizes", func(x bool) bool { return x }, []types.Boxed{types.BoxI32(5)}, []types.Value{types.I1(true)}, ""},
-			{"int8 overflow from i32", func(x int8) int8 { return x }, []types.Boxed{types.BoxI32(300)}, nil, "function param 0: value overflow: 300 overflows int8"},
-			{"int16 overflow from i32", func(x int16) int16 { return x }, []types.Boxed{types.BoxI32(70000)}, nil, "function param 0: value overflow: 70000 overflows int16"},
-			{"uint32 wraps", func(x uint32) uint32 { return x + 1 }, []types.Boxed{types.BoxI32(-1)}, []types.Value{types.I32(0)}, ""},
-			{"uint64 above int64", func(x uint64) uint64 { return x }, []types.Boxed{types.BoxI64(-1)}, []types.Value{types.I64(-1)}, ""},
-			{"uint64 result above int64", func(x int32) uint64 { return uint64(x) << 63 }, []types.Boxed{types.BoxI32(1)}, []types.Value{types.I64(math.MinInt64)}, ""},
-			{"uintptr", func(x uintptr) uintptr { return x }, []types.Boxed{types.BoxI64(7)}, []types.Value{types.I64(7)}, ""},
-			{"wide i64 result", func(x int32) int64 { return int64(x) << 50 }, []types.Boxed{types.BoxI32(3)}, []types.Value{types.I64(3 << 50)}, ""},
-			{"int32 narrowed to a uint8 result", func(x int32) uint8 { return uint8(x) }, []types.Boxed{types.BoxI32(0x1ff)}, []types.Value{types.I32(0xff)}, ""},
-			{"f32 rounds", func(x float32) float32 { return x }, []types.Boxed{types.BoxF64(1.1)}, []types.Value{types.F32(float32(1.1))}, ""},
+			{"bool result", func() bool { return true }, nil, []types.Value{types.I1(true)}, "", nil},
+			{"named bool result", func() marshalBool { return true }, nil, []types.Value{types.I1(true)}, "", nil},
+			{"int8 result", func() int8 { return -7 }, nil, []types.Value{types.I8(-7)}, "", nil},
+			{"int16 result", func() int16 { return -300 }, nil, []types.Value{types.I32(-300)}, "", nil},
+			{"named i32 result", func() marshalInt { return -9 }, nil, []types.Value{types.I32(-9)}, "", nil},
+			{"uint8 result", func() uint8 { return 255 }, nil, []types.Value{types.I32(255)}, "", nil},
+			{"named u8 result", func() marshalU8 { return 200 }, nil, []types.Value{types.I32(200)}, "", nil},
+			{"uint32 result", func() uint32 { return math.MaxUint32 }, nil, []types.Value{types.I32(-1)}, "", nil},
+			{"int result", func() int { return math.MaxInt64 }, nil, []types.Value{types.I64(math.MaxInt64)}, "", nil},
+			{"min int64 result", func() int64 { return math.MinInt64 }, nil, []types.Value{types.I64(math.MinInt64)}, "", nil},
+			{"small i64 result", func() int64 { return -2 }, nil, []types.Value{types.I64(-2)}, "", nil},
+			{"max uint result", func() uint { return math.MaxUint64 }, nil, []types.Value{types.I64(-1)}, "", nil},
+			{"high bit result", func() uint64 { return 1 << 63 }, nil, []types.Value{types.I64(math.MinInt64)}, "", nil},
+			{"f32 inf result", func() float32 { return float32(math.Inf(1)) }, nil, []types.Value{types.F32(float32(math.Inf(1)))}, "", nil},
+			{"f32 -inf result", func() float32 { return float32(math.Inf(-1)) }, nil, []types.Value{types.F32(float32(math.Inf(-1)))}, "", nil},
+			{"named f32 result", func() marshalF32 { return 2.5 }, nil, []types.Value{types.F32(2.5)}, "", nil},
+			{"f32 nan result", func() float32 { return float32(math.NaN()) }, nil, []types.Value{types.F32(float32(math.NaN()))}, "", nil},
+			{"f64 -inf result", func() float64 { return math.Inf(-1) }, nil, []types.Value{types.F64(math.Inf(-1))}, "", nil},
+			{"string result", func() string { return "s" }, nil, []types.Value{types.String("s")}, "", nil},
+			{"wide i64 param", func(x int64) int64 { return x + 1 }, []types.Boxed{types.BoxRef(cell)}, []types.Value{types.I64(5<<50 + 1)}, "", nil},
+			{"bool normalizes", func(x bool) bool { return x }, []types.Boxed{types.BoxI32(5)}, []types.Value{types.I1(true)}, "", nil},
+			{"int8 overflow from i32", func(x int8) int8 { return x }, []types.Boxed{types.BoxI32(300)}, nil, "function param 0: value overflow: 300 overflows int8", interp.ErrValueOverflow},
+			{"int16 overflow from i32", func(x int16) int16 { return x }, []types.Boxed{types.BoxI32(70000)}, nil, "function param 0: value overflow: 70000 overflows int16", interp.ErrValueOverflow},
+			{"uint32 wraps", func(x uint32) uint32 { return x + 1 }, []types.Boxed{types.BoxI32(-1)}, []types.Value{types.I32(0)}, "", nil},
+			{"uint64 above int64", func(x uint64) uint64 { return x }, []types.Boxed{types.BoxI64(-1)}, []types.Value{types.I64(-1)}, "", nil},
+			{"uint64 result above int64", func(x int32) uint64 { return uint64(x) << 63 }, []types.Boxed{types.BoxI32(1)}, []types.Value{types.I64(math.MinInt64)}, "", nil},
+			{"uintptr", func(x uintptr) uintptr { return x }, []types.Boxed{types.BoxI64(7)}, []types.Value{types.I64(7)}, "", nil},
+			{"wide i64 result", func(x int32) int64 { return int64(x) << 50 }, []types.Boxed{types.BoxI32(3)}, []types.Value{types.I64(3 << 50)}, "", nil},
+			{"int32 narrowed to a uint8 result", func(x int32) uint8 { return uint8(x) }, []types.Boxed{types.BoxI32(0x1ff)}, []types.Value{types.I32(0xff)}, "", nil},
+			{"f32 rounds", func(x float32) float32 { return x }, []types.Boxed{types.BoxF64(1.1)}, []types.Value{types.F32(float32(1.1))}, "", nil},
 			{"mixed banks", func(a int32, b float64, c int64) (float64, int64) { return b * 2, c + int64(a) },
-				[]types.Boxed{types.BoxI32(1), types.BoxF64(1.5), types.BoxI64(10)}, []types.Value{types.F64(3), types.I64(11)}, ""},
-			{"no results", func(int32) {}, []types.Boxed{types.BoxI32(1)}, []types.Value{}, ""},
-			{"sin +inf", math.Sin, []types.Boxed{types.BoxF64(math.Inf(1))}, []types.Value{types.F64(math.NaN())}, ""},
-			{"sin -0", math.Sin, []types.Boxed{types.BoxF64(math.Copysign(0, -1))}, []types.Value{types.F64(math.Copysign(0, -1))}, ""},
-			{"sin subnormal", math.Sin, []types.Boxed{types.BoxF64(math.Float64frombits(1))}, []types.Value{types.F64(math.Float64frombits(1))}, ""},
-			{"int8 and uint8 params widen", add, []types.Boxed{types.BoxI8(-3), types.BoxI32(200)}, []types.Value{types.I64(197)}, ""},
-			{"int8 param overflows", add, []types.Boxed{types.BoxI32(300), types.BoxI32(1)}, nil, "function param 0: value overflow: 300 overflows int8"},
-			{"uint8 param overflows", add, []types.Boxed{types.BoxI32(1), types.BoxI32(-1)}, nil, "function param 1: value overflow: 4294967295 overflows uint8"},
-			{"float for an int8 param", add, []types.Boxed{types.BoxF64(1), types.BoxI32(1)}, nil, "function param 0: type mismatch: source=types.F64 target=int8"},
+				[]types.Boxed{types.BoxI32(1), types.BoxF64(1.5), types.BoxI64(10)}, []types.Value{types.F64(3), types.I64(11)}, "", nil},
+			{"no results", func(int32) {}, []types.Boxed{types.BoxI32(1)}, []types.Value{}, "", nil},
+			{"sin +inf", math.Sin, []types.Boxed{types.BoxF64(math.Inf(1))}, []types.Value{types.F64(math.NaN())}, "", nil},
+			{"sin -0", math.Sin, []types.Boxed{types.BoxF64(math.Copysign(0, -1))}, []types.Value{types.F64(math.Copysign(0, -1))}, "", nil},
+			{"sin subnormal", math.Sin, []types.Boxed{types.BoxF64(math.Float64frombits(1))}, []types.Value{types.F64(math.Float64frombits(1))}, "", nil},
+			{"int8 and uint8 params widen", add, []types.Boxed{types.BoxI8(-3), types.BoxI32(200)}, []types.Value{types.I64(197)}, "", nil},
+			{"int8 param overflows", add, []types.Boxed{types.BoxI32(300), types.BoxI32(1)}, nil, "function param 0: value overflow: 300 overflows int8", interp.ErrValueOverflow},
+			{"uint8 param overflows", add, []types.Boxed{types.BoxI32(1), types.BoxI32(-1)}, nil, "function param 1: value overflow: 4294967295 overflows uint8", interp.ErrValueOverflow},
+			{"float for an int8 param", add, []types.Boxed{types.BoxF64(1), types.BoxI32(1)}, nil, "function param 0: type mismatch: source=types.F64 target=int8", interp.ErrTypeMismatch},
 			{"16 integer results keep their order", func() (int32, int32, int32, int32, int32, int32, int32, int32,
 				int32, int32, int32, int32, int32, int32, int32, int32) {
 				return 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
-			}, nil, counting(16), ""},
+			}, nil, counting(16), "", nil},
 			{"17 integer results keep their order", func() (int32, int32, int32, int32, int32, int32, int32, int32,
 				int32, int32, int32, int32, int32, int32, int32, int32, int32) {
 				return 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17
-			}, nil, counting(17), ""},
+			}, nil, counting(17), "", nil},
 		} {
-			fn, err := r.Marshal(i, tc.fn)
-			require.NoError(t, err, tc.name)
 			before := liveRefs(i)
 
-			host := fn.(*interp.HostFunction)
-			got := make([]types.Boxed, len(host.Typ.Returns))
-			_, _, err = host.Fn(i, tc.params, got)
+			got, err := call(t, i, r, tc.fn, tc.params...)
 			if tc.err != "" {
 				require.EqualError(t, err, tc.err, tc.name)
+				require.ErrorIs(t, err, tc.is, tc.name)
 				require.Equal(t, before, liveRefs(i), tc.name)
 				continue
 			}
 			require.NoError(t, err, tc.name)
 			require.Len(t, got, len(tc.want), tc.name)
 			for idx, want := range tc.want {
-				var have types.Value = types.Unbox(got[idx])
-				if got[idx].Kind() == types.KindRef {
-					have, err = i.Load(got[idx].Ref())
-					require.NoError(t, err, tc.name)
-				}
-				require.Equal(t, bitsOf(want), bitsOf(have), "%s at result %d", tc.name, idx)
+				require.Equal(t, bitsOf(want), bitsOf(got[idx]), "%s at result %d", tc.name, idx)
 			}
 		}
 	})
@@ -1147,13 +1133,9 @@ func TestRegistry_Marshal(t *testing.T) {
 		callee, err := i.Const(0)
 		require.NoError(t, err)
 		require.NoError(t, r.Unmarshal(i, callee, &hooked))
-		outer, err := r.Marshal(i, func(a int32, h marshalHook) int32 { return a*1000 + int32(h) })
+		got, err := call(t, i, r, func(a int32, h marshalHook) int32 { return a*1000 + int32(h) }, types.BoxI32(7), types.BoxI32(40))
 		require.NoError(t, err)
-
-		got := make([]types.Boxed, 1)
-		_, _, err = outer.(*interp.HostFunction).Fn(i, []types.Boxed{types.BoxI32(7), types.BoxI32(40)}, got)
-		require.NoError(t, err)
-		require.Equal(t, []types.Boxed{types.BoxI32(7042)}, got)
+		require.Equal(t, []types.Value{types.I32(7042)}, got)
 	})
 
 	t.Run("a scalar func leaves a conversion in flight alone", func(t *testing.T) {
@@ -2475,4 +2457,26 @@ func startContinuation(t *testing.T, i *interp.Interpreter) types.Boxed {
 	_, _, err = i.Invoke(context.Background(), fn, nil, returns)
 	require.NoError(t, err)
 	return returns[0]
+}
+
+// call marshals fn with r and calls it once, returning its results, those on
+// the heap loaded.
+func call(t *testing.T, vm *interp.Interpreter, r *interp.Registry, fn any, params ...types.Boxed) ([]types.Value, error) {
+	t.Helper()
+	value, err := r.Marshal(vm, fn)
+	require.NoError(t, err)
+	host := value.(*interp.HostFunction)
+	results := make([]types.Boxed, len(host.Typ.Returns))
+	if _, _, err := host.Fn(vm, params, results); err != nil {
+		return nil, err
+	}
+	values := make([]types.Value, len(results))
+	for i, result := range results {
+		values[i] = types.Unbox(result)
+		if result.Kind() == types.KindRef {
+			values[i], err = vm.Load(result.Ref())
+			require.NoError(t, err)
+		}
+	}
+	return values, nil
 }
