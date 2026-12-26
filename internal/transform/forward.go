@@ -27,7 +27,7 @@ func NewForwardPass() *ForwardPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *ForwardPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
+func (p *ForwardPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	children := ssa.Dominance.Get(m, function).Children()
 
 	r := newRebuilder(function)
@@ -82,8 +82,8 @@ func (p *ForwardPass) Run(m *pass.Manager, function *ssa.Function) (bool, error)
 	walk(0, map[ssa.Slot]ssa.Value{})
 
 	if !changed {
-		return true, nil
+		return pass.All, nil
 	}
 	*function = *r.builder.Build()
-	return false, nil
+	return pass.None, nil
 }

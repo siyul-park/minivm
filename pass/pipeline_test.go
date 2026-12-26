@@ -16,9 +16,9 @@ func TestNewPipeline(t *testing.T) {
 func TestPipeline_Add(t *testing.T) {
 	var log []string
 	add := func(name string) pass.Pass[*program.Program] {
-		return runner[*program.Program, bool](func(*pass.Manager, *program.Program) (bool, error) {
+		return runner[*program.Program, pass.Preserved](func(*pass.Manager, *program.Program) (pass.Preserved, error) {
 			log = append(log, name)
-			return true, nil
+			return pass.All, nil
 		})
 	}
 	pipeline := pass.NewPipeline[*program.Program]()
@@ -32,103 +32,34 @@ func TestPipeline_Add(t *testing.T) {
 }
 
 func TestPipeline_Run(t *testing.T) {
-	t.Run("runs passes in order", func(t *testing.T) {
-		var log []string
-		pl := pass.NewPipeline[*program.Program]()
-		pl.Add(runner[*program.Program, bool](func(*pass.Manager, *program.Program) (bool, error) {
-			log = append(log, "a")
-			return true, nil
-		}))
-		pl.Add(runner[*program.Program, bool](func(*pass.Manager, *program.Program) (bool, error) {
-			log = append(log, "b")
-			return true, nil
-		}))
+	for _, tt := range []struct {
+		name      string
+		reports   []pass.Preserved
+		err       error
+		preserved pass.Preserved
+		runs      int
+	}{
+		{name: "reports all when it has no pass", preserved: pass.All},
+		{name: "reports what every pass preserved", reports: []pass.Preserved{pass.All, pass.CFG, pass.All}, preserved: pass.CFG, runs: 3},
+		{name: "stops at an error and reports none", reports: []pass.Preserved{pass.All, pass.All}, err: errors.New("fail"), preserved: pass.None, runs: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			runs, computed := 0, 0
+			size := &pass.Analysis[int, int]{Run: func(*pass.Manager, int) int { computed++; return 0 }}
+			m := pass.NewManager()
+			size.Get(m, 1)
+			pipeline := pass.NewPipeline[int]()
+			for _, preserved := range tt.reports {
+				pipeline.Add(runner[int, pass.Preserved](func(*pass.Manager, int) (pass.Preserved, error) { runs++; return preserved, tt.err }))
+			}
 
-		prog := program.New(nil)
-		got, err := pl.Run(pass.NewManager(), prog)
-		require.NoError(t, err)
-		require.Same(t, prog, got)
-		require.Equal(t, []string{"a", "b"}, log)
-	})
+			preserved, err := pipeline.Run(m, 1)
 
-	t.Run("invalidates analyses when a pass does not preserve them", func(t *testing.T) {
-		calls := 0
-		m := pass.NewManager()
-		size := &pass.Analysis[*program.Program, int]{Run: func(_ *pass.Manager, prog *program.Program) int {
-			calls++
-			return len(prog.Code)
-		}}
-		prog := program.New(nil)
-		size.Get(m, prog)
-
-		pl := pass.NewPipeline[*program.Program]()
-		pl.Add(runner[*program.Program, bool](func(*pass.Manager, *program.Program) (bool, error) {
-			return false, nil
-		}))
-
-		_, err := pl.Run(m, prog)
-		require.NoError(t, err)
-		size.Get(m, prog)
-		require.Equal(t, 2, calls)
-	})
-
-	t.Run("keeps analyses when a pass preserves them", func(t *testing.T) {
-		calls := 0
-		m := pass.NewManager()
-		size := &pass.Analysis[*program.Program, int]{Run: func(_ *pass.Manager, prog *program.Program) int {
-			calls++
-			return len(prog.Code)
-		}}
-		prog := program.New(nil)
-		size.Get(m, prog)
-
-		pl := pass.NewPipeline[*program.Program]()
-		pl.Add(runner[*program.Program, bool](func(*pass.Manager, *program.Program) (bool, error) {
-			return true, nil
-		}))
-
-		_, err := pl.Run(m, prog)
-		require.NoError(t, err)
-		size.Get(m, prog)
-		require.Equal(t, 1, calls)
-	})
-
-	t.Run("invalidates analyses on error", func(t *testing.T) {
-		calls := 0
-		m := pass.NewManager()
-		size := &pass.Analysis[*program.Program, int]{Run: func(_ *pass.Manager, prog *program.Program) int {
-			calls++
-			return len(prog.Code)
-		}}
-		prog := program.New(nil)
-		size.Get(m, prog)
-
-		pl := pass.NewPipeline[*program.Program]()
-		pl.Add(runner[*program.Program, bool](func(*pass.Manager, *program.Program) (bool, error) {
-			return true, errors.New("fail")
-		}))
-
-		_, err := pl.Run(m, prog)
-		require.EqualError(t, err, "fail")
-		size.Get(m, prog)
-		require.Equal(t, 2, calls)
-	})
-
-	t.Run("stops on error", func(t *testing.T) {
-		want := errors.New("fail")
-		var log []string
-		pl := pass.NewPipeline[*program.Program]()
-		pl.Add(runner[*program.Program, bool](func(*pass.Manager, *program.Program) (bool, error) {
-			log = append(log, "a")
-			return true, want
-		}))
-		pl.Add(runner[*program.Program, bool](func(*pass.Manager, *program.Program) (bool, error) {
-			log = append(log, "b")
-			return true, nil
-		}))
-
-		_, err := pl.Run(pass.NewManager(), program.New(nil))
-		require.ErrorIs(t, err, want)
-		require.Equal(t, []string{"a"}, log)
-	})
+			require.Equal(t, tt.err, err)
+			require.Equal(t, tt.preserved, preserved)
+			require.Equal(t, tt.runs, runs)
+			size.Get(m, 1)
+			require.Equal(t, preserved == pass.All, computed == 1)
+		})
+	}
 }

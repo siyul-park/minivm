@@ -23,10 +23,10 @@ type checked struct {
 	t testing.TB
 }
 
-func (c checked) Run(m *pass.Manager, f *ssa.Function) (bool, error) {
+func (c checked) Run(m *pass.Manager, f *ssa.Function) (pass.Preserved, error) {
 	results(m, f)
 	preserved, err := c.Pass.Run(m, f)
-	if preserved {
+	if preserved == pass.All {
 		require.Equal(c.t, results(pass.NewManager(), f), results(m, f), fmt.Sprintf("%T", c.Pass))
 	}
 	return preserved, err
@@ -82,10 +82,9 @@ func TestO2(t *testing.T) {
 
 		pipeline := pass.NewPipeline[*ssa.Function]()
 		pipeline.Add(transform.O2()...)
-		out, err := pipeline.Run(pass.NewManager(), fn)
+		_, err := pipeline.Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.Same(t, fn, out)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		got := ssa.Format(fn)
@@ -150,10 +149,9 @@ func TestO3(t *testing.T) {
 
 		pipeline := pass.NewPipeline[*ssa.Function]()
 		pipeline.Add(transform.O3()...)
-		out, err := pipeline.Run(pass.NewManager(), fn)
+		_, err := pipeline.Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.Same(t, fn, out)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		got := ssa.Format(fn)

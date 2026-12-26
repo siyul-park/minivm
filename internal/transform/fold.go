@@ -31,7 +31,7 @@ func NewFoldPass() *FoldPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *FoldPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
+func (p *FoldPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	next, changed, ok := foldBlocks(m, function, true)
 	if !ok {
 		// Collapsing a terminator reached a graph it cannot keep valid: fold
@@ -39,10 +39,10 @@ func (p *FoldPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
 		next, changed, _ = foldBlocks(m, function, false)
 	}
 	if !changed {
-		return true, nil
+		return pass.All, nil
 	}
 	*function = *next
-	return false, nil
+	return pass.None, nil
 }
 
 // foldBlocks returns function rebuilt with its operations folded, and its

@@ -26,12 +26,12 @@ func NewLICMPass() *LICMPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *LICMPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
+func (p *LICMPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	nest := newNest(m, function)
 	dominance := nest.dominance
 	loops := nest.loops
 	if len(loops) == 0 {
-		return true, nil
+		return pass.All, nil
 	}
 
 	blocks := ssa.Order.Get(m, function)
@@ -135,7 +135,7 @@ func (p *LICMPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
 	}
 
 	if !changed {
-		return true, nil
+		return pass.All, nil
 	}
 
 	r := newRebuilder(function)
@@ -170,7 +170,7 @@ func (p *LICMPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
 		r.builder.Term(id, r.terminator(function.Block(b).Terminator))
 	}
 	*function = *r.builder.Build()
-	return false, nil
+	return pass.None, nil
 }
 
 // quiet reports whether operation runs no code outside the unit and

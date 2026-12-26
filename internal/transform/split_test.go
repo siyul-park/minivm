@@ -148,7 +148,7 @@ func TestSplitPass_Run(t *testing.T) {
 			preserved, err := transform.NewSplitPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err)
-			require.False(t, preserved)
+			require.Equal(t, pass.None, preserved)
 			branches := tested(fn)
 			require.Len(t, branches, 2)
 			for _, branch := range branches {
@@ -192,7 +192,7 @@ func TestSplitPass_Run(t *testing.T) {
 			preserved, err := transform.NewSplitPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err)
-			require.True(t, preserved)
+			require.Equal(t, pass.All, preserved)
 			require.Equal(t, before, ssa.Format(fn))
 		})
 	}

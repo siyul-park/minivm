@@ -37,7 +37,7 @@ func TestGuardPass_Run(t *testing.T) {
 		preserved, err := transform.NewGuardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		out := ssa.Format(fn)
 		require.Equal(t, 1, strings.Count(out, "guard.shape"))
@@ -83,7 +83,7 @@ func TestGuardPass_Run(t *testing.T) {
 		preserved, err := transform.NewGuardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 2, strings.Count(ssa.Format(fn), "guard.shape"))
 	})
@@ -105,7 +105,7 @@ func TestGuardPass_Run(t *testing.T) {
 		preserved, err := transform.NewGuardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "guard.kind"))
 	})
@@ -127,7 +127,7 @@ func TestGuardPass_Run(t *testing.T) {
 		preserved, err := transform.NewGuardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 2, strings.Count(ssa.Format(fn), "guard.kind"))
 	})
@@ -150,7 +150,7 @@ func TestGuardPass_Run(t *testing.T) {
 		preserved, err := transform.NewGuardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "guard.value"))
 	})
@@ -170,7 +170,7 @@ func TestGuardPass_Run(t *testing.T) {
 		preserved, err := transform.NewGuardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "guard.bounds"))
 	})
@@ -192,7 +192,7 @@ func TestGuardPass_Run(t *testing.T) {
 		preserved, err := transform.NewGuardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Contains(t, ssa.Format(fn), "stack=[v2]")
 	})

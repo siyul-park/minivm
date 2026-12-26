@@ -36,7 +36,7 @@ func TestSimplifyPass_Run(t *testing.T) {
 		preserved, err := transform.NewDCEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Len(t, fn.Block(2).Params, 1)
 	})
 
@@ -56,7 +56,7 @@ func TestSimplifyPass_Run(t *testing.T) {
 		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Empty(t, fn.Block(3).Params)
 		require.Empty(t, fn.Block(1).Terminator.Edges[0].Args)
@@ -83,7 +83,7 @@ func TestSimplifyPass_Run(t *testing.T) {
 		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Empty(t, fn.Block(1).Params)
 		require.Empty(t, fn.Block(2).Terminator.Edges[0].Args)
@@ -109,7 +109,7 @@ func TestSimplifyPass_Run(t *testing.T) {
 		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Empty(t, fn.Block(1).Params)
 		require.Empty(t, fn.Block(2).Terminator.Edges[0].Args)
@@ -129,7 +129,7 @@ func TestSimplifyPass_Run(t *testing.T) {
 		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Len(t, fn.Block(1).Params, 1)
 	})
 
@@ -149,7 +149,7 @@ func TestSimplifyPass_Run(t *testing.T) {
 		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Len(t, fn.Block(3).Params, 1)
 	})
 
@@ -168,7 +168,7 @@ func TestSimplifyPass_Run(t *testing.T) {
 		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Len(t, fn.Block(0).Params, 1)
 		require.Len(t, fn.Block(1).Terminator.Edges[0].Args, 1)
 	})
@@ -188,7 +188,7 @@ func TestSimplifyPass_Run(t *testing.T) {
 		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, fn.Len())
 		require.Equal(t, fn.Block(0).Operations[0].Results[0], fn.Block(0).Operations[1].Frames[0].Locals[0].Value)
@@ -209,7 +209,7 @@ func TestSimplifyPass_Run(t *testing.T) {
 		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, fn.Len())
 		require.Equal(t, ssa.TermReturn, fn.Block(0).Terminator.Term)
@@ -232,7 +232,7 @@ func TestSimplifyPass_Run(t *testing.T) {
 		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, fn.Len())
 		require.Equal(t, ssa.TermReturn, fn.Block(0).Terminator.Term)
@@ -252,7 +252,7 @@ func TestSimplifyPass_Run(t *testing.T) {
 		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, 4, fn.Len())
 	})
 
@@ -269,7 +269,7 @@ func TestSimplifyPass_Run(t *testing.T) {
 		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, 3, fn.Len())
 	})
 
@@ -285,7 +285,7 @@ func TestSimplifyPass_Run(t *testing.T) {
 		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, 2, fn.Len())
 	})
 

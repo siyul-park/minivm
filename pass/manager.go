@@ -1,23 +1,31 @@
 package pass
 
+import "maps"
+
 // Manager caches the results of analyses for the unit it serves and the units
 // within it. It is not safe for concurrent use.
 type Manager struct {
-	cache map[key]any
+	cache map[key]entry
 }
 
 type key struct {
 	analysis, unit any
 }
 
-// NewManager returns a pass manager.
-func NewManager() *Manager {
-	return &Manager{cache: map[key]any{}}
+type entry struct {
+	result any
+	cfg    bool
 }
 
-// Invalidate drops cached analyses when they may be stale.
-func (m *Manager) Invalidate(preserved bool) {
-	if !preserved {
-		clear(m.cache)
-	}
+// NewManager returns a pass manager.
+func NewManager() *Manager {
+	return &Manager{cache: map[key]entry{}}
+}
+
+// Invalidate drops the cached results that are not in preserved, those of the
+// units within the unit included.
+func (m *Manager) Invalidate(preserved Preserved) {
+	maps.DeleteFunc(m.cache, func(_ key, e entry) bool {
+		return preserved == None || preserved == CFG && !e.cfg
+	})
 }

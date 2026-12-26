@@ -1,7 +1,7 @@
 package pass
 
 // Pipeline runs an ordered sequence of transforms over an IR unit of type U,
-// invalidating stale analyses between passes.
+// invalidating stale analyses between passes. It is itself a Pass.
 type Pipeline[U any] struct {
 	passes []Pass[U]
 }
@@ -16,15 +16,19 @@ func (p *Pipeline[U]) Add(passes ...Pass[U]) {
 	p.passes = append(p.passes, passes...)
 }
 
-// Run executes each transform in order and returns the transformed unit.
-func (p *Pipeline[U]) Run(m *Manager, unit U) (U, error) {
+// Run runs each pass in order and reports what all of them preserved.
+func (p *Pipeline[U]) Run(m *Manager, unit U) (Preserved, error) {
+	preserved := All
 	for _, pass := range p.passes {
-		preserved, err := pass.Run(m, unit)
+		kept, err := pass.Run(m, unit)
 		if err != nil {
-			m.Invalidate(false)
-			return unit, err
+			kept = None
 		}
-		m.Invalidate(preserved)
+		m.Invalidate(kept)
+		preserved = min(preserved, kept)
+		if err != nil {
+			return preserved, err
+		}
 	}
-	return unit, nil
+	return preserved, nil
 }
