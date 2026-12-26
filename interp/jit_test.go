@@ -553,8 +553,7 @@ func errorsEqual(got, want error) bool {
 
 // fibCallsProgram calls fib(15) calls times, module locals [0] the counter
 // and [1] the running sum, and leaves the sum on the stack.
-func fibCallsProgram(t *testing.T, calls int) *program.Program {
-	t.Helper()
+func fibCallsProgram(calls int) *program.Program {
 	fib := fibFunction()
 	b := instr.NewBuilder()
 	loop, done := b.Label(), b.Label()
@@ -566,7 +565,7 @@ func fibCallsProgram(t *testing.T, calls int) *program.Program {
 	b.Br(loop)
 	b.Bind(done).Emit(instr.LOCAL_GET, 1)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return program.New(code, program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithConstants(fib))
 }
 
@@ -592,8 +591,7 @@ func fibFlatCallsProgram(t *testing.T, calls int) *program.Program {
 // indirectFibCallsProgram calls indirectFibFunction(n, self) calls times,
 // module locals [0] the counter and [1] the running sum, and leaves the sum
 // on the stack.
-func indirectFibCallsProgram(t *testing.T, n, calls int) *program.Program {
-	t.Helper()
+func indirectFibCallsProgram(n, calls int) *program.Program {
 	fib := indirectFibFunction()
 	b := instr.NewBuilder()
 	loop, done := b.Label(), b.Label()
@@ -605,7 +603,7 @@ func indirectFibCallsProgram(t *testing.T, n, calls int) *program.Program {
 	b.Br(loop)
 	b.Bind(done).Emit(instr.LOCAL_GET, 1)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return program.New(code, program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithConstants(fib))
 }
 
@@ -1114,15 +1112,14 @@ func concat(t *testing.T, n int) *program.Program {
 // adds the length of a constant concatenated with itself: an operation native
 // code bridges, so f's native code leaves there while the loop's
 // promoted locals live in the caller's native frame.
-func deopt(t *testing.T, n, k int) *program.Program {
-	t.Helper()
+func deopt(n, k int) *program.Program {
 	fb := instr.NewBuilder()
 	slow := fb.Label()
 	fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, uint64(k)).Emit(instr.I32_EQ).BrIf(slow)
 	fb.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
 	fb.Bind(slow).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CONST_GET, 1).Emit(instr.STRING_CONCAT).Emit(instr.STRING_LEN).Emit(instr.I32_ADD).Emit(instr.RETURN)
 	fcode, err := fb.Assemble()
-	require.NoError(t, err)
+	must(err)
 	f := &types.Function{
 		Typ:  &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
 		Code: instr.Marshal(fcode),
@@ -1143,7 +1140,7 @@ func deopt(t *testing.T, n, k int) *program.Program {
 	b.Br(loop)
 	b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_ADD)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return program.New(code, program.WithLocals(types.TypeI32(), types.TypeI32(), types.TypeI32(), types.TypeI32()),
 		program.WithConstants(f, types.String("abc")))
 }
@@ -1153,8 +1150,7 @@ func deopt(t *testing.T, n, k int) *program.Program {
 // refuted dynamic CALL deopts five native activations deep, each holding a
 // spilled operand. Constants are [g, inc, dec]. Module locals [0] the counter
 // and [1] the running sum, left on the stack.
-func descent(t *testing.T, warm int) *program.Program {
-	t.Helper()
+func descent(warm int) *program.Program {
 	g := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}})
 	deeper := g.Label()
 	g.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 4), instr.MustNew(instr.I32_NE)).BrIf(deeper)
@@ -1180,7 +1176,7 @@ func descent(t *testing.T, warm int) *program.Program {
 	}
 	b.Emit(instr.LOCAL_GET, 1)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return program.New(code, program.WithLocals(types.TypeI32(), types.TypeI32()),
 		program.WithConstants(g.MustBuild(), incFunction(), decFunction()))
 }
@@ -1409,8 +1405,7 @@ func runProgramString(t *testing.T, prog *program.Program) (string, int) {
 // is a/b + a, which traps for b == 0. It returns the program and the leaf's
 // type. Called directly, leaf is constant 0; called indirectly, global 1
 // holds the callee and constants 0 and 1 are leaf and its sibling a-b.
-func leafSumProgram(t *testing.T, indirect bool) *program.Program {
-	t.Helper()
+func leafSumProgram(indirect bool) *program.Program {
 	typ := &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}
 	leaf := types.NewFunctionBuilder(typ)
 	leaf.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_DIV_S).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.RETURN)
@@ -1444,7 +1439,7 @@ func leafSumProgram(t *testing.T, indirect bool) *program.Program {
 	}
 	b.Emit(instr.CONST_GET, 2).Emit(instr.CALL)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return program.New(code,
 		program.WithConstants(leaf.MustBuild(), sibling.MustBuild(), sum.MustBuild()),
 		program.WithGlobals(types.TypeI32(), typ))
@@ -1828,15 +1823,14 @@ func (k mapKey) emit(b *instr.Builder, mul, space uint64) {
 // locals after them. It leaves the accumulator times 1000 plus the map's length.
 func mapProgram(t *testing.T, typ *types.MapType, capacity, iterations int, constants []types.Value, extra []types.Type, body func(b *instr.Builder)) *program.Program {
 	t.Helper()
-	return mapProgramFrom(t, typ, func(b *instr.Builder) {
+	return mapProgramFrom(typ, func(b *instr.Builder) {
 		b.Emit(instr.I32_CONST, uint64(capacity)).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
 	}, iterations, constants, extra, body)
 }
 
 // mapProgramFrom is mapProgram with the module's first instructions, which
 // leave the map in local 0, given by start, and the types declared after typ.
-func mapProgramFrom(t *testing.T, typ *types.MapType, start func(b *instr.Builder), iterations int, constants []types.Value, extra []types.Type, body func(b *instr.Builder), declared ...types.Type) *program.Program {
-	t.Helper()
+func mapProgramFrom(typ *types.MapType, start func(b *instr.Builder), iterations int, constants []types.Value, extra []types.Type, body func(b *instr.Builder), declared ...types.Type) *program.Program {
 	b := instr.NewBuilder()
 	loop, done := b.Label(), b.Label()
 	start(b)
@@ -1847,7 +1841,7 @@ func mapProgramFrom(t *testing.T, typ *types.MapType, start func(b *instr.Builde
 	b.Bind(done)
 	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1000).Emit(instr.I32_MUL).Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_LEN).Emit(instr.I32_ADD)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	locals := append([]types.Type{typ, types.TypeI32(), types.TypeI32()}, extra...)
 	return program.New(code, program.WithLocals(locals...), program.WithTypes(append([]types.Type{typ}, declared...)...), program.WithConstants(constants...))
 }
