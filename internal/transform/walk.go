@@ -1142,8 +1142,9 @@ func (w *walker) callee(at int) *types.Function {
 
 // reuses returns the member the RETURN_CALL at the stack's top calls
 // with the frame it already has, when there is one: a plain function, not a
-// closure, with every argument on the stack and no slot a store could box
-// wide, since a deopt part-way through the stores could not resume threaded.
+// closure and with no captures, so no upvals, with every argument on the stack
+// and no slot a store could box wide, since a deopt part-way through the stores
+// could not resume threaded.
 func (w *walker) reuses(target *types.Function) (int, bool) {
 	callee := w.stack[len(w.stack)-1]
 	if w.activation.address == 0 || callee.closure != 0 || !callee.referenceKnown ||
