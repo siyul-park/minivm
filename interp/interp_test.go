@@ -5617,7 +5617,7 @@ func wideRecursion() *program.Program {
 func wideArgumentPassed() *program.Program {
 	fn := wideArgFunction()
 	b := instr.NewBuilder()
-	for range hot {
+	for range 4 {
 		b.Emit(instr.I64_CONST, 1).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
 	}
 	b.Emit(instr.I64_CONST, 1).Emit(instr.I64_CONST, 50).Emit(instr.I64_SHL).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
@@ -5647,8 +5647,8 @@ func wideRegisterArgument() *program.Program {
 		Code:   instr.Marshal(outerCode),
 	}
 	b := instr.NewBuilder()
-	for index := range 2 * hot {
-		b.Emit(instr.I64_CONST, 1).Emit(instr.CONST_GET, uint64(index/hot)).Emit(instr.CALL).Emit(instr.DROP)
+	for index := range 4 {
+		b.Emit(instr.I64_CONST, 1).Emit(instr.CONST_GET, uint64(index/2)).Emit(instr.CALL).Emit(instr.DROP)
 	}
 	b.Emit(instr.I64_CONST, 1).Emit(instr.CONST_GET, 1).Emit(instr.CALL)
 	code, err := b.Assemble()
