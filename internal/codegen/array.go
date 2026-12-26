@@ -37,37 +37,18 @@ func containerGet(state *state, current step) (value, error) {
 		body = append(body, containerFallback(current.op, jen.Id("index"), width(current.op))...)
 		return value{op: current.op, head: current.op, handler: standalone(current.op, nil, body)}, nil
 	}
-	if len(state.stack) == 2 && current.op == instr.ARRAY_GET && state.stack[0].object != nil {
-		container := state.stack[0]
-		index := state.stack[1]
-		read := slices.Concat([]jen.Code{overflowAt(0)}, index.check, index.body, []jen.Code{
-			jen.List(jen.Id("array"), jen.Id("ok")).Op(":=").Id("i").Dot("heap").Dot("At").Call(container.object).Assert(typeName(container.typ)),
-			jen.If(jen.Op("!").Id("ok")).Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
-			jen.Id("at").Op(":=").Int().Call(index.raw),
-			indexGuard(jen.Id("at"), jen.Lit(1), jen.Len(jen.Id("array"))),
-			jen.Id("result").Op(":=").Add(boxElem(current.kind, jen.Id("array"), jen.Id("at"))),
-			push(jen.Id("result")),
-			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width),
-		})
-		state.stack = nil
-		return value{op: current.op, head: container.head, compile: fused(container.head, slices.Concat(container.compile, index.compile), read...)}, nil
-	}
-	if len(state.stack) == 2 && current.op == instr.ARRAY_GET && isContainerSource(state.stack[0].op) && state.stack[0].typ != nil {
-		container := state.stack[0]
-		index := state.stack[1]
-		tail := func(result jen.Code) []jen.Code {
-			return []jen.Code{push(result), jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width), jen.Return()}
+	if len(state.stack) == 2 && current.op == instr.ARRAY_GET && typed(state.stack[0]) {
+		container, index := state.stack[0], state.stack[1]
+		box := boxElem(current.kind, jen.Id("array"), jen.Id("at"))
+		hit := push(box)
+		if container.object != nil {
+			// The constant form names the element it boxes.
+			hit = jen.Id("result").Op(":=").Add(box).Line().Add(push(jen.Id("result")))
 		}
-		read := slices.Concat([]jen.Code{overflowAt(0)}, container.check, container.body, index.check, index.body, []jen.Code{
-			reference(container.boxed),
-			jen.Id("at").Op(":=").Int().Call(index.raw),
-			jen.If(
-				jen.List(jen.Id("array"), jen.Id("ok")).Op(":=").Id("i").Dot("heap").Dot("At").Call(container.raw).Assert(typeName(container.typ)),
-				jen.Id("ok"),
-			).Block(append([]jen.Code{
-				indexGuard(jen.Id("at"), jen.Lit(1), jen.Len(jen.Id("array"))),
-			}, tail(boxElem(current.kind, jen.Id("array"), jen.Id("at")))...)...),
-		}, tail(jen.Id("i").Dot("arrayGet").Call(container.raw, jen.Id("at"))))
+		read := append([]jen.Code{overflowAt(0)}, element(state, container, index, slices.Concat(index.check, index.body),
+			hit,
+			push(jen.Id("i").Dot("arrayGet").Call(container.raw, jen.Id("at"))),
+		)...)
 		state.stack = nil
 		return value{op: current.op, head: container.head, compile: fused(container.head, slices.Concat(container.compile, index.compile), read...)}, nil
 	}
@@ -127,57 +108,16 @@ func arrayStore(state *state, current step) (value, error) {
 		raw = val.boxed
 	}
 
-	compile := append(append(append([]jen.Code(nil), container.compile...), index.compile...), val.compile...)
-	body := []jen.Code{overflowAt(0)}
-
-	tail := func(array jen.Code) []jen.Code {
-		return []jen.Code{
-			indexGuard(jen.Id("at"), jen.Lit(1), jen.Len(array)),
-			storeElem(kind, array, jen.Id("at"), raw),
-			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width),
-			jen.Return(),
-		}
-	}
-
-	switch {
-	case container.object != nil:
-		body = append(body, index.check...)
-		body = append(body, index.body...)
-		body = append(body, val.check...)
-		body = append(body, val.body...)
-		body = append(body,
-			jen.List(jen.Id("array"), jen.Id("ok")).Op(":=").Id("i").Dot("heap").Dot("At").Call(container.object).Assert(typeName(container.typ)),
-			jen.If(jen.Op("!").Id("ok")).Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
-			jen.Id("at").Op(":=").Int().Call(index.raw),
-		)
-		body = append(body, tail(jen.Id("array"))...)
-
-	case isContainerSource(container.op) && container.typ != nil:
-		body = append(body, container.check...)
-		body = append(body, container.body...)
-		body = append(body, index.check...)
-		body = append(body, index.body...)
-		body = append(body, val.check...)
-		body = append(body, val.body...)
-		body = append(body,
-			reference(container.boxed),
-			jen.Id("at").Op(":=").Int().Call(index.raw),
-		)
-
-		body = append(body, jen.If(
-			jen.List(jen.Id("array"), jen.Id("ok")).Op(":=").Id("i").Dot("heap").Dot("At").Call(container.raw).Assert(typeName(container.typ)),
-			jen.Id("ok"),
-		).Block(tail(jen.Id("array"))...))
-		body = append(body,
-			jen.Id("i").Dot("arraySet").Call(container.raw, jen.Id("at"), val.boxed),
-			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width),
-			jen.Return(),
-		)
-
-	default:
+	if !typed(container) {
 		return value{}, fmt.Errorf("no fusion lowering for %s", instr.TypeOf(current.op).Mnemonic)
 	}
 
+	compile := slices.Concat(container.compile, index.compile, val.compile)
+	body := append([]jen.Code{overflowAt(0)}, element(state, container, index, slices.Concat(index.check, index.body, val.check, val.body),
+		storeElem(kind, jen.Id("array"), jen.Id("at"), raw),
+		jen.Id("i").Dot("arraySet").Call(container.raw, jen.Id("at"), val.boxed),
+		jen.Return(),
+	)...)
 	state.stack = nil
 	return value{op: current.op, head: container.head, compile: fused(container.head, compile, body...)}, nil
 }
@@ -194,6 +134,35 @@ func arraySet() jen.Code {
 		jen.Id("i").Dot("sp").Op("-=").Lit(3),
 		next(),
 	)
+}
+
+// typed reports whether container names the typed array it holds: a constant,
+// or a slot of a declared type.
+func typed(container value) bool {
+	return container.object != nil || isContainerSource(container.op) && container.typ != nil
+}
+
+// element evaluates the container and operands, runs hit on the element at
+// index of array, the typed array container holds, and moves past the
+// instruction. A constant container of another type traps, and ends with done;
+// a slot's takes miss instead.
+func element(state *state, container, index value, operands []jen.Code, hit, miss jen.Code, done ...jen.Code) []jen.Code {
+	advance := jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width)
+	array := jen.List(jen.Id("array"), jen.Id("ok")).Op(":=").Id("i").Dot("heap").Dot("At")
+	at := jen.Id("at").Op(":=").Int().Call(index.raw)
+	guard := indexGuard(jen.Id("at"), jen.Lit(1), jen.Len(jen.Id("array")))
+	if container.object != nil {
+		return append(append(operands,
+			array.Call(container.object).Assert(typeName(container.typ)),
+			jen.If(jen.Op("!").Id("ok")).Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
+			at, guard, hit, advance,
+		), done...)
+	}
+	return slices.Concat(container.check, container.body, operands, []jen.Code{
+		reference(container.boxed), at,
+		jen.If(array.Call(container.raw).Assert(typeName(container.typ)), jen.Id("ok")).Block(guard, hit, advance, jen.Return()),
+		miss, advance, jen.Return(),
+	})
 }
 
 func arrayNew() jen.Code {
