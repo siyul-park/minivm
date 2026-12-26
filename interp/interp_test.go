@@ -4193,7 +4193,7 @@ var runTests = slices.Concat([]runTest{
 		values:  []types.Value{types.I64(1 << 50), types.I64(5)},
 		exits:   []string{"bridge", "call"},
 	},
-}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), keyOrderRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
+}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
 
@@ -8430,6 +8430,492 @@ func assembled(b *instr.Builder) []instr.Instruction {
 		panic(err)
 	}
 	return code
+}
+
+// continuationRows resume continuations and built-in walkers to their end.
+func continuationRows() []runTest {
+	rows := []runTest{
+		{name: "a generator sums what it yields", program: yieldingSum(), values: []types.Value{types.I32(1 + 2 + 3 + 99)}, exits: []string{"suspend", "resume"}},
+		{name: "passes a value into each suspension", program: echoing(), values: []types.Value{types.I32(1 + 100 + 1000)}, exits: []string{"bridge", "suspend", "resume"}},
+		{name: "round-robins two green threads", program: greenThreads(), values: []types.Value{types.I32(121212)}, exits: []string{"suspend"}},
+		{name: "leaves the heap as it found it once a generator finishes", program: drainedGenerator(), exits: []string{"suspend", "resume"}},
+		{name: "keeps an inner handler across a suspension it does not handle", program: innerHandler(), values: []types.Value{types.I32(5 + 100 + 1)}, exits: []string{"bridge", "suspend", "resume"}},
+		{name: "raises resume_throw at the suspension of a suspended continuation", program: throwAtSuspension(), values: []types.Value{types.I32(9 + 1000)}, exits: []string{"bridge", "suspend", "resume"}},
+		{name: "raises resume_throw in the resumer of a continuation that never started", program: throwUnstarted(), values: []types.Value{types.I32(9 + 2)}, exits: []string{"bridge", "resume"}},
+		{name: "traps a continuation resumed twice", program: resumedTwice(), err: interp.ErrContinuationConsumed, exits: []string{"bridge", "suspend", "resume"}},
+		{name: "traps a continuation that resumes itself", program: resumesItself(), err: interp.ErrContinuationRunning, exits: []string{"bridge", "resume"}},
+		{name: "traps a suspension no handler takes", program: unhandledSuspension(), err: interp.ErrUnhandledTag, exits: []string{"bridge", "deopt"}},
+		{name: "consumes a continuation over a host function that fails", program: failedHostBody(), err: interp.ErrContinuationConsumed, exits: []string{"bridge", "resume"}},
+		{name: "leaves an exception a continuation raises to the resumer", program: raisingBody(), values: []types.Value{types.I32(7 + 1)}, exits: []string{"bridge", "resume"}},
+		{name: "walks an array by element", program: elementWalk(), values: []types.Value{types.I32(10 + 20 + 30)}, exits: []string{"resume"}},
+		{name: "walks an array by index and element", program: entryWalk(), values: []types.Value{types.I32(0 + 1 + 2 + 10 + 20 + 30)}, exits: []string{"resume"}},
+		{name: "walks an array to the elements appended during the walk", program: appendingWalk(), values: []types.Value{types.I32(7 + 100)}, exits: []string{"bridge", "resume"}},
+		{name: "walks a string by rune", program: runeWalk(), values: []types.Value{types.I32(104 + 233 + 121)}, exits: []string{"resume"}},
+		{name: "walks a string by one-rune string", program: runeStringWalk(), values: []types.Value{types.I32(1 + 2 + 1)}, exits: []string{"resume"}},
+		{name: "steps a walker in place under a clause that takes another tag first", program: secondClause(), values: []types.Value{types.I32(10 + 20 + 30)}, threaded: true},
+		{name: "traps the handle a copied walker left behind after a step in place", program: staleWalker(), err: interp.ErrContinuationConsumed, exits: []string{"bridge", "deopt"}},
+	}
+	// A scalar suspended under a tag of any is read back.
+	for _, tt := range []struct {
+		name  string
+		typ   types.Type
+		value []instr.Instruction
+		want  types.Value
+		exits []string
+	}{
+		{"inline i64", types.TypeI64(), []instr.Instruction{instr.MustNew(instr.I64_CONST, 1)}, types.I64(1), []string{"bridge", "suspend"}},
+		{"wide i64", types.TypeI64(), []instr.Instruction{instr.MustNew(instr.I64_CONST, 1<<60)}, types.I64(1 << 60), []string{"bridge", "box", "suspend"}},
+		{"f64", types.TypeF64(), []instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(1.5))}, types.F64(1.5), []string{"bridge", "suspend"}},
+		{"i1", types.TypeI1(), []instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_EQZ)}, types.I1(true), []string{"bridge", "suspend"}},
+	} {
+		rows = append(rows, runTest{name: "suspends a scalar under a tag of any: " + tt.name + " under a tag of any", program: scalarSuspension(tt.typ, tt.value), values: []types.Value{tt.want}, exits: tt.exits})
+	}
+	// A guest handler inside a host call catches a suspension the host's
+	// results cannot hold.
+	overflow := []types.Value{types.I32(interp.ErrorCode(interp.ErrStackOverflow))}
+	rows = append(rows,
+		runTest{name: "catches a host call's oversized suspension in the module", program: guardedSuspension(false), values: overflow, exits: []string{"deopt", "call"}},
+		runTest{name: "catches a host call's oversized suspension in a continuation", program: guardedSuspension(true), values: overflow, exits: []string{"bridge", "deopt", "call"}})
+	// The container is read through an any local, so the verifier lets its
+	// shape reach the interpreter.
+	for _, tt := range []struct {
+		name string
+		iter instr.Opcode
+		tag  []types.Type
+		elem types.Value
+	}{
+		{"array with a string tag", instr.ARRAY_ITER, []types.Type{types.TypeString()}, types.TypedArray[int32]{1}},
+		{"array with three values", instr.ARRAY_ITER, []types.Type{types.TypeI32(), types.TypeI32(), types.TypeI32()}, types.TypedArray[int32]{1}},
+		{"string with an f32 tag", instr.STRING_ITER, []types.Type{types.TypeF32()}, types.String("a")},
+		{"string iterated as an array", instr.ARRAY_ITER, []types.Type{types.TypeI32()}, types.String("a")},
+		{"array iterated as a string", instr.STRING_ITER, []types.Type{types.TypeI32()}, types.TypedArray[int32]{1}},
+		{"array iterated as a map", instr.MAP_ITER, []types.Type{types.TypeI32()}, types.TypedArray[int32]{1}},
+	} {
+		rows = append(rows, runTest{name: "traps an iterator: " + tt.name, program: unfitWalk(tt.iter, tt.tag, tt.elem), err: interp.ErrTypeMismatch, exits: []string{"bridge"}})
+	}
+	return rows
+}
+
+// yieldingSum sums what a generator yields and then returns.
+func yieldingSum() *program.Program {
+	yield := named("yield", types.TypeI32())
+	numbers := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
+	gen := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, []types.Type{types.TypeI32()}, func(b *instr.Builder) {
+		loop, done := b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_SET, 0)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 4).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.I32_CONST, 99).Emit(instr.RETURN)
+	})
+	code := assembledBy(func(b *instr.Builder) {
+		loop, next, done := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, next).Br(done)
+		b.Bind(next).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD)
+	})
+	return program.New(code, program.WithTags(yield), program.WithConstants(gen), program.WithLocals(numbers, types.TypeI32()))
+}
+
+// echoing passes a value into each suspension of its continuation.
+func echoing() *program.Program {
+	echo := named("echo", types.TypeI32())
+	echo.Type.Returns = []types.Type{types.TypeI32()}
+	numbers := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
+	body := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+		b.Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
+	})
+	code := assembledBy(func(b *instr.Builder) {
+		first, second, never, end := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, first).Emit(instr.UNREACHABLE)
+		b.Bind(first).Emit(instr.LOCAL_SET, 0).Emit(instr.I32_CONST, 100).Emit(instr.I32_ADD)
+		b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, second).Emit(instr.UNREACHABLE)
+		b.Bind(second).Emit(instr.LOCAL_SET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_ADD)
+		b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, never).Br(end)
+		b.Bind(never).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
+		b.Bind(end)
+	})
+	return program.New(code, program.WithTags(echo), program.WithConstants(body), program.WithLocals(numbers))
+}
+
+// greenThreads resumes two threads in turn and records their order.
+func greenThreads() *program.Program {
+	yield := named("yield", types.TypeI32())
+	unit := types.NewContinuationType(&types.FunctionType{})
+	thread := func(id uint64) *types.Function {
+		return function(&types.FunctionType{}, nil, func(b *instr.Builder) {
+			for range 3 {
+				b.Emit(instr.I32_CONST, id).Emit(instr.SUSPEND, 0)
+			}
+			b.Emit(instr.RETURN)
+		})
+	}
+	code := assembledBy(func(b *instr.Builder) {
+		loop, next, done := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 1)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 4).Emit(instr.I32_CONST, 6).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, next).Emit(instr.UNREACHABLE)
+		b.Bind(next).Emit(instr.LOCAL_SET, 3)
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 10).Emit(instr.I32_MUL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 4).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 4).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 2)
+	})
+	return program.New(code, program.WithTags(yield), program.WithConstants(thread(1), thread(2)),
+		program.WithLocals(unit, unit, types.TypeI32(), unit, types.TypeI32()))
+}
+
+// drainedGenerator resumes a generator of two yields until it returns.
+func drainedGenerator() *program.Program {
+	yield := named("yield", types.TypeI32())
+	unit := types.NewContinuationType(&types.FunctionType{})
+	gen := function(&types.FunctionType{}, nil, func(b *instr.Builder) {
+		b.Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 2).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
+	})
+	code := assembledBy(func(b *instr.Builder) {
+		loop, next, done := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, next).Br(done)
+		b.Bind(next).Emit(instr.LOCAL_SET, 0).Emit(instr.DROP).Br(loop)
+		b.Bind(done)
+	})
+	return program.New(code, program.WithTags(yield), program.WithConstants(gen), program.WithLocals(unit))
+}
+
+// innerHandler suspends past an inner prompt that takes another tag.
+func innerHandler() *program.Program {
+	yield := named("yield", types.TypeI32())
+	other := named("other", types.TypeI32())
+	numbers := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
+	sub := function(&types.FunctionType{}, nil, func(b *instr.Builder) {
+		b.Emit(instr.I32_CONST, 5).Emit(instr.SUSPEND, 1).Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
+	})
+	mid := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+		handled, finished := b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, handled).Br(finished)
+		b.Bind(handled).Emit(instr.DROP).Emit(instr.I32_CONST, 100).Emit(instr.I32_ADD).Emit(instr.RETURN)
+		b.Bind(finished).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+	})
+	code := assembledBy(func(b *instr.Builder) {
+		outer, again, done := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{1}, outer).Emit(instr.UNREACHABLE)
+		b.Bind(outer).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Resume([]uint64{1}, again).Br(done)
+		b.Bind(again).Emit(instr.UNREACHABLE)
+		b.Bind(done).Emit(instr.I32_ADD)
+	})
+	return program.New(code, program.WithTags(yield, other), program.WithConstants(sub, mid), program.WithLocals(numbers))
+}
+
+// throwAtSuspension resumes a suspended continuation with an exception.
+func throwAtSuspension() *program.Program {
+	yield := named("yield", types.TypeI32())
+	fb := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
+	from, to, catch := fb.Label(), fb.Label(), fb.Label()
+	fb.Bind(from).Emit(instr.I32_CONST, 5).Emit(instr.SUSPEND, 0).Bind(to).Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
+	fb.Bind(catch).Emit(instr.I32_CONST, 1000).Emit(instr.I32_ADD).Emit(instr.RETURN)
+	fb.Try(from, to, catch, 0)
+	body := fb.MustBuild()
+	code := assembledBy(func(b *instr.Builder) {
+		next, never, end := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Emit(instr.UNREACHABLE)
+		b.Bind(next).Emit(instr.SWAP).Emit(instr.DROP).Emit(instr.I32_CONST, 9).Emit(instr.SWAP)
+		b.ResumeThrow([]uint64{0}, never).Br(end)
+		b.Bind(never).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
+		b.Bind(end)
+	})
+	return program.New(code, program.WithTags(yield), program.WithConstants(body))
+}
+
+// throwUnstarted throws into a continuation before its first RESUME.
+func throwUnstarted() *program.Program {
+	yield := named("yield", types.TypeI32())
+	numbers := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
+	body := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+		b.Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
+	})
+	b := instr.NewBuilder()
+	from, to, catch, never, end := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+	b.Bind(from).Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
+	b.Emit(instr.I32_CONST, 9).Emit(instr.LOCAL_GET, 0).ResumeThrow([]uint64{0}, never).Br(end)
+	b.Bind(never).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
+	b.Bind(to)
+	b.Bind(catch).Emit(instr.I32_CONST, 2).Emit(instr.I32_ADD)
+	b.Bind(end)
+	b.Try(from, to, catch, 1)
+	code := assembled(b)
+	return program.New(code, program.WithTags(yield), program.WithConstants(body), program.WithLocals(numbers), program.WithHandlers(b.Handlers()...))
+}
+
+// resumedTwice resumes a handle its first RESUME consumed.
+func resumedTwice() *program.Program {
+	yield := named("yield", types.TypeI32())
+	unit := types.NewContinuationType(&types.FunctionType{})
+	body := function(&types.FunctionType{}, nil, func(b *instr.Builder) {
+		b.Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
+	})
+	code := assembledBy(func(b *instr.Builder) {
+		first, stale, end := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, first).Emit(instr.UNREACHABLE)
+		b.Bind(first).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, stale).Br(end)
+		b.Bind(stale).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
+		b.Bind(end)
+	})
+	return program.New(code, program.WithTags(yield), program.WithConstants(body), program.WithLocals(unit))
+}
+
+// resumesItself resumes, from its body, the handle that runs it.
+func resumesItself() *program.Program {
+	yield := named("yield", types.TypeI32())
+	unit := types.NewContinuationType(&types.FunctionType{})
+	body := function(&types.FunctionType{}, nil, func(b *instr.Builder) {
+		again, end := b.Label(), b.Label()
+		b.Emit(instr.GLOBAL_GET, 0).Resume([]uint64{0}, again).Br(end)
+		b.Bind(again).Emit(instr.DROP).Emit(instr.DROP)
+		b.Bind(end).Emit(instr.RETURN)
+	})
+	code := assembledBy(func(b *instr.Builder) {
+		next, end := b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.GLOBAL_TEE, 0)
+		b.Resume([]uint64{0}, next).Br(end)
+		b.Bind(next).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
+		b.Bind(end)
+	})
+	return program.New(code, program.WithTags(yield), program.WithConstants(body), program.WithGlobals(unit))
+}
+
+// unhandledSuspension suspends a tag no clause takes.
+func unhandledSuspension() *program.Program {
+	yield := named("yield", types.TypeI32())
+	other := named("other", types.TypeI32())
+	body := function(&types.FunctionType{}, nil, func(b *instr.Builder) {
+		b.Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 1).Emit(instr.RETURN)
+	})
+	code := assembledBy(func(b *instr.Builder) {
+		next, end := b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Br(end)
+		b.Bind(next).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
+		b.Bind(end)
+	})
+	return program.New(code, program.WithTags(yield, other), program.WithConstants(body))
+}
+
+// failedHostBody resumes again a continuation whose host body failed.
+func failedHostBody() *program.Program {
+	unit := types.NewContinuationType(&types.FunctionType{})
+	boom := errors.New("boom")
+	host := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) { return 0, nil, boom })
+	b := instr.NewBuilder()
+	from, to, catch := b.Label(), b.Label(), b.Label()
+	b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
+	b.Bind(from).Emit(instr.LOCAL_GET, 0).Resume(nil).Emit(instr.UNREACHABLE).Bind(to)
+	b.Bind(catch).Emit(instr.DROP).Emit(instr.LOCAL_GET, 0).Resume(nil)
+	b.Try(from, to, catch, 1)
+	code := assembled(b)
+	return program.New(code, program.WithConstants(host), program.WithLocals(unit), program.WithHandlers(b.Handlers()...))
+}
+
+// raisingBody resumes a body that throws, under a handler.
+func raisingBody() *program.Program {
+	yield := named("yield", types.TypeI32())
+	body := function(&types.FunctionType{}, nil, func(b *instr.Builder) {
+		b.Emit(instr.I32_CONST, 7).Emit(instr.THROW)
+	})
+	b := instr.NewBuilder()
+	from, to, catch, next := b.Label(), b.Label(), b.Label(), b.Label()
+	b.Bind(from).Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Emit(instr.UNREACHABLE)
+	b.Bind(next).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
+	b.Bind(to)
+	b.Bind(catch).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD)
+	b.Try(from, to, catch, 0)
+	code := assembled(b)
+	return program.New(code, program.WithTags(yield), program.WithConstants(body), program.WithHandlers(b.Handlers()...))
+}
+
+// elementWalk walks an array by element.
+func elementWalk() *program.Program {
+	walker := program.WithLocals(types.NewContinuationType(&types.FunctionType{}), types.TypeI32())
+	code := walkOf(instr.ARRAY_ITER, 1, nil, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) })
+	return program.New(code, program.WithTags(named("item", types.TypeI32())), program.WithConstants(types.TypedArray[int32]{10, 20, 30}), walker)
+}
+
+// entryWalk walks an array by index and element.
+func entryWalk() *program.Program {
+	walker := program.WithLocals(types.NewContinuationType(&types.FunctionType{}), types.TypeI32())
+	code := walkOf(instr.ARRAY_ITER, 2, nil, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) })
+	return program.New(code, program.WithTags(named("item", types.TypeI32(), types.TypeI32())), program.WithConstants(types.TypedArray[int32]{10, 20, 30}), walker)
+}
+
+// appendingWalk appends to the array it walks.
+func appendingWalk() *program.Program {
+	unit := types.NewContinuationType(&types.FunctionType{})
+	arr := types.NewArrayType(types.TypeI32())
+	b := instr.NewBuilder()
+	loop, next, once, done := b.Label(), b.Label(), b.Label(), b.Label()
+	b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 2)
+	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 7).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+	b.Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_ITER, 0).Emit(instr.LOCAL_SET, 0)
+	b.Bind(loop).Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, next).Br(done)
+	b.Bind(next).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+	b.Emit(instr.LOCAL_GET, 3).BrIf(once)
+	b.Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_SET, 3)
+	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 100).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+	b.Bind(once).Br(loop)
+	b.Bind(done).Emit(instr.LOCAL_GET, 1)
+	code := assembled(b)
+	return program.New(code, program.WithTags(named("item", types.TypeI32())), program.WithTypes(arr),
+		program.WithLocals(unit, types.TypeI32(), arr, types.TypeI32()))
+}
+
+// runeWalk walks a string by rune.
+func runeWalk() *program.Program {
+	walker := program.WithLocals(types.NewContinuationType(&types.FunctionType{}), types.TypeI32())
+	code := walkOf(instr.STRING_ITER, 1, nil, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) })
+	return program.New(code, program.WithTags(named("item", types.TypeI32())), program.WithConstants(types.String("héy")), walker)
+}
+
+// runeStringWalk walks a string by one-rune string and sums the lengths.
+func runeStringWalk() *program.Program {
+	walker := program.WithLocals(types.NewContinuationType(&types.FunctionType{}), types.TypeI32())
+	code := walkOf(instr.STRING_ITER, 1, []instr.Opcode{instr.STRING_LEN}, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) })
+	return program.New(code, program.WithTags(named("item", types.TypeString())), program.WithConstants(types.String("héy")), walker)
+}
+
+// secondClause walks under a resume whose first clause takes another tag.
+func secondClause() *program.Program {
+	code := assembledBy(func(b *instr.Builder) {
+		loop, other, next, done := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.ARRAY_ITER, 1)
+		b.Bind(loop).Resume([]uint64{0, 1}, other, next).Br(done)
+		b.Bind(other).Emit(instr.UNREACHABLE)
+		b.Bind(next).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 0)
+	})
+	return program.New(code, program.WithTags(named("item", types.TypeString()), named("item", types.TypeI32())),
+		program.WithConstants(types.TypedArray[int32]{10, 20, 30}), program.WithLocals(types.TypeI32()))
+}
+
+// staleWalker resumes a walker by a handle an earlier step left behind.
+func staleWalker() *program.Program {
+	unit := types.NewContinuationType(&types.FunctionType{})
+	code := assembledBy(func(b *instr.Builder) {
+		first, second, stale, end := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.ARRAY_ITER, 0).Resume([]uint64{0}, first).Br(end)
+		b.Bind(first).Emit(instr.SWAP).Emit(instr.DROP).Emit(instr.DUP).Emit(instr.LOCAL_SET, 0)
+		b.Resume([]uint64{0}, second).Br(end)
+		b.Bind(second).Emit(instr.SWAP).Emit(instr.DROP).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, stale).Br(end)
+		b.Bind(stale).Emit(instr.DROP).Emit(instr.DROP)
+		b.Bind(end)
+	})
+	return program.New(code, program.WithTags(named("item", types.TypeI32())), program.WithConstants(types.TypedArray[int32]{10, 20, 30}), program.WithLocals(unit))
+}
+
+// guardedSuspension calls a host, from the module or a continuation, whose
+// Invoke of a guarded function suspends more than the host's results hold; the
+// function's handler returns the code of the trap.
+func guardedSuspension(resumed bool) *program.Program {
+	yield := named("yield", types.TypeI32())
+	// The handler returns the code of the trap it catches.
+	fb := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
+	from, to, catch := fb.Label(), fb.Label(), fb.Label()
+	fb.Bind(from).Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Bind(to).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+	fb.Bind(catch).Emit(instr.ERROR_CODE).Emit(instr.RETURN)
+	fb.Try(from, to, catch, 0)
+	guarded := fb.MustBuild()
+	host := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+		func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+			fn, err := vm.Const(0)
+			if err != nil {
+				return 0, nil, err
+			}
+			returns := make([]types.Boxed, 1)
+			if _, _, err = vm.Invoke(vm.Context(), fn, nil, returns); err != nil {
+				return 0, nil, err
+			}
+			results[0] = returns[0]
+			return 1, nil, nil
+		})
+	body := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+		b.Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.RETURN)
+	})
+	code := []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}
+	if resumed {
+		code = assembledBy(func(b *instr.Builder) {
+			next, end := b.Label(), b.Label()
+			b.Emit(instr.CONST_GET, 2).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Br(end)
+			b.Bind(next).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.I32_CONST, 0)
+			b.Bind(end)
+		})
+	}
+	return program.New(code, program.WithTags(yield), program.WithConstants(guarded, host, body))
+}
+
+// scalarSuspension suspends value under a tag of any and casts it to typ.
+func scalarSuspension(typ types.Type, value []instr.Instruction) *program.Program {
+	tag := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}}
+	body := function(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, nil, func(b *instr.Builder) {
+		for _, inst := range value {
+			b.Emit(inst.Opcode(), inst.Operands()...)
+		}
+		b.Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
+	})
+	code := assembledBy(func(b *instr.Builder) {
+		yielded := b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, yielded).Emit(instr.UNREACHABLE)
+		b.Bind(yielded).Emit(instr.DROP).Emit(instr.REF_CAST, 0)
+	})
+	return program.New(code, program.WithTags(tag), program.WithTypes(typ), program.WithConstants(body))
+}
+
+// unfitWalk makes an iterator whose tag does not fit its container.
+func unfitWalk(iter instr.Opcode, tag []types.Type, container types.Value) *program.Program {
+	code := assembledBy(func(b *instr.Builder) {
+		b.Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(iter, 0).Emit(instr.DROP)
+	})
+	return program.New(code, program.WithTags(named("item", tag...)), program.WithConstants(container), program.WithLocals(types.TypeAny()))
+}
+
+// named is a tag that delivers params.
+func named(name string, params ...types.Type) *types.Tag {
+	return &types.Tag{Name: name, Type: &types.FunctionType{Params: params}}
+}
+
+// assembledBy are the instructions build emits.
+func assembledBy(build func(b *instr.Builder)) []instr.Instruction {
+	b := instr.NewBuilder()
+	build(b)
+	return assembled(b)
+}
+
+// function is the function of type typ whose body build emits.
+func function(typ *types.FunctionType, locals []types.Type, build func(b *instr.Builder)) *types.Function {
+	return types.NewFunctionBuilder(typ).Locals(locals...).Append(assembledBy(build)...).MustBuild()
+}
+
+// walkOf walks the container build leaves with iter under tag, summing the i32
+// every yielded value converts to through conv.
+func walkOf(iter instr.Opcode, params int, conv []instr.Opcode, build func(b *instr.Builder)) []instr.Instruction {
+	return assembledBy(func(b *instr.Builder) {
+		loop, next, done := b.Label(), b.Label(), b.Label()
+		build(b)
+		b.Emit(iter, 0).Emit(instr.LOCAL_SET, 0)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, next).Br(done)
+		b.Bind(next).Emit(instr.LOCAL_SET, 0)
+		for range params {
+			for _, op := range conv {
+				b.Emit(op)
+			}
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		}
+		b.Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+	})
 }
 
 // digestScalar folds the k on the stack into an i32, as fold does, but a
@@ -17920,319 +18406,8 @@ func TestInterpreter_Run(t *testing.T) {
 		return types.NewFunctionBuilder(typ).Locals(locals...).Append(assemble(t, build)...).MustBuild()
 	}
 	yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
-	other := &types.Tag{Name: "other", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
-	echo := &types.Tag{Name: "echo", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
 	numbers := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
 	unit := types.NewContinuationType(&types.FunctionType{})
-
-	t.Run("runs a generator to the sum of what it yields", func(t *testing.T) {
-		gen := fnOf(t, &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, []types.Type{types.TypeI32()}, func(b *instr.Builder) {
-			loop, done := b.Label(), b.Label()
-			b.Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_SET, 0)
-			b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 4).Emit(instr.I32_GE_S).BrIf(done)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
-			b.Bind(done).Emit(instr.I32_CONST, 99).Emit(instr.RETURN)
-		})
-		code := assemble(t, func(b *instr.Builder) {
-			loop, next, done := b.Label(), b.Label(), b.Label()
-			b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
-			b.Bind(loop).Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, next).Br(done)
-			b.Bind(next).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
-			b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD)
-		})
-		prog := program.New(code, program.WithTags(yield), program.WithConstants(gen), program.WithLocals(numbers, types.TypeI32()))
-		require.NoError(t, program.Verify(prog))
-		require.Equal(t, types.I32(105), both(t, prog))
-	})
-
-	t.Run("passes a value into each suspension", func(t *testing.T) {
-		body := fnOf(t, &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
-			b.Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
-		})
-		code := assemble(t, func(b *instr.Builder) {
-			first, second, never, end := b.Label(), b.Label(), b.Label(), b.Label()
-			b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
-			b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, first).Emit(instr.UNREACHABLE)
-			b.Bind(first).Emit(instr.LOCAL_SET, 0).Emit(instr.I32_CONST, 100).Emit(instr.I32_ADD)
-			b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, second).Emit(instr.UNREACHABLE)
-			b.Bind(second).Emit(instr.LOCAL_SET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_ADD)
-			b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, never).Br(end)
-			b.Bind(never).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
-			b.Bind(end)
-		})
-		prog := program.New(code, program.WithTags(echo), program.WithConstants(body), program.WithLocals(numbers))
-		require.NoError(t, program.Verify(prog))
-		require.Equal(t, types.I32(1101), both(t, prog))
-	})
-
-	t.Run("round-robins two green threads", func(t *testing.T) {
-		thread := func(id uint64) *types.Function {
-			return fnOf(t, &types.FunctionType{}, nil, func(b *instr.Builder) {
-				for range 3 {
-					b.Emit(instr.I32_CONST, id).Emit(instr.SUSPEND, 0)
-				}
-				b.Emit(instr.RETURN)
-			})
-		}
-		code := assemble(t, func(b *instr.Builder) {
-			loop, next, done := b.Label(), b.Label(), b.Label()
-			b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
-			b.Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 1)
-			b.Bind(loop).Emit(instr.LOCAL_GET, 4).Emit(instr.I32_CONST, 6).Emit(instr.I32_GE_S).BrIf(done)
-			b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, next).Emit(instr.UNREACHABLE)
-			b.Bind(next).Emit(instr.LOCAL_SET, 3)
-			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 10).Emit(instr.I32_MUL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_SET, 1)
-			b.Emit(instr.LOCAL_GET, 4).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 4).Br(loop)
-			b.Bind(done).Emit(instr.LOCAL_GET, 2)
-		})
-		prog := program.New(code, program.WithTags(yield), program.WithConstants(thread(1), thread(2)),
-			program.WithLocals(unit, unit, types.TypeI32(), unit, types.TypeI32()))
-		require.NoError(t, program.Verify(prog))
-		require.Equal(t, types.I32(121212), both(t, prog))
-	})
-
-	t.Run("leaves the heap as it found it once a generator finishes", func(t *testing.T) {
-		gen := fnOf(t, &types.FunctionType{}, nil, func(b *instr.Builder) {
-			b.Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 2).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
-		})
-		code := assemble(t, func(b *instr.Builder) {
-			loop, next, done := b.Label(), b.Label(), b.Label()
-			b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
-			b.Bind(loop).Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, next).Br(done)
-			b.Bind(next).Emit(instr.LOCAL_SET, 0).Emit(instr.DROP).Br(loop)
-			b.Bind(done)
-		})
-		prog := program.New(code, program.WithTags(yield), program.WithConstants(gen), program.WithLocals(unit))
-		vm := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer vm.Close()
-
-		require.NoError(t, vm.Run(context.Background()))
-		vm.Reset()
-		first := live(vm)
-		require.NoError(t, vm.Run(context.Background()))
-		vm.Reset()
-		require.Equal(t, first, live(vm))
-	})
-
-	t.Run("suspends a scalar under a tag of any and reads it back", func(t *testing.T) {
-		tag := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}}
-		tests := []struct {
-			name  string
-			typ   types.Type
-			value []instr.Instruction
-			want  types.Value
-		}{
-			{name: "inline i64", typ: types.TypeI64(), value: []instr.Instruction{instr.MustNew(instr.I64_CONST, 1)}, want: types.I64(1)},
-			{name: "wide i64", typ: types.TypeI64(), value: []instr.Instruction{instr.MustNew(instr.I64_CONST, 1<<60)}, want: types.I64(1 << 60)},
-			{name: "f64", typ: types.TypeF64(), value: []instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(1.5))}, want: types.F64(1.5)},
-			{name: "i1", typ: types.TypeI1(), value: []instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_EQZ)}, want: types.I1(true)},
-		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				body := fnOf(t, &types.FunctionType{Returns: []types.Type{types.TypeAny()}}, nil, func(b *instr.Builder) {
-					for _, inst := range tt.value {
-						b.Emit(inst.Opcode(), inst.Operands()...)
-					}
-					b.Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
-				})
-				code := assemble(t, func(b *instr.Builder) {
-					yielded := b.Label()
-					b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, yielded).Emit(instr.UNREACHABLE)
-					b.Bind(yielded).Emit(instr.DROP).Emit(instr.REF_CAST, 0)
-				})
-				prog := program.New(code, program.WithTags(tag), program.WithTypes(tt.typ), program.WithConstants(body))
-				require.Equal(t, tt.want, both(t, prog))
-			})
-		}
-	})
-
-	t.Run("suspends across nested guest calls", func(t *testing.T) {
-		inner := fnOf(t, &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
-			b.Emit(instr.I32_CONST, 7).Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 40).Emit(instr.RETURN)
-		})
-		body := fnOf(t, &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
-			b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
-		})
-		code := assemble(t, func(b *instr.Builder) {
-			next, never, end := b.Label(), b.Label(), b.Label()
-			b.Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Emit(instr.UNREACHABLE)
-			b.Bind(next).Resume([]uint64{0}, never).Emit(instr.I32_ADD).Br(end)
-			b.Bind(never).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
-			b.Bind(end)
-		})
-		prog := program.New(code, program.WithTags(yield), program.WithConstants(inner, body))
-		require.Equal(t, types.I32(48), both(t, prog))
-	})
-
-	t.Run("keeps an inner handler across a suspension it does not handle", func(t *testing.T) {
-		sub := fnOf(t, &types.FunctionType{}, nil, func(b *instr.Builder) {
-			b.Emit(instr.I32_CONST, 5).Emit(instr.SUSPEND, 1).Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
-		})
-		mid := fnOf(t, &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
-			handled, finished := b.Label(), b.Label()
-			b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, handled).Br(finished)
-			b.Bind(handled).Emit(instr.DROP).Emit(instr.I32_CONST, 100).Emit(instr.I32_ADD).Emit(instr.RETURN)
-			b.Bind(finished).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-		})
-		code := assemble(t, func(b *instr.Builder) {
-			outer, again, done := b.Label(), b.Label(), b.Label()
-			b.Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
-			b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{1}, outer).Emit(instr.UNREACHABLE)
-			b.Bind(outer).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Resume([]uint64{1}, again).Br(done)
-			b.Bind(again).Emit(instr.UNREACHABLE)
-			b.Bind(done).Emit(instr.I32_ADD)
-		})
-		prog := program.New(code, program.WithTags(yield, other), program.WithConstants(sub, mid), program.WithLocals(numbers))
-		require.Equal(t, types.I32(106), both(t, prog))
-	})
-
-	t.Run("raises resume_throw at the suspension of a suspended continuation", func(t *testing.T) {
-		fb := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
-		from, to, catch := fb.Label(), fb.Label(), fb.Label()
-		fb.Bind(from).Emit(instr.I32_CONST, 5).Emit(instr.SUSPEND, 0).Bind(to).Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
-		fb.Bind(catch).Emit(instr.I32_CONST, 1000).Emit(instr.I32_ADD).Emit(instr.RETURN)
-		fb.Try(from, to, catch, 0)
-		body := fb.MustBuild()
-		code := assemble(t, func(b *instr.Builder) {
-			next, never, end := b.Label(), b.Label(), b.Label()
-			b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Emit(instr.UNREACHABLE)
-			b.Bind(next).Emit(instr.SWAP).Emit(instr.DROP).Emit(instr.I32_CONST, 9).Emit(instr.SWAP)
-			b.ResumeThrow([]uint64{0}, never).Br(end)
-			b.Bind(never).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
-			b.Bind(end)
-		})
-		prog := program.New(code, program.WithTags(yield), program.WithConstants(body))
-		require.Equal(t, types.I32(1009), both(t, prog))
-	})
-
-	t.Run("raises resume_throw in the resumer of a continuation that never started", func(t *testing.T) {
-		body := fnOf(t, &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
-			b.Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
-		})
-		b := instr.NewBuilder()
-		from, to, catch, never, end := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
-		b.Bind(from).Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
-		b.Emit(instr.I32_CONST, 9).Emit(instr.LOCAL_GET, 0).ResumeThrow([]uint64{0}, never).Br(end)
-		b.Bind(never).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
-		b.Bind(to)
-		b.Bind(catch).Emit(instr.I32_CONST, 2).Emit(instr.I32_ADD)
-		b.Bind(end)
-		b.Try(from, to, catch, 0)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithTags(yield), program.WithConstants(body), program.WithLocals(numbers), program.WithHandlers(b.Handlers()...))
-		require.Equal(t, types.I32(11), both(t, prog))
-	})
-
-	t.Run("traps a continuation resumed twice", func(t *testing.T) {
-		body := fnOf(t, &types.FunctionType{}, nil, func(b *instr.Builder) {
-			b.Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
-		})
-		code := assemble(t, func(b *instr.Builder) {
-			first, stale, end := b.Label(), b.Label(), b.Label()
-			b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
-			b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, first).Emit(instr.UNREACHABLE)
-			b.Bind(first).Emit(instr.DROP)
-			b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, stale).Br(end)
-			b.Bind(stale).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
-			b.Bind(end)
-		})
-		prog := program.New(code, program.WithTags(yield), program.WithConstants(body), program.WithLocals(unit))
-		require.ErrorIs(t, runProgramErr(t, prog, interp.WithThreshold(-1)), interp.ErrContinuationConsumed)
-	})
-
-	t.Run("traps a continuation that resumes itself", func(t *testing.T) {
-		body := fnOf(t, &types.FunctionType{}, nil, func(b *instr.Builder) {
-			again, end := b.Label(), b.Label()
-			b.Emit(instr.GLOBAL_GET, 0).Resume([]uint64{0}, again).Br(end)
-			b.Bind(again).Emit(instr.DROP).Emit(instr.DROP)
-			b.Bind(end).Emit(instr.RETURN)
-		})
-		code := assemble(t, func(b *instr.Builder) {
-			next, end := b.Label(), b.Label()
-			b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.GLOBAL_TEE, 0)
-			b.Resume([]uint64{0}, next).Br(end)
-			b.Bind(next).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
-			b.Bind(end)
-		})
-		prog := program.New(code, program.WithTags(yield), program.WithConstants(body), program.WithGlobals(unit))
-		require.ErrorIs(t, runProgramErr(t, prog, interp.WithThreshold(-1)), interp.ErrContinuationRunning)
-	})
-
-	t.Run("traps a suspension no handler takes", func(t *testing.T) {
-		body := fnOf(t, &types.FunctionType{}, nil, func(b *instr.Builder) {
-			b.Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 1).Emit(instr.RETURN)
-		})
-		code := assemble(t, func(b *instr.Builder) {
-			next, end := b.Label(), b.Label()
-			b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Br(end)
-			b.Bind(next).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
-			b.Bind(end)
-		})
-		prog := program.New(code, program.WithTags(yield, other), program.WithConstants(body))
-		require.ErrorIs(t, runProgramErr(t, prog, interp.WithThreshold(-1)), interp.ErrUnhandledTag)
-		require.ErrorIs(t, runProgramErr(t, prog, interp.WithThreshold(1)), interp.ErrUnhandledTag)
-	})
-
-	t.Run("consumes a continuation over a host function that fails", func(t *testing.T) {
-		boom := errors.New("boom")
-		host := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) { return 0, nil, boom })
-		b := instr.NewBuilder()
-		from, to, catch := b.Label(), b.Label(), b.Label()
-		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
-		b.Bind(from).Emit(instr.LOCAL_GET, 0).Resume(nil).Emit(instr.UNREACHABLE).Bind(to)
-		b.Bind(catch).Emit(instr.DROP).Emit(instr.LOCAL_GET, 0).Resume(nil)
-		b.Try(from, to, catch, 1)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithConstants(host), program.WithLocals(unit), program.WithHandlers(b.Handlers()...))
-		require.ErrorIs(t, runProgramErr(t, prog, interp.WithThreshold(-1)), interp.ErrContinuationConsumed)
-	})
-
-	t.Run("lets a guest handler inside a host call catch a suspension whose payload and continuation the host's results cannot hold", func(t *testing.T) {
-		// The handler returns the code of the trap it catches.
-		fb := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
-		from, to, catch := fb.Label(), fb.Label(), fb.Label()
-		fb.Bind(from).Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0).Bind(to).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-		fb.Bind(catch).Emit(instr.ERROR_CODE).Emit(instr.RETURN)
-		fb.Try(from, to, catch, 0)
-		guarded := fb.MustBuild()
-		host := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
-			func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
-				fn, err := vm.Const(0)
-				if err != nil {
-					return 0, nil, err
-				}
-				returns := make([]types.Boxed, 1)
-				if _, _, err = vm.Invoke(vm.Context(), fn, nil, returns); err != nil {
-					return 0, nil, err
-				}
-				results[0] = returns[0]
-				return 1, nil, nil
-			})
-		body := fnOf(t, &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
-			b.Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.RETURN)
-		})
-		for _, tt := range []struct {
-			name string
-			code []instr.Instruction
-		}{
-			{name: "from the module", code: []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}},
-			{name: "from a continuation", code: assemble(t, func(b *instr.Builder) {
-				next, end := b.Label(), b.Label()
-				b.Emit(instr.CONST_GET, 2).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Br(end)
-				b.Bind(next).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.I32_CONST, 0)
-				b.Bind(end)
-			})},
-		} {
-			t.Run(tt.name, func(t *testing.T) {
-				prog := program.New(tt.code, program.WithTags(yield), program.WithConstants(guarded, host, body))
-				require.Equal(t, types.I32(interp.ErrorCode(interp.ErrStackOverflow)), both(t, prog))
-			})
-		}
-	})
 
 	t.Run("re-arms a continuation the stack carries and hands a local-held one a new handle", func(t *testing.T) {
 		gen := fnOf(t, &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, []types.Type{types.TypeI32()}, func(b *instr.Builder) {
@@ -18300,91 +18475,27 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("leaves an exception a continuation raises to the resumer", func(t *testing.T) {
-		body := fnOf(t, &types.FunctionType{}, nil, func(b *instr.Builder) {
-			b.Emit(instr.I32_CONST, 7).Emit(instr.THROW)
-		})
-		b := instr.NewBuilder()
-		from, to, catch, next := b.Label(), b.Label(), b.Label(), b.Label()
-		b.Bind(from).Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Emit(instr.UNREACHABLE)
-		b.Bind(next).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
-		b.Bind(to)
-		b.Bind(catch).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD)
-		b.Try(from, to, catch, 0)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithTags(yield), program.WithConstants(body), program.WithHandlers(b.Handlers()...))
-		require.Equal(t, types.I32(8), both(t, prog))
-	})
-
-	// walk is the code that walks the container build leaves with iter under
-	// tag, summing the i32 every yielded value converts to through conv.
-	walk := func(t *testing.T, iter instr.Opcode, params int, conv []instr.Opcode, build func(b *instr.Builder)) []instr.Instruction {
-		t.Helper()
-		return assemble(t, func(b *instr.Builder) {
-			loop, next, done := b.Label(), b.Label(), b.Label()
-			build(b)
-			b.Emit(iter, 0).Emit(instr.LOCAL_SET, 0)
-			b.Bind(loop).Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, next).Br(done)
-			b.Bind(next).Emit(instr.LOCAL_SET, 0)
-			for range params {
-				for _, op := range conv {
-					b.Emit(op)
-				}
-				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-			}
-			b.Br(loop)
-			b.Bind(done).Emit(instr.LOCAL_GET, 1)
-		})
-	}
 	tagOf := func(params ...types.Type) *types.Tag {
 		return &types.Tag{Name: "item", Type: &types.FunctionType{Params: params}}
 	}
 	walker := program.WithLocals(unit, types.TypeI32())
 
-	t.Run("walks an array by element", func(t *testing.T) {
-		code := walk(t, instr.ARRAY_ITER, 1, nil, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) })
-		prog := program.New(code, program.WithTags(tagOf(types.TypeI32())), program.WithConstants(types.TypedArray[int32]{10, 20, 30}), walker)
-		require.Equal(t, types.I32(60), both(t, prog))
-	})
-
-	t.Run("walks an array by index and element", func(t *testing.T) {
-		code := walk(t, instr.ARRAY_ITER, 2, nil, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) })
-		prog := program.New(code, program.WithTags(tagOf(types.TypeI32(), types.TypeI32())), program.WithConstants(types.TypedArray[int32]{10, 20, 30}), walker)
-		require.Equal(t, types.I32(63), both(t, prog))
-	})
-
-	t.Run("walks an array to the elements appended during the walk", func(t *testing.T) {
-		arr := types.NewArrayType(types.TypeI32())
-		b := instr.NewBuilder()
-		loop, next, once, done := b.Label(), b.Label(), b.Label(), b.Label()
-		b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 2)
-		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 7).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND)
-		b.Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_ITER, 0).Emit(instr.LOCAL_SET, 0)
-		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, next).Br(done)
-		b.Bind(next).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-		b.Emit(instr.LOCAL_GET, 3).BrIf(once)
-		b.Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_SET, 3)
-		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 100).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND)
-		b.Bind(once).Br(loop)
-		b.Bind(done).Emit(instr.LOCAL_GET, 1)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithTags(tagOf(types.TypeI32())), program.WithTypes(arr),
-			program.WithLocals(unit, types.TypeI32(), arr, types.TypeI32()))
-		require.Equal(t, types.I32(107), both(t, prog))
-	})
-
-	t.Run("walks a string by rune", func(t *testing.T) {
-		code := walk(t, instr.STRING_ITER, 1, nil, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) })
-		prog := program.New(code, program.WithTags(tagOf(types.TypeI32())), program.WithConstants(types.String("héy")), walker)
-		require.Equal(t, types.I32(104+233+121), both(t, prog))
-	})
-
-	t.Run("walks a string by one-rune string", func(t *testing.T) {
-		code := walk(t, instr.STRING_ITER, 1, []instr.Opcode{instr.STRING_LEN}, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) })
-		prog := program.New(code, program.WithTags(tagOf(types.TypeString())), program.WithConstants(types.String("héy")), walker)
-		require.Equal(t, types.I32(4), both(t, prog))
+	t.Run("suspends across nested guest calls", func(t *testing.T) {
+		inner := fnOf(t, &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 7).Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 40).Emit(instr.RETURN)
+		})
+		body := fnOf(t, &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
+		})
+		code := assemble(t, func(b *instr.Builder) {
+			next, never, end := b.Label(), b.Label(), b.Label()
+			b.Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Emit(instr.UNREACHABLE)
+			b.Bind(next).Resume([]uint64{0}, never).Emit(instr.I32_ADD).Br(end)
+			b.Bind(never).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
+			b.Bind(end)
+		})
+		prog := program.New(code, program.WithTags(yield), program.WithConstants(inner, body))
+		require.Equal(t, types.I32(48), both(t, prog))
 	})
 
 	t.Run("steps a built-in walker in place when its handle is the stack's only reference", func(t *testing.T) {
@@ -18665,21 +18776,6 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("steps a walker in place under a clause that takes another tag first", func(t *testing.T) {
-		code := assemble(t, func(b *instr.Builder) {
-			loop, other, next, done := b.Label(), b.Label(), b.Label(), b.Label()
-			b.Emit(instr.CONST_GET, 0).Emit(instr.ARRAY_ITER, 1)
-			b.Bind(loop).Resume([]uint64{0, 1}, other, next).Br(done)
-			b.Bind(other).Emit(instr.UNREACHABLE)
-			b.Bind(next).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
-			b.Bind(done).Emit(instr.LOCAL_GET, 0)
-		})
-		prog := program.New(code, program.WithTags(tagOf(types.TypeString()), tagOf(types.TypeI32())),
-			program.WithConstants(types.TypedArray[int32]{10, 20, 30}), program.WithLocals(types.TypeI32()))
-		require.NoError(t, program.Verify(prog))
-		require.Equal(t, types.I32(60), both(t, prog))
-	})
-
 	t.Run("runs a walker's Fn once per step under a resume that lacks its tag", func(t *testing.T) {
 		mapType := types.NewMapType(types.TypeI32(), types.TypeI32())
 		calls := 0
@@ -18716,49 +18812,6 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, types.I32(6), value)
 		require.Equal(t, 4, calls, "three elements and the end")
-	})
-
-	t.Run("traps the handle a copied walker left behind after a step in place", func(t *testing.T) {
-		code := assemble(t, func(b *instr.Builder) {
-			first, second, stale, end := b.Label(), b.Label(), b.Label(), b.Label()
-			b.Emit(instr.CONST_GET, 0).Emit(instr.ARRAY_ITER, 0).Resume([]uint64{0}, first).Br(end)
-			b.Bind(first).Emit(instr.SWAP).Emit(instr.DROP).Emit(instr.DUP).Emit(instr.LOCAL_SET, 0)
-			b.Resume([]uint64{0}, second).Br(end)
-			b.Bind(second).Emit(instr.SWAP).Emit(instr.DROP).Emit(instr.DROP)
-			b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, stale).Br(end)
-			b.Bind(stale).Emit(instr.DROP).Emit(instr.DROP)
-			b.Bind(end)
-		})
-		prog := program.New(code, program.WithTags(tagOf(types.TypeI32())), program.WithConstants(types.TypedArray[int32]{10, 20, 30}), program.WithLocals(unit))
-		require.NoError(t, program.Verify(prog))
-		for _, threshold := range []int{-1, 1} {
-			require.ErrorIs(t, runProgramErr(t, prog, interp.WithThreshold(threshold)), interp.ErrContinuationConsumed)
-		}
-	})
-
-	t.Run("traps an iterator whose tag does not fit the container", func(t *testing.T) {
-		for _, tt := range []struct {
-			name string
-			iter instr.Opcode
-			tag  *types.Tag
-			elem types.Value
-		}{
-			{"array with a string tag", instr.ARRAY_ITER, tagOf(types.TypeString()), types.TypedArray[int32]{1}},
-			{"array with three values", instr.ARRAY_ITER, tagOf(types.TypeI32(), types.TypeI32(), types.TypeI32()), types.TypedArray[int32]{1}},
-			{"string with an f32 tag", instr.STRING_ITER, tagOf(types.TypeF32()), types.String("a")},
-			{"string iterated as an array", instr.ARRAY_ITER, tagOf(types.TypeI32()), types.String("a")},
-			{"array iterated as a string", instr.STRING_ITER, tagOf(types.TypeI32()), types.TypedArray[int32]{1}},
-			{"array iterated as a map", instr.MAP_ITER, tagOf(types.TypeI32()), types.TypedArray[int32]{1}},
-		} {
-			t.Run(tt.name, func(t *testing.T) {
-				// The container is read through an any local so the verifier lets the shape reach the interpreter.
-				code := assemble(t, func(b *instr.Builder) {
-					b.Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(tt.iter, 0).Emit(instr.DROP)
-				})
-				prog := program.New(code, program.WithTags(tt.tag), program.WithConstants(tt.elem), program.WithLocals(types.TypeAny()))
-				require.ErrorIs(t, runProgramErr(t, prog, interp.WithThreshold(-1)), interp.ErrTypeMismatch)
-			})
-		}
 	})
 
 	t.Run("propagates a walker's suspension past a resume that lacks its tag", func(t *testing.T) {
