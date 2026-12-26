@@ -138,7 +138,7 @@ type shared struct {
 	// not threshold calls to any one interpreter.
 	calls []atomic.Int64
 
-	// totals is the pool-wide entry count per OSR/entry site, added to by
+	// totals is the pool-wide entry count per OSR/entry header, added to by
 	// every native sharing r while the site is unsubmitted; built lazily
 	// under mu.
 	totals map[key]*atomic.Int64
@@ -551,24 +551,24 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 	return true, false, nil
 }
 
-// enter runs the current frame as s's cached OSR activation. Loop-free
-// module code reaches no safepoint, so an entry site with no headers declines a
-// cancelled Run, leaving threaded code to report it; an entry site whose
+// enter runs the current frame as h's cached OSR activation. Loop-free
+// module code reaches no safepoint, so an entry header with no loops declines a
+// cancelled Run, leaving threaded code to report it; an entry header whose
 // module has loops reaches one at each header, so settle already reports
 // cancellation there. Native code reads a word per capture without a
 // bounds check, so a frame without its captures declines too.
-func (e *engine) enter(i *Interpreter, s *site) bool {
-	if (s.entry && len(s.headers) == 0 && cancelled(i)) || len(i.fr.upvals) < len(s.fn.Captures) || e.depth >= uint64(len(e.ctx.Records)) {
+func (e *engine) enter(i *Interpreter, h *header) bool {
+	if (h.entry && len(h.loops) == 0 && cancelled(i)) || len(i.fr.upvals) < len(h.fn.Captures) || e.depth >= uint64(len(e.ctx.Records)) {
 		return false
 	}
 	// Every entry drains, as a Go-entered CALL's admit does: a callee or body
 	// reached only from this native code would otherwise publish only at a
-	// safepoint or this site's cadence, which counts entries, not time.
+	// safepoint or this header's cadence, which counts entries, not time.
 	e.policy.drain(i)
-	if s.onCadence() && e.depth == 0 {
+	if h.onCadence() && e.depth == 0 {
 		e.quiesce()
 	}
-	c := e.policy.refresh(s)
+	c := e.policy.refresh(h)
 	if c == nil {
 		return false
 	}
@@ -582,17 +582,17 @@ func (e *engine) enter(i *Interpreter, s *site) bool {
 
 	start := i.fp - 1
 	f := i.fr
-	ok, invalidate, fault := e.settle(i, c, s, jit.Enter(c.Entry(), ctx), mark, start,
+	ok, invalidate, fault := e.settle(i, c, h, jit.Enter(c.Entry(), ctx), mark, start,
 		func(exit *jit.Exit) { e.materialize(i, exit, start, f.ref, f.release) },
 	)
 	if e.depth == 0 && e.tcache.dirty {
 		e.tcache.flush(i)
 	}
 	if ok {
-		e.finish(i, s, c)
+		e.finish(i, h, c)
 	}
 	if invalidate {
-		e.policy.invalidateSite(i, s, c)
+		e.policy.invalidateHeader(i, h, c)
 	}
 	if fault != nil {
 		panic(fault)
@@ -764,8 +764,8 @@ func (e *engine) quiesce() {
 	e.freeErr = errors.Join(e.freeErr, e.policy.shared.cache.Reclaim())
 }
 
-// settle serves the exits of code's activation, entered at OSR site s or,
-// with s nil, by a call, and entered or resumed with exited true, through
+// settle serves the exits of code's activation, entered at OSR header h or,
+// with h nil, by a call, and entered or resumed with exited true, through
 // safepoints, releases, bridges, and calls; false means it returned. mark is
 // Context.Budget at entry, and the entered activation materializes as frame
 // start. ok reports that the activation returned;
@@ -777,9 +777,9 @@ func (e *engine) quiesce() {
 // its refutation (judge); a fallback its price; a runtime exit its price,
 // charged to its ledger before it is served. Either price invalidates the code
 // once its work no longer pays.
-func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, mark int64, start int, deopt func(*jit.Exit)) (ok, invalidate bool, fault any) {
+func (e *engine) settle(i *Interpreter, code *jit.Code, h *header, exited bool, mark int64, start int, deopt func(*jit.Exit)) (ok, invalidate bool, fault any) {
 	ctx := e.ctx
-	ledger := e.policy.ledger(code, s)
+	ledger := e.policy.ledger(code, h)
 	for {
 		ledger.Spend(mark - ctx.Budget)
 		mark = ctx.Budget
@@ -883,7 +883,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, ma
 				if refuted != nil {
 					deopt(exit)
 					e.skip(i, exit, next, refuted)
-					return false, e.policy.account(i, exit, jit.ClassDeopt, entered, code, s), nil
+					return false, e.policy.account(i, exit, jit.ClassDeopt, entered, code, h), nil
 				}
 				if served {
 					e.sync(i)
@@ -893,7 +893,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, ma
 				class = jit.ClassTrap
 			}
 			deopt(exit)
-			return false, e.policy.account(i, exit, class, entered, code, s), nil
+			return false, e.policy.account(i, exit, class, entered, code, h), nil
 		case jit.ExitCall, jit.ExitResume:
 			ref := e.callee(ctx.Level()-1, exit)
 			if i.hook != nil {
@@ -907,7 +907,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, ma
 			if !ok {
 				deopt(exit)
 				e.replay(i, exit, ref)
-				return false, e.policy.account(i, exit, jit.ClassFallback, entered, code, s), nil
+				return false, e.policy.account(i, exit, jit.ClassFallback, entered, code, h), nil
 			}
 			if !free && !ledger.Charge(priceCall) {
 				deopt(exit)
@@ -922,7 +922,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, ma
 			exited = jit.Resume(ctx)
 		default:
 			deopt(exit)
-			return false, e.policy.account(i, exit, exit.Class, entered, code, s), nil
+			return false, e.policy.account(i, exit, exit.Class, entered, code, h), nil
 		}
 	}
 }
@@ -1422,15 +1422,15 @@ func (e *engine) metricEntry(i *Interpreter, c *jit.Code) {
 // finish closes an OSR activation after it returned. Ordinary RETURN results are
 // already at the frame base; module completion leaves results past locals and
 // advances IP past code so threaded dispatch completes.
-func (e *engine) finish(i *Interpreter, s *site, c *jit.Code) {
+func (e *engine) finish(i *Interpreter, h *header, c *jit.Code) {
 	f := i.fr
-	if s.module {
-		f.ip = len(s.fn.Code)
-		i.sp = f.bp + slots(s.fn) + c.Results
+	if h.module {
+		f.ip = len(h.fn.Code)
+		i.sp = f.bp + slots(h.fn) + c.Results
 		return
 	}
 	boxRegisters(i, e.ctx, c, f.bp)
-	i.leave(f, f.bp+len(s.fn.Typ.Returns))
+	i.leave(f, f.bp+len(h.fn.Typ.Returns))
 }
 
 // newShared builds a fresh, unshared JIT runtime for i's program: a Cache
@@ -1455,7 +1455,7 @@ func newShared(i *Interpreter) *shared {
 	return r
 }
 
-// total returns r's pool-wide entry counter for the OSR/entry site k,
+// total returns r's pool-wide entry counter for the OSR/entry header k,
 // creating it for the first native that observes k.
 func (r *shared) total(k key) *atomic.Int64 {
 	r.mu.Lock()

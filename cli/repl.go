@@ -219,9 +219,15 @@ func (r *REPL) readType(scanner *bufio.Scanner) error {
 		if _, after, ok := strings.Cut(line, ":\t"); ok {
 			line = after
 		}
-		if err := r.addType(line); err != nil {
+		if line == "" {
+			return fmt.Errorf("missing type: usage: .type <type>")
+		}
+		t, err := types.Parse(line)
+		if err != nil {
 			return err
 		}
+		r.prog.Types = append(r.prog.Types, t)
+		fmt.Fprintf(r.out, "type %d added.\n", len(r.prog.Types)-1)
 	}
 	return nil
 }
@@ -240,19 +246,6 @@ func (r *REPL) block(scanner *bufio.Scanner) []string {
 		lines = append(lines, line)
 	}
 	return lines
-}
-
-func (r *REPL) addType(s string) error {
-	if s == "" {
-		return fmt.Errorf("missing type: usage: .type <type>")
-	}
-	t, err := types.Parse(s)
-	if err != nil {
-		return err
-	}
-	r.prog.Types = append(r.prog.Types, t)
-	fmt.Fprintf(r.out, "type %d added.\n", len(r.prog.Types)-1)
-	return nil
 }
 
 // load replaces REPL state with the program parsed from path. Merging

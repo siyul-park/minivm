@@ -19,7 +19,7 @@ func NewDCEPass() *DCEPass {
 // Run applies the pass to one SSA function.
 func (p *DCEPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	blocks := ssa.Order.Get(m, function)
-	live, params := liveness(m, function, blocks)
+	live, params := marked(m, function, blocks)
 
 	r := newRebuilder(function)
 	changed := len(blocks) != function.Len()
@@ -49,10 +49,10 @@ func (p *DCEPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, 
 	return replace(function, r.builder.Build()), nil
 }
 
-// liveness returns the live operations and the live block params. An entry
+// marked returns the live operations and the live block params. An entry
 // param is always live; any other is live when an operation, a terminator or a
 // live param's incoming edge reads it.
-func liveness(m *pass.Manager, function *ssa.Function, blocks []int) (map[site]bool, map[ssa.Value]bool) {
+func marked(m *pass.Manager, function *ssa.Function, blocks []int) (map[site]bool, map[ssa.Value]bool) {
 	definitions, incoming := ssa.Definitions.Get(m, function), ssa.Incoming.Get(m, function)
 	params := map[ssa.Value]bool{}
 	for _, param := range function.Block(0).Params {

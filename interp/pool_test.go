@@ -418,7 +418,7 @@ func TestPool_Get(t *testing.T) {
 
 	t.Run("pooled interpreters alternating Runs publish code after about threshold total entries", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		// Loop-free module code: its only OSR site is ip 0, entry-site
+		// Loop-free module code: its only OSR header is ip 0, entry header
 		// threshold max(n, 2), cadence 1 (Entries table).
 		b := instr.NewBuilder()
 		big, done := b.Label(), b.Label()

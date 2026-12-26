@@ -24,6 +24,20 @@ type slot struct {
 	boxed bool
 }
 
+// candidate is what promotion learns of one local of the entry frame.
+type candidate struct {
+	// kind is the scalar type its accesses or its converted stores give it,
+	// cast the one its loads are cast to; zero is none yet.
+	kind, cast ssa.Type
+	stored     bool
+	// loaded is a load of the scalar, boxed an access of a ref.
+	loaded, boxed bool
+	// blocked, misused and inexact are what keeps it in memory: conflicting
+	// kinds or an unconvertible store, a load a raw scalar cannot serve, and
+	// a stored value whose type is not exact.
+	blocked, misused, inexact bool
+}
+
 // chains indexes function for what promotion converts around the refs stored
 // into any slots: the scalar a box wraps, the uses of a value, the states and
 // calls, where a block param is declared, the edges into a block, and the
@@ -122,8 +136,7 @@ func (p *PromotePass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserv
 }
 
 func promotable(m *pass.Manager, function *ssa.Function, chain *chains, profiles Profiles, speculative bool) map[int]slot {
-	kinds, stored, blocked := map[int]ssa.Type{}, map[int]bool{}, map[int]bool{}
-	boxed, loaded, loads := map[int]bool{}, map[int]bool{}, map[ssa.Value]int{}
+	candidates, loads := map[int]*candidate{}, map[ssa.Value]int{}
 	// A raw i1, i8, or i32 keeps no tag, so an any slot holds one only when
 	// every value stored has the exact tag of its type (exactness): else its
 	// ref.test would not fold and would bridge on every pass.
@@ -131,7 +144,6 @@ func promotable(m *pass.Manager, function *ssa.Function, chain *chains, profiles
 	if speculative {
 		exact = exactness(m, function)
 	}
-	inexact := map[int]bool{}
 	var stores []site
 	for b := range function.Len() {
 		for i, operation := range function.Block(b).Operations {
@@ -158,28 +170,31 @@ func promotable(m *pass.Manager, function *ssa.Function, chain *chains, profiles
 				continue
 			}
 			index, t := operation.Slot.Index, function.Type(held)
+			c := candidates[index]
+			if c == nil {
+				c = &candidate{}
+				candidates[index] = c
+			}
 			switch {
 			case t == ssa.TypeRef && operation.Op == ssa.OpStore:
-				boxed[index] = true
+				c.boxed = true
 				stores = append(stores, site{b, i})
 			case t == ssa.TypeRef:
-				boxed[index], loads[held] = true, index
+				c.boxed, loads[held] = true, index
 			default:
-				if prior, seen := kinds[index]; seen && prior != t {
-					blocked[index] = true
-				}
-				kinds[index] = t
-				loaded[index] = loaded[index] || operation.Op == ssa.OpLoad
-				inexact[index] = inexact[index] || operation.Op == ssa.OpStore && !exact[held]
+				c.blocked = c.blocked || c.kind != 0 && c.kind != t
+				c.kind = t
+				c.loaded = c.loaded || operation.Op == ssa.OpLoad
+				c.inexact = c.inexact || operation.Op == ssa.OpStore && !exact[held]
 			}
-			stored[index] = stored[index] || operation.Op == ssa.OpStore
+			c.stored = c.stored || operation.Op == ssa.OpStore
 		}
 	}
 
 	slots := map[int]slot{}
-	for index, kind := range kinds {
-		if !blocked[index] && stored[index] && !boxed[index] {
-			slots[index] = slot{kind: kind}
+	for index, c := range candidates {
+		if c.kind != 0 && !c.blocked && c.stored && !c.boxed {
+			slots[index] = slot{kind: c.kind}
 		}
 	}
 	head := function.Entry()
@@ -198,20 +213,21 @@ func promotable(m *pass.Manager, function *ssa.Function, chain *chains, profiles
 store:
 	for _, s := range stores {
 		operation := function.Block(s.block).Operations[s.index]
-		index, held := operation.Slot.Index, operation.Args[0]
+		held := operation.Args[0]
+		c := candidates[operation.Slot.Index]
 		state, ok := chain.states[operation.State]
 		if !ok {
-			blocked[index] = true
+			c.blocked = true
 			continue
 		}
 		frame := state.Frames[entry(state)]
 		n := len(frame.Stack)
 		if n == 0 || frame.Stack[n-1] != (ssa.Operand{Value: held, Owned: true}) || profiles.Of(frame.Address).Refuted[frame.IP] {
-			blocked[index] = true
+			c.blocked = true
 			continue
 		}
 		if _, isLoad := loads[held]; isLoad {
-			blocked[index] = true
+			c.blocked = true
 			continue
 		}
 		param, isParam := chain.params[held]
@@ -219,18 +235,18 @@ store:
 			continue
 		}
 		if param.block != s.block || param.block == 0 || chain.uses[held] != 1 {
-			blocked[index] = true
+			c.blocked = true
 			continue
 		}
 		for _, earlier := range function.Block(s.block).Operations[:s.index] {
 			if earlier.Op != ssa.OpState {
-				blocked[index] = true
+				c.blocked = true
 				continue store
 			}
 		}
 		for _, o := range frame.Stack[:n-1] {
 			if peer, joined := chain.params[o.Value]; joined && peer.block == s.block {
-				blocked[index] = true
+				c.blocked = true
 				continue store
 			}
 		}
@@ -240,24 +256,22 @@ store:
 			if scalar, isBox := chain.boxes[arg]; isBox {
 				t := function.Type(scalar)
 				if chain.uses[arg] != 1 || chain.named[arg] != 0 || t == ssa.TypeRef || t == ssa.TypeState || kind != 0 && kind != t || !exact[scalar] {
-					blocked[index] = true
+					c.blocked = true
 					continue store
 				}
 				kind = t
 				continue
 			}
 			if _, isLoad := loads[arg]; isLoad || function.Type(arg) != ssa.TypeRef || chain.forked[arg] {
-				blocked[index] = true
+				c.blocked = true
 				continue store
 			}
 		}
 		if kind == 0 {
 			continue
 		}
-		if prior := kinds[index]; prior != 0 && prior != kind {
-			blocked[index] = true
-		}
-		kinds[index] = kind
+		c.blocked = c.blocked || c.kind != 0 && c.kind != kind
+		c.kind = kind
 	}
 
 	// A load of an any slot may be tested, cast to a scalar, retained,
@@ -267,7 +281,6 @@ store:
 	// (see build). A load passed twice to one call, or to a call whose state
 	// does not hold it as an operand, is not among them, and misuses its slot,
 	// as do casts of its loads to two kinds.
-	misused, casts := map[int]bool{}, map[int]ssa.Type{}
 	for b := range function.Len() {
 		block := function.Block(b)
 		for _, operation := range block.Operations {
@@ -279,15 +292,14 @@ store:
 					break
 				}
 				t := function.Type(operation.Results[0])
-				if prior, seen := casts[index]; t == ssa.TypeRef || seen && prior != t {
-					misused[index] = true
-				}
-				casts[index] = t
+				c := candidates[index]
+				c.misused = c.misused || t == ssa.TypeRef || c.cast != 0 && c.cast != t
+				c.cast = t
 			case ssa.OpCall:
 				args := passed(operation)
 				if len(args) < len(operation.Args) {
 					if index, ok := loads[operation.Args[len(args)]]; ok {
-						misused[index] = true
+						candidates[index].misused = true
 					}
 				}
 				state := chain.states[operation.State]
@@ -299,13 +311,13 @@ store:
 				for j, arg := range args {
 					index, ok := loads[arg]
 					if ok && (below < 0 || stack[below+j].Value != arg || slices.Index(operation.Args, arg) != j) {
-						misused[index] = true
+						candidates[index].misused = true
 					}
 				}
 			default:
 				for _, arg := range operation.Args {
 					if index, ok := loads[arg]; ok {
-						misused[index] = true
+						candidates[index].misused = true
 					}
 				}
 			}
@@ -314,27 +326,27 @@ store:
 		if term.Term != ssa.TermReturn {
 			for _, arg := range term.Args {
 				if index, ok := loads[arg]; ok {
-					misused[index] = true
+					candidates[index].misused = true
 				}
 			}
 		}
 		for _, edge := range term.Edges {
 			for _, arg := range edge.Args {
 				if index, ok := loads[arg]; ok {
-					misused[index] = true
+					candidates[index].misused = true
 				}
 			}
 		}
 	}
-	for index := range boxed {
-		if blocked[index] || loaded[index] || misused[index] {
+	for index, c := range candidates {
+		if !c.boxed || c.blocked || c.loaded || c.misused {
 			continue
 		}
-		kind, cast := kinds[index], casts[index]
+		kind := c.kind
 		if kind == 0 {
-			kind = cast
+			kind = c.cast
 		}
-		if kind == 0 || cast != 0 && cast != kind || inexact[index] {
+		if kind == 0 || c.cast != 0 && c.cast != kind || c.inexact {
 			continue
 		}
 		slots[index] = slot{kind: kind, boxed: true}

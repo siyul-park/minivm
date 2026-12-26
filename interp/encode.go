@@ -623,7 +623,7 @@ func (e *Encoder) boxAs(val types.Value, typ types.Type) (types.Boxed, error) {
 		}
 		return types.BoxF64(f), nil
 	case types.KindRef:
-		if err := verify(val, typ); err != nil {
+		if err := assignable(val, typ); err != nil {
 			return 0, err
 		}
 		return e.ref(val)
@@ -632,8 +632,8 @@ func (e *Encoder) boxAs(val types.Value, typ types.Type) (types.Boxed, error) {
 	}
 }
 
-// verify reports whether a standalone value may occupy a ref slot of typ.
-func verify(val types.Value, typ types.Type) error {
+// assignable reports whether a standalone value may occupy a ref slot of typ.
+func assignable(val types.Value, typ types.Type) error {
 	if typ.Equals(types.TypeAny()) {
 		return nil
 	}

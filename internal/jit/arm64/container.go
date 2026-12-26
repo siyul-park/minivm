@@ -47,9 +47,6 @@ func (p address) row(imm func(r, base asm.Reg, offset int16) asm.Instruction, re
 // word is never null; no container guard applies since it never dereferences
 // the heap.
 func refIsNull(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 1, 1) {
-		return false
-	}
 	src, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
 	if src.Type() != asm.RegTypeInt || src.Width() != asm.Width64 || dst.Type() != asm.RegTypeInt || dst.Width() != asm.Width32 {
 		return false
@@ -67,7 +64,7 @@ func refIsNull(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 // word, is served. A scalar result must always lower here: the serve's toWord
 // cannot unbox a cell that is no i64, and the cast adopts nothing.
 func (m *Machine) refType(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 1, 1) || s.Type(op.Args[0]) != ssa.TypeRef {
+	if s.Type(op.Args[0]) != ssa.TypeRef {
 		return false
 	}
 	if op.Shape.Form != ssa.FormNone {
@@ -301,9 +298,6 @@ func (m *Machine) tag(a *asm.Assembler, src asm.Reg, k types.Kind, hit asm.Label
 // limit lowers guard.bounds: it deopts unless the limit is at most the
 // length, signed.
 func limit(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 2, 0) {
-		return false
-	}
 	a.Emit(target.CMP(s.Reg(op.Args[0]), s.Reg(op.Args[1])), target.BCondLabel(target.OpBGT, s.Deopt()))
 	return true
 }
