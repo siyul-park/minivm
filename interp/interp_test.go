@@ -3508,7 +3508,92 @@ var runTests = slices.Concat([]runTest{
 		err:     interp.ErrDivideByZero,
 		exits:   []string{"deopt"},
 	},
-}, keptArguments(), loopTraps(), stringRelations())
+	{
+		name:    "struct.new that traps on a field after a reference leaves its operands",
+		program: trappedStruct(types.TypeAny(), instr.MustNew(instr.CONST_GET, 0)),
+		err:     interp.ErrTypeMismatch,
+		exits:   []string{"bridge"},
+	},
+	{
+		name:    "struct.new that traps on a field after a wide i64 leaves its operands",
+		program: trappedStruct(types.TypeI64(), instr.MustNew(instr.I64_CONST, math.MaxInt64)),
+		err:     interp.ErrTypeMismatch,
+		exits:   []string{"bridge"},
+	},
+	{
+		name:    "a call releases the frame slots it takes",
+		program: wideCalls(),
+	},
+	{
+		name:    "string.concat releases every intermediate",
+		program: concatIntermediates(),
+		values:  []types.Value{types.I32(4 * heapRunway)},
+		exits:   []string{"bridge"},
+	},
+	{
+		name:    "a suspend that nothing resumes traps at the module frame",
+		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SUSPEND, 0)}, program.WithTags(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}})),
+		err:     interp.ErrUnhandledTag,
+		exits:   []string{"deopt"},
+	},
+	{
+		name:    "select keeps the chosen wide value and releases the other",
+		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 1<<60|1), instr.MustNew(instr.I64_CONST, 1<<60|2), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SELECT)}),
+		values:  []types.Value{types.I64(1<<60 | 1)},
+		exits:   []string{"box"},
+	},
+	{
+		name:    "global.tee keeps the value it stores",
+		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 1<<60|1), instr.MustNew(instr.GLOBAL_TEE, 0), instr.MustNew(instr.DROP)}, program.WithGlobals(types.TypeAny())),
+		exits:   []string{"box"},
+	},
+	{
+		name:    "ref.eq releases both arrays it compares",
+		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0), instr.MustNew(instr.REF_EQ)}, program.WithTypes(types.TypeI32Array())),
+		values:  []types.Value{types.I1(false)},
+		exits:   []string{"bridge"},
+	},
+	{
+		name:    "ref.ne releases both arrays it compares",
+		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0), instr.MustNew(instr.REF_NE)}, program.WithTypes(types.TypeI32Array())),
+		values:  []types.Value{types.I1(true)},
+		exits:   []string{"bridge"},
+	},
+	{
+		name:    "ref.test releases the value it tests",
+		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 1<<60|1), instr.MustNew(instr.REF_TEST, 0)}, program.WithTypes(types.TypeI32())),
+		values:  []types.Value{types.I1(false)},
+	},
+	{
+		name:    "ref.is_null releases the value it tests",
+		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0), instr.MustNew(instr.REF_IS_NULL)}, program.WithTypes(types.TypeI32Array())),
+		values:  []types.Value{types.I1(false)},
+		exits:   []string{"bridge"},
+	},
+	{
+		name:    "array.fill releases every element it overwrites",
+		program: refilledArray(),
+		exits:   []string{"bridge"},
+	},
+	{
+		name:    "upval.get retains the capture it reads",
+		program: captured(types.TypeAny(), 1<<60|5, types.TypeAny(), instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.DROP), instr.MustNew(instr.UPVAL_GET, 0)),
+		values:  []types.Value{types.I64(1<<60 | 5)},
+		exits:   []string{"bridge"},
+	},
+	{
+		name:    "upval.set releases the capture it overwrites",
+		program: captured(types.TypeAny(), 1<<60|5, types.TypeI32(), instr.MustNew(instr.I64_CONST, 1<<60|1), instr.MustNew(instr.UPVAL_SET, 0), instr.MustNew(instr.I32_CONST, 1)),
+		values:  []types.Value{types.I32(1)},
+		exits:   []string{"bridge", "box"},
+	},
+	{
+		name:    "upval.set releases the wide i64 capture it overwrites",
+		program: captured(types.TypeI64(), 1<<50, types.TypeI64(), instr.MustNew(instr.I64_CONST, 1<<51), instr.MustNew(instr.UPVAL_SET, 0), instr.MustNew(instr.UPVAL_GET, 0)),
+		values:  []types.Value{types.I64(1 << 51)},
+		exits:   []string{"bridge", "box"},
+	},
+}, containerOps(), keptArguments(), loopTraps(), stringRelations())
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
 
@@ -4665,6 +4750,177 @@ func constantRefs(vm *interp.Interpreter, prog *program.Program) []int {
 		}
 	}
 	return counts
+}
+
+// containerOps runs each container operation over a two-element array or a
+// struct holding a constant string, dropping what it leaves.
+func containerOps() []runTest {
+	arr, rec := types.NewArrayType(types.TypeAny()), types.NewStructType(types.NewStructField(types.TypeAny()), types.NewStructField(types.TypeI32()))
+	str := func(b *instr.Builder) *instr.Builder { return b.Emit(instr.CONST_GET, 0) }
+	// two builds a two-element array of the constant string.
+	two := func(b *instr.Builder) *instr.Builder {
+		return str(str(b)).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0)
+	}
+	// pair builds a struct holding the constant string and 7.
+	pair := func(b *instr.Builder) *instr.Builder {
+		return str(b).Emit(instr.I32_CONST, 7).Emit(instr.STRUCT_NEW, 1)
+	}
+	var rows []runTest
+	for _, tt := range []struct {
+		name     string
+		drops    int
+		build    func(b *instr.Builder)
+		err      error
+		exits    []string
+		threaded bool
+	}{
+		{name: "array.new", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) { two(b) }},
+		{name: "array.new_default", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) { b.Emit(instr.I32_CONST, 3).Emit(instr.ARRAY_NEW_DEFAULT, 0) }},
+		{name: "array.get", threaded: true, drops: 1, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_GET) }},
+		{name: "array.get out of range", threaded: true, err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_GET) }},
+		{name: "array.set", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) {
+			two(b).Emit(instr.DUP).Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.ARRAY_SET)
+		}},
+		{name: "array.set overwrites null", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.DUP).Emit(instr.I32_CONST, 0)
+			str(b).Emit(instr.ARRAY_SET)
+		}},
+		{name: "array.set out of range", exits: []string{"bridge"}, err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) {
+			two(b).Emit(instr.I32_CONST, 2)
+			str(b).Emit(instr.ARRAY_SET)
+		}},
+		{name: "array.fill", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) {
+			two(b).Emit(instr.DUP).Emit(instr.I32_CONST, 0)
+			str(b).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_FILL)
+		}},
+		{name: "array.fill out of range", exits: []string{"bridge"}, err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) {
+			two(b).Emit(instr.I32_CONST, 1)
+			str(b).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_FILL)
+		}},
+		{name: "array.copy", exits: []string{"bridge"}, build: func(b *instr.Builder) {
+			two(b).Emit(instr.I32_CONST, 0)
+			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_COPY)
+		}},
+		{name: "array.copy within one array", exits: []string{"bridge"}, build: func(b *instr.Builder) {
+			two(b).Emit(instr.DUP).Emit(instr.I32_CONST, 1).Emit(instr.SWAP).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_COPY)
+		}},
+		{name: "array.copy out of range", exits: []string{"bridge"}, err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) {
+			two(b).Emit(instr.I32_CONST, 0)
+			two(b).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_COPY)
+		}},
+		{name: "array.append", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) {
+			two(b)
+			str(b).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND)
+		}},
+		{name: "array.delete", threaded: true, drops: 1, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_DELETE) }},
+		{name: "array.delete out of range", threaded: true, err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_DELETE) }},
+		{name: "array.slice", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) {
+			two(b).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_SLICE)
+		}},
+		{name: "array.slice out of range", exits: []string{"bridge"}, err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) {
+			two(b).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 3).Emit(instr.ARRAY_SLICE)
+		}},
+		{name: "struct.new", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) { pair(b) }},
+		{name: "struct.new_default", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) { b.Emit(instr.STRUCT_NEW_DEFAULT, 1) }},
+		{name: "struct.get", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) { pair(b).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET) }},
+		{name: "struct.set", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) {
+			pair(b).Emit(instr.DUP).Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.STRUCT_SET)
+		}},
+		{name: "struct.set overwrites null", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) {
+			b.Emit(instr.STRUCT_NEW_DEFAULT, 1).Emit(instr.DUP).Emit(instr.I32_CONST, 0)
+			str(b).Emit(instr.STRUCT_SET)
+		}},
+		{name: "struct.set out of range", exits: []string{"bridge", "deopt"}, err: interp.ErrSegmentationFault, build: func(b *instr.Builder) {
+			pair(b).Emit(instr.I32_CONST, 2)
+			str(b).Emit(instr.STRUCT_SET)
+		}},
+	} {
+		b := instr.NewBuilder()
+		tt.build(b)
+		for range tt.drops {
+			b.Emit(instr.DROP)
+		}
+		code, err := b.Assemble()
+		must(err)
+		rows = append(rows, runTest{
+			name:     tt.name + " keeps every count exact",
+			program:  program.New(code, program.WithConstants(types.String("s")), program.WithTypes(arr, rec)),
+			err:      tt.err,
+			exits:    tt.exits,
+			threaded: tt.threaded,
+		})
+	}
+	return rows
+}
+
+// trappedStruct builds a struct whose second field, an i64, is given a string.
+func trappedStruct(first types.Type, value instr.Instruction) *program.Program {
+	typ := types.NewStructType(types.NewStructField(first), types.NewStructField(types.TypeI64()))
+	return program.New([]instr.Instruction{value, instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.STRUCT_NEW, 0)},
+		program.WithConstants(types.String("s")), program.WithTypes(typ))
+}
+
+// wideCalls calls a function that leaves its wide i64 argument in its slot.
+func wideCalls() *program.Program {
+	callee := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}).
+		Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RETURN)).MustBuild()
+	b := program.NewBuilder()
+	fn := b.Const(callee)
+	loop, done := b.Label(), b.Label()
+	b.Locals(types.TypeI32())
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 4*heapRunway).Emit(instr.I32_GE_S).BrIf(done)
+	b.Emit(instr.I64_CONST, 1<<60).Emit(instr.CONST_GET, uint64(fn)).Emit(instr.CALL).Emit(instr.DROP)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+	b.Bind(done)
+	return b.MustBuild()
+}
+
+// concatIntermediates grows a string one character at a time.
+func concatIntermediates() *program.Program {
+	b := program.NewBuilder()
+	loop, done := b.Label(), b.Label()
+	b.Locals(types.TypeString(), types.TypeI32())
+	b.ConstGet(types.String("")).Emit(instr.LOCAL_SET, 0)
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 4*heapRunway).Emit(instr.I32_GE_S).BrIf(done)
+	b.Emit(instr.LOCAL_GET, 0).ConstGet(types.String("x")).Emit(instr.STRING_CONCAT).Emit(instr.LOCAL_SET, 0)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+	b.Bind(done)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.STRING_LEN)
+	return b.MustBuild()
+}
+
+// refilledArray stores an array in each of three slots and then fills all of
+// them with a fourth.
+func refilledArray() *program.Program {
+	b := instr.NewBuilder()
+	b.Emit(instr.I32_CONST, 3).Emit(instr.ARRAY_NEW_DEFAULT, 1)
+	for slot := range uint64(3) {
+		b.Emit(instr.DUP).Emit(instr.I32_CONST, slot).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.ARRAY_SET)
+	}
+	b.Emit(instr.DUP).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 3).Emit(instr.ARRAY_FILL)
+	b.Emit(instr.DROP)
+	code, err := b.Assemble()
+	must(err)
+	return program.New(code, program.WithTypes(types.TypeI32Array(), types.NewArrayType(types.TypeI32Array())))
+}
+
+// captured closes a function over initial and runs body in it, which leaves a
+// result of the given type.
+func captured(capture types.Type, initial uint64, result types.Type, body ...instr.Instruction) *program.Program {
+	fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{result}}).
+		Captures(capture).Append(append(body, instr.MustNew(instr.RETURN))...).MustBuild()
+	return program.New([]instr.Instruction{
+		instr.MustNew(instr.I64_CONST, initial), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+	}, program.WithConstants(fn))
+}
+
+// atModule reports whether err trapped with only the module frame live, so the
+// stack and globals are all that holds what the run kept.
+func atModule(err error) bool {
+	var trap *interp.RuntimeError
+	return errors.As(err, &trap) && len(trap.Frames) == 1
 }
 
 // digestScalar folds the k on the stack into an i32, as fold does, but a
@@ -16184,43 +16440,6 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("leaves every operand with the stack when struct.new traps on a field", func(t *testing.T) {
-		tests := []struct {
-			name  string
-			typ   *types.StructType
-			first func(b *instr.Builder)
-		}{
-			{name: "after a reference field", typ: types.NewStructType(types.NewStructField(types.TypeAny()), types.NewStructField(types.TypeI64())),
-				first: func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }},
-			{name: "after a wide i64 field", typ: types.NewStructType(types.NewStructField(types.TypeI64()), types.NewStructField(types.TypeI64())),
-				first: func(b *instr.Builder) { b.Emit(instr.I64_CONST, uint64(math.MaxInt64)) }},
-		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				b := instr.NewBuilder()
-				tt.first(b)
-				code, err := b.Emit(instr.CONST_GET, 0).Emit(instr.STRUCT_NEW, 0).Assemble()
-				require.NoError(t, err)
-				vm := interp.MustNew(program.New(code, program.WithConstants(types.String("s")), program.WithTypes(tt.typ)),
-					interp.WithThreshold(-1))
-				defer vm.Close()
-
-				require.ErrorIs(t, vm.Run(context.Background()), interp.ErrTypeMismatch)
-				for vm.Len() > 0 {
-					word, err := vm.PopBoxed()
-					require.NoError(t, err)
-					if word.Kind() == types.KindRef {
-						require.NoError(t, vm.Release(word.Ref()))
-					}
-				}
-				heap := vm.Heap()
-				for addr := 1; addr < heap.Len(); addr++ {
-					require.NotContains(t, []string{"*types.Struct", "types.I64"}, fmt.Sprintf("%T", heap.At(addr)), "slot %d leaks", addr)
-				}
-			})
-		}
-	})
-
 	t.Run("slices a host array without leaking its elements", func(t *testing.T) {
 		code, err := instr.NewBuilder().Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_SLICE).Emit(instr.DROP).Assemble()
 		require.NoError(t, err)
@@ -16304,119 +16523,6 @@ func TestInterpreter_Run(t *testing.T) {
 				require.NoError(t, vm.Run(context.Background()))
 				require.Equal(t, 1, closer.closed)
 				require.Equal(t, types.BoxedNull, seen)
-			})
-		}
-	})
-
-	t.Run("keeps container reference counts exact", func(t *testing.T) {
-		arr, rec := types.NewArrayType(types.TypeAny()), types.NewStructType(types.NewStructField(types.TypeAny()), types.NewStructField(types.TypeI32()))
-		str := func(b *instr.Builder) *instr.Builder { return b.Emit(instr.CONST_GET, 0) }
-		// two builds a two-element array of the constant string.
-		two := func(b *instr.Builder) *instr.Builder {
-			return str(str(b)).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0)
-		}
-		// pair builds a struct holding the constant string and 7.
-		pair := func(b *instr.Builder) *instr.Builder {
-			return str(b).Emit(instr.I32_CONST, 7).Emit(instr.STRUCT_NEW, 1)
-		}
-		tests := []struct {
-			name  string
-			build func(b *instr.Builder)
-			// The constant string ends with its one reference and every other slot at zero.
-			err error
-		}{
-			{name: "array.new", build: func(b *instr.Builder) { two(b) }},
-			{name: "array.new_default", build: func(b *instr.Builder) { b.Emit(instr.I32_CONST, 3).Emit(instr.ARRAY_NEW_DEFAULT, 0) }},
-			{name: "array.get", build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_GET) }},
-			{name: "array.get out of range", err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_GET) }},
-			{name: "array.set", build: func(b *instr.Builder) {
-				two(b).Emit(instr.DUP).Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.ARRAY_SET)
-			}},
-			{name: "array.set overwrites null", build: func(b *instr.Builder) {
-				b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.DUP).Emit(instr.I32_CONST, 0)
-				str(b).Emit(instr.ARRAY_SET)
-			}},
-			{name: "array.set out of range", err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) {
-				two(b).Emit(instr.I32_CONST, 2)
-				str(b).Emit(instr.ARRAY_SET)
-			}},
-			{name: "array.fill", build: func(b *instr.Builder) {
-				two(b).Emit(instr.DUP).Emit(instr.I32_CONST, 0)
-				str(b).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_FILL)
-			}},
-			{name: "array.fill out of range", err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) {
-				two(b).Emit(instr.I32_CONST, 1)
-				str(b).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_FILL)
-			}},
-			{name: "array.copy", build: func(b *instr.Builder) {
-				two(b).Emit(instr.I32_CONST, 0)
-				b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_COPY)
-			}},
-			{name: "array.copy within one array", build: func(b *instr.Builder) {
-				two(b).Emit(instr.DUP).Emit(instr.I32_CONST, 1).Emit(instr.SWAP).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_COPY)
-			}},
-			{name: "array.copy out of range", err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) {
-				two(b).Emit(instr.I32_CONST, 0)
-				two(b).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_COPY)
-			}},
-			{name: "array.append", build: func(b *instr.Builder) {
-				two(b)
-				str(b).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND)
-			}},
-			{name: "array.delete", build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_DELETE) }},
-			{name: "array.delete out of range", err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_DELETE) }},
-			{name: "array.slice", build: func(b *instr.Builder) {
-				two(b).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_SLICE)
-			}},
-			{name: "array.slice out of range", err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) {
-				two(b).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 3).Emit(instr.ARRAY_SLICE)
-			}},
-			{name: "struct.new", build: func(b *instr.Builder) { pair(b) }},
-			{name: "struct.new_default", build: func(b *instr.Builder) { b.Emit(instr.STRUCT_NEW_DEFAULT, 1) }},
-			{name: "struct.get", build: func(b *instr.Builder) { pair(b).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET) }},
-			{name: "struct.set", build: func(b *instr.Builder) {
-				pair(b).Emit(instr.DUP).Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.STRUCT_SET)
-			}},
-			{name: "struct.set overwrites null", build: func(b *instr.Builder) {
-				b.Emit(instr.STRUCT_NEW_DEFAULT, 1).Emit(instr.DUP).Emit(instr.I32_CONST, 0)
-				str(b).Emit(instr.STRUCT_SET)
-			}},
-			{name: "struct.set out of range", err: interp.ErrSegmentationFault, build: func(b *instr.Builder) {
-				pair(b).Emit(instr.I32_CONST, 2)
-				str(b).Emit(instr.STRUCT_SET)
-			}},
-		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				b := instr.NewBuilder()
-				tt.build(b)
-				code, err := b.Assemble()
-				require.NoError(t, err)
-				vm := interp.MustNew(program.New(code, program.WithConstants(types.String("s")), program.WithTypes(arr, rec)), interp.WithThreshold(-1))
-				defer vm.Close()
-				text, err := vm.Const(0)
-				require.NoError(t, err)
-
-				require.ErrorIs(t, vm.Run(context.Background()), tt.err)
-				for vm.Len() > 0 {
-					word, err := vm.PopBoxed()
-					require.NoError(t, err)
-					if word.Kind() == types.KindRef {
-						require.NoError(t, vm.Release(word.Ref()))
-					}
-				}
-
-				got, err := vm.RefCount(text.Ref())
-				require.NoError(t, err)
-				require.Equal(t, 1, got)
-				for addr := 1; addr < vm.HeapLen(); addr++ {
-					if addr == text.Ref() {
-						continue
-					}
-					if count, err := vm.RefCount(addr); err == nil {
-						require.Zero(t, count, "slot %d leaks", addr)
-					}
-				}
 			})
 		}
 	})
@@ -17477,7 +17583,7 @@ func TestInterpreter_Run(t *testing.T) {
 				for idx, count := range constantRefs(vm, tt.program) {
 					require.GreaterOrEqual(t, count, constants[idx], name)
 				}
-				if tt.err == nil {
+				if tt.err == nil || atModule(err) {
 					require.Equal(t, before, refsOf(vm), name)
 				}
 				require.NoError(t, vm.Close(), name)
@@ -17556,36 +17662,6 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("releases frame slots on return", func(t *testing.T) {
-
-		callee := types.NewFunctionBuilder(&types.FunctionType{
-			Params:  []types.Type{types.TypeAny()},
-			Returns: []types.Type{types.TypeI32()},
-		}).Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RETURN)).MustBuild()
-
-		b := program.NewBuilder()
-		fn := b.Const(callee)
-		loop := b.Label()
-		done := b.Label()
-		b.Locals(types.TypeI32())
-		b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 0)
-		b.Bind(loop)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 4*heapRunway).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.I64_CONST, 1<<60)
-		b.Emit(instr.CONST_GET, uint64(fn)).Emit(instr.CALL).Emit(instr.DROP)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-		b.Br(loop)
-		b.Bind(done)
-		prog, err := b.Build()
-		require.NoError(t, err)
-		require.NoError(t, program.Verify(prog))
-
-		i := interp.MustNew(prog, interp.WithHeapLimit(heapRunway))
-		defer i.Close()
-
-		require.NoError(t, i.Run(context.Background()))
-	})
-
 	t.Run("reuses the frame across a self tail call", func(t *testing.T) {
 
 		fb := types.NewFunctionBuilder(&types.FunctionType{
@@ -17612,35 +17688,6 @@ func TestInterpreter_Run(t *testing.T) {
 		value, err := i.PopBoxed()
 		require.NoError(t, err)
 		require.Equal(t, types.BoxI32(7), value)
-	})
-
-	t.Run("releases every string.concat intermediate", func(t *testing.T) {
-
-		b := program.NewBuilder()
-		loop := b.Label()
-		done := b.Label()
-		b.Locals(types.TypeString(), types.TypeI32())
-		b.ConstGet(types.String("")).Emit(instr.LOCAL_SET, 0)
-		b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
-		b.Bind(loop)
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 4*heapRunway).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.LOCAL_GET, 0).ConstGet(types.String("x")).Emit(instr.STRING_CONCAT).Emit(instr.LOCAL_SET, 0)
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-		b.Br(loop)
-		b.Bind(done)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.STRING_LEN)
-		prog, err := b.Build()
-		require.NoError(t, err)
-		require.NoError(t, program.Verify(prog))
-
-		i := interp.MustNew(prog, interp.WithHeapLimit(heapRunway))
-		defer i.Close()
-
-		require.NoError(t, i.Run(context.Background()))
-
-		got, err := i.PopBoxed()
-		require.NoError(t, err)
-		require.Equal(t, types.BoxI32(4*heapRunway), got)
 	})
 
 	t.Run("matches exact and fused state", func(t *testing.T) {
@@ -17836,129 +17883,6 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("traps a suspend that no resume handles at the module frame", func(t *testing.T) {
-		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1),
-			instr.MustNew(instr.SUSPEND, 0),
-		}, program.WithTags(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}))
-		i := interp.MustNew(prog)
-		defer i.Close()
-
-		require.ErrorIs(t, i.Run(context.Background()), interp.ErrUnhandledTag)
-	})
-
-	t.Run("SELECT keeps the selected ref and releases the discarded one", func(t *testing.T) {
-		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.I64_CONST, 1<<60|1),
-			instr.MustNew(instr.I64_CONST, 1<<60|2),
-			instr.MustNew(instr.I32_CONST, 1),
-			instr.MustNew(instr.SELECT),
-		})
-		i := interp.MustNew(prog)
-		defer i.Close()
-
-		require.NoError(t, i.Run(context.Background()))
-
-		top, err := i.Peek(0)
-		require.NoError(t, err)
-		require.Equal(t, 1, top.Ref())
-		rc1, err := i.RefCount(1)
-		require.NoError(t, err)
-		require.Equal(t, 1, rc1)
-		_, err = i.RefCount(2)
-		require.ErrorIs(t, err, interp.ErrSegmentationFault)
-	})
-
-	t.Run("GLOBAL_TEE retains the ref stored into the global", func(t *testing.T) {
-		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.I64_CONST, 1<<60|1),
-			instr.MustNew(instr.GLOBAL_TEE, 0),
-			instr.MustNew(instr.DROP),
-		}, program.WithGlobals(types.TypeAny()))
-		i := interp.MustNew(prog)
-		defer i.Close()
-
-		require.NoError(t, i.Run(context.Background()))
-
-		g, err := i.Global(0)
-		require.NoError(t, err)
-		require.Equal(t, 1, g.Ref())
-		rc, err := i.RefCount(1)
-		require.NoError(t, err)
-		require.Equal(t, 1, rc)
-	})
-
-	t.Run("LOCAL_TEE retains the ref stored into the local", func(t *testing.T) {
-		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.I64_CONST, 1<<60|1),
-			instr.MustNew(instr.LOCAL_TEE, 0),
-			instr.MustNew(instr.DROP),
-		}, program.WithLocals(types.TypeI32Array()))
-		i := interp.MustNew(prog)
-		defer i.Close()
-
-		require.NoError(t, i.Run(context.Background()))
-
-		l, err := i.Local(0)
-		require.NoError(t, err)
-		require.Equal(t, 1, l.Ref())
-		rc, err := i.RefCount(1)
-		require.NoError(t, err)
-		require.Equal(t, 1, rc)
-	})
-
-	t.Run("ref operations release the refs they consume", func(t *testing.T) {
-		for _, tt := range []struct {
-			name     string
-			prog     *program.Program
-			released []int
-		}{
-			{
-				name: "REF_EQ",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
-					instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
-					instr.MustNew(instr.REF_EQ),
-				}, program.WithTypes(types.TypeI32Array())),
-				released: []int{1, 2},
-			},
-			{
-				name: "REF_NE",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
-					instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
-					instr.MustNew(instr.REF_NE),
-				}, program.WithTypes(types.TypeI32Array())),
-				released: []int{1, 2},
-			},
-			{
-				name: "REF_TEST",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I64_CONST, 1<<60|1),
-					instr.MustNew(instr.REF_TEST, 0),
-				}, program.WithTypes(types.TypeI32())),
-				released: []int{1},
-			},
-			{
-				name: "REF_IS_NULL",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
-					instr.MustNew(instr.REF_IS_NULL),
-				}, program.WithTypes(types.TypeI32Array())),
-				released: []int{1},
-			},
-		} {
-			i := interp.MustNew(tt.prog)
-
-			require.NoError(t, i.Run(context.Background()), tt.name)
-			for _, addr := range tt.released {
-				_, err := i.RefCount(addr)
-				require.ErrorIs(t, err, interp.ErrSegmentationFault, tt.name)
-			}
-			require.NoError(t, i.Close(), tt.name)
-		}
-	})
-
 	t.Run("STRUCT_NEW_DEFAULT reports stack overflow before mutating sp", func(t *testing.T) {
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1),
@@ -18061,38 +17985,6 @@ func TestInterpreter_Run(t *testing.T) {
 		v, err := i.Peek(0)
 		require.NoError(t, err)
 		require.Equal(t, types.BoxI32(7), v)
-	})
-
-	t.Run("ARRAY_FILL releases every overwritten ref element", func(t *testing.T) {
-		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 1),
-			instr.MustNew(instr.DUP), instr.MustNew(instr.I32_CONST, 0),
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
-			instr.MustNew(instr.ARRAY_SET),
-			instr.MustNew(instr.DUP), instr.MustNew(instr.I32_CONST, 1),
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
-			instr.MustNew(instr.ARRAY_SET),
-			instr.MustNew(instr.DUP), instr.MustNew(instr.I32_CONST, 2),
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
-			instr.MustNew(instr.ARRAY_SET),
-			instr.MustNew(instr.DUP), instr.MustNew(instr.I32_CONST, 0),
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
-			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_FILL),
-		}, program.WithTypes(types.TypeI32Array(), types.NewArrayType(types.TypeI32Array())))
-		i := interp.MustNew(prog)
-		defer i.Close()
-
-		require.NoError(t, i.Run(context.Background()))
-
-		_, err := i.RefCount(2)
-		require.ErrorIs(t, err, interp.ErrSegmentationFault)
-		_, err = i.RefCount(3)
-		require.ErrorIs(t, err, interp.ErrSegmentationFault)
-		_, err = i.RefCount(4)
-		require.ErrorIs(t, err, interp.ErrSegmentationFault)
-		rc5, err := i.RefCount(5)
-		require.NoError(t, err)
-		require.Equal(t, 3, rc5)
 	})
 
 	t.Run("calls a host function with a scalar signature on the generic path", func(t *testing.T) {
@@ -18253,77 +18145,6 @@ func TestInterpreter_Run(t *testing.T) {
 			instr.MustNew(instr.I64_CONST, i64operand(huge)),
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
 		}, program.WithConstants(hostFn))
-		i := interp.MustNew(prog)
-		defer i.Close()
-
-		require.NoError(t, i.Run(context.Background()))
-		_, err := i.RefCount(2)
-		require.ErrorIs(t, err, interp.ErrSegmentationFault)
-	})
-
-	t.Run("UPVAL_GET retains a ref capture", func(t *testing.T) {
-		fn := types.NewFunctionBuilder(&types.FunctionType{}).
-			Captures(types.TypeAny()).Append(
-			instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.DROP),
-			instr.MustNew(instr.RETURN),
-		).MustBuild()
-		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.I64_CONST, 1<<60|5),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
-			instr.MustNew(instr.CALL),
-		}, program.WithConstants(fn))
-
-		maxRC := 0
-		i := interp.MustNew(prog, interp.WithTick(1), interp.WithHook(func(i *interp.Interpreter) error {
-			if count, hookErr := i.RefCount(2); hookErr == nil && count > maxRC {
-				maxRC = count
-			}
-			return nil
-		}))
-		defer i.Close()
-
-		require.NoError(t, i.Run(context.Background()))
-		require.Equal(t, 2, maxRC)
-	})
-
-	t.Run("UPVAL_SET releases the overwritten ref capture", func(t *testing.T) {
-		fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
-			Captures(types.TypeAny()).Append(
-			instr.MustNew(instr.I64_CONST, 1<<60|1),
-			instr.MustNew(instr.UPVAL_SET, 0),
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.RETURN),
-		).MustBuild()
-		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.I64_CONST, 1<<60|5),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
-			instr.MustNew(instr.CALL),
-		}, program.WithConstants(fn))
-		i := interp.MustNew(prog)
-		defer i.Close()
-
-		require.NoError(t, i.Run(context.Background()))
-		_, err := i.RefCount(2)
-		require.ErrorIs(t, err, interp.ErrSegmentationFault)
-	})
-
-	t.Run("UPVAL_SET releases the overwritten promoted i64 capture", func(t *testing.T) {
-		oldHuge := int64(1) << 50
-		newHuge := int64(1) << 51
-		fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI64()}}).
-			Captures(types.TypeI64()).Append(
-			instr.MustNew(instr.I64_CONST, i64operand(newHuge)),
-			instr.MustNew(instr.UPVAL_SET, 0),
-			instr.MustNew(instr.UPVAL_GET, 0),
-			instr.MustNew(instr.RETURN),
-		).MustBuild()
-		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.I64_CONST, i64operand(oldHuge)),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
-			instr.MustNew(instr.CALL),
-		}, program.WithConstants(fn))
 		i := interp.MustNew(prog)
 		defer i.Close()
 
@@ -20233,6 +20054,25 @@ func TestInterpreter_Run(t *testing.T) {
 		err := vm.Run(context.Background())
 		require.Equal(t, types.ErrorCode(7), interp.ErrorCode(err))
 		require.Equal(t, live, liveOf(vm))
+	})
+
+	t.Run("LOCAL_TEE retains the ref stored into the local", func(t *testing.T) {
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.I64_CONST, 1<<60|1),
+			instr.MustNew(instr.LOCAL_TEE, 0),
+			instr.MustNew(instr.DROP),
+		}, program.WithLocals(types.TypeI32Array()))
+		i := interp.MustNew(prog)
+		defer i.Close()
+
+		require.NoError(t, i.Run(context.Background()))
+
+		l, err := i.Local(0)
+		require.NoError(t, err)
+		require.Equal(t, 1, l.Ref())
+		rc, err := i.RefCount(1)
+		require.NoError(t, err)
+		require.Equal(t, 1, rc)
 	})
 }
 
