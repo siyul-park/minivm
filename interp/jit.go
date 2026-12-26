@@ -138,7 +138,7 @@ type shared struct {
 	// not threshold calls to any one interpreter.
 	calls []atomic.Int64
 
-	// totals is the pool-wide entry count per OSR/entry site, added to by
+	// totals is the pool-wide entry count per OSR/entry header, added to by
 	// every native sharing r while the site is unsubmitted; built lazily
 	// under mu.
 	totals map[key]*atomic.Int64
@@ -552,8 +552,8 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 }
 
 // enter runs the current frame as h's cached OSR activation. Loop-free
-// module code reaches no safepoint, so an entry site with no headers declines a
-// cancelled Run, leaving threaded code to report it; an entry site whose
+// module code reaches no safepoint, so an entry header with no loops declines a
+// cancelled Run, leaving threaded code to report it; an entry header whose
 // module has loops reaches one at each header, so settle already reports
 // cancellation there. Native code reads a word per capture without a
 // bounds check, so a frame without its captures declines too.
@@ -563,7 +563,7 @@ func (e *engine) enter(i *Interpreter, h *header) bool {
 	}
 	// Every entry drains, as a Go-entered CALL's admit does: a callee or body
 	// reached only from this native code would otherwise publish only at a
-	// safepoint or this site's cadence, which counts entries, not time.
+	// safepoint or this header's cadence, which counts entries, not time.
 	e.policy.drain(i)
 	if h.onCadence() && e.depth == 0 {
 		e.quiesce()
@@ -764,7 +764,7 @@ func (e *engine) quiesce() {
 	e.freeErr = errors.Join(e.freeErr, e.policy.shared.cache.Reclaim())
 }
 
-// settle serves the exits of code's activation, entered at OSR site h or,
+// settle serves the exits of code's activation, entered at OSR header h or,
 // with h nil, by a call, and entered or resumed with exited true, through
 // safepoints, releases, bridges, and calls; false means it returned. mark is
 // Context.Budget at entry, and the entered activation materializes as frame
@@ -1419,7 +1419,7 @@ func newShared(i *Interpreter) *shared {
 	return r
 }
 
-// total returns r's pool-wide entry counter for the OSR/entry site k,
+// total returns r's pool-wide entry counter for the OSR/entry header k,
 // creating it for the first native that observes k.
 func (r *shared) total(k key) *atomic.Int64 {
 	r.mu.Lock()
