@@ -20102,6 +20102,48 @@ func TestInterpreter_Run(t *testing.T) {
 			require.NoError(t, vm.Close(), tt.name)
 		}
 	})
+
+	t.Run("a trap in a bridged operation leaves the heap as threaded does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// The loop fills a []i64 with a wide i64 and its second pass runs past
+		// the end of the array.
+		b := instr.NewBuilder()
+		start, end, done := b.Label(), b.Label(), b.Label()
+		b.Bind(start)
+		b.Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I64_CONST, 1<<60)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 8).Emit(instr.I32_MUL).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD)
+		b.Emit(instr.ARRAY_FILL)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_LT_S).BrIf(start)
+		b.Emit(instr.I32_CONST, 0).Br(done)
+		b.Bind(end).Emit(instr.ERROR_CODE)
+		b.Bind(done)
+		b.Try(start, end, end, 0)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(types.TypedArray[int64]{0, 0}), program.WithHandlers(b.Handlers()...))
+
+		type state struct {
+			code types.Value
+			refs []int
+			heap int
+		}
+		run := func(threshold int, profiler *prof.Profiler) state {
+			vm := interp.MustNew(prog, interp.WithThreshold(threshold), interp.WithQueue(0), interp.WithProfiler(profiler))
+			defer vm.Close()
+			require.NoError(t, vm.Run(context.Background()))
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			vm.Flush()
+			return state{code: got, refs: constantRefs(vm, prog), heap: vm.HeapLen()}
+		}
+		profiler := prof.New()
+
+		require.Equal(t, run(-1, prof.New()), run(1, profiler))
+
+		bridged, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
+		require.Positive(t, bridged)
+	})
 }
 
 func TestInterpreter_Invoke(t *testing.T) {

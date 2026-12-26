@@ -91,11 +91,6 @@ type resumption struct {
 	tags     uint64
 }
 
-// hold is one heap operand of a bridge attempt and its count before it.
-type hold struct {
-	ref, count int
-}
-
 // callout serves an operation's bridge: serve computes its result word from
 // its operands, args holding the deepest first, from code, the operation's
 // bytecode, and a served exit costs price. An operation that allocates its
@@ -1016,13 +1011,12 @@ func (e *engine) classify(i *Interpreter, exit *jit.Exit) jit.Class {
 // for skip.
 //
 // A handler that panics traps: threaded code runs the op again after the
-// deopt and reports its trap. Before running it, bridge saves each heap
-// operand and its count and retains every ref operand for the handler; on a
-// panic it releases each back to its saved count, whatever the handler
-// released or overwrote. A trapped attempt can leave changed only heap and
-// count storage growth, stack slots above the frame, and i.frames[i.fp]:
-// bridgeable admits no handler that writes heap contents, allocates, or
-// retains anything but its operands before its last panic point.
+// deopt and reports its trap. Before running it, bridge retains every ref
+// operand for the handler; on a panic it releases the operand slots, which own
+// what they still hold (docs/memory-model.md). A trapped attempt can leave
+// changed only heap and count storage growth, stack slots above the frame, and
+// i.frames[i.fp]: bridgeable admits no handler that writes heap contents,
+// allocates, or retains anything but its operands before its last panic point.
 func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, next int, ok bool) {
 	ctx := e.ctx
 	k := ctx.Level() - 1
@@ -1031,19 +1025,8 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, 
 	sp := bp + slots(i.function(m.Address))
 
 	tail := m.Stack[len(m.Stack)-exit.Pops:]
-	var buf [8]hold
-	holds := buf[:0]
 	for j, o := range tail {
-		v := fromWord(i, o.Value.Kind, ctx.Read(k, o.Value))
-		i.stack[sp+j] = v
-		if v.Kind() != types.KindRef {
-			continue
-		}
-		count := 0
-		if o.Value.Kind == types.KindRef {
-			count = i.heap.Count(v.Ref())
-		}
-		holds = append(holds, hold{ref: v.Ref(), count: count})
+		i.stack[sp+j] = fromWord(i, o.Value.Kind, ctx.Read(k, o.Value))
 	}
 	for j, o := range tail {
 		if o.Value.Kind == types.KindRef {
@@ -1078,7 +1061,11 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, 
 			}
 		}
 	} else {
-		rollback(i, holds)
+		// The operand slots own what they hold, so a release of each undoes
+		// the retain and drops a cell fromWord boxed.
+		for _, v := range i.stack[sp : sp+len(tail)] {
+			i.heap.Release(v)
+		}
 	}
 	i.fr, i.sp = savedFr, savedSP
 	return nil, 0, ok
@@ -1528,15 +1515,6 @@ func (r *shared) keep(visit func(addr int) (live bool)) {
 	}
 	r.candidates = live
 	r.nominated.Store(int64(len(live)))
-}
-
-// rollback releases each held operand back down to its saved count.
-func rollback(i *Interpreter, holds []hold) {
-	for _, h := range holds {
-		for i.heap.Count(h.ref) > h.count {
-			i.heap.Dec(h.ref)
-		}
-	}
 }
 
 // completes runs fn and reports whether it completed: a panic in fn is
