@@ -307,7 +307,9 @@ func (m *Machine) Restore(a *asm.Assembler, s compile.Site) asm.Label {
 	return label
 }
 
-// Lower emits op and reports false when it has no ARM64 lowering.
+// Lower emits op and reports false when it has no ARM64 lowering. The
+// function op belongs to has passed [ssa.Verify], which fixes op's operand and
+// result counts and types.
 func (m *Machine) Lower(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	switch op.Op {
 	case ssa.OpConst:
@@ -1546,9 +1548,9 @@ func (m *Machine) base(a *asm.Assembler, slot ssa.Slot) (asm.Reg, bool) {
 func (m *Machine) data(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	switch op.Op {
 	case ssa.OpIntAdd:
-		return arith(a, op, s, result(s, op), true)
+		return arith(a, op, s, true)
 	case ssa.OpIntSub:
-		return arith(a, op, s, result(s, op), false)
+		return arith(a, op, s, false)
 	case ssa.OpIntMul:
 		return binary(a, op, s, target.MUL)
 	case ssa.OpIntSAddOvf, ssa.OpIntSSubOvf, ssa.OpIntSMulOvf, ssa.OpIntUAddOvf, ssa.OpIntUSubOvf, ssa.OpIntUMulOvf:
@@ -1568,18 +1570,18 @@ func (m *Machine) data(a *asm.Assembler, op ssa.Operation, s compile.Site) bool 
 	case ssa.OpIntRotr:
 		return binary(a, op, s, target.ROR)
 	case ssa.OpIntRotl:
-		return m.rotl(a, op, s, result(s, op))
+		return m.rotl(a, op, s)
 	case ssa.OpIntSDiv, ssa.OpIntUDiv, ssa.OpIntSRem, ssa.OpIntURem:
-		return divide(a, op, s, result(s, op))
+		return divide(a, op, s)
 	case ssa.OpIntCmp:
 		cond, ok := integer[op.Cond]
-		return ok && m.compare(a, op, s, cond, operand(s, op))
+		return ok && m.compare(a, op, s, cond)
 	case ssa.OpFloatCmp:
 		cond, ok := float[op.Cond]
-		return ok && m.compare(a, op, s, cond, operand(s, op))
+		return ok && m.compare(a, op, s, cond)
 	case ssa.OpRefCmp:
 		cond, ok := integer[op.Cond]
-		return ok && m.compare(a, op, s, cond, asm.Width64)
+		return ok && m.compare(a, op, s, cond)
 	case ssa.OpStringCmp:
 		cond, ok := integer[op.Cond]
 		return ok && m.stringCompare(a, op, s, cond)
@@ -1592,23 +1594,23 @@ func (m *Machine) data(a *asm.Assembler, op ssa.Operation, s compile.Site) bool 
 	case ssa.OpIntClz:
 		return unary(a, op, s, target.CLZ)
 	case ssa.OpIntCtz:
-		return m.ctz(a, op, s, result(s, op))
+		return m.ctz(a, op, s)
 	case ssa.OpIntPopcnt:
-		return m.popcnt(a, op, s, result(s, op))
+		return m.popcnt(a, op, s)
 	case ssa.OpIntSExt:
-		return convert(a, op, s, target.SXTW)
+		return unary(a, op, s, target.SXTW)
 	case ssa.OpIntZExt:
-		return convert(a, op, s, target.UXTW)
+		return unary(a, op, s, target.UXTW)
 	case ssa.OpIntSIToFP:
-		return convert(a, op, s, target.SCVTF)
+		return unary(a, op, s, target.SCVTF)
 	case ssa.OpIntUIToFP:
-		return convert(a, op, s, target.UCVTF)
+		return unary(a, op, s, target.UCVTF)
 	case ssa.OpFloatFPExt:
-		return convert(a, op, s, target.FCVT)
+		return unary(a, op, s, target.FCVT)
 	case ssa.OpFloatFPTrunc:
 		return demote(a, op, s)
 	case ssa.OpIntWrap:
-		return narrow(a, op, s)
+		return unary(a, op, s, target.MOVW)
 	case ssa.OpIntBitcast, ssa.OpFloatBitcast:
 		return reinterpret(a, op, s)
 	case ssa.OpFloatAdd:
@@ -1638,11 +1640,11 @@ func (m *Machine) data(a *asm.Assembler, op ssa.Operation, s compile.Site) bool 
 	case ssa.OpFloatNearest:
 		return unary(a, op, s, target.FRINTN)
 	case ssa.OpFloatCopysign:
-		return m.copysign(a, op, s, result(s, op))
+		return m.copysign(a, op, s)
 	case ssa.OpFloatFPToSISat:
-		return truncate(a, op, s, target.FCVTZS, operand(s, op), result(s, op))
+		return unary(a, op, s, target.FCVTZS)
 	case ssa.OpFloatFPToUISat:
-		return truncate(a, op, s, target.FCVTZU, operand(s, op), result(s, op))
+		return unary(a, op, s, target.FCVTZU)
 	case ssa.OpSelect:
 		return choose(a, op, s)
 	case ssa.OpRefIsNull:
@@ -1680,41 +1682,12 @@ func (m *Machine) data(a *asm.Assembler, op ssa.Operation, s compile.Site) bool 
 	}
 }
 
-// result is the width of op's first result, operand that of its first argument.
-func result(s compile.Site, op ssa.Operation) asm.RegWidth {
-	if len(op.Results) == 0 {
-		return asm.Width32
-	}
-	return width(s.Type(op.Results[0]))
-}
-
-func operand(s compile.Site, op ssa.Operation) asm.RegWidth {
-	if len(op.Args) == 0 {
-		return asm.Width32
-	}
-	return width(s.Type(op.Args[0]))
-}
-
-// width returns the register width a value of type t fills.
-func width(t ssa.Type) asm.RegWidth {
-	if t == ssa.TypeI64 || t == ssa.TypeF64 || t == ssa.TypeRef {
-		return asm.Width64
-	}
-	return asm.Width32
-}
-
 // ctz counts trailing zeros as RBIT then CLZ: bit-reversal turns the
 // trailing run into a leading one, matching bits.TrailingZeros for every
 // input including zero (RBIT(0)=0, CLZ(0)=width).
-func (m *Machine) ctz(a *asm.Assembler, op ssa.Operation, s compile.Site, width asm.RegWidth) bool {
-	if !has(op, 1, 1) {
-		return false
-	}
+func (m *Machine) ctz(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	x, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
-	if !match(asm.RegTypeInt, width, x, dst) {
-		return false
-	}
-	t := m.ivreg(width)
+	t := m.ivreg(dst.Width())
 	a.Emit(target.RBIT(t, x))
 	a.Emit(target.CLZ(dst, t))
 	return true
@@ -1722,15 +1695,9 @@ func (m *Machine) ctz(a *asm.Assembler, op ssa.Operation, s compile.Site, width 
 
 // popcnt counts set bits via the SIMD byte-wise CNT, summed by ADDV and
 // moved back through the general registers: ARM64 has no scalar popcount.
-func (m *Machine) popcnt(a *asm.Assembler, op ssa.Operation, s compile.Site, width asm.RegWidth) bool {
-	if !has(op, 1, 1) {
-		return false
-	}
+func (m *Machine) popcnt(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	x, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
-	if !match(asm.RegTypeInt, width, x, dst) {
-		return false
-	}
-	v, c, sum := m.fvreg(width), m.fvreg(width), m.fvreg(width)
+	v, c, sum := m.fvreg(dst.Width()), m.fvreg(dst.Width()), m.fvreg(dst.Width())
 	a.Emit(target.FMOV(v, x))
 	a.Emit(target.CNT(c, v))
 	a.Emit(target.ADDV(sum, c))
@@ -1741,15 +1708,9 @@ func (m *Machine) popcnt(a *asm.Assembler, op ssa.Operation, s compile.Site, wid
 // rotl rotates left by negating the count and reusing RORV: ARM64 has no
 // left-rotate register form, and RORV's right rotate by -k is a left
 // rotate by k mod width, matching bits.RotateLeft's own negation rule.
-func (m *Machine) rotl(a *asm.Assembler, op ssa.Operation, s compile.Site, width asm.RegWidth) bool {
-	if !has(op, 2, 1) {
-		return false
-	}
+func (m *Machine) rotl(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	x, y, dst := s.Reg(op.Args[0]), s.Reg(op.Args[1]), s.Reg(op.Results[0])
-	if !match(asm.RegTypeInt, width, x, y, dst) {
-		return false
-	}
-	t := m.ivreg(width)
+	t := m.ivreg(dst.Width())
 	a.Emit(target.NEG(t, y))
 	a.Emit(target.ROR(dst, x, t))
 	return true
@@ -1758,21 +1719,15 @@ func (m *Machine) rotl(a *asm.Assembler, op ssa.Operation, s compile.Site, width
 // copysign combines x's magnitude with y's sign through the integer
 // registers, the same bit trick math.Copysign uses, so it is exact for
 // every input including NaN payloads.
-func (m *Machine) copysign(a *asm.Assembler, op ssa.Operation, s compile.Site, width asm.RegWidth) bool {
-	if !has(op, 2, 1) {
-		return false
-	}
+func (m *Machine) copysign(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	x, y, dst := s.Reg(op.Args[0]), s.Reg(op.Args[1]), s.Reg(op.Results[0])
-	if !match(asm.RegTypeFloat, width, x, y, dst) {
-		return false
-	}
 	signBit, magMask := uint64(1)<<63, uint64(1)<<63-1
-	if width == asm.Width32 {
+	if dst.Width() == asm.Width32 {
 		signBit, magMask = uint64(1)<<31, uint64(1)<<31-1
 	}
-	mag, sign := m.ivreg(width), m.ivreg(width)
+	mag, sign := m.ivreg(dst.Width()), m.ivreg(dst.Width())
 	a.Emit(target.FMOV(mag, x))
-	if width == asm.Width64 {
+	if dst.Width() == asm.Width64 {
 		canonical(a, mag)
 	}
 	a.Emit(target.FMOV(sign, y))
@@ -1784,20 +1739,11 @@ func (m *Machine) copysign(a *asm.Assembler, op ssa.Operation, s compile.Site, w
 }
 
 // compare lowers integer and float comparisons.
-func (m *Machine) compare(a *asm.Assembler, op ssa.Operation, s compile.Site, cond uint8, width asm.RegWidth) bool {
-	if !has(op, 2, 1) {
-		return false
-	}
+func (m *Machine) compare(a *asm.Assembler, op ssa.Operation, s compile.Site, cond uint8) bool {
 	x, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
-	if !match(x.Type(), width, x) || !match(asm.RegTypeInt, asm.Width32, dst) {
-		return false
-	}
-	switch n, ok := immediate(s, op.Args[1], width); {
+	switch n, ok := immediate(s, op.Args[1], x.Width()); {
 	case x.Type() == asm.RegTypeFloat:
 		y := s.Reg(op.Args[1])
-		if !match(asm.RegTypeFloat, width, y) {
-			return false
-		}
 		a.Emit(target.FCMP(x, y))
 	case ok && n >= 0:
 		a.Emit(target.CMPI(x, uint16(n)))
@@ -1807,9 +1753,6 @@ func (m *Machine) compare(a *asm.Assembler, op ssa.Operation, s compile.Site, co
 		a.Emit(target.CMNI(x, uint16(-n)))
 	default:
 		y := s.Reg(op.Args[1])
-		if !match(asm.RegTypeInt, width, y) {
-			return false
-		}
 		a.Emit(target.CMP(x, y))
 	}
 	m.set(a, s, op.Results[0], dst, cond)
@@ -1850,9 +1793,6 @@ func (m *Machine) guard(a *asm.Assembler, op ssa.Operation, s compile.Site) bool
 // value lowers guard.value: Args[0] must equal the admitted word Args[1],
 // or the guard deopts. Result is Args[0]'s own word.
 func (m *Machine) value(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 2, 1) {
-		return false
-	}
 	got, want := s.Reg(op.Args[0]), s.Reg(op.Args[1])
 	a.Emit(target.CMP(got, want), target.BCondLabel(target.OpBNE, s.Deopt()))
 	m.Move(a, s.Reg(op.Results[0]), got)
@@ -1883,9 +1823,6 @@ func (m *Machine) fvreg(width asm.RegWidth) asm.VReg {
 // A closure guard first deopts a word that is no reference at all, since a
 // dynamic callee may hold any value.
 func (m *Machine) shape(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 1, 1) {
-		return false
-	}
 	expected := itab(op.Shape)
 	if expected == 0 {
 		return false
@@ -1942,9 +1879,6 @@ func (m *Machine) closure(a *asm.Assembler, addr asm.VReg, shape ssa.Shape, s co
 // slice loads a guarded array's element pointer and length for the array
 // ops naming op's result, which is the same reference.
 func (m *Machine) slice(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 1, 1) {
-		return false
-	}
 	shape, ok := m.guards[op.Args[0]]
 	if !ok || shape.Form != ssa.FormArray {
 		return false
@@ -1960,9 +1894,6 @@ func (m *Machine) slice(a *asm.Assembler, op ssa.Operation, s compile.Site) bool
 // array ops indexed by op's result: it emits no rows, and nothing else reads
 // the result's register.
 func (m *Machine) bound(op ssa.Operation, s compile.Site) bool {
-	if !has(op, 2, 1) {
-		return false
-	}
 	if _, ok := m.slices[op.Args[1]]; !ok {
 		return false
 	}
@@ -1972,9 +1903,6 @@ func (m *Machine) bound(op ssa.Operation, s compile.Site) bool {
 
 // arrayLen loads the element count of a guarded array.
 func (m *Machine) arrayLen(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 1, 1) {
-		return false
-	}
 	shape, ok := m.guards[op.Args[0]]
 	if !ok {
 		return false
@@ -1988,9 +1916,6 @@ func (m *Machine) arrayLen(a *asm.Assembler, op ssa.Operation, s compile.Site) b
 // holding anything else, null included, is the operation's own type
 // mismatch, a trap. The W load of the length word is int32(len).
 func (m *Machine) stringLen(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 1, 1) {
-		return false
-	}
 	addr := m.heap(a, s.Reg(op.Args[0]))
 	a.Emit(target.LDR(target.X16, addr, 0))
 	expect(a, uint64(jit.Itab(types.String(""))), s.Trap())
@@ -2006,9 +1931,6 @@ func (m *Machine) stringLen(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 // may sit behind different refs, so strcmp compares the bytes. It only loads,
 // so no Go pointer is written.
 func (m *Machine) stringCompare(a *asm.Assembler, op ssa.Operation, s compile.Site, cond uint8) bool {
-	if !has(op, 2, 1) {
-		return false
-	}
 	var size, ptr [2]asm.VReg
 	for i := range size {
 		ptr[i], size[i] = m.text(a, s.Reg(op.Args[i]), s.Trap())
@@ -2031,9 +1953,6 @@ func (m *Machine) set(a *asm.Assembler, s compile.Site, v ssa.Value, dst asm.VRe
 // arrayGet loads the element at a bounds-checked index off a guarded array.
 // A ref element is retained, matching interp.(*Interpreter).arrayGet.
 func (m *Machine) arrayGet(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 2, 1) {
-		return false
-	}
 	shape, ok := m.guards[op.Args[0]]
 	if !ok {
 		return false
@@ -2063,9 +1982,6 @@ func (m *Machine) arrayGet(a *asm.Assembler, op ssa.Operation, s compile.Site) b
 // element releases the old one and adopts val, matching
 // interp.(*Interpreter).arraySet.
 func (m *Machine) arraySet(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 3, 0) {
-		return false
-	}
 	shape, ok := m.guards[op.Args[0]]
 	if !ok {
 		return false
@@ -2114,9 +2030,6 @@ func (m *Machine) arraySet(a *asm.Assembler, op ssa.Operation, s compile.Site) b
 // types, which verification bounds it by.
 func (m *Machine) reserve(a *asm.Assembler, op ssa.Operation, s compile.Site, args int) bool {
 	index := op.Shape.Index
-	if !has(op, args, 1) {
-		return false
-	}
 	empty, resume := s.Bridge()
 
 	entry, n, refs := m.vreg(), m.vreg(), m.vreg()
@@ -2171,9 +2084,6 @@ func (m *Machine) reserve(a *asm.Assembler, op ssa.Operation, s compile.Site, ar
 // Results[0]'s own static type and no bounds check applies. A ref field is
 // retained, matching threaded STRUCT_GET.
 func (m *Machine) structGet(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 2, 1) {
-		return false
-	}
 	shape, ok := m.guards[op.Args[0]]
 	if !ok || shape.Form != ssa.FormStruct {
 		return false
@@ -2217,9 +2127,6 @@ func (m *Machine) structGet(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 // differs from the value's deopts, since threaded SetField converts by the
 // declared kind; ref fields release the old value and adopt the new one.
 func (m *Machine) structSet(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 3, 0) {
-		return false
-	}
 	shape, ok := m.guards[op.Args[0]]
 	if !ok || shape.Form != ssa.FormStruct {
 		return false
@@ -2257,10 +2164,7 @@ func (m *Machine) structSet(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 
 // mapLen loads the entry count of a guarded map.
 func (m *Machine) mapLen(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 1, 1) {
-		return false
-	}
-	if shape, ok := m.mapOf(op.Args[0]); !ok || !shape.Serves(op.Op, 0, 0) || !match(asm.RegTypeInt, asm.Width32, s.Reg(op.Results[0])) {
+	if shape, ok := m.mapOf(op.Args[0]); !ok || !shape.Serves(op.Op, 0, 0) {
 		return false
 	}
 	data := m.container(a, s.Reg(op.Args[0]))
@@ -2334,9 +2238,6 @@ func (m *Machine) mapGet(a *asm.Assembler, op ssa.Operation, s compile.Site) boo
 // when it is stored, and only then: a hit leaves the stored key and the caller
 // releases the incoming one, as Store does.
 func (m *Machine) mapSet(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 3, 0) {
-		return false
-	}
 	shape, ok := m.mapOf(op.Args[0])
 	if !ok || !shape.Serves(op.Op, s.Type(op.Args[1]).Kind(), s.Type(op.Args[2]).Kind()) {
 		return false
@@ -2398,9 +2299,6 @@ func (m *Machine) mapSet(a *asm.Assembler, op ssa.Operation, s compile.Site) boo
 // skips when it is no reference. The operation adopts a reference operand, so a
 // hit or a miss ends releasing the incoming one.
 func (m *Machine) mapDelete(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 2, 0) {
-		return false
-	}
 	shape, ok := m.mapOf(op.Args[0])
 	if !ok || !shape.Serves(op.Op, s.Type(op.Args[1]).Kind(), 0) {
 		return false
@@ -3203,10 +3101,8 @@ func owns(kind types.Kind) bool {
 // arith lowers add or sub at width. A constant operand within imm12 becomes
 // an immediate, a negative one through the opposite operation; only add
 // takes it first.
-func arith(a *asm.Assembler, op ssa.Operation, s compile.Site, width asm.RegWidth, add bool) bool {
-	if !has(op, 2, 1) {
-		return false
-	}
+func arith(a *asm.Assembler, op ssa.Operation, s compile.Site, add bool) bool {
+	width := s.Reg(op.Results[0]).Width()
 	src, k := op.Args[0], op.Args[1]
 	n, ok := immediate(s, k, width)
 	if !ok && add {
@@ -3220,9 +3116,6 @@ func arith(a *asm.Assembler, op ssa.Operation, s compile.Site, width asm.RegWidt
 		return binary(a, op, s, target.SUB)
 	}
 	x, dst := s.Reg(src), s.Reg(op.Results[0])
-	if !match(asm.RegTypeInt, width, x, dst) {
-		return false
-	}
 	if add == (n >= 0) {
 		a.Emit(target.ADDI(dst, x, uint16(max(n, -n))))
 	} else {
@@ -3261,13 +3154,7 @@ func immediate(s compile.Site, v ssa.Value, width asm.RegWidth) (int64, bool) {
 // (unsigned: with zero), in scratch X16 and X17 so the operands survive
 // a result that shares their register.
 func checked(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 2, 2) {
-		return false
-	}
 	x, y, dst, flag := s.Reg(op.Args[0]), s.Reg(op.Args[1]), s.Reg(op.Results[0]), s.Reg(op.Results[1])
-	if !same(x, y, dst) || x.Type() != asm.RegTypeInt || !match(asm.RegTypeInt, asm.Width32, flag) {
-		return false
-	}
 	wide := x.Width() == asm.Width64
 	unsigned := op.Op == ssa.OpIntUAddOvf || op.Op == ssa.OpIntUSubOvf || op.Op == ssa.OpIntUMulOvf
 	// Signed add and sub read the overflow flag; the unsigned forms read the
@@ -3300,39 +3187,21 @@ func checked(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 }
 
 func binary(a *asm.Assembler, op ssa.Operation, s compile.Site, emit func(dst, src1, src2 asm.Reg) asm.Instruction) bool {
-	if !has(op, 2, 1) {
-		return false
-	}
 	x, y, dst := s.Reg(op.Args[0]), s.Reg(op.Args[1]), s.Reg(op.Results[0])
-	if !same(x, y, dst) {
-		return false
-	}
 	a.Emit(emit(dst, x, y))
 	return true
 }
 
 func unary(a *asm.Assembler, op ssa.Operation, s compile.Site, emit func(dst, src asm.Reg) asm.Instruction) bool {
-	if !has(op, 1, 1) {
-		return false
-	}
 	x, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
-	if !same(x, dst) {
-		return false
-	}
 	a.Emit(emit(dst, x))
 	return true
 }
 
 // divide traps on a zero divisor, then emits the quotient, or for a remainder
 // x - quotient*y.
-func divide(a *asm.Assembler, op ssa.Operation, s compile.Site, width asm.RegWidth) bool {
-	if !has(op, 2, 1) {
-		return false
-	}
+func divide(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	x, y, dst := s.Reg(op.Args[0]), s.Reg(op.Args[1]), s.Reg(op.Results[0])
-	if !match(asm.RegTypeInt, width, x, y, dst) {
-		return false
-	}
 	a.Emit(target.CBZLabel(y, s.Trap()))
 	div, rem := target.UDIV, false
 	switch op.Op {
@@ -3348,7 +3217,7 @@ func divide(a *asm.Assembler, op ssa.Operation, s compile.Site, width asm.RegWid
 		return true
 	}
 	q := target.W16
-	if width == asm.Width64 {
+	if dst.Width() == asm.Width64 {
 		q = target.X16
 	}
 	a.Emit(div(q, x, y))
@@ -3356,56 +3225,8 @@ func divide(a *asm.Assembler, op ssa.Operation, s compile.Site, width asm.RegWid
 	return true
 }
 
-// convert lowers an int-to-int or int-to-float width change, or a float
-// conversion between f32 and f64.
-func convert(a *asm.Assembler, op ssa.Operation, s compile.Site, emit func(dst, src asm.Reg) asm.Instruction) bool {
-	if !has(op, 1, 1) {
-		return false
-	}
-	x, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
-	switch {
-	case x.Type() == asm.RegTypeInt && dst.Type() == asm.RegTypeFloat:
-	case x.Type() == asm.RegTypeInt && dst.Type() == asm.RegTypeInt && x.Width() != dst.Width():
-	case x.Type() == asm.RegTypeFloat && dst.Type() == asm.RegTypeFloat && (op.Op == ssa.OpFloatFPExt || op.Op == ssa.OpFloatFPTrunc):
-	default:
-		return false
-	}
-	a.Emit(emit(dst, x))
-	return true
-}
-
-func truncate(a *asm.Assembler, op ssa.Operation, s compile.Site, emit func(dst, src asm.Reg) asm.Instruction, from, to asm.RegWidth) bool {
-	if !has(op, 1, 1) {
-		return false
-	}
-	x, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
-	if !match(asm.RegTypeFloat, from, x) || !match(asm.RegTypeInt, to, dst) {
-		return false
-	}
-	a.Emit(emit(dst, x))
-	return true
-}
-
-func narrow(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 1, 1) {
-		return false
-	}
-	x, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
-	if !match(asm.RegTypeInt, asm.Width64, x) || !match(asm.RegTypeInt, asm.Width32, dst) {
-		return false
-	}
-	a.Emit(target.MOVW(dst, x))
-	return true
-}
-
 func reinterpret(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 1, 1) {
-		return false
-	}
 	x, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
-	if x.Type() == dst.Type() || x.Width() != dst.Width() {
-		return false
-	}
 	a.Emit(target.FMOV(dst, x))
 	if x.Type() == asm.RegTypeFloat && x.Width() == asm.Width64 {
 		canonical(a, dst)
@@ -3416,13 +3237,7 @@ func reinterpret(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 // negate flips the sign of an f32, or of an f64 whose positive NaN it first
 // makes types.BoxedNaN, the NaN threaded code negates.
 func negate(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 1, 1) {
-		return false
-	}
 	x, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
-	if !match(asm.RegTypeFloat, x.Width(), x, dst) {
-		return false
-	}
 	if x.Width() != asm.Width64 {
 		a.Emit(target.FNEG(dst, x))
 		return true
@@ -3436,13 +3251,7 @@ func negate(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 // demote narrows an f64 to an f32, the f32 of types.BoxedNaN for a positive
 // NaN, whose payload FCVT would otherwise keep.
 func demote(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 1, 1) {
-		return false
-	}
 	x, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
-	if !match(asm.RegTypeFloat, asm.Width64, x) || !match(asm.RegTypeFloat, asm.Width32, dst) {
-		return false
-	}
 	a.Emit(target.FCVT(dst, x), target.FMOV(target.X16, x))
 	a.Emit(target.LDI(target.X17, uint64(types.BoxedNaN)-1)...)
 	a.Emit(target.CMP(target.X16, target.X17), target.FMOV(target.W16, dst))
@@ -3453,14 +3262,8 @@ func demote(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 }
 
 func choose(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	if !has(op, 3, 1) {
-		return false
-	}
 	yes, no, cond := s.Reg(op.Args[0]), s.Reg(op.Args[1]), s.Reg(op.Args[2])
 	dst := s.Reg(op.Results[0])
-	if !match(asm.RegTypeInt, asm.Width32, cond) || !same(yes, no, dst) {
-		return false
-	}
 	a.Emit(target.CMPI(cond, 0))
 	if dst.Type() == asm.RegTypeFloat {
 		a.Emit(target.FCSEL(dst, yes, no, target.CondNE))
@@ -3546,32 +3349,12 @@ func expectRef(a *asm.Assembler, ref asm.Reg, miss asm.Label) {
 	expect(a, types.Mark(types.KindRef)>>types.VBits, miss)
 }
 
-// same reports whether every register shares the first one's bank and width.
-func same(regs ...asm.Reg) bool {
-	return match(regs[0].Type(), regs[0].Width(), regs[1:]...)
-}
-
-// match reports whether every register is of bank typ and width.
-func match(typ asm.RegType, width asm.RegWidth, regs ...asm.Reg) bool {
-	for _, r := range regs {
-		if r.Type() != typ || r.Width() != width {
-			return false
-		}
-	}
-	return true
-}
-
 // register is the register-convention register at index i (0 or 1).
 func register(i int) asm.PReg {
 	if i == 1 {
 		return target.X1
 	}
 	return target.X0
-}
-
-// has reports whether op has exactly args operands and results results.
-func has(op ssa.Operation, args, results int) bool {
-	return len(op.Args) == args && len(op.Results) == results
 }
 
 // expect branches to miss unless X16 holds word; X17 is scratch.

@@ -1891,13 +1891,6 @@ func TestMachine_Lower(t *testing.T) {
 			})
 		}
 	}
-	for _, op := range []ssa.Op{ssa.OpIntSAddOvf, ssa.OpIntSSubOvf, ssa.OpIntSMulOvf, ssa.OpIntUAddOvf, ssa.OpIntUSubOvf, ssa.OpIntUMulOvf} {
-		tests = append(tests,
-			test{name: op.String() + " declines mixed lanes", regs: regs{1: i32, 2: i64, 3: i32, 4: ssa.TypeI1}, op: overflowing(op)},
-			test{name: op.String() + " declines a wide flag", regs: regs{1: i64, 2: i64, 3: i64, 4: i64}, op: overflowing(op)},
-			test{name: op.String() + " declines a lone result", regs: regs{1: i32, 2: i32, 3: i32}, op: ssa.Operation{Op: op, Args: []ssa.Value{1, 2}, Results: []ssa.Value{3}}},
-		)
-	}
 	for _, typ := range []ssa.Type{i32, i64} {
 		tests = append(tests, test{
 			name:   "int.cmp eq with zero " + typ.String(),
