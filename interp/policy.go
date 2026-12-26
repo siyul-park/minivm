@@ -59,14 +59,19 @@ type unit struct {
 	// ledger weighs the address's native work against its exits' cost across
 	// Go entries.
 	ledger jit.Ledger
-	// failed records a permanent compile failure per tier.
-	failed [2]bool
 }
 
 // key identifies one OSR header by its (address, ip): how drain looks it up
 // to restore it once its unit's compile permanently fails.
 type key struct {
 	address, ip int
+}
+
+// failure names one compile that failed for good: of the OSR header at key,
+// or, with ip whole, of the function at key's address, at tier.
+type failure struct {
+	key
+	tier jit.Tier
 }
 
 // header is one OSR entry's observation state — a loop header, or loop-free
@@ -110,6 +115,9 @@ type header struct {
 	// of native CALL entries at the same address.
 	ledger jit.Ledger
 }
+
+// whole is the ip of a failure of a function's compile.
+const whole = -1
 
 // interval is how many back edges pass — once a loop header has crossed
 // the submit threshold — between its cache lookups (and, while unsubmitted,
@@ -531,6 +539,10 @@ func (p *policy) observer(h *header, enter func(*Interpreter, *header) bool) fun
 			if total >= h.threshold && (total-h.threshold)%h.cadence == 0 && p.resolved(h.address, h.loops) {
 
 				p.drain(i)
+				if p.lost(key{h.address, h.ip}) {
+					p.disable(i, h)
+					break
+				}
 				u := p.request(h.address, h.fn, jit.Optimized)
 				u.IP, u.OSR = h.ip, true
 				var compiled bool
@@ -543,6 +555,10 @@ func (p *policy) observer(h *header, enter func(*Interpreter, *header) bool) fun
 		case due:
 			p.drain(i)
 			h.code = p.shared.cache.CodeAt(h.address, h.ip)
+			// Another interpreter of the pool may have drained the failure.
+			if h.code == nil && p.lost(key{h.address, h.ip}) {
+				p.disable(i, h)
+			}
 		}
 		h.inner(i)
 	}
@@ -551,12 +567,13 @@ func (p *policy) observer(h *header, enter func(*Interpreter, *header) bool) fun
 // resolved reports whether every one of addr's loop headers at ips has
 // published, permanently failed, or disabled: an entry header's submit waits
 // for this instead of competing with them for addr's one queue slot. A
-// header absent from headers has already failed or disabled (drain and
-// invalidateHeader delete it on either); one still present is resolved once the
-// cache holds its published code.
+// header absent from headers has been disabled (drain and invalidateHeader
+// delete it); one still present is resolved once the cache holds its published
+// code or its compile failed anywhere in the pool.
 func (p *policy) resolved(addr int, ips []int) bool {
 	for _, ip := range ips {
-		if _, ok := p.headers[key{addr, ip}]; ok && p.shared.cache.CodeAt(addr, ip) == nil {
+		k := key{addr, ip}
+		if _, ok := p.headers[k]; ok && p.shared.cache.CodeAt(addr, ip) == nil && !p.lost(k) {
 			return false
 		}
 	}
@@ -572,6 +589,7 @@ func (p *policy) drain(i *Interpreter) {
 
 			if job.Unit.OSR {
 				k := key{job.Unit.Address, job.Unit.IP}
+				p.shared.failures.Store(failure{k, job.Unit.Tier}, struct{}{})
 				if h, ok := p.headers[k]; ok {
 					p.disable(i, h)
 				}
@@ -662,14 +680,21 @@ func (p *policy) raise(addr int) uint {
 	return 2 * uint(p.units[addr].backoff)
 }
 
-// hasFailed reports whether addr's compile at tier permanently failed.
-func (p *policy) hasFailed(addr int, tier jit.Tier) bool {
-	return p.units[addr].failed[tier-1]
+// lost reports whether the compile of the OSR header k failed for good.
+func (p *policy) lost(k key) bool {
+	_, ok := p.shared.failures.Load(failure{k, jit.Optimized})
+	return ok
 }
 
-// markFailed permanently marks addr's compile at tier as failed.
+// hasFailed reports whether addr's compile at tier permanently failed.
+func (p *policy) hasFailed(addr int, tier jit.Tier) bool {
+	_, ok := p.shared.failures.Load(failure{key{addr, whole}, tier})
+	return ok
+}
+
+// markFailed permanently marks addr's compile at tier as failed, pool-wide.
 func (p *policy) markFailed(addr int, tier jit.Tier) {
-	p.units[addr].failed[tier-1] = true
+	p.shared.failures.Store(failure{key{addr, whole}, tier}, struct{}{})
 	if tier == jit.Baseline {
 
 		p.gates[addr] = true

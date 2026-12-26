@@ -483,6 +483,44 @@ func TestPool_Get(t *testing.T) {
 		p.Put(a)
 		p.Put(b2)
 	})
+
+	t.Run("a pooled interpreter does not compile again what failed for another", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// The loop header holds a wide i64 operand, which no OSR compile takes.
+		b := instr.NewBuilder()
+		header := b.Label()
+		b.Emit(instr.I64_CONST, 1<<60)
+		b.Emit(instr.I32_CONST, 1000).Emit(instr.LOCAL_SET, 0)
+		b.Bind(header)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.LOCAL_TEE, 0).BrIf(header)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		profiler := prof.New()
+		p, err := interp.NewPool(program.New(code, program.WithLocals(types.TypeI32())), 2,
+			interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+		require.NoError(t, err)
+		defer p.Close()
+		unsupported := func(vm *interp.Interpreter) float64 {
+			for range 2 {
+				require.NoError(t, vm.Run(context.Background()))
+				vm.Reset()
+				vm.Flush()
+			}
+			v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "unsupported"})
+			return v
+		}
+		first, err := p.Get(context.Background())
+		require.NoError(t, err)
+		second, err := p.Get(context.Background())
+		require.NoError(t, err)
+
+		failed := unsupported(first)
+
+		require.Positive(t, failed)
+		require.Equal(t, failed, unsupported(second))
+		p.Put(first)
+		p.Put(second)
+	})
 }
 
 func TestPool_Put(t *testing.T) {

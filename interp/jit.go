@@ -118,6 +118,10 @@ type shared struct {
 	// profiles is the feedback compile requests snapshot.
 	profiles profiles
 
+	// failures holds each failure of a compile: the interpreter that drains a
+	// job is not the only one that waits for it.
+	failures sync.Map
+
 	// candidates holds every address, pool-wide, with published Baseline
 	// code not yet promoted or permanently blocked. Any native sharing r
 	// may nominate or sweep it, not only the one that published the job.
