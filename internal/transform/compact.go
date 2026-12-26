@@ -21,7 +21,7 @@ func NewCompactPass() *CompactPass {
 }
 
 // Run compacts a program's constant and type pools.
-func (p *CompactPass) Run(_ *pass.AnalysisManager, prog *program.Program) (pass.Preserved, error) {
+func (p *CompactPass) Run(_ *pass.Manager, prog *program.Program) (pass.Preserved, error) {
 	codes := [][]byte{prog.Code}
 	for _, v := range prog.Values() {
 		if function, ok := v.(*types.Function); ok {

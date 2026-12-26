@@ -458,8 +458,8 @@ func (p *policy) refute(code *jit.Code, h *header) bool {
 }
 
 // invalidate unpublishes the code at code's address and restarts its counters.
-// code's tier fails only when no profile it was built from moved: a recompile
-// would get no new input.
+// code's tier fails, for every interpreter sharing it, only when no profile it
+// was built from moved: a recompile would get no new input.
 func (p *policy) invalidate(code *jit.Code) {
 	addr := code.Address
 	p.shared.cache.Invalidate(addr)

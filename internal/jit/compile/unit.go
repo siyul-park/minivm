@@ -50,7 +50,7 @@ func build(u Unit, m Machine, inline bool) (*jit.Code, error) {
 	if err != nil {
 		return nil, fmt.Errorf("compile: translate: %w", err)
 	}
-	manager := pass.NewAnalysisManager()
+	manager := pass.NewManager()
 	if err := ssa.Verify(manager, f); err != nil {
 		return nil, fmt.Errorf("compile: verify: %w", err)
 	}

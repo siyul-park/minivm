@@ -204,7 +204,7 @@ func TestCompactPass_Run(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			preserved, err := transform.NewCompactPass().Run(pass.NewAnalysisManager(), actual)
+			preserved, err := transform.NewCompactPass().Run(pass.NewManager(), actual)
 			require.NoError(t, err)
 			require.Equal(t, tt.preserved, preserved)
 			if tt.expected != nil {

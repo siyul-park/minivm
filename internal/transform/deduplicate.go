@@ -5,8 +5,8 @@ import (
 	"github.com/siyul-park/minivm/pass"
 )
 
-func deduplicate(m *pass.AnalysisManager, function *ssa.Function, key func(*ssa.Function, ssa.Operation) (string, bool)) (*ssa.Function, bool) {
-	children := ssa.Dominance.Get(m, function).Children()
+func deduplicate(m *pass.Manager, function *ssa.Function, key func(*ssa.Function, ssa.Operation) (string, bool)) (*ssa.Function, bool) {
+	children := m.Get(ssa.Dominance, function).Children()
 
 	r := newRebuilder(function)
 	table := map[string][]ssa.Value{}

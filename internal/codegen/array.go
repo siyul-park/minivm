@@ -10,8 +10,8 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// typedElem is one types.TypedArray instantiation: the Go type its elements
-// have, the instr.Kind it stores, and how a boxed operand reads as an element.
+// typedElem is one types.TypedArray instantiation: its Go type, the instr.Kind
+// it stores, and how a boxed operand reads as an element.
 type typedElem struct {
 	typ  reflect.Type
 	kind instr.Kind
@@ -145,8 +145,8 @@ func typed(container value) bool {
 
 // element evaluates the container and operands, runs hit on the element at
 // index of array, the typed array container holds, and moves past the
-// instruction. A constant container of another type traps, and ends with done;
-// a slot's takes miss instead.
+// instruction. A constant container of another type traps, and done ends its
+// hit; a slot's container of another type takes miss.
 func element(state *state, container, index value, operands []jen.Code, hit, miss jen.Code, done ...jen.Code) []jen.Code {
 	advance := jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width)
 	array := jen.List(jen.Id("array"), jen.Id("ok")).Op(":=").Id("i").Dot("heap").Dot("At")
@@ -400,7 +400,7 @@ func arrayHeap(body func(typedElem) []jen.Code, rest ...jen.Code) jen.Code {
 }
 
 // arraySwitch dispatches on the array behind subject: each typed instantiation
-// lowers through typed, and rest handles the others.
+// lowers through body, rest handles the others, and any other type traps.
 func arraySwitch(subject jen.Code, body func(typedElem) []jen.Code, rest ...jen.Code) jen.Code {
 	cases := make([]jen.Code, 0, len(typedElems)+len(rest)+1)
 	for _, e := range typedElems {

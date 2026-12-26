@@ -26,7 +26,7 @@ func NewLICMPass() *LICMPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *LICMPass) Run(m *pass.AnalysisManager, function *ssa.Function) (pass.Preserved, error) {
+func (p *LICMPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	nest := newNest(m, function)
 	dominance := nest.dominance
 	loops := nest.loops
@@ -34,7 +34,7 @@ func (p *LICMPass) Run(m *pass.AnalysisManager, function *ssa.Function) (pass.Pr
 		return pass.All, nil
 	}
 
-	blocks := ssa.Order.Get(m, function)
+	blocks := m.Get(ssa.Order, function)
 	calling := make([]bool, len(loops))
 	quiets := make([]bool, len(loops))
 	stored := make([]map[ssa.Slot]bool, len(loops))

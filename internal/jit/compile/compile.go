@@ -19,7 +19,7 @@ import (
 )
 
 type lowering struct {
-	manager *pass.AnalysisManager
+	manager *pass.Manager
 	f       *ssa.Function
 	m       Machine
 	a       *asm.Assembler
@@ -186,7 +186,7 @@ const grain = 16
 // 0 may carry parameters, the operand stack the interpreter left at its
 // header (transform.Translate roots there); Lower loads them itself (see
 // preload) instead of rejecting them.
-func Lower(manager *pass.AnalysisManager, f *ssa.Function, u Unit, m Machine) (jit.Assembly, error) {
+func Lower(manager *pass.Manager, f *ssa.Function, u Unit, m Machine) (jit.Assembly, error) {
 	l, err := newLowering(manager, f, u, m)
 	if err != nil {
 		return jit.Assembly{}, err
@@ -337,7 +337,7 @@ func (l *lowering) Type(v ssa.Value) ssa.Type {
 
 // newLowering rejects shapes the backend does not lower and scans f for what
 // lowering consults: homes, loops, uses, and remat constants.
-func newLowering(manager *pass.AnalysisManager, f *ssa.Function, u Unit, m Machine) (*lowering, error) {
+func newLowering(manager *pass.Manager, f *ssa.Function, u Unit, m Machine) (*lowering, error) {
 	osr := u.OSR
 	if f.Len() == 0 {
 		return nil, fmt.Errorf("%w: function shape", ErrUnsupported)
@@ -398,7 +398,7 @@ func (l *lowering) word(k jit.Kind, reg asm.VReg) (exit, resume asm.Label) {
 // encodes it as an immediate and never loads it.
 func (l *lowering) scan() {
 	f := l.f
-	loops := ssa.Loops.Get(l.manager, f)
+	loops := l.manager.Get(ssa.Loops, f)
 	l.headers = make(map[int]int64, len(loops))
 	l.inner = make([]map[int]bool, f.Len())
 	for _, loop := range loops {
@@ -1137,7 +1137,7 @@ func (l *lowering) liveness() {
 			}
 		}
 	}
-	order := ssa.Order.Get(l.manager, f)
+	order := l.manager.Get(ssa.Order, f)
 	for changed := true; changed; {
 		changed = false
 		for i := len(order) - 1; i >= 0; i-- {

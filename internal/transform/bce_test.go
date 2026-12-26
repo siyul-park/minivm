@@ -136,12 +136,12 @@ func TestBCEPass_Run(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fn := tt.loop.build()
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-			_, err := transform.NewBCEPass(tt.refuted).Run(pass.NewAnalysisManager(), fn)
+			_, err := transform.NewBCEPass(tt.refuted).Run(pass.NewManager(), fn)
 
 			require.NoError(t, err)
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 			out := ssa.Format(fn)
 			induction := fn.Block(headerBlock).Params[0]
 			require.Equal(t, tt.guards, strings.Count(out, "guard.bounds"), out)
@@ -151,7 +151,7 @@ func TestBCEPass_Run(t *testing.T) {
 			// An order taken from a map shows only in some runs.
 			for range 100 {
 				again := tt.loop.build()
-				_, err := transform.NewBCEPass(tt.refuted).Run(pass.NewAnalysisManager(), again)
+				_, err := transform.NewBCEPass(tt.refuted).Run(pass.NewManager(), again)
 				require.NoError(t, err)
 				require.Equal(t, out, ssa.Format(again))
 			}

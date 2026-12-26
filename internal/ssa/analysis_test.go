@@ -19,7 +19,7 @@ func TestDefinitions(t *testing.T) {
 	joined := b.Param(next, ssa.TypeI32)
 	b.Term(next, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{joined}})
 
-	got := ssa.Definitions.Get(pass.NewAnalysisManager(), b.Build())
+	got := pass.NewManager().Get(ssa.Definitions, b.Build())
 
 	require.Equal(t, ssa.Definition{Block: entry, Index: ^0}, got[param])
 	require.Equal(t, ssa.Definition{Block: entry, Index: 0}, got[sum])
@@ -36,7 +36,7 @@ func TestIncoming(t *testing.T) {
 	b.Term(dead, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: join}}})
 	b.Term(join, ssa.Terminator{Term: ssa.TermReturn})
 
-	got := ssa.Incoming.Get(pass.NewAnalysisManager(), b.Build())
+	got := pass.NewManager().Get(ssa.Incoming, b.Build())
 
 	require.Equal(t, [][]ssa.Edge{nil, nil, {{Block: join}, {Block: join}}}, got)
 }

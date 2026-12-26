@@ -58,7 +58,7 @@ func NewSSAPass(p pass.Pass[*ssa.Function], inline bool) *SSAPass {
 // Otherwise each changed function is reapplied alone and kept only if the
 // program still verifies, so a function whose emitted code would fail
 // verification is left as it was.
-func (p *SSAPass) Run(_ *pass.AnalysisManager, prog *program.Program) (pass.Preserved, error) {
+func (p *SSAPass) Run(_ *pass.Manager, prog *program.Program) (pass.Preserved, error) {
 	constants := newPool(prog)
 	size := len(prog.Constants)
 	if p.inline {
@@ -173,7 +173,7 @@ func (p *SSAPass) roundtrip(constants *pool, address int, function *types.Functi
 		pipeline.Add(&InlinePass{module: module, trapless: true})
 	}
 	pipeline.Add(NewStripPass(), p.pass)
-	manager := pass.NewAnalysisManager()
+	manager := pass.NewManager()
 	if _, err := pipeline.Run(manager, f); err != nil {
 		return false, err
 	}

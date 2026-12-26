@@ -521,6 +521,62 @@ func TestPool_Get(t *testing.T) {
 		p.Put(first)
 		p.Put(second)
 	})
+	t.Run("a pooled interpreter does not compile again what another invalidated for good", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// ARRAY_NEW is never served natively, so f's Baseline code exits on
+		// every iteration until its ledger refuses it, with no profile moved.
+		b := instr.NewBuilder()
+		header, done := b.Label(), b.Label()
+		b.Bind(header)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(header)
+		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		body, err := b.Assemble()
+		require.NoError(t, err)
+		f := &types.Function{
+			Typ:    &types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+			Locals: []types.Type{types.TypeI32()},
+			Code:   instr.Marshal(body),
+		}
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+			program.WithTypes(types.TypeI32Array()), program.WithConstants(f))
+		profiler := prof.New()
+		p, err := interp.NewPool(prog, 2, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+		require.NoError(t, err)
+		defer p.Close()
+		first, err := p.Get(context.Background())
+		require.NoError(t, err)
+		defer p.Put(first)
+		second, err := p.Get(context.Background())
+		require.NoError(t, err)
+		defer p.Put(second)
+		// settle runs vm until 200 runs in a row take no bridge and compile
+		// nothing.
+		settle := func(vm *interp.Interpreter) {
+			var bridges, compiled float64
+			streak(t, 200, func() bool {
+				_, err := cycle(vm)
+				require.NoError(t, err)
+				vm.Flush()
+				settled := exitsOf(profiler)["bridge"] == bridges && compiles(profiler) == compiled
+				bridges, compiled = exitsOf(profiler)["bridge"], compiles(profiler)
+				return settled
+			})
+		}
+		baseline := func() float64 {
+			v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "baseline"}, prof.Label{Key: "outcome", Value: "ok"})
+			return v
+		}
+		settle(first)
+		compiled := baseline()
+		require.Positive(t, compiled)
+		require.Positive(t, exitsOf(profiler)["bridge"])
+
+		settle(second)
+
+		require.Equal(t, compiled, baseline())
+	})
 }
 
 func TestPool_Put(t *testing.T) {

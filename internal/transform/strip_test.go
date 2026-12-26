@@ -29,7 +29,7 @@ func TestStripPass_Run(t *testing.T) {
 		fn := b.Build()
 		require.Contains(t, ssa.Format(fn), "state")
 
-		preserved, err := transform.NewStripPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewStripPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.CFG, preserved)
@@ -47,7 +47,7 @@ func TestStripPass_Run(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermComplete})
 		fn := b.Build()
 
-		_, err := transform.NewStripPass().Run(pass.NewAnalysisManager(), fn)
+		_, err := transform.NewStripPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.NotContains(t, ssa.Format(fn), "state")
@@ -62,7 +62,7 @@ func TestStripPass_Run(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{x}})
 		fn := b.Build()
 
-		preserved, err := transform.NewStripPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewStripPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)

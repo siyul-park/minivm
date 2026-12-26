@@ -145,7 +145,7 @@ func TestSplitPass_Run(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fn := tt.input.build()
 
-			preserved, err := transform.NewSplitPass().Run(pass.NewAnalysisManager(), fn)
+			preserved, err := transform.NewSplitPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err)
 			require.Equal(t, pass.None, preserved)
@@ -189,7 +189,7 @@ func TestSplitPass_Run(t *testing.T) {
 			fn := tt.input.build()
 			before := ssa.Format(fn)
 
-			preserved, err := transform.NewSplitPass().Run(pass.NewAnalysisManager(), fn)
+			preserved, err := transform.NewSplitPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err)
 			require.Equal(t, pass.All, preserved)
