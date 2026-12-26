@@ -9,6 +9,26 @@ import (
 	"strings"
 )
 
+// MapIterator walks the live map rather than a construction-time snapshot: a
+// snapshot of ref-typed keys/values would not be refcount-protected, so a
+// MAP_DELETE on an entry still queued in the snapshot could free it before the
+// iterator reached it. Each entry present for the whole walk is produced once,
+// and a key deleted before the iterator reaches it is never produced. It walks
+// the live insertion order, so an entry inserted during the walk is produced
+// too. A rehash moves the walk to the new order through the epoch it started
+// on, so it never reads an entry the table gave up. Clear ends every walk.
+type MapIterator struct {
+	m       *Map
+	epoch   *epoch
+	pos     int
+	gen     uint64
+	key     Boxed
+	value   Boxed
+	wide    bool
+	started bool
+	done    bool
+}
+
 // Map is a map from a key of any kind to boxed values, in insertion order.
 // Its entries live in a pointer-free open-addressing table, so native code can
 // read them without touching a Go map. A Map owns the references its keys and
@@ -38,26 +58,6 @@ type MapType struct {
 	ElemKind    Kind
 	TraceKeys   bool
 	TraceValues bool
-}
-
-// MapIterator walks the live map rather than a construction-time snapshot: a
-// snapshot of ref-typed keys/values would not be refcount-protected, so a
-// MAP_DELETE on an entry still queued in the snapshot could free it before the
-// iterator reached it. Each entry present for the whole walk is produced once,
-// and a key deleted before the iterator reaches it is never produced. It walks
-// the live insertion order, so an entry inserted during the walk is produced
-// too. A rehash moves the walk to the new order through the epoch it started
-// on, so it never reads an entry the table gave up. Clear ends every walk.
-type MapIterator struct {
-	m       *Map
-	epoch   *epoch
-	pos     int
-	gen     uint64
-	key     Boxed
-	value   Boxed
-	wide    bool
-	started bool
-	done    bool
 }
 
 // table is an open-addressing hash table from a key word to a Boxed value word
@@ -128,6 +128,15 @@ var (
 	_ Type      = (*MapType)(nil)
 )
 
+// NewMapIterator returns an iterator over the live map m.
+func NewMapIterator(m *Map) *MapIterator {
+	t := &m.table
+	if t.epoch == nil {
+		t.epoch = &epoch{}
+	}
+	return &MapIterator{m: m, epoch: t.epoch, gen: t.gen, key: BoxedNull, done: true}
+}
+
 // NewMap returns an empty map of type typ sized for capacity entries. A nil
 // heap makes an unbound map: the first reference it must read, retain, or
 // release panics with ErrDetached.
@@ -153,13 +162,56 @@ func NewMapType(key Type, elem Type) *MapType {
 	}
 }
 
-// NewMapIterator returns an iterator over the live map m.
-func NewMapIterator(m *Map) *MapIterator {
-	t := &m.table
-	if t.epoch == nil {
-		t.epoch = &epoch{}
+// Next advances to the next entry and reports whether there is one.
+func (it *MapIterator) Next() bool {
+	if it.started && it.done {
+		it.key, it.wide = BoxedNull, false
+		return false
 	}
-	return &MapIterator{m: m, epoch: t.epoch, gen: t.gen, key: BoxedNull, done: true}
+	it.started = true
+	t := &it.m.table
+	if it.gen != t.gen {
+		it.key, it.wide = BoxedNull, false
+		it.epoch = nil
+		it.done = true
+		return false
+	}
+	for e := it.epoch; e.next != nil; e = e.next {
+		holes, _ := slices.BinarySearch(e.holes, uint32(it.pos))
+		it.pos -= holes
+		it.epoch = e.next
+	}
+	for it.pos < t.used {
+		slot, ok := t.live(it.pos)
+		it.pos++
+		if !ok {
+			continue
+		}
+		it.done = false
+		it.key, it.wide = it.m.cell(t.slots[2*slot])
+		it.value = Boxed(t.slots[2*slot+1])
+		return true
+	}
+	it.key, it.wide = BoxedNull, false
+	it.epoch = nil
+	it.done = true
+	return false
+}
+
+// Current returns the key as a borrowed Boxed and whether it is the map's own
+// I64 cell, a wide i64 key the receiver boxes into a fresh cell.
+func (it *MapIterator) Current() (Boxed, bool) {
+	return it.key, it.wide
+}
+
+// Value returns the value of the current entry, borrowed.
+func (it *MapIterator) Value() Boxed {
+	return it.value
+}
+
+// Done reports whether the walk has ended.
+func (it *MapIterator) Done() bool {
+	return it.done
 }
 
 // Accepts reports whether key is a valid key of m. A scalar is valid unless m
@@ -266,58 +318,6 @@ func (m *Map) Range(f func(key, value Boxed) bool) {
 			return
 		}
 	}
-}
-
-// Next advances to the next entry and reports whether there is one.
-func (it *MapIterator) Next() bool {
-	if it.started && it.done {
-		it.key, it.wide = BoxedNull, false
-		return false
-	}
-	it.started = true
-	t := &it.m.table
-	if it.gen != t.gen {
-		it.key, it.wide = BoxedNull, false
-		it.epoch = nil
-		it.done = true
-		return false
-	}
-	for e := it.epoch; e.next != nil; e = e.next {
-		holes, _ := slices.BinarySearch(e.holes, uint32(it.pos))
-		it.pos -= holes
-		it.epoch = e.next
-	}
-	for it.pos < t.used {
-		slot, ok := t.live(it.pos)
-		it.pos++
-		if !ok {
-			continue
-		}
-		it.done = false
-		it.key, it.wide = it.m.cell(t.slots[2*slot])
-		it.value = Boxed(t.slots[2*slot+1])
-		return true
-	}
-	it.key, it.wide = BoxedNull, false
-	it.epoch = nil
-	it.done = true
-	return false
-}
-
-// Current returns the key as a borrowed Boxed and whether it is the map's own
-// I64 cell, a wide i64 key the receiver boxes into a fresh cell.
-func (it *MapIterator) Current() (Boxed, bool) {
-	return it.key, it.wide
-}
-
-// Value returns the value of the current entry, borrowed.
-func (it *MapIterator) Value() Boxed {
-	return it.value
-}
-
-// Done reports whether the walk has ended.
-func (it *MapIterator) Done() bool {
-	return it.done
 }
 
 // Kind returns the value kind.

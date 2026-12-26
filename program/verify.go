@@ -39,6 +39,12 @@ type checker struct {
 	returns int
 }
 
+// edge is the stack a terminator hands to the block that starts at byte offset to.
+type edge struct {
+	to int
+	st *stack
+}
+
 // stack is the abstract operand stack threaded through a basic block.
 type stack struct {
 	slots []slot
@@ -54,12 +60,6 @@ type slot struct {
 	// fn is the constant function the slot holds, whose captures
 	// CLOSURE_NEW checks.
 	fn *types.Function
-}
-
-// edge is the stack a terminator hands to the block that starts at byte offset to.
-type edge struct {
-	to int
-	st *stack
 }
 
 // anyKind is the verifier's top element over types.Kind: a slot whose concrete
@@ -822,13 +822,6 @@ func contSlot(fn *types.FunctionType) slot {
 	return slot{kind: types.KindRef, typ: types.NewContinuationType(fn)}
 }
 
-// pushAll pushes one slot per type.
-func pushAll(st *stack, typs []types.Type) {
-	for _, t := range typs {
-		st.push(slot{kind: t.Kind(), typ: t})
-	}
-}
-
 // width returns the bounds-checked byte length of the instruction at ip,
 // reporting ok=false when a variable-width count byte reaches past the code.
 func (c *checker) width(ip int) (int, bool) {
@@ -848,6 +841,13 @@ func (c *checker) width(ip int) (int, bool) {
 
 func (c *checker) fail(ip int, op instr.Opcode, err error) error {
 	return &VerifyError{Slot: c.slot, IP: ip, Opcode: op, Err: err}
+}
+
+// pushAll pushes one slot per type.
+func pushAll(st *stack, typs []types.Type) {
+	for _, t := range typs {
+		st.push(slot{kind: t.Kind(), typ: t})
+	}
 }
 
 func (s *stack) len() int {
