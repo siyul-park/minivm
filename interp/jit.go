@@ -245,7 +245,7 @@ func (e *engine) wake(i *Interpreter) bool {
 	if !e.policy.wake(i) {
 		return false
 	}
-	e.reader = e.policy.cache().Attach()
+	e.reader = e.policy.shared.cache.Attach()
 	e.unfused = make([][]func(*Interpreter), len(i.code))
 	e.bits = make([]uint64, len(i.tags))
 	for t := range i.tags {
@@ -261,7 +261,7 @@ func (e *engine) wake(i *Interpreter) bool {
 	}
 
 	e.policy.observe(i, 0, i.module, e.enter)
-	for addr, obj := range e.policy.runtime().module.Objects {
+	for addr, obj := range e.policy.shared.module.Objects {
 		if obj.Function != nil {
 			e.policy.observe(i, addr, obj.Function, e.enter)
 		}
@@ -283,7 +283,7 @@ func (e *engine) close() error {
 func (e *engine) join(r *shared) error {
 	e.reader.Detach()
 	own := e.policy.join(r)
-	e.reader = e.policy.cache().Attach()
+	e.reader = e.policy.shared.cache.Attach()
 	return own.release()
 }
 
@@ -352,7 +352,7 @@ func (e *engine) start(i *Interpreter, c *Continuation, cl *clause, cont, base, 
 	if addr >= len(e.policy.gates) || e.policy.gates[addr] || i.fp == len(i.frames) || e.depth+1 >= uint64(len(e.ctx.Records)) {
 		return false
 	}
-	code, fn := e.policy.cache().Code(addr), i.function(addr)
+	code, fn := e.policy.shared.cache.Code(addr), i.function(addr)
 	if code == nil || len(fn.Captures) > 0 || slices.Contains(code.Borrows, true) {
 		return false
 	}
@@ -396,7 +396,7 @@ func (e *engine) restore(i *Interpreter, c *Continuation, cl *clause, cont, base
 	if i.fp+count > len(i.frames) || e.depth+1 >= uint64(len(e.ctx.Records)) || addr >= len(e.policy.gates) || e.policy.gates[addr] {
 		return false
 	}
-	code := e.policy.cache().Code(addr)
+	code := e.policy.shared.cache.Code(addr)
 	if code == nil || code.Restore() == 0 {
 		return false
 	}
@@ -422,7 +422,7 @@ func (e *engine) restore(i *Interpreter, c *Continuation, cl *clause, cont, base
 // only threaded code does. It reads one word, so a start or restore it
 // declines drains nothing.
 func (e *engine) crosses(i *Interpreter, addr int, cl *clause) bool {
-	suspends := e.policy.runtime().suspends
+	suspends := e.policy.shared.suspends
 	return addr <= 0 || addr >= len(suspends) || suspends[addr]&^e.tags(i, cl) != 0
 }
 
@@ -759,7 +759,7 @@ func (e *engine) quiesce() {
 		return
 	}
 	e.reader.Quiesce()
-	e.freeErr = errors.Join(e.freeErr, e.policy.cache().Reclaim())
+	e.freeErr = errors.Join(e.freeErr, e.policy.shared.cache.Reclaim())
 }
 
 // settle serves the exits of code's activation, entered at OSR site s or,
@@ -946,8 +946,8 @@ func (e *engine) load(i *Interpreter, bp, spare int) {
 	ctx := e.ctx
 	e.sync(i)
 	ctx.Globals = base(i.globals)
-	ctx.Natives = uintptr(e.policy.cache().Natives())
-	ctx.Resumes = uintptr(e.policy.cache().Resumes())
+	ctx.Natives = uintptr(e.policy.shared.cache.Natives())
+	ctx.Resumes = uintptr(e.policy.shared.cache.Resumes())
 	ctx.Entries = e.policy.counters()
 	ctx.Top = end(i.stack)
 	ctx.FB = base(i.stack[bp:])

@@ -247,16 +247,6 @@ func (p *policy) live() bool {
 	return p.shared != nil
 }
 
-// runtime is the shared runtime the policy compiles and publishes through.
-func (p *policy) runtime() *shared {
-	return p.shared
-}
-
-// cache is the runtime's code cache.
-func (p *policy) cache() *jit.Cache {
-	return p.shared.cache
-}
-
 // release drops the policy's reference to its runtime.
 func (p *policy) release() error {
 	return p.shared.release()
