@@ -32,7 +32,7 @@ func TestStripPass_Run(t *testing.T) {
 		preserved, err := transform.NewStripPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.Equal(t, pass.None, preserved)
+		require.Equal(t, pass.CFG, preserved)
 		require.NotContains(t, ssa.Format(fn), "state")
 		require.Contains(t, ssa.Format(fn), "int.sdiv")
 		require.Contains(t, ssa.Format(fn), "return")

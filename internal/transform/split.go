@@ -72,8 +72,7 @@ func (p *SplitPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved
 			r.builder.Term(id, r.terminator(block.Terminator))
 		}
 	}
-	*function = *r.builder.Build()
-	return pass.None, nil
+	return replace(function, r.builder.Build()), nil
 }
 
 // rewrite writes the head block as r's block id: its operations but the tests

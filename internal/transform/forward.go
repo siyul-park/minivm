@@ -84,6 +84,5 @@ func (p *ForwardPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserv
 	if !changed {
 		return pass.All, nil
 	}
-	*function = *r.builder.Build()
-	return pass.None, nil
+	return replace(function, r.builder.Build()), nil
 }

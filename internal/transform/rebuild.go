@@ -3,6 +3,7 @@ package transform
 import (
 	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
+	"github.com/siyul-park/minivm/pass"
 )
 
 type rebuilder struct {
@@ -193,4 +194,14 @@ func (r *rebuilder) define(operation ssa.Operation) ssa.Operation {
 
 func (r *rebuilder) alias(old, at ssa.Value) {
 	r.values[old] = at
+}
+
+// replace puts next in function's place and reports what that preserves.
+func replace(function, next *ssa.Function) pass.Preserved {
+	preserved := pass.None
+	if graph.Equal(function, next) {
+		preserved = pass.CFG
+	}
+	*function = *next
+	return preserved
 }

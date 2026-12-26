@@ -17,7 +17,7 @@ import (
 )
 
 // checked runs a pass over a manager that holds every analysis, and requires
-// that what the pass reports preserved is what a new manager computes.
+// that what is left after it is what a new manager computes.
 type checked struct {
 	pass.Pass[*ssa.Function]
 	t testing.TB
@@ -26,9 +26,8 @@ type checked struct {
 func (c checked) Run(m *pass.Manager, f *ssa.Function) (pass.Preserved, error) {
 	results(m, f)
 	preserved, err := c.Pass.Run(m, f)
-	if preserved == pass.All {
-		require.Equal(c.t, results(pass.NewManager(), f), results(m, f), fmt.Sprintf("%T", c.Pass))
-	}
+	m.Invalidate(preserved)
+	require.Equal(c.t, results(pass.NewManager(), f), results(m, f), fmt.Sprintf("%T", c.Pass))
 	return preserved, err
 }
 

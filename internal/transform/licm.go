@@ -169,8 +169,7 @@ func (p *LICMPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved,
 		}
 		r.builder.Term(id, r.terminator(function.Block(b).Terminator))
 	}
-	*function = *r.builder.Build()
-	return pass.None, nil
+	return replace(function, r.builder.Build()), nil
 }
 
 // quiet reports whether operation runs no code outside the unit and

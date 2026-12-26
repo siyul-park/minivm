@@ -41,8 +41,7 @@ func (p *FoldPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved,
 	if !changed {
 		return pass.All, nil
 	}
-	*function = *next
-	return pass.None, nil
+	return replace(function, next), nil
 }
 
 // foldBlocks returns function rebuilt with its operations folded, and its

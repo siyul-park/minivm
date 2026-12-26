@@ -94,8 +94,7 @@ func (p *InlinePass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserve
 		}
 		r.builder.Term(id, r.terminator(b.Terminator))
 	}
-	*function = *r.builder.Build()
-	return pass.None, nil
+	return replace(function, r.builder.Build()), nil
 }
 
 // body translates target, the function at ref, with its locals promoted to

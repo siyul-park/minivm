@@ -62,8 +62,7 @@ func (p *SimplifyPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preser
 			break
 		}
 	}
-	*function = *r.builder.Build()
-	return pass.None, nil
+	return replace(function, r.builder.Build()), nil
 }
 
 // trivial maps each non-entry block param whose incoming edges, from the given

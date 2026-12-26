@@ -46,6 +46,5 @@ func (p *StripPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved
 	if !changed {
 		return pass.All, nil
 	}
-	*function = *r.builder.Build()
-	return pass.None, nil
+	return replace(function, r.builder.Build()), nil
 }

@@ -118,8 +118,7 @@ func (p *PromotePass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserv
 	if len(slots) == 0 {
 		return pass.All, nil
 	}
-	*function = *promote(m, function, chain, slots)
-	return pass.None, nil
+	return replace(function, promote(m, function, chain, slots)), nil
 }
 
 func promotable(m *pass.Manager, function *ssa.Function, chain *chains, profiles Profiles, speculative bool) map[int]slot {
