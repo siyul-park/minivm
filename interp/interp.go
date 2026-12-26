@@ -1786,7 +1786,7 @@ func (i *Interpreter) newMapDefault(typ *types.MapType, capacity types.Boxed) *t
 func (i *Interpreter) newArrayDefault(typ *types.ArrayType, size types.Boxed) types.Value {
 	n := size.I32()
 	if n < 0 {
-		panic(ErrSegmentationFault)
+		panic(ErrIndexOutOfRange)
 	}
 	switch typ.ElemKind {
 	case types.KindI1:

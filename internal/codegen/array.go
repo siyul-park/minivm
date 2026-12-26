@@ -238,6 +238,7 @@ func arrayNew() jen.Code {
 		func(e typedElem) jen.Code {
 			return closure(underflow(1),
 				jen.Id("size").Op(":=").Id("int").Call(top(1).Dot("I32").Call()),
+				negative(jen.Id("size")),
 				jen.If(jen.Id("i").Dot("sp").Op("<").Id("size").Op("+").Lit(1)).Block(jen.Panic(jen.Id("ErrStackUnderflow"))),
 				jen.Id("val").Op(":=").Id("make").Call(e.array(), jen.Id("size")),
 				jen.For(jen.Id("j").Op(":=").Lit(0), jen.Id("j").Op("<").Id("size"), jen.Id("j").Op("++")).Block(
@@ -250,6 +251,7 @@ func arrayNew() jen.Code {
 		},
 		closure(underflow(1),
 			jen.Id("size").Op(":=").Id("int").Call(top(1).Dot("I32").Call()),
+			negative(jen.Id("size")),
 			jen.If(jen.Id("i").Dot("sp").Op("<").Id("size").Op("+").Lit(1)).Block(jen.Panic(jen.Id("ErrStackUnderflow"))),
 			// The array is in the heap before it takes the operands, so a trap while
 			// allocating leaves them with the stack.
@@ -315,7 +317,7 @@ func arrayFill() jen.Code {
 func arrayCopy() jen.Code {
 	return handler(underflow(5),
 		jen.Id("size").Op(":=").Id("int").Call(top(1).Dot("I32").Call()),
-		jen.If(jen.Id("size").Op("<").Lit(0)).Block(jen.Panic(jen.Id("ErrIndexOutOfRange"))),
+		negative(jen.Id("size")),
 		jen.Id("srcOffset").Op(":=").Id("int").Call(top(2).Dot("I32").Call()),
 		jen.Id("srcRef").Op(":=").Add(top(3)),
 		jen.Id("dstOffset").Op(":=").Id("int").Call(top(4).Dot("I32").Call()),
@@ -349,7 +351,8 @@ func arrayCopy() jen.Code {
 func arrayAppend() jen.Code {
 	return handler(underflow(1),
 		jen.Id("n").Op(":=").Id("int").Call(top(1).Dot("I32").Call()),
-		jen.If(jen.Id("n").Op("<").Lit(0).Op("||").Id("i").Dot("sp").Op("<").Id("n").Op("+").Lit(2)).Block(jen.Panic(jen.Id("ErrStackUnderflow"))),
+		negative(jen.Id("n")),
+		jen.If(jen.Id("i").Dot("sp").Op("<").Id("n").Op("+").Lit(2)).Block(jen.Panic(jen.Id("ErrStackUnderflow"))),
 		jen.Id("ref").Op(":=").Id("i").Dot("stack").Index(jen.Id("i").Dot("sp").Op("-").Id("n").Op("-").Lit(2)),
 		reference(jen.Id("ref")),
 		jen.Id("addr").Op(":=").Id("ref").Dot("Ref").Call(),
@@ -531,9 +534,15 @@ func boundsOf(offset, size, length jen.Code) jen.Code {
 	return jen.Block(
 		jen.Id("offset").Op(":=").Add(offset),
 		jen.Id("size").Op(":=").Add(size),
+		negative(jen.Id("size")),
 		jen.Id("length").Op(":=").Add(length),
 		indexGuard(jen.Id("offset"), jen.Id("size"), jen.Id("length")),
 	)
+}
+
+// negative traps on a size below zero.
+func negative(size jen.Code) jen.Code {
+	return jen.If(jen.Add(size).Op("<").Lit(0)).Block(jen.Panic(jen.Id("ErrIndexOutOfRange")))
 }
 
 func indexGuard(offset, size, length jen.Code) jen.Code {

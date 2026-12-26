@@ -14977,7 +14977,7 @@ func TestWithThreshold(t *testing.T) {
 		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
 		defer threaded.Close()
 		wantErr := threaded.Run(context.Background())
-		require.ErrorIs(t, wantErr, interp.ErrSegmentationFault)
+		require.ErrorIs(t, wantErr, interp.ErrIndexOutOfRange)
 		wantLen, wantCounts := heapOf(threaded)
 
 		profiler := prof.New()
@@ -18391,24 +18391,53 @@ func TestInterpreter_Run(t *testing.T) {
 		require.Equal(t, 1, i.Len())
 	})
 
-	t.Run("faults on an invalid slot or size", func(t *testing.T) {
-		for _, tt := range []struct {
+	t.Run("rejects a negative size", func(t *testing.T) {
+		ops := []struct {
 			name string
-			prog *program.Program
-			opts []interp.Option
+			emit func(b *instr.Builder, typ int, zero instr.Instruction)
 		}{
-			{
-				name: "ARRAY_NEW_DEFAULT negative size",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I32_CONST, i32operand(-1)),
-					instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
-				}, program.WithTypes(types.TypeI32Array())),
-			},
-		} {
-			i := interp.MustNew(tt.prog, tt.opts...)
+			{"array.new", func(b *instr.Builder, typ int, _ instr.Instruction) {
+				b.Emit(instr.I32_CONST, i32operand(-1)).Emit(instr.ARRAY_NEW, uint64(typ))
+			}},
+			{"array.new_default", func(b *instr.Builder, typ int, _ instr.Instruction) {
+				b.Emit(instr.I32_CONST, i32operand(-1)).Emit(instr.ARRAY_NEW_DEFAULT, uint64(typ))
+			}},
+			{"array.append", func(b *instr.Builder, typ int, _ instr.Instruction) {
+				b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, uint64(typ))
+				b.Emit(instr.I32_CONST, i32operand(-1)).Emit(instr.ARRAY_APPEND)
+			}},
+			{"array.fill", func(b *instr.Builder, typ int, zero instr.Instruction) {
+				b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, uint64(typ)).Emit(instr.I32_CONST, 0)
+				b.Append(zero).Emit(instr.I32_CONST, i32operand(-1)).Emit(instr.ARRAY_FILL)
+			}},
+			{"array.copy", func(b *instr.Builder, typ int, _ instr.Instruction) {
+				for range 2 {
+					b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, uint64(typ)).Emit(instr.I32_CONST, 0)
+				}
+				b.Emit(instr.I32_CONST, i32operand(-1)).Emit(instr.ARRAY_COPY)
+			}},
+		}
+		elems := []struct {
+			name string
+			zero instr.Instruction
+		}{
+			{"of scalars", instr.MustNew(instr.I32_CONST, 0)},
+			{"of references", instr.MustNew(instr.REF_NULL)},
+		}
+		arrays := program.WithTypes(types.TypeI32Array(), types.NewArrayType(types.TypeAny()))
+		for typ, elem := range elems {
+			for _, op := range ops {
+				t.Run(op.name+" "+elem.name, func(t *testing.T) {
+					b := instr.NewBuilder()
+					op.emit(b, typ, elem.zero)
+					code, err := b.Assemble()
+					require.NoError(t, err)
+					vm := interp.MustNew(program.New(code, arrays), interp.WithThreshold(-1))
+					defer vm.Close()
 
-			require.ErrorIs(t, i.Run(context.Background()), interp.ErrSegmentationFault, tt.name)
-			require.NoError(t, i.Close(), tt.name)
+					require.ErrorIs(t, vm.Run(context.Background()), interp.ErrIndexOutOfRange)
+				})
+			}
 		}
 	})
 

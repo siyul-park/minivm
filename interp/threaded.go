@@ -125106,6 +125106,9 @@ var (
 						panic(ErrStackUnderflow)
 					}
 					v0 := int(i.stack[i.sp-1].I32())
+					if v0 < 0 {
+						panic(ErrIndexOutOfRange)
+					}
 					if i.sp < v0+1 {
 						panic(ErrStackUnderflow)
 					}
@@ -125123,6 +125126,9 @@ var (
 						panic(ErrStackUnderflow)
 					}
 					v0 := int(i.stack[i.sp-1].I32())
+					if v0 < 0 {
+						panic(ErrIndexOutOfRange)
+					}
 					if i.sp < v0+1 {
 						panic(ErrStackUnderflow)
 					}
@@ -125140,6 +125146,9 @@ var (
 						panic(ErrStackUnderflow)
 					}
 					v0 := int(i.stack[i.sp-1].I32())
+					if v0 < 0 {
+						panic(ErrIndexOutOfRange)
+					}
 					if i.sp < v0+1 {
 						panic(ErrStackUnderflow)
 					}
@@ -125157,6 +125166,9 @@ var (
 						panic(ErrStackUnderflow)
 					}
 					v0 := int(i.stack[i.sp-1].I32())
+					if v0 < 0 {
+						panic(ErrIndexOutOfRange)
+					}
 					if i.sp < v0+1 {
 						panic(ErrStackUnderflow)
 					}
@@ -125174,6 +125186,9 @@ var (
 						panic(ErrStackUnderflow)
 					}
 					v0 := int(i.stack[i.sp-1].I32())
+					if v0 < 0 {
+						panic(ErrIndexOutOfRange)
+					}
 					if i.sp < v0+1 {
 						panic(ErrStackUnderflow)
 					}
@@ -125191,6 +125206,9 @@ var (
 						panic(ErrStackUnderflow)
 					}
 					v0 := int(i.stack[i.sp-1].I32())
+					if v0 < 0 {
+						panic(ErrIndexOutOfRange)
+					}
 					if i.sp < v0+1 {
 						panic(ErrStackUnderflow)
 					}
@@ -125208,6 +125226,9 @@ var (
 						panic(ErrStackUnderflow)
 					}
 					v0 := int(i.stack[i.sp-1].I32())
+					if v0 < 0 {
+						panic(ErrIndexOutOfRange)
+					}
 					if i.sp < v0+1 {
 						panic(ErrStackUnderflow)
 					}
@@ -125335,6 +125356,9 @@ var (
 					{
 						v1 := v2
 						v4 := v0
+						if v4 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := len(v3)
 						if v1 < 0 || v1+v4 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125348,6 +125372,9 @@ var (
 					{
 						v1 := v2
 						v4 := v0
+						if v4 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := len(v3)
 						if v1 < 0 || v1+v4 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125361,6 +125388,9 @@ var (
 					{
 						v1 := v2
 						v4 := v0
+						if v4 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := len(v3)
 						if v1 < 0 || v1+v4 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125374,6 +125404,9 @@ var (
 					{
 						v1 := v2
 						v4 := v0
+						if v4 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := len(v3)
 						if v1 < 0 || v1+v4 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125387,6 +125420,9 @@ var (
 					{
 						v1 := v2
 						v4 := v0
+						if v4 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := len(v3)
 						if v1 < 0 || v1+v4 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125400,6 +125436,9 @@ var (
 					{
 						v1 := v2
 						v4 := v0
+						if v4 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := len(v3)
 						if v1 < 0 || v1+v4 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125413,6 +125452,9 @@ var (
 					{
 						v1 := v2
 						v4 := v0
+						if v4 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := v3.Len()
 						if v1 < 0 || v1+v4 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125459,6 +125501,9 @@ var (
 					{
 						v2 := v1
 						v3 := v0
+						if v3 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := len(v4)
 						if v2 < 0 || v2+v3 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125467,6 +125512,9 @@ var (
 					{
 						v1 := v3
 						v4 := v0
+						if v4 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := len(v2)
 						if v1 < 0 || v1+v4 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125481,6 +125529,9 @@ var (
 					{
 						v2 := v1
 						v3 := v0
+						if v3 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := len(v4)
 						if v2 < 0 || v2+v3 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125489,6 +125540,9 @@ var (
 					{
 						v1 := v3
 						v4 := v0
+						if v4 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := len(v2)
 						if v1 < 0 || v1+v4 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125503,6 +125557,9 @@ var (
 					{
 						v2 := v1
 						v3 := v0
+						if v3 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := len(v4)
 						if v2 < 0 || v2+v3 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125511,6 +125568,9 @@ var (
 					{
 						v1 := v3
 						v4 := v0
+						if v4 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := len(v2)
 						if v1 < 0 || v1+v4 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125525,6 +125585,9 @@ var (
 					{
 						v2 := v1
 						v3 := v0
+						if v3 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := len(v4)
 						if v2 < 0 || v2+v3 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125533,6 +125596,9 @@ var (
 					{
 						v1 := v3
 						v4 := v0
+						if v4 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := len(v2)
 						if v1 < 0 || v1+v4 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125547,6 +125613,9 @@ var (
 					{
 						v2 := v1
 						v3 := v0
+						if v3 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := len(v4)
 						if v2 < 0 || v2+v3 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125555,6 +125624,9 @@ var (
 					{
 						v1 := v3
 						v4 := v0
+						if v4 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := len(v2)
 						if v1 < 0 || v1+v4 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125569,6 +125641,9 @@ var (
 					{
 						v2 := v1
 						v3 := v0
+						if v3 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := len(v4)
 						if v2 < 0 || v2+v3 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125577,6 +125652,9 @@ var (
 					{
 						v1 := v3
 						v4 := v0
+						if v4 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := len(v2)
 						if v1 < 0 || v1+v4 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125591,6 +125669,9 @@ var (
 					{
 						v2 := v1
 						v3 := v0
+						if v3 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := v4.Len()
 						if v2 < 0 || v2+v3 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125599,6 +125680,9 @@ var (
 					{
 						v1 := v3
 						v4 := v0
+						if v4 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v5 := v2.Len()
 						if v1 < 0 || v1+v4 > v5 {
 							panic(ErrIndexOutOfRange)
@@ -125627,7 +125711,10 @@ var (
 					panic(ErrStackUnderflow)
 				}
 				v0 := int(i.stack[i.sp-1].I32())
-				if v0 < 0 || i.sp < v0+2 {
+				if v0 < 0 {
+					panic(ErrIndexOutOfRange)
+				}
+				if i.sp < v0+2 {
 					panic(ErrStackUnderflow)
 				}
 				v1 := i.stack[i.sp-v0-2]
@@ -125698,6 +125785,9 @@ var (
 					{
 						v2 := v0
 						v3 := 1
+						if v3 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v4 := len(v1)
 						if v2 < 0 || v2+v3 > v4 {
 							panic(ErrIndexOutOfRange)
@@ -125710,6 +125800,9 @@ var (
 					{
 						v2 := v0
 						v3 := 1
+						if v3 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v4 := len(v1)
 						if v2 < 0 || v2+v3 > v4 {
 							panic(ErrIndexOutOfRange)
@@ -125722,6 +125815,9 @@ var (
 					{
 						v2 := v0
 						v3 := 1
+						if v3 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v4 := len(v1)
 						if v2 < 0 || v2+v3 > v4 {
 							panic(ErrIndexOutOfRange)
@@ -125734,6 +125830,9 @@ var (
 					{
 						v2 := v0
 						v3 := 1
+						if v3 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v4 := len(v1)
 						if v2 < 0 || v2+v3 > v4 {
 							panic(ErrIndexOutOfRange)
@@ -125746,6 +125845,9 @@ var (
 					{
 						v2 := v0
 						v3 := 1
+						if v3 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v4 := len(v1)
 						if v2 < 0 || v2+v3 > v4 {
 							panic(ErrIndexOutOfRange)
@@ -125758,6 +125860,9 @@ var (
 					{
 						v2 := v0
 						v3 := 1
+						if v3 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v4 := len(v1)
 						if v2 < 0 || v2+v3 > v4 {
 							panic(ErrIndexOutOfRange)
@@ -125770,6 +125875,9 @@ var (
 					{
 						v2 := v0
 						v3 := 1
+						if v3 < 0 {
+							panic(ErrIndexOutOfRange)
+						}
 						v4 := v1.Len()
 						if v2 < 0 || v2+v3 > v4 {
 							panic(ErrIndexOutOfRange)
