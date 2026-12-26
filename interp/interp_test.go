@@ -3818,7 +3818,28 @@ var runTests = slices.Concat([]runTest{
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.GLOBAL_SET, 0), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD)}, program.WithGlobals(types.TypeI32())),
 		values:  []types.Value{types.I32(7)},
 	},
-}, slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
+	{
+		name:    "an any parameter takes a scalar argument natively",
+		program: scalarThroughAny(),
+		values:  []types.Value{types.I32(300)},
+	},
+	{
+		name:    "an any result gives a scalar back",
+		program: scalarFromAny(5),
+		values:  []types.Value{types.I32(300)},
+	},
+	{
+		name:    "an any result gives a wide scalar back",
+		program: scalarFromAny(1 << 60),
+		values:  []types.Value{types.I32(300)},
+		exits:   []string{"box"},
+	},
+	{
+		name:    "any results of dynamic calls stay in locals",
+		program: dynamicAnyFib(),
+		values:  []types.Value{types.I64(610)},
+	},
+}, boxedAddRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
 
@@ -5939,6 +5960,188 @@ func sharedConstants() []runTest {
 		rows = append(rows, runTest{name: tt.name + " share one mutable value", program: sharedConstant(tt.constants, tt.write, tt.read), values: []types.Value{types.I32(9)}, exits: tt.exits, threaded: tt.threaded})
 	}
 	return rows
+}
+
+// boxedAdds sums base+i for i in [0, hot) into an any accumulator through an
+// add(any, any) that traps on a raw word; the callee is read from a parameter
+// when dynamic.
+func boxedAdds(base int64, dynamic bool) *program.Program {
+	anys := &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}
+	add := types.NewFunctionBuilder(anys)
+	over, miss := add.Label(), add.Label()
+	add.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_TEST, 0).Emit(instr.I32_AND).Emit(instr.I32_EQZ).BrIf(miss)
+	add.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_CAST, 0).Emit(instr.I64_ADD_OVF_S).BrIf(over).Emit(instr.RETURN)
+	add.Bind(over).Emit(instr.DROP)
+	add.Bind(miss).Emit(instr.UNREACHABLE)
+
+	build := func(base int64, dynamic bool) *types.Function {
+		params := []types.Type{types.TypeI64()}
+		if dynamic {
+			params = append(params, anys)
+		}
+		r := types.NewFunctionBuilder(&types.FunctionType{Params: params, Returns: []types.Type{types.TypeAny()}})
+		r.Locals(types.TypeI64(), types.TypeAny(), types.TypeAny())
+		i, acc, tmp := uint64(len(params)), uint64(len(params)+1), uint64(len(params)+2)
+		loop, done := r.Label(), r.Label()
+		r.Emit(instr.I64_CONST, 0).Emit(instr.LOCAL_SET, acc)
+		r.Bind(loop)
+		r.Emit(instr.LOCAL_GET, i).Emit(instr.LOCAL_GET, 0).Emit(instr.I64_GE_S).BrIf(done)
+		r.Emit(instr.LOCAL_GET, i).Emit(instr.I64_CONST, uint64(base)).Emit(instr.I64_ADD).Emit(instr.LOCAL_SET, tmp)
+		r.Emit(instr.LOCAL_GET, acc).Emit(instr.LOCAL_GET, tmp)
+		if dynamic {
+			r.Emit(instr.LOCAL_GET, 1)
+		} else {
+			r.Emit(instr.CONST_GET, 0)
+		}
+		r.Emit(instr.CALL).Emit(instr.LOCAL_SET, acc)
+		r.Emit(instr.LOCAL_GET, i).Emit(instr.I64_CONST, 1).Emit(instr.I64_ADD).Emit(instr.LOCAL_SET, i).Br(loop)
+		r.Bind(done).Emit(instr.LOCAL_GET, acc).Emit(instr.RETURN)
+		return r.MustBuild()
+	}
+	b := instr.NewBuilder()
+	b.Emit(instr.I64_CONST, hot)
+	if dynamic {
+		b.Emit(instr.CONST_GET, 0)
+	}
+	b.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+	code, err := b.Assemble()
+	must(err)
+	return program.New(code, program.WithConstants(add.MustBuild(), build(base, dynamic)), program.WithTypes(types.TypeI64()))
+}
+
+// boxedAddRows are the rows of boxedAdds.
+func boxedAddRows() []runTest {
+	var rows []runTest
+	for _, base := range []int64{0, 1 << 50, -(1 << 50)} {
+		for _, dynamic := range []bool{false, true} {
+			name := fmt.Sprintf("any locals from %d pass to an any parameter boxed", base)
+			if dynamic {
+				name += " through a parameter"
+			}
+			row := runTest{name: name, program: boxedAdds(base, dynamic), values: []types.Value{types.I64(hot*base + hot*(hot-1)/2)}}
+			if base != 0 {
+				// A wide sum is boxed, and the callee it boxes for is called.
+				row.exits = []string{"call", "box"}
+			}
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
+
+// sharedKindRows count, over 500 steps, the results of a bitwise operation or
+// add stored to an any local whose kind is what the operands share: an i32 when
+// they differ or for an add.
+func sharedKindRows() []runTest {
+	const steps = 500
+	count := func(op instr.Opcode, result uint64) *types.Function {
+		f := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}})
+		f.Locals(types.TypeI32(), types.TypeAny(), types.TypeI32())
+		loop, done := f.Label(), f.Label()
+		f.Bind(loop)
+		f.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, steps).Emit(instr.I32_GE_S).BrIf(done)
+		f.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_CAST, 2).Emit(op).Emit(instr.LOCAL_SET, 3)
+		f.Emit(instr.LOCAL_GET, 3).Emit(instr.REF_TEST, result).Emit(instr.LOCAL_GET, 4).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 4)
+		f.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(loop)
+		f.Bind(done).Emit(instr.LOCAL_GET, 4).Emit(instr.RETURN)
+		return f.MustBuild()
+	}
+	var rows []runTest
+	for _, tt := range []struct {
+		name string
+		a, b types.Value
+	}{
+		{"two i8", types.I8(-5), types.I8(3)},
+		{"two i1", types.I1(true), types.I1(false)},
+		{"i8 and i32", types.I8(-5), types.I32(3)},
+		{"i32 and i8", types.I32(3), types.I8(-5)},
+		{"i1 and i8", types.I1(true), types.I8(3)},
+		{"i8 and i1", types.I8(3), types.I1(true)},
+		{"i1 and i32", types.I1(true), types.I32(3)},
+		{"i32 and i1", types.I32(3), types.I1(true)},
+	} {
+		for _, op := range []instr.Opcode{instr.I32_XOR, instr.I32_AND, instr.I32_OR, instr.I32_ADD} {
+			result := uint64(0)
+			if op != instr.I32_ADD && tt.a.Type().Kind() == tt.b.Type().Kind() {
+				result = 1
+			}
+			b := instr.NewBuilder()
+			b.Emit(instr.CONST_GET, 1).Emit(instr.CONST_GET, 2).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+			code, err := b.Assemble()
+			must(err)
+			rows = append(rows, runTest{
+				name:    fmt.Sprintf("%s of %s keeps the kind they share", instr.TypeOf(op).Mnemonic, tt.name),
+				program: program.New(code, program.WithConstants(count(op, result), tt.a, tt.b), program.WithTypes(types.TypeI32(), tt.a.Type(), tt.b.Type())),
+				values:  []types.Value{types.I32(steps)},
+			})
+		}
+	}
+	return rows
+}
+
+// scalarThroughAny passes an i64 to a callee that takes and returns any.
+func scalarThroughAny() *program.Program {
+	id := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}})
+	id.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+	b := instr.NewBuilder()
+	loop, done := b.Label(), b.Label()
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 300).Emit(instr.I32_GE_S).BrIf(done)
+	b.Emit(instr.I64_CONST, 5).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.REF_TEST, 0)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+	b.Bind(done).Emit(instr.LOCAL_GET, 1)
+	code, err := b.Assemble()
+	must(err)
+	return program.New(code,
+		program.WithLocals(types.TypeI32(), types.TypeI32()),
+		program.WithConstants(id.MustBuild()),
+		program.WithTypes(types.TypeI64()))
+}
+
+// scalarFromAny reads v back from a callee that returns any.
+func scalarFromAny(v uint64) *program.Program {
+	ret := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}})
+	ret.Emit(instr.I64_CONST, v).Emit(instr.RETURN)
+	b := instr.NewBuilder()
+	loop, done := b.Label(), b.Label()
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 300).Emit(instr.I32_GE_S).BrIf(done)
+	b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.REF_TEST, 0)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+	b.Bind(done).Emit(instr.LOCAL_GET, 1)
+	code, err := b.Assemble()
+	must(err)
+	return program.New(code,
+		program.WithLocals(types.TypeI32(), types.TypeI32()),
+		program.WithConstants(ret.MustBuild()),
+		program.WithTypes(types.TypeI64()))
+}
+
+// dynamicAnyFib computes fib(15) through calls whose any results stay in any
+// locals.
+func dynamicAnyFib() *program.Program {
+	h := &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}
+	fib := types.NewFunctionBuilder(h)
+	fib.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.RETURN)
+	f := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny(), h}, Returns: []types.Type{types.TypeAny()}}).
+		Locals(types.TypeAny(), types.TypeAny())
+	leaf, miss := f.Label(), f.Label()
+	f.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.I64_CONST, 2).Emit(instr.I64_LT_S).BrIf(leaf)
+	f.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.I64_CONST, 1).Emit(instr.I64_SUB)
+	f.Emit(instr.LOCAL_GET, 1).Emit(instr.CALL).Emit(instr.LOCAL_SET, 2)
+	f.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.I64_CONST, 2).Emit(instr.I64_SUB)
+	f.Emit(instr.LOCAL_GET, 1).Emit(instr.CALL).Emit(instr.LOCAL_SET, 3)
+	f.Emit(instr.LOCAL_GET, 2).Emit(instr.REF_TEST, 0).Emit(instr.LOCAL_GET, 3).Emit(instr.REF_TEST, 0)
+	f.Emit(instr.I32_AND).Emit(instr.I32_EQZ).BrIf(miss)
+	f.Emit(instr.LOCAL_GET, 2).Emit(instr.REF_CAST, 0).Emit(instr.LOCAL_GET, 3).Emit(instr.REF_CAST, 0).Emit(instr.I64_ADD).Emit(instr.RETURN)
+	f.Bind(leaf).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+	f.Bind(miss).Emit(instr.UNREACHABLE)
+	return program.New(
+		[]instr.Instruction{instr.MustNew(instr.I64_CONST, 15), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+		program.WithConstants(fib.MustBuild(), f.MustBuild()),
+		program.WithTypes(types.TypeI64()))
 }
 
 // digestScalar folds the k on the stack into an i32, as fold does, but a
@@ -8695,141 +8898,6 @@ func TestWithThreshold(t *testing.T) {
 		require.GreaterOrEqual(t, round, runs)
 
 		require.Less(t, entries, float64(n/2))
-	})
-
-	t.Run("passes an i64 stored to an any local to an any parameter boxed", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		// add(a, b) takes the i64 fast path when both operands test i64 and
-		// is unreachable otherwise, so a raw word reaching it traps.
-		anys := &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}
-		add := types.NewFunctionBuilder(anys)
-		over, miss := add.Label(), add.Label()
-		add.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_TEST, 0).Emit(instr.I32_AND).Emit(instr.I32_EQZ).BrIf(miss)
-		add.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_CAST, 0).Emit(instr.I64_ADD_OVF_S).BrIf(over).Emit(instr.RETURN)
-		add.Bind(over).Emit(instr.DROP)
-		add.Bind(miss).Emit(instr.UNREACHABLE)
-
-		// build sums base+i for i in [0, n) into an any accumulator through
-		// add(acc, tmp), tmp an any local set from the i64 local i.
-		build := func(base int64, dynamic bool) *types.Function {
-			params := []types.Type{types.TypeI64()}
-			if dynamic {
-				params = append(params, anys)
-			}
-			r := types.NewFunctionBuilder(&types.FunctionType{Params: params, Returns: []types.Type{types.TypeAny()}})
-			r.Locals(types.TypeI64(), types.TypeAny(), types.TypeAny())
-			i, acc, tmp := uint64(len(params)), uint64(len(params)+1), uint64(len(params)+2)
-			loop, done := r.Label(), r.Label()
-			r.Emit(instr.I64_CONST, 0).Emit(instr.LOCAL_SET, acc)
-			r.Bind(loop)
-			r.Emit(instr.LOCAL_GET, i).Emit(instr.LOCAL_GET, 0).Emit(instr.I64_GE_S).BrIf(done)
-			r.Emit(instr.LOCAL_GET, i).Emit(instr.I64_CONST, uint64(base)).Emit(instr.I64_ADD).Emit(instr.LOCAL_SET, tmp)
-			r.Emit(instr.LOCAL_GET, acc).Emit(instr.LOCAL_GET, tmp)
-			if dynamic {
-				r.Emit(instr.LOCAL_GET, 1)
-			} else {
-				r.Emit(instr.CONST_GET, 0)
-			}
-			r.Emit(instr.CALL).Emit(instr.LOCAL_SET, acc)
-			r.Emit(instr.LOCAL_GET, i).Emit(instr.I64_CONST, 1).Emit(instr.I64_ADD).Emit(instr.LOCAL_SET, i).Br(loop)
-			r.Bind(done).Emit(instr.LOCAL_GET, acc).Emit(instr.RETURN)
-			return r.MustBuild()
-		}
-
-		const n = 2000
-		var want, got []types.Value
-		for _, base := range []int64{0, 1 << 50, -(1 << 50)} {
-			for _, dynamic := range []bool{false, true} {
-				b := instr.NewBuilder()
-				b.Emit(instr.I64_CONST, n)
-				if dynamic {
-					b.Emit(instr.CONST_GET, 0)
-				}
-				b.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
-				code, err := b.Assemble()
-				require.NoError(t, err, "base=%d dynamic=%v", base, dynamic)
-				prog := program.New(code,
-					program.WithConstants(add.MustBuild(), build(base, dynamic)),
-					program.WithTypes(types.TypeI64()))
-
-				for _, threshold := range []int{-1, 1} {
-					vm := interp.MustNew(prog, interp.WithThreshold(threshold))
-					t.Cleanup(func() { require.NoError(t, vm.Close()) })
-					for range 10 {
-						require.NoError(t, vm.Run(context.Background()), "base=%d dynamic=%v threshold=%d", base, dynamic, threshold)
-						result, err := vm.Pop()
-						require.NoError(t, err)
-						want, got = append(want, types.I64(n*base+n*(n-1)/2)), append(got, result)
-						vm.Reset()
-					}
-				}
-				// compareNative runs until native code has run it.
-				compareNative(t, prog)
-			}
-		}
-		require.Equal(t, want, got)
-	})
-
-	t.Run("keeps the kind its operands share through a bitwise operation stored to an any local", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		// f(a, b) counts, over 500 steps, ref.test against type result of a op b
-		// stored to an any local, a and b cast to their own types 1 and 2.
-		const steps = 500
-		count := func(op instr.Opcode, result uint64) *types.Function {
-			f := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}})
-			f.Locals(types.TypeI32(), types.TypeAny(), types.TypeI32())
-			loop, done := f.Label(), f.Label()
-			f.Bind(loop)
-			f.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, steps).Emit(instr.I32_GE_S).BrIf(done)
-			f.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_CAST, 2).Emit(op).Emit(instr.LOCAL_SET, 3)
-			f.Emit(instr.LOCAL_GET, 3).Emit(instr.REF_TEST, result).Emit(instr.LOCAL_GET, 4).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 4)
-			f.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(loop)
-			f.Bind(done).Emit(instr.LOCAL_GET, 4).Emit(instr.RETURN)
-			return f.MustBuild()
-		}
-		for _, tt := range []struct {
-			name string
-			a, b types.Value
-		}{
-			{"two i8", types.I8(-5), types.I8(3)},
-			{"two i1", types.I1(true), types.I1(false)},
-			{"i8 and i32", types.I8(-5), types.I32(3)},
-			{"i32 and i8", types.I32(3), types.I8(-5)},
-			{"i1 and i8", types.I1(true), types.I8(3)},
-			{"i8 and i1", types.I8(3), types.I1(true)},
-			{"i1 and i32", types.I1(true), types.I32(3)},
-			{"i32 and i1", types.I32(3), types.I1(true)},
-		} {
-			for _, op := range []instr.Opcode{instr.I32_XOR, instr.I32_AND, instr.I32_OR, instr.I32_ADD} {
-				// A bitwise operation keeps the kind both operands share and
-				// gives mixed kinds an i32; an add always gives an i32. Type 0
-				// is the i32 and type 1 the first operand's.
-				result := uint64(0)
-				if op != instr.I32_ADD && tt.a.Type().Kind() == tt.b.Type().Kind() {
-					result = 1
-				}
-				b := instr.NewBuilder()
-				b.Emit(instr.CONST_GET, 1).Emit(instr.CONST_GET, 2).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
-				code, err := b.Assemble()
-				require.NoError(t, err, "%s %s", tt.name, instr.TypeOf(op).Mnemonic)
-				prog := program.New(code,
-					program.WithConstants(count(op, result), tt.a, tt.b),
-					program.WithTypes(types.TypeI32(), tt.a.Type(), tt.b.Type()))
-
-				// Every step's result passes the test, or the native count
-				// could match a threaded one of zero.
-				threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-				require.NoError(t, threaded.Run(context.Background()))
-				got, err := threaded.Pop()
-				require.NoError(t, err)
-				require.Equal(t, types.I32(steps), got, "%s %s", tt.name, instr.TypeOf(op).Mnemonic)
-				require.NoError(t, threaded.Close())
-
-				compareNative(t, prog)
-			}
-		}
 	})
 
 	t.Run("keeps the tag i8 locals holding an i32 give a bitwise operation returned as any", func(t *testing.T) {
@@ -14768,76 +14836,6 @@ func TestWithThreshold(t *testing.T) {
 			got[strconv.Itoa(capacity)], want[strconv.Itoa(capacity)] = over(compareNative(t, prog), rehashes(capacity, 3000, count)), exceeded{}
 		}
 		require.Equal(t, want, got)
-	})
-
-	t.Run("passes a scalar argument to a native callee's any parameter as threaded does", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		id := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}})
-		id.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
-		b := instr.NewBuilder()
-		loop, done := b.Label(), b.Label()
-		b.Bind(loop)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 300).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.I64_CONST, 5).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.REF_TEST, 0)
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
-		b.Bind(done).Emit(instr.LOCAL_GET, 1)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		requireNative(t, program.New(code,
-			program.WithLocals(types.TypeI32(), types.TypeI32()),
-			program.WithConstants(id.MustBuild()),
-			program.WithTypes(types.TypeI64())))
-	})
-
-	t.Run("returns a scalar from a native callee's any result as threaded does", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		for _, v := range []uint64{5, 1 << 60} {
-			ret := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}})
-			ret.Emit(instr.I64_CONST, v).Emit(instr.RETURN)
-			b := instr.NewBuilder()
-			loop, done := b.Label(), b.Label()
-			b.Bind(loop)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 300).Emit(instr.I32_GE_S).BrIf(done)
-			b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.REF_TEST, 0)
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
-			b.Bind(done).Emit(instr.LOCAL_GET, 1)
-			code, err := b.Assemble()
-			require.NoError(t, err)
-			requireNative(t, program.New(code,
-				program.WithLocals(types.TypeI32(), types.TypeI32()),
-				program.WithConstants(ret.MustBuild()),
-				program.WithTypes(types.TypeI64())))
-		}
-	})
-
-	t.Run("keeps any results of dynamic calls in locals as threaded does", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		// fib(n) = f(n, fib), where f(n, h) adds h(n-1) and h(n-2) held in any locals.
-		h := &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}
-		fib := types.NewFunctionBuilder(h)
-		fib.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.RETURN)
-		f := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny(), h}, Returns: []types.Type{types.TypeAny()}}).
-			Locals(types.TypeAny(), types.TypeAny())
-		leaf, miss := f.Label(), f.Label()
-		f.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.I64_CONST, 2).Emit(instr.I64_LT_S).BrIf(leaf)
-		f.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.I64_CONST, 1).Emit(instr.I64_SUB)
-		f.Emit(instr.LOCAL_GET, 1).Emit(instr.CALL).Emit(instr.LOCAL_SET, 2)
-		f.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.I64_CONST, 2).Emit(instr.I64_SUB)
-		f.Emit(instr.LOCAL_GET, 1).Emit(instr.CALL).Emit(instr.LOCAL_SET, 3)
-		f.Emit(instr.LOCAL_GET, 2).Emit(instr.REF_TEST, 0).Emit(instr.LOCAL_GET, 3).Emit(instr.REF_TEST, 0)
-		f.Emit(instr.I32_AND).Emit(instr.I32_EQZ).BrIf(miss)
-		f.Emit(instr.LOCAL_GET, 2).Emit(instr.REF_CAST, 0).Emit(instr.LOCAL_GET, 3).Emit(instr.REF_CAST, 0).Emit(instr.I64_ADD).Emit(instr.RETURN)
-		f.Bind(leaf).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
-		f.Bind(miss).Emit(instr.UNREACHABLE)
-		requireNative(t, program.New(
-			[]instr.Instruction{instr.MustNew(instr.I64_CONST, 24), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
-			program.WithConstants(fib.MustBuild(), f.MustBuild()),
-			program.WithTypes(types.TypeI64())))
 	})
 
 	t.Run("reads a wide i64 key whose any value holds a scalar natively as threaded does", func(t *testing.T) {
