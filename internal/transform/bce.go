@@ -39,7 +39,7 @@ func NewBCEPass(profiles Profiles) *BCEPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *BCEPass) Run(m *pass.AnalysisManager, function *ssa.Function) (pass.Preserved, error) {
+func (p *BCEPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	bounded, guards := newNest(m, function).bounds(p.profiles)
 	if len(bounded) == 0 {
 		return pass.All, nil

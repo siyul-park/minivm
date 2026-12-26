@@ -341,11 +341,11 @@ func TestPromotePass_Run(t *testing.T) {
 		fn, _ := loopFunction(t)
 		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewManager(), out))
 
-		_, err = transform.NewPromotePass().Run(pass.NewAnalysisManager(), out)
+		_, err = transform.NewPromotePass().Run(pass.NewManager(), out)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewManager(), out))
 		formatted := ssa.Format(out)
 		require.Contains(t, formatted, "load local[0]")
 		require.Contains(t, formatted, "load local[1]")
@@ -353,12 +353,12 @@ func TestPromotePass_Run(t *testing.T) {
 
 	t.Run("carries a loop-carried counter on the back edge as a block parameter", func(t *testing.T) {
 		fn := slotFunction()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewPromotePass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewPromotePass().Run(pass.NewManager(), fn)
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		require.Zero(t, countOperations(fn, ssa.OpLoad))
 		require.Zero(t, countOperations(fn, ssa.OpStore))
@@ -382,9 +382,9 @@ func TestPromotePass_Run(t *testing.T) {
 
 	t.Run("state a deopt with the value the promoted slot held there, omitting the entry value its slot still holds", func(t *testing.T) {
 		fn := slotFunction()
-		_, err := transform.NewPromotePass().Run(pass.NewAnalysisManager(), fn)
+		_, err := transform.NewPromotePass().Run(pass.NewManager(), fn)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		header, _ := findBlock(fn, func(blk ssa.Block) bool { return len(blk.Params) == 1 })
 		counter := fn.Block(header).Params[0]
@@ -414,12 +414,12 @@ func TestPromotePass_Run(t *testing.T) {
 		addStore(b, entry, ssa.Slot{Index: 0}, next)
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		_, err := transform.NewPromotePass().Run(pass.NewAnalysisManager(), fn)
+		_, err := transform.NewPromotePass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, countOperations(fn, ssa.OpLoad))
 		require.Equal(t, 1, countOperations(fn, ssa.OpGuardKind))
 		var entered ssa.Value
@@ -442,11 +442,11 @@ func TestPromotePass_Run(t *testing.T) {
 
 	t.Run("aliases every guard.kind of a promoted i64 local away and keeps no entry guard its stores make dead", func(t *testing.T) {
 		fn := i64SlotFunction()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		_, err := transform.NewPromotePass().Run(pass.NewAnalysisManager(), fn)
+		_, err := transform.NewPromotePass().Run(pass.NewManager(), fn)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		require.Zero(t, countOperations(fn, ssa.OpGuardKind))
 		require.Zero(t, countOperations(fn, ssa.OpLoad))
@@ -476,11 +476,11 @@ blk3: () <-- (blk1)
 
 	t.Run("promotes an i32-only local with no entry load, guard, or state", func(t *testing.T) {
 		fn := slotFunction()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		_, err := transform.NewPromotePass().Run(pass.NewAnalysisManager(), fn)
+		_, err := transform.NewPromotePass().Run(pass.NewManager(), fn)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		require.Zero(t, countOperations(fn, ssa.OpGuardKind))
 		require.Zero(t, countOperations(fn, ssa.OpLoad))
@@ -493,10 +493,10 @@ blk3: () <-- (blk1)
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Index: 0}, Results: []ssa.Value{held}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{held}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		before := ssa.Format(fn)
 
-		preserved, err := transform.NewPromotePass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewPromotePass().Run(pass.NewManager(), fn)
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, ssa.Format(fn))
@@ -512,10 +512,10 @@ blk3: () <-- (blk1)
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Index: 0}, Results: []ssa.Value{held}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{held}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		before := ssa.Format(fn)
 
-		preserved, err := transform.NewPromotePass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewPromotePass().Run(pass.NewManager(), fn)
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, ssa.Format(fn))
@@ -531,10 +531,10 @@ blk3: () <-- (blk1)
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Index: 0}, Results: []ssa.Value{held}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{held}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		before := ssa.Format(fn)
 
-		preserved, err := transform.NewPromotePass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewPromotePass().Run(pass.NewManager(), fn)
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, ssa.Format(fn))
@@ -550,10 +550,10 @@ blk3: () <-- (blk1)
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Index: 0, Base: 4}, Results: []ssa.Value{held}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{held}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		before := ssa.Format(fn)
 
-		preserved, err := transform.NewPromotePass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewPromotePass().Run(pass.NewManager(), fn)
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, ssa.Format(fn))
@@ -569,10 +569,10 @@ blk3: () <-- (blk1)
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceGlobal}, Results: []ssa.Value{held}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{held}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		before := ssa.Format(fn)
 
-		preserved, err := transform.NewPromotePass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewPromotePass().Run(pass.NewManager(), fn)
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, ssa.Format(fn))
@@ -591,10 +591,10 @@ blk3: () <-- (blk1)
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Index: 0}, Results: []ssa.Value{held}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{held}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		before := ssa.Format(fn)
 
-		preserved, err := transform.NewPromotePass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewPromotePass().Run(pass.NewManager(), fn)
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, ssa.Format(fn))
@@ -603,14 +603,14 @@ blk3: () <-- (blk1)
 	t.Run("promotes an any local and an any parameter of every scalar kind out of the typed fast path", func(t *testing.T) {
 		for _, kind := range []ssa.Type{ssa.TypeI1, ssa.TypeI8, ssa.TypeI32, ssa.TypeI64, ssa.TypeF32, ssa.TypeF64} {
 			fn := anyLoopFunction(kind, bare)
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), kind.String())
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), kind.String())
 
-			preserved, err := transform.NewSpeculativePromotePass(transform.Profiles{nil, {}}).Run(pass.NewAnalysisManager(), fn)
+			preserved, err := transform.NewSpeculativePromotePass(transform.Profiles{nil, {}}).Run(pass.NewManager(), fn)
 			require.NoError(t, err, kind.String())
 			require.NotEqual(t, pass.All, preserved, kind.String())
-			_, err = transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+			_, err = transform.NewFoldPass().Run(pass.NewManager(), fn)
 			require.NoError(t, err, kind.String())
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), kind.String())
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), kind.String())
 
 			entry := fn.Block(0)
 			var held, guarded ssa.Operation
@@ -641,12 +641,12 @@ blk3: () <-- (blk1)
 
 	t.Run("leaves an any local alone when its stores disagree on a scalar kind", func(t *testing.T) {
 		fn := anyLoopFunction(ssa.TypeI64, mixed)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		_, err := transform.NewSpeculativePromotePass(transform.Profiles{nil, {}}).Run(pass.NewAnalysisManager(), fn)
+		_, err := transform.NewSpeculativePromotePass(transform.Profiles{nil, {}}).Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Contains(t, ssa.Format(fn), "load local[0]")
 		require.Contains(t, ssa.Format(fn), "ref.cast")
 	})
@@ -669,36 +669,36 @@ blk3: () <-- (blk1)
 			b.Add(next, ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Elem: types.KindI32, Index: 1}, Args: []ssa.Value{held}, State: deoptState(b, next), Results: []ssa.Value{test}})
 			b.Term(next, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{test}})
 			fn := b.Build()
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-			_, err := transform.NewSpeculativePromotePass(transform.Profiles{nil, {}}).Run(pass.NewAnalysisManager(), fn)
+			_, err := transform.NewSpeculativePromotePass(transform.Profiles{nil, {}}).Run(pass.NewManager(), fn)
 
 			require.NoError(t, err)
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 			require.Equal(t, !exact, strings.Contains(ssa.Format(fn), "load local[0]"), "exact=%v", exact)
 		}
 	})
 
 	t.Run("leaves an any local alone when a use of its load needs the word", func(t *testing.T) {
 		fn := anyLoopFunction(ssa.TypeI32, misused)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		_, err := transform.NewSpeculativePromotePass(transform.Profiles{nil, {}}).Run(pass.NewAnalysisManager(), fn)
+		_, err := transform.NewSpeculativePromotePass(transform.Profiles{nil, {}}).Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Contains(t, ssa.Format(fn), "load local[0]")
 	})
 
 	t.Run("promotes an any local whose load is returned, which leaves as its raw scalar", func(t *testing.T) {
 		for _, kind := range []ssa.Type{ssa.TypeI32, ssa.TypeI64, ssa.TypeF64} {
 			fn := anyLoopFunction(kind, returned)
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-			_, err := transform.NewSpeculativePromotePass(transform.Profiles{nil, {}}).Run(pass.NewAnalysisManager(), fn)
+			_, err := transform.NewSpeculativePromotePass(transform.Profiles{nil, {}}).Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, kind.String())
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), kind.String())
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), kind.String())
 			require.NotContains(t, ssa.Format(fn), "load local[0]", kind.String())
 			require.Equal(t, 1, countOperations(fn, ssa.OpLoad), kind.String())
 			exit, _ := findBlock(fn, func(blk ssa.Block) bool { return blk.Terminator.Term == ssa.TermReturn })
@@ -712,10 +712,10 @@ blk3: () <-- (blk1)
 			"refuted": transform.NewSpeculativePromotePass(transform.Profiles{nil, {Refuted: map[int]bool{0: true}}}),
 		} {
 			fn := anyLoopFunction(ssa.TypeI64, bare)
-			_, err := p.Run(pass.NewAnalysisManager(), fn)
+			_, err := p.Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, name)
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), name)
 			require.Contains(t, ssa.Format(fn), "load local[0]", name)
 			require.Contains(t, ssa.Format(fn), "load local[1]", name)
 			require.Zero(t, countOperations(fn, ssa.OpGuardKind), name)
@@ -739,13 +739,13 @@ blk3: () <-- (blk1)
 			for _, kind := range []ssa.Type{ssa.TypeI1, ssa.TypeI8, ssa.TypeI32, ssa.TypeI64, ssa.TypeF32, ssa.TypeF64} {
 				name := tt.name + " " + kind.String()
 				fn := anyJoinFunction(kind, tt.how)
-				require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), name)
+				require.NoError(t, ssa.Verify(pass.NewManager(), fn), name)
 
-				_, err := transform.NewSpeculativePromotePass(transform.Profiles{nil, {}}).Run(pass.NewAnalysisManager(), fn)
+				_, err := transform.NewSpeculativePromotePass(transform.Profiles{nil, {}}).Run(pass.NewManager(), fn)
 				require.NoError(t, err, name)
-				_, err = transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+				_, err = transform.NewFoldPass().Run(pass.NewManager(), fn)
 				require.NoError(t, err, name)
-				require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), name)
+				require.NoError(t, ssa.Verify(pass.NewManager(), fn), name)
 
 				slow, block := findBlock(fn, func(blk ssa.Block) bool {
 					return slices.ContainsFunc(blk.Operations, func(op ssa.Operation) bool { return op.Op == ssa.OpCall })
@@ -790,10 +790,10 @@ blk3: () <-- (blk1)
 	t.Run("leaves an any local alone when the store that joins its paths is refuted", func(t *testing.T) {
 		fn := anyJoinFunction(ssa.TypeI64, lent)
 
-		_, err := transform.NewSpeculativePromotePass(transform.Profiles{nil, {Refuted: map[int]bool{joinIP: true}}}).Run(pass.NewAnalysisManager(), fn)
+		_, err := transform.NewSpeculativePromotePass(transform.Profiles{nil, {Refuted: map[int]bool{joinIP: true}}}).Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Contains(t, ssa.Format(fn), "load local[0]")
 		require.Contains(t, ssa.Format(fn), "store local[0]")
 	})
@@ -801,22 +801,22 @@ blk3: () <-- (blk1)
 	t.Run("leaves an any local alone when a branch passes the slow result to the join on one edge only", func(t *testing.T) {
 		// A guard at the end of the branching block would run on its other edge too.
 		fn := anyJoinFunction(ssa.TypeI64, forked)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		_, err := transform.NewSpeculativePromotePass(transform.Profiles{nil, {}}).Run(pass.NewAnalysisManager(), fn)
+		_, err := transform.NewSpeculativePromotePass(transform.Profiles{nil, {}}).Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Contains(t, ssa.Format(fn), "store local[0]")
 	})
 
 	t.Run("promotes an any local with no profiles recorded", func(t *testing.T) {
 		fn := anyLoopFunction(ssa.TypeF64, bare)
 
-		_, err := transform.NewSpeculativePromotePass(nil).Run(pass.NewAnalysisManager(), fn)
+		_, err := transform.NewSpeculativePromotePass(nil).Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, countOperations(fn, ssa.OpGuardKind))
 	})
 }

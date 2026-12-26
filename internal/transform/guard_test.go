@@ -32,13 +32,13 @@ func TestGuardPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpGuardShape, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32}, Args: []ssa.Value{array}, State: state, Results: []ssa.Value{second}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{second}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewGuardPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewGuardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		out := ssa.Format(fn)
 		require.Equal(t, 1, strings.Count(out, "guard.shape"))
 		require.Contains(t, out, "return v3")
@@ -58,9 +58,9 @@ func TestGuardPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpGuardShape, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32}, Args: []ssa.Value{array}, State: state, Results: []ssa.Value{second}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{second}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		_, err := transform.NewGuardPass().Run(pass.NewAnalysisManager(), fn)
+		_, err := transform.NewGuardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "guard.shape"))
@@ -78,13 +78,13 @@ func TestGuardPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpGuardShape, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI64}, Args: []ssa.Value{array}, State: state, Results: []ssa.Value{second}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{first, second}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewGuardPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewGuardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 2, strings.Count(ssa.Format(fn), "guard.shape"))
 	})
 
@@ -100,13 +100,13 @@ func TestGuardPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpGuardKind, Args: []ssa.Value{dyn}, State: state, Results: []ssa.Value{second}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{second}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewGuardPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewGuardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "guard.kind"))
 	})
 
@@ -122,13 +122,13 @@ func TestGuardPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpGuardKind, Args: []ssa.Value{dyn}, State: state, Results: []ssa.Value{asF64}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{asI32, asF64}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewGuardPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewGuardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 2, strings.Count(ssa.Format(fn), "guard.kind"))
 	})
 
@@ -145,13 +145,13 @@ func TestGuardPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpGuardValue, Args: []ssa.Value{value, observed}, State: state, Results: []ssa.Value{second}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{second}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewGuardPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewGuardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "guard.value"))
 	})
 
@@ -165,13 +165,13 @@ func TestGuardPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpGuardBounds, Args: []ssa.Value{index, length}, State: state})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewGuardPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewGuardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "guard.bounds"))
 	})
 
@@ -187,13 +187,13 @@ func TestGuardPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpGuardShape, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32}, Args: []ssa.Value{array}, State: state, Results: []ssa.Value{second}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{second}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewGuardPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewGuardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Contains(t, ssa.Format(fn), "stack=[v2]")
 	})
 }

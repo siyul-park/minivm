@@ -32,15 +32,15 @@ func TestFoldPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{x, y}, State: deoptState(b, entry), Results: []ssa.Value{sum}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		before := ssa.Format(fn)
 		require.Contains(t, before, "v3:i32 = int.add v1, v2")
 
-		preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		after := ssa.Format(fn)
 		require.NotContains(t, after, "int.add")
 		require.Contains(t, after, "v4:i32 = const 5")
@@ -58,7 +58,7 @@ func TestFoldPass_Run(t *testing.T) {
 		fn := b.Build()
 		before := ssa.Format(fn)
 
-		preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -75,7 +75,7 @@ func TestFoldPass_Run(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{quotient}})
 		fn := b.Build()
 
-		preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -91,13 +91,13 @@ func TestFoldPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpIntMul, Args: []ssa.Value{x, y}, State: deoptState(b, entry), Results: []ssa.Value{product}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{product}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.NotContains(t, ssa.Format(fn), "int.mul")
 		require.Contains(t, ssa.Format(fn), "const 1152921504606846976")
 	})
@@ -111,13 +111,13 @@ func TestFoldPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpIntShl, Args: []ssa.Value{x, n}, State: deoptState(b, entry), Results: []ssa.Value{result}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{result}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.NotContains(t, ssa.Format(fn), "int.shl")
 		require.Contains(t, ssa.Format(fn), "const 1125899906842624")
 	})
@@ -160,13 +160,13 @@ func TestFoldPass_Run(t *testing.T) {
 			b.Add(entry, ssa.Operation{Op: c.op, Args: []ssa.Value{x}, State: deoptState(b, entry), Results: []ssa.Value{result}})
 			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{result}})
 			fn := b.Build()
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-			preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, c.op)
 			require.Equal(t, pass.All, preserved, c.op)
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 			require.Contains(t, ssa.Format(fn), c.op.String(), c.op)
 		}
 	})
@@ -181,13 +181,13 @@ func TestFoldPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, Stack: []ssa.Operand{{Value: sum}}}}, Results: []ssa.Value{state}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Contains(t, ssa.Format(fn), "stack=[v4]")
 		require.Contains(t, ssa.Format(fn), "v4:i32 = const 5")
 	})
@@ -225,13 +225,13 @@ func TestFoldPass_Run(t *testing.T) {
 			b.Add(entry, ssa.Operation{Op: c.op, Args: []ssa.Value{x, right}, State: deoptState(b, entry), Results: []ssa.Value{result}})
 			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{result}})
 			fn := b.Build()
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), c.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.name)
 
-			preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, c.name)
 			require.NotEqual(t, pass.All, preserved, c.name)
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), c.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.name)
 			out := ssa.Format(fn)
 			require.NotContains(t, out, c.op.String(), c.name)
 			left := regexp.MustCompile(`(v\d+):\S+ = ` + seed.String()).FindStringSubmatch(out)
@@ -262,13 +262,13 @@ func TestFoldPass_Run(t *testing.T) {
 			b.Add(entry, ssa.Operation{Op: c.op, Args: []ssa.Value{x, right}, State: deoptState(b, entry), Results: []ssa.Value{result}})
 			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{result}})
 			fn := b.Build()
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), c.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.name)
 
-			preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, c.name)
 			require.NotEqual(t, pass.All, preserved, c.name)
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), c.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.name)
 			out := ssa.Format(fn)
 			require.NotContains(t, out, c.op.String(), c.name)
 			require.Contains(t, out, c.want.String(), c.name)
@@ -334,13 +334,13 @@ func TestFoldPass_Run(t *testing.T) {
 			b.Add(entry, ssa.Operation{Op: c.op, Cond: c.cond, Args: args, State: deoptState(b, entry), Results: []ssa.Value{result}})
 			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{result}})
 			fn := b.Build()
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), c.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.name)
 
-			preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, c.name)
 			require.NotEqual(t, pass.All, preserved, c.name)
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), c.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.name)
 			out := ssa.Format(fn)
 			require.NotContains(t, out, c.op.String(), c.name)
 			if c.want == "x" {
@@ -365,11 +365,11 @@ func TestFoldPass_Run(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{result}})
 		fn := b.Build()
 
-		preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		out := ssa.Format(fn)
 		require.NotContains(t, out, "int.mul")
 		require.Contains(t, out, "int.shl v1,")
@@ -402,13 +402,13 @@ func TestFoldPass_Run(t *testing.T) {
 			b.Add(entry, ssa.Operation{Op: ssa.OpIntCmp, Cond: ssa.CondEQ, Args: args, State: deoptState(b, entry), Results: []ssa.Value{not}})
 			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{not}})
 			fn := b.Build()
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), tc.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), tc.name)
 
-			preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, tc.name)
 			require.NotEqual(t, pass.All, preserved, tc.name)
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), tc.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), tc.name)
 			require.Regexp(t, `v\d+:i1 = `+tc.want+` state v\d+\n\treturn v\d+\n`, ssa.Format(fn), tc.name)
 		}
 	})
@@ -446,13 +446,13 @@ func TestFoldPass_Run(t *testing.T) {
 			b.Term(taken, ssa.Terminator{Term: ssa.TermReturn})
 			b.Term(fall, ssa.Terminator{Term: ssa.TermReturn})
 			fn := b.Build()
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), tc.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), tc.name)
 
-			preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, tc.name)
 			require.Equal(t, !tc.swapped, preserved == pass.All, tc.name)
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), tc.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), tc.name)
 			branch := fn.Block(0).Terminator
 			if tc.swapped {
 				require.Equal(t, []int{2, 1}, []int{branch.Edges[0].Block, branch.Edges[1].Block}, tc.name)
@@ -473,9 +473,9 @@ func TestFoldPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpIntCmp, Cond: ssa.CondEQ, Args: []ssa.Value{less, zero}, State: deoptState(b, entry), Results: []ssa.Value{not}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{not}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -492,9 +492,9 @@ func TestFoldPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpIntCmp, Cond: ssa.CondEQ, Args: []ssa.Value{less, one}, State: deoptState(b, entry), Results: []ssa.Value{eq}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{eq}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -523,11 +523,11 @@ func TestFoldPass_Run(t *testing.T) {
 			b.Add(entry, ssa.Operation{Op: c.op, Cond: c.cond, Args: []ssa.Value{x, x}, State: deoptState(b, entry), Results: []ssa.Value{result}})
 			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{result}})
 			fn := b.Build()
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), c.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.name)
 			before := ssa.Format(fn)
-			preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 			require.NoError(t, err, c.name)
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), c.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.name)
 			if c.want == "" {
 				require.Equal(t, pass.All, preserved, c.name)
 				require.Equal(t, before, ssa.Format(fn), c.name)
@@ -542,12 +542,12 @@ func TestFoldPass_Run(t *testing.T) {
 			b.Add(entry, ssa.Operation{Op: c.op, Cond: c.cond, Args: []ssa.Value{x, x}, State: deoptState(b, entry), Results: []ssa.Value{result}})
 			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{result}})
 			fn = b.Build()
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), c.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.name)
 			before = ssa.Format(fn)
-			preserved, err = transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+			preserved, err = transform.NewFoldPass().Run(pass.NewManager(), fn)
 			require.NoError(t, err, c.name)
 			require.Equal(t, pass.All, preserved, c.name)
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), c.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.name)
 			require.Equal(t, before, ssa.Format(fn), c.name)
 		}
 	})
@@ -654,13 +654,13 @@ func TestFoldPass_Run(t *testing.T) {
 			b.Add(entry, ssa.Operation{Op: c.op, Cond: c.cond, Args: args, State: deoptState(b, entry), Results: []ssa.Value{result}})
 			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{result}})
 			fn := b.Build()
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), c.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.name)
 
-			preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, c.name)
 			require.NotEqual(t, pass.All, preserved, c.name)
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), c.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.name)
 			ops := fn.Block(entry).Operations
 			require.Equal(t, c.want.Word(), ops[len(ops)-1].Const, c.name)
 		}
@@ -674,9 +674,9 @@ func TestFoldPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{x, right}, State: deoptState(b, entry), Results: []ssa.Value{result}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{result}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -693,7 +693,7 @@ func TestFoldPass_Run(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{result}})
 		fn := b.Build()
 
-		preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -718,12 +718,12 @@ func TestFoldPass_Run(t *testing.T) {
 		}
 		b.Term(entry, ssa.Terminator{Term: op, Args: []ssa.Value{cond}, Edges: edges})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		term := fn.Block(0).Terminator
 		if term.Term != ssa.TermJump {
 			return term, -1, preserved
@@ -786,13 +786,13 @@ func TestFoldPass_Run(t *testing.T) {
 		b.Term(next, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{p}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermBrIf, Args: []ssa.Value{cond}, Edges: []ssa.Edge{{Block: next, Args: []ssa.Value{arg}}, {Block: next, Args: []ssa.Value{arg}}}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		term := fn.Block(0).Terminator
 		require.Equal(t, ssa.TermJump, term.Term)
 		require.Equal(t, []ssa.Edge{{Block: next, Args: []ssa.Value{arg}}}, term.Edges)
@@ -809,7 +809,7 @@ func TestFoldPass_Run(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermBrIf, Args: []ssa.Value{cond}, Edges: []ssa.Edge{{Block: left}, {Block: right}}})
 		fn := b.Build()
 
-		preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -829,15 +829,15 @@ func TestFoldPass_Run(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermBrIf, Args: []ssa.Value{cond}, Edges: []ssa.Edge{{Block: taken}, {Block: dead}}})
 		fn := b.Build()
 
-		_, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		_, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
-		_, err = transform.NewSimplifyPass().Run(pass.NewAnalysisManager(), fn)
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		_, err = transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 		require.NoError(t, err)
-		_, err = transform.NewDCEPass().Run(pass.NewAnalysisManager(), fn)
+		_, err = transform.NewDCEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, fn.Len())
 	})
 
@@ -869,12 +869,12 @@ func TestFoldPass_Run(t *testing.T) {
 		b.Add(m, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{x, one}, State: deoptState(b, m), Results: []ssa.Value{sum}})
 		b.Term(m, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		_, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		_, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		return !strings.Contains(ssa.Format(fn), "int.add")
 	}
 
@@ -905,12 +905,12 @@ func TestFoldPass_Run(t *testing.T) {
 		b.Term(header, ssa.Terminator{Term: ssa.TermBrIf, Args: []ssa.Value{p}, Edges: []ssa.Edge{{Block: header, Args: []ssa.Value{zero}}, {Block: exit}}})
 		b.Term(exit, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{p}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		_, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		_, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Contains(t, ssa.Format(fn), "int.add")
 	})
 
@@ -930,13 +930,13 @@ func TestFoldPass_Run(t *testing.T) {
 			b.Term(right, ssa.Terminator{Term: ssa.TermBrIf, Args: []ssa.Value{p}, Edges: []ssa.Edge{{Block: left}, {Block: exit}}})
 			b.Term(exit, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{p}})
 			fn := b.Build()
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-			preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err)
 			require.NotEqual(t, pass.All, preserved)
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 			require.NotContains(t, ssa.Format(fn), "int.add")
 			require.Contains(t, ssa.Format(fn), "const 3")
 		}
@@ -964,13 +964,13 @@ func TestFoldPass_Run(t *testing.T) {
 			b.Add(entry, ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Elem: scalar.Kind(), Index: 1}, Args: []ssa.Value{p}, State: deoptState(b, entry), Results: []ssa.Value{cast}})
 			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{same, differs, refers, cast}})
 			fn := b.Build()
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), scalar.String())
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), scalar.String())
 
-			preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, scalar.String())
 			require.NotEqual(t, pass.All, preserved, scalar.String())
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), scalar.String())
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), scalar.String())
 			out := ssa.Format(fn)
 			require.NotContains(t, out, "ref.test", scalar.String())
 			require.NotContains(t, out, "ref.cast", scalar.String())
@@ -992,12 +992,12 @@ func TestFoldPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Form: ssa.FormStruct, Elem: types.KindRef, Index: 3}, Args: []ssa.Value{p}, State: deoptState(b, entry), Results: []ssa.Value{record}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{any, array, record}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		_, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		_, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		out := ssa.Format(fn)
 		require.NotContains(t, out, "ref.test")
 		require.Contains(t, out, "v3:i1 = const true")
@@ -1019,7 +1019,7 @@ func TestFoldPass_Run(t *testing.T) {
 			fn := b.Build()
 			before := ssa.Format(fn)
 
-			preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, scalar.String())
 			require.Equal(t, pass.All, preserved, scalar.String())
@@ -1050,9 +1050,9 @@ func TestFoldPass_Run(t *testing.T) {
 			b.Add(join, ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Elem: types.KindI32, Index: 1}, Args: []ssa.Value{j}, State: deoptState(b, join), Results: []ssa.Value{test}})
 			b.Term(join, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{test}})
 			fn := b.Build()
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), tt.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), tt.name)
 
-			_, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+			_, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, tt.name)
 			require.Equal(t, !tt.exact, strings.Contains(ssa.Format(fn), "ref.test"), tt.name)
@@ -1083,9 +1083,9 @@ func TestFoldPass_Run(t *testing.T) {
 			b.Add(entry, ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Elem: types.KindI8, Index: 1}, Args: []ssa.Value{x}, State: deoptState(b, entry), Results: []ssa.Value{test}})
 			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{test}})
 			fn := b.Build()
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), tt.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), tt.name)
 
-			_, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+			_, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, tt.name)
 			require.Equal(t, !tt.exact, strings.Contains(ssa.Format(fn), "ref.test"), tt.name)
@@ -1110,9 +1110,9 @@ func TestFoldPass_Run(t *testing.T) {
 		b.Add(b1, ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Elem: types.KindI8, Index: 1}, Args: []ssa.Value{y}, State: deoptState(b, b1), Results: []ssa.Value{test}})
 		b.Term(b1, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{test}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		_, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		_, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Contains(t, ssa.Format(fn), "ref.test")
@@ -1128,9 +1128,9 @@ func TestFoldPass_Run(t *testing.T) {
 			b.Add(entry, ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Elem: types.KindI32, Index: 1}, Args: []ssa.Value{x}, State: deoptState(b, entry), Results: []ssa.Value{test}})
 			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{test, flag}})
 			fn := b.Build()
-			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn), op.String())
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), op.String())
 
-			_, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+			_, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, op.String())
 			require.NotContains(t, ssa.Format(fn), "ref.test", op.String())
@@ -1148,7 +1148,7 @@ func TestFoldPass_Run(t *testing.T) {
 		fn := b.Build()
 		before := ssa.Format(fn)
 
-		preserved, err := transform.NewFoldPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)

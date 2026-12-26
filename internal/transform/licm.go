@@ -26,7 +26,7 @@ func NewLICMPass() *LICMPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *LICMPass) Run(m *pass.AnalysisManager, function *ssa.Function) (pass.Preserved, error) {
+func (p *LICMPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	nest := newNest(m, function)
 	dominance := nest.dominance
 	loops := nest.loops

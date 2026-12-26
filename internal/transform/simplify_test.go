@@ -31,9 +31,9 @@ func TestSimplifyPass_Run(t *testing.T) {
 		b.Add(head, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, Locals: []ssa.Local{{Index: 0, Value: kept}}}}, Results: []ssa.Value{state}})
 		b.Term(head, ssa.Terminator{Term: ssa.TermExit, State: state})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewDCEPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewDCEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -51,13 +51,13 @@ func TestSimplifyPass_Run(t *testing.T) {
 		p := b.Param(join, ssa.TypeI32)
 		b.Term(join, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{p}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewSimplifyPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Empty(t, fn.Block(3).Params)
 		require.Empty(t, fn.Block(1).Terminator.Edges[0].Args)
 		require.Empty(t, fn.Block(2).Terminator.Edges[0].Args)
@@ -78,13 +78,13 @@ func TestSimplifyPass_Run(t *testing.T) {
 		b.Term(body, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: head, Args: []ssa.Value{k}}}})
 		b.Term(exit, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{k}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewSimplifyPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Empty(t, fn.Block(1).Params)
 		require.Empty(t, fn.Block(2).Terminator.Edges[0].Args)
 		require.Equal(t, fn.Block(0).Operations[0].Results[0], fn.Block(3).Terminator.Args[0])
@@ -104,13 +104,13 @@ func TestSimplifyPass_Run(t *testing.T) {
 		b.Term(body, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: head, Args: []ssa.Value{p1, p2}}}})
 		b.Term(exit, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{p2}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewSimplifyPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Empty(t, fn.Block(1).Params)
 		require.Empty(t, fn.Block(2).Terminator.Edges[0].Args)
 		require.Equal(t, fn.Block(0).Operations[0].Results[0], fn.Block(3).Terminator.Args[0])
@@ -126,7 +126,7 @@ func TestSimplifyPass_Run(t *testing.T) {
 		b.Term(join, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{p}})
 		fn := b.Build()
 
-		preserved, err := transform.NewSimplifyPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -146,7 +146,7 @@ func TestSimplifyPass_Run(t *testing.T) {
 		b.Term(join, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{p}})
 		fn := b.Build()
 
-		preserved, err := transform.NewSimplifyPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -163,9 +163,9 @@ func TestSimplifyPass_Run(t *testing.T) {
 		b.Term(body, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: entry, Args: []ssa.Value{i}}}})
 		b.Term(exit, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{i}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewSimplifyPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -183,13 +183,13 @@ func TestSimplifyPass_Run(t *testing.T) {
 		b.Add(join, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, Locals: []ssa.Local{{Index: 0, Value: p}}}}, Results: []ssa.Value{state}})
 		b.Term(join, ssa.Terminator{Term: ssa.TermExit, State: state})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewSimplifyPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, fn.Len())
 		require.Equal(t, fn.Block(0).Operations[0].Results[0], fn.Block(0).Operations[1].Frames[0].Locals[0].Value)
 	})
@@ -204,13 +204,13 @@ func TestSimplifyPass_Run(t *testing.T) {
 		b.Add(next, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{x, y}, State: deoptState(b, next), Results: []ssa.Value{sum}})
 		b.Term(next, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewSimplifyPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, fn.Len())
 		require.Equal(t, ssa.TermReturn, fn.Block(0).Terminator.Term)
 		require.Equal(t, ssa.OpConst, fn.Block(0).Operations[0].Op)
@@ -227,13 +227,13 @@ func TestSimplifyPass_Run(t *testing.T) {
 		b.Term(mid, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: last}}})
 		b.Term(last, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{y}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewSimplifyPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, fn.Len())
 		require.Equal(t, ssa.TermReturn, fn.Block(0).Terminator.Term)
 	})
@@ -247,9 +247,9 @@ func TestSimplifyPass_Run(t *testing.T) {
 		b.Term(right, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: join}}})
 		b.Term(join, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{c}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewSimplifyPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -264,9 +264,9 @@ func TestSimplifyPass_Run(t *testing.T) {
 		b.Term(head, ssa.Terminator{Term: ssa.TermBrIf, Args: []ssa.Value{c}, Edges: []ssa.Edge{{Block: body}, {Block: head}}})
 		b.Term(body, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{c}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewSimplifyPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -280,9 +280,9 @@ func TestSimplifyPass_Run(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermBrIf, Args: []ssa.Value{c}, Edges: []ssa.Edge{{Block: spin}, {Block: spin}}})
 		b.Term(spin, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: spin}}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		preserved, err := transform.NewSimplifyPass().Run(pass.NewAnalysisManager(), fn)
+		preserved, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -299,7 +299,7 @@ func TestSimplifyPass_Run(t *testing.T) {
 		b.Term(join, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{p}})
 		fn := b.Build()
 
-		_, err := transform.NewSimplifyPass().Run(pass.NewAnalysisManager(), fn)
+		_, err := transform.NewSimplifyPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, 2, fn.Len())

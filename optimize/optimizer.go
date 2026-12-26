@@ -40,7 +40,7 @@ func New(level Level) *Optimizer {
 
 // Optimize runs the configured passes in place and returns prog.
 func (o *Optimizer) Optimize(prog *program.Program) (*program.Program, error) {
-	_, err := o.pipeline.Run(pass.NewAnalysisManager(), prog)
+	_, err := o.pipeline.Run(pass.NewManager(), prog)
 	return prog, err
 }
 

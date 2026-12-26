@@ -32,7 +32,7 @@ func NewInlinePass(module Module) *InlinePass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *InlinePass) Run(m *pass.AnalysisManager, function *ssa.Function) (pass.Preserved, error) {
+func (p *InlinePass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	consts := constants(function)
 	bodies := map[int]*ssa.Function{}
 	callee := func(operation ssa.Operation) *ssa.Function {
@@ -107,7 +107,7 @@ func (p *InlinePass) body(ref int, target *types.Function) *ssa.Function {
 	if err != nil {
 		return nil
 	}
-	if _, err := NewPromotePass().Run(pass.NewAnalysisManager(), body); err != nil {
+	if _, err := NewPromotePass().Run(pass.NewManager(), body); err != nil {
 		return nil
 	}
 	if !leaf(target, body) || p.trapless && traps(body) {

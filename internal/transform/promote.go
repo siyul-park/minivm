@@ -84,7 +84,7 @@ func NewSpeculativePromotePass(profiles Profiles) *PromotePass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *PromotePass) Run(m *pass.AnalysisManager, function *ssa.Function) (pass.Preserved, error) {
+func (p *PromotePass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	chain := &chains{
 		boxes:    map[ssa.Value]ssa.Value{},
 		uses:     map[ssa.Value]int{},
@@ -135,7 +135,7 @@ func (p *PromotePass) Run(m *pass.AnalysisManager, function *ssa.Function) (pass
 	return replace(function, promote(m, function, chain, slots)), nil
 }
 
-func promotable(m *pass.AnalysisManager, function *ssa.Function, chain *chains, profiles Profiles, speculative bool) map[int]slot {
+func promotable(m *pass.Manager, function *ssa.Function, chain *chains, profiles Profiles, speculative bool) map[int]slot {
 	candidates, loads := map[int]*candidate{}, map[ssa.Value]int{}
 	// A raw i1, i8, or i32 keeps no tag, so an any slot holds one only when
 	// every value stored has the exact tag of its type (exactness): else its
@@ -356,7 +356,7 @@ store:
 
 // promote rewrites function with slots as SSA values. The first build keeps
 // every entry value; the second keeps only those a load or a join reads.
-func promote(m *pass.AnalysisManager, function *ssa.Function, chain *chains, slots map[int]slot) *ssa.Function {
+func promote(m *pass.Manager, function *ssa.Function, chain *chains, slots map[int]slot) *ssa.Function {
 	indexes := slices.Sorted(maps.Keys(slots))
 	live := map[int]bool{}
 	for _, index := range indexes {
@@ -394,7 +394,7 @@ func promote(m *pass.AnalysisManager, function *ssa.Function, chain *chains, slo
 // omits the local, since its slot keeps the word. The entry word of an any
 // slot stays in memory, so the exit that writes a local back, and the return
 // that releases the slot, account for it.
-func build(m *pass.AnalysisManager, function *ssa.Function, chain *chains, slots map[int]slot, indexes []int, live map[int]bool, edit *edits) (*ssa.Function, map[int]bool) {
+func build(m *pass.Manager, function *ssa.Function, chain *chains, slots map[int]slot, indexes []int, live map[int]bool, edit *edits) (*ssa.Function, map[int]bool) {
 	guards := slices.ContainsFunc(indexes, func(index int) bool { return live[index] && (slots[index].boxed || slots[index].kind == ssa.TypeI64) })
 
 	params, children := placements(m, function, slots, indexes)
@@ -639,7 +639,7 @@ func seed(r *rebuilder, id int) ssa.Value {
 
 // placements returns the slots each block takes a param for, and the blocks it
 // dominates directly.
-func placements(m *pass.AnalysisManager, function *ssa.Function, slots map[int]slot, indexes []int) (params, children [][]int) {
+func placements(m *pass.Manager, function *ssa.Function, slots map[int]slot, indexes []int) (params, children [][]int) {
 	dominance := ssa.Dominance.Get(m, function)
 	stored := map[int][]int{}
 	for block := range function.Len() {

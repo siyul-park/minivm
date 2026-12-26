@@ -14,19 +14,19 @@ type Definition struct {
 // The analyses of a function. A result is read-only.
 var (
 	// Order is the reachable blocks in reverse postorder.
-	Order = &pass.Analysis[*Function, []int]{CFG: true, Run: func(_ *pass.AnalysisManager, f *Function) []int { return graph.Order(f) }}
+	Order = &pass.Analysis[*Function, []int]{CFG: true, Run: func(_ *pass.Manager, f *Function) []int { return graph.Order(f) }}
 	// Dominance is the dominator tree.
-	Dominance = &pass.Analysis[*Function, *graph.Dominance]{CFG: true, Run: func(m *pass.AnalysisManager, f *Function) *graph.Dominance {
+	Dominance = &pass.Analysis[*Function, *graph.Dominance]{CFG: true, Run: func(m *pass.Manager, f *Function) *graph.Dominance {
 		return graph.NewDominance(f, Order.Get(m, f))
 	}}
 	// Loops are the natural loops.
-	Loops = &pass.Analysis[*Function, []graph.Loop]{CFG: true, Run: func(m *pass.AnalysisManager, f *Function) []graph.Loop {
+	Loops = &pass.Analysis[*Function, []graph.Loop]{CFG: true, Run: func(m *pass.Manager, f *Function) []graph.Loop {
 		return graph.Loops(f, Dominance.Get(m, f))
 	}}
 	// Definitions are the definitions of the values, by value.
-	Definitions = &pass.Analysis[*Function, []Definition]{Run: func(_ *pass.AnalysisManager, f *Function) []Definition { return newDefinitions(f) }}
+	Definitions = &pass.Analysis[*Function, []Definition]{Run: func(_ *pass.Manager, f *Function) []Definition { return newDefinitions(f) }}
 	// Incoming are the edges into each block, by block.
-	Incoming = &pass.Analysis[*Function, [][]Edge]{Run: func(_ *pass.AnalysisManager, f *Function) [][]Edge { return newIncoming(f) }}
+	Incoming = &pass.Analysis[*Function, [][]Edge]{Run: func(_ *pass.Manager, f *Function) [][]Edge { return newIncoming(f) }}
 )
 
 func newDefinitions(f *Function) []Definition {
