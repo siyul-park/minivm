@@ -84,7 +84,7 @@ func TestLICMPass_Run(t *testing.T) {
 		preserved, err := transform.NewLICMPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		after := ssa.Format(fn)
 		require.NotEqual(t, before, after)
@@ -222,7 +222,7 @@ func TestLICMPass_Run(t *testing.T) {
 		preserved, err := transform.NewLICMPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, ssa.Format(fn))
 	})
 
@@ -249,7 +249,7 @@ func TestLICMPass_Run(t *testing.T) {
 		preserved, err := transform.NewLICMPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		out := ssa.Format(fn)
@@ -294,7 +294,7 @@ func TestLICMPass_Run(t *testing.T) {
 		preserved, err := transform.NewLICMPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, `func f
 blk0: (v1:ref)
@@ -662,7 +662,7 @@ blk3: () <-- (blk1)
 		preserved, err := transform.NewLICMPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		out := ssa.Format(fn)
@@ -683,7 +683,7 @@ blk3: () <-- (blk1)
 		preserved, err := transform.NewLICMPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, ssa.Format(fn))
 	})
 }

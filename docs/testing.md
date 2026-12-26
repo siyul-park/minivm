@@ -55,6 +55,7 @@ Test structure should provide one obvious owner for each public contract and kee
 
 - A test SHOULD use one case style per level.
 - Assertions outside cases SHOULD describe setup, preconditions, or test-wide invariants, not case behavior.
+- A case that runs native code SHOULD compile it with `interp.WithQueue(0)`; only the Async layer waits, and for a state that stays.
 - Readiness polling MUST NOT outlive teardown or retain resources after the case closes them.
 - Polling conditions MUST return readiness and observed results/errors only; assertions belong after readiness is established.
 

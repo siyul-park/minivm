@@ -79,6 +79,30 @@ func TestVerify(t *testing.T) {
 	bad := func(b *program.Builder) { b.Emit(instr.I32_ADD) }
 	f32 := instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(1)))
 
+	// Builds a closure over a function with the captures, from what push leaves.
+	closure := func(captures []types.Type, push func(b *program.Builder)) *program.Program {
+		fn := types.NewFunctionBuilder(&types.FunctionType{}).Captures(captures...).Append(instr.MustNew(instr.RETURN)).MustBuild()
+		return assemble(func(b *program.Builder) {
+			push(b)
+			b.ConstGet(fn).Emit(instr.CLOSURE_NEW)
+		})
+	}
+	// Builds a closure over whichever of two functions the branch leaves; the
+	// i32 it captures fits either.
+	either := func() *program.Program {
+		first := types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeI32()).Append(instr.MustNew(instr.RETURN)).MustBuild()
+		second := types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeAny()).Append(instr.MustNew(instr.RETURN)).MustBuild()
+		return assemble(func(b *program.Builder) {
+			other, join := b.Label(), b.Label()
+			b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 0).BrIf(other)
+			b.ConstGet(first).Br(join)
+			b.Bind(other)
+			b.ConstGet(second)
+			b.Bind(join)
+			b.Emit(instr.CLOSURE_NEW)
+		})
+	}
+
 	tests := []struct {
 		name     string
 		prog     *program.Program
@@ -981,6 +1005,25 @@ func TestVerify(t *testing.T) {
 			b.Bind(join)
 			b.Emit(instr.CALL)
 		}), wantErr: program.ErrStackUnderflow},
+		{name: "closures/captures in their declared order", prog: closure([]types.Type{types.TypeI32(), types.TypeF64()}, func(b *program.Builder) {
+			b.Emit(instr.I32_CONST, 1).Emit(instr.F64_CONST, 0)
+		})},
+		{name: "closures/a scalar for a capture of type any", prog: closure([]types.Type{types.TypeAny()}, func(b *program.Builder) {
+			b.Emit(instr.I32_CONST, 1)
+		})},
+		{name: "closures/a callee that two paths leave differently", prog: either()},
+		{name: "closures/captures in swapped order", prog: closure([]types.Type{types.TypeI32(), types.TypeF64()}, func(b *program.Builder) {
+			b.Emit(instr.F64_CONST, 0).Emit(instr.I32_CONST, 1)
+		}), wantErr: program.ErrTypeMismatch},
+		{name: "closures/an array of another type for a capture", prog: closure([]types.Type{types.TypeI32Array()}, func(b *program.Builder) {
+			b.ConstGet(types.NewArray(nil, types.NewArrayType(types.TypeAny()), 0))
+		}), wantErr: program.ErrTypeMismatch},
+		{name: "closures/a new array of another type for a capture", prog: assemble(func(b *program.Builder) {
+			typ := b.Type(types.NewArrayType(types.TypeAny()))
+			fn := types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeI32Array()).Append(instr.MustNew(instr.RETURN)).MustBuild()
+			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, uint64(typ)).ConstGet(fn).Emit(instr.CLOSURE_NEW)
+		}), wantErr: program.ErrTypeMismatch},
+		{name: "closures/a capture too few", prog: closure([]types.Type{types.TypeI32()}, func(*program.Builder) {}), wantErr: program.ErrStackUnderflow},
 	}...)
 
 	cyclic := &types.ArrayLiteral{Typ: types.NewArrayType(types.TypeAny())}

@@ -32,7 +32,7 @@ func NewInlinePass(module Module) *InlinePass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *InlinePass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
+func (p *InlinePass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	consts := constants(function)
 	bodies := map[int]*ssa.Function{}
 	callee := func(operation ssa.Operation) *ssa.Function {
@@ -78,7 +78,7 @@ func (p *InlinePass) Run(m *pass.Manager, function *ssa.Function) (bool, error) 
 		}
 	}
 	if !found {
-		return true, nil
+		return pass.All, nil
 	}
 
 	r := newRebuilder(function)
@@ -94,8 +94,7 @@ func (p *InlinePass) Run(m *pass.Manager, function *ssa.Function) (bool, error) 
 		}
 		r.builder.Term(id, r.terminator(b.Terminator))
 	}
-	*function = *r.builder.Build()
-	return false, nil
+	return replace(function, r.builder.Build()), nil
 }
 
 // body translates target, the function at ref, with its locals promoted to

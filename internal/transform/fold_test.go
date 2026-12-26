@@ -39,7 +39,7 @@ func TestFoldPass_Run(t *testing.T) {
 		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		after := ssa.Format(fn)
 		require.NotContains(t, after, "int.add")
@@ -61,7 +61,7 @@ func TestFoldPass_Run(t *testing.T) {
 		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, ssa.Format(fn))
 	})
 
@@ -78,7 +78,7 @@ func TestFoldPass_Run(t *testing.T) {
 		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Contains(t, ssa.Format(fn), "int.sdiv")
 	})
 
@@ -96,7 +96,7 @@ func TestFoldPass_Run(t *testing.T) {
 		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.NotContains(t, ssa.Format(fn), "int.mul")
 		require.Contains(t, ssa.Format(fn), "const 1152921504606846976")
@@ -116,7 +116,7 @@ func TestFoldPass_Run(t *testing.T) {
 		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.NotContains(t, ssa.Format(fn), "int.shl")
 		require.Contains(t, ssa.Format(fn), "const 1125899906842624")
@@ -165,7 +165,7 @@ func TestFoldPass_Run(t *testing.T) {
 			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, c.op)
-			require.True(t, preserved, c.op)
+			require.Equal(t, pass.All, preserved, c.op)
 			require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 			require.Contains(t, ssa.Format(fn), c.op.String(), c.op)
 		}
@@ -186,7 +186,7 @@ func TestFoldPass_Run(t *testing.T) {
 		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Contains(t, ssa.Format(fn), "stack=[v4]")
 		require.Contains(t, ssa.Format(fn), "v4:i32 = const 5")
@@ -230,7 +230,7 @@ func TestFoldPass_Run(t *testing.T) {
 			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, c.name)
-			require.False(t, preserved, c.name)
+			require.NotEqual(t, pass.All, preserved, c.name)
 			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.name)
 			out := ssa.Format(fn)
 			require.NotContains(t, out, c.op.String(), c.name)
@@ -267,7 +267,7 @@ func TestFoldPass_Run(t *testing.T) {
 			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, c.name)
-			require.False(t, preserved, c.name)
+			require.NotEqual(t, pass.All, preserved, c.name)
 			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.name)
 			out := ssa.Format(fn)
 			require.NotContains(t, out, c.op.String(), c.name)
@@ -339,7 +339,7 @@ func TestFoldPass_Run(t *testing.T) {
 			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, c.name)
-			require.False(t, preserved, c.name)
+			require.NotEqual(t, pass.All, preserved, c.name)
 			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.name)
 			out := ssa.Format(fn)
 			require.NotContains(t, out, c.op.String(), c.name)
@@ -368,7 +368,7 @@ func TestFoldPass_Run(t *testing.T) {
 		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		out := ssa.Format(fn)
 		require.NotContains(t, out, "int.mul")
@@ -407,7 +407,7 @@ func TestFoldPass_Run(t *testing.T) {
 			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, tc.name)
-			require.False(t, preserved, tc.name)
+			require.NotEqual(t, pass.All, preserved, tc.name)
 			require.NoError(t, ssa.Verify(pass.NewManager(), fn), tc.name)
 			require.Regexp(t, `v\d+:i1 = `+tc.want+` state v\d+\n\treturn v\d+\n`, ssa.Format(fn), tc.name)
 		}
@@ -451,7 +451,7 @@ func TestFoldPass_Run(t *testing.T) {
 			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, tc.name)
-			require.Equal(t, !tc.swapped, preserved, tc.name)
+			require.Equal(t, !tc.swapped, preserved == pass.All, tc.name)
 			require.NoError(t, ssa.Verify(pass.NewManager(), fn), tc.name)
 			branch := fn.Block(0).Terminator
 			if tc.swapped {
@@ -478,7 +478,7 @@ func TestFoldPass_Run(t *testing.T) {
 		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Contains(t, ssa.Format(fn), "int.cmp eq v3, v4")
 	})
 
@@ -497,7 +497,7 @@ func TestFoldPass_Run(t *testing.T) {
 		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Contains(t, ssa.Format(fn), "int.cmp eq v3, v4")
 	})
 
@@ -529,10 +529,10 @@ func TestFoldPass_Run(t *testing.T) {
 			require.NoError(t, err, c.name)
 			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.name)
 			if c.want == "" {
-				require.True(t, preserved, c.name)
+				require.Equal(t, pass.All, preserved, c.name)
 				require.Equal(t, before, ssa.Format(fn), c.name)
 			} else {
-				require.False(t, preserved, c.name)
+				require.NotEqual(t, pass.All, preserved, c.name)
 				require.Contains(t, ssa.Format(fn), c.want, c.name)
 			}
 
@@ -546,7 +546,7 @@ func TestFoldPass_Run(t *testing.T) {
 			before = ssa.Format(fn)
 			preserved, err = transform.NewFoldPass().Run(pass.NewManager(), fn)
 			require.NoError(t, err, c.name)
-			require.True(t, preserved, c.name)
+			require.Equal(t, pass.All, preserved, c.name)
 			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.name)
 			require.Equal(t, before, ssa.Format(fn), c.name)
 		}
@@ -659,7 +659,7 @@ func TestFoldPass_Run(t *testing.T) {
 			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, c.name)
-			require.False(t, preserved, c.name)
+			require.NotEqual(t, pass.All, preserved, c.name)
 			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.name)
 			ops := fn.Block(entry).Operations
 			require.Equal(t, c.want.Word(), ops[len(ops)-1].Const, c.name)
@@ -679,7 +679,7 @@ func TestFoldPass_Run(t *testing.T) {
 		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Contains(t, ssa.Format(fn), "int.add")
 	})
 
@@ -696,14 +696,14 @@ func TestFoldPass_Run(t *testing.T) {
 		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Contains(t, ssa.Format(fn), "int.sdiv")
 	})
 
 	// selects builds entry -> op(const) over n targets that each return their own
 	// index, runs the pass, and reports the entry's terminator, the index of the
 	// target it now jumps to (-1 when it is not a jump), and whether the pass preserved.
-	selects := func(t *testing.T, typ ssa.Type, w uint64, op ssa.Term, n int) (ssa.Terminator, int, bool) {
+	selects := func(t *testing.T, typ ssa.Type, w uint64, op ssa.Term, n int) (ssa.Terminator, int, pass.Preserved) {
 		b := ssa.New("f")
 		entry := b.Block()
 		cond := b.Value(typ)
@@ -733,7 +733,7 @@ func TestFoldPass_Run(t *testing.T) {
 
 	t.Run("folds a branch on a true i1 to its taken edge", func(t *testing.T) {
 		term, taken, preserved := selects(t, ssa.TypeI1, 1, ssa.TermBrIf, 2)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.Equal(t, ssa.TermJump, term.Term)
 		require.Empty(t, term.Args)
 		require.Equal(t, 0, taken)
@@ -741,7 +741,7 @@ func TestFoldPass_Run(t *testing.T) {
 
 	t.Run("folds a branch on a false i1 to its fall-through edge", func(t *testing.T) {
 		term, taken, preserved := selects(t, ssa.TypeI1, 0, ssa.TermBrIf, 2)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.Equal(t, ssa.TermJump, term.Term)
 		require.Equal(t, 1, taken)
 	})
@@ -760,7 +760,7 @@ func TestFoldPass_Run(t *testing.T) {
 
 	t.Run("folds a table on an in-range index to that edge", func(t *testing.T) {
 		term, taken, preserved := selects(t, ssa.TypeI32, 1, ssa.TermBrTable, 3)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.Equal(t, ssa.TermJump, term.Term)
 		require.Empty(t, term.Args)
 		require.Equal(t, 1, taken)
@@ -791,7 +791,7 @@ func TestFoldPass_Run(t *testing.T) {
 		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		term := fn.Block(0).Terminator
 		require.Equal(t, ssa.TermJump, term.Term)
@@ -812,7 +812,7 @@ func TestFoldPass_Run(t *testing.T) {
 		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, ssa.TermBrIf, fn.Block(0).Terminator.Term)
 	})
 
@@ -935,7 +935,7 @@ func TestFoldPass_Run(t *testing.T) {
 			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err)
-			require.False(t, preserved)
+			require.NotEqual(t, pass.All, preserved)
 			require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 			require.NotContains(t, ssa.Format(fn), "int.add")
 			require.Contains(t, ssa.Format(fn), "const 3")
@@ -969,7 +969,7 @@ func TestFoldPass_Run(t *testing.T) {
 			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, scalar.String())
-			require.False(t, preserved, scalar.String())
+			require.NotEqual(t, pass.All, preserved, scalar.String())
 			require.NoError(t, ssa.Verify(pass.NewManager(), fn), scalar.String())
 			out := ssa.Format(fn)
 			require.NotContains(t, out, "ref.test", scalar.String())
@@ -1022,7 +1022,7 @@ func TestFoldPass_Run(t *testing.T) {
 			preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 			require.NoError(t, err, scalar.String())
-			require.True(t, preserved, scalar.String())
+			require.Equal(t, pass.All, preserved, scalar.String())
 			require.Equal(t, before, ssa.Format(fn), scalar.String())
 		}
 	})
@@ -1151,7 +1151,7 @@ func TestFoldPass_Run(t *testing.T) {
 		preserved, err := transform.NewFoldPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, ssa.Format(fn))
 	})
 }

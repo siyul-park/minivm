@@ -33,7 +33,7 @@ func TestCSEPass_Run(t *testing.T) {
 		preserved, err := transform.NewCSEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		out := ssa.Format(fn)
 		require.Equal(t, 1, strings.Count(out, "int.add"))
@@ -93,7 +93,7 @@ func TestCSEPass_Run(t *testing.T) {
 		preserved, err := transform.NewCSEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		out := ssa.Format(fn)
 		require.Equal(t, 1, strings.Count(out, "int.add"))
@@ -120,7 +120,7 @@ func TestCSEPass_Run(t *testing.T) {
 		preserved, err := transform.NewCSEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 2, strings.Count(ssa.Format(fn), "int.add"))
 	})
@@ -139,7 +139,7 @@ func TestCSEPass_Run(t *testing.T) {
 		preserved, err := transform.NewCSEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "const 7"))
 	})
@@ -158,7 +158,7 @@ func TestCSEPass_Run(t *testing.T) {
 		preserved, err := transform.NewCSEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 3, strings.Count(ssa.Format(fn), "const 0"))
 	})
@@ -180,7 +180,7 @@ func TestCSEPass_Run(t *testing.T) {
 		preserved, err := transform.NewCSEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "int.add"))
 		require.Contains(t, ssa.Format(fn), "stack=[v4]")

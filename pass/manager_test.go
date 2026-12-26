@@ -46,16 +46,28 @@ func TestAnalysis_Get(t *testing.T) {
 }
 
 func TestManager_Invalidate(t *testing.T) {
-	calls := 0
-	double := &pass.Analysis[int, int]{Run: func(_ *pass.Manager, n int) int { calls++; return 2 * n }}
-	m := pass.NewManager()
-	double.Get(m, 1)
+	for _, tt := range []struct {
+		name      string
+		preserved pass.Preserved
+		calls     [2]int
+	}{
+		{name: "none", preserved: pass.None, calls: [2]int{2, 2}},
+		{name: "cfg", preserved: pass.CFG, calls: [2]int{1, 2}},
+		{name: "all", preserved: pass.All, calls: [2]int{1, 1}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls [2]int
+			shape := &pass.Analysis[int, int]{CFG: true, Run: func(*pass.Manager, int) int { calls[0]++; return 0 }}
+			content := &pass.Analysis[int, int]{Run: func(*pass.Manager, int) int { calls[1]++; return 0 }}
+			m := pass.NewManager()
+			shape.Get(m, 1)
+			content.Get(m, 1)
 
-	m.Invalidate(true)
-	double.Get(m, 1)
-	require.Equal(t, 1, calls)
+			m.Invalidate(tt.preserved)
 
-	m.Invalidate(false)
-	double.Get(m, 1)
-	require.Equal(t, 2, calls)
+			shape.Get(m, 1)
+			content.Get(m, 1)
+			require.Equal(t, tt.calls, calls)
+		})
+	}
 }

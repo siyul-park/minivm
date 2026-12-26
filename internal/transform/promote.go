@@ -84,7 +84,7 @@ func NewSpeculativePromotePass(profiles Profiles) *PromotePass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *PromotePass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
+func (p *PromotePass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	chain := &chains{
 		boxes:    map[ssa.Value]ssa.Value{},
 		uses:     map[ssa.Value]int{},
@@ -130,10 +130,9 @@ func (p *PromotePass) Run(m *pass.Manager, function *ssa.Function) (bool, error)
 	}
 	slots := promotable(m, function, chain, p.profiles, p.speculative)
 	if len(slots) == 0 {
-		return true, nil
+		return pass.All, nil
 	}
-	*function = *promote(m, function, chain, slots)
-	return false, nil
+	return replace(function, promote(m, function, chain, slots)), nil
 }
 
 func promotable(m *pass.Manager, function *ssa.Function, chain *chains, profiles Profiles, speculative bool) map[int]slot {

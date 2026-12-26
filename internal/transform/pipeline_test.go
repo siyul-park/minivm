@@ -17,18 +17,17 @@ import (
 )
 
 // checked runs a pass over a manager that holds every analysis, and requires
-// that what the pass reports preserved is what a new manager computes.
+// that what is left after it is what a new manager computes.
 type checked struct {
 	pass.Pass[*ssa.Function]
 	t testing.TB
 }
 
-func (c checked) Run(m *pass.Manager, f *ssa.Function) (bool, error) {
+func (c checked) Run(m *pass.Manager, f *ssa.Function) (pass.Preserved, error) {
 	results(m, f)
 	preserved, err := c.Pass.Run(m, f)
-	if preserved {
-		require.Equal(c.t, results(pass.NewManager(), f), results(m, f), fmt.Sprintf("%T", c.Pass))
-	}
+	m.Invalidate(preserved)
+	require.Equal(c.t, results(pass.NewManager(), f), results(m, f), fmt.Sprintf("%T", c.Pass))
 	return preserved, err
 }
 
@@ -82,10 +81,9 @@ func TestO2(t *testing.T) {
 
 		pipeline := pass.NewPipeline[*ssa.Function]()
 		pipeline.Add(transform.O2()...)
-		out, err := pipeline.Run(pass.NewManager(), fn)
+		_, err := pipeline.Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.Same(t, fn, out)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		got := ssa.Format(fn)
@@ -150,10 +148,9 @@ func TestO3(t *testing.T) {
 
 		pipeline := pass.NewPipeline[*ssa.Function]()
 		pipeline.Add(transform.O3()...)
-		out, err := pipeline.Run(pass.NewManager(), fn)
+		_, err := pipeline.Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.Same(t, fn, out)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		got := ssa.Format(fn)

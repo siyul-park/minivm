@@ -42,7 +42,7 @@ func NewSplitPass() *SplitPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *SplitPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
+func (p *SplitPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	nest, read := newNest(m, function), readers(function)
 	blocks := ssa.Order.Get(m, function)
 	heads, hits, taken := map[int]conjunction{}, map[int]conjunction{}, map[int]bool{}
@@ -54,7 +54,7 @@ func (p *SplitPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
 		heads[b], hits[c.hit.Block], taken[b], taken[c.hit.Block] = c, c, true, true
 	}
 	if len(heads) == 0 {
-		return true, nil
+		return pass.All, nil
 	}
 
 	r := newRebuilder(function)
@@ -72,8 +72,7 @@ func (p *SplitPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
 			r.builder.Term(id, r.terminator(block.Terminator))
 		}
 	}
-	*function = *r.builder.Build()
-	return false, nil
+	return replace(function, r.builder.Build()), nil
 }
 
 // rewrite writes the head block as r's block id: its operations but the tests

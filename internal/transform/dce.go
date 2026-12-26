@@ -17,7 +17,7 @@ func NewDCEPass() *DCEPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *DCEPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
+func (p *DCEPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	blocks := ssa.Order.Get(m, function)
 	live, params := marked(m, function, blocks)
 
@@ -44,10 +44,9 @@ func (p *DCEPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
 	}
 
 	if !changed {
-		return true, nil
+		return pass.All, nil
 	}
-	*function = *r.builder.Build()
-	return false, nil
+	return replace(function, r.builder.Build()), nil
 }
 
 // marked returns the live operations and the live block params. An entry

@@ -18,13 +18,13 @@ func NewSimplifyPass() *SimplifyPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *SimplifyPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
+func (p *SimplifyPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	blocks := ssa.Order.Get(m, function)
 	incoming := ssa.Incoming.Get(m, function)
 	same := trivial(function, blocks, incoming)
 	next := merges(function, blocks, same, incoming)
 	if len(same) == 0 && len(next) == 0 && len(blocks) == function.Len() {
-		return true, nil
+		return pass.All, nil
 	}
 
 	joined := map[int]bool{}
@@ -62,8 +62,7 @@ func (p *SimplifyPass) Run(m *pass.Manager, function *ssa.Function) (bool, error
 			break
 		}
 	}
-	*function = *r.builder.Build()
-	return false, nil
+	return replace(function, r.builder.Build()), nil
 }
 
 // trivial maps each non-entry block param whose incoming edges, from the given

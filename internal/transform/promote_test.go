@@ -357,7 +357,7 @@ func TestPromotePass_Run(t *testing.T) {
 
 		preserved, err := transform.NewPromotePass().Run(pass.NewManager(), fn)
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		require.Zero(t, countOperations(fn, ssa.OpLoad))
@@ -498,7 +498,7 @@ blk3: () <-- (blk1)
 
 		preserved, err := transform.NewPromotePass().Run(pass.NewManager(), fn)
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, ssa.Format(fn))
 	})
 
@@ -517,7 +517,7 @@ blk3: () <-- (blk1)
 
 		preserved, err := transform.NewPromotePass().Run(pass.NewManager(), fn)
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, ssa.Format(fn))
 	})
 
@@ -536,7 +536,7 @@ blk3: () <-- (blk1)
 
 		preserved, err := transform.NewPromotePass().Run(pass.NewManager(), fn)
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, ssa.Format(fn))
 	})
 
@@ -555,7 +555,7 @@ blk3: () <-- (blk1)
 
 		preserved, err := transform.NewPromotePass().Run(pass.NewManager(), fn)
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, ssa.Format(fn))
 	})
 
@@ -574,7 +574,7 @@ blk3: () <-- (blk1)
 
 		preserved, err := transform.NewPromotePass().Run(pass.NewManager(), fn)
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, ssa.Format(fn))
 	})
 
@@ -596,7 +596,7 @@ blk3: () <-- (blk1)
 
 		preserved, err := transform.NewPromotePass().Run(pass.NewManager(), fn)
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, ssa.Format(fn))
 	})
 
@@ -607,7 +607,7 @@ blk3: () <-- (blk1)
 
 			preserved, err := transform.NewSpeculativePromotePass(transform.Profiles{nil, {}}).Run(pass.NewManager(), fn)
 			require.NoError(t, err, kind.String())
-			require.False(t, preserved, kind.String())
+			require.NotEqual(t, pass.All, preserved, kind.String())
 			_, err = transform.NewFoldPass().Run(pass.NewManager(), fn)
 			require.NoError(t, err, kind.String())
 			require.NoError(t, ssa.Verify(pass.NewManager(), fn), kind.String())

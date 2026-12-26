@@ -37,7 +37,7 @@ func TestForwardPass_Run(t *testing.T) {
 		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, "func f\nblk0: ()\n\tv1:i32 = load local[0]\n\treturn v1, v1\n", ssa.Format(fn))
 	})
@@ -56,7 +56,7 @@ func TestForwardPass_Run(t *testing.T) {
 		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "load local[0]"))
 	})
@@ -76,7 +76,7 @@ func TestForwardPass_Run(t *testing.T) {
 		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "load local[0]"))
 	})
@@ -96,7 +96,7 @@ func TestForwardPass_Run(t *testing.T) {
 		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "load local[0]"))
 	})
@@ -121,7 +121,7 @@ func TestForwardPass_Run(t *testing.T) {
 		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		out := ssa.Format(fn)
 		require.Equal(t, 2, strings.Count(out, "load global[0]"))
@@ -150,7 +150,7 @@ func TestForwardPass_Run(t *testing.T) {
 		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, 2, strings.Count(ssa.Format(fn), "load local[0]"))
 	})
 
@@ -177,7 +177,7 @@ func TestForwardPass_Run(t *testing.T) {
 		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 0, strings.Count(ssa.Format(fn), "load global[0]"))
 		require.Contains(t, ssa.Format(fn), "return v"+fmt.Sprint(int(v)))
@@ -196,7 +196,7 @@ func TestForwardPass_Run(t *testing.T) {
 		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 0, strings.Count(ssa.Format(fn), "load local[0]"))
 	})
@@ -214,7 +214,7 @@ func TestForwardPass_Run(t *testing.T) {
 		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "load local[0]"))
 	})
 
@@ -231,7 +231,7 @@ func TestForwardPass_Run(t *testing.T) {
 		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "load global[0]"))
 	})
 
@@ -248,7 +248,7 @@ func TestForwardPass_Run(t *testing.T) {
 		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "load local[0]"))
 	})
 
@@ -268,7 +268,7 @@ func TestForwardPass_Run(t *testing.T) {
 		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "load global[0]"))
 	})
 
@@ -286,7 +286,7 @@ func TestForwardPass_Run(t *testing.T) {
 		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 0, strings.Count(ssa.Format(fn), "load local[0]"))
 	})
@@ -308,7 +308,7 @@ func TestForwardPass_Run(t *testing.T) {
 		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "load local[0]"))
 	})
 }

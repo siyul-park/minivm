@@ -533,7 +533,12 @@ func (p *policy) observer(h *header, enter func(*Interpreter, *header) bool) fun
 				p.drain(i)
 				u := p.request(h.address, h.fn, jit.Optimized)
 				u.IP, u.OSR = h.ip, true
-				h.submitted = p.shared.queue.Submit(u)
+				var compiled bool
+				h.submitted, compiled = p.shared.queue.Submit(u)
+				if compiled {
+					p.drain(i)
+					h.code = p.shared.cache.CodeAt(h.address, h.ip)
+				}
 			}
 		case due:
 			p.drain(i)

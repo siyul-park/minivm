@@ -15,21 +15,16 @@ func TestCFG(t *testing.T) {
 		m := pass.NewManager()
 		fn := types.NewFunctionBuilder(nil).Append(instr.MustNew(instr.RETURN)).MustBuild()
 
-		got, err := analysis.CFG(m, fn)
-		require.NoError(t, err)
-		require.Equal(t, &analysis.Graph{Blocks: []analysis.Block{{End: 1}}, Exit: -1}, got)
-
-		again, err := analysis.CFG(m, fn)
-		require.NoError(t, err)
-		require.Same(t, got, again)
+		got := analysis.CFG.Get(m, fn)
+		require.NoError(t, got.Err)
+		require.Equal(t, &analysis.Graph{Blocks: []analysis.Block{{End: 1}}, Exit: -1}, got.Graph)
+		require.Same(t, got.Graph, analysis.CFG.Get(m, fn).Graph)
 	})
 
 	t.Run("reports an invalid jump", func(t *testing.T) {
 		fn := types.NewFunctionBuilder(nil).Append(instr.MustNew(instr.BR, 10)).MustBuild()
 
-		_, err := analysis.CFG(pass.NewManager(), fn)
-
 		var jump *analysis.JumpError
-		require.ErrorAs(t, err, &jump)
+		require.ErrorAs(t, analysis.CFG.Get(pass.NewManager(), fn).Err, &jump)
 	})
 }

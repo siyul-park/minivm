@@ -32,7 +32,7 @@ func NewBoxPass(kinds []types.Kind) *BoxPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *BoxPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
+func (p *BoxPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	changed := false
 	r := newRebuilder(function)
 	states := map[ssa.Value]ssa.Operation{}
@@ -51,17 +51,16 @@ func (p *BoxPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
 		if term.Term == ssa.TermReturn || term.Term == ssa.TermComplete {
 			boxed, err := p.box(r, id, function, states, &term)
 			if err != nil {
-				return false, err
+				return pass.None, err
 			}
 			changed = changed || boxed
 		}
 		r.builder.Term(id, term)
 	}
 	if !changed {
-		return true, nil
+		return pass.All, nil
 	}
-	*function = *r.builder.Build()
-	return false, nil
+	return replace(function, r.builder.Build()), nil
 }
 
 // box replaces each i64 argument of term the terminator boxes by an owned box

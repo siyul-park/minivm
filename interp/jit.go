@@ -1399,11 +1399,12 @@ func (e *engine) finish(i *Interpreter, h *header, c *jit.Code) {
 }
 
 // newShared builds a fresh, unshared JIT runtime for i's program: a Cache
-// sized to i's code, a single-worker compile Queue, and i's constant module.
+// sized to i's code, a single-worker compile Queue of i's limit, and i's
+// constant module.
 func newShared(i *Interpreter) *shared {
 	r := &shared{
 		cache:  jit.NewCache(len(i.code)),
-		queue:  compile.NewQueue(func() compile.Machine { m, _ := host.New(); return m }, 1),
+		queue:  compile.NewQueue(func() compile.Machine { m, _ := host.New(); return m }, 1, i.queue),
 		module: newModule(i),
 		layout: newLayout(),
 		calls:  make([]atomic.Int64, len(i.code)),

@@ -39,10 +39,10 @@ func NewBCEPass(profiles Profiles) *BCEPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *BCEPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
+func (p *BCEPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	bounded, guards := newNest(m, function).bounds(p.profiles)
 	if len(bounded) == 0 {
-		return true, nil
+		return pass.All, nil
 	}
 
 	r := newRebuilder(function)
@@ -68,8 +68,7 @@ func (p *BCEPass) Run(m *pass.Manager, function *ssa.Function) (bool, error) {
 		}
 		r.builder.Term(id, r.terminator(function.Block(b).Terminator))
 	}
-	*function = *r.builder.Build()
-	return false, nil
+	return replace(function, r.builder.Build()), nil
 }
 
 // bounds reports the array ops whose index becomes an OpArrayBound and, per
@@ -84,8 +83,8 @@ func (n *nest) bounds(profiles Profiles) (map[site]bool, map[int][]ssa.Operation
 			continue
 		}
 		guarded := map[ssa.Value]bool{}
-		for b := range body {
-			if !n.dominance.Dominates(loop.stay, b) {
+		for b := range n.function.Len() {
+			if !body[b] || !n.dominance.Dominates(loop.stay, b) {
 				continue
 			}
 			for i, operation := range n.function.Block(b).Operations {
