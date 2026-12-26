@@ -1034,8 +1034,7 @@ func pingPongProgram(n, slow int, dynamic bool) *program.Program {
 // pong (constants 0 and 1) sum n down to 0 by tail calling each other with an
 // array parameter; at n == slow pong reads an element of it, a container
 // guard native code compiles in pong alone and that the null array refutes.
-func memberGuardProgram(t *testing.T, n, slow int) *program.Program {
-	t.Helper()
+func memberGuardProgram(n, slow int) *program.Program {
 	array := types.NewArrayType(types.TypeI32())
 	member := func(other uint64, slow int) *types.Function {
 		b := instr.NewBuilder()
@@ -1049,7 +1048,7 @@ func memberGuardProgram(t *testing.T, n, slow int) *program.Program {
 		b.Bind(base).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 		b.Bind(rare).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.LOCAL_SET, 1).Br(next)
 		code, err := b.Assemble()
-		require.NoError(t, err)
+		must(err)
 		return &types.Function{
 			Typ:  &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32(), array}, Returns: []types.Type{types.TypeI32()}},
 			Code: instr.Marshal(code),
@@ -1058,7 +1057,7 @@ func memberGuardProgram(t *testing.T, n, slow int) *program.Program {
 	b := instr.NewBuilder()
 	b.Emit(instr.I32_CONST, uint64(uint32(n))).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return program.New(instr.Unmarshal(instr.Marshal(code)), program.WithLocals(array), program.WithConstants(member(1, -1), member(0, slow)))
 }
 
