@@ -852,3 +852,12 @@ func kindName(kind instr.Kind) (string, bool) {
 		return "", false
 	}
 }
+
+// must is the name kindName or fieldKindName gives a kind a caller knows to
+// have one.
+func must(name string, ok bool) string {
+	if !ok {
+		panic("unsupported kind")
+	}
+	return name
+}

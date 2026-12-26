@@ -520,8 +520,7 @@ func arrayKindCases(body func(typedElem) jen.Code, generic jen.Code) jen.Code {
 
 // kindConst is the types.Kind constant name of e.
 func (e typedElem) kindConst() string {
-	name, _ := fieldKindName(e.kind)
-	return "Kind" + name
+	return "Kind" + must(fieldKindName(e.kind))
 }
 
 // bounds traps unless [offset, offset+size) lies within slice.

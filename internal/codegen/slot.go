@@ -31,6 +31,13 @@ type slot struct {
 	target func() *jen.Statement
 }
 
+// slotSpace names what the threader holds for one of the three slot spaces:
+// field the declared kind of each slot, types its declared type, and method the
+// bounds-checking decoder of a slot operand.
+type slotSpace struct {
+	field, method, types string
+}
+
 var (
 	localSlot = slot{
 		kinds: "locals",
@@ -79,8 +86,8 @@ func slotRead(state *state, current step) (value, error) {
 	if state.standalone {
 		if current.op == instr.CONST_GET {
 			result.handler = constStandalone(current, result)
-		} else if field, _, ok := slotInfo(current.op); ok {
-			result.handler = slotStandalone(current, result, field)
+		} else if info, ok := slotInfo(current.op); ok {
+			result.handler = slotStandalone(current, result, info.field)
 		} else {
 			result.handler = standalone(current.op, result.compile, result.push)
 		}
@@ -99,7 +106,7 @@ func load(current step, slot, offset int, standalone bool) (value, error) {
 
 	result.room = true
 
-	_, _, ok := slotInfo(current.op)
+	_, ok := slotInfo(current.op)
 	l.decode(&result, current.op)
 	if standalone && (ok || current.op == instr.CONST_GET) {
 		result.compile = append(result.compile, jen.Id("c").Dot("ip").Op("+=").Lit(l.width))
@@ -155,12 +162,12 @@ func (l loader) decode(result *value, op instr.Opcode) {
 }
 
 func (l loader) read(result *value, current step) error {
-	field, _, ok := slotInfo(current.op)
+	info, ok := slotInfo(current.op)
 	if !ok {
 		return fmt.Errorf("unsupported slot opcode %s", instr.TypeOf(current.op).Mnemonic)
 	}
 	if current.op == instr.LOCAL_GET || !l.standalone {
-		guard, err := l.slotBounds(current, field)
+		guard, err := l.slotBounds(current, info.field)
 		if err != nil {
 			return err
 		}
@@ -232,14 +239,14 @@ func (l loader) slotGuard(current step) ([]jen.Code, error) {
 	if !ok {
 		return nil, fmt.Errorf("unsupported source kind %s", current.kind)
 	}
-	_, method, ok := slotInfo(current.op)
+	info, ok := slotInfo(current.op)
 	if !ok {
 		return nil, fmt.Errorf("unsupported slot opcode %s", instr.TypeOf(current.op).Mnemonic)
 	}
 	expected := jen.Qual(typesPkg, "Kind"+name)
 	okName := fmt.Sprintf("ok%d", l.slot)
 	return []jen.Code{
-		jen.List(jen.Id(l.index), jen.Id(okName)).Op(":=").Id("c").Dot(method).Call(jen.Add(l.pos).Op("+").Lit(1), expected),
+		jen.List(jen.Id(l.index), jen.Id(okName)).Op(":=").Id("c").Dot(info.method).Call(jen.Add(l.pos).Op("+").Lit(1), expected),
 		jen.If(jen.Op("!").Id(okName)).Block(reject()),
 	}, nil
 }
@@ -307,7 +314,7 @@ func (l loader) arrayGuard(result *value, current step) error {
 	if !ok {
 		return fmt.Errorf("unsupported array element kind %s", kind)
 	}
-	field, ok := declaredTypesField(current.op)
+	info, ok := slotInfo(current.op)
 	if !ok {
 		return fmt.Errorf("unsupported array container opcode %s", instr.TypeOf(current.op).Mnemonic)
 	}
@@ -315,7 +322,7 @@ func (l loader) arrayGuard(result *value, current step) error {
 	declared := fmt.Sprintf("d%d", l.slot)
 	okName := fmt.Sprintf("dok%d", l.slot)
 	result.compile = append(result.compile,
-		jen.List(jen.Id(declared), jen.Id(okName)).Op(":=").Id("c").Dot(field).Index(jen.Id(l.index)).Assert(jen.Op("*").Qual(typesPkg, "ArrayType")),
+		jen.List(jen.Id(declared), jen.Id(okName)).Op(":=").Id("c").Dot(info.types).Index(jen.Id(l.index)).Assert(jen.Op("*").Qual(typesPkg, "ArrayType")),
 		jen.If(jen.Op("!").Id(okName).Op("||").Id(declared).Dot("ElemKind").Op("!=").Add(expected)).Block(reject()),
 	)
 	result.typ = current.typ
@@ -325,14 +332,14 @@ func (l loader) arrayGuard(result *value, current step) error {
 // structGuard records a concrete declared StructType so fusion can specialize
 // field kinds. A miss leaves runtime type checks to STRUCT_GET.
 func (l loader) structGuard(result *value, current step) error {
-	field, ok := declaredTypesField(current.op)
+	info, ok := slotInfo(current.op)
 	if !ok {
 		return fmt.Errorf("unsupported struct container opcode %s", instr.TypeOf(current.op).Mnemonic)
 	}
 	declared := fmt.Sprintf("d%d", l.slot)
 	okName := fmt.Sprintf("dok%d", l.slot)
 	result.compile = append(result.compile,
-		jen.List(jen.Id(declared), jen.Id(okName)).Op(":=").Id("c").Dot(field).Index(jen.Id(l.index)).Assert(jen.Op("*").Qual(typesPkg, "StructType")),
+		jen.List(jen.Id(declared), jen.Id(okName)).Op(":=").Id("c").Dot(info.types).Index(jen.Id(l.index)).Assert(jen.Op("*").Qual(typesPkg, "StructType")),
 		jen.If(jen.Op("!").Id(okName)).Block(reject()),
 	)
 	result.declared = jen.Id(declared)
@@ -392,23 +399,6 @@ func (l loader) finish(result value, current step, ok bool) (value, error) {
 		jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(l.width),
 	)
 	return result, nil
-}
-
-// declaredTypesField names the threader field holding op's declared
-// types.Type per slot, indexed the same way slotInfo's Kind-only field is:
-// LOCAL_GET by localTypes, GLOBAL_GET by globalTypes, UPVAL_GET by
-// captureTypes.
-func declaredTypesField(op instr.Opcode) (string, bool) {
-	switch op {
-	case instr.LOCAL_GET:
-		return "localTypes", true
-	case instr.GLOBAL_GET:
-		return "globalTypes", true
-	case instr.UPVAL_GET:
-		return "captureTypes", true
-	default:
-		return "", false
-	}
 }
 
 func immediate(kind instr.Kind, at jen.Code) jen.Code {
@@ -520,7 +510,7 @@ func localStore(state *state, current step) (value, error) {
 	compile := []jen.Code{
 		jen.List(jen.Id("dst"), jen.Id("dstOK")).Op(":=").Id("c").Dot("local").Call(
 			adjust(jen.Id("start"), state.offset+1),
-			jen.Qual(typesPkg, "Kind"+mustKindName(result)),
+			jen.Qual(typesPkg, "Kind"+must(kindName(result))),
 		),
 		jen.If(jen.Op("!").Id("dstOK")).Block(reject()),
 	}
@@ -594,27 +584,19 @@ func scalarSwitch(kinds, idx string, body jen.Code) jen.Code {
 // GLOBAL_GET, UPVAL_GET) that array.get/struct.get container fusion can
 // prove a declared element or field type from.
 func isContainerSource(op instr.Opcode) bool {
-	_, _, ok := slotInfo(op)
+	_, ok := slotInfo(op)
 	return ok
 }
 
-func slotInfo(op instr.Opcode) (field, method string, ok bool) {
+func slotInfo(op instr.Opcode) (slotSpace, bool) {
 	switch op {
 	case instr.LOCAL_GET:
-		return "locals", "local", true
+		return slotSpace{field: "locals", method: "local", types: "localTypes"}, true
 	case instr.GLOBAL_GET:
-		return "globals", "global", true
+		return slotSpace{field: "globals", method: "global", types: "globalTypes"}, true
 	case instr.UPVAL_GET:
-		return "captures", "upval", true
+		return slotSpace{field: "captures", method: "upval", types: "captureTypes"}, true
 	default:
-		return "", "", false
+		return slotSpace{}, false
 	}
-}
-
-func mustKindName(kind instr.Kind) string {
-	name, ok := kindName(kind)
-	if !ok {
-		panic(fmt.Sprintf("unsupported kind %s", kind))
-	}
-	return name
 }

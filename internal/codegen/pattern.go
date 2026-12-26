@@ -204,12 +204,12 @@ func scalars() []pattern {
 	arrayContainers := append([]pattern{}, arrayConstants...)
 	for _, source := range slotSources {
 		arrayContainers = append(arrayContainers,
-			typedContainer[types.TypedArray[bool]](source),
-			typedContainer[types.TypedArray[int8]](source),
-			typedContainer[types.TypedArray[int32]](source),
-			typedContainer[types.TypedArray[int64]](source),
-			typedContainer[types.TypedArray[float32]](source),
-			typedContainer[types.TypedArray[float64]](source),
+			typedSlot[types.TypedArray[bool]](source),
+			typedSlot[types.TypedArray[int8]](source),
+			typedSlot[types.TypedArray[int32]](source),
+			typedSlot[types.TypedArray[int64]](source),
+			typedSlot[types.TypedArray[float32]](source),
+			typedSlot[types.TypedArray[float64]](source),
 		)
 	}
 	indexed := make([]pattern, 0, len(producers[types.I32](instr.I32_CONST)))
@@ -238,7 +238,7 @@ func scalars() []pattern {
 	structContainers := make([]pattern, 0, len(slotSources))
 	for _, source := range slotSources {
 
-		structContainers = append(structContainers, typedContainer[types.Struct](source))
+		structContainers = append(structContainers, typedSlot[types.Struct](source))
 	}
 	patterns = append(patterns, cross(structContainers, structFields...)...)
 	return append(patterns,
@@ -332,16 +332,10 @@ func constant[T types.Value]() pattern {
 	return pattern{{op: instr.CONST_GET, typ: reflect.TypeFor[T]()}}
 }
 
-// typedContainer matches source (LOCAL_GET, GLOBAL_GET, or UPVAL_GET) whose
-// declared slot type is the concrete array type T, letting a fused consumer
-// prove the container's element kind at threading time instead of
-// re-deriving it from the runtime heap value.
-func typedContainer[T any](source instr.Opcode) pattern {
-	return pattern{{op: source, typ: reflect.TypeFor[T]()}}
-}
-
-// typedSlot matches source (LOCAL_GET, GLOBAL_GET, or UPVAL_GET) whose declared slot kind is the
-// kind of T, a scalar value type or types.Ref, so a fused consumer needs no run-time kind test.
+// typedSlot matches source (LOCAL_GET, GLOBAL_GET, or UPVAL_GET) whose declared slot type is T, so
+// that a fused consumer proves it while threading: a scalar value type or types.Ref, which spares the
+// run-time kind test, or a container type, which spares reading the element or field kind of the
+// heap value.
 func typedSlot[T any](source instr.Opcode) pattern {
 	return pattern{{op: source, typ: reflect.TypeFor[T]()}}
 }
