@@ -61,8 +61,7 @@ func structGet(state *state, current step) (value, error) {
 		).Block(structBody...))
 		body = append(body, tail(jen.Id("i").Dot("structGet").Call(container.raw, jen.Id("at")))...)
 		cases = append(cases, jen.Case(jen.Qual(typesPkg, "Kind"+name)).Block(
-			jen.Id("c").Dot("ip").Op("+=").Lit(width(container.head)),
-			jen.Return(closure(body...)),
+			fused(container.head, nil, body...)...,
 		))
 	}
 	cases = append(cases, jen.Default().Block(reject()))

@@ -145,11 +145,7 @@ func numeric(consumer instr.Opcode, inputs []value, state *state, conditional bo
 		}
 	}
 
-	compile = append(compile,
-		jen.Id("c").Dot("ip").Op("+=").Lit(width(first)),
-		jen.Return(closure(body...)),
-	)
-	return compile, nil
+	return fused(first, compile, body...), nil
 }
 
 // stores reports whether the sink writes a local slot rather than ending a handler.
@@ -177,11 +173,7 @@ func trapping(consumer instr.Opcode, inputs []value, kind instr.Kind) ([]jen.Cod
 	if len(inputs) > 0 {
 		first = inputs[0].op
 	}
-	compile = append(compile,
-		jen.Id("c").Dot("ip").Op("+=").Lit(width(first)),
-		jen.Return(closure(body...)),
-	)
-	return compile, nil
+	return fused(first, compile, body...), nil
 }
 
 // bitwise reports whether op is an i32 logical operation, which takes its operands as boxed words.

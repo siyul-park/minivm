@@ -3,6 +3,7 @@ package codegen
 import (
 	"fmt"
 	"reflect"
+	"slices"
 
 	"github.com/dave/jennifer/jen"
 	"github.com/siyul-park/minivm/instr"
@@ -374,11 +375,7 @@ func conclude(state *state, current step, input value, compile, body []jen.Code)
 	if state.standalone {
 		return value{op: current.op, head: current.op, handler: standalone(current.op, compile, body)}
 	}
-	compile = append(compile,
-		jen.Id("c").Dot("ip").Op("+=").Lit(width(input.head)),
-		jen.Return(closure(body...)),
-	)
-	return value{op: current.op, head: input.head, compile: compile}
+	return value{op: current.op, head: input.head, compile: fused(input.head, compile, body...)}
 }
 
 func compose(pattern pattern) ([]jen.Code, int, error) {
@@ -618,12 +615,7 @@ func condition(op instr.Opcode) bool {
 }
 
 func standalone(op instr.Opcode, compile, body []jen.Code) jen.Code {
-	code := append([]jen.Code(nil), compile...)
-	code = append(code,
-		jen.Id("c").Dot("ip").Op("+=").Lit(width(op)),
-		jen.Return(closure(body...)),
-	)
-	return threaderFunc(code...)
+	return threaderFunc(fused(op, slices.Clone(compile), body...)...)
 }
 
 // handler wraps body as the one-byte opcode shape: the compile step skips the
@@ -663,6 +655,12 @@ func threaderFunc(body ...jen.Code) jen.Code {
 }
 
 // closure is the runtime handler a compile step returns.
+// fused ends compile: the threader moves past head and returns the handler
+// that runs body.
+func fused(head instr.Opcode, compile []jen.Code, body ...jen.Code) []jen.Code {
+	return append(compile, jen.Id("c").Dot("ip").Op("+=").Lit(width(head)), jen.Return(closure(body...)))
+}
+
 func closure(body ...jen.Code) jen.Code {
 	return jen.Func().Params(jen.Id("i").Op("*").Id("Interpreter")).Block(body...)
 }

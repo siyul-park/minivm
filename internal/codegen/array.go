@@ -40,7 +40,7 @@ func containerGet(state *state, current step) (value, error) {
 	if len(state.stack) == 2 && current.op == instr.ARRAY_GET && state.stack[0].object != nil {
 		container := state.stack[0]
 		index := state.stack[1]
-		read := slices.Concat(index.check, index.body, []jen.Code{
+		read := slices.Concat([]jen.Code{overflowAt(0)}, index.check, index.body, []jen.Code{
 			jen.List(jen.Id("array"), jen.Id("ok")).Op(":=").Id("i").Dot("heap").Dot("At").Call(container.object).Assert(typeName(container.typ)),
 			jen.If(jen.Op("!").Id("ok")).Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
 			jen.Id("at").Op(":=").Int().Call(index.raw),
@@ -49,7 +49,8 @@ func containerGet(state *state, current step) (value, error) {
 			push(jen.Id("result")),
 			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width),
 		})
-		return fusedGet(state, current, read), nil
+		state.stack = nil
+		return value{op: current.op, head: container.head, compile: fused(container.head, slices.Concat(container.compile, index.compile), read...)}, nil
 	}
 	if len(state.stack) == 2 && current.op == instr.ARRAY_GET && isContainerSource(state.stack[0].op) && state.stack[0].typ != nil {
 		container := state.stack[0]
@@ -57,7 +58,7 @@ func containerGet(state *state, current step) (value, error) {
 		tail := func(result jen.Code) []jen.Code {
 			return []jen.Code{push(result), jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width), jen.Return()}
 		}
-		read := slices.Concat(container.check, container.body, index.check, index.body, []jen.Code{
+		read := slices.Concat([]jen.Code{overflowAt(0)}, container.check, container.body, index.check, index.body, []jen.Code{
 			reference(container.boxed),
 			jen.Id("at").Op(":=").Int().Call(index.raw),
 			jen.If(
@@ -67,7 +68,8 @@ func containerGet(state *state, current step) (value, error) {
 				indexGuard(jen.Id("at"), jen.Lit(1), jen.Len(jen.Id("array"))),
 			}, tail(boxElem(current.kind, jen.Id("array"), jen.Id("at")))...)...),
 		}, tail(jen.Id("i").Dot("arrayGet").Call(container.raw, jen.Id("at"))))
-		return fusedGet(state, current, read), nil
+		state.stack = nil
+		return value{op: current.op, head: container.head, compile: fused(container.head, slices.Concat(container.compile, index.compile), read...)}, nil
 	}
 	if len(state.stack) == 2 && current.op == instr.STRUCT_GET && isContainerSource(state.stack[0].op) && state.stack[0].declared != nil {
 		return structGet(state, current)
@@ -80,25 +82,8 @@ func containerGet(state *state, current step) (value, error) {
 	body := append([]jen.Code(nil), index.check...)
 	body = append(body, index.body...)
 	body = append(body, containerFallback(current.op, jen.Int().Call(index.raw), state.width)...)
-	compile = append(compile,
-		jen.Id("c").Dot("ip").Op("+=").Lit(width(index.head)),
-		jen.Return(closure(body...)),
-	)
 	state.stack = nil
-	return value{op: current.op, head: index.head, compile: compile}, nil
-}
-
-// fusedGet compiles the container and the index on the stack into one handler,
-// installed at the container's head, that runs read.
-func fusedGet(state *state, current step, read []jen.Code) value {
-	container := state.stack[0]
-	index := state.stack[1]
-	compile := slices.Concat(container.compile, index.compile, []jen.Code{
-		jen.Id("c").Dot("ip").Op("+=").Lit(width(container.head)),
-		jen.Return(closure(append([]jen.Code{overflowAt(0)}, read...)...)),
-	})
-	state.stack = nil
-	return value{op: current.op, head: container.head, compile: compile}
+	return value{op: current.op, head: index.head, compile: fused(index.head, compile, body...)}, nil
 }
 
 // containerFallback emits ARRAY_GET and STRUCT_GET from a resolved index expression,
@@ -193,12 +178,8 @@ func arrayStore(state *state, current step) (value, error) {
 		return value{}, fmt.Errorf("no fusion lowering for %s", instr.TypeOf(current.op).Mnemonic)
 	}
 
-	compile = append(compile,
-		jen.Id("c").Dot("ip").Op("+=").Lit(width(container.head)),
-		jen.Return(closure(body...)),
-	)
 	state.stack = nil
-	return value{op: current.op, head: container.head, compile: compile}, nil
+	return value{op: current.op, head: container.head, compile: fused(container.head, compile, body...)}, nil
 }
 
 func arraySet() jen.Code {
