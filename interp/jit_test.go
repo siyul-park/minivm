@@ -195,9 +195,8 @@ func castReturns(typ *types.FunctionType) *types.Function {
 }
 
 // castProgramOf is castProgram for c: its target is type 6, after castScalars.
-func castProgramOf(t *testing.T, c castCase, body func(b *instr.Builder)) *program.Program {
-	t.Helper()
-	prog := castProgram(t, c.load, c.value, body)
+func castProgramOf(c castCase, body func(b *instr.Builder)) *program.Program {
+	prog := castProgram(c.load, c.value, body)
 	prog.Types = append(prog.Types, c.target)
 	return prog
 }
@@ -1447,13 +1446,9 @@ func exitsOf(profiler *prof.Profiler) map[string]float64 {
 	return out
 }
 
-// castCall compares a call of a function that adds its two any arguments as
-// i64 behind a ref.test branch and joins a guest call on every miss, for the
-// operands a and b push; constant 2 is the string "x". The callee is a guest
-// function: a host callee at a dynamic CALL is not speculated, so its miss
-// path would deopt.
-func castCall(t *testing.T, a, b func(b *instr.Builder)) {
-	t.Helper()
+// castCall calls a function that adds its two any arguments as i64 behind
+// ref.test and joins a call on the slow path, for the operands a and b push.
+func castCall(a, b func(b *instr.Builder)) *program.Program {
 	anys := &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}
 	slow := types.NewFunctionBuilder(anys)
 	slow.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
@@ -1476,20 +1471,14 @@ func castCall(t *testing.T, a, b func(b *instr.Builder)) {
 	b(main)
 	main.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
 	code, err := main.Assemble()
-	require.NoError(t, err)
-	exits := compareNative(t, program.New(code,
+	must(err)
+	return program.New(code,
 		program.WithConstants(slow.MustBuild(), sum.MustBuild(), types.String("x")),
-		program.WithTypes(castScalars...)))
-	require.Zero(t, exits["bridge"])
-	require.Zero(t, exits["deopt"])
+		program.WithTypes(castScalars...))
 }
 
-// castCheckedCall compares a call of a function that adds its two any
-// arguments as i64 behind ref.test and joins a call returning any on the slow
-// path, for the operands a and b push, and requires the sum to box exactly
-// when boxes.
-func castCheckedCall(t *testing.T, a, b func(b *instr.Builder), boxes bool) {
-	t.Helper()
+// castCheckedCall is castCall with an overflow branch that joins the slow path.
+func castCheckedCall(a, b func(b *instr.Builder)) *program.Program {
 	anys := &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}
 	slow := types.NewFunctionBuilder(anys)
 	slow.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
@@ -1506,19 +1495,15 @@ func castCheckedCall(t *testing.T, a, b func(b *instr.Builder), boxes bool) {
 	b(main)
 	main.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
 	code, err := main.Assemble()
-	require.NoError(t, err)
-	exits := compareNative(t, program.New(code,
+	must(err)
+	return program.New(code,
 		program.WithConstants(slow.MustBuild(), sum.MustBuild()),
-		program.WithTypes(castScalars...)))
-	require.Zero(t, exits["bridge"])
-	require.Zero(t, exits["deopt"])
-	require.Equal(t, boxes, exits["box"] > 0)
+		program.WithTypes(castScalars...))
 }
 
 // castCheckedSum returns a loop that adds the i64 operands a and b push, held
 // in any locals, with ref.test and ref.cast, and digests the sum.
-func castCheckedSum(t *testing.T, a, b func(b *instr.Builder)) *program.Program {
-	t.Helper()
+func castCheckedSum(a, b func(b *instr.Builder)) *program.Program {
 	main := instr.NewBuilder()
 	loop, done, slow, over := main.Label(), main.Label(), main.Label(), main.Label()
 	a(main)
@@ -1536,7 +1521,7 @@ func castCheckedSum(t *testing.T, a, b func(b *instr.Builder)) *program.Program 
 	main.Bind(slow).Emit(instr.I32_CONST, 2).Emit(instr.LOCAL_SET, 3)
 	main.Bind(done).Emit(instr.LOCAL_GET, 3)
 	code, err := main.Assemble()
-	require.NoError(t, err)
+	must(err)
 	return program.New(code,
 		program.WithLocals(types.TypeAny(), types.TypeAny(), types.TypeI32(), types.TypeI32()),
 		program.WithTypes(castScalars...))
@@ -1545,8 +1530,7 @@ func castCheckedSum(t *testing.T, a, b func(b *instr.Builder)) *program.Program 
 // castProgram returns a program that stores the operand load pushes (constant
 // 0 when nil, holding value) in local 0, then runs body castLoops times and
 // sums what it leaves as an i32 in local 2.
-func castProgram(t *testing.T, load func(b *instr.Builder), value types.Value, body func(b *instr.Builder)) *program.Program {
-	t.Helper()
+func castProgram(load func(b *instr.Builder), value types.Value, body func(b *instr.Builder)) *program.Program {
 	b := instr.NewBuilder()
 	loop, done := b.Label(), b.Label()
 	cell, isCell := value.(heapCell)
@@ -1564,7 +1548,7 @@ func castProgram(t *testing.T, load func(b *instr.Builder), value types.Value, b
 	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
 	b.Bind(done).Emit(instr.LOCAL_GET, 2)
 	code, err := b.Assemble()
-	require.NoError(t, err)
+	must(err)
 	opts := []func(*program.Program){program.WithLocals(types.TypeAny(), types.TypeI32(), types.TypeI32(), types.TypeI32()), program.WithTypes(castScalars...)}
 	if value != nil && !isCell {
 		opts = append(opts, program.WithConstants(value))
