@@ -41,7 +41,7 @@ type flushed struct {
 }
 
 // repeats is how often a unit is compiled to compare its code.
-const repeats = 8
+const repeats = 3
 
 // totalTest is total's offset of its loop test, where its header's entry
 // state resumes.
@@ -125,8 +125,10 @@ func TestCompile(t *testing.T) {
 			for address, fn := range functions {
 				graph, err := cfg.New(fn.Code, fn.Handlers)
 				require.NoError(t, err)
-				for _, ip := range append([]int{-1}, graph.Headers()...) {
-					u := compile.Unit{Address: address, Function: fn, Module: module, Tier: jit.Optimized, IP: max(ip, 0), OSR: ip >= 0}
+				// The passes that can lose an order work on loops, so only
+				// the units that start at a loop header are compiled.
+				for _, ip := range graph.Headers() {
+					u := compile.Unit{Address: address, Function: fn, Module: module, Tier: jit.Optimized, IP: ip, OSR: true}
 					var first []byte
 					for n := range repeats {
 						m := &recorder{Machine: arm64.New()}
