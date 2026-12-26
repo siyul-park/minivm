@@ -1,18 +1,19 @@
 package jit
 
-// ContinuationLayout is the interpreter's layout of a continuation, which only the
-// interpreter can take: Itab is the first word of its heap value, Fn the
-// offset of its host body, nil for a guest one, Held that of the heap
+// ContinuationLayout is the interpreter's layout of a continuation, which
+// only the interpreter can take: Itab is the first word of its heap value, Fn
+// the offset of its host body, nil for a guest one, Held that of the heap
 // reference its body depends on, Cursor that of its pointer to a built-in
 // walker's cursor, State that of its state byte, Family that of the cursor's
-// family byte, Iterator that of the cursor's types.MapIterator, Container that
-// of the heap reference of the array it walks, and Pos that of the next index
-// of an array walk. Mark is the offset of the word a native suspension
-// records its tag in, 1 + the tag's bit (Deliverable), and Frames, Stack, and Prompts those of the slice headers of its suspended
-// image, whose frames Frame lays out and whose prompts Prompt does. Fresh, Suspended, Running, and Consumed
-// are its state bytes; a walker step starts from Fresh or Suspended and
-// leaves Suspended. Map and Array are the family bytes of a map and an array
-// walk.
+// family byte, Iterator that of the cursor's types.MapIterator, Container
+// that of the heap reference of the array it walks, and Pos that of the next
+// index of an array walk. Mark is the offset of the word a native suspension
+// records its tag in, 1 + the tag's bit (Deliverable), and Frames, Stack, and
+// Prompts those of the slice headers of its suspended image, whose frames
+// Frame lays out and whose prompts Prompt does. Fresh, Suspended, Running,
+// and Consumed are its state bytes; a walker step starts from Fresh or
+// Suspended and leaves Suspended. Map and Array are the family bytes of a map
+// and an array walk.
 type ContinuationLayout struct {
 	Itab      uintptr
 	Fn        uintptr

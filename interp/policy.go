@@ -25,7 +25,7 @@ type policy struct {
 	feedback feedback
 
 	// threshold is the call count that compiles an address's Baseline, and
-	// each OSR site's back-edge count: WithThreshold's n, or floor when auto.
+	// each OSR header's back-edge count: WithThreshold's n, or floor when auto.
 	threshold int
 	// auto reports WithThreshold(0): an invalidation raises the address's thresholds
 	// (unit.backoff), and the engine stays dormant until the interpreter's heat runs out.
@@ -39,9 +39,9 @@ type policy struct {
 	// Baseline function prologue increments its own address there, including
 	// native-to-native entries.
 	entries []int64
-	// sites indexes every observed OSR site by (address, ip): drain looks a
-	// failed OSR unit's site up here to restore its threaded handler.
-	sites map[key]*header
+	// headers indexes every observed OSR header by (address, ip): drain looks
+	// a failed OSR unit's header up here to restore its threaded handler.
+	headers map[key]*header
 }
 
 // unit is what the policy knows of one address.
@@ -63,8 +63,8 @@ type unit struct {
 	failed [2]bool
 }
 
-// key identifies one OSR site by its loop header's (address, ip): how drain
-// looks a site up to restore it once its unit's compile permanently fails.
+// key identifies one OSR header by its (address, ip): how drain looks it up
+// to restore it once its unit's compile permanently fails.
 type key struct {
 	address, ip int
 }
@@ -78,43 +78,43 @@ type header struct {
 	// module reports whether fn completes through TermComplete instead of
 	// returning through TermReturn.
 	module bool
-	// inner is s's own threaded handler, restored in place of the observer
-	// once s is known to never resolve.
+	// inner is h's own threaded handler, restored in place of the observer
+	// once h is known to never resolve.
 	inner func(*Interpreter)
-	// entry reports that s observes module code's ip 0, once per Run.
+	// entry reports that h observes module code's ip 0, once per Run.
 	entry bool
-	// headers lists addr's own loop headers, set only on an entry site:
-	// empty for loop-free module code, which has no safepoint, so entry
-	// declines a cancelled Run instead; non-empty for module code with
-	// loops, which reaches one at each header, so entry need not. Submit
-	// also reads it, waiting for every one of addr's header sites to
-	// resolve before competing with them for addr's one queue slot.
-	headers []int
-	// threshold is s's submit count; cadence is how often past it s retries
+	// loops lists addr's own loop headers, set only on an entry header: empty
+	// for loop-free module code, which has no safepoint, so entry declines a
+	// cancelled Run instead; non-empty for module code with loops, which
+	// reaches one at each of them, so entry need not. Submit also reads it,
+	// waiting for every one of them to resolve before competing with them for
+	// addr's one queue slot.
+	loops []int
+	// threshold is h's submit count; cadence is how often past it h retries
 	// submission, looks up published code, and drains on a cached entry.
 	threshold, cadence int64
 
 	count int64
-	// total is s's pool-wide entry counter while unsubmitted. It is looked
+	// total is h's pool-wide entry counter while unsubmitted. It is looked
 	// up on first observation: observe runs before Pool.share replaces the
 	// native's shared runtime.
 	total     *atomic.Int64
 	submitted bool
 	// code is the published code once a cache lookup has found it; nil
-	// until then, and again once the site fails.
+	// until then, and again once the header fails.
 	code *jit.Code
-	// refutes counts s's refuted speculations and re-arms: never reset, so
-	// they bound s's recompiles.
+	// refutes counts h's refuted speculations and re-arms: never reset, so
+	// they bound h's recompiles.
 	refutes int
-	// ledger weighs s's native work against its exits' cost, independently
+	// ledger weighs h's native work against its exits' cost, independently
 	// of native CALL entries at the same address.
 	ledger jit.Ledger
 }
 
-// interval is how many back edges pass — once a header site has crossed
+// interval is how many back edges pass — once a loop header has crossed
 // the submit threshold — between its cache lookups (and, while unsubmitted,
 // its Queue.Submit retries): rare enough that the lock CodeAt and Submit
-// take never runs on the per-iteration path. An entry site observes Runs
+// take never runs on the per-iteration path. An entry header observes Runs
 // and uses 1.
 const interval = 256
 
@@ -178,7 +178,7 @@ func (p *policy) wake(i *Interpreter) bool {
 	p.shared = newShared(i)
 	p.units = units
 	p.entries = make([]int64, len(i.code))
-	p.sites = map[key]*header{}
+	p.headers = map[key]*header{}
 	p.feedback.table = &p.shared.profiles
 	p.gates = make([]bool, len(i.code))
 	for addr, u := range units {
@@ -312,7 +312,7 @@ func (p *policy) count(i *Interpreter, addr int, fn *types.Function) {
 	if total < int64(p.threshold)<<p.raise(addr) || p.hasFailed(addr, jit.Baseline) {
 		return
 	}
-	p.shared.queue.Submit(compile.Unit{Address: addr, Function: fn, Module: p.shared.module, Continuation: p.shared.layout, Profiles: p.feedback.snapshot(), Tier: jit.Baseline})
+	p.shared.queue.Submit(p.request(addr, fn, jit.Baseline))
 }
 
 // account settles an exit that leaves native code, by its class: a trap costs
@@ -321,12 +321,12 @@ func (p *policy) count(i *Interpreter, addr int, fn *types.Function) {
 // native callees' work is credited to as well; a refusal invalidates the code
 // that took the exit, a native callee's in place. A deopt is judged against
 // that code. It reports whether the run's own code is invalidated.
-func (p *policy) account(i *Interpreter, exit *jit.Exit, class jit.Class, entered, code *jit.Code, s *header) bool {
+func (p *policy) account(i *Interpreter, exit *jit.Exit, class jit.Class, entered, code *jit.Code, h *header) bool {
 	switch class {
 	case jit.ClassTrap:
 		return false
 	case jit.ClassFallback:
-		if p.warming(i, entered) || p.ledger(code, s).Charge(priceFallback) {
+		if p.warming(i, entered) || p.ledger(code, h).Charge(priceFallback) {
 			return false
 		}
 		if entered == code {
@@ -337,7 +337,7 @@ func (p *policy) account(i *Interpreter, exit *jit.Exit, class jit.Class, entere
 		}
 		return false
 	case jit.ClassDeopt:
-		return p.reject(i, exit, entered, code, s)
+		return p.reject(i, exit, entered, code, h)
 	}
 	panic("interp: account of an exit that is not a fallback, a deopt, or a trap")
 }
@@ -383,12 +383,12 @@ func (p *policy) waits(c *Continuation) bool {
 	return false
 }
 
-// ledger is the native-work ledger of code entered at s, or, with s nil, at
-// its address across Go entries: a site's is independent of native CALL
+// ledger is the native-work ledger of code entered at h, or, with h nil, at
+// its address across Go entries: a header's is independent of native CALL
 // entries at the same address.
-func (p *policy) ledger(code *jit.Code, s *header) *jit.Ledger {
-	if s != nil {
-		return &s.ledger
+func (p *policy) ledger(code *jit.Code, h *header) *jit.Ledger {
+	if h != nil {
+		return &h.ledger
 	}
 	return &p.units[code.Address].ledger
 }
@@ -397,12 +397,12 @@ func (p *policy) ledger(code *jit.Code, s *header) *jit.Ledger {
 // deopt at a CALL also records the callee on the materialized stack with see:
 // the threaded CALL records none when its callee's hook is gated, or is a
 // closure's, so this deopt is how a compiled site learns its callee.
-func (p *policy) reject(i *Interpreter, exit *jit.Exit, entered, code *jit.Code, s *header) bool {
+func (p *policy) reject(i *Interpreter, exit *jit.Exit, entered, code *jit.Code, h *header) bool {
 	p.feedback.record(exit)
 	if body := i.function(i.fr.addr).Code; i.fr.ip < len(body) && instr.Opcode(body[i.fr.ip]) == instr.CALL && i.stack[i.sp-1].Kind() == types.KindRef {
 		p.see(i, i.stack[i.sp-1].Ref())
 	}
-	return p.judge(entered, code, s)
+	return p.judge(entered, code, h)
 }
 
 // see records ref, the callee of i's current CALL, in its site's feedback: a
@@ -422,9 +422,9 @@ func (p *policy) see(i *Interpreter, ref int) {
 // exit, and reports whether the run's own code is invalidated. refute judges the
 // run's own code; a native callee's code that is still published is judged
 // against its own feedback and count, and invalidated here.
-func (p *policy) judge(entered, code *jit.Code, s *header) bool {
+func (p *policy) judge(entered, code *jit.Code, h *header) bool {
 	if entered == code {
-		return p.refute(code, s)
+		return p.refute(code, h)
 	}
 	if !entered.Invalidated() && p.refute(entered, nil) {
 		p.invalidate(entered)
@@ -432,15 +432,15 @@ func (p *policy) judge(entered, code *jit.Code, s *header) bool {
 	return false
 }
 
-// refute counts one refuted speculation of code, entered at s or, with s
+// refute counts one refuted speculation of code, entered at h or, with h
 // nil, at its address, and reports whether code is invalidated: at once when
 // a profile it was compiled from moved, which a recompile can use, else at
 // the tolerance count. An address's count restarts at its invalidation; a
-// site's never does, so it also bounds the site's recompiles.
-func (p *policy) refute(code *jit.Code, s *header) bool {
+// header's never does, so it also bounds the header's recompiles.
+func (p *policy) refute(code *jit.Code, h *header) bool {
 	refutes := &p.units[code.Address].refutes
-	if s != nil {
-		refutes = &s.refutes
+	if h != nil {
+		refutes = &h.refutes
 	}
 	if p.feedback.stale(code.Deps) {
 		return true
@@ -472,7 +472,7 @@ func (p *policy) invalidate(code *jit.Code) {
 // to observe.
 //
 // Module code is also observed at ip 0, whether or not it has loops: its
-// entry site's submit waits for every header site of the same address to
+// entry header's submit waits for every loop header of the same address to
 // resolve first (resolved), so it never takes the queue's one address-0
 // slot ahead of them.
 func (p *policy) observe(i *Interpreter, addr int, fn *types.Function, enter func(*Interpreter, *header) bool) {
@@ -498,9 +498,9 @@ func (p *policy) observe(i *Interpreter, addr int, fn *types.Function, enter fun
 				cadence = interval
 			}
 		}
-		s := &header{address: addr, ip: ip, fn: fn, module: addr == 0, inner: code[ip], entry: entry, headers: own, threshold: threshold, cadence: cadence}
-		p.sites[key{addr, ip}] = s
-		code[ip] = p.observer(s, enter)
+		h := &header{address: addr, ip: ip, fn: fn, module: addr == 0, inner: code[ip], entry: entry, loops: own, threshold: threshold, cadence: cadence}
+		p.headers[key{addr, ip}] = h
+		code[ip] = p.observer(h, enter)
 	}
 	for _, ip := range headers {
 		install(ip, false)
@@ -511,46 +511,47 @@ func (p *policy) observe(i *Interpreter, addr int, fn *types.Function, enter fun
 	}
 }
 
-// observer wraps s's own threaded handler. Once resolved (s.code set), its
+// observer wraps h's own threaded handler. Once resolved (h.code set), its
 // steady cost is one field read and a call either into native code (enter)
-// or straight through to the handler; a site that enters native code never
+// or straight through to the handler; a header that enters native code never
 // falls through to it itself, since native code always leaves the interpreter
 // at the right next instruction, materialized or not.
-func (p *policy) observer(s *header, enter func(*Interpreter, *header) bool) func(*Interpreter) {
+func (p *policy) observer(h *header, enter func(*Interpreter, *header) bool) func(*Interpreter) {
 	return func(i *Interpreter) {
-		if s.code != nil && enter(i, s) {
+		if h.code != nil && enter(i, h) {
 			return
 		}
-		due := s.onCadence()
+		due := h.onCadence()
 		switch {
-		case !s.submitted:
-			if s.total == nil {
-				s.total = p.shared.total(key{s.address, s.ip})
+		case !h.submitted:
+			if h.total == nil {
+				h.total = p.shared.total(key{h.address, h.ip})
 			}
-			total := s.total.Add(1)
-			if total >= s.threshold && (total-s.threshold)%s.cadence == 0 && p.resolved(s.address, s.headers) {
+			total := h.total.Add(1)
+			if total >= h.threshold && (total-h.threshold)%h.cadence == 0 && p.resolved(h.address, h.loops) {
 
 				p.drain(i)
-				u := compile.Unit{Address: s.address, Function: s.fn, Module: p.shared.module, Continuation: p.shared.layout, Profiles: p.feedback.snapshot(), Tier: jit.Optimized, IP: s.ip, OSR: true}
-				s.submitted = p.shared.queue.Submit(u)
+				u := p.request(h.address, h.fn, jit.Optimized)
+				u.IP, u.OSR = h.ip, true
+				h.submitted = p.shared.queue.Submit(u)
 			}
 		case due:
 			p.drain(i)
-			s.code = p.shared.cache.CodeAt(s.address, s.ip)
+			h.code = p.shared.cache.CodeAt(h.address, h.ip)
 		}
-		s.inner(i)
+		h.inner(i)
 	}
 }
 
-// resolved reports whether every one of addr's header sites at ips has
-// published, permanently failed, or disabled: an entry site's submit waits
+// resolved reports whether every one of addr's loop headers at ips has
+// published, permanently failed, or disabled: an entry header's submit waits
 // for this instead of competing with them for addr's one queue slot. A
-// header absent from sites has already failed or disabled (drain and
-// invalidateSite delete it on either); one still present is resolved once the
+// header absent from headers has already failed or disabled (drain and
+// invalidateHeader delete it on either); one still present is resolved once the
 // cache holds its published code.
 func (p *policy) resolved(addr int, ips []int) bool {
 	for _, ip := range ips {
-		if _, ok := p.sites[key{addr, ip}]; ok && p.shared.cache.CodeAt(addr, ip) == nil {
+		if _, ok := p.headers[key{addr, ip}]; ok && p.shared.cache.CodeAt(addr, ip) == nil {
 			return false
 		}
 	}
@@ -566,8 +567,8 @@ func (p *policy) drain(i *Interpreter) {
 
 			if job.Unit.OSR {
 				k := key{job.Unit.Address, job.Unit.IP}
-				if s, ok := p.sites[k]; ok {
-					p.disable(i, s)
+				if h, ok := p.headers[k]; ok {
+					p.disable(i, h)
 				}
 			} else if p.feedback.generation(job.Unit.Address) == job.Unit.Profiles.Of(job.Unit.Address).Generation {
 
@@ -593,49 +594,55 @@ func (p *policy) drain(i *Interpreter) {
 			return false
 		}
 		if p.entries[addr] >= graduate<<p.raise(addr) {
-			p.shared.queue.Submit(compile.Unit{Address: addr, Function: i.function(addr), Module: p.shared.module, Continuation: p.shared.layout, Profiles: p.feedback.snapshot(), Tier: jit.Optimized})
+			p.shared.queue.Submit(p.request(addr, i.function(addr), jit.Optimized))
 		}
 		return true
 	})
 }
 
-// refresh returns s's published code, looked up again once invalidated; nil
-// when none is, which clears s.code.
-func (p *policy) refresh(s *header) *jit.Code {
-	c := s.code
+// request is the compile unit of fn at addr for tier, over the feedback seen so
+// far.
+func (p *policy) request(addr int, fn *types.Function, tier jit.Tier) compile.Unit {
+	return compile.Unit{Address: addr, Function: fn, Module: p.shared.module, Continuation: p.shared.layout, Profiles: p.feedback.snapshot(), Tier: tier}
+}
+
+// refresh returns h's published code, looked up again once invalidated; nil
+// when none is, which clears h.code.
+func (p *policy) refresh(h *header) *jit.Code {
+	c := h.code
 	if c.Invalidated() {
-		if c = p.shared.cache.CodeAt(s.address, s.ip); c == nil {
-			s.code = nil
+		if c = p.shared.cache.CodeAt(h.address, h.ip); c == nil {
+			h.code = nil
 			return nil
 		}
-		s.code = c
+		h.code = c
 	}
 	return c
 }
 
-// invalidateSite unpublishes s's code, of which code just ran. Feedback that
-// moved re-arms s for a recompile, bounded by tolerance and, under the
-// automatic policy, spaced by a raised threshold; otherwise s is disabled.
-func (p *policy) invalidateSite(i *Interpreter, s *header, code *jit.Code) {
-	p.shared.cache.InvalidateAt(s.address, s.ip)
-	s.code = nil
-	if s.refutes < tolerance && p.feedback.stale(code.Deps) {
+// invalidateHeader unpublishes h's code, of which code just ran. Feedback that
+// moved re-arms h for a recompile, bounded by tolerance and, under the
+// automatic policy, spaced by a raised threshold; otherwise h is disabled.
+func (p *policy) invalidateHeader(i *Interpreter, h *header, code *jit.Code) {
+	p.shared.cache.InvalidateAt(h.address, h.ip)
+	h.code = nil
+	if h.refutes < tolerance && p.feedback.stale(code.Deps) {
 
-		s.refutes++
-		s.submitted = false
-		s.ledger = jit.Ledger{}
+		h.refutes++
+		h.submitted = false
+		h.ledger = jit.Ledger{}
 		if p.auto {
-			s.threshold = min(s.threshold<<2, ceiling)
+			h.threshold = min(h.threshold<<2, ceiling)
 		}
 		return
 	}
-	p.disable(i, s)
+	p.disable(i, h)
 }
 
-// disable restores s's threaded handler and forgets s.
-func (p *policy) disable(i *Interpreter, s *header) {
-	i.code[s.address][s.ip] = s.inner
-	delete(p.sites, key{s.address, s.ip})
+// disable restores h's threaded handler and forgets h.
+func (p *policy) disable(i *Interpreter, h *header) {
+	i.code[h.address][h.ip] = h.inner
+	delete(p.headers, key{h.address, h.ip})
 }
 
 // pending reports whether addr has no code yet but may still compile: a
@@ -664,7 +671,7 @@ func (p *policy) markFailed(addr int, tier jit.Tier) {
 	}
 }
 
-func (s *header) onCadence() bool {
-	s.count++
-	return s.count%s.cadence == 0
+func (h *header) onCadence() bool {
+	h.count++
+	return h.count%h.cadence == 0
 }
