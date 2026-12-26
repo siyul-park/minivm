@@ -1126,34 +1126,32 @@ func TestMapIterator_Next(t *testing.T) {
 			}},
 		}
 		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				for seed := uint64(1); seed <= 20; seed++ {
-					rng := rand.New(rand.NewPCG(seed, 7))
-					m := i32()
-					for k := range int32(present) {
-						m.Store(types.BoxI32(k), 1)
-					}
-					deleted := map[int32]bool{}
-					del := func(key int32) {
-						if _, ok := m.LoadAndDelete(types.BoxI32(key)); ok {
-							deleted[key] = true
-						}
-					}
-					visited := map[int32]bool{}
-					it := types.NewMapIterator(m)
-					for it.Next() {
-						key := current(it).I32()
-						_, live := m.Load(types.BoxI32(key))
-						require.True(t, live, "produced a deleted key %d", key)
-						require.False(t, visited[key] && !deleted[key], "key %d visited twice without a delete", key)
-						visited[key] = true
-						tt.mutate(m, rng, del)
-					}
-					for key := range int32(present) {
-						require.True(t, visited[key] || deleted[key], "present-throughout key %d skipped", key)
+			for seed := uint64(1); seed <= 20; seed++ {
+				rng := rand.New(rand.NewPCG(seed, 7))
+				m := i32()
+				for k := range int32(present) {
+					m.Store(types.BoxI32(k), 1)
+				}
+				deleted := map[int32]bool{}
+				del := func(key int32) {
+					if _, ok := m.LoadAndDelete(types.BoxI32(key)); ok {
+						deleted[key] = true
 					}
 				}
-			})
+				visited := map[int32]bool{}
+				it := types.NewMapIterator(m)
+				for it.Next() {
+					key := current(it).I32()
+					_, live := m.Load(types.BoxI32(key))
+					require.True(t, live, "%s: produced a deleted key %d", tt.name, key)
+					require.False(t, visited[key] && !deleted[key], "%s: key %d visited twice without a delete", tt.name, key)
+					visited[key] = true
+					tt.mutate(m, rng, del)
+				}
+				for key := range int32(present) {
+					require.True(t, visited[key] || deleted[key], "%s: present-throughout key %d skipped", tt.name, key)
+				}
+			}
 		}
 	})
 
@@ -1171,15 +1169,13 @@ func TestMapIterator_Next(t *testing.T) {
 			keys["i64"].Store(types.BoxI64(int64(n)), types.BoxI32(n))
 		}
 		for name, m := range keys {
-			t.Run(name, func(t *testing.T) {
-				walk := func() {
-					for it := types.NewMapIterator(m); it.Next(); {
-						_, _ = it.Current()
-					}
+			walk := func() {
+				for it := types.NewMapIterator(m); it.Next(); {
+					_, _ = it.Current()
 				}
-				// One allocation is the iterator itself.
-				require.LessOrEqual(t, testing.AllocsPerRun(10, walk), float64(1))
-			})
+			}
+			// One allocation is the iterator itself.
+			require.LessOrEqual(t, testing.AllocsPerRun(10, walk), float64(1), name)
 		}
 	})
 }

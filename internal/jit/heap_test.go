@@ -63,93 +63,91 @@ func TestHeap_Layout(t *testing.T) {
 		require.Equal(t, len(text), length)
 	})
 
-	t.Run("pins a map", func(t *testing.T) {
-		t.Run("pins every table field to its offset", func(t *testing.T) {
-			require.Equal(t, jit.OffsetMapTyp, uintptr(0))
-			require.Equal(t, jit.OffsetMapTypeKinds, unsafe.Offsetof(types.MapType{}.KeyKind))
-			require.Equal(t, jit.OffsetMapTypeKinds+1, unsafe.Offsetof(types.MapType{}.ElemKind))
-			require.Equal(t, jit.OffsetMapZero, uintptr(8))
-			require.Equal(t, uintptr(16), jit.OffsetMapCtrl)
-			require.Equal(t, uintptr(40), jit.OffsetMapSlots)
-			require.Equal(t, uintptr(64), jit.OffsetMapOrder)
-			require.Equal(t, uintptr(88), jit.OffsetMapPos)
-			require.Equal(t, uintptr(112), jit.OffsetMapMask)
-			require.Equal(t, uintptr(120), jit.OffsetMapShift)
-			require.Equal(t, uintptr(128), jit.OffsetMapSeed)
-			require.Equal(t, uintptr(136), jit.OffsetMapCount)
-			require.Equal(t, uintptr(144), jit.OffsetMapUsed)
-			require.Equal(t, uintptr(152), jit.OffsetMapGen)
-		})
+	t.Run("pins every map table field to its offset", func(t *testing.T) {
+		require.Equal(t, jit.OffsetMapTyp, uintptr(0))
+		require.Equal(t, jit.OffsetMapTypeKinds, unsafe.Offsetof(types.MapType{}.KeyKind))
+		require.Equal(t, jit.OffsetMapTypeKinds+1, unsafe.Offsetof(types.MapType{}.ElemKind))
+		require.Equal(t, jit.OffsetMapZero, uintptr(8))
+		require.Equal(t, uintptr(16), jit.OffsetMapCtrl)
+		require.Equal(t, uintptr(40), jit.OffsetMapSlots)
+		require.Equal(t, uintptr(64), jit.OffsetMapOrder)
+		require.Equal(t, uintptr(88), jit.OffsetMapPos)
+		require.Equal(t, uintptr(112), jit.OffsetMapMask)
+		require.Equal(t, uintptr(120), jit.OffsetMapShift)
+		require.Equal(t, uintptr(128), jit.OffsetMapSeed)
+		require.Equal(t, uintptr(136), jit.OffsetMapCount)
+		require.Equal(t, uintptr(144), jit.OffsetMapUsed)
+		require.Equal(t, uintptr(152), jit.OffsetMapGen)
+	})
 
-		t.Run("reads the fields of every key kind's table", func(t *testing.T) {
-			var keys []*types.Map
-			for _, key := range []types.Type{types.TypeI1(), types.TypeI8(), types.TypeI32(), types.TypeI64(), types.TypeF64(), types.TypeString(), types.TypeAny()} {
-				keys = append(keys, types.NewMap(nil, types.NewMapType(key, types.TypeI32()), 0))
-			}
-			for _, m := range keys {
-				v := reflect.ValueOf(m).Elem()
-				table := v.FieldByName("table")
-				base := unsafe.Pointer(reflect.ValueOf(m).Pointer())
-				word := func(offset uintptr) uint64 { return *(*uint64)(unsafe.Add(base, offset)) }
-
-				require.Equal(t, uint64(v.FieldByName("Zero").Uint()), word(jit.OffsetMapZero))
-				require.Equal(t, uint64(table.FieldByName("mask").Uint()), word(jit.OffsetMapMask))
-				require.Equal(t, uint64(table.FieldByName("shift").Uint()), word(jit.OffsetMapShift))
-				require.Equal(t, uint64(table.FieldByName("seed").Uint()), word(jit.OffsetMapSeed))
-				require.Equal(t, uint64(table.FieldByName("count").Int()), word(jit.OffsetMapCount))
-				require.Equal(t, uint64(table.FieldByName("used").Int()), word(jit.OffsetMapUsed))
-				require.Equal(t, uint64(table.FieldByName("ctrl").Pointer()), word(jit.OffsetMapCtrl))
-				require.Equal(t, uint64(table.FieldByName("slots").Pointer()), word(jit.OffsetMapSlots))
-				require.Equal(t, uint64(table.FieldByName("order").Pointer()), word(jit.OffsetMapOrder))
-				require.Equal(t, uint64(table.FieldByName("pos").Pointer()), word(jit.OffsetMapPos))
-				require.Equal(t, table.FieldByName("gen").Uint(), word(jit.OffsetMapGen))
-			}
-		})
-
-		t.Run("states and hashes as the table does", func(t *testing.T) {
-			m := types.NewMap(nil, types.NewMapType(types.TypeI64(), types.TypeI32()), 0)
-			const key = 12345
-			m.Store(types.BoxI64(key), types.BoxI32(7))
-			table := reflect.ValueOf(m).Elem().FieldByName("table")
-			seed, shift := table.FieldByName("seed").Uint(), table.FieldByName("shift").Uint()
-			hash := (uint64(key) ^ seed) * jit.MapHash
-			home := (hash >> shift) & table.FieldByName("mask").Uint()
-
-			ctrl := table.FieldByName("ctrl")
-			slots := table.FieldByName("slots")
-			require.Equal(t, uint64(jit.SlotFull|(hash>>(shift-7))&0x7F), ctrl.Index(int(home)).Uint())
-			require.Equal(t, home, table.FieldByName("order").Index(0).Uint())
-			require.Equal(t, uint64(key), slots.Index(int(2*home)).Uint())
-			require.Equal(t, uint64(types.BoxI32(7)), slots.Index(int(2*home+1)).Uint())
-
-			m.Delete(types.BoxI64(key))
-			require.Equal(t, uint64(jit.SlotDead), table.FieldByName("ctrl").Index(int(home)).Uint())
-		})
-
-		t.Run("pins the words of a walk", func(t *testing.T) {
-			require.Equal(t, uintptr(0), jit.OffsetIteratorMap)
-			require.Equal(t, uintptr(8), jit.OffsetIteratorEpoch)
-			require.Equal(t, uintptr(16), jit.OffsetIteratorPos)
-			require.Equal(t, uintptr(24), jit.OffsetIteratorGen)
-			require.Equal(t, uintptr(49), jit.OffsetIteratorStarted)
-			require.Equal(t, uintptr(50), jit.OffsetIteratorDone)
-			require.Equal(t, uintptr(0), jit.OffsetEpochNext)
-
-			m := types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeI32()), 0)
-			m.Store(types.BoxI32(1), types.BoxI32(2))
-			it := types.NewMapIterator(m)
-			require.True(t, it.Next())
-			base := unsafe.Pointer(it)
+	t.Run("reads the fields of every key kind's map table", func(t *testing.T) {
+		var keys []*types.Map
+		for _, key := range []types.Type{types.TypeI1(), types.TypeI8(), types.TypeI32(), types.TypeI64(), types.TypeF64(), types.TypeString(), types.TypeAny()} {
+			keys = append(keys, types.NewMap(nil, types.NewMapType(key, types.TypeI32()), 0))
+		}
+		for _, m := range keys {
+			v := reflect.ValueOf(m).Elem()
+			table := v.FieldByName("table")
+			base := unsafe.Pointer(reflect.ValueOf(m).Pointer())
 			word := func(offset uintptr) uint64 { return *(*uint64)(unsafe.Add(base, offset)) }
-			flag := func(offset uintptr) bool { return *(*bool)(unsafe.Add(base, offset)) }
-			require.Equal(t, uint64(uintptr(unsafe.Pointer(m))), word(jit.OffsetIteratorMap))
-			require.Equal(t, uint64(1), word(jit.OffsetIteratorPos))
-			require.Equal(t, reflect.ValueOf(m).Elem().FieldByName("table").FieldByName("gen").Uint(), word(jit.OffsetIteratorGen))
-			require.True(t, flag(jit.OffsetIteratorStarted))
-			require.False(t, flag(jit.OffsetIteratorDone))
-			epoch := reflect.ValueOf(it).Elem().FieldByName("epoch")
-			require.Equal(t, uint64(epoch.Pointer()), word(jit.OffsetIteratorEpoch))
-			require.Zero(t, *(*uint64)(unsafe.Add(epoch.UnsafePointer(), jit.OffsetEpochNext)), "a walk no rehash moved is on the last epoch")
-		})
+
+			require.Equal(t, uint64(v.FieldByName("Zero").Uint()), word(jit.OffsetMapZero))
+			require.Equal(t, uint64(table.FieldByName("mask").Uint()), word(jit.OffsetMapMask))
+			require.Equal(t, uint64(table.FieldByName("shift").Uint()), word(jit.OffsetMapShift))
+			require.Equal(t, uint64(table.FieldByName("seed").Uint()), word(jit.OffsetMapSeed))
+			require.Equal(t, uint64(table.FieldByName("count").Int()), word(jit.OffsetMapCount))
+			require.Equal(t, uint64(table.FieldByName("used").Int()), word(jit.OffsetMapUsed))
+			require.Equal(t, uint64(table.FieldByName("ctrl").Pointer()), word(jit.OffsetMapCtrl))
+			require.Equal(t, uint64(table.FieldByName("slots").Pointer()), word(jit.OffsetMapSlots))
+			require.Equal(t, uint64(table.FieldByName("order").Pointer()), word(jit.OffsetMapOrder))
+			require.Equal(t, uint64(table.FieldByName("pos").Pointer()), word(jit.OffsetMapPos))
+			require.Equal(t, table.FieldByName("gen").Uint(), word(jit.OffsetMapGen))
+		}
+	})
+
+	t.Run("states and hashes a map slot as the table does", func(t *testing.T) {
+		m := types.NewMap(nil, types.NewMapType(types.TypeI64(), types.TypeI32()), 0)
+		const key = 12345
+		m.Store(types.BoxI64(key), types.BoxI32(7))
+		table := reflect.ValueOf(m).Elem().FieldByName("table")
+		seed, shift := table.FieldByName("seed").Uint(), table.FieldByName("shift").Uint()
+		hash := (uint64(key) ^ seed) * jit.MapHash
+		home := (hash >> shift) & table.FieldByName("mask").Uint()
+
+		ctrl := table.FieldByName("ctrl")
+		slots := table.FieldByName("slots")
+		require.Equal(t, uint64(jit.SlotFull|(hash>>(shift-7))&0x7F), ctrl.Index(int(home)).Uint())
+		require.Equal(t, home, table.FieldByName("order").Index(0).Uint())
+		require.Equal(t, uint64(key), slots.Index(int(2*home)).Uint())
+		require.Equal(t, uint64(types.BoxI32(7)), slots.Index(int(2*home+1)).Uint())
+
+		m.Delete(types.BoxI64(key))
+		require.Equal(t, uint64(jit.SlotDead), table.FieldByName("ctrl").Index(int(home)).Uint())
+	})
+
+	t.Run("pins the words of a map walk", func(t *testing.T) {
+		require.Equal(t, uintptr(0), jit.OffsetIteratorMap)
+		require.Equal(t, uintptr(8), jit.OffsetIteratorEpoch)
+		require.Equal(t, uintptr(16), jit.OffsetIteratorPos)
+		require.Equal(t, uintptr(24), jit.OffsetIteratorGen)
+		require.Equal(t, uintptr(49), jit.OffsetIteratorStarted)
+		require.Equal(t, uintptr(50), jit.OffsetIteratorDone)
+		require.Equal(t, uintptr(0), jit.OffsetEpochNext)
+
+		m := types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeI32()), 0)
+		m.Store(types.BoxI32(1), types.BoxI32(2))
+		it := types.NewMapIterator(m)
+		require.True(t, it.Next())
+		base := unsafe.Pointer(it)
+		word := func(offset uintptr) uint64 { return *(*uint64)(unsafe.Add(base, offset)) }
+		flag := func(offset uintptr) bool { return *(*bool)(unsafe.Add(base, offset)) }
+		require.Equal(t, uint64(uintptr(unsafe.Pointer(m))), word(jit.OffsetIteratorMap))
+		require.Equal(t, uint64(1), word(jit.OffsetIteratorPos))
+		require.Equal(t, reflect.ValueOf(m).Elem().FieldByName("table").FieldByName("gen").Uint(), word(jit.OffsetIteratorGen))
+		require.True(t, flag(jit.OffsetIteratorStarted))
+		require.False(t, flag(jit.OffsetIteratorDone))
+		epoch := reflect.ValueOf(it).Elem().FieldByName("epoch")
+		require.Equal(t, uint64(epoch.Pointer()), word(jit.OffsetIteratorEpoch))
+		require.Zero(t, *(*uint64)(unsafe.Add(epoch.UnsafePointer(), jit.OffsetEpochNext)), "a walk no rehash moved is on the last epoch")
 	})
 }

@@ -88,14 +88,12 @@ func TestNewContinuation(t *testing.T) {
 			{name: "two returns for one", values: []types.Boxed{types.BoxI32(1), types.BoxI32(2)}},
 			{name: "no params for one", tag: answer},
 		} {
-			t.Run(tt.name, func(t *testing.T) {
-				vm := resumeOnce(t, interp.NewContinuation(typ, func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
-					copy(results, tt.values)
-					return len(tt.values), tt.tag, nil
-				}))
+			vm := resumeOnce(t, interp.NewContinuation(typ, func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				copy(results, tt.values)
+				return len(tt.values), tt.tag, nil
+			}))
 
-				require.ErrorIs(t, vm.Run(context.Background()), interp.ErrTypeMismatch)
-			})
+			require.ErrorIs(t, vm.Run(context.Background()), interp.ErrTypeMismatch, tt.name)
 		}
 	})
 

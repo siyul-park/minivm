@@ -146,154 +146,101 @@ func TestOptimizer_Optimize(t *testing.T) {
 			return positions, sources
 		}
 
-		check := func(t *testing.T, code []byte, positions []instr.Position, allowed map[uint32]bool, level optimize.Level) {
-			require.NotEmpty(t, positions, level)
+		check := func(t *testing.T, code []byte, positions []instr.Position, allowed map[uint32]bool, at string) {
+			require.NotEmpty(t, positions, at)
 			instr.ForEach(code, func(ip int, _ instr.Instruction) bool {
 				source := instr.Find(positions, ip)
-				require.NotZero(t, source, "level %d ip %d", level, ip)
-				require.True(t, allowed[source], "level %d ip %d source %#x", level, ip, source)
+				require.NotZero(t, source, "%s ip %d", at, ip)
+				require.True(t, allowed[source], "%s ip %d source %#x", at, ip, source)
 				return true
 			})
 		}
 
 		for _, tc := range corpus {
 			for _, level := range []optimize.Level{optimize.O1, optimize.O2, optimize.O3} {
-				t.Run(fmt.Sprintf("%s O%d", tc.name, level), func(t *testing.T) {
-					prog := tc.build()
-					size := len(prog.Code)
-					var own map[uint32]bool
-					prog.Positions, own = annotate(prog.Code, 0)
-					inputs := map[*types.Function]map[uint32]bool{}
-					for i, c := range prog.Constants {
-						if fn, ok := c.(*types.Function); ok {
-							fn.Positions, inputs[fn] = annotate(fn.Code, i+1)
-						}
+				at := fmt.Sprintf("%s O%d", tc.name, level)
+				prog := tc.build()
+				size := len(prog.Code)
+				var own map[uint32]bool
+				prog.Positions, own = annotate(prog.Code, 0)
+				inputs := map[*types.Function]map[uint32]bool{}
+				for i, c := range prog.Constants {
+					if fn, ok := c.(*types.Function); ok {
+						fn.Positions, inputs[fn] = annotate(fn.Code, i+1)
 					}
-					// The module may take the sources of the callees it calls, which
-					// callees that call nothing never do.
-					allowed := maps.Clone(own)
-					instr.ForEach(prog.Code, func(_ int, inst instr.Instruction) bool {
-						if inst.Opcode() != instr.CONST_GET {
-							return true
-						}
-						if fn, ok := prog.Constants[inst.Operand(0)].(*types.Function); ok {
-							maps.Copy(allowed, inputs[fn])
-						}
+				}
+				// The module may take the sources of the callees it calls, which
+				// callees that call nothing never do.
+				allowed := maps.Clone(own)
+				instr.ForEach(prog.Code, func(_ int, inst instr.Instruction) bool {
+					if inst.Opcode() != instr.CONST_GET {
+						return true
+					}
+					if fn, ok := prog.Constants[inst.Operand(0)].(*types.Function); ok {
+						maps.Copy(allowed, inputs[fn])
+					}
+					return true
+				})
+				if level != optimize.O3 {
+					allowed = own
+				}
+
+				got, err := optimize.New(level).Optimize(prog)
+				require.NoError(t, err, at)
+				require.NoError(t, program.Verify(got), at)
+				if tc.name == "constant fold" {
+					require.Less(t, len(got.Code), size, at)
+				}
+				check(t, got.Code, got.Positions, allowed, at)
+				for _, c := range got.Constants {
+					if fn, ok := c.(*types.Function); ok {
+						check(t, fn.Code, fn.Positions, inputs[fn], at)
+					}
+				}
+				if tc.name == "inlined callees" && level == optimize.O3 {
+					require.NotContains(t, instr.Format(got.Code), "call", at)
+					owners := map[uint32]bool{}
+					instr.ForEach(got.Code, func(ip int, _ instr.Instruction) bool {
+						owners[instr.Find(got.Positions, ip)>>16] = true
 						return true
 					})
-					if level != optimize.O3 {
-						allowed = own
-					}
-
-					got, err := optimize.New(level).Optimize(prog)
-					require.NoError(t, err)
-					require.NoError(t, program.Verify(got))
-					if tc.name == "constant fold" {
-						require.Less(t, len(got.Code), size)
-					}
-					check(t, got.Code, got.Positions, allowed, level)
-					for _, c := range got.Constants {
-						if fn, ok := c.(*types.Function); ok {
-							check(t, fn.Code, fn.Positions, inputs[fn], level)
-						}
-					}
-					if tc.name == "inlined callees" && level == optimize.O3 {
-						require.NotContains(t, instr.Format(got.Code), "call")
-						owners := map[uint32]bool{}
-						instr.ForEach(got.Code, func(ip int, _ instr.Instruction) bool {
-							owners[instr.Find(got.Positions, ip)>>16] = true
-							return true
-						})
-						require.True(t, owners[1] && owners[2], "%v %s", owners, instr.Format(got.Code))
-					}
-				})
+					require.True(t, owners[1] && owners[2], "%v %s", owners, instr.Format(got.Code))
+				}
 			}
 		}
 	})
 
 	t.Run("resolves runtime error frames to sources", func(t *testing.T) {
-		// The module calls div(7, 1) a thousand times, so the JIT can compile
-		// it, then div(7, 0), which traps.
-		div := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_DIV_S), instr.MustNew(instr.RETURN)).MustBuild()
-		b := program.NewBuilder().Locals(types.TypeI32())
-		loop, done := b.Label(), b.Label()
-		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.I32_CONST, 7).Emit(instr.I32_CONST, 1).ConstGet(div).Emit(instr.CALL).Emit(instr.DROP)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
-		b.Bind(done).Emit(instr.I32_CONST, 7).Emit(instr.I32_CONST, 0).ConstGet(div).Emit(instr.CALL)
-		input := b.MustBuild()
+		got, want := trappingDivision(t)
 
-		// Every instruction's source is owner<<16 + ip + 1; div is owner 1.
-		annotate := func(code []byte, owner int) []instr.Position {
-			var positions []instr.Position
-			instr.ForEach(code, func(ip int, _ instr.Instruction) bool {
-				positions = append(positions, instr.Position{IP: ip, Source: uint32(owner<<16 + ip + 1)})
-				return true
-			})
-			return positions
+		vm := interp.MustNew(got, interp.WithThreshold(-1))
+		defer vm.Close()
+
+		require.Equal(t, want, frameSources(t, vm, got, vm.Run(context.Background())))
+	})
+
+	t.Run("resolves runtime error frames of native code to sources", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		got, want := trappingDivision(t)
+		profiler := prof.New()
+		vm := interp.MustNew(got, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		entries := func() float64 {
+			baseline, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "baseline"})
+			optimized, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
+			return baseline + optimized
 		}
-		// last is the ip of the last op in code.
-		last := func(code []byte, op instr.Opcode) int {
-			at := -1
-			instr.ForEach(code, func(ip int, inst instr.Instruction) bool {
-				if inst.Opcode() == op {
-					at = ip
-				}
-				return true
-			})
-			return at
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			err := vm.Run(context.Background())
+			vm.Flush()
+			if entries() > 0 {
+				require.Equal(t, want, frameSources(t, vm, got, err))
+				return
+			}
+			require.True(t, time.Now().Before(deadline), "native code never ran")
+			vm.Reset()
 		}
-		input.Positions, div.Positions = annotate(input.Code, 0), annotate(div.Code, 1)
-		want := []uint32{uint32(1<<16 + last(div.Code, instr.I32_DIV_S) + 1), uint32(last(input.Code, instr.CALL) + 1)}
-
-		got, err := optimize.New(optimize.O3).Optimize(input)
-		require.NoError(t, err)
-
-		// resolve maps the frames of a divide-by-zero to sources: the innermost
-		// frame names the faulting instruction, and an outer frame's IP is its
-		// return address, so its call is the instruction before it.
-		resolve := func(vm *interp.Interpreter, err error) []uint32 {
-			var runtimeErr *interp.RuntimeError
-			require.ErrorAs(t, err, &runtimeErr)
-			require.ErrorIs(t, err, interp.ErrDivideByZero)
-			require.Len(t, runtimeErr.Frames, 2)
-			callee, err := vm.Load(runtimeErr.Frames[0].Func)
-			require.NoError(t, err)
-			return []uint32{
-				instr.Find(callee.(*types.Function).Positions, runtimeErr.Frames[0].IP),
-				instr.Find(got.Positions, runtimeErr.Frames[1].IP-1),
-			}
-		}
-
-		t.Run("threaded", func(t *testing.T) {
-			vm := interp.MustNew(got, interp.WithThreshold(-1))
-			defer vm.Close()
-			require.Equal(t, want, resolve(vm, vm.Run(context.Background())))
-		})
-
-		t.Run("native", func(t *testing.T) {
-			testenv.MustHaveJIT(t)
-			profiler := prof.New()
-			vm := interp.MustNew(got, interp.WithThreshold(1), interp.WithProfiler(profiler))
-			defer vm.Close()
-			entries := func() float64 {
-				baseline, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "baseline"})
-				optimized, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
-				return baseline + optimized
-			}
-			deadline := time.Now().Add(10 * time.Second)
-			for {
-				err := vm.Run(context.Background())
-				vm.Flush()
-				if entries() > 0 {
-					require.Equal(t, want, resolve(vm, err))
-					return
-				}
-				require.True(t, time.Now().Before(deadline), "native code never ran")
-				vm.Reset()
-			}
-		})
 	})
 
 	t.Run("O0 passthrough", func(t *testing.T) {
@@ -811,4 +758,64 @@ func FuzzOptimizerParity(f *testing.F) {
 		require.NoError(t, program.Verify(optimized))
 		require.Equal(t, want, run(optimized))
 	})
+}
+
+// trappingDivision is the optimized program that calls div(7, 1) a thousand
+// times, so the JIT can compile it, then div(7, 0), which traps, with the
+// sources of the two frames the trap leaves.
+func trappingDivision(t *testing.T) (*program.Program, []uint32) {
+	t.Helper()
+	div := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
+		instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_DIV_S), instr.MustNew(instr.RETURN)).MustBuild()
+	b := program.NewBuilder().Locals(types.TypeI32())
+	loop, done := b.Label(), b.Label()
+	b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(done)
+	b.Emit(instr.I32_CONST, 7).Emit(instr.I32_CONST, 1).ConstGet(div).Emit(instr.CALL).Emit(instr.DROP)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+	b.Bind(done).Emit(instr.I32_CONST, 7).Emit(instr.I32_CONST, 0).ConstGet(div).Emit(instr.CALL)
+	input := b.MustBuild()
+
+	// Every instruction's source is owner<<16 + ip + 1; div is owner 1.
+	annotate := func(code []byte, owner int) []instr.Position {
+		var positions []instr.Position
+		instr.ForEach(code, func(ip int, _ instr.Instruction) bool {
+			positions = append(positions, instr.Position{IP: ip, Source: uint32(owner<<16 + ip + 1)})
+			return true
+		})
+		return positions
+	}
+	// last is the ip of the last op in code.
+	last := func(code []byte, op instr.Opcode) int {
+		at := -1
+		instr.ForEach(code, func(ip int, inst instr.Instruction) bool {
+			if inst.Opcode() == op {
+				at = ip
+			}
+			return true
+		})
+		return at
+	}
+	input.Positions, div.Positions = annotate(input.Code, 0), annotate(div.Code, 1)
+	want := []uint32{uint32(1<<16 + last(div.Code, instr.I32_DIV_S) + 1), uint32(last(input.Code, instr.CALL) + 1)}
+
+	got, err := optimize.New(optimize.O3).Optimize(input)
+	require.NoError(t, err)
+	return got, want
+}
+
+// frameSources maps the frames of a divide-by-zero in prog to sources: the
+// innermost frame names the faulting instruction, and an outer frame's IP is its
+// return address, so its call is the instruction before it.
+func frameSources(t *testing.T, vm *interp.Interpreter, prog *program.Program, err error) []uint32 {
+	t.Helper()
+	var runtimeErr *interp.RuntimeError
+	require.ErrorAs(t, err, &runtimeErr)
+	require.ErrorIs(t, err, interp.ErrDivideByZero)
+	require.Len(t, runtimeErr.Frames, 2)
+	callee, err := vm.Load(runtimeErr.Frames[0].Func)
+	require.NoError(t, err)
+	return []uint32{
+		instr.Find(callee.(*types.Function).Positions, runtimeErr.Frames[0].IP),
+		instr.Find(prog.Positions, runtimeErr.Frames[1].IP-1),
+	}
 }
