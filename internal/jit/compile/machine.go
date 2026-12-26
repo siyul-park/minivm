@@ -108,7 +108,7 @@ type Site interface {
 	// Object reports what the module knows of the constant reference v.
 	Object(v ssa.Value) (transform.Object, bool)
 	// Continuation returns the module's layout of a continuation.
-	Continuation() transform.Continuation
+	Continuation() jit.ContinuationLayout
 	// Fuse reports whether v's only use is the condition of the TermBrIf
 	// right after its operation, so the machine may leave v in condition
 	// flags instead of a register.
@@ -246,7 +246,7 @@ type Clause struct {
 // every activation between them was entered through a call that carries a
 // marker, and the prompt's handle has one reference. It then flushes its
 // Point's values to their slots, the params above them, writes its frame of
-// the image, the last one, and the tag's mark (transform.Continuation.Mark),
+// the image, the last one, and the tag's mark (jit.ContinuationLayout.Mark),
 // and unwinds: at the prompt's body root it finishes the image, a suspended
 // continuation of its copied slots and its frames, and delivers the params
 // and the handle at the root's frame base to the resumer, which takes the

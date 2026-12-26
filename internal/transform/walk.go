@@ -980,7 +980,7 @@ func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 	// fresh handle, whose params are the body's own (fact.cont), passes
 	// them for the body to borrow.
 	body, mask, clauses, borrows := handle.body, uint64(0), []int(nil), []bool(nil)
-	if body != 0 && inst.Opcode() == instr.RESUME && w.Continuation.Itab != 0 && !w.activation.profile.Refuted[w.ip] {
+	if body != 0 && inst.Opcode() == instr.RESUME && w.Continuations && !w.activation.profile.Refuted[w.ip] {
 		if fn := w.Objects[body].Function; handle.cont == fn.Typ {
 			borrows = Borrows(fn)
 		}
@@ -1093,7 +1093,7 @@ func (w *walker) deliveries(inst instr.Instruction, mask uint64) (uint64, []int)
 // a tag native code does not deliver.
 func (w *walker) suspend(inst instr.Instruction) bool {
 	tag, _, ok := Deliverable(w.Tags, int(inst.Operand(0)))
-	if !ok || w.Continuation.Itab == 0 || len(w.activation.function.Captures) > 0 || len(w.stack) < len(tag.Type.Params) {
+	if !ok || !w.Continuations || len(w.activation.function.Captures) > 0 || len(w.stack) < len(tag.Type.Params) {
 		return false
 	}
 	w.adopt()

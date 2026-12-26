@@ -57,11 +57,11 @@ const (
 )
 
 // continuation is the continuation layout every fake site reports.
-var continuation = transform.Continuation{
+var continuation = jit.ContinuationLayout{
 	Itab: 0xC0DE0, Fn: 0x30, Held: 0x38, Cursor: 0x20, State: 0x70, Family: 0x28, Iterator: 0x18, Container: 0x08, Pos: 0x10,
 	Mark: 0x40, Frames: 0x48, Stack: 0x60, Prompts: 0x78,
-	Frame:  transform.Frame{Size: 0x50, Addr: 0x00, Ref: 0x30, Release: 0x38, IP: 0x40, BP: 0x48},
-	Prompt: transform.Prompt{Size: 0x20, FP: 0x00, SP: 0x08, Cont: 0x10, Clause: 0x18, Site: 0x38},
+	Frame:  jit.FrameLayout{Size: 0x50, Addr: 0x00, Ref: 0x30, Release: 0x38, IP: 0x40, BP: 0x48},
+	Prompt: jit.PromptLayout{Size: 0x20, FP: 0x00, SP: 0x08, Cont: 0x10, Clause: 0x18, Site: 0x38},
 	Fresh:  0, Suspended: 1, Running: 2, Consumed: 3, Map: 4, Array: 5,
 }
 
@@ -78,7 +78,7 @@ func (r regs) Const(ssa.Value) (uint64, bool) { return 0, false }
 
 func (r regs) Object(ssa.Value) (transform.Object, bool) { return transform.Object{}, false }
 
-func (r regs) Continuation() transform.Continuation { return continuation }
+func (r regs) Continuation() jit.ContinuationLayout { return continuation }
 
 func (r regs) Deopt() asm.Label { return exit }
 

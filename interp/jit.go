@@ -113,6 +113,8 @@ type shared struct {
 	cache  *jit.Cache
 	queue  *compile.Queue
 	module transform.Module
+	// layout is where native code finds a continuation's state.
+	layout jit.ContinuationLayout
 	// suspends is the Suspends of module's function at each address, zero
 	// for any other: what every native start and restore reads without a
 	// map lookup.
@@ -1403,6 +1405,7 @@ func newShared(i *Interpreter) *shared {
 		cache:  jit.NewCache(len(i.code)),
 		queue:  compile.NewQueue(func() compile.Machine { m, _ := host.New(); return m }, 1),
 		module: newModule(i),
+		layout: newLayout(),
 		calls:  make([]atomic.Int64, len(i.code)),
 	}
 	r.profiles.entries = make([]atomic.Pointer[transform.Profile], len(i.code))
@@ -1661,51 +1664,57 @@ func newModule(i *Interpreter) transform.Module {
 		objects[c.Ref()] = transform.NewObject(i.heap.At(c.Ref()))
 	}
 	module := transform.Module{
-		Constants: i.constants,
-		Globals:   types.Kinds(i.globalTypes),
-		Objects:   objects,
-		Types:     i.types,
-		Tags:      i.tags,
-		Continuation: transform.Continuation{
-			Itab:      jit.Itab((*Continuation)(nil)),
-			Fn:        unsafe.Offsetof(Continuation{}.Fn),
-			Held:      unsafe.Offsetof(Continuation{}.held),
-			Cursor:    unsafe.Offsetof(Continuation{}.cursor),
-			State:     unsafe.Offsetof(Continuation{}.state),
-			Family:    unsafe.Offsetof(cursor{}.family),
-			Iterator:  unsafe.Offsetof(cursor{}.m),
-			Container: unsafe.Offsetof(cursor{}.addr),
-			Pos:       unsafe.Offsetof(cursor{}.pos),
-			Mark:      unsafe.Offsetof(Continuation{}.mark),
-			Frames:    unsafe.Offsetof(Continuation{}.frames),
-			Stack:     unsafe.Offsetof(Continuation{}.stack),
-			Prompts:   unsafe.Offsetof(Continuation{}.prompts),
-			Frame: transform.Frame{
-				Size:    unsafe.Sizeof(frame{}),
-				Addr:    unsafe.Offsetof(frame{}.addr),
-				Ref:     unsafe.Offsetof(frame{}.ref),
-				Release: unsafe.Offsetof(frame{}.release),
-				IP:      unsafe.Offsetof(frame{}.ip),
-				BP:      unsafe.Offsetof(frame{}.bp),
-			},
-			Prompt: transform.Prompt{
-				Size:   unsafe.Sizeof(prompt{}),
-				FP:     unsafe.Offsetof(prompt{}.fp),
-				SP:     unsafe.Offsetof(prompt{}.sp),
-				Cont:   unsafe.Offsetof(prompt{}.cont),
-				Clause: unsafe.Offsetof(prompt{}.clause),
-				Site:   unsafe.Offsetof(clause{}.site),
-			},
-			Fresh:     uint8(fresh),
-			Suspended: uint8(suspended),
-			Running:   uint8(running),
-			Consumed:  uint8(consumed),
-			Map:       uint8(walkMap),
-			Array:     uint8(walkArray),
-		},
+		Constants:     i.constants,
+		Globals:       types.Kinds(i.globalTypes),
+		Objects:       objects,
+		Types:         i.types,
+		Tags:          i.tags,
+		Continuations: true,
 	}
 	transform.MarkSuspends(module)
 	return module
+}
+
+// newLayout is the layout of a continuation that native code reads, which only
+// the interpreter can take.
+func newLayout() jit.ContinuationLayout {
+	return jit.ContinuationLayout{
+		Itab:      jit.Itab((*Continuation)(nil)),
+		Fn:        unsafe.Offsetof(Continuation{}.Fn),
+		Held:      unsafe.Offsetof(Continuation{}.held),
+		Cursor:    unsafe.Offsetof(Continuation{}.cursor),
+		State:     unsafe.Offsetof(Continuation{}.state),
+		Family:    unsafe.Offsetof(cursor{}.family),
+		Iterator:  unsafe.Offsetof(cursor{}.m),
+		Container: unsafe.Offsetof(cursor{}.addr),
+		Pos:       unsafe.Offsetof(cursor{}.pos),
+		Mark:      unsafe.Offsetof(Continuation{}.mark),
+		Frames:    unsafe.Offsetof(Continuation{}.frames),
+		Stack:     unsafe.Offsetof(Continuation{}.stack),
+		Prompts:   unsafe.Offsetof(Continuation{}.prompts),
+		Frame: jit.FrameLayout{
+			Size:    unsafe.Sizeof(frame{}),
+			Addr:    unsafe.Offsetof(frame{}.addr),
+			Ref:     unsafe.Offsetof(frame{}.ref),
+			Release: unsafe.Offsetof(frame{}.release),
+			IP:      unsafe.Offsetof(frame{}.ip),
+			BP:      unsafe.Offsetof(frame{}.bp),
+		},
+		Prompt: jit.PromptLayout{
+			Size:   unsafe.Sizeof(prompt{}),
+			FP:     unsafe.Offsetof(prompt{}.fp),
+			SP:     unsafe.Offsetof(prompt{}.sp),
+			Cont:   unsafe.Offsetof(prompt{}.cont),
+			Clause: unsafe.Offsetof(prompt{}.clause),
+			Site:   unsafe.Offsetof(clause{}.site),
+		},
+		Fresh:     uint8(fresh),
+		Suspended: uint8(suspended),
+		Running:   uint8(running),
+		Consumed:  uint8(consumed),
+		Map:       uint8(walkMap),
+		Array:     uint8(walkArray),
+	}
 }
 
 func metric(i *Interpreter, name string, value float64, labels ...prof.Label) {

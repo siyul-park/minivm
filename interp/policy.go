@@ -312,7 +312,7 @@ func (p *policy) count(i *Interpreter, addr int, fn *types.Function) {
 	if total < int64(p.threshold)<<p.raise(addr) || p.hasFailed(addr, jit.Baseline) {
 		return
 	}
-	p.shared.queue.Submit(compile.Unit{Address: addr, Function: fn, Module: p.shared.module, Profiles: p.feedback.snapshot(), Tier: jit.Baseline})
+	p.shared.queue.Submit(compile.Unit{Address: addr, Function: fn, Module: p.shared.module, Continuation: p.shared.layout, Profiles: p.feedback.snapshot(), Tier: jit.Baseline})
 }
 
 // account settles an exit that leaves native code, by its class: a trap costs
@@ -531,7 +531,7 @@ func (p *policy) observer(s *site, enter func(*Interpreter, *site) bool) func(*I
 			if total >= s.threshold && (total-s.threshold)%s.cadence == 0 && p.resolved(s.address, s.headers) {
 
 				p.drain(i)
-				u := compile.Unit{Address: s.address, Function: s.fn, Module: p.shared.module, Profiles: p.feedback.snapshot(), Tier: jit.Optimized, IP: s.ip, OSR: true}
+				u := compile.Unit{Address: s.address, Function: s.fn, Module: p.shared.module, Continuation: p.shared.layout, Profiles: p.feedback.snapshot(), Tier: jit.Optimized, IP: s.ip, OSR: true}
 				s.submitted = p.shared.queue.Submit(u)
 			}
 		case due:
@@ -593,7 +593,7 @@ func (p *policy) drain(i *Interpreter) {
 			return false
 		}
 		if p.entries[addr] >= graduate<<p.raise(addr) {
-			p.shared.queue.Submit(compile.Unit{Address: addr, Function: i.function(addr), Module: p.shared.module, Profiles: p.feedback.snapshot(), Tier: jit.Optimized})
+			p.shared.queue.Submit(compile.Unit{Address: addr, Function: i.function(addr), Module: p.shared.module, Continuation: p.shared.layout, Profiles: p.feedback.snapshot(), Tier: jit.Optimized})
 		}
 		return true
 	})

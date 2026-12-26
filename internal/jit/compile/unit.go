@@ -17,6 +17,8 @@ type Unit struct {
 	Address  int
 	Function *types.Function
 	Module   transform.Module
+	// Continuation is where lowering finds a continuation's state.
+	Continuation jit.ContinuationLayout
 	// Profiles is the feedback snapshot the compile reads, for the root and
 	// every function it joins.
 	Profiles transform.Profiles

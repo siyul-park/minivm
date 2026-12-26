@@ -43,7 +43,7 @@ type lowering struct {
 	upvals       bool
 	objects      transform.Objects
 	tags         []*types.Tag
-	continuation transform.Continuation
+	continuation jit.ContinuationLayout
 	states       map[ssa.Value]ssa.Operation
 	consts       map[ssa.Value]uint64
 	raw          map[ssa.Value]bool
@@ -279,7 +279,7 @@ func (l *lowering) Object(v ssa.Value) (transform.Object, bool) {
 }
 
 // Continuation returns the module's layout of a continuation.
-func (l *lowering) Continuation() transform.Continuation {
+func (l *lowering) Continuation() jit.ContinuationLayout {
 	return l.continuation
 }
 
@@ -371,7 +371,7 @@ func newLowering(manager *pass.Manager, f *ssa.Function, u Unit, m Machine) (*lo
 	}
 	l := &lowering{
 		manager: manager, f: f, m: m, a: asm.New(m.Arch()), fn: u.Function, address: u.Address, osr: osr,
-		count: u.Tier == jit.Baseline && !osr, objects: u.Module.Objects, tags: u.Module.Tags, continuation: u.Module.Continuation,
+		count: u.Tier == jit.Baseline && !osr, objects: u.Module.Objects, tags: u.Module.Tags, continuation: u.Continuation,
 		states: map[ssa.Value]ssa.Operation{}, consts: map[ssa.Value]uint64{}, raw: map[ssa.Value]bool{},
 		homes: homes, tmp: int32(f.Values()) + 4,
 		remats: map[ssa.Value]bool{},

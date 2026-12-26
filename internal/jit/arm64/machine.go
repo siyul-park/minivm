@@ -10,7 +10,6 @@ import (
 	"github.com/siyul-park/minivm/internal/jit"
 	"github.com/siyul-park/minivm/internal/jit/compile"
 	"github.com/siyul-park/minivm/internal/ssa"
-	"github.com/siyul-park/minivm/internal/transform"
 	"github.com/siyul-park/minivm/types"
 )
 
@@ -63,7 +62,7 @@ type Machine struct {
 	// write.
 	unwind, completion asm.Label
 	unwinds, completes bool
-	layout             transform.Continuation
+	layout             jit.ContinuationLayout
 }
 
 // bound is an index register proven within the slice an OpArrayBound names.

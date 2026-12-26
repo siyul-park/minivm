@@ -579,10 +579,10 @@ blk6: () <-- (blk1)
 				b.Bind(got).Emit(instr.DROP).Emit(instr.RETURN)
 			})}
 		m := transform.Module{
-			Constants:    []types.Boxed{types.BoxRef(2)},
-			Objects:      transform.Objects{2: {Function: body}},
-			Tags:         []*types.Tag{yield},
-			Continuation: transform.Continuation{Itab: 1},
+			Constants:     []types.Boxed{types.BoxRef(2)},
+			Objects:       transform.Objects{2: {Function: body}},
+			Tags:          []*types.Tag{yield},
+			Continuations: true,
 		}
 
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
@@ -619,10 +619,10 @@ blk2: () <-- (blk0)
 				b.Bind(got).Emit(instr.DROP).Emit(instr.RETURN)
 			})}
 		m := transform.Module{
-			Constants:    []types.Boxed{types.BoxRef(2)},
-			Objects:      transform.Objects{2: {Function: body}},
-			Tags:         []*types.Tag{yield},
-			Continuation: transform.Continuation{Itab: 1},
+			Constants:     []types.Boxed{types.BoxRef(2)},
+			Objects:       transform.Objects{2: {Function: body}},
+			Tags:          []*types.Tag{yield},
+			Continuations: true,
 		}
 
 		transform.MarkSuspends(m)
@@ -660,7 +660,7 @@ blk4: () <-- (blk0)
 		code := assemble(t, func(b *instr.Builder) {
 			b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.SUSPEND, 0).Emit(instr.I32_ADD).Emit(instr.RETURN)
 		})
-		m := transform.Module{Tags: []*types.Tag{yield}, Continuation: transform.Continuation{Itab: 1}}
+		m := transform.Module{Tags: []*types.Tag{yield}, Continuations: true}
 		for _, fn := range []*types.Function{
 			{Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}, Code: code},
 			{Typ: borrows, Code: code},
@@ -692,15 +692,15 @@ blk0: ()
 			})
 		}
 		for _, tt := range []struct {
-			name   string
-			fn     *types.Function
-			layout transform.Continuation
+			name          string
+			fn            *types.Function
+			continuations bool
 		}{
-			{"a tag with an i64 param", &types.Function{Typ: i32, Code: suspend(1, instr.I64_CONST, 1)}, transform.Continuation{Itab: 1}},
-			{"a module with no continuation layout", &types.Function{Typ: i32, Code: suspend(0, instr.I32_CONST, 1)}, transform.Continuation{}},
-			{"a closure", &types.Function{Typ: i32, Code: suspend(0, instr.I32_CONST, 1), Captures: []types.Type{types.TypeI32()}}, transform.Continuation{Itab: 1}},
+			{"a tag with an i64 param", &types.Function{Typ: i32, Code: suspend(1, instr.I64_CONST, 1)}, true},
+			{"a module with no continuation layout", &types.Function{Typ: i32, Code: suspend(0, instr.I32_CONST, 1)}, false},
+			{"a closure", &types.Function{Typ: i32, Code: suspend(0, instr.I32_CONST, 1), Captures: []types.Type{types.TypeI32()}}, true},
 		} {
-			m := transform.Module{Tags: []*types.Tag{yield, wide}, Continuation: tt.layout}
+			m := transform.Module{Tags: []*types.Tag{yield, wide}, Continuations: tt.continuations}
 			out, _, err := transform.Translate(m, nil, 2, tt.fn, 0)
 			if err != nil {
 				require.ErrorIs(t, err, transform.ErrUnsupported, tt.name)
@@ -726,10 +726,10 @@ blk0: ()
 				b.Bind(got).Emit(instr.DROP).Emit(instr.RETURN)
 			})}
 		m := transform.Module{
-			Constants:    []types.Boxed{types.BoxRef(2)},
-			Objects:      transform.Objects{2: {Function: body, Suspends: 2}},
-			Tags:         []*types.Tag{yield, other},
-			Continuation: transform.Continuation{Itab: 1},
+			Constants:     []types.Boxed{types.BoxRef(2)},
+			Objects:       transform.Objects{2: {Function: body, Suspends: 2}},
+			Tags:          []*types.Tag{yield, other},
+			Continuations: true,
 		}
 
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
@@ -762,18 +762,17 @@ blk0: ()
 			})}
 		at := width(instr.LOCAL_GET, 0) + width(instr.BR_IF, 0) + width(instr.LOCAL_GET, 0) + width(instr.RETURN) +
 			width(instr.LOCAL_GET, 0) + width(instr.CONST_GET, 0) + width(instr.CONT_NEW)
-		layout := transform.Continuation{Itab: 1}
 		for _, tt := range []struct {
-			name     string
-			body     transform.Object
-			layout   transform.Continuation
-			profiles transform.Profiles
+			name          string
+			body          transform.Object
+			continuations bool
+			profiles      transform.Profiles
 		}{
-			{"a body that suspends a tag its clause takes from a frame that borrows a param", transform.Object{Function: borrows, Suspends: 1}, layout, nil},
-			{"a module with no continuation layout", transform.Object{Function: plain}, transform.Continuation{}, nil},
-			{"a RESUME a deopt refuted", transform.Object{Function: plain}, layout, transform.Profiles{1: {Refuted: map[int]bool{at: true}}}},
+			{"a body that suspends a tag its clause takes from a frame that borrows a param", transform.Object{Function: borrows, Suspends: 1}, true, nil},
+			{"a module with no continuation layout", transform.Object{Function: plain}, false, nil},
+			{"a RESUME a deopt refuted", transform.Object{Function: plain}, true, transform.Profiles{1: {Refuted: map[int]bool{at: true}}}},
 		} {
-			m := transform.Module{Constants: []types.Boxed{types.BoxRef(2)}, Objects: transform.Objects{2: tt.body}, Tags: []*types.Tag{yield, other}, Continuation: tt.layout}
+			m := transform.Module{Constants: []types.Boxed{types.BoxRef(2)}, Objects: transform.Objects{2: tt.body}, Tags: []*types.Tag{yield, other}, Continuations: tt.continuations}
 			out, _, err := transform.Translate(m, tt.profiles, 1, fn, 0)
 			require.NoError(t, err, tt.name)
 			require.NoError(t, ssa.Verify(pass.NewManager(), out), tt.name)
@@ -802,10 +801,10 @@ blk0: ()
 				b.Bind(got).Emit(instr.SWAP).Emit(instr.DROP).Resume(nil).Emit(instr.RETURN)
 			})}
 		m := transform.Module{
-			Constants:    []types.Boxed{types.BoxRef(2)},
-			Objects:      transform.Objects{2: {Function: borrows}},
-			Tags:         []*types.Tag{yield},
-			Continuation: transform.Continuation{Itab: 1},
+			Constants:     []types.Boxed{types.BoxRef(2)},
+			Objects:       transform.Objects{2: {Function: borrows}},
+			Tags:          []*types.Tag{yield},
+			Continuations: true,
 		}
 		transform.MarkSuspends(m)
 
@@ -854,10 +853,10 @@ blk6: () <-- (blk1)
 			}),
 		}
 		m := transform.Module{
-			Constants:    []types.Boxed{types.BoxRef(2)},
-			Objects:      transform.Objects{2: {Function: body}},
-			Globals:      []types.Kind{types.KindRef},
-			Continuation: transform.Continuation{Itab: 1},
+			Constants:     []types.Boxed{types.BoxRef(2)},
+			Objects:       transform.Objects{2: {Function: body}},
+			Globals:       []types.Kind{types.KindRef},
+			Continuations: true,
 		}
 
 		out, _, err := transform.Translate(m, nil, 0, fn, 0)
