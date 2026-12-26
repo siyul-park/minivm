@@ -3,6 +3,7 @@ package codegen
 import (
 	"fmt"
 	"reflect"
+	"slices"
 
 	"github.com/dave/jennifer/jen"
 	"github.com/siyul-park/minivm/instr"
@@ -39,65 +40,32 @@ func containerGet(state *state, current step) (value, error) {
 	if len(state.stack) == 2 && current.op == instr.ARRAY_GET && state.stack[0].object != nil {
 		container := state.stack[0]
 		index := state.stack[1]
-		compile := append([]jen.Code(nil), container.compile...)
-		compile = append(compile, index.compile...)
-		body := []jen.Code{overflowAt(0)}
-		body = append(body, index.check...)
-		body = append(body, index.body...)
-		body = append(body,
+		read := slices.Concat(index.check, index.body, []jen.Code{
 			jen.List(jen.Id("array"), jen.Id("ok")).Op(":=").Id("i").Dot("heap").Dot("At").Call(container.object).Assert(typeName(container.typ)),
 			jen.If(jen.Op("!").Id("ok")).Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
 			jen.Id("at").Op(":=").Int().Call(index.raw),
 			indexGuard(jen.Id("at"), jen.Lit(1), jen.Len(jen.Id("array"))),
 			jen.Id("result").Op(":=").Add(boxElem(current.kind, jen.Id("array"), jen.Id("at"))),
-			jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Id("result"),
-			jen.Id("i").Dot("sp").Op("++"),
-			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width),
-		)
-		compile = append(compile,
-			jen.Id("c").Dot("ip").Op("+=").Lit(width(container.head)),
-			jen.Return(closure(body...)),
-		)
-		state.stack = nil
-		return value{op: current.op, head: container.head, compile: compile}, nil
+		}, push(state, jen.Id("result")))
+		return fusedGet(state, current, read), nil
 	}
 	if len(state.stack) == 2 && current.op == instr.ARRAY_GET && isContainerSource(state.stack[0].op) && state.stack[0].typ != nil {
 		container := state.stack[0]
 		index := state.stack[1]
-		compile := append([]jen.Code(nil), container.compile...)
-		compile = append(compile, index.compile...)
-		body := []jen.Code{overflowAt(0)}
-		body = append(body, container.check...)
-		body = append(body, container.body...)
-		body = append(body, index.check...)
-		body = append(body, index.body...)
-		body = append(body,
+		tail := func(result jen.Code) []jen.Code {
+			return append(push(state, result), jen.Return())
+		}
+		read := slices.Concat(container.check, container.body, index.check, index.body, []jen.Code{
 			reference(container.boxed),
 			jen.Id("at").Op(":=").Int().Call(index.raw),
-		)
-
-		tail := func(result jen.Code) []jen.Code {
-			return []jen.Code{
-				jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Add(result),
-				jen.Id("i").Dot("sp").Op("++"),
-				jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width),
-				jen.Return(),
-			}
-		}
-
-		body = append(body, jen.If(
-			jen.List(jen.Id("array"), jen.Id("ok")).Op(":=").Id("i").Dot("heap").Dot("At").Call(container.raw).Assert(typeName(container.typ)),
-			jen.Id("ok"),
-		).Block(append([]jen.Code{
-			indexGuard(jen.Id("at"), jen.Lit(1), jen.Len(jen.Id("array"))),
-		}, tail(boxElem(current.kind, jen.Id("array"), jen.Id("at")))...)...))
-		body = append(body, tail(jen.Id("i").Dot("arrayGet").Call(container.raw, jen.Id("at")))...)
-		compile = append(compile,
-			jen.Id("c").Dot("ip").Op("+=").Lit(width(container.head)),
-			jen.Return(closure(body...)),
-		)
-		state.stack = nil
-		return value{op: current.op, head: container.head, compile: compile}, nil
+			jen.If(
+				jen.List(jen.Id("array"), jen.Id("ok")).Op(":=").Id("i").Dot("heap").Dot("At").Call(container.raw).Assert(typeName(container.typ)),
+				jen.Id("ok"),
+			).Block(append([]jen.Code{
+				indexGuard(jen.Id("at"), jen.Lit(1), jen.Len(jen.Id("array"))),
+			}, tail(boxElem(current.kind, jen.Id("array"), jen.Id("at")))...)...),
+		}, tail(jen.Id("i").Dot("arrayGet").Call(container.raw, jen.Id("at"))))
+		return fusedGet(state, current, read), nil
 	}
 	if len(state.stack) == 2 && current.op == instr.STRUCT_GET && isContainerSource(state.stack[0].op) && state.stack[0].declared != nil {
 		return structGet(state, current)
@@ -116,6 +84,28 @@ func containerGet(state *state, current step) (value, error) {
 	)
 	state.stack = nil
 	return value{op: current.op, head: index.head, compile: compile}, nil
+}
+
+// fusedGet compiles the container and the index on the stack into one handler,
+// installed at the container's head, that runs read.
+func fusedGet(state *state, current step, read []jen.Code) value {
+	container := state.stack[0]
+	index := state.stack[1]
+	compile := slices.Concat(container.compile, index.compile, []jen.Code{
+		jen.Id("c").Dot("ip").Op("+=").Lit(width(container.head)),
+		jen.Return(closure(append([]jen.Code{overflowAt(0)}, read...)...)),
+	})
+	state.stack = nil
+	return value{op: current.op, head: container.head, compile: compile}
+}
+
+// push stores result on the stack and advances past the fused instructions.
+func push(state *state, result jen.Code) []jen.Code {
+	return []jen.Code{
+		jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Add(result),
+		jen.Id("i").Dot("sp").Op("++"),
+		jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width),
+	}
 }
 
 // containerFallback emits ARRAY_GET and STRUCT_GET from a resolved index expression,
