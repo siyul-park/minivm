@@ -144,6 +144,33 @@ func liveRefs(i *interp.Interpreter) int {
 	return n
 }
 
+// bitsOf is v, a float as its bits so that a comparison sees -0, and every NaN
+// as one value.
+func bitsOf(v types.Value) any {
+	switch f := v.(type) {
+	case types.F32:
+		if math.IsNaN(float64(f)) {
+			return "f32 NaN"
+		}
+		return math.Float32bits(float32(f))
+	case types.F64:
+		if math.IsNaN(float64(f)) {
+			return "f64 NaN"
+		}
+		return math.Float64bits(float64(f))
+	}
+	return v
+}
+
+// counting returns the I32 values 1 to n.
+func counting(n int) []types.Value {
+	values := make([]types.Value, n)
+	for i := range values {
+		values[i] = types.I32(i + 1)
+	}
+	return values
+}
+
 // generator returns a function that suspends 1, 2 and 3 to the item tag, and
 // one that returns a continuation of the function at constant 0.
 func generator() (item *types.Tag, gen, maker *types.Function) {
@@ -810,28 +837,6 @@ func TestRegistry_Marshal(t *testing.T) {
 		require.Equal(t, before, liveRefs(i))
 	})
 
-	t.Run("a func rejects a scalar param that does not fit", func(t *testing.T) {
-		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
-		r := interp.NewRegistry()
-		defer i.Close()
-
-		fn, err := r.Marshal(i, func(a int8, b uint8) int { return int(a) + int(b) })
-		require.NoError(t, err)
-		host := fn.(*interp.HostFunction)
-
-		got := make([]types.Boxed, 1)
-		_, _, err = host.Fn(i, []types.Boxed{types.BoxI8(-3), types.BoxI32(200)}, got)
-		require.NoError(t, err)
-		require.Equal(t, []types.Boxed{types.BoxI64(197)}, got)
-
-		_, _, err = host.Fn(i, []types.Boxed{types.BoxI32(300), types.BoxI32(1)}, make([]types.Boxed, 1))
-		require.ErrorIs(t, err, interp.ErrValueOverflow)
-		_, _, err = host.Fn(i, []types.Boxed{types.BoxI32(1), types.BoxI32(-1)}, make([]types.Boxed, 1))
-		require.ErrorIs(t, err, interp.ErrValueOverflow)
-		_, _, err = host.Fn(i, []types.Boxed{types.BoxF64(1), types.BoxI32(1)}, make([]types.Boxed, 1))
-		require.ErrorIs(t, err, interp.ErrTypeMismatch)
-	})
-
 	t.Run("concurrent calls on one func do not share state", func(t *testing.T) {
 		r := interp.NewRegistry()
 		prog := program.New(nil)
@@ -935,60 +940,13 @@ func TestRegistry_Marshal(t *testing.T) {
 		require.Equal(t, []types.Boxed{types.BoxI32(7000)}, got)
 	})
 
-	for name, tc := range map[string]struct {
-		fn   any
-		want types.Value
-	}{
-		"bool":       {func() bool { return true }, types.I1(true)},
-		"named bool": {func() marshalBool { return true }, types.I1(true)},
-		"int8":       {func() int8 { return -7 }, types.I8(-7)},
-		"int16":      {func() int16 { return -300 }, types.I32(-300)},
-		"named i32":  {func() marshalInt { return -9 }, types.I32(-9)},
-		"uint8":      {func() uint8 { return 255 }, types.I32(255)},
-		"named u8":   {func() marshalU8 { return 200 }, types.I32(200)},
-		"uint32":     {func() uint32 { return math.MaxUint32 }, types.I32(-1)},
-		"int":        {func() int { return math.MaxInt64 }, types.I64(math.MaxInt64)},
-		"min int64":  {func() int64 { return math.MinInt64 }, types.I64(math.MinInt64)},
-		"small i64":  {func() int64 { return -2 }, types.I64(-2)},
-		"max uint":   {func() uint { return math.MaxUint64 }, types.I64(-1)},
-		"high bit":   {func() uint64 { return 1 << 63 }, types.I64(math.MinInt64)},
-		"f32 inf":    {func() float32 { return float32(math.Inf(1)) }, types.F32(float32(math.Inf(1)))},
-		"f32 -inf":   {func() float32 { return float32(math.Inf(-1)) }, types.F32(float32(math.Inf(-1)))},
-		"named f32":  {func() marshalF32 { return 2.5 }, types.F32(2.5)},
-		"f32 nan":    {func() float32 { return float32(math.NaN()) }, types.F32(float32(math.NaN()))},
-		"f64 -inf":   {func() float64 { return math.Inf(-1) }, types.F64(math.Inf(-1))},
-		"string":     {func() string { return "s" }, types.String("s")},
-	} {
-		t.Run("a "+name+" result keeps its slot form", func(t *testing.T) {
-			i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
-			r := interp.NewRegistry()
-			defer i.Close()
-
-			fn, err := r.Marshal(i, tc.fn)
-			require.NoError(t, err)
-			got := make([]types.Boxed, 1)
-			_, _, err = fn.(*interp.HostFunction).Fn(i, nil, got)
-			require.NoError(t, err)
-			require.Len(t, got, 1)
-			var have types.Value = types.Unbox(got[0])
-			if got[0].Kind() == types.KindRef {
-				have, err = i.Load(got[0].Ref())
-				require.NoError(t, err)
-			}
-			if f, ok := tc.want.(types.F32); ok && math.IsNaN(float64(f)) {
-				require.True(t, math.IsNaN(float64(have.(types.F32))))
-				return
-			}
-			require.Equal(t, tc.want, have)
-		})
-	}
-
-	t.Run("a scalar func converts params and results by Go kind", func(t *testing.T) {
+	t.Run("a func converts its params and results", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
 		r := interp.NewRegistry()
 		defer i.Close()
 		cell, err := i.Alloc(types.I64(5 << 50))
 		require.NoError(t, err)
+		add := func(a int8, b uint8) int { return int(a) + int(b) }
 
 		for _, tc := range []struct {
 			name   string
@@ -997,6 +955,25 @@ func TestRegistry_Marshal(t *testing.T) {
 			want   []types.Value
 			err    string
 		}{
+			{"bool result", func() bool { return true }, nil, []types.Value{types.I1(true)}, ""},
+			{"named bool result", func() marshalBool { return true }, nil, []types.Value{types.I1(true)}, ""},
+			{"int8 result", func() int8 { return -7 }, nil, []types.Value{types.I8(-7)}, ""},
+			{"int16 result", func() int16 { return -300 }, nil, []types.Value{types.I32(-300)}, ""},
+			{"named i32 result", func() marshalInt { return -9 }, nil, []types.Value{types.I32(-9)}, ""},
+			{"uint8 result", func() uint8 { return 255 }, nil, []types.Value{types.I32(255)}, ""},
+			{"named u8 result", func() marshalU8 { return 200 }, nil, []types.Value{types.I32(200)}, ""},
+			{"uint32 result", func() uint32 { return math.MaxUint32 }, nil, []types.Value{types.I32(-1)}, ""},
+			{"int result", func() int { return math.MaxInt64 }, nil, []types.Value{types.I64(math.MaxInt64)}, ""},
+			{"min int64 result", func() int64 { return math.MinInt64 }, nil, []types.Value{types.I64(math.MinInt64)}, ""},
+			{"small i64 result", func() int64 { return -2 }, nil, []types.Value{types.I64(-2)}, ""},
+			{"max uint result", func() uint { return math.MaxUint64 }, nil, []types.Value{types.I64(-1)}, ""},
+			{"high bit result", func() uint64 { return 1 << 63 }, nil, []types.Value{types.I64(math.MinInt64)}, ""},
+			{"f32 inf result", func() float32 { return float32(math.Inf(1)) }, nil, []types.Value{types.F32(float32(math.Inf(1)))}, ""},
+			{"f32 -inf result", func() float32 { return float32(math.Inf(-1)) }, nil, []types.Value{types.F32(float32(math.Inf(-1)))}, ""},
+			{"named f32 result", func() marshalF32 { return 2.5 }, nil, []types.Value{types.F32(2.5)}, ""},
+			{"f32 nan result", func() float32 { return float32(math.NaN()) }, nil, []types.Value{types.F32(float32(math.NaN()))}, ""},
+			{"f64 -inf result", func() float64 { return math.Inf(-1) }, nil, []types.Value{types.F64(math.Inf(-1))}, ""},
+			{"string result", func() string { return "s" }, nil, []types.Value{types.String("s")}, ""},
 			{"wide i64 param", func(x int64) int64 { return x + 1 }, []types.Boxed{types.BoxRef(cell)}, []types.Value{types.I64(5<<50 + 1)}, ""},
 			{"bool normalizes", func(x bool) bool { return x }, []types.Boxed{types.BoxI32(5)}, []types.Value{types.I1(true)}, ""},
 			{"int8 overflow from i32", func(x int8) int8 { return x }, []types.Boxed{types.BoxI32(300)}, nil, "function param 0: value overflow: 300 overflows int8"},
@@ -1006,7 +983,7 @@ func TestRegistry_Marshal(t *testing.T) {
 			{"uint64 result above int64", func(x int32) uint64 { return uint64(x) << 63 }, []types.Boxed{types.BoxI32(1)}, []types.Value{types.I64(math.MinInt64)}, ""},
 			{"uintptr", func(x uintptr) uintptr { return x }, []types.Boxed{types.BoxI64(7)}, []types.Value{types.I64(7)}, ""},
 			{"wide i64 result", func(x int32) int64 { return int64(x) << 50 }, []types.Boxed{types.BoxI32(3)}, []types.Value{types.I64(3 << 50)}, ""},
-			{"uint8 result", func(x int32) uint8 { return uint8(x) }, []types.Boxed{types.BoxI32(0x1ff)}, []types.Value{types.I32(0xff)}, ""},
+			{"int32 narrowed to a uint8 result", func(x int32) uint8 { return uint8(x) }, []types.Boxed{types.BoxI32(0x1ff)}, []types.Value{types.I32(0xff)}, ""},
 			{"f32 rounds", func(x float32) float32 { return x }, []types.Boxed{types.BoxF64(1.1)}, []types.Value{types.F32(float32(1.1))}, ""},
 			{"mixed banks", func(a int32, b float64, c int64) (float64, int64) { return b * 2, c + int64(a) },
 				[]types.Boxed{types.BoxI32(1), types.BoxF64(1.5), types.BoxI64(10)}, []types.Value{types.F64(3), types.I64(11)}, ""},
@@ -1014,6 +991,18 @@ func TestRegistry_Marshal(t *testing.T) {
 			{"sin +inf", math.Sin, []types.Boxed{types.BoxF64(math.Inf(1))}, []types.Value{types.F64(math.NaN())}, ""},
 			{"sin -0", math.Sin, []types.Boxed{types.BoxF64(math.Copysign(0, -1))}, []types.Value{types.F64(math.Copysign(0, -1))}, ""},
 			{"sin subnormal", math.Sin, []types.Boxed{types.BoxF64(math.Float64frombits(1))}, []types.Value{types.F64(math.Float64frombits(1))}, ""},
+			{"int8 and uint8 params widen", add, []types.Boxed{types.BoxI8(-3), types.BoxI32(200)}, []types.Value{types.I64(197)}, ""},
+			{"int8 param overflows", add, []types.Boxed{types.BoxI32(300), types.BoxI32(1)}, nil, "function param 0: value overflow: 300 overflows int8"},
+			{"uint8 param overflows", add, []types.Boxed{types.BoxI32(1), types.BoxI32(-1)}, nil, "function param 1: value overflow: 4294967295 overflows uint8"},
+			{"float for an int8 param", add, []types.Boxed{types.BoxF64(1), types.BoxI32(1)}, nil, "function param 0: type mismatch: source=types.F64 target=int8"},
+			{"16 integer results keep their order", func() (int32, int32, int32, int32, int32, int32, int32, int32,
+				int32, int32, int32, int32, int32, int32, int32, int32) {
+				return 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+			}, nil, counting(16), ""},
+			{"17 integer results keep their order", func() (int32, int32, int32, int32, int32, int32, int32, int32,
+				int32, int32, int32, int32, int32, int32, int32, int32, int32) {
+				return 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17
+			}, nil, counting(17), ""},
 		} {
 			fn, err := r.Marshal(i, tc.fn)
 			require.NoError(t, err, tc.name)
@@ -1035,45 +1024,8 @@ func TestRegistry_Marshal(t *testing.T) {
 					have, err = i.Load(got[idx].Ref())
 					require.NoError(t, err, tc.name)
 				}
-				if f, ok := want.(types.F64); ok && math.IsNaN(float64(f)) {
-					require.True(t, math.IsNaN(float64(have.(types.F64))), tc.name)
-					continue
-				}
-				if f, ok := want.(types.F64); ok {
-					require.Equal(t, math.Float64bits(float64(f)), math.Float64bits(float64(have.(types.F64))), tc.name)
-					continue
-				}
-				require.Equal(t, want, have, tc.name)
+				require.Equal(t, bitsOf(want), bitsOf(have), "%s at result %d", tc.name, idx)
 			}
-		}
-	})
-
-	t.Run("scalar results keep their order at and beyond the ABI register limit", func(t *testing.T) {
-		for _, tc := range []struct {
-			name string
-			fn   any
-			size int
-		}{
-			{"16 integer results", func() (int32, int32, int32, int32, int32, int32, int32, int32,
-				int32, int32, int32, int32, int32, int32, int32, int32) {
-				return 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
-			}, 16},
-			{"17 integer results", func() (int32, int32, int32, int32, int32, int32, int32, int32,
-				int32, int32, int32, int32, int32, int32, int32, int32, int32) {
-				return 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17
-			}, 17},
-		} {
-			i := interp.MustNew(program.New(nil), interp.WithThreshold(-1))
-			fn, err := interp.NewRegistry().Marshal(i, tc.fn)
-			require.NoError(t, err, tc.name)
-
-			got := make([]types.Boxed, tc.size)
-			_, _, err = fn.(*interp.HostFunction).Fn(i, nil, got)
-			require.NoError(t, err, tc.name)
-			for idx, result := range got {
-				require.Equal(t, types.BoxI32(int32(idx+1)), result, "%s at result %d", tc.name, idx)
-			}
-			require.NoError(t, i.Close(), tc.name)
 		}
 	})
 
@@ -1879,47 +1831,35 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		}
 	})
 
-	t.Run("iter.Seq yields each value a continuation produces", func(t *testing.T) {
-		i := generatorVM()
-		defer i.Close()
-		before := liveRefs(i)
-		handle := startContinuation(t, i)
+	t.Run("iter.Seq yields what a continuation or a walker produces", func(t *testing.T) {
+		item, gen, maker := generator()
+		for _, tc := range []struct {
+			name string
+			prog *program.Program // leaves the handle on the stack
+			want []int32
+		}{
+			{"the values of a continuation", program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)},
+				program.WithTags(item), program.WithConstants(gen, maker)), []int32{1, 2, 3}},
+			{"the runes of a string walker", program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.STRING_ITER, 0)},
+				program.WithTags(item), program.WithConstants(types.String("Hi"))), []int32{72, 105}},
+			{"the keys of a map walker", program.New([]instr.Instruction{
+				instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20),
+				instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.MAP_ITER, 0),
+			}, program.WithTags(item), program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))), []int32{1, 2}},
+		} {
+			i := interp.MustNew(tc.prog)
+			defer i.Close()
+			before := liveRefs(i)
+			require.NoError(t, i.Run(context.Background()), tc.name)
+			handle, err := i.PopBoxed()
+			require.NoError(t, err, tc.name)
 
-		var seq iter.Seq[int32]
-		require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
-		require.Equal(t, []int32{1, 2, 3}, slices.Collect(seq))
-		require.NoError(t, i.Release(handle.Ref()))
-		require.Equal(t, before, liveRefs(i))
-	})
-
-	t.Run("iter.Seq yields the runes of a string walker", func(t *testing.T) {
-		item, _, _ := generator()
-		i := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.STRING_ITER, 0)},
-			program.WithTags(item), program.WithConstants(types.String("Hi"))))
-		defer i.Close()
-		require.NoError(t, i.Run(context.Background()))
-		handle, err := i.PopBoxed()
-		require.NoError(t, err)
-
-		var seq iter.Seq[int32]
-		require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
-		require.Equal(t, []int32{72, 105}, slices.Collect(seq))
-	})
-
-	t.Run("iter.Seq yields the keys of a map walker", func(t *testing.T) {
-		item, _, _ := generator()
-		i := interp.MustNew(program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20),
-			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.MAP_ITER, 0),
-		}, program.WithTags(item), program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))))
-		defer i.Close()
-		require.NoError(t, i.Run(context.Background()))
-		handle, err := i.PopBoxed()
-		require.NoError(t, err)
-
-		var seq iter.Seq[int32]
-		require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
-		require.Equal(t, []int32{1, 2}, slices.Collect(seq))
+			var seq iter.Seq[int32]
+			require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq), tc.name)
+			require.Equal(t, tc.want, slices.Collect(seq), tc.name)
+			require.NoError(t, i.Release(handle.Ref()), tc.name)
+			require.Equal(t, before, liveRefs(i), tc.name)
+		}
 	})
 
 	t.Run("iter.Seq takes the first resume from the handle and the rest from the latest continuation", func(t *testing.T) {
@@ -1955,47 +1895,43 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		})
 	})
 
-	t.Run("iter.Seq panics when a later suspension carries another tag", func(t *testing.T) {
+	t.Run("iter.Seq panics at a suspension it cannot yield and releases the continuation", func(t *testing.T) {
 		item, _, maker := generator()
 		other := &types.Tag{Name: "other", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		pair := &types.Tag{Name: "pair", Type: &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32()}}}
 		mixed := types.NewFunctionBuilder(&types.FunctionType{}).Append(
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SUSPEND, 0),
 			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.SUSPEND, 1),
 			instr.MustNew(instr.RETURN)).MustBuild()
-		i := interp.MustNew(program.New(nil, program.WithTags(item, other), program.WithConstants(mixed, maker)))
-		defer i.Close()
-		handle := startContinuation(t, i)
-
-		var seq iter.Seq[int32]
-		require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
-		var got []int32
-		require.Panics(t, func() {
-			for v := range seq {
-				got = append(got, v)
-			}
-		})
-		require.Equal(t, []int32{1}, got)
-	})
-
-	t.Run("iter.Seq panics with ErrTypeMismatch at a tag of more than one value and releases the continuation", func(t *testing.T) {
-		item, _, maker := generator()
-		pair := &types.Tag{Name: "pair", Type: &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32()}}}
 		wide := types.NewFunctionBuilder(&types.FunctionType{}).Append(
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.SUSPEND, 1),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.SUSPEND, 2),
 			instr.MustNew(instr.RETURN)).MustBuild()
-		i := interp.MustNew(program.New(nil, program.WithTags(item, pair), program.WithConstants(wide, maker)))
-		defer i.Close()
-		before := liveRefs(i)
-		handle := startContinuation(t, i)
+		for _, tc := range []struct {
+			name string
+			body *types.Function
+			want []int32 // yielded before the panic
+			err  string
+		}{
+			{"a later suspension carrying another tag", mixed, []int32{1}, "iter: type mismatch: tag other func(i32)"},
+			{"a tag of more than one value", wide, nil, "iter: type mismatch: tag pair func(i32, i32)"},
+		} {
+			i := interp.MustNew(program.New(nil, program.WithTags(item, other, pair), program.WithConstants(tc.body, maker)))
+			defer i.Close()
+			before := liveRefs(i)
+			handle := startContinuation(t, i)
 
-		var seq iter.Seq[int32]
-		require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq))
-		require.PanicsWithError(t, "iter: type mismatch: tag pair func(i32, i32)", func() {
-			for range seq {
-			}
-		})
-		i.Heap().Release(handle)
-		require.Equal(t, before, liveRefs(i))
+			var seq iter.Seq[int32]
+			require.NoError(t, interp.NewRegistry().Unmarshal(i, handle, &seq), tc.name)
+			var got []int32
+			require.PanicsWithError(t, tc.err, func() {
+				for v := range seq {
+					got = append(got, v)
+				}
+			}, tc.name)
+			require.Equal(t, tc.want, got, tc.name)
+			i.Heap().Release(handle)
+			require.Equal(t, before, liveRefs(i), tc.name)
+		}
 	})
 
 	t.Run("iter.Seq refuses a value that is not a continuation", func(t *testing.T) {
