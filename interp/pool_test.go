@@ -577,7 +577,6 @@ func TestPool_Get(t *testing.T) {
 
 		require.Equal(t, compiled, baseline())
 	})
-
 }
 
 func TestPool_Put(t *testing.T) {

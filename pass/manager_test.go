@@ -13,7 +13,7 @@ func (r runner[U, R]) Run(m *pass.Manager, unit U) (R, error) {
 	return r(m, unit)
 }
 
-func TestAnalysis_Get(t *testing.T) {
+func TestManager_Get(t *testing.T) {
 	t.Run("computes each unit once", func(t *testing.T) {
 		calls := 0
 		double := &pass.Analysis[int, int]{Run: func(_ *pass.Manager, n int) int { calls++; return 2 * n }}
