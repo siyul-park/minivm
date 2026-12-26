@@ -4176,7 +4176,7 @@ var runTests = slices.Concat([]runTest{
 		err:     interp.ErrFrameUnderflow,
 		exits:   []string{"deopt"},
 	},
-}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
+}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
 
@@ -7456,6 +7456,290 @@ func primitiveRows() []runTest {
 		for i := len(rows) - 4; i < len(rows); i++ {
 			rows[i].exits = []string{"bridge"}
 		}
+	}
+	return rows
+}
+
+// loaderRows read the operands a fused handler loads from locals, captures
+// and globals.
+func loaderRows() []runTest {
+	upvalI32Const := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
+		Captures(types.TypeI32()).Append(
+		instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I32_CONST, i32operand(3)), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN),
+	).MustBuild()
+	upvalI64Const := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI64()}}).
+		Captures(types.TypeI64()).Append(
+		instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I64_CONST, i64operand(3)), instr.MustNew(instr.I64_ADD), instr.MustNew(instr.RETURN),
+	).MustBuild()
+	upvalF32Const := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeF32()}}).
+		Captures(types.TypeF32()).Append(
+		instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(3))), instr.MustNew(instr.F32_ADD), instr.MustNew(instr.RETURN),
+	).MustBuild()
+	upvalF64Const := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeF64()}}).
+		Captures(types.TypeF64()).Append(
+		instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.F64_CONST, math.Float64bits(3)), instr.MustNew(instr.F64_ADD), instr.MustNew(instr.RETURN),
+	).MustBuild()
+	upvalLocal := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
+		Captures(types.TypeI32()).Locals(types.TypeI32()).Append(
+		instr.MustNew(instr.I32_CONST, i32operand(3)), instr.MustNew(instr.LOCAL_SET, 0),
+		instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN),
+	).MustBuild()
+	globalUpval := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI64()}}).
+		Captures(types.TypeI64()).Append(
+		instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I64_ADD), instr.MustNew(instr.RETURN),
+	).MustBuild()
+	upvalPair := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
+		Captures(types.TypeI32(), types.TypeI32()).Append(
+		instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.UPVAL_GET, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN),
+	).MustBuild()
+
+	return []runTest{
+		{
+			name: "loads local and local i64",
+			program: program.New([]instr.Instruction{
+				instr.MustNew(instr.I64_CONST, i64operand(5)), instr.MustNew(instr.LOCAL_SET, 0),
+				instr.MustNew(instr.I64_CONST, i64operand(3)), instr.MustNew(instr.LOCAL_SET, 1),
+				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I64_ADD),
+			}, program.WithLocals(types.TypeI64(), types.TypeI64())),
+			values: []types.Value{types.I64(8)},
+		},
+		{
+			name: "loads local and local f32",
+			program: program.New([]instr.Instruction{
+				instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(5))), instr.MustNew(instr.LOCAL_SET, 0),
+				instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(3))), instr.MustNew(instr.LOCAL_SET, 1),
+				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.F32_ADD),
+			}, program.WithLocals(types.TypeF32(), types.TypeF32())),
+			values: []types.Value{types.F32(8)},
+		},
+		{
+			name: "loads local and local f64",
+			program: program.New([]instr.Instruction{
+				instr.MustNew(instr.F64_CONST, math.Float64bits(5)), instr.MustNew(instr.LOCAL_SET, 0),
+				instr.MustNew(instr.F64_CONST, math.Float64bits(3)), instr.MustNew(instr.LOCAL_SET, 1),
+				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.F64_ADD),
+			}, program.WithLocals(types.TypeF64(), types.TypeF64())),
+			values: []types.Value{types.F64(8)},
+		},
+		{
+			name:  "loads upval and i32 constant",
+			exits: []string{"bridge"},
+			program: program.New([]instr.Instruction{
+				instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+			}, program.WithConstants(upvalI32Const)),
+			values: []types.Value{types.I32(8)},
+		},
+		{
+			name:  "loads upval and i64 constant",
+			exits: []string{"bridge"},
+			program: program.New([]instr.Instruction{
+				instr.MustNew(instr.I64_CONST, i64operand(5)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+			}, program.WithConstants(upvalI64Const)),
+			values: []types.Value{types.I64(8)},
+		},
+		{
+			name:  "loads upval and f32 constant",
+			exits: []string{"bridge"},
+			program: program.New([]instr.Instruction{
+				instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(5))), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+			}, program.WithConstants(upvalF32Const)),
+			values: []types.Value{types.F32(8)},
+		},
+		{
+			name:  "loads upval and f64 constant",
+			exits: []string{"bridge"},
+			program: program.New([]instr.Instruction{
+				instr.MustNew(instr.F64_CONST, math.Float64bits(5)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+			}, program.WithConstants(upvalF64Const)),
+			values: []types.Value{types.F64(8)},
+		},
+		{
+			name:  "loads upval and local",
+			exits: []string{"bridge"},
+			program: program.New([]instr.Instruction{
+				instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+			}, program.WithConstants(upvalLocal)),
+			values: []types.Value{types.I32(8)},
+		},
+		{
+			name: "loads global and i32 constant",
+			program: program.New([]instr.Instruction{
+				instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.GLOBAL_SET, 0),
+				instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I32_CONST, i32operand(3)), instr.MustNew(instr.I32_ADD),
+			}, program.WithGlobals(types.TypeI32())),
+			values: []types.Value{types.I32(8)},
+		},
+		{
+			name: "loads two globals",
+			program: program.New([]instr.Instruction{
+				instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.GLOBAL_SET, 0),
+				instr.MustNew(instr.I32_CONST, i32operand(3)), instr.MustNew(instr.GLOBAL_SET, 1),
+				instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_GET, 1), instr.MustNew(instr.I32_ADD),
+			}, program.WithGlobals(types.TypeI32(), types.TypeI32())),
+			values: []types.Value{types.I32(8)},
+		},
+		{
+			name:  "loads global and upval",
+			exits: []string{"bridge"},
+			program: program.New([]instr.Instruction{
+				instr.MustNew(instr.I64_CONST, i64operand(5)), instr.MustNew(instr.GLOBAL_SET, 0),
+				instr.MustNew(instr.I64_CONST, i64operand(3)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+			}, program.WithConstants(globalUpval), program.WithGlobals(types.TypeI64())),
+			values: []types.Value{types.I64(8)},
+		},
+		{
+			name:  "loads two upvals",
+			exits: []string{"bridge"},
+			program: program.New([]instr.Instruction{
+				instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.I32_CONST, i32operand(3)),
+				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+			}, program.WithConstants(upvalPair)),
+			values: []types.Value{types.I32(8)},
+		},
+	}
+}
+
+// borrowedRows read a wide i64 from a slot twice: the slot keeps its one ref.
+func borrowedRows() []runTest {
+
+	huge := int64(1) << 62
+	upval := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI64()}}).
+		Captures(types.TypeI64()).Append(
+		instr.MustNew(instr.I64_CONST, i64operand(1)), instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I64_ADD), instr.MustNew(instr.DROP),
+		instr.MustNew(instr.I64_CONST, i64operand(1)), instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I64_ADD),
+		instr.MustNew(instr.RETURN),
+	).MustBuild()
+
+	return []runTest{
+		{
+			name:  "repeated local reads keep the local reference",
+			exits: []string{"box"},
+			program: program.New([]instr.Instruction{
+				instr.MustNew(instr.I64_CONST, i64operand(huge)), instr.MustNew(instr.LOCAL_SET, 0),
+				instr.MustNew(instr.I64_CONST, i64operand(1)), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I64_ADD), instr.MustNew(instr.DROP),
+				instr.MustNew(instr.I64_CONST, i64operand(1)), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I64_ADD),
+			}, program.WithLocals(types.TypeI64())),
+			values: []types.Value{types.I64(huge + 1)},
+		},
+		{
+			name:  "mixed local reads keep the local reference",
+			exits: []string{"box"},
+			program: program.New([]instr.Instruction{
+				instr.MustNew(instr.I64_CONST, i64operand(huge)), instr.MustNew(instr.LOCAL_SET, 0),
+				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I64_CONST, i64operand(1)), instr.MustNew(instr.I64_ADD), instr.MustNew(instr.DROP),
+				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I64_ADD),
+			}, program.WithLocals(types.TypeI64())),
+			values: []types.Value{types.I64(2 * huge)},
+		},
+		{
+			name:  "repeated global reads keep the global reference",
+			exits: []string{"box"},
+			program: program.New([]instr.Instruction{
+				instr.MustNew(instr.I64_CONST, i64operand(huge)), instr.MustNew(instr.GLOBAL_SET, 0),
+				instr.MustNew(instr.I64_CONST, i64operand(1)), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I64_ADD), instr.MustNew(instr.DROP),
+				instr.MustNew(instr.I64_CONST, i64operand(1)), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I64_ADD),
+			}, program.WithGlobals(types.TypeI64())),
+			values: []types.Value{types.I64(huge + 1)},
+		},
+		{
+			name:  "repeated upval reads preserve the captured value",
+			exits: []string{"bridge", "box"},
+			program: program.New([]instr.Instruction{
+				instr.MustNew(instr.I64_CONST, i64operand(huge)),
+				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+			}, program.WithConstants(upval)),
+			values: []types.Value{types.I64(huge + 1)},
+		},
+		{
+			name:  "paired global reads preserve the global reference",
+			exits: []string{"box"},
+			program: program.New([]instr.Instruction{
+				instr.MustNew(instr.I64_CONST, i64operand(huge)), instr.MustNew(instr.GLOBAL_SET, 0),
+				instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I64_ADD), instr.MustNew(instr.DROP),
+				instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I64_ADD),
+			}, program.WithGlobals(types.TypeI64())),
+			values: []types.Value{types.I64(2 * huge)},
+		},
+	}
+}
+
+// producerRows return what each producer a RETURN fuses with leaves, through a
+// parameter, a global, a capture or a constant.
+func producerRows() []runTest {
+	wide := uint64(1) << 60 // outside the inline i64 range, so the value lives on the heap
+	half := uint64(1) << 47
+	ret := instr.MustNew(instr.RETURN)
+	call := instr.MustNew(instr.CALL)
+	// A row calls a function that returns what its body produces: via names how the body
+	// reaches arg, a parameter, a global set first, or a closure capture.
+	tests := []struct {
+		name    string
+		via     string
+		typ     types.Type
+		arg     instr.Instruction
+		body    []instr.Instruction
+		consts  []types.Value
+		returns []types.Type
+		want    []types.Value
+		exits   []string
+	}{
+		{name: "local i32", want: []types.Value{types.I32(7)}, via: "param", typ: types.TypeI32(), arg: instr.MustNew(instr.I32_CONST, 7), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), ret}},
+		{name: "local i64", exits: []string{"box"}, want: []types.Value{types.I64(1 << 60)}, via: "param", typ: types.TypeI64(), arg: instr.MustNew(instr.I64_CONST, wide), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), ret}},
+		{name: "local f32", want: []types.Value{types.F32(1.5)}, via: "param", typ: types.TypeF32(), arg: instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(1.5))), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), ret}},
+		{name: "local f64", want: []types.Value{types.F64(2.5)}, via: "param", typ: types.TypeF64(), arg: instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), ret}},
+		{name: "local ref", want: []types.Value{types.String("ref")}, via: "param", typ: types.TypeAny(), arg: instr.MustNew(instr.CONST_GET, 1), consts: []types.Value{types.String("ref")}, body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), ret}},
+		{name: "global i32", want: []types.Value{types.I32(9)}, via: "global", typ: types.TypeI32(), arg: instr.MustNew(instr.I32_CONST, 9), body: []instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0), ret}},
+		{name: "global i64", exits: []string{"box"}, want: []types.Value{types.I64(1 << 60)}, via: "global", typ: types.TypeI64(), arg: instr.MustNew(instr.I64_CONST, wide), body: []instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0), ret}},
+		{name: "global ref", want: []types.Value{types.String("ref")}, via: "global", typ: types.TypeAny(), arg: instr.MustNew(instr.CONST_GET, 1), consts: []types.Value{types.String("ref")}, body: []instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0), ret}},
+		{name: "upvalue i32", exits: []string{"bridge"}, want: []types.Value{types.I32(4)}, via: "capture", typ: types.TypeI32(), arg: instr.MustNew(instr.I32_CONST, 4), body: []instr.Instruction{instr.MustNew(instr.UPVAL_GET, 0), ret}},
+		{name: "upvalue i64", exits: []string{"bridge", "box"}, want: []types.Value{types.I64(1 << 60)}, via: "capture", typ: types.TypeI64(), arg: instr.MustNew(instr.I64_CONST, wide), body: []instr.Instruction{instr.MustNew(instr.UPVAL_GET, 0), ret}},
+		{name: "upvalue ref", exits: []string{"bridge"}, want: []types.Value{types.String("ref")}, via: "capture", typ: types.TypeAny(), arg: instr.MustNew(instr.CONST_GET, 1), consts: []types.Value{types.String("ref")}, body: []instr.Instruction{instr.MustNew(instr.UPVAL_GET, 0), ret}},
+		{name: "constant i32", want: []types.Value{types.I32(5)}, typ: types.TypeI32(), consts: []types.Value{types.I32(5)}, body: []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), ret}},
+		{name: "constant i64", exits: []string{"box"}, want: []types.Value{types.I64(1 << 60)}, typ: types.TypeI64(), consts: []types.Value{types.I64(1 << 60)}, body: []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), ret}},
+		{name: "constant f32", want: []types.Value{types.F32(1.5)}, typ: types.TypeF32(), consts: []types.Value{types.F32(1.5)}, body: []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), ret}},
+		{name: "constant f64", want: []types.Value{types.F64(2.5)}, typ: types.TypeF64(), consts: []types.Value{types.F64(2.5)}, body: []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), ret}},
+		{name: "immediate i32", want: []types.Value{types.I32(3)}, typ: types.TypeI32(), body: []instr.Instruction{instr.MustNew(instr.I32_CONST, 3), ret}},
+		{name: "immediate i64", exits: []string{"box"}, want: []types.Value{types.I64(1 << 60)}, typ: types.TypeI64(), body: []instr.Instruction{instr.MustNew(instr.I64_CONST, wide), ret}},
+		{name: "immediate f32", want: []types.Value{types.F32(1.5)}, typ: types.TypeF32(), body: []instr.Instruction{instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(1.5))), ret}},
+		{name: "immediate f64", want: []types.Value{types.F64(2.5)}, typ: types.TypeF64(), body: []instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), ret}},
+		{name: "i32.add", want: []types.Value{types.I32(12)}, via: "param", typ: types.TypeI32(), arg: instr.MustNew(instr.I32_CONST, 6), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.DUP), instr.MustNew(instr.I32_ADD), ret}},
+		{name: "i32.and", want: []types.Value{types.I32(6)}, via: "param", typ: types.TypeI32(), arg: instr.MustNew(instr.I32_CONST, 6), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.DUP), instr.MustNew(instr.I32_AND), ret}},
+		{name: "i64.add on the heap", exits: []string{"box"}, want: []types.Value{types.I64(1 << 61)}, via: "param", typ: types.TypeI64(), arg: instr.MustNew(instr.I64_CONST, wide), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.DUP), instr.MustNew(instr.I64_ADD), ret}},
+		{name: "i64.add overflowing the inline range", exits: []string{"box"}, want: []types.Value{types.I64(1 << 48)}, via: "param", typ: types.TypeI64(), arg: instr.MustNew(instr.I64_CONST, half), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.DUP), instr.MustNew(instr.I64_ADD), ret}},
+		{name: "f32.add", want: []types.Value{types.F32(3)}, via: "param", typ: types.TypeF32(), arg: instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(1.5))), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.DUP), instr.MustNew(instr.F32_ADD), ret}},
+		{name: "f64.mul", want: []types.Value{types.F64(2.25)}, via: "param", typ: types.TypeF64(), arg: instr.MustNew(instr.F64_CONST, math.Float64bits(1.5)), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.DUP), instr.MustNew(instr.F64_MUL), ret}},
+		{name: "two results", want: []types.Value{types.I32(2), types.I32(2)}, via: "param", typ: types.TypeI32(), returns: []types.Type{types.TypeI32(), types.TypeI32()}, arg: instr.MustNew(instr.I32_CONST, 2), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), ret}},
+	}
+	top := func(code []instr.Instruction, opts ...func(*program.Program)) *program.Program {
+		return program.New(code, opts...)
+	}
+	rows := []runTest{
+		{name: "returns from the module", program: top([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), ret}), err: interp.ErrFrameUnderflow, threaded: true},
+		{name: "returns a local from the module", program: top([]instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), ret}, program.WithLocals(types.TypeI32())), err: interp.ErrFrameUnderflow, threaded: true},
+	}
+	for _, tt := range tests {
+		sig := &types.FunctionType{Returns: []types.Type{tt.typ}}
+		if tt.returns != nil {
+			sig.Returns = tt.returns
+		}
+		builder := types.NewFunctionBuilder(sig)
+		code := []instr.Instruction{}
+		opts := []func(*program.Program){}
+		switch tt.via {
+		case "param":
+			sig.Params = []types.Type{tt.typ}
+			code = append(code, tt.arg, instr.MustNew(instr.CONST_GET, 0), call)
+		case "global":
+			opts = append(opts, program.WithGlobals(tt.typ))
+			code = append(code, tt.arg, instr.MustNew(instr.GLOBAL_SET, 0), instr.MustNew(instr.CONST_GET, 0), call)
+		case "capture":
+			builder.Captures(tt.typ)
+			code = append(code, tt.arg, instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), call)
+		default:
+			code = append(code, instr.MustNew(instr.CONST_GET, 0), call)
+		}
+		consts := append([]types.Value{builder.Append(tt.body...).MustBuild()}, tt.consts...)
+		rows = append(rows, runTest{name: "returns " + tt.name, program: top(code, append(opts, program.WithConstants(consts...))...), values: tt.want, exits: tt.exits})
 	}
 	return rows
 }
@@ -17323,245 +17607,6 @@ func TestInterpreter_Run(t *testing.T) {
 		require.ErrorIs(t, err, interp.ErrSegmentationFault)
 	})
 
-	t.Run("fused loaders compute the same result", func(t *testing.T) {
-		upvalI32Const := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
-			Captures(types.TypeI32()).Append(
-			instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I32_CONST, i32operand(3)), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN),
-		).MustBuild()
-		upvalI64Const := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI64()}}).
-			Captures(types.TypeI64()).Append(
-			instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I64_CONST, i64operand(3)), instr.MustNew(instr.I64_ADD), instr.MustNew(instr.RETURN),
-		).MustBuild()
-		upvalF32Const := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeF32()}}).
-			Captures(types.TypeF32()).Append(
-			instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(3))), instr.MustNew(instr.F32_ADD), instr.MustNew(instr.RETURN),
-		).MustBuild()
-		upvalF64Const := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeF64()}}).
-			Captures(types.TypeF64()).Append(
-			instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.F64_CONST, math.Float64bits(3)), instr.MustNew(instr.F64_ADD), instr.MustNew(instr.RETURN),
-		).MustBuild()
-		upvalLocal := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
-			Captures(types.TypeI32()).Locals(types.TypeI32()).Append(
-			instr.MustNew(instr.I32_CONST, i32operand(3)), instr.MustNew(instr.LOCAL_SET, 0),
-			instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN),
-		).MustBuild()
-		globalUpval := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI64()}}).
-			Captures(types.TypeI64()).Append(
-			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I64_ADD), instr.MustNew(instr.RETURN),
-		).MustBuild()
-		upvalPair := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
-			Captures(types.TypeI32(), types.TypeI32()).Append(
-			instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.UPVAL_GET, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN),
-		).MustBuild()
-
-		for _, tt := range []struct {
-			name string
-			prog *program.Program
-			opts []interp.Option
-			want types.Value
-		}{
-			{
-				name: "local and local i64",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I64_CONST, i64operand(5)), instr.MustNew(instr.LOCAL_SET, 0),
-					instr.MustNew(instr.I64_CONST, i64operand(3)), instr.MustNew(instr.LOCAL_SET, 1),
-					instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I64_ADD),
-				}, program.WithLocals(types.TypeI64(), types.TypeI64())),
-				want: types.I64(8),
-			},
-			{
-				name: "local and local f32",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(5))), instr.MustNew(instr.LOCAL_SET, 0),
-					instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(3))), instr.MustNew(instr.LOCAL_SET, 1),
-					instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.F32_ADD),
-				}, program.WithLocals(types.TypeF32(), types.TypeF32())),
-				want: types.F32(8),
-			},
-			{
-				name: "local and local f64",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.F64_CONST, math.Float64bits(5)), instr.MustNew(instr.LOCAL_SET, 0),
-					instr.MustNew(instr.F64_CONST, math.Float64bits(3)), instr.MustNew(instr.LOCAL_SET, 1),
-					instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.F64_ADD),
-				}, program.WithLocals(types.TypeF64(), types.TypeF64())),
-				want: types.F64(8),
-			},
-			{
-				name: "upval and i32 constant",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
-				}, program.WithConstants(upvalI32Const)),
-				want: types.I32(8),
-			},
-			{
-				name: "upval and i64 constant",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I64_CONST, i64operand(5)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
-				}, program.WithConstants(upvalI64Const)),
-				want: types.I64(8),
-			},
-			{
-				name: "upval and f32 constant",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(5))), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
-				}, program.WithConstants(upvalF32Const)),
-				want: types.F32(8),
-			},
-			{
-				name: "upval and f64 constant",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.F64_CONST, math.Float64bits(5)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
-				}, program.WithConstants(upvalF64Const)),
-				want: types.F64(8),
-			},
-			{
-				name: "upval and local",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
-				}, program.WithConstants(upvalLocal)),
-				want: types.I32(8),
-			},
-			{
-				name: "global and i32 constant",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.GLOBAL_SET, 0),
-					instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I32_CONST, i32operand(3)), instr.MustNew(instr.I32_ADD),
-				}, program.WithGlobals(types.TypeI32())),
-				want: types.I32(8),
-			},
-			{
-				name: "two globals",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.GLOBAL_SET, 0),
-					instr.MustNew(instr.I32_CONST, i32operand(3)), instr.MustNew(instr.GLOBAL_SET, 1),
-					instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_GET, 1), instr.MustNew(instr.I32_ADD),
-				}, program.WithGlobals(types.TypeI32(), types.TypeI32())),
-				want: types.I32(8),
-			},
-			{
-
-				name: "two globals unfused",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.GLOBAL_SET, 0),
-					instr.MustNew(instr.I32_CONST, i32operand(3)), instr.MustNew(instr.GLOBAL_SET, 1),
-					instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_GET, 1), instr.MustNew(instr.I32_ADD),
-				}, program.WithGlobals(types.TypeI32(), types.TypeI32())),
-				opts: []interp.Option{interp.WithTick(1)},
-				want: types.I32(8),
-			},
-			{
-				name: "global and upval",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I64_CONST, i64operand(5)), instr.MustNew(instr.GLOBAL_SET, 0),
-					instr.MustNew(instr.I64_CONST, i64operand(3)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
-				}, program.WithConstants(globalUpval), program.WithGlobals(types.TypeI64())),
-				want: types.I64(8),
-			},
-			{
-				name: "two upvals",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.I32_CONST, i32operand(3)),
-					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
-				}, program.WithConstants(upvalPair)),
-				want: types.I32(8),
-			},
-		} {
-			i := interp.MustNew(tt.prog, tt.opts...)
-
-			require.NoError(t, i.Run(context.Background()), tt.name)
-			got, err := i.Pop()
-			require.NoError(t, err, tt.name)
-			require.Equal(t, tt.want, got, tt.name)
-			require.NoError(t, i.Close(), tt.name)
-		}
-	})
-
-	t.Run("fused loaders borrow promoted i64 refs", func(t *testing.T) {
-
-		huge := int64(1) << 62
-		upval := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI64()}}).
-			Captures(types.TypeI64()).Append(
-			instr.MustNew(instr.I64_CONST, i64operand(1)), instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I64_ADD), instr.MustNew(instr.DROP),
-			instr.MustNew(instr.I64_CONST, i64operand(1)), instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I64_ADD),
-			instr.MustNew(instr.RETURN),
-		).MustBuild()
-
-		for _, tt := range []struct {
-			name string
-			prog *program.Program
-			want types.Value
-			refs int
-		}{
-			{
-				name: "repeated local reads keep the local reference",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I64_CONST, i64operand(huge)), instr.MustNew(instr.LOCAL_SET, 0),
-					instr.MustNew(instr.I64_CONST, i64operand(1)), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I64_ADD), instr.MustNew(instr.DROP),
-					instr.MustNew(instr.I64_CONST, i64operand(1)), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I64_ADD),
-				}, program.WithLocals(types.TypeI64())),
-				want: types.I64(huge + 1),
-				refs: 1,
-			},
-			{
-				name: "mixed local reads keep the local reference",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I64_CONST, i64operand(huge)), instr.MustNew(instr.LOCAL_SET, 0),
-					instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I64_CONST, i64operand(1)), instr.MustNew(instr.I64_ADD), instr.MustNew(instr.DROP),
-					instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I64_ADD),
-				}, program.WithLocals(types.TypeI64())),
-				want: types.I64(2 * huge),
-				refs: 1,
-			},
-			{
-				name: "repeated global reads keep the global reference",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I64_CONST, i64operand(huge)), instr.MustNew(instr.GLOBAL_SET, 0),
-					instr.MustNew(instr.I64_CONST, i64operand(1)), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I64_ADD), instr.MustNew(instr.DROP),
-					instr.MustNew(instr.I64_CONST, i64operand(1)), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I64_ADD),
-				}, program.WithGlobals(types.TypeI64())),
-				want: types.I64(huge + 1),
-				refs: 1,
-			},
-			{
-				name: "repeated upval reads preserve the captured value",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I64_CONST, i64operand(huge)),
-					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
-				}, program.WithConstants(upval)),
-				want: types.I64(huge + 1),
-				refs: 1,
-			},
-			{
-				name: "paired global reads preserve the global reference",
-				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I64_CONST, i64operand(huge)), instr.MustNew(instr.GLOBAL_SET, 0),
-					instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I64_ADD), instr.MustNew(instr.DROP),
-					instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I64_ADD),
-				}, program.WithGlobals(types.TypeI64())),
-				want: types.I64(2 * huge),
-				refs: 1,
-			},
-		} {
-			i := interp.MustNew(tt.prog)
-
-			require.NoError(t, i.Run(context.Background()), tt.name)
-			got, err := i.Pop()
-			require.NoError(t, err, tt.name)
-			require.Equal(t, tt.want, got, tt.name)
-			live := 0
-			for addr := 1; addr < i.HeapLen(); addr++ {
-				count, rcErr := i.RefCount(addr)
-				if rcErr != nil {
-					continue
-				}
-				live += count
-			}
-			require.Equal(t, tt.refs, live, tt.name)
-			require.NoError(t, i.Close(), tt.name)
-		}
-	})
-
 	t.Run("keeps continuation captures live without duplicate collector edges", func(t *testing.T) {
 		fn := types.NewFunctionBuilder(&types.FunctionType{
 			Params:  []types.Type{types.TypeAny()},
@@ -18701,117 +18746,6 @@ func TestInterpreter_Run(t *testing.T) {
 		value, after := settled(t, prog, func(p *prof.Profiler) bool { return nativeEntries(p) > 0 })
 		require.Equal(t, reference, value)
 		require.Equal(t, held, after, "the body's return released its prompt's reference")
-	})
-
-	t.Run("returns a fused producer as exact execution does", func(t *testing.T) {
-		wide := uint64(1) << 60 // outside the inline i64 range, so the value lives on the heap
-		half := uint64(1) << 47
-		ret := instr.MustNew(instr.RETURN)
-		call := instr.MustNew(instr.CALL)
-		// A row calls a function that returns what its body produces: via names how the body
-		// reaches arg, a parameter, a global set first, or a closure capture.
-		tests := []struct {
-			name    string
-			via     string
-			typ     types.Type
-			arg     instr.Instruction
-			body    []instr.Instruction
-			consts  []types.Value
-			returns []types.Type
-		}{
-			{name: "local i32", via: "param", typ: types.TypeI32(), arg: instr.MustNew(instr.I32_CONST, 7), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), ret}},
-			{name: "local i64", via: "param", typ: types.TypeI64(), arg: instr.MustNew(instr.I64_CONST, wide), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), ret}},
-			{name: "local f32", via: "param", typ: types.TypeF32(), arg: instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(1.5))), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), ret}},
-			{name: "local f64", via: "param", typ: types.TypeF64(), arg: instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), ret}},
-			{name: "local ref", via: "param", typ: types.TypeAny(), arg: instr.MustNew(instr.CONST_GET, 1), consts: []types.Value{types.String("ref")}, body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), ret}},
-			{name: "global i32", via: "global", typ: types.TypeI32(), arg: instr.MustNew(instr.I32_CONST, 9), body: []instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0), ret}},
-			{name: "global i64", via: "global", typ: types.TypeI64(), arg: instr.MustNew(instr.I64_CONST, wide), body: []instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0), ret}},
-			{name: "global ref", via: "global", typ: types.TypeAny(), arg: instr.MustNew(instr.CONST_GET, 1), consts: []types.Value{types.String("ref")}, body: []instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0), ret}},
-			{name: "upvalue i32", via: "capture", typ: types.TypeI32(), arg: instr.MustNew(instr.I32_CONST, 4), body: []instr.Instruction{instr.MustNew(instr.UPVAL_GET, 0), ret}},
-			{name: "upvalue i64", via: "capture", typ: types.TypeI64(), arg: instr.MustNew(instr.I64_CONST, wide), body: []instr.Instruction{instr.MustNew(instr.UPVAL_GET, 0), ret}},
-			{name: "upvalue ref", via: "capture", typ: types.TypeAny(), arg: instr.MustNew(instr.CONST_GET, 1), consts: []types.Value{types.String("ref")}, body: []instr.Instruction{instr.MustNew(instr.UPVAL_GET, 0), ret}},
-			{name: "constant i32", typ: types.TypeI32(), consts: []types.Value{types.I32(5)}, body: []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), ret}},
-			{name: "constant i64", typ: types.TypeI64(), consts: []types.Value{types.I64(1 << 60)}, body: []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), ret}},
-			{name: "constant f32", typ: types.TypeF32(), consts: []types.Value{types.F32(1.5)}, body: []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), ret}},
-			{name: "constant f64", typ: types.TypeF64(), consts: []types.Value{types.F64(2.5)}, body: []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), ret}},
-			{name: "immediate i32", typ: types.TypeI32(), body: []instr.Instruction{instr.MustNew(instr.I32_CONST, 3), ret}},
-			{name: "immediate i64", typ: types.TypeI64(), body: []instr.Instruction{instr.MustNew(instr.I64_CONST, wide), ret}},
-			{name: "immediate f32", typ: types.TypeF32(), body: []instr.Instruction{instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(1.5))), ret}},
-			{name: "immediate f64", typ: types.TypeF64(), body: []instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), ret}},
-			{name: "i32.add", via: "param", typ: types.TypeI32(), arg: instr.MustNew(instr.I32_CONST, 6), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.DUP), instr.MustNew(instr.I32_ADD), ret}},
-			{name: "i32.and", via: "param", typ: types.TypeI32(), arg: instr.MustNew(instr.I32_CONST, 6), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.DUP), instr.MustNew(instr.I32_AND), ret}},
-			{name: "i64.add on the heap", via: "param", typ: types.TypeI64(), arg: instr.MustNew(instr.I64_CONST, wide), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.DUP), instr.MustNew(instr.I64_ADD), ret}},
-			{name: "i64.add overflowing the inline range", via: "param", typ: types.TypeI64(), arg: instr.MustNew(instr.I64_CONST, half), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.DUP), instr.MustNew(instr.I64_ADD), ret}},
-			{name: "f32.add", via: "param", typ: types.TypeF32(), arg: instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(1.5))), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.DUP), instr.MustNew(instr.F32_ADD), ret}},
-			{name: "f64.mul", via: "param", typ: types.TypeF64(), arg: instr.MustNew(instr.F64_CONST, math.Float64bits(1.5)), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.DUP), instr.MustNew(instr.F64_MUL), ret}},
-			{name: "two results", via: "param", typ: types.TypeI32(), returns: []types.Type{types.TypeI32(), types.TypeI32()}, arg: instr.MustNew(instr.I32_CONST, 2), body: []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), ret}},
-		}
-		programs := map[string]struct {
-			program *program.Program
-			trap    error
-		}{
-			"module":       {trap: interp.ErrFrameUnderflow, program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), ret})},
-			"module local": {trap: interp.ErrFrameUnderflow, program: program.New([]instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), ret}, program.WithLocals(types.TypeI32()))},
-		}
-		for _, tt := range tests {
-			sig := &types.FunctionType{Returns: []types.Type{tt.typ}}
-			if tt.returns != nil {
-				sig.Returns = tt.returns
-			}
-			builder := types.NewFunctionBuilder(sig)
-			code := []instr.Instruction{}
-			opts := []func(*program.Program){}
-			switch tt.via {
-			case "param":
-				sig.Params = []types.Type{tt.typ}
-				code = append(code, tt.arg, instr.MustNew(instr.CONST_GET, 0), call)
-			case "global":
-				opts = append(opts, program.WithGlobals(tt.typ))
-				code = append(code, tt.arg, instr.MustNew(instr.GLOBAL_SET, 0), instr.MustNew(instr.CONST_GET, 0), call)
-			case "capture":
-				builder.Captures(tt.typ)
-				code = append(code, tt.arg, instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), call)
-			default:
-				code = append(code, instr.MustNew(instr.CONST_GET, 0), call)
-			}
-			consts := append([]types.Value{builder.Append(tt.body...).MustBuild()}, tt.consts...)
-			programs[tt.name] = struct {
-				program *program.Program
-				trap    error
-			}{program: program.New(code, append(opts, program.WithConstants(consts...))...)}
-		}
-		for name, tt := range programs {
-			var results [2]struct {
-				values []types.Value
-				err    error
-				live   int
-			}
-			for index, opts := range [][]interp.Option{nil, {interp.WithTick(1)}} {
-				vm := interp.MustNew(tt.program, opts...)
-				results[index].err = vm.Run(context.Background())
-				for results[index].err == nil && vm.Len() > 0 {
-					value, err := vm.Pop()
-					require.NoError(t, err, name)
-					results[index].values = append(results[index].values, value)
-				}
-				results[index].live = live(vm)
-				require.NoError(t, vm.Close(), name)
-			}
-			fused, exact := results[0], results[1]
-			if tt.trap == nil {
-				require.NoError(t, exact.err, name)
-				require.NotEmpty(t, exact.values, name)
-				require.Equal(t, exact, fused, name)
-				continue
-			}
-			require.ErrorIs(t, exact.err, tt.trap, name)
-			require.ErrorIs(t, fused.err, tt.trap, name)
-			var fusedErr, exactErr *interp.RuntimeError
-			require.ErrorAs(t, fused.err, &fusedErr, name)
-			require.ErrorAs(t, exact.err, &exactErr, name)
-			require.Equal(t, exactErr.Frames, fusedErr.Frames, name)
-			require.Equal(t, exact.live, fused.live, name)
-		}
 	})
 
 	t.Run("a loop calling a marshaled host function stays native", func(t *testing.T) {
