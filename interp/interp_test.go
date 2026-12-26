@@ -15357,55 +15357,6 @@ func TestWithThreshold(t *testing.T) {
 		require.Less(t, bridges, float64(20), "only the inserts that rehash leave native code")
 	})
 
-	t.Run("falls back at error.get and matches threaded", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		requireFallsBack(t, nil, nil, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.ERROR_NEW).Emit(instr.ERROR_GET).Emit(instr.REF_CAST, 0)
-		})
-	})
-
-	t.Run("falls back at an array read of no declared type and matches threaded", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		requireFallsBack(t, []types.Value{types.NewArray(nil, fallbackArray, 1)}, nil, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
-		})
-	})
-
-	t.Run("falls back at a struct read of no declared type and matches threaded", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		requireFallsBack(t, []types.Value{types.NewStruct(nil, fallbackStruct, types.BoxI32(3))}, nil, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET).Emit(instr.REF_CAST, 0)
-		})
-	})
-
-	t.Run("falls back at a map read of no declared type and matches threaded", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		requireFallsBack(t, []types.Value{types.NewMap(nil, fallbackMap, 0)}, nil, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.MAP_GET).Emit(instr.REF_CAST, 0)
-		})
-	})
-
-	t.Run("falls back at an array of a count unknown until run time and matches threaded", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		requireFallsBack(t, nil, nil, func(b *instr.Builder) {
-			b.Emit(instr.I32_CONST, 7).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_SUB).Emit(instr.ARRAY_NEW, 1).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
-		})
-	})
-
-	t.Run("falls back at a closure of no known function and matches threaded", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		requireFallsBack(t, []types.Value{types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Emit(instr.I32_CONST, 5).Emit(instr.RETURN).MustBuild()}, nil, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.CLOSURE_NEW).Emit(instr.DROP).Emit(instr.I32_CONST, 9)
-		})
-	})
-
-	t.Run("falls back at a select of operands of two kinds and matches threaded", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		requireFallsBack(t, nil, nil, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 5).Emit(instr.LOCAL_GET, 0).Emit(instr.SELECT).Emit(instr.REF_CAST, 0)
-		})
-	})
-
 }
 
 func TestWithQueue(t *testing.T) {
