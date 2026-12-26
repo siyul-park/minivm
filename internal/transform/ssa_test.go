@@ -1466,11 +1466,7 @@ func TestSSAPass_Run(t *testing.T) {
 			rewritten := duplicateConstants(program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.DROP)}, program.WithConstants(f)))
 			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewAnalysisManager(), rewritten)
 			require.NoError(t, err)
-			var got []instr.Opcode
-			instr.ForEach(rewritten.Constants[0].(*types.Function).Code, func(_ int, inst instr.Instruction) bool {
-				got = append(got, inst.Opcode())
-				return true
-			})
+			got := opcodesOf(rewritten.Constants[0].(*types.Function).Code)
 			if inverse, ok := inverses[op]; ok {
 				require.Contains(t, got, inverse, instr.TypeOf(op).Mnemonic)
 				require.NotContains(t, got, op, instr.TypeOf(op).Mnemonic)
@@ -2105,11 +2101,7 @@ func TestSSAPass_Run(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 
-			var emitted []instr.Opcode
-			instr.ForEach(got.Constants[0].(*types.Function).Code, func(_ int, inst instr.Instruction) bool {
-				emitted = append(emitted, inst.Opcode())
-				return true
-			})
+			emitted := opcodesOf(got.Constants[0].(*types.Function).Code)
 			sequence := []instr.Opcode{instr.DUP, instr.REF_TEST, instr.I32_EQZ, instr.BR_IF, instr.REF_CAST}
 			fused := 0
 			for i := range emitted {
@@ -2255,11 +2247,7 @@ func TestSSAPass_Run(t *testing.T) {
 			_, err := transform.NewSSAPass(o3(), false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
-			var emitted []instr.Opcode
-			instr.ForEach(got.Constants[0].(*types.Function).Code, func(_ int, inst instr.Instruction) bool {
-				emitted = append(emitted, inst.Opcode())
-				return true
-			})
+			emitted := opcodesOf(got.Constants[0].(*types.Function).Code)
 			// Each operand is reloaded and cast after its test; the cast values stay on the stack for the add.
 			require.Contains(t, fmt.Sprint(emitted), strings.Trim(fmt.Sprint([]instr.Opcode{
 				instr.LOCAL_GET, instr.DUP, instr.REF_TEST, instr.I32_EQZ, instr.BR_IF, instr.REF_CAST,
