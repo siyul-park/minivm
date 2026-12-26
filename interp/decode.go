@@ -232,20 +232,37 @@ func unmarshalKey(d *Decoder, val types.Value, p unsafe.Pointer) error {
 // unmarshalMap decodes a VM map into a Go map.
 func unmarshalMap(t reflect.Type, index UnmarshalerFunc, elem *conversion) UnmarshalerFunc {
 	return func(d *Decoder, val types.Value, p unsafe.Pointer) error {
-		var out reflect.Value
+		m, ok := val.(*types.Map)
+		if !ok {
+			return fmt.Errorf("%w: source=%T", ErrTypeMismatch, val)
+		}
+		// The entry count is known, so the destination is sized once.
+		out := reflect.MakeMapWithSize(t, m.Len())
 		entryKey, entryValue := reflect.New(t.Key()).Elem(), reflect.New(t.Elem()).Elem()
-		reserve := func(n int) { out = reflect.MakeMapWithSize(t, n) }
-		set := func(k, v types.Value) error {
-			if err := index(d, k, entryKey.Addr().UnsafePointer()); err != nil {
-				return fmt.Errorf("map key: %w", err)
+		var err error
+		m.Range(func(key, value types.Boxed) bool {
+			k, keyErr := d.interp.deref(key)
+			if keyErr != nil {
+				err = fmt.Errorf("map key: %w", keyErr)
+				return false
 			}
-			if err := elem.set(d, v, entryValue.Addr().UnsafePointer()); err != nil {
-				return fmt.Errorf("map value: %w", err)
+			v, valueErr := d.interp.deref(value)
+			if valueErr != nil {
+				err = fmt.Errorf("map value: %w", valueErr)
+				return false
+			}
+			if keyErr := index(d, k, entryKey.Addr().UnsafePointer()); keyErr != nil {
+				err = fmt.Errorf("map key: %w", keyErr)
+				return false
+			}
+			if valueErr := elem.set(d, v, entryValue.Addr().UnsafePointer()); valueErr != nil {
+				err = fmt.Errorf("map value: %w", valueErr)
+				return false
 			}
 			out.SetMapIndex(entryKey, entryValue)
-			return nil
-		}
-		if err := d.entries(val, reserve, set); err != nil {
+			return true
+		})
+		if err != nil {
 			return err
 		}
 		reflect.NewAt(t, p).Elem().Set(out)
@@ -276,32 +293,6 @@ func (d *Decoder) elements(val types.Value) (int, func(int) (types.Value, error)
 	default:
 		return 0, nil, fmt.Errorf("%w: source=%T", ErrTypeMismatch, val)
 	}
-}
-
-// entries walks a VM map, reporting the entry count first so the destination
-// is sized once.
-func (d *Decoder) entries(val types.Value, reserve func(int), set func(key, value types.Value) error) error {
-	m, ok := val.(*types.Map)
-	if !ok {
-		return fmt.Errorf("%w: source=%T", ErrTypeMismatch, val)
-	}
-	reserve(m.Len())
-	var err error
-	m.Range(func(key, value types.Boxed) bool {
-		k, keyErr := d.interp.deref(key)
-		if keyErr != nil {
-			err = fmt.Errorf("map key: %w", keyErr)
-			return false
-		}
-		elem, valueErr := d.interp.deref(value)
-		if valueErr != nil {
-			err = fmt.Errorf("map value: %w", valueErr)
-			return false
-		}
-		err = set(k, elem)
-		return err == nil
-	})
-	return err
 }
 
 func fill(d *Decoder, elem *conversion, base unsafe.Pointer, stride uintptr, n int, read func(int) (types.Value, error)) error {
