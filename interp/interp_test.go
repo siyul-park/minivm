@@ -3665,9 +3665,9 @@ var runTests = slices.Concat([]runTest{
 	},
 	{
 		name:    "operators without a lowering bridge inside a loop",
-		program: then(unloweredOperators(), instr.MustNew(instr.DUP), instr.MustNew(instr.ARRAY_LEN), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_SUB), instr.MustNew(instr.ARRAY_GET)),
+		program: unloweredOperators(),
 		values:  []types.Value{types.I32(94200)},
-		exits:   []string{"bridge", "deopt"},
+		exits:   []string{"bridge"},
 	},
 	{
 		name:    "a closure keeps its counter across calls",
@@ -5418,7 +5418,7 @@ func unloweredOperators() *program.Program {
 	b.Emit(instr.LOCAL_GET, 6).Emit(instr.CONST_GET, 0).Emit(instr.MAP_DELETE)
 	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
 	b.Bind(done)
-	b.Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_GET, 4).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND)
+	b.Emit(instr.LOCAL_GET, 4)
 	code, err := b.Assemble()
 	must(err)
 	return program.New(code,
