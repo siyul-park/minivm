@@ -4634,6 +4634,20 @@ func drain(vm *interp.Interpreter, prog *program.Program) {
 	}
 }
 
+// constantRefs counts the references to each of prog's constants, zero for one
+// that holds no heap value or was freed.
+func constantRefs(vm *interp.Interpreter, prog *program.Program) []int {
+	counts := make([]int, len(prog.Constants))
+	for i := range counts {
+		constant, err := vm.Const(i)
+		must(err)
+		if constant.Kind() == types.KindRef {
+			counts[i], _ = vm.RefCount(constant.Ref())
+		}
+	}
+	return counts
+}
+
 // digestScalar folds the k on the stack into an i32, as fold does, but a
 // float digests its value and sign, not its bits, since a NaN's payload is
 // unspecified.
@@ -17425,7 +17439,7 @@ func TestInterpreter_Run(t *testing.T) {
 			for _, tt := range runTests {
 				name := tt.name + "/" + mode.name
 				vm := interp.MustNew(tt.program, mode.opts...)
-				before := refsOf(vm)
+				before, constants := refsOf(vm), constantRefs(vm, tt.program)
 
 				err := vm.Run(context.Background())
 
@@ -17438,8 +17452,13 @@ func TestInterpreter_Run(t *testing.T) {
 					}
 					require.Equal(t, len(tt.program.Locals), vm.Len(), name)
 				}
+				drain(vm, tt.program)
+				// A trapped run keeps what its frames hold, but never gives up a
+				// reference a constant still has.
+				for idx, count := range constantRefs(vm, tt.program) {
+					require.GreaterOrEqual(t, count, constants[idx], name)
+				}
 				if tt.err == nil {
-					drain(vm, tt.program)
 					require.Equal(t, before, refsOf(vm), name)
 				}
 				require.NoError(t, vm.Close(), name)

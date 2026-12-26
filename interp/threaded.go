@@ -124961,8 +124961,10 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := unboxRef[types.String](i, i.stack[i.sp-1])
-				v2 := unboxRef[types.String](i, i.stack[i.sp-2])
+				v1 := deref[types.String](i, i.stack[i.sp-1])
+				v2 := deref[types.String](i, i.stack[i.sp-2])
+				i.heap.Dec(i.stack[i.sp-1].Ref())
+				i.heap.Dec(i.stack[i.sp-2].Ref())
 				i.sp--
 				i.stack[i.sp-1] = types.BoxI1(v2 == v1)
 				i.fr.ip++
@@ -124974,8 +124976,10 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := unboxRef[types.String](i, i.stack[i.sp-1])
-				v2 := unboxRef[types.String](i, i.stack[i.sp-2])
+				v1 := deref[types.String](i, i.stack[i.sp-1])
+				v2 := deref[types.String](i, i.stack[i.sp-2])
+				i.heap.Dec(i.stack[i.sp-1].Ref())
+				i.heap.Dec(i.stack[i.sp-2].Ref())
 				i.sp--
 				i.stack[i.sp-1] = types.BoxI1(v2 != v1)
 				i.fr.ip++
@@ -124987,8 +124991,10 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := unboxRef[types.String](i, i.stack[i.sp-1])
-				v2 := unboxRef[types.String](i, i.stack[i.sp-2])
+				v1 := deref[types.String](i, i.stack[i.sp-1])
+				v2 := deref[types.String](i, i.stack[i.sp-2])
+				i.heap.Dec(i.stack[i.sp-1].Ref())
+				i.heap.Dec(i.stack[i.sp-2].Ref())
 				i.sp--
 				i.stack[i.sp-1] = types.BoxI1(v2 < v1)
 				i.fr.ip++
@@ -125000,8 +125006,10 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := unboxRef[types.String](i, i.stack[i.sp-1])
-				v2 := unboxRef[types.String](i, i.stack[i.sp-2])
+				v1 := deref[types.String](i, i.stack[i.sp-1])
+				v2 := deref[types.String](i, i.stack[i.sp-2])
+				i.heap.Dec(i.stack[i.sp-1].Ref())
+				i.heap.Dec(i.stack[i.sp-2].Ref())
 				i.sp--
 				i.stack[i.sp-1] = types.BoxI1(v2 > v1)
 				i.fr.ip++
@@ -125013,8 +125021,10 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := unboxRef[types.String](i, i.stack[i.sp-1])
-				v2 := unboxRef[types.String](i, i.stack[i.sp-2])
+				v1 := deref[types.String](i, i.stack[i.sp-1])
+				v2 := deref[types.String](i, i.stack[i.sp-2])
+				i.heap.Dec(i.stack[i.sp-1].Ref())
+				i.heap.Dec(i.stack[i.sp-2].Ref())
 				i.sp--
 				i.stack[i.sp-1] = types.BoxI1(v2 <= v1)
 				i.fr.ip++
@@ -125026,8 +125036,10 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := unboxRef[types.String](i, i.stack[i.sp-1])
-				v2 := unboxRef[types.String](i, i.stack[i.sp-2])
+				v1 := deref[types.String](i, i.stack[i.sp-1])
+				v2 := deref[types.String](i, i.stack[i.sp-2])
+				i.heap.Dec(i.stack[i.sp-1].Ref())
+				i.heap.Dec(i.stack[i.sp-2].Ref())
 				i.sp--
 				i.stack[i.sp-1] = types.BoxI1(v2 >= v1)
 				i.fr.ip++

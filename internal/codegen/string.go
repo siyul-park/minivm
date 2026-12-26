@@ -32,11 +32,14 @@ func stringConcat() jen.Code {
 }
 
 // stringCompare lowers the string comparison rel. The operands pop right to
-// left, so the left operand is the one under the top.
+// left, so the left operand is the one under the top. Both are checked before
+// either is released, so a trap leaves them with the stack.
 func stringCompare(rel string) jen.Code {
 	return handler(underflow(2),
-		jen.Id("v1").Op(":=").Id("unboxRef").Index(jen.Qual(typesPkg, "String")).Call(jen.Id("i"), top(1)),
-		jen.Id("v2").Op(":=").Id("unboxRef").Index(jen.Qual(typesPkg, "String")).Call(jen.Id("i"), top(2)),
+		jen.Id("v1").Op(":=").Id("deref").Index(jen.Qual(typesPkg, "String")).Call(jen.Id("i"), top(1)),
+		jen.Id("v2").Op(":=").Id("deref").Index(jen.Qual(typesPkg, "String")).Call(jen.Id("i"), top(2)),
+		jen.Id("i").Dot("heap").Dot("Dec").Call(top(1).Dot("Ref").Call()),
+		jen.Id("i").Dot("heap").Dot("Dec").Call(top(2).Dot("Ref").Call()),
 		jen.Id("i").Dot("sp").Op("--"),
 		top(1).Op("=").Qual(typesPkg, "BoxI1").Call(jen.Id("v2").Op(rel).Id("v1")),
 		next())
