@@ -75992,15 +75992,15 @@ func fuseConstGet213(c *threader, start int) func(*Interpreter) {
 			locals := len(fn.Locals)
 			c.ip += 3
 			return func(i *Interpreter) {
-				if i.sp == len(i.stack) {
-					panic(trapped{ErrStackOverflow, 0})
-				}
-				if i.sp < params {
-					panic(ErrStackUnderflow)
-				}
 				if i.fp == 1 {
+					if i.sp == len(i.stack) {
+						panic(trapped{ErrStackOverflow, 0})
+					}
 					if i.fp == len(i.frames) {
 						panic(ErrFrameOverflow)
+					}
+					if i.sp < params {
+						panic(ErrStackUnderflow)
 					}
 					if i.sp+locals > len(i.stack) {
 						panic(ErrStackOverflow)
@@ -76029,6 +76029,12 @@ func fuseConstGet213(c *threader, start int) func(*Interpreter) {
 					}
 					return
 				}
+				if i.sp == len(i.stack) {
+					panic(trapped{ErrStackOverflow, 0})
+				}
+				if i.sp < params {
+					panic(ErrStackUnderflow)
+				}
 				f := i.fr
 				base := f.bp
 				if base+params+locals > len(i.stack) {
@@ -76052,6 +76058,7 @@ func fuseConstGet213(c *threader, start int) func(*Interpreter) {
 				f.addr = addr
 				f.ref = addr
 				f.ip = 0
+				f.bp = base
 				f.returns = returns
 				f.release = false
 				i.sp = base + params + locals
@@ -76072,15 +76079,15 @@ func fuseConstGet213(c *threader, start int) func(*Interpreter) {
 			locals := len(tmpl.Locals)
 			c.ip += 3
 			return func(i *Interpreter) {
-				if i.sp == len(i.stack) {
-					panic(trapped{ErrStackOverflow, 0})
-				}
-				if i.sp < params {
-					panic(ErrStackUnderflow)
-				}
 				if i.fp == 1 {
+					if i.sp == len(i.stack) {
+						panic(trapped{ErrStackOverflow, 0})
+					}
 					if i.fp == len(i.frames) {
 						panic(ErrFrameOverflow)
+					}
+					if i.sp < params {
+						panic(ErrStackUnderflow)
 					}
 					if i.sp+locals > len(i.stack) {
 						panic(ErrStackOverflow)
@@ -76089,7 +76096,7 @@ func fuseConstGet213(c *threader, start int) func(*Interpreter) {
 						copy(i.stack[i.sp:i.sp+locals], i.zeros[int(fn.Fn)])
 					}
 					f := &i.frames[i.fp]
-					f.code = i.code[fn.Fn]
+					f.code = i.code[int(fn.Fn)]
 					f.upvals = fn.Upvals
 					f.addr = int(fn.Fn)
 					f.ref = addr
@@ -76109,6 +76116,12 @@ func fuseConstGet213(c *threader, start int) func(*Interpreter) {
 					}
 					return
 				}
+				if i.sp == len(i.stack) {
+					panic(trapped{ErrStackOverflow, 0})
+				}
+				if i.sp < params {
+					panic(ErrStackUnderflow)
+				}
 				f := i.fr
 				base := f.bp
 				if base+params+locals > len(i.stack) {
@@ -76127,11 +76140,12 @@ func fuseConstGet213(c *threader, start int) func(*Interpreter) {
 				if locals > 0 {
 					copy(i.stack[base+params:base+params+locals], i.zeros[int(fn.Fn)])
 				}
-				f.code = i.code[fn.Fn]
+				f.code = i.code[int(fn.Fn)]
 				f.upvals = fn.Upvals
 				f.addr = int(fn.Fn)
 				f.ref = addr
 				f.ip = 0
+				f.bp = base
 				f.returns = returns
 				f.release = false
 				i.sp = base + params + locals
@@ -76180,34 +76194,7 @@ func fuseConstGet213(c *threader, start int) func(*Interpreter) {
 				i.sp = base + returns
 				i.fr.ip += 1
 				if i.fp > 1 {
-					f := i.fr
-					if i.sp < f.returns {
-						panic(ErrStackUnderflow)
-					}
-					// A frame owns its params, locals, and any operands left below the
-					// returned values; only the returns pass to the caller, so everything
-					// under them is released here. land does the same when an exception
-					// unwinds the frame, and the cycle collector needs counts to be exact.
-					for _, value := range i.stack[f.bp : i.sp-f.returns] {
-						i.heap.Release(value)
-					}
-					switch f.returns {
-					case 0:
-					case 1:
-						i.stack[f.bp] = i.stack[i.sp-1]
-					default:
-						copy(i.stack[f.bp:f.bp+f.returns], i.stack[i.sp-f.returns:i.sp])
-					}
-					i.sp = f.bp + f.returns
-					if f.release {
-						i.heap.Dec(f.ref)
-					}
-					f.code = nil
-					i.fp--
-					i.fr = &i.frames[i.fp-1]
-					if n := len(i.prompts); n > 0 && i.prompts[n-1].fp >= i.fp {
-						i.finish()
-					}
+					i.retire(true)
 				}
 			}
 		default:
@@ -76344,7 +76331,7 @@ func fuseConstGet215(c *threader, start int) func(*Interpreter) {
 					copy(i.stack[i.sp:i.sp+locals], i.zeros[int(fn.Fn)])
 				}
 				f := &i.frames[i.fp]
-				f.code = i.code[fn.Fn]
+				f.code = i.code[int(fn.Fn)]
 				f.upvals = fn.Upvals
 				f.addr = int(fn.Fn)
 				f.ref = addr
@@ -122181,7 +122168,7 @@ var (
 					params := len(fn.Typ.Params)
 					returns := len(fn.Typ.Returns)
 					locals := len(fn.Locals)
-					if i.sp <= params {
+					if i.sp < params+1 {
 						panic(ErrStackUnderflow)
 					}
 					if i.sp+locals-1 > len(i.stack) {
@@ -122223,7 +122210,7 @@ var (
 					params := len(fn.Typ.Params)
 					returns := len(fn.Typ.Returns)
 					locals := len(tmpl.Locals)
-					if i.sp <= params {
+					if i.sp < params+1 {
 						panic(ErrStackUnderflow)
 					}
 					if i.sp+locals-1 > len(i.stack) {
@@ -122233,7 +122220,7 @@ var (
 						copy(i.stack[i.sp-1:i.sp+locals-1], i.zeros[int(fn.Fn)])
 					}
 					f := &i.frames[i.fp]
-					f.code = i.code[fn.Fn]
+					f.code = i.code[int(fn.Fn)]
 					f.upvals = fn.Upvals
 					f.addr = int(fn.Fn)
 					f.ref = addr
@@ -122328,31 +122315,28 @@ var (
 				switch fn := i.heap.At(addr).(type) {
 				case *types.Function:
 					{
-						code := addr
 						ref := addr
 						var upvals []types.Boxed
 						params := len(fn.Typ.Params)
 						returns := len(fn.Typ.Returns)
 						locals := len(fn.Locals)
-						if i.sp <= params {
-							panic(ErrStackUnderflow)
-						}
-						var f *frame
-						var base int
 						if i.fp == 1 {
 							if i.fp == len(i.frames) {
 								panic(ErrFrameOverflow)
+							}
+							if i.sp < params+1 {
+								panic(ErrStackUnderflow)
 							}
 							if i.sp+locals-1 > len(i.stack) {
 								panic(ErrStackOverflow)
 							}
 							if locals > 0 {
-								copy(i.stack[i.sp-1:i.sp+locals-1], i.zeros[code])
+								copy(i.stack[i.sp-1:i.sp+locals-1], i.zeros[addr])
 							}
 							f := &i.frames[i.fp]
-							f.code = i.code[code]
+							f.code = i.code[addr]
 							f.upvals = upvals
-							f.addr = code
+							f.addr = addr
 							f.ref = ref
 							f.ip = 0
 							f.bp = i.sp - params - 1
@@ -122370,8 +122354,11 @@ var (
 							}
 							return
 						}
-						f = i.fr
-						base = f.bp
+						if i.sp < params+1 {
+							panic(ErrStackUnderflow)
+						}
+						f := i.fr
+						base := f.bp
 						if base+params+locals > len(i.stack) {
 							panic(ErrStackOverflow)
 						}
@@ -122386,11 +122373,11 @@ var (
 							i.heap.Dec(f.ref)
 						}
 						if locals > 0 {
-							copy(i.stack[base+params:base+params+locals], i.zeros[code])
+							copy(i.stack[base+params:base+params+locals], i.zeros[addr])
 						}
-						f.code = i.code[code]
+						f.code = i.code[addr]
 						f.upvals = upvals
-						f.addr = code
+						f.addr = addr
 						f.ref = ref
 						f.ip = 0
 						f.bp = base
@@ -122416,14 +122403,12 @@ var (
 						params := len(fn.Typ.Params)
 						returns := len(fn.Typ.Returns)
 						locals := len(tmpl.Locals)
-						if i.sp <= params {
-							panic(ErrStackUnderflow)
-						}
-						var f *frame
-						var base int
 						if i.fp == 1 {
 							if i.fp == len(i.frames) {
 								panic(ErrFrameOverflow)
+							}
+							if i.sp < params+1 {
+								panic(ErrStackUnderflow)
 							}
 							if i.sp+locals-1 > len(i.stack) {
 								panic(ErrStackOverflow)
@@ -122452,8 +122437,11 @@ var (
 							}
 							return
 						}
-						f = i.fr
-						base = f.bp
+						if i.sp < params+1 {
+							panic(ErrStackUnderflow)
+						}
+						f := i.fr
+						base := f.bp
 						if base+params+locals > len(i.stack) {
 							panic(ErrStackOverflow)
 						}
@@ -122526,34 +122514,7 @@ var (
 						i.fr.ip += 1
 					}
 					if i.fp > 1 {
-						f := i.fr
-						if i.sp < f.returns {
-							panic(ErrStackUnderflow)
-						}
-						// A frame owns its params, locals, and any operands left below the
-						// returned values; only the returns pass to the caller, so everything
-						// under them is released here. land does the same when an exception
-						// unwinds the frame, and the cycle collector needs counts to be exact.
-						for _, value := range i.stack[f.bp : i.sp-f.returns] {
-							i.heap.Release(value)
-						}
-						switch f.returns {
-						case 0:
-						case 1:
-							i.stack[f.bp] = i.stack[i.sp-1]
-						default:
-							copy(i.stack[f.bp:f.bp+f.returns], i.stack[i.sp-f.returns:i.sp])
-						}
-						i.sp = f.bp + f.returns
-						if f.release {
-							i.heap.Dec(f.ref)
-						}
-						f.code = nil
-						i.fp--
-						i.fr = &i.frames[i.fp-1]
-						if n := len(i.prompts); n > 0 && i.prompts[n-1].fp >= i.fp {
-							i.finish()
-						}
+						i.retire(true)
 					}
 				default:
 					panic(ErrTypeMismatch)

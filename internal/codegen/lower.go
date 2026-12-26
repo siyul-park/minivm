@@ -58,7 +58,6 @@ type value struct {
 }
 
 type target struct {
-	code   jen.Code
 	addr   jen.Code
 	upvals jen.Code
 	ref    jen.Code
