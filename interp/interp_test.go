@@ -4302,7 +4302,6 @@ func TestWithFuel(t *testing.T) {
 
 func TestWithThreshold(t *testing.T) {
 	t.Run("runs a body a threaded resumer starts or restores in native code with threaded parity", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
 		item := &types.Tag{Name: "item", Type: &types.FunctionType{Params: []types.Type{types.TypeString()}}}
@@ -4484,7 +4483,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("takes a br_table edge over dead code natively as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		f := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
@@ -4501,7 +4499,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("raises a divide by zero whose quotient native code drops", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		typ := &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}
@@ -4540,7 +4537,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("completes module code with the values its end leaves past a trap's span", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		// The loop counts local 1 up to 16 over a 7 it never pops, and its
 		// header branches to an UNREACHABLE before the count: the trap's
@@ -4597,7 +4593,6 @@ func TestWithThreshold(t *testing.T) {
 	// A trap arm that holds a fresh array never returns or completes, so it
 	// must not make a return over owned values decline the unit.
 	t.Run("compiles a module loop whose trap arm holds an owned value", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		// The array sits beneath an i32, where no return would take it.
@@ -4638,7 +4633,6 @@ func TestWithThreshold(t *testing.T) {
 
 	// The trap arm is in a function a refused module loop calls.
 	t.Run("compiles a function a refused module loop calls whose trap arm holds an owned value", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		// The array sits beneath an i32, where no return would take it.
@@ -4688,7 +4682,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("runs a call of a leaf callee as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		type result struct {
@@ -4756,7 +4749,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("reports a fused trap at the faulting instruction in every tier", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		tests := []struct {
@@ -4927,7 +4919,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("reports threaded's heap exhaustion from a callout with threaded's counts", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		b := instr.NewBuilder()
@@ -4979,7 +4970,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("serves array.slice as a callout with threaded's results and counts", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		// slicer sums the lengths of n slices of an eight-element array of
@@ -5110,7 +5100,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("enters a hot recursive function's native code", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := fibCallsProgram(t, 20)
 		want := runProgram(t, prog)
@@ -5141,7 +5130,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("runs a hot function natively by default", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := fibCallsProgram(t, 20)
 		want := runProgram(t, prog)
@@ -5172,11 +5160,10 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("enters native code within one long profiled Run by default", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
-		// 1300 calls of fib(15) are 2,564,900 frame entries, more than the
-		// automatic policy's 2^21 dormancy that one Run must outlast.
-		prog := fibCallsProgram(t, 1300)
+		// 2048 calls of fib(15) are 4,040,704 frame entries: one Run outlasts
+		// the automatic policy's 2^21 dormancy and then a compile.
+		prog := fibCallsProgram(t, 2048)
 		want := runProgram(t, prog)
 
 		profiler := prof.New()
@@ -5192,14 +5179,13 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("enters native code within one long Run without safepoints by default", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
-		// Each program outlasts the automatic policy's 2^21 dormancy: 1300
-		// calls of fib(15) are 2,564,900 frame entries, and 5<<19 iterations
-		// are 2,621,440 back edges.
+		// Each program outlasts the automatic policy's 2^21 dormancy and then
+		// a compile: 2048 calls of fib(15) are 4,040,704 frame entries, and
+		// 4<<20 iterations are as many back edges and more.
 		for _, prog := range []*program.Program{
-			fibCallsProgram(t, 1300),
-			iterativeFibProgram(t, 5<<19),
+			fibCallsProgram(t, 2048),
+			iterativeFibProgram(t, 4<<20),
 		} {
 			want := runProgram(t, prog)
 
@@ -5217,7 +5203,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("enters native code under a hook or fuel", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		b := instr.NewBuilder()
@@ -5265,7 +5250,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("exhausts fuel inside a native loop", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		prog := iterativeFibProgram(t, 1<<22)
@@ -5283,7 +5267,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("shows a hook threaded state inside a native loop and keeps its writes", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 1 << 20
 		prog := iterativeFibProgram(t, n)
@@ -5358,7 +5341,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("shows a hook the native callers of a call it runs", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		g := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
@@ -5419,7 +5401,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("stops a Run with a hook's error inside native code", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := iterativeFibProgram(t, 1<<20)
 		stop := errors.New("stop")
@@ -5444,7 +5425,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("runs WithTick(1) exactly, without native code", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := iterativeFibProgram(t, 1<<12)
 		count := func(opts ...interp.Option) int {
@@ -5470,7 +5450,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("learns the callee of a dynamic call to a gated function or a closure from its deopt by default", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		// 2000 calls are 7 times the automatic policy's 256-call floor, so
 		// each run's site is hot, and 16 runs repeat the site's learned callee.
@@ -5547,7 +5526,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("calls a callee cast out of an any parameter natively as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 1000
 
@@ -5588,7 +5566,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("recompiles a invalidated function only after more calls than its first compile", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		inc := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
@@ -5641,7 +5618,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("runs code shorter than a Go entry threaded by default", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		for _, prog := range []*program.Program{
 			program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.NOP)}),
@@ -5664,7 +5640,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("runs a self tail call as a native loop", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := tailRefProgram(t, 1000)
 		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
@@ -5723,7 +5698,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("runs mutual tail calls as one native unit", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 1000
 		for _, tt := range []struct {
@@ -5828,7 +5802,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("recompiles with a guard refuted inside a tail-call member bridged", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 1000
 		prog := memberGuardProgram(t, n, n-501)
@@ -5856,7 +5829,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("completes a deep self tail call without growing frames", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		// 100_000 tail calls outgrow the 4 frames 25_000 times over.
 		prog := tailRefProgram(t, 100_000)
@@ -5875,7 +5847,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("cancels a long self tail call", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := tailRefProgram(t, math.MaxInt32)
 
@@ -5900,7 +5871,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps a bridged loop-free module native", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		record := node()
 		b := instr.NewBuilder()
@@ -5965,7 +5935,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("invalidates a loop that only bridges and releases", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()
 		loop, done := b.Label(), b.Label()
@@ -6028,7 +5997,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("stays native across a tail call to a function outside its translation", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		// f counts to 1000, then tail calls g, which no member can host: g
 		// declares a slot f does not.
@@ -6083,7 +6051,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("stays native across a declined bridge its work pays for", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		// Each run spins 6 back edges, then reaches an ARRAY_NEW the
 		// interpreter never serves: a fallback its work pays for, where a deopt
@@ -6137,7 +6104,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps a native callee whose caller's work pays for its declined bridge", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		// f makes 16 native calls, then reaches an ARRAY_NEW the interpreter
 		// never serves; g calls f natively, so f's work and its fallback are
@@ -6184,7 +6150,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("stops entering a loop whose bridge the interpreter never serves", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		// ARRAY_NEW is never served natively: each run exits at its first one.
 		fb := instr.NewBuilder()
@@ -6238,7 +6203,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("serves a type test its loop's back edges nearly pay for at the cast price", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		// Each iteration serves one ref.test, a struct of a structurally equal
 		// type, and credits one back edge: a cast serve's 1.2 units leave the
@@ -6286,7 +6250,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("refills a loop's budget at a safepoint", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		sum := sumFunction(t)
 		b := instr.NewBuilder()
@@ -6328,7 +6291,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("releases a dying ref parameter on exit", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		fnBuilder := instr.NewBuilder()
 		fnBuilder.Emit(instr.I32_CONST, 42).Emit(instr.RETURN)
@@ -6384,7 +6346,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("treats NaN as unordered in float comparisons", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const warm = 1000
 		nan := uint64(math.Float32bits(float32(math.NaN())))
@@ -6438,7 +6399,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("catches a native division by zero in a guest handler", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		fn := divFunction(t)
 		b := instr.NewBuilder()
@@ -6484,7 +6444,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("records a native trap's frames on the caught Error", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		fn := divFunction(t)
 		b := instr.NewBuilder()
@@ -6534,7 +6493,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("records a served callee's caught trap frames under its native callers", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		catcher := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeString(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
 		start, end, catch := catcher.Label(), catcher.Label(), catcher.Label()
@@ -6599,7 +6557,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("reports an uncaught division by zero's stack trace", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		fn := divFunction(t)
 		b := instr.NewBuilder()
@@ -6629,7 +6586,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("bridges STRING_CONCAT", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		fn := concatFunction(t)
 		b := instr.NewBuilder()
@@ -6674,7 +6630,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("bridges STRUCT_NEW", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		record := node()
 		b := instr.NewBuilder()
@@ -6734,7 +6689,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("bridges ARRAY_NEW_DEFAULT", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const length = 4
 		elem := types.NewArrayType(types.TypeI32())
@@ -6783,7 +6737,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("declines a trapping ARRAY_NEW_DEFAULT", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		elem := types.NewArrayType(types.TypeI32())
 		b := instr.NewBuilder()
@@ -6834,7 +6787,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("bridges string ops", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := texts(t, 20_000)
 		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
@@ -6881,7 +6833,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("declines a string op that exhausts the heap", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const limit = 20_000
 		prog := texts(t, 2*limit)
@@ -6916,7 +6867,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("bridges unlowered operators in a loop", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		dict, list := types.NewMapType(types.TypeI32(), types.TypeI32()), types.NewArrayType(types.TypeI32())
 		wide, named := types.NewMapType(types.TypeI32(), types.TypeI64()), types.NewMapType(types.TypeString(), types.TypeI32())
@@ -7037,7 +6987,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("selects between two refs", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()
 		loop, done := b.Label(), b.Label()
@@ -7100,7 +7049,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("deoptimizes an unlowered operator that traps", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const warm = 4000
 		b := instr.NewBuilder()
@@ -7164,7 +7112,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("traps a non-string operand of a lowered string relation as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const warm = 4000
 		for _, op := range []instr.Opcode{instr.STRING_LT, instr.STRING_GT, instr.STRING_LE, instr.STRING_GE} {
@@ -7210,7 +7157,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps a callee native while its native calls amortize bridges", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		// The loop adds f(i) for i < n. f(0) bridges three string ops with no
 		// native work between them; every other f(i) loops four times first,
@@ -7290,7 +7236,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("passes an i64 stored to an any local to an any parameter boxed", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		// add(a, b) takes the i64 fast path when both operands test i64 and
@@ -7365,7 +7310,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("releases the cell of a wide i64 passed to a borrowed any parameter", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		// low(a) reads its any parameter and never writes it, so it borrows it.
@@ -7394,7 +7338,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps the kind its operands share through a bitwise operation stored to an any local", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		// f(a, b) counts, over 500 steps, ref.test against type result of a op b
@@ -7456,7 +7399,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps the tag i8 locals holding an i32 give a bitwise operation returned as any", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		// f returns a op b of two locals declared i8 that hold i32 words, so
@@ -7475,7 +7417,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("tests each value against each scalar type natively as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		var progs []nativeProg
 		for _, v := range castValues {
@@ -7489,7 +7430,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("branches a type test into a cast of each value as each scalar type natively as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		var progs []nativeProg
 		for _, v := range castValues {
@@ -7508,7 +7448,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("casts each value to its scalar type natively as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		var progs []nativeProg
 		for _, v := range castValues {
@@ -7557,7 +7496,6 @@ func TestWithThreshold(t *testing.T) {
 		}},
 	}
 	t.Run("fuses a cast of each value in each form natively as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		var progs []nativeProg
 		deopts, want := map[string]float64{}, map[string]float64{}
@@ -7599,7 +7537,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("releases a wide i64 on the stack after ref.cast unboxes it", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		compareNative(t, castProgram(t, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 0) }, nil, func(b *instr.Builder) {
 			b.Emit(instr.I64_CONST, 1<<60|5).Emit(instr.REF_CAST, 3)
@@ -7608,7 +7545,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("tests each operand against a reference type natively as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		want, got := map[string]bool{}, map[string]bool{}
 		for _, c := range castCases {
@@ -7621,7 +7557,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("branches a type test into a cast of each operand natively as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		type exited struct {
 			Bridged bool
@@ -7642,7 +7577,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("casts each operand that hits to a reference type natively as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		want, got := map[string]bool{}, map[string]bool{}
 		for _, c := range castCases {
@@ -7658,7 +7592,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("casts each operand to any natively as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		want, got := map[string]float64{}, map[string]float64{}
 		for _, c := range castCases {
@@ -7676,7 +7609,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("tests each operand against any natively as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		want, got := map[string]float64{}, map[string]float64{}
 		for _, c := range castCases {
@@ -7690,7 +7622,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("fails a cast of each miss as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		want, threadedGot, got := map[string]bool{}, map[string]bool{}, map[string]bool{}
 		for _, miss := range castCases {
@@ -7753,7 +7684,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("branches on a cast of an owned operand, a hit", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		compareNative(t, castProgram(t, i64Const(1<<60|5), nil, func(b *instr.Builder) {
 			miss, join := b.Label(), b.Label()
@@ -7766,7 +7696,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("branches on a cast of an owned operand, a miss", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		compareNative(t, castProgram(t, nil, types.String("hello"), func(b *instr.Builder) {
 			miss, join := b.Label(), b.Label()
@@ -7779,7 +7708,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("a ref.test branch whose miss edge is a back edge", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()
 		start, back, more, cast := b.Label(), b.Label(), b.Label(), b.Label()
@@ -7801,37 +7729,31 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("adds checked i64 operands behind ref.test and joins a call on a miss, inline operands", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		castCall(t, i64Const(5), i64Const(7))
 	})
 
 	t.Run("adds checked i64 operands behind ref.test and joins a call on a miss, a sum outside the inline range", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		castCall(t, i64Const(1<<60|5), i64Const(1<<59|7))
 	})
 
 	t.Run("adds checked i64 operands behind ref.test and joins a call on a miss, operands whose sum overflows", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		castCall(t, i64Const(math.MaxInt64), i64Const(math.MaxInt64))
 	})
 
 	t.Run("adds checked i64 operands behind ref.test and joins a call on a miss, a second operand that is a string", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		castCall(t, i64Const(5), func(b *instr.Builder) { b.Emit(instr.CONST_GET, 2) })
 	})
 
 	t.Run("adds checked i64 operands behind ref.test and joins a call on a miss, a first operand that is null", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		castCall(t, func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, i64Const(7))
 	})
 
 	t.Run("accumulates an i64 behind two ref.test", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()
 		loop, done := b.Label(), b.Label()
@@ -7851,73 +7773,61 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("adds checked i64 operands cast out of any locals natively as threaded does, inline operands", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		requireNative(t, castCheckedSum(t, i64Const(5), i64Const(7)))
 	})
 
 	t.Run("adds checked i64 operands cast out of any locals natively as threaded does, heap operands outside the inline range", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		requireNative(t, castCheckedSum(t, i64Const(1<<60|5), i64Const(1<<59|7)))
 	})
 
 	t.Run("adds checked i64 operands cast out of any locals natively as threaded does, an inline and a heap operand", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		requireNative(t, castCheckedSum(t, i64Const(5), i64Const(1<<60|7)))
 	})
 
 	t.Run("adds checked i64 operands cast out of any locals natively as threaded does, operands whose sum overflows into a narrow word", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		requireNative(t, castCheckedSum(t, i64Const(math.MaxInt64), i64Const(math.MaxInt64)))
 	})
 
 	t.Run("adds checked i64 operands cast out of any locals natively as threaded does, an operand that is no i64", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		requireNative(t, castCheckedSum(t, i64Const(5), func(b *instr.Builder) { b.Emit(instr.F64_CONST, uint64(math.Float64bits(2.5))) }))
 	})
 
 	t.Run("joins a checked i64 fast path with a call returning any natively as threaded does, inline operands", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		castCheckedCall(t, i64Const(5), i64Const(7), false)
 	})
 
 	t.Run("joins a checked i64 fast path with a call returning any natively as threaded does, a sum outside the inline range", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		castCheckedCall(t, i64Const(1<<60|5), i64Const(1<<59|7), true)
 	})
 
 	t.Run("joins a checked i64 fast path with a call returning any natively as threaded does, a sum at the inline minimum", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		castCheckedCall(t, i64Const(-castInlineLimit), i64Const(0), false)
 	})
 
 	t.Run("joins a checked i64 fast path with a call returning any natively as threaded does, a sum just above the inline maximum", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		castCheckedCall(t, i64Const(castInlineLimit-1), i64Const(1), true)
 	})
 
 	t.Run("joins a checked i64 fast path with a call returning any natively as threaded does, operands whose sum overflows", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		castCheckedCall(t, i64Const(math.MaxInt64), i64Const(math.MaxInt64), false)
 	})
 
 	t.Run("joins a checked i64 fast path with a call returning any natively as threaded does, an operand that is no i64", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		castCheckedCall(t, i64Const(5), func(b *instr.Builder) { b.Emit(instr.F64_CONST, uint64(math.Float64bits(2.5))) }, false)
 	})
 
 	t.Run("ref.cast of a miss into an i64 fails as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()
 		loop, done, keep := b.Label(), b.Label(), b.Label()
@@ -7952,7 +7862,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("ref.cast of a miss fails as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()
 		loop, done, keep := b.Label(), b.Label(), b.Label()
@@ -7987,7 +7896,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps any locals of every scalar kind raw across a typed fast path natively as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		const n, rounds = 100, 40
@@ -8111,7 +8019,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps an any local raw across a slow path that joins the typed fast path natively as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		const n, rounds = 100, 40
@@ -8271,7 +8178,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("returns the cell of a wide i64 an any parameter holds unchanged as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		// f(a) sums a cast to i64 over 200 steps and returns a, which the
@@ -8299,7 +8205,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("releases an argument kept for a borrowed parameter when the callee deopts boxing its result as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		const n, rounds = 100, 40
@@ -8397,7 +8302,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("checks integer arithmetic natively as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		// n is odd, so it is invertible modulo 2^32: n copies of a wrong
@@ -8557,7 +8461,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("compares strings and refs natively as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		const n = 1000
@@ -8850,7 +8753,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("releases a ref slot's old value on store", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 200_000
 		prog := store(t, n)
@@ -8875,7 +8777,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("bridges a dynamically entered call", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		fn := concatFunction(t)
 		b := instr.NewBuilder()
@@ -8921,7 +8822,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("overflows a small frame limit inside a served call", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		fib := fibFunction()
 		b := instr.NewBuilder()
@@ -8973,7 +8873,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("deopts self-recursive fib at a frame limit", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		fib := fibFunction()
@@ -9026,7 +8925,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("deopts a callee with register-passed ref and i32 parameters", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		fb := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeString(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
@@ -9093,7 +8991,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("resumes a caller after a call to a function without native code", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		s := types.String("s")
 		deep := []interp.Option{interp.WithFrame(1024), interp.WithStack(1 << 14)}
@@ -9156,7 +9053,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("resumes a dynamic call through call exits", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := mixedProgram(t, 64, false)
 		want := interp.MustNew(prog, interp.WithThreshold(-1))
@@ -9202,7 +9098,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("invalidates a caller whose served calls outweigh its work", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const runs = 16
 
@@ -9281,7 +9176,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("deopts a dynamic call whose callee takes other parameters", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := mixedProgram(t, 64, true)
 		want := interp.MustNew(prog, interp.WithThreshold(-1))
@@ -9317,7 +9211,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("deopts a dynamic call only once it runs", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		for _, c := range []struct {
 			name  string
@@ -9396,7 +9289,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("reports an uncaught trap in a resumed callee", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := loopProgram(t, 8, 50, 100, false, guardFunction(60, false), loopFunction(0, false), types.String("s"))
 		wantErr := runProgramErr(t, prog, interp.WithThreshold(-1))
@@ -9419,7 +9311,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("serves a trapping or throwing callee by call exit", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		s := types.String("s")
 
@@ -9460,7 +9351,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("deopts two native activations deep", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		ib := instr.NewBuilder()
 		ib.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.STRING_EQ).Emit(instr.DROP)
@@ -9527,7 +9417,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps a borrowed callee's RefCount across a served call", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		held := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeString()}, Returns: []types.Type{types.TypeString()}})
@@ -9583,7 +9472,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("passes a borrowed parameter through native recursion", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		fib := indirectFibFunction()
@@ -9635,7 +9523,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("transfers an owned argument lent to a borrowed parameter", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := lentProgram(t, 3000)
 
@@ -9704,7 +9591,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("deopts a deep recursion at its frame limit", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		record := types.NewStructType(types.NewStructField(types.TypeI32(), types.FieldWithName("n")))
@@ -9777,7 +9663,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("returns a wide i64 from native code", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		fnBuilder := instr.NewBuilder()
 		fnBuilder.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 50).Emit(instr.I64_SHL).Emit(instr.RETURN)
@@ -9814,7 +9699,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("returns a wide i64 from native recursion", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		fnBuilder := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI64()}, Returns: []types.Type{types.TypeI64()}})
 		small := fnBuilder.Label()
@@ -9867,7 +9751,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("passes a wide i64 argument into a native function", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		fn := wideArgFunction()
 		b := instr.NewBuilder()
@@ -9910,7 +9793,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("passes a wide i64 register argument from a native caller", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		inner := wideArgFunction()
 		outerBuilder := instr.NewBuilder()
@@ -9971,7 +9853,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("returns a wide i64 from an OSR unit", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		fnBuilder := instr.NewBuilder()
 		loop, done := fnBuilder.Label(), fnBuilder.Label()
@@ -10026,7 +9907,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("compiles a loop seeded with a wide i64", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		seed := int64(-3750763034362895579)
 		for _, c := range []struct {
@@ -10067,7 +9947,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps a wide i64 constant's RefCount across a shape-guard deopt", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		seed := int64(-3750763034362895579)
 		fnBuilder := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.NewArrayType(types.TypeI32())}, Returns: []types.Type{types.TypeI64()}})
@@ -10150,7 +10029,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("promotes a narrow i64 accumulator in an OSR loop", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		fn := wideArgFunction()
 		b := instr.NewBuilder()
@@ -10197,7 +10075,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("promotes an i64 accumulator in an OSR FNV loop", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()
 		loop, done := b.Label(), b.Label()
@@ -10246,7 +10123,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("boxes a wide store in a loop each iteration", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()
 		loop, done := b.Label(), b.Label()
@@ -10294,7 +10170,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("tiers a hot function up to Optimized", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := fibFlatCallsProgram(t, 2000)
 		want := runProgram(t, prog)
@@ -10325,7 +10200,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps a caller entering past a callee's caught traps", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const rounds, batches = 32, 64
 		b := instr.NewBuilder()
@@ -10410,7 +10284,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps a protected hot loop native past caught traps", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const rounds, batches = 32, 64
 		b := instr.NewBuilder()
@@ -10487,7 +10360,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("catches a native callee's throw in its native caller", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const calls, batches = 32, 64
 		thrower := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
@@ -10588,7 +10460,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("enters a protected module loop and reports a trap outside it", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 200_000
 		want := 0
@@ -10634,7 +10505,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("escapes guest handlers on a cancelled context", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		sum := sumFunction(t)
@@ -10678,7 +10548,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("runs a function allocated after construction interpreted", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()
 		b.Emit(instr.I32_CONST, 7).Emit(instr.RETURN)
@@ -10703,7 +10572,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("starts a continuation of a function allocated after construction interpreted", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()
 		b.Emit(instr.I32_CONST, 7).Emit(instr.RETURN)
@@ -10737,7 +10605,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps a callee alive across a boxed wide i64 argument", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()
 		b.Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
@@ -10797,7 +10664,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("sums a typed i32 array in a calling function", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		identBuilder := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
 		identBuilder.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.RETURN))
@@ -10858,7 +10724,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("reads back array contents a called function mutates, as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		arrayType := types.NewArrayType(types.TypeI32())
@@ -10896,7 +10761,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("reads back array contents a loop reallocates, as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		arrayType := types.NewArrayType(types.TypeI32())
@@ -10923,7 +10787,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("reads and writes a ref array element", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		wantValue, wantCount := runProgramString(t, refArrayProgram(t, 20000))
@@ -10956,7 +10819,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("stores and overwrites null in containers as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		arr := types.NewArrayType(types.TypeAny())
@@ -11002,7 +10864,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("walks a struct tree", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		want := runProgram(t, structTreeProgram(t, 20000))
@@ -11034,7 +10895,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("catches an out-of-bounds array.get in a guest handler", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		at := types.NewFunctionBuilder(&types.FunctionType{
 			Params: []types.Type{types.NewArrayType(types.TypeI32()), types.TypeI32()}, Returns: []types.Type{types.TypeI32()},
@@ -11086,7 +10946,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("deopts a host array that fails its shape guard", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		ln := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.NewArrayType(types.TypeI32())}, Returns: []types.Type{types.TypeI32()}})
 		ln.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.ARRAY_LEN), instr.MustNew(instr.RETURN))
@@ -11158,7 +11017,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("recompiles a null array's refuted container guard with its site bridged", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const rounds, batches = 64, 8
 		at := types.NewFunctionBuilder(&types.FunctionType{
@@ -11244,7 +11102,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps a loop with a never-true null array read native", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const runs = 32
 
@@ -11301,7 +11158,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("guards an array replaced inside an Optimized loop afresh", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		b := instr.NewBuilder()
@@ -11349,7 +11205,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("reports no vm_jit metrics for a short first Run by default", func(t *testing.T) {
-		t.Parallel()
 		profiler := prof.New()
 		vm := interp.MustNew(fibCallsProgram(t, 3), interp.WithProfiler(profiler))
 		defer vm.Close()
@@ -11362,7 +11217,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("compiles a module loop whose exit block allocates and throws", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		b := instr.NewBuilder()
@@ -11395,7 +11249,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("enters a module loop by OSR", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := iterativeFibProgram(t, 200_000)
 		want := runProgram(t, prog)
@@ -11426,7 +11279,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("compiles a module loop straight to Optimized", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 20000
 		want := runProgram(t, concat(t, n))
@@ -11453,7 +11305,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("restores promoted locals when a callee deopts under a loop", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 200_000
 		want := runProgram(t, deopt(t, n, n-10))
@@ -11481,7 +11332,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("restores spilled operands of every outer activation when a callee deopts five activations deep", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const warm = 2000
 		want := runProgram(t, descent(t, warm))
@@ -11509,7 +11359,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("tiers up a callee reached only from native code", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		// Each run makes 4000·67 = 268k fib(8) entries, 261 times the 1024
 		// Baseline prologue entries that graduate fib; the module loop's OSR
@@ -11539,7 +11388,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("tiers up a native-only callee across short Runs", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		b := instr.NewBuilder()
@@ -11583,7 +11431,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("enters a function's loop header mid-call by OSR", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		// warmCalls*warmEach back edges warm sum's own loop-header OSR site
 		// across calls too few (warmCalls) to ever reach its entry-0 CALL
@@ -11631,7 +11478,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("catches a deopt inside an OSR loop in a guest handler", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		fnBuilder := instr.NewBuilder()
@@ -11715,7 +11561,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("unwraps an OSR loop header that cannot compile", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()
 		header, done := b.Label(), b.Label()
@@ -11768,7 +11613,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("steps a built-in walker natively as threaded code does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		strType, i32Type, i64Type := types.TypeString(), types.TypeI32(), types.TypeI64()
 		unit := types.NewContinuationType(&types.FunctionType{})
@@ -12004,7 +11848,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("steps a quiet map or array walk in native code and bridges a map walk a rehash moves", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 64
 		i32Type := types.TypeI32()
@@ -12088,7 +11931,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("steps a walker in place and in native code after the SSA pass rewrites its loop", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		i32Type, i64Type, strType := types.TypeI32(), types.TypeI64(), types.TypeString()
 		type step func(b *instr.Builder)
@@ -12300,7 +12142,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("starts a fresh continuation body natively under its RESUME's prompt", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 64
 		unary := &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}
@@ -12410,7 +12251,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("starts a body natively once it compiles under a native driver that served its RESUME", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 64
 		unary := &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}
@@ -12480,7 +12320,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("switches a continuation's body natively between its RESUME and its SUSPEND", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 512
 		gen := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
@@ -12877,7 +12716,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("serves the RESUME of a host body for a native driver", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 64
 		i32 := types.TypeI32()
@@ -12999,7 +12837,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("selects a native RESUME's clause by the tag each native suspension records", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		// gen suspends ping with 1 and pong with 2 in turn; the driver's ping
 		// clause adds the delivered value and its pong clause adds 100 times
@@ -13052,7 +12889,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("rewinds natively, past an OSR entry, an image a threaded tail call back to its body left, releasing the root reference once", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		// f suspends 1 and tail-calls g, which suspends 2 and tail-calls f.
 		// Run threaded, g's tail call leaves f's frame running f through no
@@ -13110,7 +12946,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps the borrowed parameter of an image a nested Resume restores natively above depth 1 and that suspends again", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		// A body borrows its parameter and suspends 3 times before it
 		// returns 7. The native driver d(h, s) calls the host function r,
@@ -13189,7 +13024,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("releases the borrowed parameter of an image it rewinds natively above depth 1 once", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		// Bodies b1, b2 borrow their parameter, suspend 3 times, and return
 		// 7 and 9. A driver d(h, s) starts h with s and resumes it at one
@@ -13252,7 +13086,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("serves a RESUME_THROW at a natively switched body's suspension", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 64
 		i32 := types.TypeI32()
@@ -13345,7 +13178,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps an outer served RESUME's clause when a nested one at the same site fails", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		i32 := types.TypeI32()
 		gen := &types.FunctionType{Returns: []types.Type{i32}}
@@ -13393,7 +13225,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("moves a shared handle's image to a new handle and traps the old one as stale, yielding at the body root", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 64
 		gen := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
@@ -13481,7 +13312,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("moves a shared handle's image to a new handle and traps the old one as stale, yielding from a helper", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 64
 		gen := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
@@ -13575,7 +13405,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("resumes threaded the inner prompts of an image native code captured", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n, k = 64, 16
 		gen := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
@@ -13664,7 +13493,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("deopts a native walker step over a cursor of another family", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		// walk sums the keys of a map walk, calling the host tamper after
 		// each. No guest code reaches a walker of another family where a map
@@ -13744,7 +13572,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("invalidates an OSR site whose loop body always bridges", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 600
 		b := instr.NewBuilder()
@@ -13817,7 +13644,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("reuses a resolved OSR site after Reset", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := iterativeFibProgram(t, 200_000)
 		want := runProgram(t, prog)
@@ -13866,7 +13692,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("runs an indirect self call through a parameter", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		prog := indirectFibCallsProgram(t, 20, 50)
@@ -13922,7 +13747,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("recompiles a unit invalidated by a later-recorded site", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := indirectFibCallsProgram(t, 20, 50)
 		want := runProgram(t, prog)
@@ -13966,7 +13790,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("compiles a unit before its dynamic sites ran", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := indirectFibCallsProgram(t, 20, 50)
 		want := runProgram(t, prog)
@@ -13999,7 +13822,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("invalidates a speculated callee refuted by a second function", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := applyProgram(t, 3000)
 
@@ -14068,7 +13890,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("recompiles a polymorphic speculated site generic", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n, runs = 200, 16
 		b := instr.NewBuilder()
@@ -14161,7 +13982,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("traps a closure callee's site until native code records it", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()
 		loop, done := b.Label(), b.Label()
@@ -14191,7 +14011,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("calls closures natively", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := counterProgram(t)
 
@@ -14249,7 +14068,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps a caller entering while its closure callee's Baseline is pending", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		prog := counterProgram(t)
@@ -14290,7 +14108,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("compiles a closure body reached only from native code", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		counter := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
 			Captures(types.TypeI32()).
@@ -14350,7 +14167,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("rebuilds a closure frame with its upvals after a declined bridge", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const calls = 64
 		fb := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI1()}, Returns: []types.Type{types.TypeI32()}}).Captures(types.TypeI32())
@@ -14416,7 +14232,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("bridges CLOSURE_NEW", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 200_000
 		fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeString()}}).
@@ -14473,7 +14288,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("faults on a directly called function's missing upval", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const calls = 200
 		fb := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI1()}, Returns: []types.Type{types.TypeI32()}}).Captures(types.TypeI32())
@@ -14503,7 +14317,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("zeroes each unwritten local of a native function", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()
 		loop, done := b.Label(), b.Label()
@@ -14550,7 +14363,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("completes module code whose local holds a wide i64", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()
 		b.Emit(instr.I64_CONST, 1<<60).Emit(instr.LOCAL_SET, 0)
@@ -14565,7 +14377,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("zeroes each unwritten module local and global under OSR", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()
 		loop, done := b.Label(), b.Label()
@@ -14615,7 +14426,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("computes every primitive operator bit for bit", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		w32 := func(v int32) uint64 { return uint64(uint32(v)) }
 		w64 := func(v int64) uint64 { return uint64(v) }
@@ -14713,7 +14523,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("serves STRUCT_NEW_DEFAULT from the tcache and leaves threaded's heap", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 2000
 		prog := links(t, n, -1, false)
@@ -14748,7 +14557,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("defaults STRUCT_NEW_DEFAULT reference fields to null natively", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 2000
 		// Local 1 counts the iterations whose default any field is no f64 and
@@ -14791,7 +14599,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("tests any values for null exactly natively", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 2000
 		// Locals 2 to 8 are any slots holding null, i32 0, i64 0, f64 0.0, an
@@ -14842,7 +14649,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("returns the tcache when a host value's Close panics in native code", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		record := node()
 		b := instr.NewBuilder()
@@ -14890,7 +14696,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("builds no batch for a native call that allocates once", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		record := node()
 		f := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
@@ -14925,7 +14730,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("returns the tcache to a callee that allocates at the heap limit", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		record := node()
 		second := types.NewStructType(types.NewStructField(types.TypeI32()))
@@ -14972,7 +14776,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("returns the tcache when a trap leaves native code mid-loop", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := links(t, 2000, 1500, false)
 
@@ -14997,7 +14800,6 @@ func TestWithThreshold(t *testing.T) {
 		require.Equal(t, wantCounts, gotCounts)
 	})
 	t.Run("serves ARRAY_NEW_DEFAULT from the tcache and leaves threaded's heap", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 2000
 		prog := chains(t, n, 0, 1, 1)
@@ -15032,7 +14834,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("refills ARRAY_NEW_DEFAULT when the requested length changes mid-loop", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := chains(t, 2000, 1000, 1, 3)
 
@@ -15068,7 +14869,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("serves ARRAY_NEW_DEFAULT of lengths cycling through the size classes natively", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		const n = 2000
 		array := types.NewArrayType(types.TypeAny())
@@ -15115,7 +14915,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("faults a native ARRAY_NEW_DEFAULT of a negative length as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := chains(t, 2000, 1500, 1, -1)
 
@@ -15141,7 +14940,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("stops caching ARRAY_NEW_DEFAULT of a type whose length alternates", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		// Lengths alternate between low and low+1, both at or past the last size
 		// class, which holds one length.
@@ -15268,7 +15066,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("fills no more than the heap holds before a collection", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		b := instr.NewBuilder()
 		loop, done := b.Label(), b.Label()
@@ -15313,7 +15110,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("fills a bin with as many arrays as the last entry used", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		prog := chains(t, 128, 0, 1, 1)
 		limit := fits(t, prog)
@@ -15353,7 +15149,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("runs map operations natively for every integer key kind", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		want, got := map[string]exceeded{}, map[string]exceeded{}
@@ -15376,7 +15171,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("runs map operations natively for float keys, with -0 and +0 one key", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		want, got := map[string]exceeded{}, map[string]exceeded{}
@@ -15389,7 +15183,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("bridges a NaN float map key and serves it as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		bridged, deopts := map[string]bool{}, map[string]float64{}
@@ -15421,7 +15214,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("runs map operations natively for string keys behind refs of equal content, as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		// Two arrays name the same strings: one holds literals, the other
@@ -15484,7 +15276,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("runs map operations natively for literal string keys against keys built at run time, as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		// Each key is a literal and the same text string.concat built from two
@@ -15531,7 +15322,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("runs map operations natively for any keys of every kind, as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		// Two arrays of any hold the keys: strings (a literal and one string.concat
@@ -15605,7 +15395,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("bridges a key no string map accepts and traps as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		typ := types.NewMapType(types.TypeString(), types.TypeI32())
@@ -15653,7 +15442,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("passes a scalar argument to a native callee's any parameter as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		id := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}})
@@ -15675,7 +15463,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("returns a scalar from a native callee's any result as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		for _, v := range []uint64{5, 1 << 60} {
@@ -15699,7 +15486,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps any results of dynamic calls in locals as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		// fib(n) = f(n, fib), where f(n, h) adds h(n-1) and h(n-2) held in any locals.
@@ -15726,7 +15512,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("reads a wide i64 key whose any value holds a scalar natively as threaded does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		typ := types.NewMapType(types.TypeI64(), types.TypeAny())
@@ -15741,7 +15526,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("runs map operations natively for an i64 key beyond the inline range", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		// Wide keys beside inline ones at both edges of the inline range.
@@ -15807,7 +15591,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps map insertion order natively", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		for _, key := range []types.Type{types.TypeI32(), types.TypeI8()} {
@@ -15851,7 +15634,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("runs map operations natively for every element kind", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		want, got := map[string]exceeded{}, map[string]exceeded{}
@@ -15871,7 +15653,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps i64 elements, boxed beyond the inline range, equal to threaded code", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		typ := types.NewMapType(types.TypeI32(), types.TypeI64())
@@ -15882,7 +15663,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("counts references through ref-valued map operations as threaded code does", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		// Each iteration stores one of two constant strings under a key, so a
@@ -15929,7 +15709,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("falls back to the interpreter behind a guard when the map is not the declared representation", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		got := map[string]bool{}
@@ -15952,7 +15731,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("keeps ownership of a map read through a local declared with another element kind", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		// One map[i32]string sits in two locals, the second
@@ -15984,7 +15762,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("walks a map with map.iter while native code sets and deletes in it", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		typ := types.NewMapType(types.TypeI32(), types.TypeI32())
@@ -16049,7 +15826,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("grows a map past the load factor mid-loop through the interpreter and keeps running natively", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 
 		typ := types.NewMapType(types.TypeI32(), types.TypeI32())
@@ -16077,7 +15853,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("falls back at error.get and matches threaded", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		requireFallsBack(t, nil, nil, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.ERROR_NEW).Emit(instr.ERROR_GET).Emit(instr.REF_CAST, 0)
@@ -16085,7 +15860,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("falls back at an array read of no declared type and matches threaded", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		requireFallsBack(t, []types.Value{types.NewArray(nil, fallbackArray, 1)}, nil, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
@@ -16093,7 +15867,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("falls back at a struct read of no declared type and matches threaded", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		requireFallsBack(t, []types.Value{types.NewStruct(nil, fallbackStruct, types.BoxI32(3))}, nil, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET).Emit(instr.REF_CAST, 0)
@@ -16101,7 +15874,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("falls back at a map read of no declared type and matches threaded", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		requireFallsBack(t, []types.Value{types.NewMap(nil, fallbackMap, 0)}, nil, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.MAP_GET).Emit(instr.REF_CAST, 0)
@@ -16109,7 +15881,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("falls back at an array of a count unknown until run time and matches threaded", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		requireFallsBack(t, nil, nil, func(b *instr.Builder) {
 			b.Emit(instr.I32_CONST, 7).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_SUB).Emit(instr.ARRAY_NEW, 1).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
@@ -16117,7 +15888,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("falls back at a closure of no known function and matches threaded", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		requireFallsBack(t, []types.Value{types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Emit(instr.I32_CONST, 5).Emit(instr.RETURN).MustBuild()}, nil, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.CLOSURE_NEW).Emit(instr.DROP).Emit(instr.I32_CONST, 9)
@@ -16125,7 +15895,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("falls back at a select of operands of two kinds and matches threaded", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		requireFallsBack(t, nil, nil, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 5).Emit(instr.LOCAL_GET, 0).Emit(instr.SELECT).Emit(instr.REF_CAST, 0)
@@ -16133,7 +15902,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("declines a loop whose body falls back each iteration", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		// Native code would carry each run's loop to its first fallback and
 		// leave the rest to unfused threaded code, so f compiles to nothing
@@ -16181,7 +15949,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("declines a function that resumes a continuation and matches threaded", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		gen := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
 			Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
@@ -16229,7 +15996,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("falls back at a call whose callee types differ at one site", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		wide := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN).MustBuild()
 		long := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI64()}}).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_TO_I64_S).Emit(instr.RETURN).MustBuild()
@@ -16285,7 +16051,6 @@ func TestWithThreshold(t *testing.T) {
 	})
 
 	t.Run("matches threaded at a loop header whose stack a back edge past a fallback reaches", func(t *testing.T) {
-		t.Parallel()
 		testenv.MustHaveJIT(t)
 		// The header holds a field index: 0 on entry, 1 on the back edge the
 		// interpreter takes after the untyped array read falls back. Field 0

@@ -6,7 +6,6 @@ import (
 	"math"
 	"reflect"
 	"sort"
-	"sync"
 	"testing"
 	"time"
 
@@ -69,10 +68,8 @@ type nativeProg struct {
 // pollDeadline bounds poll. It is a hang guard, not a performance budget: a
 // condition holds in milliseconds, but -race plus atomic coverage on a loaded
 // CI runner slows native warmup by an order of magnitude over the 5s a plain
-// run needs, and the parallel cases of TestWithThreshold share the runner's
-// cores, so an automatic-policy case waits out 2^21 dormant events under that
-// load.
-const pollDeadline = 180 * time.Second
+// run needs.
+const pollDeadline = 60 * time.Second
 
 // castLoops is the iterations of a cast program's loop.
 const castLoops = 1000
@@ -89,7 +86,7 @@ var (
 )
 
 // castCells are the heap cells host runs seed into local 0 of a castProgram.
-var castCells sync.Map
+var castCells = map[*program.Program]types.Value{}
 
 // castValues are the operands cast programs test and cast: each with the index
 // in castScalars of the type a ref.cast of it yields, or -1 for none.
@@ -1586,7 +1583,7 @@ func castProgram(t *testing.T, load func(b *instr.Builder), value types.Value, b
 	}
 	prog := program.New(code, opts...)
 	if isCell {
-		castCells.Store(prog, cell.Value)
+		castCells[prog] = cell.Value
 	}
 	return prog
 }
@@ -1714,11 +1711,11 @@ func compareEndings(t *testing.T, prog *program.Program, live bool, done func(ru
 // seedCell allocates the heap cell prog's operand is, when it is one, into
 // local 0 of vm before a run.
 func seedCell(vm *interp.Interpreter, prog *program.Program) error {
-	cell, ok := castCells.Load(prog)
+	cell, ok := castCells[prog]
 	if !ok {
 		return nil
 	}
-	addr, err := vm.Alloc(cell.(types.Value))
+	addr, err := vm.Alloc(cell)
 	if err != nil {
 		return err
 	}
