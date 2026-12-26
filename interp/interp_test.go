@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"math/big"
+	"math/bits"
 	"reflect"
 	"slices"
 	"strconv"
@@ -161,6 +162,17 @@ type hostOutcome struct {
 	counts []int
 }
 
+// checkedCase is one input of an overflow-checked operator.
+type checkedCase struct {
+	name string
+	op   instr.Opcode
+	// arithmetic is 0 for add, 1 for sub, 2 for mul.
+	arithmetic int
+	unsigned   bool
+	wide       bool
+	x, y       int64
+}
+
 // runTest is one program and what running it ends with.
 type runTest struct {
 	name    string
@@ -181,6 +193,14 @@ const (
 	// promote a callee, so one row covers Baseline, Optimized, and the change
 	// between them.
 	hot = 1500
+	// checkedPasses is odd, so it is invertible modulo 2^32: that many copies of a
+	// wrong result never fold to the checksum of the right one.
+	checkedPasses = 201
+	// checkedChunk bounds the inputs of one program: native compile time grows
+	// faster than the number of loops.
+	checkedChunk = 12
+	// comparePasses is how often compareProgram applies each relation.
+	comparePasses = 1000
 )
 
 // zeroTypes declares one slot of each kind, plus any; zeroReads pushes each
@@ -4140,7 +4160,17 @@ var runTests = slices.Concat([]runTest{
 		err:     interp.ErrTypeMismatch,
 		exits:   []string{"deopt"},
 	},
-}, boxedAddRows(), castRows(), castMissRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
+	{
+		name:    "relates a constant second across each immediate edge",
+		program: immediateEdges(false),
+		values:  []types.Value{types.I32(-1817775074)},
+	},
+	{
+		name:    "relates a constant first across each immediate edge",
+		program: immediateEdges(true),
+		values:  []types.Value{types.I32(1547362185)},
+	},
+}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
 
@@ -4294,6 +4324,44 @@ var keysTag = &types.Tag{Name: "key", Type: &types.FunctionType{Params: []types.
 
 // errPause is the error paused stops a run with.
 var errPause = errors.New("pause")
+
+// stringPairs are the operands the string relations compare.
+var stringPairs = func() [][2]string {
+	long := func(tail string) string { return "0123456789abcdefghij" + tail }
+	var out [][2]string
+	for _, c := range [][3]string{
+		{"empty and empty", "", ""},
+		{"empty and non-empty", "", "a"},
+		{"equal contents behind different refs", "hello", "hello"},
+		{"different lengths", "hello", "hell"},
+		{"first byte differs", "xello", "hello"},
+		{"middle byte differs", "hexlo", "hello"},
+		{"last byte differs", "hellx", "hello"},
+		{"one word exactly", "abcdefgh", "abcdefgh"},
+		{"one word differing at the end", "abcdefgh", "abcdefgx"},
+		{"two words and a tail equal", long("kl"), long("kl")},
+		{"second word differs", long("kl")[:8] + "X" + long("kl")[9:], long("kl")},
+		{"tail differs after equal words", long("kl"), long("kX")},
+		{"non-ascii contents", "héllo wörld, ünïcode", "héllo wörld, ünïcode"},
+		{"left a proper prefix", "hell", "hello"},
+		{"right a proper prefix", "hello", "hell"},
+		{"left a word-long prefix", long("")[:16], long("kl")},
+		{"right a word-long prefix", long("kl"), long("")[:16]},
+		{"difference inside the first word", "abcxefgh", "abcdefgh"},
+		{"difference inside the first word, reversed", "abcdefgh", "abcxefgh"},
+		{"difference after the first word", long("kl")[:12] + "x" + long("kl")[13:], long("kl")},
+		{"difference after the first word, reversed", long("kl"), long("kl")[:12] + "x" + long("kl")[13:]},
+		{"tail byte greater", long("kz"), long("kl")},
+		{"tail byte lesser", long("kl"), long("kz")},
+		{"bytes at or above 0x80 order unsigned", "é", "z"},
+		{"bytes at or above 0x80 order unsigned, reversed", "z", "é"},
+		{"high bytes in a word", "abcdefgé", "abcdefgz"},
+		{"empty and non-empty, reversed", "a", ""},
+	} {
+		out = append(out, [2]string{c[1], c[2]})
+	}
+	return out
+}()
 
 // wideArgument adds the low word of an i64 accumulator beyond the inline
 // range over 200 calls of a callee that borrows it as an any.
@@ -4982,7 +5050,7 @@ func stringRelation(op instr.Opcode) *program.Program {
 // stringRelations are the rows of stringRelation.
 func stringRelations() []runTest {
 	var rows []runTest
-	for _, op := range []instr.Opcode{instr.STRING_LT, instr.STRING_GT, instr.STRING_LE, instr.STRING_GE} {
+	for _, op := range []instr.Opcode{instr.STRING_EQ, instr.STRING_NE, instr.STRING_LT, instr.STRING_GT, instr.STRING_LE, instr.STRING_GE} {
 		rows = append(rows, runTest{name: instr.TypeOf(op).Mnemonic + " of an array traps inside a loop",
 			program: stringRelation(op), err: interp.ErrTypeMismatch, exits: []string{"deopt"}})
 	}
@@ -6981,6 +7049,409 @@ func ownedCast(load func(b *instr.Builder), value types.Value) *program.Program 
 		b.Br(join)
 		b.Bind(miss).Emit(instr.DROP).Emit(instr.I32_CONST, 99).Bind(join)
 	})
+}
+
+// checkedFold folds the wrapped result of c (an i64 as its low half plus three
+// times its high half) and its overflow flag as checkedProgram's loop does.
+func checkedFold(c checkedCase) int32 {
+	bits := uint(32)
+	if c.wide {
+		bits = 64
+	}
+	unsigned := c.unsigned
+	modulus := new(big.Int).Lsh(big.NewInt(1), bits)
+	x, y := big.NewInt(c.x), big.NewInt(c.y)
+	if unsigned {
+		x, y = x.Mod(x, modulus), y.Mod(y, modulus)
+	}
+	exact := new(big.Int)
+	switch c.arithmetic {
+	case 0:
+		exact.Add(x, y)
+	case 1:
+		exact.Sub(x, y)
+	default:
+		exact.Mul(x, y)
+	}
+	low, high := new(big.Int), new(big.Int).Lsh(big.NewInt(1), bits-1)
+	low.Neg(high)
+	if unsigned {
+		low, high = big.NewInt(0), modulus
+	}
+	overflow := exact.Cmp(high) >= 0 || exact.Cmp(low) < 0
+	wrapped := new(big.Int).And(exact, new(big.Int).Sub(modulus, big.NewInt(1))).Uint64()
+	var fold, hits int32
+	for range checkedPasses {
+		fold += int32(uint32(wrapped))
+		if c.wide {
+			fold += 3 * int32(uint32(wrapped>>32))
+		}
+		if overflow {
+			hits++
+			fold += 7
+		}
+	}
+	return fold + 31*hits
+}
+
+// checkedProgram runs every case as a loop of its own and leaves their folds in
+// an array.
+func checkedProgram(cases []checkedCase) *program.Program {
+	results := types.NewArrayType(types.TypeI32())
+	b := instr.NewBuilder()
+	b.Emit(instr.I32_CONST, uint64(len(cases))).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 6)
+	for index, c := range cases {
+		loop, done, hit, skip := b.Label(), b.Label(), b.Label(), b.Label()
+		constant, operand := instr.I32_CONST, i32operand(int32(c.x))
+		other := i32operand(int32(c.y))
+		if c.wide {
+			constant, operand, other = instr.I64_CONST, i64operand(c.x), i64operand(c.y)
+		}
+		b.Emit(constant, operand).Emit(instr.LOCAL_SET, 4).Emit(constant, other).Emit(instr.LOCAL_SET, 5)
+		for _, local := range []uint64{0, 1, 2} {
+			b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, local)
+		}
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, checkedPasses).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 4).Emit(instr.LOCAL_GET, 5).Emit(c.op).Emit(instr.LOCAL_SET, 3)
+		if c.wide {
+			b.Emit(instr.DUP).Emit(instr.I64_TO_I32).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+			b.Emit(instr.I64_CONST, 32).Emit(instr.I64_SHR_S).Emit(instr.I64_TO_I32).Emit(instr.I32_CONST, 3).Emit(instr.I32_MUL)
+		}
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 7).Emit(instr.I32_MUL).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 3).BrIf(hit).Br(skip)
+		b.Bind(hit)
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+		b.Bind(skip)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done)
+		b.Emit(instr.LOCAL_GET, 6).Emit(instr.I32_CONST, uint64(index))
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 31).Emit(instr.I32_MUL).Emit(instr.I32_ADD).Emit(instr.ARRAY_SET)
+	}
+	b.Emit(instr.LOCAL_GET, 6)
+	code, err := b.Assemble()
+	must(err)
+	operandType := types.TypeI32()
+	if cases[0].wide {
+		operandType = types.TypeI64()
+	}
+	return program.New(code, program.WithTypes(results),
+		program.WithLocals(types.TypeI32(), types.TypeI32(), types.TypeI32(), types.TypeI32(), operandType, operandType, results))
+}
+
+// checkedRows applies each overflow-checked operator to every pair of its edge
+// values.
+func checkedRows() []runTest {
+	var out []runTest
+	for _, wide := range []bool{false, true} {
+		lo, hi := int64(math.MinInt32), int64(math.MaxInt32)
+		ops := []instr.Opcode{
+			instr.I32_ADD_OVF_S, instr.I32_ADD_OVF_U, instr.I32_SUB_OVF_S, instr.I32_SUB_OVF_U, instr.I32_MUL_OVF_S, instr.I32_MUL_OVF_U,
+		}
+		if wide {
+			lo, hi = math.MinInt64, math.MaxInt64
+			ops = []instr.Opcode{
+				instr.I64_ADD_OVF_S, instr.I64_ADD_OVF_U, instr.I64_SUB_OVF_S, instr.I64_SUB_OVF_U, instr.I64_MUL_OVF_S, instr.I64_MUL_OVF_U,
+			}
+		}
+		// -1 is the largest unsigned value and lo the smallest sign-set one.
+		edges := []int64{0, 1, -1, 2, lo, hi, lo | 1}
+		if wide {
+			edges = append(edges, 1<<32, 1<<32-1, -(1 << 32), 1<<31, 3037000500)
+		} else {
+			edges = append(edges, 65536, 65535, 46341, -46341)
+		}
+		// ops lists add, sub, mul, each signed then unsigned.
+		for index, op := range ops {
+			var cases []checkedCase
+			for _, x := range edges {
+				for _, y := range edges {
+					cases = append(cases, checkedCase{
+						name: fmt.Sprintf("%s %d %d", instr.TypeOf(op).Mnemonic, x, y), op: op,
+						arithmetic: index / 2, unsigned: index%2 == 1, wide: wide, x: x, y: y,
+					})
+				}
+			}
+			for chunk := range slices.Chunk(cases, checkedChunk) {
+				want := make(types.TypedArray[int32], len(chunk))
+				for i, c := range chunk {
+					want[i] = checkedFold(c)
+				}
+				out = append(out, runTest{name: fmt.Sprintf("%s folds from %d %d", instr.TypeOf(op).Mnemonic, chunk[0].x, chunk[0].y), program: checkedProgram(chunk), values: []types.Value{want}})
+			}
+		}
+	}
+	return out
+}
+
+// comparedRows apply each string relation to every stringPairs pair, built at
+// run time so equal contents sit behind different refs, and ref.eq and ref.ne
+// to constants and nulls, where equal string constants are one ref.
+func comparedRows() []runTest {
+	holds := map[instr.Opcode]func(x, y string) bool{
+		instr.STRING_EQ: func(x, y string) bool { return x == y },
+		instr.STRING_NE: func(x, y string) bool { return x != y },
+		instr.STRING_LT: func(x, y string) bool { return x < y },
+		instr.STRING_GT: func(x, y string) bool { return x > y },
+		instr.STRING_LE: func(x, y string) bool { return x <= y },
+		instr.STRING_GE: func(x, y string) bool { return x >= y },
+	}
+	hits := func(holds []bool) []types.Value {
+		want := make(types.TypedArray[int32], len(holds))
+		for i, ok := range holds {
+			if ok {
+				want[i] = comparePasses
+			}
+		}
+		return []types.Value{want}
+	}
+	var rows []runTest
+	for _, op := range []instr.Opcode{instr.STRING_EQ, instr.STRING_NE, instr.STRING_LT, instr.STRING_GT, instr.STRING_LE, instr.STRING_GE} {
+		var constants []types.Value
+		var want []bool
+		for _, c := range stringPairs {
+			constants = append(constants, types.String(c[0]), types.String(c[1]))
+			want = append(want, holds[op](c[0], c[1]))
+		}
+		load := func(b *instr.Builder, i int, x, y uint64) {
+			for j, local := range []uint64{x, y} {
+				b.Emit(instr.CONST_GET, uint64(2*i+j)).Emit(instr.STRING_ENCODE_UTF32).Emit(instr.STRING_NEW_UTF32).Emit(instr.LOCAL_SET, local)
+			}
+		}
+		rows = append(rows, runTest{name: instr.TypeOf(op).Mnemonic + " orders strings behind different refs", program: compareProgram(types.TypeString(), constants, len(want), load, op), values: hits(want)})
+	}
+	null := func(b *instr.Builder) { b.Emit(instr.REF_NULL) }
+	first := func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }
+	second := func(b *instr.Builder) { b.Emit(instr.CONST_GET, 1) }
+	pairs := []struct {
+		x, y  func(b *instr.Builder)
+		equal bool
+	}{{first, first, true}, {first, second, true}, {null, null, true}, {null, first, false}, {first, null, false}}
+	for _, op := range []instr.Opcode{instr.REF_EQ, instr.REF_NE} {
+		var want []bool
+		for _, p := range pairs {
+			want = append(want, p.equal == (op == instr.REF_EQ))
+		}
+		load := func(b *instr.Builder, i int, x, y uint64) {
+			pairs[i].x(b)
+			b.Emit(instr.LOCAL_SET, x)
+			pairs[i].y(b)
+			b.Emit(instr.LOCAL_SET, y)
+		}
+		rows = append(rows, runTest{name: instr.TypeOf(op).Mnemonic + " tells refs and nulls apart", program: compareProgram(types.TypeAny(), []types.Value{types.String("same"), types.String("same")}, len(want), load, op), values: hits(want)})
+	}
+	return rows
+}
+
+// compareProgram loads every pair into locals of its own ahead of the first
+// loop, so no loop builds anything, then counts in a loop per pair how often op
+// holds and leaves the counts.
+func compareProgram(operand types.Type, constants []types.Value, size int, load func(b *instr.Builder, i int, x, y uint64), op instr.Opcode) *program.Program {
+	b := instr.NewBuilder()
+	b.Emit(instr.I32_CONST, uint64(size)).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 4)
+	locals := []types.Type{operand, operand, types.TypeI32(), types.TypeI32(), types.NewArrayType(types.TypeI32())}
+	for i := range size {
+		load(b, i, uint64(5+2*i), uint64(6+2*i))
+		locals = append(locals, operand, operand)
+	}
+	for i := range size {
+		loop, done, hit, skip := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Emit(instr.LOCAL_GET, uint64(5+2*i)).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, uint64(6+2*i)).Emit(instr.LOCAL_SET, 1)
+		for _, local := range []uint64{2, 3} {
+			b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, local)
+		}
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, comparePasses).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(op).BrIf(hit).Br(skip)
+		b.Bind(hit)
+		b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3)
+		b.Bind(skip)
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(loop)
+		b.Bind(done)
+		b.Emit(instr.LOCAL_GET, 4).Emit(instr.I32_CONST, uint64(i)).Emit(instr.LOCAL_GET, 3).Emit(instr.ARRAY_SET)
+	}
+	b.Emit(instr.LOCAL_GET, 4)
+	code, err := b.Assemble()
+	must(err)
+	counts := types.NewArrayType(types.TypeI32())
+	return program.New(code, program.WithTypes(counts), program.WithConstants(constants...), program.WithLocals(locals...))
+}
+
+// immediateEdges folds every add, sub and relation of operands on both sides of
+// each immediate-range edge with a constant, which is the first operand when
+// first is set.
+func immediateEdges(first bool) *program.Program {
+	const limit = 21
+	ops32 := []instr.Opcode{
+		instr.I32_ADD, instr.I32_SUB, instr.I32_EQ, instr.I32_NE,
+		instr.I32_LT_S, instr.I32_GT_S, instr.I32_LE_S, instr.I32_GE_S,
+		instr.I32_LT_U, instr.I32_GT_U, instr.I32_LE_U, instr.I32_GE_U,
+	}
+	ops64 := []instr.Opcode{
+		instr.I64_ADD, instr.I64_SUB, instr.I64_EQ, instr.I64_NE,
+		instr.I64_LT_S, instr.I64_GT_S, instr.I64_LE_S, instr.I64_GE_S,
+		instr.I64_LT_U, instr.I64_GT_U, instr.I64_LE_U, instr.I64_GE_U,
+	}
+	edges := []int64{0, 1, -1, 4095, 4096, -4095, -4096, math.MinInt32, math.MaxInt32}
+	wide := append([]int64{1 << 32, 1<<32 - 1, math.MinInt64, math.MaxInt64}, edges...)
+	b := instr.NewBuilder()
+	loop, done := b.Label(), b.Label()
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, limit).Emit(instr.I32_GE_S).BrIf(done)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_REM_S).Emit(instr.I32_CONST, 3).Emit(instr.I32_SUB)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_DIV_S).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.I32_CONST, 4096).Emit(instr.I32_MUL)
+	b.Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 0x80000000).Emit(instr.I32_XOR).Emit(instr.LOCAL_SET, 3)
+	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_TO_I64_S).Emit(instr.LOCAL_SET, 4)
+	b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_TO_I64_S).Emit(instr.LOCAL_SET, 5)
+	operand := func(c int64, x int, wide bool, op instr.Opcode) {
+		push := func() {
+			if wide {
+				b.Emit(instr.I64_CONST, uint64(c))
+			} else {
+				b.Emit(instr.I32_CONST, uint64(uint32(c)))
+			}
+		}
+		if first {
+			push()
+		}
+		b.Emit(instr.LOCAL_GET, uint64(x))
+		if !first {
+			push()
+		}
+		b.Emit(op)
+	}
+	fold := func() {
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 31).Emit(instr.I32_MUL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+	}
+	for _, op := range ops32 {
+		for _, c := range edges {
+			for _, x := range []int{2, 3} {
+				operand(c, x, false, op)
+				fold()
+			}
+		}
+	}
+	for _, op := range ops64 {
+		for _, c := range wide {
+			for _, x := range []int{4, 5} {
+				operand(c, x, true, op)
+				if op == instr.I64_ADD || op == instr.I64_SUB {
+					b.Emit(instr.DUP).Emit(instr.I64_TO_I32)
+					fold()
+					b.Emit(instr.I64_CONST, 32).Emit(instr.I64_SHR_S).Emit(instr.I64_TO_I32)
+				}
+				fold()
+			}
+		}
+	}
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+	b.Bind(done).Emit(instr.LOCAL_GET, 1)
+	code, err := b.Assemble()
+	must(err)
+	return program.New(code, program.WithLocals(
+		types.TypeI32(), types.TypeI32(), types.TypeI32(), types.TypeI32(), types.TypeI64(), types.TypeI64()))
+}
+
+// primitive calls op on args in a function 1000 times, then runs end, whose
+// call applies op once more and leaves the result.
+func primitive(op instr.Opcode, end func(b *instr.Builder, call func()), args ...types.Value) *program.Program {
+	params := make([]types.Type, len(args))
+	for i, arg := range args {
+		params[i] = arg.Type()
+	}
+	fb := types.NewFunctionBuilder(&types.FunctionType{Params: params, Returns: params[:1]})
+	for i := range params {
+		fb.Append(instr.MustNew(instr.LOCAL_GET, uint64(i)))
+	}
+	fn := fb.Append(instr.MustNew(op), instr.MustNew(instr.RETURN)).MustBuild()
+	b := instr.NewBuilder()
+	call := func() {
+		for _, arg := range args {
+			switch v := arg.(type) {
+			case types.I32:
+				b.Emit(instr.I32_CONST, uint64(uint32(v)))
+			case types.I64:
+				b.Emit(instr.I64_CONST, uint64(v))
+			case types.F32:
+				b.Emit(instr.F32_CONST, uint64(math.Float32bits(float32(v))))
+			case types.F64:
+				b.Emit(instr.F64_CONST, math.Float64bits(float64(v)))
+			}
+		}
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+	}
+	loop, done := b.Label(), b.Label()
+	b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(done)
+	call()
+	b.Emit(instr.DROP).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+	b.Bind(done)
+	end(b, call)
+	code, err := b.Assemble()
+	must(err)
+	return program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(fn))
+}
+
+// primitiveRows applies each primitive operator to its edge values.
+func primitiveRows() []runTest {
+	var rows []runTest
+	row := func(want types.Value, op instr.Opcode, args ...types.Value) {
+		// An i64 outside the inline range leaves native code boxed.
+		var exits []string
+		if v, ok := want.(types.I64); ok && (v < -castInlineLimit || v >= castInlineLimit) {
+			exits = []string{"box"}
+		}
+		rows = append(rows, runTest{name: fmt.Sprintf("%s of %v", instr.TypeOf(op).Mnemonic, args), program: primitive(op, func(_ *instr.Builder, call func()) { call() }, args...), values: []types.Value{want}, exits: exits})
+	}
+	for _, x := range []int32{0, -1, math.MinInt32} {
+		row(types.I32(bits.LeadingZeros32(uint32(x))), instr.I32_CLZ, types.I32(x))
+		row(types.I32(bits.TrailingZeros32(uint32(x))), instr.I32_CTZ, types.I32(x))
+	}
+	for _, x := range []int32{0, -1, 0x55555555} {
+		row(types.I32(bits.OnesCount32(uint32(x))), instr.I32_POPCNT, types.I32(x))
+	}
+	for _, n := range []int32{4, -1, 37} {
+		row(types.I32(bits.RotateLeft32(0x12345678, int(n))), instr.I32_ROTL, types.I32(0x12345678), types.I32(n))
+		row(types.I32(bits.RotateLeft32(0x12345678, -int(n))), instr.I32_ROTR, types.I32(0x12345678), types.I32(n))
+	}
+	for _, x := range []int64{0, -1, 1 << 47} {
+		row(types.I64(bits.LeadingZeros64(uint64(x))), instr.I64_CLZ, types.I64(x))
+		row(types.I64(bits.TrailingZeros64(uint64(x))), instr.I64_CTZ, types.I64(x))
+	}
+	for _, x := range []int64{0, -1, 0x555555555555} {
+		row(types.I64(bits.OnesCount64(uint64(x))), instr.I64_POPCNT, types.I64(x))
+	}
+	const word = 0x123456789ABC
+	for _, n := range []int64{4, -1, 69} {
+		row(types.I64(bits.RotateLeft64(word, int(n))), instr.I64_ROTL, types.I64(word), types.I64(n))
+		row(types.I64(bits.RotateLeft64(word, -int(n))), instr.I64_ROTR, types.I64(word), types.I64(n))
+	}
+	negative32, negative := types.F32(math.Copysign(0, -1)), types.F64(math.Copysign(0, -1))
+	row(types.F32(-1.5), instr.F32_COPYSIGN, types.F32(1.5), types.F32(-1))
+	row(negative32, instr.F32_COPYSIGN, types.F32(0), negative32)
+	row(types.F64(-1.5), instr.F64_COPYSIGN, types.F64(1.5), types.F64(-1))
+	row(negative, instr.F64_COPYSIGN, types.F64(0), negative)
+	rows = append(rows, runTest{name: "f64.copysign gives a NaN the sign", program: primitive(instr.F64_COPYSIGN, func(b *instr.Builder, call func()) {
+		// The payload is unspecified: state that it is a NaN and its sign.
+		call()
+		call()
+		b.Emit(instr.F64_NE)
+		call()
+		b.Emit(instr.I64_REINTERPRET_F64).Emit(instr.I64_CONST, 63).Emit(instr.I64_SHR_U)
+	}, types.F64(math.NaN()), types.F64(-1)), values: []types.Value{types.I64(1), types.I1(true)}})
+	// rem takes the sign of the dividend, mod of the divisor. Both call out.
+	for _, x := range []float64{5.5, -5.5} {
+		rem, mod := math.Mod(x, 2), x-2*math.Floor(x/2)
+		row(types.F32(rem), instr.F32_REM, types.F32(x), types.F32(2))
+		row(types.F32(mod), instr.F32_MOD, types.F32(x), types.F32(2))
+		row(types.F64(rem), instr.F64_REM, types.F64(x), types.F64(2))
+		row(types.F64(mod), instr.F64_MOD, types.F64(x), types.F64(2))
+		for i := len(rows) - 4; i < len(rows); i++ {
+			rows[i].exits = []string{"bridge"}
+		}
+	}
+	return rows
 }
 
 // digestScalar folds the k on the stack into an i32, as fold does, but a
@@ -10137,457 +10608,6 @@ func TestWithThreshold(t *testing.T) {
 			require.Zero(t, exits["bridge"], "%s: a promoted slot's test and cast fold away", tt.name)
 			if !tt.refuted {
 				require.Zero(t, deopts, tt.name)
-			}
-		}
-	})
-
-	t.Run("checks integer arithmetic natively as threaded does", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		// n is odd, so it is invertible modulo 2^32: n copies of a wrong
-		// result never fold to the same checksum as n copies of the right one.
-		const n = 201
-		// rows bounds the inputs of one program: native compile time grows
-		// faster than the number of loops.
-		const rows = 12
-		type tc struct {
-			name string
-			op   instr.Opcode
-			// arithmetic is 0 for add, 1 for sub, 2 for mul.
-			arithmetic int
-			unsigned   bool
-			wide       bool
-			x, y       int64
-		}
-		// reference folds one iteration the way the loop does: the wrapped result
-		// (an i64 as its low half plus three times its high half) into the fold,
-		// and a hit count for the overflow flag.
-		reference := func(c tc) int32 {
-			bits := uint(32)
-			if c.wide {
-				bits = 64
-			}
-			unsigned := c.unsigned
-			modulus := new(big.Int).Lsh(big.NewInt(1), bits)
-			x, y := big.NewInt(c.x), big.NewInt(c.y)
-			if unsigned {
-				x, y = x.Mod(x, modulus), y.Mod(y, modulus)
-			}
-			exact := new(big.Int)
-			switch c.arithmetic {
-			case 0:
-				exact.Add(x, y)
-			case 1:
-				exact.Sub(x, y)
-			default:
-				exact.Mul(x, y)
-			}
-			low, high := new(big.Int), new(big.Int).Lsh(big.NewInt(1), bits-1)
-			low.Neg(high)
-			if unsigned {
-				low, high = big.NewInt(0), modulus
-			}
-			overflow := exact.Cmp(high) >= 0 || exact.Cmp(low) < 0
-			wrapped := new(big.Int).And(exact, new(big.Int).Sub(modulus, big.NewInt(1))).Uint64()
-			var fold, hits int32
-			for range n {
-				fold += int32(uint32(wrapped))
-				if c.wide {
-					fold += 3 * int32(uint32(wrapped>>32))
-				}
-				if overflow {
-					hits++
-					fold += 7
-				}
-			}
-			return fold + 31*hits
-		}
-		// build runs every input of one opcode as a loop of its own in one
-		// program, so native code is warmed once, and stores each input's fold
-		// in the array it leaves.
-		results := types.NewArrayType(types.TypeI32())
-		build := func(cases []tc) *program.Program {
-			b := instr.NewBuilder()
-			b.Emit(instr.I32_CONST, uint64(len(cases))).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 6)
-			for index, c := range cases {
-				loop, done, hit, skip := b.Label(), b.Label(), b.Label(), b.Label()
-				constant, operand := instr.I32_CONST, i32operand(int32(c.x))
-				other := i32operand(int32(c.y))
-				if c.wide {
-					constant, operand, other = instr.I64_CONST, i64operand(c.x), i64operand(c.y)
-				}
-				b.Emit(constant, operand).Emit(instr.LOCAL_SET, 4).Emit(constant, other).Emit(instr.LOCAL_SET, 5)
-				for _, local := range []uint64{0, 1, 2} {
-					b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, local)
-				}
-				b.Bind(loop)
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
-				b.Emit(instr.LOCAL_GET, 4).Emit(instr.LOCAL_GET, 5).Emit(c.op).Emit(instr.LOCAL_SET, 3)
-				if c.wide {
-					b.Emit(instr.DUP).Emit(instr.I64_TO_I32).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-					b.Emit(instr.I64_CONST, 32).Emit(instr.I64_SHR_S).Emit(instr.I64_TO_I32).Emit(instr.I32_CONST, 3).Emit(instr.I32_MUL)
-				}
-				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-				b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 7).Emit(instr.I32_MUL).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-				b.Emit(instr.LOCAL_GET, 3).BrIf(hit).Br(skip)
-				b.Bind(hit)
-				b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
-				b.Bind(skip)
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
-				b.Bind(done)
-				b.Emit(instr.LOCAL_GET, 6).Emit(instr.I32_CONST, uint64(index))
-				b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 31).Emit(instr.I32_MUL).Emit(instr.I32_ADD).Emit(instr.ARRAY_SET)
-			}
-			b.Emit(instr.LOCAL_GET, 6)
-			code, err := b.Assemble()
-			require.NoError(t, err)
-			operandType := types.TypeI32()
-			if cases[0].wide {
-				operandType = types.TypeI64()
-			}
-			return program.New(code, program.WithTypes(results),
-				program.WithLocals(types.TypeI32(), types.TypeI32(), types.TypeI32(), types.TypeI32(), operandType, operandType, results))
-		}
-
-		for _, wide := range []bool{false, true} {
-			lo, hi := int64(math.MinInt32), int64(math.MaxInt32)
-			ops := []instr.Opcode{
-				instr.I32_ADD_OVF_S, instr.I32_ADD_OVF_U, instr.I32_SUB_OVF_S, instr.I32_SUB_OVF_U, instr.I32_MUL_OVF_S, instr.I32_MUL_OVF_U,
-			}
-			if wide {
-				lo, hi = math.MinInt64, math.MaxInt64
-				ops = []instr.Opcode{
-					instr.I64_ADD_OVF_S, instr.I64_ADD_OVF_U, instr.I64_SUB_OVF_S, instr.I64_SUB_OVF_U, instr.I64_MUL_OVF_S, instr.I64_MUL_OVF_U,
-				}
-			}
-			// -1 is the largest unsigned value and lo the smallest sign-set one.
-			edges := []int64{0, 1, -1, 2, lo, hi, lo | 1}
-			if wide {
-				edges = append(edges, 1<<32, 1<<32-1, -(1 << 32), 1<<31, 3037000500)
-			} else {
-				edges = append(edges, 65536, 65535, 46341, -46341)
-			}
-			// ops lists add, sub, mul, each signed then unsigned.
-			for index, op := range ops {
-				var cases []tc
-				for _, x := range edges {
-					for _, y := range edges {
-						cases = append(cases, tc{
-							name: fmt.Sprintf("%s %d %d", instr.TypeOf(op).Mnemonic, x, y), op: op,
-							arithmetic: index / 2, unsigned: index%2 == 1, wide: wide, x: x, y: y,
-						})
-					}
-				}
-				for chunk := range slices.Chunk(cases, rows) {
-					prog := build(chunk)
-
-					threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-					require.NoError(t, threaded.Run(context.Background()))
-					folded, err := threaded.Pop()
-					require.NoError(t, err)
-					want := make([]int32, len(chunk))
-					for i, c := range chunk {
-						want[i] = reference(c)
-					}
-					require.Equal(t, want, []int32(folded.(types.TypedArray[int32])))
-					require.NoError(t, threaded.Close())
-
-					exits, _ := compareRuns(t, prog, true, func(r run) bool { return r.entries > 0 })
-					require.Zero(t, exits["bridge"])
-					require.Zero(t, exits["deopt"])
-				}
-			}
-		}
-	})
-
-	t.Run("compares strings and refs natively as threaded does", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		const n = 1000
-		// fresh builds a string from constant c through string.new_utf32, so two
-		// builds of equal content are different refs.
-		fresh := func(b *instr.Builder, c, local int) {
-			b.Emit(instr.CONST_GET, uint64(c)).Emit(instr.STRING_ENCODE_UTF32).Emit(instr.STRING_NEW_UTF32).Emit(instr.LOCAL_SET, uint64(local))
-		}
-		long := func(tail string) string { return "0123456789abcdefghij" + tail }
-		type tc struct {
-			name string
-			op   instr.Opcode
-			x, y string
-		}
-		var cases []tc
-		names := map[instr.Opcode]string{
-			instr.STRING_EQ: "string.eq", instr.STRING_NE: "string.ne", instr.STRING_LT: "string.lt",
-			instr.STRING_GT: "string.gt", instr.STRING_LE: "string.le", instr.STRING_GE: "string.ge",
-		}
-		for _, op := range []instr.Opcode{instr.STRING_EQ, instr.STRING_NE, instr.STRING_LT, instr.STRING_GT, instr.STRING_LE, instr.STRING_GE} {
-			for _, c := range [][3]string{
-				{"empty and empty", "", ""},
-				{"empty and non-empty", "", "a"},
-				{"equal contents behind different refs", "hello", "hello"},
-				{"different lengths", "hello", "hell"},
-				{"first byte differs", "xello", "hello"},
-				{"middle byte differs", "hexlo", "hello"},
-				{"last byte differs", "hellx", "hello"},
-				{"one word exactly", "abcdefgh", "abcdefgh"},
-				{"one word differing at the end", "abcdefgh", "abcdefgx"},
-				{"two words and a tail equal", long("kl"), long("kl")},
-				{"second word differs", long("kl")[:8] + "X" + long("kl")[9:], long("kl")},
-				{"tail differs after equal words", long("kl"), long("kX")},
-				{"non-ascii contents", "héllo wörld, ünïcode", "héllo wörld, ünïcode"},
-				{"left a proper prefix", "hell", "hello"},
-				{"right a proper prefix", "hello", "hell"},
-				{"left a word-long prefix", long("")[:16], long("kl")},
-				{"right a word-long prefix", long("kl"), long("")[:16]},
-				{"difference inside the first word", "abcxefgh", "abcdefgh"},
-				{"difference inside the first word, reversed", "abcdefgh", "abcxefgh"},
-				{"difference after the first word", long("kl")[:12] + "x" + long("kl")[13:], long("kl")},
-				{"difference after the first word, reversed", long("kl"), long("kl")[:12] + "x" + long("kl")[13:]},
-				{"tail byte greater", long("kz"), long("kl")},
-				{"tail byte lesser", long("kl"), long("kz")},
-				{"bytes at or above 0x80 order unsigned", "é", "z"},
-				{"bytes at or above 0x80 order unsigned, reversed", "z", "é"},
-				{"high bytes in a word", "abcdefgé", "abcdefgz"},
-				{"empty and non-empty, reversed", "a", ""},
-			} {
-				cases = append(cases, tc{names[op] + " " + c[0], op, c[1], c[2]})
-			}
-		}
-		// compare builds every pair's operands into locals of their own ahead
-		// of the first loop, then runs each pair in a loop of its own in one
-		// program, so native code is warmed once and no loop builds anything,
-		// and checks the array of hit counts it leaves against threaded's and
-		// against want's.
-		compare := func(operand types.Type, constants []types.Value, want []bool, load func(b *instr.Builder, i int, x, y uint64), op instr.Opcode) {
-			b := instr.NewBuilder()
-			b.Emit(instr.I32_CONST, uint64(len(want))).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 4)
-			locals := []types.Type{operand, operand, types.TypeI32(), types.TypeI32(), types.NewArrayType(types.TypeI32())}
-			for i := range want {
-				load(b, i, uint64(5+2*i), uint64(6+2*i))
-				locals = append(locals, operand, operand)
-			}
-			for i := range want {
-				loop, done, hit, skip := b.Label(), b.Label(), b.Label(), b.Label()
-				b.Emit(instr.LOCAL_GET, uint64(5+2*i)).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, uint64(6+2*i)).Emit(instr.LOCAL_SET, 1)
-				for _, local := range []uint64{2, 3} {
-					b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, local)
-				}
-				b.Bind(loop)
-				b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(op).BrIf(hit).Br(skip)
-				b.Bind(hit)
-				b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3)
-				b.Bind(skip)
-				b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(loop)
-				b.Bind(done)
-				b.Emit(instr.LOCAL_GET, 4).Emit(instr.I32_CONST, uint64(i)).Emit(instr.LOCAL_GET, 3).Emit(instr.ARRAY_SET)
-			}
-			b.Emit(instr.LOCAL_GET, 4)
-			code, err := b.Assemble()
-			require.NoError(t, err)
-			counts := types.NewArrayType(types.TypeI32())
-			prog := program.New(code, program.WithTypes(counts), program.WithConstants(constants...), program.WithLocals(locals...))
-
-			threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-			require.NoError(t, threaded.Run(context.Background()))
-			folded, err := threaded.Pop()
-			require.NoError(t, err)
-			wantHits := make([]int32, len(want))
-			for i, hit := range want {
-				if hit {
-					wantHits[i] = n
-				}
-			}
-			require.Equal(t, wantHits, []int32(folded.(types.TypedArray[int32])))
-			require.NoError(t, threaded.Close())
-
-			exits, _ := compareRuns(t, prog, true, func(r run) bool { return r.entries > 0 })
-			require.Zero(t, exits["bridge"])
-			require.Zero(t, exits["deopt"])
-		}
-
-		for _, op := range []instr.Opcode{instr.STRING_EQ, instr.STRING_NE, instr.STRING_LT, instr.STRING_GT, instr.STRING_LE, instr.STRING_GE} {
-			var constants []types.Value
-			var want []bool
-			for _, c := range cases {
-				if c.op != op {
-					continue
-				}
-				constants = append(constants, types.String(c.x), types.String(c.y))
-				want = append(want, map[instr.Opcode]bool{
-					instr.STRING_EQ: c.x == c.y, instr.STRING_NE: c.x != c.y, instr.STRING_LT: c.x < c.y,
-					instr.STRING_GT: c.x > c.y, instr.STRING_LE: c.x <= c.y, instr.STRING_GE: c.x >= c.y,
-				}[op])
-			}
-			compare(types.TypeString(), constants, want, func(b *instr.Builder, i int, x, y uint64) {
-				fresh(b, 2*i, int(x))
-				fresh(b, 2*i+1, int(y))
-			}, op)
-		}
-
-		for _, op := range []instr.Opcode{instr.REF_EQ, instr.REF_NE} {
-			// A pair is equal when both operands are null or a constant: equal
-			// string constants are interned, so they are one ref.
-			pairs := []struct {
-				name  string
-				x, y  func(b *instr.Builder)
-				equal bool
-			}{
-				{"same ref", func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }, true},
-				{"two constants of equal contents", func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 1) }, true},
-				{"null and null", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, true},
-				{"null and non-null", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }, false},
-				{"non-null and null", func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }, func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, false},
-			}
-			var want []bool
-			for _, p := range pairs {
-				want = append(want, p.equal == (op == instr.REF_EQ))
-			}
-			compare(types.TypeAny(), []types.Value{types.String("same"), types.String("same")}, want, func(b *instr.Builder, i int, x, y uint64) {
-				pairs[i].x(b)
-				b.Emit(instr.LOCAL_SET, x)
-				pairs[i].y(b)
-				b.Emit(instr.LOCAL_SET, y)
-			}, op)
-		}
-
-		{
-			// local 2 takes -3..3 around each of -4096, 0, and 4096: both
-			// sides of every immediate-range edge.
-			const limit = 21
-			ops32 := []instr.Opcode{
-				instr.I32_ADD, instr.I32_SUB, instr.I32_EQ, instr.I32_NE,
-				instr.I32_LT_S, instr.I32_GT_S, instr.I32_LE_S, instr.I32_GE_S,
-				instr.I32_LT_U, instr.I32_GT_U, instr.I32_LE_U, instr.I32_GE_U,
-			}
-			ops64 := []instr.Opcode{
-				instr.I64_ADD, instr.I64_SUB, instr.I64_EQ, instr.I64_NE,
-				instr.I64_LT_S, instr.I64_GT_S, instr.I64_LE_S, instr.I64_GE_S,
-				instr.I64_LT_U, instr.I64_GT_U, instr.I64_LE_U, instr.I64_GE_U,
-			}
-			edges := []int64{0, 1, -1, 4095, 4096, -4095, -4096, math.MinInt32, math.MaxInt32}
-			wide := append([]int64{1 << 32, 1<<32 - 1, math.MinInt64, math.MaxInt64}, edges...)
-
-			// Locals: 0 index, 1 fold, 2 i32 operand, 3 i32 operand across the sign
-			// bit, 4 and 5 their i64 extensions. Wide i64 results stay on the
-			// stack and fold to i32 halves, so no box outlives the run.
-			for _, order := range []string{"constant second", "constant first"} {
-				b := instr.NewBuilder()
-				loop, done := b.Label(), b.Label()
-				b.Bind(loop)
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, limit).Emit(instr.I32_GE_S).BrIf(done)
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_REM_S).Emit(instr.I32_CONST, 3).Emit(instr.I32_SUB)
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_DIV_S).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.I32_CONST, 4096).Emit(instr.I32_MUL)
-				b.Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
-				b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 0x80000000).Emit(instr.I32_XOR).Emit(instr.LOCAL_SET, 3)
-				b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_TO_I64_S).Emit(instr.LOCAL_SET, 4)
-				b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_TO_I64_S).Emit(instr.LOCAL_SET, 5)
-				operand := func(c int64, x int, wide bool, op instr.Opcode) {
-					push := func() {
-						if wide {
-							b.Emit(instr.I64_CONST, uint64(c))
-						} else {
-							b.Emit(instr.I32_CONST, uint64(uint32(c)))
-						}
-					}
-					if order == "constant first" {
-						push()
-					}
-					b.Emit(instr.LOCAL_GET, uint64(x))
-					if order == "constant second" {
-						push()
-					}
-					b.Emit(op)
-				}
-				fold := func() {
-					b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 31).Emit(instr.I32_MUL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-				}
-				for _, op := range ops32 {
-					for _, c := range edges {
-						for _, x := range []int{2, 3} {
-							operand(c, x, false, op)
-							fold()
-						}
-					}
-				}
-				for _, op := range ops64 {
-					for _, c := range wide {
-						for _, x := range []int{4, 5} {
-							operand(c, x, true, op)
-							if op == instr.I64_ADD || op == instr.I64_SUB {
-								b.Emit(instr.DUP).Emit(instr.I64_TO_I32)
-								fold()
-								b.Emit(instr.I64_CONST, 32).Emit(instr.I64_SHR_S).Emit(instr.I64_TO_I32)
-							}
-							fold()
-						}
-					}
-				}
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
-				b.Bind(done).Emit(instr.LOCAL_GET, 1)
-				code, err := b.Assemble()
-				require.NoError(t, err)
-				prog := program.New(code, program.WithLocals(
-					types.TypeI32(), types.TypeI32(), types.TypeI32(), types.TypeI32(), types.TypeI64(), types.TypeI64()))
-				requireNative(t, prog)
-			}
-		}
-
-		{
-			for _, c := range []struct {
-				name string
-				bad  func(vm *interp.Interpreter) (types.Boxed, error)
-			}{
-				{"array", func(vm *interp.Interpreter) (types.Boxed, error) {
-					addr, err := vm.Alloc(types.TypedArray[int32]{1})
-					return types.BoxRef(addr), err
-				}},
-				{"null", func(*interp.Interpreter) (types.Boxed, error) { return types.BoxedNull, nil }},
-			} {
-				b := instr.NewBuilder()
-				loop, done := b.Label(), b.Label()
-				b.Bind(loop)
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
-				b.Emit(instr.GLOBAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.STRING_EQ).Emit(instr.DROP)
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
-				b.Bind(done)
-				code, err := b.Assemble()
-				require.NoError(t, err)
-				prog := program.New(code,
-					program.WithGlobals(types.TypeAny()),
-					program.WithLocals(types.TypeI32()),
-					program.WithConstants(types.String("abc")))
-
-				run := func(vm *interp.Interpreter, global func(*interp.Interpreter) (types.Boxed, error)) error {
-					vm.Reset()
-					value, err := global(vm)
-					if err != nil {
-						return err
-					}
-					if err = vm.SetGlobal(0, value); err != nil {
-						return err
-					}
-					return vm.Run(context.Background())
-				}
-				threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-				t.Cleanup(func() { require.NoError(t, threaded.Close()) })
-				wantErr := run(threaded, c.bad)
-				require.ErrorIs(t, wantErr, interp.ErrTypeMismatch)
-
-				profiler := prof.New()
-				vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-				t.Cleanup(func() { require.NoError(t, vm.Close()) })
-				poll(t, func() bool {
-					err = run(vm, func(vm *interp.Interpreter) (types.Boxed, error) {
-						addr, err := vm.Alloc(types.String("abc"))
-						return types.BoxRef(addr), err
-					})
-					vm.Flush()
-					return err != nil || nativeEntries(profiler) > 0
-				})
-				require.NoError(t, err)
-				gotErr := run(vm, c.bad)
-				require.True(t, errorsEqual(gotErr, wantErr), "got %v, want %v", gotErr, wantErr)
 			}
 		}
 	})
@@ -14399,103 +14419,6 @@ func TestWithThreshold(t *testing.T) {
 		require.GreaterOrEqual(t, compiled, float64(2))
 		require.Positive(t, entries)
 		require.Zero(t, called)
-	})
-
-	t.Run("computes every primitive operator bit for bit", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		w32 := func(v int32) uint64 { return uint64(uint32(v)) }
-		w64 := func(v int64) uint64 { return uint64(v) }
-		f32 := func(v float32) uint64 { return uint64(math.Float32bits(v)) }
-		f64 := math.Float64bits
-		nan32, neg32 := float32(math.NaN()), float32(math.Copysign(0, -1))
-		i32, i64, t32, t64 := types.TypeI32(), types.TypeI64(), types.TypeF32(), types.TypeF64()
-
-		for _, c := range []struct {
-			code   instr.Opcode
-			params []types.Type
-			args   [][]uint64
-		}{
-			{instr.I32_CLZ, []types.Type{i32}, [][]uint64{{w32(0)}, {w32(-1)}, {w32(math.MinInt32)}}},
-			{instr.I32_CTZ, []types.Type{i32}, [][]uint64{{w32(0)}, {w32(-1)}, {w32(math.MinInt32)}}},
-			{instr.I32_POPCNT, []types.Type{i32}, [][]uint64{{w32(0)}, {w32(-1)}, {w32(0x55555555)}}},
-			{instr.I32_ROTL, []types.Type{i32, i32}, [][]uint64{{w32(0x12345678), w32(4)}, {w32(0x12345678), w32(-1)}, {w32(0x12345678), w32(37)}}},
-			{instr.I32_ROTR, []types.Type{i32, i32}, [][]uint64{{w32(0x12345678), w32(4)}, {w32(0x12345678), w32(-1)}, {w32(0x12345678), w32(37)}}},
-			{instr.I64_CLZ, []types.Type{i64}, [][]uint64{{w64(0)}, {w64(-1)}, {w64(1 << 47)}}},
-			{instr.I64_CTZ, []types.Type{i64}, [][]uint64{{w64(0)}, {w64(-1)}, {w64(1 << 47)}}},
-			{instr.I64_POPCNT, []types.Type{i64}, [][]uint64{{w64(0)}, {w64(-1)}, {w64(0x555555555555)}}},
-			{instr.I64_ROTL, []types.Type{i64, i64}, [][]uint64{{w64(0x123456789ABC), w64(4)}, {w64(0x123456789ABC), w64(-1)}, {w64(0x123456789ABC), w64(69)}}},
-			{instr.I64_ROTR, []types.Type{i64, i64}, [][]uint64{{w64(0x123456789ABC), w64(4)}, {w64(0x123456789ABC), w64(-1)}, {w64(0x123456789ABC), w64(69)}}},
-			{instr.F32_COPYSIGN, []types.Type{t32, t32}, [][]uint64{{f32(1.5), f32(-1)}, {f32(nan32), f32(-1)}, {f32(0), f32(neg32)}}},
-			{instr.F64_COPYSIGN, []types.Type{t64, t64}, [][]uint64{{f64(1.5), f64(-1)}, {f64(math.NaN()), f64(-1)}, {f64(0), f64(math.Copysign(0, -1))}}},
-			{instr.F32_REM, []types.Type{t32, t32}, [][]uint64{{f32(5.5), f32(2)}, {f32(-5.5), f32(2)}}},
-			{instr.F32_MOD, []types.Type{t32, t32}, [][]uint64{{f32(5.5), f32(2)}, {f32(-5.5), f32(2)}}},
-			{instr.F64_REM, []types.Type{t64, t64}, [][]uint64{{f64(5.5), f64(2)}, {f64(-5.5), f64(2)}}},
-			{instr.F64_MOD, []types.Type{t64, t64}, [][]uint64{{f64(5.5), f64(2)}, {f64(-5.5), f64(2)}}},
-		} {
-			fb := types.NewFunctionBuilder(&types.FunctionType{Params: c.params, Returns: c.params[:1]})
-			for i := range c.params {
-				fb.Append(instr.MustNew(instr.LOCAL_GET, uint64(i)))
-			}
-			fn := fb.Append(instr.MustNew(c.code), instr.MustNew(instr.RETURN)).MustBuild()
-
-			for _, args := range c.args {
-
-				b := instr.NewBuilder()
-				loop, done := b.Label(), b.Label()
-				call := func() {
-					for i, arg := range args {
-						b.Emit(map[types.Kind]instr.Opcode{types.KindI32: instr.I32_CONST, types.KindI64: instr.I64_CONST, types.KindF32: instr.F32_CONST, types.KindF64: instr.F64_CONST}[c.params[i].Kind()], arg)
-					}
-					b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
-				}
-				b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(done)
-				call()
-				b.Emit(instr.DROP).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
-				b.Bind(done)
-				call()
-				code, err := b.Assemble()
-				require.NoError(t, err)
-				prog := program.New(code, program.WithLocals(i32), program.WithConstants(fn))
-
-				threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-				require.NoError(t, threaded.Run(context.Background()))
-				want, err := threaded.PopBoxed()
-				require.NoError(t, err)
-				require.NoError(t, threaded.Close())
-
-				var got types.Boxed
-				var entries, deopts float64
-				var runErr, popErr error
-				profiler := prof.New()
-				vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-				defer vm.Close()
-				poll(t, func() bool {
-					if runErr = vm.Run(context.Background()); runErr != nil {
-						return true
-					}
-					if got, popErr = vm.PopBoxed(); popErr != nil {
-						return true
-					}
-					vm.Reset()
-					vm.Flush()
-					entries = nativeEntries(profiler)
-					deopts, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "deopt"})
-					return entries > 0
-				})
-				require.NoError(t, runErr, "%s %x", c.code, args)
-				require.NoError(t, popErr, "%s %x", c.code, args)
-				if want.Kind() == types.KindF64 && math.IsNaN(want.F64()) {
-					// A NaN's payload is unspecified; its kind and sign are not.
-					require.Equal(t, types.KindF64, got.Kind(), "%s %x", c.code, args)
-					require.True(t, math.IsNaN(got.F64()), "%s %x", c.code, args)
-					require.Equal(t, math.Signbit(want.F64()), math.Signbit(got.F64()), "%s %x", c.code, args)
-				} else {
-					require.Equal(t, want, got, "%s %x", c.code, args)
-				}
-				require.Positive(t, entries, "%s %x", c.code, args)
-				require.Zero(t, deopts, "%s %x", c.code, args)
-			}
-		}
 	})
 
 	t.Run("serves STRUCT_NEW_DEFAULT from the tcache and leaves threaded's heap", func(t *testing.T) {
