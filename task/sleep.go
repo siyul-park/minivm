@@ -69,7 +69,7 @@ func (h *timers) Pop() any {
 }
 
 // sleep serves Sleep for t.
-func sleep(s *sched, t *task, args []types.Boxed) (wake, bool) {
+func (s *sched) sleep(t *task, args []types.Boxed) (wake, bool) {
 	ns := s.i64(args[0])
 	switch {
 	case s.cancelled(t):

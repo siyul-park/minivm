@@ -289,15 +289,15 @@ func (s *sched) step(w wake) {
 		var ok bool
 		switch tag {
 		case Await:
-			w, ok = await(s, t, values[:n])
+			w, ok = s.await(t, values[:n])
 		case Sleep:
-			w, ok = sleep(s, t, values[:n])
+			w, ok = s.sleep(t, values[:n])
 		case Scope:
-			w, ok = open(s, t, values[:n])
+			w, ok = s.open(t, values[:n])
 		case Send:
-			w, ok = send(s, t, values[:n])
+			w, ok = s.send(t, values[:n])
 		case Recv:
-			w, ok = recv(s, t, values[:n])
+			w, ok = s.recv(t, values[:n])
 		default:
 			for _, value := range values[:n] {
 				s.vm.Heap().Release(value)
