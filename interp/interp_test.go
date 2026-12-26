@@ -4679,9 +4679,9 @@ func TestWithScheduler(t *testing.T) {
 		prog := topLevel(t, loop, program.WithLocals(i32, i32))
 		threaded := run(t, prog, &askScheduler{reply: 7}, interp.WithThreshold(-1))
 		require.NoError(t, threaded.Run(context.Background()))
-		want, err := threaded.Pop()
+		threadedValue, err := threaded.Pop()
 		require.NoError(t, err)
-		require.Equal(t, types.I32(1400), want)
+		require.Equal(t, types.I32(1400), threadedValue)
 
 		profiler := prof.New()
 		vm := run(t, prog, &askScheduler{reply: 7}, interp.WithThreshold(1), interp.WithProfiler(profiler))
@@ -4689,7 +4689,7 @@ func TestWithScheduler(t *testing.T) {
 			require.NoError(t, vm.Run(context.Background()))
 			got, perr := vm.Pop()
 			require.NoError(t, perr)
-			require.Equal(t, want, got)
+			require.Equal(t, threadedValue, got)
 			vm.Reset()
 			vm.Flush()
 			return nativeEntries(profiler) > 0
@@ -17966,8 +17966,7 @@ func TestInterpreter_Run(t *testing.T) {
 					t.Skip("heap too small to bind the call")
 				}
 				if err := call(); err != nil {
-					t.Logf("limit %d: %v", limit, err)
-					require.ErrorIs(t, err, interp.ErrHeapExhausted)
+					require.ErrorIs(t, err, interp.ErrHeapExhausted, "limit %d", limit)
 				}
 				_, counts := heapOf(vm)
 				require.Equal(t, 1, counts[0], "the constant a")
@@ -17998,8 +17997,7 @@ func TestInterpreter_Run(t *testing.T) {
 					t.Skip("heap too small to bind the call")
 				}
 				if err := call(); err != nil {
-					t.Logf("limit %d: %v", limit, err)
-					require.ErrorIs(t, err, interp.ErrHeapExhausted)
+					require.ErrorIs(t, err, interp.ErrHeapExhausted, "limit %d", limit)
 				}
 				_, counts := heapOf(vm)
 				require.Equal(t, 1, counts[0], "the constant a")
@@ -18032,8 +18030,7 @@ func TestInterpreter_Run(t *testing.T) {
 					t.Skip("heap too small to bind the call")
 				}
 				if err := call(); err != nil {
-					t.Logf("limit %d: %v", limit, err)
-					require.ErrorIs(t, err, interp.ErrHeapExhausted)
+					require.ErrorIs(t, err, interp.ErrHeapExhausted, "limit %d", limit)
 				}
 				count, err := vm.RefCount(addr)
 				require.NoError(t, err)
@@ -20892,11 +20889,11 @@ func TestInterpreter_Run(t *testing.T) {
 			b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 		})
 		prog := program.New(summing, program.WithTags(yield), program.WithConstants(suspender, relay, body), program.WithLocals(numbers, types.TypeI32()))
-		want, held := settled(t, prog, nil)
-		require.Equal(t, types.I32(499*500/2), want)
+		reference, held := settled(t, prog, nil)
+		require.Equal(t, types.I32(499*500/2), reference)
 
 		value, after := settled(t, prog, func(p *prof.Profiler) bool { return nativeEntries(p) > 0 })
-		require.Equal(t, want, value)
+		require.Equal(t, reference, value)
 		require.Equal(t, held, after, "the body's return released its prompt's reference")
 	})
 
@@ -21052,9 +21049,9 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, err)
 		prog := program.New(code, program.WithConstants(fn), program.WithLocals(types.TypeI32(), types.TypeF64()))
 
-		want := compareHost(t, prog, hostRun{})
-		require.NoError(t, want.err)
-		require.Equal(t, types.F64(2048), want.value)
+		host := compareHost(t, prog, hostRun{})
+		require.NoError(t, host.err)
+		require.Equal(t, types.F64(2048), host.value)
 	})
 
 	t.Run("a host function calling a VM function that calls it back runs the same natively", func(t *testing.T) {
@@ -21077,11 +21074,11 @@ func TestInterpreter_Run(t *testing.T) {
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
 
 		prog := hostLoop(t, 64, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 5) }, f)
-		want := compareHost(t, prog, hostRun{bind: func(vm *interp.Interpreter, _ context.CancelFunc) {
+		host := compareHost(t, prog, hostRun{bind: func(vm *interp.Interpreter, _ context.CancelFunc) {
 			require.NoError(t, interp.NewRegistry().Unmarshal(vm, g, &call))
 		}})
-		require.NoError(t, want.err)
-		require.Equal(t, types.I32(64*15), want.value)
+		require.NoError(t, host.err)
+		require.Equal(t, types.I32(64*15), host.value)
 	})
 
 	t.Run("a host function that panics runs once per call and fails the same natively", func(t *testing.T) {
@@ -21146,9 +21143,9 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, err)
 		prog := program.New(code, program.WithConstants(fn, types.String("a")), program.WithLocals(types.TypeI32(), types.TypeString()))
 
-		want := compareHost(t, prog, hostRun{})
-		require.NoError(t, want.err)
-		require.Equal(t, types.String("a"+strings.Repeat("x", 64)), want.value)
+		host := compareHost(t, prog, hostRun{})
+		require.NoError(t, host.err)
+		require.Equal(t, types.String("a"+strings.Repeat("x", 64)), host.value)
 	})
 
 	t.Run("a nested VM call that fails under a host function fails the same natively", func(t *testing.T) {
@@ -21372,9 +21369,9 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, err)
 		prog := program.New(code, program.WithConstants(fn), program.WithLocals(types.TypeI32(), types.TypeI64()))
 
-		want := compareHost(t, prog, hostRun{uncompiled: true})
-		require.NoError(t, want.err)
-		require.Equal(t, types.I64(int64(63*64/2)<<40), want.value)
+		host := compareHost(t, prog, hostRun{uncompiled: true})
+		require.NoError(t, host.err)
+		require.Equal(t, types.I64(int64(63*64/2)<<40), host.value)
 	})
 
 	t.Run("a host function reads its caller's local and frame the same natively", func(t *testing.T) {
@@ -22750,11 +22747,6 @@ func TestInterpreter_Resume(t *testing.T) {
 				// may not have compiled anything for the first runs.
 				steady := func(profiler *prof.Profiler, want string, run func() string) string {
 					var last string
-					defer func() {
-						if t.Failed() {
-							t.Logf("last decision %q, want %q", last, want)
-						}
-					}()
 					var compiled float64
 					streak(t, 8, func() bool {
 						got := run()
@@ -24336,9 +24328,11 @@ func TestInterpreter_Heap(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		defer i.Close()
 
+		heap := i.Heap()
+
 		addr, err := i.Alloc(types.String("hi"))
 		require.NoError(t, err)
-		require.Same(t, i.Heap(), i.Heap())
+		require.Same(t, heap, i.Heap())
 		require.Equal(t, types.String("hi"), i.Heap().At(addr))
 		require.Equal(t, i.HeapLen(), i.Heap().Len())
 	})
@@ -25174,159 +25168,32 @@ func FuzzMapIterParity(f *testing.F) {
 
 func BenchmarkInterpreter_Run(b *testing.B) {
 	for _, tt := range runTests {
-		b.Run(tt.name, func(b *testing.B) {
-			for _, mode := range []struct {
-				name string
-				opts []interp.Option
-			}{
-				{name: "Threaded", opts: []interp.Option{interp.WithTick(1), interp.WithThreshold(-1)}},
-				{name: "Fused"},
-			} {
-				b.Run(mode.name, func(b *testing.B) {
-					ctx := context.Background()
-					vm := interp.MustNew(tt.program, mode.opts...)
-					b.Cleanup(func() { require.NoError(b, vm.Close()) })
-
-					for range 1 {
-						err := vm.Run(ctx)
-						if tt.err != nil {
-							require.ErrorIs(b, err, tt.err)
-						} else {
-							require.NoError(b, err)
-							for _, want := range tt.values {
-								got, err := vm.Pop()
-								require.NoError(b, err)
-								require.Equal(b, want, got)
-							}
-						}
-						vm.Reset()
-					}
-
-					var runErr error
-					var elapsed time.Duration
-					b.ReportAllocs()
-					b.ResetTimer()
-					for b.Loop() {
-						start := time.Now()
-						runErr = vm.Run(ctx)
-						elapsed += time.Since(start)
-						vm.Reset()
-					}
-					b.ReportMetric(float64(elapsed.Nanoseconds())/float64(b.N), "ns/op")
-					if tt.err != nil {
-						require.ErrorIs(b, runErr, tt.err)
-					} else {
-						require.NoError(b, runErr)
-					}
-				})
-			}
-		})
-	}
-
-	// Checked compares a hot i64 loop of 10000 iterations that tests overflow
-	// with the checked opcode against the manual sequence (add) or the plain
-	// opcode as a floor (mul, which has no cheap manual sequence).
-	b.Run("Checked", func(b *testing.B) {
-		const iterations = 10000
-		build := func(carries bool, body func(b *instr.Builder, out instr.Label)) *program.Program {
-			code := instr.NewBuilder()
-			loop, out, done := code.Label(), code.Label(), code.Label()
-			code.Emit(instr.I64_CONST, 1).Emit(instr.LOCAL_SET, 1).Emit(instr.I64_CONST, 1).Emit(instr.LOCAL_SET, 2)
-			code.Bind(loop)
-			code.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, iterations).Emit(instr.I32_GE_S).BrIf(done)
-			body(code, out)
-			code.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
-			code.Bind(out)
-			if carries {
-				code.Emit(instr.DROP)
-			}
-			code.Bind(done).Emit(instr.LOCAL_GET, 0)
-			assembled, err := code.Assemble()
-			require.NoError(b, err)
-			return program.New(assembled, program.WithLocals(types.TypeI32(), types.TypeI64(), types.TypeI64(), types.TypeI64()))
-		}
-		checked := func(op instr.Opcode) *program.Program {
-			return build(true, func(code *instr.Builder, out instr.Label) {
-				code.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(op).BrIf(out).Emit(instr.LOCAL_SET, 1)
-			})
-		}
-		manual := build(false, func(code *instr.Builder, out instr.Label) {
-			code.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I64_ADD).Emit(instr.LOCAL_TEE, 3)
-			code.Emit(instr.LOCAL_GET, 1).Emit(instr.I64_XOR).Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_GET, 2).Emit(instr.I64_XOR)
-			code.Emit(instr.I64_AND).Emit(instr.I64_CONST, 0).Emit(instr.I64_LT_S).BrIf(out)
-			code.Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_SET, 1)
-		})
-		plain := build(false, func(code *instr.Builder, out instr.Label) {
-			code.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I64_MUL).Emit(instr.LOCAL_SET, 1)
-		})
-		for _, tt := range []struct {
+		for _, mode := range []struct {
 			name string
-			prog *program.Program
+			opts []interp.Option
 		}{
-			{"add ovf", checked(instr.I64_ADD_OVF_S)},
-			{"add manual", manual},
-			{"mul ovf", checked(instr.I64_MUL_OVF_S)},
-			{"mul plain", plain},
+			{name: "Threaded", opts: []interp.Option{interp.WithTick(1), interp.WithThreshold(-1)}},
+			{name: "Fused"},
 		} {
-			for _, mode := range []string{"Threaded", "JIT"} {
-				b.Run(tt.name+"/"+mode, func(b *testing.B) {
-					ctx := context.Background()
-					opts := []interp.Option{interp.WithThreshold(-1)}
-					var profiler *prof.Profiler
-					if mode == "JIT" {
-						testenv.MustHaveJIT(b)
-						profiler = prof.New()
-						opts = []interp.Option{interp.WithThreshold(1), interp.WithProfiler(profiler)}
-					}
-					vm := interp.MustNew(tt.prog, opts...)
-					b.Cleanup(func() { require.NoError(b, vm.Close()) })
-					run := func() {
-						require.NoError(b, vm.Run(ctx))
-						got, err := vm.Pop()
-						require.NoError(b, err)
-						require.Equal(b, types.I32(iterations), got)
-						vm.Reset()
-						vm.Flush()
-					}
-					run()
-					if profiler != nil {
-						for deadline := time.Now().Add(10 * time.Second); ; {
-							before := nativeEntries(profiler)
-							run()
-							if nativeEntries(profiler) > before {
-								break
-							}
-							require.True(b, time.Now().Before(deadline), "never entered native code")
-						}
-					}
-					b.ReportAllocs()
-					b.ResetTimer()
-					for b.Loop() {
-						run()
-					}
-					b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/iterations, "ns/iter")
-				})
-			}
-		}
-	})
-
-	b.Run("PerOp", func(b *testing.B) {
-		for _, tt := range runTests {
-			if tt.err != nil {
-				continue
-			}
-			b.Run(tt.name, func(b *testing.B) {
+			b.Run(tt.name+"/"+mode.name, func(b *testing.B) {
 				ctx := context.Background()
-				vm := interp.MustNew(tt.program)
+				vm := interp.MustNew(tt.program, mode.opts...)
 				b.Cleanup(func() { require.NoError(b, vm.Close()) })
 
-				require.NoError(b, vm.Run(ctx))
-				for _, want := range tt.values {
-					got, err := vm.Pop()
-					require.NoError(b, err)
-					require.Equal(b, want, got)
+				for range 1 {
+					err := vm.Run(ctx)
+					if tt.err != nil {
+						require.ErrorIs(b, err, tt.err)
+					} else {
+						require.NoError(b, err)
+						for _, want := range tt.values {
+							got, err := vm.Pop()
+							require.NoError(b, err)
+							require.Equal(b, want, got)
+						}
+					}
+					vm.Reset()
 				}
-				vm.Reset()
 
 				var runErr error
 				var elapsed time.Duration
@@ -25339,10 +25206,131 @@ func BenchmarkInterpreter_Run(b *testing.B) {
 					vm.Reset()
 				}
 				b.ReportMetric(float64(elapsed.Nanoseconds())/float64(b.N), "ns/op")
-				require.NoError(b, runErr)
+				if tt.err != nil {
+					require.ErrorIs(b, runErr, tt.err)
+				} else {
+					require.NoError(b, runErr)
+				}
 			})
 		}
+	}
+
+	// Checked compares a hot i64 loop of 10000 iterations that tests overflow
+	// with the checked opcode against the manual sequence (add) or the plain
+	// opcode as a floor (mul, which has no cheap manual sequence).
+	const iterations = 10000
+	build := func(carries bool, body func(b *instr.Builder, out instr.Label)) *program.Program {
+		code := instr.NewBuilder()
+		loop, out, done := code.Label(), code.Label(), code.Label()
+		code.Emit(instr.I64_CONST, 1).Emit(instr.LOCAL_SET, 1).Emit(instr.I64_CONST, 1).Emit(instr.LOCAL_SET, 2)
+		code.Bind(loop)
+		code.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, iterations).Emit(instr.I32_GE_S).BrIf(done)
+		body(code, out)
+		code.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		code.Bind(out)
+		if carries {
+			code.Emit(instr.DROP)
+		}
+		code.Bind(done).Emit(instr.LOCAL_GET, 0)
+		assembled, err := code.Assemble()
+		require.NoError(b, err)
+		return program.New(assembled, program.WithLocals(types.TypeI32(), types.TypeI64(), types.TypeI64(), types.TypeI64()))
+	}
+	checked := func(op instr.Opcode) *program.Program {
+		return build(true, func(code *instr.Builder, out instr.Label) {
+			code.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(op).BrIf(out).Emit(instr.LOCAL_SET, 1)
+		})
+	}
+	manual := build(false, func(code *instr.Builder, out instr.Label) {
+		code.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I64_ADD).Emit(instr.LOCAL_TEE, 3)
+		code.Emit(instr.LOCAL_GET, 1).Emit(instr.I64_XOR).Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_GET, 2).Emit(instr.I64_XOR)
+		code.Emit(instr.I64_AND).Emit(instr.I64_CONST, 0).Emit(instr.I64_LT_S).BrIf(out)
+		code.Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_SET, 1)
 	})
+	plain := build(false, func(code *instr.Builder, out instr.Label) {
+		code.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I64_MUL).Emit(instr.LOCAL_SET, 1)
+	})
+	for _, tt := range []struct {
+		name string
+		prog *program.Program
+	}{
+		{"add ovf", checked(instr.I64_ADD_OVF_S)},
+		{"add manual", manual},
+		{"mul ovf", checked(instr.I64_MUL_OVF_S)},
+		{"mul plain", plain},
+	} {
+		for _, mode := range []string{"Threaded", "JIT"} {
+			b.Run("Checked/"+tt.name+"/"+mode, func(b *testing.B) {
+				ctx := context.Background()
+				opts := []interp.Option{interp.WithThreshold(-1)}
+				var profiler *prof.Profiler
+				if mode == "JIT" {
+					testenv.MustHaveJIT(b)
+					profiler = prof.New()
+					opts = []interp.Option{interp.WithThreshold(1), interp.WithProfiler(profiler)}
+				}
+				vm := interp.MustNew(tt.prog, opts...)
+				b.Cleanup(func() { require.NoError(b, vm.Close()) })
+				run := func() {
+					require.NoError(b, vm.Run(ctx))
+					got, err := vm.Pop()
+					require.NoError(b, err)
+					require.Equal(b, types.I32(iterations), got)
+					vm.Reset()
+					vm.Flush()
+				}
+				run()
+				if profiler != nil {
+					for deadline := time.Now().Add(10 * time.Second); ; {
+						before := nativeEntries(profiler)
+						run()
+						if nativeEntries(profiler) > before {
+							break
+						}
+						require.True(b, time.Now().Before(deadline), "never entered native code")
+					}
+				}
+				b.ReportAllocs()
+				b.ResetTimer()
+				for b.Loop() {
+					run()
+				}
+				b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/iterations, "ns/iter")
+			})
+		}
+	}
+
+	for _, tt := range runTests {
+		if tt.err != nil {
+			continue
+		}
+		b.Run("PerOp/"+tt.name, func(b *testing.B) {
+			ctx := context.Background()
+			vm := interp.MustNew(tt.program)
+			b.Cleanup(func() { require.NoError(b, vm.Close()) })
+
+			require.NoError(b, vm.Run(ctx))
+			for _, want := range tt.values {
+				got, err := vm.Pop()
+				require.NoError(b, err)
+				require.Equal(b, want, got)
+			}
+			vm.Reset()
+
+			var runErr error
+			var elapsed time.Duration
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				start := time.Now()
+				runErr = vm.Run(ctx)
+				elapsed += time.Since(start)
+				vm.Reset()
+			}
+			b.ReportMetric(float64(elapsed.Nanoseconds())/float64(b.N), "ns/op")
+			require.NoError(b, runErr)
+		})
+	}
 }
 
 func BenchmarkInterpreter_Resume(b *testing.B) {
