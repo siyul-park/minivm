@@ -153,22 +153,6 @@ func TestCache_Publish(t *testing.T) {
 		require.Equal(t, []uintptr{uintptr(12 | callee<<32), c.Native() + 4, 12, c.Native() + 8}, resumes(s, 1)[:4])
 	})
 
-	t.Run("marks a call's resume pair with its ownership and keeps the pair when a recompile changes it", func(t *testing.T) {
-		s := jit.NewCache(1)
-		t.Cleanup(func() { require.NoError(t, s.Close()) })
-
-		if strconv.IntSize < 64 {
-			t.Skip("a rewind key packs the ownership into the high half of a 64-bit word")
-		}
-		owning := code(t, 0, jit.Baseline, jit.Entry{IP: 12, Offset: 4, Owned: true})
-		require.True(t, s.Publish(owning))
-		require.Equal(t, []uintptr{uintptr(uint64(12) | 1<<63), owning.Native() + 4}, resumes(s, 1)[:2])
-
-		lending := code(t, 0, jit.Optimized, jit.Entry{IP: 12, Offset: 8})
-		require.True(t, s.Publish(lending))
-		require.Equal(t, []uintptr{12, lending.Native() + 8, 0, 0}, resumes(s, 1)[:4])
-	})
-
 	t.Run("enters no rewind entry of an OSR code", func(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })

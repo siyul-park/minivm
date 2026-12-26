@@ -1194,7 +1194,7 @@ func (m *Machine) tags(a *asm.Assembler, prompt asm.Reg, c *compile.Call) {
 func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont, count asm.VReg) asm.VReg {
 	m.layout = s.Continuation()
 	layout := m.layout
-	frames, depth, record, table, code, size := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
+	frames, depth, record, table, code, size, dirty := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
 	// The call checked room for one record already.
 	roomy, nested, checked := a.Label(), a.Label(), a.Label()
 	a.Emit(
@@ -1213,7 +1213,7 @@ func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont,
 		target.LDR(target.X16, frames, int16(layout.Frame.Ref)),
 	)
 	expect(a, uint64(c.Callee), c.Stub)
-	a.Emit(target.MOV(record, target.X27))
+	a.Emit(target.MOV(record, target.X27), target.MOVZ(dirty, 0, 0))
 	frame := a.Label()
 	a.Bind(frame)
 	a.Emit(
@@ -1224,6 +1224,24 @@ func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont,
 	a.Emit(
 		target.LDR(code, table, 8),
 		target.CBZLabel(code, c.Stub),
+	)
+	// A plain call, a pair of no Callee, releases nothing, so a reference the
+	// next frame holds on its plain function is surplus: its record is
+	// tagged for settle to drop it once every check passed.
+	settled := a.Label()
+	a.Emit(
+		target.CMPI(depth, 1), target.BCondLabel(target.OpBEQ, settled),
+		target.LDR(target.W16, table, 4), target.CBNZLabel(target.W16, settled),
+		target.LDRB(target.X17, frames, int16(layout.Frame.Size+layout.Frame.Release)),
+		target.CBZLabel(target.X17, settled),
+		target.LDR(target.X16, frames, int16(layout.Frame.Size+layout.Frame.Addr)),
+		target.LDR(target.X17, frames, int16(layout.Frame.Size+layout.Frame.Ref)),
+		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, settled),
+		target.ADDI(code, code, 1),
+		target.MOVZ(dirty, 1, 0),
+	)
+	a.Bind(settled)
+	a.Emit(
 		target.STR(code, record, int16(jit.RecordEntry)),
 		target.ADDI(record, record, uint16(jit.SizeofRecord)),
 		target.ADDI(frames, frames, uint16(layout.Frame.Size)),
@@ -1281,8 +1299,9 @@ func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont,
 		target.BLabel(loop),
 	)
 	a.Bind(done)
-	m.settle(a, cont)
+	m.settle(a, cont, dirty)
 	a.Emit(
+		target.LDR(code, target.X27, int16(jit.RecordEntry)),
 		target.STR(target.XZR, cont, int16(layout.Stack+jit.OffsetSliceLen)),
 		target.STR(target.XZR, cont, int16(layout.Frames+jit.OffsetSliceLen)),
 		target.STR(target.XZR, cont, int16(layout.Prompts+jit.OffsetSliceLen)),
@@ -1298,56 +1317,39 @@ func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont,
 	return code
 }
 
-// settle moves the count of each plain function of cont's image to what the
-// call below its frame releases: the interpreter's frames always own their
-// callee's reference, a native call only where it is Owned, the high word of
-// its resume pair (its Callee, zero at a call, below Owned). It runs past
-// every check, so a pair gone meanwhile only ends it.
-func (m *Machine) settle(a *asm.Assembler, cont asm.VReg) {
+// settle drops, unless dirty is zero, the reference of each plain function
+// the frame after a tagged record of cont's image holds, and untags the
+// record: every record a rewind enters is untagged past it.
+func (m *Machine) settle(a *asm.Assembler, cont, dirty asm.VReg) {
 	fl := m.layout.Frame
-	frames, left, pair, ref := m.vreg(), m.vreg(), m.vreg(), m.vreg()
-	loop, next, add, store, done := a.Label(), a.Label(), a.Label(), a.Label(), a.Label()
+	frames, left, record, tag, ref := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
+	loop, next, done := a.Label(), a.Label(), a.Label()
 	a.Emit(
+		target.CBZLabel(dirty, done),
 		target.LDR(frames, cont, int16(m.layout.Frames)),
 		target.LDR(left, cont, int16(m.layout.Frames+jit.OffsetSliceLen)),
+		target.MOV(record, target.X27),
 	)
 	a.Bind(loop)
 	a.Emit(
-		target.CMPI(left, 1), target.BCondLabel(target.OpBLE, done),
-		target.LDR(pair, frames, int16(fl.Addr)),
-		target.LDR(target.X17, frames, int16(fl.IP)),
-	)
-	m.seek(a, pair, done)
-	a.Emit(
-		target.LDR(target.W16, pair, 4),
-		target.LDRB(target.X17, frames, int16(fl.Size+fl.Release)),
-		target.LSLI(target.X17, target.X17, 31),
-		target.EOR(target.X16, target.X16, target.X17),
-	)
-	a.Emit(target.LDI(target.X17, 1<<31)...)
-	a.Emit(
-		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, next),
+		target.LDR(target.X16, record, int16(jit.RecordEntry)),
+		target.ANDI(tag, target.X16, 1),
+		target.SUB(target.X16, target.X16, tag),
+		target.STR(target.X16, record, int16(jit.RecordEntry)),
+		target.CBZLabel(tag, next),
 		target.LDR(ref, frames, int16(fl.Size+fl.Ref)),
-		target.LDR(target.X16, frames, int16(fl.Size+fl.Addr)),
-		target.CMP(ref, target.X16), target.BCondLabel(target.OpBNE, next),
 		target.LDR(target.X16, Ctx, int16(jit.OffsetRC)),
 		target.LSLI(target.X17, ref, 3),
 		target.ADD(target.X16, target.X16, target.X17),
 		target.LDR(target.X17, target.X16, 0),
-		target.LDRB(ref, frames, int16(fl.Size+fl.Release)),
-		target.CBZLabel(ref, add),
 		target.SUBI(target.X17, target.X17, 1),
-		target.BLabel(store),
+		target.STR(target.X17, target.X16, 0),
 	)
-	a.Bind(add)
-	a.Emit(target.ADDI(target.X17, target.X17, 1))
-	a.Bind(store)
-	a.Emit(target.STR(target.X17, target.X16, 0))
 	a.Bind(next)
 	a.Emit(
+		target.ADDI(record, record, uint16(jit.SizeofRecord)),
 		target.ADDI(frames, frames, uint16(fl.Size)),
-		target.SUBI(left, left, 1),
-		target.BLabel(loop),
+		target.SUBSI(left, left, 1), target.BCondLabel(target.OpBNE, loop),
 	)
 	a.Bind(done)
 }
