@@ -4205,7 +4205,7 @@ var runTests = slices.Concat([]runTest{
 		values:  []types.Value{types.I64(1 << 50), types.I64(5)},
 		exits:   []string{"bridge", "call"},
 	},
-}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
+}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
 
@@ -8276,6 +8276,61 @@ func rehashRows() []runTest {
 	}
 }
 
+// fallbackRows end a native span at an operation that is not translated: f
+// counts n to 8, native work, then runs body and adds n to what it leaves.
+// The module never compiles, so the native entry is f's.
+func fallbackRows() []runTest {
+	array, structure, mapping := types.TypeI32Array(), types.NewStructType(types.NewStructField(types.TypeI32())), types.NewMapType(types.TypeI32(), types.TypeI32())
+	five := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Emit(instr.I32_CONST, 5).Emit(instr.RETURN).MustBuild()
+	row := func(name string, arg types.Value, want int32, body func(b *instr.Builder), exits ...string) runTest {
+		f := function(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+			count, past := b.Label(), b.Label()
+			b.Bind(count).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 8).Emit(instr.I32_GE_S).BrIf(past)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(count)
+			b.Bind(past)
+			body(b)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.RETURN)
+		})
+		constants := []types.Value{f}
+		code := assembledBy(func(b *instr.Builder) {
+			b.Append(refuse()...)
+			b.Emit(instr.I32_CONST, 0)
+			if arg == nil {
+				b.Emit(instr.REF_NULL)
+			} else {
+				b.Emit(instr.CONST_GET, 1)
+				constants = append(constants, arg)
+			}
+			b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		})
+		prog := program.New(code, program.WithTypes(types.TypeI32(), array, structure, mapping), program.WithConstants(constants...))
+		return runTest{name: "falls back at " + name, program: prog, values: []types.Value{types.I32(want)}, exits: append(exits, "deopt")}
+	}
+	return []runTest{
+		row("error.get", nil, 8+8, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.ERROR_NEW).Emit(instr.ERROR_GET).Emit(instr.REF_CAST, 0)
+		}, "bridge"),
+		row("an array read of no declared type", types.NewArray(nil, array, 1), 8, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
+		}),
+		row("a struct read of no declared type", types.NewStruct(nil, structure, types.BoxI32(3)), 3+8, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET).Emit(instr.REF_CAST, 0)
+		}),
+		row("a map read of no declared type", types.NewMap(nil, mapping, 0), 8, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.MAP_GET).Emit(instr.REF_CAST, 0)
+		}),
+		row("an array of a count unknown until run time", nil, 7+8, func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 7).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_SUB).Emit(instr.ARRAY_NEW, 1).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
+		}),
+		row("a closure of no known function", five, 9+8, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.CLOSURE_NEW).Emit(instr.DROP).Emit(instr.I32_CONST, 9)
+		}),
+		row("a select of operands of two kinds", nil, 8+8, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 5).Emit(instr.LOCAL_GET, 0).Emit(instr.SELECT).Emit(instr.REF_CAST, 0)
+		}),
+	}
+}
+
 // switchedRows are a driver that resumes a continuation whose body suspends
 // natively, each with a different step between two suspensions.
 func switchedRows() []runTest {
@@ -11369,7 +11424,7 @@ func TestWithThreshold(t *testing.T) {
 			{"a module loop that goes straight to Optimized", hotConcat, 1, 8, record{0, "", "bridge:88", "optimized:2"}},
 			{"a callee reached only from native code", hotRecursion, 1, 8, record{8, "", "", "baseline:1 optimized:3"}},
 			{"a native-only callee across short runs", nativeOnlyCallee, 1, 8, record{8, "", "", "baseline:1 optimized:2"}},
-			{"a loop header reached mid-call", midCallHeader, 1000, 64, record{8, "", "", "baseline:1 optimized:2"}},
+			{"a loop header reached mid-call", midCallHeader, 1000, 8, record{168, "", "", "optimized:1"}},
 			{"a loop header that cannot compile", uncompilableHeader, 1, 64, record{0, "", "", "optimized-unsupported:2"}},
 			{"a caller while its closure callee is pending", pendingClosure, 16, 64, record{8, "bridge:8", "bridge:48 call:65", "baseline:1 optimized:2"}},
 			{"a closure body reached only from native code", closureFromNative, 1, 64, record{8, "bridge:8", "bridge:63 call:65 deopt:1", "baseline:2 optimized:3"}},

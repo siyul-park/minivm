@@ -119,11 +119,7 @@ var castValues = []struct {
 	{"null", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, nil, -1},
 }
 
-var (
-	fallbackArray  = types.TypeI32Array()
-	fallbackStruct = types.NewStructType(types.NewStructField(types.TypeI32()))
-	fallbackMap    = types.NewMapType(types.TypeI32(), types.TypeI32())
-)
+var ()
 
 // The reference types cast programs name, after castScalars in their types.
 // twin types equal the type before them without being it, so only the
