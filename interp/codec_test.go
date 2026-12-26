@@ -1532,6 +1532,26 @@ func TestRegistry_Marshal(t *testing.T) {
 		require.ErrorIs(t, err, interp.ErrMarshalCycle)
 	})
 
+	t.Run("copies values that share an address but not a type", func(t *testing.T) {
+		for _, tt := range []struct {
+			name  string
+			value any
+		}{
+			{name: "slice of arrays", value: [][2]any{{1, "a"}}},
+			{name: "struct whose first field is an array", value: []struct{ A [2]any }{{}}},
+		} {
+			i := interp.MustNew(program.New(nil))
+			r := interp.NewRegistry()
+			view, err := r.Marshal(i, tt.value)
+			require.NoError(t, err, tt.name)
+
+			_, err = view.(*interp.HostArray).Array(i)
+
+			require.NoError(t, err, tt.name)
+			require.NoError(t, i.Close(), tt.name)
+		}
+	})
+
 	t.Run("unsupported type", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		r := interp.NewRegistry()

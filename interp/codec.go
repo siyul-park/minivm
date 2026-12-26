@@ -265,13 +265,13 @@ func (r *Registry) Marshal(i *Interpreter, v any) (val types.Value, err error) {
 	defer runtime.KeepAlive(holder)
 
 	e := i.encoder(r)
-	defer func() { i.enc = e }()
 	val, err = c.value(e, holder.UnsafePointer())
 	if err != nil {
 		e.discard()
-		return nil, err
+		val = nil
 	}
-	return val, nil
+	i.enc = e
+	return val, err
 }
 
 // Unmarshal borrows val and writes a copy of it into dst, which holds no VM
@@ -298,8 +298,9 @@ func (r *Registry) Unmarshal(i *Interpreter, val types.Value, dst any) (err erro
 		return fmt.Errorf("unmarshal %T into %s: %w", val, elem, err)
 	}
 	d := i.decoder(r)
-	defer func() { i.dec = d }()
-	if err := c.set(d, value, rv.UnsafePointer()); err != nil {
+	err = c.set(d, value, rv.UnsafePointer())
+	i.dec = d
+	if err != nil {
 		return fmt.Errorf("unmarshal %T into %s: %w", val, elem, err)
 	}
 	return nil
