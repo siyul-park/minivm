@@ -76244,10 +76244,11 @@ func fuseConstGet214(c *threader, start int) func(*Interpreter) {
 				}
 				v3 := i.sp - v1
 				v4 := append([]types.Boxed{}, i.stack[v3:v3+v1]...)
-				i.heap.Inc(v2, 1)
 				v5 := types.NewClosure(v0.Typ, types.Ref(v2), v4)
+				v6 := i.heap.Add(v5)
+				i.heap.Inc(v2, 1)
 				i.sp = v3
-				i.stack[i.sp] = types.BoxRef(i.heap.Add(v5))
+				i.stack[i.sp] = types.BoxRef(v6)
 				i.sp++
 				i.fr.ip += 4
 			}
@@ -124960,8 +124961,9 @@ var (
 					panic(ErrStackUnderflow)
 				}
 				v0 := i.text(i.stack[i.sp-1])
+				v1 := i.heap.Add(v0)
 				i.heap.Dec(i.stack[i.sp-1].Ref())
-				i.stack[i.sp-1] = types.BoxRef(i.heap.Add(v0))
+				i.stack[i.sp-1] = types.BoxRef(v1)
 				i.fr.ip++
 			}
 		},
@@ -124984,10 +124986,11 @@ var (
 				}
 				v0, v1 := i.stack[i.sp-1], i.stack[i.sp-2]
 				v2 := i.concat(v1, v0)
+				v3 := i.heap.Add(v2)
 				i.heap.Dec(v0.Ref())
 				i.heap.Dec(v1.Ref())
 				i.sp--
-				i.stack[i.sp-1] = types.BoxRef(i.heap.Add(v2))
+				i.stack[i.sp-1] = types.BoxRef(v3)
 				i.fr.ip++
 			}
 		},
@@ -125076,8 +125079,9 @@ var (
 					panic(ErrStackUnderflow)
 				}
 				v0 := i.runes(i.stack[i.sp-1])
+				v1 := i.heap.Add(v0)
 				i.heap.Dec(i.stack[i.sp-1].Ref())
-				i.stack[i.sp-1] = types.BoxRef(i.heap.Add(v0))
+				i.stack[i.sp-1] = types.BoxRef(v1)
 				i.fr.ip++
 			}
 		},
@@ -126239,8 +126243,9 @@ var (
 				v4 := i.sp - v3 - 1
 				v5 := append([]types.Boxed{}, i.stack[v4:v4+v3]...)
 				v6 := types.NewClosure(v1.Typ, types.Ref(v0), v5)
+				v7 := i.heap.Add(v6)
 				i.sp = v4
-				i.stack[i.sp] = types.BoxRef(i.heap.Add(v6))
+				i.stack[i.sp] = types.BoxRef(v7)
 				i.sp++
 				i.fr.ip += 1
 			}

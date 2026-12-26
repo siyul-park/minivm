@@ -3644,12 +3644,22 @@ func TestWithHeapLimit(t *testing.T) {
 		require.Equal(t, count, vm.Heap().Count(callee.Ref()), "the callee")
 	})
 
-	t.Run("leaves every operand counted when a container allocation traps", func(t *testing.T) {
+	// concats joins the joins of the constant string with itself.
+	concats := func(b *instr.Builder) {
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.STRING_CONCAT)
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.STRING_CONCAT)
+		b.Emit(instr.STRING_CONCAT)
+	}
+
+	t.Run("leaves every operand counted when an allocation traps", func(t *testing.T) {
 		arr, rec := types.NewArrayType(types.TypeAny()), types.NewStructType(types.NewStructField(types.TypeAny()), types.NewStructField(types.TypeAny()))
+		capture := types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeAny()).Append(instr.MustNew(instr.RETURN)).MustBuild()
 		tests := []struct {
 			name  string
 			limit int
 			build func(b *instr.Builder)
+			// extra is a constant beside the string at index 0.
+			extra []types.Value
 		}{
 			{name: "array.new", limit: 2, build: func(b *instr.Builder) {
 				b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0)
@@ -3661,6 +3671,11 @@ func TestWithHeapLimit(t *testing.T) {
 				b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0)
 				b.Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_SLICE)
 			}},
+			{name: "closure.new", limit: 3, extra: []types.Value{capture}, build: func(b *instr.Builder) {
+				b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CLOSURE_NEW)
+			}},
+			{name: "string.concat of two constants", limit: 2, build: concats},
+			{name: "a second string.concat", limit: 3, build: concats},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
@@ -3668,7 +3683,8 @@ func TestWithHeapLimit(t *testing.T) {
 				tt.build(b)
 				code, err := b.Assemble()
 				require.NoError(t, err)
-				vm := interp.MustNew(program.New(code, program.WithConstants(types.String("s")), program.WithTypes(arr, rec)),
+				consts := append([]types.Value{types.String("s")}, tt.extra...)
+				vm := interp.MustNew(program.New(code, program.WithConstants(consts...), program.WithTypes(arr, rec)),
 					interp.WithThreshold(-1), interp.WithHeapLimit(tt.limit))
 				defer vm.Close()
 
@@ -3687,6 +3703,46 @@ func TestWithHeapLimit(t *testing.T) {
 				require.Equal(t, 1, count)
 			})
 		}
+	})
+
+	t.Run("delivers exhaustion raised at the limit to a handler", func(t *testing.T) {
+		b := instr.NewBuilder()
+		start, end, catch := b.Label(), b.Label(), b.Label()
+		b.Bind(start)
+		concats(b)
+		b.Bind(end)
+		b.Bind(catch).Emit(instr.ERROR_CODE)
+		b.Try(start, end, catch, 0)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		vm := interp.MustNew(program.New(code, program.WithConstants(types.String("s")), program.WithHandlers(b.Handlers()...)),
+			interp.WithThreshold(-1), interp.WithHeapLimit(2))
+		defer vm.Close()
+
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(interp.ErrorCode(interp.ErrHeapExhausted)), got)
+	})
+
+	t.Run("reports the trap when its Error does not fit", func(t *testing.T) {
+		b := instr.NewBuilder()
+		start, end, again, done := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Bind(start)
+		concats(b)
+		b.Bind(end)
+		b.Bind(again)
+		concats(b)
+		b.Bind(done).Emit(instr.NOP)
+		b.Try(start, end, again, 0)
+		b.Try(again, done, done, 1)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		vm := interp.MustNew(program.New(code, program.WithConstants(types.String("s")), program.WithHandlers(b.Handlers()...)),
+			interp.WithThreshold(-1), interp.WithHeapLimit(2))
+		defer vm.Close()
+
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrHeapExhausted)
 	})
 
 	t.Run("rejects live heap at limit", func(t *testing.T) {

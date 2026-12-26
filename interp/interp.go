@@ -13,6 +13,7 @@ package interp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -2674,7 +2675,11 @@ func (i *Interpreter) handle(r any) bool {
 	if !ok {
 		return false
 	}
-	i.land(fp, h, i.wrap(err))
+	exc, ok := i.wrap(err)
+	if !ok {
+		return false
+	}
+	i.land(fp, h, exc)
 	return true
 }
 
@@ -2703,8 +2708,21 @@ func (i *Interpreter) handler() (int, instr.Handler, bool) {
 
 // wrap allocates a heap Error wrapping a Go failure so a recovered trap or
 // host error becomes a catchable guest value while staying errors.Is/As aware.
-func (i *Interpreter) wrap(err error) types.Boxed {
-	return types.BoxRef(i.heap.Add(types.WrapError(ErrorCode(err), err)))
+// The Error may take one slot past the heap limit, so that exhaustion raised at
+// the limit reaches its handler. It reports false when even that slot is taken.
+func (i *Interpreter) wrap(err error) (exc types.Boxed, ok bool) {
+	if limit := i.heap.Limit(); limit > 0 {
+		i.heap.SetLimit(limit + 1)
+		defer i.heap.SetLimit(limit)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			if e, exhausted := r.(error); !exhausted || !errors.Is(e, ErrHeapExhausted) {
+				panic(r)
+			}
+		}
+	}()
+	return types.BoxRef(i.heap.Add(types.WrapError(ErrorCode(err), err))), true
 }
 
 // land unwinds to the handler frame, discarding the frames and operand values
