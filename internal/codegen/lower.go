@@ -757,18 +757,6 @@ func check(call jen.Code) jen.Code {
 	return jen.If(jen.Id("err").Op(":=").Add(call), jen.Id("err").Op("!=").Nil()).Block(jen.Panic(jen.Id("err")))
 }
 
-// typeSwitch dispatches on the dynamic type behind subject: one case per
-// element of table, then rest, then a trap for any other type.
-func typeSwitch[T any](subject jen.Code, table []T, instance func(T) jen.Code, body func(T) []jen.Code, rest ...jen.Code) jen.Code {
-	cases := make([]jen.Code, 0, len(table)+len(rest)+1)
-	for _, entry := range table {
-		cases = append(cases, jen.Case(instance(entry)).Block(body(entry)...))
-	}
-	cases = append(cases, rest...)
-	cases = append(cases, jen.Default().Block(jen.Panic(jen.Id("ErrTypeMismatch"))))
-	return jen.Switch(subject).Block(cases...)
-}
-
 func width(op instr.Opcode) int {
 	width := 1
 	for _, operand := range instr.TypeOf(op).Widths {
@@ -806,22 +794,12 @@ func numericKind(op instr.Opcode) (instr.Kind, bool) {
 }
 
 func arrayKind(typ reflect.Type) (instr.Kind, bool) {
-	switch typ {
-	case reflect.TypeFor[types.TypedArray[bool]]():
-		return instr.KindI1, true
-	case reflect.TypeFor[types.TypedArray[int8]]():
-		return instr.KindI8, true
-	case reflect.TypeFor[types.TypedArray[int32]]():
-		return instr.KindI32, true
-	case reflect.TypeFor[types.TypedArray[int64]]():
-		return instr.KindI64, true
-	case reflect.TypeFor[types.TypedArray[float32]]():
-		return instr.KindF32, true
-	case reflect.TypeFor[types.TypedArray[float64]]():
-		return instr.KindF64, true
-	default:
-		return instr.KindAny, false
+	for _, e := range typedElems {
+		if e.typ == typ {
+			return e.kind, true
+		}
 	}
+	return instr.KindAny, false
 }
 
 // fieldKindName names the types.Kind constant for kind, keeping i1 and i8

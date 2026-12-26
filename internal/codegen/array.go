@@ -7,24 +7,25 @@ import (
 
 	"github.com/dave/jennifer/jen"
 	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/types"
 )
 
 // typedElem is one types.TypedArray instantiation: the Go type its elements
 // have, the instr.Kind it stores, and how a boxed operand reads as an element.
 type typedElem struct {
-	typ  string
+	typ  reflect.Type
 	kind instr.Kind
 	read func(word jen.Code) jen.Code
 }
 
 // typedElems lists the instantiations in dispatch order.
 var typedElems = []typedElem{
-	{"bool", instr.KindI1, func(word jen.Code) jen.Code { return jen.Add(word).Dot("Bool").Call() }},
-	{"int8", instr.KindI8, func(word jen.Code) jen.Code { return jen.Id("int8").Call(jen.Add(word).Dot("I32").Call()) }},
-	{"int32", instr.KindI32, func(word jen.Code) jen.Code { return jen.Add(word).Dot("I32").Call() }},
-	{"int64", instr.KindI64, func(word jen.Code) jen.Code { return unboxI64(word) }},
-	{"float32", instr.KindF32, func(word jen.Code) jen.Code { return jen.Add(word).Dot("F32").Call() }},
-	{"float64", instr.KindF64, func(word jen.Code) jen.Code { return jen.Add(word).Dot("F64").Call() }},
+	{reflect.TypeFor[types.TypedArray[bool]](), instr.KindI1, func(word jen.Code) jen.Code { return jen.Add(word).Dot("Bool").Call() }},
+	{reflect.TypeFor[types.TypedArray[int8]](), instr.KindI8, func(word jen.Code) jen.Code { return jen.Id("int8").Call(jen.Add(word).Dot("I32").Call()) }},
+	{reflect.TypeFor[types.TypedArray[int32]](), instr.KindI32, func(word jen.Code) jen.Code { return jen.Add(word).Dot("I32").Call() }},
+	{reflect.TypeFor[types.TypedArray[int64]](), instr.KindI64, func(word jen.Code) jen.Code { return unboxI64(word) }},
+	{reflect.TypeFor[types.TypedArray[float32]](), instr.KindF32, func(word jen.Code) jen.Code { return jen.Add(word).Dot("F32").Call() }},
+	{reflect.TypeFor[types.TypedArray[float64]](), instr.KindF64, func(word jen.Code) jen.Code { return jen.Add(word).Dot("F64").Call() }},
 }
 
 func containerGet(state *state, current step) (value, error) {
@@ -401,7 +402,13 @@ func arrayHeap(body func(typedElem) []jen.Code, rest ...jen.Code) jen.Code {
 // arraySwitch dispatches on the array behind subject: each typed instantiation
 // lowers through typed, and rest handles the others.
 func arraySwitch(subject jen.Code, body func(typedElem) []jen.Code, rest ...jen.Code) jen.Code {
-	return typeSwitch(subject, typedElems, typedElem.instance, body, rest...)
+	cases := make([]jen.Code, 0, len(typedElems)+len(rest)+1)
+	for _, e := range typedElems {
+		cases = append(cases, jen.Case(e.array()).Block(body(e)...))
+	}
+	cases = append(cases, rest...)
+	cases = append(cases, jen.Default().Block(jen.Panic(jen.Id("ErrTypeMismatch"))))
+	return jen.Switch(subject).Block(cases...)
 }
 
 // hostArrayCase is the type-switch case of a host array view.
@@ -430,14 +437,9 @@ func copyCases() []jen.Code {
 	return cases
 }
 
-// instance is the type-switch case of a typed array of e.
-func (e typedElem) instance() jen.Code {
-	return e.array()
-}
-
 // array is the type of a typed array of e.
-func (e typedElem) array() *jen.Statement {
-	return jen.Qual(typesPkg, "TypedArray").Index(jen.Id(e.typ))
+func (e typedElem) array() jen.Code {
+	return jen.Qual(typesPkg, "TypedArray").Index(jen.Id(e.typ.Elem().Name()))
 }
 
 // arrayKindCases dispatches on the element kind of typ: each typed kind lowers
