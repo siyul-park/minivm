@@ -323,7 +323,7 @@ func (e *engine) attempt(i *Interpreter, addr int, fn *types.Function, release b
 			return false
 		}
 	}
-	_, invalidate, fault := e.run(i, addr, fn, code, bp, release, advance, prompt{}, 0)
+	_, invalidate, fault := e.run(i, addr, fn, code, bp, release, advance, prompt{})
 	if fault != nil {
 		panic(fault)
 	}
@@ -366,7 +366,7 @@ func (e *engine) start(i *Interpreter, c *Continuation, cl *clause, cont, base, 
 	p := prompt{fp: i.fp, sp: base, cont: cont, clause: cl}
 	i.prompts = append(i.prompts, p)
 	c.state, c.held = running, 0
-	_, invalidate, fault := e.run(i, addr, fn, code, base, true, width, p, e.tags(i, cl))
+	_, invalidate, fault := e.run(i, addr, fn, code, base, true, width, p)
 	if fault != nil {
 		panic(fault)
 	}
@@ -404,7 +404,7 @@ func (e *engine) restore(i *Interpreter, c *Continuation, cl *clause, cont, base
 	}
 	p := prompt{fp: i.fp, sp: base, cont: cont, clause: cl}
 	i.prompts = append(i.prompts, p)
-	ran, invalidate, fault := e.run(i, addr, i.function(addr), code, base, true, width, p, e.tags(i, cl))
+	ran, invalidate, fault := e.run(i, addr, i.function(addr), code, base, true, width, p)
 	if !ran {
 		i.prompts = i.prompts[:len(i.prompts)-1]
 		return false
@@ -418,44 +418,18 @@ func (e *engine) restore(i *Interpreter, c *Continuation, cl *clause, cont, base
 	return true
 }
 
-// crosses reports whether a body of the function at addr may suspend a tag
-// the native prompt of cl does not deliver (tags), or addr names no
-// function of the module: the suspension would cross the Go entry, which
-// only threaded code does. It reads one word, so a start or restore it
-// declines drains nothing.
-func (e *engine) crosses(i *Interpreter, addr int, cl *clause) bool {
-	suspends := e.policy.shared.suspends
-	return addr <= 0 || addr >= len(suspends) || suspends[addr]&^e.tags(i, cl) != 0
-}
-
-// tags returns the tags the native prompt of a body resumed under cl
-// delivers: a RESUME's clause, those of its clauses native code delivers,
-// and no other it takes; the host root, which takes every tag, those whose
-// params and handle fit the results its caller holds, the room of the
-// synthetic frame that resumes, so threaded code raises any other.
-func (e *engine) tags(i *Interpreter, cl *clause) uint64 {
-	var tags uint64
-	if cl != nil {
-		for _, t := range cl.tags {
-			tags |= e.bits[t]
-		}
-		return tags
-	}
-	return e.rooms[min(i.fr.returns, len(e.rooms)-1)]
-}
-
 // run executes one native call whose frame starts at bp and reports whether
 // it ran, whether it should invalidate, and the fault settle reports. A
 // continuation body runs under body, the threaded prompt its resumer pushed,
-// and a native prompt over body's handle that delivers tags (engine.tags)
-// and takes them alone, or, at the host root, every tag: a return ends the
-// continuation as Interpreter.leave does, and a suspension to it, which
-// leaves the tag's params and the handle, the one the native prompt holds
-// then, at bp, pops both prompts and delivers as Interpreter.suspend does. A
-// suspended body enters through code's restore stub, under the values its
+// and a native prompt over body's handle that delivers the tags of body's
+// clause (engine.tags) and takes them alone, or, at the host root, every
+// tag: a return ends the continuation as Interpreter.leave does, and a
+// suspension to it, which leaves the tag's params and the handle, the one the
+// native prompt holds then, at bp, pops both prompts and delivers as
+// Interpreter.suspend does. A suspended body enters through code's restore stub, under the values its
 // tag's returns deliver at bp; an image the stub declines leaves everything
 // as it was and does not run. A CALL's body has no cont.
-func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Code, bp int, release bool, advance int, body prompt, tags uint64) (bool, bool, any) {
+func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Code, bp int, release bool, advance int, body prompt) (bool, bool, any) {
 	returns := len(fn.Typ.Returns)
 
 	e.load(i, bp, 0)
@@ -464,6 +438,7 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 	params := i.stack[bp:]
 	var native *jit.Prompt
 	if body.cont != 0 {
+		tags := e.tags(i, body.clause)
 		takes := tags
 		if body.clause == nil {
 			takes = ^uint64(0)
@@ -549,6 +524,32 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 		i.finish()
 	}
 	return true, false, nil
+}
+
+// crosses reports whether a body of the function at addr may suspend a tag
+// the native prompt of cl does not deliver (tags), or addr names no
+// function of the module: the suspension would cross the Go entry, which
+// only threaded code does. It reads one word, so a start or restore it
+// declines drains nothing.
+func (e *engine) crosses(i *Interpreter, addr int, cl *clause) bool {
+	suspends := e.policy.shared.suspends
+	return addr <= 0 || addr >= len(suspends) || suspends[addr]&^e.tags(i, cl) != 0
+}
+
+// tags returns the tags the native prompt of a body resumed under cl
+// delivers: a RESUME's clause, those of its clauses native code delivers,
+// and no other it takes; the host root, which takes every tag, those whose
+// params and handle fit the results its caller holds, the room of the
+// synthetic frame that resumes, so threaded code raises any other.
+func (e *engine) tags(i *Interpreter, cl *clause) uint64 {
+	var tags uint64
+	if cl != nil {
+		for _, t := range cl.tags {
+			tags |= e.bits[t]
+		}
+		return tags
+	}
+	return e.rooms[min(i.fr.returns, len(e.rooms)-1)]
 }
 
 // enter runs the current frame as h's cached OSR activation. Loop-free
