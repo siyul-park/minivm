@@ -177,38 +177,54 @@ var (
 	}
 )
 
+// runTests is what programs mean: each runs exact, fused, and native, and
+// ends alike.
 var runTests = []struct {
+	name    string
 	program *program.Program
 	values  []types.Value
 	err     error
+	// exits are the kinds of exit the last run that enters native code takes,
+	// less those that only free a value or refill the budget.
+	exits []string
+	// threaded marks a program native code does not enter.
+	threaded bool
 }{
 	{
+		name:    "nop leaves the stack",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.NOP)}),
 		values:  []types.Value{types.I32(1)},
 	},
 	{
-		program: program.New([]instr.Instruction{instr.MustNew(instr.UNREACHABLE)}),
-		err:     interp.ErrUnreachableExecuted,
+		name:     "unreachable traps",
+		program:  program.New([]instr.Instruction{instr.MustNew(instr.UNREACHABLE)}),
+		err:      interp.ErrUnreachableExecuted,
+		threaded: true,
 	},
 	{
+		name:    "drop discards the top value",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.DROP)}),
 		values:  []types.Value{types.I32(1)},
 	},
 	{
+		name:    "dup copies the top value",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.DUP)}),
 		values:  []types.Value{types.I32(7), types.I32(7)},
 	},
 	{
+		name:    "swap exchanges the top two values",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.SWAP)}),
 		values:  []types.Value{types.I32(1), types.I32(2)},
 	},
 	{
+		name: "select keeps the first value when the condition is not zero",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SELECT),
 		}),
 		values: []types.Value{types.I32(10)},
 	},
 	{
+		name: "br skips forward",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.BR, 5),
 			instr.MustNew(instr.I32_CONST, 999),
@@ -217,6 +233,7 @@ var runTests = []struct {
 		values: []types.Value{types.I32(1)},
 	},
 	{
+		name: "br_if branches on a non-zero condition",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1),
 			instr.MustNew(instr.BR_IF, 6),
@@ -227,6 +244,7 @@ var runTests = []struct {
 		values: []types.Value{types.I32(1)},
 	},
 	{
+		name: "br_table takes its default for an index past the table",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 0),
 			instr.MustNew(instr.BR_TABLE, 1, 6, 0),
@@ -237,6 +255,7 @@ var runTests = []struct {
 		values: []types.Value{types.I32(1)},
 	},
 	{
+		name: "call returns a callee's result",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0),
 			instr.MustNew(instr.CALL),
@@ -245,6 +264,7 @@ var runTests = []struct {
 		values: []types.Value{types.I32(42)},
 	},
 	{
+		name: "call returns two results in order",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0),
 			instr.MustNew(instr.CALL),
@@ -253,15 +273,18 @@ var runTests = []struct {
 		values: []types.Value{types.I32(20), types.I32(10)},
 	},
 	{
+		name: "return_call replaces the frame with the callee's",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 5),
 			instr.MustNew(instr.CONST_GET, 0),
 			instr.MustNew(instr.RETURN_CALL),
 		}, program.WithConstants(types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
 			Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild())),
-		values: []types.Value{types.I32(6)},
+		values:   []types.Value{types.I32(6)},
+		threaded: true,
 	},
 	{
+		name: "return_call runs a callee that has locals",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 5),
 			instr.MustNew(instr.CONST_GET, 0),
@@ -269,33 +292,40 @@ var runTests = []struct {
 		}, program.WithConstants(types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
 			Locals(types.TypeI32()).
 			Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild())),
-		values: []types.Value{types.I32(105)},
+		values:   []types.Value{types.I32(105)},
+		threaded: true,
 	},
 	{
+		name: "global.set and global.get",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.GLOBAL_SET, 0), instr.MustNew(instr.GLOBAL_GET, 0),
 		}, program.WithGlobals(types.TypeI32())),
 		values: []types.Value{types.I32(3)},
 	},
 	{
+		name:    "global.tee keeps the value",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 6), instr.MustNew(instr.GLOBAL_TEE, 0)}, program.WithGlobals(types.TypeI32())),
 		values:  []types.Value{types.I32(6)},
 	},
 	{
+		name: "local.set and local.get",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.LOCAL_SET, 0), instr.MustNew(instr.LOCAL_GET, 0),
 		}, program.WithLocals(types.TypeI32())),
 		values: []types.Value{types.I32(5)},
 	},
 	{
+		name:    "local.tee keeps the value",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 9), instr.MustNew(instr.LOCAL_TEE, 0)}, program.WithLocals(types.TypeI32())),
 		values:  []types.Value{types.I32(9)},
 	},
 	{
+		name:    "an unwritten local of each type reads as its zero",
 		program: program.New(zeroReads, program.WithLocals(zeroTypes...)),
 		values:  zeroValues,
 	},
 	{
+		name: "an unwritten global of each type reads as its zero",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_GET, 1), instr.MustNew(instr.GLOBAL_GET, 2), instr.MustNew(instr.GLOBAL_GET, 3),
 			instr.MustNew(instr.GLOBAL_GET, 4), instr.MustNew(instr.GLOBAL_GET, 5), instr.MustNew(instr.GLOBAL_GET, 6), instr.MustNew(instr.GLOBAL_GET, 7),
@@ -303,18 +333,24 @@ var runTests = []struct {
 		values: zeroValues,
 	},
 	{
+		name:    "a callee's unwritten locals read as zeros",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(zeroFunction())),
 		values:  zeroValues,
 	},
 	{
-		program: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL)}, program.WithConstants(zeroFunction())),
-		values:  zeroValues,
+		name:     "a closure's unwritten locals read as zeros",
+		program:  program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL)}, program.WithConstants(zeroFunction())),
+		values:   zeroValues,
+		threaded: true,
 	},
 	{
-		program: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.RETURN_CALL)}, program.WithConstants(zeroFunction())),
-		values:  zeroValues,
+		name:     "a tail callee's unwritten locals read as zeros",
+		program:  program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.RETURN_CALL)}, program.WithConstants(zeroFunction())),
+		values:   zeroValues,
+		threaded: true,
 	},
 	{
+		name: "a reused frame's unwritten locals read as zeros",
 
 		program: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(
 			types.NewFunctionBuilder(&types.FunctionType{Returns: zeroTypes}).Locals(types.TypeI32()).Append(
@@ -322,13 +358,16 @@ var runTests = []struct {
 			).MustBuild(),
 			zeroFunction(),
 		)),
-		values: zeroValues,
+		values:   zeroValues,
+		threaded: true,
 	},
 	{
+		name:    "const.get pushes a constant",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0)}, program.WithConstants(types.I32(11))),
 		values:  []types.Value{types.I32(11)},
 	},
 	{
+		name: "closure.new captures a value the body reads",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7),
 			instr.MustNew(instr.CONST_GET, 0),
@@ -337,8 +376,10 @@ var runTests = []struct {
 		}, program.WithConstants(types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
 			Captures(types.TypeI32()).Append(instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.RETURN)).MustBuild())),
 		values: []types.Value{types.I32(7)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "closure.new captures a value the body ignores",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 0),
 			instr.MustNew(instr.CONST_GET, 0),
@@ -349,910 +390,1113 @@ var runTests = []struct {
 			instr.MustNew(instr.I32_CONST, 99), instr.MustNew(instr.UPVAL_SET, 0), instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.RETURN),
 		).MustBuild())),
 		values: []types.Value{types.I32(99)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name:    "ref.null is the null reference",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.REF_NULL)}),
 		values:  []types.Value{types.Null},
 	},
 	{
+		name:    "ref.test matches a scalar of the type",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.REF_TEST, 0)}, program.WithTypes(types.TypeI32())),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
+		name:    "ref.cast keeps a scalar of the type",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.REF_CAST, 0)}, program.WithTypes(types.TypeI32())),
 		values:  []types.Value{types.I32(5)},
 	},
 	{
+		name:    "ref.cast keeps a wide i64",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 1<<60), instr.MustNew(instr.REF_CAST, 0)}, program.WithTypes(types.TypeI64())),
 		values:  []types.Value{types.I64(1 << 60)},
+		exits:   []string{"box"},
 	},
 	{
+		name:    "ref.cast refuses a scalar of another type",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.REF_CAST, 0)}, program.WithTypes(types.TypeI64())),
 		err:     interp.ErrTypeMismatch,
+		exits:   []string{"bridge"},
 	},
 	{
+		name:    "ref.is_null reports null",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.REF_NULL), instr.MustNew(instr.REF_IS_NULL)}),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
+		name:    "ref.eq holds for two nulls",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.REF_NULL), instr.MustNew(instr.REF_NULL), instr.MustNew(instr.REF_EQ)}),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
+		name:    "ref.ne tells null from a string",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.REF_NULL), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.REF_NE)}, program.WithConstants(types.String("x"))),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
+		name:    "i32.const pushes its operand",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 42)}),
 		values:  []types.Value{types.I32(42)},
 	},
 	{
+		name:    "i32.add",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_ADD)}),
 		values:  []types.Value{types.I32(5)},
 	},
 	{
+		name:    "i32.sub",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_SUB)}),
 		values:  []types.Value{types.I32(2)},
 	},
 	{
+		name:    "i32.mul",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, 4), instr.MustNew(instr.I32_MUL)}),
 		values:  []types.Value{types.I32(12)},
 	},
 	{
+		name: "i32.add_ovf_s of small operands does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(2)), instr.MustNew(instr.I32_CONST, i32operand(3)), instr.MustNew(instr.I32_ADD_OVF_S),
 		}),
 		values: []types.Value{types.I1(false), types.I32(5)},
 	},
 	{
+		name: "i32.add_ovf_s overflows past the maximum",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(math.MaxInt32)), instr.MustNew(instr.I32_CONST, i32operand(1)), instr.MustNew(instr.I32_ADD_OVF_S),
 		}),
 		values: []types.Value{types.I1(true), types.I32(math.MinInt32)},
 	},
 	{
+		name: "i32.add_ovf_s overflows below the minimum",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(math.MinInt32)), instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_ADD_OVF_S),
 		}),
 		values: []types.Value{types.I1(true), types.I32(math.MaxInt32)},
 	},
 	{
+		name: "i32.add_ovf_s of the maximum and the minimum does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(math.MaxInt32)), instr.MustNew(instr.I32_CONST, i32operand(math.MinInt32)), instr.MustNew(instr.I32_ADD_OVF_S),
 		}),
 		values: []types.Value{types.I1(false), types.I32(-1)},
 	},
 	{
+		name: "i32.add_ovf_s of the minimum and zero does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(math.MinInt32)), instr.MustNew(instr.I32_CONST, i32operand(0)), instr.MustNew(instr.I32_ADD_OVF_S),
 		}),
 		values: []types.Value{types.I1(false), types.I32(math.MinInt32)},
 	},
 	{
+		name: "i32.sub_ovf_s of small operands does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.I32_CONST, i32operand(3)), instr.MustNew(instr.I32_SUB_OVF_S),
 		}),
 		values: []types.Value{types.I1(false), types.I32(2)},
 	},
 	{
+		name: "i32.sub_ovf_s overflows below the minimum",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(math.MinInt32)), instr.MustNew(instr.I32_CONST, i32operand(1)), instr.MustNew(instr.I32_SUB_OVF_S),
 		}),
 		values: []types.Value{types.I1(true), types.I32(math.MaxInt32)},
 	},
 	{
+		name: "i32.sub_ovf_s overflows past the maximum",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(math.MaxInt32)), instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_SUB_OVF_S),
 		}),
 		values: []types.Value{types.I1(true), types.I32(math.MinInt32)},
 	},
 	{
+		name: "i32.sub_ovf_s of the minimum from itself does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(math.MinInt32)), instr.MustNew(instr.I32_CONST, i32operand(math.MinInt32)), instr.MustNew(instr.I32_SUB_OVF_S),
 		}),
 		values: []types.Value{types.I1(false), types.I32(0)},
 	},
 	{
+		name: "i32.sub_ovf_s of the minimum from zero overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(0)), instr.MustNew(instr.I32_CONST, i32operand(math.MinInt32)), instr.MustNew(instr.I32_SUB_OVF_S),
 		}),
 		values: []types.Value{types.I1(true), types.I32(math.MinInt32)},
 	},
 	{
+		name: "i32.mul_ovf_s of small operands does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(3)), instr.MustNew(instr.I32_CONST, i32operand(4)), instr.MustNew(instr.I32_MUL_OVF_S),
 		}),
 		values: []types.Value{types.I1(false), types.I32(12)},
 	},
 	{
+		name: "i32.mul_ovf_s of the minimum by minus one overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(math.MinInt32)), instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_MUL_OVF_S),
 		}),
 		values: []types.Value{types.I1(true), types.I32(math.MinInt32)},
 	},
 	{
+		name: "i32.mul_ovf_s of minus one by the minimum overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_CONST, i32operand(math.MinInt32)), instr.MustNew(instr.I32_MUL_OVF_S),
 		}),
 		values: []types.Value{types.I1(true), types.I32(math.MinInt32)},
 	},
 	{
+		name: "i32.mul_ovf_s overflows past the maximum",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(math.MaxInt32)), instr.MustNew(instr.I32_CONST, i32operand(2)), instr.MustNew(instr.I32_MUL_OVF_S),
 		}),
 		values: []types.Value{types.I1(true), types.I32(-2)},
 	},
 	{
+		name: "i32.mul_ovf_s of zero does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(0)), instr.MustNew(instr.I32_CONST, i32operand(math.MinInt32)), instr.MustNew(instr.I32_MUL_OVF_S),
 		}),
 		values: []types.Value{types.I1(false), types.I32(0)},
 	},
 	{
+		name: "i32.mul_ovf_s of the minimum by one does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(math.MinInt32)), instr.MustNew(instr.I32_CONST, i32operand(1)), instr.MustNew(instr.I32_MUL_OVF_S),
 		}),
 		values: []types.Value{types.I1(false), types.I32(math.MinInt32)},
 	},
 	{
+		name: "i32.div_s truncates toward zero",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(-7)), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_DIV_S),
 		}),
 		values: []types.Value{types.I32(-3)},
 	},
 	{
+		name: "i32.div_u reads the dividend as unsigned",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_DIV_U),
 		}),
 		values: []types.Value{types.I32(int32(uint32(math.MaxUint32) / 2))},
 	},
 	{
+		name: "i32.rem_s takes the sign of the dividend",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(-7)), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_REM_S),
 		}),
 		values: []types.Value{types.I32(-1)},
 	},
 	{
+		name: "i32.rem_u reads the dividend as unsigned",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_REM_U),
 		}),
 		values: []types.Value{types.I32(int32(uint32(math.MaxUint32) % 3))},
 	},
 	{
+		name:    "i32.shl",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_SHL)}),
 		values:  []types.Value{types.I32(8)},
 	},
 	{
+		name: "i32.shr_s keeps the sign",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(-8)), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_SHR_S),
 		}),
 		values: []types.Value{types.I32(-4)},
 	},
 	{
+		name: "i32.shr_u fills with zeros",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_SHR_U),
 		}),
 		values: []types.Value{types.I32(int32(uint32(math.MaxUint32) >> 1))},
 	},
 	{
+		name:    "i32.and",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 12), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_AND)}),
 		values:  []types.Value{types.I32(8)},
 	},
 	{
+		name:    "i32.or",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 12), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_OR)}),
 		values:  []types.Value{types.I32(14)},
 	},
 	{
+		name:    "i32.xor",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 12), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_XOR)}),
 		values:  []types.Value{types.I32(6)},
 	},
 	{
+		name:    "i32.clz",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CLZ)}),
 		values:  []types.Value{types.I32(31)},
 	},
 	{
+		name:    "i32.ctz",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 8), instr.MustNew(instr.I32_CTZ)}),
 		values:  []types.Value{types.I32(3)},
 	},
 	{
+		name:    "i32.popcnt",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.I32_POPCNT)}),
 		values:  []types.Value{types.I32(3)},
 	},
 	{
+		name:    "i32.rotl",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 4), instr.MustNew(instr.I32_ROTL)}),
 		values:  []types.Value{types.I32(16)},
 	},
 	{
+		name:    "i32.rotr",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 16), instr.MustNew(instr.I32_CONST, 4), instr.MustNew(instr.I32_ROTR)}),
 		values:  []types.Value{types.I32(1)},
 	},
 	{
+		name:    "i32.extend8_s",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 255), instr.MustNew(instr.I32_EXTEND8_S)}),
 		values:  []types.Value{types.I32(-1)},
 	},
 	{
+		name:    "i32.extend16_s",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 65535), instr.MustNew(instr.I32_EXTEND16_S)}),
 		values:  []types.Value{types.I32(-1)},
 	},
 	{
+		name:    "i32.eqz",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_EQZ)}),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
+		name:    "i32.eq",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_EQ)}),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
+		name:    "i32.ne",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_CONST, 6), instr.MustNew(instr.I32_NE)}),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
+		name:    "i32.lt_s compares signed",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_LT_S)}),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
+		name:    "i32.lt_u compares unsigned",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_LT_U)}),
 		values:  []types.Value{types.I1(false)},
 	},
 	{
+		name:    "i32.gt_s compares signed",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_GT_S)}),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
+		name:    "i32.gt_u compares unsigned",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_GT_U)}),
 		values:  []types.Value{types.I1(false)},
 	},
 	{
+		name:    "i32.le_s compares signed",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_LE_S)}),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
+		name:    "i32.le_u compares unsigned",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_LE_U)}),
 		values:  []types.Value{types.I1(false)},
 	},
 	{
+		name:    "i32.ge_s holds for equal operands",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_GE_S)}),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
+		name:    "i32.ge_u compares unsigned",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_GE_U)}),
 		values:  []types.Value{types.I1(false)},
 	},
 	{
+		name:    "i32.to_i64_s extends the sign",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_TO_I64_S)}),
 		values:  []types.Value{types.I64(-1)},
 	},
 	{
+		name:    "i32.to_i64_u extends with zeros",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_TO_I64_U)}),
 		values:  []types.Value{types.I64(int64(uint32(math.MaxUint32)))},
 	},
 	{
+		name:    "i32.to_f32_s",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_TO_F32_S)}),
 		values:  []types.Value{types.F32(float32(int32(-1)))},
 	},
 	{
+		name:    "i32.to_f32_u",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_TO_F32_U)}),
 		values:  []types.Value{types.F32(float32(uint32(math.MaxUint32)))},
 	},
 	{
+		name:    "i32.to_f64_s",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_TO_F64_S)}),
 		values:  []types.Value{types.F64(float64(int32(-1)))},
 	},
 	{
+		name:    "i32.to_f64_u",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_TO_F64_U)}),
 		values:  []types.Value{types.F64(float64(uint32(math.MaxUint32)))},
 	},
 	{
+		name:    "i32.reinterpret_f32 keeps the bits",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(1))), instr.MustNew(instr.I32_REINTERPRET_F32)}),
 		values:  []types.Value{types.I32(int32(math.Float32bits(1)))},
 	},
 	{
+		name:    "i64.const pushes its operand",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 42)}),
 		values:  []types.Value{types.I64(42)},
 	},
 	{
+		name:    "i64.add",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 2), instr.MustNew(instr.I64_CONST, 3), instr.MustNew(instr.I64_ADD)}),
 		values:  []types.Value{types.I64(5)},
 	},
 	{
+		name:    "i64.sub",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 5), instr.MustNew(instr.I64_CONST, 3), instr.MustNew(instr.I64_SUB)}),
 		values:  []types.Value{types.I64(2)},
 	},
 	{
+		name:    "i64.mul",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 3), instr.MustNew(instr.I64_CONST, 4), instr.MustNew(instr.I64_MUL)}),
 		values:  []types.Value{types.I64(12)},
 	},
 	{
+		name: "i64.add_ovf_s of small operands does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(2)), instr.MustNew(instr.I64_CONST, i64operand(3)), instr.MustNew(instr.I64_ADD_OVF_S),
 		}),
 		values: []types.Value{types.I1(false), types.I64(5)},
 	},
 	{
+		name: "i64.add_ovf_s overflows past the maximum",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(math.MaxInt64)), instr.MustNew(instr.I64_CONST, i64operand(1)), instr.MustNew(instr.I64_ADD_OVF_S),
 		}),
 		values: []types.Value{types.I1(true), types.I64(math.MinInt64)},
+		exits:  []string{"box"},
 	},
 	{
+		name: "i64.add_ovf_s overflows below the minimum",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(math.MinInt64)), instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_ADD_OVF_S),
 		}),
 		values: []types.Value{types.I1(true), types.I64(math.MaxInt64)},
+		exits:  []string{"box"},
 	},
 	{
+		name: "i64.add_ovf_s of the maximum and the minimum does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(math.MaxInt64)), instr.MustNew(instr.I64_CONST, i64operand(math.MinInt64)), instr.MustNew(instr.I64_ADD_OVF_S),
 		}),
 		values: []types.Value{types.I1(false), types.I64(-1)},
 	},
 	{
+		name: "i64.add_ovf_s of the minimum and zero does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(math.MinInt64)), instr.MustNew(instr.I64_CONST, i64operand(0)), instr.MustNew(instr.I64_ADD_OVF_S),
 		}),
 		values: []types.Value{types.I1(false), types.I64(math.MinInt64)},
+		exits:  []string{"box"},
 	},
 	{
+		name: "i64.sub_ovf_s of small operands does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(5)), instr.MustNew(instr.I64_CONST, i64operand(3)), instr.MustNew(instr.I64_SUB_OVF_S),
 		}),
 		values: []types.Value{types.I1(false), types.I64(2)},
 	},
 	{
+		name: "i64.sub_ovf_s overflows below the minimum",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(math.MinInt64)), instr.MustNew(instr.I64_CONST, i64operand(1)), instr.MustNew(instr.I64_SUB_OVF_S),
 		}),
 		values: []types.Value{types.I1(true), types.I64(math.MaxInt64)},
+		exits:  []string{"box"},
 	},
 	{
+		name: "i64.sub_ovf_s overflows past the maximum",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(math.MaxInt64)), instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_SUB_OVF_S),
 		}),
 		values: []types.Value{types.I1(true), types.I64(math.MinInt64)},
+		exits:  []string{"box"},
 	},
 	{
+		name: "i64.sub_ovf_s of the minimum from itself does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(math.MinInt64)), instr.MustNew(instr.I64_CONST, i64operand(math.MinInt64)), instr.MustNew(instr.I64_SUB_OVF_S),
 		}),
 		values: []types.Value{types.I1(false), types.I64(0)},
 	},
 	{
+		name: "i64.sub_ovf_s of the minimum from zero overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(0)), instr.MustNew(instr.I64_CONST, i64operand(math.MinInt64)), instr.MustNew(instr.I64_SUB_OVF_S),
 		}),
 		values: []types.Value{types.I1(true), types.I64(math.MinInt64)},
+		exits:  []string{"box"},
 	},
 	{
+		name: "i64.mul_ovf_s of small operands does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(3)), instr.MustNew(instr.I64_CONST, i64operand(4)), instr.MustNew(instr.I64_MUL_OVF_S),
 		}),
 		values: []types.Value{types.I1(false), types.I64(12)},
 	},
 	{
+		name: "i64.mul_ovf_s of the minimum by minus one overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(math.MinInt64)), instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_MUL_OVF_S),
 		}),
 		values: []types.Value{types.I1(true), types.I64(math.MinInt64)},
+		exits:  []string{"box"},
 	},
 	{
+		name: "i64.mul_ovf_s of minus one by the minimum overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_CONST, i64operand(math.MinInt64)), instr.MustNew(instr.I64_MUL_OVF_S),
 		}),
 		values: []types.Value{types.I1(true), types.I64(math.MinInt64)},
+		exits:  []string{"box"},
 	},
 	{
+		name: "i64.mul_ovf_s overflows past the maximum",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(math.MaxInt64)), instr.MustNew(instr.I64_CONST, i64operand(2)), instr.MustNew(instr.I64_MUL_OVF_S),
 		}),
 		values: []types.Value{types.I1(true), types.I64(-2)},
 	},
 	{
+		name: "i64.mul_ovf_s of zero does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(0)), instr.MustNew(instr.I64_CONST, i64operand(math.MinInt64)), instr.MustNew(instr.I64_MUL_OVF_S),
 		}),
 		values: []types.Value{types.I1(false), types.I64(0)},
 	},
 	{
+		name: "i64.mul_ovf_s of the minimum by one does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(math.MinInt64)), instr.MustNew(instr.I64_CONST, i64operand(1)), instr.MustNew(instr.I64_MUL_OVF_S),
 		}),
 		values: []types.Value{types.I1(false), types.I64(math.MinInt64)},
+		exits:  []string{"box"},
 	},
 	{
+		name: "i64.mul_ovf_s overflows with a zero low half",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(1099511627776)), instr.MustNew(instr.I64_CONST, i64operand(1099511627776)), instr.MustNew(instr.I64_MUL_OVF_S),
 		}),
 		values: []types.Value{types.I1(true), types.I64(0)},
 	},
 	{
+		name: "i64.mul_ovf_s overflows to the minimum",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(4294967296)), instr.MustNew(instr.I64_CONST, i64operand(2147483648)), instr.MustNew(instr.I64_MUL_OVF_S),
 		}),
 		values: []types.Value{types.I1(true), types.I64(math.MinInt64)},
+		exits:  []string{"box"},
 	},
 	{
+		name: "i64.mul_ovf_s reaching the minimum does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(-4294967296)), instr.MustNew(instr.I64_CONST, i64operand(2147483648)), instr.MustNew(instr.I64_MUL_OVF_S),
 		}),
 		values: []types.Value{types.I1(false), types.I64(math.MinInt64)},
+		exits:  []string{"box"},
 	},
 	{
+		name: "i32.add_ovf_u of zeros does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(0)), instr.MustNew(instr.I32_CONST, i32operand(0)), instr.MustNew(instr.I32_ADD_OVF_U),
 		}),
 		values: []types.Value{types.I1(false), types.I32(0)},
 	},
 	{
+		name: "i32.add_ovf_u of the maximum and one overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_CONST, i32operand(1)), instr.MustNew(instr.I32_ADD_OVF_U),
 		}),
 		values: []types.Value{types.I1(true), types.I32(0)},
 	},
 	{
+		name: "i32.add_ovf_u of two maximums overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_ADD_OVF_U),
 		}),
 		values: []types.Value{types.I1(true), types.I32(-2)},
 	},
 	{
+		name: "i32.add_ovf_u of two high bits overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(-2147483648)), instr.MustNew(instr.I32_CONST, i32operand(-2147483648)), instr.MustNew(instr.I32_ADD_OVF_U),
 		}),
 		values: []types.Value{types.I1(true), types.I32(0)},
 	},
 	{
+		name: "i32.sub_ovf_u below zero overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(0)), instr.MustNew(instr.I32_CONST, i32operand(1)), instr.MustNew(instr.I32_SUB_OVF_U),
 		}),
 		values: []types.Value{types.I1(true), types.I32(-1)},
 	},
 	{
+		name: "i32.sub_ovf_u of a smaller value does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.I32_CONST, i32operand(3)), instr.MustNew(instr.I32_SUB_OVF_U),
 		}),
 		values: []types.Value{types.I1(false), types.I32(2)},
 	},
 	{
+		name: "i32.sub_ovf_u of a larger value overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(3)), instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.I32_SUB_OVF_U),
 		}),
 		values: []types.Value{types.I1(true), types.I32(-2)},
 	},
 	{
+		name: "i32.mul_ovf_u of the maximum by two overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_CONST, i32operand(2)), instr.MustNew(instr.I32_MUL_OVF_U),
 		}),
 		values: []types.Value{types.I1(true), types.I32(-2)},
 	},
 	{
+		name: "i32.mul_ovf_u of zero does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(0)), instr.MustNew(instr.I32_CONST, i32operand(-1)), instr.MustNew(instr.I32_MUL_OVF_U),
 		}),
 		values: []types.Value{types.I1(false), types.I32(0)},
 	},
 	{
+		name: "i32.mul_ovf_u reaching two to the 32nd overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(65536)), instr.MustNew(instr.I32_CONST, i32operand(65536)), instr.MustNew(instr.I32_MUL_OVF_U),
 		}),
 		values: []types.Value{types.I1(true), types.I32(0)},
 	},
 	{
+		name: "i32.mul_ovf_u just below two to the 32nd does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, i32operand(65536)), instr.MustNew(instr.I32_CONST, i32operand(65535)), instr.MustNew(instr.I32_MUL_OVF_U),
 		}),
 		values: []types.Value{types.I1(false), types.I32(-65536)},
 	},
 	{
+		name: "i64.add_ovf_u of zeros does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(0)), instr.MustNew(instr.I64_CONST, i64operand(0)), instr.MustNew(instr.I64_ADD_OVF_U),
 		}),
 		values: []types.Value{types.I1(false), types.I64(0)},
 	},
 	{
+		name: "i64.add_ovf_u of the maximum and one overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_CONST, i64operand(1)), instr.MustNew(instr.I64_ADD_OVF_U),
 		}),
 		values: []types.Value{types.I1(true), types.I64(0)},
 	},
 	{
+		name: "i64.add_ovf_u of two maximums overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_ADD_OVF_U),
 		}),
 		values: []types.Value{types.I1(true), types.I64(-2)},
 	},
 	{
+		name: "i64.add_ovf_u of two high bits overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(-9223372036854775808)), instr.MustNew(instr.I64_CONST, i64operand(-9223372036854775808)), instr.MustNew(instr.I64_ADD_OVF_U),
 		}),
 		values: []types.Value{types.I1(true), types.I64(0)},
 	},
 	{
+		name: "i64.sub_ovf_u below zero overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(0)), instr.MustNew(instr.I64_CONST, i64operand(1)), instr.MustNew(instr.I64_SUB_OVF_U),
 		}),
 		values: []types.Value{types.I1(true), types.I64(-1)},
 	},
 	{
+		name: "i64.sub_ovf_u of a smaller value does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(5)), instr.MustNew(instr.I64_CONST, i64operand(3)), instr.MustNew(instr.I64_SUB_OVF_U),
 		}),
 		values: []types.Value{types.I1(false), types.I64(2)},
 	},
 	{
+		name: "i64.sub_ovf_u of a larger value overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(3)), instr.MustNew(instr.I64_CONST, i64operand(5)), instr.MustNew(instr.I64_SUB_OVF_U),
 		}),
 		values: []types.Value{types.I1(true), types.I64(-2)},
 	},
 	{
+		name: "i64.mul_ovf_u of the maximum by two overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_CONST, i64operand(2)), instr.MustNew(instr.I64_MUL_OVF_U),
 		}),
 		values: []types.Value{types.I1(true), types.I64(-2)},
 	},
 	{
+		name: "i64.mul_ovf_u of zero does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(0)), instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_MUL_OVF_U),
 		}),
 		values: []types.Value{types.I1(false), types.I64(0)},
 	},
 	{
+		name: "i64.mul_ovf_u reaching two to the 64th overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(4294967296)), instr.MustNew(instr.I64_CONST, i64operand(4294967296)), instr.MustNew(instr.I64_MUL_OVF_U),
 		}),
 		values: []types.Value{types.I1(true), types.I64(0)},
 	},
 	{
+		name: "i64.mul_ovf_u just below two to the 64th does not overflow",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(4294967296)), instr.MustNew(instr.I64_CONST, i64operand(4294967295)), instr.MustNew(instr.I64_MUL_OVF_U),
 		}),
 		values: []types.Value{types.I1(false), types.I64(-4294967296)},
 	},
 	{
+		name: "i64.mul_ovf_s of two negative operands overflows",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(-4294967296)), instr.MustNew(instr.I64_CONST, i64operand(-2147483648)), instr.MustNew(instr.I64_MUL_OVF_S),
 		}),
 		values: []types.Value{types.I1(true), types.I64(math.MinInt64)},
+		exits:  []string{"box"},
 	},
 	{
+		name: "i64.div_s truncates toward zero",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(-7)), instr.MustNew(instr.I64_CONST, 2), instr.MustNew(instr.I64_DIV_S),
 		}),
 		values: []types.Value{types.I64(-3)},
 	},
 	{
+		name: "i64.div_u reads the dividend as unsigned",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_CONST, 2), instr.MustNew(instr.I64_DIV_U),
 		}),
 		values: []types.Value{types.I64(int64(uint64(math.MaxUint64) / 2))},
+		exits:  []string{"box"},
 	},
 	{
+		name: "i64.rem_s takes the sign of the dividend",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(-7)), instr.MustNew(instr.I64_CONST, 3), instr.MustNew(instr.I64_REM_S),
 		}),
 		values: []types.Value{types.I64(-1)},
 	},
 	{
+		name: "i64.rem_u reads the dividend as unsigned",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_CONST, 3), instr.MustNew(instr.I64_REM_U),
 		}),
 		values: []types.Value{types.I64(int64(uint64(math.MaxUint64) % 3))},
 	},
 	{
+		name:    "i64.shl",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 1), instr.MustNew(instr.I64_CONST, 3), instr.MustNew(instr.I64_SHL)}),
 		values:  []types.Value{types.I64(8)},
 	},
 	{
+		name: "i64.shr_s keeps the sign",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(-8)), instr.MustNew(instr.I64_CONST, 1), instr.MustNew(instr.I64_SHR_S),
 		}),
 		values: []types.Value{types.I64(-4)},
 	},
 	{
+		name: "i64.shr_u fills with zeros",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_CONST, 1), instr.MustNew(instr.I64_SHR_U),
 		}),
 		values: []types.Value{types.I64(int64(uint64(math.MaxUint64) >> 1))},
+		exits:  []string{"box"},
 	},
 	{
+		name:    "i64.xor",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 12), instr.MustNew(instr.I64_CONST, 10), instr.MustNew(instr.I64_XOR)}),
 		values:  []types.Value{types.I64(6)},
 	},
 	{
+		name:    "i64.and",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 12), instr.MustNew(instr.I64_CONST, 10), instr.MustNew(instr.I64_AND)}),
 		values:  []types.Value{types.I64(8)},
 	},
 	{
+		name:    "i64.or",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 12), instr.MustNew(instr.I64_CONST, 10), instr.MustNew(instr.I64_OR)}),
 		values:  []types.Value{types.I64(14)},
 	},
 	{
+		name:    "i64.clz",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 1), instr.MustNew(instr.I64_CLZ)}),
 		values:  []types.Value{types.I64(63)},
 	},
 	{
+		name:    "i64.ctz",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 8), instr.MustNew(instr.I64_CTZ)}),
 		values:  []types.Value{types.I64(3)},
 	},
 	{
+		name:    "i64.popcnt",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 7), instr.MustNew(instr.I64_POPCNT)}),
 		values:  []types.Value{types.I64(3)},
 	},
 	{
+		name:    "i64.rotl",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 1), instr.MustNew(instr.I64_CONST, 4), instr.MustNew(instr.I64_ROTL)}),
 		values:  []types.Value{types.I64(16)},
 	},
 	{
+		name:    "i64.rotr",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 16), instr.MustNew(instr.I64_CONST, 4), instr.MustNew(instr.I64_ROTR)}),
 		values:  []types.Value{types.I64(1)},
 	},
 	{
+		name:    "i64.extend8_s",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 255), instr.MustNew(instr.I64_EXTEND8_S)}),
 		values:  []types.Value{types.I64(-1)},
 	},
 	{
+		name:    "i64.extend16_s",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 65535), instr.MustNew(instr.I64_EXTEND16_S)}),
 		values:  []types.Value{types.I64(-1)},
 	},
 	{
+		name:    "i64.extend32_s",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, uint64(uint32(math.MaxUint32))), instr.MustNew(instr.I64_EXTEND32_S)}),
 		values:  []types.Value{types.I64(-1)},
 	},
 	{
+		name:    "i64.eqz",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.I64_EQZ)}),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
+		name:    "i64.eq",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 5), instr.MustNew(instr.I64_CONST, 5), instr.MustNew(instr.I64_EQ)}),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
+		name:    "i64.ne",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 5), instr.MustNew(instr.I64_CONST, 6), instr.MustNew(instr.I64_NE)}),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
+		name:    "i64.lt_s compares signed",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.I64_LT_S)}),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
+		name:    "i64.lt_u compares unsigned",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.I64_LT_U)}),
 		values:  []types.Value{types.I1(false)},
 	},
 	{
+		name:    "i64.gt_s compares signed",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_GT_S)}),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
+		name:    "i64.gt_u compares unsigned",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_GT_U)}),
 		values:  []types.Value{types.I1(false)},
 	},
 	{
+		name:    "i64.le_s compares signed",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_LE_S)}),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
+		name:    "i64.le_u compares unsigned",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.I64_LE_U)}),
 		values:  []types.Value{types.I1(false)},
 	},
 	{
+		name:    "i64.ge_s holds for equal operands",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.I64_GE_S)}),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
+		name:    "i64.ge_u compares unsigned",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_GE_U)}),
 		values:  []types.Value{types.I1(false)},
 	},
 	{
+		name:    "i64.to_i32 keeps the low half",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, uint64(int64(1)<<32+1)), instr.MustNew(instr.I64_TO_I32)}),
 		values:  []types.Value{types.I32(1)},
 	},
 	{
+		name:    "i64.to_f32_s",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_TO_F32_S)}),
 		values:  []types.Value{types.F32(float32(int64(-1)))},
 	},
 	{
+		name:    "i64.to_f32_u",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_TO_F32_U)}),
 		values:  []types.Value{types.F32(float32(uint64(math.MaxUint64)))},
 	},
 	{
+		name:    "i64.to_f64_s",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_TO_F64_S)}),
 		values:  []types.Value{types.F64(float64(int64(-1)))},
 	},
 	{
+		name:    "i64.to_f64_u",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, i64operand(-1)), instr.MustNew(instr.I64_TO_F64_U)}),
 		values:  []types.Value{types.F64(float64(uint64(math.MaxUint64)))},
 	},
 	{
+		name:    "i64.reinterpret_f64 keeps the bits",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(1)), instr.MustNew(instr.I64_REINTERPRET_F64)}),
 		values:  []types.Value{types.I64(int64(math.Float64bits(1)))},
+		exits:   []string{"box"},
 	},
 	{
+		name:    "f32.const pushes its operand",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(1.5)))}),
 		values:  []types.Value{types.F32(1.5)},
 	},
 	{
+		name: "f32.add",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(1.5))), instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(2.25))), instr.MustNew(instr.F32_ADD),
 		}),
 		values: []types.Value{types.F32(3.75)},
 	},
 	{
+		name: "f32.sub",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(5.5))), instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(2.25))), instr.MustNew(instr.F32_SUB),
 		}),
 		values: []types.Value{types.F32(3.25)},
 	},
 	{
+		name: "f32.mul",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(2.5))), instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(4))), instr.MustNew(instr.F32_MUL),
 		}),
 		values: []types.Value{types.F32(10)},
 	},
 	{
+		name: "f32.div",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(10))), instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(4))), instr.MustNew(instr.F32_DIV),
 		}),
 		values: []types.Value{types.F32(2.5)},
 	},
 	{
+		name: "f32.rem takes the sign of the dividend",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(-7))), instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(3))), instr.MustNew(instr.F32_REM),
 		}),
 		values: []types.Value{types.F32(-1)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "f32.mod takes the sign of the divisor",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(-7))), instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(3))), instr.MustNew(instr.F32_MOD),
 		}),
 		values: []types.Value{types.F32(2)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "f32.rem by zero traps",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(1))), instr.MustNew(instr.F32_CONST, 0), instr.MustNew(instr.F32_REM),
 		}),
-		err: interp.ErrDivideByZero,
+		err:   interp.ErrDivideByZero,
+		exits: []string{"bridge"},
 	},
 	{
+		name: "f32.mod by zero traps",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(1))), instr.MustNew(instr.F32_CONST, 0), instr.MustNew(instr.F32_MOD),
 		}),
-		err: interp.ErrDivideByZero,
+		err:   interp.ErrDivideByZero,
+		exits: []string{"bridge"},
 	},
 	{
+		name:    "f32.abs",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(-3.5))), instr.MustNew(instr.F32_ABS)}),
 		values:  []types.Value{types.F32(3.5)},
 	},
 	{
+		name:    "f32.neg",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(3.5))), instr.MustNew(instr.F32_NEG)}),
 		values:  []types.Value{types.F32(-3.5)},
 	},
 	{
+		name:    "f32.sqrt",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(9))), instr.MustNew(instr.F32_SQRT)}),
 		values:  []types.Value{types.F32(3)},
 	},
 	{
+		name:    "f32.ceil",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(1.2))), instr.MustNew(instr.F32_CEIL)}),
 		values:  []types.Value{types.F32(2)},
 	},
 	{
+		name:    "f32.floor",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(1.8))), instr.MustNew(instr.F32_FLOOR)}),
 		values:  []types.Value{types.F32(1)},
 	},
 	{
+		name:    "f32.trunc",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(-1.8))), instr.MustNew(instr.F32_TRUNC)}),
 		values:  []types.Value{types.F32(-1)},
 	},
 	{
+		name:    "f32.nearest",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(2.5))), instr.MustNew(instr.F32_NEAREST)}),
 		values:  []types.Value{types.F32(2)},
 	},
 	{
+		name: "f32.min",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(3))), instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(5))), instr.MustNew(instr.F32_MIN),
 		}),
 		values: []types.Value{types.F32(3)},
 	},
 	{
+		name: "f32.max",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(3))), instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(5))), instr.MustNew(instr.F32_MAX),
 		}),
 		values: []types.Value{types.F32(5)},
 	},
 	{
+		name: "f32.copysign",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(3))), instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(-1))), instr.MustNew(instr.F32_COPYSIGN),
 		}),
 		values: []types.Value{types.F32(-3)},
 	},
 	{
+		name: "f32.eq",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(2))), instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(2))), instr.MustNew(instr.F32_EQ),
 		}),
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name: "f32.ne",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(2))), instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(3))), instr.MustNew(instr.F32_NE),
 		}),
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name: "f32.lt",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(2))), instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(3))), instr.MustNew(instr.F32_LT),
 		}),
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name: "f32.gt",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(3))), instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(2))), instr.MustNew(instr.F32_GT),
 		}),
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name: "f32.le",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(2))), instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(2))), instr.MustNew(instr.F32_LE),
 		}),
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name: "f32.ge",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(2))), instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(2))), instr.MustNew(instr.F32_GE),
 		}),
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name:    "f32.to_i32_s truncates toward zero",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(-3.7))), instr.MustNew(instr.F32_TO_I32_S)}),
 		values:  []types.Value{types.I32(-3)},
 	},
 	{
+		name:    "f32.to_i32_u",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(3.7))), instr.MustNew(instr.F32_TO_I32_U)}),
 		values:  []types.Value{types.I32(3)},
 	},
 	{
+		name:    "f32.to_i64_s truncates toward zero",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(-3.7))), instr.MustNew(instr.F32_TO_I64_S)}),
 		values:  []types.Value{types.I64(-3)},
 	},
 	{
+		name:    "f32.to_i64_u",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(3.7))), instr.MustNew(instr.F32_TO_I64_U)}),
 		values:  []types.Value{types.I64(3)},
 	},
 	{
+		name:    "f32.to_f64",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(1.5))), instr.MustNew(instr.F32_TO_F64)}),
 		values:  []types.Value{types.F64(float64(float32(1.5)))},
 	},
 	{
+		name:    "f32.reinterpret_i32 keeps the bits",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, uint64(math.Float32bits(1))), instr.MustNew(instr.F32_REINTERPRET_I32)}),
 		values:  []types.Value{types.F32(1)},
 	},
 	{
+		name:    "f64.const pushes its operand",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(2.5))}),
 		values:  []types.Value{types.F64(2.5)},
 	},
 	{
+		name: "f64.add",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(1.5)), instr.MustNew(instr.F64_CONST, math.Float64bits(2.25)), instr.MustNew(instr.F64_ADD),
 		}),
 		values: []types.Value{types.F64(3.75)},
 	},
 	{
+		name: "f64.sub",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(5.5)), instr.MustNew(instr.F64_CONST, math.Float64bits(2.25)), instr.MustNew(instr.F64_SUB),
 		}),
 		values: []types.Value{types.F64(3.25)},
 	},
 	{
+		name: "f64.mul",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), instr.MustNew(instr.F64_CONST, math.Float64bits(4)), instr.MustNew(instr.F64_MUL),
 		}),
 		values: []types.Value{types.F64(10)},
 	},
 	{
+		name: "f64.div",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(10)), instr.MustNew(instr.F64_CONST, math.Float64bits(4)), instr.MustNew(instr.F64_DIV),
 		}),
 		values: []types.Value{types.F64(2.5)},
 	},
 	{
+		name: "f64.copysign takes the sign of a positive NaN",
 		// Boxing keeps a NaN's sign, so abs and copysign see it in every tier.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(1)),
@@ -1262,6 +1506,7 @@ var runTests = []struct {
 		values: []types.Value{types.F64(1)},
 	},
 	{
+		name: "f64.copysign takes the sign of a negated NaN",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(1)),
 			instr.MustNew(instr.F64_CONST, math.Float64bits(math.Inf(1))), instr.MustNew(instr.F64_CONST, math.Float64bits(math.Inf(1))), instr.MustNew(instr.F64_SUB),
@@ -1270,176 +1515,218 @@ var runTests = []struct {
 		values: []types.Value{types.F64(-1)},
 	},
 	{
+		name: "f64.rem takes the sign of the dividend",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(-7)), instr.MustNew(instr.F64_CONST, math.Float64bits(3)), instr.MustNew(instr.F64_REM),
 		}),
 		values: []types.Value{types.F64(-1)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "f64.mod takes the sign of the divisor",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(-7)), instr.MustNew(instr.F64_CONST, math.Float64bits(3)), instr.MustNew(instr.F64_MOD),
 		}),
 		values: []types.Value{types.F64(2)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "f64.rem by zero traps",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(1)), instr.MustNew(instr.F64_CONST, 0), instr.MustNew(instr.F64_REM),
 		}),
-		err: interp.ErrDivideByZero,
+		err:   interp.ErrDivideByZero,
+		exits: []string{"bridge"},
 	},
 	{
+		name: "f64.mod by zero traps",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(1)), instr.MustNew(instr.F64_CONST, 0), instr.MustNew(instr.F64_MOD),
 		}),
-		err: interp.ErrDivideByZero,
+		err:   interp.ErrDivideByZero,
+		exits: []string{"bridge"},
 	},
 	{
+		name:    "f64.abs",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(-3.5)), instr.MustNew(instr.F64_ABS)}),
 		values:  []types.Value{types.F64(3.5)},
 	},
 	{
+		name:    "f64.neg",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(3.5)), instr.MustNew(instr.F64_NEG)}),
 		values:  []types.Value{types.F64(-3.5)},
 	},
 	{
+		name:    "f64.sqrt",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(9)), instr.MustNew(instr.F64_SQRT)}),
 		values:  []types.Value{types.F64(3)},
 	},
 	{
+		name:    "f64.ceil",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(1.2)), instr.MustNew(instr.F64_CEIL)}),
 		values:  []types.Value{types.F64(2)},
 	},
 	{
+		name:    "f64.floor",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(1.8)), instr.MustNew(instr.F64_FLOOR)}),
 		values:  []types.Value{types.F64(1)},
 	},
 	{
+		name:    "f64.trunc",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(-1.8)), instr.MustNew(instr.F64_TRUNC)}),
 		values:  []types.Value{types.F64(-1)},
 	},
 	{
+		name:    "f64.nearest",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), instr.MustNew(instr.F64_NEAREST)}),
 		values:  []types.Value{types.F64(2)},
 	},
 	{
+		name: "f64.min",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(3)), instr.MustNew(instr.F64_CONST, math.Float64bits(5)), instr.MustNew(instr.F64_MIN),
 		}),
 		values: []types.Value{types.F64(3)},
 	},
 	{
+		name: "f64.max",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(3)), instr.MustNew(instr.F64_CONST, math.Float64bits(5)), instr.MustNew(instr.F64_MAX),
 		}),
 		values: []types.Value{types.F64(5)},
 	},
 	{
+		name: "f64.copysign",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(3)), instr.MustNew(instr.F64_CONST, math.Float64bits(-1)), instr.MustNew(instr.F64_COPYSIGN),
 		}),
 		values: []types.Value{types.F64(-3)},
 	},
 	{
+		name: "f64.eq",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(2)), instr.MustNew(instr.F64_CONST, math.Float64bits(2)), instr.MustNew(instr.F64_EQ),
 		}),
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name: "f64.ne",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(2)), instr.MustNew(instr.F64_CONST, math.Float64bits(3)), instr.MustNew(instr.F64_NE),
 		}),
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name: "f64.lt",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(2)), instr.MustNew(instr.F64_CONST, math.Float64bits(3)), instr.MustNew(instr.F64_LT),
 		}),
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name: "f64.gt",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(3)), instr.MustNew(instr.F64_CONST, math.Float64bits(2)), instr.MustNew(instr.F64_GT),
 		}),
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name: "f64.le",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(2)), instr.MustNew(instr.F64_CONST, math.Float64bits(2)), instr.MustNew(instr.F64_LE),
 		}),
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name: "f64.ge",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(2)), instr.MustNew(instr.F64_CONST, math.Float64bits(2)), instr.MustNew(instr.F64_GE),
 		}),
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name:    "f64.to_i32_s truncates toward zero",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(-3.7)), instr.MustNew(instr.F64_TO_I32_S)}),
 		values:  []types.Value{types.I32(-3)},
 	},
 	{
+		name:    "f64.to_i32_u",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(3.7)), instr.MustNew(instr.F64_TO_I32_U)}),
 		values:  []types.Value{types.I32(3)},
 	},
 	{
+		name:    "f64.to_i64_s truncates toward zero",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(-3.7)), instr.MustNew(instr.F64_TO_I64_S)}),
 		values:  []types.Value{types.I64(-3)},
 	},
 	{
+		name:    "f64.to_i64_u",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(3.7)), instr.MustNew(instr.F64_TO_I64_U)}),
 		values:  []types.Value{types.I64(3)},
 	},
 	{
+		name:    "f64.to_f32",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(1.5)), instr.MustNew(instr.F64_TO_F32)}),
 		values:  []types.Value{types.F32(1.5)},
 	},
 	{
+		name:    "f64.reinterpret_i64 keeps the bits",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, math.Float64bits(1)), instr.MustNew(instr.F64_REINTERPRET_I64)}),
 		values:  []types.Value{types.F64(1)},
 	},
 	{
+		name: "string.new_utf32 makes a string of code points",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 72), instr.MustNew(instr.I32_CONST, 105), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW, 0),
 			instr.MustNew(instr.STRING_NEW_UTF32),
 		}, program.WithTypes(types.TypeI32Array())),
 		values: []types.Value{types.String("Hi")},
+		exits:  []string{"bridge"},
 	},
 	{
+		name:    "string.len",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.STRING_LEN)}, program.WithConstants(types.String("Hi"))),
 		values:  []types.Value{types.I32(2)},
 	},
 	{
+		name: "string.concat",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_CONCAT)},
 			program.WithConstants(types.String("Hi"), types.String("There"))),
 		values: []types.Value{types.String("HiThere")},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "string.eq",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_EQ)},
 			program.WithConstants(types.String("Go"), types.String("Go"))),
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name: "string.ne",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_NE)},
 			program.WithConstants(types.String("Go"), types.String("No"))),
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name: "string.eq of a concatenation and a constant",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_CONCAT),
 			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.STRING_EQ),
 		}, program.WithConstants(types.String("Hi"), types.String("There"), types.String("HiThere"))),
 		values: []types.Value{types.I1(true)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "string.ne of a concatenation and an equal constant",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_CONCAT),
 			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.STRING_NE),
 		}, program.WithConstants(types.String("Hi"), types.String("There"), types.String("HiThere"))),
 		values: []types.Value{types.I1(false)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "a concatenation keeps its value after another is made from it",
 		program: program.New([]instr.Instruction{
 
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_CONCAT),
@@ -1450,12 +1737,16 @@ var runTests = []struct {
 		}, program.WithConstants(types.String("Hi"), types.String("There"), types.String("HiThere")),
 			program.WithLocals(types.TypeString())),
 		values: []types.Value{types.I1(true)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name:    "string.concat of two empty strings",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_CONCAT)}, program.WithConstants(types.String(""), types.String(""))),
 		values:  []types.Value{types.String("")},
+		exits:   []string{"bridge"},
 	},
 	{
+		name: "a concatenation is unchanged by a longer one built from it",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_CONCAT),
 			instr.MustNew(instr.LOCAL_SET, 0),
@@ -1466,86 +1757,110 @@ var runTests = []struct {
 			types.String("abc"), types.String("def"), types.String("0123456789abcdef"), types.String("abcdef")),
 			program.WithLocals(types.TypeString())),
 		values: []types.Value{types.I1(true)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "string.eq of a concatenation made after another was dropped",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_CONCAT), instr.MustNew(instr.DROP),
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.STRING_CONCAT),
 			instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.STRING_EQ),
 		}, program.WithConstants(types.String("a"), types.String("b"), types.String("c"), types.String("ac"))),
 		values: []types.Value{types.I1(true)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "string.eq of null traps",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.REF_NULL), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.STRING_EQ),
 		}, program.WithConstants(types.String("Go"))),
-		err: interp.ErrTypeMismatch,
+		err:   interp.ErrTypeMismatch,
+		exits: []string{"deopt"},
 	},
 	{
+		name: "string.lt",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_LT)},
 			program.WithConstants(types.String("Go"), types.String("No"))),
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name: "string.gt",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_GT)},
 			program.WithConstants(types.String("No"), types.String("Go"))),
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name: "string.le",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_LE)},
 			program.WithConstants(types.String("Go"), types.String("Go"))),
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name: "string.ge",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_GE)},
 			program.WithConstants(types.String("Go"), types.String("Go"))),
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name:    "string.encode_utf32 returns the code points",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.STRING_ENCODE_UTF32)}, program.WithConstants(types.String("Hi"))),
 		values:  []types.Value{types.TypedArray[int32]{72, 105}},
+		exits:   []string{"bridge"},
 	},
 	{
+		name: "array.new takes its elements from the stack",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 30), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW, 0),
 		}, program.WithTypes(types.TypeI32Array())),
 		values: []types.Value{types.TypedArray[int32]{10, 20, 30}},
+		exits:  []string{"bridge"},
 	},
 	{
+		name:    "array.new_default of i32 is zeros",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0)}, program.WithTypes(types.TypeI32Array())),
 		values:  []types.Value{types.TypedArray[int32]{0, 0, 0}},
+		exits:   []string{"bridge"},
 	},
 	{
+		name: "array.new_default of any is zeros",
 		program: program.New(
 			[]instr.Instruction{instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0)},
 			program.WithTypes(types.NewArrayType(types.TypeAny())),
 		),
 		values: []types.Value{newArray(nil, types.NewArrayType(types.TypeAny()), types.BoxedNull, types.BoxedNull)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "array.len",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW, 0),
 			instr.MustNew(instr.ARRAY_LEN),
 		}, program.WithTypes(types.TypeI32Array())),
 		values: []types.Value{types.I32(2)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "array.get reads an element",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.I32_CONST, 200), instr.MustNew(instr.I32_CONST, 300), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW, 0),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_GET),
 		}, program.WithTypes(types.TypeI32Array())),
-		values: []types.Value{types.I32(200)},
+		values:   []types.Value{types.I32(200)},
+		threaded: true,
 	},
 	{
+		name: "array.set writes an element",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW, 0),
 			instr.MustNew(instr.DUP),
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 99), instr.MustNew(instr.ARRAY_SET),
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET),
 		}, program.WithTypes(types.TypeI32Array())),
-		values: []types.Value{types.I32(99)},
+		values:   []types.Value{types.I32(99)},
+		threaded: true,
 	},
 	{
+		name: "array.fill writes a range",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
 			instr.MustNew(instr.DUP),
@@ -1553,8 +1868,10 @@ var runTests = []struct {
 			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_GET),
 		}, program.WithTypes(types.TypeI32Array())),
 		values: []types.Value{types.I32(7)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "array.fill writes a range of floats",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
 			instr.MustNew(instr.DUP),
@@ -1562,8 +1879,10 @@ var runTests = []struct {
 			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_GET),
 		}, program.WithTypes(types.TypeF64Array())),
 		values: []types.Value{types.F64(1.5)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "an array stored in an array is read back",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
 			instr.MustNew(instr.DUP),
@@ -1575,29 +1894,37 @@ var runTests = []struct {
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET),
 		}, program.WithTypes(types.TypeI32Array())),
 		values: []types.Value{types.I32(9)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "array.append adds elements at the end",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW, 0),
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, 4), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_APPEND),
 		}, program.WithTypes(types.TypeI32Array())),
 		values: []types.Value{types.TypedArray[int32]{1, 2, 3, 4}},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "array.delete returns the removed element",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW, 0),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_DELETE),
 		}, program.WithTypes(types.TypeI32Array())),
-		values: []types.Value{types.I32(2)},
+		values:   []types.Value{types.I32(2)},
+		threaded: true,
 	},
 	{
+		name: "array.slice returns a range",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 30), instr.MustNew(instr.I32_CONST, 40), instr.MustNew(instr.I32_CONST, 4), instr.MustNew(instr.ARRAY_NEW, 0),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_SLICE),
 		}, program.WithTypes(types.TypeI32Array())),
 		values: []types.Value{types.TypedArray[int32]{20, 30}},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "an unwritten element of an any array under an i32 array local is null",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
@@ -1608,8 +1935,10 @@ var runTests = []struct {
 			program.WithLocals(types.TypeI32Array()),
 		),
 		values: []types.Value{types.Null},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "an f32 array under an i32 array local reads as its element",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0),
@@ -1619,8 +1948,10 @@ var runTests = []struct {
 			program.WithLocals(types.TypeI32Array()),
 		),
 		values: []types.Value{types.F32(1.5)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "struct.new takes its fields from the stack",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), instr.MustNew(instr.STRUCT_NEW, 0),
 		}, program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())))),
@@ -1628,38 +1959,49 @@ var runTests = []struct {
 			types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())),
 			types.BoxI32(7), types.BoxF64(2.5),
 		)},
+		exits: []string{"bridge"},
 	},
 	{
+		name: "struct.new_default is zeros",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0)},
 			program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())))),
 		values: []types.Value{types.NewStruct(nil, types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())))},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "an unwritten any field is null",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.STRUCT_GET),
 			instr.MustNew(instr.REF_IS_NULL),
 		}, program.WithTypes(types.NewStructType(types.NewStructField(types.TypeAny())))),
 		values: []types.Value{types.I1(true)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "ref.test refuses a null field",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.STRUCT_GET),
 			instr.MustNew(instr.REF_TEST, 1),
 		}, program.WithTypes(types.NewStructType(types.NewStructField(types.TypeAny())), types.TypeF64())),
 		values: []types.Value{types.I1(false)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "a second unwritten any field is null",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.STRUCT_GET),
 			instr.MustNew(instr.REF_IS_NULL),
 		}, program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.NewStructType(types.NewStructField(types.TypeI32())))))),
 		values: []types.Value{types.I1(true)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name:    "an unwritten struct local is null",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_IS_NULL)}, program.WithLocals(types.TypeAny())),
 		values:  []types.Value{types.I1(true)},
 	},
 	{
+		name: "a zero i32 in an any local is not null",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_IS_NULL),
@@ -1667,6 +2009,7 @@ var runTests = []struct {
 		values: []types.Value{types.I1(false)},
 	},
 	{
+		name: "a zero i64 in an any local is not null",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_IS_NULL),
@@ -1674,6 +2017,7 @@ var runTests = []struct {
 		values: []types.Value{types.I1(false)},
 	},
 	{
+		name: "a zero f64 in an any local is not null",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, 0), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_IS_NULL),
@@ -1681,6 +2025,7 @@ var runTests = []struct {
 		values: []types.Value{types.I1(false)},
 	},
 	{
+		name: "a NaN in an any local is not null",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(math.NaN())), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_IS_NULL),
@@ -1688,6 +2033,7 @@ var runTests = []struct {
 		values: []types.Value{types.I1(false)},
 	},
 	{
+		name: "an empty string is not null",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_IS_NULL),
@@ -1695,20 +2041,25 @@ var runTests = []struct {
 		values: []types.Value{types.I1(false)},
 	},
 	{
+		name: "a struct is not null",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_IS_NULL),
 		}, program.WithLocals(types.TypeAny()), program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32())))),
 		values: []types.Value{types.I1(false)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "struct.get reads the second field",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), instr.MustNew(instr.STRUCT_NEW, 0),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.STRUCT_GET),
 		}, program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())))),
 		values: []types.Value{types.F64(2.5)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "struct.set writes a field",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), instr.MustNew(instr.STRUCT_NEW, 0),
 			instr.MustNew(instr.DUP),
@@ -1716,8 +2067,10 @@ var runTests = []struct {
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.STRUCT_GET),
 		}, program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())))),
 		values: []types.Value{types.I32(99)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "struct.get reads a field of a struct in a local",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), instr.MustNew(instr.STRUCT_NEW, 0),
 			instr.MustNew(instr.LOCAL_SET, 0),
@@ -1727,8 +2080,10 @@ var runTests = []struct {
 			program.WithLocals(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64()))),
 		),
 		values: []types.Value{types.I32(7)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "struct.get reads the second field of a struct in a local",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), instr.MustNew(instr.STRUCT_NEW, 0),
 			instr.MustNew(instr.LOCAL_SET, 0),
@@ -1738,8 +2093,10 @@ var runTests = []struct {
 			program.WithLocals(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64()))),
 		),
 		values: []types.Value{types.F64(2.5)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "struct.get takes its index from a constant",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), instr.MustNew(instr.STRUCT_NEW, 0),
 			instr.MustNew(instr.LOCAL_SET, 0),
@@ -1749,9 +2106,11 @@ var runTests = []struct {
 			program.WithLocals(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64()))),
 			program.WithConstants(types.I32(1)),
 		),
-		values: []types.Value{types.F64(2.5)},
+		values:   []types.Value{types.F64(2.5)},
+		threaded: true,
 	},
 	{
+		name: "struct.get reads a string field",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.STRUCT_NEW, 0),
 			instr.MustNew(instr.LOCAL_SET, 0),
@@ -1762,28 +2121,36 @@ var runTests = []struct {
 			program.WithLocals(types.NewStructType(types.NewStructField(types.TypeString()))),
 		),
 		values: []types.Value{types.String("hi")},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "struct.get of an i32 traps",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.STRUCT_GET),
 		}, program.WithLocals(types.NewStructType(types.NewStructField(types.TypeI32())))),
-		err: interp.ErrTypeMismatch,
+		err:   interp.ErrTypeMismatch,
+		exits: []string{"bridge"},
 	},
 	{
+		name: "struct.get of an unwritten local traps",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.STRUCT_GET),
 		}, program.WithLocals(types.NewStructType(types.NewStructField(types.TypeI32())))),
-		err: interp.ErrTypeMismatch,
+		err:   interp.ErrTypeMismatch,
+		exits: []string{"bridge"},
 	},
 	{
+		name: "struct.get of null traps",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.REF_NULL), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.STRUCT_GET),
 		}, program.WithLocals(types.NewStructType(types.NewStructField(types.TypeI32())))),
-		err: interp.ErrTypeMismatch,
+		err:   interp.ErrTypeMismatch,
+		exits: []string{"bridge"},
 	},
 	{
+		name: "struct.get past the last field traps for a one-field struct",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 9), instr.MustNew(instr.STRUCT_NEW, 0),
 			instr.MustNew(instr.LOCAL_SET, 0),
@@ -1792,9 +2159,11 @@ var runTests = []struct {
 			program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()))),
 			program.WithLocals(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64()))),
 		),
-		err: interp.ErrSegmentationFault,
+		err:   interp.ErrSegmentationFault,
+		exits: []string{"bridge"},
 	},
 	{
+		name: "struct.get far past the last field traps",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.STRUCT_NEW, 0),
 			instr.MustNew(instr.LOCAL_SET, 0),
@@ -1803,9 +2172,11 @@ var runTests = []struct {
 			program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()))),
 			program.WithLocals(types.NewStructType(types.NewStructField(types.TypeI32()))),
 		),
-		err: interp.ErrSegmentationFault,
+		err:      interp.ErrSegmentationFault,
+		threaded: true,
 	},
 	{
+		name: "an array stored in a global is read back",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW, 0),
 			instr.MustNew(instr.GLOBAL_SET, 0),
@@ -1814,9 +2185,11 @@ var runTests = []struct {
 			program.WithTypes(types.TypeI32Array()),
 			program.WithGlobals(types.TypeI32Array()),
 		),
-		values: []types.Value{types.I32(20)},
+		values:   []types.Value{types.I32(20)},
+		threaded: true,
 	},
 	{
+		name: "a struct stored in a global is read back",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), instr.MustNew(instr.STRUCT_NEW, 0),
 			instr.MustNew(instr.GLOBAL_SET, 0),
@@ -1825,9 +2198,11 @@ var runTests = []struct {
 			program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64()))),
 			program.WithGlobals(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64()))),
 		),
-		values: []types.Value{types.I32(7)},
+		values:   []types.Value{types.I32(7)},
+		threaded: true,
 	},
 	{
+		name: "an any array stored in a global is read back",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
@@ -1837,9 +2212,11 @@ var runTests = []struct {
 			program.WithTypes(types.TypeI32Array()),
 			program.WithGlobals(types.TypeI32Array()),
 		),
-		values: []types.Value{types.I32(0)},
+		values:   []types.Value{types.I32(0)},
+		threaded: true,
 	},
 	{
+		name: "an f32 array stored in a global is read back",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.GLOBAL_SET, 0),
@@ -1848,9 +2225,11 @@ var runTests = []struct {
 			program.WithConstants(types.TypedArray[float32]{1.5}),
 			program.WithGlobals(types.TypeF32Array()),
 		),
-		values: []types.Value{types.F32(1.5)},
+		values:   []types.Value{types.F32(1.5)},
+		threaded: true,
 	},
 	{
+		name: "a closure reads an element of a captured array",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW, 0),
 			instr.MustNew(instr.CONST_GET, 0),
@@ -1864,8 +2243,10 @@ var runTests = []struct {
 				MustBuild()),
 		),
 		values: []types.Value{types.I32(20)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "a closure reads a field of a captured struct",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), instr.MustNew(instr.STRUCT_NEW, 0),
 			instr.MustNew(instr.CONST_GET, 0),
@@ -1879,8 +2260,10 @@ var runTests = []struct {
 				MustBuild()),
 		),
 		values: []types.Value{types.I32(7)},
+		exits:  []string{"bridge", "call"},
 	},
 	{
+		name: "a closure reads an unwritten element of a captured array",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
@@ -1895,8 +2278,10 @@ var runTests = []struct {
 				MustBuild()),
 		),
 		values: []types.Value{types.I32(0)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "a closure reads an element of a captured f32 array",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0),
@@ -1913,8 +2298,10 @@ var runTests = []struct {
 			),
 		),
 		values: []types.Value{types.F32(1.5)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "closure.new refuses an i32 for an array capture",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW, 0),
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET),
@@ -1928,9 +2315,11 @@ var runTests = []struct {
 				Append(instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET), instr.MustNew(instr.RETURN)).
 				MustBuild()),
 		),
-		err: interp.ErrTypeMismatch,
+		err:      interp.ErrTypeMismatch,
+		threaded: true,
 	},
 	{
+		name: "closure.new refuses an i32 for a struct capture",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW, 0),
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET),
@@ -1944,16 +2333,20 @@ var runTests = []struct {
 				Append(instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.STRUCT_GET), instr.MustNew(instr.RETURN)).
 				MustBuild()),
 		),
-		err: interp.ErrTypeMismatch,
+		err:      interp.ErrTypeMismatch,
+		threaded: true,
 	},
 	{
+		name: "map.get finds a key",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))),
 		values: []types.Value{types.I32(10)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.get finds a constant string key by an equal concatenation",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_CONCAT),
@@ -1961,8 +2354,10 @@ var runTests = []struct {
 		}, program.WithTypes(types.NewMapType(types.TypeString(), types.TypeI32())),
 			program.WithConstants(types.String("Hi"), types.String("There"), types.String("HiThere"))),
 		values: []types.Value{types.I32(10)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.get finds a concatenated key by an equal constant",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_CONCAT),
 			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
@@ -1970,8 +2365,10 @@ var runTests = []struct {
 		}, program.WithTypes(types.NewMapType(types.TypeString(), types.TypeI32())),
 			program.WithConstants(types.String("Hi"), types.String("There"), types.String("HiThere"))),
 		values: []types.Value{types.I32(10)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.delete removes a key by an equal concatenation",
 		// A key deleted through a ref of equal content is gone.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
@@ -1980,8 +2377,10 @@ var runTests = []struct {
 		}, program.WithTypes(types.NewMapType(types.TypeString(), types.TypeI32())),
 			program.WithConstants(types.String("Hi"), types.String("There"), types.String("HiThere"))),
 		values: []types.Value{types.I32(0)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.set through a concatenation updates the constant's entry",
 		// A key set through a ref of equal content replaces the value and keeps its place.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0),
@@ -1994,8 +2393,10 @@ var runTests = []struct {
 			program.WithConstants(types.String("Hi"), types.String("There"), types.String("HiThere"), types.String("other"), keysOf(types.NewMapType(types.TypeString(), types.TypeI32()))),
 			program.WithLocals(types.TypeI32(), types.TypeI32(), types.TypeI32())),
 		values: []types.Value{types.I32(30), types.I32(2), types.String("HiThere")},
+		exits:  []string{"bridge", "deopt", "call"},
 	},
 	{
+		name: "map.keys lists concatenated keys",
 		// A key deleted and set again goes last, whichever ref sets it.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0),
@@ -2008,8 +2409,10 @@ var runTests = []struct {
 			program.WithConstants(types.String("Hi"), types.String("There"), types.String("HiThere"), types.String("other"), keysOf(types.NewMapType(types.TypeString(), types.TypeI32()))),
 			program.WithLocals(types.NewArrayType(types.TypeString()))),
 		values: []types.Value{types.String("HiThere"), types.String("other")},
+		exits:  []string{"bridge", "call"},
 	},
 	{
+		name: "map.get of an i32 keyed map returns its value and length",
 		// An i8 key and an i32 key of the same value are one key of an any map.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.LOCAL_SET, 0),
@@ -2021,8 +2424,10 @@ var runTests = []struct {
 		}, program.WithTypes(types.NewMapType(types.TypeAny(), types.TypeI32()), types.TypeI8Array()),
 			program.WithLocals(types.NewMapType(types.TypeAny(), types.TypeI32()), types.TypeI8Array())),
 		values: []types.Value{types.I32(20), types.I32(1)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.get treats negative zero as zero",
 		// -0 and +0 are one key of an any map.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, 1<<63), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.LOCAL_SET, 0),
@@ -2032,8 +2437,10 @@ var runTests = []struct {
 		}, program.WithTypes(types.NewMapType(types.TypeAny(), types.TypeI32())),
 			program.WithLocals(types.NewMapType(types.TypeAny(), types.TypeI32()))),
 		values: []types.Value{types.I32(20), types.I32(1)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.get of a wide i64 key",
 		// A wide i64 key of an any map is found through another cell of equal value.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, 1<<60), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.LOCAL_SET, 0),
@@ -2042,8 +2449,10 @@ var runTests = []struct {
 		}, program.WithTypes(types.NewMapType(types.TypeAny(), types.TypeI32())),
 			program.WithLocals(types.NewMapType(types.TypeAny(), types.TypeI32()))),
 		values: []types.Value{types.I32(0), types.I32(10)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.get of a null key",
 		// A null key of an any map is a key.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.REF_NULL), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.LOCAL_SET, 0),
@@ -2051,8 +2460,10 @@ var runTests = []struct {
 		}, program.WithTypes(types.NewMapType(types.TypeAny(), types.TypeI32())),
 			program.WithLocals(types.NewMapType(types.TypeAny(), types.TypeI32()))),
 		values: []types.Value{types.I32(10)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.get of a struct key is by identity",
 		// A struct key of an any map is its identity: another struct of equal fields is another key.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.STRUCT_NEW_DEFAULT, 1), instr.MustNew(instr.LOCAL_SET, 1),
@@ -2062,8 +2473,10 @@ var runTests = []struct {
 		}, program.WithTypes(types.NewMapType(types.TypeAny(), types.TypeI32()), types.NewStructType(types.NewStructField(types.TypeI32()))),
 			program.WithLocals(types.NewMapType(types.TypeAny(), types.TypeI32()), types.NewStructType(types.NewStructField(types.TypeI32())))),
 		values: []types.Value{types.I32(0), types.I32(10)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.get finds a key by a second equal concatenation",
 		// A string key of an any map is found through a ref of equal content.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.LOCAL_SET, 0),
@@ -2072,24 +2485,30 @@ var runTests = []struct {
 			program.WithConstants(types.String("Hi"), types.String("There"), types.String("HiThere")),
 			program.WithLocals(types.NewMapType(types.TypeAny(), types.TypeI32()))),
 		values: []types.Value{types.I32(10)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.get with an i32 key of a string map traps",
 		// A scalar is no key of a string map.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeString(), types.TypeI32())), program.WithConstants(types.String("one"))),
-		err: interp.ErrTypeMismatch,
+		err:   interp.ErrTypeMismatch,
+		exits: []string{"bridge"},
 	},
 	{
+		name: "map.delete with an array key of a string map traps",
 		// An array is no key of a string map.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW, 1), instr.MustNew(instr.MAP_DELETE),
 		}, program.WithTypes(types.NewMapType(types.TypeString(), types.TypeI32()), types.NewArrayType(types.TypeI32())), program.WithConstants(types.String("one"))),
-		err: interp.ErrTypeMismatch,
+		err:   interp.ErrTypeMismatch,
+		exits: []string{"bridge"},
 	},
 	{
+		name: "map.get finds a key by an equal concatenation",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_CONCAT),
@@ -2097,30 +2516,38 @@ var runTests = []struct {
 		}, program.WithTypes(types.NewMapType(types.TypeAny(), types.TypeI32())),
 			program.WithConstants(types.String("Hi"), types.String("There"), types.String("HiThere"))),
 		values: []types.Value{types.I32(10)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.get of a computed i1 key",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_EQZ),
 			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_EQZ), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeAny(), types.TypeI32()))),
 		values: []types.Value{types.I32(10)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.new_default is empty",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 4), instr.MustNew(instr.MAP_NEW_DEFAULT, 0),
 			instr.MustNew(instr.MAP_LEN),
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))),
 		values: []types.Value{types.I32(0)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.len counts the entries",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.MAP_LEN),
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))),
 		values: []types.Value{types.I32(2)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "negative zero and zero are one f64 key",
 		// -0 and +0 are one f64 key.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(math.Copysign(0, -1))), instr.MustNew(instr.I32_CONST, 10),
@@ -2128,8 +2555,10 @@ var runTests = []struct {
 			instr.MustNew(instr.MAP_LEN),
 		}, program.WithTypes(types.NewMapType(types.TypeF64(), types.TypeI32()))),
 		values: []types.Value{types.I32(1)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.get by negative zero finds the last write to zero",
 		// -0 and +0 are one f64 key.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(math.Copysign(0, -1))), instr.MustNew(instr.I32_CONST, 10),
@@ -2137,8 +2566,10 @@ var runTests = []struct {
 			instr.MustNew(instr.F64_CONST, math.Float64bits(math.Copysign(0, -1))), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeF64(), types.TypeI32()))),
 		values: []types.Value{types.I32(20)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "two f64 NaNs are two keys",
 		// NaN never matches, so both entries stay.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(math.NaN())), instr.MustNew(instr.I32_CONST, 10),
@@ -2146,8 +2577,10 @@ var runTests = []struct {
 			instr.MustNew(instr.MAP_LEN),
 		}, program.WithTypes(types.NewMapType(types.TypeF64(), types.TypeI32()))),
 		values: []types.Value{types.I32(2)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.get never finds an f64 NaN key",
 		// NaN never matches, so get misses.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(math.NaN())), instr.MustNew(instr.I32_CONST, 10),
@@ -2155,16 +2588,20 @@ var runTests = []struct {
 			instr.MustNew(instr.F64_CONST, math.Float64bits(math.NaN())), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeF64(), types.TypeI32()))),
 		values: []types.Value{types.I32(0)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.get by zero finds a negative zero key",
 		// A key set as -0 is found by +0.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(math.Copysign(0, -1))), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.F64_CONST, 0), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeF64(), types.TypeI32()))),
 		values: []types.Value{types.I32(10)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "negative zero and zero are one f32 key",
 		// -0 and +0 are one f32 key.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(float32(math.Copysign(0, -1))))), instr.MustNew(instr.I32_CONST, 10),
@@ -2172,16 +2609,20 @@ var runTests = []struct {
 			instr.MustNew(instr.MAP_LEN),
 		}, program.WithTypes(types.NewMapType(types.TypeF32(), types.TypeI32()))),
 		values: []types.Value{types.I32(1)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.get by zero finds a negative zero f32 key",
 		// A key set as -0 is found by +0.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(float32(math.Copysign(0, -1))))), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.F32_CONST, 0), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeF32(), types.TypeI32()))),
 		values: []types.Value{types.I32(10)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "two f32 NaNs are two keys",
 		// NaN never matches, so both f32 entries stay.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(float32(math.NaN())))), instr.MustNew(instr.I32_CONST, 10),
@@ -2189,23 +2630,29 @@ var runTests = []struct {
 			instr.MustNew(instr.MAP_LEN),
 		}, program.WithTypes(types.NewMapType(types.TypeF32(), types.TypeI32()))),
 		values: []types.Value{types.I32(2)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.get never finds an f32 NaN key",
 		// NaN never matches, so an f32 get misses.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(float32(math.NaN())))), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(float32(math.NaN())))), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeF32(), types.TypeI32()))),
 		values: []types.Value{types.I32(0)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.get of a missing key is zero",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))),
 		values: []types.Value{types.I32(0)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.get reads a small value",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1),
 			instr.MustNew(instr.I32_CONST, 42),
@@ -2215,15 +2662,19 @@ var runTests = []struct {
 			instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeAny()))),
 		values: []types.Value{types.I32(42)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.lookup reports the key found",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_LOOKUP),
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))),
 		values: []types.Value{types.I1(true), types.I32(10)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.set adds a key",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.DUP),
@@ -2231,8 +2682,10 @@ var runTests = []struct {
 			instr.MustNew(instr.MAP_LEN),
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))),
 		values: []types.Value{types.I32(2)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.delete removes a key",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.DUP),
@@ -2240,8 +2693,10 @@ var runTests = []struct {
 			instr.MustNew(instr.MAP_LEN),
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))),
 		values: []types.Value{types.I32(1)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.clear empties the map",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.DUP),
@@ -2249,16 +2704,20 @@ var runTests = []struct {
 			instr.MustNew(instr.MAP_LEN),
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))),
 		values: []types.Value{types.I32(0)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "map.keys of a literal map has its length",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.ARRAY_LEN),
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()), types.NewArrayType(types.TypeI32())), program.WithTags(keysTag),
 			program.WithConstants(keysOf(types.NewMapType(types.TypeI32(), types.TypeI32())))),
 		values: []types.Value{types.I32(2)},
+		exits:  []string{"bridge", "call"},
 	},
 	{
+		name: "map.keys keeps insertion order",
 		// Keys come back in insertion order: an update keeps its place, a deleted
 		// key set again goes last.
 		program: program.New([]instr.Instruction{
@@ -2274,8 +2733,10 @@ var runTests = []struct {
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()), types.NewArrayType(types.TypeI32())), program.WithLocals(types.NewArrayType(types.TypeI32())), program.WithTags(keysTag),
 			program.WithConstants(keysOf(types.NewMapType(types.TypeI32(), types.TypeI32())))),
 		values: []types.Value{types.I32(3), types.I32(2), types.I32(1)},
+		exits:  []string{"bridge", "call"},
 	},
 	{
+		name: "map.keys holds a concatenated key past the map",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_CONCAT),
 			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
@@ -2287,60 +2748,78 @@ var runTests = []struct {
 			program.WithConstants(types.String("Hi"), types.String("There"), keysOf(types.NewMapType(types.TypeString(), types.TypeI32()))),
 			program.WithLocals(types.NewMapType(types.TypeString(), types.TypeI32()))),
 		values: []types.Value{types.String("HiThere")},
+		exits:  []string{"bridge", "deopt", "call"},
 	},
 	{
+		name: "a map walker yields the first key",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.MAP_ITER, 0), instr.MustNew(instr.RESUME, 1, 0, 1, 1), instr.MustNew(instr.UNREACHABLE), instr.MustNew(instr.DROP),
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32())), program.WithTags(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}})),
 		values: []types.Value{types.I32(1)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "throw ends the run with the thrown value",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 99),
 			instr.MustNew(instr.THROW),
 			instr.MustNew(instr.I32_CONST, 0),
 			instr.MustNew(instr.NOP),
 		}, program.WithHandlers(instr.Handler{Start: 0, End: 6, Catch: 11, Depth: 0})),
-		values: []types.Value{types.I32(99)},
+		values:   []types.Value{types.I32(99)},
+		threaded: true,
 	},
 	{
+		name:    "error.new makes an error that carries its value",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.ERROR_NEW)}),
 		values:  []types.Value{types.NewError(types.ErrorCode(7), "5", types.BoxI32(5))},
+		exits:   []string{"bridge"},
 	},
 	{
+		name: "error.get returns the value",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.ERROR_NEW), instr.MustNew(instr.ERROR_GET),
 		}),
-		values: []types.Value{types.I32(5)},
+		values:   []types.Value{types.I32(5)},
+		threaded: true,
 	},
 	{
+		name: "error.code returns the code",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.ERROR_NEW), instr.MustNew(instr.ERROR_CODE),
 		}),
 		values: []types.Value{types.I32(7)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "a string walker yields the first code point",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.STRING_ITER, 0), instr.MustNew(instr.RESUME, 1, 0, 1, 1), instr.MustNew(instr.UNREACHABLE), instr.MustNew(instr.DROP),
 		}, program.WithConstants(types.String("Hi")), program.WithTags(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}})),
 		values: []types.Value{types.I32(72)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "an array walker yields the first element",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.ARRAY_ITER, 0), instr.MustNew(instr.RESUME, 1, 0, 1, 1), instr.MustNew(instr.UNREACHABLE), instr.MustNew(instr.DROP),
 		}, program.WithConstants(types.TypedArray[int32]{3, 5}), program.WithTags(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}})),
 		values: []types.Value{types.I32(3)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "a coroutine yields to its resumer",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RESUME, 1, 0, 1, 1), instr.MustNew(instr.UNREACHABLE), instr.MustNew(instr.DROP),
 		}, program.WithConstants(types.NewFunctionBuilder(&types.FunctionType{}).Append(
 			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.RETURN)).MustBuild()),
 			program.WithTags(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}})),
 		values: []types.Value{types.I32(5)},
+		exits:  []string{"bridge", "suspend"},
 	},
 	{
+		name: "resume_throw raises in a suspended coroutine",
 		program: func() *program.Program {
 			fb := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
 			from, to, catch := fb.Label(), fb.Label(), fb.Label()
@@ -2362,8 +2841,10 @@ var runTests = []struct {
 				program.WithTags(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}))
 		}(),
 		values: []types.Value{types.I32(1009)},
+		exits:  []string{"bridge", "suspend", "resume"},
 	},
 	{
+		name: "array.get of a constant array",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0),
 			instr.MustNew(instr.I32_CONST, 1),
@@ -2372,6 +2853,7 @@ var runTests = []struct {
 		values: []types.Value{types.I32(5)},
 	},
 	{
+		name: "struct.get of a constant struct",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0),
 			instr.MustNew(instr.I32_CONST, 0),
@@ -2380,6 +2862,7 @@ var runTests = []struct {
 		values: []types.Value{types.I32(7)},
 	},
 	{
+		name: "call runs a host function",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, 4),
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
@@ -2391,36 +2874,46 @@ var runTests = []struct {
 			},
 		))),
 		values: []types.Value{types.I32(7)},
+		exits:  []string{"call"},
 	},
 	{
+		name: "array.get past the end traps",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
 			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.ARRAY_GET),
 		}, program.WithTypes(types.TypeI32Array())),
-		err: interp.ErrIndexOutOfRange,
+		err:   interp.ErrIndexOutOfRange,
+		exits: []string{"bridge", "deopt"},
 	},
 	{
+		name: "array.set past the end traps",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
 			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_CONST, 9), instr.MustNew(instr.ARRAY_SET),
 		}, program.WithTypes(types.TypeI32Array())),
-		err: interp.ErrIndexOutOfRange,
+		err:   interp.ErrIndexOutOfRange,
+		exits: []string{"bridge", "deopt"},
 	},
 	{
+		name: "array.fill past the end traps",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.ARRAY_FILL),
 		}, program.WithTypes(types.TypeI32Array())),
-		err: interp.ErrIndexOutOfRange,
+		err:   interp.ErrIndexOutOfRange,
+		exits: []string{"bridge"},
 	},
 	{
+		name: "array.delete past the end traps",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
 			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.ARRAY_DELETE),
 		}, program.WithTypes(types.TypeI32Array())),
-		err: interp.ErrIndexOutOfRange,
+		err:   interp.ErrIndexOutOfRange,
+		exits: []string{"bridge"},
 	},
 	{
+		name: "array.copy past the end traps",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
 			instr.MustNew(instr.I32_CONST, 0),
@@ -2428,9 +2921,11 @@ var runTests = []struct {
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 5),
 			instr.MustNew(instr.ARRAY_COPY),
 		}, program.WithTypes(types.TypeI32Array())),
-		err: interp.ErrIndexOutOfRange,
+		err:   interp.ErrIndexOutOfRange,
+		exits: []string{"bridge"},
 	},
 	{
+		name: "array.copy with a negative count traps",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
 			instr.MustNew(instr.I32_CONST, 2),
@@ -2438,9 +2933,11 @@ var runTests = []struct {
 			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, uint64(^uint32(0))),
 			instr.MustNew(instr.ARRAY_COPY),
 		}, program.WithTypes(types.TypeI32Array())),
-		err: interp.ErrIndexOutOfRange,
+		err:   interp.ErrIndexOutOfRange,
+		exits: []string{"bridge"},
 	},
 	{
+		name: "array.set of a constant array is seen by the next read",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 42), instr.MustNew(instr.ARRAY_SET),
@@ -2449,6 +2946,7 @@ var runTests = []struct {
 		values: []types.Value{types.I32(42)},
 	},
 	{
+		name: "array.set of an array in a local is seen by the next read",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
@@ -2460,8 +2958,10 @@ var runTests = []struct {
 			program.WithLocals(types.TypeI32Array()),
 		),
 		values: []types.Value{types.I32(42)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "array.set of an array in a global is seen by the next read",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
@@ -2472,9 +2972,11 @@ var runTests = []struct {
 			program.WithTypes(types.TypeI32Array()),
 			program.WithGlobals(types.TypeI32Array()),
 		),
-		values: []types.Value{types.I32(42)},
+		values:   []types.Value{types.I32(42)},
+		threaded: true,
 	},
 	{
+		name: "a closure sees a captured array's write",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
@@ -2490,8 +2992,10 @@ var runTests = []struct {
 				MustBuild()),
 		),
 		values: []types.Value{types.I32(42)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "an i1 array element keeps its type",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
@@ -2503,8 +3007,10 @@ var runTests = []struct {
 			program.WithLocals(types.TypeI1Array()),
 		),
 		values: []types.Value{types.I1(true)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "an i8 array element is read back",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
@@ -2516,8 +3022,10 @@ var runTests = []struct {
 			program.WithLocals(types.TypeI8Array()),
 		),
 		values: []types.Value{types.I8(7)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "an i32 array element is read back",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
@@ -2529,8 +3037,10 @@ var runTests = []struct {
 			program.WithLocals(types.TypeI32Array()),
 		),
 		values: []types.Value{types.I32(42)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "an i64 array element is read back",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
@@ -2542,8 +3052,10 @@ var runTests = []struct {
 			program.WithLocals(types.TypeI64Array()),
 		),
 		values: []types.Value{types.I64(42)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "an f32 array element is read back",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
@@ -2555,8 +3067,10 @@ var runTests = []struct {
 			program.WithLocals(types.TypeF32Array()),
 		),
 		values: []types.Value{types.F32(1.5)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "an f64 array element is read back",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
@@ -2568,8 +3082,10 @@ var runTests = []struct {
 			program.WithLocals(types.TypeF64Array()),
 		),
 		values: []types.Value{types.F64(2.5)},
+		exits:  []string{"bridge"},
 	},
 	{
+		name: "an any array under an i32 array local stores and reads an element",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
@@ -2581,8 +3097,10 @@ var runTests = []struct {
 			program.WithLocals(types.TypeI32Array()),
 		),
 		values: []types.Value{types.I32(42)},
+		exits:  []string{"bridge", "deopt"},
 	},
 	{
+		name: "an f32 array under an i32 array local takes an i32 write",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0),
@@ -2593,8 +3111,10 @@ var runTests = []struct {
 			program.WithLocals(types.TypeI32Array()),
 		),
 		values: []types.Value{types.F32(0)},
+		exits:  []string{"bridge", "deopt"},
 	},
 	{
+		name: "array.set past the end of an array in a local traps",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
@@ -2604,17 +3124,21 @@ var runTests = []struct {
 			program.WithTypes(types.TypeI32Array()),
 			program.WithLocals(types.TypeI32Array()),
 		),
-		err: interp.ErrIndexOutOfRange,
+		err:   interp.ErrIndexOutOfRange,
+		exits: []string{"bridge", "deopt"},
 	},
 	{
+		name: "array.set of a local that holds an i32 traps",
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 9), instr.MustNew(instr.ARRAY_SET),
 		}, program.WithLocals(types.TypeI32Array())),
-		err: interp.ErrTypeMismatch,
+		err:   interp.ErrTypeMismatch,
+		exits: []string{"bridge"},
 	},
 	{
+		name: "i32.xor of two cast operands",
 		// A bitwise operation keeps the kind its operands share and is an i32 for any other pair:
 		// two any locals cast to their own types, the result stored to an any local and tested.
 		program: program.New([]instr.Instruction{
@@ -2629,6 +3153,7 @@ var runTests = []struct {
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name: "i32.and of two cast operands",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.LOCAL_SET, 1),
@@ -2641,6 +3166,7 @@ var runTests = []struct {
 		values: []types.Value{types.I1(true)},
 	},
 	{
+		name: "i32.or of one value cast twice",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.LOCAL_SET, 1),
@@ -2886,30 +3412,6 @@ func zeroFunction() *types.Function {
 		Locals(zeroTypes...).
 		Append(append(slices.Clone(zeroReads), instr.MustNew(instr.RETURN))...).
 		MustBuild()
-}
-
-// runTestName renders a runTests case's program to a single-line name, so the
-// program itself documents the case instead of a hand-written label that can
-// drift out of sync with it. It reads the program's canonical String() dump,
-// keeps only the ".code" section (ignoring any ".locals", ".constants", etc.
-// that follow), strips each line's "%04d:\t" offset prefix, and joins the
-// remaining instruction text with "; ".
-func runTestName(prog *program.Program) string {
-	lines := strings.Split(prog.String(), "\n")
-	var parts []string
-	for _, line := range lines[1:] {
-		if strings.HasPrefix(line, ".") {
-			break
-		}
-		if line == "" {
-			continue
-		}
-		if _, rest, ok := strings.Cut(line, ":\t"); ok {
-			line = rest
-		}
-		parts = append(parts, line)
-	}
-	return strings.Join(parts, "; ")
 }
 
 func i32operand(v int32) uint64 {
@@ -4177,9 +4679,9 @@ func TestWithScheduler(t *testing.T) {
 		prog := topLevel(t, loop, program.WithLocals(i32, i32))
 		threaded := run(t, prog, &askScheduler{reply: 7}, interp.WithThreshold(-1))
 		require.NoError(t, threaded.Run(context.Background()))
-		want, err := threaded.Pop()
+		threadedValue, err := threaded.Pop()
 		require.NoError(t, err)
-		require.Equal(t, types.I32(1400), want)
+		require.Equal(t, types.I32(1400), threadedValue)
 
 		profiler := prof.New()
 		vm := run(t, prog, &askScheduler{reply: 7}, interp.WithThreshold(1), interp.WithProfiler(profiler))
@@ -4187,7 +4689,7 @@ func TestWithScheduler(t *testing.T) {
 			require.NoError(t, vm.Run(context.Background()))
 			got, perr := vm.Pop()
 			require.NoError(t, perr)
-			require.Equal(t, want, got)
+			require.Equal(t, threadedValue, got)
 			vm.Reset()
 			vm.Flush()
 			return nativeEntries(profiler) > 0
@@ -10846,6 +11348,125 @@ func TestWithThreshold(t *testing.T) {
 		compareNative(t, prog)
 	})
 
+	t.Run("checks what a read at a refuted offset gives against the declared kind", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		i32, i64s, f32, f64, anyT := types.TypeI32(), types.TypeI64(), types.TypeF32(), types.TypeF64(), types.TypeAny()
+		half, wide := uint64(math.Float32bits(1.5)), int64(1)<<60
+		box := types.NewArrayType(anyT)
+		// hide stores what emit leaves into local 0 through an []any, so no
+		// declaration says what it is.
+		hide := func(b *program.Builder, emit func()) {
+			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, uint64(b.Type(box))).Emit(instr.DUP).Emit(instr.I32_CONST, 0)
+			emit()
+			b.Emit(instr.ARRAY_SET).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.LOCAL_SET, 0)
+		}
+		pairs := func(b *program.Builder, typ *types.MapType, value instr.Opcode, word uint64) {
+			b.Emit(instr.I32_CONST, 1).Emit(value, word).Emit(instr.I32_CONST, 1).Emit(instr.MAP_NEW, uint64(b.Type(typ)))
+		}
+		tests := []struct {
+			name string
+			// emit reads through a local whose declared type is not, or says
+			// less than, the type of what it holds.
+			emit func(b *program.Builder)
+			// host, when set, is the value global 0 holds.
+			host any
+			want []types.Value
+			// native is whether every read gives its declared kind, so that
+			// runs keep entering native code.
+			native bool
+		}{
+			{name: "array.get", emit: func(b *program.Builder) {
+				b.Locals(types.TypeI32Array())
+				b.ConstGet(types.TypedArray[float32]{1.5}).Emit(instr.LOCAL_SET, 0)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
+			}, want: []types.Value{types.F32(1.5)}},
+			{name: "array.get of an array that passed through any", emit: func(b *program.Builder) {
+				b.Locals(anyT, types.TypeI32Array())
+				b.ConstGet(types.TypedArray[float32]{1.5}).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_SET, 1)
+				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
+			}, want: []types.Value{types.F32(1.5)}},
+			{name: "array.delete removes one element once", emit: func(b *program.Builder) {
+				b.Locals(types.TypeI32Array())
+				hide(b, func() { b.ConstGet(types.TypedArray[float32]{1.5, 2.5}) })
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_DELETE)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN)
+			}, want: []types.Value{types.I32(1), types.F32(1.5)}},
+			{name: "map.get", emit: func(b *program.Builder) {
+				b.Locals(types.NewMapType(i32, i32))
+				pairs(b, types.NewMapType(i32, f32), instr.F32_CONST, half)
+				b.Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.MAP_GET)
+			}, want: []types.Value{types.F32(1.5)}},
+			{name: "map.get of a declared i64", emit: func(b *program.Builder) {
+				b.Locals(types.NewMapType(i32, i64s))
+				hide(b, func() { pairs(b, types.NewMapType(i32, f64), instr.F64_CONST, math.Float64bits(1.5)) })
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.MAP_GET)
+			}, want: []types.Value{types.F64(1.5)}},
+			{name: "map.lookup", emit: func(b *program.Builder) {
+				b.Locals(types.NewMapType(i32, i32))
+				pairs(b, types.NewMapType(i32, f32), instr.F32_CONST, half)
+				b.Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.MAP_LOOKUP).Emit(instr.DROP)
+			}, want: []types.Value{types.F32(1.5)}},
+			{name: "struct.get", emit: func(b *program.Builder) {
+				// The nop keeps threaded code from fusing the read, whose
+				// fused form traps on a struct of another type.
+				b.Locals(types.NewStructType(types.NewStructField(i32)))
+				b.Emit(instr.F32_CONST, half).Emit(instr.STRUCT_NEW, uint64(b.Type(types.NewStructType(types.NewStructField(f32)))))
+				b.Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.NOP).Emit(instr.STRUCT_GET)
+			}, want: []types.Value{types.F32(1.5)}},
+			{name: "a wide i64 under another element type", emit: func(b *program.Builder) {
+				b.Locals(types.TypeF32Array())
+				b.ConstGet(types.TypedArray[int64]{wide}).Emit(instr.LOCAL_SET, 0)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
+			}, want: []types.Value{types.I64(wide)}},
+			{name: "a wide i64 field of a struct extending the declared one", emit: func(b *program.Builder) {
+				b.Locals(types.NewStructType(types.NewStructField(i64s)))
+				b.Emit(instr.I64_CONST, uint64(wide)).Emit(instr.I32_CONST, 7).Emit(instr.STRUCT_NEW, uint64(b.Type(types.NewStructType(types.NewStructField(i64s), types.NewStructField(i32)))))
+				b.Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET)
+			}, want: []types.Value{types.I64(wide)}, native: true},
+			{name: "a host array", emit: func(b *program.Builder) {
+				b.Locals(types.TypeI32Array()).Globals(anyT)
+				b.Emit(instr.GLOBAL_GET, 0).Emit(instr.LOCAL_SET, 0)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_GET)
+			}, host: &[]int32{3, 5}, want: []types.Value{types.I32(5)}, native: true},
+		}
+		for _, tt := range tests {
+			b := program.NewBuilder()
+			tt.emit(b)
+			prog := b.MustBuild()
+			require.NoError(t, program.Verify(prog), tt.name)
+			profiler := prof.New()
+			vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+			defer vm.Close()
+			live := liveOf(vm)
+			var entries []float64
+
+			// The first compiles guard the declared type; a refuted guard
+			// recompiles, and the runs after take that code.
+			for range 12 {
+				if tt.host != nil {
+					view, err := interp.NewRegistry().Marshal(vm, tt.host)
+					require.NoError(t, err, tt.name)
+					addr, err := vm.Alloc(view)
+					require.NoError(t, err, tt.name)
+					require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)), tt.name)
+				}
+				require.NoError(t, vm.Run(context.Background()), tt.name)
+				for _, want := range tt.want {
+					got, err := vm.Pop()
+					require.NoError(t, err, tt.name)
+					require.Equal(t, want, got, tt.name)
+				}
+				vm.Reset()
+				vm.Flush()
+				require.Equal(t, live, liveOf(vm), tt.name)
+				entries = append(entries, nativeEntries(profiler))
+			}
+			if tt.native {
+				require.Greater(t, entries[11], entries[10], tt.name)
+			}
+		}
+	})
+
 	t.Run("reads and writes a ref array element", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
@@ -17345,8 +17966,7 @@ func TestInterpreter_Run(t *testing.T) {
 					t.Skip("heap too small to bind the call")
 				}
 				if err := call(); err != nil {
-					t.Logf("limit %d: %v", limit, err)
-					require.ErrorIs(t, err, interp.ErrHeapExhausted)
+					require.ErrorIs(t, err, interp.ErrHeapExhausted, "limit %d", limit)
 				}
 				_, counts := heapOf(vm)
 				require.Equal(t, 1, counts[0], "the constant a")
@@ -17377,8 +17997,7 @@ func TestInterpreter_Run(t *testing.T) {
 					t.Skip("heap too small to bind the call")
 				}
 				if err := call(); err != nil {
-					t.Logf("limit %d: %v", limit, err)
-					require.ErrorIs(t, err, interp.ErrHeapExhausted)
+					require.ErrorIs(t, err, interp.ErrHeapExhausted, "limit %d", limit)
 				}
 				_, counts := heapOf(vm)
 				require.Equal(t, 1, counts[0], "the constant a")
@@ -17411,8 +18030,7 @@ func TestInterpreter_Run(t *testing.T) {
 					t.Skip("heap too small to bind the call")
 				}
 				if err := call(); err != nil {
-					t.Logf("limit %d: %v", limit, err)
-					require.ErrorIs(t, err, interp.ErrHeapExhausted)
+					require.ErrorIs(t, err, interp.ErrHeapExhausted, "limit %d", limit)
 				}
 				count, err := vm.RefCount(addr)
 				require.NoError(t, err)
@@ -17727,9 +18345,8 @@ func TestInterpreter_Run(t *testing.T) {
 		covered := make(map[instr.Opcode]struct{})
 		names := make(map[string]int)
 		for _, tt := range runTests {
-			name := runTestName(tt.program)
-			require.NotEmpty(t, name)
-			names[name]++
+			require.NotEmpty(t, tt.name)
+			names[tt.name]++
 			codes := [][]byte{tt.program.Code}
 			for _, constant := range tt.program.Constants {
 				if fn, ok := constant.(*types.Function); ok {
@@ -17759,18 +18376,8 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 		require.Empty(t, missing)
 
-		// A derived name collides when two cases render the same program, which
-		// is not itself wrong but is worth surfacing: one of the two is likely
-		// redundant.
-		var collisions int
 		for name, count := range names {
-			if count > 1 {
-				collisions += count - 1
-				t.Logf("derived name used by %d cases: %q", count, name)
-			}
-		}
-		if collisions > 0 {
-			t.Logf("%d runTests case(s) collide on their derived name", collisions)
+			require.Equal(t, 1, count, name)
 		}
 	})
 
@@ -18051,33 +18658,86 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("runs every program standalone and fused", func(t *testing.T) {
+	t.Run("runs every program exact and fused", func(t *testing.T) {
 		for _, mode := range []struct {
 			name string
 			opts []interp.Option
 		}{
-			{name: "standalone", opts: []interp.Option{interp.WithTick(1)}},
-			{name: "fused", opts: []interp.Option{}},
+			{name: "exact", opts: []interp.Option{interp.WithTick(1)}},
+			{name: "fused", opts: []interp.Option{interp.WithThreshold(-1)}},
 		} {
 			for _, tt := range runTests {
-				name := runTestName(tt.program) + "/" + mode.name
-				i := interp.MustNew(tt.program, mode.opts...)
+				name := tt.name + "/" + mode.name
+				vm := interp.MustNew(tt.program, mode.opts...)
+				live := liveOf(vm)
 
-				err := i.Run(context.Background())
-				if tt.err != nil {
-					require.ErrorIs(t, err, tt.err, name)
-					require.NoError(t, i.Close(), name)
+				err := vm.Run(context.Background())
+
+				require.ErrorIs(t, err, tt.err, name)
+				if tt.err == nil {
+					for _, want := range tt.values {
+						got, err := vm.Pop()
+						require.NoError(t, err, name)
+						requireEqualValue(t, want, got, name)
+					}
+					require.Equal(t, len(tt.program.Locals), vm.Len(), name)
+				}
+				vm.Reset()
+				require.Equal(t, live, liveOf(vm), name)
+				require.NoError(t, vm.Close(), name)
+			}
+		}
+	})
+
+	t.Run("runs every program natively as fused does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		for _, tt := range runTests {
+			fused := interp.MustNew(tt.program, interp.WithThreshold(-1))
+			want := fused.Run(context.Background())
+			require.NoError(t, fused.Close(), tt.name)
+
+			profiler := prof.New()
+			vm := interp.MustNew(tt.program, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+			live := liveOf(vm)
+			var exits []string
+			entered := false
+			// The first run compiles; a later one takes what a refuted guess
+			// compiles again.
+			for range 5 {
+				entries, before := nativeEntries(profiler), exitsOf(profiler)
+
+				err := vm.Run(context.Background())
+
+				require.ErrorIs(t, err, tt.err, tt.name)
+				if want != nil {
+					require.EqualError(t, err, want.Error(), tt.name)
+				}
+				if tt.err == nil {
+					for _, value := range tt.values {
+						got, err := vm.Pop()
+						require.NoError(t, err, tt.name)
+						requireEqualValue(t, value, got, tt.name)
+					}
+				}
+				vm.Reset()
+				vm.Flush()
+				require.Equal(t, live, liveOf(vm), tt.name)
+				if nativeEntries(profiler) == entries {
 					continue
 				}
-				require.NoError(t, err, name)
-				for _, want := range tt.values {
-					got, err := i.Pop()
-					require.NoError(t, err, name)
-					requireEqualValue(t, want, got, name)
+				entered, exits = true, nil
+				after := exitsOf(profiler)
+				for _, kind := range exitKinds {
+					// Freeing a value and refilling the budget say nothing of
+					// the program.
+					if kind != "release" && kind != "safepoint" && after[kind] > before[kind] {
+						exits = append(exits, kind)
+					}
 				}
-				require.Equal(t, len(tt.program.Locals), i.Len(), name)
-				require.NoError(t, i.Close(), name)
 			}
+			require.Equal(t, !tt.threaded, entered, tt.name)
+			require.ElementsMatch(t, tt.exits, exits, tt.name)
+			require.NoError(t, vm.Close(), tt.name)
 		}
 	})
 
@@ -20229,11 +20889,11 @@ func TestInterpreter_Run(t *testing.T) {
 			b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 		})
 		prog := program.New(summing, program.WithTags(yield), program.WithConstants(suspender, relay, body), program.WithLocals(numbers, types.TypeI32()))
-		want, held := settled(t, prog, nil)
-		require.Equal(t, types.I32(499*500/2), want)
+		reference, held := settled(t, prog, nil)
+		require.Equal(t, types.I32(499*500/2), reference)
 
 		value, after := settled(t, prog, func(p *prof.Profiler) bool { return nativeEntries(p) > 0 })
-		require.Equal(t, want, value)
+		require.Equal(t, reference, value)
 		require.Equal(t, held, after, "the body's return released its prompt's reference")
 	})
 
@@ -20389,9 +21049,9 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, err)
 		prog := program.New(code, program.WithConstants(fn), program.WithLocals(types.TypeI32(), types.TypeF64()))
 
-		want := compareHost(t, prog, hostRun{})
-		require.NoError(t, want.err)
-		require.Equal(t, types.F64(2048), want.value)
+		host := compareHost(t, prog, hostRun{})
+		require.NoError(t, host.err)
+		require.Equal(t, types.F64(2048), host.value)
 	})
 
 	t.Run("a host function calling a VM function that calls it back runs the same natively", func(t *testing.T) {
@@ -20414,11 +21074,11 @@ func TestInterpreter_Run(t *testing.T) {
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
 
 		prog := hostLoop(t, 64, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 5) }, f)
-		want := compareHost(t, prog, hostRun{bind: func(vm *interp.Interpreter, _ context.CancelFunc) {
+		host := compareHost(t, prog, hostRun{bind: func(vm *interp.Interpreter, _ context.CancelFunc) {
 			require.NoError(t, interp.NewRegistry().Unmarshal(vm, g, &call))
 		}})
-		require.NoError(t, want.err)
-		require.Equal(t, types.I32(64*15), want.value)
+		require.NoError(t, host.err)
+		require.Equal(t, types.I32(64*15), host.value)
 	})
 
 	t.Run("a host function that panics runs once per call and fails the same natively", func(t *testing.T) {
@@ -20483,9 +21143,9 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, err)
 		prog := program.New(code, program.WithConstants(fn, types.String("a")), program.WithLocals(types.TypeI32(), types.TypeString()))
 
-		want := compareHost(t, prog, hostRun{})
-		require.NoError(t, want.err)
-		require.Equal(t, types.String("a"+strings.Repeat("x", 64)), want.value)
+		host := compareHost(t, prog, hostRun{})
+		require.NoError(t, host.err)
+		require.Equal(t, types.String("a"+strings.Repeat("x", 64)), host.value)
 	})
 
 	t.Run("a nested VM call that fails under a host function fails the same natively", func(t *testing.T) {
@@ -20709,9 +21369,9 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, err)
 		prog := program.New(code, program.WithConstants(fn), program.WithLocals(types.TypeI32(), types.TypeI64()))
 
-		want := compareHost(t, prog, hostRun{uncompiled: true})
-		require.NoError(t, want.err)
-		require.Equal(t, types.I64(int64(63*64/2)<<40), want.value)
+		host := compareHost(t, prog, hostRun{uncompiled: true})
+		require.NoError(t, host.err)
+		require.Equal(t, types.I64(int64(63*64/2)<<40), host.value)
 	})
 
 	t.Run("a host function reads its caller's local and frame the same natively", func(t *testing.T) {
@@ -22087,11 +22747,6 @@ func TestInterpreter_Resume(t *testing.T) {
 				// may not have compiled anything for the first runs.
 				steady := func(profiler *prof.Profiler, want string, run func() string) string {
 					var last string
-					defer func() {
-						if t.Failed() {
-							t.Logf("last decision %q, want %q", last, want)
-						}
-					}()
 					var compiled float64
 					streak(t, 8, func() bool {
 						got := run()
@@ -23673,9 +24328,11 @@ func TestInterpreter_Heap(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		defer i.Close()
 
+		heap := i.Heap()
+
 		addr, err := i.Alloc(types.String("hi"))
 		require.NoError(t, err)
-		require.Same(t, i.Heap(), i.Heap())
+		require.Same(t, heap, i.Heap())
 		require.Equal(t, types.String("hi"), i.Heap().At(addr))
 		require.Equal(t, i.HeapLen(), i.Heap().Len())
 	})
@@ -24511,159 +25168,32 @@ func FuzzMapIterParity(f *testing.F) {
 
 func BenchmarkInterpreter_Run(b *testing.B) {
 	for _, tt := range runTests {
-		b.Run(runTestName(tt.program), func(b *testing.B) {
-			for _, mode := range []struct {
-				name string
-				opts []interp.Option
-			}{
-				{name: "Threaded", opts: []interp.Option{interp.WithTick(1), interp.WithThreshold(-1)}},
-				{name: "Fused"},
-			} {
-				b.Run(mode.name, func(b *testing.B) {
-					ctx := context.Background()
-					vm := interp.MustNew(tt.program, mode.opts...)
-					b.Cleanup(func() { require.NoError(b, vm.Close()) })
-
-					for range 1 {
-						err := vm.Run(ctx)
-						if tt.err != nil {
-							require.ErrorIs(b, err, tt.err)
-						} else {
-							require.NoError(b, err)
-							for _, want := range tt.values {
-								got, err := vm.Pop()
-								require.NoError(b, err)
-								require.Equal(b, want, got)
-							}
-						}
-						vm.Reset()
-					}
-
-					var runErr error
-					var elapsed time.Duration
-					b.ReportAllocs()
-					b.ResetTimer()
-					for b.Loop() {
-						start := time.Now()
-						runErr = vm.Run(ctx)
-						elapsed += time.Since(start)
-						vm.Reset()
-					}
-					b.ReportMetric(float64(elapsed.Nanoseconds())/float64(b.N), "ns/op")
-					if tt.err != nil {
-						require.ErrorIs(b, runErr, tt.err)
-					} else {
-						require.NoError(b, runErr)
-					}
-				})
-			}
-		})
-	}
-
-	// Checked compares a hot i64 loop of 10000 iterations that tests overflow
-	// with the checked opcode against the manual sequence (add) or the plain
-	// opcode as a floor (mul, which has no cheap manual sequence).
-	b.Run("Checked", func(b *testing.B) {
-		const iterations = 10000
-		build := func(carries bool, body func(b *instr.Builder, out instr.Label)) *program.Program {
-			code := instr.NewBuilder()
-			loop, out, done := code.Label(), code.Label(), code.Label()
-			code.Emit(instr.I64_CONST, 1).Emit(instr.LOCAL_SET, 1).Emit(instr.I64_CONST, 1).Emit(instr.LOCAL_SET, 2)
-			code.Bind(loop)
-			code.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, iterations).Emit(instr.I32_GE_S).BrIf(done)
-			body(code, out)
-			code.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
-			code.Bind(out)
-			if carries {
-				code.Emit(instr.DROP)
-			}
-			code.Bind(done).Emit(instr.LOCAL_GET, 0)
-			assembled, err := code.Assemble()
-			require.NoError(b, err)
-			return program.New(assembled, program.WithLocals(types.TypeI32(), types.TypeI64(), types.TypeI64(), types.TypeI64()))
-		}
-		checked := func(op instr.Opcode) *program.Program {
-			return build(true, func(code *instr.Builder, out instr.Label) {
-				code.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(op).BrIf(out).Emit(instr.LOCAL_SET, 1)
-			})
-		}
-		manual := build(false, func(code *instr.Builder, out instr.Label) {
-			code.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I64_ADD).Emit(instr.LOCAL_TEE, 3)
-			code.Emit(instr.LOCAL_GET, 1).Emit(instr.I64_XOR).Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_GET, 2).Emit(instr.I64_XOR)
-			code.Emit(instr.I64_AND).Emit(instr.I64_CONST, 0).Emit(instr.I64_LT_S).BrIf(out)
-			code.Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_SET, 1)
-		})
-		plain := build(false, func(code *instr.Builder, out instr.Label) {
-			code.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I64_MUL).Emit(instr.LOCAL_SET, 1)
-		})
-		for _, tt := range []struct {
+		for _, mode := range []struct {
 			name string
-			prog *program.Program
+			opts []interp.Option
 		}{
-			{"add ovf", checked(instr.I64_ADD_OVF_S)},
-			{"add manual", manual},
-			{"mul ovf", checked(instr.I64_MUL_OVF_S)},
-			{"mul plain", plain},
+			{name: "Threaded", opts: []interp.Option{interp.WithTick(1), interp.WithThreshold(-1)}},
+			{name: "Fused"},
 		} {
-			for _, mode := range []string{"Threaded", "JIT"} {
-				b.Run(tt.name+"/"+mode, func(b *testing.B) {
-					ctx := context.Background()
-					opts := []interp.Option{interp.WithThreshold(-1)}
-					var profiler *prof.Profiler
-					if mode == "JIT" {
-						testenv.MustHaveJIT(b)
-						profiler = prof.New()
-						opts = []interp.Option{interp.WithThreshold(1), interp.WithProfiler(profiler)}
-					}
-					vm := interp.MustNew(tt.prog, opts...)
-					b.Cleanup(func() { require.NoError(b, vm.Close()) })
-					run := func() {
-						require.NoError(b, vm.Run(ctx))
-						got, err := vm.Pop()
-						require.NoError(b, err)
-						require.Equal(b, types.I32(iterations), got)
-						vm.Reset()
-						vm.Flush()
-					}
-					run()
-					if profiler != nil {
-						for deadline := time.Now().Add(10 * time.Second); ; {
-							before := nativeEntries(profiler)
-							run()
-							if nativeEntries(profiler) > before {
-								break
-							}
-							require.True(b, time.Now().Before(deadline), "never entered native code")
-						}
-					}
-					b.ReportAllocs()
-					b.ResetTimer()
-					for b.Loop() {
-						run()
-					}
-					b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/iterations, "ns/iter")
-				})
-			}
-		}
-	})
-
-	b.Run("PerOp", func(b *testing.B) {
-		for _, tt := range runTests {
-			if tt.err != nil {
-				continue
-			}
-			b.Run(runTestName(tt.program), func(b *testing.B) {
+			b.Run(tt.name+"/"+mode.name, func(b *testing.B) {
 				ctx := context.Background()
-				vm := interp.MustNew(tt.program)
+				vm := interp.MustNew(tt.program, mode.opts...)
 				b.Cleanup(func() { require.NoError(b, vm.Close()) })
 
-				require.NoError(b, vm.Run(ctx))
-				for _, want := range tt.values {
-					got, err := vm.Pop()
-					require.NoError(b, err)
-					require.Equal(b, want, got)
+				for range 1 {
+					err := vm.Run(ctx)
+					if tt.err != nil {
+						require.ErrorIs(b, err, tt.err)
+					} else {
+						require.NoError(b, err)
+						for _, want := range tt.values {
+							got, err := vm.Pop()
+							require.NoError(b, err)
+							require.Equal(b, want, got)
+						}
+					}
+					vm.Reset()
 				}
-				vm.Reset()
 
 				var runErr error
 				var elapsed time.Duration
@@ -24676,10 +25206,131 @@ func BenchmarkInterpreter_Run(b *testing.B) {
 					vm.Reset()
 				}
 				b.ReportMetric(float64(elapsed.Nanoseconds())/float64(b.N), "ns/op")
-				require.NoError(b, runErr)
+				if tt.err != nil {
+					require.ErrorIs(b, runErr, tt.err)
+				} else {
+					require.NoError(b, runErr)
+				}
 			})
 		}
+	}
+
+	// Checked compares a hot i64 loop of 10000 iterations that tests overflow
+	// with the checked opcode against the manual sequence (add) or the plain
+	// opcode as a floor (mul, which has no cheap manual sequence).
+	const iterations = 10000
+	build := func(carries bool, body func(b *instr.Builder, out instr.Label)) *program.Program {
+		code := instr.NewBuilder()
+		loop, out, done := code.Label(), code.Label(), code.Label()
+		code.Emit(instr.I64_CONST, 1).Emit(instr.LOCAL_SET, 1).Emit(instr.I64_CONST, 1).Emit(instr.LOCAL_SET, 2)
+		code.Bind(loop)
+		code.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, iterations).Emit(instr.I32_GE_S).BrIf(done)
+		body(code, out)
+		code.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		code.Bind(out)
+		if carries {
+			code.Emit(instr.DROP)
+		}
+		code.Bind(done).Emit(instr.LOCAL_GET, 0)
+		assembled, err := code.Assemble()
+		require.NoError(b, err)
+		return program.New(assembled, program.WithLocals(types.TypeI32(), types.TypeI64(), types.TypeI64(), types.TypeI64()))
+	}
+	checked := func(op instr.Opcode) *program.Program {
+		return build(true, func(code *instr.Builder, out instr.Label) {
+			code.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(op).BrIf(out).Emit(instr.LOCAL_SET, 1)
+		})
+	}
+	manual := build(false, func(code *instr.Builder, out instr.Label) {
+		code.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I64_ADD).Emit(instr.LOCAL_TEE, 3)
+		code.Emit(instr.LOCAL_GET, 1).Emit(instr.I64_XOR).Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_GET, 2).Emit(instr.I64_XOR)
+		code.Emit(instr.I64_AND).Emit(instr.I64_CONST, 0).Emit(instr.I64_LT_S).BrIf(out)
+		code.Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_SET, 1)
 	})
+	plain := build(false, func(code *instr.Builder, out instr.Label) {
+		code.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I64_MUL).Emit(instr.LOCAL_SET, 1)
+	})
+	for _, tt := range []struct {
+		name string
+		prog *program.Program
+	}{
+		{"add ovf", checked(instr.I64_ADD_OVF_S)},
+		{"add manual", manual},
+		{"mul ovf", checked(instr.I64_MUL_OVF_S)},
+		{"mul plain", plain},
+	} {
+		for _, mode := range []string{"Threaded", "JIT"} {
+			b.Run("Checked/"+tt.name+"/"+mode, func(b *testing.B) {
+				ctx := context.Background()
+				opts := []interp.Option{interp.WithThreshold(-1)}
+				var profiler *prof.Profiler
+				if mode == "JIT" {
+					testenv.MustHaveJIT(b)
+					profiler = prof.New()
+					opts = []interp.Option{interp.WithThreshold(1), interp.WithProfiler(profiler)}
+				}
+				vm := interp.MustNew(tt.prog, opts...)
+				b.Cleanup(func() { require.NoError(b, vm.Close()) })
+				run := func() {
+					require.NoError(b, vm.Run(ctx))
+					got, err := vm.Pop()
+					require.NoError(b, err)
+					require.Equal(b, types.I32(iterations), got)
+					vm.Reset()
+					vm.Flush()
+				}
+				run()
+				if profiler != nil {
+					for deadline := time.Now().Add(10 * time.Second); ; {
+						before := nativeEntries(profiler)
+						run()
+						if nativeEntries(profiler) > before {
+							break
+						}
+						require.True(b, time.Now().Before(deadline), "never entered native code")
+					}
+				}
+				b.ReportAllocs()
+				b.ResetTimer()
+				for b.Loop() {
+					run()
+				}
+				b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/iterations, "ns/iter")
+			})
+		}
+	}
+
+	for _, tt := range runTests {
+		if tt.err != nil {
+			continue
+		}
+		b.Run("PerOp/"+tt.name, func(b *testing.B) {
+			ctx := context.Background()
+			vm := interp.MustNew(tt.program)
+			b.Cleanup(func() { require.NoError(b, vm.Close()) })
+
+			require.NoError(b, vm.Run(ctx))
+			for _, want := range tt.values {
+				got, err := vm.Pop()
+				require.NoError(b, err)
+				require.Equal(b, want, got)
+			}
+			vm.Reset()
+
+			var runErr error
+			var elapsed time.Duration
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				start := time.Now()
+				runErr = vm.Run(ctx)
+				elapsed += time.Since(start)
+				vm.Reset()
+			}
+			b.ReportMetric(float64(elapsed.Nanoseconds())/float64(b.N), "ns/op")
+			require.NoError(b, runErr)
+		})
+	}
 }
 
 func BenchmarkInterpreter_Resume(b *testing.B) {

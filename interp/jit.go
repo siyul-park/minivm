@@ -838,8 +838,9 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, h *header, exited bool, 
 			e.sync(i)
 			exited = jit.Resume(ctx)
 		case jit.ExitBridge, jit.ExitBox:
-			// Charged before serving: a deopt after a bridge would run the op
-			// twice. A bridge the interpreter declines costs its fallback alone.
+			// Charged before serving: a deopt that refuses the charge would
+			// run a bridge's op twice. A bridge the interpreter declines costs
+			// its fallback alone.
 			c, price := callouts[exit.Code], priceBridge
 			if exit.Kind != jit.ExitBridge {
 				c = callout{}
@@ -861,6 +862,8 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, h *header, exited bool, 
 					return false, true, nil
 				}
 				var served bool
+				var refuted []types.Boxed
+				var next int
 				switch {
 				case walks:
 					if fault := e.next(i, exit); fault != nil {
@@ -871,11 +874,16 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, h *header, exited bool, 
 				case c.serve != nil:
 					served = completes(func() { e.callout(i, exit, c.serve) })
 				case exit.Kind == jit.ExitBridge:
-					served = e.bridge(i, exit)
+					refuted, next, served = e.bridge(i, exit)
 				default:
 					// Boxed in place, as threaded boxI64 does; heap
 					// exhaustion declines.
 					served = completes(func() { ctx.Results[0] = uint64(i.boxI64(int64(ctx.Results[0]))) })
+				}
+				if refuted != nil {
+					deopt(exit)
+					e.skip(i, exit, next, refuted)
+					return false, e.policy.account(i, exit, jit.ClassDeopt, entered, code, h), nil
 				}
 				if served {
 					e.sync(i)
@@ -1001,6 +1009,11 @@ func (e *engine) classify(i *Interpreter, exit *jit.Exit) jit.Class {
 // classify admitted, and reports whether it completed; false is the op's trap.
 // It leaves native registers untouched; asm.Resume restores them.
 //
+// Native code takes each result as the kind exit declares, which the handler
+// does not hold to when the declaration is wrong about a value: bridge then
+// hands native code nothing and returns the results and the offset past the op,
+// for skip.
+//
 // A handler that panics traps: threaded code runs the op again after the
 // deopt and reports its trap. Before running it, bridge saves each heap
 // operand and its count and retains every ref operand for the handler; on a
@@ -1009,7 +1022,7 @@ func (e *engine) classify(i *Interpreter, exit *jit.Exit) jit.Class {
 // count storage growth, stack slots above the frame, and i.frames[i.fp]:
 // bridgeable admits no handler that writes heap contents, allocates, or
 // retains anything but its operands before its last panic point.
-func (e *engine) bridge(i *Interpreter, exit *jit.Exit) bool {
+func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, next int, ok bool) {
 	ctx := e.ctx
 	k := ctx.Level() - 1
 	m := exit.Frame
@@ -1043,10 +1056,19 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) bool {
 	i.fr = f
 	i.sp = sp + len(tail)
 
-	ok := completes(func() { f.code[f.ip](i) })
+	ok = completes(func() { f.code[f.ip](i) })
 	if ok {
+		results := i.stack[i.sp-len(exit.Results) : i.sp]
 		for j, kind := range exit.Results {
-			ctx.Results[j] = toWord(i, kind, i.stack[i.sp-len(exit.Results)+j])
+			// Native code takes any value as a ref, and an i64 boxed or not.
+			if v := results[j]; v.Kind() != kind && kind != types.KindRef && (kind != types.KindI64 || !boxedI64(i, v)) {
+				refuted, next = slices.Clone(results), f.ip
+				i.fr, i.sp = savedFr, savedSP
+				return refuted, next, true
+			}
+		}
+		for j, kind := range exit.Results {
+			ctx.Results[j] = toWord(i, kind, results[j])
 		}
 
 		for _, o := range tail[len(tail)-exit.Adopts:] {
@@ -1058,7 +1080,7 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) bool {
 		rollback(i, holds)
 	}
 	i.fr, i.sp = savedFr, savedSP
-	return ok
+	return nil, 0, ok
 }
 
 // callout serves exit, a bridge of an operation callouts serve with serve: it
@@ -1370,6 +1392,19 @@ func (e *engine) replay(i *Interpreter, exit *jit.Exit, ref int) {
 	}
 }
 
+// skip finishes exit's bridge in threaded code, once materialize has rebuilt
+// its frame: it takes the operands the op consumed off the stack, pushes
+// results, which own their refs, and goes on at next, past the op. The op has
+// taken effect, so it does not run again.
+func (e *engine) skip(i *Interpreter, exit *jit.Exit, next int, results []types.Boxed) {
+	i.sp -= exit.Pops
+	for _, v := range i.stack[i.sp : i.sp+exit.Pops] {
+		i.heap.Release(v)
+	}
+	i.sp += copy(i.stack[i.sp:], results)
+	i.fr.ip = next
+}
+
 // callee is the reference activation k's ExitCall call goes through: the
 // body's function of a RESUME, the closure it maps, or else its function;
 // or the handle of the continuation an ExitResume resumes.
@@ -1596,6 +1631,15 @@ func toWord(i *Interpreter, kind types.Kind, v types.Boxed) uint64 {
 	default:
 		return v.Word()
 	}
+}
+
+// boxedI64 reports whether v is the reference of an i64 cell.
+func boxedI64(i *Interpreter, v types.Boxed) bool {
+	if v.Kind() != types.KindRef {
+		return false
+	}
+	_, ok := i.heap.At(v.Ref()).(types.I64)
+	return ok
 }
 
 // target resolves exit's callee, the value ref, to the address of the
