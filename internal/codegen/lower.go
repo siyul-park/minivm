@@ -654,13 +654,13 @@ func threaderFunc(body ...jen.Code) jen.Code {
 	).Block(body...)
 }
 
-// closure is the runtime handler a compile step returns.
 // fused ends compile: the threader moves past head and returns the handler
 // that runs body.
 func fused(head instr.Opcode, compile []jen.Code, body ...jen.Code) []jen.Code {
 	return append(compile, jen.Id("c").Dot("ip").Op("+=").Lit(width(head)), jen.Return(closure(body...)))
 }
 
+// closure is the runtime handler a compile step returns.
 func closure(body ...jen.Code) jen.Code {
 	return jen.Func().Params(jen.Id("i").Op("*").Id("Interpreter")).Block(body...)
 }
