@@ -204,13 +204,6 @@ const park = math.MaxInt
 // traces pass over the frame.
 const synthetic = -1
 
-// negZeroF32 and negZeroF64 are the bit patterns of -0.0. A map key folds them
-// onto +0.0 so both spellings of zero index one entry.
-const (
-	negZeroF32 = uint32(1) << 31
-	negZeroF64 = uint64(1) << 63
-)
-
 // minHints is the fewest owner hints own keeps before it trims.
 const minHints = 64
 

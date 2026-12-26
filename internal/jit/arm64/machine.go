@@ -2994,7 +2994,7 @@ func (m *Machine) container(a *asm.Assembler, ref asm.Reg) asm.VReg {
 }
 
 // heap is the address of ref's own heap slot: Context.Heap plus its index
-// scaled by SizeofValue (a shift, since SizeofValue is a power of two).
+// scaled by the 16 bytes of a slot's interface word pair.
 func (m *Machine) heap(a *asm.Assembler, ref asm.Reg) asm.VReg {
 	addr := m.vreg()
 	a.Emit(target.SBFX(addr, ref, 0, 32), target.LSLI(addr, addr, 4))

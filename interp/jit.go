@@ -1673,9 +1673,9 @@ func index(code []byte) int {
 	return int(*(*uint16)(unsafe.Pointer(&code[1])))
 }
 
-// base is the address of s's backing array. The heap's is jit.SizeofValue
-// bytes (an interface word pair) per address, read-only to native code except
-// for the non-pointer element and field words a guarded exec op writes in place.
+// base is the address of s's backing array. The heap's is an interface word
+// pair per address, read-only to native code except for the non-pointer
+// element and field words a guarded exec op writes in place.
 func base[T any](s []T) uintptr {
 	return uintptr(unsafe.Pointer(unsafe.SliceData(s)))
 }
