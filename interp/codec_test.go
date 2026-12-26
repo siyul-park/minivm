@@ -997,6 +997,7 @@ func TestRegistry_Marshal(t *testing.T) {
 				int32, int32, int32, int32, int32, int32, int32, int32, int32) {
 				return 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17
 			}, nil, counting(17), "", nil},
+			{"int for a string param", func(x string) string { return x }, []types.Boxed{types.BoxI32(1)}, nil, "function param 0: type mismatch: source=types.I32 target=string", interp.ErrTypeMismatch},
 		} {
 			before := liveRefs(i)
 
@@ -1528,6 +1529,8 @@ func TestRegistry_Marshal(t *testing.T) {
 
 		_, err := r.Marshal(i, make(chan int))
 		require.ErrorIs(t, err, interp.ErrUnsupportedMarshalType)
+		_, err = r.Marshal(i, func(chan int) {})
+		require.ErrorIs(t, err, interp.ErrUnsupportedMarshalType)
 	})
 
 	t.Run("shared nested type", func(t *testing.T) {
@@ -1701,6 +1704,13 @@ func TestRegistry_Unmarshal(t *testing.T) {
 		got, err = addWithContext(context.Background(), 2, 3)
 		require.NoError(t, err)
 		require.Equal(t, int32(5), got)
+
+		echo := types.NewFunctionBuilder(&types.FunctionType{
+			Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}).Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.RETURN)).MustBuild()
+		var call func(any) (any, error)
+		require.NoError(t, r.Unmarshal(i, echo, &call))
+		_, err = call(make(chan int))
+		require.ErrorIs(t, err, interp.ErrUnsupportedMarshalType)
 	})
 
 	t.Run("VM function binds an any parameter to a continuation handle", func(t *testing.T) {
