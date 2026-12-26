@@ -8217,6 +8217,11 @@ func switchedRows() []runTest {
 	for i := int32(0); i < generated; i++ {
 		answers += 3*((i*i+7*i)%1009) + 1
 	}
+	// Beside what it yields, a body may return a sum of lengths.
+	var lengths int32
+	for i := int32(0); i < generated; i++ {
+		lengths += i&3 + 1
+	}
 	row := func(name string, d drive, step func(b *instr.Builder), want int32, exits ...string) runTest {
 		return runTest{name: name, program: switched(d, step), values: []types.Value{types.I32(want)}, exits: exits}
 	}
@@ -8231,6 +8236,39 @@ func switchedRows() []runTest {
 		}, answers, "suspend"),
 		row("a generator its driver drops early", drive{stop: 5}, suspend, sum(5), "suspend"),
 		row("a generator whose handle has a second reference", drive{held: true}, suspend, sum(0), "suspend"),
+		row("a generator whose helper awaits 1 deep", drive{}, awaited(1), sum(0), "suspend"),
+		row("a generator whose helper awaits 2 deep", drive{}, awaited(2), sum(0), "suspend"),
+		row("a generator whose helper awaits 3 deep", drive{}, awaited(3), sum(0), "suspend"),
+		row("a generator whose helper awaits 4 deep", drive{}, awaited(4), sum(0), "suspend"),
+		row("a two-way generator whose helper asks", drive{ask: true}, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, 7).Emit(instr.CALL).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		}, answers, "suspend"),
+		row("a helper borrows a reference across its suspension", drive{}, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, 10).Emit(instr.CONST_GET, 8).Emit(instr.CALL)
+		}, sum(0), "suspend"),
+		row("a generator holds a reference under its helper's await", drive{}, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, 10).Emit(instr.SWAP).Emit(instr.CONST_GET, 4).Emit(instr.CALL).Emit(instr.DROP)
+		}, sum(0), "suspend"),
+		row("a generator holds an array it made under its helper's await", drive{}, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.I32_AND).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.ARRAY_NEW_DEFAULT, 0)
+			b.Emit(instr.SWAP).Emit(instr.CONST_GET, 4).Emit(instr.CALL)
+			b.Emit(instr.ARRAY_LEN).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		}, sum(0)+lengths, "bridge", "suspend"),
+		row("a generator lends a local's array to a helper that suspends", drive{}, func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 2)
+			b.Emit(instr.LOCAL_GET, 2).Emit(instr.CONST_GET, 8).Emit(instr.CALL)
+			b.Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_LEN).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		}, sum(0)+2*generated, "bridge", "suspend"),
+		row("a generator alternates an unwound helper with a captured one", drive{}, func(b *instr.Builder) {
+			captured, after := b.Label(), b.Label()
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_AND).BrIf(captured)
+			b.Emit(instr.CONST_GET, 4).Emit(instr.CALL).Br(after)
+			b.Bind(captured).Emit(instr.CONST_GET, 9).Emit(instr.CALL)
+			b.Bind(after)
+		}, sum(0), "suspend"),
+		row("a generator's helper awaits through a dynamic call", drive{}, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, 3).Emit(instr.CONST_GET, 13).Emit(instr.CALL)
+		}, sum(0), "suspend"),
 		row("a nested generator suspends a tag only the outer prompt takes", drive{}, resumed(3), sum(0), "bridge", "suspend"),
 		row("a nested generator's inner handle has a second reference", drive{}, func(b *instr.Builder) {
 			other, after := b.Label(), b.Label()
@@ -14175,13 +14213,10 @@ func TestWithThreshold(t *testing.T) {
 	t.Run("switches a continuation's body natively between its RESUME and its SUSPEND", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		// What a row does not state: how often an exit is taken, and a run
-		// under a hook or the automatic policy. A helper's suspension also
-		// stays here: its first native run keeps one reference more to the
-		// helper than a threaded run until Reset, which a row forbids.
+		// under a hook or the automatic policy.
 		tests := []struct {
-			name  string
-			drive drive
-			step  func(b *instr.Builder)
+			name string
+			step func(b *instr.Builder)
 			// automatic runs under the automatic policy instead of threshold
 			// 1, so the body's code and resume entry may come after its
 			// resumer's.
@@ -14191,8 +14226,6 @@ func TestWithThreshold(t *testing.T) {
 			// switch stays native, past the prepare exits of its image; nil
 			// for a body that leaves native code.
 			exits map[string]float64
-			// exit is an exit kind a run takes, none for a steady body.
-			exit string
 		}{
 			{
 				name:      "a generator under the automatic policy",
@@ -14231,86 +14264,9 @@ func TestWithThreshold(t *testing.T) {
 				step: func(b *instr.Builder) { b.Emit(instr.SUSPEND, 0) },
 				hook: true,
 			},
-			{
-				name:  "a generator whose helper awaits 1 deep",
-				step:  awaited(1),
-				exits: map[string]float64{},
-			},
-			{
-				name:  "a generator whose helper awaits 2 deep",
-				step:  awaited(2),
-				exits: map[string]float64{},
-			},
-			{
-				name:  "a generator whose helper awaits 3 deep",
-				step:  awaited(3),
-				exits: map[string]float64{},
-			},
-			{
-				name:  "a generator whose helper awaits 4 deep",
-				step:  awaited(4),
-				exits: map[string]float64{},
-			},
-			{
-				name: "a two-way generator whose helper asks",
-				step: func(b *instr.Builder) {
-					b.Emit(instr.CONST_GET, 7).Emit(instr.CALL).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-				},
-				drive: drive{ask: true},
-				exits: map[string]float64{},
-			},
-			{
-				name: "a helper borrows a reference across its suspension",
-				step: func(b *instr.Builder) {
-					b.Emit(instr.CONST_GET, 10).Emit(instr.CONST_GET, 8).Emit(instr.CALL)
-				},
-				exits: map[string]float64{},
-			},
-			{
-				name: "a generator holds a reference under its helper's await",
-				step: func(b *instr.Builder) {
-					b.Emit(instr.CONST_GET, 10).Emit(instr.SWAP).Emit(instr.CONST_GET, 4).Emit(instr.CALL).Emit(instr.DROP)
-				},
-				exits: map[string]float64{},
-			},
-			{
-				name: "a generator holds an array it made under its helper's await",
-				step: func(b *instr.Builder) {
-					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.I32_AND).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.ARRAY_NEW_DEFAULT, 0)
-					b.Emit(instr.SWAP).Emit(instr.CONST_GET, 4).Emit(instr.CALL)
-					b.Emit(instr.ARRAY_LEN).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-				},
-				exits: map[string]float64{},
-			},
-			{
-				name: "a generator lends a local's array to a helper that suspends",
-				step: func(b *instr.Builder) {
-					b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 2)
-					b.Emit(instr.LOCAL_GET, 2).Emit(instr.CONST_GET, 8).Emit(instr.CALL)
-					b.Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_LEN).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-				},
-				exits: map[string]float64{},
-			},
-			{
-				name: "a generator alternates an unwound helper with a captured one",
-				step: func(b *instr.Builder) {
-					captured, after := b.Label(), b.Label()
-					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_AND).BrIf(captured)
-					b.Emit(instr.CONST_GET, 4).Emit(instr.CALL).Br(after)
-					b.Bind(captured).Emit(instr.CONST_GET, 9).Emit(instr.CALL)
-					b.Bind(after)
-				},
-				exit: "deopt",
-			},
-			{
-				name: "a generator's helper awaits through a dynamic call",
-				step: func(b *instr.Builder) {
-					b.Emit(instr.CONST_GET, 3).Emit(instr.CONST_GET, 13).Emit(instr.CALL)
-				},
-			},
 		}
 		for _, tt := range tests {
-			prog := switched(tt.drive, tt.step)
+			prog := switched(drive{}, tt.step)
 
 			profiler := prof.New()
 			opts := []interp.Option{interp.WithThreshold(1), interp.WithProfiler(profiler)}
@@ -14329,7 +14285,7 @@ func TestWithThreshold(t *testing.T) {
 				return vm.Pop()
 			}, func(exits map[string]float64) bool {
 				if tt.exits == nil {
-					return tt.exit == "" || exits[tt.exit] > 0
+					return true
 				}
 				// Each run's continuation is fresh, so a native suspension
 				// prepares its image once, an asking driver's first RESUME,
