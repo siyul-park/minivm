@@ -3593,6 +3593,28 @@ var runTests = slices.Concat([]runTest{
 		values:  []types.Value{types.I64(1 << 51)},
 		exits:   []string{"bridge", "box"},
 	},
+	{
+		name:    "a loop calls a leaf callee by name",
+		program: leafSumBy(false, 3),
+		values:  []types.Value{types.I32(2752)},
+	},
+	{
+		name:    "a loop calls a leaf callee it reads from a global",
+		program: leafSumBy(true, -7),
+		values:  []types.Value{types.I32(1810)},
+	},
+	{
+		name:    "a leaf callee called by name traps on a zero divisor",
+		program: leafSumBy(false, 0),
+		err:     interp.ErrDivideByZero,
+		exits:   []string{"deopt"},
+	},
+	{
+		name:    "a leaf callee read from a global traps on a zero divisor",
+		program: leafSumBy(true, 0),
+		err:     interp.ErrDivideByZero,
+		exits:   []string{"deopt"},
+	},
 }, containerOps(), keptArguments(), loopTraps(), stringRelations())
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
@@ -4921,6 +4943,18 @@ func captured(capture types.Type, initial uint64, result types.Type, body ...ins
 func atModule(err error) bool {
 	var trap *interp.RuntimeError
 	return errors.As(err, &trap) && len(trap.Frames) == 1
+}
+
+// leafSumBy runs leafSumProgram after setting the divisor, and the callee when
+// it is called indirectly, that the module reads from globals.
+func leafSumBy(indirect bool, divisor int32) *program.Program {
+	prog := leafSumProgram(indirect)
+	set := []instr.Instruction{instr.MustNew(instr.I32_CONST, uint64(uint32(divisor))), instr.MustNew(instr.GLOBAL_SET, 0)}
+	if indirect {
+		set = append(set, instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.GLOBAL_SET, 1))
+	}
+	prog.Code = append(instr.Marshal(set), prog.Code...)
+	return prog
 }
 
 // digestScalar folds the k on the stack into an i32, as fold does, but a
@@ -6637,73 +6671,6 @@ func TestWithThreshold(t *testing.T) {
 	// A trap arm that holds a fresh array never returns or completes, so it
 	// must not make a return over owned values decline the unit.
 	// The trap arm is in a function a refused module loop calls.
-	t.Run("runs a call of a leaf callee as threaded does", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		type result struct {
-			indirect bool
-			divisor  int32
-			value    int32
-			err      error
-		}
-		var want, got []result
-		for _, indirect := range []bool{false, true} {
-			prog := leafSumProgram(indirect)
-			run := func(vm *interp.Interpreter, divisor int32) (int32, error) {
-				vm.Reset()
-				if err := vm.SetGlobal(0, types.BoxI32(divisor)); err != nil {
-					return 0, err
-				}
-				if indirect {
-					if err := vm.SetGlobal(1, types.BoxRef(1)); err != nil {
-						return 0, err
-					}
-				}
-				if err := vm.Run(context.Background()); err != nil {
-					return 0, err
-				}
-				v, err := vm.Pop()
-				if err != nil {
-					return 0, err
-				}
-				return int32(v.(types.I32)), nil
-			}
-			threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-			defer threaded.Close()
-			profiler := prof.New()
-			vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-			defer vm.Close()
-
-			// Both the sum and its caller graduate to Optimized after 1024 entries.
-			var err error
-			poll(t, func() bool {
-				for range 1100 {
-					if _, err = run(vm, 1); err != nil {
-						return true
-					}
-				}
-				vm.Flush()
-				compiled, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "ok"})
-				return compiled >= 2
-			})
-			require.NoError(t, err)
-
-			// A zero divisor traps inside the leaf; native code must raise the
-			// same error from the callee, then keep running afterwards.
-			for range 40 {
-				for _, divisor := range []int32{1, 3, -7, 5, 0, 2, 0, 4, 9} {
-					value, err := run(threaded, divisor)
-					want = append(want, result{indirect, divisor, value, err})
-					value, err = run(vm, divisor)
-					got = append(got, result{indirect, divisor, value, err})
-				}
-			}
-			vm.Flush()
-			require.Positive(t, nativeEntries(profiler))
-		}
-		require.Equal(t, want, got)
-	})
-
 	t.Run("reports threaded's heap exhaustion from a callout with threaded's counts", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
@@ -16549,30 +16516,28 @@ func TestInterpreter_Run(t *testing.T) {
 				if rethrow {
 					name += " rethrown"
 				}
-				t.Run(name, func(t *testing.T) {
-					b := instr.NewBuilder()
-					outer, inner, innerEnd, innerCatch, outerEnd, outerCatch := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
-					b.Bind(outer).Bind(inner).Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
-					b.Bind(innerEnd)
-					if rethrow {
-						b.Bind(innerCatch).Emit(instr.THROW)
-						b.Try(inner, innerEnd, innerCatch, 1)
-					}
-					b.Bind(outerEnd)
-					b.Bind(outerCatch).Emit(instr.NOP)
-					b.Try(outer, outerEnd, outerCatch, 1)
-					code, err := b.Assemble()
-					require.NoError(t, err)
+				b := instr.NewBuilder()
+				outer, inner, innerEnd, innerCatch, outerEnd, outerCatch := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+				b.Bind(outer).Bind(inner).Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+				b.Bind(innerEnd)
+				if rethrow {
+					b.Bind(innerCatch).Emit(instr.THROW)
+					b.Try(inner, innerEnd, innerCatch, 1)
+				}
+				b.Bind(outerEnd)
+				b.Bind(outerCatch).Emit(instr.NOP)
+				b.Try(outer, outerEnd, outerCatch, 1)
+				code, err := b.Assemble()
+				require.NoError(t, err, name)
 
-					escaped := runProgramErr(t, program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(callee)), interp.WithThreshold(-1))
-					var want *interp.RuntimeError
-					require.ErrorAs(t, escaped, &want)
-					require.NotEmpty(t, want.Frames)
+				escaped := runProgramErr(t, program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(callee)), interp.WithThreshold(-1))
+				var want *interp.RuntimeError
+				require.ErrorAs(t, escaped, &want, name)
+				require.NotEmpty(t, want.Frames, name)
 
-					caught, ok := runProgram(t, program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(callee), program.WithHandlers(b.Handlers()...))).(*types.Error)
-					require.True(t, ok)
-					require.Equal(t, want.Frames, caught.Frames())
-				})
+				caught, ok := runProgram(t, program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(callee), program.WithHandlers(b.Handlers()...))).(*types.Error)
+				require.True(t, ok, name)
+				require.Equal(t, want.Frames, caught.Frames(), name)
 			}
 		}
 	})
