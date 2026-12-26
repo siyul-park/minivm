@@ -10846,6 +10846,125 @@ func TestWithThreshold(t *testing.T) {
 		compareNative(t, prog)
 	})
 
+	t.Run("checks what a read at a refuted offset gives against the declared kind", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		i32, i64s, f32, f64, anyT := types.TypeI32(), types.TypeI64(), types.TypeF32(), types.TypeF64(), types.TypeAny()
+		half, wide := uint64(math.Float32bits(1.5)), int64(1)<<60
+		box := types.NewArrayType(anyT)
+		// hide stores what emit leaves into local 0 through an []any, so no
+		// declaration says what it is.
+		hide := func(b *program.Builder, emit func()) {
+			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, uint64(b.Type(box))).Emit(instr.DUP).Emit(instr.I32_CONST, 0)
+			emit()
+			b.Emit(instr.ARRAY_SET).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.LOCAL_SET, 0)
+		}
+		pairs := func(b *program.Builder, typ *types.MapType, value instr.Opcode, word uint64) {
+			b.Emit(instr.I32_CONST, 1).Emit(value, word).Emit(instr.I32_CONST, 1).Emit(instr.MAP_NEW, uint64(b.Type(typ)))
+		}
+		tests := []struct {
+			name string
+			// emit reads through a local whose declared type is not, or says
+			// less than, the type of what it holds.
+			emit func(b *program.Builder)
+			// host, when set, is the value global 0 holds.
+			host any
+			want []types.Value
+			// native is whether every read gives its declared kind, so that
+			// runs keep entering native code.
+			native bool
+		}{
+			{name: "array.get", emit: func(b *program.Builder) {
+				b.Locals(types.TypeI32Array())
+				b.ConstGet(types.TypedArray[float32]{1.5}).Emit(instr.LOCAL_SET, 0)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
+			}, want: []types.Value{types.F32(1.5)}},
+			{name: "array.get of an array that passed through any", emit: func(b *program.Builder) {
+				b.Locals(anyT, types.TypeI32Array())
+				b.ConstGet(types.TypedArray[float32]{1.5}).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_SET, 1)
+				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
+			}, want: []types.Value{types.F32(1.5)}},
+			{name: "array.delete removes one element once", emit: func(b *program.Builder) {
+				b.Locals(types.TypeI32Array())
+				hide(b, func() { b.ConstGet(types.TypedArray[float32]{1.5, 2.5}) })
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_DELETE)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN)
+			}, want: []types.Value{types.I32(1), types.F32(1.5)}},
+			{name: "map.get", emit: func(b *program.Builder) {
+				b.Locals(types.NewMapType(i32, i32))
+				pairs(b, types.NewMapType(i32, f32), instr.F32_CONST, half)
+				b.Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.MAP_GET)
+			}, want: []types.Value{types.F32(1.5)}},
+			{name: "map.get of a declared i64", emit: func(b *program.Builder) {
+				b.Locals(types.NewMapType(i32, i64s))
+				hide(b, func() { pairs(b, types.NewMapType(i32, f64), instr.F64_CONST, math.Float64bits(1.5)) })
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.MAP_GET)
+			}, want: []types.Value{types.F64(1.5)}},
+			{name: "map.lookup", emit: func(b *program.Builder) {
+				b.Locals(types.NewMapType(i32, i32))
+				pairs(b, types.NewMapType(i32, f32), instr.F32_CONST, half)
+				b.Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.MAP_LOOKUP).Emit(instr.DROP)
+			}, want: []types.Value{types.F32(1.5)}},
+			{name: "struct.get", emit: func(b *program.Builder) {
+				// The nop keeps threaded code from fusing the read, whose
+				// fused form traps on a struct of another type.
+				b.Locals(types.NewStructType(types.NewStructField(i32)))
+				b.Emit(instr.F32_CONST, half).Emit(instr.STRUCT_NEW, uint64(b.Type(types.NewStructType(types.NewStructField(f32)))))
+				b.Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.NOP).Emit(instr.STRUCT_GET)
+			}, want: []types.Value{types.F32(1.5)}},
+			{name: "a wide i64 under another element type", emit: func(b *program.Builder) {
+				b.Locals(types.TypeF32Array())
+				b.ConstGet(types.TypedArray[int64]{wide}).Emit(instr.LOCAL_SET, 0)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
+			}, want: []types.Value{types.I64(wide)}},
+			{name: "a wide i64 field of a struct extending the declared one", emit: func(b *program.Builder) {
+				b.Locals(types.NewStructType(types.NewStructField(i64s)))
+				b.Emit(instr.I64_CONST, uint64(wide)).Emit(instr.I32_CONST, 7).Emit(instr.STRUCT_NEW, uint64(b.Type(types.NewStructType(types.NewStructField(i64s), types.NewStructField(i32)))))
+				b.Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET)
+			}, want: []types.Value{types.I64(wide)}, native: true},
+			{name: "a host array", emit: func(b *program.Builder) {
+				b.Locals(types.TypeI32Array()).Globals(anyT)
+				b.Emit(instr.GLOBAL_GET, 0).Emit(instr.LOCAL_SET, 0)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_GET)
+			}, host: &[]int32{3, 5}, want: []types.Value{types.I32(5)}, native: true},
+		}
+		for _, tt := range tests {
+			b := program.NewBuilder()
+			tt.emit(b)
+			prog := b.MustBuild()
+			require.NoError(t, program.Verify(prog), tt.name)
+			profiler := prof.New()
+			vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+			defer vm.Close()
+			live := liveOf(vm)
+			var entries []float64
+
+			// The first compiles guard the declared type; a refuted guard
+			// recompiles, and the runs after take that code.
+			for range 12 {
+				if tt.host != nil {
+					view, err := interp.NewRegistry().Marshal(vm, tt.host)
+					require.NoError(t, err, tt.name)
+					addr, err := vm.Alloc(view)
+					require.NoError(t, err, tt.name)
+					require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)), tt.name)
+				}
+				require.NoError(t, vm.Run(context.Background()), tt.name)
+				for _, want := range tt.want {
+					got, err := vm.Pop()
+					require.NoError(t, err, tt.name)
+					require.Equal(t, want, got, tt.name)
+				}
+				vm.Reset()
+				vm.Flush()
+				require.Equal(t, live, liveOf(vm), tt.name)
+				entries = append(entries, nativeEntries(profiler))
+			}
+			if tt.native {
+				require.Greater(t, entries[11], entries[10], tt.name)
+			}
+		}
+	})
+
 	t.Run("reads and writes a ref array element", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
