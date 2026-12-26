@@ -20,7 +20,7 @@ type Result struct {
 }
 
 // CFG is the control-flow graph of a function.
-var CFG = &pass.Analysis[*types.Function, Result]{Run: func(_ *pass.Manager, function *types.Function) Result {
+var CFG = &pass.Analysis[*types.Function, Result]{Run: func(_ *pass.AnalysisManager, function *types.Function) Result {
 	g, err := cfg.New(function.Code, function.Handlers)
 	return Result{g, err}
 }}

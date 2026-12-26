@@ -50,11 +50,11 @@ func TestBoxPass_Run(t *testing.T) {
 	t.Run("boxes every i64 result of a return at a state owning the earlier boxes", func(t *testing.T) {
 		fn := terminate(ssa.TermReturn, 2)
 
-		preserved, err := transform.NewBoxPass(nil).Run(pass.NewManager(), fn)
+		preserved, err := transform.NewBoxPass(nil).Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 		require.Equal(t, 2, countOperations(fn, ssa.OpBox))
 		term := fn.Block(0).Terminator
 		for _, arg := range term.Args {
@@ -80,7 +80,7 @@ func TestBoxPass_Run(t *testing.T) {
 	t.Run("keeps raw the results a register convention keeps raw", func(t *testing.T) {
 		fn := terminate(ssa.TermReturn, 2)
 
-		_, err := transform.NewBoxPass([]types.Kind{types.KindI64, types.KindRef}).Run(pass.NewManager(), fn)
+		_, err := transform.NewBoxPass([]types.Kind{types.KindI64, types.KindRef}).Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, 1, countOperations(fn, ssa.OpBox))
@@ -92,7 +92,7 @@ func TestBoxPass_Run(t *testing.T) {
 	t.Run("boxes every i64 of a complete whatever the register convention", func(t *testing.T) {
 		fn := terminate(ssa.TermComplete, 2)
 
-		_, err := transform.NewBoxPass([]types.Kind{types.KindI64, types.KindI64}).Run(pass.NewManager(), fn)
+		_, err := transform.NewBoxPass([]types.Kind{types.KindI64, types.KindI64}).Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, 2, countOperations(fn, ssa.OpBox))
@@ -101,7 +101,7 @@ func TestBoxPass_Run(t *testing.T) {
 	t.Run("reports a function with nothing to box as preserved", func(t *testing.T) {
 		fn := terminate(ssa.TermReturn, 2)
 
-		preserved, err := transform.NewBoxPass([]types.Kind{types.KindI64, types.KindI64}).Run(pass.NewManager(), fn)
+		preserved, err := transform.NewBoxPass([]types.Kind{types.KindI64, types.KindI64}).Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -117,7 +117,7 @@ func TestBoxPass_Run(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{x}, State: state})
 		fn := b.Build()
 
-		_, err := transform.NewBoxPass(nil).Run(pass.NewManager(), fn)
+		_, err := transform.NewBoxPass(nil).Run(pass.NewAnalysisManager(), fn)
 
 		require.ErrorIs(t, err, transform.ErrUnsupported)
 	})

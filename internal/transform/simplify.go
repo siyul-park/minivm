@@ -18,7 +18,7 @@ func NewSimplifyPass() *SimplifyPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *SimplifyPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
+func (p *SimplifyPass) Run(m *pass.AnalysisManager, function *ssa.Function) (pass.Preserved, error) {
 	blocks := ssa.Order.Get(m, function)
 	incoming := ssa.Incoming.Get(m, function)
 	same := trivial(function, blocks, incoming)

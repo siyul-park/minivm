@@ -451,15 +451,14 @@ func newTranslation(m Module, root activation, blocks []cfg.Block, profiles Prof
 	return t, reached, ok
 }
 
-// admits reports whether target, the function at address, can share the
-// root's frame: a plain function (no captures, so no upvals, and no
-// handlers, and one no call of which suspends, since a suspension would
-// capture the root's frame as target's) with code, and the root's
-// parameters, slots and results, so every slot-typed fact stays valid across
-// the jump.
+// admits reports whether target, the function at address, which a tail call
+// proved, can share the root's frame: a function with code, no handlers, and no
+// call that suspends, since a suspension would capture the root's frame as
+// target's, and with the root's parameters, slots and results, so every
+// slot-typed fact stays valid across the jump.
 func (t *translation) admits(address int, target *types.Function) bool {
 	root := t.acts[0].function
-	return target.Typ != nil && len(target.Code) > 0 && len(target.Captures) == 0 && len(target.Handlers) == 0 && t.module.Objects[address].Suspends == 0 &&
+	return target.Typ != nil && len(target.Code) > 0 && len(target.Handlers) == 0 && t.module.Objects[address].Suspends == 0 &&
 		len(target.Typ.Params) == len(root.Typ.Params) &&
 		slices.EqualFunc(target.Declared(), t.acts[0].slots, types.Type.Equals) &&
 		slices.EqualFunc(target.Typ.Returns, root.Typ.Returns, types.Type.Equals)

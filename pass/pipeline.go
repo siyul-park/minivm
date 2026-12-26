@@ -17,7 +17,7 @@ func (p *Pipeline[U]) Add(passes ...Pass[U]) {
 }
 
 // Run runs each pass in order and reports what all of them preserved.
-func (p *Pipeline[U]) Run(m *Manager, unit U) (Preserved, error) {
+func (p *Pipeline[U]) Run(m *AnalysisManager, unit U) (Preserved, error) {
 	preserved := All
 	for _, pass := range p.passes {
 		kept, err := pass.Run(m, unit)

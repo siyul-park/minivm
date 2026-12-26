@@ -23,7 +23,7 @@ The minimum Go version is the version declared in `go.mod`.
 | `instr`, `types`, `program`, `interp` | stable | build, verify, and run bytecode; host integration |
 | `debug`, `prof` | stable | debugger hook and profiling |
 | `optimize` | experimental | `O0`–`O3` levels; `Optimizer.Add` runs a caller's `pass.Pass[*program.Program]` |
-| `pass`, `analysis` | experimental | write program-level passes and query bytecode CFG facts through `pass.Manager` |
+| `pass`, `analysis` | experimental | write program-level passes and query bytecode CFG facts through `pass.AnalysisManager` |
 | `internal/...`, `cli`, `cmd` | none | implementation |
 
 `types.Map` takes a key of any type: a scalar, a `string`, or a reference (`memory-model.md`, Map Storage, owns the key kinds).

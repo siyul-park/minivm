@@ -21,7 +21,7 @@ func NewStripPass() *StripPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *StripPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
+func (p *StripPass) Run(m *pass.AnalysisManager, function *ssa.Function) (pass.Preserved, error) {
 	changed := false
 	r := newRebuilder(function)
 	for _, block := range ssa.Order.Get(m, function) {

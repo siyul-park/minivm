@@ -19,7 +19,7 @@ import (
 )
 
 type lowering struct {
-	manager *pass.Manager
+	manager *pass.AnalysisManager
 	f       *ssa.Function
 	m       Machine
 	a       *asm.Assembler
@@ -186,7 +186,7 @@ const grain = 16
 // 0 may carry parameters, the operand stack the interpreter left at its
 // header (transform.Translate roots there); Lower loads them itself (see
 // preload) instead of rejecting them.
-func Lower(manager *pass.Manager, f *ssa.Function, u Unit, m Machine) (jit.Assembly, error) {
+func Lower(manager *pass.AnalysisManager, f *ssa.Function, u Unit, m Machine) (jit.Assembly, error) {
 	l, err := newLowering(manager, f, u, m)
 	if err != nil {
 		return jit.Assembly{}, err
@@ -337,7 +337,7 @@ func (l *lowering) Type(v ssa.Value) ssa.Type {
 
 // newLowering rejects shapes the backend does not lower and scans f for what
 // lowering consults: homes, loops, uses, and remat constants.
-func newLowering(manager *pass.Manager, f *ssa.Function, u Unit, m Machine) (*lowering, error) {
+func newLowering(manager *pass.AnalysisManager, f *ssa.Function, u Unit, m Machine) (*lowering, error) {
 	osr := u.OSR
 	if f.Len() == 0 {
 		return nil, fmt.Errorf("%w: function shape", ErrUnsupported)

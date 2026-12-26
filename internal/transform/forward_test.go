@@ -32,13 +32,13 @@ func TestForwardPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: local(0), Results: []ssa.Value{second}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{first, second}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 
-		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
+		preserved, err := transform.NewForwardPass().Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 		require.Equal(t, "func f\nblk0: ()\n\tv1:i32 = load local[0]\n\treturn v1, v1\n", ssa.Format(fn))
 	})
 
@@ -51,13 +51,13 @@ func TestForwardPass_Run(t *testing.T) {
 		b.Add(next, ssa.Operation{Op: ssa.OpLoad, Slot: local(0), Results: []ssa.Value{second}})
 		b.Term(next, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{first, second}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 
-		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
+		preserved, err := transform.NewForwardPass().Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "load local[0]"))
 	})
 
@@ -71,13 +71,13 @@ func TestForwardPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: local(0), Results: []ssa.Value{second}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{second}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 
-		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
+		preserved, err := transform.NewForwardPass().Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "load local[0]"))
 	})
 
@@ -91,13 +91,13 @@ func TestForwardPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: local(0), Results: []ssa.Value{second}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{second}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 
-		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
+		preserved, err := transform.NewForwardPass().Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "load local[0]"))
 	})
 
@@ -116,13 +116,13 @@ func TestForwardPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: local(0), Results: []ssa.Value{local0}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{global, held, redundant, again, local0}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 
-		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
+		preserved, err := transform.NewForwardPass().Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 		out := ssa.Format(fn)
 		require.Equal(t, 2, strings.Count(out, "load global[0]"))
 		require.Equal(t, 2, strings.Count(out, "load local[0]"))
@@ -145,9 +145,9 @@ func TestForwardPass_Run(t *testing.T) {
 		b.Add(join, ssa.Operation{Op: ssa.OpLoad, Slot: local(0), Results: []ssa.Value{second}})
 		b.Term(join, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{first, second}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 
-		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
+		preserved, err := transform.NewForwardPass().Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -172,13 +172,13 @@ func TestForwardPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: global, Results: []ssa.Value{got}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 
-		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
+		preserved, err := transform.NewForwardPass().Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 		require.Equal(t, 0, strings.Count(ssa.Format(fn), "load global[0]"))
 		require.Contains(t, ssa.Format(fn), "return v"+fmt.Sprint(int(v)))
 	})
@@ -191,13 +191,13 @@ func TestForwardPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: local(0), Results: []ssa.Value{got}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 
-		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
+		preserved, err := transform.NewForwardPass().Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 		require.Equal(t, 0, strings.Count(ssa.Format(fn), "load local[0]"))
 	})
 
@@ -209,9 +209,9 @@ func TestForwardPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: local(0), Results: []ssa.Value{got}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 
-		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
+		preserved, err := transform.NewForwardPass().Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -226,9 +226,9 @@ func TestForwardPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: global, Results: []ssa.Value{got}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 
-		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
+		preserved, err := transform.NewForwardPass().Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -243,9 +243,9 @@ func TestForwardPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: local(0), Results: []ssa.Value{got}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 
-		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
+		preserved, err := transform.NewForwardPass().Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -263,9 +263,9 @@ func TestForwardPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: global, Results: []ssa.Value{got}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 
-		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
+		preserved, err := transform.NewForwardPass().Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
@@ -281,13 +281,13 @@ func TestForwardPass_Run(t *testing.T) {
 		b.Add(next, ssa.Operation{Op: ssa.OpLoad, Slot: local(0), Results: []ssa.Value{got}})
 		b.Term(next, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 
-		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
+		preserved, err := transform.NewForwardPass().Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 		require.Equal(t, 0, strings.Count(ssa.Format(fn), "load local[0]"))
 	})
 
@@ -303,9 +303,9 @@ func TestForwardPass_Run(t *testing.T) {
 		b.Add(join, ssa.Operation{Op: ssa.OpLoad, Slot: local(0), Results: []ssa.Value{got}})
 		b.Term(join, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 
-		preserved, err := transform.NewForwardPass().Run(pass.NewManager(), fn)
+		preserved, err := transform.NewForwardPass().Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
