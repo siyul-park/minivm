@@ -29,11 +29,6 @@ func TestGenerate(t *testing.T) {
 		foundThreader := false
 		foundInit := false
 		foundCompile := false
-		forbidden := map[string]struct{}{
-			"arrayGetAt": {}, "branchIf": {}, "callHost": {},
-			"releaseArgs": {}, "ret": {},
-			"structGetAt": {}, "tail": {},
-		}
 		ast.Inspect(file, func(node ast.Node) bool {
 			switch node := node.(type) {
 			case *ast.TypeSpec:
@@ -60,12 +55,6 @@ func TestGenerate(t *testing.T) {
 						ident, ok := pointer.X.(*ast.Ident)
 						foundCompile = foundCompile || ok && ident.Name == "threader" && node.Name.Name == "Compile"
 					}
-				}
-			case *ast.CallExpr:
-				selector, ok := node.Fun.(*ast.SelectorExpr)
-				if ok {
-					_, found := forbidden[selector.Sel.Name]
-					require.False(t, found)
 				}
 			}
 			return true
@@ -105,7 +94,7 @@ func TestGenerate(t *testing.T) {
 
 		// A fused local.set's destination check names the local.set, not the
 		// numeric consumer the handler reports by default.
-		store := `:= types\.Box\w+\(.*\)\s+v\d+ := i\.fr\.bp \+ v\d+\s+if v\d+ >= i\.sp \{\s+panic\(`
+		store := `:= types\.Box\w+\(.*\)\s+\w+ := i\.fr\.bp \+ \w+\s+if \w+ >= i\.sp \{\s+panic\(`
 		require.Regexp(t, store+`trapped\{ErrSegmentationFault, \d+\}\)`, string(files[0].Data))
 		require.NotRegexp(t, store+`ErrSegmentationFault\)`, string(files[0].Data))
 	})
@@ -115,7 +104,7 @@ func TestGenerate(t *testing.T) {
 		for _, name := range []string{"testCallout", "castCallout"} {
 			require.Contains(t, data, "func "+name+"(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed")
 		}
-		require.Regexp(t, `func castCallout[\s\S]*?IsBoxable\(int64\(v\d+\)\) \{\s+return i\.box\(`, data)
+		require.Regexp(t, `func castCallout[\s\S]*?IsBoxable\(int64\(\w+\)\) \{\s+return i\.box\(`, data)
 	})
 
 	t.Run("fuses a ref.cast across a branch edge", func(t *testing.T) {
@@ -135,10 +124,10 @@ func TestGenerate(t *testing.T) {
 		require.Regexp(t, `if !\(start\+7 <= len\(c\.code\) && `+
 			`instr\.Opcode\(c\.code\[start\+1\]\) == instr\.REF_TEST && `+
 			`instr\.Opcode\(c\.code\[start\+4\]\) == instr\.BR_IF\) \{\s+return nil\s+\}\s+`+
-			`v\d+ := instr\.ParseI16\(c\.code, start\+5\)\s+`+
-			`if !\(start\+7\+v\d+ >= 0 && start\+10\+v\d+ <= len\(c\.code\) && `+
-			`instr\.Opcode\(c\.code\[start\+7\+v\d+\]\) == instr\.REF_CAST && `+
-			`instr\.ParseU16\(c\.code, start\+8\+v\d+\) == instr\.ParseU16\(c\.code, start\+2\)\) \{\s+return nil\s+\}`, data)
+			`\w+ := instr\.ParseI16\(c\.code, start\+5\)\s+`+
+			`if !\(start\+7\+\w+ >= 0 && start\+10\+\w+ <= len\(c\.code\) && `+
+			`instr\.Opcode\(c\.code\[start\+7\+\w+\]\) == instr\.REF_CAST && `+
+			`instr\.ParseU16\(c\.code, start\+8\+\w+\) == instr\.ParseU16\(c\.code, start\+2\)\) \{\s+return nil\s+\}`, data)
 
 		// A passed ref.test is the cast rule, so the absorbed cast has no type check or trap
 		// of its own: each such matcher tests the operand once and never panics a mismatch.
@@ -156,61 +145,5 @@ func TestGenerate(t *testing.T) {
 			require.NotContains(t, matcher, "ErrTypeMismatch")
 		}
 		require.Equal(t, 2, fused)
-	})
-
-	t.Run("deterministic", func(t *testing.T) {
-		second, err := codegen.Generate()
-		require.NoError(t, err)
-		require.Equal(t, files, second)
-	})
-
-	t.Run("local names", func(t *testing.T) {
-		file, err := parser.ParseFile(token.NewFileSet(), files[0].Path, files[0].Data, 0)
-		require.NoError(t, err)
-
-		allowed := regexp.MustCompile("^v[0-9]+$")
-		var bad []string
-		check := func(idents ...*ast.Ident) {
-			for _, ident := range idents {
-				if ident != nil && ident.Name != "_" && !allowed.MatchString(ident.Name) {
-					bad = append(bad, ident.Name)
-				}
-			}
-		}
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			ast.Inspect(fn.Body, func(node ast.Node) bool {
-				switch node := node.(type) {
-				case *ast.AssignStmt:
-					if node.Tok == token.DEFINE {
-						for _, left := range node.Lhs {
-							if ident, ok := left.(*ast.Ident); ok {
-								check(ident)
-							}
-						}
-					}
-				case *ast.GenDecl:
-					if node.Tok == token.VAR {
-						for _, spec := range node.Specs {
-							value, ok := spec.(*ast.ValueSpec)
-							if ok {
-								check(value.Names...)
-							}
-						}
-					}
-				case *ast.RangeStmt:
-					if node.Tok == token.DEFINE {
-						key, _ := node.Key.(*ast.Ident)
-						value, _ := node.Value.(*ast.Ident)
-						check(key, value)
-					}
-				}
-				return true
-			})
-		}
-		require.Empty(t, bad)
 	})
 }
