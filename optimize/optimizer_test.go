@@ -29,7 +29,7 @@ type probe struct {
 	graph *analysis.Graph
 }
 
-func (p *probe) Run(m *pass.Manager, prog *program.Program) (pass.Preserved, error) {
+func (p *probe) Run(m *pass.AnalysisManager, prog *program.Program) (pass.Preserved, error) {
 	r := analysis.CFG.Get(m, prog.Constants[0].(*types.Function))
 	p.graph = r.Graph
 	return pass.All, r.Err

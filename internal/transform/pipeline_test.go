@@ -23,15 +23,15 @@ type checked struct {
 	t testing.TB
 }
 
-func (c checked) Run(m *pass.Manager, f *ssa.Function) (pass.Preserved, error) {
+func (c checked) Run(m *pass.AnalysisManager, f *ssa.Function) (pass.Preserved, error) {
 	results(m, f)
 	preserved, err := c.Pass.Run(m, f)
 	m.Invalidate(preserved)
-	require.Equal(c.t, results(pass.NewManager(), f), results(m, f), fmt.Sprintf("%T", c.Pass))
+	require.Equal(c.t, results(pass.NewAnalysisManager(), f), results(m, f), fmt.Sprintf("%T", c.Pass))
 	return preserved, err
 }
 
-func results(m *pass.Manager, f *ssa.Function) []any {
+func results(m *pass.AnalysisManager, f *ssa.Function) []any {
 	return []any{ssa.Order.Get(m, f), ssa.Dominance.Get(m, f), ssa.Loops.Get(m, f), ssa.Definitions.Get(m, f), ssa.Incoming.Get(m, f)}
 }
 
@@ -77,14 +77,14 @@ func TestO2(t *testing.T) {
 
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum1, sum2, second}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 
 		pipeline := pass.NewPipeline[*ssa.Function]()
 		pipeline.Add(transform.O2()...)
-		_, err := pipeline.Run(pass.NewManager(), fn)
+		_, err := pipeline.Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 
 		got := ssa.Format(fn)
 		require.NotContains(t, got, "int.add")
@@ -144,14 +144,14 @@ func TestO3(t *testing.T) {
 
 		b.Term(exit, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{counter}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 
 		pipeline := pass.NewPipeline[*ssa.Function]()
 		pipeline.Add(transform.O3()...)
-		_, err := pipeline.Run(pass.NewManager(), fn)
+		_, err := pipeline.Run(pass.NewAnalysisManager(), fn)
 
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), fn))
 
 		got := ssa.Format(fn)
 		require.Equal(t, 1, strings.Count(got, "guard.shape"))
@@ -173,7 +173,7 @@ func TestO3(t *testing.T) {
 			for _, p := range transform.O3() {
 				pipeline.Add(checked{p, t})
 			}
-			_, err = transform.NewSSAPass(pipeline, true).Run(pass.NewManager(), prog)
+			_, err = transform.NewSSAPass(pipeline, true).Run(pass.NewAnalysisManager(), prog)
 			require.NoError(t, err, filepath.Base(file))
 		}
 	})

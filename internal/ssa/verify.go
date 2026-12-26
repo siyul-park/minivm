@@ -28,7 +28,7 @@ var (
 )
 
 // Verify rejects malformed, undefined, non-dominated, or mistyped SSA.
-func Verify(m *pass.Manager, function *Function) error {
+func Verify(m *pass.AnalysisManager, function *Function) error {
 	if function == nil || function.Len() == 0 {
 		return fmt.Errorf("%w: no entry block", ErrForm)
 	}

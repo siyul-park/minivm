@@ -22,7 +22,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Index: 0}, Results: []ssa.Value{array}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpArrayLen, Args: []ssa.Value{array}, State: state, Results: []ssa.Value{length}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
-		require.NoError(t, ssa.Verify(pass.NewManager(), b.Build()))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()))
 	})
 
 	t.Run("accepts module code completing with operands still on the stack", func(t *testing.T) {
@@ -31,7 +31,7 @@ func TestVerify(t *testing.T) {
 		value := b.Value(ssa.TypeI32)
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 1, Results: []ssa.Value{value}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermComplete, Args: []ssa.Value{value}})
-		require.NoError(t, ssa.Verify(pass.NewManager(), b.Build()))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()))
 	})
 
 	t.Run("accepts a return resuming into an interpreter state", func(t *testing.T) {
@@ -42,7 +42,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: uint64(1), Results: []ssa.Value{value}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, Stack: []ssa.Operand{{Value: value}}}}, Results: []ssa.Value{state}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{value}, State: state})
-		require.NoError(t, ssa.Verify(pass.NewManager(), b.Build()))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()))
 	})
 
 	t.Run("accepts an unreachable terminator after a trap and rejects one that passes, returns, or resumes", func(t *testing.T) {
@@ -72,9 +72,9 @@ func TestVerify(t *testing.T) {
 			}
 			b.Term(entry, term)
 			if tc.ok {
-				require.NoError(t, ssa.Verify(pass.NewManager(), b.Build()), name)
+				require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), name)
 			} else {
-				require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrForm, name)
+				require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrForm, name)
 			}
 		}
 	})
@@ -88,7 +88,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, Stack: []ssa.Operand{{Value: value}}}}, Results: []ssa.Value{state}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormSuspend}, Const: 1, Args: []ssa.Value{value}, Results: []ssa.Value{resumed}, State: state})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, State: state})
-		require.NoError(t, ssa.Verify(pass.NewManager(), b.Build()))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()))
 	})
 
 	t.Run("rejects a return resuming into a value that is no state", func(t *testing.T) {
@@ -97,11 +97,11 @@ func TestVerify(t *testing.T) {
 		value := b.Value(ssa.TypeI64)
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: uint64(1), Results: []ssa.Value{value}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{value}, State: value})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrState)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrState)
 	})
 
 	t.Run("rejects a function with no entry block", func(t *testing.T) {
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), ssa.New("f").Build()), ssa.ErrForm)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), ssa.New("f").Build()), ssa.ErrForm)
 	})
 
 	t.Run("rejects a block the entry cannot reach", func(t *testing.T) {
@@ -109,14 +109,14 @@ func TestVerify(t *testing.T) {
 		entry, orphan := b.Block(), b.Block()
 		b.Term(entry, ssa.Terminator{Term: ssa.TermComplete})
 		b.Term(orphan, ssa.Terminator{Term: ssa.TermComplete})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrForm)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrForm)
 	})
 
 	t.Run("rejects an edge naming a block that does not exist", func(t *testing.T) {
 		b := ssa.New("f")
 		entry := b.Block()
 		b.Term(entry, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: 7}}})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrForm)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrForm)
 	})
 
 	t.Run("rejects an edge count its terminator cannot have", func(t *testing.T) {
@@ -124,14 +124,14 @@ func TestVerify(t *testing.T) {
 		entry, join := b.Block(), b.Block()
 		b.Term(entry, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: join}, {Block: join}}})
 		b.Term(join, ssa.Terminator{Term: ssa.TermComplete})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrForm)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrForm)
 	})
 
 	t.Run("rejects an operation used where a terminator belongs", func(t *testing.T) {
 		b := ssa.New("f")
 		entry := b.Block()
 		b.Term(entry, ssa.Terminator{Term: ssa.TermUnreachable + 1})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrForm)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrForm)
 	})
 
 	t.Run("rejects a control opcode used where an operation belongs", func(t *testing.T) {
@@ -151,7 +151,7 @@ func TestVerify(t *testing.T) {
 			b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: uint64(types.BoxRef(2)), Results: []ssa.Value{callee}})
 			b.Add(entry, ssa.Operation{Op: ssa.OpExec, Code: c.code, Args: []ssa.Value{callee}, State: state})
 			b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
-			require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrForm, c.name)
+			require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrForm, c.name)
 		}
 	})
 
@@ -162,7 +162,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 1, Results: []ssa.Value{one}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 2, Results: []ssa.Value{one}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{one}})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrDefine)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrDefine)
 	})
 
 	t.Run("rejects a value no instruction defines", func(t *testing.T) {
@@ -170,7 +170,7 @@ func TestVerify(t *testing.T) {
 		entry := b.Block()
 		b.Value(ssa.TypeI32)
 		b.Term(entry, ssa.Terminator{Term: ssa.TermComplete})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrDefine)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrDefine)
 	})
 
 	t.Run("rejects a use ahead of its definition in the same block", func(t *testing.T) {
@@ -183,7 +183,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{one, one}, State: state, Results: []ssa.Value{doubled}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 1, Results: []ssa.Value{one}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{doubled}})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrDominate)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrDominate)
 	})
 
 	t.Run("rejects a use its definition does not dominate", func(t *testing.T) {
@@ -200,7 +200,7 @@ func TestVerify(t *testing.T) {
 		b.Term(left, ssa.Terminator{Term: ssa.TermComplete})
 		b.Add(right, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{one, one}, State: state, Results: []ssa.Value{doubled}})
 		b.Term(right, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{doubled}})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrDominate)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrDominate)
 	})
 
 	t.Run("rejects an edge that misses a block parameter", func(t *testing.T) {
@@ -209,7 +209,7 @@ func TestVerify(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: join}}})
 		param := b.Param(join, ssa.TypeI32)
 		b.Term(join, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{param}})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrForm)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrForm)
 	})
 
 	t.Run("rejects an edge argument of another type than its parameter", func(t *testing.T) {
@@ -220,7 +220,7 @@ func TestVerify(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: join, Args: []ssa.Value{null}}}})
 		param := b.Param(join, ssa.TypeI32)
 		b.Term(join, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{param}})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrType)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrType)
 	})
 
 	t.Run("accepts an array read through the slice of a guarded array", func(t *testing.T) {
@@ -237,7 +237,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpArrayView, Args: []ssa.Value{checked}, Results: []ssa.Value{sliced}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpArrayLen, Args: []ssa.Value{sliced}, State: state, Results: []ssa.Value{length}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
-		require.NoError(t, ssa.Verify(pass.NewManager(), b.Build()))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()))
 	})
 
 	t.Run("rejects a slice of a value that is no reference", func(t *testing.T) {
@@ -250,7 +250,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 1, Results: []ssa.Value{index}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpArrayView, Args: []ssa.Value{index}, Results: []ssa.Value{sliced}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrType)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrType)
 	})
 
 	t.Run("accepts an array read at an index bounded within a slice a bounds guard covers", func(t *testing.T) {
@@ -270,7 +270,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpArrayBound, Args: []ssa.Value{index, sliced}, Results: []ssa.Value{bounded}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpArrayGet, Args: []ssa.Value{sliced, bounded}, State: state, Results: []ssa.Value{element}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
-		require.NoError(t, ssa.Verify(pass.NewManager(), b.Build()))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()))
 	})
 
 	t.Run("rejects a bound whose index is no i32 or whose container is no reference", func(t *testing.T) {
@@ -284,7 +284,7 @@ func TestVerify(t *testing.T) {
 			b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Index: 1}, Results: []ssa.Value{container}})
 			b.Add(entry, ssa.Operation{Op: ssa.OpArrayBound, Args: []ssa.Value{index, container}, Results: []ssa.Value{bounded}})
 			b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
-			require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrType)
+			require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrType)
 		}
 	})
 
@@ -298,14 +298,14 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Index: 0}, Results: []ssa.Value{array}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpGuardBounds, Args: []ssa.Value{limit, array}, State: state})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrType)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrType)
 	})
 
 	t.Run("rejects a fallback on a terminator that does not exit", func(t *testing.T) {
 		b := ssa.New("f")
 		entry := b.Block()
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Fallback: true})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrForm)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrForm)
 	})
 
 	t.Run("rejects a guard with no interpreter state", func(t *testing.T) {
@@ -316,7 +316,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Index: 0}, Results: []ssa.Value{array}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpGuardShape, Args: []ssa.Value{array}, Results: []ssa.Value{checked}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{checked}})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrState)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrState)
 	})
 
 	t.Run("accepts a call reaching its callee through the reference a guard admits", func(t *testing.T) {
@@ -332,7 +332,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpGuardValue, Args: []ssa.Value{slot, want}, State: state, Results: []ssa.Value{callee}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpCall, Args: []ssa.Value{callee}, State: state})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
-		require.NoError(t, ssa.Verify(pass.NewManager(), b.Build()))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()))
 	})
 
 	t.Run("rejects a guard admitting a value no observation fixed", func(t *testing.T) {
@@ -347,7 +347,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceGlobal, Index: 1}, Results: []ssa.Value{want}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpGuardValue, Args: []ssa.Value{slot, want}, State: state, Results: []ssa.Value{callee}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{callee}})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrForm)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrForm)
 	})
 
 	t.Run("rejects an interpreter state on an operation that cannot resume", func(t *testing.T) {
@@ -358,7 +358,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1}}, Results: []ssa.Value{state}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 1, State: state, Results: []ssa.Value{one}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{one}})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrState)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrState)
 	})
 
 	t.Run("accepts a frame owning the reference it resumes with", func(t *testing.T) {
@@ -370,7 +370,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpRefRetain, Args: []ssa.Value{array}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, Stack: []ssa.Operand{{Value: array, Owned: true}}}}, Results: []ssa.Value{state}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
-		require.NoError(t, ssa.Verify(pass.NewManager(), b.Build()))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()))
 	})
 
 	t.Run("rejects a frame owning a value that holds no reference", func(t *testing.T) {
@@ -381,7 +381,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 1, Results: []ssa.Value{count}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, Stack: []ssa.Operand{{Value: count, Owned: true}}}}, Results: []ssa.Value{state}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrType)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrType)
 	})
 
 	t.Run("accepts a frame carrying a local value", func(t *testing.T) {
@@ -392,7 +392,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 1, Results: []ssa.Value{count}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, Locals: []ssa.Local{{Index: 0, Value: count}}}}, Results: []ssa.Value{state}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
-		require.NoError(t, ssa.Verify(pass.NewManager(), b.Build()))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()))
 	})
 
 	t.Run("rejects a local value holding a reference", func(t *testing.T) {
@@ -403,7 +403,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Index: 0}, Results: []ssa.Value{array}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, Locals: []ssa.Local{{Index: 0, Value: array}}}}, Results: []ssa.Value{state}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrType)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrType)
 	})
 
 	t.Run("rejects a local value naming no slot of its frame", func(t *testing.T) {
@@ -414,7 +414,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 1, Results: []ssa.Value{count}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, Locals: []ssa.Local{{Index: -1, Value: count}}}}, Results: []ssa.Value{state}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrState)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrState)
 	})
 
 	t.Run("rejects a local value its definition does not dominate", func(t *testing.T) {
@@ -429,7 +429,7 @@ func TestVerify(t *testing.T) {
 		state := b.Value(ssa.TypeState)
 		b.Add(join, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, Locals: []ssa.Local{{Index: 0, Value: count}}}}, Results: []ssa.Value{state}})
 		b.Term(join, ssa.Terminator{Term: ssa.TermExit, State: state})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrDominate)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrDominate)
 	})
 
 	t.Run("rejects an interpreter state with no frame", func(t *testing.T) {
@@ -438,7 +438,7 @@ func TestVerify(t *testing.T) {
 		state := b.Value(ssa.TypeState)
 		b.Add(entry, ssa.Operation{Op: ssa.OpState, Results: []ssa.Value{state}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrState)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrState)
 	})
 
 	t.Run("rejects a result typed as interpreter state", func(t *testing.T) {
@@ -447,7 +447,7 @@ func TestVerify(t *testing.T) {
 		fake := b.Value(ssa.TypeState)
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 1, Results: []ssa.Value{fake}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermComplete})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrType)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrType)
 	})
 
 	t.Run("rejects a reference operation over a scalar", func(t *testing.T) {
@@ -457,7 +457,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 1, Results: []ssa.Value{one}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpRefRetain, Args: []ssa.Value{one}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermComplete})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrType)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrType)
 	})
 
 	t.Run("rejects an operand count the opcode cannot have", func(t *testing.T) {
@@ -470,7 +470,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 1, Results: []ssa.Value{one}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{one}, State: state, Results: []ssa.Value{sum}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum}})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrForm)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrForm)
 	})
 
 	t.Run("rejects an operation performing no opcode", func(t *testing.T) {
@@ -480,7 +480,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1}}, Results: []ssa.Value{state}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpExec, Code: instr.Opcode(0xff), State: state})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermComplete})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrForm)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrForm)
 	})
 
 	t.Run("rejects an operand of a kind the opcode does not pop", func(t *testing.T) {
@@ -495,7 +495,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 1, Results: []ssa.Value{one}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{null, one}, State: state, Results: []ssa.Value{sum}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum}})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrType)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrType)
 	})
 
 	t.Run("rejects a result of a kind the opcode does not push", func(t *testing.T) {
@@ -508,7 +508,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 1, Results: []ssa.Value{one}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{one, one}, State: state, Results: []ssa.Value{sum}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum}})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrType)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrType)
 	})
 
 	t.Run("rejects a heap overwrite with no interpreter state", func(t *testing.T) {
@@ -520,7 +520,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 0, Results: []ssa.Value{index}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpArraySet, Args: []ssa.Value{array, index, index}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermComplete})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrState)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrState)
 	})
 
 	t.Run("rejects a select whose arms disagree", func(t *testing.T) {
@@ -535,7 +535,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: uint64(types.BoxedNull), Results: []ssa.Value{null}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpSelect, Args: []ssa.Value{cond, cond, null}, State: state, Results: []ssa.Value{picked}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{picked}})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrType)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrType)
 	})
 
 	t.Run("rejects an operation performing an opcode with no interpreter state", func(t *testing.T) {
@@ -546,7 +546,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 2, Results: []ssa.Value{y}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{x, y}, Results: []ssa.Value{sum}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum}})
-		require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrState)
+		require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrState)
 	})
 
 	t.Run("accepts an operation resuming into an interpreter state", func(t *testing.T) {
@@ -559,7 +559,7 @@ func TestVerify(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 2, Results: []ssa.Value{y}})
 		b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{x, y}, State: state, Results: []ssa.Value{sum}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum}})
-		require.NoError(t, ssa.Verify(pass.NewManager(), b.Build()))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()))
 	})
 
 	t.Run("rejects a const wider than its type", func(t *testing.T) {
@@ -576,7 +576,7 @@ func TestVerify(t *testing.T) {
 			x := b.Value(c.typ)
 			b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: c.value, Results: []ssa.Value{x}})
 			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{x}})
-			require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), ssa.ErrType, c.name)
+			require.ErrorIs(t, ssa.Verify(pass.NewAnalysisManager(), b.Build()), ssa.ErrType, c.name)
 		}
 	})
 
@@ -598,7 +598,7 @@ func TestVerify(t *testing.T) {
 		}
 		b.Add(entry, op)
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: at})
-		return ssa.Verify(pass.NewManager(), b.Build())
+		return ssa.Verify(pass.NewAnalysisManager(), b.Build())
 	}
 	i32, i64, f64, ref, i1 := ssa.TypeI32, ssa.TypeI64, ssa.TypeF64, ssa.TypeRef, ssa.TypeI1
 

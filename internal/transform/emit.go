@@ -93,7 +93,7 @@ var spaceOps = [...]struct{ read, write instr.Opcode }{
 	ssa.SpaceUpval:  {instr.UPVAL_GET, instr.UPVAL_SET},
 }
 
-func emit(m *pass.Manager, function *ssa.Function, constants *pool, module bool, source *types.Function) (emission, bool) {
+func emit(m *pass.AnalysisManager, function *ssa.Function, constants *pool, module bool, source *types.Function) (emission, bool) {
 	e := &emitter{function: function, constants: constants, module: module, declared: source.Declared(), captures: source.Captures}
 	if !e.collect() {
 		return emission{}, false
@@ -917,7 +917,7 @@ func (e *emitter) preload(roots []int, id int) bool {
 // successor of the block just placed (see following), else the lowest block
 // not yet placed that does not return or complete, or, when only those
 // remain, the lowest.
-func (e *emitter) layout(m *pass.Manager) {
+func (e *emitter) layout(m *pass.AnalysisManager) {
 	n := e.function.Len()
 	placed := make([]bool, n)
 	e.order, e.after = nil, make([]int, n)

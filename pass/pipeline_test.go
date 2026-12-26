@@ -16,7 +16,7 @@ func TestNewPipeline(t *testing.T) {
 func TestPipeline_Add(t *testing.T) {
 	var log []string
 	add := func(name string) pass.Pass[*program.Program] {
-		return runner[*program.Program, pass.Preserved](func(*pass.Manager, *program.Program) (pass.Preserved, error) {
+		return runner[*program.Program, pass.Preserved](func(*pass.AnalysisManager, *program.Program) (pass.Preserved, error) {
 			log = append(log, name)
 			return pass.All, nil
 		})
@@ -25,7 +25,7 @@ func TestPipeline_Add(t *testing.T) {
 	pipeline.Add(add("a"), add("b"))
 	pipeline.Add(add("c"))
 
-	_, err := pipeline.Run(pass.NewManager(), program.New(nil))
+	_, err := pipeline.Run(pass.NewAnalysisManager(), program.New(nil))
 
 	require.NoError(t, err)
 	require.Equal(t, []string{"a", "b", "c"}, log)
@@ -45,12 +45,12 @@ func TestPipeline_Run(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			runs, computed := 0, 0
-			size := &pass.Analysis[int, int]{Run: func(*pass.Manager, int) int { computed++; return 0 }}
-			m := pass.NewManager()
+			size := &pass.Analysis[int, int]{Run: func(*pass.AnalysisManager, int) int { computed++; return 0 }}
+			m := pass.NewAnalysisManager()
 			size.Get(m, 1)
 			pipeline := pass.NewPipeline[int]()
 			for _, preserved := range tt.reports {
-				pipeline.Add(runner[int, pass.Preserved](func(*pass.Manager, int) (pass.Preserved, error) { runs++; return preserved, tt.err }))
+				pipeline.Add(runner[int, pass.Preserved](func(*pass.AnalysisManager, int) (pass.Preserved, error) { runs++; return preserved, tt.err }))
 			}
 
 			preserved, err := pipeline.Run(m, 1)

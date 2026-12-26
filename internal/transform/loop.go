@@ -21,7 +21,7 @@ type site struct {
 	index int
 }
 
-func newNest(m *pass.Manager, function *ssa.Function) *nest {
+func newNest(m *pass.AnalysisManager, function *ssa.Function) *nest {
 	return &nest{function: function, dominance: ssa.Dominance.Get(m, function), loops: ssa.Loops.Get(m, function), definitions: ssa.Definitions.Get(m, function)}
 }
 

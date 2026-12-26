@@ -121,7 +121,7 @@ func performed(t *testing.T, code instr.Opcode) (*ssa.Function, ssa.Operation) {
 	out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 
 	require.NoError(t, err)
-	require.NoError(t, ssa.Verify(pass.NewManager(), out))
+	require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 	var result ssa.Operation
 	for _, o := range out.Block(0).Operations {
 		if o.Op != ssa.OpState && o.Op != ssa.OpConst && len(o.Results) > 0 {

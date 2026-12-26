@@ -20,7 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type run[U, R any] func(*pass.Manager, U) (R, error)
+type run[U, R any] func(*pass.AnalysisManager, U) (R, error)
 
 // sliceFunction returns a function that slices its array param and stores the
 // slice to a global of bytes.
@@ -215,7 +215,7 @@ func TestSSAPass_Run(t *testing.T) {
 			want, wantErr := executionResult(t, prog)
 
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 
@@ -259,7 +259,7 @@ func TestSSAPass_Run(t *testing.T) {
 			want, wantErr := executionResult(t, prog)
 
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(o3, false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(o3, false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 			require.LessOrEqual(t, len(got.Locals), len(prog.Locals))
@@ -283,7 +283,7 @@ func TestSSAPass_Run(t *testing.T) {
 			// The join reads the array its entry loaded, past the store that
 			// replaced it, so only a homed load gives the first array's length.
 			reread := pass.NewPipeline[*ssa.Function]()
-			reread.Add(run[*ssa.Function, pass.Preserved](func(_ *pass.Manager, f *ssa.Function) (pass.Preserved, error) {
+			reread.Add(run[*ssa.Function, pass.Preserved](func(_ *pass.AnalysisManager, f *ssa.Function) (pass.Preserved, error) {
 				first := ssa.Value(-1)
 				for id := range f.Len() {
 					block := f.Block(id)
@@ -307,7 +307,7 @@ func TestSSAPass_Run(t *testing.T) {
 				return pass.None, nil
 			}))
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(reread, false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(reread, false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 
@@ -326,7 +326,7 @@ func TestSSAPass_Run(t *testing.T) {
 			want, wantErr := executionResult(t, prog)
 
 			got := duplicateConstants(prog)
-			preserved, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), got)
+			preserved, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 			if preserved != pass.All {
@@ -352,7 +352,7 @@ func TestSSAPass_Run(t *testing.T) {
 			o3.Add(transform.O3()...)
 			for _, pipeline := range []*pass.Pipeline[*ssa.Function]{pipeline(), o3} {
 				got := duplicateConstants(prog)
-				preserved, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
+				preserved, err := transform.NewSSAPass(pipeline, false).Run(pass.NewAnalysisManager(), got)
 				require.NoError(t, err)
 				require.NoError(t, program.Verify(got))
 				if preserved != pass.All {
@@ -434,7 +434,7 @@ func TestSSAPass_Run(t *testing.T) {
 			values, message := executionResult(t, prog)
 
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 			if len(got.Code) < len(prog.Code) {
@@ -479,7 +479,7 @@ func TestSSAPass_Run(t *testing.T) {
 		values, message := executionResult(t, prog)
 
 		got := duplicateConstants(prog)
-		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
+		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewAnalysisManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 
@@ -497,7 +497,7 @@ func TestSSAPass_Run(t *testing.T) {
 			instr.MustNew(instr.I64_CONST, 1), instr.MustNew(instr.I64_CONST, 50),
 			instr.MustNew(instr.I64_SHL)})
 		require.NoError(t, program.Verify(got))
-		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
+		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewAnalysisManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 		require.NotContains(t, instr.Format(got.Code), "i64.shl")
@@ -511,7 +511,7 @@ func TestSSAPass_Run(t *testing.T) {
 		got := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I64_EQZ), instr.MustNew(instr.DROP)},
 			program.WithConstants(types.I64(wide)))
 		require.NoError(t, program.Verify(got))
-		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
+		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewAnalysisManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 		require.NotContains(t, instr.Format(got.Code), "const.get")
@@ -523,7 +523,7 @@ func TestSSAPass_Run(t *testing.T) {
 		pipeline.Add(transform.NewDCEPass())
 
 		got := program.New([]instr.Instruction{instr.MustNew(instr.NOP), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.NOP)})
-		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
+		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewAnalysisManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 		require.Equal(t, instr.Format(instr.Marshal([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1)})), instr.Format(got.Code))
@@ -536,7 +536,7 @@ func TestSSAPass_Run(t *testing.T) {
 		got := program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2),
 			instr.MustNew(instr.I32_ADD), instr.MustNew(instr.DROP)})
-		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
+		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewAnalysisManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 		require.Empty(t, got.Code)
@@ -557,7 +557,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 		want, wantErr := executionResult(t, prog)
 		got := duplicateConstants(prog)
-		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
+		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewAnalysisManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 		require.NotContains(t, instr.Format(got.Constants[0].(*types.Function).Code), "i32.const 0x00000002")
@@ -592,7 +592,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 		want, wantErr := executionResult(t, prog)
 		got := duplicateConstants(prog)
-		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
+		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewAnalysisManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 
@@ -637,7 +637,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 		want, wantErr := executionResult(t, prog)
 		got := duplicateConstants(prog)
-		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
+		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewAnalysisManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 
@@ -679,7 +679,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 		want, wantErr := executionResult(t, prog)
 		got := duplicateConstants(prog)
-		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
+		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewAnalysisManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 
@@ -730,7 +730,7 @@ func TestSSAPass_Run(t *testing.T) {
 			want, wantErr := executionResult(t, input)
 			before := input.String()
 
-			preserved, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), input)
+			preserved, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewAnalysisManager(), input)
 			require.NoError(t, err)
 			require.Equal(t, tc.expects, preserved, tc.name)
 			require.NoError(t, program.Verify(input))
@@ -761,7 +761,7 @@ func TestSSAPass_Run(t *testing.T) {
 			}
 			require.NoError(t, program.Verify(prog))
 
-			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), prog)
+			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewAnalysisManager(), prog)
 
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(prog))
@@ -783,7 +783,7 @@ func TestSSAPass_Run(t *testing.T) {
 		require.NoError(t, program.Verify(prog))
 		want, wantErr := executionResult(t, prog)
 
-		_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), prog)
+		_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewAnalysisManager(), prog)
 
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(prog))
@@ -827,7 +827,7 @@ func TestSSAPass_Run(t *testing.T) {
 			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
 
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), got)
 
 			require.NoError(t, err, tc.name)
 			require.NoError(t, program.Verify(got), tc.name)
@@ -862,7 +862,7 @@ func TestSSAPass_Run(t *testing.T) {
 			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
 
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), got)
 
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
@@ -895,7 +895,7 @@ func TestSSAPass_Run(t *testing.T) {
 		want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
 
 		got := duplicateConstants(prog)
-		_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+		_, err := transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), got)
 
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
@@ -911,8 +911,8 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("does not invalidate program analyses while a temporary SSA pass runs", func(t *testing.T) {
 		calls := 0
-		manager := pass.NewManager()
-		size := &pass.Analysis[*program.Program, int]{Run: func(_ *pass.Manager, prog *program.Program) int {
+		manager := pass.NewAnalysisManager()
+		size := &pass.Analysis[*program.Program, int]{Run: func(_ *pass.AnalysisManager, prog *program.Program) int {
 			calls++
 			return len(prog.Code)
 		}}
@@ -920,7 +920,7 @@ func TestSSAPass_Run(t *testing.T) {
 		size.Get(manager, prog)
 
 		inner := pass.NewPipeline[*ssa.Function]()
-		inner.Add(run[*ssa.Function, pass.Preserved](func(*pass.Manager, *ssa.Function) (pass.Preserved, error) {
+		inner.Add(run[*ssa.Function, pass.Preserved](func(*pass.AnalysisManager, *ssa.Function) (pass.Preserved, error) {
 			return pass.None, nil
 		}))
 		outer := pass.NewPipeline[*program.Program]()
@@ -979,7 +979,7 @@ func TestSSAPass_Run(t *testing.T) {
 		t.Run("a recursive call keeps its constant callee and no value is homed", func(t *testing.T) {
 			f := fib.MustBuild()
 			prog := call(20, f)
-			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), prog)
+			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), prog)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(prog))
 
@@ -1013,7 +1013,7 @@ func TestSSAPass_Run(t *testing.T) {
 				"optimized": optimized,
 			} {
 				prog := call(10, countdown.MustBuild())
-				_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), prog)
+				_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewAnalysisManager(), prog)
 				require.NoError(t, err, name)
 				require.NoError(t, program.Verify(prog), name)
 				require.Equal(t, types.I32(55), run(prog, interp.WithThreshold(-1)), name)
@@ -1057,7 +1057,7 @@ func TestSSAPass_Run(t *testing.T) {
 					prog := program.New([]instr.Instruction{
 						instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, tc.flag),
 						instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(tc.f))
-					_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), prog)
+					_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewAnalysisManager(), prog)
 					require.NoError(t, err)
 					require.NoError(t, program.Verify(prog))
 					for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
@@ -1112,7 +1112,7 @@ func TestSSAPass_Run(t *testing.T) {
 			f := fn.MustBuild()
 
 			rewritten := duplicateConstants(program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.DROP)}, program.WithConstants(f)))
-			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), rewritten)
+			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewAnalysisManager(), rewritten)
 			require.NoError(t, err)
 			var got []instr.Opcode
 			instr.ForEach(rewritten.Constants[0].(*types.Function).Code, func(_ int, inst instr.Instruction) bool {
@@ -1165,7 +1165,7 @@ func TestSSAPass_Run(t *testing.T) {
 		}
 		opcodes := func(f *types.Function) []instr.Opcode {
 			rewritten := duplicateConstants(program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.DROP)}, program.WithConstants(f)))
-			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), rewritten)
+			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewAnalysisManager(), rewritten)
 			require.NoError(t, err)
 			var got []instr.Opcode
 			instr.ForEach(rewritten.Constants[0].(*types.Function).Code, func(_ int, inst instr.Instruction) bool {
@@ -1205,7 +1205,7 @@ func TestSSAPass_Run(t *testing.T) {
 			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
 
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 			values, message := executionResult(t, got, interp.WithThreshold(-1))
@@ -1324,7 +1324,7 @@ func TestSSAPass_Run(t *testing.T) {
 				want := run(prog)
 
 				got := duplicateConstants(prog)
-				_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+				_, err := transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), got)
 				require.NoError(t, err)
 				require.NoError(t, program.Verify(got))
 				require.Equal(t, want, run(got))
@@ -1393,7 +1393,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 		got := duplicateConstants(prog)
 		start := time.Now()
-		_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+		_, err := transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), got)
 		elapsed := time.Since(start)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
@@ -1422,7 +1422,7 @@ func TestSSAPass_Run(t *testing.T) {
 			require.NoError(t, program.Verify(prog))
 			want := run(prog)
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 			require.Equal(t, want, run(got))
@@ -1493,7 +1493,7 @@ func TestSSAPass_Run(t *testing.T) {
 			want := run(prog)
 
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 			require.Equal(t, want, run(got))
@@ -1635,7 +1635,7 @@ func TestSSAPass_Run(t *testing.T) {
 		check := func(t *testing.T, prog *program.Program) *types.Function {
 			require.NoError(t, program.Verify(prog))
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
@@ -1788,7 +1788,7 @@ func TestSSAPass_Run(t *testing.T) {
 			require.NoError(t, program.Verify(prog))
 
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 			for _, c := range got.Constants {
@@ -1850,7 +1850,7 @@ func TestSSAPass_Run(t *testing.T) {
 			require.NoError(t, program.Verify(prog))
 
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 			want, _ := executionResult(t, prog)
@@ -1878,7 +1878,7 @@ func TestSSAPass_Run(t *testing.T) {
 			require.NoError(t, program.Verify(prog))
 
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 			want, _ := executionResult(t, prog)
@@ -1924,7 +1924,7 @@ func TestSSAPass_Run(t *testing.T) {
 				before := prog.Constants[0].(*types.Function).Code
 
 				got := duplicateConstants(prog)
-				_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
+				_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewAnalysisManager(), got)
 				require.NoError(t, err, name)
 				require.NoError(t, program.Verify(got), name+" "+pipelineName)
 				if tc.changed {
@@ -1980,7 +1980,7 @@ func TestSSAPass_Run(t *testing.T) {
 				before := prog.Constants[0].(*types.Function).Code
 
 				got := duplicateConstants(prog)
-				_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewManager(), got)
+				_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewAnalysisManager(), got)
 				require.NoError(t, err, name)
 				require.NoError(t, program.Verify(got), name)
 				emitted := got.Constants[0].(*types.Function).Code
@@ -2045,7 +2045,7 @@ func TestSSAPass_Run(t *testing.T) {
 			before := prog.Constants[0].(*types.Function).Code
 
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 			emitted := got.Constants[0].(*types.Function).Code
@@ -2095,7 +2095,7 @@ func TestSSAPass_Run(t *testing.T) {
 			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
 
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 			require.NotEqual(t, prog.Constants[0].(*types.Function).Code, got.Constants[0].(*types.Function).Code)
@@ -2139,7 +2139,7 @@ func TestSSAPass_Run(t *testing.T) {
 			got := duplicateConstants(prog)
 			passes := pass.NewPipeline[*ssa.Function]()
 			passes.Add(transform.O3()...)
-			_, err := transform.NewSSAPass(passes, false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(passes, false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 
@@ -2193,7 +2193,7 @@ func TestSSAPass_Run(t *testing.T) {
 			got := duplicateConstants(prog)
 			passes := pass.NewPipeline[*ssa.Function]()
 			passes.Add(transform.O3()...)
-			_, err := transform.NewSSAPass(passes, false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(passes, false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 
@@ -2230,7 +2230,7 @@ func TestSSAPass_Run(t *testing.T) {
 			program.WithConstants(fast), program.WithTypes(types.TypeI32(), i64))
 		require.NoError(t, program.Verify(prog))
 
-		_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewManager(), prog)
+		_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewAnalysisManager(), prog)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(prog))
 		got := prog.Constants[0].(*types.Function)
@@ -2292,7 +2292,7 @@ func TestSSAPass_Run(t *testing.T) {
 			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
 
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(o3, false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(o3, false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 			var emitted []instr.Opcode
@@ -2349,7 +2349,7 @@ func TestSSAPass_Run(t *testing.T) {
 				before := prog.Constants[0].(*types.Function).Code
 
 				got := duplicateConstants(prog)
-				_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewManager(), got)
+				_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewAnalysisManager(), got)
 				require.NoError(t, err, name)
 				require.NoError(t, program.Verify(got), name)
 				require.NotEqual(t, before, got.Constants[0].(*types.Function).Code, name)
@@ -2383,7 +2383,7 @@ func TestSSAPass_Run(t *testing.T) {
 			}, program.WithConstants(tt.value, fn), program.WithTypes(i32, types.TypeI64()))
 			require.NoError(t, program.Verify(prog), tt.name)
 			optimized := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewManager(), optimized)
+			_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewAnalysisManager(), optimized)
 			require.NoError(t, err, tt.name)
 			require.NoError(t, program.Verify(optimized), tt.name)
 			require.NotEqual(t, fn.Code, optimized.Constants[1].(*types.Function).Code, tt.name)
@@ -2426,7 +2426,7 @@ func TestSSAPass_Run(t *testing.T) {
 			require.NoError(t, program.Verify(input))
 			before := input.String()
 
-			preserved, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), input)
+			preserved, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewAnalysisManager(), input)
 			require.NoError(t, err)
 			require.Equal(t, pass.All, preserved, name)
 			require.Equal(t, before, input.String(), name)
@@ -2437,7 +2437,7 @@ func TestSSAPass_Run(t *testing.T) {
 		input := program.New([]instr.Instruction{
 			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.DUP), instr.MustNew(instr.I32_ADD)}, program.WithGlobals(types.TypeI32()))
 
-		preserved, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), input)
+		preserved, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewAnalysisManager(), input)
 
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
@@ -2463,10 +2463,10 @@ func TestSSAPass_Run(t *testing.T) {
 		plain := duplicateConstants(prog)
 		reloaded.Positions = positioned(reloaded.Code, 0)
 
-		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), prog)
+		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewAnalysisManager(), prog)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(prog))
-		_, err = transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), plain)
+		_, err = transform.NewSSAPass(pipeline, false).Run(pass.NewAnalysisManager(), plain)
 		require.NoError(t, err)
 
 		// The second addition of the pair is gone: sources 4 to 6 with it. The
@@ -2493,7 +2493,7 @@ func TestSSAPass_Run(t *testing.T) {
 			program.WithConstants(leaf, caller))
 		leaf.Positions, caller.Positions = positioned(leaf.Code, 1000), positioned(caller.Code, 2000)
 
-		_, err := transform.NewSSAPass(optimized, true).Run(pass.NewManager(), prog)
+		_, err := transform.NewSSAPass(optimized, true).Run(pass.NewAnalysisManager(), prog)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(prog))
 		require.NotContains(t, instr.Format(caller.Code), "call")
@@ -2518,7 +2518,7 @@ func TestSSAPass_Run(t *testing.T) {
 			program.WithConstants(leaf, caller))
 		caller.Positions = positioned(caller.Code, 2000)
 
-		_, err := transform.NewSSAPass(optimized, true).Run(pass.NewManager(), prog)
+		_, err := transform.NewSSAPass(optimized, true).Run(pass.NewAnalysisManager(), prog)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(prog))
 		require.NotContains(t, instr.Format(caller.Code), "call")
@@ -2538,7 +2538,7 @@ func TestSSAPass_Run(t *testing.T) {
 			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 			program.WithConstants(leaf), program.WithGlobals(types.TypeI32()))
 
-		_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), true).Run(pass.NewManager(), prog)
+		_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), true).Run(pass.NewAnalysisManager(), prog)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(prog))
 		require.NotContains(t, instr.Format(prog.Code), "call")
@@ -2562,7 +2562,7 @@ func TestSSAPass_Run(t *testing.T) {
 		require.NoError(t, program.Verify(prog))
 		before := fn.Code
 
-		_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), prog)
+		_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewAnalysisManager(), prog)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(prog))
 		require.Equal(t, before, fn.Code)
@@ -2581,7 +2581,7 @@ func TestSSAPass_Run(t *testing.T) {
 		goodBefore, firstBefore, secondBefore := good.Code, first.Code, second.Code
 		firstPositions, secondPositions := first.Positions, second.Positions
 
-		preserved, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), prog)
+		preserved, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewAnalysisManager(), prog)
 		require.NoError(t, err)
 		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, program.Verify(prog))
@@ -2603,7 +2603,7 @@ func TestSSAPass_Run(t *testing.T) {
 		require.Error(t, program.Verify(prog))
 		before := prog.String()
 
-		preserved, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), prog)
+		preserved, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewAnalysisManager(), prog)
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, prog.String())
@@ -2628,7 +2628,7 @@ func TestSSAPass_Run(t *testing.T) {
 		// Only the third call optimizes, so a second round trip of the same function would start from the first one's output.
 		calls := 0
 		counted := pass.NewPipeline[*ssa.Function]()
-		counted.Add(run[*ssa.Function, pass.Preserved](func(manager *pass.Manager, f *ssa.Function) (pass.Preserved, error) {
+		counted.Add(run[*ssa.Function, pass.Preserved](func(manager *pass.AnalysisManager, f *ssa.Function) (pass.Preserved, error) {
 			calls++
 			if calls == 3 {
 				_, err := optimized.Run(manager, f)
@@ -2636,7 +2636,7 @@ func TestSSAPass_Run(t *testing.T) {
 			}
 			return pass.All, nil
 		}))
-		preserved, err := transform.NewSSAPass(counted, false).Run(pass.NewManager(), prog)
+		preserved, err := transform.NewSSAPass(counted, false).Run(pass.NewAnalysisManager(), prog)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(prog))
 		require.Equal(t, 2, calls)
@@ -2660,7 +2660,7 @@ func TestSSAPass_Run(t *testing.T) {
 		require.NoError(t, program.Verify(prog))
 		before := prog.String()
 
-		preserved, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), prog)
+		preserved, err := transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), prog)
 		require.NoError(t, err)
 		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, prog.String())
@@ -2690,7 +2690,7 @@ func TestSSAPass_Run(t *testing.T) {
 		want, wantErr := executionResult(t, prog, interp.WithThreshold(-1), interp.WithFuel(1<<24))
 
 		got := duplicateConstants(prog)
-		_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), got)
+		_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewAnalysisManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 		for _, local := range got.Constants[0].(*types.Function).Locals[len(loop.Locals):] {
@@ -2733,7 +2733,7 @@ func TestSSAPass_Run(t *testing.T) {
 		results := map[string]bool{}
 		for range 200 {
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 			results[got.String()] = true
@@ -2764,7 +2764,7 @@ func TestSSAPass_Run(t *testing.T) {
 		got := duplicateConstants(prog)
 		optimized := pass.NewPipeline[*ssa.Function]()
 		optimized.Add(transform.O3()...)
-		_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+		_, err := transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 
@@ -2819,12 +2819,12 @@ func TestSSAPass_Run(t *testing.T) {
 			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
 
 			plain := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), plain)
+			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), plain)
 			require.NoError(t, err, name)
 			require.Equal(t, 2, calls(plain), name)
 
 			got := duplicateConstants(prog)
-			_, err = transform.NewSSAPass(optimized, true).Run(pass.NewManager(), got)
+			_, err = transform.NewSSAPass(optimized, true).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err, name)
 			require.NoError(t, program.Verify(got), name)
 			require.Equal(t, tc.calls, calls(got), name)
@@ -2857,7 +2857,7 @@ func TestSSAPass_Run(t *testing.T) {
 		// integer addition becomes a float one, which the emitted code cannot verify.
 		calls := 0
 		sabotage := pass.NewPipeline[*ssa.Function]()
-		sabotage.Add(run[*ssa.Function, pass.Preserved](func(_ *pass.Manager, f *ssa.Function) (pass.Preserved, error) {
+		sabotage.Add(run[*ssa.Function, pass.Preserved](func(_ *pass.AnalysisManager, f *ssa.Function) (pass.Preserved, error) {
 			calls++
 			if calls != 2 {
 				return pass.All, nil
@@ -2871,7 +2871,7 @@ func TestSSAPass_Run(t *testing.T) {
 			}
 			return pass.None, nil
 		}))
-		_, err := transform.NewSSAPass(sabotage, true).Run(pass.NewManager(), prog)
+		_, err := transform.NewSSAPass(sabotage, true).Run(pass.NewAnalysisManager(), prog)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(prog))
 		require.Equal(t, leafBefore, leaf.Code)
@@ -2918,7 +2918,7 @@ func TestSSAPass_Run(t *testing.T) {
 		want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
 
 		got := duplicateConstants(prog)
-		_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+		_, err := transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 		code := instr.Unmarshal(got.Constants[0].(*types.Function).Code)
@@ -3007,7 +3007,7 @@ func TestSSAPass_Run(t *testing.T) {
 				want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
 
 				got := duplicateConstants(prog)
-				_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+				_, err := transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), got)
 				require.NoError(t, err)
 				require.NoError(t, program.Verify(got))
 				out := got.Constants[0].(*types.Function)
@@ -3054,7 +3054,7 @@ func TestSSAPass_Run(t *testing.T) {
 		require.Equal(t, []types.Value{types.I32(36)}, want)
 
 		got := duplicateConstants(prog)
-		_, err = transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+		_, err = transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 		out := got.Constants[0].(*types.Function)
@@ -3114,7 +3114,7 @@ func TestSSAPass_Run(t *testing.T) {
 		require.Equal(t, []types.Value{types.I32(72)}, want)
 
 		got := duplicateConstants(prog)
-		_, err = transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+		_, err = transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 		out := got.Constants[0].(*types.Function)
@@ -3162,7 +3162,7 @@ func TestSSAPass_Run(t *testing.T) {
 			require.Equal(t, []types.Value{types.I32(42)}, want)
 
 			got := duplicateConstants(prog)
-			_, err = transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+			_, err = transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 			out := got.Constants[0].(*types.Function)
@@ -3228,14 +3228,14 @@ func TestSSAPass_Run(t *testing.T) {
 			require.NoError(t, program.Verify(prog), name)
 
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewAnalysisManager(), got)
 			require.NoError(t, err, name)
 			require.Equal(t, fn.Code, got.Constants[0].(*types.Function).Code, name)
 		}
 	})
 }
 
-func (r run[U, R]) Run(m *pass.Manager, unit U) (R, error) {
+func (r run[U, R]) Run(m *pass.AnalysisManager, unit U) (R, error) {
 	return r(m, unit)
 }
 

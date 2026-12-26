@@ -12,7 +12,7 @@ import (
 
 func TestCFG(t *testing.T) {
 	t.Run("returns the graph the manager cached", func(t *testing.T) {
-		m := pass.NewManager()
+		m := pass.NewAnalysisManager()
 		fn := types.NewFunctionBuilder(nil).Append(instr.MustNew(instr.RETURN)).MustBuild()
 
 		got := analysis.CFG.Get(m, fn)
@@ -25,6 +25,6 @@ func TestCFG(t *testing.T) {
 		fn := types.NewFunctionBuilder(nil).Append(instr.MustNew(instr.BR, 10)).MustBuild()
 
 		var jump *analysis.JumpError
-		require.ErrorAs(t, analysis.CFG.Get(pass.NewManager(), fn).Err, &jump)
+		require.ErrorAs(t, analysis.CFG.Get(pass.NewAnalysisManager(), fn).Err, &jump)
 	})
 }

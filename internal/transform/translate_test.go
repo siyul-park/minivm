@@ -50,7 +50,7 @@ func TestTranslate(t *testing.T) {
 
 		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, `func 1:0
 blk0: ()
 	v1:i32 = const 0
@@ -90,7 +90,7 @@ blk3: () <-- (blk1)
 
 		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Contains(t, ssa.Format(out), "return")
 	})
 
@@ -104,7 +104,7 @@ blk3: () <-- (blk1)
 
 		out, _, err := transform.Translate(m, nil, 0, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, `func 0:0
 blk0: ()
 	v1:ref = const 2
@@ -124,7 +124,7 @@ blk0: ()
 
 		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, `func 1:0
 blk0: ()
 	v1:i32 = const 1
@@ -141,7 +141,7 @@ blk0: ()
 
 		root, _, err := transform.Translate(transform.Module{}, nil, 1, fn, header)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), root))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), root))
 		require.Equal(t, `func 1:2
 blk0: (v1:ref)
 	jump blk1(v1)
@@ -167,7 +167,7 @@ blk3: (v4:ref) <-- (blk1)
 
 		entry, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), entry))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), entry))
 		require.Equal(t, `func 1:0
 blk0: ()
 	v1:ref = load local[0]
@@ -194,7 +194,7 @@ blk3: (v6:ref) <-- (blk1)
 		// both rotate (the blk0 it prepends above) and a later pass's own
 		// rebuild.
 		require.Equal(t, ssa.Frame{Address: 1, IP: header, Returns: 1}, root.Entry())
-		_, err = transform.NewFoldPass().Run(pass.NewManager(), root)
+		_, err = transform.NewFoldPass().Run(pass.NewAnalysisManager(), root)
 		require.NoError(t, err)
 		require.Equal(t, ssa.Frame{Address: 1, IP: header, Returns: 1}, root.Entry())
 	})
@@ -216,7 +216,7 @@ blk3: (v6:ref) <-- (blk1)
 		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, header)
 		require.NoError(t, err)
 		require.NotNil(t, out)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Empty(t, out.Block(0).Params)
 		require.Contains(t, ssa.Format(out), "int.sdiv")
 	})
@@ -269,7 +269,7 @@ blk3: (v6:ref) <-- (blk1)
 
 				out, _, err := transform.Translate(transform.Module{Types: []types.Type{types.NewArrayType(types.TypeI32())}}, nil, address, fn, 0)
 				require.NoError(t, err, "%s module=%v", trap, module)
-				require.NoError(t, ssa.Verify(pass.NewManager(), out))
+				require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 				var ends []ssa.Term
 				for id := range out.Len() {
 					ends = append(ends, out.Block(id).Terminator.Term)
@@ -291,7 +291,7 @@ blk3: (v6:ref) <-- (blk1)
 
 		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, `func 1:0
 blk0: ()
 	v1:i32 = load local[0]
@@ -534,7 +534,7 @@ blk1: (v5:i32) <-- (blk0)
 
 		out, _, err := transform.Translate(transform.Module{Tags: []*types.Tag{yield}}, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, `func 1:0
 blk0: ()
 	v1:ref = load local[0]
@@ -587,7 +587,7 @@ blk6: () <-- (blk1)
 
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, `func 1:0
 blk0: ()
 	v1:i32 = load local[0]
@@ -629,7 +629,7 @@ blk2: () <-- (blk0)
 
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, `func 1:0
 blk0: ()
 	v1:i32 = load local[0]
@@ -667,7 +667,7 @@ blk4: () <-- (blk0)
 		} {
 			out, _, err := transform.Translate(m, nil, 2, fn, 0)
 			require.NoError(t, err)
-			require.NoError(t, ssa.Verify(pass.NewManager(), out))
+			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 			require.Equal(t, `func 2:0
 blk0: ()
 	v1:i32 = const 1
@@ -706,7 +706,7 @@ blk0: ()
 				require.ErrorIs(t, err, transform.ErrUnsupported, tt.name)
 				continue
 			}
-			require.NoError(t, ssa.Verify(pass.NewManager(), out), tt.name)
+			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out), tt.name)
 			require.NotContains(t, ssa.Format(out), "suspend ", tt.name)
 		}
 	})
@@ -734,7 +734,7 @@ blk0: ()
 
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		text := ssa.Format(out)
 		require.Contains(t, text, "resume 2 state")
 		require.NotContains(t, text, " fallback\n")
@@ -775,7 +775,7 @@ blk0: ()
 			m := transform.Module{Constants: []types.Boxed{types.BoxRef(2)}, Objects: transform.Objects{2: tt.body}, Tags: []*types.Tag{yield, other}, Continuations: tt.continuations}
 			out, _, err := transform.Translate(m, tt.profiles, 1, fn, 0)
 			require.NoError(t, err, tt.name)
-			require.NoError(t, ssa.Verify(pass.NewManager(), out), tt.name)
+			require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out), tt.name)
 			text := ssa.Format(out)
 			require.Contains(t, text, fmt.Sprintf("ip=%d returns=1 stack=", at), tt.name)
 			require.Contains(t, text, "resume 0 tags 0x1 state", tt.name)
@@ -810,7 +810,7 @@ blk0: ()
 
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, `func 1:0
 blk0: ()
 	v1:ref = const 2
@@ -861,7 +861,7 @@ blk6: () <-- (blk1)
 
 		out, _, err := transform.Translate(m, nil, 0, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, `func 0:0
 blk0: ()
 	v1:ref = load global[0]
@@ -963,7 +963,7 @@ blk2: () <-- (blk0)
 					require.ErrorIs(t, err, transform.ErrUnsupported)
 					return
 				}
-				require.NoError(t, ssa.Verify(pass.NewManager(), out))
+				require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 				require.NotContains(t, ssa.Format(out), "next")
 			})
 		}
@@ -1017,7 +1017,7 @@ blk2: () <-- (blk0)
 				})
 				out, _, err := transform.Translate(transform.Module{Tags: []*types.Tag{yield}}, nil, 1, drive, 0)
 				require.NoError(t, err)
-				require.NoError(t, ssa.Verify(pass.NewManager(), out))
+				require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 				require.Contains(t, ssa.Format(out), fmt.Sprintf("ip=%d returns=1 stack=", at))
 				require.Contains(t, ssa.Format(out), tt.want)
 				require.NotContains(t, ssa.Format(out), "next")
@@ -1050,7 +1050,7 @@ blk2: () <-- (blk0)
 
 		out, _, err := transform.Translate(m, nil, 1, drive, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		text := ssa.Format(out)
 		require.Equal(t, 1, strings.Count(text, " resume 0 tags 0x1 state "), text)
 		require.NotContains(t, text, " fallback\n")
@@ -1078,7 +1078,7 @@ blk2: () <-- (blk0)
 		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 		require.NoError(t, err)
 		require.NotNil(t, out)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 	})
 
 	t.Run("guards an array load in a function that also calls", func(t *testing.T) {
@@ -1096,7 +1096,7 @@ blk2: () <-- (blk0)
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
 		require.NotNil(t, out)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Contains(t, ssa.Format(out), "guard.shape")
 	})
 
@@ -1112,7 +1112,7 @@ blk2: () <-- (blk0)
 
 		out, _, err := transform.Translate(transform.Module{}, profiles, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.NotContains(t, ssa.Format(out), "guard.shape")
 		require.Contains(t, ssa.Format(out), "array.get")
 	})
@@ -1134,7 +1134,7 @@ blk2: () <-- (blk0)
 
 		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 
 		require.Equal(t, `func 1:0
 blk0: ()
@@ -1179,7 +1179,7 @@ blk3: () <-- (blk1)
 
 		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 
 		require.Equal(t, `func 1:0
 blk0: ()
@@ -1203,7 +1203,7 @@ blk0: ()
 
 		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 
 		require.Equal(t, `func 1:0
 blk0: ()
@@ -1231,7 +1231,7 @@ blk0: ()
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
 		require.NotNil(t, out)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Contains(t, ssa.Format(out), "guard.shape")
 	})
 
@@ -1247,7 +1247,7 @@ blk0: ()
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
 		require.NotNil(t, out)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Contains(t, ssa.Format(out), "guard.shape")
 	})
 
@@ -1263,7 +1263,7 @@ blk0: ()
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
 		require.NotNil(t, out)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 
 		shapes := map[ssa.Op]ssa.Shape{}
 		for b := range out.Len() {
@@ -1293,7 +1293,7 @@ blk0: ()
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
 		require.NotNil(t, out)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 
 		var casts []ssa.Type
 		for b := range out.Len() {
@@ -1321,7 +1321,7 @@ blk0: ()
 
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 
 		var forms []ssa.Form
 		var key types.Kind
@@ -1361,7 +1361,7 @@ blk0: ()
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
 		require.NotNil(t, out)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 
 		var boxes []ssa.Value
 		for b := range out.Len() {
@@ -1399,7 +1399,7 @@ blk0: ()
 		}
 		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 
 		var incoming []ssa.Type
 		for id := range out.Len() {
@@ -1434,7 +1434,7 @@ blk0: ()
 
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 
 		states := map[ssa.Value]ssa.Frame{}
 		var boxes []ssa.Operation
@@ -1468,7 +1468,7 @@ blk0: ()
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
 		require.NotNil(t, out)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Contains(t, ssa.Format(out), "kind ref")
 	})
 
@@ -1483,7 +1483,7 @@ blk0: ()
 
 		out, _, err := transform.Translate(transform.Module{Types: []types.Type{record}}, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 
 		require.Equal(t, `func 1:0
 blk0: ()
@@ -1514,7 +1514,7 @@ blk0: ()
 
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Contains(t, ssa.Format(out), "v3:ref = guard.shape v1 struct type ")
 		require.Contains(t, ssa.Format(out), "f64 = struct.get v3, v2")
 	})
@@ -1534,7 +1534,7 @@ blk0: ()
 
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, `func 1:0
 blk0: ()
 	v1:i32 = load local[0]
@@ -1570,7 +1570,7 @@ blk2: () <-- (blk0)
 
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, `func 1:0
 blk0: ()
 	jump blk1()
@@ -1611,7 +1611,7 @@ blk3: () <-- (blk1)
 
 		out, members, err := transform.Translate(m, nil, 1, ping, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, []int{1, 2}, members)
 		require.Equal(t, `func 1:0
 blk0: ()
@@ -1698,7 +1698,7 @@ blk6: () <-- (blk4)
 
 				out, members, err := transform.Translate(m, nil, 1, ping, 0)
 				require.NoError(t, err)
-				require.NoError(t, ssa.Verify(pass.NewManager(), out))
+				require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 				require.Equal(t, []int{1}, members)
 				require.Contains(t, ssa.Format(out), "exit state")
 				require.NotContains(t, ssa.Format(out), "addr=2 ")
@@ -1717,7 +1717,7 @@ blk6: () <-- (blk4)
 
 		out, members, err := transform.Translate(m, nil, 1, ping, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, []int{1, 2}, members)
 		require.Contains(t, ssa.Format(out), "addr=2 ")
 	})
@@ -1734,7 +1734,7 @@ blk6: () <-- (blk4)
 		out, members, err := transform.Translate(m, nil, 1, ping, 0)
 		require.NoError(t, err)
 		require.NotNil(t, out)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, []int{1, 2}, members)
 		require.Contains(t, ssa.Format(out), "exit state")
 	})
@@ -1752,7 +1752,7 @@ blk6: () <-- (blk4)
 		out, members, err := transform.Translate(m, nil, 1, ping, 0)
 		require.NoError(t, err)
 		require.NotNil(t, out)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, []int{1, 2}, members)
 		require.Contains(t, ssa.Format(out), "exit state")
 	})
@@ -1768,7 +1768,7 @@ blk6: () <-- (blk4)
 
 		out, members, err := transform.Translate(m, nil, 1, ping, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, []int{1}, members)
 		require.Contains(t, ssa.Format(out), "exit state")
 	})
@@ -1798,7 +1798,7 @@ blk6: () <-- (blk4)
 		out, members, err := transform.Translate(m, profiles, 1, ping, 0)
 		require.NoError(t, err)
 		require.NotNil(t, out)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, []int{1, 2}, members)
 		text := ssa.Format(out)
 		require.Contains(t, text, "ref = const 3\n")
@@ -1825,7 +1825,7 @@ blk6: () <-- (blk4)
 
 		out, _, err := transform.Translate(transform.Module{Constants: constants, Objects: objects}, nil, 1, fns[0], 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		text := ssa.Format(out)
 		require.Equal(t, 1, strings.Count(text, "exit state"))
 		require.Contains(t, text, "addr=4 ")
@@ -1846,7 +1846,7 @@ blk6: () <-- (blk4)
 
 		out, _, err := transform.Translate(m, nil, 1, wide, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Contains(t, ssa.Format(out), "exit state")
 	})
 
@@ -1861,7 +1861,7 @@ blk6: () <-- (blk4)
 		out, _, err := transform.Translate(m, profiles, 1, fn, 0)
 		require.NoError(t, err)
 		require.NotNil(t, out)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, fmt.Sprintf(`func 1:0
 blk0: ()
 	v1:i32 = load local[0]
@@ -1915,7 +1915,7 @@ blk2: () <-- (blk0)
 		out, _, err := transform.Translate(m, nil, 0, fn, 0)
 		require.NoError(t, err)
 		require.NotNil(t, out)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, fmt.Sprintf(`func 0:0
 blk0: ()
 	v1:i32 = const 5
@@ -1970,7 +1970,7 @@ blk0: ()
 		out, _, err := transform.Translate(m, profiles, 1, fn, 0)
 		require.NoError(t, err)
 		require.NotNil(t, out)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		typ := uintptr(unsafe.Pointer(target.Typ))
 		require.Equal(t, fmt.Sprintf(`func 1:0
 blk0: ()
@@ -1998,7 +1998,7 @@ blk0: ()
 
 		out, _, err := transform.Translate(m, nil, 0, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, `func 0:0
 blk0: ()
 	v1:ref = load global[0]
@@ -2023,7 +2023,7 @@ blk0: ()
 
 		out, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, `func 1:0
 blk0: ()
 	v1:ref = load local[0]
@@ -2040,7 +2040,7 @@ blk0: ()
 		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 		require.NoError(t, err)
 		require.NotNil(t, out)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, fmt.Sprintf(`func 1:0
 blk0: ()
 	v1:i32 = load local[0]
@@ -2064,7 +2064,7 @@ blk2: () <-- (blk0)
 		out, _, err := transform.Translate(transform.Module{}, profiles, 1, fn, 0)
 		require.NoError(t, err)
 		require.NotNil(t, out)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, fmt.Sprintf(`func 1:0
 blk0: ()
 	v1:i32 = load local[0]
@@ -2133,7 +2133,7 @@ blk4: () <-- (blk1)
 
 		out, _, err := transform.Translate(m, profiles, 0, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, `func 0:0
 blk0: ()
 	v1:i32 = load local[1]
@@ -2167,7 +2167,7 @@ blk2: () <-- (blk0)
 
 		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, `func 1:0
 blk0: ()
 	v1:i64 = load local[0]
@@ -2189,7 +2189,7 @@ blk0: ()
 
 		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, `func 1:0
 blk0: ()
 	v1:ref = load local[0]
@@ -2239,7 +2239,7 @@ blk0: ()
 
 		out, _, err := transform.Translate(transform.Module{}, nil, 1, mapped(types.TypeI32(), types.TypeI32()), 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, []string{
 			"guard map key i32 elem i32", "map.len",
 			"guard map key i32 elem i32", "map.set",
@@ -2287,7 +2287,7 @@ blk0: ()
 
 		out, _, err = transform.Translate(transform.Module{}, nil, 1, mapped(types.TypeAny(), types.TypeI32()), 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, []string{
 			"guard map key any elem i32", "map.len",
 			"guard map key any elem i32", "map.set",
@@ -2322,12 +2322,12 @@ blk0: ()
 
 		out, _, err := transform.Translate(transform.Module{}, nil, 1, mapped(types.TypeString()), 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, 4, guards(out))
 
 		out, _, err = transform.Translate(transform.Module{}, nil, 1, mapped(types.NewArrayType(types.TypeI32())), 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Zero(t, guards(out))
 	})
 
@@ -2340,7 +2340,7 @@ blk0: ()
 		}
 		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		for _, op := range out.Block(0).Operations {
 			require.NotEqual(t, ssa.OpGuardShape, op.Op)
 		}
@@ -2371,7 +2371,7 @@ blk0: ()
 
 		out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 		require.Equal(t, `func 1:0
 blk0: ()
 	v1:ref = const 0
@@ -2406,7 +2406,7 @@ func requireSpanFallback(t *testing.T, params []types.Type, code func(b *instr.B
 
 	out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 	require.NoError(t, err)
-	require.NoError(t, ssa.Verify(pass.NewManager(), out))
+	require.NoError(t, ssa.Verify(pass.NewAnalysisManager(), out))
 	text := ssa.Format(out)
 	prefix := width(instr.LOCAL_GET, 0) + width(instr.BR_IF, 0) + width(instr.I32_CONST, 0) + width(instr.RETURN)
 	require.Contains(t, text, fmt.Sprintf("ip=%d returns=1 stack=", prefix+ip))
