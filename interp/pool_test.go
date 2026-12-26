@@ -433,7 +433,7 @@ func TestPool_Get(t *testing.T) {
 
 		const threshold = 64
 		profiler := prof.New()
-		p, err := interp.NewPool(prog, 2, interp.WithThreshold(threshold), interp.WithProfiler(profiler))
+		p, err := interp.NewPool(prog, 2, interp.WithThreshold(threshold), interp.WithQueue(0), interp.WithProfiler(profiler))
 		require.NoError(t, err)
 		defer p.Close()
 
@@ -462,11 +462,6 @@ func TestPool_Get(t *testing.T) {
 			}
 			runErr = run(vm)
 			runs++
-			if runs > threshold {
-				// Past the total that submits, further Runs only wait for
-				// the background compile: give it time instead of Runs.
-				time.Sleep(5 * time.Millisecond)
-			}
 			if runErr != nil {
 				return true
 			}
@@ -480,8 +475,8 @@ func TestPool_Get(t *testing.T) {
 		// total without pool-wide aggregation. Pool-wide aggregation submits
 		// at about threshold total; the rest is strict alternation (only the
 		// interpreter whose turn crosses the total submits, then drains and
-		// enters on its later turns) and the compile's own latency, which
-		// each Run past threshold waits out. Half a threshold of slack still
+		// enters on its later turns); the compile adds no Run, running where
+		// it is requested (WithQueue(0)). Half a threshold of slack still
 		// separates the two well short of 2x.
 		require.LessOrEqual(t, runs, threshold+threshold/2)
 

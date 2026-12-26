@@ -7,9 +7,9 @@ description: Use when writing or changing code in a project with a lighthouse.to
 
 # Lighthouse
 
-Lighthouse is the project's decision memory. A **decision** is what was
-decided and why; **rules** are the checks the engine compiles from decisions;
-every change is checked against them. A **judgment** (`pass`, `fail` or
+Lighthouse is the project's rule memory. A **rule** is what was
+decided and why, with the check that enforces it; every change is checked
+against the rules. A **judgment** (`pass`, `fail` or
 `notApplicable`) is a label on one finding; a **suppression** says a finding
 that is right is left in place on purpose, either in the code (a directive) or
 outside it (`external`, recorded with a justification). A finding someone
@@ -19,74 +19,147 @@ judged is remembered with its reason and is not raised again.
 
 1. **Check** the files you changed: MCP tool `check` (with `changed: true`), or
    `lighthouse check --changed --format json`.
-2. **Understand** the findings: they come grouped by decision, then by file.
-   A group says once what its decision requires and what the code should look
+2. **Understand** the findings: they come grouped by rule, then by file.
+   A group says once what its rule requires and what the code should look
    like (`expected`), plus the evidence all its findings share; a finding is
    `[line:col, message, fingerprint prefix]` with the evidence that sets it
    apart as an optional fourth element. For more (the context, every example),
-   read the decision: MCP resource `lighthouse://decisions/<id>`, tool
-   `decision_show`, or `lighthouse decision show <id>`. `detail: "full"` (`--detail full`)
+   read the rule: MCP resource `lighthouse://rules/<id>`, tool
+   `rule_show`, or `lighthouse rule show <id>`. `detail: "full"` (`--detail full`)
    returns one self-contained record per finding instead.
-3. **Fix** the code, then **recheck**. Each group says how its decision is
+3. **Fix** the code, then **recheck**. Each group says how its rule is
    fixed: `fix` names who makes the fix, its `safety` (`safe` or `unsafe`),
    whether it runs here and the call that applies it, and `brief` marks a
-   decision whose findings you fix by hand with the brief of `review_show`.
+   rule whose findings you fix by hand with the brief of `review_show`.
    The loop:
    1. `check`.
    2. `fix` the groups whose `fix` is `safe` and runs.
    3. For the others, `review_show` the finding, edit with its brief, `check` again.
    4. An `unsafe` fix that runs (every fix by a model is) is previewed first: `fix` the group, read the diffs, then run the `apply` of a preview to write exactly that fix. Passing `noModels` asks no model.
    A check shows no diff; `fix` does. Only `safe` fixes are written, whoever
-   makes them; an `unsafe` fix is shown as a preview with its diff, unless the project's `[fix] unsafe = true`
+   makes them; an `unsafe` fix is shown as a preview with its diff, unless the project's `[spec.fix] unsafe = true`
    or `unsafeFixes` says otherwise. Every fix is verified and rolled back if it
    makes the file worse. Review the diff like any other change. A run that
    reports `incomplete` did not check everything: it is not a pass.
 4. **Judge** the findings that ask for review (`review_list`: those of
-   decisions that authored `warn` or `info`, whatever level the configuration
+   rules that authored `warn` or `info`, whatever level the configuration
    reports them at): fix them, or record a judgment with `review_resolve`.
    `fail` means the finding is right; add `suppress: {justification}` to leave
-   it in place on purpose. `pass` means the code conforms (a false positive).
-   `notApplicable` means the decision does not apply here, a hint to narrow
+   it in place on purpose: yours is a proposal that hides nothing until another
+   reviewer accepts it with `review_accept` (pass a distinct `attributedTo:
+   "agent:<id>"`; you cannot accept your own, and a person is refused through
+   MCP). `pass` means the code conforms (a false positive).
+   `notApplicable` means the rule does not apply here, a hint to narrow
    it. Give a `reason` that says why, written for the next reader. Pass `seen`
    (the `seen` evidence of a review task) so a judgment is refused if the
    finding changed under you. A fingerprint prefix as shown names the finding;
    an ambiguous or shorter than 7 characters one is refused. `review_show`
-   reads one finding in full.
+   reads one finding in full; with `detail: "full"` it also says why it is as
+   it is: the layers its severity went through, the judgment that hides it or
+   not, and the judgments on other findings of its rule.
+
+5. **Ask** before an edit you suspect a rule forbids: `rule_ask` with the
+   edit as a unified diff says which findings it would add (`fired`) or remove
+   (`cleared`) and a `verdict` (`forbidden`, `permitted`, `unknown`), without
+   writing a file or remembering anything.
 
 ## Rules of conduct
 
 - Never suppress an error to make it go away. Fix the code.
   The only exception is an inline directive
-  `lighthouse-disable-next-line <rule> -- <reason>` (or `-line`, or a
-  `lighthouse-disable` ... `lighthouse-enable` range) with a real reason; it
+  `lighthouse:disable-next-line <rule> -- <reason>` (or `-line`, or a
+  `lighthouse:disable` ... `lighthouse:enable` range) with a real reason; it
   is reviewed in the diff.
 - A judgment never hides an error; if the rule is wrong, narrow it with
-  `decision_update` (it is tested before it is written).
-- When the same decision comes up twice, write it down: `decision_create` writes
-  a project-local decision under `.lighthouse/decisions` and rejects it unless
+  `rule_update` (it is tested before it is written).
+- When the same rule comes up twice, write it down: `rule_create` writes
+  a project-local rule under `.lighthouse/rules` and rejects it unless
   its examples pass.
 - Analysis always covers the whole project; paths and `changed` only narrow
   what is reported.
 
 ## Looking things up
 
-Do not memorize decision text; ask for it when a finding names a rule.
+Do not memorize rule text; ask for it when a finding names a rule.
 
-- `decision_list` lists decisions; `lighthouse://catalog` is the index.
-- `lighthouse://decisions/<id>` renders one decision (context, requirement,
+- `rule_list` lists rules; `lighthouse://catalog` is the index.
+- `lighthouse://rules/<id>` renders one rule (context, requirement,
   examples).
 - `lighthouse://config` is the effective configuration.
 - `review_history` shows every judgment recorded on a finding.
 
-## Active decisions (6)
+## Active rules (54)
 
-A decision declares the severity of its findings: `error` is definitive, so it needs no review and only a directive in the code suppresses it; `warn` and `info` are review tasks, and a judgment can hide them whatever level the configuration reports them at. `fixable: safe|unsafe` marks a decision with a fixer and the safety of its fix.
+A rule declares the severity of its findings: `error` is definitive, so it needs no review and only a directive in the code suppresses it; `warn` and `info` are review tasks, and a judgment can hide them whatever level the configuration reports them at. `fixable: safe|unsafe` marks a rule with a fixer and the safety of its fix.
 
 ### core
 
-- `core/max-lines` (warn) Files stay small and cohesive
-- `core/max-len` (warn) Lines fit the configured width
-- `core/allow-reason` (error) Allow a finding in source, with a reason
-- `core/no-unused-allow` (warn, fixable: unsafe) Allow annotations suppress something
-- `core/decision-naming` (warn) Decision names follow the ESLint convention
+- `core/max-lines` (info) Files stay within the line limit
+- `core/directive-reason` (error) Directives give a reason
+- `core/no-unused-directive` (warn, fixable: unsafe) Directives suppress something
+- `core/rule-naming` (warn) Rule names follow the ESLint convention
+- `core/no-contradictory-rules` (error) Rules do not contradict each other
+- `core/no-conflicting-rules` (warn) Rules do not conflict with each other
 - `core/formatted` (error, fixable: safe) Source files use their standard formatter
+
+### design
+
+- `design/single-responsibility` (info) Types have one responsibility
+- `design/no-conjoined-modules` (info) Modules do not share private implementation
+- `design/layers` (error) Dependencies point down the layers
+- `design/complexity` (info) Functions stay within their complexity limits
+- `design/signature-size` (warn, fixable: unsafe) Signatures stay within their size limits
+- `design/coupling` (warn) Functions are not dependency hubs
+- `design/no-redundant-symbol` (warn, fixable: unsafe) Redundant symbols are removed or consolidated
+- `design/no-unused-symbol` (error) Unused private symbols are removed
+- `design/no-private-types` (warn) Public signatures expose public types
+- `design/prefer-method` (warn, fixable: unsafe) Behavior lives with its owner
+- `design/feature-envy` (info, fixable: unsafe) Functions belong with the behavior they use
+- `design/no-single-line-bodies` (error, fixable: safe) A function body goes on its own lines
+- `design/consistent-terms` (warn) A shared name means one concept
+- `design/no-redundant-qualifier` (warn, fixable: unsafe) Names do not repeat their owner or module
+- `design/no-type-encoding` (warn) Names do not encode representation
+- `design/abbreviations` (warn) Initialisms keep the spelling of the language
+- `design/short-names` (warn) Names are long enough for their scope
+- `design/reserved-verbs` (warn) Action verbs name actions
+- `design/no-mutable-globals` (warn) Mutable state does not live in globals
+- `design/no-reassigned-globals` (info) Package variables are not reassigned
+- `design/context-first` (warn) Context is the first parameter
+- `design/no-stored-context` (warn) Types do not store request contexts
+- `design/error-identity` (warn) Error identity survives wrapping
+- `design/declaration-groups` (error, fixable: safe) Declarations follow ownership groups
+- `design/top-down-order` (warn, fixable: unsafe) Users precede what they use
+- `design/vertical-distance` (warn, fixable: unsafe) The methods of a type stay together
+- `design/owner-file` (info) Methods live in the file of their type
+- `design/declaration-blocks` (warn) Related constants and variables share a block
+- `design/exported-doc` (warn, fixable: unsafe) Public symbols are documented
+- `design/no-noise-comment` (warn, fixable: unsafe) Comments add no noise
+- `design/no-detached-comment` (warn, fixable: unsafe) Comments stay attached to declarations
+
+### go
+
+- `go/compiler-assertions` (error) Compiler assertions in comments hold
+- `go/mod-tidy` (error, fixable: unsafe) go.mod and go.sum are tidy
+- `go/cross-build` (error) Packages and tests compile on every listed platform
+
+### markdown
+
+- `markdown/gfm` (warn, fixable: unsafe) Markdown follows GitHub Flavored Markdown
+- `markdown/links` (warn) Relative links and anchors resolve
+
+### testing
+
+- `testing/no-missing-owner` (warn) Public symbols are tested
+- `testing/no-duplicate-owner` (error) A public symbol has at most one owner test
+- `testing/owner-file` (error) The tests of a source file live in its test file
+- `testing/consistent-case-style` (warn) A test level uses one case style
+- `testing/max-case-depth` (warn) Test cases have at most two levels
+- `testing/no-hidden-target` (warn) Tests expose the behavior they exercise
+- `testing/standard-assertions` (warn, fixable: unsafe) Tests use standard assertions
+- `testing/file-layout` (error, fixable: safe) A test file reads fixtures, tests, helpers
+- `testing/public-boundary` (error) Tests use the public boundary
+- `testing/no-assertion-in-poll` (warn) A polling condition does not assert
+
+### local
+
+- `local/golangci-lint` (error) Go code passes the configured golangci-lint linters
