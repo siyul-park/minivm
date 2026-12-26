@@ -361,8 +361,7 @@ func settle(state *state, input value, result jen.Code) []jen.Code {
 		body = append(body, top(1).Op("=").Add(result))
 	} else {
 		body = append(body,
-			jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Add(result),
-			jen.Id("i").Dot("sp").Op("++"),
+			push(result),
 		)
 	}
 	body = append(body, input.drop...)
@@ -676,6 +675,11 @@ func u8(name string, pos jen.Code) jen.Code {
 
 func u16(name string, pos jen.Code) jen.Code {
 	return jen.Id(name).Op(":=").Id("int").Call(jen.Op("*").Parens(jen.Op("*").Id("uint16")).Call(jen.Qual("unsafe", "Pointer").Call(jen.Op("&").Id("c").Dot("code").Index(jen.Add(pos).Op("+").Lit(1)))))
+}
+
+// push stores result on top of the operand stack, as two statements.
+func push(result jen.Code) jen.Code {
+	return jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Add(result).Line().Id("i").Dot("sp").Op("++")
 }
 
 // next moves the running frame past the current instruction.

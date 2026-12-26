@@ -394,8 +394,7 @@ func (l loader) finish(result value, current step, ok bool) (value, error) {
 		result.push = append(result.push, jen.Id("i").Dot("heap").Dot("Retain").Call(result.boxed))
 	}
 	result.push = append(result.push,
-		jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Add(result.boxed),
-		jen.Id("i").Dot("sp").Op("++"),
+		push(result.boxed),
 		jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(l.width),
 	)
 	return result, nil
@@ -458,8 +457,7 @@ func constStandalone(current step, input value) jen.Code {
 	owned = append(owned, input.body...)
 	owned = append(owned,
 		jen.Id("i").Dot("heap").Dot("Inc").Call(jen.Id("addr"), jen.Lit(1)),
-		jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Add(input.boxed),
-		jen.Id("i").Dot("sp").Op("++"),
+		push(input.boxed),
 		jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(width(current.op)),
 	)
 	compile = append(compile,
@@ -490,8 +488,7 @@ func stage(input value, retain bool) []jen.Code {
 		body = append(body, jen.Id("i").Dot("heap").Dot("Retain").Call(input.boxed))
 	}
 	return append(body,
-		jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Add(input.boxed),
-		jen.Id("i").Dot("sp").Op("++"),
+		push(input.boxed),
 	)
 }
 

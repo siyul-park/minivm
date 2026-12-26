@@ -130,7 +130,7 @@ func numeric(consumer instr.Opcode, inputs []value, state *state, conditional bo
 		)
 	} else {
 		if delta > 0 {
-			body = append(body, jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Id(result), jen.Id("i").Dot("sp").Op("++"))
+			body = append(body, push(jen.Id(result)))
 		} else {
 			if delta < 0 {
 				body = append(body, jen.Id("i").Dot("sp").Op("-=").Lit(-delta))

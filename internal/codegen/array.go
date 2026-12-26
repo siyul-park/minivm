@@ -46,14 +46,16 @@ func containerGet(state *state, current step) (value, error) {
 			jen.Id("at").Op(":=").Int().Call(index.raw),
 			indexGuard(jen.Id("at"), jen.Lit(1), jen.Len(jen.Id("array"))),
 			jen.Id("result").Op(":=").Add(boxElem(current.kind, jen.Id("array"), jen.Id("at"))),
-		}, push(state, jen.Id("result")))
+			push(jen.Id("result")),
+			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width),
+		})
 		return fusedGet(state, current, read), nil
 	}
 	if len(state.stack) == 2 && current.op == instr.ARRAY_GET && isContainerSource(state.stack[0].op) && state.stack[0].typ != nil {
 		container := state.stack[0]
 		index := state.stack[1]
 		tail := func(result jen.Code) []jen.Code {
-			return append(push(state, result), jen.Return())
+			return []jen.Code{push(result), jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width), jen.Return()}
 		}
 		read := slices.Concat(container.check, container.body, index.check, index.body, []jen.Code{
 			reference(container.boxed),
@@ -99,15 +101,6 @@ func fusedGet(state *state, current step, read []jen.Code) value {
 	return value{op: current.op, head: container.head, compile: compile}
 }
 
-// push stores result on the stack and advances past the fused instructions.
-func push(state *state, result jen.Code) []jen.Code {
-	return []jen.Code{
-		jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Add(result),
-		jen.Id("i").Dot("sp").Op("++"),
-		jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width),
-	}
-}
-
 // containerFallback emits ARRAY_GET and STRUCT_GET from a resolved index expression,
 // delegating the per-representation read to (*Interpreter).arrayGet or
 // (*Interpreter).structGet so this generated handler and every fused
@@ -126,8 +119,7 @@ func containerFallback(op instr.Opcode, index jen.Code, advance int) []jen.Code 
 		jen.Id("result").Op(":=").Id("i").Dot(method).Call(jen.Id("addr"), index),
 		jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("addr")),
 		jen.Id("i").Dot("sp").Op("--"),
-		jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Id("result"),
-		jen.Id("i").Dot("sp").Op("++"),
+		push(jen.Id("result")),
 		jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance),
 	}
 }

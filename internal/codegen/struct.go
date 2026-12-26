@@ -40,8 +40,7 @@ func structGet(state *state, current step) (value, error) {
 
 		tail := func(result jen.Code) []jen.Code {
 			return []jen.Code{
-				jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Add(result),
-				jen.Id("i").Dot("sp").Op("++"),
+				push(result),
 				jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width),
 				jen.Return(),
 			}
@@ -125,8 +124,7 @@ func structNewDefault() jen.Code {
 	return assertType("StructType",
 		jen.Return(closure(jen.If(jen.Id("i").Dot("sp").Op("==").Id("len").Call(jen.Id("i").Dot("stack"))).Block(jen.Panic(jen.Id("ErrStackOverflow"))),
 			jen.Id("s").Op(":=").Qual(typesPkg, "NewStruct").Call(jen.Op("&").Id("i").Dot("heap"), jen.Id("typ")),
-			jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Qual(typesPkg, "BoxRef").Call(jen.Id("i").Dot("heap").Dot("Add").Call(jen.Id("s"))),
-			jen.Id("i").Dot("sp").Op("++"),
+			push(jen.Qual(typesPkg, "BoxRef").Call(jen.Id("i").Dot("heap").Dot("Add").Call(jen.Id("s")))),
 			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(3))))
 }
 
