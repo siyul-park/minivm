@@ -612,6 +612,132 @@ func i64GeU(x, y uint64) bool {
 	return x >= y
 }
 
+//op:i64.add
+func i64Add(x, y int64) int64 {
+	return x + y
+}
+
+//op:i64.sub
+func i64Sub(x, y int64) int64 {
+	return x - y
+}
+
+//op:i64.mul
+func i64Mul(x, y int64) int64 {
+	return x * y
+}
+
+//op:i64.div_s
+func i64DivS(x, y int64) (int64, error) {
+	if y == 0 {
+		return 0, ErrDivideByZero
+	}
+	return x / y, nil
+}
+
+//op:i64.div_u
+func i64DivU(x, y uint64) (uint64, error) {
+	if y == 0 {
+		return 0, ErrDivideByZero
+	}
+	return x / y, nil
+}
+
+//op:i64.rem_s
+func i64RemS(x, y int64) (int64, error) {
+	if y == 0 {
+		return 0, ErrDivideByZero
+	}
+	return x % y, nil
+}
+
+//op:i64.rem_u
+func i64RemU(x, y uint64) (uint64, error) {
+	if y == 0 {
+		return 0, ErrDivideByZero
+	}
+	return x % y, nil
+}
+
+//op:i64.shl
+func i64Shl(x, y int64) int64 {
+	return x << (y & 0x3f)
+}
+
+//op:i64.shr_s
+func i64ShrS(x, y int64) int64 {
+	return x >> (y & 0x3f)
+}
+
+//op:i64.shr_u
+func i64ShrU(x, y uint64) uint64 {
+	return x >> (y & 0x3f)
+}
+
+//op:i64.xor
+func i64Xor(x, y int64) int64 {
+	return x ^ y
+}
+
+//op:i64.and
+func i64And(x, y int64) int64 {
+	return x & y
+}
+
+//op:i64.or
+func i64Or(x, y int64) int64 {
+	return x | y
+}
+
+//op:i64.rotl
+func i64Rotl(x uint64, y int64) uint64 {
+	return bits.RotateLeft64(x, int(y))
+}
+
+//op:i64.rotr
+func i64Rotr(x uint64, y int64) uint64 {
+	return bits.RotateLeft64(x, -int(y))
+}
+
+//op:i64.add_ovf_s
+func i64AddOvfS(x, y int64) (int64, bool) {
+	r := x + y
+	return r, (x^r)&(y^r) < 0
+}
+
+//op:i64.add_ovf_u
+func i64AddOvfU(x, y uint64) (uint64, bool) {
+	r := x + y
+	return r, r < x
+}
+
+//op:i64.sub_ovf_s
+func i64SubOvfS(x, y int64) (int64, bool) {
+	r := x - y
+	return r, (x^y)&(x^r) < 0
+}
+
+//op:i64.sub_ovf_u
+func i64SubOvfU(x, y uint64) (uint64, bool) {
+	r := x - y
+	return r, x < y
+}
+
+//op:i64.mul_ovf_s
+func i64MulOvfS(x, y int64) (int64, bool) {
+	high, low := bits.Mul64(uint64(x), uint64(y))
+	// Mul64 is unsigned: the high word of the signed product is less by
+	// each operand whose other one is negative.
+	high -= uint64(x>>63)&uint64(y) + uint64(y>>63)&uint64(x)
+	return int64(low), int64(high) != int64(low)>>63
+}
+
+//op:i64.mul_ovf_u
+func i64MulOvfU(x, y uint64) (uint64, bool) {
+	high, low := bits.Mul64(x, y)
+	return low, high != 0
+}
+
 //op:i64.to_i32
 func i64ToI32(x int64) int32 {
 	return int32(x)
@@ -854,6 +980,29 @@ func arrayLenHost(a *HostArray) int32 {
 	return int32(a.Len())
 }
 
+//op:array.get
+func arrayGet[T types.Scalar](a types.TypedArray[T], at int32) (v T, err error) {
+	if err := within(len(a), at, 1); err != nil {
+		return v, err
+	}
+	return a[at], nil
+}
+
+//op:array.get
+func arrayGetRef(i *Interpreter, a *types.Array, at int32) (types.Boxed, error) {
+	if err := within(a.Len(), at, 1); err != nil {
+		return 0, err
+	}
+	v := a.Index(int(at))
+	i.heap.Retain(v)
+	return v, nil
+}
+
+//op:array.get
+func arrayGetHost(i *Interpreter, a *HostArray, at int32) (types.Boxed, error) {
+	return a.Element(i, int(at))
+}
+
 //op:array.set
 func arraySet[T types.Scalar](a types.TypedArray[T], at int32, v T) error {
 	if err := within(len(a), at, 1); err != nil {
@@ -999,6 +1148,32 @@ func arraySlice(i *Interpreter, a types.Boxed, start, end int32) types.Boxed {
 	addr := i.heap.Add(i.slice(a, int(start), int(end)))
 	i.window(addr, a, int(start), int(end))
 	return types.BoxRef(addr)
+}
+
+//op:struct.get
+func structGet(i *Interpreter, s *types.Struct, at int32) (types.Boxed, error) {
+	if err := within(len(s.Typ.Fields), at, 1); err != nil {
+		return 0, ErrSegmentationFault
+	}
+	n := int(at)
+	data := s.Raw(n)
+	switch kind := s.Typ.Fields[n].Kind; kind {
+	case types.KindI1, types.KindI8, types.KindI32, types.KindF32, types.KindF64:
+		return types.BoxWord(kind, data), nil
+	case types.KindI64:
+		return i.boxI64(int64(data)), nil
+	case types.KindRef:
+		v := types.Boxed(data)
+		i.heap.Retain(v)
+		return v, nil
+	default:
+		return 0, ErrTypeMismatch
+	}
+}
+
+//op:struct.get
+func structGetHost(i *Interpreter, s *HostStruct, at int32) (types.Boxed, error) {
+	return s.Field(i, int(at))
 }
 
 //op:struct.set

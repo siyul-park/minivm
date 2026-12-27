@@ -65,6 +65,10 @@ func numeric(consumer instr.Opcode, inputs []value, state *state, conditional bo
 	var compile, body []jen.Code
 
 	delta := len(inputs) - arity + 1
+	missing := arity - len(inputs)
+	// A box the heap refuses leaves the operands, so those on the stack are
+	// borrowed while computing and released after.
+	held := kind.Repr() == instr.KindI64 && instr.TypeOf(consumer).Push[0].Repr() == instr.KindI64
 	if !conditional && !local.stores() && delta > 0 {
 		body = append(body, overflowAt(0))
 	}
@@ -75,7 +79,6 @@ func numeric(consumer instr.Opcode, inputs []value, state *state, conditional bo
 	}
 
 	operands := make([]jen.Code, 0, arity)
-	missing := arity - len(inputs)
 	if missing > 0 {
 		var trap jen.Code = jen.Panic(jen.Id("ErrStackUnderflow"))
 		if local != nil && !local.stores() {
@@ -84,7 +87,12 @@ func numeric(consumer instr.Opcode, inputs []value, state *state, conditional bo
 		}
 		body = append(body, jen.If(jen.Id("i").Dot("sp").Op("<").Lit(missing)).Block(trap))
 		for index := missing; index > 0; index-- {
-			operands = append(operands, unbox(kind, jen.Id("i").Dot("sp").Op("-").Lit(index)))
+			at := jen.Id("i").Dot("sp").Op("-").Lit(index)
+			if held {
+				operands = append(operands, borrowI64(jen.Id("i").Dot("stack").Index(at)))
+				continue
+			}
+			operands = append(operands, unbox(kind, at))
 		}
 	}
 	boxed := state.decls.bitwise(consumer)
@@ -123,12 +131,18 @@ func numeric(consumer instr.Opcode, inputs []value, state *state, conditional bo
 				jen.If(jen.Id("old").Op("!=").Id(result)).Block(jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("old"))),
 			)
 		}
+		if held {
+			body = append(body, release(missing)...)
+		}
 		body = append(body,
 			jen.Id("i").Dot("stack").Index(jen.Id("addr")).Op("=").Id(result),
 			jen.Id("i").Dot("sp").Op("-=").Lit(missing),
 			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width),
 		)
 	} else {
+		if held {
+			body = append(body, release(missing)...)
+		}
 		if delta > 0 {
 			body = append(body, push(jen.Id(result)))
 		} else {
@@ -153,21 +167,29 @@ func (s *sink) stores() bool {
 	return s != nil && s.slot != nil
 }
 
+// trapping emits a numeric operation that traps, on operands pushed to the
+// stack. It borrows them, so a trap leaves them there.
 func trapping(decls declarations, consumer instr.Opcode, inputs []value, kind instr.Kind) ([]jen.Code, error) {
 	var compile, body []jen.Code
 	for _, source := range inputs {
 		compile = append(compile, source.compile...)
 		body = append(body, source.push...)
 	}
-	body = append(body,
-		underflow(2),
-		jen.Id("rhs").Op(":=").Add(unbox(kind, jen.Id("i").Dot("sp").Op("-").Lit(1))),
-		jen.Id("lhs").Op(":=").Add(unbox(kind, jen.Id("i").Dot("sp").Op("-").Lit(2))),
-	)
-	if decls[consumer] == nil {
-		body = append(body, jen.If(jen.Id("rhs").Op("==").Lit(0)).Block(jen.Panic(jen.Id("ErrDivideByZero"))))
+	wide := kind.Repr() == instr.KindI64
+	read := func(name string, back int) []jen.Code {
+		at := jen.Id("i").Dot("sp").Op("-").Lit(back)
+		if wide {
+			return []jen.Code{jen.Id(name).Op(":=").Add(borrowI64(jen.Id("i").Dot("stack").Index(at)))}
+		}
+		return []jen.Code{jen.Id(name).Op(":=").Add(unbox(kind, at))}
 	}
+	body = append(body, underflow(2))
+	body = append(body, read("rhs", 1)...)
+	body = append(body, read("lhs", 2)...)
 	body = append(body, decls.compute(consumer, "result", jen.Id("lhs"), jen.Id("rhs"))...)
+	if wide {
+		body = append(body, release(2)...)
+	}
 	body = append(body,
 		jen.Id("i").Dot("sp").Op("--"),
 		top(1).Op("=").Id("result"),
@@ -180,17 +202,27 @@ func trapping(decls declarations, consumer instr.Opcode, inputs []value, kind in
 	return fused(first, compile, body...), nil
 }
 
+// release releases the i64 words in the n top stack slots, the top one first.
+func release(n int) []jen.Code {
+	var body []jen.Code
+	for back := 1; back <= n; back++ {
+		body = append(body, jen.Id("i").Dot("heap").Dot("Release").Call(top(back)))
+	}
+	return body
+}
+
+func borrowI64(word jen.Code) jen.Code {
+	return jen.Id("i").Dot("borrowI64").Call(word)
+}
+
 // bitwise reports whether op takes its operands as boxed words.
 func (d declarations) bitwise(op instr.Opcode) bool {
 	return d[op] != nil && d[op][0].operands[0].typ.word()
 }
 
-// compute declares result as what op computes from operands: by the declared
-// operation, or else by the i64 arithmetic below.
+// compute declares result as what the operation declared for op computes from
+// operands.
 func (d declarations) compute(op instr.Opcode, result string, operands ...jen.Code) []jen.Code {
-	if d[op] == nil {
-		return []jen.Code{jen.Id(result).Op(":=").Add(compute(op, operands...))}
-	}
 	o := d[op][0]
 	args := make([]jen.Code, len(operands))
 	for n, a := range o.operands {
@@ -222,115 +254,6 @@ func arity(op instr.Opcode) (int, bool) {
 		}
 	}
 	return 0, false
-}
-
-func compute(op instr.Opcode, operands ...jen.Code) jen.Code {
-	lhs, rhs := operands[0], operands[1]
-	switch op {
-	case instr.I64_ADD, instr.I64_SUB, instr.I64_MUL, instr.I64_DIV_S, instr.I64_REM_S,
-		instr.I64_SHL, instr.I64_SHR_S, instr.I64_XOR, instr.I64_AND, instr.I64_OR:
-		token := "+"
-		switch op {
-		case instr.I64_SUB:
-			token = "-"
-		case instr.I64_MUL:
-			token = "*"
-		case instr.I64_DIV_S:
-			token = "/"
-		case instr.I64_REM_S:
-			token = "%"
-		case instr.I64_SHL:
-			token = "<<"
-		case instr.I64_SHR_S:
-			token = ">>"
-		case instr.I64_XOR:
-			token = "^"
-		case instr.I64_AND:
-			token = "&"
-		case instr.I64_OR:
-			token = "|"
-		}
-		value := jen.Add(lhs).Op(token).Add(rhs)
-		if op == instr.I64_SHL || op == instr.I64_SHR_S {
-			value = jen.Add(lhs).Op(token).Parens(jen.Add(rhs).Op("&").Lit(0x3f))
-		}
-		return jen.Id("i").Dot("boxI64").Call(value)
-	case instr.I64_DIV_U, instr.I64_REM_U:
-		token := "/"
-		if op == instr.I64_REM_U {
-			token = "%"
-		}
-		return jen.Id("i").Dot("boxI64").Call(jen.Int64().Call(jen.Uint64().Call(lhs).Op(token).Uint64().Call(rhs)))
-	case instr.I64_SHR_U:
-		return jen.Id("i").Dot("boxI64").Call(jen.Int64().Call(jen.Uint64().Call(lhs).Op(">>").Parens(jen.Add(rhs).Op("&").Lit(0x3f))))
-	case instr.I64_ROTL, instr.I64_ROTR:
-		count := jen.Int().Call(rhs)
-		if op == instr.I64_ROTR {
-			count = jen.Op("-").Int().Call(rhs)
-		}
-		return jen.Id("i").Dot("boxI64").Call(jen.Int64().Call(jen.Qual("math/bits", "RotateLeft64").Call(jen.Uint64().Call(lhs), count)))
-	default:
-		panic(fmt.Sprintf("unsupported numeric opcode %s", instr.TypeOf(op).Mnemonic))
-	}
-}
-
-// checked lowers an i64 signed or unsigned overflow-checked add, sub, or mul: it
-// replaces the operands with the wrapped result and an i1 that is set when the
-// exact result does not fit the lane, read signed or unsigned.
-func checked(op instr.Opcode) jen.Code {
-	lhs, rhs, result := jen.Id("lhs"), jen.Id("rhs"), jen.Id("result")
-	exclusive := func(x, y jen.Code) *jen.Statement { return jen.Parens(jen.Add(x).Op("^").Add(y)) }
-	sign := func(x *jen.Statement) jen.Code { return x.Op("<").Lit(0) }
-
-	unsigned := func(x jen.Code) jen.Code { return jen.Uint64().Call(x) }
-
-	var body []jen.Code
-	var overflow jen.Code
-	switch op {
-	case instr.I64_ADD_OVF_U:
-		body = []jen.Code{result.Clone().Op(":=").Add(lhs).Op("+").Add(rhs)}
-		overflow = jen.Add(unsigned(result)).Op("<").Add(unsigned(lhs))
-	case instr.I64_SUB_OVF_U:
-		body = []jen.Code{result.Clone().Op(":=").Add(lhs).Op("-").Add(rhs)}
-		overflow = jen.Add(unsigned(lhs)).Op("<").Add(unsigned(rhs))
-	case instr.I64_MUL_OVF_U:
-		body = []jen.Code{
-			jen.List(jen.Id("high"), jen.Id("low")).Op(":=").Qual("math/bits", "Mul64").Call(unsigned(lhs), unsigned(rhs)),
-			result.Clone().Op(":=").Int64().Call(jen.Id("low")),
-		}
-		overflow = jen.Id("high").Op("!=").Lit(0)
-	case instr.I64_ADD_OVF_S:
-		body = []jen.Code{result.Clone().Op(":=").Add(lhs).Op("+").Add(rhs)}
-		overflow = sign(exclusive(lhs, result).Op("&").Add(exclusive(rhs, result)))
-	case instr.I64_SUB_OVF_S:
-		body = []jen.Code{result.Clone().Op(":=").Add(lhs).Op("-").Add(rhs)}
-		overflow = sign(exclusive(lhs, rhs).Op("&").Add(exclusive(lhs, result)))
-	case instr.I64_MUL_OVF_S:
-		high := jen.Uint64().Call(jen.Add(lhs).Op(">>").Lit(63)).Op("&").Uint64().Call(rhs).
-			Op("+").Uint64().Call(jen.Add(rhs).Op(">>").Lit(63)).Op("&").Uint64().Call(lhs)
-		body = []jen.Code{
-			jen.List(jen.Id("high"), jen.Id("low")).Op(":=").Qual("math/bits", "Mul64").Call(jen.Uint64().Call(lhs), jen.Uint64().Call(rhs)),
-			jen.Id("high").Op("-=").Add(high),
-			result.Clone().Op(":=").Int64().Call(jen.Id("low")),
-		}
-		overflow = jen.Int64().Call(jen.Id("high")).Op("!=").Add(result).Op(">>").Lit(63)
-	default:
-		panic(fmt.Sprintf("unsupported checked opcode %s", instr.TypeOf(op).Mnemonic))
-	}
-
-	code := []jen.Code{
-		underflow(2),
-		lhs.Clone().Op(":=").Add(unboxI64(top(2))),
-		rhs.Clone().Op(":=").Add(unboxI64(top(1))),
-	}
-	code = append(code, body...)
-	code = append(code,
-		jen.Id("flag").Op(":=").Add(overflow),
-		top(2).Op("=").Id("i").Dot("boxI64").Call(result),
-		top(1).Op("=").Qual(typesPkg, "BoxI1").Call(jen.Id("flag")),
-		next(),
-	)
-	return handler(code...)
 }
 
 func unbox(kind instr.Kind, index jen.Code) jen.Code {

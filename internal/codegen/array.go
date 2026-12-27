@@ -29,15 +29,6 @@ var typedElems = []typedElem{
 }
 
 func containerGet(state *state, current step) (value, error) {
-	if state.standalone {
-		body := []jen.Code{
-			underflow(2),
-			jen.Id("index").Op(":=").Int().Call(top(1).Dot("I32").Call()),
-			jen.Id("i").Dot("sp").Op("--"),
-		}
-		body = append(body, containerFallback(current.op, jen.Id("index"), width(current.op))...)
-		return value{op: current.op, head: current.op, handler: standalone(current.op, nil, body)}, nil
-	}
 	if len(state.stack) == 2 && current.op == instr.ARRAY_GET && typed(state.stack[0]) {
 		container, index := state.stack[0], state.stack[1]
 		box := boxElem(current.kind, jen.Id("array"), jen.Id("at"))

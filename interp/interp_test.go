@@ -17176,6 +17176,109 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("a trap leaves every operand", func(t *testing.T) {
+		wide := int64(1) << 60
+		array := types.TypedArray[int32]{1, 2}
+		point := types.NewStructType(types.NewStructField(types.TypeI32()))
+		tests := []struct {
+			name     string
+			prog     *program.Program
+			headroom int
+			err      error
+			operands []types.Value
+			// exactOnly marks a case whose fused form does not push these
+			// operands: a container read traps before it does, and constants
+			// cost it no cell.
+			exactOnly bool
+		}{
+			{
+				exactOnly: true,
+				name:      "array.get past the end",
+				prog:      program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.ARRAY_GET)}, program.WithConstants(array)),
+				err:       interp.ErrIndexOutOfRange,
+				operands:  []types.Value{array, types.I32(5)},
+			},
+			{
+				exactOnly: true,
+				name:      "array.get past the end of a slot index",
+				prog: program.New([]instr.Instruction{
+					instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.LOCAL_SET, 0),
+					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.ARRAY_GET),
+				}, program.WithConstants(array), program.WithLocals(types.TypeI32())),
+				err:      interp.ErrIndexOutOfRange,
+				operands: []types.Value{array, types.I32(5)},
+			},
+			{
+				name: "struct.get past the last field",
+				prog: program.New([]instr.Instruction{
+					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0),
+					instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.LOCAL_SET, 1),
+					instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.STRUCT_GET),
+				}, program.WithConstants(types.NewStruct(nil, point)), program.WithLocals(types.TypeAny(), types.TypeI32())),
+				err:      interp.ErrSegmentationFault,
+				operands: []types.Value{types.NewStruct(nil, point), types.I32(3)},
+			},
+			{
+				name:     "i64.div_s of a wide value by zero",
+				prog:     program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.I64_DIV_S)}),
+				err:      interp.ErrDivideByZero,
+				operands: []types.Value{types.I64(wide), types.I64(0)},
+			},
+			{
+				name: "i64.rem_u of a wide slot by zero",
+				prog: program.New([]instr.Instruction{
+					instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.LOCAL_SET, 0),
+					instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.I64_REM_U),
+				}, program.WithLocals(types.TypeI64())),
+				err:      interp.ErrDivideByZero,
+				operands: []types.Value{types.I64(wide), types.I64(0)},
+			},
+			{
+				exactOnly: true,
+				name:      "i64.add whose wide result the heap refuses",
+				prog:      program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I64_ADD)}),
+				headroom:  2,
+				err:       interp.ErrHeapExhausted,
+				operands:  []types.Value{types.I64(wide), types.I64(wide)},
+			},
+		}
+		modes := []struct {
+			name string
+			opts []interp.Option
+		}{
+			{name: "exact", opts: []interp.Option{interp.WithTick(1)}},
+			{name: "fused", opts: []interp.Option{interp.WithThreshold(-1)}},
+			{name: "native", opts: []interp.Option{interp.WithThreshold(1), interp.WithQueue(0)}},
+		}
+		for _, tt := range tests {
+			for _, mode := range modes {
+				if tt.exactOnly && mode.name != "exact" {
+					continue
+				}
+				name := tt.name + "/" + mode.name
+				opts := mode.opts
+				if tt.headroom > 0 {
+					probe := interp.MustNew(tt.prog)
+					limit := probe.HeapLen() + tt.headroom
+					require.NoError(t, probe.Close(), name)
+					opts = append(slices.Clone(opts), interp.WithHeap(limit), interp.WithHeapLimit(limit))
+				}
+				vm := interp.MustNew(tt.prog, opts...)
+
+				require.ErrorIs(t, vm.Run(context.Background()), tt.err, name)
+
+				// The module's locals lie below its operands.
+				require.Equal(t, len(tt.prog.Locals)+len(tt.operands), vm.Len(), name)
+				for j := len(tt.operands) - 1; j >= 0; j-- {
+					got, err := vm.Pop()
+					require.NoError(t, err, name)
+					requireEqualValue(t, tt.operands[j], bare(got), name)
+				}
+				require.NoError(t, vm.Close(), name)
+			}
+		}
+	})
+
 	t.Run("runs every program exact and fused", func(t *testing.T) {
 		for _, mode := range []struct {
 			name string
