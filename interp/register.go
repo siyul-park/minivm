@@ -212,6 +212,14 @@ func (i *Interpreter) routineFor(addr, bp int) *routine {
 		return nil
 	}
 	u := i.compileRoutine(addr, fn, i.hints(fn, bp))
+	// A function that suspends or resumes would leave at every switch and be
+	// entered again at the next loop header: it stays exact.
+	if slices.ContainsFunc(u.code.Nodes, func(n compiled.Node) bool {
+		return n.Form.Op == compiled.OpResume || n.Form.Op == compiled.OpSuspend
+	}) {
+		i.code[addr], r.exact[addr] = r.exact[addr], nil
+		return nil
+	}
 	r.units[addr] = u
 	return u
 }

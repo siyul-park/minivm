@@ -153,6 +153,17 @@ var registered = map[variant]handler{
 	}: regF64NeBr,
 	{
 		branch: true,
+		code:   instr.I32_AND,
+		kind:   types.KindAny,
+		mode:   compiled.ModeRK,
+	}: regI32AndRKBr,
+	{
+		branch: true,
+		code:   instr.I32_AND,
+		kind:   types.KindAny,
+	}: regI32AndBr,
+	{
+		branch: true,
 		code:   instr.I32_EQ,
 		kind:   types.KindAny,
 		mode:   compiled.ModeRK,
@@ -266,6 +277,28 @@ var registered = map[variant]handler{
 		code:   instr.I32_NE,
 		kind:   types.KindAny,
 	}: regI32NeBr,
+	{
+		branch: true,
+		code:   instr.I32_OR,
+		kind:   types.KindAny,
+		mode:   compiled.ModeRK,
+	}: regI32OrRKBr,
+	{
+		branch: true,
+		code:   instr.I32_OR,
+		kind:   types.KindAny,
+	}: regI32OrBr,
+	{
+		branch: true,
+		code:   instr.I32_XOR,
+		kind:   types.KindAny,
+		mode:   compiled.ModeRK,
+	}: regI32XorRKBr,
+	{
+		branch: true,
+		code:   instr.I32_XOR,
+		kind:   types.KindAny,
+	}: regI32XorBr,
 	{
 		branch: true,
 		code:   instr.I64_EQ,
@@ -2549,6 +2582,16 @@ func regI32Xor(n *node, i *Interpreter) *node {
 	return n.next
 }
 
+func regI32XorBr(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := r.get(n.b)
+	if i32Xor(x0, x1).I32() != 0 {
+		return n.alt
+	}
+	return n.next
+}
+
 func regI32XorRK(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
@@ -2556,6 +2599,16 @@ func regI32XorRK(n *node, i *Interpreter) *node {
 	out := i32Xor(x0, x1)
 	result := out
 	r.set(n.dst, result)
+	return n.next
+}
+
+func regI32XorRKBr(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := types.Boxed(n.k)
+	if i32Xor(x0, x1).I32() != 0 {
+		return n.alt
+	}
 	return n.next
 }
 
@@ -2569,6 +2622,16 @@ func regI32And(n *node, i *Interpreter) *node {
 	return n.next
 }
 
+func regI32AndBr(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := r.get(n.b)
+	if i32And(x0, x1).I32() != 0 {
+		return n.alt
+	}
+	return n.next
+}
+
 func regI32AndRK(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
@@ -2576,6 +2639,16 @@ func regI32AndRK(n *node, i *Interpreter) *node {
 	out := i32And(x0, x1)
 	result := out
 	r.set(n.dst, result)
+	return n.next
+}
+
+func regI32AndRKBr(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := types.Boxed(n.k)
+	if i32And(x0, x1).I32() != 0 {
+		return n.alt
+	}
 	return n.next
 }
 
@@ -2589,6 +2662,16 @@ func regI32Or(n *node, i *Interpreter) *node {
 	return n.next
 }
 
+func regI32OrBr(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := r.get(n.b)
+	if i32Or(x0, x1).I32() != 0 {
+		return n.alt
+	}
+	return n.next
+}
+
 func regI32OrRK(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
@@ -2596,6 +2679,16 @@ func regI32OrRK(n *node, i *Interpreter) *node {
 	out := i32Or(x0, x1)
 	result := out
 	r.set(n.dst, result)
+	return n.next
+}
+
+func regI32OrRKBr(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := types.Boxed(n.k)
+	if i32Or(x0, x1).I32() != 0 {
+		return n.alt
+	}
 	return n.next
 }
 

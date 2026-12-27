@@ -39,6 +39,7 @@ func (i *Interpreter) fail(n *node, err error) {
 func (i *Interpreter) depart(n *node) *node {
 	f := i.fr
 	f.at, f.low = n, lowNone
+	i.park(f)
 	i.restoreFrame(f)
 	if exact := i.registers.exact[f.addr]; f.ip < len(exact) {
 		exact[f.ip](i)
@@ -56,6 +57,7 @@ func (i *Interpreter) stray(n *node, results ...types.Boxed) *node {
 	f.low = n.src.Low
 	base := f.bp + f.unit.slots + n.src.Low
 	code := i.function(f.addr).Code
+	i.park(f)
 	i.restoreFrame(f)
 	f.ip = n.src.IP + instr.Instruction(code[n.src.IP:]).Width()
 	copy(i.stack[base:], results)
@@ -64,6 +66,15 @@ func (i *Interpreter) stray(n *node, results ...types.Boxed) *node {
 		i.heap.Release(w)
 	}
 	return nil
+}
+
+// park lets exact code return into the caller of f, when register code called
+// it: the caller stays in register code and resumes there.
+func (i *Interpreter) park(f *frame) {
+	if f.direct {
+		p := &i.frames[i.fp-2]
+		p.code = p.unit.resume
+	}
 }
 
 // hold appends the words n releases to buf. A result may take the register of

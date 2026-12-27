@@ -263,7 +263,7 @@ func regCall(n *node, i *Interpreter) *node {
 	f := i.fr
 	base := f.bp + int(n.dst)
 	u, ref, upvals := i.callee(n, base)
-	if u == nil || !n.x.matches(u, n.src.Type) || i.fp == len(i.frames) || base+u.size > len(i.stack) {
+	if u == nil || i.fp == len(i.frames) || base+u.size > len(i.stack) {
 		return i.bridge(n)
 	}
 	r := i.regs
@@ -287,9 +287,9 @@ func regCall(n *node, i *Interpreter) *node {
 		w.set(uint16(u.params+j), z)
 	}
 	g := &i.frames[i.fp]
-	g.addr, g.returns, g.ref, g.release, g.upvals, g.mark, g.bp, g.ip = u.addr, u.returns, ref, n.k == 0, upvals, 0, base, 0
+	g.addr, g.returns, g.ref, g.release, g.upvals, g.bp = u.addr, u.returns, ref, n.k == 0, upvals, base
 	g.unit, g.at, g.low, g.kept, g.direct, g.pinned = u, u.start, lowNone, kept, true, n.k != 0
-	f.at, f.ip, f.low, f.code = n, n.src.IP+1, n.src.Low, f.unit.resume
+	f.at, f.ip, f.low = n, n.src.IP+1, n.src.Low
 	i.fp++
 	i.fr, i.regs = g, w
 	return u.start
@@ -324,7 +324,7 @@ func (i *Interpreter) bridge(n *node) *node {
 func regTail(n *node, i *Interpreter) *node {
 	f := i.fr
 	u, ref, upvals := i.callee(n, f.bp+int(n.dst))
-	if i.fp == 1 || u == nil || !n.x.matches(u, n.src.Type) || f.bp+u.size > len(i.stack) {
+	if i.fp == 1 || u == nil || f.bp+u.size > len(i.stack) {
 		return i.depart(n)
 	}
 	keep := -1
@@ -348,29 +348,18 @@ func regTail(n *node, i *Interpreter) *node {
 	return u.start
 }
 
-// matches reports that u takes and returns what a call of type t passes.
-func (x *link) matches(u *routine, t types.Type) bool {
-	if x.seen != u.fn {
-		x.seen, x.fits = u.fn, sameShape(u.fn.Typ, t)
-	}
-	return x.fits
-}
-
-// sameShape reports that a function typed a has the words of a call typed b.
-func sameShape(a *types.FunctionType, b types.Type) bool {
-	t, ok := b.(*types.FunctionType)
-	kinds := func(a, b types.Type) bool { return a.Kind() == b.Kind() }
-	return ok && a != nil && slices.EqualFunc(a.Params, t.Params, kinds) && slices.EqualFunc(a.Returns, t.Returns, kinds)
-}
-
-// callee resolves what the call node n calls to a unit, nil when it is not a
-// function in register code.
+// callee is the routine the call n enters directly, with the reference and the
+// captures of the function it calls: nil when the call goes through exact code.
+// A constant callee is linked once.
 func (i *Interpreter) callee(n *node, args int) (u *routine, ref int, upvals []types.Boxed) {
 	if n.k != 0 {
-		if u = n.x.callee; u == nil {
-			u = i.routineFor(int(n.k), args)
-			n.x.callee = u
+		if u = n.x.callee; u != nil {
+			return u, int(n.k), nil
 		}
+		if u = i.routineFor(int(n.k), args); u == nil || !n.x.matches(u, n.src.Type) {
+			return nil, 0, nil
+		}
+		n.x.callee = u
 		return u, int(n.k), nil
 	}
 	w := i.regs.get(n.a)
@@ -386,7 +375,25 @@ func (i *Interpreter) callee(n *node, args int) (u *routine, ref int, upvals []t
 	default:
 		return nil, 0, nil
 	}
-	return i.routineFor(addr, args), ref, upvals
+	if u = i.routineFor(addr, args); u == nil || !n.x.matches(u, n.src.Type) {
+		return nil, 0, nil
+	}
+	return u, ref, upvals
+}
+
+// matches reports that u takes and returns what a call of type t passes.
+func (x *link) matches(u *routine, t types.Type) bool {
+	if x.seen != u.fn {
+		x.seen, x.fits = u.fn, sameShape(u.fn.Typ, t)
+	}
+	return x.fits
+}
+
+// sameShape reports that a function typed a has the words of a call typed b.
+func sameShape(a *types.FunctionType, b types.Type) bool {
+	t, ok := b.(*types.FunctionType)
+	kinds := func(a, b types.Type) bool { return a.Kind() == b.Kind() }
+	return ok && a != nil && slices.EqualFunc(a.Params, t.Params, kinds) && slices.EqualFunc(a.Returns, t.Returns, kinds)
 }
 
 func regReturn(n *node, i *Interpreter) *node {

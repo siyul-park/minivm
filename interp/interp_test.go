@@ -5539,6 +5539,16 @@ func resumedCalls() *program.Program {
 	return program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}, program.WithConstants(body, driver))
 }
 
+// mistyped is a function that reads the word of global 0 through a local
+// declared an array of i32, whatever that word holds.
+func mistyped() *types.Function {
+	b := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.NewArrayType(types.TypeI32()))
+	b.Emit(instr.GLOBAL_GET, 0).Emit(instr.LOCAL_SET, 0)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.DROP)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN).Emit(instr.RETURN)
+	return b.MustBuild()
+}
+
 // countdown is a function that calls itself in tail position n times over an
 // array of typ, then returns its length.
 func countdown(typ *types.ArrayType) *types.Function {
@@ -17585,6 +17595,31 @@ func TestInterpreter_Run(t *testing.T) {
 					b.Emit(instr.I32_CONST, 3).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
 					b.Emit(instr.I32_ADD)
 				}, program.WithTypes(anys), program.WithLocals(types.TypeAny()), program.WithConstants(countdown(anys))),
+			},
+			{
+				name: "a callee that leaves register code and returns to it",
+				prog: build(t, func(b *instr.Builder) {
+					b.Emit(instr.CONST_GET, 1).Emit(instr.GLOBAL_SET, 0)
+					count(b, 4, func() {
+						b.Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+					})
+					b.Emit(instr.LOCAL_GET, 1)
+				}, program.WithGlobals(types.TypeAny()), program.WithLocals(types.TypeI32(), types.TypeI32()),
+					program.WithConstants(mistyped(), types.TypedArray[float32]{2.5})),
+			},
+			{
+				name: "a branch on a bitwise operation of comparisons",
+				prog: build(t, func(b *instr.Builder) {
+					count(b, 8, func() {
+						skip := b.Label()
+						b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_LT_S)
+						b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 5).Emit(instr.I32_GT_S)
+						b.Emit(instr.I32_OR).BrIf(skip)
+						b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+						b.Bind(skip)
+					})
+					b.Emit(instr.LOCAL_GET, 1)
+				}, program.WithLocals(types.TypeI32(), types.TypeI32())),
 			},
 			{
 				name: "a call of what is no function",

@@ -81,7 +81,9 @@ func forms(op instr.Opcode, operations []operation) []form {
 			}
 		}
 		branches := []bool{false}
-		if !o.fails && len(o.results) == 1 && o.results[0] == (goType{name: "bool"}) && !slices.ContainsFunc(row.Pop, func(k instr.Kind) bool { return !k.IsNumeric() }) {
+		// The pass branches on a numeric operation that yields an i1: a
+		// comparison, or a bitwise operation on i1 operands.
+		if !o.fails && len(o.results) == 1 && (o.results[0] == (goType{name: "bool"}) || bitwise(op)) && !slices.ContainsFunc(row.Pop, func(k instr.Kind) bool { return !k.IsNumeric() }) {
 			branches = append(branches, true)
 		}
 		for _, mode := range modes {
@@ -175,8 +177,12 @@ func (f form) handler(name string, operations []operation) jen.Code {
 		body = append(body, f.immediate(o)...)
 	}
 	if f.branch {
+		taken := jen.Add(f.call(o, words, -1))
+		if bitwise(f.op) {
+			taken = taken.Dot("I32").Call().Op("!=").Lit(0)
+		}
 		return handlerFunc(name, append(body,
-			jen.If(f.call(o, words, -1)).Block(jen.Return(jen.Id("n").Dot("alt"))),
+			jen.If(taken).Block(jen.Return(jen.Id("n").Dot("alt"))),
 			jen.Return(jen.Id("n").Dot("next")),
 		))
 	}
@@ -440,4 +446,9 @@ func (f form) name() string {
 		b.WriteString("Br")
 	}
 	return b.String()
+}
+
+// bitwise reports an i32 operation that yields an i1 on i1 operands.
+func bitwise(op instr.Opcode) bool {
+	return op == instr.I32_AND || op == instr.I32_OR || op == instr.I32_XOR
 }
