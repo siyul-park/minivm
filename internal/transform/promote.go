@@ -7,12 +7,14 @@ import (
 	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
+	"github.com/siyul-park/minivm/types"
 )
 
 // PromotePass converts eligible entry-frame locals to SSA values: a local
 // declared scalar, and an any local that only ever holds one scalar kind.
 type PromotePass struct {
 	profiles    Profiles
+	declared    []types.Type
 	speculative bool
 }
 
@@ -78,9 +80,10 @@ func NewPromotePass() *PromotePass {
 // the local (a call result, or the join of a typed fast path and a slow call)
 // is guarded as k where it is produced, deopting at the store's state. An any
 // local is not promoted when profiles hold its entry offset as refuted, or the
-// offset of a store into it.
-func NewSpeculativePromotePass(profiles Profiles) *PromotePass {
-	return &PromotePass{profiles: profiles, speculative: true}
+// offset of a store into it. declared types the entry frame's locals: one
+// declared scalar promotes though nothing loads it.
+func NewSpeculativePromotePass(profiles Profiles, declared []types.Type) *PromotePass {
+	return &PromotePass{profiles: profiles, declared: declared, speculative: true}
 }
 
 // Run applies the pass to one SSA function.
@@ -128,20 +131,20 @@ func (p *PromotePass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserv
 			}
 		}
 	}
-	slots := promotable(m, function, chain, p.profiles, p.speculative)
+	slots := p.promotable(m, function, chain)
 	if len(slots) == 0 {
 		return pass.All, nil
 	}
 	return replace(function, promote(m, function, chain, slots)), nil
 }
 
-func promotable(m *pass.Manager, function *ssa.Function, chain *chains, profiles Profiles, speculative bool) map[int]slot {
+func (p *PromotePass) promotable(m *pass.Manager, function *ssa.Function, chain *chains) map[int]slot {
 	candidates, loads := map[int]*candidate{}, map[ssa.Value]int{}
 	// A raw i1, i8, or i32 keeps no tag, so an any slot holds one only when
 	// every value stored has the exact tag of its type (exactness): else its
 	// ref.test would not fold and would bridge on every pass.
 	var exact map[ssa.Value]bool
-	if speculative {
+	if p.speculative {
 		exact = exactness(m, function)
 	}
 	var stores []site
@@ -193,12 +196,15 @@ func promotable(m *pass.Manager, function *ssa.Function, chain *chains, profiles
 
 	slots := map[int]slot{}
 	for index, c := range candidates {
-		if c.kind != 0 && (c.loaded || !speculative) && !c.blocked && c.stored && !c.boxed {
+		// A speculative pass reads the entry word of an any local unguarded
+		// when nothing loads it, so only one declared scalar is safe then.
+		scalar := index < len(p.declared) && p.declared[index].Kind() != types.KindRef
+		if c.kind != 0 && (c.loaded || scalar || !p.speculative) && !c.blocked && c.stored && !c.boxed {
 			slots[index] = slot{kind: c.kind}
 		}
 	}
 	head := function.Entry()
-	if len(loads) == 0 || !speculative || profiles.Of(head.Address).Refuted[head.IP] {
+	if len(loads) == 0 || !p.speculative || p.profiles.Of(head.Address).Refuted[head.IP] {
 		return slots
 	}
 	// A store of a ref into an any slot leaves the slot a raw scalar when the
@@ -222,7 +228,7 @@ store:
 		}
 		frame := state.Frames[entry(state)]
 		n := len(frame.Stack)
-		if n == 0 || frame.Stack[n-1] != (ssa.Operand{Value: held, Owned: true}) || profiles.Of(frame.Address).Refuted[frame.IP] {
+		if n == 0 || frame.Stack[n-1] != (ssa.Operand{Value: held, Owned: true}) || p.profiles.Of(frame.Address).Refuted[frame.IP] {
 			c.blocked = true
 			continue
 		}
