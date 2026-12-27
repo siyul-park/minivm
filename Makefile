@@ -158,11 +158,13 @@ check-generated:
 	@go run ./internal/cmd/codegen -check
 
 test:
-	@go test -race $(test-options) ./...
+	@go test -race -timeout=20m $(test-options) ./...
 	@(cd benchmarks && go test -race $(test-options) ./...)
 
+# Coverage runs without the race detector, which `test` has: together they take
+# many times as long as one after the other.
 coverage:
-	@go test -count=1 -race -timeout=30m --coverprofile=coverage.out --covermode=atomic -coverpkg=./... $(test-options) ./...
+	@go test -count=1 --coverprofile=coverage.out --covermode=atomic -coverpkg=./... $(test-options) ./...
 
 # The baseline counts hand-written code only: generated files are left out of
 # the total, which their size would otherwise decide.
