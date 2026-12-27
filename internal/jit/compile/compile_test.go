@@ -1218,6 +1218,51 @@ func TestLower(t *testing.T) {
 		}
 	})
 
+	t.Run("enters no rewind entry where a path may have passed a kind guard on a ref", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
+		suspend := instr.MustNew(instr.SUSPEND, 0)
+		tests := []struct {
+			name    string
+			guard   string
+			entries int
+		}{
+			{name: "no guard", entries: 1},
+			{name: "a guard ahead in the block", guard: "block"},
+			{name: "a guard two blocks back", guard: "predecessor"},
+			{name: "a guard on another path", guard: "sibling", entries: 1},
+		}
+		for _, tt := range tests {
+			b := ssa.New("f")
+			entry, mid, other, next := b.Block(), b.Block(), b.Block(), b.Block()
+			param := constant(b, entry, types.BoxI32(2))
+			held := constant(b, entry, types.BoxRef(2))
+			at := state(b, entry, 0, ssa.Operand{Value: param})
+			guard := func(block int) {
+				b.Add(block, ssa.Operation{Op: ssa.OpGuardKind, Args: []ssa.Value{held}, State: at, Results: []ssa.Value{b.Value(ssa.TypeI32)}})
+			}
+			if tt.guard == "predecessor" {
+				guard(entry)
+			}
+			if tt.guard == "sibling" {
+				guard(other)
+			}
+			b.Term(entry, ssa.Terminator{Term: ssa.TermBrIf, Args: []ssa.Value{param}, Edges: []ssa.Edge{{Block: mid}, {Block: other}}})
+			b.Term(mid, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: next}}})
+			b.Term(other, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{param}})
+			if tt.guard == "block" {
+				guard(next)
+			}
+			resumed := b.Value(ssa.TypeI32)
+			b.Add(next, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormSuspend}, Args: []ssa.Value{param}, State: at, Results: []ssa.Value{resumed}})
+			b.Term(next, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{resumed}})
+
+			assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1, suspend), Module: transform.Module{Tags: []*types.Tag{yield}}, Address: 1}, new(machine))
+
+			require.NoError(t, err, tt.name)
+			require.Len(t, assembly.Entries, tt.entries, tt.name)
+		}
+	})
+
 	t.Run("enters no rewind entry past a point whose code reads a value the entry cannot reload", func(t *testing.T) {
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
 		tests := []struct {
