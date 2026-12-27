@@ -11317,7 +11317,7 @@ func TestWithHeapLimit(t *testing.T) {
 		threaded := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithHeapLimit(limit-1))
 		defer threaded.Close()
 		require.ErrorIs(t, threaded.Run(context.Background()), interp.ErrHeapExhausted)
-		require.Equal(t, liveOf(threaded), liveOf(short))
+		require.Equal(t, objectsOf(threaded), objectsOf(short))
 	})
 
 	t.Run("fails a native ARRAY_NEW_DEFAULT where threaded fails", func(t *testing.T) {
@@ -11346,7 +11346,7 @@ func TestWithHeapLimit(t *testing.T) {
 		threaded := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithHeapLimit(limit-1))
 		defer threaded.Close()
 		require.ErrorIs(t, threaded.Run(context.Background()), interp.ErrHeapExhausted)
-		require.Equal(t, liveOf(threaded), liveOf(short))
+		require.Equal(t, objectsOf(threaded), objectsOf(short))
 	})
 
 	// A trap arm that holds a fresh array never returns or completes, so it
@@ -11377,30 +11377,24 @@ func TestWithHeapLimit(t *testing.T) {
 		wantErr := threaded.Run(context.Background())
 		require.ErrorIs(t, wantErr, interp.ErrHeapExhausted)
 
-		wantCounts := make([]int, threaded.HeapLen()-1)
-		for j := range wantCounts {
-			wantCounts[j], _ = threaded.RefCount(j + 1)
-		}
+		want := objectsOf(threaded)
 
 		var runErr error
 		var bridges float64
-		var counts []int
+		var objects []int
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler), interp.WithHeapLimit(300))
 		defer vm.Close()
 		poll(t, func() bool {
 			runErr = vm.Run(context.Background())
-			counts = make([]int, vm.HeapLen()-1)
-			for j := range counts {
-				counts[j], _ = vm.RefCount(j + 1)
-			}
+			objects = objectsOf(vm)
 			vm.Reset()
 			vm.Flush()
 			bridges, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
 			return bridges > 0
 		})
 		require.Equal(t, wantErr, runErr)
-		require.Equal(t, wantCounts, counts)
+		require.Equal(t, want, objects)
 	})
 
 	t.Run("declines a string op that exhausts the heap", func(t *testing.T) {
@@ -11939,7 +11933,7 @@ func TestWithThreshold(t *testing.T) {
 				v, err := vm.Pop()
 				trace = append(trace, fmt.Sprint(v))
 				vm.Flush()
-				return trace, liveOf(vm), err
+				return trace, len(objectsOf(vm)), err
 			}
 			cont, err := vm.PopBoxed()
 			if err != nil {
@@ -11957,7 +11951,7 @@ func TestWithThreshold(t *testing.T) {
 					return nil, 0, err
 				}
 				if tag == nil {
-					return append(trace, fmt.Sprint(values[:n])), liveOf(vm), nil
+					return append(trace, fmt.Sprint(values[:n])), len(objectsOf(vm)), nil
 				}
 				var got any
 				if err := vm.Unmarshal(values[0], &got); err != nil {
@@ -12596,10 +12590,6 @@ func TestWithThreshold(t *testing.T) {
 			use   int
 			a, x  types.Value
 			wrong types.Value
-			// live compares the counts of the objects left alive, not their
-			// places: native code keeps a wide accumulator raw and never allocates
-			// the cells threaded makes and frees.
-			live bool
 			// returns adds a row that returns the accumulator, not its digest.
 			returns bool
 		}
@@ -12675,8 +12665,8 @@ func TestWithThreshold(t *testing.T) {
 			{name: "i8 at the sign edge", k: 1, a: types.I8(-128), x: types.I8(127)},
 			{name: "i32", k: 2, a: types.I32(7), x: types.I32(math.MaxInt32), wrong: types.F64(2.5)},
 			{name: "inline i64", k: 3, a: types.I64(5), x: types.I64(7), wrong: types.I32(3), returns: true},
-			{name: "wide i64", k: 3, a: types.I64(1<<60 | 5), x: types.I64(1<<59 | 7), live: true, returns: true},
-			{name: "i64 growing past the inline range", k: 3, a: types.I64(5), x: types.I64(1<<47 | 7), live: true},
+			{name: "wide i64", k: 3, a: types.I64(1<<60 | 5), x: types.I64(1<<59 | 7), returns: true},
+			{name: "i64 growing past the inline range", k: 3, a: types.I64(5), x: types.I64(1<<47 | 7)},
 			{name: "f32", k: 4, a: types.F32(1.5), x: types.F32(2.5), wrong: types.I32(3)},
 			{name: "f64", k: 5, a: types.F64(2.5), x: types.F64(1.25), wrong: types.I32(3), returns: true},
 			{name: "f64 NaN", k: 5, a: types.F64(math.NaN()), x: types.F64(1)},
@@ -12687,7 +12677,7 @@ func TestWithThreshold(t *testing.T) {
 			rows = append(rows, base)
 			if v.wrong != nil {
 				entry := base
-				entry.wrong, entry.live = v.wrong, false
+				entry.wrong = v.wrong
 				entry.name = v.name + " with an entry value of another kind"
 				rows = append(rows, entry)
 			}
@@ -12700,7 +12690,7 @@ func TestWithThreshold(t *testing.T) {
 		for _, tt := range rows {
 			// A refuted entry guess deopts once and recompiles without the
 			// promotion, so the last run, which enters optimized code, takes none.
-			compareOptimized(t, build(tt), tt.live)
+			compareOptimized(t, build(tt))
 		}
 	})
 
@@ -12723,9 +12713,8 @@ func TestWithThreshold(t *testing.T) {
 			overflow, direct bool
 			// refuted is whether a ref reaching the slot is of another kind or a
 			// wide i64's cell, which the guard refuses, so a run may deopt once
-			// and the next recovers unpromoted; live compares the counts of the
-			// objects left alive, not their places.
-			refuted, live bool
+			// and the next recovers unpromoted.
+			refuted bool
 		}
 		// slow(a, x any) any returns a, a value of another kind than k, a wide
 		// i64, or a small one.
@@ -12849,13 +12838,13 @@ func TestWithThreshold(t *testing.T) {
 		rows = append(rows,
 			row{name: "i32 adding checked without overflow", k: 2, a: types.I32(7), x: types.I32(1), overflow: true},
 			row{name: "i32 overflowing into a slow path returning a small value", k: 2, a: types.I32(math.MaxInt32 - 300), x: types.I32(7), use: same, overflow: true},
-			row{name: "i64 overflowing into a slow path returning a wide value", k: 3, a: types.I64(math.MaxInt64 - 300), x: types.I64(7), use: wide, overflow: true, refuted: true, live: true},
-			row{name: "i64 overflowing every iteration into a slow path returning its own argument", k: 3, a: types.I64(1<<62 | 5), x: types.I64(1 << 62), overflow: true, live: true},
-			row{name: "i64 overflowing into a slow path returning a small value", k: 3, a: types.I64(math.MaxInt64 - 300), x: types.I64(7), use: small, overflow: true, refuted: true, live: true},
-			row{name: "i64 overflowing into a slow path returning a small value from an inline start", k: 3, a: types.I64(1<<46 | 5), x: types.I64(1 << 45), use: small, overflow: true, refuted: true, live: true},
+			row{name: "i64 overflowing into a slow path returning a wide value", k: 3, a: types.I64(math.MaxInt64 - 300), x: types.I64(7), use: wide, overflow: true, refuted: true},
+			row{name: "i64 overflowing every iteration into a slow path returning its own argument", k: 3, a: types.I64(1<<62 | 5), x: types.I64(1 << 62), overflow: true},
+			row{name: "i64 overflowing into a slow path returning a small value", k: 3, a: types.I64(math.MaxInt64 - 300), x: types.I64(7), use: small, overflow: true, refuted: true},
+			row{name: "i64 overflowing into a slow path returning a small value from an inline start", k: 3, a: types.I64(1<<46 | 5), x: types.I64(1 << 45), use: small, overflow: true, refuted: true},
 		)
 		for _, tt := range rows {
-			exits, deopts := compareOptimized(t, build(tt), tt.live)
+			exits, deopts := compareOptimized(t, build(tt))
 			require.Zero(t, exits["bridge"], "%s: a promoted slot's test and cast fold away", tt.name)
 			if !tt.refuted {
 				require.Zero(t, deopts, tt.name)
@@ -13823,11 +13812,11 @@ func TestWithThreshold(t *testing.T) {
 						if runErr = err; runErr != nil {
 							return true
 						}
-						held := liveOf(vm)
+						held := len(objectsOf(vm))
 						vm.Reset()
 						vm.Flush()
 						entered, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
-						out = outcome{sum: sum, refs: refs, held: held, live: liveOf(vm), bridges: exitsOf(profiler)["bridge"] - bridges}
+						out = outcome{sum: sum, refs: refs, held: held, live: len(objectsOf(vm)), bridges: exitsOf(profiler)["bridge"] - bridges}
 						switch {
 						case threshold < 0:
 							return true
@@ -14105,7 +14094,7 @@ func TestWithThreshold(t *testing.T) {
 				}
 				vm := interp.MustNew(prog, opts...)
 				t.Cleanup(func() { require.NoError(t, vm.Close()) })
-				base, runs := liveOf(vm), 0
+				base, runs := len(objectsOf(vm)), 0
 				var runErr error
 				poll(t, func() bool {
 					exits, entries := exitsOf(profiler), nativeEntries(profiler)
@@ -14116,10 +14105,10 @@ func TestWithThreshold(t *testing.T) {
 					if runErr = err; runErr != nil {
 						return true
 					}
-					held := liveOf(vm)
+					held := len(objectsOf(vm))
 					vm.Reset()
 					vm.Flush()
-					out.sum, out.held, out.live = sum, held-base, liveOf(vm)-base
+					out.sum, out.held, out.live = sum, held-base, len(objectsOf(vm))-base
 					if native && nativeEntries(profiler) > entries {
 						runs++
 						out.bridges = max(out.bridges, exitsOf(profiler)["bridge"]-exits["bridge"])
@@ -15455,7 +15444,7 @@ func TestWithThreshold(t *testing.T) {
 		require.Error(t, vm.Run(context.Background()))
 		vm.Flush()
 		require.Greater(t, nativeEntries(profiler), entered)
-		require.Equal(t, liveOf(threaded), liveOf(vm))
+		require.Equal(t, objectsOf(threaded), objectsOf(vm))
 	})
 
 	t.Run("returns the tcache when a trap leaves native code mid-loop", func(t *testing.T) {
@@ -15466,7 +15455,7 @@ func TestWithThreshold(t *testing.T) {
 		defer threaded.Close()
 		wantErr := threaded.Run(context.Background())
 		require.Error(t, wantErr)
-		wantLen, wantCounts := heapOf(threaded)
+		want := objectsOf(threaded)
 
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
@@ -15478,9 +15467,7 @@ func TestWithThreshold(t *testing.T) {
 		require.EqualError(t, vm.Run(context.Background()), wantErr.Error())
 		vm.Flush()
 		require.Greater(t, nativeEntries(profiler), entered)
-		gotLen, gotCounts := heapOf(vm)
-		require.Equal(t, wantLen, gotLen)
-		require.Equal(t, wantCounts, gotCounts)
+		require.Equal(t, want, objectsOf(vm))
 	})
 	t.Run("reuses the arrays a native entry cached and did not take", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
@@ -15972,8 +15959,7 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, vm.Run(context.Background()))
 		got, err := vm.Pop()
 		require.NoError(t, err)
-		_, counts := heapOf(vm)
-		return got, counts
+		return got, objectsOf(vm)
 	}
 	// run executes prog threaded.
 	run := func(t *testing.T, code func(b *instr.Builder)) (types.Value, []int) {
@@ -16177,8 +16163,7 @@ func TestInterpreter_Run(t *testing.T) {
 					}
 					got, err := vm.Pop()
 					require.NoError(t, err)
-					_, counts := heapOf(vm)
-					return fmt.Sprint(got), counts
+					return fmt.Sprint(got), objectsOf(vm)
 				}
 				want, wantCounts := outcome(interp.WithTick(1))
 				got, gotCounts := outcome(interp.WithThreshold(-1))
@@ -17053,7 +17038,7 @@ func TestInterpreter_Run(t *testing.T) {
 			// keeps past it is leaked, and one it drops early is missing. A
 			// trapped run's frames keep what their tier put there.
 			drain(fused, tt.program)
-			held := refsOf(fused)
+			held := objectsOf(fused)
 			require.NoError(t, fused.Close(), tt.name)
 
 			profiler := prof.New()
@@ -17081,7 +17066,7 @@ func TestInterpreter_Run(t *testing.T) {
 						}
 					}
 					drain(vm, tt.program)
-					require.Equal(t, held, refsOf(vm), tt.name)
+					require.Equal(t, held, objectsOf(vm), tt.name)
 				}
 				vm.Reset()
 				vm.Flush()
@@ -17632,17 +17617,6 @@ func TestInterpreter_Run(t *testing.T) {
 		require.Equal(t, types.I64(1<<61|30), value)
 	})
 
-	// live counts the heap values still referenced.
-	live := func(vm *interp.Interpreter) int {
-		n := 0
-		for addr := 1; addr < vm.HeapLen(); addr++ {
-			if count, err := vm.RefCount(addr); err == nil && count > 0 {
-				n++
-			}
-		}
-		return n
-	}
-
 	// both runs prog threaded and with the threshold at one, and requires the
 	// two to leave the same value.
 	both := func(t *testing.T, prog *program.Program) types.Value {
@@ -17909,7 +17883,7 @@ func TestInterpreter_Run(t *testing.T) {
 						return 0, nil, nil
 					}
 					wrapped = true
-					out.liveStart = live(vm)
+					out.liveStart = len(objectsOf(vm))
 					value, err := vm.Load(params[0].Ref())
 					require.NoError(t, err)
 					cont := value.(*interp.Continuation)
@@ -17982,7 +17956,7 @@ func TestInterpreter_Run(t *testing.T) {
 			require.NoError(t, vm.Run(context.Background()))
 			out.sum, err = vm.Pop()
 			require.NoError(t, err)
-			out.live = live(vm)
+			out.live = len(objectsOf(vm))
 			return out
 		}
 
@@ -18081,11 +18055,11 @@ func TestInterpreter_Run(t *testing.T) {
 
 		vm := interp.MustNew(prog, interp.WithThreshold(-1))
 		defer vm.Close()
-		base := live(vm)
+		base := len(objectsOf(vm))
 		require.NoError(t, vm.Run(context.Background()))
 		_, err := vm.Pop()
 		require.NoError(t, err)
-		require.Equal(t, base+1, live(vm), "only the finished handle in local 0 is left")
+		require.Len(t, objectsOf(vm), base+1, "only the finished handle in local 0 is left")
 	})
 
 	// suspender is the C(i32) that suspends its argument with tag 0, and
@@ -18149,7 +18123,7 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, vm.Run(context.Background()))
 		value, err := vm.Pop()
 		require.NoError(t, err)
-		return value, live(vm)
+		return value, len(objectsOf(vm))
 	}
 	left := func(profiler *prof.Profiler) bool {
 		exits := exitsOf(profiler)
@@ -18758,9 +18732,9 @@ func TestInterpreter_Run(t *testing.T) {
 		prog := program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(types.TypedArray[int64]{0, 0}), program.WithHandlers(b.Handlers()...))
 
 		type state struct {
-			code types.Value
-			refs []int
-			heap int
+			code    types.Value
+			refs    []int
+			objects []int
 		}
 		run := func(threshold int, profiler *prof.Profiler) state {
 			vm := interp.MustNew(prog, interp.WithThreshold(threshold), interp.WithQueue(0), interp.WithProfiler(profiler))
@@ -18769,7 +18743,7 @@ func TestInterpreter_Run(t *testing.T) {
 			got, err := vm.Pop()
 			require.NoError(t, err)
 			vm.Flush()
-			return state{code: got, refs: constantRefs(vm, prog), heap: vm.HeapLen()}
+			return state{code: got, refs: constantRefs(vm, prog), objects: objectsOf(vm)}
 		}
 		profiler := prof.New()
 
@@ -18890,7 +18864,7 @@ func TestInterpreter_Run(t *testing.T) {
 					for range 2 {
 						_ = vm.Run(ctx)
 						drain(vm, prog)
-						left = append(left, liveOf(vm))
+						left = append(left, len(objectsOf(vm)))
 						vm.Reset()
 					}
 					return left
@@ -19564,7 +19538,7 @@ func compareHost(t *testing.T, prog *program.Program, cfg hostRun) hostOutcome {
 			// stack is released, so compare the counts once it is.
 			vm.Reset()
 		}
-		_, out.counts = heapOf(vm)
+		out.counts = objectsOf(vm)
 		return out
 	}
 
@@ -22670,7 +22644,7 @@ func FuzzRefCastBranch(f *testing.F) {
 				require.NoError(t, vm.Run(context.Background()))
 				got, err := vm.Pop()
 				require.NoError(t, err)
-				_, counts := heapOf(vm)
+				counts := objectsOf(vm)
 				if want == nil {
 					want, wantCounts = got, counts
 				} else {
@@ -22779,9 +22753,9 @@ func FuzzMapIterParity(f *testing.F) {
 			require.NoError(t, err)
 			folded, err := vm.Pop()
 			require.NoError(t, err)
-			held := liveOf(vm)
+			held := len(objectsOf(vm))
 			vm.Reset()
-			return [4]any{folded, length, held, liveOf(vm)}
+			return [4]any{folded, length, held, len(objectsOf(vm))}
 		}
 		testenv.MustHaveJIT(t)
 		require.Equal(t, run(-1), run(1), "fold, final length, held and live heap values")
@@ -23404,20 +23378,20 @@ func parity(t *testing.T, prog *program.Program, vm *interp.Interpreter, profile
 	}
 	measure := func(vm *interp.Interpreter, base int) outcome {
 		got, err := run(vm)
-		o := outcome{got: got, held: liveOf(vm) - base}
+		o := outcome{got: got, held: len(objectsOf(vm)) - base}
 		if err != nil {
 			o.err = err.Error()
 		}
 		vm.Reset()
 		vm.Flush()
-		o.live = liveOf(vm) - base
+		o.live = len(objectsOf(vm)) - base
 		return o
 	}
 	threaded := interp.MustNew(prog, interp.WithThreshold(-1))
 	defer threaded.Close()
-	want := measure(threaded, liveOf(threaded))
+	want := measure(threaded, len(objectsOf(threaded)))
 
-	base := liveOf(vm)
+	base := len(objectsOf(vm))
 	var outcomes []outcome
 	poll(t, func() bool {
 		entries, before := nativeEntries(profiler), exitsOf(profiler)
@@ -23446,7 +23420,7 @@ func judged(t *testing.T, prog *program.Program, threshold, warm int, opts ...in
 	want, err := threaded.Pop()
 	require.NoError(t, err)
 	drain(threaded, prog)
-	refs := refsOf(threaded)
+	refs := objectsOf(threaded)
 	for range warm + settledRuns - 1 {
 		threaded.Reset()
 		require.NoError(t, threaded.Run(context.Background()))
@@ -23461,7 +23435,7 @@ func judged(t *testing.T, prog *program.Program, threshold, warm int, opts ...in
 			require.NoError(t, err)
 			requireEqualValue(t, want, got)
 			drain(vm, prog)
-			require.Equal(t, refs, refsOf(vm))
+			require.Equal(t, refs, objectsOf(vm))
 			vm.Reset()
 			vm.Flush()
 		}

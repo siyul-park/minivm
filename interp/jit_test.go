@@ -51,7 +51,7 @@ type run struct {
 type heapCell struct{ types.Value }
 
 // ending is what a finished run left: its value as plain data and the heap's
-// ref counts.
+// reference counts of its live objects (objectsOf).
 type ending struct {
 	value  any
 	counts []int
@@ -318,6 +318,24 @@ func refsOf(vm *interp.Interpreter) []int {
 	refs := slices.DeleteFunc(counts, func(count int) bool { return count <= 0 })
 	slices.Sort(refs)
 	return refs
+}
+
+// objectsOf is the reference counts of the live objects, in order, without the
+// i64 cells: how many a program makes depends on the form of its code, so it
+// is what runs of two forms compare.
+func objectsOf(vm *interp.Interpreter) []int {
+	_, counts := heapOf(vm)
+	var objects []int
+	for j, count := range counts {
+		if count <= 0 {
+			continue
+		}
+		if _, ok := vm.Heap().At(j + 1).(types.I64); !ok {
+			objects = append(objects, count)
+		}
+	}
+	slices.Sort(objects)
+	return objects
 }
 
 // liveOf is how many objects a finished run left alive.
@@ -1243,10 +1261,7 @@ func nativeEndings(t *testing.T, prog *program.Program) (want, got ending) {
 	require.NoError(t, threaded.Run(context.Background()))
 	value, err := threaded.Pop()
 	require.NoError(t, err)
-	want = ending{plain(value), make([]int, threaded.HeapLen()-1)}
-	for i := range want.counts {
-		want.counts[i], _ = threaded.RefCount(i + 1)
-	}
+	want = ending{plain(value), objectsOf(threaded)}
 
 	profiler := prof.New()
 	vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
@@ -1262,10 +1277,7 @@ func nativeEndings(t *testing.T, prog *program.Program) (want, got ending) {
 		if value, err = vm.Pop(); err != nil {
 			return true
 		}
-		got = ending{plain(value), make([]int, vm.HeapLen()-1)}
-		for i := range got.counts {
-			got.counts[i], _ = vm.RefCount(i + 1)
-		}
+		got = ending{plain(value), objectsOf(vm)}
 		vm.Reset()
 		vm.Flush()
 		total, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
@@ -1473,8 +1485,8 @@ func i64Const(v int64) func(b *instr.Builder) {
 }
 
 // compareNative runs prog threaded, then natively at threshold 1 until native
-// code has run it, and requires the same value and the same reference counts of
-// every heap object once each run's module locals are released: Module code in
+// code has run it, and requires the same value and objectsOf once each run's
+// module locals are released: Module code in
 // pass-system.md makes them not program semantics, and native completion leaves
 // a promoted or dead-stored local as its entry found it. Releasing them hides a
 // reference that only a module local keeps alive, so a test aimed at such a
@@ -1482,7 +1494,7 @@ func i64Const(v int64) func(b *instr.Builder) {
 // by kind.
 func compareNative(t *testing.T, prog *program.Program) map[string]float64 {
 	t.Helper()
-	exits, _ := compareRuns(t, prog, false, func(r run) bool { return r.entries > 0 })
+	exits, _ := compareRuns(t, prog, func(r run) bool { return r.entries > 0 })
 	return exits
 }
 
@@ -1491,15 +1503,12 @@ func compareNative(t *testing.T, prog *program.Program) map[string]float64 {
 // optimized code and took no deopt: promotion runs only in that tier, and a
 // refuted guess recompiles before such a run. Earlier runs MAY have deopted: the program guesses wrong once and a run after that recovers,
 // or, when the compile lands after the profile has seen the wide cell, it
-// guesses right from the start and never deopts. With live it compares the counts of the objects left
-// alive and not where the heap holds them or how many freed slots it grew, for
-// a program whose native code avoids cells threaded allocates and frees, such
-// as a wide i64 kept raw. It returns the exits of that run and the deopts of
-// every run.
-func compareOptimized(t *testing.T, prog *program.Program, live bool) (map[string]float64, float64) {
+// guesses right from the start and never deopts. It returns the exits of that
+// run and the deopts of every run.
+func compareOptimized(t *testing.T, prog *program.Program) (map[string]float64, float64) {
 	t.Helper()
 	var before float64
-	return compareRuns(t, prog, live, func(r run) bool {
+	return compareRuns(t, prog, func(r run) bool {
 		ok := r.optimized > 0 && before >= 2 && r.exits["deopt"] == 0
 		before = r.compiled
 		return ok
@@ -1508,9 +1517,9 @@ func compareOptimized(t *testing.T, prog *program.Program, live bool) (map[strin
 
 // compareRuns requires compareEndings' native ending to equal threaded's, and
 // returns the exits of the last run and the deopts of all runs.
-func compareRuns(t *testing.T, prog *program.Program, live bool, done func(run) bool) (map[string]float64, float64) {
+func compareRuns(t *testing.T, prog *program.Program, done func(run) bool) (map[string]float64, float64) {
 	t.Helper()
-	want, got, exits, deopts := compareEndings(t, prog, live, done)
+	want, got, exits, deopts := compareEndings(t, prog, done)
 	require.Equal(t, want, got)
 	return exits, deopts
 }
@@ -1518,7 +1527,7 @@ func compareRuns(t *testing.T, prog *program.Program, live bool, done func(run) 
 // compareEndings runs prog threaded once and natively at threshold 1 until done
 // holds for a run, and returns threaded's ending, the last native run's, the
 // exits of the last run and the deopts of all runs.
-func compareEndings(t *testing.T, prog *program.Program, live bool, done func(run) bool) (want, got ending, exits map[string]float64, deopts float64) {
+func compareEndings(t *testing.T, prog *program.Program, done func(run) bool) (want, got ending, exits map[string]float64, deopts float64) {
 	t.Helper()
 
 	threaded := interp.MustNew(prog, interp.WithThreshold(-1))
@@ -1536,11 +1545,7 @@ func compareEndings(t *testing.T, prog *program.Program, live bool, done func(ru
 		return nil
 	}
 	require.NoError(t, release(threaded))
-	_, counts := heapOf(threaded)
-	if live {
-		counts = alive(counts)
-	}
-	want = ending{plain(value), counts}
+	want = ending{plain(value), objectsOf(threaded)}
 
 	profiler := prof.New()
 	vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
@@ -1560,11 +1565,7 @@ func compareEndings(t *testing.T, prog *program.Program, live bool, done func(ru
 		if err = release(vm); err != nil {
 			return true
 		}
-		_, counts = heapOf(vm)
-		if live {
-			counts = alive(counts)
-		}
-		got = ending{plain(value), counts}
+		got = ending{plain(value), objectsOf(vm)}
 		if !reflect.DeepEqual(want, got) {
 			return true
 		}
@@ -1605,16 +1606,6 @@ func seedCell(vm *interp.Interpreter, prog *program.Program) error {
 func optimizedEntries(profiler *prof.Profiler) float64 {
 	optimized, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
 	return optimized
-}
-
-// alive is counts without its trailing freed slots, so objects keep their
-// slots but a heap that grew freed slots compares equal.
-func alive(counts []int) []int {
-	end := len(counts)
-	for end > 0 && counts[end-1] <= 0 {
-		end--
-	}
-	return counts[:end]
 }
 
 // streak polls cond until it holds k times in a row, so a background
