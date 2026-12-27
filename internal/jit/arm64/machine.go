@@ -718,8 +718,14 @@ func (m *Machine) Suspend(a *asm.Assembler, c compile.Suspend, s compile.Site) {
 	a.Emit(target.MOVZ(target.X16, 1, 0), target.STRB(target.X16, frames, int16(layout.Frame.Release)))
 	a.Emit(target.LDI(target.X16, uint64(layout.Suspended))...)
 	a.Emit(target.STRB(target.X16, cont, int16(layout.State)))
-	for j := range c.Params {
-		a.Emit(target.LDR(target.X16, target.X25, int16(8*(size+j))), target.STR(target.X16, target.X25, int16(8*j)))
+	for j, v := range c.Params {
+		word := asm.Reg(target.X16)
+		if s.Type(v) == ssa.TypeI64 {
+			a.Emit(target.LDR(target.X16, target.X25, int16(8*(size+j))))
+		} else {
+			word = box(a, s, v)
+		}
+		a.Emit(target.STR(word, target.X25, int16(8*j)))
 	}
 	a.Emit(target.STR(handle, target.X25, int16(8*n)))
 	for j := n + 1; j < size+n; j++ {
@@ -788,6 +794,11 @@ func (m *Machine) Suspend(a *asm.Assembler, c compile.Suspend, s compile.Site) {
 	a.Emit(target.LDI(target.X16, uint64(c.Bit)+1)...)
 	a.Emit(target.STR(target.X16, cont, int16(layout.Mark)))
 	m.flush(a, p, s)
+	for j, v := range c.Params {
+		if s.Type(v) != ssa.TypeI64 {
+			a.Emit(target.STR(box(a, s, v), target.X25, int16(8*(size+j))))
+		}
+	}
 	m.place(a, frame, root, p.IP)
 	if !m.unwinds {
 		m.unwind, m.unwinds = a.Label(), true
@@ -945,14 +956,15 @@ func (m *Machine) Rewind(a *asm.Assembler, p compile.Point, s compile.Site) {
 	)
 }
 
-// operands boxes c's params into their operand slots, before the suspension
-// changes anything a refused box's deopt reads: the image, the frame's slots,
-// or the handle its prompt holds (engine.prepare).
+// operands boxes c's wide params into their operand slots, before the
+// suspension changes anything a refused box's deopt reads: the image, the
+// frame's slots, or the handle its prompt holds (engine.prepare). A box of
+// another kind is never refused, so it is made where it is stored.
 func (m *Machine) operands(a *asm.Assembler, c compile.Suspend, s compile.Site) {
 	var made []int
 	for j, v := range c.Params {
-		a.Emit(target.STR(box(a, s, v, made...), target.X25, int16(8*(c.Point.Base+j))))
 		if s.Type(v) == ssa.TypeI64 {
+			a.Emit(target.STR(box(a, s, v, made...), target.X25, int16(8*(c.Point.Base+j))))
 			made = append(made, c.Point.Base+j)
 		}
 	}
