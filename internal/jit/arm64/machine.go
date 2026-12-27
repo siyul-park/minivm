@@ -5,6 +5,7 @@ import (
 	"math/bits"
 	"slices"
 
+	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/asm"
 	target "github.com/siyul-park/minivm/internal/asm/arm64"
 	"github.com/siyul-park/minivm/internal/jit"
@@ -328,6 +329,8 @@ func (m *Machine) Lower(a *asm.Assembler, op ssa.Operation, s compile.Site) bool
 	case ssa.OpRefRelease:
 		m.release(a, s.Reg(op.Args[0]), s)
 		return true
+	case ssa.OpExec:
+		return op.Code == instr.STRUCT_NEW && m.structNew(a, op, s)
 	default:
 		return op.Op.Data() && m.data(a, op, s)
 	}
@@ -1693,9 +1696,11 @@ func (m *Machine) data(a *asm.Assembler, op ssa.Operation, s compile.Site) bool 
 	case ssa.OpStringLen:
 		return m.stringLen(a, op, s)
 	case ssa.OpStructNewDefault:
-		return m.reserve(a, op, s, 0)
+		a.Bind(m.reserve(a, op, s, 0))
+		return true
 	case ssa.OpArrayNewDefault:
-		return m.reserve(a, op, s, 1)
+		a.Bind(m.reserve(a, op, s, 1))
+		return true
 	case ssa.OpStructGet:
 		return m.structGet(a, op, s)
 	case ssa.OpStructSet:
@@ -2074,6 +2079,41 @@ func (m *Machine) arraySet(a *asm.Assembler, op ssa.Operation, s compile.Site) b
 	return true
 }
 
+// structNew takes a struct.new's object from its type's bin and writes its
+// fields, converting each operand as SetField does. A ref field holds its own
+// reference. An empty bin bridges before any field is written, so the
+// threaded handler sees the operands untouched.
+func (m *Machine) structNew(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
+	record, ok := s.Declared(op.Shape.Index).(*types.StructType)
+	if op.Shape.Form != ssa.FormStruct || !ok || len(record.Fields) != len(op.Args) {
+		return false
+	}
+	for i, field := range record.Fields {
+		if !converts(s.Type(op.Args[i]).Kind(), field.Kind) {
+			return false
+		}
+	}
+
+	resume := m.reserve(a, op, s, 0)
+	data := m.container(a, s.Reg(op.Results[0]))
+	base := m.vreg()
+	a.Emit(target.LDR(base, data, int16(jit.OffsetStructData)))
+	for i, f := range record.Fields {
+		at := address{base: base, offset: int16(i * 8)}
+		if i > imm12 {
+			index := m.vreg()
+			a.Emit(target.LDI(index, uint64(i))...)
+			at = address{base: m.offset(a, base, index, 3)}
+		}
+		if f.Kind == types.KindRef {
+			m.retain(a, s.Reg(op.Args[i]))
+		}
+		a.Emit(at.row(target.STR, target.STRR, field(a, s, op.Args[i], f.Kind)))
+	}
+	a.Bind(resume)
+	return true
+}
+
 // reserve takes the default object of a type from the type's bin, the last
 // of its N boxed refs, and lowers N: a ref native code takes is its alone, with
 // count 1, so neither a count nor a Go pointer is written. A type has jit.Sizes
@@ -2084,7 +2124,7 @@ func (m *Machine) arraySet(a *asm.Assembler, op ssa.Operation, s compile.Site) b
 // that length, a negative one included, bridges too. The type index is the
 // bytecode operand, and the interpreter sizes the table to the program's
 // types, which verification bounds it by.
-func (m *Machine) reserve(a *asm.Assembler, op ssa.Operation, s compile.Site, args int) bool {
+func (m *Machine) reserve(a *asm.Assembler, op ssa.Operation, s compile.Site, args int) asm.Label {
 	index := op.Shape.Index
 	empty, resume := s.Bridge()
 
@@ -2130,8 +2170,7 @@ func (m *Machine) reserve(a *asm.Assembler, op ssa.Operation, s compile.Site, ar
 	)
 	taken := m.offset(a, refs, n, 3)
 	a.Emit(target.LDR(s.Reg(op.Results[0]), taken, 0))
-	a.Bind(resume)
-	return true
+	return resume
 }
 
 // structGet loads the field at an index off a guarded struct, at an

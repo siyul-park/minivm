@@ -79,6 +79,7 @@ func (r regs) Const(ssa.Value) (uint64, bool) { return 0, false }
 func (r regs) Object(ssa.Value) (transform.Object, bool) { return transform.Object{}, false }
 
 func (r regs) Continuation() jit.ContinuationLayout { return continuation }
+func (r regs) Declared(int) types.Type              { return nil }
 
 func (r regs) Deopt() asm.Label { return exit }
 

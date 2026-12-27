@@ -43,6 +43,7 @@ type lowering struct {
 	// upvals reports that f reads or writes its upvals.
 	upvals       bool
 	objects      transform.Objects
+	declared     []types.Type
 	tags         []*types.Tag
 	continuation jit.ContinuationLayout
 	states       map[ssa.Value]ssa.Operation
@@ -281,6 +282,14 @@ func (l *lowering) Object(v ssa.Value) (transform.Object, bool) {
 	return o, ok
 }
 
+// Declared returns the module's declared type at index, nil when it has none.
+func (l *lowering) Declared(index int) types.Type {
+	if index >= len(l.declared) {
+		return nil
+	}
+	return l.declared[index]
+}
+
 // Continuation returns the module's layout of a continuation.
 func (l *lowering) Continuation() jit.ContinuationLayout {
 	return l.continuation
@@ -381,7 +390,7 @@ func newLowering(manager *pass.Manager, f *ssa.Function, u Unit, m Machine) (*lo
 	}
 	l := &lowering{
 		manager: manager, f: f, m: m, a: asm.New(m.Arch()), fn: u.Function, address: u.Address, osr: osr, marks: marks,
-		objects: u.Module.Objects, tags: u.Module.Tags, continuation: u.Continuation,
+		objects: u.Module.Objects, declared: u.Module.Types, tags: u.Module.Tags, continuation: u.Continuation,
 		states: map[ssa.Value]ssa.Operation{}, consts: map[ssa.Value]uint64{}, raw: map[ssa.Value]bool{},
 		homes: homes, tmp: int32(f.Values()) + 4,
 		remats: map[ssa.Value]bool{},
@@ -650,7 +659,9 @@ func (l *lowering) operation(op ssa.Operation) error {
 	case ssa.OpCall:
 		return l.call(op)
 	case ssa.OpExec:
-		l.emit(l.exit(jit.ExitBridge))
+		if !l.m.Lower(l.a, op, l) {
+			l.emit(l.exit(jit.ExitBridge))
+		}
 		return l.err
 	case ssa.OpStore:
 		if i, ok := l.argument(op.Slot); ok {

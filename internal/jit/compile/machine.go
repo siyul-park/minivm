@@ -106,6 +106,9 @@ type Site interface {
 	Const(v ssa.Value) (uint64, bool)
 	// Object reports what the module knows of the constant reference v.
 	Object(v ssa.Value) (transform.Object, bool)
+	// Declared returns the module's declared type at index, nil when it has
+	// none.
+	Declared(index int) types.Type
 	// Continuation returns the module's layout of a continuation.
 	Continuation() jit.ContinuationLayout
 	// Fuse reports whether v's only use is the condition of the TermBrIf

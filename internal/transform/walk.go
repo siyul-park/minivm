@@ -612,8 +612,13 @@ func (w *walker) apply(opcode instr.Opcode, pops, named int, results []fact) {
 	case adopted > 0:
 		w.own(len(w.stack) - 1)
 	}
-	if opcode == instr.STRUCT_SET {
+	switch opcode {
+	case instr.STRUCT_SET:
 		shape = w.written()
+	case instr.STRUCT_NEW:
+		if results[0].structType != nil {
+			shape = w.allocation(results[0])
+		}
 	}
 	args := values(w.stack[len(w.stack)-named:])
 	consumed := append([]operand(nil), w.stack[len(w.stack)-pops:]...)
@@ -693,7 +698,7 @@ func (w *walker) named(inst instr.Instruction) types.Type {
 	return w.Types[idx]
 }
 
-// allocation is the Shape of the object a default allocation at the current
+// allocation is the Shape of the object an allocation at the current
 // instruction yields: the declared type it names, and the type's index, which
 // native code addresses its free bin by.
 func (w *walker) allocation(result fact) ssa.Shape {

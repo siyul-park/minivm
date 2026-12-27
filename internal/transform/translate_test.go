@@ -1396,11 +1396,11 @@ blk0: ()
 		require.NoError(t, err)
 		require.NoError(t, ssa.Verify(pass.NewManager(), out))
 
-		require.Equal(t, `func 1:0
+		require.Equal(t, fmt.Sprintf(`func 1:0
 blk0: ()
 	v1:i32 = const 0
 	v3:state = state {addr=1 base=0 ip=5 returns=0 stack=[v1]}
-	v2:ref = exec struct.new v1 state v3
+	v2:ref = exec struct.new v1 struct type %#x state v3
 	v4:i32 = load local[0]
 	v5:i32 = const 5
 	v7:state = state {addr=1 base=0 ip=15 returns=0 stack=[v2 owned, v4, v5]}
@@ -1409,7 +1409,7 @@ blk0: ()
 	ref.release v6 state v7
 	v8:state = state {addr=1 base=0 ip=16 returns=0 stack=[]}
 	return state v8
-`, ssa.Format(out))
+`, uintptr(unsafe.Pointer(record))), ssa.Format(out))
 	})
 
 	t.Run("reads a struct field through a constant cell's resolved record", func(t *testing.T) {

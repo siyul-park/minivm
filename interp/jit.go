@@ -929,6 +929,11 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, h *header, exited bool, 
 					served = completes(func() { e.callout(i, exit, c.serve) })
 				case exit.Kind == jit.ExitBridge:
 					refuted, next, served = e.bridge(i, exit)
+					// A native struct.new takes its object from the bin its
+					// miss fills.
+					if served && exit.Code == instr.STRUCT_NEW {
+						e.tcache.fill(i, index(i.function(exit.Frame.Address).Code[exit.Frame.IP:]), 0)
+					}
 				default:
 					// Boxed in place, as threaded boxI64 does; heap
 					// exhaustion declines.

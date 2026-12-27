@@ -18752,6 +18752,48 @@ func TestInterpreter_Run(t *testing.T) {
 			program.WithConstants(types.String("held"), types.String("other"), body)))
 	})
 
+	t.Run("allocates a struct with its fields without leaving native code each time", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		record := types.NewStructType(
+			types.NewStructField(types.TypeI1()), types.NewStructField(types.TypeI8()), types.NewStructField(types.TypeI64()),
+			types.NewStructField(types.TypeAny()), types.NewStructField(types.TypeAny()),
+		)
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2000).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 1<<40)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.STRUCT_NEW, 0).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET).Emit(instr.I32_ADD)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.STRUCT_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 2)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithTypes(record), program.WithLocals(types.TypeI32(), record, types.TypeI32()))
+
+		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer threaded.Close()
+		require.NoError(t, threaded.Run(context.Background()))
+		want, err := threaded.Pop()
+		require.NoError(t, err)
+		kept := refsOf(threaded)
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		warm(t, vm, profiler)
+		vm.Flush()
+		before, entered := exitsOf(profiler)["bridge"], nativeEntries(profiler)
+		require.NoError(t, vm.Run(context.Background()))
+		vm.Flush()
+		require.Greater(t, nativeEntries(profiler), entered, "a loop that leaves at every allocation stops being entered")
+		require.Less(t, exitsOf(profiler)["bridge"]-before, 100.0)
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+		require.Equal(t, kept, refsOf(vm))
+	})
+
 	t.Run("a served host call preserves a live float and returns mixed results", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		setup := interp.MustNew(program.New(nil))
