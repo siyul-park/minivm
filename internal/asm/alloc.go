@@ -328,37 +328,28 @@ func (a *allocator) scan(ivs []*interval) (map[value]*interval, []value, error) 
 // first register of iv's bank that fits.
 func (a *allocator) free(iv *interval, active []*interval, by map[value]*interval) (PReg, bool) {
 	for _, p := range a.partners(iv, by) {
-		if p.held && a.fits(p.reg, iv, active, by, p.value) {
+		if p.held && a.fits(p.reg, iv, active, by) {
 			return p.reg, true
 		}
 	}
 	for _, r := range a.registers[iv.value.typ] {
-		if a.fits(r, iv, active, by, value{}) {
+		if a.fits(r, iv, active, by) {
 			return r, true
 		}
 	}
 	return 0, false
 }
 
-// fits reports whether no active interval live at one of span's positions
-// holds r and no fixed interval occupies r anywhere within span. A fixed interval of
-// partner, the copy's other side, conflicts only where its live rows meet
-// span's.
-func (a *allocator) fits(r PReg, span *interval, active []*interval, by map[value]*interval, partner value) bool {
+// fits reports whether neither an active interval nor the fixed interval of r
+// is live at one of span's positions.
+func (a *allocator) fits(r PReg, span *interval, active []*interval, by map[value]*interval) bool {
 	for _, o := range active {
 		if o.reg.ID() == r.ID() && o.value.typ == span.value.typ && span.overlaps(o) {
 			return false
 		}
 	}
 	f, ok := by[physical(r)]
-	switch {
-	case !ok:
-		return true
-	case f.value == partner:
-		return !span.overlaps(f)
-	default:
-		return f.start > span.end || span.start > f.end
-	}
+	return !ok || !span.overlaps(f)
 }
 
 // partners lists the intervals iv may share a register with at a copy: the

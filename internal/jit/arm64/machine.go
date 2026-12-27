@@ -565,12 +565,6 @@ func (m *Machine) Call(a *asm.Assembler, c compile.Call, s compile.Site) bool {
 		}
 		convention(a, s.Reg(c.Args[i]), i, false)
 	}
-	if len(c.Arguments) > 0 {
-		a.Emit(target.USE(target.X0))
-		if len(c.Arguments) > 1 {
-			a.Emit(target.USE(target.X1))
-		}
-	}
 	if c.Self {
 		a.Emit(target.BLLabel(m.entry))
 	} else {
@@ -581,6 +575,11 @@ func (m *Machine) Call(a *asm.Assembler, c compile.Call, s compile.Site) bool {
 		a.Emit(target.MARK(c.Point.Pad))
 	}
 
+	// The call reads its argument registers, so they stay live past a reload
+	// of its target.
+	for i := range c.Arguments {
+		a.Emit(target.USE(register(i)))
+	}
 	for i := range c.Registers {
 		a.Emit(target.DEF(register(i)))
 	}

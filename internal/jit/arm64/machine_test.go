@@ -6002,9 +6002,9 @@ func TestMachine_Call(t *testing.T) {
 				target.ADDI(target.X25, target.X25, 32),
 				target.MOV(asm.NewPReg(target.X0.ID(), asm.RegTypeInt, asm.Width32), r.Reg(1)),
 				target.FMOV(target.X1, r.Reg(3)),
+				target.BLLabel(entry),
 				target.USE(target.X0),
 				target.USE(target.X1),
-				target.BLLabel(entry),
 				target.SUBI(target.X25, target.X25, 32),
 			},
 		), a.Rows()[start:])
@@ -6047,8 +6047,8 @@ func TestMachine_Call(t *testing.T) {
 				target.BCondLabel(target.OpBLE, safe),
 				target.ADDI(target.X25, target.X25, 32),
 				target.MOV(target.X0, r64.Reg(1)),
-				target.USE(target.X0),
 				target.BLLabel(entry),
+				target.USE(target.X0),
 				target.SUBI(target.X25, target.X25, 32),
 			},
 		), a.Rows()[start:])
@@ -6091,8 +6091,8 @@ func TestMachine_Call(t *testing.T) {
 				target.BCondLabel(target.OpBLE, safe),
 				target.ADDI(target.X25, target.X25, 32),
 				target.LDR(target.X0, target.X25, 0),
-				target.USE(target.X0),
 				target.BLLabel(entry),
+				target.USE(target.X0),
 				target.SUBI(target.X25, target.X25, 32),
 			},
 		), a.Rows()[start:])

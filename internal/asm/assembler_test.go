@@ -637,6 +637,64 @@ func TestAssembler_Build(t *testing.T) {
 		), code)
 	})
 
+	t.Run("takes a fixed register between the values it holds", func(t *testing.T) {
+		a := asm.New(arm64.New())
+		a.Emit(
+			arm64.MOVZ(arm64.X1, 1, 0),
+			arm64.STR(arm64.X1, arm64.X17, 0),
+			arm64.MOVZ(vint(0), 2, 0),
+			arm64.MOVZ(vint(1), 3, 0),
+			arm64.STR(vint(0), arm64.X17, 8),
+			arm64.STR(vint(1), arm64.X17, 16),
+			arm64.MOVZ(arm64.X1, 4, 0),
+			arm64.STR(arm64.X1, arm64.X17, 24),
+			arm64.RET(),
+		)
+
+		code, err := a.Build()
+		require.NoError(t, err)
+		require.Equal(t, encode(t,
+			arm64.MOVZ(arm64.X1, 1, 0),
+			arm64.STR(arm64.X1, arm64.X17, 0),
+			arm64.MOVZ(arm64.X0, 2, 0),
+			arm64.MOVZ(arm64.X1, 3, 0),
+			arm64.STR(arm64.X0, arm64.X17, 8),
+			arm64.STR(arm64.X1, arm64.X17, 16),
+			arm64.MOVZ(arm64.X1, 4, 0),
+			arm64.STR(arm64.X1, arm64.X17, 24),
+			arm64.RET(),
+		), code)
+	})
+
+	t.Run("reloads a call target beside an argument the call reads", func(t *testing.T) {
+		a := asm.New(arm64.New())
+		a.Emit(
+			slots(arm64.OpSUBI),
+			arm64.MOVZ(vint(0), 8, 0),
+			arm64.BLR(arm64.X17),
+			arm64.MOVZ(arm64.X0, 7, 0),
+			arm64.BLR(vint(0)),
+			arm64.USE(arm64.X0),
+			slots(arm64.OpADDI),
+			arm64.RET(),
+		)
+
+		code, err := a.Build()
+		require.NoError(t, err)
+		require.Equal(t, encode(t,
+			arm64.SUBI(arm64.SP, arm64.SP, 16),
+			arm64.MOVZ(arm64.X0, 8, 0),
+			arm64.STR(arm64.X0, arm64.SP, 0),
+			arm64.BLR(arm64.X17),
+			arm64.MOVZ(arm64.X0, 7, 0),
+			arm64.LDR(arm64.X1, arm64.SP, 0),
+			arm64.BLR(arm64.X1),
+			arm64.USE(arm64.X0),
+			arm64.ADDI(arm64.SP, arm64.SP, 16),
+			arm64.RET(),
+		), code)
+	})
+
 	t.Run("keeps a physical register its rows write", func(t *testing.T) {
 		a := asm.New(arm64.New())
 		a.Emit(
