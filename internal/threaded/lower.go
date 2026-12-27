@@ -84,7 +84,7 @@ func (p *pass) load(s int) {
 		switch {
 		case p.known[s] != nil:
 			t = p.known[s]
-		case s < len(p.unit.Hints) && p.unit.Hints[s] != nil && s < len(p.borrows) && p.borrows[s]:
+		case s < len(p.unit.Hints) && p.unit.Hints[s] != nil && s < len(p.mem.borrows) && p.mem.borrows[s]:
 			t = p.unit.Hints[s]
 		}
 	}

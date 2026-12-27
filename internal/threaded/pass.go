@@ -1,7 +1,6 @@
 package threaded
 
 import (
-	"maps"
 	"slices"
 
 	"github.com/siyul-park/minivm/instr"
@@ -22,8 +21,9 @@ type pass struct {
 	// reaches it.
 	ip   int
 	live bool
-	// starts is, per block, its first node.
-	starts map[int]int
+	// starts is, per offset, the first node of the block there, none for an
+	// offset that starts no block.
+	starts []int
 	// edges are the successors to resolve once every block has its node.
 	edges   []edge
 	changed bool
@@ -31,17 +31,20 @@ type pass struct {
 	// watch is the node whose frame found is, none for a compile.
 	watch int
 	found Frame
-	// borrows are the params the function never writes (transform.Borrows).
-	borrows []bool
 }
 
 // memory is what the passes over a unit learn: what each block takes, and which
 // slots keep their tag. It only widens, so passes repeat until it holds still.
 type memory struct {
-	slots  []types.Type
-	blocks map[int]*block
-	// leaders are the offsets a block starts at, headers those of loops.
-	leaders, headers map[int]bool
+	slots []types.Type
+	// borrows are the params the function never writes (transform.Borrows),
+	// lends the same for each constant callee asked about.
+	borrows []bool
+	lends   map[*types.Function][]bool
+	// blocks, leaders and headers are indexed by offset: a block starts at a
+	// leader, a loop's header is one a branch reaches from behind.
+	blocks           []*block
+	leaders, headers []bool
 	tagged           []bool
 }
 
@@ -95,7 +98,8 @@ func (p *pass) Operand(i int) transform.Static {
 // newMemory reads the blocks of the unit's function.
 func newMemory(unit Unit) *memory {
 	fn := unit.Function
-	m := &memory{slots: fn.Declared(), blocks: map[int]*block{}, leaders: map[int]bool{}, headers: map[int]bool{}}
+	size := len(fn.Code) + 1
+	m := &memory{slots: fn.Declared(), borrows: transform.Borrows(fn), blocks: make([]*block, size), leaders: make([]bool, size), headers: make([]bool, size)}
 	m.tagged = make([]bool, len(m.slots))
 	for ip := 0; ip < len(fn.Code); {
 		inst := instr.Instruction(fn.Code[ip:])
@@ -103,10 +107,11 @@ func newMemory(unit Unit) *memory {
 		switch op {
 		case instr.BR, instr.BR_IF, instr.BR_TABLE, instr.RESUME, instr.RESUME_THROW:
 			for _, target := range instr.Targets(fn.Code, ip) {
-				m.leaders[target] = true
-				if target <= ip {
-					m.headers[target] = true
+				if target < 0 || target >= size {
+					continue
 				}
+				m.leaders[target] = true
+				m.headers[target] = m.headers[target] || target <= ip
 			}
 			if op == instr.RESUME || op == instr.RESUME_THROW {
 				m.leaders[ip+inst.Width()] = true
@@ -115,13 +120,50 @@ func newMemory(unit Unit) *memory {
 		ip += inst.Width()
 	}
 	for _, h := range fn.Handlers {
-		m.leaders[h.Catch] = true
+		if h.Catch >= 0 && h.Catch < size {
+			m.leaders[h.Catch] = true
+		}
 	}
 	return m
 }
 
 func newPass(unit Unit, mem *memory, watch int) *pass {
-	return &pass{unit: unit, mem: mem, known: make([]types.Type, len(mem.slots)), body: unit.Function.Code, starts: map[int]int{}, watch: watch, live: true, borrows: transform.Borrows(unit.Function)}
+	body := unit.Function.Code
+	p := &pass{
+		unit: unit, mem: mem, body: body, watch: watch,
+		known:  make([]types.Type, len(mem.slots)),
+		starts: make([]int, len(body)+1),
+		nodes:  make([]Node, 0, len(body)/4+2),
+		stack:  make([]operand, 0, 8),
+	}
+	p.reset()
+	return p
+}
+
+// reset returns p to the start of the unit, keeping its buffers.
+func (p *pass) reset() {
+	p.nodes, p.stack, p.edges = p.nodes[:0], p.stack[:0], p.edges[:0]
+	p.changed, p.deepest, p.live, p.ip = false, 0, true, 0
+	clear(p.known)
+	for ip := range p.starts {
+		p.starts[ip] = none
+	}
+}
+
+// lend is transform.Borrows of a constant callee.
+func (m *memory) lend(fn *types.Function) []bool {
+	if fn == nil {
+		return nil
+	}
+	b, ok := m.lends[fn]
+	if !ok {
+		if m.lends == nil {
+			m.lends = map[*types.Function][]bool{}
+		}
+		b = transform.Borrows(fn)
+		m.lends[fn] = b
+	}
+	return b
 }
 
 func (p *pass) run() {
@@ -257,9 +299,9 @@ func (p *pass) resolve() {
 	for _, e := range p.edges {
 		p.ip, p.stack = e.ip, append(p.stack[:0], e.stack...)
 		b := p.mem.blocks[e.ip]
-		target, start := p.starts[e.ip]
+		target := p.starts[e.ip]
 		switch {
-		case b.leaves || !start:
+		case b.leaves || target == none:
 			target = len(p.nodes)
 			p.leave()
 		case p.converts(b):
@@ -362,15 +404,15 @@ func (p *pass) push(o operand) {
 // result is the code of the last pass.
 func (p *pass) result() *Code {
 	c := &Code{Nodes: p.nodes, Size: len(p.mem.slots) + p.deepest, Tagged: p.mem.tagged}
-	for _, ip := range slices.Sorted(maps.Keys(p.starts)) {
-		if ip != 0 && !p.mem.headers[ip] {
+	for ip, start := range p.starts {
+		if start == none || ip != 0 && !p.mem.headers[ip] {
 			continue
 		}
 		var stack []types.Kind
 		if b := p.mem.blocks[ip]; b != nil {
 			stack = kinds(b.stack)
 		}
-		c.Entries = append(c.Entries, Entry{IP: ip, Node: p.starts[ip], Stack: stack})
+		c.Entries = append(c.Entries, Entry{IP: ip, Node: start, Stack: stack})
 	}
 	return c
 }

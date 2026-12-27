@@ -209,15 +209,13 @@ const limit = math.MaxUint16
 // code leaves.
 func Compile(unit Unit) *Code {
 	m := newMemory(unit)
-	for {
-		p := newPass(unit, m, none)
-		p.run()
-		if !p.changed {
-			code := p.result()
-			code.unit, code.learnt = unit, m
-			return code
-		}
+	p := newPass(unit, m, none)
+	for p.run(); p.changed; p.run() {
+		p.reset()
 	}
+	code := p.result()
+	code.unit, code.learnt = unit, m
+	return code
 }
 
 // Frame is the frame before node runs.

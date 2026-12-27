@@ -469,3 +469,32 @@ func assemble(t *testing.T, slots []types.Type, build func(*instr.Builder)) *typ
 	fn.Handlers = b.Handlers()
 	return fn
 }
+
+func BenchmarkCompile(b *testing.B) {
+	i32 := types.TypeI32()
+	ints := types.NewArrayType(i32)
+	callee := &types.Function{Typ: &types.FunctionType{Params: []types.Type{i32}, Returns: []types.Type{i32}}}
+	callee.Code = instr.Marshal([]instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.RETURN)})
+	module := &transform.Module{
+		Constants: []types.Boxed{types.BoxRef(1)},
+		Objects:   transform.Objects{1: transform.NewObject(callee)},
+		Types:     []types.Type{ints},
+	}
+	builder := instr.NewBuilder()
+	loop, end := builder.Label(), builder.Label()
+	builder.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(end)
+	builder.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_GET)
+	builder.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.I32_CONST, 3).Emit(instr.I32_MUL).Emit(instr.ARRAY_SET)
+	builder.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+	builder.Bind(end)
+	code, err := builder.Assemble()
+	require.NoError(b, err)
+	fn := function([]types.Type{i32, ints}, code...)
+	unit := threaded.Unit{Module: module, Function: fn}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		threaded.Compile(unit)
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(len(code)), "ns/instr")
+}

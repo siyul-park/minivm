@@ -29,7 +29,7 @@ func (p *pass) call(inst instr.Instruction) {
 	if callee.ref > 0 {
 		target = p.unit.Module.Objects[callee.ref].Function
 	}
-	borrows := transform.Borrows(target)
+	borrows := p.mem.lend(target)
 
 	n := Node{Form: Form{Op: OpCall, Kind: types.KindAny}, Dst: p.reg(low), Type: fn}
 	p.refer(low, fn.Params)
