@@ -128,7 +128,7 @@ func traps(body *ssa.Function) bool {
 			if len(operation.Args) != 2 {
 				return true
 			}
-			if word, ok := consts[operation.Args[1]]; !ok || uint32(word) == 0 {
+			if word, ok := consts[operation.Args[1]]; !ok || body.Type(operation.Args[1]).Zero(word) {
 				return true
 			}
 		}

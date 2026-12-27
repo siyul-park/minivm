@@ -88,7 +88,7 @@ Query them with `op.Reads(effect)` and `op.Writes(effect)`. Rules:
 - allocating a container writes `Heap`; overwriting the contents of one both reads and writes it, which is where a replaced reference is released;
 - `call`, `return_call`, `resume`, and `resume_throw` write `Frame`: each enters a function, a continuation's for the last two, and takes every operand it pops;
 - `op.IsPure()` is derived, not declared: an opcode that reads nothing, writes nothing, and pushes at least one value computes from its operands alone, so a consumer `MAY` number, fold, or reorder it.
-- `op.Traps()` is declared: integer `div` and `rem` trap on a zero divisor, `ref.cast` on a value its type does not admit, and `resume` and `resume_throw` on a consumed, running, or mistyped continuation. A trapping opcode can still be pure, so a consumer `MAY` number equal occurrences, but it `MUST NOT` remove one whose result is unused or hoist one the program might not run.
+- `op.Traps()` is declared: integer `div` and `rem`, and float `div`, `rem`, and `mod`, trap on a zero divisor of either sign (a NaN divisor is no zero), `ref.cast` on a value its type does not admit, and `resume` and `resume_throw` on a consumed, running, or mistyped continuation. A trapping opcode can still be pure, so a consumer `MAY` number equal occurrences, but it `MUST NOT` remove one whose result is unused or hoist one the program might not run.
 
 New opcodes `MUST` declare effects beside stack effects in `instr/type.go`; consumers `MUST` query `instr` rather than re-derive effects.
 

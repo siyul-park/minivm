@@ -1647,7 +1647,7 @@ func (m *Machine) data(a *asm.Assembler, op ssa.Operation, s compile.Site) bool 
 	case ssa.OpFloatMul:
 		return binary(a, op, s, target.FMUL)
 	case ssa.OpFloatDiv:
-		return binary(a, op, s, target.FDIV)
+		return quotient(a, op, s)
 	case ssa.OpFloatMin:
 		return binary(a, op, s, target.FMIN)
 	case ssa.OpFloatMax:
@@ -3254,6 +3254,23 @@ func checked(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 		return false
 	}
 	return true
+}
+
+// quotient is the float division, which traps on a zero divisor of either
+// sign as integer division does. NaN is no zero.
+func quotient(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
+	divisor := op.Args[1]
+	// A constant divisor other than zero needs no test.
+	if word, ok := s.Const(divisor); !ok || s.Type(divisor).Zero(word) {
+		y := s.Reg(divisor)
+		bits := asm.Reg(target.X16)
+		if y.Width() == asm.Width32 {
+			bits = target.W16
+		}
+		// Shifting the sign out leaves zero for 0 and -0 alone.
+		a.Emit(target.FMOV(bits, y), target.LSLI(bits, bits, 1), target.CBZLabel(bits, s.Trap()))
+	}
+	return binary(a, op, s, target.FDIV)
 }
 
 func binary(a *asm.Assembler, op ssa.Operation, s compile.Site, emit func(dst, src1, src2 asm.Reg) asm.Instruction) bool {

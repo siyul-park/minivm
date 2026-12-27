@@ -2721,7 +2721,7 @@ func TestSSAPass_Run(t *testing.T) {
 				instr.MustNew(instr.F64_CONST, math.Float64bits(1)), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD),
 				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD),
 				instr.MustNew(instr.I32_MUL), divisor, instr.MustNew(instr.I32_DIV_S),
-				instr.MustNew(instr.I32_TO_F64_S), instr.MustNew(instr.F64_DIV), instr.MustNew(instr.RETURN)).MustBuild()
+				instr.MustNew(instr.I32_TO_F64_S), instr.MustNew(instr.F64_MUL), instr.MustNew(instr.RETURN)).MustBuild()
 			caller := types.NewFunctionBuilder(&types.FunctionType{
 				Params: []types.Type{types.TypeI32(), types.TypeI32()}, Returns: []types.Type{types.TypeF64()}}).
 				Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 1).Emit(instr.CALL).

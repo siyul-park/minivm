@@ -58,6 +58,21 @@ func (t Type) Lane() Type {
 	}
 }
 
+// Zero reports whether word, a constant of type t, is a zero divisor: an
+// integer zero, or a float zero of either sign.
+func (t Type) Zero(word uint64) bool {
+	switch t {
+	case TypeI64:
+		return word == 0
+	case TypeF64:
+		return word<<1 == 0
+	case TypeF32:
+		return uint32(word)<<1 == 0
+	default:
+		return uint32(word) == 0
+	}
+}
+
 // Kind returns the guest kind t represents, KindAny for none.
 func (t Type) Kind() types.Kind {
 	switch t {

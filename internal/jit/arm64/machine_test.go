@@ -1442,9 +1442,9 @@ func TestMachine_Lower(t *testing.T) {
 		{ssa.OpIntShl, 0, i64, target.LSL}, {ssa.OpIntAShr, 0, i64, target.ASR}, {ssa.OpIntLShr, 0, i64, target.LSR},
 		{ssa.OpIntRotr, 0, i64, target.ROR},
 		{ssa.OpFloatAdd, 0, f32, target.FADD}, {ssa.OpFloatSub, 0, f32, target.FSUB}, {ssa.OpFloatMul, 0, f32, target.FMUL},
-		{ssa.OpFloatDiv, 0, f32, target.FDIV}, {ssa.OpFloatMin, 0, f32, target.FMIN}, {ssa.OpFloatMax, 0, f32, target.FMAX},
+		{ssa.OpFloatMin, 0, f32, target.FMIN}, {ssa.OpFloatMax, 0, f32, target.FMAX},
 		{ssa.OpFloatAdd, 0, f64, target.FADD}, {ssa.OpFloatSub, 0, f64, target.FSUB}, {ssa.OpFloatMul, 0, f64, target.FMUL},
-		{ssa.OpFloatDiv, 0, f64, target.FDIV}, {ssa.OpFloatMin, 0, f64, target.FMIN}, {ssa.OpFloatMax, 0, f64, target.FMAX},
+		{ssa.OpFloatMin, 0, f64, target.FMIN}, {ssa.OpFloatMax, 0, f64, target.FMAX},
 	} {
 		tests = append(tests, test{
 			name: c.op.String() + " " + c.cond.String(),
@@ -1770,6 +1770,19 @@ func TestMachine_Lower(t *testing.T) {
 			rows: []asm.Instruction{
 				target.CBZLabel(w(2), exit), target.UDIV(target.W16, w(1), w(2)), target.MSUB(w(3), target.W16, w(2), w(1)),
 			}, lower: true,
+		},
+		{
+			name: "f32.div fails on a zero divisor of either sign",
+			regs: regs{1: f32, 2: f32, 3: f32},
+			op:   exec(ssa.OpFloatDiv, 0, 1, 2),
+			rows: []asm.Instruction{target.FMOV(target.W16, reg(f32, 2)), target.LSLI(target.W16, target.W16, 1), target.CBZLabel(target.W16, exit), target.FDIV(reg(f32, 3), reg(f32, 1), reg(f32, 2))}, lower: true,
+		},
+		{
+			name:   "f64.div by a constant other than zero needs no test",
+			regs:   regs{1: f64, 2: f64, 3: f64},
+			op:     exec(ssa.OpFloatDiv, 0, 1, 2),
+			consts: map[ssa.Value]uint64{2: math.Float64bits(2)},
+			rows:   []asm.Instruction{target.FDIV(reg(f64, 3), reg(f64, 1), reg(f64, 2))}, lower: true,
 		},
 		{
 			name: "i64.rem_s subtracts the quotient",

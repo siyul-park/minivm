@@ -198,6 +198,7 @@ func TestOpcode_Traps(t *testing.T) {
 	t.Run("marks integer division, which traps on a zero divisor", func(t *testing.T) {
 		for _, op := range []instr.Opcode{
 			instr.I32_DIV_S, instr.I32_DIV_U, instr.I32_REM_S, instr.I32_REM_U,
+			instr.F32_DIV, instr.F32_REM, instr.F32_MOD, instr.F64_DIV, instr.F64_REM, instr.F64_MOD,
 			instr.I64_DIV_S, instr.I64_DIV_U, instr.I64_REM_S, instr.I64_REM_U,
 		} {
 			require.True(t, op.Traps(), instr.TypeOf(op).Mnemonic)
@@ -212,7 +213,7 @@ func TestOpcode_Traps(t *testing.T) {
 
 	t.Run("leaves an operation total over its operands unmarked", func(t *testing.T) {
 		require.False(t, instr.I32_ADD.Traps())
-		require.False(t, instr.F64_DIV.Traps())
+		require.False(t, instr.F64_MUL.Traps())
 		require.False(t, instr.NOP.Traps())
 	})
 }

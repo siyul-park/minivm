@@ -399,7 +399,7 @@ func TestOptimizer_Optimize(t *testing.T) {
 				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD),
 				instr.MustNew(instr.I32_MUL), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_DIV_S),
 				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.I32_ADD),
-				instr.MustNew(instr.I32_TO_F64_S), instr.MustNew(instr.F64_DIV), instr.MustNew(instr.RETURN)).MustBuild()
+				instr.MustNew(instr.I32_TO_F64_S), instr.MustNew(instr.F64_MUL), instr.MustNew(instr.RETURN)).MustBuild()
 			sum := types.NewFunctionBuilder(&types.FunctionType{
 				Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeF64()}}).Locals(types.TypeI32(), types.TypeF64())
 			head, done := sum.Label(), sum.Label()

@@ -4211,7 +4211,7 @@ var runTests = slices.Concat([]runTest{
 		values:  []types.Value{types.I64(1 << 50), types.I64(5)},
 		exits:   []string{"bridge", "call"},
 	},
-}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), machineRows(), hostReadRows(), restoredRows(), yieldedRows(), rewoundRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
+}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), machineRows(), hostReadRows(), restoredRows(), yieldedRows(), rewoundRows(), floatDivisorRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
 
@@ -8151,6 +8151,88 @@ func nanRows() []runTest {
 		{"f32 neg", single | 1<<31, []instr.Instruction{instr.MustNew(instr.F64_TO_F32), instr.MustNew(instr.F32_NEG), f32, instr.MustNew(instr.I32_TO_I64_U), instr.MustNew(instr.F64_REINTERPRET_I64)}},
 	} {
 		rows = append(rows, runTest{name: "keeps the NaN bits of " + tt.name, program: nanBits(tt.ops), values: []types.Value{tt.bits}, exits: boxed(tt.bits)})
+	}
+	return rows
+}
+
+// floatDivisorRows are each float division, its result used or dropped, by a
+// parameter or a constant: a zero of either sign traps, NaN divides to NaN.
+func floatDivisorRows() []runTest {
+	type float struct {
+		name          string
+		typ           types.Type
+		cnst, ne      instr.Opcode
+		one, negative uint64
+		nan           uint64
+		div, rem, mod instr.Opcode
+	}
+	floats := []float{
+		{"f32", types.TypeF32(), instr.F32_CONST, instr.F32_NE, uint64(math.Float32bits(1)), 1 << 31, uint64(math.Float32bits(float32(math.NaN()))), instr.F32_DIV, instr.F32_REM, instr.F32_MOD},
+		{"f64", types.TypeF64(), instr.F64_CONST, instr.F64_NE, math.Float64bits(1), 1 << 63, math.Float64bits(math.NaN()), instr.F64_DIV, instr.F64_REM, instr.F64_MOD},
+	}
+	var rows []runTest
+	for _, k := range floats {
+		for _, op := range []instr.Opcode{k.div, k.rem, k.mod} {
+			for _, d := range []struct {
+				name  string
+				word  uint64
+				traps bool
+			}{{"zero", 0, true}, {"negative zero", k.negative, true}, {"NaN", k.nan, false}} {
+				for _, used := range []bool{true, false} {
+					for _, constant := range []bool{false, true} {
+						// f(y, zero) divides one by y, or by the divisor
+						// when zero is set, and reports whether it got NaN.
+						f := function(&types.FunctionType{Params: []types.Type{k.typ, types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+							other := b.Label()
+							divide := func(divisor func()) {
+								b.Emit(k.cnst, k.one)
+								divisor()
+								b.Emit(op)
+								if used {
+									b.Emit(instr.DUP).Emit(k.ne).Emit(instr.I32_CONST, 0).Emit(instr.I32_ADD)
+								} else {
+									b.Emit(instr.DROP).Emit(instr.I32_CONST, 0)
+								}
+								b.Emit(instr.RETURN)
+							}
+							if constant {
+								b.Emit(instr.LOCAL_GET, 1).BrIf(other)
+								divide(func() { b.Emit(k.cnst, k.one) })
+								b.Bind(other)
+								divide(func() { b.Emit(k.cnst, d.word) })
+								return
+							}
+							divide(func() { b.Emit(instr.LOCAL_GET, 0) })
+						})
+						code := assembledBy(func(b *instr.Builder) {
+							loop, done := b.Label(), b.Label()
+							b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, hot).Emit(instr.I32_GE_S).BrIf(done)
+							b.Emit(k.cnst, k.one).Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
+							b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+							b.Bind(done).Emit(k.cnst, d.word).Emit(instr.I32_CONST, 1).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+						})
+						row := runTest{
+							name:    fmt.Sprintf("%s.%d by %s, used %t, constant %t", k.name, op, d.name, used, constant),
+							program: program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(f)),
+						}
+						if d.traps {
+							row.err, row.exits = interp.ErrDivideByZero, []string{"deopt"}
+						} else {
+							row.values = []types.Value{types.I32(0)}
+							if used {
+								row.values = []types.Value{types.I32(1)}
+							}
+						}
+						// rem and mod bridge, and a bridge that traps is no
+						// deopt exit.
+						if op != k.div {
+							row.exits = []string{"bridge"}
+						}
+						rows = append(rows, row)
+					}
+				}
+			}
+		}
 	}
 	return rows
 }
