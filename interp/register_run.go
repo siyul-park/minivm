@@ -334,9 +334,11 @@ func (i *Interpreter) host(n *node, fn *HostFunction, base, top int) *node {
 	results := i.stack[top : top+room]
 	clear(results)
 	i.sp = top + room
+	lent := len(i.registers.lent)
 	i.hosts++
 	k, tag, err := fn.Fn(i, args, results)
 	i.hosts--
+	i.reclaim(lent)
 	if k != returns || tag != nil || err != nil {
 		i.pause(fn, tag, k, err, base, top, false)
 		return nil

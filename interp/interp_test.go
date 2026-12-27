@@ -17763,6 +17763,31 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("releases what a host function borrowed from a register frame as it returns", func(t *testing.T) {
+		// peeks reads the wide i64 local of its caller, which register code
+		// holds unboxed.
+		peeks := interp.NewHostFunction(&types.FunctionType{}, func(vm *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
+			_, err := vm.Local(1)
+			return 0, nil, err
+		})
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Emit(instr.I64_CONST, i64operand(1<<60)).Emit(instr.LOCAL_SET, 1)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done)
+		prog := program.New(assembled(b), program.WithConstants(peeks), program.WithTypes(types.NewArrayType(types.TypeI32())), program.WithLocals(types.TypeI32(), types.TypeI64()))
+
+		registered(t, func() {
+			vm := interp.MustNew(prog, interp.WithHeapLimit(32))
+			defer vm.Close()
+
+			require.NoError(t, vm.Run(context.Background()))
+		})
+	})
+
 	t.Run("closes once what register code releases under a try", func(t *testing.T) {
 		anys := types.NewArrayType(types.TypeAny())
 		takes := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
