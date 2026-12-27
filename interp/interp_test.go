@@ -1886,7 +1886,7 @@ var runTests = slices.Concat([]runTest{
 			[]instr.Instruction{instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0)},
 			program.WithTypes(types.NewArrayType(types.TypeAny())),
 		),
-		values: []types.Value{newArray(nil, types.NewArrayType(types.TypeAny()), types.BoxedNull, types.BoxedNull)},
+		values: []types.Value{arrayLiteral(types.NewArrayType(types.TypeAny()), types.BoxedNull, types.BoxedNull)},
 		exits:  []string{"bridge"},
 	},
 	{
@@ -2014,8 +2014,7 @@ var runTests = slices.Concat([]runTest{
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), instr.MustNew(instr.STRUCT_NEW, 0),
 		}, program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())))),
-		values: []types.Value{types.NewStruct(nil,
-			types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())),
+		values: []types.Value{structLiteral(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())),
 			types.BoxI32(7), types.BoxF64(2.5),
 		)},
 		exits: []string{"bridge"},
@@ -2024,7 +2023,7 @@ var runTests = slices.Concat([]runTest{
 		name: "struct.new_default is zeros",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0)},
 			program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())))),
-		values: []types.Value{types.NewStruct(nil, types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())))},
+		values: []types.Value{structLiteral(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())))},
 		exits:  []string{"bridge"},
 	},
 	{
@@ -2917,7 +2916,7 @@ var runTests = slices.Concat([]runTest{
 			instr.MustNew(instr.CONST_GET, 0),
 			instr.MustNew(instr.I32_CONST, 0),
 			instr.MustNew(instr.STRUCT_GET),
-		}, program.WithConstants(types.NewStruct(nil, types.NewStructType(types.NewStructField(types.TypeI32())), types.BoxI32(7)))),
+		}, program.WithConstants(structLiteral(types.NewStructType(types.NewStructField(types.TypeI32())), types.BoxI32(7)))),
 		values: []types.Value{types.I32(7)},
 	},
 	{
@@ -4023,19 +4022,19 @@ var runTests = slices.Concat([]runTest{
 	},
 	{
 		name:    "deopts a map with another element kind than declared",
-		program: otherMap(types.TypeI32(), types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeF64()), 0)),
+		program: otherMap(types.TypeI32(), &types.MapLiteral{Typ: types.NewMapType(types.TypeI32(), types.TypeF64())}),
 		values:  []types.Value{types.I32(churned(residues(61), nil))},
 		exits:   []string{"deopt"},
 	},
 	{
 		name:    "deopts a map with another key kind than declared",
-		program: otherMap(types.TypeI32(), types.NewMap(nil, types.NewMapType(types.TypeI8(), types.TypeI32()), 0)),
+		program: otherMap(types.TypeI32(), &types.MapLiteral{Typ: types.NewMapType(types.TypeI8(), types.TypeI32())}),
 		values:  []types.Value{types.I32(churned(residues(61), nil))},
 		exits:   []string{"deopt"},
 	},
 	{
 		name:    "deopts a map with a wider key kind than declared",
-		program: otherMap(types.TypeI8(), types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeI32()), 0)),
+		program: otherMap(types.TypeI8(), &types.MapLiteral{Typ: types.NewMapType(types.TypeI32(), types.TypeI32())}),
 		values:  []types.Value{types.I32(churned(residues(61), nil))},
 		exits:   []string{"deopt"},
 	},
@@ -5327,7 +5326,7 @@ func caughtOutOfBounds() *program.Program {
 	})
 	at.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.ARRAY_GET), instr.MustNew(instr.RETURN))
 	atFn := at.MustBuild()
-	arr := newArray(nil, types.NewArrayType(types.TypeI32()), types.BoxI32(1), types.BoxI32(2), types.BoxI32(3))
+	arr := arrayLiteral(types.NewArrayType(types.TypeI32()), types.BoxI32(1), types.BoxI32(2), types.BoxI32(3))
 
 	b := instr.NewBuilder()
 	warmLoop, warmDone, start, end, catch := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
@@ -5458,7 +5457,7 @@ func revisitedHeader() *program.Program {
 	}
 	return program.New([]instr.Instruction{
 		instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
-	}, program.WithTypes(types.TypeI32(), record), program.WithConstants(f, types.NewStruct(nil, record, types.BoxI32(1), types.BoxI64(100)), types.NewArray(nil, types.TypeI32Array(), 1)))
+	}, program.WithTypes(types.TypeI32(), record), program.WithConstants(f, structLiteral(record, types.BoxI32(1), types.BoxI64(100)), arrayLiteral(types.TypeI32Array(), types.BoxI32(0))))
 }
 
 // badStringKey deletes a key no string map accepts on the last iteration.
@@ -5767,7 +5766,7 @@ func summedArray() *program.Program {
 	sumFn := sum.MustBuild()
 	sumFn.Locals = []types.Type{types.TypeI32(), types.TypeI32()}
 
-	arr := newArray(nil, types.NewArrayType(types.TypeI32()), types.BoxI32(10), types.BoxI32(20), types.BoxI32(30), types.BoxI32(40))
+	arr := arrayLiteral(types.NewArrayType(types.TypeI32()), types.BoxI32(10), types.BoxI32(20), types.BoxI32(30), types.BoxI32(40))
 	b := instr.NewBuilder()
 	loop, loopDone := b.Label(), b.Label()
 	b.Bind(loop)
@@ -5877,7 +5876,7 @@ func nullStores() *program.Program {
 	must(err)
 	return program.New(code, program.WithLocals(types.TypeI32()), program.WithTypes(arr, rec),
 		program.WithConstants(mix.MustBuild(), types.String("s"),
-			newArray(nil, arr, types.BoxedNull, types.BoxedNull), types.NewStruct(nil, rec, types.BoxedNull)))
+			arrayLiteral(arr, types.BoxedNull, types.BoxedNull), structLiteral(rec, types.BoxedNull)))
 }
 
 // then is prog with code appended to its module body.
@@ -6505,7 +6504,7 @@ func sharedConstant(constants []types.Value, write, read []instr.Instruction) *p
 // sharedConstants are the rows of sharedConstant.
 func sharedConstants() []runTest {
 	typ := types.NewArrayType(types.TypeI32())
-	shared := newArray(nil, typ, types.BoxI32(1))
+	shared := arrayLiteral(typ, types.BoxI32(1))
 	typed := types.TypedArray[int32]{1}
 	first, second := []instr.Instruction{instr.MustNew(instr.CONST_GET, 0)}, []instr.Instruction{instr.MustNew(instr.CONST_GET, 1)}
 	at := func(index uint64) []instr.Instruction {
@@ -7013,7 +7012,7 @@ func splitMap() *program.Program {
 	prog := program.New(code,
 		program.WithLocals(strMap, types.TypeI32(), types.TypeI32(), intMap),
 		program.WithTypes(strMap, intMap),
-		program.WithConstants(types.NewMap(nil, strMap, 0), types.String("a"), types.String("bb")))
+		program.WithConstants(&types.MapLiteral{Typ: strMap}, types.String("a"), types.String("bb")))
 	return prog
 }
 
@@ -8493,13 +8492,13 @@ func fallbackRows() []runTest {
 		row("error.get", nil, 8+8, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.ERROR_NEW).Emit(instr.ERROR_GET).Emit(instr.REF_CAST, 0)
 		}, "bridge"),
-		row("an array read of no declared type", types.NewArray(nil, array, 1), 8, func(b *instr.Builder) {
+		row("an array read of no declared type", arrayLiteral(array, types.BoxedNull), 8, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
 		}),
-		row("a struct read of no declared type", types.NewStruct(nil, structure, types.BoxI32(3)), 3+8, func(b *instr.Builder) {
+		row("a struct read of no declared type", structLiteral(structure, types.BoxI32(3)), 3+8, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET).Emit(instr.REF_CAST, 0)
 		}),
-		row("a map read of no declared type", types.NewMap(nil, mapping, 0), 8, func(b *instr.Builder) {
+		row("a map read of no declared type", &types.MapLiteral{Typ: mapping}, 8, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.MAP_GET).Emit(instr.REF_CAST, 0)
 		}),
 		row("an array of a count unknown until run time", nil, 7+8, func(b *instr.Builder) {
@@ -10211,6 +10210,43 @@ func newArray(heap *types.Heap, typ *types.ArrayType, elems ...types.Boxed) *typ
 	array := types.NewArray(heap, typ, 0)
 	array.Append(elems...)
 	return array
+}
+
+// arrayLiteral is the literal of an array of typ holding words.
+func arrayLiteral(typ *types.ArrayType, words ...types.Boxed) *types.ArrayLiteral {
+	return &types.ArrayLiteral{Typ: typ, Elems: values(words)}
+}
+
+// structLiteral is the literal of a struct of typ holding words.
+func structLiteral(typ *types.StructType, words ...types.Boxed) *types.StructLiteral {
+	return &types.StructLiteral{Typ: typ, Fields: values(words)}
+}
+
+func values(words []types.Boxed) []types.Value {
+	out := make([]types.Value, len(words))
+	for i, w := range words {
+		out[i] = types.Unbox(w)
+	}
+	return out
+}
+
+// scalarWord is the word of a scalar or null.
+func scalarWord(v types.Value) types.Boxed {
+	switch v := v.(type) {
+	case types.I1:
+		return types.BoxI1(bool(v))
+	case types.I8:
+		return types.BoxI8(int8(v))
+	case types.I32:
+		return types.BoxI32(int32(v))
+	case types.I64:
+		return types.BoxI64(int64(v))
+	case types.F32:
+		return types.BoxF32(float32(v))
+	case types.F64:
+		return types.BoxF64(float64(v))
+	}
+	return types.BoxedNull
 }
 
 func TestWithHook(t *testing.T) {
@@ -13425,7 +13461,7 @@ func TestWithThreshold(t *testing.T) {
 		at.Bind(count).Append(instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_CONST, 8), instr.MustNew(instr.I32_GE_S)).BrIf(counted)
 		at.Append(instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 2)).Br(count)
 		at.Bind(counted).Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.ARRAY_GET), instr.MustNew(instr.RETURN))
-		arr := newArray(nil, types.NewArrayType(types.TypeI32()), types.BoxI32(1), types.BoxI32(2), types.BoxI32(3))
+		arr := arrayLiteral(types.NewArrayType(types.TypeI32()), types.BoxI32(1), types.BoxI32(2), types.BoxI32(3))
 
 		b := instr.NewBuilder()
 		loop, done, start, end, catch, next, null, picked := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
@@ -15855,7 +15891,7 @@ func TestNew(t *testing.T) {
 	})
 
 	t.Run("loads a container constant of nulls", func(t *testing.T) {
-		array := types.NewArray(nil, types.NewArrayType(types.TypeAny()), 2)
+		array := arrayLiteral(types.NewArrayType(types.TypeAny()), types.BoxedNull, types.BoxedNull)
 		i, err := interp.New(program.New(nil, program.WithConstants(array)))
 		require.NoError(t, err)
 		require.NoError(t, i.Close())
@@ -16242,10 +16278,10 @@ func TestInterpreter_Run(t *testing.T) {
 			constant types.Value
 			build    func(b *instr.Builder)
 		}{
-			{name: "array", constant: newArray(nil, arr, types.BoxedNull), build: func(b *instr.Builder) {
+			{name: "array", constant: arrayLiteral(arr, types.BoxedNull), build: func(b *instr.Builder) {
 				b.Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_FILL)
 			}},
-			{name: "struct", constant: types.NewStruct(nil, rec, types.BoxedNull), build: func(b *instr.Builder) {
+			{name: "struct", constant: structLiteral(rec, types.BoxedNull), build: func(b *instr.Builder) {
 				b.Emit(instr.CONST_GET, 0).Emit(instr.DUP).Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, 1).Emit(instr.STRUCT_SET)
 				b.Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.STRUCT_SET)
 			}},
@@ -16885,7 +16921,7 @@ func TestInterpreter_Run(t *testing.T) {
 		nested := types.NewFunctionBuilder(fnType).
 			Append(instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN)).
 			MustBuild()
-		raw := newArray(nil, types.NewArrayType(types.TypeI32()), types.BoxI32(1))
+		raw := arrayLiteral(types.NewArrayType(types.TypeI32()), types.BoxI32(1))
 		lit := &types.ArrayLiteral{Typ: types.NewArrayType(fnType), Elems: []types.Value{nested}}
 
 		prog := program.New([]instr.Instruction{
@@ -16897,7 +16933,7 @@ func TestInterpreter_Run(t *testing.T) {
 		defer vm.Close()
 
 		nested.Code[1] = byte(instr.NOP)
-		raw.SwapIndex(0, types.BoxI32(100))
+		raw.Elems[0] = types.I32(100)
 		lit.Elems[0] = types.I32(0)
 
 		for range 2 {
@@ -17240,9 +17276,9 @@ func TestInterpreter_Run(t *testing.T) {
 					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0),
 					instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.LOCAL_SET, 1),
 					instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.STRUCT_GET),
-				}, program.WithConstants(types.NewStruct(nil, point)), program.WithLocals(types.TypeAny(), types.TypeI32())),
+				}, program.WithConstants(structLiteral(point)), program.WithLocals(types.TypeAny(), types.TypeI32())),
 				err:      interp.ErrSegmentationFault,
-				operands: []types.Value{types.NewStruct(nil, point), types.I32(3)},
+				operands: []types.Value{structLiteral(point), types.I32(3)},
 			},
 			{
 				name:     "i64.div_s of a wide value by zero",
@@ -21715,10 +21751,10 @@ func TestInterpreter_Store(t *testing.T) {
 			old  types.Value
 			val  types.Value
 		}{
-			{"struct to string", types.NewStruct(nil, structU, types.BoxI32(1)), types.String("s")},
-			{"struct T to struct U", types.NewStruct(nil, structU, types.BoxI32(1)), types.NewStruct(nil, structT, types.BoxF64(1))},
+			{"struct to string", structLiteral(structU, types.BoxI32(1)), types.String("s")},
+			{"struct T to struct U", structLiteral(structU, types.BoxI32(1)), structLiteral(structT, types.BoxF64(1))},
 			{"i32 array to f64 array", types.TypedArray[int32]{1}, types.TypedArray[float64]{1}},
-			{"map type to map type", types.NewMap(nil, types.NewMapType(types.TypeString(), types.TypeI32()), 0), types.NewMap(nil, types.NewMapType(types.TypeString(), types.TypeF64()), 0)},
+			{"map type to map type", &types.MapLiteral{Typ: types.NewMapType(types.TypeString(), types.TypeI32())}, &types.MapLiteral{Typ: types.NewMapType(types.TypeString(), types.TypeF64())}},
 			{"string to scalar", types.String("s"), types.I32(1)},
 			{"array to string", types.TypedArray[int32]{1}, types.String("s")},
 			{"string is immutable", types.String("a"), types.String("b")},
@@ -21746,9 +21782,9 @@ func TestInterpreter_Store(t *testing.T) {
 			old  types.Value
 			val  types.Value
 		}{
-			{"struct", types.NewStruct(nil, typ, types.BoxI32(1)), types.NewStruct(nil, typ, types.BoxI32(2))},
+			{"struct", structLiteral(typ, types.BoxI32(1)), structLiteral(typ, types.BoxI32(2))},
 			{"array", types.TypedArray[int32]{1}, types.TypedArray[int32]{2, 3}},
-			{"map", types.NewMap(nil, mapTyp, 0), types.NewMap(nil, mapTyp, 0)},
+			{"map", &types.MapLiteral{Typ: mapTyp}, &types.MapLiteral{Typ: mapTyp}},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -22986,7 +23022,7 @@ func TestInterpreter_Reset(t *testing.T) {
 
 	t.Run("gives each interpreter its own mutable constants", func(t *testing.T) {
 		prog := refArrayProgram(1)
-		original := prog.Constants[3].(*types.Array)
+		original := prog.Constants[3].(*types.ArrayLiteral)
 		a := interp.MustNew(prog, interp.WithThreshold(-1))
 		defer a.Close()
 		b := interp.MustNew(prog, interp.WithThreshold(-1))
@@ -23000,7 +23036,7 @@ func TestInterpreter_Reset(t *testing.T) {
 		require.NoError(t, err)
 		require.NotSame(t, original, value)
 		require.Equal(t, []types.Boxed{types.BoxedNull, types.BoxedNull}, words(value.(*types.Array)))
-		require.Equal(t, []types.Boxed{types.BoxedNull, types.BoxedNull}, words(original))
+		require.Equal(t, []types.Value{types.Null, types.Null}, original.Elems)
 	})
 
 	t.Run("finalizes and clears dynamic values", func(t *testing.T) {

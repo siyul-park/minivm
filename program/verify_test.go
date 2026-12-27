@@ -10,6 +10,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// arrayLiteral is the literal of an array of typ holding words.
+func arrayLiteral(typ *types.ArrayType, words ...types.Boxed) *types.ArrayLiteral {
+	return &types.ArrayLiteral{Typ: typ, Elems: values(words)}
+}
+
+// structLiteral is the literal of a struct of typ holding words.
+func structLiteral(typ *types.StructType, words ...types.Boxed) *types.StructLiteral {
+	return &types.StructLiteral{Typ: typ, Fields: values(words)}
+}
+
+func values(words []types.Boxed) []types.Value {
+	out := make([]types.Value, len(words))
+	for i, w := range words {
+		out[i] = types.Unbox(w)
+	}
+	return out
+}
+
 func TestVerify(t *testing.T) {
 	// Wraps fn as the sole constant of a top-level NOP program.
 	withFunction := func(fn *types.Function) *program.Program {
@@ -540,30 +558,22 @@ func TestVerify(t *testing.T) {
 			wantSlot: 1,
 		},
 		{
-			name: "constants/array holding a non-null reference",
-			prog: program.New(nil, program.WithConstants(func() types.Value {
-				a := types.NewArray(nil, types.NewArrayType(types.TypeAny()), 0)
-				a.Append(types.BoxRef(1))
-				return a
-			}())),
+			name:     "constants/array",
+			prog:     program.New(nil, program.WithConstants(types.NewArray(types.NewHeap(1, 0, types.Hooks{}), types.NewArrayType(types.TypeI32()), 1))),
 			wantErr:  program.ErrConstantRef,
 			wantSlot: 1,
 		},
 		{
-			name: "constants/array bound to a heap",
-			prog: program.New(nil, program.WithConstants(
-				types.NewArray(types.NewHeap(1, 0, types.Hooks{}), types.NewArrayType(types.TypeAny()), 1),
-			)),
+			name:     "constants/struct",
+			prog:     program.New(nil, program.WithConstants(types.NewStruct(types.NewHeap(1, 0, types.Hooks{}), types.NewStructType(types.NewStructField(types.TypeI32()))))),
 			wantErr:  program.ErrConstantRef,
 			wantSlot: 1,
 		},
 		{
-			name: "constants/struct i64 field with reference-like bits",
-			prog: program.New(nil, program.WithConstants(func() types.Value {
-				s := types.NewStruct(nil, types.NewStructType(types.NewStructField(types.TypeI64())))
-				s.SetRaw(0, uint64(types.BoxRef(1)))
-				return s
-			}())),
+			name:     "constants/map",
+			prog:     program.New(nil, program.WithConstants(types.NewMap(types.NewHeap(1, 0, types.Hooks{}), types.NewMapType(types.TypeI32(), types.TypeI32()), 0))),
+			wantErr:  program.ErrConstantRef,
+			wantSlot: 1,
 		},
 		{
 			name:    "nil program",
@@ -1016,7 +1026,7 @@ func TestVerify(t *testing.T) {
 			b.Emit(instr.F64_CONST, 0).Emit(instr.I32_CONST, 1)
 		}), wantErr: program.ErrTypeMismatch},
 		{name: "closures/an array of another type for a capture", prog: closure([]types.Type{types.TypeI32Array()}, func(b *program.Builder) {
-			b.ConstGet(types.NewArray(nil, types.NewArrayType(types.TypeAny()), 0))
+			b.ConstGet(arrayLiteral(types.NewArrayType(types.TypeAny())))
 		}), wantErr: program.ErrTypeMismatch},
 		{name: "closures/a new array of another type for a capture", prog: assemble(func(b *program.Builder) {
 			typ := b.Type(types.NewArrayType(types.TypeAny()))

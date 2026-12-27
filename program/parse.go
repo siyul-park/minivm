@@ -91,8 +91,6 @@ func (c canon) value(v types.Value) {
 		v.Typ, _ = c.typ(v.Typ).(*types.MapType)
 	case *types.StructLiteral:
 		v.Typ, _ = c.typ(v.Typ).(*types.StructType)
-	case *types.Struct:
-		v.Typ, _ = c.typ(v.Typ).(*types.StructType)
 	}
 }
 

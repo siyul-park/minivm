@@ -1545,14 +1545,6 @@ func (i *Interpreter) load(constants []types.Value) {
 					words[2*index+1] = value
 				})
 			}
-		case *types.Map:
-			// The words are copied before Recount, which holds only for scalar keys and values.
-			m := types.NewMap(&i.heap, value.Typ, value.Len())
-			value.Range(func(key, val types.Boxed) bool {
-				m.Store(key, val)
-				return true
-			})
-			boxed = types.BoxRef(i.heap.Add(m))
 		case *types.StructLiteral:
 			structure := types.NewStruct(&i.heap, value.Typ)
 			boxed = types.BoxRef(i.heap.Add(structure))
@@ -1562,19 +1554,6 @@ func (i *Interpreter) load(constants []types.Value) {
 					structure.SetField(index, value)
 				})
 			}
-		case *types.Array:
-			// The words are copied uncounted; Recount counts them.
-			array := types.NewArray(&i.heap, value.Typ, 0)
-			for index := range value.Len() {
-				array.Append(value.Index(index))
-			}
-			boxed = types.BoxRef(i.heap.Add(array))
-		case *types.Struct:
-			structure := types.NewStruct(&i.heap, value.Typ)
-			for index := range value.Typ.Fields {
-				structure.SetRaw(index, value.Raw(index))
-			}
-			boxed = types.BoxRef(i.heap.Add(structure))
 		default:
 			boxed = i.box(types.Clone(value))
 		}
