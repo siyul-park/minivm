@@ -53,8 +53,8 @@ func TestBoxPass_Run(t *testing.T) {
 		preserved, err := transform.NewBoxPass(nil).Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
-		require.NoError(t, ssa.Verify(fn))
+		require.NotEqual(t, pass.All, preserved)
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 2, countOperations(fn, ssa.OpBox))
 		term := fn.Block(0).Terminator
 		for _, arg := range term.Args {
@@ -104,7 +104,7 @@ func TestBoxPass_Run(t *testing.T) {
 		preserved, err := transform.NewBoxPass([]types.Kind{types.KindI64, types.KindI64}).Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Zero(t, countOperations(fn, ssa.OpBox))
 	})
 

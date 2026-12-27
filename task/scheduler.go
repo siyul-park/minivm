@@ -141,15 +141,10 @@ func (s *sched) run(root types.Boxed) ([]types.Boxed, error) {
 	}()
 	t := &task{cont: root, scope: s.root}
 	s.root.add(t)
-	s.drive(t)
-	return s.result()
-}
-
-// drive runs the scheduler over root until its scope is empty or it faults.
-func (s *sched) drive(root *task) {
 	s.ctx = context.WithValue(s.base, key{}, s)
-	s.ready = append(s.ready, wake{task: root})
+	s.ready = append(s.ready, wake{task: t})
 	s.loop()
+	return s.result()
 }
 
 // loop runs ready tasks, wakes due sleepers, and waits for the next timer until
@@ -185,7 +180,7 @@ func (s *sched) fire() {
 	if s.timers.Len() == 0 {
 		return
 	}
-	at := now()
+	at := time.Now()
 	for s.timers.Len() > 0 && !s.timers.top().when.After(at) {
 		tm := heap.Pop(&s.timers).(*timer)
 		if tm.scope != nil {
@@ -294,15 +289,15 @@ func (s *sched) step(w wake) {
 		var ok bool
 		switch tag {
 		case Await:
-			w, ok = await(s, t, values[:n])
+			w, ok = s.await(t, values[:n])
 		case Sleep:
-			w, ok = sleep(s, t, values[:n])
+			w, ok = s.sleep(t, values[:n])
 		case Scope:
-			w, ok = open(s, t, values[:n])
+			w, ok = s.open(t, values[:n])
 		case Send:
-			w, ok = send(s, t, values[:n])
+			w, ok = s.send(t, values[:n])
 		case Recv:
-			w, ok = recv(s, t, values[:n])
+			w, ok = s.recv(t, values[:n])
 		default:
 			for _, value := range values[:n] {
 				s.vm.Heap().Release(value)
@@ -433,6 +428,14 @@ func (s *sched) join(sc *scope) {
 	if ok {
 		s.ready = append(s.ready, w)
 	}
+}
+
+// refuse is raise for a suspension whose args the scheduler took and gives up.
+func (s *sched) refuse(t *task, args []types.Boxed, err error) (wake, bool) {
+	for _, arg := range args {
+		s.vm.Heap().Release(arg)
+	}
+	return s.raise(t, err)
 }
 
 // raise returns the wake that throws err at t's suspension, or false after

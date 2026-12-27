@@ -55,8 +55,9 @@ func rank(c *prof.Collector) report {
 	r.functions = limit(r.functions)
 
 	for code := range 256 {
-		if n := c.Opcode(byte(code)); n > 0 {
-			r.opcodes = append(r.opcodes, opcodeRow{name: instr.TypeOf(instr.Opcode(code)).Mnemonic, samples: n})
+		op := instr.Opcode(code)
+		if n := c.Opcode(op); n > 0 {
+			r.opcodes = append(r.opcodes, opcodeRow{name: instr.TypeOf(op).Mnemonic, samples: n})
 		}
 	}
 	sort.Slice(r.opcodes, func(i, j int) bool {

@@ -447,10 +447,12 @@ var inverses = [...]Cond{
 
 var effects = map[Op]effect{
 	OpIntSDiv: {traps: true}, OpIntUDiv: {traps: true}, OpIntSRem: {traps: true}, OpIntURem: {traps: true},
+	OpFloatDiv:         {traps: true},
 	OpBox:              {writes: EffectHeap},
 	OpCall:             {reads: EffectGlobal | EffectUpval | EffectHeap, writes: EffectGlobal | EffectUpval | EffectHeap | EffectFrame | EffectBranch},
 	OpRefTest:          {reads: EffectHeap},
 	OpRefCast:          {reads: EffectHeap, traps: true},
+	OpRefCmp:           {reads: EffectHeap},
 	OpStringCmp:        {reads: EffectHeap},
 	OpStringLen:        {reads: EffectHeap},
 	OpArrayNewDefault:  {writes: EffectHeap},

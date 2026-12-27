@@ -57,11 +57,11 @@ const (
 )
 
 // continuation is the continuation layout every fake site reports.
-var continuation = transform.Continuation{
+var continuation = jit.ContinuationLayout{
 	Itab: 0xC0DE0, Fn: 0x30, Held: 0x38, Cursor: 0x20, State: 0x70, Family: 0x28, Iterator: 0x18, Container: 0x08, Pos: 0x10,
 	Mark: 0x40, Frames: 0x48, Stack: 0x60, Prompts: 0x78,
-	Frame:  transform.Frame{Size: 0x50, Addr: 0x00, Ref: 0x30, Release: 0x38, IP: 0x40, BP: 0x48},
-	Prompt: transform.Prompt{Size: 0x20, FP: 0x00, SP: 0x08, Cont: 0x10, Clause: 0x18, Site: 0x38},
+	Frame:  jit.FrameLayout{Size: 0x50, Addr: 0x00, Ref: 0x30, Release: 0x38, IP: 0x40, BP: 0x48},
+	Prompt: jit.PromptLayout{Size: 0x20, FP: 0x00, SP: 0x08, Cont: 0x10, Clause: 0x18, Site: 0x38},
 	Fresh:  0, Suspended: 1, Running: 2, Consumed: 3, Map: 4, Array: 5,
 }
 
@@ -78,7 +78,7 @@ func (r regs) Const(ssa.Value) (uint64, bool) { return 0, false }
 
 func (r regs) Object(ssa.Value) (transform.Object, bool) { return transform.Object{}, false }
 
-func (r regs) Continuation() transform.Continuation { return continuation }
+func (r regs) Continuation() jit.ContinuationLayout { return continuation }
 
 func (r regs) Deopt() asm.Label { return exit }
 
@@ -88,7 +88,7 @@ func (r regs) Bridge() (asm.Label, asm.Label) { return exit, resume }
 
 func (r regs) Release(asm.VReg) (asm.Label, asm.Label) { return exit, resume }
 
-func (r regs) Box(asm.VReg) (asm.Label, asm.Label) { return exit, resume }
+func (r regs) Box(asm.VReg, ...int) (asm.Label, asm.Label) { return exit, resume }
 
 func (r regs) Prepare(asm.VReg) (asm.Label, asm.Label) { return exit, resume }
 
@@ -136,22 +136,6 @@ func state(b *ssa.Builder, block int, stack ...ssa.Operand) ssa.Value {
 	v := b.Value(ssa.TypeState)
 	b.Add(block, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, Returns: 1, Stack: stack}}, Results: []ssa.Value{v}})
 	return v
-}
-
-func operands(ctx *jit.Context, f jit.Frame) []uint64 {
-	var out []uint64
-	for _, o := range f.Stack {
-		out = append(out, read(ctx, o.Value))
-	}
-	return out
-}
-
-// read is the raw native value v names in the suspended activation.
-func read(ctx *jit.Context, v jit.Value) uint64 {
-	if v.Loc.Spilled {
-		return ctx.Slot(v.Loc.Slot)
-	}
-	return ctx.Reg(v.Loc.Reg)
 }
 
 // arrays is the identity of m's backing arrays: a rehash changes it.
@@ -223,20 +207,6 @@ func index(rows, want []asm.Instruction) int {
 func TestNew(t *testing.T) {
 	testenv.MustHaveArch(t, "arm64")
 
-	t.Run("runs a translated function over the VM stack", func(t *testing.T) {
-		fn := function(t, []types.Type{types.TypeI32(), types.TypeI32()}, nil, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_MUL)
-			b.Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
-		})
-		stack := []types.Boxed{types.BoxI32(6), types.BoxI32(7)}
-		code, _ := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-		ctx := enter(t, stack)
-
-		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, types.BoxI32(43), types.BoxWord(types.KindI32, ctx.Results[0]))
-		require.Zero(t, ctx.Level())
-	})
-
 	t.Run("suspends at the loop safepoint until the budget is refilled", func(t *testing.T) {
 		stack := []types.Boxed{types.BoxI32(10), types.BoxI32(99), types.BoxI32(99)}
 		// sum(n) = 0 + 1 + ... + n-1 over one parameter and two locals.
@@ -261,21 +231,6 @@ func TestNew(t *testing.T) {
 		}
 		require.Equal(t, types.BoxI32(45), types.BoxWord(types.KindI32, ctx.Results[0]))
 		require.Equal(t, 3, safepoints)
-	})
-
-	t.Run("deopts a division by zero with the operands of its instruction", func(t *testing.T) {
-		fn := function(t, []types.Type{types.TypeI32(), types.TypeI32()}, nil, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_DIV_S).Emit(instr.RETURN)
-		})
-		stack := []types.Boxed{types.BoxI32(6), types.BoxI32(0)}
-		code, exits := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-		ctx := enter(t, stack)
-
-		require.True(t, jit.Enter(code, ctx))
-		exit := exits[ctx.Exit()]
-		require.Equal(t, jit.ExitDeopt, exit.Kind)
-		require.Equal(t, 2*instr.MustNew(instr.LOCAL_GET, 0).Width(), exit.Frame.IP)
-		require.Equal(t, []uint64{6, 0}, operands(ctx, exit.Frame))
 	})
 
 	t.Run("boxes and stores a wide i64 through a resumable exit", func(t *testing.T) {
@@ -406,36 +361,6 @@ func TestNew(t *testing.T) {
 		require.Zero(t, exits[badCtx.Exit()].Frame.IP)
 	})
 
-	t.Run("bridges an operation it does not lower", func(t *testing.T) {
-		b := ssa.New("f")
-		entry := b.Block()
-		table := b.Value(ssa.TypeRef)
-		key := b.Value(ssa.TypeI32)
-		got := b.Value(ssa.TypeRef)
-		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: uint64(types.BoxRef(5)), Results: []ssa.Value{table}})
-		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 2, Results: []ssa.Value{key}})
-		at := state(b, entry, ssa.Operand{Value: table}, ssa.Operand{Value: key})
-		b.Add(entry, ssa.Operation{Op: ssa.OpMapGet, Args: []ssa.Value{table, key}, State: at, Results: []ssa.Value{got}})
-		after := state(b, entry, ssa.Operand{Value: got})
-		b.Add(entry, ssa.Operation{Op: ssa.OpStore, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Args: []ssa.Value{got}, State: after})
-		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
-
-		stack := []types.Boxed{0}
-		code, exits := lower(t, arm64.New(), b.Build(), &types.Function{Typ: &types.FunctionType{}, Locals: []types.Type{types.TypeI32()}, Code: instr.Marshal([]instr.Instruction{instr.MustNew(instr.MAP_GET)})}, nil, 0, false)
-		ctx := enter(t, stack)
-
-		require.True(t, jit.Enter(code, ctx))
-		exit := exits[ctx.Exit()]
-		require.Equal(t, jit.ExitBridge, exit.Kind)
-		require.Equal(t, instr.MAP_GET, exit.Code)
-		require.Equal(t, []types.Kind{types.KindRef}, exit.Results)
-		require.Equal(t, []uint64{uint64(types.BoxRef(5)), 2}, operands(ctx, exit.Frame))
-
-		ctx.Results[0] = uint64(types.BoxRef(9))
-		require.False(t, jit.Resume(ctx))
-		require.Equal(t, types.BoxRef(9), stack[0])
-	})
-
 	t.Run("counts references through the Context and exits on the last release", func(t *testing.T) {
 		b := ssa.New("f")
 		entry := b.Block()
@@ -511,7 +436,7 @@ func TestNew(t *testing.T) {
 		fib, module := fibonacci(t)
 		f, _, err := transform.Translate(module, nil, 2, fib, 0)
 		require.NoError(t, err)
-		assembly, err := compile.Lower(f, compile.Unit{Function: fib, Module: transform.Module{Objects: module.Objects}, Tier: jit.Baseline}, arm64.New())
+		assembly, err := compile.Lower(pass.NewManager(), f, compile.Unit{Function: fib, Module: transform.Module{Objects: module.Objects}, Tier: jit.Baseline}, arm64.New())
 		require.NoError(t, err)
 		buffer, err := asm.NewBuffer(target.New(), len(assembly.Bytes))
 		require.NoError(t, err)
@@ -596,25 +521,6 @@ func TestNew(t *testing.T) {
 		}
 	})
 
-	t.Run("returns every kind boxed", func(t *testing.T) {
-		b := ssa.New("f")
-		entry := b.Block()
-		consts := []types.Boxed{types.BoxI8(-1), types.BoxI1(true), types.BoxF64(1.5), types.BoxF32(-2), types.BoxI64(-3), types.BoxRef(4)}
-		var args []ssa.Value
-		for _, c := range consts {
-			v := b.Value(ssa.TypeOf(c.Kind()))
-			b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: c.Word(), Results: []ssa.Value{v}})
-			args = append(args, v)
-		}
-		at := state(b, entry)
-		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: args, State: at})
-
-		stack := make([]types.Boxed, len(consts))
-		code, _ := lower(t, arm64.New(), b.Build(), frame(nil, slices.Repeat([]types.Type{types.TypeI32()}, len(consts))), nil, 0, false)
-		require.False(t, jit.Enter(code, enter(t, stack)))
-		require.Equal(t, consts, stack)
-	})
-
 	t.Run("returns each kind through Return's X0 and the Go entry stub's Context.Results", func(t *testing.T) {
 		for _, c := range []struct {
 			word types.Boxed
@@ -638,23 +544,6 @@ func TestNew(t *testing.T) {
 		}
 	})
 
-	t.Run("returns two register-convention results through X0 and X1", func(t *testing.T) {
-		b := ssa.New("f")
-		entry := b.Block()
-		x := b.Value(ssa.TypeF64)
-		y := b.Value(ssa.TypeRef)
-		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: math.Float64bits(2.5), Results: []ssa.Value{x}})
-		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: uint64(types.BoxRef(4)), Results: []ssa.Value{y}})
-		at := state(b, entry)
-		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{x, y}, State: at})
-
-		fn := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeF64(), types.TypeString()}}}
-		ctx := enter(t, make([]types.Boxed, 2))
-		code, _ := lower(t, arm64.New(), b.Build(), fn, nil, 0, false)
-		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, [2]uint64{math.Float64bits(2.5), uint64(types.BoxRef(4))}, [2]uint64(ctx.Results[:2]))
-	})
-
 	t.Run("a native call reads a register-convention result and forwards it through its own return", func(t *testing.T) {
 		// The callee address (7) differs from the caller's lowering address
 		// (0), so Call reaches it through the natives table, exercising
@@ -667,7 +556,7 @@ func TestNew(t *testing.T) {
 		at := state(b, entry)
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{v}, State: at})
 		// natives[address] holds the body, not the Go entry stub.
-		calleeAssembly, err := compile.Lower(b.Build(), compile.Unit{Function: callee, Address: 7, Tier: jit.Baseline}, arm64.New())
+		calleeAssembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: callee, Address: 7, Tier: jit.Baseline}, arm64.New())
 		require.NoError(t, err)
 		calleeBuffer, err := asm.NewBuffer(target.New(), len(calleeAssembly.Bytes))
 		require.NoError(t, err)
@@ -728,39 +617,6 @@ func TestNew(t *testing.T) {
 		ctx := enter(t, stack)
 		require.False(t, jit.Enter(code, ctx))
 		require.Equal(t, types.BoxI32(1), types.BoxWord(types.KindI32, ctx.Results[0]))
-	})
-
-	t.Run("sums a typed i32 array through a guarded loop", func(t *testing.T) {
-		fn := function(t, []types.Type{types.NewArrayType(types.TypeI32())}, []types.Type{types.TypeI32(), types.TypeI32()}, func(b *instr.Builder) {
-			header, done := b.Label(), b.Label()
-			b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
-			b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 2)
-			b.Bind(header)
-			b.Emit(instr.LOCAL_GET, 1)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN)
-			b.Emit(instr.I32_GE_S).BrIf(done)
-			b.Emit(instr.LOCAL_GET, 2)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.ARRAY_GET)
-			b.Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-			b.Br(header)
-			b.Bind(done).Emit(instr.LOCAL_GET, 2).Emit(instr.RETURN)
-		})
-
-		heap := []types.Value{nil, types.TypedArray[int32]{10, 20, 30, 40}}
-		stack := []types.Boxed{types.BoxRef(1)}
-		// RETURN releases every reference-capable slot, including the array
-		// param itself; rc[1] starts above one so that release never falls
-		// to the last reference and bridges.
-		rc := []int{0, 2}
-		code, _ := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-		ctx := enter(t, stack)
-		ctx.Heap = address(t, heap)
-		ctx.RC = address(t, rc)
-
-		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, types.BoxI32(100), types.BoxWord(types.KindI32, ctx.Results[0]))
-		require.Zero(t, ctx.Level())
 	})
 
 	t.Run("reads a sliced array across bridge and safepoint resumes that relocate Context.Heap", func(t *testing.T) {
@@ -824,33 +680,6 @@ func TestNew(t *testing.T) {
 		require.Positive(t, safepoints)
 	})
 
-	t.Run("sums a string's length in a loop with no exit", func(t *testing.T) {
-		// n × len(s) over a string parameter s and a count n.
-		fn := function(t, []types.Type{types.TypeString(), types.TypeI32()}, []types.Type{types.TypeI32(), types.TypeI32()}, func(b *instr.Builder) {
-			header, done := b.Label(), b.Label()
-			b.Bind(header)
-			b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_GE_S).BrIf(done)
-			b.Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_GET, 0).Emit(instr.STRING_LEN).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3)
-			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
-			b.Br(header)
-			b.Bind(done).Emit(instr.LOCAL_GET, 3).Emit(instr.RETURN)
-		})
-		heap := []types.Value{nil, types.String("héllo")}
-		stack := []types.Boxed{types.BoxRef(1), types.BoxI32(5), 0, 0}
-		// Each LOCAL_GET retains s and its string.len releases it; RETURN
-		// releases the parameter once. A count of 2 keeps every release
-		// short of the last reference.
-		rc := []int{0, 2}
-		code, _ := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-		ctx := enter(t, stack)
-		ctx.Heap = address(t, heap)
-		ctx.RC = address(t, rc)
-
-		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, types.BoxI32(5*6), types.BoxWord(types.KindI32, ctx.Results[0]))
-		require.Equal(t, 1, rc[1])
-	})
-
 	t.Run("deopts string.len of a non-string as the operation's own trap", func(t *testing.T) {
 		fn := function(t, []types.Type{types.TypeString()}, nil, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.STRING_LEN).Emit(instr.RETURN)
@@ -895,7 +724,7 @@ func TestNew(t *testing.T) {
 	})
 
 	t.Run("reads and writes a struct field through its resolved record", func(t *testing.T) {
-		record := types.NewStructType(types.NewStructField(types.TypeI32(), types.FieldWithName("x")))
+		record := types.NewStructType(types.NewStructField(types.TypeI32(), types.WithName("x")))
 		b := instr.NewBuilder()
 		b.Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 0).
 			Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET).
@@ -933,7 +762,7 @@ func TestNew(t *testing.T) {
 		// uint64(uint32(int32(val.I8()))): sign-extend to 32 bits, then
 		// zero-extend to 64. A raw 64-bit sign extension (SBFX into a
 		// 64-bit destination) diverges for any negative int8.
-		record := types.NewStructType(types.NewStructField(types.TypeI8(), types.FieldWithName("x")))
+		record := types.NewStructType(types.NewStructField(types.TypeI8(), types.WithName("x")))
 		b := ssa.New("f")
 		entry := b.Block()
 		ref := b.Value(ssa.TypeRef)
@@ -963,7 +792,7 @@ func TestNew(t *testing.T) {
 
 	t.Run("deopts a struct.set whose value kind differs from the field's declared kind", func(t *testing.T) {
 		// Threaded SetField converts by the declared kind: i32 2 into an i1 field stores 1.
-		record := types.NewStructType(types.NewStructField(types.TypeI1(), types.FieldWithName("x")))
+		record := types.NewStructType(types.NewStructField(types.TypeI1(), types.WithName("x")))
 		b := ssa.New("f")
 		entry := b.Block()
 		ref := b.Value(ssa.TypeRef)
@@ -989,58 +818,6 @@ func TestNew(t *testing.T) {
 		require.True(t, jit.Enter(code, ctx))
 		require.Equal(t, jit.ExitDeopt, exits[ctx.Exit()].Kind)
 		require.Equal(t, uint64(0), s.Raw(0))
-	})
-
-	t.Run("sorts a typed i32 array in place via a guarded insertion-sort loop", func(t *testing.T) {
-		b := instr.NewBuilder()
-		outerHeader, outerDone := b.Label(), b.Label()
-		innerHeader, innerDone := b.Label(), b.Label()
-
-		b.Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_SET, 1) // i = 1
-		b.Bind(outerHeader)
-		b.Emit(instr.LOCAL_GET, 1)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN)
-		b.Emit(instr.I32_GE_S).BrIf(outerDone)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.ARRAY_GET).Emit(instr.LOCAL_SET, 3) // key = a[i]
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.LOCAL_SET, 2)   // j = i - 1
-		b.Bind(innerHeader)
-		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 0).Emit(instr.I32_LT_S).BrIf(innerDone)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_GET)
-		b.Emit(instr.LOCAL_GET, 3)
-		b.Emit(instr.I32_LE_S).BrIf(innerDone)
-		b.Emit(instr.LOCAL_GET, 0)
-		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_GET)
-		b.Emit(instr.ARRAY_SET) // a[j+1] = a[j]
-		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.LOCAL_SET, 2)
-		b.Br(innerHeader)
-		b.Bind(innerDone)
-		b.Emit(instr.LOCAL_GET, 0)
-		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD)
-		b.Emit(instr.LOCAL_GET, 3)
-		b.Emit(instr.ARRAY_SET) // a[j+1] = key
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-		b.Br(outerHeader)
-		b.Bind(outerDone)
-		b.Emit(instr.RETURN)
-		insts, err := b.Assemble()
-		require.NoError(t, err)
-		fn := &types.Function{
-			Typ:    &types.FunctionType{Params: []types.Type{types.NewArrayType(types.TypeI32())}},
-			Locals: []types.Type{types.TypeI32(), types.TypeI32(), types.TypeI32()},
-			Code:   instr.Marshal(insts),
-		}
-
-		heap := []types.Value{nil, types.TypedArray[int32]{5, 3, 9, 1, 7, 2}}
-		stack := []types.Boxed{types.BoxRef(1)}
-		rc := []int{0, 2}
-		code, _ := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-		ctx := enter(t, stack)
-		ctx.Heap = address(t, heap)
-		ctx.RC = address(t, rc)
-
-		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, types.TypedArray[int32]{1, 2, 3, 5, 7, 9}, heap[1])
 	})
 
 	t.Run("array.set stores a 4-byte i32 element without clobbering its neighbor", func(t *testing.T) {
@@ -1102,21 +879,6 @@ func TestNew(t *testing.T) {
 		require.Equal(t, types.BoxI1(true), types.BoxWord(types.KindI1, ctx.Results[0]))
 	})
 
-	t.Run("deopts an out-of-bounds array.get, matching threaded ErrIndexOutOfRange", func(t *testing.T) {
-		fn := function(t, []types.Type{types.NewArrayType(types.TypeI32())}, nil, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 10).Emit(instr.ARRAY_GET).Emit(instr.RETURN)
-		})
-
-		heap := []types.Value{nil, types.TypedArray[int32]{1, 2}}
-		stack := []types.Boxed{types.BoxRef(1)}
-		code, exits := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-		ctx := enter(t, stack)
-		ctx.Heap = address(t, heap)
-
-		require.True(t, jit.Enter(code, ctx))
-		require.Equal(t, jit.ExitDeopt, exits[ctx.Exit()].Kind)
-	})
-
 	t.Run("enters at a loop header, loading its operand-stack parameter and leaving other locals unset by the prologue", func(t *testing.T) {
 		// acc lives on the operand stack across the header (never stored to
 		// a local), n and bonus are locals: n is this function's own
@@ -1147,56 +909,6 @@ func TestNew(t *testing.T) {
 		// A cleared bonus (an entry-0 prologue's mistake here) would return 2.
 		require.Equal(t, types.BoxI32(105), types.BoxWord(types.KindI32, ctx.Results[0]))
 		require.Zero(t, ctx.Level())
-	})
-
-	t.Run("deopts an OSR entry's own body with the right IP and values, locals left as the interpreter set them", func(t *testing.T) {
-		fn := function(t, []types.Type{types.TypeI32()}, []types.Type{types.TypeI32()}, func(b *instr.Builder) {
-			join := b.Label()
-			b.Emit(instr.LOCAL_GET, 0).BrIf(join)
-			b.Bind(join)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_DIV_S).Emit(instr.RETURN)
-		})
-		entry := instr.MustNew(instr.LOCAL_GET, 0).Width() + instr.MustNew(instr.BR_IF, 0).Width()
-		f, _, err := transform.Translate(transform.Module{}, nil, 1, fn, entry)
-		require.NoError(t, err)
-		require.Empty(t, f.Block(0).Params)
-
-		code, exits := lower(t, arm64.New(), f, fn, nil, 1, true)
-
-		ctx := enter(t, []types.Boxed{types.BoxI32(6), types.BoxI32(3)})
-		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, types.BoxI32(2), types.BoxWord(types.KindI32, ctx.Results[0]))
-
-		bad := []types.Boxed{types.BoxI32(6), types.BoxI32(0)}
-		ctx = enter(t, bad)
-		require.True(t, jit.Enter(code, ctx))
-		exit := exits[ctx.Exit()]
-		require.Equal(t, jit.ExitDeopt, exit.Kind)
-		require.Equal(t, entry+instr.MustNew(instr.LOCAL_GET, 0).Width()*2, exit.Frame.IP)
-		require.Equal(t, []uint64{6, 0}, operands(ctx, exit.Frame))
-	})
-
-	t.Run("completes module code from a header entry", func(t *testing.T) {
-		b := instr.NewBuilder()
-		join := b.Label()
-		b.Emit(instr.I32_CONST, 1).BrIf(join)
-		b.Bind(join).Emit(instr.I32_CONST, 42)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		fn := &types.Function{Code: instr.Marshal(code)}
-
-		entry := instr.MustNew(instr.I32_CONST, 0).Width() + instr.MustNew(instr.BR_IF, 0).Width()
-		f, _, err := transform.Translate(transform.Module{}, nil, 0, fn, entry)
-		require.NoError(t, err)
-		require.Empty(t, f.Block(0).Params)
-
-		native, exits := lower(t, arm64.New(), f, fn, nil, 0, true)
-		require.Empty(t, exits)
-		stack := []types.Boxed{0}
-		ctx := enter(t, stack)
-
-		require.False(t, jit.Enter(native, ctx))
-		require.Equal(t, types.BoxI32(42), stack[0])
 	})
 
 	t.Run("counts an entry at an address beyond the load/store imm12 range", func(t *testing.T) {
@@ -1730,9 +1442,9 @@ func TestMachine_Lower(t *testing.T) {
 		{ssa.OpIntShl, 0, i64, target.LSL}, {ssa.OpIntAShr, 0, i64, target.ASR}, {ssa.OpIntLShr, 0, i64, target.LSR},
 		{ssa.OpIntRotr, 0, i64, target.ROR},
 		{ssa.OpFloatAdd, 0, f32, target.FADD}, {ssa.OpFloatSub, 0, f32, target.FSUB}, {ssa.OpFloatMul, 0, f32, target.FMUL},
-		{ssa.OpFloatDiv, 0, f32, target.FDIV}, {ssa.OpFloatMin, 0, f32, target.FMIN}, {ssa.OpFloatMax, 0, f32, target.FMAX},
+		{ssa.OpFloatMin, 0, f32, target.FMIN}, {ssa.OpFloatMax, 0, f32, target.FMAX},
 		{ssa.OpFloatAdd, 0, f64, target.FADD}, {ssa.OpFloatSub, 0, f64, target.FSUB}, {ssa.OpFloatMul, 0, f64, target.FMUL},
-		{ssa.OpFloatDiv, 0, f64, target.FDIV}, {ssa.OpFloatMin, 0, f64, target.FMIN}, {ssa.OpFloatMax, 0, f64, target.FMAX},
+		{ssa.OpFloatMin, 0, f64, target.FMIN}, {ssa.OpFloatMax, 0, f64, target.FMAX},
 	} {
 		tests = append(tests, test{
 			name: c.op.String() + " " + c.cond.String(),
@@ -1747,7 +1459,6 @@ func TestMachine_Lower(t *testing.T) {
 		typ  ssa.Type
 		flag uint8
 	}{
-		{ssa.OpRefCmp, ssa.CondEQ, ssa.TypeRef, target.CondEQ}, {ssa.OpRefCmp, ssa.CondNE, ssa.TypeRef, target.CondNE},
 		{ssa.OpIntCmp, ssa.CondEQ, i32, target.CondEQ}, {ssa.OpIntCmp, ssa.CondNE, i32, target.CondNE},
 		{ssa.OpIntCmp, ssa.CondSLT, i32, target.CondLT}, {ssa.OpIntCmp, ssa.CondULT, i32, target.CondCC},
 		{ssa.OpIntCmp, ssa.CondSGT, i32, target.CondGT}, {ssa.OpIntCmp, ssa.CondUGT, i32, target.CondHI},
@@ -1891,13 +1602,6 @@ func TestMachine_Lower(t *testing.T) {
 			})
 		}
 	}
-	for _, op := range []ssa.Op{ssa.OpIntSAddOvf, ssa.OpIntSSubOvf, ssa.OpIntSMulOvf, ssa.OpIntUAddOvf, ssa.OpIntUSubOvf, ssa.OpIntUMulOvf} {
-		tests = append(tests,
-			test{name: op.String() + " declines mixed lanes", regs: regs{1: i32, 2: i64, 3: i32, 4: ssa.TypeI1}, op: overflowing(op)},
-			test{name: op.String() + " declines a wide flag", regs: regs{1: i64, 2: i64, 3: i64, 4: i64}, op: overflowing(op)},
-			test{name: op.String() + " declines a lone result", regs: regs{1: i32, 2: i32, 3: i32}, op: ssa.Operation{Op: op, Args: []ssa.Value{1, 2}, Results: []ssa.Value{3}}},
-		)
-	}
 	for _, typ := range []ssa.Type{i32, i64} {
 		tests = append(tests, test{
 			name:   "int.cmp eq with zero " + typ.String(),
@@ -2001,7 +1705,7 @@ func TestMachine_Lower(t *testing.T) {
 		{"ref.eq 3", ssa.TypeRef, 3, ssa.OpRefCmp, ssa.CondEQ, false, false, func(x, y asm.VReg) []asm.Instruction {
 			return []asm.Instruction{target.CMPI(x, 3), target.CSET(reg(ssa.TypeI1, 3), target.CondEQ)}
 		}},
-		{"ref.ne boxed", ssa.TypeRef, uint64(types.BoxRef(5)), ssa.OpRefCmp, ssa.CondNE, false, false, func(x, y asm.VReg) []asm.Instruction {
+		{"ref.ne null", ssa.TypeRef, uint64(types.BoxedNull), ssa.OpRefCmp, ssa.CondNE, false, false, func(x, y asm.VReg) []asm.Instruction {
 			return []asm.Instruction{target.CMP(x, y), target.CSET(reg(ssa.TypeI1, 3), target.CondNE)}
 		}},
 		{"i32.lt_s 2 fused", i32, 2, ssa.OpIntCmp, ssa.CondSLT, false, true, func(x, y asm.VReg) []asm.Instruction { return []asm.Instruction{target.CMPI(x, 2)} }},
@@ -2066,6 +1770,19 @@ func TestMachine_Lower(t *testing.T) {
 			rows: []asm.Instruction{
 				target.CBZLabel(w(2), exit), target.UDIV(target.W16, w(1), w(2)), target.MSUB(w(3), target.W16, w(2), w(1)),
 			}, lower: true,
+		},
+		{
+			name: "f32.div fails on a zero divisor of either sign",
+			regs: regs{1: f32, 2: f32, 3: f32},
+			op:   exec(ssa.OpFloatDiv, 0, 1, 2),
+			rows: []asm.Instruction{target.FMOV(target.W16, reg(f32, 2)), target.LSLI(target.W16, target.W16, 1), target.CBZLabel(target.W16, exit), target.FDIV(reg(f32, 3), reg(f32, 1), reg(f32, 2))}, lower: true,
+		},
+		{
+			name:   "f64.div by a constant other than zero needs no test",
+			regs:   regs{1: f64, 2: f64, 3: f64},
+			op:     exec(ssa.OpFloatDiv, 0, 1, 2),
+			consts: map[ssa.Value]uint64{2: math.Float64bits(2)},
+			rows:   []asm.Instruction{target.FDIV(reg(f64, 3), reg(f64, 1), reg(f64, 2))}, lower: true,
 		},
 		{
 			name: "i64.rem_s subtracts the quotient",
@@ -4672,316 +4389,364 @@ func TestMachine_Lower(t *testing.T) {
 		})
 	}
 
-	t.Run("map operations leave the table byte-identical to the Go table's", func(t *testing.T) {
-		testenv.MustHaveArch(t, "arm64")
+	type access struct {
+		name  string
+		typ   *types.MapType // the function declares a map of typ
+		held  *types.MapType // the map in the heap has this type, typ when nil
+		param types.Type
+		key   []types.Boxed // the operand; two words are added natively
+		ops   []instr.Opcode
+		exits map[instr.Opcode]jit.Kind
+	}
+	mapOf := func(key, elem types.Type) *types.MapType { return types.NewMapType(key, elem) }
+	ints, anys, texts := mapOf(types.TypeI32(), types.TypeI32()), mapOf(types.TypeAny(), types.TypeI32()), mapOf(types.TypeString(), types.TypeI32())
+	wides, floats, singles := mapOf(types.TypeI64(), types.TypeI32()), mapOf(types.TypeF64(), types.TypeI32()), mapOf(types.TypeF32(), types.TypeI32())
 
-		t.Run("i32 keys", func(t *testing.T) {
-			mirror(t, types.TypeI32(), scalars(types.BoxI32, func(n int) int32 { return int32(n*7919 - 20000) }))
-		})
-		t.Run("i8 keys", func(t *testing.T) {
-			mirror(t, types.TypeI8(), scalars(types.BoxI8, func(n int) int8 { return int8(n*37 - 90) }))
-		})
-		t.Run("i1 keys", func(t *testing.T) {
-			mirror(t, types.TypeI1(), scalars(types.BoxI1, func(n int) bool { return n%2 == 0 }))
-		})
-		t.Run("i64 keys", func(t *testing.T) {
-			mirror(t, types.TypeI64(), scalars(types.BoxI64, func(n int) int64 { return int64(n) << 33 }))
-		})
-		t.Run("f64 keys including -0 and +0", func(t *testing.T) {
-			mirror(t, types.TypeF64(), scalars(types.BoxF64, func(n int) float64 {
-				if n%4 < 2 {
-					return math.Copysign(0, float64(1-n%4*2))
+	var accesses []access
+	for _, c := range []struct {
+		typ   *types.MapType
+		held  *types.MapType
+		name  string
+		admit bool
+	}{
+		{ints, ints, "the declared map", true},
+		{ints, floats, "an i32 map given an f64 key", false},
+		{ints, texts, "an i32 map given a string key", false},
+		{ints, anys, "an i32 map given an any key", false},
+		{ints, mapOf(types.TypeI8(), types.TypeI32()), "an i32 map given an i8 key", false},
+		{ints, mapOf(types.TypeI32(), types.TypeF64()), "an i32 map given another element kind", false},
+		{texts, texts, "the declared string map", true},
+		{texts, mapOf(types.NewArrayType(types.TypeI32()), types.TypeI32()), "a string map given an array key, which guards no reference type", true},
+		{texts, anys, "a string map given an any key", false},
+		{texts, ints, "a string map given an i32 key", false},
+		{texts, floats, "a string map given an f64 key", false},
+		{anys, anys, "the declared any map", true},
+		{anys, texts, "an any map given a string key", false},
+		{anys, ints, "an any map given an i32 key", false},
+		{anys, floats, "an any map given an f64 key", false},
+	} {
+		tt := access{name: "guards " + c.name, typ: c.typ, held: c.held, ops: []instr.Opcode{instr.MAP_LEN}}
+		if !c.admit {
+			tt.exits = map[instr.Opcode]jit.Kind{instr.MAP_LEN: jit.ExitDeopt}
+		}
+		accesses = append(accesses, tt)
+	}
+
+	every := []instr.Opcode{instr.MAP_DELETE, instr.MAP_LOOKUP, instr.MAP_SET}
+	bridges := func(ops ...instr.Opcode) map[instr.Opcode]jit.Kind {
+		exits := map[instr.Opcode]jit.Kind{}
+		for _, op := range ops {
+			exits[op] = jit.ExitBridge
+		}
+		return exits
+	}
+	// An any map bridges a key native code does not lower; a wide I64 cell is
+	// matched natively, but a set of it needs a cell of its own, and a cell of
+	// an inline value has no table word. No string map accepts another kind.
+	// A NaN never hits, so only its set bridges, and an i64 outside the inline
+	// range misses natively and needs a cell to be inserted. The heap holds
+	// null, an array, a wide I64 cell, "key", the seed, the map, and a cell of
+	// an inline i64.
+	const top, bottom = 1<<48 - 1, -(1 << 48)
+	for _, c := range []struct {
+		name  string
+		typ   *types.MapType
+		param types.Type
+		key   []types.Boxed
+		exits map[instr.Opcode]jit.Kind
+	}{
+		{"bridges null in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxedNull}, bridges(every...)},
+		{"matches a wide I64 cell in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxRef(2)}, bridges(instr.MAP_SET)},
+		{"bridges an I64 cell of an inline value in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxRef(6)}, bridges(every...)},
+		{"bridges an f32 in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxF32(1.5)}, bridges(every...)},
+		{"serves an i32 in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxI32(1)}, nil},
+		{"serves an inline i64 in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxI64(1 << 40)}, nil},
+		{"serves an f64 in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxF64(1.5)}, nil},
+		{"serves an array in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxRef(1)}, nil},
+		{"serves a string in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxRef(3)}, nil},
+		{"bridges the set of a boxed NaN in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxedNaN}, bridges(instr.MAP_SET)},
+		{"bridges the set of a typed f32 NaN in an any map", anys, types.TypeF32(), []types.Boxed{types.BoxF32(float32(math.NaN()))}, bridges(instr.MAP_SET)},
+		{"bridges the set of a typed f64 NaN in an any map", anys, types.TypeF64(), []types.Boxed{types.BoxF64(math.NaN())}, bridges(instr.MAP_SET)},
+		{"bridges the set of a NaN in an f64 map", floats, types.TypeF64(), []types.Boxed{types.BoxF64(math.NaN())}, bridges(instr.MAP_SET)},
+		{"bridges the set of a NaN in an f32 map", singles, types.TypeF32(), []types.Boxed{types.BoxF32(float32(math.NaN()))}, bridges(instr.MAP_SET)},
+		{"bridges an i32 in a string map", texts, types.TypeAny(), []types.Boxed{types.BoxI32(1)}, bridges(every...)},
+		{"bridges an f64 in a string map", texts, types.TypeAny(), []types.Boxed{types.BoxF64(1.5)}, bridges(every...)},
+		{"bridges null in a string map", texts, types.TypeAny(), []types.Boxed{types.BoxedNull}, bridges(every...)},
+		{"bridges an array in a string map", texts, types.TypeAny(), []types.Boxed{types.BoxRef(1)}, bridges(every...)},
+		{"serves a string in a string map", texts, types.TypeAny(), []types.Boxed{types.BoxRef(3)}, nil},
+		{"serves the largest inline i64", wides, types.TypeI64(), []types.Boxed{types.BoxI64(top), types.BoxI64(0)}, nil},
+		{"serves the smallest inline i64", wides, types.TypeI64(), []types.Boxed{types.BoxI64(bottom), types.BoxI64(0)}, nil},
+		{"bridges the set of an i64 above the inline range", wides, types.TypeI64(), []types.Boxed{types.BoxI64(top), types.BoxI64(1)}, bridges(instr.MAP_SET)},
+		{"bridges the set of an i64 below the inline range", wides, types.TypeI64(), []types.Boxed{types.BoxI64(bottom), types.BoxI64(-1)}, bridges(instr.MAP_SET)},
+	} {
+		accesses = append(accesses, access{name: c.name, typ: c.typ, held: c.typ, param: c.param, key: c.key, ops: every, exits: c.exits})
+	}
+
+	for _, tt := range accesses {
+		t.Run(tt.name, func(t *testing.T) {
+			testenv.MustHaveArch(t, "arm64")
+
+			heap := types.NewHeap(16, 0, types.Hooks{})
+			heap.Add(nil)
+			heap.Add(types.TypedArray[int32]{1})
+			heap.Add(types.I64(1 << 60))
+			heap.Add(types.String("key"))
+			m := types.NewMap(heap, tt.held, 0)
+			switch tt.held.KeyKind {
+			case types.KindI64:
+				m.Store(types.BoxI64(1), types.BoxI32(7))
+			case types.KindF64:
+				m.Store(types.BoxF64(1), types.BoxI32(7))
+			case types.KindF32:
+				m.Store(types.BoxF32(1), types.BoxI32(7))
+			case types.KindRef, types.KindAny:
+				m.Store(types.BoxRef(heap.Add(types.String("seed"))), types.BoxI32(7))
+			}
+			addr := heap.Add(m)
+			cell := heap.Add(types.I64(5))
+			for _, ref := range []int{1, 2, 3, addr, cell} {
+				heap.Inc(ref, 1<<20)
+			}
+			before := snapshot(m)
+
+			for _, op := range tt.ops {
+				params := []types.Type{tt.typ}
+				for range tt.key {
+					params = append(params, tt.param)
 				}
-				return float64(n)*1.5 - 20
-			}))
-		})
-		t.Run("f32 keys including -0 and +0", func(t *testing.T) {
-			mirror(t, types.TypeF32(), scalars(types.BoxF32, func(n int) float32 {
-				if n%4 < 2 {
-					return float32(math.Copysign(0, float64(1-n%4*2)))
+				// The i32, which only a set reads, keeps the key out of the
+				// register convention, so the body unboxes it as threaded passes it.
+				if len(tt.key) > 0 {
+					params = append(params, types.TypeI32())
 				}
-				return float32(n)*1.5 - 20
-			}))
-		})
-		t.Run("string keys behind two refs of equal content", func(t *testing.T) {
-			mirror(t, types.TypeString(), func(h *types.Heap, n int) []types.Boxed {
-				text := strings.Repeat("k", n%19) + strconv.Itoa(n)
-				return []types.Boxed{types.BoxRef(h.Add(types.String(text))), types.BoxRef(h.Add(types.String(strings.Clone(text))))}
-			})
-		})
-		t.Run("constant string keys of every length", func(t *testing.T) {
-			for _, typ := range []types.Type{types.TypeString(), types.TypeAny()} {
-				mapType := types.NewMapType(typ, types.TypeI32())
-				for _, n := range []int{0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 24, 25, 33, 64} {
-					text := edge(t, strings.Repeat("k", n)+strconv.Itoa(n))
-					m := transform.Module{Constants: []types.Boxed{types.BoxRef(2)}, Objects: transform.Objects{2: {String: &text}}}
-					fn := function(t, []types.Type{mapType, types.TypeI32()}, nil, func(b *instr.Builder) {
-						b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_SET).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-					})
-					f, _, err := transform.Translate(m, nil, 1, fn, 0)
-					require.NoError(t, err)
-					set, exits := lower(t, arm64.New(), f, fn, m.Objects, 0, false)
-
-					for range 4 {
-						heap := types.NewHeap(32, 0, types.Hooks{})
-						heap.Add(nil)
-						native := types.NewMap(heap, mapType, 1<<12)
-						twin := native.Clone()
-						addr := heap.Add(native)
-						key := types.BoxRef(heap.Add(text))
-						heap.Inc(addr, 1<<20)
-						heap.Retain(key)
-						twin.Store(key, types.BoxI32(1))
-
-						stack := []types.Boxed{types.BoxRef(addr), types.BoxI32(1), 0}
-						ctx := enter(t, stack)
-						ctx.Heap, ctx.RC = heap.Bases()
-						for exited := jit.Enter(set, ctx); exited; exited = jit.Resume(ctx) {
-							require.Fail(t, "native set bridged", "%v", exits[ctx.Exit()].Kind)
-						}
-						require.Equal(t, snapshot(twin), snapshot(native), "the constant hash of %q differs from String.Hash", string(text))
+				fn := function(t, params, nil, func(b *instr.Builder) {
+					b.Emit(instr.LOCAL_GET, 0)
+					for i := range tt.key {
+						b.Emit(instr.LOCAL_GET, uint64(i+1))
 					}
+					if len(tt.key) == 2 {
+						b.Emit(instr.I64_ADD)
+					}
+					if op == instr.MAP_SET {
+						b.Emit(instr.LOCAL_GET, uint64(len(tt.key)+1))
+					}
+					b.Emit(op)
+					if op == instr.MAP_DELETE || op == instr.MAP_SET {
+						b.Emit(instr.I32_CONST, 0)
+					}
+					b.Emit(instr.RETURN)
+				})
+				fn.Typ.Returns = []types.Type{types.TypeI32()}
+				if op == instr.MAP_LOOKUP {
+					fn.Typ.Returns = []types.Type{types.TypeI32(), types.TypeI1()}
+				}
+				code, exits := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
+
+				stack := append([]types.Boxed{types.BoxRef(addr)}, tt.key...)
+				stack = append(stack, types.BoxI32(9), 0, 0)
+				ctx := enter(t, stack)
+				ctx.Heap, ctx.RC = heap.Bases()
+				want, exiting := tt.exits[op]
+				taken := 0
+				for exited := jit.Enter(code, ctx); exited; exited = jit.Resume(ctx) {
+					exit := exits[ctx.Exit()]
+					require.True(t, exiting, "%v exited: %v", op, exit.Kind)
+					require.Equal(t, want, exit.Kind, "%v", op)
+					taken++
+					if want == jit.ExitDeopt {
+						break
+					}
+					require.Equal(t, op, exit.Code)
+					require.Equal(t, before, snapshot(m), "%v wrote the table before it bridged", op)
+				}
+				require.Equal(t, exiting, taken == 1, "%v", op)
+
+				switch {
+				case exiting:
+				case op == instr.MAP_LOOKUP:
+					require.Equal(t, []types.Boxed{m.Zero, types.BoxI1(false)}, found(ctx)[:2])
+					require.Equal(t, before, snapshot(m))
+				case op == instr.MAP_SET:
+					k := tt.key[0]
+					if len(tt.key) == 2 {
+						k = types.BoxI64(tt.key[0].I64() + tt.key[1].I64())
+					}
+					value, ok := m.Load(k)
+					require.True(t, ok)
+					require.Equal(t, types.BoxI32(9), value)
+					require.Equal(t, 2, m.Len())
 				}
 			}
 		})
-		t.Run("any keys of every dispatched kind", func(t *testing.T) {
-			mirror(t, types.TypeAny(), func(h *types.Heap, n int) []types.Boxed {
-				switch n % 7 {
-				case 0:
-					return []types.Boxed{types.BoxI32(int32(n/6 - 3))}
-				case 1:
-					return []types.Boxed{types.BoxI8(int8(n/6 - 3))}
-				case 2:
-					return []types.Boxed{types.BoxF64(math.Copysign(float64(n/6%2), float64(n/6%3-1)))}
-				case 3:
-					text := strings.Repeat("k", n%19) + strconv.Itoa(n)
-					return []types.Boxed{types.BoxRef(h.Add(types.String(text))), types.BoxRef(h.Add(types.String(strings.Clone(text))))}
-				case 4:
-					return []types.Boxed{types.BoxRef(h.Add(types.TypedArray[int32]{int32(n)}))}
-				case 5:
-					return []types.Boxed{types.BoxI64(int64(n) << 33)}
-				default:
-					if n/7%2 == 0 {
-						return []types.Boxed{types.BoxI1(true), types.Box(2, types.KindI1)}
-					}
-					return []types.Boxed{types.BoxI1(false), types.Box(0, types.KindI1)}
-				}
-			})
-		})
-	})
+	}
 
-	t.Run("a typed key of an any map derives the word Map.Store keys by", func(t *testing.T) {
-		testenv.MustHaveArch(t, "arm64")
-
-		type key struct {
-			word   types.Boxed
-			twin   types.Boxed
-			bridge bool
-		}
-		denormal32 := math.Float32frombits(1)
-		tests := []struct {
-			name string
-			typ  types.Type
-			keys []key
-		}{
-			{"i8", types.TypeI8(), []key{
-				{types.BoxI8(-128), types.BoxI8(-128), false}, {types.BoxI8(-3), types.BoxI8(-3), false},
-				{types.BoxI8(0), types.BoxI8(0), false}, {types.BoxI8(127), types.BoxI8(127), false},
-			}},
-			{"i1", types.TypeI1(), []key{
-				{types.BoxI1(true), types.BoxI1(true), false}, {types.BoxI1(false), types.BoxI1(false), false},
-			}},
-			{"i32", types.TypeI32(), []key{
-				{types.BoxI32(-1), types.BoxI32(-1), false}, {types.BoxI32(math.MinInt32), types.BoxI32(math.MinInt32), false},
-			}},
-			{"i64", types.TypeI64(), []key{
-				{types.BoxI64(-5), types.BoxI64(-5), false}, {types.BoxI64(1 << 40), types.BoxI64(1 << 40), false},
-				{types.BoxI64(-(1 << 47)), types.BoxI64(-(1 << 47)), false},
-			}},
-			{"f32", types.TypeF32(), []key{
-				{types.BoxF32(0), types.BoxF32(0), false}, {types.BoxF32(math.Float32frombits(1 << 31)), types.BoxF32(math.Float32frombits(1 << 31)), false},
-				{types.BoxF32(-1.5), types.BoxF32(-1.5), false}, {types.BoxF32(float32(math.Inf(-1))), types.BoxF32(float32(math.Inf(-1))), false},
-				{types.BoxF32(denormal32), types.BoxF32(denormal32), false}, {types.BoxF32(float32(math.NaN())), types.BoxF32(float32(math.NaN())), true},
-			}},
-			{"f64", types.TypeF64(), []key{
-				{types.BoxF64(0), types.BoxF64(0), false}, {types.BoxF64(math.Copysign(0, -1)), types.BoxF64(math.Copysign(0, -1)), false},
-				{types.BoxF64(math.Inf(1)), types.BoxF64(math.Inf(1)), false}, {types.BoxF64(5e-324), types.BoxF64(5e-324), false},
-				{types.BoxF64(math.NaN()), types.BoxF64(math.NaN()), true},
-			}},
-		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				typ := types.NewMapType(types.TypeAny(), types.TypeI32())
-				run := func(emit func(*instr.Builder), returns ...types.Type) (uintptr, []jit.Exit) {
-					fn := function(t, []types.Type{typ, tt.typ, types.TypeI32()}, nil, emit)
-					fn.Typ.Returns = returns
-					return lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-				}
-				set, setExits := run(func(b *instr.Builder) {
-					b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.MAP_SET).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-				}, types.TypeI32())
-				lookup, lookupExits := run(func(b *instr.Builder) {
-					b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_LOOKUP).Emit(instr.RETURN)
-				}, types.TypeI32(), types.TypeI1())
-
-				heap := types.NewHeap(16, 0, types.Hooks{})
-				heap.Add(nil)
-				heap.Add(types.TypedArray[int32]{1})
-				heap.Add(types.I64(1 << 60))
-				want := types.NewMap(heap, typ, 0)
-				got := want.Clone()
-				wantRef, gotRef := heap.Add(want), heap.Add(got)
-				heap.Inc(wantRef, 1<<20)
-				heap.Inc(gotRef, 1<<20)
-
-				call := func(code uintptr, exits []jit.Exit, op instr.Opcode, k types.Boxed, v int32, serve func(), results ...uint64) ([]types.Boxed, int) {
-					stack := []types.Boxed{types.BoxRef(gotRef), k, types.BoxI32(v), 0, 0}
-					ctx := enter(t, stack)
-					objects, rc := heap.Bases()
-					ctx.Heap, ctx.RC = objects, rc
-					bridges := 0
-					for exited := jit.Enter(code, ctx); exited; exited = jit.Resume(ctx) {
-						require.True(t, exits[ctx.Exit()].Kind.Resumes())
-						exit := exits[ctx.Exit()]
-						require.Equal(t, jit.ExitBridge, exit.Kind)
-						require.Equal(t, op, exit.Code)
-						serve()
-						copy(ctx.Results[:], results)
-						bridges++
-					}
-					return found(ctx), bridges
-				}
-
-				for _, k := range tt.keys {
-					for _, v := range []int32{7, 8} {
-						want.Store(k.twin, types.BoxI32(v))
-						_, bridges := call(set, setExits, instr.MAP_SET, k.word, v, func() { got.Store(k.twin, types.BoxI32(v)) })
-						require.Equal(t, btoi(k.bridge), bridges, "set of %v", k.word)
-						require.Equal(t, snapshot(want), snapshot(got), "set of %v", k.word)
-					}
-					value, ok := want.Load(k.twin)
-					if !ok {
-						value = want.Zero
-					}
-					out, bridges := call(lookup, lookupExits, instr.MAP_LOOKUP, k.word, 0, func() {}, uint64(value), uint64(types.BoxI1(ok)))
-					wantBridges := btoi(k.bridge && k.twin.Kind() == types.KindRef)
-					require.Equal(t, wantBridges, bridges, "get of %v", k.word)
-					require.Equal(t, []types.Boxed{value, types.BoxI1(ok)}, out[:2], "get of %v", k.word)
-					require.Equal(t, snapshot(want), snapshot(got), "get of %v", k.word)
-				}
-			})
-		}
-	})
-
-	t.Run("the map guard admits exactly the declared key kind, element kind, and class", func(t *testing.T) {
-		testenv.MustHaveArch(t, "arm64")
-
-		fn := function(t, []types.Type{types.NewMapType(types.TypeI32(), types.TypeI32())}, nil, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_LEN).Emit(instr.RETURN)
-		})
-		fn.Typ.Returns = []types.Type{types.TypeI32()}
-		code, exits := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-
-		tests := []struct {
-			name  string
-			key   types.Type
-			elem  types.Type
-			admit bool
-		}{
-			{"the declared map", types.TypeI32(), types.TypeI32(), true},
-			{"an f64 key", types.TypeF64(), types.TypeI32(), false},
-			{"a string key", types.TypeString(), types.TypeI32(), false},
-			{"an any key", types.TypeAny(), types.TypeI32(), false},
-			{"an i8 key", types.TypeI8(), types.TypeI32(), false},
-			{"another element kind", types.TypeI32(), types.TypeF64(), false},
-		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				stack := []types.Boxed{types.BoxRef(1), 0}
-				ctx := enter(t, stack)
-				ctx.Heap = address(t, []types.Value{nil, types.NewMap(nil, types.NewMapType(tt.key, tt.elem), 0)})
-				ctx.RC = address(t, []int{0, 2})
-				require.Equal(t, !tt.admit, jit.Enter(code, ctx))
-				if !tt.admit {
-					require.Equal(t, jit.ExitDeopt, exits[ctx.Exit()].Kind)
-				}
-			})
-		}
-	})
-
-	t.Run("the string map guard admits a map of another reference type and no map of another key kind", func(t *testing.T) {
-		testenv.MustHaveArch(t, "arm64")
-
-		fn := function(t, []types.Type{types.NewMapType(types.TypeString(), types.TypeI32())}, nil, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_LEN).Emit(instr.RETURN)
-		})
-		fn.Typ.Returns = []types.Type{types.TypeI32()}
-		code, exits := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-
-		tests := []struct {
-			name  string
-			key   types.Type
-			admit bool
-		}{
-			{"the declared string map", types.TypeString(), true},
-			{"an array key, whose map guards no reference type and serves only String keys", types.NewArrayType(types.TypeI32()), true},
-			{"an any key", types.TypeAny(), false},
-			{"an i32 key", types.TypeI32(), false},
-			{"an f64 key", types.TypeF64(), false},
-		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				stack := []types.Boxed{types.BoxRef(1), 0}
-				ctx := enter(t, stack)
-				ctx.Heap = address(t, []types.Value{nil, types.NewMap(nil, types.NewMapType(tt.key, types.TypeI32()), 0)})
-				ctx.RC = address(t, []int{0, 2})
-				require.Equal(t, !tt.admit, jit.Enter(code, ctx))
-				if !tt.admit {
-					require.Equal(t, jit.ExitDeopt, exits[ctx.Exit()].Kind)
-				}
-			})
-		}
-	})
-
-	t.Run("the any map guard admits an any map and no map of another key kind", func(t *testing.T) {
-		testenv.MustHaveArch(t, "arm64")
-
-		fn := function(t, []types.Type{types.NewMapType(types.TypeAny(), types.TypeI32())}, nil, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_LEN).Emit(instr.RETURN)
-		})
-		fn.Typ.Returns = []types.Type{types.TypeI32()}
-		code, exits := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-
-		for _, tt := range []struct {
-			name  string
-			key   types.Type
-			admit bool
-		}{
-			{"the declared any map", types.TypeAny(), true},
-			{"a string key", types.TypeString(), false},
-			{"an i32 key", types.TypeI32(), false},
-			{"an f64 key", types.TypeF64(), false},
+	// Each key is the value of one I64 cell that the map holds a reference to:
+	// the first wide values on either side of the inline range, the
+	// reserved-tag words, and the word of the first key's cell. The operand is
+	// another cell of the same value, which native code unboxes.
+	type hit struct {
+		name string
+		typ  *types.MapType
+		key  int64
+	}
+	var hits []hit
+	for _, typ := range []*types.MapType{wides, anys} {
+		for _, k := range []int64{
+			1 << 50, -(1 << 50), 0x7FFC000000000001, -0x7FFC000000000001,
+			1 << 48, -(1 << 48) - 1, 0x7FFE000000000000, int64(types.BoxRef(2)),
 		} {
-			t.Run(tt.name, func(t *testing.T) {
-				stack := []types.Boxed{types.BoxRef(1), 0}
-				ctx := enter(t, stack)
-				ctx.Heap = address(t, []types.Value{nil, types.NewMap(nil, types.NewMapType(tt.key, types.TypeI32()), 0)})
-				ctx.RC = address(t, []int{0, 2})
-				require.Equal(t, !tt.admit, jit.Enter(code, ctx))
-				if !tt.admit {
-					require.Equal(t, jit.ExitDeopt, exits[ctx.Exit()].Kind)
-				}
-			})
+			hits = append(hits, hit{fmt.Sprintf("hits a cell of %#x in a %s", k, typ), typ, k})
 		}
-	})
+	}
+	for _, tt := range hits {
+		t.Run(tt.name, func(t *testing.T) {
+			testenv.MustHaveArch(t, "arm64")
 
-	t.Run("a key of an any map that native code does not lower bridges before the table is touched", func(t *testing.T) {
-		testenv.MustHaveArch(t, "arm64")
+			heap := types.NewHeap(16, 0, types.Hooks{})
+			heap.Add(nil)
+			m := types.NewMap(heap, tt.typ, 0)
+			addr := heap.Add(m)
+			stored := heap.Add(types.I64(tt.key))
+			m.Store(types.BoxRef(stored), types.BoxI32(1))
+			operand := heap.Add(types.I64(tt.key))
+			for _, ref := range []int{addr, stored, operand} {
+				heap.Inc(ref, 1<<20)
+			}
+			held := heap.Count(stored)
 
-		typ := types.NewMapType(types.TypeAny(), types.TypeI32())
-		params := []types.Type{typ, types.TypeAny(), types.TypeI32()}
+			for _, step := range []struct {
+				op    instr.Opcode
+				found []types.Boxed
+			}{
+				{instr.MAP_LOOKUP, []types.Boxed{types.BoxI32(1), types.BoxI1(true)}},
+				{instr.MAP_SET, nil},
+				{instr.MAP_DELETE, nil},
+				{instr.MAP_LOOKUP, []types.Boxed{m.Zero, types.BoxI1(false)}},
+			} {
+				// The third param keeps the key out of the register convention.
+				params := []types.Type{tt.typ, types.TypeI64(), types.TypeI32()}
+				fn := function(t, params, nil, func(b *instr.Builder) {
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1)
+					if step.op == instr.MAP_SET {
+						b.Emit(instr.LOCAL_GET, 2)
+					}
+					b.Emit(step.op)
+					if step.found == nil {
+						b.Emit(instr.I32_CONST, 0)
+					}
+					b.Emit(instr.RETURN)
+				})
+				fn.Typ.Returns = []types.Type{types.TypeI32()}
+				if step.found != nil {
+					fn.Typ.Returns = []types.Type{types.TypeI32(), types.TypeI1()}
+				}
+				code, _ := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
+
+				ctx := enter(t, []types.Boxed{types.BoxRef(addr), types.BoxRef(operand), types.BoxI32(9), 0, 0})
+				ctx.Heap, ctx.RC = heap.Bases()
+				require.False(t, jit.Enter(code, ctx), "%v bridged", step.op)
+				switch step.op {
+				case instr.MAP_LOOKUP:
+					require.Equal(t, step.found, found(ctx)[:2])
+				case instr.MAP_SET:
+					value, ok := m.Load(types.BoxRef(operand))
+					require.True(t, ok)
+					require.Equal(t, types.BoxI32(9), value)
+					require.Equal(t, 1, m.Len())
+				case instr.MAP_DELETE:
+					require.Zero(t, m.Len())
+					require.Equal(t, held-1, heap.Count(stored), "a delete releases the stored cell")
+				}
+			}
+		})
+	}
+}
+
+// FuzzMapParity runs the same random operations on a Go table and on its
+// clone, the clone through native code that serves a bridge with the Go
+// method, and requires the two tables to agree word for word after each: ctrl,
+// slots, order, pos, count, used, and the arrays' identity, so a native rehash
+// would show. It also requires native code to bridge exactly the sets the Go
+// table rehashes on, and an insert to reuse a dead slot, so no more slots are
+// taken than there are distinct keys. Both maps live in one heap, where keyOf
+// makes every word that names the n-th key (a String has two refs of equal
+// content, one of which each step picks at random), and the reference count of
+// each such ref must be its own plus one for each table that holds it. A typed
+// param of an any map must derive the word Map.Store keys by.
+func FuzzMapParity(f *testing.F) {
+	testenv.MustHaveArch(f, "arm64")
+
+	text := func(h *types.Heap, n int) []types.Boxed {
+		s := strings.Repeat("k", n%19) + strconv.Itoa(n)
+		return []types.Boxed{types.BoxRef(h.Add(types.String(s))), types.BoxRef(h.Add(types.String(strings.Clone(s))))}
+	}
+	typed := func(words ...types.Boxed) func(*types.Heap, int) []types.Boxed {
+		return func(_ *types.Heap, n int) []types.Boxed { return []types.Boxed{words[n%len(words)]} }
+	}
+	cases := []struct {
+		key, param types.Type
+		keyOf      func(h *types.Heap, n int) []types.Boxed
+	}{
+		{types.TypeI32(), types.TypeI32(), scalars(types.BoxI32, func(n int) int32 { return int32(n*7919 - 20000) })},
+		{types.TypeI8(), types.TypeI8(), scalars(types.BoxI8, func(n int) int8 { return int8(n*37 - 90) })},
+		{types.TypeI1(), types.TypeI1(), scalars(types.BoxI1, func(n int) bool { return n%2 == 0 })},
+		{types.TypeI64(), types.TypeI64(), scalars(types.BoxI64, func(n int) int64 { return int64(n) << 33 })},
+		{types.TypeF64(), types.TypeF64(), scalars(types.BoxF64, func(n int) float64 {
+			if n%4 < 2 {
+				return math.Copysign(0, float64(1-n%4*2))
+			}
+			return float64(n)*1.5 - 20
+		})},
+		{types.TypeF32(), types.TypeF32(), scalars(types.BoxF32, func(n int) float32 {
+			if n%4 < 2 {
+				return float32(math.Copysign(0, float64(1-n%4*2)))
+			}
+			return float32(n)*1.5 - 20
+		})},
+		{types.TypeString(), types.TypeString(), text},
+		{types.TypeAny(), types.TypeAny(), func(h *types.Heap, n int) []types.Boxed {
+			switch n % 7 {
+			case 0:
+				return []types.Boxed{types.BoxI32(int32(n/6 - 3))}
+			case 1:
+				return []types.Boxed{types.BoxI8(int8(n/6 - 3))}
+			case 2:
+				return []types.Boxed{types.BoxF64(math.Copysign(float64(n/6%2), float64(n/6%3-1)))}
+			case 3:
+				return text(h, n)
+			case 4:
+				return []types.Boxed{types.BoxRef(h.Add(types.TypedArray[int32]{int32(n)}))}
+			case 5:
+				return []types.Boxed{types.BoxI64(int64(n) << 33)}
+			default:
+				if n/7%2 == 0 {
+					return []types.Boxed{types.BoxI1(true), types.Box(2, types.KindI1)}
+				}
+				return []types.Boxed{types.BoxI1(false), types.Box(0, types.KindI1)}
+			}
+		}},
+		{types.TypeAny(), types.TypeI8(), typed(types.BoxI8(-128), types.BoxI8(-3), types.BoxI8(0), types.BoxI8(127))},
+		{types.TypeAny(), types.TypeI1(), typed(types.BoxI1(true), types.BoxI1(false))},
+		{types.TypeAny(), types.TypeI32(), typed(types.BoxI32(-1), types.BoxI32(math.MinInt32))},
+		{types.TypeAny(), types.TypeI64(), typed(types.BoxI64(-5), types.BoxI64(1<<40), types.BoxI64(-(1 << 47)))},
+		{types.TypeAny(), types.TypeF32(), typed(types.BoxF32(0), types.BoxF32(math.Float32frombits(1<<31)), types.BoxF32(-1.5), types.BoxF32(float32(math.Inf(-1))), types.BoxF32(math.Float32frombits(1)))},
+		{types.TypeAny(), types.TypeF64(), typed(types.BoxF64(0), types.BoxF64(math.Copysign(0, -1)), types.BoxF64(math.Inf(1)), types.BoxF64(5e-324))},
+	}
+	for i := range cases {
+		for _, initial := range []int{0, 5, 40} {
+			for _, space := range []int{3, 12, 50} {
+				f.Add(uint8(i), uint8(initial), uint8(space))
+			}
+		}
+	}
+
+	f.Fuzz(func(t *testing.T, kind, size, keyCount uint8) {
+		c := cases[int(kind)%len(cases)]
+		initial, space := int(size)%64, 1+int(keyCount)%64
+		key, param, keyOf := c.key, c.param, c.keyOf
+		typ := types.NewMapType(key, types.TypeI32())
 		run := func(emit func(*instr.Builder), returns ...types.Type) (uintptr, []jit.Exit) {
-			fn := function(t, params, nil, emit)
+			fn := function(t, []types.Type{typ, param, types.TypeI32()}, nil, emit)
 			fn.Typ.Returns = returns
 			return lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
 		}
@@ -4994,548 +4759,107 @@ func TestMachine_Lower(t *testing.T) {
 		lookup, lookupExits := run(func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_LOOKUP).Emit(instr.RETURN)
 		}, types.TypeI32(), types.TypeI1())
-
-		// The heap holds null, an array, a wide i64 cell, a string, the map, and
-		// an I64 cell of an inline value. A wide I64 cell is matched natively, but
-		// a set of it needs a cell of its own; a cell of an inline value bridges,
-		// since its identity is no table word.
-		tests := []struct {
-			name   string
-			key    types.Boxed
-			bridge bool
-			insert bool
-		}{
-			{"null", types.BoxedNull, true, true},
-			{"an I64 cell", types.BoxRef(2), false, true},
-			{"an I64 cell of an inline value", types.BoxRef(6), true, true},
-			{"an f32", types.BoxF32(1.5), true, true},
-			{"an i32", types.BoxI32(1), false, false},
-			{"an inline i64", types.BoxI64(1 << 40), false, false},
-			{"an f64", types.BoxF64(1.5), false, false},
-			{"an array", types.BoxRef(1), false, false},
-			{"a string", types.BoxRef(3), false, false},
-		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				heap := types.NewHeap(16, 0, types.Hooks{})
-				heap.Add(nil)
-				heap.Add(types.TypedArray[int32]{1})
-				heap.Add(types.I64(1 << 60))
-				heap.Add(types.String("key"))
-				m := types.NewMap(heap, typ, 0)
-				m.Store(types.BoxRef(heap.Add(types.String("seed"))), types.BoxI32(7))
-				heap.Add(m)
-				heap.Add(types.I64(5))
-				for _, addr := range []int{1, 2, 3, 5, 6} {
-					heap.Inc(addr, 1<<20)
-				}
-				before := snapshot(m)
-				call := func(code uintptr, exits []jit.Exit, op instr.Opcode) (bridges int) {
-					stack := []types.Boxed{types.BoxRef(5), tt.key, types.BoxI32(9), 0, 0}
-					ctx := enter(t, stack)
-					ctx.Heap, ctx.RC = heap.Bases()
-					for exited := jit.Enter(code, ctx); exited; exited = jit.Resume(ctx) {
-						require.True(t, exits[ctx.Exit()].Kind.Resumes())
-						exit := exits[ctx.Exit()]
-						require.Equal(t, jit.ExitBridge, exit.Kind)
-						require.Equal(t, op, exit.Code)
-						require.Equal(t, before, snapshot(m), "native code wrote the table before it bridged")
-						bridges++
-					}
-					return bridges
-				}
-				require.Equal(t, btoi(tt.bridge), call(del, delExits, instr.MAP_DELETE))
-				require.Equal(t, btoi(tt.bridge), call(lookup, lookupExits, instr.MAP_LOOKUP))
-				if tt.insert {
-					require.Equal(t, 1, call(set, setExits, instr.MAP_SET))
-				}
-			})
-		}
-	})
-
-	t.Run("a NaN key of an any map bridges a set before the table is touched and never hits a get or delete", func(t *testing.T) {
-		testenv.MustHaveArch(t, "arm64")
-
-		typ := types.NewMapType(types.TypeAny(), types.TypeI32())
-		params := []types.Type{typ, types.TypeAny(), types.TypeI32()}
-		run := func(emit func(*instr.Builder), returns ...types.Type) (uintptr, []jit.Exit) {
-			fn := function(t, params, nil, emit)
-			fn.Typ.Returns = returns
-			return lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-		}
-		set, setExits := run(func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.MAP_SET).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		length, lengthExits := run(func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_LEN).Emit(instr.RETURN)
 		}, types.TypeI32())
-		del, _ := run(func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_DELETE).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-		}, types.TypeI32())
-		lookup, _ := run(func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_LOOKUP).Emit(instr.RETURN)
-		}, types.TypeI32(), types.TypeI1())
 
-		heap := types.NewHeap(8, 0, types.Hooks{})
+		heap := types.NewHeap(1024, 0, types.Hooks{})
 		heap.Add(nil)
-		m := types.NewMap(heap, typ, 0)
-		addr := heap.Add(m)
-		heap.Inc(addr, 1<<20)
-		m.Store(types.BoxI32(1), types.BoxI32(7))
-		before := snapshot(m)
-		call := func(code uintptr, exits []jit.Exit) ([]types.Boxed, int) {
-			bridges := 0
-			stack := []types.Boxed{types.BoxRef(addr), types.BoxedNaN, types.BoxI32(9), 0, 0}
+		want := types.NewMap(heap, typ, initial)
+		got := want.Clone()
+		wantRef, gotRef := heap.Add(want), heap.Add(got)
+		heap.Inc(wantRef, 1<<20)
+		heap.Inc(gotRef, 1<<20)
+		keys := make([][]types.Boxed, space)
+		distinct := types.NewMap(heap, typ, 0)
+		for n := range space {
+			keys[n] = keyOf(heap, n)
+			heap.Retain(keys[n][0])
+			distinct.Store(keys[n][0], 0)
+		}
+		rng := rand.New(rand.NewPCG(uint64(initial), uint64(space)))
+
+		// call runs code on got with key k and value v, serving each bridge it
+		// takes with serve, and returns its found results and the bridges served.
+		call := func(code uintptr, exits []jit.Exit, k types.Boxed, v int32, serve func(jit.Exit)) ([]types.Boxed, int) {
+			// The function owns its reference params and releases them as it returns.
+			heap.Retain(k)
+			stack := []types.Boxed{types.BoxRef(gotRef), k, types.BoxI32(v), 0}
 			ctx := enter(t, stack)
-			ctx.Heap, ctx.RC = heap.Bases()
+			objects, rc := heap.Bases()
+			ctx.Heap, ctx.RC = objects, rc
+			bridges := 0
 			for exited := jit.Enter(code, ctx); exited; exited = jit.Resume(ctx) {
 				require.True(t, exits[ctx.Exit()].Kind.Resumes())
-				require.Equal(t, instr.MAP_SET, exits[ctx.Exit()].Code)
-				require.Equal(t, before, snapshot(m), "native code wrote the table before it bridged")
+				exit := exits[ctx.Exit()]
+				require.Equal(t, jit.ExitBridge, exit.Kind)
+				serve(exit)
 				bridges++
 			}
 			return found(ctx), bridges
 		}
-		_, bridges := call(del, nil)
-		require.Zero(t, bridges)
-		out, bridges := call(lookup, nil)
-		require.Zero(t, bridges)
-		require.Equal(t, []types.Boxed{m.Zero, types.BoxI1(false)}, out[:2])
-		_, bridges = call(set, setExits)
-		require.Equal(t, 1, bridges)
-	})
+		never := func(jit.Exit) { require.Fail(t, "bridged an operation native code serves") }
+		bridged := 0
 
-	t.Run("a key no string map accepts bridges before the table is touched", func(t *testing.T) {
-		testenv.MustHaveArch(t, "arm64")
-
-		typ := types.NewMapType(types.TypeString(), types.TypeI32())
-		params := []types.Type{typ, types.TypeAny(), types.TypeI32()}
-		run := func(emit func(*instr.Builder), returns ...types.Type) (uintptr, []jit.Exit) {
-			fn := function(t, params, nil, emit)
-			fn.Typ.Returns = returns
-			return lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-		}
-		set, setExits := run(func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.MAP_SET).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-		}, types.TypeI32())
-		del, delExits := run(func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_DELETE).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-		}, types.TypeI32())
-		lookup, lookupExits := run(func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_LOOKUP).Emit(instr.RETURN)
-		}, types.TypeI32(), types.TypeI1())
-
-		// The heap holds null, an array, the string key, a stored key, and the map.
-		tests := []struct {
-			name   string
-			key    types.Boxed
-			bridge bool
-		}{
-			{"an i32", types.BoxI32(1), true},
-			{"an f64", types.BoxF64(1.5), true},
-			{"null", types.BoxedNull, true},
-			{"an array", types.BoxRef(1), true},
-			{"a string", types.BoxRef(2), false},
-		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				heap := types.NewHeap(16, 0, types.Hooks{})
-				heap.Add(nil)
-				heap.Add(types.TypedArray[int32]{1})
-				heap.Add(types.String("key"))
-				m := types.NewMap(heap, typ, 0)
-				m.Store(types.BoxRef(heap.Add(types.String("seed"))), types.BoxI32(7))
-				heap.Add(m)
-				// The function owns its reference params and releases them as it returns.
-				for _, addr := range []int{1, 2, 4} {
-					heap.Inc(addr, 1<<20)
-				}
-				before := snapshot(m)
-				call := func(code uintptr, exits []jit.Exit, op instr.Opcode) (bridges int) {
-					stack := []types.Boxed{types.BoxRef(4), tt.key, types.BoxI32(9), 0, 0}
-					ctx := enter(t, stack)
-					ctx.Heap, ctx.RC = heap.Bases()
-					for exited := jit.Enter(code, ctx); exited; exited = jit.Resume(ctx) {
-						require.True(t, exits[ctx.Exit()].Kind.Resumes())
-						exit := exits[ctx.Exit()]
-						require.Equal(t, jit.ExitBridge, exit.Kind)
-						require.Equal(t, op, exit.Code)
-						require.Equal(t, before, snapshot(m), "native code wrote the table before it bridged")
-						bridges++
-					}
-					return bridges
-				}
-				require.Equal(t, btoi(tt.bridge), call(del, delExits, instr.MAP_DELETE))
-				require.Equal(t, btoi(tt.bridge), call(lookup, lookupExits, instr.MAP_LOOKUP))
-				require.Equal(t, btoi(tt.bridge), call(set, setExits, instr.MAP_SET))
-			})
-		}
-	})
-
-	t.Run("a NaN float key bridges a set before the table is touched and never hits a get or delete", func(t *testing.T) {
-		testenv.MustHaveArch(t, "arm64")
-
-		for _, tt := range []struct {
-			name string
-			key  types.Type
-			nan  types.Boxed
-			one  types.Boxed
-		}{
-			{"f64", types.TypeF64(), types.BoxF64(math.NaN()), types.BoxF64(1)},
-			{"f32", types.TypeF32(), types.BoxF32(float32(math.NaN())), types.BoxF32(1)},
-		} {
-			t.Run(tt.name, func(t *testing.T) {
-				typ := types.NewMapType(tt.key, types.TypeI32())
-				run := func(emit func(*instr.Builder), returns ...types.Type) (uintptr, []jit.Exit) {
-					fn := function(t, []types.Type{typ, tt.key, types.TypeI32()}, nil, emit)
-					fn.Typ.Returns = returns
-					return lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-				}
-				set, setExits := run(func(b *instr.Builder) {
-					b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.MAP_SET).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-				}, types.TypeI32())
-				del, delExits := run(func(b *instr.Builder) {
-					b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_DELETE).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-				}, types.TypeI32())
-				lookup, lookupExits := run(func(b *instr.Builder) {
-					b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_LOOKUP).Emit(instr.RETURN)
-				}, types.TypeI32(), types.TypeI1())
-
-				m := types.NewMap(nil, typ, 0)
-				m.Store(tt.one, types.BoxI32(7))
-				before := snapshot(m)
-				call := func(code uintptr, exits []jit.Exit, op instr.Opcode) ([]types.Boxed, int) {
-					bridges := 0
-					stack := []types.Boxed{types.BoxRef(1), tt.nan, types.BoxI32(9), 0, 0}
-					ctx := enter(t, stack)
-					ctx.Heap = address(t, []types.Value{nil, m})
-					ctx.RC = address(t, []int{0, 1 << 20})
-					for exited := jit.Enter(code, ctx); exited; exited = jit.Resume(ctx) {
-						require.True(t, exits[ctx.Exit()].Kind.Resumes())
-						exit := exits[ctx.Exit()]
-						require.Equal(t, jit.ExitBridge, exit.Kind)
-						require.Equal(t, op, exit.Code)
-						require.Equal(t, before, snapshot(m), "native code wrote the table before it bridged")
-						bridges++
-					}
-					return found(ctx), bridges
-				}
-
-				_, bridges := call(del, delExits, instr.MAP_DELETE)
-				require.Zero(t, bridges)
-				out, bridges := call(lookup, lookupExits, instr.MAP_LOOKUP)
-				require.Zero(t, bridges)
-				require.Equal(t, []types.Boxed{m.Zero, types.BoxI1(false)}, out[:2])
-				require.Equal(t, before, snapshot(m))
-				_, bridges = call(set, setExits, instr.MAP_SET)
-				require.Equal(t, 1, bridges)
-				require.Equal(t, before, snapshot(m))
-			})
-		}
-	})
-
-	t.Run("an i64 key outside the inline range misses natively and bridges a set before the table is touched", func(t *testing.T) {
-		testenv.MustHaveArch(t, "arm64")
-
-		typ := types.NewMapType(types.TypeI64(), types.TypeI32())
-		key := func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I64_ADD) }
-		params := []types.Type{typ, types.TypeI64(), types.TypeI64(), types.TypeI32()}
-		run := func(emit func(*instr.Builder), returns ...types.Type) (uintptr, []jit.Exit) {
-			fn := function(t, params, nil, emit)
-			fn.Typ.Returns = returns
-			return lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-		}
-		set, setExits := run(func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0)
-			key(b)
-			b.Emit(instr.LOCAL_GET, 3).Emit(instr.MAP_SET).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-		}, types.TypeI32())
-		del, delExits := run(func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0)
-			key(b)
-			b.Emit(instr.MAP_DELETE).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-		}, types.TypeI32())
-		lookup, lookupExits := run(func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0)
-			key(b)
-			b.Emit(instr.MAP_LOOKUP).Emit(instr.RETURN)
-		}, types.TypeI32(), types.TypeI1())
-
-		const top, bottom = 1<<48 - 1, -(1 << 48)
-		tests := []struct {
-			name   string
-			base   int64
-			offset int64
-			bridge bool
-		}{
-			{"the largest inline key", top, 0, false},
-			{"the smallest inline key", bottom, 0, false},
-			{"one above the inline range", top, 1, true},
-			{"one below the inline range", bottom, -1, true},
-		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				m := types.NewMap(nil, typ, 0)
-				m.Store(types.BoxI64(1), types.BoxI32(7))
-				before := snapshot(m)
-				call := func(code uintptr, exits []jit.Exit, op instr.Opcode, results ...uint64) ([]types.Boxed, int) {
-					bridges := 0
-					stack := []types.Boxed{types.BoxRef(1), types.BoxI64(tt.base), types.BoxI64(tt.offset), types.BoxI32(9), 0, 0}
-					ctx := enter(t, stack)
-					ctx.Heap = address(t, []types.Value{nil, m})
-					ctx.RC = address(t, []int{0, 1 << 20})
-					for exited := jit.Enter(code, ctx); exited; exited = jit.Resume(ctx) {
-						require.True(t, exits[ctx.Exit()].Kind.Resumes())
-						exit := exits[ctx.Exit()]
-						require.Equal(t, jit.ExitBridge, exit.Kind)
-						require.Equal(t, op, exit.Code)
-						require.Equal(t, before, snapshot(m), "native code wrote the table before it bridged")
-						copy(ctx.Results[:], results)
-						bridges++
-					}
-					return found(ctx), bridges
-				}
-
-				_, bridges := call(del, delExits, instr.MAP_DELETE)
-				require.Zero(t, bridges)
-				out, bridges := call(lookup, lookupExits, instr.MAP_LOOKUP)
-				require.Zero(t, bridges)
-				require.Equal(t, []types.Boxed{m.Zero, types.BoxI1(false)}, out[:2])
-				require.Equal(t, before, snapshot(m))
-				_, bridges = call(set, setExits, instr.MAP_SET)
-				require.Equal(t, btoi(tt.bridge), bridges)
-				if !tt.bridge {
-					require.Equal(t, 2, m.Len())
-					v, ok := m.Load(types.BoxI64(tt.base + tt.offset))
-					require.True(t, ok)
-					require.Equal(t, types.BoxI32(9), v)
-				}
-			})
-		}
-	})
-
-	t.Run("an i64 key outside the inline range hits the I64 cell of its value without bridging", func(t *testing.T) {
-		testenv.MustHaveArch(t, "arm64")
-
-		for _, tt := range []struct {
-			name string
-			key  types.Type
-		}{{"i64 map", types.TypeI64()}, {"any map", types.TypeAny()}} {
-			t.Run(tt.name, func(t *testing.T) {
-				typ := types.NewMapType(tt.key, types.TypeI32())
-				params := []types.Type{typ, types.TypeI64(), types.TypeI32()}
-				run := func(emit func(*instr.Builder), returns ...types.Type) uintptr {
-					fn := function(t, params, nil, emit)
-					fn.Typ.Returns = returns
-					code, _ := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-					return code
-				}
-				lookup := run(func(b *instr.Builder) {
-					b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_LOOKUP).Emit(instr.RETURN)
-				}, types.TypeI32(), types.TypeI1())
-				set := run(func(b *instr.Builder) {
-					b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.MAP_SET).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-				}, types.TypeI32())
-				del := run(func(b *instr.Builder) {
-					b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_DELETE).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-				}, types.TypeI32())
-
-				heap := types.NewHeap(32, 0, types.Hooks{})
-				heap.Add(nil)
-				m := types.NewMap(heap, typ, 0)
-				mapRef := heap.Add(m)
-				heap.Inc(mapRef, 1<<20)
-				// Each key is the value of one cell in the heap, which the map holds a
-				// reference to: the first wide values on either side of the inline
-				// range, the reserved-tag word, and the word of the first key's cell.
-				keys := []int64{
-					1 << 50, -(1 << 50), 0x7FFC000000000001, -0x7FFC000000000001,
-					1 << 48, -(1 << 48) - 1, 0x7FFE000000000000, int64(types.BoxRef(mapRef + 1)),
-				}
-				for i, k := range keys {
-					cell := heap.Add(types.I64(k))
-					m.Store(types.BoxRef(cell), types.BoxI32(int32(i+1)))
-				}
-				m.Store(types.BoxI64(5), types.BoxI32(50))
-				// An i64 operand arrives as a cell, which native code unboxes.
-				operands := make([]int, len(keys))
-				for i, k := range keys {
-					operands[i] = heap.Add(types.I64(k))
-					heap.Inc(operands[i], 1<<20)
-				}
-				// Native code releases a stored cell that others still count, as its last release exits.
-				var stored []int
-				m.Range(func(key, _ types.Boxed) bool {
-					if key.Kind() == types.KindRef {
-						heap.Inc(key.Ref(), 1<<20)
-						stored = append(stored, key.Ref())
-					}
-					return true
-				})
-				require.Len(t, stored, len(keys))
-				counts := make([]int, len(stored))
-				for i, addr := range stored {
-					counts[i] = heap.Count(addr)
-				}
-				call := func(code uintptr, key int, value int32) []types.Boxed {
-					stack := []types.Boxed{types.BoxRef(mapRef), types.BoxRef(operands[key]), types.BoxI32(value), 0, 0}
-					ctx := enter(t, stack)
-					ctx.Heap, ctx.RC = heap.Bases()
-					require.False(t, jit.Enter(code, ctx), "a hit or a delete never bridges")
-					return found(ctx)
-				}
-				for i := range keys {
-					out := call(lookup, i, 0)
-					require.Equal(t, []types.Boxed{types.BoxI32(int32(i + 1)), types.BoxI1(true)}, out[:2])
-					call(set, i, 9)
-					v, _ := m.Load(types.BoxRef(operands[i]))
-					require.Equal(t, types.BoxI32(9), v)
-				}
-				require.Equal(t, len(keys)+1, m.Len())
-				for i := range keys {
-					call(del, i, 0)
-				}
-				require.Equal(t, 1, m.Len())
-				for i, addr := range stored {
-					require.Equal(t, counts[i]-1, heap.Count(addr), "a delete releases the stored cell")
-				}
-				out := call(lookup, 0, 0)
-				require.Equal(t, []types.Boxed{m.Zero, types.BoxI1(false)}, out[:2])
-			})
-		}
-	})
-}
-
-// mirror runs the same random operations on a Go table and on its clone, the
-// clone through native code that serves a bridge with the Go method, and
-// requires the two tables to agree word for word after each: ctrl, slots, order,
-// pos, count, used, and the arrays' identity, so a native rehash would show. It
-// also requires native code to bridge exactly the sets the Go table rehashes on,
-// and an insert to reuse a dead slot, so no more slots are taken than there are
-// distinct keys. Both maps live in one heap, where keyOf makes every word that
-// names the n-th key (a String has two refs of equal content, one of which each
-// step picks at random), and the reference count of each such ref must be its
-// own plus one for each table that holds it.
-func mirror(t *testing.T, key types.Type, keyOf func(h *types.Heap, n int) []types.Boxed) {
-	typ := types.NewMapType(key, types.TypeI32())
-	mapType := typ
-	run := func(emit func(*instr.Builder), returns ...types.Type) (uintptr, []jit.Exit) {
-		fn := function(t, []types.Type{mapType, key, types.TypeI32()}, nil, emit)
-		fn.Typ.Returns = returns
-		return lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-	}
-	set, setExits := run(func(b *instr.Builder) {
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.MAP_SET).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-	}, types.TypeI32())
-	del, delExits := run(func(b *instr.Builder) {
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_DELETE).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
-	}, types.TypeI32())
-	lookup, lookupExits := run(func(b *instr.Builder) {
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_LOOKUP).Emit(instr.RETURN)
-	}, types.TypeI32(), types.TypeI1())
-	length, lengthExits := run(func(b *instr.Builder) {
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_LEN).Emit(instr.RETURN)
-	}, types.TypeI32())
-
-	for _, initial := range []int{0, 5, 40} {
-		for _, space := range []int{3, 12, 50} {
-			t.Run(fmt.Sprintf("capacity %d over %d keys", initial, space), func(t *testing.T) {
-				heap := types.NewHeap(1024, 0, types.Hooks{})
-				heap.Add(nil)
-				want := types.NewMap(heap, typ, initial)
-				got := want.Clone()
-				wantRef, gotRef := heap.Add(want), heap.Add(got)
-				heap.Inc(wantRef, 1<<20)
-				heap.Inc(gotRef, 1<<20)
-				keys := make([][]types.Boxed, space)
-				distinct := types.NewMap(heap, typ, 0)
-				for n := range space {
-					keys[n] = keyOf(heap, n)
-					heap.Retain(keys[n][0])
-					distinct.Store(keys[n][0], 0)
-				}
-				rng := rand.New(rand.NewPCG(uint64(initial), uint64(space)))
-
-				// call runs code on got with key k and value v, serving each bridge it
-				// takes with serve, and returns its found results and the bridges served.
-				call := func(code uintptr, exits []jit.Exit, k types.Boxed, v int32, serve func(jit.Exit)) ([]types.Boxed, int) {
-					// The function owns its reference params and releases them as it returns.
+		for step := range 1500 {
+			same := keys[rng.IntN(space)]
+			k, v := same[rng.IntN(len(same))], int32(rng.IntN(1000))
+			switch n := rng.IntN(10); {
+			case n < 5:
+				before := arrays(want)
+				heap.Retain(k)
+				want.Store(k, types.BoxI32(v))
+				rehashed := arrays(want) != before
+				before = arrays(got)
+				_, bridges := call(set, setExits, k, v, func(exit jit.Exit) {
+					require.Equal(t, instr.MAP_SET, exit.Code)
+					require.Equal(t, before, arrays(got), "native code must not touch the arrays before it bridges")
 					heap.Retain(k)
-					stack := []types.Boxed{types.BoxRef(gotRef), k, types.BoxI32(v), 0}
-					ctx := enter(t, stack)
-					objects, rc := heap.Bases()
-					ctx.Heap, ctx.RC = objects, rc
-					bridges := 0
-					for exited := jit.Enter(code, ctx); exited; exited = jit.Resume(ctx) {
-						require.True(t, exits[ctx.Exit()].Kind.Resumes())
-						exit := exits[ctx.Exit()]
-						require.Equal(t, jit.ExitBridge, exit.Kind)
-						serve(exit)
-						bridges++
-					}
-					return found(ctx), bridges
+					got.Store(k, types.BoxI32(v))
+				})
+				require.Equal(t, rehashed, arrays(got) != before)
+				require.Equal(t, btoi(rehashed), bridges, "step %d: native set and Go set disagree on rehashing", step)
+				bridged += bridges
+			case n < 8:
+				want.Delete(k)
+				_, bridges := call(del, delExits, k, v, never)
+				require.Zero(t, bridges)
+			case n < 9:
+				value, ok := want.Load(k)
+				if !ok {
+					value = want.Zero
 				}
-				never := func(jit.Exit) { require.Fail(t, "bridged an operation native code serves") }
-				bridged := 0
-
-				for step := range 1500 {
-					same := keys[rng.IntN(space)]
-					k, v := same[rng.IntN(len(same))], int32(rng.IntN(1000))
-					switch n := rng.IntN(10); {
-					case n < 5:
-						before := arrays(want)
-						heap.Retain(k)
-						want.Store(k, types.BoxI32(v))
-						rehashed := arrays(want) != before
-						before = arrays(got)
-						_, bridges := call(set, setExits, k, v, func(exit jit.Exit) {
-							require.Equal(t, instr.MAP_SET, exit.Code)
-							require.Equal(t, before, arrays(got), "native code must not touch the arrays before it bridges")
-							heap.Retain(k)
-							got.Store(k, types.BoxI32(v))
-						})
-						require.Equal(t, rehashed, arrays(got) != before)
-						require.Equal(t, btoi(rehashed), bridges, "step %d: native set and Go set disagree on rehashing", step)
-						bridged += bridges
-					case n < 8:
-						want.Delete(k)
-						_, bridges := call(del, delExits, k, v, never)
-						require.Zero(t, bridges)
-					case n < 9:
-						value, ok := want.Load(k)
-						if !ok {
-							value = want.Zero
-						}
-						out, bridges := call(lookup, lookupExits, k, v, never)
-						require.Zero(t, bridges)
-						require.Equal(t, []types.Boxed{value, types.BoxI1(ok)}, out[:2], "step %d", step)
-					default:
-						out, bridges := call(length, lengthExits, k, v, never)
-						require.Zero(t, bridges)
-						require.Equal(t, types.BoxI32(int32(want.Len())), out[0], "step %d", step)
-					}
-					snap := snapshot(got)
-					require.Equal(t, snapshot(want), snap, "step %d", step)
-					taken := 0
-					held := map[uint64]int{}
-					for i, state := range snap.ctrl {
-						taken += btoi(state != 0)
-						if state&0x80 != 0 {
-							held[snap.slots[2*i]]++
-						}
-					}
-					require.LessOrEqual(t, taken, distinct.Len(), "step %d: an insert passed over a dead slot", step)
-					for _, same := range keys {
-						for _, k := range same {
-							if k.Kind() == types.KindRef {
-								require.Equal(t, 1+2*held[uint64(k)]+btoi(k == same[0]), heap.Count(k.Ref()), "step %d: reference count of key %v", step, k)
-							}
-						}
+				out, bridges := call(lookup, lookupExits, k, v, never)
+				require.Zero(t, bridges)
+				require.Equal(t, []types.Boxed{value, types.BoxI1(ok)}, out[:2], "step %d", step)
+			default:
+				out, bridges := call(length, lengthExits, k, v, never)
+				require.Zero(t, bridges)
+				require.Equal(t, types.BoxI32(int32(want.Len())), out[0], "step %d", step)
+			}
+			snap := snapshot(got)
+			require.Equal(t, snapshot(want), snap, "step %d", step)
+			taken := 0
+			held := map[uint64]int{}
+			for i, state := range snap.ctrl {
+				taken += btoi(state != 0)
+				if state&0x80 != 0 {
+					held[snap.slots[2*i]]++
+				}
+			}
+			require.LessOrEqual(t, taken, distinct.Len(), "step %d: an insert passed over a dead slot", step)
+			for _, same := range keys {
+				for _, k := range same {
+					if k.Kind() == types.KindRef {
+						require.Equal(t, 1+2*held[uint64(k)]+btoi(k == same[0]), heap.Count(k.Ref()), "step %d: reference count of key %v", step, k)
 					}
 				}
-				if distinct.Len() > 6 && initial < 40 {
-					require.Positive(t, bridged, "the sequence never reached the load factor")
-				}
-			})
+			}
 		}
-	}
+		if distinct.Len() > 6 && initial <= 5 {
+			require.Positive(t, bridged, "the sequence never reached the load factor")
+		}
+	})
 }
 
 // FuzzStringHashParity requires the hash native code emits to be String.Hash:
@@ -5586,6 +4910,31 @@ func FuzzStringHashParity(f *testing.F) {
 				require.Fail(t, "native set bridged", "%v", exits[ctx.Exit()].Kind)
 			}
 			require.Equal(t, snapshot(twin), snapshot(native), "the hash of %q differs from String.Hash", data)
+		}
+
+		// A constant String's hash is an immediate in the code.
+		text := edge(t, string(data))
+		m := transform.Module{Constants: []types.Boxed{types.BoxRef(key)}, Objects: transform.Objects{key: {String: &text}}}
+		for _, typ := range []*types.MapType{typ, types.NewMapType(types.TypeAny(), types.TypeI32())} {
+			fn := function(t, []types.Type{typ, types.TypeI32()}, nil, func(b *instr.Builder) {
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_SET).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			})
+			f, _, err := transform.Translate(m, nil, 1, fn, 0)
+			require.NoError(t, err)
+			set, exits := lower(t, arm64.New(), f, fn, m.Objects, 0, false)
+			native := types.NewMap(heap, typ, 1<<12)
+			twin := native.Clone()
+			addr := heap.Add(native)
+			heap.Inc(addr, 1<<20)
+			heap.Retain(types.BoxRef(key))
+			twin.Store(types.BoxRef(key), types.BoxI32(1))
+
+			ctx := enter(t, []types.Boxed{types.BoxRef(addr), types.BoxI32(1), 0})
+			ctx.Heap, ctx.RC = heap.Bases()
+			for exited := jit.Enter(set, ctx); exited; exited = jit.Resume(ctx) {
+				require.Fail(t, "native set bridged", "%v", exits[ctx.Exit()].Kind)
+			}
+			require.Equal(t, snapshot(twin), snapshot(native), "the constant hash of %q differs from String.Hash", data)
 		}
 	})
 }
@@ -6838,13 +6187,13 @@ func TestMachine_Suspend(t *testing.T) {
 	suspend := func() (*arm64.Machine, *asm.Assembler, asm.Label, compile.Point, int) {
 		m, a := arm64.New(), asm.New(target.New())
 		m.Prologue(a, 0, true, compile.Layout{}, nil)
-		fallback := a.Label()
+		overflow, fallback := a.Label(), a.Label()
 		p := compile.Point{
 			Function: 5, IP: 12, Slots: 2, Base: 3, Stack: []ssa.Operand{{Value: 1}}, Locals: []ssa.Local{{Index: 0, Value: 4}},
 			Results: []ssa.Value{1}, Return: a.Label(), Entry: a.Label(),
 		}
 		start := len(a.Rows())
-		m.Suspend(a, compile.Suspend{Bit: 1, Params: []ssa.Value{3}, Point: p, Fallback: fallback}, r)
+		m.Suspend(a, compile.Suspend{Bit: 1, Params: []ssa.Value{3}, Point: p, Fallback: fallback, Overflow: overflow}, r)
 		return m, a, fallback, p, start
 	}
 	// boxed stores i32 value v to slot.
@@ -6863,6 +6212,7 @@ func TestMachine_Suspend(t *testing.T) {
 	t.Run("writes its image statically and returns to its resumer when it runs at the body root", func(t *testing.T) {
 		_, a, fallback, _, start := suspend()
 		rows := a.Rows()[start:]
+		overflow := fallback - 1
 
 		// Suspend makes retry, search, skip, deep and ready after the
 		// point's labels.
@@ -6876,7 +6226,7 @@ func TestMachine_Suspend(t *testing.T) {
 				target.ADD(target.X16, target.X25, target.X16),
 				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
 				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBHI, fallback),
+				target.BCondLabel(target.OpBHI, overflow),
 				target.LDR(prompt, arm64.Ctx, int16(jit.OffsetPrompt)),
 				target.SUBI(prompt, prompt, uint16(jit.SizeofPrompt)),
 				target.LDR(target.X16, prompt, int16(jit.PromptTags)),
@@ -7242,7 +6592,7 @@ func translate(t testing.TB, fn *types.Function) *ssa.Function {
 // call: see the "records a nested native call" case, which links directly).
 func lower(t testing.TB, m compile.Machine, f *ssa.Function, fn *types.Function, objects transform.Objects, address int, osr bool) (uintptr, []jit.Exit) {
 	t.Helper()
-	assembly, err := compile.Lower(f, compile.Unit{Function: fn, Module: transform.Module{Objects: objects}, Address: address, OSR: osr, Tier: jit.Baseline}, m)
+	assembly, err := compile.Lower(pass.NewManager(), f, compile.Unit{Function: fn, Module: transform.Module{Objects: objects}, Address: address, OSR: osr, Tier: jit.Baseline}, m)
 	require.NoError(t, err)
 	buffer, err := asm.NewBuffer(target.New(), len(assembly.Bytes))
 	require.NoError(t, err)

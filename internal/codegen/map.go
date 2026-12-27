@@ -8,7 +8,7 @@ func mapNew() jen.Code {
 	return assertType("MapType",
 		jen.Return(closure(underflow(1),
 			jen.Id("size").Op(":=").Id("int").Call(top(1).Dot("I32").Call()),
-			jen.If(jen.Id("size").Op("<").Lit(0)).Block(jen.Panic(jen.Id("ErrIndexOutOfRange"))),
+			negative(jen.Id("size")),
 			jen.If(jen.Id("i").Dot("sp").Op("<").Id("size").Op("*").Lit(2).Op("+").Lit(1)).Block(jen.Panic(jen.Id("ErrStackUnderflow"))),
 			jen.Id("m").Op(":=").Qual(typesPkg, "NewMap").Call(jen.Op("&").Id("i").Dot("heap"), jen.Id("typ"), jen.Id("size")),
 			jen.Id("base").Op(":=").Id("i").Dot("sp").Op("-").Lit(1).Op("-").Id("size").Op("*").Lit(2),

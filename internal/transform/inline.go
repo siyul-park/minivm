@@ -2,7 +2,6 @@ package transform
 
 import (
 	"github.com/siyul-park/minivm/instr"
-	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
 	"github.com/siyul-park/minivm/types"
@@ -33,7 +32,7 @@ func NewInlinePass(module Module) *InlinePass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *InlinePass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
+func (p *InlinePass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	consts := constants(function)
 	bodies := map[int]*ssa.Function{}
 	callee := func(operation ssa.Operation) *ssa.Function {
@@ -79,11 +78,11 @@ func (p *InlinePass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) 
 		}
 	}
 	if !found {
-		return true, nil
+		return pass.All, nil
 	}
 
 	r := newRebuilder(function)
-	for _, block := range graph.Order(function) {
+	for _, block := range m.Get(ssa.Order, function) {
 		id := r.open(block)
 		b := function.Block(block)
 		for _, operation := range b.Operations {
@@ -95,8 +94,7 @@ func (p *InlinePass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) 
 		}
 		r.builder.Term(id, r.terminator(b.Terminator))
 	}
-	*function = *r.builder.Build()
-	return false, nil
+	return replace(function, r.builder.Build()), nil
 }
 
 // body translates target, the function at ref, with its locals promoted to
@@ -109,7 +107,7 @@ func (p *InlinePass) body(ref int, target *types.Function) *ssa.Function {
 	if err != nil {
 		return nil
 	}
-	if _, err := NewPromotePass().Run(nil, body); err != nil {
+	if _, err := NewPromotePass().Run(pass.NewManager(), body); err != nil {
 		return nil
 	}
 	if !leaf(target, body) || p.trapless && traps(body) {
@@ -130,7 +128,7 @@ func traps(body *ssa.Function) bool {
 			if len(operation.Args) != 2 {
 				return true
 			}
-			if word, ok := consts[operation.Args[1]]; !ok || uint32(word) == 0 {
+			if word, ok := consts[operation.Args[1]]; !ok || body.Type(operation.Args[1]).Zero(word) {
 				return true
 			}
 		}

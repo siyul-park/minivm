@@ -1,7 +1,6 @@
 package transform
 
 import (
-	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
 )
@@ -22,10 +21,10 @@ func NewStripPass() *StripPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *StripPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
+func (p *StripPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	changed := false
 	r := newRebuilder(function)
-	for _, block := range graph.Order(function) {
+	for _, block := range m.Get(ssa.Order, function) {
 		id := r.open(block)
 		b := function.Block(block)
 		for _, operation := range b.Operations {
@@ -45,8 +44,7 @@ func (p *StripPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
 	}
 
 	if !changed {
-		return true, nil
+		return pass.All, nil
 	}
-	*function = *r.builder.Build()
-	return false, nil
+	return replace(function, r.builder.Build()), nil
 }

@@ -1,0 +1,34 @@
+# Lighthouse runs golangci-lint with this configuration through the rule
+# local/golangci-lint (.lighthouse/rules/golangci-lint.yaml).
+version: "2"
+linters:
+  default: none
+  enable:
+    - depguard
+    - forbidigo
+    - testifylint
+  settings:
+    depguard:
+      rules:
+        assertions:
+          deny:
+            - pkg: github.com/stretchr/testify/assert
+              desc: assert with github.com/stretchr/testify/require (docs/testing.md)
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^time\.Sleep$
+          msg: a test waits for a readiness condition, not for time (docs/testing.md)
+        - pattern: ^testing\.(common|T|B|F|TB)\.Logf?$
+          msg: a test states its expectation with require alone (docs/testing.md)
+    testifylint:
+      enable-all: true
+      # Float results are bit-exact contracts of the VM: an epsilon compare
+      # would pass a wrong rounding.
+      disable:
+        - float-compare
+  exclusions:
+    rules:
+      - path-except: _test\.go$
+        linters:
+          - forbidigo

@@ -88,7 +88,7 @@ Query them with `op.Reads(effect)` and `op.Writes(effect)`. Rules:
 - allocating a container writes `Heap`; overwriting the contents of one both reads and writes it, which is where a replaced reference is released;
 - `call`, `return_call`, `resume`, and `resume_throw` write `Frame`: each enters a function, a continuation's for the last two, and takes every operand it pops;
 - `op.IsPure()` is derived, not declared: an opcode that reads nothing, writes nothing, and pushes at least one value computes from its operands alone, so a consumer `MAY` number, fold, or reorder it.
-- `op.Traps()` is declared: integer `div` and `rem` trap on a zero divisor, `ref.cast` on a value its type does not admit, and `resume` and `resume_throw` on a consumed, running, or mistyped continuation. A trapping opcode can still be pure, so a consumer `MAY` number equal occurrences, but it `MUST NOT` remove one whose result is unused or hoist one the program might not run.
+- `op.Traps()` is declared: integer `div` and `rem`, and float `div`, `rem`, and `mod`, trap on a zero divisor of either sign (a NaN divisor is no zero), `ref.cast` on a value its type does not admit, and `resume` and `resume_throw` on a consumed, running, or mistyped continuation. A trapping opcode can still be pure, so a consumer `MAY` number equal occurrences, but it `MUST NOT` remove one whose result is unused or hoist one the program might not run.
 
 New opcodes `MUST` declare effects beside stack effects in `instr/type.go`; consumers `MUST` query `instr` rather than re-derive effects.
 
@@ -127,8 +127,8 @@ One opcode per row, in opcode-value order.
 | References | `REF_TEST` | `ref.test` | ◐ | 🔲 | pushes an `i1` that is true exactly when `REF_CAST` of the same type would not trap: a struct that extends the type tests true, and a scalar word tests true for its own scalar type and for `any` only; lowered on ARM64 for scalar types, inline or a heap cell, and for struct, array, map, function, string and error types by itab and declared type (`jit-internals.md`, Cast inline); any other object is served |
 | References | `REF_CAST` | `ref.cast` | ◐ | 🔲 | lowered on ARM64 for scalar types, inline or a heap cell, a miss deoptimizes to the trap; a cast to a scalar type yields the value, so a cell is unboxed and released and its identity is not carried past the cast, except that a wide i64 stays a cell; a cast to any other type leaves the operand as it was; a cast of an operand that already has a scalar kind is served; a cast to a reference type is inline as `REF_TEST` is |
 | References | `REF_IS_NULL` | `ref.is_null` | ✅ | 🔲 | |
-| References | `REF_EQ` | `ref.eq` | ✅ | 🔲 | lowered on ARM64 |
-| References | `REF_NE` | `ref.ne` | ✅ | 🔲 | lowered on ARM64 |
+| References | `REF_EQ` | `ref.eq` | ✅ | 🔲 | two `i64` cells compare by value, any other words by identity; lowered on ARM64 |
+| References | `REF_NE` | `ref.ne` | ✅ | 🔲 | two `i64` cells compare by value, any other words by identity; lowered on ARM64 |
 | Integers | `I32_CONST` | `i32.const` | ✅ | 🔲 | lowered on ARM64 |
 | Integers | `I32_ADD` | `i32.add` | ✅ | 🔲 | lowered on ARM64 |
 | Integers | `I32_SUB` | `i32.sub` | ✅ | 🔲 | lowered on ARM64 |
@@ -328,7 +328,7 @@ Branch offsets are relative to instruction end. Function bodies `MUST` terminate
 
 ### Continuations
 
-A continuation is a one-shot suspended computation of type `cont[func(P*) -> R*]`. A control tag (`Program.Tags`, the `.tags` section; identity is the pointer) has a function type `func(tp*) -> tr*`: `tp*` are the values a `SUSPEND` of the tag carries out, `tr*` the values it receives when resumed.
+A continuation is a one-shot suspended computation of type `cont[func(P*) -> R*]`. A control tag (`Program.Tags`, the `.tags` section; identity is the pointer) has a function type `func(tp*) -> tr*`: `tp*` are the values a `SUSPEND` of the tag carries out, `tr*` the values it receives when resumed. A `tp` of `any` takes a value of every kind.
 
 | Instruction | Stack | Effect |
 |---|---|---|
@@ -369,11 +369,13 @@ A walker suspends as any continuation does: under a `RESUME` without its tag, ea
 
 ### Arrays
 
+A negative size or count of an array or map operation `MUST` trap with `ErrIndexOutOfRange`.
+
 `ARRAY_APPEND` moves values into the array. `ARRAY_DELETE` moves the removed element to the stack. `ARRAY_GET`/`ARRAY_SLICE` `MUST` retain copied refs. `ARRAY_SLICE` consumes the source ref; callers `MUST` use `DUP` to preserve it.
 
 ### Strings
 
-All string comparisons are by content and require string operands. Mismatches `MUST` trap `ErrTypeMismatch`; `REF_EQ`/`REF_NE` test identity. Ordering compares bytes as unsigned values, lexicographically.
+All string comparisons are by content and require string operands. Mismatches `MUST` trap `ErrTypeMismatch`; `REF_EQ`/`REF_NE` test identity, except that two heap `i64` cells are equal when their integers are: a wide `i64` is a cell only by representation. Ordering compares bytes as unsigned values, lexicographically.
 
 `string.len` is the UTF-8 byte length, not the code point count.
 

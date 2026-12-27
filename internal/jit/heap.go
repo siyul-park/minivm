@@ -9,14 +9,11 @@ import (
 
 // Offsets and sizes native code reads to interpret a heap object's own Go
 // layout directly: the interpreter heap Context.Heap addresses is
-// []types.Value, one SizeofValue interface word pair per address. Native
+// []types.Value, one interface word pair per address. Native
 // code reads only these interface words and the object headers they point
 // to, and writes only non-pointer element/field words — never a Go pointer,
 // so the collector's own view of the heap never changes underneath it.
 const (
-	// SizeofValue is the size of one interpreter heap slot: the interface
-	// pair (itab, data) types.Value stores.
-	SizeofValue = unsafe.Sizeof(struct{ itab, data uintptr }{})
 	// OffsetData is a heap slot's data word: the concrete value's own
 	// pointer for a pointer-shaped Value (*types.Array, *types.Struct), or a
 	// pointer to a heap-boxed slice header for a TypedArray[T].

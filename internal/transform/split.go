@@ -3,7 +3,6 @@ package transform
 import (
 	"slices"
 
-	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
 )
@@ -43,9 +42,9 @@ func NewSplitPass() *SplitPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *SplitPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
-	nest, read := newNest(function), readers(function)
-	blocks := graph.Order(function)
+func (p *SplitPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
+	nest, read := newNest(m, function), readers(function)
+	blocks := m.Get(ssa.Order, function)
 	heads, hits, taken := map[int]conjunction{}, map[int]conjunction{}, map[int]bool{}
 	for _, b := range blocks {
 		c, ok := splits(nest, read, b)
@@ -55,7 +54,7 @@ func (p *SplitPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
 		heads[b], hits[c.hit.Block], taken[b], taken[c.hit.Block] = c, c, true, true
 	}
 	if len(heads) == 0 {
-		return true, nil
+		return pass.All, nil
 	}
 
 	r := newRebuilder(function)
@@ -73,8 +72,7 @@ func (p *SplitPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
 			r.builder.Term(id, r.terminator(block.Terminator))
 		}
 	}
-	*function = *r.builder.Build()
-	return false, nil
+	return replace(function, r.builder.Build()), nil
 }
 
 // rewrite writes the head block as r's block id: its operations but the tests
@@ -182,11 +180,11 @@ func splits(nest *nest, read map[ssa.Value]int, b int) (conjunction, bool) {
 // owned returns the operation of block b that defines v, with its index, when
 // nothing but one read uses v.
 func owned(nest *nest, read map[ssa.Value]int, b int, v ssa.Value) (int, ssa.Operation, bool) {
-	at, ok := nest.sites[v]
-	if !ok || at.block != b || read[v] != 1 {
+	at := nest.definitions[v]
+	if at.Block != b || at.Index < 0 || read[v] != 1 {
 		return 0, ssa.Operation{}, false
 	}
-	return at.index, nest.function.Block(b).Operations[at.index], true
+	return at.Index, nest.function.Block(b).Operations[at.Index], true
 }
 
 // cast returns the index in ops of the cast of the value test checks to the

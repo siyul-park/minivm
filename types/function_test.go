@@ -76,7 +76,8 @@ func TestFunctionBuilder_Append(t *testing.T) {
 
 func TestFunctionBuilder_Label(t *testing.T) {
 	b := types.NewFunctionBuilder(nil)
-	require.NotEqual(t, b.Label(), b.Label())
+	first := b.Label()
+	require.NotEqual(t, first, b.Label())
 }
 
 func TestFunctionBuilder_Bind(t *testing.T) {

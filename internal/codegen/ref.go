@@ -31,8 +31,7 @@ func produce(state *state, current step) (value, error) {
 		result.push = append(result.push, result.check...)
 		result.push = append(result.push,
 			jen.Id("i").Dot("heap").Dot("Inc").Call(jen.Lit(0), jen.Lit(1)),
-			jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Add(result.boxed),
-			jen.Id("i").Dot("sp").Op("++"),
+			push(result.boxed),
 			next(),
 		)
 	case instr.DUP:
@@ -48,8 +47,7 @@ func produce(state *state, current step) (value, error) {
 		result.push = append(result.push, result.body...)
 		result.push = append(result.push,
 			jen.Id("i").Dot("heap").Dot("Retain").Call(jen.Id("value")),
-			jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Id("value"),
-			jen.Id("i").Dot("sp").Op("++"),
+			push(jen.Id("value")),
 			next(),
 		)
 	}
@@ -216,14 +214,18 @@ func replace(box jen.Code) []jen.Code {
 	}
 }
 
-// refCompare lowers the identity comparison rel of two references, which it
+// refCompare lowers ref.eq, or ref.ne when negate, of two references, which it
 // releases.
-func refCompare(rel string) jen.Code {
+func refCompare(negate bool) jen.Code {
+	same := jen.Id("i").Dot("same").Call(jen.Id("v2"), jen.Id("v1"))
+	if negate {
+		same = jen.Op("!").Add(same)
+	}
 	return handler(underflow(2),
 		jen.Id("v1").Op(":=").Add(top(1)),
 		jen.Id("v2").Op(":=").Add(top(2)),
 		jen.Id("i").Dot("sp").Op("--"),
-		top(1).Op("=").Qual(typesPkg, "BoxI1").Call(jen.Id("v2").Op(rel).Id("v1")),
+		top(1).Op("=").Qual(typesPkg, "BoxI1").Call(same),
 		jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("v1")),
 		jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("v2")),
 		next())

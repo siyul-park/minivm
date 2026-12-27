@@ -58,12 +58,11 @@ func (f *future) Refs(dst []types.Ref) []types.Ref {
 // await serves Await for t: it takes the future's reference, resumes t at once
 // with a done future's outcome, and parks t on a pending one unless t is
 // cancelled.
-func await(s *sched, t *task, args []types.Boxed) (wake, bool) {
-	f := futureOf(s.vm.Heap(), args[0])
+func (s *sched) await(t *task, args []types.Boxed) (wake, bool) {
+	f := deref[*future](s.vm.Heap(), args[0])
 	switch {
 	case f == nil:
-		s.vm.Heap().Release(args[0])
-		return s.raise(t, interp.ErrTypeMismatch)
+		return s.refuse(t, args, interp.ErrTypeMismatch)
 	case f.done:
 		s.vm.Heap().Release(args[0])
 		return f.result(s, t)
@@ -71,8 +70,7 @@ func await(s *sched, t *task, args []types.Boxed) (wake, bool) {
 		if f.stop != nil {
 			f.stop()
 		}
-		s.vm.Heap().Release(args[0])
-		return s.raise(t, failure(Cancelled))
+		return s.refuse(t, args, failure(Cancelled))
 	}
 	f.waiters = append(f.waiters, t)
 	t.wait = wait{fut: f, ref: args[0]}
@@ -90,13 +88,14 @@ func newFuture(i *interp.Interpreter) (*future, error) {
 	return f, nil
 }
 
-// futureOf returns the future that value refers to, or nil.
-func futureOf(h *types.Heap, value types.Boxed) *future {
+// deref returns the T that value refers to, or the zero T.
+func deref[T types.Value](h *types.Heap, value types.Boxed) T {
+	var none T
 	if value.Kind() != types.KindRef || !h.Alive(value.Ref()) {
-		return nil
+		return none
 	}
-	f, _ := h.At(value.Ref()).(*future)
-	return f
+	v, _ := h.At(value.Ref()).(T)
+	return v
 }
 
 // settle makes every task parked on the done future f ready with its outcome.

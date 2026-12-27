@@ -2,6 +2,7 @@ package interp_test
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -239,6 +240,75 @@ func TestPool_Get(t *testing.T) {
 		require.Less(t, deopts(), float64(2*round))
 	})
 
+	t.Run("refutes code another member compiled at its first deopt", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		i32 := types.TypeI32()
+		unary := &types.FunctionType{Params: []types.Type{i32}, Returns: []types.Type{i32}}
+		inc := types.NewFunctionBuilder(unary).Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+		apply := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{i32, unary}, Returns: []types.Type{i32}}).Append(
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
+		// The module calls apply over the callee global 0 selects: a function,
+		// or a host function of its signature, which never compiles.
+		sub := interp.NewHostFunction(unary, func(_ *interp.Interpreter, args, results []types.Boxed) (int, *types.Tag, error) {
+			results[0] = types.BoxI32(args[0].I32() - 1)
+			return 1, nil, nil
+		})
+		b := instr.NewBuilder()
+		second, call2 := b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 1).Emit(instr.GLOBAL_GET, 0).BrIf(second)
+		b.Emit(instr.CONST_GET, 0).Br(call2)
+		b.Bind(second).Emit(instr.CONST_GET, 1)
+		b.Bind(call2).Emit(instr.CONST_GET, 2).Emit(instr.CALL)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		profiler := prof.New()
+		p, err := interp.NewPool(program.New(code, program.WithConstants(inc, sub, apply), program.WithGlobals(i32)), 2, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		require.NoError(t, err)
+		defer p.Close()
+		first, err := p.Get(context.Background())
+		require.NoError(t, err)
+		defer p.Put(first)
+		other, err := p.Get(context.Background())
+		require.NoError(t, err)
+		defer p.Put(other)
+
+		var errs []error
+		var got types.Value
+		call := func(vm *interp.Interpreter, selector int32) {
+			errs = append(errs, vm.SetGlobal(0, types.BoxI32(selector)), vm.Run(context.Background()))
+			got, err = vm.Pop()
+			errs = append(errs, err)
+			vm.Reset()
+			vm.Flush()
+		}
+		deopts := func() float64 {
+			v, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "deopt"})
+			return v
+		}
+		// first compiles apply speculating on the function.
+		poll(t, func() bool {
+			call(first, 0)
+			v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "ok"})
+			return v > 0
+		})
+
+		// other, which saw none of first's feedback, finds the speculation
+		// refuted: feedback moved since the compile, so the code goes at once
+		// rather than after a count of refutations.
+		before := deopts()
+		poll(t, func() bool {
+			call(other, 1)
+			return deopts() > before
+		})
+		for range 16 {
+			call(other, 1)
+		}
+
+		require.LessOrEqual(t, deopts()-before, float64(2))
+		require.NoError(t, errors.Join(errs...))
+		require.Equal(t, types.I32(0), got)
+	})
+
 	t.Run("pooled interpreters entering and invalidating shared code concurrently match threaded", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		const calls = 200
@@ -348,7 +418,7 @@ func TestPool_Get(t *testing.T) {
 
 	t.Run("pooled interpreters alternating Runs publish code after about threshold total entries", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		// Loop-free module code: its only OSR site is ip 0, entry-site
+		// Loop-free module code: its only OSR header is ip 0, entry header
 		// threshold max(n, 2), cadence 1 (Entries table).
 		b := instr.NewBuilder()
 		big, done := b.Label(), b.Label()
@@ -363,7 +433,7 @@ func TestPool_Get(t *testing.T) {
 
 		const threshold = 64
 		profiler := prof.New()
-		p, err := interp.NewPool(prog, 2, interp.WithThreshold(threshold), interp.WithProfiler(profiler))
+		p, err := interp.NewPool(prog, 2, interp.WithThreshold(threshold), interp.WithQueue(0), interp.WithProfiler(profiler))
 		require.NoError(t, err)
 		defer p.Close()
 
@@ -392,11 +462,6 @@ func TestPool_Get(t *testing.T) {
 			}
 			runErr = run(vm)
 			runs++
-			if runs > threshold {
-				// Past the total that submits, further Runs only wait for
-				// the background compile: give it time instead of Runs.
-				time.Sleep(5 * time.Millisecond)
-			}
 			if runErr != nil {
 				return true
 			}
@@ -410,13 +475,107 @@ func TestPool_Get(t *testing.T) {
 		// total without pool-wide aggregation. Pool-wide aggregation submits
 		// at about threshold total; the rest is strict alternation (only the
 		// interpreter whose turn crosses the total submits, then drains and
-		// enters on its later turns) and the compile's own latency, which
-		// each Run past threshold waits out. Half a threshold of slack still
+		// enters on its later turns); the compile adds no Run, running where
+		// it is requested (WithQueue(0)). Half a threshold of slack still
 		// separates the two well short of 2x.
 		require.LessOrEqual(t, runs, threshold+threshold/2)
 
 		p.Put(a)
 		p.Put(b2)
+	})
+
+	t.Run("a pooled interpreter does not compile again what failed for another", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// The loop header holds a wide i64 operand, which no OSR compile takes.
+		b := instr.NewBuilder()
+		header := b.Label()
+		b.Emit(instr.I64_CONST, 1<<60)
+		b.Emit(instr.I32_CONST, 1000).Emit(instr.LOCAL_SET, 0)
+		b.Bind(header)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.LOCAL_TEE, 0).BrIf(header)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		profiler := prof.New()
+		p, err := interp.NewPool(program.New(code, program.WithLocals(types.TypeI32())), 2,
+			interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+		require.NoError(t, err)
+		defer p.Close()
+		unsupported := func(vm *interp.Interpreter) float64 {
+			for range 2 {
+				require.NoError(t, vm.Run(context.Background()))
+				vm.Reset()
+				vm.Flush()
+			}
+			v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "unsupported"})
+			return v
+		}
+		first, err := p.Get(context.Background())
+		require.NoError(t, err)
+		second, err := p.Get(context.Background())
+		require.NoError(t, err)
+
+		failed := unsupported(first)
+
+		require.Positive(t, failed)
+		require.Equal(t, failed, unsupported(second))
+		p.Put(first)
+		p.Put(second)
+	})
+	t.Run("a pooled interpreter does not compile again what another invalidated for good", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		// ARRAY_NEW is never served natively, so f's Baseline code exits on
+		// every iteration until its ledger refuses it, with no profile moved.
+		b := instr.NewBuilder()
+		header, done := b.Label(), b.Label()
+		b.Bind(header)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(header)
+		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		body, err := b.Assemble()
+		require.NoError(t, err)
+		f := &types.Function{
+			Typ:    &types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+			Locals: []types.Type{types.TypeI32()},
+			Code:   instr.Marshal(body),
+		}
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+			program.WithTypes(types.TypeI32Array()), program.WithConstants(f))
+		profiler := prof.New()
+		p, err := interp.NewPool(prog, 2, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+		require.NoError(t, err)
+		defer p.Close()
+		first, err := p.Get(context.Background())
+		require.NoError(t, err)
+		defer p.Put(first)
+		second, err := p.Get(context.Background())
+		require.NoError(t, err)
+		defer p.Put(second)
+		// settle runs vm until 200 runs in a row take no bridge and compile
+		// nothing.
+		settle := func(vm *interp.Interpreter) {
+			var bridges, compiled float64
+			streak(t, 200, func() bool {
+				_, err := cycle(vm)
+				require.NoError(t, err)
+				vm.Flush()
+				settled := exitsOf(profiler)["bridge"] == bridges && compiles(profiler) == compiled
+				bridges, compiled = exitsOf(profiler)["bridge"], compiles(profiler)
+				return settled
+			})
+		}
+		baseline := func() float64 {
+			v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "baseline"}, prof.Label{Key: "outcome", Value: "ok"})
+			return v
+		}
+		settle(first)
+		compiled := baseline()
+		require.Positive(t, compiled)
+		require.Positive(t, exitsOf(profiler)["bridge"])
+
+		settle(second)
+
+		require.Equal(t, compiled, baseline())
 	})
 }
 

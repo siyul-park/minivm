@@ -13,6 +13,7 @@ package interp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -47,6 +48,8 @@ type Interpreter struct {
 	// threshold is the JIT's WithThreshold setting, or -1 where the JIT
 	// cannot run; attach builds native from it.
 	threshold int
+	// queue is the JIT's WithQueue setting.
+	queue int
 	// heat is the work an automatic JIT lets pass, dormant, before it wakes:
 	// threaded code spends one at each frame entry and taken back edge, a Run
 	// start dormancy/32 (spend). Zero once the JIT is live, fixed, or off.
@@ -60,9 +63,12 @@ type Interpreter struct {
 	due    bool
 	closed bool
 
-	types       []types.Type
-	tags        []*types.Tag
-	constants   []types.Boxed
+	types     []types.Type
+	tags      []*types.Tag
+	constants []types.Boxed
+	// pinned bounds the addresses of the constant functions, which i.constants
+	// holds for as long as the heap does.
+	pinned      int
 	globals     []types.Boxed
 	globalTypes []types.Type
 	instrs      [][]byte
@@ -92,12 +98,13 @@ type Interpreter struct {
 	snap   *program.Program
 	owners map[types.Value]int
 
-	// enc and dec are the scratch a host value converts through. A conversion
-	// takes a pointer, so building one per field access would allocate on every
-	// read; the interpreter executing the access owns it instead, which also
-	// keeps a host value shared by pooled interpreters off a single encoder.
-	enc Encoder
-	dec Decoder
+	// enc and dec are the scratch a host value converts through, lent to one
+	// conversion at a time. A conversion takes a pointer, so building one per
+	// field access would allocate on every read; the interpreter executing the
+	// access owns it instead, which also keeps a host value shared by pooled
+	// interpreters off a single encoder.
+	enc *Encoder
+	dec *Decoder
 
 	// tail is the append-only byte buffer the most recent string.concat
 	// published from. A join whose left operand ends exactly where tail ends
@@ -177,6 +184,7 @@ type option struct {
 	tick      int
 	fuel      uint64
 	threshold int
+	queue     int
 	scheduler Scheduler
 }
 
@@ -198,13 +206,6 @@ const park = math.MaxInt
 // owns that code, so handler search, hooks, the profiler, call feedback, and
 // traces pass over the frame.
 const synthetic = -1
-
-// negZeroF32 and negZeroF64 are the bit patterns of -0.0. A map key folds them
-// onto +0.0 so both spellings of zero index one entry.
-const (
-	negZeroF32 = uint32(1) << 31
-	negZeroF64 = uint64(1) << 63
-)
 
 // minHints is the fewest owner hints own keeps before it trims.
 const minHints = 64
@@ -299,6 +300,14 @@ func WithThreshold(n int) Option {
 	return func(o *option) { o.threshold = n }
 }
 
+// WithQueue sets how many compiles may wait for the JIT's worker. A compile
+// that finds no place runs where it was requested, before the program goes on;
+// with 0 every compile does, so the same program takes the same native code on
+// every run. A negative n, the default, sets no limit.
+func WithQueue(n int) Option {
+	return func(o *option) { o.queue = n }
+}
+
 // MustNew is New for known-good programs, such as tests and fixtures. It
 // panics if prog is rejected.
 func MustNew(prog *program.Program, opts ...Option) *Interpreter {
@@ -388,7 +397,7 @@ func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params, result
 		case want.Equals(types.TypeAny()):
 		case want.Kind() == types.KindRef && got.Kind() == types.KindRef:
 			// A null fits any ref type; a live ref must hold a value of it.
-			ok = got.Ref() == 0 || i.heap.Alive(got.Ref()) && verify(i.heap.At(got.Ref()), want) == nil
+			ok = got.Ref() == 0 || i.heap.Alive(got.Ref()) && assignable(i.heap.At(got.Ref()), want) == nil
 		case got.Kind() == want.Kind():
 		case want.Kind() == types.KindI64 && got.Kind() == types.KindRef && i.heap.Alive(got.Ref()):
 			// A wide i64 lives on the heap.
@@ -536,6 +545,9 @@ func (i *Interpreter) SetGlobal(idx int, val types.Boxed) error {
 }
 
 // Local borrows the local at idx; the slot keeps its reference.
+// After a Run, or anywhere native or optimized module code ran, a module
+// local's value is unspecified; a program returns values on the stack or in
+// globals.
 func (i *Interpreter) Local(idx int) (types.Boxed, error) {
 	f := i.fr
 	addr := f.bp + idx
@@ -912,6 +924,7 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 		stack: 1024,
 		heap:  128,
 		tick:  128,
+		queue: -1,
 	}
 	for _, o := range opts {
 		o(&opt)
@@ -1012,7 +1025,7 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 
 	i.threshold = -1
 	if jitEnabled(opt) {
-		i.threshold = opt.threshold
+		i.threshold, i.queue = opt.threshold, opt.queue
 		if opt.threshold == 0 {
 			i.heat = dormancy
 		}
@@ -1355,7 +1368,7 @@ func (i *Interpreter) burn() bool {
 // sample records the instruction at addr's ip with the profiler, if any.
 func (i *Interpreter) sample(addr, ip int) {
 	if i.profiler != nil {
-		i.samples.Add(addr, ip, i.instrs[addr][ip])
+		i.samples.Add(addr, ip, instr.Opcode(i.instrs[addr][ip]))
 	}
 }
 
@@ -1430,17 +1443,25 @@ func (i *Interpreter) leave(f *frame, sp int) {
 	}
 }
 
-// encoder and decoder hand out the interpreter's own scratch, reset for one
-// conversion. A conversion that can nest another owns one instead, which is why
-// Marshal and Unmarshal build their own.
+// encoder and decoder lend the interpreter's scratch, reset for one
+// conversion; the caller gives it back by assigning it to enc or dec when the
+// conversion is done. A nested conversion finds none and gets its own.
 func (i *Interpreter) encoder(r *Registry) *Encoder {
-	e := &i.enc
+	e := i.enc
+	if e == nil {
+		e = &Encoder{}
+	}
+	i.enc = nil
 	e.reset(i, r)
 	return e
 }
 
 func (i *Interpreter) decoder(r *Registry) *Decoder {
-	d := &i.dec
+	d := i.dec
+	if d == nil {
+		d = &Decoder{}
+	}
+	i.dec = nil
 	*d = Decoder{interp: i, registry: r}
 	return d
 }
@@ -1464,6 +1485,7 @@ func (i *Interpreter) load(constants []types.Value) {
 	queue := append([]types.Value(nil), constants...)
 	// A background compile reads the previous slice, so reloading builds a new one.
 	i.constants = make([]types.Boxed, len(constants))
+	i.pinned = 0
 	slots := make([]func(types.Boxed), len(queue))
 	for index := range queue {
 		slots[index] = func(value types.Boxed) {
@@ -1567,6 +1589,10 @@ func (i *Interpreter) load(constants []types.Value) {
 			i.fit(addr + 1)
 			i.instrs[addr] = fn.Code
 			i.handlers[addr] = fn.Handlers
+			// The pool's own entries load before what they nest.
+			if head < len(constants) {
+				i.pinned = addr + 1
+			}
 		}
 	}
 
@@ -1776,7 +1802,7 @@ func (i *Interpreter) newMapDefault(typ *types.MapType, capacity types.Boxed) *t
 func (i *Interpreter) newArrayDefault(typ *types.ArrayType, size types.Boxed) types.Value {
 	n := size.I32()
 	if n < 0 {
-		panic(ErrSegmentationFault)
+		panic(ErrIndexOutOfRange)
 	}
 	switch typ.ElemKind {
 	case types.KindI1:
@@ -2432,20 +2458,28 @@ func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
 	}
 	end := i.sp - n
 	c.frames = append(c.frames[:0], i.frames[p.fp:i.fp]...)
+	// An image is the same whichever tier wrote it, so either resumes it: the
+	// root frame of each continuation in it (anchor below) owns its
+	// function's reference, though a threaded tail call left it none, and
+	// every other frame borrows a plain function the constant pool holds, as
+	// a native call of one releases nothing.
 	for idx := range c.frames {
-		c.frames[idx].bp -= p.sp
-	}
-	// The image's root frame owns its function's reference, as native
-	// suspensions write it, though a threaded tail call left the frame none.
-	if len(c.frames) > 0 && c.frames[0].ref > 0 && !c.frames[0].release {
-		i.heap.Inc(c.frames[0].ref, 1)
-		c.frames[0].release = true
+		f := &c.frames[idx]
+		f.bp -= p.sp
+		if idx > 0 && f.release && f.ref == f.addr && f.ref < i.pinned {
+			i.heap.Dec(f.ref)
+			f.release = false
+		}
 	}
 	c.stack = append(c.stack[:0], i.stack[p.sp:end]...)
 	c.prompts = append(c.prompts[:0], i.prompts[k+1:]...)
 	for idx := range c.prompts {
 		c.prompts[idx].fp -= p.fp
 		c.prompts[idx].sp -= p.sp
+	}
+	i.anchor(c.frames, 0)
+	for _, q := range c.prompts {
+		i.anchor(c.frames, q.fp)
 	}
 	for idx := p.fp; idx < i.fp; idx++ {
 		i.frames[idx] = frame{}
@@ -2565,7 +2599,7 @@ func (i *Interpreter) arraySet(addr, at int, val types.Boxed) {
 		if at < 0 || at >= len(array) {
 			panic(ErrIndexOutOfRange)
 		}
-		array[at] = i.unboxI64(val)
+		array[at] = i.unboxI64(&val)
 	case types.TypedArray[float32]:
 		if at < 0 || at >= len(array) {
 			panic(ErrIndexOutOfRange)
@@ -2665,8 +2699,21 @@ func (i *Interpreter) handle(r any) bool {
 	if !ok {
 		return false
 	}
-	i.land(fp, h, i.wrap(err))
+	exc, ok := i.wrap(err)
+	if !ok {
+		return false
+	}
+	i.land(fp, h, exc)
 	return true
+}
+
+// anchor makes the frame at of an image own its function's reference. A
+// continuation whose tail call suspended left the image no frame there.
+func (i *Interpreter) anchor(frames []frame, at int) {
+	if at < len(frames) && frames[at].ref > 0 && !frames[at].release {
+		i.heap.Inc(frames[at].ref, 1)
+		frames[at].release = true
+	}
 }
 
 // handler walks frames from innermost outward, down to floor, for the first
@@ -2694,8 +2741,21 @@ func (i *Interpreter) handler() (int, instr.Handler, bool) {
 
 // wrap allocates a heap Error wrapping a Go failure so a recovered trap or
 // host error becomes a catchable guest value while staying errors.Is/As aware.
-func (i *Interpreter) wrap(err error) types.Boxed {
-	return types.BoxRef(i.heap.Add(types.WrapError(ErrorCode(err), err)))
+// The Error may take one slot past the heap limit, so that exhaustion raised at
+// the limit reaches its handler. It reports false when even that slot is taken.
+func (i *Interpreter) wrap(err error) (exc types.Boxed, ok bool) {
+	if limit := i.heap.Limit(); limit > 0 {
+		i.heap.SetLimit(limit + 1)
+		defer i.heap.SetLimit(limit)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			if e, exhausted := r.(error); !exhausted || !errors.Is(e, ErrHeapExhausted) {
+				panic(r)
+			}
+		}
+	}()
+	return types.BoxRef(i.heap.Add(types.WrapError(ErrorCode(err), err))), true
 }
 
 // land unwinds to the handler frame, discarding the frames and operand values
@@ -2854,19 +2914,12 @@ func (i *Interpreter) boxI64(val int64) types.Boxed {
 	return types.BoxRef(i.heap.Add(types.I64(val)))
 }
 
-func (i *Interpreter) unbox(val types.Boxed) types.Value {
-	if val.Kind() != types.KindRef {
-		return types.Unbox(val)
-	}
-	addr := val.Ref()
-	v := i.heap.At(addr)
-	i.heap.Dec(addr)
-	return v
-}
-
-// unboxI64 does not use unboxRef: its generic assertion costs threaded wide i64
-// kernels 5%.
-func (i *Interpreter) unboxI64(val types.Boxed) int64 {
+// unboxI64 consumes the i64 in slot: a slot whose heap cell it releases is
+// left holding none, so a trap that unwinds the stack does not release the cell
+// again. It does not use unboxRef: its generic assertion costs threaded wide
+// i64 kernels 5%.
+func (i *Interpreter) unboxI64(slot *types.Boxed) int64 {
+	val := *slot
 	if val.Kind() != types.KindRef {
 		return val.I64()
 	}
@@ -2875,6 +2928,7 @@ func (i *Interpreter) unboxI64(val types.Boxed) int64 {
 	if !ok {
 		panic(ErrTypeMismatch)
 	}
+	*slot = types.BoxI64(0)
 	i.heap.Dec(addr)
 	return int64(v)
 }
@@ -2891,6 +2945,24 @@ func (i *Interpreter) borrowI64(val types.Boxed) int64 {
 		panic(ErrTypeMismatch)
 	}
 	return int64(v)
+}
+
+// same reports whether two words of a reference slot are one value to ref.eq:
+// the same word, or two I64 cells of one integer, since which wide i64 share a
+// cell is not the program's to choose.
+func (i *Interpreter) same(x, y types.Boxed) bool {
+	if x == y {
+		return true
+	}
+	if x.Kind() != types.KindRef || y.Kind() != types.KindRef {
+		return false
+	}
+	a, ok := i.heap.At(x.Ref()).(types.I64)
+	if !ok {
+		return false
+	}
+	b, ok := i.heap.At(y.Ref()).(types.I64)
+	return ok && a == b
 }
 
 // owner returns the slot that already holds val, or -1 when val is unowned.

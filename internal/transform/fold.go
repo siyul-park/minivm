@@ -5,7 +5,6 @@ import (
 	"math/bits"
 	"slices"
 
-	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
 	"github.com/siyul-park/minivm/types"
@@ -32,32 +31,31 @@ func NewFoldPass() *FoldPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *FoldPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
-	next, changed, ok := foldBlocks(function, true)
+func (p *FoldPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
+	next, changed, ok := foldBlocks(m, function, true)
 	if !ok {
 		// Collapsing a terminator reached a graph it cannot keep valid: fold
 		// the operations alone.
-		next, changed, _ = foldBlocks(function, false)
+		next, changed, _ = foldBlocks(m, function, false)
 	}
 	if !changed {
-		return true, nil
+		return pass.All, nil
 	}
-	*function = *next
-	return false, nil
+	return replace(function, next), nil
 }
 
 // foldBlocks returns function rebuilt with its operations folded, and its
 // terminators collapsed when collapsing. ok is false when collapsing would
 // leave a block only a retreating edge reaches: the graph is irreducible.
-func foldBlocks(function *ssa.Function, collapsing bool) (next *ssa.Function, changed, ok bool) {
+func foldBlocks(m *pass.Manager, function *ssa.Function, collapsing bool) (next *ssa.Function, changed, ok bool) {
 	constants := map[ssa.Value]uint64{}
 	computed := map[ssa.Value]bool{}
 	compares := map[ssa.Value]ssa.Operation{}
 	tests := map[ssa.Value]bool{}
 	r := newRebuilder(function)
-	exact := exactness(function)
+	exact := exactness(m, function)
 
-	order := graph.Order(function)
+	order := m.Get(ssa.Order, function)
 	index := make(map[int]int, len(order))
 	for i, block := range order {
 		index[block] = i
@@ -325,7 +323,7 @@ func fold(r *rebuilder, id int, exact bool, constants map[ssa.Value]uint64, comp
 // compares, never a bitwise operation, whose result keeps its operands' tag, so
 // it is exact only when both operands are), or a block param every edge into
 // which passes an exact value of its type; the entry block's params are not.
-func exactness(function *ssa.Function) map[ssa.Value]bool {
+func exactness(m *pass.Manager, function *ssa.Function) map[ssa.Value]bool {
 	exact := map[ssa.Value]bool{}
 	narrow := func(t ssa.Type) bool { return t == ssa.TypeI1 || t == ssa.TypeI8 || t == ssa.TypeI32 }
 	for v := 0; v < function.Values(); v++ {
@@ -334,7 +332,7 @@ func exactness(function *ssa.Function) map[ssa.Value]bool {
 		}
 	}
 	var params []site
-	incoming := map[int][]ssa.Edge{}
+	incoming := m.Get(ssa.Incoming, function)
 	for id := 0; id < function.Len(); id++ {
 		b := function.Block(id)
 		if id != 0 {
@@ -345,14 +343,11 @@ func exactness(function *ssa.Function) map[ssa.Value]bool {
 				}
 			}
 		}
-		for _, edge := range b.Terminator.Edges {
-			incoming[edge.Block] = append(incoming[edge.Block], edge)
-		}
 	}
 	// Decided in reverse postorder, a bitwise operation reads the exactness of
 	// its operands, which dominate it and so are decided before it, except a
 	// param, which is optimistic until the fixed point below refutes it.
-	order := graph.Order(function)
+	order := m.Get(ssa.Order, function)
 	settle := func() {
 		for _, id := range order {
 			for _, o := range function.Block(id).Operations {

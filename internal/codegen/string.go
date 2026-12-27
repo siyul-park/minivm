@@ -20,20 +20,26 @@ func stringConcat() jen.Code {
 		underflow(2),
 		jen.List(jen.Id("right"), jen.Id("left")).Op(":=").List(top(1), top(2)),
 		jen.Id("text").Op(":=").Id("i").Dot("concat").Call(jen.Id("left"), jen.Id("right")),
+		// The result takes its slot before the operands leave theirs, so a trap
+		// while allocating leaves them with the stack.
+		jen.Id("addr").Op(":=").Id("i").Dot("heap").Dot("Add").Call(jen.Id("text")),
 		jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("right").Dot("Ref").Call()),
 		jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("left").Dot("Ref").Call()),
 		jen.Id("i").Dot("sp").Op("--"),
-		top(1).Op("=").Qual(typesPkg, "BoxRef").Call(jen.Id("i").Dot("heap").Dot("Add").Call(jen.Id("text"))),
+		top(1).Op("=").Qual(typesPkg, "BoxRef").Call(jen.Id("addr")),
 		next(),
 	)
 }
 
 // stringCompare lowers the string comparison rel. The operands pop right to
-// left, so the left operand is the one under the top.
+// left, so the left operand is the one under the top. Both are checked before
+// either is released, so a trap leaves them with the stack.
 func stringCompare(rel string) jen.Code {
 	return handler(underflow(2),
-		jen.Id("v1").Op(":=").Id("unboxRef").Index(jen.Qual(typesPkg, "String")).Call(jen.Id("i"), top(1)),
-		jen.Id("v2").Op(":=").Id("unboxRef").Index(jen.Qual(typesPkg, "String")).Call(jen.Id("i"), top(2)),
+		jen.Id("v1").Op(":=").Id("deref").Index(jen.Qual(typesPkg, "String")).Call(jen.Id("i"), top(1)),
+		jen.Id("v2").Op(":=").Id("deref").Index(jen.Qual(typesPkg, "String")).Call(jen.Id("i"), top(2)),
+		jen.Id("i").Dot("heap").Dot("Dec").Call(top(1).Dot("Ref").Call()),
+		jen.Id("i").Dot("heap").Dot("Dec").Call(top(2).Dot("Ref").Call()),
 		jen.Id("i").Dot("sp").Op("--"),
 		top(1).Op("=").Qual(typesPkg, "BoxI1").Call(jen.Id("v2").Op(rel).Id("v1")),
 		next())
@@ -43,12 +49,13 @@ func stringEncodeUTF32() jen.Code {
 	return convertCall("runes")
 }
 
-// convertCall pushes the Interpreter method method of its operand, releasing
-// the operand first.
+// convertCall replaces its operand with the Interpreter method method of it,
+// releasing the operand once the result is in the heap.
 func convertCall(method string) jen.Code {
 	return handler(underflow(1),
 		jen.Id("val").Op(":=").Id("i").Dot(method).Call(top(1)),
+		jen.Id("addr").Op(":=").Id("i").Dot("heap").Dot("Add").Call(jen.Id("val")),
 		jen.Id("i").Dot("heap").Dot("Dec").Call(top(1).Dot("Ref").Call()),
-		top(1).Op("=").Qual(typesPkg, "BoxRef").Call(jen.Id("i").Dot("heap").Dot("Add").Call(jen.Id("val"))),
+		top(1).Op("=").Qual(typesPkg, "BoxRef").Call(jen.Id("addr")),
 		next())
 }

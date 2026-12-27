@@ -6,6 +6,7 @@ import (
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/graph"
+	"github.com/siyul-park/minivm/pass"
 )
 
 type position struct {
@@ -27,11 +28,11 @@ var (
 )
 
 // Verify rejects malformed, undefined, non-dominated, or mistyped SSA.
-func Verify(function *Function) error {
+func Verify(m *pass.Manager, function *Function) error {
 	if function == nil || function.Len() == 0 {
 		return fmt.Errorf("%w: no entry block", ErrForm)
 	}
-	dominance := graph.NewDominance(function)
+	dominance := m.Get(Dominance, function)
 	for id := range function.Len() {
 		if !dominance.Dominates(0, id) {
 			return fmt.Errorf("%w: blk%d is unreachable from the entry", ErrForm, id)

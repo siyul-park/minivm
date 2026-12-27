@@ -157,6 +157,8 @@ A finalizer (`io.Closer.Close`) runs as host code with the VM mid-instruction: i
 
 Counts cover heap edges plus frame, global, stack, temporary, continuation, and host owners.
 
+A slot the unwinder can see owns what it holds, or holds nothing that counts. A trap releases every value left on the stack, so an instruction releases an operand only past its last check, or clears the slot before the release (`unboxI64`).
+
 ## Traceable
 
 ```go

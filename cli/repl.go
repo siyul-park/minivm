@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -21,14 +22,11 @@ import (
 // program from accumulated history and re-running it through a fresh
 // interpreter each step.
 type REPL struct {
-	in        io.Reader
-	out       io.Writer
-	fs        WriteFS
-	instrs    []instr.Instruction
-	codeLen   int // byte length of instr.Marshal(instrs); updated incrementally
-	constants []types.Value
-	types     []types.Type
-	debugger  *debug.Debugger
+	in       io.Reader
+	out      io.Writer
+	fs       WriteFS
+	prog     program.Program
+	debugger *debug.Debugger
 }
 
 const prompt = "> "
@@ -46,8 +44,6 @@ Instructions (examples):
   i32.const 42        push i32 constant
   i32.const 8         push another i32
   i32.add             pop two i32s, push their sum
-  global.set 0        pop and store into global 0
-  global.get 0        push global 0
   br 0x0005           branch (relative offset from instruction end)
   br @0x0010          branch (absolute byte offset in accumulated program)
 
@@ -59,7 +55,7 @@ Commands:
   .show               show disassembly of accumulated program
   .profile            profile accumulated program
   .load <file>        replace REPL state with the program parsed from <file>
-  .save <file>        write the current program (code, constants, types) to <file>
+  .save <file>        write the whole current program to <file>
   .reset              clear all accumulated instructions, stack, constants, types, and breakpoints
 
 Debug commands:
@@ -119,7 +115,7 @@ func (r *REPL) Run(ctx context.Context) error {
 			continue
 		}
 
-		inst, err := r.parse(line)
+		inst, err := instr.ParseAt(line, len(r.prog.Code))
 		if err != nil {
 			r.printErr(err)
 			continue
@@ -130,9 +126,7 @@ func (r *REPL) Run(ctx context.Context) error {
 
 		if err := r.exec(ctx, inst); err != nil {
 			r.printErr(err)
-			continue
 		}
-		r.commit(inst)
 	}
 }
 
@@ -184,8 +178,11 @@ func (r *REPL) command(ctx context.Context, scanner *bufio.Scanner, line string)
 	return false
 }
 
+// exec runs the program with inst at its end and keeps inst when the run ends well.
 func (r *REPL) exec(ctx context.Context, inst instr.Instruction) error {
-	vm, err := interp.New(r.build(inst))
+	prog := r.prog
+	prog.Code = slices.Concat(prog.Code, inst)
+	vm, err := interp.New(&prog)
 	if err != nil {
 		return err
 	}
@@ -194,6 +191,7 @@ func (r *REPL) exec(ctx context.Context, inst instr.Instruction) error {
 		return err
 	}
 	printStack(r.out, vm)
+	r.prog = prog
 	return nil
 }
 
@@ -206,8 +204,8 @@ func (r *REPL) readConst(scanner *bufio.Scanner) error {
 	if err != nil {
 		return err
 	}
-	r.constants = append(r.constants, fn)
-	fmt.Fprintf(r.out, "constant %d added.\n", len(r.constants)-1)
+	r.prog.Constants = append(r.prog.Constants, fn)
+	fmt.Fprintf(r.out, "constant %d added.\n", len(r.prog.Constants)-1)
 	return nil
 }
 
@@ -221,9 +219,15 @@ func (r *REPL) readType(scanner *bufio.Scanner) error {
 		if _, after, ok := strings.Cut(line, ":\t"); ok {
 			line = after
 		}
-		if err := r.addType(line); err != nil {
+		if line == "" {
+			return fmt.Errorf("missing type: usage: .type <type>")
+		}
+		t, err := types.Parse(line)
+		if err != nil {
 			return err
 		}
+		r.prog.Types = append(r.prog.Types, t)
+		fmt.Fprintf(r.out, "type %d added.\n", len(r.prog.Types)-1)
 	}
 	return nil
 }
@@ -242,19 +246,6 @@ func (r *REPL) block(scanner *bufio.Scanner) []string {
 		lines = append(lines, line)
 	}
 	return lines
-}
-
-func (r *REPL) addType(s string) error {
-	if s == "" {
-		return fmt.Errorf("missing type: usage: .type <type>")
-	}
-	t, err := types.Parse(s)
-	if err != nil {
-		return err
-	}
-	r.types = append(r.types, t)
-	fmt.Fprintf(r.out, "type %d added.\n", len(r.types)-1)
-	return nil
 }
 
 // load replaces REPL state with the program parsed from path. Merging
@@ -280,26 +271,18 @@ func (r *REPL) load(path string) error {
 	}
 
 	r.clear()
-	r.instrs = instr.Unmarshal(prog.Code)
-	r.codeLen = len(prog.Code)
-	r.constants = append([]types.Value(nil), prog.Constants...)
-	r.types = append([]types.Type(nil), prog.Types...)
+	r.prog = *prog
 	fmt.Fprintf(r.out, "loaded %s\n", path)
 	return nil
 }
 
 func (r *REPL) clear() {
-	r.instrs = nil
-	r.codeLen = 0
-	r.constants = nil
-	r.types = nil
+	r.prog = program.Program{}
 	r.debugger = nil
 }
 
 // save writes the current program to path in Program.String() format,
-// which program.Parse can read back. A host value has no textual form, so a
-// program holding one cannot round-trip; reject the save before producing an
-// unreadable file.
+// which program.Parse can read back.
 func (r *REPL) save(path string) error {
 	if path == "" {
 		return fmt.Errorf("usage: .save <file>")
@@ -307,20 +290,12 @@ func (r *REPL) save(path string) error {
 	if r.fs == nil {
 		return fmt.Errorf(".save disabled: no filesystem configured")
 	}
-	for i, c := range r.constants {
-		switch c.(type) {
-		case *interp.HostFunction, *interp.HostStruct:
-			return fmt.Errorf("cannot save: constant %d is a host value (no textual form)", i)
-		}
-	}
-
 	file, err := r.fs.Create(path)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", path, err)
 	}
-	defer file.Close()
-
-	if _, err := io.WriteString(file, r.build().String()); err != nil {
+	_, err = io.WriteString(file, r.prog.String())
+	if err := errors.Join(err, file.Close()); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	fmt.Fprintf(r.out, "saved %s\n", path)
@@ -328,21 +303,22 @@ func (r *REPL) save(path string) error {
 }
 
 func (r *REPL) show() {
-	if len(r.instrs) == 0 && len(r.constants) == 0 && len(r.types) == 0 {
+	text := r.prog.String()
+	if text == (&program.Program{}).String() {
 		fmt.Fprintln(r.out, "(empty)")
 		return
 	}
-	fmt.Fprint(r.out, r.build().String())
+	fmt.Fprint(r.out, text)
 }
 
 func (r *REPL) profile(ctx context.Context) error {
-	if len(r.instrs) == 0 {
+	if len(r.prog.Code) == 0 {
 		fmt.Fprintln(r.out, "(empty)")
 		return nil
 	}
 
 	p := prof.New()
-	vm, err := interp.New(r.build(), interp.WithProfiler(p), interp.WithTick(1))
+	vm, err := interp.New(&r.prog, interp.WithProfiler(p), interp.WithTick(1))
 	if err != nil {
 		return err
 	}
@@ -416,7 +392,7 @@ func (r *REPL) enableBreakpoint(arg string, on bool) error {
 }
 
 func (r *REPL) debug(ctx context.Context, scanner *bufio.Scanner) error {
-	if len(r.instrs) == 0 {
+	if len(r.prog.Code) == 0 {
 		fmt.Fprintln(r.out, "(empty)")
 		return nil
 	}
@@ -426,7 +402,7 @@ func (r *REPL) debug(ctx context.Context, scanner *bufio.Scanner) error {
 	dbg.Reset()
 	dbg.Step()
 
-	vm, err := interp.New(r.build(), interp.WithHook(dbg.Hook), interp.WithTick(1))
+	vm, err := interp.New(&r.prog, interp.WithHook(dbg.Hook), interp.WithTick(1))
 	if err != nil {
 		return err
 	}
@@ -585,25 +561,8 @@ func (r *REPL) showStop(stop debug.Stop, vm *interp.Interpreter) {
 
 func (r *REPL) ensureDebugger() {
 	if r.debugger == nil {
-		r.debugger = debug.NewDebugger()
+		r.debugger = debug.New()
 	}
-}
-
-func (r *REPL) build(extra ...instr.Instruction) *program.Program {
-	return program.New(
-		append(r.instrs, extra...),
-		program.WithConstants(r.constants...),
-		program.WithTypes(r.types...),
-	)
-}
-
-func (r *REPL) commit(inst instr.Instruction) {
-	r.instrs = append(r.instrs, inst)
-	r.codeLen += len(inst)
-}
-
-func (r *REPL) parse(line string) (instr.Instruction, error) {
-	return instr.ParseAt(line, r.codeLen)
 }
 
 func (r *REPL) printErr(err error) {

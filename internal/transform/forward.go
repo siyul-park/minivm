@@ -3,7 +3,6 @@ package transform
 import (
 	"maps"
 
-	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
 )
@@ -28,8 +27,8 @@ func NewForwardPass() *ForwardPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *ForwardPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
-	children := graph.NewDominance(function).Children()
+func (p *ForwardPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
+	children := m.Get(ssa.Dominance, function).Children()
 
 	r := newRebuilder(function)
 	changed := false
@@ -83,8 +82,7 @@ func (p *ForwardPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error)
 	walk(0, map[ssa.Slot]ssa.Value{})
 
 	if !changed {
-		return true, nil
+		return pass.All, nil
 	}
-	*function = *r.builder.Build()
-	return false, nil
+	return replace(function, r.builder.Build()), nil
 }

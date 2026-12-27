@@ -3,6 +3,7 @@ package transform
 import (
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
+	"github.com/siyul-park/minivm/types"
 )
 
 // O1 folds constants, simplifies block params and merges, and removes dead code. It is the JIT's Baseline tier.
@@ -28,8 +29,8 @@ func O3(late ...pass.Pass[*ssa.Function]) []pass.Pass[*ssa.Function] {
 // any local, guarded at entry and refuted by profiles (see
 // NewSpeculativePromotePass). It is the JIT's Optimized tier, whose late pass
 // reads profiles.
-func Speculate(profiles Profiles, late ...pass.Pass[*ssa.Function]) []pass.Pass[*ssa.Function] {
-	return optimized(NewSpeculativePromotePass(profiles), late)
+func Speculate(profiles Profiles, declared []types.Type, late ...pass.Pass[*ssa.Function]) []pass.Pass[*ssa.Function] {
+	return optimized(NewSpeculativePromotePass(profiles, declared), late)
 }
 
 func optimized(promote *PromotePass, late []pass.Pass[*ssa.Function]) []pass.Pass[*ssa.Function] {

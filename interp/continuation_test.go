@@ -88,14 +88,12 @@ func TestNewContinuation(t *testing.T) {
 			{name: "two returns for one", values: []types.Boxed{types.BoxI32(1), types.BoxI32(2)}},
 			{name: "no params for one", tag: answer},
 		} {
-			t.Run(tt.name, func(t *testing.T) {
-				vm := resumeOnce(t, interp.NewContinuation(typ, func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
-					copy(results, tt.values)
-					return len(tt.values), tt.tag, nil
-				}))
+			vm := resumeOnce(t, interp.NewContinuation(typ, func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				copy(results, tt.values)
+				return len(tt.values), tt.tag, nil
+			}))
 
-				require.ErrorIs(t, vm.Run(context.Background()), interp.ErrTypeMismatch)
-			})
+			require.ErrorIs(t, vm.Run(context.Background()), interp.ErrTypeMismatch, tt.name)
 		}
 	})
 
@@ -204,7 +202,7 @@ func TestNewContinuation(t *testing.T) {
 	t.Run("keeps a continuation's state in the representation native code reads", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		// Native code takes a continuation's offsets and state bytes from the
-		// interpreter (transform.Continuation) but assumes their representation:
+		// interpreter (jit.ContinuationLayout) but assumes their representation:
 		// it loads the host body, nil as a zero word, the held reference, the
 		// pointer to the cursor, the cursor's container reference and
 		// position, and the words of a map walk's types.MapIterator with

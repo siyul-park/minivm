@@ -57,12 +57,11 @@ func dynamicCall(op instr.Opcode) ([]jen.Code, error) {
 	}
 
 	tail := op == instr.RETURN_CALL
-	functionTarget := target{code: jen.Id("addr"), addr: jen.Id("addr"), upvals: jen.Nil(), ref: jen.Id("addr")}
-	closureTarget := target{code: jen.Id("fn").Dot("Fn"), addr: jen.Int().Parens(jen.Id("fn").Dot("Fn")), upvals: jen.Id("fn").Dot("Upvals"), ref: jen.Id("addr")}
+	functionTarget := target{addr: jen.Id("addr"), upvals: jen.Nil(), ref: jen.Id("addr")}
+	closureTarget := target{addr: jen.Int().Parens(jen.Id("fn").Dot("Fn")), upvals: jen.Id("fn").Dot("Upvals"), ref: jen.Id("addr")}
 	var function, closure []jen.Code
 	if tail {
 		functionBody := []jen.Code{
-			jen.Id("code").Op(":=").Id("addr"),
 			jen.Id("ref").Op(":=").Id("addr"),
 			jen.Var().Id("upvals").Index().Qual(typesPkg, "Boxed"),
 			jen.Id("params").Op(":=").Len(jen.Id("fn").Dot("Typ").Dot("Params")),
@@ -70,7 +69,7 @@ func dynamicCall(op instr.Opcode) ([]jen.Code, error) {
 			jen.Id("locals").Op(":=").Len(jen.Id("fn").Dot("Locals")),
 		}
 		functionBody = append(functionBody, replaceFrame(
-			target{code: jen.Id("code"), addr: jen.Id("code"), upvals: jen.Id("upvals"), ref: jen.Id("ref")},
+			target{addr: jen.Id("addr"), upvals: jen.Id("upvals"), ref: jen.Id("ref")},
 			1, true, 1,
 		)...)
 		function = []jen.Code{jen.Block(functionBody...)}
@@ -84,7 +83,7 @@ func dynamicCall(op instr.Opcode) ([]jen.Code, error) {
 			jen.Id("locals").Op(":=").Len(jen.Id("tmpl").Dot("Locals")),
 		}
 		closureBody = append(closureBody, replaceFrame(
-			target{code: jen.Id("code"), addr: jen.Id("code"), upvals: jen.Id("upvals"), ref: jen.Id("ref")},
+			target{addr: jen.Id("code"), upvals: jen.Id("upvals"), ref: jen.Id("ref")},
 			1, true, 1,
 		)...)
 		closure = []jen.Code{
@@ -119,7 +118,7 @@ func dynamicCall(op instr.Opcode) ([]jen.Code, error) {
 	hostCore = append(hostCore, invoke(1, 1, tail)...)
 	host := []jen.Code{jen.Block(hostCore...)}
 	if tail {
-		host = append(host, jen.If(jen.Id("i").Dot("fp").Op(">").Lit(1)).Block(retire(nil)...))
+		host = append(host, jen.If(jen.Id("i").Dot("fp").Op(">").Lit(1)).Block(jen.Id("i").Dot("retire").Call(jen.True())))
 	}
 	body := append(prefix, jen.Switch(jen.Id("fn").Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id("addr")).Assert(jen.Type())).Block(
 		jen.Case(jen.Op("*").Qual(typesPkg, "Function")).Block(function...),
@@ -140,7 +139,7 @@ func dispatch(tail bool, advance int) jen.Code {
 }
 
 func callDirect(tail bool, advance int) []jen.Code {
-	callee := target{code: jen.Id("addr"), addr: jen.Id("addr"), upvals: jen.Nil(), ref: jen.Id("addr")}
+	callee := target{addr: jen.Id("addr"), upvals: jen.Nil(), ref: jen.Id("addr")}
 	if tail {
 		return reuseFrame(callee, jen.Id("fn").Dot("Typ"), jen.Len(jen.Id("fn").Dot("Locals")), advance)
 	}
@@ -152,7 +151,7 @@ func callClosure(tail bool, advance int) []jen.Code {
 		jen.Id("tmpl").Op(",").Id("ok").Op(":=").Id("c").Dot("heap").Dot("At").Call(jen.Id("int").Call(jen.Id("fn").Dot("Fn"))).Assert(jen.Op("*").Qual(typesPkg, "Function")),
 		jen.If(jen.Op("!").Id("ok")).Block(reject()),
 	}
-	callee := target{code: jen.Id("fn").Dot("Fn"), addr: jen.Int().Parens(jen.Id("fn").Dot("Fn")), upvals: jen.Id("fn").Dot("Upvals"), ref: jen.Id("addr")}
+	callee := target{addr: jen.Int().Parens(jen.Id("fn").Dot("Fn")), upvals: jen.Id("fn").Dot("Upvals"), ref: jen.Id("addr")}
 	if tail {
 		return append(preflight, reuseFrame(callee, jen.Id("fn").Dot("Typ"), jen.Len(jen.Id("tmpl").Dot("Locals")), advance)...)
 	}
@@ -169,59 +168,6 @@ func enterFrame(callee target, typ, locals jen.Code, advance int, native bool) [
 	}
 }
 
-// pushFrame builds a CALL's frame-entry body for callee. native is true only
-// for a direct *types.Function target, never a closure: there alone, before
-// the frame is filled, a jit-enabled interpreter may run the call to
-// completion in native code instead.
-func pushFrame(callee target, targetSlots int, releaseTarget, native bool, advance int) []jen.Code {
-	body := []jen.Code{}
-	if targetSlots == 0 {
-		body = append(body, overflowAt(0))
-	}
-	if targetSlots == 0 {
-		body = append(body, frameOverflow())
-	}
-	if targetSlots == 1 {
-		body = append(body,
-			jen.If(jen.Id("i").Dot("sp").Op("<=").Id("params")).Block(jen.Panic(jen.Id("ErrStackUnderflow"))),
-			jen.If(jen.Id("i").Dot("sp").Op("+").Id("locals").Op("-").Lit(1).Op(">").Len(jen.Id("i").Dot("stack"))).Block(jen.Panic(jen.Id("ErrStackOverflow"))),
-			jen.If(jen.Id("locals").Op(">").Lit(0)).Block(zeroLocals(callee.addr, jen.Id("i").Dot("sp").Op("-").Lit(1), jen.Id("i").Dot("sp").Op("+").Id("locals").Op("-").Lit(1))),
-		)
-	} else {
-		body = append(body,
-			jen.If(jen.Id("i").Dot("sp").Op("<").Id("params")).Block(jen.Panic(jen.Id("ErrStackUnderflow"))),
-			jen.If(jen.Id("i").Dot("sp").Op("+").Id("locals").Op(">").Len(jen.Id("i").Dot("stack"))).Block(jen.Panic(jen.Id("ErrStackOverflow"))),
-			jen.If(jen.Id("locals").Op(">").Lit(0)).Block(zeroLocals(callee.addr, jen.Id("i").Dot("sp"), jen.Id("i").Dot("sp").Op("+").Id("locals"))),
-		)
-	}
-	if native {
-		body = append(body, jen.If(
-			jen.Id("i").Dot("jit").Op("!=").Nil().Op("&&").Id("i").Dot("jit").Dot("call").Call(
-				jen.Id("i"), jen.Add(callee.addr), jen.Id("fn"), jen.Lit(releaseTarget), jen.Lit(advance),
-			),
-		).Block(jen.Return()))
-	}
-	body = append(body,
-		jen.Id("f").Op(":=").Op("&").Id("i").Dot("frames").Index(jen.Id("i").Dot("fp")),
-		jen.Id("f").Dot("code").Op("=").Id("i").Dot("code").Index(jen.Add(callee.code)),
-		jen.Id("f").Dot("upvals").Op("=").Add(callee.upvals),
-		jen.Id("f").Dot("addr").Op("=").Add(callee.addr),
-		jen.Id("f").Dot("ref").Op("=").Add(callee.ref),
-		jen.Id("f").Dot("ip").Op("=").Lit(0),
-		jen.Id("f").Dot("bp").Op("=").Add(adjust(jen.Id("i").Dot("sp").Op("-").Id("params"), -targetSlots)),
-		jen.Id("f").Dot("returns").Op("=").Id("returns"),
-		jen.Id("f").Dot("release").Op("=").Lit(releaseTarget),
-	)
-	body = append(body,
-		jen.Id("i").Dot("sp").Op("=").Id("f").Dot("bp").Op("+").Id("params").Op("+").Id("locals"),
-		jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance),
-		jen.Id("i").Dot("fp").Op("++"),
-		jen.Id("i").Dot("fr").Op("=").Id("f"),
-		spend(nil),
-	)
-	return body
-}
-
 func reuseFrame(callee target, typ, locals jen.Code, advance int) []jen.Code {
 	return []jen.Code{
 		jen.Id("params").Op(":=").Len(jen.Add(typ).Dot("Params")),
@@ -232,104 +178,79 @@ func reuseFrame(callee target, typ, locals jen.Code, advance int) []jen.Code {
 	}
 }
 
+// replaceFrame builds a RETURN_CALL's body, which gives callee the current
+// frame. The module frame is never replaced: from it the call pushes a frame.
 func replaceFrame(callee target, targetSlots int, releaseTarget bool, advance int) []jen.Code {
+	module := []jen.Code{}
 	if targetSlots == 1 {
-		body := []jen.Code{
-			jen.If(jen.Id("i").Dot("sp").Op("<=").Id("params")).Block(jen.Panic(jen.Id("ErrStackUnderflow"))),
-			jen.Var().Id("f").Op("*").Id("frame"),
-			jen.Var().Id("base").Int(),
-			jen.If(jen.Id("i").Dot("fp").Op("==").Lit(1)).Block(
-				frameOverflow(),
-				jen.If(jen.Id("i").Dot("sp").Op("+").Id("locals").Op("-").Lit(1).Op(">").Len(jen.Id("i").Dot("stack"))).Block(jen.Panic(jen.Id("ErrStackOverflow"))),
-				jen.If(jen.Id("locals").Op(">").Lit(0)).Block(zeroLocals(callee.addr, jen.Id("i").Dot("sp").Op("-").Lit(1), jen.Id("i").Dot("sp").Op("+").Id("locals").Op("-").Lit(1))),
-				jen.Id("f").Op(":=").Op("&").Id("i").Dot("frames").Index(jen.Id("i").Dot("fp")),
-				jen.Id("f").Dot("code").Op("=").Id("i").Dot("code").Index(jen.Add(callee.code)),
-				jen.Id("f").Dot("upvals").Op("=").Add(callee.upvals),
-				jen.Id("f").Dot("addr").Op("=").Add(callee.addr),
-				jen.Id("f").Dot("ref").Op("=").Add(callee.ref),
-				jen.Id("f").Dot("ip").Op("=").Lit(0),
-				jen.Id("f").Dot("bp").Op("=").Id("i").Dot("sp").Op("-").Id("params").Op("-").Lit(1),
-				jen.Id("f").Dot("returns").Op("=").Id("returns"),
-				jen.Id("f").Dot("release").Op("=").Lit(releaseTarget),
-				jen.Id("i").Dot("sp").Op("=").Id("f").Dot("bp").Op("+").Id("params").Op("+").Id("locals"),
-				jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance),
-				jen.Id("i").Dot("fp").Op("++"),
-				jen.Id("i").Dot("fr").Op("=").Id("f"),
-				spend(nil),
-				jen.Return(),
-			),
-			jen.Id("f").Op("=").Id("i").Dot("fr"),
-			jen.Id("base").Op("=").Id("f").Dot("bp"),
-			jen.If(jen.Id("base").Op("+").Id("params").Op("+").Id("locals").Op(">").Len(jen.Id("i").Dot("stack"))).Block(jen.Panic(jen.Id("ErrStackOverflow"))),
-			jen.For(jen.List(jen.Id("_"), jen.Id("value")).Op(":=").Range().Id("i").Dot("stack").Index(
-				jen.Id("f").Dot("bp").Op(":").Id("i").Dot("sp").Op("-").Id("params").Op("-").Lit(1),
-			)).Block(
-				jen.If(jen.Id("value").Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef")).Block(jen.Continue()),
-				jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("value")),
-			),
-			jen.Copy(jen.Id("i").Dot("stack").Index(jen.Id("base").Op(":").Id("base").Op("+").Id("params")), jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp").Op("-").Id("params").Op("-").Lit(1).Op(":").Id("i").Dot("sp").Op("-").Lit(1))),
-			jen.If(jen.Id("f").Dot("release")).Block(jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("f").Dot("ref"))),
-			jen.If(jen.Id("locals").Op(">").Lit(0)).Block(zeroLocals(callee.addr, jen.Id("base").Op("+").Id("params"), jen.Id("base").Op("+").Id("params").Op("+").Id("locals"))),
-			jen.Id("f").Dot("code").Op("=").Id("i").Dot("code").Index(jen.Add(callee.code)),
-			jen.Id("f").Dot("upvals").Op("=").Add(callee.upvals),
-			jen.Id("f").Dot("addr").Op("=").Add(callee.addr),
-			jen.Id("f").Dot("ref").Op("=").Add(callee.ref),
-			jen.Id("f").Dot("ip").Op("=").Lit(0),
-			jen.Id("f").Dot("bp").Op("=").Id("base"),
-			jen.Id("f").Dot("returns").Op("=").Id("returns"),
-			jen.Id("f").Dot("release").Op("=").Lit(releaseTarget),
-			jen.Id("i").Dot("sp").Op("=").Id("base").Op("+").Id("params").Op("+").Id("locals"),
-			spend(nil),
-		}
-		return body
+		module = append(module, frameOverflow())
 	}
+	module = append(module, pushFrame(callee, targetSlots, releaseTarget, false, advance)...)
+	module = append(module, jen.Return())
 
-	body := []jen.Code{overflowAt(0)}
+	body := []jen.Code{jen.If(jen.Id("i").Dot("fp").Op("==").Lit(1)).Block(module...)}
+	if targetSlots == 0 {
+		body = append(body, overflowAt(0))
+	}
+	top := adjust(jen.Id("i").Dot("sp"), -targetSlots)
+	args := adjust(jen.Id("i").Dot("sp").Op("-").Id("params"), -targetSlots)
+	locals := jen.Id("base").Op("+").Id("params")
+	end := jen.Id("base").Op("+").Id("params").Op("+").Id("locals")
 	body = append(body,
-		jen.If(jen.Id("i").Dot("sp").Op("<").Id("params")).Block(jen.Panic(jen.Id("ErrStackUnderflow"))),
-		jen.If(jen.Id("i").Dot("fp").Op("==").Lit(1)).Block(
-			frameOverflow(),
-			jen.If(jen.Id("i").Dot("sp").Op("+").Id("locals").Op(">").Len(jen.Id("i").Dot("stack"))).Block(jen.Panic(jen.Id("ErrStackOverflow"))),
-			jen.If(jen.Id("locals").Op(">").Lit(0)).Block(zeroLocals(callee.addr, jen.Id("i").Dot("sp"), jen.Id("i").Dot("sp").Op("+").Id("locals"))),
-			jen.Id("f").Op(":=").Op("&").Id("i").Dot("frames").Index(jen.Id("i").Dot("fp")),
-			jen.Id("f").Dot("code").Op("=").Id("i").Dot("code").Index(jen.Add(callee.code)),
-			jen.Id("f").Dot("upvals").Op("=").Add(callee.upvals),
-			jen.Id("f").Dot("addr").Op("=").Add(callee.addr),
-			jen.Id("f").Dot("ref").Op("=").Add(callee.ref),
-			jen.Id("f").Dot("ip").Op("=").Lit(0),
-			jen.Id("f").Dot("bp").Op("=").Id("i").Dot("sp").Op("-").Id("params"),
-			jen.Id("f").Dot("returns").Op("=").Id("returns"),
-			jen.Id("f").Dot("release").Op("=").False(),
-			jen.Id("i").Dot("sp").Op("=").Id("f").Dot("bp").Op("+").Id("params").Op("+").Id("locals"),
-			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance),
-			jen.Id("i").Dot("fp").Op("++"),
-			jen.Id("i").Dot("fr").Op("=").Id("f"),
-			spend(nil),
-			jen.Return(),
-		),
+		underflowParams(targetSlots),
 		jen.Id("f").Op(":=").Id("i").Dot("fr"),
 		jen.Id("base").Op(":=").Id("f").Dot("bp"),
-		jen.If(jen.Id("base").Op("+").Id("params").Op("+").Id("locals").Op(">").Len(jen.Id("i").Dot("stack"))).Block(jen.Panic(jen.Id("ErrStackOverflow"))),
+		jen.If(jen.Add(end).Op(">").Len(jen.Id("i").Dot("stack"))).Block(jen.Panic(jen.Id("ErrStackOverflow"))),
 		jen.For(jen.List(jen.Id("_"), jen.Id("value")).Op(":=").Range().Id("i").Dot("stack").Index(
-			jen.Id("f").Dot("bp").Op(":").Id("i").Dot("sp").Op("-").Id("params"),
+			jen.Id("f").Dot("bp").Op(":").Add(args),
 		)).Block(
 			jen.If(jen.Id("value").Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef")).Block(jen.Continue()),
 			jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("value")),
 		),
-		jen.Copy(jen.Id("i").Dot("stack").Index(jen.Id("base").Op(":").Id("base").Op("+").Id("params")), jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp").Op("-").Id("params").Op(":").Id("i").Dot("sp"))),
+		jen.Copy(jen.Id("i").Dot("stack").Index(jen.Id("base").Op(":").Add(locals)), jen.Id("i").Dot("stack").Index(jen.Add(args).Op(":").Add(top))),
 		jen.If(jen.Id("f").Dot("release")).Block(jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("f").Dot("ref"))),
-		jen.If(jen.Id("locals").Op(">").Lit(0)).Block(zeroLocals(callee.addr, jen.Id("base").Op("+").Id("params"), jen.Id("base").Op("+").Id("params").Op("+").Id("locals"))),
-		jen.Id("f").Dot("code").Op("=").Id("i").Dot("code").Index(jen.Add(callee.code)),
-		jen.Id("f").Dot("upvals").Op("=").Add(callee.upvals),
-		jen.Id("f").Dot("addr").Op("=").Add(callee.addr),
-		jen.Id("f").Dot("ref").Op("=").Add(callee.ref),
-		jen.Id("f").Dot("ip").Op("=").Lit(0),
-		jen.Id("f").Dot("returns").Op("=").Id("returns"),
-		jen.Id("f").Dot("release").Op("=").False(),
-		jen.Id("i").Dot("sp").Op("=").Id("base").Op("+").Id("params").Op("+").Id("locals"),
+		jen.If(jen.Id("locals").Op(">").Lit(0)).Block(zeroLocals(callee.addr, locals, end)),
+	)
+	body = append(body, fillFrame(callee, jen.Id("base"), releaseTarget)...)
+	return append(body,
+		jen.Id("i").Dot("sp").Op("=").Add(end),
 		spend(nil),
 	)
-	return body
+}
+
+// pushFrame builds a CALL's frame-entry body for callee. targetSlots is the
+// number of slots the callee itself takes above its arguments, 0 or 1. native
+// is true only for a direct *types.Function target, never a closure: there
+// alone, before the frame is filled, a jit-enabled interpreter may run the call
+// to completion in native code instead.
+func pushFrame(callee target, targetSlots int, releaseTarget, native bool, advance int) []jen.Code {
+	body := []jen.Code{}
+	if targetSlots == 0 {
+		body = append(body, overflowAt(0), frameOverflow())
+	}
+	top := adjust(jen.Id("i").Dot("sp"), -targetSlots)
+	end := adjust(jen.Id("i").Dot("sp").Op("+").Id("locals"), -targetSlots)
+	body = append(body,
+		underflowParams(targetSlots),
+		jen.If(jen.Add(end).Op(">").Len(jen.Id("i").Dot("stack"))).Block(jen.Panic(jen.Id("ErrStackOverflow"))),
+		jen.If(jen.Id("locals").Op(">").Lit(0)).Block(zeroLocals(callee.addr, top, end)),
+	)
+	if native {
+		body = append(body, jen.If(
+			jen.Id("i").Dot("jit").Op("!=").Nil().Op("&&").Id("i").Dot("jit").Dot("call").Call(
+				jen.Id("i"), jen.Add(callee.addr), jen.Id("fn"), jen.Lit(releaseTarget), jen.Lit(advance),
+			),
+		).Block(jen.Return()))
+	}
+	body = append(body, jen.Id("f").Op(":=").Op("&").Id("i").Dot("frames").Index(jen.Id("i").Dot("fp")))
+	body = append(body, fillFrame(callee, adjust(jen.Id("i").Dot("sp").Op("-").Id("params"), -targetSlots), releaseTarget)...)
+	return append(body,
+		jen.Id("i").Dot("sp").Op("=").Id("f").Dot("bp").Op("+").Id("params").Op("+").Id("locals"),
+		jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance),
+		jen.Id("i").Dot("fp").Op("++"),
+		jen.Id("i").Dot("fr").Op("=").Id("f"),
+		spend(nil),
+	)
 }
 
 func callHost(tail bool, advance int) []jen.Code {
@@ -401,7 +322,7 @@ func invoke(targetSlots, advance int, tail bool) []jen.Code {
 	// A fused tail CALL retires here, an unfused one in its handler's host
 	// case. The module frame never retires: it runs on past the CALL.
 	if tail && targetSlots != 1 {
-		body = append(body, jen.If(jen.Id("i").Dot("fp").Op(">").Lit(1)).Block(retire(nil)...))
+		body = append(body, jen.If(jen.Id("i").Dot("fp").Op(">").Lit(1)).Block(jen.Id("i").Dot("retire").Call(jen.True())))
 	}
 	return body
 }
@@ -427,17 +348,42 @@ func allocClosure(targetSlots int, borrowed bool, advance int) []jen.Code {
 		jen.Id("base").Op(":=").Add(adjust(jen.Id("i").Dot("sp").Op("-").Id("captures"), -targetSlots)),
 		jen.Id("upvals").Op(":=").Append(jen.Index().Qual(typesPkg, "Boxed").Values(), jen.Id("i").Dot("stack").Index(jen.Id("base").Op(":").Id("base").Op("+").Id("captures")).Op("...")),
 	)
+	// The closure is in the heap before its captures leave the stack, so a trap
+	// while allocating leaves every reference where it was.
+	body = append(body,
+		jen.Id("closure").Op(":=").Qual(typesPkg, "NewClosure").Call(jen.Id("fn").Dot("Typ"), jen.Qual(typesPkg, "Ref").Parens(jen.Id("addr")), jen.Id("upvals")),
+		jen.Id("ref").Op(":=").Id("i").Dot("heap").Dot("Add").Call(jen.Id("closure")),
+	)
 	if borrowed {
 		body = append(body, jen.Id("i").Dot("heap").Dot("Inc").Call(jen.Id("addr"), jen.Lit(1)))
 	}
 	body = append(body,
-		jen.Id("closure").Op(":=").Qual(typesPkg, "NewClosure").Call(jen.Id("fn").Dot("Typ"), jen.Qual(typesPkg, "Ref").Parens(jen.Id("addr")), jen.Id("upvals")),
 		jen.Id("i").Dot("sp").Op("=").Id("base"),
-		jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp")).Op("=").Qual(typesPkg, "BoxRef").Call(jen.Id("i").Dot("heap").Dot("Add").Call(jen.Id("closure"))),
-		jen.Id("i").Dot("sp").Op("++"),
+		push(jen.Qual(typesPkg, "BoxRef").Call(jen.Id("ref"))),
 		jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance),
 	)
 	return body
+}
+
+// fillFrame sets the fields of the frame f so that it runs callee from its
+// start over the arguments at bp.
+func fillFrame(callee target, bp jen.Code, releaseTarget bool) []jen.Code {
+	return []jen.Code{
+		jen.Id("f").Dot("code").Op("=").Id("i").Dot("code").Index(jen.Add(callee.addr)),
+		jen.Id("f").Dot("upvals").Op("=").Add(callee.upvals),
+		jen.Id("f").Dot("addr").Op("=").Add(callee.addr),
+		jen.Id("f").Dot("ref").Op("=").Add(callee.ref),
+		jen.Id("f").Dot("ip").Op("=").Lit(0),
+		jen.Id("f").Dot("bp").Op("=").Add(bp),
+		jen.Id("f").Dot("returns").Op("=").Id("returns"),
+		jen.Id("f").Dot("release").Op("=").Lit(releaseTarget),
+	}
+}
+
+// underflowParams traps unless the stack holds the arguments and the
+// targetSlots of the callee above them.
+func underflowParams(targetSlots int) jen.Code {
+	return jen.If(jen.Id("i").Dot("sp").Op("<").Add(adjust(jen.Id("params"), targetSlots))).Block(jen.Panic(jen.Id("ErrStackUnderflow")))
 }
 
 func frameOverflow() jen.Code {
@@ -466,42 +412,4 @@ func releaseArgs(args jen.Code) jen.Code {
 			jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("value").Dot("Ref").Call()),
 		),
 	)
-}
-
-// retire emits a frame teardown. guard, when non-nil, is a condition the
-// caller computed while threading: the slot release only runs when it holds.
-func retire(guard jen.Code) []jen.Code {
-	sweep := jen.For(jen.List(jen.Id("_"), jen.Id("value")).Op(":=").Range().Id("i").Dot("stack").Index(
-		jen.Id("f").Dot("bp").Op(":").Id("i").Dot("sp").Op("-").Id("f").Dot("returns"),
-	)).Block(jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("value")))
-	var discard jen.Code = sweep
-	if guard != nil {
-		discard = jen.If(guard).Block(sweep)
-	}
-	return []jen.Code{
-		jen.Id("f").Op(":=").Id("i").Dot("fr"),
-		jen.If(jen.Id("i").Dot("sp").Op("<").Id("f").Dot("returns")).Block(jen.Panic(jen.Id("ErrStackUnderflow"))),
-		jen.Comment("A frame owns its params, locals, and any operands left below the"),
-		jen.Comment("returned values; only the returns pass to the caller, so everything"),
-		jen.Comment("under them is released here. land does the same when an exception"),
-		jen.Comment("unwinds the frame, and the cycle collector needs counts to be exact."),
-		discard,
-		jen.Switch(jen.Id("f").Dot("returns")).Block(
-			jen.Case(jen.Lit(0)).Block(),
-			jen.Case(jen.Lit(1)).Block(jen.Id("i").Dot("stack").Index(jen.Id("f").Dot("bp")).Op("=").Id("i").Dot("stack").Index(jen.Id("i").Dot("sp").Op("-").Lit(1))),
-			jen.Default().Block(jen.Copy(
-				jen.Id("i").Dot("stack").Index(jen.Id("f").Dot("bp").Op(":").Id("f").Dot("bp").Op("+").Id("f").Dot("returns")),
-				jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp").Op("-").Id("f").Dot("returns").Op(":").Id("i").Dot("sp")),
-			)),
-		),
-		jen.Id("i").Dot("sp").Op("=").Id("f").Dot("bp").Op("+").Id("f").Dot("returns"),
-		jen.If(jen.Id("f").Dot("release")).Block(jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("f").Dot("ref"))),
-		jen.Id("f").Dot("code").Op("=").Nil(),
-		jen.Id("i").Dot("fp").Op("--"),
-		jen.Id("i").Dot("fr").Op("=").Op("&").Id("i").Dot("frames").Index(jen.Id("i").Dot("fp").Op("-").Lit(1)),
-		jen.If(
-			jen.Id("n").Op(":=").Len(jen.Id("i").Dot("prompts")),
-			jen.Id("n").Op(">").Lit(0).Op("&&").Id("i").Dot("prompts").Index(jen.Id("n").Op("-").Lit(1)).Dot("fp").Op(">=").Id("i").Dot("fp"),
-		).Block(jen.Id("i").Dot("finish").Call()),
-	}
 }

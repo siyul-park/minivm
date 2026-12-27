@@ -174,7 +174,6 @@ const (
 
 	SizeofRecord = unsafe.Sizeof(Record{})
 	RecordFB     = unsafe.Offsetof(Record{}.FB)
-	RecordSP     = unsafe.Offsetof(Record{}.SP)
 	RecordPC     = unsafe.Offsetof(Record{}.PC)
 	RecordEntry  = unsafe.Offsetof(Record{}.Entry)
 

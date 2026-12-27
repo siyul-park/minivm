@@ -37,8 +37,15 @@ type VMMarshaler interface {
 type Encoder struct {
 	interp   *Interpreter
 	registry *Registry
-	seen     map[unsafe.Pointer]bool
+	seen     map[visit]bool
 	owned    []int
+}
+
+// visit is one Go value being converted: a slice and its first element share an
+// address, so the address alone does not name it.
+type visit struct {
+	ptr unsafe.Pointer
+	typ reflect.Type
 }
 
 // extent reports the base pointer and length of the Go array or slice at p.
@@ -156,10 +163,11 @@ func marshalPointer(elem *conversion) (MarshalerFunc, boxer) {
 		if target == nil {
 			return types.Null, nil
 		}
-		if !e.enter(target) {
+		v := visit{target, elem.typ}
+		if !e.enter(v) {
 			return nil, fmt.Errorf("%w: %s", ErrMarshalCycle, elem.typ)
 		}
-		defer e.leave(target)
+		defer e.leave(v)
 		return elem.value(e, target)
 	}
 	return value, func(e *Encoder, p unsafe.Pointer) (types.Boxed, error) {
@@ -167,10 +175,11 @@ func marshalPointer(elem *conversion) (MarshalerFunc, boxer) {
 		if target == nil {
 			return types.BoxedNull, nil
 		}
-		if !e.enter(target) {
+		v := visit{target, elem.typ}
+		if !e.enter(v) {
 			return 0, fmt.Errorf("%w: %s", ErrMarshalCycle, elem.typ)
 		}
-		defer e.leave(target)
+		defer e.leave(v)
 		return elem.box(e, target)
 	}
 }
@@ -196,7 +205,7 @@ func marshalStruct(vm *types.StructType, fields []field) MarshalerFunc {
 				return nil, fmt.Errorf("struct field %s: %w", f.name, err)
 			}
 			if vm.Fields[idx].Kind == types.KindI64 {
-				out.SetRaw(idx, uint64(e.interp.unboxI64(boxed)))
+				out.SetRaw(idx, uint64(e.interp.unboxI64(&boxed)))
 			} else {
 				out.SetField(idx, boxed)
 			}
@@ -270,10 +279,11 @@ func marshalArray(t reflect.Type, at *types.ArrayType, elem *conversion) Marshal
 	return func(e *Encoder, p unsafe.Pointer) (types.Value, error) {
 		base, n := bounds(p)
 		if base != nil {
-			if !e.enter(base) {
+			v := visit{base, t}
+			if !e.enter(v) {
 				return nil, fmt.Errorf("%w: %s", ErrMarshalCycle, t)
 			}
-			defer e.leave(base)
+			defer e.leave(v)
 		}
 		array := types.NewArray(&e.interp.heap, at, n)
 		for idx := range n {
@@ -324,10 +334,11 @@ func marshalMap(t reflect.Type, mt *types.MapType, key, elem *conversion) Marsha
 	shared := !key.host && !elem.host
 	return func(e *Encoder, p unsafe.Pointer) (types.Value, error) {
 		if target := *(*unsafe.Pointer)(p); target != nil {
-			if !e.enter(target) {
+			v := visit{target, t}
+			if !e.enter(v) {
 				return nil, fmt.Errorf("%w: %s", ErrMarshalCycle, t)
 			}
-			defer e.leave(target)
+			defer e.leave(v)
 		}
 		rv := reflect.NewAt(t, p).Elem()
 		out := types.NewMap(&e.interp.heap, mt, rv.Len())
@@ -612,7 +623,7 @@ func (e *Encoder) boxAs(val types.Value, typ types.Type) (types.Boxed, error) {
 		}
 		return types.BoxF64(f), nil
 	case types.KindRef:
-		if err := verify(val, typ); err != nil {
+		if err := assignable(val, typ); err != nil {
 			return 0, err
 		}
 		return e.ref(val)
@@ -621,15 +632,15 @@ func (e *Encoder) boxAs(val types.Value, typ types.Type) (types.Boxed, error) {
 	}
 }
 
-// verify reports whether a standalone value may occupy a ref slot of typ.
-func verify(val types.Value, typ types.Type) error {
+// assignable reports whether a standalone value may occupy a ref slot of typ.
+func assignable(val types.Value, typ types.Type) error {
 	if typ.Equals(types.TypeAny()) {
 		return nil
 	}
 	if val == nil {
 		return fmt.Errorf("%w: source=<nil> target=%s", ErrTypeMismatch, typ)
 	}
-	if actual := val.Type(); actual == nil || !actual.Equals(typ) {
+	if actual := val.Type(); actual == nil || !typ.Cast(actual) {
 		return fmt.Errorf("%w: source=%T target=%s", ErrTypeMismatch, val, typ)
 	}
 	return nil
@@ -662,21 +673,21 @@ func (e *Encoder) disown(word types.Boxed) {
 	}
 }
 
-// enter records ptr as being converted and reports whether it already was, so a
-// pointer that reaches itself fails instead of recursing forever.
-func (e *Encoder) enter(ptr unsafe.Pointer) bool {
-	if e.seen[ptr] {
+// enter records v as being converted and reports whether it already was, so a
+// value that reaches itself fails instead of recursing forever.
+func (e *Encoder) enter(v visit) bool {
+	if e.seen[v] {
 		return false
 	}
 	if e.seen == nil {
-		e.seen = make(map[unsafe.Pointer]bool)
+		e.seen = make(map[visit]bool)
 	}
-	e.seen[ptr] = true
+	e.seen[v] = true
 	return true
 }
 
-func (e *Encoder) leave(ptr unsafe.Pointer) {
-	delete(e.seen, ptr)
+func (e *Encoder) leave(v visit) {
+	delete(e.seen, v)
 }
 
 // mapKey selects how a Go key boxes, from the key kind the map type already

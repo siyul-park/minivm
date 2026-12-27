@@ -2,6 +2,8 @@ package transform_test
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -9,9 +11,29 @@ import (
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/internal/transform"
 	"github.com/siyul-park/minivm/pass"
+	"github.com/siyul-park/minivm/program"
 	"github.com/siyul-park/minivm/types"
 	"github.com/stretchr/testify/require"
 )
+
+// checked runs a pass over a manager that holds every analysis, and requires
+// that what is left after it is what a new manager computes.
+type checked struct {
+	pass.Pass[*ssa.Function]
+	t testing.TB
+}
+
+func (c checked) Run(m *pass.Manager, f *ssa.Function) (pass.Preserved, error) {
+	results(m, f)
+	preserved, err := c.Pass.Run(m, f)
+	m.Invalidate(preserved)
+	require.Equal(c.t, results(pass.NewManager(), f), results(m, f), "%T", c.Pass)
+	return preserved, err
+}
+
+func results(m *pass.Manager, f *ssa.Function) []any {
+	return []any{m.Get(ssa.Order, f), m.Get(ssa.Dominance, f), m.Get(ssa.Loops, f), m.Get(ssa.Definitions, f), m.Get(ssa.Incoming, f)}
+}
 
 func names(passes []pass.Pass[*ssa.Function]) []string {
 	out := make([]string, len(passes))
@@ -55,17 +77,14 @@ func TestO2(t *testing.T) {
 
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum1, sum2, second}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		pipeline := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O2() {
-			pipeline.Add(p)
-		}
-		out, err := pipeline.Run(pass.NewManager(), fn)
+		pipeline.Add(transform.O2()...)
+		_, err := pipeline.Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.Same(t, fn, out)
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		got := ssa.Format(fn)
 		require.NotContains(t, got, "int.add")
@@ -125,32 +144,48 @@ func TestO3(t *testing.T) {
 
 		b.Term(exit, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{counter}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		pipeline := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			pipeline.Add(p)
-		}
-		out, err := pipeline.Run(pass.NewManager(), fn)
+		pipeline.Add(transform.O3()...)
+		_, err := pipeline.Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.Same(t, fn, out)
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		got := ssa.Format(fn)
 		require.Equal(t, 1, strings.Count(got, "guard.shape"))
 		require.Equal(t, 2, strings.Count(got, "int.add"))
 		require.Equal(t, 1, strings.Count(blockChunk(got, 0), "int.add"))
 	})
+
+	t.Run("reports preserved only what a new manager computes", func(t *testing.T) {
+		files, err := filepath.Glob("../../benchmarks/fixtures/*.mvm")
+		require.NoError(t, err)
+		require.NotEmpty(t, files)
+		for _, file := range files {
+			source, err := os.Open(file)
+			require.NoError(t, err)
+			prog, err := program.Parse(source)
+			require.NoError(t, err)
+			require.NoError(t, source.Close())
+			pipeline := pass.NewPipeline[*ssa.Function]()
+			for _, p := range transform.O3() {
+				pipeline.Add(checked{p, t})
+			}
+			_, err = transform.NewSSAPass(pipeline, true).Run(pass.NewManager(), prog)
+			require.NoError(t, err, filepath.Base(file))
+		}
+	})
 }
 
 func TestSpeculate(t *testing.T) {
 	t.Run("is O3 with a promotion that speculates, running late passes before the last dead-code removal", func(t *testing.T) {
 		late := transform.NewBCEPass(transform.Profiles{})
-		got := transform.Speculate(transform.Profiles{}, late)
+		got := transform.Speculate(transform.Profiles{}, nil, late)
 		require.Equal(t, names(transform.O3(late)), names(got))
 		at := slices.IndexFunc(got, func(p pass.Pass[*ssa.Function]) bool { _, ok := p.(*transform.PromotePass); return ok })
 		require.GreaterOrEqual(t, at, 0)
-		require.Equal(t, transform.NewSpeculativePromotePass(transform.Profiles{}), got[at])
+		require.Equal(t, transform.NewSpeculativePromotePass(transform.Profiles{}, nil), got[at])
 	})
 }

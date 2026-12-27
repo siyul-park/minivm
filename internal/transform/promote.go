@@ -7,12 +7,14 @@ import (
 	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
+	"github.com/siyul-park/minivm/types"
 )
 
 // PromotePass converts eligible entry-frame locals to SSA values: a local
 // declared scalar, and an any local that only ever holds one scalar kind.
 type PromotePass struct {
 	profiles    Profiles
+	declared    []types.Type
 	speculative bool
 }
 
@@ -22,6 +24,20 @@ type PromotePass struct {
 type slot struct {
 	kind  ssa.Type
 	boxed bool
+}
+
+// candidate is what promotion learns of one local of the entry frame.
+type candidate struct {
+	// kind is the scalar type its accesses or its converted stores give it,
+	// cast the one its loads are cast to; zero is none yet.
+	kind, cast ssa.Type
+	stored     bool
+	// loaded is a load of the scalar, boxed an access of a ref.
+	loaded, boxed bool
+	// blocked, misused and inexact are what keeps it in memory: conflicting
+	// kinds or an unconvertible store, a load a raw scalar cannot serve, and
+	// a stored value whose type is not exact.
+	blocked, misused, inexact bool
 }
 
 // chains indexes function for what promotion converts around the refs stored
@@ -35,7 +51,7 @@ type chains struct {
 	states   map[ssa.Value]ssa.Operation
 	calls    map[ssa.Value]ssa.Operation
 	params   map[ssa.Value]site
-	incoming map[int][]ssa.Edge
+	incoming [][]ssa.Edge
 	forked   map[ssa.Value]bool
 }
 
@@ -64,13 +80,14 @@ func NewPromotePass() *PromotePass {
 // the local (a call result, or the join of a typed fast path and a slow call)
 // is guarded as k where it is produced, deopting at the store's state. An any
 // local is not promoted when profiles hold its entry offset as refuted, or the
-// offset of a store into it.
-func NewSpeculativePromotePass(profiles Profiles) *PromotePass {
-	return &PromotePass{profiles: profiles, speculative: true}
+// offset of a store into it. declared types the entry frame's locals: one
+// declared scalar promotes though nothing loads it.
+func NewSpeculativePromotePass(profiles Profiles, declared []types.Type) *PromotePass {
+	return &PromotePass{profiles: profiles, declared: declared, speculative: true}
 }
 
 // Run applies the pass to one SSA function.
-func (p *PromotePass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
+func (p *PromotePass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	chain := &chains{
 		boxes:    map[ssa.Value]ssa.Value{},
 		uses:     map[ssa.Value]int{},
@@ -78,7 +95,7 @@ func (p *PromotePass) Run(_ *pass.Manager, function *ssa.Function) (bool, error)
 		states:   map[ssa.Value]ssa.Operation{},
 		calls:    map[ssa.Value]ssa.Operation{},
 		params:   map[ssa.Value]site{},
-		incoming: map[int][]ssa.Edge{},
+		incoming: m.Get(ssa.Incoming, function),
 		forked:   map[ssa.Value]bool{},
 	}
 	for b := range function.Len() {
@@ -108,32 +125,28 @@ func (p *PromotePass) Run(_ *pass.Manager, function *ssa.Function) (bool, error)
 			chain.uses[arg]++
 		}
 		for _, edge := range block.Terminator.Edges {
-			chain.incoming[edge.Block] = append(chain.incoming[edge.Block], edge)
 			for _, arg := range edge.Args {
 				chain.uses[arg]++
 				chain.forked[arg] = chain.forked[arg] || len(block.Terminator.Edges) > 1
 			}
 		}
 	}
-	slots := promotable(function, chain, p.profiles, p.speculative)
+	slots := p.promotable(m, function, chain)
 	if len(slots) == 0 {
-		return true, nil
+		return pass.All, nil
 	}
-	*function = *promote(function, chain, slots)
-	return false, nil
+	return replace(function, promote(m, function, chain, slots)), nil
 }
 
-func promotable(function *ssa.Function, chain *chains, profiles Profiles, speculative bool) map[int]slot {
-	kinds, stored, blocked := map[int]ssa.Type{}, map[int]bool{}, map[int]bool{}
-	boxed, loaded, loads := map[int]bool{}, map[int]bool{}, map[ssa.Value]int{}
+func (p *PromotePass) promotable(m *pass.Manager, function *ssa.Function, chain *chains) map[int]slot {
+	candidates, loads := map[int]*candidate{}, map[ssa.Value]int{}
 	// A raw i1, i8, or i32 keeps no tag, so an any slot holds one only when
 	// every value stored has the exact tag of its type (exactness): else its
 	// ref.test would not fold and would bridge on every pass.
 	var exact map[ssa.Value]bool
-	if speculative {
-		exact = exactness(function)
+	if p.speculative {
+		exact = exactness(m, function)
 	}
-	inexact := map[int]bool{}
 	var stores []site
 	for b := range function.Len() {
 		for i, operation := range function.Block(b).Operations {
@@ -160,32 +173,38 @@ func promotable(function *ssa.Function, chain *chains, profiles Profiles, specul
 				continue
 			}
 			index, t := operation.Slot.Index, function.Type(held)
+			c := candidates[index]
+			if c == nil {
+				c = &candidate{}
+				candidates[index] = c
+			}
 			switch {
 			case t == ssa.TypeRef && operation.Op == ssa.OpStore:
-				boxed[index] = true
+				c.boxed = true
 				stores = append(stores, site{b, i})
 			case t == ssa.TypeRef:
-				boxed[index], loads[held] = true, index
+				c.boxed, loads[held] = true, index
 			default:
-				if prior, seen := kinds[index]; seen && prior != t {
-					blocked[index] = true
-				}
-				kinds[index] = t
-				loaded[index] = loaded[index] || operation.Op == ssa.OpLoad
-				inexact[index] = inexact[index] || operation.Op == ssa.OpStore && !exact[held]
+				c.blocked = c.blocked || c.kind != 0 && c.kind != t
+				c.kind = t
+				c.loaded = c.loaded || operation.Op == ssa.OpLoad
+				c.inexact = c.inexact || operation.Op == ssa.OpStore && !exact[held]
 			}
-			stored[index] = stored[index] || operation.Op == ssa.OpStore
+			c.stored = c.stored || operation.Op == ssa.OpStore
 		}
 	}
 
 	slots := map[int]slot{}
-	for index, kind := range kinds {
-		if !blocked[index] && stored[index] && !boxed[index] {
-			slots[index] = slot{kind: kind}
+	for index, c := range candidates {
+		// A speculative pass reads the entry word of an any local unguarded
+		// when nothing loads it, so only one declared scalar is safe then.
+		scalar := index < len(p.declared) && p.declared[index].Kind() != types.KindRef
+		if c.kind != 0 && (c.loaded || scalar || !p.speculative) && !c.blocked && c.stored && !c.boxed {
+			slots[index] = slot{kind: c.kind}
 		}
 	}
 	head := function.Entry()
-	if len(loads) == 0 || !speculative || profiles.Of(head.Address).Refuted[head.IP] {
+	if len(loads) == 0 || !p.speculative || p.profiles.Of(head.Address).Refuted[head.IP] {
 		return slots
 	}
 	// A store of a ref into an any slot leaves the slot a raw scalar when the
@@ -200,20 +219,21 @@ func promotable(function *ssa.Function, chain *chains, profiles Profiles, specul
 store:
 	for _, s := range stores {
 		operation := function.Block(s.block).Operations[s.index]
-		index, held := operation.Slot.Index, operation.Args[0]
+		held := operation.Args[0]
+		c := candidates[operation.Slot.Index]
 		state, ok := chain.states[operation.State]
 		if !ok {
-			blocked[index] = true
+			c.blocked = true
 			continue
 		}
 		frame := state.Frames[entry(state)]
 		n := len(frame.Stack)
-		if n == 0 || frame.Stack[n-1] != (ssa.Operand{Value: held, Owned: true}) || profiles.Of(frame.Address).Refuted[frame.IP] {
-			blocked[index] = true
+		if n == 0 || frame.Stack[n-1] != (ssa.Operand{Value: held, Owned: true}) || p.profiles.Of(frame.Address).Refuted[frame.IP] {
+			c.blocked = true
 			continue
 		}
 		if _, isLoad := loads[held]; isLoad {
-			blocked[index] = true
+			c.blocked = true
 			continue
 		}
 		param, isParam := chain.params[held]
@@ -221,18 +241,18 @@ store:
 			continue
 		}
 		if param.block != s.block || param.block == 0 || chain.uses[held] != 1 {
-			blocked[index] = true
+			c.blocked = true
 			continue
 		}
 		for _, earlier := range function.Block(s.block).Operations[:s.index] {
 			if earlier.Op != ssa.OpState {
-				blocked[index] = true
+				c.blocked = true
 				continue store
 			}
 		}
 		for _, o := range frame.Stack[:n-1] {
 			if peer, joined := chain.params[o.Value]; joined && peer.block == s.block {
-				blocked[index] = true
+				c.blocked = true
 				continue store
 			}
 		}
@@ -242,24 +262,22 @@ store:
 			if scalar, isBox := chain.boxes[arg]; isBox {
 				t := function.Type(scalar)
 				if chain.uses[arg] != 1 || chain.named[arg] != 0 || t == ssa.TypeRef || t == ssa.TypeState || kind != 0 && kind != t || !exact[scalar] {
-					blocked[index] = true
+					c.blocked = true
 					continue store
 				}
 				kind = t
 				continue
 			}
 			if _, isLoad := loads[arg]; isLoad || function.Type(arg) != ssa.TypeRef || chain.forked[arg] {
-				blocked[index] = true
+				c.blocked = true
 				continue store
 			}
 		}
 		if kind == 0 {
 			continue
 		}
-		if prior := kinds[index]; prior != 0 && prior != kind {
-			blocked[index] = true
-		}
-		kinds[index] = kind
+		c.blocked = c.blocked || c.kind != 0 && c.kind != kind
+		c.kind = kind
 	}
 
 	// A load of an any slot may be tested, cast to a scalar, retained,
@@ -269,7 +287,6 @@ store:
 	// (see build). A load passed twice to one call, or to a call whose state
 	// does not hold it as an operand, is not among them, and misuses its slot,
 	// as do casts of its loads to two kinds.
-	misused, casts := map[int]bool{}, map[int]ssa.Type{}
 	for b := range function.Len() {
 		block := function.Block(b)
 		for _, operation := range block.Operations {
@@ -281,15 +298,14 @@ store:
 					break
 				}
 				t := function.Type(operation.Results[0])
-				if prior, seen := casts[index]; t == ssa.TypeRef || seen && prior != t {
-					misused[index] = true
-				}
-				casts[index] = t
+				c := candidates[index]
+				c.misused = c.misused || t == ssa.TypeRef || c.cast != 0 && c.cast != t
+				c.cast = t
 			case ssa.OpCall:
 				args := passed(operation)
 				if len(args) < len(operation.Args) {
 					if index, ok := loads[operation.Args[len(args)]]; ok {
-						misused[index] = true
+						candidates[index].misused = true
 					}
 				}
 				state := chain.states[operation.State]
@@ -301,13 +317,13 @@ store:
 				for j, arg := range args {
 					index, ok := loads[arg]
 					if ok && (below < 0 || stack[below+j].Value != arg || slices.Index(operation.Args, arg) != j) {
-						misused[index] = true
+						candidates[index].misused = true
 					}
 				}
 			default:
 				for _, arg := range operation.Args {
 					if index, ok := loads[arg]; ok {
-						misused[index] = true
+						candidates[index].misused = true
 					}
 				}
 			}
@@ -316,27 +332,27 @@ store:
 		if term.Term != ssa.TermReturn {
 			for _, arg := range term.Args {
 				if index, ok := loads[arg]; ok {
-					misused[index] = true
+					candidates[index].misused = true
 				}
 			}
 		}
 		for _, edge := range term.Edges {
 			for _, arg := range edge.Args {
 				if index, ok := loads[arg]; ok {
-					misused[index] = true
+					candidates[index].misused = true
 				}
 			}
 		}
 	}
-	for index := range boxed {
-		if blocked[index] || loaded[index] || misused[index] {
+	for index, c := range candidates {
+		if !c.boxed || c.blocked || c.loaded || c.misused {
 			continue
 		}
-		kind, cast := kinds[index], casts[index]
+		kind := c.kind
 		if kind == 0 {
-			kind = cast
+			kind = c.cast
 		}
-		if kind == 0 || cast != 0 && cast != kind || inexact[index] {
+		if kind == 0 || c.cast != 0 && c.cast != kind || c.inexact {
 			continue
 		}
 		slots[index] = slot{kind: kind, boxed: true}
@@ -346,7 +362,7 @@ store:
 
 // promote rewrites function with slots as SSA values. The first build keeps
 // every entry value; the second keeps only those a load or a join reads.
-func promote(function *ssa.Function, chain *chains, slots map[int]slot) *ssa.Function {
+func promote(m *pass.Manager, function *ssa.Function, chain *chains, slots map[int]slot) *ssa.Function {
 	indexes := slices.Sorted(maps.Keys(slots))
 	live := map[int]bool{}
 	for _, index := range indexes {
@@ -370,24 +386,25 @@ func promote(function *ssa.Function, chain *chains, slots map[int]slot) *ssa.Fun
 			}
 		}
 	}
-	next, read := build(function, chain, slots, indexes, live, edit)
+	next, read := build(m, function, chain, slots, indexes, live, edit)
 	if len(read) == len(indexes) {
 		return next
 	}
-	next, _ = build(function, chain, slots, indexes, read, edit)
+	next, _ = build(m, function, chain, slots, indexes, read, edit)
 	return next
 }
 
 // build rewrites function with slots as SSA values, loading and guarding the
 // entry word of each live slot at block 0. It returns the slots whose entry
-// value a load or a join param read: a state that still holds the entry value
-// omits the local, since its slot keeps the word. The entry word of an any
-// slot stays in memory, so the exit that writes a local back, and the return
-// that releases the slot, account for it.
-func build(function *ssa.Function, chain *chains, slots map[int]slot, indexes []int, live map[int]bool, edit *edits) (*ssa.Function, map[int]bool) {
+// value a load or a join param read: a state omits a local no store has
+// reached, since its slot keeps the entry word. A stored local is named even
+// when it holds the entry value again, since an exit may have written the slot
+// since. The entry word of an any slot stays in memory, so the exit that
+// writes a local back, and the return that releases the slot, account for it.
+func build(m *pass.Manager, function *ssa.Function, chain *chains, slots map[int]slot, indexes []int, live map[int]bool, edit *edits) (*ssa.Function, map[int]bool) {
 	guards := slices.ContainsFunc(indexes, func(index int) bool { return live[index] && (slots[index].boxed || slots[index].kind == ssa.TypeI64) })
 
-	params, children := placements(function, slots, indexes)
+	params, children := placements(m, function, slots, indexes)
 	retyped, dropped := edit.retyped, edit.dropped
 
 	r := newRebuilder(function)
@@ -403,14 +420,14 @@ func build(function *ssa.Function, chain *chains, slots map[int]slot, indexes []
 		}
 	}
 	// settle states state with the values the promoted slots hold in reaching.
-	settle := func(state ssa.Operation, reaching map[int]ssa.Value) ssa.Operation {
+	settle := func(state ssa.Operation, reaching map[int]ssa.Value, stored map[int]bool) ssa.Operation {
 		at := entry(state)
 		stack := state.Frames[at].Stack
 		for i, o := range stack {
 			stack[i].Owned = o.Owned && r.builder.Type(o.Value) == ssa.TypeRef
 		}
 		for _, index := range indexes {
-			if v := reaching[index]; v != entered[index] {
+			if v := reaching[index]; stored[index] || v != entered[index] {
 				state.Frames[at].Locals = append(state.Frames[at].Locals, ssa.Local{Index: index, Value: v})
 			}
 		}
@@ -423,8 +440,8 @@ func build(function *ssa.Function, chain *chains, slots map[int]slot, indexes []
 		r.builder.Add(id, ssa.Operation{Op: ssa.OpRefRelease, Args: []ssa.Value{held}, State: state})
 		return guarded
 	}
-	var walk func(block int, reaching map[int]ssa.Value)
-	walk = func(block int, reaching map[int]ssa.Value) {
+	var walk func(block int, reaching map[int]ssa.Value, stored map[int]bool)
+	walk = func(block int, reaching map[int]ssa.Value, stored map[int]bool) {
 		id := r.block(block)
 		b := function.Block(block)
 		for _, param := range b.Params {
@@ -499,7 +516,7 @@ func build(function *ssa.Function, chain *chains, slots map[int]slot, indexes []
 				if _, ok := retyped[original.Args[0]]; !ok && function.Type(original.Args[0]) == ssa.TypeRef {
 					held = unbox(id, held, operation.State, slots[index].kind)
 				}
-				reaching[index] = held
+				reaching[index], stored[index] = held, true
 				if slots[index].kind == ssa.TypeI64 {
 					raw[held] = true
 				}
@@ -512,7 +529,7 @@ func build(function *ssa.Function, chain *chains, slots map[int]slot, indexes []
 			case (operation.Op == ssa.OpRefRetain || operation.Op == ssa.OpRefRelease) && loaded[original.Args[0]]:
 				continue
 			case operation.Op == ssa.OpState:
-				operation = settle(operation, reaching)
+				operation = settle(operation, reaching, stored)
 				call, ok := chain.calls[original.Results[0]]
 				if !ok {
 					break
@@ -587,7 +604,7 @@ func build(function *ssa.Function, chain *chains, slots map[int]slot, indexes []
 				state := r.operation(chain.states[store.State])
 				stack := state.Frames[entry(state)].Stack
 				stack[len(stack)-1] = ssa.Operand{Value: r.values[arg], Owned: true}
-				state = settle(state, reaching)
+				state = settle(state, reaching, stored)
 				state.Results = []ssa.Value{r.builder.Value(ssa.TypeState)}
 				r.builder.Add(id, state)
 				term.Edges[i].Args[j] = unbox(id, r.values[arg], state.Results[0], slots[store.Slot.Index].kind)
@@ -600,10 +617,10 @@ func build(function *ssa.Function, chain *chains, slots map[int]slot, indexes []
 		r.builder.Term(id, term)
 
 		for _, child := range children[block] {
-			walk(child, maps.Clone(reaching))
+			walk(child, maps.Clone(reaching), maps.Clone(stored))
 		}
 	}
-	walk(0, map[int]ssa.Value{})
+	walk(0, map[int]ssa.Value{}, map[int]bool{})
 
 	return r.builder.Build(), read
 }
@@ -629,8 +646,8 @@ func seed(r *rebuilder, id int) ssa.Value {
 
 // placements returns the slots each block takes a param for, and the blocks it
 // dominates directly.
-func placements(function *ssa.Function, slots map[int]slot, indexes []int) (params, children [][]int) {
-	dominance := graph.NewDominance(function)
+func placements(m *pass.Manager, function *ssa.Function, slots map[int]slot, indexes []int) (params, children [][]int) {
+	dominance := m.Get(ssa.Dominance, function)
 	stored := map[int][]int{}
 	for block := range function.Len() {
 		for _, operation := range function.Block(block).Operations {

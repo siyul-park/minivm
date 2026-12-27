@@ -27,10 +27,10 @@ type run[U, R any] func(*pass.Manager, U) (R, error)
 func sliceFunction(array types.Type) *types.Function {
 	return types.NewFunctionBuilder(&types.FunctionType{
 		Params:  []types.Type{array, types.TypeI32()},
-		Returns: []types.Type{types.TypeI32()}}).Append(
-		instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_SLICE),
-		instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.SWAP),
-		instr.MustNew(instr.GLOBAL_SET, 0), instr.MustNew(instr.RETURN)).MustBuild()
+		Returns: []types.Type{types.TypeI32()}}).
+		Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 3).Emit(instr.ARRAY_SLICE).
+		Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.SWAP).
+		Emit(instr.GLOBAL_SET, 0).Emit(instr.RETURN).MustBuild()
 }
 
 func pipeline() *pass.Pipeline[*ssa.Function] {
@@ -47,9 +47,9 @@ func pipeline() *pass.Pipeline[*ssa.Function] {
 // castOrBranch appends the cast of the stack's top to the type at index, which
 // branches to miss with the value untouched when it does not hold.
 func castOrBranch(fn *types.FunctionBuilder, index uint64, miss instr.Label) {
-	fn.Append(instr.MustNew(instr.DUP), instr.MustNew(instr.REF_TEST, index), instr.MustNew(instr.I32_EQZ))
+	fn.Emit(instr.DUP).Emit(instr.REF_TEST, index).Emit(instr.I32_EQZ)
 	fn.BrIf(miss)
-	fn.Append(instr.MustNew(instr.REF_CAST, index))
+	fn.Emit(instr.REF_CAST, index)
 }
 
 // positioned gives the instruction at index i of code the source base+i+1.
@@ -94,6 +94,426 @@ func duplicateConstants(input *program.Program) *program.Program {
 	return &out
 }
 
+// o3 returns the optimizing pipeline.
+func o3() *pass.Pipeline[*ssa.Function] {
+	p := pass.NewPipeline[*ssa.Function]()
+	p.Add(transform.O3()...)
+	return p
+}
+
+// opcodesOf returns the opcode of each instruction of code.
+func opcodesOf(code []byte) []instr.Opcode {
+	var ops []instr.Opcode
+	instr.ForEach(code, func(_ int, inst instr.Instruction) bool {
+		ops = append(ops, inst.Opcode())
+		return true
+	})
+	return ops
+}
+
+// bumpedTwice calls a closure that increments its capture twice.
+func bumpedTwice() *program.Program {
+	counter := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Captures(types.TypeI32()).Locals(types.TypeI32()).
+		Emit(instr.UPVAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).
+		Emit(instr.LOCAL_GET, 0).Emit(instr.UPVAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN).MustBuild()
+	return program.New([]instr.Instruction{
+		instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.LOCAL_SET, 0),
+		instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CALL)},
+		program.WithConstants(counter), program.WithLocals(types.TypeAny()))
+}
+
+// slicedToGlobal stores a slice to a global and returns it.
+func slicedToGlobal() *program.Program {
+	arrayType := types.NewArrayType(types.TypeI32())
+	fn := types.NewFunctionBuilder(&types.FunctionType{
+		Params:  []types.Type{arrayType},
+		Returns: []types.Type{arrayType}}).Locals(arrayType).
+		Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_SLICE).
+		Emit(instr.LOCAL_SET, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.GLOBAL_SET, 0).
+		Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN).MustBuild()
+	return program.New([]instr.Instruction{
+		instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+		program.WithConstants(fn, types.TypedArray[int32]{1, 2, 3}), program.WithGlobals(arrayType), program.WithTypes(arrayType))
+}
+
+// storedThroughSet stores a value through array.set and reads it again.
+func storedThroughSet() *program.Program {
+	arrayType := types.NewArrayType(types.TypeI32())
+	// The stored value is the operation's last of three operands: a dup would bury the others.
+	fn := types.NewFunctionBuilder(&types.FunctionType{
+		Params:  []types.Type{arrayType, types.TypeI32(), types.TypeI32()},
+		Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32()).
+		Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 3).Emit(instr.ARRAY_SLICE).
+		Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).
+		Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_TEE, 3).
+		Emit(instr.ARRAY_SET).Emit(instr.LOCAL_GET, 3).Emit(instr.RETURN).MustBuild()
+	return program.New([]instr.Instruction{
+		instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 5),
+		instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+		program.WithConstants(fn, types.TypedArray[int32]{1, 2, 3, 4}), program.WithTypes(arrayType))
+}
+
+// storedTwice stores one sum to two globals in a row.
+func storedTwice() *program.Program {
+	fn := types.NewFunctionBuilder(&types.FunctionType{
+		Params:  []types.Type{types.TypeI32(), types.TypeI32()},
+		Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32()).
+		Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).
+		Emit(instr.LOCAL_GET, 2).Emit(instr.GLOBAL_SET, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.GLOBAL_SET, 1).
+		Emit(instr.I32_CONST, 1).Emit(instr.RETURN).MustBuild()
+
+	return program.New([]instr.Instruction{
+		instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 3),
+		instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+		program.WithConstants(fn), program.WithGlobals(types.TypeI32(), types.TypeI32()))
+}
+
+// calledThrice calls one closure value three times.
+func calledThrice() *program.Program {
+	// A call can trap, and a trap exposes the stack the caller left.
+	bump := types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeI32()).
+		Emit(instr.UPVAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.UPVAL_SET, 0).
+		Emit(instr.RETURN).MustBuild()
+	outer := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeAny()).
+		Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, 1).Emit(instr.CLOSURE_NEW).
+		Emit(instr.DUP).Emit(instr.DUP).Emit(instr.CALL).Emit(instr.CALL).Emit(instr.CALL).
+		Emit(instr.I32_CONST, 1).Emit(instr.RETURN).MustBuild()
+
+	return program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(outer, bump))
+}
+
+// usedAfterPush reads a sum again after pushing another operand.
+func usedAfterPush() *program.Program {
+	fn := types.NewFunctionBuilder(&types.FunctionType{
+		Params:  []types.Type{types.TypeI32(), types.TypeI32()},
+		Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32()).
+		Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).
+		Emit(instr.LOCAL_GET, 2).Emit(instr.GLOBAL_SET, 0).
+		Emit(instr.I32_CONST, 7).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_SUB).Emit(instr.RETURN).MustBuild()
+
+	return program.New([]instr.Instruction{
+		instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 3),
+		instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+		program.WithConstants(fn), program.WithGlobals(types.TypeI32()))
+}
+
+// loadedAheadOfProduct returns (sum + arr[i] * (i % 7)) * sum through a temporary.
+func loadedAheadOfProduct() *program.Program {
+	arrayType := types.NewArrayType(types.TypeI32())
+	// sum + arr[i] * (i % 7) through a temporary: the add needs sum beneath the
+	// whole product, so sum is loaded before the product's first operation.
+	fn := types.NewFunctionBuilder(&types.FunctionType{
+		Params:  []types.Type{types.TypeI32(), arrayType, types.TypeI32()},
+		Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32()).
+		Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_GET).
+		Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 7).Emit(instr.I32_REM_S).Emit(instr.I32_MUL).
+		Emit(instr.LOCAL_SET, 3).
+		Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_ADD).
+		Emit(instr.LOCAL_GET, 0).Emit(instr.I32_MUL).Emit(instr.RETURN).MustBuild()
+
+	return program.New([]instr.Instruction{
+		instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.I32_CONST, 2),
+		instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+		program.WithConstants(fn, types.TypedArray[int32]{1, 2, 3}), program.WithTypes(arrayType))
+}
+
+// offsetSum returns (sum + arr[idx]) * sum, computed through a temporary: the add
+// needs sum beneath the load's result, so sum is loaded first rather than homing
+// the result. array.get can trap; sum is a real local.get that holds its own reference.
+func offsetSum() *types.Function {
+	arrayType := types.NewArrayType(types.TypeI32())
+
+	return types.NewFunctionBuilder(&types.FunctionType{
+		Params:  []types.Type{types.TypeI32(), arrayType, types.TypeI32()},
+		Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32()).
+		Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_GET).Emit(instr.LOCAL_SET, 3).
+		Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_ADD).
+		Emit(instr.LOCAL_GET, 0).Emit(instr.I32_MUL).Emit(instr.RETURN).MustBuild()
+}
+
+// offsetSumCall calls offsetSum on an element in range.
+func offsetSumCall() *program.Program {
+	arrayType := types.NewArrayType(types.TypeI32())
+
+	return program.New([]instr.Instruction{
+		instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.I32_CONST, 1),
+		instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+		program.WithConstants(offsetSum(), types.TypedArray[int32]{1, 2, 3}), program.WithTypes(arrayType))
+}
+
+// sliceKept loops over a slice of its argument, which it keeps in a local.
+func sliceKept() []*program.Program {
+	arrayType := types.NewArrayType(types.TypeI32())
+	// A loop reads and writes a slice of the argument, which it keeps in a local.
+	fn := types.NewFunctionBuilder(&types.FunctionType{
+		Params:  []types.Type{arrayType},
+		Returns: []types.Type{types.TypeI32()}}).Locals(arrayType, types.TypeI32(), types.TypeI32())
+	head, done := fn.Label(), fn.Label()
+	fn.
+		Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 4).Emit(instr.ARRAY_SLICE).
+		Emit(instr.LOCAL_SET, 1).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 2).
+		Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.LOCAL_SET, 3)
+	fn.Bind(head).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 4).Emit(instr.I32_GE_S)
+	fn.BrIf(done)
+	fn.
+		Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_GET).
+		Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3).
+		Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_SET).
+		Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+	fn.Br(head)
+	fn.Bind(done).Emit(instr.LOCAL_GET, 3).Emit(instr.RETURN)
+
+	f := fn.MustBuild()
+
+	return []*program.Program{program.New([]instr.Instruction{
+		instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+		program.WithConstants(f, types.TypedArray[int32]{1, 2, 3, 4}), program.WithTypes(arrayType))}
+}
+
+// storedToBoth stores a slice to an []i32 slot and an any slot, then keeps it on the
+// stack around a loop.
+func storedToBoth() []*program.Program {
+	arrayType := types.NewArrayType(types.TypeI32())
+	// The slice goes to an []i32 slot and an any slot, then stays on the stack around a loop.
+	fn := types.NewFunctionBuilder(&types.FunctionType{
+		Params:  []types.Type{arrayType, types.TypeI32()},
+		Returns: []types.Type{types.TypeI32()}}).Locals(arrayType, types.TypeAny(), types.TypeI32())
+	head, done := fn.Label(), fn.Label()
+	fn.
+		Emit(instr.CONST_GET, 2).Emit(instr.CALL).
+		Emit(instr.DUP).Emit(instr.LOCAL_SET, 2).Emit(instr.DUP).Emit(instr.LOCAL_SET, 3).
+		Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 4)
+	fn.Bind(head).Emit(instr.LOCAL_GET, 4).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_GE_S)
+	fn.BrIf(done)
+	fn.
+		Emit(instr.DUP).Emit(instr.ARRAY_LEN).Emit(instr.DROP).
+		Emit(instr.LOCAL_GET, 4).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 4)
+	fn.Br(head)
+	fn.Bind(done).Emit(instr.ARRAY_LEN).Emit(instr.RETURN)
+
+	f := fn.MustBuild()
+	// The reference comes from a call, whose result type emit does not know.
+	helper := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{arrayType}}).
+		Emit(instr.CONST_GET, 1).Emit(instr.RETURN).MustBuild()
+	prog := program.New([]instr.Instruction{
+		instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+		program.WithConstants(f, types.TypedArray[int32]{1, 2, 3}, helper), program.WithTypes(arrayType))
+
+	return []*program.Program{prog}
+}
+
+func otherStruct() *types.StructType {
+	return types.NewStructType(types.NewStructField(types.TypeF64()))
+}
+
+// loadedThenStored reads a capture and stores it, on one branch, to a slot of
+// another struct type.
+func loadedThenStored() []*program.Program {
+	first := types.NewStructType(types.NewStructField(types.TypeI32()))
+	second := otherStruct()
+	// The capture is read twice and stored only on one branch, to a slot of another struct type.
+	fn := types.NewFunctionBuilder(&types.FunctionType{
+		Params:  []types.Type{types.TypeI32()},
+		Returns: []types.Type{types.TypeI32()}}).Captures(first).Locals(second)
+	narrow := fn.Label()
+	fn.Emit(instr.UPVAL_GET, 0).Emit(instr.DROP).Emit(instr.LOCAL_GET, 0)
+	fn.BrIf(narrow)
+	fn.Emit(instr.UPVAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET).Emit(instr.RETURN)
+	fn.Bind(narrow).Emit(instr.UPVAL_GET, 0).Emit(instr.LOCAL_SET, 1).Emit(instr.I32_CONST, 9).Emit(instr.RETURN)
+	f := fn.MustBuild()
+
+	var progs []*program.Program
+	for _, flag := range []uint64{0, 1} {
+		progs = append(progs, program.New([]instr.Instruction{
+			instr.MustNew(instr.I32_CONST, flag), instr.MustNew(instr.I32_CONST, 41), instr.MustNew(instr.STRUCT_NEW, 0),
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL)},
+			program.WithConstants(f), program.WithTypes(first, second)))
+	}
+
+	return progs
+}
+
+// storedOnOneBranch keeps a slice in an any slot, which only one branch stores to an
+// []i32 slot.
+func storedOnOneBranch() []*program.Program {
+	arrayType := types.NewArrayType(types.TypeI32())
+	// A slice lives in an any slot; only one branch stores it to an []i32 slot.
+	fn := types.NewFunctionBuilder(&types.FunctionType{
+		Params:  []types.Type{arrayType, types.TypeI32()},
+		Returns: []types.Type{types.TypeI32()}}).Locals(arrayType, types.TypeAny())
+	narrow := fn.Label()
+	fn.
+		Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_SLICE).
+		Emit(instr.LOCAL_SET, 3).Emit(instr.LOCAL_GET, 1)
+	fn.BrIf(narrow)
+	fn.Emit(instr.LOCAL_GET, 3).Emit(instr.ARRAY_LEN).Emit(instr.LOCAL_GET, 3).Emit(instr.ARRAY_LEN).Emit(instr.I32_ADD).Emit(instr.RETURN)
+	fn.Bind(narrow).Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_SET, 2).Emit(instr.I32_CONST, 9).Emit(instr.RETURN)
+	f := fn.MustBuild()
+
+	var progs []*program.Program
+	for _, flag := range []uint64{0, 1} {
+		progs = append(progs, program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.I32_CONST, flag), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+			program.WithConstants(f, types.TypedArray[int32]{1, 2, 3}), program.WithTypes(arrayType)))
+	}
+
+	return progs
+}
+
+// globalCopied reads a global once and stores it to another on both paths.
+func globalCopied() []*program.Program {
+	wide := types.NewArrayType(types.TypeI64())
+	fn := types.NewFunctionBuilder(&types.FunctionType{
+		Params:  []types.Type{types.TypeI32()},
+		Returns: []types.Type{types.TypeI32()}})
+	other, next := fn.Label(), fn.Label()
+	fn.Emit(instr.GLOBAL_GET, 0).Emit(instr.DROP).Emit(instr.LOCAL_GET, 0)
+	fn.BrIf(other)
+	fn.Emit(instr.GLOBAL_GET, 0).Emit(instr.GLOBAL_SET, 1)
+	fn.Br(next)
+	fn.Bind(other).Emit(instr.GLOBAL_GET, 0).Emit(instr.GLOBAL_SET, 1)
+	fn.Bind(next).Emit(instr.I32_CONST, 7).Emit(instr.RETURN)
+	f := fn.MustBuild()
+
+	var progs []*program.Program
+	for _, flag := range []uint64{0, 1} {
+		progs = append(progs, program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.GLOBAL_SET, 0),
+			instr.MustNew(instr.I32_CONST, flag), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+			program.WithConstants(f, types.TypedArray[int64]{5, 6}), program.WithGlobals(wide, wide), program.WithTypes(wide)))
+	}
+
+	return progs
+}
+
+// joinedReferences picks one of two references by a flag and counts it twice after the
+// join, with the types in both orders.
+func joinedReferences() []*program.Program {
+	arrayType := types.NewArrayType(types.TypeI32())
+	var progs []*program.Program
+	for _, order := range [][2]uint64{{1, 2}, {2, 1}} {
+		fn := types.NewFunctionBuilder(&types.FunctionType{
+			Params:  []types.Type{types.TypeI32(), arrayType, types.TypeAny()},
+			Returns: []types.Type{types.TypeI32()}})
+		other, join := fn.Label(), fn.Label()
+		fn.Emit(instr.LOCAL_GET, 0)
+		fn.BrIf(other)
+		fn.Emit(instr.LOCAL_GET, order[0])
+		fn.Br(join)
+		fn.Bind(other).Emit(instr.LOCAL_GET, order[1])
+		fn.Bind(join).Emit(instr.DUP).Emit(instr.ARRAY_LEN).Emit(instr.SWAP).Emit(instr.ARRAY_LEN).
+			Emit(instr.I32_ADD).Emit(instr.RETURN)
+
+		f := fn.MustBuild()
+		for _, flag := range []uint64{0, 1} {
+			progs = append(progs, program.New([]instr.Instruction{
+				instr.MustNew(instr.I32_CONST, flag), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 1),
+				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+				program.WithConstants(f, types.TypedArray[int32]{1, 2, 3}), program.WithTypes(arrayType)))
+		}
+	}
+
+	return progs
+}
+
+// loopUpdating counts a loop to its param, running update on slots 2 and 3 in each
+// iteration, and returns both.
+func loopUpdating(update ...instr.Instruction) *types.Function {
+	i32 := types.TypeI32()
+	const counter, first, second = 1, 2, 3
+	fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{i32}, Returns: []types.Type{i32}}).Locals(i32, i32, i32)
+	head, done := fn.Label(), fn.Label()
+	fn.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, counter).
+		Emit(instr.I32_CONST, 2).Emit(instr.LOCAL_SET, first).
+		Emit(instr.I32_CONST, 5).Emit(instr.LOCAL_SET, second)
+	fn.Bind(head).Emit(instr.LOCAL_GET, counter).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_GE_S)
+	fn.BrIf(done)
+	fn.Emit(instr.LOCAL_GET, counter).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, counter)
+	fn.Append(update...)
+	fn.Br(head)
+	fn.Bind(done).Emit(instr.LOCAL_GET, first).Emit(instr.I32_CONST, 100).Emit(instr.I32_MUL).
+		Emit(instr.LOCAL_GET, second).Emit(instr.I32_ADD).Emit(instr.RETURN)
+	return fn.MustBuild()
+}
+
+// storedAfter reports whether a local.set follows an op in f.
+func storedAfter(f *types.Function, op instr.Opcode) bool {
+	code := instr.Unmarshal(f.Code)
+	for i := 1; i < len(code); i++ {
+		if code[i-1].Opcode() == op && code[i].Opcode() == instr.LOCAL_SET {
+			return true
+		}
+	}
+	return false
+}
+
+// trading trades count values among their slots each iteration of a loop, as order
+// lists them, so that the back edge moves them in parallel.
+func trading(count int, order ...int) *types.Function {
+	fn := types.NewFunctionBuilder(&types.FunctionType{
+		Params:  []types.Type{types.TypeI32()},
+		Returns: []types.Type{types.TypeI32()}})
+	slots := make([]types.Type, count+2)
+	for i := range slots {
+		slots[i] = types.TypeI32()
+	}
+	fn.Locals(slots...)
+	counter := uint64(count + 2)
+	head, exit := fn.Label(), fn.Label()
+	for i := range count {
+		fn.Emit(instr.I32_CONST, uint64(i+1)).Emit(instr.LOCAL_SET, uint64(i+1))
+	}
+	fn.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, uint64(count+1)).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, counter)
+	fn.Bind(head).Emit(instr.LOCAL_GET, counter).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_GE_S)
+	fn.BrIf(exit)
+	// order lists the slots to copy as scratch <- first, then each into the one before it, last <- scratch.
+	scratch := uint64(count + 1)
+	fn.Emit(instr.LOCAL_GET, uint64(order[0])).Emit(instr.LOCAL_SET, scratch)
+	for i := 1; i < len(order); i++ {
+		fn.Emit(instr.LOCAL_GET, uint64(order[i])).Emit(instr.LOCAL_SET, uint64(order[i-1]))
+	}
+	fn.Emit(instr.LOCAL_GET, scratch).Emit(instr.LOCAL_SET, uint64(order[len(order)-1])).
+		Emit(instr.LOCAL_GET, counter).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, counter)
+	fn.Br(head)
+	fn.Bind(exit).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 100).Emit(instr.I32_MUL).
+		Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 10).Emit(instr.I32_MUL).Emit(instr.I32_ADD).
+		Emit(instr.LOCAL_GET, uint64(count)).Emit(instr.I32_ADD).Emit(instr.RETURN)
+	return fn.MustBuild()
+}
+
+// forwardJoin branches two ways to one join, laid out before or after them.
+func forwardJoin(joinFirst bool) *types.Function {
+	fn := types.NewFunctionBuilder(&types.FunctionType{
+		Params:  []types.Type{types.TypeI32(), types.TypeI32()},
+		Returns: []types.Type{types.TypeI32()}})
+	left, right, join, taken := fn.Label(), fn.Label(), fn.Label(), fn.Label()
+	fn.Emit(instr.LOCAL_GET, 0).BrIf(right).Br(left)
+	emitJoin := func() {
+		fn.Bind(join).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_LT_S).BrIf(taken)
+		fn.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		fn.Bind(taken).Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
+	}
+	if joinFirst {
+		emitJoin()
+	}
+	fn.Bind(left).Br(join)
+	fn.Bind(right).Br(join)
+	if !joinFirst {
+		emitJoin()
+	}
+	return fn.MustBuild()
+}
+
+// sliceProgram calls sliceFunction on a byte array. The slice is checked by kind
+// alone, so the program verifies whatever the array type the function declares.
+func sliceProgram(array types.Type) *program.Program {
+	bytes := types.NewArrayType(types.TypeI8())
+	fn := sliceFunction(array)
+	return program.New([]instr.Instruction{
+		instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+		program.WithConstants(fn, types.TypedArray[int8]{1, 2, 3, 4}), program.WithGlobals(bytes), program.WithTypes(bytes))
+}
+
 func TestNewSSAPass(t *testing.T) {
 	require.NotNil(t, transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false))
 	require.NotNil(t, transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), true))
@@ -101,49 +521,42 @@ func TestNewSSAPass(t *testing.T) {
 
 func TestSSAPass_Run(t *testing.T) {
 	t.Run("a round trip preserves what a program does", func(t *testing.T) {
-		assemble := func(emit func(b *program.Builder)) *program.Program {
-			b := program.NewBuilder()
-			emit(b)
-			prog, err := b.Build()
-			require.NoError(t, err)
-			return prog
-		}
 		sum := types.NewFunctionBuilder(&types.FunctionType{
 			Params:  []types.Type{types.TypeI32(), types.TypeI32()},
-			Returns: []types.Type{types.TypeI32()}}).Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD),
-			instr.MustNew(instr.RETURN)).MustBuild()
+			Returns: []types.Type{types.TypeI32()}}).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).
+			Emit(instr.RETURN).MustBuild()
 
 		fib := types.NewFunctionBuilder(&types.FunctionType{
 			Params:  []types.Type{types.TypeI32()},
 			Returns: []types.Type{types.TypeI32()}})
 		base := fib.Label()
-		fib.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_LT_S))
+		fib.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_LT_S)
 		fib.BrIf(base)
-		fib.Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_SUB),
-			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_SUB),
-			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
-			instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN))
-		fib.Bind(base).Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.RETURN))
+		fib.
+			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).
+			Emit(instr.CONST_GET, 0).Emit(instr.CALL).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_SUB).
+			Emit(instr.CONST_GET, 0).Emit(instr.CALL).
+			Emit(instr.I32_ADD).Emit(instr.RETURN)
+		fib.Bind(base).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
 
 		total := types.NewFunctionBuilder(&types.FunctionType{
 			Params:  []types.Type{types.NewArrayType(types.TypeI32())},
 			Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32(), types.TypeI32())
 		header, done := total.Label(), total.Label()
-		total.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 1))
-		total.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 2))
+		total.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
+		total.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 2)
 		total.Bind(header)
-		total.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.ARRAY_LEN), instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_LE_S))
+		total.Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_LE_S)
 		total.BrIf(done)
-		total.Append(
-			instr.MustNew(instr.LOCAL_GET, 1),
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.ARRAY_GET),
-			instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 1),
-			instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 2))
+		total.
+			Emit(instr.LOCAL_GET, 1).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_GET).
+			Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).
+			Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
 		total.Br(header)
-		total.Bind(done).Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.RETURN))
+		total.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 		for name, prog := range map[string]*program.Program{
 			"constants": program.New([]instr.Instruction{
 				instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 22), instr.MustNew(instr.I32_ADD)}),
@@ -170,14 +583,14 @@ func TestSSAPass_Run(t *testing.T) {
 			"call": program.New([]instr.Instruction{
 				instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, 4),
 				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(sum)),
-			"branch": assemble(func(b *program.Builder) {
+			"branch": buildProgram(t, func(b *program.Builder) {
 				other, done := b.Label(), b.Label()
 				b.Emit(instr.I32_CONST, 1).BrIf(other)
 				b.Emit(instr.I32_CONST, 2).Br(done)
 				b.Bind(other).Emit(instr.I32_CONST, 3)
 				b.Bind(done)
 			}),
-			"branch table": assemble(func(b *program.Builder) {
+			"branch table": buildProgram(t, func(b *program.Builder) {
 				one, two, done := b.Label(), b.Label(), b.Label()
 				b.Locals(types.TypeI32())
 				b.Emit(instr.I32_CONST, 1).BrTable(done, one, two)
@@ -185,7 +598,7 @@ func TestSSAPass_Run(t *testing.T) {
 				b.Bind(two).Emit(instr.I32_CONST, 2).Emit(instr.LOCAL_SET, 0)
 				b.Bind(done).Emit(instr.LOCAL_GET, 0)
 			}),
-			"loop": assemble(func(b *program.Builder) {
+			"loop": buildProgram(t, func(b *program.Builder) {
 				header, done := b.Label(), b.Label()
 				b.Locals(types.TypeI32())
 				b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 0)
@@ -195,14 +608,14 @@ func TestSSAPass_Run(t *testing.T) {
 				b.Br(header)
 				b.Bind(done).Emit(instr.LOCAL_GET, 0)
 			}),
-			"branch past the end": assemble(func(b *program.Builder) {
+			"branch past the end": buildProgram(t, func(b *program.Builder) {
 				done := b.Label()
 				b.Locals(types.TypeI32())
 				b.Emit(instr.I32_CONST, 1).BrIf(done)
 				b.Emit(instr.I32_CONST, 2).Emit(instr.LOCAL_SET, 0)
 				b.Bind(done)
 			}),
-			"backward branch at the end": assemble(func(b *program.Builder) {
+			"backward branch at the end": buildProgram(t, func(b *program.Builder) {
 				header := b.Label()
 				b.Locals(types.TypeI32()).Globals(types.TypeI32())
 				b.Emit(instr.I32_CONST, 3).Emit(instr.LOCAL_SET, 0)
@@ -212,158 +625,116 @@ func TestSSAPass_Run(t *testing.T) {
 				b.Emit(instr.I32_CONST, 0).Emit(instr.I32_GT_S).BrIf(header)
 			})} {
 			require.NoError(t, program.Verify(prog))
-			want, wantErr := executionResult(t, prog)
+			want, wantErr, _ := executionResult(t, prog)
 
 			got := duplicateConstants(prog)
 			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 
-			values, message := executionResult(t, got)
+			values, message, _ := executionResult(t, got)
 			require.Equal(t, wantErr, message, name)
 			require.Equal(t, want, values, name)
 		}
 	})
 
-	t.Run("a local load whose slot no store reaches before a use is not homed", func(t *testing.T) {
-		o3 := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			o3.Add(p)
-		}
-		build := func(emit func(b *program.Builder)) *program.Program {
-			b := program.NewBuilder()
-			emit(b)
-			prog, err := b.Build()
-			require.NoError(t, err)
-			require.NoError(t, program.Verify(prog))
-			return prog
-		}
+	t.Run("an outer loop's store does not home a hoisted load", func(t *testing.T) {
+		prog := buildProgram(t, func(b *program.Builder) {
+			outer, outerDone, inner, innerDone := b.Label(), b.Label(), b.Label(), b.Label()
+			b.Locals(types.NewArrayType(types.TypeI32()), types.TypeI32(), types.TypeI32(), types.TypeI32())
+			b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 2)
+			b.Bind(outer)
+			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 3).Emit(instr.I32_GE_S).BrIf(outerDone)
+			b.ConstGet(types.TypedArray[int32]{1, 2, 3, 4}).Emit(instr.LOCAL_SET, 0)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 3)
+			b.Bind(inner)
+			b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 4).Emit(instr.I32_GE_S).BrIf(innerDone)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 3).Emit(instr.ARRAY_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+			b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3)
+			b.Br(inner)
+			b.Bind(innerDone)
+			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+			b.Br(outer)
+			b.Bind(outerDone).Emit(instr.LOCAL_GET, 1)
+		})
+		want, wantErr, _ := executionResult(t, prog)
 
-		t.Run("an outer loop's store does not home a hoisted load", func(t *testing.T) {
-			prog := build(func(b *program.Builder) {
-				outer, outerDone, inner, innerDone := b.Label(), b.Label(), b.Label(), b.Label()
-				b.Locals(types.NewArrayType(types.TypeI32()), types.TypeI32(), types.TypeI32(), types.TypeI32())
-				b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 2)
-				b.Bind(outer)
-				b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 3).Emit(instr.I32_GE_S).BrIf(outerDone)
-				b.ConstGet(types.TypedArray[int32]{1, 2, 3, 4}).Emit(instr.LOCAL_SET, 0)
-				b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 3)
-				b.Bind(inner)
-				b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 4).Emit(instr.I32_GE_S).BrIf(innerDone)
-				b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 3).Emit(instr.ARRAY_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-				b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3)
-				b.Br(inner)
-				b.Bind(innerDone)
-				b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
-				b.Br(outer)
-				b.Bind(outerDone).Emit(instr.LOCAL_GET, 1)
-			})
-			want, wantErr := executionResult(t, prog)
+		got := duplicateConstants(prog)
+		_, err := transform.NewSSAPass(o3(), false).Run(pass.NewManager(), got)
+		require.NoError(t, err)
+		require.NoError(t, program.Verify(got))
+		require.LessOrEqual(t, len(got.Locals), len(prog.Locals))
 
-			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(o3, false).Run(pass.NewManager(), got)
-			require.NoError(t, err)
-			require.NoError(t, program.Verify(got))
-			require.LessOrEqual(t, len(got.Locals), len(prog.Locals))
+		values, message, _ := executionResult(t, got)
+		require.Equal(t, wantErr, message)
+		require.Equal(t, want[0], values[0])
+	})
 
-			values, message := executionResult(t, got)
-			require.Equal(t, wantErr, message)
-			require.Equal(t, want[0], values[0])
+	t.Run("a store on a path to a use homes the load", func(t *testing.T) {
+		prog := buildProgram(t, func(b *program.Builder) {
+			join := b.Label()
+			b.Locals(types.NewArrayType(types.TypeI32())).Globals(types.TypeI32(), types.TypeI32())
+			b.ConstGet(types.TypedArray[int32]{1, 2}).Emit(instr.LOCAL_SET, 0)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN).Emit(instr.GLOBAL_SET, 1)
+			b.Emit(instr.GLOBAL_GET, 0).BrIf(join)
+			b.ConstGet(types.TypedArray[int32]{1, 2, 3}).Emit(instr.LOCAL_SET, 0)
+			b.Bind(join).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN)
 		})
 
-		t.Run("a store on a path to a use homes the load", func(t *testing.T) {
-			prog := build(func(b *program.Builder) {
-				join := b.Label()
-				b.Locals(types.NewArrayType(types.TypeI32())).Globals(types.TypeI32(), types.TypeI32())
-				b.ConstGet(types.TypedArray[int32]{1, 2}).Emit(instr.LOCAL_SET, 0)
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN).Emit(instr.GLOBAL_SET, 1)
-				b.Emit(instr.GLOBAL_GET, 0).BrIf(join)
-				b.ConstGet(types.TypedArray[int32]{1, 2, 3}).Emit(instr.LOCAL_SET, 0)
-				b.Bind(join).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN)
-			})
-
-			// The join reads the array its entry loaded, past the store that
-			// replaced it, so only a homed load gives the first array's length.
-			reread := pass.NewPipeline[*ssa.Function]()
-			reread.Add(run[*ssa.Function, bool](func(_ *pass.Manager, f *ssa.Function) (bool, error) {
-				first := ssa.Value(-1)
-				for id := range f.Len() {
-					block := f.Block(id)
-					for i, operation := range block.Operations {
-						if operation.Op != ssa.OpLoad || operation.Slot.Space != ssa.SpaceLocal {
-							continue
-						}
-						if first < 0 {
-							first = operation.Results[0]
-							continue
-						}
-						for _, later := range block.Operations[i+1:] {
-							for k, arg := range later.Args {
-								if arg == operation.Results[0] {
-									later.Args[k] = first
-								}
+		// The join reads the array its entry loaded, past the store that
+		// replaced it, so only a homed load gives the first array's length.
+		reread := pass.NewPipeline[*ssa.Function]()
+		reread.Add(run[*ssa.Function, pass.Preserved](func(_ *pass.Manager, f *ssa.Function) (pass.Preserved, error) {
+			first := ssa.Value(-1)
+			for id := range f.Len() {
+				block := f.Block(id)
+				for i, operation := range block.Operations {
+					if operation.Op != ssa.OpLoad || operation.Slot.Space != ssa.SpaceLocal {
+						continue
+					}
+					if first < 0 {
+						first = operation.Results[0]
+						continue
+					}
+					for _, later := range block.Operations[i+1:] {
+						for k, arg := range later.Args {
+							if arg == operation.Results[0] {
+								later.Args[k] = first
 							}
 						}
 					}
 				}
-				return false, nil
-			}))
-			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(reread, false).Run(pass.NewManager(), got)
-			require.NoError(t, err)
-			require.NoError(t, program.Verify(got))
+			}
+			return pass.None, nil
+		}))
+		got := duplicateConstants(prog)
+		_, err := transform.NewSSAPass(reread, false).Run(pass.NewManager(), got)
+		require.NoError(t, err)
+		require.NoError(t, program.Verify(got))
 
-			values, message := executionResult(t, got)
-			require.Empty(t, message)
-			require.Equal(t, types.I32(2), values[0])
-		})
+		values, message, _ := executionResult(t, got)
+		require.Empty(t, message)
+		require.Equal(t, types.I32(2), values[0])
 	})
 
-	t.Run("a round trip preserves what a generatedProgram program does", func(t *testing.T) {
+	t.Run("a round trip preserves what a generated program does, whatever passes it runs", func(t *testing.T) {
 		rnd := rand.New(rand.NewSource(1))
 		rewritten := 0
 		for range 2000 {
 			prog := generatedProgram(t, rnd)
 			require.NoError(t, program.Verify(prog))
-			want, wantErr := executionResult(t, prog)
+			want, wantErr, _ := executionResult(t, prog)
 
-			got := duplicateConstants(prog)
-			preserved, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), got)
-			require.NoError(t, err)
-			require.NoError(t, program.Verify(got))
-			if !preserved {
-				rewritten++
-			}
-
-			values, message := executionResult(t, got)
-			require.Equal(t, wantErr, message)
-			require.Equal(t, want, values)
-		}
-		require.NotZero(t, rewritten)
-	})
-
-	t.Run("the SSA passes preserve what a generatedProgram program does", func(t *testing.T) {
-		rnd := rand.New(rand.NewSource(1))
-		rewritten := 0
-		for range 2000 {
-			prog := generatedProgram(t, rnd)
-			require.NoError(t, program.Verify(prog))
-			want, wantErr := executionResult(t, prog)
-
-			o3 := pass.NewPipeline[*ssa.Function]()
-			for _, p := range transform.O3() {
-				o3.Add(p)
-			}
-			for _, pipeline := range []*pass.Pipeline[*ssa.Function]{pipeline(), o3} {
+			for _, pipeline := range []*pass.Pipeline[*ssa.Function]{pass.NewPipeline[*ssa.Function](), pipeline(), o3()} {
 				got := duplicateConstants(prog)
 				preserved, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
 				require.NoError(t, err)
 				require.NoError(t, program.Verify(got))
-				if !preserved {
+				if preserved != pass.All {
 					rewritten++
 				}
 
-				values, message := executionResult(t, got)
+				values, message, _ := executionResult(t, got)
 				require.Equal(t, wantErr, message)
 				require.Equal(t, want, values)
 			}
@@ -435,7 +806,7 @@ func TestSSAPass_Run(t *testing.T) {
 		for _, window := range out {
 			prog := program.New(window.code)
 			require.NoError(t, program.Verify(prog))
-			values, message := executionResult(t, prog)
+			values, message, _ := executionResult(t, prog)
 
 			got := duplicateConstants(prog)
 			_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
@@ -445,7 +816,7 @@ func TestSSAPass_Run(t *testing.T) {
 				folded[window.op] = true
 			}
 
-			routed, routedMessage := executionResult(t, got)
+			routed, routedMessage, _ := executionResult(t, got)
 			require.Equal(t, message, routedMessage)
 			require.Len(t, routed, len(values))
 			for i, value := range values {
@@ -480,46 +851,43 @@ func TestSSAPass_Run(t *testing.T) {
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I32_GT_U),
 			instr.MustNew(instr.DUP), instr.MustNew(instr.I32_XOR)}, program.WithGlobals(types.TypeI32()))
 		require.NoError(t, program.Verify(prog))
-		values, message := executionResult(t, prog)
+		values, message, _ := executionResult(t, prog)
 
 		got := duplicateConstants(prog)
 		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 
-		routed, routedMessage := executionResult(t, got)
+		routed, routedMessage, _ := executionResult(t, got)
 		require.Equal(t, message, routedMessage)
 		require.Equal(t, values, routed)
 		require.Equal(t, []types.Value{types.I1(false)}, routed)
 	})
 
-	t.Run("folds a wide i64.shl into one i64.const immediate", func(t *testing.T) {
-		pipeline := pass.NewPipeline[*ssa.Function]()
-		pipeline.Add(transform.NewFoldPass())
+	t.Run("emits a wide i64 as an i64.const immediate, folded or pooled", func(t *testing.T) {
+		folding := pass.NewPipeline[*ssa.Function]()
+		folding.Add(transform.NewFoldPass())
+		pooled := int64(-3750763034362895579)
 
-		got := program.New([]instr.Instruction{
-			instr.MustNew(instr.I64_CONST, 1), instr.MustNew(instr.I64_CONST, 50),
-			instr.MustNew(instr.I64_SHL)})
-		require.NoError(t, program.Verify(got))
-		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
-		require.NoError(t, err)
-		require.NoError(t, program.Verify(got))
-		require.NotContains(t, instr.Format(got.Code), "i64.shl")
-		require.Contains(t, instr.Format(got.Code), fmt.Sprintf("i64.const 0x%016X", uint64(1)<<50))
-	})
-
-	t.Run("emits a const.get of a wide i64 pool cell as i64.const", func(t *testing.T) {
-		pipeline := pass.NewPipeline[*ssa.Function]()
-
-		wide := int64(-3750763034362895579)
-		got := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I64_EQZ), instr.MustNew(instr.DROP)},
-			program.WithConstants(types.I64(wide)))
-		require.NoError(t, program.Verify(got))
-		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
-		require.NoError(t, err)
-		require.NoError(t, program.Verify(got))
-		require.NotContains(t, instr.Format(got.Code), "const.get")
-		require.Contains(t, instr.Format(got.Code), fmt.Sprintf("i64.const 0x%016X", uint64(wide)))
+		for _, tt := range []struct {
+			name     string
+			pipeline *pass.Pipeline[*ssa.Function]
+			prog     *program.Program
+			gone     string
+			value    uint64
+		}{
+			{"a folded i64.shl", folding, program.New([]instr.Instruction{
+				instr.MustNew(instr.I64_CONST, 1), instr.MustNew(instr.I64_CONST, 50), instr.MustNew(instr.I64_SHL)}), "i64.shl", 1 << 50},
+			{"a const.get of a pool cell", pass.NewPipeline[*ssa.Function](), program.New([]instr.Instruction{
+				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I64_EQZ), instr.MustNew(instr.DROP)}, program.WithConstants(types.I64(pooled))), "const.get", uint64(pooled)},
+		} {
+			require.NoError(t, program.Verify(tt.prog), tt.name)
+			_, err := transform.NewSSAPass(tt.pipeline, false).Run(pass.NewManager(), tt.prog)
+			require.NoError(t, err, tt.name)
+			require.NoError(t, program.Verify(tt.prog), tt.name)
+			require.NotContains(t, instr.Format(tt.prog.Code), tt.gone, tt.name)
+			require.Contains(t, instr.Format(tt.prog.Code), fmt.Sprintf("i64.const 0x%016X", tt.value), tt.name)
+		}
 	})
 
 	t.Run("drops the padding an offset-preserving rewrite left behind", func(t *testing.T) {
@@ -551,22 +919,22 @@ func TestSSAPass_Run(t *testing.T) {
 		pipeline.Add(transform.NewDCEPass())
 		fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
 		done := fn.Label()
-		fn.Append(instr.MustNew(instr.I32_CONST, 1))
+		fn.Emit(instr.I32_CONST, 1)
 		fn.Br(done)
-		fn.Append(instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.DROP))
-		fn.Bind(done).Append(instr.MustNew(instr.RETURN))
+		fn.Emit(instr.I32_CONST, 2).Emit(instr.DROP)
+		fn.Bind(done).Emit(instr.RETURN)
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(fn.MustBuild()))
 		require.NoError(t, program.Verify(prog))
 
-		want, wantErr := executionResult(t, prog)
+		want, wantErr, _ := executionResult(t, prog)
 		got := duplicateConstants(prog)
 		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 		require.NotContains(t, instr.Format(got.Constants[0].(*types.Function).Code), "i32.const 0x00000002")
 
-		values, message := executionResult(t, got)
+		values, message, _ := executionResult(t, got)
 		require.Equal(t, wantErr, message)
 		require.Equal(t, want, values)
 	})
@@ -579,22 +947,22 @@ func TestSSAPass_Run(t *testing.T) {
 
 		reloaded := types.NewFunctionBuilder(&types.FunctionType{
 			Params:  []types.Type{types.TypeI32(), types.TypeI32()},
-			Returns: []types.Type{types.TypeI32()}}).Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD),
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD),
-			instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+			Returns: []types.Type{types.TypeI32()}}).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).
+			Emit(instr.I32_ADD).Emit(instr.RETURN).MustBuild()
 		shared := types.NewFunctionBuilder(&types.FunctionType{
 			Params:  []types.Type{types.TypeI32()},
-			Returns: []types.Type{types.TypeI32()}}).Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_MUL),
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_MUL),
-			instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+			Returns: []types.Type{types.TypeI32()}}).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.I32_MUL).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.I32_MUL).
+			Emit(instr.I32_ADD).Emit(instr.RETURN).MustBuild()
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, 4),
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
 			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}, program.WithConstants(reloaded, shared))
 
-		want, wantErr := executionResult(t, prog)
+		want, wantErr, _ := executionResult(t, prog)
 		got := duplicateConstants(prog)
 		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
 		require.NoError(t, err)
@@ -610,7 +978,7 @@ func TestSSAPass_Run(t *testing.T) {
 		require.Len(t, second.Locals, 1)
 		require.Equal(t, 1, strings.Count(instr.Format(second.Code), "i32.mul"))
 
-		values, message := executionResult(t, got)
+		values, message, _ := executionResult(t, got)
 		require.Equal(t, wantErr, message)
 		require.Equal(t, want, values)
 	})
@@ -624,22 +992,22 @@ func TestSSAPass_Run(t *testing.T) {
 			Params:  []types.Type{types.TypeI32()},
 			Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32())
 		header, done := counting.Label(), counting.Label()
-		counting.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 1))
+		counting.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
 		counting.Bind(header)
-		counting.Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_GE_S))
+		counting.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_GE_S)
 		counting.BrIf(done)
-		counting.Append(
-			instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD),
-			instr.MustNew(instr.LOCAL_SET, 1))
+		counting.
+			Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).
+			Emit(instr.LOCAL_SET, 1)
 		counting.Br(header)
 		counting.Bind(done)
-		counting.Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.RETURN))
+		counting.Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 		fn := counting.MustBuild()
 
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 6), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(fn))
 
-		want, wantErr := executionResult(t, prog)
+		want, wantErr, _ := executionResult(t, prog)
 		got := duplicateConstants(prog)
 		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
 		require.NoError(t, err)
@@ -649,7 +1017,7 @@ func TestSSAPass_Run(t *testing.T) {
 		// The body falls through its header's test, as written.
 		require.Equal(t, instr.Format(fn.Code), instr.Format(counted.Code))
 
-		values, message := executionResult(t, got)
+		values, message, _ := executionResult(t, got)
 		require.Equal(t, wantErr, message)
 		require.Equal(t, want, values)
 	})
@@ -664,24 +1032,24 @@ func TestSSAPass_Run(t *testing.T) {
 			Params:  []types.Type{types.NewArrayType(types.TypeI32())},
 			Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32(), types.TypeI32())
 		header, done := total.Label(), total.Label()
-		total.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 1))
-		total.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 2))
+		total.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
+		total.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 2)
 		total.Bind(header)
-		total.Append(instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_CONST, 4), instr.MustNew(instr.I32_GE_S))
+		total.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 4).Emit(instr.I32_GE_S)
 		total.BrIf(done)
-		total.Append(
-			instr.MustNew(instr.LOCAL_GET, 1),
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.ARRAY_GET),
-			instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 1),
-			instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 2))
+		total.
+			Emit(instr.LOCAL_GET, 1).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_GET).
+			Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).
+			Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
 		total.Br(header)
-		total.Bind(done).Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.RETURN))
+		total.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 		fn := total.MustBuild()
 
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(fn, types.TypedArray[int32]{1, 2, 3, 4}))
 
-		want, wantErr := executionResult(t, prog)
+		want, wantErr, _ := executionResult(t, prog)
 		got := duplicateConstants(prog)
 		_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
 		require.NoError(t, err)
@@ -690,7 +1058,7 @@ func TestSSAPass_Run(t *testing.T) {
 		// The body falls through its header's test, as written.
 		require.Equal(t, instr.Format(fn.Code), instr.Format(got.Constants[0].(*types.Function).Code))
 
-		values, message := executionResult(t, got)
+		values, message, _ := executionResult(t, got)
 		require.Equal(t, wantErr, message)
 		require.Equal(t, want, values)
 	})
@@ -709,13 +1077,13 @@ func TestSSAPass_Run(t *testing.T) {
 		for _, tc := range []struct {
 			name    string
 			emitted int
-			expects bool
+			expects pass.Preserved
 		}{
-			{name: "within reach", emitted: math.MaxInt16, expects: false},
-			{name: "out of reach", emitted: math.MaxInt16 + 1, expects: true}} {
+			{name: "within reach", emitted: math.MaxInt16, expects: pass.None},
+			{name: "out of reach", emitted: math.MaxInt16 + 1, expects: pass.All}} {
 			fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32())
 			done := fn.Label()
-			fn.Append(instr.MustNew(instr.I32_CONST, 1))
+			fn.Emit(instr.I32_CONST, 1)
 			fn.BrIf(done)
 			filler := tc.emitted - tailWidth
 			fives := filler % 4
@@ -726,23 +1094,23 @@ func TestSSAPass_Run(t *testing.T) {
 				fn.Append(five...)
 			}
 			fn.Append(tail...)
-			fn.Bind(done).Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.RETURN))
+			fn.Bind(done).Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
 			span := fn.MustBuild()
 			input := program.New([]instr.Instruction{
 				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(span))
 			require.NoError(t, program.Verify(input))
-			want, wantErr := executionResult(t, input)
+			want, wantErr, _ := executionResult(t, input)
 			before := input.String()
 
 			preserved, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), input)
 			require.NoError(t, err)
 			require.Equal(t, tc.expects, preserved, tc.name)
 			require.NoError(t, program.Verify(input))
-			if preserved {
+			if preserved == pass.All {
 				require.Equal(t, before, input.String())
 			}
 
-			values, message := executionResult(t, input)
+			values, message, _ := executionResult(t, input)
 			require.Equal(t, wantErr, message)
 			require.Equal(t, want, values)
 		}
@@ -758,7 +1126,7 @@ func TestSSAPass_Run(t *testing.T) {
 				kind = types.TypeI64()
 			}
 			fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{kind}, Returns: []types.Type{ret}})
-			fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(eqz), instr.MustNew(instr.RETURN))
+			fn.Emit(instr.LOCAL_GET, 0).Emit(eqz).Emit(instr.RETURN)
 			prog := program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(fn.MustBuild()))
 			if eqz == instr.I64_EQZ {
 				prog = program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 1), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(fn.MustBuild()))
@@ -780,12 +1148,12 @@ func TestSSAPass_Run(t *testing.T) {
 	t.Run("emits a zero compare of an i1 against an i32 zero, not a pooled false", func(t *testing.T) {
 		f64 := types.TypeF64()
 		fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{f64, f64}, Returns: []types.Type{types.TypeI1()}})
-		fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.F64_LT), instr.MustNew(instr.I32_EQZ), instr.MustNew(instr.RETURN))
+		fn.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.F64_LT).Emit(instr.I32_EQZ).Emit(instr.RETURN)
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(1)), instr.MustNew(instr.F64_CONST, math.Float64bits(2)),
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(fn.MustBuild()))
 		require.NoError(t, program.Verify(prog))
-		want, wantErr := executionResult(t, prog)
+		want, wantErr, _ := executionResult(t, prog)
 
 		_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), prog)
 
@@ -794,16 +1162,14 @@ func TestSSAPass_Run(t *testing.T) {
 		code := instr.Format(prog.Constants[0].(*types.Function).Code)
 		require.Regexp(t, `f64\.lt\n\d+:\ti32\.const 0x00000000\n\d+:\ti32\.eq\n`, code)
 		require.NotContains(t, code, "const.get")
-		values, message := executionResult(t, prog)
+		values, message, _ := executionResult(t, prog)
 		require.Equal(t, wantErr, message)
 		require.Equal(t, want, values)
 	})
 
 	t.Run("keeps the value a checked operation leaves beneath its overflow branch on the stack", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O2() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O2()...)
 		for _, tc := range []struct {
 			name     string
 			start    int64
@@ -816,21 +1182,21 @@ func TestSSAPass_Run(t *testing.T) {
 			i64 := types.TypeI64()
 			fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{i64}, Returns: []types.Type{i64}}).Locals(types.TypeI32())
 			head, exit, overflow := fn.Label(), fn.Label(), fn.Label()
-			fn.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 1))
-			fn.Bind(head).Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.I32_LT_S), instr.MustNew(instr.I32_EQZ))
+			fn.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
+			fn.Bind(head).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 100).Emit(instr.I32_LT_S).Emit(instr.I32_EQZ)
 			fn.BrIf(exit)
-			fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_TO_I64_S), instr.MustNew(instr.I64_ADD_OVF_S))
+			fn.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_TO_I64_S).Emit(instr.I64_ADD_OVF_S)
 			fn.BrIf(overflow)
-			fn.Append(instr.MustNew(instr.LOCAL_SET, 0),
-				instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 1))
+			fn.Emit(instr.LOCAL_SET, 0).
+				Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
 			fn.Br(head)
-			fn.Bind(exit).Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.RETURN))
+			fn.Bind(exit).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
 			fn.Bind(overflow).Append(tc.overflow...)
 			sum := fn.MustBuild()
 			prog := program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, uint64(tc.start)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 				program.WithConstants(sum))
 			require.NoError(t, program.Verify(prog), tc.name)
-			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+			want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 
 			got := duplicateConstants(prog)
 			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
@@ -842,7 +1208,7 @@ func TestSSAPass_Run(t *testing.T) {
 			require.NotContains(t, instr.Format(code), "const.get", tc.name)
 			require.LessOrEqual(t, len(instr.Unmarshal(code)), len(instr.Unmarshal(sum.Code)), "%s\n%s", tc.name, instr.Format(code))
 			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-				values, message := executionResult(t, got, opts...)
+				values, message, _ := executionResult(t, got, opts...)
 				require.Equal(t, wantErr, message, tc.name)
 				require.Equal(t, want, values, tc.name)
 			}
@@ -851,23 +1217,21 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("homes the value a checked operation leaves beneath a branch to a shared overflow path", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O2() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O2()...)
 		for _, start := range []int64{1, math.MaxInt64 - 10, math.MaxInt64 - 4, math.MaxInt64 - 9} {
 			i64 := types.TypeI64()
 			fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{i64, i64}, Returns: []types.Type{i64}})
 			overflow := fn.Label()
-			fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I64_ADD_OVF_S))
+			fn.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I64_ADD_OVF_S)
 			fn.BrIf(overflow)
-			fn.Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I64_ADD_OVF_S))
+			fn.Emit(instr.LOCAL_GET, 1).Emit(instr.I64_ADD_OVF_S)
 			fn.BrIf(overflow)
-			fn.Append(instr.MustNew(instr.RETURN))
-			fn.Bind(overflow).Append(instr.MustNew(instr.RETURN))
+			fn.Emit(instr.RETURN)
+			fn.Bind(overflow).Emit(instr.RETURN)
 			prog := program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, uint64(start)), instr.MustNew(instr.I64_CONST, 5), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 				program.WithConstants(fn.MustBuild()))
 			require.NoError(t, program.Verify(prog))
-			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+			want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 
 			got := duplicateConstants(prog)
 			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
@@ -875,7 +1239,7 @@ func TestSSAPass_Run(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-				values, message := executionResult(t, got, opts...)
+				values, message, _ := executionResult(t, got, opts...)
 				require.Equal(t, wantErr, message, start)
 				require.Equal(t, want, values, start)
 			}
@@ -884,16 +1248,14 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("keeps the reference a map lookup leaves beneath its branch on the stack", func(t *testing.T) {
 		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O2() {
-			optimized.Add(p)
-		}
+		optimized.Add(transform.O2()...)
 		typ := types.NewMapType(types.TypeI32(), types.TypeString())
 		fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{typ, types.TypeI32()}, Returns: []types.Type{types.TypeString()}})
 		found := fn.Label()
-		fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.MAP_LOOKUP))
+		fn.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_LOOKUP)
 		fn.BrIf(found)
-		fn.Append(instr.MustNew(instr.DROP), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.RETURN))
-		fn.Bind(found).Append(instr.MustNew(instr.RETURN))
+		fn.Emit(instr.DROP).Emit(instr.CONST_GET, 2).Emit(instr.RETURN)
+		fn.Bind(found).Emit(instr.RETURN)
 		lookup := []instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0)}
 		var code []instr.Instruction
 		for _, key := range []uint64{1, 2} {
@@ -902,7 +1264,7 @@ func TestSSAPass_Run(t *testing.T) {
 		}
 		prog := program.New(code, program.WithTypes(typ), program.WithConstants(fn.MustBuild(), types.String("one"), types.String("none")))
 		require.NoError(t, program.Verify(prog))
-		want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+		want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 
 		got := duplicateConstants(prog)
 		_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
@@ -913,7 +1275,7 @@ func TestSSAPass_Run(t *testing.T) {
 		require.Regexp(t, `map\.lookup\n\d+:\tbr_if`, emitted)
 		require.NotContains(t, emitted, "local.set", emitted)
 		for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-			values, message := executionResult(t, got, opts...)
+			values, message, _ := executionResult(t, got, opts...)
 			require.Equal(t, wantErr, message)
 			require.Equal(t, want, values)
 		}
@@ -922,169 +1284,143 @@ func TestSSAPass_Run(t *testing.T) {
 	t.Run("does not invalidate program analyses while a temporary SSA pass runs", func(t *testing.T) {
 		calls := 0
 		manager := pass.NewManager()
-		pass.Register[*program.Program, int](manager, run[*program.Program, int](func(_ *pass.Manager, prog *program.Program) (int, error) {
+		size := &pass.Analysis[*program.Program, int]{Run: func(_ *pass.Manager, prog *program.Program) int {
 			calls++
-			return len(prog.Code), nil
-		}))
+			return len(prog.Code)
+		}}
 		prog := program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1)})
-		_, err := pass.GetResult[int](manager, prog)
-		require.NoError(t, err)
+		manager.Get(size, prog)
 
 		inner := pass.NewPipeline[*ssa.Function]()
-		inner.Add(run[*ssa.Function, bool](func(*pass.Manager, *ssa.Function) (bool, error) {
-			return false, nil
+		inner.Add(run[*ssa.Function, pass.Preserved](func(*pass.Manager, *ssa.Function) (pass.Preserved, error) {
+			return pass.None, nil
 		}))
 		outer := pass.NewPipeline[*program.Program]()
 		outer.Add(transform.NewSSAPass(inner, false))
-		_, err = outer.Run(manager, prog)
+		_, err := outer.Run(manager, prog)
 		require.NoError(t, err)
 
-		_, err = pass.GetResult[int](manager, prog)
-		require.NoError(t, err)
+		manager.Get(size, prog)
 		require.Equal(t, 1, calls)
 	})
 
-	t.Run("rematerializes constants and unstored loads and falls through a branch", func(t *testing.T) {
-		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
-		run := func(prog *program.Program, opts ...interp.Option) types.Value {
-			vm := interp.MustNew(prog, opts...)
-			defer vm.Close()
-			require.NoError(t, vm.Run(context.Background()))
-			value, err := vm.Pop()
-			require.NoError(t, err)
-			return value
-		}
-
+	t.Run("a recursive call keeps its constant callee and no value is homed", func(t *testing.T) {
 		fib := types.NewFunctionBuilder(&types.FunctionType{
 			Params:  []types.Type{types.TypeI32()},
 			Returns: []types.Type{types.TypeI32()}})
 		base := fib.Label()
-		fib.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_LT_S))
+		fib.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_LT_S)
 		fib.BrIf(base)
-		fib.Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_SUB),
-			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_SUB),
-			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
-			instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN))
-		fib.Bind(base).Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.RETURN))
+		fib.
+			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).
+			Emit(instr.CONST_GET, 0).Emit(instr.CALL).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_SUB).
+			Emit(instr.CONST_GET, 0).Emit(instr.CALL).
+			Emit(instr.I32_ADD).Emit(instr.RETURN)
+		fib.Bind(base).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(fib.MustBuild()))
+		_, err := transform.NewSSAPass(o3(), false).Run(pass.NewManager(), prog)
+		require.NoError(t, err)
+		require.NoError(t, program.Verify(prog))
 
+		got := prog.Constants[0].(*types.Function)
+		require.Empty(t, got.Locals)
+		ops := opcodesOf(got.Code)
+		require.NotContains(t, ops, instr.LOCAL_TEE)
+		require.NotContains(t, ops, instr.LOCAL_SET)
+		calls := 0
+		for i, op := range ops {
+			if op == instr.CALL {
+				calls++
+				require.Equal(t, instr.CONST_GET, ops[i-1])
+			}
+			if op == instr.BR_IF {
+				require.NotEqual(t, instr.BR, ops[i+1])
+			}
+		}
+		require.Equal(t, 2, calls)
+		for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
+			values, message, _ := executionResult(t, prog, opts...)
+			require.Empty(t, message)
+			require.Equal(t, []types.Value{types.I32(6765)}, values)
+		}
+	})
+
+	t.Run("a load a loop store can reach stays homed", func(t *testing.T) {
 		// n counts down inside the loop: its load must not be reused after the store.
 		countdown := types.NewFunctionBuilder(&types.FunctionType{
 			Params:  []types.Type{types.TypeI32()},
 			Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32())
 		header, done := countdown.Label(), countdown.Label()
-		countdown.Bind(header).Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_LE_S))
+		countdown.Bind(header).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_LE_S)
 		countdown.BrIf(done)
-		countdown.Append(
-			instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 1),
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_SUB), instr.MustNew(instr.LOCAL_SET, 0))
+		countdown.
+			Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.LOCAL_SET, 0)
 		countdown.Br(header)
-		countdown.Bind(done).Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.RETURN))
+		countdown.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 
-		call := func(arg int32, f *types.Function) *program.Program {
-			return program.New([]instr.Instruction{
-				instr.MustNew(instr.I32_CONST, uint64(arg)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(f))
-		}
-
-		t.Run("a recursive call keeps its constant callee and no value is homed", func(t *testing.T) {
-			f := fib.MustBuild()
-			prog := call(20, f)
-			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), prog)
-			require.NoError(t, err)
-			require.NoError(t, program.Verify(prog))
-
-			got := prog.Constants[0].(*types.Function)
-			require.Empty(t, got.Locals)
-			var ops []instr.Opcode
-			instr.ForEach(got.Code, func(_ int, inst instr.Instruction) bool {
-				ops = append(ops, inst.Opcode())
-				return true
-			})
-			require.NotContains(t, ops, instr.LOCAL_TEE)
-			require.NotContains(t, ops, instr.LOCAL_SET)
-			calls := 0
-			for i, op := range ops {
-				if op == instr.CALL {
-					calls++
-					require.Equal(t, instr.CONST_GET, ops[i-1])
-				}
-				if op == instr.BR_IF {
-					require.NotEqual(t, instr.BR, ops[i+1])
-				}
-			}
-			require.Equal(t, 2, calls)
-			require.Equal(t, types.I32(6765), run(prog, interp.WithThreshold(-1)))
-			require.Equal(t, types.I32(6765), run(prog))
-		})
-
-		t.Run("a load a loop store can reach stays homed", func(t *testing.T) {
-			for name, pipeline := range map[string]*pass.Pipeline[*ssa.Function]{
-				"identity":  pass.NewPipeline[*ssa.Function](),
-				"optimized": optimized,
-			} {
-				prog := call(10, countdown.MustBuild())
-				_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), prog)
-				require.NoError(t, err, name)
-				require.NoError(t, program.Verify(prog), name)
-				require.Equal(t, types.I32(55), run(prog, interp.WithThreshold(-1)), name)
-				require.Equal(t, types.I32(55), run(prog), name)
-			}
-		})
-	})
-
-	t.Run("keeps a load homed when a store reaches it before a later use", func(t *testing.T) {
-		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
-		params := &types.FunctionType{
-			Params:  []types.Type{types.TypeI32(), types.TypeI32()},
-			Returns: []types.Type{types.TypeI32()}}
-
-		sameBlock := types.NewFunctionBuilder(params).Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.LOCAL_SET, 0),
-			instr.MustNew(instr.DUP), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
-
-		crossBlock := types.NewFunctionBuilder(params)
-		taken := crossBlock.Label()
-		crossBlock.Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.LOCAL_SET, 0),
-			instr.MustNew(instr.LOCAL_GET, 1))
-		crossBlock.BrIf(taken)
-		crossBlock.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN))
-		crossBlock.Bind(taken).Append(instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN))
-
-		for _, tc := range []struct {
-			name string
-			f    *types.Function
-			flag uint64
-			want types.Value
-		}{
-			{name: "the same block", f: sameBlock, flag: 0, want: types.I32(6)},
-			{name: "a later block", f: crossBlock.MustBuild(), flag: 1, want: types.I32(103)},
-			{name: "a fallthrough block", f: crossBlock.MustBuild(), flag: 0, want: types.I32(3)},
+		for name, pipeline := range map[string]*pass.Pipeline[*ssa.Function]{
+			"identity":  pass.NewPipeline[*ssa.Function](),
+			"optimized": o3(),
 		} {
-			t.Run(tc.name, func(t *testing.T) {
-				for name, pipeline := range map[string]*pass.Pipeline[*ssa.Function]{"identity": pass.NewPipeline[*ssa.Function](), "optimized": optimized} {
-					prog := program.New([]instr.Instruction{
-						instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, tc.flag),
-						instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(tc.f))
-					_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), prog)
-					require.NoError(t, err)
-					require.NoError(t, program.Verify(prog))
-					for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-						values, message := executionResult(t, prog, opts...)
-						require.Empty(t, message, tc.name+" "+name)
-						require.Equal(t, []types.Value{tc.want}, values, tc.name+" "+name)
-					}
-				}
-			})
+			prog := program.New([]instr.Instruction{
+				instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(countdown.MustBuild()))
+			_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), prog)
+			require.NoError(t, err, name)
+			require.NoError(t, program.Verify(prog), name)
+			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
+				values, message, _ := executionResult(t, prog, opts...)
+				require.Empty(t, message, name)
+				require.Equal(t, []types.Value{types.I32(55)}, values, name)
+			}
 		}
 	})
+
+	params := &types.FunctionType{
+		Params:  []types.Type{types.TypeI32(), types.TypeI32()},
+		Returns: []types.Type{types.TypeI32()}}
+
+	sameBlock := types.NewFunctionBuilder(params).
+		Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 5).Emit(instr.LOCAL_SET, 0).
+		Emit(instr.DUP).Emit(instr.I32_ADD).Emit(instr.RETURN).MustBuild()
+
+	crossBlock := types.NewFunctionBuilder(params)
+	taken := crossBlock.Label()
+	crossBlock.
+		Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 5).Emit(instr.LOCAL_SET, 0).
+		Emit(instr.LOCAL_GET, 1)
+	crossBlock.BrIf(taken)
+	crossBlock.Emit(instr.I32_CONST, 0).Emit(instr.I32_ADD).Emit(instr.RETURN)
+	crossBlock.Bind(taken).Emit(instr.I32_CONST, 100).Emit(instr.I32_ADD).Emit(instr.RETURN)
+
+	for _, tc := range []struct {
+		name string
+		f    *types.Function
+		flag uint64
+		want types.Value
+	}{
+		{name: "a load stays homed past a store in the same block", f: sameBlock, flag: 0, want: types.I32(6)},
+		{name: "a load stays homed past a store before a taken branch", f: crossBlock.MustBuild(), flag: 1, want: types.I32(103)},
+		{name: "a load stays homed past a store before a fallthrough", f: crossBlock.MustBuild(), flag: 0, want: types.I32(3)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for name, pipeline := range map[string]*pass.Pipeline[*ssa.Function]{"identity": pass.NewPipeline[*ssa.Function](), "optimized": o3()} {
+				prog := program.New([]instr.Instruction{
+					instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, tc.flag),
+					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(tc.f))
+				_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), prog)
+				require.NoError(t, err)
+				require.NoError(t, program.Verify(prog))
+				for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
+					values, message, _ := executionResult(t, prog, opts...)
+					require.Empty(t, message, tc.name+" "+name)
+					require.Equal(t, []types.Value{tc.want}, values, tc.name+" "+name)
+				}
+			}
+		})
+	}
 
 	t.Run("inverts a branch only through an exact comparison inverse", func(t *testing.T) {
 		kinds := map[instr.Kind]struct {
@@ -1121,20 +1457,16 @@ func TestSSAPass_Run(t *testing.T) {
 				Params:  []types.Type{kind.typ, kind.typ},
 				Returns: []types.Type{types.TypeI32()}})
 			taken := fn.Label()
-			fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(op))
+			fn.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(op)
 			fn.BrIf(taken)
-			fn.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RETURN))
-			fn.Bind(taken).Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.RETURN))
+			fn.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			fn.Bind(taken).Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
 			f := fn.MustBuild()
 
 			rewritten := duplicateConstants(program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.DROP)}, program.WithConstants(f)))
 			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), rewritten)
 			require.NoError(t, err)
-			var got []instr.Opcode
-			instr.ForEach(rewritten.Constants[0].(*types.Function).Code, func(_ int, inst instr.Instruction) bool {
-				got = append(got, inst.Opcode())
-				return true
-			})
+			got := opcodesOf(rewritten.Constants[0].(*types.Function).Code)
 			if inverse, ok := inverses[op]; ok {
 				require.Contains(t, got, inverse, instr.TypeOf(op).Mnemonic)
 				require.NotContains(t, got, op, instr.TypeOf(op).Mnemonic)
@@ -1147,51 +1479,27 @@ func TestSSAPass_Run(t *testing.T) {
 					call := program.New([]instr.Instruction{
 						instr.MustNew(kind.konst, a), instr.MustNew(kind.konst, b),
 						instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(f))
-					want, wantErr := executionResult(t, call, interp.WithThreshold(-1))
+					want, wantErr, _ := executionResult(t, call, interp.WithThreshold(-1))
 					call.Constants[0] = rewritten.Constants[0]
-					values, message := executionResult(t, call, interp.WithThreshold(-1))
+					values, message, _ := executionResult(t, call, interp.WithThreshold(-1))
 					require.Equal(t, wantErr, message)
-					require.Equal(t, want, values, fmt.Sprintf("%s %#x %#x", instr.TypeOf(op).Mnemonic, a, b))
+					require.Equal(t, want, values, "%s %#x %#x", instr.TypeOf(op).Mnemonic, a, b)
 				}
 			}
 		}
 	})
 
 	t.Run("lays a forward join out the same whichever block numbers precede it", func(t *testing.T) {
-		build := func(joinFirst bool) *types.Function {
-			fn := types.NewFunctionBuilder(&types.FunctionType{
-				Params:  []types.Type{types.TypeI32(), types.TypeI32()},
-				Returns: []types.Type{types.TypeI32()}})
-			left, right, join, taken := fn.Label(), fn.Label(), fn.Label(), fn.Label()
-			fn.Append(instr.MustNew(instr.LOCAL_GET, 0)).BrIf(right).Br(left)
-			emitJoin := func() {
-				fn.Bind(join).Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_LT_S)).BrIf(taken)
-				fn.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RETURN))
-				fn.Bind(taken).Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.RETURN))
-			}
-			if joinFirst {
-				emitJoin()
-			}
-			fn.Bind(left).Br(join)
-			fn.Bind(right).Br(join)
-			if !joinFirst {
-				emitJoin()
-			}
-			return fn.MustBuild()
-		}
-		opcodes := func(f *types.Function) []instr.Opcode {
-			rewritten := duplicateConstants(program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.DROP)}, program.WithConstants(f)))
+		var layouts [][]instr.Opcode
+		for _, joinFirst := range []bool{false, true} {
+			rewritten := duplicateConstants(program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.DROP)},
+				program.WithConstants(forwardJoin(joinFirst))))
 			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), rewritten)
 			require.NoError(t, err)
-			var got []instr.Opcode
-			instr.ForEach(rewritten.Constants[0].(*types.Function).Code, func(_ int, inst instr.Instruction) bool {
-				got = append(got, inst.Opcode())
-				return true
-			})
-			return got
+			layouts = append(layouts, opcodesOf(rewritten.Constants[0].(*types.Function).Code))
 		}
 
-		require.Equal(t, opcodes(build(false)), opcodes(build(true)))
+		require.Equal(t, layouts[0], layouts[1])
 	})
 
 	t.Run("leaves the comparison of an earlier block alone", func(t *testing.T) {
@@ -1200,14 +1508,14 @@ func TestSSAPass_Run(t *testing.T) {
 			Params:  []types.Type{types.TypeI32(), types.TypeI32(), types.TypeI32()},
 			Returns: []types.Type{types.TypeI32()}})
 		join, compare, taken := fn.Label(), fn.Label(), fn.Label()
-		fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_EQ), instr.MustNew(instr.LOCAL_GET, 2))
+		fn.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_EQ).Emit(instr.LOCAL_GET, 2)
 		fn.BrIf(compare)
 		fn.Bind(join)
 		fn.BrIf(taken)
-		fn.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RETURN))
-		fn.Bind(compare).Append(instr.MustNew(instr.DROP), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_LT_S))
+		fn.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		fn.Bind(compare).Emit(instr.DROP).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_LT_S)
 		fn.Br(join)
-		fn.Bind(taken).Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.RETURN))
+		fn.Bind(taken).Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
 		f := fn.MustBuild()
 
 		for _, args := range [][3]uint64{{1, 2, 0}, {2, 1, 0}, {1, 2, 1}, {2, 1, 1}, {1, 2, 0}, {1, 1, 0}} {
@@ -1218,165 +1526,113 @@ func TestSSAPass_Run(t *testing.T) {
 			}
 			prog := input(f)
 			require.NoError(t, program.Verify(prog))
-			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+			want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 
 			got := duplicateConstants(prog)
 			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
-			values, message := executionResult(t, got, interp.WithThreshold(-1))
+			values, message, _ := executionResult(t, got, interp.WithThreshold(-1))
 			require.Equal(t, wantErr, message)
 			require.Equal(t, want, values, args)
 		}
 	})
 
-	t.Run("homes loop-carried values in the locals the loop already had", func(t *testing.T) {
-		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
-		run := func(prog *program.Program) []types.Value {
-			threaded, message := executionResult(t, prog, interp.WithThreshold(-1), interp.WithFuel(1<<24))
-			require.Empty(t, message)
-			native, message := executionResult(t, prog, interp.WithFuel(1<<24))
-			require.Empty(t, message)
-			require.Equal(t, threaded, native)
-			return threaded
-		}
+	fnv := types.NewFunctionBuilder(&types.FunctionType{
+		Params:  []types.Type{types.TypeI32()},
+		Returns: []types.Type{types.TypeI64()}}).Locals(types.TypeI64(), types.TypeI32())
+	header, done := fnv.Label(), fnv.Label()
+	fnv.Emit(instr.I64_CONST, 0xCBF29CE484222325).Emit(instr.LOCAL_SET, 1).
+		Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 2)
+	fnv.Bind(header).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_GE_S)
+	fnv.BrIf(done)
+	fnv.
+		Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 255).
+		Emit(instr.I32_AND).Emit(instr.I32_TO_I64_S).Emit(instr.I64_XOR).
+		Emit(instr.I64_CONST, 0x00000100000001B3).Emit(instr.I64_MUL).Emit(instr.LOCAL_SET, 1).
+		Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+	fnv.Br(header)
+	fnv.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 
-		fnv := types.NewFunctionBuilder(&types.FunctionType{
-			Params:  []types.Type{types.TypeI32()},
-			Returns: []types.Type{types.TypeI64()}}).Locals(types.TypeI64(), types.TypeI32())
-		header, done := fnv.Label(), fnv.Label()
-		fnv.Append(instr.MustNew(instr.I64_CONST, 0xCBF29CE484222325), instr.MustNew(instr.LOCAL_SET, 1),
-			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 2))
-		fnv.Bind(header).Append(instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_GE_S))
-		fnv.BrIf(done)
-		fnv.Append(
-			instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_CONST, 255),
-			instr.MustNew(instr.I32_AND), instr.MustNew(instr.I32_TO_I64_S), instr.MustNew(instr.I64_XOR),
-			instr.MustNew(instr.I64_CONST, 0x00000100000001B3), instr.MustNew(instr.I64_MUL), instr.MustNew(instr.LOCAL_SET, 1),
-			instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 2))
-		fnv.Br(header)
-		fnv.Bind(done).Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.RETURN))
+	// Three i32 values travel around the loop at once: any two sharing a local would corrupt the sequence.
+	fib := types.NewFunctionBuilder(&types.FunctionType{
+		Params:  []types.Type{types.TypeI32()},
+		Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32(), types.TypeI32(), types.TypeI32())
+	loop, end := fib.Label(), fib.Label()
+	fib.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1).Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_SET, 2).
+		Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 3)
+	fib.Bind(loop).Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_GE_S)
+	fib.BrIf(end)
+	fib.
+		Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).
+		Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_SET, 1).Emit(instr.LOCAL_SET, 2).
+		Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3)
+	fib.Br(loop)
+	fib.Bind(end).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 
-		// Three i32 values travel around the loop at once: any two sharing a local would corrupt the sequence.
-		fib := types.NewFunctionBuilder(&types.FunctionType{
-			Params:  []types.Type{types.TypeI32()},
-			Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32(), types.TypeI32(), types.TypeI32())
-		loop, end := fib.Label(), fib.Label()
-		fib.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.LOCAL_SET, 2),
-			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 3))
-		fib.Bind(loop).Append(instr.MustNew(instr.LOCAL_GET, 3), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_GE_S))
-		fib.BrIf(end)
-		fib.Append(
-			instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_ADD),
-			instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.LOCAL_SET, 1), instr.MustNew(instr.LOCAL_SET, 2),
-			instr.MustNew(instr.LOCAL_GET, 3), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 3))
-		fib.Br(loop)
-		fib.Bind(end).Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.RETURN))
+	// The emitter declines a loop a branch closes; the case pins that it still runs the same.
+	sum := types.NewFunctionBuilder(&types.FunctionType{
+		Params:  []types.Type{types.TypeI32()},
+		Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32(), types.TypeI32())
+	again := sum.Label()
+	sum.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 2)
+	sum.Bind(again).
+		Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).
+		Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).
+		Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_LT_S)
+	sum.BrIf(again)
+	sum.Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 
-		// The emitter declines a loop a branch closes; the case pins that it still runs the same.
-		sum := types.NewFunctionBuilder(&types.FunctionType{
-			Params:  []types.Type{types.TypeI32()},
-			Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32(), types.TypeI32())
-		again := sum.Label()
-		sum.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 1), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 2))
-		sum.Bind(again).Append(
-			instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 1),
-			instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 2),
-			instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_LT_S))
-		sum.BrIf(again)
-		sum.Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.RETURN))
+	for _, tc := range []struct {
+		name   string
+		f      *types.Function
+		arg    uint64
+		extras int
+		kept   bool
+	}{
+		{name: "a loop closed by a branch", f: sum.MustBuild(), arg: 10, kept: true},
+		{name: "a swapping loop", f: trading(2, 1, 2), arg: 5, extras: 1},
+		{name: "a rotating loop", f: trading(3, 1, 2, 3), arg: 5, extras: 1},
+		{name: "an fnv hash loop", f: fnv.MustBuild(), arg: 1024, kept: true},
+		{name: "a fibonacci loop", f: fib.MustBuild(), arg: 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prog := program.New([]instr.Instruction{
+				instr.MustNew(instr.I32_CONST, tc.arg), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(tc.f))
+			require.NoError(t, program.Verify(prog))
+			want := agreedResult(t, prog)
 
-		// Values that trade places each iteration: the back edge moves them in parallel.
-		trade := func(count int, order ...int) *types.Function {
-			fn := types.NewFunctionBuilder(&types.FunctionType{
-				Params:  []types.Type{types.TypeI32()},
-				Returns: []types.Type{types.TypeI32()}})
-			slots := make([]types.Type, count+2)
-			for i := range slots {
-				slots[i] = types.TypeI32()
+			got := duplicateConstants(prog)
+			_, err := transform.NewSSAPass(o3(), false).Run(pass.NewManager(), got)
+			require.NoError(t, err)
+			require.NoError(t, program.Verify(got))
+			require.Equal(t, want, agreedResult(t, got))
+
+			f := got.Constants[0].(*types.Function)
+			if tc.kept {
+				require.Equal(t, tc.f.Code, f.Code)
+			} else {
+				require.NotEqual(t, tc.f.Code, f.Code)
 			}
-			fn.Locals(slots...)
-			counter := uint64(count + 2)
-			head, exit := fn.Label(), fn.Label()
-			for i := range count {
-				fn.Append(instr.MustNew(instr.I32_CONST, uint64(i+1)), instr.MustNew(instr.LOCAL_SET, uint64(i+1)))
-			}
-			fn.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, uint64(count+1)), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, counter))
-			fn.Bind(head).Append(instr.MustNew(instr.LOCAL_GET, counter), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_GE_S))
-			fn.BrIf(exit)
-			// order lists the slots to copy as scratch <- first, then each into the one before it, last <- scratch.
-			scratch := uint64(count + 1)
-			fn.Append(instr.MustNew(instr.LOCAL_GET, uint64(order[0])), instr.MustNew(instr.LOCAL_SET, scratch))
-			for i := 1; i < len(order); i++ {
-				fn.Append(instr.MustNew(instr.LOCAL_GET, uint64(order[i])), instr.MustNew(instr.LOCAL_SET, uint64(order[i-1])))
-			}
-			fn.Append(instr.MustNew(instr.LOCAL_GET, scratch), instr.MustNew(instr.LOCAL_SET, uint64(order[len(order)-1])),
-				instr.MustNew(instr.LOCAL_GET, counter), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, counter))
-			fn.Br(head)
-			fn.Bind(exit).Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.I32_MUL),
-				instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_MUL), instr.MustNew(instr.I32_ADD),
-				instr.MustNew(instr.LOCAL_GET, uint64(count)), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN))
-			return fn.MustBuild()
-		}
-
-		for _, tc := range []struct {
-			name   string
-			f      *types.Function
-			arg    uint64
-			extras int
-			kept   bool
-		}{
-			{name: "a loop closed by a branch", f: sum.MustBuild(), arg: 10, kept: true},
-			{name: "a swap", f: trade(2, 1, 2), arg: 5, extras: 1},
-			{name: "a rotation", f: trade(3, 1, 2, 3), arg: 5, extras: 1},
-			{name: "an fnv hash", f: fnv.MustBuild(), arg: 1024, kept: true},
-			{name: "a fibonacci recurrence", f: fib.MustBuild(), arg: 10},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				prog := program.New([]instr.Instruction{
-					instr.MustNew(instr.I32_CONST, tc.arg), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(tc.f))
-				require.NoError(t, program.Verify(prog))
-				want := run(prog)
-
-				got := duplicateConstants(prog)
-				_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
-				require.NoError(t, err)
-				require.NoError(t, program.Verify(got))
-				require.Equal(t, want, run(got))
-
-				f := got.Constants[0].(*types.Function)
-				if tc.kept {
-					require.Equal(t, tc.f.Code, f.Code)
-				} else {
-					require.NotEqual(t, tc.f.Code, f.Code)
+			require.LessOrEqual(t, len(f.Locals), len(tc.f.Locals)+tc.extras)
+			insts := instr.Unmarshal(f.Code)
+			at := make([]int, len(insts)+1)
+			for i, inst := range insts {
+				at[i+1] = at[i] + inst.Width()
+				if i > 0 {
+					require.False(t, insts[i-1].Opcode() == instr.LOCAL_GET && inst.Opcode() == instr.DROP)
 				}
-				require.LessOrEqual(t, len(f.Locals), len(tc.f.Locals)+tc.extras)
-				insts := instr.Unmarshal(f.Code)
-				at := make([]int, len(insts)+1)
-				for i, inst := range insts {
-					at[i+1] = at[i] + inst.Width()
-					if i > 0 {
-						require.False(t, insts[i-1].Opcode() == instr.LOCAL_GET && inst.Opcode() == instr.DROP)
-					}
-					if inst.Opcode() == instr.BR && int(int16(inst.Operand(0))) < 0 {
-						require.Equal(t, instr.LOCAL_SET, insts[i-1].Opcode())
-					}
+				if inst.Opcode() == instr.BR && int(int16(inst.Operand(0))) < 0 {
+					require.Equal(t, instr.LOCAL_SET, insts[i-1].Opcode())
 				}
-			})
-		}
-	})
+			}
+		})
+	}
 
 	t.Run("round-trips a large function with many loops and locals in bounded time", func(t *testing.T) {
 		// Performance guard: coalescing once rebuilt block liveness on every retry,
 		// 332ms for this function. Coverage instrumentation slows it past any bound.
 		const locals, inner = 100, 12
-		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
 		fn := types.NewFunctionBuilder(&types.FunctionType{
 			Params:  []types.Type{types.TypeI32()},
 			Returns: []types.Type{types.TypeI32()}})
@@ -1386,34 +1642,34 @@ func TestSSAPass_Run(t *testing.T) {
 		}
 		fn.Locals(slots...)
 		outer, outerDone := fn.Label(), fn.Label()
-		fn.Bind(outer).Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_GE_S))
+		fn.Bind(outer).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_GE_S)
 		fn.BrIf(outerDone)
 		for k := range inner {
 			loop, done := fn.Label(), fn.Label()
 			counter := uint64(2 + k)
-			fn.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, counter))
-			fn.Bind(loop).Append(instr.MustNew(instr.LOCAL_GET, counter), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_GE_S))
+			fn.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, counter)
+			fn.Bind(loop).Emit(instr.LOCAL_GET, counter).Emit(instr.I32_CONST, 3).Emit(instr.I32_GE_S)
 			fn.BrIf(done)
 			for j := range 8 {
 				acc := uint64(2 + inner + (k*8+j)%(locals-inner-2))
-				fn.Append(instr.MustNew(instr.LOCAL_GET, acc), instr.MustNew(instr.LOCAL_GET, counter), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, acc))
+				fn.Emit(instr.LOCAL_GET, acc).Emit(instr.LOCAL_GET, counter).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, acc)
 			}
-			fn.Append(instr.MustNew(instr.LOCAL_GET, counter), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, counter))
+			fn.Emit(instr.LOCAL_GET, counter).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, counter)
 			fn.Br(loop)
 			fn.Bind(done)
 		}
-		fn.Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 1))
+		fn.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
 		fn.Br(outer)
-		fn.Bind(outerDone).Append(instr.MustNew(instr.LOCAL_GET, uint64(2+inner)), instr.MustNew(instr.RETURN))
+		fn.Bind(outerDone).Emit(instr.LOCAL_GET, uint64(2+inner)).Emit(instr.RETURN)
 
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(fn.MustBuild()))
 		require.NoError(t, program.Verify(prog))
-		want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+		want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 
 		got := duplicateConstants(prog)
 		start := time.Now()
-		_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+		_, err := transform.NewSSAPass(o3(), false).Run(pass.NewManager(), got)
 		elapsed := time.Since(start)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
@@ -1421,521 +1677,197 @@ func TestSSAPass_Run(t *testing.T) {
 			require.Less(t, elapsed, 200*time.Millisecond)
 		}
 
-		values, message := executionResult(t, got, interp.WithThreshold(-1))
+		values, message, _ := executionResult(t, got, interp.WithThreshold(-1))
 		require.Equal(t, wantErr, message)
 		require.Equal(t, want, values)
 	})
 
-	t.Run("types a homed reference by what its definitions guarantee", func(t *testing.T) {
-		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
+	arrayType := types.NewArrayType(types.TypeI32())
+	for _, tc := range []struct {
+		name     string
+		progs    []*program.Program
+		pipeline *pass.Pipeline[*ssa.Function]
+		// The expectations are about the locals the rewrite added.
+		lacks     types.Type
+		has       types.Type
+		only      types.Type
+		rewritten bool
+		noTee     bool // a tee would leave the value's own type on the stack where a reload has the local's
+		results   []types.Value
+	}{
+		{name: "a slice kept across blocks stays in an array local", progs: sliceKept(), pipeline: o3(), lacks: types.TypeAny(), rewritten: true, noTee: true},
+		{name: "a reference stored to slots of different types is typed any", progs: storedToBoth(), pipeline: pass.NewPipeline[*ssa.Function](), lacks: arrayType, has: types.TypeAny()},
+		{name: "a load keeps the type of what it reads whatever slot its value is stored to", progs: loadedThenStored(), pipeline: o3(), lacks: otherStruct(), results: []types.Value{types.I32(41), types.I32(9)}},
+		{name: "a store on one branch does not type a value the other branch uses", progs: storedOnOneBranch(), pipeline: o3(), lacks: arrayType},
+		{name: "a global read once and stored to another global on both paths verifies", progs: globalCopied(), pipeline: o3()},
+		{name: "a join of different reference types stays any", progs: joinedReferences(), pipeline: o3(), only: types.TypeAny()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for i, prog := range tc.progs {
+				before := prog.Constants[0].(*types.Function)
+
+				got := requireSameRun(t, prog, tc.pipeline)
+
+				if tc.results != nil {
+					values, _, _ := executionResult(t, got)
+					require.Equal(t, []types.Value{tc.results[i]}, values)
+				}
+				after := got.Constants[0].(*types.Function)
+				if tc.rewritten {
+					require.NotEqual(t, before.Code, after.Code)
+				}
+				if tc.noTee {
+					require.NotContains(t, opcodesOf(after.Code), instr.LOCAL_TEE)
+				}
+				added := after.Locals[len(before.Locals):]
+				equals := func(want types.Type) func(types.Type) bool {
+					return func(local types.Type) bool { return local.Equals(want) }
+				}
+				if tc.lacks != nil {
+					require.False(t, slices.ContainsFunc(added, equals(tc.lacks)), "%v", added)
+				}
+				if tc.has != nil {
+					require.True(t, slices.ContainsFunc(added, equals(tc.has)), "%v", added)
+				}
+				if tc.only != nil {
+					require.NotEmpty(t, added)
+					require.False(t, slices.ContainsFunc(added, func(local types.Type) bool { return !local.Equals(tc.only) }), "%v", added)
+				}
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		prog  *program.Program
+		code  []instr.Opcode // the whole rewritten function
+		has   []instr.Opcode
+		lacks []instr.Opcode
+		keeps bool // the function gains no local
+	}{
+		{name: "a counter bumps a capture and returns the new count", prog: bumpedTwice(), has: []instr.Opcode{instr.DUP}, lacks: []instr.Opcode{instr.LOCAL_TEE}, keeps: true},
+		{name: "a slice is stored to a global and returned", prog: slicedToGlobal(), keeps: true},
+		{name: "a value stored through a wider operation is homed", prog: storedThroughSet(), lacks: []instr.Opcode{instr.DUP}},
+		{name: "a value stored twice in a row is duplicated once", prog: storedTwice(), code: []instr.Opcode{instr.LOCAL_GET, instr.LOCAL_GET, instr.I32_ADD, instr.DUP, instr.GLOBAL_SET, instr.GLOBAL_SET, instr.I32_CONST, instr.RETURN}},
+		{name: "a closure called three times is not duplicated into its calls", prog: calledThrice(), lacks: []instr.Opcode{instr.DUP}},
+		{name: "a value used again after another operand is pushed", prog: usedAfterPush(), code: []instr.Opcode{instr.LOCAL_GET, instr.LOCAL_GET, instr.I32_ADD, instr.LOCAL_TEE, instr.GLOBAL_SET, instr.I32_CONST, instr.LOCAL_GET, instr.I32_SUB, instr.RETURN}},
+		{name: "an operand is loaded ahead of the producer whose result needs it", prog: offsetSumCall(), keeps: true, code: []instr.Opcode{instr.LOCAL_GET, instr.LOCAL_GET, instr.LOCAL_GET, instr.ARRAY_GET, instr.I32_ADD, instr.LOCAL_GET, instr.I32_MUL, instr.RETURN}},
+		{name: "operands are loaded ahead of an expression whose result needs them", prog: loadedAheadOfProduct(), keeps: true, code: []instr.Opcode{instr.LOCAL_GET, instr.LOCAL_GET, instr.LOCAL_GET, instr.ARRAY_GET, instr.LOCAL_GET, instr.I32_CONST, instr.I32_REM_S, instr.I32_MUL, instr.I32_ADD, instr.LOCAL_GET, instr.I32_MUL, instr.RETURN}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := requireSameRun(t, tc.prog, o3()).Constants[0].(*types.Function)
+
+			ops := opcodesOf(got.Code)
+			if tc.code != nil {
+				require.Equal(t, tc.code, ops)
+			}
+			require.Subset(t, ops, tc.has)
+			for _, op := range tc.lacks {
+				require.NotContains(t, ops, op)
+			}
+			if tc.keeps {
+				require.Len(t, got.Locals, len(tc.prog.Constants[0].(*types.Function).Locals))
+			}
+		})
+	}
+
+	t.Run("a trap in a producer with an operand loaded ahead of it is caught and released", func(t *testing.T) {
+		// The module has a handler, so only fn is rewritten.
 		arrayType := types.NewArrayType(types.TypeI32())
-		run := func(prog *program.Program) []types.Value {
-			threaded, message := executionResult(t, prog, interp.WithThreshold(-1), interp.WithFuel(1<<24))
-			require.Empty(t, message)
-			native, message := executionResult(t, prog, interp.WithFuel(1<<24))
-			require.Empty(t, message)
-			require.Equal(t, threaded, native)
-			return threaded
+		b := program.NewBuilder()
+		start, end, catch, done := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Type(arrayType)
+		b.Bind(start).Emit(instr.I32_CONST, 10).ConstGet(types.TypedArray[int32]{1, 2, 3}).Emit(instr.I32_CONST, 9).ConstGet(offsetSum()).Emit(instr.CALL)
+		b.Bind(end).Br(done)
+		b.Bind(catch).Emit(instr.DROP).Emit(instr.I32_CONST, 7)
+		b.Bind(done)
+		b.Try(start, end, catch, 0)
+		prog := b.MustBuild()
+		require.NoError(t, program.Verify(prog))
+
+		got := requireSameRun(t, prog, o3())
+
+		for _, c := range got.Constants {
+			if f, ok := c.(*types.Function); ok {
+				require.Equal(t, []instr.Opcode{instr.LOCAL_GET, instr.LOCAL_GET, instr.LOCAL_GET, instr.ARRAY_GET, instr.I32_ADD, instr.LOCAL_GET, instr.I32_MUL, instr.RETURN}, opcodesOf(f.Code))
+			}
 		}
-		optimize := func(prog *program.Program) *types.Function {
-			require.NoError(t, program.Verify(prog))
-			want := run(prog)
-			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
-			require.NoError(t, err)
-			require.NoError(t, program.Verify(got))
-			require.Equal(t, want, run(got))
-			return got.Constants[0].(*types.Function)
-		}
-
-		t.Run("a slice kept across blocks stays in an array local", func(t *testing.T) {
-			// A loop reads and writes a slice of the argument, which it keeps in a local.
-			fn := types.NewFunctionBuilder(&types.FunctionType{
-				Params:  []types.Type{arrayType},
-				Returns: []types.Type{types.TypeI32()}}).Locals(arrayType, types.TypeI32(), types.TypeI32())
-			head, done := fn.Label(), fn.Label()
-			fn.Append(
-				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 4), instr.MustNew(instr.ARRAY_SLICE),
-				instr.MustNew(instr.LOCAL_SET, 1), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 2),
-				instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET), instr.MustNew(instr.LOCAL_SET, 3))
-			fn.Bind(head).Append(instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_CONST, 4), instr.MustNew(instr.I32_GE_S))
-			fn.BrIf(done)
-			fn.Append(
-				instr.MustNew(instr.LOCAL_GET, 3), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.ARRAY_GET),
-				instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 3),
-				instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.ARRAY_SET),
-				instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 2))
-			fn.Br(head)
-			fn.Bind(done).Append(instr.MustNew(instr.LOCAL_GET, 3), instr.MustNew(instr.RETURN))
-
-			f := fn.MustBuild()
-			got := optimize(program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
-				program.WithConstants(f, types.TypedArray[int32]{1, 2, 3, 4}), program.WithTypes(arrayType)))
-			require.NotEqual(t, f.Code, got.Code)
-			for _, local := range got.Locals {
-				require.False(t, local.Equals(types.TypeAny()), local.String())
-			}
-			// A tee would leave the slice's own, untyped value on the stack where a reload has the local's type.
-			instr.ForEach(got.Code, func(_ int, inst instr.Instruction) bool {
-				require.NotEqual(t, instr.LOCAL_TEE, inst.Opcode())
-				return true
-			})
-		})
-
-		t.Run("a reference stored to slots of different types is typed any", func(t *testing.T) {
-			// The slice goes to an []i32 slot and an any slot, then stays on the stack around a loop.
-			fn := types.NewFunctionBuilder(&types.FunctionType{
-				Params:  []types.Type{arrayType, types.TypeI32()},
-				Returns: []types.Type{types.TypeI32()}}).Locals(arrayType, types.TypeAny(), types.TypeI32())
-			head, done := fn.Label(), fn.Label()
-			fn.Append(
-				instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL),
-				instr.MustNew(instr.DUP), instr.MustNew(instr.LOCAL_SET, 2), instr.MustNew(instr.DUP), instr.MustNew(instr.LOCAL_SET, 3),
-				instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 4))
-			fn.Bind(head).Append(instr.MustNew(instr.LOCAL_GET, 4), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_GE_S))
-			fn.BrIf(done)
-			fn.Append(
-				instr.MustNew(instr.DUP), instr.MustNew(instr.ARRAY_LEN), instr.MustNew(instr.DROP),
-				instr.MustNew(instr.LOCAL_GET, 4), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 4))
-			fn.Br(head)
-			fn.Bind(done).Append(instr.MustNew(instr.ARRAY_LEN), instr.MustNew(instr.RETURN))
-
-			f := fn.MustBuild()
-			// The reference comes from a call, whose result type emit does not know.
-			helper := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{arrayType}}).Append(
-				instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.RETURN)).MustBuild()
-			prog := program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
-				program.WithConstants(f, types.TypedArray[int32]{1, 2, 3}, helper), program.WithTypes(arrayType))
-			require.NoError(t, program.Verify(prog))
-			want := run(prog)
-
-			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), got)
-			require.NoError(t, err)
-			require.NoError(t, program.Verify(got))
-			require.Equal(t, want, run(got))
-
-			added := got.Constants[0].(*types.Function).Locals[len(f.Locals):]
-			require.True(t, slices.ContainsFunc(added, func(local types.Type) bool { return local.Equals(types.TypeAny()) }))
-			for _, local := range added {
-				require.False(t, local.Equals(arrayType), local.String())
-			}
-		})
-
-		t.Run("a load keeps the type of what it reads whatever slot its value is stored to", func(t *testing.T) {
-			first := types.NewStructType(types.NewStructField(types.TypeI32()))
-			second := types.NewStructType(types.NewStructField(types.TypeF64()))
-			// The capture is read twice and stored only on one branch, to a slot of another struct type.
-			fn := types.NewFunctionBuilder(&types.FunctionType{
-				Params:  []types.Type{types.TypeI32()},
-				Returns: []types.Type{types.TypeI32()}}).Captures(first).Locals(second)
-			narrow := fn.Label()
-			fn.Append(instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.DROP), instr.MustNew(instr.LOCAL_GET, 0))
-			fn.BrIf(narrow)
-			fn.Append(instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.STRUCT_GET), instr.MustNew(instr.RETURN))
-			fn.Bind(narrow).Append(instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.LOCAL_SET, 1), instr.MustNew(instr.I32_CONST, 9), instr.MustNew(instr.RETURN))
-			f := fn.MustBuild()
-
-			for flag, want := range map[uint64]types.Value{0: types.I32(41), 1: types.I32(9)} {
-				prog := program.New([]instr.Instruction{
-					instr.MustNew(instr.I32_CONST, flag), instr.MustNew(instr.I32_CONST, 41), instr.MustNew(instr.STRUCT_NEW, 0),
-					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL)},
-					program.WithConstants(f), program.WithTypes(first, second))
-				require.Equal(t, []types.Value{want}, run(prog))
-				got := optimize(prog)
-				for _, local := range got.Locals[len(f.Locals):] {
-					require.False(t, local.Equals(second), local.String())
-				}
-			}
-		})
-
-		t.Run("a store on one branch does not type a value the other branch uses", func(t *testing.T) {
-			// A slice lives in an any slot; only one branch stores it to an []i32 slot.
-			fn := types.NewFunctionBuilder(&types.FunctionType{
-				Params:  []types.Type{arrayType, types.TypeI32()},
-				Returns: []types.Type{types.TypeI32()}}).Locals(arrayType, types.TypeAny())
-			narrow := fn.Label()
-			fn.Append(
-				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_SLICE),
-				instr.MustNew(instr.LOCAL_SET, 3), instr.MustNew(instr.LOCAL_GET, 1))
-			fn.BrIf(narrow)
-			fn.Append(instr.MustNew(instr.LOCAL_GET, 3), instr.MustNew(instr.ARRAY_LEN), instr.MustNew(instr.LOCAL_GET, 3), instr.MustNew(instr.ARRAY_LEN), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN))
-			fn.Bind(narrow).Append(instr.MustNew(instr.LOCAL_GET, 3), instr.MustNew(instr.LOCAL_SET, 2), instr.MustNew(instr.I32_CONST, 9), instr.MustNew(instr.RETURN))
-			f := fn.MustBuild()
-
-			for _, flag := range []uint64{0, 1} {
-				got := optimize(program.New([]instr.Instruction{
-					instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.I32_CONST, flag), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
-					program.WithConstants(f, types.TypedArray[int32]{1, 2, 3}), program.WithTypes(arrayType)))
-				for _, local := range got.Locals[len(f.Locals):] {
-					require.False(t, local.Equals(arrayType), local.String())
-				}
-			}
-		})
-
-		t.Run("a global read once and stored to another global on both paths verifies", func(t *testing.T) {
-			wide := types.NewArrayType(types.TypeI64())
-			fn := types.NewFunctionBuilder(&types.FunctionType{
-				Params:  []types.Type{types.TypeI32()},
-				Returns: []types.Type{types.TypeI32()}})
-			other, next := fn.Label(), fn.Label()
-			fn.Append(instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.DROP), instr.MustNew(instr.LOCAL_GET, 0))
-			fn.BrIf(other)
-			fn.Append(instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_SET, 1))
-			fn.Br(next)
-			fn.Bind(other).Append(instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_SET, 1))
-			fn.Bind(next).Append(instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN))
-			f := fn.MustBuild()
-
-			for _, flag := range []uint64{0, 1} {
-				optimize(program.New([]instr.Instruction{
-					instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.GLOBAL_SET, 0),
-					instr.MustNew(instr.I32_CONST, flag), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
-					program.WithConstants(f, types.TypedArray[int64]{5, 6}), program.WithGlobals(wide, wide), program.WithTypes(wide)))
-			}
-		})
-
-		t.Run("a join of different reference types stays any", func(t *testing.T) {
-			// A flag picks one of two references, and the join counts it twice, with the types in both orders.
-			for _, order := range [][2]uint64{{1, 2}, {2, 1}} {
-				fn := types.NewFunctionBuilder(&types.FunctionType{
-					Params:  []types.Type{types.TypeI32(), arrayType, types.TypeAny()},
-					Returns: []types.Type{types.TypeI32()}})
-				other, join := fn.Label(), fn.Label()
-				fn.Append(instr.MustNew(instr.LOCAL_GET, 0))
-				fn.BrIf(other)
-				fn.Append(instr.MustNew(instr.LOCAL_GET, order[0]))
-				fn.Br(join)
-				fn.Bind(other).Append(instr.MustNew(instr.LOCAL_GET, order[1]))
-				fn.Bind(join).Append(instr.MustNew(instr.DUP), instr.MustNew(instr.ARRAY_LEN), instr.MustNew(instr.SWAP), instr.MustNew(instr.ARRAY_LEN),
-					instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN))
-
-				f := fn.MustBuild()
-				for _, flag := range []uint64{0, 1} {
-					got := optimize(program.New([]instr.Instruction{
-						instr.MustNew(instr.I32_CONST, flag), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 1),
-						instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
-						program.WithConstants(f, types.TypedArray[int32]{1, 2, 3}), program.WithTypes(arrayType)))
-					require.NotEmpty(t, got.Locals)
-					for _, local := range got.Locals {
-						require.True(t, local.Equals(types.TypeAny()), local.String())
-					}
-				}
-			}
-		})
+		values, _, _ := executionResult(t, got)
+		require.Equal(t, []types.Value{types.I32(7)}, values)
 	})
 
-	t.Run("duplicates a value its uses consume in turn instead of homing it", func(t *testing.T) {
-		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
-		arrayType := types.NewArrayType(types.TypeI32())
-		// outcome runs prog and returns what it leaves with the live reference total.
-		outcome := func(prog *program.Program, opts ...interp.Option) ([]types.Value, int) {
-			vm := interp.MustNew(prog, opts...)
-			defer vm.Close()
-			require.NoError(t, vm.Run(context.Background()))
-			refs := 0
-			for addr := 0; addr < vm.HeapLen(); addr++ {
-				if n, err := vm.RefCount(addr); err == nil {
-					refs += n
-				}
+	t.Run("an inner loop's body falls through its header and its exit follows", func(t *testing.T) {
+		b := program.NewBuilder()
+		outer, outerDone, inner, innerDone := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Locals(types.TypeI32(), types.TypeI32(), types.TypeI32())
+		b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
+		b.Bind(outer)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_GE_S).BrIf(outerDone)
+		b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 2)
+		b.Bind(inner)
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 3).Emit(instr.I32_GE_S).BrIf(innerDone)
+		b.Emit(instr.LOCAL_GET, 0).ConstGet(types.TypedArray[int32]{1, 2, 3}).Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+		b.Br(inner)
+		b.Bind(innerDone)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_REM_S).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Br(outer)
+		b.Bind(outerDone).Emit(instr.LOCAL_GET, 0)
+		prog := b.MustBuild()
+		require.NoError(t, program.Verify(prog))
+
+		got := duplicateConstants(prog)
+		_, err := transform.NewSSAPass(o3(), false).Run(pass.NewManager(), got)
+		require.NoError(t, err)
+		require.NoError(t, program.Verify(got))
+		want, _, _ := executionResult(t, prog)
+		values, _, _ := executionResult(t, got)
+		require.Equal(t, want, values)
+
+		// Both loops' tests branch out on the inverted comparison; none branches into its body.
+		require.NotContains(t, instr.Format(got.Code), "i32.lt_s")
+		require.Equal(t, 2, strings.Count(instr.Format(got.Code), "\tbr "), instr.Format(got.Code))
+	})
+
+	t.Run("a module's exit falls off the end of its loop", func(t *testing.T) {
+		b := program.NewBuilder()
+		header, done := b.Label(), b.Label()
+		b.Locals(types.TypeI32(), types.TypeI32())
+		b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
+		b.Bind(header)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 1).ConstGet(types.TypedArray[int32]{1, 2, 3}).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Br(header)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		prog := b.MustBuild()
+		require.NoError(t, program.Verify(prog))
+
+		got := duplicateConstants(prog)
+		_, err := transform.NewSSAPass(o3(), false).Run(pass.NewManager(), got)
+		require.NoError(t, err)
+		require.NoError(t, program.Verify(got))
+		want, _, _ := executionResult(t, prog)
+		values, _, _ := executionResult(t, got)
+		require.Equal(t, want, values)
+		require.Equal(t, []types.Value{types.I32(6), types.I32(6), types.I32(3)}, values)
+
+		brs := 0
+		instr.ForEach(got.Code, func(_ int, inst instr.Instruction) bool {
+			if inst.Opcode() == instr.BR {
+				brs++
 			}
-			var values []types.Value
-			for vm.Len() > 0 {
-				value, err := vm.Pop()
-				require.NoError(t, err)
-				values = append(values, value)
-			}
-			return values, refs
-		}
-		// check optimizes prog and requires what it does, references included, to match.
-		check := func(t *testing.T, prog *program.Program) *types.Function {
-			require.NoError(t, program.Verify(prog))
-			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
-			require.NoError(t, err)
-			require.NoError(t, program.Verify(got))
-			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-				want, wantRefs := outcome(prog, opts...)
-				values, refs := outcome(got, opts...)
-				require.Equal(t, want, values)
-				require.Equal(t, wantRefs, refs)
-			}
-			return got.Constants[0].(*types.Function)
-		}
-		opcodes := func(f *types.Function) []instr.Opcode {
-			var ops []instr.Opcode
-			instr.ForEach(f.Code, func(_ int, inst instr.Instruction) bool {
-				ops = append(ops, inst.Opcode())
-				return true
-			})
-			return ops
-		}
-
-		t.Run("a counter bumps a capture and returns the new count", func(t *testing.T) {
-			counter := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Captures(types.TypeI32()).Locals(types.TypeI32()).Append(
-				instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 0),
-				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.UPVAL_SET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.RETURN)).MustBuild()
-			prog := program.New([]instr.Instruction{
-				instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.LOCAL_SET, 0),
-				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CALL)},
-				program.WithConstants(counter), program.WithLocals(types.TypeAny()))
-
-			f := check(t, prog)
-			require.NotEqual(t, counter.Code, f.Code)
-			require.Len(t, f.Locals, len(counter.Locals))
-			require.Contains(t, opcodes(f), instr.DUP)
-			require.NotContains(t, opcodes(f), instr.LOCAL_TEE)
+			return true
 		})
-
-		t.Run("a slice is stored to a global and returned", func(t *testing.T) {
-			fn := types.NewFunctionBuilder(&types.FunctionType{
-				Params:  []types.Type{arrayType},
-				Returns: []types.Type{arrayType}}).Locals(arrayType).Append(
-				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_SLICE),
-				instr.MustNew(instr.LOCAL_SET, 1), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.GLOBAL_SET, 0),
-				instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.RETURN)).MustBuild()
-			prog := program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
-				program.WithConstants(fn, types.TypedArray[int32]{1, 2, 3}), program.WithGlobals(arrayType), program.WithTypes(arrayType))
-
-			f := check(t, prog)
-			require.Len(t, f.Locals, len(fn.Locals))
-		})
-
-		t.Run("a value stored through a wider operation is homed", func(t *testing.T) {
-			// The stored value is the operation's last of three operands: a dup would bury the others.
-			fn := types.NewFunctionBuilder(&types.FunctionType{
-				Params:  []types.Type{arrayType, types.TypeI32(), types.TypeI32()},
-				Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32()).Append(
-				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_SLICE),
-				instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD),
-				instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_TEE, 3),
-				instr.MustNew(instr.ARRAY_SET), instr.MustNew(instr.LOCAL_GET, 3), instr.MustNew(instr.RETURN)).MustBuild()
-			prog := program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 5),
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
-				program.WithConstants(fn, types.TypedArray[int32]{1, 2, 3, 4}), program.WithTypes(arrayType))
-
-			f := check(t, prog)
-			require.NotContains(t, opcodes(f), instr.DUP)
-		})
-
-		t.Run("a value stored twice in a row is duplicated once", func(t *testing.T) {
-			fn := types.NewFunctionBuilder(&types.FunctionType{
-				Params:  []types.Type{types.TypeI32(), types.TypeI32()},
-				Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32()).Append(
-				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 2),
-				instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.GLOBAL_SET, 0), instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.GLOBAL_SET, 1),
-				instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.RETURN)).MustBuild()
-			f := check(t, program.New([]instr.Instruction{
-				instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 3),
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
-				program.WithConstants(fn), program.WithGlobals(types.TypeI32(), types.TypeI32())))
-			require.Equal(t, []instr.Opcode{
-				instr.LOCAL_GET, instr.LOCAL_GET, instr.I32_ADD, instr.DUP, instr.GLOBAL_SET, instr.GLOBAL_SET, instr.I32_CONST, instr.RETURN}, opcodes(f))
-		})
-
-		t.Run("a closure called three times is not duplicated into its calls", func(t *testing.T) {
-			// A call can trap, and a trap exposes the stack the caller left.
-			bump := types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeI32()).Append(
-				instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.UPVAL_SET, 0),
-				instr.MustNew(instr.RETURN)).MustBuild()
-			outer := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeAny()).Append(
-				instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CLOSURE_NEW),
-				instr.MustNew(instr.DUP), instr.MustNew(instr.DUP), instr.MustNew(instr.CALL), instr.MustNew(instr.CALL), instr.MustNew(instr.CALL),
-				instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.RETURN)).MustBuild()
-			f := check(t, program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(outer, bump)))
-			require.NotContains(t, opcodes(f), instr.DUP)
-		})
-
-		t.Run("a value used again after another operand is pushed", func(t *testing.T) {
-			fn := types.NewFunctionBuilder(&types.FunctionType{
-				Params:  []types.Type{types.TypeI32(), types.TypeI32()},
-				Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32()).Append(
-				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 2),
-				instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.GLOBAL_SET, 0),
-				instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_SUB), instr.MustNew(instr.RETURN)).MustBuild()
-			f := check(t, program.New([]instr.Instruction{
-				instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 3),
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
-				program.WithConstants(fn), program.WithGlobals(types.TypeI32())))
-			require.Equal(t, []instr.Opcode{
-				instr.LOCAL_GET, instr.LOCAL_GET, instr.I32_ADD, instr.LOCAL_TEE, instr.GLOBAL_SET, instr.I32_CONST, instr.LOCAL_GET, instr.I32_SUB, instr.RETURN}, opcodes(f))
-		})
-
-		// offsetSum returns (sum + arr[idx]) * sum, computed through a temporary: the add
-		// needs sum beneath the load's result, so sum is loaded first rather than homing
-		// the result. array.get can trap; sum is a real local.get that holds its own reference.
-		offsetSum := func() *types.Function {
-			return types.NewFunctionBuilder(&types.FunctionType{
-				Params:  []types.Type{types.TypeI32(), arrayType, types.TypeI32()},
-				Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32()).Append(
-				instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.ARRAY_GET), instr.MustNew(instr.LOCAL_SET, 3),
-				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 3), instr.MustNew(instr.I32_ADD),
-				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_MUL), instr.MustNew(instr.RETURN)).MustBuild()
-		}
-
-		t.Run("an operand is loaded ahead of the producer whose result needs it", func(t *testing.T) {
-			fn := offsetSum()
-			call := func(idx uint64) *program.Program {
-				return program.New([]instr.Instruction{
-					instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.I32_CONST, idx),
-					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
-					program.WithConstants(fn, types.TypedArray[int32]{1, 2, 3}), program.WithTypes(arrayType))
-			}
-
-			f := check(t, call(1))
-			require.Equal(t, []instr.Opcode{
-				instr.LOCAL_GET, instr.LOCAL_GET, instr.LOCAL_GET, instr.ARRAY_GET, instr.I32_ADD, instr.LOCAL_GET, instr.I32_MUL, instr.RETURN}, opcodes(f))
-			require.Len(t, f.Locals, len(fn.Locals))
-		})
-
-		t.Run("a trap in a producer with an operand loaded ahead of it is caught and released", func(t *testing.T) {
-			// The module has a handler, so only fn is rewritten.
-			b := program.NewBuilder()
-			start, end, catch, done := b.Label(), b.Label(), b.Label(), b.Label()
-			b.Type(arrayType)
-			b.Bind(start).Emit(instr.I32_CONST, 10).ConstGet(types.TypedArray[int32]{1, 2, 3}).Emit(instr.I32_CONST, 9).ConstGet(offsetSum()).Emit(instr.CALL)
-			b.Bind(end).Br(done)
-			b.Bind(catch).Emit(instr.DROP).Emit(instr.I32_CONST, 7)
-			b.Bind(done)
-			b.Try(start, end, catch, 0)
-			prog := b.MustBuild()
-			require.NoError(t, program.Verify(prog))
-
-			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
-			require.NoError(t, err)
-			require.NoError(t, program.Verify(got))
-			for _, c := range got.Constants {
-				if f, ok := c.(*types.Function); ok {
-					require.Equal(t, []instr.Opcode{
-						instr.LOCAL_GET, instr.LOCAL_GET, instr.LOCAL_GET, instr.ARRAY_GET, instr.I32_ADD, instr.LOCAL_GET, instr.I32_MUL, instr.RETURN}, opcodes(f))
-				}
-			}
-			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-				want, wantRefs := outcome(prog, opts...)
-				values, refs := outcome(got, opts...)
-				require.Equal(t, []types.Value{types.I32(7)}, values)
-				require.Equal(t, want, values)
-				require.Equal(t, wantRefs, refs)
-			}
-		})
-
-		t.Run("operands are loaded ahead of an expression whose result needs them", func(t *testing.T) {
-			// sum + arr[i] * (i % 7) through a temporary: the add needs sum beneath the
-			// whole product, so sum is loaded before the product's first operation.
-			fn := types.NewFunctionBuilder(&types.FunctionType{
-				Params:  []types.Type{types.TypeI32(), arrayType, types.TypeI32()},
-				Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32()).Append(
-				instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.ARRAY_GET),
-				instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.I32_REM_S), instr.MustNew(instr.I32_MUL),
-				instr.MustNew(instr.LOCAL_SET, 3),
-				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 3), instr.MustNew(instr.I32_ADD),
-				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_MUL), instr.MustNew(instr.RETURN)).MustBuild()
-			f := check(t, program.New([]instr.Instruction{
-				instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.I32_CONST, 2),
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
-				program.WithConstants(fn, types.TypedArray[int32]{1, 2, 3}), program.WithTypes(arrayType)))
-			require.Equal(t, []instr.Opcode{
-				instr.LOCAL_GET, instr.LOCAL_GET, instr.LOCAL_GET, instr.ARRAY_GET, instr.LOCAL_GET, instr.I32_CONST, instr.I32_REM_S, instr.I32_MUL,
-				instr.I32_ADD, instr.LOCAL_GET, instr.I32_MUL, instr.RETURN}, opcodes(f))
-			require.Len(t, f.Locals, len(fn.Locals))
-		})
-
-		t.Run("an inner loop's body falls through its header and its exit follows", func(t *testing.T) {
-			b := program.NewBuilder()
-			outer, outerDone, inner, innerDone := b.Label(), b.Label(), b.Label(), b.Label()
-			b.Locals(types.TypeI32(), types.TypeI32(), types.TypeI32())
-			b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 0)
-			b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
-			b.Bind(outer)
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_GE_S).BrIf(outerDone)
-			b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 2)
-			b.Bind(inner)
-			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 3).Emit(instr.I32_GE_S).BrIf(innerDone)
-			b.Emit(instr.LOCAL_GET, 0).ConstGet(types.TypedArray[int32]{1, 2, 3}).Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
-			b.Br(inner)
-			b.Bind(innerDone)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_REM_S).Emit(instr.LOCAL_SET, 0)
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-			b.Br(outer)
-			b.Bind(outerDone).Emit(instr.LOCAL_GET, 0)
-			prog := b.MustBuild()
-			require.NoError(t, program.Verify(prog))
-
-			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
-			require.NoError(t, err)
-			require.NoError(t, program.Verify(got))
-			want, _ := executionResult(t, prog)
-			values, _ := executionResult(t, got)
-			require.Equal(t, want, values)
-
-			// Both loops' tests branch out on the inverted comparison; none branches into its body.
-			require.NotContains(t, instr.Format(got.Code), "i32.lt_s")
-			require.Equal(t, 2, strings.Count(instr.Format(got.Code), "\tbr "), instr.Format(got.Code))
-		})
-
-		t.Run("a module's exit falls off the end of its loop", func(t *testing.T) {
-			b := program.NewBuilder()
-			header, done := b.Label(), b.Label()
-			b.Locals(types.TypeI32(), types.TypeI32())
-			b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 0)
-			b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
-			b.Bind(header)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.I32_GE_S).BrIf(done)
-			b.Emit(instr.LOCAL_GET, 1).ConstGet(types.TypedArray[int32]{1, 2, 3}).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-			b.Br(header)
-			b.Bind(done).Emit(instr.LOCAL_GET, 1)
-			prog := b.MustBuild()
-			require.NoError(t, program.Verify(prog))
-
-			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
-			require.NoError(t, err)
-			require.NoError(t, program.Verify(got))
-			want, _ := executionResult(t, prog)
-			values, _ := executionResult(t, got)
-			require.Equal(t, want, values)
-			require.Equal(t, []types.Value{types.I32(6), types.I32(6), types.I32(3)}, values)
-
-			brs := 0
-			instr.ForEach(got.Code, func(_ int, inst instr.Instruction) bool {
-				if inst.Opcode() == instr.BR {
-					brs++
-				}
-				return true
-			})
-			require.Equal(t, 1, brs, instr.Format(got.Code))
-			require.Len(t, got.Locals, len(prog.Locals))
-		})
+		require.Equal(t, 1, brs, instr.Format(got.Code))
+		require.Len(t, got.Locals, len(prog.Locals))
 	})
 
 	t.Run("emits only code that verifies", func(t *testing.T) {
-		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
 		bytes := types.NewArrayType(types.TypeI8())
-		// The slice is checked by kind alone, so the original verifies whatever the array's type.
-		build := func(array types.Type) *program.Program {
-			fn := sliceFunction(array)
-			return program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
-				program.WithConstants(fn, types.TypedArray[int8]{1, 2, 3, 4}), program.WithGlobals(bytes), program.WithTypes(bytes))
-		}
-
 		for name, tc := range map[string]struct {
 			array   types.Type
 			changed bool
@@ -1943,10 +1875,10 @@ func TestSSAPass_Run(t *testing.T) {
 			"a slice of a typed array":    {array: bytes, changed: true},
 			"a slice of an untyped array": {array: types.TypeAny()},
 		} {
-			for pipelineName, pipeline := range map[string]*pass.Pipeline[*ssa.Function]{"identity": pass.NewPipeline[*ssa.Function](), "optimized": optimized} {
-				prog := build(tc.array)
+			for pipelineName, pipeline := range map[string]*pass.Pipeline[*ssa.Function]{"identity": pass.NewPipeline[*ssa.Function](), "optimized": o3()} {
+				prog := sliceProgram(tc.array)
 				require.NoError(t, program.Verify(prog), name)
-				want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+				want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 				before := prog.Constants[0].(*types.Function).Code
 
 				got := duplicateConstants(prog)
@@ -1960,7 +1892,7 @@ func TestSSAPass_Run(t *testing.T) {
 					require.Equal(t, before, got.Constants[0].(*types.Function).Code, name+" "+pipelineName)
 				}
 				for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-					values, message := executionResult(t, got, opts...)
+					values, message, _ := executionResult(t, got, opts...)
 					require.Equal(t, wantErr, message)
 					require.Equal(t, want, values)
 				}
@@ -1979,16 +1911,16 @@ func TestSSAPass_Run(t *testing.T) {
 			fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{anyType, anyType}, Returns: []types.Type{anyType}})
 			fall, overflow, join := fn.Label(), fn.Label(), fn.Label()
 			// The sum is dead: only a function the pass accepts loses it.
-			fn.Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.DROP),
-				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_TEST, 1), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_TEST, 1),
-				instr.MustNew(instr.I32_AND), instr.MustNew(instr.I32_EQZ))
+			fn.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_ADD).Emit(instr.DROP).
+				Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_TEST, 1).
+				Emit(instr.I32_AND).Emit(instr.I32_EQZ)
 			fn.BrIf(fall)
-			fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_CAST, 1), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_CAST, 1), instr.MustNew(instr.I64_ADD_OVF_S))
+			fn.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_CAST, 1).Emit(instr.I64_ADD_OVF_S)
 			fn.BrIf(overflow)
 			fn.Br(join)
 			fn.Bind(overflow).Append(overflowing...)
-			fn.Bind(fall).Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL))
-			fn.Bind(join).Append(instr.MustNew(instr.RETURN))
+			fn.Bind(fall).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+			fn.Bind(join).Emit(instr.RETURN)
 			fast := fn.MustBuild()
 
 			wide := int64(math.MaxInt64 - 5)
@@ -2002,7 +1934,7 @@ func TestSSAPass_Run(t *testing.T) {
 				code := append(append([]instr.Instruction(nil), args...), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL))
 				prog := program.New(code, program.WithConstants(fast, slow, types.I64(wide), types.String("s")), program.WithTypes(types.TypeI32(), i64))
 				require.NoError(t, program.Verify(prog), name)
-				want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+				want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 				before := prog.Constants[0].(*types.Function).Code
 
 				got := duplicateConstants(prog)
@@ -2021,7 +1953,7 @@ func TestSSAPass_Run(t *testing.T) {
 				})
 				require.Equal(t, 4, typed, name)
 				for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-					values, message := executionResult(t, got, opts...)
+					values, message, _ := executionResult(t, got, opts...)
 					require.Equal(t, wantErr, message, name)
 					require.Equal(t, want, values, name)
 				}
@@ -2046,28 +1978,28 @@ func TestSSAPass_Run(t *testing.T) {
 			fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{anyType, anyType}, Returns: []types.Type{anyType}})
 			slowA, slowB, over, call, join := fn.Label(), fn.Label(), fn.Label(), fn.Label(), fn.Label()
 			// The sum is dead: only a function the pass accepts loses it.
-			fn.Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.DROP),
-				instr.MustNew(instr.LOCAL_GET, 0))
+			fn.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_ADD).Emit(instr.DROP).
+				Emit(instr.LOCAL_GET, 0)
 			castOrBranch(fn, 1, slowA)
-			fn.Append(instr.MustNew(instr.LOCAL_GET, 1))
+			fn.Emit(instr.LOCAL_GET, 1)
 			castOrBranch(fn, 1, slowB)
-			fn.Append(instr.MustNew(instr.I64_ADD_OVF_S))
+			fn.Emit(instr.I64_ADD_OVF_S)
 			fn.BrIf(over)
 			fn.Br(join)
-			fn.Bind(slowB).Append(instr.MustNew(instr.DROP), instr.MustNew(instr.DROP))
+			fn.Bind(slowB).Emit(instr.DROP).Emit(instr.DROP)
 			fn.Br(call)
-			fn.Bind(over).Append(instr.MustNew(instr.DROP))
+			fn.Bind(over).Emit(instr.DROP)
 			fn.Br(call)
-			fn.Bind(slowA).Append(instr.MustNew(instr.DROP))
-			fn.Bind(call).Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL))
-			fn.Bind(join).Append(instr.MustNew(instr.RETURN))
+			fn.Bind(slowA).Emit(instr.DROP)
+			fn.Bind(call).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+			fn.Bind(join).Emit(instr.RETURN)
 			fast := fn.MustBuild()
 
 			wide := int64(math.MaxInt64 - 5)
 			code := append(append([]instr.Instruction(nil), tt.args...), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL))
 			prog := program.New(code, program.WithConstants(fast, slow, types.I64(wide), types.String("s")), program.WithTypes(types.TypeI32(), i64))
 			require.NoError(t, program.Verify(prog))
-			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+			want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 			before := prog.Constants[0].(*types.Function).Code
 
 			got := duplicateConstants(prog)
@@ -2087,7 +2019,7 @@ func TestSSAPass_Run(t *testing.T) {
 				instr.I64_ADD_OVF_S,
 			}, hot)
 			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-				values, message := executionResult(t, got, opts...)
+				values, message, _ := executionResult(t, got, opts...)
 				require.Equal(t, wantErr, message)
 				require.Equal(t, want, values)
 			}
@@ -2110,15 +2042,15 @@ func TestSSAPass_Run(t *testing.T) {
 			fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}})
 			hit := fn.Label()
 			// The sum is dead: only a function the pass accepts loses it.
-			fn.Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.DROP),
-				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.DUP), instr.MustNew(instr.REF_TEST, tt.target))
+			fn.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_ADD).Emit(instr.DROP).
+				Emit(instr.LOCAL_GET, 0).Emit(instr.DUP).Emit(instr.REF_TEST, tt.target)
 			fn.BrIf(hit)
-			fn.Append(instr.MustNew(instr.DROP), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RETURN))
-			fn.Bind(hit).Append(instr.MustNew(instr.REF_CAST, tt.target), instr.MustNew(instr.DROP), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.RETURN))
+			fn.Emit(instr.DROP).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			fn.Bind(hit).Emit(instr.REF_CAST, tt.target).Emit(instr.DROP).Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
 			prog := program.New([]instr.Instruction{tt.operand, instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 				program.WithConstants(fn.MustBuild()), program.WithTypes(base, extended, types.TypeAny()))
 			require.NoError(t, program.Verify(prog))
-			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+			want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 
 			got := duplicateConstants(prog)
 			_, err := transform.NewSSAPass(pipeline(), false).Run(pass.NewManager(), got)
@@ -2126,7 +2058,7 @@ func TestSSAPass_Run(t *testing.T) {
 			require.NoError(t, program.Verify(got))
 			require.NotEqual(t, prog.Constants[0].(*types.Function).Code, got.Constants[0].(*types.Function).Code)
 			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-				values, message := executionResult(t, got, opts...)
+				values, message, _ := executionResult(t, got, opts...)
 				require.Equal(t, wantErr, message)
 				require.Equal(t, want, values)
 			}
@@ -2147,35 +2079,29 @@ func TestSSAPass_Run(t *testing.T) {
 			anyType, i64 := types.TypeAny(), types.TypeI64()
 			fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{anyType, anyType}, Returns: []types.Type{i64}})
 			slow, over := fn.Label(), fn.Label()
-			fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_TEST, 1), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_TEST, 1),
-				instr.MustNew(instr.I32_AND), instr.MustNew(instr.I32_EQZ))
+			fn.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_TEST, 1).
+				Emit(instr.I32_AND).Emit(instr.I32_EQZ)
 			fn.BrIf(slow)
-			fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_CAST, 1), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_CAST, 1),
-				instr.MustNew(instr.I64_ADD_OVF_S))
+			fn.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_CAST, 1).
+				Emit(instr.I64_ADD_OVF_S)
 			fn.BrIf(over)
-			fn.Append(instr.MustNew(instr.RETURN))
-			fn.Bind(over).Append(instr.MustNew(instr.DROP), instr.MustNew(instr.I64_CONST, 2), instr.MustNew(instr.RETURN))
-			fn.Bind(slow).Append(instr.MustNew(instr.I64_CONST, 1), instr.MustNew(instr.RETURN))
+			fn.Emit(instr.RETURN)
+			fn.Bind(over).Emit(instr.DROP).Emit(instr.I64_CONST, 2).Emit(instr.RETURN)
+			fn.Bind(slow).Emit(instr.I64_CONST, 1).Emit(instr.RETURN)
 
 			code := append(append([]instr.Instruction(nil), tt.args...), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL))
 			prog := program.New(code, program.WithConstants(fn.MustBuild(), types.I64(math.MaxInt64-5), types.String("s")), program.WithTypes(types.TypeI32(), i64))
 			require.NoError(t, program.Verify(prog))
-			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+			want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 
 			got := duplicateConstants(prog)
 			passes := pass.NewPipeline[*ssa.Function]()
-			for _, p := range transform.O3() {
-				passes.Add(p)
-			}
+			passes.Add(transform.O3()...)
 			_, err := transform.NewSSAPass(passes, false).Run(pass.NewManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 
-			var emitted []instr.Opcode
-			instr.ForEach(got.Constants[0].(*types.Function).Code, func(_ int, inst instr.Instruction) bool {
-				emitted = append(emitted, inst.Opcode())
-				return true
-			})
+			emitted := opcodesOf(got.Constants[0].(*types.Function).Code)
 			sequence := []instr.Opcode{instr.DUP, instr.REF_TEST, instr.I32_EQZ, instr.BR_IF, instr.REF_CAST}
 			fused := 0
 			for i := range emitted {
@@ -2185,7 +2111,7 @@ func TestSSAPass_Run(t *testing.T) {
 			}
 			require.Equal(t, 2, fused)
 			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-				values, message := executionResult(t, got, opts...)
+				values, message, _ := executionResult(t, got, opts...)
 				require.Equal(t, wantErr, message)
 				require.Equal(t, want, values)
 			}
@@ -2204,31 +2130,29 @@ func TestSSAPass_Run(t *testing.T) {
 			anyType := types.TypeAny()
 			fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{anyType, anyType}, Returns: []types.Type{types.TypeI32()}})
 			slow := fn.Label()
-			fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_TEST, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_TEST, 0),
-				instr.MustNew(instr.I32_AND), instr.MustNew(instr.I32_EQZ))
+			fn.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_TEST, 0).
+				Emit(instr.I32_AND).Emit(instr.I32_EQZ)
 			fn.BrIf(slow)
-			fn.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_CAST, 0), instr.MustNew(instr.DROP),
-				instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.REF_CAST, 0), instr.MustNew(instr.DROP),
-				instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.RETURN))
-			fn.Bind(slow).Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RETURN))
+			fn.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.DROP).
+				Emit(instr.LOCAL_GET, 1).Emit(instr.REF_CAST, 0).Emit(instr.DROP).
+				Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
+			fn.Bind(slow).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
 
 			code := append(append([]instr.Instruction(nil), tt.args...), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL))
 			prog := program.New(code, program.WithConstants(fn.MustBuild()),
 				program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI64())), types.TypeI32()))
 			require.NoError(t, program.Verify(prog))
-			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+			want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 
 			got := duplicateConstants(prog)
 			passes := pass.NewPipeline[*ssa.Function]()
-			for _, p := range transform.O3() {
-				passes.Add(p)
-			}
+			passes.Add(transform.O3()...)
 			_, err := transform.NewSSAPass(passes, false).Run(pass.NewManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 
 			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-				values, message := executionResult(t, got, opts...)
+				values, message, _ := executionResult(t, got, opts...)
 				require.Equal(t, wantErr, message)
 				require.Equal(t, want, values)
 			}
@@ -2240,20 +2164,20 @@ func TestSSAPass_Run(t *testing.T) {
 		fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{anyType, anyType}, Returns: []types.Type{i64}})
 		slowA, slowB, over, out := fn.Label(), fn.Label(), fn.Label(), fn.Label()
 		// The sum is dead: only a function the pass accepts loses it.
-		fn.Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.DROP),
-			instr.MustNew(instr.LOCAL_GET, 0))
+		fn.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_ADD).Emit(instr.DROP).
+			Emit(instr.LOCAL_GET, 0)
 		castOrBranch(fn, 1, slowA)
-		fn.Append(instr.MustNew(instr.LOCAL_GET, 1))
+		fn.Emit(instr.LOCAL_GET, 1)
 		castOrBranch(fn, 1, slowB)
-		fn.Append(instr.MustNew(instr.I64_ADD_OVF_S))
+		fn.Emit(instr.I64_ADD_OVF_S)
 		fn.BrIf(over)
-		fn.Append(instr.MustNew(instr.RETURN))
-		fn.Bind(slowB).Append(instr.MustNew(instr.DROP), instr.MustNew(instr.DROP))
+		fn.Emit(instr.RETURN)
+		fn.Bind(slowB).Emit(instr.DROP).Emit(instr.DROP)
 		fn.Br(out)
-		fn.Bind(slowA).Append(instr.MustNew(instr.DROP))
+		fn.Bind(slowA).Emit(instr.DROP)
 		fn.Br(out)
-		fn.Bind(over).Append(instr.MustNew(instr.DROP))
-		fn.Bind(out).Append(instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.RETURN))
+		fn.Bind(over).Emit(instr.DROP)
+		fn.Bind(out).Emit(instr.I64_CONST, 0).Emit(instr.RETURN)
 		fast := fn.MustBuild()
 		fast.Positions = positioned(fast.Code, 0)
 		prog := program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, 1), instr.MustNew(instr.I64_CONST, 2), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
@@ -2291,47 +2215,39 @@ func TestSSAPass_Run(t *testing.T) {
 		{"a non-i64 right", [2]instr.Instruction{instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.CONST_GET, 1)}},
 	} {
 		t.Run("emits a type test branch in a loop whose tested values are local loads, "+tt.name, func(t *testing.T) {
-			o3 := pass.NewPipeline[*ssa.Function]()
-			for _, p := range transform.O3() {
-				o3.Add(p)
-			}
 			anyType, i64 := types.TypeAny(), types.TypeI64()
 			fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{i64}}).Locals(anyType, types.TypeI32(), anyType)
 			head, done, slowA, slowB, over, fail := fn.Label(), fn.Label(), fn.Label(), fn.Label(), fn.Label(), fn.Label()
 			fn.Append(tt.inits[0], instr.MustNew(instr.LOCAL_SET, 0), tt.inits[1], instr.MustNew(instr.LOCAL_SET, 2))
-			fn.Bind(head).Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.I32_GE_S))
+			fn.Bind(head).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S)
 			fn.BrIf(done)
-			fn.Append(instr.MustNew(instr.LOCAL_GET, 0))
+			fn.Emit(instr.LOCAL_GET, 0)
 			castOrBranch(fn, 1, slowA)
-			fn.Append(instr.MustNew(instr.LOCAL_GET, 2))
+			fn.Emit(instr.LOCAL_GET, 2)
 			castOrBranch(fn, 1, slowB)
-			fn.Append(instr.MustNew(instr.I64_ADD_OVF_S))
+			fn.Emit(instr.I64_ADD_OVF_S)
 			fn.BrIf(over)
-			fn.Append(instr.MustNew(instr.LOCAL_SET, 0),
-				instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_TO_I64_S), instr.MustNew(instr.LOCAL_SET, 2),
-				instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 1))
+			fn.Emit(instr.LOCAL_SET, 0).
+				Emit(instr.LOCAL_GET, 1).Emit(instr.I32_TO_I64_S).Emit(instr.LOCAL_SET, 2).
+				Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
 			fn.Br(head)
-			fn.Bind(slowB).Append(instr.MustNew(instr.DROP), instr.MustNew(instr.DROP))
+			fn.Bind(slowB).Emit(instr.DROP).Emit(instr.DROP)
 			fn.Br(fail)
-			fn.Bind(slowA).Append(instr.MustNew(instr.DROP))
+			fn.Bind(slowA).Emit(instr.DROP)
 			fn.Br(fail)
-			fn.Bind(over).Append(instr.MustNew(instr.DROP))
-			fn.Bind(fail).Append(instr.MustNew(instr.I64_CONST, math.MaxUint64), instr.MustNew(instr.RETURN))
-			fn.Bind(done).Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_CAST, 1), instr.MustNew(instr.RETURN))
+			fn.Bind(over).Emit(instr.DROP)
+			fn.Bind(fail).Emit(instr.I64_CONST, math.MaxUint64).Emit(instr.RETURN)
+			fn.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 1).Emit(instr.RETURN)
 			prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 				program.WithConstants(fn.MustBuild(), types.String("s")), program.WithTypes(types.TypeI32(), i64))
 			require.NoError(t, program.Verify(prog))
-			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+			want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(o3, false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(o3(), false).Run(pass.NewManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
-			var emitted []instr.Opcode
-			instr.ForEach(got.Constants[0].(*types.Function).Code, func(_ int, inst instr.Instruction) bool {
-				emitted = append(emitted, inst.Opcode())
-				return true
-			})
+			emitted := opcodesOf(got.Constants[0].(*types.Function).Code)
 			// Each operand is reloaded and cast after its test; the cast values stay on the stack for the add.
 			require.Contains(t, fmt.Sprint(emitted), strings.Trim(fmt.Sprint([]instr.Opcode{
 				instr.LOCAL_GET, instr.DUP, instr.REF_TEST, instr.I32_EQZ, instr.BR_IF, instr.REF_CAST,
@@ -2339,7 +2255,7 @@ func TestSSAPass_Run(t *testing.T) {
 				instr.I64_ADD_OVF_S,
 			}), "[]"))
 			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-				values, message := executionResult(t, got, opts...)
+				values, message, _ := executionResult(t, got, opts...)
 				require.Equal(t, wantErr, message)
 				require.Equal(t, want, values)
 			}
@@ -2355,18 +2271,18 @@ func TestSSAPass_Run(t *testing.T) {
 		}
 		taking := builder()
 		rest := taking.Label()
-		taking.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_GET, 2))
+		taking.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_GET, 2)
 		taking.BrIf(rest)
-		taking.Append(instr.MustNew(instr.DROP), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN))
-		taking.Bind(rest).Append(instr.MustNew(instr.RETURN))
+		taking.Emit(instr.DROP).Emit(instr.I32_CONST, 7).Emit(instr.RETURN)
+		taking.Bind(rest).Emit(instr.RETURN)
 
 		falling := builder()
 		drops := falling.Label()
-		falling.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD),
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_LT_S))
+		falling.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_LT_S)
 		falling.BrIf(drops)
-		falling.Append(instr.MustNew(instr.RETURN))
-		falling.Bind(drops).Append(instr.MustNew(instr.DROP), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN))
+		falling.Emit(instr.RETURN)
+		falling.Bind(drops).Emit(instr.DROP).Emit(instr.I32_CONST, 7).Emit(instr.RETURN)
 
 		for name, fn := range map[string]*types.Function{
 			"taking the edge with more args":             taking.MustBuild(),
@@ -2377,7 +2293,7 @@ func TestSSAPass_Run(t *testing.T) {
 					instr.MustNew(instr.I32_CONST, args[0]), instr.MustNew(instr.I32_CONST, args[1]), instr.MustNew(instr.I32_CONST, args[2]),
 					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(fn))
 				require.NoError(t, program.Verify(prog), name)
-				want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+				want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 				before := prog.Constants[0].(*types.Function).Code
 
 				got := duplicateConstants(prog)
@@ -2386,7 +2302,7 @@ func TestSSAPass_Run(t *testing.T) {
 				require.NoError(t, program.Verify(got), name)
 				require.NotEqual(t, before, got.Constants[0].(*types.Function).Code, name)
 				for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-					values, message := executionResult(t, got, opts...)
+					values, message, _ := executionResult(t, got, opts...)
 					require.Equal(t, wantErr, message, name)
 					require.Equal(t, want, values, name)
 				}
@@ -2441,9 +2357,9 @@ func TestSSAPass_Run(t *testing.T) {
 		}
 		guarded := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
 		start, end, catch := guarded.Label(), guarded.Label(), guarded.Label()
-		guarded.Bind(start).Append(instr.MustNew(instr.I32_CONST, 1))
-		guarded.Bind(end).Append(instr.MustNew(instr.RETURN))
-		guarded.Bind(catch).Append(instr.MustNew(instr.DROP), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RETURN))
+		guarded.Bind(start).Emit(instr.I32_CONST, 1)
+		guarded.Bind(end).Emit(instr.RETURN)
+		guarded.Bind(catch).Emit(instr.DROP).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
 		guarded.Try(start, end, catch, 0)
 		for name, input := range map[string]*program.Program{
 			"an opcode with an immediate operand": program.New([]instr.Instruction{
@@ -2460,7 +2376,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 			preserved, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), input)
 			require.NoError(t, err)
-			require.True(t, preserved, name)
+			require.Equal(t, pass.All, preserved, name)
 			require.Equal(t, before, input.String(), name)
 		}
 	})
@@ -2472,7 +2388,7 @@ func TestSSAPass_Run(t *testing.T) {
 		preserved, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), input)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, program.Verify(input))
 		require.Equal(t, []types.Type{types.TypeI32()}, input.Locals)
 	})
@@ -2485,10 +2401,10 @@ func TestSSAPass_Run(t *testing.T) {
 
 		reloaded := types.NewFunctionBuilder(&types.FunctionType{
 			Params:  []types.Type{types.TypeI32(), types.TypeI32()},
-			Returns: []types.Type{types.TypeI32()}}).Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD),
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD),
-			instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+			Returns: []types.Type{types.TypeI32()}}).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).
+			Emit(instr.I32_ADD).Emit(instr.RETURN).MustBuild()
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, 4), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 			program.WithConstants(reloaded))
@@ -2512,22 +2428,18 @@ func TestSSAPass_Run(t *testing.T) {
 	})
 
 	t.Run("keeps the sources of a callee inlined into its caller", func(t *testing.T) {
-		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
 		leaf := types.NewFunctionBuilder(&types.FunctionType{
-			Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+			Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN).MustBuild()
 		caller := types.NewFunctionBuilder(&types.FunctionType{
-			Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
+			Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.RETURN).MustBuild()
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 4), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)},
 			program.WithConstants(leaf, caller))
 		leaf.Positions, caller.Positions = positioned(leaf.Code, 1000), positioned(caller.Code, 2000)
 
-		_, err := transform.NewSSAPass(optimized, true).Run(pass.NewManager(), prog)
+		_, err := transform.NewSSAPass(o3(), true).Run(pass.NewManager(), prog)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(prog))
 		require.NotContains(t, instr.Format(caller.Code), "call")
@@ -2539,22 +2451,18 @@ func TestSSAPass_Run(t *testing.T) {
 	})
 
 	t.Run("gives an inlined callee without positions the source of the call", func(t *testing.T) {
-		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
 		leaf := types.NewFunctionBuilder(&types.FunctionType{
-			Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+			Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN).MustBuild()
 		caller := types.NewFunctionBuilder(&types.FunctionType{
-			Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
+			Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.RETURN).MustBuild()
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 4), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)},
 			program.WithConstants(leaf, caller))
 		caller.Positions = positioned(caller.Code, 2000)
 
-		_, err := transform.NewSSAPass(optimized, true).Run(pass.NewManager(), prog)
+		_, err := transform.NewSSAPass(o3(), true).Run(pass.NewManager(), prog)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(prog))
 		require.NotContains(t, instr.Format(caller.Code), "call")
@@ -2567,8 +2475,8 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("keeps the source of an addition inlined into a caller without positions", func(t *testing.T) {
 		leaf := types.NewFunctionBuilder(&types.FunctionType{
-			Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+			Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN).MustBuild()
 		leaf.Positions = positioned(leaf.Code, 1000)
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
@@ -2619,7 +2527,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 		preserved, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), prog)
 		require.NoError(t, err)
-		require.False(t, preserved)
+		require.NotEqual(t, pass.All, preserved)
 		require.NoError(t, program.Verify(prog))
 		require.NotEqual(t, goodBefore, good.Code)
 		require.Equal(t, firstBefore, first.Code)
@@ -2631,8 +2539,8 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("returns an invalid program unchanged", func(t *testing.T) {
 		bytes := types.NewArrayType(types.TypeI8())
-		invalid := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.F64_CONST, 0), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+		invalid := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
+			Emit(instr.I32_CONST, 1).Emit(instr.F64_CONST, 0).Emit(instr.I32_ADD).Emit(instr.RETURN).MustBuild()
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)},
 			program.WithConstants(invalid, sliceFunction(types.TypeAny()), types.TypedArray[int8]{1, 2, 3, 4}), program.WithGlobals(bytes))
@@ -2641,22 +2549,18 @@ func TestSSAPass_Run(t *testing.T) {
 
 		preserved, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), prog)
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, prog.String())
 	})
 
 	t.Run("round-trips a function held at two constant slots once", func(t *testing.T) {
-		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
 		fn := types.NewFunctionBuilder(&types.FunctionType{
 			Params:  []types.Type{types.TypeAny(), types.TypeI32()},
-			Returns: []types.Type{types.TypeI32(), types.TypeI32()}}).Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_SLICE),
-			instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.SWAP),
-			instr.MustNew(instr.GLOBAL_SET, 0), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_ADD),
-			instr.MustNew(instr.RETURN)).MustBuild()
+			Returns: []types.Type{types.TypeI32(), types.TypeI32()}}).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 3).Emit(instr.ARRAY_SLICE).
+			Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.SWAP).
+			Emit(instr.GLOBAL_SET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 3).Emit(instr.I32_ADD).
+			Emit(instr.RETURN).MustBuild()
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 			program.WithConstants(fn, fn, types.TypedArray[int8]{1, 2, 3, 4}), program.WithGlobals(types.NewArrayType(types.TypeI8())))
@@ -2666,68 +2570,64 @@ func TestSSAPass_Run(t *testing.T) {
 		// Only the third call optimizes, so a second round trip of the same function would start from the first one's output.
 		calls := 0
 		counted := pass.NewPipeline[*ssa.Function]()
-		counted.Add(run[*ssa.Function, bool](func(manager *pass.Manager, f *ssa.Function) (bool, error) {
+		counted.Add(run[*ssa.Function, pass.Preserved](func(manager *pass.Manager, f *ssa.Function) (pass.Preserved, error) {
 			calls++
 			if calls == 3 {
-				_, err := optimized.Run(manager, f)
-				return false, err
+				_, err := o3().Run(manager, f)
+				return pass.None, err
 			}
-			return true, nil
+			return pass.All, nil
 		}))
 		preserved, err := transform.NewSSAPass(counted, false).Run(pass.NewManager(), prog)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(prog))
 		require.Equal(t, 2, calls)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, fn.Code)
 	})
 
 	t.Run("drops the constants a declined function added", func(t *testing.T) {
-		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
 		fn := types.NewFunctionBuilder(&types.FunctionType{
 			Params:  []types.Type{types.TypeAny(), types.TypeI32()},
-			Returns: []types.Type{types.TypeI32(), types.TypeI1()}}).Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_SLICE),
-			instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.SWAP),
-			instr.MustNew(instr.GLOBAL_SET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_LT_S),
-			instr.MustNew(instr.RETURN)).MustBuild()
+			Returns: []types.Type{types.TypeI32(), types.TypeI1()}}).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 3).Emit(instr.ARRAY_SLICE).
+			Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.SWAP).
+			Emit(instr.GLOBAL_SET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_LT_S).
+			Emit(instr.RETURN).MustBuild()
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 			program.WithConstants(fn, types.TypedArray[int8]{1, 2, 3, 4}), program.WithGlobals(types.NewArrayType(types.TypeI8())))
 		require.NoError(t, program.Verify(prog))
 		before := prog.String()
 
-		preserved, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), prog)
+		preserved, err := transform.NewSSAPass(o3(), false).Run(pass.NewManager(), prog)
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, prog.String())
 	})
 
 	t.Run("does not type a loop param after a slice whose array has no type", func(t *testing.T) {
 		bytes, ints := types.NewArrayType(types.TypeI8()), types.NewArrayType(types.TypeI32())
-		helper := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).Append(
-			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.RETURN)).MustBuild()
+		helper := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).
+			Emit(instr.CONST_GET, 2).Emit(instr.RETURN).MustBuild()
 		fn := types.NewFunctionBuilder(&types.FunctionType{
 			Params: []types.Type{types.TypeI32(), bytes}, Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32())
 		head, done := fn.Label(), fn.Label()
-		fn.Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 2))
-		fn.Bind(head).Append(instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_GE_S))
+		fn.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 2)
+		fn.Bind(head).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_GE_S)
 		fn.BrIf(done)
-		fn.Append(
-			instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.SWAP), instr.MustNew(instr.ARRAY_LEN), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 2),
-			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_SLICE))
+		fn.
+			Emit(instr.LOCAL_GET, 2).Emit(instr.SWAP).Emit(instr.ARRAY_LEN).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).
+			Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_SLICE)
 		fn.Br(head)
-		fn.Bind(done).Append(instr.MustNew(instr.DUP), instr.MustNew(instr.GLOBAL_SET, 0), instr.MustNew(instr.ARRAY_LEN), instr.MustNew(instr.RETURN))
+		fn.Bind(done).Emit(instr.DUP).Emit(instr.GLOBAL_SET, 0).Emit(instr.ARRAY_LEN).Emit(instr.RETURN)
 		loop := fn.MustBuild()
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 300), instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 			program.WithConstants(loop, helper, types.TypedArray[int32]{300, 2000, 3}, types.TypedArray[int8]{1, 2}),
 			program.WithGlobals(bytes), program.WithTypes(bytes, ints))
 		require.NoError(t, program.Verify(prog))
-		want, wantErr := executionResult(t, prog, interp.WithThreshold(-1), interp.WithFuel(1<<24))
+		want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1), interp.WithFuel(1<<24))
 
 		got := duplicateConstants(prog)
 		_, err := transform.NewSSAPass(pass.NewPipeline[*ssa.Function](), false).Run(pass.NewManager(), got)
@@ -2736,7 +2636,7 @@ func TestSSAPass_Run(t *testing.T) {
 		for _, local := range got.Constants[0].(*types.Function).Locals[len(loop.Locals):] {
 			require.False(t, local.Equals(bytes), "a local declared as bytes may hold the other array")
 		}
-		values, message := executionResult(t, got, interp.WithThreshold(-1), interp.WithFuel(1<<24))
+		values, message, _ := executionResult(t, got, interp.WithThreshold(-1), interp.WithFuel(1<<24))
 		require.Equal(t, wantErr, message)
 		require.Equal(t, want, values)
 	})
@@ -2746,25 +2646,25 @@ func TestSSAPass_Run(t *testing.T) {
 		fn := types.NewFunctionBuilder(&types.FunctionType{
 			Params: []types.Type{types.TypeI32(), bytes, ints, types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32())
 		second, third, merge, head, done, mid := fn.Label(), fn.Label(), fn.Label(), fn.Label(), fn.Label(), fn.Label()
-		fn.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 4), instr.MustNew(instr.LOCAL_GET, 3), instr.MustNew(instr.I32_EQZ))
+		fn.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 4).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_EQZ)
 		fn.BrIf(second)
-		fn.Append(instr.MustNew(instr.LOCAL_GET, 1))
+		fn.Emit(instr.LOCAL_GET, 1)
 		fn.Br(head)
-		fn.Bind(second).Append(instr.MustNew(instr.LOCAL_GET, 4), instr.MustNew(instr.I32_EQZ))
+		fn.Bind(second).Emit(instr.LOCAL_GET, 4).Emit(instr.I32_EQZ)
 		fn.BrIf(third)
-		fn.Append(instr.MustNew(instr.LOCAL_GET, 2))
+		fn.Emit(instr.LOCAL_GET, 2)
 		fn.Br(merge)
-		fn.Bind(third).Append(instr.MustNew(instr.LOCAL_GET, 2))
+		fn.Bind(third).Emit(instr.LOCAL_GET, 2)
 		fn.Bind(merge)
 		fn.Br(head)
-		fn.Bind(head).Append(instr.MustNew(instr.LOCAL_GET, 4), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_GE_S))
+		fn.Bind(head).Emit(instr.LOCAL_GET, 4).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_GE_S)
 		fn.BrIf(done)
-		fn.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_SLICE), instr.MustNew(instr.DUP),
-			instr.MustNew(instr.LOCAL_GET, 4), instr.MustNew(instr.I32_EQZ))
+		fn.Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_SLICE).Emit(instr.DUP).
+			Emit(instr.LOCAL_GET, 4).Emit(instr.I32_EQZ)
 		fn.BrIf(mid)
-		fn.Bind(mid).Append(instr.MustNew(instr.ARRAY_LEN), instr.MustNew(instr.LOCAL_GET, 4), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 4))
+		fn.Bind(mid).Emit(instr.ARRAY_LEN).Emit(instr.LOCAL_GET, 4).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 4)
 		fn.Br(head)
-		fn.Bind(done).Append(instr.MustNew(instr.ARRAY_LEN), instr.MustNew(instr.RETURN))
+		fn.Bind(done).Emit(instr.ARRAY_LEN).Emit(instr.RETURN)
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 			program.WithConstants(fn.MustBuild(), types.TypedArray[int8]{1, 2, 3}, types.TypedArray[int32]{1, 2, 3}), program.WithTypes(bytes, ints))
@@ -2785,56 +2685,48 @@ func TestSSAPass_Run(t *testing.T) {
 		fn := types.NewFunctionBuilder(&types.FunctionType{
 			Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32(), types.TypeI32())
 		head, done := fn.Label(), fn.Label()
-		fn.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 1))
-		fn.Bind(head).Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_GE_S))
+		fn.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
+		fn.Bind(head).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_GE_S)
 		fn.BrIf(done)
-		fn.Append(
-			instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_MUL), instr.MustNew(instr.LOCAL_SET, 2),
-			instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.DROP),
-			instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 1))
+		fn.
+			Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_MUL).Emit(instr.LOCAL_SET, 2).
+			Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.DROP).
+			Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
 		fn.Br(head)
-		fn.Bind(done).Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.RETURN))
+		fn.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 		loop := fn.MustBuild()
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 			program.WithConstants(loop))
 		require.NoError(t, program.Verify(prog))
-		want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+		want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 
 		got := duplicateConstants(prog)
-		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
-		_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+		_, err := transform.NewSSAPass(o3(), false).Run(pass.NewManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 
 		require.LessOrEqual(t, len(got.Constants[0].(*types.Function).Locals), len(loop.Locals))
 		for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-			values, message := executionResult(t, got, opts...)
+			values, message, _ := executionResult(t, got, opts...)
 			require.Equal(t, wantErr, message)
 			require.Equal(t, want, values)
 		}
 	})
 
 	t.Run("inlines a pure scalar leaf only when asked, and keeps a trapping one", func(t *testing.T) {
-		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
 		pair := func(divisor instr.Instruction) *program.Program {
 			leaf := types.NewFunctionBuilder(&types.FunctionType{
 				Params: []types.Type{types.TypeI32(), types.TypeI32()}, Returns: []types.Type{types.TypeF64()}}).Append(
 				instr.MustNew(instr.F64_CONST, math.Float64bits(1)), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD),
 				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD),
 				instr.MustNew(instr.I32_MUL), divisor, instr.MustNew(instr.I32_DIV_S),
-				instr.MustNew(instr.I32_TO_F64_S), instr.MustNew(instr.F64_DIV), instr.MustNew(instr.RETURN)).MustBuild()
+				instr.MustNew(instr.I32_TO_F64_S), instr.MustNew(instr.F64_MUL), instr.MustNew(instr.RETURN)).MustBuild()
 			caller := types.NewFunctionBuilder(&types.FunctionType{
-				Params: []types.Type{types.TypeI32(), types.TypeI32()}, Returns: []types.Type{types.TypeF64()}}).Append(
-				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
-				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
-				instr.MustNew(instr.F64_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+				Params: []types.Type{types.TypeI32(), types.TypeI32()}, Returns: []types.Type{types.TypeF64()}}).
+				Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 1).Emit(instr.CALL).
+				Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 1).Emit(instr.CALL).
+				Emit(instr.F64_ADD).Emit(instr.RETURN).MustBuild()
 			return program.New([]instr.Instruction{
 				instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, 4), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 				program.WithConstants(caller, leaf))
@@ -2860,20 +2752,20 @@ func TestSSAPass_Run(t *testing.T) {
 		} {
 			prog := pair(tc.divisor)
 			require.NoError(t, program.Verify(prog), name)
-			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+			want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 
 			plain := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), plain)
+			_, err := transform.NewSSAPass(o3(), false).Run(pass.NewManager(), plain)
 			require.NoError(t, err, name)
 			require.Equal(t, 2, calls(plain), name)
 
 			got := duplicateConstants(prog)
-			_, err = transform.NewSSAPass(optimized, true).Run(pass.NewManager(), got)
+			_, err = transform.NewSSAPass(o3(), true).Run(pass.NewManager(), got)
 			require.NoError(t, err, name)
 			require.NoError(t, program.Verify(got), name)
 			require.Equal(t, tc.calls, calls(got), name)
 			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-				values, message := executionResult(t, got, opts...)
+				values, message, _ := executionResult(t, got, opts...)
 				// A trap names its instruction offsets, which the rewrite moves.
 				require.Equal(t, strings.SplitN(wantErr, ":", 2)[0], strings.SplitN(message, ":", 2)[0], name)
 				if wantErr == "" {
@@ -2885,26 +2777,26 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("inlines the callee as it was before a rejected rewrite", func(t *testing.T) {
 		leaf := types.NewFunctionBuilder(&types.FunctionType{
-			Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+			Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN).MustBuild()
 		caller := types.NewFunctionBuilder(&types.FunctionType{
-			Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
+			Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.RETURN).MustBuild()
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 4), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)},
 			program.WithConstants(leaf, caller))
 		require.NoError(t, program.Verify(prog))
-		want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+		want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 		leafBefore := leaf.Code
 
 		// The third function rewritten is the leaf's caller; the leaf is the second, and its
 		// integer addition becomes a float one, which the emitted code cannot verify.
 		calls := 0
 		sabotage := pass.NewPipeline[*ssa.Function]()
-		sabotage.Add(run[*ssa.Function, bool](func(_ *pass.Manager, f *ssa.Function) (bool, error) {
+		sabotage.Add(run[*ssa.Function, pass.Preserved](func(_ *pass.Manager, f *ssa.Function) (pass.Preserved, error) {
 			calls++
 			if calls != 2 {
-				return true, nil
+				return pass.All, nil
 			}
 			for id := range f.Len() {
 				for i, operation := range f.Block(id).Operations {
@@ -2913,58 +2805,54 @@ func TestSSAPass_Run(t *testing.T) {
 					}
 				}
 			}
-			return false, nil
+			return pass.None, nil
 		}))
 		_, err := transform.NewSSAPass(sabotage, true).Run(pass.NewManager(), prog)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(prog))
 		require.Equal(t, leafBefore, leaf.Code)
 		require.NotContains(t, instr.Format(caller.Code), "call")
-		values, message := executionResult(t, prog, interp.WithThreshold(-1))
+		values, message, _ := executionResult(t, prog, interp.WithThreshold(-1))
 		require.Equal(t, wantErr, message)
 		require.Equal(t, want, values)
 	})
 
 	t.Run("lays out a loop so its hot path takes no unconditional branch but the back edge", func(t *testing.T) {
-		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
 		f64 := types.TypeF64()
 		fn := types.NewFunctionBuilder(&types.FunctionType{
 			Params:  []types.Type{f64, f64, types.TypeI32()},
 			Returns: []types.Type{types.TypeI32()}}).Locals(f64, f64, types.TypeI32(), f64, f64, f64, f64)
 		head, escaped, done := fn.Label(), fn.Label(), fn.Label()
-		fn.Append(instr.MustNew(instr.F64_CONST, 0), instr.MustNew(instr.LOCAL_SET, 3),
-			instr.MustNew(instr.F64_CONST, 0), instr.MustNew(instr.LOCAL_SET, 4),
-			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, 5))
-		fn.Bind(head).Append(instr.MustNew(instr.LOCAL_GET, 5), instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_GE_S))
+		fn.Emit(instr.F64_CONST, 0).Emit(instr.LOCAL_SET, 3).
+			Emit(instr.F64_CONST, 0).Emit(instr.LOCAL_SET, 4).
+			Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 5)
+		fn.Bind(head).Emit(instr.LOCAL_GET, 5).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_GE_S)
 		fn.BrIf(done)
-		fn.Append(
-			instr.MustNew(instr.LOCAL_GET, 3), instr.MustNew(instr.LOCAL_GET, 3), instr.MustNew(instr.F64_MUL), instr.MustNew(instr.LOCAL_SET, 6),
-			instr.MustNew(instr.LOCAL_GET, 4), instr.MustNew(instr.LOCAL_GET, 4), instr.MustNew(instr.F64_MUL), instr.MustNew(instr.LOCAL_SET, 7),
-			instr.MustNew(instr.LOCAL_GET, 6), instr.MustNew(instr.LOCAL_GET, 7), instr.MustNew(instr.F64_ADD),
-			instr.MustNew(instr.F64_CONST, math.Float64bits(4)), instr.MustNew(instr.F64_GT))
+		fn.
+			Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_GET, 3).Emit(instr.F64_MUL).Emit(instr.LOCAL_SET, 6).
+			Emit(instr.LOCAL_GET, 4).Emit(instr.LOCAL_GET, 4).Emit(instr.F64_MUL).Emit(instr.LOCAL_SET, 7).
+			Emit(instr.LOCAL_GET, 6).Emit(instr.LOCAL_GET, 7).Emit(instr.F64_ADD).
+			Emit(instr.F64_CONST, math.Float64bits(4)).Emit(instr.F64_GT)
 		fn.BrIf(escaped)
-		fn.Append(
-			instr.MustNew(instr.LOCAL_GET, 6), instr.MustNew(instr.LOCAL_GET, 7), instr.MustNew(instr.F64_SUB), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.F64_ADD), instr.MustNew(instr.LOCAL_SET, 8),
-			instr.MustNew(instr.F64_CONST, math.Float64bits(2)), instr.MustNew(instr.LOCAL_GET, 3), instr.MustNew(instr.F64_MUL), instr.MustNew(instr.LOCAL_GET, 4), instr.MustNew(instr.F64_MUL),
-			instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.F64_ADD), instr.MustNew(instr.LOCAL_SET, 9),
-			instr.MustNew(instr.LOCAL_GET, 8), instr.MustNew(instr.LOCAL_SET, 3), instr.MustNew(instr.LOCAL_GET, 9), instr.MustNew(instr.LOCAL_SET, 4),
-			instr.MustNew(instr.LOCAL_GET, 5), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 5))
+		fn.
+			Emit(instr.LOCAL_GET, 6).Emit(instr.LOCAL_GET, 7).Emit(instr.F64_SUB).Emit(instr.LOCAL_GET, 0).Emit(instr.F64_ADD).Emit(instr.LOCAL_SET, 8).
+			Emit(instr.F64_CONST, math.Float64bits(2)).Emit(instr.LOCAL_GET, 3).Emit(instr.F64_MUL).Emit(instr.LOCAL_GET, 4).Emit(instr.F64_MUL).
+			Emit(instr.LOCAL_GET, 1).Emit(instr.F64_ADD).Emit(instr.LOCAL_SET, 9).
+			Emit(instr.LOCAL_GET, 8).Emit(instr.LOCAL_SET, 3).Emit(instr.LOCAL_GET, 9).Emit(instr.LOCAL_SET, 4).
+			Emit(instr.LOCAL_GET, 5).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 5)
 		fn.Br(head)
-		fn.Bind(escaped).Append(instr.MustNew(instr.LOCAL_GET, 5), instr.MustNew(instr.RETURN))
-		fn.Bind(done).Append(instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.RETURN))
+		fn.Bind(escaped).Emit(instr.LOCAL_GET, 5).Emit(instr.RETURN)
+		fn.Bind(done).Emit(instr.LOCAL_GET, 2).Emit(instr.RETURN)
 		escape := fn.MustBuild()
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(-0.75)), instr.MustNew(instr.F64_CONST, math.Float64bits(0.1)), instr.MustNew(instr.I32_CONST, 50),
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 			program.WithConstants(escape))
 		require.NoError(t, program.Verify(prog))
-		want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+		want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 
 		got := duplicateConstants(prog)
-		_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+		_, err := transform.NewSSAPass(o3(), false).Run(pass.NewManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 		code := instr.Unmarshal(got.Constants[0].(*types.Function).Code)
@@ -2979,103 +2867,68 @@ func TestSSAPass_Run(t *testing.T) {
 		// The counter's test has an inverse and its second edge leaves the loop, so the body falls through.
 		require.Regexp(t, `i32\.ge_s\n\d+:\tbr_if`, instr.Format(got.Constants[0].(*types.Function).Code))
 		for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-			values, message := executionResult(t, got, opts...)
+			values, message, _ := executionResult(t, got, opts...)
 			require.Equal(t, wantErr, message)
 			require.Equal(t, want, values)
 		}
 	})
 
-	t.Run("stores a loop value as soon as it is computed unless a later reader needs its local", func(t *testing.T) {
-		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
-		i32 := types.TypeI32()
-		const counter, first, second = 1, 2, 3
-		build := func(update ...instr.Instruction) *types.Function {
-			fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{i32}, Returns: []types.Type{i32}}).Locals(i32, i32, i32)
-			head, done := fn.Label(), fn.Label()
-			fn.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.LOCAL_SET, counter),
-				instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.LOCAL_SET, first),
-				instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.LOCAL_SET, second))
-			fn.Bind(head).Append(instr.MustNew(instr.LOCAL_GET, counter), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_GE_S))
-			fn.BrIf(done)
-			fn.Append(instr.MustNew(instr.LOCAL_GET, counter), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, counter))
-			fn.Append(update...)
-			fn.Br(head)
-			fn.Bind(done).Append(instr.MustNew(instr.LOCAL_GET, first), instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.I32_MUL),
-				instr.MustNew(instr.LOCAL_GET, second), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN))
-			return fn.MustBuild()
-		}
-		adjacent := func(f *types.Function, op instr.Opcode) bool {
-			code := instr.Unmarshal(f.Code)
-			for i := 1; i < len(code); i++ {
-				if code[i-1].Opcode() == op && code[i].Opcode() == instr.LOCAL_SET {
-					return true
-				}
+	const first, second = 2, 3
+	get := func(slot uint64) instr.Instruction { return instr.MustNew(instr.LOCAL_GET, slot) }
+	set := func(slot uint64) instr.Instruction { return instr.MustNew(instr.LOCAL_SET, slot) }
+	plus := func(n uint64) []instr.Instruction {
+		return []instr.Instruction{instr.MustNew(instr.I32_CONST, n), instr.MustNew(instr.I32_ADD)}
+	}
+
+	for _, tc := range []struct {
+		name   string
+		update []instr.Instruction
+		early  []instr.Opcode
+	}{
+		{
+			name: "independent updates are stored as soon as they are computed",
+			update: append(append(append([]instr.Instruction{get(first)}, plus(3)...), set(first), get(second), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_SUB)),
+				set(second)),
+			early: []instr.Opcode{instr.I32_ADD, instr.I32_SUB},
+		},
+		{
+			name:   "a later value reads the first one's old value",
+			update: append(append([]instr.Instruction{get(first)}, plus(3)...), get(first), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_MUL), set(second), set(first)),
+		},
+		{
+			name:   "the jump passes the first one's old value to the second",
+			update: append(append([]instr.Instruction{get(second)}, plus(1)...), get(first), set(second), set(first)),
+		},
+		{
+			name:   "the jump passes the first one's old value on after summing",
+			update: []instr.Instruction{get(first), get(second), instr.MustNew(instr.I32_ADD), get(first), set(second), set(first)},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := loopUpdating(tc.update...)
+			prog := program.New([]instr.Instruction{
+				instr.MustNew(instr.I32_CONST, 4), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+				program.WithConstants(f))
+			require.NoError(t, program.Verify(prog))
+			want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
+
+			got := duplicateConstants(prog)
+			_, err := transform.NewSSAPass(o3(), false).Run(pass.NewManager(), got)
+			require.NoError(t, err)
+			require.NoError(t, program.Verify(got))
+			out := got.Constants[0].(*types.Function)
+			for _, op := range tc.early {
+				require.True(t, storedAfter(out, op), instr.Format(out.Code))
 			}
-			return false
-		}
-		get := func(slot uint64) instr.Instruction { return instr.MustNew(instr.LOCAL_GET, slot) }
-		set := func(slot uint64) instr.Instruction { return instr.MustNew(instr.LOCAL_SET, slot) }
-		plus := func(n uint64) []instr.Instruction {
-			return []instr.Instruction{instr.MustNew(instr.I32_CONST, n), instr.MustNew(instr.I32_ADD)}
-		}
-
-		for _, tc := range []struct {
-			name   string
-			update []instr.Instruction
-			early  []instr.Opcode
-		}{
-			{
-				name: "independent updates",
-				update: append(append(append([]instr.Instruction{get(first)}, plus(3)...), set(first), get(second), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_SUB)),
-					set(second)),
-				early: []instr.Opcode{instr.I32_ADD, instr.I32_SUB},
-			},
-			{
-				name:   "a later value reads the first one's old value",
-				update: append(append([]instr.Instruction{get(first)}, plus(3)...), get(first), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_MUL), set(second), set(first)),
-			},
-			{
-				name:   "the jump passes the first one's old value to the second",
-				update: append(append([]instr.Instruction{get(second)}, plus(1)...), get(first), set(second), set(first)),
-			},
-			{
-				name:   "the jump passes the first one's old value on after summing",
-				update: []instr.Instruction{get(first), get(second), instr.MustNew(instr.I32_ADD), get(first), set(second), set(first)},
-			},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				f := build(tc.update...)
-				prog := program.New([]instr.Instruction{
-					instr.MustNew(instr.I32_CONST, 4), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
-					program.WithConstants(f))
-				require.NoError(t, program.Verify(prog))
-				want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
-
-				got := duplicateConstants(prog)
-				_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
-				require.NoError(t, err)
-				require.NoError(t, program.Verify(got))
-				out := got.Constants[0].(*types.Function)
-				for _, op := range tc.early {
-					require.True(t, adjacent(out, op), instr.Format(out.Code))
-				}
-				for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-					values, message := executionResult(t, got, opts...)
-					require.Equal(t, wantErr, message)
-					require.Equal(t, want, values, instr.Format(out.Code))
-				}
-			})
-		}
-	})
+			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
+				values, message, _ := executionResult(t, got, opts...)
+				require.Equal(t, wantErr, message)
+				require.Equal(t, want, values, instr.Format(out.Code))
+			}
+		})
+	}
 
 	t.Run("rewrites a function that walks a map and keeps its walker steps", func(t *testing.T) {
-		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
 		i32 := types.TypeI32()
 		mapType := types.NewMapType(i32, i32)
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{i32}}}
@@ -3100,11 +2953,11 @@ func TestSSAPass_Run(t *testing.T) {
 		require.NoError(t, err)
 		prog := program.New(code, program.WithConstants(iterate), program.WithTypes(mapType), program.WithTags(yield))
 		require.NoError(t, program.Verify(prog))
-		want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+		want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 		require.Equal(t, []types.Value{types.I32(36)}, want)
 
 		got := duplicateConstants(prog)
-		_, err = transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+		_, err = transform.NewSSAPass(o3(), false).Run(pass.NewManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 		out := got.Constants[0].(*types.Function)
@@ -3124,17 +2977,13 @@ func TestSSAPass_Run(t *testing.T) {
 		require.Equal(t, []uint64{0}, steps[0].Operands(), "the walker keeps its tag")
 		require.Equal(t, []uint64{1, 0, 1}, steps[1].Operands()[:3], "the step names the walker's tag in its one clause")
 		for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-			values, message := executionResult(t, got, opts...)
+			values, message, _ := executionResult(t, got, opts...)
 			require.Equal(t, wantErr, message)
 			require.Equal(t, want, values, instr.Format(out.Code))
 		}
 	})
 
 	t.Run("rewrites a function that walks a map twice in disjoint loops", func(t *testing.T) {
-		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
 		i32 := types.TypeI32()
 		mapType := types.NewMapType(i32, i32)
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{i32}}}
@@ -3162,11 +3011,11 @@ func TestSSAPass_Run(t *testing.T) {
 		require.NoError(t, err)
 		prog := program.New(code, program.WithConstants(iterate), program.WithTypes(mapType), program.WithTags(yield))
 		require.NoError(t, program.Verify(prog))
-		want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+		want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 		require.Equal(t, []types.Value{types.I32(72)}, want)
 
 		got := duplicateConstants(prog)
-		_, err = transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+		_, err = transform.NewSSAPass(o3(), false).Run(pass.NewManager(), got)
 		require.NoError(t, err)
 		require.NoError(t, program.Verify(got))
 		out := got.Constants[0].(*types.Function)
@@ -3179,17 +3028,13 @@ func TestSSAPass_Run(t *testing.T) {
 		})
 		require.Equal(t, 2, muls, "2*3 folds in each loop: %s", instr.Format(out.Code))
 		for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
-			values, message := executionResult(t, got, opts...)
+			values, message, _ := executionResult(t, got, opts...)
 			require.Equal(t, wantErr, message)
 			require.Equal(t, want, values, instr.Format(out.Code))
 		}
 	})
 
 	t.Run("rewrites a function with a trap arm and ends the arm at its trap", func(t *testing.T) {
-		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
 		i32 := types.TypeI32()
 		for _, trap := range []instr.Opcode{instr.THROW, instr.UNREACHABLE} {
 			// guard returns its param times 2*3, or traps on a negative one
@@ -3212,11 +3057,11 @@ func TestSSAPass_Run(t *testing.T) {
 			require.NoError(t, err)
 			prog := program.New(code, program.WithConstants(guard))
 			require.NoError(t, program.Verify(prog))
-			want, wantErr := executionResult(t, prog, interp.WithThreshold(-1))
+			want, wantErr, _ := executionResult(t, prog, interp.WithThreshold(-1))
 			require.Equal(t, []types.Value{types.I32(42)}, want)
 
 			got := duplicateConstants(prog)
-			_, err = transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+			_, err = transform.NewSSAPass(o3(), false).Run(pass.NewManager(), got)
 			require.NoError(t, err)
 			require.NoError(t, program.Verify(got))
 			out := got.Constants[0].(*types.Function)
@@ -3232,17 +3077,13 @@ func TestSSAPass_Run(t *testing.T) {
 			})
 			require.Equal(t, 1, muls, "%s: 2*3 folds: %s", trap, instr.Format(out.Code))
 			require.Equal(t, 1, returns, "%s: nothing follows the trap: %s", trap, instr.Format(out.Code))
-			values, message := executionResult(t, got, interp.WithThreshold(-1))
+			values, message, _ := executionResult(t, got, interp.WithThreshold(-1))
 			require.Equal(t, wantErr, message)
 			require.Equal(t, want, values)
 		}
 	})
 
 	t.Run("declines a function with a continuation operation other than a walker step", func(t *testing.T) {
-		optimized := pass.NewPipeline[*ssa.Function]()
-		for _, p := range transform.O3() {
-			optimized.Add(p)
-		}
 		i32 := types.TypeI32()
 		unit := types.NewContinuationType(&types.FunctionType{})
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{i32}}}
@@ -3284,7 +3125,7 @@ func TestSSAPass_Run(t *testing.T) {
 			require.NoError(t, program.Verify(prog), name)
 
 			got := duplicateConstants(prog)
-			_, err := transform.NewSSAPass(optimized, false).Run(pass.NewManager(), got)
+			_, err := transform.NewSSAPass(o3(), false).Run(pass.NewManager(), got)
 			require.NoError(t, err, name)
 			require.Equal(t, fn.Code, got.Constants[0].(*types.Function).Code, name)
 		}
@@ -3407,7 +3248,51 @@ func generatedProgram(t *testing.T, random *rand.Rand) *program.Program {
 		program.WithTypes(types.NewArrayType(types.TypeI32())))
 }
 
-func executionResult(t *testing.T, input *program.Program, opts ...interp.Option) ([]types.Value, string) {
+// agreedResult runs prog threaded and compiled, which must agree and not fail.
+func agreedResult(t *testing.T, prog *program.Program) []types.Value {
+	t.Helper()
+	threaded, message, _ := executionResult(t, prog, interp.WithThreshold(-1), interp.WithFuel(1<<24))
+	require.Empty(t, message)
+	native, message, _ := executionResult(t, prog, interp.WithFuel(1<<24))
+	require.Empty(t, message)
+	require.Equal(t, threaded, native)
+	return threaded
+}
+
+// requireSameRun rewrites a copy of prog through pipeline and requires the copy to
+// do what prog does, references included, threaded and compiled.
+func requireSameRun(t *testing.T, prog *program.Program, pipeline *pass.Pipeline[*ssa.Function]) *program.Program {
+	t.Helper()
+	require.NoError(t, program.Verify(prog))
+	got := duplicateConstants(prog)
+	_, err := transform.NewSSAPass(pipeline, false).Run(pass.NewManager(), got)
+	require.NoError(t, err)
+	require.NoError(t, program.Verify(got))
+	for _, opts := range [][]interp.Option{{interp.WithThreshold(-1), interp.WithFuel(1 << 24)}, {interp.WithFuel(1 << 24)}} {
+		want, wantMessage, wantRefs := executionResult(t, prog, opts...)
+		values, message, refs := executionResult(t, got, opts...)
+		require.Empty(t, wantMessage)
+		require.Empty(t, message)
+		require.Equal(t, want, values)
+		require.Equal(t, wantRefs, refs)
+	}
+	return got
+}
+
+// buildProgram builds the program emit writes and requires it to verify.
+func buildProgram(t *testing.T, emit func(b *program.Builder)) *program.Program {
+	t.Helper()
+	b := program.NewBuilder()
+	emit(b)
+	prog, err := b.Build()
+	require.NoError(t, err)
+	require.NoError(t, program.Verify(prog))
+	return prog
+}
+
+// executionResult runs input and returns what it leaves, the error it fails with,
+// and the live reference total.
+func executionResult(t *testing.T, input *program.Program, opts ...interp.Option) ([]types.Value, string, int) {
 	t.Helper()
 
 	vm := interp.MustNew(input, opts...)
@@ -3417,11 +3302,17 @@ func executionResult(t *testing.T, input *program.Program, opts ...interp.Option
 	if err := vm.Run(context.Background()); err != nil {
 		message = err.Error()
 	}
+	refs := 0
+	for addr := 0; addr < vm.HeapLen(); addr++ {
+		if n, err := vm.RefCount(addr); err == nil {
+			refs += n
+		}
+	}
 	var values []types.Value
 	for vm.Len() > 0 {
 		value, err := vm.Pop()
 		require.NoError(t, err)
 		values = append(values, value)
 	}
-	return values, message
+	return values, message, refs
 }

@@ -106,11 +106,11 @@ func TestInlinePass_Run(t *testing.T) {
 			}
 			f, _, err := transform.Translate(m, nil, 1, caller, 0)
 			require.NoError(t, err)
-			require.NoError(t, ssa.Verify(f))
+			require.NoError(t, ssa.Verify(pass.NewManager(), f))
 
 			_, err = transform.NewInlinePass(m).Run(pass.NewManager(), f)
 			require.NoError(t, err)
-			require.NoError(t, ssa.Verify(f))
+			require.NoError(t, ssa.Verify(pass.NewManager(), f))
 
 			at := calls(caller.Code)[0]
 			remains, states := false, map[ssa.Value]int{}

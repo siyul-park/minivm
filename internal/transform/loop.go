@@ -3,16 +3,16 @@ package transform
 import (
 	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
+	"github.com/siyul-park/minivm/pass"
 )
 
-// nest is one function's natural loops with the definition index its loop
-// passes share.
+// nest is one function's natural loops with the definitions its loop passes
+// read.
 type nest struct {
-	function  *ssa.Function
-	dominance *graph.Dominance
-	loops     []graph.Loop
-	sites     map[ssa.Value]site
-	params    map[ssa.Value]int
+	function    *ssa.Function
+	dominance   *graph.Dominance
+	loops       []graph.Loop
+	definitions []ssa.Definition
 }
 
 // site is a position in a block: the operation, or the param, at index.
@@ -21,37 +21,24 @@ type site struct {
 	index int
 }
 
-func newNest(function *ssa.Function) *nest {
-	n := &nest{function: function, sites: map[ssa.Value]site{}, params: map[ssa.Value]int{}}
-	n.dominance = graph.NewDominance(function)
-	n.loops = graph.Loops(function, n.dominance)
-	for b := 0; b < function.Len(); b++ {
-		for _, v := range function.Block(b).Params {
-			n.params[v] = b
-		}
-		for i, operation := range function.Block(b).Operations {
-			for _, r := range operation.Results {
-				n.sites[r] = site{b, i}
-			}
-		}
-	}
-	return n
+func newNest(m *pass.Manager, function *ssa.Function) *nest {
+	return &nest{function: function, dominance: m.Get(ssa.Dominance, function), loops: m.Get(ssa.Loops, function), definitions: m.Get(ssa.Definitions, function)}
 }
 
 // op is the operation that defines v.
 func (n *nest) op(v ssa.Value) (ssa.Operation, bool) {
-	at, ok := n.sites[v]
-	if !ok {
+	at := n.definitions[v]
+	if at.Block < 0 || at.Index < 0 {
 		return ssa.Operation{}, false
 	}
-	return n.function.Block(at.block).Operations[at.index], true
+	return n.function.Block(at.Block).Operations[at.Index], true
 }
 
 // inlet is the deopt state at loop header's entry, as seen from preheader:
 // the state of header's first operation that has one, with header's params
 // replaced by preheader's edge arguments. It fails when an effect precedes
 // that operation in header or the state names a value invariant rejects.
-func inlet(function *ssa.Function, sites map[ssa.Value]site, header, preheader int, invariant func(ssa.Value) bool) ([]ssa.Frame, bool) {
+func inlet(function *ssa.Function, definitions []ssa.Definition, header, preheader int, invariant func(ssa.Value) bool) ([]ssa.Frame, bool) {
 	block := function.Block(header)
 	args := map[ssa.Value]ssa.Value{}
 	for i, param := range block.Params {
@@ -67,11 +54,12 @@ func inlet(function *ssa.Function, sites map[ssa.Value]site, header, preheader i
 			return nil, false
 		}
 	}
-	s, ok := sites[at]
-	if !ok {
+	if at == ssa.NoValue {
 		return nil, false
 	}
-	state := function.Block(s.block).Operations[s.index]
+	s := definitions[at]
+	state := function.Block(s.Block).Operations[s.Index]
+	var ok bool
 	substitute := func(v ssa.Value) (ssa.Value, bool) {
 		if arg, ok := args[v]; ok {
 			return arg, true

@@ -100,7 +100,7 @@ func narrow(read string) jen.Code {
 
 // wide reads the top operand as an i64, consuming a heap-boxed one.
 func wide() jen.Code {
-	return jen.Id("i").Dot("unboxI64").Call(top(1))
+	return unboxI64(top(1))
 }
 
 // boxed is x as the stack word of kind: an i64 may need the heap.

@@ -185,10 +185,10 @@ func (p *Pool) share(i *Interpreter) {
 	defer p.sharedMu.Unlock()
 
 	if p.shared == nil {
-		p.shared = i.jit.policy.runtime().retain()
+		p.shared = i.jit.policy.shared.retain()
 		return
 	}
-	if !reflect.DeepEqual(i.jit.policy.runtime().module, p.shared.module) {
+	if !reflect.DeepEqual(i.jit.policy.shared.module, p.shared.module) {
 		return
 	}
 

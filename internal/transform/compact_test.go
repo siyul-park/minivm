@@ -22,14 +22,14 @@ func TestCompactPass_Run(t *testing.T) {
 		name      string
 		program   *program.Program
 		expected  *program.Program
-		preserved bool
+		preserved pass.Preserved
 		run       bool
 		want      types.Value
 	}{
 		{
 			name:      "already compact",
 			program:   program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1)}),
-			preserved: true,
+			preserved: pass.All,
 		},
 		{
 			name: "comparable constants",
@@ -68,7 +68,7 @@ func TestCompactPass_Run(t *testing.T) {
 				program.WithTypes(
 					types.NewStructType(types.StructField{Name: "x", Type: types.TypeF64()}),
 					types.NewStructType(types.StructField{Name: "y", Type: types.TypeF64()}))),
-			preserved: true,
+			preserved: pass.All,
 		},
 		{
 			name: "exported constant no code reads survives and its symbol follows",
@@ -128,7 +128,7 @@ func TestCompactPass_Run(t *testing.T) {
 					instr.MustNew(instr.REF_CAST, 1),
 					instr.MustNew(instr.MAP_NEW_DEFAULT, 2)},
 				program.WithTypes(types.TypeString(), types.TypeError(), types.NewMapType(types.TypeI32(), types.TypeI32()))),
-			preserved: true,
+			preserved: pass.All,
 		},
 		{
 			name: "uncomparable constants",
@@ -146,7 +146,7 @@ func TestCompactPass_Run(t *testing.T) {
 				program.WithConstants(
 					types.TypedArray[float64]{1},
 					types.TypedArray[float64]{1})),
-			preserved: true,
+			preserved: pass.All,
 		},
 		{
 			name: "nil constants",
@@ -168,7 +168,7 @@ func TestCompactPass_Run(t *testing.T) {
 					instr.MustNew(instr.CONST_GET, 1),
 					instr.MustNew(instr.I32_ADD)},
 				program.WithConstants(types.I32(21), types.I32(21))),
-			preserved: false,
+			preserved: pass.None,
 			run:       true,
 		},
 		{
@@ -186,7 +186,7 @@ func TestCompactPass_Run(t *testing.T) {
 					instr.MustNew(instr.CALL),
 				}, program.WithConstants(types.String("unused"), lit, types.I32(7)))
 			}(),
-			preserved: false,
+			preserved: pass.None,
 			run:       true,
 		},
 	}

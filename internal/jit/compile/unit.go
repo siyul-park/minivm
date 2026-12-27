@@ -17,6 +17,8 @@ type Unit struct {
 	Address  int
 	Function *types.Function
 	Module   transform.Module
+	// Continuation is where lowering finds a continuation's state.
+	Continuation jit.ContinuationLayout
 	// Profiles is the feedback snapshot the compile reads, for the root and
 	// every function it joins.
 	Profiles transform.Profiles
@@ -48,7 +50,8 @@ func build(u Unit, m Machine, inline bool) (*jit.Code, error) {
 	if err != nil {
 		return nil, fmt.Errorf("compile: translate: %w", err)
 	}
-	if err := ssa.Verify(f); err != nil {
+	manager := pass.NewManager()
+	if err := ssa.Verify(manager, f); err != nil {
 		return nil, fmt.Errorf("compile: verify: %w", err)
 	}
 
@@ -57,17 +60,15 @@ func build(u Unit, m Machine, inline bool) (*jit.Code, error) {
 		return nil, fmt.Errorf("%w: tier %d", ErrUnsupported, u.Tier)
 	}
 	pipeline := pass.NewPipeline[*ssa.Function]()
-	for _, p := range stages {
-		pipeline.Add(p)
-	}
-	if _, err := pipeline.Run(pass.NewManager(), f); err != nil {
+	pipeline.Add(stages...)
+	if _, err := pipeline.Run(manager, f); err != nil {
 		return nil, fmt.Errorf("compile: optimize: %w", err)
 	}
-	if err := ssa.Verify(f); err != nil {
+	if err := ssa.Verify(manager, f); err != nil {
 		return nil, fmt.Errorf("compile: verify: %w", err)
 	}
 
-	assembly, err := Lower(f, u, m)
+	assembly, err := Lower(manager, f, u, m)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +91,7 @@ func passes(u Unit, inline bool) []pass.Pass[*ssa.Function] {
 	case jit.Baseline:
 		stages = transform.O1()
 	case jit.Optimized:
-		stages = transform.Speculate(u.Profiles, transform.NewBCEPass(u.Profiles))
+		stages = transform.Speculate(u.Profiles, u.Function.Declared(), transform.NewBCEPass(u.Profiles))
 		if inline {
 			stages = append([]pass.Pass[*ssa.Function]{transform.NewInlinePass(u.Module)}, stages...)
 		}

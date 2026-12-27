@@ -108,7 +108,7 @@ type Site interface {
 	// Object reports what the module knows of the constant reference v.
 	Object(v ssa.Value) (transform.Object, bool)
 	// Continuation returns the module's layout of a continuation.
-	Continuation() transform.Continuation
+	Continuation() jit.ContinuationLayout
 	// Fuse reports whether v's only use is the condition of the TermBrIf
 	// right after its operation, so the machine may leave v in condition
 	// flags instead of a register.
@@ -129,8 +129,9 @@ type Site interface {
 	Release(ref asm.VReg) (exit, resume asm.Label)
 	// Box returns the label of an exit that hands the interpreter word, a
 	// wide i64 to heap-box, and the label the machine binds where native
-	// code resumes with the boxed ref in the same register as word.
-	Box(word asm.VReg) (exit, resume asm.Label)
+	// code resumes with the boxed ref in the same register as word. made are
+	// the slots that already hold a box of this operation.
+	Box(word asm.VReg, made ...int) (exit, resume asm.Label)
 	// Prepare returns the label of an ExitSuspend exit that hands the
 	// interpreter cont, the handle of the continuation a native suspension
 	// (jit.Unwind) writes the image of, and the label the machine binds where
@@ -246,7 +247,7 @@ type Clause struct {
 // every activation between them was entered through a call that carries a
 // marker, and the prompt's handle has one reference. It then flushes its
 // Point's values to their slots, the params above them, writes its frame of
-// the image, the last one, and the tag's mark (transform.Continuation.Mark),
+// the image, the last one, and the tag's mark (jit.ContinuationLayout.Mark),
 // and unwinds: at the prompt's body root it finishes the image, a suspended
 // continuation of its copied slots and its frames, and delivers the params
 // and the handle at the root's frame base to the resumer, which takes the
@@ -259,6 +260,8 @@ type Suspend struct {
 	Params   []ssa.Value
 	Point    Point
 	Fallback asm.Label
+	// Overflow is a fallback exit taken before any param is boxed.
+	Overflow asm.Label
 }
 
 // Point is where an activation leaves for a native suspension and is
@@ -280,7 +283,9 @@ type Suspend struct {
 // activation, and Entry the rewind entry. Start is the Start call the point
 // is at, nil elsewhere: its pad pops the call's prompt into the image's
 // inner prompts, and its rewind entry pushes it back, reloading the call's
-// Target from it.
+// Target from it. A plain call's point is never Owned: a call that owns its
+// callee's reference is generic, and has no point. A rewind therefore resumes
+// no plain call past one that releases its callee.
 type Point struct {
 	Function  int
 	IP        int

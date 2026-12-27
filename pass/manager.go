@@ -1,66 +1,46 @@
 package pass
 
-import (
-	"errors"
-	"fmt"
-	"reflect"
-)
+import "maps"
 
-// Manager owns analysis registration and cache state.
+// Manager caches the results of analyses for the unit it serves and the units
+// within it. It is not safe for concurrent use.
 type Manager struct {
-	analyses map[reflect.Type]func(*Manager, any) (any, error)
-	cache    map[cacheKey]any
+	cache map[key]entry
 }
 
-type cacheKey struct {
-	result reflect.Type
-	unit   any
+type key struct {
+	analysis, unit any
 }
 
-// ErrUnregisteredAnalysis reports a result type with no registered analysis.
-var ErrUnregisteredAnalysis = errors.New("unregistered analysis")
-
-// Register adds an analysis, keyed by its result type R.
-func Register[U, R any](m *Manager, a Analysis[U, R]) {
-	m.analyses[reflect.TypeFor[R]()] = func(m *Manager, unit any) (any, error) {
-		return a.Run(m, unit.(U))
-	}
+type entry struct {
+	result any
+	cfg    bool
 }
 
-// GetResult returns the result of type R for unit, computing and caching it on a miss.
-func GetResult[R any](m *Manager, unit any) (R, error) {
-	var zero R
-	key := cacheKey{result: reflect.TypeFor[R](), unit: unit}
-	res, ok := m.cache[key]
-	if !ok {
-		run, ok := m.analyses[key.result]
-		if !ok {
-			return zero, fmt.Errorf("%w: %s", ErrUnregisteredAnalysis, key.result)
-		}
-		var err error
-		res, err = run(m, unit)
-		if err != nil {
-			return zero, err
-		}
-		m.cache[key] = res
-	}
-	if res == nil {
-		return zero, nil
-	}
-	return res.(R), nil
-}
-
-// NewManager returns a pass manager.
+// NewManager returns an empty manager.
 func NewManager() *Manager {
-	return &Manager{
-		analyses: make(map[reflect.Type]func(*Manager, any) (any, error)),
-		cache:    make(map[cacheKey]any),
-	}
+	return &Manager{cache: map[key]entry{}}
 }
 
-// Invalidate drops cached analyses when they may be stale.
-func (m *Manager) Invalidate(preserved bool) {
-	if !preserved {
-		clear(m.cache)
+// Get returns a's result for unit, computed when m holds no valid one. The
+// result is read-only.
+func (m *Manager) Get[U comparable, R any](a *Analysis[U, R], unit U) R {
+	k := key{a, unit}
+	if cached, ok := m.cache[k]; ok {
+		// A key holds only its own analysis's type; the two-value form
+		// reads the nil of an interface R.
+		result, _ := cached.result.(R)
+		return result
 	}
+	result := a.Run(m, unit)
+	m.cache[k] = entry{result, a.CFG}
+	return result
+}
+
+// Invalidate drops the cached results that are not in preserved, those of the
+// units within the unit included.
+func (m *Manager) Invalidate(preserved Preserved) {
+	maps.DeleteFunc(m.cache, func(_ key, e entry) bool {
+		return preserved == None || preserved == CFG && !e.cfg
+	})
 }

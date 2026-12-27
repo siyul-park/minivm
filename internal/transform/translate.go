@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/siyul-park/minivm/analysis"
 	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/internal/cfg"
 	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/types"
@@ -26,75 +26,10 @@ type Module struct {
 	Types []types.Type
 	// Tags is the control tag pool, whose identity is the pointer.
 	Tags []*types.Tag
-	// Continuation is where native code finds a continuation's state; the
-	// zero Continuation knows none, so every walker step takes its slow path
-	// and every RESUME of a fresh body falls back.
-	Continuation Continuation
-}
-
-// Continuation is the interpreter's layout of a continuation, which only the
-// interpreter can take: Itab is the first word of its heap value, Fn the
-// offset of its host body, nil for a guest one, Held that of the heap
-// reference its body depends on, Cursor that of its pointer to a built-in
-// walker's cursor, State that of its state byte, Family that of the cursor's
-// family byte, Iterator that of the cursor's types.MapIterator, Container that
-// of the heap reference of the array it walks, and Pos that of the next index
-// of an array walk. Mark is the offset of the word a native suspension
-// records its tag in, 1 + the tag's bit (Deliverable), and Frames, Stack, and Prompts those of the slice headers of its suspended
-// image, whose frames Frame lays out and whose prompts Prompt does. Fresh, Suspended, Running, and Consumed
-// are its state bytes; a walker step starts from Fresh or Suspended and
-// leaves Suspended. Map and Array are the family bytes of a map and an array
-// walk.
-type Continuation struct {
-	Itab      uintptr
-	Fn        uintptr
-	Held      uintptr
-	Cursor    uintptr
-	State     uintptr
-	Family    uintptr
-	Iterator  uintptr
-	Container uintptr
-	Pos       uintptr
-	Mark      uintptr
-	Frames    uintptr
-	Stack     uintptr
-	Prompts   uintptr
-	Frame     Frame
-	Prompt    Prompt
-	Fresh     uint8
-	Suspended uint8
-	Running   uint8
-	Consumed  uint8
-	Map       uint8
-	Array     uint8
-}
-
-// Frame is the interpreter's layout of one captured frame of a suspended
-// continuation: Size is its size, Addr and Ref the offsets of the function
-// and reference native code checks a frame against, and Release (a byte),
-// IP, and BP those of the scalar fields it writes.
-type Frame struct {
-	Size    uintptr
-	Addr    uintptr
-	Ref     uintptr
-	Release uintptr
-	IP      uintptr
-	BP      uintptr
-}
-
-// Prompt is the interpreter's layout of one inner prompt of a suspended
-// continuation's image: Size is its size, FP, SP, and Cont the offsets of the
-// scalar fields native code writes, Clause that of the pointer to its clause,
-// and Site the offset, in that clause, of the word naming the RESUME it was
-// decoded from, Function<<32 | IP past the RESUME, which native code checks
-// a prompt against.
-type Prompt struct {
-	Size   uintptr
-	FP     uintptr
-	SP     uintptr
-	Cont   uintptr
-	Clause uintptr
-	Site   uintptr
+	// Continuations reports that native code knows a continuation's layout;
+	// without it every walker step takes its slow path and every RESUME of a
+	// fresh body falls back.
+	Continuations bool
 }
 
 // Profile is the runtime feedback recorded for one function, keyed by
@@ -163,6 +98,18 @@ type translation struct {
 	spans  []span
 }
 
+// span is one block of a member, its ids those of the translation's spans.
+type span struct {
+	// act indexes the translation member whose code the span covers.
+	act int
+	cfg.Block
+	// flow is Succs ascending, each once.
+	flow []int
+	// tail marks a span that ends in RETURN_CALL: it continues into the
+	// first span of the member it loops to, which only translation knows.
+	tail bool
+}
+
 // members are a translation's functions, root first.
 type members []activation
 
@@ -218,23 +165,15 @@ func Translate(module Module, profiles Profiles, address int, function *types.Fu
 	if function == nil || len(function.Code) == 0 {
 		return nil, nil, fmt.Errorf("%w: no code", ErrUnsupported)
 	}
-	blocks, err := analysis.Blocks(function)
+	g, err := cfg.New(function.Code, function.Handlers)
 	if err != nil {
 		return nil, nil, err
 	}
-	spans, at := split(function.Code, blocks)
-	root, ok := at[entry]
+	root, ok := g.At(entry)
 	if !ok {
 		return nil, nil, fmt.Errorf("%w: entry %d starts no block", ErrEntry, entry)
 	}
-	if spans[0].start != 0 {
-		return nil, nil, fmt.Errorf("%w: code before the first block", ErrUnsupported)
-	}
-	t, ok := newTranslation(module, activation{function: function, address: address, slots: function.Declared(), profile: profiles.Of(address)}, spans, profiles)
-	if !ok {
-		return nil, nil, fmt.Errorf("%w: analysis", ErrUnsupported)
-	}
-	reached, ok := t.analyze(0, facts{closures: make([]int, len(t.acts[0].slots))})
+	t, reached, ok := newTranslation(module, activation{function: function, address: address, slots: function.Declared(), profile: profiles.Of(address)}, g.Blocks, profiles)
 	if !ok {
 		return nil, nil, fmt.Errorf("%w: analysis", ErrUnsupported)
 	}
@@ -296,7 +235,8 @@ func Borrows(function *types.Function) []bool {
 // Deliverable reports the tag at index of tags and its bit, the lowest index
 // of the same tag, when native code delivers it: within the first 64 tags,
 // with every param and return of a kind a slot word unboxes to without a
-// guard (no i64).
+// guard (no i64). It says nothing of the operands: a raw i64 passes to an any
+// param, and the SUSPEND boxes it.
 func Deliverable(tags []*types.Tag, index int) (*types.Tag, int, bool) {
 	if index < 0 || index >= len(tags) {
 		return nil, 0, false
@@ -404,6 +344,25 @@ func Adopts(code instr.Opcode, pops int, results []types.Kind) int {
 	}
 }
 
+// NewObject returns what is known of a cell holding v.
+func NewObject(v types.Value) Object {
+	switch v := v.(type) {
+	case *types.Function:
+		return Object{Function: v}
+	case *types.Struct:
+		return Object{Struct: v.Typ}
+	case types.I64:
+		return Object{I64: &v}
+	case types.String:
+		return Object{String: &v}
+	default:
+		if at, ok := v.Type().(*types.ArrayType); ok {
+			return Object{Array: at}
+		}
+		return Object{}
+	}
+}
+
 // Of returns the profile of the function at address: the zero Profile when
 // none was recorded.
 func (p Profiles) Of(address int) Profile {
@@ -456,14 +415,15 @@ func rotate(f *ssa.Function) *ssa.Function {
 // then, breadth first up to memberMax functions, it admits each target that
 // can share the root's frame and translates alone, and collects the targets
 // that member proves in turn. A target proven only by facts that flow across
-// members is missed, which leaves its call an exit. It fails when the root
-// itself does not translate.
-func newTranslation(m Module, root activation, spans []span, profiles Profiles) (*translation, bool) {
+// members is missed, which leaves its call an exit. It returns the analysis of
+// the members from the root's entry, and fails when the root itself does not
+// translate or the members do not analyze together.
+func newTranslation(m Module, root activation, blocks []cfg.Block, profiles Profiles) (*translation, reach, bool) {
 	t := &translation{module: m}
-	t.add(root, spans)
+	t.add(root, blocks)
 	reached, ok := t.analyze(0, facts{closures: make([]int, len(root.slots))})
 	if !ok {
-		return nil, false
+		return nil, reach{}, false
 	}
 	queue := reached.proofs
 	for q := 0; q < len(queue) && len(t.acts) < memberMax; q++ {
@@ -471,48 +431,51 @@ func newTranslation(m Module, root activation, spans []span, profiles Profiles) 
 		if _, known := t.acts.find(target.address); known || !t.admits(target.address, target.function) {
 			continue
 		}
-		blocks, err := analysis.Blocks(target.function)
+		g, err := cfg.New(target.function.Code, target.function.Handlers)
 		if err != nil {
-			continue
-		}
-		spans, _ := split(target.function.Code, blocks)
-		if spans[0].start != 0 {
 			continue
 		}
 		act := activation{function: target.function, address: target.address, slots: target.function.Declared(), profile: profiles.Of(target.address)}
 		alone := &translation{module: m}
-		alone.add(act, spans)
-		reached, ok := alone.analyze(0, facts{closures: make([]int, len(act.slots))})
+		alone.add(act, g.Blocks)
+		found, ok := alone.analyze(0, facts{closures: make([]int, len(act.slots))})
 		if !ok {
 			continue
 		}
-		t.add(act, spans)
-		queue = append(queue, reached.proofs...)
+		t.add(act, g.Blocks)
+		queue = append(queue, found.proofs...)
 	}
-	return t, true
+	// Admitted members add spans the root's analysis did not see.
+	if len(t.acts) > 1 {
+		reached, ok = t.analyze(0, facts{closures: make([]int, len(root.slots))})
+	}
+	return t, reached, ok
 }
 
-// admits reports whether target, the function at address, can share the
-// root's frame: a plain function (no captures, so no upvals, and no
-// handlers, and one no call of which suspends, since a suspension would
-// capture the root's frame as target's) with code, and the root's
-// parameters, slots and results, so every slot-typed fact stays valid across
-// the jump.
+// admits reports whether target, the function at address, which a tail call
+// proved, can share the root's frame: a function with code, no handlers, and no
+// call that suspends, since a suspension would capture the root's frame as
+// target's, and with the root's parameters, slots and results, so every
+// slot-typed fact stays valid across the jump.
 func (t *translation) admits(address int, target *types.Function) bool {
 	root := t.acts[0].function
-	return target.Typ != nil && len(target.Code) > 0 && len(target.Captures) == 0 && len(target.Handlers) == 0 && t.module.Objects[address].Suspends == 0 &&
+	return target.Typ != nil && len(target.Code) > 0 && len(target.Handlers) == 0 && t.module.Objects[address].Suspends == 0 &&
 		len(target.Typ.Params) == len(root.Typ.Params) &&
 		slices.EqualFunc(target.Declared(), t.acts[0].slots, types.Type.Equals) &&
 		slices.EqualFunc(target.Typ.Returns, root.Typ.Returns, types.Type.Equals)
 }
 
-// add appends act and its spans as a member.
-func (t *translation) add(act activation, spans []span) {
+// add appends act and blocks, those of its code, as a member.
+func (t *translation) add(act activation, blocks []cfg.Block) {
 	offset := len(t.spans)
 	act.first = offset
-	for _, s := range spans {
-		s.act = len(t.acts)
-		s.flow, s.succs = shifted(s.flow, offset), shifted(s.succs, offset)
+	for _, b := range blocks {
+		s := span{act: len(t.acts), Block: b}
+		s.tail = b.Start < b.End && instr.Opcode(act.function.Code[b.Last]) == instr.RETURN_CALL
+		s.Succs, s.Preds = shifted(b.Succs, offset), shifted(b.Preds, offset)
+		s.flow = slices.Clone(s.Succs)
+		slices.Sort(s.flow)
+		s.flow = slices.Compact(s.flow)
 		t.spans = append(t.spans, s)
 	}
 	t.acts = append(t.acts, act)
@@ -653,7 +616,7 @@ func (t *translation) cuts(r reach) bool {
 	for header, s := range t.spans {
 		// A loop's header is the target of a branch at or after it.
 		backward := slices.ContainsFunc(t.spans, func(pred span) bool {
-			return pred.act == s.act && pred.start >= s.start && slices.Contains(pred.flow, header)
+			return pred.act == s.act && pred.Start >= s.Start && slices.Contains(pred.flow, header)
 		})
 		if r.seen[header] && backward && returns(header, none) && !returns(header, r.falls) {
 			return true
@@ -681,8 +644,8 @@ func (t *translation) build(r reach, root int) *ssa.Function {
 		ids[i] = -1
 	}
 	act := t.acts[0]
-	b := ssa.New(fmt.Sprintf("%d:%d", act.address, t.spans[root].start))
-	b.Entry(ssa.Frame{Address: act.address, IP: t.spans[root].start, Returns: act.returns()})
+	b := ssa.New(fmt.Sprintf("%d:%d", act.address, t.spans[root].Start))
+	b.Entry(ssa.Frame{Address: act.address, IP: t.spans[root].Start, Returns: act.returns()})
 	for _, id := range order {
 		ids[id] = b.Block()
 	}
@@ -721,7 +684,7 @@ func (t *translation) land(b *ssa.Builder, w *walker, r reach, id int, ids []int
 	edges := make([]ssa.Edge, len(succs))
 	for i, succ := range succs {
 		w.block, w.stack = b.Block(), stacks[i]
-		w.begin(t.spans[succ].start)
+		w.begin(t.spans[succ].Start)
 		out, ok := w.edges([]int{succ}, r.states, ids)
 		if !ok {
 			return nil, false
@@ -802,7 +765,7 @@ func (r reach) succs(s span, id int) []int {
 	if s.tail {
 		return r.jumped(id)
 	}
-	return s.succs
+	return s.Succs
 }
 
 func (r reach) jumped(id int) []int {

@@ -1,6 +1,10 @@
 package compile_test
 
 import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"testing"
@@ -10,18 +14,34 @@ import (
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/asm"
+	"github.com/siyul-park/minivm/internal/cfg"
 	"github.com/siyul-park/minivm/internal/jit"
 	"github.com/siyul-park/minivm/internal/jit/arm64"
 	"github.com/siyul-park/minivm/internal/jit/compile"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/internal/testenv"
 	"github.com/siyul-park/minivm/internal/transform"
+	"github.com/siyul-park/minivm/program"
 	"github.com/siyul-park/minivm/types"
 )
 
 // stub is a Machine whose methods must never run: every case in TestCompile
 // is refused before Compile reaches the backend.
 type stub struct{}
+
+// recorder is a Machine that keeps the code its Arch publishes.
+type recorder struct {
+	compile.Machine
+	code []byte
+}
+
+type flushed struct {
+	asm.Arch
+	code *[]byte
+}
+
+// repeats is how often a unit is compiled to compare its code.
+const repeats = 3
 
 // totalTest is total's offset of its loop test, where its header's entry
 // state resumes.
@@ -67,10 +87,70 @@ func (stub) Move(*asm.Assembler, asm.VReg, asm.VReg) { panic("unused") }
 
 func (stub) Const(*asm.Assembler, asm.VReg, uint64) { panic("unused") }
 
+func (r *recorder) Arch() asm.Arch { return flushed{Arch: r.Machine.Arch(), code: &r.code} }
+
+func (f flushed) Flush(code []byte) {
+	*f.code = slices.Clone(code)
+	f.Arch.Flush(code)
+}
+
+// loaded returns prog's module and its functions by address, the module code
+// at 0, with each constant at the address after its index.
+func loaded(prog *program.Program) (transform.Module, map[int]*types.Function) {
+	module := transform.Module{Globals: types.Kinds(prog.Globals), Objects: transform.Objects{}, Types: prog.Types, Tags: prog.Tags}
+	functions := map[int]*types.Function{0: prog.Module()}
+	for i, v := range prog.Constants {
+		module.Constants = append(module.Constants, types.BoxRef(i+1))
+		if fn, ok := v.(*types.Function); ok {
+			module.Objects[i+1] = transform.Object{Function: fn}
+			functions[i+1] = fn
+		}
+	}
+	transform.MarkSuspends(module)
+	return module, functions
+}
+
 func TestCompile(t *testing.T) {
+	t.Run("compiles a unit to the same code every time", func(t *testing.T) {
+		testenv.MustHaveArch(t, "arm64")
+		files, err := filepath.Glob("../../../benchmarks/fixtures/*.mvm")
+		require.NoError(t, err)
+		require.NotEmpty(t, files)
+		for _, file := range files {
+			source, err := os.ReadFile(file)
+			require.NoError(t, err)
+			prog, err := program.Parse(bytes.NewReader(source))
+			require.NoError(t, err)
+			module, functions := loaded(prog)
+			for address, fn := range functions {
+				graph, err := cfg.New(fn.Code, fn.Handlers)
+				require.NoError(t, err)
+				// The passes that can lose an order work on loops, so only
+				// the units that start at a loop header are compiled.
+				for _, ip := range graph.Headers() {
+					u := compile.Unit{Address: address, Function: fn, Module: module, Tier: jit.Optimized, IP: ip, OSR: true}
+					var first []byte
+					for n := range repeats {
+						m := &recorder{Machine: arm64.New()}
+						c, err := compile.Compile(u, m)
+						if errors.Is(err, compile.ErrUnsupported) {
+							break
+						}
+						require.NoError(t, err)
+						require.NoError(t, c.Free())
+						if n == 0 {
+							first = m.code
+						}
+						require.Equal(t, first, m.code, "%s function %d at %d", file, address, ip)
+					}
+				}
+			}
+		}
+	})
+
 	t.Run("counts Baseline function entries", func(t *testing.T) {
 		m := new(machine)
-		c, err := compile.Compile(compile.Unit{Function: noop(t), Tier: jit.Baseline}, m)
+		c, err := compile.Compile(compile.Unit{Address: 1, Function: noop(t), Tier: jit.Baseline}, m)
 		require.NoError(t, err)
 		require.NoError(t, c.Free())
 		require.True(t, m.count)
@@ -78,7 +158,7 @@ func TestCompile(t *testing.T) {
 
 	t.Run("does not count Optimized function entries", func(t *testing.T) {
 		m := new(machine)
-		c, err := compile.Compile(compile.Unit{Function: noop(t), Tier: jit.Optimized}, m)
+		c, err := compile.Compile(compile.Unit{Address: 1, Function: noop(t), Tier: jit.Optimized}, m)
 		require.NoError(t, err)
 		require.NoError(t, c.Free())
 		require.False(t, m.count)
@@ -86,7 +166,7 @@ func TestCompile(t *testing.T) {
 
 	t.Run("does not count OSR entries", func(t *testing.T) {
 		m := new(machine)
-		c, err := compile.Compile(compile.Unit{Function: noop(t), Tier: jit.Baseline, OSR: true}, m)
+		c, err := compile.Compile(compile.Unit{Address: 1, Function: noop(t), Tier: jit.Baseline, OSR: true}, m)
 		require.NoError(t, err)
 		require.NoError(t, c.Free())
 		require.False(t, m.count)
@@ -99,7 +179,7 @@ func TestCompile(t *testing.T) {
 		code, err := b.Assemble()
 		require.NoError(t, err)
 		wide := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeI64()}}, Code: instr.Marshal(code)}
-		c, err := compile.Compile(compile.Unit{Function: wide, Tier: jit.Baseline}, m)
+		c, err := compile.Compile(compile.Unit{Address: 1, Function: wide, Tier: jit.Baseline}, m)
 		require.NoError(t, err)
 		require.NoError(t, c.Free())
 		require.Equal(t, []types.Kind{types.KindI64}, c.Registers)
@@ -107,7 +187,7 @@ func TestCompile(t *testing.T) {
 
 	t.Run("leaves Registers nil for a function outside the register shape", func(t *testing.T) {
 		m := new(machine)
-		c, err := compile.Compile(compile.Unit{Function: noop(t), Tier: jit.Baseline}, m)
+		c, err := compile.Compile(compile.Unit{Address: 1, Function: noop(t), Tier: jit.Baseline}, m)
 		require.NoError(t, err)
 		require.NoError(t, c.Free())
 		require.Nil(t, c.Registers)
@@ -292,7 +372,7 @@ func TestCompile(t *testing.T) {
 	})
 
 	t.Run("leaves an ordinary function's completion value count at zero", func(t *testing.T) {
-		c, err := compile.Compile(compile.Unit{Function: noop(t), Tier: jit.Baseline}, arm64.New())
+		c, err := compile.Compile(compile.Unit{Address: 1, Function: noop(t), Tier: jit.Baseline}, arm64.New())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, c.Free()) })
 		require.Zero(t, c.Results)
@@ -493,9 +573,37 @@ func TestCompile(t *testing.T) {
 	})
 }
 
+func BenchmarkCompile(b *testing.B) {
+	testenv.MustHaveArch(b, "arm64")
+	caller, module := leafCall(b, instr.F64_ADD)
+	units := []struct {
+		name string
+		unit compile.Unit
+	}{
+		{name: "sum", unit: compile.Unit{Address: 1, Function: sum(b)}},
+		{name: "total", unit: compile.Unit{Address: 1, Function: total(b)}},
+		{name: "leaf call", unit: compile.Unit{Address: 1, Function: caller, Module: module}},
+	}
+	for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {
+		for _, tt := range units {
+			b.Run(tier.String()+" "+tt.name, func(b *testing.B) {
+				u := tt.unit
+				u.Tier = tier
+				m := arm64.New()
+				b.ReportAllocs()
+				for b.Loop() {
+					code, err := compile.Compile(u, m)
+					require.NoError(b, err)
+					require.NoError(b, code.Free())
+				}
+			})
+		}
+	}
+}
+
 // noop is a function of one RETURN and no parameters: valid enough for
 // translation and verification to succeed.
-func noop(t *testing.T) *types.Function {
+func noop(t testing.TB) *types.Function {
 	t.Helper()
 	b := instr.NewBuilder()
 	b.Emit(instr.RETURN)
@@ -505,7 +613,7 @@ func noop(t *testing.T) *types.Function {
 }
 
 // sum is sum(n) = 0 + 1 + ... + n-1 over one parameter and two locals.
-func sum(t *testing.T) *types.Function {
+func sum(t testing.TB) *types.Function {
 	t.Helper()
 	b := instr.NewBuilder()
 	loop, done := b.Label(), b.Label()
@@ -525,7 +633,7 @@ func sum(t *testing.T) *types.Function {
 }
 
 // total sums the first four elements of its i32 array parameter.
-func total(t *testing.T) *types.Function {
+func total(t testing.TB) *types.Function {
 	t.Helper()
 	b := instr.NewBuilder()
 	loop, done := b.Label(), b.Label()
@@ -623,7 +731,7 @@ func address[T any](t *testing.T, s []T) uintptr {
 
 // leafCall is a caller of one f64 parameter whose only work is a call of a
 // leaf computing op over two f64 values, and the module resolving the leaf.
-func leafCall(t *testing.T, op instr.Opcode) (*types.Function, transform.Module) {
+func leafCall(t testing.TB, op instr.Opcode) (*types.Function, transform.Module) {
 	t.Helper()
 	f64 := &types.FunctionType{Params: []types.Type{types.TypeF64()}, Returns: []types.Type{types.TypeF64()}}
 	b := instr.NewBuilder()

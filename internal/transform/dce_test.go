@@ -27,13 +27,13 @@ func TestDCEPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 2, Results: []ssa.Value{unused}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{x}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		preserved, err := transform.NewDCEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
-		require.NoError(t, ssa.Verify(fn))
+		require.NotEqual(t, pass.All, preserved)
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, "func f\nblk0: ()\n\tv1:i32 = const 1\n\treturn v1\n", ssa.Format(fn))
 	})
 
@@ -45,13 +45,13 @@ func TestDCEPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpArrayLen, Args: []ssa.Value{array}, State: deoptState(b, entry), Results: []ssa.Value{length}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermComplete})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		preserved, err := transform.NewDCEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
-		require.NoError(t, ssa.Verify(fn))
+		require.Equal(t, pass.All, preserved)
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Contains(t, ssa.Format(fn), "array.len")
 	})
 
@@ -63,12 +63,12 @@ func TestDCEPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpIntSDiv, Args: []ssa.Value{x, y}, State: deoptState(b, entry), Results: []ssa.Value{quotient}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermComplete})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		preserved, err := transform.NewDCEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Contains(t, ssa.Format(fn), "int.sdiv")
 	})
 
@@ -85,8 +85,8 @@ func TestDCEPass_Run(t *testing.T) {
 		preserved, err := transform.NewDCEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
-		require.NoError(t, ssa.Verify(fn))
+		require.NotEqual(t, pass.All, preserved)
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 2, fn.Len())
 	})
 
@@ -100,13 +100,13 @@ func TestDCEPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, Stack: []ssa.Operand{{Value: sum}}}}, Results: []ssa.Value{state}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		preserved, err := transform.NewDCEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
-		require.NoError(t, ssa.Verify(fn))
+		require.Equal(t, pass.All, preserved)
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		out := ssa.Format(fn)
 		require.Contains(t, out, "int.add")
 		require.Contains(t, out, "stack=[v3]")
@@ -122,13 +122,13 @@ func TestDCEPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, Locals: []ssa.Local{{Index: 0, Value: sum}}}}, Results: []ssa.Value{state}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		preserved, err := transform.NewDCEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
-		require.NoError(t, ssa.Verify(fn))
+		require.Equal(t, pass.All, preserved)
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		out := ssa.Format(fn)
 		require.Contains(t, out, "int.add")
 		require.Contains(t, out, "locals=[0=v3]")
@@ -143,13 +143,13 @@ func TestDCEPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, Stack: []ssa.Operand{{Value: array, Owned: true}}}}, Results: []ssa.Value{state}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		preserved, err := transform.NewDCEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
-		require.NoError(t, ssa.Verify(fn))
+		require.NotEqual(t, pass.All, preserved)
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, "func f\nblk0: ()\n\tv1:ref = const 3\n\tv2:state = state {addr=1 base=0 ip=0 returns=0 stack=[v1 owned]}\n\texit state v2\n", ssa.Format(fn))
 	})
 
@@ -160,13 +160,13 @@ func TestDCEPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1}}, Results: []ssa.Value{state}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermComplete})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		preserved, err := transform.NewDCEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
-		require.NoError(t, ssa.Verify(fn))
+		require.NotEqual(t, pass.All, preserved)
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.NotContains(t, ssa.Format(fn), "state")
 	})
 
@@ -184,13 +184,13 @@ func TestDCEPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpGuardValue, Args: []ssa.Value{length, zero}, State: state, Results: []ssa.Value{refined}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermComplete})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		preserved, err := transform.NewDCEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
-		require.NoError(t, ssa.Verify(fn))
+		require.Equal(t, pass.All, preserved)
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Contains(t, ssa.Format(fn), "const 0")
 	})
 
@@ -215,13 +215,13 @@ func TestDCEPass_Run(t *testing.T) {
 		b.Term(body, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: head, Args: []ssa.Value{next, carried}}}})
 		b.Term(exit, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{i}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		preserved, err := transform.NewDCEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
-		require.NoError(t, ssa.Verify(fn))
+		require.NotEqual(t, pass.All, preserved)
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Len(t, fn.Block(0).Params, 1)
 		require.Len(t, fn.Block(1).Params, 1)
 		require.Len(t, fn.Block(0).Terminator.Edges[0].Args, 1)
@@ -239,12 +239,12 @@ func TestDCEPass_Run(t *testing.T) {
 		b.Add(head, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, Locals: []ssa.Local{{Index: 0, Value: kept}}}}, Results: []ssa.Value{state}})
 		b.Term(head, ssa.Terminator{Term: ssa.TermExit, State: state})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		preserved, err := transform.NewDCEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
+		require.Equal(t, pass.All, preserved)
 		require.Len(t, fn.Block(1).Params, 1)
 	})
 
@@ -262,12 +262,12 @@ func TestDCEPass_Run(t *testing.T) {
 		b.Term(body, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: entry, Args: []ssa.Value{next}}}})
 		b.Term(exit, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{i}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		_, err := transform.NewDCEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Contains(t, ssa.Format(fn), "int.add")
 	})
 }

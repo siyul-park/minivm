@@ -159,8 +159,8 @@ func TestParse(t *testing.T) {
 		p0 := program.New(
 			nil,
 			program.WithTypes(types.NewStructType(
-				types.NewStructField(types.TypeI64(), types.FieldWithName("value")),
-				types.NewStructField(types.TypeAny(), types.FieldWithName("left")),
+				types.NewStructField(types.TypeI64(), types.WithName("value")),
+				types.NewStructField(types.TypeAny(), types.WithName("left")),
 				types.NewStructField(types.TypeAny()),
 			)),
 		)
@@ -171,7 +171,7 @@ func TestParse(t *testing.T) {
 		st := p1.Types[0].(*types.StructType)
 		require.Equal(t, "value", st.Fields[0].Name)
 		require.Equal(t, "left", st.Fields[1].Name)
-		require.Equal(t, "", st.Fields[2].Name)
+		require.Empty(t, st.Fields[2].Name)
 	})
 
 	t.Run("round trip preserves handlers", func(t *testing.T) {
@@ -252,11 +252,11 @@ func TestParse(t *testing.T) {
 		constantsIdx := strings.Index(output, ".constants")
 		typesIdx := strings.Index(output, ".types")
 		handlersIdx := strings.Index(output, ".handlers")
-		require.True(t, codeIdx < localsIdx)
-		require.True(t, localsIdx < globalsIdx)
-		require.True(t, globalsIdx < constantsIdx)
-		require.True(t, constantsIdx < typesIdx)
-		require.True(t, typesIdx < handlersIdx)
+		require.Less(t, codeIdx, localsIdx)
+		require.Less(t, localsIdx, globalsIdx)
+		require.Less(t, globalsIdx, constantsIdx)
+		require.Less(t, constantsIdx, typesIdx)
+		require.Less(t, typesIdx, handlersIdx)
 	})
 
 	t.Run("rejects unknown section", func(t *testing.T) {
@@ -286,16 +286,16 @@ func TestParse(t *testing.T) {
 	t.Run("accepts legacy format (code only)", func(t *testing.T) {
 		p1, err := program.Parse(strings.NewReader("0000:\ti32.const 0x00000001\n0005:\ti32.const 0x00000002\n0010:\ti32.add\n"))
 		require.NoError(t, err)
-		require.Equal(t, 3, len(instr.Unmarshal(p1.Code)))
+		require.Len(t, instr.Unmarshal(p1.Code), 3)
 	})
 
 	t.Run("accepts legacy format with constants and types", func(t *testing.T) {
 		input := "0000:\tconst.get 0\n0005:\tcall\n\n0000:\tfunc() i32\n\t0000:\ti32.const 0x0000002A\n\t0005:\treturn\n\n0000:\t[]i32\n"
 		p1, err := program.Parse(strings.NewReader(input))
 		require.NoError(t, err)
-		require.Equal(t, 2, len(instr.Unmarshal(p1.Code)))
-		require.Equal(t, 1, len(p1.Constants))
-		require.Equal(t, 1, len(p1.Types))
+		require.Len(t, instr.Unmarshal(p1.Code), 2)
+		require.Len(t, p1.Constants, 1)
+		require.Len(t, p1.Types, 1)
 	})
 
 	t.Run("ignores comments on every line", func(t *testing.T) {
@@ -314,8 +314,8 @@ func TestParse(t *testing.T) {
 			program.WithGlobals(types.TypeAny()),
 			program.WithConstants(fn, types.String("a;b\";c")),
 			program.WithTypes(types.NewStructType(
-				types.NewStructField(types.TypeI64(), types.FieldWithName("value")),
-				types.NewStructField(types.TypeAny(), types.FieldWithName("left")),
+				types.NewStructField(types.TypeI64(), types.WithName("value")),
+				types.NewStructField(types.TypeAny(), types.WithName("left")),
 			)),
 			program.WithHandlers(instr.Handler{Start: 0, End: 5, Catch: 6, Depth: 0}),
 			program.WithPositions(instr.Position{IP: 0, Source: 7}),
@@ -497,8 +497,8 @@ func FuzzParseProgram(f *testing.F) {
 		[]instr.Instruction{instr.MustNew(instr.NOP)},
 		program.WithConstants(types.String("has  spaces, \"quotes\", and a \t tab")),
 		program.WithTypes(types.NewStructType(
-			types.NewStructField(types.TypeI64(), types.FieldWithName("value")),
-			types.NewStructField(types.TypeAny(), types.FieldWithName("left")),
+			types.NewStructField(types.TypeI64(), types.WithName("value")),
+			types.NewStructField(types.TypeAny(), types.WithName("left")),
 		)),
 	).String())
 	f.Add(func() string {

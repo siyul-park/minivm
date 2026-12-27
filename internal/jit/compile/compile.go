@@ -7,17 +7,19 @@ import (
 	"slices"
 	"unsafe"
 
-	"github.com/siyul-park/minivm/analysis"
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/asm"
+	"github.com/siyul-park/minivm/internal/cfg"
 	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/jit"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/internal/transform"
+	"github.com/siyul-park/minivm/pass"
 	"github.com/siyul-park/minivm/types"
 )
 
 type lowering struct {
+	manager *pass.Manager
 	f       *ssa.Function
 	m       Machine
 	a       *asm.Assembler
@@ -41,10 +43,11 @@ type lowering struct {
 	upvals       bool
 	objects      transform.Objects
 	tags         []*types.Tag
-	continuation transform.Continuation
+	continuation jit.ContinuationLayout
 	states       map[ssa.Value]ssa.Operation
 	consts       map[ssa.Value]uint64
 	raw          map[ssa.Value]bool
+	assumes      map[ssa.Value]bool
 	homes        map[int]int
 	// outlets hold one build state per exit, in exit id order; exit ids
 	// index it instead of parallel slices.
@@ -184,8 +187,8 @@ const grain = 16
 // 0 may carry parameters, the operand stack the interpreter left at its
 // header (transform.Translate roots there); Lower loads them itself (see
 // preload) instead of rejecting them.
-func Lower(f *ssa.Function, u Unit, m Machine) (jit.Assembly, error) {
-	l, err := newLowering(f, u, m)
+func Lower(manager *pass.Manager, f *ssa.Function, u Unit, m Machine) (jit.Assembly, error) {
+	l, err := newLowering(manager, f, u, m)
 	if err != nil {
 		return jit.Assembly{}, err
 	}
@@ -277,7 +280,7 @@ func (l *lowering) Object(v ssa.Value) (transform.Object, bool) {
 }
 
 // Continuation returns the module's layout of a continuation.
-func (l *lowering) Continuation() transform.Continuation {
+func (l *lowering) Continuation() jit.ContinuationLayout {
 	return l.continuation
 }
 
@@ -313,9 +316,12 @@ func (l *lowering) Release(ref asm.VReg) (exit, resume asm.Label) {
 	return l.word(jit.ExitRelease, ref)
 }
 
-// Box places a box stub for word, a wide i64.
-func (l *lowering) Box(word asm.VReg) (exit, resume asm.Label) {
-	return l.word(jit.ExitBox, word)
+// Box places a box stub for word, a wide i64. made are the slots that already
+// hold a box of the current operation.
+func (l *lowering) Box(word asm.VReg, made ...int) (exit, resume asm.Label) {
+	exit, resume = l.word(jit.ExitBox, word)
+	l.outlets[len(l.outlets)-1].exit.Frame.Boxes = slices.Clone(made)
+	return exit, resume
 }
 
 // Prepare places an ExitSuspend stub for cont, at the terminator's state.
@@ -335,7 +341,7 @@ func (l *lowering) Type(v ssa.Value) ssa.Type {
 
 // newLowering rejects shapes the backend does not lower and scans f for what
 // lowering consults: homes, loops, uses, and remat constants.
-func newLowering(f *ssa.Function, u Unit, m Machine) (*lowering, error) {
+func newLowering(manager *pass.Manager, f *ssa.Function, u Unit, m Machine) (*lowering, error) {
 	osr := u.OSR
 	if f.Len() == 0 {
 		return nil, fmt.Errorf("%w: function shape", ErrUnsupported)
@@ -368,8 +374,8 @@ func newLowering(f *ssa.Function, u Unit, m Machine) (*lowering, error) {
 		}
 	}
 	l := &lowering{
-		f: f, m: m, a: asm.New(m.Arch()), fn: u.Function, address: u.Address, osr: osr,
-		count: u.Tier == jit.Baseline && !osr, objects: u.Module.Objects, tags: u.Module.Tags, continuation: u.Module.Continuation,
+		manager: manager, f: f, m: m, a: asm.New(m.Arch()), fn: u.Function, address: u.Address, osr: osr,
+		count: u.Tier == jit.Baseline && !osr, objects: u.Module.Objects, tags: u.Module.Tags, continuation: u.Continuation,
 		states: map[ssa.Value]ssa.Operation{}, consts: map[ssa.Value]uint64{}, raw: map[ssa.Value]bool{},
 		homes: homes, tmp: int32(f.Values()) + 4,
 		remats: map[ssa.Value]bool{},
@@ -396,8 +402,7 @@ func (l *lowering) word(k jit.Kind, reg asm.VReg) (exit, resume asm.Label) {
 // encodes it as an immediate and never loads it.
 func (l *lowering) scan() {
 	f := l.f
-	dom := graph.NewDominance(f)
-	loops := graph.Loops(f, dom)
+	loops := l.manager.Get(ssa.Loops, f)
 	l.headers = make(map[int]int64, len(loops))
 	l.inner = make([]map[int]bool, f.Len())
 	for _, loop := range loops {
@@ -419,7 +424,7 @@ func (l *lowering) scan() {
 	entry := f.Entry().IP
 	l.gate = l.osr && entry == 0 && len(l.headers) > 0
 	if l.gate {
-		if bytecode, err := analysis.Headers(l.fn); err == nil && slices.Contains(bytecode, entry) {
+		if g, err := cfg.New(l.fn.Code, l.fn.Handlers); err == nil && slices.Contains(g.Headers(), entry) {
 			l.gate = false
 		}
 	}
@@ -697,7 +702,8 @@ func (l *lowering) terminator(t ssa.Terminator, labels []asm.Label, next asm.Lab
 		return l.err
 	case ssa.TermUnreachable:
 		// The trap before it leaves native code and never returns to it.
-		return nil
+		l.deopt()
+		return l.err
 	case ssa.TermExit:
 		id := l.exit(jit.ExitDeopt)
 		if t.Fallback {
@@ -903,8 +909,7 @@ func (l *lowering) call(op ssa.Operation) error {
 	if generic {
 		site.Size = max(len(op.Args)-1, len(op.Results))
 	} else {
-		sid := l.exit(jit.ExitSafepoint)
-		site.Safepoint, site.Resume = l.stub(sid)
+		site.Safepoint, site.Resume = l.stub(l.exit(jit.ExitSafepoint))
 		site.Return = l.a.Label()
 		l.returns = append(l.returns, returned{site.Return, id})
 		site.Size = max(len(target.Slots()), len(target.Typ.Returns))
@@ -923,6 +928,14 @@ func (l *lowering) call(op ssa.Operation) error {
 	site.Live = l.live(id)
 	if !l.m.Call(l.a, site, l) {
 		return fmt.Errorf("%w: call of %d", ErrUnsupported, ref)
+	}
+	// The call's safepoint and deopts run it again, each with every argument
+	// boxed in its slot.
+	boxes := l.wide(site.Args, site.Base)
+	for _, o := range l.outlets[id:] {
+		if o.exit.Kind == jit.ExitSafepoint || o.exit.Kind == jit.ExitDeopt {
+			o.exit.Frame.Boxes = boxes
+		}
 	}
 	return l.err
 }
@@ -1029,15 +1042,29 @@ func (l *lowering) suspend(op ssa.Operation) error {
 	if inst.Opcode() != instr.SUSPEND || !ok || len(op.Args) != len(tag.Type.Params) {
 		return fmt.Errorf("%w: suspend at ip %d", ErrUnsupported, frame.IP)
 	}
-	fallback := l.fallback()
+	overflow, fallback := l.fallback(), l.fallback()
 	p := l.point(op, frame, len(op.Args))
 	if p == nil {
-		l.m.Branch(l.a, ssa.Terminator{Term: ssa.TermJump}, l, []asm.Label{fallback}, l.a.Label())
+		l.m.Branch(l.a, ssa.Terminator{Term: ssa.TermJump}, l, []asm.Label{overflow}, l.a.Label())
 		return nil
 	}
 	p.Results, p.Return = op.Results, l.a.Label()
-	l.m.Suspend(l.a, Suspend{Bit: bit, Params: op.Args, Point: p.Point, Fallback: fallback}, l)
+	// Past overflow every param stands boxed in its operand slot.
+	l.outlets[l.deopts[len(l.deopts)-1].id].exit.Frame.Boxes = l.wide(op.Args, p.Base)
+	l.m.Suspend(l.a, Suspend{Bit: bit, Params: op.Args, Point: p.Point, Fallback: fallback, Overflow: overflow}, l)
 	return nil
+}
+
+// wide are the slots of args, from base, that hold a box native code made: a
+// raw i64 among them, whatever type the slot it passes to declares.
+func (l *lowering) wide(args []ssa.Value, base int) []int {
+	var slots []int
+	for j, v := range args {
+		if l.f.Type(v) == ssa.TypeI64 {
+			slots = append(slots, base+j)
+		}
+	}
+	return slots
 }
 
 // fallback places a deopt stub that falls back rather than refutes a
@@ -1101,8 +1128,46 @@ func (l *lowering) point(op ssa.Operation, frame ssa.Frame, args int) *point {
 		}
 	}
 	slices.Sort(p.Consts)
+	// An image threaded code wrote may hold another kind where a guard this
+	// unit passed assumed one, and a rewind entry reloads without a guard.
+	if p.rewinds {
+		assumed := l.assumed()
+		for v := range restored {
+			p.rewinds = p.rewinds && !assumed[v]
+		}
+	}
 	l.points = append(l.points, p)
 	return p
+}
+
+// assumed returns the scalars a guard.kind of a reference yields, and the
+// block params an edge passes one to: what the unit takes for a scalar and
+// another tier may hold as any value.
+func (l *lowering) assumed() map[ssa.Value]bool {
+	if l.assumes != nil {
+		return l.assumes
+	}
+	l.assumes = map[ssa.Value]bool{}
+	for id := range l.f.Len() {
+		for _, op := range l.f.Block(id).Operations {
+			if op.Op == ssa.OpGuardKind && l.f.Type(op.Args[0]) == ssa.TypeRef {
+				l.assumes[op.Results[0]] = true
+			}
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for id := range l.f.Len() {
+			for _, e := range l.f.Block(id).Terminator.Edges {
+				for i, arg := range e.Args {
+					if param := l.f.Block(e.Block).Params[i]; l.assumes[arg] && !l.assumes[param] {
+						l.assumes[param], changed = true, true
+					}
+				}
+			}
+		}
+	}
+	return l.assumes
 }
 
 // after returns the values live past the operation being lowered.
@@ -1135,7 +1200,7 @@ func (l *lowering) liveness() {
 			}
 		}
 	}
-	order := graph.Order(f)
+	order := l.manager.Get(ssa.Order, f)
 	for changed := true; changed; {
 		changed = false
 		for i := len(order) - 1; i >= 0; i-- {

@@ -41,8 +41,8 @@ var _ Traceable = (*Struct)(nil)
 
 var _ Type = (*StructType)(nil)
 
-// FieldWithName returns a field option that sets its name.
-func FieldWithName(name string) func(*StructField) {
+// WithName returns a field option that sets its name.
+func WithName(name string) func(*StructField) {
 	return func(f *StructField) {
 		f.Name = name
 	}

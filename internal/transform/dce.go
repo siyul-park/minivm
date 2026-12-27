@@ -1,7 +1,6 @@
 package transform
 
 import (
-	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
 )
@@ -18,9 +17,9 @@ func NewDCEPass() *DCEPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *DCEPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
-	blocks := graph.Order(function)
-	live, params := liveness(function, blocks)
+func (p *DCEPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
+	blocks := m.Get(ssa.Order, function)
+	live, params := marked(m, function, blocks)
 
 	r := newRebuilder(function)
 	changed := len(blocks) != function.Len()
@@ -45,38 +44,19 @@ func (p *DCEPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
 	}
 
 	if !changed {
-		return true, nil
+		return pass.All, nil
 	}
-	*function = *r.builder.Build()
-	return false, nil
+	return replace(function, r.builder.Build()), nil
 }
 
-// liveness returns the live operations and the live block params. An entry
+// marked returns the live operations and the live block params. An entry
 // param is always live; any other is live when an operation, a terminator or a
 // live param's incoming edge reads it.
-func liveness(function *ssa.Function, blocks []int) (map[site]bool, map[ssa.Value]bool) {
-	defs := map[ssa.Value]site{}
-	for _, b := range blocks {
-		for i, operation := range function.Block(b).Operations {
-			for _, r := range operation.Results {
-				defs[r] = site{b, i}
-			}
-		}
-	}
-
-	where, incoming := map[ssa.Value]site{}, map[int][]ssa.Edge{}
+func marked(m *pass.Manager, function *ssa.Function, blocks []int) (map[site]bool, map[ssa.Value]bool) {
+	definitions, incoming := m.Get(ssa.Definitions, function), m.Get(ssa.Incoming, function)
 	params := map[ssa.Value]bool{}
-	for _, b := range blocks {
-		for i, param := range function.Block(b).Params {
-			if b == 0 {
-				params[param] = true
-			} else {
-				where[param] = site{b, i}
-			}
-		}
-		for _, e := range function.Block(b).Terminator.Edges {
-			incoming[e.Block] = append(incoming[e.Block], e)
-		}
+	for _, param := range function.Block(0).Params {
+		params[param] = true
 	}
 	live := map[site]bool{}
 	var queue []ssa.Value
@@ -122,20 +102,17 @@ func liveness(function *ssa.Function, blocks []int) (map[site]bool, map[ssa.Valu
 	for len(queue) > 0 {
 		v := queue[len(queue)-1]
 		queue = queue[:len(queue)-1]
-		if at, ok := where[v]; ok {
-			if !params[v] {
-				params[v] = true
-				for _, e := range incoming[at.block] {
-					push(e.Args[at.index])
-				}
+		at := definitions[v]
+		if at.Index >= 0 {
+			mark(site{at.Block, at.Index}, function.Block(at.Block).Operations[at.Index])
+			continue
+		}
+		if !params[v] {
+			params[v] = true
+			for _, e := range incoming[at.Block] {
+				push(e.Args[^at.Index])
 			}
-			continue
 		}
-		s, ok := defs[v]
-		if !ok {
-			continue
-		}
-		mark(s, function.Block(s.block).Operations[s.index])
 	}
 	return live, params
 }

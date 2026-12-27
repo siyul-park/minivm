@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -44,6 +45,17 @@ func TestRoot(t *testing.T) {
 		root := cli.Root()
 		_, _, err := root.Find([]string{"run"})
 		require.NoError(t, err)
+	})
+
+	t.Run("runs the REPL on the command's streams", func(t *testing.T) {
+		var out bytes.Buffer
+		root := cli.Root()
+		root.SetIn(strings.NewReader("i32.const 41\n.quit\n"))
+		root.SetOut(&out)
+		root.SetArgs([]string{})
+
+		require.NoError(t, root.Execute())
+		require.Contains(t, out.String(), "41")
 	})
 
 	t.Run("default Use is minivm", func(t *testing.T) {

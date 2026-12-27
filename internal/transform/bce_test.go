@@ -24,6 +24,8 @@ type boundedLoop struct {
 	variable bool
 	// offset indexes a at i+1 instead of i.
 	offset bool
+	// second adds a body block that reads a second array at i.
+	second bool
 	// test is the header compare, its operands in order (i, limit) unless
 	// swapped.
 	test    ssa.Cond
@@ -44,6 +46,14 @@ func (l boundedLoop) build() *ssa.Function {
 	guarded, sliced := b.Value(ssa.TypeRef), b.Value(ssa.TypeRef)
 	b.Add(pre, ssa.Operation{Op: ssa.OpGuardShape, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32}, Args: []ssa.Value{array}, State: entry, Results: []ssa.Value{guarded}})
 	b.Add(pre, ssa.Operation{Op: ssa.OpArrayView, Args: []ssa.Value{guarded}, Results: []ssa.Value{sliced}})
+	other := sliced
+	if l.second {
+		param := b.Param(pre, ssa.TypeRef)
+		checked := b.Value(ssa.TypeRef)
+		other = b.Value(ssa.TypeRef)
+		b.Add(pre, ssa.Operation{Op: ssa.OpGuardShape, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32}, Args: []ssa.Value{param}, State: entry, Results: []ssa.Value{checked}})
+		b.Add(pre, ssa.Operation{Op: ssa.OpArrayView, Args: []ssa.Value{checked}, Results: []ssa.Value{other}})
+	}
 	init, limit, step := b.Value(ssa.TypeI32), b.Value(ssa.TypeI32), b.Value(ssa.TypeI32)
 	b.Add(pre, ssa.Operation{Op: ssa.OpConst, Const: l.init, Results: []ssa.Value{init}})
 	if l.length {
@@ -81,7 +91,13 @@ func (l boundedLoop) build() *ssa.Function {
 	element, next := b.Value(ssa.TypeI32), b.Value(ssa.TypeI32)
 	b.Add(body, ssa.Operation{Op: ssa.OpArrayGet, Args: []ssa.Value{sliced, index}, State: at, Results: []ssa.Value{element}})
 	b.Add(body, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{i, step}, State: at, Results: []ssa.Value{next}})
-	b.Term(body, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: header, Args: []ssa.Value{next}}}})
+	latch := body
+	if l.second {
+		latch = b.Block()
+		b.Term(body, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: latch}}})
+		b.Add(latch, ssa.Operation{Op: ssa.OpArrayGet, Args: []ssa.Value{other, index}, State: at, Results: []ssa.Value{b.Value(ssa.TypeI32)}})
+	}
+	b.Term(latch, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: header, Args: []ssa.Value{next}}}})
 	b.Term(exit, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{i}})
 	return b.Build()
 }
@@ -103,6 +119,7 @@ func TestBCEPass_Run(t *testing.T) {
 		guards, bounds int
 	}{
 		{name: "bounds an index below a constant limit behind a preheader guard", loop: counted, guards: 1, bounds: 1},
+		{name: "guards two arrays in the order of the blocks that read them", loop: boundedLoop{step: 1, limit: 256, test: ssa.CondSGE, second: true}, guards: 2, bounds: 2},
 		{name: "bounds an index below a stay-on-true compare", loop: boundedLoop{step: 1, limit: 256, test: ssa.CondSLT}, guards: 1, bounds: 1},
 		{name: "bounds an index below a swapped compare", loop: boundedLoop{step: 1, limit: 256, test: ssa.CondSLE, swapped: true}, guards: 1, bounds: 1},
 		{name: "bounds an index stepping by a constant that cannot wrap past the limit", loop: boundedLoop{init: 2, step: 3, limit: 256, test: ssa.CondSGE}, guards: 1, bounds: 1},
@@ -119,18 +136,25 @@ func TestBCEPass_Run(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fn := tt.loop.build()
-			require.NoError(t, ssa.Verify(fn))
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 			_, err := transform.NewBCEPass(tt.refuted).Run(pass.NewManager(), fn)
 
 			require.NoError(t, err)
-			require.NoError(t, ssa.Verify(fn))
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 			out := ssa.Format(fn)
 			induction := fn.Block(headerBlock).Params[0]
 			require.Equal(t, tt.guards, strings.Count(out, "guard.bounds"), out)
 			require.Equal(t, tt.guards, strings.Count(blockChunk(out, preheaderBlock), "guard.bounds"), out)
 			require.Equal(t, tt.bounds, strings.Count(out, "array.bound v"), out)
 			require.Equal(t, tt.bounds, strings.Count(out, fmt.Sprintf("array.bound v%d,", induction)), out)
+			// An order taken from a map shows only in some runs.
+			for range 100 {
+				again := tt.loop.build()
+				_, err := transform.NewBCEPass(tt.refuted).Run(pass.NewManager(), again)
+				require.NoError(t, err)
+				require.Equal(t, out, ssa.Format(again))
+			}
 		})
 	}
 }

@@ -39,14 +39,14 @@ func NewBCEPass(profiles Profiles) *BCEPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *BCEPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
-	bounded, guards := newNest(function).bounds(p.profiles)
+func (p *BCEPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
+	bounded, guards := newNest(m, function).bounds(p.profiles)
 	if len(bounded) == 0 {
-		return true, nil
+		return pass.All, nil
 	}
 
 	r := newRebuilder(function)
-	for _, b := range graph.Order(function) {
+	for _, b := range m.Get(ssa.Order, function) {
 		id := r.open(b)
 		for i, operation := range function.Block(b).Operations {
 			operation = r.operation(operation)
@@ -68,8 +68,7 @@ func (p *BCEPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
 		}
 		r.builder.Term(id, r.terminator(function.Block(b).Terminator))
 	}
-	*function = *r.builder.Build()
-	return false, nil
+	return replace(function, r.builder.Build()), nil
 }
 
 // bounds reports the array ops whose index becomes an OpArrayBound and, per
@@ -84,8 +83,8 @@ func (n *nest) bounds(profiles Profiles) (map[site]bool, map[int][]ssa.Operation
 			continue
 		}
 		guarded := map[ssa.Value]bool{}
-		for b := range body {
-			if !n.dominance.Dominates(loop.stay, b) {
+		for b := range n.function.Len() {
+			if !body[b] || !n.dominance.Dominates(loop.stay, b) {
 				continue
 			}
 			for i, operation := range n.function.Block(b).Operations {
@@ -110,7 +109,7 @@ func (n *nest) indexed(loop induction, operation ssa.Operation) bool {
 		return false
 	}
 	slice, ok := n.op(operation.Args[0])
-	return ok && slice.Op == ssa.OpArrayView && loop.frames != nil && n.dominance.Dominates(n.sites[operation.Args[0]].block, loop.preheader)
+	return ok && slice.Op == ssa.OpArrayView && loop.frames != nil && n.dominance.Dominates(n.definitions[operation.Args[0]].Block, loop.preheader)
 }
 
 // induction reports the loop at header h when its branch tests i <s n on a
@@ -128,7 +127,7 @@ func (n *nest) induction(natural graph.Loop, profiles Profiles) (induction, bool
 		return induction{}, false
 	}
 	test, ok := n.op(t.Args[0])
-	if !ok || n.sites[t.Args[0]].block != h || test.Op != ssa.OpIntCmp {
+	if !ok || n.definitions[t.Args[0]].Block != h || test.Op != ssa.OpIntCmp {
 		return induction{}, false
 	}
 	loop := induction{preheader: preheader}
@@ -146,15 +145,12 @@ func (n *nest) induction(natural graph.Loop, profiles Profiles) (induction, bool
 		return induction{}, false
 	}
 	loop.stay = t.Edges[stay].Block
-	if n.params[loop.index] != h || n.function.Type(loop.index) != ssa.TypeI32 || !body[loop.stay] || len(n.function.Pred(loop.stay)) != 1 {
+	if n.definitions[loop.index].Block != h || n.definitions[loop.index].Index >= 0 || n.function.Type(loop.index) != ssa.TypeI32 || !body[loop.stay] || len(n.function.Pred(loop.stay)) != 1 {
 		return induction{}, false
 	}
 	invariant := func(v ssa.Value) bool {
-		if b, ok := n.params[v]; ok {
-			return !body[b]
-		}
-		s, ok := n.sites[v]
-		return ok && !body[s.block]
+		at := n.definitions[v].Block
+		return at >= 0 && !body[at]
 	}
 	if !invariant(loop.limit) {
 		return induction{}, false
@@ -182,7 +178,7 @@ func (n *nest) induction(natural graph.Loop, profiles Profiles) (induction, bool
 				continue
 			}
 			add, ok := n.op(v)
-			if !ok || add.Op != ssa.OpIntAdd || !n.dominance.Dominates(loop.stay, n.sites[v].block) {
+			if !ok || add.Op != ssa.OpIntAdd || !n.dominance.Dominates(loop.stay, n.definitions[v].Block) {
 				return induction{}, false
 			}
 			by := add.Args[1]
@@ -207,7 +203,7 @@ func (n *nest) induction(natural graph.Loop, profiles Profiles) (induction, bool
 		return induction{}, false
 	}
 
-	if frames, ok := inlet(n.function, n.sites, h, preheader, invariant); ok {
+	if frames, ok := inlet(n.function, n.definitions, h, preheader, invariant); ok {
 		if at := frames[len(frames)-1]; !profiles.Of(at.Address).Refuted[at.IP] {
 			loop.frames = frames
 		}

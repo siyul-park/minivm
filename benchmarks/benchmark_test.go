@@ -61,114 +61,112 @@ func readProgram(spec registry.Spec, optimized bool) *program.Program {
 func TestKernels(t *testing.T) {
 	for _, spec := range registry.All() {
 		spec := spec
-		t.Run(spec.Name, func(t *testing.T) {
-			result := spec.Result()
-			t.Run("comments leave the parsed program unchanged", func(t *testing.T) {
-				var commented strings.Builder
-				for line := range strings.Lines(spec.Source.MVM) {
-					commented.WriteString("; own line\n" + strings.TrimSuffix(line, "\n") + " ; note\n")
+		result := spec.Result()
+		t.Run(spec.Name+"/comments leave the parsed program unchanged", func(t *testing.T) {
+			var commented strings.Builder
+			for line := range strings.Lines(spec.Source.MVM) {
+				commented.WriteString("; own line\n" + strings.TrimSuffix(line, "\n") + " ; note\n")
+			}
+			want, err := program.Parse(strings.NewReader(spec.Source.MVM))
+			require.NoError(t, err)
+			got, err := program.Parse(strings.NewReader(commented.String()))
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+		})
+		t.Run(spec.Name+"/optimizing keeps a source of the program on every instruction", func(t *testing.T) {
+			for _, level := range []optimize.Level{optimize.O1, optimize.O2, optimize.O3} {
+				prog, err := program.Parse(strings.NewReader(spec.Source.MVM))
+				require.NoError(t, err)
+				// Each instruction gets a source unique across the program:
+				// owner<<16 + ip+1, the module owning 0 and a function its
+				// constant index + 1.
+				owned := map[*types.Function]map[uint32]bool{}
+				annotate := func(code []byte, owner int) ([]instr.Position, map[uint32]bool) {
+					var positions []instr.Position
+					sources := map[uint32]bool{}
+					instr.ForEach(code, func(ip int, _ instr.Instruction) bool {
+						source := uint32(owner<<16 + ip + 1)
+						positions = append(positions, instr.Position{IP: ip, Source: source})
+						sources[source] = true
+						return true
+					})
+					return positions, sources
 				}
-				want, err := program.Parse(strings.NewReader(spec.Source.MVM))
-				require.NoError(t, err)
-				got, err := program.Parse(strings.NewReader(commented.String()))
-				require.NoError(t, err)
-				require.Equal(t, want, got)
-			})
-			t.Run("optimizing keeps a source of the program on every instruction", func(t *testing.T) {
-				for _, level := range []optimize.Level{optimize.O1, optimize.O2, optimize.O3} {
-					prog, err := program.Parse(strings.NewReader(spec.Source.MVM))
-					require.NoError(t, err)
-					// Each instruction gets a source unique across the program:
-					// owner<<16 + ip+1, the module owning 0 and a function its
-					// constant index + 1.
-					owned := map[*types.Function]map[uint32]bool{}
-					annotate := func(code []byte, owner int) ([]instr.Position, map[uint32]bool) {
-						var positions []instr.Position
-						sources := map[uint32]bool{}
-						instr.ForEach(code, func(ip int, _ instr.Instruction) bool {
-							source := uint32(owner<<16 + ip + 1)
-							positions = append(positions, instr.Position{IP: ip, Source: source})
-							sources[source] = true
-							return true
-						})
-						return positions, sources
+				var module map[uint32]bool
+				prog.Positions, module = annotate(prog.Code, 0)
+				for i, c := range prog.Constants {
+					if fn, ok := c.(*types.Function); ok {
+						fn.Positions, owned[fn] = annotate(fn.Code, i+1)
 					}
-					var module map[uint32]bool
-					prog.Positions, module = annotate(prog.Code, 0)
-					for i, c := range prog.Constants {
-						if fn, ok := c.(*types.Function); ok {
-							fn.Positions, owned[fn] = annotate(fn.Code, i+1)
-						}
-					}
-					// A body may take the sources of the functions it reaches
-					// through CONST_GET, which is what O3 inlines.
-					reach := func(code []byte, own map[uint32]bool) map[uint32]bool {
-						allowed, seen := maps.Clone(own), map[*types.Function]bool{}
-						queue := [][]byte{code}
-						for len(queue) > 0 {
-							instr.ForEach(queue[0], func(_ int, inst instr.Instruction) bool {
-								if inst.Opcode() != instr.CONST_GET {
-									return true
-								}
-								if fn, ok := prog.Constants[inst.Operand(0)].(*types.Function); ok && !seen[fn] {
-									seen[fn] = true
-									maps.Copy(allowed, owned[fn])
-									queue = append(queue, fn.Code)
-								}
+				}
+				// A body may take the sources of the functions it reaches
+				// through CONST_GET, which is what O3 inlines.
+				reach := func(code []byte, own map[uint32]bool) map[uint32]bool {
+					allowed, seen := maps.Clone(own), map[*types.Function]bool{}
+					queue := [][]byte{code}
+					for len(queue) > 0 {
+						instr.ForEach(queue[0], func(_ int, inst instr.Instruction) bool {
+							if inst.Opcode() != instr.CONST_GET {
 								return true
-							})
-							queue = queue[1:]
-						}
-						return allowed
-					}
-					allowed := map[*types.Function]map[uint32]bool{}
-					for fn, own := range owned {
-						allowed[fn] = own
-						if level == optimize.O3 {
-							allowed[fn] = reach(fn.Code, own)
-						}
-					}
-					moduleAllowed := module
-					if level == optimize.O3 {
-						moduleAllowed = reach(prog.Code, module)
-					}
-
-					prog, err = optimize.New(level).Optimize(prog)
-					require.NoError(t, err)
-					require.NoError(t, program.Verify(prog))
-					check := func(name string, code []byte, positions []instr.Position, allowed map[uint32]bool) {
-						instr.ForEach(code, func(ip int, _ instr.Instruction) bool {
-							source := instr.Find(positions, ip)
-							require.True(t, allowed[source], "O%d %s ip %d source %#x", level, name, ip, source)
+							}
+							if fn, ok := prog.Constants[inst.Operand(0)].(*types.Function); ok && !seen[fn] {
+								seen[fn] = true
+								maps.Copy(allowed, owned[fn])
+								queue = append(queue, fn.Code)
+							}
 							return true
 						})
+						queue = queue[1:]
 					}
-					check("module", prog.Code, prog.Positions, moduleAllowed)
-					for i, c := range prog.Constants {
-						if fn, ok := c.(*types.Function); ok {
-							check(fmt.Sprint(i), fn.Code, fn.Positions, allowed[fn])
-						}
+					return allowed
+				}
+				allowed := map[*types.Function]map[uint32]bool{}
+				for fn, own := range owned {
+					allowed[fn] = own
+					if level == optimize.O3 {
+						allowed[fn] = reach(fn.Code, own)
 					}
 				}
-			})
-			for _, mode := range modes {
-				t.Run(mode.name, func(t *testing.T) {
-					prog := readProgram(spec, mode.optimize)
-					require.NoError(t, program.Verify(prog))
-					vm := newMachine(t, spec, prog, mode.opts)
-					defer vm.close()
-					const minimum = 5
-					const maximum = 50
-					const budget = 200 * time.Millisecond
-					start := time.Now()
-					for round := 0; round < minimum || (round < maximum && time.Since(start) < budget); round++ {
-						require.NoError(t, vm.run(t.Context()))
-						require.Equal(t, result, vm.result())
-						vm.reset()
+				moduleAllowed := module
+				if level == optimize.O3 {
+					moduleAllowed = reach(prog.Code, module)
+				}
+
+				prog, err = optimize.New(level).Optimize(prog)
+				require.NoError(t, err)
+				require.NoError(t, program.Verify(prog))
+				check := func(name string, code []byte, positions []instr.Position, allowed map[uint32]bool) {
+					instr.ForEach(code, func(ip int, _ instr.Instruction) bool {
+						source := instr.Find(positions, ip)
+						require.True(t, allowed[source], "O%d %s ip %d source %#x", level, name, ip, source)
+						return true
+					})
+				}
+				check("module", prog.Code, prog.Positions, moduleAllowed)
+				for i, c := range prog.Constants {
+					if fn, ok := c.(*types.Function); ok {
+						check(fmt.Sprint(i), fn.Code, fn.Positions, allowed[fn])
 					}
-				})
+				}
 			}
 		})
+		for _, mode := range modes {
+			t.Run(spec.Name+"/"+mode.name, func(t *testing.T) {
+				prog := readProgram(spec, mode.optimize)
+				require.NoError(t, program.Verify(prog))
+				vm := newMachine(t, spec, prog, mode.opts)
+				defer vm.close()
+				const minimum = 5
+				const maximum = 50
+				const budget = 200 * time.Millisecond
+				start := time.Now()
+				for round := 0; round < minimum || (round < maximum && time.Since(start) < budget); round++ {
+					require.NoError(t, vm.run(t.Context()))
+					require.Equal(t, result, vm.result())
+					vm.reset()
+				}
+			})
+		}
 	}
 }
 

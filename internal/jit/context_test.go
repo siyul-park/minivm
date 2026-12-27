@@ -18,7 +18,7 @@ import (
 // context, then call the stub the state names.
 func exit(id int64) []asm.Instruction {
 	return []asm.Instruction{
-		arm64.MOVI(arm64.X16, id),
+		arm64.MOVZ(arm64.X16, uint16(id), 0),
 		arm64.STR(arm64.X16, machine.Ctx, int16(jit.OffsetExit)),
 		arm64.LDR(arm64.X16, machine.Ctx, int16(jit.OffsetStub)),
 		arm64.BLR(arm64.X16),
@@ -42,7 +42,7 @@ func TestContext_Layout(t *testing.T) {
 		{"state", unsafe.Offsetof(jit.Context{}.State), 0},
 		{"record size", jit.SizeofRecord, 32},
 		{"record fb", jit.RecordFB, 0},
-		{"record sp", jit.RecordSP, 8},
+		{"record sp", unsafe.Offsetof(jit.Record{}.SP), 8},
 		{"record pc", jit.RecordPC, 16},
 		{"record entry", jit.RecordEntry, 24},
 		{"unwind prompt", jit.UnwindPrompt, 0},
@@ -76,7 +76,7 @@ func TestEnter(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
-		code := link(t, append([]asm.Instruction{arm64.MOVI(arm64.X0, 42)}, exit(7)...)...)
+		code := link(t, append([]asm.Instruction{arm64.MOVZ(arm64.X0, 42, 0)}, exit(7)...)...)
 
 		require.True(t, jit.Enter(code, ctx))
 		require.Equal(t, uint64(7), ctx.Exit())
@@ -108,13 +108,13 @@ func TestEnter(t *testing.T) {
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
 		outer := link(t, slices.Concat(
-			[]asm.Instruction{arm64.MOVI(arm64.X0, 1), arm64.STR(arm64.X0, arm64.SP, 0)},
+			[]asm.Instruction{arm64.MOVZ(arm64.X0, 1, 0), arm64.STR(arm64.X0, arm64.SP, 0)},
 			exit(1),
 			[]asm.Instruction{arm64.LDR(arm64.X0, arm64.SP, 0)},
 			exit(2),
 		)...)
 		inner := link(t,
-			arm64.MOVI(arm64.X1, 2),
+			arm64.MOVZ(arm64.X1, 2, 0),
 			arm64.SUBI(arm64.SP, arm64.SP, 16),
 			arm64.STR(arm64.X1, arm64.SP, 0),
 			arm64.ADDI(arm64.SP, arm64.SP, 16),
@@ -133,14 +133,14 @@ func TestEnter(t *testing.T) {
 		require.NoError(t, err)
 		d3 := asm.NewPReg(3, asm.RegTypeFloat, asm.Width64)
 		outer := link(t, slices.Concat(
-			[]asm.Instruction{arm64.MOVI(arm64.X0, 1), arm64.FMOV(d3, arm64.X0)},
+			[]asm.Instruction{arm64.MOVZ(arm64.X0, 1, 0), arm64.FMOV(d3, arm64.X0)},
 			exit(1),
 			exit(2),
 		)...)
 		innerExit := exit(3)
 		innerExit[2] = arm64.LDR(arm64.X16, machine.Ctx, int16(jit.OffsetInts))
 		inner := link(t, slices.Concat(
-			[]asm.Instruction{arm64.MOVI(arm64.X0, 2), arm64.FMOV(d3, arm64.X0)},
+			[]asm.Instruction{arm64.MOVZ(arm64.X0, 2, 0), arm64.FMOV(d3, arm64.X0)},
 			innerExit,
 		)...)
 
@@ -183,7 +183,7 @@ func TestResume(t *testing.T) {
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
 		code := link(t, slices.Concat(
-			[]asm.Instruction{arm64.MOVI(arm64.X0, 42)},
+			[]asm.Instruction{arm64.MOVZ(arm64.X0, 42, 0)},
 			exit(1),
 			[]asm.Instruction{arm64.ADDI(arm64.X0, arm64.X0, 1)},
 			exit(2),
@@ -209,10 +209,10 @@ func TestResume(t *testing.T) {
 		fill := func(n int64) []asm.Instruction {
 			var insts []asm.Instruction
 			for _, r := range saved {
-				insts = append(insts, arm64.MOVI(r, int64(r.ID())+n))
+				insts = append(insts, arm64.MOVZ(r, uint16(int64(r.ID())+n), 0))
 			}
 			for i := range 32 {
-				insts = append(insts, arm64.MOVI(arm64.X16, int64(i)+n+100), arm64.FMOV(fregs[i], arm64.X16))
+				insts = append(insts, arm64.MOVZ(arm64.X16, uint16(int64(i)+n+100), 0), arm64.FMOV(fregs[i], arm64.X16))
 			}
 			return insts
 		}
@@ -240,7 +240,7 @@ func TestResume(t *testing.T) {
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
 		code := link(t, slices.Concat(
-			[]asm.Instruction{arm64.MOVI(arm64.X0, 3), arm64.STR(arm64.X0, arm64.SP, 0)},
+			[]asm.Instruction{arm64.MOVZ(arm64.X0, 3, 0), arm64.STR(arm64.X0, arm64.SP, 0)},
 			exit(1),
 			[]asm.Instruction{arm64.LDR(arm64.X1, arm64.SP, 0), arm64.ADD(arm64.X0, arm64.X0, arm64.X1)},
 			exit(2),
@@ -414,7 +414,7 @@ func TestContext_Read(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		ctx, err := jit.NewContext(4096)
 		require.NoError(t, err)
-		require.True(t, jit.Enter(link(t, append([]asm.Instruction{arm64.MOVI(arm64.X0, 42)}, exit(1)...)...), ctx))
+		require.True(t, jit.Enter(link(t, append([]asm.Instruction{arm64.MOVZ(arm64.X0, 42, 0)}, exit(1)...)...), ctx))
 		ctx.SetLevel(1)
 
 		got := ctx.Read(0, jit.Value{Loc: asm.Loc{Reg: arm64.X0}})
@@ -428,7 +428,7 @@ func TestContext_Read(t *testing.T) {
 		a := asm.New(arm64.New())
 		a.Emit(
 			arm64.SUBI(arm64.SP, arm64.SP, 32),
-			arm64.MOVI(arm64.X1, 99),
+			arm64.MOVZ(arm64.X1, 99, 0),
 			arm64.STR(arm64.X1, arm64.SP, 16),
 			arm64.ADDI(arm64.X0, arm64.SP, 0),
 			arm64.LDR(arm64.X16, machine.Ctx, int16(jit.OffsetStub)),
@@ -464,7 +464,7 @@ func TestContext_Read(t *testing.T) {
 		require.NoError(t, err)
 		a := asm.New(arm64.New())
 		a.Emit(
-			arm64.MOVI(arm64.X0, 7),
+			arm64.MOVZ(arm64.X0, 7, 0),
 			arm64.STR(arm64.X0, arm64.SP, 0),
 			arm64.LDR(arm64.X16, machine.Ctx, int16(jit.OffsetStub)),
 			arm64.BLR(arm64.X16),

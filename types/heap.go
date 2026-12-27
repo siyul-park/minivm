@@ -418,7 +418,7 @@ func (h *Heap) track(v Value) {
 func (h *Heap) gc() {
 	slots := len(h.objects)
 	h.scan()
-	h.mark()
+	h.trace()
 	freed := h.sweep()
 	h.pace()
 	if h.hooks.Collect != nil {
@@ -461,9 +461,9 @@ func (h *Heap) scan() {
 	}
 }
 
-// mark traces from every positive external count. A negative trial value marks
-// a survivor; zero remains an unreachable cycle candidate.
-func (h *Heap) mark() {
+// trace marks what is reachable from a positive external count. A negative
+// trial value marks a survivor; zero remains an unreachable cycle candidate.
+func (h *Heap) trace() {
 	var work []int
 	push := func(addr int) {
 		if addr <= 0 || addr >= len(h.rc) || h.rc[addr] <= 0 || h.trial[addr] < 0 {

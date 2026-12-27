@@ -73,7 +73,35 @@ func TestVerify(t *testing.T) {
 			b.Locals(container).Emit(instr.LOCAL_GET, 0).Emit(op, uint64(tag)).Emit(instr.DROP)
 		})
 	}
+	// A CALL through a reference of unknown signature cannot be typed; an
+	// I32_ADD on an empty stack is refused.
+	untypable := func(b *program.Builder) { b.Emit(instr.REF_NULL).Emit(instr.CALL) }
+	bad := func(b *program.Builder) { b.Emit(instr.I32_ADD) }
 	f32 := instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(1)))
+
+	// Builds a closure over a function with the captures, from what push leaves.
+	closure := func(captures []types.Type, push func(b *program.Builder)) *program.Program {
+		fn := types.NewFunctionBuilder(&types.FunctionType{}).Captures(captures...).Append(instr.MustNew(instr.RETURN)).MustBuild()
+		return assemble(func(b *program.Builder) {
+			push(b)
+			b.ConstGet(fn).Emit(instr.CLOSURE_NEW)
+		})
+	}
+	// Builds a closure over whichever of two functions the branch leaves; the
+	// i32 it captures fits either.
+	either := func() *program.Program {
+		first := types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeI32()).Append(instr.MustNew(instr.RETURN)).MustBuild()
+		second := types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeAny()).Append(instr.MustNew(instr.RETURN)).MustBuild()
+		return assemble(func(b *program.Builder) {
+			other, join := b.Label(), b.Label()
+			b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 0).BrIf(other)
+			b.ConstGet(first).Br(join)
+			b.Bind(other)
+			b.ConstGet(second)
+			b.Bind(join)
+			b.Emit(instr.CLOSURE_NEW)
+		})
+	}
 
 	tests := []struct {
 		name     string
@@ -678,6 +706,13 @@ func TestVerify(t *testing.T) {
 			wantErr: program.ErrTypeMismatch,
 		},
 		{
+			name: "continuations/suspend passes a scalar as any",
+			prog: assemble(func(b *program.Builder) {
+				tag := b.Tag(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeAny()}}})
+				b.Emit(instr.I64_CONST, 1).Emit(instr.SUSPEND, uint64(tag))
+			}),
+		},
+		{
 			name:    "continuations/suspend tag out of range",
 			prog:    program.New([]instr.Instruction{instr.MustNew(instr.SUSPEND, 0)}),
 			wantErr: program.ErrIndexOutOfRange,
@@ -915,6 +950,81 @@ func TestVerify(t *testing.T) {
 			wantSlot: 2,
 		},
 	}
+
+	// br_table(1, 0) over a dead nop: the default target drops more than the
+	// function holds.
+	table := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
+	taken, fallback := table.Label(), table.Label()
+	table.Emit(instr.LOCAL_GET, 0).BrTable(fallback, taken).Emit(instr.NOP).
+		Bind(taken).Emit(instr.I32_CONST, 1).Emit(instr.RETURN).
+		Bind(fallback).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.I32_CONST, 2).Emit(instr.RETURN)
+	// A branch reaches the code after return_call with another stack depth.
+	tail := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
+	other := tail.Label()
+	tail.Emit(instr.LOCAL_GET, 0).BrIf(other).Emit(instr.I32_CONST, 9).Emit(instr.I32_CONST, 5).Emit(instr.CONST_GET, 1).Emit(instr.RETURN_CALL).
+		Bind(other).Emit(instr.I32_CONST, 7).Emit(instr.RETURN)
+	id := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
+		Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+	tests = append(tests, []struct {
+		name     string
+		prog     *program.Program
+		wantErr  error
+		wantSlot int
+	}{
+		{name: "control/dead code after br_table keeps its edges", prog: withFunction(table.MustBuild()), wantErr: program.ErrStackUnderflow},
+		{name: "control/return_call ends its block", prog: program.New(nil, program.WithConstants(tail.MustBuild(), id.MustBuild()))},
+		{name: "control/a bad fall-through is refused when the target cannot be typed", prog: assemble(func(b *program.Builder) {
+			target, end := b.Label(), b.Label()
+			b.Emit(instr.I32_CONST, 1)
+			b.BrIf(target)
+			bad(b)
+			b.Br(end)
+			b.Bind(target)
+			untypable(b)
+			b.Bind(end)
+		}), wantErr: program.ErrStackUnderflow},
+		{name: "control/a bad target is refused when the fall-through cannot be typed", prog: assemble(func(b *program.Builder) {
+			target, end := b.Label(), b.Label()
+			b.Emit(instr.I32_CONST, 1)
+			b.BrIf(target)
+			untypable(b)
+			b.Br(end)
+			b.Bind(target)
+			bad(b)
+			b.Bind(end)
+		}), wantErr: program.ErrStackUnderflow},
+		{name: "control/a join is checked with the signature that reaches it before a merge drops it", prog: assemble(func(b *program.Builder) {
+			none := types.NewFunction(nil, nil, []instr.Instruction{instr.MustNew(instr.RETURN)})
+			one := types.NewFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}}, nil, []instr.Instruction{instr.MustNew(instr.RETURN)})
+			target, join := b.Label(), b.Label()
+			b.Emit(instr.I32_CONST, 1)
+			b.BrIf(target)
+			b.ConstGet(none).Br(join)
+			b.Bind(target)
+			b.ConstGet(one)
+			b.Bind(join)
+			b.Emit(instr.CALL)
+		}), wantErr: program.ErrStackUnderflow},
+		{name: "closures/captures in their declared order", prog: closure([]types.Type{types.TypeI32(), types.TypeF64()}, func(b *program.Builder) {
+			b.Emit(instr.I32_CONST, 1).Emit(instr.F64_CONST, 0)
+		})},
+		{name: "closures/a scalar for a capture of type any", prog: closure([]types.Type{types.TypeAny()}, func(b *program.Builder) {
+			b.Emit(instr.I32_CONST, 1)
+		})},
+		{name: "closures/a callee that two paths leave differently", prog: either()},
+		{name: "closures/captures in swapped order", prog: closure([]types.Type{types.TypeI32(), types.TypeF64()}, func(b *program.Builder) {
+			b.Emit(instr.F64_CONST, 0).Emit(instr.I32_CONST, 1)
+		}), wantErr: program.ErrTypeMismatch},
+		{name: "closures/an array of another type for a capture", prog: closure([]types.Type{types.TypeI32Array()}, func(b *program.Builder) {
+			b.ConstGet(types.NewArray(nil, types.NewArrayType(types.TypeAny()), 0))
+		}), wantErr: program.ErrTypeMismatch},
+		{name: "closures/a new array of another type for a capture", prog: assemble(func(b *program.Builder) {
+			typ := b.Type(types.NewArrayType(types.TypeAny()))
+			fn := types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeI32Array()).Append(instr.MustNew(instr.RETURN)).MustBuild()
+			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, uint64(typ)).ConstGet(fn).Emit(instr.CLOSURE_NEW)
+		}), wantErr: program.ErrTypeMismatch},
+		{name: "closures/a capture too few", prog: closure([]types.Type{types.TypeI32()}, func(*program.Builder) {}), wantErr: program.ErrStackUnderflow},
+	}...)
 
 	cyclic := &types.ArrayLiteral{Typ: types.NewArrayType(types.TypeAny())}
 	cyclic.Elems = []types.Value{cyclic}

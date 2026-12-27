@@ -2,7 +2,6 @@
 package optimize
 
 import (
-	"github.com/siyul-park/minivm/analysis"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/internal/transform"
 	"github.com/siyul-park/minivm/pass"
@@ -12,7 +11,6 @@ import (
 // Optimizer runs the selected optimization level.
 type Optimizer struct {
 	pipeline *pass.Pipeline[*program.Program]
-	manager  *pass.Manager
 
 	level Level
 }
@@ -32,21 +30,18 @@ const (
 func New(level Level) *Optimizer {
 	o := &Optimizer{
 		pipeline: pass.NewPipeline[*program.Program](),
-		manager:  pass.NewManager(),
 		level:    level,
 	}
 
-	pass.Register(o.manager, analysis.NewCFG())
-	for _, p := range o.passes() {
-		o.pipeline.Add(p)
-	}
+	o.pipeline.Add(o.passes()...)
 
 	return o
 }
 
 // Optimize runs the configured passes in place and returns prog.
 func (o *Optimizer) Optimize(prog *program.Program) (*program.Program, error) {
-	return o.pipeline.Run(o.manager, prog)
+	_, err := o.pipeline.Run(pass.NewManager(), prog)
+	return prog, err
 }
 
 // Level returns the configured optimization level.
@@ -54,9 +49,9 @@ func (o *Optimizer) Level() Level {
 	return o.level
 }
 
-// Add appends a program-level pass.
-func (o *Optimizer) Add(p pass.Pass[*program.Program]) {
-	o.pipeline.Add(p)
+// Add appends program-level passes.
+func (o *Optimizer) Add(passes ...pass.Pass[*program.Program]) {
+	o.pipeline.Add(passes...)
 }
 
 func (o *Optimizer) passes() []pass.Pass[*program.Program] {
@@ -74,8 +69,6 @@ func (o *Optimizer) passes() []pass.Pass[*program.Program] {
 
 func compose(passes []pass.Pass[*ssa.Function], inline bool) []pass.Pass[*program.Program] {
 	pipeline := pass.NewPipeline[*ssa.Function]()
-	for _, p := range passes {
-		pipeline.Add(p)
-	}
+	pipeline.Add(passes...)
 	return []pass.Pass[*program.Program]{transform.NewSSAPass(pipeline, inline), transform.NewCompactPass()}
 }

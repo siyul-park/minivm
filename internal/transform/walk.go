@@ -67,7 +67,7 @@ func newWalker(t *translation, b *ssa.Builder, block int, s span, in facts) (*wa
 func (w *walker) translate(s span) ssa.Terminator {
 	code := w.activation.function.Code
 	last := instr.NOP
-	for ip := s.start; ip < s.end; {
+	for ip := s.Start; ip < s.End; {
 		inst := instr.Instruction(code[ip:])
 		w.begin(ip)
 		switch inst.Opcode() {
@@ -84,7 +84,8 @@ func (w *walker) translate(s span) ssa.Terminator {
 			}
 			return ssa.Terminator{Term: ssa.TermBrIf, Args: args}
 		case instr.RETURN:
-			if len(w.stack) < w.activation.returns() {
+			// The module has no caller to return to: threaded raises the trap.
+			if w.activation.address == 0 || len(w.stack) < w.activation.returns() {
 				return w.fallback()
 			}
 			return w.leave(ip)
@@ -114,8 +115,8 @@ func (w *walker) translate(s span) ssa.Terminator {
 		last = inst.Opcode()
 		ip += inst.Width()
 	}
-	if len(s.succs) > 0 {
-		w.begin(s.end)
+	if len(s.Succs) > 0 {
+		w.begin(s.End)
 		return ssa.Terminator{Term: ssa.TermJump}
 	}
 	if last == instr.UNREACHABLE || last == instr.THROW {
@@ -124,9 +125,9 @@ func (w *walker) translate(s span) ssa.Terminator {
 		return ssa.Terminator{Term: ssa.TermUnreachable}
 	}
 	if w.activation.address == 0 {
-		return w.complete(s.end)
+		return w.complete(s.End)
 	}
-	return w.leave(s.end)
+	return w.leave(s.End)
 }
 
 func (w *walker) edges(succs []int, states []facts, ids []int) ([]ssa.Edge, bool) {
@@ -980,7 +981,7 @@ func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 	// fresh handle, whose params are the body's own (fact.cont), passes
 	// them for the body to borrow.
 	body, mask, clauses, borrows := handle.body, uint64(0), []int(nil), []bool(nil)
-	if body != 0 && inst.Opcode() == instr.RESUME && w.Continuation.Itab != 0 && !w.activation.profile.Refuted[w.ip] {
+	if body != 0 && inst.Opcode() == instr.RESUME && w.Continuations && !w.activation.profile.Refuted[w.ip] {
 		if fn := w.Objects[body].Function; handle.cont == fn.Typ {
 			borrows = Borrows(fn)
 		}
@@ -1093,7 +1094,7 @@ func (w *walker) deliveries(inst instr.Instruction, mask uint64) (uint64, []int)
 // a tag native code does not deliver.
 func (w *walker) suspend(inst instr.Instruction) bool {
 	tag, _, ok := Deliverable(w.Tags, int(inst.Operand(0)))
-	if !ok || w.Continuation.Itab == 0 || len(w.activation.function.Captures) > 0 || len(w.stack) < len(tag.Type.Params) {
+	if !ok || !w.Continuations || len(w.activation.function.Captures) > 0 || len(w.stack) < len(tag.Type.Params) {
 		return false
 	}
 	w.adopt()
@@ -1142,8 +1143,9 @@ func (w *walker) callee(at int) *types.Function {
 
 // reuses returns the member the RETURN_CALL at the stack's top calls
 // with the frame it already has, when there is one: a plain function, not a
-// closure, with every argument on the stack and no slot a store could box
-// wide, since a deopt part-way through the stores could not resume threaded.
+// closure and with no captures, so no upvals, with every argument on the stack
+// and no slot a store could box wide, since a deopt part-way through the stores
+// could not resume threaded.
 func (w *walker) reuses(target *types.Function) (int, bool) {
 	callee := w.stack[len(w.stack)-1]
 	if w.activation.address == 0 || callee.closure != 0 || !callee.referenceKnown ||

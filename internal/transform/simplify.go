@@ -1,7 +1,6 @@
 package transform
 
 import (
-	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
 )
@@ -19,18 +18,13 @@ func NewSimplifyPass() *SimplifyPass {
 }
 
 // Run applies the pass to one SSA function.
-func (p *SimplifyPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error) {
-	blocks := graph.Order(function)
-	incoming := map[int][]ssa.Edge{}
-	for _, b := range blocks {
-		for _, e := range function.Block(b).Terminator.Edges {
-			incoming[e.Block] = append(incoming[e.Block], e)
-		}
-	}
+func (p *SimplifyPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
+	blocks := m.Get(ssa.Order, function)
+	incoming := m.Get(ssa.Incoming, function)
 	same := trivial(function, blocks, incoming)
 	next := merges(function, blocks, same, incoming)
 	if len(same) == 0 && len(next) == 0 && len(blocks) == function.Len() {
-		return true, nil
+		return pass.All, nil
 	}
 
 	joined := map[int]bool{}
@@ -68,14 +62,13 @@ func (p *SimplifyPass) Run(_ *pass.Manager, function *ssa.Function) (bool, error
 			break
 		}
 	}
-	*function = *r.builder.Build()
-	return false, nil
+	return replace(function, r.builder.Build()), nil
 }
 
 // trivial maps each non-entry block param whose incoming edges, from the given
 // blocks, feed one value of its type and possibly itself to that value, which
 // is never itself a replaced param. incoming holds each block's edges.
-func trivial(function *ssa.Function, blocks []int, incoming map[int][]ssa.Edge) map[ssa.Value]ssa.Value {
+func trivial(function *ssa.Function, blocks []int, incoming [][]ssa.Edge) map[ssa.Value]ssa.Value {
 	same := map[ssa.Value]ssa.Value{}
 	find := func(v ssa.Value) ssa.Value {
 		root := v
@@ -130,7 +123,7 @@ func trivial(function *ssa.Function, blocks []int, incoming map[int][]ssa.Edge) 
 
 // merges maps each block that jumps to a non-entry block, itself reached by no
 // other edge from the given blocks and with every param in same, to that block.
-func merges(function *ssa.Function, blocks []int, same map[ssa.Value]ssa.Value, incoming map[int][]ssa.Edge) map[int]int {
+func merges(function *ssa.Function, blocks []int, same map[ssa.Value]ssa.Value, incoming [][]ssa.Edge) map[int]int {
 	next := map[int]int{}
 	for _, b := range blocks {
 		term := function.Block(b).Terminator

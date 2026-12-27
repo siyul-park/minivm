@@ -391,9 +391,10 @@ func convert[T any](i *Interpreter, r *Registry, run func(*Encoder, unsafe.Point
 	if err != nil {
 		e.discard()
 		var zero T
-		return zero, err
+		out = zero
 	}
-	return out, nil
+	i.enc = e
+	return out, err
 }
 
 // decode writes a VM value into a fresh Go value of type t, for a destination
@@ -413,7 +414,10 @@ func assign(i *Interpreter, r *Registry, set UnmarshalerFunc, val types.Boxed, p
 	if err != nil {
 		return err
 	}
-	return set(i.decoder(r), value, p)
+	d := i.decoder(r)
+	err = set(d, value, p)
+	i.dec = d
+	return err
 }
 
 // hosting reports the Go value val stands for, when val is a host value over

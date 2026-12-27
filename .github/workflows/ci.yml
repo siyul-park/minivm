@@ -55,9 +55,6 @@ jobs:
 
       - name: Run Checks
         run: make check
-        env:
-          # CI trusts the project to run the programs it names.
-          LIGHTHOUSE_TRUST: "1"
 
   coverage:
     needs: check

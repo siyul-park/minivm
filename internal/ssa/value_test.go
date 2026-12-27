@@ -1,6 +1,7 @@
 package ssa_test
 
 import (
+	"math"
 	"testing"
 
 	"github.com/siyul-park/minivm/instr"
@@ -38,6 +39,14 @@ func TestType_Lane(t *testing.T) {
 			require.Equal(t, tt.want, tt.typ.Lane())
 		})
 	}
+}
+
+func TestType_Zero(t *testing.T) {
+	require.True(t, ssa.TypeI32.Zero(1<<32), "an i32 is its low word")
+	require.False(t, ssa.TypeI64.Zero(1<<32))
+	require.True(t, ssa.TypeF32.Zero(1<<31), "negative zero")
+	require.True(t, ssa.TypeF64.Zero(1<<63), "negative zero")
+	require.False(t, ssa.TypeF64.Zero(math.Float64bits(2)), "a float with a zero low word")
 }
 
 func TestType_Kind(t *testing.T) {

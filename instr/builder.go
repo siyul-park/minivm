@@ -158,7 +158,8 @@ func (b *Builder) ResumeThrow(tags []uint64, targets ...Label) *Builder {
 }
 
 // Try declares a protected region [start, end) whose throws and traps land on
-// catch, with depth the operand-stack height at the region's entry. Declare
+// catch, with depth the number of frame slots at the region's entry: the
+// parameters and locals and the operands above them. Declare
 // inner regions before the outer ones enclosing them so the assembled table
 // stays innermost-first. The labels are resolved by Assemble; read the table
 // back with Handlers.

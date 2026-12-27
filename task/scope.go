@@ -39,7 +39,7 @@ var Scope = &types.Tag{
 
 // open serves Scope for t: it starts the first task of a new scope and parks t
 // until the scope joins.
-func open(s *sched, t *task, args []types.Boxed) (wake, bool) {
+func (s *sched) open(t *task, args []types.Boxed) (wake, bool) {
 	ns := s.i64(args[1])
 	switch err := single(s.vm.Heap(), args[0]); {
 	case err != nil:
@@ -57,7 +57,7 @@ func open(s *sched, t *task, args []types.Boxed) (wake, bool) {
 	first := &task{cont: args[0]}
 	sc.add(first)
 	if ns > 0 {
-		sc.timer = s.timers.add(now().Add(time.Duration(ns)), nil, sc)
+		sc.timer = s.timers.add(time.Now().Add(time.Duration(ns)), nil, sc)
 	}
 	t.wait = wait{join: sc}
 	s.ready = append(s.ready, wake{task: first})

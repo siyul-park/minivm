@@ -77,6 +77,9 @@ type Frame struct {
 	Stack []Operand
 	// Locals are slots the interpreter writes back before resuming.
 	Locals []Local
+	// Boxes are slots holding a cell native code boxed for the operation the
+	// frame runs again, which the interpreter releases.
+	Boxes []int
 }
 
 // Operand is one operand stack entry at an exit.

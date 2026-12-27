@@ -207,19 +207,19 @@ func threaderMethods(file *jen.File) {
 }
 
 func slotMethod(file *jen.File, op instr.Opcode) {
-	field, method, _ := slotInfo(op)
+	info, _ := slotInfo(op)
 	at := jen.Int().Call(jen.Id("c").Dot("code").Index(jen.Id("at")))
 	if op == instr.GLOBAL_GET {
 		at = jen.Qual(instrPkg, "ParseU16").Call(jen.Id("c").Dot("code"), jen.Id("at"))
 	}
-	file.Func().Params(jen.Id("c").Op("*").Id("threader")).Id(method).Params(
+	file.Func().Params(jen.Id("c").Op("*").Id("threader")).Id(info.method).Params(
 		jen.Id("at").Int(),
 		jen.Id("kind").Qual(typesPkg, "Kind"),
 	).Params(jen.Int(), jen.Bool()).Block(
 		jen.Id("idx").Op(":=").Add(at),
 		jen.If(
-			jen.Id("idx").Op(">=").Len(jen.Id("c").Dot(field)).Op("||").
-				Id("c").Dot(field).Index(jen.Id("idx")).Dot("Repr").Call().Op("!=").Id("kind"),
+			jen.Id("idx").Op(">=").Len(jen.Id("c").Dot(info.kinds)).Op("||").
+				Id("c").Dot(info.kinds).Index(jen.Id("idx")).Dot("Repr").Call().Op("!=").Id("kind"),
 		).Block(jen.Return(jen.Lit(0), jen.False())),
 		jen.Return(jen.Id("idx"), jen.True()),
 	)

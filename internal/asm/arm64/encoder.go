@@ -59,7 +59,6 @@ var extendOpcodes = map[Op]struct{ op32, op64, imms uint32 }{
 	OpSXTH: {0x13000000, 0x93400000, 15},
 	OpSXTW: {0x93400000, 0x93400000, 31},
 	OpUXTB: {0x53000000, 0xD3400000, 7},
-	OpUXTH: {0x53000000, 0xD3400000, 15},
 	OpUXTW: {0xD3400000, 0xD3400000, 31},
 }
 
@@ -84,21 +83,11 @@ var reg3Opcodes = map[Op]uint32{
 	OpSUB:  0xCB000000,
 	OpSUBS: 0xEB000000,
 	OpMUL:  0x9B007C00,
-	OpMNEG: 0x9B00FC00,
 	OpSDIV: 0x9AC00C00,
 	OpUDIV: 0x9AC00800,
-	OpADC:  0x9A000000,
-	OpADCS: 0xBA000000,
-	OpSBC:  0xDA000000,
-	OpSBCS: 0xFA000000,
 	OpAND:  0x8A000000,
-	OpANDS: 0xEA000000,
 	OpORR:  0xAA000000,
 	OpEOR:  0xCA000000,
-	OpBIC:  0x8A200000,
-	OpBICS: 0xEA200000,
-	OpEON:  0xCA200000,
-	OpORN:  0xAA200000,
 	OpLSL:  0x9AC02000,
 	OpLSR:  0x9AC02400,
 	OpASR:  0x9AC02800,
@@ -118,33 +107,27 @@ var wideningOpcodes = map[Op]uint32{
 // arithImmOpcodes maps each arithmetic-immediate opcode (imm12) to its base word.
 var arithImmOpcodes = map[Op]uint32{
 	OpADDI:  0x91000000,
-	OpADDSI: 0xB1000000,
 	OpSUBI:  0xD1000000,
 	OpSUBSI: 0xF1000000,
 }
 
 // logicalImmOpcodes maps each logical-immediate opcode to its base word.
 var logicalImmOpcodes = map[Op]uint32{
-	OpANDI:  0x92000000,
-	OpANDSI: 0xF2000000,
-	OpORRI:  0xB2000000,
-	OpEORI:  0xD2000000,
+	OpANDI: 0x92000000,
+	OpORRI: 0xB2000000,
+	OpEORI: 0xD2000000,
 }
 
 // reg2Opcodes maps each uniform 2-register opcode (Rn<<5 | Rd) to its base word.
 var reg2Opcodes = map[Op]uint32{
-	OpCLZ:   0xDAC01000,
-	OpRBIT:  0xDAC00000,
-	OpREV16: 0xDAC00400,
-	OpREV32: 0xDAC00800,
+	OpCLZ:  0xDAC01000,
+	OpRBIT: 0xDAC00000,
 }
 
 // selectOpcodes maps each conditional-select opcode to its base word.
 var selectOpcodes = map[Op]uint32{
 	OpCSEL:  0x9A800000,
 	OpCSINC: 0x9A800400,
-	OpCSINV: 0xDA800000,
-	OpCSNEG: 0xDA800400,
 }
 
 // moveOpcodes maps each wide-immediate move opcode to its 32- and 64-bit base words.
@@ -165,8 +148,6 @@ var loadOpcodes = map[Op]struct {
 	OpLDRB:  {0x39400000, 0x39400000, 1, 1},
 	OpLDRSB: {0x39C00000, 0x39800000, 1, 1},
 	OpLDRH:  {0x79400000, 0x79400000, 2, 2},
-	OpLDRSH: {0x79C00000, 0x79800000, 2, 2},
-	OpLDRSW: {0xB9800000, 0xB9800000, 4, 4},
 }
 
 // storeOpcodes maps each unsigned-offset store opcode to its base word and the
@@ -177,7 +158,6 @@ var storeOpcodes = map[Op]struct {
 }{
 	OpSTR:  {0xF9000000, 8},
 	OpSTRB: {0x39000000, 1},
-	OpSTRH: {0x79000000, 2},
 	OpSTRW: {0xB9000000, 4},
 }
 
@@ -205,23 +185,14 @@ var floatBinaryOpcodes = map[Op]struct{ single, double uint32 }{
 	OpFMAX: {0x1E204800, 0x1E604800},
 }
 
-// floatTernaryOpcodes maps each 4-register scalar float opcode (FMADD-family)
-// to its single- and double-precision base words.
-var floatTernaryOpcodes = map[Op]struct{ single, double uint32 }{
-	OpFMADD:  {0x1F000000, 0x1F400000},
-	OpFMSUB:  {0x1F008000, 0x1F408000},
-	OpFNMADD: {0x1F200000, 0x1F600000},
-	OpFNMSUB: {0x1F208000, 0x1F608000},
-}
-
 // Encode converts one architecture-neutral instruction to ARM64 machine code.
 func (Encoder) Encode(inst asm.Instruction) ([]byte, error) {
 	op := Op(inst.Op)
 	switch op {
 
-	case OpADD, OpADDS, OpSUB, OpSUBS, OpMUL, OpMNEG, OpSDIV, OpUDIV,
-		OpADC, OpADCS, OpSBC, OpSBCS, OpAND, OpANDS, OpORR, OpEOR,
-		OpBIC, OpBICS, OpEON, OpORN, OpLSL, OpLSR, OpASR, OpROR:
+	case OpADD, OpADDS, OpSUB, OpSUBS, OpMUL, OpSDIV, OpUDIV,
+		OpAND, OpORR, OpEOR,
+		OpLSL, OpLSR, OpASR, OpROR:
 		var o operands
 		d, n, m := o.reg(inst.Dst, ErrMissingDestinationReg), o.reg(inst.Src1, ErrMissingSourceRegs), o.reg(inst.Src2, ErrMissingSourceRegs)
 		if o.err != nil {
@@ -249,16 +220,13 @@ func (Encoder) Encode(inst asm.Instruction) ([]byte, error) {
 		}
 		return enc(wideningOpcodes[op] | reg(m)<<16 | reg(n)<<5 | reg(d)), nil
 
-	case OpNEG, OpNEGS:
+	case OpNEG:
 		var o operands
 		d, m := o.reg(inst.Dst, ErrMissingDestinationReg), o.reg(inst.Src1, ErrMissingSourceReg)
 		if o.err != nil {
 			return nil, o.err
 		}
 		word := uint32(0xCB000000)
-		if op == OpNEGS {
-			word = 0xEB000000
-		}
 		base, err := intBase(word, d, m)
 		if err != nil {
 			return nil, err
@@ -281,7 +249,7 @@ func (Encoder) Encode(inst asm.Instruction) ([]byte, error) {
 		}
 		return encR4(0x9B008000, d, n, m, a)
 
-	case OpADDI, OpADDSI, OpSUBI, OpSUBSI:
+	case OpADDI, OpSUBI, OpSUBSI:
 		var o operands
 		d, n, imm := o.reg(inst.Dst, ErrMissingDestinationReg), o.reg(inst.Src1, ErrMissingSourceReg), o.imm(inst.Src2, ErrMissingImmediate)
 		if o.err != nil {
@@ -289,19 +257,7 @@ func (Encoder) Encode(inst asm.Instruction) ([]byte, error) {
 		}
 		return encRImm12(arithImmOpcodes[op], d, n, imm)
 
-	case OpMVN:
-		var o operands
-		d, m := o.reg(inst.Dst, ErrMissingDestinationReg), o.reg(inst.Src1, ErrMissingSourceReg)
-		if o.err != nil {
-			return nil, o.err
-		}
-		base, err := intBase(0xAA2003E0, d, m)
-		if err != nil {
-			return nil, err
-		}
-		return enc(base | reg(m)<<16 | reg(d)), nil
-
-	case OpANDI, OpANDSI, OpORRI, OpEORI:
+	case OpANDI, OpORRI, OpEORI:
 		var o operands
 		d, n, imm := o.reg(inst.Dst, ErrMissingDestinationReg), o.reg(inst.Src1, ErrMissingSourceReg), o.imm(inst.Src2, ErrMissingImmediate)
 		if o.err != nil {
@@ -343,19 +299,6 @@ func (Encoder) Encode(inst asm.Instruction) ([]byte, error) {
 		s := uint32(shift) & mask
 		return enc(base | s<<16 | mask<<10 | reg(n)<<5 | reg(d)), nil
 
-	case OpRORI:
-		var o operands
-		d, n, shift := o.reg(inst.Dst, ErrMissingDestinationReg), o.reg(inst.Src1, ErrMissingSourceReg), o.imm(inst.Src2, ErrMissingImmediate)
-		if o.err != nil {
-			return nil, o.err
-		}
-		base, mask, err := bitfieldBase(0x93C00000, d, n)
-		if err != nil {
-			return nil, err
-		}
-		s := uint32(shift) & mask
-		return enc(base | reg(n)<<16 | s<<10 | reg(n)<<5 | reg(d)), nil
-
 	case OpSBFX:
 		var o operands
 		d, n, lsb, width := o.reg(inst.Dst, ErrMissingDestinationReg), o.reg(inst.Src1, ErrMissingSourceReg), o.imm(inst.Src2, ErrMissingImmediate), o.imm(inst.Src3, ErrMissingImmediate)
@@ -370,7 +313,7 @@ func (Encoder) Encode(inst asm.Instruction) ([]byte, error) {
 		imms := (l + uint32(width) - 1) & mask
 		return enc(base | l<<16 | imms<<10 | reg(n)<<5 | reg(d)), nil
 
-	case OpCLZ, OpRBIT, OpREV16, OpREV32:
+	case OpCLZ, OpRBIT:
 		var o operands
 		d, n := o.reg(inst.Dst, ErrMissingDestinationReg), o.reg(inst.Src1, ErrMissingSourceReg)
 		if o.err != nil {
@@ -393,7 +336,7 @@ func (Encoder) Encode(inst asm.Instruction) ([]byte, error) {
 		}
 		return enc(base | reg(n)<<5 | reg(d)), nil
 
-	case OpSXTB, OpSXTH, OpSXTW, OpUXTB, OpUXTH, OpUXTW:
+	case OpSXTB, OpSXTH, OpSXTW, OpUXTB, OpUXTW:
 		var o operands
 		d, n := o.reg(inst.Dst, ErrMissingDestinationReg), o.reg(inst.Src1, ErrMissingSourceReg)
 		if o.err != nil {
@@ -405,9 +348,6 @@ func (Encoder) Encode(inst asm.Instruction) ([]byte, error) {
 			base = ext.op32
 		}
 		return enc(base | ext.imms<<10 | reg(n)<<5 | reg(d)), nil
-
-	case OpTST:
-		return encodeCompareReg(0xEA00001F, inst)
 
 	case OpTSTI:
 		var o operands
@@ -427,35 +367,8 @@ func (Encoder) Encode(inst asm.Instruction) ([]byte, error) {
 	case OpCMPI:
 		return encodeCompareImm(0xF100001F, inst)
 
-	case OpCMN:
-		return encodeCompareReg(0xAB00001F, inst)
-
 	case OpCMNI:
 		return encodeCompareImm(0xB100001F, inst)
-
-	case OpCCMP:
-		var o operands
-		n, m, flags := o.reg(inst.Src1, ErrMissingSourceReg), o.reg(inst.Src2, ErrMissingSourceReg), o.imm(inst.Src3, ErrMissingImmediate)
-		if o.err != nil {
-			return nil, o.err
-		}
-		base, err := intBase(0xFA400000, n, m)
-		if err != nil {
-			return nil, err
-		}
-		return enc(base | reg(m)<<16 | (uint32(flags>>4)&0xF)<<12 | reg(n)<<5 | uint32(flags)&0xF), nil
-
-	case OpCCMPI:
-		var o operands
-		n, imm, flags := o.reg(inst.Src1, ErrMissingSourceReg), o.imm(inst.Src2, ErrMissingImmediate), o.imm(inst.Src3, ErrMissingImmediate)
-		if o.err != nil {
-			return nil, o.err
-		}
-		base, err := intBase(0xFA400800, n)
-		if err != nil {
-			return nil, err
-		}
-		return enc(base | (uint32(imm)&0x1F)<<16 | (uint32(flags>>4)&0xF)<<12 | reg(n)<<5 | uint32(flags)&0xF), nil
 
 	case OpMOVW:
 		var o operands
@@ -480,33 +393,18 @@ func (Encoder) Encode(inst asm.Instruction) ([]byte, error) {
 		}
 		return enc(base | reg(n)<<16 | reg(d)), nil
 
-	case OpMOVI:
-		var o operands
-		d, imm64 := o.reg(inst.Dst, ErrMissingDestinationReg), o.imm(inst.Src1, ErrMissingImmediate)
-		if o.err != nil {
-			return nil, o.err
-		}
-		if err := validMoveImmediate(d, 0); err != nil {
-			return nil, err
-		}
-		u := uint64(imm64)
-		if d.Width() == asm.Width32 {
-			return enc(0x52800000 | (uint32(u)&0xFFFF)<<5 | reg(d)), nil
-		}
-		return enc(0xD2800000 | (uint32(u)&0xFFFF)<<5 | reg(d)), nil
-
 	case OpMOVZ, OpMOVK, OpMOVN:
 		mv := moveOpcodes[op]
 		return encodeMovImmediate(mv.op32, mv.op64, inst)
 
-	case OpLDR, OpLDRB, OpLDRSB, OpLDRH, OpLDRSH, OpLDRSW:
+	case OpLDR, OpLDRB, OpLDRSB, OpLDRH:
 		if op == OpLDR && isFloat(inst.Dst) {
 			return encodeLoad(0xBD400000, 0xFD400000, 4, 8, inst)
 		}
 		ld := loadOpcodes[op]
 		return encodeLoad(ld.op32, ld.op64, ld.scale32, ld.scale64, inst)
 
-	case OpSTR, OpSTRB, OpSTRH, OpSTRW:
+	case OpSTR, OpSTRB, OpSTRW:
 		if op == OpSTR && isFloat(inst.Src1) {
 			return encodeStore(0xFD000000, 8, inst)
 		}
@@ -529,18 +427,6 @@ func (Encoder) Encode(inst asm.Instruction) ([]byte, error) {
 			return nil, o.err
 		}
 		return enc(extend(indexedStore(op, src), m) | reg(m)<<16 | reg(base)<<5 | reg(src)), nil
-
-	case OpLDP:
-
-		var o operands
-		d1 := o.reg(inst.Dst, ErrMissingDestinationReg)
-		base, offset := o.mem(inst.Src1)
-		d2 := o.reg(inst.Src2, ErrMissingDestinationReg)
-		if o.err != nil {
-			return nil, o.err
-		}
-		simm7 := uint32(offset/8) & 0x7F
-		return enc(0xA9400000 | simm7<<15 | reg(d2)<<10 | reg(base)<<5 | reg(d1)), nil
 
 	case OpSTP:
 
@@ -613,10 +499,6 @@ func (Encoder) Encode(inst asm.Instruction) ([]byte, error) {
 		}
 		return enc(base | reg(n)<<5 | reg(d)), nil
 
-	case OpFMADD, OpFMSUB, OpFNMADD, OpFNMSUB:
-		ft := floatTernaryOpcodes[op]
-		return encodeFloatTernary(ft.single, ft.double, inst)
-
 	case OpFABS, OpFNEG, OpFSQRT, OpFRINTN, OpFRINTM, OpFRINTP, OpFRINTZ:
 		var o operands
 		d, n := o.reg(inst.Dst, ErrMissingDestinationReg), o.reg(inst.Src1, ErrMissingSourceReg)
@@ -688,7 +570,7 @@ func (Encoder) Encode(inst asm.Instruction) ([]byte, error) {
 			return nil, asm.ErrInvalidOperand
 		}
 
-	case OpFCMP, OpFCMPE:
+	case OpFCMP:
 		var o operands
 		n, m := o.reg(inst.Src1, ErrMissingSourceReg), o.reg(inst.Src2, ErrMissingSourceReg)
 		if o.err != nil {
@@ -701,12 +583,9 @@ func (Encoder) Encode(inst asm.Instruction) ([]byte, error) {
 		if n.Width() == asm.Width32 {
 			word = 0x1E202000
 		}
-		if op == OpFCMPE {
-			word |= 0x10
-		}
 		return enc(word | reg(m)<<16 | reg(n)<<5), nil
 
-	case OpCSEL, OpCSINC, OpCSINV, OpCSNEG:
+	case OpCSEL, OpCSINC:
 		var o operands
 		d, n, condImm := o.reg(inst.Dst, ErrMissingDestinationReg), o.reg(inst.Src1, ErrMissingSourceReg), o.imm(inst.Src2, ErrMissingImmediate)
 		m := o.reg(inst.Src3, ErrMissingSourceReg)
@@ -738,7 +617,7 @@ func (Encoder) Encode(inst asm.Instruction) ([]byte, error) {
 		}
 		return enc(base | reg(m)<<16 | cond<<12 | reg(n)<<5 | reg(d)), nil
 
-	case OpCSET, OpCSETM:
+	case OpCSET:
 		var o operands
 		d, condImm := o.reg(inst.Dst, ErrMissingDestinationReg), o.imm(inst.Src1, ErrMissingImmediate)
 		if o.err != nil {
@@ -746,9 +625,6 @@ func (Encoder) Encode(inst asm.Instruction) ([]byte, error) {
 		}
 		cond := uint32(condImm)&0xF ^ 1
 		word := uint32(0x9A9F07E0)
-		if op == OpCSETM {
-			word = 0xDA9F03E0
-		}
 		base, err := intBase(word, d)
 		if err != nil {
 			return nil, err
@@ -809,28 +685,6 @@ func (Encoder) Encode(inst asm.Instruction) ([]byte, error) {
 		imm19 := (uint32(offset/4) & 0x7FFFF) << 5
 		return enc(base | imm19 | reg(r)), nil
 
-	case OpTBZ, OpTBNZ:
-		var o operands
-		r, packed := o.reg(inst.Src1, ErrMissingRegisterOperand), o.imm(inst.Src2, ErrMissingBranchOffset)
-		if o.err != nil {
-			return nil, o.err
-		}
-		bit, offset := uint8(packed&0xFF), packed>>8
-		if err := validTestBit(r, bit); err != nil {
-			return nil, err
-		}
-		if err := checkBranchOffset(op, offset, 14); err != nil {
-			return nil, err
-		}
-		word := uint32(0x36000000)
-		if op == OpTBNZ {
-			word = 0x37000000
-		}
-		b5 := (uint32(bit) >> 5) & 1
-		b40 := uint32(bit) & 0x1F
-		imm14 := (uint32(offset/4) & 0x3FFF) << 5
-		return enc(word | b5<<31 | b40<<19 | imm14 | reg(r)), nil
-
 	case OpBEQ, OpBNE, OpBCS, OpBCC, OpBMI, OpBPL,
 		OpBVS, OpBVC, OpBHI, OpBLS, OpBGE, OpBLT, OpBGT, OpBLE:
 		var o operands
@@ -851,50 +705,14 @@ func (Encoder) Encode(inst asm.Instruction) ([]byte, error) {
 	case OpUSE, OpDEF:
 		return nil, nil
 
-	case OpHLT:
-		return enc(0xD4400000), nil
-
-	case OpBRK, OpSVC:
+	case OpBRK:
 		var o operands
 		imm := o.imm(inst.Src2, ErrMissingBranchOffset)
 		if o.err != nil {
 			return nil, o.err
 		}
 		word := uint32(0xD4200000)
-		if op == OpSVC {
-			word = 0xD4000001
-		}
 		return enc(word | (uint32(imm)&0xFFFF)<<5), nil
-
-	case OpERET:
-		return enc(0xD69F03E0), nil
-
-	case OpMRS:
-
-		var o operands
-		d, sysreg := o.reg(inst.Dst, ErrMissingDestinationReg), o.imm(inst.Src1, ErrMissingImmediate)
-		if o.err != nil {
-			return nil, o.err
-		}
-		return enc(0xD5300000 | (uint32(sysreg)&0xFFFF)<<5 | reg(d)), nil
-
-	case OpMSR:
-
-		var o operands
-		sysreg, src := o.imm(inst.Dst, ErrMissingImmediate), o.reg(inst.Src1, ErrMissingSourceReg)
-		if o.err != nil {
-			return nil, o.err
-		}
-		return enc(0xD5100000 | (uint32(sysreg)&0xFFFF)<<5 | reg(src)), nil
-
-	case OpISB:
-		return enc(0xD5033FDF), nil
-
-	case OpDSB:
-		return enc(0xD5033F9F), nil
-
-	case OpDMB:
-		return enc(0xD5033BBF), nil
 
 	case OpADR:
 		var o operands
@@ -1080,24 +898,6 @@ func encodeFloatBinary(op32, op64 uint32, inst asm.Instruction) ([]byte, error) 
 	return enc(base | reg(m)<<16 | reg(n)<<5 | reg(d)), nil
 }
 
-// encodeFloatTernary emits a 4-register scalar float op (FMADD-family), picking
-// op32 or op64 by destination width.
-func encodeFloatTernary(op32, op64 uint32, inst asm.Instruction) ([]byte, error) {
-	var o operands
-	d, n, m, a := o.reg(inst.Dst, ErrMissingDestinationReg), o.reg(inst.Src1, ErrMissingSourceRegs), o.reg(inst.Src2, ErrMissingSourceRegs), o.reg(inst.Src3, ErrMissingSourceRegs)
-	if o.err != nil {
-		return nil, o.err
-	}
-	if err := floatMatch(d, n, m, a); err != nil {
-		return nil, err
-	}
-	base := op64
-	if d.Width() == asm.Width32 {
-		base = op32
-	}
-	return enc(base | reg(m)<<16 | reg(a)<<10 | reg(n)<<5 | reg(d)), nil
-}
-
 func (o *operands) imm(op asm.Operand, missing error) int64 {
 	i, ok := op.(asm.ImmOperand)
 	if !ok {
@@ -1195,16 +995,6 @@ func bitfieldBase(base uint32, dst, src asm.PReg) (uint32, uint32, error) {
 		return base &^ (1 << 22), 31, nil
 	}
 	return base, 63, nil
-}
-
-func validTestBit(src asm.PReg, bit uint8) error {
-	if _, err := intBase(0, src); err != nil {
-		return err
-	}
-	if bit >= 64 || (src.Width() == asm.Width32 && bit >= 32) {
-		return asm.ErrInvalidOperand
-	}
-	return nil
 }
 
 // indexedWord sets word, a 4-byte integer access, to r's size and bank: bit

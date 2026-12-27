@@ -28,13 +28,13 @@ func TestCSEPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{x, y}, State: deoptState(b, entry), Results: []ssa.Value{second}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{first, second}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		preserved, err := transform.NewCSEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
-		require.NoError(t, ssa.Verify(fn))
+		require.NotEqual(t, pass.All, preserved)
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		out := ssa.Format(fn)
 		require.Equal(t, 1, strings.Count(out, "int.add"))
 		require.Equal(t, "func f\nblk0: (v1:i32, v2:i32)\n\tv3:state = state {addr=1 base=0 ip=0 returns=0 stack=[]}\n\tv4:i32 = int.add v1, v2 state v3\n\tv5:state = state {addr=1 base=0 ip=0 returns=0 stack=[]}\n\treturn v4, v4\n", out)
@@ -53,27 +53,25 @@ func TestCSEPass_Run(t *testing.T) {
 			{ssa.OpIntSub, 0, ssa.TypeI32, 2},
 			{ssa.OpIntCmp, ssa.CondSLT, ssa.TypeI64, 2},
 		} {
-			t.Run(c.op.String()+" "+c.cond.String(), func(t *testing.T) {
-				b := ssa.New("f")
-				entry := b.Block()
-				x, y := b.Param(entry, c.typ), b.Param(entry, c.typ)
-				rt := c.typ
-				if c.op == ssa.OpIntCmp {
-					rt = ssa.TypeI1
-				}
-				first, second := b.Value(rt), b.Value(rt)
-				b.Add(entry, ssa.Operation{Op: c.op, Cond: c.cond, Args: []ssa.Value{x, y}, State: deoptState(b, entry), Results: []ssa.Value{first}})
-				b.Add(entry, ssa.Operation{Op: c.op, Cond: c.cond, Args: []ssa.Value{y, x}, State: deoptState(b, entry), Results: []ssa.Value{second}})
-				b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{first, second}})
-				fn := b.Build()
-				require.NoError(t, ssa.Verify(fn))
+			b := ssa.New("f")
+			entry := b.Block()
+			x, y := b.Param(entry, c.typ), b.Param(entry, c.typ)
+			rt := c.typ
+			if c.op == ssa.OpIntCmp {
+				rt = ssa.TypeI1
+			}
+			first, second := b.Value(rt), b.Value(rt)
+			b.Add(entry, ssa.Operation{Op: c.op, Cond: c.cond, Args: []ssa.Value{x, y}, State: deoptState(b, entry), Results: []ssa.Value{first}})
+			b.Add(entry, ssa.Operation{Op: c.op, Cond: c.cond, Args: []ssa.Value{y, x}, State: deoptState(b, entry), Results: []ssa.Value{second}})
+			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{first, second}})
+			fn := b.Build()
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.op.String()+" "+c.cond.String())
 
-				_, err := transform.NewCSEPass().Run(pass.NewManager(), fn)
+			_, err := transform.NewCSEPass().Run(pass.NewManager(), fn)
 
-				require.NoError(t, err)
-				require.NoError(t, ssa.Verify(fn))
-				require.Equal(t, c.want, strings.Count(ssa.Format(fn), c.op.String()))
-			})
+			require.NoError(t, err, c.op.String()+" "+c.cond.String())
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), c.op.String()+" "+c.cond.String())
+			require.Equal(t, c.want, strings.Count(ssa.Format(fn), c.op.String()), c.op.String()+" "+c.cond.String())
 		}
 	})
 
@@ -88,13 +86,13 @@ func TestCSEPass_Run(t *testing.T) {
 		b.Add(next, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{x, y}, State: deoptState(b, entry), Results: []ssa.Value{second}})
 		b.Term(next, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{second}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		preserved, err := transform.NewCSEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
-		require.NoError(t, ssa.Verify(fn))
+		require.NotEqual(t, pass.All, preserved)
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		out := ssa.Format(fn)
 		require.Equal(t, 1, strings.Count(out, "int.add"))
 		require.Contains(t, out, "return v4")
@@ -115,13 +113,13 @@ func TestCSEPass_Run(t *testing.T) {
 		param := b.Param(join, ssa.TypeI32)
 		b.Term(join, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{param}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		preserved, err := transform.NewCSEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
-		require.NoError(t, ssa.Verify(fn))
+		require.Equal(t, pass.All, preserved)
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 2, strings.Count(ssa.Format(fn), "int.add"))
 	})
 
@@ -139,8 +137,8 @@ func TestCSEPass_Run(t *testing.T) {
 		preserved, err := transform.NewCSEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
-		require.NoError(t, ssa.Verify(fn))
+		require.NotEqual(t, pass.All, preserved)
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "const 7"))
 	})
 
@@ -153,13 +151,13 @@ func TestCSEPass_Run(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 0, Results: []ssa.Value{f64}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{i32, i64, f64}})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		preserved, err := transform.NewCSEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.True(t, preserved)
-		require.NoError(t, ssa.Verify(fn))
+		require.Equal(t, pass.All, preserved)
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 3, strings.Count(ssa.Format(fn), "const 0"))
 	})
 
@@ -175,13 +173,13 @@ func TestCSEPass_Run(t *testing.T) {
 		b.Add(next, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, Stack: []ssa.Operand{{Value: second}}}}, Results: []ssa.Value{state}})
 		b.Term(next, ssa.Terminator{Term: ssa.TermExit, State: state})
 		fn := b.Build()
-		require.NoError(t, ssa.Verify(fn))
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
 		preserved, err := transform.NewCSEPass().Run(pass.NewManager(), fn)
 
 		require.NoError(t, err)
-		require.False(t, preserved)
-		require.NoError(t, ssa.Verify(fn))
+		require.NotEqual(t, pass.All, preserved)
+		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 		require.Equal(t, 1, strings.Count(ssa.Format(fn), "int.add"))
 		require.Contains(t, ssa.Format(fn), "stack=[v4]")
 	})

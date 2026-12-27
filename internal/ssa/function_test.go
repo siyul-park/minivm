@@ -121,7 +121,7 @@ func TestFunction_Pred(t *testing.T) {
 		b.Term(done, ssa.Terminator{Term: ssa.TermComplete})
 
 		f := b.Build()
-		dom := graph.NewDominance(f)
+		dom := graph.NewDominance(f, graph.Order(f))
 		require.True(t, dom.Dominates(entry, done))
 		require.False(t, dom.Dominates(done, header))
 		loops := graph.Loops(f, dom)

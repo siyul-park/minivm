@@ -11,7 +11,8 @@ import (
 )
 
 func TestHashkey(t *testing.T) {
-	require.Equal(t, types.Hashkey(), types.Hashkey())
+	first := types.Hashkey()
+	require.Equal(t, first, types.Hashkey())
 }
 
 func TestNewStringIterator(t *testing.T) {
@@ -103,7 +104,8 @@ func TestString_Hash(t *testing.T) {
 		a := types.String(strings.Repeat("x", 20) + "y")
 		b := types.String(strings.Clone(string(a)))
 		require.Equal(t, a.Hash(), b.Hash())
-		require.Equal(t, a.Hash(), a.Hash())
+		first := a.Hash()
+		require.Equal(t, first, a.Hash())
 	})
 
 	t.Run("different content", func(t *testing.T) {

@@ -206,12 +206,12 @@ var leaves = [...]conversion{
 
 var (
 	complexF32 = types.NewStructType(
-		types.NewStructField(types.TypeF32(), types.FieldWithName("Real")),
-		types.NewStructField(types.TypeF32(), types.FieldWithName("Imag")),
+		types.NewStructField(types.TypeF32(), types.WithName("Real")),
+		types.NewStructField(types.TypeF32(), types.WithName("Imag")),
 	)
 	complexF64 = types.NewStructType(
-		types.NewStructField(types.TypeF64(), types.FieldWithName("Real")),
-		types.NewStructField(types.TypeF64(), types.FieldWithName("Imag")),
+		types.NewStructField(types.TypeF64(), types.WithName("Real")),
+		types.NewStructField(types.TypeF64(), types.WithName("Imag")),
 	)
 )
 
@@ -268,9 +268,10 @@ func (r *Registry) Marshal(i *Interpreter, v any) (val types.Value, err error) {
 	val, err = c.value(e, holder.UnsafePointer())
 	if err != nil {
 		e.discard()
-		return nil, err
+		val = nil
 	}
-	return val, nil
+	i.enc = e
+	return val, err
 }
 
 // Unmarshal borrows val and writes a copy of it into dst, which holds no VM
@@ -296,7 +297,10 @@ func (r *Registry) Unmarshal(i *Interpreter, val types.Value, dst any) (err erro
 	if err != nil {
 		return fmt.Errorf("unmarshal %T into %s: %w", val, elem, err)
 	}
-	if err := c.set(i.decoder(r), value, rv.UnsafePointer()); err != nil {
+	d := i.decoder(r)
+	err = c.set(d, value, rv.UnsafePointer())
+	i.dec = d
+	if err != nil {
 		return fmt.Errorf("unmarshal %T into %s: %w", val, elem, err)
 	}
 	return nil
@@ -468,7 +472,7 @@ func (r *Registry) layout(t reflect.Type, seen map[reflect.Type]*conversion) (*t
 		if err != nil {
 			return nil, nil, fmt.Errorf("struct field %s: %w", f.Name, err)
 		}
-		slots = append(slots, types.NewStructField(child.vm, types.FieldWithName(f.Name)))
+		slots = append(slots, types.NewStructField(child.vm, types.WithName(f.Name)))
 		fields = append(fields, field{name: f.Name, offset: f.Offset, conversion: child})
 	}
 	return types.NewStructType(slots...), fields, nil

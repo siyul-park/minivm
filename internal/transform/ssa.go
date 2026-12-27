@@ -13,8 +13,8 @@ import (
 
 // SSAPass translates, optimizes, and re-emits expressible functions.
 type SSAPass struct {
-	pipeline *pass.Pipeline[*ssa.Function]
-	inline   bool
+	pass   pass.Pass[*ssa.Function]
+	inline bool
 }
 
 type pool struct {
@@ -47,9 +47,9 @@ var _ pass.Pass[*program.Program] = (*SSAPass)(nil)
 
 // NewSSAPass returns an SSA round-trip pass. Each function first has each call
 // of a pure scalar leaf that cannot trap inlined, when inline, and its deopt
-// states stripped, which emission never reads, then runs pipeline.
-func NewSSAPass(pipeline *pass.Pipeline[*ssa.Function], inline bool) *SSAPass {
-	return &SSAPass{pipeline: pipeline, inline: inline}
+// states stripped, which emission never reads, then runs p.
+func NewSSAPass(p pass.Pass[*ssa.Function], inline bool) *SSAPass {
+	return &SSAPass{pass: p, inline: inline}
 }
 
 // Run applies the SSA round trip. The program is verified once afterwards.
@@ -58,7 +58,7 @@ func NewSSAPass(pipeline *pass.Pipeline[*ssa.Function], inline bool) *SSAPass {
 // Otherwise each changed function is reapplied alone and kept only if the
 // program still verifies, so a function whose emitted code would fail
 // verification is left as it was.
-func (p *SSAPass) Run(_ *pass.Manager, prog *program.Program) (bool, error) {
+func (p *SSAPass) Run(_ *pass.Manager, prog *program.Program) (pass.Preserved, error) {
 	constants := newPool(prog)
 	size := len(prog.Constants)
 	if p.inline {
@@ -72,14 +72,12 @@ func (p *SSAPass) Run(_ *pass.Manager, prog *program.Program) (bool, error) {
 		}
 	}
 
-	manager := pass.NewManager()
-
 	var changes []change
 	root := prog.Module()
 	before := original{root.Code, root.Locals, root.Positions}
-	changed, err := p.roundtrip(manager, constants, 0, root)
+	changed, err := p.roundtrip(constants, 0, root)
 	if err != nil {
-		return false, err
+		return pass.None, err
 	}
 	if changed {
 		prog.Code, prog.Locals, prog.Positions = root.Code, root.Locals, root.Positions
@@ -93,9 +91,9 @@ func (p *SSAPass) Run(_ *pass.Manager, prog *program.Program) (bool, error) {
 		}
 		seen[function] = true
 		before := original{function.Code, function.Locals, function.Positions}
-		done, err := p.roundtrip(manager, constants, i+1, function)
+		done, err := p.roundtrip(constants, i+1, function)
 		if err != nil {
-			return false, err
+			return pass.None, err
 		}
 		if done {
 			changes = append(changes, change{function: function, before: before, after: original{function.Code, function.Locals, function.Positions}})
@@ -119,10 +117,11 @@ func (p *SSAPass) Run(_ *pass.Manager, prog *program.Program) (bool, error) {
 			}
 		}
 	}
-	if kept == 0 {
-		prog.Constants = prog.Constants[:size]
+	if kept > 0 {
+		return pass.None, nil
 	}
-	return kept == 0, nil
+	prog.Constants = prog.Constants[:size]
+	return pass.All, nil
 }
 
 // use sets the code, locals, and positions of the changed function.
@@ -145,7 +144,7 @@ func newPool(prog *program.Program) *pool {
 		boxed, ok := box(v)
 		if !ok {
 			boxed = types.BoxRef(i + 1)
-			p.objects[i+1] = resolved(v)
+			p.objects[i+1] = NewObject(v)
 		}
 		p.boxed[i] = boxed
 		if _, seen := p.at[boxed]; !seen {
@@ -156,7 +155,7 @@ func newPool(prog *program.Program) *pool {
 	return p
 }
 
-func (p *SSAPass) roundtrip(manager *pass.Manager, constants *pool, address int, function *types.Function) (bool, error) {
+func (p *SSAPass) roundtrip(constants *pool, address int, function *types.Function) (bool, error) {
 	if !expressible(function) {
 		return false, nil
 	}
@@ -167,20 +166,18 @@ func (p *SSAPass) roundtrip(manager *pass.Manager, constants *pool, address int,
 	if err != nil {
 		return false, err
 	}
+	pipeline := pass.NewPipeline[*ssa.Function]()
 	if p.inline {
 		module := constants.module()
 		module.Objects = constants.callees
-		if _, err := (&InlinePass{module: module, trapless: true}).Run(manager, f); err != nil {
-			return false, err
-		}
+		pipeline.Add(&InlinePass{module: module, trapless: true})
 	}
-	if _, err := NewStripPass().Run(manager, f); err != nil {
+	pipeline.Add(NewStripPass(), p.pass)
+	manager := pass.NewManager()
+	if _, err := pipeline.Run(manager, f); err != nil {
 		return false, err
 	}
-	if _, err := p.pipeline.Run(manager, f); err != nil {
-		return false, err
-	}
-	out, ok := emit(f, constants, address == 0, function)
+	out, ok := emit(manager, f, constants, address == 0, function)
 	if !ok || (len(out.locals) == 0 && slices.Equal(out.code, function.Code)) {
 		return false, nil
 	}
@@ -275,21 +272,5 @@ func box(v types.Value) (types.Boxed, bool) {
 		return types.BoxF64(float64(v)), true
 	default:
 		return 0, false
-	}
-}
-
-func resolved(v types.Value) Object {
-	switch v := v.(type) {
-	case *types.Function:
-		return Object{Function: v}
-	case *types.Struct:
-		return Object{Struct: v.Typ}
-	case types.I64:
-		return Object{I64: &v}
-	default:
-		if at, ok := v.Type().(*types.ArrayType); ok {
-			return Object{Array: at}
-		}
-		return Object{}
 	}
 }

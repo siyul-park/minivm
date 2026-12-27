@@ -3,14 +3,42 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	cli "github.com/siyul-park/minivm/cli"
+	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/program"
+	"github.com/siyul-park/minivm/types"
 	"github.com/stretchr/testify/require"
 )
+
+// closeFailFS creates files whose Close fails with err.
+type closeFailFS struct {
+	cli.WriteFS
+	err error
+}
+
+type closeFailFile struct {
+	io.WriteCloser
+	err error
+}
+
+func (f closeFailFS) Create(name string) (io.WriteCloser, error) {
+	file, err := f.WriteFS.Create(name)
+	if err != nil {
+		return nil, err
+	}
+	return closeFailFile{WriteCloser: file, err: f.err}, nil
+}
+
+func (f closeFailFile) Close() error {
+	return errors.Join(f.WriteCloser.Close(), f.err)
+}
 
 func TestNewREPL(t *testing.T) {
 	out := bytes.NewBuffer(nil)
@@ -21,6 +49,11 @@ func TestNewREPL(t *testing.T) {
 }
 
 func TestREPL_Run(t *testing.T) {
+	withGlobals := program.New(
+		[]instr.Instruction{instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.GLOBAL_SET, 0)},
+		program.WithGlobals(types.TypeI32()),
+	).String()
+
 	tests := []struct {
 		name     string
 		input    string
@@ -28,6 +61,7 @@ func TestREPL_Run(t *testing.T) {
 		contains []string
 		excludes []string
 		wantFile map[string]string // $DIR-relative file -> substring it must contain after the session
+		closeErr error             // what closing a saved file returns
 	}{
 		{
 			name:     "i32 add",
@@ -398,6 +432,25 @@ func TestREPL_Run(t *testing.T) {
 			input:    ".load $DIR/missing.mvm\n.quit\n",
 			contains: []string{"error:"}},
 		{
+			name:     "load then save keeps the whole program",
+			input:    ".load $DIR/globals.mvm\n.show\n.save $DIR/out.mvm\nglobal.get 0\n.quit\n",
+			files:    map[string]string{"globals.mvm": withGlobals},
+			contains: []string{withGlobals, "saved $DIR/out.mvm"},
+			excludes: []string{"error:"},
+			wantFile: map[string]string{"out.mvm": withGlobals}},
+		{
+			name:     "show prints a program without code",
+			input:    ".load $DIR/globals.mvm\n.show\n.quit\n",
+			files:    map[string]string{"globals.mvm": program.New(nil, program.WithGlobals(types.TypeI32())).String()},
+			contains: []string{".globals"},
+			excludes: []string{"(empty)"}},
+		{
+			name:     "save reports a failed close",
+			input:    "i32.const 1\n.save $DIR/prog.mvm\n.quit\n",
+			closeErr: errors.New("disk full"),
+			contains: []string{"error: write $DIR/prog.mvm: disk full"},
+			excludes: []string{"saved $DIR/prog.mvm"}},
+		{
 			name:     "save and load require a path",
 			input:    ".save\n.load\n.quit\n",
 			contains: []string{"usage: .save", "usage: .load"}},
@@ -406,13 +459,17 @@ func TestREPL_Run(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
+			fsys := cli.OS()
+			if tt.closeErr != nil {
+				fsys = closeFailFS{WriteFS: fsys, err: tt.closeErr}
+			}
 			for name, data := range tt.files {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(data), 0o644))
 			}
 			replace := func(v string) string { return strings.ReplaceAll(v, "$DIR", filepath.ToSlash(dir)) }
 
 			var out bytes.Buffer
-			r := cli.NewREPL(strings.NewReader(replace(tt.input)), &out, cli.OS())
+			r := cli.NewREPL(strings.NewReader(replace(tt.input)), &out, fsys)
 			require.NoError(t, r.Run(context.Background()))
 			output := out.String()
 			for _, s := range tt.contains {

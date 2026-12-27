@@ -3,36 +3,44 @@ package interp
 import (
 	"maps"
 	"slices"
+	"sync/atomic"
 
 	"github.com/siyul-park/minivm/internal/jit"
 	"github.com/siyul-park/minivm/internal/transform"
 )
 
-// feedback is what running code observed, per address: its profiles and a
-// consistent snapshot of them for compile requests.
+// feedback is one interpreter's use of the shared profiles.
 type feedback struct {
-	// profiles is each address's current feedback: its dynamic CALL sites'
-	// observed callees (see) and its refuted guard sites (record). An entry
-	// is never mutated once installed; a change replaces it with the next
-	// generation, so a snapshot of the table is a consistent view.
-	profiles []*transform.Profile
-	// view is the snapshot of profiles a Submit hands out, rebuilt after a
-	// change.
+	table *profiles
+	// view is the snapshot of table a Submit hands out, rebuilt once table's
+	// version moves past seen.
 	view transform.Profiles
+	seen uint64
 	// last is the most recent callee see recorded, with its type, and the
 	// site it saw it at. Seeing it there again changes nothing: a site only
 	// moves toward mixed, which holds every callee it held, so see stops at
-	// a repeat before it reads the profile.
+	// a repeat before it reads the shared profile.
 	last struct {
 		addr, ip int
 		callee   transform.Callee
 	}
 }
 
+// profiles is what running code observed, per address, shared by every
+// native of a shared runtime: its dynamic CALL sites' observed callees (see)
+// and its refuted guard sites (record). An entry is never mutated once
+// installed; a change replaces it with the next generation, so a snapshot of
+// the table is a consistent view.
+type profiles struct {
+	entries []atomic.Pointer[transform.Profile]
+	// version counts the replacements of entries.
+	version atomic.Uint64
+}
+
 // stale reports whether the generation of any profile in deps moved.
 func (f *feedback) stale(deps []jit.Dep) bool {
 	return slices.ContainsFunc(deps, func(d jit.Dep) bool {
-		return d.Address < len(f.profiles) && f.profiles[d.Address] != nil && f.profiles[d.Address].Generation != d.Generation
+		return d.Address < len(f.table.entries) && f.current(d.Address).Generation != d.Generation
 	})
 }
 
@@ -44,7 +52,7 @@ func (f *feedback) stale(deps []jit.Dep) bool {
 // another one is seen. Only a transition revises the profile.
 func (f *feedback) see(i *Interpreter, callee transform.Callee) {
 	addr, ip := i.fr.addr, i.fr.ip
-	if addr == synthetic || addr >= len(f.profiles) {
+	if addr == synthetic || addr >= len(f.table.entries) {
 		return
 	}
 	if callee.Function != 0 {
@@ -54,22 +62,32 @@ func (f *feedback) see(i *Interpreter, callee transform.Callee) {
 		return
 	}
 	f.last.addr, f.last.ip, f.last.callee = addr, ip, callee
-	site, seen := f.current(addr).Callees[ip]
-	next := callee
-	switch {
-	case !seen:
-	case site == callee:
-		return
-	case site.Type != nil && !site.Type.Equals(callee.Type):
-		next = transform.Callee{}
-	default:
-		next = transform.Callee{Type: site.Type}
+	for {
+		old := f.table.entries[addr].Load()
+		var site transform.Callee
+		var seen bool
+		if old != nil {
+			site, seen = old.Callees[ip]
+		}
+		next := callee
+		switch {
+		case !seen:
+		case site == callee:
+			return
+		case site.Type != nil && !site.Type.Equals(callee.Type):
+			next = transform.Callee{}
+		default:
+			next = transform.Callee{Type: site.Type}
+		}
+		if seen && next == site {
+			return
+		}
+		p := revision(old)
+		p.Callees[ip] = next
+		if f.table.replace(addr, old, p) {
+			return
+		}
 	}
-	if seen && next == site {
-		return
-	}
-	p := f.revise(addr)
-	p.Callees[ip] = next
 }
 
 // record notes exit's site, a deopt that refuted a speculation, so the next compile of its
@@ -78,26 +96,20 @@ func (f *feedback) see(i *Interpreter, callee transform.Callee) {
 // code that took the exit when it is not the code's root.
 func (f *feedback) record(exit *jit.Exit) {
 	addr, ip := exit.Frame.Address, exit.Frame.IP
-	if addr >= len(f.profiles) || f.current(addr).Refuted[ip] {
+	if addr >= len(f.table.entries) {
 		return
 	}
-	f.revise(addr).Refuted[ip] = true
-}
-
-// revise installs a copy of addr's profile at the next generation and
-// returns it for the caller to change before anything reads it.
-func (f *feedback) revise(addr int) *transform.Profile {
-	old := f.current(addr)
-	p := &transform.Profile{Callees: maps.Clone(old.Callees), Refuted: maps.Clone(old.Refuted), Generation: old.Generation + 1}
-	if p.Callees == nil {
-		p.Callees = map[int]transform.Callee{}
+	for {
+		old := f.table.entries[addr].Load()
+		if old != nil && old.Refuted[ip] {
+			return
+		}
+		p := revision(old)
+		p.Refuted[ip] = true
+		if f.table.replace(addr, old, p) {
+			return
+		}
 	}
-	if p.Refuted == nil {
-		p.Refuted = map[int]bool{}
-	}
-	f.profiles[addr] = p
-	f.view = nil
-	return p
 }
 
 // generation is addr's current profile generation.
@@ -108,18 +120,49 @@ func (f *feedback) generation(addr int) uint64 {
 // current is addr's current profile, the zero one when none was
 // recorded.
 func (f *feedback) current(addr int) transform.Profile {
-	if f.profiles[addr] == nil {
-		return transform.Profile{}
+	if p := f.table.entries[addr].Load(); p != nil {
+		return *p
 	}
-	return *f.profiles[addr]
+	return transform.Profile{}
 }
 
 // snapshot is the profile table a compile reads. It is never mutated after
 // it is handed out: a revision replaces the entry it came from, not the
 // snapshot.
 func (f *feedback) snapshot() transform.Profiles {
-	if f.view == nil {
-		f.view = slices.Clone(f.profiles)
+	if version := f.table.version.Load(); f.view == nil || version != f.seen {
+		f.view = make(transform.Profiles, len(f.table.entries))
+		for addr := range f.table.entries {
+			f.view[addr] = f.table.entries[addr].Load()
+		}
+		f.seen = version
 	}
 	return f.view
+}
+
+// revision is a copy of old, a profile or nil for the zero one, at the next
+// generation, for the caller to change before it replaces old.
+func revision(old *transform.Profile) *transform.Profile {
+	var from transform.Profile
+	if old != nil {
+		from = *old
+	}
+	p := &transform.Profile{Callees: maps.Clone(from.Callees), Refuted: maps.Clone(from.Refuted), Generation: from.Generation + 1}
+	if p.Callees == nil {
+		p.Callees = map[int]transform.Callee{}
+	}
+	if p.Refuted == nil {
+		p.Refuted = map[int]bool{}
+	}
+	return p
+}
+
+// replace installs p as addr's profile and reports whether old was still
+// current.
+func (t *profiles) replace(addr int, old, p *transform.Profile) bool {
+	if !t.entries[addr].CompareAndSwap(old, p) {
+		return false
+	}
+	t.version.Add(1)
+	return true
 }

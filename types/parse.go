@@ -238,7 +238,7 @@ func parseFunctionType(s string) (*FunctionType, error) {
 // parseTypeList parses comma-separated types; role names them in errors.
 func parseTypeList(list, role string) ([]Type, error) {
 	var out []Type
-	for _, item := range strings.Split(list, ",") {
+	for _, item := range splitList(list, ',') {
 		t, err := Parse(strings.TrimSpace(item))
 		if err != nil {
 			return nil, fmt.Errorf("%s type: %w", role, err)
@@ -256,7 +256,7 @@ func parseStructType(s string) (*StructType, error) {
 		return NewStructType(), nil
 	}
 	var fields []StructField
-	for _, f := range splitStructFields(inner) {
+	for _, f := range splitList(inner, ';') {
 		name, typeStr := splitStructFieldName(strings.TrimSpace(f))
 		t, err := Parse(typeStr)
 		if err != nil {
@@ -264,7 +264,7 @@ func parseStructType(s string) (*StructType, error) {
 		}
 		var opts []func(*StructField)
 		if name != "" {
-			opts = append(opts, FieldWithName(name))
+			opts = append(opts, WithName(name))
 		}
 		fields = append(fields, NewStructField(t, opts...))
 	}
@@ -324,25 +324,23 @@ func isFormatLine(s string) bool {
 	return true
 }
 
-// splitStructFields splits a struct body on its top-level ";" separators. A
-// nested struct type carries its own separators, so a plain strings.Split
-// would cut "struct {a: struct {x: i32; y: i32}; b: i32}" in the middle of the
-// inner type.
-func splitStructFields(inner string) []string {
-	var fields []string
+// splitList cuts list at each sep that no bracket encloses: a nested type carries
+// separators of its own.
+func splitList(list string, sep rune) []string {
+	var items []string
 	depth, start := 0, 0
-	for i, r := range inner {
+	for i, r := range list {
 		switch r {
-		case '{':
+		case '(', '[', '{':
 			depth++
-		case '}':
+		case ')', ']', '}':
 			depth--
-		case ';':
+		case sep:
 			if depth == 0 {
-				fields = append(fields, inner[start:i])
+				items = append(items, list[start:i])
 				start = i + 1
 			}
 		}
 	}
-	return append(fields, inner[start:])
+	return append(items, list[start:])
 }

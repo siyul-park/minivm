@@ -22,6 +22,7 @@ Bytecode is what the VM executes, SSA is the meaning to optimize, and the machin
 | `interp` | runtime state, threaded execution, host calls |
 | `task` | async task scheduler over continuations (`interp.Scheduler`): scopes, channels, `Blocking`, worker isolates |
 | `internal/codegen` | generated threaded handlers and fusion |
+| `internal/cfg` | control-flow graph of bytecode: blocks, edges, loop headers |
 | `internal/graph` | CFG analysis |
 | `internal/ssa` | SSA IR and verification |
 | `internal/transform` | bytecode↔SSA conversion, SSA transforms, JIT feedback model |
@@ -43,6 +44,7 @@ Behavior `MUST` follow dominant ownership, not import convenience; an owner `MUS
 ## Dependencies
 
 - `instr` and `internal/graph` `MUST` remain leaf-like.
+- `internal/cfg` `MUST` import only `instr` and `internal/graph`: the verifier builds on it.
 - `internal/ssa` and `internal/transform` `MUST NOT` depend on runtime or target packages.
 - `internal/asm` `MUST` remain below the runtime and compiler layers and `MUST NOT` own any runtime convention: native stack, entry, exit, suspension, or pinned registers.
 - `internal/jit` MUST NOT import `interp`.
