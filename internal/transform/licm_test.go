@@ -462,20 +462,32 @@ blk3: () <-- (blk1)
 		require.NotContains(t, blockChunk(out, l.pre), "load local[1+0]")
 	})
 
-	t.Run("does not hoist a load of a global in a loop that calls", func(t *testing.T) {
-		l := newCountedLoop()
-		callee, loaded, sum := l.b.Param(l.pre, ssa.TypeRef), l.b.Value(ssa.TypeI32), l.b.Value(ssa.TypeI32)
-		l.b.Add(l.body, ssa.Operation{Op: ssa.OpCall, Args: []ssa.Value{callee}, State: deoptState(l.b, l.pre)})
-		l.b.Add(l.body, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceGlobal, Index: 0}, Results: []ssa.Value{loaded}})
-		l.b.Add(l.body, ssa.Operation{Op: ssa.OpIntAdd, Args: []ssa.Value{loaded, l.counter}, State: deoptState(l.b, l.pre), Results: []ssa.Value{sum}})
-		fn := l.close()
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+	// A SUSPEND has the effects of a call: others run while the body waits.
+	t.Run("does not move a fact about globals, captures, or the heap out of a loop that calls or suspends", func(t *testing.T) {
+		for _, shape := range []ssa.Shape{{}, {Form: ssa.FormSuspend}} {
+			l := newCountedLoop()
+			callee, array := l.b.Param(l.pre, ssa.TypeRef), l.b.Param(l.pre, ssa.TypeRef)
+			call := ssa.Operation{Op: ssa.OpCall, Shape: shape, State: deoptState(l.b, l.pre)}
+			if shape.Form != ssa.FormSuspend {
+				call.Args = []ssa.Value{callee}
+			}
+			l.b.Add(l.body, call)
+			for _, space := range []ssa.Space{ssa.SpaceGlobal, ssa.SpaceUpval} {
+				l.b.Add(l.body, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: space}, Results: []ssa.Value{l.b.Value(ssa.TypeI32)}})
+			}
+			l.b.Add(l.body, ssa.Operation{Op: ssa.OpArrayLen, Args: []ssa.Value{array}, State: deoptState(l.b, l.pre), Results: []ssa.Value{l.b.Value(ssa.TypeI32)}})
+			fn := l.close()
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn))
 
-		_, err := transform.NewLICMPass().Run(pass.NewManager(), fn)
+			_, err := transform.NewLICMPass().Run(pass.NewManager(), fn)
 
-		require.NoError(t, err)
-		require.NoError(t, ssa.Verify(pass.NewManager(), fn))
-		require.Contains(t, blockChunk(ssa.Format(fn), l.body), "load global[0]")
+			require.NoError(t, err)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn))
+			body := blockChunk(ssa.Format(fn), l.body)
+			require.Contains(t, body, "load global[0]")
+			require.Contains(t, body, "load upval[0]")
+			require.True(t, hasOp(fn.Block(l.body).Operations, ssa.OpArrayLen))
+		}
 	})
 
 	t.Run("does not slice an invariant guarded array in a loop that calls", func(t *testing.T) {
