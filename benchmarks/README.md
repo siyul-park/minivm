@@ -31,7 +31,7 @@ Five kernels are shortened programs after published suites; each result is check
 |---|---|---|
 | `fasta` | Computer Language Benchmarks Game, fasta | appends to a growing array |
 | `json-parse` | Are We Fast Yet, Json | branches on characters; hashes the document instead of building it |
-| `md5` | RFC 1321 block function; Octane Crypto | one large function; `md5.mvm` unrolls the 64 steps, the other runtimes loop over them |
+| `md5` | RFC 1321, the block function | one large function; `md5.mvm` unrolls the 64 steps, the other runtimes loop over them |
 | `ray-trace` | Octane, RayTrace | short-lived vector structs |
 | `richards` | Richards' operating system simulation; Octane and Are We Fast Yet | linked structs and dispatch on a field |
 
@@ -74,7 +74,7 @@ The corpus contains 46 workloads.
 | CPython | 42 | same Python fixture through `python3.13`; one case is intentionally unmeasured |
 | Yaegi | 46 | Go fixture; five cases are intentionally unmeasured |
 
-A runtime cell is `—` only when no meaningful implementation exists or the benchmark is intentionally inapplicable. Yaegi skips `typed-array-sum` because its generic typed-array program is outside Yaegi's supported syntax, `recursive-fib-35` because the interpreted workload is impractical, and `coroutine-gen` and `coroutine-pingpong` because Yaegi's standard library has no `iter` package, and `richards` because Yaegi panics on its linked task and packet structs. gpython skips `map-ops`, `map-churn`, and `map-iter` because its dicts accept only string keys. CPython skips `host-call` because it runs out of process and cannot call a Go function.
+A runtime cell is `—` only when no meaningful implementation exists or the benchmark is intentionally inapplicable. Yaegi skips `typed-array-sum` because its generic typed-array program is outside Yaegi's supported syntax, `recursive-fib-35` because the interpreted workload is impractical, `coroutine-gen` and `coroutine-pingpong` because Yaegi's standard library has no `iter` package, and `richards` because Yaegi panics on its linked task and packet structs. gpython skips `map-ops`, `map-churn`, and `map-iter` because its dicts accept only string keys. CPython skips `host-call` because it runs out of process and cannot call a Go function.
 
 ## Measurement
 

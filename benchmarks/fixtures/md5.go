@@ -19,7 +19,7 @@ func init() {
 
 // md5Blocks runs the block function of RFC 1321 over generated words, without
 // padding, and folds the state into one word. md5.mvm unrolls the 64 steps into
-// one function, as Octane's Crypto unrolls its hot loop.
+// one function, as the MD5Transform of the RFC does.
 func md5Blocks(count int) int32 {
 	var sines [64]uint32
 	for i := 0; i < len(sines); i++ {
