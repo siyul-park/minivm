@@ -705,8 +705,9 @@ func refIsNull(x types.Boxed) bool {
 	return x == types.BoxedNull
 }
 
-// refTest reports whether v casts to typ, which is the rule of ref.cast too. A
-// word that is no reference casts to its own scalar type and to any.
+// refTest reports whether v casts to typ. A word that is no reference casts to
+// its own scalar type and to any. ref.cast and fusion inline the same rule: a
+// call costs them 5% on any-add.
 //
 //op:ref.test
 func refTest(i *Interpreter, typ types.Type, v types.Boxed) bool {

@@ -123,7 +123,7 @@ func refCast(state *state, current step) (value, error) {
 		)
 		return value{op: current.op, compile: []jen.Code{unboxed(jen.Id("typ"))}, body: []jen.Code{body}}, nil
 	}
-	run := append([]jen.Code{jen.Id("val").Op(":=").Add(top(1))}, cast(replace, jen.Panic(jen.Id("ErrTypeMismatch")))...)
+	run := []jen.Code{jen.Id("val").Op(":=").Add(top(1)), cast(replace, jen.Panic(jen.Id("ErrTypeMismatch")))}
 	return value{op: current.op, head: current.op, handler: typeAt(
 		jen.Id("typ").Op(":=").Id("c").Dot("types").Index(jen.Id("idx")),
 		unboxed(jen.Id("typ")),
@@ -135,23 +135,10 @@ func castCallouts(decls declarations) []jen.Code {
 	hit := func(box jen.Code) []jen.Code { return []jen.Code{jen.Return(box)} }
 	return []jen.Code{
 		callout("testCallout", append(test(), jen.Return(jen.Id("cond")))...),
-		callout("castCallout", slices.Concat(
-			[]jen.Code{unboxed(jen.Id("typ"))},
+		callout("castCallout",
+			unboxed(jen.Id("typ")),
 			cast(hit, jen.Panic(jen.Id("ErrTypeMismatch"))),
-			[]jen.Code{jen.Return(jen.Id("val"))},
-		)...),
-	}
-}
-
-// cast runs miss when the operand val is not of typ. For a scalar target a heap
-// cell is unboxed by into, which takes the box of the cell.
-func cast(into func(box jen.Code) []jen.Code, miss ...jen.Code) []jen.Code {
-	return []jen.Code{
-		jen.If(jen.Op("!").Add(castable())).Block(miss...),
-		jen.If(jen.Id("unboxed").Op("&&").Id("val").Dot("Kind").Call().Op("==").Qual(typesPkg, "KindRef")).Block(append([]jen.Code{
-			jen.Id("addr").Op(":=").Id("val").Dot("Ref").Call(),
-			jen.Id("ref").Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id("addr")),
-		}, cell(into))...),
+			jen.Return(jen.Id("val"))),
 	}
 }
 
@@ -174,14 +161,29 @@ func callout(name string, body ...jen.Code) jen.Code {
 	}, body...)...)
 }
 
-// test declares cond as whether the operand val casts to typ.
+// test declares cond as whether the operand val casts to typ: whether cast would not miss.
 func test() []jen.Code {
-	return []jen.Code{jen.Id("cond").Op(":=").Qual(typesPkg, "BoxI1").Call(castable())}
+	return []jen.Code{
+		jen.Id("cond").Op(":=").Qual(typesPkg, "BoxI1").Call(jen.Lit(true)),
+		cast(nil, jen.Id("cond").Op("=").Qual(typesPkg, "BoxI1").Call(jen.Lit(false))),
+	}
 }
 
-// castable is refTest of the operand val against typ.
-func castable() jen.Code {
-	return jen.Id("refTest").Call(jen.Id("i"), jen.Id("typ"), jen.Id("val"))
+// cast checks the operand val against typ and runs miss when it is not of the
+// type. For a scalar target a heap cell is unboxed by into, which takes the
+// box of the cell; a nil into leaves the operand alone.
+func cast(into func(box jen.Code) []jen.Code, miss ...jen.Code) jen.Code {
+	hit := []jen.Code{
+		jen.Id("addr").Op(":=").Id("val").Dot("Ref").Call(),
+		jen.Id("ref").Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id("addr")),
+		jen.If(jen.Op("!").Id("typ").Dot("Cast").Call(jen.Id("ref").Dot("Type").Call())).Block(miss...),
+	}
+	if into != nil {
+		hit = append(hit, jen.If(jen.Id("unboxed")).Block(cell(into)))
+	}
+	return jen.Switch(jen.Id("kind").Op(":=").Id("val").Dot("Kind").Call(), jen.Id("kind")).Block(jen.Case(jen.Qual(typesPkg, "KindRef")).Block(hit...),
+		// A word that is no reference casts to its own scalar type and to any: typ.Cast of its type.
+		jen.Default().Block(jen.If(jen.Id("typ").Dot("Kind").Call().Op("!=").Id("kind").Op("&&").Id("typ").Op("!=").Qual(typesPkg, "TypeAny").Call()).Block(miss...)))
 }
 
 // cell runs into with the box of the scalar heap cell ref, which a cast to a scalar type yields

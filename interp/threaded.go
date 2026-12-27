@@ -52,7 +52,19 @@ func fuseDup0(c *threader, start int) func(*Interpreter) {
 				}
 				value := i.stack[i.sp-1]
 				val := value
-				cond := types.BoxI1(refTest(i, typ, val))
+				cond := types.BoxI1(true)
+				switch kind := val.Kind(); kind {
+				case types.KindRef:
+					addr := val.Ref()
+					ref := i.heap.At(addr)
+					if !typ.Cast(ref.Type()) {
+						cond = types.BoxI1(false)
+					}
+				default:
+					if typ.Kind() != kind && typ != types.TypeAny() {
+						cond = types.BoxI1(false)
+					}
+				}
 				if !(cond.Bool()) {
 					f := i.fr
 					f.ip += offset + 8
@@ -84,7 +96,19 @@ func fuseDup0(c *threader, start int) func(*Interpreter) {
 			}
 			value := i.stack[i.sp-1]
 			val := value
-			cond := types.BoxI1(refTest(i, typ, val))
+			cond := types.BoxI1(true)
+			switch kind := val.Kind(); kind {
+			case types.KindRef:
+				addr := val.Ref()
+				ref := i.heap.At(addr)
+				if !typ.Cast(ref.Type()) {
+					cond = types.BoxI1(false)
+				}
+			default:
+				if typ.Kind() != kind && typ != types.TypeAny() {
+					cond = types.BoxI1(false)
+				}
+			}
 			if !(cond.Bool()) {
 				f := i.fr
 				f.ip += offset + 8
@@ -131,7 +155,19 @@ func fuseDup1(c *threader, start int) func(*Interpreter) {
 				}
 				value := i.stack[i.sp-1]
 				val := value
-				cond := types.BoxI1(refTest(i, typ, val))
+				cond := types.BoxI1(true)
+				switch kind := val.Kind(); kind {
+				case types.KindRef:
+					addr := val.Ref()
+					ref := i.heap.At(addr)
+					if !typ.Cast(ref.Type()) {
+						cond = types.BoxI1(false)
+					}
+				default:
+					if typ.Kind() != kind && typ != types.TypeAny() {
+						cond = types.BoxI1(false)
+					}
+				}
 				if cond.Bool() {
 					f := i.fr
 					f.ip += offset + 7
@@ -166,7 +202,19 @@ func fuseDup1(c *threader, start int) func(*Interpreter) {
 			}
 			value := i.stack[i.sp-1]
 			val := value
-			cond := types.BoxI1(refTest(i, typ, val))
+			cond := types.BoxI1(true)
+			switch kind := val.Kind(); kind {
+			case types.KindRef:
+				addr := val.Ref()
+				ref := i.heap.At(addr)
+				if !typ.Cast(ref.Type()) {
+					cond = types.BoxI1(false)
+				}
+			default:
+				if typ.Kind() != kind && typ != types.TypeAny() {
+					cond = types.BoxI1(false)
+				}
+			}
 			if cond.Bool() {
 				if unboxed && i.stack[i.sp-1].Kind() == types.KindRef {
 					addr := i.stack[i.sp-1].Ref()
@@ -122835,15 +122883,22 @@ var (
 					panic(ErrStackUnderflow)
 				}
 				val := i.stack[i.sp-1]
-				if !refTest(i, typ, val) {
-					panic(ErrTypeMismatch)
-				}
-				if unboxed && val.Kind() == types.KindRef {
+				switch kind := val.Kind(); kind {
+				case types.KindRef:
 					addr := val.Ref()
 					ref := i.heap.At(addr)
-					if wide, ok := ref.(types.I64); !ok || types.IsBoxable(int64(wide)) {
-						i.stack[i.sp-1] = i.box(ref)
-						i.heap.Dec(addr)
+					if !typ.Cast(ref.Type()) {
+						panic(ErrTypeMismatch)
+					}
+					if unboxed {
+						if wide, ok := ref.(types.I64); !ok || types.IsBoxable(int64(wide)) {
+							i.stack[i.sp-1] = i.box(ref)
+							i.heap.Dec(addr)
+						}
+					}
+				default:
+					if typ.Kind() != kind && typ != types.TypeAny() {
+						panic(ErrTypeMismatch)
 					}
 				}
 				i.fr.ip += 3
@@ -134148,7 +134203,19 @@ var (
 func testCallout(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
 	typ := i.types[index(code)]
 	val := args[0]
-	cond := types.BoxI1(refTest(i, typ, val))
+	cond := types.BoxI1(true)
+	switch kind := val.Kind(); kind {
+	case types.KindRef:
+		addr := val.Ref()
+		ref := i.heap.At(addr)
+		if !typ.Cast(ref.Type()) {
+			cond = types.BoxI1(false)
+		}
+	default:
+		if typ.Kind() != kind && typ != types.TypeAny() {
+			cond = types.BoxI1(false)
+		}
+	}
 	return cond
 }
 
@@ -134156,14 +134223,21 @@ func castCallout(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
 	typ := i.types[index(code)]
 	val := args[0]
 	unboxed := typ.Kind() != types.KindRef
-	if !refTest(i, typ, val) {
-		panic(ErrTypeMismatch)
-	}
-	if unboxed && val.Kind() == types.KindRef {
+	switch kind := val.Kind(); kind {
+	case types.KindRef:
 		addr := val.Ref()
 		ref := i.heap.At(addr)
-		if wide, ok := ref.(types.I64); !ok || types.IsBoxable(int64(wide)) {
-			return i.box(ref)
+		if !typ.Cast(ref.Type()) {
+			panic(ErrTypeMismatch)
+		}
+		if unboxed {
+			if wide, ok := ref.(types.I64); !ok || types.IsBoxable(int64(wide)) {
+				return i.box(ref)
+			}
+		}
+	default:
+		if typ.Kind() != kind && typ != types.TypeAny() {
+			panic(ErrTypeMismatch)
 		}
 	}
 	return val
