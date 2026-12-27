@@ -5219,11 +5219,29 @@ func TestMachine_Exit(t *testing.T) {
 
 	t.Run("hands its words to the interpreter in Context.Results", func(t *testing.T) {
 		a := asm.New(target.New())
-		arm64.New().Exit(a, 6, jit.ExitRelease, uses, nil)
+		arm64.New().Exit(a, 6, jit.ExitBox, uses, nil)
 		require.Equal(t, []asm.Instruction{
 			target.STR(uses[0], arm64.Ctx, int16(jit.OffsetResults)),
 			target.STR(uses[1], arm64.Ctx, int16(jit.OffsetResults)+8),
 		}, a.Rows()[:2])
+	})
+
+	t.Run("buffers a release in Context while it has room, before it exits", func(t *testing.T) {
+		a := asm.New(target.New())
+		ref := asm.NewVReg(1, asm.RegTypeInt, asm.Width64)
+		arm64.New().Exit(a, 6, jit.ExitRelease, []asm.VReg{ref}, nil)
+		full := asm.Label(0)
+		require.Equal(t, []asm.Instruction{
+			target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetFree)),
+			target.CBZLabel(target.X17, full),
+			target.SUBI(target.X17, target.X17, 1),
+			target.STR(target.X17, arm64.Ctx, int16(jit.OffsetFree)),
+			target.LSLI(target.X17, target.X17, 3),
+			target.ADD(target.X16, arm64.Ctx, target.X17),
+			target.STR(ref, target.X16, int16(jit.OffsetReleased)),
+			target.BLabel(full + 1),
+			target.STR(ref, arm64.Ctx, int16(jit.OffsetResults)),
+		}, a.Rows()[:9])
 	})
 }
 

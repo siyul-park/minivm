@@ -664,6 +664,19 @@ func TestHeap_Room(t *testing.T) {
 	})
 }
 
+func TestHeap_Closes(t *testing.T) {
+	t.Run("reports a heap that has taken a value with a Close", func(t *testing.T) {
+		h := types.NewHeap(4, 0, types.Hooks{})
+		h.Add(types.String("x"))
+		require.False(t, h.Closes())
+
+		addr := h.Add(&closer{})
+		h.Dec(addr)
+
+		require.True(t, h.Closes())
+	})
+}
+
 func TestHeap_Limit(t *testing.T) {
 	h := types.NewHeap(2, 5, types.Hooks{})
 	require.Equal(t, 5, h.Limit())

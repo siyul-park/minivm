@@ -3572,6 +3572,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name:    "a call releases the frame slots it takes",
 		program: wideCalls(),
+		exits:   []string{"box"},
 	},
 	{
 		name:    "string.concat releases every intermediate",
@@ -4645,8 +4646,11 @@ func keptArguments() []runTest {
 		return runTest{name: "a box at a return releases the argument the caller kept, " + name,
 			program: keptArgument(promoted, returns...), values: []types.Value{types.I32(40)}, exits: exits}
 	}
+	one := row("one any result", false, anys(1))
+	// Its callee stays compiled, so its calls no longer exit.
+	one.exits = []string{"box"}
 	return []runTest{
-		row("one any result", false, anys(1)),
+		one,
 		row("two any results in registers", false, anys(2)),
 		row("four any results in slots", false, anys(4)),
 		row("three i64 results in slots", false, []types.Type{types.TypeI64(), types.TypeI64(), types.TypeI64()}),
@@ -8847,7 +8851,7 @@ func suspendedParamRows() []runTest {
 	kept := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
 		program.WithTags(tick), program.WithConstants(types.String("one"), h, k))
 	return []runTest{
-		{name: "a suspension releases the reference an any param held before its scalar", program: prog, values: []types.Value{types.I32(bodies * (bodies - 1) / 2)}, exits: []string{"bridge", "call", "suspend"}},
+		{name: "a suspension releases the reference an any param held before its scalar", program: prog, values: []types.Value{types.I32(bodies * (bodies - 1) / 2)}, exits: []string{"bridge", "resume", "suspend"}},
 		{name: "a resumed body releases the any param it never writes", program: kept, values: []types.Value{types.I32(bodies)}, exits: []string{"call"}},
 	}
 }
@@ -9217,7 +9221,7 @@ func continuationRows() []runTest {
 	rows := []runTest{
 		{name: "a generator sums what it yields", program: yieldingSum(), values: []types.Value{types.I32(1 + 2 + 3 + 99)}, exits: []string{"suspend", "resume"}},
 		{name: "passes a value into each suspension", program: echoing(), values: []types.Value{types.I32(1 + 100 + 1000)}, exits: []string{"bridge", "suspend", "resume"}},
-		{name: "round-robins two green threads", program: greenThreads(), values: []types.Value{types.I32(121212)}, exits: []string{"suspend"}},
+		{name: "round-robins two green threads", program: greenThreads(), values: []types.Value{types.I32(121212)}, exits: []string{"suspend", "resume"}},
 		{name: "leaves the heap as it found it once a generator finishes", program: drainedGenerator(), exits: []string{"suspend", "resume"}},
 		{name: "suspends across nested guest calls", program: nestedSuspension(), values: []types.Value{types.I32(7 + 40 + 1)}, exits: []string{"bridge", "suspend"}},
 		{name: "keeps an inner handler across a suspension it does not handle", program: innerHandler(), values: []types.Value{types.I32(5 + 100 + 1)}, exits: []string{"bridge", "suspend", "resume"}},
@@ -10680,7 +10684,7 @@ func TestWithFrame(t *testing.T) {
 
 		var runErr, popErr error
 		var got types.Value
-		var safepoints, releases, calls float64
+		var safepoints, calls float64
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithFrame(8), interp.WithProfiler(profiler))
 		defer vm.Close()
@@ -10696,9 +10700,8 @@ func TestWithFrame(t *testing.T) {
 			vm.Reset()
 			vm.Flush()
 			safepoints, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "safepoint"})
-			releases, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "release"})
 			calls, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "call"})
-			return safepoints > 0 && releases > 0 && calls > 0
+			return safepoints > 0 && calls > 0
 		})
 		require.NoError(t, runErr)
 		require.NoError(t, popErr)
@@ -19337,6 +19340,105 @@ func TestInterpreter_Run(t *testing.T) {
 				require.Equal(t, leftover(-1), leftover(1))
 			})
 		}
+	})
+
+	t.Run("releases the last reference without leaving native code each time", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32())
+		loop, done := fn.Label(), fn.Label()
+		fn.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_GE_S)
+		fn.BrIf(done)
+		fn.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.DROP)
+		fn.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		fn.Br(loop)
+		fn.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+		b := instr.NewBuilder()
+		b.Emit(instr.I32_CONST, 1000).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithConstants(fn.MustBuild()), program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()))))
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+
+		poll(t, func() bool {
+			vm.Reset()
+			require.NoError(t, vm.Run(context.Background()))
+			vm.Flush()
+			return nativeEntries(profiler) > 0
+		})
+
+		require.Less(t, exitsOf(profiler)["release"], 100.0)
+	})
+
+	t.Run("closes a value at the instruction that releases it, also one the host adds during native code", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const n, plain = 200, 100
+		var closes, want []int
+		calls, armed := 0, false
+		host := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+			var value types.Value = types.String("plain")
+			if armed && calls%n >= plain {
+				value = &observerCloser{observe: func() {
+					at, err := vm.Global(0)
+					require.NoError(t, err)
+					closes = append(closes, int(at.I32()))
+				}}
+			}
+			calls++
+			addr, err := vm.Alloc(value)
+			if err != nil {
+				return 0, nil, err
+			}
+			results[0] = types.BoxRef(addr)
+			return 1, nil, nil
+		})
+		fn := types.NewFunctionBuilder(&types.FunctionType{}).Locals(types.TypeI32(), types.TypeI32())
+		loop, done := fn.Label(), fn.Label()
+		fn.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S)
+		fn.BrIf(done)
+		inner, counted := fn.Label(), fn.Label()
+		fn.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
+		fn.Bind(inner).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 2000).Emit(instr.I32_GE_S)
+		fn.BrIf(counted)
+		fn.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		fn.Br(inner)
+		fn.Bind(counted)
+		fn.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		fn.Emit(instr.LOCAL_GET, 0).Emit(instr.GLOBAL_SET, 0)
+		fn.Emit(instr.DROP)
+		fn.Emit(instr.I32_CONST, math.MaxUint32).Emit(instr.GLOBAL_SET, 0)
+		fn.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		fn.Br(loop)
+		fn.Bind(done).Emit(instr.RETURN)
+		b := instr.NewBuilder()
+		b.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithConstants(host, fn.MustBuild()), program.WithGlobals(types.TypeI32()))
+		for i := plain; i < n; i++ {
+			want = append(want, i)
+		}
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		poll(t, func() bool {
+			vm.Reset()
+			calls = 0
+			served := exitsOf(profiler)["call"]
+			require.NoError(t, vm.Run(context.Background()))
+			vm.Flush()
+			return exitsOf(profiler)["call"]-served > n/2
+		})
+		served := exitsOf(profiler)["call"]
+		armed, calls = true, 0
+		vm.Reset()
+
+		require.NoError(t, vm.Run(context.Background()))
+		vm.Flush()
+
+		require.Greater(t, exitsOf(profiler)["call"]-served, float64(plain))
+		require.Equal(t, want, closes)
 	})
 }
 

@@ -43,7 +43,7 @@ While native code runs, the tcache (`jit-internals.md`, Reserve) owns the struct
 | value opcode (`interp/ops.go`) | borrows its operands and retains what it stores; a result belongs to the caller. The exact handler writes the results, then releases each operand that can name a heap cell, so a trap leaves every operand |
 | `array.get`, `struct.get`, `array.new`, `array.append`, `struct.new`, `map.new` | as the container method it runs (Container Ownership), then the operands are released |
 
-Transfers `MUST` preserve counts exactly. Native execution `MAY` borrow backing storage, but deopt/exits `MUST` restore interpreter ownership.
+Transfers `MUST` preserve counts exactly. Native execution `MAY` borrow backing storage, but deopt/exits `MUST` restore interpreter ownership. It `MAY` also defer a release to its next exit (`jit-internals.md`, Release buffer), but never once the heap holds a value with a `Close`.
 
 ## Map Storage
 

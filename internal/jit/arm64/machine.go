@@ -464,6 +464,25 @@ func (m *Machine) Budget(a *asm.Assembler, safepoint asm.Label, units int64) {
 // intervals stay live across the stub; a non-resuming exit does not resume
 // and other exits resume in native code.
 func (m *Machine) Exit(a *asm.Assembler, id int, k jit.Kind, words, uses []asm.VReg) {
+	var done asm.Label
+	if k == jit.ExitRelease {
+		// The last reference goes to Context.Released while it has room, for
+		// the interpreter to release at its next exit; else it exits now.
+		full := a.Label()
+		done = a.Label()
+		a.Emit(
+			target.LDR(target.X17, Ctx, int16(jit.OffsetFree)),
+			target.CBZLabel(target.X17, full),
+			target.SUBI(target.X17, target.X17, 1),
+			target.STR(target.X17, Ctx, int16(jit.OffsetFree)),
+			target.LSLI(target.X17, target.X17, 3),
+			target.ADD(target.X16, Ctx, target.X17),
+			target.STR(words[0], target.X16, int16(jit.OffsetReleased)),
+			target.BLabel(done),
+		)
+		a.Bind(full)
+		defer a.Bind(done)
+	}
 	for i, w := range words {
 		a.Emit(target.STR(w, Ctx, int16(int(jit.OffsetResults)+8*i)))
 	}
@@ -3092,8 +3111,7 @@ func (m *Machine) replace(a *asm.Assembler, s compile.Site, p address, word asm.
 }
 
 // release counts one reference to ref less, as Heap.Release:
-// never the null one. The last reference exits for the interpreter to
-// release the object and what it holds.
+// never the null one. The last reference leaves through the release stub.
 func (m *Machine) release(a *asm.Assembler, ref asm.VReg, s compile.Site) {
 	last, resume := s.Release(ref)
 	m.count(a, ref, resume)

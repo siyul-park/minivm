@@ -836,6 +836,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, h *header, exited bool, 
 	for {
 		ledger.Spend(mark - ctx.Budget)
 		mark = ctx.Budget
+		e.release(i)
 		if !exited {
 			return true, false, nil
 		}
@@ -1022,9 +1023,23 @@ func (e *engine) load(i *Interpreter, bp, spare int) {
 }
 
 // sync points the native context at i's heap and counts, which a bridge or a
-// call may have moved.
+// call may have moved, and gives native code its release buffer, unless the
+// heap holds a value with a Close, which every release must run at once.
 func (e *engine) sync(i *Interpreter) {
 	e.ctx.Heap, e.ctx.RC = i.heap.Bases()
+	e.ctx.Free = jit.Releases
+	if i.heap.Closes() {
+		e.ctx.Free = 0
+	}
+}
+
+// release releases what native code buffered since the last exit, in the
+// order it did, which fills the buffer from its end.
+func (e *engine) release(i *Interpreter) {
+	for k := jit.Releases - 1; k >= 0 && e.ctx.Released[k] != 0; k-- {
+		i.heap.Dec(types.Boxed(e.ctx.Released[k]).Ref())
+		e.ctx.Released[k] = 0
+	}
 }
 
 // classify reports the class of a bridge exit: jit.ClassTrap for a control

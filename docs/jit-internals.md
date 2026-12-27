@@ -254,11 +254,13 @@ Rewind entry: a point has none while an `i64` parameter is still current in its 
 | `ExitDeopt` | failed check, `exit` terminator; `Exit.Class` is `ClassTrap` for a check the operation itself raises (zero divisor, index bounds), `ClassFallback` for an `exit` that `ssa.Terminator.Fallback` marks, else `ClassDeopt` | no |
 | `ExitBridge` | an `exec`, a modelled operation the machine declines, or a native slow path of an operation the machine lowers | yes, unless denied or its handler traps |
 | `ExitSafepoint` | loop header or native call when `Budget` is spent | yes, unless its tick runs threaded (Ticks) |
-| `ExitRelease` | dropping a last reference | yes |
+| `ExitRelease` | dropping a last reference when `Context.Released` has no place for it (Release buffer) | yes |
 | `ExitCall` | `CALL` that cannot run natively, or a generic one (its callee a function, closure, or host function) | yes, unless the callee does not fit the stack, has another signature than a generic call's, or leaves by a trap, throw, or cancellation |
 | `ExitBox` | a wide (> 49-bit) i64 at a store, slot return, call argument, `complete` terminator, or `box`; the box pass boxes each raw i64 result at its own state before `return` and `complete` | yes |
 | `ExitSuspend` | a `suspend` whose image is not ready (Continuations) | yes |
 | `ExitResume` | a `RESUME` or `RESUME_THROW` native code does not run: a `call` of `FormResume` with `Shape.Function` 0, which a generic `Call` with `Clauses` lowers, or the `Stub` of a native one | yes, unless the continuation passes or returns other values than the site's, or the body leaves by a trap, throw, or cancellation |
+
+**Release buffer.** A last reference leaves through the release stub, which first puts it in `Context.Released`, `Context.Free` places of it being left, and resumes; Go releases what is there, in the order it was put, at the start of serving every exit and after a return (deferred reference counting, as Go's write barrier buffers). The count of a buffered object stays 1 until then, so no observer outside native code sees it later than it would. `Context.Free` is set to `Releases` before each entry and resume, and to 0 once the heap holds a value with a `Close` (`types.Heap.Closes`): then every last release exits at its instruction, and `Close` runs there.
 
 A deopt stub sits out of line after the next terminator that does not fall through, so the values its map names stay live only that far. Safepoint, release, box, call, and native slow-path bridge stubs follow the body; `exec` and declined-operation bridges and an `exit` terminator exit inline.
 

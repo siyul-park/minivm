@@ -33,6 +33,8 @@ type Heap struct {
 	// reloaded reports a Reset since NewHeap, after which Recount paces from
 	// the live set alone.
 	reloaded bool
+	// closes reports that the heap has taken a value with a Close.
+	closes bool
 	// detached is the value Detach hands to its caller, which recycle must not
 	// keep.
 	detached Value
@@ -341,6 +343,12 @@ func (h *Heap) Room() int {
 	return h.target - h.Live()
 }
 
+// Closes reports whether the heap has taken a value with a Close, whose
+// release MUST run at once.
+func (h *Heap) Closes() bool {
+	return h.closes
+}
+
 // Limit returns the most slots the heap holds, or 0 for any number.
 func (h *Heap) Limit() int {
 	return h.limit
@@ -399,7 +407,8 @@ func (h *Heap) reuse(v Value) (int, bool) {
 	return addr, true
 }
 
-// track counts a newly allocated value the free lists may later keep.
+// track counts a newly allocated value the free lists may later keep, and
+// notes a value with a Close.
 //
 //gcassert:inline
 func (h *Heap) track(v Value) {
@@ -410,6 +419,8 @@ func (h *Heap) track(v Value) {
 		}
 	case *Array:
 		h.arrays.add()
+	case io.Closer:
+		h.closes = true
 	}
 }
 
