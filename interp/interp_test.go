@@ -4432,6 +4432,11 @@ func tiers(profiler *prof.Profiler) string {
 	return strings.Join(out, " ")
 }
 
+func cycles(profiler *prof.Profiler) float64 {
+	n, _ := profiler.Metric("vm_gc_cycles_total")
+	return n
+}
+
 // taken lists the exits of exits, less those that only free a value or refill
 // the budget.
 func taken(exits map[string]float64) string {
@@ -4443,6 +4448,26 @@ func taken(exits map[string]float64) string {
 	}
 	slices.Sort(kinds)
 	return strings.Join(kinds, " ")
+}
+
+// alternatedLengths allocates arrays whose length alternates between low and
+// low+1.
+func alternatedLengths(low uint64) func(*testing.T) *program.Program {
+	return func(t *testing.T) *program.Program {
+		t.Helper()
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2000).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_AND).Emit(instr.I32_CONST, low).Emit(instr.I32_ADD)
+		b.Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 0)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		return program.New(code, program.WithLocals(types.TypeI32()), program.WithTypes(types.NewArrayType(types.TypeAny())))
+	}
 }
 
 // fallingLoop runs body 100 times in a function the module calls.
@@ -11437,6 +11462,39 @@ func TestWithThreshold(t *testing.T) {
 		}
 	})
 
+	// What native code allocates ahead and never takes is returned: the heap
+	// and its collections stay threaded's, and each row states how often
+	// allocation leaves native code.
+	t.Run("serves default allocations ahead", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		tests := []struct {
+			name    string
+			program func(*testing.T) *program.Program
+			opts    func(*testing.T, *program.Program) []interp.Option
+			want    record
+		}{
+			{"structs", linked, nil, record{8, "bridge:368", "bridge:363", "optimized:2"}},
+			{"structs beside a bin never taken", linkedSpare, nil, record{8, "bridge:360", "bridge:356", "optimized-unsupported:1 optimized:1"}},
+			{"arrays", chained, nil, record{8, "bridge:360", "bridge:356", "optimized-unsupported:1 optimized:1"}},
+			{"arrays whose length changes mid-loop", relengthed, nil, record{8, "bridge:368", "bridge:364", "optimized-unsupported:1 optimized:1"}},
+			{"lengths cycling through the size classes", cycledLengths, nil, record{8, "bridge:1088", "bridge:1030", "optimized:1"}},
+			{"a length that alternates within the last classes", alternatedLengths(7), smallHeap, record{0, "", "bridge:44", "optimized:1"}},
+			{"a length that alternates past the last class", alternatedLengths(8), smallHeap, record{0, "", "bridge:44", "optimized:1"}},
+			{"a callee that allocates once a call", oneAllocationCalls, tinyHeap, record{0, "", "bridge:43", "baseline:1 optimized-unsupported:1"}},
+			{"beside calls at the heap limit", allocatingBesideCalls, tightest, record{8, "bridge:400 call:16000", "bridge:395 call:16000", "baseline-unsupported:1 optimized:2"}},
+			{"arrays in a small loop", smallArrays, nil, record{8, "bridge:136", "bridge:129", "optimized:1"}},
+			{"a bin at the smallest heap limit", shortChain, tightest, record{8, "bridge:104", "bridge:102", "optimized-unsupported:1 optimized:1"}},
+		}
+		for _, tt := range tests {
+			prog := tt.program(t)
+			var opts []interp.Option
+			if tt.opts != nil {
+				opts = tt.opts(t, prog)
+			}
+			require.Equal(t, tt.want, judged(t, prog, 1, 8, opts...), tt.name)
+		}
+	})
+
 	// Each row runs a program past the point its native code is judged, then
 	// states the exits of 8 more runs and those taken in all before.
 	t.Run("gives up native code that does not pay, and keeps what does", func(t *testing.T) {
@@ -14764,40 +14822,6 @@ func TestWithThreshold(t *testing.T) {
 		require.Greater(t, calls(), served)
 	})
 
-	t.Run("serves STRUCT_NEW_DEFAULT from the tcache and leaves threaded's heap", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		const n = 2000
-		prog := links(n, -1, false)
-
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer threaded.Close()
-		require.NoError(t, threaded.Run(context.Background()))
-		want, err := threaded.Pop()
-		require.NoError(t, err)
-		wantLen, wantCounts := heapOf(threaded)
-
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-		defer vm.Close()
-		warm(t, vm, profiler)
-
-		vm.Flush()
-		before, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
-		entered := nativeEntries(profiler)
-		require.NoError(t, vm.Run(context.Background()))
-		vm.Flush()
-		after, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
-
-		got, err := vm.Pop()
-		require.NoError(t, err)
-		require.Equal(t, want, got)
-		require.Greater(t, nativeEntries(profiler), entered)
-		require.Less(t, after-before, float64(n)/32) // almost every allocation stays native
-		gotLen, gotCounts := heapOf(vm)
-		require.Equal(t, wantLen, gotLen)
-		require.Equal(t, wantCounts, gotCounts)
-	})
-
 	t.Run("returns the tcache when a host value's Close panics in native code", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		record := node()
@@ -14845,86 +14869,6 @@ func TestWithThreshold(t *testing.T) {
 		require.Equal(t, liveOf(threaded), liveOf(vm))
 	})
 
-	t.Run("builds no batch for a native call that allocates once", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		record := node()
-		f := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
-			Append(instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0), instr.MustNew(instr.DROP), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN)).
-			MustBuild()
-		b := instr.NewBuilder()
-		loop, done := b.Label(), b.Label()
-		b.Bind(loop)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 200).Emit(instr.I32_GE_S).BrIf(done)
-		// The module never compiles, not even at its loop header, so f is
-		// entered from threaded code, at depth 0, every call.
-		b.Append(refuse()...)
-		b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-		b.Br(loop)
-		b.Bind(done).Emit(instr.LOCAL_GET, 0)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithLocals(types.TypeI32()), program.WithTypes(record), program.WithConstants(f))
-
-		// A heap this small collects whenever a batch outgrows it.
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler), interp.WithHeap(8))
-		defer vm.Close()
-		warm(t, vm, profiler)
-
-		// Its ledger retires f's code once the exits outweigh the work, so the
-		// whole warm-up is the window native code ran in.
-		cycles, _ := profiler.Metric("vm_gc_cycles_total")
-		require.Positive(t, nativeEntries(profiler))
-		require.Zero(t, cycles)
-	})
-
-	t.Run("returns the tcache to a callee that allocates at the heap limit", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		record := node()
-		second := types.NewStructType(types.NewStructField(types.TypeI32()))
-		g := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
-		g.Append(refuse()...)
-		g.Append(instr.MustNew(instr.STRUCT_NEW_DEFAULT, 1), instr.MustNew(instr.DROP), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RETURN))
-
-		// Each pass keeps a node, counts to 64 so its work pays for the call,
-		// and calls g, which never compiles: native code reaches it through
-		// ExitCall while its tcache holds the nodes it built ahead.
-		b := instr.NewBuilder()
-		loop, done, count, counted := b.Label(), b.Label(), b.Label(), b.Label()
-		b.Bind(loop)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2000).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 2)
-		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.STRUCT_SET)
-		b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_SET, 1)
-		b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 3)
-		b.Bind(count).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 64).Emit(instr.I32_GE_S).BrIf(counted)
-		b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3).Br(count)
-		b.Bind(counted).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
-		b.Bind(done).Emit(instr.LOCAL_GET, 0)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithLocals(types.TypeI32(), record, record, types.TypeI32()),
-			program.WithTypes(record, second), program.WithConstants(g.MustBuild()))
-
-		limit := fits(t, prog)
-
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler), interp.WithHeapLimit(limit))
-		defer vm.Close()
-		warm(t, vm, profiler)
-
-		vm.Flush()
-		entered := nativeEntries(profiler)
-		require.NoError(t, vm.Run(context.Background()))
-		vm.Flush()
-		require.Greater(t, nativeEntries(profiler), entered)
-		got, err := vm.Pop()
-		require.NoError(t, err)
-		require.Equal(t, types.I32(2000), got)
-	})
-
 	t.Run("returns the tcache when a trap leaves native code mid-loop", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		prog := links(2000, 1500, false)
@@ -14949,166 +14893,6 @@ func TestWithThreshold(t *testing.T) {
 		require.Equal(t, wantLen, gotLen)
 		require.Equal(t, wantCounts, gotCounts)
 	})
-	t.Run("serves ARRAY_NEW_DEFAULT from the tcache and leaves threaded's heap", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		const n = 2000
-		prog := chains(n, 0, 1, 1)
-
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer threaded.Close()
-		require.NoError(t, threaded.Run(context.Background()))
-		want, err := threaded.Pop()
-		require.NoError(t, err)
-		wantLen, wantCounts := heapOf(threaded)
-
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-		defer vm.Close()
-		warm(t, vm, profiler)
-
-		vm.Flush()
-		before, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
-		entered := nativeEntries(profiler)
-		require.NoError(t, vm.Run(context.Background()))
-		vm.Flush()
-		after, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
-
-		got, err := vm.Pop()
-		require.NoError(t, err)
-		require.Equal(t, want, got)
-		require.Greater(t, nativeEntries(profiler), entered)
-		require.Less(t, after-before, float64(n)/32) // almost every allocation stays native
-		gotLen, gotCounts := heapOf(vm)
-		require.Equal(t, wantLen, gotLen)
-		require.Equal(t, wantCounts, gotCounts)
-	})
-
-	t.Run("refills ARRAY_NEW_DEFAULT when the requested length changes mid-loop", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		prog := chains(2000, 1000, 1, 3)
-
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer threaded.Close()
-		require.NoError(t, threaded.Run(context.Background()))
-		got, err := threaded.Pop()
-		require.NoError(t, err)
-		want := types.I32(3)
-		require.Equal(t, want, got)
-		wantLive := liveOf(threaded)
-
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-		defer vm.Close()
-		warm(t, vm, profiler)
-
-		vm.Flush()
-		before, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
-		entered := nativeEntries(profiler)
-		require.NoError(t, vm.Run(context.Background()))
-		vm.Flush()
-		after, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
-
-		got, err = vm.Pop()
-		require.NoError(t, err)
-		require.Equal(t, want, got)
-		require.Greater(t, nativeEntries(profiler), entered)
-		require.Less(t, after-before, float64(64))
-		// Bins of other lengths may leave free slots below a live one, so the heap
-		// can be longer than threaded's; what it holds live is the same.
-		require.Equal(t, wantLive, liveOf(vm))
-	})
-
-	t.Run("serves ARRAY_NEW_DEFAULT of lengths cycling through the size classes natively", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		const n = 2000
-		array := types.NewArrayType(types.TypeAny())
-		b := instr.NewBuilder()
-		loop, done := b.Label(), b.Label()
-		b.Bind(loop)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 5).Emit(instr.I32_REM_S).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD)
-		b.Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.DROP)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-		b.Br(loop)
-		b.Bind(done).Emit(instr.LOCAL_GET, 0)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithLocals(types.TypeI32()), program.WithTypes(array))
-
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer threaded.Close()
-		require.NoError(t, threaded.Run(context.Background()))
-		want, err := threaded.Pop()
-		require.NoError(t, err)
-		wantLive := liveOf(threaded)
-
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-		defer vm.Close()
-		warm(t, vm, profiler)
-
-		vm.Flush()
-		before, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
-		entered := nativeEntries(profiler)
-		require.NoError(t, vm.Run(context.Background()))
-		vm.Flush()
-		after, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
-
-		got, err := vm.Pop()
-		require.NoError(t, err)
-		require.Equal(t, want, got)
-		require.Greater(t, nativeEntries(profiler), entered)
-		require.Less(t, after-before, float64(n)/8) // each length keeps its own bin
-		// Bins of other lengths may leave free slots below a live one, so the heap
-		// can be longer than threaded's; what it holds live is the same.
-		require.Equal(t, wantLive, liveOf(vm))
-	})
-
-	t.Run("stops caching ARRAY_NEW_DEFAULT of a type whose length alternates", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		// Lengths alternate between low and low+1, both at or past the last size
-		// class, which holds one length.
-		for _, low := range []uint64{7, 8} {
-			array := types.NewArrayType(types.TypeAny())
-			b := instr.NewBuilder()
-			loop, done := b.Label(), b.Label()
-			b.Bind(loop)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2000).Emit(instr.I32_GE_S).BrIf(done)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_AND).Emit(instr.I32_CONST, low).Emit(instr.I32_ADD)
-			b.Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.DROP)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-			b.Br(loop)
-			b.Bind(done).Emit(instr.LOCAL_GET, 0)
-			code, err := b.Assemble()
-			require.NoError(t, err)
-			prog := program.New(code, program.WithLocals(types.TypeI32()), program.WithTypes(array))
-
-			threaded := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithHeap(64))
-			defer threaded.Close()
-			require.NoError(t, threaded.Run(context.Background()))
-			want, err := threaded.Pop()
-			require.NoError(t, err)
-
-			profiler := prof.New()
-			vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler), interp.WithHeap(64))
-			defer vm.Close()
-			// The alternating lengths make every allocation a callout, so the ledger
-			// retires the loop's code within the warm-up: it is the window native
-			// code ran in.
-			warm(t, vm, profiler)
-			vm.Flush()
-			cycles, _ := profiler.Metric("vm_gc_cycles_total")
-			require.Positive(t, nativeEntries(profiler))
-			require.Zero(t, cycles)
-
-			require.NoError(t, vm.Run(context.Background()))
-			got, err := vm.Pop()
-			require.NoError(t, err)
-			require.Equal(t, want, got)
-			require.Equal(t, liveOf(threaded), liveOf(vm))
-		}
-	})
-
 	t.Run("reuses the arrays a native entry cached and did not take", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		prog := chains(2000, 0, 1, 1)
@@ -15190,50 +14974,6 @@ func TestWithThreshold(t *testing.T) {
 		require.LessOrEqual(t, got, want+8)
 	})
 
-	t.Run("fills no more than the heap holds before a collection", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		b := instr.NewBuilder()
-		loop, done := b.Label(), b.Label()
-		b.Bind(loop)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 500).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.DROP)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-		b.Br(loop)
-		b.Bind(done).Emit(instr.LOCAL_GET, 0)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithLocals(types.TypeI32()), program.WithTypes(types.NewArrayType(types.TypeAny())))
-
-		threadedProfiler := prof.New()
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithProfiler(threadedProfiler))
-		defer threaded.Close()
-		require.NoError(t, threaded.Run(context.Background()))
-		threaded.Flush()
-		want, _ := threadedProfiler.Metric("vm_gc_cycles_total")
-
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-		defer vm.Close()
-		warm(t, vm, profiler)
-		for range 4 {
-			require.NoError(t, vm.Run(context.Background()))
-			vm.Reset()
-		}
-
-		vm.Flush()
-		entered := nativeEntries(profiler)
-		before, _ := profiler.Metric("vm_gc_cycles_total")
-		const runs = 4
-		for range runs {
-			require.NoError(t, vm.Run(context.Background()))
-			vm.Reset()
-		}
-		vm.Flush()
-		after, _ := profiler.Metric("vm_gc_cycles_total")
-		require.Greater(t, nativeEntries(profiler), entered)
-		require.LessOrEqual(t, after-before, runs*want)
-	})
-
 	t.Run("builds one smallest batch past what the last entry used", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		// The loop allocates as many arrays as global 0 says.
@@ -15279,45 +15019,6 @@ func TestWithThreshold(t *testing.T) {
 		// An array is a slice and its interface value: two allocations for
 		// each one built and returned unused.
 		require.LessOrEqual(t, got, want+2*batch+8)
-	})
-
-	t.Run("fills a bin with as many arrays as the last entry used", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		prog := chains(128, 0, 1, 1)
-		limit := fits(t, prog)
-
-		// At the smallest heap threaded code runs prog in, a fill that builds
-		// more than the loop takes reaches the limit and collects once more than
-		// threaded code does; doubling from 16 overshoots, a fill of what the
-		// last entry used does not.
-		threadedProfiler := prof.New()
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithProfiler(threadedProfiler), interp.WithHeapLimit(limit))
-		defer threaded.Close()
-		require.NoError(t, threaded.Run(context.Background()))
-		threaded.Flush()
-		want, _ := threadedProfiler.Metric("vm_gc_cycles_total")
-
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler), interp.WithHeapLimit(limit))
-		defer vm.Close()
-		warm(t, vm, profiler)
-		for range 4 {
-			require.NoError(t, vm.Run(context.Background()))
-			vm.Reset()
-		}
-
-		vm.Flush()
-		entered := nativeEntries(profiler)
-		before, _ := profiler.Metric("vm_gc_cycles_total")
-		const runs = 4
-		for range runs {
-			require.NoError(t, vm.Run(context.Background()))
-			vm.Reset()
-		}
-		vm.Flush()
-		after, _ := profiler.Metric("vm_gc_cycles_total")
-		require.Greater(t, nativeEntries(profiler), entered)
-		require.Equal(t, runs*want, after-before)
 	})
 
 	t.Run("runs map operations natively for an i64 key beyond the inline range", func(t *testing.T) {
@@ -22875,17 +22576,22 @@ func parity(t *testing.T, prog *program.Program, vm *interp.Interpreter, profile
 
 // judged runs prog warm+8 times, compiling in the foreground, each run with
 // threaded's result.
-func judged(t *testing.T, prog *program.Program, threshold, warm int) record {
+func judged(t *testing.T, prog *program.Program, threshold, warm int, opts ...interp.Option) record {
 	t.Helper()
-	threaded := interp.MustNew(prog, interp.WithThreshold(-1))
+	collected := prof.New()
+	threaded := interp.MustNew(prog, append(slices.Clone(opts), interp.WithThreshold(-1), interp.WithProfiler(collected))...)
 	defer threaded.Close()
 	require.NoError(t, threaded.Run(context.Background()))
 	want, err := threaded.Pop()
 	require.NoError(t, err)
 	drain(threaded, prog)
 	refs := refsOf(threaded)
+	for range warm + 7 {
+		threaded.Reset()
+		require.NoError(t, threaded.Run(context.Background()))
+	}
 	profiler := prof.New()
-	vm := interp.MustNew(prog, interp.WithThreshold(threshold), interp.WithQueue(0), interp.WithProfiler(profiler))
+	vm := interp.MustNew(prog, append(slices.Clone(opts), interp.WithThreshold(threshold), interp.WithQueue(0), interp.WithProfiler(profiler))...)
 	t.Cleanup(func() { require.NoError(t, vm.Close()) })
 	run := func(runs int) {
 		for range runs {
@@ -22903,6 +22609,8 @@ func judged(t *testing.T, prog *program.Program, threshold, warm int) record {
 	was, entries := exitsOf(profiler), nativeEntries(profiler)
 	run(8)
 	now := exitsOf(profiler)
+	threaded.Flush()
+	require.Equal(t, cycles(collected), cycles(profiler), "collections")
 	for kind := range now {
 		now[kind] -= was[kind]
 	}
@@ -23264,4 +22972,112 @@ func resumer(t *testing.T) *program.Program {
 	require.NoError(t, err)
 	tag := &types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
 	return program.New(code, program.WithTypes(types.TypeI32()), program.WithTags(tag), program.WithConstants(f, gen))
+}
+
+func cycledLengths(t *testing.T) *program.Program {
+	t.Helper()
+	const n = 2000
+	array := types.NewArrayType(types.TypeAny())
+	b := instr.NewBuilder()
+	loop, done := b.Label(), b.Label()
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 5).Emit(instr.I32_REM_S).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD)
+	b.Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.DROP)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+	b.Br(loop)
+	b.Bind(done).Emit(instr.LOCAL_GET, 0)
+	code, err := b.Assemble()
+	require.NoError(t, err)
+	return program.New(code, program.WithLocals(types.TypeI32()), program.WithTypes(array))
+}
+func oneAllocationCalls(t *testing.T) *program.Program {
+	t.Helper()
+	record := node()
+	f := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
+		Append(instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0), instr.MustNew(instr.DROP), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN)).
+		MustBuild()
+	b := instr.NewBuilder()
+	loop, done := b.Label(), b.Label()
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 200).Emit(instr.I32_GE_S).BrIf(done)
+	// The module never compiles, not even at its loop header, so f is
+	// entered from threaded code, at depth 0, every call.
+	b.Append(refuse()...)
+	b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+	b.Br(loop)
+	b.Bind(done).Emit(instr.LOCAL_GET, 0)
+	code, err := b.Assemble()
+	require.NoError(t, err)
+	return program.New(code, program.WithLocals(types.TypeI32()), program.WithTypes(record), program.WithConstants(f))
+
+	// A heap this small collects whenever a batch outgrows it.
+}
+func allocatingBesideCalls(t *testing.T) *program.Program {
+	t.Helper()
+	record := node()
+	second := types.NewStructType(types.NewStructField(types.TypeI32()))
+	g := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
+	g.Append(refuse()...)
+	g.Append(instr.MustNew(instr.STRUCT_NEW_DEFAULT, 1), instr.MustNew(instr.DROP), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RETURN))
+
+	// Each pass keeps a node, counts to 64 so its work pays for the call,
+	// and calls g, which never compiles: native code reaches it through
+	// ExitCall while its tcache holds the nodes it built ahead.
+	b := instr.NewBuilder()
+	loop, done, count, counted := b.Label(), b.Label(), b.Label(), b.Label()
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2000).Emit(instr.I32_GE_S).BrIf(done)
+	b.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 2)
+	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.STRUCT_SET)
+	b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_SET, 1)
+	b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 3)
+	b.Bind(count).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 64).Emit(instr.I32_GE_S).BrIf(counted)
+	b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3).Br(count)
+	b.Bind(counted).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+	b.Bind(done).Emit(instr.LOCAL_GET, 0)
+	code, err := b.Assemble()
+	require.NoError(t, err)
+	return program.New(code, program.WithLocals(types.TypeI32(), record, record, types.TypeI32()),
+		program.WithTypes(record, second), program.WithConstants(g.MustBuild()))
+
+}
+func smallArrays(t *testing.T) *program.Program {
+	t.Helper()
+	b := instr.NewBuilder()
+	loop, done := b.Label(), b.Label()
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 500).Emit(instr.I32_GE_S).BrIf(done)
+	b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.DROP)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+	b.Br(loop)
+	b.Bind(done).Emit(instr.LOCAL_GET, 0)
+	code, err := b.Assemble()
+	require.NoError(t, err)
+	return program.New(code, program.WithLocals(types.TypeI32()), program.WithTypes(types.NewArrayType(types.TypeAny())))
+}
+func linked(*testing.T) *program.Program { return links(2000, -1, false) }
+
+func linkedSpare(*testing.T) *program.Program { return links(2000, -1, true) }
+
+func chained(*testing.T) *program.Program { return chains(2000, 0, 1, 1) }
+
+func relengthed(*testing.T) *program.Program { return chains(2000, 1000, 1, 3) }
+
+func shortChain(*testing.T) *program.Program { return chains(128, 0, 1, 1) }
+
+// smallHeap, tinyHeap and tightest are heaps that collect as soon as a batch
+// outgrows them.
+func smallHeap(*testing.T, *program.Program) []interp.Option {
+	return []interp.Option{interp.WithHeap(64)}
+}
+
+func tinyHeap(*testing.T, *program.Program) []interp.Option {
+	return []interp.Option{interp.WithHeap(8)}
+}
+
+func tightest(t *testing.T, prog *program.Program) []interp.Option {
+	return []interp.Option{interp.WithHeapLimit(fits(t, prog))}
 }
