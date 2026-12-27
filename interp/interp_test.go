@@ -4209,7 +4209,7 @@ var runTests = slices.Concat([]runTest{
 		values:  []types.Value{types.I64(1 << 50), types.I64(5)},
 		exits:   []string{"bridge", "call"},
 	},
-}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), machineRows(), hostReadRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
+}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), machineRows(), hostReadRows(), restoredRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
 
@@ -8444,6 +8444,81 @@ func hostReadRows() []runTest {
 	})
 	code := []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}
 	return []runTest{{name: "a host function reads its caller's locals as they stand", program: program.New(code, program.WithConstants(read, f)), values: []types.Value{types.I32(hot * (hot - 1) / 2)}, exits: []string{"call"}}}
+}
+
+// restoredRows call f, which saves x, spins in native code, overwrites x, leaves
+// native code to write it, restores x from the saved value, and traps on the
+// last call, so the frame materialized there must carry the restored x.
+func restoredRows() []runTest {
+	noop := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) { return 0, nil, nil })
+	body := func(typ types.Type, five instr.Instruction, leave instr.Instruction) *types.Function {
+		b := instr.NewBuilder()
+		loop, done, from, to, catch := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_SET, 2)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3).Br(loop)
+		b.Bind(done).Emit(five.Opcode(), five.Operands()...).Emit(instr.LOCAL_SET, 0)
+		if leave.Opcode() == instr.SUSPEND {
+			b.Emit(instr.I32_CONST, 1).Emit(instr.SUSPEND, 0)
+		} else {
+			b.Emit(leave.Opcode(), leave.Operands()...).Emit(instr.CALL)
+		}
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_SET, 0)
+		b.Bind(from).Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_DIV_S).Emit(instr.DROP).Bind(to)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		b.Bind(catch).Emit(instr.DROP).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		b.Try(from, to, catch, 4)
+		code := assembled(b)
+		return &types.Function{Typ: &types.FunctionType{Params: []types.Type{typ, types.TypeI32()}, Returns: []types.Type{typ}}, Locals: []types.Type{typ, types.TypeI32()}, Code: instr.Marshal(code), Handlers: b.Handlers()}
+	}
+	// called calls f hot times with a divisor of one, then once with zero.
+	called := func(arg instr.Instruction) []instr.Instruction {
+		return assembledBy(func(b *instr.Builder) {
+			loop, done := b.Label(), b.Label()
+			b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, hot).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(arg.Opcode(), arg.Operands()...).Emit(instr.I32_CONST, 1).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+			b.Bind(done).Emit(arg.Opcode(), arg.Operands()...).Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+		})
+	}
+	row := func(name string, typ types.Type, five, arg instr.Instruction, want types.Value, exits ...string) runTest {
+		return runTest{
+			name:    name,
+			program: program.New(called(arg), program.WithLocals(types.TypeI32()), program.WithConstants(noop, body(typ, five, instr.MustNew(instr.CONST_GET, 0)))),
+			values:  []types.Value{want},
+			exits:   append([]string{"deopt", "call"}, exits...),
+		}
+	}
+	rows := []runTest{
+		row("a local restored after a host call reaches the frame a trap materializes", types.TypeI32(), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_CONST, 77), types.I32(77)),
+		row("a wide local restored after a host call reaches the frame a trap materializes", types.TypeI64(), instr.MustNew(instr.I64_CONST, 5), instr.MustNew(instr.I64_CONST, 1<<60), types.I64(1<<60), "box"),
+	}
+
+	// The driver resumes the body until it returns, hot times over, the last
+	// with a divisor of zero.
+	f := body(types.TypeI32(), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.SUSPEND, 0))
+	wrap := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+		b.Emit(instr.I32_CONST, 77).Emit(instr.GLOBAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.RETURN)
+	})
+	driver := assembledBy(func(b *instr.Builder) {
+		loop, done, step, next, end := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, hot).Emit(instr.I32_GT_S).BrIf(done)
+		b.Emit(instr.I32_CONST, hot).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_NE).Emit(instr.GLOBAL_SET, 0)
+		b.Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 1)
+		b.Bind(step).Emit(instr.LOCAL_GET, 1).Resume([]uint64{0}, next).Br(end)
+		b.Bind(next).Emit(instr.LOCAL_SET, 1).Emit(instr.DROP).Br(step)
+		b.Bind(end).Emit(instr.LOCAL_SET, 2)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 2)
+	})
+	ct := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
+	yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+	return append(rows, runTest{
+		name:    "a local restored after a suspension reaches the frame a trap materializes",
+		program: program.New(driver, program.WithLocals(types.TypeI32(), ct, types.TypeI32()), program.WithGlobals(types.TypeI32()), program.WithTags(yield), program.WithConstants(f, wrap)),
+		values:  []types.Value{types.I32(77)},
+		exits:   []string{"deopt", "suspend"},
+	})
 }
 
 // switchedRows are a driver that resumes a continuation whose body suspends

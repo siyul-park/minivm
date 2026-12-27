@@ -390,8 +390,10 @@ func promote(m *pass.Manager, function *ssa.Function, chain *chains, slots map[i
 
 // build rewrites function with slots as SSA values, loading and guarding the
 // entry word of each live slot at block 0. It returns the slots whose entry
-// value a load or a join param read: a state that still holds the entry value
-// omits the local, since its slot keeps the word. The entry word of an any
+// value a load or a join param read: a state omits a local no store has reached,
+// since its slot keeps the entry word. A stored local is named even when it holds
+// the entry value again, since an exit may have written the slot since. The entry
+// word of an any
 // slot stays in memory, so the exit that writes a local back, and the return
 // that releases the slot, account for it.
 func build(m *pass.Manager, function *ssa.Function, chain *chains, slots map[int]slot, indexes []int, live map[int]bool, edit *edits) (*ssa.Function, map[int]bool) {
@@ -413,14 +415,14 @@ func build(m *pass.Manager, function *ssa.Function, chain *chains, slots map[int
 		}
 	}
 	// settle states state with the values the promoted slots hold in reaching.
-	settle := func(state ssa.Operation, reaching map[int]ssa.Value) ssa.Operation {
+	settle := func(state ssa.Operation, reaching map[int]ssa.Value, stored map[int]bool) ssa.Operation {
 		at := entry(state)
 		stack := state.Frames[at].Stack
 		for i, o := range stack {
 			stack[i].Owned = o.Owned && r.builder.Type(o.Value) == ssa.TypeRef
 		}
 		for _, index := range indexes {
-			if v := reaching[index]; v != entered[index] {
+			if v := reaching[index]; stored[index] || v != entered[index] {
 				state.Frames[at].Locals = append(state.Frames[at].Locals, ssa.Local{Index: index, Value: v})
 			}
 		}
@@ -433,8 +435,8 @@ func build(m *pass.Manager, function *ssa.Function, chain *chains, slots map[int
 		r.builder.Add(id, ssa.Operation{Op: ssa.OpRefRelease, Args: []ssa.Value{held}, State: state})
 		return guarded
 	}
-	var walk func(block int, reaching map[int]ssa.Value)
-	walk = func(block int, reaching map[int]ssa.Value) {
+	var walk func(block int, reaching map[int]ssa.Value, stored map[int]bool)
+	walk = func(block int, reaching map[int]ssa.Value, stored map[int]bool) {
 		id := r.block(block)
 		b := function.Block(block)
 		for _, param := range b.Params {
@@ -509,7 +511,7 @@ func build(m *pass.Manager, function *ssa.Function, chain *chains, slots map[int
 				if _, ok := retyped[original.Args[0]]; !ok && function.Type(original.Args[0]) == ssa.TypeRef {
 					held = unbox(id, held, operation.State, slots[index].kind)
 				}
-				reaching[index] = held
+				reaching[index], stored[index] = held, true
 				if slots[index].kind == ssa.TypeI64 {
 					raw[held] = true
 				}
@@ -522,7 +524,7 @@ func build(m *pass.Manager, function *ssa.Function, chain *chains, slots map[int
 			case (operation.Op == ssa.OpRefRetain || operation.Op == ssa.OpRefRelease) && loaded[original.Args[0]]:
 				continue
 			case operation.Op == ssa.OpState:
-				operation = settle(operation, reaching)
+				operation = settle(operation, reaching, stored)
 				call, ok := chain.calls[original.Results[0]]
 				if !ok {
 					break
@@ -597,7 +599,7 @@ func build(m *pass.Manager, function *ssa.Function, chain *chains, slots map[int
 				state := r.operation(chain.states[store.State])
 				stack := state.Frames[entry(state)].Stack
 				stack[len(stack)-1] = ssa.Operand{Value: r.values[arg], Owned: true}
-				state = settle(state, reaching)
+				state = settle(state, reaching, stored)
 				state.Results = []ssa.Value{r.builder.Value(ssa.TypeState)}
 				r.builder.Add(id, state)
 				term.Edges[i].Args[j] = unbox(id, r.values[arg], state.Results[0], slots[store.Slot.Index].kind)
@@ -610,10 +612,10 @@ func build(m *pass.Manager, function *ssa.Function, chain *chains, slots map[int
 		r.builder.Term(id, term)
 
 		for _, child := range children[block] {
-			walk(child, maps.Clone(reaching))
+			walk(child, maps.Clone(reaching), maps.Clone(stored))
 		}
 	}
-	walk(0, map[int]ssa.Value{})
+	walk(0, map[int]ssa.Value{}, map[int]bool{})
 
 	return r.builder.Build(), read
 }
