@@ -10359,6 +10359,45 @@ func TestWithHeap(t *testing.T) {
 }
 
 func TestWithHeapLimit(t *testing.T) {
+	t.Run("writes a caller's wide local back for a host call past the limit", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		step := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+			return 0, nil, nil
+		})
+		f := function(&types.FunctionType{Returns: []types.Type{types.TypeI64()}}, []types.Type{types.TypeI32(), types.TypeI64(), types.TypeI64()}, func(b *instr.Builder) {
+			loop, done := b.Label(), b.Label()
+			b.Emit(instr.I64_CONST, 1<<50).Emit(instr.LOCAL_SET, 1).Emit(instr.I64_CONST, 1<<51).Emit(instr.LOCAL_SET, 2)
+			b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, hot).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_SET, 1).Emit(instr.LOCAL_SET, 2)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+			b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+		})
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}, program.WithConstants(step, f))
+		// limit is the smallest heap fused code runs prog within. It only swaps
+		// the two cells, so a box for either local is one too many.
+		limit := 1
+		for ; ; limit++ {
+			vm, err := interp.New(prog, interp.WithThreshold(-1), interp.WithHeapLimit(limit))
+			if err == nil {
+				err = vm.Run(context.Background())
+				require.NoError(t, vm.Close())
+			}
+			if err == nil {
+				break
+			}
+		}
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithHeapLimit(limit))
+		defer vm.Close()
+
+		for range settledRuns {
+			require.NoError(t, vm.Run(context.Background()))
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			require.Equal(t, types.I64(1<<50), got, "an even number of swaps")
+			vm.Reset()
+		}
+	})
 	t.Run("releases the handle of a native body whose boxed return finds the heap full once", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		i64 := types.TypeI64()
