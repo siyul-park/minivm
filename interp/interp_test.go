@@ -18568,7 +18568,7 @@ func TestInterpreter_Run(t *testing.T) {
 		}{
 			{name: "at a hook's safepoint", program: calling(1), opts: []interp.Option{interp.WithHook(func(*interp.Interpreter) error { return nil })}},
 			{name: "on spent fuel", program: calling(1), opts: []interp.Option{interp.WithFuel(257)}},
-			{name: "on a cancelled context", program: calling(2)},
+			{name: "on a cancelled context at the second box", program: calling(2)},
 			// The heap has room for the first box only, at one limit or another.
 			{name: "on a refused second box, limit 4", program: calling(2), opts: []interp.Option{interp.WithHeapLimit(4)}},
 			{name: "on a refused second box, limit 6", program: calling(2), opts: []interp.Option{interp.WithHeapLimit(6)}},
@@ -18583,7 +18583,7 @@ func TestInterpreter_Run(t *testing.T) {
 					ctx, cancel := context.WithCancel(context.Background())
 					defer cancel()
 					stop := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
-						if tt.name == "on a cancelled context" {
+						if tt.name == "on a cancelled context at the second box" {
 							cancel()
 						}
 						return 0, nil, nil
@@ -21612,7 +21612,7 @@ func TestInterpreter_Pool(t *testing.T) {
 
 		run(first, 400, 1000, 1)
 
-		require.Greater(t, compiled(), before)
+		require.Equal(t, before+1, compiled())
 	})
 
 	t.Run("recompiles a module loop another member dropped and left alone", func(t *testing.T) {
