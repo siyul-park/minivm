@@ -2,7 +2,6 @@ package jit_test
 
 import (
 	"slices"
-	"strconv"
 	"sync"
 	"testing"
 	"unsafe"
@@ -13,10 +12,17 @@ import (
 	"github.com/siyul-park/minivm/internal/jit"
 )
 
-// resumes is a copy of the resume table of s, a cache of size addresses,
-// read where native code reads it (Cache.Resumes).
-func resumes(s *jit.Cache, size int) []uintptr {
-	return slices.Clone(unsafe.Slice((*uintptr)(s.Resumes()), 2*jit.Rewinds*size))
+// resumes is the entry native code reads for each mark of marks in the resume
+// table of s (Cache.Resumes): the address it branches to, 0 for none.
+func resumes(s *jit.Cache, marks ...uint32) []uintptr {
+	table := unsafe.Slice((*unsafe.Pointer)(s.Resumes()), jit.Rewinds)
+	entries := make([]uintptr, len(marks))
+	for i, mark := range marks {
+		if e := table[mark%jit.Rewinds]; e != nil && *(*uint32)(unsafe.Add(e, jit.OffsetEntryMark)) == mark {
+			entries[i] = *(*uintptr)(unsafe.Add(e, jit.OffsetEntryNative))
+		}
+	}
+	return entries
 }
 
 func TestNewCache(t *testing.T) {
@@ -37,7 +43,7 @@ func TestCache_Resumes(t *testing.T) {
 
 	first := s.Resumes()
 	require.Equal(t, first, s.Resumes())
-	require.Equal(t, make([]uintptr, 2*2*jit.Rewinds), resumes(s, 2))
+	require.Equal(t, make([]uintptr, jit.Rewinds), unsafe.Slice((*uintptr)(s.Resumes()), jit.Rewinds))
 }
 
 func TestCache_Natives(t *testing.T) {
@@ -114,49 +120,39 @@ func TestCache_Publish(t *testing.T) {
 		require.NoError(t, stale.Free())
 	})
 
-	t.Run("enters a code's rewind entries as its address's resume pairs, while a pair is free or of the same ip", func(t *testing.T) {
+	t.Run("enters each rewind entry of a code in its mark's slot, a later one taking a shared slot", func(t *testing.T) {
 		s := jit.NewCache(2)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		var entries []jit.Entry
-		for j := range jit.Rewinds + 1 {
-			entries = append(entries, jit.Entry{IP: 12 + j, Offset: 4 * j})
-		}
-		low := code(t, 1, entries[:2]...)
-		require.True(t, s.Publish(low))
-		require.Equal(t, slices.Concat(make([]uintptr, 2*jit.Rewinds), []uintptr{12, low.Native(), 13, low.Native() + 4}, make([]uintptr, 2*jit.Rewinds-4)), resumes(s, 2))
-
-		s.Invalidate(1)
-		high := code(t, 1, entries[1:]...)
-		require.True(t, s.Publish(high))
-		want := []uintptr{12, 0}
-		for j := 1; j < jit.Rewinds; j++ {
-			want = append(want, uintptr(12+j), high.Native()+uintptr(4*j))
-		}
-		require.Equal(t, slices.Concat(make([]uintptr, 2*jit.Rewinds), want), resumes(s, 2))
-	})
-
-	t.Run("keys a RESUME's rewind entry by its ip and its body's callee", func(t *testing.T) {
-		s := jit.NewCache(1)
-		t.Cleanup(func() { require.NoError(t, s.Close()) })
-
-		if strconv.IntSize < 64 {
-			t.Skip("a rewind key packs the callee into the high half of a 64-bit word")
-		}
-		callee := uint64(3)
-		c := code(t, 0, jit.Entry{IP: 12, Offset: 4, Callee: int(callee)}, jit.Entry{IP: 12, Offset: 8})
+		c := code(t, 0, jit.Entry{Mark: 1, Offset: 4}, jit.Entry{Mark: 2, Offset: 8})
 		require.True(t, s.Publish(c))
-		require.Equal(t, []uintptr{uintptr(12 | callee<<32), c.Native() + 4, 12, c.Native() + 8}, resumes(s, 1)[:4])
+		require.Equal(t, []uintptr{c.Native() + 4, c.Native() + 8}, resumes(s, 1, 2))
+		require.Same(t, c, s.Writer(2))
+		require.Nil(t, s.Writer(3))
+
+		later := code(t, 1, jit.Entry{Mark: 1 + jit.Rewinds, Offset: 4})
+		require.True(t, s.Publish(later))
+		require.Equal(t, []uintptr{0, later.Native() + 4}, resumes(s, 1, 1+jit.Rewinds))
+		require.Nil(t, s.Writer(1))
+
+		// The withdrawn code keeps the slot another code took.
+		s.Invalidate(0)
+		require.Equal(t, []uintptr{later.Native() + 4, 0}, resumes(s, 1+jit.Rewinds, 2))
+		require.Nil(t, s.Writer(2))
 	})
 
-	t.Run("enters no rewind entry of an OSR code", func(t *testing.T) {
+	t.Run("enters the rewind entries of an OSR code until it is invalidated", func(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		c, err := jit.NewCode(arm64.New(), 0, 12, true, jit.Assembly{Bytes: ret(), Entries: []jit.Entry{{IP: 12}}})
+		c, err := jit.NewCode(arm64.New(), 0, 12, true, jit.Assembly{Bytes: ret(), Entries: []jit.Entry{{Mark: 1}}})
 		require.NoError(t, err)
 		require.True(t, s.Publish(c))
-		require.Equal(t, make([]uintptr, 2*jit.Rewinds), resumes(s, 1))
+		require.Equal(t, []uintptr{c.Native()}, resumes(s, 1))
+
+		s.InvalidateAt(0, 12)
+		require.Equal(t, []uintptr{0}, resumes(s, 1))
+		require.Nil(t, s.Writer(1))
 	})
 
 	t.Run("refuses an out-of-range address", func(t *testing.T) {
@@ -267,17 +263,13 @@ func TestCache_Invalidate(t *testing.T) {
 		require.True(t, s.Publish(code(t, 0)))
 	})
 
-	t.Run("clears its rewind entries and keeps their pairs' ips for its next code", func(t *testing.T) {
+	t.Run("withdraws its rewind entries", func(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		require.True(t, s.Publish(code(t, 0, jit.Entry{IP: 12, Offset: 4})))
+		require.True(t, s.Publish(code(t, 0, jit.Entry{Mark: 1, Offset: 4})))
 		s.Invalidate(0)
-		require.Equal(t, []uintptr{12, 0}, resumes(s, 1)[:2])
-
-		c := code(t, 0, jit.Entry{IP: 12, Offset: 8})
-		require.True(t, s.Publish(c))
-		require.Equal(t, []uintptr{12, c.Native() + 8}, resumes(s, 1)[:2])
+		require.Equal(t, []uintptr{0}, resumes(s, 1))
 	})
 
 	t.Run("is a no-op when nothing is published", func(t *testing.T) {

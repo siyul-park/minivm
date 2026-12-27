@@ -2,8 +2,10 @@ package compile_test
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unsafe"
 
@@ -1077,7 +1079,7 @@ func TestLower(t *testing.T) {
 		require.Equal(t, []ssa.Value{resumed}, got.Point.Results)
 		require.Empty(t, m.pads, "a SUSPEND has no unwind pad")
 		require.Len(t, m.rewinds, 1)
-		require.Equal(t, []jit.Entry{{IP: suspend.Width(), Offset: assembly.Entries[0].Offset}}, assembly.Entries)
+		require.Equal(t, []jit.Entry{{Mark: got.Point.Mark, IP: suspend.Width(), Offset: assembly.Entries[0].Offset}}, assembly.Entries)
 		enter := slices.Index(m.calls, "enter")
 		require.Equal(t, []string{"enter", "restore"}, m.calls[enter:enter+2], "a function with a rewind entry gets a restore stub")
 		require.NotZero(t, assembly.Restore)
@@ -1112,7 +1114,7 @@ func TestLower(t *testing.T) {
 		}{
 			{name: "a callee that may suspend", suspends: 1, pads: true},
 			{name: "a callee that never suspends", suspends: 0},
-			{name: "an OSR unit", suspends: 1, osr: true},
+			{name: "an OSR unit", suspends: 1, osr: true, pads: true},
 			{name: "a borrowed reference below the call", suspends: 1, borrowed: true},
 			{name: "an i64 param read past the call", suspends: 1, wide: true, pads: true},
 		}
@@ -1159,11 +1161,11 @@ func TestLower(t *testing.T) {
 				require.Empty(t, assembly.Entries, tt.name)
 				continue
 			}
-			require.Equal(t, []jit.Entry{{IP: call.Width(), Offset: assembly.Entries[0].Offset}}, assembly.Entries, tt.name)
+			require.Equal(t, []jit.Entry{{Mark: point.Mark, IP: call.Width(), Offset: assembly.Entries[0].Offset}}, assembly.Entries, tt.name)
 		}
 	})
 
-	t.Run("pads a RESUME whose body may suspend and enters it past the RESUME under its body's callee", func(t *testing.T) {
+	t.Run("pads a RESUME whose body may suspend and enters it past the RESUME", func(t *testing.T) {
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
 		other := &types.Tag{Name: "other", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
 		tests := []struct {
@@ -1214,53 +1216,37 @@ func TestLower(t *testing.T) {
 			require.Equal(t, 2, site.Point.Start.Callee, tt.name)
 			require.Equal(t, handle, site.Point.Start.Target, tt.name)
 			require.True(t, site.Point.Owned, "%s: the body root frame owns its function's reference", tt.name)
-			require.Equal(t, []jit.Entry{{IP: resume.Width(), Offset: assembly.Entries[0].Offset, Callee: 2}}, assembly.Entries, tt.name)
+			require.Equal(t, []jit.Entry{{Mark: site.Point.Mark, IP: resume.Width(), Offset: assembly.Entries[0].Offset}}, assembly.Entries, tt.name)
 		}
 	})
 
-	t.Run("enters no rewind entry where a path may have passed a kind guard on a ref", func(t *testing.T) {
-		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
+	t.Run("marks each point once across units that share a counter, and none past the last", func(t *testing.T) {
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
 		suspend := instr.MustNew(instr.SUSPEND, 0)
-		tests := []struct {
-			name    string
-			guard   string
-			entries int
-		}{
-			{name: "no guard", entries: 1},
-			{name: "a guard ahead in the block", guard: "block"},
-			{name: "a guard two blocks back", guard: "predecessor"},
-			{name: "a guard on another path", guard: "sibling", entries: 1},
-		}
-		for _, tt := range tests {
+		lower := func(marks *atomic.Uint64) (uint32, []jit.Entry) {
 			b := ssa.New("f")
-			entry, mid, other, next := b.Block(), b.Block(), b.Block(), b.Block()
+			entry := b.Block()
 			param := constant(b, entry, types.BoxI32(2))
-			held := constant(b, entry, types.BoxRef(2))
 			at := state(b, entry, 0, ssa.Operand{Value: param})
-			guard := func(block int) {
-				b.Add(block, ssa.Operation{Op: ssa.OpGuardKind, Args: []ssa.Value{held}, State: at, Results: []ssa.Value{b.Value(ssa.TypeI32)}})
-			}
-			if tt.guard == "predecessor" {
-				guard(entry)
-			}
-			if tt.guard == "sibling" {
-				guard(other)
-			}
-			b.Term(entry, ssa.Terminator{Term: ssa.TermBrIf, Args: []ssa.Value{param}, Edges: []ssa.Edge{{Block: mid}, {Block: other}}})
-			b.Term(mid, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: next}}})
-			b.Term(other, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{param}})
-			if tt.guard == "block" {
-				guard(next)
-			}
-			resumed := b.Value(ssa.TypeI32)
-			b.Add(next, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormSuspend}, Args: []ssa.Value{param}, State: at, Results: []ssa.Value{resumed}})
-			b.Term(next, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{resumed}})
-
-			assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1, suspend), Module: transform.Module{Tags: []*types.Tag{yield}}, Address: 1}, new(machine))
-
-			require.NoError(t, err, tt.name)
-			require.Len(t, assembly.Entries, tt.entries, tt.name)
+			b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormSuspend}, Args: []ssa.Value{param}, State: at})
+			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
+			m := new(machine)
+			assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, suspend), Module: transform.Module{Tags: []*types.Tag{yield}}, Address: 1, Marks: marks}, m)
+			require.NoError(t, err)
+			return m.suspends[0].Point.Mark, assembly.Entries
 		}
+
+		marks := &atomic.Uint64{}
+		first, _ := lower(marks)
+		second, entries := lower(marks)
+		require.NotZero(t, first)
+		require.NotEqual(t, first, second)
+		require.Equal(t, []jit.Entry{{Mark: second, IP: suspend.Width(), Offset: entries[0].Offset}}, entries)
+
+		marks.Store(math.MaxUint32)
+		mark, entries := lower(marks)
+		require.Zero(t, mark)
+		require.Empty(t, entries)
 	})
 
 	t.Run("enters no rewind entry past a point whose code reads a value the entry cannot reload", func(t *testing.T) {

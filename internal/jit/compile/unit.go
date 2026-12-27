@@ -3,6 +3,7 @@ package compile
 import (
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/siyul-park/minivm/internal/jit"
 	"github.com/siyul-park/minivm/internal/ssa"
@@ -28,6 +29,9 @@ type Unit struct {
 	// entry: IP alone cannot say this, since a header can sit at offset
 	// 0 too.
 	OSR bool
+	// Marks numbers the points lowering records, so no two points compiled
+	// for one Cache (jit.Cache.Marks) share a mark; nil numbers them from one.
+	Marks *atomic.Uint64
 }
 
 // Compile translates u at its IP, optimizes it, and lowers it with m. A

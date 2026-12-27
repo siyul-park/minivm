@@ -4,7 +4,9 @@ package compile
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/siyul-park/minivm/instr"
@@ -46,9 +48,9 @@ type lowering struct {
 	states       map[ssa.Value]ssa.Operation
 	consts       map[ssa.Value]uint64
 	raw          map[ssa.Value]bool
-	// guarded are the blocks a path from a guard.kind of a reference enters.
-	guarded map[int]bool
-	homes   map[int]int
+	homes        map[int]int
+	// marks numbers the points this lowering records (Unit.Marks).
+	marks *atomic.Uint64
 	// outlets hold one build state per exit, in exit id order; exit ids
 	// index it instead of parallel slices.
 	outlets []outlet
@@ -373,8 +375,12 @@ func newLowering(manager *pass.Manager, f *ssa.Function, u Unit, m Machine) (*lo
 			}
 		}
 	}
+	marks := u.Marks
+	if marks == nil {
+		marks = &atomic.Uint64{}
+	}
 	l := &lowering{
-		manager: manager, f: f, m: m, a: asm.New(m.Arch()), fn: u.Function, address: u.Address, osr: osr,
+		manager: manager, f: f, m: m, a: asm.New(m.Arch()), fn: u.Function, address: u.Address, osr: osr, marks: marks,
 		objects: u.Module.Objects, tags: u.Module.Tags, continuation: u.Continuation,
 		states: map[ssa.Value]ssa.Operation{}, consts: map[ssa.Value]uint64{}, raw: map[ssa.Value]bool{},
 		homes: homes, tmp: int32(f.Values()) + 4,
@@ -1083,7 +1089,7 @@ func (l *lowering) fallback() asm.Label {
 // entry while an i64 parameter is still current in its register, since the
 // parameter's slot may hold a heap cell its raw reload would misread.
 func (l *lowering) point(op ssa.Operation, frame ssa.Frame, args int) *point {
-	if l.osr || l.upvals || frame.Address != l.address || len(frame.Stack) < args {
+	if l.upvals || frame.Address != l.address || len(frame.Stack) < args {
 		return nil
 	}
 	below := frame.Stack[:len(frame.Stack)-args]
@@ -1128,43 +1134,13 @@ func (l *lowering) point(op ssa.Operation, frame ssa.Frame, args int) *point {
 		}
 	}
 	slices.Sort(p.Consts)
-	// An image this unit did not write may hold a value of another kind than a guard
-	// this unit passed assumed, which decides more than the values it yields:
-	// folded tests of it, and the constants chosen by them.
-	p.rewinds = p.rewinds && !l.speculated()
+	// A mark is never reused: past the last one, a point has none.
+	if n := l.marks.Add(1); n <= math.MaxUint32 {
+		p.Mark = uint32(n)
+	}
+	p.rewinds = p.rewinds && p.Mark != 0
 	l.points = append(l.points, p)
 	return p
-}
-
-// speculated reports whether a path to the operation being lowered may pass
-// a guard.kind of a reference.
-func (l *lowering) speculated() bool {
-	guards := func(ops []ssa.Operation) bool {
-		return slices.ContainsFunc(ops, func(op ssa.Operation) bool {
-			return op.Op == ssa.OpGuardKind && l.f.Type(op.Args[0]) == ssa.TypeRef
-		})
-	}
-	if guards(l.f.Block(l.block).Operations[:l.at]) {
-		return true
-	}
-	if l.guarded == nil {
-		l.guarded = map[int]bool{}
-		var work []int
-		for id := range l.f.Len() {
-			if guards(l.f.Block(id).Operations) {
-				work = append(work, l.f.Succ(id)...)
-			}
-		}
-		for len(work) > 0 {
-			id := work[len(work)-1]
-			work = work[:len(work)-1]
-			if !l.guarded[id] {
-				l.guarded[id] = true
-				work = append(work, l.f.Succ(id)...)
-			}
-		}
-	}
-	return l.guarded[l.block]
 }
 
 // after returns the values live past the operation being lowered.
@@ -1246,7 +1222,7 @@ func (l *lowering) kill(live map[ssa.Value]bool, results, uses []ssa.Value) {
 // entries resolves the rewind entries of points a resumption can enter: one
 // whose return reads only values its entry reloads, by the rows' own
 // liveness, which also sees the registers the machine holds outside SSA. A
-// Start call's entry also reloads the call's Target and names its Callee.
+// Start call's entry also reloads the call's Target.
 func (l *lowering) entries() ([]jit.Entry, error) {
 	var points []*point
 	var labels []asm.Label
@@ -1271,9 +1247,8 @@ func (l *lowering) entries() ([]jit.Entry, error) {
 		for _, r := range p.Params {
 			reloads[r] = true
 		}
-		var callee int
 		if p.Start != nil {
-			reloads[l.Reg(p.Start.Target)], callee = true, p.Start.Callee
+			reloads[l.Reg(p.Start.Target)] = true
 		}
 		if slices.ContainsFunc(live, func(r asm.VReg) bool { return !reloads[r] }) {
 			continue
@@ -1282,7 +1257,7 @@ func (l *lowering) entries() ([]jit.Entry, error) {
 		if !ok {
 			return nil, fmt.Errorf("%w: unresolved rewind entry at ip %d", ErrUnsupported, p.IP)
 		}
-		entries = append(entries, jit.Entry{IP: p.IP, Offset: offset, Callee: callee})
+		entries = append(entries, jit.Entry{Mark: p.Mark, IP: p.IP, Offset: offset})
 	}
 	return entries, nil
 }

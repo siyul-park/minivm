@@ -286,6 +286,11 @@ type Suspend struct {
 // callee's reference is generic, and has no point. A rewind therefore resumes
 // no plain call past one that releases its callee.
 type Point struct {
+	// Mark names the point among all points compiled for a Cache
+	// (Unit.Marks): the frame of an image written at it bears Mark, and only
+	// this point's rewind entry resumes it. Zero, past the last mark, has no
+	// rewind entry.
+	Mark      uint32
 	Function  int
 	IP        int
 	Slots     int

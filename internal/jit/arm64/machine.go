@@ -699,6 +699,7 @@ func (m *Machine) Suspend(a *asm.Assembler, c compile.Suspend, s compile.Site) {
 		a.Emit(target.LDI(target.X16, field.word)...)
 		a.Emit(target.STR(target.X16, field.base, int16(field.offset)))
 	}
+	m.mark(a, frames, p.Mark)
 	a.Emit(target.MOVZ(target.X16, 1, 0), target.STRB(target.X16, frames, int16(layout.Frame.Release)))
 	a.Emit(target.LDI(target.X16, uint64(layout.Suspended))...)
 	a.Emit(target.STRB(target.X16, cont, int16(layout.State)))
@@ -783,7 +784,7 @@ func (m *Machine) Suspend(a *asm.Assembler, c compile.Suspend, s compile.Site) {
 			a.Emit(target.STR(box(a, s, v), target.X25, int16(8*(size+j))))
 		}
 	}
-	m.place(a, frame, root, p.IP)
+	m.place(a, frame, root, p)
 	if !m.unwinds {
 		m.unwind, m.unwinds = a.Label(), true
 	}
@@ -840,7 +841,7 @@ func (m *Machine) Pad(a *asm.Assembler, p compile.Point, s compile.Site) {
 		inner, slot = m.inner(a, cont, prepare, p)
 	}
 	root := m.root(a, next)
-	m.place(a, frame, root, p.IP)
+	m.place(a, frame, root, p)
 	if p.Start != nil {
 		pl := m.layout.Prompt
 		a.Emit(target.ADDI(target.X16, j, 1), target.STR(target.X16, slot, int16(pl.FP)))
@@ -1118,16 +1119,23 @@ func (m *Machine) complete(a *asm.Assembler) {
 	a.Emit(target.SUBI(target.X24, target.X24, 1), target.BLabel(m.end))
 }
 
-// place writes frame's resume ip and its base relative to root, the body
-// root's frame base.
-func (m *Machine) place(a *asm.Assembler, frame, root asm.VReg, ip int) {
-	a.Emit(target.LDI(target.X16, uint64(ip))...)
+// place writes frame's resume ip, its base relative to root, the body root's
+// frame base, and p's mark.
+func (m *Machine) place(a *asm.Assembler, frame, root asm.VReg, p compile.Point) {
+	m.mark(a, frame, p.Mark)
+	a.Emit(target.LDI(target.X16, uint64(p.IP))...)
 	a.Emit(
 		target.STR(target.X16, frame, int16(m.layout.Frame.IP)),
 		target.SUB(target.X16, target.X25, root),
 		target.LSRI(target.X16, target.X16, 3),
 		target.STR(target.X16, frame, int16(m.layout.Frame.BP)),
 	)
+}
+
+// mark writes frame's mark.
+func (m *Machine) mark(a *asm.Assembler, frame asm.VReg, mark uint32) {
+	a.Emit(target.LDI(target.X16, uint64(mark))...)
+	a.Emit(target.STRW(target.W16, frame, int16(m.layout.Frame.Mark)))
 }
 
 // start deopts unless the handle c.Target holds is a guest continuation over
@@ -1213,7 +1221,7 @@ func (m *Machine) tags(a *asm.Assembler, prompt asm.Reg, c *compile.Call) {
 func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont, count asm.VReg) asm.VReg {
 	m.layout = s.Continuation()
 	layout := m.layout
-	frames, depth, record, table, code, size := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
+	frames, depth, record, table, entry, code, size := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
 	// The call checked room for one record already.
 	roomy, nested, checked := a.Label(), a.Label(), a.Label()
 	a.Emit(
@@ -1232,17 +1240,19 @@ func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont,
 		target.LDR(target.X16, frames, int16(layout.Frame.Ref)),
 	)
 	expect(a, uint64(c.Callee), c.Stub)
-	a.Emit(target.MOV(record, target.X27))
+	a.Emit(target.MOV(record, target.X27), target.LDR(table, Ctx, int16(jit.OffsetResumes)))
 	frame := a.Label()
 	a.Bind(frame)
 	a.Emit(
-		target.LDR(table, frames, int16(layout.Frame.Addr)),
-		target.LDR(target.X17, frames, int16(layout.Frame.IP)),
-	)
-	m.seek(a, table, c.Stub)
-	a.Emit(
-		target.LDR(code, table, 8),
-		target.CBZLabel(code, c.Stub),
+		target.LDR(target.W17, frames, int16(layout.Frame.Mark)),
+		target.ANDI(target.X16, target.X17, jit.Rewinds-1),
+		target.LSLI(target.X16, target.X16, 3),
+		target.ADD(target.X16, table, target.X16),
+		target.LDR(entry, target.X16, 0),
+		target.CBZLabel(entry, c.Stub),
+		target.LDR(target.W16, entry, int16(jit.OffsetEntryMark)),
+		target.CMP(target.W16, target.W17), target.BCondLabel(target.OpBNE, c.Stub),
+		target.LDR(code, entry, int16(jit.OffsetEntryNative)),
 		target.STR(code, record, int16(jit.RecordEntry)),
 		target.ADDI(record, record, uint16(jit.SizeofRecord)),
 		target.ADDI(frames, frames, uint16(layout.Frame.Size)),
@@ -1329,7 +1339,7 @@ func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont,
 func (m *Machine) prompts(a *asm.Assembler, c compile.Call, cont, count, n asm.Reg, pushed bool) {
 	layout := m.layout
 	pl, fl := layout.Prompt, layout.Frame
-	at, slot, left, frame, resumer, pair := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
+	at, slot, left, frame := m.vreg(), m.vreg(), m.vreg(), m.vreg()
 	a.Emit(
 		target.CMP(n, count), target.BCondLabel(target.OpBCS, c.Stub),
 		target.MOV(left, n),
@@ -1356,15 +1366,6 @@ func (m *Machine) prompts(a *asm.Assembler, c compile.Call, cont, count, n asm.R
 		target.LDR(target.X17, frame, int16(fl.Ref)),
 		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, c.Stub),
 		target.LDRB(target.X17, frame, int16(fl.Release)), target.CBZLabel(target.X17, c.Stub),
-		target.SUBI(resumer, frame, uint16(fl.Size)),
-		target.LDR(pair, resumer, int16(fl.Addr)),
-		target.LDR(target.X17, resumer, int16(fl.IP)),
-	)
-	m.seek(a, pair, c.Stub)
-	a.Emit(
-		target.LDR(target.W16, pair, 4),
-		target.LDR(target.X17, frame, int16(fl.Addr)),
-		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, c.Stub),
 		target.LDR(target.X16, at, int16(pl.Cont)),
 	)
 	a.Emit(target.LDI(target.X17, types.Mark(types.KindRef))...)
@@ -1374,27 +1375,6 @@ func (m *Machine) prompts(a *asm.Assembler, c compile.Call, cont, count, n asm.R
 		target.ADDI(at, at, uint16(pl.Size)),
 		target.SUBSI(left, left, 1), target.BCondLabel(target.OpBNE, loop),
 	)
-}
-
-// seek advances pair, which holds a function's address, to the first of
-// that function's rewind pairs (Context.Resumes) whose key's low half, the
-// ip, is X17's low word; none branches to miss.
-func (m *Machine) seek(a *asm.Assembler, pair asm.VReg, miss asm.Label) {
-	pairs := m.vreg()
-	look, hit := a.Label(), a.Label()
-	a.Emit(
-		target.LSLI(pair, pair, uint8(bits.TrailingZeros64(16*jit.Rewinds))),
-		target.LDR(target.X16, Ctx, int16(jit.OffsetResumes)),
-		target.ADD(pair, pair, target.X16),
-		target.MOVZ(pairs, jit.Rewinds, 0),
-	)
-	a.Bind(look)
-	a.Emit(
-		target.LDR(target.W16, pair, 0), target.CMP(target.W16, target.W17), target.BCondLabel(target.OpBEQ, hit),
-		target.ADDI(pair, pair, 16), target.SUBSI(pairs, pairs, 1), target.BCondLabel(target.OpBNE, look),
-		target.BLabel(miss),
-	)
-	a.Bind(hit)
 }
 
 // finish closes a Start call once its callee returned or suspended to its

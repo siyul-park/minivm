@@ -60,7 +60,7 @@ const (
 var continuation = jit.ContinuationLayout{
 	Itab: 0xC0DE0, Fn: 0x30, Held: 0x38, Cursor: 0x20, State: 0x70, Family: 0x28, Iterator: 0x18, Container: 0x08, Pos: 0x10,
 	Mark: 0x40, Frames: 0x48, Stack: 0x60, Prompts: 0x78,
-	Frame:  jit.FrameLayout{Size: 0x50, Addr: 0x00, Ref: 0x30, Release: 0x38, IP: 0x40, BP: 0x48},
+	Frame:  jit.FrameLayout{Size: 0x50, Addr: 0x00, Ref: 0x30, Release: 0x38, Mark: 0x3C, IP: 0x40, BP: 0x48},
 	Prompt: jit.PromptLayout{Size: 0x20, FP: 0x00, SP: 0x08, Cont: 0x10, Clause: 0x18, Site: 0x38},
 	Fresh:  0, Suspended: 1, Running: 2, Consumed: 3, Map: 4, Array: 5,
 }
@@ -5424,18 +5424,16 @@ func TestMachine_Call(t *testing.T) {
 			Tags: 0b11, Takes: 0b11, Clauses: []compile.Clause{{Bit: 0, Values: []ssa.Value{6, 7}}, {Bit: 1, Values: []ssa.Value{9}}}, Selector: 8,
 		}, r))
 
-		heap, cont, frames, count, record, table, code, size, scans, data := vr(1), vr(2), vr(3), vr(4), vr(5), vr(6), vr(7), vr(8), vr(9), vr(10)
-		at, slots, left, frame, resumer, pair, pairs := vr(11), vr(12), vr(13), vr(14), vr(15), vr(16), vr(17)
-		entry, handle, state, callee, again, consumed := vr(18), vr(19), vr(20), vr(21), vr(22), vr(23)
+		heap, cont, frames, count, record, table, point, code, size, data := vr(1), vr(2), vr(3), vr(4), vr(5), vr(6), vr(7), vr(8), vr(9), vr(10)
+		at, slots, left, frame := vr(11), vr(12), vr(13), vr(14)
+		entry, handle, state, callee, again, consumed := vr(15), vr(16), vr(17), vr(18), vr(19), vr(20)
 		// Call makes its own labels after join, in order: start's fresh and
 		// run, rewind's one-frame skip, inner prompt check and its return,
-		// frame loop, its pair scan and hit, its copy loop's and its end, the
-		// inner prompt check's loop, its pair scan and hit, then finish's
-		// suspended, its merge, and one past each clause's.
-		fresh, run, roomy, nested, checked, each, scan, found := join+1, join+2, join+3, join+4, join+5, join+6, join+7, join+8
-		loop, done, end := join+9, join+10, join+11
-		inner, look, hit := join+12, join+13, join+14
-		suspended, merge, other := join+15, join+16, join+17
+		// frame loop, its copy loop's and its end, the inner prompt check's
+		// loop, then finish's suspended, its merge, and one past each clause's.
+		fresh, run, roomy, nested, checked, each := join+1, join+2, join+3, join+4, join+5, join+6
+		loop, done, end, inner := join+7, join+8, join+9, join+10
+		suspended, merge, other := join+11, join+12, join+13
 		require.Equal(t, slices.Concat(
 			[]asm.Instruction{target.UXTW(target.X16, r.Reg(1))},
 			target.LDI(target.X17, types.Mark(types.KindI32)),
@@ -5487,21 +5485,19 @@ func TestMachine_Call(t *testing.T) {
 				target.CMP(target.X16, target.X17),
 				target.BCondLabel(target.OpBNE, fallback),
 				target.MOV(record, target.X27),
-				target.LDR(table, frames, int16(continuation.Frame.Addr)),
-				target.LDR(target.X17, frames, int16(continuation.Frame.IP)),
-				target.LSLI(table, table, 7),
-				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetResumes)),
-				target.ADD(table, table, target.X16),
-				target.MOVZ(scans, jit.Rewinds, 0),
-				target.LDR(target.W16, table, 0),
+				target.LDR(table, arm64.Ctx, int16(jit.OffsetResumes)),
+				// Each frame runs the entry in its mark's slot, and only when
+				// that entry's mark is the frame's.
+				target.LDR(target.W17, frames, int16(continuation.Frame.Mark)),
+				target.ANDI(target.X16, target.X17, jit.Rewinds-1),
+				target.LSLI(target.X16, target.X16, 3),
+				target.ADD(target.X16, table, target.X16),
+				target.LDR(point, target.X16, 0),
+				target.CBZLabel(point, fallback),
+				target.LDR(target.W16, point, int16(jit.OffsetEntryMark)),
 				target.CMP(target.W16, target.W17),
-				target.BCondLabel(target.OpBEQ, found),
-				target.ADDI(table, table, 16),
-				target.SUBSI(scans, scans, 1),
-				target.BCondLabel(target.OpBNE, scan),
-				target.BLabel(fallback),
-				target.LDR(code, table, 8),
-				target.CBZLabel(code, fallback),
+				target.BCondLabel(target.OpBNE, fallback),
+				target.LDR(code, point, int16(jit.OffsetEntryNative)),
 				target.STR(code, record, int16(jit.RecordEntry)),
 				target.ADDI(record, record, uint16(jit.SizeofRecord)),
 				target.ADDI(frames, frames, uint16(continuation.Frame.Size)),
@@ -5559,24 +5555,6 @@ func TestMachine_Call(t *testing.T) {
 				target.BCondLabel(target.OpBNE, fallback),
 				target.LDRB(target.X17, frame, int16(continuation.Frame.Release)),
 				target.CBZLabel(target.X17, fallback),
-				target.SUBI(resumer, frame, uint16(continuation.Frame.Size)),
-				target.LDR(pair, resumer, int16(continuation.Frame.Addr)),
-				target.LDR(target.X17, resumer, int16(continuation.Frame.IP)),
-				target.LSLI(pair, pair, 7),
-				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetResumes)),
-				target.ADD(pair, pair, target.X16),
-				target.MOVZ(pairs, jit.Rewinds, 0),
-				target.LDR(target.W16, pair, 0),
-				target.CMP(target.W16, target.W17),
-				target.BCondLabel(target.OpBEQ, hit),
-				target.ADDI(pair, pair, 16),
-				target.SUBSI(pairs, pairs, 1),
-				target.BCondLabel(target.OpBNE, look),
-				target.BLabel(fallback),
-				target.LDR(target.W16, pair, 4),
-				target.LDR(target.X17, frame, int16(continuation.Frame.Addr)),
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBNE, fallback),
 				target.LDR(target.X16, at, int16(continuation.Prompt.Cont)),
 			},
 			target.LDI(target.X17, types.Mark(types.KindRef)),
@@ -6159,7 +6137,7 @@ func TestMachine_Suspend(t *testing.T) {
 		overflow, fallback := a.Label(), a.Label()
 		p := compile.Point{
 			Function: 5, IP: 12, Slots: 2, Base: 3, Stack: []ssa.Operand{{Value: 1}}, Locals: []ssa.Local{{Index: 0, Value: 4}},
-			Results: []ssa.Value{1}, Return: a.Label(), Entry: a.Label(),
+			Results: []ssa.Value{1}, Return: a.Label(), Entry: a.Label(), Mark: 7,
 		}
 		start := len(a.Rows())
 		m.Suspend(a, compile.Suspend{Bit: 1, Params: []ssa.Value{3}, Point: p, Fallback: fallback, Overflow: overflow}, r)
@@ -6256,7 +6234,9 @@ func TestMachine_Suspend(t *testing.T) {
 			field(frames, continuation.Frame.BP, 0),
 			field(cont, continuation.Frames+jit.OffsetSliceLen, 1),
 			field(cont, continuation.Mark, 2),
+			target.LDI(target.X16, 7),
 			[]asm.Instruction{
+				target.STRW(target.W16, frames, int16(continuation.Frame.Mark)),
 				target.MOVZ(target.X16, 1, 0),
 				target.STRB(target.X16, frames, int16(continuation.Frame.Release)),
 			},
@@ -6351,7 +6331,7 @@ func TestMachine_Pad(t *testing.T) {
 		m.Prologue(a, 0, compile.Layout{}, nil)
 		p := compile.Point{
 			Function: 5, IP: 12, Slots: 2, Base: 3, Stack: []ssa.Operand{{Value: 1}}, Locals: []ssa.Local{{Index: 0, Value: 4}},
-			Owned: true, Lent: []int{0}, Return: a.Label(), Pad: a.Label(), Entry: a.Label(),
+			Owned: true, Lent: []int{0}, Return: a.Label(), Pad: a.Label(), Entry: a.Label(), Mark: 7,
 		}
 		start := len(a.Rows())
 		m.Pad(a, p, r)
@@ -6365,6 +6345,8 @@ func TestMachine_Pad(t *testing.T) {
 		check, unwind, completion := p.Entry+2, p.Entry+3, p.Entry+4
 		next, frame := vr(3), vr(8)
 		require.Equal(t, slices.Concat(
+			target.LDI(target.X16, 7),
+			[]asm.Instruction{target.STRW(target.W16, frame, int16(continuation.Frame.Mark))},
 			target.LDI(target.X16, 12),
 			[]asm.Instruction{
 				target.STR(target.X16, frame, int16(continuation.Frame.IP)),
@@ -6378,7 +6360,7 @@ func TestMachine_Pad(t *testing.T) {
 				target.BLabel(unwind),
 				target.BLabel(check),
 			},
-		), rows[len(rows)-11:], "it places its frame, releases the callee frame's reference, and finishes at the body root or unwinds on")
+		), rows[len(rows)-13:], "it places its frame, releases the callee frame's reference, and finishes at the body root or unwinds on")
 	})
 
 	t.Run("pops a Start call's prompt into the image's inner prompt past the skipped ones once the slot's clause was decoded from its RESUME", func(t *testing.T) {

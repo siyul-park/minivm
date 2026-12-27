@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/siyul-park/minivm/internal/asm"
 	"github.com/siyul-park/minivm/types"
@@ -83,14 +84,18 @@ type Site struct {
 	Exit   int
 }
 
-// Entry is one rewind entry: Offset is its byte offset into the code, IP
-// the bytecode offset a suspended frame resumes at through it, and Callee,
-// at a RESUME, the function its body's root frame must run, zero
-// elsewhere.
+// Entry is one rewind entry, which resumes a frame that bears Mark, its
+// point's (compile.Point.Mark): IP is the bytecode offset such a frame
+// resumes at, and Offset the entry's byte offset into the code.
 type Entry struct {
+	Mark   uint32
 	IP     int
 	Offset int
-	Callee int
+
+	// native and code are set once the code is linked, for the Cache's table:
+	// native code reads the Entry there.
+	native uintptr
+	code   *Code
 }
 
 // Dep names the generation of one function's profile compiled code read.
@@ -98,6 +103,13 @@ type Dep struct {
 	Address    int
 	Generation uint64
 }
+
+// OffsetEntryMark and OffsetEntryNative are the fields of an Entry native
+// code reads.
+const (
+	OffsetEntryMark   = unsafe.Offsetof(Entry{}.Mark)
+	OffsetEntryNative = unsafe.Offsetof(Entry{}.native)
+)
 
 // NewCode links code into a new Buffer for arch and returns one native code
 // value with its identity, signature metadata, exits, and Go entry stub. The
@@ -116,10 +128,14 @@ func NewCode(arch asm.Arch, address, ip int, osr bool, a Assembly) (*Code, error
 	}
 	size := len(a.Bytes)
 	a.Bytes = nil
-	return &Code{
+	c := &Code{
 		Address: address, IP: ip, OSR: osr, Assembly: a,
 		native: native, entry: native + uintptr(a.Start), size: size, buffer: buffer,
-	}, nil
+	}
+	for i := range c.Entries {
+		c.Entries[i].native, c.Entries[i].code = native+uintptr(c.Entries[i].Offset), c
+	}
+	return c, nil
 }
 
 // Native returns c's body address, offset 0: the address a native-to-native

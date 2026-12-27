@@ -23,12 +23,12 @@ type Cache struct {
 	// is never in natives, and is looked up only through Find or CodeAt.
 	osr map[key]*Code
 	// resumes is the table native code enters each frame of a suspended
-	// continuation's image through: Rewinds (key, entry) pairs per address,
-	// each a rewind entry of the code published there (Code.Entries), keyed
-	// by its IP in the low half and its Callee in the high half. A pair's
-	// key is claimed once and never changes, so a reader that matched it
-	// reads that key's entry, or zero.
-	resumes []uintptr
+	// continuation's image through: the rewind entries of published code,
+	// each in the slot its mark names. An Entry never changes, so a reader
+	// reads the entry it loaded whole.
+	resumes []atomic.Pointer[Entry]
+	// marks counts the marks handed to compiles of this cache's code.
+	marks atomic.Uint64
 	// invalidated is in invalidation order, so its epochs ascend.
 	invalidated []*Code
 	readers     []*Reader
@@ -66,13 +66,28 @@ func NewCache(size int) *Cache {
 	if size < 1 {
 		panic("jit: cache size must be positive")
 	}
-	return &Cache{natives: make([]uintptr, size), codes: make([]atomic.Pointer[Code], size), osr: map[key]*Code{}, resumes: make([]uintptr, 2*Rewinds*size)}
+	return &Cache{natives: make([]uintptr, size), codes: make([]atomic.Pointer[Code], size), osr: map[key]*Code{}, resumes: make([]atomic.Pointer[Entry], Rewinds)}
 }
 
-// Resumes returns the first word of the resume table, 2*Rewinds words per
-// address, stable for the Cache's life: Context.Resumes.
+// Resumes returns the first word of the resume table, Rewinds words, stable
+// for the Cache's life: Context.Resumes.
 func (s *Cache) Resumes() unsafe.Pointer {
 	return unsafe.Pointer(&s.resumes[0])
+}
+
+// Marks returns the counter that numbers the points of the code compiled for
+// this cache (compile.Unit.Marks).
+func (s *Cache) Marks() *atomic.Uint64 {
+	return &s.marks
+}
+
+// Writer returns the published code whose rewind entry resumes a frame that
+// bears mark, or nil.
+func (s *Cache) Writer(mark uint32) *Code {
+	if e := s.resumes[mark%Rewinds].Load(); e != nil && e.Mark == mark {
+		return e.code
+	}
+	return nil
 }
 
 // Natives returns the first word of the natives table, one word per address,
@@ -121,11 +136,10 @@ func (s *Cache) Find(pc uintptr) *Code {
 
 // Publish takes ownership of c. An OSR code (c.OSR) is never a call target:
 // it installs into the (address, IP) map, once, instead of natives[c.Address].
-// Otherwise it installs c — natives[c.Address] = c.Native(), and its rewind
-// entries into the resume table while a pair of its address is free or of
-// the same ip — when the address has none published. Either way it reports
-// whether c installed; a second code for an address, or one whose address is
-// out of range, is freed instead.
+// Otherwise it installs c, natives[c.Address] = c.Native(), when the address
+// has none published. Either way it enters c's rewind entries in the resume
+// table and reports whether c installed; a second code for an address, or one
+// whose address is out of range, is freed instead.
 func (s *Cache) Publish(c *Code) bool {
 	installed := false
 	if c.Address >= 0 && c.Address < len(s.natives) {
@@ -134,12 +148,13 @@ func (s *Cache) Publish(c *Code) bool {
 			k := key{c.Address, c.IP}
 			if installed = s.osr[k] == nil; installed {
 				s.osr[k] = c
+				s.enter(c, true)
 			}
 		} else {
 			if installed = s.codes[c.Address].Load() == nil; installed {
 				atomic.StoreUintptr(&s.natives[c.Address], c.Native())
 				s.codes[c.Address].Store(c)
-				s.rewind(c.Address, c)
+				s.enter(c, true)
 			}
 		}
 		s.mu.Unlock()
@@ -167,7 +182,7 @@ func (s *Cache) Invalidate(address int) {
 	}
 	atomic.StoreUintptr(&s.natives[address], 0)
 	s.codes[address].Store(nil)
-	s.rewind(address, nil)
+	s.enter(c, false)
 	s.invalidate(c)
 }
 
@@ -183,6 +198,7 @@ func (s *Cache) InvalidateAt(address, ip int) {
 		return
 	}
 	delete(s.osr, k)
+	s.enter(c, false)
 	s.invalidate(c)
 }
 
@@ -235,6 +251,7 @@ func (s *Cache) Close() error {
 	s.mu.Lock()
 	codes, osr, invalidated := s.codes, s.osr, s.invalidated
 	s.codes, s.osr, s.invalidated = nil, nil, nil
+	clear(s.resumes)
 	s.mu.Unlock()
 
 	var err error
@@ -292,27 +309,16 @@ func newReader(cache *Cache, epoch uint64) *Reader {
 	return r
 }
 
-// rewind points address's resume pairs at c's rewind entries, or at none
-// when c is nil: a pair of a key c has no entry of reads zero, and an entry
-// with no pair of its key claims a free one, or goes unpublished when none
-// is.
-func (s *Cache) rewind(address int, c *Code) {
-	pairs := s.resumes[2*Rewinds*address : 2*Rewinds*(address+1)]
-	for j := 0; j < len(pairs) && pairs[j] != 0; j += 2 {
-		atomic.StoreUintptr(&pairs[j+1], 0)
-	}
-	if c == nil {
-		return
-	}
-	for _, e := range c.Entries {
-		key := uintptr(uint64(e.IP) | uint64(e.Callee)<<32)
-		for j := 0; j < len(pairs); j += 2 {
-			if pairs[j] != 0 && pairs[j] != key {
-				continue
-			}
-			atomic.StoreUintptr(&pairs[j], key)
-			atomic.StoreUintptr(&pairs[j+1], c.Native()+uintptr(e.Offset))
-			break
+// enter publishes c's rewind entries, or, with on false, withdraws those
+// still in their slots.
+func (s *Cache) enter(c *Code, on bool) {
+	for i := range c.Entries {
+		e := &c.Entries[i]
+		slot := &s.resumes[e.Mark%Rewinds]
+		if on {
+			slot.Store(e)
+		} else {
+			slot.CompareAndSwap(e, nil)
 		}
 	}
 }

@@ -168,6 +168,10 @@ type frame struct {
 	ref     int
 	release bool
 
+	// mark names the native suspension point that wrote this frame of an
+	// image, whose rewind entry alone resumes it natively; zero otherwise.
+	mark uint32
+
 	ip int
 	bp int
 }
@@ -2252,6 +2256,11 @@ func (i *Interpreter) restore(c *Continuation, cl *clause, addr, base, n, width 
 		i.frames[i.fp+idx] = f
 	}
 	i.fp += count
+	if i.jit != nil {
+		// A frame that left native code runs unobserved code; its next loop
+		// header enters native code again.
+		i.jit.rethread(i, i.fp-count)
+	}
 	i.fr = &i.frames[i.fp-1]
 	i.sp = base + size + delivered
 	c.frames, c.stack, c.prompts = c.frames[:0], c.stack[:0], c.prompts[:0]
@@ -2466,6 +2475,7 @@ func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
 	for idx := range c.frames {
 		f := &c.frames[idx]
 		f.bp -= p.sp
+		f.mark = 0
 		if idx > 0 && f.release && f.ref == f.addr && f.ref < i.pinned {
 			i.heap.Dec(f.ref)
 			f.release = false

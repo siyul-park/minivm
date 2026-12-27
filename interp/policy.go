@@ -55,6 +55,8 @@ type unit struct {
 	// ledger weighs the address's native work against its exits' cost across
 	// Go entries.
 	ledger jit.Ledger
+	// headers are the observed loop headers of the address.
+	headers []*header
 }
 
 // key identifies one OSR header by its (address, ip): how drain looks it up
@@ -317,7 +319,7 @@ func (p *policy) account(i *Interpreter, exit *jit.Exit, class jit.Class, entere
 			return true
 		}
 		if !entered.Invalidated() {
-			p.invalidate(entered)
+			p.invalidate(i, entered)
 		}
 		return false
 	case jit.ClassDeopt:
@@ -334,7 +336,8 @@ func (p *policy) account(i *Interpreter, exit *jit.Exit, class jit.Class, entere
 // pending callee does. So is a fallback at a SUSPEND of entered, the code
 // that left, that rewinds past it: entered writes its activation's image,
 // and takes the suspension natively once every activation up to the prompt
-// that takes it is native, a resumer's warm-up, not entered's.
+// that takes it is native, a resumer's warm-up, not entered's. OSR code runs
+// under its body's own prompt or none, so there no resumer can bring that.
 func (p *policy) warming(i *Interpreter, entered *jit.Code) bool {
 	code := i.function(i.fr.addr).Code
 	if i.fr.ip >= len(code) {
@@ -342,7 +345,7 @@ func (p *policy) warming(i *Interpreter, entered *jit.Code) bool {
 	}
 	if inst := instr.Instruction(code[i.fr.ip:]); inst.Opcode() == instr.SUSPEND {
 		past := i.fr.ip + inst.Width()
-		return entered.Address == i.fr.addr && slices.ContainsFunc(entered.Entries, func(e jit.Entry) bool { return e.IP == past })
+		return !entered.OSR && entered.Address == i.fr.addr && slices.ContainsFunc(entered.Entries, func(e jit.Entry) bool { return e.IP == past })
 	}
 	if instr.Opcode(code[i.fr.ip]) != instr.RESUME || i.stack[i.sp-1].Kind() != types.KindRef {
 		return false
@@ -362,9 +365,16 @@ func (p *policy) waits(c *Continuation) bool {
 	case fresh:
 		return p.pending(c.held)
 	case suspended:
-		return slices.ContainsFunc(c.frames, func(f frame) bool { return p.pending(f.addr) })
+		return slices.ContainsFunc(c.frames, func(f frame) bool { return p.pending(f.addr) || p.awaited(f.addr) })
 	}
 	return false
+}
+
+// awaited reports whether a loop header that threaded code of the function at
+// addr has reached still waits for its code, at which a body that threaded
+// code suspended becomes native.
+func (p *policy) awaited(addr int) bool {
+	return addr < len(p.units) && slices.ContainsFunc(p.units[addr].headers, func(h *header) bool { return h.count > 0 && h.code == nil })
 }
 
 // ledger is the native-work ledger of code entered at h, or, with h nil, at
@@ -386,7 +396,7 @@ func (p *policy) reject(i *Interpreter, exit *jit.Exit, entered, code *jit.Code,
 	if body := i.function(i.fr.addr).Code; i.fr.ip < len(body) && instr.Opcode(body[i.fr.ip]) == instr.CALL && i.stack[i.sp-1].Kind() == types.KindRef {
 		p.see(i, i.stack[i.sp-1].Ref())
 	}
-	return p.judge(entered, code, h)
+	return p.judge(i, entered, code, h)
 }
 
 // see records ref, the callee of i's current CALL, in its site's feedback: a
@@ -406,12 +416,12 @@ func (p *policy) see(i *Interpreter, ref int) {
 // exit, and reports whether the run's own code is invalidated. refute judges the
 // run's own code; a native callee's code that is still published is judged
 // against its own feedback and count, and invalidated here.
-func (p *policy) judge(entered, code *jit.Code, h *header) bool {
+func (p *policy) judge(i *Interpreter, entered, code *jit.Code, h *header) bool {
 	if entered == code {
 		return p.refute(code, h)
 	}
-	if !entered.Invalidated() && p.refute(entered, nil) {
-		p.invalidate(entered)
+	if !entered.Invalidated() && p.refute(entered, p.header(entered)) {
+		p.invalidate(i, entered)
 	}
 	return false
 }
@@ -436,7 +446,15 @@ func (p *policy) refute(code *jit.Code, h *header) bool {
 // invalidate unpublishes the code at code's address and restarts its counters.
 // The address fails, for every interpreter sharing it, only when no profile it
 // was built from moved: a recompile would get no new input.
-func (p *policy) invalidate(code *jit.Code) {
+func (p *policy) invalidate(i *Interpreter, code *jit.Code) {
+	if code.OSR {
+		if h := p.header(code); h != nil {
+			p.invalidateHeader(i, h, code)
+		} else {
+			p.shared.cache.InvalidateAt(code.Address, code.IP)
+		}
+		return
+	}
 	addr := code.Address
 	p.shared.cache.Invalidate(addr)
 	if !p.feedback.stale(code.Deps) {
@@ -448,6 +466,15 @@ func (p *policy) invalidate(code *jit.Code) {
 	}
 	p.shared.calls[addr].Store(0)
 	u.refutes, u.ledger = 0, jit.Ledger{}
+}
+
+// header is the header of OSR code, nil for a function's code or one i has
+// disabled.
+func (p *policy) header(code *jit.Code) *header {
+	if !code.OSR {
+		return nil
+	}
+	return p.headers[key{code.Address, code.IP}]
 }
 
 // observe wraps every loop header's threaded handler of fn at addr with OSR
@@ -484,6 +511,7 @@ func (p *policy) observe(i *Interpreter, addr int, fn *types.Function, enter fun
 		}
 		h := &header{address: addr, ip: ip, fn: fn, module: addr == 0, inner: code[ip], entry: entry, loops: own, threshold: threshold, cadence: cadence}
 		p.headers[key{addr, ip}] = h
+		p.units[addr].headers = append(p.units[addr].headers, h)
 		code[ip] = p.observer(h, enter)
 	}
 	for _, ip := range headers {
@@ -585,7 +613,7 @@ func (p *policy) drain(i *Interpreter) {
 
 // request is the compile unit of fn at addr, over the feedback seen so far.
 func (p *policy) request(addr int, fn *types.Function) compile.Unit {
-	return compile.Unit{Address: addr, Function: fn, Module: p.shared.module, Continuation: p.shared.layout, Profiles: p.feedback.snapshot()}
+	return compile.Unit{Address: addr, Function: fn, Module: p.shared.module, Continuation: p.shared.layout, Marks: p.shared.cache.Marks(), Profiles: p.feedback.snapshot()}
 }
 
 // refresh returns h's published code, looked up again once invalidated; nil
@@ -628,6 +656,8 @@ func (p *policy) invalidateHeader(i *Interpreter, h *header, code *jit.Code) {
 func (p *policy) disable(i *Interpreter, h *header) {
 	i.code[h.address][h.ip] = h.inner
 	delete(p.headers, key{h.address, h.ip})
+	u := &p.units[h.address]
+	u.headers = slices.DeleteFunc(u.headers, func(o *header) bool { return o == h })
 }
 
 // pending reports whether addr has no code yet but may still compile: a
