@@ -731,12 +731,7 @@ func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release 
 	}
 	sp += len(m.Stack)
 
-	for _, l := range m.Locals {
-		boxed := fromWord(i, l.Value.Kind, ctx.Read(k, l.Value))
-		addr := f.bp + l.Index
-		i.heap.Release(i.stack[addr])
-		i.stack[addr] = boxed
-	}
+	e.writeback(i, k, f.bp, m.Locals)
 
 	if k == ctx.Level()-1 {
 		i.sp = sp
@@ -1259,6 +1254,12 @@ func (e *engine) reenter(i *Interpreter, exit *jit.Exit, ref, start int, deopt f
 	i.fr, i.fp = &i.frames[at], at+1
 	args := bp + slots(i.function(m.Address)) + len(m.Stack)
 	i.sp = args
+	// A host function reads its caller's locals, whose boxes may pass the
+	// heap limit as at a materialization.
+	limit := i.heap.Limit()
+	i.heap.SetLimit(0)
+	e.writeback(i, k, bp, m.Locals)
+	i.heap.SetLimit(limit)
 	e.replay(i, exit, ref)
 	for _, p := range exit.Kept {
 		i.heap.Retain(i.stack[args+p])
@@ -1318,6 +1319,16 @@ func (e *engine) reenter(i *Interpreter, exit *jit.Exit, ref, start int, deopt f
 		}()
 	}
 	return fault, false
+}
+
+// writeback stores activation k's locals, which native code holds in
+// registers, to their slots at bp.
+func (e *engine) writeback(i *Interpreter, k, bp int, locals []jit.Local) {
+	for _, l := range locals {
+		boxed := fromWord(i, l.Value.Kind, e.ctx.Read(k, l.Value))
+		i.heap.Release(i.stack[bp+l.Index])
+		i.stack[bp+l.Index] = boxed
+	}
 }
 
 // stand returns the stand-in code of exit, an ExitResume, building and

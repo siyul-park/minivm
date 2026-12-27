@@ -4209,7 +4209,7 @@ var runTests = slices.Concat([]runTest{
 		values:  []types.Value{types.I64(1 << 50), types.I64(5)},
 		exits:   []string{"bridge", "call"},
 	},
-}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), machineRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
+}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), machineRows(), hostReadRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
 
@@ -8416,6 +8416,26 @@ func machineRows() []runTest {
 			program.WithConstants(types.String("héllo"), lengths)), values: []types.Value{types.I32(6 * hot)}},
 		{name: "traps in a module loop entered at its header", program: program.New(trap, program.WithLocals(types.TypeI32())), err: interp.ErrDivideByZero, exits: []string{"deopt"}},
 	}
+}
+
+// hostReadRows have a host function read its caller's local at every call: f
+// counts i below hot in a local and sums what the host reads there.
+func hostReadRows() []runTest {
+	read := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+		func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+			local, err := vm.Local(0)
+			results[0] = local
+			return 1, nil, err
+		})
+	f := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, []types.Type{types.TypeI32(), types.TypeI32()}, func(b *instr.Builder) {
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, hot).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+	})
+	code := []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}
+	return []runTest{{name: "a host function reads its caller's locals as they stand", program: program.New(code, program.WithConstants(read, f)), values: []types.Value{types.I32(hot * (hot - 1) / 2)}, exits: []string{"call"}}}
 }
 
 // switchedRows are a driver that resumes a continuation whose body suspends
