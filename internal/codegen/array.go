@@ -197,9 +197,14 @@ func arrayAppend() jen.Code {
 			genericArrayCase(jen.Id("arr").Dot("Append").Call(jen.Id("i").Dot("stack").Index(jen.Id("base"), jen.Id("base").Op("+").Id("n")).Op("..."))),
 			hostArrayCase(
 				check(jen.Id("arr").Dot("Append").Call(jen.Id("i"), jen.Id("i").Dot("stack").Index(jen.Id("base"), jen.Id("base").Op("+").Id("n")))),
+				// The operands leave the stack before they are released, so a Close
+				// that panics finds none of them there.
+				jen.Id("i").Dot("sp").Op("-=").Id("n").Op("+").Lit(1),
 				jen.For(jen.List(jen.Id("_"), jen.Id("val")).Op(":=").Range().Id("i").Dot("stack").Index(jen.Id("base"), jen.Id("base").Op("+").Id("n"))).Block(
 					jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("val")),
 				),
+				next(),
+				jen.Return(),
 			),
 		),
 		jen.Id("i").Dot("sp").Op("-=").Id("n").Op("+").Lit(1),

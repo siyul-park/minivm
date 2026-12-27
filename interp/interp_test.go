@@ -16499,6 +16499,32 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("array.append to a host array drops its values before it releases them", func(t *testing.T) {
+		anys := types.NewArrayType(types.TypeAny())
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_GET, 1), instr.MustNew(instr.REF_NULL), instr.MustNew(instr.GLOBAL_SET, 1),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_APPEND),
+		}, program.WithGlobals(anys, types.TypeAny()), program.WithTypes(anys))
+		src := []any{}
+		vm := interp.MustNew(prog, interp.WithTick(1))
+		defer vm.Close()
+		view, err := interp.NewRegistry().Marshal(vm, &src)
+		require.NoError(t, err)
+		holder, err := vm.Alloc(view)
+		require.NoError(t, err)
+		require.NoError(t, vm.SetGlobal(0, types.BoxRef(holder)))
+		closer := &panicCloser{}
+		addr, err := vm.Alloc(closer)
+		require.NoError(t, err)
+		require.NoError(t, vm.SetGlobal(1, types.BoxRef(addr)))
+
+		require.Error(t, vm.Run(context.Background()))
+
+		require.Equal(t, 1, closer.closed)
+		require.Len(t, src, 1)
+		require.Equal(t, 1, vm.Len(), "the array stays")
+	})
+
 	t.Run("keeps the result of an operation whose released operand panics when it closes", func(t *testing.T) {
 		arr := types.NewArrayType(types.TypeAny())
 		b := instr.NewBuilder()
@@ -17277,6 +17303,8 @@ func TestInterpreter_Run(t *testing.T) {
 			{name: "native", opts: []interp.Option{interp.WithThreshold(1), interp.WithQueue(0)}},
 		}
 		for _, tt := range tests {
+			// Every mode reports the error exact code, the first, does.
+			var exact error
 			for _, mode := range modes {
 				if tt.exactOnly && mode.name != "exact" {
 					continue
@@ -17291,7 +17319,12 @@ func TestInterpreter_Run(t *testing.T) {
 				}
 				vm := interp.MustNew(tt.prog, opts...)
 
-				require.ErrorIs(t, vm.Run(context.Background()), tt.err, name)
+				err := vm.Run(context.Background())
+				require.ErrorIs(t, err, tt.err, name)
+				if exact == nil {
+					exact = err
+				}
+				require.EqualError(t, err, exact.Error(), name)
 
 				// The module's locals lie below its operands.
 				require.Equal(t, len(tt.prog.Locals)+len(tt.operands), vm.Len(), name)
