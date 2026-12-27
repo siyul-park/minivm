@@ -8098,11 +8098,12 @@ func castSequenceRows() []runTest {
 	}
 }
 
-// nanBits returns the bits of ops applied to Inf - Inf, a positive quiet NaN
-// in hardware, from a function called in a loop.
+// nanBits returns the bits of ops applied to |Inf - Inf|, from a function
+// called in a loop. Architectures differ in the sign of the NaN a subtraction
+// makes; abs leaves a positive one on each.
 func nanBits(ops []instr.Instruction) *program.Program {
 	fb := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeF64()}, Returns: []types.Type{types.TypeI64()}})
-	fb.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.F64_SUB)).Append(ops...).Append(instr.MustNew(instr.I64_REINTERPRET_F64), instr.MustNew(instr.RETURN))
+	fb.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.F64_SUB), instr.MustNew(instr.F64_ABS)).Append(ops...).Append(instr.MustNew(instr.I64_REINTERPRET_F64), instr.MustNew(instr.RETURN))
 	b := instr.NewBuilder()
 	loop, done := b.Label(), b.Label()
 	b.Bind(loop)
@@ -8120,11 +8121,14 @@ func nanBits(ops []instr.Instruction) *program.Program {
 func nanRows() []runTest {
 	// A NaN leaves the call boxed as BoxedNaN, whose sign the sign operators
 	// flip; arithmetic on a negated one gives the quiet NaN with its sign, and
-	// f32 the quiet f32 NaN.
+	// f32 the quiet f32 NaN. The sign min and max leave is Go's, which differs
+	// between architectures.
 	const canonical = types.I64(types.BoxedNaN)
 	negated := canonical | math.MinInt64
 	quieted := types.I64(math.Float64bits(math.NaN())) | math.MinInt64
 	single := types.I64(math.Float32bits(float32(math.NaN())))
+	operand := math.Float64frombits(uint64(negated))
+	least, most := types.I64(types.BoxF64(math.Min(operand, 1))), types.I64(types.BoxF64(math.Max(operand, 1)))
 	f64 := func(v float64) instr.Instruction { return instr.MustNew(instr.F64_CONST, math.Float64bits(v)) }
 	neg, f32 := instr.MustNew(instr.F64_NEG), instr.MustNew(instr.I32_REINTERPRET_F32)
 	var rows []runTest
@@ -8143,9 +8147,9 @@ func nanRows() []runTest {
 		{"abs neg", negated, []instr.Instruction{instr.MustNew(instr.F64_ABS), neg}},
 		{"neg abs", canonical, []instr.Instruction{neg, instr.MustNew(instr.F64_ABS)}},
 		{"copysign negative", negated, []instr.Instruction{f64(-1), instr.MustNew(instr.F64_COPYSIGN)}},
-		{"neg min", quieted, []instr.Instruction{neg, f64(1), instr.MustNew(instr.F64_MIN)}},
-		{"min neg", quieted, []instr.Instruction{f64(1), instr.MustNew(instr.SWAP), neg, instr.MustNew(instr.F64_MIN)}},
-		{"neg max", quieted, []instr.Instruction{neg, f64(1), instr.MustNew(instr.F64_MAX)}},
+		{"neg min", least, []instr.Instruction{neg, f64(1), instr.MustNew(instr.F64_MIN)}},
+		{"min neg", least, []instr.Instruction{f64(1), instr.MustNew(instr.SWAP), neg, instr.MustNew(instr.F64_MIN)}},
+		{"neg max", most, []instr.Instruction{neg, f64(1), instr.MustNew(instr.F64_MAX)}},
 		{"neg to f32", single | 1<<31, []instr.Instruction{neg, instr.MustNew(instr.F64_TO_F32), f32, instr.MustNew(instr.I32_TO_I64_U), instr.MustNew(instr.F64_REINTERPRET_I64)}},
 		{"payload to f32", single, []instr.Instruction{instr.MustNew(instr.DROP), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I64_REINTERPRET_F64), instr.MustNew(instr.I64_CONST, 0x0008123456780000), instr.MustNew(instr.I64_OR), instr.MustNew(instr.F64_REINTERPRET_I64), instr.MustNew(instr.F64_TO_F32), f32, instr.MustNew(instr.I32_TO_I64_U), instr.MustNew(instr.F64_REINTERPRET_I64)}},
 		{"f32 neg", single | 1<<31, []instr.Instruction{instr.MustNew(instr.F64_TO_F32), instr.MustNew(instr.F32_NEG), f32, instr.MustNew(instr.I32_TO_I64_U), instr.MustNew(instr.F64_REINTERPRET_I64)}},
