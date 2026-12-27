@@ -239,7 +239,7 @@ if err := vm.SetGlobal(0, types.BoxRef(addr)); err != nil { return err }
 
 ## Limits
 
-`WithHeap` sets initial capacity. `WithHeapLimit(n)` sets an entry limit; `n <= 0` means unlimited. Deoptimization boxes values native code held unboxed and may pass the limit to do so; the next allocation that needs a new heap entry then fails. The Error of a trap may take one entry past the limit, so a handler can catch exhaustion raised at the limit; when that entry is taken too, the trap is `Run`'s error. `New`, `Pool.Get`, `Alloc`, `Push`, and `Marshal` return `ErrHeapExhausted`; guest execution wraps it in `RuntimeError`.
+`WithHeap` sets initial capacity. `WithHeapLimit(n)` sets the most heap entries in use; `n <= 0` means unlimited. Deoptimization and leaving register code box values held unboxed and may pass the limit to do so; the next allocation that needs a new heap entry then fails. The Error of a trap may pass the limit, so a handler can catch exhaustion raised at it, unless the Error of an earlier one that passed the limit is still in use; the trap is then `Run`'s error. `New`, `Pool.Get`, `Alloc`, `Push`, and `Marshal` return `ErrHeapExhausted`; guest execution wraps it in `RuntimeError`.
 
 ## Related
 

@@ -93,23 +93,29 @@ func (h *Heap) Add(v Value) int {
 	if collected {
 		h.gc()
 	}
-	if addr, ok := h.reuse(v); ok {
-		h.track(v)
-		return addr
-	}
-
-	full := len(h.objects) == cap(h.objects)
-	limited := h.limit > 0 && len(h.objects) >= h.limit
-	if !collected && (full || limited) {
-		h.gc()
+	// The limit bounds the values in use: a slot freed past it is not reused
+	// while the heap is at it.
+	limited := h.exhausted()
+	if !limited {
 		if addr, ok := h.reuse(v); ok {
 			h.track(v)
 			return addr
 		}
+	}
+
+	full := len(h.objects) == cap(h.objects)
+	if !collected && (full || limited) {
+		h.gc()
 		// Collect may change the limit, so both tests are read again before
 		// either decides to refuse the value or to grow.
+		limited = h.exhausted()
+		if !limited {
+			if addr, ok := h.reuse(v); ok {
+				h.track(v)
+				return addr
+			}
+		}
 		full = len(h.objects) == cap(h.objects)
-		limited = h.limit > 0 && len(h.objects) >= h.limit
 	}
 	if limited {
 		h.exhaust(v)
@@ -405,6 +411,11 @@ func (h *Heap) reuse(v Value) (int, bool) {
 	h.objects[addr] = v
 	h.rc[addr] = 1
 	return addr, true
+}
+
+// exhausted reports whether the values in use have reached the limit.
+func (h *Heap) exhausted() bool {
+	return h.limit > 0 && h.Live() >= h.limit
 }
 
 // track counts a newly allocated value the free lists may later keep, and

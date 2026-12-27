@@ -62,6 +62,8 @@ type Interpreter struct {
 	// before its next instruction.
 	due    bool
 	closed bool
+	// overdraft is the latest Error wrap allocated past the heap limit.
+	overdraft overdraft
 
 	types     []types.Type
 	tags      []*types.Tag
@@ -212,6 +214,12 @@ type copier struct {
 	dst, src *Interpreter
 	seen     map[int]types.Boxed
 	made     []int
+}
+
+// overdraft names an Error allocated past the heap limit and its slot.
+type overdraft struct {
+	addr int
+	err  *types.Error
 }
 
 // park is the ip a frame waits at while the JIT wakes: past any code.
@@ -2703,11 +2711,15 @@ func (i *Interpreter) handler() (int, instr.Handler, bool) {
 
 // wrap allocates a heap Error wrapping a Go failure so a recovered trap or
 // host error becomes a catchable guest value while staying errors.Is/As aware.
-// The Error may take one slot past the heap limit, so that exhaustion raised at
-// the limit reaches its handler. It reports false when even that slot is taken.
+// The Error may pass the heap limit, so that exhaustion reaches its handler,
+// unless an earlier Error that passed it is still in use. It reports false when
+// the Error finds no room.
 func (i *Interpreter) wrap(err error) (exc types.Boxed, ok bool) {
-	if limit := i.heap.Limit(); limit > 0 {
-		i.heap.SetLimit(limit + 1)
+	value := types.WrapError(ErrorCode(err), err)
+	limit := i.heap.Limit()
+	lifted := limit > 0 && !i.overdrawn()
+	if lifted {
+		i.heap.SetLimit(0)
 		defer i.heap.SetLimit(limit)
 	}
 	defer func() {
@@ -2717,7 +2729,18 @@ func (i *Interpreter) wrap(err error) (exc types.Boxed, ok bool) {
 			}
 		}
 	}()
-	return types.BoxRef(i.heap.Add(types.WrapError(ErrorCode(err), err))), true
+	addr := i.heap.Add(value)
+	if lifted && i.heap.Live() > limit {
+		i.overdraft = overdraft{addr: addr, err: value}
+	}
+	return types.BoxRef(addr), true
+}
+
+// overdrawn reports whether the Error that passed the heap limit is still in
+// use.
+func (i *Interpreter) overdrawn() bool {
+	o := i.overdraft
+	return o.err != nil && i.heap.Alive(o.addr) && i.heap.At(o.addr) == types.Value(o.err)
 }
 
 // land unwinds to the handler frame, discarding the frames and operand values

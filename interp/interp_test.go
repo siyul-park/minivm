@@ -19,6 +19,7 @@ import (
 	"unsafe"
 
 	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/internal/jit/host"
 	"github.com/siyul-park/minivm/internal/testenv"
 	"github.com/siyul-park/minivm/internal/threaded"
 	"github.com/siyul-park/minivm/interp"
@@ -10991,12 +10992,78 @@ func TestWithHeapLimit(t *testing.T) {
 		b.Try(from, to, catch, 2)
 		prog := program.New(assembled(b), program.WithTypes(table), program.WithLocals(types.TypeI32(), table),
 			program.WithConstants(set), program.WithHandlers(b.Handlers()...))
-		// At this limit a bridge boxes the key and finds no cell for the value.
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithHeapLimit(6))
-		defer vm.Close()
+		// At this limit the box of the value is refused once the handle of an
+		// earlier caught exhaustion took the cell past the limit.
+		modes := []struct {
+			name      string
+			native    bool
+			registers bool
+			opts      []interp.Option
+		}{
+			{name: "exact", opts: []interp.Option{interp.WithTick(1)}},
+			{name: "fused", opts: []interp.Option{interp.WithThreshold(-1)}},
+			{name: "registers", registers: true, opts: []interp.Option{interp.WithThreshold(-1)}},
+			{name: "native", native: true, opts: []interp.Option{interp.WithThreshold(1), interp.WithQueue(0)}},
+		}
+		for _, mode := range modes {
+			if _, ok := host.New(); mode.native && !ok {
+				continue
+			}
+			threaded.Enabled.Store(mode.registers)
+			vm := interp.MustNew(prog, append(slices.Clone(mode.opts), interp.WithHeapLimit(6))...)
+			threaded.Enabled.Store(false)
 
-		require.NoError(t, vm.Run(context.Background()))
-		require.Equal(t, 1, liveOf(vm), "only the constant callee stays alive")
+			require.NoError(t, vm.Run(context.Background()), mode.name)
+			require.Equal(t, 1, liveOf(vm), "%s: only the constant callee stays alive", mode.name)
+			require.NoError(t, vm.Close(), mode.name)
+		}
+	})
+
+	t.Run("reaches the handler of an exhaustion in register code holding raw wide locals", func(t *testing.T) {
+		list := types.NewArrayType(types.TypeAny())
+		b := instr.NewBuilder()
+		loop, from, to, catch := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+		b.Bind(from)
+		for n := range uint64(3) {
+			b.Emit(instr.I64_CONST, 1<<60).Emit(instr.LOCAL_SET, 1+n)
+		}
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP).Br(loop)
+		b.Bind(to)
+		b.Bind(catch).Emit(instr.DROP).Emit(instr.I32_CONST, 1)
+		b.Try(from, to, catch, 4)
+		prog := program.New(assembled(b), program.WithTypes(list), program.WithHandlers(b.Handlers()...),
+			program.WithLocals(list, types.TypeI64(), types.TypeI64(), types.TypeI64()))
+
+		for _, registers := range []bool{false, true} {
+			threaded.Enabled.Store(registers)
+			vm := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithHeapLimit(12))
+			threaded.Enabled.Store(false)
+
+			require.NoError(t, vm.Run(context.Background()), "registers=%t", registers)
+			require.NoError(t, vm.Close())
+		}
+	})
+
+	t.Run("fails a run that keeps every handle of its caught exhaustion", func(t *testing.T) {
+		errs := types.NewArrayType(types.TypeAny())
+		b := instr.NewBuilder()
+		loop, from, to, catch := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+		// Every iteration keeps a new array, and every caught exhaustion its error.
+		b.Bind(loop)
+		b.Bind(from).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+		b.Bind(to).Br(loop)
+		b.Bind(catch).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP).Br(loop)
+		b.Try(from, to, catch, 2)
+		prog := program.New(assembled(b), program.WithTypes(errs), program.WithLocals(errs, types.TypeAny()), program.WithHandlers(b.Handlers()...))
+		for _, opts := range [][]interp.Option{{interp.WithTick(1)}, {interp.WithThreshold(-1)}} {
+			vm := interp.MustNew(prog, append(slices.Clone(opts), interp.WithHeapLimit(8), interp.WithFuel(1<<20))...)
+			require.ErrorIs(t, vm.Run(context.Background()), interp.ErrHeapExhausted)
+			require.LessOrEqual(t, vm.HeapLen(), 9)
+			require.NoError(t, vm.Close())
+		}
 	})
 
 	t.Run("writes a caller's wide local back for a host call past the limit", func(t *testing.T) {

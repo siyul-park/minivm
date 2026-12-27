@@ -254,6 +254,19 @@ func TestHeap_Add(t *testing.T) {
 		require.Equal(t, 1, exhausted)
 	})
 
+	t.Run("bounds the values in use after the limit was lifted", func(t *testing.T) {
+		h := types.NewHeap(2, 2, types.Hooks{})
+		first := h.Add(types.I32(0))
+		h.Add(types.I32(1))
+		h.SetLimit(0)
+		h.Add(types.I32(2))
+		h.SetLimit(2)
+
+		h.Dec(first)
+
+		require.Panics(t, func() { h.Add(types.I32(3)) })
+	})
+
 	t.Run("grows past its capacity", func(t *testing.T) {
 		h := types.NewHeap(0, 0, types.Hooks{})
 		for n := range 9 {
