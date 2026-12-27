@@ -15,7 +15,8 @@ import (
 // Marshaler converts values of one Go type into VM values. Register one with
 // WithMarshaler to override how the built-in codec handles that type. A
 // types.Boxed reference it returns is lent: a container built from it retains
-// it.
+// it. A Marshaler that made a value returns the value itself, not a reference
+// it allocated, which nobody would release.
 type Marshaler interface {
 	// Marshal converts the value at p. p addresses a live Go value of the
 	// registered type and is valid only for the duration of the call.
