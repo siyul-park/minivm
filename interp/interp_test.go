@@ -3242,7 +3242,7 @@ var runTests = slices.Concat([]runTest{
 		name:    "a borrowed any argument releases the cell of a wide i64",
 		program: wideArgument(),
 		values:  []types.Value{types.I32(200 * 201 / 2)},
-		exits:   []string{"box"},
+		exits:   []string{"call", "box"},
 	},
 	{
 		name:    "a caller resumes after a callee without native code",
@@ -4505,6 +4505,9 @@ func fallingLoop(body []instr.Instruction) func(*testing.T) *program.Program {
 // range over 200 calls of a callee that borrows it as an any.
 func wideArgument() *program.Program {
 	low := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}})
+	// low has no native code, so sum boxes each wide argument it lends at a
+	// call that leaves.
+	low.Append(refuse()...)
 	low.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.I64_TO_I32).Emit(instr.RETURN)
 	sum := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
 		Locals(types.TypeI32(), types.TypeI64(), types.TypeI32())
@@ -6528,7 +6531,7 @@ func sharedConstants() []runTest {
 // boxedAdds sums base+i for i in [0, hot) into an any accumulator through an
 // add(any, any) that traps on a raw word; the callee is read from a parameter
 // when dynamic.
-func boxedAdds(base int64, dynamic bool) *program.Program {
+func boxedAdds(base int64, dynamic bool, calls int) *program.Program {
 	anys := &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}
 	add := types.NewFunctionBuilder(anys)
 	over, miss := add.Label(), add.Label()
@@ -6562,11 +6565,16 @@ func boxedAdds(base int64, dynamic bool) *program.Program {
 		return r.MustBuild()
 	}
 	b := instr.NewBuilder()
-	b.Emit(instr.I64_CONST, hot)
-	if dynamic {
-		b.Emit(instr.CONST_GET, 0)
+	for call := range calls {
+		if call > 0 {
+			b.Emit(instr.DROP)
+		}
+		b.Emit(instr.I64_CONST, hot)
+		if dynamic {
+			b.Emit(instr.CONST_GET, 0)
+		}
+		b.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
 	}
-	b.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
 	code, err := b.Assemble()
 	must(err)
 	return program.New(code, program.WithConstants(add.MustBuild(), build(base, dynamic)), program.WithTypes(types.TypeI64()))
@@ -6581,13 +6589,17 @@ func boxedAddRows() []runTest {
 			if dynamic {
 				name += " through a parameter"
 			}
-			row := runTest{name: name, program: boxedAdds(base, dynamic), values: []types.Value{types.I64(hot*base + hot*(hot-1)/2)}}
+			// The callee read from a parameter is learnt by deopts, over more
+			// compiles than one call of the driver reaches. A wide sum needs one
+			// call: its box and its callee's call show while it is compiling.
+			calls := 1
+			if dynamic && base == 0 {
+				calls = 2
+			}
+			row := runTest{name: name, program: boxedAdds(base, dynamic, calls), values: []types.Value{types.I64(hot*base + hot*(hot-1)/2)}}
 			if base != 0 {
 				// A wide sum is boxed, and the callee it boxes for is called.
 				row.exits = []string{"call", "box"}
-			} else if dynamic {
-				// The guess of the callee read from a parameter is refuted.
-				row.exits = []string{"deopt", "call"}
 			}
 			rows = append(rows, row)
 		}
@@ -8753,8 +8765,16 @@ func rewoundRows() []runTest {
 	})
 	gives := types.NewContinuationType(&types.FunctionType{Params: []types.Type{anyT}, Returns: []types.Type{i32}})
 	rests := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{i32}})
-	// k resumes every body with 7 on the first run and the string on the
-	// next, and sums what the bodies return.
+	// r resumes c with v under a prompt that takes only tick, so the body runs
+	// threaded, and returns the handle that tick delivers.
+	r := function(&types.FunctionType{Params: []types.Type{anyT, gives}, Returns: []types.Type{rests}}, nil, func(b *instr.Builder) {
+		ticked := b.Label()
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Resume([]uint64{1}, ticked).Emit(instr.DROP).Emit(instr.REF_NULL)
+		b.Bind(ticked).Emit(instr.RETURN)
+	})
+	// k resumes each body of the first half with 7 itself and each of the rest
+	// with the string through r, rewinds it itself past tick, and sums what
+	// the bodies return: 2 for an i32, 1 for the string.
 	k := function(&types.FunctionType{Returns: []types.Type{i32}}, []types.Type{i32, i32, gives, rests}, func(b *instr.Builder) {
 		loop, done, swapped, ticked, str, end := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
 		tags, clauses := []uint64{0, 1}, []instr.Label{swapped, ticked}
@@ -8763,17 +8783,20 @@ func rewoundRows() []runTest {
 		b.Bind(swapped).Emit(instr.LOCAL_SET, 2)
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, resumed/2).Emit(instr.I32_GE_S).BrIf(str)
 		b.Emit(instr.I32_CONST, 7).Emit(instr.LOCAL_GET, 2).Resume(tags, clauses...).Br(end)
-		b.Bind(str).Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_GET, 2).Resume(tags, clauses...).Br(end)
+		b.Bind(str).Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.CONST_GET, 3).Emit(instr.CALL).Resume(tags, clauses...).Br(end)
 		b.Bind(ticked).Emit(instr.LOCAL_SET, 3).Emit(instr.LOCAL_GET, 3).Resume(tags, clauses...).Br(end)
 		b.Bind(end).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
 		b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 	})
 	mixed := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
-		program.WithTypes(i32), program.WithTags(swap, tick), program.WithConstants(types.String("one"), h, k))
+		program.WithTypes(i32), program.WithTags(swap, tick), program.WithConstants(types.String("one"), h, k, r))
 	return []runTest{
 		{name: "a resumed body reads the string a threaded resumption left in an any local", program: prog, values: []types.Value{types.I32(resumed)}, exits: []string{"call", "suspend"}},
-		{name: "a resumed body keeps what a passed kind test decided", program: mixed, values: []types.Value{types.I32(resumed/2*2 + resumed/2)}, exits: []string{"call", "suspend"}},
+		{name: "a resumed body keeps what a passed kind test decided", program: mixed, values: []types.Value{types.I32(resumed/2*2 + resumed/2)},
+			// The first half suspend natively; no rewind entry follows the guard
+			// on x, so every rewind past tick is served.
+			exits: []string{"bridge", "suspend", "resume"}},
 	}
 }
 
@@ -8783,14 +8806,17 @@ func suspendedParamRows() []runTest {
 	anyT, i32 := types.TypeAny(), types.TypeI32()
 	box := types.NewStructType(types.NewStructField(types.TypeF64()))
 	tick := &types.Tag{Name: "tick", Type: &types.FunctionType{}}
-	// f(n, x) { x = a.field; suspend tick(); y = x; loop; return n }
+	// f(n, x) { x = a.field; loop; suspend tick(); y = x; return n }. The loop
+	// runs natively in the fresh start and pays for the served resume, so g
+	// stays native.
 	f := function(&types.FunctionType{Params: []types.Type{i32, anyT}, Returns: []types.Type{i32}}, []types.Type{box, i32, anyT}, func(b *instr.Builder) {
 		loop, done := b.Label(), b.Label()
 		b.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 2).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET).Emit(instr.LOCAL_SET, 1)
-		b.Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_SET, 4)
 		b.Bind(loop).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 3).Emit(instr.I32_GE_S).BrIf(done)
 		b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3).Br(loop)
-		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		b.Bind(done)
+		b.Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_SET, 4)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
 	})
 	rest := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{i32}})
 	// g passes each body the same string and sums what the bodies return.
@@ -8822,7 +8848,7 @@ func suspendedParamRows() []runTest {
 	kept := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
 		program.WithTags(tick), program.WithConstants(types.String("one"), h, k))
 	return []runTest{
-		{name: "a suspension releases the reference an any param held before its scalar", program: prog, values: []types.Value{types.I32(bodies * (bodies - 1) / 2)}, exits: []string{"call"}},
+		{name: "a suspension releases the reference an any param held before its scalar", program: prog, values: []types.Value{types.I32(bodies * (bodies - 1) / 2)}, exits: []string{"bridge", "call", "suspend"}},
 		{name: "a resumed body releases the any param it never writes", program: kept, values: []types.Value{types.I32(bodies)}, exits: []string{"call"}},
 	}
 }
@@ -8972,13 +8998,17 @@ func switchedRows() []runTest {
 			b.Emit(instr.LOCAL_GET, 2).Emit(instr.CONST_GET, 8).Emit(instr.CALL)
 			b.Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_LEN).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
 		}, sum(0)+2*generated, "bridge", "suspend"),
-		row("a generator alternates an unwound helper with a captured one", drive{}, func(b *instr.Builder) {
+		// The second reference makes every native suspension move the image to
+		// a new handle, so those of the unwound helper show as suspend. One body in 16
+		// takes the captured helper, which keeps an i64 live across its SUSPEND
+		// and falls back.
+		row("a generator alternates an unwound helper with a captured one", drive{held: true}, func(b *instr.Builder) {
 			captured, after := b.Label(), b.Label()
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_AND).BrIf(captured)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 15).Emit(instr.I32_AND).Emit(instr.I32_EQZ).BrIf(captured)
 			b.Emit(instr.CONST_GET, 4).Emit(instr.CALL).Br(after)
 			b.Bind(captured).Emit(instr.CONST_GET, 9).Emit(instr.CALL)
 			b.Bind(after)
-		}, sum(0), "deopt"),
+		}, sum(0), "deopt", "suspend"),
 		row("a generator's helper awaits through a dynamic call", drive{}, func(b *instr.Builder) {
 			b.Emit(instr.CONST_GET, 3).Emit(instr.CONST_GET, 13).Emit(instr.CALL)
 		}, sum(0), "suspend"),
