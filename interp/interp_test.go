@@ -8741,7 +8741,37 @@ func rewoundRows() []runTest {
 	})
 	prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
 		program.WithTypes(types.TypeString()), program.WithTags(swap, tick), program.WithConstants(types.String("one"), f, g))
-	return []runTest{{name: "a resumed body reads the string a threaded resumption left in an any local", program: prog, values: []types.Value{types.I32(resumed)}, exits: []string{"call", "suspend"}}}
+	// h() { any x = 7; x = suspend swap(); a = (x is i32) + 1; x = 7;
+	// suspend tick(); return a }; a string resumption makes a one.
+	h := function(&types.FunctionType{Returns: []types.Type{i32}}, []types.Type{anyT, i32}, func(b *instr.Builder) {
+		b.Emit(instr.I32_CONST, 7).Emit(instr.LOCAL_SET, 0).Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.I32_CONST, 7).Emit(instr.LOCAL_SET, 0).Emit(instr.SUSPEND, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+	})
+	gives := types.NewContinuationType(&types.FunctionType{Params: []types.Type{anyT}, Returns: []types.Type{i32}})
+	rests := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{i32}})
+	// k resumes every body with 7 on the first run and the string on the
+	// next, and sums what the bodies return.
+	k := function(&types.FunctionType{Returns: []types.Type{i32}}, []types.Type{i32, i32, gives, rests}, func(b *instr.Builder) {
+		loop, done, swapped, ticked, str, end := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+		tags, clauses := []uint64{0, 1}, []instr.Label{swapped, ticked}
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, resumed).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Resume(tags, clauses...).Br(end)
+		b.Bind(swapped).Emit(instr.LOCAL_SET, 2)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, resumed/2).Emit(instr.I32_GE_S).BrIf(str)
+		b.Emit(instr.I32_CONST, 7).Emit(instr.LOCAL_GET, 2).Resume(tags, clauses...).Br(end)
+		b.Bind(str).Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_GET, 2).Resume(tags, clauses...).Br(end)
+		b.Bind(ticked).Emit(instr.LOCAL_SET, 3).Emit(instr.LOCAL_GET, 3).Resume(tags, clauses...).Br(end)
+		b.Bind(end).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+	})
+	mixed := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
+		program.WithTypes(i32), program.WithTags(swap, tick), program.WithConstants(types.String("one"), h, k))
+	return []runTest{
+		{name: "a resumed body reads the string a threaded resumption left in an any local", program: prog, values: []types.Value{types.I32(resumed)}, exits: []string{"call", "suspend"}},
+		{name: "a resumed body keeps what a passed kind test decided", program: mixed, values: []types.Value{types.I32(resumed/2*2 + resumed/2)}, exits: []string{"call", "suspend"}},
+	}
 }
 
 // suspendedParamRows are bodies whose any param holds a reference in a slot
