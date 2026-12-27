@@ -67,7 +67,7 @@ Native code serves maps of every key kind (`i1`, `i8`, `i32`, `i64`, `f32`, `f64
 
 An `Array`, `Struct`, or `Map` owns the references its words hold and releases them through the heap it is bound to. A constructor binds the container to the heap it is given. A container built with a nil heap is unbound, and `Heap.Adopt` binds it without changing a count; `Interpreter.Alloc`, `Push`, and `Store` adopt through it, and `Heap.Add` takes only a container already bound to its heap. Those three return `ErrTypeMismatch` for a container bound to another heap. An unbound container panics with `ErrDetached` when it must reach a heap: to release a reference, or, for a map, to read a reference key.
 
-Every method finishes its structural change before it releases anything, so a finalizer (`io.Closer.Close`) that reaches the container sees it whole. `Heap.Retain` counts `null`; `Heap.Release`, and the release of a reclaimed or replaced value's references, skip it, so `null`'s count never falls and a `null` word is never owed a release.
+Every method finishes its structural change before it releases anything, so a finalizer (`io.Closer.Close`) that reaches the container sees it whole. `null` is never counted: `Heap.Retain` and `Heap.Release` skip it, as does the release of a reclaimed or replaced value's references.
 
 | `Array` method | Ownership |
 |---|---|
@@ -76,10 +76,10 @@ Every method finishes its structural change before it releases anything, so a fi
 | `SetIndex` | takes the new word, releases the replaced one |
 | `SwapIndex` | takes the new word; the replaced one moves to the caller |
 | `Fill(v, from, n)` | takes one reference to `v` and adds `n-1`; `n` not positive releases `v`; releases the replaced words |
-| `Copy(at, src, from, n)` | retains the copied words, `null` included, and releases the replaced words; `src` may be the array itself |
+| `Copy(at, src, from, n)` | retains the copied words and releases the replaced words; `src` may be the array itself |
 | `Append` | takes the words |
 | `Delete` | the removed word moves to the caller; the vacated word becomes `null` |
-| `Clone` | a bound copy retains every reference, `null` included; an unbound copy shares its words |
+| `Clone` | a bound copy retains every reference; an unbound copy shares its words |
 
 | `Struct` method | Ownership |
 |---|---|
@@ -97,7 +97,7 @@ Every method finishes its structural change before it releases anything, so a fi
 | `LoadAndDelete` | borrowed; the stored key is released | moves to the caller |
 | `Delete` | borrowed; the stored key is released | released |
 | `Clear` | every key released once | every value released once |
-| `Clone` | a bound copy retains every ref, `null` included | same |
+| `Clone` | a bound copy retains every ref | same |
 
 Indexes behave like Go indexing: an index out of range panics. The interpreter checks every index before it calls a method.
 

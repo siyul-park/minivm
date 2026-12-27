@@ -449,14 +449,13 @@ func constStandalone(current step, input value) jen.Code {
 	owned = append(owned, input.check...)
 	owned = append(owned, input.body...)
 	owned = append(owned,
-		jen.Id("i").Dot("heap").Dot("Inc").Call(jen.Id("addr"), jen.Lit(1)),
+		jen.Id("i").Dot("heap").Dot("Retain").Call(input.boxed),
 		push(input.boxed),
 		jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(width(current.op)),
 	)
 	compile = append(compile,
 		jen.Switch(jen.Add(boxed).Dot("Kind").Call()).Block(
 			jen.Case(jen.Qual(typesPkg, "KindRef")).Block(
-				jen.Id("addr").Op(":=").Add(boxed).Dot("Ref").Call(),
 				jen.Return(closure(owned...)),
 			),
 		),

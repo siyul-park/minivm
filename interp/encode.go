@@ -657,7 +657,7 @@ func (e *Encoder) reset(i *Interpreter, r *Registry) {
 // heap as it found it rather than stranding what it already allocated.
 func (e *Encoder) discard() {
 	for _, addr := range e.owned {
-		e.interp.heap.Dec(addr)
+		e.interp.heap.Release(types.BoxRef(addr))
 	}
 	e.owned = nil
 }

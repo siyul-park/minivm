@@ -541,9 +541,7 @@ func (i *Interpreter) SetGlobal(idx int, val types.Boxed) error {
 		return nil
 	}
 	i.globals[idx] = val
-	if old.Kind() == types.KindRef {
-		i.heap.Dec(old.Ref())
-	}
+	i.heap.Release(old)
 	return nil
 }
 
@@ -583,9 +581,7 @@ func (i *Interpreter) SetLocal(idx int, val types.Boxed) error {
 		return nil
 	}
 	i.stack[addr] = val
-	if old.Kind() == types.KindRef {
-		i.heap.Dec(old.Ref())
-	}
+	i.heap.Release(old)
 	return nil
 }
 
@@ -672,7 +668,7 @@ func (i *Interpreter) Alloc(val types.Value) (addr int, err error) {
 			if !i.heap.Alive(addr) {
 				return 0, ErrSegmentationFault
 			}
-			i.heap.Inc(addr, 1)
+			i.heap.Retain(v)
 			return addr, nil
 		}
 		val = types.Unbox(v)
@@ -681,7 +677,7 @@ func (i *Interpreter) Alloc(val types.Value) (addr int, err error) {
 		if !i.heap.Alive(addr) {
 			return 0, ErrSegmentationFault
 		}
-		i.heap.Inc(addr, 1)
+		i.heap.Retain(types.BoxRef(addr))
 		return addr, nil
 	}
 	if i.owner(val) >= 0 || !i.heap.Adopt(val) {
@@ -701,7 +697,7 @@ func (i *Interpreter) Retain(addr int) (types.Value, error) {
 	if !i.heap.Alive(addr) {
 		return nil, ErrSegmentationFault
 	}
-	i.heap.Inc(addr, 1)
+	i.heap.Retain(types.BoxRef(addr))
 	val := i.heap.At(addr)
 	i.own(addr, val)
 	return val, nil
@@ -713,7 +709,7 @@ func (i *Interpreter) Release(addr int) error {
 	if !i.heap.Alive(addr) {
 		return ErrSegmentationFault
 	}
-	i.heap.Dec(addr)
+	i.heap.Release(types.BoxRef(addr))
 	return nil
 }
 
@@ -813,7 +809,7 @@ func (i *Interpreter) Pop() (types.Value, error) {
 	}
 	i.sp--
 	boxed := i.stack[i.sp]
-	if boxed.Kind() != types.KindRef {
+	if boxed.Kind() != types.KindRef || boxed.Ref() == 0 {
 		return types.Unbox(boxed), nil
 	}
 	val := i.heap.Detach(boxed.Ref())
@@ -1024,7 +1020,6 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 	}
 	i.fp = 1
 	i.fr = &i.frames[0]
-	i.heap.Inc(0, 1)
 
 	i.threshold = -1
 	if jitEnabled(opt) {
@@ -1626,10 +1621,6 @@ func (i *Interpreter) fit(n int) {
 // seed restores each global from its declaration rather than its previous value.
 func (i *Interpreter) seed() {
 	for idx, typ := range i.globalTypes {
-
-		if typ.Kind() == types.KindRef {
-			i.heap.Inc(0, 1)
-		}
 		i.globals[idx] = types.Zero(typ.Kind())
 	}
 }

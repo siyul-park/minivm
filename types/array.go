@@ -173,10 +173,10 @@ func (a *Array) Fill(v Boxed, from, n int) {
 	var local [8]Boxed
 	old := replaced(local[:0], window)
 	var h *Heap
-	if len(old) > 0 || (v.Kind() == KindRef && n > 1) {
+	if len(old) > 0 || (owns(v) && n > 1) {
 		h = a.bound()
 	}
-	if v.Kind() == KindRef && n > 1 {
+	if owns(v) && n > 1 {
 		h.Inc(v.Ref(), n-1)
 	}
 	for i := from; i < from+n; i++ {
@@ -291,7 +291,7 @@ func (a *Array) Refs(dst []Ref) []Ref {
 }
 
 // Clone returns a copy of a with its own element slice. A bound copy retains
-// every reference it holds, null included, so both arrays own theirs. An
+// every reference it holds, so both arrays own theirs. An
 // unbound copy shares its words.
 func (a *Array) Clone() *Array {
 	c := &Array{Typ: a.Typ, elems: slices.Clone(a.elems), binding: a.binding}

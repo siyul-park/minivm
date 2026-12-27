@@ -661,7 +661,7 @@ func (m *Machine) Suspend(a *asm.Assembler, c compile.Suspend, s compile.Site) {
 		target.LDR(next, prompt, int16(jit.PromptNext)),
 		target.LDR(handle, prompt, int16(jit.PromptCont)),
 	)
-	m.count(a, handle, c.Fallback, false)
+	m.count(a, handle, c.Fallback)
 	cont := m.container(a, handle)
 	prepare, resume := s.Prepare(handle)
 	a.Emit(
@@ -757,7 +757,7 @@ func (m *Machine) Suspend(a *asm.Assembler, c compile.Suspend, s compile.Site) {
 		target.STR(target.X16, Ctx, int16(jit.OffsetUnwind+jit.UnwindFrames)),
 	)
 	m.limit(a, size)
-	m.count(a, handle, c.Fallback, false)
+	m.count(a, handle, c.Fallback)
 	a.Emit(target.CMPI(target.X17, 1), target.BCondLabel(target.OpBNE, prepare))
 	a.Emit(
 		target.LDR(target.X16, cont, int16(layout.Frames+jit.OffsetSliceCap)),
@@ -2432,7 +2432,7 @@ func (m *Machine) next(a *asm.Assembler, op ssa.Operation, s compile.Site) bool 
 	handle, deopt := s.Reg(op.Args[0]), s.Deopt()
 	exit, resume := s.Bridge()
 
-	m.count(a, handle, deopt, true)
+	m.count(a, handle, deopt)
 	a.Emit(target.CMPI(target.X17, 1), target.BCondLabel(target.OpBNE, deopt))
 	slot := m.heap(a, handle)
 	a.Emit(target.LDR(target.X16, slot, 0))
@@ -2570,10 +2570,10 @@ func (m *Machine) cell(a *asm.Assembler, ref, dst asm.Reg, miss asm.Label) {
 }
 
 // retain counts one more reference to ref, as Heap.Retain:
-// any reference, the null one included.
+// never the null one.
 func (m *Machine) retain(a *asm.Assembler, ref asm.VReg) {
 	skip := a.Label()
-	m.count(a, ref, skip, true)
+	m.count(a, ref, skip)
 	a.Emit(target.ADDI(target.X17, target.X17, 1), target.STR(target.X17, target.X16, 0))
 	a.Bind(skip)
 }
@@ -3096,7 +3096,7 @@ func (m *Machine) replace(a *asm.Assembler, s compile.Site, p address, word asm.
 // release the object and what it holds.
 func (m *Machine) release(a *asm.Assembler, ref asm.VReg, s compile.Site) {
 	last, resume := s.Release(ref)
-	m.count(a, ref, resume, false)
+	m.count(a, ref, resume)
 	a.Emit(
 		target.CMPI(target.X17, 1),
 		target.BCondLabel(target.OpBLE, last),
@@ -3107,16 +3107,14 @@ func (m *Machine) release(a *asm.Assembler, ref asm.VReg, s compile.Site) {
 }
 
 // count points X16 at the reference count of ref and loads it into X17. A
-// value that is no reference skips; so does the null reference, a zero index,
-// unless null is counted. The count stays in X17 past rows that write only
-// X16, as container's do: Suspend tests it after them.
-func (m *Machine) count(a *asm.Assembler, ref asm.VReg, skip asm.Label, null bool) {
+// value that is no reference skips, and so does the null one, a zero index. The
+// count stays in X17 past rows that write only X16, as container's do: Suspend
+// tests it after them.
+func (m *Machine) count(a *asm.Assembler, ref asm.VReg, skip asm.Label) {
 	expectRef(a, ref, skip)
-	a.Emit(target.SBFX(target.X17, ref, 0, 32))
-	if !null {
-		a.Emit(target.CBZLabel(target.X17, skip))
-	}
 	a.Emit(
+		target.SBFX(target.X17, ref, 0, 32),
+		target.CBZLabel(target.X17, skip),
 		target.LDR(target.X16, Ctx, int16(jit.OffsetRC)),
 		target.LSLI(target.X17, target.X17, 3),
 		target.ADD(target.X16, target.X16, target.X17),

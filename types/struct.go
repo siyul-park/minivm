@@ -189,7 +189,7 @@ func (s *Struct) Refs(dst []Ref) []Ref {
 }
 
 // Clone returns a copy of s with its own field storage. A bound copy retains
-// every reference field, null included, so both structs own theirs. An unbound
+// every reference field, so both structs own theirs. An unbound
 // copy shares its words.
 func (s *Struct) Clone() *Struct {
 	c := NewStruct(s.heap, s.Typ)

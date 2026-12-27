@@ -76288,7 +76288,7 @@ func fuseConstGet213(c *threader, start int) func(*Interpreter) {
 				}
 				for _, value := range args {
 					if value.Kind() == types.KindRef {
-						i.heap.Dec(value.Ref())
+						i.heap.Release(value)
 					}
 				}
 				copy(i.stack[base:], results)
@@ -76482,7 +76482,7 @@ func fuseConstGet215(c *threader, start int) func(*Interpreter) {
 				}
 				for _, value := range args {
 					if value.Kind() == types.KindRef {
-						i.heap.Dec(value.Ref())
+						i.heap.Release(value)
 					}
 				}
 				copy(i.stack[base:], results)
@@ -122513,12 +122513,12 @@ var (
 						}
 						for _, value := range args {
 							if value.Kind() == types.KindRef {
-								i.heap.Dec(value.Ref())
+								i.heap.Release(value)
 							}
 						}
 						for _, value := range i.stack[top-1 : top] {
 							if value.Kind() == types.KindRef {
-								i.heap.Dec(value.Ref())
+								i.heap.Release(value)
 							}
 						}
 						copy(i.stack[base:], results)
@@ -122749,12 +122749,12 @@ var (
 						}
 						for _, value := range args {
 							if value.Kind() == types.KindRef {
-								i.heap.Dec(value.Ref())
+								i.heap.Release(value)
 							}
 						}
 						for _, value := range i.stack[top-1 : top] {
 							if value.Kind() == types.KindRef {
-								i.heap.Dec(value.Ref())
+								i.heap.Release(value)
 							}
 						}
 						copy(i.stack[base:], results)
@@ -123026,12 +123026,11 @@ var (
 			r0 := c.constants[i0]
 			switch r0.Kind() {
 			case types.KindRef:
-				addr := r0.Ref()
 				return func(i *Interpreter) {
 					if i.sp == len(i.stack) {
 						panic(ErrStackOverflow)
 					}
-					i.heap.Inc(addr, 1)
+					i.heap.Retain(r0)
 					i.stack[i.sp] = r0
 					i.sp++
 					i.fr.ip += 3
@@ -123120,7 +123119,6 @@ var (
 				if i.sp == len(i.stack) {
 					panic(ErrStackOverflow)
 				}
-				i.heap.Inc(0, 1)
 				i.stack[i.sp] = types.BoxedNull
 				i.sp++
 				i.fr.ip++

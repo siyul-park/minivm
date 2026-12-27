@@ -12,8 +12,9 @@ import (
 // references and collecting unreachable cycles. It is not safe for concurrent
 // use, and it MUST NOT be copied after first use.
 //
-// Address 0 is the runtime's null slot: Inc counts it like any slot, and
-// callers of Dec skip it. The methods that name an address take it unchecked,
+// Address 0 is the runtime's null slot, which is never counted: Retain and
+// Release skip it, and it MUST NOT be passed to Inc or Dec. The methods that
+// name an address take it unchecked,
 // for the runtime that owns the heap: a caller that cannot trust an address
 // checks it with Alive first.
 type Heap struct {
@@ -203,11 +204,14 @@ func (h *Heap) Detach(addr int) Value {
 	return v
 }
 
-// Retain adds one reference to the value v refers to, null included, and
-// ignores a v that is not a reference, for the runtime that owns the heap.
+// Retain adds one reference to the value v refers to, and ignores null and a v
+// that is not a reference, for the runtime that owns the heap.
+//
+//gcassert:inline
 func (h *Heap) Retain(v Boxed) {
-	if v.Kind() == KindRef {
-		h.Inc(v.Ref(), 1)
+	// int32(v) is v.Ref() without the payload mask, as in Release.
+	if addr := int(int32(v)); uint64(v)>>VBits == refTag && addr != 0 {
+		h.rc[addr]++
 	}
 }
 
@@ -278,14 +282,14 @@ func (h *Heap) Recount(roots []Boxed) {
 			continue
 		}
 		addr := val.Ref()
-		if addr >= 0 && addr < len(h.rc) {
+		if addr > 0 && addr < len(h.rc) {
 			h.rc[addr]++
 		}
 	}
 	for addr := 1; addr < len(h.objects); addr++ {
 		for _, ref := range h.refs(h.objects[addr]) {
 			child := int(ref)
-			if child >= 0 && child < len(h.rc) {
+			if child > 0 && child < len(h.rc) {
 				h.rc[child]++
 			}
 		}

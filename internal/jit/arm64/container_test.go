@@ -24,7 +24,7 @@ func retainRows(ref asm.VReg) []asm.Instruction {
 	rows = append(rows, target.LDI(target.X17, types.Mark(types.KindRef)>>49)...)
 	rows = append(rows,
 		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, asm.Label(2)),
-		target.SBFX(target.X17, ref, 0, 32),
+		target.SBFX(target.X17, ref, 0, 32), target.CBZLabel(target.X17, asm.Label(2)),
 		target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetRC)),
 		target.LSLI(target.X17, target.X17, 3),
 		target.ADD(target.X16, target.X16, target.X17),

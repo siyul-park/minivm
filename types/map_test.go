@@ -1271,7 +1271,6 @@ func TestMap_Clone(t *testing.T) {
 		src.Store(k, v)
 		src.Store(types.BoxedNull, types.BoxedNull)
 		src.Store(types.BoxI32(1), types.BoxI32(2))
-		nulls := h.Count(0)
 
 		c := src.Clone()
 		require.Same(t, typ, c.Typ)
@@ -1279,7 +1278,7 @@ func TestMap_Clone(t *testing.T) {
 		require.Equal(t, src.String(), c.String())
 		require.Equal(t, 2, h.Count(k.Ref()))
 		require.Equal(t, 2, h.Count(v.Ref()))
-		require.Equal(t, nulls+2, h.Count(0))
+		require.Equal(t, 1, h.Count(0))
 
 		c.Store(text(h, "k"), types.BoxI32(9))
 		c.Delete(types.BoxI32(1))

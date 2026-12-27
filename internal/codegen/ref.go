@@ -30,7 +30,6 @@ func produce(state *state, current step) (value, error) {
 		result.check = append(result.check, overflowAt(result.at))
 		result.push = append(result.push, result.check...)
 		result.push = append(result.push,
-			jen.Id("i").Dot("heap").Dot("Inc").Call(jen.Lit(0), jen.Lit(1)),
 			push(result.boxed),
 			next(),
 		)

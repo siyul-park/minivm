@@ -394,16 +394,17 @@ func TestHeap_Detach(t *testing.T) {
 func TestHeap_Retain(t *testing.T) {
 	t.Run("counts a reference", func(t *testing.T) {
 		h := types.NewHeap(2, 0, types.Hooks{})
+		h.Add(types.Null)
 		addr := h.Add(types.I32(1))
 		h.Retain(types.BoxRef(addr))
 		require.Equal(t, 2, h.Count(addr))
 	})
 
-	t.Run("counts null", func(t *testing.T) {
+	t.Run("ignores null", func(t *testing.T) {
 		h := types.NewHeap(2, 0, types.Hooks{})
-		null := h.Add(types.I32(0))
-		h.Retain(types.BoxRef(null))
-		require.Equal(t, 2, h.Count(null))
+		h.Add(types.Null)
+		h.Retain(types.BoxedNull)
+		require.Equal(t, 1, h.Count(0))
 	})
 
 	t.Run("ignores a value that is not a reference", func(t *testing.T) {

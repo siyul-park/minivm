@@ -646,7 +646,7 @@ func TestNew(t *testing.T) {
 		}
 		require.Contains(t, ssa.Format(f), "array.view")
 
-		heap := []types.Value{nil, types.TypedArray[int32]{10, 20, 30, 40, 50, 60, 70}, types.NewMap(nil, types.NewMapType(types.NewArrayType(types.TypeI32()), types.TypeI32()), 0)}
+		heap := []types.Value{nil, types.TypedArray[int32]{10, 20, 30, 40, 50, 60, 70}, types.NewMap(types.NewHeap(0, 0, types.Hooks{}), types.NewMapType(types.NewArrayType(types.TypeI32()), types.TypeI32()), 0)}
 		stack := []types.Boxed{types.BoxRef(1), types.BoxRef(2), 0, 0}
 		// RETURN releases both reference params; counts above one keep
 		// those releases from reaching the last reference.
@@ -708,7 +708,11 @@ func TestNew(t *testing.T) {
 			Code: instr.Marshal(insts),
 		}
 
-		array := types.NewArray(nil, types.NewArrayType(types.TypeAny()), 0)
+		h := types.NewHeap(0, 0, types.Hooks{})
+		for range 3 {
+			h.Add(types.Null)
+		}
+		array := types.NewArray(h, types.NewArrayType(types.TypeAny()), 0)
 		array.Append(types.BoxRef(2))
 		heap := []types.Value{nil, array, nil}
 		rc := []int{0, 2, 1}
@@ -745,7 +749,7 @@ func TestNew(t *testing.T) {
 		f, _, err := transform.Translate(m, nil, 1, fn, 0)
 		require.NoError(t, err)
 
-		s := types.NewStruct(nil, record, types.BoxI32(5))
+		s := types.NewStruct(types.NewHeap(0, 0, types.Hooks{}), record, types.BoxI32(5))
 		heap := []types.Value{nil, nil, s}
 		stack := make([]types.Boxed, 4)
 		code, _ := lower(t, arm64.New(), f, fn, m.Objects, 0, false)
@@ -778,7 +782,7 @@ func TestNew(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpStructSet, Args: []ssa.Value{guarded, idx, val}, State: at})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 
-		s := types.NewStruct(nil, record, types.BoxI32(0))
+		s := types.NewStruct(types.NewHeap(0, 0, types.Hooks{}), record, types.BoxI32(0))
 		heap := []types.Value{nil, s}
 		stack := []types.Boxed{0}
 		code, _ := lower(t, arm64.New(), b.Build(), frame(nil, nil), nil, 0, false)
@@ -808,7 +812,7 @@ func TestNew(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpStructSet, Args: []ssa.Value{guarded, idx, val}, State: at})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 
-		s := types.NewStruct(nil, record, types.BoxI1(false))
+		s := types.NewStruct(types.NewHeap(0, 0, types.Hooks{}), record, types.BoxI1(false))
 		heap := []types.Value{nil, s}
 		stack := []types.Boxed{0}
 		code, exits := lower(t, arm64.New(), b.Build(), frame(nil, nil), nil, 0, false)
@@ -1857,7 +1861,7 @@ func TestMachine_Lower(t *testing.T) {
 			}, lower: true,
 		},
 		{
-			name: "retain counts any reference up",
+			name: "retain counts a non-null reference up",
 			regs: regs{1: ssa.TypeRef},
 			op:   ssa.Operation{Op: ssa.OpRefRetain, Args: []ssa.Value{1}},
 			rows: slices.Concat(
@@ -1867,6 +1871,7 @@ func TestMachine_Lower(t *testing.T) {
 					target.CMP(target.X16, target.X17),
 					target.BCondLabel(target.OpBNE, 2),
 					target.SBFX(target.X17, x(1), 0, 32),
+					target.CBZLabel(target.X17, 2),
 				},
 				counter,
 				[]asm.Instruction{target.ADDI(target.X17, target.X17, 1), target.STR(target.X17, target.X16, 0)},
@@ -3396,6 +3401,7 @@ func TestMachine_Lower(t *testing.T) {
 				target.CMP(target.X16, target.X17),
 				target.BCondLabel(target.OpBNE, skip),
 				target.SBFX(target.X17, ref, 0, 32),
+				target.CBZLabel(target.X17, skip),
 			},
 			counter,
 			[]asm.Instruction{target.ADDI(target.X17, target.X17, 1), target.STR(target.X17, target.X16, 0)},
@@ -4137,7 +4143,7 @@ func TestMachine_Lower(t *testing.T) {
 		handle := reg(ref, 1)
 		rows := []asm.Instruction{target.LSRI(target.X16, handle, 49)}
 		rows = append(rows, target.LDI(target.X17, types.Mark(types.KindRef)>>49)...)
-		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit), target.SBFX(target.X17, handle, 0, 32))
+		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit), target.SBFX(target.X17, handle, 0, 32), target.CBZLabel(target.X17, exit))
 		rows = append(rows, counter...)
 		rows = append(rows,
 			target.CMPI(target.X17, 1), target.BCondLabel(target.OpBNE, exit),

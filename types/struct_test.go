@@ -149,16 +149,15 @@ func TestStruct_SetField(t *testing.T) {
 		require.Equal(t, 1, h.Count(v.Ref()))
 	})
 
-	t.Run("null is never released", func(t *testing.T) {
+	t.Run("null is never counted", func(t *testing.T) {
 		h, ref := arrayFixture(types.Hooks{})
 		old := ref()
 		s := types.NewStruct(h, refTyp, old, types.BoxedNull)
-		h.Retain(types.BoxedNull)
 
 		s.SetField(0, types.BoxedNull)
-		require.Equal(t, 2, h.Count(0))
+		require.Equal(t, 1, h.Count(0))
 		s.SetField(1, ref())
-		require.Equal(t, 2, h.Count(0))
+		require.Equal(t, 1, h.Count(0))
 	})
 
 	t.Run("a finalizer sees the new word", func(t *testing.T) {
@@ -290,13 +289,12 @@ func TestStruct_Clone(t *testing.T) {
 		require.Equal(t, 1, h.Count(r.Ref()))
 	})
 
-	t.Run("a bound copy counts a null reference field", func(t *testing.T) {
+	t.Run("a bound copy does not count a null reference field", func(t *testing.T) {
 		h, _ := arrayFixture(types.Hooks{})
 		bound := types.NewStruct(h, typ, types.BoxI32(1), types.BoxedNull)
-		nulls := h.Count(0)
 
 		bound.Clone()
-		require.Equal(t, nulls+1, h.Count(0))
+		require.Equal(t, 1, h.Count(0))
 	})
 
 	t.Run("an unbound copy shares its words", func(t *testing.T) {

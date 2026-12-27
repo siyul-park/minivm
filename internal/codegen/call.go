@@ -408,8 +408,9 @@ func adjust(expr jen.Code, delta int) *jen.Statement {
 
 func releaseArgs(args jen.Code) jen.Code {
 	return jen.For(jen.List(jen.Id("_"), jen.Id("value")).Op(":=").Range().Add(args)).Block(
+		// Most arguments are scalars, which this test skips fastest.
 		jen.If(jen.Id("value").Dot("Kind").Call().Op("==").Qual(typesPkg, "KindRef")).Block(
-			jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("value").Dot("Ref").Call()),
+			jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("value")),
 		),
 	)
 }
