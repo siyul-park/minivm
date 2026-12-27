@@ -4211,7 +4211,7 @@ var runTests = slices.Concat([]runTest{
 		values:  []types.Value{types.I64(1 << 50), types.I64(5)},
 		exits:   []string{"bridge", "call"},
 	},
-}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), machineRows(), hostReadRows(), restoredRows(), yieldedRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
+}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), machineRows(), hostReadRows(), restoredRows(), yieldedRows(), rewoundRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
 
@@ -8622,6 +8622,40 @@ func restoredRows() []runTest {
 		values:  []types.Value{types.I32(77)},
 		exits:   []string{"deopt", "suspend"},
 	})
+}
+
+// rewoundRows are bodies native code resumes with a value another tier wrote.
+func rewoundRows() []runTest {
+	const resumed = 600
+	anyT, i32 := types.TypeAny(), types.TypeI32()
+	swap := &types.Tag{Name: "swap", Type: &types.FunctionType{Returns: []types.Type{anyT}}}
+	tick := &types.Tag{Name: "tick", Type: &types.FunctionType{}}
+	// f() { any x = 7; x = suspend swap(); 3 times suspend tick(); return x }
+	f := function(&types.FunctionType{Returns: []types.Type{anyT}}, []types.Type{anyT, i32}, func(b *instr.Builder) {
+		loop, done := b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 7).Emit(instr.LOCAL_SET, 0).Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_SET, 0)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.SUSPEND, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+	})
+	give := types.NewContinuationType(&types.FunctionType{Params: []types.Type{anyT}, Returns: []types.Type{anyT}})
+	rest := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{anyT}})
+	// g swaps a string in every body and counts the bodies that return it.
+	g := function(&types.FunctionType{Returns: []types.Type{i32}}, []types.Type{i32, i32, give, rest}, func(b *instr.Builder) {
+		loop, done, swapped, ticked, end := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+		tags, clauses := []uint64{0, 1}, []instr.Label{swapped, ticked}
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, resumed).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Resume(tags, clauses...).Br(end)
+		b.Bind(swapped).Emit(instr.LOCAL_SET, 2)
+		b.Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_GET, 2).Resume(tags, clauses...).Br(end)
+		b.Bind(ticked).Emit(instr.LOCAL_SET, 3).Emit(instr.LOCAL_GET, 3).Resume(tags, clauses...).Br(end)
+		b.Bind(end).Emit(instr.REF_TEST, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+	})
+	prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
+		program.WithTypes(types.TypeString()), program.WithTags(swap, tick), program.WithConstants(types.String("one"), f, g))
+	return []runTest{{name: "a resumed body reads the string a threaded resumption left in an any local", program: prog, values: []types.Value{types.I32(resumed)}, exits: []string{"call", "suspend"}}}
 }
 
 // yieldedRows are a driver whose bodies yield wide i64s as any values, which

@@ -226,7 +226,7 @@ Pad, entered with X25 at its callee's frame:
 3. At a `RESUME`, pop the call's prompt into the image's inner prompt past those of the prompts below it the suspension skipped: `fp` the body root's frame index, `sp` its base, and `cont` the handle, once the slot's clause has the `site` of this `RESUME` (else `ExitSuspend`); the body root frame takes the prompt's reference.
 4. Unwind on, or at the root branch to the completion block: copy the slots from the root's frame base up to `Unwind.End` into the image, write the image's lengths, its inner prompts' included, the root frame's `release`, and the state suspended, move the params to the root's frame base with the handle above them, zero the slots above them up to the params' old end, and return to the resumer.
 
-Rewind entry:
+Rewind entry: a point has none while an `i64` parameter is still current in its register, since its slot may hold a heap cell; while a value live past it is neither restored nor a constant; or while a restored value is a scalar a `guard.kind` of a `ref` yielded, or a block param fed by one, since threaded code may write the image with another kind there and the entry reloads without a guard. Such a body resumes in threaded code.
 
 1. Replay the prologue without zeroing locals.
 2. Reload the point's exit map values, the constants, and the register parameters still equal to their slots, and release each lent parameter the pad retained.

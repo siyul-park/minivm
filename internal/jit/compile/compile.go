@@ -47,6 +47,7 @@ type lowering struct {
 	states       map[ssa.Value]ssa.Operation
 	consts       map[ssa.Value]uint64
 	raw          map[ssa.Value]bool
+	assumes      map[ssa.Value]bool
 	homes        map[int]int
 	// outlets hold one build state per exit, in exit id order; exit ids
 	// index it instead of parallel slices.
@@ -1127,8 +1128,46 @@ func (l *lowering) point(op ssa.Operation, frame ssa.Frame, args int) *point {
 		}
 	}
 	slices.Sort(p.Consts)
+	// An image threaded code wrote may hold another kind where a guard this
+	// unit passed assumed one, and a rewind entry reloads without a guard.
+	if p.rewinds {
+		assumed := l.assumed()
+		for v := range restored {
+			p.rewinds = p.rewinds && !assumed[v]
+		}
+	}
 	l.points = append(l.points, p)
 	return p
+}
+
+// assumed returns the scalars a guard.kind of a reference yields, and the
+// block params an edge passes one to: what the unit takes for a scalar and
+// another tier may hold as any value.
+func (l *lowering) assumed() map[ssa.Value]bool {
+	if l.assumes != nil {
+		return l.assumes
+	}
+	l.assumes = map[ssa.Value]bool{}
+	for id := range l.f.Len() {
+		for _, op := range l.f.Block(id).Operations {
+			if op.Op == ssa.OpGuardKind && l.f.Type(op.Args[0]) == ssa.TypeRef {
+				l.assumes[op.Results[0]] = true
+			}
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for id := range l.f.Len() {
+			for _, e := range l.f.Block(id).Terminator.Edges {
+				for i, arg := range e.Args {
+					if param := l.f.Block(e.Block).Params[i]; l.assumes[arg] && !l.assumes[param] {
+						l.assumes[param], changed = true, true
+					}
+				}
+			}
+		}
+	}
+	return l.assumes
 }
 
 // after returns the values live past the operation being lowered.
