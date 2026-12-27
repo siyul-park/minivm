@@ -53,7 +53,7 @@ One wake (analysis, the first compiles, their garbage) costs ~0.3–0.6 ms of in
 
 ## Owners
 
-`architecture.md`'s Package Ownership table owns package boundaries. Within `interp/`, native execution and exit handling live in `jit.go` (`engine`: native context, entries, exit service, frame materialization, and the pool-shareable `shared` runtime's lifecycle); tier decisions and all their state live in `policy.go` (`policy`: thresholds, back-off, trivial gating, entry counts, refutations, ledgers, failed addresses, OSR headers and their submit, re-arm, and disable decisions), which reaches `shared` and its `feedback` (`feedback.go`: each interpreter's use of the runtime profiles `shared` holds) through named fields; the default structs built ahead for native code live in `tcache.go` (`tcache`). No type embeds another.
+`architecture.md`'s Package Ownership table owns package boundaries. Within `interp/`, native execution and exit handling live in `jit.go` (`engine`: native context, entries, exit service, frame materialization, and the pool-shareable `shared` runtime's lifecycle); compile decisions and all their state live in `policy.go` (`policy`: thresholds, back-off, trivial gating, refutations, ledgers, failed addresses, OSR headers and their submit, re-arm, and disable decisions), which reaches `shared` and its `feedback` (`feedback.go`: each interpreter's use of the runtime profiles `shared` holds) through named fields; the default structs built ahead for native code live in `tcache.go` (`tcache`). No type embeds another.
 
 ## Runtime contract
 

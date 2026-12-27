@@ -4442,10 +4442,10 @@ func alternatedLengths(low uint64) func(*testing.T) *program.Program {
 	}
 }
 
-// tieredCalls calls a function 100 times a run from a module that never
+// hotCallee calls a function 100 times a run from a module that never
 // compiles; relayed, that function calls a second one, too large to inline,
 // which only native code then reaches.
-func tieredCalls(relayed bool) func(*testing.T) *program.Program {
+func hotCallee(relayed bool) func(*testing.T) *program.Program {
 	return func(t *testing.T) *program.Program {
 		t.Helper()
 		leaf := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
@@ -12296,8 +12296,8 @@ func TestWithThreshold(t *testing.T) {
 			{"a callee reached only from native code is compiled", hotRecursion, 1, 8, 1, 0, 0},
 			{"a native-only callee is compiled across short runs", nativeOnlyCallee, 1, 8, 1, 0, 0},
 			// The module never compiles, so what compiles is a callee.
-			{"a hot callee is compiled", tieredCalls(false), 1, 8, 100, 0, 1},
-			{"a callee reached only from native code is compiled beside its caller", tieredCalls(true), 1, 8, 100, 0, 2},
+			{"a hot callee is compiled", hotCallee(false), 1, 8, 100, 0, 1},
+			{"a callee reached only from native code is compiled beside its caller", hotCallee(true), 1, 8, 100, 0, 2},
 			// The loop header is entered by each warm call and the final one.
 			{"a loop header is entered mid-call", midCallHeader, 1000, 8, warmCalls + 1, 0, 0},
 			{"a loop header the JIT cannot compile stays threaded", uncompilableHeader, 1, 64, 0, 0, 0},
