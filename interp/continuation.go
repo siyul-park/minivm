@@ -147,11 +147,7 @@ func (c *Continuation) Refs(dst []types.Ref) []types.Ref {
 	if c.held > 0 {
 		dst = append(dst, types.Ref(c.held))
 	}
-	for _, v := range c.stack {
-		if v.Kind() == types.KindRef {
-			dst = append(dst, types.Ref(v.Ref()))
-		}
-	}
+	dst = c.words(dst)
 	for _, f := range c.frames {
 		if f.release {
 			dst = append(dst, types.Ref(f.ref))
@@ -166,6 +162,48 @@ func (c *Continuation) Refs(dst []types.Ref) []types.Ref {
 // String returns the textual representation.
 func (c *Continuation) String() string {
 	return "continuation"
+}
+
+// words appends the references the stack image holds. An exact frame owns every
+// one of its words; a register frame those its node says it does, and the words
+// exact code holds above them.
+func (c *Continuation) words(dst []types.Ref) []types.Ref {
+	add := func(words []types.Boxed) {
+		for _, v := range words {
+			if v.Kind() == types.KindRef {
+				dst = append(dst, types.Ref(v.Ref()))
+			}
+		}
+	}
+	at := 0
+	for idx, f := range c.frames {
+		end := len(c.stack)
+		if idx+1 < len(c.frames) {
+			end = c.frames[idx+1].bp
+		}
+		add(c.stack[at:f.bp])
+		region := c.stack[f.bp:end]
+		at = end
+		u := f.routine
+		if u == nil {
+			add(region)
+			continue
+		}
+		for _, s := range u.refs {
+			if s >= maxParams || f.kept&(1<<s) == 0 {
+				add(region[s : s+1])
+			}
+		}
+		low := f.at.src.Low
+		for j, v := range u.code.Frame(int(f.at.index)).Stack[:low] {
+			if v.Owned {
+				add(region[u.slots+j : u.slots+j+1])
+			}
+		}
+		add(region[u.slots+low:])
+	}
+	add(c.stack[at:])
+	return dst
 }
 
 // consume ends c, releasing the reference its body held.

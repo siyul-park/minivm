@@ -17788,6 +17788,249 @@ func TestInterpreter_Run(t *testing.T) {
 		})
 	})
 
+	t.Run("spends the same fuel in register code and in exact code", func(t *testing.T) {
+		// counts loops for good on local slot, over a body long enough to weigh
+		// more than the back edge itself: 17 instructions a turn.
+		counts := func(b *instr.Builder, slot uint64) {
+			loop := b.Label()
+			b.Bind(loop)
+			for range 4 {
+				b.Emit(instr.LOCAL_GET, slot).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, slot)
+			}
+			b.Br(loop)
+		}
+		module := instr.NewBuilder()
+		counts(module, 0)
+		inRegisters := program.New(assembled(module), program.WithLocals(types.TypeI32()))
+		// A function of more params than a register frame takes runs exact.
+		const params = 64
+		typ := &types.FunctionType{Params: slices.Repeat([]types.Type{types.TypeI32()}, params)}
+		wide := function(typ, []types.Type{types.TypeI32()}, func(b *instr.Builder) { counts(b, params) })
+		call := instr.NewBuilder()
+		for range params {
+			call.Emit(instr.I32_CONST, 0)
+		}
+		call.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		exact := program.New(assembled(call), program.WithConstants(wide))
+
+		const fuel, tick = 1000, 8
+		// A unit is 16 instructions, and a back edge one more.
+		const turns, quantum = fuel * 16 / (16 + 17), tick*16/(16+17) + 1
+		reached := func(prog *program.Program, slot int) int {
+			vm := interp.MustNew(prog, interp.WithTick(tick), interp.WithFuel(fuel))
+			defer vm.Close()
+
+			require.ErrorIs(t, vm.Run(context.Background()), interp.ErrFuelExhausted)
+			v, err := vm.Local(slot)
+			require.NoError(t, err)
+			// Four adds make one turn.
+			return int(v.I32()) / 4
+		}
+
+		registered(t, func() {
+			exact := reached(exact, params)
+
+			require.InDelta(t, turns, exact, quantum)
+			require.InDelta(t, exact, reached(inRegisters, 0), quantum)
+		})
+	})
+
+	t.Run("calls no host function after a cancel in register code", func(t *testing.T) {
+		var calls int
+		var cancel context.CancelFunc
+		cancels := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+			calls++
+			cancel()
+			return 0, nil, nil
+		})
+		// No safepoint of a back edge or a call stands between the two calls.
+		for _, tt := range []struct {
+			name string
+			code []instr.Instruction
+		}{
+			{name: "a callee the call names", code: []instr.Instruction{
+				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
+			}},
+			{name: "a callee of a loop", code: assembledBy(func(b *instr.Builder) {
+				loop := b.Label()
+				b.Bind(loop).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Br(loop)
+			})},
+		} {
+			prog := program.New(tt.code, program.WithConstants(cancels))
+			registered(t, func() {
+				calls = 0
+				vm := interp.MustNew(prog)
+				defer vm.Close()
+				ctx, stop := context.WithCancel(context.Background())
+				defer stop()
+				cancel = stop
+
+				// A function without a loop is compiled at its second entry.
+				_ = vm.Run(ctx)
+				vm.Reset()
+				calls = 0
+				ctx, stop = context.WithCancel(context.Background())
+				defer stop()
+				cancel = stop
+				require.ErrorIs(t, vm.Run(ctx), context.Canceled, tt.name)
+				require.Equal(t, 1, calls, tt.name)
+			})
+		}
+	})
+
+	t.Run("shows a hook the register frame of a loop and keeps its write", func(t *testing.T) {
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I64_CONST, 1).Emit(instr.I64_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		prog := program.New(assembled(b), program.WithLocals(types.TypeI32(), types.TypeI64()))
+
+		registered(t, func() {
+			// The hook acts at its first call, the safepoint of a back edge.
+			seen := int64(-1)
+			vm := interp.MustNew(prog, interp.WithTick(16), interp.WithHook(func(vm *interp.Interpreter) error {
+				if seen >= 0 {
+					return nil
+				}
+				v, err := vm.Local(1)
+				if err != nil {
+					return err
+				}
+				seen = v.I64()
+				return vm.SetLocal(0, types.BoxI32(1))
+			}))
+			defer vm.Close()
+
+			require.NoError(t, vm.Run(context.Background()))
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			require.Positive(t, seen)
+			// The hook may stand between the loop's test and its read of
+			// local 0, which finishes one more turn.
+			require.InDelta(t, seen, int64(bare(got).(types.I64)), 1)
+		})
+	})
+
+	t.Run("leaves what exact code leaves where register frames are suspended", func(t *testing.T) {
+		anys := types.NewArrayType(types.TypeAny())
+		i32s := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+		numbers := types.NewContinuationType(i32s)
+		const wide = 1<<60 + 5
+
+		// sub suspends with its k under a wide i64 operand it gives back, and
+		// borrows the array its caller holds in a local.
+		sub := function(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+			b.Emit(instr.I64_CONST, i64operand(wide)).Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.I64_TO_I32).Emit(instr.RETURN)
+		})
+		// holds keeps an array and a wide i64 across the suspensions of sub.
+		holds := function(i32s, []types.Type{types.TypeAny(), types.TypeI64(), types.TypeI32()}, func(b *instr.Builder) {
+			loop, done := b.Label(), b.Label()
+			b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+			b.Emit(instr.I64_CONST, i64operand(wide)).Emit(instr.LOCAL_SET, 1)
+			b.Bind(loop).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 3).Emit(instr.I32_GE_S).BrIf(done)
+			// The reference this leaves behind in the first operand position is
+			// released, and the position then stands for a local under a
+			// suspension.
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.SWAP).Emit(instr.DROP).Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 2).Emit(instr.SUSPEND, 0).Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+			b.Emit(instr.I32_TO_I64_S).Emit(instr.LOCAL_GET, 1).Emit(instr.I64_ADD).Emit(instr.LOCAL_SET, 1)
+			b.Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(loop)
+			b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.I64_TO_I32).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN).Emit(instr.I32_ADD).Emit(instr.RETURN)
+		})
+		// churns leaves a cycle for the collector at every turn.
+		churns := func(b *instr.Builder) {
+			loop, done := b.Label(), b.Label()
+			b.Bind(loop).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 3)
+			b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 3).Emit(instr.ARRAY_SET)
+			b.Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 3)
+			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(loop)
+			b.Bind(done)
+		}
+		main := func(build func(b *instr.Builder, next, done instr.Label)) *program.Program {
+			b := instr.NewBuilder()
+			next, done := b.Label(), b.Label()
+			build(b, next, done)
+			return program.New(assembled(b), program.WithTypes(anys, numbers), program.WithTags(named("yield", types.TypeI32())),
+				program.WithConstants(holds, sub), program.WithLocals(types.TypeAny(), types.TypeI32(), types.TypeI32(), types.TypeAny()))
+		}
+		tests := []struct {
+			name string
+			prog *program.Program
+			// garbage marks a program whose uncollected cycles depend on when the
+			// last collection ran, which the form that allocates changes.
+			garbage bool
+		}{
+			{
+				name: "a generator that suspends from a callee",
+				prog: main(func(b *instr.Builder, next, done instr.Label) {
+					loop := b.Label()
+					b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
+					b.Bind(loop).Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, next).Br(done)
+					b.Bind(next).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+					b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD)
+				}),
+			},
+			{
+				name: "a suspended continuation that is dropped",
+				prog: main(func(b *instr.Builder, next, done instr.Label) {
+					b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Br(done)
+					b.Bind(next).Emit(instr.DROP).Emit(instr.DROP)
+					b.Bind(done)
+				}),
+			},
+			{
+				name:    "a collection while a continuation is suspended",
+				garbage: true,
+				prog: main(func(b *instr.Builder, next, done instr.Label) {
+					loop, again, end := b.Label(), b.Label(), b.Label()
+					b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Br(end)
+					b.Bind(next).Emit(instr.LOCAL_SET, 0).Emit(instr.DROP)
+					churns(b)
+					b.Bind(loop).Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, again).Br(done)
+					b.Bind(again).Emit(instr.LOCAL_SET, 0).Emit(instr.DROP).Br(loop)
+					b.Bind(end).Bind(done)
+				}),
+			},
+		}
+		// Fuel stops the run at every safepoint in turn, also one exact code
+		// reaches while register frames stand below or run on from a resume.
+		for _, tt := range tests {
+			t.Run(tt.name+"/out of fuel", func(t *testing.T) {
+				registered(t, func() {
+					for fuel := range uint64(200) {
+						vm := interp.MustNew(tt.prog, interp.WithTick(1<<1), interp.WithHeapLimit(32), interp.WithFuel(fuel*2))
+
+						_ = vm.Run(context.Background())
+						// Every place of the stack that holds a reference holds a
+						// count of it.
+						held := map[int]int{}
+						for k := range vm.Len() {
+							word, err := vm.Peek(k)
+							require.NoError(t, err)
+							// No program here computes a float: one is a raw
+							// i64 a register frame left unboxed.
+							require.NotEqual(t, types.KindF64, word.Kind(), fuel)
+							if word.Kind() == types.KindRef && word != types.BoxedNull {
+								held[word.Ref()]++
+							}
+						}
+						for addr, n := range held {
+							count, err := vm.RefCount(addr)
+							require.NoError(t, err, fuel)
+							require.GreaterOrEqual(t, count, n, fuel)
+						}
+						require.NoError(t, vm.Close())
+					}
+				})
+			})
+		}
+	})
+
 	t.Run("closes once what register code releases under a try", func(t *testing.T) {
 		anys := types.NewArrayType(types.TypeAny())
 		takes := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},

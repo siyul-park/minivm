@@ -131,9 +131,14 @@ type Interpreter struct {
 	tick int
 	// left is the countdown to the next tick that dispatch stopped at, so the
 	// short slices of Resume, Invoke, and Throw share one count and reach the
-	// safepoint a long slice does. Zero means a full interval.
+	// safepoint a long slice does. Zero means a full interval. A program running
+	// register code counts sixteenths of a unit of work, and register code
+	// counts in left as it runs.
 	left int
-	fuel int64
+	// stopped is why register code stopped the run at a safepoint: dispatch
+	// returns it once the frame waits at park.
+	stopped error
+	fuel    int64
 
 	// scheduler runs the top-level code of Run as the root continuation. spent
 	// marks a scheduled Run that failed: its top-level code is consumed, so a
@@ -187,6 +192,9 @@ type frame struct {
 	at      *node
 	phase   phase
 	kept    uint64
+	// clause is one past the clause of a resume that delivered to the frame,
+	// 0 when its continuation returned.
+	clause int
 }
 
 type option struct {
@@ -892,14 +900,18 @@ func (i *Interpreter) Reset() {
 	f.returns = 0
 	f.code = i.code[0]
 	f.upvals = nil
+	f.routine, f.at, f.phase, f.kept, f.clause = nil, nil, standing, 0, 0
 	i.fr = f
+	if i.registers != nil {
+		i.registers.lent, i.registers.base = i.registers.lent[:0], 0
+	}
 	if locals := len(i.zeros[0]); locals > 0 {
 		copy(i.stack[i.sp:i.sp+locals], i.zeros[0])
 		i.sp += locals
 	}
 
 	i.gas = i.fuel
-	i.left = 0
+	i.left, i.stopped = 0, nil
 	i.spent = false
 
 	// Constants reload from the program into the same addresses, so no
@@ -1026,7 +1038,7 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 
 	i.seed()
 
-	if compiled.Enabled.Load() && opt.tick != 1 && !i.metered() {
+	if compiled.Enabled.Load() && opt.tick != 1 {
 		i.registers = newRegisters()
 	}
 	i.code[0], i.traps[0] = i.compile(i.module, i.exactOnly())
@@ -1227,6 +1239,13 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 	i.frames[fp] = frame{addr: synthetic, returns: len(results), code: code, ref: ref, bp: base}
 	i.fr, i.fp, i.floor, i.hosts = &i.frames[fp], fp+1, fp+1, 0
 	i.ctx, i.done = ctx, ctx.Done()
+	// A run nested in register code has a budget of its own, and keeps the
+	// cells lent to its caller.
+	var left, lent int
+	if r := i.registers; r != nil {
+		left, lent = i.left, r.base
+		i.left, r.base = 0, len(r.lent)
+	}
 
 	fault, err := dispatch(i)
 	if fault != nil {
@@ -1247,6 +1266,9 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 	}
 	i.sp = base
 	i.fr, i.fp, i.floor, i.hosts, i.ctx, i.done, i.frames[fp], i.regs = fr, fp, floor, hosts, outer, done, saved, regs
+	if r := i.registers; r != nil {
+		i.left, r.base = left, lent
+	}
 	return n, err
 }
 
@@ -1276,6 +1298,10 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 			err = i.fault(r)
 		}
 	}()
+
+	if i.registers != nil {
+		return false, i.runUnits()
+	}
 
 	f := i.fr
 	code := f.code
@@ -1335,6 +1361,68 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 			tick = 1
 		}
 	}
+}
+
+// runUnits runs the exact frames of a program running register code, which
+// counts its tick in units of work: a handler costs a sixteenth of one.
+func (i *Interpreter) runUnits() error {
+	if i.left == 0 {
+		i.left = i.quantum()
+	}
+	f := i.fr
+	code := f.code
+	for {
+		for f.ip < len(code) {
+			if i.left--; i.left <= 0 {
+				if err := i.refill(); err != nil {
+					return err
+				}
+				// A restored frame runs exact code.
+				code = f.code
+			}
+			ip, fp, left := f.ip, i.fp, i.left
+			code[ip](i)
+			f = i.fr
+			code = f.code
+			// A call and a back edge cost a unit, as in register code, which
+			// charges its own.
+			if i.left == left && (i.fp > fp || i.fp == fp && f.ip <= ip) {
+				i.left -= compiled.Grain
+			}
+		}
+		if f.ip == park {
+			err := i.stopped
+			i.stopped, f.ip = nil, i.parked
+			return err
+		}
+		if f.addr != 0 || i.fp == 1 {
+			return nil
+		}
+		i.complete()
+		f = i.fr
+		code = f.code
+	}
+}
+
+// refill runs a safepoint for each tick left has run out by.
+func (i *Interpreter) refill() error {
+	for i.left <= 0 {
+		i.left += i.quantum()
+		// A hook reads the frames, and an error leaves them, as exact code does.
+		if i.hook != nil {
+			i.restoreFrames()
+		}
+		if err := i.safepoint(); err != nil {
+			i.restoreFrames()
+			return err
+		}
+	}
+	return nil
+}
+
+// quantum is the sixteenths of a unit between two safepoints.
+func (i *Interpreter) quantum() int {
+	return min(i.tick, math.MaxInt/compiled.Grain) * compiled.Grain
 }
 
 // complete ends the module code a Scheduler's root runs, which falls off its
@@ -2113,6 +2201,7 @@ func (i *Interpreter) step(c *Continuation, cl *clause, addr int) bool {
 	i.stack[base+len(values)] = types.BoxRef(addr)
 	i.sp = base + len(values) + 1
 	i.fr.ip += cl.width + cl.offsets[at]
+	i.fr.clause = at + 1
 	return true
 }
 
@@ -2207,9 +2296,11 @@ func (i *Interpreter) restore(c *Continuation, cl *clause, addr, base, n, width 
 		p.sp += base
 		i.prompts = append(i.prompts, p)
 	}
+	short := false
 	for idx, f := range c.frames {
 		f.bp += base
 		i.frames[i.fp+idx] = f
+		short = short || f.routine != nil && f.bp+f.routine.size > len(i.stack)
 	}
 	i.fp += count
 	if i.jit != nil {
@@ -2221,6 +2312,10 @@ func (i *Interpreter) restore(c *Continuation, cl *clause, addr, base, n, width 
 	i.sp = base + size + delivered
 	c.frames, c.stack, c.prompts = c.frames[:0], c.stack[:0], c.prompts[:0]
 	c.state = running
+	if short {
+		// The registers do not fit here; exact frames need only the image.
+		i.restoreFrames()
+	}
 	if p := i.prompts[len(i.prompts)-1]; p.fp == i.fp {
 		inner := i.heap.At(p.cont).(*Continuation)
 		if inner.Fn == nil && !throw {
@@ -2348,7 +2443,6 @@ func (i *Interpreter) drop(results []types.Boxed, k int) {
 // return would, once the suspension cannot fail, so its handlers see a
 // failure, and the resume delivers to its caller.
 func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
-	i.restoreFrames()
 	n := len(tag.Type.Params)
 	if i.sp < n {
 		panic(ErrStackUnderflow)
@@ -2433,6 +2527,14 @@ func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
 		f := &c.frames[idx]
 		f.bp -= p.sp
 		f.mark = 0
+		// A register frame keeps its registers; it waits for what the frame
+		// above it, or the suspension, delivers.
+		if f.routine != nil {
+			if idx < len(c.frames)-1 {
+				f.ip = f.next()
+			}
+			f.phase, f.code = waiting, f.routine.resume
+		}
 		if idx > 0 && f.release && f.ref == f.addr && f.ref < i.pinned {
 			i.heap.Dec(f.ref)
 			f.release = false
@@ -2477,7 +2579,9 @@ func (i *Interpreter) deliver(cl *clause, tag *types.Tag) {
 		i.suspended = tag
 		return
 	}
-	i.fr.ip += cl.offsets[cl.find(i, tag)]
+	at := cl.find(i, tag)
+	i.fr.ip += cl.offsets[at]
+	i.fr.clause = at + 1
 }
 
 // raise throws exc at the running frame as THROW does.

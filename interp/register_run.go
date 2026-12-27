@@ -110,6 +110,19 @@ func regJump(n *node, _ *Interpreter) *node {
 	return n.next
 }
 
+func regJumpBack(n *node, i *Interpreter) *node {
+	return i.charge(int(n.k), n.next)
+}
+
+// regPolled runs the node first of n and charges its back edge when it took it.
+func regPolled(n *node, i *Interpreter) *node {
+	next := n.x.first.run(n.x.first, i)
+	if next == nil || next.index > n.index {
+		return next
+	}
+	return i.charge(n.x.weight, next)
+}
+
 func regBrIf(n *node, i *Interpreter) *node {
 	if i.regs.get(n.a).I32() != 0 {
 		return n.alt
@@ -250,7 +263,7 @@ func regCall(n *node, i *Interpreter) *node {
 	if i.fp == len(i.frames) || base+u.size > len(i.stack) {
 		return i.bridge(n)
 	}
-	return i.push(n, u, f, base, x.kept)
+	return i.charge(u.weight, i.push(n, u, f, base, x.kept))
 }
 
 // regCallRef enters the frame of the function or closure in a register. The
@@ -275,7 +288,7 @@ func regCallRef(n *node, i *Interpreter) *node {
 	g := &i.frames[i.fp]
 	start := i.push(n, u, f, base, kept)
 	g.ref, g.release, g.upvals = ref, len(n.src.Release) > 0, upvals
-	return start
+	return i.charge(u.weight, start)
 }
 
 // push enters a frame of u, called by n of frame f, on the arguments at base.
@@ -287,6 +300,7 @@ func (i *Interpreter) push(n *node, u *routine, f *frame, base int, kept uint64)
 	g := &i.frames[i.fp]
 	i.fp++
 	g.addr, g.ref, g.bp, g.release, g.kept = u.addr, u.addr, base, false, kept
+	g.mark, g.phase = 0, standing
 	f.at, g.routine, i.fr, i.regs = n, u, g, w
 	return u.start
 }
@@ -351,7 +365,7 @@ func (i *Interpreter) host(n *node, fn *HostFunction, base, top int) *node {
 	if i.fr != f {
 		return nil
 	}
-	return i.resumeAt(n)
+	return i.afterHost(i.resumeAt(n))
 }
 
 // regTail replaces the frame by one of the callee.
@@ -381,8 +395,8 @@ func regTail(n *node, i *Interpreter) *node {
 		r.set(uint16(u.params+j), z)
 	}
 	f.addr, f.ref, f.release, f.upvals = u.addr, ref, n.k == 0, upvals
-	f.routine, f.at, f.kept = u, u.start, 0
-	return u.start
+	f.routine, f.at, f.kept, f.mark = u, u.start, 0, 0
+	return i.charge(u.weight, u.start)
 }
 
 // callee is the routine the call n enters directly, with the reference and the
@@ -484,6 +498,13 @@ func regDone(n *node, i *Interpreter) *node {
 
 func regDepart(n *node, i *Interpreter) *node {
 	return i.depart(n)
+}
+
+// regResume runs a RESUME or RESUME_THROW in exact code, which delivers to the
+// frame past it or at the clause it takes.
+func regResume(n *node, i *Interpreter) *node {
+	i.fr.clause = 0
+	return regExec(n, i)
 }
 
 func regExec(n *node, i *Interpreter) *node {

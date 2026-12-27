@@ -20,18 +20,28 @@ const (
 	waiting
 )
 
-// restoreFrames makes every register frame from floor up an exact one, so that
-// handler search, unwinding and suspension read them.
-func (i *Interpreter) restoreFrames() {
-	if i.registers == nil {
-		return
+// charge takes the work w from the budget on the way to next, and runs a
+// safepoint when it runs out.
+func (i *Interpreter) charge(w int, next *node) *node {
+	if i.left -= w; i.left > 0 {
+		return next
 	}
-	for k := i.fp - 1; k >= i.floor; k-- {
-		if i.frames[k].routine != nil {
-			i.restoreFrame(k)
-		}
+	return i.poll(next)
+}
+
+// poll runs a safepoint with the running frame standing before next, which a
+// hook reads as exact code leaves it. It returns next, or nil when the frame is
+// no longer one of register code.
+func (i *Interpreter) poll(next *node) *node {
+	f := i.record(next)
+	f.phase, f.ip = standing, next.src.IP
+	if err := i.refill(); err != nil {
+		return i.stop(err)
 	}
-	i.reclaim(0)
+	if f.routine == nil {
+		return nil
+	}
+	return next
 }
 
 // fail raises err at n, as the exact handler of its instruction would.
@@ -119,13 +129,6 @@ func (i *Interpreter) release(n *node, w types.Boxed) {
 	f.phase = standing
 }
 
-// record states that node n may fail or run host code now.
-func (i *Interpreter) record(n *node) *frame {
-	f := i.fr
-	f.at = n
-	return f
-}
-
 // expose states the running register frame for host code: its offset, and the
 // stack above it free. Exact code that runs for the frame has stated both.
 func (i *Interpreter) expose() {
@@ -164,7 +167,51 @@ func (i *Interpreter) runExact(n *node, sp int) *node {
 	case i.fr != f || f.routine == nil:
 		return nil
 	}
-	return i.resumeAt(n)
+	return i.afterHost(i.resumeAt(n))
+}
+
+// afterHost continues at next once host code ran, unless the run was cancelled
+// meanwhile: no further host call may follow.
+func (i *Interpreter) afterHost(next *node) *node {
+	if next == nil || i.done == nil {
+		return next
+	}
+	select {
+	case <-i.done:
+		i.record(next).ip = next.src.IP
+		return i.stop(i.ctx.Err())
+	default:
+		return next
+	}
+}
+
+// stop ends the run at a safepoint without a panic, which no handler of the
+// program may catch: dispatch returns err once the exact frame waits at park.
+func (i *Interpreter) stop(err error) *node {
+	i.restoreFrames()
+	i.stopped, i.parked, i.fr.ip = err, i.fr.ip, park
+	return nil
+}
+
+// record states that node n may fail or run host code now.
+func (i *Interpreter) record(n *node) *frame {
+	f := i.fr
+	f.at = n
+	return f
+}
+
+// restoreFrames makes every register frame from floor up an exact one, so that
+// handler search, unwinding and suspension read them.
+func (i *Interpreter) restoreFrames() {
+	if i.registers == nil {
+		return
+	}
+	for k := i.fp - 1; k >= i.floor; k-- {
+		if i.frames[k].routine != nil {
+			i.restoreFrame(k)
+		}
+	}
+	i.reclaim(i.registers.base)
 }
 
 // resumeAt continues register code after n, whose results exact code left above
@@ -173,20 +220,25 @@ func (i *Interpreter) resumeAt(n *node) *node {
 	f := i.fr
 	i.regs = i.frameWindow(f.bp)
 	base := f.bp + f.routine.slots + n.src.Low
-	for j, k := range n.src.Gives {
+	gives, next := n.src.Gives, n.next
+	if f.clause > 0 && n.src.Form.Op == compiled.OpResume {
+		gives, next = n.x.gives[f.clause-1], n.x.table[f.clause-1]
+		f.clause = 0
+	}
+	for j, k := range gives {
 		if k != types.KindRef && !i.holdsKind(i.stack[base+j], k) {
 			f.phase = waiting
 			i.restoreFrame(i.fp - 1)
 			return nil
 		}
 	}
-	for j, k := range n.src.Gives {
+	for j, k := range gives {
 		if k == types.KindI64 {
 			i.unboxSlot(base + j)
 		}
 	}
 	f.phase = standing
-	return n.next
+	return next
 }
 
 // restoreFrame makes the register frame in slot k an exact one, and the frame

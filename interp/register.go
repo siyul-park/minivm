@@ -58,6 +58,10 @@ type link struct {
 	host *HostFunction
 	// kept are the params the callee of a constant call never releases.
 	kept uint64
+	// gives are, per clause of a resume, the kinds it delivers.
+	gives [][]types.Kind
+	// weight is the work of a back edge of a node that branches both ways.
+	weight int
 }
 
 // routine is one function in register code.
@@ -66,8 +70,8 @@ type routine struct {
 	fn   *types.Function
 	addr int
 	// params and returns count the signature, slots the params and locals,
-	// size the registers a frame needs.
-	params, returns, slots, size int
+	// size the registers a frame needs; weight is the work of entering it.
+	params, returns, slots, size, weight int
 	// raw are the slots that hold an i64, refs those that hold a reference.
 	raw, refs []uint16
 	// borrows are the params the function never writes.
@@ -95,6 +99,8 @@ type registers struct {
 	entered []bool
 	// lent are cells Local made for a raw i64, released with the call.
 	lent []types.Boxed
+	// base is the count of lent cells the callers of the current run hold.
+	base int
 }
 
 // maxParams bounds the params of a routine: a frame says in one word which of
@@ -147,12 +153,8 @@ func (i *Interpreter) attachRegisters(addr int, fn *types.Function) {
 }
 
 // enterRegisters turns the exact frame at ip of the function at addr into a register
-// one and runs it, when it stands as an entry of the register code takes it. A
-// run that can be cancelled stays exact: register code does not poll.
+// one and runs it, when it stands as an entry of the register code takes it.
 func (i *Interpreter) enterRegisters(addr, ip int) bool {
-	if i.done != nil {
-		return false
-	}
 	f := i.fr
 	u := i.routineFor(addr, f.bp)
 	if u == nil || ip >= len(u.entries) || u.entries[ip] == 0 {
@@ -177,7 +179,7 @@ func (i *Interpreter) enterRegisters(addr, ip int) bool {
 		}
 	}
 	n := &u.nodes[entry.Node]
-	f.routine, f.at, f.phase, f.kept = u, n, standing, 0
+	f.routine, f.at, f.phase, f.kept, f.clause = u, n, standing, 0, 0
 	i.regs = i.frameWindow(f.bp)
 	i.execute(n)
 	return true
@@ -214,14 +216,6 @@ func (i *Interpreter) routineFor(addr, bp int) *routine {
 		return nil
 	}
 	u := i.compileRoutine(addr, fn, i.hints(fn, bp))
-	// A function that suspends or resumes would leave at every switch and be
-	// entered again at the next loop header: it stays exact.
-	if slices.ContainsFunc(u.code.Nodes, func(n compiled.Node) bool {
-		return n.Form.Op == compiled.OpResume || n.Form.Op == compiled.OpSuspend
-	}) {
-		i.code[addr], r.exact[addr] = r.exact[addr], nil
-		return nil
-	}
 	r.routines[addr] = u
 	return u
 }
@@ -249,7 +243,7 @@ func (i *Interpreter) compileRoutine(addr int, fn *types.Function, hints []types
 		r.module = newModule(i)
 	}
 	code := compiled.Compile(compiled.Unit{Module: &r.module, Function: fn, Address: addr, Hints: hints})
-	u := &routine{code: code, fn: fn, addr: addr, size: code.Size}
+	u := &routine{code: code, fn: fn, addr: addr, size: code.Size, weight: code.Weight}
 	if fn.Typ != nil {
 		u.params, u.returns = len(fn.Typ.Params), len(fn.Typ.Returns)
 	}
@@ -288,6 +282,7 @@ func (i *Interpreter) compileRoutine(addr int, fn *types.Function, hints []types
 	u.nodes = make([]node, len(code.Nodes))
 	for n := range code.Nodes {
 		i.bindNode(u, n)
+		polls(&u.nodes[n])
 	}
 	u.start = &u.nodes[0]
 	return u
@@ -367,8 +362,14 @@ func (i *Interpreter) bindNode(u *routine, n int) {
 			out.x.table[j] = &u.nodes[t]
 		}
 		out.run = regBrTable
-	case compiled.OpExec:
+	case compiled.OpExec, compiled.OpSuspend:
 		out.run = regExec
+	case compiled.OpResume:
+		out.x = &link{table: make([]*node, len(src.Table)), gives: src.Clauses}
+		for j, t := range src.Table {
+			out.x.table[j] = &u.nodes[t]
+		}
+		out.run = regResume
 	case compiled.OpCall:
 		out.k = src.Imm
 		out.x = &link{}
@@ -398,6 +399,18 @@ func (i *Interpreter) bindNode(u *routine, n int) {
 		out.run = regDone
 	default:
 		out.run = regDepart
+	}
+}
+
+// polls has n charge the work of its back edge.
+func polls(n *node) {
+	switch w := n.src.Weight; {
+	case w == 0:
+	case n.src.Form.Op == compiled.OpJump:
+		n.run, n.k = regJumpBack, uint64(w)
+	default:
+		first := *n
+		n.run, n.x = regPolled, &link{first: &first, weight: w}
 	}
 }
 
