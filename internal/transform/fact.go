@@ -111,7 +111,7 @@ func (f facts) owning() facts {
 // widens them to any; the predecessor holding a scalar boxes it on its edge.
 func (f *fact) merge(src fact) (bool, bool) {
 	if f.kind != src.kind {
-		widened := fact{kind: types.KindRef, backing: backingStack}
+		widened := fact{kind: Join(f.kind, src.kind), backing: backingStack}
 		changed := *f != widened
 		*f = widened
 		return changed, true
