@@ -10,7 +10,7 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// Code is the native code of one function at one tier, in executable memory of its own.
+// Code is the native code of one function, in executable memory of its own.
 type Code struct {
 	Address int
 	// IP is the bytecode offset this code is rooted at.
@@ -18,8 +18,7 @@ type Code struct {
 	// OSR reports whether c is rooted at a loop header instead of Address's
 	// own entry: never a call target, so Cache keys it by (Address, IP)
 	// instead of installing it into Context.Natives.
-	OSR  bool
-	Tier Tier
+	OSR bool
 	// Deps are the profiles c was compiled from: its root's and each
 	// member's. c is stale once any of them moved.
 	Deps []Dep
@@ -100,19 +99,10 @@ type Dep struct {
 	Generation uint64
 }
 
-// Tier is how far a function's native code is optimized; the zero Tier is none.
-type Tier uint8
-
-// Tier values published by the native runtime.
-const (
-	Baseline Tier = iota + 1
-	Optimized
-)
-
 // NewCode links code into a new Buffer for arch and returns one native code
 // value with its identity, signature metadata, exits, and Go entry stub. The
 // code takes a's slices; the caller must not change them.
-func NewCode(arch asm.Arch, address, ip int, osr bool, tier Tier, a Assembly) (*Code, error) {
+func NewCode(arch asm.Arch, address, ip int, osr bool, a Assembly) (*Code, error) {
 	if a.Start < 0 || a.Start > len(a.Bytes) || a.Restore < 0 || a.Restore > len(a.Bytes) {
 		return nil, fmt.Errorf("%w: entry stub offset %d or restore stub offset %d", asm.ErrInvalidArgs, a.Start, a.Restore)
 	}
@@ -127,7 +117,7 @@ func NewCode(arch asm.Arch, address, ip int, osr bool, tier Tier, a Assembly) (*
 	size := len(a.Bytes)
 	a.Bytes = nil
 	return &Code{
-		Address: address, IP: ip, OSR: osr, Tier: tier, Assembly: a,
+		Address: address, IP: ip, OSR: osr, Assembly: a,
 		native: native, entry: native + uintptr(a.Start), size: size, buffer: buffer,
 	}, nil
 }
@@ -177,18 +167,6 @@ func (c *Code) Invalidated() bool {
 // run c's code after either call.
 func (c *Code) Free() error {
 	return c.buffer.Free()
-}
-
-// String returns the tier name.
-func (t Tier) String() string {
-	switch t {
-	case Baseline:
-		return "baseline"
-	case Optimized:
-		return "optimized"
-	default:
-		return "none"
-	}
 }
 
 // holds reports whether pc lies inside c's native code.

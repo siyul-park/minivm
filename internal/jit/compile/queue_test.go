@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/siyul-park/minivm/internal/asm"
-	"github.com/siyul-park/minivm/internal/jit"
 	"github.com/siyul-park/minivm/internal/jit/arm64"
 	"github.com/siyul-park/minivm/internal/jit/compile"
 	"github.com/siyul-park/minivm/types"
@@ -125,7 +124,7 @@ func TestQueue_Submit(t *testing.T) {
 		defer close(h.gate)
 		q := compile.NewQueue(func() compile.Machine { return h }, 1, 1)
 		defer q.Close()
-		accepted, _ := q.Submit(compile.Unit{Address: 1, Function: noop(t), Tier: jit.Baseline})
+		accepted, _ := q.Submit(compile.Unit{Address: 1, Function: noop(t)})
 		require.True(t, accepted)
 		<-h.entered
 
@@ -181,7 +180,7 @@ func TestQueue_Close(t *testing.T) {
 	t.Run("drops the job of a caller still compiling", func(t *testing.T) {
 		h := held{Machine: new(machine), calls: new(atomic.Int64), entered: make(chan struct{}), gate: make(chan struct{})}
 		q := compile.NewQueue(func() compile.Machine { return h }, 1, 0)
-		u := compile.Unit{Address: 1, Function: noop(t), Tier: jit.Baseline}
+		u := compile.Unit{Address: 1, Function: noop(t)}
 		done := make(chan bool, 1)
 		go func() {
 			_, compiled := q.Submit(u)

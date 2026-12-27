@@ -123,10 +123,9 @@ func (s *Cache) Find(pc uintptr) *Code {
 // it installs into the (address, IP) map, once, instead of natives[c.Address].
 // Otherwise it installs c — natives[c.Address] = c.Native(), and its rewind
 // entries into the resume table while a pair of its address is free or of
-// the same ip — when c.Tier is above the published code's tier (none
-// published counts as zero), invalidating the code it replaces. Either way it
-// reports whether c installed; a stale c, or one whose address is out of
-// range, is freed instead.
+// the same ip — when the address has none published. Either way it reports
+// whether c installed; a second code for an address, or one whose address is
+// out of range, is freed instead.
 func (s *Cache) Publish(c *Code) bool {
 	installed := false
 	if c.Address >= 0 && c.Address < len(s.natives) {
@@ -137,18 +136,10 @@ func (s *Cache) Publish(c *Code) bool {
 				s.osr[k] = c
 			}
 		} else {
-			old := s.codes[c.Address].Load()
-			var published Tier
-			if old != nil {
-				published = old.Tier
-			}
-			if installed = c.Tier > published; installed {
+			if installed = s.codes[c.Address].Load() == nil; installed {
 				atomic.StoreUintptr(&s.natives[c.Address], c.Native())
 				s.codes[c.Address].Store(c)
 				s.rewind(c.Address, c)
-				if old != nil {
-					s.invalidate(old)
-				}
 			}
 		}
 		s.mu.Unlock()

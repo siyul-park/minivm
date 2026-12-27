@@ -207,8 +207,8 @@ const (
 	// heapRunway mirrors the interpreter's unexported heapRunway. Keep in sync.
 	heapRunway = 64
 	// hot is the iterations of a table row's loop: past the entries that
-	// promote a callee, so one row covers Baseline, Optimized, and the change
-	// between them.
+	// compile a callee, so one row covers threaded code, native code and the
+	// change between them.
 	hot = 1500
 	// settledRuns is how many runs judged looks at past the warm-up.
 	settledRuns = 8
@@ -3242,7 +3242,7 @@ var runTests = slices.Concat([]runTest{
 		name:    "a borrowed any argument releases the cell of a wide i64",
 		program: wideArgument(),
 		values:  []types.Value{types.I32(200 * 201 / 2)},
-		exits:   []string{"call", "box"},
+		exits:   []string{"box"},
 	},
 	{
 		name:    "a caller resumes after a callee without native code",
@@ -6585,6 +6585,9 @@ func boxedAddRows() []runTest {
 			if base != 0 {
 				// A wide sum is boxed, and the callee it boxes for is called.
 				row.exits = []string{"call", "box"}
+			} else if dynamic {
+				// The guess of the callee read from a parameter is refuted.
+				row.exits = []string{"deopt", "call"}
 			}
 			rows = append(rows, row)
 		}
@@ -8611,7 +8614,7 @@ func hostReadRows() []runTest {
 		b.Bind(done).Emit(instr.LOCAL_GET, 1)
 	})
 	// short works long enough for native code to pay, then has the host read
-	// its counter; calls is past the point where its Optimized code is called
+	// its counter; calls is past the point where its native code is called
 	// from native code.
 	const calls, turns = 3000, 200
 	short := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, []types.Type{types.TypeI32()}, func(b *instr.Builder) {
@@ -8819,7 +8822,7 @@ func suspendedParamRows() []runTest {
 	kept := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
 		program.WithTags(tick), program.WithConstants(types.String("one"), h, k))
 	return []runTest{
-		{name: "a suspension releases the reference an any param held before its scalar", program: prog, values: []types.Value{types.I32(bodies * (bodies - 1) / 2)}, exits: []string{"bridge", "call", "suspend"}},
+		{name: "a suspension releases the reference an any param held before its scalar", program: prog, values: []types.Value{types.I32(bodies * (bodies - 1) / 2)}, exits: []string{"call"}},
 		{name: "a resumed body releases the any param it never writes", program: kept, values: []types.Value{types.I32(bodies)}, exits: []string{"call"}},
 	}
 }
@@ -8975,7 +8978,7 @@ func switchedRows() []runTest {
 			b.Emit(instr.CONST_GET, 4).Emit(instr.CALL).Br(after)
 			b.Bind(captured).Emit(instr.CONST_GET, 9).Emit(instr.CALL)
 			b.Bind(after)
-		}, sum(0), "suspend"),
+		}, sum(0), "deopt"),
 		row("a generator's helper awaits through a dynamic call", drive{}, func(b *instr.Builder) {
 			b.Emit(instr.CONST_GET, 3).Emit(instr.CONST_GET, 13).Emit(instr.CALL)
 		}, sum(0), "suspend"),
@@ -11422,7 +11425,7 @@ func TestWithHeapLimit(t *testing.T) {
 			vm.Reset()
 			vm.Flush()
 			bridges, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
-			entries, _ = profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
+			entries, _ = profiler.Metric("vm_jit_entries_total")
 			return bridges > entries
 		})
 		require.Greater(t, bridges, entries)
@@ -12201,7 +12204,7 @@ func TestWithThreshold(t *testing.T) {
 			program.WithConstants(applyFunction(), inc.MustBuild(), dec.MustBuild()))
 
 		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(0), interp.WithProfiler(profiler))
+		vm := interp.MustNew(prog, interp.WithThreshold(0), interp.WithQueue(0), interp.WithProfiler(profiler))
 		defer vm.Close()
 		// calls runs the program with callee constant c until apply has
 		// compiled ok compiles in total, and returns how many calls it took.
@@ -12224,14 +12227,14 @@ func TestWithThreshold(t *testing.T) {
 				}
 				n += step
 				vm.Flush()
-				v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "baseline"}, prof.Label{Key: "outcome", Value: "ok"})
+				v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "outcome", Value: "ok"})
 				return v >= float64(ok)
 			})
 			require.NoError(t, runErr)
 			return n
 		}
 		first := calls(1, 1)
-		second := calls(2, 2)
+		second := calls(2, int(compiles(profiler))+1)
 
 		require.Greater(t, second, 2*first)
 	})
@@ -12282,22 +12285,22 @@ func TestWithThreshold(t *testing.T) {
 			name            string
 			program         func(*testing.T) *program.Program
 			threshold, warm int
-			// entries and bridges are per run; optimized is the fewest units
-			// Optimized must have compiled, in the rows that name the tier.
-			entries, bridges, optimized int
+			// entries and bridges are per run; compiled is the fewest units the
+			// JIT must have compiled, in the rows that name it.
+			entries, bridges, compiled int
 		}{
-			{"a function called in a loop reaches Optimized", hotCalls, 1, 8, 1, 0, 1},
+			{"a function called in a loop is compiled", hotCalls, 1, 8, 1, 0, 1},
 			{"a module loop is entered by OSR", hotLoop, 1, 8, 1, 0, 0},
 			// The loop header is given up, and only then is the module compiled.
-			{"a module loop given up leaves its module to Optimized", hotConcat, 1, 8, 0, 0, 2},
+			{"a module loop given up leaves its module to compile", hotConcat, 1, 8, 0, 0, 2},
 			{"a callee reached only from native code is compiled", hotRecursion, 1, 8, 1, 0, 0},
 			{"a native-only callee is compiled across short runs", nativeOnlyCallee, 1, 8, 1, 0, 0},
-			// The module never compiles, so what is Optimized is a callee.
-			{"a hot callee tiers up to Optimized", tieredCalls(false), 1, 8, 100, 0, 1},
-			{"a callee reached only from native code tiers up to Optimized", tieredCalls(true), 1, 8, 100, 0, 2},
+			// The module never compiles, so what compiles is a callee.
+			{"a hot callee is compiled", tieredCalls(false), 1, 8, 100, 0, 1},
+			{"a callee reached only from native code is compiled beside its caller", tieredCalls(true), 1, 8, 100, 0, 2},
 			// The loop header is entered by each warm call and the final one.
 			{"a loop header is entered mid-call", midCallHeader, 1000, 8, warmCalls + 1, 0, 0},
-			{"a loop header Optimized cannot compile stays threaded", uncompilableHeader, 1, 64, 0, 0, 0},
+			{"a loop header the JIT cannot compile stays threaded", uncompilableHeader, 1, 64, 0, 0, 0},
 			{"a caller enters while its closure callee is pending", pendingClosure, 16, 64, 1, 1, 0},
 			{"a closure body reached only from native code is compiled", closureFromNative, 1, 64, 1, 1, 0},
 			{"a unit is compiled before its dynamic sites ran", dynamicSites, 1, 8, 1, 0, 0},
@@ -12312,8 +12315,7 @@ func TestWithThreshold(t *testing.T) {
 			require.Equal(t, settledRuns*tt.bridges, got.settled["bridge"], tt.name)
 			require.Zero(t, got.settled["deopt"], tt.name)
 			require.Zero(t, got.settled["call"], tt.name)
-			optimized, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "ok"})
-			require.GreaterOrEqual(t, int(optimized), tt.optimized, tt.name)
+			require.GreaterOrEqual(t, int(compiles(profiler)), tt.compiled, tt.name)
 		}
 	})
 
@@ -12689,8 +12691,8 @@ func TestWithThreshold(t *testing.T) {
 		}
 		for _, tt := range rows {
 			// A refuted entry guess deopts once and recompiles without the
-			// promotion, so the last run, which enters optimized code, takes none.
-			compareOptimized(t, build(tt))
+			// promotion, so the last run, which enters native code, takes none.
+			compareSettled(t, build(tt))
 		}
 	})
 
@@ -12833,18 +12835,18 @@ func TestWithThreshold(t *testing.T) {
 		// A wide accumulator overflows into the slow path once per call, which
 		// returns a value that does not overflow again: a slow path taken every
 		// iteration with wide cells costs more in exits than native code saves,
-		// so the tiering policy drops the code. The row that overflows every
+		// so the JIT drops the code. The row that overflows every
 		// iteration returns its own argument, the box the call's state owns.
 		rows = append(rows,
 			row{name: "i32 adding checked without overflow", k: 2, a: types.I32(7), x: types.I32(1), overflow: true},
 			row{name: "i32 overflowing into a slow path returning a small value", k: 2, a: types.I32(math.MaxInt32 - 300), x: types.I32(7), use: same, overflow: true},
 			row{name: "i64 overflowing into a slow path returning a wide value", k: 3, a: types.I64(math.MaxInt64 - 300), x: types.I64(7), use: wide, overflow: true, refuted: true},
-			row{name: "i64 overflowing every iteration into a slow path returning its own argument", k: 3, a: types.I64(1<<62 | 5), x: types.I64(1 << 62), overflow: true},
+			row{name: "i64 overflowing every iteration into a slow path returning its own argument", k: 3, a: types.I64(1<<62 | 5), x: types.I64(1 << 62), overflow: true, refuted: true},
 			row{name: "i64 overflowing into a slow path returning a small value", k: 3, a: types.I64(math.MaxInt64 - 300), x: types.I64(7), use: small, overflow: true, refuted: true},
 			row{name: "i64 overflowing into a slow path returning a small value from an inline start", k: 3, a: types.I64(1<<46 | 5), x: types.I64(1 << 45), use: small, overflow: true, refuted: true},
 		)
 		for _, tt := range rows {
-			exits, deopts := compareOptimized(t, build(tt))
+			exits, deopts := compareSettled(t, build(tt))
 			require.Zero(t, exits["bridge"], "%s: a promoted slot's test and cast fold away", tt.name)
 			if !tt.refuted {
 				require.Zero(t, deopts, tt.name)
@@ -13002,11 +13004,10 @@ func TestWithThreshold(t *testing.T) {
 				require.Equal(t, wantCount, count, c.name)
 				vm.Reset()
 			}
-			entered := prof.Label{Key: "tier", Value: "baseline"}
 			poll(t, func() bool {
 				err := vm.Run(context.Background())
 				vm.Reset()
-				return err != nil || metric("vm_jit_entries_total", entered) > 0
+				return err != nil || metric("vm_jit_entries_total") > 0
 			})
 			for range 16 {
 				run()
@@ -13102,7 +13103,7 @@ func TestWithThreshold(t *testing.T) {
 				vm.Reset()
 				vm.Flush()
 				deopts, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "deopt"})
-				compiles, _ = profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "ok"})
+				compiles, _ = profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "outcome", Value: "ok"})
 				return compiles > 0
 			})
 			require.NoError(t, runErr, c.name)
@@ -13434,8 +13435,7 @@ func TestWithThreshold(t *testing.T) {
 			return v
 		}
 		entries := func() float64 {
-			return metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "baseline"}) +
-				metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
+			return metric("vm_jit_entries_total")
 		}
 		var runErr error
 		poll(t, func() bool {
@@ -13513,7 +13513,7 @@ func TestWithThreshold(t *testing.T) {
 			}
 			vm.Reset()
 			vm.Flush()
-			entries, _ = profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
+			entries, _ = profiler.Metric("vm_jit_entries_total")
 			deopts, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "deopt"})
 			return entries >= runs/2
 		})
@@ -13525,7 +13525,7 @@ func TestWithThreshold(t *testing.T) {
 		require.Less(t, deopts, float64(2))
 	})
 
-	t.Run("guards an array replaced inside an Optimized loop afresh", func(t *testing.T) {
+	t.Run("guards an array replaced inside a native loop afresh", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
 		b := instr.NewBuilder()
@@ -13564,7 +13564,7 @@ func TestWithThreshold(t *testing.T) {
 			}
 			vm.Reset()
 			vm.Flush()
-			entries, _ = profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
+			entries, _ = profiler.Metric("vm_jit_entries_total")
 			return entries > 0
 		})
 		require.NoError(t, runErr)
@@ -13593,7 +13593,7 @@ func TestWithThreshold(t *testing.T) {
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 		defer vm.Close()
-		// Compiles finish asynchronously, so rerun until optimized code has
+		// Compiles finish asynchronously, so rerun until native code has
 		// both compiled and left through an exit below the entry.
 		var got types.Value
 		var err error
@@ -13602,7 +13602,7 @@ func TestWithThreshold(t *testing.T) {
 			if err != nil || !sameValue(want, got) {
 				return true
 			}
-			compiles, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "ok"})
+			compiles, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "outcome", Value: "ok"})
 			deopts, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "deopt"})
 			return compiles > 0 && deopts > 0
 
@@ -13775,9 +13775,8 @@ func TestWithThreshold(t *testing.T) {
 
 				// run measures one Run of vm; when native, the first that
 				// entered the loop's OSR code, which every step past the
-				// first runs in: the only Optimized code, since peek's
-				// stays Baseline for 1024 calls. A walker whose steps take
-				// the slow path must also have bridged each of them.
+				// first runs in. A walker whose steps take the slow path must
+				// also have bridged each of them.
 				run := func(threshold int) outcome {
 					profiler := prof.New()
 					vm := interp.MustNew(prog, interp.WithThreshold(threshold), interp.WithProfiler(profiler))
@@ -13800,7 +13799,7 @@ func TestWithThreshold(t *testing.T) {
 						}
 						refs = nil
 						bridges := exitsOf(profiler)["bridge"]
-						entries, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
+						entries, _ := profiler.Metric("vm_jit_entries_total")
 						if runErr = vm.Run(context.Background()); runErr != nil {
 							return true
 						}
@@ -13815,7 +13814,7 @@ func TestWithThreshold(t *testing.T) {
 						held := len(objectsOf(vm))
 						vm.Reset()
 						vm.Flush()
-						entered, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
+						entered, _ := profiler.Metric("vm_jit_entries_total")
 						out = outcome{sum: sum, refs: refs, held: held, live: len(objectsOf(vm)), bridges: exitsOf(profiler)["bridge"] - bridges}
 						switch {
 						case threshold < 0:
@@ -14132,7 +14131,7 @@ func TestWithThreshold(t *testing.T) {
 			require.Zero(t, threaded.calls, "the walk steps in place")
 			require.Zero(t, rewritten.calls, "the rewritten walk steps in place")
 			// Only the walk compiles, so only it bridges: its *.iter, and its
-			// end where Baseline code ends it, and a string walk each step.
+			// end where threaded code ends it, and a string walk each step.
 			require.Zero(t, native.deopts, "native code runs the rewritten walk without deopting")
 			if w.iter != instr.STRING_ITER {
 				require.LessOrEqual(t, native.bridges, float64(2), "native code steps each of the walk's %d elements", n)
@@ -15298,7 +15297,7 @@ func TestWithThreshold(t *testing.T) {
 			second.Reset()
 			first.Flush()
 			second.Flush()
-			entries, _ = profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
+			entries, _ = profiler.Metric("vm_jit_entries_total")
 			return entries > 0
 		})
 		require.NoError(t, runErr)
@@ -15361,13 +15360,12 @@ func TestWithThreshold(t *testing.T) {
 			return cycle(vm)
 		}
 
-		compiled := prof.Label{Key: "tier", Value: "baseline"}
 		ok := prof.Label{Key: "outcome", Value: "ok"}
 		var runErr error
 		poll(t, func() bool {
 			runErr = vm.Run(context.Background())
 			vm.Reset()
-			return runErr != nil || metric("vm_jit_compiles_total", compiled, ok) >= 2
+			return runErr != nil || metric("vm_jit_compiles_total", ok) >= 2
 		})
 		require.NoError(t, runErr)
 		for range runs {
@@ -20204,11 +20202,7 @@ func TestInterpreter_Resume(t *testing.T) {
 					var compiled float64
 					streak(t, 8, func() bool {
 						got := run()
-						var now float64
-						for _, tier := range []string{"baseline", "optimized"} {
-							v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: tier}, prof.Label{Key: "outcome", Value: "ok"})
-							now += v
-						}
+						now := compiles(profiler)
 						same := got == last && now == compiled && (want == "" || got == want)
 						last, compiled = got, now
 						return same
@@ -21865,7 +21859,7 @@ func TestInterpreter_Pool(t *testing.T) {
 			vm.Flush()
 		}
 		compiled := func() float64 {
-			v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "ok"})
+			v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "outcome", Value: "ok"})
 			return v
 		}
 		// Both take up the loop's code; calling then stops it paying in second.
@@ -23639,7 +23633,9 @@ func paidDecline(t *testing.T) *program.Program {
 // code, every run.
 func callerPays(t *testing.T) *program.Program {
 	t.Helper()
-	one := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Emit(instr.I32_CONST, 1).Emit(instr.RETURN).MustBuild()
+	// one keeps an i64 local, so it is not inlined and its calls remain.
+	one := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI64()).
+		Emit(instr.I64_CONST, 1).Emit(instr.LOCAL_SET, 0).Emit(instr.I32_CONST, 1).Emit(instr.RETURN).MustBuild()
 	fb := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
 	for range 16 {
 		fb.Emit(instr.CONST_GET, 2).Emit(instr.CALL).Emit(instr.DROP)

@@ -22,7 +22,7 @@ type Machine interface {
 	// per-function state. Prologue moves each l.Arguments entry's incoming
 	// value into args, one register of its class per entry, and keeps
 	// l.Registers for TermReturn to consult.
-	Prologue(a *asm.Assembler, address int, count bool, l Layout, args []asm.VReg)
+	Prologue(a *asm.Assembler, address int, l Layout, args []asm.VReg)
 	// Epilogue ends the native function.
 	Epilogue(a *asm.Assembler)
 	// Enter emits the Go entry stub after Epilogue and returns its label:
@@ -185,7 +185,7 @@ type Call struct {
 	// Registers is the callee's register-convention results (see registers),
 	// empty when the callee returns through the VM frame. It is a static
 	// fact of the callee's own types.Function, so caller and callee always
-	// agree on it regardless of which unit or tier either compiles as.
+	// agree on it regardless of which unit either compiles as.
 	Registers []types.Kind
 	// Arguments is the callee's register-convention parameters (see
 	// arguments): each also moves into the target's register-convention

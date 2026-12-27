@@ -19,7 +19,7 @@ import (
 // engine is one interpreter's JIT: it enters native code, serves its exits, and
 // materializes its frames, under policy's decisions.
 type engine struct {
-	// policy decides the tiers and owns the shared runtime; the engine reaches
+	// policy decides what compiles and owns the shared runtime; the engine reaches
 	// its state only through its methods.
 	policy policy
 
@@ -119,24 +119,17 @@ type shared struct {
 	profiles profiles
 
 	// lost holds each OSR header, by key, whose compile failed for good, and
-	// failed each function's, by address and tier: the interpreter that
+	// failed each function's, by address: the interpreter that
 	// drains a job is not the only one that waits for it. A call reads
 	// failed, so it is no map.
 	lost   sync.Map
-	failed [][2]atomic.Bool
+	failed []atomic.Bool
 
-	// candidates holds every address, pool-wide, with published Baseline
-	// code not yet promoted or permanently blocked. Any native sharing r
-	// may nominate or sweep it, not only the one that published the job.
-	mu         sync.Mutex
-	candidates []int
-	// nominated is len(candidates), readable without mu so an empty sweep —
-	// every call's common case — takes no lock.
-	nominated atomic.Int64
+	mu sync.Mutex
 
 	// calls is the pool-wide CALL count per address, added to by every
 	// native sharing r while the address has no published code: a pooled
-	// workload's calls compile Baseline after about threshold total calls,
+	// workload's calls compile after about threshold total calls,
 	// not threshold calls to any one interpreter.
 	calls []atomic.Int64
 
@@ -476,7 +469,7 @@ func (e *engine) run(i *Interpreter, addr int, fn *types.Function, code *jit.Cod
 		i.fr.ip -= advance
 		return false, false, nil
 	}
-	e.metricEntry(i, code)
+	metric(i, metricEntries, 1)
 	ok, invalidate, fault := e.settle(i, code, nil, exited, mark, start,
 		func(exit *jit.Exit) { e.materialize(i, exit, start, addr, release) },
 	)
@@ -581,7 +574,7 @@ func (e *engine) enter(i *Interpreter, h *header) bool {
 	ctx.Upvals = base(i.fr.upvals)
 	mark := ctx.Budget
 
-	e.metricEntry(i, c)
+	metric(i, metricEntries, 1)
 
 	start := i.fp - 1
 	f := i.fr
@@ -960,7 +953,6 @@ func (e *engine) load(i *Interpreter, bp, spare int) {
 	ctx.Globals = base(i.globals)
 	ctx.Natives = uintptr(e.policy.shared.cache.Natives())
 	ctx.Resumes = uintptr(e.policy.shared.cache.Resumes())
-	ctx.Entries = e.policy.counters()
 	ctx.Top = end(i.stack)
 	ctx.FB = base(i.stack[bp:])
 	ctx.SetEdge(min(len(ctx.Records), int(e.depth)+len(i.frames)-i.fp+spare))
@@ -1436,10 +1428,6 @@ func (e *engine) callee(k int, call *jit.Exit) int {
 	return types.Boxed(e.ctx.Read(k, *call.Target)).Ref()
 }
 
-func (e *engine) metricEntry(i *Interpreter, c *jit.Code) {
-	metric(i, metricEntries, 1, prof.Label{Key: "tier", Value: c.Tier.String()})
-}
-
 // finish closes an OSR activation after it returned. Ordinary RETURN results are
 // already at the frame base; module completion leaves results past locals and
 // advances IP past code so threaded dispatch completes.
@@ -1464,7 +1452,7 @@ func newShared(i *Interpreter) *shared {
 		module: newModule(i),
 		layout: newLayout(),
 		calls:  make([]atomic.Int64, len(i.code)),
-		failed: make([][2]atomic.Bool, len(i.code)),
+		failed: make([]atomic.Bool, len(i.code)),
 	}
 	r.profiles.entries = make([]atomic.Pointer[transform.Profile], len(i.code))
 	r.suspends = make([]uint64, len(i.code))
@@ -1515,40 +1503,6 @@ func (r *shared) release() error {
 		}
 	}
 	return errors.Join(err, r.cache.Close())
-}
-
-// nominate adds addr to r's candidates, once.
-func (r *shared) nominate(addr int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !slices.Contains(r.candidates, addr) {
-		r.candidates = append(r.candidates, addr)
-		r.nominated.Add(1)
-	}
-}
-
-// sweep calls visit on every candidate and keeps only the ones it reports
-// live, under one lock for the whole pass. Its empty case inlines into the
-// caller.
-func (r *shared) sweep(visit func(addr int) (live bool)) {
-	if r.nominated.Load() == 0 {
-		return
-	}
-	r.keep(visit)
-}
-
-// keep is sweep under the lock.
-func (r *shared) keep(visit func(addr int) (live bool)) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	live := r.candidates[:0]
-	for _, addr := range r.candidates {
-		if visit(addr) {
-			live = append(live, addr)
-		}
-	}
-	r.candidates = live
-	r.nominated.Store(int64(len(live)))
 }
 
 // completes runs fn and reports whether it completed: a panic in fn is

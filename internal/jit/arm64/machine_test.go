@@ -436,7 +436,7 @@ func TestNew(t *testing.T) {
 		fib, module := fibonacci(t)
 		f, _, err := transform.Translate(module, nil, 2, fib, 0)
 		require.NoError(t, err)
-		assembly, err := compile.Lower(pass.NewManager(), f, compile.Unit{Function: fib, Module: transform.Module{Objects: module.Objects}, Tier: jit.Baseline}, arm64.New())
+		assembly, err := compile.Lower(pass.NewManager(), f, compile.Unit{Function: fib, Module: transform.Module{Objects: module.Objects}}, arm64.New())
 		require.NoError(t, err)
 		buffer, err := asm.NewBuffer(target.New(), len(assembly.Bytes))
 		require.NoError(t, err)
@@ -556,7 +556,7 @@ func TestNew(t *testing.T) {
 		at := state(b, entry)
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{v}, State: at})
 		// natives[address] holds the body, not the Go entry stub.
-		calleeAssembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: callee, Address: 7, Tier: jit.Baseline}, arm64.New())
+		calleeAssembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: callee, Address: 7}, arm64.New())
 		require.NoError(t, err)
 		calleeBuffer, err := asm.NewBuffer(target.New(), len(calleeAssembly.Bytes))
 		require.NoError(t, err)
@@ -925,12 +925,9 @@ func TestNew(t *testing.T) {
 		ctx.Top = ctx.FB + uintptr(len(stack))*unsafe.Sizeof(stack[0])
 		ctx.SetEdge(len(ctx.Records))
 		ctx.Budget = 1000
-		entries := make([]int64, at+1)
-		ctx.Entries = address(t, entries)
 
 		require.False(t, jit.Enter(code, ctx))
 		require.Equal(t, types.BoxI32(3), types.BoxWord(types.KindI32, ctx.Results[0]))
-		require.Equal(t, int64(1), entries[at])
 	})
 }
 
@@ -973,9 +970,9 @@ func TestMachine_Reserve(t *testing.T) {
 }
 
 func TestMachine_Prologue(t *testing.T) {
-	t.Run("counts entry and starts locals at their zeros", func(t *testing.T) {
+	t.Run("starts locals at their zeros", func(t *testing.T) {
 		a := asm.New(target.New())
-		arm64.New().Prologue(a, 3, true, compile.Layout{Kinds: []types.Kind{types.KindI32, types.KindI64, types.KindRef}, Zeros: []types.Boxed{types.BoxI64(0), types.BoxedNull}}, nil)
+		arm64.New().Prologue(a, 3, compile.Layout{Kinds: []types.Kind{types.KindI32, types.KindI64, types.KindRef}, Zeros: []types.Boxed{types.BoxI64(0), types.BoxedNull}}, nil)
 		require.Equal(t, []asm.Instruction{
 			target.ADDI(target.X16, target.SP, 0),
 			target.SUBI(target.SP, target.SP, 16),
@@ -984,10 +981,6 @@ func TestMachine_Prologue(t *testing.T) {
 			target.STP(target.X25, target.X16, target.X27, int16(jit.RecordFB)),
 			target.STR(target.LR, target.X27, int16(jit.RecordPC)),
 			target.ADDI(target.X27, target.X27, uint16(jit.SizeofRecord)),
-			target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetEntries)),
-			target.LDR(target.X17, target.X16, 24),
-			target.ADDI(target.X17, target.X17, 1),
-			target.STR(target.X17, target.X16, 24),
 			target.MOVZ(target.X16, 0x7ff4, 48),
 			target.STR(target.X16, target.X25, 8),
 			target.MOVZ(target.X16, 0x7ff6, 48),
@@ -1001,7 +994,7 @@ func TestMachine_Prologue(t *testing.T) {
 			Kinds: []types.Kind{types.KindI32, types.KindI32, types.KindF64, types.KindI32, types.KindF64},
 			Zeros: []types.Boxed{types.BoxI32(0), types.BoxF64(0), types.BoxI32(0), types.BoxF64(0)},
 		}
-		arm64.New().Prologue(a, 0, false, layout, nil)
+		arm64.New().Prologue(a, 0, layout, nil)
 		require.Equal(t, []asm.Instruction{
 			target.MOVZ(target.X16, 0x7ff8, 48),
 			target.STR(target.X16, target.X25, 8),
@@ -1011,34 +1004,10 @@ func TestMachine_Prologue(t *testing.T) {
 		}, a.Rows()[7:])
 	})
 
-	t.Run("counts entry through a register when the offset exceeds imm12", func(t *testing.T) {
-		a := asm.New(target.New())
-		arm64.New().Prologue(a, 4096, true, compile.Layout{Kinds: []types.Kind{types.KindI32, types.KindI64, types.KindRef}, Zeros: []types.Boxed{types.BoxI64(0), types.BoxedNull}}, nil)
-		require.Equal(t, []asm.Instruction{
-			target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetEntries)),
-			target.MOVZ(target.X17, 0x8000, 0),
-			target.ADD(target.X16, target.X16, target.X17),
-			target.LDR(target.X17, target.X16, 0),
-			target.ADDI(target.X17, target.X17, 1),
-			target.STR(target.X17, target.X16, 0),
-			target.MOVZ(target.X16, 0x7ff4, 48),
-			target.STR(target.X16, target.X25, 8),
-			target.MOVZ(target.X16, 0x7ff6, 48),
-			target.STR(target.X16, target.X25, 16),
-		}, a.Rows()[7:])
-	})
-
-	t.Run("skips entry count", func(t *testing.T) {
-		a := asm.New(target.New())
-		arm64.New().Prologue(a, 3, false, compile.Layout{Kinds: []types.Kind{types.KindI32, types.KindI64, types.KindRef}, Zeros: []types.Boxed{types.BoxI64(0), types.BoxedNull}}, nil)
-		require.Len(t, a.Rows(), 11)
-		require.NotContains(t, a.Rows(), target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetEntries)))
-	})
-
 	t.Run("moves register-passed parameters into their registers once the frame is built", func(t *testing.T) {
 		a := asm.New(target.New())
 		args := []asm.VReg{asm.NewVReg(1, asm.RegTypeInt, asm.Width32), asm.NewVReg(2, asm.RegTypeInt, asm.Width64)}
-		arm64.New().Prologue(a, 0, false, compile.Layout{Kinds: []types.Kind{types.KindI32, types.KindRef}, Arguments: []types.Kind{types.KindI32, types.KindRef}}, args)
+		arm64.New().Prologue(a, 0, compile.Layout{Kinds: []types.Kind{types.KindI32, types.KindRef}, Arguments: []types.Kind{types.KindI32, types.KindRef}}, args)
 		require.Equal(t, []asm.Instruction{
 			target.DEF(target.X0),
 			target.DEF(target.X1),
@@ -1050,7 +1019,7 @@ func TestMachine_Prologue(t *testing.T) {
 	t.Run("loads the upvals base after the register-passed parameters", func(t *testing.T) {
 		a := asm.New(target.New())
 		args := []asm.VReg{asm.NewVReg(1, asm.RegTypeInt, asm.Width32)}
-		arm64.New().Prologue(a, 0, false, compile.Layout{Kinds: []types.Kind{types.KindI32}, Arguments: []types.Kind{types.KindI32}, Upvals: true}, args)
+		arm64.New().Prologue(a, 0, compile.Layout{Kinds: []types.Kind{types.KindI32}, Arguments: []types.Kind{types.KindI32}, Upvals: true}, args)
 		require.Equal(t, []asm.Instruction{
 			target.DEF(target.X0),
 			target.MOVW(args[0], target.X0),
@@ -1076,7 +1045,7 @@ func TestMachine_Prologue(t *testing.T) {
 			},
 		} {
 			a := asm.New(target.New())
-			arm64.New().Prologue(a, 0, false, compile.Layout{Kinds: c.kinds, Arguments: c.kinds}, c.args)
+			arm64.New().Prologue(a, 0, compile.Layout{Kinds: c.kinds, Arguments: c.kinds}, c.args)
 			require.Equal(t, []asm.Instruction{
 				target.DEF(target.X0),
 				target.DEF(target.X1),
@@ -1097,7 +1066,7 @@ func TestMachine_Epilogue(t *testing.T) {
 	}
 
 	m, a := arm64.New(), asm.New(target.New())
-	m.Prologue(a, 0, true, compile.Layout{}, nil)
+	m.Prologue(a, 0, compile.Layout{}, nil)
 	start := len(a.Rows())
 	m.Epilogue(a)
 	require.Equal(t, pop, a.Rows()[start:])
@@ -1119,7 +1088,7 @@ func TestMachine_Enter(t *testing.T) {
 
 	t.Run("loads the pinned registers, calls the body, and returns with no results", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		m.Epilogue(a)
 		start := len(a.Rows())
 		label := m.Enter(a, compile.Layout{})
@@ -1170,7 +1139,7 @@ func TestMachine_Enter(t *testing.T) {
 			{[]types.Kind{types.KindI64}, []asm.Instruction{target.STR(target.X0, arm64.Ctx, int16(jit.OffsetResults))}},
 		} {
 			m, a := arm64.New(), asm.New(target.New())
-			m.Prologue(a, 0, true, compile.Layout{}, nil)
+			m.Prologue(a, 0, compile.Layout{}, nil)
 			m.Epilogue(a)
 			start := len(a.Rows())
 			m.Enter(a, compile.Layout{Registers: c.results})
@@ -1209,7 +1178,7 @@ func TestMachine_Enter(t *testing.T) {
 			}},
 		} {
 			m, a := arm64.New(), asm.New(target.New())
-			m.Prologue(a, 0, true, compile.Layout{}, nil)
+			m.Prologue(a, 0, compile.Layout{}, nil)
 			m.Epilogue(a)
 			start := len(a.Rows())
 			m.Enter(a, compile.Layout{Arguments: c.arguments})
@@ -1221,7 +1190,7 @@ func TestMachine_Enter(t *testing.T) {
 func TestMachine_Restore(t *testing.T) {
 	t.Run("rewinds the innermost prompt's continuation under Context.Rewind values and calls the body past Enter's loads, or declines to Go", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 7, true, compile.Layout{}, nil)
+		m.Prologue(a, 7, compile.Layout{}, nil)
 		m.Epilogue(a)
 		m.Enter(a, compile.Layout{})
 		start := len(a.Rows())
@@ -4364,7 +4333,7 @@ func TestMachine_Lower(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			m, a := arm64.New(), asm.New(target.New())
-			m.Prologue(a, 0, true, tt.layout, nil)
+			m.Prologue(a, 0, tt.layout, nil)
 			if tt.guard != nil {
 				require.True(t, m.Lower(a, *tt.guard, tt.regs))
 			}
@@ -5051,7 +5020,7 @@ func TestMachine_Return(t *testing.T) {
 			slot int16
 		}{{ssa.TermReturn, 0}, {ssa.TermComplete, 16}} {
 			m, a := arm64.New(), asm.New(target.New())
-			m.Prologue(a, 0, true, compile.Layout{Kinds: scalars}, nil)
+			m.Prologue(a, 0, compile.Layout{Kinds: scalars}, nil)
 			start := len(a.Rows())
 			m.Return(a, ssa.Terminator{Term: c.op, Args: []ssa.Value{1}}, r)
 			require.Equal(t, rows(c.slot), a.Rows()[start:])
@@ -5082,7 +5051,7 @@ func TestMachine_Return(t *testing.T) {
 		}
 
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{Kinds: []types.Kind{types.KindI32, types.KindRef, types.KindI8, types.KindI64}, Zeros: []types.Boxed{types.BoxedNull, types.BoxI8(0), types.BoxI64(0)}}, nil)
+		m.Prologue(a, 0, compile.Layout{Kinds: []types.Kind{types.KindI32, types.KindRef, types.KindI8, types.KindI64}, Zeros: []types.Boxed{types.BoxedNull, types.BoxI8(0), types.BoxI64(0)}}, nil)
 		start := len(a.Rows())
 		m.Return(a, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{1}}, r)
 		require.Equal(t, slices.Concat(
@@ -5117,7 +5086,7 @@ func TestMachine_Return(t *testing.T) {
 		word2, word3 := asm.NewVReg(-2, asm.RegTypeInt, asm.Width64), asm.NewVReg(-3, asm.RegTypeInt, asm.Width64)
 
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{Kinds: []types.Kind{types.KindRef, types.KindRef}, Borrows: []bool{true, false}}, nil)
+		m.Prologue(a, 0, compile.Layout{Kinds: []types.Kind{types.KindRef, types.KindRef}, Borrows: []bool{true, false}}, nil)
 
 		skip := asm.Label(2)
 		start := len(a.Rows())
@@ -5137,7 +5106,7 @@ func TestMachine_Return(t *testing.T) {
 	t.Run("emits no depth-1 guard when no parameter is borrowed", func(t *testing.T) {
 
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{Kinds: []types.Kind{types.KindI32}, Borrows: []bool{false}}, nil)
+		m.Prologue(a, 0, compile.Layout{Kinds: []types.Kind{types.KindI32}, Borrows: []bool{false}}, nil)
 		start := len(a.Rows())
 		m.Return(a, ssa.Terminator{Term: ssa.TermReturn}, r)
 		require.Equal(t, []asm.Instruction{target.SUBI(target.X24, target.X24, 1), target.BLabel(0)}, a.Rows()[start:])
@@ -5167,7 +5136,7 @@ func TestMachine_Return(t *testing.T) {
 			}},
 		} {
 			m, a := arm64.New(), asm.New(target.New())
-			m.Prologue(a, 0, true, compile.Layout{Kinds: scalars, Registers: c.results}, nil)
+			m.Prologue(a, 0, compile.Layout{Kinds: scalars, Registers: c.results}, nil)
 			start := len(a.Rows())
 			m.Return(a, ssa.Terminator{Term: ssa.TermReturn, Args: c.args}, c.regs)
 			require.Equal(t, c.rows, a.Rows()[start:])
@@ -5176,7 +5145,7 @@ func TestMachine_Return(t *testing.T) {
 
 	t.Run("keeps TermComplete boxing to slots even under the register convention", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{Kinds: scalars, Registers: []types.Kind{types.KindI32}}, nil)
+		m.Prologue(a, 0, compile.Layout{Kinds: scalars, Registers: []types.Kind{types.KindI32}}, nil)
 		start := len(a.Rows())
 		m.Return(a, ssa.Terminator{Term: ssa.TermComplete, Args: []ssa.Value{1}}, r)
 		require.Equal(t, rows(16), a.Rows()[start:])
@@ -5195,7 +5164,7 @@ func TestMachine_Budget(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			m, a := arm64.New(), asm.New(target.New())
-			m.Prologue(a, 0, true, compile.Layout{}, nil)
+			m.Prologue(a, 0, compile.Layout{}, nil)
 			start := len(a.Rows())
 			m.Budget(a, exit, tt.units)
 			require.Equal(t, append(tt.rows, target.BCondLabel(target.OpBLE, exit)), a.Rows()[start:])
@@ -5241,7 +5210,7 @@ func TestMachine_Exit(t *testing.T) {
 
 	t.Run("saves only the integer registers of a function that holds no float", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, false, compile.Layout{Ints: true}, nil)
+		m.Prologue(a, 0, compile.Layout{Ints: true}, nil)
 		start := len(a.Rows())
 		m.Exit(a, 3, jit.ExitBridge, nil, uses)
 		require.Equal(t, append(rows(3, jit.OffsetInts), target.LDR(target.X24, arm64.Ctx, int16(jit.OffsetBudget))), a.Rows()[start:])
@@ -5312,7 +5281,7 @@ func TestMachine_Call(t *testing.T) {
 
 	t.Run("calls through the natives table and bridges when it cannot", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		bridge := a.Label()
 		safe, next, back := a.Label(), a.Label(), a.Label()
 		start := len(a.Rows())
@@ -5371,7 +5340,7 @@ func TestMachine_Call(t *testing.T) {
 
 	t.Run("starts a fresh continuation's body under its RESUME and consumes it on return", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		fallback := a.Label()
 		safe, next, back := a.Label(), a.Label(), a.Label()
 		start := len(a.Rows())
@@ -5445,7 +5414,7 @@ func TestMachine_Call(t *testing.T) {
 	t.Run("rewinds a suspended continuation's body under its RESUME and reads the clause it suspends to", func(t *testing.T) {
 		r := regs{1: ssa.TypeI32, 2: ssa.TypeRef, 3: ssa.TypeI32, 6: ssa.TypeI32, 7: ssa.TypeRef, 8: ssa.TypeI32, 9: ssa.TypeI32}
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		fallback := a.Label()
 		safe, next, back, join := a.Label(), a.Label(), a.Label(), a.Label()
 		start := len(a.Rows())
@@ -5709,7 +5678,7 @@ func TestMachine_Call(t *testing.T) {
 	t.Run("pushes a prompt that delivers no tag for a Start call a suspension may unwind through and pops it once the body returns", func(t *testing.T) {
 		r := regs{1: ssa.TypeI32, 2: ssa.TypeRef}
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		fallback, safe, next, back, join, pad := a.Label(), a.Label(), a.Label(), a.Label(), a.Label(), a.Label()
 		start := len(a.Rows())
 		require.True(t, m.Call(a, compile.Call{
@@ -5747,7 +5716,7 @@ func TestMachine_Call(t *testing.T) {
 
 	t.Run("stores its arguments and always branches to its bridge when the callee is unknown", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		bridge, join := a.Label(), a.Label()
 		start := len(a.Rows())
 		require.True(t, m.Call(a, compile.Call{
@@ -5770,7 +5739,7 @@ func TestMachine_Call(t *testing.T) {
 	t.Run("stores a served RESUME's values and reads its results and every clause's values from slots", func(t *testing.T) {
 		r := regs{1: ssa.TypeI32, 2: ssa.TypeRef, 3: ssa.TypeF64, 6: ssa.TypeI32, 7: ssa.TypeRef, 8: ssa.TypeI32}
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		stub, join := a.Label(), a.Label()
 		start := len(a.Rows())
 		require.True(t, m.Call(a, compile.Call{
@@ -5794,7 +5763,7 @@ func TestMachine_Call(t *testing.T) {
 
 	t.Run("passes a closure callee's upvals base through the context", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		bridge := a.Label()
 		safe, next, back := a.Label(), a.Label(), a.Label()
 		start := len(a.Rows())
@@ -5843,7 +5812,7 @@ func TestMachine_Call(t *testing.T) {
 
 	t.Run("borrows a callee it does not own", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		bridge := a.Label()
 		safe, next, back := a.Label(), a.Label(), a.Label()
 		start := len(a.Rows())
@@ -5885,7 +5854,7 @@ func TestMachine_Call(t *testing.T) {
 
 	t.Run("reads a register-convention result from X0 instead of the slot", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		bridge := a.Label()
 		safe, next, back := a.Label(), a.Label(), a.Label()
 		start := len(a.Rows())
@@ -5929,7 +5898,7 @@ func TestMachine_Call(t *testing.T) {
 
 	t.Run("marks the return address of a call that may suspend with its pad", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		bridge := a.Label()
 		safe, next, back, pad := a.Label(), a.Label(), a.Label(), a.Label()
 		start := len(a.Rows())
@@ -5946,7 +5915,7 @@ func TestMachine_Call(t *testing.T) {
 
 	t.Run("calls its own entry directly when it is a self call", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		bridge := a.Label()
 		safe, next, back := a.Label(), a.Label(), a.Label()
 		start := len(a.Rows())
@@ -5999,7 +5968,7 @@ func TestMachine_Call(t *testing.T) {
 
 	t.Run("moves register-passed arguments into X0/X1 on top of their boxed slot store", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		bridge := a.Label()
 		safe, next, back := a.Label(), a.Label(), a.Label()
 		start := len(a.Rows())
@@ -6044,7 +6013,7 @@ func TestMachine_Call(t *testing.T) {
 	t.Run("moves a register-passed i64 argument by a raw 64-bit MOV, on top of its boxed slot store", func(t *testing.T) {
 		r64 := regs{1: ssa.TypeI64}
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		bridge := a.Label()
 		safe, next, back := a.Label(), a.Label(), a.Label()
 		start := len(a.Rows())
@@ -6088,7 +6057,7 @@ func TestMachine_Call(t *testing.T) {
 	t.Run("passes a scalar argument to a ref parameter as its boxed slot word", func(t *testing.T) {
 		r64 := regs{1: ssa.TypeI64}
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		bridge := a.Label()
 		safe, next, back := a.Label(), a.Label(), a.Label()
 		start := len(a.Rows())
@@ -6131,7 +6100,7 @@ func TestMachine_Call(t *testing.T) {
 
 	t.Run("declines a frame beyond the reach of an immediate", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		require.False(t, m.Call(a, compile.Call{Callee: 5, Target: 2, Base: 510, Size: 2}, r))
 	})
 }
@@ -6186,7 +6155,7 @@ func TestMachine_Suspend(t *testing.T) {
 	// with param 3 over stack operand 1 and local 0 holding 4.
 	suspend := func() (*arm64.Machine, *asm.Assembler, asm.Label, compile.Point, int) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		overflow, fallback := a.Label(), a.Label()
 		p := compile.Point{
 			Function: 5, IP: 12, Slots: 2, Base: 3, Stack: []ssa.Operand{{Value: 1}}, Locals: []ssa.Local{{Index: 0, Value: 4}},
@@ -6379,7 +6348,7 @@ func TestMachine_Pad(t *testing.T) {
 
 	t.Run("writes its frame of the image and finishes at the body root or unwinds on", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		p := compile.Point{
 			Function: 5, IP: 12, Slots: 2, Base: 3, Stack: []ssa.Operand{{Value: 1}}, Locals: []ssa.Local{{Index: 0, Value: 4}},
 			Owned: true, Lent: []int{0}, Return: a.Label(), Pad: a.Label(), Entry: a.Label(),
@@ -6414,7 +6383,7 @@ func TestMachine_Pad(t *testing.T) {
 
 	t.Run("pops a Start call's prompt into the image's inner prompt past the skipped ones once the slot's clause was decoded from its RESUME", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		p := compile.Point{
 			Function: 5, IP: 12, Slots: 2, Base: 3, Owned: true, Return: a.Label(), Pad: a.Label(), Entry: a.Label(),
 			Start: &compile.Call{Callee: 7, Target: 1, Takes: 0b100},
@@ -6480,7 +6449,7 @@ func TestMachine_Rewind(t *testing.T) {
 
 	t.Run("reloads the values past a SUSPEND and continues with the delivered ones", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		p := compile.Point{
 			Function: 5, IP: 12, Slots: 2, Base: 3, Stack: []ssa.Operand{{Value: 1}}, Locals: []ssa.Local{{Index: 1, Value: 4}},
 			Consts: []ssa.Value{5}, Results: []ssa.Value{2}, Return: a.Label(), Entry: a.Label(),
@@ -6504,7 +6473,7 @@ func TestMachine_Rewind(t *testing.T) {
 
 	t.Run("enters the callee frame's own entry with the call's return as its link", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		p := compile.Point{Function: 5, IP: 12, Slots: 2, Base: 2, Return: a.Label(), Pad: a.Label(), Entry: a.Label()}
 		start := len(a.Rows())
 		m.Rewind(a, p, r)
@@ -6519,7 +6488,7 @@ func TestMachine_Rewind(t *testing.T) {
 
 	t.Run("pushes a Start call's prompt back with the handle the resumer left in it before it enters the body", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, true, compile.Layout{}, nil)
+		m.Prologue(a, 0, compile.Layout{}, nil)
 		p := compile.Point{
 			Function: 5, IP: 12, Slots: 2, Base: 2, Return: a.Label(), Pad: a.Label(), Entry: a.Label(),
 			Start: &compile.Call{Callee: 7, Target: 1, Tags: 0b10, Takes: 0b110},
@@ -6592,7 +6561,7 @@ func translate(t testing.TB, fn *types.Function) *ssa.Function {
 // call: see the "records a nested native call" case, which links directly).
 func lower(t testing.TB, m compile.Machine, f *ssa.Function, fn *types.Function, objects transform.Objects, address int, osr bool) (uintptr, []jit.Exit) {
 	t.Helper()
-	assembly, err := compile.Lower(pass.NewManager(), f, compile.Unit{Function: fn, Module: transform.Module{Objects: objects}, Address: address, OSR: osr, Tier: jit.Baseline}, m)
+	assembly, err := compile.Lower(pass.NewManager(), f, compile.Unit{Function: fn, Module: transform.Module{Objects: objects}, Address: address, OSR: osr}, m)
 	require.NoError(t, err)
 	buffer, err := asm.NewBuffer(target.New(), len(assembly.Bytes))
 	require.NoError(t, err)
@@ -6611,10 +6580,6 @@ func enter(t testing.TB, stack []types.Boxed) *jit.Context {
 	ctx.Top = ctx.FB + uintptr(len(stack))*unsafe.Sizeof(stack[0])
 	ctx.SetEdge(len(ctx.Records))
 	ctx.Budget = 1000
-	// entries backs the prologue's own entry count, indexed by address;
-	// none of these cases uses past 7.
-	entries := make([]int64, 8)
-	ctx.Entries = address(t, entries)
 	return ctx
 }
 

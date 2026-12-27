@@ -38,11 +38,11 @@ type castCase struct {
 }
 
 // run is what one native run of a program did: its exits by kind, the native
-// entries it made at any tier and at the optimized tier, the optimized
-// compiles finished by its end, and the deopts of every run so far.
+// entries it made, the compiles finished by its end, and the deopts of every
+// run so far.
 type run struct {
-	exits                                map[string]float64
-	entries, optimized, compiled, deopts float64
+	exits                     map[string]float64
+	entries, compiled, deopts float64
 }
 
 // heapCell is a castProgram operand held as a heap cell of its value: the
@@ -489,11 +489,10 @@ func relayDynamicFunction() *types.Function {
 	return b.MustBuild()
 }
 
-// nativeEntries is the number of native entries at either tier.
+// nativeEntries is the number of native entries.
 func nativeEntries(profiler *prof.Profiler) float64 {
-	baseline, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "baseline"})
-	optimized, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
-	return baseline + optimized
+	n, _ := profiler.Metric("vm_jit_entries_total")
+	return n
 }
 
 // fibFunction is fib(n) = n < 2 ? n : fib(n-1) + fib(n-2), calling itself
@@ -581,8 +580,8 @@ func fibCallsProgram(calls int) *program.Program {
 // code, no back edge anywhere: unlike fibCallsProgram's own driving loop,
 // module code here is never a loop header, so it can never itself OSR-enter
 // and start dispatching fib's own calls through native-to-native CALLs,
-// which promote's own entry counter (fed only by the interpreter's own
-// CALL dispatch) would never see.
+// which the entry counter, fed only by the interpreter's own CALL dispatch,
+// would never see.
 func fibFlatCallsProgram(t *testing.T, calls int) *program.Program {
 	t.Helper()
 	fib := fibFunction()
@@ -1249,7 +1248,7 @@ func requireNatives(t *testing.T, progs []nativeProg) {
 	require.Equal(t, want, got)
 }
 
-// nativeEndings runs prog threaded, then under the optimizing tier until a Run
+// nativeEndings runs prog threaded, then natively until a Run
 // enters native code and never bridges or deopts, and returns threaded's ending
 // and that Run's.
 func nativeEndings(t *testing.T, prog *program.Program) (want, got ending) {
@@ -1498,18 +1497,18 @@ func compareNative(t *testing.T, prog *program.Program) map[string]float64 {
 	return exits
 }
 
-// compareOptimized is compareNative until a run that started after two
-// optimized compiles, the module's and the function's, entered
-// optimized code and took no deopt: promotion runs only in that tier, and a
-// refuted guess recompiles before such a run. Earlier runs MAY have deopted: the program guesses wrong once and a run after that recovers,
-// or, when the compile lands after the profile has seen the wide cell, it
-// guesses right from the start and never deopts. It returns the exits of that
-// run and the deopts of every run.
-func compareOptimized(t *testing.T, prog *program.Program) (map[string]float64, float64) {
+// compareSettled is compareNative until a run that started after two compiles,
+// the module's and the function's, entered native code and took no deopt: a
+// refuted guess recompiles before such a run. Earlier runs MAY have deopted:
+// the program guesses wrong once and a run after that recovers, or, when the
+// compile lands after the profile has seen the wide cell, it guesses right from
+// the start and never deopts. It returns the exits of that run and the deopts of
+// every run.
+func compareSettled(t *testing.T, prog *program.Program) (map[string]float64, float64) {
 	t.Helper()
 	var before float64
 	return compareRuns(t, prog, func(r run) bool {
-		ok := r.optimized > 0 && before >= 2 && r.exits["deopt"] == 0
+		ok := r.entries > 0 && before >= 2 && r.exits["deopt"] == 0
 		before = r.compiled
 		return ok
 	})
@@ -1551,7 +1550,7 @@ func compareEndings(t *testing.T, prog *program.Program, done func(run) bool) (w
 	vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 	defer vm.Close()
 	var last run
-	prior, priorEntries, priorOptimized := map[string]float64{}, 0.0, 0.0
+	prior, priorEntries := map[string]float64{}, 0.0
 	poll(t, func() bool {
 		if err = seedCell(vm, prog); err != nil {
 			return true
@@ -1578,10 +1577,9 @@ func compareEndings(t *testing.T, prog *program.Program, done func(run) bool) (w
 		}
 		deopts += last.exits["deopt"]
 		last.deopts = deopts
-		entries, optimized := nativeEntries(profiler), optimizedEntries(profiler)
-		last.entries, last.optimized = entries-priorEntries, optimized-priorOptimized
-		priorEntries, priorOptimized = entries, optimized
-		last.compiled, _ = profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "ok"})
+		entries := nativeEntries(profiler)
+		last.entries, priorEntries = entries-priorEntries, entries
+		last.compiled = compiles(profiler)
 		return done(last)
 	})
 	require.NoError(t, err)
@@ -1600,12 +1598,6 @@ func seedCell(vm *interp.Interpreter, prog *program.Program) error {
 		return err
 	}
 	return vm.SetLocal(0, types.BoxRef(addr))
-}
-
-// optimizedEntries is the number of native entries at the optimized tier.
-func optimizedEntries(profiler *prof.Profiler) float64 {
-	optimized, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
-	return optimized
 }
 
 // streak polls cond until it holds k times in a row, so a background
@@ -1790,14 +1782,10 @@ func cycle(vm *interp.Interpreter) (types.Value, error) {
 	return vm.Pop()
 }
 
-// compiles is the number of units compiled at either tier.
+// compiles is the number of units compiled.
 func compiles(profiler *prof.Profiler) float64 {
-	var total float64
-	for _, tier := range []string{"baseline", "optimized"} {
-		n, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: tier}, prof.Label{Key: "outcome", Value: "ok"})
-		total += n
-	}
-	return total
+	n, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "outcome", Value: "ok"})
+	return n
 }
 
 // must panics on err, for the fixtures that table rows build.

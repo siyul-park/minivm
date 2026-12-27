@@ -25,10 +25,6 @@ type Context struct {
 	// half the Entry.Callee: what native code enters each frame of a
 	// suspended continuation's image through.
 	Resumes uintptr
-	// Entries is the base of a per-address int64 table the prologue
-	// increments on every entry, interpreted-CALL or native-to-native, so
-	// tiering sees a callee reached only from native code too.
-	Entries uintptr
 	Top     uintptr
 	FB      uintptr
 	// Bins is the base of the Bin table, Sizes entries per type index: the
@@ -154,7 +150,6 @@ const (
 	OffsetRC      = unsafe.Offsetof(Context{}.RC)
 	OffsetNatives = unsafe.Offsetof(Context{}.Natives)
 	OffsetResumes = unsafe.Offsetof(Context{}.Resumes)
-	OffsetEntries = unsafe.Offsetof(Context{}.Entries)
 	OffsetTop     = unsafe.Offsetof(Context{}.Top)
 	OffsetFB      = unsafe.Offsetof(Context{}.FB)
 	OffsetBins    = unsafe.Offsetof(Context{}.Bins)

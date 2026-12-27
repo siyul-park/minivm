@@ -226,9 +226,8 @@ func TestOptimizer_Optimize(t *testing.T) {
 		vm := interp.MustNew(got, interp.WithThreshold(1), interp.WithProfiler(profiler))
 		defer vm.Close()
 		entries := func() float64 {
-			baseline, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "baseline"})
-			optimized, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
-			return baseline + optimized
+			n, _ := profiler.Metric("vm_jit_entries_total")
+			return n
 		}
 		deadline := time.Now().Add(10 * time.Second)
 		for {

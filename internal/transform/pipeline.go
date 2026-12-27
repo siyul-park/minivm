@@ -6,7 +6,7 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// O1 folds constants, simplifies block params and merges, and removes dead code. It is the JIT's Baseline tier.
+// O1 folds constants, simplifies block params and merges, and removes dead code.
 func O1() []pass.Pass[*ssa.Function] {
 	return []pass.Pass[*ssa.Function]{NewFoldPass(), NewSimplifyPass(), NewDCEPass()}
 }
@@ -27,7 +27,7 @@ func O3(late ...pass.Pass[*ssa.Function]) []pass.Pass[*ssa.Function] {
 
 // Speculate is O3 whose promotion also speculates on the scalar kind of an
 // any local, guarded at entry and refuted by profiles (see
-// NewSpeculativePromotePass). It is the JIT's Optimized tier, whose late pass
+// NewSpeculativePromotePass). It is the JIT's pipeline, whose late pass
 // reads profiles.
 func Speculate(profiles Profiles, declared []types.Type, late ...pass.Pass[*ssa.Function]) []pass.Pass[*ssa.Function] {
 	return optimized(NewSpeculativePromotePass(profiles, declared), late)

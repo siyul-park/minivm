@@ -30,7 +30,7 @@ Bytecode is what the VM executes, SSA is the meaning to optimize, and the machin
 | `internal/asm` | machine IR, register allocation, encoding, linking, executable memory |
 | `internal/asm/arm64` | ARM64 encoding |
 | `internal/jit` | native runtime contract shared by the interpreter and the compiler (`Context`): native stack and entry/exit trampoline (`State`, `Enter`, `Resume`); publishes and invalidates native code (`Code`, `Cache`) |
-| `internal/jit/compile` | SSA to machine rows: block layout, value registers, edge moves, loop budget; compiles a unit by tier and queues compiles (`Compile`, `Queue`) |
+| `internal/jit/compile` | SSA to machine rows: block layout, value registers, edge moves, loop budget; compiles a unit and queues compiles (`Compile`, `Queue`) |
 | `internal/jit/arm64` | ARM64 lowering of SSA operations; the runtime's register roles (`Ctx`, `Machine.Reserve`) |
 | `pass` | pass API, lifecycle, pipelines, analysis cache |
 | `analysis` | reusable read-only facts |
@@ -80,7 +80,7 @@ The following invariants `MUST` hold:
 
 ## Native Boundary
 
-The native tier consumes `internal/transform`, `internal/ssa`, and `internal/asm`; `internal/jit` owns the native stack and trampoline, and `interp` owns when to enter, exit service, materialization, and tiering.
+The native tier consumes `internal/transform`, `internal/ssa`, and `internal/asm`; `internal/jit` owns the native stack and trampoline, and `interp` owns when to enter, exit service, materialization, and compile policy.
 
 ## Related
 

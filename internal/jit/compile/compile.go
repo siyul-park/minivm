@@ -27,8 +27,7 @@ type lowering struct {
 	address int
 	// osr reports whether this unit is rooted at a loop header instead of
 	// its function's own entry.
-	osr   bool
-	count bool
+	osr bool
 	// prologue is the layout Prologue and Enter were handed.
 	prologue Layout
 	// headers maps f's loop headers to the work units an iteration spends
@@ -177,7 +176,7 @@ type laid struct {
 // price is measured against the native time a short loop's back edge saves,
 // so an iteration spends its innermost body's operations over grain, rounded
 // up and at least one unit. Every arm of a branching body counts, though one
-// runs. A host-calling function loop calibrates it: at Optimized, a body that
+// runs. A host-calling function loop calibrates it: a body that
 // native code runs faster than threaded despite the served call spends the
 // call's price.
 const grain = 16
@@ -376,7 +375,7 @@ func newLowering(manager *pass.Manager, f *ssa.Function, u Unit, m Machine) (*lo
 	}
 	l := &lowering{
 		manager: manager, f: f, m: m, a: asm.New(m.Arch()), fn: u.Function, address: u.Address, osr: osr,
-		count: u.Tier == jit.Baseline && !osr, objects: u.Module.Objects, tags: u.Module.Tags, continuation: u.Continuation,
+		objects: u.Module.Objects, tags: u.Module.Tags, continuation: u.Continuation,
 		states: map[ssa.Value]ssa.Operation{}, consts: map[ssa.Value]uint64{}, raw: map[ssa.Value]bool{},
 		homes: homes, tmp: int32(f.Values()) + 4,
 		remats: map[ssa.Value]bool{},
@@ -516,7 +515,7 @@ func (l *lowering) function() error {
 	for i, k := range args {
 		l.args[i] = l.fresh(ssa.TypeOf(k))
 	}
-	l.m.Prologue(l.a, l.address, l.count, l.prologue, l.args)
+	l.m.Prologue(l.a, l.address, l.prologue, l.args)
 	if l.osr {
 		if err := l.preload(); err != nil {
 			return err
@@ -1129,7 +1128,7 @@ func (l *lowering) point(op ssa.Operation, frame ssa.Frame, args int) *point {
 		}
 	}
 	slices.Sort(p.Consts)
-	// An image another tier wrote may hold a value of another kind than a guard
+	// An image another writer wrote may hold a value of another kind than a guard
 	// this unit passed assumed, which decides more than the values it yields:
 	// folded tests of it, and the constants chosen by them.
 	p.rewinds = p.rewinds && !l.speculated()
@@ -1566,7 +1565,7 @@ func (l *lowering) layout() []int {
 // kind (an i64 one stays raw; Go boxes it). A function outside that shape
 // returns nil, so Return keeps boxing results to slots and Enter's stub
 // boxes nothing beyond the slot layout. The same static fact governs every unit
-// and tier of fn, so a caller compiled separately from its callee always
+// of fn, so a caller compiled separately from its callee always
 // agrees with it.
 func registers(fn *types.Function) []types.Kind {
 	if fn == nil || fn.Typ == nil {
@@ -1579,7 +1578,7 @@ func registers(fn *types.Function) []types.Kind {
 // kind (an i64 one stays raw), in the target's register-convention registers
 // like registers' results. Every other function passes its arguments through
 // slots alone. Caller and callee agree on this static fact of fn at every
-// unit and tier.
+// unit.
 func arguments(fn *types.Function) []types.Kind {
 	if fn == nil || fn.Typ == nil {
 		return nil

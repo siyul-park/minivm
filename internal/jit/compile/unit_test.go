@@ -52,7 +52,7 @@ func (stub) Arch() asm.Arch { panic("unused") }
 
 func (stub) Reserve() []asm.PReg { panic("unused") }
 
-func (stub) Prologue(*asm.Assembler, int, bool, compile.Layout, []asm.VReg) { panic("unused") }
+func (stub) Prologue(*asm.Assembler, int, compile.Layout, []asm.VReg) { panic("unused") }
 
 func (stub) Epilogue(*asm.Assembler) { panic("unused") }
 
@@ -128,7 +128,7 @@ func TestCompile(t *testing.T) {
 				// The passes that can lose an order work on loops, so only
 				// the units that start at a loop header are compiled.
 				for _, ip := range graph.Headers() {
-					u := compile.Unit{Address: address, Function: fn, Module: module, Tier: jit.Optimized, IP: ip, OSR: true}
+					u := compile.Unit{Address: address, Function: fn, Module: module, IP: ip, OSR: true}
 					var first []byte
 					for n := range repeats {
 						m := &recorder{Machine: arm64.New()}
@@ -148,30 +148,6 @@ func TestCompile(t *testing.T) {
 		}
 	})
 
-	t.Run("counts Baseline function entries", func(t *testing.T) {
-		m := new(machine)
-		c, err := compile.Compile(compile.Unit{Address: 1, Function: noop(t), Tier: jit.Baseline}, m)
-		require.NoError(t, err)
-		require.NoError(t, c.Free())
-		require.True(t, m.count)
-	})
-
-	t.Run("does not count Optimized function entries", func(t *testing.T) {
-		m := new(machine)
-		c, err := compile.Compile(compile.Unit{Address: 1, Function: noop(t), Tier: jit.Optimized}, m)
-		require.NoError(t, err)
-		require.NoError(t, c.Free())
-		require.False(t, m.count)
-	})
-
-	t.Run("does not count OSR entries", func(t *testing.T) {
-		m := new(machine)
-		c, err := compile.Compile(compile.Unit{Address: 1, Function: noop(t), Tier: jit.Baseline, OSR: true}, m)
-		require.NoError(t, err)
-		require.NoError(t, c.Free())
-		require.False(t, m.count)
-	})
-
 	t.Run("sets Registers from the function's register-convention results", func(t *testing.T) {
 		m := new(machine)
 		b := instr.NewBuilder()
@@ -179,7 +155,7 @@ func TestCompile(t *testing.T) {
 		code, err := b.Assemble()
 		require.NoError(t, err)
 		wide := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeI64()}}, Code: instr.Marshal(code)}
-		c, err := compile.Compile(compile.Unit{Address: 1, Function: wide, Tier: jit.Baseline}, m)
+		c, err := compile.Compile(compile.Unit{Address: 1, Function: wide}, m)
 		require.NoError(t, err)
 		require.NoError(t, c.Free())
 		require.Equal(t, []types.Kind{types.KindI64}, c.Registers)
@@ -187,58 +163,48 @@ func TestCompile(t *testing.T) {
 
 	t.Run("leaves Registers nil for a function outside the register shape", func(t *testing.T) {
 		m := new(machine)
-		c, err := compile.Compile(compile.Unit{Address: 1, Function: noop(t), Tier: jit.Baseline}, m)
+		c, err := compile.Compile(compile.Unit{Address: 1, Function: noop(t)}, m)
 		require.NoError(t, err)
 		require.NoError(t, c.Free())
 		require.Nil(t, c.Registers)
 	})
 
 	t.Run("rejects a function translation cannot express", func(t *testing.T) {
-		u := compile.Unit{Function: &types.Function{}, Tier: jit.Baseline}
+		u := compile.Unit{Function: &types.Function{}}
 		_, err := compile.Compile(u, stub{})
 		require.ErrorIs(t, err, compile.ErrUnsupported)
 	})
 
-	t.Run("rejects an unknown tier", func(t *testing.T) {
-		u := compile.Unit{Function: noop(t)}
-		_, err := compile.Compile(u, stub{})
-		require.ErrorIs(t, err, compile.ErrUnsupported)
-	})
-
-	t.Run("inlines a leaf callee at the Optimized tier only", func(t *testing.T) {
+	t.Run("inlines a leaf callee", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		caller, module := leafCall(t, instr.F64_ADD)
-		for tier, called := range map[jit.Tier]bool{jit.Baseline: true, jit.Optimized: false} {
-			code, err := compile.Compile(compile.Unit{Address: 1, Function: caller, Module: module, Tier: tier}, arm64.New())
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, code.Free()) })
-			require.Equal(t, called, slices.ContainsFunc(code.Exits, func(e jit.Exit) bool { return e.Kind == jit.ExitCall }))
-		}
+		code, err := compile.Compile(compile.Unit{Address: 1, Function: caller, Module: module}, arm64.New())
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, code.Free()) })
+		require.False(t, slices.ContainsFunc(code.Exits, func(e jit.Exit) bool { return e.Kind == jit.ExitCall }))
 	})
 
 	t.Run("compiles again without inlining when an inlined operation would bridge", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 		caller, module := leafCall(t, instr.F64_REM)
-		code, err := compile.Compile(compile.Unit{Address: 1, Function: caller, Module: module, Tier: jit.Optimized}, arm64.New())
+		code, err := compile.Compile(compile.Unit{Address: 1, Function: caller, Module: module}, arm64.New())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, code.Free()) })
 		require.True(t, slices.ContainsFunc(code.Exits, func(e jit.Exit) bool { return e.Kind == jit.ExitCall }))
 	})
 
-	t.Run("runs the sum loop at every tier", func(t *testing.T) {
+	t.Run("runs the sum loop natively", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
-		for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {
-			stack := []types.Boxed{types.BoxI32(10), 0, 0}
-			ctx, exited := run(t, compile.Unit{Address: 1, Function: sum(t), Tier: tier}, stack)
-			require.False(t, exited)
-			require.Equal(t, types.BoxI32(45), stack[0])
-			require.Zero(t, ctx.Level())
-		}
+		stack := []types.Boxed{types.BoxI32(10), 0, 0}
+		ctx, exited := run(t, compile.Unit{Address: 1, Function: sum(t)}, stack)
+		require.False(t, exited)
+		require.Equal(t, types.BoxI32(45), stack[0])
+		require.Zero(t, ctx.Level())
 	})
 
 	t.Run("bounds a counted array loop behind a guard that deopts at its header for a shorter array", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
-		code, err := compile.Compile(compile.Unit{Address: 1, Function: total(t), Tier: jit.Optimized}, arm64.New())
+		code, err := compile.Compile(compile.Unit{Address: 1, Function: total(t)}, arm64.New())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, code.Free()) })
 		require.False(t, slices.ContainsFunc(code.Exits, func(e jit.Exit) bool { return e.Class == jit.ClassTrap }))
@@ -265,7 +231,7 @@ func TestCompile(t *testing.T) {
 	})
 
 	t.Run("keeps the bounds checks of a loop whose header entry a guard refuted", func(t *testing.T) {
-		u := compile.Unit{Address: 1, Function: total(t), Tier: jit.Optimized, Profiles: transform.Profiles{1: {Refuted: map[int]bool{totalTest: true}}}}
+		u := compile.Unit{Address: 1, Function: total(t), Profiles: transform.Profiles{1: {Refuted: map[int]bool{totalTest: true}}}}
 		code, err := compile.Compile(u, arm64.New())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, code.Free()) })
@@ -273,10 +239,18 @@ func TestCompile(t *testing.T) {
 	})
 
 	t.Run("records the profile generation of the root and every member it compiled from", func(t *testing.T) {
+		// ping and pong count their argument down through each other.
 		build := func(other uint64) *types.Function {
+			b := instr.NewBuilder()
+			done := b.Label()
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_EQZ).BrIf(done)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.CONST_GET, other).Emit(instr.RETURN_CALL)
+			b.Bind(done).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			code, err := b.Assemble()
+			require.NoError(t, err)
 			return &types.Function{
 				Typ:  &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-				Code: instr.Marshal([]instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, other), instr.MustNew(instr.RETURN_CALL)}),
+				Code: instr.Marshal(code),
 			}
 		}
 		ping, pong := build(1), build(0)
@@ -286,13 +260,13 @@ func TestCompile(t *testing.T) {
 		}
 		profiles := transform.Profiles{1: {Generation: 3}, 2: {Generation: 5}, 3: {Generation: 9}}
 
-		code, err := compile.Compile(compile.Unit{Address: 1, Function: ping, Module: module, Profiles: profiles, Tier: jit.Baseline}, arm64.New())
+		code, err := compile.Compile(compile.Unit{Address: 1, Function: ping, Module: module, Profiles: profiles}, arm64.New())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, code.Free()) })
 		require.Equal(t, []jit.Dep{{Address: 1, Generation: 3}, {Address: 2, Generation: 5}}, code.Deps)
 	})
 
-	t.Run("compiles and runs an OSR unit at every tier", func(t *testing.T) {
+	t.Run("compiles and runs an OSR unit natively", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 
 		b := instr.NewBuilder()
@@ -314,15 +288,12 @@ func TestCompile(t *testing.T) {
 		}
 		entry := instr.MustNew(instr.I32_CONST, 0).Width()*2 + instr.MustNew(instr.LOCAL_SET, 1).Width()
 
-		for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {
-
-			stack := []types.Boxed{types.BoxI32(5), types.BoxI32(3), types.BoxI32(100), types.BoxI32(3)}
-			u := compile.Unit{Address: 1, Function: fn, Tier: tier, IP: entry, OSR: true}
-			ctx, exited := run(t, u, stack)
-			require.False(t, exited)
-			require.Equal(t, types.BoxI32(105), stack[0])
-			require.Zero(t, ctx.Level())
-		}
+		stack := []types.Boxed{types.BoxI32(5), types.BoxI32(3), types.BoxI32(100), types.BoxI32(3)}
+		u := compile.Unit{Address: 1, Function: fn, IP: entry, OSR: true}
+		ctx, exited := run(t, u, stack)
+		require.False(t, exited)
+		require.Equal(t, types.BoxI32(105), stack[0])
+		require.Zero(t, ctx.Level())
 	})
 
 	t.Run("compiles and runs an OSR unit whose loop carries an i64 local", func(t *testing.T) {
@@ -349,7 +320,7 @@ func TestCompile(t *testing.T) {
 			instr.MustNew(instr.I64_CONST, 0).Width() + instr.MustNew(instr.LOCAL_SET, 2).Width()
 
 		stack := []types.Boxed{types.BoxI32(5), types.BoxI32(0), types.BoxI64(0)}
-		u := compile.Unit{Address: 1, Function: fn, Tier: jit.Optimized, IP: entry, OSR: true}
+		u := compile.Unit{Address: 1, Function: fn, IP: entry, OSR: true}
 		ctx, exited := run(t, u, stack)
 		require.False(t, exited)
 
@@ -365,20 +336,20 @@ func TestCompile(t *testing.T) {
 		require.NoError(t, err)
 		fn := &types.Function{Code: instr.Marshal(code)}
 
-		c, err := compile.Compile(compile.Unit{Function: fn, Tier: jit.Baseline}, arm64.New())
+		c, err := compile.Compile(compile.Unit{Function: fn}, arm64.New())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, c.Free()) })
 		require.Equal(t, 2, c.Results)
 	})
 
 	t.Run("leaves an ordinary function's completion value count at zero", func(t *testing.T) {
-		c, err := compile.Compile(compile.Unit{Address: 1, Function: noop(t), Tier: jit.Baseline}, arm64.New())
+		c, err := compile.Compile(compile.Unit{Address: 1, Function: noop(t)}, arm64.New())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, c.Free()) })
 		require.Zero(t, c.Results)
 	})
 
-	t.Run("compiles a speculated indirect self call at both tiers", func(t *testing.T) {
+	t.Run("compiles a speculated indirect self call", func(t *testing.T) {
 
 		b := instr.NewBuilder()
 		small := b.Label()
@@ -407,14 +378,12 @@ func TestCompile(t *testing.T) {
 			Objects:   transform.Objects{1: {Function: fib}},
 		}
 		profiles := transform.Profiles{1: {Callees: map[int]transform.Callee{ips[0]: {Function: 1}, ips[1]: {Function: 1}}}}
-		for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {
-			c, err := compile.Compile(compile.Unit{Address: 1, Function: fib, Module: module, Profiles: profiles, Tier: tier}, arm64.New())
-			require.NoError(t, err)
-			require.NoError(t, c.Free())
-		}
+		c, err := compile.Compile(compile.Unit{Address: 1, Function: fib, Module: module, Profiles: profiles}, arm64.New())
+		require.NoError(t, err)
+		require.NoError(t, c.Free())
 	})
 
-	t.Run("runs fib through its own native code at every tier", func(t *testing.T) {
+	t.Run("runs fib through its own native code natively", func(t *testing.T) {
 		testenv.MustHaveArch(t, "arm64")
 
 		b := instr.NewBuilder()
@@ -431,14 +400,12 @@ func TestCompile(t *testing.T) {
 			Code: instr.Marshal(code),
 		}
 		module := transform.Module{Constants: []types.Boxed{types.BoxRef(2)}, Objects: transform.Objects{2: {Function: fib}}}
-		for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {
-			stack := make([]types.Boxed, 64)
-			stack[0] = types.BoxI32(15)
-			ctx, exited := run(t, compile.Unit{Address: 2, Function: fib, Module: module, Tier: tier}, stack)
-			require.False(t, exited)
-			require.Equal(t, types.BoxI32(610), stack[0])
-			require.Zero(t, ctx.Level())
-		}
+		stack := make([]types.Boxed, 64)
+		stack[0] = types.BoxI32(15)
+		ctx, exited := run(t, compile.Unit{Address: 2, Function: fib, Module: module}, stack)
+		require.False(t, exited)
+		require.Equal(t, types.BoxI32(610), stack[0])
+		require.Zero(t, ctx.Level())
 	})
 
 	t.Run("rereads a register-passed parameter after a call spills it", func(t *testing.T) {
@@ -448,7 +415,7 @@ func TestCompile(t *testing.T) {
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
 		code, err := b.Assemble()
 		require.NoError(t, err)
-		ident := compile.Unit{Address: 2, Tier: jit.Baseline, Function: &types.Function{
+		ident := compile.Unit{Address: 2, Function: &types.Function{
 			Typ:  &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
 			Code: instr.Marshal(code),
 		}}
@@ -462,14 +429,12 @@ func TestCompile(t *testing.T) {
 			Code: instr.Marshal(code),
 		}
 		module := transform.Module{Constants: []types.Boxed{types.BoxRef(2)}, Objects: transform.Objects{2: {Function: ident.Function}}}
-		for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {
-			stack := make([]types.Boxed, 64)
-			stack[0] = types.BoxI32(21)
-			ctx, exited := run(t, compile.Unit{Address: 1, Function: fn, Module: module, Tier: tier}, stack, ident)
-			require.False(t, exited)
-			require.Equal(t, types.BoxI32(42), stack[0])
-			require.Zero(t, ctx.Level())
-		}
+		stack := make([]types.Boxed, 64)
+		stack[0] = types.BoxI32(21)
+		ctx, exited := run(t, compile.Unit{Address: 1, Function: fn, Module: module}, stack, ident)
+		require.False(t, exited)
+		require.Equal(t, types.BoxI32(42), stack[0])
+		require.Zero(t, ctx.Level())
 	})
 
 	t.Run("rereads a register-passed parameter a loop stores to", func(t *testing.T) {
@@ -490,13 +455,11 @@ func TestCompile(t *testing.T) {
 			Locals: []types.Type{types.TypeI32()},
 			Code:   instr.Marshal(code),
 		}
-		for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {
-			stack := []types.Boxed{types.BoxI32(5), 0}
-			ctx, exited := run(t, compile.Unit{Address: 1, Function: fn, Tier: tier}, stack)
-			require.False(t, exited)
-			require.Equal(t, types.BoxI32(5), stack[0])
-			require.Zero(t, ctx.Level())
-		}
+		stack := []types.Boxed{types.BoxI32(5), 0}
+		ctx, exited := run(t, compile.Unit{Address: 1, Function: fn}, stack)
+		require.False(t, exited)
+		require.Equal(t, types.BoxI32(5), stack[0])
+		require.Zero(t, ctx.Level())
 	})
 
 	t.Run("passes each scalar parameter kind in registers through the Go entry and a native call", func(t *testing.T) {
@@ -517,24 +480,22 @@ func TestCompile(t *testing.T) {
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 			code, err := b.Assemble()
 			require.NoError(t, err)
-			g := compile.Unit{Address: 2, Function: &types.Function{Typ: typ, Code: instr.Marshal(code)}, Tier: jit.Baseline}
+			g := compile.Unit{Address: 2, Function: &types.Function{Typ: typ, Code: instr.Marshal(code)}}
 			b = instr.NewBuilder()
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.RETURN)
 			code, err = b.Assemble()
 			require.NoError(t, err)
 			f := &types.Function{Typ: typ, Code: instr.Marshal(code)}
 			module := transform.Module{Constants: []types.Boxed{types.BoxRef(2)}, Objects: transform.Objects{2: {Function: g.Function}}}
-			for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {
-				stack := make([]types.Boxed, 64)
-				stack[0], stack[1] = c.x, c.y
-				_, exited := run(t, compile.Unit{Address: 1, Function: f, Module: module, Tier: tier}, stack, g)
-				require.False(t, exited, c.typ.String())
-				require.Equal(t, c.y, stack[0], c.typ.String())
-			}
+			stack := make([]types.Boxed, 64)
+			stack[0], stack[1] = c.x, c.y
+			_, exited := run(t, compile.Unit{Address: 1, Function: f, Module: module}, stack, g)
+			require.False(t, exited, c.typ.String())
+			require.Equal(t, c.y, stack[0], c.typ.String())
 		}
 	})
 
-	t.Run("compiles an i64 stored to a global and read back at the Optimized tier", func(t *testing.T) {
+	t.Run("compiles an i64 stored to a global and read back", func(t *testing.T) {
 		b := instr.NewBuilder()
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I64_ADD).Emit(instr.GLOBAL_SET, 0)
 		b.Emit(instr.GLOBAL_GET, 0).Emit(instr.RETURN)
@@ -545,11 +506,9 @@ func TestCompile(t *testing.T) {
 			Code: instr.Marshal(code),
 		}
 		module := transform.Module{Globals: []types.Kind{types.KindI64}}
-		for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {
-			c, err := compile.Compile(compile.Unit{Address: 1, Function: fn, Module: module, Tier: tier}, arm64.New())
-			require.NoError(t, err)
-			require.NoError(t, c.Free())
-		}
+		c, err := compile.Compile(compile.Unit{Address: 1, Function: fn, Module: module}, arm64.New())
+		require.NoError(t, err)
+		require.NoError(t, c.Free())
 	})
 
 	t.Run("rereads a register-passed parameter stored before the read", func(t *testing.T) {
@@ -563,13 +522,11 @@ func TestCompile(t *testing.T) {
 			Typ:  &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
 			Code: instr.Marshal(code),
 		}
-		for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {
-			stack := []types.Boxed{types.BoxI32(7)}
-			ctx, exited := run(t, compile.Unit{Address: 1, Function: fn, Tier: tier}, stack)
-			require.False(t, exited)
-			require.Equal(t, types.BoxI32(8), stack[0])
-			require.Zero(t, ctx.Level())
-		}
+		stack := []types.Boxed{types.BoxI32(7)}
+		ctx, exited := run(t, compile.Unit{Address: 1, Function: fn}, stack)
+		require.False(t, exited)
+		require.Equal(t, types.BoxI32(8), stack[0])
+		require.Zero(t, ctx.Level())
 	})
 }
 
@@ -584,20 +541,16 @@ func BenchmarkCompile(b *testing.B) {
 		{name: "total", unit: compile.Unit{Address: 1, Function: total(b)}},
 		{name: "leaf call", unit: compile.Unit{Address: 1, Function: caller, Module: module}},
 	}
-	for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {
-		for _, tt := range units {
-			b.Run(tier.String()+" "+tt.name, func(b *testing.B) {
-				u := tt.unit
-				u.Tier = tier
-				m := arm64.New()
-				b.ReportAllocs()
-				for b.Loop() {
-					code, err := compile.Compile(u, m)
-					require.NoError(b, err)
-					require.NoError(b, code.Free())
-				}
-			})
-		}
+	for _, tt := range units {
+		b.Run(tt.name, func(b *testing.B) {
+			m := arm64.New()
+			b.ReportAllocs()
+			for b.Loop() {
+				code, err := compile.Compile(tt.unit, m)
+				require.NoError(b, err)
+				require.NoError(b, code.Free())
+			}
+		})
 	}
 }
 
@@ -670,7 +623,6 @@ func context(t *testing.T, stack []types.Boxed, heap []types.Value) *jit.Context
 	ctx.Budget = 1 << 20
 	ctx.Heap = address(t, heap)
 	ctx.RC = address(t, rc)
-	ctx.Entries = address(t, make([]int64, 2))
 	return ctx
 }
 
@@ -701,8 +653,6 @@ func run(t *testing.T, u compile.Unit, stack []types.Boxed, callees ...compile.U
 		rc[i] = 1
 	}
 
-	entries := make([]int64, size)
-
 	ctx, err := jit.NewContext(4096)
 	require.NoError(t, err)
 	ctx.FB = address(t, stack)
@@ -711,7 +661,6 @@ func run(t *testing.T, u compile.Unit, stack []types.Boxed, callees ...compile.U
 	ctx.Budget = 1 << 20
 	ctx.Natives = uintptr(cache.Natives())
 	ctx.RC = address(t, rc)
-	ctx.Entries = address(t, entries)
 
 	if jit.Enter(c.Entry(), ctx) {
 		return ctx, true

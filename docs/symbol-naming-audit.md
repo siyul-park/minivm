@@ -14,7 +14,7 @@ New compiler or target terms `MUST` be introduced by the owning package or topic
 
 | Package | Naming domain |
 |---|---|
-| `internal/jit` | native runtime and tiering |
+| `internal/jit` | native runtime |
 | `internal/jit/compile` | native compilation and lowering coordination |
 | `internal/jit/arm64` | ARM64 lowering |
 

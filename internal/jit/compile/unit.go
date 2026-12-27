@@ -22,7 +22,6 @@ type Unit struct {
 	// Profiles is the feedback snapshot the compile reads, for the root and
 	// every function it joins.
 	Profiles transform.Profiles
-	Tier     jit.Tier
 	// IP is the bytecode offset translation and lowering root at.
 	IP int
 	// OSR marks u as rooted at a loop header instead of the function's own
@@ -31,8 +30,7 @@ type Unit struct {
 	OSR bool
 }
 
-// Compile translates u at its IP, optimizes it for its tier, and lowers
-// it with m. A lowering that finds an inlined operation it cannot give its
+// Compile translates u at its IP, optimizes it, and lowers it with m. A lowering that finds an inlined operation it cannot give its
 // own state (ErrInlined) is compiled again without inlining.
 func Compile(u Unit, m Machine) (*jit.Code, error) {
 	c, err := build(u, m, true)
@@ -55,12 +53,8 @@ func build(u Unit, m Machine, inline bool) (*jit.Code, error) {
 		return nil, fmt.Errorf("compile: verify: %w", err)
 	}
 
-	stages := passes(u, inline)
-	if stages == nil {
-		return nil, fmt.Errorf("%w: tier %d", ErrUnsupported, u.Tier)
-	}
 	pipeline := pass.NewPipeline[*ssa.Function]()
-	pipeline.Add(stages...)
+	pipeline.Add(passes(u, inline)...)
 	if _, err := pipeline.Run(manager, f); err != nil {
 		return nil, fmt.Errorf("compile: optimize: %w", err)
 	}
@@ -72,7 +66,7 @@ func build(u Unit, m Machine, inline bool) (*jit.Code, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := jit.NewCode(m.Arch(), u.Address, u.IP, u.OSR, u.Tier, assembly)
+	c, err := jit.NewCode(m.Arch(), u.Address, u.IP, u.OSR, assembly)
 	if err != nil {
 		return nil, fmt.Errorf("compile: code: %w", err)
 	}
@@ -82,21 +76,13 @@ func build(u Unit, m Machine, inline bool) (*jit.Code, error) {
 	return c, nil
 }
 
-// passes is the tier's pipeline, then the pass that boxes the results Return
-// would. Optimized also inlines leaf callees, when inline, and drops the
-// bounds checks no refuted guard keeps (profiles Profile.Refuted).
+// passes is u's pipeline: the speculative one, with leaf callees inlined when
+// inline and the bounds checks no refuted guard keeps dropped (profiles
+// Profile.Refuted), then the pass that boxes the results Return would.
 func passes(u Unit, inline bool) []pass.Pass[*ssa.Function] {
-	var stages []pass.Pass[*ssa.Function]
-	switch u.Tier {
-	case jit.Baseline:
-		stages = transform.O1()
-	case jit.Optimized:
-		stages = transform.Speculate(u.Profiles, u.Function.Declared(), transform.NewBCEPass(u.Profiles))
-		if inline {
-			stages = append([]pass.Pass[*ssa.Function]{transform.NewInlinePass(u.Module)}, stages...)
-		}
-	default:
-		return nil
+	stages := transform.Speculate(u.Profiles, u.Function.Declared(), transform.NewBCEPass(u.Profiles))
+	if inline {
+		stages = append([]pass.Pass[*ssa.Function]{transform.NewInlinePass(u.Module)}, stages...)
 	}
 	return append(stages, transform.NewBoxPass(registers(u.Function)))
 }

@@ -25,7 +25,6 @@ import (
 type machine struct {
 	calls     []string
 	kinds     []types.Kind
-	count     bool
 	arguments []types.Kind
 	args      []asm.VReg
 	results   []types.Kind
@@ -64,10 +63,9 @@ type machine struct {
 func (m *machine) Arch() asm.Arch      { return arm64.New() }
 func (m *machine) Reserve() []asm.PReg { return nil }
 
-func (m *machine) Prologue(_ *asm.Assembler, _ int, count bool, l compile.Layout, args []asm.VReg) {
+func (m *machine) Prologue(_ *asm.Assembler, _ int, l compile.Layout, args []asm.VReg) {
 	m.calls = append(m.calls, "prologue")
 	m.kinds = l.Kinds
-	m.count = count
 	m.arguments = l.Arguments
 	m.args = args
 	m.results = l.Registers
@@ -313,7 +311,7 @@ func TestLower(t *testing.T) {
 		text := types.String("key")
 		objects := transform.Objects{1: {String: &text}}
 		m := new(machine)
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Module: transform.Module{Objects: objects}, Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Module: transform.Module{Objects: objects}}, m)
 		require.NoError(t, err)
 		require.Equal(t, map[ssa.Value]transform.Object{known: {String: &text}}, m.objects)
 	})
@@ -331,7 +329,7 @@ func TestLower(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 
 		m := new(machine)
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1), Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1)}, m)
 		require.NoError(t, err)
 		exits := assembly.Exits
 		require.Len(t, exits, 1)
@@ -351,7 +349,7 @@ func TestLower(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpIntSDiv, Args: []ssa.Value{x, x}, State: at, Results: []ssa.Value{result}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{result}})
 		m := new(machine)
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(1, 1), Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(1, 1)}, m)
 		require.NoError(t, err)
 		require.Equal(t, 1, slices.Index(m.calls, "const"))
 		loads := 0
@@ -379,7 +377,7 @@ func TestLower(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{v}})
 
 		m := new(machine)
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(1, 1, instr.MustNew(instr.CALL)), Module: transform.Module{Objects: transform.Objects{9: {Function: function(1, 1)}}}, Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(1, 1, instr.MustNew(instr.CALL)), Module: transform.Module{Objects: transform.Objects{9: {Function: function(1, 1)}}}}, m)
 		require.NoError(t, err)
 		exits := assembly.Exits
 		require.Empty(t, m.spills)
@@ -401,7 +399,7 @@ func TestLower(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 
 		m := new(machine)
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, m)
 		require.NoError(t, err)
 		require.Equal(t, map[ssa.Value]asm.VReg{1: i32(1), 2: i32(2), 3: i32(3), 4: i64(4), 5: i64(5)}, m.regs)
 	})
@@ -422,7 +420,7 @@ func TestLower(t *testing.T) {
 			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 
 			m := new(machine)
-			_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, m)
+			_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, m)
 			require.NoError(t, err)
 			require.Equal(t, c.ints, m.ints, c.typ.String())
 		}
@@ -438,7 +436,7 @@ func TestLower(t *testing.T) {
 		b.Term(join, ssa.Terminator{Term: ssa.TermComplete})
 
 		m := new(machine)
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, m)
 		require.NoError(t, err)
 		require.Equal(t, []string{"prologue", "const", "brif", "jump", "jump", "complete", "epilogue", "enter"}, m.calls)
 		require.Equal(t, []bool{true, false, true}, m.falls)
@@ -461,7 +459,7 @@ func TestLower(t *testing.T) {
 			b.Term(exit, ssa.Terminator{Term: ssa.TermReturn})
 
 			m := new(machine)
-			_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1), Tier: jit.Baseline}, m)
+			_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1)}, m)
 			require.NoError(t, err)
 			require.Equal(t, []string{"prologue", "jump", "const", "budget 1", "store", "brif", "jump", "return", "exit 0 2", "jump", "epilogue", "enter"}, m.calls, "body first: %v", first)
 		}
@@ -479,7 +477,7 @@ func TestLower(t *testing.T) {
 		b.Term(exit, ssa.Terminator{Term: ssa.TermReturn})
 
 		m := new(machine)
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, m)
 
 		require.NoError(t, err)
 		loads := 0
@@ -505,7 +503,7 @@ func TestLower(t *testing.T) {
 		b.Term(exit, ssa.Terminator{Term: ssa.TermReturn})
 
 		m := new(machine)
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1), Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1)}, m)
 		require.NoError(t, err)
 		require.Equal(t, []string{"prologue", "jump", "const", "budget 1", "store", "br_table", "return", "jump", "exit 0 2", "jump", "epilogue", "enter"}, m.calls)
 	})
@@ -526,7 +524,7 @@ func TestLower(t *testing.T) {
 		b.Term(exit, ssa.Terminator{Term: ssa.TermReturn})
 
 		m := new(machine)
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1), Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1)}, m)
 		require.NoError(t, err)
 		require.Equal(t, []string{"prologue", "jump", "const", "budget 1", "store", "brif", "const", "budget 1", "store", "brif", "const", "jump", "jump", "return", "exit 0 2", "jump", "exit 1 2", "jump", "epilogue", "enter"}, m.calls)
 	})
@@ -544,7 +542,7 @@ func TestLower(t *testing.T) {
 		b.Term(right, ssa.Terminator{Term: ssa.TermComplete})
 
 		m := new(machine)
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, m)
 		require.NoError(t, err)
 		require.Equal(t, []ssa.Value{less}, m.fused)
 	})
@@ -563,7 +561,7 @@ func TestLower(t *testing.T) {
 		b.Term(right, ssa.Terminator{Term: ssa.TermComplete, State: after})
 
 		m := new(machine)
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, m)
 		require.NoError(t, err)
 		require.Empty(t, m.fused)
 	})
@@ -582,7 +580,7 @@ func TestLower(t *testing.T) {
 		b.Term(right, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{r}})
 
 		m := new(machine)
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, m)
 		require.NoError(t, err)
 		require.Equal(t, [][2]asm.VReg{{i32(1), i32(3)}, {i32(2), i32(3)}}, m.moves)
 		require.Equal(t, []string{
@@ -604,7 +602,7 @@ func TestLower(t *testing.T) {
 		b.Term(loop, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: loop, Args: []ssa.Value{q, p}}}})
 
 		m := new(machine)
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1), Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1)}, m)
 		require.NoError(t, err)
 		scratch := i32(6)
 		require.Equal(t, [][2]asm.VReg{
@@ -624,7 +622,7 @@ func TestLower(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
 
 		m := new(machine)
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.MAP_GET)), Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.MAP_GET))}, m)
 		require.NoError(t, err)
 		exits := assembly.Exits
 		require.Equal(t, []string{"prologue", "const", "const", "exit 0 1", "results", "return", "epilogue", "enter"}, m.calls)
@@ -651,7 +649,7 @@ func TestLower(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpMapGet, Args: []ssa.Value{m1, key}, State: at, Results: []ssa.Value{got}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
 
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.CALL)), Tier: jit.Baseline}, new(machine))
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.CALL))}, new(machine))
 		require.ErrorIs(t, err, compile.ErrInlined)
 	})
 
@@ -664,7 +662,7 @@ func TestLower(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
 
 		m := new(machine)
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.STRUCT_NEW_DEFAULT, 7)), Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.STRUCT_NEW_DEFAULT, 7))}, m)
 		require.NoError(t, err)
 		require.Equal(t, []int{7}, m.operands)
 		require.Equal(t, []string{"prologue", "struct.new_default", "return", "exit 0 1", "results", "jump", "epilogue", "enter"}, m.calls)
@@ -694,7 +692,7 @@ func TestLower(t *testing.T) {
 				operation.Results = []ssa.Value{b.Value(ssa.TypeRef)}
 				b.Add(entry, operation)
 				b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: operation.Results})
-				_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(code, uint64(index))), Tier: jit.Baseline}, new(machine))
+				_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(code, uint64(index)))}, new(machine))
 				if index == 7 {
 					require.NoError(t, err)
 				} else {
@@ -715,7 +713,7 @@ func TestLower(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 
 		m := new(machine)
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.MAP_SET)), Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.MAP_SET))}, m)
 		require.NoError(t, err)
 		exits := assembly.Exits
 		require.Len(t, exits, 1)
@@ -735,7 +733,7 @@ func TestLower(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{q}})
 
 		m := new(machine)
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, m)
 		require.NoError(t, err)
 		exits := assembly.Exits
 		require.Equal(t, []string{"prologue", "const", "const", "int.sdiv", "return", "exit 0 0", "epilogue", "enter"}, m.calls)
@@ -758,7 +756,7 @@ func TestLower(t *testing.T) {
 		b.Term(right, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{y}})
 
 		m := new(machine)
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, m)
 		require.NoError(t, err)
 		require.Equal(t, []string{"prologue", "const", "const", "int.sdiv", "brif", "return", "exit 0 0", "return", "epilogue", "enter"}, m.calls)
 	})
@@ -772,7 +770,7 @@ func TestLower(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 
 		m := new(machine)
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, m)
 		require.NoError(t, err)
 		exits := assembly.Exits
 		require.Equal(t, []string{"prologue", "const", "ref.release", "return", "exit 0 3", "jump", "epilogue", "enter"}, m.calls)
@@ -789,7 +787,7 @@ func TestLower(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 
 		m := new(machine)
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1), Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1)}, m)
 		require.NoError(t, err)
 		exits := assembly.Exits
 		require.Len(t, exits, 1)
@@ -815,7 +813,7 @@ func TestLower(t *testing.T) {
 
 		m := new(machine)
 		caller := function(1, 1, instr.MustNew(instr.CALL))
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: function(1, 2)}}}, Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: function(1, 2)}}}}, m)
 		require.NoError(t, err)
 		require.Contains(t, m.consts, uint64(seed))
 	})
@@ -833,7 +831,7 @@ func TestLower(t *testing.T) {
 
 		m := new(machine)
 		caller := function(1, 1, instr.MustNew(instr.CALL))
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: function(1, 2)}}}, Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: function(1, 2)}}}}, m)
 		require.NoError(t, err)
 		exits := assembly.Exits
 		require.Len(t, assembly.Sites, 1)
@@ -888,7 +886,7 @@ func TestLower(t *testing.T) {
 		root := function(1, 0, instr.MustNew(instr.I32_CONST, 0))
 		member := function(1, 0, instr.MustNew(instr.CALL))
 		objects := transform.Objects{1: {Function: root}, 2: {Function: function(1, 0)}, 3: {Function: member}}
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: root, Module: transform.Module{Objects: objects}, Address: 1, Tier: jit.Baseline}, new(machine))
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: root, Module: transform.Module{Objects: objects}, Address: 1}, new(machine))
 		require.NoError(t, err)
 		require.Equal(t, jit.ExitCall, assembly.Exits[0].Kind)
 		require.Equal(t, 3, assembly.Exits[0].Frame.Address)
@@ -908,7 +906,7 @@ func TestLower(t *testing.T) {
 
 		m := new(machine)
 		caller := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal([]instr.Instruction{instr.MustNew(instr.CALL)})}
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: target}}}, Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: target}}}}, m)
 		require.NoError(t, err)
 		exits := assembly.Exits
 		require.Equal(t, 2, m.sites[0].Callee)
@@ -938,7 +936,7 @@ func TestLower(t *testing.T) {
 		resume := code[0]
 		m := new(machine)
 		caller := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: body}}}, Address: 1, Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: body}}}, Address: 1}, m)
 		require.NoError(t, err)
 		require.Len(t, m.sites, 1)
 		site := m.sites[0]
@@ -992,7 +990,7 @@ func TestLower(t *testing.T) {
 			require.NoError(t, err)
 			m := new(machine)
 			caller := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
-			assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Tags: []*types.Tag{yield}}, Address: 1, Tier: jit.Baseline}, m)
+			assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Tags: []*types.Tag{yield}}, Address: 1}, m)
 			require.NoError(t, err, op)
 			require.Len(t, m.sites, 1, op)
 			site := m.sites[0]
@@ -1039,7 +1037,7 @@ func TestLower(t *testing.T) {
 		require.NoError(t, err)
 		m := new(machine)
 		caller := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
-		_, err = compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: function(0, 0)}}, Tags: []*types.Tag{yield, ask}}, Address: 1, Tier: jit.Baseline}, m)
+		_, err = compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: function(0, 0)}}, Tags: []*types.Tag{yield, ask}}, Address: 1}, m)
 		require.NoError(t, err)
 		require.Len(t, m.sites, 1)
 		site := m.sites[0]
@@ -1065,7 +1063,7 @@ func TestLower(t *testing.T) {
 
 		suspend := instr.MustNew(instr.SUSPEND, 0)
 		m := new(machine)
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1, suspend), Module: transform.Module{Tags: []*types.Tag{yield}}, Address: 1, Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1, suspend), Module: transform.Module{Tags: []*types.Tag{yield}}, Address: 1}, m)
 		require.NoError(t, err)
 		require.Len(t, m.suspends, 1)
 		got := m.suspends[0]
@@ -1140,7 +1138,7 @@ func TestLower(t *testing.T) {
 			call := instr.MustNew(instr.CALL)
 			m := new(machine)
 			objects := transform.Objects{2: {Function: function(0, 0), Suspends: tt.suspends}}
-			assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: fn, Module: transform.Module{Objects: objects}, Address: 1, OSR: tt.osr, Tier: jit.Baseline}, m)
+			assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: fn, Module: transform.Module{Objects: objects}, Address: 1, OSR: tt.osr}, m)
 			require.NoError(t, err, tt.name)
 			require.Len(t, m.sites, 1, tt.name)
 			if !tt.pads {
@@ -1200,7 +1198,7 @@ func TestLower(t *testing.T) {
 			// The handle is suspended: it passes nothing the body's param
 			// takes.
 			objects := transform.Objects{2: {Function: function(1, 0), Suspends: tt.suspends}}
-			assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: objects, Tags: []*types.Tag{yield, other}}, Address: 1, Tier: jit.Baseline}, m)
+			assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: objects, Tags: []*types.Tag{yield, other}}, Address: 1}, m)
 			require.NoError(t, err, tt.name)
 			require.Len(t, m.sites, 1, tt.name)
 			site := m.sites[0]
@@ -1246,7 +1244,7 @@ func TestLower(t *testing.T) {
 			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{sum}})
 
 			m := &machine{held: tt.held}
-			assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1, instr.MustNew(instr.SUSPEND, 0)), Module: transform.Module{Tags: []*types.Tag{yield}}, Address: 1, Tier: jit.Baseline}, m)
+			assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1, instr.MustNew(instr.SUSPEND, 0)), Module: transform.Module{Tags: []*types.Tag{yield}}, Address: 1}, m)
 			require.NoError(t, err, tt.name)
 			require.Len(t, m.suspends, 1, tt.name)
 			require.Empty(t, assembly.Entries, tt.name)
@@ -1272,7 +1270,7 @@ func TestLower(t *testing.T) {
 			b.Add(entry, ssa.Operation{Op: ssa.OpCall, Shape: ssa.Shape{Form: ssa.FormSuspend}, Args: []ssa.Value{param}, State: at})
 			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 
-			_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.SUSPEND, 0)), Module: transform.Module{Tags: []*types.Tag{tt.tag}}, Address: tt.address, Tier: jit.Baseline}, new(machine))
+			_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.SUSPEND, 0)), Module: transform.Module{Tags: []*types.Tag{tt.tag}}, Address: tt.address}, new(machine))
 			require.ErrorIs(t, err, compile.ErrUnsupported, tt.name)
 		}
 	})
@@ -1287,7 +1285,7 @@ func TestLower(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpCall, Args: []ssa.Value{callee}, State: at, Results: []ssa.Value{got}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
 
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.CALL)), Module: transform.Module{Objects: transform.Objects{2: {Function: target}}}, Tier: jit.Baseline}, new(machine))
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.CALL)), Module: transform.Module{Objects: transform.Objects{2: {Function: target}}}}, new(machine))
 		require.ErrorIs(t, err, compile.ErrUnsupported)
 	})
 
@@ -1302,7 +1300,7 @@ func TestLower(t *testing.T) {
 			m := new(machine)
 			fn := function(1, 0)
 			fn.Captures = []types.Type{types.TypeI32()}
-			_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: fn, Tier: jit.Baseline}, m)
+			_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: fn}, m)
 			require.NoError(t, err)
 			return m.upvals
 		}
@@ -1328,7 +1326,7 @@ func TestLower(t *testing.T) {
 
 			m := new(machine)
 			caller := function(0, 0, instr.MustNew(instr.CALL))
-			assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: target}}}, Tier: jit.Baseline}, m)
+			assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: target}}}}, m)
 			require.NoError(t, err)
 			exits := assembly.Exits
 			return exits[0].Lent, exits[0].Kept
@@ -1355,7 +1353,7 @@ func TestLower(t *testing.T) {
 		m := new(machine)
 		caller := function(0, 0, instr.MustNew(instr.CALL))
 		target := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeI64()}, Returns: []types.Type{types.TypeI32()}}}
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: target}}}, Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: target}}}}, m)
 		require.NoError(t, err)
 		require.Equal(t, []types.Kind{types.KindI64}, m.sites[0].Arguments)
 	})
@@ -1373,7 +1371,7 @@ func TestLower(t *testing.T) {
 
 		m := new(machine)
 		caller := function(1, 1, instr.MustNew(instr.CALL))
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: function(1, 2)}}}, Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: function(1, 2)}}}}, m)
 		require.NoError(t, err)
 		exits := assembly.Exits
 		require.Equal(t, []string{"prologue", "ref.retain", "call", "return", "exit 0 4", "results", "jump", "const", "const", "exit 1 2", "jump", "epilogue", "enter"}, m.calls)
@@ -1393,7 +1391,7 @@ func TestLower(t *testing.T) {
 
 		m := new(machine)
 		caller := function(1, 1, instr.MustNew(instr.CALL))
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{9: {Function: caller}}}, Address: 9, Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{9: {Function: caller}}}, Address: 9}, m)
 		require.NoError(t, err)
 		site := m.sites[0]
 		require.Equal(t, 9, site.Callee)
@@ -1425,7 +1423,7 @@ func TestLower(t *testing.T) {
 
 		m := new(machine)
 		fn := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeI8(), types.TypeF64()}}}
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: fn, Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: fn}, m)
 		require.NoError(t, err)
 		require.Len(t, m.args, 2)
 		require.NotEqual(t, m.args[0].ID(), m.args[1].ID())
@@ -1440,7 +1438,7 @@ func TestLower(t *testing.T) {
 
 		m := new(machine)
 		fn := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeI64()}}, Locals: []types.Type{types.TypeString()}}
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: fn, Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: fn}, m)
 		require.NoError(t, err)
 		require.Equal(t, []types.Kind{types.KindI64, types.KindRef}, m.kinds)
 	})
@@ -1467,7 +1465,7 @@ func TestLower(t *testing.T) {
 		b.Term(exit, ssa.Terminator{Term: ssa.TermReturn})
 
 		m := new(machine)
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1), Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1)}, m)
 		require.NoError(t, err)
 		var budgets []string
 		for _, call := range m.calls {
@@ -1488,7 +1486,7 @@ func TestLower(t *testing.T) {
 		b.Term(exit, ssa.Terminator{Term: ssa.TermReturn})
 
 		m := new(machine)
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1), Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1)}, m)
 		require.NoError(t, err)
 		exits := assembly.Exits
 		require.Equal(t, []string{"prologue", "const", "budget 1", "store", "brif", "return", "exit 0 2", "jump", "epilogue", "enter"}, m.calls)
@@ -1511,7 +1509,7 @@ func TestLower(t *testing.T) {
 		b.Term(exit, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
 
 		m := new(machine)
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1, instr.MustNew(instr.CALL)), Module: transform.Module{Objects: transform.Objects{2: {Function: function(1, 2)}}}, Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1, instr.MustNew(instr.CALL)), Module: transform.Module{Objects: transform.Objects{2: {Function: function(1, 2)}}}}, m)
 		require.NoError(t, err)
 		// value is lowered once at its definition, not at the store and the
 		// branch; arg, outside the loop, is loaded at the call only.
@@ -1525,7 +1523,7 @@ func TestLower(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: at})
 
 		m := new(machine)
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, m)
 		require.NoError(t, err)
 		exits := assembly.Exits
 		require.Equal(t, []string{"prologue", "exit 0 0", "epilogue", "enter"}, m.calls)
@@ -1539,7 +1537,7 @@ func TestLower(t *testing.T) {
 		at := state(b, entry, 4)
 		b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: at, Fallback: true})
 
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, new(machine))
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, new(machine))
 		require.NoError(t, err)
 		require.Equal(t, jit.ExitDeopt, assembly.Exits[0].Kind)
 		require.Equal(t, jit.ClassFallback, assembly.Exits[0].Class)
@@ -1564,7 +1562,7 @@ func TestLower(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpGuardKind, Args: []ssa.Value{value}, State: at, Results: []ssa.Value{again}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{again}})
 
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(1, 0), Tier: jit.Baseline}, new(machine))
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(1, 0)}, new(machine))
 		require.ErrorIs(t, err, compile.ErrUnsupported)
 	})
 
@@ -1580,7 +1578,7 @@ func TestLower(t *testing.T) {
 
 		m := new(machine)
 		caller := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeI64()}, Returns: []types.Type{types.TypeI64()}}}
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller}, m)
 		require.NoError(t, err)
 		require.Equal(t, []string{"prologue", "move", "move", "return", "epilogue", "enter"}, m.calls)
 	})
@@ -1592,7 +1590,7 @@ func TestLower(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Results: []ssa.Value{word}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{word}})
 
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(1, 0), Tier: jit.Baseline}, new(machine))
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(1, 0)}, new(machine))
 		require.ErrorIs(t, err, compile.ErrUnsupported)
 	})
 
@@ -1604,7 +1602,7 @@ func TestLower(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpCall, Args: []ssa.Value{callee}, State: at})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.CALL)), Tier: jit.Baseline}, new(machine))
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.CALL))}, new(machine))
 		require.ErrorIs(t, err, compile.ErrUnsupported)
 	})
 
@@ -1624,7 +1622,7 @@ func TestLower(t *testing.T) {
 			Typ:  &types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
 			Code: instr.Marshal([]instr.Instruction{instr.MustNew(instr.CALL)}),
 		}
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller}, m)
 		require.NoError(t, err)
 		exits := assembly.Exits
 		require.Len(t, m.sites, 1)
@@ -1656,7 +1654,7 @@ func TestLower(t *testing.T) {
 
 		target := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeI64()}}}
 		m := new(machine)
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.CALL)), Module: transform.Module{Objects: transform.Objects{2: {Function: target}}}, Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.CALL)), Module: transform.Module{Objects: transform.Objects{2: {Function: target}}}}, m)
 		require.NoError(t, err)
 		require.Len(t, m.sites, 1)
 		require.Equal(t, []types.Kind{types.KindI64}, m.sites[0].Registers)
@@ -1672,7 +1670,7 @@ func TestLower(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 
 		target := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeI64(), types.TypeI32(), types.TypeI32()}}}
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.CALL)), Module: transform.Module{Objects: transform.Objects{2: {Function: target}}}, Tier: jit.Baseline}, new(machine))
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.CALL)), Module: transform.Module{Objects: transform.Objects{2: {Function: target}}}}, new(machine))
 		require.ErrorIs(t, err, compile.ErrUnsupported)
 	})
 
@@ -1684,7 +1682,7 @@ func TestLower(t *testing.T) {
 		at := state(b, entry, 0, ssa.Operand{Value: ref, Owned: true}, ssa.Operand{Value: value})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{value}, State: at})
 
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, new(machine))
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, new(machine))
 		require.ErrorIs(t, err, compile.ErrUnsupported)
 	})
 
@@ -1700,7 +1698,7 @@ func TestLower(t *testing.T) {
 		}, Results: []ssa.Value{at}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{value}, State: at})
 
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, new(machine))
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, new(machine))
 		require.NoError(t, err)
 	})
 
@@ -1714,7 +1712,7 @@ func TestLower(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 
 		m := new(machine)
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, m)
 		require.NoError(t, err)
 		require.Contains(t, m.calls, ssa.OpGuardShape.String())
 	})
@@ -1730,7 +1728,7 @@ func TestLower(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 
 		m := new(machine)
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, m)
 		require.NoError(t, err)
 		require.Equal(t, []ssa.Shape{shape}, m.shapes)
 		require.Len(t, assembly.Exits, 1)
@@ -1750,7 +1748,7 @@ func TestLower(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 
 		m := &machine{native: true}
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.MAP_SET)), Tier: jit.Baseline}, m)
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.MAP_SET))}, m)
 		require.NoError(t, err)
 		require.Equal(t, []string{"prologue", "const", "const", "const", "map.set", "return", "exit 0 1", "jump", "epilogue", "enter"}, m.calls)
 		require.Equal(t, []jit.Exit{{
@@ -1774,7 +1772,7 @@ func TestLower(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpExec, Code: instr.MAP_NEW_DEFAULT, Args: []ssa.Value{capacity}, State: at, Results: []ssa.Value{got}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
 
-		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.MAP_NEW_DEFAULT, 0)), Tier: jit.Baseline}, new(machine))
+		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.MAP_NEW_DEFAULT, 0))}, new(machine))
 		require.NoError(t, err)
 		require.Len(t, assembly.Exits, 1)
 		require.Equal(t, jit.ExitBridge, assembly.Exits[0].Kind)
@@ -1795,7 +1793,7 @@ func TestLower(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 
 		m := new(machine)
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, m)
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, m)
 		require.NoError(t, err)
 		require.Contains(t, m.calls, ssa.OpGuardValue.String())
 	})
@@ -1806,7 +1804,7 @@ func TestLower(t *testing.T) {
 		at := state(b, entry, 0)
 		b.Term(entry, ssa.Terminator{Term: ssa.TermUnreachable + 1, State: at})
 
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, new(machine))
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, new(machine))
 		require.ErrorIs(t, err, compile.ErrUnsupported)
 	})
 
@@ -1816,7 +1814,7 @@ func TestLower(t *testing.T) {
 		b.Param(entry, ssa.TypeI32)
 		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
 
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(1, 0), Tier: jit.Baseline}, new(machine))
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(1, 0)}, new(machine))
 		require.ErrorIs(t, err, compile.ErrUnsupported)
 	})
 
@@ -1850,7 +1848,7 @@ func TestLower(t *testing.T) {
 		b.Add(entry, ssa.Operation{Op: ssa.OpIntSDiv, Args: []ssa.Value{dividend, divisor}, State: at, Results: []ssa.Value{b.Value(ssa.TypeI32)}})
 		b.Term(entry, ssa.Terminator{Term: ssa.TermUnreachable, State: at})
 
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, new(machine))
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, new(machine))
 		require.NoError(t, err)
 	})
 
@@ -1895,7 +1893,7 @@ func TestLower(t *testing.T) {
 		constant(b, header, types.BoxI32(1))
 		b.Term(header, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: header}}})
 
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, new(machine))
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, new(machine))
 		require.ErrorIs(t, err, compile.ErrUnsupported)
 	})
 
@@ -1906,7 +1904,7 @@ func TestLower(t *testing.T) {
 		b.Term(entry, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: target}}})
 		b.Term(target, ssa.Terminator{Term: ssa.TermReturn})
 
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0), Tier: jit.Baseline}, new(machine))
+		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, new(machine))
 		require.ErrorIs(t, err, compile.ErrUnsupported)
 	})
 }

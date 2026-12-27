@@ -143,31 +143,16 @@ func (m *Machine) Reserve() []asm.PReg {
 }
 
 // Prologue builds the frame, records the activation (its caller's spill base
-// and return address), counts the entry when
-// enabled, and starts non-parameter locals at their zeros, loading each
+// and return address), and starts non-parameter locals at their zeros, loading each
 // distinct zero once. Register-convention arguments move from X0/X1 into args
 // before those registers are repurposed; the upvals base loads after them.
 // A Machine lowers many functions in sequence (a Queue worker reuses one), so
 // Prologue resets all per-function state.
-func (m *Machine) Prologue(a *asm.Assembler, address int, count bool, l compile.Layout, args []asm.VReg) {
+func (m *Machine) Prologue(a *asm.Assembler, address int, l compile.Layout, args []asm.VReg) {
 
 	*m = Machine{kinds: l.Kinds, temp: -1, end: a.Label(), address: address, entry: a.Label(), guards: map[ssa.Value]ssa.Shape{}, slices: map[ssa.Value][2]asm.VReg{}, bounds: map[ssa.Value]bound{}, registers: l.Registers, borrows: l.Borrows, ints: l.Ints}
 	a.Bind(m.entry)
 	push(a)
-	if count {
-		a.Emit(target.LDR(target.X16, Ctx, int16(jit.OffsetEntries)))
-		off := int16(8 * address)
-		if 8*address > imm12 {
-			a.Emit(target.LDI(target.X17, uint64(8*address))...)
-			a.Emit(target.ADD(target.X16, target.X16, target.X17))
-			off = 0
-		}
-		a.Emit(
-			target.LDR(target.X17, target.X16, off),
-			target.ADDI(target.X17, target.X17, 1),
-			target.STR(target.X17, target.X16, off),
-		)
-	}
 	base := len(l.Kinds) - len(l.Zeros)
 	for i, word := range l.Zeros {
 		if slices.Contains(l.Zeros[:i], word) {

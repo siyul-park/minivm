@@ -14,7 +14,7 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// policy decides when to compile, promote, and invalidate native code: HotSpot's
+// policy decides when to compile and invalidate native code: HotSpot's
 // CompilationPolicy. It compiles and publishes through shared and never runs
 // native code.
 type policy struct {
@@ -24,21 +24,17 @@ type policy struct {
 	// feedback is what running code observed, which compile requests snapshot.
 	feedback feedback
 
-	// threshold is the call count that compiles an address's Baseline, and
-	// each OSR header's back-edge count: WithThreshold's n, or floor when auto.
+	// threshold is the call count that compiles an address, and each OSR
+	// header's back-edge count: WithThreshold's n, or floor when auto.
 	threshold int
 	// auto reports WithThreshold(0): an invalidation raises the address's thresholds
 	// (unit.backoff), and the engine stays dormant until the interpreter's heat runs out.
 	auto bool
 	// units is what the policy knows of each address.
 	units []unit
-	// gates closes the CALL hook per address: a failed Baseline or trivial
+	// gates closes the CALL hook per address: a failed or trivial
 	// code. It folds both into one load to keep call inlinable.
 	gates []bool
-	// entries is native-writable: Context.Entries points at it, and every
-	// Baseline function prologue increments its own address there, including
-	// native-to-native entries.
-	entries []int64
 	// headers indexes every observed OSR header by (address, ip): drain looks
 	// a failed OSR unit's header up here to restore its threaded handler.
 	headers map[key]*header
@@ -47,7 +43,7 @@ type policy struct {
 // unit is what the policy knows of one address.
 type unit struct {
 	// backoff counts the address's invalidations, up to steps: each raises its
-	// automatic call and promotion thresholds 4×.
+	// automatic call threshold 4×.
 	backoff uint8
 	// trivial marks, under the automatic policy, an address whose every run
 	// executes fewer than short instructions (length): Go runs it threaded,
@@ -120,9 +116,6 @@ const interval = 256
 // invalidates native code.
 const tolerance = 8
 
-// graduate is the Baseline entry count that tiers an address to Optimized.
-const graduate = 1024
-
 // The automatic policy (WithThreshold(0)). One wake — analysis, the first
 // compiles, and their garbage — costs ~0.3–0.6 ms of the interpreter's time,
 // so a dormant JIT waits for ~30 ms of threaded work before it can cost a
@@ -175,7 +168,6 @@ func (p *policy) wake(i *Interpreter) bool {
 	}
 	p.shared = newShared(i)
 	p.units = units
-	p.entries = make([]int64, len(i.code))
 	p.headers = map[key]*header{}
 	p.feedback.table = &p.shared.profiles
 	p.gates = make([]bool, len(i.code))
@@ -250,13 +242,7 @@ func (p *policy) release() error {
 	return p.shared.release()
 }
 
-// counters is the address of the per-address Baseline entry counts native code
-// increments.
-func (p *policy) counters() uintptr {
-	return base(p.entries)
-}
-
-// admit is a direct CALL's tier decision: it records the callee seen when the
+// admit is a direct CALL's decision: it records the callee seen when the
 // call owns its target, and returns addr's published code, nil when the call
 // runs threaded: the function has captures, the native records are full (full),
 // or no code is published yet, which counts the call toward compilation.
@@ -303,14 +289,14 @@ func (p *policy) cold(i *Interpreter, addr int) {
 	}
 }
 
-// count tracks cold calls, pool-wide, and requests Baseline compilation once
+// count tracks cold calls, pool-wide, and requests compilation once
 // the total across every native sharing addr's code reaches threshold.
 func (p *policy) count(i *Interpreter, addr int, fn *types.Function) {
 	total := p.shared.calls[addr].Add(1)
-	if total < int64(p.threshold)<<p.raise(addr) || p.hasFailed(addr, jit.Baseline) {
+	if total < int64(p.threshold)<<p.raise(addr) || p.shared.failed[addr].Load() {
 		return
 	}
-	p.shared.queue.Submit(p.request(addr, fn, jit.Baseline))
+	p.shared.queue.Submit(p.request(addr, fn))
 }
 
 // account settles an exit that leaves native code, by its class: a trap costs
@@ -448,20 +434,20 @@ func (p *policy) refute(code *jit.Code, h *header) bool {
 }
 
 // invalidate unpublishes the code at code's address and restarts its counters.
-// code's tier fails, for every interpreter sharing it, only when no profile it
+// The address fails, for every interpreter sharing it, only when no profile it
 // was built from moved: a recompile would get no new input.
 func (p *policy) invalidate(code *jit.Code) {
 	addr := code.Address
 	p.shared.cache.Invalidate(addr)
 	if !p.feedback.stale(code.Deps) {
-		p.markFailed(addr, code.Tier)
+		p.markFailed(addr)
 	}
 	u := &p.units[addr]
 	if p.auto && u.backoff < steps {
 		u.backoff++
 	}
 	p.shared.calls[addr].Store(0)
-	p.entries[addr], u.refutes, u.ledger = 0, 0, jit.Ledger{}
+	u.refutes, u.ledger = 0, jit.Ledger{}
 }
 
 // observe wraps every loop header's threaded handler of fn at addr with OSR
@@ -476,7 +462,7 @@ func (p *policy) invalidate(code *jit.Code) {
 func (p *policy) observe(i *Interpreter, addr int, fn *types.Function, enter func(*Interpreter, *header) bool) {
 	g, err := cfg.New(fn.Code, fn.Handlers)
 	if err != nil {
-		metric(i, metricCompiles, 1, prof.Label{Key: "tier", Value: jit.Optimized.String()}, prof.Label{Key: "outcome", Value: outcomeFailed})
+		metric(i, metricCompiles, 1, prof.Label{Key: "outcome", Value: outcomeFailed})
 		return
 	}
 	headers := g.Headers()
@@ -533,7 +519,7 @@ func (p *policy) observer(h *header, enter func(*Interpreter, *header) bool) fun
 					p.disable(i, h)
 					break
 				}
-				u := p.request(h.address, h.fn, jit.Optimized)
+				u := p.request(h.address, h.fn)
 				u.IP, u.OSR = h.ip, true
 				var compiled bool
 				h.submitted, compiled = p.shared.queue.Submit(u)
@@ -570,9 +556,7 @@ func (p *policy) resolved(addr int, ips []int) bool {
 	return true
 }
 
-// drain publishes completed jobs, records permanent compile failures, and
-// tiers every Baseline candidate whose prologue count reached graduate.
-// A candidate leaves once it is no longer Baseline or Optimized has failed.
+// drain publishes completed jobs and records permanent compile failures.
 func (p *policy) drain(i *Interpreter) {
 	for _, job := range p.shared.queue.Drain() {
 		if job.Err != nil {
@@ -585,38 +569,23 @@ func (p *policy) drain(i *Interpreter) {
 				}
 			} else if p.feedback.generation(job.Unit.Address) == job.Unit.Profiles.Of(job.Unit.Address).Generation {
 
-				p.markFailed(job.Unit.Address, job.Unit.Tier)
+				p.markFailed(job.Unit.Address)
 			}
 			outcome := outcomeFailed
 			if errors.Is(job.Err, compile.ErrUnsupported) {
 				outcome = outcomeUnsupported
 			}
-			metric(i, metricCompiles, 1, prof.Label{Key: "tier", Value: job.Unit.Tier.String()}, prof.Label{Key: "outcome", Value: outcome})
+			metric(i, metricCompiles, 1, prof.Label{Key: "outcome", Value: outcome})
 			continue
 		}
 		p.shared.cache.Publish(job.Code)
-		if job.Code.Tier == jit.Baseline {
-			p.shared.nominate(job.Unit.Address)
-		}
-		metric(i, metricCompiles, 1, prof.Label{Key: "tier", Value: job.Unit.Tier.String()}, prof.Label{Key: "outcome", Value: outcomeOK})
+		metric(i, metricCompiles, 1, prof.Label{Key: "outcome", Value: outcomeOK})
 	}
-
-	p.shared.sweep(func(addr int) bool {
-		code := p.shared.cache.Code(addr)
-		if code == nil || code.Tier != jit.Baseline || p.hasFailed(addr, jit.Optimized) {
-			return false
-		}
-		if p.entries[addr] >= graduate<<p.raise(addr) {
-			p.shared.queue.Submit(p.request(addr, i.function(addr), jit.Optimized))
-		}
-		return true
-	})
 }
 
-// request is the compile unit of fn at addr for tier, over the feedback seen so
-// far.
-func (p *policy) request(addr int, fn *types.Function, tier jit.Tier) compile.Unit {
-	return compile.Unit{Address: addr, Function: fn, Module: p.shared.module, Continuation: p.shared.layout, Profiles: p.feedback.snapshot(), Tier: tier}
+// request is the compile unit of fn at addr, over the feedback seen so far.
+func (p *policy) request(addr int, fn *types.Function) compile.Unit {
+	return compile.Unit{Address: addr, Function: fn, Module: p.shared.module, Continuation: p.shared.layout, Profiles: p.feedback.snapshot()}
 }
 
 // refresh returns h's published code, looked up again once invalidated; nil
@@ -664,10 +633,10 @@ func (p *policy) disable(i *Interpreter, h *header) {
 // pending reports whether addr has no code yet but may still compile: a
 // served call to it is its callee's warm-up, which costs the caller nothing.
 func (p *policy) pending(addr int) bool {
-	return addr < len(p.units) && !p.hasFailed(addr, jit.Baseline) && p.shared.cache.Code(addr) == nil
+	return addr < len(p.units) && !p.shared.failed[addr].Load() && p.shared.cache.Code(addr) == nil
 }
 
-// raise is the shift addr's invalidations apply to its call and promotion
+// raise is the shift addr's invalidations apply to its call
 // thresholds: 4× per invalidation under the automatic policy, none when fixed.
 func (p *policy) raise(addr int) uint {
 	return 2 * uint(p.units[addr].backoff)
@@ -679,18 +648,10 @@ func (p *policy) lost(k key) bool {
 	return ok
 }
 
-// hasFailed reports whether addr's compile at tier permanently failed.
-func (p *policy) hasFailed(addr int, tier jit.Tier) bool {
-	return p.shared.failed[addr][tier-1].Load()
-}
-
-// markFailed permanently marks addr's compile at tier as failed, pool-wide.
-func (p *policy) markFailed(addr int, tier jit.Tier) {
-	p.shared.failed[addr][tier-1].Store(true)
-	if tier == jit.Baseline {
-
-		p.gates[addr] = true
-	}
+// markFailed permanently marks addr's compile as failed, pool-wide.
+func (p *policy) markFailed(addr int) {
+	p.shared.failed[addr].Store(true)
+	p.gates[addr] = true
 }
 
 func (h *header) onCadence() bool {
