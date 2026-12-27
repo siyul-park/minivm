@@ -243,6 +243,11 @@ func TestCompile(t *testing.T) {
 			[]string{"box.i32 d5 a2 b0 c0", "value array.set.ref d0 a0 b1 c5 free[5]", "done d0 a0 b0 c0"},
 		},
 		{
+			"a stored reference is borrowed: the store retains it and the node releases it",
+			function([]types.Type{anys, i32}, get(0), get(1), get(0), get(1), op(instr.ARRAY_GET), op(instr.ARRAY_SET)), 0, nil,
+			[]string{"value array.get.ref d4 a0 b1 c0", "value array.set.ref d0 a0 b1 c4 free[4]", "done d0 a0 b0 c0"},
+		},
+		{
 			"a field of a constant index is read as its kind, one of a computed index boxed",
 			function([]types.Type{record, i32}, get(0), k(0), op(instr.STRUCT_GET), op(instr.DROP), get(0), get(1), op(instr.STRUCT_GET), op(instr.DROP)), 0, nil,
 			[]string{"const.i32 d3 a0 b0 c0", "value struct.get.f64 d2 a0 b3 c0", "value struct.get d2 a0 b1 c0", "release.ref d0 a2 b0 c0", "done d0 a0 b0 c0"},
