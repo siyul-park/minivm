@@ -2,7 +2,9 @@ package asm
 
 import (
 	"fmt"
+	"iter"
 	"math"
+	"math/bits"
 	"slices"
 )
 
@@ -38,20 +40,41 @@ type value struct {
 	width   RegWidth
 }
 
-// interval is the range of rows a value occupies, the disjoint row ranges
-// within it where the value is live, and, for a virtual value, whether it
-// is live across a call.
+// interval is the disjoint row ranges within which a value is live, whether it
+// is live across a call and, once scan has assigned it, its register.
 type interval struct {
 	value      value
 	start, end int
 	ranges     [][2]int
 	call       bool
+	reg        PReg
+	held       bool
 }
 
-// partner is the value on the other side of a copy at row.
+// liveness is the rows seen as the values they read and write, each value
+// numbered, and, per block, the numbers live on entry and on exit.
+type liveness struct {
+	values  []value
+	rows    []access
+	blocks  [][2]int
+	in, out []set
+}
+
+// access is what one row reads and, when writes is set, writes, by number.
+type access struct {
+	reads  [4]int
+	n      int
+	write  int
+	writes bool
+}
+
+// set is a set of value numbers.
+type set []uint64
+
+// partner is the interval on the other side of a copy at row.
 type partner struct {
-	value value
-	row   int
+	*interval
+	row int
 }
 
 func newAllocator(arch Arch, insts []Instruction, labels map[Label]int, reserved map[PReg]bool, slots int) *allocator {
@@ -85,126 +108,135 @@ func newAllocator(arch Arch, insts []Instruction, labels map[Label]int, reserved
 // register, then rewrites the rows to physical registers.
 func (a *allocator) allocate() ([]Instruction, map[Label]int, error) {
 	for {
-		assigned, spilled, err := a.scan(a.intervals())
+		by, spilled, err := a.scan(a.intervals())
 		if err != nil {
 			return nil, nil, err
 		}
 		if len(spilled) == 0 {
-			a.assign(assigned)
+			a.assign(by)
 			return a.insts, a.labels, nil
 		}
 		a.rewrite(spilled)
 	}
 }
 
-// intervals computes each value's whole-life range and the rows within it
-// where the value is live: a value holds one register for its whole life,
-// but another value may share it through the holes.
-func (a *allocator) intervals() []interval {
-	blocks, out := a.liveness()
-	rows := map[value][]int{}
-	calls := map[value]bool{}
-	for b, blk := range blocks {
-		after := out[b]
-		for row := blk[1] - 1; row >= blk[0]; row-- {
-			reads, writes := a.access(row)
-			live := map[value]bool{}
-			for v := range after {
-				live[v] = true
+// intervals computes each value's live ranges: a value holds one register for
+// its whole life, but another value may share it through the holes.
+func (a *allocator) intervals() []*interval {
+	lv := a.liveness()
+	ivs := make([]*interval, len(lv.values))
+	for n, v := range lv.values {
+		ivs[n] = &interval{value: v}
+	}
+
+	// Blocks are walked last first, each backwards, so ranges arrive in
+	// descending order; end is where a live value's open range ends.
+	end := make([]int, len(ivs))
+	for b := len(lv.blocks) - 1; b >= 0; b-- {
+		live, first, last := slices.Clone(lv.out[b]), lv.blocks[b][0], lv.blocks[b][1]-1
+		for n := range live.all() {
+			end[n] = last
+		}
+		for row := last; row >= first; row-- {
+			r := lv.rows[row]
+			if r.writes {
+				if !live.has(r.write) {
+					end[r.write] = row
+				}
+				live.drop(r.write)
+				ivs[r.write].add(row, end[r.write])
 			}
-			for _, v := range writes {
-				rows[v] = append(rows[v], row)
-				delete(live, v)
-			}
-			for _, v := range reads {
-				live[v] = true
-			}
-			for v := range live {
-				rows[v] = append(rows[v], row)
-				if v.virtual && after[v] && a.arch.Flow(a.insts[row]) == FlowCall {
-					calls[v] = true
+			if a.arch.Flow(a.insts[row]) == FlowCall {
+				for n := range live.all() {
+					ivs[n].call = ivs[n].value.virtual
 				}
 			}
-			after = live
+			for _, n := range r.reads[:r.n] {
+				if !live.has(n) {
+					live.add(n)
+					end[n] = row
+				}
+			}
+		}
+		for n := range live.all() {
+			ivs[n].add(first, end[n])
 		}
 	}
 
-	result := make([]interval, 0, len(rows))
-	for v, occupied := range rows {
-		slices.Sort(occupied)
-		iv := interval{value: v, call: calls[v]}
-		for _, row := range slices.Compact(occupied) {
-			if n := len(iv.ranges); n > 0 && iv.ranges[n-1][1] == row-1 {
-				iv.ranges[n-1][1] = row
-			} else {
-				iv.ranges = append(iv.ranges, [2]int{row, row})
-			}
-		}
+	for _, iv := range ivs {
+		slices.Reverse(iv.ranges)
 		iv.start, iv.end = iv.ranges[0][0], iv.ranges[len(iv.ranges)-1][1]
-		result = append(result, iv)
 	}
-	slices.SortFunc(result, func(x, y interval) int {
+	slices.SortFunc(ivs, func(x, y *interval) int {
 		if x.start != y.start {
 			return x.start - y.start
 		}
 		return x.value.compare(y.value)
 	})
-	return result
+	return ivs
 }
 
-// liveness returns the blocks and, for each, the values live on exit from
-// it, by iterating the backward dataflow to a fixed point.
-func (a *allocator) liveness() ([][2]int, []map[value]bool) {
-	blocks, succs := a.blocks()
-
-	gen := make([]map[value]bool, len(blocks))
-	kill := make([]map[value]bool, len(blocks))
-	for b, blk := range blocks {
-		gen[b], kill[b] = map[value]bool{}, map[value]bool{}
-		for row := blk[0]; row < blk[1]; row++ {
-			reads, writes := a.access(row)
-			for _, v := range reads {
-				if !kill[b][v] {
-					gen[b][v] = true
-				}
+// liveness numbers the values and iterates the backward dataflow to a fixed
+// point.
+func (a *allocator) liveness() liveness {
+	lv := liveness{rows: make([]access, len(a.insts))}
+	numbers := map[value]int{}
+	for row := range a.insts {
+		inst, r := &a.insts[row], &lv.rows[row]
+		written := a.arch.Writes(*inst)
+		for i, op := range inst.operands() {
+			v, ok := a.value(register(*op))
+			if !ok {
+				continue
 			}
-			for _, v := range writes {
-				kill[b][v] = true
+			n, ok := numbers[v]
+			if !ok {
+				n = len(lv.values)
+				numbers[v], lv.values = n, append(lv.values, v)
+			}
+			if _, mem := (*op).(MemOperand); !mem && written && i == 0 {
+				r.write, r.writes = n, true
+			} else {
+				r.reads[r.n] = n
+				r.n++
 			}
 		}
 	}
 
-	in := make([]map[value]bool, len(blocks))
-	out := make([]map[value]bool, len(blocks))
-	for b := range blocks {
-		in[b], out[b] = map[value]bool{}, map[value]bool{}
+	var succs [][]int
+	lv.blocks, succs = a.blocks()
+	words := (len(lv.values) + 63) / 64
+	lv.in, lv.out = make([]set, len(lv.blocks)), make([]set, len(lv.blocks))
+	kill := make([]set, len(lv.blocks))
+	for b, blk := range lv.blocks {
+		lv.in[b], lv.out[b], kill[b] = make(set, words), make(set, words), make(set, words)
+		for row := blk[1] - 1; row >= blk[0]; row-- {
+			r := lv.rows[row]
+			if r.writes {
+				lv.in[b].drop(r.write)
+				kill[b].add(r.write)
+			}
+			for _, n := range r.reads[:r.n] {
+				lv.in[b].add(n)
+			}
+		}
 	}
 	for changed := true; changed; {
 		changed = false
-		for b := len(blocks) - 1; b >= 0; b-- {
+		for b := len(lv.blocks) - 1; b >= 0; b-- {
 			for _, s := range succs[b] {
-				for v := range in[s] {
-					if !out[b][v] {
-						out[b][v] = true
-						changed = true
-					}
+				for w, word := range lv.in[s] {
+					lv.out[b][w] |= word
 				}
 			}
-			for v := range gen[b] {
-				if !in[b][v] {
-					in[b][v] = true
-					changed = true
-				}
-			}
-			for v := range out[b] {
-				if !kill[b][v] && !in[b][v] {
-					in[b][v] = true
-					changed = true
+			for w, word := range lv.out[b] {
+				if in := lv.in[b][w] | word&^kill[b][w]; in != lv.in[b][w] {
+					lv.in[b][w], changed = in, true
 				}
 			}
 		}
 	}
-	return blocks, out
+	return lv
 }
 
 // blocks splits the rows at every label and after every row that leaves,
@@ -213,7 +245,8 @@ func (a *allocator) blocks() ([][2]int, [][]int) {
 	if len(a.insts) == 0 {
 		return nil, nil
 	}
-	starts := map[int]bool{0: true}
+	starts := make([]bool, len(a.insts)+1)
+	starts[0] = true
 	for _, pos := range a.labels {
 		starts[pos] = true
 	}
@@ -223,10 +256,9 @@ func (a *allocator) blocks() ([][2]int, [][]int) {
 			starts[row+1] = true
 		}
 	}
-	delete(starts, len(a.insts))
 
 	var blocks [][2]int
-	at := map[int]int{}
+	at := make([]int, len(a.insts)+1)
 	for row := range a.insts {
 		if starts[row] {
 			at[row] = len(blocks)
@@ -253,33 +285,17 @@ func (a *allocator) blocks() ([][2]int, [][]int) {
 	return blocks, succs
 }
 
-// access lists the values row reads and the values it writes.
-func (a *allocator) access(row int) (reads, writes []value) {
-	inst := a.insts[row]
-	written := a.arch.Writes(inst)
-	for i, op := range inst.operands() {
-		v, ok := a.value(register(*op))
-		if !ok {
-			continue
-		}
-		if _, mem := (*op).(MemOperand); !mem && written && i == 0 {
-			writes = append(writes, v)
-		} else {
-			reads = append(reads, v)
-		}
-	}
-	return reads, writes
-}
-
 // scan assigns registers in start order; values whose live rows never meet
 // share a register. Call-live values spill first; under pressure it evicts
 // the longest-lived non-tiny value live alongside the one being assigned.
-func (a *allocator) scan(ivs []interval) (map[value]PReg, []value, error) {
+func (a *allocator) scan(ivs []*interval) (map[value]*interval, []value, error) {
 	var spilled []value
-	by := map[value]interval{}
+	by := make(map[value]*interval, len(ivs))
 	for _, iv := range ivs {
 		by[iv.value] = iv
-		if iv.value.virtual && iv.call {
+		if !iv.value.virtual {
+			iv.reg, iv.held = NewPReg(uint8(iv.value.id), iv.value.typ, Width64), true
+		} else if iv.call {
 			spilled = append(spilled, iv.value)
 		}
 	}
@@ -287,60 +303,43 @@ func (a *allocator) scan(ivs []interval) (map[value]PReg, []value, error) {
 		return nil, spilled, nil
 	}
 
-	assigned := map[value]PReg{}
-	var active []interval
+	var active []*interval
 	for _, iv := range ivs {
 		if !iv.value.virtual {
 			continue
 		}
-		active = slices.DeleteFunc(active, func(o interval) bool { return o.end < iv.start })
+		active = slices.DeleteFunc(active, func(o *interval) bool { return o.end < iv.start })
 		for {
-			r, ok := a.free(iv, active, assigned, by)
-			if ok {
-				assigned[iv.value] = r
+			if iv.reg, iv.held = a.free(iv, active, by); iv.held {
 				active = append(active, iv)
 				break
 			}
-			victim, ok := a.victim(iv, active)
-			if !ok {
+			victim := a.victim(iv, active)
+			if victim == nil {
 				return nil, nil, fmt.Errorf("%w: row %d", ErrNoRegistersAvailable, iv.start)
 			}
 			spilled = append(spilled, victim.value)
-			if victim.value == iv.value {
+			if victim == iv {
 				break
 			}
-			active = slices.DeleteFunc(active, func(o interval) bool { return o.value == victim.value })
-			delete(assigned, victim.value)
+			active = slices.DeleteFunc(active, func(o *interval) bool { return o == victim })
+			victim.held = false
 		}
 	}
-	return assigned, spilled, nil
+	return by, spilled, nil
 }
 
 // free returns the register for iv: one that the value on the other side of
 // a copy at iv's first or last row holds, when iv can share it there, else
 // the first register of iv's bank that fits.
-func (a *allocator) free(iv interval, active []interval, assigned map[value]PReg, by map[value]interval) (PReg, bool) {
+func (a *allocator) free(iv *interval, active []*interval, by map[value]*interval) (PReg, bool) {
 	for _, p := range a.partners(iv, by) {
-		id, ok := int32(0), false
-		if p.value.virtual {
-			var r PReg
-			if r, ok = assigned[p.value]; ok {
-				id = int32(r.ID())
-			}
-		} else {
-			id, ok = p.value.id, true
-		}
-		if !ok {
-			continue
-		}
-		for _, r := range a.registers[iv.value.typ] {
-			if int32(r.ID()) == id && a.fits(r, iv.without(p.row), active, assigned, by, p.value) {
-				return r, true
-			}
+		if p.held && a.fits(p.reg, iv.without(p.row), active, by, p.value) {
+			return p.reg, true
 		}
 	}
 	for _, r := range a.registers[iv.value.typ] {
-		if a.fits(r, iv, active, assigned, by, value{}) {
+		if a.fits(r, iv, active, by, value{}) {
 			return r, true
 		}
 	}
@@ -351,9 +350,9 @@ func (a *allocator) free(iv interval, active []interval, assigned map[value]PReg
 // and no fixed interval occupies r anywhere within span. A fixed interval of
 // partner, the copy's other side, conflicts only where its live rows meet
 // span's.
-func (a *allocator) fits(r PReg, span interval, active []interval, assigned map[value]PReg, by map[value]interval, partner value) bool {
+func (a *allocator) fits(r PReg, span *interval, active []*interval, by map[value]*interval, partner value) bool {
 	for _, o := range active {
-		if h, ok := assigned[o.value]; ok && h.ID() == r.ID() && o.value.typ == span.value.typ && span.overlaps(o) {
+		if o.reg.ID() == r.ID() && o.value.typ == span.value.typ && span.overlaps(o) {
 			return false
 		}
 	}
@@ -368,20 +367,20 @@ func (a *allocator) fits(r PReg, span interval, active []interval, assigned map[
 	}
 }
 
-// partners lists the values iv may share a register with at a copy: the
+// partners lists the intervals iv may share a register with at a copy: the
 // source of the copy that defines iv, when a live range of it ends there, and
 // the destination of the copy that reads iv last, when a live range of it
 // starts there.
-func (a *allocator) partners(iv interval, by map[value]interval) []partner {
+func (a *allocator) partners(iv *interval, by map[value]*interval) []partner {
 	var out []partner
 	if dst, src, ok := a.copy(iv.start); ok && dst == iv.value && src != dst {
 		if o, found := by[src]; found && o.endsAt(iv.start) {
-			out = append(out, partner{src, iv.start})
+			out = append(out, partner{o, iv.start})
 		}
 	}
 	if dst, src, ok := a.copy(iv.end); ok && src == iv.value && src != dst {
 		if o, found := by[dst]; found && o.startsAt(iv.end) {
-			out = append(out, partner{dst, iv.end})
+			out = append(out, partner{o, iv.end})
 		}
 	}
 	return out
@@ -402,15 +401,12 @@ func (a *allocator) copy(row int) (dst, src value, ok bool) {
 }
 
 // victim picks the non-tiny interval among iv and the actives of its bank
-// live at one of iv's rows that ends last.
-func (a *allocator) victim(iv interval, active []interval) (interval, bool) {
-	best, ok := interval{}, false
-	consider := func(o interval) {
-		if o.value.typ != iv.value.typ || a.tiny[vreg(o.value)] {
-			return
-		}
-		if !ok || o.end > best.end {
-			best, ok = o, true
+// live at one of iv's rows that ends last, or nil.
+func (a *allocator) victim(iv *interval, active []*interval) *interval {
+	var best *interval
+	consider := func(o *interval) {
+		if o.value.typ == iv.value.typ && !a.tiny[vreg(o.value)] && (best == nil || o.end > best.end) {
+			best = o
 		}
 	}
 	consider(iv)
@@ -419,7 +415,7 @@ func (a *allocator) victim(iv interval, active []interval) (interval, bool) {
 			consider(o)
 		}
 	}
-	return best, ok
+	return best
 }
 
 // rewrite surrounds spilled reads/writes with reload/park rows using fresh
@@ -497,39 +493,34 @@ func (a *allocator) fresh(v value) VReg {
 
 // assign records every virtual register's register and rewrites the rows to
 // physical registers narrowed to each value's own width.
-func (a *allocator) assign(assigned map[value]PReg) {
-	for v, r := range assigned {
-		if !a.tiny[vreg(v)] {
-			a.locs[vreg(v)] = Loc{Reg: NewPReg(r.ID(), v.typ, v.width)}
+func (a *allocator) assign(by map[value]*interval) {
+	for v, iv := range by {
+		if v.virtual && !a.tiny[vreg(v)] {
+			a.locs[vreg(v)] = Loc{Reg: NewPReg(iv.reg.ID(), v.typ, v.width)}
 		}
 	}
-	drop := a.redundant(assigned)
-	for row, inst := range a.insts {
-		for _, op := range inst.operands() {
-			v, ok := register(*op).(VReg)
-			if !ok {
-				continue
+	drop := a.redundant(by)
+	for row := range a.insts {
+		for _, op := range a.insts[row].operands() {
+			if v, ok := register(*op).(VReg); ok {
+				*op = replace(*op, NewPReg(by[virtual(v)].reg.ID(), v.Type(), v.Width()))
 			}
-			r := assigned[virtual(v)]
-			*op = replace(*op, NewPReg(r.ID(), v.Type(), v.Width()))
 		}
-		a.insts[row] = inst
 	}
-	repl := make([][]Instruction, len(drop))
-	a.insts, a.labels = splice(a.insts, a.labels, drop, repl)
+	a.insts, a.labels = splice(a.insts, a.labels, drop, make([][]Instruction, len(drop)))
 }
 
 // redundant lists the rows of copies the allocator introduced whose source
 // and destination received one register.
-func (a *allocator) redundant(assigned map[value]PReg) []int {
+func (a *allocator) redundant(by map[value]*interval) []int {
 	var rows []int
 	for row, inst := range a.insts {
 		dst, src, ok := a.arch.Copy(inst)
 		if !ok || !(isVirtual(dst) || isVirtual(src)) {
 			continue
 		}
-		x, okx := a.register(dst, assigned)
-		y, oky := a.register(src, assigned)
+		x, okx := a.register(dst, by)
+		y, oky := a.register(src, by)
 		if okx && oky && x == y {
 			rows = append(rows, row)
 		}
@@ -537,12 +528,14 @@ func (a *allocator) redundant(assigned map[value]PReg) []int {
 	return rows
 }
 
-// register returns the id of the register r holds once assigned allocates.
-func (a *allocator) register(r Reg, assigned map[value]PReg) (uint8, bool) {
+// register returns the id of the register r holds once scan has assigned.
+func (a *allocator) register(r Reg, by map[value]*interval) (uint8, bool) {
 	switch r := r.(type) {
 	case VReg:
-		p, ok := assigned[virtual(r)]
-		return p.ID(), ok
+		if iv, ok := by[virtual(r)]; ok {
+			return iv.reg.ID(), true
+		}
+		return 0, false
 	case PReg:
 		return r.ID(), true
 	default:
@@ -568,19 +561,28 @@ func (v value) compare(o value) int {
 	}
 }
 
+// add puts [start, end] in front of the ranges, which are built descending.
+func (iv *interval) add(start, end int) {
+	if n := len(iv.ranges); n > 0 && iv.ranges[n-1][0] <= end+1 {
+		iv.ranges[n-1] = [2]int{min(iv.ranges[n-1][0], start), max(iv.ranges[n-1][1], end)}
+		return
+	}
+	iv.ranges = append(iv.ranges, [2]int{start, end})
+}
+
 // endsAt reports whether one of iv's live ranges ends at row.
-func (iv interval) endsAt(row int) bool {
+func (iv *interval) endsAt(row int) bool {
 	return slices.ContainsFunc(iv.ranges, func(r [2]int) bool { return r[1] == row })
 }
 
 // startsAt reports whether one of iv's live ranges starts at row.
-func (iv interval) startsAt(row int) bool {
+func (iv *interval) startsAt(row int) bool {
 	return slices.ContainsFunc(iv.ranges, func(r [2]int) bool { return r[0] == row })
 }
 
 // without returns iv with row left out of its live rows.
-func (iv interval) without(row int) interval {
-	out := iv
+func (iv *interval) without(row int) *interval {
+	out := *iv
 	out.ranges = nil
 	for _, r := range iv.ranges {
 		if row < r[0] || row > r[1] {
@@ -598,11 +600,11 @@ func (iv interval) without(row int) interval {
 	if n := len(out.ranges); n > 0 {
 		out.start, out.end = out.ranges[0][0], out.ranges[n-1][1]
 	}
-	return out
+	return &out
 }
 
 // overlaps reports whether iv and o are live at a common row.
-func (iv interval) overlaps(o interval) bool {
+func (iv *interval) overlaps(o *interval) bool {
 	i, j := 0, 0
 	for i < len(iv.ranges) && j < len(o.ranges) {
 		x, y := iv.ranges[i], o.ranges[j]
@@ -664,4 +666,29 @@ func register(op Operand) Reg {
 
 func physical(r PReg) value {
 	return value{id: int32(r.ID()), typ: r.Type()}
+}
+
+func (s set) has(n int) bool {
+	return s[n/64]&(1<<(n%64)) != 0
+}
+
+func (s set) add(n int) {
+	s[n/64] |= 1 << (n % 64)
+}
+
+func (s set) drop(n int) {
+	s[n/64] &^= 1 << (n % 64)
+}
+
+// all yields the members of s in ascending order.
+func (s set) all() iter.Seq[int] {
+	return func(yield func(int) bool) {
+		for w, word := range s {
+			for ; word != 0; word &= word - 1 {
+				if !yield(w*64 + bits.TrailingZeros64(word)) {
+					return
+				}
+			}
+		}
+	}
 }

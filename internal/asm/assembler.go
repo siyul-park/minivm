@@ -119,29 +119,21 @@ func (a *Assembler) Loc(v VReg) (Loc, bool) {
 // have defined. It is nil per label when the label is unbound.
 func (a *Assembler) Live(ids ...Label) [][]VReg {
 	live := make([][]VReg, len(ids))
-	alloc := newAllocator(a.arch, a.insts, a.labels, a.reserved, a.slots)
-	blocks, out := alloc.liveness()
+	if len(ids) == 0 {
+		return live
+	}
+	lv := newAllocator(a.arch, a.insts, a.labels, a.reserved, a.slots).liveness()
 	for i, id := range ids {
 		pos, bound := a.labels[id]
 		if !bound {
 			continue
 		}
-		for b, blk := range blocks {
+		for b, blk := range lv.blocks {
 			if blk[0] != pos {
 				continue
 			}
-			in := maps.Clone(out[b])
-			for row := blk[1] - 1; row >= blk[0]; row-- {
-				reads, writes := alloc.access(row)
-				for _, v := range writes {
-					delete(in, v)
-				}
-				for _, v := range reads {
-					in[v] = true
-				}
-			}
-			for v := range in {
-				if v.virtual {
+			for n := range lv.in[b].all() {
+				if v := lv.values[n]; v.virtual {
 					live[i] = append(live[i], vreg(v))
 				}
 			}
