@@ -323,13 +323,12 @@ func (a *allocator) scan(ivs []*interval) (map[value]*interval, []value, error) 
 	return by, spilled, nil
 }
 
-// free returns the register for iv: the one that the value on the other side
-// of a copy at iv's first or last row holds, when iv can share it, else the
-// first register of iv's bank that fits.
+// free returns the register for iv: the first hinted one that fits, else the
+// first of iv's bank that fits.
 func (a *allocator) free(iv *interval, active []*interval, by map[value]*interval) (PReg, bool) {
-	for _, p := range a.partners(iv, by) {
-		if p.held && a.fits(p.reg, iv, active, by) {
-			return p.reg, true
+	for _, h := range a.hints(iv, by) {
+		if h.held && a.fits(h.reg, iv, active, by) {
+			return h.reg, true
 		}
 	}
 	for _, r := range a.registers[iv.value.typ] {
@@ -352,36 +351,26 @@ func (a *allocator) fits(r PReg, span *interval, active []*interval, by map[valu
 	return !ok || !span.overlaps(f)
 }
 
-// partners lists the intervals iv may share a register with at a copy: the
-// source of the copy at iv's first row, when iv is its destination, and the
-// destination of the copy at iv's last row, when iv is its source.
-func (a *allocator) partners(iv *interval, by map[value]*interval) []*interval {
+// hints lists the intervals of iv's bank whose register iv had best take: the
+// operands of its first row, so a result takes the register of an operand
+// that dies there and leaves others to later values, then the destination of
+// a copy that reads iv at its last row. Either way a copy may be dropped.
+func (a *allocator) hints(iv *interval, by map[value]*interval) []*interval {
 	var out []*interval
-	if dst, src, ok := a.copy(iv.start / 2); ok && dst == iv.value && src != dst {
-		if o, found := by[src]; found {
-			out = append(out, o)
+	add := func(r Reg) {
+		if v, ok := a.value(r); ok && v != iv.value && v.typ == iv.value.typ {
+			out = append(out, by[v])
 		}
 	}
-	if dst, src, ok := a.copy(iv.end / 2); ok && src == iv.value && src != dst {
-		if o, found := by[dst]; found {
-			out = append(out, o)
+	for _, op := range a.insts[iv.start/2].operands() {
+		add(register(*op))
+	}
+	if dst, src, ok := a.arch.Copy(a.insts[iv.end/2]); ok {
+		if v, ok := a.value(src); ok && v == iv.value {
+			add(dst)
 		}
 	}
 	return out
-}
-
-// copy reports the values a copy row moves between.
-func (a *allocator) copy(row int) (dst, src value, ok bool) {
-	d, s, ok := a.arch.Copy(a.insts[row])
-	if !ok {
-		return value{}, value{}, false
-	}
-	dst, ok = a.value(d)
-	if !ok {
-		return value{}, value{}, false
-	}
-	src, ok = a.value(s)
-	return dst, src, ok
 }
 
 // victim picks the non-tiny interval among iv and the actives of its bank

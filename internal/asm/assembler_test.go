@@ -570,8 +570,40 @@ func TestAssembler_Build(t *testing.T) {
 			arm64.MOVZ(arm64.X0, 1, 0),
 			arm64.MOVZ(arm64.X1, 2, 0),
 			arm64.ADD(arm64.X1, arm64.X0, arm64.X1),
-			arm64.ADD(arm64.X0, arm64.X1, arm64.X0),
-			arm64.STR(arm64.X0, arm64.X17, 0),
+			arm64.ADD(arm64.X1, arm64.X1, arm64.X0),
+			arm64.STR(arm64.X1, arm64.X17, 0),
+			arm64.RET(),
+		), code)
+	})
+
+	t.Run("leaves a loop value's register for the result that replaces it", func(t *testing.T) {
+		a := asm.New(arm64.New())
+		loop := a.Label()
+		a.Emit(arm64.MOVZ(vint(0), 9, 0), arm64.MOVZ(vint(1), 0, 0))
+		a.Bind(loop)
+		a.Emit(
+			arm64.SUBI(vint(2), vint(0), 1),
+			arm64.ADD(vint(3), vint(1), vint(0)),
+			arm64.SUBI(vint(4), vint(2), 1),
+			arm64.ADD(vint(5), vint(3), vint(2)),
+			arm64.MOV(vint(0), vint(4)),
+			arm64.MOV(vint(1), vint(5)),
+			arm64.CBNZLabel(vint(0), loop),
+			arm64.STR(vint(1), arm64.X17, 0),
+			arm64.RET(),
+		)
+
+		code, err := a.Build()
+		require.NoError(t, err)
+		require.Equal(t, encode(t,
+			arm64.MOVZ(arm64.X0, 9, 0),
+			arm64.MOVZ(arm64.X1, 0, 0),
+			arm64.SUBI(arm64.X2, arm64.X0, 1),
+			arm64.ADD(arm64.X1, arm64.X1, arm64.X0),
+			arm64.SUBI(arm64.X0, arm64.X2, 1),
+			arm64.ADD(arm64.X1, arm64.X1, arm64.X2),
+			branch(arm64.OpCBNZ, -16, arm64.X0),
+			arm64.STR(arm64.X1, arm64.X17, 0),
 			arm64.RET(),
 		), code)
 	})
