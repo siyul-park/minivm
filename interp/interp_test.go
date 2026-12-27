@@ -5506,6 +5506,24 @@ func abandonedCalls(wide int, stop types.Value) *program.Program {
 	return program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)}, program.WithConstants(callee, stop, outer))
 }
 
+// resumedCalls resumes, 3000 times, a fresh body that takes a wide i64 and
+// returns it.
+func resumedCalls() *program.Program {
+	i32, i64 := types.TypeI32(), types.TypeI64()
+	body := function(&types.FunctionType{Params: []types.Type{i64}, Returns: []types.Type{i64}}, nil, func(b *instr.Builder) {
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+	})
+	driver := function(&types.FunctionType{Returns: []types.Type{i32}}, []types.Type{i32}, func(b *instr.Builder) {
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3000).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_TO_I64_S).Emit(instr.I64_CONST, 1<<60).Emit(instr.I64_ADD)
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume(nil).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+	})
+	return program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}, program.WithConstants(body, driver))
+}
+
 // drain releases every value the run left on the stack and in prog's globals,
 // so what stays alive past it shows what the run leaked.
 func drain(vm *interp.Interpreter, prog *program.Program) {
@@ -18554,6 +18572,7 @@ func TestInterpreter_Run(t *testing.T) {
 			// The heap has room for the first box only, at one limit or another.
 			{name: "on a refused second box, limit 4", program: calling(2), opts: []interp.Option{interp.WithHeapLimit(4)}},
 			{name: "on a refused second box, limit 6", program: calling(2), opts: []interp.Option{interp.WithHeapLimit(6)}},
+			{name: "on a resume native code gives up", program: func(types.Value) *program.Program { return resumedCalls() }, opts: []interp.Option{interp.WithFrame(2)}},
 			{name: "on a refused second box inside a suspension", program: func(types.Value) *program.Program { return yielded(false, wideYield(0), wideYield(1)) }, opts: []interp.Option{interp.WithHeapLimit(8)}},
 		}
 		for _, tt := range tests {
@@ -18572,7 +18591,10 @@ func TestInterpreter_Run(t *testing.T) {
 					prog := tt.program(stop)
 					vm := interp.MustNew(prog, append(slices.Clone(tt.opts), interp.WithThreshold(threshold), interp.WithQueue(0))...)
 					defer vm.Close()
-					// Spent fuel, a cancelled context and a full heap end the run.
+					// Spent fuel, a cancelled context and a full heap end a run. A
+					// later run takes the code the first compiled.
+					_ = vm.Run(ctx)
+					vm.Reset()
 					_ = vm.Run(ctx)
 					drain(vm, prog)
 					live := 0

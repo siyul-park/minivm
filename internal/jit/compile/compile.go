@@ -908,15 +908,7 @@ func (l *lowering) call(op ssa.Operation) error {
 	if generic {
 		site.Size = max(len(op.Args)-1, len(op.Results))
 	} else {
-		sid := l.exit(jit.ExitSafepoint)
-		// Every argument stands boxed in its slot when the safepoint runs.
-		for j, v := range site.Args {
-			if l.f.Type(v) == ssa.TypeI64 {
-				f := &l.outlets[sid].exit.Frame
-				f.Boxes = append(f.Boxes, site.Base+j)
-			}
-		}
-		site.Safepoint, site.Resume = l.stub(sid)
+		site.Safepoint, site.Resume = l.stub(l.exit(jit.ExitSafepoint))
 		site.Return = l.a.Label()
 		l.returns = append(l.returns, returned{site.Return, id})
 		site.Size = max(len(target.Slots()), len(target.Typ.Returns))
@@ -935,6 +927,14 @@ func (l *lowering) call(op ssa.Operation) error {
 	site.Live = l.live(id)
 	if !l.m.Call(l.a, site, l) {
 		return fmt.Errorf("%w: call of %d", ErrUnsupported, ref)
+	}
+	// The call's safepoint and deopts run it again, each with every argument
+	// boxed in its slot.
+	boxes := l.wide(site.Args, site.Base)
+	for _, o := range l.outlets[id:] {
+		if o.exit.Kind == jit.ExitSafepoint || o.exit.Kind == jit.ExitDeopt {
+			o.exit.Frame.Boxes = boxes
+		}
 	}
 	return l.err
 }
