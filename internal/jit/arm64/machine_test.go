@@ -4749,7 +4749,6 @@ func FuzzMapParity(f *testing.F) {
 		distinct := types.NewMap(heap, typ, 0)
 		for n := range space {
 			keys[n] = keyOf(heap, n)
-			heap.Retain(keys[n][0])
 			distinct.Store(keys[n][0], 0)
 		}
 		rng := rand.New(rand.NewPCG(uint64(initial), uint64(space)))
@@ -4782,14 +4781,12 @@ func FuzzMapParity(f *testing.F) {
 			switch n := rng.IntN(10); {
 			case n < 5:
 				before := arrays(want)
-				heap.Retain(k)
 				want.Store(k, types.BoxI32(v))
 				rehashed := arrays(want) != before
 				before = arrays(got)
 				_, bridges := call(set, setExits, k, v, func(exit jit.Exit) {
 					require.Equal(t, instr.MAP_SET, exit.Code)
 					require.Equal(t, before, arrays(got), "native code must not touch the arrays before it bridges")
-					heap.Retain(k)
 					got.Store(k, types.BoxI32(v))
 				})
 				require.Equal(t, rehashed, arrays(got) != before)
@@ -4875,7 +4872,6 @@ func FuzzStringHashParity(f *testing.F) {
 			twin := native.Clone()
 			addr := heap.Add(native)
 			heap.Inc(addr, 1<<20)
-			heap.Retain(types.BoxRef(key))
 			twin.Store(types.BoxRef(key), types.BoxI32(1))
 
 			stack := []types.Boxed{types.BoxRef(addr), types.BoxRef(key), types.BoxI32(1), 0}
@@ -4901,7 +4897,6 @@ func FuzzStringHashParity(f *testing.F) {
 			twin := native.Clone()
 			addr := heap.Add(native)
 			heap.Inc(addr, 1<<20)
-			heap.Retain(types.BoxRef(key))
 			twin.Store(types.BoxRef(key), types.BoxI32(1))
 
 			ctx := enter(t, []types.Boxed{types.BoxRef(addr), types.BoxI32(1), 0})

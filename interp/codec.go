@@ -267,9 +267,9 @@ func (r *Registry) Marshal(i *Interpreter, v any) (val types.Value, err error) {
 	e := i.encoder(r)
 	val, err = c.value(e, holder.UnsafePointer())
 	if err != nil {
-		e.discard()
 		val = nil
 	}
+	e.release()
 	i.enc = e
 	return val, err
 }
@@ -556,11 +556,12 @@ func (r *Registry) unmarshalFunc(t reflect.Type, fn *types.FunctionType) Unmarsh
 				}
 				boxed, err := enc.slot(arg, fn.Params[len(params)])
 				if err != nil {
-					enc.discard()
+					enc.release()
 					return fail(fmt.Errorf("function param %d: %w", len(params), err))
 				}
 				params = append(params, boxed)
 			}
+			enc.give(params)
 
 			// Invoke borrows the callee, so a callee val does not already name
 			// gets a reference of its own for the call.

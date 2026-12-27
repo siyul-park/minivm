@@ -2463,7 +2463,7 @@ func TestNewObject(t *testing.T) {
 		{"a struct", &types.Struct{Typ: record}, transform.Object{Type: record, Struct: record}},
 		{"an i64", wide, transform.Object{Type: types.TypeI64(), I64: &wide}},
 		{"a string", text, transform.Object{Type: types.TypeString(), String: &text}},
-		{"an array", types.NewArray(nil, array, 0), transform.Object{Type: array, Array: array}},
+		{"an array", types.NewArray(types.NewHeap(0, 0, types.Hooks{}), array, 0), transform.Object{Type: array, Array: array}},
 		{"a value of no known fact", types.F64(1), transform.Object{Type: types.TypeF64()}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

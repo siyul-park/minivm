@@ -22,8 +22,8 @@ type Exit struct {
 	// Pops is Code's own operand count: the number of Frame.Stack's own
 	// trailing entries, top frame, an ExitBridge resume reads as arguments.
 	Pops int
-	// Adopts is how many of those arguments, topmost, Code takes ownership
-	// of (transform.Adopts): native code hands each its own reference.
+	// Adopts is how many of those arguments, topmost, hand Code their count
+	// (transform.Adopts): native code gives each its own reference.
 	Adopts int
 	// Callee is the function address an ExitCall calls, zero when the call
 	// names none: its callee is whatever Target holds.

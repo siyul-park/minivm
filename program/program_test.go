@@ -150,6 +150,7 @@ func TestProgram_Clone(t *testing.T) {
 		key := heap.Add(types.String("k"))
 		m := types.NewMap(heap, types.NewMapType(types.TypeString(), types.TypeI32()), 0)
 		m.Store(types.BoxRef(key), types.BoxI32(1))
+		heap.Release(types.BoxRef(key))
 
 		clone := program.New(nil, program.WithConstants(m)).Clone()
 		require.Same(t, m, clone.Constants[0])

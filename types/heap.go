@@ -56,16 +56,7 @@ type Hooks struct {
 
 const heapRunway = 64
 
-var (
-	// ErrDetached is the panic of a container, such as a Map built with a nil heap,
-	// that must read, retain, or release a reference without a heap to do it in.
-	ErrDetached = errors.New("types: container is not bound to a heap")
-	// ErrForeign is the panic of a copy from a container bound to another heap,
-	// whose reference words name values in that heap.
-	ErrForeign = errors.New("types: container is bound to another heap")
-
-	errHook = errors.New("types: heap hook is not set")
-)
+var errHook = errors.New("types: heap hook is not set")
 
 // NewHeap returns an empty heap with room for capacity values that holds at
 // most limit slots, or any number when limit is 0.
@@ -91,9 +82,10 @@ func (h *Heap) Set(addr int, v Value) {
 }
 
 // Add stores v in a new slot with one reference and returns its address, for
-// the runtime that owns the heap. A container v must be bound to h: built on
-// h, or adopted through Adopt. It collects when the heap reaches its pace, and
-// calls Hooks.Exhaust when the limit is reached.
+// the runtime that owns the heap. It takes v with the references v holds, which
+// MUST be of h. It collects when the heap reaches its pace, and calls
+// Hooks.Exhaust when the limit is reached: when that panics, Add has released
+// what v references.
 func (h *Heap) Add(v Value) int {
 	collected := h.target > 0 && h.Live() >= h.target
 	if collected {
@@ -118,10 +110,7 @@ func (h *Heap) Add(v Value) int {
 		limited = h.limit > 0 && len(h.objects) >= h.limit
 	}
 	if limited {
-		if h.hooks.Exhaust == nil {
-			panic(errHook)
-		}
-		h.hooks.Exhaust()
+		h.exhaust(v)
 		return h.Add(v)
 	}
 
@@ -143,21 +132,6 @@ func (h *Heap) Add(v Value) int {
 	h.rc = append(h.rc, 1)
 	h.track(v)
 	return len(h.objects) - 1
-}
-
-// Adopt binds an unbound container v to h without changing any count and
-// reports whether v is bound to h. It reports false for a container bound to
-// another heap, and true for a value that is not a container.
-func (h *Heap) Adopt(v Value) bool {
-	switch v := v.(type) {
-	case *Array:
-		return v.adopt(h)
-	case *Struct:
-		return v.adopt(h)
-	case *Map:
-		return v.adopt(h)
-	}
-	return true
 }
 
 // Inc adds n references to addr, for the runtime that owns the heap.
@@ -252,16 +226,7 @@ func (h *Heap) Live() int {
 // the slot at addr allocated, so a replaced value keeps its address and count.
 // It is for the runtime that owns the heap.
 func (h *Heap) Dispose(addr int, old Value) {
-	var local [8]int
-	children := local[:0]
-	for _, ref := range h.refs(old) {
-		if ref != 0 {
-			children = append(children, int(ref))
-		}
-	}
-	for _, child := range children {
-		h.Dec(child)
-	}
+	h.drop(old)
 	h.finalize(addr, old)
 }
 
@@ -391,6 +356,36 @@ func (h *Heap) SetLimit(n int) {
 // grows.
 func (h *Heap) Bases() (objects, rc uintptr) {
 	return uintptr(unsafe.Pointer(unsafe.SliceData(h.objects))), uintptr(unsafe.Pointer(unsafe.SliceData(h.rc)))
+}
+
+// exhaust calls Hooks.Exhaust for Add of v, and releases what v references
+// when it panics.
+func (h *Heap) exhaust(v Value) {
+	freed := false
+	defer func() {
+		if !freed {
+			h.drop(v)
+		}
+	}()
+	if h.hooks.Exhaust == nil {
+		panic(errHook)
+	}
+	h.hooks.Exhaust()
+	freed = true
+}
+
+// drop releases what v references.
+func (h *Heap) drop(v Value) {
+	var local [8]int
+	children := local[:0]
+	for _, ref := range h.refs(v) {
+		if ref != 0 {
+			children = append(children, int(ref))
+		}
+	}
+	for _, child := range children {
+		h.Dec(child)
+	}
 }
 
 func (h *Heap) reuse(v Value) (int, bool) {
@@ -556,7 +551,7 @@ func (h *Heap) recycle(v Value, escaped bool) {
 		if escaped {
 			h.structs.put(v)
 		} else if h.structs.room() {
-			*v = Struct{}
+			*v = Struct{binding: v.binding}
 			h.structs.put(v)
 		}
 	case *Array:
@@ -565,7 +560,6 @@ func (h *Heap) recycle(v Value, escaped bool) {
 			clear(v.elems[:cap(v.elems)])
 			v.Typ = nil
 			v.elems = v.elems[:0]
-			v.heap = nil
 			h.arrays.put(v)
 		}
 	}

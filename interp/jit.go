@@ -1160,8 +1160,6 @@ func (e *engine) callout(i *Interpreter, exit *jit.Exit, serve func(*Interpreter
 		e.tcache.fill(i, index(code), 0)
 	case instr.ARRAY_NEW_DEFAULT:
 		e.tcache.fill(i, index(code), int(args[0].I32()))
-	case instr.ARRAY_SLICE:
-		i.window(v.Ref(), args[0], int(args[1].I32()), int(args[2].I32()))
 	}
 }
 

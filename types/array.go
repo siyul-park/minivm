@@ -10,6 +10,12 @@ import (
 type TypedArray[T Scalar] []T
 
 // Array is a heap array of boxed elements of a ref or i64-wide element type.
+//
+// An Array, a Struct, and a Map own the references their words hold and count
+// them themselves. A method borrows every word it is given: it retains what it
+// stores and, once the change is complete, releases what the change removed. A
+// word a method returns is lent while the container still holds it; a word it
+// holds no longer comes with its reference. Null is not counted.
 type Array struct {
 	Typ   *ArrayType
 	elems []Boxed
@@ -85,27 +91,19 @@ func TypeF64Array() *ArrayType {
 	return typeF64Array
 }
 
-// NewArray returns an array of type typ holding size zero values of its
-// element kind. A reference element, which any reports, is the null word,
-// uncounted: release skips null, so it is never released. Any other kind keeps
-// zero words, which the caller overwrites. A non-nil heap binds it and
-// supplies a header and storage it kept for reuse, cleared to zero words.
+// NewArray returns an array of type typ in heap holding size zero values of its
+// element kind, null for a reference and a zero word, which the caller
+// overwrites, for any other. It takes a header and storage heap kept for reuse.
 func NewArray(heap *Heap, typ *ArrayType, size int) *Array {
-	var a *Array
-	if heap != nil {
-		if kept, ok := heap.arrays.get(); ok {
-			a = kept
-			a.Typ = typ
-			a.heap = heap
-			if cap(a.elems) < size {
-				a.elems = make([]Boxed, size)
-			} else {
-				a.elems = a.elems[:size]
-			}
-		}
+	a, ok := heap.arrays.get()
+	if !ok {
+		a = &Array{binding: binding{heap}}
 	}
-	if a == nil {
-		a = &Array{Typ: typ, elems: make([]Boxed, size), binding: binding{heap}}
+	a.Typ = typ
+	if cap(a.elems) < size {
+		a.elems = make([]Boxed, size)
+	} else {
+		a.elems = a.elems[:size]
 	}
 	if typ.ElemKind == KindRef {
 		for i := range a.elems {
@@ -127,117 +125,85 @@ func (a *Array) Len() int {
 	return len(a.elems)
 }
 
-// Index returns element i, which a borrows.
+// Index returns element i, lent.
 //
 //gcassert:inline
 func (a *Array) Index(i int) Boxed {
 	return a.elems[i]
 }
 
-// SetIndex takes v as element i and releases the word it replaces. It panics with
-// ErrDetached when it must release and a is unbound.
+// SetIndex stores v as element i.
 func (a *Array) SetIndex(i int, v Boxed) {
-	old := a.elems[i]
-	if !owns(old) {
-		a.elems[i] = v
-		return
-	}
-	h := a.bound()
-	a.elems[i] = v
-	h.Release(old)
+	a.heap.Release(a.SwapIndex(i, v))
 }
 
-// SwapIndex takes v as element i and returns the word it replaces, which the caller
-// now owns.
+// SwapIndex stores v as element i and returns the word it replaced, with its
+// reference.
 //
 //gcassert:inline
 func (a *Array) SwapIndex(i int, v Boxed) Boxed {
 	old := a.elems[i]
+	a.heap.Retain(v)
 	a.elems[i] = v
 	return old
 }
 
-// Fill takes one reference to v and stores it in n elements from index from,
-// adding the other n-1 references. It releases v when n is not positive, and
-// releases the replaced words once every store is done. A detached array takes
-// a single reference word without a heap, since it neither adds a reference nor
-// releases one; any other fill needs the heap.
+// Fill stores v in the n elements from index from. It does nothing when n is
+// not positive.
 func (a *Array) Fill(v Boxed, from, n int) {
 	if n <= 0 {
-		if owns(v) {
-			a.bound().Release(v)
-		}
 		return
 	}
 	window := a.window(from, n)
 	var local [8]Boxed
 	old := replaced(local[:0], window)
-	var h *Heap
-	if len(old) > 0 || (owns(v) && n > 1) {
-		h = a.bound()
+	if owns(v) {
+		a.heap.Inc(v.Ref(), n)
 	}
-	if owns(v) && n > 1 {
-		h.Inc(v.Ref(), n-1)
-	}
-	for i := from; i < from+n; i++ {
-		a.elems[i] = v
+	for i := range window {
+		window[i] = v
 	}
 	for _, w := range old {
-		h.Release(w)
+		a.heap.Release(w)
 	}
 }
 
-// Copy copies n elements of src from index from to a at index at, which may be
-// the same array. It retains the copied words, and releases the replaced words
-// once the copy is done. Both windows MUST lie inside their array's length, and
-// a src bound to another heap MUST hold no reference.
+// Copy stores the n elements of src from index from in a from index at. src
+// may be a itself, and MUST be of a's heap. Both windows MUST lie inside their
+// array's length. It does nothing when n is not positive.
 func (a *Array) Copy(at int, src *Array, from, n int) {
 	if n <= 0 {
 		return
 	}
-	words := src.window(from, n)
-	dst := a.window(at, n)
-	if src.heap != nil && src.heap != a.heap {
-		for _, w := range words {
-			if owns(w) {
-				panic(ErrForeign)
-			}
-		}
-	}
+	words, dst := src.window(from, n), a.window(at, n)
 	var local [8]Boxed
 	old := replaced(local[:0], dst)
-	var h *Heap
-	if len(old) > 0 {
-		h = a.bound()
-	}
 	for _, w := range words {
-		if w.Kind() == KindRef {
-			if h == nil {
-				h = a.bound()
-			}
-			h.Retain(w)
-		}
+		a.heap.Retain(w)
 	}
 	copy(dst, words)
 	for _, w := range old {
-		h.Release(w)
+		a.heap.Release(w)
 	}
 }
 
-// Append takes vs and adds them after the last element.
+// Append stores vs after the last element.
 func (a *Array) Append(vs ...Boxed) {
+	for _, v := range vs {
+		a.heap.Retain(v)
+	}
 	a.elems = append(a.elems, vs...)
 }
 
-// Delete removes element i, shifts the later elements left, and returns
-// the removed word, which the caller now owns. The vacated word becomes null.
-func (a *Array) Delete(i int) Boxed {
+// Delete removes element i and shifts the later elements left. The vacated
+// word becomes null.
+func (a *Array) Delete(i int) {
 	old := a.elems[i]
 	n := len(a.elems) - 1
 	copy(a.elems[i:], a.elems[i+1:])
 	a.elems[n] = BoxedNull
 	a.elems = a.elems[:n]
-	return old
+	a.heap.Release(old)
 }
 
 // Kind returns KindRef.
@@ -290,16 +256,10 @@ func (a *Array) Refs(dst []Ref) []Ref {
 	return dst
 }
 
-// Clone returns a copy of a with its own element slice. A bound copy retains
-// every reference it holds, so both arrays own theirs. An
-// unbound copy shares its words.
+// Clone returns a copy of a in the same heap with its own element slice.
 func (a *Array) Clone() *Array {
-	c := &Array{Typ: a.Typ, elems: slices.Clone(a.elems), binding: a.binding}
-	if a.heap != nil {
-		for _, e := range c.elems {
-			a.heap.Retain(e)
-		}
-	}
+	c := &Array{Typ: a.Typ, binding: a.binding}
+	c.Append(a.elems...)
 	return c
 }
 

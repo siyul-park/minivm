@@ -151,12 +151,8 @@ func arrayNew() jen.Code {
 				jen.For(jen.Id("j").Op(":=").Lit(0), jen.Id("j").Op("<").Id("size"), jen.Id("j").Op("++")).Block(
 					jen.Id("val").Index(jen.Id("j")).Op("=").Add(e.read(jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp").Op("-").Id("size").Op("-").Lit(1).Op("+").Id("j")))),
 				),
-				// A wide element is released only once the array exists, so a
-				// refused allocation leaves every operand.
 				jen.Id("addr").Op(":=").Id("i").Dot("heap").Dot("Add").Call(jen.Id("val")),
-				releaseElems(e, jen.Id("i").Dot("sp").Op("-").Id("size").Op("-").Lit(1), jen.Id("size")),
-				jen.Id("i").Dot("sp").Op("-=").Id("size"),
-				top(1).Op("=").Qual(typesPkg, "BoxRef").Call(jen.Id("addr")),
+				jen.Id("i").Dot("yield").Call(jen.Id("size").Op("+").Lit(1), jen.Id("addr")),
 				jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(3),
 			)
 		},
@@ -164,13 +160,11 @@ func arrayNew() jen.Code {
 			jen.Id("size").Op(":=").Id("int").Call(top(1).Dot("I32").Call()),
 			negative(jen.Id("size")),
 			jen.If(jen.Id("i").Dot("sp").Op("<").Id("size").Op("+").Lit(1)).Block(jen.Panic(jen.Id("ErrStackUnderflow"))),
-			// The array is in the heap before it takes the operands, so a trap while
-			// allocating leaves them with the stack.
+			jen.Id("args").Op(":=").Id("i").Dot("stack").Index(jen.Id("i").Dot("sp").Op("-").Id("size").Op("-").Lit(1).Op(":").Id("i").Dot("sp").Op("-").Lit(1)),
 			jen.Id("val").Op(":=").Qual(typesPkg, "NewArray").Call(jen.Op("&").Id("i").Dot("heap"), jen.Id("typ"), jen.Lit(0)),
+			jen.Id("val").Dot("Append").Call(jen.Id("args").Op("...")),
 			jen.Id("addr").Op(":=").Id("i").Dot("heap").Dot("Add").Call(jen.Id("val")),
-			jen.Id("val").Dot("Append").Call(jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp").Op("-").Id("size").Op("-").Lit(1).Op(":").Id("i").Dot("sp").Op("-").Lit(1)).Op("...")),
-			jen.Id("i").Dot("sp").Op("-=").Id("size"),
-			top(1).Op("=").Qual(typesPkg, "BoxRef").Call(jen.Id("addr")),
+			jen.Id("i").Dot("yield").Call(jen.Id("size").Op("+").Lit(1), jen.Id("addr")),
 			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(3),
 		),
 	))
@@ -184,42 +178,23 @@ func arrayAppend() jen.Code {
 		jen.Id("ref").Op(":=").Id("i").Dot("stack").Index(jen.Id("i").Dot("sp").Op("-").Id("n").Op("-").Lit(2)),
 		reference(jen.Id("ref")),
 		jen.Id("addr").Op(":=").Id("ref").Dot("Ref").Call(),
-		jen.Id("base").Op(":=").Id("i").Dot("sp").Op("-").Id("n").Op("-").Lit(1),
+		jen.Id("args").Op(":=").Id("i").Dot("stack").Index(jen.Id("i").Dot("sp").Op("-").Id("n").Op("-").Lit(1).Op(":").Id("i").Dot("sp").Op("-").Lit(1)),
 		arrayHeap(func(e typedElem) []jen.Code {
 			return []jen.Code{
-				jen.For(jen.Id("k").Op(":=").Lit(0), jen.Id("k").Op("<").Id("n"), jen.Id("k").Op("++")).Block(
-					jen.Id("arr").Op("=").Id("append").Call(jen.Id("arr"), e.read(jen.Id("i").Dot("stack").Index(jen.Id("base").Op("+").Id("k")))),
+				jen.For(jen.List(jen.Id("_"), jen.Id("arg")).Op(":=").Range().Id("args")).Block(
+					jen.Id("arr").Op("=").Id("append").Call(jen.Id("arr"), e.read(jen.Id("arg"))),
 				),
 				jen.Id("i").Dot("heap").Dot("Set").Call(jen.Id("addr"), jen.Id("arr")),
-				releaseElems(e, jen.Id("base"), jen.Id("n")),
 			}
 		},
-			genericArrayCase(jen.Id("arr").Dot("Append").Call(jen.Id("i").Dot("stack").Index(jen.Id("base"), jen.Id("base").Op("+").Id("n")).Op("..."))),
-			hostArrayCase(
-				check(jen.Id("arr").Dot("Append").Call(jen.Id("i"), jen.Id("i").Dot("stack").Index(jen.Id("base"), jen.Id("base").Op("+").Id("n")))),
-				// The operands leave the stack before they are released, so a Close
-				// that panics finds none of them there.
-				jen.Id("i").Dot("sp").Op("-=").Id("n").Op("+").Lit(1),
-				jen.For(jen.List(jen.Id("_"), jen.Id("val")).Op(":=").Range().Id("i").Dot("stack").Index(jen.Id("base"), jen.Id("base").Op("+").Id("n"))).Block(
-					jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("val")),
-				),
-				next(),
-				jen.Return(),
-			),
+			genericArrayCase(jen.Id("arr").Dot("Append").Call(jen.Id("args").Op("..."))),
+			hostArrayCase(check(jen.Id("arr").Dot("Append").Call(jen.Id("i"), jen.Id("args").Op("...")))),
 		),
+		// The operands leave the stack before they are released, so a Close
+		// that panics finds none of them there.
 		jen.Id("i").Dot("sp").Op("-=").Id("n").Op("+").Lit(1),
+		releaseArgs(jen.Id("args")),
 		next(),
-	)
-}
-
-// releaseElems releases the n operands from base that were read into elements
-// of e; only an i64 can hold a heap cell.
-func releaseElems(e typedElem, base, n jen.Code) jen.Code {
-	if e.kind != instr.KindI64 {
-		return jen.Null()
-	}
-	return jen.For(jen.List(jen.Id("_"), jen.Id("v")).Op(":=").Range().Id("i").Dot("stack").Index(base, jen.Add(base).Op("+").Add(n))).Block(
-		jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("v")),
 	)
 }
 

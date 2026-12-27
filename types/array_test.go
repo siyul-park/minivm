@@ -12,6 +12,9 @@ import (
 func newArray(heap *types.Heap, typ *types.ArrayType, elems ...types.Boxed) *types.Array {
 	array := types.NewArray(heap, typ, 0)
 	array.Append(elems...)
+	for _, e := range elems {
+		heap.Release(e)
+	}
 	return array
 }
 
@@ -52,13 +55,13 @@ func TestNewArray(t *testing.T) {
 	}
 
 	t.Run("holds size null elements for a reference element", func(t *testing.T) {
-		array := types.NewArray(nil, typ, 3)
+		array := types.NewArray(filledHeap(), typ, 3)
 		require.Same(t, typ, array.Typ)
 		require.Equal(t, nulls(3), words(array))
 	})
 
 	t.Run("keeps zero words for a scalar element", func(t *testing.T) {
-		array := types.NewArray(nil, types.NewArrayType(types.TypeI32()), 3)
+		array := types.NewArray(filledHeap(), types.NewArrayType(types.TypeI32()), 3)
 		require.Equal(t, make([]types.Boxed, 3), words(array))
 	})
 
@@ -73,7 +76,7 @@ func TestNewArray(t *testing.T) {
 
 	t.Run("reuses a header the heap kept with its cleared storage", func(t *testing.T) {
 		h := types.NewHeap(2, 0, types.Hooks{})
-		kept := newArray(nil, typ, types.BoxRef(1), types.BoxRef(2))
+		kept := newArray(filledHeap(), typ, types.BoxRef(1), types.BoxRef(2))
 		h.Undo(h.Add(kept))
 
 		array := types.NewArray(h, typ, 2)
@@ -83,7 +86,7 @@ func TestNewArray(t *testing.T) {
 
 	t.Run("grows kept storage that is too small", func(t *testing.T) {
 		h := types.NewHeap(2, 0, types.Hooks{})
-		kept := newArray(nil, typ, types.BoxRef(1))
+		kept := newArray(filledHeap(), typ, types.BoxRef(1))
 		h.Undo(h.Add(kept))
 
 		array := types.NewArray(h, typ, 4)
@@ -96,7 +99,7 @@ func TestNewArray(t *testing.T) {
 		// kept, and returns it with what it kept.
 		reuse := func() (*types.Array, *types.Array) {
 			h := types.NewHeap(2, 0, types.Hooks{})
-			kept := newArray(nil, typ, types.BoxRef(1), types.BoxRef(2))
+			kept := newArray(filledHeap(), typ, types.BoxRef(1), types.BoxRef(2))
 			h.Undo(h.Add(kept))
 			return types.NewArray(h, typ, 0), kept
 		}
@@ -113,13 +116,6 @@ func TestNewArray(t *testing.T) {
 		require.Equal(t, alone, appended)
 	})
 
-	t.Run("builds a new header without a heap", func(t *testing.T) {
-		h := types.NewHeap(2, 0, types.Hooks{})
-		kept := types.NewArray(nil, typ, 0)
-		h.Undo(h.Add(kept))
-
-		require.NotSame(t, kept, types.NewArray(nil, typ, 0))
-	})
 }
 
 func TestNewArrayType(t *testing.T) {
@@ -129,8 +125,8 @@ func TestNewArrayType(t *testing.T) {
 
 func TestArray_Len(t *testing.T) {
 	typ := types.NewArrayType(types.TypeAny())
-	require.Equal(t, 3, types.NewArray(nil, typ, 3).Len())
-	require.Zero(t, types.NewArray(nil, typ, 0).Len())
+	require.Equal(t, 3, types.NewArray(filledHeap(), typ, 3).Len())
+	require.Zero(t, types.NewArray(filledHeap(), typ, 0).Len())
 }
 
 func TestArray_Index(t *testing.T) {
@@ -146,7 +142,7 @@ func TestArray_Index(t *testing.T) {
 func TestArray_SetIndex(t *testing.T) {
 	typ := types.NewArrayType(types.TypeAny())
 
-	t.Run("takes the new word and releases the replaced one", func(t *testing.T) {
+	t.Run("retains the new word and releases the replaced one", func(t *testing.T) {
 		h, ref := arrayFixture(types.Hooks{})
 		old, v := ref(), ref()
 		array := newArray(h, typ, old)
@@ -154,7 +150,7 @@ func TestArray_SetIndex(t *testing.T) {
 		array.SetIndex(0, v)
 		require.Equal(t, v, array.Index(0))
 		require.False(t, h.Alive(old.Ref()))
-		require.Equal(t, 1, h.Count(v.Ref()))
+		require.Equal(t, 2, h.Count(v.Ref()))
 	})
 
 	t.Run("null is never counted", func(t *testing.T) {
@@ -186,26 +182,22 @@ func TestArray_SetIndex(t *testing.T) {
 		array.SetIndex(0, v)
 		require.Equal(t, []types.Boxed{v}, seen)
 		require.False(t, h.Alive(other.Ref()))
-		require.Equal(t, 1, h.Count(v.Ref()))
+		require.Equal(t, 2, h.Count(v.Ref()))
 	})
 
-	t.Run("an unbound array panics only over a reference", func(t *testing.T) {
-		array := newArray(nil, typ, types.BoxRef(5), types.BoxedNull, types.BoxI32(1))
-
-		require.NotPanics(t, func() { array.SetIndex(1, types.BoxRef(6)) })
-		require.NotPanics(t, func() { array.SetIndex(2, types.BoxRef(7)) })
-		require.PanicsWithValue(t, types.ErrDetached, func() { array.SetIndex(0, types.BoxedNull) })
-		require.Equal(t, types.BoxRef(5), array.Index(0))
-	})
 }
 
 func TestArray_SwapIndex(t *testing.T) {
+	typ := types.NewArrayType(types.TypeAny())
 	h, ref := arrayFixture(types.Hooks{})
 	old, v := ref(), ref()
-	array := newArray(h, types.NewArrayType(types.TypeAny()), old)
+	array := newArray(h, typ, old)
 
 	require.Equal(t, old, array.SwapIndex(0, v))
 	require.Equal(t, v, array.Index(0))
+	require.Equal(t, 1, h.Count(old.Ref()))
+	require.Equal(t, 2, h.Count(v.Ref()))
+	require.Panics(t, func() { array.SwapIndex(1, old) })
 	require.Equal(t, 1, h.Count(old.Ref()))
 }
 
@@ -213,32 +205,28 @@ func TestArray_Fill(t *testing.T) {
 	typ := types.NewArrayType(types.TypeAny())
 
 	for _, n := range []int{1, 3} {
-		t.Run(fmt.Sprintf("n=%d takes one reference and adds the rest", n), func(t *testing.T) {
+		t.Run(fmt.Sprintf("n=%d adds a reference for each element", n), func(t *testing.T) {
 			h, ref := arrayFixture(types.Hooks{})
 			v := ref()
 			array := types.NewArray(h, typ, 3)
-			for i := range 3 {
-				array.SetIndex(i, types.BoxedNull)
-			}
-			nulls := h.Count(0)
 
 			array.Fill(v, 0, n)
 			for i := range n {
 				require.Equal(t, v, array.Index(i))
 			}
-			require.Equal(t, n, h.Count(v.Ref()))
-			require.Equal(t, nulls, h.Count(0))
+			require.Equal(t, 1+n, h.Count(v.Ref()))
+			require.Equal(t, 1, h.Count(0))
 		})
 	}
 
 	for _, n := range []int{0, -1} {
-		t.Run(fmt.Sprintf("n=%d releases the reference", n), func(t *testing.T) {
+		t.Run(fmt.Sprintf("n=%d does nothing", n), func(t *testing.T) {
 			h, ref := arrayFixture(types.Hooks{})
 			v := ref()
 			array := types.NewArray(h, typ, 2)
 
 			array.Fill(v, 0, n)
-			require.False(t, h.Alive(v.Ref()))
+			require.Equal(t, 1, h.Count(v.Ref()))
 			require.Equal(t, types.BoxedNull, array.Index(0))
 		})
 	}
@@ -260,15 +248,7 @@ func TestArray_Fill(t *testing.T) {
 		for _, w := range words {
 			require.Equal(t, []types.Boxed{v, v, v}, w)
 		}
-		require.Equal(t, 3, h.Count(v.Ref()))
-	})
-
-	t.Run("a detached array takes a single reference word", func(t *testing.T) {
-		array := types.NewArray(nil, typ, 2)
-
-		require.NotPanics(t, func() { array.Fill(types.BoxRef(1), 0, 1) })
-		require.Equal(t, types.BoxRef(1), array.Index(0))
-		require.PanicsWithValue(t, types.ErrDetached, func() { array.Fill(types.BoxRef(1), 0, 2) })
+		require.Equal(t, 4, h.Count(v.Ref()))
 	})
 
 	t.Run("rejects a window past the length before any count changes", func(t *testing.T) {
@@ -327,21 +307,6 @@ func TestArray_Copy(t *testing.T) {
 		require.Equal(t, a, dst.Index(0))
 	})
 
-	t.Run("rejects a reference from another heap and copies its scalars", func(t *testing.T) {
-		h, ref := arrayFixture(types.Hooks{})
-		other, ref2 := arrayFixture(types.Hooks{})
-		a, foreign := ref(), ref2()
-		dst := newArray(h, typ, a)
-
-		require.PanicsWithValue(t, types.ErrForeign, func() { dst.Copy(0, newArray(other, typ, foreign), 0, 1) })
-		require.Equal(t, a, dst.Index(0))
-		require.Equal(t, 1, h.Count(a.Ref()))
-		require.Equal(t, 1, other.Count(foreign.Ref()))
-
-		dst.Copy(0, newArray(other, typ, types.BoxI32(5)), 0, 1)
-		require.Equal(t, types.BoxI32(5), dst.Index(0))
-	})
-
 	t.Run("overlaps forward", func(t *testing.T) {
 		h, ref := arrayFixture(types.Hooks{})
 		a, b, c := ref(), ref(), ref()
@@ -384,19 +349,10 @@ func TestArray_Copy(t *testing.T) {
 		require.Equal(t, 1, h.Count(o1.Ref()))
 	})
 
-	t.Run("an unbound array copies scalars and panics over references", func(t *testing.T) {
-		src := newArray(nil, typ, types.BoxI32(1))
-		dst := newArray(nil, typ, types.BoxI32(2))
-		require.NotPanics(t, func() { dst.Copy(0, src, 0, 1) })
-		require.Equal(t, types.BoxI32(1), dst.Index(0))
-
-		refs := newArray(nil, typ, types.BoxRef(5))
-		require.PanicsWithValue(t, types.ErrDetached, func() { dst.Copy(0, refs, 0, 1) })
-	})
 }
 
 func TestArray_Append(t *testing.T) {
-	array := newArray(nil, types.NewArrayType(types.TypeAny()), types.BoxRef(1))
+	array := newArray(filledHeap(), types.NewArrayType(types.TypeAny()), types.BoxRef(1))
 	array.Append(types.BoxRef(2), types.BoxRef(3))
 
 	require.Equal(t, 3, array.Len())
@@ -408,10 +364,10 @@ func TestArray_Delete(t *testing.T) {
 	a, b, c := ref(), ref(), ref()
 	array := newArray(h, types.NewArrayType(types.TypeAny()), a, b, c)
 
-	require.Equal(t, b, array.Delete(1))
+	array.Delete(1)
 	require.Equal(t, 2, array.Len())
 	require.Equal(t, []types.Boxed{a, c}, []types.Boxed{array.Index(0), array.Index(1)})
-	require.Equal(t, 1, h.Count(b.Ref()))
+	require.False(t, h.Alive(b.Ref()))
 }
 
 func TestTypedArray_Clone(t *testing.T) {
@@ -433,17 +389,17 @@ func TestTypedArray_Clone(t *testing.T) {
 }
 
 func TestArray_Kind(t *testing.T) {
-	require.Equal(t, types.KindRef, types.NewArray(nil, types.NewArrayType(types.TypeAny()), 0).Kind())
+	require.Equal(t, types.KindRef, types.NewArray(filledHeap(), types.NewArrayType(types.TypeAny()), 0).Kind())
 }
 
 func TestArray_Type(t *testing.T) {
 	typ := types.NewArrayType(types.TypeAny())
-	require.Equal(t, typ, types.NewArray(nil, typ, 0).Type())
+	require.Equal(t, typ, types.NewArray(filledHeap(), typ, 0).Type())
 }
 
 func TestArray_Refs(t *testing.T) {
 	t.Run("primitive elements", func(t *testing.T) {
-		a := newArray(nil, types.NewArrayType(types.TypeI32()), types.BoxI32(1), types.BoxI32(2))
+		a := newArray(filledHeap(), types.NewArrayType(types.TypeI32()), types.BoxI32(1), types.BoxI32(2))
 
 		require.Equal(t, []types.Ref{9}, a.Refs([]types.Ref{9}))
 		var refs []types.Ref
@@ -455,7 +411,7 @@ func TestArray_Refs(t *testing.T) {
 	})
 
 	t.Run("reference elements", func(t *testing.T) {
-		a := newArray(nil, types.NewArrayType(types.TypeAny()), types.BoxRef(1), types.BoxI32(2), types.BoxRef(3))
+		a := newArray(filledHeap(), types.NewArrayType(types.TypeAny()), types.BoxRef(1), types.BoxI32(2), types.BoxRef(3))
 
 		require.Equal(t, []types.Ref{9, 1, 3}, a.Refs([]types.Ref{9}))
 	})
@@ -463,16 +419,16 @@ func TestArray_Refs(t *testing.T) {
 
 func TestArray_Clone(t *testing.T) {
 	typ := types.NewArrayType(types.TypeAny())
-	src := newArray(nil, typ, types.BoxRef(1), types.BoxRef(2))
+	src := newArray(filledHeap(), typ, types.BoxRef(1), types.BoxRef(2))
 	c := src.Clone()
 
 	require.Same(t, typ, c.Typ)
 	require.Equal(t, words(src), words(c))
 
-	c.SwapIndex(0, types.BoxRef(9))
+	c.SetIndex(0, types.BoxRef(9))
 	require.Equal(t, types.BoxRef(1), src.Index(0))
 
-	t.Run("a bound copy retains every reference it holds", func(t *testing.T) {
+	t.Run("retains every reference it holds", func(t *testing.T) {
 		h, ref := arrayFixture(types.Hooks{})
 		a := ref()
 		bound := newArray(h, typ, a, types.BoxedNull, types.BoxI32(1))
@@ -484,18 +440,10 @@ func TestArray_Clone(t *testing.T) {
 		require.Equal(t, 1, h.Count(a.Ref()))
 	})
 
-	t.Run("an unbound copy shares its words", func(t *testing.T) {
-		h, ref := arrayFixture(types.Hooks{})
-		a := ref()
-		unbound := newArray(nil, typ, a)
-
-		unbound.Clone()
-		require.Equal(t, 1, h.Count(a.Ref()))
-	})
 }
 
 func TestArray_String(t *testing.T) {
-	a := newArray(nil, types.NewArrayType(types.TypeAny()), types.BoxI32(1), types.BoxI32(2), types.BoxI32(3))
+	a := newArray(filledHeap(), types.NewArrayType(types.TypeAny()), types.BoxI32(1), types.BoxI32(2), types.BoxI32(3))
 	require.Equal(t, "[]any{1, 2, 3}", a.String())
 }
 
@@ -586,7 +534,7 @@ func TestArrayType_String(t *testing.T) {
 
 func BenchmarkArray_Refs(b *testing.B) {
 	b.Run("no refs", func(b *testing.B) {
-		a := newArray(nil, types.NewArrayType(types.TypeI32()), types.BoxI32(1), types.BoxI32(2))
+		a := newArray(filledHeap(), types.NewArrayType(types.TypeI32()), types.BoxI32(1), types.BoxI32(2))
 		require.Empty(b, a.Refs(nil))
 
 		var refs []types.Ref
@@ -600,7 +548,7 @@ func BenchmarkArray_Refs(b *testing.B) {
 	})
 
 	b.Run("child refs", func(b *testing.B) {
-		a := newArray(nil, types.NewArrayType(types.TypeAny()), types.BoxRef(1), types.BoxRef(2))
+		a := newArray(filledHeap(), types.NewArrayType(types.TypeAny()), types.BoxRef(1), types.BoxRef(2))
 		require.Equal(b, []types.Ref{1, 2}, a.Refs(nil))
 
 		refs := make([]types.Ref, 0, 2)

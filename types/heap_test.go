@@ -2,6 +2,7 @@ package types_test
 
 import (
 	"math"
+	"strconv"
 	"testing"
 
 	types "github.com/siyul-park/minivm/types"
@@ -12,13 +13,23 @@ type closer struct{ types.I32 }
 
 func (c *closer) Close() error { return nil }
 
+// filledHeap returns a heap holding null and 15 different strings.
+func filledHeap() *types.Heap {
+	h := types.NewHeap(16, 0, types.Hooks{})
+	h.Add(types.Null)
+	for i := range 15 {
+		h.Add(types.String(strconv.Itoa(i)))
+	}
+	return h
+}
+
 func TestHeap(t *testing.T) {
 	t.Run("collects an unreachable cycle", func(t *testing.T) {
 		typ := types.NewArrayType(types.TypeAny())
 		h := types.NewHeap(8, 8, types.Hooks{})
 		h.Add(types.Null)
 		h.Recount(nil)
-		a, b := types.NewArray(nil, typ, 0), types.NewArray(nil, typ, 0)
+		a, b := types.NewArray(filledHeap(), typ, 0), types.NewArray(filledHeap(), typ, 0)
 		ra, rb := h.Add(a), h.Add(b)
 		a.Append(types.BoxRef(rb))
 		b.Append(types.BoxRef(ra))
@@ -37,7 +48,7 @@ func TestHeap(t *testing.T) {
 		h := types.NewHeap(8, 0, types.Hooks{})
 		h.Add(types.Null)
 		h.Recount(nil)
-		a, b := types.NewArray(nil, typ, 0), types.NewArray(nil, typ, 0)
+		a, b := types.NewArray(filledHeap(), typ, 0), types.NewArray(filledHeap(), typ, 0)
 		ra, rb := h.Add(a), h.Add(b)
 		a.Append(types.BoxRef(rb))
 		b.Append(types.BoxRef(ra))
@@ -94,14 +105,14 @@ func TestHooks(t *testing.T) {
 	t.Run("fault panics from a collection that finds corruption", func(t *testing.T) {
 		h := types.NewHeap(2, 2, types.Hooks{Fault: func() { panic("fault") }})
 		h.Add(types.Null)
-		h.Add(newArray(nil, types.NewArrayType(types.TypeAny()), types.BoxRef(9)))
+		h.Add(newArray(filledHeap(), types.NewArrayType(types.TypeAny()), types.BoxRef(9)))
 		require.PanicsWithValue(t, "fault", func() { h.Add(types.I32(1)) })
 	})
 
 	t.Run("nil fault panics from a collection that finds corruption", func(t *testing.T) {
 		h := types.NewHeap(2, 2, types.Hooks{})
 		h.Add(types.Null)
-		h.Add(newArray(nil, types.NewArrayType(types.TypeAny()), types.BoxRef(9)))
+		h.Add(newArray(filledHeap(), types.NewArrayType(types.TypeAny()), types.BoxRef(9)))
 		require.Panics(t, func() { h.Add(types.I32(1)) })
 	})
 
@@ -132,7 +143,7 @@ func TestHooks(t *testing.T) {
 		h.Add(types.Null)
 		h.Recount(nil)
 		for range 3 {
-			a, b := types.NewArray(nil, typ, 0), types.NewArray(nil, typ, 0)
+			a, b := types.NewArray(filledHeap(), typ, 0), types.NewArray(filledHeap(), typ, 0)
 			ra, rb := h.Add(a), h.Add(b)
 			a.Append(types.BoxRef(rb))
 			b.Append(types.BoxRef(ra))
@@ -251,73 +262,16 @@ func TestHeap_Add(t *testing.T) {
 		require.Equal(t, 9, h.Len())
 		require.Equal(t, types.I32(8), h.At(8))
 	})
-}
 
-func TestHeap_Adopt(t *testing.T) {
-	arrayTyp := types.NewArrayType(types.TypeAny())
-	structTyp := types.NewStructType(types.NewStructField(types.TypeAny()))
-	mapTyp := types.NewMapType(types.TypeI32(), types.TypeAny())
-
-	containers := map[string]func(h *types.Heap) types.Value{
-		"array":  func(h *types.Heap) types.Value { return newArray(h, arrayTyp, types.BoxRef(1)) },
-		"struct": func(h *types.Heap) types.Value { return types.NewStruct(h, structTyp, types.BoxRef(1)) },
-		"map": func(h *types.Heap) types.Value {
-			m := types.NewMap(h, mapTyp, 0)
-			m.Store(types.BoxI32(1), types.BoxRef(1))
-			return m
-		},
-	}
-	// release panics with ErrDetached exactly when the container is unbound.
-	releases := map[string]func(v types.Value){
-		"array":  func(v types.Value) { v.(*types.Array).SetIndex(0, types.BoxedNull) },
-		"struct": func(v types.Value) { v.(*types.Struct).SetField(0, types.BoxedNull) },
-		"map": func(v types.Value) {
-			v.(*types.Map).Store(types.BoxI32(1), types.BoxedNull)
-		},
-	}
-
-	for name, build := range containers {
-		t.Run(name+" cannot release while unbound", func(t *testing.T) {
-			v := build(nil)
-			require.PanicsWithValue(t, types.ErrDetached, func() { releases[name](v) })
-		})
-
-		t.Run(name+" binds an unbound container", func(t *testing.T) {
-			h := types.NewHeap(4, 0, types.Hooks{})
-			h.Add(types.Null)
-			h.Add(types.I32(1))
-			v := build(nil)
-
-			require.True(t, h.Adopt(v))
-			require.Equal(t, 1, h.Count(1))
-			releases[name](v)
-			require.False(t, h.Alive(1))
-		})
-
-		t.Run(name+" keeps its own heap", func(t *testing.T) {
-			h := types.NewHeap(4, 0, types.Hooks{})
-			require.True(t, h.Adopt(build(h)))
-		})
-
-		t.Run(name+" rejects a foreign container and leaves it bound", func(t *testing.T) {
-			h, other := types.NewHeap(4, 0, types.Hooks{}), types.NewHeap(4, 0, types.Hooks{})
-			v := build(other)
-			require.False(t, h.Adopt(v))
-			require.True(t, other.Adopt(v))
-		})
-	}
-
-	t.Run("accepts a value that is not a container", func(t *testing.T) {
-		require.True(t, types.NewHeap(4, 0, types.Hooks{}).Adopt(types.I32(1)))
-	})
-
-	t.Run("changes no count", func(t *testing.T) {
-		h := types.NewHeap(4, 0, types.Hooks{})
+	t.Run("releases what a refused value holds", func(t *testing.T) {
+		h := types.NewHeap(3, 3, types.Hooks{Exhaust: func() { panic("full") }})
 		h.Add(types.Null)
-		addr := h.Add(types.I32(1))
-		h.Adopt(newArray(nil, arrayTyp, types.BoxRef(addr)))
-		require.Equal(t, 1, h.Count(addr))
-		require.Equal(t, 1, h.Count(0))
+		h.Add(types.String("a"))
+		h.Add(types.String("b"))
+		s := types.NewStruct(h, types.NewStructType(types.NewStructField(types.TypeAny())), types.BoxRef(1))
+		require.Equal(t, 2, h.Count(1))
+		require.Panics(t, func() { h.Add(s) })
+		require.Equal(t, 1, h.Count(1))
 	})
 }
 
@@ -342,8 +296,8 @@ func TestHeap_Dec(t *testing.T) {
 		h := types.NewHeap(4, 0, types.Hooks{})
 		h.Add(types.Null)
 		child := h.Add(types.I32(1))
-		grandchild := h.Add(types.NewArray(nil, types.NewArrayType(types.TypeAny()), 0))
-		parent := h.Add(newArray(nil, types.NewArrayType(types.TypeAny()), types.BoxRef(child), types.BoxRef(grandchild)))
+		grandchild := h.Add(types.NewArray(filledHeap(), types.NewArrayType(types.TypeAny()), 0))
+		parent := h.Add(newArray(filledHeap(), types.NewArrayType(types.TypeAny()), types.BoxRef(child), types.BoxRef(grandchild)))
 
 		h.Dec(parent)
 		require.False(t, h.Alive(parent))
@@ -362,7 +316,7 @@ func TestHeap_Dec(t *testing.T) {
 	t.Run("does not reuse an array someone may still hold", func(t *testing.T) {
 		typ := types.NewArrayType(types.TypeAny())
 		h := types.NewHeap(4, 0, types.Hooks{})
-		array := types.NewArray(nil, typ, 0)
+		array := types.NewArray(filledHeap(), typ, 0)
 		h.Dec(h.Add(array))
 		require.NotSame(t, array, types.NewArray(h, typ, 0))
 	})
@@ -429,7 +383,7 @@ func TestHeap_Release(t *testing.T) {
 		h := types.NewHeap(4, 0, types.Hooks{})
 		h.Add(types.I32(0))
 		child := h.Add(types.I32(1))
-		parent := h.Add(newArray(nil, types.NewArrayType(types.TypeAny()), types.BoxRef(child)))
+		parent := h.Add(newArray(filledHeap(), types.NewArrayType(types.TypeAny()), types.BoxRef(child)))
 		h.Release(types.BoxRef(parent))
 		require.False(t, h.Alive(parent))
 		require.False(t, h.Alive(child))
@@ -502,7 +456,7 @@ func TestHeap_Dispose(t *testing.T) {
 	h := types.NewHeap(4, 0, types.Hooks{Finalize: func(addr int, _ types.Value) { finalized = append(finalized, addr) }})
 	h.Add(types.Null)
 	child := h.Add(types.I32(1))
-	holder := h.Add(newArray(nil, types.NewArrayType(types.TypeAny()), types.BoxRef(child)))
+	holder := h.Add(newArray(filledHeap(), types.NewArrayType(types.TypeAny()), types.BoxRef(child)))
 	old := h.At(holder)
 	h.Set(holder, &closer{})
 
@@ -526,7 +480,7 @@ func TestHeap_Recount(t *testing.T) {
 		h := types.NewHeap(4, 0, types.Hooks{})
 		h.Add(types.Null)
 		leaf := h.Add(types.I32(1))
-		root := h.Add(newArray(nil, types.NewArrayType(types.TypeAny()), types.BoxRef(leaf)))
+		root := h.Add(newArray(filledHeap(), types.NewArrayType(types.TypeAny()), types.BoxRef(leaf)))
 		h.Inc(leaf, 5)
 
 		h.Recount([]types.Boxed{types.BoxRef(root), types.BoxI32(1)})
@@ -585,7 +539,7 @@ func TestHeap_Reset(t *testing.T) {
 		h := types.NewHeap(4, 0, types.Hooks{})
 		h.Add(types.Null)
 		h.Recount(nil)
-		s := types.NewStruct(nil, typ)
+		s := types.NewStruct(filledHeap(), typ)
 		h.Add(s)
 
 		h.Reset()
@@ -597,7 +551,7 @@ func TestHeap_Reset(t *testing.T) {
 		h := types.NewHeap(4, 0, types.Hooks{})
 		h.Add(types.Null)
 		h.Recount(nil)
-		array := newArray(nil, typ, types.BoxI32(1), types.BoxI32(2))
+		array := newArray(filledHeap(), typ, types.BoxI32(1), types.BoxI32(2))
 		h.Add(array)
 
 		h.Reset()
@@ -609,7 +563,7 @@ func TestHeap_Reset(t *testing.T) {
 func TestHeap_Drain(t *testing.T) {
 	typ := types.NewStructType(types.NewStructField(types.TypeI32()))
 	h := types.NewHeap(4, 0, types.Hooks{})
-	s := types.NewStruct(nil, typ)
+	s := types.NewStruct(filledHeap(), typ)
 	h.Dec(h.Add(s))
 
 	h.Drain()
@@ -635,7 +589,7 @@ func TestHeap_Undo(t *testing.T) {
 		undo := func() (*types.Heap, *types.Array) {
 			h := types.NewHeap(4, 0, types.Hooks{})
 			h.Add(types.Null)
-			array := newArray(nil, typ, types.BoxedNull, types.BoxedNull)
+			array := newArray(filledHeap(), typ, types.BoxedNull, types.BoxedNull)
 			h.Undo(h.Add(array))
 			return h, array
 		}
@@ -736,4 +690,110 @@ func TestHeap_Bases(t *testing.T) {
 	h.Add(types.I32(1))
 	grown, _ := h.Bases()
 	require.NotEqual(t, objects, grown)
+}
+
+// TestOwnership states the one rule of everything that holds references: a
+// method borrows what it is given, counts what the container keeps, releases
+// what the change removed, and returns a removed word with its reference.
+func TestOwnership(t *testing.T) {
+	const a, b, c, d = 1, 2, 3, 4
+	r := types.BoxRef
+	arr := types.NewArrayType(types.TypeAny())
+	st := types.NewStructType(types.NewStructField(types.TypeAny()), types.NewStructField(types.TypeAny()))
+	mp := types.NewMapType(types.TypeAny(), types.TypeAny())
+	array := func(h *types.Heap) *types.Array {
+		v := types.NewArray(h, arr, 0)
+		v.Append(r(a), r(b), types.BoxedNull)
+		return v
+	}
+	object := func(h *types.Heap) *types.Struct { return types.NewStruct(h, st, r(a), r(b)) }
+	dict := func(h *types.Heap) *types.Map {
+		v := types.NewMap(h, mp, 0)
+		v.Store(r(a), r(b))
+		return v
+	}
+	tests := []struct {
+		name string
+		run  func(h *types.Heap)
+		want [4]int // references added to a, b, c, d
+	}{
+		{"Array.Append", func(h *types.Heap) { array(h) }, [4]int{1, 1, 0, 0}},
+		{"Array.Append itself", func(h *types.Heap) { v := array(h); v.Append(v.Index(0), v.Index(0)) }, [4]int{3, 1, 0, 0}},
+		{"Array.Index", func(h *types.Heap) { array(h).Index(0) }, [4]int{1, 1, 0, 0}},
+		{"Array.SetIndex", func(h *types.Heap) { array(h).SetIndex(0, r(c)) }, [4]int{0, 1, 1, 0}},
+		{"Array.SetIndex itself", func(h *types.Heap) { v := array(h); v.SetIndex(0, v.Index(0)) }, [4]int{1, 1, 0, 0}},
+		{"Array.SwapIndex", func(h *types.Heap) { h.Release(array(h).SwapIndex(0, r(c))) }, [4]int{0, 1, 1, 0}},
+		{"Array.SwapIndex itself", func(h *types.Heap) { v := array(h); h.Release(v.SwapIndex(0, v.Index(0))) }, [4]int{1, 1, 0, 0}},
+		{"Array.SetIndex null", func(h *types.Heap) { array(h).SetIndex(0, types.BoxedNull) }, [4]int{0, 1, 0, 0}},
+		{"Array.Fill", func(h *types.Heap) { array(h).Fill(r(c), 0, 3) }, [4]int{0, 0, 3, 0}},
+		{"Array.Fill nothing", func(h *types.Heap) { array(h).Fill(r(c), 0, 0) }, [4]int{1, 1, 0, 0}},
+		{"Array.Copy overlapping", func(h *types.Heap) { v := array(h); v.Copy(1, v, 0, 2) }, [4]int{2, 1, 0, 0}},
+		{"Array.Delete", func(h *types.Heap) { array(h).Delete(0) }, [4]int{0, 1, 0, 0}},
+		{"Array.Clone", func(h *types.Heap) { array(h).Clone() }, [4]int{2, 2, 0, 0}},
+		{"NewStruct", func(h *types.Heap) { object(h) }, [4]int{1, 1, 0, 0}},
+		{"Struct.SetField", func(h *types.Heap) { object(h).SetField(0, r(c)) }, [4]int{0, 1, 1, 0}},
+		{"Struct.SetField itself", func(h *types.Heap) { v := object(h); v.SetField(0, v.Field(0)) }, [4]int{1, 1, 0, 0}},
+		{"Struct.SwapField", func(h *types.Heap) { h.Release(object(h).SwapField(0, r(c))) }, [4]int{0, 1, 1, 0}},
+		{"Struct.Clone", func(h *types.Heap) { object(h).Clone() }, [4]int{2, 2, 0, 0}},
+		{"Map.Store new", func(h *types.Heap) { dict(h).Store(r(c), r(d)) }, [4]int{1, 1, 1, 1}},
+		{"Map.Store over", func(h *types.Heap) { dict(h).Store(r(a), r(c)) }, [4]int{1, 0, 1, 0}},
+		{"Map.Store itself", func(h *types.Heap) { v := dict(h); w, _ := v.Load(r(a)); v.Store(r(a), w) }, [4]int{1, 1, 0, 0}},
+		{"Map.Swap", func(h *types.Heap) { w, _ := dict(h).Swap(r(a), r(c)); h.Release(w) }, [4]int{1, 0, 1, 0}},
+		{"Map.LoadAndDelete", func(h *types.Heap) { w, _ := dict(h).LoadAndDelete(r(a)); h.Release(w) }, [4]int{}},
+		{"Map.Delete", func(h *types.Heap) { dict(h).Delete(r(a)) }, [4]int{}},
+		{"Map.Delete missing", func(h *types.Heap) { dict(h).Delete(r(c)) }, [4]int{1, 1, 0, 0}},
+		{"Map.Clear", func(h *types.Heap) { dict(h).Clear() }, [4]int{}},
+		{"Map.Clone", func(h *types.Heap) { dict(h).Clone() }, [4]int{2, 2, 0, 0}},
+		{"NewClosure", func(h *types.Heap) { types.NewClosure(h, &types.FunctionType{}, a, r(b), r(b)) }, [4]int{1, 2, 0, 0}},
+		{"NewError", func(h *types.Heap) { types.NewError(h, 1, "x", r(a)) }, [4]int{1, 0, 0, 0}},
+		{"Heap.Add then Dec", func(h *types.Heap) { h.Dec(h.Add(object(h))) }, [4]int{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := filledHeap()
+			tt.run(h)
+			require.Equal(t, 1, h.Count(0))
+			for k, n := range tt.want {
+				require.Equal(t, 1+n, h.Count(k+1), "slot %d", k+1)
+			}
+		})
+	}
+}
+
+func TestReplace_ClosePanics(t *testing.T) {
+	arr := types.NewArrayType(types.TypeAny())
+	st := types.NewStructType(types.NewStructField(types.TypeAny()))
+	mp := types.NewMapType(types.TypeI32(), types.TypeAny())
+	tests := []struct {
+		name string
+		new  func(h *types.Heap, old types.Boxed) (store func(types.Boxed), load func() types.Boxed)
+	}{
+		{"Array", func(h *types.Heap, old types.Boxed) (func(types.Boxed), func() types.Boxed) {
+			v := types.NewArray(h, arr, 0)
+			v.Append(old)
+			return func(w types.Boxed) { v.SetIndex(0, w) }, func() types.Boxed { return v.Index(0) }
+		}},
+		{"Struct", func(h *types.Heap, old types.Boxed) (func(types.Boxed), func() types.Boxed) {
+			v := types.NewStruct(h, st, old)
+			return func(w types.Boxed) { v.SetField(0, w) }, func() types.Boxed { return v.Field(0) }
+		}},
+		{"Map", func(h *types.Heap, old types.Boxed) (func(types.Boxed), func() types.Boxed) {
+			v := types.NewMap(h, mp, 0)
+			v.Store(types.BoxI32(1), old)
+			return func(w types.Boxed) { v.Store(types.BoxI32(1), w) }, func() types.Boxed { w, _ := v.Load(types.BoxI32(1)); return w }
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := types.NewHeap(4, 0, types.Hooks{Finalize: func(int, types.Value) { panic("close") }})
+			h.Add(types.Null)
+			val := types.BoxRef(h.Add(types.String("new")))
+			old := types.BoxRef(h.Add(&closer{}))
+			store, load := tt.new(h, old)
+			h.Release(old)
+			require.Panics(t, func() { store(val) })
+			require.Equal(t, val, load())
+			require.Equal(t, 2, h.Count(val.Ref()))
+		})
+	}
 }

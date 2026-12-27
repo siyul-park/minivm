@@ -49,7 +49,7 @@ func dynamicCall(op instr.Opcode) ([]jen.Code, error) {
 			jen.If(jen.Op("!").Id("ok")).Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
 			jen.Id("captures").Op(":=").Len(jen.Id("fn").Dot("Captures")),
 		)
-		body = append(body, allocClosure(1, false, 1)...)
+		body = append(body, allocClosure(1, 1)...)
 		return body, nil
 	}
 	if op != instr.CALL && op != instr.RETURN_CALL {
@@ -332,13 +332,13 @@ func closureNew(advance int) jen.Code {
 		jen.Case(jen.Op("*").Qual(typesPkg, "Function")).Block(
 			jen.Id("captures").Op(":=").Len(jen.Id("fn").Dot("Captures")),
 			jen.Id("c").Dot("ip").Op("+=").Lit(3),
-			jen.Return(closure(allocClosure(0, true, advance)...)),
+			jen.Return(closure(allocClosure(0, advance)...)),
 		),
 		jen.Default().Block(reject()),
 	)
 }
 
-func allocClosure(targetSlots int, borrowed bool, advance int) []jen.Code {
+func allocClosure(targetSlots int, advance int) []jen.Code {
 	body := []jen.Code{}
 	if targetSlots == 0 {
 		body = append(body, overflowAt(0))
@@ -346,20 +346,10 @@ func allocClosure(targetSlots int, borrowed bool, advance int) []jen.Code {
 	body = append(body,
 		jen.If(jen.Id("i").Dot("sp").Op("<").Add(adjust(jen.Id("captures"), targetSlots))).Block(jen.Panic(jen.Id("ErrStackUnderflow"))),
 		jen.Id("base").Op(":=").Add(adjust(jen.Id("i").Dot("sp").Op("-").Id("captures"), -targetSlots)),
-		jen.Id("upvals").Op(":=").Append(jen.Index().Qual(typesPkg, "Boxed").Values(), jen.Id("i").Dot("stack").Index(jen.Id("base").Op(":").Id("base").Op("+").Id("captures")).Op("...")),
-	)
-	// The closure is in the heap before its captures leave the stack, so a trap
-	// while allocating leaves every reference where it was.
-	body = append(body,
-		jen.Id("closure").Op(":=").Qual(typesPkg, "NewClosure").Call(jen.Id("fn").Dot("Typ"), jen.Qual(typesPkg, "Ref").Parens(jen.Id("addr")), jen.Id("upvals")),
+		jen.Id("upvals").Op(":=").Id("i").Dot("stack").Index(jen.Id("base").Op(":").Id("base").Op("+").Id("captures")),
+		jen.Id("closure").Op(":=").Qual(typesPkg, "NewClosure").Call(jen.Op("&").Id("i").Dot("heap"), jen.Id("fn").Dot("Typ"), jen.Qual(typesPkg, "Ref").Parens(jen.Id("addr")), jen.Id("upvals").Op("...")),
 		jen.Id("ref").Op(":=").Id("i").Dot("heap").Dot("Add").Call(jen.Id("closure")),
-	)
-	if borrowed {
-		body = append(body, jen.Id("i").Dot("heap").Dot("Inc").Call(jen.Id("addr"), jen.Lit(1)))
-	}
-	body = append(body,
-		jen.Id("i").Dot("sp").Op("=").Id("base"),
-		push(jen.Qual(typesPkg, "BoxRef").Call(jen.Id("ref"))),
+		jen.Id("i").Dot("yield").Call(jen.Id("i").Dot("sp").Op("-").Id("base"), jen.Id("ref")),
 		jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance),
 	)
 	return body

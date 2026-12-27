@@ -371,7 +371,7 @@ A walker suspends as any continuation does: under a `RESUME` without its tag, ea
 
 A negative size or count of an array or map operation `MUST` trap with `ErrIndexOutOfRange`.
 
-`ARRAY_APPEND` moves values into the array. `ARRAY_DELETE` moves the removed element to the stack. `ARRAY_GET`/`ARRAY_SLICE` `MUST` retain copied refs. `ARRAY_SLICE` consumes the source ref; callers `MUST` use `DUP` to preserve it.
+`ARRAY_APPEND` stores the values in the array and releases its operands. `ARRAY_DELETE` moves the removed element to the stack. `ARRAY_GET`/`ARRAY_SLICE` `MUST` retain copied refs. `ARRAY_SLICE` consumes the source ref; callers `MUST` use `DUP` to preserve it.
 
 ### Strings
 

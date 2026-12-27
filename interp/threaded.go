@@ -76331,13 +76331,10 @@ func fuseConstGet214(c *threader, start int) func(*Interpreter) {
 					panic(ErrStackUnderflow)
 				}
 				base := i.sp - captures
-				upvals := append([]types.Boxed{}, i.stack[base:base+captures]...)
-				closure := types.NewClosure(fn.Typ, types.Ref(addr), upvals)
+				upvals := i.stack[base : base+captures]
+				closure := types.NewClosure(&i.heap, fn.Typ, types.Ref(addr), upvals...)
 				ref := i.heap.Add(closure)
-				i.heap.Inc(addr, 1)
-				i.sp = base
-				i.stack[i.sp] = types.BoxRef(ref)
-				i.sp++
+				i.yield(i.sp-base, ref)
 				i.fr.ip += 4
 			}
 		default:
@@ -125362,8 +125359,7 @@ var (
 						val[j] = i.stack[i.sp-size-1+j].Bool()
 					}
 					addr := i.heap.Add(val)
-					i.sp -= size
-					i.stack[i.sp-1] = types.BoxRef(addr)
+					i.yield(size+1, addr)
 					i.fr.ip += 3
 				}
 			case types.KindI8:
@@ -125383,8 +125379,7 @@ var (
 						val[j] = int8(i.stack[i.sp-size-1+j].I32())
 					}
 					addr := i.heap.Add(val)
-					i.sp -= size
-					i.stack[i.sp-1] = types.BoxRef(addr)
+					i.yield(size+1, addr)
 					i.fr.ip += 3
 				}
 			case types.KindI32:
@@ -125404,8 +125399,7 @@ var (
 						val[j] = i.stack[i.sp-size-1+j].I32()
 					}
 					addr := i.heap.Add(val)
-					i.sp -= size
-					i.stack[i.sp-1] = types.BoxRef(addr)
+					i.yield(size+1, addr)
 					i.fr.ip += 3
 				}
 			case types.KindI64:
@@ -125425,11 +125419,7 @@ var (
 						val[j] = i.borrowI64(i.stack[i.sp-size-1+j])
 					}
 					addr := i.heap.Add(val)
-					for _, v := range i.stack[i.sp-size-1 : i.sp-size-1+size] {
-						i.heap.Release(v)
-					}
-					i.sp -= size
-					i.stack[i.sp-1] = types.BoxRef(addr)
+					i.yield(size+1, addr)
 					i.fr.ip += 3
 				}
 			case types.KindF32:
@@ -125449,8 +125439,7 @@ var (
 						val[j] = i.stack[i.sp-size-1+j].F32()
 					}
 					addr := i.heap.Add(val)
-					i.sp -= size
-					i.stack[i.sp-1] = types.BoxRef(addr)
+					i.yield(size+1, addr)
 					i.fr.ip += 3
 				}
 			case types.KindF64:
@@ -125470,8 +125459,7 @@ var (
 						val[j] = i.stack[i.sp-size-1+j].F64()
 					}
 					addr := i.heap.Add(val)
-					i.sp -= size
-					i.stack[i.sp-1] = types.BoxRef(addr)
+					i.yield(size+1, addr)
 					i.fr.ip += 3
 				}
 			default:
@@ -125486,11 +125474,11 @@ var (
 					if i.sp < size+1 {
 						panic(ErrStackUnderflow)
 					}
+					args := i.stack[i.sp-size-1 : i.sp-1]
 					val := types.NewArray(&i.heap, typ, 0)
+					val.Append(args...)
 					addr := i.heap.Add(val)
-					val.Append(i.stack[i.sp-size-1 : i.sp-1]...)
-					i.sp -= size
-					i.stack[i.sp-1] = types.BoxRef(addr)
+					i.yield(size+1, addr)
 					i.fr.ip += 3
 				}
 			}
@@ -125677,7 +125665,7 @@ var (
 					}
 					i.heap.Release(a)
 				case *types.Array:
-					err := arraySetRef(i, obj, i.stack[i.sp-2].I32(), v)
+					err := arraySetRef(obj, i.stack[i.sp-2].I32(), v)
 					if err != nil {
 						panic(err)
 					}
@@ -125747,7 +125735,7 @@ var (
 					}
 					i.heap.Release(a)
 				case *types.Array:
-					err := arrayFillRef(i, obj, i.stack[i.sp-3].I32(), v, i.stack[i.sp-1].I32())
+					err := arrayFillRef(obj, i.stack[i.sp-3].I32(), v, i.stack[i.sp-1].I32())
 					if err != nil {
 						panic(err)
 					}
@@ -125846,57 +125834,53 @@ var (
 					panic(ErrTypeMismatch)
 				}
 				addr := ref.Ref()
-				base := i.sp - n - 1
+				args := i.stack[i.sp-n-1 : i.sp-1]
 				switch arr := i.heap.At(addr).(type) {
 				case types.TypedArray[bool]:
-					for k := 0; k < n; k++ {
-						arr = append(arr, i.stack[base+k].Bool())
+					for _, arg := range args {
+						arr = append(arr, arg.Bool())
 					}
 					i.heap.Set(addr, arr)
 				case types.TypedArray[int8]:
-					for k := 0; k < n; k++ {
-						arr = append(arr, int8(i.stack[base+k].I32()))
+					for _, arg := range args {
+						arr = append(arr, int8(arg.I32()))
 					}
 					i.heap.Set(addr, arr)
 				case types.TypedArray[int32]:
-					for k := 0; k < n; k++ {
-						arr = append(arr, i.stack[base+k].I32())
+					for _, arg := range args {
+						arr = append(arr, arg.I32())
 					}
 					i.heap.Set(addr, arr)
 				case types.TypedArray[int64]:
-					for k := 0; k < n; k++ {
-						arr = append(arr, i.borrowI64(i.stack[base+k]))
+					for _, arg := range args {
+						arr = append(arr, i.borrowI64(arg))
 					}
 					i.heap.Set(addr, arr)
-					for _, v := range i.stack[base : base+n] {
-						i.heap.Release(v)
-					}
 				case types.TypedArray[float32]:
-					for k := 0; k < n; k++ {
-						arr = append(arr, i.stack[base+k].F32())
+					for _, arg := range args {
+						arr = append(arr, arg.F32())
 					}
 					i.heap.Set(addr, arr)
 				case types.TypedArray[float64]:
-					for k := 0; k < n; k++ {
-						arr = append(arr, i.stack[base+k].F64())
+					for _, arg := range args {
+						arr = append(arr, arg.F64())
 					}
 					i.heap.Set(addr, arr)
 				case *types.Array:
-					arr.Append(i.stack[base : base+n]...)
+					arr.Append(args...)
 				case *HostArray:
-					if err := arr.Append(i, i.stack[base:base+n]); err != nil {
+					if err := arr.Append(i, args...); err != nil {
 						panic(err)
 					}
-					i.sp -= n + 1
-					for _, val := range i.stack[base : base+n] {
-						i.heap.Release(val)
-					}
-					i.fr.ip++
-					return
 				default:
 					panic(ErrTypeMismatch)
 				}
 				i.sp -= n + 1
+				for _, value := range args {
+					if value.Kind() == types.KindRef {
+						i.heap.Release(value)
+					}
+				}
 				i.fr.ip++
 			}
 		},
@@ -125924,7 +125908,7 @@ var (
 					panic(ErrStackUnderflow)
 				}
 				a := i.stack[i.sp-3]
-				result := arraySlice(i, a, i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32())
+				result := types.BoxRef(i.heap.Add(arraySlice(i, a, i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32())))
 				i.sp -= 2
 				i.stack[i.sp-1] = result
 				i.heap.Release(a)
@@ -125974,18 +125958,9 @@ var (
 				for _, j := range wide {
 					i.borrowI64(i.stack[i.sp-size+j])
 				}
-				s := types.NewStruct(&i.heap, typ)
-				addr := i.heap.Add(s)
-				for j, f := range typ.Fields {
-					val := i.stack[i.sp-size+j]
-					if f.Kind == types.KindI64 {
-						s.SetRaw(j, uint64(i.unboxI64(&i.stack[i.sp-size+j])))
-					} else {
-						s.SetField(j, val)
-					}
-				}
-				i.sp -= size - 1
-				i.stack[i.sp-1] = types.BoxRef(addr)
+				args := i.stack[i.sp-size : i.sp]
+				addr := i.heap.Add(types.NewStruct(&i.heap, typ, args...))
+				i.yield(size, addr)
 				i.fr.ip += 3
 			}
 		},
@@ -126103,21 +126078,17 @@ var (
 					panic(ErrStackUnderflow)
 				}
 				m := types.NewMap(&i.heap, typ, size)
-				base := i.sp - 1 - size*2
+				args := i.stack[i.sp-1-size*2 : i.sp-1]
 				for j := 0; j < size; j++ {
-					if !m.Accepts(i.stack[base+j*2]) {
+					if !m.Accepts(args[j*2]) {
 						panic(ErrTypeMismatch)
 					}
 				}
-				addr := i.heap.Add(m)
-				i.stack[i.sp-1] = types.BoxRef(addr)
 				for j := 0; j < size; j++ {
-					m.Store(i.stack[base+j*2], i.stack[base+j*2+1])
-					i.stack[base+j*2] = types.BoxI32(0)
-					i.stack[base+j*2+1] = types.BoxI32(0)
+					m.Store(args[j*2], args[j*2+1])
 				}
-				i.sp = base + 1
-				i.stack[base] = types.BoxRef(addr)
+				addr := i.heap.Add(m)
+				i.yield(size*2+1, addr)
 				i.fr.ip += 3
 			}
 		},
@@ -126259,7 +126230,7 @@ var (
 				}
 				switch obj := i.heap.At(m.Ref()).(type) {
 				case *types.Map:
-					err := mapSet(i, obj, key, val)
+					err := mapSet(obj, key, val)
 					if err != nil {
 						panic(err)
 					}
@@ -126348,12 +126319,10 @@ var (
 					panic(ErrStackUnderflow)
 				}
 				base := i.sp - captures - 1
-				upvals := append([]types.Boxed{}, i.stack[base:base+captures]...)
-				closure := types.NewClosure(fn.Typ, types.Ref(addr), upvals)
+				upvals := i.stack[base : base+captures]
+				closure := types.NewClosure(&i.heap, fn.Typ, types.Ref(addr), upvals...)
 				ref := i.heap.Add(closure)
-				i.sp = base
-				i.stack[i.sp] = types.BoxRef(ref)
-				i.sp++
+				i.yield(i.sp-base, ref)
 				i.fr.ip += 1
 			}
 		},

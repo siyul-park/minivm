@@ -43,7 +43,13 @@ type HostFunction struct {
 	Fn  func(i *Interpreter, params, results []types.Boxed) (n int, tag *types.Tag, err error)
 }
 
-// HostStruct is a live Go-struct view. The traced pointer keeps the source alive,
+// HostStruct is a live Go-struct view, HostArray one of a Go slice or array, and
+// HostMap one of a Go map. A view keeps the ownership rule of types.Array: it
+// borrows every word it is given, and retains none, since Go memory takes a copy
+// of what the word holds. It holds no reference either, so a word it returns
+// comes with its own.
+//
+// The traced pointer keeps the source alive,
 // and the Go type fixes the view's field layout for its lifetime.
 type HostStruct struct {
 	typ      *types.StructType
@@ -93,10 +99,9 @@ func NewHostFunction(typ *types.FunctionType, fn func(i *Interpreter, params, re
 }
 
 // Field reads the field at at out of the Go struct, in the form a VM slot of
-// that field's type holds. A field that needs a heap reference publishes one on
-// i, so the result is owned by the caller exactly as a *types.Struct field read
-// is. i is the interpreter executing the read, not the one that marshaled the
-// value, so a pooled interpreter reads through a shared view safely.
+// that field's type holds. i is the interpreter executing the read, not the one
+// that marshaled the value, so a pooled interpreter reads through a shared view
+// safely.
 func (h *HostStruct) Field(i *Interpreter, at int) (types.Boxed, error) {
 	if at < 0 || at >= len(h.fields) {
 		return 0, ErrSegmentationFault
@@ -105,8 +110,7 @@ func (h *HostStruct) Field(i *Interpreter, at int) (types.Boxed, error) {
 	return convert(i, h.registry, f.conversion.box, unsafe.Add(h.ptr, f.offset))
 }
 
-// SetField writes val into the Go struct. The Go field takes a copy of what val
-// holds, so val stays the caller's.
+// SetField stores val in the field at at of the Go struct.
 func (h *HostStruct) SetField(i *Interpreter, at int, val types.Boxed) error {
 	if at < 0 || at >= len(h.fields) {
 		return ErrSegmentationFault
@@ -121,29 +125,25 @@ func (h *HostArray) Len() int {
 	return n
 }
 
-// Delete removes the element at at from the Go slice, reports it, and writes
-// the shortened slice back through the view.
-func (h *HostArray) Delete(i *Interpreter, at int) (types.Boxed, error) {
+// Delete removes the element at at from the Go slice and writes the shortened
+// slice back through the view. A Go array has a fixed length and cannot shrink.
+func (h *HostArray) Delete(at int) error {
 	dst, ok := h.slice()
 	if !ok {
-		return 0, fmt.Errorf("%w: cannot delete from %s", ErrUnsupportedMarshalType, h.rtyp)
+		return fmt.Errorf("%w: cannot delete from %s", ErrUnsupportedMarshalType, h.rtyp)
 	}
 	n := dst.Len()
 	if at < 0 || at >= n {
-		return 0, ErrIndexOutOfRange
-	}
-	removed, err := h.Element(i, at)
-	if err != nil {
-		return 0, err
+		return ErrIndexOutOfRange
 	}
 	reflect.Copy(dst.Slice(at, n-1), dst.Slice(at+1, n))
 	dst.Set(dst.Slice(0, n-1))
-	return removed, nil
+	return nil
 }
 
-// Element reads the element at at, in the form a VM slot of the element type
-// holds. An element that needs a heap reference publishes one the caller owns.
-func (h *HostArray) Element(i *Interpreter, at int) (types.Boxed, error) {
+// Index reads the element at at, in the form a VM slot of the element type
+// holds.
+func (h *HostArray) Index(i *Interpreter, at int) (types.Boxed, error) {
 	base, n := h.bounds(h.ptr)
 	if at < 0 || at >= n {
 		return 0, ErrIndexOutOfRange
@@ -151,9 +151,8 @@ func (h *HostArray) Element(i *Interpreter, at int) (types.Boxed, error) {
 	return convert(i, h.registry, h.elem.box, unsafe.Add(base, uintptr(at)*h.stride))
 }
 
-// SetElement writes val into the element at at. The Go element takes a copy of
-// what val holds, so val stays the caller's.
-func (h *HostArray) SetElement(i *Interpreter, at int, val types.Boxed) error {
+// SetIndex stores val in the element at at.
+func (h *HostArray) SetIndex(i *Interpreter, at int, val types.Boxed) error {
 	base, n := h.bounds(h.ptr)
 	if at < 0 || at >= n {
 		return ErrIndexOutOfRange
@@ -161,11 +160,10 @@ func (h *HostArray) SetElement(i *Interpreter, at int, val types.Boxed) error {
 	return assign(i, h.registry, h.elem.set, val, unsafe.Add(base, uintptr(at)*h.stride))
 }
 
-// Fill writes val into n elements starting at at. The value converts once and
-// every slot takes a copy of it, so val stays the caller's.
-func (h *HostArray) Fill(i *Interpreter, at, n int, val types.Boxed) error {
+// Fill stores val in the n elements from index from. The value converts once.
+func (h *HostArray) Fill(i *Interpreter, val types.Boxed, from, n int) error {
 	base, size := h.bounds(h.ptr)
-	if at < 0 || n < 0 || at+n > size {
+	if from < 0 || n < 0 || from+n > size {
 		return ErrIndexOutOfRange
 	}
 	elem := h.rtyp.Elem()
@@ -174,15 +172,15 @@ func (h *HostArray) Fill(i *Interpreter, at, n int, val types.Boxed) error {
 		return err
 	}
 	for k := range n {
-		reflect.NewAt(elem, unsafe.Add(base, uintptr(at+k)*h.stride)).Elem().Set(entry)
+		reflect.NewAt(elem, unsafe.Add(base, uintptr(from+k)*h.stride)).Elem().Set(entry)
 	}
 	return nil
 }
 
 // Append adds vals to the Go slice and writes the result back through the view,
 // so the Go side sees the growth even when append reallocates. A Go array has a
-// fixed length and cannot grow. vals stay the caller's.
-func (h *HostArray) Append(i *Interpreter, vals []types.Boxed) error {
+// fixed length and cannot grow.
+func (h *HostArray) Append(i *Interpreter, vals ...types.Boxed) error {
 	dst, ok := h.slice()
 	if !ok {
 		return fmt.Errorf("%w: cannot append to %s", ErrUnsupportedMarshalType, h.rtyp)
@@ -195,30 +193,20 @@ func (h *HostArray) Append(i *Interpreter, vals []types.Boxed) error {
 	return nil
 }
 
-// Array rebuilds the view as the VM array a copy of the Go value would have
-// produced. An opcode that yields a new array rather than reshaping this one
-// works from that copy, so the result is VM-owned and the view keeps
-// addressing Go memory.
-func (h *HostArray) Array(i *Interpreter) (types.Value, error) {
-	return convert(i, h.registry, h.copy, h.ptr)
-}
-
 // Len reports the number of entries the Go map holds now.
 func (h *HostMap) Len() int {
 	return h.value().Len()
 }
 
-// Get reads the entry keyed by key, reporting whether the Go map holds one. A
-// missing key reads as the element zero value, the way every VM map reads one.
-// key stays the caller's.
-func (h *HostMap) Get(i *Interpreter, key types.Boxed) (types.Boxed, bool, error) {
+// Load returns the value for key and whether it exists.
+func (h *HostMap) Load(i *Interpreter, key types.Boxed) (types.Boxed, bool, error) {
 	k, err := h.key(i, key)
 	if err != nil {
 		return 0, false, err
 	}
 	entry := h.value().MapIndex(k)
 	if !entry.IsValid() {
-		return types.Zero(h.typ.ElemKind), false, nil
+		return 0, false, nil
 	}
 	holder := reflect.New(h.rtyp.Elem())
 	holder.Elem().Set(entry)
@@ -229,9 +217,8 @@ func (h *HostMap) Get(i *Interpreter, key types.Boxed) (types.Boxed, bool, error
 	return result, true, nil
 }
 
-// Set writes an entry into the Go map, which takes a copy of what key and val
-// hold; both stay the caller's.
-func (h *HostMap) Set(i *Interpreter, key, val types.Boxed) error {
+// Store stores val for key.
+func (h *HostMap) Store(i *Interpreter, key, val types.Boxed) error {
 	k, err := h.key(i, key)
 	if err != nil {
 		return err
@@ -248,7 +235,7 @@ func (h *HostMap) Set(i *Interpreter, key, val types.Boxed) error {
 	return nil
 }
 
-// Delete removes the entry keyed by key, which stays the caller's.
+// Delete removes the entry of key.
 func (h *HostMap) Delete(i *Interpreter, key types.Boxed) error {
 	k, err := h.key(i, key)
 	if err != nil {
@@ -261,21 +248,6 @@ func (h *HostMap) Delete(i *Interpreter, key types.Boxed) error {
 // Clear removes every entry of the Go map.
 func (h *HostMap) Clear() {
 	h.value().Clear()
-}
-
-// Map rebuilds the view as the VM map a copy of the Go value would have
-// produced, for an opcode that yields a new value rather than changing this one.
-// The copy owns the references its keys and values hold.
-func (h *HostMap) Map(i *Interpreter) (*types.Map, error) {
-	out, err := convert(i, h.registry, h.copy, h.ptr)
-	if err != nil {
-		return nil, err
-	}
-	m, ok := out.(*types.Map)
-	if !ok {
-		return nil, ErrTypeMismatch
-	}
-	return m, nil
 }
 
 // Kind returns the value kind.
@@ -318,6 +290,12 @@ func (h *HostArray) Type() types.Type {
 	return h.typ
 }
 
+// Clone returns the VM array a copy of the Go value converts to: a
+// *types.Array, or a types.TypedArray of a scalar element kind.
+func (h *HostArray) Clone(i *Interpreter) (types.Value, error) {
+	return convert(i, h.registry, h.copy, h.ptr)
+}
+
 // String returns the textual representation.
 func (h *HostArray) String() string {
 	return fmt.Sprintf("%s\n<native>", h.typ)
@@ -331,6 +309,19 @@ func (h *HostMap) Kind() types.Kind {
 // Type returns the value type.
 func (h *HostMap) Type() types.Type {
 	return h.typ
+}
+
+// Clone returns the VM map a copy of the Go value converts to.
+func (h *HostMap) Clone(i *Interpreter) (*types.Map, error) {
+	out, err := convert(i, h.registry, h.copy, h.ptr)
+	if err != nil {
+		return nil, err
+	}
+	m, ok := out.(*types.Map)
+	if !ok {
+		return nil, ErrTypeMismatch
+	}
+	return m, nil
 }
 
 // String returns the textual representation.
@@ -390,17 +381,18 @@ func (h *HostMap) key(i *Interpreter, key types.Boxed) (reflect.Value, error) {
 	return decode(i, h.registry, h.index, h.rtyp.Key(), key)
 }
 
-// convert reads the Go value at p through one compiled conversion. A conversion
-// that failed partway has no result to own what it already published, so the
-// read leaves the heap as it found it.
-func convert[T any](i *Interpreter, r *Registry, run func(*Encoder, unsafe.Pointer) (T, error), p unsafe.Pointer) (T, error) {
+// convert reads the Go value at p through one compiled conversion. A word it
+// returns comes with a reference; one that failed leaves the heap as it found it.
+func convert[T types.Value](i *Interpreter, r *Registry, run func(*Encoder, unsafe.Pointer) (T, error), p unsafe.Pointer) (T, error) {
 	e := i.encoder(r)
 	out, err := run(e, p)
 	if err != nil {
-		e.discard()
 		var zero T
 		out = zero
+	} else if word, ok := any(out).(types.Boxed); ok {
+		i.heap.Retain(word)
 	}
+	e.release()
 	i.enc = e
 	return out, err
 }

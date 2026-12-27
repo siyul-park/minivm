@@ -332,7 +332,8 @@ func MarkSuspends(m Module) {
 
 // Adopts returns the number of code's topmost popped operands whose count is
 // handed to the operation, which keeps or releases it: every one when it enters a frame, the stored value
-// when it overwrites heap contents and yields nothing, the operand a cast
+// when it overwrites heap contents and yields nothing (the store retains it and
+// the operand is released, and the lowering cancels the pair), the operand a cast
 // yields again as a reference. The other operands, a cast's included when it
 // unboxes a scalar, stay their owner's to release after code.
 func Adopts(code instr.Opcode, pops int, results []types.Kind) int {

@@ -193,13 +193,13 @@ type option struct {
 
 // copier copies the values of src that one root reaches into dst. seen maps a
 // copied address of src to the word dst holds for it, so a value shared or
-// cyclic in src is shared or cyclic in dst; todo lists the addresses of src
+// cyclic in src is shared or cyclic in dst; made lists the addresses of src
 // whose copy exists but is not filled yet. An object is linked to its parent
 // as soon as it is made, so one reference to the root owns the whole copy.
 type copier struct {
 	dst, src *Interpreter
 	seen     map[int]types.Boxed
-	todo     []int
+	made     []int
 }
 
 // park is the ip a frame waits at while the JIT wakes: past any code.
@@ -643,7 +643,7 @@ func (i *Interpreter) Store(addr int, val types.Value) (err error) {
 	if reflect.TypeOf(old) != reflect.TypeOf(val) || !old.Type().Equals(val.Type()) {
 		return ErrTypeMismatch
 	}
-	if !i.heap.Adopt(val) {
+	if i.foreign(val) {
 		return ErrTypeMismatch
 	}
 	i.heap.Set(addr, val)
@@ -657,8 +657,9 @@ func (i *Interpreter) Store(addr int, val types.Value) (err error) {
 
 // Alloc transfers a concrete val to a new heap slot and returns the one
 // reference the caller owns, which the caller MUST release or hand to the VM.
-// val MUST NOT already be VM-owned. Given an existing heap ref, Alloc adds one
-// owner to it instead.
+// val MUST NOT already be VM-owned, and a container MUST be of this heap. When
+// the heap is exhausted, Alloc has released the references val holds. Given an
+// existing heap ref, Alloc adds one owner to it instead.
 func (i *Interpreter) Alloc(val types.Value) (addr int, err error) {
 	defer i.guard(&err)
 	switch v := val.(type) {
@@ -680,7 +681,7 @@ func (i *Interpreter) Alloc(val types.Value) (addr int, err error) {
 		i.heap.Retain(types.BoxRef(addr))
 		return addr, nil
 	}
-	if i.owner(val) >= 0 || !i.heap.Adopt(val) {
+	if i.owner(val) >= 0 || i.foreign(val) {
 		return 0, ErrTypeMismatch
 	}
 	addr = i.heap.Add(val)
@@ -743,18 +744,17 @@ func (i *Interpreter) Copy(src *Interpreter, v types.Boxed) (out types.Boxed, er
 	defer func() {
 		if r := recover(); r != nil {
 			out, err = 0, i.cause(r)
-			if root, ok := c.seen[v.Ref()]; ok {
-				i.heap.Release(root)
-			}
+		}
+		for _, addr := range c.made {
+			i.heap.Release(c.seen[addr])
 		}
 	}()
-	out = c.word(v)
-	for len(c.todo) > 0 {
-		addr := c.todo[len(c.todo)-1]
-		c.todo = c.todo[:len(c.todo)-1]
-		c.fill(addr)
+	root := c.word(v)
+	for k := 0; k < len(c.made); k++ {
+		c.fill(c.made[k])
 	}
-	return out, nil
+	i.heap.Retain(root)
+	return root, nil
 }
 
 // HeapLen returns one past the highest heap address the interpreter has
@@ -788,7 +788,7 @@ func (i *Interpreter) Push(val types.Value) (err error) {
 	if i.sp == len(i.stack) {
 		return ErrStackOverflow
 	}
-	if i.owner(val) >= 0 || !i.heap.Adopt(val) {
+	if i.owner(val) >= 0 || i.foreign(val) {
 		return ErrTypeMismatch
 	}
 	boxed := i.box(val)
@@ -1574,8 +1574,8 @@ func (i *Interpreter) load(constants []types.Value) {
 	}
 
 	i.heap.Recount(i.constants)
-	// Each entry is retained, then stored, so a repeated key keeps its first
-	// place and last value and releases exactly what it replaces.
+	// The load holds every word until each entry is stored: a repeated key may
+	// replace the only one that held a value a later entry names.
 	for _, l := range literals {
 		for _, word := range l.words {
 			i.heap.Retain(word)
@@ -1587,6 +1587,11 @@ func (i *Interpreter) load(constants []types.Value) {
 				panic(ErrTypeMismatch)
 			}
 			l.m.Store(l.words[at], l.words[at+1])
+		}
+	}
+	for _, l := range literals {
+		for _, word := range l.words {
+			i.heap.Release(word)
 		}
 	}
 }
@@ -1664,10 +1669,8 @@ func (i *Interpreter) globalDecls() []types.Kind {
 }
 
 // text is the string a UTF-32 array spells.
-// slice is a new array shaped like the elements start through end of the array
-// array refers to. A scalar array comes back cut; a reference array comes back
-// sized but unfilled, since window fills it once it is in the heap, so a trap
-// while allocating leaves every operand as it was.
+// slice is a new array of the elements start through end of the array array
+// refers to.
 func (i *Interpreter) slice(array types.Boxed, start, end int) types.Value {
 	if array.Kind() != types.KindRef {
 		panic(ErrTypeMismatch)
@@ -1676,7 +1679,7 @@ func (i *Interpreter) slice(array types.Boxed, start, end int) types.Value {
 	if view, ok := source.(*HostArray); ok {
 		switch view.typ.ElemKind {
 		case types.KindI1, types.KindI8, types.KindI32, types.KindI64, types.KindF32, types.KindF64:
-			value, err := view.Array(i)
+			value, err := view.Clone(i)
 			if err != nil {
 				panic(err)
 			}
@@ -1685,7 +1688,12 @@ func (i *Interpreter) slice(array types.Boxed, start, end int) types.Value {
 			if start < 0 || end > view.Len() || start > end {
 				panic(ErrIndexOutOfRange)
 			}
-			return types.NewArray(&i.heap, view.typ, 0)
+			out := types.NewArray(&i.heap, view.typ, 0)
+			_ = i.lend(array.Ref(), start, end-start, func(vals []types.Boxed) error {
+				out.Append(vals...)
+				return nil
+			})
+			return out
 		}
 	}
 	switch source := source.(type) {
@@ -1705,50 +1713,55 @@ func (i *Interpreter) slice(array types.Boxed, start, end int) types.Value {
 		if start < 0 || end > source.Len() || start > end {
 			panic(ErrIndexOutOfRange)
 		}
-		return types.NewArray(&i.heap, source.Typ, end-start)
+		out := types.NewArray(&i.heap, source.Typ, end-start)
+		out.Copy(0, source, start, end-start)
+		return out
 	default:
 		panic(ErrTypeMismatch)
 	}
 }
 
-// window fills the array allocated at addr by slice with the elements start
-// through end of the array array refers to, each one more reference for its new
-// owner. A scalar array is already cut. When a host element fails to convert,
-// the new array is released with the elements it holds.
-func (i *Interpreter) window(addr int, array types.Boxed, start, end int) {
-	out, ok := i.heap.At(addr).(*types.Array)
-	if !ok {
-		return
-	}
-	switch source := i.heap.At(array.Ref()).(type) {
-	case *types.Array:
-		out.Copy(0, source, start, end-start)
-	case *HostArray:
-		defer func() {
-			if r := recover(); r != nil {
-				i.heap.Dec(addr)
-				panic(r)
-			}
-		}()
-		for at := start; at < end; at++ {
-			elem, err := source.Element(i, at)
-			if err != nil {
-				panic(err)
-			}
-			out.Append(elem)
+// lend calls use with the n elements from from of the array at addr, each
+// lent until use returns.
+func (i *Interpreter) lend(addr, from, n int, use func(vals []types.Boxed) error) error {
+	vals := make([]types.Boxed, 0, min(n, length(i.heap.At(addr))))
+	defer func() {
+		for _, v := range vals {
+			i.heap.Release(v)
 		}
+	}()
+	for k := range n {
+		vals = append(vals, i.arrayGet(addr, from+k))
+	}
+	return use(vals)
+}
+
+// yield replaces the n operands on top of the stack with a reference to addr,
+// then releases each: a Close that panics finds the result in place.
+func (i *Interpreter) yield(n, addr int) {
+	base := i.sp - n
+	rest := i.stack[base:i.sp]
+	var first types.Boxed
+	if n > 0 {
+		first, rest = rest[0], rest[1:]
+	}
+	i.stack[base] = types.BoxRef(addr)
+	i.sp = base + 1
+	i.heap.Release(first)
+	for _, w := range rest {
+		i.heap.Release(w)
 	}
 }
 
 // contNew replaces the callee on top of the stack with a fresh continuation
-// that takes the callee's reference. A host callee becomes a body that runs it
-// once.
+// over it. A host callee becomes a body that runs it once.
 func (i *Interpreter) contNew() {
 	ref := i.stack[i.sp-1]
 	if ref.Kind() != types.KindRef {
 		panic(ErrTypeMismatch)
 	}
-	i.stack[i.sp-1] = types.BoxRef(i.heap.Add(i.over(ref.Ref())))
+	i.stack[i.sp-1] = types.BoxRef(i.heap.Add(i.over(ref)))
+	i.heap.Release(ref)
 }
 
 // fill copies what the container at addr of src holds into its copy.
@@ -1773,35 +1786,31 @@ func (c *copier) fill(addr int) {
 	case *types.Map:
 		m := d.(*types.Map)
 		v.Range(func(key, value types.Boxed) bool {
-			k := c.word(key)
-			defer func() {
-				if r := recover(); r != nil {
-					c.dst.heap.Release(k)
-					panic(r)
-				}
-			}()
-			m.Store(k, c.word(value))
+			m.Store(c.word(key), c.word(value))
 			return true
 		})
 	case *types.Closure:
 		cl := d.(*types.Closure)
-		cl.Fn = types.Ref(c.word(types.BoxRef(int(v.Fn))).Ref())
+		fn := c.word(types.BoxRef(int(v.Fn)))
+		h.Retain(fn)
+		cl.Fn = types.Ref(fn.Ref())
 		for k, u := range v.Upvals {
-			cl.Upvals[k] = c.word(u)
+			u = c.word(u)
+			h.Retain(u)
+			cl.Upvals[k] = u
 		}
 	}
 }
 
 // word returns the word dst holds for w, a word of src: a scalar and null
-// are the same word, a reference is a reference to the copy, which the caller
-// now owns.
+// are the same word, a reference is one to the copy, lent: the copier holds one
+// to each until the copy ends.
 func (c *copier) word(w types.Boxed) types.Boxed {
 	if w.Kind() != types.KindRef || w.Ref() == 0 {
 		return w
 	}
 	addr := w.Ref()
 	if d, ok := c.seen[addr]; ok {
-		c.dst.heap.Inc(d.Ref(), 1)
 		return d
 	}
 	if !c.src.heap.Alive(addr) {
@@ -1826,16 +1835,12 @@ func (c *copier) word(w types.Boxed) types.Boxed {
 		d = h.Add(v.Clone())
 	case *types.Array:
 		d = h.Add(types.NewArray(h, v.Typ, v.Len()))
-		c.todo = append(c.todo, addr)
 	case *types.Struct:
 		d = h.Add(types.NewStruct(h, v.Typ))
-		c.todo = append(c.todo, addr)
 	case *types.Map:
 		d = h.Add(types.NewMap(h, v.Typ, v.Len()))
-		c.todo = append(c.todo, addr)
 	case *types.Closure:
-		d = h.Add(types.NewClosure(v.Typ, 0, make([]types.Boxed, len(v.Upvals))))
-		c.todo = append(c.todo, addr)
+		d = h.Add(types.NewClosure(h, v.Typ, 0, make([]types.Boxed, len(v.Upvals))...))
 	case *Continuation:
 		d = c.cont(v)
 	case *types.Error, *HostArray, *HostStruct, *HostMap, types.Traceable, io.Closer:
@@ -1859,6 +1864,7 @@ func (c *copier) word(w types.Boxed) types.Boxed {
 	}
 	out := types.BoxRef(d)
 	c.seen[addr] = out
+	c.made = append(c.made, addr)
 	return out
 }
 
@@ -1869,23 +1875,15 @@ func (c *copier) cont(v *Continuation) int {
 	if v.state != fresh || v.held == 0 || v.cursor != nil {
 		panic(ErrTypeMismatch)
 	}
-	callee := c.word(types.BoxRef(v.held))
-	defer func() {
-		if r := recover(); r != nil {
-			c.dst.heap.Release(callee)
-			panic(r)
-		}
-	}()
-	return c.dst.heap.Add(c.dst.over(callee.Ref()))
+	return c.dst.heap.Add(c.dst.over(c.word(types.BoxRef(v.held))))
 }
 
-// over returns the fresh continuation over the callee at addr, which takes
-// the callee's reference. A host callee becomes a body that runs it once; a
+// over returns a fresh continuation over callee, which it retains. A host callee becomes a body that runs it once; a
 // resume after it suspends returns the values it delivers, the tag's returns,
 // as the call's own, as a suspended host call at a CALL does.
-func (i *Interpreter) over(addr int) *Continuation {
-	c := &Continuation{held: addr}
-	switch fn := i.heap.At(addr).(type) {
+func (i *Interpreter) over(callee types.Boxed) *Continuation {
+	c := &Continuation{held: callee.Ref()}
+	switch fn := i.heap.At(c.held).(type) {
 	case *types.Function:
 		c.Typ = fn.Typ
 	case *types.Closure:
@@ -1912,11 +1910,12 @@ func (i *Interpreter) over(addr int) *Continuation {
 	default:
 		panic(ErrTypeMismatch)
 	}
+	i.heap.Retain(callee)
 	return c
 }
 
 // iter replaces the container on top of the stack with a walker over it, a
-// continuation that takes the container's reference and suspends with the tag
+// continuation that retains the container and suspends with the tag
 // at idx once per element of the family op names: a map's entries in
 // insertion order, a host map's from a snapshot copy; an array's elements,
 // reading the length at every step so an element appended during the walk is
@@ -1930,14 +1929,6 @@ func (i *Interpreter) iter(op instr.Opcode, idx int) {
 		panic(ErrTypeMismatch)
 	}
 	addr, pair := ref.Ref(), len(tag.Type.Params) == 2
-	// held is the VM copy of a host map, which the handle takes; the view it
-	// replaces is released once the handle exists.
-	held, taken := 0, false
-	defer func() {
-		if held != 0 && !taken {
-			i.heap.Release(types.BoxRef(held))
-		}
-	}()
 	cur := &cursor{pair: pair}
 	switch v := i.heap.At(addr); op {
 	case instr.MAP_ITER:
@@ -1951,12 +1942,12 @@ func (i *Interpreter) iter(op instr.Opcode, idx int) {
 			if !ok {
 				panic(ErrTypeMismatch)
 			}
-			copied, err := host.Map(i)
+			// The walk is over a VM copy, which the walker alone holds.
+			copied, err := host.Clone(i)
 			if err != nil {
 				panic(err)
 			}
-			held = i.heap.Add(copied)
-			addr, m = held, copied
+			addr, m = i.heap.Add(copied), copied
 		}
 		cur.family, cur.m = walkMap, *types.NewMapIterator(m)
 	case instr.ARRAY_ITER:
@@ -1984,12 +1975,11 @@ func (i *Interpreter) iter(op instr.Opcode, idx int) {
 		}
 		return len(values), tag, nil
 	}
-	handle := i.heap.Add(&Continuation{Typ: walked, Fn: fn, held: addr, tag: tag, cursor: cur})
-	taken = true
-	i.stack[i.sp-1] = types.BoxRef(handle)
-	if held != 0 {
-		i.heap.Release(ref)
+	if addr == ref.Ref() {
+		i.heap.Retain(ref)
 	}
+	i.stack[i.sp-1] = types.BoxRef(i.heap.Add(&Continuation{Typ: walked, Fn: fn, held: addr, tag: tag, cursor: cur}))
+	i.heap.Release(ref)
 }
 
 // resume runs the continuation on top of the operand stack, [args... cont] or
@@ -2501,7 +2491,7 @@ func (i *Interpreter) arrayGet(addr, at int) types.Boxed {
 		return result
 	case *HostArray:
 
-		result, err := array.Element(i, at)
+		result, err := array.Index(i, at)
 		if err != nil {
 			panic(err)
 		}
@@ -2511,8 +2501,8 @@ func (i *Interpreter) arrayGet(addr, at int) types.Boxed {
 	}
 }
 
-// arraySet writes val to the array at addr and index.
-// Reference elements transfer ownership to the array.
+// arraySet writes val, whose reference it releases, to the element at at of the
+// array at addr.
 func (i *Interpreter) arraySet(addr, at int, val types.Boxed) {
 	switch array := i.heap.At(addr).(type) {
 	case types.TypedArray[bool]:
@@ -2549,9 +2539,10 @@ func (i *Interpreter) arraySet(addr, at int, val types.Boxed) {
 		if at < 0 || at >= array.Len() {
 			panic(ErrIndexOutOfRange)
 		}
-		i.heap.Release(array.SwapIndex(at, val))
+		array.SetIndex(at, val)
+		i.heap.Release(val)
 	case *HostArray:
-		if err := array.SetElement(i, at, val); err != nil {
+		if err := array.SetIndex(i, at, val); err != nil {
 			panic(err)
 		}
 		i.heap.Release(val)
@@ -2899,6 +2890,12 @@ func (i *Interpreter) owner(val types.Value) int {
 		return -1
 	}
 	return addr
+}
+
+// foreign reports whether val is a container of another heap.
+func (i *Interpreter) foreign(val types.Value) bool {
+	c, ok := val.(interface{ Heap() *types.Heap })
+	return ok && c.Heap() != &i.heap
 }
 
 // own hints that addr holds val. Only the host boundary records hints: the VM

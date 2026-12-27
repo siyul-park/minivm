@@ -57,14 +57,14 @@ func WrapError(code ErrorCode, err error) *Error {
 	if err == nil {
 		return nil
 	}
-	e := NewError(code, err.Error(), BoxedNull)
-	e.wrap(err)
-	return e
+	return &Error{code: code, message: err.Error(), value: BoxedNull, cause: err}
 }
 
-// NewError builds an exception with a numeric code, message, and payload. Pass
-// BoxedNull as value when there is no payload.
-func NewError(code ErrorCode, message string, value Boxed) *Error {
+// NewError builds an exception in heap with a numeric code, message, and
+// payload, borrowing value as a container does. WrapError builds one with no
+// payload.
+func NewError(heap *Heap, code ErrorCode, message string, value Boxed) *Error {
+	heap.Retain(value)
 	return &Error{code: code, message: message, value: value}
 }
 
@@ -138,8 +138,4 @@ func (errorType) String() string {
 func (e *Error) clone() Value {
 	c := *e
 	return &c
-}
-
-func (e *Error) wrap(err error) {
-	e.cause = err
 }

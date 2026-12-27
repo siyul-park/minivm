@@ -16,7 +16,7 @@ func TestErrorCode(t *testing.T) {
 		want types.ErrorCode
 	}{
 		{want: types.ErrorCodeNone},
-		{err: types.NewError(42, "guest", types.BoxedNull), want: 42},
+		{err: types.NewError(nil, 42, "guest", types.BoxedNull), want: 42},
 		{err: interp.ErrUnknownOpcode, want: interp.TrapCodeUnknownOpcode},
 		{err: interp.ErrUnreachableExecuted, want: interp.TrapCodeUnreachableExecuted},
 		{err: interp.ErrSegmentationFault, want: interp.TrapCodeSegmentationFault},

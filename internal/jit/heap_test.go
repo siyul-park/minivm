@@ -83,7 +83,7 @@ func TestHeap_Layout(t *testing.T) {
 	t.Run("reads the fields of every key kind's map table", func(t *testing.T) {
 		var keys []*types.Map
 		for _, key := range []types.Type{types.TypeI1(), types.TypeI8(), types.TypeI32(), types.TypeI64(), types.TypeF64(), types.TypeString(), types.TypeAny()} {
-			keys = append(keys, types.NewMap(nil, types.NewMapType(key, types.TypeI32()), 0))
+			keys = append(keys, types.NewMap(types.NewHeap(0, 0, types.Hooks{}), types.NewMapType(key, types.TypeI32()), 0))
 		}
 		for _, m := range keys {
 			v := reflect.ValueOf(m).Elem()
@@ -106,7 +106,7 @@ func TestHeap_Layout(t *testing.T) {
 	})
 
 	t.Run("states and hashes a map slot as the table does", func(t *testing.T) {
-		m := types.NewMap(nil, types.NewMapType(types.TypeI64(), types.TypeI32()), 0)
+		m := types.NewMap(types.NewHeap(0, 0, types.Hooks{}), types.NewMapType(types.TypeI64(), types.TypeI32()), 0)
 		const key = 12345
 		m.Store(types.BoxI64(key), types.BoxI32(7))
 		table := reflect.ValueOf(m).Elem().FieldByName("table")
@@ -134,7 +134,7 @@ func TestHeap_Layout(t *testing.T) {
 		require.Equal(t, uintptr(50), jit.OffsetIteratorDone)
 		require.Equal(t, uintptr(0), jit.OffsetEpochNext)
 
-		m := types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeI32()), 0)
+		m := types.NewMap(types.NewHeap(0, 0, types.Hooks{}), types.NewMapType(types.TypeI32(), types.TypeI32()), 0)
 		m.Store(types.BoxI32(1), types.BoxI32(2))
 		it := types.NewMapIterator(m)
 		require.True(t, it.Next())

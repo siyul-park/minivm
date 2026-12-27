@@ -48,12 +48,12 @@ func WithName(name string) func(*StructField) {
 	}
 }
 
-// NewStruct returns a struct of type typ with fields assigned in order. A
-// non-nil heap binds it and supplies a struct of up to four fields it kept for
-// reuse.
+// NewStruct returns a struct of type typ in heap that stores fields in order
+// and the zero value in every other. It takes a struct of up to four fields
+// heap kept for reuse.
 func NewStruct(heap *Heap, typ *StructType, fields ...Boxed) *Struct {
 	s, ok := (*Struct)(nil), false
-	if heap != nil && len(typ.Fields) <= len(Struct{}.inline) {
+	if len(typ.Fields) <= len(Struct{}.inline) {
 		s, ok = heap.structs.get()
 	}
 	if !ok {
@@ -93,40 +93,33 @@ func (s *Struct) FieldByName(name string) Boxed {
 	return s.Field(i)
 }
 
-// Field returns field i, which s borrows. A wide i64 truncates. It indexes like
+// Field returns field i, lent. A wide i64 truncates. It indexes like
 // a slice.
 func (s *Struct) Field(i int) Boxed {
 	return s.field(i, s.Typ.Fields[i])
 }
 
-// SetField takes val as field i, encoded by the field's kind. A reference field
-// releases the word it replaces after the store, and panics with ErrDetached
-// when it must and s is unbound. It indexes like a slice.
-func (s *Struct) SetField(i int, val Boxed) {
+// SetField stores v as field i, encoded by the field's kind: an i64 field takes
+// the value of an I64 cell. It indexes like a slice.
+func (s *Struct) SetField(i int, v Boxed) {
 	kind := s.Typ.Fields[i].Kind
-	words := s.words()
 	if kind != KindRef {
-		words[i] = encode(kind, val, words[i])
+		words := s.words()
+		words[i] = s.encode(kind, v, words[i])
 		return
 	}
-	old := Boxed(words[i])
-	if !owns(old) {
-		words[i] = uint64(val)
-		return
-	}
-	h := s.bound()
-	words[i] = uint64(val)
-	h.Release(old)
+	s.heap.Release(s.SwapField(i, v))
 }
 
-// SwapField takes val as reference field i and returns the word it replaces, which
-// the caller now owns.
+// SwapField stores v as reference field i and returns the word it replaced, with
+// its reference. It indexes like a slice.
 //
 //gcassert:inline
-func (s *Struct) SwapField(i int, val Boxed) Boxed {
+func (s *Struct) SwapField(i int, v Boxed) Boxed {
 	words := s.words()
 	old := Boxed(words[i])
-	words[i] = uint64(val)
+	s.heap.Retain(v)
+	words[i] = uint64(v)
 	return old
 }
 
@@ -188,18 +181,14 @@ func (s *Struct) Refs(dst []Ref) []Ref {
 	return dst
 }
 
-// Clone returns a copy of s with its own field storage. A bound copy retains
-// every reference field, so both structs own theirs. An unbound
-// copy shares its words.
+// Clone returns a copy of s in the same heap with its own field storage.
 func (s *Struct) Clone() *Struct {
 	c := NewStruct(s.heap, s.Typ)
-	words := s.words()
-	copy(c.words(), words)
-	if s.heap != nil {
-		for i, f := range s.Typ.Fields {
-			if f.Kind == KindRef {
-				s.heap.Retain(Boxed(words[i]))
-			}
+	words := c.words()
+	copy(words, s.words())
+	for i, f := range s.Typ.Fields {
+		if f.Kind == KindRef {
+			s.heap.Retain(Boxed(words[i]))
 		}
 	}
 	return c
@@ -321,7 +310,7 @@ func (s *Struct) clone() Value {
 
 // encode returns the stored word of val for a field of the given kind, or old
 // for a kind with no encoding.
-func encode(kind Kind, val Boxed, old uint64) uint64 {
+func (s *Struct) encode(kind Kind, val Boxed, old uint64) uint64 {
 	switch kind {
 	case KindI32:
 		return uint64(uint32(val.I32()))
@@ -333,13 +322,14 @@ func encode(kind Kind, val Boxed, old uint64) uint64 {
 		}
 		return 0
 	case KindI64:
+		if val.Kind() == KindRef {
+			return uint64(s.heap.At(val.Ref()).(I64))
+		}
 		return uint64(val.I64())
 	case KindF32:
 		return uint64(math.Float32bits(val.F32()))
 	case KindF64:
 		return math.Float64bits(val.F64())
-	case KindRef:
-		return uint64(val)
 	}
 	return old
 }

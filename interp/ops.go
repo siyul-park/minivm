@@ -907,9 +907,8 @@ func errorNew(i *Interpreter, payload, code types.Boxed) (types.Boxed, error) {
 	if code.Kind() != types.KindI32 {
 		return 0, ErrTypeMismatch
 	}
-	addr := i.heap.Add(types.NewError(types.ErrorCode(code.I32()), i.errorMessage(payload), payload))
-	i.heap.Retain(payload)
-	return types.BoxRef(addr), nil
+	e := types.NewError(&i.heap, types.ErrorCode(code.I32()), i.errorMessage(payload), payload)
+	return types.BoxRef(i.heap.Add(e)), nil
 }
 
 //op:error.get
@@ -1000,7 +999,7 @@ func arrayGetRef(i *Interpreter, a *types.Array, at int32) (types.Boxed, error) 
 
 //op:array.get
 func arrayGetHost(i *Interpreter, a *HostArray, at int32) (types.Boxed, error) {
-	return a.Element(i, int(at))
+	return a.Index(i, int(at))
 }
 
 //op:array.set
@@ -1013,18 +1012,17 @@ func arraySet[T types.Scalar](a types.TypedArray[T], at int32, v T) error {
 }
 
 //op:array.set
-func arraySetRef(i *Interpreter, a *types.Array, at int32, v types.Boxed) error {
+func arraySetRef(a *types.Array, at int32, v types.Boxed) error {
 	if err := within(a.Len(), at, 1); err != nil {
 		return err
 	}
-	i.heap.Retain(v)
-	i.heap.Release(a.SwapIndex(int(at), v))
+	a.SetIndex(int(at), v)
 	return nil
 }
 
 //op:array.set
 func arraySetHost(i *Interpreter, a *HostArray, at int32, v types.Boxed) error {
-	return a.SetElement(i, int(at), v)
+	return a.SetIndex(i, int(at), v)
 }
 
 //op:array.fill
@@ -1040,18 +1038,17 @@ func arrayFill[T types.Scalar](a types.TypedArray[T], at int32, v T, n int32) er
 }
 
 //op:array.fill
-func arrayFillRef(i *Interpreter, a *types.Array, at int32, v types.Boxed, n int32) error {
+func arrayFillRef(a *types.Array, at int32, v types.Boxed, n int32) error {
 	if err := within(a.Len(), at, n); err != nil {
 		return err
 	}
-	i.heap.Retain(v)
 	a.Fill(v, int(at), int(n))
 	return nil
 }
 
 //op:array.fill
 func arrayFillHost(i *Interpreter, a *HostArray, at int32, v types.Boxed, n int32) error {
-	return a.Fill(i, int(at), int(n), v)
+	return a.Fill(i, v, int(at), int(n))
 }
 
 //op:array.copy
@@ -1089,16 +1086,9 @@ func arrayCopyHost(i *Interpreter, dst *HostArray, at int32, src types.Boxed, fr
 	if src.Kind() != types.KindRef {
 		return ErrTypeMismatch
 	}
-	vals := make([]types.Boxed, 0, min(int(n), dst.Len()))
-	defer func() {
-		for _, v := range vals {
-			i.heap.Release(v)
-		}
-	}()
-	for k := range int(n) {
-		vals = append(vals, i.arrayGet(src.Ref(), int(from)+k))
-	}
-	return dst.write(i, int(at), vals)
+	return i.lend(src.Ref(), int(from), int(n), func(vals []types.Boxed) error {
+		return dst.write(i, int(at), vals)
+	})
 }
 
 //op:array.delete
@@ -1124,9 +1114,20 @@ func arrayDelete(i *Interpreter, a types.Boxed, at int32) (types.Boxed, error) {
 		if err := within(arr.Len(), at, 1); err != nil {
 			return 0, err
 		}
-		return arr.Delete(int(at)), nil
+		v := arr.Index(int(at))
+		i.heap.Retain(v)
+		arr.Delete(int(at))
+		return v, nil
 	case *HostArray:
-		return arr.Delete(i, int(at))
+		v, err := arr.Index(i, int(at))
+		if err != nil {
+			return 0, err
+		}
+		if err := arr.Delete(int(at)); err != nil {
+			i.heap.Release(v)
+			return 0, err
+		}
+		return v, nil
 	default:
 		return 0, ErrTypeMismatch
 	}
@@ -1145,10 +1146,8 @@ func remove[T types.Scalar](i *Interpreter, addr int, a types.TypedArray[T], at 
 }
 
 //op:array.slice
-func arraySlice(i *Interpreter, a types.Boxed, start, end int32) types.Boxed {
-	addr := i.heap.Add(i.slice(a, int(start), int(end)))
-	i.window(addr, a, int(start), int(end))
-	return types.BoxRef(addr)
+func arraySlice(i *Interpreter, a types.Boxed, start, end int32) types.Value {
+	return i.slice(a, int(start), int(end))
 }
 
 //op:struct.get
@@ -1201,8 +1200,7 @@ func structSet(i *Interpreter, s *types.Struct, at int32, v types.Boxed) error {
 	case types.KindF64:
 		s.SetRaw(n, math.Float64bits(v.F64()))
 	case types.KindRef:
-		i.heap.Retain(v)
-		i.heap.Release(s.SwapField(n, v))
+		s.SetField(n, v)
 	default:
 		return ErrTypeMismatch
 	}
@@ -1251,23 +1249,25 @@ func mapLookup(i *Interpreter, m *types.Map, key types.Boxed) (types.Boxed, bool
 
 //op:map.lookup
 func mapLookupHost(i *Interpreter, m *HostMap, key types.Boxed) (types.Boxed, bool, error) {
-	return m.Get(i, key)
+	val, ok, err := m.Load(i, key)
+	if err == nil && !ok {
+		val = types.Zero(m.typ.ElemKind)
+	}
+	return val, ok, err
 }
 
 //op:map.set
-func mapSet(i *Interpreter, m *types.Map, key, val types.Boxed) error {
+func mapSet(m *types.Map, key, val types.Boxed) error {
 	if !m.Accepts(key) {
 		return ErrTypeMismatch
 	}
-	i.heap.Retain(key)
-	i.heap.Retain(val)
 	m.Store(key, val)
 	return nil
 }
 
 //op:map.set
 func mapSetHost(i *Interpreter, m *HostMap, key, val types.Boxed) error {
-	return m.Set(i, key, val)
+	return m.Store(i, key, val)
 }
 
 //op:map.delete

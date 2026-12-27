@@ -2831,7 +2831,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name:    "error.new makes an error that carries its value",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.ERROR_NEW)}),
-		values:  []types.Value{types.NewError(types.ErrorCode(7), "5", types.BoxI32(5))},
+		values:  []types.Value{types.NewError(nil, types.ErrorCode(7), "5", types.BoxI32(5))},
 		exits:   []string{"bridge"},
 	},
 	{
@@ -3476,13 +3476,13 @@ var runTests = slices.Concat([]runTest{
 	{
 		name:    "a caught native trap records the frames it passed",
 		program: caughtTrapFrames(),
-		values:  []types.Value{types.NewError(interp.TrapCodeDivideByZero, "divide by zero", types.BoxedNull)},
+		values:  []types.Value{types.NewError(nil, interp.TrapCodeDivideByZero, "divide by zero", types.BoxedNull)},
 		exits:   []string{"deopt"},
 	},
 	{
 		name:    "a callee's caught trap records the native callers above it",
 		program: relayedTrapFrames(),
-		values:  []types.Value{types.NewError(interp.TrapCodeDivideByZero, "divide by zero", types.BoxedNull)},
+		values:  []types.Value{types.NewError(nil, interp.TrapCodeDivideByZero, "divide by zero", types.BoxedNull)},
 		exits:   []string{"call"},
 	},
 	{
@@ -4227,7 +4227,7 @@ func (s *askScheduler) Run(ctx context.Context, i *interp.Interpreter, root type
 		var tag *types.Tag
 		var err error
 		if s.code != 0 && step == s.at {
-			addr, aerr := i.Alloc(types.NewError(s.code, "thrown", types.BoxedNull))
+			addr, aerr := i.Alloc(types.NewError(nil, s.code, "thrown", types.BoxedNull))
 			if aerr != nil {
 				return nil, aerr
 			}
@@ -5479,7 +5479,7 @@ func badStringKey(key ...instr.Instruction) *program.Program {
 // bare drops where a thrown value was thrown, which a row does not state.
 func bare(v types.Value) types.Value {
 	if e, ok := v.(*types.Error); ok {
-		return types.NewError(e.Code(), e.Error(), e.Value())
+		return types.NewError(nil, e.Code(), e.Error(), e.Value())
 	}
 	return v
 }
@@ -10247,6 +10247,17 @@ func scalarWord(v types.Value) types.Boxed {
 		return types.BoxF64(float64(v))
 	}
 	return types.BoxedNull
+}
+
+// counts returns the count of every live slot.
+func counts(vm *interp.Interpreter) map[int]int {
+	live := map[int]int{}
+	for addr := range vm.HeapLen() {
+		if n, err := vm.RefCount(addr); err == nil {
+			live[addr] = n
+		}
+	}
+	return live
 }
 
 func TestWithHook(t *testing.T) {
@@ -15863,9 +15874,9 @@ func TestNew(t *testing.T) {
 		foreign := types.NewMap(other.Heap(), mapType, 0)
 		key := other.Heap().Add(types.String("k"))
 		foreign.Store(types.BoxRef(key), types.BoxI32(1))
+		other.Heap().Release(types.BoxRef(key))
 		structType := types.NewStructType(types.NewStructField(types.TypeAny()))
-		array := types.NewArray(nil, types.NewArrayType(types.TypeAny()), 0)
-		array.Append(types.BoxRef(3))
+		array := types.NewArray(other.Heap(), types.NewArrayType(types.TypeAny()), 1)
 
 		t.Run("map", func(t *testing.T) {
 			// A rejection must leave the source heap as it found it, so the
@@ -15879,7 +15890,7 @@ func TestNew(t *testing.T) {
 		})
 		for name, constant := range map[string]types.Value{
 			"array":         array,
-			"struct":        types.NewStruct(nil, structType, types.BoxRef(3)),
+			"struct":        types.NewStruct(other.Heap(), structType),
 			"bound to heap": types.NewArray(other.Heap(), types.NewArrayType(types.TypeAny()), 2),
 		} {
 			t.Run(name, func(t *testing.T) {
@@ -16376,6 +16387,7 @@ func TestInterpreter_Run(t *testing.T) {
 				require.NoError(t, err)
 				holder, err = vm.Alloc(tt.build(vm, types.BoxRef(closerAddr)))
 				require.NoError(t, err)
+				require.NoError(t, vm.Release(closerAddr))
 				require.NoError(t, vm.SetGlobal(0, types.BoxRef(holder)))
 				source, err := vm.Alloc(newArray(vm.Heap(), arr, types.BoxedNull))
 				require.NoError(t, err)
@@ -16441,6 +16453,7 @@ func TestInterpreter_Run(t *testing.T) {
 				require.NoError(t, err)
 				holder, err := vm.Alloc(tt.build(vm, types.BoxRef(closerAddr)))
 				require.NoError(t, err)
+				require.NoError(t, vm.Release(closerAddr))
 				require.NoError(t, vm.SetGlobal(0, types.BoxRef(holder)))
 				value, err := vm.Alloc(types.String("new"))
 				require.NoError(t, err)
@@ -16575,6 +16588,7 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, err)
 		holder, err := vm.Alloc(newArray(vm.Heap(), arr, types.BoxRef(closerAddr)))
 		require.NoError(t, err)
+		require.NoError(t, vm.Release(closerAddr))
 		require.NoError(t, vm.SetGlobal(0, types.BoxRef(holder)))
 
 		require.Error(t, vm.Run(context.Background()))
@@ -19351,9 +19365,9 @@ func TestInterpreter_Invoke(t *testing.T) {
 		defer i.Close()
 		fn, err := i.Alloc(first)
 		require.NoError(t, err)
-		sub, err := i.Alloc(types.NewStruct(nil, extending, types.BoxI32(7), types.BoxI32(8)))
+		sub, err := i.Alloc(types.NewStruct(i.Heap(), extending, types.BoxI32(7), types.BoxI32(8)))
 		require.NoError(t, err)
-		unrelated, err := i.Alloc(types.NewStruct(nil, other, types.BoxF32(1)))
+		unrelated, err := i.Alloc(types.NewStruct(i.Heap(), other, types.BoxF32(1)))
 		require.NoError(t, err)
 
 		results := make([]types.Boxed, 1)
@@ -21247,7 +21261,7 @@ func TestInterpreter_Throw(t *testing.T) {
 	}
 	exception := func(t *testing.T, vm *interp.Interpreter) types.Boxed {
 		t.Helper()
-		addr, err := vm.Alloc(types.NewError(code, "boom", types.BoxedNull))
+		addr, err := vm.Alloc(types.NewError(nil, code, "boom", types.BoxedNull))
 		require.NoError(t, err)
 		return types.BoxRef(addr)
 	}
@@ -21616,9 +21630,10 @@ func TestInterpreter_Load(t *testing.T) {
 			i := interp.MustNew(program.New(nil))
 			child, err := i.Alloc(types.String("x"))
 			require.NoError(t, err, c.name)
-			value := c.build(nil, types.BoxRef(child))
+			value := c.build(i.Heap(), types.BoxRef(child))
 			addr, err := i.Alloc(value)
 			require.NoError(t, err, c.name)
+			require.NoError(t, i.Release(child), c.name)
 
 			loaded, err := i.Load(addr)
 			require.NoError(t, err, c.name)
@@ -21826,7 +21841,7 @@ func TestInterpreter_Store(t *testing.T) {
 		}
 	})
 
-	t.Run("adopts an unbound container", func(t *testing.T) {
+	t.Run("takes a container of its heap", func(t *testing.T) {
 		for _, c := range hostContainers() {
 			i := interp.MustNew(program.New(nil))
 			addr, err := i.Alloc(c.build(i.Heap(), types.BoxedNull))
@@ -21834,8 +21849,9 @@ func TestInterpreter_Store(t *testing.T) {
 			child, err := i.Alloc(types.String("x"))
 			require.NoError(t, err, c.name)
 
-			value := c.build(nil, types.BoxRef(child))
+			value := c.build(i.Heap(), types.BoxRef(child))
 			require.NoError(t, i.Store(addr, value), c.name)
+			require.NoError(t, i.Release(child), c.name)
 			c.drop(value)
 			_, err = i.RefCount(child)
 			require.ErrorIs(t, err, interp.ErrSegmentationFault, c.name)
@@ -21955,15 +21971,16 @@ func TestInterpreter_Alloc(t *testing.T) {
 		require.NotEqual(t, 0, reused)
 	})
 
-	t.Run("adopts an unbound container", func(t *testing.T) {
+	t.Run("takes a container of its heap", func(t *testing.T) {
 		for _, c := range hostContainers() {
 			i := interp.MustNew(program.New(nil))
 			child, err := i.Alloc(types.String("x"))
 			require.NoError(t, err, c.name)
 
-			value := c.build(nil, types.BoxRef(child))
+			value := c.build(i.Heap(), types.BoxRef(child))
 			addr, err := i.Alloc(value)
 			require.NoError(t, err, c.name)
+			require.NoError(t, i.Release(child), c.name)
 			c.drop(value)
 			_, err = i.RefCount(child)
 			require.ErrorIs(t, err, interp.ErrSegmentationFault, c.name)
@@ -22049,6 +22066,30 @@ func TestInterpreter_Alloc(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, types.I32(7), result)
 		}
+	})
+
+	t.Run("releases what a refused container holds", func(t *testing.T) {
+		vm, err := interp.New(program.New([]instr.Instruction{instr.MustNew(instr.NOP)}), interp.WithHeapLimit(4))
+		require.NoError(t, err)
+		defer vm.Close()
+		var last int
+		for {
+			addr, err := vm.Alloc(types.String("x"))
+			if err != nil {
+				break
+			}
+			last = addr
+		}
+		arr := types.NewArray(vm.Heap(), types.NewArrayType(types.TypeAny()), 0)
+		arr.Append(types.BoxRef(last), types.BoxRef(last))
+		before, err := vm.RefCount(last)
+		require.NoError(t, err)
+		require.Equal(t, 3, before)
+		_, err = vm.Alloc(arr)
+		require.ErrorIs(t, err, interp.ErrHeapExhausted)
+		after, err := vm.RefCount(last)
+		require.NoError(t, err)
+		require.Equal(t, 1, after)
 	})
 }
 
@@ -22443,7 +22484,7 @@ func TestInterpreter_Copy(t *testing.T) {
 			"consumed":  consumed,
 			"suspended": suspended,
 			"body":      types.BoxRef(running),
-			"error":     alloc(t, src, types.NewError(1, "no", types.BoxedNull)),
+			"error":     alloc(t, src, types.NewError(nil, 1, "no", types.BoxedNull)),
 			"closer":    alloc(t, src, &trackedValue{}),
 			"traceable": alloc(t, src, &traceOnly{}),
 			"container": alloc(t, src, sealed),
@@ -22476,7 +22517,7 @@ func TestInterpreter_Copy(t *testing.T) {
 	t.Run("releases the copied key of a map entry whose value cannot be copied", func(t *testing.T) {
 		src, dst := pair(t)
 		m := types.NewMap(src.Heap(), types.NewMapType(types.TypeString(), types.TypeAny()), 1)
-		m.Store(alloc(t, src, types.String("k")), alloc(t, src, types.NewError(1, "no", types.BoxedNull)))
+		m.Store(alloc(t, src, types.String("k")), alloc(t, src, types.NewError(nil, 1, "no", types.BoxedNull)))
 		from := alloc(t, src, m)
 		base := liveOf(dst)
 
@@ -22729,14 +22770,15 @@ func TestInterpreter_Push(t *testing.T) {
 		require.Equal(t, 0, value.closed)
 	})
 
-	t.Run("adopts an unbound container", func(t *testing.T) {
+	t.Run("takes a container of its heap", func(t *testing.T) {
 		for _, c := range hostContainers() {
 			i := interp.MustNew(program.New(nil))
 			child, err := i.Alloc(types.String("x"))
 			require.NoError(t, err, c.name)
 
-			value := c.build(nil, types.BoxRef(child))
+			value := c.build(i.Heap(), types.BoxRef(child))
 			require.NoError(t, i.Push(value), c.name)
+			require.NoError(t, i.Release(child), c.name)
 			c.drop(value)
 			_, err = i.RefCount(child)
 			require.ErrorIs(t, err, interp.ErrSegmentationFault, c.name)
