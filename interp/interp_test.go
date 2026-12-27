@@ -21453,6 +21453,52 @@ func TestInterpreter_Pool(t *testing.T) {
 		require.Same(t, pool, again.Pool())
 		pool.Put(again)
 	})
+
+	t.Run("compiles a module loop's module once another member gave the loop up", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		step := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+			return 0, nil, nil
+		})
+		// The module counts global 0 down, calling step while global 1 is set.
+		b := instr.NewBuilder()
+		header, skip := b.Label(), b.Label()
+		b.Emit(instr.GLOBAL_GET, 0).Emit(instr.LOCAL_SET, 0)
+		b.Bind(header).Emit(instr.GLOBAL_GET, 1).Emit(instr.I32_EQZ).BrIf(skip)
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		b.Bind(skip).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.LOCAL_TEE, 0).BrIf(header)
+		prog := program.New(assembled(b), program.WithLocals(types.TypeI32()), program.WithGlobals(types.TypeI32(), types.TypeI32()), program.WithConstants(step))
+
+		profiler := prof.New()
+		pool, err := interp.NewPool(prog, 2, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+		require.NoError(t, err)
+		defer pool.Close()
+		first, err := pool.Get(context.Background())
+		require.NoError(t, err)
+		second, err := pool.Get(context.Background())
+		require.NoError(t, err)
+		run := func(vm *interp.Interpreter, runs, loops, calling int) {
+			for range runs {
+				require.NoError(t, vm.SetGlobal(0, types.BoxI32(int32(loops))))
+				require.NoError(t, vm.SetGlobal(1, types.BoxI32(int32(calling))))
+				require.NoError(t, vm.Run(context.Background()))
+				vm.Reset()
+			}
+			vm.Flush()
+		}
+		compiled := func() float64 {
+			v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "ok"})
+			return v
+		}
+		// Both take up the loop's code; calling then stops it paying in second.
+		run(first, 2, 600, 0)
+		run(second, 2, 600, 0)
+		run(second, 3, 100_000, 1)
+		before := compiled()
+
+		run(first, 400, 1000, 1)
+
+		require.Greater(t, compiled(), before)
+	})
 }
 
 func TestInterpreter_Heap(t *testing.T) {

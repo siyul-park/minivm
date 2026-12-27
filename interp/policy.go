@@ -659,6 +659,8 @@ func (p *policy) invalidateHeader(i *Interpreter, h *header, code *jit.Code) {
 		}
 		return
 	}
+	// Another member of the pool waits for this code, so record the failure.
+	p.shared.failures.Store(failure{key{h.address, h.ip}, code.Tier}, struct{}{})
 	p.disable(i, h)
 }
 
