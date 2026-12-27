@@ -1078,8 +1078,8 @@ func arrayCopyRef(dst *types.Array, at int32, src *types.Array, from, n int32) e
 	return nil
 }
 
-// arrayCopyHost writes one element at a time, so a failure leaves those before
-// it written.
+// arrayCopyHost converts every element before it writes, so a failure writes
+// nothing.
 //
 //op:array.copy
 func arrayCopyHost(i *Interpreter, dst *HostArray, at int32, src types.Boxed, from, n int32) error {
@@ -1089,15 +1089,16 @@ func arrayCopyHost(i *Interpreter, dst *HostArray, at int32, src types.Boxed, fr
 	if src.Kind() != types.KindRef {
 		return ErrTypeMismatch
 	}
-	for k := range int(n) {
-		v := i.arrayGet(src.Ref(), int(from)+k)
-		err := dst.SetElement(i, int(at)+k, v)
-		i.heap.Release(v)
-		if err != nil {
-			return err
+	vals := make([]types.Boxed, 0, min(int(n), dst.Len()))
+	defer func() {
+		for _, v := range vals {
+			i.heap.Release(v)
 		}
+	}()
+	for k := range int(n) {
+		vals = append(vals, i.arrayGet(src.Ref(), int(from)+k))
 	}
-	return nil
+	return dst.write(i, int(at), vals)
 }
 
 //op:array.delete

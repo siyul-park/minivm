@@ -187,16 +187,11 @@ func (h *HostArray) Append(i *Interpreter, vals []types.Boxed) error {
 	if !ok {
 		return fmt.Errorf("%w: cannot append to %s", ErrUnsupportedMarshalType, h.rtyp)
 	}
-	elem := h.rtyp.Elem()
-	out := dst
-	for _, val := range vals {
-		entry, err := decode(i, h.registry, h.elem.set, elem, val)
-		if err != nil {
-			return err
-		}
-		out = reflect.Append(out, entry)
+	entries, err := h.entries(i, vals)
+	if err != nil {
+		return err
 	}
-	dst.Set(out)
+	dst.Set(reflect.Append(dst, entries...))
 	return nil
 }
 
@@ -341,6 +336,36 @@ func (h *HostMap) Type() types.Type {
 // String returns the textual representation.
 func (h *HostMap) String() string {
 	return fmt.Sprintf("%s\n<native>", h.typ)
+}
+
+// write puts vals into the elements starting at at, converting every one before
+// it writes any, so a failure writes nothing.
+func (h *HostArray) write(i *Interpreter, at int, vals []types.Boxed) error {
+	base, size := h.bounds(h.ptr)
+	if at < 0 || at+len(vals) > size {
+		return ErrIndexOutOfRange
+	}
+	entries, err := h.entries(i, vals)
+	if err != nil {
+		return err
+	}
+	for k, entry := range entries {
+		reflect.NewAt(entry.Type(), unsafe.Add(base, uintptr(at+k)*h.stride)).Elem().Set(entry)
+	}
+	return nil
+}
+
+// entries converts vals to Go elements.
+func (h *HostArray) entries(i *Interpreter, vals []types.Boxed) ([]reflect.Value, error) {
+	entries := make([]reflect.Value, len(vals))
+	for k, val := range vals {
+		entry, err := decode(i, h.registry, h.elem.set, h.rtyp.Elem(), val)
+		if err != nil {
+			return nil, err
+		}
+		entries[k] = entry
+	}
+	return entries, nil
 }
 
 // slice addresses the Go slice through the variable the view holds, so a slice

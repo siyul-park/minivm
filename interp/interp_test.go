@@ -17241,6 +17241,32 @@ func TestInterpreter_Run(t *testing.T) {
 				err:       interp.ErrHeapExhausted,
 				operands:  []types.Value{types.I64(wide), types.I64(wide)},
 			},
+			{
+				name: "array.fill past the end of a wide value",
+				prog: program.New([]instr.Instruction{
+					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_FILL),
+				}, program.WithConstants(types.TypedArray[int64]{1, 2})),
+				err:      interp.ErrIndexOutOfRange,
+				operands: []types.Value{types.TypedArray[int64]{1, 2}, types.I32(1), types.I64(wide), types.I32(3)},
+			},
+			{
+				name: "array.new on []i64 the heap refuses",
+				prog: program.New([]instr.Instruction{
+					instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW, 0),
+				}, program.WithTypes(types.NewArrayType(types.TypeI64()))),
+				headroom: 2,
+				err:      interp.ErrHeapExhausted,
+				operands: []types.Value{types.I64(wide), types.I64(wide), types.I32(2)},
+			},
+			{
+				name: "array.append of a non-integer to []i64",
+				prog: program.New([]instr.Instruction{
+					instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.LOCAL_SET, 0),
+					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_APPEND),
+				}, program.WithConstants(types.TypedArray[int64]{1}, types.String("x")), program.WithLocals(types.TypeAny())),
+				err:      interp.ErrTypeMismatch,
+				operands: []types.Value{types.TypedArray[int64]{1}, types.I64(wide), types.String("x"), types.I32(2)},
+			},
 		}
 		modes := []struct {
 			name string
@@ -17277,6 +17303,60 @@ func TestInterpreter_Run(t *testing.T) {
 				require.NoError(t, vm.Close(), name)
 			}
 		}
+	})
+
+	t.Run("array.copy into a host array converts every element first", func(t *testing.T) {
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I32_CONST, 0),
+			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.F64_CONST, math.Float64bits(1.5)),
+			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 2),
+			instr.MustNew(instr.ARRAY_COPY),
+		}, program.WithTypes(types.NewArrayType(types.TypeAny())), program.WithGlobals(types.TypeAny()))
+		src := []int32{1, 2}
+
+		for _, opts := range [][]interp.Option{{interp.WithTick(1)}, {interp.WithThreshold(-1)}} {
+			vm := interp.MustNew(prog, opts...)
+			view, err := interp.NewRegistry().Marshal(vm, &src)
+			require.NoError(t, err)
+			addr, err := vm.Alloc(view)
+			require.NoError(t, err)
+			require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+
+			require.ErrorIs(t, vm.Run(context.Background()), interp.ErrTypeMismatch)
+
+			require.Equal(t, []int32{1, 2}, src)
+			require.NoError(t, vm.Close())
+		}
+	})
+
+	t.Run("map.iter of a host map that the heap refuses keeps the view", func(t *testing.T) {
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.MAP_ITER, 0)},
+			program.WithGlobals(types.NewMapType(types.TypeI32(), types.TypeI32())),
+			program.WithTags(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}))
+		probe := interp.MustNew(prog)
+		src := map[int32]int32{1: 2}
+		view, err := interp.NewRegistry().Marshal(probe, src)
+		require.NoError(t, err)
+		_, err = probe.Alloc(view)
+		require.NoError(t, err)
+		// The view and the copy fit; the handle does not.
+		limit := probe.HeapLen() + 1
+		require.NoError(t, probe.Close())
+
+		vm := interp.MustNew(prog, interp.WithTick(1), interp.WithHeap(limit), interp.WithHeapLimit(limit))
+		defer vm.Close()
+		view, err = interp.NewRegistry().Marshal(vm, src)
+		require.NoError(t, err)
+		addr, err := vm.Alloc(view)
+		require.NoError(t, err)
+		require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrHeapExhausted)
+
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		require.Same(t, view, got)
 	})
 
 	t.Run("runs every program exact and fused", func(t *testing.T) {

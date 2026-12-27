@@ -23,7 +23,7 @@ var typedElems = []typedElem{
 	{reflect.TypeFor[types.TypedArray[bool]](), instr.KindI1, func(word jen.Code) jen.Code { return jen.Add(word).Dot("Bool").Call() }},
 	{reflect.TypeFor[types.TypedArray[int8]](), instr.KindI8, func(word jen.Code) jen.Code { return jen.Id("int8").Call(jen.Add(word).Dot("I32").Call()) }},
 	{reflect.TypeFor[types.TypedArray[int32]](), instr.KindI32, func(word jen.Code) jen.Code { return jen.Add(word).Dot("I32").Call() }},
-	{reflect.TypeFor[types.TypedArray[int64]](), instr.KindI64, func(word jen.Code) jen.Code { return unboxI64(word) }},
+	{reflect.TypeFor[types.TypedArray[int64]](), instr.KindI64, func(word jen.Code) jen.Code { return borrowI64(word) }},
 	{reflect.TypeFor[types.TypedArray[float32]](), instr.KindF32, func(word jen.Code) jen.Code { return jen.Add(word).Dot("F32").Call() }},
 	{reflect.TypeFor[types.TypedArray[float64]](), instr.KindF64, func(word jen.Code) jen.Code { return jen.Add(word).Dot("F64").Call() }},
 }
@@ -151,8 +151,12 @@ func arrayNew() jen.Code {
 				jen.For(jen.Id("j").Op(":=").Lit(0), jen.Id("j").Op("<").Id("size"), jen.Id("j").Op("++")).Block(
 					jen.Id("val").Index(jen.Id("j")).Op("=").Add(e.read(jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp").Op("-").Id("size").Op("-").Lit(1).Op("+").Id("j")))),
 				),
+				// A wide element is released only once the array exists, so a
+				// refused allocation leaves every operand.
+				jen.Id("addr").Op(":=").Id("i").Dot("heap").Dot("Add").Call(jen.Id("val")),
+				releaseElems(e, jen.Id("i").Dot("sp").Op("-").Id("size").Op("-").Lit(1), jen.Id("size")),
 				jen.Id("i").Dot("sp").Op("-=").Id("size"),
-				top(1).Op("=").Qual(typesPkg, "BoxRef").Call(jen.Id("i").Dot("heap").Dot("Add").Call(jen.Id("val"))),
+				top(1).Op("=").Qual(typesPkg, "BoxRef").Call(jen.Id("addr")),
 				jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(3),
 			)
 		},
@@ -187,6 +191,7 @@ func arrayAppend() jen.Code {
 					jen.Id("arr").Op("=").Id("append").Call(jen.Id("arr"), e.read(jen.Id("i").Dot("stack").Index(jen.Id("base").Op("+").Id("k")))),
 				),
 				jen.Id("i").Dot("heap").Dot("Set").Call(jen.Id("addr"), jen.Id("arr")),
+				releaseElems(e, jen.Id("base"), jen.Id("n")),
 			}
 		},
 			genericArrayCase(jen.Id("arr").Dot("Append").Call(jen.Id("i").Dot("stack").Index(jen.Id("base"), jen.Id("base").Op("+").Id("n")).Op("..."))),
@@ -199,6 +204,17 @@ func arrayAppend() jen.Code {
 		),
 		jen.Id("i").Dot("sp").Op("-=").Id("n").Op("+").Lit(1),
 		next(),
+	)
+}
+
+// releaseElems releases the n operands from base that were read into elements
+// of e; only an i64 can hold a heap cell.
+func releaseElems(e typedElem, base, n jen.Code) jen.Code {
+	if e.kind != instr.KindI64 {
+		return jen.Null()
+	}
+	return jen.For(jen.List(jen.Id("_"), jen.Id("v")).Op(":=").Range().Id("i").Dot("stack").Index(base, jen.Add(base).Op("+").Add(n))).Block(
+		jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("v")),
 	)
 }
 

@@ -1960,6 +1960,14 @@ func (i *Interpreter) iter(op instr.Opcode, idx int) {
 		panic(ErrTypeMismatch)
 	}
 	addr, pair := ref.Ref(), len(tag.Type.Params) == 2
+	// held is the VM copy of a host map, which the handle takes; the view it
+	// replaces is released once the handle exists.
+	held, taken := 0, false
+	defer func() {
+		if held != 0 && !taken {
+			i.heap.Release(types.BoxRef(held))
+		}
+	}()
 	cur := &cursor{pair: pair}
 	switch v := i.heap.At(addr); op {
 	case instr.MAP_ITER:
@@ -1977,9 +1985,7 @@ func (i *Interpreter) iter(op instr.Opcode, idx int) {
 			if err != nil {
 				panic(err)
 			}
-			held := i.heap.Add(copied)
-			i.stack[i.sp-1] = types.BoxRef(held)
-			i.heap.Dec(addr)
+			held = i.heap.Add(copied)
 			addr, m = held, copied
 		}
 		cur.family, cur.m = walkMap, *types.NewMapIterator(m)
@@ -2008,7 +2014,12 @@ func (i *Interpreter) iter(op instr.Opcode, idx int) {
 		}
 		return len(values), tag, nil
 	}
-	i.stack[i.sp-1] = types.BoxRef(i.heap.Add(&Continuation{Typ: walked, Fn: fn, held: addr, tag: tag, cursor: cur}))
+	handle := i.heap.Add(&Continuation{Typ: walked, Fn: fn, held: addr, tag: tag, cursor: cur})
+	taken = true
+	i.stack[i.sp-1] = types.BoxRef(handle)
+	if held != 0 {
+		i.heap.Release(ref)
+	}
 }
 
 // resume runs the continuation on top of the operand stack, [args... cont] or

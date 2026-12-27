@@ -125363,8 +125363,9 @@ var (
 					for j := 0; j < size; j++ {
 						val[j] = i.stack[i.sp-size-1+j].Bool()
 					}
+					addr := i.heap.Add(val)
 					i.sp -= size
-					i.stack[i.sp-1] = types.BoxRef(i.heap.Add(val))
+					i.stack[i.sp-1] = types.BoxRef(addr)
 					i.fr.ip += 3
 				}
 			case types.KindI8:
@@ -125383,8 +125384,9 @@ var (
 					for j := 0; j < size; j++ {
 						val[j] = int8(i.stack[i.sp-size-1+j].I32())
 					}
+					addr := i.heap.Add(val)
 					i.sp -= size
-					i.stack[i.sp-1] = types.BoxRef(i.heap.Add(val))
+					i.stack[i.sp-1] = types.BoxRef(addr)
 					i.fr.ip += 3
 				}
 			case types.KindI32:
@@ -125403,8 +125405,9 @@ var (
 					for j := 0; j < size; j++ {
 						val[j] = i.stack[i.sp-size-1+j].I32()
 					}
+					addr := i.heap.Add(val)
 					i.sp -= size
-					i.stack[i.sp-1] = types.BoxRef(i.heap.Add(val))
+					i.stack[i.sp-1] = types.BoxRef(addr)
 					i.fr.ip += 3
 				}
 			case types.KindI64:
@@ -125421,10 +125424,14 @@ var (
 					}
 					val := make(types.TypedArray[int64], size)
 					for j := 0; j < size; j++ {
-						val[j] = i.unboxI64(&i.stack[i.sp-size-1+j])
+						val[j] = i.borrowI64(i.stack[i.sp-size-1+j])
+					}
+					addr := i.heap.Add(val)
+					for _, v := range i.stack[i.sp-size-1 : i.sp-size-1+size] {
+						i.heap.Release(v)
 					}
 					i.sp -= size
-					i.stack[i.sp-1] = types.BoxRef(i.heap.Add(val))
+					i.stack[i.sp-1] = types.BoxRef(addr)
 					i.fr.ip += 3
 				}
 			case types.KindF32:
@@ -125443,8 +125450,9 @@ var (
 					for j := 0; j < size; j++ {
 						val[j] = i.stack[i.sp-size-1+j].F32()
 					}
+					addr := i.heap.Add(val)
 					i.sp -= size
-					i.stack[i.sp-1] = types.BoxRef(i.heap.Add(val))
+					i.stack[i.sp-1] = types.BoxRef(addr)
 					i.fr.ip += 3
 				}
 			case types.KindF64:
@@ -125463,8 +125471,9 @@ var (
 					for j := 0; j < size; j++ {
 						val[j] = i.stack[i.sp-size-1+j].F64()
 					}
+					addr := i.heap.Add(val)
 					i.sp -= size
-					i.stack[i.sp-1] = types.BoxRef(i.heap.Add(val))
+					i.stack[i.sp-1] = types.BoxRef(addr)
 					i.fr.ip += 3
 				}
 			default:
@@ -125858,9 +125867,12 @@ var (
 					i.heap.Set(addr, arr)
 				case types.TypedArray[int64]:
 					for k := 0; k < n; k++ {
-						arr = append(arr, i.unboxI64(&i.stack[base+k]))
+						arr = append(arr, i.borrowI64(i.stack[base+k]))
 					}
 					i.heap.Set(addr, arr)
+					for _, v := range i.stack[base : base+n] {
+						i.heap.Release(v)
+					}
 				case types.TypedArray[float32]:
 					for k := 0; k < n; k++ {
 						arr = append(arr, i.stack[base+k].F32())
