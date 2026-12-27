@@ -9675,6 +9675,164 @@ func TestWithHook(t *testing.T) {
 			require.Equal(t, tt.ops, calls)
 		})
 	}
+
+	t.Run("shows a hook threaded state inside a native loop and keeps its writes", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const n = 1 << 20
+		prog := iterativeFibProgram(t, n)
+		// The loop header follows the three local initializations; the
+		// locals hold through its exit test, the next four instructions.
+		var bounds [11]int
+		k := 1
+		instr.ForEach(prog.Code, func(ip int, inst instr.Instruction) bool {
+			bounds[k] = ip + inst.Width()
+			k++
+			return k < len(bounds)
+		})
+		require.Equal(t, len(bounds), k)
+		header, body := bounds[6], bounds[10]
+		fibs := make([]int32, n+2)
+		fibs[1] = 1
+		for k := 2; k < len(fibs); k++ {
+			fibs[k] = fibs[k-1] + fibs[k-2]
+		}
+
+		seen, stop, at, torn := 0, -1, 0, false
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler), interp.WithHook(func(vm *interp.Interpreter) error {
+			ip := vm.IP()
+			if ip < header || ip > body || stop >= 0 {
+				return nil
+			}
+			var locals [3]int32
+			for slot := range locals {
+				v, err := vm.Local(slot)
+				if err != nil {
+					return err
+				}
+				locals[slot] = v.I32()
+			}
+			i := locals[0]
+			torn = torn || i < 0 || i >= n || locals[1] != fibs[i] || locals[2] != fibs[i+1]
+			if seen++; seen == 64 {
+				stop, at = int(i), ip
+				return vm.SetLocal(0, types.BoxI32(n))
+			}
+			return nil
+		}))
+		defer vm.Close()
+		var runErr, popErr error
+		var result types.Value
+		run := func() {
+			seen, stop = 0, -1
+			if runErr = vm.Run(context.Background()); runErr == nil {
+				result, popErr = vm.Pop()
+			}
+			vm.Reset()
+			vm.Flush()
+		}
+		poll(t, func() bool {
+			run()
+			return runErr != nil || popErr != nil || nativeEntries(profiler) > 0
+		})
+		entries := nativeEntries(profiler)
+		run()
+
+		require.NoError(t, runErr)
+		require.NoError(t, popErr)
+		require.Greater(t, nativeEntries(profiler), entries)
+		require.False(t, torn)
+		require.Positive(t, stop)
+		want := fibs[stop+1]
+		if at == header {
+			want = fibs[stop]
+		}
+		require.Equal(t, types.I32(want), result)
+	})
+
+	t.Run("shows a hook the native callers of a call it runs", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+
+		g := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
+		g.Append(refuse()...)
+		g.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.RETURN))
+		f := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
+			Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).
+			MustBuild()
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1<<12).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithConstants(f, g.MustBuild()))
+
+		resume, found := 0, false
+		instr.ForEach(prog.Code[resume:], func(offset int, inst instr.Instruction) bool {
+			if inst.Opcode() == instr.CALL {
+				resume += offset
+				found = true
+				return false
+			}
+			return true
+		})
+		require.True(t, found)
+		resume++
+
+		ips := map[int]int{}
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithTick(2), interp.WithProfiler(profiler), interp.WithHook(func(vm *interp.Interpreter) error {
+			callee, err := vm.Const(1)
+			if err != nil || vm.Func() != callee.Ref() {
+				return err
+			}
+			_, ip, err := vm.Frame(2)
+			ips[ip]++
+			return err
+		}))
+		defer vm.Close()
+		var runErr error
+		poll(t, func() bool {
+			runErr = vm.Run(context.Background())
+			vm.Reset()
+			vm.Flush()
+			return runErr != nil || nativeEntries(profiler) > 0
+		})
+		require.NoError(t, runErr)
+		clear(ips)
+		require.NoError(t, vm.Run(context.Background()))
+
+		require.Equal(t, []int{resume}, slices.Collect(maps.Keys(ips)))
+	})
+
+	t.Run("stops a Run with a hook's error inside native code", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		prog := iterativeFibProgram(t, 1<<20)
+		stop := errors.New("stop")
+		calls := 0
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler), interp.WithHook(func(*interp.Interpreter) error {
+			if calls++; calls == 256 {
+				return stop
+			}
+			return nil
+		}))
+		defer vm.Close()
+		var runErr error
+		poll(t, func() bool {
+			calls = 0
+			runErr = vm.Run(context.Background())
+			vm.Reset()
+			vm.Flush()
+			return runErr != stop || nativeEntries(profiler) > 0
+		})
+		require.Equal(t, stop, runErr)
+	})
 }
 
 func TestWithCodec(t *testing.T) {
@@ -9735,6 +9893,181 @@ func TestWithFrame(t *testing.T) {
 		v, err := i.Pop()
 		require.NoError(t, err)
 		require.Equal(t, types.I32(1), v)
+	})
+
+	t.Run("overflows a small frame limit inside a served call", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		fib := fibFunction()
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, uint64(1000)).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.I32_CONST, 5).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Br(loop)
+		b.Bind(done).Emit(instr.I32_CONST, uint64(30)).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(fib))
+		wantErr := runProgramErr(t, prog, interp.WithFrame(8), interp.WithThreshold(-1))
+		require.Error(t, wantErr)
+
+		var gotErr error
+		var exits float64
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithFrame(8), interp.WithProfiler(profiler))
+		defer vm.Close()
+		poll(t, func() bool {
+			gotErr = vm.Run(context.Background())
+			if gotErr == nil {
+				return false
+			}
+			vm.Reset()
+			vm.Flush()
+			exits, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "call"})
+			return exits > 0
+		})
+		require.Error(t, gotErr)
+		// The innermost frame's IP is ignored: a deoptimized frame runs exact
+		// code, so a trap at a fused CONST_GET;CALL call site (fib's own
+		// recursive call) resumes at CALL's own IP rather than the fused
+		// unit's, unlike the threaded baseline which never separates them.
+		var got, want *interp.RuntimeError
+		require.ErrorAs(t, gotErr, &got)
+		require.ErrorAs(t, wantErr, &want)
+		require.ErrorIs(t, got.Err, interp.ErrFrameOverflow)
+		require.ErrorIs(t, want.Err, interp.ErrFrameOverflow)
+		require.Len(t, got.Frames, len(want.Frames))
+		for i := range got.Frames {
+			require.Equal(t, want.Frames[i].Func, got.Frames[i].Func)
+			if i > 0 {
+				require.Equal(t, want.Frames[i].IP, got.Frames[i].IP)
+			}
+		}
+	})
+
+	t.Run("deopts self-recursive fib at a frame limit", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+
+		fib := fibFunction()
+		b := instr.NewBuilder()
+		loop, done, start, end, catch := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, uint64(1000)).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.I32_CONST, 5).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Br(loop)
+		b.Bind(done)
+		b.Bind(start).Emit(instr.I32_CONST, uint64(30)).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		b.Bind(end)
+		b.Bind(catch).Emit(instr.ERROR_CODE)
+		b.Try(start, end, catch, 1)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(fib), program.WithHandlers(b.Handlers()...))
+		wantVM := interp.MustNew(prog, interp.WithFrame(8), interp.WithThreshold(-1))
+		defer wantVM.Close()
+		require.NoError(t, wantVM.Run(context.Background()))
+		wantConst, err := wantVM.Const(0)
+		require.NoError(t, err)
+		wantRC, err := wantVM.RefCount(wantConst.Ref())
+		require.NoError(t, err)
+		require.Equal(t, 1, wantRC)
+
+		var runErr, rcErr error
+		var gotRC int
+		var exits float64
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithFrame(8), interp.WithProfiler(profiler))
+		defer vm.Close()
+		poll(t, func() bool {
+			runErr = vm.Run(context.Background())
+			if runErr != nil {
+				return true
+			}
+			c, _ := vm.Const(0)
+			gotRC, rcErr = vm.RefCount(c.Ref())
+			vm.Reset()
+			vm.Flush()
+			exits, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "call"})
+			return exits > 0
+		})
+		require.NoError(t, runErr)
+		require.NoError(t, rcErr)
+
+		require.Equal(t, wantRC, gotRC)
+	})
+
+	t.Run("deopts a deep recursion at its frame limit", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+
+		record := types.NewStructType(types.NewStructField(types.TypeI32(), types.WithName("n")))
+		fb := instr.NewBuilder()
+		loop, done, small := fb.Label(), fb.Label(), fb.Label()
+		fb.Bind(loop)
+		fb.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 20000).Emit(instr.I32_GE_S).BrIf(done)
+		fb.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		fb.Br(loop)
+		fb.Bind(done)
+		fb.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.DROP)
+		fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_LT_S).BrIf(small)
+		fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.RETURN)
+		fb.Bind(small).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		fnCode, err := fb.Assemble()
+		require.NoError(t, err)
+		fn := &types.Function{
+			Typ:    &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
+			Locals: []types.Type{types.TypeI32()},
+			Code:   instr.Marshal(fnCode),
+		}
+
+		mb := instr.NewBuilder()
+		wloop, wdone, start, end, catch := mb.Label(), mb.Label(), mb.Label(), mb.Label(), mb.Label()
+		mb.Bind(wloop)
+		mb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 5).Emit(instr.I32_GE_S).BrIf(wdone)
+		mb.Emit(instr.I32_CONST, 2).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
+		mb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		mb.Br(wloop)
+		mb.Bind(wdone)
+		mb.Bind(start).Emit(instr.I32_CONST, 15).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		mb.Bind(end)
+		mb.Bind(catch).Emit(instr.ERROR_CODE)
+		mb.Try(start, end, catch, 1)
+		code, err := mb.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithLocals(types.TypeI32()), program.WithTypes(record), program.WithConstants(fn), program.WithHandlers(mb.Handlers()...))
+
+		wantVM := interp.MustNew(prog, interp.WithFrame(8), interp.WithThreshold(-1))
+		defer wantVM.Close()
+		require.NoError(t, wantVM.Run(context.Background()))
+		want, err := wantVM.Pop()
+		require.NoError(t, err)
+
+		var runErr, popErr error
+		var got types.Value
+		var safepoints, releases, calls float64
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithFrame(8), interp.WithProfiler(profiler))
+		defer vm.Close()
+		poll(t, func() bool {
+			runErr = vm.Run(context.Background())
+			if runErr != nil {
+				return true
+			}
+			got, popErr = vm.Pop()
+			if popErr != nil {
+				return true
+			}
+			vm.Reset()
+			vm.Flush()
+			safepoints, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "safepoint"})
+			releases, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "release"})
+			calls, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "call"})
+			return safepoints > 0 && releases > 0 && calls > 0
+		})
+		require.NoError(t, runErr)
+		require.NoError(t, popErr)
+		require.Equal(t, want, got)
 	})
 }
 
@@ -10354,6 +10687,94 @@ func TestWithHeapLimit(t *testing.T) {
 		require.ErrorIs(t, threaded.Run(context.Background()), interp.ErrHeapExhausted)
 		require.Equal(t, liveOf(threaded), liveOf(short))
 	})
+
+	// A trap arm that holds a fresh array never returns or completes, so it
+	// must not make a return over owned values decline the unit.
+	// The trap arm is in a function a refused module loop calls.
+	t.Run("reports threaded's heap exhaustion from a callout with threaded's counts", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+
+		b := instr.NewBuilder()
+		loop, inner, next := b.Label(), b.Label(), b.Label()
+		b.Bind(loop)
+		b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.DUP)
+		b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_SET)
+		b.Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
+		b.Bind(inner)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 8).Emit(instr.I32_GE_S).BrIf(next)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Br(inner)
+		b.Bind(next)
+		b.Br(loop)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithLocals(types.TypeAny(), types.TypeI32()), program.WithTypes(types.NewArrayType(types.TypeAny())))
+
+		threaded := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithHeapLimit(300))
+		defer threaded.Close()
+		wantErr := threaded.Run(context.Background())
+		require.ErrorIs(t, wantErr, interp.ErrHeapExhausted)
+
+		wantCounts := make([]int, threaded.HeapLen()-1)
+		for j := range wantCounts {
+			wantCounts[j], _ = threaded.RefCount(j + 1)
+		}
+
+		var runErr error
+		var bridges float64
+		var counts []int
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler), interp.WithHeapLimit(300))
+		defer vm.Close()
+		poll(t, func() bool {
+			runErr = vm.Run(context.Background())
+			counts = make([]int, vm.HeapLen()-1)
+			for j := range counts {
+				counts[j], _ = vm.RefCount(j + 1)
+			}
+			vm.Reset()
+			vm.Flush()
+			bridges, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
+			return bridges > 0
+		})
+		require.Equal(t, wantErr, runErr)
+		require.Equal(t, wantCounts, counts)
+	})
+
+	t.Run("declines a string op that exhausts the heap", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const limit = 20_000
+		prog := texts(2 * limit)
+		threaded := interp.MustNew(prog, interp.WithHeapLimit(limit), interp.WithThreshold(-1))
+		wantErr := threaded.Run(context.Background())
+		require.ErrorIs(t, wantErr, interp.ErrHeapExhausted)
+		ab, err := threaded.Const(1)
+		require.NoError(t, err)
+		wantConst, err := threaded.RefCount(ab.Ref())
+		require.NoError(t, err)
+		require.NoError(t, threaded.Close())
+
+		var gotErr, constErr error
+		var constCount int
+		var bridges, entries float64
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithHeapLimit(limit), interp.WithProfiler(profiler))
+		defer vm.Close()
+		poll(t, func() bool {
+			gotErr = vm.Run(context.Background())
+			constCount, constErr = vm.RefCount(ab.Ref())
+			vm.Reset()
+			vm.Flush()
+			bridges, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
+			entries, _ = profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
+			return bridges > entries
+		})
+		require.Greater(t, bridges, entries)
+		require.True(t, errorsEqual(gotErr, wantErr), "got %v, want %v", gotErr, wantErr)
+		require.NoError(t, constErr)
+		require.Equal(t, wantConst, constCount)
+	})
 }
 
 func TestWithTick(t *testing.T) {
@@ -10369,6 +10790,31 @@ func TestWithTick(t *testing.T) {
 
 	require.NoError(t, i.Run(context.Background()))
 	require.Equal(t, 2, calls)
+
+	t.Run("runs WithTick(1) exactly, without native code", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		prog := iterativeFibProgram(t, 1<<12)
+		count := func(opts ...interp.Option) int {
+			calls := 0
+			vm := interp.MustNew(prog, append(opts, interp.WithTick(1), interp.WithHook(func(*interp.Interpreter) error {
+				calls++
+				return nil
+			}))...)
+			defer vm.Close()
+			for range 8 {
+				require.NoError(t, vm.Run(context.Background()))
+				vm.Reset()
+			}
+			return calls
+		}
+		want := count(interp.WithThreshold(-1))
+
+		profiler := prof.New()
+		got := count(interp.WithThreshold(1), interp.WithProfiler(profiler))
+
+		require.Equal(t, want, got)
+		require.Zero(t, nativeEntries(profiler))
+	})
 }
 
 func TestWithScheduler(t *testing.T) {
@@ -10686,6 +11132,70 @@ func TestWithFuel(t *testing.T) {
 	defer i.Close()
 
 	require.ErrorIs(t, i.Run(context.Background()), interp.ErrFuelExhausted)
+
+	t.Run("enters native code under a hook or fuel", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+
+		b := instr.NewBuilder()
+		b.Emit(instr.I32_CONST, 20).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		for _, prog := range []*program.Program{
+			fibCallsProgram(64),
+			// 1<<12 back edges span 32 safepoint ticks.
+			iterativeFibProgram(t, 1<<12),
+			program.New(code, program.WithConstants(fibFunction())),
+		} {
+			want := runProgram(t, prog)
+			for _, opt := range []interp.Option{
+				interp.WithHook(func(*interp.Interpreter) error { return nil }),
+				interp.WithFuel(math.MaxUint64),
+			} {
+				profiler := prof.New()
+				vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler), opt)
+				var runErr, popErr error
+				var result types.Value
+				run := func() bool {
+					if runErr = vm.Run(context.Background()); runErr == nil {
+						result, popErr = vm.Pop()
+					}
+					vm.Reset()
+					vm.Flush()
+					return runErr == nil && popErr == nil && result == want
+				}
+				poll(t, func() bool {
+					return !run() || nativeEntries(profiler) > 0
+				})
+
+				for range 64 {
+					if !run() {
+						break
+					}
+				}
+				require.NoError(t, vm.Close())
+				require.NoError(t, runErr)
+				require.NoError(t, popErr)
+				require.Equal(t, want, result)
+			}
+		}
+	})
+
+	t.Run("exhausts fuel inside a native loop", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+
+		prog := iterativeFibProgram(t, 1<<22)
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler), interp.WithFuel(1<<20))
+		defer vm.Close()
+		var runErr error
+		poll(t, func() bool {
+			runErr = vm.Run(context.Background())
+			vm.Reset()
+			vm.Flush()
+			return runErr != interp.ErrFuelExhausted || nativeEntries(profiler) > 0
+		})
+		require.Equal(t, interp.ErrFuelExhausted, runErr)
+	})
 }
 
 func TestWithThreshold(t *testing.T) {
@@ -10870,60 +11380,6 @@ func TestWithThreshold(t *testing.T) {
 		require.Equal(t, want, got)
 	})
 
-	// A trap arm that holds a fresh array never returns or completes, so it
-	// must not make a return over owned values decline the unit.
-	// The trap arm is in a function a refused module loop calls.
-	t.Run("reports threaded's heap exhaustion from a callout with threaded's counts", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		b := instr.NewBuilder()
-		loop, inner, next := b.Label(), b.Label(), b.Label()
-		b.Bind(loop)
-		b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.DUP)
-		b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_SET)
-		b.Emit(instr.LOCAL_SET, 0)
-		b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
-		b.Bind(inner)
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 8).Emit(instr.I32_GE_S).BrIf(next)
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-		b.Br(inner)
-		b.Bind(next)
-		b.Br(loop)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithLocals(types.TypeAny(), types.TypeI32()), program.WithTypes(types.NewArrayType(types.TypeAny())))
-
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithHeapLimit(300))
-		defer threaded.Close()
-		wantErr := threaded.Run(context.Background())
-		require.ErrorIs(t, wantErr, interp.ErrHeapExhausted)
-
-		wantCounts := make([]int, threaded.HeapLen()-1)
-		for j := range wantCounts {
-			wantCounts[j], _ = threaded.RefCount(j + 1)
-		}
-
-		var runErr error
-		var bridges float64
-		var counts []int
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler), interp.WithHeapLimit(300))
-		defer vm.Close()
-		poll(t, func() bool {
-			runErr = vm.Run(context.Background())
-			counts = make([]int, vm.HeapLen()-1)
-			for j := range counts {
-				counts[j], _ = vm.RefCount(j + 1)
-			}
-			vm.Reset()
-			vm.Flush()
-			bridges, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
-			return bridges > 0
-		})
-		require.Equal(t, wantErr, runErr)
-		require.Equal(t, wantCounts, counts)
-	})
-
 	t.Run("runs a hot function natively by default", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		prog := fibCallsProgram(20)
@@ -10995,253 +11451,6 @@ func TestWithThreshold(t *testing.T) {
 			require.Equal(t, want, got)
 			require.Greater(t, nativeEntries(profiler), float64(0))
 		}
-	})
-
-	t.Run("enters native code under a hook or fuel", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		b := instr.NewBuilder()
-		b.Emit(instr.I32_CONST, 20).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		for _, prog := range []*program.Program{
-			fibCallsProgram(64),
-			// 1<<12 back edges span 32 safepoint ticks.
-			iterativeFibProgram(t, 1<<12),
-			program.New(code, program.WithConstants(fibFunction())),
-		} {
-			want := runProgram(t, prog)
-			for _, opt := range []interp.Option{
-				interp.WithHook(func(*interp.Interpreter) error { return nil }),
-				interp.WithFuel(math.MaxUint64),
-			} {
-				profiler := prof.New()
-				vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler), opt)
-				var runErr, popErr error
-				var result types.Value
-				run := func() bool {
-					if runErr = vm.Run(context.Background()); runErr == nil {
-						result, popErr = vm.Pop()
-					}
-					vm.Reset()
-					vm.Flush()
-					return runErr == nil && popErr == nil && result == want
-				}
-				poll(t, func() bool {
-					return !run() || nativeEntries(profiler) > 0
-				})
-
-				for range 64 {
-					if !run() {
-						break
-					}
-				}
-				require.NoError(t, vm.Close())
-				require.NoError(t, runErr)
-				require.NoError(t, popErr)
-				require.Equal(t, want, result)
-			}
-		}
-	})
-
-	t.Run("exhausts fuel inside a native loop", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		prog := iterativeFibProgram(t, 1<<22)
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler), interp.WithFuel(1<<20))
-		defer vm.Close()
-		var runErr error
-		poll(t, func() bool {
-			runErr = vm.Run(context.Background())
-			vm.Reset()
-			vm.Flush()
-			return runErr != interp.ErrFuelExhausted || nativeEntries(profiler) > 0
-		})
-		require.Equal(t, interp.ErrFuelExhausted, runErr)
-	})
-
-	t.Run("shows a hook threaded state inside a native loop and keeps its writes", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		const n = 1 << 20
-		prog := iterativeFibProgram(t, n)
-		// The loop header follows the three local initializations; the
-		// locals hold through its exit test, the next four instructions.
-		var bounds [11]int
-		k := 1
-		instr.ForEach(prog.Code, func(ip int, inst instr.Instruction) bool {
-			bounds[k] = ip + inst.Width()
-			k++
-			return k < len(bounds)
-		})
-		require.Equal(t, len(bounds), k)
-		header, body := bounds[6], bounds[10]
-		fibs := make([]int32, n+2)
-		fibs[1] = 1
-		for k := 2; k < len(fibs); k++ {
-			fibs[k] = fibs[k-1] + fibs[k-2]
-		}
-
-		seen, stop, at, torn := 0, -1, 0, false
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler), interp.WithHook(func(vm *interp.Interpreter) error {
-			ip := vm.IP()
-			if ip < header || ip > body || stop >= 0 {
-				return nil
-			}
-			var locals [3]int32
-			for slot := range locals {
-				v, err := vm.Local(slot)
-				if err != nil {
-					return err
-				}
-				locals[slot] = v.I32()
-			}
-			i := locals[0]
-			torn = torn || i < 0 || i >= n || locals[1] != fibs[i] || locals[2] != fibs[i+1]
-			if seen++; seen == 64 {
-				stop, at = int(i), ip
-				return vm.SetLocal(0, types.BoxI32(n))
-			}
-			return nil
-		}))
-		defer vm.Close()
-		var runErr, popErr error
-		var result types.Value
-		run := func() {
-			seen, stop = 0, -1
-			if runErr = vm.Run(context.Background()); runErr == nil {
-				result, popErr = vm.Pop()
-			}
-			vm.Reset()
-			vm.Flush()
-		}
-		poll(t, func() bool {
-			run()
-			return runErr != nil || popErr != nil || nativeEntries(profiler) > 0
-		})
-		entries := nativeEntries(profiler)
-		run()
-
-		require.NoError(t, runErr)
-		require.NoError(t, popErr)
-		require.Greater(t, nativeEntries(profiler), entries)
-		require.False(t, torn)
-		require.Positive(t, stop)
-		want := fibs[stop+1]
-		if at == header {
-			want = fibs[stop]
-		}
-		require.Equal(t, types.I32(want), result)
-	})
-
-	t.Run("shows a hook the native callers of a call it runs", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		g := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
-		g.Append(refuse()...)
-		g.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.RETURN))
-		f := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
-			Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).
-			MustBuild()
-		b := instr.NewBuilder()
-		loop, done := b.Label(), b.Label()
-		b.Bind(loop)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1<<12).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-		b.Br(loop)
-		b.Bind(done).Emit(instr.LOCAL_GET, 1)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithConstants(f, g.MustBuild()))
-
-		resume, found := 0, false
-		instr.ForEach(prog.Code[resume:], func(offset int, inst instr.Instruction) bool {
-			if inst.Opcode() == instr.CALL {
-				resume += offset
-				found = true
-				return false
-			}
-			return true
-		})
-		require.True(t, found)
-		resume++
-
-		ips := map[int]int{}
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithTick(2), interp.WithProfiler(profiler), interp.WithHook(func(vm *interp.Interpreter) error {
-			callee, err := vm.Const(1)
-			if err != nil || vm.Func() != callee.Ref() {
-				return err
-			}
-			_, ip, err := vm.Frame(2)
-			ips[ip]++
-			return err
-		}))
-		defer vm.Close()
-		var runErr error
-		poll(t, func() bool {
-			runErr = vm.Run(context.Background())
-			vm.Reset()
-			vm.Flush()
-			return runErr != nil || nativeEntries(profiler) > 0
-		})
-		require.NoError(t, runErr)
-		clear(ips)
-		require.NoError(t, vm.Run(context.Background()))
-
-		require.Equal(t, []int{resume}, slices.Collect(maps.Keys(ips)))
-	})
-
-	t.Run("stops a Run with a hook's error inside native code", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		prog := iterativeFibProgram(t, 1<<20)
-		stop := errors.New("stop")
-		calls := 0
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler), interp.WithHook(func(*interp.Interpreter) error {
-			if calls++; calls == 256 {
-				return stop
-			}
-			return nil
-		}))
-		defer vm.Close()
-		var runErr error
-		poll(t, func() bool {
-			calls = 0
-			runErr = vm.Run(context.Background())
-			vm.Reset()
-			vm.Flush()
-			return runErr != stop || nativeEntries(profiler) > 0
-		})
-		require.Equal(t, stop, runErr)
-	})
-
-	t.Run("runs WithTick(1) exactly, without native code", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		prog := iterativeFibProgram(t, 1<<12)
-		count := func(opts ...interp.Option) int {
-			calls := 0
-			vm := interp.MustNew(prog, append(opts, interp.WithTick(1), interp.WithHook(func(*interp.Interpreter) error {
-				calls++
-				return nil
-			}))...)
-			defer vm.Close()
-			for range 8 {
-				require.NoError(t, vm.Run(context.Background()))
-				vm.Reset()
-			}
-			return calls
-		}
-		want := count(interp.WithThreshold(-1))
-
-		profiler := prof.New()
-		got := count(interp.WithThreshold(1), interp.WithProfiler(profiler))
-
-		require.Equal(t, want, got)
-		require.Zero(t, nativeEntries(profiler))
 	})
 
 	t.Run("learns the callee of a dynamic call to a gated function or a closure from its deopt by default", func(t *testing.T) {
@@ -11412,30 +11621,6 @@ func TestWithThreshold(t *testing.T) {
 		}
 	})
 
-	t.Run("cancels a long self tail call", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		prog := tailRefProgram(math.MaxInt32)
-
-		var runErr error
-		var exits float64
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-		defer vm.Close()
-		poll(t, func() bool {
-			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-			defer cancel()
-			runErr = vm.Run(ctx)
-			if !errors.Is(runErr, context.DeadlineExceeded) {
-				return false
-			}
-			vm.Reset()
-			vm.Flush()
-			exits, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "safepoint"})
-			return exits > 0
-		})
-		require.ErrorIs(t, runErr, context.DeadlineExceeded)
-	})
-
 	t.Run("compiles what stays hot at the tier it is reached by", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		tests := []struct {
@@ -11561,40 +11746,6 @@ func TestWithThreshold(t *testing.T) {
 		require.NoError(t, runErr)
 		require.NoError(t, popErr)
 		require.Equal(t, want, result)
-	})
-
-	t.Run("declines a string op that exhausts the heap", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		const limit = 20_000
-		prog := texts(2 * limit)
-		threaded := interp.MustNew(prog, interp.WithHeapLimit(limit), interp.WithThreshold(-1))
-		wantErr := threaded.Run(context.Background())
-		require.ErrorIs(t, wantErr, interp.ErrHeapExhausted)
-		ab, err := threaded.Const(1)
-		require.NoError(t, err)
-		wantConst, err := threaded.RefCount(ab.Ref())
-		require.NoError(t, err)
-		require.NoError(t, threaded.Close())
-
-		var gotErr, constErr error
-		var constCount int
-		var bridges, entries float64
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithHeapLimit(limit), interp.WithProfiler(profiler))
-		defer vm.Close()
-		poll(t, func() bool {
-			gotErr = vm.Run(context.Background())
-			constCount, constErr = vm.RefCount(ab.Ref())
-			vm.Reset()
-			vm.Flush()
-			bridges, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
-			entries, _ = profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
-			return bridges > entries
-		})
-		require.Greater(t, bridges, entries)
-		require.True(t, errorsEqual(gotErr, wantErr), "got %v, want %v", gotErr, wantErr)
-		require.NoError(t, constErr)
-		require.Equal(t, wantConst, constCount)
 	})
 
 	t.Run("tests each value against each scalar type natively as threaded does", func(t *testing.T) {
@@ -11999,109 +12150,6 @@ func TestWithThreshold(t *testing.T) {
 		}
 	})
 
-	t.Run("overflows a small frame limit inside a served call", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		fib := fibFunction()
-		b := instr.NewBuilder()
-		loop, done := b.Label(), b.Label()
-		b.Bind(loop)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, uint64(1000)).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.I32_CONST, 5).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-		b.Br(loop)
-		b.Bind(done).Emit(instr.I32_CONST, uint64(30)).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(fib))
-		wantErr := runProgramErr(t, prog, interp.WithFrame(8), interp.WithThreshold(-1))
-		require.Error(t, wantErr)
-
-		var gotErr error
-		var exits float64
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithFrame(8), interp.WithProfiler(profiler))
-		defer vm.Close()
-		poll(t, func() bool {
-			gotErr = vm.Run(context.Background())
-			if gotErr == nil {
-				return false
-			}
-			vm.Reset()
-			vm.Flush()
-			exits, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "call"})
-			return exits > 0
-		})
-		require.Error(t, gotErr)
-		// The innermost frame's IP is ignored: a deoptimized frame runs exact
-		// code, so a trap at a fused CONST_GET;CALL call site (fib's own
-		// recursive call) resumes at CALL's own IP rather than the fused
-		// unit's, unlike the threaded baseline which never separates them.
-		var got, want *interp.RuntimeError
-		require.ErrorAs(t, gotErr, &got)
-		require.ErrorAs(t, wantErr, &want)
-		require.ErrorIs(t, got.Err, interp.ErrFrameOverflow)
-		require.ErrorIs(t, want.Err, interp.ErrFrameOverflow)
-		require.Len(t, got.Frames, len(want.Frames))
-		for i := range got.Frames {
-			require.Equal(t, want.Frames[i].Func, got.Frames[i].Func)
-			if i > 0 {
-				require.Equal(t, want.Frames[i].IP, got.Frames[i].IP)
-			}
-		}
-	})
-
-	t.Run("deopts self-recursive fib at a frame limit", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		fib := fibFunction()
-		b := instr.NewBuilder()
-		loop, done, start, end, catch := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
-		b.Bind(loop)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, uint64(1000)).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.I32_CONST, 5).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-		b.Br(loop)
-		b.Bind(done)
-		b.Bind(start).Emit(instr.I32_CONST, uint64(30)).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
-		b.Bind(end)
-		b.Bind(catch).Emit(instr.ERROR_CODE)
-		b.Try(start, end, catch, 1)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(fib), program.WithHandlers(b.Handlers()...))
-		wantVM := interp.MustNew(prog, interp.WithFrame(8), interp.WithThreshold(-1))
-		defer wantVM.Close()
-		require.NoError(t, wantVM.Run(context.Background()))
-		wantConst, err := wantVM.Const(0)
-		require.NoError(t, err)
-		wantRC, err := wantVM.RefCount(wantConst.Ref())
-		require.NoError(t, err)
-		require.Equal(t, 1, wantRC)
-
-		var runErr, rcErr error
-		var gotRC int
-		var exits float64
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithFrame(8), interp.WithProfiler(profiler))
-		defer vm.Close()
-		poll(t, func() bool {
-			runErr = vm.Run(context.Background())
-			if runErr != nil {
-				return true
-			}
-			c, _ := vm.Const(0)
-			gotRC, rcErr = vm.RefCount(c.Ref())
-			vm.Reset()
-			vm.Flush()
-			exits, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "call"})
-			return exits > 0
-		})
-		require.NoError(t, runErr)
-		require.NoError(t, rcErr)
-
-		require.Equal(t, wantRC, gotRC)
-	})
-
 	t.Run("deopts a callee with register-passed ref and i32 parameters", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
@@ -12322,78 +12370,6 @@ func TestWithThreshold(t *testing.T) {
 		require.Equal(t, wantRC, gotRC)
 	})
 
-	t.Run("deopts a deep recursion at its frame limit", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		record := types.NewStructType(types.NewStructField(types.TypeI32(), types.WithName("n")))
-		fb := instr.NewBuilder()
-		loop, done, small := fb.Label(), fb.Label(), fb.Label()
-		fb.Bind(loop)
-		fb.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 20000).Emit(instr.I32_GE_S).BrIf(done)
-		fb.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-		fb.Br(loop)
-		fb.Bind(done)
-		fb.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.DROP)
-		fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_LT_S).BrIf(small)
-		fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.RETURN)
-		fb.Bind(small).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
-		fnCode, err := fb.Assemble()
-		require.NoError(t, err)
-		fn := &types.Function{
-			Typ:    &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
-			Locals: []types.Type{types.TypeI32()},
-			Code:   instr.Marshal(fnCode),
-		}
-
-		mb := instr.NewBuilder()
-		wloop, wdone, start, end, catch := mb.Label(), mb.Label(), mb.Label(), mb.Label(), mb.Label()
-		mb.Bind(wloop)
-		mb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 5).Emit(instr.I32_GE_S).BrIf(wdone)
-		mb.Emit(instr.I32_CONST, 2).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
-		mb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-		mb.Br(wloop)
-		mb.Bind(wdone)
-		mb.Bind(start).Emit(instr.I32_CONST, 15).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
-		mb.Bind(end)
-		mb.Bind(catch).Emit(instr.ERROR_CODE)
-		mb.Try(start, end, catch, 1)
-		code, err := mb.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithLocals(types.TypeI32()), program.WithTypes(record), program.WithConstants(fn), program.WithHandlers(mb.Handlers()...))
-
-		wantVM := interp.MustNew(prog, interp.WithFrame(8), interp.WithThreshold(-1))
-		defer wantVM.Close()
-		require.NoError(t, wantVM.Run(context.Background()))
-		want, err := wantVM.Pop()
-		require.NoError(t, err)
-
-		var runErr, popErr error
-		var got types.Value
-		var safepoints, releases, calls float64
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithFrame(8), interp.WithProfiler(profiler))
-		defer vm.Close()
-		poll(t, func() bool {
-			runErr = vm.Run(context.Background())
-			if runErr != nil {
-				return true
-			}
-			got, popErr = vm.Pop()
-			if popErr != nil {
-				return true
-			}
-			vm.Reset()
-			vm.Flush()
-			safepoints, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "safepoint"})
-			releases, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "release"})
-			calls, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "call"})
-			return safepoints > 0 && releases > 0 && calls > 0
-		})
-		require.NoError(t, runErr)
-		require.NoError(t, popErr)
-		require.Equal(t, want, got)
-	})
-
 	t.Run("compiles a loop seeded with a wide i64", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		seed := int64(-3750763034362895579)
@@ -12514,106 +12490,6 @@ func TestWithThreshold(t *testing.T) {
 		require.NoError(t, popErr)
 		require.NoError(t, rcErr)
 		require.Equal(t, wantRC, gotRC)
-	})
-
-	t.Run("escapes guest handlers on a cancelled context", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-
-		sum := sumFunction(t)
-		b := instr.NewBuilder()
-		loop, done, start, end, catch := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
-		b.Bind(loop)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, hot).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.I32_CONST, 1).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-		b.Br(loop)
-		b.Bind(done)
-		b.Bind(start).Emit(instr.I32_CONST, uint64(2_000_000_000)).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
-		b.Br(start)
-		b.Bind(end)
-		b.Bind(catch).Emit(instr.ERROR_CODE)
-		b.Try(start, end, catch, 1)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(sum), program.WithHandlers(b.Handlers()...))
-
-		var runErr error
-		var exits float64
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-		defer vm.Close()
-		poll(t, func() bool {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			time.AfterFunc(time.Second, cancel)
-			runErr = vm.Run(ctx)
-			if !errors.Is(runErr, context.Canceled) {
-				return false
-			}
-			vm.Reset()
-			vm.Flush()
-			exits, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "safepoint"})
-			return exits > 0
-		})
-		require.Error(t, runErr)
-		require.ErrorIs(t, runErr, context.Canceled)
-	})
-
-	t.Run("runs a function allocated after construction interpreted", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		b := instr.NewBuilder()
-		b.Emit(instr.I32_CONST, 7).Emit(instr.RETURN)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		fn := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
-		b = instr.NewBuilder()
-		b.Emit(instr.GLOBAL_GET, 0).Emit(instr.CALL)
-		code, err = b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithGlobals(types.TypeAny()))
-
-		vm := interp.MustNew(prog, interp.WithThreshold(1))
-		defer vm.Close()
-		addr, err := vm.Alloc(fn)
-		require.NoError(t, err)
-		require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
-		require.NoError(t, vm.Run(context.Background()))
-		result, err := vm.Pop()
-		require.NoError(t, err)
-		require.Equal(t, types.I32(7), result)
-	})
-
-	t.Run("starts a continuation of a function allocated after construction interpreted", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		b := instr.NewBuilder()
-		b.Emit(instr.I32_CONST, 7).Emit(instr.RETURN)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		fn := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
-		b = instr.NewBuilder()
-		b.Emit(instr.GLOBAL_GET, 0).Emit(instr.CONT_NEW).Resume(nil)
-		code, err = b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithGlobals(types.TypeAny()))
-
-		vm := interp.MustNew(prog, interp.WithThreshold(1))
-		defer vm.Close()
-		// The first run wakes the JIT sized to the heap; the second runs a
-		// body allocated past it.
-		for _, padding := range []int{0, 4} {
-			vm.Reset()
-			for range padding {
-				_, err = vm.Alloc(types.String("padding"))
-				require.NoError(t, err)
-			}
-			addr, err := vm.Alloc(&types.Function{Typ: fn.Typ, Code: fn.Code})
-			require.NoError(t, err)
-			require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
-			require.NoError(t, vm.Run(context.Background()))
-			result, err := vm.Pop()
-			require.NoError(t, err)
-			require.Equal(t, types.I32(7), result)
-		}
 	})
 
 	t.Run("checks what a read at a refuted offset gives against the declared kind", func(t *testing.T) {
@@ -18189,6 +18065,73 @@ func TestInterpreter_Run(t *testing.T) {
 		bridged, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
 		require.Positive(t, bridged)
 	})
+
+	t.Run("escapes guest handlers on a cancelled context", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+
+		sum := sumFunction(t)
+		b := instr.NewBuilder()
+		loop, done, start, end, catch := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, hot).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.I32_CONST, 1).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Br(loop)
+		b.Bind(done)
+		b.Bind(start).Emit(instr.I32_CONST, uint64(2_000_000_000)).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
+		b.Br(start)
+		b.Bind(end)
+		b.Bind(catch).Emit(instr.ERROR_CODE)
+		b.Try(start, end, catch, 1)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(sum), program.WithHandlers(b.Handlers()...))
+
+		var runErr error
+		var exits float64
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		poll(t, func() bool {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			time.AfterFunc(time.Second, cancel)
+			runErr = vm.Run(ctx)
+			if !errors.Is(runErr, context.Canceled) {
+				return false
+			}
+			vm.Reset()
+			vm.Flush()
+			exits, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "safepoint"})
+			return exits > 0
+		})
+		require.Error(t, runErr)
+		require.ErrorIs(t, runErr, context.Canceled)
+	})
+
+	t.Run("cancels a long self tail call", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		prog := tailRefProgram(math.MaxInt32)
+
+		var runErr error
+		var exits float64
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		poll(t, func() bool {
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			runErr = vm.Run(ctx)
+			if !errors.Is(runErr, context.DeadlineExceeded) {
+				return false
+			}
+			vm.Reset()
+			vm.Flush()
+			exits, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "safepoint"})
+			return exits > 0
+		})
+		require.ErrorIs(t, runErr, context.DeadlineExceeded)
+	})
 }
 
 func TestInterpreter_Invoke(t *testing.T) {
@@ -20542,6 +20485,63 @@ func TestInterpreter_Alloc(t *testing.T) {
 			require.NoError(t, err, c.name)
 			require.NoError(t, i.Close(), c.name)
 			require.NoError(t, other.Close(), c.name)
+		}
+	})
+
+	t.Run("runs a function allocated after construction interpreted", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		b := instr.NewBuilder()
+		b.Emit(instr.I32_CONST, 7).Emit(instr.RETURN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		fn := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
+		b = instr.NewBuilder()
+		b.Emit(instr.GLOBAL_GET, 0).Emit(instr.CALL)
+		code, err = b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithGlobals(types.TypeAny()))
+
+		vm := interp.MustNew(prog, interp.WithThreshold(1))
+		defer vm.Close()
+		addr, err := vm.Alloc(fn)
+		require.NoError(t, err)
+		require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+		require.NoError(t, vm.Run(context.Background()))
+		result, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(7), result)
+	})
+
+	t.Run("starts a continuation of a function allocated after construction interpreted", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		b := instr.NewBuilder()
+		b.Emit(instr.I32_CONST, 7).Emit(instr.RETURN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		fn := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
+		b = instr.NewBuilder()
+		b.Emit(instr.GLOBAL_GET, 0).Emit(instr.CONT_NEW).Resume(nil)
+		code, err = b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithGlobals(types.TypeAny()))
+
+		vm := interp.MustNew(prog, interp.WithThreshold(1))
+		defer vm.Close()
+		// The first run wakes the JIT sized to the heap; the second runs a
+		// body allocated past it.
+		for _, padding := range []int{0, 4} {
+			vm.Reset()
+			for range padding {
+				_, err = vm.Alloc(types.String("padding"))
+				require.NoError(t, err)
+			}
+			addr, err := vm.Alloc(&types.Function{Typ: fn.Typ, Code: fn.Code})
+			require.NoError(t, err)
+			require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+			require.NoError(t, vm.Run(context.Background()))
+			result, err := vm.Pop()
+			require.NoError(t, err)
+			require.Equal(t, types.I32(7), result)
 		}
 	})
 }
