@@ -84,7 +84,7 @@ One wake (analysis, the first compiles, their garbage) costs ~0.3–0.6 ms of in
 | Stage | Contract |
 |---|---|
 | Translate | bytecode → SSA, one block per span, by the rules under Translate; attach interpreter state to each operation that can exit, and to each return and completion; block 0 has no predecessors |
-| Passes | fold → forward → CSE → guard → DCE → promote → simplify → fold → LICM → BCE → DCE; promote also speculates on the scalar kind of an `any` local (Promotion in `pass-system.md`) |
+| Passes | simplify → forward → CSE → promote → fold → LICM → BCE; promote also speculates on the scalar kind of an `any` local (Promotion in `pass-system.md`) |
 | Lower | assign registers by SSA type, including register-passed parameters the machine prologue fills, order blocks in reverse postorder with an edge to the next block falling through, a two-way branch inside a loop falling through, when it can, to the successor that stays in its innermost loop whichever polarity it tests, resolve block parameters with edge moves, fuse a compare into the branch right after it when nothing else uses it |
 | Build | assemble, allocate, encode, publish through `jit.Code` |
 

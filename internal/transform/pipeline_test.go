@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -49,7 +48,7 @@ func TestO1(t *testing.T) {
 
 func TestO2(t *testing.T) {
 	require.Equal(t, names([]pass.Pass[*ssa.Function]{
-		transform.NewFoldPass(), transform.NewSimplifyPass(), transform.NewCSEPass(), transform.NewGuardPass(), transform.NewSplitPass(), transform.NewDCEPass(),
+		transform.NewFoldPass(), transform.NewSimplifyPass(), transform.NewCSEPass(), transform.NewSplitPass(), transform.NewDCEPass(),
 	}), names(transform.O2()))
 
 	t.Run("folds, deduplicates, eliminates a redundant guard, and sweeps the dead code left behind", func(t *testing.T) {
@@ -96,19 +95,11 @@ func TestO2(t *testing.T) {
 }
 
 func TestO3(t *testing.T) {
-	base := []pass.Pass[*ssa.Function]{
-		transform.NewFoldPass(), transform.NewSimplifyPass(), transform.NewForwardPass(), transform.NewCSEPass(), transform.NewGuardPass(),
-		transform.NewDCEPass(), transform.NewPromotePass(), transform.NewSimplifyPass(), transform.NewFoldPass(), transform.NewLICMPass(), transform.NewSplitPass(),
-	}
-
-	t.Run("ends with dead-code removal", func(t *testing.T) {
-		require.Equal(t, names(append(base[:len(base):len(base)], transform.NewDCEPass())), names(transform.O3()))
-	})
-
-	t.Run("runs late passes before the last dead-code removal", func(t *testing.T) {
-		late := transform.NewBCEPass(transform.Profiles{})
-		want := append(base[:len(base):len(base)], late, transform.NewDCEPass())
-		require.Equal(t, names(want), names(transform.O3(late)))
+	t.Run("forwards, deduplicates and sweeps before it promotes, and sweeps last", func(t *testing.T) {
+		require.Equal(t, names([]pass.Pass[*ssa.Function]{
+			transform.NewFoldPass(), transform.NewSimplifyPass(), transform.NewForwardPass(), transform.NewCSEPass(), transform.NewDCEPass(),
+			transform.NewPromotePass(), transform.NewSimplifyPass(), transform.NewFoldPass(), transform.NewLICMPass(), transform.NewSplitPass(), transform.NewDCEPass(),
+		}), names(transform.O3()))
 	})
 
 	t.Run("hoists a loop-invariant computation once CSE has unified a redundant guard, and DCE sweeps the rest", func(t *testing.T) {
@@ -180,12 +171,14 @@ func TestO3(t *testing.T) {
 }
 
 func TestSpeculate(t *testing.T) {
-	t.Run("is O3 with a promotion that speculates, running late passes before the last dead-code removal", func(t *testing.T) {
+	t.Run("removes no dead code, promotes speculatively, and runs late passes last", func(t *testing.T) {
 		late := transform.NewBCEPass(transform.Profiles{})
 		got := transform.Speculate(transform.Profiles{}, nil, late)
-		require.Equal(t, names(transform.O3(late)), names(got))
-		at := slices.IndexFunc(got, func(p pass.Pass[*ssa.Function]) bool { _, ok := p.(*transform.PromotePass); return ok })
-		require.GreaterOrEqual(t, at, 0)
-		require.Equal(t, transform.NewSpeculativePromotePass(transform.Profiles{}, nil), got[at])
+
+		require.Equal(t, names([]pass.Pass[*ssa.Function]{
+			transform.NewSimplifyPass(), transform.NewForwardPass(), transform.NewCSEPass(), transform.NewPromotePass(),
+			transform.NewFoldPass(), transform.NewLICMPass(), late,
+		}), names(got))
+		require.Equal(t, transform.NewSpeculativePromotePass(transform.Profiles{}, nil), got[3])
 	})
 }

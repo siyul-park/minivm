@@ -38,7 +38,6 @@ func pipeline() *pass.Pipeline[*ssa.Function] {
 	pipeline.Add(transform.NewFoldPass())
 	pipeline.Add(transform.NewPromotePass())
 	pipeline.Add(transform.NewCSEPass())
-	pipeline.Add(transform.NewGuardPass())
 	pipeline.Add(transform.NewLICMPass())
 	pipeline.Add(transform.NewDCEPass())
 	return pipeline

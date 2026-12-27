@@ -11,33 +11,29 @@ func O1() []pass.Pass[*ssa.Function] {
 	return []pass.Pass[*ssa.Function]{NewFoldPass(), NewSimplifyPass(), NewDCEPass()}
 }
 
-// O2 adds common subexpression and redundant guard elimination to O1, and
+// O2 adds elimination of common subexpressions and redundant guards to O1, and
 // splits a branch on two type tests into one branch per test.
 func O2() []pass.Pass[*ssa.Function] {
-	return []pass.Pass[*ssa.Function]{NewFoldPass(), NewSimplifyPass(), NewCSEPass(), NewGuardPass(), NewSplitPass(), NewDCEPass()}
+	return []pass.Pass[*ssa.Function]{NewFoldPass(), NewSimplifyPass(), NewCSEPass(), NewSplitPass(), NewDCEPass()}
 }
 
 // O3 adds slot forwarding, promotion and LICM to O2, and simplifies and folds
-// again what promotion exposes. late runs before the last dead-code removal,
-// for a caller's own passes. Its promotion is static, as a compile with no
+// again what promotion exposes. Its promotion is static, as a compile with no
 // deopt requires.
-func O3(late ...pass.Pass[*ssa.Function]) []pass.Pass[*ssa.Function] {
-	return optimized(NewPromotePass(), late)
-}
-
-// Speculate is O3 whose promotion also speculates on the scalar kind of an
-// any local, guarded at entry and refuted by profiles (see
-// NewSpeculativePromotePass). It is the JIT's pipeline, whose late pass
-// reads profiles.
-func Speculate(profiles Profiles, declared []types.Type, late ...pass.Pass[*ssa.Function]) []pass.Pass[*ssa.Function] {
-	return optimized(NewSpeculativePromotePass(profiles, declared), late)
-}
-
-func optimized(promote *PromotePass, late []pass.Pass[*ssa.Function]) []pass.Pass[*ssa.Function] {
-	passes := []pass.Pass[*ssa.Function]{
-		NewFoldPass(), NewSimplifyPass(), NewForwardPass(), NewCSEPass(), NewGuardPass(),
-		NewDCEPass(), promote, NewSimplifyPass(), NewFoldPass(), NewLICMPass(), NewSplitPass(),
+func O3() []pass.Pass[*ssa.Function] {
+	return []pass.Pass[*ssa.Function]{
+		NewFoldPass(), NewSimplifyPass(), NewForwardPass(), NewCSEPass(), NewDCEPass(), NewPromotePass(),
+		NewSimplifyPass(), NewFoldPass(), NewLICMPass(), NewSplitPass(), NewDCEPass(),
 	}
-	passes = append(passes, late...)
-	return append(passes, NewDCEPass())
+}
+
+// Speculate is the JIT's pipeline: the passes of O3 that pay in native code,
+// with a promotion that also speculates on the scalar kind of an any local,
+// guarded at entry and refuted by profiles (see NewSpeculativePromotePass).
+// late runs last, for a caller's own passes. Lowering needs no dead code
+// removed.
+func Speculate(profiles Profiles, declared []types.Type, late ...pass.Pass[*ssa.Function]) []pass.Pass[*ssa.Function] {
+	return append([]pass.Pass[*ssa.Function]{
+		NewSimplifyPass(), NewForwardPass(), NewCSEPass(), NewSpeculativePromotePass(profiles, declared), NewFoldPass(), NewLICMPass(),
+	}, late...)
 }
