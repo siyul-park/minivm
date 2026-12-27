@@ -1,0 +1,513 @@
+.code
+0000:	const.get 0x0009
+0003:	call
+.constants
+0000:	func(f64, f64, f64) struct {x: f64; y: f64; z: f64}
+	0000:	local.get 0x00
+	0002:	local.get 0x01
+	0004:	local.get 0x02
+	0006:	struct.new 0x0000
+	0009:	return
+0001:	func(struct {x: f64; y: f64; z: f64}, struct {x: f64; y: f64; z: f64}) struct {x: f64; y: f64; z: f64}
+	0000:	local.get 0x00
+	0002:	i32.const 0x00000000
+	0007:	struct.get
+	0008:	local.get 0x01
+	0010:	i32.const 0x00000000
+	0015:	struct.get
+	0016:	f64.add
+	0017:	local.get 0x00
+	0019:	i32.const 0x00000001
+	0024:	struct.get
+	0025:	local.get 0x01
+	0027:	i32.const 0x00000001
+	0032:	struct.get
+	0033:	f64.add
+	0034:	local.get 0x00
+	0036:	i32.const 0x00000002
+	0041:	struct.get
+	0042:	local.get 0x01
+	0044:	i32.const 0x00000002
+	0049:	struct.get
+	0050:	f64.add
+	0051:	struct.new 0x0000
+	0054:	return
+0002:	func(struct {x: f64; y: f64; z: f64}, struct {x: f64; y: f64; z: f64}) struct {x: f64; y: f64; z: f64}
+	0000:	local.get 0x00
+	0002:	i32.const 0x00000000
+	0007:	struct.get
+	0008:	local.get 0x01
+	0010:	i32.const 0x00000000
+	0015:	struct.get
+	0016:	f64.sub
+	0017:	local.get 0x00
+	0019:	i32.const 0x00000001
+	0024:	struct.get
+	0025:	local.get 0x01
+	0027:	i32.const 0x00000001
+	0032:	struct.get
+	0033:	f64.sub
+	0034:	local.get 0x00
+	0036:	i32.const 0x00000002
+	0041:	struct.get
+	0042:	local.get 0x01
+	0044:	i32.const 0x00000002
+	0049:	struct.get
+	0050:	f64.sub
+	0051:	struct.new 0x0000
+	0054:	return
+0003:	func(struct {x: f64; y: f64; z: f64}, f64) struct {x: f64; y: f64; z: f64}
+	0000:	local.get 0x00
+	0002:	i32.const 0x00000000
+	0007:	struct.get
+	0008:	local.get 0x01
+	0010:	f64.mul
+	0011:	local.get 0x00
+	0013:	i32.const 0x00000001
+	0018:	struct.get
+	0019:	local.get 0x01
+	0021:	f64.mul
+	0022:	local.get 0x00
+	0024:	i32.const 0x00000002
+	0029:	struct.get
+	0030:	local.get 0x01
+	0032:	f64.mul
+	0033:	struct.new 0x0000
+	0036:	return
+0004:	func(struct {x: f64; y: f64; z: f64}, struct {x: f64; y: f64; z: f64}) f64
+	0000:	local.get 0x00
+	0002:	i32.const 0x00000000
+	0007:	struct.get
+	0008:	local.get 0x01
+	0010:	i32.const 0x00000000
+	0015:	struct.get
+	0016:	f64.mul
+	0017:	local.get 0x00
+	0019:	i32.const 0x00000001
+	0024:	struct.get
+	0025:	local.get 0x01
+	0027:	i32.const 0x00000001
+	0032:	struct.get
+	0033:	f64.mul
+	0034:	f64.add
+	0035:	local.get 0x00
+	0037:	i32.const 0x00000002
+	0042:	struct.get
+	0043:	local.get 0x01
+	0045:	i32.const 0x00000002
+	0050:	struct.get
+	0051:	f64.mul
+	0052:	f64.add
+	0053:	return
+0005:	func(struct {x: f64; y: f64; z: f64}) struct {x: f64; y: f64; z: f64}
+	0000:	local.get 0x00
+	0002:	f64.const 0x3FF0000000000000
+	0011:	local.get 0x00
+	0013:	local.get 0x00
+	0015:	const.get 0x0004
+	0018:	call
+	0019:	f64.sqrt
+	0020:	f64.div
+	0021:	const.get 0x0003
+	0024:	call
+	0025:	return
+0006:	func(struct {center: struct {x: f64; y: f64; z: f64}; radius: f64; shine: f64}, struct {x: f64; y: f64; z: f64}, struct {x: f64; y: f64; z: f64}) f64
+	struct {x: f64; y: f64; z: f64}
+	f64
+	f64
+	f64
+	0000:	local.get 0x01
+	0002:	local.get 0x00
+	0004:	i32.const 0x00000000
+	0009:	struct.get
+	0010:	const.get 0x0002
+	0013:	call
+	0014:	local.set 0x03
+	0016:	local.get 0x03
+	0018:	local.get 0x02
+	0020:	const.get 0x0004
+	0023:	call
+	0024:	local.set 0x04
+	0026:	local.get 0x03
+	0028:	local.get 0x03
+	0030:	const.get 0x0004
+	0033:	call
+	0034:	local.get 0x00
+	0036:	i32.const 0x00000001
+	0041:	struct.get
+	0042:	local.get 0x00
+	0044:	i32.const 0x00000001
+	0049:	struct.get
+	0050:	f64.mul
+	0051:	f64.sub
+	0052:	local.set 0x05
+	0054:	local.get 0x04
+	0056:	local.get 0x04
+	0058:	f64.mul
+	0059:	local.get 0x05
+	0061:	f64.sub
+	0062:	local.set 0x06
+	0064:	local.get 0x06
+	0066:	f64.const 0x0000000000000000
+	0075:	f64.lt
+	0076:	i32.eqz
+	0077:	br_if L0090
+	0080:	f64.const 0xBFF0000000000000
+	0089:	return
+	L0090:
+	0090:	local.get 0x04
+	0092:	f64.neg
+	0093:	local.get 0x06
+	0095:	f64.sqrt
+	0096:	f64.sub
+	0097:	return
+0007:	func([]struct {center: struct {x: f64; y: f64; z: f64}; radius: f64; shine: f64}, struct {x: f64; y: f64; z: f64}, struct {x: f64; y: f64; z: f64}) struct {t: f64; at: struct {x: f64; y: f64; z: f64}; normal: struct {x: f64; y: f64; z: f64}; shine: f64}
+	f64
+	i32
+	i32
+	f64
+	struct {center: struct {x: f64; y: f64; z: f64}; radius: f64; shine: f64}
+	struct {x: f64; y: f64; z: f64}
+	0000:	f64.const 0x412E848000000000
+	0009:	local.set 0x03
+	0011:	i32.const 0xFFFFFFFF
+	0016:	local.set 0x04
+	0018:	i32.const 0x00000000
+	0023:	local.set 0x05
+	L0025:
+	0025:	local.get 0x05
+	0027:	local.get 0x00
+	0029:	array.len
+	0030:	i32.ge_s
+	0031:	br_if L0095
+	0034:	local.get 0x00
+	0036:	local.get 0x05
+	0038:	array.get
+	0039:	local.get 0x01
+	0041:	local.get 0x02
+	0043:	const.get 0x0006
+	0046:	call
+	0047:	local.set 0x06
+	0049:	local.get 0x06
+	0051:	f64.const 0x3F50624DD2F1A9FC
+	0060:	f64.gt
+	0061:	i32.eqz
+	0062:	br_if L0082
+	0065:	local.get 0x06
+	0067:	local.get 0x03
+	0069:	f64.lt
+	0070:	i32.eqz
+	0071:	br_if L0082
+	0074:	local.get 0x06
+	0076:	local.set 0x03
+	0078:	local.get 0x05
+	0080:	local.set 0x04
+	L0082:
+	0082:	local.get 0x05
+	0084:	i32.const 0x00000001
+	0089:	i32.add
+	0090:	local.set 0x05
+	0092:	br L0025
+	L0095:
+	0095:	local.get 0x04
+	0097:	i32.const 0x00000000
+	0102:	i32.ge_s
+	0103:	br_if L0220
+	0106:	local.get 0x02
+	0108:	i32.const 0x00000001
+	0113:	struct.get
+	0114:	f64.const 0xBF50624DD2F1A9FC
+	0123:	f64.ge
+	0124:	i32.eqz
+	0125:	br_if L0130
+	0128:	ref.null
+	0129:	return
+	L0130:
+	0130:	local.get 0x01
+	0132:	i32.const 0x00000001
+	0137:	struct.get
+	0138:	f64.const 0x3FF0000000000000
+	0147:	f64.add
+	0148:	f64.neg
+	0149:	local.get 0x02
+	0151:	i32.const 0x00000001
+	0156:	struct.get
+	0157:	f64.div
+	0158:	local.set 0x06
+	0160:	local.get 0x06
+	0162:	local.get 0x01
+	0164:	local.get 0x02
+	0166:	local.get 0x06
+	0168:	const.get 0x0003
+	0171:	call
+	0172:	const.get 0x0001
+	0175:	call
+	0176:	f64.const 0x0000000000000000
+	0185:	f64.const 0x3FF0000000000000
+	0194:	f64.const 0x0000000000000000
+	0203:	const.get 0x0000
+	0206:	call
+	0207:	f64.const 0x0000000000000000
+	0216:	struct.new 0x0001
+	0219:	return
+	L0220:
+	0220:	local.get 0x00
+	0222:	local.get 0x04
+	0224:	array.get
+	0225:	local.set 0x07
+	0227:	local.get 0x01
+	0229:	local.get 0x02
+	0231:	local.get 0x03
+	0233:	const.get 0x0003
+	0236:	call
+	0237:	const.get 0x0001
+	0240:	call
+	0241:	local.set 0x08
+	0243:	local.get 0x03
+	0245:	local.get 0x08
+	0247:	local.get 0x08
+	0249:	local.get 0x07
+	0251:	i32.const 0x00000000
+	0256:	struct.get
+	0257:	const.get 0x0002
+	0260:	call
+	0261:	const.get 0x0005
+	0264:	call
+	0265:	local.get 0x07
+	0267:	i32.const 0x00000002
+	0272:	struct.get
+	0273:	struct.new 0x0001
+	0276:	return
+0008:	func([]struct {center: struct {x: f64; y: f64; z: f64}; radius: f64; shine: f64}, struct {x: f64; y: f64; z: f64}, struct {x: f64; y: f64; z: f64}, struct {x: f64; y: f64; z: f64}, i32) f64
+	struct {t: f64; at: struct {x: f64; y: f64; z: f64}; normal: struct {x: f64; y: f64; z: f64}; shine: f64}
+	struct {x: f64; y: f64; z: f64}
+	struct {x: f64; y: f64; z: f64}
+	f64
+	f64
+	struct {x: f64; y: f64; z: f64}
+	0000:	local.get 0x00
+	0002:	local.get 0x01
+	0004:	local.get 0x02
+	0006:	const.get 0x0007
+	0009:	call
+	0010:	local.set 0x05
+	0012:	local.get 0x05
+	0014:	ref.is_null
+	0015:	i32.eqz
+	0016:	br_if L0029
+	0019:	f64.const 0x3FC999999999999A
+	0028:	return
+	L0029:
+	0029:	local.get 0x05
+	0031:	i32.const 0x00000002
+	0036:	struct.get
+	0037:	local.set 0x06
+	0039:	local.get 0x05
+	0041:	i32.const 0x00000001
+	0046:	struct.get
+	0047:	local.set 0x07
+	0049:	f64.const 0x3FB999999999999A
+	0058:	local.set 0x08
+	0060:	local.get 0x06
+	0062:	local.get 0x03
+	0064:	const.get 0x0004
+	0067:	call
+	0068:	local.set 0x09
+	0070:	local.get 0x09
+	0072:	f64.const 0x0000000000000000
+	0081:	f64.gt
+	0082:	i32.eqz
+	0083:	br_if L0118
+	0086:	local.get 0x00
+	0088:	local.get 0x07
+	0090:	local.get 0x03
+	0092:	const.get 0x0007
+	0095:	call
+	0096:	ref.is_null
+	0097:	i32.eqz
+	0098:	br_if L0118
+	0101:	local.get 0x08
+	0103:	f64.const 0x3FE999999999999A
+	0112:	local.get 0x09
+	0114:	f64.mul
+	0115:	f64.add
+	0116:	local.set 0x08
+	L0118:
+	0118:	local.get 0x04
+	0120:	i32.const 0x00000000
+	0125:	i32.le_s
+	0126:	br_if L0217
+	0129:	local.get 0x05
+	0131:	i32.const 0x00000003
+	0136:	struct.get
+	0137:	f64.const 0x0000000000000000
+	0146:	f64.gt
+	0147:	i32.eqz
+	0148:	br_if L0217
+	0151:	local.get 0x02
+	0153:	local.get 0x06
+	0155:	f64.const 0x4000000000000000
+	0164:	local.get 0x02
+	0166:	local.get 0x06
+	0168:	const.get 0x0004
+	0171:	call
+	0172:	f64.mul
+	0173:	const.get 0x0003
+	0176:	call
+	0177:	const.get 0x0002
+	0180:	call
+	0181:	local.set 0x0A
+	0183:	local.get 0x08
+	0185:	local.get 0x05
+	0187:	i32.const 0x00000003
+	0192:	struct.get
+	0193:	local.get 0x00
+	0195:	local.get 0x07
+	0197:	local.get 0x0A
+	0199:	local.get 0x03
+	0201:	local.get 0x04
+	0203:	i32.const 0x00000001
+	0208:	i32.sub
+	0209:	const.get 0x0008
+	0212:	call
+	0213:	f64.mul
+	0214:	f64.add
+	0215:	local.set 0x08
+	L0217:
+	0217:	local.get 0x08
+	0219:	return
+0009:	func() i32
+	[]struct {center: struct {x: f64; y: f64; z: f64}; radius: f64; shine: f64}
+	struct {x: f64; y: f64; z: f64}
+	struct {x: f64; y: f64; z: f64}
+	f64
+	i32
+	i32
+	struct {x: f64; y: f64; z: f64}
+	0000:	i32.const 0x00000004
+	0005:	array.new_default 0x0002
+	0008:	local.set 0x00
+	0010:	local.get 0x00
+	0012:	i32.const 0x00000000
+	0017:	f64.const 0x0000000000000000
+	0026:	f64.const 0x0000000000000000
+	0035:	f64.const 0x4010000000000000
+	0044:	const.get 0x0000
+	0047:	call
+	0048:	f64.const 0x3FF0000000000000
+	0057:	f64.const 0x3FE0000000000000
+	0066:	struct.new 0x0003
+	0069:	array.set
+	0070:	local.get 0x00
+	0072:	i32.const 0x00000001
+	0077:	f64.const 0x4000000000000000
+	0086:	f64.const 0x3FE0000000000000
+	0095:	f64.const 0x4014000000000000
+	0104:	const.get 0x0000
+	0107:	call
+	0108:	f64.const 0x3FF0000000000000
+	0117:	f64.const 0x3FD3333333333333
+	0126:	struct.new 0x0003
+	0129:	array.set
+	0130:	local.get 0x00
+	0132:	i32.const 0x00000002
+	0137:	f64.const 0xC000000000000000
+	0146:	f64.const 0x3FC999999999999A
+	0155:	f64.const 0x4014000000000000
+	0164:	const.get 0x0000
+	0167:	call
+	0168:	f64.const 0x3FF3333333333333
+	0177:	f64.const 0x0000000000000000
+	0186:	struct.new 0x0003
+	0189:	array.set
+	0190:	local.get 0x00
+	0192:	i32.const 0x00000003
+	0197:	f64.const 0x3FE0000000000000
+	0206:	f64.const 0x3FF8000000000000
+	0215:	f64.const 0x4018000000000000
+	0224:	const.get 0x0000
+	0227:	call
+	0228:	f64.const 0x3FE6666666666666
+	0237:	f64.const 0x3FE999999999999A
+	0246:	struct.new 0x0003
+	0249:	array.set
+	0250:	f64.const 0x3FF0000000000000
+	0259:	f64.const 0x4000000000000000
+	0268:	f64.const 0xBFF0000000000000
+	0277:	const.get 0x0000
+	0280:	call
+	0281:	const.get 0x0005
+	0284:	call
+	0285:	local.set 0x01
+	0287:	f64.const 0x0000000000000000
+	0296:	f64.const 0x0000000000000000
+	0305:	f64.const 0xC000000000000000
+	0314:	const.get 0x0000
+	0317:	call
+	0318:	local.set 0x02
+	0320:	f64.const 0x0000000000000000
+	0329:	local.set 0x03
+	0331:	i32.const 0x00000000
+	0336:	local.set 0x04
+	L0338:
+	0338:	local.get 0x04
+	0340:	i32.const 0x0000000C
+	0345:	i32.ge_s
+	0346:	br_if L0480
+	0349:	i32.const 0x00000000
+	0354:	local.set 0x05
+	L0356:
+	0356:	local.get 0x05
+	0358:	i32.const 0x0000000C
+	0363:	i32.ge_s
+	0364:	br_if L0467
+	0367:	local.get 0x05
+	0369:	i32.to_f64_s
+	0370:	f64.const 0x4016000000000000
+	0379:	f64.sub
+	0380:	f64.const 0x4018000000000000
+	0389:	f64.div
+	0390:	f64.const 0x4016000000000000
+	0399:	local.get 0x04
+	0401:	i32.to_f64_s
+	0402:	f64.sub
+	0403:	f64.const 0x4018000000000000
+	0412:	f64.div
+	0413:	f64.const 0x4000000000000000
+	0422:	const.get 0x0000
+	0425:	call
+	0426:	const.get 0x0005
+	0429:	call
+	0430:	local.set 0x06
+	0432:	local.get 0x03
+	0434:	local.get 0x00
+	0436:	local.get 0x02
+	0438:	local.get 0x06
+	0440:	local.get 0x01
+	0442:	i32.const 0x00000002
+	0447:	const.get 0x0008
+	0450:	call
+	0451:	f64.add
+	0452:	local.set 0x03
+	0454:	local.get 0x05
+	0456:	i32.const 0x00000001
+	0461:	i32.add
+	0462:	local.set 0x05
+	0464:	br L0356
+	L0467:
+	0467:	local.get 0x04
+	0469:	i32.const 0x00000001
+	0474:	i32.add
+	0475:	local.set 0x04
+	0477:	br L0338
+	L0480:
+	0480:	local.get 0x03
+	0482:	f64.const 0x408F400000000000
+	0491:	f64.mul
+	0492:	f64.to_i32_s
+	0493:	return
+.types
+0000:	struct {x: f64; y: f64; z: f64}
+0001:	struct {t: f64; at: struct {x: f64; y: f64; z: f64}; normal: struct {x: f64; y: f64; z: f64}; shine: f64}
+0002:	[]struct {center: struct {x: f64; y: f64; z: f64}; radius: f64; shine: f64}
+0003:	struct {center: struct {x: f64; y: f64; z: f64}; radius: f64; shine: f64}

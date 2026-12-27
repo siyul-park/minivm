@@ -1,0 +1,38 @@
+repeated := "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGG"
+drawn := "acgt"
+
+result := func() {
+    cumulative := [0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008]
+    for i := 1; i < len(cumulative); i++ {
+        cumulative[i] += cumulative[i-1]
+    }
+
+    out := []
+    for i := 0; i < 600; i++ {
+        out = append(out, int(repeated[i % len(repeated)]))
+        if i % 60 == 59 {
+            out = append(out, 10)
+        }
+    }
+    seed := 42
+    for i := 0; i < 1200; i++ {
+        seed = (seed * 3877 + 29573) % 139968
+        r := float(seed) / 139968.0
+        k := 0
+        for k < len(cumulative)-1 && r >= cumulative[k] {
+            k++
+        }
+        out = append(out, int(drawn[k]))
+        if i % 60 == 59 {
+            out = append(out, 10)
+        }
+    }
+
+    a := 1
+    b := 0
+    for c in out {
+        a = (a + c) % 65521
+        b = (b + a) % 65521
+    }
+    return b * 7 + a
+}()

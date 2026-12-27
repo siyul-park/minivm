@@ -1,0 +1,84 @@
+math := import("math")
+
+vec := func(x, y, z) {
+    return {x: x, y: y, z: z}
+}
+add := func(a, b) {
+    return vec(a.x + b.x, a.y + b.y, a.z + b.z)
+}
+sub := func(a, b) {
+    return vec(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+scale := func(a, k) {
+    return vec(a.x * k, a.y * k, a.z * k)
+}
+dot := func(a, b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z
+}
+unit := func(a) {
+    return scale(a, 1.0 / math.sqrt(dot(a, a)))
+}
+meet := func(s, o, d) {
+    v := sub(o, s.center)
+    b := dot(v, d)
+    q := b * b - (dot(v, v) - s.radius * s.radius)
+    if q < 0.0 {
+        return -1.0
+    }
+    return -b - math.sqrt(q)
+}
+nearest := func(scene, o, d) {
+    best := 1000000.0
+    found := undefined
+    for s in scene {
+        t := meet(s, o, d)
+        if t > 0.001 && t < best {
+            best = t
+            found = s
+        }
+    }
+    if found == undefined {
+        if d.y >= -0.001 {
+            return undefined
+        }
+        t := -(o.y + 1.0) / d.y
+        return {at: add(o, scale(d, t)), normal: vec(0.0, 1.0, 0.0), shine: 0.0}
+    }
+    at := add(o, scale(d, best))
+    return {at: at, normal: unit(sub(at, found.center)), shine: found.shine}
+}
+shade := func(scene, o, d, light, depth) {
+    h := nearest(scene, o, d)
+    if h == undefined {
+        return 0.2
+    }
+    c := 0.1
+    k := dot(h.normal, light)
+    if k > 0.0 && nearest(scene, h.at, light) == undefined {
+        c += 0.8 * k
+    }
+    if depth > 0 && h.shine > 0.0 {
+        r := sub(d, scale(h.normal, 2.0 * dot(d, h.normal)))
+        c += h.shine * shade(scene, h.at, r, light, depth - 1)
+    }
+    return c
+}
+
+result := func() {
+    scene := [
+        {center: vec(0.0, 0.0, 4.0), radius: 1.0, shine: 0.5},
+        {center: vec(2.0, 0.5, 5.0), radius: 1.0, shine: 0.3},
+        {center: vec(-2.0, 0.2, 5.0), radius: 1.2, shine: 0.0},
+        {center: vec(0.5, 1.5, 6.0), radius: 0.7, shine: 0.8}
+    ]
+    light := unit(vec(1.0, 2.0, -1.0))
+    eye := vec(0.0, 0.0, -2.0)
+    sum := 0.0
+    for y := 0; y < 12; y++ {
+        for x := 0; x < 12; x++ {
+            d := unit(vec((float(x) - 5.5) / 6.0, (5.5 - float(y)) / 6.0, 2.0))
+            sum += shade(scene, eye, d, light, 2)
+        }
+    }
+    return int(sum * 1000.0)
+}()

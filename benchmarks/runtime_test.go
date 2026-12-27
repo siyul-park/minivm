@@ -481,6 +481,8 @@ func benchmarkYaegi(b *testing.B, name string, source registry.Source, result ty
 			b.Skip("Yaegi execution is impractical for this recursive workload")
 		case "coroutine-gen", "coroutine-pingpong":
 			b.Skip("Yaegi does not provide the iter package")
+		case "richards":
+			b.Skip("Yaegi panics on the fixture's linked task and packet structs")
 		}
 
 		var captured registry.Spec
