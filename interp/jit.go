@@ -119,23 +119,22 @@ type shared struct {
 	profiles profiles
 
 	// lost holds each OSR header, by key, whose compile failed for good, and
-	// failed each function's, by address: the interpreter that
-	// drains a job is not the only one that waits for it. A call reads
-	// failed, so it is no map.
+	// failed each function's, by address: the interpreter that drains a job
+	// is not the only one that waits for it. A call reads failed, so it is no
+	// map.
 	lost   sync.Map
 	failed []atomic.Bool
 
-	mu sync.Mutex
-
 	// calls is the pool-wide CALL count per address, added to by every
 	// native sharing r while the address has no published code: a pooled
-	// workload's calls compile after about threshold total calls,
-	// not threshold calls to any one interpreter.
+	// workload's calls compile after about threshold total calls, not
+	// threshold calls to any one interpreter.
 	calls []atomic.Int64
 
 	// totals is the pool-wide entry count per OSR/entry header, added to by
 	// every native sharing r while the site is unsubmitted; built lazily
 	// under mu.
+	mu     sync.Mutex
 	totals map[key]*atomic.Int64
 
 	refs atomic.Int64

@@ -30,8 +30,9 @@ type Unit struct {
 	OSR bool
 }
 
-// Compile translates u at its IP, optimizes it, and lowers it with m. A lowering that finds an inlined operation it cannot give its
-// own state (ErrInlined) is compiled again without inlining.
+// Compile translates u at its IP, optimizes it, and lowers it with m. A
+// lowering that finds an inlined operation it cannot give its own state
+// (ErrInlined) is compiled again without inlining.
 func Compile(u Unit, m Machine) (*jit.Code, error) {
 	c, err := build(u, m, true)
 	if errors.Is(err, ErrInlined) {

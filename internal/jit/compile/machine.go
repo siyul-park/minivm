@@ -16,12 +16,11 @@ type Machine interface {
 	Arch() asm.Arch
 	// Reserve returns registers reserved from allocation.
 	Reserve() []asm.PReg
-	// Prologue begins a function at address, whose shape is l; count
-	// requests its entry hotness counter. A Machine lowers many functions in
-	// sequence (a Queue worker reuses one), so Prologue resets all
-	// per-function state. Prologue moves each l.Arguments entry's incoming
-	// value into args, one register of its class per entry, and keeps
-	// l.Registers for TermReturn to consult.
+	// Prologue begins a function at address, whose shape is l. A Machine
+	// lowers many functions in sequence (a Queue worker reuses one), so
+	// Prologue resets all per-function state. Prologue moves each l.Arguments
+	// entry's incoming value into args, one register of its class per entry,
+	// and keeps l.Registers for TermReturn to consult.
 	Prologue(a *asm.Assembler, address int, l Layout, args []asm.VReg)
 	// Epilogue ends the native function.
 	Epilogue(a *asm.Assembler)

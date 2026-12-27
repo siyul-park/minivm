@@ -636,8 +636,8 @@ func (p *policy) pending(addr int) bool {
 	return addr < len(p.units) && !p.shared.failed[addr].Load() && p.shared.cache.Code(addr) == nil
 }
 
-// raise is the shift addr's invalidations apply to its call
-// thresholds: 4× per invalidation under the automatic policy, none when fixed.
+// raise is the shift addr's invalidations apply to its call threshold: 4× per
+// invalidation under the automatic policy, none when fixed.
 func (p *policy) raise(addr int) uint {
 	return 2 * uint(p.units[addr].backoff)
 }

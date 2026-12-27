@@ -1128,7 +1128,7 @@ func (l *lowering) point(op ssa.Operation, frame ssa.Frame, args int) *point {
 		}
 	}
 	slices.Sort(p.Consts)
-	// An image another writer wrote may hold a value of another kind than a guard
+	// An image this unit did not write may hold a value of another kind than a guard
 	// this unit passed assumed, which decides more than the values it yields:
 	// folded tests of it, and the constants chosen by them.
 	p.rewinds = p.rewinds && !l.speculated()
@@ -1564,9 +1564,9 @@ func (l *lowering) layout() []int {
 // registers reports fn's register-convention results: at most two, of any
 // kind (an i64 one stays raw; Go boxes it). A function outside that shape
 // returns nil, so Return keeps boxing results to slots and Enter's stub
-// boxes nothing beyond the slot layout. The same static fact governs every unit
-// of fn, so a caller compiled separately from its callee always
-// agrees with it.
+// boxes nothing beyond the slot layout. The same static fact governs every
+// unit of fn, so a caller compiled separately from its callee always agrees
+// with it.
 func registers(fn *types.Function) []types.Kind {
 	if fn == nil || fn.Typ == nil {
 		return nil
@@ -1577,7 +1577,7 @@ func registers(fn *types.Function) []types.Kind {
 // arguments reports fn's register-convention parameters: at most two, of any
 // kind (an i64 one stays raw), in the target's register-convention registers
 // like registers' results. Every other function passes its arguments through
-// slots alone. Caller and callee agree on this static fact of fn at every
+// slots alone. Caller and callee agree on this static fact of fn in every
 // unit.
 func arguments(fn *types.Function) []types.Kind {
 	if fn == nil || fn.Typ == nil {
