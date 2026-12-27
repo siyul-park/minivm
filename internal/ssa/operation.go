@@ -123,7 +123,8 @@ type Shape struct {
 	Form Form
 	// Key is the key kind of a FormMap.
 	Key types.Kind
-	// Elem is the element kind of a FormArray or FormMap.
+	// Elem is the element kind of a FormArray or FormMap, or the declared kind
+	// of the field a specialized struct.set writes.
 	Elem types.Kind
 	// Type identifies the struct type of a FormStruct, the function type of
 	// a FormClosure or FormSignature, or that of a FormResume's

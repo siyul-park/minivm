@@ -18705,6 +18705,53 @@ func TestInterpreter_Run(t *testing.T) {
 		requireNative(t, program.New(code, program.WithConstants(mix), program.WithLocals(types.TypeI32(), types.TypeI32())))
 	})
 
+	t.Run("converts a value to the declared kind of the struct field it writes natively", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		node := types.NewStructType(types.NewStructField(types.TypeI32()))
+		record := types.NewStructType(
+			types.NewStructField(types.TypeI1()), types.NewStructField(types.TypeI1()), types.NewStructField(types.TypeI1()),
+			types.NewStructField(types.TypeI8()), types.NewStructField(types.TypeI8()), types.NewStructField(types.TypeI8()),
+			types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI64()),
+			types.NewStructField(types.TypeF32()), types.NewStructField(types.TypeF64()),
+			types.NewStructField(types.TypeAny()), types.NewStructField(types.TypeAny()),
+		)
+		body := fnOf(t, &types.FunctionType{Params: []types.Type{record}, Returns: []types.Type{record}}, []types.Type{types.TypeI32()}, func(b *instr.Builder) {
+			loop, done := b.Label(), b.Label()
+			set := func(field uint64, value func()) {
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, field)
+				value()
+				b.Emit(instr.STRUCT_SET)
+			}
+			i32 := func(v int32) func() {
+				return func() { b.Emit(instr.I32_CONST, uint64(uint32(v))) }
+			}
+			counter := func() { b.Emit(instr.LOCAL_GET, 1) }
+			b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 64).Emit(instr.I32_GE_S).BrIf(done)
+			set(0, i32(2))
+			set(1, i32(256))
+			set(2, i32(-1))
+			set(3, i32(256))
+			set(4, i32(130))
+			set(5, counter)
+			set(6, func() { b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 4).Emit(instr.STRUCT_GET) })
+			set(7, func() { b.Emit(instr.I64_CONST, 1<<40) })
+			set(8, func() { b.Emit(instr.F32_CONST, uint64(math.Float32bits(1.5))) })
+			set(9, func() { b.Emit(instr.F64_CONST, math.Float64bits(2.5)) })
+			set(10, func() { b.Emit(instr.CONST_GET, 0) })
+			set(10, func() { b.Emit(instr.CONST_GET, 1) })
+			set(11, func() { b.Emit(instr.CONST_GET, 0) })
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+			b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		})
+		b := instr.NewBuilder()
+		b.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.DUP).Emit(instr.I32_CONST, 11).Emit(instr.STRUCT_NEW_DEFAULT, 1).Emit(instr.STRUCT_SET)
+		b.Emit(instr.CONST_GET, 2).Emit(instr.CALL)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		requireNative(t, program.New(code, program.WithTypes(record, node),
+			program.WithConstants(types.String("held"), types.String("other"), body)))
+	})
+
 	t.Run("a served host call preserves a live float and returns mixed results", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		setup := interp.MustNew(program.New(nil))

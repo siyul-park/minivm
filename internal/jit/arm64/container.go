@@ -302,10 +302,23 @@ func limit(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	return true
 }
 
-// field returns v widened to a struct.Data slot's 64 bits. Unlike box, an i64
-// or f64 stores its raw bits, since struct.Data is not NaN-boxed.
-func field(a *asm.Assembler, s compile.Site, v ssa.Value) asm.Reg {
-	src, k := s.Reg(v), s.Type(v).Kind()
+// field returns v widened to a struct.Data slot's 64 bits for a field of kind
+// k, converting a narrow v as Struct.SetField does. Unlike box, an i64 or f64
+// stores its raw bits, since struct.Data is not NaN-boxed.
+func field(a *asm.Assembler, s compile.Site, v ssa.Value, k types.Kind) asm.Reg {
+	src, from := s.Reg(v), s.Type(v).Kind()
+	if k == types.KindI1 && from != types.KindI1 {
+		if from == types.KindI8 {
+			a.Emit(target.SBFX(target.W16, src, 0, 8), target.CMPI(target.W16, 0))
+		} else {
+			a.Emit(target.CMPI(src, 0))
+		}
+		a.Emit(target.CSET(target.X16, target.CondNE))
+		return target.X16
+	}
+	if k == types.KindI8 || from == types.KindI8 {
+		k = types.KindI8
+	}
 	switch k {
 	case types.KindI64, types.KindF64, types.KindRef:
 		return src

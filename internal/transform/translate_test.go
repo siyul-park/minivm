@@ -1357,13 +1357,39 @@ blk0: ()
 		require.Contains(t, ssa.Format(out), "kind ref")
 	})
 
-	t.Run("guards a struct store through a generic struct shape", func(t *testing.T) {
-		record := types.NewStructType(types.NewStructField(types.TypeI32()))
+	t.Run("guards a struct store of a constant field through its declared type and the field's kind", func(t *testing.T) {
+		record := types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI1()))
 		fn := &types.Function{
 			Typ: &types.FunctionType{},
 			Code: assemble(t, func(b *instr.Builder) {
+				b.Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_NEW, 0).
+					Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 5).Emit(instr.STRUCT_SET).Emit(instr.RETURN)
+			})}
+
+		out, _, err := transform.Translate(transform.Module{Types: []types.Type{record}}, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+
+		shapes := map[ssa.Op]ssa.Shape{}
+		for _, op := range out.Block(0).Operations {
+			if op.Op == ssa.OpGuardShape || op.Op == ssa.OpStructSet {
+				shapes[op.Op] = op.Shape
+			}
+		}
+		typ := uintptr(unsafe.Pointer(record))
+		require.Equal(t, map[ssa.Op]ssa.Shape{
+			ssa.OpGuardShape: {Form: ssa.FormStruct, Type: typ},
+			ssa.OpStructSet:  {Form: ssa.FormStruct, Type: typ, Elem: types.KindI1},
+		}, shapes)
+	})
+
+	t.Run("guards a struct store of a dynamic field through a generic struct shape", func(t *testing.T) {
+		record := types.NewStructType(types.NewStructField(types.TypeI32()))
+		fn := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}},
+			Code: assemble(t, func(b *instr.Builder) {
 				b.Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_NEW, 0).
-					Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 5).Emit(instr.STRUCT_SET).Emit(instr.RETURN)
+					Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 5).Emit(instr.STRUCT_SET).Emit(instr.RETURN)
 			})}
 
 		out, _, err := transform.Translate(transform.Module{Types: []types.Type{record}}, nil, 1, fn, 0)
@@ -1375,13 +1401,13 @@ blk0: ()
 	v1:i32 = const 0
 	v3:state = state {addr=1 base=0 ip=5 returns=0 stack=[v1]}
 	v2:ref = exec struct.new v1 state v3
-	v4:i32 = const 0
+	v4:i32 = load local[0]
 	v5:i32 = const 5
-	v7:state = state {addr=1 base=0 ip=18 returns=0 stack=[v2 owned, v4, v5]}
+	v7:state = state {addr=1 base=0 ip=15 returns=0 stack=[v2 owned, v4, v5]}
 	v6:ref = guard.shape v2 struct type 0x0 state v7
 	struct.set v6, v4, v5 state v7
 	ref.release v6 state v7
-	v8:state = state {addr=1 base=0 ip=19 returns=0 stack=[]}
+	v8:state = state {addr=1 base=0 ip=16 returns=0 stack=[]}
 	return state v8
 `, ssa.Format(out))
 	})

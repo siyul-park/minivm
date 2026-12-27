@@ -335,7 +335,7 @@ func (w *walker) operate(inst instr.Instruction) bool {
 		if !ok {
 			return false
 		}
-		w.guard(len(w.stack)-3, ssa.Shape{Form: ssa.FormStruct})
+		w.guard(len(w.stack)-3, ssa.Shape{Form: ssa.FormStruct, Type: w.written().Type})
 		w.apply(operation, pops, named, results)
 		return true
 	case instr.REF_CAST:
@@ -612,6 +612,9 @@ func (w *walker) apply(opcode instr.Opcode, pops, named int, results []fact) {
 	case adopted > 0:
 		w.own(len(w.stack) - 1)
 	}
+	if opcode == instr.STRUCT_SET {
+		shape = w.written()
+	}
 	args := values(w.stack[len(w.stack)-named:])
 	consumed := append([]operand(nil), w.stack[len(w.stack)-pops:]...)
 	w.stack = w.stack[:len(w.stack)-pops]
@@ -699,6 +702,17 @@ func (w *walker) allocation(result fact) ssa.Shape {
 		return ssa.Shape{Form: ssa.FormStruct, Type: uintptr(unsafe.Pointer(result.structType)), Index: index}
 	}
 	return ssa.Shape{Form: ssa.FormArray, Elem: result.arrayType.ElemKind, Type: uintptr(unsafe.Pointer(result.arrayType)), Index: index}
+}
+
+// written is the specialization of a struct.set of a constant field of a
+// declared struct type, naming that type and the field's kind so lowering
+// writes it with no walk of the type; else none.
+func (w *walker) written() ssa.Shape {
+	at, record := w.Operand(1), w.record(w.Operand(2))
+	if record == nil || !at.Const || at.Int < 0 || int(at.Int) >= len(record.Fields) {
+		return ssa.Shape{}
+	}
+	return ssa.Shape{Form: ssa.FormStruct, Type: uintptr(unsafe.Pointer(record)), Elem: record.Fields[at.Int].Kind}
 }
 
 // call adopts every stack entry a CALL pops except a callee and an argument

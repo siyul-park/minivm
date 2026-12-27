@@ -240,7 +240,7 @@ func attributes(o Operation) error {
 	}
 	compares := o.Op == OpIntCmp || o.Op == OpFloatCmp || o.Op == OpRefCmp || o.Op == OpStringCmp
 	callee := o.Op == OpExec || o.Op == OpCall
-	shaped := o.Op == OpGuardShape || o.Op == OpArrayNewDefault || o.Op == OpStructNewDefault || o.Op == OpRefTest || o.Op == OpRefCast || o.Op == OpNext
+	shaped := o.Op == OpGuardShape || o.Op == OpArrayNewDefault || o.Op == OpStructNewDefault || o.Op == OpRefTest || o.Op == OpRefCast || o.Op == OpNext || o.Op == OpStructSet
 	for _, err := range []error{
 		used(compares || o.Cond == 0, "condition"),
 		used(o.Op == OpExec || o.Code == 0, "opcode"),

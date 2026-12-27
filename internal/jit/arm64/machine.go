@@ -2178,10 +2178,12 @@ func (m *Machine) structGet(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 	return true
 }
 
-// structSet writes a statically typed value to a dynamically indexed guarded
-// struct. Bounds use the runtime field count; a field whose declared kind
-// differs from the value's deopts, since threaded SetField converts by the
-// declared kind; ref fields release the old value and adopt the new one.
+// structSet writes a statically typed value to a guarded struct. A struct.set
+// specialized (op.Shape) to the struct type the guard pins names the kind of
+// its constant field, and the value converts to it. Else bounds use the
+// runtime field count, and a field whose declared kind differs from the
+// value's deopts, since threaded SetField converts by the declared kind. A ref
+// field releases the old value and adopts the new one.
 func (m *Machine) structSet(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	shape, ok := m.guards[op.Args[0]]
 	if !ok || shape.Form != ssa.FormStruct {
@@ -2190,6 +2192,9 @@ func (m *Machine) structSet(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 	kind := s.Type(op.Args[2]).Kind()
 	if !kind.IsNumeric() && kind != types.KindRef {
 		return false
+	}
+	if op.Shape.Type != 0 && op.Shape.Type == shape.Type {
+		return m.fieldSet(a, op, s, op.Shape.Elem)
 	}
 
 	data := m.container(a, s.Reg(op.Args[0]))
@@ -2209,13 +2214,46 @@ func (m *Machine) structSet(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 	a.Emit(target.LDR(base, data, int16(jit.OffsetStructData)))
 	off := m.offset(a, base, idx, 3)
 
-	val := field(a, s, op.Args[2])
+	val := field(a, s, op.Args[2], kind)
 	if kind == types.KindRef {
 		m.replace(a, s, address{base: off}, val)
 	} else {
 		a.Emit(target.STR(val, off, 0))
 	}
 	return true
+}
+
+// fieldSet writes the constant field op names of a struct whose type the guard
+// pinned, of declared kind k.
+func (m *Machine) fieldSet(a *asm.Assembler, op ssa.Operation, s compile.Site, k types.Kind) bool {
+	c, ok := s.Const(op.Args[1])
+	if !ok || int32(c) < 0 || !converts(s.Type(op.Args[2]).Kind(), k) {
+		return false
+	}
+	data := m.container(a, s.Reg(op.Args[0]))
+	at := address{base: m.vreg()}
+	a.Emit(target.LDR(at.base, data, int16(jit.OffsetStructData)))
+	if int(int32(c)) <= imm12 {
+		at.offset = int16(c * 8)
+	} else {
+		idx := m.vreg()
+		a.Emit(target.SXTW(idx, s.Reg(op.Args[1])))
+		at.base = m.offset(a, at.base, idx, 3)
+	}
+	val := field(a, s, op.Args[2], k)
+	if k == types.KindRef {
+		m.replace(a, s, at, val)
+		return true
+	}
+	a.Emit(at.row(target.STR, target.STRR, val))
+	return true
+}
+
+// converts reports whether field converts a value of kind from into a field of
+// kind to: the same kind, or one narrow kind into another.
+func converts(from, to types.Kind) bool {
+	narrow := func(k types.Kind) bool { return k == types.KindI1 || k == types.KindI8 || k == types.KindI32 }
+	return from == to || narrow(from) && narrow(to)
 }
 
 // mapLen loads the entry count of a guarded map.
