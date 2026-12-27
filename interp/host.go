@@ -49,8 +49,8 @@ type HostFunction struct {
 // of what the word holds. It holds no reference either, so a word it returns
 // comes with its own.
 //
-// The traced pointer keeps the source alive,
-// and the Go type fixes the view's field layout for its lifetime.
+// The traced pointer keeps the source alive, and the Go type fixes the view's
+// field layout for its lifetime.
 type HostStruct struct {
 	typ      *types.StructType
 	fields   []field

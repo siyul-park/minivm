@@ -194,8 +194,8 @@ type option struct {
 // copier copies the values of src that one root reaches into dst. seen maps a
 // copied address of src to the word dst holds for it, so a value shared or
 // cyclic in src is shared or cyclic in dst; made lists the addresses of src
-// whose copy exists but is not filled yet. An object is linked to its parent
-// as soon as it is made, so one reference to the root owns the whole copy.
+// that have a copy, in the order they are filled. The copier holds one
+// reference to each copy until it ends.
 type copier struct {
 	dst, src *Interpreter
 	seen     map[int]types.Boxed
@@ -1878,9 +1878,10 @@ func (c *copier) cont(v *Continuation) int {
 	return c.dst.heap.Add(c.dst.over(c.word(types.BoxRef(v.held))))
 }
 
-// over returns a fresh continuation over callee, which it retains. A host callee becomes a body that runs it once; a
-// resume after it suspends returns the values it delivers, the tag's returns,
-// as the call's own, as a suspended host call at a CALL does.
+// over returns a fresh continuation over callee, which it retains. A host callee
+// becomes a body that runs it once; a resume after it suspends returns the
+// values it delivers, the tag's returns, as the call's own, as a suspended host
+// call at a CALL does.
 func (i *Interpreter) over(callee types.Boxed) *Continuation {
 	c := &Continuation{held: callee.Ref()}
 	switch fn := i.heap.At(c.held).(type) {
