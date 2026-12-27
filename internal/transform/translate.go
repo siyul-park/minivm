@@ -235,7 +235,8 @@ func Borrows(function *types.Function) []bool {
 // Deliverable reports the tag at index of tags and its bit, the lowest index
 // of the same tag, when native code delivers it: within the first 64 tags,
 // with every param and return of a kind a slot word unboxes to without a
-// guard (no i64).
+// guard (no i64). It says nothing of the operands: a raw i64 passes to an any
+// param, and the SUSPEND boxes it.
 func Deliverable(tags []*types.Tag, index int) (*types.Tag, int, bool) {
 	if index < 0 || index >= len(tags) {
 		return nil, 0, false

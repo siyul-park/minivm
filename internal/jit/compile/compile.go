@@ -1041,15 +1041,29 @@ func (l *lowering) suspend(op ssa.Operation) error {
 	if inst.Opcode() != instr.SUSPEND || !ok || len(op.Args) != len(tag.Type.Params) {
 		return fmt.Errorf("%w: suspend at ip %d", ErrUnsupported, frame.IP)
 	}
-	fallback := l.fallback()
+	overflow, fallback := l.fallback(), l.fallback()
 	p := l.point(op, frame, len(op.Args))
 	if p == nil {
-		l.m.Branch(l.a, ssa.Terminator{Term: ssa.TermJump}, l, []asm.Label{fallback}, l.a.Label())
+		l.m.Branch(l.a, ssa.Terminator{Term: ssa.TermJump}, l, []asm.Label{overflow}, l.a.Label())
 		return nil
 	}
 	p.Results, p.Return = op.Results, l.a.Label()
-	l.m.Suspend(l.a, Suspend{Bit: bit, Params: op.Args, Point: p.Point, Fallback: fallback}, l)
+	// Past overflow every param stands boxed in its operand slot.
+	l.outlets[l.deopts[len(l.deopts)-1].id].exit.Frame.Boxes = l.wide(op.Args, p.Base)
+	l.m.Suspend(l.a, Suspend{Bit: bit, Params: op.Args, Point: p.Point, Fallback: fallback, Overflow: overflow}, l)
 	return nil
+}
+
+// wide are the slots of args, from base, that hold a box native code made: a
+// raw i64 among them, whatever type the slot it passes to declares.
+func (l *lowering) wide(args []ssa.Value, base int) []int {
+	var slots []int
+	for j, v := range args {
+		if l.f.Type(v) == ssa.TypeI64 {
+			slots = append(slots, base+j)
+		}
+	}
+	return slots
 }
 
 // fallback places a deopt stub that falls back rather than refutes a

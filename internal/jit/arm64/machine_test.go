@@ -6174,13 +6174,13 @@ func TestMachine_Suspend(t *testing.T) {
 	suspend := func() (*arm64.Machine, *asm.Assembler, asm.Label, compile.Point, int) {
 		m, a := arm64.New(), asm.New(target.New())
 		m.Prologue(a, 0, true, compile.Layout{}, nil)
-		fallback := a.Label()
+		overflow, fallback := a.Label(), a.Label()
 		p := compile.Point{
 			Function: 5, IP: 12, Slots: 2, Base: 3, Stack: []ssa.Operand{{Value: 1}}, Locals: []ssa.Local{{Index: 0, Value: 4}},
 			Results: []ssa.Value{1}, Return: a.Label(), Entry: a.Label(),
 		}
 		start := len(a.Rows())
-		m.Suspend(a, compile.Suspend{Bit: 1, Params: []ssa.Value{3}, Point: p, Fallback: fallback}, r)
+		m.Suspend(a, compile.Suspend{Bit: 1, Params: []ssa.Value{3}, Point: p, Fallback: fallback, Overflow: overflow}, r)
 		return m, a, fallback, p, start
 	}
 	// boxed stores i32 value v to slot.
@@ -6199,6 +6199,7 @@ func TestMachine_Suspend(t *testing.T) {
 	t.Run("writes its image statically and returns to its resumer when it runs at the body root", func(t *testing.T) {
 		_, a, fallback, _, start := suspend()
 		rows := a.Rows()[start:]
+		overflow := fallback - 1
 
 		// Suspend makes retry, search, skip, deep and ready after the
 		// point's labels.
@@ -6212,7 +6213,11 @@ func TestMachine_Suspend(t *testing.T) {
 				target.ADD(target.X16, target.X25, target.X16),
 				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
 				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBHI, fallback),
+				target.BCondLabel(target.OpBHI, overflow),
+			},
+			// The param stands boxed in its operand slot before the search.
+			boxed(3, 24),
+			[]asm.Instruction{
 				target.LDR(prompt, arm64.Ctx, int16(jit.OffsetPrompt)),
 				target.SUBI(prompt, prompt, uint16(jit.SizeofPrompt)),
 				target.LDR(target.X16, prompt, int16(jit.PromptTags)),
@@ -6279,8 +6284,8 @@ func TestMachine_Suspend(t *testing.T) {
 			},
 			target.LDI(target.X16, uint64(continuation.Suspended)),
 			[]asm.Instruction{target.STRB(target.X16, cont, int16(continuation.State))},
-			boxed(3, 0),
 			[]asm.Instruction{
+				target.LDR(target.X16, target.X25, 24), target.STR(target.X16, target.X25, 0),
 				target.STR(handle, target.X25, 8),
 				target.STR(target.XZR, target.X25, 16),
 				target.STR(target.XZR, target.X25, 24),

@@ -214,7 +214,9 @@ const (
 	settledRuns = 8
 	// warmCalls is how often midCallHeader calls before its final call, and
 	// amortizedCalls how often amortized calls its callee.
-	warmCalls      = 20
+	warmCalls = 20
+	// bodies is how many continuations yielded drives.
+	bodies         = 600
 	amortizedCalls = 2000
 	// generated is how often the body of switched suspends.
 	generated = 512
@@ -4209,7 +4211,7 @@ var runTests = slices.Concat([]runTest{
 		values:  []types.Value{types.I64(1 << 50), types.I64(5)},
 		exits:   []string{"bridge", "call"},
 	},
-}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), machineRows(), hostReadRows(), restoredRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
+}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), machineRows(), hostReadRows(), restoredRows(), yieldedRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
 
@@ -8602,6 +8604,64 @@ func restoredRows() []runTest {
 		values:  []types.Value{types.I32(77)},
 		exits:   []string{"deopt", "suspend"},
 	})
+}
+
+// yieldedRows are a driver whose bodies yield wide i64s as any values, which
+// native code boxes and may refuse to.
+func yieldedRows() []runTest {
+	small := func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }
+	row := func(name string, keep bool, exits []string, yields ...func(b *instr.Builder)) runTest {
+		return runTest{name: name, program: yielded(keep, yields...), values: []types.Value{types.I32(bodies * (bodies - 1) / 2)}, exits: exits}
+	}
+	return []runTest{
+		row("a body yields a wide i64 as any to a resumer that keeps its handle", true, []string{"call"}, wideYield(1)),
+		row("a body that yields a value and a wide i64 keeps the param it never wrote", false, []string{"call"}, small, wideYield(1)),
+	}
+}
+
+// wideYield pushes a wide i64 that differs by local index of a body.
+func wideYield(local uint64) func(b *instr.Builder) {
+	return func(b *instr.Builder) {
+		b.Emit(instr.LOCAL_GET, local).Emit(instr.I32_TO_I64_S).Emit(instr.I64_CONST, 1<<(60-local)).Emit(instr.I64_ADD)
+	}
+}
+
+// yielded drives bodies bodies of f(x), which yields what yields push, as any
+// values, twenty times and returns x, and sums what the bodies return. With
+// keep its local holds each handle across the RESUME.
+func yielded(keep bool, yields ...func(b *instr.Builder)) *program.Program {
+	i32 := types.TypeI32()
+	f := function(&types.FunctionType{Params: []types.Type{i32}, Returns: []types.Type{i32}}, []types.Type{i32}, func(b *instr.Builder) {
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 20).Emit(instr.I32_GE_S).BrIf(done)
+		for _, yield := range yields {
+			yield(b)
+		}
+		b.Emit(instr.SUSPEND, 0)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+	})
+	ct := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{i32}})
+	g := function(&types.FunctionType{Returns: []types.Type{i32}}, []types.Type{i32, i32, ct}, func(b *instr.Builder) {
+		loop, done, step, next, end := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, bodies).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Br(end)
+		b.Bind(step).Emit(instr.LOCAL_GET, 2)
+		if !keep {
+			b.Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 2)
+		}
+		b.Resume([]uint64{0}, next).Br(end)
+		b.Bind(next).Emit(instr.LOCAL_SET, 2)
+		for range yields {
+			b.Emit(instr.DROP)
+		}
+		b.Br(step)
+		b.Bind(end).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+	})
+	tag := named("yield", slices.Repeat([]types.Type{types.TypeAny()}, len(yields))...)
+	return program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}, program.WithTags(tag), program.WithConstants(f, g))
 }
 
 // switchedRows are a driver that resumes a continuation whose body suspends
@@ -18477,20 +18537,24 @@ func TestInterpreter_Run(t *testing.T) {
 		require.ErrorIs(t, runErr, context.DeadlineExceeded)
 	})
 
-	t.Run("keeps no argument box when native code leaves a call before its callee runs", func(t *testing.T) {
+	t.Run("keeps no argument box when native code leaves a call or a suspension early", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
+		calling := func(wide int) func(types.Value) *program.Program {
+			return func(stop types.Value) *program.Program { return abandonedCalls(wide, stop) }
+		}
 		tests := []struct {
 			name string
-			// wide is how many wide i64 arguments the call passes.
-			wide int
-			opts []interp.Option
+			// program passes wide i64s to a call, or yields them, and calls stop.
+			program func(stop types.Value) *program.Program
+			opts    []interp.Option
 		}{
-			{name: "at a hook's safepoint", wide: 1, opts: []interp.Option{interp.WithHook(func(*interp.Interpreter) error { return nil })}},
-			{name: "on spent fuel", wide: 1, opts: []interp.Option{interp.WithFuel(257)}},
-			{name: "on a cancelled context", wide: 2},
+			{name: "at a hook's safepoint", program: calling(1), opts: []interp.Option{interp.WithHook(func(*interp.Interpreter) error { return nil })}},
+			{name: "on spent fuel", program: calling(1), opts: []interp.Option{interp.WithFuel(257)}},
+			{name: "on a cancelled context", program: calling(2)},
 			// The heap has room for the first box only, at one limit or another.
-			{name: "on a refused second box, limit 4", wide: 2, opts: []interp.Option{interp.WithHeapLimit(4)}},
-			{name: "on a refused second box, limit 6", wide: 2, opts: []interp.Option{interp.WithHeapLimit(6)}},
+			{name: "on a refused second box, limit 4", program: calling(2), opts: []interp.Option{interp.WithHeapLimit(4)}},
+			{name: "on a refused second box, limit 6", program: calling(2), opts: []interp.Option{interp.WithHeapLimit(6)}},
+			{name: "on a refused second box inside a suspension", program: func(types.Value) *program.Program { return yielded(false, wideYield(0), wideYield(1)) }, opts: []interp.Option{interp.WithHeapLimit(8)}},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
@@ -18505,7 +18569,7 @@ func TestInterpreter_Run(t *testing.T) {
 						}
 						return 0, nil, nil
 					})
-					prog := abandonedCalls(tt.wide, stop)
+					prog := tt.program(stop)
 					vm := interp.MustNew(prog, append(slices.Clone(tt.opts), interp.WithThreshold(threshold), interp.WithQueue(0))...)
 					defer vm.Close()
 					// Spent fuel, a cancelled context and a full heap end the run.

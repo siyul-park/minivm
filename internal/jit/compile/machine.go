@@ -260,6 +260,8 @@ type Suspend struct {
 	Params   []ssa.Value
 	Point    Point
 	Fallback asm.Label
+	// Overflow is a fallback exit taken before any param is boxed.
+	Overflow asm.Label
 }
 
 // Point is where an activation leaves for a native suspension and is
