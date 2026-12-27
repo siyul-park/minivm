@@ -23401,7 +23401,6 @@ func amortized(t *testing.T) *program.Program {
 
 func servedCalls(t *testing.T) *program.Program {
 	t.Helper()
-	const runs = 16
 
 	held := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
 	held.Append(refuse()...)

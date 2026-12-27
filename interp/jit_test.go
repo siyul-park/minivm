@@ -57,9 +57,6 @@ type ending struct {
 	counts []int
 }
 
-// exceeded is how far one input of a map case passes its exit bounds.
-type exceeded struct{ Bridges, Deopts float64 }
-
 // nativeProg is one input of a case that runs many: its name and its program.
 type nativeProg struct {
 	name string
@@ -1218,11 +1215,6 @@ func requireNative(t *testing.T, prog *program.Program) {
 	require.Equal(t, want, got)
 }
 
-// over is exits' bridges past limit and its deopts.
-func over(exits map[string]float64, limit int) exceeded {
-	return exceeded{max(exits["bridge"]-float64(limit), 0), exits["deopt"]}
-}
-
 // requireNatives is requireNative for each of progs, compared in one
 // assertion so a mismatch names its input.
 func requireNatives(t *testing.T, progs []nativeProg) {
@@ -1306,18 +1298,6 @@ func runProgramErr(t *testing.T, prog *program.Program, opts ...interp.Option) e
 	vm := interp.MustNew(prog, opts...)
 	defer vm.Close()
 	return vm.Run(context.Background())
-}
-
-// runProgramString runs prog threaded and returns the single stack ref
-// value it leaves, as its string content and live RefCount.
-func runProgramString(t *testing.T, prog *program.Program) (string, int) {
-	t.Helper()
-	vm := interp.MustNew(prog, interp.WithThreshold(-1))
-	defer vm.Close()
-	require.NoError(t, vm.Run(context.Background()))
-	value, count, err := popString(vm)
-	require.NoError(t, err)
-	return value, count
 }
 
 // leafSumProgram sums leaf(i+1, d) for i in [0, 64), d global 0: leaf(a, b)
@@ -1747,15 +1727,6 @@ func mapProgramFrom(typ *types.MapType, start func(b *instr.Builder), iterations
 	must(err)
 	locals := append([]types.Type{typ, types.TypeI32(), types.TypeI32()}, extra...)
 	return program.New(code, program.WithLocals(locals...), program.WithTypes(append([]types.Type{typ}, declared...)...), program.WithConstants(constants...))
-}
-
-// rehashes bounds how often a mapProgram loop of iterations steps over at most
-// space keys can rehash a map built with capacity: an insert never reuses a
-// deleted slot, so the table rehashes once its order fills, and the order of a
-// table built for capacity holds at least capacity entries, of which at most
-// space stay live across a rehash.
-func rehashes(capacity, iterations int, space uint64) int {
-	return iterations / (capacity - int(space))
 }
 
 // mapBody is one iteration over local 0 that sets, deletes every third time,

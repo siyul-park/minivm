@@ -138,22 +138,6 @@ func state(b *ssa.Builder, block int, stack ...ssa.Operand) ssa.Value {
 	return v
 }
 
-func operands(ctx *jit.Context, f jit.Frame) []uint64 {
-	var out []uint64
-	for _, o := range f.Stack {
-		out = append(out, read(ctx, o.Value))
-	}
-	return out
-}
-
-// read is the raw native value v names in the suspended activation.
-func read(ctx *jit.Context, v jit.Value) uint64 {
-	if v.Loc.Spilled {
-		return ctx.Slot(v.Loc.Slot)
-	}
-	return ctx.Reg(v.Loc.Reg)
-}
-
 // arrays is the identity of m's backing arrays: a rehash changes it.
 func arrays(m any) [2]uintptr {
 	v := reflect.ValueOf(m).Elem().FieldByName("table")
