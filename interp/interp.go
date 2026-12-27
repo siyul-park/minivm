@@ -179,18 +179,12 @@ type frame struct {
 	ip int
 	bp int
 
-	// unit is set for a frame running register code, which its other register
-	// fields describe: the node it stands at, where (lowAfter, lowNone or the
-	// depth exact code owns the stack from), the params it holds no count for,
-	// and whether register code called it.
-	unit   *routine
-	at     *node
-	low    int
-	kept   uint64
-	direct bool
-	// pinned marks a register frame of a constant callee, which holds no count
-	// of it: restoring the frame takes one, as the exact CALL does.
-	pinned bool
+	// routine is set for a frame running register code, which stands at the node
+	// at in phase, and holds no count for the params kept.
+	routine *routine
+	at      *node
+	phase   phase
+	kept    uint64
 }
 
 type option struct {
@@ -573,7 +567,7 @@ func (i *Interpreter) Local(idx int) (types.Boxed, error) {
 		return 0, ErrSegmentationFault
 	}
 	v := i.stack[f.bp+idx]
-	if f.unit != nil && slices.Contains(f.unit.raw, uint16(idx)) {
+	if f.routine != nil && slices.Contains(f.routine.raw, uint16(idx)) {
 		v = i.lend(v)
 	}
 	return v, nil
@@ -2688,6 +2682,7 @@ func (i *Interpreter) anchor(frames []frame, at int) {
 // top frame, the call site (ip-1, CALL/RETURN_CALL are one byte) in each
 // suspended caller.
 func (i *Interpreter) handler() (int, instr.Handler, bool) {
+	i.restoreFrames()
 	for fp := i.fp; fp > i.floor; fp-- {
 		f := &i.frames[fp-1]
 		ip := f.ip
@@ -2732,7 +2727,6 @@ func (i *Interpreter) wrap(err error) (exc types.Boxed, ok bool) {
 // Error without frames first records the active ones, so a rethrow keeps those
 // of its first raise.
 func (i *Interpreter) land(fp int, h instr.Handler, exc types.Boxed) {
-	i.restoreFrames()
 	if exc.Kind() == types.KindRef {
 		if e, ok := i.heap.At(exc.Ref()).(*types.Error); ok && e.Frames() == nil {
 			e.SetFrames(i.trace())
@@ -2829,6 +2823,9 @@ func (i *Interpreter) apparent(slot int) types.Frame {
 		}
 	}
 	f := &i.frames[slot]
+	if f.routine != nil && slot < i.fp-1 {
+		return types.Frame{Func: f.addr, IP: f.next()}
+	}
 	return types.Frame{Func: f.addr, IP: f.ip}
 }
 
@@ -3035,6 +3032,7 @@ func (i *Interpreter) finalize(addr int, v types.Value) {
 		i.remove(addr)
 	}
 	if c, ok := v.(io.Closer); ok {
+		i.expose()
 		// Close is host code: it may not write the locals or globals the
 		// optimizer holds across the instruction that released v.
 		i.hosts++

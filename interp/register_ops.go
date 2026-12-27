@@ -3,6 +3,8 @@
 package interp
 
 import (
+	"math"
+
 	"github.com/siyul-park/minivm/instr"
 	compiled "github.com/siyul-park/minivm/internal/threaded"
 	"github.com/siyul-park/minivm/types"
@@ -447,6 +449,10 @@ var registered = map[variant]handler{
 		kind: types.KindI8,
 	}: regArrayDeleteI8,
 	{
+		code: instr.ARRAY_DELETE,
+		kind: types.KindRef,
+	}: regArrayDeleteRef,
+	{
 		code: instr.ARRAY_FILL,
 		kind: types.KindAny,
 	}: regArrayFill,
@@ -475,6 +481,10 @@ var registered = map[variant]handler{
 		kind: types.KindI8,
 	}: regArrayFillI8,
 	{
+		code: instr.ARRAY_FILL,
+		kind: types.KindRef,
+	}: regArrayFillRef,
+	{
 		code: instr.ARRAY_GET,
 		kind: types.KindAny,
 	}: regArrayGet,
@@ -502,6 +512,10 @@ var registered = map[variant]handler{
 		code: instr.ARRAY_GET,
 		kind: types.KindI8,
 	}: regArrayGetI8,
+	{
+		code: instr.ARRAY_GET,
+		kind: types.KindRef,
+	}: regArrayGetRef,
 	{
 		code: instr.ARRAY_LEN,
 		kind: types.KindAny,
@@ -539,6 +553,10 @@ var registered = map[variant]handler{
 		kind: types.KindI8,
 	}: regArraySetI8,
 	{
+		code: instr.ARRAY_SET,
+		kind: types.KindRef,
+	}: regArraySetRef,
+	{
 		code: instr.ARRAY_SLICE,
 		kind: types.KindAny,
 	}: regArraySlice,
@@ -574,6 +592,10 @@ var registered = map[variant]handler{
 		code: instr.ERROR_GET,
 		kind: types.KindI8,
 	}: regErrorGetI8,
+	{
+		code: instr.ERROR_GET,
+		kind: types.KindRef,
+	}: regErrorGetRef,
 	{
 		code: instr.ERROR_NEW,
 		kind: types.KindAny,
@@ -1861,6 +1883,10 @@ var registered = map[variant]handler{
 		kind: types.KindI8,
 	}: regMapGetI8,
 	{
+		code: instr.MAP_GET,
+		kind: types.KindRef,
+	}: regMapGetRef,
+	{
 		code: instr.MAP_LEN,
 		kind: types.KindAny,
 	}: regMapLen,
@@ -1892,6 +1918,10 @@ var registered = map[variant]handler{
 		code: instr.MAP_LOOKUP,
 		kind: types.KindI8,
 	}: regMapLookupI8,
+	{
+		code: instr.MAP_LOOKUP,
+		kind: types.KindRef,
+	}: regMapLookupRef,
 	{
 		code: instr.MAP_NEW_DEFAULT,
 		kind: types.KindAny,
@@ -1963,27 +1993,38 @@ var registered = map[variant]handler{
 	{
 		code: instr.STRUCT_GET,
 		kind: types.KindF32,
-	}: regStructGetF32,
+		mode: compiled.ModeRK,
+	}: regStructGetF32RK,
 	{
 		code: instr.STRUCT_GET,
 		kind: types.KindF64,
-	}: regStructGetF64,
+		mode: compiled.ModeRK,
+	}: regStructGetF64RK,
 	{
 		code: instr.STRUCT_GET,
 		kind: types.KindI1,
-	}: regStructGetI1,
+		mode: compiled.ModeRK,
+	}: regStructGetI1RK,
 	{
 		code: instr.STRUCT_GET,
 		kind: types.KindI32,
-	}: regStructGetI32,
+		mode: compiled.ModeRK,
+	}: regStructGetI32RK,
 	{
 		code: instr.STRUCT_GET,
 		kind: types.KindI64,
-	}: regStructGetI64,
+		mode: compiled.ModeRK,
+	}: regStructGetI64RK,
 	{
 		code: instr.STRUCT_GET,
 		kind: types.KindI8,
-	}: regStructGetI8,
+		mode: compiled.ModeRK,
+	}: regStructGetI8RK,
+	{
+		code: instr.STRUCT_GET,
+		kind: types.KindRef,
+		mode: compiled.ModeRK,
+	}: regStructGetRefRK,
 	{
 		code: instr.STRUCT_NEW_DEFAULT,
 		kind: types.KindAny,
@@ -1995,27 +2036,38 @@ var registered = map[variant]handler{
 	{
 		code: instr.STRUCT_SET,
 		kind: types.KindF32,
-	}: regStructSetF32,
+		mode: compiled.ModeRK,
+	}: regStructSetF32RK,
 	{
 		code: instr.STRUCT_SET,
 		kind: types.KindF64,
-	}: regStructSetF64,
+		mode: compiled.ModeRK,
+	}: regStructSetF64RK,
 	{
 		code: instr.STRUCT_SET,
 		kind: types.KindI1,
-	}: regStructSetI1,
+		mode: compiled.ModeRK,
+	}: regStructSetI1RK,
 	{
 		code: instr.STRUCT_SET,
 		kind: types.KindI32,
-	}: regStructSetI32,
+		mode: compiled.ModeRK,
+	}: regStructSetI32RK,
 	{
 		code: instr.STRUCT_SET,
 		kind: types.KindI64,
-	}: regStructSetI64,
+		mode: compiled.ModeRK,
+	}: regStructSetI64RK,
 	{
 		code: instr.STRUCT_SET,
 		kind: types.KindI8,
-	}: regStructSetI8,
+		mode: compiled.ModeRK,
+	}: regStructSetI8RK,
+	{
+		code: instr.STRUCT_SET,
+		kind: types.KindRef,
+		mode: compiled.ModeRK,
+	}: regStructSetRefRK,
 }
 
 func regRefTest(n *node, i *Interpreter) *node {
@@ -2025,13 +2077,6 @@ func regRefTest(n *node, i *Interpreter) *node {
 	i.record(n)
 	out := refTest(i, typ, x0)
 	result := types.BoxI1(out)
-	if n.free != nil {
-		var buf [1]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -2041,13 +2086,6 @@ func regRefIsNull(n *node, i *Interpreter) *node {
 	x0 := r.get(n.a)
 	out := refIsNull(x0)
 	result := types.BoxI1(out)
-	if n.free != nil {
-		var buf [1]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -2059,13 +2097,6 @@ func regRefEq(n *node, i *Interpreter) *node {
 	i.record(n)
 	out := refEq(i, x0, x1)
 	result := types.BoxI1(out)
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -2077,13 +2108,6 @@ func regRefNe(n *node, i *Interpreter) *node {
 	i.record(n)
 	out := refNe(i, x0, x1)
 	result := types.BoxI1(out)
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -5722,13 +5746,6 @@ func regStringNewUtf32(n *node, i *Interpreter) *node {
 	i.record(n)
 	out := stringNewUTF32(deref[types.TypedArray[int32]](i, x0))
 	result := types.BoxRef(i.heap.Add(out))
-	if n.free != nil {
-		var buf [1]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -5739,13 +5756,6 @@ func regStringLen(n *node, i *Interpreter) *node {
 	i.record(n)
 	out := stringLen(deref[types.String](i, x0))
 	result := types.BoxI32(out)
-	if n.free != nil {
-		var buf [1]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -5757,13 +5767,6 @@ func regStringConcat(n *node, i *Interpreter) *node {
 	i.record(n)
 	out := stringConcat(i, deref[types.String](i, x0), deref[types.String](i, x1))
 	result := types.BoxRef(i.heap.Add(out))
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -5775,13 +5778,6 @@ func regStringEq(n *node, i *Interpreter) *node {
 	i.record(n)
 	out := stringEq(deref[types.String](i, x0), deref[types.String](i, x1))
 	result := types.BoxI1(out)
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -5793,13 +5789,6 @@ func regStringNe(n *node, i *Interpreter) *node {
 	i.record(n)
 	out := stringNe(deref[types.String](i, x0), deref[types.String](i, x1))
 	result := types.BoxI1(out)
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -5811,13 +5800,6 @@ func regStringLt(n *node, i *Interpreter) *node {
 	i.record(n)
 	out := stringLt(deref[types.String](i, x0), deref[types.String](i, x1))
 	result := types.BoxI1(out)
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -5829,13 +5811,6 @@ func regStringGt(n *node, i *Interpreter) *node {
 	i.record(n)
 	out := stringGt(deref[types.String](i, x0), deref[types.String](i, x1))
 	result := types.BoxI1(out)
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -5847,13 +5822,6 @@ func regStringLe(n *node, i *Interpreter) *node {
 	i.record(n)
 	out := stringLe(deref[types.String](i, x0), deref[types.String](i, x1))
 	result := types.BoxI1(out)
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -5865,13 +5833,6 @@ func regStringGe(n *node, i *Interpreter) *node {
 	i.record(n)
 	out := stringGe(deref[types.String](i, x0), deref[types.String](i, x1))
 	result := types.BoxI1(out)
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -5882,13 +5843,6 @@ func regStringEncodeUtf32(n *node, i *Interpreter) *node {
 	i.record(n)
 	out := stringEncodeUTF32(deref[types.String](i, x0))
 	result := types.BoxRef(i.heap.Add(out))
-	if n.free != nil {
-		var buf [1]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -5913,10 +5867,9 @@ func regArrayNewDefault(n *node, i *Interpreter) *node {
 func regArrayLen(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[bool]:
@@ -5946,13 +5899,6 @@ func regArrayLen(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [1]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -5961,10 +5907,9 @@ func regArrayGet(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[bool]:
@@ -5986,6 +5931,7 @@ func regArrayGet(n *node, i *Interpreter) *node {
 		}
 		result = types.BoxI32(out)
 	case types.TypedArray[int64]:
+		i.record(n)
 		out, err := arrayGet(obj, x1.I32())
 		if err != nil {
 			i.fail(n, err)
@@ -6004,12 +5950,14 @@ func regArrayGet(n *node, i *Interpreter) *node {
 		}
 		result = types.BoxF64(out)
 	case *types.Array:
+		i.record(n)
 		out, err := arrayGetRef(i, obj, x1.I32())
 		if err != nil {
 			i.fail(n, err)
 		}
 		result = out
 	case *HostArray:
+		i.record(n)
 		out, err := arrayGetHost(i, obj, x1.I32())
 		if err != nil {
 			i.fail(n, err)
@@ -6017,13 +5965,6 @@ func regArrayGet(n *node, i *Interpreter) *node {
 		result = out
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
 	}
 	r.set(n.dst, result)
 	return n.next
@@ -6033,10 +5974,9 @@ func regArrayGetI1(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[bool]:
@@ -6045,17 +5985,8 @@ func regArrayGetI1(n *node, i *Interpreter) *node {
 			i.fail(n, err)
 		}
 		result = types.BoxI1(out)
-	case *types.Array:
-		out, err := arrayGetRef(i, obj, x1.I32())
-		if err != nil {
-			i.fail(n, err)
-		}
-		v, fits := i.raw(out, types.KindI1)
-		if !fits {
-			return i.stray(n, out)
-		}
-		result = v
 	case *HostArray:
+		i.record(n)
 		out, err := arrayGetHost(i, obj, x1.I32())
 		if err != nil {
 			i.fail(n, err)
@@ -6067,13 +5998,6 @@ func regArrayGetI1(n *node, i *Interpreter) *node {
 		result = v
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
 	}
 	r.set(n.dst, result)
 	return n.next
@@ -6083,10 +6007,9 @@ func regArrayGetI8(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[int8]:
@@ -6095,17 +6018,8 @@ func regArrayGetI8(n *node, i *Interpreter) *node {
 			i.fail(n, err)
 		}
 		result = types.BoxI8(out)
-	case *types.Array:
-		out, err := arrayGetRef(i, obj, x1.I32())
-		if err != nil {
-			i.fail(n, err)
-		}
-		v, fits := i.raw(out, types.KindI8)
-		if !fits {
-			return i.stray(n, out)
-		}
-		result = v
 	case *HostArray:
+		i.record(n)
 		out, err := arrayGetHost(i, obj, x1.I32())
 		if err != nil {
 			i.fail(n, err)
@@ -6117,13 +6031,6 @@ func regArrayGetI8(n *node, i *Interpreter) *node {
 		result = v
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
 	}
 	r.set(n.dst, result)
 	return n.next
@@ -6133,10 +6040,9 @@ func regArrayGetI32(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[int32]:
@@ -6145,17 +6051,8 @@ func regArrayGetI32(n *node, i *Interpreter) *node {
 			i.fail(n, err)
 		}
 		result = types.BoxI32(out)
-	case *types.Array:
-		out, err := arrayGetRef(i, obj, x1.I32())
-		if err != nil {
-			i.fail(n, err)
-		}
-		v, fits := i.raw(out, types.KindI32)
-		if !fits {
-			return i.stray(n, out)
-		}
-		result = v
 	case *HostArray:
+		i.record(n)
 		out, err := arrayGetHost(i, obj, x1.I32())
 		if err != nil {
 			i.fail(n, err)
@@ -6167,13 +6064,6 @@ func regArrayGetI32(n *node, i *Interpreter) *node {
 		result = v
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
 	}
 	r.set(n.dst, result)
 	return n.next
@@ -6183,10 +6073,9 @@ func regArrayGetI64(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[int64]:
@@ -6195,18 +6084,8 @@ func regArrayGetI64(n *node, i *Interpreter) *node {
 			i.fail(n, err)
 		}
 		result = types.Boxed(out)
-	case *types.Array:
-		out, err := arrayGetRef(i, obj, x1.I32())
-		if err != nil {
-			i.fail(n, err)
-		}
-		v, fits := i.raw(out, types.KindI64)
-		if !fits {
-			return i.stray(n, out)
-		}
-		i.heap.Release(out)
-		result = v
 	case *HostArray:
+		i.record(n)
 		out, err := arrayGetHost(i, obj, x1.I32())
 		if err != nil {
 			i.fail(n, err)
@@ -6219,13 +6098,6 @@ func regArrayGetI64(n *node, i *Interpreter) *node {
 		result = v
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
 	}
 	r.set(n.dst, result)
 	return n.next
@@ -6235,10 +6107,9 @@ func regArrayGetF32(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[float32]:
@@ -6247,17 +6118,8 @@ func regArrayGetF32(n *node, i *Interpreter) *node {
 			i.fail(n, err)
 		}
 		result = types.BoxF32(out)
-	case *types.Array:
-		out, err := arrayGetRef(i, obj, x1.I32())
-		if err != nil {
-			i.fail(n, err)
-		}
-		v, fits := i.raw(out, types.KindF32)
-		if !fits {
-			return i.stray(n, out)
-		}
-		result = v
 	case *HostArray:
+		i.record(n)
 		out, err := arrayGetHost(i, obj, x1.I32())
 		if err != nil {
 			i.fail(n, err)
@@ -6269,13 +6131,6 @@ func regArrayGetF32(n *node, i *Interpreter) *node {
 		result = v
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
 	}
 	r.set(n.dst, result)
 	return n.next
@@ -6285,10 +6140,9 @@ func regArrayGetF64(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[float64]:
@@ -6297,17 +6151,8 @@ func regArrayGetF64(n *node, i *Interpreter) *node {
 			i.fail(n, err)
 		}
 		result = types.BoxF64(out)
-	case *types.Array:
-		out, err := arrayGetRef(i, obj, x1.I32())
-		if err != nil {
-			i.fail(n, err)
-		}
-		v, fits := i.raw(out, types.KindF64)
-		if !fits {
-			return i.stray(n, out)
-		}
-		result = v
 	case *HostArray:
+		i.record(n)
 		out, err := arrayGetHost(i, obj, x1.I32())
 		if err != nil {
 			i.fail(n, err)
@@ -6320,12 +6165,35 @@ func regArrayGetF64(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
+	r.set(n.dst, result)
+	return n.next
+}
+
+func regArrayGetRef(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := r.get(n.b)
+	if !x0.IsRef() {
+		return i.depart(n)
+	}
+	var result types.Boxed
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case *types.Array:
+		i.record(n)
+		out, err := arrayGetRef(i, obj, x1.I32())
+		if err != nil {
+			i.fail(n, err)
+		}
+		result = out
+	case *HostArray:
+		i.record(n)
+		out, err := arrayGetHost(i, obj, x1.I32())
+		if err != nil {
+			i.fail(n, err)
+		}
+		result = out
+	default:
+		return i.depart(n)
 	}
 	r.set(n.dst, result)
 	return n.next
@@ -6336,10 +6204,9 @@ func regArraySet(n *node, i *Interpreter) *node {
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
 	x2 := r.get(n.c)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[bool]:
 		err := arraySet(obj, x1.I32(), x2.Bool())
@@ -6372,23 +6239,19 @@ func regArraySet(n *node, i *Interpreter) *node {
 			i.fail(n, err)
 		}
 	case *types.Array:
+		i.record(n)
 		err := arraySetRef(i, obj, x1.I32(), x2)
 		if err != nil {
 			i.fail(n, err)
 		}
 	case *HostArray:
+		i.record(n)
 		err := arraySetHost(i, obj, x1.I32(), x2)
 		if err != nil {
 			i.fail(n, err)
 		}
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [3]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
 	}
 	return n.next
 }
@@ -6398,34 +6261,23 @@ func regArraySetI1(n *node, i *Interpreter) *node {
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
 	x2 := r.get(n.c)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[bool]:
 		err := arraySet(obj, x1.I32(), x2.Bool())
 		if err != nil {
 			i.fail(n, err)
 		}
-	case *types.Array:
-		err := arraySetRef(i, obj, x1.I32(), x2)
-		if err != nil {
-			i.fail(n, err)
-		}
 	case *HostArray:
+		i.record(n)
 		err := arraySetHost(i, obj, x1.I32(), x2)
 		if err != nil {
 			i.fail(n, err)
 		}
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [3]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
 	}
 	return n.next
 }
@@ -6435,34 +6287,23 @@ func regArraySetI8(n *node, i *Interpreter) *node {
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
 	x2 := r.get(n.c)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[int8]:
 		err := arraySet(obj, x1.I32(), x2.I8())
 		if err != nil {
 			i.fail(n, err)
 		}
-	case *types.Array:
-		err := arraySetRef(i, obj, x1.I32(), x2)
-		if err != nil {
-			i.fail(n, err)
-		}
 	case *HostArray:
+		i.record(n)
 		err := arraySetHost(i, obj, x1.I32(), x2)
 		if err != nil {
 			i.fail(n, err)
 		}
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [3]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
 	}
 	return n.next
 }
@@ -6472,34 +6313,23 @@ func regArraySetI32(n *node, i *Interpreter) *node {
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
 	x2 := r.get(n.c)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[int32]:
 		err := arraySet(obj, x1.I32(), x2.I32())
 		if err != nil {
 			i.fail(n, err)
 		}
-	case *types.Array:
-		err := arraySetRef(i, obj, x1.I32(), x2)
-		if err != nil {
-			i.fail(n, err)
-		}
 	case *HostArray:
+		i.record(n)
 		err := arraySetHost(i, obj, x1.I32(), x2)
 		if err != nil {
 			i.fail(n, err)
 		}
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [3]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
 	}
 	return n.next
 }
@@ -6509,24 +6339,17 @@ func regArraySetI64(n *node, i *Interpreter) *node {
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
 	x2 := r.get(n.c)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[int64]:
 		err := arraySet(obj, x1.I32(), int64(x2))
 		if err != nil {
 			i.fail(n, err)
 		}
-	case *types.Array:
-		tmp := i.boxI64(int64(x2))
-		err := arraySetRef(i, obj, x1.I32(), tmp)
-		i.heap.Release(tmp)
-		if err != nil {
-			i.fail(n, err)
-		}
 	case *HostArray:
+		i.record(n)
 		tmp := i.boxI64(int64(x2))
 		err := arraySetHost(i, obj, x1.I32(), tmp)
 		i.heap.Release(tmp)
@@ -6536,12 +6359,6 @@ func regArraySetI64(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [3]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
-	}
 	return n.next
 }
 
@@ -6550,34 +6367,23 @@ func regArraySetF32(n *node, i *Interpreter) *node {
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
 	x2 := r.get(n.c)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[float32]:
 		err := arraySet(obj, x1.I32(), x2.F32())
 		if err != nil {
 			i.fail(n, err)
 		}
-	case *types.Array:
-		err := arraySetRef(i, obj, x1.I32(), x2)
-		if err != nil {
-			i.fail(n, err)
-		}
 	case *HostArray:
+		i.record(n)
 		err := arraySetHost(i, obj, x1.I32(), x2)
 		if err != nil {
 			i.fail(n, err)
 		}
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [3]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
 	}
 	return n.next
 }
@@ -6587,22 +6393,17 @@ func regArraySetF64(n *node, i *Interpreter) *node {
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
 	x2 := r.get(n.c)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[float64]:
 		err := arraySet(obj, x1.I32(), x2.F64())
 		if err != nil {
 			i.fail(n, err)
 		}
-	case *types.Array:
-		err := arraySetRef(i, obj, x1.I32(), x2)
-		if err != nil {
-			i.fail(n, err)
-		}
 	case *HostArray:
+		i.record(n)
 		err := arraySetHost(i, obj, x1.I32(), x2)
 		if err != nil {
 			i.fail(n, err)
@@ -6610,11 +6411,32 @@ func regArraySetF64(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [3]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
+	return n.next
+}
+
+func regArraySetRef(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := r.get(n.b)
+	x2 := r.get(n.c)
+	if !x0.IsRef() {
+		return i.depart(n)
+	}
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case *types.Array:
+		i.record(n)
+		err := arraySetRef(i, obj, x1.I32(), x2)
+		if err != nil {
+			i.fail(n, err)
+		}
+	case *HostArray:
+		i.record(n)
+		err := arraySetHost(i, obj, x1.I32(), x2)
+		if err != nil {
+			i.fail(n, err)
+		}
+	default:
+		return i.depart(n)
 	}
 	return n.next
 }
@@ -6625,10 +6447,9 @@ func regArrayFill(n *node, i *Interpreter) *node {
 	x1 := r.get(n.a + 1)
 	x2 := r.get(n.a + 2)
 	x3 := r.get(n.a + 3)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[bool]:
 		err := arrayFill(obj, x1.I32(), x2.Bool(), x3.I32())
@@ -6661,23 +6482,19 @@ func regArrayFill(n *node, i *Interpreter) *node {
 			i.fail(n, err)
 		}
 	case *types.Array:
+		i.record(n)
 		err := arrayFillRef(i, obj, x1.I32(), x2, x3.I32())
 		if err != nil {
 			i.fail(n, err)
 		}
 	case *HostArray:
+		i.record(n)
 		err := arrayFillHost(i, obj, x1.I32(), x2, x3.I32())
 		if err != nil {
 			i.fail(n, err)
 		}
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [4]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
 	}
 	return n.next
 }
@@ -6688,34 +6505,23 @@ func regArrayFillI1(n *node, i *Interpreter) *node {
 	x1 := r.get(n.a + 1)
 	x2 := r.get(n.a + 2)
 	x3 := r.get(n.a + 3)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[bool]:
 		err := arrayFill(obj, x1.I32(), x2.Bool(), x3.I32())
 		if err != nil {
 			i.fail(n, err)
 		}
-	case *types.Array:
-		err := arrayFillRef(i, obj, x1.I32(), x2, x3.I32())
-		if err != nil {
-			i.fail(n, err)
-		}
 	case *HostArray:
+		i.record(n)
 		err := arrayFillHost(i, obj, x1.I32(), x2, x3.I32())
 		if err != nil {
 			i.fail(n, err)
 		}
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [4]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
 	}
 	return n.next
 }
@@ -6726,34 +6532,23 @@ func regArrayFillI8(n *node, i *Interpreter) *node {
 	x1 := r.get(n.a + 1)
 	x2 := r.get(n.a + 2)
 	x3 := r.get(n.a + 3)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[int8]:
 		err := arrayFill(obj, x1.I32(), x2.I8(), x3.I32())
 		if err != nil {
 			i.fail(n, err)
 		}
-	case *types.Array:
-		err := arrayFillRef(i, obj, x1.I32(), x2, x3.I32())
-		if err != nil {
-			i.fail(n, err)
-		}
 	case *HostArray:
+		i.record(n)
 		err := arrayFillHost(i, obj, x1.I32(), x2, x3.I32())
 		if err != nil {
 			i.fail(n, err)
 		}
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [4]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
 	}
 	return n.next
 }
@@ -6764,34 +6559,23 @@ func regArrayFillI32(n *node, i *Interpreter) *node {
 	x1 := r.get(n.a + 1)
 	x2 := r.get(n.a + 2)
 	x3 := r.get(n.a + 3)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[int32]:
 		err := arrayFill(obj, x1.I32(), x2.I32(), x3.I32())
 		if err != nil {
 			i.fail(n, err)
 		}
-	case *types.Array:
-		err := arrayFillRef(i, obj, x1.I32(), x2, x3.I32())
-		if err != nil {
-			i.fail(n, err)
-		}
 	case *HostArray:
+		i.record(n)
 		err := arrayFillHost(i, obj, x1.I32(), x2, x3.I32())
 		if err != nil {
 			i.fail(n, err)
 		}
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [4]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
 	}
 	return n.next
 }
@@ -6802,24 +6586,17 @@ func regArrayFillI64(n *node, i *Interpreter) *node {
 	x1 := r.get(n.a + 1)
 	x2 := r.get(n.a + 2)
 	x3 := r.get(n.a + 3)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[int64]:
 		err := arrayFill(obj, x1.I32(), int64(x2), x3.I32())
 		if err != nil {
 			i.fail(n, err)
 		}
-	case *types.Array:
-		tmp := i.boxI64(int64(x2))
-		err := arrayFillRef(i, obj, x1.I32(), tmp, x3.I32())
-		i.heap.Release(tmp)
-		if err != nil {
-			i.fail(n, err)
-		}
 	case *HostArray:
+		i.record(n)
 		tmp := i.boxI64(int64(x2))
 		err := arrayFillHost(i, obj, x1.I32(), tmp, x3.I32())
 		i.heap.Release(tmp)
@@ -6828,12 +6605,6 @@ func regArrayFillI64(n *node, i *Interpreter) *node {
 		}
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [4]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
 	}
 	return n.next
 }
@@ -6844,34 +6615,23 @@ func regArrayFillF32(n *node, i *Interpreter) *node {
 	x1 := r.get(n.a + 1)
 	x2 := r.get(n.a + 2)
 	x3 := r.get(n.a + 3)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[float32]:
 		err := arrayFill(obj, x1.I32(), x2.F32(), x3.I32())
 		if err != nil {
 			i.fail(n, err)
 		}
-	case *types.Array:
-		err := arrayFillRef(i, obj, x1.I32(), x2, x3.I32())
-		if err != nil {
-			i.fail(n, err)
-		}
 	case *HostArray:
+		i.record(n)
 		err := arrayFillHost(i, obj, x1.I32(), x2, x3.I32())
 		if err != nil {
 			i.fail(n, err)
 		}
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [4]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
 	}
 	return n.next
 }
@@ -6882,22 +6642,17 @@ func regArrayFillF64(n *node, i *Interpreter) *node {
 	x1 := r.get(n.a + 1)
 	x2 := r.get(n.a + 2)
 	x3 := r.get(n.a + 3)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[float64]:
 		err := arrayFill(obj, x1.I32(), x2.F64(), x3.I32())
 		if err != nil {
 			i.fail(n, err)
 		}
-	case *types.Array:
-		err := arrayFillRef(i, obj, x1.I32(), x2, x3.I32())
-		if err != nil {
-			i.fail(n, err)
-		}
 	case *HostArray:
+		i.record(n)
 		err := arrayFillHost(i, obj, x1.I32(), x2, x3.I32())
 		if err != nil {
 			i.fail(n, err)
@@ -6905,11 +6660,33 @@ func regArrayFillF64(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [4]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
+	return n.next
+}
+
+func regArrayFillRef(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a + 0)
+	x1 := r.get(n.a + 1)
+	x2 := r.get(n.a + 2)
+	x3 := r.get(n.a + 3)
+	if !x0.IsRef() {
+		return i.depart(n)
+	}
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case *types.Array:
+		i.record(n)
+		err := arrayFillRef(i, obj, x1.I32(), x2, x3.I32())
+		if err != nil {
+			i.fail(n, err)
+		}
+	case *HostArray:
+		i.record(n)
+		err := arrayFillHost(i, obj, x1.I32(), x2, x3.I32())
+		if err != nil {
+			i.fail(n, err)
+		}
+	default:
+		return i.depart(n)
 	}
 	return n.next
 }
@@ -6921,10 +6698,9 @@ func regArrayCopy(n *node, i *Interpreter) *node {
 	x2 := r.get(n.a + 2)
 	x3 := r.get(n.a + 3)
 	x4 := r.get(n.a + 4)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case types.TypedArray[bool]:
 		err := arrayCopy(obj, x1.I32(), deref[types.TypedArray[bool]](i, x2), x3.I32(), x4.I32())
@@ -6962,18 +6738,13 @@ func regArrayCopy(n *node, i *Interpreter) *node {
 			i.fail(n, err)
 		}
 	case *HostArray:
+		i.record(n)
 		err := arrayCopyHost(i, obj, x1.I32(), x2, x3.I32(), x4.I32())
 		if err != nil {
 			i.fail(n, err)
 		}
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [5]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
 	}
 	return n.next
 }
@@ -6988,13 +6759,6 @@ func regArrayDelete(n *node, i *Interpreter) *node {
 		i.fail(n, err)
 	}
 	result := out
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -7013,13 +6777,6 @@ func regArrayDeleteI1(n *node, i *Interpreter) *node {
 		return i.stray(n, out)
 	}
 	result := v
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -7038,13 +6795,6 @@ func regArrayDeleteI8(n *node, i *Interpreter) *node {
 		return i.stray(n, out)
 	}
 	result := v
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -7063,13 +6813,6 @@ func regArrayDeleteI32(n *node, i *Interpreter) *node {
 		return i.stray(n, out)
 	}
 	result := v
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -7089,13 +6832,6 @@ func regArrayDeleteI64(n *node, i *Interpreter) *node {
 	}
 	i.heap.Release(out)
 	result := v
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -7114,13 +6850,6 @@ func regArrayDeleteF32(n *node, i *Interpreter) *node {
 		return i.stray(n, out)
 	}
 	result := v
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -7139,13 +6868,20 @@ func regArrayDeleteF64(n *node, i *Interpreter) *node {
 		return i.stray(n, out)
 	}
 	result := v
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
+	r.set(n.dst, result)
+	return n.next
+}
+
+func regArrayDeleteRef(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := r.get(n.b)
+	i.record(n)
+	out, err := arrayDelete(i, x0, x1.I32())
+	if err != nil {
+		i.fail(n, err)
 	}
+	result := out
 	r.set(n.dst, result)
 	return n.next
 }
@@ -7158,13 +6894,6 @@ func regArraySlice(n *node, i *Interpreter) *node {
 	i.record(n)
 	out := arraySlice(i, x0, x1.I32(), x2.I32())
 	result := out
-	if n.free != nil {
-		var buf [3]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -7186,19 +6915,20 @@ func regStructGet(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Struct:
+		i.record(n)
 		out, err := structGet(i, obj, x1.I32())
 		if err != nil {
 			i.fail(n, err)
 		}
 		result = out
 	case *HostStruct:
+		i.record(n)
 		out, err := structGetHost(i, obj, x1.I32())
 		if err != nil {
 			i.fail(n, err)
@@ -7207,38 +6937,27 @@ func regStructGet(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
 
-func regStructGetI1(n *node, i *Interpreter) *node {
+func regStructGetI1RK(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
-	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	x1 := types.Boxed(n.k)
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Struct:
-		out, err := structGet(i, obj, x1.I32())
-		if err != nil {
-			i.fail(n, err)
+		w, ok := obj.Word(int(x1.I32()), types.KindI1)
+		if !ok {
+			return i.depart(n)
 		}
-		v, fits := i.raw(out, types.KindI1)
-		if !fits {
-			return i.stray(n, out)
-		}
-		result = v
+		result = types.BoxI1(w != 0)
 	case *HostStruct:
+		i.record(n)
 		out, err := structGetHost(i, obj, x1.I32())
 		if err != nil {
 			i.fail(n, err)
@@ -7251,38 +6970,27 @@ func regStructGetI1(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
 
-func regStructGetI8(n *node, i *Interpreter) *node {
+func regStructGetI8RK(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
-	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	x1 := types.Boxed(n.k)
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Struct:
-		out, err := structGet(i, obj, x1.I32())
-		if err != nil {
-			i.fail(n, err)
+		w, ok := obj.Word(int(x1.I32()), types.KindI8)
+		if !ok {
+			return i.depart(n)
 		}
-		v, fits := i.raw(out, types.KindI8)
-		if !fits {
-			return i.stray(n, out)
-		}
-		result = v
+		result = types.BoxI8(int8(uint32(w)))
 	case *HostStruct:
+		i.record(n)
 		out, err := structGetHost(i, obj, x1.I32())
 		if err != nil {
 			i.fail(n, err)
@@ -7295,38 +7003,27 @@ func regStructGetI8(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
 
-func regStructGetI32(n *node, i *Interpreter) *node {
+func regStructGetI32RK(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
-	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	x1 := types.Boxed(n.k)
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Struct:
-		out, err := structGet(i, obj, x1.I32())
-		if err != nil {
-			i.fail(n, err)
+		w, ok := obj.Word(int(x1.I32()), types.KindI32)
+		if !ok {
+			return i.depart(n)
 		}
-		v, fits := i.raw(out, types.KindI32)
-		if !fits {
-			return i.stray(n, out)
-		}
-		result = v
+		result = types.BoxI32(int32(uint32(w)))
 	case *HostStruct:
+		i.record(n)
 		out, err := structGetHost(i, obj, x1.I32())
 		if err != nil {
 			i.fail(n, err)
@@ -7339,39 +7036,27 @@ func regStructGetI32(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
 
-func regStructGetI64(n *node, i *Interpreter) *node {
+func regStructGetI64RK(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
-	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	x1 := types.Boxed(n.k)
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Struct:
-		out, err := structGet(i, obj, x1.I32())
-		if err != nil {
-			i.fail(n, err)
+		w, ok := obj.Word(int(x1.I32()), types.KindI64)
+		if !ok {
+			return i.depart(n)
 		}
-		v, fits := i.raw(out, types.KindI64)
-		if !fits {
-			return i.stray(n, out)
-		}
-		i.heap.Release(out)
-		result = v
+		result = types.Boxed(w)
 	case *HostStruct:
+		i.record(n)
 		out, err := structGetHost(i, obj, x1.I32())
 		if err != nil {
 			i.fail(n, err)
@@ -7385,38 +7070,27 @@ func regStructGetI64(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
 
-func regStructGetF32(n *node, i *Interpreter) *node {
+func regStructGetF32RK(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
-	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	x1 := types.Boxed(n.k)
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Struct:
-		out, err := structGet(i, obj, x1.I32())
-		if err != nil {
-			i.fail(n, err)
+		w, ok := obj.Word(int(x1.I32()), types.KindF32)
+		if !ok {
+			return i.depart(n)
 		}
-		v, fits := i.raw(out, types.KindF32)
-		if !fits {
-			return i.stray(n, out)
-		}
-		result = v
+		result = types.BoxF32(math.Float32frombits(uint32(w)))
 	case *HostStruct:
+		i.record(n)
 		out, err := structGetHost(i, obj, x1.I32())
 		if err != nil {
 			i.fail(n, err)
@@ -7429,38 +7103,27 @@ func regStructGetF32(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
 
-func regStructGetF64(n *node, i *Interpreter) *node {
+func regStructGetF64RK(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
-	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	x1 := types.Boxed(n.k)
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Struct:
-		out, err := structGet(i, obj, x1.I32())
-		if err != nil {
-			i.fail(n, err)
+		w, ok := obj.Word(int(x1.I32()), types.KindF64)
+		if !ok {
+			return i.depart(n)
 		}
-		v, fits := i.raw(out, types.KindF64)
-		if !fits {
-			return i.stray(n, out)
-		}
-		result = v
+		result = types.BoxF64(math.Float64frombits(w))
 	case *HostStruct:
+		i.record(n)
 		out, err := structGetHost(i, obj, x1.I32())
 		if err != nil {
 			i.fail(n, err)
@@ -7473,12 +7136,35 @@ func regStructGetF64(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
+	r.set(n.dst, result)
+	return n.next
+}
+
+func regStructGetRefRK(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := types.Boxed(n.k)
+	if !x0.IsRef() {
+		return i.depart(n)
+	}
+	var result types.Boxed
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case *types.Struct:
+		w, ok := obj.Word(int(x1.I32()), types.KindRef)
+		if !ok {
+			return i.depart(n)
+		}
+		result = types.Boxed(w)
+		i.heap.Retain(result)
+	case *HostStruct:
+		i.record(n)
+		out, err := structGetHost(i, obj, x1.I32())
+		if err != nil {
+			i.fail(n, err)
+		}
+		result = out
+	default:
+		return i.depart(n)
 	}
 	r.set(n.dst, result)
 	return n.next
@@ -7489,17 +7175,18 @@ func regStructSet(n *node, i *Interpreter) *node {
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
 	x2 := r.get(n.c)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Struct:
+		i.record(n)
 		err := structSet(i, obj, x1.I32(), x2)
 		if err != nil {
 			i.fail(n, err)
 		}
 	case *HostStruct:
+		i.record(n)
 		err := structSetHost(i, obj, x1.I32(), x2)
 		if err != nil {
 			i.fail(n, err)
@@ -7507,31 +7194,24 @@ func regStructSet(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [3]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
-	}
 	return n.next
 }
 
-func regStructSetI1(n *node, i *Interpreter) *node {
+func regStructSetI1RK(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
-	x1 := r.get(n.b)
+	x1 := types.Boxed(n.k)
 	x2 := r.get(n.c)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Struct:
-		err := structSet(i, obj, x1.I32(), x2)
-		if err != nil {
-			i.fail(n, err)
+		if !obj.SetWord(int(x1.I32()), types.KindI1, uint64(uint64(types.BoxI1(x2.Bool()))&1)) {
+			return i.depart(n)
 		}
 	case *HostStruct:
+		i.record(n)
 		err := structSetHost(i, obj, x1.I32(), x2)
 		if err != nil {
 			i.fail(n, err)
@@ -7539,31 +7219,24 @@ func regStructSetI1(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [3]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
-	}
 	return n.next
 }
 
-func regStructSetI8(n *node, i *Interpreter) *node {
+func regStructSetI8RK(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
-	x1 := r.get(n.b)
+	x1 := types.Boxed(n.k)
 	x2 := r.get(n.c)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Struct:
-		err := structSet(i, obj, x1.I32(), x2)
-		if err != nil {
-			i.fail(n, err)
+		if !obj.SetWord(int(x1.I32()), types.KindI8, uint64(uint32(int32(x2.I8())))) {
+			return i.depart(n)
 		}
 	case *HostStruct:
+		i.record(n)
 		err := structSetHost(i, obj, x1.I32(), x2)
 		if err != nil {
 			i.fail(n, err)
@@ -7571,31 +7244,24 @@ func regStructSetI8(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [3]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
-	}
 	return n.next
 }
 
-func regStructSetI32(n *node, i *Interpreter) *node {
+func regStructSetI32RK(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
-	x1 := r.get(n.b)
+	x1 := types.Boxed(n.k)
 	x2 := r.get(n.c)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Struct:
-		err := structSet(i, obj, x1.I32(), x2)
-		if err != nil {
-			i.fail(n, err)
+		if !obj.SetWord(int(x1.I32()), types.KindI32, uint64(uint32(x2))) {
+			return i.depart(n)
 		}
 	case *HostStruct:
+		i.record(n)
 		err := structSetHost(i, obj, x1.I32(), x2)
 		if err != nil {
 			i.fail(n, err)
@@ -7603,33 +7269,24 @@ func regStructSetI32(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [3]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
-	}
 	return n.next
 }
 
-func regStructSetI64(n *node, i *Interpreter) *node {
+func regStructSetI64RK(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
-	x1 := r.get(n.b)
+	x1 := types.Boxed(n.k)
 	x2 := r.get(n.c)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Struct:
-		tmp := i.boxI64(int64(x2))
-		err := structSet(i, obj, x1.I32(), tmp)
-		i.heap.Release(tmp)
-		if err != nil {
-			i.fail(n, err)
+		if !obj.SetWord(int(x1.I32()), types.KindI64, uint64(x2)) {
+			return i.depart(n)
 		}
 	case *HostStruct:
+		i.record(n)
 		tmp := i.boxI64(int64(x2))
 		err := structSetHost(i, obj, x1.I32(), tmp)
 		i.heap.Release(tmp)
@@ -7639,31 +7296,24 @@ func regStructSetI64(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [3]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
-	}
 	return n.next
 }
 
-func regStructSetF32(n *node, i *Interpreter) *node {
+func regStructSetF32RK(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
-	x1 := r.get(n.b)
+	x1 := types.Boxed(n.k)
 	x2 := r.get(n.c)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Struct:
-		err := structSet(i, obj, x1.I32(), x2)
-		if err != nil {
-			i.fail(n, err)
+		if !obj.SetWord(int(x1.I32()), types.KindF32, uint64(uint32(x2))) {
+			return i.depart(n)
 		}
 	case *HostStruct:
+		i.record(n)
 		err := structSetHost(i, obj, x1.I32(), x2)
 		if err != nil {
 			i.fail(n, err)
@@ -7671,31 +7321,24 @@ func regStructSetF32(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [3]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
-	}
 	return n.next
 }
 
-func regStructSetF64(n *node, i *Interpreter) *node {
+func regStructSetF64RK(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
-	x1 := r.get(n.b)
+	x1 := types.Boxed(n.k)
 	x2 := r.get(n.c)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Struct:
-		err := structSet(i, obj, x1.I32(), x2)
-		if err != nil {
-			i.fail(n, err)
+		if !obj.SetWord(int(x1.I32()), types.KindF64, uint64(x2)) {
+			return i.depart(n)
 		}
 	case *HostStruct:
+		i.record(n)
 		err := structSetHost(i, obj, x1.I32(), x2)
 		if err != nil {
 			i.fail(n, err)
@@ -7703,11 +7346,32 @@ func regStructSetF64(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [3]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
+	return n.next
+}
+
+func regStructSetRefRK(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := types.Boxed(n.k)
+	x2 := r.get(n.c)
+	if !x0.IsRef() {
+		return i.depart(n)
+	}
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case *types.Struct:
+		i.record(n)
+		err := structSet(i, obj, x1.I32(), x2)
+		if err != nil {
+			i.fail(n, err)
+		}
+	case *HostStruct:
+		i.record(n)
+		err := structSetHost(i, obj, x1.I32(), x2)
+		if err != nil {
+			i.fail(n, err)
+		}
+	default:
+		return i.depart(n)
 	}
 	return n.next
 }
@@ -7732,10 +7396,9 @@ func regMapNewDefault(n *node, i *Interpreter) *node {
 func regMapLen(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
@@ -7747,13 +7410,6 @@ func regMapLen(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [1]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -7762,19 +7418,20 @@ func regMapGet(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
+		i.record(n)
 		out, err := mapGet(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
 		}
 		result = out
 	case *HostMap:
+		i.record(n)
 		out, err := mapGetHost(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -7782,13 +7439,6 @@ func regMapGet(n *node, i *Interpreter) *node {
 		result = out
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
 	}
 	r.set(n.dst, result)
 	return n.next
@@ -7798,13 +7448,13 @@ func regMapGetI1(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
+		i.record(n)
 		out, err := mapGet(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -7815,6 +7465,7 @@ func regMapGetI1(n *node, i *Interpreter) *node {
 		}
 		result = v
 	case *HostMap:
+		i.record(n)
 		out, err := mapGetHost(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -7826,13 +7477,6 @@ func regMapGetI1(n *node, i *Interpreter) *node {
 		result = v
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
 	}
 	r.set(n.dst, result)
 	return n.next
@@ -7842,13 +7486,13 @@ func regMapGetI8(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
+		i.record(n)
 		out, err := mapGet(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -7859,6 +7503,7 @@ func regMapGetI8(n *node, i *Interpreter) *node {
 		}
 		result = v
 	case *HostMap:
+		i.record(n)
 		out, err := mapGetHost(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -7870,13 +7515,6 @@ func regMapGetI8(n *node, i *Interpreter) *node {
 		result = v
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
 	}
 	r.set(n.dst, result)
 	return n.next
@@ -7886,13 +7524,13 @@ func regMapGetI32(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
+		i.record(n)
 		out, err := mapGet(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -7903,6 +7541,7 @@ func regMapGetI32(n *node, i *Interpreter) *node {
 		}
 		result = v
 	case *HostMap:
+		i.record(n)
 		out, err := mapGetHost(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -7914,13 +7553,6 @@ func regMapGetI32(n *node, i *Interpreter) *node {
 		result = v
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
 	}
 	r.set(n.dst, result)
 	return n.next
@@ -7930,13 +7562,13 @@ func regMapGetI64(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
+		i.record(n)
 		out, err := mapGet(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -7948,6 +7580,7 @@ func regMapGetI64(n *node, i *Interpreter) *node {
 		i.heap.Release(out)
 		result = v
 	case *HostMap:
+		i.record(n)
 		out, err := mapGetHost(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -7960,13 +7593,6 @@ func regMapGetI64(n *node, i *Interpreter) *node {
 		result = v
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
 	}
 	r.set(n.dst, result)
 	return n.next
@@ -7976,13 +7602,13 @@ func regMapGetF32(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
+		i.record(n)
 		out, err := mapGet(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -7993,6 +7619,7 @@ func regMapGetF32(n *node, i *Interpreter) *node {
 		}
 		result = v
 	case *HostMap:
+		i.record(n)
 		out, err := mapGetHost(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -8004,13 +7631,6 @@ func regMapGetF32(n *node, i *Interpreter) *node {
 		result = v
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
 	}
 	r.set(n.dst, result)
 	return n.next
@@ -8020,13 +7640,13 @@ func regMapGetF64(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
+		i.record(n)
 		out, err := mapGet(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -8037,6 +7657,7 @@ func regMapGetF64(n *node, i *Interpreter) *node {
 		}
 		result = v
 	case *HostMap:
+		i.record(n)
 		out, err := mapGetHost(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -8049,12 +7670,35 @@ func regMapGetF64(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
+	r.set(n.dst, result)
+	return n.next
+}
+
+func regMapGetRef(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := r.get(n.b)
+	if !x0.IsRef() {
+		return i.depart(n)
+	}
+	var result types.Boxed
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case *types.Map:
+		i.record(n)
+		out, err := mapGet(i, obj, x1)
+		if err != nil {
+			i.fail(n, err)
+		}
+		result = out
+	case *HostMap:
+		i.record(n)
+		out, err := mapGetHost(i, obj, x1)
+		if err != nil {
+			i.fail(n, err)
+		}
+		result = out
+	default:
+		return i.depart(n)
 	}
 	r.set(n.dst, result)
 	return n.next
@@ -8064,14 +7708,14 @@ func regMapLookup(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	var flag types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
+		i.record(n)
 		out, ok, err := mapLookup(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -8079,6 +7723,7 @@ func regMapLookup(n *node, i *Interpreter) *node {
 		result = out
 		flag = types.BoxI1(ok)
 	case *HostMap:
+		i.record(n)
 		out, ok, err := mapLookupHost(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -8087,14 +7732,6 @@ func regMapLookup(n *node, i *Interpreter) *node {
 		flag = types.BoxI1(ok)
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		r.set(n.dst+1, flag)
-		i.free(n, held)
-		return n.next
 	}
 	r.set(n.dst, result)
 	r.set(n.dst+1, flag)
@@ -8105,14 +7742,14 @@ func regMapLookupI1(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	var flag types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
+		i.record(n)
 		out, ok, err := mapLookup(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -8124,6 +7761,7 @@ func regMapLookupI1(n *node, i *Interpreter) *node {
 		result = v
 		flag = types.BoxI1(ok)
 	case *HostMap:
+		i.record(n)
 		out, ok, err := mapLookupHost(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -8136,14 +7774,6 @@ func regMapLookupI1(n *node, i *Interpreter) *node {
 		flag = types.BoxI1(ok)
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		r.set(n.dst+1, flag)
-		i.free(n, held)
-		return n.next
 	}
 	r.set(n.dst, result)
 	r.set(n.dst+1, flag)
@@ -8154,14 +7784,14 @@ func regMapLookupI8(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	var flag types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
+		i.record(n)
 		out, ok, err := mapLookup(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -8173,6 +7803,7 @@ func regMapLookupI8(n *node, i *Interpreter) *node {
 		result = v
 		flag = types.BoxI1(ok)
 	case *HostMap:
+		i.record(n)
 		out, ok, err := mapLookupHost(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -8185,14 +7816,6 @@ func regMapLookupI8(n *node, i *Interpreter) *node {
 		flag = types.BoxI1(ok)
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		r.set(n.dst+1, flag)
-		i.free(n, held)
-		return n.next
 	}
 	r.set(n.dst, result)
 	r.set(n.dst+1, flag)
@@ -8203,14 +7826,14 @@ func regMapLookupI32(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	var flag types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
+		i.record(n)
 		out, ok, err := mapLookup(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -8222,6 +7845,7 @@ func regMapLookupI32(n *node, i *Interpreter) *node {
 		result = v
 		flag = types.BoxI1(ok)
 	case *HostMap:
+		i.record(n)
 		out, ok, err := mapLookupHost(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -8234,14 +7858,6 @@ func regMapLookupI32(n *node, i *Interpreter) *node {
 		flag = types.BoxI1(ok)
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		r.set(n.dst+1, flag)
-		i.free(n, held)
-		return n.next
 	}
 	r.set(n.dst, result)
 	r.set(n.dst+1, flag)
@@ -8252,14 +7868,14 @@ func regMapLookupI64(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	var flag types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
+		i.record(n)
 		out, ok, err := mapLookup(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -8272,6 +7888,7 @@ func regMapLookupI64(n *node, i *Interpreter) *node {
 		result = v
 		flag = types.BoxI1(ok)
 	case *HostMap:
+		i.record(n)
 		out, ok, err := mapLookupHost(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -8285,14 +7902,6 @@ func regMapLookupI64(n *node, i *Interpreter) *node {
 		flag = types.BoxI1(ok)
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		r.set(n.dst+1, flag)
-		i.free(n, held)
-		return n.next
 	}
 	r.set(n.dst, result)
 	r.set(n.dst+1, flag)
@@ -8303,14 +7912,14 @@ func regMapLookupF32(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	var flag types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
+		i.record(n)
 		out, ok, err := mapLookup(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -8322,6 +7931,7 @@ func regMapLookupF32(n *node, i *Interpreter) *node {
 		result = v
 		flag = types.BoxI1(ok)
 	case *HostMap:
+		i.record(n)
 		out, ok, err := mapLookupHost(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -8334,14 +7944,6 @@ func regMapLookupF32(n *node, i *Interpreter) *node {
 		flag = types.BoxI1(ok)
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		r.set(n.dst+1, flag)
-		i.free(n, held)
-		return n.next
 	}
 	r.set(n.dst, result)
 	r.set(n.dst+1, flag)
@@ -8352,14 +7954,14 @@ func regMapLookupF64(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	var result types.Boxed
 	var flag types.Boxed
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
+		i.record(n)
 		out, ok, err := mapLookup(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -8371,6 +7973,7 @@ func regMapLookupF64(n *node, i *Interpreter) *node {
 		result = v
 		flag = types.BoxI1(ok)
 	case *HostMap:
+		i.record(n)
 		out, ok, err := mapLookupHost(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -8384,13 +7987,39 @@ func regMapLookupF64(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		r.set(n.dst+1, flag)
-		i.free(n, held)
-		return n.next
+	r.set(n.dst, result)
+	r.set(n.dst+1, flag)
+	return n.next
+}
+
+func regMapLookupRef(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := r.get(n.b)
+	if !x0.IsRef() {
+		return i.depart(n)
+	}
+	var result types.Boxed
+	var flag types.Boxed
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case *types.Map:
+		i.record(n)
+		out, ok, err := mapLookup(i, obj, x1)
+		if err != nil {
+			i.fail(n, err)
+		}
+		result = out
+		flag = types.BoxI1(ok)
+	case *HostMap:
+		i.record(n)
+		out, ok, err := mapLookupHost(i, obj, x1)
+		if err != nil {
+			i.fail(n, err)
+		}
+		result = out
+		flag = types.BoxI1(ok)
+	default:
+		return i.depart(n)
 	}
 	r.set(n.dst, result)
 	r.set(n.dst+1, flag)
@@ -8402,29 +8031,24 @@ func regMapSet(n *node, i *Interpreter) *node {
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
 	x2 := r.get(n.c)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
+		i.record(n)
 		err := mapSet(i, obj, x1, x2)
 		if err != nil {
 			i.fail(n, err)
 		}
 	case *HostMap:
+		i.record(n)
 		err := mapSetHost(i, obj, x1, x2)
 		if err != nil {
 			i.fail(n, err)
 		}
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [3]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
 	}
 	return n.next
 }
@@ -8433,10 +8057,9 @@ func regMapDelete(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
 		err := mapDelete(obj, x1)
@@ -8444,6 +8067,7 @@ func regMapDelete(n *node, i *Interpreter) *node {
 			i.fail(n, err)
 		}
 	case *HostMap:
+		i.record(n)
 		err := mapDeleteHost(i, obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -8451,22 +8075,15 @@ func regMapDelete(n *node, i *Interpreter) *node {
 	default:
 		return i.depart(n)
 	}
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
-	}
 	return n.next
 }
 
 func regMapClear(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
-	if x0.Kind() != types.KindRef {
+	if !x0.IsRef() {
 		return i.depart(n)
 	}
-	i.record(n)
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
 		mapClear(obj)
@@ -8474,12 +8091,6 @@ func regMapClear(n *node, i *Interpreter) *node {
 		mapClearHost(obj)
 	default:
 		return i.depart(n)
-	}
-	if n.free != nil {
-		var buf [1]types.Boxed
-		held := i.hold(n, buf[:0])
-		i.free(n, held)
-		return n.next
 	}
 	return n.next
 }
@@ -8494,13 +8105,6 @@ func regErrorNew(n *node, i *Interpreter) *node {
 		i.fail(n, err)
 	}
 	result := out
-	if n.free != nil {
-		var buf [2]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -8511,13 +8115,6 @@ func regErrorGet(n *node, i *Interpreter) *node {
 	i.record(n)
 	out := errorGet(i, deref[*types.Error](i, x0))
 	result := out
-	if n.free != nil {
-		var buf [1]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -8532,13 +8129,6 @@ func regErrorGetI1(n *node, i *Interpreter) *node {
 		return i.stray(n, out)
 	}
 	result := v
-	if n.free != nil {
-		var buf [1]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -8553,13 +8143,6 @@ func regErrorGetI8(n *node, i *Interpreter) *node {
 		return i.stray(n, out)
 	}
 	result := v
-	if n.free != nil {
-		var buf [1]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -8574,13 +8157,6 @@ func regErrorGetI32(n *node, i *Interpreter) *node {
 		return i.stray(n, out)
 	}
 	result := v
-	if n.free != nil {
-		var buf [1]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -8596,13 +8172,6 @@ func regErrorGetI64(n *node, i *Interpreter) *node {
 	}
 	i.heap.Release(out)
 	result := v
-	if n.free != nil {
-		var buf [1]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -8617,13 +8186,6 @@ func regErrorGetF32(n *node, i *Interpreter) *node {
 		return i.stray(n, out)
 	}
 	result := v
-	if n.free != nil {
-		var buf [1]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }
@@ -8638,13 +8200,16 @@ func regErrorGetF64(n *node, i *Interpreter) *node {
 		return i.stray(n, out)
 	}
 	result := v
-	if n.free != nil {
-		var buf [1]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
+	r.set(n.dst, result)
+	return n.next
+}
+
+func regErrorGetRef(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	i.record(n)
+	out := errorGet(i, deref[*types.Error](i, x0))
+	result := out
 	r.set(n.dst, result)
 	return n.next
 }
@@ -8655,13 +8220,6 @@ func regErrorCode(n *node, i *Interpreter) *node {
 	i.record(n)
 	out := errorCode(deref[*types.Error](i, x0))
 	result := types.BoxI32(out)
-	if n.free != nil {
-		var buf [1]types.Boxed
-		held := i.hold(n, buf[:0])
-		r.set(n.dst, result)
-		i.free(n, held)
-		return n.next
-	}
 	r.set(n.dst, result)
 	return n.next
 }

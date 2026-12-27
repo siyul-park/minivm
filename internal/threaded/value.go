@@ -29,11 +29,6 @@ func (p *pass) operate(inst instr.Instruction, next int) int {
 		p.exec(code, eff.Pops, eff.Yields)
 	case code == instr.REF_CAST:
 		return p.cast(inst, eff, next)
-	case p.tags(code):
-		// The tag of the result follows from those of the words: the exact
-		// handler reads them.
-		p.exec(code, eff.Pops, eff.Yields)
-		p.stack[len(p.stack)-1].boxed = true
 	default:
 		return p.value(code, eff, next)
 	}
@@ -53,17 +48,6 @@ func (p *pass) cast(inst instr.Instruction, eff transform.Effect, next int) int 
 		p.stack[top].typ = t
 	}
 	return next
-}
-
-// tags reports a bitwise operation of a word whose tag only it knows.
-func (p *pass) tags(code instr.Opcode) bool {
-	switch code {
-	case instr.I32_AND, instr.I32_OR, instr.I32_XOR:
-		top := len(p.stack) - 1
-		return p.stack[top].boxed || p.stack[top-1].boxed
-	default:
-		return false
-	}
 }
 
 // exec runs the exact handler of code on its operands in their stack
@@ -114,7 +98,7 @@ func (p *pass) fit(code instr.Opcode, row instr.Type, low int, yields []types.Ty
 	switch code {
 	case instr.SELECT:
 		a, b := p.stack[low], p.stack[low+1]
-		if a.kind == b.kind && !a.boxed && !b.boxed {
+		if a.kind == b.kind {
 			raw = a.kind
 		} else {
 			yields = []types.Type{types.TypeAny()}
@@ -129,7 +113,7 @@ func (p *pass) fit(code instr.Opcode, row instr.Type, low int, yields []types.Ty
 		if want != instr.KindAny || o.kind == types.KindRef {
 			continue
 		}
-		if raw != types.KindRef && raw != types.KindAny && !o.boxed && o.kind.Repr() == raw.Repr() {
+		if raw != types.KindRef && raw != types.KindAny && o.kind.Repr() == raw.Repr() {
 			continue
 		}
 		boxed = boxed || raw != types.KindRef && code != instr.SELECT
@@ -172,6 +156,12 @@ func (p *pass) operands(n *Node, row instr.Type, low int) {
 		n.A = p.reg(low)
 	case pops == 2 && row.Pop[0].IsNumeric() && row.Pop[1].IsNumeric():
 		p.binary(n, low)
+	case n.Form.Kind != types.KindAny && (n.Form.Code == instr.STRUCT_GET || n.Form.Code == instr.STRUCT_SET):
+		// The kind of a field is known by its index, which is a constant.
+		n.Form.Mode, n.A, n.Imm = ModeRK, p.read(low), uint64(uint32(p.stack[low+1].n))
+		if pops == 3 {
+			n.C = p.read(low + 2)
+		}
 	default:
 		regs := []*uint16{&n.A, &n.B, &n.C}
 		for j := range pops {
@@ -245,7 +235,7 @@ func (p *pass) target(low int, t types.Type, next int) (int, bool) {
 		return 0, false
 	}
 	s := int(instr.Instruction(p.body[next:]).Operand(0))
-	if s >= len(p.mem.slots) || p.mem.slots[s].Kind() != t.Kind() || p.mem.tagged[s] ||
+	if s >= len(p.mem.slots) || p.mem.slots[s].Kind() != t.Kind() ||
 		slices.ContainsFunc(p.stack[:low], func(o operand) bool { return o.loc == InSlot && int(o.slot) == s }) {
 		return 0, false
 	}

@@ -4,7 +4,8 @@
 //
 // A register is a slot of the frame or, past them, a position of the operand
 // stack: stack position j is register len(slots)+j, so the frame has the layout
-// of exact code.
+// of exact code. It holds the boxed word of its value, but for an i64, which is
+// raw.
 package threaded
 
 import (
@@ -25,9 +26,6 @@ type Code struct {
 	Entries []Entry
 	// Size is the number of registers a frame needs.
 	Size int
-	// Tagged reports, per slot, that the slot holds its word with its tag:
-	// a narrow slot given a word of another kind.
-	Tagged []bool
 
 	unit   Unit
 	learnt *memory
@@ -128,9 +126,6 @@ type Value struct {
 	Kind types.Kind
 	// Owned reports that the frame holds the count of a reference.
 	Owned bool
-	// Boxed reports that a scalar is held as its boxed word, whose tag may be
-	// that of another kind of its lane.
-	Boxed bool
 }
 
 // Location is where an operand of a Frame is.
@@ -151,7 +146,7 @@ const (
 	// OpUnbox writes the scalar of Form.Kind boxed in register A to slot Dst,
 	// and leaves when A holds another.
 	OpUnbox
-	// OpBox writes the scalar of Form.Kind in register A, boxed, to Dst.
+	// OpBox writes the i64 in register A, boxed, to Dst.
 	OpBox
 	// OpSwap exchanges registers A and B.
 	OpSwap

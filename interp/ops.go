@@ -837,11 +837,10 @@ func refIsNull(x types.Boxed) bool {
 //
 //op:ref.test
 func refTest(i *Interpreter, typ types.Type, v types.Boxed) bool {
-	kind := v.Kind()
-	if kind == types.KindRef {
+	if v.IsRef() {
 		return typ.Cast(i.heap.At(v.Ref()).Type())
 	}
-	return typ.Kind() == kind || typ == types.TypeAny()
+	return typ.Kind() == v.Kind() || typ == types.TypeAny()
 }
 
 //op:string.len
@@ -981,20 +980,20 @@ func arrayLenHost(a *HostArray) int32 {
 
 //op:array.get
 func arrayGet[T types.Scalar](a types.TypedArray[T], at int32) (v T, err error) {
-	if err := within(len(a), at, 1); err != nil {
-		return v, err
+	if n := int(at); uint(n) < uint(len(a)) {
+		return a[n], nil
 	}
-	return a[at], nil
+	return v, ErrIndexOutOfRange
 }
 
 //op:array.get
 func arrayGetRef(i *Interpreter, a *types.Array, at int32) (types.Boxed, error) {
-	if err := within(a.Len(), at, 1); err != nil {
-		return 0, err
+	if n := int(at); uint(n) < uint(a.Len()) {
+		v := a.Index(n)
+		i.heap.Retain(v)
+		return v, nil
 	}
-	v := a.Index(int(at))
-	i.heap.Retain(v)
-	return v, nil
+	return 0, ErrIndexOutOfRange
 }
 
 //op:array.get
@@ -1004,11 +1003,11 @@ func arrayGetHost(i *Interpreter, a *HostArray, at int32) (types.Boxed, error) {
 
 //op:array.set
 func arraySet[T types.Scalar](a types.TypedArray[T], at int32, v T) error {
-	if err := within(len(a), at, 1); err != nil {
-		return err
+	if n := int(at); uint(n) < uint(len(a)) {
+		a[n] = v
+		return nil
 	}
-	a[at] = v
-	return nil
+	return ErrIndexOutOfRange
 }
 
 //op:array.set

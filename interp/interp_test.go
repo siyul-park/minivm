@@ -17514,6 +17514,11 @@ func TestInterpreter_Run(t *testing.T) {
 			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_MUL).Emit(instr.LOCAL_SET, 2).
 			Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 1).Emit(instr.I64_TO_I32).Emit(instr.I32_ADD).Emit(instr.RETURN).MustBuild()
 
+		// divides divides 12 by its capture, which it counts down: it traps at 0.
+		divides := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Captures(types.TypeI32()).
+			Emit(instr.UPVAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.UPVAL_SET, 0).
+			Emit(instr.I32_CONST, 12).Emit(instr.UPVAL_GET, 0).Emit(instr.I32_DIV_S).Emit(instr.RETURN).MustBuild()
+
 		build := func(t *testing.T, code func(b *instr.Builder), opts ...func(*program.Program)) *program.Program {
 			t.Helper()
 			b := instr.NewBuilder()
@@ -17554,6 +17559,29 @@ func TestInterpreter_Run(t *testing.T) {
 					})
 					b.Emit(instr.LOCAL_GET, 1)
 				}, program.WithConstants(plain, busy), program.WithLocals(types.TypeI32(), types.TypeI32())),
+			},
+			{
+				name: "a closure a local keeps, whose call traps under a try",
+				prog: build(t, func(b *instr.Builder) {
+					from, to, catch, next := b.Label(), b.Label(), b.Label(), b.Label()
+					b.Emit(instr.I32_CONST, 3).Emit(instr.CONST_GET, 0).Emit(instr.CLOSURE_NEW).Emit(instr.LOCAL_SET, 1)
+					count(b, 8, func() {
+						b.Bind(from).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 1).Emit(instr.CALL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+						b.Bind(to).Br(next)
+						b.Bind(catch).Emit(instr.DROP)
+						b.Bind(next)
+					})
+					b.Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 1).Emit(instr.LOCAL_GET, 2)
+					b.Try(from, to, catch, 3)
+				}, program.WithConstants(divides), program.WithLocals(types.TypeI32(), types.TypeAny(), types.TypeI32())),
+			},
+			{
+				name: "a word past a bit stored to an i1 field",
+				prog: build(t, func(b *instr.Builder) {
+					b.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 2).Emit(instr.STRUCT_SET)
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET)
+				}, program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI1()))), program.WithLocals(types.TypeAny())),
 			},
 			{
 				name: "narrow locals live at a trap",
@@ -17640,6 +17668,11 @@ func TestInterpreter_Run(t *testing.T) {
 
 	t.Run("closes once what register code releases under a try", func(t *testing.T) {
 		anys := types.NewArrayType(types.TypeAny())
+		takes := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+			func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				results[0] = types.BoxI32(0)
+				return 1, nil, nil
+			})
 		tests := []struct {
 			name string
 			code func(b *instr.Builder)
@@ -17648,6 +17681,12 @@ func TestInterpreter_Run(t *testing.T) {
 				name: "an operand",
 				code: func(b *instr.Builder) {
 					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.REF_NULL).Emit(instr.GLOBAL_SET, 0).Emit(instr.ARRAY_LEN)
+				},
+			},
+			{
+				name: "an argument of a host call",
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.REF_NULL).Emit(instr.GLOBAL_SET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
 				},
 			},
 			{
@@ -17670,10 +17709,10 @@ func TestInterpreter_Run(t *testing.T) {
 				b.Try(start, end, catch, 1)
 				code, err := b.Assemble()
 				require.NoError(t, err)
-				prog := program.New(code, program.WithGlobals(types.TypeAny(), types.TypeAny()), program.WithTypes(anys), program.WithHandlers(b.Handlers()...))
+				prog := program.New(code, program.WithGlobals(types.TypeAny(), types.TypeAny()), program.WithTypes(anys), program.WithConstants(takes), program.WithHandlers(b.Handlers()...))
 
-				run := func() []any {
-					vm := interp.MustNew(prog)
+				run := func(opts ...interp.Option) []any {
+					vm := interp.MustNew(prog, opts...)
 					defer func() { require.NoError(t, vm.Close()) }()
 					var out []any
 					for range 2 {
@@ -17696,12 +17735,52 @@ func TestInterpreter_Run(t *testing.T) {
 					return out
 				}
 
-				want := run()
+				want := run(interp.WithTick(1))
 				registered(t, func() {
 					require.Equal(t, want, run())
 				})
 			})
 		}
+	})
+
+	t.Run("keeps what a host call holds when register code called it and it closes a value", func(t *testing.T) {
+		one := &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}
+		add := types.NewFunctionBuilder(one).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN).MustBuild()
+		closed := 0
+		// The function sets its results, closes a value, and calls back.
+		host := interp.NewHostFunction(&types.FunctionType{Params: one.Params, Returns: []types.Type{types.TypeI32(), types.TypeI32(), types.TypeI32(), types.TypeI32()}},
+			func(i *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
+				for j := range results[:4] {
+					results[j] = types.BoxI32(int32(10 + j))
+				}
+				addr, err := i.Alloc(&observerCloser{observe: func() { closed++ }})
+				if err != nil {
+					return 0, nil, err
+				}
+				if err := i.Release(addr); err != nil {
+					return 0, nil, err
+				}
+				fn, err := i.Const(1)
+				if err != nil {
+					return 0, nil, err
+				}
+				out := make([]types.Boxed, 1)
+				if _, _, err := i.Invoke(i.Context(), fn, params, out); err != nil {
+					return 0, nil, err
+				}
+				results[3] = out[0]
+				return 4, nil, nil
+			})
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
+		}, program.WithConstants(host, add))
+
+		want := outcomes(t, prog, interp.WithTick(1))
+		require.Equal(t, 2, closed)
+		require.Equal(t, []string{"8", "12", "11", "10"}, want[0].stack)
+		registered(t, func() {
+			require.Equal(t, want, outcomes(t, prog))
+		})
 	})
 
 	t.Run("runs every form of a numeric operation alike in register code", func(t *testing.T) {

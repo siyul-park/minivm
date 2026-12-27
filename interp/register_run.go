@@ -61,9 +61,7 @@ func regStore(n *node, i *Interpreter) *node {
 	}
 	old := r.get(n.dst)
 	r.set(n.dst, w)
-	if old.Kind() == types.KindRef {
-		i.free(n, []types.Boxed{old})
-	}
+	i.release(n, old)
 	return n.next
 }
 
@@ -73,25 +71,13 @@ func regUnbox(n *node, i *Interpreter) *node {
 	if !ok {
 		return i.depart(n)
 	}
-	if n.free == nil {
-		r.set(n.dst, w)
-		return n.next
-	}
-	var buf [1]types.Boxed
-	held := i.hold(n, buf[:0])
 	r.set(n.dst, w)
-	i.free(n, held)
 	return n.next
 }
 
 func regBox(n *node, i *Interpreter) *node {
-	r := i.regs
-	w := r.get(n.a)
-	if n.kind == types.KindI64 {
-		i.record(n)
-		w = i.boxI64(int64(w))
-	}
-	r.set(n.dst, w)
+	i.record(n)
+	i.regs.set(n.dst, i.boxI64(int64(i.regs.get(n.a))))
 	return n.next
 }
 
@@ -103,9 +89,21 @@ func regSwap(n *node, i *Interpreter) *node {
 	return n.next
 }
 
-func regRelease(n *node, i *Interpreter) *node {
-	i.free(n, []types.Boxed{i.regs.get(n.a)})
+func regDrop(n *node, i *Interpreter) *node {
+	i.release(n, i.regs.get(n.a))
 	return n.next
+}
+
+// regRelease runs the node first of n and then releases the operand it took,
+// read before the result may take its register. A node that left register code
+// left its operands to exact code.
+func regRelease(n *node, i *Interpreter) *node {
+	w := i.regs.get(n.a)
+	next := n.x.first.run(n.x.first, i)
+	if next != nil {
+		i.release(n, w)
+	}
+	return next
 }
 
 func regJump(n *node, _ *Interpreter) *node {
@@ -152,9 +150,7 @@ func regGlobalSet(n *node, i *Interpreter) *node {
 	w := i.put(n)
 	old := i.globals[idx]
 	i.globals[idx] = w
-	if old.Kind() == types.KindRef {
-		i.free(n, []types.Boxed{old})
-	}
+	i.release(n, old)
 	return n.next
 }
 
@@ -183,9 +179,7 @@ func regUpvalSet(n *node, i *Interpreter) *node {
 	upvals := i.fr.upvals
 	old := upvals[idx]
 	upvals[idx] = w
-	if old.Kind() == types.KindRef {
-		i.free(n, []types.Boxed{old})
-	}
+	i.release(n, old)
 	return n.next
 }
 
@@ -209,20 +203,15 @@ func regSelect(n *node, i *Interpreter) *node {
 		from = n.b
 	}
 	w := r.get(from)
-	if n.kind != types.KindI64 && !slices.Contains(n.free, from) {
+	if n.kind != types.KindI64 && !slices.Contains(n.src.Release, from) {
 		i.heap.Retain(w)
 	}
-	var buf [2]types.Boxed
-	held := buf[:0]
-	for _, at := range n.free {
-		if at != from {
-			held = append(held, r.get(at))
-		}
+	lost := types.BoxedNull
+	if other := n.a + n.b - from; other != from && slices.Contains(n.src.Release, other) {
+		lost = r.get(other)
 	}
 	r.set(n.dst, w)
-	if len(held) > 0 {
-		i.free(n, held)
-	}
+	i.release(n, lost)
 	return n.next
 }
 
@@ -230,72 +219,75 @@ func regSelect(n *node, i *Interpreter) *node {
 // cannot take, exact code raises or keeps as it is.
 func regCast(n *node, i *Interpreter) *node {
 	r := i.regs
-	w, typ := r.get(n.a), n.x.typ
-	if n.kind == types.KindRef {
-		if w.Kind() != types.KindRef || w == types.BoxedNull || !typ.Cast(i.heap.At(w.Ref()).Type()) {
+	w := r.get(n.a)
+	if w.IsRef() {
+		if w == types.BoxedNull || !n.x.typ.Cast(i.heap.At(w.Ref()).Type()) {
 			return i.depart(n)
 		}
-		return n.next
-	}
-	if w.Kind() == types.KindRef {
-		if w == types.BoxedNull || n.kind != types.KindI64 || !typ.Cast(i.heap.At(w.Ref()).Type()) {
-			return i.depart(n)
+		if n.kind == types.KindRef {
+			return n.next
 		}
-	} else if w.Kind() != n.kind || typ.Kind() != n.kind && typ != types.TypeAny() {
-		return i.depart(n)
 	}
 	v, ok := i.raw(w, n.kind)
 	if !ok {
 		return i.depart(n)
 	}
-	var buf [1]types.Boxed
-	held := i.hold(n, buf[:0])
 	r.set(n.dst, v)
-	if len(held) > 0 {
-		i.free(n, held)
-	}
 	return n.next
 }
 
-// regCall enters the frame of a callee in register code, else has the exact
-// CALL handler run the instruction.
+// regCall enters the frame of the constant callee n is linked to.
 func regCall(n *node, i *Interpreter) *node {
+	x := n.x
+	u := x.callee
+	if u == nil {
+		if u, _, _ = i.callee(n, i.fr.bp+int(n.dst)); u == nil {
+			return i.bridge(n)
+		}
+	}
 	f := i.fr
 	base := f.bp + int(n.dst)
-	// A constant callee linked once carries no captures.
-	u, ref, upvals := n.x.callee, int(n.k), []types.Boxed(nil)
-	if u == nil {
-		u, ref, upvals = i.callee(n, base)
+	if i.fp == len(i.frames) || base+u.size > len(i.stack) {
+		return i.bridge(n)
 	}
+	return i.push(n, u, f, base, x.kept)
+}
+
+// regCallRef enters the frame of the function or closure in a register. The
+// frame takes the count the caller holds in an operand; a slot of the caller
+// keeps its own while the frame runs. The params the callee writes hold a count.
+func regCallRef(n *node, i *Interpreter) *node {
+	f := i.fr
+	base := f.bp + int(n.dst)
+	u, ref, upvals := i.callee(n, base)
 	if u == nil || i.fp == len(i.frames) || base+u.size > len(i.stack) {
 		return i.bridge(n)
 	}
 	r := i.regs
-	kept := n.x.kept
-	if n.k == 0 {
-		// The frame holds a count of its callee, the one the caller held when
-		// it did, and the params its callee writes hold their own.
-		if !slices.Contains(n.free, n.a) {
-			i.heap.Retain(types.BoxRef(ref))
-		}
-		for _, at := range n.src.Lent {
-			if j := at - n.dst; u.borrows&(1<<j) != 0 {
-				kept |= 1 << j
-			} else {
-				i.heap.Retain(r.get(at))
-			}
+	kept := uint64(0)
+	for _, at := range n.src.Lent {
+		if j := at - n.dst; u.borrows&(1<<j) != 0 {
+			kept |= 1 << j
+		} else {
+			i.heap.Retain(r.get(at))
 		}
 	}
+	g := &i.frames[i.fp]
+	start := i.push(n, u, f, base, kept)
+	g.ref, g.release, g.upvals = ref, len(n.src.Release) > 0, upvals
+	return start
+}
+
+// push enters a frame of u, called by n of frame f, on the arguments at base.
+func (i *Interpreter) push(n *node, u *routine, f *frame, base int, kept uint64) *node {
 	w := i.frameWindow(base)
 	for j, z := range u.zeros {
 		w.set(uint16(u.params+j), z)
 	}
 	g := &i.frames[i.fp]
-	g.addr, g.returns, g.ref, g.release, g.upvals, g.bp = u.addr, u.returns, ref, n.k == 0, upvals, base
-	g.unit, g.at, g.low, g.kept, g.direct, g.pinned = u, u.start, lowNone, kept, true, n.k != 0
-	f.at, f.ip, f.low = n, n.src.IP+1, n.src.Low
 	i.fp++
-	i.fr, i.regs = g, w
+	g.addr, g.ref, g.bp, g.release, g.kept = u.addr, u.addr, base, false, kept
+	f.at, g.routine, i.fr, i.regs = n, u, g, w
 	return u.start
 }
 
@@ -304,7 +296,7 @@ func regCall(n *node, i *Interpreter) *node {
 // frame cannot take. Every argument and the callee hold a count there.
 func (i *Interpreter) bridge(n *node) *node {
 	f := i.record(n)
-	base := f.bp + f.unit.slots + n.src.Low
+	base := f.bp + f.routine.slots + n.src.Low
 	takes := n.src.Takes
 	i.boxTakes(base, takes)
 	r := i.regs
@@ -317,7 +309,7 @@ func (i *Interpreter) bridge(n *node) *node {
 	} else {
 		callee = r.get(n.a)
 	}
-	if n.k != 0 || !slices.Contains(n.free, n.a) {
+	if n.k != 0 || !slices.Contains(n.src.Release, n.a) {
 		i.heap.Retain(callee)
 	}
 	i.stack[base+len(takes)] = callee
@@ -328,7 +320,7 @@ func (i *Interpreter) bridge(n *node) *node {
 func regTail(n *node, i *Interpreter) *node {
 	f := i.fr
 	u, ref, upvals := n.x.callee, int(n.k), []types.Boxed(nil)
-	if u == nil {
+	if ref == 0 || u == nil {
 		u, ref, upvals = i.callee(n, f.bp+int(n.dst))
 	}
 	if i.fp == 1 || u == nil || f.bp+u.size > len(i.stack) {
@@ -336,7 +328,7 @@ func regTail(n *node, i *Interpreter) *node {
 	}
 	keep := -1
 	if n.k == 0 {
-		if slices.Contains(n.free, n.a) {
+		if slices.Contains(n.src.Release, n.a) {
 			keep = int(n.a)
 		} else {
 			i.heap.Retain(types.BoxRef(ref))
@@ -351,46 +343,42 @@ func regTail(n *node, i *Interpreter) *node {
 		r.set(uint16(u.params+j), z)
 	}
 	f.addr, f.ref, f.release, f.upvals = u.addr, ref, n.k == 0, upvals
-	f.unit, f.at, f.low, f.kept, f.pinned = u, u.start, lowNone, 0, n.k != 0
+	f.routine, f.at, f.kept = u, u.start, 0
 	return u.start
 }
 
 // callee is the routine the call n enters directly, with the reference and the
 // captures of the function it calls: nil when the call goes through exact code.
-// It links a constant callee, which a caller reads from the link.
+// It links the site to the routine, which a constant call then takes from it
+// and any other takes as checked.
 func (i *Interpreter) callee(n *node, args int) (u *routine, ref int, upvals []types.Boxed) {
-	if n.k != 0 {
-		if u = i.routineFor(int(n.k), args); u == nil || !n.x.matches(u, n.src.Type) {
+	ref = int(n.k)
+	addr := ref
+	if ref == 0 {
+		w := i.regs.get(n.a)
+		if !w.IsRef() {
+			return nil, 0, nil
+		}
+		ref = w.Ref()
+		addr = ref
+		switch v := i.heap.At(ref).(type) {
+		case *types.Function:
+		case *types.Closure:
+			addr, upvals = int(v.Fn), v.Upvals
+		default:
+			return nil, 0, nil
+		}
+	}
+	if addr < len(i.registers.routines) {
+		u = i.registers.routines[addr]
+	}
+	if u == nil || u != n.x.callee {
+		if u = i.routineFor(addr, args); u == nil || !sameShape(u.fn.Typ, n.src.Type) || n.k != 0 && len(u.fn.Captures) > 0 {
 			return nil, 0, nil
 		}
 		n.x.callee = u
-		return u, int(n.k), nil
-	}
-	w := i.regs.get(n.a)
-	if w.Kind() != types.KindRef {
-		return nil, 0, nil
-	}
-	ref = w.Ref()
-	addr := ref
-	switch v := i.heap.At(ref).(type) {
-	case *types.Function:
-	case *types.Closure:
-		addr, upvals = int(v.Fn), v.Upvals
-	default:
-		return nil, 0, nil
-	}
-	if u = i.routineFor(addr, args); u == nil || !n.x.matches(u, n.src.Type) {
-		return nil, 0, nil
 	}
 	return u, ref, upvals
-}
-
-// matches reports that u takes and returns what a call of type t passes.
-func (x *link) matches(u *routine, t types.Type) bool {
-	if x.seen != u.fn {
-		x.seen, x.fits = u.fn, sameShape(u.fn.Typ, t)
-	}
-	return x.fits
 }
 
 // sameShape reports that a function typed a has the words of a call typed b.
@@ -400,24 +388,26 @@ func sameShape(a *types.FunctionType, b types.Type) bool {
 	return ok && a != nil && slices.EqualFunc(a.Params, t.Params, kinds) && slices.EqualFunc(a.Returns, t.Returns, kinds)
 }
 
+// regReturn moves the results to where the caller takes them and goes on there:
+// in register code when that called, else in exact code.
 func regReturn(n *node, i *Interpreter) *node {
-	f := i.fr
-	u := f.unit
-	if len(u.refs) > 0 || len(n.free) > 0 || f.release {
+	f, r := i.fr, i.regs
+	if n.k&^f.kept != 0 || f.release {
 		i.vacate(f, n, -1)
 	}
-	if !f.direct {
+	var p *frame
+	if i.fp > 1 {
+		p = &i.frames[i.fp-2]
+	}
+	if p == nil || p.routine == nil || p.phase != standing {
 		return i.retireRegisters(n)
 	}
-	r := i.regs
-	for j := range u.returns {
-		r.set(uint16(j), r.get(n.a+uint16(j)))
+	r.set(0, r.get(n.a))
+	for j := uint16(1); j < n.b; j++ {
+		r.set(j, r.get(n.a+j))
 	}
-	f.unit = nil
 	i.fp--
-	p := &i.frames[i.fp-1]
-	p.low = lowNone
-	i.fr, i.regs = p, i.frameWindow(p.bp)
+	f.routine, i.fr, i.regs = nil, p, i.frameWindow(p.bp)
 	return p.at.next
 }
 
@@ -425,26 +415,23 @@ func regReturn(n *node, i *Interpreter) *node {
 // it.
 func (i *Interpreter) retireRegisters(n *node) *node {
 	f := i.fr
-	limit := i.heap.Limit()
-	i.heap.SetLimit(0)
 	for j, k := range n.src.Takes {
 		w := i.regs.get(n.a + uint16(j))
 		if k == types.KindI64 {
-			w = i.boxI64(int64(w))
+			w = i.settle(w)
 		}
 		i.stack[f.bp+j] = w
 	}
-	i.heap.SetLimit(limit)
-	f.unit = nil
-	i.leave(f, f.bp+f.returns)
+	sp := f.bp + f.routine.returns
+	f.routine = nil
+	i.leave(f, sp)
 	return nil
 }
 
 // regDone ends the module: its operands stay on the exact stack.
 func regDone(n *node, i *Interpreter) *node {
-	f := i.fr
-	f.at, f.low = n, lowNone
-	i.restoreFrame(f)
+	i.fr.at = n
+	i.restoreFrame(i.fp - 1)
 	return nil
 }
 
@@ -454,7 +441,7 @@ func regDepart(n *node, i *Interpreter) *node {
 
 func regExec(n *node, i *Interpreter) *node {
 	f := i.record(n)
-	base := f.bp + f.unit.slots + n.src.Low
+	base := f.bp + f.routine.slots + n.src.Low
 	i.boxTakes(base, n.src.Takes)
 	return i.runExact(n, base+len(n.src.Takes))
 }

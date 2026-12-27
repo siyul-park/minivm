@@ -35,13 +35,12 @@ type node struct {
 	c    uint16
 	dst  uint16
 	kind types.Kind
+	// index is the node's place among those of its routine.
+	index uint32
 	// k is the constant word of the node, boxed but for an i64.
 	k         uint64
 	next, alt *node
-	// free are the registers whose reference the node releases.
-	free  []uint16
-	src   *compiled.Node
-	index int
+	src       *compiled.Node
 	// x is what only calls, tables, types and exact handlers need.
 	x *link
 }
@@ -50,11 +49,11 @@ type node struct {
 type link struct {
 	typ   types.Type
 	table []*node
-	// callee is the unit a call of a constant function was linked to, seen the
-	// function fits was last answered for.
+	// first is the node whose operand regRelease releases once it has run.
+	first *node
+	// callee is the routine a call entered last, whose shape is the call's: the
+	// only one of a constant function.
 	callee *routine
-	seen   *types.Function
-	fits   bool
 	// kept are the params the callee of a constant call never releases.
 	kept uint64
 }
@@ -84,8 +83,8 @@ type routine struct {
 
 // registers is what an interpreter running register code holds.
 type registers struct {
-	module transform.Module
-	units  []*routine
+	module   transform.Module
+	routines []*routine
 	// exact is the exact code of each function without the entries into
 	// register code, which i.code carries.
 	exact [][]func(*Interpreter)
@@ -96,8 +95,10 @@ type registers struct {
 	lent []types.Boxed
 }
 
-// maxParams bounds the params a unit's frame can hold without a count.
-const maxParams = 64
+// maxParams bounds the params of a routine: a frame says in one word which of
+// them it holds without a count, and a return in the same word which slots it
+// may have to release, its last bit standing for everything else.
+const maxParams = 63
 
 func (w window) get(r uint16) types.Boxed {
 	return *(*types.Boxed)(unsafe.Add(w.base, uintptr(r)*8))
@@ -117,11 +118,11 @@ func (i *Interpreter) attachRegisters(addr int, fn *types.Function) {
 	r := i.registers
 	if n := addr + 1 - len(r.exact); n > 0 {
 		r.exact = append(r.exact, make([][]func(*Interpreter), n)...)
-		r.units = append(r.units, make([]*routine, n)...)
+		r.routines = append(r.routines, make([]*routine, n)...)
 		r.entered = append(r.entered, make([]bool, n)...)
 	}
 	exact := i.code[addr]
-	r.exact[addr], r.units[addr], r.entered[addr] = exact, nil, false
+	r.exact[addr], r.routines[addr], r.entered[addr] = exact, nil, false
 
 	code := slices.Clone(exact)
 	hook := func(ip int) {
@@ -174,7 +175,7 @@ func (i *Interpreter) enterRegisters(addr, ip int) bool {
 		}
 	}
 	n := &u.nodes[entry.Node]
-	f.unit, f.at, f.low, f.kept, f.direct, f.pinned = u, n, lowNone, 0, false, false
+	f.routine, f.at, f.phase, f.kept = u, n, standing, 0
 	i.regs = i.frameWindow(f.bp)
 	i.execute(n)
 	return true
@@ -182,8 +183,8 @@ func (i *Interpreter) enterRegisters(addr, ip int) bool {
 
 // detachRegisters forgets the function a removed cell held.
 func (i *Interpreter) detachRegisters(addr int) {
-	if r := i.registers; r != nil && addr < len(r.units) {
-		r.units[addr], r.exact[addr], r.entered[addr] = nil, nil, false
+	if r := i.registers; r != nil && addr < len(r.routines) {
+		r.routines[addr], r.exact[addr], r.entered[addr] = nil, nil, false
 	}
 }
 
@@ -192,10 +193,10 @@ func (i *Interpreter) detachRegisters(addr int) {
 // args at i.stack[bp:] say what an any param is given.
 func (i *Interpreter) routineFor(addr, bp int) *routine {
 	r := i.registers
-	if addr >= len(r.units) || r.exact[addr] == nil {
+	if addr >= len(r.routines) || r.exact[addr] == nil {
 		return nil
 	}
-	if u := r.units[addr]; u != nil {
+	if u := r.routines[addr]; u != nil {
 		return u
 	}
 	fn := i.function(addr)
@@ -219,7 +220,7 @@ func (i *Interpreter) routineFor(addr, bp int) *routine {
 		i.code[addr], r.exact[addr] = r.exact[addr], nil
 		return nil
 	}
-	r.units[addr] = u
+	r.routines[addr] = u
 	return u
 }
 
@@ -276,7 +277,7 @@ func (i *Interpreter) compileRoutine(addr int, fn *types.Function, hints []types
 		u.entries[e.IP] = n + 1
 	}
 
-	resume := func(i *Interpreter) { i.resumeRegisters() }
+	resume := func(i *Interpreter) { i.execute(i.resumeAt(i.fr.at)) }
 	u.resume = make([]func(*Interpreter), len(fn.Code)+1)
 	for ip := range u.resume {
 		u.resume[ip] = resume
@@ -321,7 +322,7 @@ func (i *Interpreter) bindNode(u *routine, n int) {
 	src := &u.code.Nodes[n]
 	out := &u.nodes[n]
 	form := src.Form
-	*out = node{a: src.A, b: src.B, c: src.C, dst: src.Dst, kind: form.Kind, free: src.Release, src: src, index: n}
+	*out = node{a: src.A, b: src.B, c: src.C, dst: src.Dst, kind: form.Kind, src: src, index: uint32(n)}
 	if src.Next >= 0 && src.Next < len(u.nodes) {
 		out.next = &u.nodes[src.Next]
 	}
@@ -335,6 +336,9 @@ func (i *Interpreter) bindNode(u *routine, n int) {
 	switch form.Op {
 	case compiled.OpValue, compiled.OpBranch:
 		i.bindValue(u, out, form)
+		if form.Code != instr.SELECT {
+			releases(out)
+		}
 	case compiled.OpMove:
 		out.run = moveHandler(form)
 	case compiled.OpConst:
@@ -344,12 +348,13 @@ func (i *Interpreter) bindNode(u *routine, n int) {
 		out.run = regStore
 	case compiled.OpUnbox:
 		out.run = regUnbox
+		releases(out)
 	case compiled.OpBox:
 		out.run = regBox
 	case compiled.OpSwap:
 		out.run = regSwap
 	case compiled.OpRelease:
-		out.run = regRelease
+		out.run = regDrop
 	case compiled.OpJump:
 		out.run = regJump
 	case compiled.OpBrIf:
@@ -370,17 +375,36 @@ func (i *Interpreter) bindNode(u *routine, n int) {
 				out.x.kept |= 1 << (at - src.Dst)
 			}
 		}
-		out.run = regCall
+		out.run = regCallRef
+		if src.Imm != 0 {
+			out.run = regCall
+		}
 	case compiled.OpTail:
 		out.k = src.Imm
 		out.x = &link{}
 		out.run = regTail
 	case compiled.OpReturn:
+		out.b = uint16(len(src.Takes))
+		for _, s := range u.refs {
+			out.k |= 1 << min(s, maxParams)
+		}
+		if len(src.Release) > 0 {
+			out.k |= 1 << maxParams
+		}
 		out.run = regReturn
 	case compiled.OpDone:
 		out.run = regDone
 	default:
 		out.run = regDepart
+	}
+}
+
+// releases has n release the registers its source names, in their order, after
+// what it was bound to run.
+func releases(n *node) {
+	for _, r := range n.src.Release {
+		first := *n
+		n.run, n.a, n.x = regRelease, r, &link{first: &first}
 	}
 }
 
@@ -425,7 +449,9 @@ func (i *Interpreter) bindValue(u *routine, out *node, form compiled.Form) {
 		out.x = &link{typ: i.types[idx]}
 	}
 	if form.Code == instr.REF_CAST {
-		out.run = regCast
+		if typ := out.x.typ; typ.Kind() == form.Kind || typ == types.TypeAny() {
+			out.run = regCast
+		}
 		return
 	}
 

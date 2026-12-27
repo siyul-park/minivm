@@ -33,8 +33,8 @@ type pass struct {
 	found Frame
 }
 
-// memory is what the passes over a unit learn: what each block takes, and which
-// slots keep their tag. It only widens, so passes repeat until it holds still.
+// memory is what the passes over a unit learn: what each block takes. It only
+// widens, so passes repeat until it holds still.
 type memory struct {
 	slots []types.Type
 	// borrows are the params the function never writes (transform.Borrows),
@@ -45,7 +45,6 @@ type memory struct {
 	// leader, a loop's header is one a branch reaches from behind.
 	blocks           []*block
 	leaders, headers []bool
-	tagged           []bool
 }
 
 // block is what the code at a leader is entered with.
@@ -71,8 +70,6 @@ type operand struct {
 	// known reports an i32 whose value is n.
 	known bool
 	n     int32
-	// boxed reports a scalar held as its boxed word.
-	boxed bool
 }
 
 // edge is a successor of a node: the block at ip, entered with stack.
@@ -92,7 +89,7 @@ func (p *pass) Depth() int {
 // Operand implements transform.Stack.
 func (p *pass) Operand(i int) transform.Static {
 	o := p.stack[len(p.stack)-1-i]
-	return transform.Static{Kind: o.kind, Type: o.typ, Ref: o.ref, Int: o.n, Const: o.known, Inexact: o.boxed}
+	return transform.Static{Kind: o.kind, Type: o.typ, Ref: o.ref, Int: o.n, Const: o.known}
 }
 
 // newMemory reads the blocks of the unit's function.
@@ -100,7 +97,6 @@ func newMemory(unit Unit) *memory {
 	fn := unit.Function
 	size := len(fn.Code) + 1
 	m := &memory{slots: fn.Declared(), borrows: transform.Borrows(fn), blocks: make([]*block, size), leaders: make([]bool, size), headers: make([]bool, size)}
-	m.tagged = make([]bool, len(m.slots))
 	for ip := 0; ip < len(fn.Code); {
 		inst := instr.Instruction(fn.Code[ip:])
 		op := inst.Opcode()
@@ -254,7 +250,7 @@ func (p *pass) join(ip int, stack []operand) {
 	if b == nil {
 		b = &block{stack: make([]operand, len(stack)), known: slices.Clone(p.known)}
 		for j, o := range stack {
-			b.stack[j] = operand{kind: o.kind, typ: o.typ, boxed: o.boxed}
+			b.stack[j] = operand{kind: o.kind, typ: o.typ}
 		}
 		p.mem.blocks[ip] = b
 		p.changed = p.changed || ip <= p.ip
@@ -275,7 +271,6 @@ func (p *pass) join(ip int, stack []operand) {
 	for j, o := range stack {
 		was := b.stack[j]
 		now := operand{kind: transform.Join(was.kind, o.kind), typ: was.typ}
-		now.boxed = (was.boxed || o.boxed) && now.kind != types.KindRef
 		if was.kind != o.kind || !same(was.typ, o.typ) {
 			now.typ = nil
 			if now.kind == types.KindRef {
@@ -332,24 +327,19 @@ func (p *pass) converts(b *block) bool {
 	return false
 }
 
-// convert makes the operands the words b takes, boxing those it takes boxed.
+// convert boxes the operands b takes boxed.
 func (p *pass) convert(b *block) {
 	for j, t := range b.stack {
-		o := &p.stack[j]
-		if !boxes(*o, t) {
-			continue
-		}
-		p.emit(Node{Form: Form{Op: OpBox, Kind: o.kind}, A: p.reg(j), Dst: p.reg(j)})
-		o.boxed, o.ref, o.known = true, 0, false
-		if t.kind == types.KindRef {
-			o.kind, o.typ, o.boxed = types.KindRef, types.TypeAny(), false
+		if boxes(p.stack[j], t) {
+			p.box(j)
 		}
 	}
 }
 
-// boxes reports that entering a block that takes t boxes o.
+// boxes reports that entering a block that takes t boxes o: only an i64 is not
+// held boxed.
 func boxes(o, t operand) bool {
-	return o.kind != types.KindRef && (t.kind == types.KindRef || t.boxed && !o.boxed)
+	return o.kind == types.KindI64 && t.kind == types.KindRef
 }
 
 // leave hands the rest of the block to exact code.
@@ -376,7 +366,7 @@ func (p *pass) emit(n Node) int {
 func (p *pass) frame() Frame {
 	f := Frame{IP: p.ip, Stack: make([]Value, len(p.stack))}
 	for j, o := range p.stack {
-		v := Value{Location: o.loc, Kind: o.kind, Boxed: o.boxed}
+		v := Value{Location: o.loc, Kind: o.kind}
 		switch o.loc {
 		case InReg:
 			v.Reg = p.reg(j)
@@ -403,7 +393,7 @@ func (p *pass) push(o operand) {
 
 // result is the code of the last pass.
 func (p *pass) result() *Code {
-	c := &Code{Nodes: p.nodes, Size: len(p.mem.slots) + p.deepest, Tagged: p.mem.tagged}
+	c := &Code{Nodes: p.nodes, Size: len(p.mem.slots) + p.deepest}
 	for ip, start := range p.starts {
 		if start == none || ip != 0 && !p.mem.headers[ip] {
 			continue
@@ -423,12 +413,4 @@ func kinds(stack []operand) []types.Kind {
 		out[j] = o.kind
 	}
 	return out
-}
-
-// word is the kind of o's word: KindRef for one already boxed.
-func (o operand) word() types.Kind {
-	if o.boxed {
-		return types.KindRef
-	}
-	return o.kind
 }

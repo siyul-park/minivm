@@ -88,7 +88,7 @@ func (p *pass) load(s int) {
 			t = p.unit.Hints[s]
 		}
 	}
-	p.push(operand{loc: InSlot, slot: uint16(s), kind: t.Kind(), typ: t, boxed: p.mem.tagged[s]})
+	p.push(operand{loc: InSlot, slot: uint16(s), kind: t.Kind(), typ: t})
 }
 
 // store pops the top into slot s, after the operands that still borrow s take
@@ -120,21 +120,13 @@ func (p *pass) store(s int) {
 	}
 	switch {
 	case declared.Kind() == types.KindRef:
-		p.emit(Node{Form: Form{Op: OpStore, Kind: o.word(), Borrowed: o.kind == types.KindRef && o.loc != InReg}, A: p.read(top), Dst: uint16(s)})
+		p.emit(Node{Form: Form{Op: OpStore, Kind: o.kind, Borrowed: o.kind == types.KindRef && o.loc != InReg}, A: p.read(top), Dst: uint16(s)})
 	case o.kind == types.KindRef:
 		p.emit(Node{Form: Form{Op: OpUnbox, Kind: declared.Kind()}, A: p.read(top), Dst: uint16(s), Release: p.owned(top, top+1)})
+	case o.loc == InConst:
+		p.emit(Node{Form: Form{Op: OpConst, Kind: o.kind}, Imm: o.imm, Dst: uint16(s)})
 	default:
-		if !p.mem.tagged[s] && (o.boxed || o.kind != declared.Kind()) {
-			p.mem.tagged[s], p.changed = true, true
-		}
-		switch {
-		case p.mem.tagged[s] && !o.boxed:
-			p.emit(Node{Form: Form{Op: OpBox, Kind: o.kind}, A: p.read(top), Dst: uint16(s)})
-		case o.loc == InConst:
-			p.emit(Node{Form: Form{Op: OpConst, Kind: o.kind}, Imm: o.imm, Dst: uint16(s)})
-		default:
-			p.emit(Node{Form: Form{Op: OpMove, Kind: o.kind}, A: p.read(top), Dst: uint16(s)})
-		}
+		p.emit(Node{Form: Form{Op: OpMove, Kind: o.kind}, A: p.read(top), Dst: uint16(s)})
 	}
 	p.stack = p.stack[:top]
 }
@@ -161,7 +153,7 @@ func (p *pass) assign(inst instr.Instruction) {
 	o := p.stack[top]
 	tee := inst.Opcode() == instr.GLOBAL_TEE
 	borrowed := o.kind == types.KindRef && (tee || o.loc != InReg)
-	p.emit(Node{Form: Form{Op: OpValue, Code: inst.Opcode(), Kind: o.word(), Borrowed: borrowed}, Low: top, Imm: inst.Operand(0), A: p.read(top)})
+	p.emit(Node{Form: Form{Op: OpValue, Code: inst.Opcode(), Kind: o.kind, Borrowed: borrowed}, Low: top, Imm: inst.Operand(0), A: p.read(top)})
 	if !tee {
 		p.stack = p.stack[:top]
 	}
@@ -196,7 +188,7 @@ func (p *pass) shuffle(code instr.Opcode) {
 		p.stack = p.stack[:top]
 	case instr.DUP:
 		if o.loc == InReg {
-			p.emit(Node{Form: Form{Op: OpMove, Kind: o.word()}, A: p.reg(top), Dst: p.reg(top + 1)})
+			p.emit(Node{Form: Form{Op: OpMove, Kind: o.kind}, A: p.reg(top), Dst: p.reg(top + 1)})
 		}
 		p.push(o)
 	default:

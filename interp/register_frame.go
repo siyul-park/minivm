@@ -6,12 +6,18 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// Where a register frame stands, as frame.low: below lowNone it is releasing
-// what an instruction whose result stands took, at lowNone it runs its nodes,
-// and from 0 up it waits for exact code, which owns the stack from that depth.
+// phase is where a register frame stands about its node at.
+type phase uint8
+
 const (
-	lowAfter = -2
-	lowNone  = -1
+	// standing is before the node: nothing of it has happened.
+	standing phase = iota
+	// releasing is after the node: its result stands, and it releases what it
+	// took.
+	releasing
+	// waiting is at the node, for exact code, which owns the stack from the
+	// node's operands up. A frame below another waits whatever its phase says.
+	waiting
 )
 
 // restoreFrames makes every register frame from floor up an exact one, so that
@@ -21,8 +27,8 @@ func (i *Interpreter) restoreFrames() {
 		return
 	}
 	for k := i.fp - 1; k >= i.floor; k-- {
-		if f := &i.frames[k]; f.unit != nil {
-			i.restoreFrame(f)
+		if i.frames[k].routine != nil {
+			i.restoreFrame(k)
 		}
 	}
 	i.reclaim(0)
@@ -38,9 +44,8 @@ func (i *Interpreter) fail(n *node, err error) {
 // handler of n's instruction runs it, raising what n could not do.
 func (i *Interpreter) depart(n *node) *node {
 	f := i.fr
-	f.at, f.low = n, lowNone
-	i.park(f)
-	i.restoreFrame(f)
+	f.at, f.phase = n, standing
+	i.restoreFrame(i.fp - 1)
 	if exact := i.registers.exact[f.addr]; f.ip < len(exact) {
 		exact[f.ip](i)
 	}
@@ -51,39 +56,21 @@ func (i *Interpreter) depart(n *node) *node {
 // kind than its form states: results replace the operands of the instruction
 // on the exact stack.
 func (i *Interpreter) stray(n *node, results ...types.Boxed) *node {
-	f := i.record(n)
-	var buf [4]types.Boxed
-	held := i.hold(n, buf[:0])
-	f.low = n.src.Low
-	base := f.bp + f.unit.slots + n.src.Low
-	code := i.function(f.addr).Code
-	i.park(f)
-	i.restoreFrame(f)
-	f.ip = n.src.IP + instr.Instruction(code[n.src.IP:]).Width()
+	f := i.fr
+	var held []types.Boxed
+	for _, at := range n.src.Release {
+		held = append(held, i.regs.get(at))
+	}
+	f.at, f.phase = n, waiting
+	base := f.bp + f.routine.slots + n.src.Low
+	i.restoreFrame(i.fp - 1)
+	f.ip = n.src.IP + instr.Instruction(i.function(f.addr).Code[n.src.IP:]).Width()
 	copy(i.stack[base:], results)
 	i.sp = base + len(results)
 	for _, w := range held {
 		i.heap.Release(w)
 	}
 	return nil
-}
-
-// park lets exact code return into the caller of f, when register code called
-// it: the caller stays in register code and resumes there.
-func (i *Interpreter) park(f *frame) {
-	if f.direct {
-		p := &i.frames[i.fp-2]
-		p.code = p.unit.resume
-	}
-}
-
-// hold appends the words n releases to buf. A result may take the register of
-// one, so they are read first.
-func (i *Interpreter) hold(n *node, buf []types.Boxed) []types.Boxed {
-	for _, r := range n.free {
-		buf = append(buf, i.regs.get(r))
-	}
-	return buf
 }
 
 // vacate releases what the frame running n holds beyond its results: the
@@ -93,21 +80,21 @@ func (i *Interpreter) hold(n *node, buf []types.Boxed) []types.Boxed {
 func (i *Interpreter) vacate(f *frame, n *node, keep int) {
 	i.record(n)
 	r := i.regs
-	for _, s := range f.unit.refs {
-		if s < maxParams && f.kept&(1<<s) != 0 {
-			continue
+	drop := func(at uint16) {
+		if w := r.get(at); w.IsRef() && w != types.BoxedNull {
+			r.set(at, types.BoxedNull)
+			i.heap.Dec(w.Ref())
 		}
-		w := r.get(s)
-		r.set(s, types.BoxedNull)
-		i.heap.Release(w)
 	}
-	for _, at := range n.free {
-		if int(at) == keep {
-			continue
+	for _, s := range f.routine.refs {
+		if s >= maxParams || f.kept&(1<<s) == 0 {
+			drop(s)
 		}
-		w := r.get(at)
-		r.set(at, types.BoxedNull)
-		i.heap.Release(w)
+	}
+	for _, at := range n.src.Release {
+		if int(at) != keep {
+			drop(at)
+		}
 	}
 	if f.release {
 		f.release = false
@@ -115,43 +102,44 @@ func (i *Interpreter) vacate(f *frame, n *node, keep int) {
 	}
 }
 
-// free releases held, what n took, once its result stands: a Close that panics
-// finds the frame after n.
-func (i *Interpreter) free(n *node, held []types.Boxed) {
-	// A count that stays above zero runs no host code: there is nothing to
-	// record.
-	if len(held) == 1 {
-		if w := held[0]; w.Kind() != types.KindRef || i.heap.Count(w.Ref()) > 1 {
-			i.heap.Release(w)
-			return
-		}
+// release drops the count of w, which n took or replaced, once its result
+// stands: a Close that panics finds the frame after n.
+func (i *Interpreter) release(n *node, w types.Boxed) {
+	if !w.IsRef() || w == types.BoxedNull {
+		return
+	}
+	// A count that stays above zero runs no host code.
+	if i.heap.Count(w.Ref()) > 1 {
+		i.heap.Dec(w.Ref())
+		return
 	}
 	f := i.record(n)
-	f.low = lowAfter
-	for _, w := range held {
-		i.heap.Release(w)
-	}
-	f.low = lowNone
+	f.phase = releasing
+	i.heap.Dec(w.Ref())
+	f.phase = standing
 }
 
-// record states that node n may fail or run host code now: the frame is then
-// the one before n, with the stack above it free.
+// record states that node n may fail or run host code now.
 func (i *Interpreter) record(n *node) *frame {
 	f := i.fr
-	f.at, f.low, f.ip = n, lowNone, n.src.IP
-	i.sp = f.bp + f.unit.size
+	f.at = n
 	return f
+}
+
+// expose states the running register frame for host code: its offset, and the
+// stack above it free. Exact code that runs for the frame has stated both.
+func (i *Interpreter) expose() {
+	if f := i.fr; f.routine != nil && f.phase != waiting {
+		f.ip, i.sp = f.at.src.IP, f.bp+f.routine.size
+	}
 }
 
 // boxTakes boxes the raw i64 words of the operands from base that exact code
 // reads.
 func (i *Interpreter) boxTakes(base int, takes []types.Kind) {
-	limit := i.heap.Limit()
-	i.heap.SetLimit(0)
-	defer i.heap.SetLimit(limit)
 	for j, k := range takes {
 		if k == types.KindI64 {
-			i.stack[base+j] = i.boxI64(int64(i.stack[base+j]))
+			i.stack[base+j] = i.settle(i.stack[base+j])
 		}
 	}
 }
@@ -161,7 +149,7 @@ func (i *Interpreter) boxTakes(base int, takes []types.Kind) {
 // the instruction returns to the frame.
 func (i *Interpreter) runExact(n *node, sp int) *node {
 	f, r := i.fr, i.registers
-	f.low, f.ip = n.src.Low, n.src.IP
+	f.phase, f.ip = waiting, n.src.IP
 	i.sp = sp
 	depth, lent := i.fp, len(r.lent)
 	r.exact[f.addr][f.ip](i)
@@ -169,19 +157,14 @@ func (i *Interpreter) runExact(n *node, sp int) *node {
 	switch {
 	case i.fp > depth:
 		// A callee runs above; its return resumes the frame.
-		if f.unit != nil {
-			f.code = f.unit.resume
+		if f.routine != nil {
+			f.code = f.routine.resume
 		}
 		return nil
-	case i.fr != f || f.unit == nil:
+	case i.fr != f || f.routine == nil:
 		return nil
 	}
 	return i.resumeAt(n)
-}
-
-// resumeRegisters is the code of a register frame exact code returns to.
-func (i *Interpreter) resumeRegisters() {
-	i.execute(i.resumeAt(i.fr.at))
 }
 
 // resumeAt continues register code after n, whose results exact code left above
@@ -189,11 +172,11 @@ func (i *Interpreter) resumeRegisters() {
 func (i *Interpreter) resumeAt(n *node) *node {
 	f := i.fr
 	i.regs = i.frameWindow(f.bp)
-	base := f.bp + f.unit.slots + n.src.Low
+	base := f.bp + f.routine.slots + n.src.Low
 	for j, k := range n.src.Gives {
 		if k != types.KindRef && !i.holdsKind(i.stack[base+j], k) {
-			f.low = n.src.Low
-			i.restoreFrame(f)
+			f.phase = waiting
+			i.restoreFrame(i.fp - 1)
 			return nil
 		}
 	}
@@ -202,28 +185,33 @@ func (i *Interpreter) resumeAt(n *node) *node {
 			i.unboxSlot(base + j)
 		}
 	}
-	f.low = lowNone
+	f.phase = standing
 	return n.next
 }
 
-// restoreFrame makes register frame f an exact one standing where f.at and f.low
-// say: before the instruction, after it when its result stands, or below the
-// operands exact code holds. It does not fail: register code already paid for
-// these values, so their boxes may pass the heap limit.
-func (i *Interpreter) restoreFrame(f *frame) {
-	u, n, low := f.unit, f.at, f.low
+// restoreFrame makes the register frame in slot k an exact one, and the frame
+// below, when it runs register code, wait for it. It does not fail: register
+// code already paid for these values, so their boxes may pass the heap limit.
+func (i *Interpreter) restoreFrame(k int) {
+	f := &i.frames[k]
+	u, n := f.routine, f.at
+	if k > 0 && i.frames[k-1].routine != nil {
+		p := &i.frames[k-1]
+		p.phase, p.code = waiting, p.routine.resume
+	}
 	limit := i.heap.Limit()
 	i.heap.SetLimit(0)
 	defer i.heap.SetLimit(limit)
 
-	index := n.index
-	if low == lowAfter {
-		index = n.next.index
+	waits := f.phase == waiting || k < i.fp-1
+	index := int(n.index)
+	if !waits && f.phase == releasing {
+		index = int(n.next.index)
 	}
 	state := u.code.Frame(index)
 	stack := state.Stack
-	if low >= 0 {
-		stack = stack[:low]
+	if waits {
+		stack = stack[:n.src.Low]
 	}
 	r := i.frameWindow(f.bp)
 	base := f.bp + u.slots
@@ -236,7 +224,7 @@ func (i *Interpreter) restoreFrame(f *frame) {
 			w = r.get(v.Reg)
 		}
 		kind, owned := types.KindRef, v.Owned
-		if v.Kind == types.KindI64 && !v.Boxed {
+		if v.Kind == types.KindI64 {
 			kind, owned = types.KindI64, true
 		}
 		i.stack[base+j] = i.operand(kind, uint64(w), owned)
@@ -250,18 +238,27 @@ func (i *Interpreter) restoreFrame(f *frame) {
 		}
 	}
 
-	if f.pinned {
+	// A register frame may hold no count of its callee; an exact one does.
+	if !f.release && f.ref > 0 {
 		i.heap.Inc(f.ref, 1)
-		f.release, f.pinned = true, false
+		f.release = true
 	}
-	f.unit, f.kept, f.direct, f.code = nil, 0, false, i.code[f.addr]
-	if low < 0 {
-		f.ip = state.IP
-		if low == lowAfter {
-			f.ip = n.src.IP
+	switch {
+	case k < i.fp-1:
+		f.ip = f.next()
+	case !waits:
+		f.ip, i.sp = n.src.IP, base+len(stack)
+		if f.phase == standing {
+			f.ip = state.IP
 		}
-		i.sp = base + len(stack)
 	}
+	f.routine, f.kept, f.phase, f.returns, f.code = nil, 0, standing, u.returns, i.code[f.addr]
+}
+
+// next is the offset past the instruction a register frame stands at.
+func (f *frame) next() int {
+	ip := f.at.src.IP
+	return ip + instr.Instruction(f.routine.fn.Code[ip:]).Width()
 }
 
 // operand is the boxed word of a value of kind held as word, whose i64 is raw
@@ -279,14 +276,23 @@ func (i *Interpreter) operand(kind types.Kind, word uint64, owned bool) types.Bo
 // lend boxes the raw i64 word of a slot for a host call, which borrows the cell
 // until it returns.
 func (i *Interpreter) lend(word types.Boxed) types.Boxed {
-	limit := i.heap.Limit()
-	i.heap.SetLimit(0)
-	defer i.heap.SetLimit(limit)
-	v := i.boxI64(int64(word))
-	if v.Kind() == types.KindRef {
+	v := i.settle(word)
+	if v.IsRef() {
 		i.registers.lent = append(i.registers.lent, v)
 	}
 	return v
+}
+
+// settle boxes the raw i64 word w for exact code. Register code already paid
+// for the value, so its cell may pass the heap limit.
+func (i *Interpreter) settle(w types.Boxed) types.Boxed {
+	if v := int64(w); types.IsBoxable(v) {
+		return types.BoxI64(v)
+	}
+	limit := i.heap.Limit()
+	i.heap.SetLimit(0)
+	defer i.heap.SetLimit(limit)
+	return i.boxI64(int64(w))
 }
 
 // reclaim releases the cells lent since mark.
@@ -306,7 +312,7 @@ func (i *Interpreter) raw(w types.Boxed, kind types.Kind) (types.Boxed, bool) {
 		return w, w.Kind() == kind
 	case w.Kind() == types.KindI64:
 		return types.Boxed(w.I64()), true
-	case w.Kind() == types.KindRef:
+	case w.IsRef():
 		v, ok := i.heap.At(w.Ref()).(types.I64)
 		return types.Boxed(v), ok
 	default:

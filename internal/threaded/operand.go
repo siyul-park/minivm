@@ -9,12 +9,12 @@ func (p *pass) flush(n int) {
 	}
 }
 
-// box makes operand j a boxed word that its stack position owns.
+// box makes operand j a word of any kind that its stack position owns. Only an
+// i64 is not already held as one.
 func (p *pass) box(j int) {
 	o := &p.stack[j]
-	if o.kind != types.KindRef && !o.boxed {
-		a := p.read(j)
-		p.emit(Node{Form: Form{Op: OpBox, Kind: o.kind}, A: a, Dst: p.reg(j)})
+	if o.kind == types.KindI64 {
+		p.emit(Node{Form: Form{Op: OpBox, Kind: o.kind}, A: p.read(j), Dst: p.reg(j)})
 		o.loc = InReg
 	}
 	p.settle(j)
@@ -26,7 +26,7 @@ func (p *pass) settle(j int) {
 	o := &p.stack[j]
 	switch o.loc {
 	case InSlot:
-		p.emit(Node{Form: Form{Op: OpMove, Kind: o.word()}, A: o.slot, Dst: p.reg(j)})
+		p.emit(Node{Form: Form{Op: OpMove, Kind: o.kind}, A: o.slot, Dst: p.reg(j)})
 	case InConst:
 		p.emit(Node{Form: Form{Op: OpConst, Kind: o.kind}, Imm: o.imm, Dst: p.reg(j)})
 	}
@@ -51,7 +51,7 @@ func (p *pass) lend(j int) {
 	borrowed := o.kind == types.KindRef
 	switch o.loc {
 	case InSlot:
-		p.emit(Node{Form: Form{Op: OpMove, Kind: o.word(), Borrowed: borrowed}, A: o.slot, Dst: p.reg(j)})
+		p.emit(Node{Form: Form{Op: OpMove, Kind: o.kind, Borrowed: borrowed}, A: o.slot, Dst: p.reg(j)})
 	case InConst:
 		p.emit(Node{Form: Form{Op: OpConst, Kind: o.kind, Borrowed: borrowed}, Imm: o.imm, Dst: p.reg(j)})
 	}
@@ -72,7 +72,7 @@ func (p *pass) owned(from, to int) []uint16 {
 func (p *pass) words(low int) []types.Kind {
 	out := make([]types.Kind, 0, len(p.stack)-low)
 	for _, o := range p.stack[low:] {
-		out = append(out, o.word())
+		out = append(out, o.kind)
 	}
 	return out
 }

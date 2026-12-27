@@ -10,8 +10,8 @@ import (
 )
 
 // The register handler of a declared opcode reads its operands from the
-// registers its node names, calls the operation, writes the results, then
-// releases what the node took. A register holds the boxed word of every value
+// registers its node names, calls the operation and writes the results; what the
+// node took is released after it. A register holds the boxed word of every value
 // but an i64, which is raw; so a form differs from another only in where i64
 // words are. An operand or a kind the form does not take leaves to exact code.
 
@@ -26,10 +26,10 @@ type form struct {
 
 // kinds are the representations a container operation is singled out for; any
 // reads the operands as exact code does.
-var kinds = []instr.Kind{instr.KindAny, instr.KindI1, instr.KindI8, instr.KindI32, instr.KindI64, instr.KindF32, instr.KindF64}
+var kinds = []instr.Kind{instr.KindAny, instr.KindI1, instr.KindI8, instr.KindI32, instr.KindI64, instr.KindF32, instr.KindF64, instr.KindRef}
 
 var kindNames = map[instr.Kind]string{
-	instr.KindI1: "I1", instr.KindI8: "I8", instr.KindI32: "I32", instr.KindI64: "I64", instr.KindF32: "F32", instr.KindF64: "F64",
+	instr.KindI1: "I1", instr.KindI8: "I8", instr.KindI32: "I32", instr.KindI64: "I64", instr.KindF32: "F32", instr.KindF64: "F64", instr.KindRef: "Ref",
 }
 
 // registerFile renders the register handlers of decls and the table of their
@@ -91,6 +91,12 @@ func forms(op instr.Opcode, operations []operation) []form {
 				out = append(out, form{op: op, kind: instr.KindAny, mode: mode, branch: branch})
 			}
 		}
+	case op == instr.STRUCT_GET || op == instr.STRUCT_SET:
+		// The kind of a field is known by its index, which is a constant.
+		out = append(out, form{op: op, kind: instr.KindAny, mode: "ModeReg"})
+		for _, k := range kinds[1:] {
+			out = append(out, form{op: op, kind: k, mode: "ModeRK"})
+		}
 	default:
 		ks := kinds[:1]
 		if slices.Contains(row.Push, instr.KindAny) || writes(op) {
@@ -110,27 +116,6 @@ func sortedOps(decls declarations) []instr.Opcode {
 	}
 	slices.Sort(out)
 	return out
-}
-
-// scalarOnly reports an operation on scalar words alone: it takes no
-// Interpreter, no type and no object, so it has a form per place of its
-// operands.
-func scalarOnly(operations []operation) bool {
-	o := operations[0]
-	if len(operations) != 1 || o.machine || o.immediate != nil {
-		return false
-	}
-	for _, a := range o.operands {
-		if !a.typ.word() && !a.typ.scalar() {
-			return false
-		}
-	}
-	for _, t := range o.results {
-		if !t.scalar() && !t.word() {
-			return false
-		}
-	}
-	return true
 }
 
 func (f form) key() jen.Code {
@@ -169,9 +154,8 @@ func (f form) handler(name string, operations []operation) jen.Code {
 	}
 
 	o := operations[0]
-	records := o.machine || at >= 0 || slices.ContainsFunc(o.operands, func(a input) bool { return a.typ.object() })
 	if at >= 0 {
-		body = append(body, jen.If(jen.Id(word(at)).Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef")).Block(depart()))
+		body = append(body, jen.If(jen.Op("!").Id(word(at)).Dot("IsRef").Call()).Block(depart()))
 	}
 	if o.immediate != nil {
 		body = append(body, f.immediate(o)...)
@@ -186,11 +170,6 @@ func (f form) handler(name string, operations []operation) jen.Code {
 			jen.Return(jen.Id("n").Dot("next")),
 		))
 	}
-	records = records || f.allocates(operations)
-	if records {
-		body = append(body, jen.Id("i").Dot("record").Call(jen.Id("n")))
-	}
-
 	results := []string{"result", "flag"}[:len(info.Push)]
 	if at < 0 {
 		body = append(body, f.apply(o, words, -1, results, ":=")...)
@@ -212,64 +191,16 @@ func (f form) handler(name string, operations []operation) jen.Code {
 	return handlerFunc(name, append(body, f.finish(results)...))
 }
 
-// operand reads the register word of operand j.
-func (f form) operand(j, pops int) jen.Code {
-	switch {
-	case f.mode == "ModeRK" && j == 1, f.mode == "ModeKR" && j == 0:
-		return jen.Qual(typesPkg, "Boxed").Call(jen.Id("n").Dot("k"))
-	case pops > 3:
-		return jen.Id("r").Dot("get").Call(jen.Id("n").Dot("a").Op("+").Lit(j))
-	default:
-		return jen.Id("r").Dot("get").Call(jen.Id("n").Dot([]string{"a", "b", "c"}[j]))
-	}
-}
-
-// takes reports that o reads the value operand of f in its representation,
-// and yields what f's kind states.
-func (f form) takes(o operation) bool {
-	if f.kind == instr.KindAny {
-		return true
-	}
-	for j, a := range o.operands {
-		if f.pop(j) == instr.KindAny && writes(f.op) && a.typ.scalar() && scalarKinds[a.typ.name] != f.kind {
-			return false
-		}
-	}
-	info := instr.TypeOf(f.op)
-	for n, t := range o.results {
-		if info.Push[n] == instr.KindAny && !t.word() && (!t.scalar() || scalarKinds[t.name] != f.kind) {
-			return false
-		}
-	}
-	return true
-}
-
-// allocates reports that a result of one of operations is boxed in a heap
-// cell.
-func (f form) allocates(operations []operation) bool {
-	info := instr.TypeOf(f.op)
-	for _, o := range operations {
-		for n, t := range o.results {
-			switch {
-			case t.object():
-				return true
-			case t.scalar() && info.Push[n] == instr.KindAny && f.kind == instr.KindAny && scalarKinds[t.name] == instr.KindI64:
-				return true
-			}
-		}
-		for j, a := range o.operands {
-			if a.typ.word() && f.raw(j) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // apply evaluates o and boxes its results into the variables results.
 func (f form) apply(o operation, words []jen.Code, dispatch int, results []string, assign string) []jen.Code {
+	if f.field(o) {
+		return f.access(words, results)
+	}
 	info := instr.TypeOf(f.op)
 	var stmts, after []jen.Code
+	if o.machine || f.allocates(o) || dispatch < 0 && slices.ContainsFunc(o.operands, func(a input) bool { return a.typ.object() }) {
+		stmts = append(stmts, jen.Id("i").Dot("record").Call(jen.Id("n")))
+	}
 	for j, a := range o.operands {
 		if a.typ.word() && f.raw(j) {
 			stmts = append(stmts, jen.Id("tmp").Op(":=").Id("i").Dot("boxI64").Call(jen.Int64().Call(words[j])))
@@ -301,7 +232,7 @@ func (f form) apply(o operation, words []jen.Code, dispatch int, results []strin
 		}
 		target := jen.Id(results[n]).Op(assign)
 		switch {
-		case t.word() && want != instr.KindAny && info.Push[n] == instr.KindAny:
+		case t.word() && want != instr.KindAny && want != instr.KindRef && info.Push[n] == instr.KindAny:
 			stray := []jen.Code{jen.Id("n")}
 			for m := range o.results {
 				stray = append(stray, resultWord(o, m))
@@ -327,6 +258,119 @@ func (f form) apply(o operation, words []jen.Code, dispatch int, results []strin
 		}
 	}
 	return stmts
+}
+
+// operand reads the register word of operand j.
+func (f form) operand(j, pops int) jen.Code {
+	switch {
+	case f.mode == "ModeRK" && j == 1, f.mode == "ModeKR" && j == 0:
+		return jen.Qual(typesPkg, "Boxed").Call(jen.Id("n").Dot("k"))
+	case pops > 3:
+		return jen.Id("r").Dot("get").Call(jen.Id("n").Dot("a").Op("+").Lit(j))
+	default:
+		return jen.Id("r").Dot("get").Call(jen.Id("n").Dot([]string{"a", "b", "c"}[j]))
+	}
+}
+
+// takes reports that o reads the value operand of f in its representation,
+// and yields what f's kind states.
+func (f form) takes(o operation) bool {
+	if f.kind == instr.KindAny {
+		return true
+	}
+	// Boxed elements are of the kind any or a reference.
+	if o.operands[0].typ.name == "Array" && f.kind != instr.KindRef {
+		return false
+	}
+	for j, a := range o.operands {
+		if f.pop(j) == instr.KindAny && writes(f.op) && a.typ.scalar() && scalarKinds[a.typ.name] != f.kind {
+			return false
+		}
+	}
+	info := instr.TypeOf(f.op)
+	for n, t := range o.results {
+		if info.Push[n] == instr.KindAny && !t.word() && (!t.scalar() || scalarKinds[t.name] != f.kind) {
+			return false
+		}
+	}
+	return true
+}
+
+// allocates reports that a result or an operand of o is boxed in a heap cell.
+func (f form) allocates(o operation) bool {
+	info := instr.TypeOf(f.op)
+	for n, t := range o.results {
+		switch {
+		case t.object():
+			return true
+		case t.scalar() && info.Push[n] == instr.KindAny && f.kind == instr.KindAny && scalarKinds[t.name] == instr.KindI64:
+			return true
+		}
+	}
+	for j, a := range o.operands {
+		if a.typ.word() && f.raw(j) {
+			return true
+		}
+	}
+	return false
+}
+
+// field reports that o reads or writes a field of a struct whose kind f states:
+// the word of the field and of the register then differ only in the tag.
+func (f form) field(o operation) bool {
+	return f.mode == "ModeRK" && !scalarOnly([]operation{o}) && o.operands[0].typ.name == "Struct" && (f.kind != instr.KindRef || f.op == instr.STRUCT_GET)
+}
+
+// scalarOnly reports an operation on scalar words alone: it takes no
+// Interpreter, no type and no object, so it has a form per place of its
+// operands.
+func scalarOnly(operations []operation) bool {
+	o := operations[0]
+	if len(operations) != 1 || o.machine || o.immediate != nil {
+		return false
+	}
+	for _, a := range o.operands {
+		if !a.typ.word() && !a.typ.scalar() {
+			return false
+		}
+	}
+	for _, t := range o.results {
+		if !t.scalar() && !t.word() {
+			return false
+		}
+	}
+	return true
+}
+
+// access moves a word between a register and a field; a struct without such a
+// field leaves to exact code.
+func (f form) access(words []jen.Code, results []string) []jen.Code {
+	kind := jen.Qual(typesPkg, "Kind"+kindNames[f.kind])
+	at := jen.Int().Call(jen.Add(words[1]).Dot("I32").Call())
+	if f.op == instr.STRUCT_SET {
+		x := jen.Add(words[2])
+		w := map[instr.Kind]jen.Code{
+			instr.KindI1:  jen.Uint64().Call(jen.Qual(typesPkg, "BoxI1").Call(x.Clone().Dot("Bool").Call())).Op("&").Lit(1),
+			instr.KindI8:  jen.Uint32().Call(jen.Int32().Call(x.Clone().Dot("I8").Call())),
+			instr.KindI32: jen.Uint32().Call(x.Clone()),
+			instr.KindI64: x.Clone(),
+			instr.KindF32: jen.Uint32().Call(x.Clone()),
+			instr.KindF64: x.Clone(),
+		}[f.kind]
+		return []jen.Code{jen.If(jen.Op("!").Id("obj").Dot("SetWord").Call(at, kind, jen.Uint64().Call(w))).Block(depart())}
+	}
+	out := []jen.Code{
+		jen.List(jen.Id("w"), jen.Id("ok")).Op(":=").Id("obj").Dot("Word").Call(at, kind),
+		jen.If(jen.Op("!").Id("ok")).Block(depart()),
+	}
+	switch f.kind {
+	case instr.KindI64:
+		return append(out, jen.Id(results[0]).Op("=").Qual(typesPkg, "Boxed").Call(jen.Id("w")))
+	case instr.KindRef:
+		return append(out, jen.Id(results[0]).Op("=").Qual(typesPkg, "Boxed").Call(jen.Id("w")), jen.Id("i").Dot("heap").Dot("Retain").Call(jen.Id(results[0])))
+	default:
+		return append(out, jen.Id(results[0]).Op("=").Add(boxField(f.kind, jen.Id("w"))))
+	}
 }
 
 // call is the call of o over words, the operand at dispatch being the switched
@@ -390,29 +434,17 @@ func resultWord(o operation, n int) jen.Code {
 	return box(o.results[n], x)
 }
 
-// finish writes the results, releases what the node took and goes on.
+// finish writes the results and goes on.
 func (f form) finish(results []string) []jen.Code {
-	pop := instr.TypeOf(f.op).Pop
-	holds := slices.ContainsFunc(pop, func(k instr.Kind) bool { return k == instr.KindRef || k == instr.KindAny })
-	var write []jen.Code
+	var out []jen.Code
 	for n, v := range results {
 		dst := jen.Id("n").Dot("dst")
 		if n > 0 {
 			dst.Op("+").Lit(n)
 		}
-		write = append(write, jen.Id("r").Dot("set").Call(dst, jen.Id(v)))
+		out = append(out, jen.Id("r").Dot("set").Call(dst, jen.Id(v)))
 	}
-	next := jen.Return(jen.Id("n").Dot("next"))
-	if !holds {
-		return append(write, next)
-	}
-	hold := []jen.Code{
-		jen.Var().Id("buf").Index(jen.Lit(len(pop))).Qual(typesPkg, "Boxed"),
-		jen.Id("held").Op(":=").Id("i").Dot("hold").Call(jen.Id("n"), jen.Id("buf").Index(jen.Empty(), jen.Lit(0))),
-	}
-	release := jen.Id("i").Dot("free").Call(jen.Id("n"), jen.Id("held"))
-	held := append(append(hold, write...), release)
-	return append([]jen.Code{jen.If(jen.Id("n").Dot("free").Op("!=").Nil()).Block(append(slices.Clone(held), next)...)}, append(slices.Clone(write), next)...)
+	return append(out, jen.Return(jen.Id("n").Dot("next")))
 }
 
 // pop is the stack kind of operand j.

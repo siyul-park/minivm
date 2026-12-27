@@ -183,26 +183,24 @@ func TestCompile(t *testing.T) {
 			[]string{"jump d0 a0 b0 c0", "done d0 a0 b0 c0"},
 		},
 		{
-			"paths that join with two kinds box on their edges",
+			"paths that join with two kinds box an i64 on its edge",
 			assemble(t, nil, func(b *instr.Builder) {
 				other, join := b.Label(), b.Label()
 				b.Emit(instr.I32_CONST, 0).BrIf(other)
-				b.Emit(instr.I32_CONST, 1).Br(join)
+				b.Emit(instr.I64_CONST, 1).Br(join)
 				b.Bind(other).Emit(instr.F64_CONST, 0x4000000000000000).Br(join)
 				b.Bind(join).Emit(instr.DROP)
 			}), 0, nil,
 			[]string{
 				"const.i32 d0 a0 b0 c0",
 				"br_if d0 a0 b0 c0 alt=4",
-				"const.i32 d0 a0 b0 c0 #1",
+				"const.i64 d0 a0 b0 c0 #1",
 				"jump d0 a0 b0 c0 next=8",
 				"const.f64 d0 a0 b0 c0 #4611686018427387904",
-				"jump d0 a0 b0 c0 next=10",
+				"jump d0 a0 b0 c0",
 				"release.ref d0 a0 b0 c0",
 				"done d0 a0 b0 c0",
-				"box.i32 d0 a0 b0 c0",
-				"jump d0 a0 b0 c0 next=6",
-				"box.f64 d0 a0 b0 c0",
+				"box.i64 d0 a0 b0 c0",
 				"jump d0 a0 b0 c0 next=6",
 			},
 		},
@@ -238,9 +236,9 @@ func TestCompile(t *testing.T) {
 			[]string{"value array.get d2 a0 b1 c0", "release.ref d0 a2 b0 c0", "done d0 a0 b0 c0"},
 		},
 		{
-			"a scalar stored in an array of any is boxed first",
+			"a scalar stored in an array of any is its own word",
 			function([]types.Type{anys, i32, i32}, get(0), get(1), get(2), op(instr.ARRAY_SET)), 0, nil,
-			[]string{"box.i32 d5 a2 b0 c0", "value array.set.ref d0 a0 b1 c5 free[5]", "done d0 a0 b0 c0"},
+			[]string{"move.i32 d5 a2 b0 c0", "value array.set.ref d0 a0 b1 c5 free[5]", "done d0 a0 b0 c0"},
 		},
 		{
 			"a stored reference is borrowed: the store retains it and the node releases it",
@@ -250,7 +248,7 @@ func TestCompile(t *testing.T) {
 		{
 			"a field of a constant index is read as its kind, one of a computed index boxed",
 			function([]types.Type{record, i32}, get(0), k(0), op(instr.STRUCT_GET), op(instr.DROP), get(0), get(1), op(instr.STRUCT_GET), op(instr.DROP)), 0, nil,
-			[]string{"const.i32 d3 a0 b0 c0", "value struct.get.f64 d2 a0 b3 c0", "value struct.get d2 a0 b1 c0", "release.ref d0 a2 b0 c0", "done d0 a0 b0 c0"},
+			[]string{"value struct.get.f64 rk d2 a0 b0 c0", "value struct.get d2 a0 b1 c0", "release.ref d0 a2 b0 c0", "done d0 a0 b0 c0"},
 		},
 		{
 			"a global is loaded and stored as its declared kind",
@@ -279,9 +277,9 @@ func TestCompile(t *testing.T) {
 			[]string{"move.i32 d1 a0 b0 c0", "const.i32 d0 a0 b0 c0 #1", "done d0 a0 b0 c0"},
 		},
 		{
-			"a narrow slot given another kind keeps the word with its tag",
+			"a narrow slot given another kind takes the word as it is",
 			function([]types.Type{i1, i32}, get(1), set(0), get(0), op(instr.DROP)), 0, nil,
-			[]string{"box.i32 d0 a1 b0 c0", "done d0 a0 b0 c0"},
+			[]string{"move.i32 d0 a1 b0 c0", "done d0 a0 b0 c0"},
 		},
 		{
 			"an operation with no register form runs its exact handler in place",
@@ -315,8 +313,7 @@ func TestCompile(t *testing.T) {
 				"value struct.new_default.ref d1 a0 b0 c0",
 				"store.ref d0 a1 b0 c0",
 				"jump d0 a0 b0 c0",
-				"const.i32 d2 a0 b0 c0",
-				"value struct.get.f64 d1 a0 b2 c0",
+				"value struct.get.f64 rk d1 a0 b0 c0",
 				"done d0 a0 b0 c0",
 			},
 		},
@@ -392,7 +389,7 @@ func TestCompile(t *testing.T) {
 		})
 	}
 
-	t.Run("states the entries, the registers and the tagged slots", func(t *testing.T) {
+	t.Run("states the entries and the registers", func(t *testing.T) {
 		fn := assemble(t, []types.Type{i1, i32}, func(b *instr.Builder) {
 			loop := b.Label()
 			b.Emit(instr.I32_CONST, 1)
@@ -403,7 +400,6 @@ func TestCompile(t *testing.T) {
 
 		require.Equal(t, []threaded.Entry{{IP: 0, Node: 0}, {IP: 5, Node: 1, Stack: []types.Kind{types.KindI32}}}, code.Entries)
 		require.Equal(t, 4, code.Size)
-		require.Equal(t, []bool{true, false}, code.Tagged)
 	})
 }
 
