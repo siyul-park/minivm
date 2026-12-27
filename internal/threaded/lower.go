@@ -146,7 +146,7 @@ func (p *pass) global(inst instr.Instruction, next int) int {
 		p.leave()
 		return next
 	}
-	n := Node{Form: Form{Op: OpValue, Code: inst.Opcode(), Kind: declared.Kind()}, Imm: inst.Operand(0)}
+	n := Node{Form: Form{Op: OpValue, Code: inst.Opcode(), Kind: declared.Kind()}, Low: len(p.stack), Imm: inst.Operand(0)}
 	return p.yield(n, len(p.stack), []types.Type{declared}, next)
 }
 
@@ -161,7 +161,7 @@ func (p *pass) assign(inst instr.Instruction) {
 	o := p.stack[top]
 	tee := inst.Opcode() == instr.GLOBAL_TEE
 	borrowed := o.kind == types.KindRef && (tee || o.loc != InReg)
-	p.emit(Node{Form: Form{Op: OpValue, Code: inst.Opcode(), Kind: o.word(), Borrowed: borrowed}, Imm: inst.Operand(0), A: p.read(top)})
+	p.emit(Node{Form: Form{Op: OpValue, Code: inst.Opcode(), Kind: o.word(), Borrowed: borrowed}, Low: top, Imm: inst.Operand(0), A: p.read(top)})
 	if !tee {
 		p.stack = p.stack[:top]
 	}

@@ -1,5 +1,6 @@
-// Package codegen renders interp/threaded.go from the operations declared in
-// interp/ops.go and the fusion pattern catalog.
+// Package codegen renders the handlers of interp from the operations declared in
+// interp/ops.go: interp/threaded.go, which also takes the fusion pattern
+// catalog, and interp/register_ops.go.
 package codegen
 
 import (
@@ -33,7 +34,11 @@ func Generate(ops []byte) ([]File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []File{{Path: "interp/threaded.go", Data: threaded}}, nil
+	registers, err := imports.Process("", registerFile(decls), nil)
+	if err != nil {
+		return nil, err
+	}
+	return []File{{Path: "interp/threaded.go", Data: threaded}, {Path: "interp/register_ops.go", Data: registers}}, nil
 }
 
 func render(patterns []pattern, decls declarations) ([]byte, error) {

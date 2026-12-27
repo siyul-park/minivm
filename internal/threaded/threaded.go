@@ -9,6 +9,7 @@ package threaded
 
 import (
 	"math"
+	"sync/atomic"
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/transform"
@@ -71,6 +72,9 @@ type Node struct {
 	Takes []types.Kind
 	// Gives are the kinds of its results, raw but for a reference.
 	Gives []types.Kind
+	// Low is the depth of the operand stack below the operands of a value,
+	// exec or call node: what an exact run of the instruction leaves in place.
+	Low int
 	// Lent are the registers of a call's arguments the caller holds no count
 	// for.
 	Lent []uint16
@@ -204,6 +208,10 @@ const none = -1
 
 // limit is the number of registers a node can name.
 const limit = math.MaxUint16
+
+// Enabled makes interp run register code. Only tests and benchmarks turn it on,
+// until register code is complete and replaces today's threaded code.
+var Enabled atomic.Bool
 
 // Compile compiles unit. It never refuses: at an instruction it cannot type the
 // code leaves.

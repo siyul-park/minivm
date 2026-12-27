@@ -92,7 +92,7 @@ Threaded fusion remains in the interpreter. Native code consumes the resulting b
 
 ## Generation
 
-`make generate` updates `interp/threaded.go`; `make check-generated` detects stale output. Generated output `MUST` contain no timestamps or absolute paths.
+`make generate` updates `interp/threaded.go` and `interp/register_ops.go`; `make check-generated` detects stale output. Generated output `MUST` contain no timestamps or absolute paths.
 
 An opcode change `MUST` use one `lowerers` entry. Patterns `MAY` select sequences and compile-time guards but `MUST NOT` add runtime pattern objects, callbacks, synthetic opcodes, code strings, or target logic.
 

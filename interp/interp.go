@@ -21,6 +21,7 @@ import (
 	"slices"
 
 	"github.com/siyul-park/minivm/instr"
+	compiled "github.com/siyul-park/minivm/internal/threaded"
 	"github.com/siyul-park/minivm/prof"
 	"github.com/siyul-park/minivm/program"
 	"github.com/siyul-park/minivm/types"
@@ -72,11 +73,15 @@ type Interpreter struct {
 	globalTypes []types.Type
 	instrs      [][]byte
 	code        [][]func(*Interpreter)
-	traps       [][]uint8
-	zeros       [][]types.Boxed
-	handlers    [][]instr.Handler
-	module      *types.Function
-	dynamic     map[int]bool
+	// registers is set when the interpreter runs register code, window the
+	// registers of the running register frame.
+	registers *registers
+	regs      window
+	traps     [][]uint8
+	zeros     [][]types.Boxed
+	handlers  [][]instr.Handler
+	module    *types.Function
+	dynamic   map[int]bool
 
 	frames []frame
 	fr     *frame
@@ -173,6 +178,19 @@ type frame struct {
 
 	ip int
 	bp int
+
+	// unit is set for a frame running register code, which its other register
+	// fields describe: the node it stands at, where (lowAfter, lowNone or the
+	// depth exact code owns the stack from), the params it holds no count for,
+	// and whether register code called it.
+	unit   *routine
+	at     *node
+	low    int
+	kept   uint64
+	direct bool
+	// pinned marks a register frame of a constant callee, which holds no count
+	// of it: restoring the frame takes one, as the exact CALL does.
+	pinned bool
 }
 
 type option struct {
@@ -551,11 +569,14 @@ func (i *Interpreter) SetGlobal(idx int, val types.Boxed) error {
 // globals.
 func (i *Interpreter) Local(idx int) (types.Boxed, error) {
 	f := i.fr
-	addr := f.bp + idx
-	if addr < 0 || addr >= i.sp {
+	if idx < 0 || idx >= i.slotCount(f) {
 		return 0, ErrSegmentationFault
 	}
-	return i.stack[addr], nil
+	v := i.stack[f.bp+idx]
+	if f.unit != nil && slices.Contains(f.unit.raw, uint16(idx)) {
+		v = i.lend(v)
+	}
+	return v, nil
 }
 
 // SetLocal transfers a different KindRef val to local slot idx and releases the
@@ -1003,7 +1024,13 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 
 	i.seed()
 
-	i.code[0], i.traps[0] = i.compile(i.module, i.tick == 1)
+	if compiled.Enabled.Load() && opt.tick != 1 && !i.metered() {
+		i.registers = newRegisters()
+	}
+	i.code[0], i.traps[0] = i.compile(i.module, i.exactOnly())
+	if i.registers != nil {
+		i.attachRegisters(0, i.module)
+	}
 
 	// Functions nested in array, map, or struct constants live in the constant
 	// region too, so the region is scanned rather than the top-level list.
@@ -1023,7 +1050,7 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 	i.fr = &i.frames[0]
 
 	i.threshold = -1
-	if jitEnabled(opt) {
+	if jitEnabled(opt) && i.registers == nil {
 		i.threshold, i.queue = opt.threshold, opt.queue
 		if opt.threshold == 0 {
 			i.heat = dormancy
@@ -1194,7 +1221,7 @@ func (i *Interpreter) run(ctx context.Context) (err error) {
 // inside the call, so a fault comes back as err and the interpreter returns to
 // the state the host function saw.
 func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpreter), ref int, results []types.Boxed) (n int, err error) {
-	fr, fp, floor, hosts, outer, done, saved := i.fr, i.fp, i.floor, i.hosts, i.ctx, i.done, i.frames[i.fp]
+	fr, fp, floor, hosts, outer, done, saved, regs := i.fr, i.fp, i.floor, i.hosts, i.ctx, i.done, i.frames[i.fp], i.regs
 	i.frames[fp] = frame{addr: synthetic, returns: len(results), code: code, ref: ref, bp: base}
 	i.fr, i.fp, i.floor, i.hosts = &i.frames[fp], fp+1, fp+1, 0
 	i.ctx, i.done = ctx, ctx.Done()
@@ -1217,7 +1244,7 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 		n = copy(results, i.stack[base:i.sp])
 	}
 	i.sp = base
-	i.fr, i.fp, i.floor, i.hosts, i.ctx, i.done, i.frames[fp] = fr, fp, floor, hosts, outer, done, saved
+	i.fr, i.fp, i.floor, i.hosts, i.ctx, i.done, i.frames[fp], i.regs = fr, fp, floor, hosts, outer, done, saved, regs
 	return n, err
 }
 
@@ -1229,6 +1256,7 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 func (i *Interpreter) dispatch() (caught bool, err error) {
 	defer func() {
 		if r := recover(); r != nil {
+			i.restoreFrames()
 			r = i.locate(r)
 			if i.handle(r) {
 				// Only the panicking host can still be counted: nest saves
@@ -1629,11 +1657,20 @@ func (i *Interpreter) bind(addr int, fn *types.Function, dynamic bool) {
 	}
 	i.instrs[addr] = fn.Code
 	i.handlers[addr] = fn.Handlers
-	i.code[addr], i.traps[addr] = i.compile(fn, i.tick == 1)
+	i.code[addr], i.traps[addr] = i.compile(fn, i.exactOnly())
+	if i.registers != nil {
+		i.attachRegisters(addr, fn)
+	}
 	i.zeros[addr] = types.Zeros(fn.Locals)
 	if dynamic {
 		i.dynamic[addr] = true
 	}
+}
+
+// exactOnly reports that functions compile to exact code: each tick is one
+// instruction, or register code runs on it.
+func (i *Interpreter) exactOnly() bool {
+	return i.tick == 1 || i.registers != nil
 }
 
 // compile builds fn's threaded code: fused unless exact, which every
@@ -2309,6 +2346,7 @@ func (i *Interpreter) drop(results []types.Boxed, k int) {
 // return would, once the suspension cannot fail, so its handlers see a
 // failure, and the resume delivers to its caller.
 func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
+	i.restoreFrames()
 	n := len(tag.Type.Params)
 	if i.sp < n {
 		panic(ErrStackUnderflow)
@@ -2694,6 +2732,7 @@ func (i *Interpreter) wrap(err error) (exc types.Boxed, ok bool) {
 // Error without frames first records the active ones, so a rethrow keeps those
 // of its first raise.
 func (i *Interpreter) land(fp int, h instr.Handler, exc types.Boxed) {
+	i.restoreFrames()
 	if exc.Kind() == types.KindRef {
 		if e, ok := i.heap.At(exc.Ref()).(*types.Error); ok && e.Frames() == nil {
 			e.SetFrames(i.trace())
@@ -3018,6 +3057,7 @@ func (i *Interpreter) remove(addr int) {
 	i.traps[addr] = nil
 	i.zeros[addr] = nil
 	i.handlers[addr] = nil
+	i.detachRegisters(addr)
 	delete(i.dynamic, addr)
 }
 

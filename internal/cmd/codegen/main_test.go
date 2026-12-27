@@ -61,7 +61,7 @@ func TestRun(t *testing.T) {
 				command.Dir = dir
 				output, err := command.CombinedOutput()
 				require.NoError(t, err)
-				require.Equal(t, "interp/threaded.go\n", string(output))
+				require.Equal(t, "interp/threaded.go\ninterp/register_ops.go\n", string(output))
 				content, err = os.ReadFile(out)
 				require.NoError(t, err)
 			}

@@ -780,12 +780,7 @@ func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release 
 		i.heap.Release(i.stack[f.bp+n])
 	}
 	for j, o := range m.Stack {
-		boxed := fromWord(i, o.Value.Kind, ctx.Read(k, o.Value))
-
-		if !o.Owned && o.Value.Kind == types.KindRef {
-			i.heap.Retain(boxed)
-		}
-		i.stack[sp+j] = boxed
+		i.stack[sp+j] = i.operand(o.Value.Kind, ctx.Read(k, o.Value), o.Owned)
 	}
 	sp += len(m.Stack)
 

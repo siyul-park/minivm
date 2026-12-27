@@ -20,6 +20,7 @@ import (
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/testenv"
+	"github.com/siyul-park/minivm/internal/threaded"
 	"github.com/siyul-park/minivm/interp"
 	"github.com/siyul-park/minivm/optimize"
 	"github.com/siyul-park/minivm/prof"
@@ -200,6 +201,14 @@ type runTest struct {
 type record struct {
 	entries int
 	settled map[string]int
+}
+
+// outcome is what a run of a program leaves behind.
+type outcome struct {
+	err    string
+	frames []types.Frame
+	stack  []string
+	live   []int
 }
 
 const (
@@ -5530,8 +5539,19 @@ func resumedCalls() *program.Program {
 	return program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}, program.WithConstants(body, driver))
 }
 
-// drain releases every value the run left on the stack and in prog's globals,
-// so what stays alive past it shows what the run leaked.
+// countdown is a function that calls itself in tail position n times over an
+// array of typ, then returns its length.
+func countdown(typ *types.ArrayType) *types.Function {
+	b := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32(), typ}, Returns: []types.Type{types.TypeI32()}})
+	done := b.Label()
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_EQZ)
+	b.BrIf(done)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL)
+	b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.ARRAY_LEN).Emit(instr.RETURN)
+	return b.MustBuild()
+}
+
 func drain(vm *interp.Interpreter, prog *program.Program) {
 	for vm.Len() > 0 {
 		// A value the run left on the stack is still alive.
@@ -17354,14 +17374,20 @@ func TestInterpreter_Run(t *testing.T) {
 			{name: "exact", opts: []interp.Option{interp.WithTick(1)}},
 			{name: "fused", opts: []interp.Option{interp.WithThreshold(-1)}},
 			{name: "native", opts: []interp.Option{interp.WithThreshold(1), interp.WithQueue(0)}},
+			{name: "threaded"},
 		}
 		for _, tt := range tests {
 			// Every mode reports the error exact code, the first, does.
 			var exact error
 			for _, mode := range modes {
-				if tt.exactOnly && mode.name != "exact" {
+				if tt.exactOnly && (mode.name == "fused" || mode.name == "native") {
 					continue
 				}
+				// Register code keeps an i64 raw: it takes no cell for one.
+				if mode.name == "threaded" && tt.exactOnly && tt.headroom > 0 {
+					continue
+				}
+				threaded.Enabled.Store(mode.name == "threaded")
 				name := tt.name + "/" + mode.name
 				opts := mode.opts
 				if tt.headroom > 0 {
@@ -17371,6 +17397,12 @@ func TestInterpreter_Run(t *testing.T) {
 					opts = append(slices.Clone(opts), interp.WithHeap(limit), interp.WithHeapLimit(limit))
 				}
 				vm := interp.MustNew(tt.prog, opts...)
+				threaded.Enabled.Store(false)
+				if mode.name == "threaded" {
+					// Code without a loop is register code at its second entry.
+					require.ErrorIs(t, vm.Run(context.Background()), tt.err, name)
+					vm.Reset()
+				}
 
 				err := vm.Run(context.Background())
 				require.ErrorIs(t, err, tt.err, name)
@@ -17443,6 +17475,248 @@ func TestInterpreter_Run(t *testing.T) {
 		got, err := vm.Pop()
 		require.NoError(t, err)
 		require.Same(t, view, got)
+	})
+
+	t.Run("runs every program alike in register code", func(t *testing.T) {
+		for _, tt := range runTests {
+			want := outcomes(t, tt.program, interp.WithTick(1))
+
+			t.Run(tt.name, func(t *testing.T) {
+				registered(t, func() {
+					require.Equal(t, want, outcomes(t, tt.program))
+				})
+			})
+		}
+	})
+
+	t.Run("leaves what exact code leaves where register code releases, traps or calls", func(t *testing.T) {
+		anys := types.NewArrayType(types.TypeAny())
+		pair := types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI64()))
+		const wide = 1<<62 + 3
+
+		// callee is two shapes of one signature: the second keeps an i64 and
+		// an i32 local.
+		plain := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN).MustBuild()
+		busy := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
+			Locals(types.TypeI64(), types.TypeI32()).
+			Emit(instr.I64_CONST, i64operand(wide)).Emit(instr.LOCAL_SET, 1).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_MUL).Emit(instr.LOCAL_SET, 2).
+			Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 1).Emit(instr.I64_TO_I32).Emit(instr.I32_ADD).Emit(instr.RETURN).MustBuild()
+
+		build := func(t *testing.T, code func(b *instr.Builder), opts ...func(*program.Program)) *program.Program {
+			t.Helper()
+			b := instr.NewBuilder()
+			code(b)
+			insts, err := b.Assemble()
+			require.NoError(t, err)
+			return program.New(insts, append(opts, program.WithHandlers(b.Handlers()...))...)
+		}
+		// count runs body for every value of local 0 below n.
+		count := func(b *instr.Builder, n uint64, body func()) {
+			loop, done := b.Label(), b.Label()
+			b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+			body()
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+			b.Bind(done)
+		}
+
+		tests := []struct {
+			name string
+			prog *program.Program
+		}{
+			{
+				name: "releases before a trap",
+				prog: build(t, func(b *instr.Builder) {
+					b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN)
+					b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.ARRAY_LEN)
+					b.Emit(instr.I32_SUB).Emit(instr.I32_CONST, 0).Emit(instr.I32_DIV_S)
+				}, program.WithTypes(anys), program.WithLocals(types.TypeAny())),
+			},
+			{
+				name: "two callee shapes at one call",
+				prog: build(t, func(b *instr.Builder) {
+					count(b, 8, func() {
+						b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0)
+						b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_AND).Emit(instr.SELECT)
+						b.Emit(instr.CALL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+					})
+					b.Emit(instr.LOCAL_GET, 1)
+				}, program.WithConstants(plain, busy), program.WithLocals(types.TypeI32(), types.TypeI32())),
+			},
+			{
+				name: "narrow locals live at a trap",
+				prog: build(t, func(b *instr.Builder) {
+					b.Emit(instr.I32_CONST, 4).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 4)
+					count(b, 4, func() {
+						b.Emit(instr.LOCAL_GET, 4).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_SET)
+						b.Emit(instr.LOCAL_GET, 4).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_GET).Emit(instr.LOCAL_SET, 1)
+						b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_EQZ).Emit(instr.LOCAL_SET, 2)
+						b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_TO_F32_S).Emit(instr.LOCAL_SET, 3)
+					})
+					b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.I32_CONST, 0).Emit(instr.I32_DIV_S)
+				}, program.WithTypes(types.NewArrayType(types.TypeI8())), program.WithLocals(types.TypeI32(), types.TypeI8(), types.TypeI1(), types.TypeF32(), types.TypeAny())),
+			},
+			{
+				name: "a computed field index, past the fields at last",
+				prog: build(t, func(b *instr.Builder) {
+					b.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 1)
+					count(b, 3, func() {
+						b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.STRUCT_GET).Emit(instr.DROP)
+					})
+				}, program.WithTypes(pair), program.WithLocals(types.TypeI32(), types.TypeAny())),
+			},
+			{
+				name: "a word of any stored to a scalar local",
+				prog: build(t, func(b *instr.Builder) {
+					b.Emit(instr.I32_CONST, 5).Emit(instr.GLOBAL_SET, 0)
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.LOCAL_SET, 0)
+					b.Emit(instr.CONST_GET, 0).Emit(instr.GLOBAL_SET, 0)
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.LOCAL_SET, 0)
+					b.Emit(instr.LOCAL_GET, 0)
+				}, program.WithConstants(types.String("x")), program.WithGlobals(types.TypeAny()), program.WithLocals(types.TypeI32())),
+			},
+			{
+				name: "tail calls that keep, pass and drop references",
+				prog: build(t, func(b *instr.Builder) {
+					b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+					b.Emit(instr.I32_CONST, 3).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+					b.Emit(instr.I32_CONST, 3).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+					b.Emit(instr.I32_ADD)
+				}, program.WithTypes(anys), program.WithLocals(types.TypeAny()), program.WithConstants(countdown(anys))),
+			},
+			{
+				name: "a call of what is no function",
+				prog: build(t, func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.CALL)
+				}, program.WithGlobals(types.TypeAny())),
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				want := outcomes(t, tt.prog, interp.WithTick(1))
+				registered(t, func() {
+					require.Equal(t, want, outcomes(t, tt.prog))
+				})
+			})
+		}
+	})
+
+	t.Run("closes once what register code releases under a try", func(t *testing.T) {
+		anys := types.NewArrayType(types.TypeAny())
+		tests := []struct {
+			name string
+			code func(b *instr.Builder)
+		}{
+			{
+				name: "an operand",
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.REF_NULL).Emit(instr.GLOBAL_SET, 0).Emit(instr.ARRAY_LEN)
+				},
+			},
+			{
+				name: "a replaced element",
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.ARRAY_SET).Emit(instr.I32_CONST, 0)
+				},
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				b := instr.NewBuilder()
+				start, end, catch := b.Label(), b.Label(), b.Label()
+				// The array below the try is an operand the handler keeps.
+				b.Emit(instr.GLOBAL_GET, 1)
+				b.Bind(start)
+				tt.code(b)
+				b.Bind(end)
+				b.Bind(catch).Emit(instr.NOP)
+				b.Try(start, end, catch, 1)
+				code, err := b.Assemble()
+				require.NoError(t, err)
+				prog := program.New(code, program.WithGlobals(types.TypeAny(), types.TypeAny()), program.WithTypes(anys), program.WithHandlers(b.Handlers()...))
+
+				run := func() []any {
+					vm := interp.MustNew(prog)
+					defer func() { require.NoError(t, vm.Close()) }()
+					var out []any
+					for range 2 {
+						closer := &panicCloser{}
+						addr, err := vm.Alloc(closer)
+						require.NoError(t, err)
+						holder, err := vm.Alloc(newArray(vm.Heap(), anys, types.BoxRef(addr)))
+						require.NoError(t, err)
+						require.NoError(t, vm.SetGlobal(0, types.BoxRef(holder)))
+						below, err := vm.Alloc(types.String("below"))
+						require.NoError(t, err)
+						require.NoError(t, vm.SetGlobal(1, types.BoxRef(below)))
+
+						err = vm.Run(context.Background())
+
+						require.Equal(t, 1, closer.closed)
+						out = append(out, fmt.Sprint(err), vm.Len(), len(objectsOf(vm)))
+						vm.Reset()
+					}
+					return out
+				}
+
+				want := run()
+				registered(t, func() {
+					require.Equal(t, want, run())
+				})
+			})
+		}
+	})
+
+	t.Run("lends a host function the i64 locals of a register frame", func(t *testing.T) {
+		const wide = 1<<62 + 3
+		var got []string
+		reads := interp.NewHostFunction(&types.FunctionType{},
+			func(i *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
+				for _, slot := range []int{0, 1} {
+					v, err := i.Local(slot)
+					if err != nil {
+						got = append(got, err.Error())
+						continue
+					}
+					w, err := i.Load(v.Ref())
+					if err != nil {
+						return 0, nil, err
+					}
+					got = append(got, fmt.Sprint(w))
+				}
+				return 0, nil, nil
+			})
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
+		}, program.WithLocals(types.TypeI64()), program.WithConstants(reads))
+
+		run := func() []string {
+			// The heap holds what the program holds and not one cell more.
+			probe := interp.MustNew(prog, interp.WithTick(1))
+			require.NoError(t, probe.Run(context.Background()))
+			limit := probe.HeapLen()
+			require.NoError(t, probe.Close())
+			vm := interp.MustNew(prog, interp.WithHeap(limit), interp.WithHeapLimit(limit))
+			defer func() { require.NoError(t, vm.Close()) }()
+			got = nil
+			for range 2 {
+				require.NoError(t, vm.Run(context.Background()))
+				vm.Reset()
+			}
+			return got
+		}
+
+		want := []string{
+			fmt.Sprint(types.I64(wide)), interp.ErrSegmentationFault.Error(),
+			fmt.Sprint(types.I64(wide)), interp.ErrSegmentationFault.Error(),
+		}
+		require.Equal(t, want, run())
+		registered(t, func() {
+			require.Equal(t, want, run())
+		})
 	})
 
 	t.Run("runs every program exact and fused", func(t *testing.T) {
@@ -19696,6 +19970,84 @@ func TestInterpreter_Run(t *testing.T) {
 		require.Greater(t, exitsOf(profiler)["call"]-served, float64(plain))
 		require.Equal(t, want, closes)
 	})
+}
+
+// outcomes runs prog twice, the second time after a Reset: register code is
+// taken at the second entry of a function without a loop.
+func outcomes(t *testing.T, prog *program.Program, opts ...interp.Option) []outcome {
+	t.Helper()
+	vm := interp.MustNew(prog, opts...)
+	defer func() { require.NoError(t, vm.Close()) }()
+	var out []outcome
+	for range 2 {
+		var got outcome
+		if err := vm.Run(context.Background()); err != nil {
+			got.err = err.Error()
+			var trap *interp.RuntimeError
+			if errors.As(err, &trap) {
+				got.frames = trap.Frames
+			}
+		}
+		got.live = objectsOf(vm)
+		for vm.Len() > 0 {
+			// A value is read while the stack still holds it.
+			got.stack = append(got.stack, rendered(t, vm))
+			_, err := vm.Pop()
+			require.NoError(t, err)
+		}
+		out = append(out, got)
+		vm.Reset()
+	}
+	return out
+}
+
+// rendered is the value on top of the stack as text in which a wide i64 cell
+// reads as its value: which cell a word names depends on the form of the code.
+func rendered(t *testing.T, vm *interp.Interpreter) string {
+	t.Helper()
+	var word func(w types.Boxed) string
+	word = func(w types.Boxed) string {
+		if w.Kind() != types.KindRef || w == types.BoxedNull {
+			return fmt.Sprint(w)
+		}
+		v, err := vm.Load(w.Ref())
+		require.NoError(t, err)
+		switch v := v.(type) {
+		case types.I64:
+			return fmt.Sprint("i64 ", v)
+		case *types.Array:
+			var out []string
+			for _, w := range words(v) {
+				out = append(out, word(w))
+			}
+			return fmt.Sprint(v.Typ, out)
+		case *types.Map:
+			var out []string
+			v.Range(func(k, e types.Boxed) bool {
+				out = append(out, word(k)+":"+word(e))
+				return true
+			})
+			slices.Sort(out)
+			return fmt.Sprint(v.Typ, out)
+		case *types.Error:
+			return fmt.Sprint(bare(v))
+		default:
+			return fmt.Sprintf("%T %v", v, v)
+		}
+	}
+	top, err := vm.Peek(0)
+	require.NoError(t, err)
+	return word(top)
+}
+
+// drain releases every value the run left on the stack and in prog's globals,
+// so what stays alive past it shows what the run leaked.
+// registered runs fn with interpreters built to run register code.
+func registered(t *testing.T, fn func()) {
+	t.Helper()
+	threaded.Enabled.Store(true)
+	defer threaded.Enabled.Store(false)
+	fn()
 }
 
 func TestInterpreter_Invoke(t *testing.T) {
@@ -24997,6 +25349,7 @@ func cycledLengths(t *testing.T) *program.Program {
 	require.NoError(t, err)
 	return program.New(code, program.WithLocals(types.TypeI32()), program.WithTypes(array))
 }
+
 func oneAllocationCalls(t *testing.T) *program.Program {
 	t.Helper()
 	record := node()
@@ -25020,6 +25373,7 @@ func oneAllocationCalls(t *testing.T) *program.Program {
 
 	// A heap this small collects whenever a batch outgrows it.
 }
+
 func allocatingBesideCalls(t *testing.T) *program.Program {
 	t.Helper()
 	record := node()
@@ -25050,6 +25404,7 @@ func allocatingBesideCalls(t *testing.T) *program.Program {
 		program.WithTypes(record, second), program.WithConstants(g.MustBuild()))
 
 }
+
 func smallArrays(t *testing.T) *program.Program {
 	t.Helper()
 	b := instr.NewBuilder()
@@ -25064,6 +25419,7 @@ func smallArrays(t *testing.T) *program.Program {
 	require.NoError(t, err)
 	return program.New(code, program.WithLocals(types.TypeI32()), program.WithTypes(types.NewArrayType(types.TypeAny())))
 }
+
 func linked(*testing.T) *program.Program { return links(2000, -1, false) }
 
 func linkedSpare(*testing.T) *program.Program { return links(2000, -1, true) }

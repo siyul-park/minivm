@@ -49,7 +49,7 @@ func (p *pass) cast(inst instr.Instruction, eff transform.Effect, next int) int 
 	case t.Kind() != types.KindRef:
 		return p.value(instr.REF_CAST, eff, next)
 	default:
-		p.emit(Node{Form: Form{Op: OpValue, Code: instr.REF_CAST, Kind: types.KindRef}, A: p.read(top), Imm: inst.Operand(0)})
+		p.emit(Node{Form: Form{Op: OpValue, Code: instr.REF_CAST, Kind: types.KindRef}, A: p.read(top), Low: top, Imm: inst.Operand(0)})
 		p.stack[top].typ = t
 	}
 	return next
@@ -73,7 +73,7 @@ func (p *pass) exec(code instr.Opcode, pops int, yields []types.Type) {
 	for j := low; j < len(p.stack); j++ {
 		p.settle(j)
 	}
-	n := Node{Form: Form{Op: OpExec, Code: code, Kind: types.KindAny}, A: p.reg(low), Dst: p.reg(low), Takes: p.words(low), Gives: kindsOf(yields)}
+	n := Node{Form: Form{Op: OpExec, Code: code, Kind: types.KindAny}, A: p.reg(low), Dst: p.reg(low), Low: low, Takes: p.words(low), Gives: kindsOf(yields)}
 	p.emit(n)
 	p.stack = p.stack[:low]
 	p.yields(yields)
@@ -86,7 +86,7 @@ func (p *pass) value(code instr.Opcode, eff transform.Effect, next int) int {
 	low := len(p.stack) - eff.Pops
 	yields, boxed := p.fit(code, row, low, eff.Yields)
 
-	n := Node{Form: Form{Op: OpValue, Code: code, Kind: p.representation(code, low, yields)}}
+	n := Node{Form: Form{Op: OpValue, Code: code, Kind: p.representation(code, low, yields)}, Low: low}
 	if boxed {
 		n.Form.Kind = types.KindAny
 	}
@@ -182,10 +182,14 @@ func (p *pass) operands(n *Node, row instr.Type, low int) {
 
 func (p *pass) binary(n *Node, low int) {
 	left, right := p.stack[low], p.stack[low+1]
+	// The word of an immediate takes the kind the operation pops, which a
+	// bitwise operation would read in an i1 or i8 constant as well.
+	bitwise := n.Form.Code == instr.I32_AND || n.Form.Code == instr.I32_OR || n.Form.Code == instr.I32_XOR
+	immediate := func(o operand) bool { return o.loc == InConst && (!bitwise || o.kind == types.KindI32) }
 	switch {
-	case right.loc == InConst:
+	case immediate(right):
 		n.Form.Mode, n.A, n.Imm = ModeRK, p.read(low), right.imm
-	case left.loc != InConst:
+	case !immediate(left):
 		n.A, n.B = p.read(low), p.read(low+1)
 	default:
 		if mirror, ok := transform.Mirror(n.Form.Code); ok {

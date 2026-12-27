@@ -31,7 +31,7 @@ func (p *pass) call(inst instr.Instruction) {
 	}
 	borrows := p.mem.lend(target)
 
-	n := Node{Form: Form{Op: OpCall, Kind: types.KindAny}, Dst: p.reg(low), Type: fn}
+	n := Node{Form: Form{Op: OpCall, Kind: types.KindAny}, Dst: p.reg(low), Low: low, Type: fn}
 	p.refer(low, fn.Params)
 	for j := range fn.Params {
 		at := low + j

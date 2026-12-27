@@ -71,6 +71,8 @@ type lowerer func(*state, step) (value, error)
 const (
 	typesPkg = "github.com/siyul-park/minivm/types"
 	instrPkg = "github.com/siyul-park/minivm/instr"
+
+	threadedPkg = "github.com/siyul-park/minivm/internal/threaded"
 )
 
 var lowerers = [256]lowerer{
