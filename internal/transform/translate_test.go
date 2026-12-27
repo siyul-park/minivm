@@ -714,7 +714,7 @@ blk0: ()
 	br_table v9, blk4(), blk5()
 blk1: (v11:i32, v12:ref) <-- (blk4)
 	v14:state = state {addr=1 base=0 ip=20 returns=1 stack=[v12 owned]}
-	v13:i32 = call v12 resume 2 state v14
+	v13:i32 = call v12 resume 0 state v14
 	jump blk6()
 blk2: (v15:i32) <-- (blk5)
 	v16:state = state {addr=1 base=0 ip=17 returns=1 stack=[v15]}

@@ -982,10 +982,13 @@ func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 	// them for the body to borrow.
 	body, mask, clauses, borrows := handle.body, uint64(0), []int(nil), []bool(nil)
 	if body != 0 && inst.Opcode() == instr.RESUME && w.Continuations && !w.activation.profile.Refuted[w.ip] {
-		if fn := w.Objects[body].Function; handle.cont == fn.Typ {
-			borrows = Borrows(fn)
-		}
-		if !slices.Contains(borrows, true) {
+		fn := w.Objects[body].Function
+		borrows = Borrows(fn)
+		if handle.cont != fn.Typ && slices.Contains(borrows, true) {
+			// A suspended frame owns its params, which the body's native
+			// code would leave to a caller that lent none.
+			body = 0
+		} else if !slices.Contains(borrows, true) {
 			mask, clauses = w.deliveries(inst, w.Objects[body].Suspends)
 		}
 		if mask == 0 && w.Objects[body].Suspends&Takes(w.Tags, inst) != 0 {

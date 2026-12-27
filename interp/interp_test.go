@@ -8772,7 +8772,26 @@ func suspendedParamRows() []runTest {
 	})
 	prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
 		program.WithTypes(box), program.WithTags(tick), program.WithConstants(types.String("one"), f, g))
-	return []runTest{{name: "a suspension releases the reference an any param held before its scalar", program: prog, values: []types.Value{types.I32(bodies * (bodies - 1) / 2)}, exits: []string{"bridge", "call", "suspend"}}}
+	// h(x) { suspend tick(); return 1 } never writes x; k passes it one and
+	// resumes the handle the clause delivers.
+	h := function(&types.FunctionType{Params: []types.Type{anyT}, Returns: []types.Type{i32}}, nil, func(b *instr.Builder) {
+		b.Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
+	})
+	k := function(&types.FunctionType{Returns: []types.Type{i32}}, []types.Type{i32, i32}, func(b *instr.Builder) {
+		loop, done, next, end := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, bodies).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Br(end)
+		b.Bind(next).Resume([]uint64{0}, next).Br(end)
+		b.Bind(end).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+	})
+	kept := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
+		program.WithTags(tick), program.WithConstants(types.String("one"), h, k))
+	return []runTest{
+		{name: "a suspension releases the reference an any param held before its scalar", program: prog, values: []types.Value{types.I32(bodies * (bodies - 1) / 2)}, exits: []string{"bridge", "call", "suspend"}},
+		{name: "a resumed body releases the any param it never writes", program: kept, values: []types.Value{types.I32(bodies)}, exits: []string{"call"}},
+	}
 }
 
 // yieldedRows are a driver whose bodies yield wide i64s as any values, which
