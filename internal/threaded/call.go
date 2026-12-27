@@ -112,7 +112,7 @@ func (p *pass) resume(inst instr.Instruction) {
 	p.refer(low, params)
 	p.flush(len(p.stack))
 
-	n := Node{Form: Form{Op: OpResume, Code: inst.Opcode(), Kind: types.KindAny}, A: p.reg(low), Dst: p.reg(low), Takes: p.words(low), Gives: kindsOf(eff.Yields), Table: make([]int, len(clauses))}
+	n := Node{Form: Form{Op: OpResume, Code: inst.Opcode(), Kind: types.KindAny}, A: p.reg(low), Dst: p.reg(low), Low: low, Takes: p.words(low), Gives: kindsOf(eff.Yields), Table: make([]int, len(clauses)), Clauses: make([][]types.Kind, len(clauses))}
 	node := p.emit(n)
 	p.stack = p.stack[:low]
 	below := slices.Clone(p.stack)
@@ -123,6 +123,7 @@ func (p *pass) resume(inst instr.Instruction) {
 			p.push(result(t))
 		}
 		p.push(result(types.NewContinuationType(transform.Delivered(cont, tag))))
+		p.nodes[node].Clauses[i] = kinds(p.stack[low:])
 		p.branch(node, false, i, targets[i])
 		p.stack = append(p.stack[:0], below...)
 	}
@@ -147,7 +148,7 @@ func (p *pass) suspend(inst instr.Instruction) {
 	for j := range params {
 		p.settle(low + j)
 	}
-	n := Node{Form: Form{Op: OpSuspend, Kind: types.KindAny}, A: p.reg(low), Dst: p.reg(low), Imm: uint64(index), Takes: p.words(low), Gives: kindsOf(eff.Yields)}
+	n := Node{Form: Form{Op: OpSuspend, Kind: types.KindAny}, A: p.reg(low), Dst: p.reg(low), Low: low, Imm: uint64(index), Takes: p.words(low), Gives: kindsOf(eff.Yields)}
 	p.emit(n)
 	p.stack = p.stack[:low]
 	p.yields(eff.Yields)

@@ -86,6 +86,8 @@ func (p *pass) value(code instr.Opcode, eff transform.Effect, next int) int {
 		node := p.emit(n)
 		p.stack = p.stack[:low]
 		p.branch(node, true, none, at.target)
+		// The br_if at next is the edge.
+		p.edges[len(p.edges)-1].from = next
 		return at.next
 	}
 	return p.yield(n, low, yields, next)

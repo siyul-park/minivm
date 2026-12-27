@@ -26,6 +26,9 @@ type Code struct {
 	Entries []Entry
 	// Size is the number of registers a frame needs.
 	Size int
+	// Weight is the work of entering the function, in sixteenths of a unit: 16
+	// and one for each of its nodes outside its loops.
+	Weight int
 
 	unit   Unit
 	learnt *memory
@@ -84,6 +87,13 @@ type Node struct {
 	// clauses of a resume. A successor a node does not have is -1.
 	Next, Alt int
 	Table     []int
+	// Weight is the work of taking a successor back to an earlier node, in
+	// sixteenths of a unit: 16 and one for each node of the loop's own body.
+	// It is 0 for a node with no such successor.
+	Weight int
+	// Clauses are, per clause of a resume, the kinds of what it delivers, raw
+	// but for a reference.
+	Clauses [][]types.Kind
 }
 
 // Form is what a node does, and on operands of which kinds and places.
@@ -197,6 +207,11 @@ const (
 	// InConst is a constant no register holds.
 	InConst
 )
+
+// Grain is the sixteenths of a unit of work Weight counts in: a call or a back
+// edge costs a unit and a sixteenth for each instruction of what it enters, so
+// that a tick costs exact code, which counts a sixteenth per handler, the same.
+const Grain = 16
 
 // none is the successor of a node that has none.
 const none = -1

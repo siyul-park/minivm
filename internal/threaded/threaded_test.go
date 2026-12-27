@@ -401,6 +401,28 @@ func TestCompile(t *testing.T) {
 		require.Equal(t, []threaded.Entry{{IP: 0, Node: 0}, {IP: 5, Node: 1, Stack: []types.Kind{types.KindI32}}}, code.Entries)
 		require.Equal(t, 4, code.Size)
 	})
+
+	t.Run("weighs a back edge by every instruction of its loop", func(t *testing.T) {
+		// The reads of locals and constants have no node of their own.
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+
+		got := threaded.Compile(threaded.Unit{Module: &transform.Module{}, Function: function([]types.Type{types.TypeI32()}, code...)})
+
+		var back []int
+		for _, n := range got.Nodes {
+			if n.Weight > 0 {
+				back = append(back, n.Weight)
+			}
+		}
+		require.Equal(t, []int{threaded.Grain + 9}, back)
+		require.Equal(t, threaded.Grain, got.Weight)
+	})
 }
 
 func TestCode_Frame(t *testing.T) {

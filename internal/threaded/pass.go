@@ -26,6 +26,7 @@ type pass struct {
 	starts []int
 	// edges are the successors to resolve once every block has its node.
 	edges   []edge
+	loops   []loop
 	changed bool
 	deepest int
 	// watch is the node whose frame found is, none for a compile.
@@ -78,8 +79,13 @@ type edge struct {
 	alt   bool
 	table int
 	ip    int
+	// from is the offset of the instruction that branches.
+	from  int
 	stack []operand
 }
+
+// loop is a back edge: the node that takes it and the offsets it spans.
+type loop struct{ from, to, node int }
 
 // Depth implements transform.Stack.
 func (p *pass) Depth() int {
@@ -138,7 +144,7 @@ func newPass(unit Unit, mem *memory, watch int) *pass {
 
 // reset returns p to the start of the unit, keeping its buffers.
 func (p *pass) reset() {
-	p.nodes, p.stack, p.edges = p.nodes[:0], p.stack[:0], p.edges[:0]
+	p.nodes, p.stack, p.edges, p.loops = p.nodes[:0], p.stack[:0], p.edges[:0], p.loops[:0]
 	p.changed, p.deepest, p.live, p.ip = false, 0, true, 0
 	clear(p.known)
 	for ip := range p.starts {
@@ -240,7 +246,7 @@ func (p *pass) protect() {
 // branch records that node goes to the block at ip with the stack as it is.
 func (p *pass) branch(node int, alt bool, table int, ip int) {
 	p.join(ip, p.stack)
-	p.edges = append(p.edges, edge{node: node, alt: alt, table: table, ip: ip, stack: slices.Clone(p.stack)})
+	p.edges = append(p.edges, edge{node: node, alt: alt, table: table, ip: ip, from: p.ip, stack: slices.Clone(p.stack)})
 }
 
 // join records that the block at ip is entered with stack, every operand in its
@@ -293,6 +299,8 @@ func same(a, b types.Type) bool {
 func (p *pass) resolve() {
 	for _, e := range p.edges {
 		p.ip, p.stack = e.ip, append(p.stack[:0], e.stack...)
+		// charge is the node that takes the back edge, if e is one.
+		charge := e.node
 		b := p.mem.blocks[e.ip]
 		target := p.starts[e.ip]
 		switch {
@@ -304,6 +312,10 @@ func (p *pass) resolve() {
 			p.convert(b)
 			jump := p.emit(Node{Form: Form{Op: OpJump, Kind: types.KindAny}})
 			p.nodes[jump].Next = p.starts[e.ip]
+			charge = jump
+		}
+		if e.ip <= e.from {
+			p.loops = append(p.loops, loop{from: e.ip, to: e.from, node: charge})
 		}
 		n := &p.nodes[e.node]
 		switch {
@@ -394,6 +406,7 @@ func (p *pass) push(o operand) {
 // result is the code of the last pass.
 func (p *pass) result() *Code {
 	c := &Code{Nodes: p.nodes, Size: len(p.mem.slots) + p.deepest}
+	p.weigh(c)
 	for ip, start := range p.starts {
 		if start == none || ip != 0 && !p.mem.headers[ip] {
 			continue
@@ -413,4 +426,30 @@ func kinds(stack []operand) []types.Kind {
 		out[j] = o.kind
 	}
 	return out
+}
+
+// weigh states the work of the function and of each back edge of c. A loop is
+// the offsets from the block a back edge goes to up to the edge; an instruction
+// counts for the innermost loop holding it, or for the function outside them,
+// so that exact code, one handler per instruction, counts the same.
+func (p *pass) weigh(c *Code) {
+	sizes := make([]int, len(p.loops))
+	outside := 0
+	for ip := 0; ip < len(p.body); ip += instr.Instruction(p.body[ip:]).Width() {
+		inner := -1
+		for k, l := range p.loops {
+			if l.from <= ip && ip <= l.to && (inner < 0 || l.to-l.from < p.loops[inner].to-p.loops[inner].from) {
+				inner = k
+			}
+		}
+		if inner < 0 {
+			outside++
+			continue
+		}
+		sizes[inner]++
+	}
+	c.Weight = Grain + outside
+	for k, l := range p.loops {
+		c.Nodes[l.node].Weight = max(c.Nodes[l.node].Weight, Grain+sizes[k])
+	}
 }
