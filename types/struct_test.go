@@ -194,6 +194,30 @@ func TestStruct_Raw(t *testing.T) {
 	require.Equal(t, uint64(42), s.Raw(0))
 }
 
+func TestStruct_Word(t *testing.T) {
+	s := types.NewStruct(types.NewHeap(0, 0, types.Hooks{}), types.NewStructType(types.NewStructField(types.TypeI32())), types.BoxI32(-1))
+
+	got, ok := s.Word(0, types.KindI32)
+	require.True(t, ok)
+	require.Equal(t, s.Raw(0), got)
+
+	_, ok = s.Word(0, types.KindI64)
+	require.False(t, ok, "a field of another kind")
+	_, ok = s.Word(1, types.KindI32)
+	require.False(t, ok, "past the last field")
+	_, ok = s.Word(-1, types.KindI32)
+	require.False(t, ok, "before the first field")
+}
+
+func TestStruct_SetWord(t *testing.T) {
+	s := types.NewStruct(types.NewHeap(0, 0, types.Hooks{}), types.NewStructType(types.NewStructField(types.TypeI32())), types.BoxI32(1))
+
+	require.True(t, s.SetWord(0, types.KindI32, 7))
+	require.False(t, s.SetWord(0, types.KindI64, 8), "a field of another kind")
+	require.False(t, s.SetWord(1, types.KindI32, 9), "past the last field")
+	require.Equal(t, types.BoxI32(7), s.Field(0))
+}
+
 func TestStruct_SetRaw(t *testing.T) {
 	t.Run("reading a written slot", func(t *testing.T) {
 		s := types.NewStruct(filledHeap(), types.NewStructType(types.NewStructField(types.TypeI64())))

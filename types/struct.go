@@ -131,6 +131,27 @@ func (s *Struct) Raw(i int) uint64 {
 	return s.words()[i]
 }
 
+// Word returns the stored word of field i, and whether s has a field i of kind.
+//
+//gcassert:inline
+func (s *Struct) Word(i int, kind Kind) (uint64, bool) {
+	if uint(i) >= uint(len(s.Typ.Fields)) || s.Typ.Fields[i].Kind != kind {
+		return 0, false
+	}
+	return *(*uint64)(unsafe.Add(unsafe.Pointer(s.data), uintptr(i)*8)), true
+}
+
+// SetWord stores w as field i, and reports whether s has a field i of kind.
+//
+//gcassert:inline
+func (s *Struct) SetWord(i int, kind Kind, w uint64) bool {
+	if uint(i) >= uint(len(s.Typ.Fields)) || s.Typ.Fields[i].Kind != kind {
+		return false
+	}
+	*(*uint64)(unsafe.Add(unsafe.Pointer(s.data), uintptr(i)*8)) = w
+	return true
+}
+
 // SetRaw stores w as field i without per-kind encoding or counting. It MUST
 // NOT name a reference field.
 //

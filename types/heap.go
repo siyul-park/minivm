@@ -186,7 +186,7 @@ func (h *Heap) Detach(addr int) Value {
 //gcassert:inline
 func (h *Heap) Retain(v Boxed) {
 	// int32(v) is v.Ref() without the payload mask, as in Release.
-	if addr := int(int32(v)); uint64(v)>>VBits == refTag && addr != 0 {
+	if addr := int(int32(v)); v.IsRef() && addr != 0 {
 		h.rc[addr]++
 	}
 }
@@ -198,7 +198,7 @@ func (h *Heap) Retain(v Boxed) {
 //gcassert:inline
 func (h *Heap) Release(v Boxed) {
 	// int32(v) is v.Ref() without the payload mask, which keeps Release inlinable.
-	if addr := int(int32(v)); uint64(v)>>VBits == refTag && addr != 0 {
+	if addr := int(int32(v)); v.IsRef() && addr != 0 {
 		h.Dec(addr)
 	}
 }

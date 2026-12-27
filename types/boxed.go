@@ -201,6 +201,13 @@ func (v Boxed) Word() uint64 {
 	}
 }
 
+// IsRef reports that v is a reference, null included.
+//
+//gcassert:inline
+func (v Boxed) IsRef() bool {
+	return uint64(v)>>VBits == refTag
+}
+
 // I32 decodes an int32 value.
 func (v Boxed) I32() int32 {
 	return int32(v & VMask)

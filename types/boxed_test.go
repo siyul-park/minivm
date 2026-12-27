@@ -350,6 +350,15 @@ func TestBoxed_Word(t *testing.T) {
 	}
 }
 
+func TestBoxed_IsRef(t *testing.T) {
+	for _, v := range []types.Boxed{types.BoxedNull, types.BoxRef(42)} {
+		require.True(t, v.IsRef(), v)
+	}
+	for _, v := range []types.Boxed{types.BoxI1(true), types.BoxI8(1), types.BoxI32(1), types.BoxI64(1), types.BoxF32(1), types.BoxF64(1), types.BoxedNaN} {
+		require.False(t, v.IsRef(), v)
+	}
+}
+
 func TestBoxed_I32(t *testing.T) {
 	require.Equal(t, int32(-42), types.BoxI32(-42).I32())
 }
