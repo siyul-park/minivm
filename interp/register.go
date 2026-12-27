@@ -54,6 +54,8 @@ type link struct {
 	// callee is the routine a call entered last, whose shape is the call's: the
 	// only one of a constant function.
 	callee *routine
+	// host is the host function a call ran last, whose shape is the call's.
+	host *HostFunction
 	// kept are the params the callee of a constant call never releases.
 	kept uint64
 }

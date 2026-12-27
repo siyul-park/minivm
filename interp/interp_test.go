@@ -17586,6 +17586,22 @@ func TestInterpreter_Run(t *testing.T) {
 			Emit(instr.UPVAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.UPVAL_SET, 0).
 			Emit(instr.I32_CONST, 12).Emit(instr.UPVAL_GET, 0).Emit(instr.I32_DIV_S).Emit(instr.RETURN).MustBuild()
 
+		// refuses fails once its argument passes 2, else returns it doubled.
+		refuses := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI64()}, Returns: []types.Type{types.TypeI64()}},
+			func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
+				v, err := vm.Load(params[0].Ref())
+				if err != nil {
+					return 0, nil, err
+				}
+				n := v.(types.I64) - 1<<60
+				if n > 2 {
+					return 0, nil, errors.New("refused")
+				}
+				addr, err := vm.Alloc(types.I64(1<<60 + 2*n))
+				results[0] = types.BoxRef(addr)
+				return 1, nil, err
+			})
+
 		build := func(t *testing.T, code func(b *instr.Builder), opts ...func(*program.Program)) *program.Program {
 			t.Helper()
 			b := instr.NewBuilder()
@@ -17641,6 +17657,20 @@ func TestInterpreter_Run(t *testing.T) {
 					b.Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 1).Emit(instr.LOCAL_GET, 2)
 					b.Try(from, to, catch, 3)
 				}, program.WithConstants(divides), program.WithLocals(types.TypeI32(), types.TypeAny(), types.TypeI32())),
+			},
+			{
+				name: "a host call of wide values that fails under a try",
+				prog: build(t, func(b *instr.Builder) {
+					from, to, catch, next := b.Label(), b.Label(), b.Label(), b.Label()
+					count(b, 6, func() {
+						b.Bind(from).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_TO_I64_S).Emit(instr.I64_CONST, 1<<60).Emit(instr.I64_ADD).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.LOCAL_SET, 1)
+						b.Bind(to).Br(next)
+						b.Bind(catch).Emit(instr.DROP)
+						b.Bind(next)
+					})
+					b.Emit(instr.LOCAL_GET, 1)
+					b.Try(from, to, catch, 2)
+				}, program.WithConstants(refuses), program.WithLocals(types.TypeI32(), types.TypeI64())),
 			},
 			{
 				name: "a word past a bit stored to an i1 field",

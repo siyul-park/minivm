@@ -291,29 +291,65 @@ func (i *Interpreter) push(n *node, u *routine, f *frame, base int, kept uint64)
 	return u.start
 }
 
-// bridge hands the call n to the exact CALL handler, which runs a host
-// function, a closure or a function not in register code, and raises what a
-// frame cannot take. Every argument and the callee hold a count there.
+// bridge hands the call n to the exact CALL handler, which runs a closure or a
+// function not in register code and raises what a frame cannot take. Every
+// argument and the callee hold a count there. A host function of the call's
+// shape runs here instead.
 func (i *Interpreter) bridge(n *node) *node {
 	f := i.record(n)
 	base := f.bp + f.routine.slots + n.src.Low
 	takes := n.src.Takes
 	i.boxTakes(base, takes)
-	r := i.regs
 	for _, at := range n.src.Lent {
-		i.heap.Retain(r.get(at))
+		i.heap.Retain(i.regs.get(at))
 	}
 	var callee types.Boxed
 	if n.k != 0 {
 		callee = types.BoxRef(int(n.k))
 	} else {
-		callee = r.get(n.a)
+		callee = i.regs.get(n.a)
 	}
 	if n.k != 0 || !slices.Contains(n.src.Release, n.a) {
 		i.heap.Retain(callee)
 	}
-	i.stack[base+len(takes)] = callee
-	return i.runExact(n, base+len(takes)+1)
+	top := base + len(takes) + 1
+	i.stack[top-1] = callee
+	if callee.IsRef() {
+		if fn, ok := i.heap.At(callee.Ref()).(*HostFunction); ok && n.x.shaped(fn, n.src.Type) &&
+			top+max(len(n.src.Gives), i.breadth) <= len(i.stack) {
+			return i.host(n, fn, base, top)
+		}
+	}
+	return i.runExact(n, top)
+}
+
+// host runs the host function of the call n on the arguments and callee the
+// exact stack holds from base, as the exact CALL does, without its dispatch.
+func (i *Interpreter) host(n *node, fn *HostFunction, base, top int) *node {
+	f := i.fr
+	f.phase, f.ip = waiting, n.src.IP
+	returns := len(n.src.Gives)
+	room := max(returns, i.breadth)
+	args := i.stack[base : top-1]
+	results := i.stack[top : top+room]
+	clear(results)
+	i.sp = top + room
+	i.hosts++
+	k, tag, err := fn.Fn(i, args, results)
+	i.hosts--
+	if k != returns || tag != nil || err != nil {
+		i.pause(fn, tag, k, err, base, top, false)
+		return nil
+	}
+	for _, v := range i.stack[base:top] {
+		i.heap.Release(v)
+	}
+	copy(i.stack[base:base+returns], results)
+	i.sp = base + returns
+	if i.fr != f {
+		return nil
+	}
+	return i.resumeAt(n)
 }
 
 // regTail replaces the frame by one of the callee.
@@ -379,6 +415,15 @@ func (i *Interpreter) callee(n *node, args int) (u *routine, ref int, upvals []t
 		n.x.callee = u
 	}
 	return u, ref, upvals
+}
+
+// shaped reports that fn has the words of the call typed t, remembering the last
+// host function that did.
+func (x *link) shaped(fn *HostFunction, t types.Type) bool {
+	if fn != x.host && sameShape(fn.Typ, t) {
+		x.host = fn
+	}
+	return fn == x.host
 }
 
 // sameShape reports that a function typed a has the words of a call typed b.
