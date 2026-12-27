@@ -4211,7 +4211,7 @@ var runTests = slices.Concat([]runTest{
 		values:  []types.Value{types.I64(1 << 50), types.I64(5)},
 		exits:   []string{"bridge", "call"},
 	},
-}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), machineRows(), hostReadRows(), restoredRows(), yieldedRows(), rewoundRows(), floatDivisorRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
+}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), machineRows(), hostReadRows(), restoredRows(), yieldedRows(), rewoundRows(), floatDivisorRows(), suspendedParamRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
 
@@ -8738,6 +8738,37 @@ func rewoundRows() []runTest {
 	prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
 		program.WithTypes(types.TypeString()), program.WithTags(swap, tick), program.WithConstants(types.String("one"), f, g))
 	return []runTest{{name: "a resumed body reads the string a threaded resumption left in an any local", program: prog, values: []types.Value{types.I32(resumed)}, exits: []string{"call", "suspend"}}}
+}
+
+// suspendedParamRows are bodies whose any param holds a reference in a slot
+// native code keeps as a scalar when it suspends.
+func suspendedParamRows() []runTest {
+	anyT, i32 := types.TypeAny(), types.TypeI32()
+	box := types.NewStructType(types.NewStructField(types.TypeF64()))
+	tick := &types.Tag{Name: "tick", Type: &types.FunctionType{}}
+	// f(n, x) { x = a.field; suspend tick(); y = x; loop; return n }
+	f := function(&types.FunctionType{Params: []types.Type{i32, anyT}, Returns: []types.Type{i32}}, []types.Type{box, i32, anyT}, func(b *instr.Builder) {
+		loop, done := b.Label(), b.Label()
+		b.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 2).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_SET, 4)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 3).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+	})
+	rest := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{i32}})
+	// g passes each body the same string and sums what the bodies return.
+	g := function(&types.FunctionType{Returns: []types.Type{i32}}, []types.Type{i32, i32, rest}, func(b *instr.Builder) {
+		loop, done, next, end := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, bodies).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Br(end)
+		b.Bind(next).Emit(instr.LOCAL_SET, 2).Emit(instr.LOCAL_GET, 2).Resume([]uint64{0}, next).Br(end)
+		b.Bind(end).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+	})
+	prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
+		program.WithTypes(box), program.WithTags(tick), program.WithConstants(types.String("one"), f, g))
+	return []runTest{{name: "a suspension releases the reference an any param held before its scalar", program: prog, values: []types.Value{types.I32(bodies * (bodies - 1) / 2)}, exits: []string{"bridge", "call", "suspend"}}}
 }
 
 // yieldedRows are a driver whose bodies yield wide i64s as any values, which

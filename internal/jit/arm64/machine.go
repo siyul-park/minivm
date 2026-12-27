@@ -999,12 +999,20 @@ func (m *Machine) inner(a *asm.Assembler, cont asm.VReg, prepare asm.Label, p co
 }
 
 // flush writes p's values, every reference among them owned, to their
-// slots, boxed: what engine.frame does with an exit map.
+// slots, boxed: what engine.frame does with an exit map. A promoted any
+// local's slot still holds its entry word, whose reference it releases, as
+// engine.writeback does.
 func (m *Machine) flush(a *asm.Assembler, p compile.Point, s compile.Site) {
 	for i, o := range p.Stack {
 		a.Emit(target.STR(box(a, s, o.Value), target.X25, int16(8*(p.Slots+i))))
 	}
 	for _, local := range p.Locals {
+		slot := ssa.Slot{Space: ssa.SpaceLocal, Index: local.Index}
+		if s.Slot(slot) == ssa.TypeRef && s.Type(local.Value) != ssa.TypeRef {
+			old := m.vreg()
+			a.Emit(target.LDR(old, target.X25, int16(8*local.Index)))
+			m.release(a, old, s)
+		}
 		a.Emit(target.STR(box(a, s, local.Value), target.X25, int16(8*local.Index)))
 	}
 }
