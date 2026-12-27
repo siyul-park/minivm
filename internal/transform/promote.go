@@ -193,7 +193,7 @@ func promotable(m *pass.Manager, function *ssa.Function, chain *chains, profiles
 
 	slots := map[int]slot{}
 	for index, c := range candidates {
-		if c.kind != 0 && !c.blocked && c.stored && !c.boxed {
+		if c.kind != 0 && (c.loaded || !speculative) && !c.blocked && c.stored && !c.boxed {
 			slots[index] = slot{kind: c.kind}
 		}
 	}

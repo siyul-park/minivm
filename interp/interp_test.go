@@ -8467,7 +8467,42 @@ func hostReadRows() []runTest {
 		b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 	})
 	code := []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}
-	return []runTest{{name: "a host function reads its caller's locals as they stand", program: program.New(code, program.WithConstants(read, f)), values: []types.Value{types.I32(hot * (hot - 1) / 2)}, exits: []string{"call"}}}
+	// null counts, of the calls that leave their any local unwritten, those the
+	// host sees it null in.
+	null := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
+		func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+			n, err := vm.Local(0)
+			if err != nil {
+				return 0, nil, err
+			}
+			local, err := vm.Local(1)
+			results[0] = types.BoxI32(0)
+			if n.I32()&3 != 0 && local == types.BoxedNull {
+				results[0] = types.BoxI32(1)
+			}
+			return 1, nil, err
+		})
+	// g writes its any local every fourth call, after native code has run a
+	// loop, and never reads it.
+	g := function(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}, []types.Type{types.TypeAny(), types.TypeI32()}, func(b *instr.Builder) {
+		loop, done, skip := b.Label(), b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 10).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.I32_AND).BrIf(skip)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_SET, 1)
+		b.Bind(skip).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.RETURN)
+	})
+	counted := assembledBy(func(b *instr.Builder) {
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, hot).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+	})
+	return []runTest{
+		{name: "a host function reads its caller's locals as they stand", program: program.New(code, program.WithConstants(read, f)), values: []types.Value{types.I32(hot * (hot - 1) / 2)}, exits: []string{"call"}},
+		{name: "a host function reads null in an any local nothing wrote", program: program.New(counted, program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithConstants(null, g)), values: []types.Value{types.I32(hot * 3 / 4)}, exits: []string{"call"}},
+	}
 }
 
 // restoredRows call f, which saves x, spins in native code, overwrites x, leaves
