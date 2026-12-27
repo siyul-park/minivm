@@ -12,15 +12,13 @@ import (
 	"github.com/siyul-park/minivm/internal/jit"
 )
 
-// resumes is the entry native code reads for each mark of marks in the resume
-// table of s (Cache.Resumes): the address it branches to, 0 for none.
+// resumes is the address the resume table of s (Cache.Resumes) holds in each
+// mark's slot, 0 for none.
 func resumes(s *jit.Cache, marks ...uint32) []uintptr {
-	table := unsafe.Slice((*unsafe.Pointer)(s.Resumes()), jit.Rewinds)
+	table := unsafe.Slice((*uintptr)(s.Resumes()), jit.Rewinds)
 	entries := make([]uintptr, len(marks))
 	for i, mark := range marks {
-		if e := table[mark%jit.Rewinds]; e != nil && *(*uint32)(unsafe.Add(e, jit.OffsetEntryMark)) == mark {
-			entries[i] = *(*uintptr)(unsafe.Add(e, jit.OffsetEntryNative))
-		}
+		entries[i] = table[mark%jit.Rewinds]
 	}
 	return entries
 }
@@ -132,8 +130,9 @@ func TestCache_Publish(t *testing.T) {
 
 		later := code(t, 1, jit.Entry{Mark: 1 + jit.Rewinds, Offset: 4})
 		require.True(t, s.Publish(later))
-		require.Equal(t, []uintptr{0, later.Native() + 4}, resumes(s, 1, 1+jit.Rewinds))
+		require.Equal(t, []uintptr{later.Native() + 4, later.Native() + 4}, resumes(s, 1, 1+jit.Rewinds))
 		require.Nil(t, s.Writer(1))
+		require.Same(t, later, s.Writer(1+jit.Rewinds))
 
 		// The withdrawn code keeps the slot another code took.
 		s.Invalidate(0)

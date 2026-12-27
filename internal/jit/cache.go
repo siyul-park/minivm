@@ -23,10 +23,12 @@ type Cache struct {
 	// is never in natives, and is looked up only through Find or CodeAt.
 	osr map[key]*Code
 	// resumes is the table native code enters each frame of a suspended
-	// continuation's image through: the rewind entries of published code,
-	// each in the slot its mark names. An Entry never changes, so a reader
-	// reads the entry it loaded whole.
-	resumes []atomic.Pointer[Entry]
+	// continuation's image through: the address of a rewind entry of
+	// published code per slot, the one its mark names. An entry names its mark
+	// in its own words, so a reader checks the entry it loaded whole.
+	resumes []uintptr
+	// writers is the code of each slot of resumes, for Writer.
+	writers []atomic.Pointer[Code]
 	// marks counts the marks handed to compiles of this cache's code.
 	marks atomic.Uint64
 	// invalidated is in invalidation order, so its epochs ascend.
@@ -66,7 +68,7 @@ func NewCache(size int) *Cache {
 	if size < 1 {
 		panic("jit: cache size must be positive")
 	}
-	return &Cache{natives: make([]uintptr, size), codes: make([]atomic.Pointer[Code], size), osr: map[key]*Code{}, resumes: make([]atomic.Pointer[Entry], Rewinds)}
+	return &Cache{natives: make([]uintptr, size), codes: make([]atomic.Pointer[Code], size), osr: map[key]*Code{}, resumes: make([]uintptr, Rewinds), writers: make([]atomic.Pointer[Code], Rewinds)}
 }
 
 // Resumes returns the first word of the resume table, Rewinds words, stable
@@ -84,10 +86,11 @@ func (s *Cache) Marks() *atomic.Uint64 {
 // Writer returns the published code whose rewind entry resumes a frame that
 // bears mark, or nil.
 func (s *Cache) Writer(mark uint32) *Code {
-	if e := s.resumes[mark%Rewinds].Load(); e != nil && e.Mark == mark {
-		return e.code
+	c := s.writers[mark%Rewinds].Load()
+	if c == nil || !slices.ContainsFunc(c.Entries, func(e Entry) bool { return e.Mark == mark }) {
+		return nil
 	}
-	return nil
+	return c
 }
 
 // Natives returns the first word of the natives table, one word per address,
@@ -252,6 +255,7 @@ func (s *Cache) Close() error {
 	codes, osr, invalidated := s.codes, s.osr, s.invalidated
 	s.codes, s.osr, s.invalidated = nil, nil, nil
 	clear(s.resumes)
+	clear(s.writers)
 	s.mu.Unlock()
 
 	var err error
@@ -310,15 +314,17 @@ func newReader(cache *Cache, epoch uint64) *Reader {
 }
 
 // enter publishes c's rewind entries, or, with on false, withdraws those
-// still in their slots.
+// whose slots c still holds.
 func (s *Cache) enter(c *Code, on bool) {
-	for i := range c.Entries {
-		e := &c.Entries[i]
-		slot := &s.resumes[e.Mark%Rewinds]
-		if on {
-			slot.Store(e)
-		} else {
-			slot.CompareAndSwap(e, nil)
+	for _, e := range c.Entries {
+		at := e.Mark % Rewinds
+		switch {
+		case on:
+			s.writers[at].Store(c)
+			atomic.StoreUintptr(&s.resumes[at], c.Native()+uintptr(e.Offset))
+		case s.writers[at].Load() == c:
+			atomic.StoreUintptr(&s.resumes[at], 0)
+			s.writers[at].Store(nil)
 		}
 	}
 }

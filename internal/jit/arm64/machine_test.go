@@ -5424,9 +5424,9 @@ func TestMachine_Call(t *testing.T) {
 			Tags: 0b11, Takes: 0b11, Clauses: []compile.Clause{{Bit: 0, Values: []ssa.Value{6, 7}}, {Bit: 1, Values: []ssa.Value{9}}}, Selector: 8,
 		}, r))
 
-		heap, cont, frames, count, record, table, point, code, size, data := vr(1), vr(2), vr(3), vr(4), vr(5), vr(6), vr(7), vr(8), vr(9), vr(10)
-		at, slots, left, frame := vr(11), vr(12), vr(13), vr(14)
-		entry, handle, state, callee, again, consumed := vr(15), vr(16), vr(17), vr(18), vr(19), vr(20)
+		heap, cont, frames, count, record, table, code, size, data := vr(1), vr(2), vr(3), vr(4), vr(5), vr(6), vr(7), vr(8), vr(9)
+		at, slots, left, frame := vr(10), vr(11), vr(12), vr(13)
+		entry, handle, state, callee, again, consumed := vr(14), vr(15), vr(16), vr(17), vr(18), vr(19)
 		// Call makes its own labels after join, in order: start's fresh and
 		// run, rewind's one-frame skip, inner prompt check and its return,
 		// frame loop, its copy loop's and its end, the inner prompt check's
@@ -5492,12 +5492,19 @@ func TestMachine_Call(t *testing.T) {
 				target.ANDI(target.X16, target.X17, jit.Rewinds-1),
 				target.LSLI(target.X16, target.X16, 3),
 				target.ADD(target.X16, table, target.X16),
-				target.LDR(point, target.X16, 0),
-				target.CBZLabel(point, fallback),
-				target.LDR(target.W16, point, int16(jit.OffsetEntryMark)),
+				target.LDR(code, target.X16, 0),
+				target.CBZLabel(code, fallback),
+				// The entry names its mark in its two MARKs' halves.
+				target.LDR(target.X16, code, 0),
+				target.LSRI(target.X17, target.X16, 37),
+				target.ANDI(target.X17, target.X17, 0xFFFF),
+				target.LSRI(target.X16, target.X16, 5),
+				target.ANDI(target.X16, target.X16, 0xFFFF),
+				target.LSLI(target.X17, target.X17, 16),
+				target.ORR(target.X16, target.X16, target.X17),
+				target.LDR(target.W17, frames, int16(continuation.Frame.Mark)),
 				target.CMP(target.W16, target.W17),
 				target.BCondLabel(target.OpBNE, fallback),
-				target.LDR(code, point, int16(jit.OffsetEntryNative)),
 				target.STR(code, record, int16(jit.RecordEntry)),
 				target.ADDI(record, record, uint16(jit.SizeofRecord)),
 				target.ADDI(frames, frames, uint16(continuation.Frame.Size)),
@@ -6420,6 +6427,9 @@ func TestMachine_Pad(t *testing.T) {
 func TestMachine_Rewind(t *testing.T) {
 	r := regs{1: ssa.TypeRef, 2: ssa.TypeI32, 4: ssa.TypeI32, 5: ssa.TypeI32}
 	prologue := []asm.Instruction{
+		// The entry names mark 0x20007.
+		target.MARKImm(7),
+		target.MARKImm(2),
 		target.ADDI(target.X16, target.SP, 0),
 		target.SUBI(target.SP, target.SP, 16),
 		target.STR(target.LR, target.SP, 8),
@@ -6434,7 +6444,7 @@ func TestMachine_Rewind(t *testing.T) {
 		m.Prologue(a, 0, compile.Layout{}, nil)
 		p := compile.Point{
 			Function: 5, IP: 12, Slots: 2, Base: 3, Stack: []ssa.Operand{{Value: 1}}, Locals: []ssa.Local{{Index: 1, Value: 4}},
-			Consts: []ssa.Value{5}, Results: []ssa.Value{2}, Return: a.Label(), Entry: a.Label(),
+			Consts: []ssa.Value{5}, Results: []ssa.Value{2}, Mark: 0x20007, Return: a.Label(), Entry: a.Label(),
 		}
 		start := len(a.Rows())
 		m.Rewind(a, p, r)
@@ -6456,7 +6466,7 @@ func TestMachine_Rewind(t *testing.T) {
 	t.Run("enters the callee frame's own entry with the call's return as its link", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
 		m.Prologue(a, 0, compile.Layout{}, nil)
-		p := compile.Point{Function: 5, IP: 12, Slots: 2, Base: 2, Return: a.Label(), Pad: a.Label(), Entry: a.Label()}
+		p := compile.Point{Function: 5, IP: 12, Slots: 2, Base: 2, Mark: 0x20007, Return: a.Label(), Pad: a.Label(), Entry: a.Label()}
 		start := len(a.Rows())
 		m.Rewind(a, p, r)
 
@@ -6472,7 +6482,7 @@ func TestMachine_Rewind(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
 		m.Prologue(a, 0, compile.Layout{}, nil)
 		p := compile.Point{
-			Function: 5, IP: 12, Slots: 2, Base: 2, Return: a.Label(), Pad: a.Label(), Entry: a.Label(),
+			Function: 5, IP: 12, Slots: 2, Base: 2, Mark: 0x20007, Return: a.Label(), Pad: a.Label(), Entry: a.Label(),
 			Start: &compile.Call{Callee: 7, Target: 1, Tags: 0b10, Takes: 0b110},
 		}
 		start := len(a.Rows())

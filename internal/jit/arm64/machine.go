@@ -887,6 +887,8 @@ func (m *Machine) Pad(a *asm.Assembler, p compile.Point, s compile.Site) {
 // it.
 func (m *Machine) Rewind(a *asm.Assembler, p compile.Point, s compile.Site) {
 	a.Bind(p.Entry)
+	// The entry names its mark, which rewind reads before it enters.
+	a.Emit(target.MARKImm(uint16(p.Mark)), target.MARKImm(uint16(p.Mark>>16)))
 	push(a)
 	for i, o := range p.Stack {
 		a.Emit(target.LDR(s.Reg(o.Value), target.X25, int16(8*(p.Slots+i))))
@@ -1221,7 +1223,7 @@ func (m *Machine) tags(a *asm.Assembler, prompt asm.Reg, c *compile.Call) {
 func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont, count asm.VReg) asm.VReg {
 	m.layout = s.Continuation()
 	layout := m.layout
-	frames, depth, record, table, entry, code, size := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
+	frames, depth, record, table, code, size := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
 	// The call checked room for one record already.
 	roomy, nested, checked := a.Label(), a.Label(), a.Label()
 	a.Emit(
@@ -1248,11 +1250,13 @@ func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont,
 		target.ANDI(target.X16, target.X17, jit.Rewinds-1),
 		target.LSLI(target.X16, target.X16, 3),
 		target.ADD(target.X16, table, target.X16),
-		target.LDR(entry, target.X16, 0),
-		target.CBZLabel(entry, c.Stub),
-		target.LDR(target.W16, entry, int16(jit.OffsetEntryMark)),
+		target.LDR(code, target.X16, 0),
+		target.CBZLabel(code, c.Stub),
+	)
+	m.named(a, code)
+	a.Emit(
+		target.LDR(target.W17, frames, int16(layout.Frame.Mark)),
 		target.CMP(target.W16, target.W17), target.BCondLabel(target.OpBNE, c.Stub),
-		target.LDR(code, entry, int16(jit.OffsetEntryNative)),
 		target.STR(code, record, int16(jit.RecordEntry)),
 		target.ADDI(record, record, uint16(jit.SizeofRecord)),
 		target.ADDI(frames, frames, uint16(layout.Frame.Size)),
@@ -1324,6 +1328,17 @@ func (m *Machine) rewind(a *asm.Assembler, c compile.Call, s compile.Site, cont,
 	a.Emit(target.BLabel(checked))
 	a.Bind(end)
 	return code
+}
+
+// named loads into W16 the mark the rewind entry at code names, whose two
+// MARKs carry its halves, the low one first.
+func (m *Machine) named(a *asm.Assembler, code asm.VReg) {
+	a.Emit(
+		target.LDR(target.X16, code, 0),
+		target.LSRI(target.X17, target.X16, 37), target.ANDI(target.X17, target.X17, 0xFFFF),
+		target.LSRI(target.X16, target.X16, 5), target.ANDI(target.X16, target.X16, 0xFFFF),
+		target.LSLI(target.X17, target.X17, 16), target.ORR(target.X16, target.X16, target.X17),
+	)
 }
 
 // prompts checks the n inner prompts of cont's image of count frames, which

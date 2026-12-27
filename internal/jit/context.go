@@ -21,7 +21,7 @@ type Context struct {
 	RC      uintptr
 	Natives uintptr
 	// Resumes is the base of the Cache's table of rewind entries, Rewinds
-	// slots of Entry pointers: what native code enters each frame of a
+	// slots of rewind entry addresses: what native code enters each frame of a
 	// suspended continuation's image through.
 	Resumes uintptr
 	Top     uintptr
