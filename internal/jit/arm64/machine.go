@@ -1682,6 +1682,29 @@ func (m *Machine) data(a *asm.Assembler, op ssa.Operation, s compile.Site) bool 
 	}
 }
 
+// refCompare lowers ref.cmp as threaded same decides it: equal words are one
+// value, and so are two I64 cells of one integer. A word that is no such cell
+// branches to done with the flags of its failed check, which read unequal. An
+// operand that is no cell by construction leaves the words to decide.
+func (m *Machine) refCompare(a *asm.Assembler, op ssa.Operation, s compile.Site, cond uint8) bool {
+	if cellless(s, op.Args[0]) || cellless(s, op.Args[1]) {
+		return m.compare(a, op, s, cond)
+	}
+	x, y, dst := s.Reg(op.Args[0]), s.Reg(op.Args[1]), s.Reg(op.Results[0])
+	done := a.Label()
+	a.Emit(target.CMP(x, y), target.BCondLabel(target.OpBEQ, done))
+	var n [2]asm.VReg
+	for i, ref := range []asm.Reg{x, y} {
+		expectRef(a, ref, done)
+		n[i] = m.vreg()
+		m.cell(a, ref, n[i], done)
+	}
+	a.Emit(target.CMP(n[0], n[1]))
+	a.Bind(done)
+	m.set(a, s, op.Results[0], dst, cond)
+	return true
+}
+
 // ctz counts trailing zeros as RBIT then CLZ: bit-reversal turns the
 // trailing run into a leading one, matching bits.TrailingZeros for every
 // input including zero (RBIT(0)=0, CLZ(0)=width).
@@ -1755,25 +1778,6 @@ func (m *Machine) compare(a *asm.Assembler, op ssa.Operation, s compile.Site, co
 		y := s.Reg(op.Args[1])
 		a.Emit(target.CMP(x, y))
 	}
-	m.set(a, s, op.Results[0], dst, cond)
-	return true
-}
-
-// refCompare lowers ref.cmp as threaded same decides it: equal words are one
-// value, and so are two I64 cells of one integer. A word that is no such cell
-// branches to done with the flags of its failed check, which read unequal.
-func (m *Machine) refCompare(a *asm.Assembler, op ssa.Operation, s compile.Site, cond uint8) bool {
-	x, y, dst := s.Reg(op.Args[0]), s.Reg(op.Args[1]), s.Reg(op.Results[0])
-	done := a.Label()
-	a.Emit(target.CMP(x, y), target.BCondLabel(target.OpBEQ, done))
-	var n [2]asm.VReg
-	for i, ref := range []asm.Reg{x, y} {
-		expectRef(a, ref, done)
-		n[i] = m.vreg()
-		m.cell(a, ref, n[i], done)
-	}
-	a.Emit(target.CMP(n[0], n[1]))
-	a.Bind(done)
 	m.set(a, s, op.Results[0], dst, cond)
 	return true
 }
@@ -3157,6 +3161,19 @@ func signed(cond uint8) bool {
 		return true
 	}
 	return false
+}
+
+// cellless reports whether v is a constant that names no I64 cell: null, a
+// scalar word, or a String.
+func cellless(s compile.Site, v ssa.Value) bool {
+	word, ok := s.Const(v)
+	if !ok {
+		return false
+	}
+	if o, ok := s.Object(v); ok && o.String != nil {
+		return true
+	}
+	return types.Boxed(word) == types.BoxedNull || types.Boxed(word).Kind() != types.KindRef
 }
 
 // immediate reports the constant v as a signed number at width when its
