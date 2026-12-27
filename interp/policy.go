@@ -635,7 +635,8 @@ func (p *policy) refresh(h *header) *jit.Code {
 	c := h.code
 	if c.Invalidated() {
 		if c = p.shared.cache.CodeAt(h.address, h.ip); c == nil {
-			h.code = nil
+			// Whoever dropped it may never compile it again.
+			h.code, h.submitted = nil, false
 			return nil
 		}
 		h.code = c

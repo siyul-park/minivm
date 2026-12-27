@@ -21499,6 +21499,54 @@ func TestInterpreter_Pool(t *testing.T) {
 
 		require.Greater(t, compiled(), before)
 	})
+
+	t.Run("recompiles a module loop another member dropped and left alone", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		sig := &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}
+		adds := func(n uint64) *types.Function {
+			return function(sig, nil, func(b *instr.Builder) {
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_ADD).Emit(instr.RETURN)
+			})
+		}
+		// The module counts global 0 down, calling the function in global 1.
+		b := instr.NewBuilder()
+		header := b.Label()
+		b.Emit(instr.GLOBAL_GET, 0).Emit(instr.LOCAL_SET, 0)
+		b.Bind(header).Emit(instr.LOCAL_GET, 1).Emit(instr.GLOBAL_GET, 1).Emit(instr.CALL).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.LOCAL_TEE, 0).BrIf(header)
+		prog := program.New(assembled(b), program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithGlobals(types.TypeI32(), sig), program.WithConstants(adds(1), adds(2)))
+
+		profiler := prof.New()
+		pool, err := interp.NewPool(prog, 2, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+		require.NoError(t, err)
+		defer pool.Close()
+		first, err := pool.Get(context.Background())
+		require.NoError(t, err)
+		second, err := pool.Get(context.Background())
+		require.NoError(t, err)
+		run := func(vm *interp.Interpreter, runs, loops, callee int) {
+			fn, err := vm.Const(callee)
+			require.NoError(t, err)
+			for range runs {
+				require.NoError(t, vm.SetGlobal(0, types.BoxI32(int32(loops))))
+				require.NoError(t, vm.SetGlobal(1, fn))
+				require.NoError(t, vm.Run(context.Background()))
+				vm.Reset()
+			}
+			vm.Flush()
+		}
+		// Both take up the loop's code; another callee then refutes it in second,
+		// whose short run ends before it compiles the loop again.
+		run(first, 2, 600, 0)
+		run(second, 2, 600, 0)
+		run(second, 1, 2, 1)
+		before := exitsOf(profiler)["call"]
+
+		run(first, 4, 1000, 0)
+
+		// The loop, compiled again, leaves native code to serve a generic call.
+		require.Greater(t, exitsOf(profiler)["call"], before)
+	})
 }
 
 func TestInterpreter_Heap(t *testing.T) {
