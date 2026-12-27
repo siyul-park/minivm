@@ -12,8 +12,9 @@ type Arch interface {
 	Flow(inst Instruction) Flow
 	// Writes reports whether inst writes its Dst rather than reads it; every
 	// other operand is read. A row encodes at most one instruction, so it
-	// reads before it writes and its result may take an operand's register. A MemOperand is always read, whatever slot it
-	// sits in: its base register is a use.
+	// reads before it writes and its result may take an operand's register. A
+	// MemOperand is always read, whatever slot it sits in: its base register
+	// is a use.
 	Writes(inst Instruction) bool
 	// Copy reports the destination and source of inst when it is a plain
 	// register-to-register copy within one bank: dst takes src's value,
