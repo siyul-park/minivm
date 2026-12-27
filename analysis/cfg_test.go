@@ -1,6 +1,7 @@
 package analysis_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/siyul-park/minivm/analysis"
@@ -19,6 +20,15 @@ func TestCFG(t *testing.T) {
 		require.NoError(t, got.Err)
 		require.Equal(t, &analysis.Graph{Blocks: []analysis.Block{{End: 1}}, Exit: -1}, got.Graph)
 		require.Same(t, got.Graph, m.Get(analysis.CFG, fn).Graph)
+	})
+
+	t.Run("starts a block at a handler's catch", func(t *testing.T) {
+		fn := types.NewFunctionBuilder(nil).Append(instr.MustNew(instr.NOP), instr.MustNew(instr.NOP), instr.MustNew(instr.RETURN)).MustBuild()
+		fn.Handlers = []instr.Handler{{Start: 0, End: 1, Catch: 2}}
+
+		got := pass.NewManager().Get(analysis.CFG, fn)
+		require.NoError(t, got.Err)
+		require.True(t, slices.ContainsFunc(got.Graph.Blocks, func(b analysis.Block) bool { return b.Start == 2 }))
 	})
 
 	t.Run("reports an invalid jump", func(t *testing.T) {

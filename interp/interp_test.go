@@ -7400,6 +7400,9 @@ func comparedRows() []runTest {
 	wide := func(v uint64) func(b *instr.Builder) {
 		return func(b *instr.Builder) { b.Emit(instr.I64_CONST, v) }
 	}
+	narrow := func(v uint64) func(b *instr.Builder) {
+		return func(b *instr.Builder) { b.Emit(instr.I32_CONST, v) }
+	}
 	pairs := []struct {
 		x, y  func(b *instr.Builder)
 		equal bool
@@ -7408,6 +7411,8 @@ func comparedRows() []runTest {
 		// Each wide i64 is a cell of its own, so equal ones differ only by address.
 		{wide(1 << 50), wide(1 << 50), true}, {wide(1 << 50), wide(1<<50 + 1), false},
 		{wide(1 << 50), first, false}, {first, wide(1 << 50), false}, {wide(1 << 50), null, false}, {wide(1 << 50), wide(1), false},
+		// Inline words name no cell, whatever their low bits.
+		{narrow(7), narrow(1 << 20), false},
 	}
 	for _, op := range []instr.Opcode{instr.REF_EQ, instr.REF_NE} {
 		var want []bool
@@ -8499,7 +8504,26 @@ func hostReadRows() []runTest {
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
 		b.Bind(done).Emit(instr.LOCAL_GET, 1)
 	})
+	// short works long enough for native code to pay, then has the host read
+	// its counter; calls is past the point where its Optimized code is called
+	// from native code.
+	const calls, turns = 3000, 200
+	short := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, []types.Type{types.TypeI32()}, func(b *instr.Builder) {
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, turns).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.RETURN)
+	})
+	nested := program.New(assembledBy(func(b *instr.Builder) {
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, calls).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+	}), program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithConstants(read, short))
+
 	return []runTest{
+		{name: "a host function reads the locals of a caller native code called", program: nested, values: []types.Value{types.I32(turns * calls)}, exits: []string{"call"}},
 		{name: "a host function reads its caller's locals as they stand", program: program.New(code, program.WithConstants(read, f)), values: []types.Value{types.I32(hot * (hot - 1) / 2)}, exits: []string{"call"}},
 		{name: "a host function reads null in an any local nothing wrote", program: program.New(counted, program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithConstants(null, g)), values: []types.Value{types.I32(hot * 3 / 4)}, exits: []string{"call"}},
 	}
@@ -10529,6 +10553,11 @@ func TestWithHeapLimit(t *testing.T) {
 			got, err := vm.Pop()
 			require.NoError(t, err)
 			require.Equal(t, types.I64(1<<50), got, "an even number of swaps")
+			// The write-back lifted the limit only for itself.
+			for range limit {
+				_, err = vm.Alloc(types.String("x"))
+			}
+			require.ErrorIs(t, err, interp.ErrHeapExhausted)
 			vm.Reset()
 		}
 	})
