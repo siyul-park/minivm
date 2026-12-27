@@ -556,6 +556,126 @@ func f32ReinterpretI32(x int32) float32 {
 	return math.Float32frombits(uint32(x))
 }
 
+//op:i64.eqz
+func i64Eqz(x int64) bool {
+	return x == 0
+}
+
+//op:i64.eq
+func i64Eq(x, y int64) bool {
+	return x == y
+}
+
+//op:i64.ne
+func i64Ne(x, y int64) bool {
+	return x != y
+}
+
+//op:i64.lt_s
+func i64LtS(x, y int64) bool {
+	return x < y
+}
+
+//op:i64.gt_s
+func i64GtS(x, y int64) bool {
+	return x > y
+}
+
+//op:i64.le_s
+func i64LeS(x, y int64) bool {
+	return x <= y
+}
+
+//op:i64.ge_s
+func i64GeS(x, y int64) bool {
+	return x >= y
+}
+
+//op:i64.lt_u
+func i64LtU(x, y uint64) bool {
+	return x < y
+}
+
+//op:i64.gt_u
+func i64GtU(x, y uint64) bool {
+	return x > y
+}
+
+//op:i64.le_u
+func i64LeU(x, y uint64) bool {
+	return x <= y
+}
+
+//op:i64.ge_u
+func i64GeU(x, y uint64) bool {
+	return x >= y
+}
+
+//op:i64.to_i32
+func i64ToI32(x int64) int32 {
+	return int32(x)
+}
+
+//op:i64.to_f32_s
+func i64ToF32S(x int64) float32 {
+	return float32(x)
+}
+
+//op:i64.to_f32_u
+func i64ToF32U(x uint64) float32 {
+	return float32(x)
+}
+
+//op:i64.to_f64_s
+func i64ToF64S(x int64) float64 {
+	return float64(x)
+}
+
+//op:i64.to_f64_u
+func i64ToF64U(x uint64) float64 {
+	return float64(x)
+}
+
+//op:i64.clz
+func i64Clz(x uint64) int64 {
+	return int64(bits.LeadingZeros64(x))
+}
+
+//op:i64.ctz
+func i64Ctz(x uint64) int64 {
+	return int64(bits.TrailingZeros64(x))
+}
+
+//op:i64.popcnt
+func i64Popcnt(x uint64) int64 {
+	return int64(bits.OnesCount64(x))
+}
+
+//op:i64.extend8_s
+func i64Extend8S(x int64) int64 {
+	return int64(int8(x))
+}
+
+//op:i64.extend16_s
+func i64Extend16S(x int64) int64 {
+	return int64(int16(x))
+}
+
+//op:i64.extend32_s
+func i64Extend32S(x int64) int64 {
+	return int64(int32(x))
+}
+
+//op:i64.reinterpret_f64
+func i64ReinterpretF64(x float64) int64 {
+	return int64(math.Float64bits(x))
+}
+
+//op:f64.reinterpret_i64
+func f64ReinterpretI64(x uint64) float64 {
+	return math.Float64frombits(x)
+}
+
 // signed is v saturated to the range of low and high: NaN is zero.
 func signed[T int32 | int64](v float64, low, high T) T {
 	switch {

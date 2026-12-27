@@ -225,14 +225,7 @@ func arity(op instr.Opcode) (int, bool) {
 }
 
 func compute(op instr.Opcode, operands ...jen.Code) jen.Code {
-	lhs := operands[0]
-	if op == instr.I64_EQZ {
-		return jen.Qual(typesPkg, "BoxI1").Call(jen.Add(lhs).Op("==").Lit(0))
-	}
-	rhs := operands[1]
-	compare := func(value jen.Code) jen.Code {
-		return jen.Qual(typesPkg, "BoxI1").Call(value)
-	}
+	lhs, rhs := operands[0], operands[1]
 	switch op {
 	case instr.I64_ADD, instr.I64_SUB, instr.I64_MUL, instr.I64_DIV_S, instr.I64_REM_S,
 		instr.I64_SHL, instr.I64_SHR_S, instr.I64_XOR, instr.I64_AND, instr.I64_OR:
@@ -276,32 +269,6 @@ func compute(op instr.Opcode, operands ...jen.Code) jen.Code {
 			count = jen.Op("-").Int().Call(rhs)
 		}
 		return jen.Id("i").Dot("boxI64").Call(jen.Int64().Call(jen.Qual("math/bits", "RotateLeft64").Call(jen.Uint64().Call(lhs), count)))
-	case instr.I64_EQ, instr.I64_NE, instr.I64_LT_S, instr.I64_GT_S, instr.I64_LE_S, instr.I64_GE_S:
-		token := "=="
-		switch op {
-		case instr.I64_NE:
-			token = "!="
-		case instr.I64_LT_S:
-			token = "<"
-		case instr.I64_GT_S:
-			token = ">"
-		case instr.I64_LE_S:
-			token = "<="
-		case instr.I64_GE_S:
-			token = ">="
-		}
-		return compare(jen.Add(lhs).Op(token).Add(rhs))
-	case instr.I64_LT_U, instr.I64_GT_U, instr.I64_LE_U, instr.I64_GE_U:
-		token := "<"
-		switch op {
-		case instr.I64_GT_U:
-			token = ">"
-		case instr.I64_LE_U:
-			token = "<="
-		case instr.I64_GE_U:
-			token = ">="
-		}
-		return compare(jen.Uint64().Call(lhs).Op(token).Uint64().Call(rhs))
 	default:
 		panic(fmt.Sprintf("unsupported numeric opcode %s", instr.TypeOf(op).Mnemonic))
 	}
@@ -315,8 +282,6 @@ func checked(op instr.Opcode) jen.Code {
 	exclusive := func(x, y jen.Code) *jen.Statement { return jen.Parens(jen.Add(x).Op("^").Add(y)) }
 	sign := func(x *jen.Statement) jen.Code { return x.Op("<").Lit(0) }
 
-	k := instr.KindI64
-	kind := "I64"
 	unsigned := func(x jen.Code) jen.Code { return jen.Uint64().Call(x) }
 
 	var body []jen.Code
@@ -355,13 +320,13 @@ func checked(op instr.Opcode) jen.Code {
 
 	code := []jen.Code{
 		underflow(2),
-		lhs.Clone().Op(":=").Add(unbox(k, jen.Id("i").Dot("sp").Op("-").Lit(2))),
-		rhs.Clone().Op(":=").Add(unbox(k, jen.Id("i").Dot("sp").Op("-").Lit(1))),
+		lhs.Clone().Op(":=").Add(unboxI64(top(2))),
+		rhs.Clone().Op(":=").Add(unboxI64(top(1))),
 	}
 	code = append(code, body...)
 	code = append(code,
 		jen.Id("flag").Op(":=").Add(overflow),
-		top(2).Op("=").Add(boxed(kind, result)),
+		top(2).Op("=").Id("i").Dot("boxI64").Call(result),
 		top(1).Op("=").Qual(typesPkg, "BoxI1").Call(jen.Id("flag")),
 		next(),
 	)

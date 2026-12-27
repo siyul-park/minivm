@@ -991,7 +991,7 @@ func fuseGlobalGet12(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 == v1)
+				v2 := types.BoxI1(i64Eq(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 10
@@ -1017,7 +1017,7 @@ func fuseGlobalGet12(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 10
@@ -1057,7 +1057,7 @@ func fuseGlobalGet13(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 != v1)
+				v2 := types.BoxI1(i64Ne(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 10
@@ -1083,7 +1083,7 @@ func fuseGlobalGet13(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 10
@@ -1123,7 +1123,7 @@ func fuseGlobalGet14(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 < v1)
+				v2 := types.BoxI1(i64LtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 10
@@ -1149,7 +1149,7 @@ func fuseGlobalGet14(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 10
@@ -1189,7 +1189,7 @@ func fuseGlobalGet15(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) < uint64(v1))
+				v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 10
@@ -1215,7 +1215,7 @@ func fuseGlobalGet15(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 10
@@ -1255,7 +1255,7 @@ func fuseGlobalGet16(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 > v1)
+				v2 := types.BoxI1(i64GtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 10
@@ -1281,7 +1281,7 @@ func fuseGlobalGet16(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 10
@@ -1321,7 +1321,7 @@ func fuseGlobalGet17(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) > uint64(v1))
+				v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 10
@@ -1347,7 +1347,7 @@ func fuseGlobalGet17(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 10
@@ -1387,7 +1387,7 @@ func fuseGlobalGet18(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 <= v1)
+				v2 := types.BoxI1(i64LeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 10
@@ -1413,7 +1413,7 @@ func fuseGlobalGet18(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 10
@@ -1453,7 +1453,7 @@ func fuseGlobalGet19(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+				v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 10
@@ -1479,7 +1479,7 @@ func fuseGlobalGet19(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 10
@@ -1519,7 +1519,7 @@ func fuseGlobalGet20(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 >= v1)
+				v2 := types.BoxI1(i64GeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 10
@@ -1545,7 +1545,7 @@ func fuseGlobalGet20(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 10
@@ -1585,7 +1585,7 @@ func fuseGlobalGet21(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+				v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 10
@@ -1611,7 +1611,7 @@ func fuseGlobalGet21(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 10
@@ -3104,7 +3104,7 @@ func fuseGlobalGet44(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 == v1)
+				v2 := types.BoxI1(i64Eq(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -3131,7 +3131,7 @@ func fuseGlobalGet44(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -3172,7 +3172,7 @@ func fuseGlobalGet45(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 != v1)
+				v2 := types.BoxI1(i64Ne(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -3199,7 +3199,7 @@ func fuseGlobalGet45(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -3240,7 +3240,7 @@ func fuseGlobalGet46(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 < v1)
+				v2 := types.BoxI1(i64LtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -3267,7 +3267,7 @@ func fuseGlobalGet46(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -3308,7 +3308,7 @@ func fuseGlobalGet47(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) < uint64(v1))
+				v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -3335,7 +3335,7 @@ func fuseGlobalGet47(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -3376,7 +3376,7 @@ func fuseGlobalGet48(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 > v1)
+				v2 := types.BoxI1(i64GtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -3403,7 +3403,7 @@ func fuseGlobalGet48(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -3444,7 +3444,7 @@ func fuseGlobalGet49(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) > uint64(v1))
+				v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -3471,7 +3471,7 @@ func fuseGlobalGet49(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -3512,7 +3512,7 @@ func fuseGlobalGet50(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 <= v1)
+				v2 := types.BoxI1(i64LeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -3539,7 +3539,7 @@ func fuseGlobalGet50(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -3580,7 +3580,7 @@ func fuseGlobalGet51(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+				v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -3607,7 +3607,7 @@ func fuseGlobalGet51(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -3648,7 +3648,7 @@ func fuseGlobalGet52(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 >= v1)
+				v2 := types.BoxI1(i64GeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -3675,7 +3675,7 @@ func fuseGlobalGet52(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -3716,7 +3716,7 @@ func fuseGlobalGet53(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+				v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -3743,7 +3743,7 @@ func fuseGlobalGet53(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -5279,7 +5279,7 @@ func fuseGlobalGet76(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 == v1)
+				v2 := types.BoxI1(i64Eq(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -5305,7 +5305,7 @@ func fuseGlobalGet76(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -5345,7 +5345,7 @@ func fuseGlobalGet77(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 != v1)
+				v2 := types.BoxI1(i64Ne(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -5371,7 +5371,7 @@ func fuseGlobalGet77(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -5411,7 +5411,7 @@ func fuseGlobalGet78(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 < v1)
+				v2 := types.BoxI1(i64LtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -5437,7 +5437,7 @@ func fuseGlobalGet78(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -5477,7 +5477,7 @@ func fuseGlobalGet79(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) < uint64(v1))
+				v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -5503,7 +5503,7 @@ func fuseGlobalGet79(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -5543,7 +5543,7 @@ func fuseGlobalGet80(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 > v1)
+				v2 := types.BoxI1(i64GtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -5569,7 +5569,7 @@ func fuseGlobalGet80(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -5609,7 +5609,7 @@ func fuseGlobalGet81(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) > uint64(v1))
+				v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -5635,7 +5635,7 @@ func fuseGlobalGet81(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -5675,7 +5675,7 @@ func fuseGlobalGet82(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 <= v1)
+				v2 := types.BoxI1(i64LeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -5701,7 +5701,7 @@ func fuseGlobalGet82(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -5741,7 +5741,7 @@ func fuseGlobalGet83(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+				v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -5767,7 +5767,7 @@ func fuseGlobalGet83(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -5807,7 +5807,7 @@ func fuseGlobalGet84(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 >= v1)
+				v2 := types.BoxI1(i64GeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -5833,7 +5833,7 @@ func fuseGlobalGet84(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -5873,7 +5873,7 @@ func fuseGlobalGet85(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+				v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -5899,7 +5899,7 @@ func fuseGlobalGet85(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -7913,7 +7913,7 @@ func fuseGlobalGet118(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.globals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(v0 == v1)
+				v2 := types.BoxI1(i64Eq(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 16
@@ -7934,7 +7934,7 @@ func fuseGlobalGet118(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 16
@@ -7966,7 +7966,7 @@ func fuseGlobalGet119(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.globals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(v0 != v1)
+				v2 := types.BoxI1(i64Ne(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 16
@@ -7987,7 +7987,7 @@ func fuseGlobalGet119(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 16
@@ -8019,7 +8019,7 @@ func fuseGlobalGet120(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.globals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(v0 < v1)
+				v2 := types.BoxI1(i64LtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 16
@@ -8040,7 +8040,7 @@ func fuseGlobalGet120(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 16
@@ -8072,7 +8072,7 @@ func fuseGlobalGet121(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.globals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(uint64(v0) < uint64(v1))
+				v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 16
@@ -8093,7 +8093,7 @@ func fuseGlobalGet121(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 16
@@ -8125,7 +8125,7 @@ func fuseGlobalGet122(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.globals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(v0 > v1)
+				v2 := types.BoxI1(i64GtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 16
@@ -8146,7 +8146,7 @@ func fuseGlobalGet122(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 16
@@ -8178,7 +8178,7 @@ func fuseGlobalGet123(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.globals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(uint64(v0) > uint64(v1))
+				v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 16
@@ -8199,7 +8199,7 @@ func fuseGlobalGet123(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 16
@@ -8231,7 +8231,7 @@ func fuseGlobalGet124(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.globals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(v0 <= v1)
+				v2 := types.BoxI1(i64LeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 16
@@ -8252,7 +8252,7 @@ func fuseGlobalGet124(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 16
@@ -8284,7 +8284,7 @@ func fuseGlobalGet125(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.globals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+				v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 16
@@ -8305,7 +8305,7 @@ func fuseGlobalGet125(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 16
@@ -8337,7 +8337,7 @@ func fuseGlobalGet126(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.globals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(v0 >= v1)
+				v2 := types.BoxI1(i64GeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 16
@@ -8358,7 +8358,7 @@ func fuseGlobalGet126(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 16
@@ -8390,7 +8390,7 @@ func fuseGlobalGet127(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.globals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+				v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 16
@@ -8411,7 +8411,7 @@ func fuseGlobalGet127(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 16
@@ -17085,7 +17085,7 @@ func fuseGlobalGet278(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) == v0)
+				v1 := types.BoxI1(i64Eq(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -17110,7 +17110,7 @@ func fuseGlobalGet278(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) == v0)
+			v1 := types.BoxI1(i64Eq(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -17145,7 +17145,7 @@ func fuseGlobalGet279(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) != v0)
+				v1 := types.BoxI1(i64Ne(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -17170,7 +17170,7 @@ func fuseGlobalGet279(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) != v0)
+			v1 := types.BoxI1(i64Ne(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -17205,7 +17205,7 @@ func fuseGlobalGet280(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) < v0)
+				v1 := types.BoxI1(i64LtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -17230,7 +17230,7 @@ func fuseGlobalGet280(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) < v0)
+			v1 := types.BoxI1(i64LtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -17265,7 +17265,7 @@ func fuseGlobalGet281(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) < uint64(v0))
+				v1 := types.BoxI1(i64LtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -17290,7 +17290,7 @@ func fuseGlobalGet281(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) < uint64(v0))
+			v1 := types.BoxI1(i64LtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -17325,7 +17325,7 @@ func fuseGlobalGet282(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) > v0)
+				v1 := types.BoxI1(i64GtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -17350,7 +17350,7 @@ func fuseGlobalGet282(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) > v0)
+			v1 := types.BoxI1(i64GtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -17385,7 +17385,7 @@ func fuseGlobalGet283(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) > uint64(v0))
+				v1 := types.BoxI1(i64GtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -17410,7 +17410,7 @@ func fuseGlobalGet283(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) > uint64(v0))
+			v1 := types.BoxI1(i64GtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -17445,7 +17445,7 @@ func fuseGlobalGet284(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) <= v0)
+				v1 := types.BoxI1(i64LeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -17470,7 +17470,7 @@ func fuseGlobalGet284(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) <= v0)
+			v1 := types.BoxI1(i64LeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -17505,7 +17505,7 @@ func fuseGlobalGet285(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) <= uint64(v0))
+				v1 := types.BoxI1(i64LeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -17530,7 +17530,7 @@ func fuseGlobalGet285(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) <= uint64(v0))
+			v1 := types.BoxI1(i64LeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -17565,7 +17565,7 @@ func fuseGlobalGet286(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) >= v0)
+				v1 := types.BoxI1(i64GeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -17590,7 +17590,7 @@ func fuseGlobalGet286(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) >= v0)
+			v1 := types.BoxI1(i64GeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -17625,7 +17625,7 @@ func fuseGlobalGet287(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) >= uint64(v0))
+				v1 := types.BoxI1(i64GeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -17650,7 +17650,7 @@ func fuseGlobalGet287(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) >= uint64(v0))
+			v1 := types.BoxI1(i64GeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -19092,7 +19092,7 @@ func fuseGlobalGet325(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 7
@@ -19130,7 +19130,7 @@ func fuseGlobalGet326(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 7
@@ -19168,7 +19168,7 @@ func fuseGlobalGet327(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 7
@@ -19206,7 +19206,7 @@ func fuseGlobalGet328(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 7
@@ -19244,7 +19244,7 @@ func fuseGlobalGet329(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 7
@@ -19282,7 +19282,7 @@ func fuseGlobalGet330(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 7
@@ -19320,7 +19320,7 @@ func fuseGlobalGet331(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 7
@@ -19358,7 +19358,7 @@ func fuseGlobalGet332(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 7
@@ -19396,7 +19396,7 @@ func fuseGlobalGet333(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 7
@@ -19434,7 +19434,7 @@ func fuseGlobalGet334(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 7
@@ -22716,7 +22716,7 @@ func fuseGlobalGet411(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -22755,7 +22755,7 @@ func fuseGlobalGet412(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -22794,7 +22794,7 @@ func fuseGlobalGet413(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -22833,7 +22833,7 @@ func fuseGlobalGet414(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -22872,7 +22872,7 @@ func fuseGlobalGet415(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -22911,7 +22911,7 @@ func fuseGlobalGet416(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -22950,7 +22950,7 @@ func fuseGlobalGet417(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -22989,7 +22989,7 @@ func fuseGlobalGet418(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -23028,7 +23028,7 @@ func fuseGlobalGet419(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -23067,7 +23067,7 @@ func fuseGlobalGet420(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -26056,7 +26056,7 @@ func fuseGlobalGet491(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -26094,7 +26094,7 @@ func fuseGlobalGet492(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -26132,7 +26132,7 @@ func fuseGlobalGet493(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -26170,7 +26170,7 @@ func fuseGlobalGet494(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -26208,7 +26208,7 @@ func fuseGlobalGet495(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -26246,7 +26246,7 @@ func fuseGlobalGet496(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -26284,7 +26284,7 @@ func fuseGlobalGet497(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -26322,7 +26322,7 @@ func fuseGlobalGet498(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -26360,7 +26360,7 @@ func fuseGlobalGet499(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -26398,7 +26398,7 @@ func fuseGlobalGet500(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -30765,7 +30765,7 @@ func fuseGlobalGet607(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 13
@@ -30795,7 +30795,7 @@ func fuseGlobalGet608(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 13
@@ -30825,7 +30825,7 @@ func fuseGlobalGet609(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 13
@@ -30855,7 +30855,7 @@ func fuseGlobalGet610(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 13
@@ -30885,7 +30885,7 @@ func fuseGlobalGet611(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 13
@@ -30915,7 +30915,7 @@ func fuseGlobalGet612(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 13
@@ -30945,7 +30945,7 @@ func fuseGlobalGet613(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 13
@@ -30975,7 +30975,7 @@ func fuseGlobalGet614(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 13
@@ -31005,7 +31005,7 @@ func fuseGlobalGet615(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 13
@@ -31035,7 +31035,7 @@ func fuseGlobalGet616(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.globals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 13
@@ -33672,7 +33672,7 @@ func fuseGlobalGet664(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) == v0)
+			v1 := types.BoxI1(i64Eq(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -33700,7 +33700,7 @@ func fuseGlobalGet665(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) != v0)
+			v1 := types.BoxI1(i64Ne(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -33728,7 +33728,7 @@ func fuseGlobalGet666(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) < v0)
+			v1 := types.BoxI1(i64LtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -33756,7 +33756,7 @@ func fuseGlobalGet667(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) < uint64(v0))
+			v1 := types.BoxI1(i64LtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -33784,7 +33784,7 @@ func fuseGlobalGet668(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) > v0)
+			v1 := types.BoxI1(i64GtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -33812,7 +33812,7 @@ func fuseGlobalGet669(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) > uint64(v0))
+			v1 := types.BoxI1(i64GtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -33840,7 +33840,7 @@ func fuseGlobalGet670(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) <= v0)
+			v1 := types.BoxI1(i64LeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -33868,7 +33868,7 @@ func fuseGlobalGet671(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) <= uint64(v0))
+			v1 := types.BoxI1(i64LeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -33896,7 +33896,7 @@ func fuseGlobalGet672(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) >= v0)
+			v1 := types.BoxI1(i64GeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -33924,7 +33924,7 @@ func fuseGlobalGet673(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) >= uint64(v0))
+			v1 := types.BoxI1(i64GeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -37450,7 +37450,7 @@ func fuseLocalGet25(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 == v1)
+				v2 := types.BoxI1(i64Eq(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -37478,7 +37478,7 @@ func fuseLocalGet25(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -37520,7 +37520,7 @@ func fuseLocalGet26(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 != v1)
+				v2 := types.BoxI1(i64Ne(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -37548,7 +37548,7 @@ func fuseLocalGet26(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -37590,7 +37590,7 @@ func fuseLocalGet27(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 < v1)
+				v2 := types.BoxI1(i64LtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -37618,7 +37618,7 @@ func fuseLocalGet27(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -37660,7 +37660,7 @@ func fuseLocalGet28(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) < uint64(v1))
+				v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -37688,7 +37688,7 @@ func fuseLocalGet28(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -37730,7 +37730,7 @@ func fuseLocalGet29(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 > v1)
+				v2 := types.BoxI1(i64GtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -37758,7 +37758,7 @@ func fuseLocalGet29(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -37800,7 +37800,7 @@ func fuseLocalGet30(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) > uint64(v1))
+				v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -37828,7 +37828,7 @@ func fuseLocalGet30(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -37870,7 +37870,7 @@ func fuseLocalGet31(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 <= v1)
+				v2 := types.BoxI1(i64LeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -37898,7 +37898,7 @@ func fuseLocalGet31(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -37940,7 +37940,7 @@ func fuseLocalGet32(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+				v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -37968,7 +37968,7 @@ func fuseLocalGet32(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -38010,7 +38010,7 @@ func fuseLocalGet33(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 >= v1)
+				v2 := types.BoxI1(i64GeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -38038,7 +38038,7 @@ func fuseLocalGet33(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -38080,7 +38080,7 @@ func fuseLocalGet34(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+				v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -38108,7 +38108,7 @@ func fuseLocalGet34(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -42183,7 +42183,7 @@ func fuseLocalGet112(c *threader, start int) func(*Interpreter) {
 				a0 := i.fr.bp + i0
 				r0 := i.stack[a0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(v0 == v1)
+				v2 := types.BoxI1(i64Eq(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -42205,7 +42205,7 @@ func fuseLocalGet112(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -42238,7 +42238,7 @@ func fuseLocalGet113(c *threader, start int) func(*Interpreter) {
 				a0 := i.fr.bp + i0
 				r0 := i.stack[a0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(v0 != v1)
+				v2 := types.BoxI1(i64Ne(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -42260,7 +42260,7 @@ func fuseLocalGet113(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -42293,7 +42293,7 @@ func fuseLocalGet114(c *threader, start int) func(*Interpreter) {
 				a0 := i.fr.bp + i0
 				r0 := i.stack[a0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(v0 < v1)
+				v2 := types.BoxI1(i64LtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -42315,7 +42315,7 @@ func fuseLocalGet114(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -42348,7 +42348,7 @@ func fuseLocalGet115(c *threader, start int) func(*Interpreter) {
 				a0 := i.fr.bp + i0
 				r0 := i.stack[a0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(uint64(v0) < uint64(v1))
+				v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -42370,7 +42370,7 @@ func fuseLocalGet115(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -42403,7 +42403,7 @@ func fuseLocalGet116(c *threader, start int) func(*Interpreter) {
 				a0 := i.fr.bp + i0
 				r0 := i.stack[a0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(v0 > v1)
+				v2 := types.BoxI1(i64GtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -42425,7 +42425,7 @@ func fuseLocalGet116(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -42458,7 +42458,7 @@ func fuseLocalGet117(c *threader, start int) func(*Interpreter) {
 				a0 := i.fr.bp + i0
 				r0 := i.stack[a0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(uint64(v0) > uint64(v1))
+				v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -42480,7 +42480,7 @@ func fuseLocalGet117(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -42513,7 +42513,7 @@ func fuseLocalGet118(c *threader, start int) func(*Interpreter) {
 				a0 := i.fr.bp + i0
 				r0 := i.stack[a0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(v0 <= v1)
+				v2 := types.BoxI1(i64LeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -42535,7 +42535,7 @@ func fuseLocalGet118(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -42568,7 +42568,7 @@ func fuseLocalGet119(c *threader, start int) func(*Interpreter) {
 				a0 := i.fr.bp + i0
 				r0 := i.stack[a0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+				v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -42590,7 +42590,7 @@ func fuseLocalGet119(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -42623,7 +42623,7 @@ func fuseLocalGet120(c *threader, start int) func(*Interpreter) {
 				a0 := i.fr.bp + i0
 				r0 := i.stack[a0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(v0 >= v1)
+				v2 := types.BoxI1(i64GeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -42645,7 +42645,7 @@ func fuseLocalGet120(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -42678,7 +42678,7 @@ func fuseLocalGet121(c *threader, start int) func(*Interpreter) {
 				a0 := i.fr.bp + i0
 				r0 := i.stack[a0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+				v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -42700,7 +42700,7 @@ func fuseLocalGet121(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -51925,7 +51925,7 @@ func fuseLocalGet282(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) == v0)
+				v1 := types.BoxI1(i64Eq(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -51951,7 +51951,7 @@ func fuseLocalGet282(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) == v0)
+			v1 := types.BoxI1(i64Eq(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -51987,7 +51987,7 @@ func fuseLocalGet283(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) != v0)
+				v1 := types.BoxI1(i64Ne(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -52013,7 +52013,7 @@ func fuseLocalGet283(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) != v0)
+			v1 := types.BoxI1(i64Ne(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -52049,7 +52049,7 @@ func fuseLocalGet284(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) < v0)
+				v1 := types.BoxI1(i64LtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -52075,7 +52075,7 @@ func fuseLocalGet284(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) < v0)
+			v1 := types.BoxI1(i64LtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -52111,7 +52111,7 @@ func fuseLocalGet285(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) < uint64(v0))
+				v1 := types.BoxI1(i64LtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -52137,7 +52137,7 @@ func fuseLocalGet285(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) < uint64(v0))
+			v1 := types.BoxI1(i64LtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -52173,7 +52173,7 @@ func fuseLocalGet286(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) > v0)
+				v1 := types.BoxI1(i64GtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -52199,7 +52199,7 @@ func fuseLocalGet286(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) > v0)
+			v1 := types.BoxI1(i64GtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -52235,7 +52235,7 @@ func fuseLocalGet287(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) > uint64(v0))
+				v1 := types.BoxI1(i64GtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -52261,7 +52261,7 @@ func fuseLocalGet287(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) > uint64(v0))
+			v1 := types.BoxI1(i64GtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -52297,7 +52297,7 @@ func fuseLocalGet288(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) <= v0)
+				v1 := types.BoxI1(i64LeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -52323,7 +52323,7 @@ func fuseLocalGet288(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) <= v0)
+			v1 := types.BoxI1(i64LeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -52359,7 +52359,7 @@ func fuseLocalGet289(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) <= uint64(v0))
+				v1 := types.BoxI1(i64LeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -52385,7 +52385,7 @@ func fuseLocalGet289(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) <= uint64(v0))
+			v1 := types.BoxI1(i64LeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -52421,7 +52421,7 @@ func fuseLocalGet290(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) >= v0)
+				v1 := types.BoxI1(i64GeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -52447,7 +52447,7 @@ func fuseLocalGet290(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) >= v0)
+			v1 := types.BoxI1(i64GeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -52483,7 +52483,7 @@ func fuseLocalGet291(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) >= uint64(v0))
+				v1 := types.BoxI1(i64GeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -52509,7 +52509,7 @@ func fuseLocalGet291(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) >= uint64(v0))
+			v1 := types.BoxI1(i64GeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -54369,7 +54369,7 @@ func fuseLocalGet335(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -54409,7 +54409,7 @@ func fuseLocalGet336(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -54449,7 +54449,7 @@ func fuseLocalGet337(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -54489,7 +54489,7 @@ func fuseLocalGet338(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -54529,7 +54529,7 @@ func fuseLocalGet339(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -54569,7 +54569,7 @@ func fuseLocalGet340(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -54609,7 +54609,7 @@ func fuseLocalGet341(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -54649,7 +54649,7 @@ func fuseLocalGet342(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -54689,7 +54689,7 @@ func fuseLocalGet343(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -54729,7 +54729,7 @@ func fuseLocalGet344(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -59283,7 +59283,7 @@ func fuseLocalGet451(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -59314,7 +59314,7 @@ func fuseLocalGet452(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -59345,7 +59345,7 @@ func fuseLocalGet453(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -59376,7 +59376,7 @@ func fuseLocalGet454(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -59407,7 +59407,7 @@ func fuseLocalGet455(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -59438,7 +59438,7 @@ func fuseLocalGet456(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -59469,7 +59469,7 @@ func fuseLocalGet457(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -59500,7 +59500,7 @@ func fuseLocalGet458(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -59531,7 +59531,7 @@ func fuseLocalGet459(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -59562,7 +59562,7 @@ func fuseLocalGet460(c *threader, start int) func(*Interpreter) {
 			a0 := i.fr.bp + i0
 			r0 := i.stack[a0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -62259,7 +62259,7 @@ func fuseLocalGet508(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) == v0)
+			v1 := types.BoxI1(i64Eq(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -62288,7 +62288,7 @@ func fuseLocalGet509(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) != v0)
+			v1 := types.BoxI1(i64Ne(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -62317,7 +62317,7 @@ func fuseLocalGet510(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) < v0)
+			v1 := types.BoxI1(i64LtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -62346,7 +62346,7 @@ func fuseLocalGet511(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) < uint64(v0))
+			v1 := types.BoxI1(i64LtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -62375,7 +62375,7 @@ func fuseLocalGet512(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) > v0)
+			v1 := types.BoxI1(i64GtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -62404,7 +62404,7 @@ func fuseLocalGet513(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) > uint64(v0))
+			v1 := types.BoxI1(i64GtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -62433,7 +62433,7 @@ func fuseLocalGet514(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) <= v0)
+			v1 := types.BoxI1(i64LeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -62462,7 +62462,7 @@ func fuseLocalGet515(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) <= uint64(v0))
+			v1 := types.BoxI1(i64LeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -62491,7 +62491,7 @@ func fuseLocalGet516(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) >= v0)
+			v1 := types.BoxI1(i64GeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -62520,7 +62520,7 @@ func fuseLocalGet517(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) >= uint64(v0))
+			v1 := types.BoxI1(i64GeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -74002,7 +74002,7 @@ func fuseConstGet172(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) == v0)
+				v1 := types.BoxI1(i64Eq(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -74023,7 +74023,7 @@ func fuseConstGet172(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) == v0)
+			v1 := types.BoxI1(i64Eq(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -74054,7 +74054,7 @@ func fuseConstGet173(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) != v0)
+				v1 := types.BoxI1(i64Ne(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -74075,7 +74075,7 @@ func fuseConstGet173(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) != v0)
+			v1 := types.BoxI1(i64Ne(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -74106,7 +74106,7 @@ func fuseConstGet174(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) < v0)
+				v1 := types.BoxI1(i64LtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -74127,7 +74127,7 @@ func fuseConstGet174(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) < v0)
+			v1 := types.BoxI1(i64LtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -74158,7 +74158,7 @@ func fuseConstGet175(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) < uint64(v0))
+				v1 := types.BoxI1(i64LtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -74179,7 +74179,7 @@ func fuseConstGet175(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) < uint64(v0))
+			v1 := types.BoxI1(i64LtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -74210,7 +74210,7 @@ func fuseConstGet176(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) > v0)
+				v1 := types.BoxI1(i64GtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -74231,7 +74231,7 @@ func fuseConstGet176(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) > v0)
+			v1 := types.BoxI1(i64GtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -74262,7 +74262,7 @@ func fuseConstGet177(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) > uint64(v0))
+				v1 := types.BoxI1(i64GtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -74283,7 +74283,7 @@ func fuseConstGet177(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) > uint64(v0))
+			v1 := types.BoxI1(i64GtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -74314,7 +74314,7 @@ func fuseConstGet178(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) <= v0)
+				v1 := types.BoxI1(i64LeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -74335,7 +74335,7 @@ func fuseConstGet178(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) <= v0)
+			v1 := types.BoxI1(i64LeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -74366,7 +74366,7 @@ func fuseConstGet179(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) <= uint64(v0))
+				v1 := types.BoxI1(i64LeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -74387,7 +74387,7 @@ func fuseConstGet179(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) <= uint64(v0))
+			v1 := types.BoxI1(i64LeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -74418,7 +74418,7 @@ func fuseConstGet180(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) >= v0)
+				v1 := types.BoxI1(i64GeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -74439,7 +74439,7 @@ func fuseConstGet180(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) >= v0)
+			v1 := types.BoxI1(i64GeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -74470,7 +74470,7 @@ func fuseConstGet181(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) >= uint64(v0))
+				v1 := types.BoxI1(i64GeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -74491,7 +74491,7 @@ func fuseConstGet181(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) >= uint64(v0))
+			v1 := types.BoxI1(i64GeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -78078,7 +78078,7 @@ func fuseConstGet278(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) == v0)
+			v1 := types.BoxI1(i64Eq(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -78102,7 +78102,7 @@ func fuseConstGet279(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) != v0)
+			v1 := types.BoxI1(i64Ne(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -78126,7 +78126,7 @@ func fuseConstGet280(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) < v0)
+			v1 := types.BoxI1(i64LtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -78150,7 +78150,7 @@ func fuseConstGet281(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) < uint64(v0))
+			v1 := types.BoxI1(i64LtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -78174,7 +78174,7 @@ func fuseConstGet282(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) > v0)
+			v1 := types.BoxI1(i64GtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -78198,7 +78198,7 @@ func fuseConstGet283(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) > uint64(v0))
+			v1 := types.BoxI1(i64GtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -78222,7 +78222,7 @@ func fuseConstGet284(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) <= v0)
+			v1 := types.BoxI1(i64LeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -78246,7 +78246,7 @@ func fuseConstGet285(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) <= uint64(v0))
+			v1 := types.BoxI1(i64LeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -78270,7 +78270,7 @@ func fuseConstGet286(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) >= v0)
+			v1 := types.BoxI1(i64GeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -78294,7 +78294,7 @@ func fuseConstGet287(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) >= uint64(v0))
+			v1 := types.BoxI1(i64GeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 4
 		}
@@ -79405,7 +79405,7 @@ func fuseUpvalGet12(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 == v1)
+				v2 := types.BoxI1(i64Eq(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -79431,7 +79431,7 @@ func fuseUpvalGet12(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -79471,7 +79471,7 @@ func fuseUpvalGet13(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 != v1)
+				v2 := types.BoxI1(i64Ne(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -79497,7 +79497,7 @@ func fuseUpvalGet13(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -79537,7 +79537,7 @@ func fuseUpvalGet14(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 < v1)
+				v2 := types.BoxI1(i64LtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -79563,7 +79563,7 @@ func fuseUpvalGet14(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -79603,7 +79603,7 @@ func fuseUpvalGet15(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) < uint64(v1))
+				v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -79629,7 +79629,7 @@ func fuseUpvalGet15(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -79669,7 +79669,7 @@ func fuseUpvalGet16(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 > v1)
+				v2 := types.BoxI1(i64GtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -79695,7 +79695,7 @@ func fuseUpvalGet16(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -79735,7 +79735,7 @@ func fuseUpvalGet17(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) > uint64(v1))
+				v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -79761,7 +79761,7 @@ func fuseUpvalGet17(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -79801,7 +79801,7 @@ func fuseUpvalGet18(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 <= v1)
+				v2 := types.BoxI1(i64LeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -79827,7 +79827,7 @@ func fuseUpvalGet18(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -79867,7 +79867,7 @@ func fuseUpvalGet19(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+				v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -79893,7 +79893,7 @@ func fuseUpvalGet19(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -79933,7 +79933,7 @@ func fuseUpvalGet20(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 >= v1)
+				v2 := types.BoxI1(i64GeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -79959,7 +79959,7 @@ func fuseUpvalGet20(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -79999,7 +79999,7 @@ func fuseUpvalGet21(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.globals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+				v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 9
@@ -80025,7 +80025,7 @@ func fuseUpvalGet21(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 9
@@ -81518,7 +81518,7 @@ func fuseUpvalGet44(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 == v1)
+				v2 := types.BoxI1(i64Eq(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -81545,7 +81545,7 @@ func fuseUpvalGet44(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -81586,7 +81586,7 @@ func fuseUpvalGet45(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 != v1)
+				v2 := types.BoxI1(i64Ne(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -81613,7 +81613,7 @@ func fuseUpvalGet45(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -81654,7 +81654,7 @@ func fuseUpvalGet46(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 < v1)
+				v2 := types.BoxI1(i64LtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -81681,7 +81681,7 @@ func fuseUpvalGet46(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -81722,7 +81722,7 @@ func fuseUpvalGet47(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) < uint64(v1))
+				v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -81749,7 +81749,7 @@ func fuseUpvalGet47(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -81790,7 +81790,7 @@ func fuseUpvalGet48(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 > v1)
+				v2 := types.BoxI1(i64GtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -81817,7 +81817,7 @@ func fuseUpvalGet48(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -81858,7 +81858,7 @@ func fuseUpvalGet49(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) > uint64(v1))
+				v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -81885,7 +81885,7 @@ func fuseUpvalGet49(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -81926,7 +81926,7 @@ func fuseUpvalGet50(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 <= v1)
+				v2 := types.BoxI1(i64LeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -81953,7 +81953,7 @@ func fuseUpvalGet50(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -81994,7 +81994,7 @@ func fuseUpvalGet51(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+				v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -82021,7 +82021,7 @@ func fuseUpvalGet51(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -82062,7 +82062,7 @@ func fuseUpvalGet52(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 >= v1)
+				v2 := types.BoxI1(i64GeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -82089,7 +82089,7 @@ func fuseUpvalGet52(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -82130,7 +82130,7 @@ func fuseUpvalGet53(c *threader, start int) func(*Interpreter) {
 				a1 := i.fr.bp + i1
 				r1 := i.stack[a1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+				v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -82157,7 +82157,7 @@ func fuseUpvalGet53(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -83693,7 +83693,7 @@ func fuseUpvalGet76(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 == v1)
+				v2 := types.BoxI1(i64Eq(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -83719,7 +83719,7 @@ func fuseUpvalGet76(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -83759,7 +83759,7 @@ func fuseUpvalGet77(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 != v1)
+				v2 := types.BoxI1(i64Ne(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -83785,7 +83785,7 @@ func fuseUpvalGet77(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -83825,7 +83825,7 @@ func fuseUpvalGet78(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 < v1)
+				v2 := types.BoxI1(i64LtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -83851,7 +83851,7 @@ func fuseUpvalGet78(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -83891,7 +83891,7 @@ func fuseUpvalGet79(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) < uint64(v1))
+				v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -83917,7 +83917,7 @@ func fuseUpvalGet79(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -83957,7 +83957,7 @@ func fuseUpvalGet80(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 > v1)
+				v2 := types.BoxI1(i64GtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -83983,7 +83983,7 @@ func fuseUpvalGet80(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -84023,7 +84023,7 @@ func fuseUpvalGet81(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) > uint64(v1))
+				v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -84049,7 +84049,7 @@ func fuseUpvalGet81(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -84089,7 +84089,7 @@ func fuseUpvalGet82(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 <= v1)
+				v2 := types.BoxI1(i64LeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -84115,7 +84115,7 @@ func fuseUpvalGet82(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -84155,7 +84155,7 @@ func fuseUpvalGet83(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+				v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -84181,7 +84181,7 @@ func fuseUpvalGet83(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -84221,7 +84221,7 @@ func fuseUpvalGet84(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(v0 >= v1)
+				v2 := types.BoxI1(i64GeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -84247,7 +84247,7 @@ func fuseUpvalGet84(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -84287,7 +84287,7 @@ func fuseUpvalGet85(c *threader, start int) func(*Interpreter) {
 				}
 				r1 := i.fr.upvals[i1]
 				v1 := i.borrowI64(r1)
-				v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+				v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 8
@@ -84313,7 +84313,7 @@ func fuseUpvalGet85(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 8
@@ -86327,7 +86327,7 @@ func fuseUpvalGet118(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.fr.upvals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(v0 == v1)
+				v2 := types.BoxI1(i64Eq(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -86348,7 +86348,7 @@ func fuseUpvalGet118(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -86380,7 +86380,7 @@ func fuseUpvalGet119(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.fr.upvals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(v0 != v1)
+				v2 := types.BoxI1(i64Ne(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -86401,7 +86401,7 @@ func fuseUpvalGet119(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -86433,7 +86433,7 @@ func fuseUpvalGet120(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.fr.upvals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(v0 < v1)
+				v2 := types.BoxI1(i64LtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -86454,7 +86454,7 @@ func fuseUpvalGet120(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -86486,7 +86486,7 @@ func fuseUpvalGet121(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.fr.upvals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(uint64(v0) < uint64(v1))
+				v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -86507,7 +86507,7 @@ func fuseUpvalGet121(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -86539,7 +86539,7 @@ func fuseUpvalGet122(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.fr.upvals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(v0 > v1)
+				v2 := types.BoxI1(i64GtS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -86560,7 +86560,7 @@ func fuseUpvalGet122(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -86592,7 +86592,7 @@ func fuseUpvalGet123(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.fr.upvals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(uint64(v0) > uint64(v1))
+				v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -86613,7 +86613,7 @@ func fuseUpvalGet123(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -86645,7 +86645,7 @@ func fuseUpvalGet124(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.fr.upvals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(v0 <= v1)
+				v2 := types.BoxI1(i64LeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -86666,7 +86666,7 @@ func fuseUpvalGet124(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -86698,7 +86698,7 @@ func fuseUpvalGet125(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.fr.upvals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+				v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -86719,7 +86719,7 @@ func fuseUpvalGet125(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -86751,7 +86751,7 @@ func fuseUpvalGet126(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.fr.upvals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(v0 >= v1)
+				v2 := types.BoxI1(i64GeS(v0, v1))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -86772,7 +86772,7 @@ func fuseUpvalGet126(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -86804,7 +86804,7 @@ func fuseUpvalGet127(c *threader, start int) func(*Interpreter) {
 				}
 				r0 := i.fr.upvals[i0]
 				v0 := i.borrowI64(r0)
-				v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+				v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 				if v2.Bool() {
 					f := i.fr
 					f.ip += offset + 15
@@ -86825,7 +86825,7 @@ func fuseUpvalGet127(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			if v2.Bool() {
 				f := i.fr
 				f.ip += offset + 15
@@ -95499,7 +95499,7 @@ func fuseUpvalGet278(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) == v0)
+				v1 := types.BoxI1(i64Eq(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -95524,7 +95524,7 @@ func fuseUpvalGet278(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) == v0)
+			v1 := types.BoxI1(i64Eq(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -95559,7 +95559,7 @@ func fuseUpvalGet279(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) != v0)
+				v1 := types.BoxI1(i64Ne(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -95584,7 +95584,7 @@ func fuseUpvalGet279(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) != v0)
+			v1 := types.BoxI1(i64Ne(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -95619,7 +95619,7 @@ func fuseUpvalGet280(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) < v0)
+				v1 := types.BoxI1(i64LtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -95644,7 +95644,7 @@ func fuseUpvalGet280(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) < v0)
+			v1 := types.BoxI1(i64LtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -95679,7 +95679,7 @@ func fuseUpvalGet281(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) < uint64(v0))
+				v1 := types.BoxI1(i64LtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -95704,7 +95704,7 @@ func fuseUpvalGet281(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) < uint64(v0))
+			v1 := types.BoxI1(i64LtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -95739,7 +95739,7 @@ func fuseUpvalGet282(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) > v0)
+				v1 := types.BoxI1(i64GtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -95764,7 +95764,7 @@ func fuseUpvalGet282(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) > v0)
+			v1 := types.BoxI1(i64GtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -95799,7 +95799,7 @@ func fuseUpvalGet283(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) > uint64(v0))
+				v1 := types.BoxI1(i64GtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -95824,7 +95824,7 @@ func fuseUpvalGet283(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) > uint64(v0))
+			v1 := types.BoxI1(i64GtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -95859,7 +95859,7 @@ func fuseUpvalGet284(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) <= v0)
+				v1 := types.BoxI1(i64LeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -95884,7 +95884,7 @@ func fuseUpvalGet284(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) <= v0)
+			v1 := types.BoxI1(i64LeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -95919,7 +95919,7 @@ func fuseUpvalGet285(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) <= uint64(v0))
+				v1 := types.BoxI1(i64LeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -95944,7 +95944,7 @@ func fuseUpvalGet285(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) <= uint64(v0))
+			v1 := types.BoxI1(i64LeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -95979,7 +95979,7 @@ func fuseUpvalGet286(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) >= v0)
+				v1 := types.BoxI1(i64GeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -96004,7 +96004,7 @@ func fuseUpvalGet286(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) >= v0)
+			v1 := types.BoxI1(i64GeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -96039,7 +96039,7 @@ func fuseUpvalGet287(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) >= uint64(v0))
+				v1 := types.BoxI1(i64GeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -96064,7 +96064,7 @@ func fuseUpvalGet287(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) >= uint64(v0))
+			v1 := types.BoxI1(i64GeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -97506,7 +97506,7 @@ func fuseUpvalGet325(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -97544,7 +97544,7 @@ func fuseUpvalGet326(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -97582,7 +97582,7 @@ func fuseUpvalGet327(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -97620,7 +97620,7 @@ func fuseUpvalGet328(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -97658,7 +97658,7 @@ func fuseUpvalGet329(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -97696,7 +97696,7 @@ func fuseUpvalGet330(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -97734,7 +97734,7 @@ func fuseUpvalGet331(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -97772,7 +97772,7 @@ func fuseUpvalGet332(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -97810,7 +97810,7 @@ func fuseUpvalGet333(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -97848,7 +97848,7 @@ func fuseUpvalGet334(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.globals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 6
@@ -101130,7 +101130,7 @@ func fuseUpvalGet411(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -101169,7 +101169,7 @@ func fuseUpvalGet412(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -101208,7 +101208,7 @@ func fuseUpvalGet413(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -101247,7 +101247,7 @@ func fuseUpvalGet414(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -101286,7 +101286,7 @@ func fuseUpvalGet415(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -101325,7 +101325,7 @@ func fuseUpvalGet416(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -101364,7 +101364,7 @@ func fuseUpvalGet417(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -101403,7 +101403,7 @@ func fuseUpvalGet418(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -101442,7 +101442,7 @@ func fuseUpvalGet419(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -101481,7 +101481,7 @@ func fuseUpvalGet420(c *threader, start int) func(*Interpreter) {
 			a1 := i.fr.bp + i1
 			r1 := i.stack[a1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -104470,7 +104470,7 @@ func fuseUpvalGet491(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -104508,7 +104508,7 @@ func fuseUpvalGet492(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -104546,7 +104546,7 @@ func fuseUpvalGet493(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -104584,7 +104584,7 @@ func fuseUpvalGet494(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -104622,7 +104622,7 @@ func fuseUpvalGet495(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -104660,7 +104660,7 @@ func fuseUpvalGet496(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -104698,7 +104698,7 @@ func fuseUpvalGet497(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -104736,7 +104736,7 @@ func fuseUpvalGet498(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -104774,7 +104774,7 @@ func fuseUpvalGet499(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -104812,7 +104812,7 @@ func fuseUpvalGet500(c *threader, start int) func(*Interpreter) {
 			}
 			r1 := i.fr.upvals[i1]
 			v1 := i.borrowI64(r1)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 5
@@ -109179,7 +109179,7 @@ func fuseUpvalGet607(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 == v1)
+			v2 := types.BoxI1(i64Eq(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -109209,7 +109209,7 @@ func fuseUpvalGet608(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 != v1)
+			v2 := types.BoxI1(i64Ne(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -109239,7 +109239,7 @@ func fuseUpvalGet609(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 < v1)
+			v2 := types.BoxI1(i64LtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -109269,7 +109269,7 @@ func fuseUpvalGet610(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) < uint64(v1))
+			v2 := types.BoxI1(i64LtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -109299,7 +109299,7 @@ func fuseUpvalGet611(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 > v1)
+			v2 := types.BoxI1(i64GtS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -109329,7 +109329,7 @@ func fuseUpvalGet612(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) > uint64(v1))
+			v2 := types.BoxI1(i64GtU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -109359,7 +109359,7 @@ func fuseUpvalGet613(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 <= v1)
+			v2 := types.BoxI1(i64LeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -109389,7 +109389,7 @@ func fuseUpvalGet614(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) <= uint64(v1))
+			v2 := types.BoxI1(i64LeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -109419,7 +109419,7 @@ func fuseUpvalGet615(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(v0 >= v1)
+			v2 := types.BoxI1(i64GeS(v0, v1))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -109449,7 +109449,7 @@ func fuseUpvalGet616(c *threader, start int) func(*Interpreter) {
 			}
 			r0 := i.fr.upvals[i0]
 			v0 := i.borrowI64(r0)
-			v2 := types.BoxI1(uint64(v0) >= uint64(v1))
+			v2 := types.BoxI1(i64GeU(uint64(v0), uint64(v1)))
 			i.stack[i.sp] = v2
 			i.sp++
 			i.fr.ip += 12
@@ -112086,7 +112086,7 @@ func fuseUpvalGet664(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) == v0)
+			v1 := types.BoxI1(i64Eq(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -112114,7 +112114,7 @@ func fuseUpvalGet665(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) != v0)
+			v1 := types.BoxI1(i64Ne(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -112142,7 +112142,7 @@ func fuseUpvalGet666(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) < v0)
+			v1 := types.BoxI1(i64LtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -112170,7 +112170,7 @@ func fuseUpvalGet667(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) < uint64(v0))
+			v1 := types.BoxI1(i64LtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -112198,7 +112198,7 @@ func fuseUpvalGet668(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) > v0)
+			v1 := types.BoxI1(i64GtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -112226,7 +112226,7 @@ func fuseUpvalGet669(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) > uint64(v0))
+			v1 := types.BoxI1(i64GtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -112254,7 +112254,7 @@ func fuseUpvalGet670(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) <= v0)
+			v1 := types.BoxI1(i64LeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -112282,7 +112282,7 @@ func fuseUpvalGet671(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) <= uint64(v0))
+			v1 := types.BoxI1(i64LeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -112310,7 +112310,7 @@ func fuseUpvalGet672(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) >= v0)
+			v1 := types.BoxI1(i64GeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -112338,7 +112338,7 @@ func fuseUpvalGet673(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) >= uint64(v0))
+			v1 := types.BoxI1(i64GeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 3
 		}
@@ -117110,7 +117110,7 @@ func fuseI64Const0(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) == v0)
+				v1 := types.BoxI1(i64Eq(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -117130,7 +117130,7 @@ func fuseI64Const0(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) == v0)
+			v1 := types.BoxI1(i64Eq(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -117157,7 +117157,7 @@ func fuseI64Const1(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) != v0)
+				v1 := types.BoxI1(i64Ne(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -117177,7 +117177,7 @@ func fuseI64Const1(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) != v0)
+			v1 := types.BoxI1(i64Ne(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -117204,7 +117204,7 @@ func fuseI64Const2(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) < v0)
+				v1 := types.BoxI1(i64LtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -117224,7 +117224,7 @@ func fuseI64Const2(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) < v0)
+			v1 := types.BoxI1(i64LtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -117251,7 +117251,7 @@ func fuseI64Const3(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) < uint64(v0))
+				v1 := types.BoxI1(i64LtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -117271,7 +117271,7 @@ func fuseI64Const3(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) < uint64(v0))
+			v1 := types.BoxI1(i64LtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -117298,7 +117298,7 @@ func fuseI64Const4(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) > v0)
+				v1 := types.BoxI1(i64GtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -117318,7 +117318,7 @@ func fuseI64Const4(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) > v0)
+			v1 := types.BoxI1(i64GtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -117345,7 +117345,7 @@ func fuseI64Const5(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) > uint64(v0))
+				v1 := types.BoxI1(i64GtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -117365,7 +117365,7 @@ func fuseI64Const5(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) > uint64(v0))
+			v1 := types.BoxI1(i64GtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -117392,7 +117392,7 @@ func fuseI64Const6(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) <= v0)
+				v1 := types.BoxI1(i64LeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -117412,7 +117412,7 @@ func fuseI64Const6(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) <= v0)
+			v1 := types.BoxI1(i64LeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -117439,7 +117439,7 @@ func fuseI64Const7(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) <= uint64(v0))
+				v1 := types.BoxI1(i64LeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -117459,7 +117459,7 @@ func fuseI64Const7(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) <= uint64(v0))
+			v1 := types.BoxI1(i64LeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -117486,7 +117486,7 @@ func fuseI64Const8(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) >= v0)
+				v1 := types.BoxI1(i64GeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -117506,7 +117506,7 @@ func fuseI64Const8(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) >= v0)
+			v1 := types.BoxI1(i64GeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -117533,7 +117533,7 @@ func fuseI64Const9(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) >= uint64(v0))
+				v1 := types.BoxI1(i64GeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 				i.sp -= 1
 				if v1.Bool() {
 					f := i.fr
@@ -117553,7 +117553,7 @@ func fuseI64Const9(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) >= uint64(v0))
+			v1 := types.BoxI1(i64GeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.sp -= 1
 			if v1.Bool() {
 				f := i.fr
@@ -117631,7 +117631,7 @@ func fuseI64Const12(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) == v0)
+			v1 := types.BoxI1(i64Eq(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 10
 		}
@@ -117651,7 +117651,7 @@ func fuseI64Const13(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) != v0)
+			v1 := types.BoxI1(i64Ne(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 10
 		}
@@ -117671,7 +117671,7 @@ func fuseI64Const14(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) < v0)
+			v1 := types.BoxI1(i64LtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 10
 		}
@@ -117691,7 +117691,7 @@ func fuseI64Const15(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) < uint64(v0))
+			v1 := types.BoxI1(i64LtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 10
 		}
@@ -117711,7 +117711,7 @@ func fuseI64Const16(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) > v0)
+			v1 := types.BoxI1(i64GtS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 10
 		}
@@ -117731,7 +117731,7 @@ func fuseI64Const17(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) > uint64(v0))
+			v1 := types.BoxI1(i64GtU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 10
 		}
@@ -117751,7 +117751,7 @@ func fuseI64Const18(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) <= v0)
+			v1 := types.BoxI1(i64LeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 10
 		}
@@ -117771,7 +117771,7 @@ func fuseI64Const19(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) <= uint64(v0))
+			v1 := types.BoxI1(i64LeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 10
 		}
@@ -117791,7 +117791,7 @@ func fuseI64Const20(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) >= v0)
+			v1 := types.BoxI1(i64GeS(i.unboxI64(&i.stack[i.sp-1]), v0))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 10
 		}
@@ -117811,7 +117811,7 @@ func fuseI64Const21(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v1 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-1])) >= uint64(v0))
+			v1 := types.BoxI1(i64GeU(uint64(i.unboxI64(&i.stack[i.sp-1])), uint64(v0)))
 			i.stack[i.sp-1] = v1
 			i.fr.ip += 10
 		}
@@ -118875,7 +118875,7 @@ func fuseI64Eqz0(c *threader, start int) func(*Interpreter) {
 				if i.sp < 1 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) == 0)
+				v0 := types.BoxI1(i64Eqz(i.unboxI64(&i.stack[i.sp-1])))
 				i.sp -= 1
 				if v0.Bool() {
 					f := i.fr
@@ -118895,7 +118895,7 @@ func fuseI64Eqz0(c *threader, start int) func(*Interpreter) {
 			if i.sp < 1 {
 				panic(ErrStackUnderflow)
 			}
-			v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) == 0)
+			v0 := types.BoxI1(i64Eqz(i.unboxI64(&i.stack[i.sp-1])))
 			i.sp -= 1
 			if v0.Bool() {
 				f := i.fr
@@ -118921,7 +118921,7 @@ func fuseI64Eq0(c *threader, start int) func(*Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-2]) == i.unboxI64(&i.stack[i.sp-1]))
+				v0 := types.BoxI1(i64Eq(i.unboxI64(&i.stack[i.sp-2]), i.unboxI64(&i.stack[i.sp-1])))
 				i.sp -= 2
 				if v0.Bool() {
 					f := i.fr
@@ -118941,7 +118941,7 @@ func fuseI64Eq0(c *threader, start int) func(*Interpreter) {
 			if i.sp < 2 {
 				panic(ErrStackUnderflow)
 			}
-			v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-2]) == i.unboxI64(&i.stack[i.sp-1]))
+			v0 := types.BoxI1(i64Eq(i.unboxI64(&i.stack[i.sp-2]), i.unboxI64(&i.stack[i.sp-1])))
 			i.sp -= 2
 			if v0.Bool() {
 				f := i.fr
@@ -118967,7 +118967,7 @@ func fuseI64Ne0(c *threader, start int) func(*Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-2]) != i.unboxI64(&i.stack[i.sp-1]))
+				v0 := types.BoxI1(i64Ne(i.unboxI64(&i.stack[i.sp-2]), i.unboxI64(&i.stack[i.sp-1])))
 				i.sp -= 2
 				if v0.Bool() {
 					f := i.fr
@@ -118987,7 +118987,7 @@ func fuseI64Ne0(c *threader, start int) func(*Interpreter) {
 			if i.sp < 2 {
 				panic(ErrStackUnderflow)
 			}
-			v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-2]) != i.unboxI64(&i.stack[i.sp-1]))
+			v0 := types.BoxI1(i64Ne(i.unboxI64(&i.stack[i.sp-2]), i.unboxI64(&i.stack[i.sp-1])))
 			i.sp -= 2
 			if v0.Bool() {
 				f := i.fr
@@ -119013,7 +119013,7 @@ func fuseI64LtS0(c *threader, start int) func(*Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-2]) < i.unboxI64(&i.stack[i.sp-1]))
+				v0 := types.BoxI1(i64LtS(i.unboxI64(&i.stack[i.sp-2]), i.unboxI64(&i.stack[i.sp-1])))
 				i.sp -= 2
 				if v0.Bool() {
 					f := i.fr
@@ -119033,7 +119033,7 @@ func fuseI64LtS0(c *threader, start int) func(*Interpreter) {
 			if i.sp < 2 {
 				panic(ErrStackUnderflow)
 			}
-			v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-2]) < i.unboxI64(&i.stack[i.sp-1]))
+			v0 := types.BoxI1(i64LtS(i.unboxI64(&i.stack[i.sp-2]), i.unboxI64(&i.stack[i.sp-1])))
 			i.sp -= 2
 			if v0.Bool() {
 				f := i.fr
@@ -119059,7 +119059,7 @@ func fuseI64LtU0(c *threader, start int) func(*Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-2])) < uint64(i.unboxI64(&i.stack[i.sp-1])))
+				v0 := types.BoxI1(i64LtU(uint64(i.unboxI64(&i.stack[i.sp-2])), uint64(i.unboxI64(&i.stack[i.sp-1]))))
 				i.sp -= 2
 				if v0.Bool() {
 					f := i.fr
@@ -119079,7 +119079,7 @@ func fuseI64LtU0(c *threader, start int) func(*Interpreter) {
 			if i.sp < 2 {
 				panic(ErrStackUnderflow)
 			}
-			v0 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-2])) < uint64(i.unboxI64(&i.stack[i.sp-1])))
+			v0 := types.BoxI1(i64LtU(uint64(i.unboxI64(&i.stack[i.sp-2])), uint64(i.unboxI64(&i.stack[i.sp-1]))))
 			i.sp -= 2
 			if v0.Bool() {
 				f := i.fr
@@ -119105,7 +119105,7 @@ func fuseI64GtS0(c *threader, start int) func(*Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-2]) > i.unboxI64(&i.stack[i.sp-1]))
+				v0 := types.BoxI1(i64GtS(i.unboxI64(&i.stack[i.sp-2]), i.unboxI64(&i.stack[i.sp-1])))
 				i.sp -= 2
 				if v0.Bool() {
 					f := i.fr
@@ -119125,7 +119125,7 @@ func fuseI64GtS0(c *threader, start int) func(*Interpreter) {
 			if i.sp < 2 {
 				panic(ErrStackUnderflow)
 			}
-			v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-2]) > i.unboxI64(&i.stack[i.sp-1]))
+			v0 := types.BoxI1(i64GtS(i.unboxI64(&i.stack[i.sp-2]), i.unboxI64(&i.stack[i.sp-1])))
 			i.sp -= 2
 			if v0.Bool() {
 				f := i.fr
@@ -119151,7 +119151,7 @@ func fuseI64GtU0(c *threader, start int) func(*Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-2])) > uint64(i.unboxI64(&i.stack[i.sp-1])))
+				v0 := types.BoxI1(i64GtU(uint64(i.unboxI64(&i.stack[i.sp-2])), uint64(i.unboxI64(&i.stack[i.sp-1]))))
 				i.sp -= 2
 				if v0.Bool() {
 					f := i.fr
@@ -119171,7 +119171,7 @@ func fuseI64GtU0(c *threader, start int) func(*Interpreter) {
 			if i.sp < 2 {
 				panic(ErrStackUnderflow)
 			}
-			v0 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-2])) > uint64(i.unboxI64(&i.stack[i.sp-1])))
+			v0 := types.BoxI1(i64GtU(uint64(i.unboxI64(&i.stack[i.sp-2])), uint64(i.unboxI64(&i.stack[i.sp-1]))))
 			i.sp -= 2
 			if v0.Bool() {
 				f := i.fr
@@ -119197,7 +119197,7 @@ func fuseI64LeS0(c *threader, start int) func(*Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-2]) <= i.unboxI64(&i.stack[i.sp-1]))
+				v0 := types.BoxI1(i64LeS(i.unboxI64(&i.stack[i.sp-2]), i.unboxI64(&i.stack[i.sp-1])))
 				i.sp -= 2
 				if v0.Bool() {
 					f := i.fr
@@ -119217,7 +119217,7 @@ func fuseI64LeS0(c *threader, start int) func(*Interpreter) {
 			if i.sp < 2 {
 				panic(ErrStackUnderflow)
 			}
-			v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-2]) <= i.unboxI64(&i.stack[i.sp-1]))
+			v0 := types.BoxI1(i64LeS(i.unboxI64(&i.stack[i.sp-2]), i.unboxI64(&i.stack[i.sp-1])))
 			i.sp -= 2
 			if v0.Bool() {
 				f := i.fr
@@ -119243,7 +119243,7 @@ func fuseI64LeU0(c *threader, start int) func(*Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-2])) <= uint64(i.unboxI64(&i.stack[i.sp-1])))
+				v0 := types.BoxI1(i64LeU(uint64(i.unboxI64(&i.stack[i.sp-2])), uint64(i.unboxI64(&i.stack[i.sp-1]))))
 				i.sp -= 2
 				if v0.Bool() {
 					f := i.fr
@@ -119263,7 +119263,7 @@ func fuseI64LeU0(c *threader, start int) func(*Interpreter) {
 			if i.sp < 2 {
 				panic(ErrStackUnderflow)
 			}
-			v0 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-2])) <= uint64(i.unboxI64(&i.stack[i.sp-1])))
+			v0 := types.BoxI1(i64LeU(uint64(i.unboxI64(&i.stack[i.sp-2])), uint64(i.unboxI64(&i.stack[i.sp-1]))))
 			i.sp -= 2
 			if v0.Bool() {
 				f := i.fr
@@ -119289,7 +119289,7 @@ func fuseI64GeS0(c *threader, start int) func(*Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-2]) >= i.unboxI64(&i.stack[i.sp-1]))
+				v0 := types.BoxI1(i64GeS(i.unboxI64(&i.stack[i.sp-2]), i.unboxI64(&i.stack[i.sp-1])))
 				i.sp -= 2
 				if v0.Bool() {
 					f := i.fr
@@ -119309,7 +119309,7 @@ func fuseI64GeS0(c *threader, start int) func(*Interpreter) {
 			if i.sp < 2 {
 				panic(ErrStackUnderflow)
 			}
-			v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-2]) >= i.unboxI64(&i.stack[i.sp-1]))
+			v0 := types.BoxI1(i64GeS(i.unboxI64(&i.stack[i.sp-2]), i.unboxI64(&i.stack[i.sp-1])))
 			i.sp -= 2
 			if v0.Bool() {
 				f := i.fr
@@ -119335,7 +119335,7 @@ func fuseI64GeU0(c *threader, start int) func(*Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-2])) >= uint64(i.unboxI64(&i.stack[i.sp-1])))
+				v0 := types.BoxI1(i64GeU(uint64(i.unboxI64(&i.stack[i.sp-2])), uint64(i.unboxI64(&i.stack[i.sp-1]))))
 				i.sp -= 2
 				if v0.Bool() {
 					f := i.fr
@@ -119355,7 +119355,7 @@ func fuseI64GeU0(c *threader, start int) func(*Interpreter) {
 			if i.sp < 2 {
 				panic(ErrStackUnderflow)
 			}
-			v0 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-2])) >= uint64(i.unboxI64(&i.stack[i.sp-1])))
+			v0 := types.BoxI1(i64GeU(uint64(i.unboxI64(&i.stack[i.sp-2])), uint64(i.unboxI64(&i.stack[i.sp-1]))))
 			i.sp -= 2
 			if v0.Bool() {
 				f := i.fr
@@ -123800,9 +123800,11 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				v := i.unboxI64(&i.stack[i.sp-1])
-				i.stack[i.sp-1] = i.boxI64(int64(bits.LeadingZeros64(uint64(v))))
-				i.fr.ip++
+				x := i.stack[i.sp-1]
+				result := i.boxI64(i64Clz(uint64(i.borrowI64(x))))
+				i.stack[i.sp-1] = result
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.I64_CTZ: func(c *threader) func(i *Interpreter) {
@@ -123811,9 +123813,11 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				v := i.unboxI64(&i.stack[i.sp-1])
-				i.stack[i.sp-1] = i.boxI64(int64(bits.TrailingZeros64(uint64(v))))
-				i.fr.ip++
+				x := i.stack[i.sp-1]
+				result := i.boxI64(i64Ctz(uint64(i.borrowI64(x))))
+				i.stack[i.sp-1] = result
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.I64_POPCNT: func(c *threader) func(i *Interpreter) {
@@ -123822,9 +123826,11 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				v := i.unboxI64(&i.stack[i.sp-1])
-				i.stack[i.sp-1] = i.boxI64(int64(bits.OnesCount64(uint64(v))))
-				i.fr.ip++
+				x := i.stack[i.sp-1]
+				result := i.boxI64(i64Popcnt(uint64(i.borrowI64(x))))
+				i.stack[i.sp-1] = result
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.I64_ROTL: func(c *threader) func(i *Interpreter) {
@@ -123857,9 +123863,11 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				v := i.unboxI64(&i.stack[i.sp-1])
-				i.stack[i.sp-1] = i.boxI64(int64(int8(v)))
-				i.fr.ip++
+				x := i.stack[i.sp-1]
+				result := i.boxI64(i64Extend8S(i.borrowI64(x)))
+				i.stack[i.sp-1] = result
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.I64_EXTEND16_S: func(c *threader) func(i *Interpreter) {
@@ -123868,9 +123876,11 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				v := i.unboxI64(&i.stack[i.sp-1])
-				i.stack[i.sp-1] = i.boxI64(int64(int16(v)))
-				i.fr.ip++
+				x := i.stack[i.sp-1]
+				result := i.boxI64(i64Extend16S(i.borrowI64(x)))
+				i.stack[i.sp-1] = result
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.I64_EXTEND32_S: func(c *threader) func(i *Interpreter) {
@@ -123879,139 +123889,183 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				v := i.unboxI64(&i.stack[i.sp-1])
-				i.stack[i.sp-1] = i.boxI64(int64(int32(v)))
-				i.fr.ip++
+				x := i.stack[i.sp-1]
+				result := i.boxI64(i64Extend32S(i.borrowI64(x)))
+				i.stack[i.sp-1] = result
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.I64_EQZ: func(c *threader) func(i *Interpreter) {
-			c.ip += 1
+			c.ip++
 			return func(i *Interpreter) {
-				if i.sp < 1 {
+				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-1]) == 0)
-				i.stack[i.sp-1] = v0
+				x := i.stack[i.sp-1]
+				result := types.BoxI1(i64Eqz(i.borrowI64(x)))
+				i.stack[i.sp-1] = result
+				i.heap.Release(x)
 				i.fr.ip += 1
 			}
 		},
 		instr.I64_EQ: func(c *threader) func(i *Interpreter) {
-			c.ip += 1
+			c.ip++
 			return func(i *Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-2]) == i.unboxI64(&i.stack[i.sp-1]))
-				i.sp -= 1
-				i.stack[i.sp-1] = v0
+				x := i.stack[i.sp-2]
+				y := i.stack[i.sp-1]
+				result := types.BoxI1(i64Eq(i.borrowI64(x), i.borrowI64(y)))
+				i.sp--
+				i.stack[i.sp-1] = result
+				i.heap.Release(y)
+				i.heap.Release(x)
 				i.fr.ip += 1
 			}
 		},
 		instr.I64_NE: func(c *threader) func(i *Interpreter) {
-			c.ip += 1
+			c.ip++
 			return func(i *Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-2]) != i.unboxI64(&i.stack[i.sp-1]))
-				i.sp -= 1
-				i.stack[i.sp-1] = v0
+				x := i.stack[i.sp-2]
+				y := i.stack[i.sp-1]
+				result := types.BoxI1(i64Ne(i.borrowI64(x), i.borrowI64(y)))
+				i.sp--
+				i.stack[i.sp-1] = result
+				i.heap.Release(y)
+				i.heap.Release(x)
 				i.fr.ip += 1
 			}
 		},
 		instr.I64_LT_S: func(c *threader) func(i *Interpreter) {
-			c.ip += 1
+			c.ip++
 			return func(i *Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-2]) < i.unboxI64(&i.stack[i.sp-1]))
-				i.sp -= 1
-				i.stack[i.sp-1] = v0
+				x := i.stack[i.sp-2]
+				y := i.stack[i.sp-1]
+				result := types.BoxI1(i64LtS(i.borrowI64(x), i.borrowI64(y)))
+				i.sp--
+				i.stack[i.sp-1] = result
+				i.heap.Release(y)
+				i.heap.Release(x)
 				i.fr.ip += 1
 			}
 		},
 		instr.I64_LT_U: func(c *threader) func(i *Interpreter) {
-			c.ip += 1
+			c.ip++
 			return func(i *Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-2])) < uint64(i.unboxI64(&i.stack[i.sp-1])))
-				i.sp -= 1
-				i.stack[i.sp-1] = v0
+				x := i.stack[i.sp-2]
+				y := i.stack[i.sp-1]
+				result := types.BoxI1(i64LtU(uint64(i.borrowI64(x)), uint64(i.borrowI64(y))))
+				i.sp--
+				i.stack[i.sp-1] = result
+				i.heap.Release(y)
+				i.heap.Release(x)
 				i.fr.ip += 1
 			}
 		},
 		instr.I64_GT_S: func(c *threader) func(i *Interpreter) {
-			c.ip += 1
+			c.ip++
 			return func(i *Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-2]) > i.unboxI64(&i.stack[i.sp-1]))
-				i.sp -= 1
-				i.stack[i.sp-1] = v0
+				x := i.stack[i.sp-2]
+				y := i.stack[i.sp-1]
+				result := types.BoxI1(i64GtS(i.borrowI64(x), i.borrowI64(y)))
+				i.sp--
+				i.stack[i.sp-1] = result
+				i.heap.Release(y)
+				i.heap.Release(x)
 				i.fr.ip += 1
 			}
 		},
 		instr.I64_GT_U: func(c *threader) func(i *Interpreter) {
-			c.ip += 1
+			c.ip++
 			return func(i *Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-2])) > uint64(i.unboxI64(&i.stack[i.sp-1])))
-				i.sp -= 1
-				i.stack[i.sp-1] = v0
+				x := i.stack[i.sp-2]
+				y := i.stack[i.sp-1]
+				result := types.BoxI1(i64GtU(uint64(i.borrowI64(x)), uint64(i.borrowI64(y))))
+				i.sp--
+				i.stack[i.sp-1] = result
+				i.heap.Release(y)
+				i.heap.Release(x)
 				i.fr.ip += 1
 			}
 		},
 		instr.I64_LE_S: func(c *threader) func(i *Interpreter) {
-			c.ip += 1
+			c.ip++
 			return func(i *Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-2]) <= i.unboxI64(&i.stack[i.sp-1]))
-				i.sp -= 1
-				i.stack[i.sp-1] = v0
+				x := i.stack[i.sp-2]
+				y := i.stack[i.sp-1]
+				result := types.BoxI1(i64LeS(i.borrowI64(x), i.borrowI64(y)))
+				i.sp--
+				i.stack[i.sp-1] = result
+				i.heap.Release(y)
+				i.heap.Release(x)
 				i.fr.ip += 1
 			}
 		},
 		instr.I64_LE_U: func(c *threader) func(i *Interpreter) {
-			c.ip += 1
+			c.ip++
 			return func(i *Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-2])) <= uint64(i.unboxI64(&i.stack[i.sp-1])))
-				i.sp -= 1
-				i.stack[i.sp-1] = v0
+				x := i.stack[i.sp-2]
+				y := i.stack[i.sp-1]
+				result := types.BoxI1(i64LeU(uint64(i.borrowI64(x)), uint64(i.borrowI64(y))))
+				i.sp--
+				i.stack[i.sp-1] = result
+				i.heap.Release(y)
+				i.heap.Release(x)
 				i.fr.ip += 1
 			}
 		},
 		instr.I64_GE_S: func(c *threader) func(i *Interpreter) {
-			c.ip += 1
+			c.ip++
 			return func(i *Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(i.unboxI64(&i.stack[i.sp-2]) >= i.unboxI64(&i.stack[i.sp-1]))
-				i.sp -= 1
-				i.stack[i.sp-1] = v0
+				x := i.stack[i.sp-2]
+				y := i.stack[i.sp-1]
+				result := types.BoxI1(i64GeS(i.borrowI64(x), i.borrowI64(y)))
+				i.sp--
+				i.stack[i.sp-1] = result
+				i.heap.Release(y)
+				i.heap.Release(x)
 				i.fr.ip += 1
 			}
 		},
 		instr.I64_GE_U: func(c *threader) func(i *Interpreter) {
-			c.ip += 1
+			c.ip++
 			return func(i *Interpreter) {
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v0 := types.BoxI1(uint64(i.unboxI64(&i.stack[i.sp-2])) >= uint64(i.unboxI64(&i.stack[i.sp-1])))
-				i.sp -= 1
-				i.stack[i.sp-1] = v0
+				x := i.stack[i.sp-2]
+				y := i.stack[i.sp-1]
+				result := types.BoxI1(i64GeU(uint64(i.borrowI64(x)), uint64(i.borrowI64(y))))
+				i.sp--
+				i.stack[i.sp-1] = result
+				i.heap.Release(y)
+				i.heap.Release(x)
 				i.fr.ip += 1
 			}
 		},
@@ -124021,9 +124075,11 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				v := i.unboxI64(&i.stack[i.sp-1])
-				i.stack[i.sp-1] = types.BoxI32(int32(v))
-				i.fr.ip++
+				x := i.stack[i.sp-1]
+				result := types.BoxI32(i64ToI32(i.borrowI64(x)))
+				i.stack[i.sp-1] = result
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.I64_TO_F32_S: func(c *threader) func(i *Interpreter) {
@@ -124032,9 +124088,11 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				v := i.unboxI64(&i.stack[i.sp-1])
-				i.stack[i.sp-1] = types.BoxF32(float32(v))
-				i.fr.ip++
+				x := i.stack[i.sp-1]
+				result := types.BoxF32(i64ToF32S(i.borrowI64(x)))
+				i.stack[i.sp-1] = result
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.I64_TO_F32_U: func(c *threader) func(i *Interpreter) {
@@ -124043,9 +124101,11 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				v := i.unboxI64(&i.stack[i.sp-1])
-				i.stack[i.sp-1] = types.BoxF32(float32(uint64(v)))
-				i.fr.ip++
+				x := i.stack[i.sp-1]
+				result := types.BoxF32(i64ToF32U(uint64(i.borrowI64(x))))
+				i.stack[i.sp-1] = result
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.I64_TO_F64_S: func(c *threader) func(i *Interpreter) {
@@ -124054,9 +124114,11 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				v := i.unboxI64(&i.stack[i.sp-1])
-				i.stack[i.sp-1] = types.BoxF64(float64(v))
-				i.fr.ip++
+				x := i.stack[i.sp-1]
+				result := types.BoxF64(i64ToF64S(i.borrowI64(x)))
+				i.stack[i.sp-1] = result
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.I64_TO_F64_U: func(c *threader) func(i *Interpreter) {
@@ -124065,9 +124127,11 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				v := i.unboxI64(&i.stack[i.sp-1])
-				i.stack[i.sp-1] = types.BoxF64(float64(uint64(v)))
-				i.fr.ip++
+				x := i.stack[i.sp-1]
+				result := types.BoxF64(i64ToF64U(uint64(i.borrowI64(x))))
+				i.stack[i.sp-1] = result
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.I64_REINTERPRET_F64: func(c *threader) func(i *Interpreter) {
@@ -124076,9 +124140,9 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				v := i.stack[i.sp-1].F64()
-				i.stack[i.sp-1] = i.boxI64(int64(math.Float64bits(v)))
-				i.fr.ip++
+				result := i.boxI64(i64ReinterpretF64(i.stack[i.sp-1].F64()))
+				i.stack[i.sp-1] = result
+				i.fr.ip += 1
 			}
 		},
 		instr.F32_CONST: func(c *threader) func(i *Interpreter) {
@@ -124770,9 +124834,11 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				v := i.unboxI64(&i.stack[i.sp-1])
-				i.stack[i.sp-1] = types.BoxF64(math.Float64frombits(uint64(v)))
-				i.fr.ip++
+				x := i.stack[i.sp-1]
+				result := types.BoxF64(f64ReinterpretI64(uint64(i.borrowI64(x))))
+				i.stack[i.sp-1] = result
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.STRING_NEW_UTF32: func(c *threader) func(i *Interpreter) {
