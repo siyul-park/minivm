@@ -118,6 +118,14 @@ func (i *Interpreter) vacate(f *frame, n *node, keep int) {
 // free releases held, what n took, once its result stands: a Close that panics
 // finds the frame after n.
 func (i *Interpreter) free(n *node, held []types.Boxed) {
+	// A count that stays above zero runs no host code: there is nothing to
+	// record.
+	if len(held) == 1 {
+		if w := held[0]; w.Kind() != types.KindRef || i.heap.Count(w.Ref()) > 1 {
+			i.heap.Release(w)
+			return
+		}
+	}
 	f := i.record(n)
 	f.low = lowAfter
 	for _, w := range held {
@@ -130,7 +138,7 @@ func (i *Interpreter) free(n *node, held []types.Boxed) {
 // the one before n, with the stack above it free.
 func (i *Interpreter) record(n *node) *frame {
 	f := i.fr
-	f.at, f.low = n, lowNone
+	f.at, f.low, f.ip = n, lowNone, n.src.IP
 	i.sp = f.bp + f.unit.size
 	return f
 }

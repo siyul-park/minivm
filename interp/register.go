@@ -50,7 +50,6 @@ type node struct {
 type link struct {
 	typ   types.Type
 	table []*node
-	code  instr.Opcode
 	// callee is the unit a call of a constant function was linked to, seen the
 	// function fits was last answered for.
 	callee *routine
@@ -332,9 +331,6 @@ func (i *Interpreter) bindNode(u *routine, n int) {
 	if form.Negate {
 		out.next, out.alt = out.alt, out.next
 	}
-	if form.Code != 0 {
-		out.x = &link{code: form.Code}
-	}
 
 	switch form.Op {
 	case compiled.OpValue, compiled.OpBranch:
@@ -426,7 +422,7 @@ func (i *Interpreter) bindValue(u *routine, out *node, form compiled.Form) {
 		if idx >= len(i.types) {
 			return
 		}
-		out.x.typ = i.types[idx]
+		out.x = &link{typ: i.types[idx]}
 	}
 	if form.Code == instr.REF_CAST {
 		out.run = regCast

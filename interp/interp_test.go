@@ -17704,6 +17704,57 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("runs every form of a numeric operation alike in register code", func(t *testing.T) {
+		for op := range instr.Opcode(math.MaxUint8) {
+			row := instr.TypeOf(op)
+			// Only an operation on scalars alone has forms to choose from.
+			if !instr.Valid(op) || len(row.Pop) == 0 || len(row.Pop) > 2 || len(row.Push) != 1 ||
+				slices.ContainsFunc(append(slices.Clone(row.Pop), row.Push...), func(k instr.Kind) bool { return !k.IsNumeric() }) {
+				continue
+			}
+			for _, prog := range forms(t, op) {
+				name := fmt.Sprintf("%s\n%s", instr.TypeOf(op).Mnemonic, prog)
+				want := outcomes(t, prog, interp.WithTick(1))
+				registered(t, func() {
+					require.Equal(t, want, outcomes(t, prog), name)
+				})
+			}
+		}
+	})
+
+	t.Run("reports to a Close in register code the offset exact code does", func(t *testing.T) {
+		arr := types.NewArrayType(types.TypeAny())
+		b := instr.NewBuilder()
+		// The last reference to the array goes to the array.len that reads it.
+		b.Emit(instr.I32_CONST, 1).Emit(instr.DROP)
+		b.Emit(instr.GLOBAL_GET, 0).Emit(instr.REF_NULL).Emit(instr.GLOBAL_SET, 0).Emit(instr.ARRAY_LEN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithGlobals(types.TypeAny()), program.WithTypes(arr))
+
+		run := func() []int {
+			vm := interp.MustNew(prog)
+			defer func() { require.NoError(t, vm.Close()) }()
+			var at []int
+			for range 2 {
+				closer, err := vm.Alloc(&observerCloser{observe: func() { at = append(at, vm.IP()) }})
+				require.NoError(t, err)
+				holder, err := vm.Alloc(newArray(vm.Heap(), arr, types.BoxRef(closer)))
+				require.NoError(t, err)
+				require.NoError(t, vm.SetGlobal(0, types.BoxRef(holder)))
+				require.NoError(t, vm.Run(context.Background()))
+				vm.Reset()
+			}
+			return at
+		}
+
+		want := run()
+		require.Len(t, want, 2)
+		registered(t, func() {
+			require.Equal(t, want, run())
+		})
+	})
+
 	t.Run("lends a host function the i64 locals of a register frame", func(t *testing.T) {
 		const wide = 1<<62 + 3
 		var got []string
@@ -20032,6 +20083,74 @@ func outcomes(t *testing.T, prog *program.Program, opts ...interp.Option) []outc
 		}
 		out = append(out, got)
 		vm.Reset()
+	}
+	return out
+}
+
+// forms are programs running op with each operand in a slot or constant, its
+// result stored or branched on.
+func forms(t *testing.T, op instr.Opcode) []*program.Program {
+	t.Helper()
+	row := instr.TypeOf(op)
+	push := func(b *instr.Builder, kind types.Kind, n int) {
+		switch kind {
+		case types.KindI64:
+			b.Emit(instr.I64_CONST, uint64([]int64{-(1<<60 + 7), 3}[n]))
+		case types.KindF32:
+			b.Emit(instr.F32_CONST, uint64(math.Float32bits([]float32{-7.5, 3}[n])))
+		case types.KindF64:
+			b.Emit(instr.F64_CONST, math.Float64bits([]float64{-7.5, 3}[n]))
+		default:
+			b.Emit(instr.I32_CONST, uint64([]uint32{0xfffffff9, 3}[n]))
+		}
+	}
+	slots := map[types.Kind]types.Type{types.KindI64: types.TypeI64(), types.KindF32: types.TypeF32(), types.KindF64: types.TypeF64()}
+	result := types.Kind(row.Push[0].Repr())
+	branches := result != types.KindI64 && result != types.KindF32 && result != types.KindF64
+
+	// A bitwise operation on i1 operands yields an i1, which a branch reads.
+	bitwise := op == instr.I32_AND || op == instr.I32_OR || op == instr.I32_XOR
+
+	var out []*program.Program
+	for _, narrow := range []bool{false, true} {
+		for constants := range 1 << len(row.Pop) {
+			for _, branch := range []bool{false, true} {
+				if narrow && (!bitwise || constants != 0) || branch && !branches {
+					continue
+				}
+				b := instr.NewBuilder()
+				locals := make([]types.Type, len(row.Pop))
+				for n, k := range row.Pop {
+					kind := types.Kind(k.Repr())
+					if locals[n] = slots[kind]; locals[n] == nil {
+						locals[n] = types.TypeI32()
+					}
+					push(b, kind, n)
+					if narrow {
+						locals[n] = types.TypeI1()
+						b.Emit(instr.I32_EQZ)
+					}
+					b.Emit(instr.LOCAL_SET, uint64(n))
+				}
+				for n, k := range row.Pop {
+					if constants&(1<<n) != 0 {
+						push(b, types.Kind(k.Repr()), n)
+					} else {
+						b.Emit(instr.LOCAL_GET, uint64(n))
+					}
+				}
+				b.Emit(op)
+				if branch {
+					end := b.Label()
+					b.BrIf(end)
+					b.Emit(instr.I32_CONST, 1).Emit(instr.DROP)
+					b.Bind(end)
+				}
+				code, err := b.Assemble()
+				require.NoError(t, err)
+				out = append(out, program.New(code, program.WithLocals(locals...)))
+			}
+		}
 	}
 	return out
 }

@@ -5,10 +5,14 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"math"
 	"os"
 	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/codegen"
 	"github.com/stretchr/testify/require"
 )
@@ -109,6 +113,24 @@ func TestGenerate(t *testing.T) {
 			require.Contains(t, data, "func "+name+"(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed")
 		}
 		require.Regexp(t, `func castCallout[\s\S]*?IsBoxable\(int64\(\w+\)\) \{\s+return i\.box\(`, data)
+	})
+
+	t.Run("writes a branch form for every numeric operation that yields an i1", func(t *testing.T) {
+		data := string(files[1].Data)
+		for op := range instr.Opcode(math.MaxUint8) {
+			row := instr.TypeOf(op)
+			// A bitwise operation yields an i1 on i1 operands.
+			bitwise := op == instr.I32_AND || op == instr.I32_OR || op == instr.I32_XOR
+			if !instr.Valid(op) || !bitwise && (row.Traps || !slices.Equal(row.Push, []instr.Kind{instr.KindI1})) ||
+				slices.ContainsFunc(row.Pop, func(k instr.Kind) bool { return !k.IsNumeric() }) {
+				continue
+			}
+			name := "reg"
+			for _, part := range strings.FieldsFunc(row.Mnemonic, func(r rune) bool { return r == '.' || r == '_' }) {
+				name += strings.ToUpper(part[:1]) + part[1:]
+			}
+			require.Contains(t, data, "}: "+name+"Br,", row.Mnemonic)
+		}
 	})
 
 	t.Run("fuses a ref.cast across a branch edge", func(t *testing.T) {
