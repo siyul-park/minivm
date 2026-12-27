@@ -75,14 +75,10 @@ const (
 
 var lowerers = [256]lowerer{
 	instr.ARRAY_APPEND:  emit(arrayAppend()),
-	instr.ARRAY_COPY:    emit(arrayCopy()),
-	instr.ARRAY_DELETE:  emit(arrayDelete()),
-	instr.ARRAY_FILL:    emit(arrayFill()),
 	instr.ARRAY_GET:     containerGet,
 	instr.ARRAY_ITER:    emit(iter()),
 	instr.ARRAY_NEW:     emit(arrayNew()),
 	instr.ARRAY_SET:     arrayStore,
-	instr.ARRAY_SLICE:   emit(arraySlice()),
 	instr.BR:            emit(br()),
 	instr.BR_IF:         brIf,
 	instr.BR_TABLE:      emit(brTable()),
@@ -190,13 +186,8 @@ var lowerers = [256]lowerer{
 	instr.LOCAL_GET:     slotRead,
 	instr.LOCAL_SET:     localStore,
 	instr.LOCAL_TEE:     emit(slotStore(localSlot, true)),
-	instr.MAP_CLEAR:     emit(mapClear()),
-	instr.MAP_DELETE:    emit(mapDelete()),
-	instr.MAP_GET:       emit(mapGet()),
 	instr.MAP_ITER:      emit(iter()),
-	instr.MAP_LOOKUP:    emit(mapLookup()),
 	instr.MAP_NEW:       emit(mapNew()),
-	instr.MAP_SET:       emit(mapSet()),
 	instr.NOP:           emit(nop()),
 	instr.REF_CAST:      refCast,
 	instr.REF_IS_NULL:   refOp,
@@ -211,7 +202,6 @@ var lowerers = [256]lowerer{
 	instr.SUSPEND:       emit(suspend()),
 	instr.STRUCT_GET:    containerGet,
 	instr.STRUCT_NEW:    emit(structNew()),
-	instr.STRUCT_SET:    emit(structSet()),
 	instr.SWAP:          emit(swap()),
 	instr.THROW:         emit(throw()),
 	instr.UNREACHABLE:   emit(unreachable()),
@@ -657,14 +647,6 @@ func spend(cond jen.Code) jen.Code {
 			jen.List(jen.Id("i").Dot("parked"), jen.Id("i").Dot("fr").Dot("ip")).Op("=").List(jen.Id("i").Dot("fr").Dot("ip"), jen.Id("park")),
 		),
 	)
-}
-
-// container binds the reference at stack slot k to ref and its heap address to
-// addr, trapping when the slot holds no reference.
-func container(k int) jen.Code {
-	return jen.Id("ref").Op(":=").Add(top(k)).Line().
-		Add(reference(jen.Id("ref"))).Line().
-		Id("addr").Op(":=").Id("ref").Dot("Ref").Call()
 }
 
 // top is the operand-stack slot k from the top; top(1) is the top.

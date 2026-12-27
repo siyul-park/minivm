@@ -125173,16 +125173,68 @@ var (
 				if i.sp < 3 {
 					panic(ErrStackUnderflow)
 				}
-				val := i.stack[i.sp-1]
-				idx := int(i.stack[i.sp-2].I32())
-				ref := i.stack[i.sp-3]
-				if ref.Kind() != types.KindRef {
+				a := i.stack[i.sp-3]
+				v := i.stack[i.sp-1]
+				if a.Kind() != types.KindRef {
 					panic(ErrTypeMismatch)
 				}
-				i.arraySet(ref.Ref(), idx, val)
-				i.heap.Dec(ref.Ref())
+				switch obj := i.heap.At(a.Ref()).(type) {
+				case types.TypedArray[bool]:
+					err := arraySet(obj, i.stack[i.sp-2].I32(), v.Bool())
+					if err != nil {
+						panic(err)
+					}
+					i.heap.Release(a)
+				case types.TypedArray[int8]:
+					err := arraySet(obj, i.stack[i.sp-2].I32(), v.I8())
+					if err != nil {
+						panic(err)
+					}
+					i.heap.Release(a)
+				case types.TypedArray[int32]:
+					err := arraySet(obj, i.stack[i.sp-2].I32(), v.I32())
+					if err != nil {
+						panic(err)
+					}
+					i.heap.Release(a)
+				case types.TypedArray[int64]:
+					err := arraySet(obj, i.stack[i.sp-2].I32(), i.borrowI64(v))
+					if err != nil {
+						panic(err)
+					}
+					i.heap.Release(v)
+					i.heap.Release(a)
+				case types.TypedArray[float32]:
+					err := arraySet(obj, i.stack[i.sp-2].I32(), v.F32())
+					if err != nil {
+						panic(err)
+					}
+					i.heap.Release(a)
+				case types.TypedArray[float64]:
+					err := arraySet(obj, i.stack[i.sp-2].I32(), v.F64())
+					if err != nil {
+						panic(err)
+					}
+					i.heap.Release(a)
+				case *types.Array:
+					err := arraySetRef(i, obj, i.stack[i.sp-2].I32(), v)
+					if err != nil {
+						panic(err)
+					}
+					i.heap.Release(v)
+					i.heap.Release(a)
+				case *HostArray:
+					err := arraySetHost(i, obj, i.stack[i.sp-2].I32(), v)
+					if err != nil {
+						panic(err)
+					}
+					i.heap.Release(v)
+					i.heap.Release(a)
+				default:
+					panic(ErrTypeMismatch)
+				}
 				i.sp -= 3
-				i.fr.ip++
+				i.fr.ip += 1
 			}
 		},
 		instr.ARRAY_FILL: func(c *threader) func(i *Interpreter) {
@@ -125191,134 +125243,68 @@ var (
 				if i.sp < 4 {
 					panic(ErrStackUnderflow)
 				}
-				size := int(i.stack[i.sp-1].I32())
-				val := i.stack[i.sp-2]
-				idx := int(i.stack[i.sp-3].I32())
-				ref := i.stack[i.sp-4]
-				if ref.Kind() != types.KindRef {
+				a := i.stack[i.sp-4]
+				v := i.stack[i.sp-2]
+				if a.Kind() != types.KindRef {
 					panic(ErrTypeMismatch)
 				}
-				addr := ref.Ref()
-				switch arr := i.heap.At(addr).(type) {
+				switch obj := i.heap.At(a.Ref()).(type) {
 				case types.TypedArray[bool]:
-					{
-						offset := idx
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(arr)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					v := i.stack[i.sp-2].Bool()
-					for k := idx; k < idx+size; k++ {
-						arr[k] = v
-					}
-				case types.TypedArray[int8]:
-					{
-						offset := idx
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(arr)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					v := int8(i.stack[i.sp-2].I32())
-					for k := idx; k < idx+size; k++ {
-						arr[k] = v
-					}
-				case types.TypedArray[int32]:
-					{
-						offset := idx
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(arr)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					v := i.stack[i.sp-2].I32()
-					for k := idx; k < idx+size; k++ {
-						arr[k] = v
-					}
-				case types.TypedArray[int64]:
-					{
-						offset := idx
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(arr)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					v := i.unboxI64(&i.stack[i.sp-2])
-					for k := idx; k < idx+size; k++ {
-						arr[k] = v
-					}
-				case types.TypedArray[float32]:
-					{
-						offset := idx
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(arr)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					v := i.stack[i.sp-2].F32()
-					for k := idx; k < idx+size; k++ {
-						arr[k] = v
-					}
-				case types.TypedArray[float64]:
-					{
-						offset := idx
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(arr)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					v := i.stack[i.sp-2].F64()
-					for k := idx; k < idx+size; k++ {
-						arr[k] = v
-					}
-				case *types.Array:
-					{
-						offset := idx
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := arr.Len()
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					arr.Fill(val, idx, size)
-				case *HostArray:
-					if err := arr.Fill(i, idx, size, val); err != nil {
+					err := arrayFill(obj, i.stack[i.sp-3].I32(), v.Bool(), i.stack[i.sp-1].I32())
+					if err != nil {
 						panic(err)
 					}
+					i.heap.Release(a)
+				case types.TypedArray[int8]:
+					err := arrayFill(obj, i.stack[i.sp-3].I32(), v.I8(), i.stack[i.sp-1].I32())
+					if err != nil {
+						panic(err)
+					}
+					i.heap.Release(a)
+				case types.TypedArray[int32]:
+					err := arrayFill(obj, i.stack[i.sp-3].I32(), v.I32(), i.stack[i.sp-1].I32())
+					if err != nil {
+						panic(err)
+					}
+					i.heap.Release(a)
+				case types.TypedArray[int64]:
+					err := arrayFill(obj, i.stack[i.sp-3].I32(), i.borrowI64(v), i.stack[i.sp-1].I32())
+					if err != nil {
+						panic(err)
+					}
+					i.heap.Release(v)
+					i.heap.Release(a)
+				case types.TypedArray[float32]:
+					err := arrayFill(obj, i.stack[i.sp-3].I32(), v.F32(), i.stack[i.sp-1].I32())
+					if err != nil {
+						panic(err)
+					}
+					i.heap.Release(a)
+				case types.TypedArray[float64]:
+					err := arrayFill(obj, i.stack[i.sp-3].I32(), v.F64(), i.stack[i.sp-1].I32())
+					if err != nil {
+						panic(err)
+					}
+					i.heap.Release(a)
+				case *types.Array:
+					err := arrayFillRef(i, obj, i.stack[i.sp-3].I32(), v, i.stack[i.sp-1].I32())
+					if err != nil {
+						panic(err)
+					}
+					i.heap.Release(v)
+					i.heap.Release(a)
+				case *HostArray:
+					err := arrayFillHost(i, obj, i.stack[i.sp-3].I32(), v, i.stack[i.sp-1].I32())
+					if err != nil {
+						panic(err)
+					}
+					i.heap.Release(v)
+					i.heap.Release(a)
 				default:
 					panic(ErrTypeMismatch)
 				}
-				i.heap.Dec(addr)
 				i.sp -= 4
-				i.fr.ip++
+				i.fr.ip += 1
 			}
 		},
 		instr.ARRAY_COPY: func(c *threader) func(i *Interpreter) {
@@ -125327,229 +125313,59 @@ var (
 				if i.sp < 5 {
 					panic(ErrStackUnderflow)
 				}
-				size := int(i.stack[i.sp-1].I32())
-				if size < 0 {
-					panic(ErrIndexOutOfRange)
-				}
-				srcOffset := int(i.stack[i.sp-2].I32())
-				srcRef := i.stack[i.sp-3]
-				dstOffset := int(i.stack[i.sp-4].I32())
-				dstRef := i.stack[i.sp-5]
-				if srcRef.Kind() != types.KindRef || dstRef.Kind() != types.KindRef {
+				dst := i.stack[i.sp-5]
+				src := i.stack[i.sp-3]
+				if dst.Kind() != types.KindRef {
 					panic(ErrTypeMismatch)
 				}
-				srcAddr := srcRef.Ref()
-				dstAddr := dstRef.Ref()
-				switch dst := i.heap.At(dstAddr).(type) {
+				switch obj := i.heap.At(dst.Ref()).(type) {
 				case types.TypedArray[bool]:
-					src, ok := i.heap.At(srcAddr).(types.TypedArray[bool])
-					if !ok {
-						panic(ErrTypeMismatch)
+					err := arrayCopy(obj, i.stack[i.sp-4].I32(), deref[types.TypedArray[bool]](i, src), i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32())
+					if err != nil {
+						panic(err)
 					}
-					{
-						offset := srcOffset
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(src)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					{
-						offset := dstOffset
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(dst)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					copy(dst[dstOffset:dstOffset+size], src[srcOffset:srcOffset+size])
 				case types.TypedArray[int8]:
-					src, ok := i.heap.At(srcAddr).(types.TypedArray[int8])
-					if !ok {
-						panic(ErrTypeMismatch)
+					err := arrayCopy(obj, i.stack[i.sp-4].I32(), deref[types.TypedArray[int8]](i, src), i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32())
+					if err != nil {
+						panic(err)
 					}
-					{
-						offset := srcOffset
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(src)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					{
-						offset := dstOffset
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(dst)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					copy(dst[dstOffset:dstOffset+size], src[srcOffset:srcOffset+size])
 				case types.TypedArray[int32]:
-					src, ok := i.heap.At(srcAddr).(types.TypedArray[int32])
-					if !ok {
-						panic(ErrTypeMismatch)
+					err := arrayCopy(obj, i.stack[i.sp-4].I32(), deref[types.TypedArray[int32]](i, src), i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32())
+					if err != nil {
+						panic(err)
 					}
-					{
-						offset := srcOffset
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(src)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					{
-						offset := dstOffset
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(dst)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					copy(dst[dstOffset:dstOffset+size], src[srcOffset:srcOffset+size])
 				case types.TypedArray[int64]:
-					src, ok := i.heap.At(srcAddr).(types.TypedArray[int64])
-					if !ok {
-						panic(ErrTypeMismatch)
+					err := arrayCopy(obj, i.stack[i.sp-4].I32(), deref[types.TypedArray[int64]](i, src), i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32())
+					if err != nil {
+						panic(err)
 					}
-					{
-						offset := srcOffset
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(src)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					{
-						offset := dstOffset
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(dst)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					copy(dst[dstOffset:dstOffset+size], src[srcOffset:srcOffset+size])
 				case types.TypedArray[float32]:
-					src, ok := i.heap.At(srcAddr).(types.TypedArray[float32])
-					if !ok {
-						panic(ErrTypeMismatch)
+					err := arrayCopy(obj, i.stack[i.sp-4].I32(), deref[types.TypedArray[float32]](i, src), i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32())
+					if err != nil {
+						panic(err)
 					}
-					{
-						offset := srcOffset
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(src)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					{
-						offset := dstOffset
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(dst)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					copy(dst[dstOffset:dstOffset+size], src[srcOffset:srcOffset+size])
 				case types.TypedArray[float64]:
-					src, ok := i.heap.At(srcAddr).(types.TypedArray[float64])
-					if !ok {
-						panic(ErrTypeMismatch)
+					err := arrayCopy(obj, i.stack[i.sp-4].I32(), deref[types.TypedArray[float64]](i, src), i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32())
+					if err != nil {
+						panic(err)
 					}
-					{
-						offset := srcOffset
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(src)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					{
-						offset := dstOffset
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(dst)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					copy(dst[dstOffset:dstOffset+size], src[srcOffset:srcOffset+size])
 				case *types.Array:
-					src, ok := i.heap.At(srcAddr).(*types.Array)
-					if !ok {
-						panic(ErrTypeMismatch)
+					err := arrayCopyRef(obj, i.stack[i.sp-4].I32(), deref[*types.Array](i, src), i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32())
+					if err != nil {
+						panic(err)
 					}
-					{
-						offset := srcOffset
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := src.Len()
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					{
-						offset := dstOffset
-						size := size
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := dst.Len()
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					dst.Copy(dstOffset, src, srcOffset, size)
 				case *HostArray:
-					for k := 0; k < size; k++ {
-						if err := dst.SetElement(i, dstOffset+k, i.arrayGet(srcAddr, srcOffset+k)); err != nil {
-							panic(err)
-						}
+					err := arrayCopyHost(i, obj, i.stack[i.sp-4].I32(), src, i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32())
+					if err != nil {
+						panic(err)
 					}
 				default:
 					panic(ErrTypeMismatch)
 				}
-				i.heap.Dec(srcAddr)
-				i.heap.Dec(dstAddr)
 				i.sp -= 5
-				i.fr.ip++
+				i.heap.Release(src)
+				i.heap.Release(dst)
+				i.fr.ip += 1
 			}
 		},
 		instr.ARRAY_APPEND: func(c *threader) func(i *Interpreter) {
@@ -125621,130 +125437,15 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				idx := int(i.stack[i.sp-1].I32())
-				ref := i.stack[i.sp-2]
-				if ref.Kind() != types.KindRef {
-					panic(ErrTypeMismatch)
+				a := i.stack[i.sp-2]
+				result, err := arrayDelete(i, a, i.stack[i.sp-1].I32())
+				if err != nil {
+					panic(err)
 				}
-				addr := ref.Ref()
-				var val types.Boxed
-				switch arr := i.heap.At(addr).(type) {
-				case types.TypedArray[bool]:
-					{
-						offset := idx
-						size := 1
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(arr)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					val = types.BoxI1(arr[idx])
-					copy(arr[idx:], arr[idx+1:])
-					i.heap.Set(addr, arr[:len(arr)-1])
-				case types.TypedArray[int8]:
-					{
-						offset := idx
-						size := 1
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(arr)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					val = types.BoxI8(arr[idx])
-					copy(arr[idx:], arr[idx+1:])
-					i.heap.Set(addr, arr[:len(arr)-1])
-				case types.TypedArray[int32]:
-					{
-						offset := idx
-						size := 1
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(arr)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					val = types.BoxI32(arr[idx])
-					copy(arr[idx:], arr[idx+1:])
-					i.heap.Set(addr, arr[:len(arr)-1])
-				case types.TypedArray[int64]:
-					{
-						offset := idx
-						size := 1
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(arr)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					val = i.boxI64(arr[idx])
-					copy(arr[idx:], arr[idx+1:])
-					i.heap.Set(addr, arr[:len(arr)-1])
-				case types.TypedArray[float32]:
-					{
-						offset := idx
-						size := 1
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(arr)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					val = types.BoxF32(arr[idx])
-					copy(arr[idx:], arr[idx+1:])
-					i.heap.Set(addr, arr[:len(arr)-1])
-				case types.TypedArray[float64]:
-					{
-						offset := idx
-						size := 1
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := len(arr)
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					val = types.BoxF64(arr[idx])
-					copy(arr[idx:], arr[idx+1:])
-					i.heap.Set(addr, arr[:len(arr)-1])
-				case *types.Array:
-					{
-						offset := idx
-						size := 1
-						if size < 0 {
-							panic(ErrIndexOutOfRange)
-						}
-						length := arr.Len()
-						if offset < 0 || offset+size > length {
-							panic(ErrIndexOutOfRange)
-						}
-					}
-					val = arr.Delete(idx)
-				case *HostArray:
-					removed, err := arr.Delete(i, idx)
-					if err != nil {
-						panic(err)
-					}
-					val = removed
-				default:
-					panic(ErrTypeMismatch)
-				}
-				i.heap.Dec(addr)
 				i.sp--
-				i.stack[i.sp-1] = val
-				i.fr.ip++
+				i.stack[i.sp-1] = result
+				i.heap.Release(a)
+				i.fr.ip += 1
 			}
 		},
 		instr.ARRAY_SLICE: func(c *threader) func(i *Interpreter) {
@@ -125753,14 +125454,12 @@ var (
 				if i.sp < 3 {
 					panic(ErrStackUnderflow)
 				}
-				out := i.slice(i.stack[i.sp-3], int(i.stack[i.sp-2].I32()), int(i.stack[i.sp-1].I32()))
-				newAddr := i.heap.Add(out)
-				i.window(newAddr, i.stack[i.sp-3], int(i.stack[i.sp-2].I32()), int(i.stack[i.sp-1].I32()))
-				addr := i.stack[i.sp-3].Ref()
-				i.heap.Dec(addr)
+				a := i.stack[i.sp-3]
+				result := arraySlice(i, a, i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32())
 				i.sp -= 2
-				i.stack[i.sp-1] = types.BoxRef(newAddr)
-				i.fr.ip++
+				i.stack[i.sp-1] = result
+				i.heap.Release(a)
+				i.fr.ip += 1
 			}
 		},
 		instr.ARRAY_ITER: func(c *threader) func(i *Interpreter) {
@@ -125875,52 +125574,29 @@ var (
 				if i.sp < 3 {
 					panic(ErrStackUnderflow)
 				}
-				val := i.stack[i.sp-1]
-				idx := int(i.stack[i.sp-2].I32())
-				ref := i.stack[i.sp-3]
-				if ref.Kind() != types.KindRef {
+				s := i.stack[i.sp-3]
+				v := i.stack[i.sp-1]
+				if s.Kind() != types.KindRef {
 					panic(ErrTypeMismatch)
 				}
-				addr := ref.Ref()
-				switch s := i.heap.At(addr).(type) {
+				switch obj := i.heap.At(s.Ref()).(type) {
 				case *types.Struct:
-					typ := s.Typ
-					if idx < 0 || idx >= len(typ.Fields) {
-						panic(ErrSegmentationFault)
-					}
-					field := typ.Fields[idx]
-					switch field.Kind {
-					case types.KindI32:
-						s.SetRaw(idx, uint64(uint32(val.I32())))
-					case types.KindI8:
-						s.SetRaw(idx, uint64(uint32(int32(val.I8()))))
-					case types.KindI1:
-						if val.Bool() {
-							s.SetRaw(idx, 1)
-						} else {
-							s.SetRaw(idx, 0)
-						}
-					case types.KindI64:
-						s.SetRaw(idx, uint64(i.unboxI64(&i.stack[i.sp-1])))
-					case types.KindF32:
-						s.SetRaw(idx, uint64(math.Float32bits(val.F32())))
-					case types.KindF64:
-						s.SetRaw(idx, math.Float64bits(val.F64()))
-					case types.KindRef:
-						i.heap.Release(s.SwapField(idx, val))
-					default:
-						panic(ErrTypeMismatch)
+					err := structSet(i, obj, i.stack[i.sp-2].I32(), v)
+					if err != nil {
+						panic(err)
 					}
 				case *HostStruct:
-					if err := s.SetField(i, idx, val); err != nil {
+					err := structSetHost(i, obj, i.stack[i.sp-2].I32(), v)
+					if err != nil {
 						panic(err)
 					}
 				default:
 					panic(ErrTypeMismatch)
 				}
-				i.heap.Dec(addr)
 				i.sp -= 3
-				i.fr.ip++
+				i.heap.Release(v)
+				i.heap.Release(s)
+				i.fr.ip += 1
 			}
 		},
 		instr.MAP_NEW: func(c *threader) func(i *Interpreter) {
@@ -126020,38 +125696,33 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
+				m := i.stack[i.sp-2]
 				key := i.stack[i.sp-1]
-				ref := i.stack[i.sp-2]
-				if ref.Kind() != types.KindRef {
+				var result types.Boxed
+				if m.Kind() != types.KindRef {
 					panic(ErrTypeMismatch)
 				}
-				addr := ref.Ref()
-				var result types.Boxed
-				switch m := i.heap.At(addr).(type) {
+				switch obj := i.heap.At(m.Ref()).(type) {
 				case *types.Map:
-					if !m.Accepts(key) {
-						panic(ErrTypeMismatch)
-					}
-					var ok bool
-					result, ok = m.Load(key)
-					if !ok {
-						result = m.Zero
-					}
-					i.heap.Retain(result)
-					i.heap.Release(key)
-				case *HostMap:
-					value, _, err := m.Get(i, key)
+					out, err := mapGet(i, obj, key)
 					if err != nil {
 						panic(err)
 					}
-					result = value
+					result = out
+				case *HostMap:
+					out, err := mapGetHost(i, obj, key)
+					if err != nil {
+						panic(err)
+					}
+					result = out
 				default:
 					panic(ErrTypeMismatch)
 				}
-				i.heap.Dec(addr)
 				i.sp--
 				i.stack[i.sp-1] = result
-				i.fr.ip++
+				i.heap.Release(key)
+				i.heap.Release(m)
+				i.fr.ip += 1
 			}
 		},
 		instr.MAP_LOOKUP: func(c *threader) func(i *Interpreter) {
@@ -126060,38 +125731,36 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
+				m := i.stack[i.sp-2]
 				key := i.stack[i.sp-1]
-				ref := i.stack[i.sp-2]
-				if ref.Kind() != types.KindRef {
+				var result types.Boxed
+				var flag types.Boxed
+				if m.Kind() != types.KindRef {
 					panic(ErrTypeMismatch)
 				}
-				addr := ref.Ref()
-				var result types.Boxed
-				var found bool
-				switch m := i.heap.At(addr).(type) {
+				switch obj := i.heap.At(m.Ref()).(type) {
 				case *types.Map:
-					if !m.Accepts(key) {
-						panic(ErrTypeMismatch)
-					}
-					result, found = m.Load(key)
-					if !found {
-						result = m.Zero
-					}
-					i.heap.Retain(result)
-					i.heap.Release(key)
-				case *HostMap:
-					value, present, err := m.Get(i, key)
+					out, ok, err := mapLookup(i, obj, key)
 					if err != nil {
 						panic(err)
 					}
-					result, found = value, present
+					result = out
+					flag = types.BoxI1(ok)
+				case *HostMap:
+					out, ok, err := mapLookupHost(i, obj, key)
+					if err != nil {
+						panic(err)
+					}
+					result = out
+					flag = types.BoxI1(ok)
 				default:
 					panic(ErrTypeMismatch)
 				}
-				i.heap.Dec(addr)
 				i.stack[i.sp-2] = result
-				i.stack[i.sp-1] = types.BoxI1(found)
-				i.fr.ip++
+				i.stack[i.sp-1] = flag
+				i.heap.Release(key)
+				i.heap.Release(m)
+				i.fr.ip += 1
 			}
 		},
 		instr.MAP_SET: func(c *threader) func(i *Interpreter) {
@@ -126100,29 +125769,31 @@ var (
 				if i.sp < 3 {
 					panic(ErrStackUnderflow)
 				}
-				value := i.stack[i.sp-1]
+				m := i.stack[i.sp-3]
 				key := i.stack[i.sp-2]
-				ref := i.stack[i.sp-3]
-				if ref.Kind() != types.KindRef {
+				val := i.stack[i.sp-1]
+				if m.Kind() != types.KindRef {
 					panic(ErrTypeMismatch)
 				}
-				addr := ref.Ref()
-				switch m := i.heap.At(addr).(type) {
+				switch obj := i.heap.At(m.Ref()).(type) {
 				case *types.Map:
-					if !m.Accepts(key) {
-						panic(ErrTypeMismatch)
+					err := mapSet(i, obj, key, val)
+					if err != nil {
+						panic(err)
 					}
-					m.Store(key, value)
 				case *HostMap:
-					if err := m.Set(i, key, value); err != nil {
+					err := mapSetHost(i, obj, key, val)
+					if err != nil {
 						panic(err)
 					}
 				default:
 					panic(ErrTypeMismatch)
 				}
-				i.heap.Dec(addr)
 				i.sp -= 3
-				i.fr.ip++
+				i.heap.Release(val)
+				i.heap.Release(key)
+				i.heap.Release(m)
+				i.fr.ip += 1
 			}
 		},
 		instr.MAP_DELETE: func(c *threader) func(i *Interpreter) {
@@ -126131,29 +125802,29 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
+				m := i.stack[i.sp-2]
 				key := i.stack[i.sp-1]
-				ref := i.stack[i.sp-2]
-				if ref.Kind() != types.KindRef {
+				if m.Kind() != types.KindRef {
 					panic(ErrTypeMismatch)
 				}
-				addr := ref.Ref()
-				switch m := i.heap.At(addr).(type) {
+				switch obj := i.heap.At(m.Ref()).(type) {
 				case *types.Map:
-					if !m.Accepts(key) {
-						panic(ErrTypeMismatch)
+					err := mapDelete(obj, key)
+					if err != nil {
+						panic(err)
 					}
-					m.Delete(key)
-					i.heap.Release(key)
 				case *HostMap:
-					if err := m.Delete(i, key); err != nil {
+					err := mapDeleteHost(i, obj, key)
+					if err != nil {
 						panic(err)
 					}
 				default:
 					panic(ErrTypeMismatch)
 				}
-				i.heap.Dec(addr)
 				i.sp -= 2
-				i.fr.ip++
+				i.heap.Release(key)
+				i.heap.Release(m)
+				i.fr.ip += 1
 			}
 		},
 		instr.MAP_CLEAR: func(c *threader) func(i *Interpreter) {
@@ -126162,22 +125833,21 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				ref := i.stack[i.sp-1]
-				if ref.Kind() != types.KindRef {
+				m := i.stack[i.sp-1]
+				if m.Kind() != types.KindRef {
 					panic(ErrTypeMismatch)
 				}
-				addr := ref.Ref()
-				switch m := i.heap.At(addr).(type) {
+				switch obj := i.heap.At(m.Ref()).(type) {
 				case *types.Map:
-					m.Clear()
+					mapClear(obj)
 				case *HostMap:
-					m.Clear()
+					mapClearHost(obj)
 				default:
 					panic(ErrTypeMismatch)
 				}
-				i.heap.Dec(addr)
 				i.sp--
-				i.fr.ip++
+				i.heap.Release(m)
+				i.fr.ip += 1
 			}
 		},
 		instr.CLOSURE_NEW: func(c *threader) func(i *Interpreter) {

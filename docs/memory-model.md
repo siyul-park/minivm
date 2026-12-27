@@ -41,7 +41,6 @@ While native code runs, the tcache (`jit-internals.md`, Reserve) owns the struct
 | native `SUSPEND` and `RESUME` of a suspended body | moves the slots and stacks of the body's frame and of every frame above it into the handle's image and back, and the handle between the prompt and the clause, as threaded `SUSPEND` and `RESUME` do; each unwinding activation retains the arguments it lent its callee, which the image's callee frame then owns, as materialization does, and its rewind releases them; an inner prompt's handle moves into the image with its reference, as threaded `SUSPEND` captures it, and back to a native prompt on rewind; native code and Go share writing the image (`jit-internals.md`, Exits, Suspend); the handle suspended to is re-armed when the prompt holds its only reference, and otherwise Go moves the image to a new handle the prompt then owns and leaves the old one consumed with its other holders (`ExitSuspend`), as threaded `SUSPEND` does |
 | served `RESUME` or `RESUME_THROW` (`ExitResume`) | native code hands the values and the handle, each owned, to threaded `RESUME`, which runs on a stand-in frame and leaves the results or the clause's values and handle owned in the callee frame's slots, as a served call leaves its results |
 | value opcode (`interp/ops.go`) | borrows its operands and retains what it stores; a result belongs to the caller. The exact handler writes the results, then releases each operand that can name a heap cell, so a trap leaves every operand |
-| container opcode (`array.*`, `struct.*`, `map.*`) | as the container method it runs (Container Ownership) |
 
 Transfers `MUST` preserve counts exactly. Native execution `MAY` borrow backing storage, but deopt/exits `MUST` restore interpreter ownership.
 
@@ -51,7 +50,7 @@ Transfers `MUST` preserve counts exactly. Native execution `MAY` borrow backing 
 
 The key kind (`MapType.KeyKind`, which is `KindAny` for an `any` key) fixes how a key is stored and compared. `value-representation.md`, Map Key Words, owns the table word each key kind stores and how it matches.
 
-An `i64` key outside the inline range is a map-owned `I64` heap cell: `Store` and `Swap` adopt the incoming cell when the caller holds the only reference, else copy it, and release a cell whose value fits inline. `Range` lends the cell; `map.iter` hands out fresh copies, so a guest never holds the map's own cell. `Accepts` is the check before a key enters: a scalar fits unless the map is keyed by a reference type, and a reference fits a `string` map when it is a `String`, an `i64` map when it is an `I64`, and any other reference-keyed map always; an `any` map also takes a scalar.
+An `i64` key outside the inline range is an `I64` heap cell the map holds a reference to: `Store` and `Swap` adopt the incoming cell, which other owners may share, and release one whose value fits inline. `Range` lends the cell; `map.iter` hands out fresh copies. `Accepts` is the check before a key enters: a scalar fits unless the map is keyed by a reference type, and a reference fits a `string` map when it is a `String`, an `i64` map when it is an `I64`, and any other reference-keyed map always; an `any` map also takes a scalar.
 
 | Part | Contract |
 |---|---|

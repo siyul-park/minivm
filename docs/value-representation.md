@@ -95,7 +95,7 @@ A map key is one table word whose form depends on the map's key kind (`memory-mo
 | Key kind | Table word |
 |---|---|
 | `i1`, `i8`, `i32` | the value zero-extended to its own width: `i1` 0 or 1, `i8` the low byte, `i32` the low 32 bits |
-| `i64` | all 64 bits when the value fits the inline range, else the `Boxed` ref of a map-owned `I64` cell |
+| `i64` | all 64 bits when the value fits the inline range, else the `Boxed` ref of an `I64` cell the map holds |
 | `f32`, `f64` | the raw bits (`f32` in the low 32); `-0` is stored as `+0` |
 | `string`, other reference types | the `Boxed` word |
 | `any` (`KindAny`) | the `Boxed` word; `i8` and `i32` retag to `i32`, `i1` to `i32` 0 or 1 (any nonzero payload is 1), and floats follow the float rule |

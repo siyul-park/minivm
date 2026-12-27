@@ -855,6 +855,193 @@ func arrayLenHost(a *HostArray) int32 {
 	return int32(a.Len())
 }
 
+//op:array.set
+func arraySet[T types.Scalar](a types.TypedArray[T], at int32, v T) error {
+	if err := within(len(a), at, 1); err != nil {
+		return err
+	}
+	a[at] = v
+	return nil
+}
+
+//op:array.set
+func arraySetRef(i *Interpreter, a *types.Array, at int32, v types.Boxed) error {
+	if err := within(a.Len(), at, 1); err != nil {
+		return err
+	}
+	i.heap.Retain(v)
+	i.heap.Release(a.SwapIndex(int(at), v))
+	return nil
+}
+
+//op:array.set
+func arraySetHost(i *Interpreter, a *HostArray, at int32, v types.Boxed) error {
+	return lend(i, v, func() error {
+		return a.SetElement(i, int(at), v)
+	})
+}
+
+//op:array.fill
+func arrayFill[T types.Scalar](a types.TypedArray[T], at int32, v T, n int32) error {
+	if err := within(len(a), at, n); err != nil {
+		return err
+	}
+	window := a[at : at+n]
+	for k := range window {
+		window[k] = v
+	}
+	return nil
+}
+
+//op:array.fill
+func arrayFillRef(i *Interpreter, a *types.Array, at int32, v types.Boxed, n int32) error {
+	if err := within(a.Len(), at, n); err != nil {
+		return err
+	}
+	i.heap.Retain(v)
+	a.Fill(v, int(at), int(n))
+	return nil
+}
+
+//op:array.fill
+func arrayFillHost(i *Interpreter, a *HostArray, at int32, v types.Boxed, n int32) error {
+	return lend(i, v, func() error {
+		return a.Fill(i, int(at), int(n), v)
+	})
+}
+
+//op:array.copy
+func arrayCopy[T types.Scalar](dst types.TypedArray[T], at int32, src types.TypedArray[T], from, n int32) error {
+	if err := within(len(src), from, n); err != nil {
+		return err
+	}
+	if err := within(len(dst), at, n); err != nil {
+		return err
+	}
+	copy(dst[at:at+n], src[from:from+n])
+	return nil
+}
+
+//op:array.copy
+func arrayCopyRef(dst *types.Array, at int32, src *types.Array, from, n int32) error {
+	if err := within(src.Len(), from, n); err != nil {
+		return err
+	}
+	if err := within(dst.Len(), at, n); err != nil {
+		return err
+	}
+	dst.Copy(int(at), src, int(from), int(n))
+	return nil
+}
+
+// arrayCopyHost writes one element at a time, so a failure leaves those before
+// it written.
+//
+//op:array.copy
+func arrayCopyHost(i *Interpreter, dst *HostArray, at int32, src types.Boxed, from, n int32) error {
+	if n < 0 {
+		return ErrIndexOutOfRange
+	}
+	if src.Kind() != types.KindRef {
+		return ErrTypeMismatch
+	}
+	for k := range int(n) {
+		if err := dst.SetElement(i, int(at)+k, i.arrayGet(src.Ref(), int(from)+k)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+//op:array.delete
+func arrayDelete(i *Interpreter, a types.Boxed, at int32) (types.Boxed, error) {
+	if a.Kind() != types.KindRef {
+		return 0, ErrTypeMismatch
+	}
+	addr := a.Ref()
+	switch arr := i.heap.At(addr).(type) {
+	case types.TypedArray[bool]:
+		return remove(i, addr, arr, at, types.BoxI1)
+	case types.TypedArray[int8]:
+		return remove(i, addr, arr, at, types.BoxI8)
+	case types.TypedArray[int32]:
+		return remove(i, addr, arr, at, types.BoxI32)
+	case types.TypedArray[int64]:
+		return remove(i, addr, arr, at, i.boxI64)
+	case types.TypedArray[float32]:
+		return remove(i, addr, arr, at, types.BoxF32)
+	case types.TypedArray[float64]:
+		return remove(i, addr, arr, at, types.BoxF64)
+	case *types.Array:
+		if err := within(arr.Len(), at, 1); err != nil {
+			return 0, err
+		}
+		return arr.Delete(int(at)), nil
+	case *HostArray:
+		return arr.Delete(i, int(at))
+	default:
+		return 0, ErrTypeMismatch
+	}
+}
+
+// remove takes the element at at out of the typed array at addr and returns it
+// boxed, before anything changes.
+func remove[T types.Scalar](i *Interpreter, addr int, a types.TypedArray[T], at int32, box func(T) types.Boxed) (types.Boxed, error) {
+	if err := within(len(a), at, 1); err != nil {
+		return 0, err
+	}
+	out := box(a[at])
+	copy(a[at:], a[at+1:])
+	i.heap.Set(addr, a[:len(a)-1])
+	return out, nil
+}
+
+//op:array.slice
+func arraySlice(i *Interpreter, a types.Boxed, start, end int32) types.Boxed {
+	addr := i.heap.Add(i.slice(a, int(start), int(end)))
+	i.window(addr, a, int(start), int(end))
+	return types.BoxRef(addr)
+}
+
+//op:struct.set
+func structSet(i *Interpreter, s *types.Struct, at int32, v types.Boxed) error {
+	if err := within(len(s.Typ.Fields), at, 1); err != nil {
+		return ErrSegmentationFault
+	}
+	n := int(at)
+	switch s.Typ.Fields[n].Kind {
+	case types.KindI1:
+		var bit uint64
+		if v.Bool() {
+			bit = 1
+		}
+		s.SetRaw(n, bit)
+	case types.KindI8:
+		s.SetRaw(n, uint64(uint32(int32(v.I8()))))
+	case types.KindI32:
+		s.SetRaw(n, uint64(uint32(v.I32())))
+	case types.KindI64:
+		s.SetRaw(n, uint64(i.borrowI64(v)))
+	case types.KindF32:
+		s.SetRaw(n, uint64(math.Float32bits(v.F32())))
+	case types.KindF64:
+		s.SetRaw(n, math.Float64bits(v.F64()))
+	case types.KindRef:
+		i.heap.Retain(v)
+		i.heap.Release(s.SwapField(n, v))
+	default:
+		return ErrTypeMismatch
+	}
+	return nil
+}
+
+//op:struct.set
+func structSetHost(i *Interpreter, s *HostStruct, at int32, v types.Boxed) error {
+	return lend(i, v, func() error {
+		return s.SetField(i, int(at), v)
+	})
+}
+
 //op:map.len
 func mapLen(m *types.Map) int32 {
 	return int32(m.Len())
@@ -863,6 +1050,112 @@ func mapLen(m *types.Map) int32 {
 //op:map.len
 func mapLenHost(m *HostMap) int32 {
 	return int32(m.Len())
+}
+
+//op:map.get
+func mapGet(i *Interpreter, m *types.Map, key types.Boxed) (types.Boxed, error) {
+	val, _, err := mapLookup(i, m, key)
+	return val, err
+}
+
+//op:map.get
+func mapGetHost(i *Interpreter, m *HostMap, key types.Boxed) (types.Boxed, error) {
+	val, _, err := mapLookupHost(i, m, key)
+	return val, err
+}
+
+//op:map.lookup
+func mapLookup(i *Interpreter, m *types.Map, key types.Boxed) (types.Boxed, bool, error) {
+	if !m.Accepts(key) {
+		return 0, false, ErrTypeMismatch
+	}
+	val, ok := m.Load(key)
+	if !ok {
+		val = m.Zero
+	}
+	i.heap.Retain(val)
+	return val, ok, nil
+}
+
+//op:map.lookup
+func mapLookupHost(i *Interpreter, m *HostMap, key types.Boxed) (val types.Boxed, ok bool, err error) {
+	err = lend(i, key, func() error {
+		val, ok, err = m.Get(i, key)
+		return err
+	})
+	return val, ok, err
+}
+
+//op:map.set
+func mapSet(i *Interpreter, m *types.Map, key, val types.Boxed) error {
+	if !m.Accepts(key) {
+		return ErrTypeMismatch
+	}
+	i.heap.Retain(key)
+	i.heap.Retain(val)
+	m.Store(key, val)
+	return nil
+}
+
+//op:map.set
+func mapSetHost(i *Interpreter, m *HostMap, key, val types.Boxed) error {
+	return lend(i, key, func() error {
+		return lend(i, val, func() error {
+			return m.Set(i, key, val)
+		})
+	})
+}
+
+//op:map.delete
+func mapDelete(m *types.Map, key types.Boxed) error {
+	if !m.Accepts(key) {
+		return ErrTypeMismatch
+	}
+	m.Delete(key)
+	return nil
+}
+
+//op:map.delete
+func mapDeleteHost(i *Interpreter, m *HostMap, key types.Boxed) error {
+	return lend(i, key, func() error {
+		return m.Delete(i, key)
+	})
+}
+
+//op:map.clear
+func mapClear(m *types.Map) {
+	m.Clear()
+}
+
+//op:map.clear
+func mapClearHost(m *HostMap) {
+	m.Clear()
+}
+
+// lend runs consume, which releases a reference to v when it succeeds, on a
+// reference of its own, so v stays the caller's whether it succeeds, fails or
+// panics.
+func lend(i *Interpreter, v types.Boxed, consume func() error) error {
+	i.heap.Retain(v)
+	consumed := false
+	defer func() {
+		if !consumed {
+			i.heap.Release(v)
+		}
+	}()
+	if err := consume(); err != nil {
+		return err
+	}
+	consumed = true
+	return nil
+}
+
+// within traps unless the n elements from from lie within length.
+func within(length int, from, n int32) error {
+	if n < 0 || from < 0 || int(from)+int(n) > length {
+		return ErrIndexOutOfRange
+	}
+	return nil
 }
 
 // signed is v saturated to the range of low and high: NaN is zero.

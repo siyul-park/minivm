@@ -92,9 +92,6 @@ func containerFallback(op instr.Opcode, index jen.Code, advance int) []jen.Code 
 }
 
 func arrayStore(state *state, current step) (value, error) {
-	if state.standalone {
-		return value{op: current.op, head: current.op, handler: arraySet()}, nil
-	}
 	if len(state.stack) != 3 {
 		return value{}, fmt.Errorf("array.set needs three pending values")
 	}
@@ -121,20 +118,6 @@ func arrayStore(state *state, current step) (value, error) {
 	)...)
 	state.stack = nil
 	return value{op: current.op, head: container.head, compile: fused(container.head, compile, body...)}, nil
-}
-
-func arraySet() jen.Code {
-	return handler(
-		underflow(3),
-		jen.Id("val").Op(":=").Add(top(1)),
-		jen.Id("idx").Op(":=").Id("int").Call(top(2).Dot("I32").Call()),
-		jen.Id("ref").Op(":=").Add(top(3)),
-		reference(jen.Id("ref")),
-		jen.Id("i").Dot("arraySet").Call(jen.Id("ref").Dot("Ref").Call(), jen.Id("idx"), jen.Id("val")),
-		jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("ref").Dot("Ref").Call()),
-		jen.Id("i").Dot("sp").Op("-=").Lit(3),
-		next(),
-	)
 }
 
 // typed reports whether container names the typed array it holds: a constant,
@@ -198,65 +181,6 @@ func arrayNew() jen.Code {
 	))
 }
 
-func arrayFill() jen.Code {
-	return handler(underflow(4),
-		jen.Id("size").Op(":=").Id("int").Call(top(1).Dot("I32").Call()),
-		jen.Id("val").Op(":=").Add(top(2)),
-		jen.Id("idx").Op(":=").Id("int").Call(top(3).Dot("I32").Call()),
-		container(4),
-		arrayHeap(func(e typedElem) []jen.Code {
-			return []jen.Code{
-				bounds(jen.Id("idx"), jen.Id("size"), jen.Id("arr")),
-				jen.Id("v").Op(":=").Add(e.read(top(2))),
-				jen.For(jen.Id("k").Op(":=").Id("idx"), jen.Id("k").Op("<").Id("idx").Op("+").Id("size"), jen.Id("k").Op("++")).Block(jen.Id("arr").Index(jen.Id("k")).Op("=").Id("v")),
-			}
-		},
-			genericArrayCase(
-				boundsOf(jen.Id("idx"), jen.Id("size"), jen.Id("arr").Dot("Len").Call()),
-				jen.Id("arr").Dot("Fill").Call(jen.Id("val"), jen.Id("idx"), jen.Id("size")),
-			),
-			hostArrayCase(check(jen.Id("arr").Dot("Fill").Call(jen.Id("i"), jen.Id("idx"), jen.Id("size"), jen.Id("val")))),
-		),
-		jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("addr")),
-		jen.Id("i").Dot("sp").Op("-=").Lit(4),
-		next(),
-	)
-}
-
-func arrayCopy() jen.Code {
-	return handler(underflow(5),
-		jen.Id("size").Op(":=").Id("int").Call(top(1).Dot("I32").Call()),
-		negative(jen.Id("size")),
-		jen.Id("srcOffset").Op(":=").Id("int").Call(top(2).Dot("I32").Call()),
-		jen.Id("srcRef").Op(":=").Add(top(3)),
-		jen.Id("dstOffset").Op(":=").Id("int").Call(top(4).Dot("I32").Call()),
-		jen.Id("dstRef").Op(":=").Add(top(5)),
-		jen.If(jen.Id("srcRef").Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef").Op("||").Id("dstRef").Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef")).Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
-		jen.Id("srcAddr").Op(":=").Id("srcRef").Dot("Ref").Call(),
-		jen.Id("dstAddr").Op(":=").Id("dstRef").Dot("Ref").Call(),
-		jen.Switch(jen.Id("dst").Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id("dstAddr")).Assert(jen.Type())).Block(
-			append(
-				copyCases(),
-				genericArrayCase(
-					jen.List(jen.Id("src"), jen.Id("ok")).Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id("srcAddr")).Assert(jen.Op("*").Qual(typesPkg, "Array")),
-					jen.If(jen.Op("!").Id("ok")).Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
-					boundsOf(jen.Id("srcOffset"), jen.Id("size"), jen.Id("src").Dot("Len").Call()),
-					boundsOf(jen.Id("dstOffset"), jen.Id("size"), jen.Id("dst").Dot("Len").Call()),
-					jen.Id("dst").Dot("Copy").Call(jen.Id("dstOffset"), jen.Id("src"), jen.Id("srcOffset"), jen.Id("size")),
-				),
-				hostArrayCase(jen.For(jen.Id("k").Op(":=").Lit(0), jen.Id("k").Op("<").Id("size"), jen.Id("k").Op("++")).Block(
-					check(jen.Id("dst").Dot("SetElement").Call(jen.Id("i"), jen.Id("dstOffset").Op("+").Id("k"), jen.Id("i").Dot("arrayGet").Call(jen.Id("srcAddr"), jen.Id("srcOffset").Op("+").Id("k")))),
-				)),
-				jen.Default().Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
-			)...,
-		),
-		jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("srcAddr")),
-		jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("dstAddr")),
-		jen.Id("i").Dot("sp").Op("-=").Lit(5),
-		next(),
-	)
-}
-
 func arrayAppend() jen.Code {
 	return handler(underflow(1),
 		jen.Id("n").Op(":=").Id("int").Call(top(1).Dot("I32").Call()),
@@ -278,49 +202,6 @@ func arrayAppend() jen.Code {
 			hostArrayCase(check(jen.Id("arr").Dot("Append").Call(jen.Id("i"), jen.Id("i").Dot("stack").Index(jen.Id("base"), jen.Id("base").Op("+").Id("n"))))),
 		),
 		jen.Id("i").Dot("sp").Op("-=").Id("n").Op("+").Lit(1),
-		next(),
-	)
-}
-
-func arrayDelete() jen.Code {
-	return handler(underflow(2),
-		jen.Id("idx").Op(":=").Id("int").Call(top(1).Dot("I32").Call()),
-		container(2),
-		jen.Var().Id("val").Qual(typesPkg, "Boxed"),
-		arrayHeap(func(e typedElem) []jen.Code {
-			return []jen.Code{
-				bounds(jen.Id("idx"), jen.Lit(1), jen.Id("arr")),
-				jen.Id("val").Op("=").Add(boxElem(e.kind, jen.Id("arr"), jen.Id("idx"))),
-				jen.Id("copy").Call(jen.Id("arr").Index(jen.Id("idx").Op(":")), jen.Id("arr").Index(jen.Id("idx").Op("+").Lit(1).Op(":"))),
-				jen.Id("i").Dot("heap").Dot("Set").Call(jen.Id("addr"), jen.Id("arr").Index(jen.Op(":").Id("len").Call(jen.Id("arr")).Op("-").Lit(1))),
-			}
-		},
-			genericArrayCase(
-				boundsOf(jen.Id("idx"), jen.Lit(1), jen.Id("arr").Dot("Len").Call()),
-				jen.Id("val").Op("=").Id("arr").Dot("Delete").Call(jen.Id("idx")),
-			),
-			hostArrayCase(
-				jen.List(jen.Id("removed"), jen.Id("err")).Op(":=").Id("arr").Dot("Delete").Call(jen.Id("i"), jen.Id("idx")),
-				jen.If(jen.Id("err").Op("!=").Nil()).Block(jen.Panic(jen.Id("err"))),
-				jen.Id("val").Op("=").Id("removed"),
-			),
-		),
-		jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("addr")),
-		jen.Id("i").Dot("sp").Op("--"),
-		top(1).Op("=").Id("val"),
-		next(),
-	)
-}
-
-func arraySlice() jen.Code {
-	return handler(underflow(3),
-		jen.Id("out").Op(":=").Id("i").Dot("slice").Call(top(3), jen.Id("int").Call(top(2).Dot("I32").Call()), jen.Id("int").Call(top(1).Dot("I32").Call())),
-		jen.Id("newAddr").Op(":=").Id("i").Dot("heap").Dot("Add").Call(jen.Id("out")),
-		jen.Id("i").Dot("window").Call(jen.Id("newAddr"), top(3), jen.Id("int").Call(top(2).Dot("I32").Call()), jen.Id("int").Call(top(1).Dot("I32").Call())),
-		jen.Id("addr").Op(":=").Add(top(3)).Dot("Ref").Call(),
-		jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("addr")),
-		jen.Id("i").Dot("sp").Op("-=").Lit(2),
-		top(1).Op("=").Qual(typesPkg, "BoxRef").Call(jen.Id("newAddr")),
 		next(),
 	)
 }
@@ -396,22 +277,6 @@ func genericArrayCase(body ...jen.Code) jen.Code {
 	return jen.Case(jen.Op("*").Qual(typesPkg, "Array")).Block(body...)
 }
 
-// copyCases are the typed destination cases of arrayCopy: the source must be
-// the same instantiation.
-func copyCases() []jen.Code {
-	cases := make([]jen.Code, 0, len(typedElems)+3)
-	for _, e := range typedElems {
-		cases = append(cases, jen.Case(e.array()).Block(
-			jen.List(jen.Id("src"), jen.Id("ok")).Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id("srcAddr")).Assert(e.array()),
-			jen.If(jen.Op("!").Id("ok")).Block(jen.Panic(jen.Id("ErrTypeMismatch"))),
-			bounds(jen.Id("srcOffset"), jen.Id("size"), jen.Id("src")),
-			bounds(jen.Id("dstOffset"), jen.Id("size"), jen.Id("dst")),
-			jen.Id("copy").Call(window(jen.Id("dst"), "dstOffset", "size"), window(jen.Id("src"), "srcOffset", "size")),
-		))
-	}
-	return cases
-}
-
 // array is the type of a typed array of e.
 func (e typedElem) array() jen.Code {
 	return jen.Qual(typesPkg, "TypedArray").Index(jen.Id(e.typ.Elem().Name()))
@@ -433,22 +298,6 @@ func (e typedElem) kindConst() string {
 	return "Kind" + must(fieldKindName(e.kind))
 }
 
-// bounds traps unless [offset, offset+size) lies within slice.
-func bounds(offset, size, slice jen.Code) jen.Code {
-	return boundsOf(offset, size, jen.Id("len").Call(slice))
-}
-
-// boundsOf traps unless [offset, offset+size) lies within length.
-func boundsOf(offset, size, length jen.Code) jen.Code {
-	return jen.Block(
-		jen.Id("offset").Op(":=").Add(offset),
-		jen.Id("size").Op(":=").Add(size),
-		negative(jen.Id("size")),
-		jen.Id("length").Op(":=").Add(length),
-		indexGuard(jen.Id("offset"), jen.Id("size"), jen.Id("length")),
-	)
-}
-
 // negative traps on a size below zero.
 func negative(size jen.Code) jen.Code {
 	return jen.If(jen.Add(size).Op("<").Lit(0)).Block(jen.Panic(jen.Id("ErrIndexOutOfRange")))
@@ -458,9 +307,4 @@ func indexGuard(offset, size, length jen.Code) jen.Code {
 	return jen.If(jen.Add(offset).Op("<").Lit(0).Op("||").Add(offset).Op("+").Add(size).Op(">").Add(length)).Block(
 		jen.Panic(jen.Id("ErrIndexOutOfRange")),
 	)
-}
-
-// window is the n-element subslice of slice from offset.
-func window(slice jen.Code, offset, n string) *jen.Statement {
-	return jen.Add(slice).Index(jen.Id(offset).Op(":").Id(offset).Op("+").Id(n))
 }

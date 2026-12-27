@@ -909,18 +909,16 @@ func TestMap_Store(t *testing.T) {
 		require.Equal(t, 1, h.Count(key.Ref()))
 	})
 
-	t.Run("a shared wide cell is copied", func(t *testing.T) {
+	t.Run("a shared wide cell is adopted", func(t *testing.T) {
 		for _, typ := range []types.Type{types.TypeI64(), types.TypeAny()} {
 			h := newHeap()
 			m := types.NewMap(h, types.NewMapType(typ, types.TypeI32()), 0)
 			key := cell(h, 1<<50)
 			h.Inc(key.Ref(), 1)
 			m.Store(key, types.BoxI32(1))
-			require.Equal(t, 1, h.Count(key.Ref()), typ.String())
+			require.Equal(t, 2, h.Count(key.Ref()), typ.String())
 			m.Range(func(stored, _ types.Boxed) bool {
-				require.NotEqual(t, key, stored)
-				require.Equal(t, types.I64(1<<50), h.At(stored.Ref()))
-				require.Equal(t, 1, h.Count(stored.Ref()))
+				require.Equal(t, key, stored)
 				return true
 			})
 		}

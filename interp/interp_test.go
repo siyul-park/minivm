@@ -16352,6 +16352,153 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps the operands of a store whose replaced element panics when it closes", func(t *testing.T) {
+		arr, rec := types.NewArrayType(types.TypeAny()), types.NewStructType(types.NewStructField(types.TypeAny()))
+		typ := types.NewMapType(types.TypeI32(), types.TypeAny())
+		tests := []struct {
+			name  string
+			code  func(b *instr.Builder)
+			build func(vm *interp.Interpreter, closer types.Boxed) types.Value
+		}{
+			{
+				name: "array.set",
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.GLOBAL_GET, 1).Emit(instr.ARRAY_SET)
+				},
+				build: func(vm *interp.Interpreter, closer types.Boxed) types.Value {
+					return newArray(vm.Heap(), arr, closer)
+				},
+			},
+			{
+				name: "struct.set",
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.GLOBAL_GET, 1).Emit(instr.STRUCT_SET)
+				},
+				build: func(vm *interp.Interpreter, closer types.Boxed) types.Value {
+					return types.NewStruct(vm.Heap(), rec, closer)
+				},
+			},
+			{
+				name: "map.set",
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.GLOBAL_GET, 1).Emit(instr.MAP_SET)
+				},
+				build: func(vm *interp.Interpreter, closer types.Boxed) types.Value {
+					m := types.NewMap(vm.Heap(), typ, 0)
+					m.Store(types.BoxI32(0), closer)
+					return m
+				},
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				b := instr.NewBuilder()
+				tt.code(b)
+				code, err := b.Assemble()
+				require.NoError(t, err)
+				prog := program.New(code, program.WithGlobals(types.TypeAny(), types.TypeAny()), program.WithTypes(arr, rec, typ))
+				vm := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithTick(1))
+				defer vm.Close()
+
+				closer := &panicCloser{}
+				closerAddr, err := vm.Alloc(closer)
+				require.NoError(t, err)
+				holder, err := vm.Alloc(tt.build(vm, types.BoxRef(closerAddr)))
+				require.NoError(t, err)
+				require.NoError(t, vm.SetGlobal(0, types.BoxRef(holder)))
+				value, err := vm.Alloc(types.String("new"))
+				require.NoError(t, err)
+				require.NoError(t, vm.SetGlobal(1, types.BoxRef(value)))
+
+				require.Error(t, vm.Run(context.Background()))
+
+				require.Equal(t, 1, closer.closed)
+				owners, err := vm.RefCount(holder)
+				require.NoError(t, err)
+				require.Equal(t, 2, owners, "global and operand")
+				owners, err = vm.RefCount(value)
+				require.NoError(t, err)
+				require.Equal(t, 3, owners, "global, operand and container")
+			})
+		}
+	})
+
+	t.Run("leaves every operand where a value operation traps", func(t *testing.T) {
+		arr, rec := types.NewArrayType(types.TypeI32()), types.NewStructType(types.NewStructField(types.TypeI32()))
+		typ := types.NewMapType(types.TypeString(), types.TypeI32())
+		container := func(b *instr.Builder, op instr.Opcode, idx int) *instr.Builder {
+			return b.Emit(instr.I32_CONST, 1).Emit(op, uint64(idx))
+		}
+		tests := []struct {
+			name     string
+			code     func(b *instr.Builder)
+			operands int
+			want     error
+		}{
+			{
+				name: "i32.div_s by zero", operands: 2, want: interp.ErrDivideByZero,
+				code: func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 0).Emit(instr.I32_DIV_S) },
+			},
+			{
+				name: "array.set past the end", operands: 3, want: interp.ErrIndexOutOfRange,
+				code: func(b *instr.Builder) {
+					container(b, instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 7).Emit(instr.ARRAY_SET)
+				},
+			},
+			{
+				name: "array.fill past the end", operands: 4, want: interp.ErrIndexOutOfRange,
+				code: func(b *instr.Builder) {
+					container(b, instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_FILL)
+				},
+			},
+			{
+				name: "array.copy past the end", operands: 5, want: interp.ErrIndexOutOfRange,
+				code: func(b *instr.Builder) {
+					container(b, instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 0)
+					container(b, instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_COPY)
+				},
+			},
+			{
+				name: "array.delete past the end", operands: 2, want: interp.ErrIndexOutOfRange,
+				code: func(b *instr.Builder) {
+					container(b, instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_DELETE)
+				},
+			},
+			{
+				name: "array.slice past the end", operands: 3, want: interp.ErrIndexOutOfRange,
+				code: func(b *instr.Builder) {
+					container(b, instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_SLICE)
+				},
+			},
+			{
+				name: "struct.set past the fields", operands: 3, want: interp.ErrSegmentationFault,
+				code: func(b *instr.Builder) {
+					b.Emit(instr.STRUCT_NEW_DEFAULT, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 7).Emit(instr.STRUCT_SET)
+				},
+			},
+			{
+				name: "map.set of a key of another type", operands: 3, want: interp.ErrTypeMismatch,
+				code: func(b *instr.Builder) {
+					container(b, instr.MAP_NEW_DEFAULT, 2).Emit(instr.REF_NULL).Emit(instr.I32_CONST, 7).Emit(instr.MAP_SET)
+				},
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				b := instr.NewBuilder()
+				tt.code(b)
+				code, err := b.Assemble()
+				require.NoError(t, err)
+				vm := interp.MustNew(program.New(code, program.WithTypes(arr, rec, typ)), interp.WithThreshold(-1), interp.WithTick(1))
+				defer vm.Close()
+
+				require.ErrorIs(t, vm.Run(context.Background()), tt.want)
+
+				require.Equal(t, tt.operands, vm.Len())
+			})
+		}
+	})
+
 	t.Run("keeps the result of an operation whose released operand panics when it closes", func(t *testing.T) {
 		arr := types.NewArrayType(types.TypeAny())
 		b := instr.NewBuilder()

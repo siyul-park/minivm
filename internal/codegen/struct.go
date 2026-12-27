@@ -118,26 +118,3 @@ func structNew() jen.Code {
 			top(1).Op("=").Qual(typesPkg, "BoxRef").Call(jen.Id("addr")),
 			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(3))))
 }
-
-func structSet() jen.Code {
-	return handler(underflow(3),
-		jen.Id("val").Op(":=").Add(top(1)),
-		jen.Id("idx").Op(":=").Id("int").Call(top(2).Dot("I32").Call()),
-		container(3),
-		jen.Switch(jen.Id("s").Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id("addr")).Assert(jen.Type())).Block(jen.Case(jen.Op("*").Qual(typesPkg, "Struct")).Block(jen.Id("typ").Op(":=").Id("s").Dot("Typ"),
-			jen.If(jen.Id("idx").Op("<").Lit(0).Op("||").Id("idx").Op(">=").Id("len").Call(jen.Id("typ").Dot("Fields"))).Block(jen.Panic(jen.Id("ErrSegmentationFault"))),
-			jen.Id("field").Op(":=").Id("typ").Dot("Fields").Index(jen.Id("idx")),
-			jen.Switch(jen.Id("field").Dot("Kind")).Block(jen.Case(jen.Qual(typesPkg, "KindI32")).Block(jen.Id("s").Dot("SetRaw").Call(jen.Id("idx"), jen.Id("uint64").Call(jen.Id("uint32").Call(jen.Id("val").Dot("I32").Call())))),
-				jen.Case(jen.Qual(typesPkg, "KindI8")).Block(jen.Id("s").Dot("SetRaw").Call(jen.Id("idx"), jen.Id("uint64").Call(jen.Id("uint32").Call(jen.Id("int32").Call(jen.Id("val").Dot("I8").Call()))))),
-				jen.Case(jen.Qual(typesPkg, "KindI1")).Block(jen.If(jen.Id("val").Dot("Bool").Call()).Block(jen.Id("s").Dot("SetRaw").Call(jen.Id("idx"), jen.Lit(1))).Else().Block(jen.Id("s").Dot("SetRaw").Call(jen.Id("idx"), jen.Lit(0)))),
-				jen.Case(jen.Qual(typesPkg, "KindI64")).Block(jen.Id("s").Dot("SetRaw").Call(jen.Id("idx"), jen.Id("uint64").Call(unboxI64(top(1))))),
-				jen.Case(jen.Qual(typesPkg, "KindF32")).Block(jen.Id("s").Dot("SetRaw").Call(jen.Id("idx"), jen.Id("uint64").Call(jen.Qual("math", "Float32bits").Call(jen.Id("val").Dot("F32").Call())))),
-				jen.Case(jen.Qual(typesPkg, "KindF64")).Block(jen.Id("s").Dot("SetRaw").Call(jen.Id("idx"), jen.Qual("math", "Float64bits").Call(jen.Id("val").Dot("F64").Call()))),
-				jen.Case(jen.Qual(typesPkg, "KindRef")).Block(jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("s").Dot("SwapField").Call(jen.Id("idx"), jen.Id("val")))),
-				jen.Default().Block(jen.Panic(jen.Id("ErrTypeMismatch"))))),
-			jen.Case(jen.Op("*").Id("HostStruct")).Block(check(jen.Id("s").Dot("SetField").Call(jen.Id("i"), jen.Id("idx"), jen.Id("val")))),
-			jen.Default().Block(jen.Panic(jen.Id("ErrTypeMismatch")))),
-		jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("addr")),
-		jen.Id("i").Dot("sp").Op("-=").Lit(3),
-		next())
-}

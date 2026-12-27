@@ -1693,6 +1693,7 @@ func (i *Interpreter) globalDecls() []types.Kind {
 	return kinds
 }
 
+// text is the string a UTF-32 array spells.
 // slice is a new array shaped like the elements start through end of the array
 // array refers to. A scalar array comes back cut; a reference array comes back
 // sized but unfilled, since window fills it once it is in the heap, so a trap

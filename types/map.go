@@ -448,27 +448,19 @@ func (m *Map) accepts(key Boxed) bool {
 }
 
 // own makes the ref key a Swap takes safe to store: an I64 cell that fits the
-// inline range becomes its inline key, a shared wide cell becomes a copy the
-// map alone holds, and a sole-owned wide cell is adopted as it is. It changes
-// no counts but the key's, and does so before the table is touched.
+// inline range becomes its inline key, and any other is adopted as it is, wide
+// ones shared with their other owners. It changes no counts but the key's, and
+// does so before the table is touched.
 func (m *Map) own(key Boxed) Boxed {
 	if m.Typ.KeyKind != KindI64 && m.Typ.KeyKind != KindRef && m.Typ.KeyKind != KindAny {
 		return key
 	}
 	h := m.bound()
-	v, ok := h.At(key.Ref()).(I64)
-	switch {
-	case !ok:
-		return key
-	case IsBoxable(int64(v)):
+	if v, ok := h.At(key.Ref()).(I64); ok && IsBoxable(int64(v)) {
 		h.Release(key)
 		return BoxI64(int64(v))
-	case h.Count(key.Ref()) == 1:
-		return key
 	}
-	owned := BoxRef(h.Add(v))
-	h.Release(key)
-	return owned
+	return key
 }
 
 // drop releases the references an entry's key and value hold.
