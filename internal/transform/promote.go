@@ -396,12 +396,11 @@ func promote(m *pass.Manager, function *ssa.Function, chain *chains, slots map[i
 
 // build rewrites function with slots as SSA values, loading and guarding the
 // entry word of each live slot at block 0. It returns the slots whose entry
-// value a load or a join param read: a state omits a local no store has reached,
-// since its slot keeps the entry word. A stored local is named even when it holds
-// the entry value again, since an exit may have written the slot since. The entry
-// word of an any
-// slot stays in memory, so the exit that writes a local back, and the return
-// that releases the slot, account for it.
+// value a load or a join param read: a state omits a local no store has
+// reached, since its slot keeps the entry word. A stored local is named even
+// when it holds the entry value again, since an exit may have written the slot
+// since. The entry word of an any slot stays in memory, so the exit that
+// writes a local back, and the return that releases the slot, account for it.
 func build(m *pass.Manager, function *ssa.Function, chain *chains, slots map[int]slot, indexes []int, live map[int]bool, edit *edits) (*ssa.Function, map[int]bool) {
 	guards := slices.ContainsFunc(indexes, func(index int) bool { return live[index] && (slots[index].boxed || slots[index].kind == ssa.TypeI64) })
 
