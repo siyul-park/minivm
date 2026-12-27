@@ -262,7 +262,11 @@ func regCast(n *node, i *Interpreter) *node {
 func regCall(n *node, i *Interpreter) *node {
 	f := i.fr
 	base := f.bp + int(n.dst)
-	u, ref, upvals := i.callee(n, base)
+	// A constant callee linked once carries no captures.
+	u, ref, upvals := n.x.callee, int(n.k), []types.Boxed(nil)
+	if u == nil {
+		u, ref, upvals = i.callee(n, base)
+	}
 	if u == nil || i.fp == len(i.frames) || base+u.size > len(i.stack) {
 		return i.bridge(n)
 	}
@@ -323,7 +327,10 @@ func (i *Interpreter) bridge(n *node) *node {
 // regTail replaces the frame by one of the callee.
 func regTail(n *node, i *Interpreter) *node {
 	f := i.fr
-	u, ref, upvals := i.callee(n, f.bp+int(n.dst))
+	u, ref, upvals := n.x.callee, int(n.k), []types.Boxed(nil)
+	if u == nil {
+		u, ref, upvals = i.callee(n, f.bp+int(n.dst))
+	}
 	if i.fp == 1 || u == nil || f.bp+u.size > len(i.stack) {
 		return i.depart(n)
 	}
@@ -350,12 +357,9 @@ func regTail(n *node, i *Interpreter) *node {
 
 // callee is the routine the call n enters directly, with the reference and the
 // captures of the function it calls: nil when the call goes through exact code.
-// A constant callee is linked once.
+// It links a constant callee, which a caller reads from the link.
 func (i *Interpreter) callee(n *node, args int) (u *routine, ref int, upvals []types.Boxed) {
 	if n.k != 0 {
-		if u = n.x.callee; u != nil {
-			return u, int(n.k), nil
-		}
 		if u = i.routineFor(int(n.k), args); u == nil || !n.x.matches(u, n.src.Type) {
 			return nil, 0, nil
 		}
