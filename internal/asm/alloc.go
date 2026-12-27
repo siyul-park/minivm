@@ -3,7 +3,6 @@ package asm
 import (
 	"fmt"
 	"iter"
-	"math"
 	"math/bits"
 	"slices"
 )
@@ -40,8 +39,9 @@ type value struct {
 	width   RegWidth
 }
 
-// interval is the disjoint row ranges within which a value is live, whether it
-// is live across a call and, once scan has assigned it, its register.
+// interval is the disjoint ranges of positions within which a value is live,
+// whether it is live across a call and, once scan has assigned it, its
+// register. A row has two positions, use and def.
 type interval struct {
 	value      value
 	start, end int
@@ -70,12 +70,6 @@ type access struct {
 
 // set is a set of value numbers.
 type set []uint64
-
-// partner is the interval on the other side of a copy at row.
-type partner struct {
-	*interval
-	row int
-}
 
 func newAllocator(arch Arch, insts []Instruction, labels map[Label]int, reserved map[PReg]bool, slots int) *allocator {
 	a := &allocator{
@@ -135,16 +129,16 @@ func (a *allocator) intervals() []*interval {
 	for b := len(lv.blocks) - 1; b >= 0; b-- {
 		live, first, last := slices.Clone(lv.out[b]), lv.blocks[b][0], lv.blocks[b][1]-1
 		for n := range live.all() {
-			end[n] = last
+			end[n] = def(last)
 		}
 		for row := last; row >= first; row-- {
 			r := lv.rows[row]
 			if r.writes {
 				if !live.has(r.write) {
-					end[r.write] = row
+					end[r.write] = def(row)
 				}
 				live.drop(r.write)
-				ivs[r.write].add(row, end[r.write])
+				ivs[r.write].add(def(row), end[r.write])
 			}
 			if a.arch.Flow(a.insts[row]) == FlowCall {
 				for n := range live.all() {
@@ -154,12 +148,12 @@ func (a *allocator) intervals() []*interval {
 			for _, n := range r.reads[:r.n] {
 				if !live.has(n) {
 					live.add(n)
-					end[n] = row
+					end[n] = use(row)
 				}
 			}
 		}
 		for n := range live.all() {
-			ivs[n].add(first, end[n])
+			ivs[n].add(use(first), end[n])
 		}
 	}
 
@@ -316,7 +310,7 @@ func (a *allocator) scan(ivs []*interval) (map[value]*interval, []value, error) 
 			}
 			victim := a.victim(iv, active)
 			if victim == nil {
-				return nil, nil, fmt.Errorf("%w: row %d", ErrNoRegistersAvailable, iv.start)
+				return nil, nil, fmt.Errorf("%w: row %d", ErrNoRegistersAvailable, iv.start/2)
 			}
 			spilled = append(spilled, victim.value)
 			if victim == iv {
@@ -329,12 +323,12 @@ func (a *allocator) scan(ivs []*interval) (map[value]*interval, []value, error) 
 	return by, spilled, nil
 }
 
-// free returns the register for iv: one that the value on the other side of
-// a copy at iv's first or last row holds, when iv can share it there, else
-// the first register of iv's bank that fits.
+// free returns the register for iv: the one that the value on the other side
+// of a copy at iv's first or last row holds, when iv can share it, else the
+// first register of iv's bank that fits.
 func (a *allocator) free(iv *interval, active []*interval, by map[value]*interval) (PReg, bool) {
 	for _, p := range a.partners(iv, by) {
-		if p.held && a.fits(p.reg, iv.without(p.row), active, by, p.value) {
+		if p.held && a.fits(p.reg, iv, active, by, p.value) {
 			return p.reg, true
 		}
 	}
@@ -346,8 +340,8 @@ func (a *allocator) free(iv *interval, active []*interval, by map[value]*interva
 	return 0, false
 }
 
-// fits reports whether no active interval live at one of span's rows holds r
-// and no fixed interval occupies r anywhere within span. A fixed interval of
+// fits reports whether no active interval live at one of span's positions
+// holds r and no fixed interval occupies r anywhere within span. A fixed interval of
 // partner, the copy's other side, conflicts only where its live rows meet
 // span's.
 func (a *allocator) fits(r PReg, span *interval, active []*interval, by map[value]*interval, partner value) bool {
@@ -368,19 +362,18 @@ func (a *allocator) fits(r PReg, span *interval, active []*interval, by map[valu
 }
 
 // partners lists the intervals iv may share a register with at a copy: the
-// source of the copy that defines iv, when a live range of it ends there, and
-// the destination of the copy that reads iv last, when a live range of it
-// starts there.
-func (a *allocator) partners(iv *interval, by map[value]*interval) []partner {
-	var out []partner
-	if dst, src, ok := a.copy(iv.start); ok && dst == iv.value && src != dst {
-		if o, found := by[src]; found && o.endsAt(iv.start) {
-			out = append(out, partner{o, iv.start})
+// source of the copy at iv's first row, when iv is its destination, and the
+// destination of the copy at iv's last row, when iv is its source.
+func (a *allocator) partners(iv *interval, by map[value]*interval) []*interval {
+	var out []*interval
+	if dst, src, ok := a.copy(iv.start / 2); ok && dst == iv.value && src != dst {
+		if o, found := by[src]; found {
+			out = append(out, o)
 		}
 	}
-	if dst, src, ok := a.copy(iv.end); ok && src == iv.value && src != dst {
-		if o, found := by[dst]; found && o.startsAt(iv.end) {
-			out = append(out, partner{o, iv.end})
+	if dst, src, ok := a.copy(iv.end / 2); ok && src == iv.value && src != dst {
+		if o, found := by[dst]; found {
+			out = append(out, o)
 		}
 	}
 	return out
@@ -570,40 +563,7 @@ func (iv *interval) add(start, end int) {
 	iv.ranges = append(iv.ranges, [2]int{start, end})
 }
 
-// endsAt reports whether one of iv's live ranges ends at row.
-func (iv *interval) endsAt(row int) bool {
-	return slices.ContainsFunc(iv.ranges, func(r [2]int) bool { return r[1] == row })
-}
-
-// startsAt reports whether one of iv's live ranges starts at row.
-func (iv *interval) startsAt(row int) bool {
-	return slices.ContainsFunc(iv.ranges, func(r [2]int) bool { return r[0] == row })
-}
-
-// without returns iv with row left out of its live rows.
-func (iv *interval) without(row int) *interval {
-	out := *iv
-	out.ranges = nil
-	for _, r := range iv.ranges {
-		if row < r[0] || row > r[1] {
-			out.ranges = append(out.ranges, r)
-			continue
-		}
-		if r[0] < row {
-			out.ranges = append(out.ranges, [2]int{r[0], row - 1})
-		}
-		if row < r[1] {
-			out.ranges = append(out.ranges, [2]int{row + 1, r[1]})
-		}
-	}
-	out.start, out.end = math.MaxInt, -1
-	if n := len(out.ranges); n > 0 {
-		out.start, out.end = out.ranges[0][0], out.ranges[n-1][1]
-	}
-	return &out
-}
-
-// overlaps reports whether iv and o are live at a common row.
+// overlaps reports whether iv and o are live at a common position.
 func (iv *interval) overlaps(o *interval) bool {
 	i, j := 0, 0
 	for i < len(iv.ranges) && j < len(o.ranges) {
@@ -662,6 +622,17 @@ func register(op Operand) Reg {
 	default:
 		return nil
 	}
+}
+
+// use and def are the positions of row at which it reads and writes: a row
+// reads its operands before it writes its result, so a value read last by a
+// row and the value that row writes may share a register.
+func use(row int) int {
+	return 2 * row
+}
+
+func def(row int) int {
+	return 2*row + 1
 }
 
 func physical(r PReg) value {

@@ -1,6 +1,9 @@
 package asm_test
 
 import (
+	"encoding/binary"
+	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/siyul-park/minivm/internal/asm"
@@ -102,8 +105,8 @@ func TestAssembler_Build(t *testing.T) {
 		require.Equal(t, encode(t,
 			arm64.SUBI(arm64.SP, arm64.SP, 0),
 			arm64.MOVZ(arm64.X0, 1, 0),
-			arm64.ADDI(arm64.X1, arm64.X0, 2),
-			arm64.STR(arm64.X1, arm64.X17, 8),
+			arm64.ADDI(arm64.X0, arm64.X0, 2),
+			arm64.STR(arm64.X0, arm64.X17, 8),
 			arm64.ADDI(arm64.SP, arm64.SP, 0),
 			arm64.RET(),
 		), code)
@@ -525,6 +528,115 @@ func TestAssembler_Build(t *testing.T) {
 		), code)
 	})
 
+	t.Run("adds into the loop value it replaces", func(t *testing.T) {
+		a := asm.New(arm64.New())
+		loop := a.Label()
+		a.Emit(arm64.MOVZ(vint(0), 0, 0), arm64.MOVZ(vint(1), 1, 0))
+		a.Bind(loop)
+		a.Emit(
+			arm64.ADD(vint(2), vint(0), vint(1)),
+			arm64.MOV(vint(0), vint(2)),
+			arm64.CBNZLabel(vint(0), loop),
+			arm64.STR(vint(0), arm64.X17, 0),
+			arm64.RET(),
+		)
+
+		code, err := a.Build()
+		require.NoError(t, err)
+		require.Equal(t, encode(t,
+			arm64.MOVZ(arm64.X0, 0, 0),
+			arm64.MOVZ(arm64.X1, 1, 0),
+			arm64.ADD(arm64.X0, arm64.X0, arm64.X1),
+			branch(arm64.OpCBNZ, -4, arm64.X0),
+			arm64.STR(arm64.X0, arm64.X17, 0),
+			arm64.RET(),
+		), code)
+	})
+
+	t.Run("keeps an operand a later row reads apart from an earlier result", func(t *testing.T) {
+		a := asm.New(arm64.New())
+		a.Emit(
+			arm64.MOVZ(vint(0), 1, 0),
+			arm64.MOVZ(vint(1), 2, 0),
+			arm64.ADD(vint(2), vint(0), vint(1)),
+			arm64.ADD(vint(3), vint(2), vint(0)),
+			arm64.STR(vint(3), arm64.X17, 0),
+			arm64.RET(),
+		)
+
+		code, err := a.Build()
+		require.NoError(t, err)
+		require.Equal(t, encode(t,
+			arm64.MOVZ(arm64.X0, 1, 0),
+			arm64.MOVZ(arm64.X1, 2, 0),
+			arm64.ADD(arm64.X1, arm64.X0, arm64.X1),
+			arm64.ADD(arm64.X0, arm64.X1, arm64.X0),
+			arm64.STR(arm64.X0, arm64.X17, 0),
+			arm64.RET(),
+		), code)
+	})
+
+	t.Run("swaps two loop values through a third register", func(t *testing.T) {
+		a := asm.New(arm64.New())
+		loop := a.Label()
+		a.Emit(arm64.MOVZ(vint(0), 1, 0), arm64.MOVZ(vint(1), 2, 0))
+		a.Bind(loop)
+		a.Emit(
+			arm64.MOV(vint(2), vint(0)),
+			arm64.MOV(vint(0), vint(1)),
+			arm64.MOV(vint(1), vint(2)),
+			arm64.CBNZLabel(vint(0), loop),
+			arm64.STR(vint(0), arm64.X17, 0),
+			arm64.STR(vint(1), arm64.X17, 8),
+			arm64.RET(),
+		)
+
+		code, err := a.Build()
+		require.NoError(t, err)
+		require.Equal(t, encode(t,
+			arm64.MOVZ(arm64.X0, 1, 0),
+			arm64.MOVZ(arm64.X1, 2, 0),
+			arm64.MOV(arm64.X2, arm64.X0),
+			arm64.MOV(arm64.X0, arm64.X1),
+			arm64.MOV(arm64.X1, arm64.X2),
+			branch(arm64.OpCBNZ, -12, arm64.X0),
+			arm64.STR(arm64.X0, arm64.X17, 0),
+			arm64.STR(arm64.X1, arm64.X17, 8),
+			arm64.RET(),
+		), code)
+	})
+
+	t.Run("parks a result in the register its spilled operand used", func(t *testing.T) {
+		a := asm.New(narrow{arm64.New()})
+		a.Emit(
+			slots(arm64.OpSUBI),
+			arm64.MOVZ(vint(0), 5, 0),
+			arm64.BLR(arm64.X1),
+			arm64.ADDI(vint(1), vint(0), 1),
+			arm64.BLR(arm64.X1),
+			arm64.STR(vint(1), arm64.X17, 0),
+			slots(arm64.OpADDI),
+			arm64.RET(),
+		)
+
+		code, err := a.Build()
+		require.NoError(t, err)
+		require.Equal(t, encode(t,
+			arm64.SUBI(arm64.SP, arm64.SP, 16),
+			arm64.MOVZ(arm64.X0, 5, 0),
+			arm64.STR(arm64.X0, arm64.SP, 0),
+			arm64.BLR(arm64.X1),
+			arm64.LDR(arm64.X0, arm64.SP, 0),
+			arm64.ADDI(arm64.X0, arm64.X0, 1),
+			arm64.STR(arm64.X0, arm64.SP, 8),
+			arm64.BLR(arm64.X1),
+			arm64.LDR(arm64.X0, arm64.SP, 8),
+			arm64.STR(arm64.X0, arm64.X17, 0),
+			arm64.ADDI(arm64.SP, arm64.SP, 16),
+			arm64.RET(),
+		), code)
+	})
+
 	t.Run("keeps a physical register its rows write", func(t *testing.T) {
 		a := asm.New(arm64.New())
 		a.Emit(
@@ -696,6 +808,50 @@ func TestAssembler_Build(t *testing.T) {
 			arm64.ADDI(arm64.SP, arm64.SP, 16),
 			arm64.RET(),
 		), code)
+	})
+
+	t.Run("keeps every value of random programs", func(t *testing.T) {
+		for seed := range uint64(400) {
+			var rows []asm.Instruction
+			arch := recorder{Arch: arm64.New(), rows: &rows}
+			p := &program{rand: rand.New(rand.NewPCG(seed, 0)), a: asm.New(arch), labels: map[asm.Label]int{}}
+
+			p.emit(slots(arm64.OpSUBI))
+			for i := range int32(8) {
+				p.emit(arm64.MOVZ(vint(i), uint16(i+1), 0))
+			}
+			p.emit(arm64.MOVZ(vint(20), 0, 0))
+			for i := range int32(5) {
+				p.emit(arm64.FMOV(vfloat(8+i), vint(i)))
+			}
+			p.block(3)
+			for i := range int32(8) {
+				p.emit(arm64.STR(vint(i), arm64.X17, 0))
+			}
+			for i := range int32(5) {
+				p.emit(arm64.STR(vfloat(8+i), arm64.X17, 0))
+			}
+			p.emit(arm64.RET())
+
+			code, err := p.a.Build()
+			require.NoError(t, err, "seed %d", seed)
+			built := make([]asm.Instruction, len(code)/4)
+			for i := range built {
+				built[i] = rows[binary.LittleEndian.Uint32(code[4*i:])]
+			}
+
+			taken := make([]bool, 64)
+			for i := range taken {
+				taken[i] = p.rand.IntN(2) == 0
+			}
+			want := run(p.rows, func(row int) int {
+				return p.labels[p.rows[row].Src2.(asm.LabelOperand).ID]
+			}, arch, slices.Clone(taken))
+			got := run(built, func(row int) int {
+				return row + int(built[row].Src2.(asm.ImmOperand).Value)/4
+			}, arch, taken)
+			require.Equal(t, want, got, "seed %d", seed)
+		}
 	})
 }
 

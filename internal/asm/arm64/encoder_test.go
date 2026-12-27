@@ -219,6 +219,7 @@ func TestEncoder_Encode(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := encoder.Encode(tt.inst)
+			require.LessOrEqual(t, len(got), 4, "a row is at most one instruction")
 			switch want := tt.want.(type) {
 			case error:
 				require.ErrorIs(t, err, want)
