@@ -4440,6 +4440,36 @@ func alternatedLengths(low uint64) func(*testing.T) *program.Program {
 	}
 }
 
+// tieredCalls calls a function 100 times a run from a module that never
+// compiles; relayed, that function calls a second one, too large to inline,
+// which only native code then reaches.
+func tieredCalls(relayed bool) func(*testing.T) *program.Program {
+	return func(t *testing.T) *program.Program {
+		t.Helper()
+		leaf := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
+		for range 40 {
+			leaf.Emit(instr.NOP)
+		}
+		leaf.Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
+		constants := []types.Value{leaf.MustBuild()}
+		if relayed {
+			relay := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.RETURN)
+			constants = append(constants, relay.MustBuild())
+		}
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 0)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
+		b.Append(refuse()...)
+		b.Emit(instr.CONST_GET, uint64(len(constants)-1)).Emit(instr.CALL).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 0)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		return program.New(code, program.WithLocals(types.TypeI32()), program.WithTypes(types.TypeI32Array()), program.WithConstants(constants...))
+	}
+}
+
 // fallingLoop runs body 100 times in a function the module calls.
 func fallingLoop(body []instr.Instruction) func(*testing.T) *program.Program {
 	return func(t *testing.T) *program.Program {
@@ -11665,9 +11695,13 @@ func TestWithThreshold(t *testing.T) {
 		}{
 			{"a function called in a loop reaches Optimized", hotCalls, 1, 8, 1, 0, 1},
 			{"a module loop is entered by OSR", hotLoop, 1, 8, 1, 0, 0},
-			{"a module loop goes straight to Optimized", hotConcat, 1, 8, 0, 0, 1},
-			{"a callee reached only from native code tiers up to Optimized", hotRecursion, 1, 8, 1, 0, 2},
-			{"a native-only callee tiers up to Optimized across short runs", nativeOnlyCallee, 1, 8, 1, 0, 2},
+			// The loop header is given up, and only then is the module compiled.
+			{"a module loop given up leaves its module to Optimized", hotConcat, 1, 8, 0, 0, 2},
+			{"a callee reached only from native code is compiled", hotRecursion, 1, 8, 1, 0, 0},
+			{"a native-only callee is compiled across short runs", nativeOnlyCallee, 1, 8, 1, 0, 0},
+			// The module never compiles, so what is Optimized is a callee.
+			{"a hot callee tiers up to Optimized", tieredCalls(false), 1, 8, 100, 0, 1},
+			{"a callee reached only from native code tiers up to Optimized", tieredCalls(true), 1, 8, 100, 0, 2},
 			// The loop header is entered by each warm call and the final one.
 			{"a loop header is entered mid-call", midCallHeader, 1000, 8, warmCalls + 1, 0, 0},
 			{"a loop header Optimized cannot compile stays threaded", uncompilableHeader, 1, 64, 0, 0, 0},
