@@ -2947,6 +2947,24 @@ func (i *Interpreter) borrowI64(val types.Boxed) int64 {
 	return int64(v)
 }
 
+// same reports whether two words of a reference slot are one value to ref.eq:
+// the same word, or two I64 cells of one integer, since which wide i64 share a
+// cell is not the program's to choose.
+func (i *Interpreter) same(x, y types.Boxed) bool {
+	if x == y {
+		return true
+	}
+	if x.Kind() != types.KindRef || y.Kind() != types.KindRef {
+		return false
+	}
+	a, ok := i.heap.At(x.Ref()).(types.I64)
+	if !ok {
+		return false
+	}
+	b, ok := i.heap.At(y.Ref()).(types.I64)
+	return ok && a == b
+}
+
 // owner returns the slot that already holds val, or -1 when val is unowned.
 // Only a pointer value can be aliased into two slots; every other kind is
 // copied into its slot, so unowned is the answer for them by construction.

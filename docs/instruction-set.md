@@ -127,8 +127,8 @@ One opcode per row, in opcode-value order.
 | References | `REF_TEST` | `ref.test` | ◐ | 🔲 | pushes an `i1` that is true exactly when `REF_CAST` of the same type would not trap: a struct that extends the type tests true, and a scalar word tests true for its own scalar type and for `any` only; lowered on ARM64 for scalar types, inline or a heap cell, and for struct, array, map, function, string and error types by itab and declared type (`jit-internals.md`, Cast inline); any other object is served |
 | References | `REF_CAST` | `ref.cast` | ◐ | 🔲 | lowered on ARM64 for scalar types, inline or a heap cell, a miss deoptimizes to the trap; a cast to a scalar type yields the value, so a cell is unboxed and released and its identity is not carried past the cast, except that a wide i64 stays a cell; a cast to any other type leaves the operand as it was; a cast of an operand that already has a scalar kind is served; a cast to a reference type is inline as `REF_TEST` is |
 | References | `REF_IS_NULL` | `ref.is_null` | ✅ | 🔲 | |
-| References | `REF_EQ` | `ref.eq` | ✅ | 🔲 | lowered on ARM64 |
-| References | `REF_NE` | `ref.ne` | ✅ | 🔲 | lowered on ARM64 |
+| References | `REF_EQ` | `ref.eq` | ✅ | 🔲 | two `i64` cells compare by value, any other words by identity; lowered on ARM64 |
+| References | `REF_NE` | `ref.ne` | ✅ | 🔲 | two `i64` cells compare by value, any other words by identity; lowered on ARM64 |
 | Integers | `I32_CONST` | `i32.const` | ✅ | 🔲 | lowered on ARM64 |
 | Integers | `I32_ADD` | `i32.add` | ✅ | 🔲 | lowered on ARM64 |
 | Integers | `I32_SUB` | `i32.sub` | ✅ | 🔲 | lowered on ARM64 |
@@ -375,7 +375,7 @@ A negative size or count of an array or map operation `MUST` trap with `ErrIndex
 
 ### Strings
 
-All string comparisons are by content and require string operands. Mismatches `MUST` trap `ErrTypeMismatch`; `REF_EQ`/`REF_NE` test identity. Ordering compares bytes as unsigned values, lexicographically.
+All string comparisons are by content and require string operands. Mismatches `MUST` trap `ErrTypeMismatch`; `REF_EQ`/`REF_NE` test identity, except that two heap `i64` cells are equal when their integers are: a wide `i64` is a cell only by representation. Ordering compares bytes as unsigned values, lexicographically.
 
 `string.len` is the UTF-8 byte length, not the code point count.
 

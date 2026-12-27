@@ -122967,7 +122967,7 @@ var (
 				v1 := i.stack[i.sp-1]
 				v2 := i.stack[i.sp-2]
 				i.sp--
-				i.stack[i.sp-1] = types.BoxI1(v2 == v1)
+				i.stack[i.sp-1] = types.BoxI1(i.same(v2, v1))
 				i.heap.Release(v1)
 				i.heap.Release(v2)
 				i.fr.ip++
@@ -122982,7 +122982,7 @@ var (
 				v1 := i.stack[i.sp-1]
 				v2 := i.stack[i.sp-2]
 				i.sp--
-				i.stack[i.sp-1] = types.BoxI1(v2 != v1)
+				i.stack[i.sp-1] = types.BoxI1(!i.same(v2, v1))
 				i.heap.Release(v1)
 				i.heap.Release(v2)
 				i.fr.ip++

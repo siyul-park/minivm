@@ -451,6 +451,7 @@ var effects = map[Op]effect{
 	OpCall:             {reads: EffectGlobal | EffectUpval | EffectHeap, writes: EffectGlobal | EffectUpval | EffectHeap | EffectFrame | EffectBranch},
 	OpRefTest:          {reads: EffectHeap},
 	OpRefCast:          {reads: EffectHeap, traps: true},
+	OpRefCmp:           {reads: EffectHeap},
 	OpStringCmp:        {reads: EffectHeap},
 	OpStringLen:        {reads: EffectHeap},
 	OpArrayNewDefault:  {writes: EffectHeap},

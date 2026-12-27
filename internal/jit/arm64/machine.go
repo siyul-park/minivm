@@ -1581,7 +1581,7 @@ func (m *Machine) data(a *asm.Assembler, op ssa.Operation, s compile.Site) bool 
 		return ok && m.compare(a, op, s, cond)
 	case ssa.OpRefCmp:
 		cond, ok := integer[op.Cond]
-		return ok && m.compare(a, op, s, cond)
+		return ok && m.refCompare(a, op, s, cond)
 	case ssa.OpStringCmp:
 		cond, ok := integer[op.Cond]
 		return ok && m.stringCompare(a, op, s, cond)
@@ -1755,6 +1755,25 @@ func (m *Machine) compare(a *asm.Assembler, op ssa.Operation, s compile.Site, co
 		y := s.Reg(op.Args[1])
 		a.Emit(target.CMP(x, y))
 	}
+	m.set(a, s, op.Results[0], dst, cond)
+	return true
+}
+
+// refCompare lowers ref.cmp as threaded same decides it: equal words are one
+// value, and so are two I64 cells of one integer. A word that is no such cell
+// branches to done with the flags of its failed check, which read unequal.
+func (m *Machine) refCompare(a *asm.Assembler, op ssa.Operation, s compile.Site, cond uint8) bool {
+	x, y, dst := s.Reg(op.Args[0]), s.Reg(op.Args[1]), s.Reg(op.Results[0])
+	done := a.Label()
+	a.Emit(target.CMP(x, y), target.BCondLabel(target.OpBEQ, done))
+	var n [2]asm.VReg
+	for i, ref := range []asm.Reg{x, y} {
+		expectRef(a, ref, done)
+		n[i] = m.vreg()
+		m.cell(a, ref, n[i], done)
+	}
+	a.Emit(target.CMP(n[0], n[1]))
+	a.Bind(done)
 	m.set(a, s, op.Results[0], dst, cond)
 	return true
 }
@@ -2515,14 +2534,21 @@ func (m *Machine) i64(a *asm.Assembler, word, dst asm.Reg, miss asm.Label) {
 	inline, done := a.Label(), a.Label()
 	a.Emit(target.LSRI(target.X16, word, types.VBits), target.TSTI(target.X16, 1), target.BCondLabel(target.OpBEQ, inline))
 	expect(a, types.Mark(types.KindRef)>>types.VBits, inline)
-	heap := m.heap(a, word)
-	a.Emit(target.LDR(target.X16, heap, 0))
-	expect(a, uint64(jit.Itab(types.I64(0))), miss)
-	a.Emit(target.LDR(dst, heap, int16(jit.OffsetData)), target.LDR(dst, dst, 0), target.BLabel(done))
+	m.cell(a, word, dst, miss)
+	a.Emit(target.BLabel(done))
 
 	a.Bind(inline)
 	a.Emit(target.SBFX(dst, word, 0, types.VBits))
 	a.Bind(done)
+}
+
+// cell loads into dst the integer of the I64 cell the ref word ref names,
+// branching to miss when it names any other object.
+func (m *Machine) cell(a *asm.Assembler, ref, dst asm.Reg, miss asm.Label) {
+	heap := m.heap(a, ref)
+	a.Emit(target.LDR(target.X16, heap, 0))
+	expect(a, uint64(jit.Itab(types.I64(0))), miss)
+	a.Emit(target.LDR(dst, heap, int16(jit.OffsetData)), target.LDR(dst, dst, 0))
 }
 
 // retain counts one more reference to ref, as Heap.Retain:

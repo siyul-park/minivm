@@ -175,7 +175,6 @@ func TestOpcode_IsPure(t *testing.T) {
 	t.Run("computes from its operands alone", func(t *testing.T) {
 		require.True(t, instr.I32_ADD.IsPure())
 		require.True(t, instr.F64_LT.IsPure())
-		require.True(t, instr.REF_EQ.IsPure())
 		require.True(t, instr.REF_IS_NULL.IsPure())
 		require.True(t, instr.SELECT.IsPure())
 	})
@@ -183,6 +182,7 @@ func TestOpcode_IsPure(t *testing.T) {
 	t.Run("rejects an opcode that touches anything else", func(t *testing.T) {
 		require.False(t, instr.ARRAY_LEN.IsPure())
 		require.False(t, instr.STRING_EQ.IsPure())
+		require.False(t, instr.REF_EQ.IsPure())
 		require.False(t, instr.LOCAL_GET.IsPure())
 		require.False(t, instr.CALL.IsPure())
 		require.False(t, instr.MAP_NEW.IsPure())

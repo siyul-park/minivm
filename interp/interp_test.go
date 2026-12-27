@@ -7336,7 +7336,7 @@ func checkedRows() []runTest {
 
 // comparedRows apply each string relation to every stringPairs pair, built at
 // run time so equal contents sit behind different refs, and ref.eq and ref.ne
-// to constants and nulls, where equal string constants are one ref.
+// to constants, nulls and wide i64, where equal string constants are one ref.
 func comparedRows() []runTest {
 	holds := map[instr.Opcode]func(x, y string) bool{
 		instr.STRING_EQ: func(x, y string) bool { return x == y },
@@ -7373,10 +7373,18 @@ func comparedRows() []runTest {
 	null := func(b *instr.Builder) { b.Emit(instr.REF_NULL) }
 	first := func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }
 	second := func(b *instr.Builder) { b.Emit(instr.CONST_GET, 1) }
+	wide := func(v uint64) func(b *instr.Builder) {
+		return func(b *instr.Builder) { b.Emit(instr.I64_CONST, v) }
+	}
 	pairs := []struct {
 		x, y  func(b *instr.Builder)
 		equal bool
-	}{{first, first, true}, {first, second, true}, {null, null, true}, {null, first, false}, {first, null, false}}
+	}{
+		{first, first, true}, {first, second, true}, {null, null, true}, {null, first, false}, {first, null, false},
+		// Each wide i64 is a cell of its own, so equal ones differ only by address.
+		{wide(1 << 50), wide(1 << 50), true}, {wide(1 << 50), wide(1<<50 + 1), false},
+		{wide(1 << 50), first, false}, {first, wide(1 << 50), false}, {wide(1 << 50), null, false}, {wide(1 << 50), wide(1), false},
+	}
 	for _, op := range []instr.Opcode{instr.REF_EQ, instr.REF_NE} {
 		var want []bool
 		for _, p := range pairs {
@@ -7388,7 +7396,7 @@ func comparedRows() []runTest {
 			pairs[i].y(b)
 			b.Emit(instr.LOCAL_SET, y)
 		}
-		rows = append(rows, runTest{name: instr.TypeOf(op).Mnemonic + " tells refs and nulls apart", program: compareProgram(types.TypeAny(), []types.Value{types.String("same"), types.String("same")}, len(want), load, op), values: hits(want)})
+		rows = append(rows, runTest{name: instr.TypeOf(op).Mnemonic + " tells refs, nulls and i64 values apart", program: compareProgram(types.TypeAny(), []types.Value{types.String("same"), types.String("same")}, len(want), load, op), values: hits(want)})
 	}
 	return rows
 }
