@@ -608,6 +608,28 @@ func TestAssembler_Build(t *testing.T) {
 		), code)
 	})
 
+	t.Run("takes the register of the value a copy moves it into before an operand's", func(t *testing.T) {
+		a := asm.New(arm64.New())
+		a.Emit(
+			arm64.MOVZ(vint(0), 1, 0),
+			arm64.MOVZ(vint(1), 2, 0),
+			arm64.ADD(vint(2), vint(1), vint(0)),
+			arm64.MOV(vint(0), vint(2)),
+			arm64.STR(vint(0), arm64.X17, 0),
+			arm64.RET(),
+		)
+
+		code, err := a.Build()
+		require.NoError(t, err)
+		require.Equal(t, encode(t,
+			arm64.MOVZ(arm64.X0, 1, 0),
+			arm64.MOVZ(arm64.X1, 2, 0),
+			arm64.ADD(arm64.X0, arm64.X1, arm64.X0),
+			arm64.STR(arm64.X0, arm64.X17, 0),
+			arm64.RET(),
+		), code)
+	})
+
 	t.Run("swaps two loop values through a third register", func(t *testing.T) {
 		a := asm.New(arm64.New())
 		loop := a.Label()

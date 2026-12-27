@@ -351,10 +351,11 @@ func (a *allocator) fits(r PReg, span *interval, active []*interval, by map[valu
 	return !ok || !span.overlaps(f)
 }
 
-// hints lists the intervals of iv's bank whose register iv had best take: the
-// operands of its first row, so a result takes the register of an operand
-// that dies there and leaves others to later values, then the destination of
-// a copy that reads iv at its last row. Either way a copy may be dropped.
+// hints lists the intervals of iv's bank whose register iv had best take, in
+// order: the value a copy moves iv into at its last row, the operands of its
+// first row, which die there if iv can share with them, and the fixed
+// register such a copy moves it into. A fixed register comes last, since a
+// copy on a cold path would keep it from the loop value that needs it.
 func (a *allocator) hints(iv *interval, by map[value]*interval) []*interval {
 	var out []*interval
 	add := func(r Reg) {
@@ -362,13 +363,18 @@ func (a *allocator) hints(iv *interval, by map[value]*interval) []*interval {
 			out = append(out, by[v])
 		}
 	}
+	dst, src, copied := a.arch.Copy(a.insts[iv.end/2])
+	if v, ok := a.value(src); !ok || v != iv.value {
+		copied = false
+	}
+	if copied && isVirtual(dst) {
+		add(dst)
+	}
 	for _, op := range a.insts[iv.start/2].operands() {
 		add(register(*op))
 	}
-	if dst, src, ok := a.arch.Copy(a.insts[iv.end/2]); ok {
-		if v, ok := a.value(src); ok && v == iv.value {
-			add(dst)
-		}
+	if copied && !isVirtual(dst) {
+		add(dst)
 	}
 	return out
 }
