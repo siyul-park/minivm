@@ -10711,6 +10711,38 @@ func TestWithHeap(t *testing.T) {
 }
 
 func TestWithHeapLimit(t *testing.T) {
+	t.Run("names the frames of a bridge whose wide operand the heap refuses to box", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		table := types.NewMapType(types.TypeI64(), types.TypeI64())
+		// set(m, i) puts a wide value under a wide key, which native code
+		// boxes only for the bridge that serves it.
+		set := function(&types.FunctionType{Params: []types.Type{table, types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0)
+			for _, high := range []uint64{1 << 60, 1 << 59} {
+				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_TO_I64_S).Emit(instr.I64_CONST, high).Emit(instr.I64_ADD)
+			}
+			b.Emit(instr.MAP_SET).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		code := assembledBy(func(b *instr.Builder) {
+			loop, done := b.Label(), b.Label()
+			b.Emit(instr.I32_CONST, 4).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 1)
+			b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, hot).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+			b.Bind(done)
+		})
+		prog := program.New(code, program.WithTypes(table), program.WithLocals(types.TypeI32(), table), program.WithConstants(set))
+		// The smallest limit whose first calls fit leaves no cell for a later
+		// bridge to box both operands.
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithHeapLimit(5))
+		defer vm.Close()
+
+		err := vm.Run(context.Background())
+
+		require.ErrorIs(t, err, interp.ErrHeapExhausted)
+		require.ErrorContains(t, err, "fn=1 ip=")
+	})
+
 	t.Run("writes a caller's wide local back for a host call past the limit", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		step := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {

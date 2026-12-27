@@ -1028,8 +1028,19 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, 
 	sp := bp + slots(i.function(m.Address))
 
 	tail := m.Stack[len(m.Stack)-exit.Pops:]
-	for j, o := range tail {
-		i.stack[sp+j] = fromWord(i, o.Value.Kind, ctx.Read(k, o.Value))
+	made := 0
+	if !completes(func() {
+		for j, o := range tail {
+			i.stack[sp+j], made = fromWord(i, o.Value.Kind, ctx.Read(k, o.Value)), j+1
+		}
+	}) {
+		// The heap refused the box of a wide i64: threaded code raises it.
+		for j, o := range tail[:made] {
+			if o.Value.Kind == types.KindI64 {
+				i.heap.Release(i.stack[sp+j])
+			}
+		}
+		return nil, 0, false
 	}
 	for j, o := range tail {
 		if o.Value.Kind == types.KindRef {
