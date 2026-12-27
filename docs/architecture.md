@@ -25,7 +25,8 @@ Bytecode is what the VM executes, SSA is the meaning to optimize, and the machin
 | `internal/cfg` | control-flow graph of bytecode: blocks, edges, loop headers |
 | `internal/graph` | CFG analysis |
 | `internal/ssa` | SSA IR and verification |
-| `internal/transform` | bytecode↔SSA conversion, SSA transforms, JIT feedback model |
+| `internal/transform` | opcode typing, bytecode↔SSA conversion, SSA transforms, JIT feedback model |
+| `internal/threaded` | compiles bytecode into register nodes, as data; holds no handler and runs nothing |
 | `internal/abi` | calls a Go func of scalar params and results through Go's register ABI without reflection (`Assign`, `Call`) |
 | `internal/asm` | machine IR, register allocation, encoding, linking, executable memory |
 | `internal/asm/arm64` | ARM64 encoding |
@@ -46,6 +47,7 @@ Behavior `MUST` follow dominant ownership, not import convenience; an owner `MUS
 - `instr` and `internal/graph` `MUST` remain leaf-like.
 - `internal/cfg` `MUST` import only `instr` and `internal/graph`: the verifier builds on it.
 - `internal/ssa` and `internal/transform` `MUST NOT` depend on runtime or target packages.
+- `internal/threaded` `MUST` import only `instr`, `types` and `internal/transform`.
 - `internal/asm` `MUST` remain below the runtime and compiler layers and `MUST NOT` own any runtime convention: native stack, entry, exit, suspension, or pinned registers.
 - `internal/jit` MUST NOT import `interp`.
 - ARM64 encoding MUST stay under `internal/asm/arm64`.

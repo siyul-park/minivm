@@ -1,0 +1,392 @@
+package threaded
+
+import (
+	"maps"
+	"slices"
+
+	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/internal/transform"
+	"github.com/siyul-park/minivm/types"
+)
+
+// pass is one walk over the bytecode of a unit.
+type pass struct {
+	unit  Unit
+	mem   *memory
+	body  []byte
+	nodes []Node
+	stack []operand
+	// known is as block.known, at ip.
+	known []types.Type
+	// ip is the offset of the instruction being lowered, live that code
+	// reaches it.
+	ip   int
+	live bool
+	// starts is, per block, its first node.
+	starts map[int]int
+	// edges are the successors to resolve once every block has its node.
+	edges   []edge
+	changed bool
+	deepest int
+	// watch is the node whose frame found is, none for a compile.
+	watch int
+	found Frame
+	// borrows are the params the function never writes (transform.Borrows).
+	borrows []bool
+}
+
+// memory is what the passes over a unit learn: what each block takes, and which
+// slots keep their tag. It only widens, so passes repeat until it holds still.
+type memory struct {
+	slots  []types.Type
+	blocks map[int]*block
+	// leaders are the offsets a block starts at, headers those of loops.
+	leaders, headers map[int]bool
+	tagged           []bool
+}
+
+// block is what the code at a leader is entered with.
+type block struct {
+	stack []operand
+	// known is, per slot declared any, the type of what the slot holds, nil
+	// when unknown.
+	known []types.Type
+	// leaves reports a block reached at two depths: threaded code leaves there.
+	leaves bool
+}
+
+// operand is an entry of the abstract operand stack.
+type operand struct {
+	loc  Location
+	slot uint16
+	imm  uint64
+	kind types.Kind
+	// typ is the declared type of the value, nil when unknown.
+	typ types.Type
+	// ref is the constant cell the value is, 0 when unknown.
+	ref int
+	// known reports an i32 whose value is n.
+	known bool
+	n     int32
+	// boxed reports a scalar held as its boxed word.
+	boxed bool
+}
+
+// edge is a successor of a node: the block at ip, entered with stack.
+type edge struct {
+	node  int
+	alt   bool
+	table int
+	ip    int
+	stack []operand
+}
+
+// Depth implements transform.Stack.
+func (p *pass) Depth() int {
+	return len(p.stack)
+}
+
+// Operand implements transform.Stack.
+func (p *pass) Operand(i int) transform.Static {
+	o := p.stack[len(p.stack)-1-i]
+	return transform.Static{Kind: o.kind, Type: o.typ, Ref: o.ref, Int: o.n, Const: o.known, Inexact: o.boxed}
+}
+
+// newMemory reads the blocks of the unit's function.
+func newMemory(unit Unit) *memory {
+	fn := unit.Function
+	m := &memory{slots: fn.Declared(), blocks: map[int]*block{}, leaders: map[int]bool{}, headers: map[int]bool{}}
+	m.tagged = make([]bool, len(m.slots))
+	for ip := 0; ip < len(fn.Code); {
+		inst := instr.Instruction(fn.Code[ip:])
+		op := inst.Opcode()
+		switch op {
+		case instr.BR, instr.BR_IF, instr.BR_TABLE, instr.RESUME, instr.RESUME_THROW:
+			for _, target := range instr.Targets(fn.Code, ip) {
+				m.leaders[target] = true
+				if target <= ip {
+					m.headers[target] = true
+				}
+			}
+			if op == instr.RESUME || op == instr.RESUME_THROW {
+				m.leaders[ip+inst.Width()] = true
+			}
+		}
+		ip += inst.Width()
+	}
+	for _, h := range fn.Handlers {
+		m.leaders[h.Catch] = true
+	}
+	return m
+}
+
+func newPass(unit Unit, mem *memory, watch int) *pass {
+	return &pass{unit: unit, mem: mem, known: make([]types.Type, len(mem.slots)), body: unit.Function.Code, starts: map[int]int{}, watch: watch, live: true, borrows: transform.Borrows(unit.Function)}
+}
+
+func (p *pass) run() {
+	p.starts[0] = 0
+	for p.ip = 0; p.ip < len(p.body); {
+		if p.mem.leaders[p.ip] {
+			p.arrive()
+		}
+		next := p.ip + instr.Instruction(p.body[p.ip:]).Width()
+		if p.live {
+			p.protect()
+			next = p.lower(next)
+			if len(p.mem.slots)+len(p.stack) >= limit {
+				p.leave()
+			}
+		}
+		p.ip = next
+	}
+	if p.mem.leaders[len(p.body)] {
+		p.arrive()
+	}
+	if p.live {
+		p.finish()
+	}
+	p.resolve()
+}
+
+// arrive ends the block that falls into the leader at p.ip and starts the next
+// one with what that leader takes.
+func (p *pass) arrive() {
+	fell := p.live
+	if fell {
+		p.flush(len(p.stack))
+		p.join(p.ip, p.stack)
+	}
+	b := p.mem.blocks[p.ip]
+	if b == nil || b.leaves {
+		if fell {
+			p.leave()
+		}
+		p.live = false
+		return
+	}
+	if fell {
+		p.convert(b)
+	}
+	p.live = true
+	p.stack = append(p.stack[:0], b.stack...)
+	p.known = append(p.known[:0], b.known...)
+	p.deepest = max(p.deepest, len(p.stack))
+	p.starts[p.ip] = len(p.nodes)
+}
+
+func (p *pass) finish() {
+	if p.unit.Address != 0 {
+		p.leave()
+		return
+	}
+	p.emit(Node{Form: Form{Op: OpDone, Kind: types.KindAny}})
+}
+
+// protect records the state a handler whose region starts at p.ip catches in:
+// the stack below its depth and the exception.
+func (p *pass) protect() {
+	for _, h := range p.unit.Function.Handlers {
+		if h.Start != p.ip {
+			continue
+		}
+		depth := h.Depth - len(p.mem.slots)
+		if depth < 0 || depth > len(p.stack) {
+			continue
+		}
+		stack := append(slices.Clone(p.stack[:depth]), operand{kind: types.KindRef, typ: types.TypeAny()})
+		p.join(h.Catch, stack)
+	}
+}
+
+// branch records that node goes to the block at ip with the stack as it is.
+func (p *pass) branch(node int, alt bool, table int, ip int) {
+	p.join(ip, p.stack)
+	p.edges = append(p.edges, edge{node: node, alt: alt, table: table, ip: ip, stack: slices.Clone(p.stack)})
+}
+
+// join records that the block at ip is entered with stack, every operand in its
+// stack position, widening what it takes.
+func (p *pass) join(ip int, stack []operand) {
+	b := p.mem.blocks[ip]
+	if b == nil {
+		b = &block{stack: make([]operand, len(stack)), known: slices.Clone(p.known)}
+		for j, o := range stack {
+			b.stack[j] = operand{kind: o.kind, typ: o.typ, boxed: o.boxed}
+		}
+		p.mem.blocks[ip] = b
+		p.changed = p.changed || ip <= p.ip
+		return
+	}
+	if b.leaves {
+		return
+	}
+	if len(b.stack) != len(stack) {
+		b.leaves, p.changed = true, true
+		return
+	}
+	for s, t := range b.known {
+		if t != nil && !same(t, p.known[s]) {
+			b.known[s], p.changed = nil, true
+		}
+	}
+	for j, o := range stack {
+		was := b.stack[j]
+		now := operand{kind: transform.Join(was.kind, o.kind), typ: was.typ}
+		now.boxed = (was.boxed || o.boxed) && now.kind != types.KindRef
+		if was.kind != o.kind || !same(was.typ, o.typ) {
+			now.typ = nil
+			if now.kind == types.KindRef {
+				now.typ = types.TypeAny()
+			}
+		}
+		if now != was {
+			b.stack[j], p.changed = now, true
+		}
+	}
+}
+
+// same reports that a and b are one type, or both unknown.
+func same(a, b types.Type) bool {
+	return a == b || a != nil && b != nil && a.Equals(b)
+}
+
+// resolve points every edge at its block, through nodes that box operands or
+// leave where the block takes them otherwise.
+func (p *pass) resolve() {
+	for _, e := range p.edges {
+		p.ip, p.stack = e.ip, append(p.stack[:0], e.stack...)
+		b := p.mem.blocks[e.ip]
+		target, start := p.starts[e.ip]
+		switch {
+		case b.leaves || !start:
+			target = len(p.nodes)
+			p.leave()
+		case p.converts(b):
+			target = len(p.nodes)
+			p.convert(b)
+			jump := p.emit(Node{Form: Form{Op: OpJump, Kind: types.KindAny}})
+			p.nodes[jump].Next = p.starts[e.ip]
+		}
+		n := &p.nodes[e.node]
+		switch {
+		case e.table >= 0:
+			n.Table[e.table] = target
+		case e.alt:
+			n.Alt = target
+		default:
+			n.Next = target
+		}
+	}
+}
+
+// converts reports that entering b boxes an operand.
+func (p *pass) converts(b *block) bool {
+	for j, t := range b.stack {
+		if boxes(p.stack[j], t) {
+			return true
+		}
+	}
+	return false
+}
+
+// convert makes the operands the words b takes, boxing those it takes boxed.
+func (p *pass) convert(b *block) {
+	for j, t := range b.stack {
+		o := &p.stack[j]
+		if !boxes(*o, t) {
+			continue
+		}
+		p.emit(Node{Form: Form{Op: OpBox, Kind: o.kind}, A: p.reg(j), Dst: p.reg(j)})
+		o.boxed, o.ref, o.known = true, 0, false
+		if t.kind == types.KindRef {
+			o.kind, o.typ, o.boxed = types.KindRef, types.TypeAny(), false
+		}
+	}
+}
+
+// boxes reports that entering a block that takes t boxes o.
+func boxes(o, t operand) bool {
+	return o.kind != types.KindRef && (t.kind == types.KindRef || t.boxed && !o.boxed)
+}
+
+// leave hands the rest of the block to exact code.
+func (p *pass) leave() {
+	p.emit(Node{Form: Form{Op: OpLeave, Kind: types.KindAny}})
+	p.live = false
+}
+
+// emit appends n at the current offset, in the frame the stack is now.
+func (p *pass) emit(n Node) int {
+	n.IP = p.ip
+	n.Next, n.Alt = len(p.nodes)+1, none
+	switch n.Form.Op {
+	case OpBrTable, OpReturn, OpTail, OpDone, OpLeave:
+		n.Next = none
+	}
+	if len(p.nodes) == p.watch {
+		p.found = p.frame()
+	}
+	p.nodes = append(p.nodes, n)
+	return len(p.nodes) - 1
+}
+
+func (p *pass) frame() Frame {
+	f := Frame{IP: p.ip, Stack: make([]Value, len(p.stack))}
+	for j, o := range p.stack {
+		v := Value{Location: o.loc, Kind: o.kind, Boxed: o.boxed}
+		switch o.loc {
+		case InReg:
+			v.Reg = p.reg(j)
+			v.Owned = o.kind == types.KindRef
+		case InSlot:
+			v.Reg = o.slot
+		case InConst:
+			v.Imm = o.imm
+		}
+		f.Stack[j] = v
+	}
+	return f
+}
+
+// reg is the register of stack position j.
+func (p *pass) reg(j int) uint16 {
+	return uint16(len(p.mem.slots) + j)
+}
+
+func (p *pass) push(o operand) {
+	p.stack = append(p.stack, o)
+	p.deepest = max(p.deepest, len(p.stack))
+}
+
+// result is the code of the last pass.
+func (p *pass) result() *Code {
+	c := &Code{Nodes: p.nodes, Size: len(p.mem.slots) + p.deepest, Tagged: p.mem.tagged}
+	for _, ip := range slices.Sorted(maps.Keys(p.starts)) {
+		if ip != 0 && !p.mem.headers[ip] {
+			continue
+		}
+		var stack []types.Kind
+		if b := p.mem.blocks[ip]; b != nil {
+			stack = kinds(b.stack)
+		}
+		c.Entries = append(c.Entries, Entry{IP: ip, Node: p.starts[ip], Stack: stack})
+	}
+	return c
+}
+
+func kinds(stack []operand) []types.Kind {
+	out := make([]types.Kind, len(stack))
+	for j, o := range stack {
+		out[j] = o.kind
+	}
+	return out
+}
+
+// word is the kind of o's word: KindRef for one already boxed.
+func (o operand) word() types.Kind {
+	if o.boxed {
+		return types.KindRef
+	}
+	return o.kind
+}

@@ -1,0 +1,235 @@
+// Package threaded compiles a bytecode function into register nodes for the
+// threaded interpreter. It states what every node does as data; it holds no
+// handler and runs nothing.
+//
+// A register is a slot of the frame or, past them, a position of the operand
+// stack: stack position j is register len(slots)+j, so the frame has the layout
+// of exact code.
+package threaded
+
+import (
+	"math"
+
+	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/internal/transform"
+	"github.com/siyul-park/minivm/types"
+)
+
+// Code is a compiled unit. Node 0 is its start; a node runs and continues at
+// Next or, when it branches, at another successor.
+type Code struct {
+	Nodes []Node
+	// Entries are the points exact code enters at: the start and the loop
+	// headers.
+	Entries []Entry
+	// Size is the number of registers a frame needs.
+	Size int
+	// Tagged reports, per slot, that the slot holds its word with its tag:
+	// a narrow slot given a word of another kind.
+	Tagged []bool
+
+	unit   Unit
+	learnt *memory
+	frames map[int]Frame
+}
+
+// Unit is the function Compile compiles.
+type Unit struct {
+	Module *transform.Module
+	// Function is the function at Address, or the module's own code at 0.
+	Function *types.Function
+	Address  int
+	// Hints are the types the first call passes for the params declared any,
+	// nil entries for those it does not say. A param the function writes takes
+	// none.
+	Hints []types.Type
+}
+
+// Entry is a node exact code enters at when its operand stack has the kinds of
+// Stack, lowest first; a reference kind is a boxed word.
+type Entry struct {
+	IP    int
+	Node  int
+	Stack []types.Kind
+}
+
+// Node is one step of a function. Registers it does not use are 0.
+type Node struct {
+	Form Form
+	// IP is the offset of the node's instruction.
+	IP int
+	// Dst, A, B and C are registers; operands of a Form are lowest on the stack
+	// first. An operation of more than three operands takes A onwards.
+	Dst, A, B, C uint16
+	// Imm is the constant operand of the form, the pool index the node reads,
+	// or the constant function a call names; 0 calls the callee in A.
+	Imm uint64
+	// Type is the function type a call expects its callee to have.
+	Type types.Type
+	// Takes are the kinds of the words an exec, call, return, resume or
+	// suspend node reads, lowest first; KindRef is a word already boxed.
+	Takes []types.Kind
+	// Gives are the kinds of its results, raw but for a reference.
+	Gives []types.Kind
+	// Lent are the registers of a call's arguments the caller holds no count
+	// for.
+	Lent []uint16
+	// Release are the registers whose reference the node releases once it has
+	// succeeded.
+	Release []uint16
+	// Next is the successor, Alt the one a taken branch continues at, and Table
+	// those of a br_table, in operand order with the default last, or of the
+	// clauses of a resume. A successor a node does not have is -1.
+	Next, Alt int
+	Table     []int
+}
+
+// Form is what a node does, and on operands of which kinds and places.
+type Form struct {
+	Op Op
+	// Code is the opcode of OpValue, OpBranch and OpExec.
+	Code instr.Opcode
+	Mode Mode
+	// Kind is the representation the node works on: the element or field of a
+	// container operation, else the result, and the word moved, stored or
+	// boxed. It is KindAny when the node's handler finds it out, or has none.
+	Kind types.Kind
+	// Borrowed reports that the node copies a reference it holds no count
+	// for: a store then retains, a move or constant holds none.
+	Borrowed bool
+	// Negate takes a branch when its comparison is false.
+	Negate bool
+}
+
+// Op is what a node does.
+type Op uint8
+
+// Mode is where the operands of a binary numeric operation are.
+type Mode uint8
+
+// Frame is the frame at a node: the offset exact code resumes at and where each
+// operand of the stack is, lowest first.
+type Frame struct {
+	IP    int
+	Stack []Value
+}
+
+// Value is one operand of a Frame.
+type Value struct {
+	Location Location
+	// Reg is the register of an operand in a register or a slot.
+	Reg uint16
+	// Imm is the word of a constant.
+	Imm  uint64
+	Kind types.Kind
+	// Owned reports that the frame holds the count of a reference.
+	Owned bool
+	// Boxed reports that a scalar is held as its boxed word, whose tag may be
+	// that of another kind of its lane.
+	Boxed bool
+}
+
+// Location is where an operand of a Frame is.
+type Location uint8
+
+const (
+	// OpValue runs the value operation of Form.Code.
+	OpValue Op = iota + 1
+	// OpBranch branches on the comparison Form.Code.
+	OpBranch
+	// OpMove copies register A to Dst, retaining a reference unless Borrowed.
+	OpMove
+	// OpConst writes Imm to Dst, retaining a reference unless Borrowed.
+	OpConst
+	// OpStore writes register A, boxed when Form.Kind is a scalar, to the
+	// reference slot Dst and releases the reference it held.
+	OpStore
+	// OpUnbox writes the scalar of Form.Kind boxed in register A to slot Dst,
+	// and leaves when A holds another.
+	OpUnbox
+	// OpBox writes the scalar of Form.Kind in register A, boxed, to Dst.
+	OpBox
+	// OpSwap exchanges registers A and B.
+	OpSwap
+	// OpRelease releases the reference in register A.
+	OpRelease
+	OpJump
+	// OpBrIf branches when register A is not zero.
+	OpBrIf
+	// OpBrTable branches to the successor register A indexes.
+	OpBrTable
+	// OpExec runs the exact handler of Form.Code on the operands in their stack
+	// positions, A the lowest.
+	OpExec
+	// OpCall calls register A, or the constant Imm, on the arguments at Dst,
+	// which also take its results.
+	OpCall
+	// OpTail replaces the frame by a call of register A, or the constant Imm,
+	// on the arguments at Dst.
+	OpTail
+	// OpReturn returns the results from A.
+	OpReturn
+	// OpResume resumes the continuation on top; A is the lowest operand, and
+	// Dst takes the results.
+	OpResume
+	// OpSuspend suspends with the params at A, which the resumption's values
+	// replace.
+	OpSuspend
+	// OpDone ends the module.
+	OpDone
+	// OpLeave ends threaded code: exact code runs on from IP.
+	OpLeave
+)
+
+const (
+	// ModeReg reads every operand from a register.
+	ModeReg Mode = iota
+	// ModeRK reads the right operand from Imm.
+	ModeRK
+	// ModeKR reads the left operand from Imm.
+	ModeKR
+)
+
+const (
+	// InReg is an operand in its own stack position.
+	InReg Location = iota
+	// InSlot is an operand still in a slot.
+	InSlot
+	// InConst is a constant no register holds.
+	InConst
+)
+
+// none is the successor of a node that has none.
+const none = -1
+
+// limit is the number of registers a node can name.
+const limit = math.MaxUint16
+
+// Compile compiles unit. It never refuses: at an instruction it cannot type the
+// code leaves.
+func Compile(unit Unit) *Code {
+	m := newMemory(unit)
+	for {
+		p := newPass(unit, m, none)
+		p.run()
+		if !p.changed {
+			code := p.result()
+			code.unit, code.learnt = unit, m
+			return code
+		}
+	}
+}
+
+// Frame is the frame before node runs.
+func (c *Code) Frame(node int) Frame {
+	if f, ok := c.frames[node]; ok {
+		return f
+	}
+	p := newPass(c.unit, c.learnt, node)
+	p.run()
+	if c.frames == nil {
+		c.frames = map[int]Frame{}
+	}
+	c.frames[node] = p.found
+	return p.found
+}
