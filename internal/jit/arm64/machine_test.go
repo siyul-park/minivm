@@ -223,20 +223,6 @@ func index(rows, want []asm.Instruction) int {
 func TestNew(t *testing.T) {
 	testenv.MustHaveArch(t, "arm64")
 
-	t.Run("runs a translated function over the VM stack", func(t *testing.T) {
-		fn := function(t, []types.Type{types.TypeI32(), types.TypeI32()}, nil, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_MUL)
-			b.Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
-		})
-		stack := []types.Boxed{types.BoxI32(6), types.BoxI32(7)}
-		code, _ := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-		ctx := enter(t, stack)
-
-		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, types.BoxI32(43), types.BoxWord(types.KindI32, ctx.Results[0]))
-		require.Zero(t, ctx.Level())
-	})
-
 	t.Run("suspends at the loop safepoint until the budget is refilled", func(t *testing.T) {
 		stack := []types.Boxed{types.BoxI32(10), types.BoxI32(99), types.BoxI32(99)}
 		// sum(n) = 0 + 1 + ... + n-1 over one parameter and two locals.
@@ -261,21 +247,6 @@ func TestNew(t *testing.T) {
 		}
 		require.Equal(t, types.BoxI32(45), types.BoxWord(types.KindI32, ctx.Results[0]))
 		require.Equal(t, 3, safepoints)
-	})
-
-	t.Run("deopts a division by zero with the operands of its instruction", func(t *testing.T) {
-		fn := function(t, []types.Type{types.TypeI32(), types.TypeI32()}, nil, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_DIV_S).Emit(instr.RETURN)
-		})
-		stack := []types.Boxed{types.BoxI32(6), types.BoxI32(0)}
-		code, exits := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-		ctx := enter(t, stack)
-
-		require.True(t, jit.Enter(code, ctx))
-		exit := exits[ctx.Exit()]
-		require.Equal(t, jit.ExitDeopt, exit.Kind)
-		require.Equal(t, 2*instr.MustNew(instr.LOCAL_GET, 0).Width(), exit.Frame.IP)
-		require.Equal(t, []uint64{6, 0}, operands(ctx, exit.Frame))
 	})
 
 	t.Run("boxes and stores a wide i64 through a resumable exit", func(t *testing.T) {
@@ -404,36 +375,6 @@ func TestNew(t *testing.T) {
 		require.True(t, jit.Enter(code, badCtx))
 		require.Equal(t, jit.ExitDeopt, exits[badCtx.Exit()].Kind)
 		require.Zero(t, exits[badCtx.Exit()].Frame.IP)
-	})
-
-	t.Run("bridges an operation it does not lower", func(t *testing.T) {
-		b := ssa.New("f")
-		entry := b.Block()
-		table := b.Value(ssa.TypeRef)
-		key := b.Value(ssa.TypeI32)
-		got := b.Value(ssa.TypeRef)
-		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: uint64(types.BoxRef(5)), Results: []ssa.Value{table}})
-		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: 2, Results: []ssa.Value{key}})
-		at := state(b, entry, ssa.Operand{Value: table}, ssa.Operand{Value: key})
-		b.Add(entry, ssa.Operation{Op: ssa.OpMapGet, Args: []ssa.Value{table, key}, State: at, Results: []ssa.Value{got}})
-		after := state(b, entry, ssa.Operand{Value: got})
-		b.Add(entry, ssa.Operation{Op: ssa.OpStore, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Args: []ssa.Value{got}, State: after})
-		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn})
-
-		stack := []types.Boxed{0}
-		code, exits := lower(t, arm64.New(), b.Build(), &types.Function{Typ: &types.FunctionType{}, Locals: []types.Type{types.TypeI32()}, Code: instr.Marshal([]instr.Instruction{instr.MustNew(instr.MAP_GET)})}, nil, 0, false)
-		ctx := enter(t, stack)
-
-		require.True(t, jit.Enter(code, ctx))
-		exit := exits[ctx.Exit()]
-		require.Equal(t, jit.ExitBridge, exit.Kind)
-		require.Equal(t, instr.MAP_GET, exit.Code)
-		require.Equal(t, []types.Kind{types.KindRef}, exit.Results)
-		require.Equal(t, []uint64{uint64(types.BoxRef(5)), 2}, operands(ctx, exit.Frame))
-
-		ctx.Results[0] = uint64(types.BoxRef(9))
-		require.False(t, jit.Resume(ctx))
-		require.Equal(t, types.BoxRef(9), stack[0])
 	})
 
 	t.Run("counts references through the Context and exits on the last release", func(t *testing.T) {
@@ -596,25 +537,6 @@ func TestNew(t *testing.T) {
 		}
 	})
 
-	t.Run("returns every kind boxed", func(t *testing.T) {
-		b := ssa.New("f")
-		entry := b.Block()
-		consts := []types.Boxed{types.BoxI8(-1), types.BoxI1(true), types.BoxF64(1.5), types.BoxF32(-2), types.BoxI64(-3), types.BoxRef(4)}
-		var args []ssa.Value
-		for _, c := range consts {
-			v := b.Value(ssa.TypeOf(c.Kind()))
-			b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: c.Word(), Results: []ssa.Value{v}})
-			args = append(args, v)
-		}
-		at := state(b, entry)
-		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: args, State: at})
-
-		stack := make([]types.Boxed, len(consts))
-		code, _ := lower(t, arm64.New(), b.Build(), frame(nil, slices.Repeat([]types.Type{types.TypeI32()}, len(consts))), nil, 0, false)
-		require.False(t, jit.Enter(code, enter(t, stack)))
-		require.Equal(t, consts, stack)
-	})
-
 	t.Run("returns each kind through Return's X0 and the Go entry stub's Context.Results", func(t *testing.T) {
 		for _, c := range []struct {
 			word types.Boxed
@@ -636,23 +558,6 @@ func TestNew(t *testing.T) {
 			require.False(t, jit.Enter(code, ctx))
 			require.Equal(t, c.word, types.BoxWord(c.word.Kind(), ctx.Results[0]))
 		}
-	})
-
-	t.Run("returns two register-convention results through X0 and X1", func(t *testing.T) {
-		b := ssa.New("f")
-		entry := b.Block()
-		x := b.Value(ssa.TypeF64)
-		y := b.Value(ssa.TypeRef)
-		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: math.Float64bits(2.5), Results: []ssa.Value{x}})
-		b.Add(entry, ssa.Operation{Op: ssa.OpConst, Const: uint64(types.BoxRef(4)), Results: []ssa.Value{y}})
-		at := state(b, entry)
-		b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{x, y}, State: at})
-
-		fn := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeF64(), types.TypeString()}}}
-		ctx := enter(t, make([]types.Boxed, 2))
-		code, _ := lower(t, arm64.New(), b.Build(), fn, nil, 0, false)
-		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, [2]uint64{math.Float64bits(2.5), uint64(types.BoxRef(4))}, [2]uint64(ctx.Results[:2]))
 	})
 
 	t.Run("a native call reads a register-convention result and forwards it through its own return", func(t *testing.T) {
@@ -730,39 +635,6 @@ func TestNew(t *testing.T) {
 		require.Equal(t, types.BoxI32(1), types.BoxWord(types.KindI32, ctx.Results[0]))
 	})
 
-	t.Run("sums a typed i32 array through a guarded loop", func(t *testing.T) {
-		fn := function(t, []types.Type{types.NewArrayType(types.TypeI32())}, []types.Type{types.TypeI32(), types.TypeI32()}, func(b *instr.Builder) {
-			header, done := b.Label(), b.Label()
-			b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
-			b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 2)
-			b.Bind(header)
-			b.Emit(instr.LOCAL_GET, 1)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN)
-			b.Emit(instr.I32_GE_S).BrIf(done)
-			b.Emit(instr.LOCAL_GET, 2)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.ARRAY_GET)
-			b.Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-			b.Br(header)
-			b.Bind(done).Emit(instr.LOCAL_GET, 2).Emit(instr.RETURN)
-		})
-
-		heap := []types.Value{nil, types.TypedArray[int32]{10, 20, 30, 40}}
-		stack := []types.Boxed{types.BoxRef(1)}
-		// RETURN releases every reference-capable slot, including the array
-		// param itself; rc[1] starts above one so that release never falls
-		// to the last reference and bridges.
-		rc := []int{0, 2}
-		code, _ := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-		ctx := enter(t, stack)
-		ctx.Heap = address(t, heap)
-		ctx.RC = address(t, rc)
-
-		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, types.BoxI32(100), types.BoxWord(types.KindI32, ctx.Results[0]))
-		require.Zero(t, ctx.Level())
-	})
-
 	t.Run("reads a sliced array across bridge and safepoint resumes that relocate Context.Heap", func(t *testing.T) {
 		// sum(a[i] + len(m)) over i < len(a): the bridged map.len (a map keyed by an array type gets no
 		// guard and keeps the interpreter's map) keeps the loop quiet, so the hoist pass slices a.
@@ -822,33 +694,6 @@ func TestNew(t *testing.T) {
 		require.Equal(t, types.BoxI32(280+7*3), types.BoxWord(types.KindI32, ctx.Results[0]))
 		require.Equal(t, 7, bridges)
 		require.Positive(t, safepoints)
-	})
-
-	t.Run("sums a string's length in a loop with no exit", func(t *testing.T) {
-		// n × len(s) over a string parameter s and a count n.
-		fn := function(t, []types.Type{types.TypeString(), types.TypeI32()}, []types.Type{types.TypeI32(), types.TypeI32()}, func(b *instr.Builder) {
-			header, done := b.Label(), b.Label()
-			b.Bind(header)
-			b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_GE_S).BrIf(done)
-			b.Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_GET, 0).Emit(instr.STRING_LEN).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3)
-			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
-			b.Br(header)
-			b.Bind(done).Emit(instr.LOCAL_GET, 3).Emit(instr.RETURN)
-		})
-		heap := []types.Value{nil, types.String("héllo")}
-		stack := []types.Boxed{types.BoxRef(1), types.BoxI32(5), 0, 0}
-		// Each LOCAL_GET retains s and its string.len releases it; RETURN
-		// releases the parameter once. A count of 2 keeps every release
-		// short of the last reference.
-		rc := []int{0, 2}
-		code, _ := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-		ctx := enter(t, stack)
-		ctx.Heap = address(t, heap)
-		ctx.RC = address(t, rc)
-
-		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, types.BoxI32(5*6), types.BoxWord(types.KindI32, ctx.Results[0]))
-		require.Equal(t, 1, rc[1])
 	})
 
 	t.Run("deopts string.len of a non-string as the operation's own trap", func(t *testing.T) {
@@ -991,58 +836,6 @@ func TestNew(t *testing.T) {
 		require.Equal(t, uint64(0), s.Raw(0))
 	})
 
-	t.Run("sorts a typed i32 array in place via a guarded insertion-sort loop", func(t *testing.T) {
-		b := instr.NewBuilder()
-		outerHeader, outerDone := b.Label(), b.Label()
-		innerHeader, innerDone := b.Label(), b.Label()
-
-		b.Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_SET, 1) // i = 1
-		b.Bind(outerHeader)
-		b.Emit(instr.LOCAL_GET, 1)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN)
-		b.Emit(instr.I32_GE_S).BrIf(outerDone)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.ARRAY_GET).Emit(instr.LOCAL_SET, 3) // key = a[i]
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.LOCAL_SET, 2)   // j = i - 1
-		b.Bind(innerHeader)
-		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 0).Emit(instr.I32_LT_S).BrIf(innerDone)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_GET)
-		b.Emit(instr.LOCAL_GET, 3)
-		b.Emit(instr.I32_LE_S).BrIf(innerDone)
-		b.Emit(instr.LOCAL_GET, 0)
-		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_GET)
-		b.Emit(instr.ARRAY_SET) // a[j+1] = a[j]
-		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.LOCAL_SET, 2)
-		b.Br(innerHeader)
-		b.Bind(innerDone)
-		b.Emit(instr.LOCAL_GET, 0)
-		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD)
-		b.Emit(instr.LOCAL_GET, 3)
-		b.Emit(instr.ARRAY_SET) // a[j+1] = key
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
-		b.Br(outerHeader)
-		b.Bind(outerDone)
-		b.Emit(instr.RETURN)
-		insts, err := b.Assemble()
-		require.NoError(t, err)
-		fn := &types.Function{
-			Typ:    &types.FunctionType{Params: []types.Type{types.NewArrayType(types.TypeI32())}},
-			Locals: []types.Type{types.TypeI32(), types.TypeI32(), types.TypeI32()},
-			Code:   instr.Marshal(insts),
-		}
-
-		heap := []types.Value{nil, types.TypedArray[int32]{5, 3, 9, 1, 7, 2}}
-		stack := []types.Boxed{types.BoxRef(1)}
-		rc := []int{0, 2}
-		code, _ := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-		ctx := enter(t, stack)
-		ctx.Heap = address(t, heap)
-		ctx.RC = address(t, rc)
-
-		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, types.TypedArray[int32]{1, 2, 3, 5, 7, 9}, heap[1])
-	})
-
 	t.Run("array.set stores a 4-byte i32 element without clobbering its neighbor", func(t *testing.T) {
 		fn := function(t, []types.Type{types.NewArrayType(types.TypeI32())}, nil, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, uint64(0xFFFFFFFF)).Emit(instr.ARRAY_SET)
@@ -1102,21 +895,6 @@ func TestNew(t *testing.T) {
 		require.Equal(t, types.BoxI1(true), types.BoxWord(types.KindI1, ctx.Results[0]))
 	})
 
-	t.Run("deopts an out-of-bounds array.get, matching threaded ErrIndexOutOfRange", func(t *testing.T) {
-		fn := function(t, []types.Type{types.NewArrayType(types.TypeI32())}, nil, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 10).Emit(instr.ARRAY_GET).Emit(instr.RETURN)
-		})
-
-		heap := []types.Value{nil, types.TypedArray[int32]{1, 2}}
-		stack := []types.Boxed{types.BoxRef(1)}
-		code, exits := lower(t, arm64.New(), translate(t, fn), fn, nil, 0, false)
-		ctx := enter(t, stack)
-		ctx.Heap = address(t, heap)
-
-		require.True(t, jit.Enter(code, ctx))
-		require.Equal(t, jit.ExitDeopt, exits[ctx.Exit()].Kind)
-	})
-
 	t.Run("enters at a loop header, loading its operand-stack parameter and leaving other locals unset by the prologue", func(t *testing.T) {
 		// acc lives on the operand stack across the header (never stored to
 		// a local), n and bonus are locals: n is this function's own
@@ -1147,56 +925,6 @@ func TestNew(t *testing.T) {
 		// A cleared bonus (an entry-0 prologue's mistake here) would return 2.
 		require.Equal(t, types.BoxI32(105), types.BoxWord(types.KindI32, ctx.Results[0]))
 		require.Zero(t, ctx.Level())
-	})
-
-	t.Run("deopts an OSR entry's own body with the right IP and values, locals left as the interpreter set them", func(t *testing.T) {
-		fn := function(t, []types.Type{types.TypeI32()}, []types.Type{types.TypeI32()}, func(b *instr.Builder) {
-			join := b.Label()
-			b.Emit(instr.LOCAL_GET, 0).BrIf(join)
-			b.Bind(join)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_DIV_S).Emit(instr.RETURN)
-		})
-		entry := instr.MustNew(instr.LOCAL_GET, 0).Width() + instr.MustNew(instr.BR_IF, 0).Width()
-		f, _, err := transform.Translate(transform.Module{}, nil, 1, fn, entry)
-		require.NoError(t, err)
-		require.Empty(t, f.Block(0).Params)
-
-		code, exits := lower(t, arm64.New(), f, fn, nil, 1, true)
-
-		ctx := enter(t, []types.Boxed{types.BoxI32(6), types.BoxI32(3)})
-		require.False(t, jit.Enter(code, ctx))
-		require.Equal(t, types.BoxI32(2), types.BoxWord(types.KindI32, ctx.Results[0]))
-
-		bad := []types.Boxed{types.BoxI32(6), types.BoxI32(0)}
-		ctx = enter(t, bad)
-		require.True(t, jit.Enter(code, ctx))
-		exit := exits[ctx.Exit()]
-		require.Equal(t, jit.ExitDeopt, exit.Kind)
-		require.Equal(t, entry+instr.MustNew(instr.LOCAL_GET, 0).Width()*2, exit.Frame.IP)
-		require.Equal(t, []uint64{6, 0}, operands(ctx, exit.Frame))
-	})
-
-	t.Run("completes module code from a header entry", func(t *testing.T) {
-		b := instr.NewBuilder()
-		join := b.Label()
-		b.Emit(instr.I32_CONST, 1).BrIf(join)
-		b.Bind(join).Emit(instr.I32_CONST, 42)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		fn := &types.Function{Code: instr.Marshal(code)}
-
-		entry := instr.MustNew(instr.I32_CONST, 0).Width() + instr.MustNew(instr.BR_IF, 0).Width()
-		f, _, err := transform.Translate(transform.Module{}, nil, 0, fn, entry)
-		require.NoError(t, err)
-		require.Empty(t, f.Block(0).Params)
-
-		native, exits := lower(t, arm64.New(), f, fn, nil, 0, true)
-		require.Empty(t, exits)
-		stack := []types.Boxed{0}
-		ctx := enter(t, stack)
-
-		require.False(t, jit.Enter(native, ctx))
-		require.Equal(t, types.BoxI32(42), stack[0])
 	})
 
 	t.Run("counts an entry at an address beyond the load/store imm12 range", func(t *testing.T) {

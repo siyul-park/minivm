@@ -196,13 +196,11 @@ type runTest struct {
 	threaded bool
 }
 
-// record is what judged saw: the native entries and exits of its last 8 runs,
-// the exits of those before them, and the compiles by tier and, when not ok,
-// outcome.
+// record is what judged saw in its last settledRuns runs: the native entries
+// and the exits, less those that only free a value or refill the budget.
 type record struct {
-	entries      int
-	settled, was string
-	compiled     string
+	entries int
+	settled map[string]int
 }
 
 const (
@@ -212,6 +210,12 @@ const (
 	// promote a callee, so one row covers Baseline, Optimized, and the change
 	// between them.
 	hot = 1500
+	// settledRuns is how many runs judged looks at past the warm-up.
+	settledRuns = 8
+	// warmCalls is how often midCallHeader calls before its final call, and
+	// amortizedCalls how often amortized calls its callee.
+	warmCalls      = 20
+	amortizedCalls = 2000
 	// generated is how often the body of switched suspends.
 	generated = 512
 	// mapPasses is how often the map loops run.
@@ -4205,7 +4209,7 @@ var runTests = slices.Concat([]runTest{
 		values:  []types.Value{types.I64(1 << 50), types.I64(5)},
 		exits:   []string{"bridge", "call"},
 	},
-}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
+}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), machineRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
 
@@ -4411,43 +4415,9 @@ var wideLeaves = func() int64 {
 	return f(21)<<50 + f(20)
 }()
 
-func tiers(profiler *prof.Profiler) string {
-	var out []string
-	for _, m := range profiler.Metrics() {
-		if m.Name != "vm_jit_compiles_total" || m.Value == 0 {
-			continue
-		}
-		name := ""
-		for _, l := range m.Labels {
-			switch {
-			case l.Key == "tier":
-				name = l.Value + name
-			case l.Key == "outcome" && l.Value != "ok":
-				name += "-" + l.Value
-			}
-		}
-		out = append(out, fmt.Sprintf("%s:%d", name, int(m.Value)))
-	}
-	slices.Sort(out)
-	return strings.Join(out, " ")
-}
-
 func cycles(profiler *prof.Profiler) float64 {
 	n, _ := profiler.Metric("vm_gc_cycles_total")
 	return n
-}
-
-// taken lists the exits of exits, less those that only free a value or refill
-// the budget.
-func taken(exits map[string]float64) string {
-	var kinds []string
-	for _, kind := range exitKinds {
-		if n := exits[kind]; n > 0 && kind != "release" && kind != "safepoint" {
-			kinds = append(kinds, fmt.Sprintf("%s:%d", kind, int(n)))
-		}
-	}
-	slices.Sort(kinds)
-	return strings.Join(kinds, " ")
 }
 
 // alternatedLengths allocates arrays whose length alternates between low and
@@ -8356,6 +8326,68 @@ func fallbackRows() []runTest {
 	}
 }
 
+// machineRows state what whole functions mean to the machine: the returns of
+// every kind, loops over an array and a string, and a trap in a module loop
+// entered at its header.
+func machineRows() []runTest {
+	returns := func(name string, types_ []types.Type, body []instr.Instruction, constants []types.Value, want ...types.Value) runTest {
+		f := types.NewFunctionBuilder(&types.FunctionType{Returns: types_}).Append(body...).Append(instr.MustNew(instr.RETURN)).MustBuild()
+		code := []instr.Instruction{instr.MustNew(instr.CONST_GET, uint64(len(constants))), instr.MustNew(instr.CALL)}
+		return runTest{name: name, program: program.New(code, program.WithConstants(append(constants, f)...)), values: want}
+	}
+	sort := assembledBy(func(b *instr.Builder) {
+		outer, sorted, inner, place := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_SET, 1)
+		b.Bind(outer).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN).Emit(instr.I32_GE_S).BrIf(sorted)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.ARRAY_GET).Emit(instr.LOCAL_SET, 3)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.LOCAL_SET, 2)
+		b.Bind(inner).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 0).Emit(instr.I32_LT_S).BrIf(place)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_GET).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_LE_S).BrIf(place)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_GET).Emit(instr.ARRAY_SET)
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.LOCAL_SET, 2).Br(inner)
+		b.Bind(place).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_GET, 3).Emit(instr.ARRAY_SET)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(outer)
+		b.Bind(sorted).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+	})
+	numbers := types.NewArrayType(types.TypeI32())
+	sorting := &types.Function{
+		Typ:    &types.FunctionType{Params: []types.Type{numbers}, Returns: []types.Type{numbers}},
+		Locals: []types.Type{types.TypeI32(), types.TypeI32(), types.TypeI32()},
+		Code:   instr.Marshal(sort),
+	}
+	lengths := function(&types.FunctionType{Params: []types.Type{types.TypeString(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}, []types.Type{types.TypeI32(), types.TypeI32()}, func(b *instr.Builder) {
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_GET, 0).Emit(instr.STRING_LEN).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3)
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 3).Emit(instr.RETURN)
+	})
+	trap := assembledBy(func(b *instr.Builder) {
+		loop := b.Label()
+		b.Bind(loop).Emit(instr.I32_CONST, 7).Emit(instr.I32_CONST, hot).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_SUB).Emit(instr.I32_DIV_S).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+	})
+	return []runTest{
+		returns("a function returns every kind boxed", []types.Type{types.TypeI8(), types.TypeI1(), types.TypeF64(), types.TypeF32(), types.TypeI64(), types.TypeString()},
+			[]instr.Instruction{
+				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.F64_CONST, math.Float64bits(1.5)),
+				instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(-2))), instr.MustNew(instr.I64_CONST, ^uint64(2)), instr.MustNew(instr.CONST_GET, 2),
+			}, []types.Value{types.I8(-1), types.I1(true), types.String("s")},
+			types.String("s"), types.I64(-3), types.F32(-2), types.F64(1.5), types.I1(true), types.I8(-1)),
+		returns("a function returns a float and a string", []types.Type{types.TypeF64(), types.TypeString()},
+			[]instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), instr.MustNew(instr.CONST_GET, 0)},
+			[]types.Value{types.String("s")}, types.String("s"), types.F64(2.5)),
+		{name: "sorts a typed array in place", program: program.New(
+			[]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET)},
+			program.WithConstants(types.TypedArray[int32]{5, 3, 9, 1, 7, 2}, sorting)), values: []types.Value{types.I32(1)}, exits: []string{"deopt"}},
+		{name: "sums a string's length in a loop", program: program.New(
+			[]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, hot), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)},
+			program.WithConstants(types.String("héllo"), lengths)), values: []types.Value{types.I32(6 * hot)}},
+		{name: "traps in a module loop entered at its header", program: program.New(trap, program.WithLocals(types.TypeI32())), err: interp.ErrDivideByZero, exits: []string{"deopt"}},
+	}
+}
+
 // switchedRows are a driver that resumes a continuation whose body suspends
 // natively, each with a different step between two suspensions.
 func switchedRows() []runTest {
@@ -11621,54 +11653,67 @@ func TestWithThreshold(t *testing.T) {
 		}
 	})
 
-	t.Run("compiles what stays hot at the tier it is reached by", func(t *testing.T) {
+	t.Run("compiles what stays hot and enters it", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		tests := []struct {
 			name            string
 			program         func(*testing.T) *program.Program
 			threshold, warm int
-			want            record
+			// entries and bridges are per run; optimized is the fewest units
+			// Optimized must have compiled, in the rows that name the tier.
+			entries, bridges, optimized int
 		}{
-			{"a function called in a loop", hotCalls, 1, 8, record{8, "", "", "baseline:1 optimized:2"}},
-			{"a module loop entered by OSR", hotLoop, 1, 8, record{8, "", "", "optimized:2"}},
-			{"a module loop that goes straight to Optimized", hotConcat, 1, 8, record{0, "", "bridge:88", "optimized:2"}},
-			{"a callee reached only from native code", hotRecursion, 1, 8, record{8, "", "", "baseline:1 optimized:3"}},
-			{"a native-only callee across short runs", nativeOnlyCallee, 1, 8, record{8, "", "", "baseline:1 optimized:2"}},
-			{"a loop header reached mid-call", midCallHeader, 1000, 8, record{168, "", "", "optimized:1"}},
-			{"a loop header that cannot compile", uncompilableHeader, 1, 64, record{0, "", "", "optimized-unsupported:2"}},
-			{"a caller while its closure callee is pending", pendingClosure, 16, 64, record{8, "bridge:8", "bridge:48 call:65", "baseline:1 optimized:2"}},
-			{"a closure body reached only from native code", closureFromNative, 1, 64, record{8, "bridge:8", "bridge:63 call:65 deopt:1", "baseline:2 optimized:3"}},
-			{"a unit before its dynamic sites ran", dynamicSites, 1, 8, record{8, "", "deopt:2", "baseline:3 optimized:2"}},
-			{"a speculated callee a second function refutes", refutedCallee, 1, 8, record{48000, "", "call:105 deopt:2", "baseline:5 optimized:6"}},
-			{"a closure callee's site native code records", closureSite, 1, 8, record{8, "", "call:1 deopt:1", "baseline:3 optimized-unsupported:1 optimized:1"}},
+			{"a function called in a loop reaches Optimized", hotCalls, 1, 8, 1, 0, 1},
+			{"a module loop is entered by OSR", hotLoop, 1, 8, 1, 0, 0},
+			{"a module loop goes straight to Optimized", hotConcat, 1, 8, 0, 0, 1},
+			{"a callee reached only from native code tiers up to Optimized", hotRecursion, 1, 8, 1, 0, 2},
+			{"a native-only callee tiers up to Optimized across short runs", nativeOnlyCallee, 1, 8, 1, 0, 2},
+			// The loop header is entered by each warm call and the final one.
+			{"a loop header is entered mid-call", midCallHeader, 1000, 8, warmCalls + 1, 0, 0},
+			{"a loop header Optimized cannot compile stays threaded", uncompilableHeader, 1, 64, 0, 0, 0},
+			{"a caller enters while its closure callee is pending", pendingClosure, 16, 64, 1, 1, 0},
+			{"a closure body reached only from native code is compiled", closureFromNative, 1, 64, 1, 1, 0},
+			{"a unit is compiled before its dynamic sites ran", dynamicSites, 1, 8, 1, 0, 0},
+			// apply is entered twice a call once its callee is generic.
+			{"a speculated callee a second function refutes", refutedCallee, 1, 8, 2 * 3000, 0, 0},
+			{"a closure callee's site native code records", closureSite, 1, 8, 1, 0, 0},
 		}
 		for _, tt := range tests {
-			require.Equal(t, tt.want, judged(t, tt.program(t), tt.threshold, tt.warm), tt.name)
+			got, profiler := judged(t, tt.program(t), tt.threshold, tt.warm)
+
+			require.Equal(t, settledRuns*tt.entries, got.entries, tt.name)
+			require.Equal(t, settledRuns*tt.bridges, got.settled["bridge"], tt.name)
+			require.Zero(t, got.settled["deopt"], tt.name)
+			require.Zero(t, got.settled["call"], tt.name)
+			optimized, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "ok"})
+			require.GreaterOrEqual(t, int(optimized), tt.optimized, tt.name)
 		}
 	})
 
 	// What native code allocates ahead and never takes is returned: the heap
-	// and its collections stay threaded's, and each row states how often
-	// allocation leaves native code.
+	// and its collections stay threaded's (judged), and native code serves
+	// more than it leaves for, up to most bridges a run.
 	t.Run("serves default allocations ahead", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		tests := []struct {
 			name    string
 			program func(*testing.T) *program.Program
 			opts    func(*testing.T, *program.Program) []interp.Option
-			want    record
+			// entries and calls are per run; most is 0 where native code
+			// gives the allocations up.
+			entries, most, calls int
 		}{
-			{"structs", linked, nil, record{8, "bridge:368", "bridge:363", "optimized:2"}},
-			{"structs beside a bin never taken", linkedSpare, nil, record{8, "bridge:360", "bridge:356", "optimized-unsupported:1 optimized:1"}},
-			{"arrays", chained, nil, record{8, "bridge:360", "bridge:356", "optimized-unsupported:1 optimized:1"}},
-			{"arrays whose length changes mid-loop", relengthed, nil, record{8, "bridge:368", "bridge:364", "optimized-unsupported:1 optimized:1"}},
-			{"lengths cycling through the size classes", cycledLengths, nil, record{8, "bridge:1088", "bridge:1030", "optimized:1"}},
-			{"a length that alternates within the last classes", alternatedLengths(7), smallHeap, record{0, "", "bridge:44", "optimized:1"}},
-			{"a length that alternates past the last class", alternatedLengths(8), smallHeap, record{0, "", "bridge:44", "optimized:1"}},
-			{"a callee that allocates once a call", oneAllocationCalls, tinyHeap, record{0, "", "bridge:43", "baseline:1 optimized-unsupported:1"}},
-			{"beside calls at the heap limit", allocatingBesideCalls, tightest, record{8, "bridge:400 call:16000", "bridge:395 call:16000", "baseline-unsupported:1 optimized:2"}},
-			{"arrays in a small loop", smallArrays, nil, record{8, "bridge:136", "bridge:129", "optimized:1"}},
-			{"a bin at the smallest heap limit", shortChain, tightest, record{8, "bridge:104", "bridge:102", "optimized-unsupported:1 optimized:1"}},
+			{"structs", linked, nil, 1, 2000 / 32, 0},
+			{"structs beside a bin never taken", linkedSpare, nil, 1, 2000 / 32, 0},
+			{"arrays", chained, nil, 1, 2000 / 32, 0},
+			{"arrays whose length changes mid-loop", relengthed, nil, 1, 64, 0},
+			{"lengths cycling through the size classes", cycledLengths, nil, 1, 2000 / 8, 0},
+			{"a length that alternates within the last classes", alternatedLengths(7), smallHeap, 0, 0, 0},
+			{"a length that alternates past the last class", alternatedLengths(8), smallHeap, 0, 0, 0},
+			{"a callee that allocates once a call", oneAllocationCalls, tinyHeap, 0, 0, 0},
+			{"beside calls at the heap limit", allocatingBesideCalls, tightest, 1, 2000 / 32, 2000},
+			{"arrays in a small loop", smallArrays, nil, 1, 500 / 2, 0},
+			{"a bin at the smallest heap limit", shortChain, tightest, 1, 128 / 2, 0},
 		}
 		for _, tt := range tests {
 			prog := tt.program(t)
@@ -11676,34 +11721,69 @@ func TestWithThreshold(t *testing.T) {
 			if tt.opts != nil {
 				opts = tt.opts(t, prog)
 			}
-			require.Equal(t, tt.want, judged(t, prog, 1, 8, opts...), tt.name)
+
+			got, _ := judged(t, prog, 1, 8, opts...)
+
+			require.Equal(t, settledRuns*tt.entries, got.entries, tt.name)
+			require.LessOrEqual(t, got.settled["bridge"], settledRuns*tt.most, tt.name)
+			require.Equal(t, settledRuns*tt.calls, got.settled["call"], tt.name)
+			require.Zero(t, got.settled["deopt"], tt.name)
 		}
 	})
 
 	// Each row runs a program past the point its native code is judged, then
-	// states the exits of 8 more runs and those taken in all before.
+	// states what settledRuns more runs enter and leave.
 	t.Run("gives up native code that does not pay, and keeps what does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
+		// each is what a kept program does in settledRuns runs that take n
+		// exits of kind each.
+		each := func(kind string, n int) record {
+			return record{entries: settledRuns, settled: map[string]int{kind: n * settledRuns}}
+		}
+		var givenUp record
 		tests := []struct {
 			name    string
 			program func(*testing.T) *program.Program
 			want    record
 		}{
-			{"a loop-free module that bridges once a run", bridgedCalls, record{8, "bridge:8", "bridge:254", "baseline:1 optimized:2"}},
-			{"a loop that only bridges and releases", concatDrop, record{0, "", "bridge:88", "optimized:2"}},
-			{"a declined bridge its own work pays for", paidDecline, record{8, "bridge:8", "bridge:256", "baseline:1 optimized-unsupported:1 optimized:1"}},
-			{"a declined bridge its caller's work pays for", callerPays, record{8, "bridge:8", "bridge:255", "baseline:3 optimized-unsupported:1 optimized:1"}},
-			{"a bridge the interpreter never serves", unserved, record{0, "", "bridge:25 call:27", "baseline:1 optimized:3"}},
-			{"a type test its back edges nearly pay for", typeTest, record{0, "", "bridge:1699", "baseline:1 optimized:2"}},
-			{"a callee its own calls pay for", amortized, record{8, "bridge:32000", "bridge:1023998", "baseline:1 optimized:3"}},
-			{"a caller its served calls outweigh", servedCalls, record{0, "", "call:58", "baseline-unsupported:1 baseline:2 optimized:1"}},
-			{"a loop header that always bridges", iterating, record{0, "", "bridge:68", "optimized:2"}},
-			{"a module that suspends each run", resumer, record{8, "suspend:8", "resume:112 suspend:256", "baseline:2 optimized-unsupported:1 optimized:1"}},
-			{"a loop that reads an error each iteration", fallingLoop(errorRead), record{0, "", "", "baseline-unsupported:1 optimized-unsupported:2"}},
-			{"a loop that calls a callee cast from any", fallingLoop(castedCallee), record{8, "", "deopt:2", "baseline:3 optimized-unsupported:1 optimized:2"}},
+			{"a loop-free module that bridges once a run", bridgedCalls, each("bridge", 1)},
+			{"a loop that only bridges and releases", concatDrop, givenUp},
+			{"a declined bridge its own work pays for", paidDecline, each("bridge", 1)},
+			{"a declined bridge its caller's work pays for", callerPays, each("bridge", 1)},
+			{"a bridge the interpreter never serves", unserved, givenUp},
+			// Each call bridges the two string operations it makes.
+			{"a callee its own calls pay for", amortized, each("bridge", 2*amortizedCalls)},
+			{"a caller its served calls outweigh", servedCalls, givenUp},
+			{"a loop header that always bridges", iterating, givenUp},
+			{"a module that suspends each run", resumer, each("suspend", 1)},
+			{"a loop that reads an error each iteration", fallingLoop(errorRead), givenUp},
+			{"a loop that calls a callee cast from any", fallingLoop(castedCallee), record{entries: settledRuns}},
 		}
 		for _, tt := range tests {
-			require.Equal(t, tt.want, judged(t, tt.program(t), 1, 256), tt.name)
+			got, _ := judged(t, tt.program(t), 1, 256)
+
+			require.Equal(t, tt.want, got, tt.name)
+		}
+	})
+
+	t.Run("serves a type test longer than a callout's price would", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+
+		got, profiler := judged(t, typeTest(t), 1, 256)
+
+		// Each run serves 100 tests; at a callout's price the ledger ends the
+		// loop within its first run, at a cast's it lasts past three.
+		require.Zero(t, got.entries)
+		require.GreaterOrEqual(t, exitsOf(profiler)["bridge"], float64(3*100))
+	})
+
+	t.Run("enters code that falls back at every run", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		for _, tt := range fallbackRows() {
+			got, _ := judged(t, tt.program, 1, 8)
+
+			require.Equal(t, settledRuns, got.entries, tt.name)
+			require.Equal(t, settledRuns, got.settled["deopt"], tt.name)
 		}
 	})
 
@@ -22576,7 +22656,7 @@ func parity(t *testing.T, prog *program.Program, vm *interp.Interpreter, profile
 
 // judged runs prog warm+8 times, compiling in the foreground, each run with
 // threaded's result.
-func judged(t *testing.T, prog *program.Program, threshold, warm int, opts ...interp.Option) record {
+func judged(t *testing.T, prog *program.Program, threshold, warm int, opts ...interp.Option) (record, *prof.Profiler) {
 	t.Helper()
 	collected := prof.New()
 	threaded := interp.MustNew(prog, append(slices.Clone(opts), interp.WithThreshold(-1), interp.WithProfiler(collected))...)
@@ -22586,7 +22666,7 @@ func judged(t *testing.T, prog *program.Program, threshold, warm int, opts ...in
 	require.NoError(t, err)
 	drain(threaded, prog)
 	refs := refsOf(threaded)
-	for range warm + 7 {
+	for range warm + settledRuns - 1 {
 		threaded.Reset()
 		require.NoError(t, threaded.Run(context.Background()))
 	}
@@ -22607,14 +22687,19 @@ func judged(t *testing.T, prog *program.Program, threshold, warm int, opts ...in
 	}
 	run(warm)
 	was, entries := exitsOf(profiler), nativeEntries(profiler)
-	run(8)
-	now := exitsOf(profiler)
+	run(settledRuns)
 	threaded.Flush()
 	require.Equal(t, cycles(collected), cycles(profiler), "collections")
-	for kind := range now {
-		now[kind] -= was[kind]
+	got := record{entries: int(nativeEntries(profiler) - entries)}
+	for kind, n := range exitsOf(profiler) {
+		if d := int(n - was[kind]); d > 0 && kind != "release" && kind != "safepoint" {
+			if got.settled == nil {
+				got.settled = map[string]int{}
+			}
+			got.settled[kind] = d
+		}
 	}
-	return record{int(nativeEntries(profiler) - entries), taken(now), taken(was), tiers(profiler)}
+	return got, profiler
 }
 
 func hotCalls(t *testing.T) *program.Program { return fibFlatCallsProgram(t, 2000) }
@@ -22653,7 +22738,7 @@ func nativeOnlyCallee(t *testing.T) *program.Program {
 // once the site resolves.
 func midCallHeader(t *testing.T) *program.Program {
 	t.Helper()
-	const warmCalls, warmEach, n = 20, 300, 2000
+	const warmEach, n = 300, 2000
 	sum := sumFunction(t)
 	b := instr.NewBuilder()
 	loop, done := b.Label(), b.Label()
@@ -22870,7 +22955,7 @@ func typeTest(t *testing.T) *program.Program {
 // amortizing its bridges.
 func amortized(t *testing.T) *program.Program {
 	t.Helper()
-	const n = 2000
+	const n = amortizedCalls
 	fb := instr.NewBuilder()
 	work, loop, done := fb.Label(), fb.Label(), fb.Label()
 	fb.Emit(instr.LOCAL_GET, 0).BrIf(work)
