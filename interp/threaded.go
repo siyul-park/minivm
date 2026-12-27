@@ -125483,6 +125483,9 @@ var (
 					if err := arr.Append(i, i.stack[base:base+n]); err != nil {
 						panic(err)
 					}
+					for _, val := range i.stack[base : base+n] {
+						i.heap.Release(val)
+					}
 				default:
 					panic(ErrTypeMismatch)
 				}

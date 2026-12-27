@@ -106,18 +106,13 @@ func (h *HostStruct) Field(i *Interpreter, at int) (types.Boxed, error) {
 }
 
 // SetField writes val into the Go struct. The Go field takes a copy of what val
-// holds rather than the slot itself, so a successful write consumes val: a
-// reference it carries is released instead of retained.
+// holds, so val stays the caller's.
 func (h *HostStruct) SetField(i *Interpreter, at int, val types.Boxed) error {
 	if at < 0 || at >= len(h.fields) {
 		return ErrSegmentationFault
 	}
 	f := &h.fields[at]
-	if err := assign(i, h.registry, f.conversion.set, val, unsafe.Add(h.ptr, f.offset)); err != nil {
-		return err
-	}
-	i.heap.Release(val)
-	return nil
+	return assign(i, h.registry, f.conversion.set, val, unsafe.Add(h.ptr, f.offset))
 }
 
 // Len reports the length the Go slice or array has now.
@@ -157,21 +152,17 @@ func (h *HostArray) Element(i *Interpreter, at int) (types.Boxed, error) {
 }
 
 // SetElement writes val into the element at at. The Go element takes a copy of
-// what val holds, so a successful write consumes val.
+// what val holds, so val stays the caller's.
 func (h *HostArray) SetElement(i *Interpreter, at int, val types.Boxed) error {
 	base, n := h.bounds(h.ptr)
 	if at < 0 || at >= n {
 		return ErrIndexOutOfRange
 	}
-	if err := assign(i, h.registry, h.elem.set, val, unsafe.Add(base, uintptr(at)*h.stride)); err != nil {
-		return err
-	}
-	i.heap.Release(val)
-	return nil
+	return assign(i, h.registry, h.elem.set, val, unsafe.Add(base, uintptr(at)*h.stride))
 }
 
 // Fill writes val into n elements starting at at. The value converts once and
-// every slot takes a copy of it, so the write consumes val exactly once.
+// every slot takes a copy of it, so val stays the caller's.
 func (h *HostArray) Fill(i *Interpreter, at, n int, val types.Boxed) error {
 	base, size := h.bounds(h.ptr)
 	if at < 0 || n < 0 || at+n > size {
@@ -185,13 +176,12 @@ func (h *HostArray) Fill(i *Interpreter, at, n int, val types.Boxed) error {
 	for k := range n {
 		reflect.NewAt(elem, unsafe.Add(base, uintptr(at+k)*h.stride)).Elem().Set(entry)
 	}
-	i.heap.Release(val)
 	return nil
 }
 
 // Append adds vals to the Go slice and writes the result back through the view,
 // so the Go side sees the growth even when append reallocates. A Go array has a
-// fixed length and cannot grow.
+// fixed length and cannot grow. vals stay the caller's.
 func (h *HostArray) Append(i *Interpreter, vals []types.Boxed) error {
 	dst, ok := h.slice()
 	if !ok {
@@ -207,9 +197,6 @@ func (h *HostArray) Append(i *Interpreter, vals []types.Boxed) error {
 		out = reflect.Append(out, entry)
 	}
 	dst.Set(out)
-	for _, val := range vals {
-		i.heap.Release(val)
-	}
 	return nil
 }
 
@@ -228,6 +215,7 @@ func (h *HostMap) Len() int {
 
 // Get reads the entry keyed by key, reporting whether the Go map holds one. A
 // missing key reads as the element zero value, the way every VM map reads one.
+// key stays the caller's.
 func (h *HostMap) Get(i *Interpreter, key types.Boxed) (types.Boxed, bool, error) {
 	k, err := h.key(i, key)
 	if err != nil {
@@ -235,7 +223,6 @@ func (h *HostMap) Get(i *Interpreter, key types.Boxed) (types.Boxed, bool, error
 	}
 	entry := h.value().MapIndex(k)
 	if !entry.IsValid() {
-		i.heap.Release(key)
 		return types.Zero(h.typ.ElemKind), false, nil
 	}
 	holder := reflect.New(h.rtyp.Elem())
@@ -244,12 +231,11 @@ func (h *HostMap) Get(i *Interpreter, key types.Boxed) (types.Boxed, bool, error
 	if err != nil {
 		return 0, false, err
 	}
-	i.heap.Release(key)
 	return result, true, nil
 }
 
-// Set writes an entry into the Go map, consuming both boxes: the Go map takes
-// a copy of what each holds rather than the slots themselves.
+// Set writes an entry into the Go map, which takes a copy of what key and val
+// hold; both stay the caller's.
 func (h *HostMap) Set(i *Interpreter, key, val types.Boxed) error {
 	k, err := h.key(i, key)
 	if err != nil {
@@ -264,19 +250,16 @@ func (h *HostMap) Set(i *Interpreter, key, val types.Boxed) error {
 		return ErrTypeMismatch
 	}
 	m.SetMapIndex(k, entry)
-	i.heap.Release(key)
-	i.heap.Release(val)
 	return nil
 }
 
-// Delete removes the entry keyed by key, consuming the key box.
+// Delete removes the entry keyed by key, which stays the caller's.
 func (h *HostMap) Delete(i *Interpreter, key types.Boxed) error {
 	k, err := h.key(i, key)
 	if err != nil {
 		return err
 	}
 	h.value().SetMapIndex(k, reflect.Value{})
-	i.heap.Release(key)
 	return nil
 }
 

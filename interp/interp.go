@@ -2573,6 +2573,7 @@ func (i *Interpreter) arraySet(addr, at int, val types.Boxed) {
 		if err := array.SetElement(i, at, val); err != nil {
 			panic(err)
 		}
+		i.heap.Release(val)
 	default:
 		panic(ErrTypeMismatch)
 	}

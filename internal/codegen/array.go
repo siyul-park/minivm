@@ -199,7 +199,12 @@ func arrayAppend() jen.Code {
 			}
 		},
 			genericArrayCase(jen.Id("arr").Dot("Append").Call(jen.Id("i").Dot("stack").Index(jen.Id("base"), jen.Id("base").Op("+").Id("n")).Op("..."))),
-			hostArrayCase(check(jen.Id("arr").Dot("Append").Call(jen.Id("i"), jen.Id("i").Dot("stack").Index(jen.Id("base"), jen.Id("base").Op("+").Id("n"))))),
+			hostArrayCase(
+				check(jen.Id("arr").Dot("Append").Call(jen.Id("i"), jen.Id("i").Dot("stack").Index(jen.Id("base"), jen.Id("base").Op("+").Id("n")))),
+				jen.For(jen.List(jen.Id("_"), jen.Id("val")).Op(":=").Range().Id("i").Dot("stack").Index(jen.Id("base"), jen.Id("base").Op("+").Id("n"))).Block(
+					jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("val")),
+				),
+			),
 		),
 		jen.Id("i").Dot("sp").Op("-=").Id("n").Op("+").Lit(1),
 		next(),

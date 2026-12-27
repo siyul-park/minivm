@@ -875,9 +875,7 @@ func arraySetRef(i *Interpreter, a *types.Array, at int32, v types.Boxed) error 
 
 //op:array.set
 func arraySetHost(i *Interpreter, a *HostArray, at int32, v types.Boxed) error {
-	return lend(i, v, func() error {
-		return a.SetElement(i, int(at), v)
-	})
+	return a.SetElement(i, int(at), v)
 }
 
 //op:array.fill
@@ -904,9 +902,7 @@ func arrayFillRef(i *Interpreter, a *types.Array, at int32, v types.Boxed, n int
 
 //op:array.fill
 func arrayFillHost(i *Interpreter, a *HostArray, at int32, v types.Boxed, n int32) error {
-	return lend(i, v, func() error {
-		return a.Fill(i, int(at), int(n), v)
-	})
+	return a.Fill(i, int(at), int(n), v)
 }
 
 //op:array.copy
@@ -945,7 +941,10 @@ func arrayCopyHost(i *Interpreter, dst *HostArray, at int32, src types.Boxed, fr
 		return ErrTypeMismatch
 	}
 	for k := range int(n) {
-		if err := dst.SetElement(i, int(at)+k, i.arrayGet(src.Ref(), int(from)+k)); err != nil {
+		v := i.arrayGet(src.Ref(), int(from)+k)
+		err := dst.SetElement(i, int(at)+k, v)
+		i.heap.Release(v)
+		if err != nil {
 			return err
 		}
 	}
@@ -1036,9 +1035,7 @@ func structSet(i *Interpreter, s *types.Struct, at int32, v types.Boxed) error {
 
 //op:struct.set
 func structSetHost(i *Interpreter, s *HostStruct, at int32, v types.Boxed) error {
-	return lend(i, v, func() error {
-		return s.SetField(i, int(at), v)
-	})
+	return s.SetField(i, int(at), v)
 }
 
 //op:map.len
@@ -1077,12 +1074,8 @@ func mapLookup(i *Interpreter, m *types.Map, key types.Boxed) (types.Boxed, bool
 }
 
 //op:map.lookup
-func mapLookupHost(i *Interpreter, m *HostMap, key types.Boxed) (val types.Boxed, ok bool, err error) {
-	err = lend(i, key, func() error {
-		val, ok, err = m.Get(i, key)
-		return err
-	})
-	return val, ok, err
+func mapLookupHost(i *Interpreter, m *HostMap, key types.Boxed) (types.Boxed, bool, error) {
+	return m.Get(i, key)
 }
 
 //op:map.set
@@ -1098,11 +1091,7 @@ func mapSet(i *Interpreter, m *types.Map, key, val types.Boxed) error {
 
 //op:map.set
 func mapSetHost(i *Interpreter, m *HostMap, key, val types.Boxed) error {
-	return lend(i, key, func() error {
-		return lend(i, val, func() error {
-			return m.Set(i, key, val)
-		})
-	})
+	return m.Set(i, key, val)
 }
 
 //op:map.delete
@@ -1116,9 +1105,7 @@ func mapDelete(m *types.Map, key types.Boxed) error {
 
 //op:map.delete
 func mapDeleteHost(i *Interpreter, m *HostMap, key types.Boxed) error {
-	return lend(i, key, func() error {
-		return m.Delete(i, key)
-	})
+	return m.Delete(i, key)
 }
 
 //op:map.clear
@@ -1129,24 +1116,6 @@ func mapClear(m *types.Map) {
 //op:map.clear
 func mapClearHost(m *HostMap) {
 	m.Clear()
-}
-
-// lend runs consume, which releases a reference to v when it succeeds, on a
-// reference of its own, so v stays the caller's whether it succeeds, fails or
-// panics.
-func lend(i *Interpreter, v types.Boxed, consume func() error) error {
-	i.heap.Retain(v)
-	consumed := false
-	defer func() {
-		if !consumed {
-			i.heap.Release(v)
-		}
-	}()
-	if err := consume(); err != nil {
-		return err
-	}
-	consumed = true
-	return nil
 }
 
 // within traps unless the n elements from from lie within length.

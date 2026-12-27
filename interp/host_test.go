@@ -601,6 +601,19 @@ func TestHostStruct_SetField(t *testing.T) {
 
 		require.ErrorIs(t, value.(*interp.HostStruct).SetField(i, 1, types.BoxI32(5)), interp.ErrSegmentationFault)
 	})
+
+	t.Run("leaves what it is passed to the caller", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		value, err := r.Marshal(i, &struct{ Name string }{})
+		require.NoError(t, err)
+		word := hold(t, i, "x")
+
+		require.NoError(t, value.(*interp.HostStruct).SetField(i, 0, word))
+		requireHeld(t, i, word)
+	})
 }
 
 func TestHostArray_Len(t *testing.T) {
@@ -751,6 +764,19 @@ func TestHostArray_SetElement(t *testing.T) {
 
 		require.ErrorIs(t, value.(*interp.HostArray).SetElement(i, 1, types.BoxI32(5)), interp.ErrIndexOutOfRange)
 	})
+
+	t.Run("leaves what it is passed to the caller", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		value, err := r.Marshal(i, []string{""})
+		require.NoError(t, err)
+		word := hold(t, i, "x")
+
+		require.NoError(t, value.(*interp.HostArray).SetElement(i, 0, word))
+		requireHeld(t, i, word)
+	})
 }
 
 func TestHostArray_Fill(t *testing.T) {
@@ -776,6 +802,19 @@ func TestHostArray_Fill(t *testing.T) {
 		require.NoError(t, err)
 
 		require.ErrorIs(t, value.(*interp.HostArray).Fill(i, 0, 2, types.BoxI32(5)), interp.ErrIndexOutOfRange)
+	})
+
+	t.Run("leaves what it is passed to the caller", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		value, err := r.Marshal(i, []string{"", ""})
+		require.NoError(t, err)
+		word := hold(t, i, "x")
+
+		require.NoError(t, value.(*interp.HostArray).Fill(i, 0, 2, word))
+		requireHeld(t, i, word)
 	})
 }
 
@@ -806,6 +845,19 @@ func TestHostArray_Append(t *testing.T) {
 
 		err = value.(*interp.HostArray).Append(i, []types.Boxed{types.BoxI32(2)})
 		require.ErrorIs(t, err, interp.ErrUnsupportedMarshalType)
+	})
+
+	t.Run("leaves what it is passed to the caller", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		value, err := r.Marshal(i, &[]string{})
+		require.NoError(t, err)
+		word := hold(t, i, "x")
+
+		require.NoError(t, value.(*interp.HostArray).Append(i, []types.Boxed{word, word}))
+		requireHeld(t, i, word)
 	})
 }
 
@@ -894,6 +946,23 @@ func TestHostMap_Get(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, types.BoxI32(7), got)
 	})
+
+	t.Run("leaves what it is passed to the caller", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		value, err := r.Marshal(i, map[string]string{"k": "v"})
+		require.NoError(t, err)
+		key, missing := hold(t, i, "k"), hold(t, i, "absent")
+
+		_, _, err = value.(*interp.HostMap).Get(i, key)
+		require.NoError(t, err)
+		requireHeld(t, i, key)
+		_, _, err = value.(*interp.HostMap).Get(i, missing)
+		require.NoError(t, err)
+		requireHeld(t, i, missing)
+	})
 }
 
 func TestHostMap_Set(t *testing.T) {
@@ -940,6 +1009,20 @@ func TestHostMap_Set(t *testing.T) {
 		err = value.(*interp.HostMap).Set(i, types.BoxI32(1), types.BoxI32(7))
 		require.ErrorIs(t, err, interp.ErrTypeMismatch)
 	})
+
+	t.Run("leaves what it is passed to the caller", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		value, err := r.Marshal(i, map[string]string{})
+		require.NoError(t, err)
+		key, val := hold(t, i, "k"), hold(t, i, "v")
+
+		require.NoError(t, value.(*interp.HostMap).Set(i, key, val))
+		requireHeld(t, i, key)
+		requireHeld(t, i, val)
+	})
 }
 
 func TestHostMap_Delete(t *testing.T) {
@@ -953,6 +1036,19 @@ func TestHostMap_Delete(t *testing.T) {
 
 	require.NoError(t, value.(*interp.HostMap).Delete(i, types.BoxI32(1)))
 	require.Empty(t, src)
+
+	t.Run("leaves what it is passed to the caller", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		value, err := r.Marshal(i, map[string]string{"k": "v"})
+		require.NoError(t, err)
+		key := hold(t, i, "k")
+
+		require.NoError(t, value.(*interp.HostMap).Delete(i, key))
+		requireHeld(t, i, key)
+	})
 }
 
 func TestHostMap_Clear(t *testing.T) {
@@ -1126,4 +1222,20 @@ func TestHostMap_String(t *testing.T) {
 func (c *hostCounter) Bump(n int32) int32 {
 	c.Count += n + c.offset
 	return c.Count
+}
+
+// hold allocates a string the test holds the only reference to.
+func hold(t *testing.T, i *interp.Interpreter, text string) types.Boxed {
+	t.Helper()
+	addr, err := i.Alloc(types.String(text))
+	require.NoError(t, err)
+	return types.BoxRef(addr)
+}
+
+// requireHeld asserts that the test still holds the only reference to word.
+func requireHeld(t *testing.T, i *interp.Interpreter, word types.Boxed) {
+	t.Helper()
+	count, err := i.RefCount(word.Ref())
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
 }
