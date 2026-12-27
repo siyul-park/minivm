@@ -1,26 +1,12 @@
 package codegen
 
 import (
-	"math"
-	"strconv"
-
 	"github.com/dave/jennifer/jen"
 )
 
 // pipe is one stage of a unary opcode: the top operand flows through its
-// stages and is boxed back over the same slot. The saturating float to integer
-// conversions are not a pipeline and build their body in saturate.
+// stages and is boxed back over the same slot.
 type pipe func(jen.Code) jen.Code
-
-// float32Math lowers fn of package math over an f32.
-func float32Math(fn string) jen.Code {
-	return convert(narrow("F32"), "F32", as("float64"), via("math", fn), as("float32"))
-}
-
-// float64Math lowers fn of package math over an f64.
-func float64Math(fn string) jen.Code {
-	return convert(narrow("F64"), "F64", via("math", fn))
-}
 
 // convert lowers a unary opcode that runs operand through stages in order and
 // boxes the result as dst.
@@ -30,59 +16,6 @@ func convert(operand jen.Code, dst string, stages ...pipe) jen.Code {
 		out = stage(out)
 	}
 	return unary(operand, boxed(dst, out))
-}
-
-// saturate lowers the conversion of src, F32 or F64, to the Go integer type
-// dst: NaN converts to zero and an out-of-range value clamps.
-func saturate(src, dst string) jen.Code {
-	signed := dst[0] == 'i'
-	bits := 32
-	if dst[len(dst)-2:] == "64" {
-		bits = 64
-	}
-	width := strconv.Itoa(bits)
-	exponent := bits
-	if signed {
-		exponent--
-	}
-	limit := func() jen.Code { return jen.Lit(math.Ldexp(1, exponent)) }
-	operand := func() *jen.Statement {
-		if src == "F32" {
-			return jen.Id("float64").Call(jen.Id("v"))
-		}
-		return jen.Id("v")
-	}
-
-	var cases []jen.Code
-	if signed {
-		cases = []jen.Code{
-			jen.Case(jen.Qual("math", "IsNaN").Call(operand())).Block(jen.Id("result").Op("=").Lit(0)),
-			jen.Case(operand().Op(">=").Add(limit())).Block(jen.Id("result").Op("=").Qual("math", "MaxInt"+width)),
-			jen.Case(operand().Op("<").Add(jen.Op("-").Add(limit()))).Block(jen.Id("result").Op("=").Qual("math", "MinInt"+width)),
-		}
-	} else {
-		cases = []jen.Code{
-			jen.Case(jen.Qual("math", "IsNaN").Call(operand()).Op("||").Add(operand().Op("<").Lit(0))).Block(jen.Id("result").Op("=").Lit(0)),
-			jen.Case(operand().Op(">=").Add(limit())).Block(jen.Id("result").Op("=").Qual("math", "MaxUint"+width)),
-		}
-	}
-	cases = append(cases, jen.Default().Block(jen.Id("result").Op("=").Id(dst).Call(operand())))
-
-	var result jen.Code = jen.Id("result")
-	if !signed {
-		result = jen.Id("int" + width).Call(result)
-	}
-	kind := "I32"
-	if bits == 64 {
-		kind = "I64"
-	}
-	return handler(underflow(1),
-		jen.Id("v").Op(":=").Add(narrow(src)),
-		jen.Var().Id("result").Id(dst),
-		jen.Switch().Block(cases...),
-		top(1).Op("=").Add(boxed(kind, result)),
-		next(),
-	)
 }
 
 func unary(operand, store jen.Code) jen.Code {
@@ -119,9 +52,4 @@ func as(typ string) pipe {
 // via calls fn of package pkg.
 func via(pkg, fn string) pipe {
 	return func(x jen.Code) jen.Code { return jen.Qual(pkg, fn).Call(x) }
-}
-
-// neg negates.
-func neg(x jen.Code) jen.Code {
-	return jen.Op("-").Add(x)
 }

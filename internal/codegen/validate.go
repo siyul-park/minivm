@@ -7,7 +7,7 @@ import (
 	"github.com/siyul-park/minivm/instr"
 )
 
-func validateCatalog(patterns []pattern) error {
+func validateCatalog(patterns []pattern, decls declarations) error {
 	seen := make(map[string]pattern, len(patterns))
 	for _, pattern := range patterns {
 		if len(pattern) == 0 {
@@ -54,7 +54,7 @@ func validateCatalog(patterns []pattern) error {
 				return fmt.Errorf("ambiguous fusion patterns %s and %s", otherKey, key)
 			}
 		}
-		if _, _, err := compose(pattern); err != nil {
+		if _, _, err := compose(pattern, decls); err != nil {
 			return fmt.Errorf("unsupported fusion %s: %w", key, err)
 		}
 		seen[key] = pattern

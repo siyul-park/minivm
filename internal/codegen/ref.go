@@ -143,7 +143,7 @@ func refCast(state *state, current step) (value, error) {
 }
 
 // castCallouts lowers the callouts of ref.test and ref.cast.
-func castCallouts() []jen.Code {
+func castCallouts(decls declarations) []jen.Code {
 	hit := func(box jen.Code) []jen.Code { return []jen.Code{jen.Return(box)} }
 	return []jen.Code{
 		callout("testCallout", append(test(), jen.Return(jen.Id("cond")))...),

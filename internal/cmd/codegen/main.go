@@ -21,7 +21,11 @@ func main() {
 }
 
 func run(check bool, stdout io.Writer) error {
-	files, err := codegen.Generate()
+	ops, err := os.ReadFile("interp/ops.go")
+	if err != nil {
+		return fmt.Errorf("read operations: %w", err)
+	}
+	files, err := codegen.Generate(ops)
 	if err != nil {
 		return fmt.Errorf("generate: %w", err)
 	}

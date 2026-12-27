@@ -11,7 +11,8 @@ End-to-end checklist.
 | opcode value | `instr/opcode.go` |
 | mnemonic/width/stack effects | `instr/type.go` |
 | verifier | `program/verify.go` |
-| threaded lowering | `internal/codegen/` |
+| value operations | `interp/ops.go` |
+| handler writers, control lowering | `internal/codegen/` |
 | fusion patterns | `internal/codegen/pattern.go` |
 | generated handlers | `interp/threaded.go` |
 | ARM64 encoding | `internal/asm/arm64/` |
@@ -42,9 +43,23 @@ The verifier `MUST` reject statically malformed bytecode and `MUST` leave runtim
 
 ## Threaded Semantics
 
-The agent `MUST` add one domain emitter, register it once in `internal/codegen/lower.go`, then run `make generate`.
+An opcode that computes a value from its operands is one Go function in `interp/ops.go`, marked `//op:<mnemonic>`, one per representation of its container. `internal/codegen` reads only the directive and the signature, checks both against `instr.Type`, and writes the handler:
 
-The emitter serves standalone and fused lowering from one semantic implementation. Patterns select sequences and compile-time guards only.
+| In the signature | Meaning |
+|---|---|
+| `i *Interpreter`, first | the function retains, boxes, allocates, or runs host code |
+| `types.Type` or a `*types.…Type`, next, for an opcode that indexes a type | the immediate, resolved when the handler is built |
+| a Go scalar | the decoded operand, lowest on the stack first |
+| a heap object type | the object a ref names; several functions of one opcode become a type switch, and no match is `ErrTypeMismatch` |
+| `types.Boxed` | the word itself |
+| result: a scalar, `types.Value`, `types.Boxed` | boxed; allocated; stored as it is, owned by the caller |
+| second result `bool`; last result `error` | an `i1` pushed on top; the trap |
+
+A function `MUST` borrow its operands and never release one, retain what it stores, and leave everything as it was when it returns a trap or panics. A function generic over `types.Scalar` is one operation per typed array.
+
+An opcode that moves values or control (locals, stack moves, calls, branches, counted constructors) has a lowerer in `internal/codegen/lower.go` instead. Run `make generate` after either.
+
+Fused handlers are still written by the lowerers; patterns select sequences and compile-time guards only.
 
 The agent `MUST NOT` edit `interp/threaded.go` directly.
 

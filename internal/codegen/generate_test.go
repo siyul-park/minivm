@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"regexp"
 	"testing"
 
@@ -14,7 +15,9 @@ import (
 
 func TestGenerate(t *testing.T) {
 	// Generate takes minutes under -race, so the cases share one output.
-	files, err := codegen.Generate()
+	ops, err := os.ReadFile("../../interp/ops.go")
+	require.NoError(t, err)
+	files, err := codegen.Generate(ops)
 	require.NoError(t, err)
 
 	t.Run("output", func(t *testing.T) {
@@ -146,4 +149,28 @@ func TestGenerate(t *testing.T) {
 		}
 		require.Equal(t, 2, fused)
 	})
+
+	tests := []struct {
+		name string
+		decl string
+		want string
+	}{
+		{name: "rejects an opcode instr does not define", decl: "//op:i32.nope\nfunc f() {}", want: "unknown opcode i32.nope"},
+		{name: "rejects fewer operands than the opcode pops", decl: "//op:i32.add\nfunc f(x int32) int32 { return x }", want: "takes 1 operands, i32.add pops 2"},
+		{name: "rejects an operand of another kind", decl: "//op:i32.add\nfunc f(x int32, y float64) int32 { return x }", want: "operand y is float64, i32.add pops i32"},
+		{name: "rejects results the opcode does not push", decl: "//op:i32.add\nfunc f(x, y int32) (int32, int32) { return x, y }", want: "returns 2 values, i32.add pushes 1"},
+		{name: "rejects a result of another kind", decl: "//op:i32.add\nfunc f(x, y int32) float32 { return 0 }", want: "result is float32, i32.add pushes i32"},
+		{name: "rejects a parameter type the writer does not know", decl: "//op:i32.eqz\nfunc f(x string) bool { return false }", want: "operand x is string, i32.eqz pops i32"},
+		{name: "rejects two operations no operand tells apart", decl: "//op:i32.eqz\nfunc f(x int32) bool { return false }\n\n//op:i32.eqz\nfunc g(x int32) bool { return false }", want: "i32.eqz: no operand tells f from g"},
+		{name: "rejects an opcode that reads a type without one", decl: "//op:ref.test\nfunc f(x types.Boxed) bool { return false }", want: "takes no type"},
+		{name: "rejects a constraint other than types.Scalar", decl: "//op:array.len\nfunc f[T any](a types.TypedArray[T]) int32 { return 0 }", want: "only types.Scalar"},
+		{name: "rejects a name the handler uses", decl: "//op:i32.eqz\nfunc f(result int32) bool { return false }", want: "name result is taken"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := codegen.Generate([]byte("package interp\n\n" + tt.decl + "\n"))
+
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
 }

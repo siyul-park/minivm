@@ -55,10 +55,10 @@ func numeric(consumer instr.Opcode, inputs []value, state *state, conditional bo
 	if !ok {
 		return nil, fmt.Errorf("unsupported numeric kind for %s", instr.TypeOf(consumer).Mnemonic)
 	}
-	if traps(consumer) && local == nil {
-		return trapping(consumer, inputs, kind)
+	if consumer.Traps() && local == nil {
+		return trapping(state.decls, consumer, inputs, kind)
 	}
-	if traps(consumer) {
+	if consumer.Traps() {
 		return nil, fmt.Errorf("%s cannot fuse with %s", instr.TypeOf(consumer).Mnemonic, instr.TypeOf(local.op).Mnemonic)
 	}
 
@@ -87,7 +87,7 @@ func numeric(consumer instr.Opcode, inputs []value, state *state, conditional bo
 			operands = append(operands, unbox(kind, jen.Id("i").Dot("sp").Op("-").Lit(index)))
 		}
 	}
-	boxed := bitwise(consumer)
+	boxed := state.decls.bitwise(consumer)
 	for _, source := range inputs {
 		if boxed {
 			operands = append(operands, source.boxed)
@@ -107,7 +107,7 @@ func numeric(consumer instr.Opcode, inputs []value, state *state, conditional bo
 	}
 
 	result := temp(len(inputs))
-	body = append(body, jen.Id(result).Op(":=").Add(compute(consumer, operands...)))
+	body = append(body, state.decls.compute(consumer, result, operands...)...)
 	if conditional {
 		compile = append(compile, jen.Id("c").Dot("ip").Op("+=").Lit(width(first)))
 		return append(compile, branchTail(state, jen.Id(result).Dot("Bool").Call(), missing, body)...), nil
@@ -153,7 +153,7 @@ func (s *sink) stores() bool {
 	return s != nil && s.slot != nil
 }
 
-func trapping(consumer instr.Opcode, inputs []value, kind instr.Kind) ([]jen.Code, error) {
+func trapping(decls declarations, consumer instr.Opcode, inputs []value, kind instr.Kind) ([]jen.Code, error) {
 	var compile, body []jen.Code
 	for _, source := range inputs {
 		compile = append(compile, source.compile...)
@@ -163,8 +163,12 @@ func trapping(consumer instr.Opcode, inputs []value, kind instr.Kind) ([]jen.Cod
 		underflow(2),
 		jen.Id("rhs").Op(":=").Add(unbox(kind, jen.Id("i").Dot("sp").Op("-").Lit(1))),
 		jen.Id("lhs").Op(":=").Add(unbox(kind, jen.Id("i").Dot("sp").Op("-").Lit(2))),
-		jen.If(jen.Id("rhs").Op("==").Lit(0)).Block(jen.Panic(jen.Id("ErrDivideByZero"))),
-		jen.Id("result").Op(":=").Add(compute(consumer, jen.Id("lhs"), jen.Id("rhs"))),
+	)
+	if decls[consumer] == nil {
+		body = append(body, jen.If(jen.Id("rhs").Op("==").Lit(0)).Block(jen.Panic(jen.Id("ErrDivideByZero"))))
+	}
+	body = append(body, decls.compute(consumer, "result", jen.Id("lhs"), jen.Id("rhs"))...)
+	body = append(body,
 		jen.Id("i").Dot("sp").Op("--"),
 		top(1).Op("=").Id("result"),
 		next(),
@@ -176,9 +180,36 @@ func trapping(consumer instr.Opcode, inputs []value, kind instr.Kind) ([]jen.Cod
 	return fused(first, compile, body...), nil
 }
 
-// bitwise reports whether op is an i32 logical operation, which takes its operands as boxed words.
-func bitwise(op instr.Opcode) bool {
-	return op == instr.I32_XOR || op == instr.I32_AND || op == instr.I32_OR
+// bitwise reports whether op takes its operands as boxed words.
+func (d declarations) bitwise(op instr.Opcode) bool {
+	return d[op] != nil && d[op][0].operands[0].typ.word()
+}
+
+// compute declares result as what op computes from operands: by the declared
+// operation, or else by the i64 arithmetic below.
+func (d declarations) compute(op instr.Opcode, result string, operands ...jen.Code) []jen.Code {
+	if d[op] == nil {
+		return []jen.Code{jen.Id(result).Op(":=").Add(compute(op, operands...))}
+	}
+	o := d[op][0]
+	args := make([]jen.Code, len(operands))
+	for n, a := range o.operands {
+		switch a.typ.name {
+		case "uint32", "uint64":
+			args[n] = jen.Id(a.typ.name).Call(operands[n])
+		default:
+			args[n] = operands[n]
+		}
+	}
+	call := jen.Id(o.name).Call(args...)
+	if !o.fails {
+		return []jen.Code{jen.Id(result).Op(":=").Add(box(o.results[0], call))}
+	}
+	return []jen.Code{
+		jen.List(jen.Id("out"), jen.Id("err")).Op(":=").Add(call),
+		jen.If(jen.Id("err").Op("!=").Nil()).Block(jen.Panic(jen.Id("err"))),
+		jen.Id(result).Op(":=").Add(box(o.results[0], jen.Id("out"))),
+	}
 }
 
 func arity(op instr.Opcode) (int, bool) {
@@ -195,73 +226,14 @@ func arity(op instr.Opcode) (int, bool) {
 
 func compute(op instr.Opcode, operands ...jen.Code) jen.Code {
 	lhs := operands[0]
-	if len(operands) == 1 {
-		switch op {
-		case instr.I32_EQZ, instr.I64_EQZ:
-			return jen.Qual(typesPkg, "BoxI1").Call(jen.Add(lhs).Op("==").Lit(0))
-		}
+	if op == instr.I64_EQZ {
+		return jen.Qual(typesPkg, "BoxI1").Call(jen.Add(lhs).Op("==").Lit(0))
 	}
 	rhs := operands[1]
-	binary := func(name string, value jen.Code) jen.Code {
-		return jen.Qual(typesPkg, name).Call(value)
-	}
-	masked := func(operator string) jen.Code {
-		return jen.Qual(typesPkg, "Bitwise").Call(lhs, rhs, jen.Uint64().Call(lhs).Op(operator).Uint64().Call(rhs))
-	}
 	compare := func(value jen.Code) jen.Code {
-		return binary("BoxI1", value)
+		return jen.Qual(typesPkg, "BoxI1").Call(value)
 	}
 	switch op {
-	case instr.I32_ADD:
-		return binary("BoxI32", jen.Add(lhs).Op("+").Add(rhs))
-	case instr.I32_SUB:
-		return binary("BoxI32", jen.Add(lhs).Op("-").Add(rhs))
-	case instr.I32_MUL:
-		return binary("BoxI32", jen.Add(lhs).Op("*").Add(rhs))
-	case instr.I32_DIV_S:
-		return binary("BoxI32", jen.Add(lhs).Op("/").Add(rhs))
-	case instr.I32_DIV_U:
-		return binary("BoxI32", jen.Int32().Call(jen.Uint32().Call(lhs).Op("/").Uint32().Call(rhs)))
-	case instr.I32_REM_S:
-		return binary("BoxI32", jen.Add(lhs).Op("%").Add(rhs))
-	case instr.I32_REM_U:
-		return binary("BoxI32", jen.Int32().Call(jen.Uint32().Call(lhs).Op("%").Uint32().Call(rhs)))
-	case instr.I32_SHL:
-		return binary("BoxI32", jen.Add(lhs).Op("<<").Parens(jen.Add(rhs).Op("&").Lit(0x1f)))
-	case instr.I32_SHR_S:
-		return binary("BoxI32", jen.Add(lhs).Op(">>").Parens(jen.Add(rhs).Op("&").Lit(0x1f)))
-	case instr.I32_SHR_U:
-		return binary("BoxI32", jen.Int32().Call(jen.Uint32().Call(lhs).Op(">>").Parens(jen.Add(rhs).Op("&").Lit(0x1f))))
-	case instr.I32_XOR:
-		return masked("^")
-	case instr.I32_OR:
-		return masked("|")
-	case instr.I32_AND:
-		return masked("&")
-	case instr.I32_ROTL:
-		return binary("BoxI32", jen.Int32().Call(jen.Qual("math/bits", "RotateLeft32").Call(jen.Uint32().Call(lhs), jen.Int().Call(rhs))))
-	case instr.I32_ROTR:
-		return binary("BoxI32", jen.Int32().Call(jen.Qual("math/bits", "RotateLeft32").Call(jen.Uint32().Call(lhs), jen.Op("-").Int().Call(rhs))))
-	case instr.I32_EQ:
-		return compare(jen.Add(lhs).Op("==").Add(rhs))
-	case instr.I32_NE:
-		return compare(jen.Add(lhs).Op("!=").Add(rhs))
-	case instr.I32_LT_S:
-		return compare(jen.Add(lhs).Op("<").Add(rhs))
-	case instr.I32_LT_U:
-		return compare(jen.Uint32().Call(lhs).Op("<").Uint32().Call(rhs))
-	case instr.I32_GT_S:
-		return compare(jen.Add(lhs).Op(">").Add(rhs))
-	case instr.I32_GT_U:
-		return compare(jen.Uint32().Call(lhs).Op(">").Uint32().Call(rhs))
-	case instr.I32_LE_S:
-		return compare(jen.Add(lhs).Op("<=").Add(rhs))
-	case instr.I32_LE_U:
-		return compare(jen.Uint32().Call(lhs).Op("<=").Uint32().Call(rhs))
-	case instr.I32_GE_S:
-		return compare(jen.Add(lhs).Op(">=").Add(rhs))
-	case instr.I32_GE_U:
-		return compare(jen.Uint32().Call(lhs).Op(">=").Uint32().Call(rhs))
 	case instr.I64_ADD, instr.I64_SUB, instr.I64_MUL, instr.I64_DIV_S, instr.I64_REM_S,
 		instr.I64_SHL, instr.I64_SHR_S, instr.I64_XOR, instr.I64_AND, instr.I64_OR:
 		token := "+"
@@ -330,78 +302,12 @@ func compute(op instr.Opcode, operands ...jen.Code) jen.Code {
 			token = ">="
 		}
 		return compare(jen.Uint64().Call(lhs).Op(token).Uint64().Call(rhs))
-	case instr.F32_ADD, instr.F32_SUB, instr.F32_MUL, instr.F32_DIV:
-		token := "+"
-		switch op {
-		case instr.F32_SUB:
-			token = "-"
-		case instr.F32_MUL:
-			token = "*"
-		case instr.F32_DIV:
-			token = "/"
-		}
-		return binary("BoxF32", jen.Add(lhs).Op(token).Add(rhs))
-	case instr.F32_REM:
-		return binary("BoxF32", jen.Float32().Call(jen.Qual("math", "Mod").Call(jen.Float64().Call(lhs), jen.Float64().Call(rhs))))
-	case instr.F32_MOD:
-		return jen.Func().Params(jen.Id("lhs"), jen.Id("rhs").Float32()).Qual(typesPkg, "Boxed").Block(
-			jen.Id("m").Op(":=").Qual("math", "Mod").Call(jen.Float64().Call(jen.Id("lhs")), jen.Float64().Call(jen.Id("rhs"))),
-			jen.If(jen.Id("m").Op("!=").Lit(0).Op("&&").Parens(jen.Id("m").Op("<").Lit(0)).Op("!=").Parens(jen.Id("rhs").Op("<").Lit(0))).Block(jen.Id("m").Op("+=").Float64().Call(jen.Id("rhs"))),
-			jen.Return(jen.Qual(typesPkg, "BoxF32").Call(jen.Float32().Call(jen.Id("m")))),
-		).Call(lhs, rhs)
-	case instr.F32_MIN:
-		return binary("BoxF32", jen.Min(lhs, rhs))
-	case instr.F32_MAX:
-		return binary("BoxF32", jen.Max(lhs, rhs))
-	case instr.F32_COPYSIGN:
-		return binary("BoxF32", jen.Float32().Call(jen.Qual("math", "Copysign").Call(jen.Float64().Call(lhs), jen.Float64().Call(rhs))))
-	case instr.F64_ADD, instr.F64_SUB, instr.F64_MUL, instr.F64_DIV:
-		token := "+"
-		switch op {
-		case instr.F64_SUB:
-			token = "-"
-		case instr.F64_MUL:
-			token = "*"
-		case instr.F64_DIV:
-			token = "/"
-		}
-		return binary("BoxF64", jen.Add(lhs).Op(token).Add(rhs))
-	case instr.F64_REM:
-		return binary("BoxF64", jen.Qual("math", "Mod").Call(lhs, rhs))
-	case instr.F64_MOD:
-		return jen.Func().Params(jen.Id("lhs"), jen.Id("rhs").Float64()).Qual(typesPkg, "Boxed").Block(
-			jen.Id("m").Op(":=").Qual("math", "Mod").Call(jen.Id("lhs"), jen.Id("rhs")),
-			jen.If(jen.Id("m").Op("!=").Lit(0).Op("&&").Parens(jen.Id("m").Op("<").Lit(0)).Op("!=").Parens(jen.Id("rhs").Op("<").Lit(0))).Block(jen.Id("m").Op("+=").Id("rhs")),
-			jen.Return(jen.Qual(typesPkg, "BoxF64").Call(jen.Id("m"))),
-		).Call(lhs, rhs)
-	case instr.F64_MIN:
-		return binary("BoxF64", jen.Qual("math", "Min").Call(lhs, rhs))
-	case instr.F64_MAX:
-		return binary("BoxF64", jen.Qual("math", "Max").Call(lhs, rhs))
-	case instr.F64_COPYSIGN:
-		return binary("BoxF64", jen.Qual("math", "Copysign").Call(lhs, rhs))
-	case instr.F32_EQ, instr.F32_NE, instr.F32_LT, instr.F32_GT, instr.F32_LE, instr.F32_GE,
-		instr.F64_EQ, instr.F64_NE, instr.F64_LT, instr.F64_GT, instr.F64_LE, instr.F64_GE:
-		token := "=="
-		switch op {
-		case instr.F32_NE, instr.F64_NE:
-			token = "!="
-		case instr.F32_LT, instr.F64_LT:
-			token = "<"
-		case instr.F32_GT, instr.F64_GT:
-			token = ">"
-		case instr.F32_LE, instr.F64_LE:
-			token = "<="
-		case instr.F32_GE, instr.F64_GE:
-			token = ">="
-		}
-		return compare(jen.Add(lhs).Op(token).Add(rhs))
 	default:
 		panic(fmt.Sprintf("unsupported numeric opcode %s", instr.TypeOf(op).Mnemonic))
 	}
 }
 
-// checked lowers a signed or unsigned overflow-checked add, sub, or mul: it
+// checked lowers an i64 signed or unsigned overflow-checked add, sub, or mul: it
 // replaces the operands with the wrapped result and an i1 that is set when the
 // exact result does not fit the lane, read signed or unsigned.
 func checked(op instr.Opcode) jen.Code {
@@ -409,46 +315,31 @@ func checked(op instr.Opcode) jen.Code {
 	exclusive := func(x, y jen.Code) *jen.Statement { return jen.Parens(jen.Add(x).Op("^").Add(y)) }
 	sign := func(x *jen.Statement) jen.Code { return x.Op("<").Lit(0) }
 
-	k := instr.TypeOf(op).Pop[0]
-	kind, lane := "I32", jen.Uint32
-	if k == instr.KindI64 {
-		kind, lane = "I64", jen.Uint64
-	}
-	unsigned := func(x jen.Code) jen.Code { return lane().Call(x) }
+	k := instr.KindI64
+	kind := "I64"
+	unsigned := func(x jen.Code) jen.Code { return jen.Uint64().Call(x) }
 
 	var body []jen.Code
 	var overflow jen.Code
 	switch op {
-	case instr.I32_ADD_OVF_U, instr.I64_ADD_OVF_U:
+	case instr.I64_ADD_OVF_U:
 		body = []jen.Code{result.Clone().Op(":=").Add(lhs).Op("+").Add(rhs)}
 		overflow = jen.Add(unsigned(result)).Op("<").Add(unsigned(lhs))
-	case instr.I32_SUB_OVF_U, instr.I64_SUB_OVF_U:
+	case instr.I64_SUB_OVF_U:
 		body = []jen.Code{result.Clone().Op(":=").Add(lhs).Op("-").Add(rhs)}
 		overflow = jen.Add(unsigned(lhs)).Op("<").Add(unsigned(rhs))
-	case instr.I32_MUL_OVF_U:
-		body = []jen.Code{
-			jen.Id("wide").Op(":=").Uint64().Call(unsigned(lhs)).Op("*").Uint64().Call(unsigned(rhs)),
-			result.Clone().Op(":=").Int32().Call(jen.Id("wide")),
-		}
-		overflow = jen.Id("wide").Op(">>").Lit(32).Op("!=").Lit(0)
 	case instr.I64_MUL_OVF_U:
 		body = []jen.Code{
 			jen.List(jen.Id("high"), jen.Id("low")).Op(":=").Qual("math/bits", "Mul64").Call(unsigned(lhs), unsigned(rhs)),
 			result.Clone().Op(":=").Int64().Call(jen.Id("low")),
 		}
 		overflow = jen.Id("high").Op("!=").Lit(0)
-	case instr.I32_ADD_OVF_S, instr.I64_ADD_OVF_S:
+	case instr.I64_ADD_OVF_S:
 		body = []jen.Code{result.Clone().Op(":=").Add(lhs).Op("+").Add(rhs)}
 		overflow = sign(exclusive(lhs, result).Op("&").Add(exclusive(rhs, result)))
-	case instr.I32_SUB_OVF_S, instr.I64_SUB_OVF_S:
+	case instr.I64_SUB_OVF_S:
 		body = []jen.Code{result.Clone().Op(":=").Add(lhs).Op("-").Add(rhs)}
 		overflow = sign(exclusive(lhs, rhs).Op("&").Add(exclusive(lhs, result)))
-	case instr.I32_MUL_OVF_S:
-		body = []jen.Code{
-			jen.Id("wide").Op(":=").Int64().Call(lhs).Op("*").Int64().Call(rhs),
-			result.Clone().Op(":=").Int32().Call(jen.Id("wide")),
-		}
-		overflow = jen.Id("wide").Op("!=").Int64().Call(result)
 	case instr.I64_MUL_OVF_S:
 		high := jen.Uint64().Call(jen.Add(lhs).Op(">>").Lit(63)).Op("&").Uint64().Call(rhs).
 			Op("+").Uint64().Call(jen.Add(rhs).Op(">>").Lit(63)).Op("&").Uint64().Call(lhs)

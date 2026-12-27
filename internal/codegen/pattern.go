@@ -158,7 +158,7 @@ func scalars() []pattern {
 		consumers := make([]pattern, 0, len(ops)+len(family.compare))
 		for _, consumer := range ops {
 			consumers = append(consumers, op(consumer))
-			if !traps(consumer) && slices.Contains(family.binary, consumer) {
+			if !consumer.Traps() && slices.Contains(family.binary, consumer) {
 				patterns = append(patterns, seq(op(consumer), op(instr.LOCAL_SET)))
 			}
 		}
@@ -172,7 +172,7 @@ func scalars() []pattern {
 		for _, rhs := range []pattern{immediate, op(instr.LOCAL_GET)} {
 			for _, consumer := range ops {
 				patterns = append(patterns, seq(op(instr.LOCAL_GET), rhs, op(consumer)))
-				if !traps(consumer) && slices.Contains(family.binary, consumer) {
+				if !consumer.Traps() && slices.Contains(family.binary, consumer) {
 					patterns = append(patterns, seq(op(instr.LOCAL_GET), rhs, op(consumer), op(instr.LOCAL_SET)))
 				}
 			}
@@ -263,7 +263,7 @@ func returns() []pattern {
 	patterns := cross(sources, op(instr.RETURN))
 	for _, family := range families {
 		for _, binary := range family.binary {
-			if !traps(binary) {
+			if !binary.Traps() {
 				patterns = append(patterns, seq(op(binary), op(instr.RETURN)))
 			}
 		}

@@ -28,6 +28,7 @@ type state struct {
 	width      int
 	standalone bool
 	fall, take edge
+	decls      declarations
 }
 
 // edge is the steps a br_if edge absorbs: their threading-time and run-time code, and the bytes
@@ -96,14 +97,11 @@ var lowerers = [256]lowerer{
 	instr.ERROR_CODE:          emit(errorCode()),
 	instr.ERROR_GET:           emit(errorGet()),
 	instr.ERROR_NEW:           emit(errorNew()),
-	instr.F32_ABS:             emit(float32Math("Abs")),
 	instr.F32_ADD:             arithmetic,
-	instr.F32_CEIL:            emit(float32Math("Ceil")),
 	instr.F32_CONST:           slotRead,
 	instr.F32_COPYSIGN:        arithmetic,
 	instr.F32_DIV:             arithmetic,
 	instr.F32_EQ:              arithmetic,
-	instr.F32_FLOOR:           emit(float32Math("Floor")),
 	instr.F32_GE:              arithmetic,
 	instr.F32_GT:              arithmetic,
 	instr.F32_LE:              arithmetic,
@@ -113,26 +111,13 @@ var lowerers = [256]lowerer{
 	instr.F32_MOD:             arithmetic,
 	instr.F32_MUL:             arithmetic,
 	instr.F32_NE:              arithmetic,
-	instr.F32_NEAREST:         emit(float32Math("RoundToEven")),
-	instr.F32_NEG:             emit(convert(narrow("F32"), "F32", neg)),
-	instr.F32_REINTERPRET_I32: emit(convert(narrow("I32"), "F32", as("uint32"), via("math", "Float32frombits"))),
 	instr.F32_REM:             arithmetic,
-	instr.F32_SQRT:            emit(float32Math("Sqrt")),
 	instr.F32_SUB:             arithmetic,
-	instr.F32_TO_F64:          emit(convert(narrow("F32"), "F64", as("float64"))),
-	instr.F32_TO_I32_S:        emit(saturate("F32", "int32")),
-	instr.F32_TO_I32_U:        emit(saturate("F32", "uint32")),
-	instr.F32_TO_I64_S:        emit(saturate("F32", "int64")),
-	instr.F32_TO_I64_U:        emit(saturate("F32", "uint64")),
-	instr.F32_TRUNC:           emit(float32Math("Trunc")),
-	instr.F64_ABS:             emit(float64Math("Abs")),
 	instr.F64_ADD:             arithmetic,
-	instr.F64_CEIL:            emit(float64Math("Ceil")),
 	instr.F64_CONST:           slotRead,
 	instr.F64_COPYSIGN:        arithmetic,
 	instr.F64_DIV:             arithmetic,
 	instr.F64_EQ:              arithmetic,
-	instr.F64_FLOOR:           emit(float64Math("Floor")),
 	instr.F64_GE:              arithmetic,
 	instr.F64_GT:              arithmetic,
 	instr.F64_LE:              arithmetic,
@@ -142,34 +127,19 @@ var lowerers = [256]lowerer{
 	instr.F64_MOD:             arithmetic,
 	instr.F64_MUL:             arithmetic,
 	instr.F64_NE:              arithmetic,
-	instr.F64_NEAREST:         emit(float64Math("RoundToEven")),
-	instr.F64_NEG:             emit(convert(narrow("F64"), "F64", neg)),
 	instr.F64_REINTERPRET_I64: emit(convert(wide(), "F64", as("uint64"), via("math", "Float64frombits"))),
 	instr.F64_REM:             arithmetic,
-	instr.F64_SQRT:            emit(float64Math("Sqrt")),
 	instr.F64_SUB:             arithmetic,
-	instr.F64_TO_F32:          emit(convert(narrow("F64"), "F32", as("float32"))),
-	instr.F64_TO_I32_S:        emit(saturate("F64", "int32")),
-	instr.F64_TO_I32_U:        emit(saturate("F64", "uint32")),
-	instr.F64_TO_I64_S:        emit(saturate("F64", "int64")),
-	instr.F64_TO_I64_U:        emit(saturate("F64", "uint64")),
-	instr.F64_TRUNC:           emit(float64Math("Trunc")),
 	instr.GLOBAL_GET:          slotRead,
 	instr.GLOBAL_SET:          emit(slotStore(globalSlot, false)),
 	instr.GLOBAL_TEE:          emit(slotStore(globalSlot, true)),
 	instr.I32_ADD:             arithmetic,
-	instr.I32_ADD_OVF_S:       emit(checked(instr.I32_ADD_OVF_S)),
-	instr.I32_ADD_OVF_U:       emit(checked(instr.I32_ADD_OVF_U)),
 	instr.I32_AND:             arithmetic,
-	instr.I32_CLZ:             emit(convert(narrow("I32"), "I32", as("uint32"), via("math/bits", "LeadingZeros32"), as("int32"))),
 	instr.I32_CONST:           slotRead,
-	instr.I32_CTZ:             emit(convert(narrow("I32"), "I32", as("uint32"), via("math/bits", "TrailingZeros32"), as("int32"))),
 	instr.I32_DIV_S:           arithmetic,
 	instr.I32_DIV_U:           arithmetic,
 	instr.I32_EQ:              arithmetic,
 	instr.I32_EQZ:             arithmetic,
-	instr.I32_EXTEND16_S:      emit(convert(narrow("I32"), "I32", as("int16"), as("int32"))),
-	instr.I32_EXTEND8_S:       emit(convert(narrow("I32"), "I32", as("int8"), as("int32"))),
 	instr.I32_GE_S:            arithmetic,
 	instr.I32_GE_U:            arithmetic,
 	instr.I32_GT_S:            arithmetic,
@@ -179,12 +149,8 @@ var lowerers = [256]lowerer{
 	instr.I32_LT_S:            arithmetic,
 	instr.I32_LT_U:            arithmetic,
 	instr.I32_MUL:             arithmetic,
-	instr.I32_MUL_OVF_S:       emit(checked(instr.I32_MUL_OVF_S)),
-	instr.I32_MUL_OVF_U:       emit(checked(instr.I32_MUL_OVF_U)),
 	instr.I32_NE:              arithmetic,
 	instr.I32_OR:              arithmetic,
-	instr.I32_POPCNT:          emit(convert(narrow("I32"), "I32", as("uint32"), via("math/bits", "OnesCount32"), as("int32"))),
-	instr.I32_REINTERPRET_F32: emit(convert(narrow("F32"), "I32", via("math", "Float32bits"), as("int32"))),
 	instr.I32_REM_S:           arithmetic,
 	instr.I32_REM_U:           arithmetic,
 	instr.I32_ROTL:            arithmetic,
@@ -193,14 +159,6 @@ var lowerers = [256]lowerer{
 	instr.I32_SHR_S:           arithmetic,
 	instr.I32_SHR_U:           arithmetic,
 	instr.I32_SUB:             arithmetic,
-	instr.I32_SUB_OVF_S:       emit(checked(instr.I32_SUB_OVF_S)),
-	instr.I32_SUB_OVF_U:       emit(checked(instr.I32_SUB_OVF_U)),
-	instr.I32_TO_F32_S:        emit(convert(narrow("I32"), "F32", as("float32"))),
-	instr.I32_TO_F32_U:        emit(convert(narrow("I32"), "F32", as("uint32"), as("float32"))),
-	instr.I32_TO_F64_S:        emit(convert(narrow("I32"), "F64", as("float64"))),
-	instr.I32_TO_F64_U:        emit(convert(narrow("I32"), "F64", as("uint32"), as("float64"))),
-	instr.I32_TO_I64_S:        emit(convert(narrow("I32"), "I64", as("int64"))),
-	instr.I32_TO_I64_U:        emit(convert(narrow("I32"), "I64", as("uint32"), as("int64"))),
 	instr.I32_XOR:             arithmetic,
 	instr.I64_ADD:             arithmetic,
 	instr.I64_ADD_OVF_S:       emit(checked(instr.I64_ADD_OVF_S)),
@@ -378,18 +336,18 @@ func conclude(state *state, current step, input value, compile, body []jen.Code)
 	return value{op: current.op, head: input.head, compile: fused(input.head, compile, body...)}
 }
 
-func compose(pattern pattern) ([]jen.Code, int, error) {
+func compose(pattern pattern, decls declarations) ([]jen.Code, int, error) {
 	branch := pattern.branch()
 	end := len(pattern)
 	if branch >= 0 {
 		end = branch + 1
 	}
-	steps, err := resolve(pattern[:end])
+	steps, err := resolve(pattern[:end], decls)
 	if err != nil {
 		return nil, 0, err
 	}
 
-	context := state{width: pattern.width()}
+	context := state{width: pattern.width(), decls: decls}
 	var result value
 	trap, committed := 0, false
 	for index, current := range steps {
@@ -423,7 +381,7 @@ func compose(pattern pattern) ([]jen.Code, int, error) {
 	return result.compile, trap, nil
 }
 
-func resolve(pattern pattern) ([]step, error) {
+func resolve(pattern pattern, decls declarations) ([]step, error) {
 	steps := make([]step, len(pattern))
 	for index, current := range pattern {
 		steps[index] = step{match: current, kind: instr.KindAny}
@@ -455,7 +413,7 @@ func resolve(pattern pattern) ([]step, error) {
 	consumer := steps[consumerAt].op
 	if consumerAt == 0 {
 		if returned {
-			return steps, returnedSource(&steps[0])
+			return steps, returnedSource(&steps[0], decls)
 		}
 		if stored {
 			if _, ok := numericKind(consumer); !ok {
@@ -507,19 +465,19 @@ func resolve(pattern pattern) ([]step, error) {
 	if consumerAt > count {
 		return nil, fmt.Errorf("%s accepts at most %d fused sources", instr.TypeOf(consumer).Mnemonic, count)
 	}
-	boxed := kind.Repr() == instr.KindRef || bitwise(consumer)
+	boxed := kind.Repr() == instr.KindRef || decls.bitwise(consumer)
 	for index := range steps[:consumerAt] {
 		steps[index].kind = kind.Repr()
 		steps[index].boxed = boxed
-		steps[index].commit = traps(consumer)
+		steps[index].commit = consumer.Traps()
 	}
 	return steps, nil
 }
 
 // returnedSource resolves the lone step before a trailing RETURN: a non-trapping binary operation
 // that takes its operands from the stack, or a source whose kind its pattern names.
-func returnedSource(source *step) error {
-	if _, ok := arity(source.op); ok && !traps(source.op) {
+func returnedSource(source *step, decls declarations) error {
+	if _, ok := arity(source.op); ok && !source.op.Traps() {
 		return nil
 	}
 	kind, ok := sourceKind(*source)
@@ -771,17 +729,6 @@ func reject() jen.Code {
 
 func temp(index int) string {
 	return fmt.Sprintf("v%d", index)
-}
-
-func traps(op instr.Opcode) bool {
-	switch op {
-	case instr.I32_DIV_S, instr.I32_DIV_U, instr.I32_REM_S, instr.I32_REM_U,
-		instr.I64_DIV_S, instr.I64_DIV_U, instr.I64_REM_S, instr.I64_REM_U,
-		instr.F32_DIV, instr.F32_REM, instr.F32_MOD, instr.F64_DIV, instr.F64_REM, instr.F64_MOD:
-		return true
-	default:
-		return false
-	}
 }
 
 func numericKind(op instr.Opcode) (instr.Kind, bool) {

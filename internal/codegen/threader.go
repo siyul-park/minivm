@@ -33,7 +33,7 @@ func threaderType(file *jen.File) {
 // a named function the table's entry calls, marked go:noinline: a matcher only
 // runs while threading, and inlining it would put the handler closure it
 // returns into a clone the compiler builds without inlining.
-func fusionTable(file *jen.File, patterns []pattern) (jen.Code, error) {
+func fusionTable(file *jen.File, patterns []pattern, decls declarations) (jen.Code, error) {
 	var groups [256][]pattern
 	for _, pattern := range patterns {
 		groups[pattern[0].op] = append(groups[pattern[0].op], pattern)
@@ -50,7 +50,7 @@ func fusionTable(file *jen.File, patterns []pattern) (jen.Code, error) {
 			name.WriteString(strings.ToUpper(part[:1]) + part[1:])
 		}
 		for n, pattern := range patterns {
-			statements, trap, err := compose(pattern)
+			statements, trap, err := compose(pattern, decls)
 			if err != nil {
 				return nil, err
 			}
@@ -126,15 +126,23 @@ func guard(pattern pattern, taken bool) jen.Code {
 	return cond
 }
 
-func handlerTable() jen.Code {
+// handlerTable is the table of exact handlers by opcode: of a declared opcode
+// from its operations, of any other from its lowerer.
+func handlerTable(decls declarations) jen.Code {
 	table := jen.Index(jen.Lit(256)).Func().Params(jen.Id("c").Op("*").Id("threader")).Func().Params(jen.Id("i").Op("*").Id("Interpreter"))
 	return table.ValuesFunc(func(group *jen.Group) {
-		for opcode, emit := range lowerers {
-			if emit == nil {
+		for n := range 256 {
+			op := instr.Opcode(n)
+			var entry jen.Code
+			switch {
+			case decls[op] != nil:
+				entry = exact(op, decls[op])
+			case lowerers[op] != nil:
+				entry = lower(op)
+			default:
 				continue
 			}
-			op := instr.Opcode(opcode)
-			group.Line().Qual(instrPkg, symbol(op)).Op(":").Add(lower(op))
+			group.Line().Qual(instrPkg, symbol(op)).Op(":").Add(entry)
 		}
 	})
 }
