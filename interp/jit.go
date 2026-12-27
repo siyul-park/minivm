@@ -721,6 +721,10 @@ func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release 
 	if sp+len(m.Stack) > len(i.stack) {
 		panic(ErrStackOverflow)
 	}
+	// The operation boxes its values again when it runs.
+	for _, n := range m.Boxes {
+		i.heap.Release(i.stack[f.bp+n])
+	}
 	for j, o := range m.Stack {
 		boxed := fromWord(i, o.Value.Kind, ctx.Read(k, o.Value))
 

@@ -5480,6 +5480,30 @@ func bare(v types.Value) types.Value {
 	return v
 }
 
+// abandonedCalls calls a function of wide i64 arguments in a loop, catching what
+// the call raises, with stop called once halfway.
+func abandonedCalls(wide int, stop types.Value) *program.Program {
+	params := slices.Repeat([]types.Type{types.TypeI64()}, wide)
+	callee := function(&types.FunctionType{Params: params}, nil, func(b *instr.Builder) { b.Emit(instr.RETURN) })
+	b := instr.NewBuilder()
+	loop, done, from, to, catch, next, past := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+	b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2*hot).Emit(instr.I32_GE_S).BrIf(done)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, hot).Emit(instr.I32_NE).BrIf(past)
+	b.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+	b.Bind(past).Bind(from)
+	for arg := range wide {
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_TO_I64_S).Emit(instr.I64_CONST, 1<<(60-uint64(arg))).Emit(instr.I64_ADD)
+	}
+	b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Bind(to).Br(next)
+	b.Bind(catch).Emit(instr.DROP)
+	b.Bind(next).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+	b.Bind(done).Emit(instr.RETURN)
+	b.Try(from, to, catch, 1)
+	code := assembled(b)
+	outer := &types.Function{Typ: &types.FunctionType{}, Locals: []types.Type{types.TypeI32()}, Code: instr.Marshal(code), Handlers: b.Handlers()}
+	return program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)}, program.WithConstants(callee, stop, outer))
+}
+
 // drain releases every value the run left on the stack and in prog's globals,
 // so what stays alive past it shows what the run leaked.
 func drain(vm *interp.Interpreter, prog *program.Program) {
@@ -18387,6 +18411,53 @@ func TestInterpreter_Run(t *testing.T) {
 			return exits > 0
 		})
 		require.ErrorIs(t, runErr, context.DeadlineExceeded)
+	})
+
+	t.Run("keeps no argument box when native code leaves a call before its callee runs", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		tests := []struct {
+			name string
+			// wide is how many wide i64 arguments the call passes.
+			wide int
+			opts []interp.Option
+		}{
+			{name: "at a hook's safepoint", wide: 1, opts: []interp.Option{interp.WithHook(func(*interp.Interpreter) error { return nil })}},
+			{name: "on spent fuel", wide: 1, opts: []interp.Option{interp.WithFuel(257)}},
+			{name: "on a cancelled context", wide: 2},
+			// The heap has room for the first box only, at one limit or another.
+			{name: "on a refused second box, limit 4", wide: 2, opts: []interp.Option{interp.WithHeapLimit(4)}},
+			{name: "on a refused second box, limit 6", wide: 2, opts: []interp.Option{interp.WithHeapLimit(6)}},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				// leftover runs the program and returns the heap cells left once
+				// its stack is drained.
+				leftover := func(threshold int) int {
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					stop := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+						if tt.name == "on a cancelled context" {
+							cancel()
+						}
+						return 0, nil, nil
+					})
+					prog := abandonedCalls(tt.wide, stop)
+					vm := interp.MustNew(prog, append(slices.Clone(tt.opts), interp.WithThreshold(threshold), interp.WithQueue(0))...)
+					defer vm.Close()
+					// Spent fuel, a cancelled context and a full heap end the run.
+					_ = vm.Run(ctx)
+					drain(vm, prog)
+					live := 0
+					for addr := 1; addr < vm.HeapLen(); addr++ {
+						if n, err := vm.RefCount(addr); err == nil && n > 0 {
+							live++
+						}
+					}
+					return live
+				}
+				require.Equal(t, leftover(-1), leftover(1))
+			})
+		}
 	})
 }
 

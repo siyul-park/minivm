@@ -88,7 +88,7 @@ func (r regs) Bridge() (asm.Label, asm.Label) { return exit, resume }
 
 func (r regs) Release(asm.VReg) (asm.Label, asm.Label) { return exit, resume }
 
-func (r regs) Box(asm.VReg) (asm.Label, asm.Label) { return exit, resume }
+func (r regs) Box(asm.VReg, ...int) (asm.Label, asm.Label) { return exit, resume }
 
 func (r regs) Prepare(asm.VReg) (asm.Label, asm.Label) { return exit, resume }
 

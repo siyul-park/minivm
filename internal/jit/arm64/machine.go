@@ -534,8 +534,12 @@ func (m *Machine) Call(a *asm.Assembler, c compile.Call, s compile.Site) bool {
 	if 8*(c.Base+c.Size) > imm12 {
 		return false
 	}
+	var made []int
 	for i, v := range c.Args {
-		a.Emit(target.STR(box(a, s, v), target.X25, int16((c.Base+i)*8)))
+		a.Emit(target.STR(box(a, s, v, made...), target.X25, int16((c.Base+i)*8)))
+		if s.Type(v) == ssa.TypeI64 {
+			made = append(made, c.Base+i)
+		}
 	}
 	if c.Generic {
 		a.Emit(target.BLabel(c.Stub))
@@ -3346,8 +3350,9 @@ func convention(a *asm.Assembler, v asm.Reg, i int, into bool) {
 }
 
 // box returns the register holding v as a boxed word. An i64 outside the
-// inline range exits through Box and resumes with its heap ref in X16.
-func box(a *asm.Assembler, s compile.Site, v ssa.Value) asm.Reg {
+// inline range exits through Box, which takes made, and resumes with its heap
+// ref in X16.
+func box(a *asm.Assembler, s compile.Site, v ssa.Value, made ...int) asm.Reg {
 	src, k := s.Reg(v), s.Type(v).Kind()
 	switch k {
 	case types.KindRef:
@@ -3359,7 +3364,7 @@ func box(a *asm.Assembler, s compile.Site, v ssa.Value) asm.Reg {
 	case types.KindI64:
 		a.Emit(target.LDI(target.X16, 1<<(types.VBits-1))...)
 		a.Emit(target.ADD(target.X17, src, target.X16), target.LSRI(target.X17, target.X17, types.VBits))
-		exit, resume := s.Box(src)
+		exit, resume := s.Box(src, made...)
 		a.Emit(
 			target.CBNZLabel(target.X17, exit),
 			target.ANDI(target.X16, src, types.VMask),

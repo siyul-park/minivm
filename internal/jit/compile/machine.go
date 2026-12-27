@@ -129,8 +129,9 @@ type Site interface {
 	Release(ref asm.VReg) (exit, resume asm.Label)
 	// Box returns the label of an exit that hands the interpreter word, a
 	// wide i64 to heap-box, and the label the machine binds where native
-	// code resumes with the boxed ref in the same register as word.
-	Box(word asm.VReg) (exit, resume asm.Label)
+	// code resumes with the boxed ref in the same register as word. made are
+	// the slots that already hold a box of this operation.
+	Box(word asm.VReg, made ...int) (exit, resume asm.Label)
 	// Prepare returns the label of an ExitSuspend exit that hands the
 	// interpreter cont, the handle of the continuation a native suspension
 	// (jit.Unwind) writes the image of, and the label the machine binds where

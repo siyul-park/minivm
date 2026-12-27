@@ -315,9 +315,12 @@ func (l *lowering) Release(ref asm.VReg) (exit, resume asm.Label) {
 	return l.word(jit.ExitRelease, ref)
 }
 
-// Box places a box stub for word, a wide i64.
-func (l *lowering) Box(word asm.VReg) (exit, resume asm.Label) {
-	return l.word(jit.ExitBox, word)
+// Box places a box stub for word, a wide i64. made are the slots that already
+// hold a box of the current operation.
+func (l *lowering) Box(word asm.VReg, made ...int) (exit, resume asm.Label) {
+	exit, resume = l.word(jit.ExitBox, word)
+	l.outlets[len(l.outlets)-1].exit.Frame.Boxes = slices.Clone(made)
+	return exit, resume
 }
 
 // Prepare places an ExitSuspend stub for cont, at the terminator's state.
@@ -906,6 +909,13 @@ func (l *lowering) call(op ssa.Operation) error {
 		site.Size = max(len(op.Args)-1, len(op.Results))
 	} else {
 		sid := l.exit(jit.ExitSafepoint)
+		// Every argument stands boxed in its slot when the safepoint runs.
+		for j, v := range site.Args {
+			if l.f.Type(v) == ssa.TypeI64 {
+				f := &l.outlets[sid].exit.Frame
+				f.Boxes = append(f.Boxes, site.Base+j)
+			}
+		}
 		site.Safepoint, site.Resume = l.stub(sid)
 		site.Return = l.a.Label()
 		l.returns = append(l.returns, returned{site.Return, id})
