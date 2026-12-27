@@ -67,13 +67,6 @@ type key struct {
 	address, ip int
 }
 
-// failure names one compile that failed for good: of the OSR header at key,
-// or, with ip whole, of the function at key's address, at tier.
-type failure struct {
-	key
-	tier jit.Tier
-}
-
 // header is one OSR entry's observation state — a loop header, or loop-free
 // module code's ip 0 — owned by the wrapper closure that replaces its
 // threaded handler when the JIT is constructed.
@@ -115,9 +108,6 @@ type header struct {
 	// of native CALL entries at the same address.
 	ledger jit.Ledger
 }
-
-// whole is the ip of a failure of a function's compile.
-const whole = -1
 
 // interval is how many back edges pass — once a loop header has crossed
 // the submit threshold — between its cache lookups (and, while unsubmitted,
@@ -589,7 +579,7 @@ func (p *policy) drain(i *Interpreter) {
 
 			if job.Unit.OSR {
 				k := key{job.Unit.Address, job.Unit.IP}
-				p.shared.failures.Store(failure{k, job.Unit.Tier}, struct{}{})
+				p.shared.lost.Store(k, struct{}{})
 				if h, ok := p.headers[k]; ok {
 					p.disable(i, h)
 				}
@@ -661,7 +651,7 @@ func (p *policy) invalidateHeader(i *Interpreter, h *header, code *jit.Code) {
 		return
 	}
 	// Another member of the pool waits for this code, so record the failure.
-	p.shared.failures.Store(failure{key{h.address, h.ip}, code.Tier}, struct{}{})
+	p.shared.lost.Store(key{h.address, h.ip}, struct{}{})
 	p.disable(i, h)
 }
 
@@ -685,19 +675,18 @@ func (p *policy) raise(addr int) uint {
 
 // lost reports whether the compile of the OSR header k failed for good.
 func (p *policy) lost(k key) bool {
-	_, ok := p.shared.failures.Load(failure{k, jit.Optimized})
+	_, ok := p.shared.lost.Load(k)
 	return ok
 }
 
 // hasFailed reports whether addr's compile at tier permanently failed.
 func (p *policy) hasFailed(addr int, tier jit.Tier) bool {
-	_, ok := p.shared.failures.Load(failure{key{addr, whole}, tier})
-	return ok
+	return p.shared.failed[addr][tier-1].Load()
 }
 
 // markFailed permanently marks addr's compile at tier as failed, pool-wide.
 func (p *policy) markFailed(addr int, tier jit.Tier) {
-	p.shared.failures.Store(failure{key{addr, whole}, tier}, struct{}{})
+	p.shared.failed[addr][tier-1].Store(true)
 	if tier == jit.Baseline {
 
 		p.gates[addr] = true

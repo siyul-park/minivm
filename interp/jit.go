@@ -118,9 +118,12 @@ type shared struct {
 	// profiles is the feedback compile requests snapshot.
 	profiles profiles
 
-	// failures holds each failure of a compile: the interpreter that drains a
-	// job is not the only one that waits for it.
-	failures sync.Map
+	// lost holds each OSR header, by key, whose compile failed for good, and
+	// failed each function's, by address and tier: the interpreter that
+	// drains a job is not the only one that waits for it. A call reads
+	// failed, so it is no map.
+	lost   sync.Map
+	failed [][2]atomic.Bool
 
 	// candidates holds every address, pool-wide, with published Baseline
 	// code not yet promoted or permanently blocked. Any native sharing r
@@ -1461,6 +1464,7 @@ func newShared(i *Interpreter) *shared {
 		module: newModule(i),
 		layout: newLayout(),
 		calls:  make([]atomic.Int64, len(i.code)),
+		failed: make([][2]atomic.Bool, len(i.code)),
 	}
 	r.profiles.entries = make([]atomic.Pointer[transform.Profile], len(i.code))
 	r.suspends = make([]uint64, len(i.code))
