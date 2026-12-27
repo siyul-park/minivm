@@ -8806,6 +8806,35 @@ func yielded(keep bool, yields ...func(b *instr.Builder)) *program.Program {
 		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
 		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
 	})
+	return driven(f, len(yields), keep)
+}
+
+// calledYield is driven bodies that yield from a callee, which pushes wides
+// wide i64s as any values, twenty times and return their x.
+func calledYield(wides int) *program.Program {
+	i32 := types.TypeI32()
+	signature := &types.FunctionType{Params: []types.Type{i32}, Returns: []types.Type{i32}}
+	h := function(signature, nil, func(b *instr.Builder) {
+		for k := range wides {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_TO_I64_S).Emit(instr.I64_CONST, 1<<(60-uint64(k))).Emit(instr.I64_ADD)
+		}
+		b.Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+	})
+	f := function(signature, []types.Type{i32}, func(b *instr.Builder) {
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 20).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 2).Emit(instr.CALL).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+	})
+	return driven(f, wides, true, h)
+}
+
+// driven resumes bodies continuations of f, constant 0, each of which yields
+// params any values, and sums what they return. With keep its local holds each
+// handle across the RESUME. extra are the constants from 2 on.
+func driven(f *types.Function, params int, keep bool, extra ...types.Value) *program.Program {
+	i32 := types.TypeI32()
 	ct := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{i32}})
 	g := function(&types.FunctionType{Returns: []types.Type{i32}}, []types.Type{i32, i32, ct}, func(b *instr.Builder) {
 		loop, done, step, next, end := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
@@ -8817,7 +8846,7 @@ func yielded(keep bool, yields ...func(b *instr.Builder)) *program.Program {
 		}
 		b.Resume([]uint64{0}, next).Br(end)
 		b.Bind(next).Emit(instr.LOCAL_SET, 2)
-		for range yields {
+		for range params {
 			b.Emit(instr.DROP)
 		}
 		b.Br(step)
@@ -8825,8 +8854,8 @@ func yielded(keep bool, yields ...func(b *instr.Builder)) *program.Program {
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
 		b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 	})
-	tag := named("yield", slices.Repeat([]types.Type{types.TypeAny()}, len(yields))...)
-	return program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}, program.WithTags(tag), program.WithConstants(f, g))
+	tag := named("yield", slices.Repeat([]types.Type{types.TypeAny()}, params)...)
+	return program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}, program.WithTags(tag), program.WithConstants(append([]types.Value{f, g}, extra...)...))
 }
 
 // switchedRows are a driver that resumes a continuation whose body suspends
@@ -18752,13 +18781,15 @@ func TestInterpreter_Run(t *testing.T) {
 			{name: "on a refused second box, limit 4", program: calling(2), opts: []interp.Option{interp.WithHeapLimit(4)}},
 			{name: "on a refused second box, limit 6", program: calling(2), opts: []interp.Option{interp.WithHeapLimit(6)}},
 			{name: "on a resume native code gives up", program: func(types.Value) *program.Program { return resumedCalls() }, opts: []interp.Option{interp.WithFrame(2)}},
+			{name: "on a suspension its native code gives up", program: func(types.Value) *program.Program { return calledYield(1) }},
+			{name: "on a refused second box in a callee's suspension", program: func(types.Value) *program.Program { return calledYield(2) }, opts: []interp.Option{interp.WithHeapLimit(8)}},
 			{name: "on a refused second box inside a suspension", program: func(types.Value) *program.Program { return yielded(false, wideYield(0), wideYield(1)) }, opts: []interp.Option{interp.WithHeapLimit(8)}},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				// leftover runs the program and returns the heap cells left once
-				// its stack is drained.
-				leftover := func(threshold int) int {
+				// leftover runs the program twice and returns the heap cells each
+				// run leaves once its stack is drained.
+				leftover := func(threshold int) []int {
 					ctx, cancel := context.WithCancel(context.Background())
 					defer cancel()
 					stop := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
@@ -18772,17 +18803,14 @@ func TestInterpreter_Run(t *testing.T) {
 					defer vm.Close()
 					// Spent fuel, a cancelled context and a full heap end a run. A
 					// later run takes the code the first compiled.
-					_ = vm.Run(ctx)
-					vm.Reset()
-					_ = vm.Run(ctx)
-					drain(vm, prog)
-					live := 0
-					for addr := 1; addr < vm.HeapLen(); addr++ {
-						if n, err := vm.RefCount(addr); err == nil && n > 0 {
-							live++
-						}
+					var left []int
+					for range 2 {
+						_ = vm.Run(ctx)
+						drain(vm, prog)
+						left = append(left, liveOf(vm))
+						vm.Reset()
 					}
-					return live
+					return left
 				}
 				require.Equal(t, leftover(-1), leftover(1))
 			})
