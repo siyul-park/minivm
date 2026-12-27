@@ -191,7 +191,7 @@ func (p *SSAPass) roundtrip(constants *pool, address int, function *types.Functi
 func (p *pool) module() Module {
 	return Module{
 		Constants: p.boxed,
-		Globals:   types.Kinds(p.prog.Globals),
+		Globals:   p.prog.Globals,
 		Objects:   p.objects,
 		Types:     p.prog.Types,
 		Tags:      p.prog.Tags,

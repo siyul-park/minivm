@@ -574,16 +574,13 @@ func (w *walker) load(space ssa.Space, index int) bool {
 }
 
 func (w *walker) fetch(index int) bool {
-	if index >= len(w.Constants) {
+	v, word, ok := w.Constant(index)
+	if !ok {
 		return false
 	}
-	boxed := w.Constants[index]
-	out, word := fact{kind: boxed.Kind()}, boxed.Word()
-	if out.kind == types.KindRef {
-		out.backing, out.reference, out.referenceKnown = backingConst, boxed.Ref(), true
-		if obj, ok := w.Objects[boxed.Ref()]; ok && obj.I64 != nil {
-			out, word = fact{kind: types.KindI64}, uint64(*obj.I64)
-		}
+	out := fact{kind: v.Kind}
+	if v.Kind == types.KindRef {
+		out.backing, out.reference, out.referenceKnown = backingConst, v.Ref, true
 	}
 	return w.constant(word, out)
 }
@@ -1145,7 +1142,7 @@ func (w *walker) slot(space ssa.Space, index int) (ssa.Slot, fact, bool) {
 		if index >= len(w.Globals) {
 			return slot, out, false
 		}
-		out = fact{kind: w.Globals[index], backing: backingGlobal, offset: index}
+		out = fact{kind: w.Globals[index].Kind(), backing: backingGlobal, offset: index}
 	}
 	return slot, out, true
 }

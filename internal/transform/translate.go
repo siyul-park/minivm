@@ -18,8 +18,8 @@ import (
 type Module struct {
 	// Constants is the constant pool.
 	Constants []types.Boxed
-	// Globals is the declared global-kind table.
-	Globals []types.Kind
+	// Globals is the declared global-type table.
+	Globals []types.Type
 	// Objects resolves constant references to known cells.
 	Objects Objects
 	// Types is the declared-type table.
@@ -70,6 +70,8 @@ type Objects map[int]Object
 
 // Object contains facts known for one referenced cell.
 type Object struct {
+	// Type is the type of the referenced value.
+	Type types.Type
 	// Function is the referenced function, when known.
 	Function *types.Function
 	// Struct is the referenced struct type, when known.
@@ -346,21 +348,22 @@ func Adopts(code instr.Opcode, pops int, results []types.Kind) int {
 
 // NewObject returns what is known of a cell holding v.
 func NewObject(v types.Value) Object {
+	o := Object{Type: v.Type()}
 	switch v := v.(type) {
 	case *types.Function:
-		return Object{Function: v}
+		o.Function = v
 	case *types.Struct:
-		return Object{Struct: v.Typ}
+		o.Struct = v.Typ
 	case types.I64:
-		return Object{I64: &v}
+		o.I64 = &v
 	case types.String:
-		return Object{String: &v}
+		o.String = &v
 	default:
-		if at, ok := v.Type().(*types.ArrayType); ok {
-			return Object{Array: at}
+		if at, ok := o.Type.(*types.ArrayType); ok {
+			o.Array = at
 		}
-		return Object{}
 	}
+	return o
 }
 
 // Of returns the profile of the function at address: the zero Profile when

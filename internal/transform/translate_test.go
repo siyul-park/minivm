@@ -744,7 +744,7 @@ blk6: () <-- (blk1)
 		m := transform.Module{
 			Constants:     []types.Boxed{types.BoxRef(2)},
 			Objects:       transform.Objects{2: {Function: body}},
-			Globals:       []types.Kind{types.KindRef},
+			Globals:       []types.Type{types.TypeAny()},
 			Continuations: true,
 		}
 
@@ -1811,7 +1811,7 @@ blk0: ()
 		m := transform.Module{
 			Constants: []types.Boxed{types.BoxRef(2)},
 			Objects:   transform.Objects{2: {Function: callee}},
-			Globals:   []types.Kind{types.KindRef},
+			Globals:   []types.Type{types.TypeAny()},
 		}
 
 		out, _, err := transform.Translate(m, nil, 0, fn, 0)
@@ -2459,12 +2459,12 @@ func TestNewObject(t *testing.T) {
 		value types.Value
 		want  transform.Object
 	}{
-		{"a function", fn, transform.Object{Function: fn}},
-		{"a struct", &types.Struct{Typ: record}, transform.Object{Struct: record}},
-		{"an i64", wide, transform.Object{I64: &wide}},
-		{"a string", text, transform.Object{String: &text}},
-		{"an array", types.NewArray(nil, array, 0), transform.Object{Array: array}},
-		{"a value of no known fact", types.F64(1), transform.Object{}},
+		{"a function", fn, transform.Object{Type: fn.Typ, Function: fn}},
+		{"a struct", &types.Struct{Typ: record}, transform.Object{Type: record, Struct: record}},
+		{"an i64", wide, transform.Object{Type: types.TypeI64(), I64: &wide}},
+		{"a string", text, transform.Object{Type: types.TypeString(), String: &text}},
+		{"an array", types.NewArray(nil, array, 0), transform.Object{Type: array, Array: array}},
+		{"a value of no known fact", types.F64(1), transform.Object{Type: types.TypeF64()}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, transform.NewObject(tt.value))

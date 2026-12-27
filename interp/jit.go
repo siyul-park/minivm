@@ -1735,7 +1735,7 @@ func newModule(i *Interpreter) transform.Module {
 	}
 	module := transform.Module{
 		Constants:     i.constants,
-		Globals:       types.Kinds(i.globalTypes),
+		Globals:       i.globalTypes,
 		Objects:       objects,
 		Types:         i.types,
 		Tags:          i.tags,

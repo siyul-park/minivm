@@ -97,7 +97,7 @@ func (f flushed) Flush(code []byte) {
 // loaded returns prog's module and its functions by address, the module code
 // at 0, with each constant at the address after its index.
 func loaded(prog *program.Program) (transform.Module, map[int]*types.Function) {
-	module := transform.Module{Globals: types.Kinds(prog.Globals), Objects: transform.Objects{}, Types: prog.Types, Tags: prog.Tags}
+	module := transform.Module{Globals: prog.Globals, Objects: transform.Objects{}, Types: prog.Types, Tags: prog.Tags}
 	functions := map[int]*types.Function{0: prog.Module()}
 	for i, v := range prog.Constants {
 		module.Constants = append(module.Constants, types.BoxRef(i+1))
@@ -505,7 +505,7 @@ func TestCompile(t *testing.T) {
 			Typ:  &types.FunctionType{Params: []types.Type{types.TypeI64()}, Returns: []types.Type{types.TypeI64()}},
 			Code: instr.Marshal(code),
 		}
-		module := transform.Module{Globals: []types.Kind{types.KindI64}}
+		module := transform.Module{Globals: []types.Type{types.TypeI64()}}
 		c, err := compile.Compile(compile.Unit{Address: 1, Function: fn, Module: module}, arm64.New())
 		require.NoError(t, err)
 		require.NoError(t, c.Free())

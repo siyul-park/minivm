@@ -445,6 +445,14 @@ var inverses = [...]Cond{
 	CondOGT: CondUNLE, CondUNLE: CondOGT, CondOGE: CondUNLT, CondUNLT: CondOGE,
 }
 
+// mirrors maps each condition to the one that holds of the swapped operands.
+var mirrors = [...]Cond{
+	CondSLT: CondSGT, CondSGT: CondSLT, CondSLE: CondSGE, CondSGE: CondSLE,
+	CondULT: CondUGT, CondUGT: CondULT, CondULE: CondUGE, CondUGE: CondULE,
+	CondOLT: CondOGT, CondOGT: CondOLT, CondOLE: CondOGE, CondOGE: CondOLE,
+	CondUNLT: CondUNGT, CondUNGT: CondUNLT, CondUNLE: CondUNGE, CondUNGE: CondUNLE,
+}
+
 var effects = map[Op]effect{
 	OpIntSDiv: {traps: true}, OpIntUDiv: {traps: true}, OpIntSRem: {traps: true}, OpIntURem: {traps: true},
 	OpFloatDiv:         {traps: true},
@@ -558,6 +566,15 @@ func (c Cond) Invert() Cond {
 		return c
 	}
 	return inverses[c]
+}
+
+// Swap returns the condition that holds of b and a exactly when c holds of a
+// and b.
+func (c Cond) Swap() Cond {
+	if int(c) >= len(mirrors) || mirrors[c] == 0 {
+		return c
+	}
+	return mirrors[c]
 }
 
 // Serves reports whether native code lowers op on a map this shape admits,

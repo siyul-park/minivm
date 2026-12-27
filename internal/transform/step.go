@@ -70,6 +70,27 @@ func Delivered(cont *types.FunctionType, tag *types.Tag) *types.FunctionType {
 	return &types.FunctionType{Params: tag.Type.Returns, Returns: cont.Returns}
 }
 
+// Constant is what constant index pushes and its word: a wide i64 held in a
+// cell is its value.
+func (m *Module) Constant(index int) (Static, uint64, bool) {
+	if index >= len(m.Constants) {
+		return Static{}, 0, false
+	}
+	boxed := m.Constants[index]
+	v, word := Static{Kind: boxed.Kind()}, boxed.Word()
+	switch v.Kind {
+	case types.KindRef:
+		object := m.Objects[boxed.Ref()]
+		if object.I64 != nil {
+			return Static{Kind: types.KindI64}, uint64(*object.I64), true
+		}
+		v.Ref, v.Type = boxed.Ref(), object.Type
+	case types.KindI32:
+		v.Int, v.Const = boxed.I32(), true
+	}
+	return v, word, true
+}
+
 // Step returns the effect of inst on stack. It fails for an instruction whose
 // operands cannot be typed: too few, of another kind than it takes, or of a
 // type that leaves its arity or results open. The instructions that only move
@@ -92,7 +113,7 @@ func (m *Module) Step(inst instr.Instruction, stack Stack) (Effect, bool) {
 	case instr.MAP_NEW_DEFAULT, instr.ARRAY_NEW_DEFAULT, instr.STRUCT_NEW_DEFAULT, instr.STRUCT_NEW, instr.ARRAY_NEW, instr.MAP_NEW, instr.ARRAY_APPEND,
 		instr.CLOSURE_NEW, instr.CONT_NEW, instr.MAP_ITER, instr.ARRAY_ITER, instr.STRING_ITER:
 		effect, ok = m.build(inst, stack)
-	case instr.CALL, instr.RESUME, instr.RESUME_THROW, instr.SUSPEND:
+	case instr.CALL, instr.RETURN_CALL, instr.RESUME, instr.RESUME_THROW, instr.SUSPEND:
 		effect, ok = m.transfer(inst, stack)
 	default:
 		effect, ok = declared(code)
@@ -232,7 +253,7 @@ func (m *Module) build(inst instr.Instruction, stack Stack) (Effect, bool) {
 // transfer types the instructions that hand operands to another frame.
 func (m *Module) transfer(inst instr.Instruction, stack Stack) (Effect, bool) {
 	switch code := inst.Opcode(); code {
-	case instr.CALL:
+	case instr.CALL, instr.RETURN_CALL:
 		fn, ok := peek(stack, 0).Type.(*types.FunctionType)
 		if !ok {
 			return Effect{}, false
@@ -291,17 +312,12 @@ func (m *Module) record(v Static) *types.StructType {
 	return nil
 }
 
-// declared is the effect instr states for code, which fails when it states none
-// or a result of any kind.
+// declared is the effect instr states for code, which fails when it states
+// none. A result of any kind is known only at run time.
 func declared(code instr.Opcode) (Effect, bool) {
 	row := instr.TypeOf(code)
 	if row.Pop == nil && row.Push == nil {
 		return Effect{}, false
-	}
-	for _, t := range yields[code] {
-		if t == nil {
-			return Effect{}, false
-		}
 	}
 	return Effect{Pops: len(row.Pop), Yields: yields[code]}, true
 }
