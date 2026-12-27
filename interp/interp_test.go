@@ -10856,6 +10856,36 @@ func TestWithHeapLimit(t *testing.T) {
 		require.ErrorContains(t, err, "fn=1 ip=")
 	})
 
+	t.Run("frees the box of a wide operand when the heap refuses the next one", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		table := types.NewMapType(types.TypeI64(), types.TypeI64())
+		// set(m, i) replaces the value under one wide key with a wide one.
+		set := function(&types.FunctionType{Params: []types.Type{table, types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 1<<60)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_TO_I64_S).Emit(instr.I64_CONST, 1<<59).Emit(instr.I64_ADD)
+			b.Emit(instr.MAP_SET).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		// The module goes on past an exhausted set and drops the map.
+		b := instr.NewBuilder()
+		loop, done, from, to, catch, next := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 4).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 1)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, hot).Emit(instr.I32_GE_S).BrIf(done)
+		b.Bind(from).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
+		b.Bind(to).Br(next)
+		b.Bind(catch).Emit(instr.DROP)
+		b.Bind(next).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 1)
+		b.Try(from, to, catch, 2)
+		prog := program.New(assembled(b), program.WithTypes(table), program.WithLocals(types.TypeI32(), table),
+			program.WithConstants(set), program.WithHandlers(b.Handlers()...))
+		// At this limit a bridge boxes the key and finds no cell for the value.
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithHeapLimit(6))
+		defer vm.Close()
+
+		require.NoError(t, vm.Run(context.Background()))
+		require.Equal(t, 1, liveOf(vm), "only the constant callee stays alive")
+	})
+
 	t.Run("writes a caller's wide local back for a host call past the limit", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		step := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
