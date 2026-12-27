@@ -3,6 +3,7 @@ package interp
 import (
 	"math"
 	"math/bits"
+	"unsafe"
 
 	"github.com/siyul-park/minivm/types"
 )
@@ -674,6 +675,194 @@ func i64ReinterpretF64(x float64) int64 {
 //op:f64.reinterpret_i64
 func f64ReinterpretI64(x uint64) float64 {
 	return math.Float64frombits(x)
+}
+
+//op:ref.ne
+func refNe(i *Interpreter, x, y types.Boxed) bool {
+	return !refEq(i, x, y)
+}
+
+//op:ref.eq
+func refEq(i *Interpreter, x, y types.Boxed) bool {
+	// Two I64 cells of one integer are one value: which wide i64 share a cell is
+	// not the program's to choose.
+	if x == y {
+		return true
+	}
+	if x.Kind() != types.KindRef || y.Kind() != types.KindRef {
+		return false
+	}
+	a, ok := i.heap.At(x.Ref()).(types.I64)
+	if !ok {
+		return false
+	}
+	b, ok := i.heap.At(y.Ref()).(types.I64)
+	return ok && a == b
+}
+
+//op:ref.is_null
+func refIsNull(x types.Boxed) bool {
+	return x == types.BoxedNull
+}
+
+// refTest reports whether v casts to typ, which is the rule of ref.cast too. A
+// word that is no reference casts to its own scalar type and to any.
+//
+//op:ref.test
+func refTest(i *Interpreter, typ types.Type, v types.Boxed) bool {
+	kind := v.Kind()
+	if kind == types.KindRef {
+		return typ.Cast(i.heap.At(v.Ref()).Type())
+	}
+	return typ.Kind() == kind || typ == types.TypeAny()
+}
+
+//op:string.len
+func stringLen(s types.String) int32 {
+	return int32(len(s))
+}
+
+// stringConcat is left's text followed by right's. It reuses i.tail when left's
+// text ends it: published prefixes are immutable, so any other left is copied to
+// a new buffer.
+//
+//op:string.concat
+func stringConcat(i *Interpreter, left, right types.String) types.Value {
+	if len(i.tail) != len(left) || unsafe.SliceData(i.tail) != unsafe.StringData(string(left)) {
+		i.tail = append(make([]byte, 0, len(left)+len(right)), left...)
+	}
+	i.tail = append(i.tail, right...)
+	return types.String(unsafe.String(unsafe.SliceData(i.tail), len(i.tail)))
+}
+
+//op:string.eq
+func stringEq(x, y types.String) bool {
+	return x == y
+}
+
+//op:string.ne
+func stringNe(x, y types.String) bool {
+	return x != y
+}
+
+//op:string.lt
+func stringLt(x, y types.String) bool {
+	return x < y
+}
+
+//op:string.gt
+func stringGt(x, y types.String) bool {
+	return x > y
+}
+
+//op:string.le
+func stringLe(x, y types.String) bool {
+	return x <= y
+}
+
+//op:string.ge
+func stringGe(x, y types.String) bool {
+	return x >= y
+}
+
+//op:string.new_utf32
+func stringNewUTF32(a types.TypedArray[int32]) types.Value {
+	return types.String(string(a))
+}
+
+//op:string.encode_utf32
+func stringEncodeUTF32(s types.String) types.Value {
+	return types.TypedArray[int32](s)
+}
+
+//op:error.new
+func errorNew(i *Interpreter, payload, code types.Boxed) (types.Boxed, error) {
+	if code.Kind() != types.KindI32 {
+		return 0, ErrTypeMismatch
+	}
+	addr := i.heap.Add(types.NewError(types.ErrorCode(code.I32()), i.errorMessage(payload), payload))
+	i.heap.Retain(payload)
+	return types.BoxRef(addr), nil
+}
+
+//op:error.get
+func errorGet(i *Interpreter, e *types.Error) types.Boxed {
+	val := e.Value()
+	i.heap.Retain(val)
+	return val
+}
+
+//op:error.code
+func errorCode(e *types.Error) int32 {
+	return int32(e.Code())
+}
+
+// arrayNewDefault is a new array of typ's element kind holding size zero
+// elements; a []any's are null.
+//
+//op:array.new_default
+func arrayNewDefault(i *Interpreter, typ *types.ArrayType, size types.Boxed) types.Value {
+	n := size.I32()
+	if n < 0 {
+		panic(ErrIndexOutOfRange)
+	}
+	switch typ.ElemKind {
+	case types.KindI1:
+		return make(types.TypedArray[bool], n)
+	case types.KindI8:
+		return make(types.TypedArray[int8], n)
+	case types.KindI32:
+		return make(types.TypedArray[int32], n)
+	case types.KindI64:
+		return make(types.TypedArray[int64], n)
+	case types.KindF32:
+		return make(types.TypedArray[float32], n)
+	case types.KindF64:
+		return make(types.TypedArray[float64], n)
+	default:
+		return types.NewArray(&i.heap, typ, int(n))
+	}
+}
+
+//op:struct.new_default
+func structNewDefault(i *Interpreter, typ *types.StructType) types.Value {
+	return types.NewStruct(&i.heap, typ)
+}
+
+// mapNewDefault is a new empty map of typ sized for capacity entries.
+//
+//op:map.new_default
+func mapNewDefault(i *Interpreter, typ *types.MapType, capacity types.Boxed) types.Value {
+	n := capacity.I32()
+	if n < 0 {
+		panic(ErrIndexOutOfRange)
+	}
+	return types.NewMap(&i.heap, typ, int(n))
+}
+
+//op:array.len
+func arrayLen[T types.Scalar](a types.TypedArray[T]) int32 {
+	return int32(len(a))
+}
+
+//op:array.len
+func arrayLenRef(a *types.Array) int32 {
+	return int32(a.Len())
+}
+
+//op:array.len
+func arrayLenHost(a *HostArray) int32 {
+	return int32(a.Len())
+}
+
+//op:map.len
+func mapLen(m *types.Map) int32 {
+	return int32(m.Len())
+}
+
+//op:map.len
+func mapLenHost(m *HostMap) int32 {
+	return int32(m.Len())
 }
 
 // signed is v saturated to the range of low and high: NaN is zero.

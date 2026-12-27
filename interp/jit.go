@@ -187,22 +187,22 @@ var bridgeable = func() (out [256]bool) {
 // casts without a scratch frame, operand retains, or a handler run.
 var callouts = [256]callout{
 	instr.STRING_CONCAT: {priceCallout, func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
-		return i.box(i.concat(args[0], args[1]))
+		return i.box(stringConcat(i, deref[types.String](i, args[0]), deref[types.String](i, args[1])))
 	}},
 	instr.STRING_NEW_UTF32: {priceCallout, func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
-		return i.box(i.text(args[0]))
+		return i.box(stringNewUTF32(deref[types.TypedArray[int32]](i, args[0])))
 	}},
 	instr.STRING_ENCODE_UTF32: {priceCallout, func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
-		return i.box(i.runes(args[0]))
+		return i.box(stringEncodeUTF32(deref[types.String](i, args[0])))
 	}},
 	instr.ARRAY_NEW_DEFAULT: {priceCallout, func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
-		return i.box(i.newArrayDefault(i.types[index(code)].(*types.ArrayType), args[0]))
+		return i.box(arrayNewDefault(i, i.types[index(code)].(*types.ArrayType), args[0]))
 	}},
 	instr.STRUCT_NEW_DEFAULT: {priceCallout, func(i *Interpreter, code []byte, _ [3]types.Boxed) types.Boxed {
-		return i.box(types.NewStruct(&i.heap, i.types[index(code)].(*types.StructType)))
+		return i.box(structNewDefault(i, i.types[index(code)].(*types.StructType)))
 	}},
 	instr.MAP_NEW_DEFAULT: {priceCallout, func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
-		return i.box(i.newMapDefault(i.types[index(code)].(*types.MapType), args[0]))
+		return i.box(mapNewDefault(i, i.types[index(code)].(*types.MapType), args[0]))
 	}},
 	instr.ARRAY_SLICE: {priceCallout, func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
 		if hosted(i.heap.At(args[0].Ref())) {

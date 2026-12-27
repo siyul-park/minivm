@@ -328,8 +328,8 @@ func MarkSuspends(m Module) {
 	}
 }
 
-// Adopts returns the number of code's topmost popped operands whose
-// ownership it takes: every one when it enters a frame, the stored value
+// Adopts returns the number of code's topmost popped operands whose count is
+// handed to the operation, which keeps or releases it: every one when it enters a frame, the stored value
 // when it overwrites heap contents and yields nothing, the operand a cast
 // yields again as a reference. The other operands, a cast's included when it
 // unboxes a scalar, stay their owner's to release after code.

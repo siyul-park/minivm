@@ -4335,7 +4335,8 @@ func (c *observerCloser) Close() error {
 	return nil
 }
 
-func (*panicCloser) Close() error {
+func (c *panicCloser) Close() error {
+	c.closed++
 	panic("close")
 }
 
@@ -16349,6 +16350,30 @@ func TestInterpreter_Run(t *testing.T) {
 				require.Equal(t, types.BoxedNull, seen)
 			})
 		}
+	})
+
+	t.Run("keeps the result of an operation whose released operand panics when it closes", func(t *testing.T) {
+		arr := types.NewArrayType(types.TypeAny())
+		b := instr.NewBuilder()
+		b.Emit(instr.GLOBAL_GET, 0).Emit(instr.REF_NULL).Emit(instr.GLOBAL_SET, 0).Emit(instr.ARRAY_LEN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithGlobals(types.TypeAny()), program.WithTypes(arr))
+		vm := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithTick(1))
+		defer vm.Close()
+		closer := &panicCloser{}
+		closerAddr, err := vm.Alloc(closer)
+		require.NoError(t, err)
+		holder, err := vm.Alloc(newArray(vm.Heap(), arr, types.BoxRef(closerAddr)))
+		require.NoError(t, err)
+		require.NoError(t, vm.SetGlobal(0, types.BoxRef(holder)))
+
+		require.Error(t, vm.Run(context.Background()))
+
+		require.Equal(t, 1, closer.closed)
+		top, err := vm.PopBoxed()
+		require.NoError(t, err)
+		require.Equal(t, types.BoxI32(1), top)
 	})
 
 	t.Run("records the frames of its first raise on a caught Error", func(t *testing.T) {

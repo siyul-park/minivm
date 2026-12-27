@@ -52,19 +52,7 @@ func fuseDup0(c *threader, start int) func(*Interpreter) {
 				}
 				value := i.stack[i.sp-1]
 				val := value
-				cond := types.BoxI1(true)
-				switch kind := val.Kind(); kind {
-				case types.KindRef:
-					addr := val.Ref()
-					ref := i.heap.At(addr)
-					if !typ.Cast(ref.Type()) {
-						cond = types.BoxI1(false)
-					}
-				default:
-					if typ.Kind() != kind && typ != types.TypeAny() {
-						cond = types.BoxI1(false)
-					}
-				}
+				cond := types.BoxI1(refTest(i, typ, val))
 				if !(cond.Bool()) {
 					f := i.fr
 					f.ip += offset + 8
@@ -96,19 +84,7 @@ func fuseDup0(c *threader, start int) func(*Interpreter) {
 			}
 			value := i.stack[i.sp-1]
 			val := value
-			cond := types.BoxI1(true)
-			switch kind := val.Kind(); kind {
-			case types.KindRef:
-				addr := val.Ref()
-				ref := i.heap.At(addr)
-				if !typ.Cast(ref.Type()) {
-					cond = types.BoxI1(false)
-				}
-			default:
-				if typ.Kind() != kind && typ != types.TypeAny() {
-					cond = types.BoxI1(false)
-				}
-			}
+			cond := types.BoxI1(refTest(i, typ, val))
 			if !(cond.Bool()) {
 				f := i.fr
 				f.ip += offset + 8
@@ -155,19 +131,7 @@ func fuseDup1(c *threader, start int) func(*Interpreter) {
 				}
 				value := i.stack[i.sp-1]
 				val := value
-				cond := types.BoxI1(true)
-				switch kind := val.Kind(); kind {
-				case types.KindRef:
-					addr := val.Ref()
-					ref := i.heap.At(addr)
-					if !typ.Cast(ref.Type()) {
-						cond = types.BoxI1(false)
-					}
-				default:
-					if typ.Kind() != kind && typ != types.TypeAny() {
-						cond = types.BoxI1(false)
-					}
-				}
+				cond := types.BoxI1(refTest(i, typ, val))
 				if cond.Bool() {
 					f := i.fr
 					f.ip += offset + 7
@@ -202,19 +166,7 @@ func fuseDup1(c *threader, start int) func(*Interpreter) {
 			}
 			value := i.stack[i.sp-1]
 			val := value
-			cond := types.BoxI1(true)
-			switch kind := val.Kind(); kind {
-			case types.KindRef:
-				addr := val.Ref()
-				ref := i.heap.At(addr)
-				if !typ.Cast(ref.Type()) {
-					cond = types.BoxI1(false)
-				}
-			default:
-				if typ.Kind() != kind && typ != types.TypeAny() {
-					cond = types.BoxI1(false)
-				}
-			}
+			cond := types.BoxI1(refTest(i, typ, val))
 			if cond.Bool() {
 				if unboxed && i.stack[i.sp-1].Kind() == types.KindRef {
 					addr := i.stack[i.sp-1].Ref()
@@ -122861,22 +122813,10 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				val := i.stack[i.sp-1]
-				cond := types.BoxI1(true)
-				switch kind := val.Kind(); kind {
-				case types.KindRef:
-					addr := val.Ref()
-					ref := i.heap.At(addr)
-					if !typ.Cast(ref.Type()) {
-						cond = types.BoxI1(false)
-					}
-				default:
-					if typ.Kind() != kind && typ != types.TypeAny() {
-						cond = types.BoxI1(false)
-					}
-				}
-				i.heap.Release(val)
-				i.stack[i.sp-1] = cond
+				v := i.stack[i.sp-1]
+				result := types.BoxI1(refTest(i, typ, v))
+				i.stack[i.sp-1] = result
+				i.heap.Release(v)
 				i.fr.ip += 3
 			}
 		},
@@ -122895,36 +122835,30 @@ var (
 					panic(ErrStackUnderflow)
 				}
 				val := i.stack[i.sp-1]
-				switch kind := val.Kind(); kind {
-				case types.KindRef:
+				if !refTest(i, typ, val) {
+					panic(ErrTypeMismatch)
+				}
+				if unboxed && val.Kind() == types.KindRef {
 					addr := val.Ref()
 					ref := i.heap.At(addr)
-					if !typ.Cast(ref.Type()) {
-						panic(ErrTypeMismatch)
-					}
-					if unboxed {
-						if wide, ok := ref.(types.I64); !ok || types.IsBoxable(int64(wide)) {
-							i.stack[i.sp-1] = i.box(ref)
-							i.heap.Dec(addr)
-						}
-					}
-				default:
-					if typ.Kind() != kind && typ != types.TypeAny() {
-						panic(ErrTypeMismatch)
+					if wide, ok := ref.(types.I64); !ok || types.IsBoxable(int64(wide)) {
+						i.stack[i.sp-1] = i.box(ref)
+						i.heap.Dec(addr)
 					}
 				}
 				i.fr.ip += 3
 			}
 		},
 		instr.REF_IS_NULL: func(c *threader) func(i *Interpreter) {
-			c.ip += 1
+			c.ip++
 			return func(i *Interpreter) {
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				value := i.stack[i.sp-1]
-				i.stack[i.sp-1] = types.BoxI1(value == types.BoxedNull)
-				i.heap.Release(value)
+				x := i.stack[i.sp-1]
+				result := types.BoxI1(refIsNull(x))
+				i.stack[i.sp-1] = result
+				i.heap.Release(x)
 				i.fr.ip += 1
 			}
 		},
@@ -122934,13 +122868,14 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := i.stack[i.sp-1]
-				v2 := i.stack[i.sp-2]
+				x := i.stack[i.sp-2]
+				y := i.stack[i.sp-1]
+				result := types.BoxI1(refEq(i, x, y))
 				i.sp--
-				i.stack[i.sp-1] = types.BoxI1(i.same(v2, v1))
-				i.heap.Release(v1)
-				i.heap.Release(v2)
-				i.fr.ip++
+				i.stack[i.sp-1] = result
+				i.heap.Release(y)
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.REF_NE: func(c *threader) func(i *Interpreter) {
@@ -122949,13 +122884,14 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := i.stack[i.sp-1]
-				v2 := i.stack[i.sp-2]
+				x := i.stack[i.sp-2]
+				y := i.stack[i.sp-1]
+				result := types.BoxI1(refNe(i, x, y))
 				i.sp--
-				i.stack[i.sp-1] = types.BoxI1(!i.same(v2, v1))
-				i.heap.Release(v1)
-				i.heap.Release(v2)
-				i.fr.ip++
+				i.stack[i.sp-1] = result
+				i.heap.Release(y)
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.I32_CONST: func(c *threader) func(i *Interpreter) {
@@ -124847,11 +124783,11 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				val := i.text(i.stack[i.sp-1])
-				addr := i.heap.Add(val)
-				i.heap.Dec(i.stack[i.sp-1].Ref())
-				i.stack[i.sp-1] = types.BoxRef(addr)
-				i.fr.ip++
+				a := i.stack[i.sp-1]
+				result := types.BoxRef(i.heap.Add(stringNewUTF32(deref[types.TypedArray[int32]](i, a))))
+				i.stack[i.sp-1] = result
+				i.heap.Release(a)
+				i.fr.ip += 1
 			}
 		},
 		instr.STRING_LEN: func(c *threader) func(i *Interpreter) {
@@ -124860,9 +124796,11 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				v := unboxRef[types.String](i, i.stack[i.sp-1])
-				i.stack[i.sp-1] = types.BoxI32(int32(len(v)))
-				i.fr.ip++
+				s := i.stack[i.sp-1]
+				result := types.BoxI32(stringLen(deref[types.String](i, s)))
+				i.stack[i.sp-1] = result
+				i.heap.Release(s)
+				i.fr.ip += 1
 			}
 		},
 		instr.STRING_CONCAT: func(c *threader) func(i *Interpreter) {
@@ -124871,14 +124809,14 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				right, left := i.stack[i.sp-1], i.stack[i.sp-2]
-				text := i.concat(left, right)
-				addr := i.heap.Add(text)
-				i.heap.Dec(right.Ref())
-				i.heap.Dec(left.Ref())
+				left := i.stack[i.sp-2]
+				right := i.stack[i.sp-1]
+				result := types.BoxRef(i.heap.Add(stringConcat(i, deref[types.String](i, left), deref[types.String](i, right))))
 				i.sp--
-				i.stack[i.sp-1] = types.BoxRef(addr)
-				i.fr.ip++
+				i.stack[i.sp-1] = result
+				i.heap.Release(right)
+				i.heap.Release(left)
+				i.fr.ip += 1
 			}
 		},
 		instr.STRING_EQ: func(c *threader) func(i *Interpreter) {
@@ -124887,13 +124825,14 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := deref[types.String](i, i.stack[i.sp-1])
-				v2 := deref[types.String](i, i.stack[i.sp-2])
-				i.heap.Dec(i.stack[i.sp-1].Ref())
-				i.heap.Dec(i.stack[i.sp-2].Ref())
+				x := i.stack[i.sp-2]
+				y := i.stack[i.sp-1]
+				result := types.BoxI1(stringEq(deref[types.String](i, x), deref[types.String](i, y)))
 				i.sp--
-				i.stack[i.sp-1] = types.BoxI1(v2 == v1)
-				i.fr.ip++
+				i.stack[i.sp-1] = result
+				i.heap.Release(y)
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.STRING_NE: func(c *threader) func(i *Interpreter) {
@@ -124902,13 +124841,14 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := deref[types.String](i, i.stack[i.sp-1])
-				v2 := deref[types.String](i, i.stack[i.sp-2])
-				i.heap.Dec(i.stack[i.sp-1].Ref())
-				i.heap.Dec(i.stack[i.sp-2].Ref())
+				x := i.stack[i.sp-2]
+				y := i.stack[i.sp-1]
+				result := types.BoxI1(stringNe(deref[types.String](i, x), deref[types.String](i, y)))
 				i.sp--
-				i.stack[i.sp-1] = types.BoxI1(v2 != v1)
-				i.fr.ip++
+				i.stack[i.sp-1] = result
+				i.heap.Release(y)
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.STRING_LT: func(c *threader) func(i *Interpreter) {
@@ -124917,13 +124857,14 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := deref[types.String](i, i.stack[i.sp-1])
-				v2 := deref[types.String](i, i.stack[i.sp-2])
-				i.heap.Dec(i.stack[i.sp-1].Ref())
-				i.heap.Dec(i.stack[i.sp-2].Ref())
+				x := i.stack[i.sp-2]
+				y := i.stack[i.sp-1]
+				result := types.BoxI1(stringLt(deref[types.String](i, x), deref[types.String](i, y)))
 				i.sp--
-				i.stack[i.sp-1] = types.BoxI1(v2 < v1)
-				i.fr.ip++
+				i.stack[i.sp-1] = result
+				i.heap.Release(y)
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.STRING_GT: func(c *threader) func(i *Interpreter) {
@@ -124932,13 +124873,14 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := deref[types.String](i, i.stack[i.sp-1])
-				v2 := deref[types.String](i, i.stack[i.sp-2])
-				i.heap.Dec(i.stack[i.sp-1].Ref())
-				i.heap.Dec(i.stack[i.sp-2].Ref())
+				x := i.stack[i.sp-2]
+				y := i.stack[i.sp-1]
+				result := types.BoxI1(stringGt(deref[types.String](i, x), deref[types.String](i, y)))
 				i.sp--
-				i.stack[i.sp-1] = types.BoxI1(v2 > v1)
-				i.fr.ip++
+				i.stack[i.sp-1] = result
+				i.heap.Release(y)
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.STRING_LE: func(c *threader) func(i *Interpreter) {
@@ -124947,13 +124889,14 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := deref[types.String](i, i.stack[i.sp-1])
-				v2 := deref[types.String](i, i.stack[i.sp-2])
-				i.heap.Dec(i.stack[i.sp-1].Ref())
-				i.heap.Dec(i.stack[i.sp-2].Ref())
+				x := i.stack[i.sp-2]
+				y := i.stack[i.sp-1]
+				result := types.BoxI1(stringLe(deref[types.String](i, x), deref[types.String](i, y)))
 				i.sp--
-				i.stack[i.sp-1] = types.BoxI1(v2 <= v1)
-				i.fr.ip++
+				i.stack[i.sp-1] = result
+				i.heap.Release(y)
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.STRING_GE: func(c *threader) func(i *Interpreter) {
@@ -124962,13 +124905,14 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				v1 := deref[types.String](i, i.stack[i.sp-1])
-				v2 := deref[types.String](i, i.stack[i.sp-2])
-				i.heap.Dec(i.stack[i.sp-1].Ref())
-				i.heap.Dec(i.stack[i.sp-2].Ref())
+				x := i.stack[i.sp-2]
+				y := i.stack[i.sp-1]
+				result := types.BoxI1(stringGe(deref[types.String](i, x), deref[types.String](i, y)))
 				i.sp--
-				i.stack[i.sp-1] = types.BoxI1(v2 >= v1)
-				i.fr.ip++
+				i.stack[i.sp-1] = result
+				i.heap.Release(y)
+				i.heap.Release(x)
+				i.fr.ip += 1
 			}
 		},
 		instr.STRING_ENCODE_UTF32: func(c *threader) func(i *Interpreter) {
@@ -124977,11 +124921,11 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				val := i.runes(i.stack[i.sp-1])
-				addr := i.heap.Add(val)
-				i.heap.Dec(i.stack[i.sp-1].Ref())
-				i.stack[i.sp-1] = types.BoxRef(addr)
-				i.fr.ip++
+				s := i.stack[i.sp-1]
+				result := types.BoxRef(i.heap.Add(stringEncodeUTF32(deref[types.String](i, s))))
+				i.stack[i.sp-1] = result
+				i.heap.Release(s)
+				i.fr.ip += 1
 			}
 		},
 		instr.ARRAY_NEW: func(c *threader) func(i *Interpreter) {
@@ -125158,8 +125102,8 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				val := i.newArrayDefault(typ, i.stack[i.sp-1])
-				i.stack[i.sp-1] = types.BoxRef(i.heap.Add(val))
+				result := types.BoxRef(i.heap.Add(arrayNewDefault(i, typ, i.stack[i.sp-1])))
+				i.stack[i.sp-1] = result
 				i.fr.ip += 3
 			}
 		},
@@ -125169,30 +125113,34 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				var n int32
-				switch arr := deref[types.Value](i, i.stack[i.sp-1]).(type) {
+				a := i.stack[i.sp-1]
+				var result types.Boxed
+				if a.Kind() != types.KindRef {
+					panic(ErrTypeMismatch)
+				}
+				switch obj := i.heap.At(a.Ref()).(type) {
 				case types.TypedArray[bool]:
-					n = int32(len(arr))
+					result = types.BoxI32(arrayLen(obj))
 				case types.TypedArray[int8]:
-					n = int32(len(arr))
+					result = types.BoxI32(arrayLen(obj))
 				case types.TypedArray[int32]:
-					n = int32(len(arr))
+					result = types.BoxI32(arrayLen(obj))
 				case types.TypedArray[int64]:
-					n = int32(len(arr))
+					result = types.BoxI32(arrayLen(obj))
 				case types.TypedArray[float32]:
-					n = int32(len(arr))
+					result = types.BoxI32(arrayLen(obj))
 				case types.TypedArray[float64]:
-					n = int32(len(arr))
+					result = types.BoxI32(arrayLen(obj))
 				case *types.Array:
-					n = int32(arr.Len())
+					result = types.BoxI32(arrayLenRef(obj))
 				case *HostArray:
-					n = int32(arr.Len())
+					result = types.BoxI32(arrayLenHost(obj))
 				default:
 					panic(ErrTypeMismatch)
 				}
-				i.heap.Dec(i.stack[i.sp-1].Ref())
-				i.stack[i.sp-1] = types.BoxI32(n)
-				i.fr.ip++
+				i.stack[i.sp-1] = result
+				i.heap.Release(a)
+				i.fr.ip += 1
 			}
 		},
 		instr.ARRAY_GET: func(c *threader) func(i *Interpreter) {
@@ -125888,12 +125836,12 @@ var (
 				}
 			}
 			return func(i *Interpreter) {
-				if i.sp == len(i.stack) {
+				if i.sp+1 > len(i.stack) {
 					panic(ErrStackOverflow)
 				}
-				s := types.NewStruct(&i.heap, typ)
-				i.stack[i.sp] = types.BoxRef(i.heap.Add(s))
-				i.sp++
+				result := types.BoxRef(i.heap.Add(structNewDefault(i, typ)))
+				i.sp += 1
+				i.stack[i.sp-1] = result
 				i.fr.ip += 3
 			}
 		},
@@ -126037,8 +125985,8 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				val := i.newMapDefault(typ, i.stack[i.sp-1])
-				i.stack[i.sp-1] = types.BoxRef(i.heap.Add(val))
+				result := types.BoxRef(i.heap.Add(mapNewDefault(i, typ, i.stack[i.sp-1])))
+				i.stack[i.sp-1] = result
 				i.fr.ip += 3
 			}
 		},
@@ -126048,23 +125996,22 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				ref := i.stack[i.sp-1]
-				if ref.Kind() != types.KindRef {
+				m := i.stack[i.sp-1]
+				var result types.Boxed
+				if m.Kind() != types.KindRef {
 					panic(ErrTypeMismatch)
 				}
-				addr := ref.Ref()
-				n := 0
-				switch m := i.heap.At(addr).(type) {
+				switch obj := i.heap.At(m.Ref()).(type) {
 				case *types.Map:
-					n = m.Len()
+					result = types.BoxI32(mapLen(obj))
 				case *HostMap:
-					n = m.Len()
+					result = types.BoxI32(mapLenHost(obj))
 				default:
 					panic(ErrTypeMismatch)
 				}
-				i.heap.Dec(addr)
-				i.stack[i.sp-1] = types.BoxI32(int32(n))
-				i.fr.ip++
+				i.stack[i.sp-1] = result
+				i.heap.Release(m)
+				i.fr.ip += 1
 			}
 		},
 		instr.MAP_GET: func(c *threader) func(i *Interpreter) {
@@ -126283,15 +126230,15 @@ var (
 				if i.sp < 2 {
 					panic(ErrStackUnderflow)
 				}
-				code := i.stack[i.sp-1]
-				if code.Kind() != types.KindI32 {
-					panic(ErrTypeMismatch)
-				}
 				payload := i.stack[i.sp-2]
-				addr := i.heap.Add(types.NewError(types.ErrorCode(code.I32()), i.errorMessage(payload), payload))
+				result, err := errorNew(i, payload, i.stack[i.sp-1])
+				if err != nil {
+					panic(err)
+				}
 				i.sp--
-				i.stack[i.sp-1] = types.BoxRef(addr)
-				i.fr.ip++
+				i.stack[i.sp-1] = result
+				i.heap.Release(payload)
+				i.fr.ip += 1
 			}
 		},
 		instr.ERROR_GET: func(c *threader) func(i *Interpreter) {
@@ -126300,19 +126247,11 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				box := i.stack[i.sp-1]
-				if box.Kind() != types.KindRef {
-					panic(ErrTypeMismatch)
-				}
-				e, ok := i.heap.At(box.Ref()).(*types.Error)
-				if !ok {
-					panic(ErrTypeMismatch)
-				}
-				val := e.Value()
-				i.heap.Retain(val)
-				i.heap.Release(box)
-				i.stack[i.sp-1] = val
-				i.fr.ip++
+				e := i.stack[i.sp-1]
+				result := errorGet(i, deref[*types.Error](i, e))
+				i.stack[i.sp-1] = result
+				i.heap.Release(e)
+				i.fr.ip += 1
 			}
 		},
 		instr.ERROR_CODE: func(c *threader) func(i *Interpreter) {
@@ -126321,18 +126260,11 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				box := i.stack[i.sp-1]
-				if box.Kind() != types.KindRef {
-					panic(ErrTypeMismatch)
-				}
-				e, ok := i.heap.At(box.Ref()).(*types.Error)
-				if !ok {
-					panic(ErrTypeMismatch)
-				}
-				code := e.Code()
-				i.heap.Release(box)
-				i.stack[i.sp-1] = types.BoxI32(int32(code))
-				i.fr.ip++
+				e := i.stack[i.sp-1]
+				result := types.BoxI32(errorCode(deref[*types.Error](i, e)))
+				i.stack[i.sp-1] = result
+				i.heap.Release(e)
+				i.fr.ip += 1
 			}
 		},
 		instr.STRING_ITER: func(c *threader) func(i *Interpreter) {
@@ -134546,19 +134478,7 @@ var (
 func testCallout(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
 	typ := i.types[index(code)]
 	val := args[0]
-	cond := types.BoxI1(true)
-	switch kind := val.Kind(); kind {
-	case types.KindRef:
-		addr := val.Ref()
-		ref := i.heap.At(addr)
-		if !typ.Cast(ref.Type()) {
-			cond = types.BoxI1(false)
-		}
-	default:
-		if typ.Kind() != kind && typ != types.TypeAny() {
-			cond = types.BoxI1(false)
-		}
-	}
+	cond := types.BoxI1(refTest(i, typ, val))
 	return cond
 }
 
@@ -134566,21 +134486,14 @@ func castCallout(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
 	typ := i.types[index(code)]
 	val := args[0]
 	unboxed := typ.Kind() != types.KindRef
-	switch kind := val.Kind(); kind {
-	case types.KindRef:
+	if !refTest(i, typ, val) {
+		panic(ErrTypeMismatch)
+	}
+	if unboxed && val.Kind() == types.KindRef {
 		addr := val.Ref()
 		ref := i.heap.At(addr)
-		if !typ.Cast(ref.Type()) {
-			panic(ErrTypeMismatch)
-		}
-		if unboxed {
-			if wide, ok := ref.(types.I64); !ok || types.IsBoxable(int64(wide)) {
-				return i.box(ref)
-			}
-		}
-	default:
-		if typ.Kind() != kind && typ != types.TypeAny() {
-			panic(ErrTypeMismatch)
+		if wide, ok := ref.(types.I64); !ok || types.IsBoxable(int64(wide)) {
+			return i.box(ref)
 		}
 	}
 	return val

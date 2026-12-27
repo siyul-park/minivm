@@ -34,30 +34,6 @@ func mapNew() jen.Code {
 	)
 }
 
-func mapNewDefault() jen.Code {
-	return assertType("MapType",
-		jen.Return(closure(underflow(1),
-			jen.Id("val").Op(":=").Id("i").Dot("newMapDefault").Call(jen.Id("typ"), top(1)),
-			top(1).Op("=").Qual(typesPkg, "BoxRef").Call(jen.Id("i").Dot("heap").Dot("Add").Call(jen.Id("val"))),
-			jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(3),
-		)),
-	)
-}
-
-func mapLen() jen.Code {
-	return handler(underflow(1),
-		container(1),
-		jen.Id("n").Op(":=").Lit(0),
-		mapHeap(
-			mapCase(jen.Id("n").Op("=").Id("m").Dot("Len").Call()),
-			hostMapCase(jen.Id("n").Op("=").Id("m").Dot("Len").Call()),
-		),
-		jen.Id("i").Dot("heap").Dot("Dec").Call(jen.Id("addr")),
-		top(1).Op("=").Qual(typesPkg, "BoxI32").Call(jen.Id("int32").Call(jen.Id("n"))),
-		next(),
-	)
-}
-
 func mapGet() jen.Code {
 	return handler(underflow(2),
 		jen.Id("key").Op(":=").Add(top(1)),

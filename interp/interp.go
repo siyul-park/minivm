@@ -19,7 +19,6 @@ import (
 	"math"
 	"reflect"
 	"slices"
-	"unsafe"
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/prof"
@@ -1694,23 +1693,6 @@ func (i *Interpreter) globalDecls() []types.Kind {
 	return kinds
 }
 
-// text is the string a UTF-32 array spells.
-func (i *Interpreter) text(array types.Boxed) types.String {
-	return types.String(string(deref[types.TypedArray[int32]](i, array)))
-}
-
-// concat is left's text followed by right's. It reuses i.tail when left's
-// text ends it: published prefixes are immutable, so any other left is
-// copied to a new buffer.
-func (i *Interpreter) concat(left, right types.Boxed) types.String {
-	lhs, rhs := deref[types.String](i, left), deref[types.String](i, right)
-	if len(i.tail) != len(lhs) || unsafe.SliceData(i.tail) != unsafe.StringData(string(lhs)) {
-		i.tail = append(make([]byte, 0, len(lhs)+len(rhs)), lhs...)
-	}
-	i.tail = append(i.tail, rhs...)
-	return types.String(unsafe.String(unsafe.SliceData(i.tail), len(i.tail)))
-}
-
 // slice is a new array shaped like the elements start through end of the array
 // array refers to. A scalar array comes back cut; a reference array comes back
 // sized but unfilled, since window fills it once it is in the heap, so a trap
@@ -1784,45 +1766,6 @@ func (i *Interpreter) window(addr int, array types.Boxed, start, end int) {
 			}
 			out.Append(elem)
 		}
-	}
-}
-
-// runes is a string's UTF-32 array.
-func (i *Interpreter) runes(text types.Boxed) types.TypedArray[int32] {
-	return types.TypedArray[int32](deref[types.String](i, text))
-}
-
-// newMapDefault is a new empty map of typ sized for capacity entries.
-func (i *Interpreter) newMapDefault(typ *types.MapType, capacity types.Boxed) *types.Map {
-	n := capacity.I32()
-	if n < 0 {
-		panic(ErrIndexOutOfRange)
-	}
-	return types.NewMap(&i.heap, typ, int(n))
-}
-
-// newArrayDefault is a new array of typ's element kind holding size zero
-// elements; a []any's are null.
-func (i *Interpreter) newArrayDefault(typ *types.ArrayType, size types.Boxed) types.Value {
-	n := size.I32()
-	if n < 0 {
-		panic(ErrIndexOutOfRange)
-	}
-	switch typ.ElemKind {
-	case types.KindI1:
-		return make(types.TypedArray[bool], n)
-	case types.KindI8:
-		return make(types.TypedArray[int8], n)
-	case types.KindI32:
-		return make(types.TypedArray[int32], n)
-	case types.KindI64:
-		return make(types.TypedArray[int64], n)
-	case types.KindF32:
-		return make(types.TypedArray[float32], n)
-	case types.KindF64:
-		return make(types.TypedArray[float64], n)
-	default:
-		return types.NewArray(&i.heap, typ, int(n))
 	}
 }
 
@@ -2926,7 +2869,7 @@ func (i *Interpreter) boxI64(val int64) types.Boxed {
 
 // unboxI64 consumes the i64 in slot: a slot whose heap cell it releases is
 // left holding none, so a trap that unwinds the stack does not release the cell
-// again. It does not use unboxRef: its generic assertion costs threaded wide
+// again. It does not use deref: its generic assertion costs threaded wide
 // i64 kernels 5%.
 func (i *Interpreter) unboxI64(slot *types.Boxed) int64 {
 	val := *slot
@@ -2955,24 +2898,6 @@ func (i *Interpreter) borrowI64(val types.Boxed) int64 {
 		panic(ErrTypeMismatch)
 	}
 	return int64(v)
-}
-
-// same reports whether two words of a reference slot are one value to ref.eq:
-// the same word, or two I64 cells of one integer, since which wide i64 share a
-// cell is not the program's to choose.
-func (i *Interpreter) same(x, y types.Boxed) bool {
-	if x == y {
-		return true
-	}
-	if x.Kind() != types.KindRef || y.Kind() != types.KindRef {
-		return false
-	}
-	a, ok := i.heap.At(x.Ref()).(types.I64)
-	if !ok {
-		return false
-	}
-	b, ok := i.heap.At(y.Ref()).(types.I64)
-	return ok && a == b
 }
 
 // owner returns the slot that already holds val, or -1 when val is unowned.
@@ -3120,12 +3045,6 @@ func (i *Interpreter) remove(addr int) {
 func aliasable(val types.Value) bool {
 	typ := reflect.TypeOf(val)
 	return typ != nil && typ.Kind() == reflect.Pointer
-}
-
-func unboxRef[T types.Value](i *Interpreter, val types.Boxed) T {
-	v := deref[T](i, val)
-	i.heap.Dec(val.Ref())
-	return v
 }
 
 // deref is the T val references, keeping val's reference.

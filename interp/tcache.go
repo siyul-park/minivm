@@ -133,7 +133,7 @@ func (c *tcache) fill(i *Interpreter, t, length int) {
 	for range size {
 		var v types.Value
 		if array != nil {
-			v = i.newArrayDefault(array, types.BoxI32(int32(length)))
+			v = arrayNewDefault(i, array, types.BoxI32(int32(length)))
 		} else {
 			v = types.NewStruct(&i.heap, i.types[t].(*types.StructType))
 		}

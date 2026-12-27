@@ -198,31 +198,6 @@ func arrayNew() jen.Code {
 	))
 }
 
-func arrayNewDefault() jen.Code {
-	return assertType("ArrayType", jen.Return(closure(underflow(1),
-		jen.Id("val").Op(":=").Id("i").Dot("newArrayDefault").Call(jen.Id("typ"), top(1)),
-		top(1).Op("=").Qual(typesPkg, "BoxRef").Call(jen.Id("i").Dot("heap").Dot("Add").Call(jen.Id("val"))),
-		jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(3),
-	)))
-}
-
-func arrayLen() jen.Code {
-	length := func(arg jen.Code) []jen.Code {
-		return []jen.Code{jen.Id("n").Op("=").Id("int32").Call(arg)}
-	}
-	return handler(underflow(1),
-		jen.Var().Id("n").Id("int32"),
-		arraySwitch(jen.Id("arr").Op(":=").Id("deref").Index(jen.Qual(typesPkg, "Value")).Call(jen.Id("i"), top(1)).Assert(jen.Type()),
-			func(typedElem) []jen.Code { return length(jen.Id("len").Call(jen.Id("arr"))) },
-			genericArrayCase(length(jen.Id("arr").Dot("Len").Call())...),
-			hostArrayCase(length(jen.Id("arr").Dot("Len").Call())...),
-		),
-		jen.Id("i").Dot("heap").Dot("Dec").Call(top(1).Dot("Ref").Call()),
-		top(1).Op("=").Qual(typesPkg, "BoxI32").Call(jen.Id("n")),
-		next(),
-	)
-}
-
 func arrayFill() jen.Code {
 	return handler(underflow(4),
 		jen.Id("size").Op(":=").Id("int").Call(top(1).Dot("I32").Call()),
