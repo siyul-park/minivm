@@ -802,26 +802,25 @@ func errorCode(e *types.Error) int32 {
 // elements; a []any's are null.
 //
 //op:array.new_default
-func arrayNewDefault(i *Interpreter, typ *types.ArrayType, size types.Boxed) types.Value {
-	n := size.I32()
+func arrayNewDefault(i *Interpreter, typ *types.ArrayType, n int32) (types.Value, error) {
 	if n < 0 {
-		panic(ErrIndexOutOfRange)
+		return nil, ErrIndexOutOfRange
 	}
 	switch typ.ElemKind {
 	case types.KindI1:
-		return make(types.TypedArray[bool], n)
+		return make(types.TypedArray[bool], n), nil
 	case types.KindI8:
-		return make(types.TypedArray[int8], n)
+		return make(types.TypedArray[int8], n), nil
 	case types.KindI32:
-		return make(types.TypedArray[int32], n)
+		return make(types.TypedArray[int32], n), nil
 	case types.KindI64:
-		return make(types.TypedArray[int64], n)
+		return make(types.TypedArray[int64], n), nil
 	case types.KindF32:
-		return make(types.TypedArray[float32], n)
+		return make(types.TypedArray[float32], n), nil
 	case types.KindF64:
-		return make(types.TypedArray[float64], n)
+		return make(types.TypedArray[float64], n), nil
 	default:
-		return types.NewArray(&i.heap, typ, int(n))
+		return types.NewArray(&i.heap, typ, int(n)), nil
 	}
 }
 
@@ -833,12 +832,11 @@ func structNewDefault(i *Interpreter, typ *types.StructType) types.Value {
 // mapNewDefault is a new empty map of typ sized for capacity entries.
 //
 //op:map.new_default
-func mapNewDefault(i *Interpreter, typ *types.MapType, capacity types.Boxed) types.Value {
-	n := capacity.I32()
+func mapNewDefault(i *Interpreter, typ *types.MapType, n int32) (types.Value, error) {
 	if n < 0 {
-		panic(ErrIndexOutOfRange)
+		return nil, ErrIndexOutOfRange
 	}
-	return types.NewMap(&i.heap, typ, int(n))
+	return types.NewMap(&i.heap, typ, int(n)), nil
 }
 
 //op:array.len

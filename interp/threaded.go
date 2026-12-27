@@ -125157,7 +125157,11 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				result := types.BoxRef(i.heap.Add(arrayNewDefault(i, typ, i.stack[i.sp-1])))
+				out, err := arrayNewDefault(i, typ, i.stack[i.sp-1].I32())
+				if err != nil {
+					panic(err)
+				}
+				result := types.BoxRef(i.heap.Add(out))
 				i.stack[i.sp-1] = result
 				i.fr.ip += 3
 			}
@@ -125716,7 +125720,11 @@ var (
 				if i.sp == 0 {
 					panic(ErrStackUnderflow)
 				}
-				result := types.BoxRef(i.heap.Add(mapNewDefault(i, typ, i.stack[i.sp-1])))
+				out, err := mapNewDefault(i, typ, i.stack[i.sp-1].I32())
+				if err != nil {
+					panic(err)
+				}
+				result := types.BoxRef(i.heap.Add(out))
 				i.stack[i.sp-1] = result
 				i.fr.ip += 3
 			}
