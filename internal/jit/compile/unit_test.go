@@ -18,7 +18,6 @@ import (
 	"github.com/siyul-park/minivm/internal/jit"
 	"github.com/siyul-park/minivm/internal/jit/arm64"
 	"github.com/siyul-park/minivm/internal/jit/compile"
-	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/internal/testenv"
 	"github.com/siyul-park/minivm/internal/transform"
 	"github.com/siyul-park/minivm/program"
@@ -27,7 +26,7 @@ import (
 
 // stub is a Machine whose methods must never run: every case in TestCompile
 // is refused before Compile reaches the backend.
-type stub struct{}
+type stub struct{ compile.Machine }
 
 // recorder is a Machine that keeps the code its Arch publishes.
 type recorder struct {
@@ -47,45 +46,6 @@ const repeats = 3
 // state resumes.
 var totalTest = 2*(instr.MustNew(instr.I32_CONST, 0).Width()+instr.MustNew(instr.LOCAL_SET, 1).Width()) +
 	instr.MustNew(instr.LOCAL_GET, 1).Width() + instr.MustNew(instr.I32_CONST, 4).Width()
-
-func (stub) Arch() asm.Arch { panic("unused") }
-
-func (stub) Reserve() []asm.PReg { panic("unused") }
-
-func (stub) Prologue(*asm.Assembler, int, compile.Layout, []asm.VReg) { panic("unused") }
-
-func (stub) Epilogue(*asm.Assembler) { panic("unused") }
-
-func (stub) Enter(*asm.Assembler, compile.Layout) asm.Label { panic("unused") }
-func (stub) Restore(*asm.Assembler, compile.Site) asm.Label { panic("unused") }
-
-func (stub) Lower(*asm.Assembler, ssa.Operation, compile.Site) bool { panic("unused") }
-
-func (stub) Branch(*asm.Assembler, ssa.Terminator, compile.Site, []asm.Label, asm.Label) {
-	panic("unused")
-}
-
-func (stub) Return(*asm.Assembler, ssa.Terminator, compile.Site) { panic("unused") }
-
-func (stub) Budget(*asm.Assembler, asm.Label, int64) { panic("unused") }
-
-func (stub) Exit(*asm.Assembler, int, jit.Kind, []asm.VReg, []asm.VReg) { panic("unused") }
-
-func (stub) Spill(*asm.Assembler, asm.VReg, int) { panic("unused") }
-
-func (stub) Results(*asm.Assembler, []asm.VReg) { panic("unused") }
-
-func (stub) Call(*asm.Assembler, compile.Call, compile.Site) bool { panic("unused") }
-
-func (stub) Suspend(*asm.Assembler, compile.Suspend, compile.Site) { panic("unused") }
-
-func (stub) Pad(*asm.Assembler, compile.Point, compile.Site) { panic("unused") }
-
-func (stub) Rewind(*asm.Assembler, compile.Point, compile.Site) { panic("unused") }
-
-func (stub) Move(*asm.Assembler, asm.VReg, asm.VReg) { panic("unused") }
-
-func (stub) Const(*asm.Assembler, asm.VReg, uint64) { panic("unused") }
 
 func (r *recorder) Arch() asm.Arch { return flushed{Arch: r.Machine.Arch(), code: &r.code} }
 

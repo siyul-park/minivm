@@ -42,6 +42,12 @@ type known struct {
 	objects map[ssa.Value]transform.Object
 }
 
+// serving is a Site that notes that the interpreter serves the operation.
+type serving struct {
+	compile.Site
+	served bool
+}
+
 // table is the state of a types.Map's table, read through reflection (snapshot).
 type table struct {
 	ctrl, slots, order     []uint64
@@ -56,7 +62,7 @@ const (
 	resume = asm.Label(98)
 )
 
-// continuation is the continuation layout every fake site reports.
+// continuation is the layout of a continuation the tests give a function.
 var continuation = jit.ContinuationLayout{
 	Itab: 0xC0DE0, Fn: 0x30, Held: 0x38, Cursor: 0x20, State: 0x70, Family: 0x28, Iterator: 0x18, Container: 0x08, Pos: 0x10,
 	Mark: 0x40, Frames: 0x48, Stack: 0x60, Prompts: 0x78,
@@ -74,16 +80,21 @@ func (r regs) Slot(s ssa.Slot) ssa.Type {
 
 func (r regs) Fuse(ssa.Value) bool { return false }
 
-func (r regs) Const(ssa.Value) (uint64, bool) { return 0, false }
+func (r regs) Word(ssa.Value) (uint64, bool) { return 0, false }
 
 func (r regs) Object(ssa.Value) (transform.Object, bool) { return transform.Object{}, false }
 
-func (r regs) Continuation() jit.ContinuationLayout { return continuation }
-func (r regs) Declared(int) types.Type              { return nil }
+func (r regs) Declared(int) types.Type { return nil }
 
-func (r regs) Deopt() asm.Label { return exit }
+func (r regs) Deopt(jit.Class) asm.Label { return exit }
 
-func (r regs) Trap() asm.Label { return exit }
+func (r regs) Safepoint() (asm.Label, asm.Label) { return exit, resume }
+
+func (r regs) Call(ssa.Operation) (compile.Call, bool)       { panic("unused") }
+func (r regs) Resume(ssa.Operation) (compile.Resume, bool)   { panic("unused") }
+func (r regs) Suspend(ssa.Operation) (compile.Suspend, bool) { panic("unused") }
+func (r regs) Later(func())                                  { panic("unused") }
+func (r regs) Serve()                                        { panic("unused") }
 
 func (r regs) Bridge() (asm.Label, asm.Label) { return exit, resume }
 
@@ -93,9 +104,11 @@ func (r regs) Box(asm.VReg, ...int) (asm.Label, asm.Label) { return exit, resume
 
 func (r regs) Prepare(asm.VReg) (asm.Label, asm.Label) { return exit, resume }
 
+func (s *serving) Serve() { s.served = true }
+
 func (fused) Fuse(ssa.Value) bool { return true }
 
-func (k known) Const(v ssa.Value) (uint64, bool) {
+func (k known) Word(v ssa.Value) (uint64, bool) {
 	word, ok := k.words[v]
 	return word, ok
 }
@@ -119,6 +132,29 @@ func (r regs) Reg(v ssa.Value) asm.VReg {
 }
 
 func (r regs) Type(v ssa.Value) ssa.Type { return r[v] }
+
+// lowers reports whether m emits op to a itself, with the values of s.
+func lowers(m *arm64.Machine, a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
+	site := &serving{Site: s}
+	m.Assembler, m.Site = a, site
+	m.Lower(op)
+	return !site.served
+}
+
+// relabel numbers the labels of rows in the order they appear, since the number
+// of a label is no part of the code; exit and resume keep theirs.
+func relabel(rows []asm.Instruction) []asm.Instruction {
+	numbers, out := map[asm.Label]asm.Label{exit: exit, resume: resume}, slices.Clone(rows)
+	for i, row := range out {
+		if l, ok := row.Src2.(asm.LabelOperand); ok {
+			if _, ok := numbers[l.ID]; !ok {
+				numbers[l.ID] = asm.Label(len(numbers))
+			}
+			out[i].Src2 = asm.LabelOperand{ID: numbers[l.ID]}
+		}
+	}
+	return out
+}
 
 // fibonacciOf is fibonacci's own result for n, computed in Go.
 func fibonacciOf(n int32) int32 {
@@ -203,6 +239,53 @@ func index(rows, want []asm.Instruction) int {
 		}
 	}
 	return -1
+}
+
+// vr is the n-th machine-local virtual register the Machine allocates for
+// its own scratch (m.vreg): the first call after Prologue is -2, decreasing
+// by one per further call.
+func vr(n int) asm.VReg { return asm.NewVReg(int32(-1-n), asm.RegTypeInt, asm.Width64) }
+
+// retainRows is the row sequence m.retain emits for ref: the shared
+// reference-count increment TestMachine_Lower's "retain counts any
+// reference up" case already specifies independently. retain's own skip
+// label is self-allocated (not Site-provided), so it is the next label
+// after Prologue's two (end, entry) in every test here, matching
+// TestMachine_Lower's hardcoded 2 for the same reason.
+func retainRows(ref asm.VReg) []asm.Instruction {
+	rows := []asm.Instruction{target.LSRI(target.X16, ref, 49)}
+	rows = append(rows, target.LDI(target.X17, types.Mark(types.KindRef)>>49)...)
+	rows = append(rows,
+		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, asm.Label(2)),
+		target.SBFX(target.X17, ref, 0, 32), target.CBZLabel(target.X17, asm.Label(2)),
+		target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetRC)),
+		target.LSLI(target.X17, target.X17, 3),
+		target.ADD(target.X16, target.X16, target.X17),
+		target.LDR(target.X17, target.X16, 0),
+		target.ADDI(target.X17, target.X17, 1), target.STR(target.X17, target.X16, 0),
+	)
+	return rows
+}
+
+// releaseRows is the row sequence m.release emits for ref, resuming at
+// resume — the shared reference-count decrement TestMachine_Lower's
+// "release counts a non-null reference down" case already specifies
+// independently.
+func releaseRows(ref asm.VReg) []asm.Instruction {
+	rows := []asm.Instruction{target.LSRI(target.X16, ref, 49)}
+	rows = append(rows, target.LDI(target.X17, types.Mark(types.KindRef)>>49)...)
+	rows = append(rows,
+		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, resume),
+		target.SBFX(target.X17, ref, 0, 32),
+		target.CBZLabel(target.X17, resume),
+		target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetRC)),
+		target.LSLI(target.X17, target.X17, 3),
+		target.ADD(target.X16, target.X16, target.X17),
+		target.LDR(target.X17, target.X16, 0),
+		target.CMPI(target.X17, 1), target.BCondLabel(target.OpBLE, exit),
+		target.SUBI(target.X17, target.X17, 1), target.STR(target.X17, target.X16, 0),
+	)
+	return rows
 }
 
 func TestNew(t *testing.T) {
@@ -977,7 +1060,7 @@ func TestMachine_Reserve(t *testing.T) {
 func TestMachine_Prologue(t *testing.T) {
 	t.Run("starts locals at their zeros", func(t *testing.T) {
 		a := asm.New(target.New())
-		arm64.New().Prologue(a, 3, compile.Layout{Kinds: []types.Kind{types.KindI32, types.KindI64, types.KindRef}, Zeros: []types.Boxed{types.BoxI64(0), types.BoxedNull}}, nil)
+		arm64.New().Prologue(a, regs{}, compile.Layout{Kinds: []types.Kind{types.KindI32, types.KindI64, types.KindRef}, Zeros: []types.Boxed{types.BoxI64(0), types.BoxedNull}}, nil)
 		require.Equal(t, []asm.Instruction{
 			target.ADDI(target.X16, target.SP, 0),
 			target.SUBI(target.SP, target.SP, 16),
@@ -999,7 +1082,7 @@ func TestMachine_Prologue(t *testing.T) {
 			Kinds: []types.Kind{types.KindI32, types.KindI32, types.KindF64, types.KindI32, types.KindF64},
 			Zeros: []types.Boxed{types.BoxI32(0), types.BoxF64(0), types.BoxI32(0), types.BoxF64(0)},
 		}
-		arm64.New().Prologue(a, 0, layout, nil)
+		arm64.New().Prologue(a, regs{}, layout, nil)
 		require.Equal(t, []asm.Instruction{
 			target.MOVZ(target.X16, 0x7ff8, 48),
 			target.STR(target.X16, target.X25, 8),
@@ -1012,7 +1095,7 @@ func TestMachine_Prologue(t *testing.T) {
 	t.Run("moves register-passed parameters into their registers once the frame is built", func(t *testing.T) {
 		a := asm.New(target.New())
 		args := []asm.VReg{asm.NewVReg(1, asm.RegTypeInt, asm.Width32), asm.NewVReg(2, asm.RegTypeInt, asm.Width64)}
-		arm64.New().Prologue(a, 0, compile.Layout{Kinds: []types.Kind{types.KindI32, types.KindRef}, Arguments: []types.Kind{types.KindI32, types.KindRef}}, args)
+		arm64.New().Prologue(a, regs{}, compile.Layout{Kinds: []types.Kind{types.KindI32, types.KindRef}, Arguments: []types.Kind{types.KindI32, types.KindRef}}, args)
 		require.Equal(t, []asm.Instruction{
 			target.DEF(target.X0),
 			target.DEF(target.X1),
@@ -1024,7 +1107,7 @@ func TestMachine_Prologue(t *testing.T) {
 	t.Run("loads the upvals base after the register-passed parameters", func(t *testing.T) {
 		a := asm.New(target.New())
 		args := []asm.VReg{asm.NewVReg(1, asm.RegTypeInt, asm.Width32)}
-		arm64.New().Prologue(a, 0, compile.Layout{Kinds: []types.Kind{types.KindI32}, Arguments: []types.Kind{types.KindI32}, Upvals: true}, args)
+		arm64.New().Prologue(a, regs{}, compile.Layout{Kinds: []types.Kind{types.KindI32}, Arguments: []types.Kind{types.KindI32}, Upvals: true}, args)
 		require.Equal(t, []asm.Instruction{
 			target.DEF(target.X0),
 			target.MOVW(args[0], target.X0),
@@ -1050,7 +1133,7 @@ func TestMachine_Prologue(t *testing.T) {
 			},
 		} {
 			a := asm.New(target.New())
-			arm64.New().Prologue(a, 0, compile.Layout{Kinds: c.kinds, Arguments: c.kinds}, c.args)
+			arm64.New().Prologue(a, regs{}, compile.Layout{Kinds: c.kinds, Arguments: c.kinds}, c.args)
 			require.Equal(t, []asm.Instruction{
 				target.DEF(target.X0),
 				target.DEF(target.X1),
@@ -1071,9 +1154,9 @@ func TestMachine_Epilogue(t *testing.T) {
 	}
 
 	m, a := arm64.New(), asm.New(target.New())
-	m.Prologue(a, 0, compile.Layout{}, nil)
+	m.Prologue(a, regs{}, compile.Layout{}, nil)
 	start := len(a.Rows())
-	m.Epilogue(a)
+	m.Epilogue()
 	require.Equal(t, pop, a.Rows()[start:])
 }
 
@@ -1093,10 +1176,10 @@ func TestMachine_Enter(t *testing.T) {
 
 	t.Run("loads the pinned registers, calls the body, and returns with no results", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		m.Epilogue(a)
+		m.Prologue(a, regs{}, compile.Layout{}, nil)
+		m.Epilogue()
 		start := len(a.Rows())
-		label := m.Enter(a, compile.Layout{})
+		label := m.Enter()
 
 		entry := asm.Label(1)
 		require.Equal(t, []asm.Instruction{
@@ -1144,10 +1227,10 @@ func TestMachine_Enter(t *testing.T) {
 			{[]types.Kind{types.KindI64}, []asm.Instruction{target.STR(target.X0, arm64.Ctx, int16(jit.OffsetResults))}},
 		} {
 			m, a := arm64.New(), asm.New(target.New())
-			m.Prologue(a, 0, compile.Layout{}, nil)
-			m.Epilogue(a)
+			m.Prologue(a, regs{}, compile.Layout{Registers: c.results}, nil)
+			m.Epilogue()
 			start := len(a.Rows())
-			m.Enter(a, compile.Layout{Registers: c.results})
+			m.Enter()
 			require.Equal(t, slices.Concat(head, c.body, tail), a.Rows()[start:])
 		}
 	})
@@ -1183,10 +1266,10 @@ func TestMachine_Enter(t *testing.T) {
 			}},
 		} {
 			m, a := arm64.New(), asm.New(target.New())
-			m.Prologue(a, 0, compile.Layout{}, nil)
-			m.Epilogue(a)
+			m.Prologue(a, regs{}, compile.Layout{Arguments: c.arguments}, nil)
+			m.Epilogue()
 			start := len(a.Rows())
-			m.Enter(a, compile.Layout{Arguments: c.arguments})
+			m.Enter()
 			require.Equal(t, slices.Concat(pin, c.loads, tail), a.Rows()[start:])
 		}
 	})
@@ -1195,11 +1278,11 @@ func TestMachine_Enter(t *testing.T) {
 func TestMachine_Restore(t *testing.T) {
 	t.Run("rewinds the innermost prompt's continuation under Context.Rewind values and calls the body past Enter's loads, or declines to Go", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 7, compile.Layout{}, nil)
-		m.Epilogue(a)
-		m.Enter(a, compile.Layout{})
+		m.Prologue(a, regs{}, compile.Layout{Address: 7, Continuation: continuation}, nil)
+		m.Epilogue()
+		m.Enter()
 		start := len(a.Rows())
-		m.Restore(a, regs{})
+		m.Restore()
 		rows := a.Rows()[start:]
 
 		// Context.Rewind is read and zeroed before anything else, and the
@@ -4340,15 +4423,16 @@ func TestMachine_Lower(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			m, a := arm64.New(), asm.New(target.New())
-			m.Prologue(a, 0, tt.layout, nil)
+			tt.layout.Continuation = continuation
+			m.Prologue(a, regs{}, tt.layout, nil)
 			if tt.guard != nil {
-				require.True(t, m.Lower(a, *tt.guard, tt.regs))
+				require.True(t, lowers(m, a, *tt.guard, tt.regs))
 			}
 			if tt.slice != nil {
-				require.True(t, m.Lower(a, *tt.slice, tt.regs))
+				require.True(t, lowers(m, a, *tt.slice, tt.regs))
 			}
 			if tt.bound != nil {
-				require.True(t, m.Lower(a, *tt.bound, tt.regs))
+				require.True(t, lowers(m, a, *tt.bound, tt.regs))
 			}
 			var s compile.Site = tt.regs
 			if tt.fuse {
@@ -4358,9 +4442,9 @@ func TestMachine_Lower(t *testing.T) {
 				s = known{Site: s, words: tt.consts, objects: tt.objects}
 			}
 			start := len(a.Rows())
-			require.Equal(t, tt.lower, m.Lower(a, tt.op, s))
+			require.Equal(t, tt.lower, lowers(m, a, tt.op, s))
 			if tt.lower {
-				require.Equal(t, tt.rows, a.Rows()[start:])
+				require.Equal(t, relabel(tt.rows), relabel(a.Rows()[start:]))
 			}
 		})
 	}
@@ -4927,29 +5011,29 @@ func TestMachine_Branch(t *testing.T) {
 	t.Run("jumps to a label that is not next and falls through to next", func(t *testing.T) {
 		a := asm.New(target.New())
 		to, next := a.Label(), a.Label()
-		arm64.New().Branch(a, ssa.Terminator{Term: ssa.TermJump}, r, []asm.Label{to}, next)
+		(&arm64.Machine{Assembler: a, Site: r}).Branch(ssa.Terminator{Term: ssa.TermJump}, []asm.Label{to}, next)
 		require.Equal(t, []asm.Instruction{target.BLabel(to)}, a.Rows())
 
 		a = asm.New(target.New())
 		next = a.Label()
-		arm64.New().Branch(a, ssa.Terminator{Term: ssa.TermJump}, r, []asm.Label{next}, next)
+		(&arm64.Machine{Assembler: a, Site: r}).Branch(ssa.Terminator{Term: ssa.TermJump}, []asm.Label{next}, next)
 		require.Empty(t, a.Rows())
 	})
 
 	t.Run("branches on nonzero, inverting to fall through to whichever label is next", func(t *testing.T) {
 		a := asm.New(target.New())
 		yes, no, next := a.Label(), a.Label(), a.Label()
-		arm64.New().Branch(a, br, r, []asm.Label{yes, no}, next)
+		(&arm64.Machine{Assembler: a, Site: r}).Branch(br, []asm.Label{yes, no}, next)
 		require.Equal(t, []asm.Instruction{target.CBNZLabel(index, yes), target.BLabel(no)}, a.Rows())
 
 		a = asm.New(target.New())
 		yes, no = a.Label(), a.Label()
-		arm64.New().Branch(a, br, r, []asm.Label{yes, no}, no)
+		(&arm64.Machine{Assembler: a, Site: r}).Branch(br, []asm.Label{yes, no}, no)
 		require.Equal(t, []asm.Instruction{target.CBNZLabel(index, yes)}, a.Rows())
 
 		a = asm.New(target.New())
 		yes, no = a.Label(), a.Label()
-		arm64.New().Branch(a, br, r, []asm.Label{yes, no}, yes)
+		(&arm64.Machine{Assembler: a, Site: r}).Branch(br, []asm.Label{yes, no}, yes)
 		require.Equal(t, []asm.Instruction{target.CBZLabel(index, no)}, a.Rows())
 	})
 
@@ -4957,22 +5041,24 @@ func TestMachine_Branch(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
 		s := fused{regs{1: ssa.TypeI1, 2: ssa.TypeI32, 3: ssa.TypeI32}}
 		yes, no := a.Label(), a.Label()
-		require.True(t, m.Lower(a, ssa.Operation{Op: ssa.OpIntCmp, Cond: ssa.CondSLT, Args: []ssa.Value{2, 3}, Results: []ssa.Value{1}}, s))
-		m.Branch(a, br, s, []asm.Label{yes, no}, no)
+		require.True(t, lowers(m, a, ssa.Operation{Op: ssa.OpIntCmp, Cond: ssa.CondSLT, Args: []ssa.Value{2, 3}, Results: []ssa.Value{1}}, s))
+		m.Assembler, m.Site = a, s
+		m.Branch(br, []asm.Label{yes, no}, no)
 		require.Equal(t, []asm.Instruction{target.CMP(s.Reg(2), s.Reg(3)), target.BCondLabel(target.OpBLT, yes)}, a.Rows())
 
 		m, a = arm64.New(), asm.New(target.New())
 		s = fused{regs{1: ssa.TypeI1, 2: ssa.TypeF64, 3: ssa.TypeF64}}
 		yes, no = a.Label(), a.Label()
-		require.True(t, m.Lower(a, ssa.Operation{Op: ssa.OpFloatCmp, Cond: ssa.CondOLT, Args: []ssa.Value{2, 3}, Results: []ssa.Value{1}}, s))
-		m.Branch(a, br, s, []asm.Label{yes, no}, yes)
+		require.True(t, lowers(m, a, ssa.Operation{Op: ssa.OpFloatCmp, Cond: ssa.CondOLT, Args: []ssa.Value{2, 3}, Results: []ssa.Value{1}}, s))
+		m.Assembler, m.Site = a, s
+		m.Branch(br, []asm.Label{yes, no}, yes)
 		require.Equal(t, []asm.Instruction{target.FCMP(s.Reg(2), s.Reg(3)), target.BCondLabel(target.OpBPL, no)}, a.Rows())
 	})
 
 	t.Run("takes the last label for an index out of range, falling through when it is next", func(t *testing.T) {
 		a := asm.New(target.New())
 		first, second, rest, next := a.Label(), a.Label(), a.Label(), a.Label()
-		arm64.New().Branch(a, ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{1}}, r, []asm.Label{first, second, rest}, next)
+		(&arm64.Machine{Assembler: a, Site: r}).Branch(ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{1}}, []asm.Label{first, second, rest}, next)
 		require.Equal(t, []asm.Instruction{
 			target.CMPI(index, 0), target.BCondLabel(target.OpBEQ, first),
 			target.CMPI(index, 1), target.BCondLabel(target.OpBEQ, second),
@@ -4981,7 +5067,7 @@ func TestMachine_Branch(t *testing.T) {
 
 		a = asm.New(target.New())
 		first, rest = a.Label(), a.Label()
-		arm64.New().Branch(a, ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{1}}, r, []asm.Label{first, rest}, rest)
+		(&arm64.Machine{Assembler: a, Site: r}).Branch(ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{1}}, []asm.Label{first, rest}, rest)
 		require.Equal(t, []asm.Instruction{target.CMPI(index, 0), target.BCondLabel(target.OpBEQ, first)}, a.Rows())
 	})
 
@@ -4991,7 +5077,7 @@ func TestMachine_Branch(t *testing.T) {
 		for i := range labels {
 			labels[i] = a.Label()
 		}
-		arm64.New().Branch(a, ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{1}}, r, labels, a.Label())
+		(&arm64.Machine{Assembler: a, Site: r}).Branch(ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{1}}, labels, a.Label())
 		rows := a.Rows()
 		want := append([]asm.Instruction{target.MOVZ(target.W16, 0x1000, 0)},
 			target.CMP(index, target.W16), target.BCondLabel(target.OpBEQ, labels[0x1000]),
@@ -5022,9 +5108,10 @@ func TestMachine_Return(t *testing.T) {
 			slot int16
 		}{{ssa.TermReturn, 0}, {ssa.TermComplete, 16}} {
 			m, a := arm64.New(), asm.New(target.New())
-			m.Prologue(a, 0, compile.Layout{Kinds: scalars}, nil)
+			m.Prologue(a, regs{}, compile.Layout{Kinds: scalars}, nil)
 			start := len(a.Rows())
-			m.Return(a, ssa.Terminator{Term: c.op, Args: []ssa.Value{1}}, r)
+			m.Site = r
+			m.Return(ssa.Terminator{Term: c.op, Args: []ssa.Value{1}})
 			require.Equal(t, rows(c.slot), a.Rows()[start:])
 		}
 	})
@@ -5053,9 +5140,10 @@ func TestMachine_Return(t *testing.T) {
 		}
 
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{Kinds: []types.Kind{types.KindI32, types.KindRef, types.KindI8, types.KindI64}, Zeros: []types.Boxed{types.BoxedNull, types.BoxI8(0), types.BoxI64(0)}}, nil)
+		m.Prologue(a, regs{}, compile.Layout{Kinds: []types.Kind{types.KindI32, types.KindRef, types.KindI8, types.KindI64}, Zeros: []types.Boxed{types.BoxedNull, types.BoxI8(0), types.BoxI64(0)}}, nil)
 		start := len(a.Rows())
-		m.Return(a, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{1}}, r)
+		m.Site = r
+		m.Return(ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{1}})
 		require.Equal(t, slices.Concat(
 			boxed,
 			sweep(8, asm.NewVReg(-3, asm.RegTypeInt, asm.Width64)),
@@ -5088,11 +5176,12 @@ func TestMachine_Return(t *testing.T) {
 		word2, word3 := asm.NewVReg(-2, asm.RegTypeInt, asm.Width64), asm.NewVReg(-3, asm.RegTypeInt, asm.Width64)
 
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{Kinds: []types.Kind{types.KindRef, types.KindRef}, Borrows: []bool{true, false}}, nil)
+		m.Prologue(a, regs{}, compile.Layout{Kinds: []types.Kind{types.KindRef, types.KindRef}, Borrows: []bool{true, false}}, nil)
 
 		skip := asm.Label(2)
 		start := len(a.Rows())
-		m.Return(a, ssa.Terminator{Term: ssa.TermReturn}, r)
+		m.Site = r
+		m.Return(ssa.Terminator{Term: ssa.TermReturn})
 		require.Equal(t, slices.Concat(
 			[]asm.Instruction{target.ADDI(target.X16, arm64.Ctx, uint16(jit.OffsetRecords+jit.SizeofRecord)), target.CMP(target.X27, target.X16), target.BCondLabel(target.OpBNE, skip)},
 			[]asm.Instruction{target.LDR(word2, target.X25, 0)},
@@ -5108,9 +5197,10 @@ func TestMachine_Return(t *testing.T) {
 	t.Run("emits no depth-1 guard when no parameter is borrowed", func(t *testing.T) {
 
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{Kinds: []types.Kind{types.KindI32}, Borrows: []bool{false}}, nil)
+		m.Prologue(a, regs{}, compile.Layout{Kinds: []types.Kind{types.KindI32}, Borrows: []bool{false}}, nil)
 		start := len(a.Rows())
-		m.Return(a, ssa.Terminator{Term: ssa.TermReturn}, r)
+		m.Site = r
+		m.Return(ssa.Terminator{Term: ssa.TermReturn})
 		require.Equal(t, []asm.Instruction{target.SUBI(target.X24, target.X24, 1), target.BLabel(0)}, a.Rows()[start:])
 	})
 
@@ -5138,18 +5228,20 @@ func TestMachine_Return(t *testing.T) {
 			}},
 		} {
 			m, a := arm64.New(), asm.New(target.New())
-			m.Prologue(a, 0, compile.Layout{Kinds: scalars, Registers: c.results}, nil)
+			m.Prologue(a, regs{}, compile.Layout{Kinds: scalars, Registers: c.results}, nil)
 			start := len(a.Rows())
-			m.Return(a, ssa.Terminator{Term: ssa.TermReturn, Args: c.args}, c.regs)
+			m.Site = c.regs
+			m.Return(ssa.Terminator{Term: ssa.TermReturn, Args: c.args})
 			require.Equal(t, c.rows, a.Rows()[start:])
 		}
 	})
 
 	t.Run("keeps TermComplete boxing to slots even under the register convention", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{Kinds: scalars, Registers: []types.Kind{types.KindI32}}, nil)
+		m.Prologue(a, regs{}, compile.Layout{Kinds: scalars, Registers: []types.Kind{types.KindI32}}, nil)
 		start := len(a.Rows())
-		m.Return(a, ssa.Terminator{Term: ssa.TermComplete, Args: []ssa.Value{1}}, r)
+		m.Site = r
+		m.Return(ssa.Terminator{Term: ssa.TermComplete, Args: []ssa.Value{1}})
 		require.Equal(t, rows(16), a.Rows()[start:])
 	})
 }
@@ -5166,9 +5258,9 @@ func TestMachine_Budget(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			m, a := arm64.New(), asm.New(target.New())
-			m.Prologue(a, 0, compile.Layout{}, nil)
+			m.Prologue(a, regs{}, compile.Layout{}, nil)
 			start := len(a.Rows())
-			m.Budget(a, exit, tt.units)
+			m.Budget(exit, tt.units)
 			require.Equal(t, append(tt.rows, target.BCondLabel(target.OpBLE, exit)), a.Rows()[start:])
 		})
 	}
@@ -5205,22 +5297,22 @@ func TestMachine_Exit(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			a := asm.New(target.New())
-			arm64.New().Exit(a, c.id, c.kind, nil, uses)
+			(&arm64.Machine{Assembler: a}).Exit(c.id, c.kind, nil, uses)
 			require.Equal(t, append(rows(uint64(c.id), jit.OffsetStub), c.tail), a.Rows())
 		})
 	}
 
 	t.Run("saves only the integer registers of a function that holds no float", func(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{Ints: true}, nil)
+		m.Prologue(a, regs{}, compile.Layout{Ints: true}, nil)
 		start := len(a.Rows())
-		m.Exit(a, 3, jit.ExitBridge, nil, uses)
+		m.Exit(3, jit.ExitBridge, nil, uses)
 		require.Equal(t, append(rows(3, jit.OffsetInts), target.LDR(target.X24, arm64.Ctx, int16(jit.OffsetBudget))), a.Rows()[start:])
 	})
 
 	t.Run("hands its words to the interpreter in Context.Results", func(t *testing.T) {
 		a := asm.New(target.New())
-		arm64.New().Exit(a, 6, jit.ExitBox, uses, nil)
+		(&arm64.Machine{Assembler: a}).Exit(6, jit.ExitBox, uses, nil)
 		require.Equal(t, []asm.Instruction{
 			target.STR(uses[0], arm64.Ctx, int16(jit.OffsetResults)),
 			target.STR(uses[1], arm64.Ctx, int16(jit.OffsetResults)+8),
@@ -5230,9 +5322,9 @@ func TestMachine_Exit(t *testing.T) {
 	t.Run("buffers a release in Context while it has room, before it exits", func(t *testing.T) {
 		a := asm.New(target.New())
 		ref := asm.NewVReg(1, asm.RegTypeInt, asm.Width64)
-		arm64.New().Exit(a, 6, jit.ExitRelease, []asm.VReg{ref}, nil)
+		(&arm64.Machine{Assembler: a}).Exit(6, jit.ExitRelease, []asm.VReg{ref}, nil)
 		full := asm.Label(0)
-		require.Equal(t, []asm.Instruction{
+		require.Equal(t, relabel([]asm.Instruction{
 			target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetFree)),
 			target.CBZLabel(target.X17, full),
 			target.SUBI(target.X17, target.X17, 1),
@@ -5242,14 +5334,14 @@ func TestMachine_Exit(t *testing.T) {
 			target.STR(ref, target.X16, int16(jit.OffsetReleased)),
 			target.BLabel(full + 1),
 			target.STR(ref, arm64.Ctx, int16(jit.OffsetResults)),
-		}, a.Rows()[:9])
+		}), relabel(a.Rows()[:9]))
 	})
 }
 
 func TestMachine_Spill(t *testing.T) {
 	a := asm.New(target.New())
 	w := asm.NewVReg(1, asm.RegTypeInt, asm.Width32)
-	arm64.New().Spill(a, w, 2)
+	(&arm64.Machine{Assembler: a}).Spill(w, 2)
 	require.Equal(t, []asm.Instruction{target.New().Spill(w, 2)}, a.Rows())
 }
 
@@ -5257,866 +5349,20 @@ func TestMachine_Results(t *testing.T) {
 	a := asm.New(target.New())
 	w := asm.NewVReg(1, asm.RegTypeInt, asm.Width32)
 	d := asm.NewVReg(2, asm.RegTypeFloat, asm.Width64)
-	arm64.New().Results(a, []asm.VReg{w, d})
+	(&arm64.Machine{Assembler: a}).Results([]asm.VReg{w, d})
 	require.Equal(t, []asm.Instruction{
 		target.LDR(w, arm64.Ctx, int16(jit.OffsetResults)),
 		target.LDR(d, arm64.Ctx, int16(jit.OffsetResults)+8),
 	}, a.Rows())
 }
 
-func TestMachine_Call(t *testing.T) {
-	r := regs{1: ssa.TypeI32, 2: ssa.TypeRef, 3: ssa.TypeF64}
-	live := asm.NewVReg(9, asm.RegTypeInt, asm.Width32)
-	// released is the release of ref: a decrement, or the release exit
-	// for its last reference.
-	released := func(ref asm.VReg) []asm.Instruction {
-		return slices.Concat(
-			[]asm.Instruction{target.LSRI(target.X16, ref, 49)},
-			target.LDI(target.X17, types.Mark(types.KindRef)>>49),
-			[]asm.Instruction{
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBNE, resume),
-				target.SBFX(target.X17, ref, 0, 32),
-				target.CBZLabel(target.X17, resume),
-				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetRC)),
-				target.LSLI(target.X17, target.X17, 3),
-				target.ADD(target.X16, target.X16, target.X17),
-				target.LDR(target.X17, target.X16, 0),
-				target.CMPI(target.X17, 1),
-				target.BCondLabel(target.OpBLE, exit),
-				target.SUBI(target.X17, target.X17, 1),
-				target.STR(target.X17, target.X16, 0),
-			},
-		)
-	}
-	// slot is the address of the handle's heap slot in dst.
-	slot := func(dst asm.VReg) []asm.Instruction {
-		return []asm.Instruction{
-			target.SBFX(dst, r.Reg(2), 0, 32),
-			target.LSLI(dst, dst, 4),
-			target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
-			target.ADD(dst, target.X16, dst),
-		}
-	}
-
-	t.Run("calls through the natives table and bridges when it cannot", func(t *testing.T) {
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		bridge := a.Label()
-		safe, next, back := a.Label(), a.Label(), a.Label()
-		start := len(a.Rows())
-		require.True(t, m.Call(a, compile.Call{
-			Callee: 5, Target: 2, Args: []ssa.Value{1}, Results: []ssa.Value{3},
-			Base: 4, Size: 3, Exit: 7, Live: []asm.VReg{live}, Stub: bridge, Safepoint: safe, Resume: next, Return: back, Owned: true,
-		}, r))
-
-		code := asm.NewVReg(-2, asm.RegTypeInt, asm.Width64)
-		callee := r.Reg(2)
-		require.Equal(t, slices.Concat(
-			[]asm.Instruction{target.UXTW(target.X16, r.Reg(1))},
-			target.LDI(target.X17, types.Mark(types.KindI32)),
-			[]asm.Instruction{
-				target.ORR(target.X16, target.X16, target.X17),
-				target.STR(target.X16, target.X25, 32),
-				target.LDR(code, arm64.Ctx, int16(jit.OffsetNatives)),
-			},
-			target.LDI(target.X16, 5),
-			[]asm.Instruction{
-				target.LDRR(code, code, target.X16),
-				target.CBZLabel(code, bridge),
-				target.ADDI(target.X16, target.X25, 56),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBHI, bridge),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetEdge)),
-				target.CMP(target.X27, target.X17),
-				target.BCondLabel(target.OpBCS, bridge),
-				target.SUBSI(target.X24, target.X24, 1),
-				target.BCondLabel(target.OpBLE, safe),
-				target.ADDI(target.X25, target.X25, 32),
-				target.BLR(code),
-				target.USE(live),
-				target.SUBI(target.X25, target.X25, 32),
-				target.LSRI(target.X16, callee, 49),
-			},
-			target.LDI(target.X17, types.Mark(types.KindRef)>>49),
-			[]asm.Instruction{
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBNE, resume),
-				target.SBFX(target.X17, callee, 0, 32),
-				target.CBZLabel(target.X17, resume),
-				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetRC)),
-				target.LSLI(target.X17, target.X17, 3),
-				target.ADD(target.X16, target.X16, target.X17),
-				target.LDR(target.X17, target.X16, 0),
-				target.CMPI(target.X17, 1),
-				target.BCondLabel(target.OpBLE, exit),
-				target.SUBI(target.X17, target.X17, 1),
-				target.STR(target.X17, target.X16, 0),
-				target.LDR(r.Reg(3), target.X25, 32),
-			},
-		), a.Rows()[start:])
-	})
-
-	t.Run("starts a fresh continuation's body under its RESUME and consumes it on return", func(t *testing.T) {
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		fallback := a.Label()
-		safe, next, back := a.Label(), a.Label(), a.Label()
-		start := len(a.Rows())
-		require.True(t, m.Call(a, compile.Call{
-			Callee: 5, Target: 2, Args: []ssa.Value{1}, Results: []ssa.Value{3},
-			Base: 4, Size: 3, Exit: 7, Live: []asm.VReg{live}, Stub: fallback, Safepoint: safe, Resume: next, Return: back, Owned: true, Start: true,
-		}, r))
-
-		heap, cont, code, callee, again, data := vr(1), vr(2), vr(3), vr(4), vr(5), vr(6)
-		require.Equal(t, slices.Concat(
-			[]asm.Instruction{target.UXTW(target.X16, r.Reg(1))},
-			target.LDI(target.X17, types.Mark(types.KindI32)),
-			[]asm.Instruction{
-				target.ORR(target.X16, target.X16, target.X17),
-				target.STR(target.X16, target.X25, 32),
-				target.ADDI(target.X16, target.X25, 56),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBHI, fallback),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetEdge)),
-				target.CMP(target.X27, target.X17),
-				target.BCondLabel(target.OpBCS, fallback),
-				target.SUBSI(target.X24, target.X24, 1),
-				target.BCondLabel(target.OpBLE, safe),
-			},
-			slot(heap),
-			[]asm.Instruction{target.LDR(target.X16, heap, 0)},
-			target.LDI(target.X17, uint64(continuation.Itab)),
-			[]asm.Instruction{
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBNE, exit),
-				target.LDR(cont, heap, int16(jit.OffsetData)),
-				target.LDR(target.X16, cont, int16(continuation.Fn)),
-				target.CBNZLabel(target.X16, exit),
-				target.LDRB(target.X16, cont, int16(continuation.State)),
-				target.CMPI(target.X16, uint16(continuation.Fresh)),
-				target.BCondLabel(target.OpBNE, exit),
-				target.LDR(target.X16, cont, int16(continuation.Held)),
-			},
-			target.LDI(target.X17, 5),
-			[]asm.Instruction{
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBNE, exit),
-				target.LDR(code, arm64.Ctx, int16(jit.OffsetNatives)),
-			},
-			target.LDI(target.X16, 5),
-			[]asm.Instruction{
-				target.LDRR(code, code, target.X16),
-				target.CBZLabel(code, fallback),
-			},
-			target.LDI(target.X16, uint64(continuation.Running)),
-			[]asm.Instruction{
-				target.STRB(target.X16, cont, int16(continuation.State)),
-				target.STR(target.XZR, cont, int16(continuation.Held)),
-				target.ADDI(target.X25, target.X25, 32),
-				target.BLR(code),
-				target.USE(live),
-				target.SUBI(target.X25, target.X25, 32),
-			},
-			target.LDI(callee, uint64(types.BoxRef(5))),
-			released(callee),
-			slot(again),
-			[]asm.Instruction{target.LDR(data, again, int16(jit.OffsetData))},
-			target.LDI(target.X16, uint64(continuation.Consumed)),
-			[]asm.Instruction{target.STRB(target.X16, data, int16(continuation.State))},
-			released(r.Reg(2)),
-			[]asm.Instruction{target.LDR(r.Reg(3), target.X25, 32)},
-		), a.Rows()[start:])
-	})
-
-	t.Run("rewinds a suspended continuation's body under its RESUME and reads the clause it suspends to", func(t *testing.T) {
-		r := regs{1: ssa.TypeI32, 2: ssa.TypeRef, 3: ssa.TypeI32, 6: ssa.TypeI32, 7: ssa.TypeRef, 8: ssa.TypeI32, 9: ssa.TypeI32}
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		fallback := a.Label()
-		safe, next, back, join := a.Label(), a.Label(), a.Label(), a.Label()
-		start := len(a.Rows())
-		require.True(t, m.Call(a, compile.Call{
-			Callee: 5, Target: 2, Args: []ssa.Value{1}, Results: []ssa.Value{3},
-			Base: 4, Size: 3, Exit: 7, Live: []asm.VReg{live}, Stub: fallback, Safepoint: safe, Resume: next, Return: back, Join: join, Owned: true, Start: true,
-			Tags: 0b11, Takes: 0b11, Clauses: []compile.Clause{{Bit: 0, Values: []ssa.Value{6, 7}}, {Bit: 1, Values: []ssa.Value{9}}}, Selector: 8,
-		}, r))
-
-		heap, cont, frames, count, record, table, code, size, data := vr(1), vr(2), vr(3), vr(4), vr(5), vr(6), vr(7), vr(8), vr(9)
-		at, slots, left, frame := vr(10), vr(11), vr(12), vr(13)
-		entry, handle, state, callee, again, consumed := vr(14), vr(15), vr(16), vr(17), vr(18), vr(19)
-		// Call makes its own labels after join, in order: start's fresh and
-		// run, rewind's one-frame skip, inner prompt check and its return,
-		// frame loop, its copy loop's and its end, the inner prompt check's
-		// loop, then finish's suspended, its merge, and one past each clause's.
-		fresh, run, roomy, nested, checked, each := join+1, join+2, join+3, join+4, join+5, join+6
-		loop, done, end, inner := join+7, join+8, join+9, join+10
-		suspended, merge, other := join+11, join+12, join+13
-		require.Equal(t, slices.Concat(
-			[]asm.Instruction{target.UXTW(target.X16, r.Reg(1))},
-			target.LDI(target.X17, types.Mark(types.KindI32)),
-			[]asm.Instruction{
-				target.ORR(target.X16, target.X16, target.X17),
-				target.STR(target.X16, target.X25, 32),
-				target.ADDI(target.X16, target.X25, 56),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBHI, fallback),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetEdge)),
-				target.CMP(target.X27, target.X17),
-				target.BCondLabel(target.OpBCS, fallback),
-				target.SUBSI(target.X24, target.X24, 1),
-				target.BCondLabel(target.OpBLE, safe),
-			},
-			slot(heap),
-			[]asm.Instruction{target.LDR(target.X16, heap, 0)},
-			target.LDI(target.X17, uint64(continuation.Itab)),
-			[]asm.Instruction{
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBNE, exit),
-				target.LDR(cont, heap, int16(jit.OffsetData)),
-				target.LDR(target.X16, cont, int16(continuation.Fn)),
-				target.CBNZLabel(target.X16, exit),
-				target.LDRB(target.X16, cont, int16(continuation.State)),
-				target.CMPI(target.X16, uint16(continuation.Fresh)),
-				target.BCondLabel(target.OpBEQ, fresh),
-				target.CMPI(target.X16, uint16(continuation.Suspended)),
-				target.BCondLabel(target.OpBNE, exit),
-				target.LDR(count, cont, int16(continuation.Frames+jit.OffsetSliceLen)),
-				target.CBZLabel(count, fallback),
-				target.CMPI(count, 1),
-				target.BCondLabel(target.OpBEQ, roomy),
-				target.LSLI(target.X16, count, 5),
-				target.ADD(target.X16, target.X27, target.X16),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetEdge)),
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBHI, fallback),
-				target.LDR(target.X16, cont, int16(continuation.Prompts+jit.OffsetSliceLen)),
-				target.CBNZLabel(target.X16, nested),
-				target.LDR(frames, cont, int16(continuation.Frames)),
-				// The root frame runs the callee through the callee's own
-				// reference, which every image's root frame owns.
-				target.LDR(target.X16, frames, int16(continuation.Frame.Ref)),
-			},
-			target.LDI(target.X17, 5),
-			[]asm.Instruction{
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBNE, fallback),
-				target.MOV(record, target.X27),
-				target.LDR(table, arm64.Ctx, int16(jit.OffsetResumes)),
-				// Each frame runs the entry in its mark's slot, and only when
-				// that entry's mark is the frame's.
-				target.LDR(target.W17, frames, int16(continuation.Frame.Mark)),
-				target.ANDI(target.X16, target.X17, jit.Rewinds-1),
-				target.LSLI(target.X16, target.X16, 3),
-				target.ADD(target.X16, table, target.X16),
-				target.LDR(code, target.X16, 0),
-				target.CBZLabel(code, fallback),
-				// The entry names its mark in its two MARKs' halves.
-				target.LDR(target.X16, code, 0),
-				target.LSRI(target.X17, target.X16, 37),
-				target.ANDI(target.X17, target.X17, 0xFFFF),
-				target.LSRI(target.X16, target.X16, 5),
-				target.ANDI(target.X16, target.X16, 0xFFFF),
-				target.LSLI(target.X17, target.X17, 16),
-				target.ORR(target.X16, target.X16, target.X17),
-				target.LDR(target.W17, frames, int16(continuation.Frame.Mark)),
-				target.CMP(target.W16, target.W17),
-				target.BCondLabel(target.OpBNE, fallback),
-				target.STR(code, record, int16(jit.RecordEntry)),
-				target.ADDI(record, record, uint16(jit.SizeofRecord)),
-				target.ADDI(frames, frames, uint16(continuation.Frame.Size)),
-				target.SUBSI(count, count, 1),
-				target.BCondLabel(target.OpBNE, each),
-				target.LDR(code, target.X27, int16(jit.RecordEntry)),
-				target.CBZLabel(code, fallback),
-				target.LDR(size, cont, int16(continuation.Stack+jit.OffsetSliceLen)),
-				target.LSLI(target.X17, size, 3),
-				target.ADD(target.X16, target.X25, target.X17),
-				target.ADDI(target.X16, target.X16, 40),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBHI, fallback),
-				target.LSLI(target.X17, size, 3),
-				target.ADD(target.X16, target.X25, target.X17),
-				target.LDR(target.X17, target.X25, 32),
-				target.STR(target.X17, target.X16, 32),
-				target.LDR(data, cont, int16(continuation.Stack)),
-				target.ADDI(target.X16, target.X25, 32),
-				target.CBZLabel(size, done),
-				target.LDR(target.X17, data, 0),
-				target.STR(target.X17, target.X16, 0),
-				target.ADDI(data, data, 8),
-				target.ADDI(target.X16, target.X16, 8),
-				target.SUBI(size, size, 1),
-				target.BLabel(loop),
-				target.STR(target.XZR, cont, int16(continuation.Stack+jit.OffsetSliceLen)),
-				target.STR(target.XZR, cont, int16(continuation.Frames+jit.OffsetSliceLen)),
-				target.STR(target.XZR, cont, int16(continuation.Prompts+jit.OffsetSliceLen)),
-			},
-			target.LDI(target.X16, uint64(continuation.Running)),
-			[]asm.Instruction{
-				target.STRB(target.X16, cont, int16(continuation.State)),
-				target.BLabel(end),
-				target.CMP(target.X16, count),
-				target.BCondLabel(target.OpBCS, fallback),
-				target.MOV(left, target.X16),
-				target.LDR(at, cont, int16(continuation.Prompts)),
-				target.LDR(slots, arm64.Ctx, int16(jit.OffsetPrompt)),
-				target.ADDI(slots, slots, uint16(jit.SizeofPrompt)),
-				target.LDR(frame, at, int16(continuation.Prompt.FP)),
-				target.CBZLabel(frame, fallback),
-				target.CMP(frame, count),
-				target.BCondLabel(target.OpBCS, fallback),
-			},
-			target.LDI(target.X16, uint64(continuation.Frame.Size)),
-			[]asm.Instruction{
-				target.MUL(frame, frame, target.X16),
-				target.LDR(target.X16, cont, int16(continuation.Frames)),
-				target.ADD(frame, frame, target.X16),
-				target.LDR(target.X16, frame, int16(continuation.Frame.Addr)),
-				target.LDR(target.X17, frame, int16(continuation.Frame.Ref)),
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBNE, fallback),
-				target.LDRB(target.X17, frame, int16(continuation.Frame.Release)),
-				target.CBZLabel(target.X17, fallback),
-				target.LDR(target.X16, at, int16(continuation.Prompt.Cont)),
-			},
-			target.LDI(target.X17, types.Mark(types.KindRef)),
-			[]asm.Instruction{
-				target.ORR(target.X16, target.X16, target.X17),
-				target.STR(target.X16, slots, int16(jit.PromptCont)),
-				target.ADDI(at, at, uint16(continuation.Prompt.Size)),
-				target.SUBSI(left, left, 1),
-				target.BCondLabel(target.OpBNE, inner),
-				target.BLabel(checked),
-				target.BLabel(run),
-				target.LDR(target.X16, cont, int16(continuation.Held)),
-			},
-			target.LDI(target.X17, 5),
-			[]asm.Instruction{
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBNE, exit),
-				target.LDR(entry, arm64.Ctx, int16(jit.OffsetNatives)),
-			},
-			target.LDI(target.X16, 5),
-			[]asm.Instruction{
-				target.LDRR(entry, entry, target.X16),
-				target.CBZLabel(entry, fallback),
-				target.MOV(code, entry),
-			},
-			target.LDI(target.X16, uint64(continuation.Running)),
-			[]asm.Instruction{
-				target.STRB(target.X16, cont, int16(continuation.State)),
-				target.STR(target.XZR, cont, int16(continuation.Held)),
-				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetPrompt)),
-				target.ADDI(target.X17, target.X27, uint16(jit.SizeofRecord)),
-				target.STR(target.X17, target.X16, int16(jit.PromptNext)),
-				target.STR(r.Reg(2), target.X16, int16(jit.PromptCont)),
-			},
-			target.LDI(target.X17, 0b11),
-			[]asm.Instruction{
-				target.STP(target.X17, target.X17, target.X16, int16(jit.PromptTags)),
-				target.ADDI(target.X16, target.X16, uint16(jit.SizeofPrompt)),
-				target.STR(target.X16, arm64.Ctx, int16(jit.OffsetPrompt)),
-				target.ADDI(target.X25, target.X25, 32),
-				target.BLR(code),
-				target.USE(live),
-				target.SUBI(target.X25, target.X25, 32),
-				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetPrompt)),
-				target.SUBI(target.X16, target.X16, uint16(jit.SizeofPrompt)),
-				target.STR(target.X16, arm64.Ctx, int16(jit.OffsetPrompt)),
-				target.LDR(r.Reg(2), target.X16, int16(jit.PromptCont)),
-			},
-			slot(handle),
-			[]asm.Instruction{
-				target.LDR(state, handle, int16(jit.OffsetData)),
-				target.LDRB(target.X16, state, int16(continuation.State)),
-				target.CMPI(target.X16, uint16(continuation.Suspended)),
-				target.BCondLabel(target.OpBEQ, suspended),
-			},
-			target.LDI(callee, uint64(types.BoxRef(5))),
-			released(callee),
-			slot(again),
-			[]asm.Instruction{target.LDR(consumed, again, int16(jit.OffsetData))},
-			target.LDI(target.X16, uint64(continuation.Consumed)),
-			[]asm.Instruction{target.STRB(target.X16, consumed, int16(continuation.State))},
-			released(r.Reg(2)),
-			[]asm.Instruction{target.LDR(r.Reg(3), target.X25, 32)},
-			target.LDI(r.Reg(6), 0),
-			target.LDI(r.Reg(7), 0),
-			target.LDI(r.Reg(9), 0),
-			target.LDI(r.Reg(8), 2),
-			[]asm.Instruction{
-				target.BLabel(merge),
-				target.LDR(r.Reg(3), target.X25, 32),
-				target.LDR(r.Reg(6), target.X25, 32),
-				target.LDR(r.Reg(7), target.X25, 40),
-				target.LDR(r.Reg(9), target.X25, 32),
-				target.BLabel(merge),
-				target.LDR(target.X16, state, int16(continuation.Mark)),
-			},
-			target.LDI(target.X17, 1),
-			[]asm.Instruction{
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBNE, other),
-			},
-			target.LDI(r.Reg(3), 0),
-			target.LDI(r.Reg(9), 0),
-			[]asm.Instruction{
-				target.LDR(r.Reg(6), target.X25, 32),
-				target.LDR(r.Reg(7), target.X25, 40),
-			},
-			target.LDI(r.Reg(8), 0),
-			[]asm.Instruction{target.BLabel(merge)},
-			target.LDI(r.Reg(3), 0),
-			target.LDI(r.Reg(6), 0),
-			target.LDI(r.Reg(7), 0),
-			[]asm.Instruction{target.LDR(r.Reg(9), target.X25, 32)},
-			target.LDI(r.Reg(8), 1),
-			[]asm.Instruction{target.BLabel(merge)},
-		), a.Rows()[start:])
-	})
-
-	t.Run("pushes a prompt that delivers no tag for a Start call a suspension may unwind through and pops it once the body returns", func(t *testing.T) {
-		r := regs{1: ssa.TypeI32, 2: ssa.TypeRef}
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		fallback, safe, next, back, join, pad := a.Label(), a.Label(), a.Label(), a.Label(), a.Label(), a.Label()
-		start := len(a.Rows())
-		require.True(t, m.Call(a, compile.Call{
-			Callee: 5, Target: 2, Args: []ssa.Value{1}, Base: 4, Size: 3, Exit: 7, Live: []asm.VReg{live}, Stub: fallback,
-			Safepoint: safe, Resume: next, Return: back, Join: join, Owned: true, Start: true, Takes: 0b100,
-			Point: &compile.Point{Pad: pad},
-		}, r))
-
-		rows := a.Rows()[start:]
-		takes := vr(4)
-		require.NotEqual(t, -1, index(rows, slices.Concat(
-			[]asm.Instruction{
-				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetPrompt)),
-				target.ADDI(target.X17, target.X27, uint16(jit.SizeofRecord)),
-				target.STR(target.X17, target.X16, int16(jit.PromptNext)),
-				target.STR(r.Reg(2), target.X16, int16(jit.PromptCont)),
-			},
-			target.LDI(target.X17, 0),
-			target.LDI(takes, 0b100),
-			[]asm.Instruction{
-				target.STP(target.X17, takes, target.X16, int16(jit.PromptTags)),
-				target.ADDI(target.X16, target.X16, uint16(jit.SizeofPrompt)),
-				target.STR(target.X16, arm64.Ctx, int16(jit.OffsetPrompt)),
-			},
-		)), "the prompt takes its clauses' tags so a suspension of any of them falls back at it")
-		require.NotEqual(t, -1, index(rows, []asm.Instruction{
-			target.MARK(pad),
-			target.USE(live),
-			target.SUBI(target.X25, target.X25, 32),
-			target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetPrompt)),
-			target.SUBI(target.X16, target.X16, uint16(jit.SizeofPrompt)),
-			target.STR(target.X16, arm64.Ctx, int16(jit.OffsetPrompt)),
-		}), "the body's return pops the prompt")
-	})
-
-	t.Run("stores its arguments and always branches to its bridge when the callee is unknown", func(t *testing.T) {
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		bridge, join := a.Label(), a.Label()
-		start := len(a.Rows())
-		require.True(t, m.Call(a, compile.Call{
-			Target: 2, Args: []ssa.Value{1}, Results: []ssa.Value{3},
-			Base: 4, Size: 1, Exit: 7, Live: []asm.VReg{live}, Stub: bridge, Join: join, Owned: true, Generic: true,
-		}, r))
-
-		require.Equal(t, slices.Concat(
-			[]asm.Instruction{target.UXTW(target.X16, r.Reg(1))},
-			target.LDI(target.X17, types.Mark(types.KindI32)),
-			[]asm.Instruction{
-				target.ORR(target.X16, target.X16, target.X17),
-				target.STR(target.X16, target.X25, 32),
-				target.BLabel(bridge),
-				target.LDR(r.Reg(3), target.X25, 32),
-			},
-		), a.Rows()[start:])
-	})
-
-	t.Run("stores a served RESUME's values and reads its results and every clause's values from slots", func(t *testing.T) {
-		r := regs{1: ssa.TypeI32, 2: ssa.TypeRef, 3: ssa.TypeF64, 6: ssa.TypeI32, 7: ssa.TypeRef, 8: ssa.TypeI32}
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		stub, join := a.Label(), a.Label()
-		start := len(a.Rows())
-		require.True(t, m.Call(a, compile.Call{
-			Target: 2, Args: []ssa.Value{1}, Results: []ssa.Value{3}, Base: 4, Size: 2, Stub: stub, Join: join, Generic: true,
-			Clauses: []compile.Clause{{Bit: 0, Values: []ssa.Value{6, 7}}}, Selector: 8,
-		}, r))
-
-		require.Equal(t, slices.Concat(
-			[]asm.Instruction{target.UXTW(target.X16, r.Reg(1))},
-			target.LDI(target.X17, types.Mark(types.KindI32)),
-			[]asm.Instruction{
-				target.ORR(target.X16, target.X16, target.X17),
-				target.STR(target.X16, target.X25, 32),
-				target.BLabel(stub),
-				target.LDR(r.Reg(3), target.X25, 32),
-				target.LDR(r.Reg(6), target.X25, 32),
-				target.LDR(r.Reg(7), target.X25, 40),
-			},
-		), a.Rows()[start:], "the stub loads the selector itself")
-	})
-
-	t.Run("passes a closure callee's upvals base through the context", func(t *testing.T) {
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		bridge := a.Label()
-		safe, next, back := a.Label(), a.Label(), a.Label()
-		start := len(a.Rows())
-		require.True(t, m.Call(a, compile.Call{
-			Callee: 5, Target: 2, Args: []ssa.Value{1}, Results: []ssa.Value{3},
-			Base: 4, Size: 3, Exit: 7, Live: []asm.VReg{live}, Stub: bridge, Safepoint: safe, Resume: next, Return: back, Upvals: true,
-		}, r))
-
-		code, closure, upvals := vr(1), vr(2), vr(3)
-		require.Equal(t, slices.Concat(
-			[]asm.Instruction{target.UXTW(target.X16, r.Reg(1))},
-			target.LDI(target.X17, types.Mark(types.KindI32)),
-			[]asm.Instruction{
-				target.ORR(target.X16, target.X16, target.X17),
-				target.STR(target.X16, target.X25, 32),
-				target.LDR(code, arm64.Ctx, int16(jit.OffsetNatives)),
-			},
-			target.LDI(target.X16, 5),
-			[]asm.Instruction{
-				target.LDRR(code, code, target.X16),
-				target.CBZLabel(code, bridge),
-				target.ADDI(target.X16, target.X25, 56),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBHI, bridge),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetEdge)),
-				target.CMP(target.X27, target.X17),
-				target.BCondLabel(target.OpBCS, bridge),
-				target.SUBSI(target.X24, target.X24, 1),
-				target.BCondLabel(target.OpBLE, safe),
-				target.SBFX(closure, r.Reg(2), 0, 32),
-				target.LSLI(closure, closure, 4),
-				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
-				target.ADD(closure, target.X16, closure),
-				target.LDR(upvals, closure, int16(jit.OffsetData)),
-				target.LDR(upvals, upvals, int16(jit.OffsetClosureUpvals)),
-				target.STR(upvals, arm64.Ctx, int16(jit.OffsetUpvals)),
-				target.ADDI(target.X25, target.X25, 32),
-				target.BLR(code),
-				target.USE(live),
-				target.SUBI(target.X25, target.X25, 32),
-				target.LDR(r.Reg(3), target.X25, 32),
-			},
-		), a.Rows()[start:])
-	})
-
-	t.Run("borrows a callee it does not own", func(t *testing.T) {
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		bridge := a.Label()
-		safe, next, back := a.Label(), a.Label(), a.Label()
-		start := len(a.Rows())
-		require.True(t, m.Call(a, compile.Call{
-			Callee: 5, Target: 2, Args: []ssa.Value{1}, Results: []ssa.Value{3},
-			Base: 4, Size: 3, Exit: 7, Live: []asm.VReg{live}, Stub: bridge, Safepoint: safe, Resume: next, Return: back,
-		}, r))
-
-		code := asm.NewVReg(-2, asm.RegTypeInt, asm.Width64)
-		require.Equal(t, slices.Concat(
-			[]asm.Instruction{target.UXTW(target.X16, r.Reg(1))},
-			target.LDI(target.X17, types.Mark(types.KindI32)),
-			[]asm.Instruction{
-				target.ORR(target.X16, target.X16, target.X17),
-				target.STR(target.X16, target.X25, 32),
-				target.LDR(code, arm64.Ctx, int16(jit.OffsetNatives)),
-			},
-			target.LDI(target.X16, 5),
-			[]asm.Instruction{
-				target.LDRR(code, code, target.X16),
-				target.CBZLabel(code, bridge),
-				target.ADDI(target.X16, target.X25, 56),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBHI, bridge),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetEdge)),
-				target.CMP(target.X27, target.X17),
-				target.BCondLabel(target.OpBCS, bridge),
-				target.SUBSI(target.X24, target.X24, 1),
-				target.BCondLabel(target.OpBLE, safe),
-				target.ADDI(target.X25, target.X25, 32),
-				target.BLR(code),
-				target.USE(live),
-				target.SUBI(target.X25, target.X25, 32),
-				target.LDR(r.Reg(3), target.X25, 32),
-			},
-		), a.Rows()[start:])
-	})
-
-	t.Run("reads a register-convention result from X0 instead of the slot", func(t *testing.T) {
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		bridge := a.Label()
-		safe, next, back := a.Label(), a.Label(), a.Label()
-		start := len(a.Rows())
-		require.True(t, m.Call(a, compile.Call{
-			Callee: 5, Target: 2, Args: []ssa.Value{1}, Results: []ssa.Value{3},
-			Base: 4, Size: 3, Exit: 7, Live: []asm.VReg{live}, Stub: bridge, Safepoint: safe, Resume: next, Return: back,
-			Registers: []types.Kind{types.KindF64},
-		}, r))
-
-		code := asm.NewVReg(-2, asm.RegTypeInt, asm.Width64)
-		require.Equal(t, slices.Concat(
-			[]asm.Instruction{target.UXTW(target.X16, r.Reg(1))},
-			target.LDI(target.X17, types.Mark(types.KindI32)),
-			[]asm.Instruction{
-				target.ORR(target.X16, target.X16, target.X17),
-				target.STR(target.X16, target.X25, 32),
-				target.LDR(code, arm64.Ctx, int16(jit.OffsetNatives)),
-			},
-			target.LDI(target.X16, 5),
-			[]asm.Instruction{
-				target.LDRR(code, code, target.X16),
-				target.CBZLabel(code, bridge),
-				target.ADDI(target.X16, target.X25, 56),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBHI, bridge),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetEdge)),
-				target.CMP(target.X27, target.X17),
-				target.BCondLabel(target.OpBCS, bridge),
-				target.SUBSI(target.X24, target.X24, 1),
-				target.BCondLabel(target.OpBLE, safe),
-				target.ADDI(target.X25, target.X25, 32),
-				target.BLR(code),
-				target.DEF(target.X0),
-				target.USE(live),
-				target.SUBI(target.X25, target.X25, 32),
-				target.FMOV(r.Reg(3), target.X0),
-			},
-		), a.Rows()[start:])
-	})
-
-	t.Run("marks the return address of a call that may suspend with its pad", func(t *testing.T) {
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		bridge := a.Label()
-		safe, next, back, pad := a.Label(), a.Label(), a.Label(), a.Label()
-		start := len(a.Rows())
-		require.True(t, m.Call(a, compile.Call{
-			Callee: 5, Target: 2, Args: []ssa.Value{1}, Results: []ssa.Value{3},
-			Base: 4, Size: 3, Exit: 7, Live: []asm.VReg{live}, Stub: bridge, Safepoint: safe, Resume: next, Return: back, Self: true,
-			Point: &compile.Point{Return: back, Pad: pad},
-		}, r))
-
-		rows := a.Rows()[start:]
-		at := index(rows, []asm.Instruction{target.BLLabel(asm.Label(1))})
-		require.Equal(t, []asm.Instruction{target.BLLabel(asm.Label(1)), target.MARK(pad), target.USE(live)}, rows[at:at+3])
-	})
-
-	t.Run("calls its own entry directly when it is a self call", func(t *testing.T) {
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		bridge := a.Label()
-		safe, next, back := a.Label(), a.Label(), a.Label()
-		start := len(a.Rows())
-		require.True(t, m.Call(a, compile.Call{
-			Callee: 5, Target: 2, Args: []ssa.Value{1}, Results: []ssa.Value{3},
-			Base: 4, Size: 3, Exit: 7, Live: []asm.VReg{live}, Stub: bridge, Safepoint: safe, Resume: next, Return: back, Owned: true, Self: true,
-		}, r))
-
-		entry := asm.Label(1)
-		callee := r.Reg(2)
-		require.Equal(t, slices.Concat(
-			[]asm.Instruction{target.UXTW(target.X16, r.Reg(1))},
-			target.LDI(target.X17, types.Mark(types.KindI32)),
-			[]asm.Instruction{
-				target.ORR(target.X16, target.X16, target.X17),
-				target.STR(target.X16, target.X25, 32),
-				target.ADDI(target.X16, target.X25, 56),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBHI, bridge),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetEdge)),
-				target.CMP(target.X27, target.X17),
-				target.BCondLabel(target.OpBCS, bridge),
-				target.SUBSI(target.X24, target.X24, 1),
-				target.BCondLabel(target.OpBLE, safe),
-				target.ADDI(target.X25, target.X25, 32),
-				target.BLLabel(entry),
-				target.USE(live),
-				target.SUBI(target.X25, target.X25, 32),
-				target.LSRI(target.X16, callee, 49),
-			},
-			target.LDI(target.X17, types.Mark(types.KindRef)>>49),
-			[]asm.Instruction{
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBNE, resume),
-				target.SBFX(target.X17, callee, 0, 32),
-				target.CBZLabel(target.X17, resume),
-				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetRC)),
-				target.LSLI(target.X17, target.X17, 3),
-				target.ADD(target.X16, target.X16, target.X17),
-				target.LDR(target.X17, target.X16, 0),
-				target.CMPI(target.X17, 1),
-				target.BCondLabel(target.OpBLE, exit),
-				target.SUBI(target.X17, target.X17, 1),
-				target.STR(target.X17, target.X16, 0),
-				target.LDR(r.Reg(3), target.X25, 32),
-			},
-		), a.Rows()[start:])
-	})
-
-	t.Run("moves register-passed arguments into X0/X1 on top of their boxed slot store", func(t *testing.T) {
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		bridge := a.Label()
-		safe, next, back := a.Label(), a.Label(), a.Label()
-		start := len(a.Rows())
-		require.True(t, m.Call(a, compile.Call{
-			Callee: 5, Target: 2, Args: []ssa.Value{1, 3}, Base: 4, Size: 3, Exit: 7,
-			Stub: bridge, Safepoint: safe, Resume: next, Return: back, Self: true,
-			Arguments: []types.Kind{types.KindI32, types.KindF64},
-		}, r))
-
-		entry := asm.Label(1)
-		require.Equal(t, slices.Concat(
-			[]asm.Instruction{target.UXTW(target.X16, r.Reg(1))},
-			target.LDI(target.X17, types.Mark(types.KindI32)),
-			[]asm.Instruction{
-				target.ORR(target.X16, target.X16, target.X17),
-				target.STR(target.X16, target.X25, 32),
-			},
-			[]asm.Instruction{target.FMOV(target.X16, r.Reg(3))},
-			canonical(target.X16),
-			[]asm.Instruction{
-				target.STR(target.X16, target.X25, 40),
-				target.ADDI(target.X16, target.X25, 56),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBHI, bridge),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetEdge)),
-				target.CMP(target.X27, target.X17),
-				target.BCondLabel(target.OpBCS, bridge),
-				target.SUBSI(target.X24, target.X24, 1),
-				target.BCondLabel(target.OpBLE, safe),
-				target.ADDI(target.X25, target.X25, 32),
-				target.MOV(asm.NewPReg(target.X0.ID(), asm.RegTypeInt, asm.Width32), r.Reg(1)),
-				target.FMOV(target.X1, r.Reg(3)),
-				target.BLLabel(entry),
-				target.USE(target.X0),
-				target.USE(target.X1),
-				target.SUBI(target.X25, target.X25, 32),
-			},
-		), a.Rows()[start:])
-	})
-
-	t.Run("moves a register-passed i64 argument by a raw 64-bit MOV, on top of its boxed slot store", func(t *testing.T) {
-		r64 := regs{1: ssa.TypeI64}
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		bridge := a.Label()
-		safe, next, back := a.Label(), a.Label(), a.Label()
-		start := len(a.Rows())
-		require.True(t, m.Call(a, compile.Call{
-			Callee: 5, Target: 2, Args: []ssa.Value{1}, Base: 4, Size: 3, Exit: 7,
-			Stub: bridge, Safepoint: safe, Resume: next, Return: back, Self: true,
-			Arguments: []types.Kind{types.KindI64},
-		}, r64))
-
-		entry := asm.Label(1)
-		require.Equal(t, slices.Concat(
-			target.LDI(target.X16, 1<<48),
-			[]asm.Instruction{
-				target.ADD(target.X17, r64.Reg(1), target.X16),
-				target.LSRI(target.X17, target.X17, 49),
-				target.CBNZLabel(target.X17, exit),
-				target.ANDI(target.X16, r64.Reg(1), types.VMask),
-			},
-			target.LDI(target.X17, types.Mark(types.KindI64)),
-			[]asm.Instruction{
-				target.ORR(target.X16, target.X16, target.X17),
-				target.STR(target.X16, target.X25, 32),
-				target.ADDI(target.X16, target.X25, 56),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBHI, bridge),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetEdge)),
-				target.CMP(target.X27, target.X17),
-				target.BCondLabel(target.OpBCS, bridge),
-				target.SUBSI(target.X24, target.X24, 1),
-				target.BCondLabel(target.OpBLE, safe),
-				target.ADDI(target.X25, target.X25, 32),
-				target.MOV(target.X0, r64.Reg(1)),
-				target.BLLabel(entry),
-				target.USE(target.X0),
-				target.SUBI(target.X25, target.X25, 32),
-			},
-		), a.Rows()[start:])
-	})
-
-	t.Run("passes a scalar argument to a ref parameter as its boxed slot word", func(t *testing.T) {
-		r64 := regs{1: ssa.TypeI64}
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		bridge := a.Label()
-		safe, next, back := a.Label(), a.Label(), a.Label()
-		start := len(a.Rows())
-		require.True(t, m.Call(a, compile.Call{
-			Callee: 5, Target: 2, Args: []ssa.Value{1}, Base: 4, Size: 3, Exit: 7,
-			Stub: bridge, Safepoint: safe, Resume: next, Return: back, Self: true,
-			Arguments: []types.Kind{types.KindRef},
-		}, r64))
-
-		entry := asm.Label(1)
-		require.Equal(t, slices.Concat(
-			target.LDI(target.X16, 1<<48),
-			[]asm.Instruction{
-				target.ADD(target.X17, r64.Reg(1), target.X16),
-				target.LSRI(target.X17, target.X17, 49),
-				target.CBNZLabel(target.X17, exit),
-				target.ANDI(target.X16, r64.Reg(1), types.VMask),
-			},
-			target.LDI(target.X17, types.Mark(types.KindI64)),
-			[]asm.Instruction{
-				target.ORR(target.X16, target.X16, target.X17),
-				target.STR(target.X16, target.X25, 32),
-				target.ADDI(target.X16, target.X25, 56),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBHI, bridge),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetEdge)),
-				target.CMP(target.X27, target.X17),
-				target.BCondLabel(target.OpBCS, bridge),
-				target.SUBSI(target.X24, target.X24, 1),
-				target.BCondLabel(target.OpBLE, safe),
-				target.ADDI(target.X25, target.X25, 32),
-				target.LDR(target.X0, target.X25, 0),
-				target.BLLabel(entry),
-				target.USE(target.X0),
-				target.SUBI(target.X25, target.X25, 32),
-			},
-		), a.Rows()[start:])
-	})
-
-	t.Run("declines a frame beyond the reach of an immediate", func(t *testing.T) {
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		require.False(t, m.Call(a, compile.Call{Callee: 5, Target: 2, Base: 510, Size: 2}, r))
-	})
-}
-
 func TestMachine_Move(t *testing.T) {
 	a := asm.New(target.New())
-	m := arm64.New()
+	m := &arm64.Machine{Assembler: a}
 	w1, w2 := asm.NewVReg(1, asm.RegTypeInt, asm.Width32), asm.NewVReg(2, asm.RegTypeInt, asm.Width32)
 	d1, d2 := asm.NewVReg(3, asm.RegTypeFloat, asm.Width64), asm.NewVReg(4, asm.RegTypeFloat, asm.Width64)
-	m.Move(a, w1, w2)
-	m.Move(a, d1, d2)
+	m.Move(w1, w2)
+	m.Move(d1, d2)
 	require.Equal(t, []asm.Instruction{target.MOV(w1, w2), target.FMOV(d1, d2)}, a.Rows())
 }
 
@@ -6148,388 +5394,10 @@ func TestMachine_Const(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			a := asm.New(target.New())
-			arm64.New().Const(a, c.dst, c.word)
+			(&arm64.Machine{Assembler: a}).Const(c.dst, c.word)
 			require.Equal(t, c.rows, a.Rows())
 		})
 	}
-}
-
-func TestMachine_Suspend(t *testing.T) {
-	r := regs{1: ssa.TypeI32, 3: ssa.TypeI32, 4: ssa.TypeRef}
-	// suspend lowers a SUSPEND of tag 0xA0, bit 1, at ip 12 of function 5,
-	// with param 3 over stack operand 1 and local 0 holding 4.
-	suspend := func() (*arm64.Machine, *asm.Assembler, asm.Label, compile.Point, int) {
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		overflow, fallback := a.Label(), a.Label()
-		p := compile.Point{
-			Function: 5, IP: 12, Slots: 2, Base: 3, Stack: []ssa.Operand{{Value: 1}}, Locals: []ssa.Local{{Index: 0, Value: 4}},
-			Results: []ssa.Value{1}, Return: a.Label(), Entry: a.Label(), Mark: 7,
-		}
-		start := len(a.Rows())
-		m.Suspend(a, compile.Suspend{Bit: 1, Params: []ssa.Value{3}, Point: p, Fallback: fallback, Overflow: overflow}, r)
-		return m, a, fallback, p, start
-	}
-	// boxed stores i32 value v to slot.
-	boxed := func(v ssa.Value, slot int16) []asm.Instruction {
-		return slices.Concat(
-			[]asm.Instruction{target.UXTW(target.X16, r.Reg(v))},
-			target.LDI(target.X17, types.Mark(types.KindI32)),
-			[]asm.Instruction{target.ORR(target.X16, target.X16, target.X17), target.STR(target.X16, target.X25, slot)},
-		)
-	}
-	// field stores word to base at offset.
-	field := func(base asm.Reg, offset uintptr, word uint64) []asm.Instruction {
-		return append(target.LDI(target.X16, word), target.STR(target.X16, base, int16(offset)))
-	}
-
-	t.Run("writes its image statically and returns to its resumer when it runs at the body root", func(t *testing.T) {
-		_, a, fallback, _, start := suspend()
-		rows := a.Rows()[start:]
-		overflow := fallback - 1
-
-		// Suspend makes retry, search, skip, deep and ready after the
-		// point's labels.
-		skip, deep, ready := fallback+5, fallback+6, fallback+7
-		prompt, next, handle, heap, cont, frames, data := vr(1), vr(2), vr(3), vr(4), vr(5), vr(6), vr(7)
-		require.Equal(t, slices.Concat(
-			// The point's three slots and the one value the stores reach
-			// past them fit below Context.Top.
-			target.LDI(target.X16, 8*4),
-			[]asm.Instruction{
-				target.ADD(target.X16, target.X25, target.X16),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBHI, overflow),
-				target.LDR(prompt, arm64.Ctx, int16(jit.OffsetPrompt)),
-				target.SUBI(prompt, prompt, uint16(jit.SizeofPrompt)),
-				target.LDR(target.X16, prompt, int16(jit.PromptTags)),
-				target.TSTI(target.X16, 1<<1),
-				target.BCondLabel(target.OpBEQ, skip),
-				target.LDR(next, prompt, int16(jit.PromptNext)),
-				target.LDR(handle, prompt, int16(jit.PromptCont)),
-				target.LSRI(target.X16, handle, 49),
-			},
-			target.LDI(target.X17, types.Mark(types.KindRef)>>49),
-			[]asm.Instruction{
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBNE, fallback),
-				target.SBFX(target.X17, handle, 0, 32),
-				target.CBZLabel(target.X17, fallback),
-				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetRC)),
-				target.LSLI(target.X17, target.X17, 3),
-				target.ADD(target.X16, target.X16, target.X17),
-				target.LDR(target.X17, target.X16, 0),
-				target.SBFX(heap, handle, 0, 32),
-				target.LSLI(heap, heap, 4),
-				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
-				target.ADD(heap, target.X16, heap),
-				target.LDR(cont, heap, int16(jit.OffsetData)),
-				target.CMP(next, target.X27),
-				target.BCondLabel(target.OpBNE, deep),
-				target.CMPI(target.X17, 1),
-				target.BCondLabel(target.OpBNE, ready),
-				target.LDR(target.X16, cont, int16(continuation.Frames+jit.OffsetSliceCap)),
-				target.CBZLabel(target.X16, ready),
-				target.LDR(frames, cont, int16(continuation.Frames)),
-				target.LDR(target.X16, frames, int16(continuation.Frame.Addr)),
-			},
-			target.LDI(target.X17, 5),
-			[]asm.Instruction{
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBNE, ready),
-				target.LDR(target.X16, frames, int16(continuation.Frame.Ref)),
-			},
-			target.LDI(target.X17, 5),
-			[]asm.Instruction{
-				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBNE, ready),
-				target.LDR(target.X16, cont, int16(continuation.Stack+jit.OffsetSliceCap)),
-			},
-			target.LDI(target.X17, 3),
-			[]asm.Instruction{target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBCC, ready)},
-			boxed(1, 16),
-			[]asm.Instruction{
-				target.STR(r.Reg(4), target.X25, 0),
-				target.LDR(data, cont, int16(continuation.Stack)),
-				target.LDR(target.X16, target.X25, 0), target.STR(target.X16, data, 0),
-				target.LDR(target.X16, target.X25, 8), target.STR(target.X16, data, 8),
-				target.LDR(target.X16, target.X25, 16), target.STR(target.X16, data, 16),
-			},
-			field(cont, continuation.Stack+jit.OffsetSliceLen, 3),
-			field(frames, continuation.Frame.IP, 12),
-			field(frames, continuation.Frame.BP, 0),
-			field(cont, continuation.Frames+jit.OffsetSliceLen, 1),
-			field(cont, continuation.Mark, 2),
-			target.LDI(target.X16, 7),
-			[]asm.Instruction{
-				target.STRW(target.W16, frames, int16(continuation.Frame.Mark)),
-				target.MOVZ(target.X16, 1, 0),
-				target.STRB(target.X16, frames, int16(continuation.Frame.Release)),
-			},
-			target.LDI(target.X16, uint64(continuation.Suspended)),
-			[]asm.Instruction{target.STRB(target.X16, cont, int16(continuation.State))},
-			boxed(3, 0),
-			[]asm.Instruction{
-				target.STR(handle, target.X25, 8),
-				target.STR(target.XZR, target.X25, 16),
-				target.STR(target.XZR, target.X25, 24),
-				target.SUBI(target.X24, target.X24, 1),
-				target.BLabel(asm.Label(0)),
-			},
-		), rows[:index(rows, []asm.Instruction{target.BLabel(asm.Label(0))})+1])
-	})
-
-	t.Run("skips a prompt that takes no clause of its tag and falls back at one that takes it undelivered", func(t *testing.T) {
-		_, a, fallback, _, start := suspend()
-
-		rows := a.Rows()[start:]
-		search, prompt := fallback+4, vr(1)
-		require.NotEqual(t, -1, index(rows, []asm.Instruction{
-			target.LDR(target.X16, prompt, int16(jit.PromptTakes)),
-			target.TSTI(target.X16, 1<<1),
-			target.BCondLabel(target.OpBNE, fallback),
-			target.BLabel(search),
-		}), "a prompt that does not deliver the tag is skipped unless it takes it")
-		require.NotEqual(t, -1, index(rows, []asm.Instruction{
-			target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetPrompt)),
-			target.SUB(target.X16, target.X16, prompt),
-			target.LSRI(target.X16, target.X16, 5),
-			target.SUBI(target.X16, target.X16, 1),
-			target.STR(target.X16, arm64.Ctx, int16(jit.OffsetUnwind+jit.UnwindPrompts)),
-		}), "the prompts above the one it suspends to are the image's inner prompts")
-		require.NotEqual(t, -1, index(rows, []asm.Instruction{
-			target.LDR(target.X16, vr(5), int16(continuation.Prompts+jit.OffsetSliceCap)),
-			target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetUnwind+jit.UnwindPrompts)),
-			target.CMP(target.X16, target.X17),
-			target.BCondLabel(target.OpBCC, exit),
-		}), "an image without room for its inner prompts takes the prepare exit")
-	})
-
-	t.Run("records its tag's mark in the image at the body root and deeper, comparing no tag the image held", func(t *testing.T) {
-		_, a, _, _, start := suspend()
-
-		rows := a.Rows()[start:]
-		mark := field(vr(5), continuation.Mark, 2)
-		at := index(rows, mark)
-		require.NotEqual(t, -1, at, "the body root writes the mark")
-		require.NotEqual(t, -1, index(rows[at+len(mark):], mark), "a deeper activation writes the mark")
-		require.NotContains(t, rows, target.LDR(target.X16, vr(5), int16(continuation.Mark)), "no path reads the image's tag")
-	})
-
-	t.Run("walks the records above its prompt's and falls back at an activation its caller entered without a marker", func(t *testing.T) {
-		_, a, fallback, _, start := suspend()
-
-		rows := a.Rows()[start:]
-		walk := slices.Concat(
-			target.LDI(target.X17, target.MarkMask),
-			[]asm.Instruction{target.AND(target.X16, target.X16, target.X17)},
-			target.LDI(target.X17, target.MarkBits),
-			[]asm.Instruction{target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, fallback)},
-		)
-		require.NotEqual(t, -1, index(rows, walk), "the walk checks every record's return address for a marker")
-		require.Contains(t, rows, target.LDR(target.X16, vr(8), int16(jit.RecordPC)))
-	})
-
-	t.Run("unwinds a deeper activation to its caller's pad through the epilogue", func(t *testing.T) {
-		m, a, fallback, p, start := suspend()
-		m.Epilogue(a)
-
-		rows := a.Rows()[start:]
-		unwind := p.Entry + 8
-		require.Equal(t, fallback+1, p.Return)
-		require.Contains(t, rows, target.BLabel(unwind))
-		require.NotEqual(t, -1, index(rows, []asm.Instruction{
-			target.LDR(target.W16, target.LR, 0),
-			target.LSRI(target.X16, target.X16, 5),
-			target.ANDI(target.X16, target.X16, 0xFFFF),
-			target.LSLI(target.X16, target.X16, 2),
-			target.ADD(target.X16, target.LR, target.X16),
-			target.BR(target.X16),
-		}), "the unwind block branches to the pad its return address's marker names")
-	})
-}
-
-func TestMachine_Pad(t *testing.T) {
-	r := regs{1: ssa.TypeRef, 4: ssa.TypeI32}
-
-	t.Run("writes its frame of the image and finishes at the body root or unwinds on", func(t *testing.T) {
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		p := compile.Point{
-			Function: 5, IP: 12, Slots: 2, Base: 3, Stack: []ssa.Operand{{Value: 1}}, Locals: []ssa.Local{{Index: 0, Value: 4}},
-			Owned: true, Lent: []int{0}, Return: a.Label(), Pad: a.Label(), Entry: a.Label(), Mark: 7,
-		}
-		start := len(a.Rows())
-		m.Pad(a, p, r)
-
-		rows := a.Rows()[start:]
-		require.Equal(t, target.SUBI(target.X25, target.X25, 24), rows[0], "the pad starts at the callee frame")
-		require.Equal(t, target.STR(r.Reg(1), target.X25, 16), rows[1], "it flushes its stack operand")
-		require.Contains(t, rows, target.LDR(vr(1), target.X25, 24), "it loads the lent parameter to retain it")
-		// Pad makes, after the point's labels, the lent parameter's retain's, the
-		// retry of its checks, then the unwind and completion blocks'.
-		check, unwind, completion := p.Entry+2, p.Entry+3, p.Entry+4
-		next, frame := vr(3), vr(8)
-		require.Equal(t, slices.Concat(
-			target.LDI(target.X16, 7),
-			[]asm.Instruction{target.STRW(target.W16, frame, int16(continuation.Frame.Mark))},
-			target.LDI(target.X16, 12),
-			[]asm.Instruction{
-				target.STR(target.X16, frame, int16(continuation.Frame.IP)),
-				target.SUB(target.X16, target.X25, vr(9)),
-				target.LSRI(target.X16, target.X16, 3),
-				target.STR(target.X16, frame, int16(continuation.Frame.BP)),
-				target.MOVZ(target.X16, 1, 0),
-				target.STRB(target.X16, frame, int16(continuation.Frame.Size+continuation.Frame.Release)),
-				target.CMP(target.X27, next),
-				target.BCondLabel(target.OpBEQ, completion),
-				target.BLabel(unwind),
-				target.BLabel(check),
-			},
-		), rows[len(rows)-13:], "it places its frame, releases the callee frame's reference, and finishes at the body root or unwinds on")
-	})
-
-	t.Run("pops a Start call's prompt into the image's inner prompt past the skipped ones once the slot's clause was decoded from its RESUME", func(t *testing.T) {
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		p := compile.Point{
-			Function: 5, IP: 12, Slots: 2, Base: 3, Owned: true, Return: a.Label(), Pad: a.Label(), Entry: a.Label(),
-			Start: &compile.Call{Callee: 7, Target: 1, Takes: 0b100},
-		}
-		start := len(a.Rows())
-		m.Pad(a, p, r)
-
-		rows := a.Rows()[start:]
-		j, prompt, slot, root := vr(6), vr(8), vr(9), vr(10)
-		require.NotEqual(t, -1, index(rows, slices.Concat(
-			[]asm.Instruction{
-				target.LDR(prompt, arm64.Ctx, int16(jit.OffsetPrompt)),
-				target.SUBI(prompt, prompt, uint16(jit.SizeofPrompt)),
-				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetUnwind+jit.UnwindPrompt)),
-				target.SUB(target.X16, prompt, target.X16),
-				target.LSRI(target.X16, target.X16, 5),
-				target.SUBI(target.X16, target.X16, 1),
-			},
-			target.LDI(target.X17, uint64(continuation.Prompt.Size)),
-			[]asm.Instruction{
-				target.MUL(target.X16, target.X16, target.X17),
-				target.LDR(slot, vr(5), int16(continuation.Prompts)),
-				target.ADD(slot, slot, target.X16),
-				target.LDR(target.X16, slot, int16(continuation.Prompt.Clause)),
-				target.CBZLabel(target.X16, exit),
-				target.LDR(target.X16, target.X16, int16(continuation.Prompt.Site)),
-			},
-			target.LDI(target.X17, 5<<32|12),
-			[]asm.Instruction{target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit)},
-		)), "the slot of the innermost prompt, past the skipped ones, must hold this RESUME's clause")
-		require.NotEqual(t, -1, index(rows, slices.Concat(
-			[]asm.Instruction{
-				target.ADDI(target.X16, j, 1),
-				target.STR(target.X16, slot, int16(continuation.Prompt.FP)),
-			},
-			target.LDI(target.X16, 24),
-			[]asm.Instruction{
-				target.ADD(target.X16, target.X25, target.X16),
-				target.SUB(target.X16, target.X16, root),
-				target.LSRI(target.X16, target.X16, 3),
-				target.STR(target.X16, slot, int16(continuation.Prompt.SP)),
-				target.LDR(target.X16, prompt, int16(jit.PromptCont)),
-				target.SBFX(target.X16, target.X16, 0, 32),
-				target.STR(target.X16, slot, int16(continuation.Prompt.Cont)),
-				target.STR(prompt, arm64.Ctx, int16(jit.OffsetPrompt)),
-				target.MOVZ(target.X16, 1, 0),
-			},
-		)), "it writes the prompt's body root frame, base, and handle, pops it, and gives the body root frame its reference")
-	})
-}
-
-func TestMachine_Rewind(t *testing.T) {
-	r := regs{1: ssa.TypeRef, 2: ssa.TypeI32, 4: ssa.TypeI32, 5: ssa.TypeI32}
-	prologue := []asm.Instruction{
-		// The entry names mark 0x20007.
-		target.MARKImm(7),
-		target.MARKImm(2),
-		target.ADDI(target.X16, target.SP, 0),
-		target.SUBI(target.SP, target.SP, 16),
-		target.STR(target.LR, target.SP, 8),
-		{Op: uint16(target.OpSUBI), Dst: asm.Physical(target.SP), Src1: asm.Physical(target.SP), Src2: asm.Slots()},
-		target.STP(target.X25, target.X16, target.X27, int16(jit.RecordFB)),
-		target.STR(target.LR, target.X27, int16(jit.RecordPC)),
-		target.ADDI(target.X27, target.X27, uint16(jit.SizeofRecord)),
-	}
-
-	t.Run("reloads the values past a SUSPEND and continues with the delivered ones", func(t *testing.T) {
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		p := compile.Point{
-			Function: 5, IP: 12, Slots: 2, Base: 3, Stack: []ssa.Operand{{Value: 1}}, Locals: []ssa.Local{{Index: 1, Value: 4}},
-			Consts: []ssa.Value{5}, Results: []ssa.Value{2}, Mark: 0x20007, Return: a.Label(), Entry: a.Label(),
-		}
-		start := len(a.Rows())
-		m.Rewind(a, p, r)
-
-		require.Equal(t, slices.Concat(
-			prologue,
-			[]asm.Instruction{
-				target.LDR(r.Reg(1), target.X25, 16),
-				target.LDR(r.Reg(4), target.X25, 8),
-			},
-			target.LDI(r.Reg(5), 0),
-			[]asm.Instruction{
-				target.LDR(r.Reg(2), target.X25, 24),
-				target.BLabel(p.Return),
-			},
-		), a.Rows()[start:])
-	})
-
-	t.Run("enters the callee frame's own entry with the call's return as its link", func(t *testing.T) {
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		p := compile.Point{Function: 5, IP: 12, Slots: 2, Base: 2, Mark: 0x20007, Return: a.Label(), Pad: a.Label(), Entry: a.Label()}
-		start := len(a.Rows())
-		m.Rewind(a, p, r)
-
-		require.Equal(t, slices.Concat(prologue, []asm.Instruction{
-			target.ADDI(target.X25, target.X25, 16),
-			target.LDR(target.X16, target.X27, int16(jit.RecordEntry)),
-			target.ADRLabel(target.LR, p.Return),
-			target.BR(target.X16),
-		}), a.Rows()[start:])
-	})
-
-	t.Run("pushes a Start call's prompt back with the handle the resumer left in it before it enters the body", func(t *testing.T) {
-		m, a := arm64.New(), asm.New(target.New())
-		m.Prologue(a, 0, compile.Layout{}, nil)
-		p := compile.Point{
-			Function: 5, IP: 12, Slots: 2, Base: 2, Mark: 0x20007, Return: a.Label(), Pad: a.Label(), Entry: a.Label(),
-			Start: &compile.Call{Callee: 7, Target: 1, Tags: 0b10, Takes: 0b110},
-		}
-		start := len(a.Rows())
-		m.Rewind(a, p, r)
-
-		prompt, takes := vr(1), vr(2)
-		require.Equal(t, slices.Concat(
-			prologue,
-			[]asm.Instruction{
-				target.LDR(prompt, arm64.Ctx, int16(jit.OffsetPrompt)),
-				target.ADDI(target.X16, target.X27, uint16(jit.SizeofRecord)),
-				target.STR(target.X16, prompt, int16(jit.PromptNext)),
-				target.LDR(r.Reg(1), prompt, int16(jit.PromptCont)),
-			},
-			target.LDI(target.X17, 0b10),
-			target.LDI(takes, 0b110),
-			[]asm.Instruction{
-				target.STP(target.X17, takes, prompt, int16(jit.PromptTags)),
-				target.ADDI(prompt, prompt, uint16(jit.SizeofPrompt)),
-				target.STR(prompt, arm64.Ctx, int16(jit.OffsetPrompt)),
-				target.ADDI(target.X25, target.X25, 16),
-				target.LDR(target.X16, target.X27, int16(jit.RecordEntry)),
-				target.ADRLabel(target.LR, p.Return),
-				target.BR(target.X16),
-			},
-		), a.Rows()[start:])
-	})
 }
 
 // fibonacci is fib(n) = n < 2 ? n : fib(n-1) + fib(n-2) at function
