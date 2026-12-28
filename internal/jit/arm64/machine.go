@@ -622,11 +622,6 @@ func (m *Machine) fvreg(width asm.RegWidth) asm.VReg {
 	return asm.NewVReg(m.temp, asm.RegTypeFloat, width)
 }
 
-// movw copies the low 32 bits of src into dst.
-func (m *Machine) movw(dst, src asm.Reg) {
-	m.Emit(target.MOVW(dst, src))
-}
-
 // use keeps r live up to here.
 func (m *Machine) use(r asm.Reg) {
 	m.Emit(target.USE(r))

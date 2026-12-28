@@ -379,7 +379,7 @@ func newLowering(manager *pass.Manager, f *ssa.Function, u Unit, m Machine) (*lo
 		return nil, err
 	}
 	l := &lowering{
-		facts: facts, manager: manager, unit: u, marks: u.Marks, m: m, a: asm.New(m.Arch()), layout: newLayout(f, u),
+		facts: facts, manager: manager, unit: u, marks: u.Marks, m: m, inline: map[ssa.Value]bool{}, a: asm.New(m.Arch()), layout: newLayout(f, u),
 		labels: make([]asm.Label, f.Len()), prefix: u.OSR && f.Entry().IP == 0 && slices.Max(facts.weights) > 0 && !heads(u.Function, 0), tmp: int32(f.Values()) + 4,
 	}
 	if l.marks == nil {
@@ -1088,7 +1088,7 @@ func (l *lowering) operation(op ssa.Operation) {
 		if arg := l.argument(op.Slot); arg != nil {
 			l.m.Move(l.Reg(op.Results[0]), *arg)
 			if l.Type(op.Results[0]) == ssa.TypeI64 {
-				l.inlined(op.Results[0])
+				l.inline[op.Results[0]] = true
 			}
 			return
 		}
@@ -1119,13 +1119,6 @@ func (l *lowering) argument(slot ssa.Slot) *asm.VReg {
 		return nil
 	}
 	return &l.args[slot.Index]
-}
-
-func (l *lowering) inlined(v ssa.Value) {
-	if l.inline == nil {
-		l.inline = map[ssa.Value]bool{}
-	}
-	l.inline[v] = true
 }
 
 // guarded rejects an i64 slot word no guard.kind unboxed yet.

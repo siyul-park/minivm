@@ -727,7 +727,7 @@ func (m *Machine) floatCopysign(op ssa.Operation) {
 func (m *Machine) floatNeg(op ssa.Operation) {
 	x, dst := m.Reg(op.Args[0]), m.Reg(op.Results[0])
 	if x.Width() != asm.Width64 {
-		m.fneg(dst, x)
+		m.Emit(target.FNEG(dst, x))
 		return
 	}
 	m.fmov(target.X16, x)
@@ -742,7 +742,7 @@ func (m *Machine) floatCmp(op ssa.Operation) {
 		return
 	}
 	x, y := m.Reg(op.Args[0]), m.Reg(op.Args[1])
-	m.fcmp(x, y)
+	m.Emit(target.FCMP(x, y))
 	m.set(op.Results[0], cond)
 }
 
@@ -930,7 +930,7 @@ func (m *Machine) arrayLen(op ssa.Operation) {
 	if !ok {
 		return
 	}
-	m.movw(m.Reg(op.Results[0]), a.ln)
+	m.Emit(target.MOVW(m.Reg(op.Results[0]), a.ln))
 }
 
 // structNewDefault takes the struct the first bin of the type holds.
@@ -2696,11 +2696,6 @@ func (m *Machine) set(v ssa.Value, cond uint8) {
 	m.Emit(target.CSET(m.Reg(v), cond))
 }
 
-// fneg negates the float x into dst.
-func (m *Machine) fneg(dst, x asm.Reg) {
-	m.Emit(target.FNEG(dst, x))
-}
-
 // flipSign moves the f64 bits in bits, their sign flipped, into dst.
 func (m *Machine) flipSign(dst, bits asm.Reg) {
 	m.Emit(target.EORI(bits, bits, 1<<63), target.FMOV(dst, bits))
@@ -2713,11 +2708,6 @@ func (m *Machine) withSign(dst, mag, sign, y asm.Reg, low uint64) {
 		target.ANDI(mag, mag, low), target.ANDI(sign, sign, low+1), target.ORR(mag, mag, sign),
 		target.FMOV(dst, mag),
 	)
-}
-
-// fcmp sets the flags for the floats x and y.
-func (m *Machine) fcmp(x, y asm.Reg) {
-	m.Emit(target.FCMP(x, y))
 }
 
 // immediate reports the integer constant v as a signed number when its
