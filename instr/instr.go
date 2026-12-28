@@ -37,8 +37,8 @@ func MustNew(op Opcode, operands ...uint64) Instruction {
 // within the signed width. A variable-length operand list is led by a one-byte
 // count of the operands that follow it.
 func New(op Opcode, operands ...uint64) (Instruction, error) {
-	typ, ok := types[op]
-	if !ok {
+	typ := types[op]
+	if !Valid(op) {
 		return nil, fmt.Errorf("%w: %d", ErrUnknownOpcode, op)
 	}
 

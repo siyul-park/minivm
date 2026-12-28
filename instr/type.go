@@ -66,7 +66,7 @@ const (
 
 var spaceNames = [...]string{SpaceConst: "const", SpaceGlobal: "global", SpaceType: "type", SpaceTag: "tag", SpaceLocal: "local", SpaceUpval: "upval"}
 
-var types = map[Opcode]Type{
+var types = [256]Type{
 	NOP:         {Mnemonic: "nop"},
 	UNREACHABLE: {Mnemonic: "unreachable", Writes: Branch},
 
@@ -350,8 +350,7 @@ func TypeOf(op Opcode) Type {
 
 // Valid reports whether op is a defined opcode with encoding metadata.
 func Valid(op Opcode) bool {
-	_, ok := types[op]
-	return ok
+	return types[op].Mnemonic != ""
 }
 
 // Reads reports whether op reads effect.
