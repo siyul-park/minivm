@@ -18053,9 +18053,20 @@ func TestInterpreter_Run(t *testing.T) {
 				results[0] = types.BoxI32(0)
 				return 1, nil, nil
 			})
+		maps := types.NewMapType(types.TypeI32(), types.TypeAny())
+		arrayOf := func(vm *interp.Interpreter, v types.Boxed) types.Value {
+			return newArray(vm.Heap(), anys, v)
+		}
+		mapOf := func(vm *interp.Interpreter, v types.Boxed) types.Value {
+			m := types.NewMap(vm.Heap(), maps, 1)
+			m.Store(types.BoxI32(0), v)
+			return m
+		}
 		tests := []struct {
 			name string
-			code func(b *instr.Builder)
+			// holder is what global 0 holds, over the closer; nil is an array of it.
+			holder func(vm *interp.Interpreter, v types.Boxed) types.Value
+			code   func(b *instr.Builder)
 		}{
 			{
 				name: "an operand",
@@ -18073,6 +18084,40 @@ func TestInterpreter_Run(t *testing.T) {
 				name: "a replaced element",
 				code: func(b *instr.Builder) {
 					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.ARRAY_SET).Emit(instr.I32_CONST, 0)
+				},
+			},
+			{
+				name: "a filled element",
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_FILL).Emit(instr.I32_CONST, 0)
+				},
+			},
+			{
+				name: "a copied element",
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW, 0).
+						Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_COPY).Emit(instr.I32_CONST, 0)
+				},
+			},
+			{
+				name:   "a replaced value",
+				holder: mapOf,
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.MAP_SET).Emit(instr.I32_CONST, 0)
+				},
+			},
+			{
+				name:   "a deleted value",
+				holder: mapOf,
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.MAP_DELETE).Emit(instr.I32_CONST, 0)
+				},
+			},
+			{
+				name:   "a cleared value",
+				holder: mapOf,
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.MAP_CLEAR).Emit(instr.I32_CONST, 0)
 				},
 			},
 		}
@@ -18099,8 +18144,14 @@ func TestInterpreter_Run(t *testing.T) {
 						closer := &panicCloser{}
 						addr, err := vm.Alloc(closer)
 						require.NoError(t, err)
-						holder, err := vm.Alloc(newArray(vm.Heap(), anys, types.BoxRef(addr)))
+						holds := tt.holder
+						if holds == nil {
+							holds = arrayOf
+						}
+						value := holds(vm, types.BoxRef(addr))
+						holder, err := vm.Alloc(value)
 						require.NoError(t, err)
+						require.NoError(t, vm.Release(addr))
 						require.NoError(t, vm.SetGlobal(0, types.BoxRef(holder)))
 						below, err := vm.Alloc(types.String("below"))
 						require.NoError(t, err)

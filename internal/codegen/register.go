@@ -198,7 +198,7 @@ func (f form) apply(o operation, words []jen.Code, dispatch int, results []strin
 	}
 	info := instr.TypeOf(f.op)
 	var stmts, after []jen.Code
-	if o.machine || f.allocates(o) || dispatch < 0 && slices.ContainsFunc(o.operands, func(a input) bool { return a.typ.object() }) {
+	if o.machine || f.allocates(o) || o.mutates() || dispatch < 0 && slices.ContainsFunc(o.operands, func(a input) bool { return a.typ.object() }) {
 		stmts = append(stmts, jen.Id("i").Dot("record").Call(jen.Id("n")))
 	}
 	for j, a := range o.operands {
@@ -313,6 +313,14 @@ func (f form) allocates(o operation) bool {
 		}
 	}
 	return false
+}
+
+// mutates reports an operation that writes a container, which releases what it
+// replaces or removes and so may run a Close.
+func (o operation) mutates() bool {
+	return len(o.results) == 0 && slices.ContainsFunc(o.operands, func(a input) bool {
+		return a.typ.pointer && (a.typ.name == "Array" || a.typ.name == "Struct" || a.typ.name == "Map")
+	})
 }
 
 // field reports that o reads or writes a field of a struct whose kind f states:

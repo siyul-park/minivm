@@ -333,9 +333,9 @@ func (i *Interpreter) operand(kind types.Kind, word uint64, owned bool) types.Bo
 	return v
 }
 
-// lend boxes the raw i64 word of a slot for a host call, which borrows the cell
+// lendRaw boxes the raw i64 word of a slot for a host call, which borrows the cell
 // until it returns.
-func (i *Interpreter) lend(word types.Boxed) types.Boxed {
+func (i *Interpreter) lendRaw(word types.Boxed) types.Boxed {
 	v := i.settle(word)
 	if v.IsRef() {
 		i.registers.lent = append(i.registers.lent, v)

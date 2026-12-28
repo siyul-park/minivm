@@ -584,7 +584,7 @@ func (i *Interpreter) Local(idx int) (types.Boxed, error) {
 	}
 	v := i.stack[f.bp+idx]
 	if f.routine != nil && slices.Contains(f.routine.raw, uint16(idx)) {
-		v = i.lend(v)
+		v = i.lendRaw(v)
 	}
 	return v, nil
 }

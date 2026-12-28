@@ -6240,7 +6240,7 @@ func regArraySet(n *node, i *Interpreter) *node {
 		}
 	case *types.Array:
 		i.record(n)
-		err := arraySetRef(i, obj, x1.I32(), x2)
+		err := arraySetRef(obj, x1.I32(), x2)
 		if err != nil {
 			i.fail(n, err)
 		}
@@ -6425,7 +6425,7 @@ func regArraySetRef(n *node, i *Interpreter) *node {
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Array:
 		i.record(n)
-		err := arraySetRef(i, obj, x1.I32(), x2)
+		err := arraySetRef(obj, x1.I32(), x2)
 		if err != nil {
 			i.fail(n, err)
 		}
@@ -6483,7 +6483,7 @@ func regArrayFill(n *node, i *Interpreter) *node {
 		}
 	case *types.Array:
 		i.record(n)
-		err := arrayFillRef(i, obj, x1.I32(), x2, x3.I32())
+		err := arrayFillRef(obj, x1.I32(), x2, x3.I32())
 		if err != nil {
 			i.fail(n, err)
 		}
@@ -6675,7 +6675,7 @@ func regArrayFillRef(n *node, i *Interpreter) *node {
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Array:
 		i.record(n)
-		err := arrayFillRef(i, obj, x1.I32(), x2, x3.I32())
+		err := arrayFillRef(obj, x1.I32(), x2, x3.I32())
 		if err != nil {
 			i.fail(n, err)
 		}
@@ -6733,6 +6733,7 @@ func regArrayCopy(n *node, i *Interpreter) *node {
 			i.fail(n, err)
 		}
 	case *types.Array:
+		i.record(n)
 		err := arrayCopyRef(obj, x1.I32(), deref[*types.Array](i, x2), x3.I32(), x4.I32())
 		if err != nil {
 			i.fail(n, err)
@@ -6893,7 +6894,7 @@ func regArraySlice(n *node, i *Interpreter) *node {
 	x2 := r.get(n.c)
 	i.record(n)
 	out := arraySlice(i, x0, x1.I32(), x2.I32())
-	result := out
+	result := types.BoxRef(i.heap.Add(out))
 	r.set(n.dst, result)
 	return n.next
 }
@@ -8037,7 +8038,7 @@ func regMapSet(n *node, i *Interpreter) *node {
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
 		i.record(n)
-		err := mapSet(i, obj, x1, x2)
+		err := mapSet(obj, x1, x2)
 		if err != nil {
 			i.fail(n, err)
 		}
@@ -8062,6 +8063,7 @@ func regMapDelete(n *node, i *Interpreter) *node {
 	}
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
+		i.record(n)
 		err := mapDelete(obj, x1)
 		if err != nil {
 			i.fail(n, err)
@@ -8086,6 +8088,7 @@ func regMapClear(n *node, i *Interpreter) *node {
 	}
 	switch obj := i.heap.At(x0.Ref()).(type) {
 	case *types.Map:
+		i.record(n)
 		mapClear(obj)
 	case *HostMap:
 		mapClearHost(obj)
