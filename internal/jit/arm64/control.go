@@ -52,7 +52,7 @@ func (m *Machine) Return(t ssa.Terminator) {
 	} else {
 		m.storeAll(words, base)
 	}
-	m.retire()
+	m.toEnd()
 }
 
 // Budget counts units off X24, the pinned budget, and branches to safepoint
@@ -116,8 +116,9 @@ func (m *Machine) storeAll(words []asm.Reg, base int) {
 	}
 }
 
-// retire spends the budget unit of a return and branches to the epilogue.
-func (m *Machine) retire() {
+// toEnd spends the budget unit of a return and branches to the epilogue: the
+// last step of what Interpreter.retire does, after sweep and the stores.
+func (m *Machine) toEnd() {
 	m.Emit(target.SUBI(target.X24, target.X24, 1))
 	m.b(m.end)
 }

@@ -79,7 +79,7 @@ func (m *Machine) savePrompt(c compile.Resume, u unwound, prompt, slot, root asm
 // frame of the image.
 func (m *Machine) pad(c compile.Call) unwound {
 	m.Bind(c.Point.Pad)
-	m.retreat(c.Base)
+	m.frameDown(c.Base)
 	m.flush(c.Point)
 	m.retainLent(c)
 	next, handle := m.prompted()
@@ -213,7 +213,7 @@ func (m *Machine) repush(c compile.Resume) {
 // reenter enters the callee frame of c by the next record's Entry, with the
 // call's return address as its link.
 func (m *Machine) reenter(c compile.Call) {
-	m.advance(c.Base)
+	m.frameUp(c.Base)
 	m.ldr(target.X16, target.X27, jit.RecordEntry)
 	m.Emit(target.ADRLabel(target.LR, c.Return), target.BR(target.X16))
 }
@@ -241,7 +241,7 @@ func (m *Machine) complete() {
 	m.str(handle, at, 0)
 	m.add(at, at, 8)
 	m.clearTo(at, end)
-	m.retire()
+	m.toEnd()
 }
 
 // anchorRoot loads into handle and cont the continuation of the prompt an
@@ -257,7 +257,8 @@ func (m *Machine) anchorRoot(handle, cont asm.VReg) {
 	m.anchor(target.X17, target.X16)
 }
 
-// anchor has frame, a frame of an image, own its callee, through scratch.
+// anchor has frame, a frame of an image, own its callee, through scratch, as
+// Interpreter.anchor does, but adds no reference: the body holds it already.
 func (m *Machine) anchor(scratch, frame asm.Reg) {
 	m.Emit(target.MOVZ(scratch, 1, 0), target.STRB(scratch, frame, int16(m.layout.Frame.Release)))
 }

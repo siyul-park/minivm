@@ -105,22 +105,22 @@ func (m *Machine) room(c compile.Call, safepoint, resume asm.Label) {
 // enter calls the native code of c, this function's own when code is zero, at
 // the callee's frame.
 func (m *Machine) enter(c compile.Call, code asm.VReg) {
-	m.advance(c.Base)
+	m.frameUp(c.Base)
 	m.arguments(c)
 	m.blTo(code)
 	m.Bind(c.Return)
 	m.markPad(c)
 	m.liveThrough(c)
-	m.retreat(c.Base)
+	m.frameDown(c.Base)
 }
 
-// advance moves the frame base slots up, to a callee's frame.
-func (m *Machine) advance(slots int) {
+// frameUp moves the frame base slots up, to a callee's frame.
+func (m *Machine) frameUp(slots int) {
 	m.Emit(target.ADDI(target.X25, target.X25, uint16(8*slots)))
 }
 
-// retreat moves the frame base slots back down.
-func (m *Machine) retreat(slots int) {
+// frameDown moves the frame base slots back down.
+func (m *Machine) frameDown(slots int) {
 	m.Emit(target.SUBI(target.X25, target.X25, uint16(8*slots)))
 }
 

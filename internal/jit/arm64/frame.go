@@ -251,7 +251,8 @@ func (m *Machine) activate() {
 }
 
 // leave drops the activation's record and frame and reloads its return
-// address.
+// address. Unlike Interpreter.leave it releases no callee reference: the
+// caller does.
 func (m *Machine) leave() {
 	m.Emit(
 		target.SUBI(target.X27, target.X27, uint16(jit.SizeofRecord)),

@@ -198,7 +198,7 @@ func (m *Machine) captureRoot(c compile.Suspend, s suspension, ready asm.Label) 
 	m.copyStack(s.cont, size)
 	m.placeRoot(c, s.cont, frame)
 	m.handOver(c, s)
-	m.retire()
+	m.toEnd()
 }
 
 // roomAtRoot is the root frame of the image of s, not ready unless the image
@@ -404,7 +404,8 @@ func (m *Machine) tags(prompt asm.Reg, c compile.Resume) {
 }
 
 // finish ends c once the callee returned or, when c delivers tags, suspended to
-// its prompt, which it pops. The interpreter resumes at Join, with every result
+// its prompt, which it pops. Unlike Interpreter.finish it also takes a
+// suspension. The interpreter resumes at Join, with every result
 // in the slots of the callee frame.
 func (m *Machine) finish(c compile.Resume) {
 	if prompts(c) {
@@ -439,7 +440,8 @@ func (m *Machine) topPrompt(dst asm.Reg) {
 }
 
 // deliver sets the results and the selector of c, whose popped prompt is at
-// X16: a return consumes the continuation, a suspension hands over the values
+// X16, where Interpreter.deliver moves the resumer to a clause and takes no
+// return: a return consumes the continuation, a suspension hands over the values
 // of one clause, and either leaves the values of every path not taken zero. A
 // suspension of a shared handle left a new one in the prompt (engine.prepare),
 // so the target is what the prompt holds.
@@ -644,8 +646,9 @@ func (m *Machine) addSlots(dst, base asm.Reg, n asm.VReg) {
 	m.Emit(target.LSLI(target.X17, n, 3), target.ADD(dst, base, target.X17))
 }
 
-// splice copies the slots of image i to base, as Interpreter.splice does, and
-// marks its continuation running, with no image.
+// splice copies the slots of image i to base and marks its continuation
+// running, with no image. Unlike Interpreter.splice it moves no frame or
+// prompt: the rewind entries build those.
 func (m *Machine) splice(i image, base int) {
 	data := m.vreg()
 	m.ldr(data, i.cont, m.layout.Stack)
