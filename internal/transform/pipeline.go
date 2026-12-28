@@ -22,7 +22,7 @@ func O2() []pass.Pass[*ssa.Function] {
 // deopt requires.
 func O3() []pass.Pass[*ssa.Function] {
 	return []pass.Pass[*ssa.Function]{
-		NewFoldPass(), NewSimplifyPass(), NewForwardPass(), NewCSEPass(), NewDCEPass(), NewPromotePass(),
+		NewFoldPass(), NewSimplifyPass(), NewForwardPass(false), NewCSEPass(), NewDCEPass(), NewPromotePass(),
 		NewSimplifyPass(), NewFoldPass(), NewLICMPass(), NewSplitPass(), NewDCEPass(),
 	}
 }
@@ -34,6 +34,6 @@ func O3() []pass.Pass[*ssa.Function] {
 // removed.
 func Speculate(profiles Profiles, declared []types.Type, late ...pass.Pass[*ssa.Function]) []pass.Pass[*ssa.Function] {
 	return append([]pass.Pass[*ssa.Function]{
-		NewSimplifyPass(), NewForwardPass(), NewCSEPass(), NewSpeculativePromotePass(profiles, declared), NewFoldPass(), NewLICMPass(),
+		NewSimplifyPass(), NewForwardPass(true), NewCSEPass(), NewSpeculativePromotePass(profiles, declared), NewFoldPass(), NewLICMPass(),
 	}, late...)
 }

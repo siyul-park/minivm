@@ -940,7 +940,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("eliminates a repeated computation over a repeated load", func(t *testing.T) {
 		pipeline := pass.NewPipeline[*ssa.Function]()
-		pipeline.Add(transform.NewForwardPass())
+		pipeline.Add(transform.NewForwardPass(false))
 		pipeline.Add(transform.NewCSEPass())
 		pipeline.Add(transform.NewDCEPass())
 
@@ -2394,7 +2394,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("keeps the source of the operation that survives a merge of repeated computations", func(t *testing.T) {
 		pipeline := pass.NewPipeline[*ssa.Function]()
-		pipeline.Add(transform.NewForwardPass())
+		pipeline.Add(transform.NewForwardPass(false))
 		pipeline.Add(transform.NewCSEPass())
 		pipeline.Add(transform.NewDCEPass())
 

@@ -97,7 +97,7 @@ func TestO2(t *testing.T) {
 func TestO3(t *testing.T) {
 	t.Run("forwards, deduplicates and sweeps before it promotes, and sweeps last", func(t *testing.T) {
 		require.Equal(t, names([]pass.Pass[*ssa.Function]{
-			transform.NewFoldPass(), transform.NewSimplifyPass(), transform.NewForwardPass(), transform.NewCSEPass(), transform.NewDCEPass(),
+			transform.NewFoldPass(), transform.NewSimplifyPass(), transform.NewForwardPass(false), transform.NewCSEPass(), transform.NewDCEPass(),
 			transform.NewPromotePass(), transform.NewSimplifyPass(), transform.NewFoldPass(), transform.NewLICMPass(), transform.NewSplitPass(), transform.NewDCEPass(),
 		}), names(transform.O3()))
 	})
@@ -176,7 +176,7 @@ func TestSpeculate(t *testing.T) {
 		got := transform.Speculate(transform.Profiles{}, nil, late)
 
 		require.Equal(t, names([]pass.Pass[*ssa.Function]{
-			transform.NewSimplifyPass(), transform.NewForwardPass(), transform.NewCSEPass(), transform.NewPromotePass(),
+			transform.NewSimplifyPass(), transform.NewForwardPass(false), transform.NewCSEPass(), transform.NewPromotePass(),
 			transform.NewFoldPass(), transform.NewLICMPass(), late,
 		}), names(got))
 		require.Equal(t, transform.NewSpeculativePromotePass(transform.Profiles{}, nil), got[3])
