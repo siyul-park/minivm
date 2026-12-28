@@ -48,6 +48,25 @@ type serving struct {
 	served bool
 }
 
+// marks are the labels a test's call names, made after Prologue.
+type marks struct{ stub, back, pad, entry, overflow, fallback asm.Label }
+
+// caller is regs whose call, resume, and suspension are the given ones, and
+// that keeps what a unit defers.
+type caller struct {
+	regs
+	call    compile.Call
+	resume  compile.Resume
+	suspend compile.Suspend
+	later   *[]func()
+}
+
+// declared is a Site whose module declares typ at every index.
+type declared struct {
+	compile.Site
+	typ types.Type
+}
+
 // table is the state of a types.Map's table, read through reflection (snapshot).
 type table struct {
 	ctrl, slots, order     []uint64
@@ -132,6 +151,30 @@ func (r regs) Reg(v ssa.Value) asm.VReg {
 }
 
 func (r regs) Type(v ssa.Value) ssa.Type { return r[v] }
+
+func (c caller) Call(ssa.Operation) (compile.Call, bool) { return c.call, true }
+
+func (c caller) Resume(ssa.Operation) (compile.Resume, bool) { return c.resume, true }
+
+func (c caller) Suspend(ssa.Operation) (compile.Suspend, bool) { return c.suspend, true }
+
+func (c caller) Later(emit func()) { *c.later = append(*c.later, emit) }
+
+func (d declared) Declared(int) types.Type { return d.typ }
+
+// rows is one row sequence of single instructions and lists.
+func rows(parts ...any) []asm.Instruction {
+	var out []asm.Instruction
+	for _, p := range parts {
+		switch p := p.(type) {
+		case asm.Instruction:
+			out = append(out, p)
+		case []asm.Instruction:
+			out = append(out, p...)
+		}
+	}
+	return out
+}
 
 // lowers reports whether m emits op to a itself, with the values of s.
 func lowers(m *arm64.Machine, a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
@@ -1315,6 +1358,473 @@ func TestMachine_Restore(t *testing.T) {
 }
 
 func TestMachine_Lower(t *testing.T) {
+	t.Run("has a unit for every operation", func(t *testing.T) {
+		// 1 to 3 are i32, 4 and 5 i64, 6 is f32, 7 and 8 f64, 9 to 13 refs,
+		// 14 i1, and 15 f64.
+		r := regs{
+			1: ssa.TypeI32, 2: ssa.TypeI32, 3: ssa.TypeI32, 4: ssa.TypeI64, 5: ssa.TypeI64, 6: ssa.TypeF32, 7: ssa.TypeF64, 8: ssa.TypeF64,
+			9: ssa.TypeRef, 10: ssa.TypeRef, 11: ssa.TypeRef, 12: ssa.TypeRef, 13: ssa.TypeRef, 14: ssa.TypeI1, 15: ssa.TypeF64,
+		}
+		of := func(op ssa.Op, result ssa.Value, args ...ssa.Value) ssa.Operation {
+			return ssa.Operation{Op: op, Args: args, Results: []ssa.Value{result}}
+		}
+		guard := func(shape ssa.Shape) ssa.Operation {
+			g := of(ssa.OpGuardShape, 12, 9)
+			g.Shape = shape
+			return g
+		}
+		array := guard(ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32})
+		record := guard(ssa.Shape{Form: ssa.FormStruct})
+		table := guard(ssa.Shape{Form: ssa.FormMap, Key: types.KindI32, Elem: types.KindI32})
+		view := of(ssa.OpArrayView, 13, 12)
+		with := func(op ssa.Operation, shape ssa.Shape, cond ssa.Cond) ssa.Operation {
+			op.Shape, op.Cond = shape, cond
+			return op
+		}
+
+		type prelude = []ssa.Operation
+		var ops []ssa.Operation
+		before := map[ssa.Op]prelude{}
+		add := func(op ssa.Operation, first ...ssa.Operation) {
+			ops = append(ops, op)
+			before[op.Op] = first
+		}
+		add(of(ssa.OpConst, 1))
+		add(ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Results: []ssa.Value{1}})
+		add(ssa.Operation{Op: ssa.OpStore, Slot: ssa.Slot{Space: ssa.SpaceLocal}, Args: []ssa.Value{1}})
+		add(of(ssa.OpGuardKind, 1, 9))
+		add(array)
+		add(ssa.Operation{Op: ssa.OpGuardBounds, Args: []ssa.Value{1, 2}})
+		add(of(ssa.OpGuardValue, 3, 1, 2))
+		add(ssa.Operation{Op: ssa.OpRefRetain, Args: []ssa.Value{9}})
+		add(ssa.Operation{Op: ssa.OpRefRelease, Args: []ssa.Value{9}})
+		add(view, array)
+		add(of(ssa.OpArrayBound, 3, 1, 13), array, view)
+		add(of(ssa.OpBox, 9, 1))
+		add(of(ssa.OpSelect, 3, 1, 2, 14))
+		for op := ssa.OpIntAdd; op <= ssa.OpIntRotr; op++ {
+			add(of(op, 3, 1, 2))
+		}
+		for _, op := range []ssa.Op{ssa.OpIntClz, ssa.OpIntCtz, ssa.OpIntPopcnt, ssa.OpIntSExt8, ssa.OpIntSExt16, ssa.OpIntSExt32, ssa.OpIntSExt, ssa.OpIntZExt, ssa.OpIntWrap} {
+			add(of(op, 3, 1))
+		}
+		add(with(of(ssa.OpIntCmp, 14, 1, 2), ssa.Shape{}, ssa.CondEQ))
+		add(of(ssa.OpIntSIToFP, 15, 1))
+		add(of(ssa.OpIntUIToFP, 15, 1))
+		add(of(ssa.OpIntBitcast, 4, 7))
+		for op := ssa.OpIntSAddOvf; op <= ssa.OpIntUMulOvf; op++ {
+			add(ssa.Operation{Op: op, Args: []ssa.Value{1, 2}, Results: []ssa.Value{3, 14}})
+		}
+		for op := ssa.OpFloatAdd; op <= ssa.OpFloatCopysign; op++ {
+			add(of(op, 15, 7, 8))
+		}
+		for op := ssa.OpFloatNeg; op <= ssa.OpFloatNearest; op++ {
+			add(of(op, 15, 7))
+		}
+		add(with(of(ssa.OpFloatCmp, 14, 7, 8), ssa.Shape{}, ssa.CondOEQ))
+		add(of(ssa.OpFloatFPExt, 15, 6))
+		add(of(ssa.OpFloatFPTrunc, 6, 7))
+		add(of(ssa.OpFloatFPToSISat, 1, 7))
+		add(of(ssa.OpFloatFPToUISat, 1, 7))
+		add(of(ssa.OpFloatBitcast, 15, 4))
+		add(with(of(ssa.OpRefCmp, 14, 9, 10), ssa.Shape{}, ssa.CondEQ))
+		add(of(ssa.OpRefIsNull, 14, 9))
+		add(with(of(ssa.OpRefTest, 14, 9), ssa.Shape{Elem: types.KindI32}, 0))
+		add(with(of(ssa.OpRefCast, 3, 9), ssa.Shape{Elem: types.KindI32}, 0))
+		add(with(of(ssa.OpStringCmp, 14, 9, 10), ssa.Shape{}, ssa.CondEQ))
+		add(of(ssa.OpStringLen, 3, 9))
+		add(with(of(ssa.OpArrayNewDefault, 11, 1), ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32}, 0))
+		add(of(ssa.OpArrayGet, 3, 12, 1), array)
+		add(ssa.Operation{Op: ssa.OpArraySet, Args: []ssa.Value{12, 1, 2}}, array)
+		add(of(ssa.OpArrayLen, 3, 12), array)
+		add(with(of(ssa.OpStructNewDefault, 11), ssa.Shape{Form: ssa.FormStruct}, 0))
+		add(of(ssa.OpStructGet, 3, 12, 1), record)
+		add(ssa.Operation{Op: ssa.OpStructSet, Args: []ssa.Value{12, 1, 2}}, record)
+		add(of(ssa.OpMapLen, 3, 12), table)
+		add(of(ssa.OpMapGet, 3, 12, 1), table)
+		add(ssa.Operation{Op: ssa.OpMapLookup, Args: []ssa.Value{12, 1}, Results: []ssa.Value{3, 14}}, table)
+		add(ssa.Operation{Op: ssa.OpMapSet, Args: []ssa.Value{12, 1, 2}}, table)
+		add(ssa.Operation{Op: ssa.OpMapDelete, Args: []ssa.Value{12, 1}}, table)
+		add(ssa.Operation{Op: ssa.OpNext, Args: []ssa.Value{9}, Shape: ssa.Shape{Form: ssa.FormMap, Key: types.KindI32, Elem: types.KindI32}, Results: []ssa.Value{14, 1, 2}})
+
+		// An OpState names values and emits nothing; OpExec and OpCall have
+		// their units by opcode and by form.
+		require.Len(t, before, int(ssa.OpNext)+1-3)
+		for _, op := range ops {
+			t.Run(op.Op.String(), func(t *testing.T) {
+				m, a := arm64.New(), asm.New(target.New())
+				m.Prologue(a, r, compile.Layout{Continuation: continuation}, nil)
+				for _, first := range before[op.Op] {
+					require.True(t, lowers(m, a, first, r))
+				}
+
+				require.True(t, lowers(m, a, op, r))
+			})
+		}
+	})
+
+	t.Run("calls, resumes, and suspends", func(t *testing.T) {
+		r := regs{1: ssa.TypeI32, 2: ssa.TypeRef, 3: ssa.TypeF64, 4: ssa.TypeRef, 6: ssa.TypeI32, 7: ssa.TypeRef, 8: ssa.TypeI32}
+		live := asm.NewVReg(9, asm.RegTypeInt, asm.Width32)
+		layout := compile.Layout{Continuation: continuation}
+		// The machine makes end and entry first.
+		entry := asm.Label(1)
+		known := func(k marks) compile.Call {
+			return compile.Call{Callee: 5, Target: 2, Owned: true, Args: []ssa.Value{1}, Results: []ssa.Value{3}, Base: 4, End: 7, Live: []asm.VReg{live}, Stub: k.stub, Join: k.fallback, Return: k.back}
+		}
+		point := func(k marks) *compile.Point {
+			return &compile.Point{Mark: 0x20007, IP: 12, Base: 3, Stack: []ssa.Operand{{Value: 1}}, Locals: []ssa.Local{{Index: 0, Value: 4}}, Pad: k.pad, Entry: k.entry, Rewinds: true}
+		}
+		// load is a load of the continuation's field at offset into W16.
+		state := func(word uint8) []asm.Instruction {
+			return rows(target.CMPI(target.X16, uint16(word)))
+		}
+		code := vr(1)
+		room := func(k marks) []asm.Instruction {
+			return rows(
+				target.ADDI(target.X16, target.X25, 56), target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
+				target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBHI, k.stub),
+				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetEdge)), target.CMP(target.X27, target.X17), target.BCondLabel(target.OpBCS, k.stub),
+				target.SUBSI(target.X24, target.X24, 1), target.BCondLabel(target.OpBLE, exit),
+			)
+		}
+		released := rows(target.CMPI(target.X17, 1), target.BCondLabel(target.OpBLE, exit))
+
+		for _, c := range []struct {
+			name   string
+			form   ssa.Form
+			shape  ssa.Shape
+			site   func(k marks, c *caller)
+			served bool
+			want   func(k marks) [][]asm.Instruction
+			absent func(k marks) []asm.Instruction
+		}{
+			{
+				name: "a call goes through the natives table and leaves for the interpreter without room",
+				site: func(k marks, s *caller) { s.call = known(k) },
+				want: func(k marks) [][]asm.Instruction {
+					return [][]asm.Instruction{
+						rows(target.STR(target.X16, target.X25, 32), target.LDR(code, arm64.Ctx, int16(jit.OffsetNatives)), target.LDI(target.X16, 5), target.LDRR(code, code, target.X16), target.CBZLabel(code, k.stub)),
+						room(k),
+						rows(target.ADDI(target.X25, target.X25, 32), target.BLR(code), target.USE(live), target.SUBI(target.X25, target.X25, 32)),
+						released,
+						rows(target.LDR(r.Reg(3), target.X25, 32)),
+					}
+				},
+			},
+			{
+				name: "a self call branches to its entry and a borrowed target is not released",
+				site: func(k marks, s *caller) {
+					s.call = known(k)
+					s.call.Callee, s.call.Owned = 0, false
+				},
+				want: func(k marks) [][]asm.Instruction {
+					return [][]asm.Instruction{room(k), rows(target.BLLabel(entry), target.USE(live), target.SUBI(target.X25, target.X25, 32), target.LDR(r.Reg(3), target.X25, 32))}
+				},
+				absent: func(marks) []asm.Instruction { return rows(target.LDR(code, arm64.Ctx, int16(jit.OffsetNatives))) },
+			},
+			{
+				name:  "a closure call hands over its upvals",
+				form:  ssa.FormClosure,
+				shape: ssa.Shape{Captures: 1},
+				site:  func(k marks, s *caller) { s.call = known(k) },
+				want: func(marks) [][]asm.Instruction {
+					return [][]asm.Instruction{rows(target.LDR(vr(3), vr(3), int16(jit.OffsetClosureUpvals)), target.STR(vr(3), arm64.Ctx, int16(jit.OffsetUpvals)))}
+				},
+			},
+			{
+				name: "register arguments travel in X0 and register results come back in it",
+				site: func(k marks, s *caller) {
+					s.call = known(k)
+					s.call.Arguments, s.call.Registers = []types.Kind{types.KindI32}, []types.Kind{types.KindF64}
+				},
+				want: func(marks) [][]asm.Instruction {
+					w0 := asm.NewPReg(target.X0.ID(), asm.RegTypeInt, asm.Width32)
+					return [][]asm.Instruction{rows(target.MOV(w0, r.Reg(1)), target.BLR(code), target.USE(target.X0), target.DEF(target.X0), target.USE(live)), rows(target.FMOV(r.Reg(3), target.X0))}
+				},
+			},
+			{
+				name: "a scalar argument of a ref parameter travels as its boxed slot word",
+				site: func(k marks, s *caller) {
+					s.call = known(k)
+					s.call.Arguments = []types.Kind{types.KindRef}
+				},
+				want: func(marks) [][]asm.Instruction {
+					return [][]asm.Instruction{rows(target.LDR(target.X0, target.X25, 0), target.BLR(code))}
+				},
+			},
+			{
+				name: "a call that may suspend marks its pad and writes its rewind entry past the body",
+				site: func(k marks, s *caller) {
+					s.call = known(k)
+					s.call.Point, s.call.Lent = point(k), []int{0}
+				},
+				want: func(k marks) [][]asm.Instruction {
+					return [][]asm.Instruction{
+						rows(target.BLR(code), target.MARK(k.pad)),
+						rows(target.SUBI(target.X25, target.X25, 32), target.UXTW(target.X16, r.Reg(1))),
+						rows(target.CMP(target.X27, vr(4))),
+						rows(target.MARKImm(7), target.MARKImm(2)),
+						rows(target.ADDI(target.X25, target.X25, 32), target.LDR(target.X16, target.X27, int16(jit.RecordEntry)), target.ADRLabel(target.LR, k.back), target.BR(target.X16)),
+					}
+				},
+			},
+			{
+				name:   "a frame past the reach of an immediate is the interpreter's",
+				site:   func(k marks, s *caller) { s.call = known(k); s.call.End = 512 },
+				served: true,
+			},
+			{
+				name: "a callee known by its signature alone is the interpreter's call",
+				form: ssa.FormSignature,
+				site: func(k marks, s *caller) { s.call = known(k) },
+				want: func(k marks) [][]asm.Instruction {
+					return [][]asm.Instruction{rows(target.STR(target.X16, target.X25, 32), target.BLabel(k.stub), target.LDR(r.Reg(3), target.X25, 32))}
+				},
+			},
+			{
+				name: "a RESUME of an unknown body is the interpreter's, which leaves every clause's values in slots",
+				form: ssa.FormResume,
+				site: func(k marks, s *caller) {
+					s.resume = compile.Resume{Call: known(k), Clauses: []compile.Clause{{Values: []ssa.Value{6, 7}}}}
+				},
+				want: func(k marks) [][]asm.Instruction {
+					return [][]asm.Instruction{rows(target.BLabel(k.stub), target.LDR(r.Reg(3), target.X25, 32), target.LDR(r.Reg(6), target.X25, 32), target.LDR(r.Reg(7), target.X25, 40))}
+				},
+			},
+			{
+				name:  "a RESUME starts a fresh body and consumes it on return",
+				form:  ssa.FormResume,
+				shape: ssa.Shape{Function: 5},
+				site: func(k marks, s *caller) {
+					s.resume = compile.Resume{Call: known(k)}
+				},
+				want: func(marks) [][]asm.Instruction {
+					return [][]asm.Instruction{
+						rows(state(continuation.Fresh), target.BCondLabel(target.OpBNE, exit)),
+						rows(target.LDI(target.X16, uint64(continuation.Running)), target.STRB(target.X16, vr(2), int16(continuation.State)), target.STR(target.XZR, vr(2), int16(continuation.Held))),
+						rows(target.LDI(target.X16, uint64(continuation.Consumed)), target.STRB(target.X16, vr(6), int16(continuation.State))),
+					}
+				},
+			},
+			{
+				name:  "a RESUME rewinds a suspended body under a prompt and reads the clause it suspends to",
+				form:  ssa.FormResume,
+				shape: ssa.Shape{Function: 5},
+				site: func(k marks, s *caller) {
+					s.resume = compile.Resume{Call: known(k), Tags: 0b11, Takes: 0b111, Selector: 8, Clauses: []compile.Clause{{Bit: 0, Values: []ssa.Value{6}}, {Bit: 1, Values: []ssa.Value{7}}}}
+					s.resume.Point = point(k)
+				},
+				want: func(k marks) [][]asm.Instruction {
+					return [][]asm.Instruction{
+						rows(state(continuation.Suspended), target.BCondLabel(target.OpBNE, exit)),
+						// The image's mark is in its rewind entry's slot.
+						rows(target.ANDI(target.X16, target.X17, jit.Rewinds-1)),
+						rows(target.STR(target.XZR, vr(2), int16(continuation.Stack+jit.OffsetSliceLen))),
+						rows(target.LDI(target.X17, 0b11)),
+						rows(target.LDR(r.Reg(2), target.X16, int16(jit.PromptCont))),
+						rows(target.LDI(r.Reg(8), 2)),
+						rows(target.LDR(target.X16, vr(17), int16(continuation.Mark)), target.LDI(target.X17, 1)),
+						rows(target.LDI(r.Reg(8), 1)),
+						// The pad pops the prompt into the image; the entry pushes it again.
+						rows(target.STR(target.X16, vr(29), int16(continuation.Prompt.SP))),
+						rows(target.MARKImm(7), target.MARKImm(2)),
+						rows(target.LDR(target.X16, target.X27, int16(jit.RecordEntry)), target.ADRLabel(target.LR, k.back), target.BR(target.X16)),
+					}
+				},
+			},
+			{
+				name: "a SUSPEND native code cannot write falls back",
+				form: ssa.FormSuspend,
+				site: func(k marks, s *caller) { s.suspend = compile.Suspend{Overflow: k.overflow} },
+				want: func(k marks) [][]asm.Instruction { return [][]asm.Instruction{rows(target.BLabel(k.overflow))} },
+			},
+			{
+				name: "a SUSPEND writes the image at the body root, else unwinds, and skips prompts that do not take its tag",
+				form: ssa.FormSuspend,
+				site: func(k marks, s *caller) {
+					s.suspend = compile.Suspend{Bit: 1, Params: []ssa.Value{6}, Results: []ssa.Value{1}, Return: k.back, Point: point(k), Fallback: k.fallback, Overflow: k.overflow}
+				},
+				want: func(k marks) [][]asm.Instruction {
+					return [][]asm.Instruction{
+						rows(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBHI, k.overflow)),
+						rows(target.TSTI(target.X16, 1<<1)),
+						rows(target.CMPI(target.X17, 1)),
+						// The body root: the whole image, then back to the resumer.
+						rows(target.LDI(target.X16, 2), target.STR(target.X16, vr(5), int16(continuation.Mark))),
+						rows(target.LDI(target.X16, uint64(continuation.Suspended)), target.STRB(target.X16, vr(5), int16(continuation.State))),
+						// Deeper: every activation above the prompt must have a pad.
+						rows(target.LDI(target.X17, target.MarkBits), target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, k.fallback)),
+						rows(target.LDR(target.X16, vr(1), int16(jit.PromptTakes)), target.TSTI(target.X16, 1<<1), target.BCondLabel(target.OpBNE, k.fallback)),
+						rows(target.MARKImm(7), target.MARKImm(2)),
+						rows(target.LDR(r.Reg(1), target.X25, 24), target.BLabel(k.back)),
+					}
+				},
+			},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				m, a := arm64.New(), asm.New(target.New())
+				s := caller{regs: r, later: &[]func(){}}
+				m.Prologue(a, s, layout, nil)
+				k := marks{a.Label(), a.Label(), a.Label(), a.Label(), a.Label(), a.Label()}
+				c.site(k, &s)
+				op := ssa.Operation{Op: ssa.OpCall, Shape: c.shape}
+				op.Shape.Form = c.form
+				start := len(a.Rows())
+
+				require.Equal(t, !c.served, lowers(m, a, op, s))
+				for i := 0; i < len(*s.later); i++ {
+					(*s.later)[i]()
+				}
+
+				got := a.Rows()[start:]
+				if c.want != nil {
+					ordered(t, got, c.want(k)...)
+				}
+				if c.absent != nil {
+					for _, row := range c.absent(k) {
+						require.NotContains(t, got, row)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("leaves what it cannot encode or does not know to the interpreter", func(t *testing.T) {
+		r := regs{1: ssa.TypeRef, 2: ssa.TypeI32, 3: ssa.TypeI32, 4: ssa.TypeRef, 5: ssa.TypeF32, 6: ssa.TypeF32, 7: ssa.TypeF32, 8: ssa.TypeF64}
+		wide := make([]ssa.Value, 4096)
+		for i := range wide {
+			wide[i] = 2
+		}
+		for _, c := range []struct {
+			name   string
+			op     ssa.Operation
+			before []ssa.Operation
+		}{
+			{name: "a slot past an immediate", op: ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceGlobal, Index: 4096}, Results: []ssa.Value{2}}},
+			{name: "an upval of a function without them", op: ssa.Operation{Op: ssa.OpStore, Slot: ssa.Slot{Space: ssa.SpaceUpval}, Args: []ssa.Value{2}}},
+			{name: "a kind no cell holds", op: ssa.Operation{Op: ssa.OpGuardKind, Args: []ssa.Value{1}, Results: []ssa.Value{4}}},
+			{name: "a shape native code does not know", op: ssa.Operation{Op: ssa.OpGuardShape, Args: []ssa.Value{1}, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindAny}, Results: []ssa.Value{4}}},
+			{name: "a bound of an array without a view", op: ssa.Operation{Op: ssa.OpArrayBound, Args: []ssa.Value{2, 1}, Results: []ssa.Value{3}}},
+			{name: "an array no guard proved", op: ssa.Operation{Op: ssa.OpArrayGet, Args: []ssa.Value{1, 2}, Results: []ssa.Value{3}}},
+			{name: "an append without a shape", op: ssa.Operation{Op: ssa.OpExec, Code: instr.ARRAY_APPEND, Args: []ssa.Value{1, 2, 3}, Results: []ssa.Value{4}}},
+			{name: "a struct no guard proved", op: ssa.Operation{Op: ssa.OpStructGet, Args: []ssa.Value{1, 2}, Results: []ssa.Value{3}}},
+			{name: "a map no guard proved", op: ssa.Operation{Op: ssa.OpMapGet, Args: []ssa.Value{1, 2}, Results: []ssa.Value{3}}},
+			{name: "a walker of an unknown form", op: ssa.Operation{Op: ssa.OpNext, Args: []ssa.Value{1}, Results: []ssa.Value{3, 4}}},
+			{name: "a test of a scalar word", op: ssa.Operation{Op: ssa.OpRefTest, Args: []ssa.Value{2}, Shape: ssa.Shape{Form: ssa.FormAny}, Results: []ssa.Value{3}}},
+			{name: "a cast to an unknown type", op: ssa.Operation{Op: ssa.OpRefCast, Args: []ssa.Value{1}, Shape: ssa.Shape{Form: ssa.FormClosure}, Results: []ssa.Value{4}}},
+			{name: "an unordered float comparison", op: ssa.Operation{Op: ssa.OpFloatCmp, Cond: ssa.CondUEQ, Args: []ssa.Value{5, 6}, Results: []ssa.Value{3}}},
+			{name: "an exec without a unit", op: ssa.Operation{Op: ssa.OpExec, Code: instr.STRING_CONCAT, Args: []ssa.Value{1, 1}, Results: []ssa.Value{4}}},
+			{
+				name:   "an append of more values than an immediate",
+				before: []ssa.Operation{{Op: ssa.OpGuardShape, Args: []ssa.Value{1}, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32}, Results: []ssa.Value{4}}},
+				op:     ssa.Operation{Op: ssa.OpExec, Code: instr.ARRAY_APPEND, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32}, Args: append(append([]ssa.Value{4}, wide...), 2), Results: []ssa.Value{4}},
+			},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				m, a := arm64.New(), asm.New(target.New())
+				m.Prologue(a, r, compile.Layout{}, nil)
+				for _, op := range c.before {
+					require.True(t, lowers(m, a, op, r))
+				}
+				start := len(a.Rows())
+
+				require.False(t, lowers(m, a, c.op, r))
+				require.Empty(t, a.Rows()[start:], "a refused operation emits nothing")
+			})
+		}
+	})
+
+	t.Run("materializes what an immediate field cannot hold", func(t *testing.T) {
+		r := regs{1: ssa.TypeRef, 2: ssa.TypeI32, 3: ssa.TypeI32, 4: ssa.TypeRef, 5: ssa.TypeF32, 6: ssa.TypeF32, 7: ssa.TypeF32}
+		values := func(n int) []ssa.Value {
+			out := make([]ssa.Value, n)
+			for i := range out {
+				out[i] = 2
+			}
+			return out
+		}
+		fields := make([]types.StructField, 4097)
+		for i := range fields {
+			fields[i] = types.NewStructField(types.TypeI32())
+		}
+		record := types.NewStructType(fields...)
+		for _, c := range []struct {
+			name   string
+			word   uint64
+			op     ssa.Operation
+			before []ssa.Operation
+			want   [][]asm.Instruction
+		}{
+			{
+				name: "a negative constant compares by CMN",
+				word: uint64(uint32(0xFFFFFFFF)),
+				op:   ssa.Operation{Op: ssa.OpIntCmp, Cond: ssa.CondSLT, Args: []ssa.Value{2, 3}, Results: []ssa.Value{6}},
+				want: [][]asm.Instruction{rows(target.CMNI(r.Reg(2), 1))},
+			},
+			{
+				name: "an unsigned comparison of one loads it",
+				word: uint64(uint32(0xFFFFFFFF)),
+				op:   ssa.Operation{Op: ssa.OpIntCmp, Cond: ssa.CondULT, Args: []ssa.Value{2, 3}, Results: []ssa.Value{6}},
+				want: [][]asm.Instruction{rows(target.CMP(r.Reg(2), r.Reg(3)))},
+			},
+			{
+				name: "a float select",
+				op:   ssa.Operation{Op: ssa.OpSelect, Args: []ssa.Value{5, 6, 2}, Results: []ssa.Value{7}},
+				want: [][]asm.Instruction{rows(target.CMPI(r.Reg(2), 0), target.FCSEL(r.Reg(7), r.Reg(5), r.Reg(6), target.CondNE))},
+			},
+			{
+				name: "a closure of more upvals than an immediate",
+				op:   ssa.Operation{Op: ssa.OpGuardShape, Args: []ssa.Value{1}, Shape: ssa.Shape{Form: ssa.FormClosure, Captures: 4096}, Results: []ssa.Value{4}},
+				want: [][]asm.Instruction{rows(target.LDI(target.X17, 4096), target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBCC, exit))},
+			},
+			{
+				name: "a bin past an immediate offset",
+				op:   ssa.Operation{Op: ssa.OpStructNewDefault, Shape: ssa.Shape{Form: ssa.FormStruct, Index: 1000}, Results: []ssa.Value{4}},
+				want: [][]asm.Instruction{rows(target.LDI(target.X16, uint64(1000*jit.Sizes*int(jit.SizeofBin))), target.ADD(vr(1), vr(1), target.X16))},
+			},
+			{
+				name: "a struct of more fields than an immediate",
+				op:   ssa.Operation{Op: ssa.OpExec, Code: instr.STRUCT_NEW, Shape: ssa.Shape{Form: ssa.FormStruct}, Args: values(4097), Results: []ssa.Value{4}},
+				want: [][]asm.Instruction{rows(target.LDI(vr(8), 4096), target.LSLI(vr(9), vr(8), 3))},
+			},
+			{
+				name:   "a constant index past an immediate is checked in a register",
+				word:   4096,
+				before: []ssa.Operation{{Op: ssa.OpGuardShape, Args: []ssa.Value{1}, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32}, Results: []ssa.Value{4}}},
+				op:     ssa.Operation{Op: ssa.OpArrayGet, Args: []ssa.Value{4, 3}, Results: []ssa.Value{2}},
+				want:   [][]asm.Instruction{rows(target.BCondLabel(target.OpBCS, exit))},
+			},
+			{
+				name:   "a constant field past an immediate is addressed by register",
+				word:   4096,
+				before: []ssa.Operation{{Op: ssa.OpGuardShape, Args: []ssa.Value{1}, Shape: ssa.Shape{Form: ssa.FormStruct}, Results: []ssa.Value{4}}},
+				op:     ssa.Operation{Op: ssa.OpStructGet, Args: []ssa.Value{4, 3}, Results: []ssa.Value{2}},
+				want:   [][]asm.Instruction{rows(target.SXTW(vr(5), r.Reg(3)))},
+			},
+			{
+				name:   "an f32 map key folds -0 into +0",
+				before: []ssa.Operation{{Op: ssa.OpGuardShape, Args: []ssa.Value{1}, Shape: ssa.Shape{Form: ssa.FormMap, Key: types.KindF32, Elem: types.KindI32}, Results: []ssa.Value{4}}},
+				op:     ssa.Operation{Op: ssa.OpMapGet, Args: []ssa.Value{4, 5}, Results: []ssa.Value{2}},
+				want:   [][]asm.Instruction{rows(target.TSTI(target.X16, 1<<31-1))},
+			},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				m, a := arm64.New(), asm.New(target.New())
+				s := declared{Site: known{Site: r, words: map[ssa.Value]uint64{3: c.word}}, typ: record}
+				m.Prologue(a, s, compile.Layout{}, nil)
+				for _, op := range c.before {
+					require.True(t, lowers(m, a, op, s))
+				}
+				start := len(a.Rows())
+
+				require.True(t, lowers(m, a, c.op, s))
+
+				ordered(t, a.Rows()[start:], c.want...)
+			})
+		}
+	})
+
 	type emit2 = func(dst, src asm.Reg) asm.Instruction
 	type emit3 = func(dst, src1, src2 asm.Reg) asm.Instruction
 	type test struct {
@@ -5084,6 +5594,20 @@ func TestMachine_Branch(t *testing.T) {
 			target.BLabel(labels[len(labels)-1]))
 		require.Equal(t, want, rows[len(rows)-len(want):])
 	})
+
+	t.Run("compares a case past an immediate through a register", func(t *testing.T) {
+		m, a := arm64.New(), asm.New(target.New())
+		m.Prologue(a, r, compile.Layout{}, nil)
+		labels := make([]asm.Label, 4098)
+		for i := range labels {
+			labels[i] = a.Label()
+		}
+		start := len(a.Rows())
+
+		m.Branch(ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{1}}, labels, labels[len(labels)-1])
+
+		ordered(t, a.Rows()[start:], rows(target.LDI(target.W16, 4096), target.CMP(r.Reg(1), target.W16), target.BCondLabel(target.OpBEQ, labels[4096])))
+	})
 }
 
 func TestMachine_Return(t *testing.T) {
@@ -5468,4 +5992,21 @@ func enter(t testing.TB, stack []types.Boxed) *jit.Context {
 func address[T any](t testing.TB, s []T) uintptr {
 	t.Cleanup(func() { runtime.KeepAlive(s) })
 	return uintptr(unsafe.Pointer(&s[0]))
+}
+
+// ordered requires every fragment in rows, one after another.
+func ordered(t *testing.T, rows []asm.Instruction, fragments ...[]asm.Instruction) {
+	t.Helper()
+	at := 0
+	for i, want := range fragments {
+		next := -1
+		for j := at; j+len(want) <= len(rows); j++ {
+			if reflect.DeepEqual(rows[j:j+len(want)], want) {
+				next = j + len(want)
+				break
+			}
+		}
+		require.NotEqual(t, -1, next, "fragment %d %v is not past row %d of %v", i, want, at, rows)
+		at = next
+	}
 }
