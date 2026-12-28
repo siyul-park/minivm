@@ -26,6 +26,16 @@ func regResume(n *node, i *Interpreter) *node {
 			return next
 		}
 	}
+	// The plan counts the values by the handle's static type, which a verified
+	// program need not keep: a continuation of other counts leaves register
+	// code.
+	takes := n.src.Takes
+	if ref := i.regs.get(n.a + uint16(len(takes)-1)); ref.IsRef() {
+		c, ok := i.heap.At(ref.Ref()).(*Continuation)
+		if ok && (c.state == fresh || c.state == suspended) && !c.fits(i.tags, n.src.Form.Code == instr.RESUME_THROW, len(takes)-1, len(n.src.Gives)) {
+			return i.depart(n)
+		}
+	}
 	return regExec(n, i)
 }
 

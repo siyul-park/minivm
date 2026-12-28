@@ -17752,6 +17752,22 @@ func TestInterpreter_Run(t *testing.T) {
 					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.CALL)
 				}, program.WithGlobals(types.TypeAny())),
 			},
+			{
+				name: "a resume passes what the suspended continuation takes, not what its slot states",
+				prog: resumer(t),
+			},
+			{
+				name: "a resume takes what the continuation returns, not what its slot states",
+				prog: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+					program.WithConstants(
+						types.NewFunctionBuilder(&types.FunctionType{
+							Params:  []types.Type{types.NewContinuationType(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})},
+							Returns: []types.Type{types.TypeI32()},
+						}).Emit(instr.LOCAL_GET, 0).Emit(instr.RESUME, 0, 0).Emit(instr.RETURN).MustBuild(),
+						types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32(), types.TypeI32()}}).
+							Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.RETURN).MustBuild(),
+					)),
+			},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {

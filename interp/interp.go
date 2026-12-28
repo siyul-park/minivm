@@ -2155,18 +2155,13 @@ func (i *Interpreter) resume(cl *clause, throw bool) {
 	if !throw && cl != nil && c.cursor != nil && i.step(c, cl, addr) {
 		return
 	}
-	n := 1
-	switch {
-	case c.state == consumed:
+	switch c.state {
+	case consumed:
 		panic(ErrContinuationConsumed)
-	case c.state == running:
+	case running:
 		panic(ErrContinuationRunning)
-	case throw:
-	case c.state == fresh:
-		n = len(c.Typ.Params)
-	default:
-		n = len(c.label(i.tags).Type.Returns)
 	}
+	n := c.arity(i.tags, throw)
 	if i.sp < n+1 {
 		panic(ErrStackUnderflow)
 	}

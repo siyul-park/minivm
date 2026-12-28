@@ -215,6 +215,25 @@ func (c *Continuation) consume(heap *types.Heap) {
 	}
 }
 
+// fits reports that a resume of c takes takes values and, when its body
+// returns, gives gives of them. A walker returns none.
+func (c *Continuation) fits(tags []*types.Tag, throw bool, takes, gives int) bool {
+	return c.arity(tags, throw) == takes && (c.cursor != nil || c.Typ == nil || len(c.Typ.Returns) == gives)
+}
+
+// arity is the number of values a resume of c, fresh or suspended, takes: the
+// exception a throw raises, the params of a body not yet started, else what the
+// tag it suspended with returns.
+func (c *Continuation) arity(tags []*types.Tag, throw bool) int {
+	switch {
+	case throw:
+		return 1
+	case c.state == fresh:
+		return len(c.Typ.Params)
+	}
+	return len(c.label(tags).Type.Returns)
+}
+
 // runs reports whether a resume of c, a throw when throw, runs code: a throw at
 // a fresh continuation, a host body, or a bare one ends it without running.
 func (c *Continuation) runs(throw bool) bool {
