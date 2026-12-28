@@ -330,7 +330,9 @@ func (i *Interpreter) bridge(n *node) *node {
 	f := i.record(n)
 	base := f.bp + f.routine.slots + n.src.Low
 	takes := n.src.Takes
-	i.boxTakes(base, takes)
+	if n.x.boxes {
+		i.boxTakes(base, takes)
+	}
 	for _, at := range n.src.Lent {
 		i.heap.Retain(i.regs.get(at))
 	}
@@ -340,7 +342,7 @@ func (i *Interpreter) bridge(n *node) *node {
 	} else {
 		callee = i.regs.get(n.a)
 	}
-	if n.k != 0 || !slices.Contains(n.src.Release, n.a) {
+	if n.k != 0 || !n.x.owned {
 		i.heap.Retain(callee)
 	}
 	top := base + len(takes) + 1
@@ -380,7 +382,16 @@ func (i *Interpreter) host(n *node, fn *HostFunction, base, top int) *node {
 	if i.fr != f {
 		return nil
 	}
-	return i.afterHost(i.resumeAt(n))
+	// Results that are already the words registers hold need no more than the
+	// frame; an i64, or a result of another kind, takes the general way.
+	for j, k := range n.src.Gives {
+		if k == types.KindI64 || k != types.KindRef && i.stack[base+j].Kind() != k {
+			return i.afterHost(i.resumeAt(n))
+		}
+	}
+	i.regs = i.frameWindow(f.bp)
+	f.phase = standing
+	return i.afterHost(n.next)
 }
 
 // regTail replaces the frame by one of the callee.

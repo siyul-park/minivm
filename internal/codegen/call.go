@@ -309,8 +309,14 @@ func invoke(targetSlots, advance int, tail bool) []jen.Code {
 		),
 		releaseArgs(jen.Id("args")),
 	)
+	// The one target slot holds the callee, always a reference.
 	if targetSlots > 0 {
-		body = append(body, releaseArgs(jen.Id("i").Dot("stack").Index(jen.Id("top").Op("-").Lit(targetSlots).Op(":").Id("top"))))
+		slot := jen.Id("i").Dot("stack").Index(jen.Id("top").Op("-").Lit(1))
+		body = append(body,
+			jen.Id("callee").Op(":=").Add(slot),
+			jen.Add(slot).Op("=").Qual(typesPkg, "BoxedNull"),
+			jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("callee")),
+		)
 	}
 	// The words past the returns are above sp once it drops, so the whole
 	// window copies without a bound on the returns.

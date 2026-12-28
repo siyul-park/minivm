@@ -66,6 +66,9 @@ type link struct {
 	clause *clause
 	// weight is the work of a back edge of a node that branches both ways.
 	weight int
+	// boxes reports that a call takes an i64, owned that its callee register
+	// is an operand, whose count the call takes over.
+	boxes, owned bool
 }
 
 // routine is one function in register code.
@@ -381,7 +384,7 @@ func (i *Interpreter) bindNode(u *routine, n int) {
 		out.run = regResume
 	case compiled.OpCall:
 		out.k = src.Imm
-		out.x = &link{}
+		out.x = &link{boxes: slices.Contains(src.Takes, types.KindI64), owned: slices.Contains(src.Release, out.a)}
 		if src.Imm != 0 {
 			for _, at := range src.Lent {
 				out.x.kept |= 1 << (at - src.Dst)

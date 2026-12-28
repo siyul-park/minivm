@@ -122516,12 +122516,9 @@ var (
 								i.heap.Release(value)
 							}
 						}
-						for k, value := range i.stack[top-1 : top] {
-							if value.Kind() == types.KindRef {
-								i.stack[top-1 : top][k] = types.BoxedNull
-								i.heap.Release(value)
-							}
-						}
+						callee := i.stack[top-1]
+						i.stack[top-1] = types.BoxedNull
+						i.heap.Release(callee)
 						copy(i.stack[base:], results)
 						i.sp = base + returns
 						i.fr.ip += 1
@@ -122754,12 +122751,9 @@ var (
 								i.heap.Release(value)
 							}
 						}
-						for k, value := range i.stack[top-1 : top] {
-							if value.Kind() == types.KindRef {
-								i.stack[top-1 : top][k] = types.BoxedNull
-								i.heap.Release(value)
-							}
-						}
+						callee := i.stack[top-1]
+						i.stack[top-1] = types.BoxedNull
+						i.heap.Release(callee)
 						copy(i.stack[base:], results)
 						i.sp = base + returns
 						i.fr.ip += 1
