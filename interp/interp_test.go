@@ -9234,7 +9234,7 @@ func continuationRows() []runTest {
 		{name: "leaves an exception a continuation raises to the resumer", program: raisingBody(), values: []types.Value{types.I32(7 + 1)}, exits: []string{"bridge", "resume"}},
 		{name: "walks an array by element", program: elementWalk(), values: []types.Value{types.I32(10 + 20 + 30)}, exits: []string{"resume"}},
 		{name: "walks an array by index and element", program: entryWalk(), values: []types.Value{types.I32(0 + 1 + 2 + 10 + 20 + 30)}, exits: []string{"resume"}},
-		{name: "walks an array to the elements appended during the walk", program: appendingWalk(), values: []types.Value{types.I32(7 + 100)}, exits: []string{"bridge", "resume"}},
+		{name: "walks an array to the elements appended during the walk", program: appendingWalk(), values: []types.Value{types.I32(7 + 100)}, exits: []string{"resume"}},
 		{name: "walks a string by rune", program: runeWalk(), values: []types.Value{types.I32(104 + 233 + 121)}, exits: []string{"resume"}},
 		{name: "walks a string by one-rune string", program: runeStringWalk(), values: []types.Value{types.I32(1 + 2 + 1)}, exits: []string{"resume"}},
 		{name: "steps a walker in place under a clause that takes another tag first", program: secondClause(), values: []types.Value{types.I32(10 + 20 + 30)}, threaded: true},
@@ -18792,6 +18792,123 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, got)
 		require.Equal(t, kept, refsOf(vm))
+	})
+
+	t.Run("appends into an array's spare capacity without leaving native code each time", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		cases := []struct {
+			name   string
+			elem   types.Type
+			values func(b *instr.Builder)
+			count  uint64
+		}{
+			{"i1", types.TypeI1(), func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1) }, 1},
+			{"i8", types.TypeI8(), func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1) }, 1},
+			{"i32", types.TypeI32(), func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 1) }, 2},
+			{"i64", types.TypeI64(), func(b *instr.Builder) { b.Emit(instr.I64_CONST, 1<<60) }, 1},
+			{"f32", types.TypeF32(), func(b *instr.Builder) { b.Emit(instr.F32_CONST, uint64(math.Float32bits(1.5))) }, 1},
+			{"f64", types.TypeF64(), func(b *instr.Builder) { b.Emit(instr.F64_CONST, math.Float64bits(2.5)) }, 1},
+			{"a reference", types.TypeAny(), func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }, 1},
+			{"a scalar held by reference", types.TypeAny(), func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1) }, 1},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				array := types.NewArrayType(tc.elem)
+				b := instr.NewBuilder()
+				loop, done := b.Label(), b.Label()
+				b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+				b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 2000).Emit(instr.I32_GE_S).BrIf(done)
+				b.Emit(instr.LOCAL_GET, 0)
+				tc.values(b)
+				b.Emit(instr.I32_CONST, tc.count).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+				b.Bind(done).Emit(instr.LOCAL_GET, 0)
+				code, err := b.Assemble()
+				require.NoError(t, err)
+				prog := program.New(code, program.WithTypes(array), program.WithConstants(types.String("held")), program.WithLocals(array, types.TypeI32()))
+
+				threaded := interp.MustNew(prog, interp.WithThreshold(-1))
+				defer threaded.Close()
+				require.NoError(t, threaded.Run(context.Background()))
+				want, err := threaded.Pop()
+				require.NoError(t, err)
+
+				profiler := prof.New()
+				vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+				defer vm.Close()
+				warm(t, vm, profiler)
+				vm.Flush()
+				before, entered := exitsOf(profiler)["bridge"], nativeEntries(profiler)
+				require.NoError(t, vm.Run(context.Background()))
+				vm.Flush()
+				require.Greater(t, nativeEntries(profiler), entered)
+				require.Less(t, exitsOf(profiler)["bridge"]-before, 100.0)
+				got, err := vm.Pop()
+				require.NoError(t, err)
+				require.Equal(t, plain(want), plain(got))
+				require.Equal(t, refsOf(threaded), refsOf(vm))
+			})
+		}
+	})
+
+	t.Run("keeps the length of an array the host holds while native code appends", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		array := types.NewArrayType(types.TypeI32())
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 0)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithTypes(array), program.WithLocals(array, types.TypeI32()))
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		length := func(v types.Value) int { return len(v.(types.TypedArray[int32])) }
+		// Each run appends to an array of spare capacity, which local 0 takes.
+		room := func() types.Value { return append(make(types.TypedArray[int32], 0, 1000), 1, 2, 3) }
+		run := func(addr int) int {
+			require.NoError(t, vm.SetLocal(0, types.BoxRef(addr)))
+			require.NoError(t, vm.Run(context.Background()))
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			vm.Reset()
+			vm.Flush()
+			return length(got)
+		}
+		alloc := func(v types.Value) int {
+			addr, err := vm.Alloc(v)
+			require.NoError(t, err)
+			return addr
+		}
+		poll(t, func() bool {
+			run(alloc(room()))
+			return nativeEntries(profiler) > 0
+		})
+
+		entered := nativeEntries(profiler)
+		pushed := room()
+		require.NoError(t, vm.Push(pushed))
+		word, err := vm.PopBoxed()
+		require.NoError(t, err)
+		require.Equal(t, []int{103, 3}, []int{run(word.Ref()), length(pushed)})
+
+		allocated := room()
+		addr := alloc(allocated)
+		loaded, err := vm.Load(addr)
+		require.NoError(t, err)
+		retained, err := vm.Retain(addr)
+		require.NoError(t, err)
+		require.Equal(t, []int{103, 3, 3, 3}, []int{run(addr), length(allocated), length(loaded), length(retained)})
+
+		addr = alloc(room())
+		stored := room()
+		require.NoError(t, vm.Store(addr, stored))
+		require.Equal(t, []int{103, 3}, []int{run(addr), length(stored)})
+		require.Greater(t, nativeEntries(profiler), entered)
 	})
 
 	t.Run("a served host call preserves a live float and returns mixed results", func(t *testing.T) {

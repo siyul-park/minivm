@@ -330,7 +330,13 @@ func (m *Machine) Lower(a *asm.Assembler, op ssa.Operation, s compile.Site) bool
 		m.release(a, s.Reg(op.Args[0]), s)
 		return true
 	case ssa.OpExec:
-		return op.Code == instr.STRUCT_NEW && m.structNew(a, op, s)
+		switch op.Code {
+		case instr.STRUCT_NEW:
+			return m.structNew(a, op, s)
+		case instr.ARRAY_APPEND:
+			return m.arrayAppend(a, op, s)
+		}
+		return false
 	default:
 		return op.Op.Data() && m.data(a, op, s)
 	}
@@ -2058,25 +2064,88 @@ func (m *Machine) arraySet(a *asm.Assembler, op ssa.Operation, s compile.Site) b
 			a.Emit(target.CMPI(val, 0), target.CSET(bit, target.CondNE))
 			val = bit
 		}
-		a.Emit(at.row(target.STRB, target.STRBR, val))
+		put(a, at, shape.Elem, val)
 	case 4:
-
-		at := m.element(a, s, op, ptr, ln, 2)
-		if shape.Elem == types.KindI32 {
-			a.Emit(at.row(target.STRW, target.STRWR, val))
-		} else {
-			a.Emit(at.row(target.STR, target.STRR, val))
-		}
+		put(a, m.element(a, s, op, ptr, ln, 2), shape.Elem, val)
 	default:
 		at := m.element(a, s, op, ptr, ln, 3)
 		if shape.Elem == types.KindRef {
 
 			m.replace(a, s, at, box(a, s, op.Args[2]))
 		} else {
-			a.Emit(at.row(target.STR, target.STRR, val))
+			put(a, at, shape.Elem, val)
 		}
 	}
 	return true
+}
+
+// arrayAppend stores the values of an array.append into the spare capacity of
+// its guarded array, converting each as threaded ARRAY_APPEND does, and grows
+// the slice header in place; a ref element holds its own reference, and the
+// result holds one more to the array. An array without room bridges before
+// anything is written, so threaded code grows it.
+func (m *Machine) arrayAppend(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
+	shape, ok := m.guards[op.Args[0]]
+	if !ok || shape != op.Shape {
+		return false
+	}
+	values := op.Args[1 : len(op.Args)-1]
+	if len(values) > imm12 {
+		return false
+	}
+	for _, v := range values {
+		kind := s.Type(v).Kind()
+		if shape.Elem == types.KindRef && kind == types.KindI64 || shape.Elem != types.KindRef && !converts(kind, shape.Elem) {
+			return false
+		}
+	}
+
+	full, resume := s.Bridge()
+	ref := s.Reg(op.Args[0])
+	header := m.container(a, ref)
+	if shape.Elem == types.KindRef {
+		a.Emit(target.ADDI(header, header, uint16(jit.OffsetArrayElems)))
+	}
+	ln, capacity, grown := m.vreg(), m.vreg(), m.vreg()
+	a.Emit(
+		target.LDR(ln, header, int16(jit.OffsetSliceLen)),
+		target.LDR(capacity, header, int16(jit.OffsetSliceCap)),
+		target.ADDI(grown, ln, uint16(len(values))),
+		target.CMP(grown, capacity),
+		target.BCondLabel(target.OpBHI, full),
+	)
+	shift := uint8(bits.TrailingZeros(uint(stride(shape.Elem))))
+	ptr := m.vreg()
+	a.Emit(target.LDR(ptr, header, 0))
+	next := m.offset(a, ptr, ln, shift)
+	for i, v := range values {
+		at := address{base: next, offset: int16(i << shift)}
+		if shape.Elem == types.KindRef {
+			word := m.vreg()
+			a.Emit(target.MOV(word, box(a, s, v)))
+			m.retain(a, word)
+			a.Emit(at.row(target.STR, target.STRR, word))
+			continue
+		}
+		put(a, at, shape.Elem, field(a, s, v, shape.Elem))
+	}
+	a.Emit(target.STR(grown, header, int16(jit.OffsetSliceLen)))
+	m.retain(a, ref)
+	m.Move(a, s.Reg(op.Results[0]), ref)
+	a.Bind(resume)
+	return true
+}
+
+// put stores val at an element of kind elem, of its storage width.
+func put(a *asm.Assembler, at address, elem types.Kind, val asm.Reg) {
+	switch {
+	case stride(elem) == 1:
+		a.Emit(at.row(target.STRB, target.STRBR, val))
+	case elem == types.KindI32:
+		a.Emit(at.row(target.STRW, target.STRWR, val))
+	default:
+		a.Emit(at.row(target.STR, target.STRR, val))
+	}
 }
 
 // structNew takes a struct.new's object from its type's bin and writes its

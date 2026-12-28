@@ -321,6 +321,16 @@ func (w *walker) operate(inst instr.Instruction) bool {
 		w.guard(len(w.stack)-3, ssa.Shape{Form: ssa.FormArray, Elem: kind})
 		w.apply(operation, pops, named, results)
 		return true
+	case instr.ARRAY_APPEND:
+		named, ok := w.check(operation, pops, results)
+		if !ok {
+			return false
+		}
+		if shape := w.appended(pops); shape.Form == ssa.FormArray {
+			w.guard(len(w.stack)-pops, shape)
+		}
+		w.apply(operation, pops, named, results)
+		return true
 	case instr.STRUCT_GET:
 		named, ok := w.check(operation, pops, results)
 		if !ok {
@@ -615,6 +625,8 @@ func (w *walker) apply(opcode instr.Opcode, pops, named int, results []fact) {
 	switch opcode {
 	case instr.STRUCT_SET:
 		shape = w.written()
+	case instr.ARRAY_APPEND:
+		shape = w.appended(pops)
 	case instr.STRUCT_NEW:
 		if results[0].structType != nil {
 			shape = w.allocation(results[0])
@@ -707,6 +719,16 @@ func (w *walker) allocation(result fact) ssa.Shape {
 		return ssa.Shape{Form: ssa.FormStruct, Type: uintptr(unsafe.Pointer(result.structType)), Index: index}
 	}
 	return ssa.Shape{Form: ssa.FormArray, Elem: result.arrayType.ElemKind, Type: uintptr(unsafe.Pointer(result.arrayType)), Index: index}
+}
+
+// appended is the specialization of an array.append of pops operands to an
+// array of a declared type, naming its element kind; else none.
+func (w *walker) appended(pops int) ssa.Shape {
+	array := w.array(w.Operand(pops - 1))
+	if array == nil {
+		return ssa.Shape{}
+	}
+	return ssa.Shape{Form: ssa.FormArray, Elem: array.ElemKind}
 }
 
 // written is the specialization of a struct.set of a constant field of a

@@ -593,7 +593,7 @@ func (i *Interpreter) Load(addr int) (types.Value, error) {
 	}
 	val := i.heap.At(addr)
 	i.own(addr, val)
-	return val, nil
+	return detach(val), nil
 }
 
 // Store transfers a concrete val to the slot at addr and releases the value it
@@ -646,6 +646,7 @@ func (i *Interpreter) Store(addr int, val types.Value) (err error) {
 	if i.foreign(val) {
 		return ErrTypeMismatch
 	}
+	val = detach(val)
 	i.heap.Set(addr, val)
 	i.own(addr, val)
 	i.heap.Dispose(addr, old)
@@ -684,7 +685,7 @@ func (i *Interpreter) Alloc(val types.Value) (addr int, err error) {
 	if i.owner(val) >= 0 || i.foreign(val) {
 		return 0, ErrTypeMismatch
 	}
-	addr = i.heap.Add(val)
+	addr = i.heap.Add(detach(val))
 	i.own(addr, val)
 	if fn, ok := val.(*types.Function); ok {
 		i.bind(addr, fn, true)
@@ -701,7 +702,7 @@ func (i *Interpreter) Retain(addr int) (types.Value, error) {
 	i.heap.Retain(types.BoxRef(addr))
 	val := i.heap.At(addr)
 	i.own(addr, val)
-	return val, nil
+	return detach(val), nil
 }
 
 // Release releases one reference the caller owns; the value is reclaimed with
@@ -791,7 +792,7 @@ func (i *Interpreter) Push(val types.Value) (err error) {
 	if i.owner(val) >= 0 || i.foreign(val) {
 		return ErrTypeMismatch
 	}
-	boxed := i.box(val)
+	boxed := i.box(detach(val))
 	if boxed.Kind() == types.KindRef {
 		i.own(boxed.Ref(), val)
 	}
@@ -814,7 +815,7 @@ func (i *Interpreter) Pop() (types.Value, error) {
 	}
 	val := i.heap.Detach(boxed.Ref())
 	i.own(boxed.Ref(), val)
-	return val, nil
+	return detach(val), nil
 }
 
 // PopBoxed transfers the stack word's reference to the caller without
@@ -3026,6 +3027,28 @@ func (i *Interpreter) remove(addr int) {
 func aliasable(val types.Value) bool {
 	typ := reflect.TypeOf(val)
 	return typ != nil && typ.Kind() == reflect.Pointer
+}
+
+// detach returns a typed array in a header of its own, its elements shared,
+// and any other value as it is. Every typed array crossing to or from the host
+// passes it, so native code appends to the header the heap holds without
+// changing the length the host's slice has.
+func detach(val types.Value) types.Value {
+	switch v := val.(type) {
+	case types.TypedArray[bool]:
+		return v
+	case types.TypedArray[int8]:
+		return v
+	case types.TypedArray[int32]:
+		return v
+	case types.TypedArray[int64]:
+		return v
+	case types.TypedArray[float32]:
+		return v
+	case types.TypedArray[float64]:
+		return v
+	}
+	return val
 }
 
 // deref is the T val references, keeping val's reference.
