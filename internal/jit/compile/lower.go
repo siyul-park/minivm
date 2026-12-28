@@ -61,6 +61,10 @@ type lowering struct {
 	err                    error
 }
 
+// rowsPerOp is how many instruction rows an operation lowers to, to presize
+// the assembler with.
+const rowsPerOp = 8
+
 // Lower emits code for f and its exit maps, for unit u: a call to u.Address is
 // its own recursion. An OSR unit's block 0 may carry parameters, the operand
 // stack the interpreter left at its header (transform.Translate roots there).
@@ -184,6 +188,11 @@ func newLowering(manager *pass.Manager, f *ssa.Function, u Unit, m Machine) (*lo
 	if l.marks == nil {
 		l.marks = &atomic.Uint64{}
 	}
+	ops := 0
+	for b := range f.Len() {
+		ops += len(f.Block(b).Operations)
+	}
+	l.a.Grow(rowsPerOp * ops)
 	l.a.Reserve(m.Reserve()...)
 	l.a.ReserveSlots(len(l.homes))
 	return l, nil

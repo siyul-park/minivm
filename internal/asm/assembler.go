@@ -65,6 +65,11 @@ func (a *Assembler) Emit(insts ...Instruction) {
 	a.insts = append(a.insts, insts...)
 }
 
+// Grow reserves room for n more instructions.
+func (a *Assembler) Grow(n int) {
+	a.insts = slices.Grow(a.insts, n)
+}
+
 // Rows returns the instruction rows before allocation and encoding.
 func (a *Assembler) Rows() []Instruction {
 	return slices.Clone(a.insts)
