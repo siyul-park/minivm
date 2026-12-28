@@ -17843,6 +17843,10 @@ func TestInterpreter_Run(t *testing.T) {
 			cancel()
 			return 0, nil, nil
 		})
+		// relays calls it in tail position, in a frame of its own.
+		relays := function(&types.FunctionType{}, nil, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL)
+		})
 		// No safepoint of a back edge or a call stands between the two calls.
 		for _, tt := range []struct {
 			name string
@@ -17852,12 +17856,21 @@ func TestInterpreter_Run(t *testing.T) {
 				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
 				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
 			}},
+			{name: "a callee in tail position", code: []instr.Instruction{
+				instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+			}},
+			{name: "a continuation of a host function", code: assembledBy(func(b *instr.Builder) {
+				for range 2 {
+					b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume(nil)
+				}
+			})},
 			{name: "a callee of a loop", code: assembledBy(func(b *instr.Builder) {
 				loop := b.Label()
 				b.Bind(loop).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Br(loop)
 			})},
 		} {
-			prog := program.New(tt.code, program.WithConstants(cancels))
+			prog := program.New(tt.code, program.WithConstants(cancels, relays))
 			registered(t, func() {
 				calls = 0
 				vm := interp.MustNew(prog)
@@ -17866,15 +17879,17 @@ func TestInterpreter_Run(t *testing.T) {
 				defer stop()
 				cancel = stop
 
-				// A function without a loop is compiled at its second entry.
-				_ = vm.Run(ctx)
-				vm.Reset()
-				calls = 0
-				ctx, stop = context.WithCancel(context.Background())
-				defer stop()
-				cancel = stop
-				require.ErrorIs(t, vm.Run(ctx), context.Canceled, tt.name)
-				require.Equal(t, 1, calls, tt.name)
+				// A function without a loop runs exact at its first entry and
+				// register code at its second.
+				for range 2 {
+					calls = 0
+					ctx, stop = context.WithCancel(context.Background())
+					defer stop()
+					cancel = stop
+					require.ErrorIs(t, vm.Run(ctx), context.Canceled, tt.name)
+					require.Equal(t, 1, calls, tt.name)
+					vm.Reset()
+				}
 			})
 		}
 	})

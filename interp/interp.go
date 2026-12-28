@@ -1389,6 +1389,16 @@ func (i *Interpreter) runUnits() error {
 			if i.left == left && (i.fp > fp || i.fp == fp && f.ip <= ip) {
 				i.left -= compiled.Grain
 			}
+			// An exact handler, which may fuse a call, does not say whether it
+			// ran host code, after which a cancelled run calls no host again.
+			if i.done != nil && f.ip != park {
+				select {
+				case <-i.done:
+					i.restoreFrames()
+					return i.ctx.Err()
+				default:
+				}
+			}
 		}
 		if f.ip == park {
 			err := i.stopped

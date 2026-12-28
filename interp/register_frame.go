@@ -157,6 +157,10 @@ func (i *Interpreter) runExact(n *node, sp int) *node {
 	depth, lent := i.fp, len(r.lent)
 	r.exact[f.addr][f.ip](i)
 	i.reclaim(lent)
+	// The handler may have run host code, also one that left the frame.
+	if i.done != nil && i.ctx.Err() != nil {
+		return i.stop(i.ctx.Err())
+	}
 	switch {
 	case i.fp > depth:
 		// A callee runs above; its return resumes the frame.
@@ -167,7 +171,7 @@ func (i *Interpreter) runExact(n *node, sp int) *node {
 	case i.fr != f || f.routine == nil:
 		return nil
 	}
-	return i.afterHost(i.resumeAt(n))
+	return i.resumeAt(n)
 }
 
 // afterHost continues at next once host code ran, unless the run was cancelled
