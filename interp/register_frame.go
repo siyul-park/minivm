@@ -234,7 +234,7 @@ func (i *Interpreter) resumeAt(n *node) *node {
 		f.clause = 0
 	}
 	for j, k := range gives {
-		if k != types.KindRef && !i.holdsKind(i.stack[base+j], k) {
+		if w := i.stack[base+j]; k != types.KindRef && w.Kind() != k && !i.holdsKind(w, k) {
 			f.phase = waiting
 			i.restoreFrame(i.fp - 1)
 			return nil
@@ -357,8 +357,15 @@ func (i *Interpreter) settle(w types.Boxed) types.Boxed {
 	return i.boxI64(int64(w))
 }
 
-// reclaim releases the cells lent since mark.
+// reclaim releases the cells lent since mark. It is small enough to inline, as
+// most calls lend none.
 func (i *Interpreter) reclaim(mark int) {
+	if len(i.registers.lent) > mark {
+		i.repay(mark)
+	}
+}
+
+func (i *Interpreter) repay(mark int) {
 	r := i.registers
 	for len(r.lent) > mark {
 		v := r.lent[len(r.lent)-1]
