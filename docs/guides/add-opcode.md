@@ -11,10 +11,9 @@ End-to-end checklist.
 | opcode value | `instr/opcode.go` |
 | mnemonic/width/stack effects | `instr/type.go` |
 | verifier | `program/verify.go` |
-| value operations | `interp/ops.go` |
-| handler writers, control lowering | `internal/codegen/` |
-| fusion patterns | `internal/codegen/pattern.go` |
-| generated handlers | `interp/threaded.go` |
+| declaration and meaning | `interp/op_*.go`, one file per subject |
+| handler generation | `internal/codegen/` |
+| generated tables | `interp/threaded.go`, `interp/register_ops.go` |
 | ARM64 encoding | `internal/asm/arm64/` |
 | SSA operation, effects, verify rule | `internal/ssa/` |
 | opcode↔operation table | `internal/transform/opcode.go` |
@@ -41,35 +40,35 @@ The agent `MUST` change `checker.step` only when metadata cannot validate the in
 
 The verifier `MUST` reject statically malformed bytecode and `MUST` leave runtime-dependent behavior to runtime.
 
-## Threaded Semantics
+## Declaration
 
-An opcode that computes a value from its operands is one Go function in `interp/ops.go`, marked `//op:<mnemonic>`, one per representation of its container. `internal/codegen` reads only the directive and the signature, checks both against `instr.Type`, and writes the handler:
+Every opcode is declared once: a handwritten Go function in `interp/op_*.go` marked `//op:<mnemonic>`. Its signature says what `internal/codegen` generates; the generator fails on an opcode with no declaration, or two.
+
+| Kind | Signature | Generated |
+|---|---|---|
+| value | a function over the operands, lowest on the stack first, such as `func i32Add(x, y int32) int32` | a handler of each tier, one per representation of the operands |
+| stack | `func(c *threader) func(*Interpreter)`, which decodes the immediates and returns the handler | nothing: the table holds the function |
+| register | `func(n *node, i *Interpreter) *node`, for an opcode that has a stack declaration | nothing: the table holds the function |
+
+An opcode that computes a value from its operands is a value declaration. One that needs the frame, the stack, or immediates is a stack declaration, and also a register declaration where register code runs it itself.
+
+A value signature reads:
 
 | In the signature | Meaning |
 |---|---|
 | `i *Interpreter`, first | the function retains, boxes, allocates, or runs host code |
 | `types.Type` or a `*types.…Type`, next, for an opcode that indexes a type | the immediate, resolved when the handler is built |
-| a Go scalar | the decoded operand, lowest on the stack first |
+| a Go scalar | the decoded operand |
 | a heap object type | the object a ref names; several functions of one opcode become a type switch, and no match is `ErrTypeMismatch` |
 | `types.Boxed` | the word itself |
 | result: a scalar, `types.Value`, `types.Boxed` | boxed; allocated; stored as it is, owned by the caller |
 | second result `bool`; last result `error` | an `i1` pushed on top; the trap |
 
-A function `MUST` borrow its operands and never release one, retain what it stores, and leave everything as it was when it returns a trap or panics. A function generic over `types.Scalar` is one operation per typed array.
+A value function `MUST` borrow its operands and never release one, retain what it stores, and leave everything as it was when it returns a trap or panics. A function generic over `types.Scalar` is one operation per typed array.
 
-An opcode that moves values or control (locals, stack moves, calls, branches, counted constructors) has a lowerer in `internal/codegen/lower.go` instead. Run `make generate` after either.
+A stack handler `MUST` advance `c.ip` by the instruction's width when it is built, advance the frame's `ip` by it when it runs, check stack bounds, and balance the references it takes.
 
-Fused handlers are still written by the lowerers; patterns select sequences and compile-time guards only.
-
-The agent `MUST NOT` edit `interp/threaded.go` directly.
-
-The agent `MUST` preserve:
-
-- compile-time IP advancement by the first absorbed instruction width;
-- runtime IP advancement by exact instruction width;
-- stack bounds checks;
-- borrow/retain/release ownership;
-- existing runtime error/panic conventions.
+The agent `MUST` run `make generate` after changing a declaration, and `MUST NOT` edit a generated file. Generated output `MUST` contain no timestamps or absolute paths; `make check-generated` fails on stale output.
 
 ## Native
 

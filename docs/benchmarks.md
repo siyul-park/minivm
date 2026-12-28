@@ -9,7 +9,7 @@ Compares deterministic workloads across minivm's threaded interpreter, JIT, Waze
 | Kernel | Threaded | Optimized | JIT | JIT speedup | Wazero | Native Go | Tengo | GopherLua | Goja | gpython | CPython | Yaegi |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | allocation-graph | 8.58 µs · 0B · 0a | 8.592 µs · 0B · 0a | 5.131 µs · 0B · 0a | 1.67× | — | 1.668 µs · 1024B · 128a | 37.43 µs · 96289B · 388a | 17.32 µs · 14376B · 256a | 72.95 µs · 78016B · 770a | 12.19 µs · 5712B · 266a | — | 30.1 µs · 2308B · 276a |
-| any-add-fused | 6.059 ms · 0B · 0a | 6.067 ms · 0B · 0a | 144.6 µs · 0B · 0a | 41.9× | — | 42.83 µs · 0B · 0a | — | — | — | — | — | 14.06 ms · 1600939B · 200021a |
+| any-add-dup | 6.059 ms · 0B · 0a | 6.067 ms · 0B · 0a | 144.6 µs · 0B · 0a | 41.9× | — | 42.83 µs · 0B · 0a | — | — | — | — | — | 14.06 ms · 1600939B · 200021a |
 | any-add-split | 8.604 ms · 0B · 0a | 6.06 ms · 0B · 0a | 145.1 µs · 0B · 0a | 59.3× | — | 42.82 µs · 0B · 0a | — | — | — | — | — | 14.05 ms · 1600909B · 200021a |
 | async-gather | 216.9 µs · 97400B · 429a | 216.2 µs · 97400B · 429a | 219.7 µs · 139752B · 718a | 0.987× | — | 175.9 µs · 3378B · 66a | — | 2.065 ms · 7219453B · 3249a | 1.385 ms · 777240B · 9707a | 422.8 µs · 186106B · 4529a | — | 387.8 µs · 58783B · 2596a |
 | binary-trees | 1.707 ms · 768B · 8a | 1.708 ms · 768B · 8a | 584.3 µs · 768B · 8a | 2.92× | — | 238.5 µs · 201936B · 8414a | 3.607 ms · 1468185B · 62877a | 10.1 ms · 6995675B · 92703a | 8.88 ms · 5198698B · 69052a | 25.83 ms · 19457588B · 280714a | — | 26.96 ms · 14926197B · 437692a |

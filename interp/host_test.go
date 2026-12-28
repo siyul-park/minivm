@@ -58,37 +58,34 @@ func TestNewHostFunction(t *testing.T) {
 		}
 	})
 
-	t.Run("suspends a tail call as its frame's caller would, fused or not", func(t *testing.T) {
-		for name, body := range map[string][]instr.Instruction{
-			"fused":   {instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.RETURN_CALL)},
-			"unfused": {instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.DROP), instr.MustNew(instr.RETURN_CALL)},
-		} {
-			tail := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(body...).MustBuild()
-			// outer calls tail and adds 100.
-			outer := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
-				instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
-			vm := interp.MustNew(program.New(nil, program.WithTags(ask), program.WithConstants(asking, tail, outer)), interp.WithThreshold(-1))
-			live := liveOf(vm)
-			for _, tt := range []struct {
-				slot int
-				want int32
-			}{{slot: 2, want: 141}, {slot: 1, want: 41}} {
-				fn, err := vm.Const(tt.slot)
-				require.NoError(t, err)
-				results := make([]types.Boxed, 2)
-				n, tag, err := vm.Invoke(context.Background(), fn, nil, results)
-				require.NoError(t, err, name)
-				require.Same(t, ask, tag)
-				require.Equal(t, 2, n)
+	t.Run("suspends a tail call as its frame's caller would", func(t *testing.T) {
+		tail := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.RETURN_CALL)).MustBuild()
+		// outer calls tail and adds 100.
+		outer := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+		vm := interp.MustNew(program.New(nil, program.WithTags(ask), program.WithConstants(asking, tail, outer)), interp.WithThreshold(-1))
+		live := liveOf(vm)
+		for _, tt := range []struct {
+			slot int
+			want int32
+		}{{slot: 2, want: 141}, {slot: 1, want: 41}} {
+			fn, err := vm.Const(tt.slot)
+			require.NoError(t, err)
+			results := make([]types.Boxed, 2)
+			n, tag, err := vm.Invoke(context.Background(), fn, nil, results)
+			require.NoError(t, err)
+			require.Same(t, ask, tag)
+			require.Equal(t, 2, n)
 
-				n, tag, err = vm.Resume(context.Background(), results[1], []types.Boxed{types.BoxI32(41)}, results)
-				require.NoError(t, err, name)
-				require.Nil(t, tag)
-				require.Equal(t, []types.Boxed{types.BoxI32(tt.want)}, results[:n], "%s from slot %d", name, tt.slot)
-			}
-			require.Equal(t, live, liveOf(vm), name)
-			require.NoError(t, vm.Close())
+			n, tag, err = vm.Resume(context.Background(), results[1], []types.Boxed{types.BoxI32(41)}, results)
+			require.NoError(t, err)
+			require.Nil(t, tag)
+			require.Equal(t, []types.Boxed{types.BoxI32(tt.want)}, results[:n], "from slot %d", tt.slot)
 		}
+		require.Equal(t, live, liveOf(vm))
+		require.NoError(t, vm.Close())
+
 	})
 
 	t.Run("suspends a continuation's tail call past a RESUME without a clause, whose resume delivers the continuation's returns", func(t *testing.T) {

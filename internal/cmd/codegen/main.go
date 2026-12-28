@@ -21,11 +21,11 @@ func main() {
 }
 
 func run(check bool, stdout io.Writer) error {
-	ops, err := os.ReadFile("interp/ops.go")
+	sources, err := read("interp")
 	if err != nil {
-		return fmt.Errorf("read operations: %w", err)
+		return fmt.Errorf("read declarations: %w", err)
 	}
-	files, err := codegen.Generate(ops)
+	files, err := codegen.Generate(sources)
 	if err != nil {
 		return fmt.Errorf("generate: %w", err)
 	}
@@ -41,6 +41,23 @@ func run(check bool, stdout io.Writer) error {
 		}
 	}
 	return nil
+}
+
+// read returns the op_*.go files of dir, which hold the declarations.
+func read(dir string) (map[string][]byte, error) {
+	names, err := filepath.Glob(filepath.Join(dir, "op_*.go"))
+	if err != nil {
+		return nil, err
+	}
+	sources := map[string][]byte{}
+	for _, name := range names {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return nil, err
+		}
+		sources[name] = data
+	}
+	return sources, nil
 }
 
 func verify(file codegen.File) error {

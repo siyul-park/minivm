@@ -422,7 +422,7 @@ func TestFoldPass_Run(t *testing.T) {
 		}{
 			{name: "a ref.test result", test: true, swapped: true},
 			{name: "a ref.test result compared with a param, which may be nonzero", test: true, param: true},
-			{name: "another i1 value, whose comparison with zero stays for superinstruction patterns"},
+			{name: "another i1 value, whose comparison with zero stays"},
 		} {
 			b := ssa.New("f")
 			entry, taken, fall := b.Block(), b.Block(), b.Block()

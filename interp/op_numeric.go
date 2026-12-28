@@ -3,18 +3,10 @@ package interp
 import (
 	"math"
 	"math/bits"
-	"unsafe"
 
+	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/types"
 )
-
-// Every value operation is declared here once, as a Go function: one per opcode
-// and representation of its operands. internal/codegen reads the directive and
-// the signature, and writes the handlers that call it.
-//
-// A function borrows its operands, lowest on the stack first, and never
-// releases one; what it stores it retains. A result it returns belongs to the
-// caller, and a trap, its error, leaves everything as it was.
 
 //op:i32.add
 func i32Add(x, y int32) int32 {
@@ -803,504 +795,6 @@ func f64ReinterpretI64(x uint64) float64 {
 	return math.Float64frombits(x)
 }
 
-//op:ref.ne
-func refNe(i *Interpreter, x, y types.Boxed) bool {
-	return !refEq(i, x, y)
-}
-
-//op:ref.eq
-func refEq(i *Interpreter, x, y types.Boxed) bool {
-	// Two I64 cells of one integer are one value: which wide i64 share a cell is
-	// not the program's to choose.
-	if x == y {
-		return true
-	}
-	if x.Kind() != types.KindRef || y.Kind() != types.KindRef {
-		return false
-	}
-	a, ok := i.heap.At(x.Ref()).(types.I64)
-	if !ok {
-		return false
-	}
-	b, ok := i.heap.At(y.Ref()).(types.I64)
-	return ok && a == b
-}
-
-//op:ref.is_null
-func refIsNull(x types.Boxed) bool {
-	return x == types.BoxedNull
-}
-
-// refTest reports whether v casts to typ. A word that is no reference casts to
-// its own scalar type and to any. ref.cast and fusion inline the same rule: a
-// call costs them 5% on any-add.
-//
-//op:ref.test
-func refTest(i *Interpreter, typ types.Type, v types.Boxed) bool {
-	if v.IsRef() {
-		return typ.Cast(i.heap.At(v.Ref()).Type())
-	}
-	return typ.Kind() == v.Kind() || typ == types.TypeAny()
-}
-
-//op:string.len
-func stringLen(s types.String) int32 {
-	return int32(len(s))
-}
-
-// stringConcat is left's text followed by right's. It reuses i.tail when left's
-// text ends it: published prefixes are immutable, so any other left is copied to
-// a new buffer.
-//
-//op:string.concat
-func stringConcat(i *Interpreter, left, right types.String) types.Value {
-	if len(i.tail) != len(left) || unsafe.SliceData(i.tail) != unsafe.StringData(string(left)) {
-		i.tail = append(make([]byte, 0, len(left)+len(right)), left...)
-	}
-	i.tail = append(i.tail, right...)
-	return types.String(unsafe.String(unsafe.SliceData(i.tail), len(i.tail)))
-}
-
-//op:string.eq
-func stringEq(x, y types.String) bool {
-	return x == y
-}
-
-//op:string.ne
-func stringNe(x, y types.String) bool {
-	return x != y
-}
-
-//op:string.lt
-func stringLt(x, y types.String) bool {
-	return x < y
-}
-
-//op:string.gt
-func stringGt(x, y types.String) bool {
-	return x > y
-}
-
-//op:string.le
-func stringLe(x, y types.String) bool {
-	return x <= y
-}
-
-//op:string.ge
-func stringGe(x, y types.String) bool {
-	return x >= y
-}
-
-//op:string.new_utf32
-func stringNewUTF32(a types.TypedArray[int32]) types.Value {
-	return types.String(string(a))
-}
-
-//op:string.encode_utf32
-func stringEncodeUTF32(s types.String) types.Value {
-	return types.TypedArray[int32](s)
-}
-
-//op:error.new
-func errorNew(i *Interpreter, payload, code types.Boxed) (types.Boxed, error) {
-	if code.Kind() != types.KindI32 {
-		return 0, ErrTypeMismatch
-	}
-	e := types.NewError(&i.heap, types.ErrorCode(code.I32()), i.errorMessage(payload), payload)
-	return types.BoxRef(i.heap.Add(e)), nil
-}
-
-//op:error.get
-func errorGet(i *Interpreter, e *types.Error) types.Boxed {
-	val := e.Value()
-	i.heap.Retain(val)
-	return val
-}
-
-//op:error.code
-func errorCode(e *types.Error) int32 {
-	return int32(e.Code())
-}
-
-// arrayNewDefault is a new array of typ's element kind holding size zero
-// elements; a []any's are null.
-//
-//op:array.new_default
-func arrayNewDefault(i *Interpreter, typ *types.ArrayType, n int32) (types.Value, error) {
-	if n < 0 {
-		return nil, ErrIndexOutOfRange
-	}
-	switch typ.ElemKind {
-	case types.KindI1:
-		return make(types.TypedArray[bool], n), nil
-	case types.KindI8:
-		return make(types.TypedArray[int8], n), nil
-	case types.KindI32:
-		return make(types.TypedArray[int32], n), nil
-	case types.KindI64:
-		return make(types.TypedArray[int64], n), nil
-	case types.KindF32:
-		return make(types.TypedArray[float32], n), nil
-	case types.KindF64:
-		return make(types.TypedArray[float64], n), nil
-	default:
-		return types.NewArray(&i.heap, typ, int(n)), nil
-	}
-}
-
-//op:struct.new_default
-func structNewDefault(i *Interpreter, typ *types.StructType) types.Value {
-	return types.NewStruct(&i.heap, typ)
-}
-
-// mapNewDefault is a new empty map of typ sized for capacity entries.
-//
-//op:map.new_default
-func mapNewDefault(i *Interpreter, typ *types.MapType, n int32) (types.Value, error) {
-	if n < 0 {
-		return nil, ErrIndexOutOfRange
-	}
-	return types.NewMap(&i.heap, typ, int(n)), nil
-}
-
-//op:array.len
-func arrayLen[T types.Scalar](a types.TypedArray[T]) int32 {
-	return int32(len(a))
-}
-
-//op:array.len
-func arrayLenRef(a *types.Array) int32 {
-	return int32(a.Len())
-}
-
-//op:array.len
-func arrayLenHost(a *HostArray) int32 {
-	return int32(a.Len())
-}
-
-//op:array.get
-func arrayGet[T types.Scalar](a types.TypedArray[T], at int32) (v T, err error) {
-	if n := int(at); uint(n) < uint(len(a)) {
-		return a[n], nil
-	}
-	return v, ErrIndexOutOfRange
-}
-
-//op:array.get
-func arrayGetRef(i *Interpreter, a *types.Array, at int32) (types.Boxed, error) {
-	if n := int(at); uint(n) < uint(a.Len()) {
-		v := a.Index(n)
-		i.heap.Retain(v)
-		return v, nil
-	}
-	return 0, ErrIndexOutOfRange
-}
-
-//op:array.get
-func arrayGetHost(i *Interpreter, a *HostArray, at int32) (types.Boxed, error) {
-	return a.Index(i, int(at))
-}
-
-//op:array.set
-func arraySet[T types.Scalar](a types.TypedArray[T], at int32, v T) error {
-	if n := int(at); uint(n) < uint(len(a)) {
-		a[n] = v
-		return nil
-	}
-	return ErrIndexOutOfRange
-}
-
-//op:array.set
-func arraySetRef(a *types.Array, at int32, v types.Boxed) error {
-	if err := within(a.Len(), at, 1); err != nil {
-		return err
-	}
-	a.SetIndex(int(at), v)
-	return nil
-}
-
-//op:array.set
-func arraySetHost(i *Interpreter, a *HostArray, at int32, v types.Boxed) error {
-	return a.SetIndex(i, int(at), v)
-}
-
-//op:array.fill
-func arrayFill[T types.Scalar](a types.TypedArray[T], at int32, v T, n int32) error {
-	if err := within(len(a), at, n); err != nil {
-		return err
-	}
-	window := a[at : at+n]
-	for k := range window {
-		window[k] = v
-	}
-	return nil
-}
-
-//op:array.fill
-func arrayFillRef(a *types.Array, at int32, v types.Boxed, n int32) error {
-	if err := within(a.Len(), at, n); err != nil {
-		return err
-	}
-	a.Fill(v, int(at), int(n))
-	return nil
-}
-
-//op:array.fill
-func arrayFillHost(i *Interpreter, a *HostArray, at int32, v types.Boxed, n int32) error {
-	return a.Fill(i, v, int(at), int(n))
-}
-
-//op:array.copy
-func arrayCopy[T types.Scalar](dst types.TypedArray[T], at int32, src types.TypedArray[T], from, n int32) error {
-	if err := within(len(src), from, n); err != nil {
-		return err
-	}
-	if err := within(len(dst), at, n); err != nil {
-		return err
-	}
-	copy(dst[at:at+n], src[from:from+n])
-	return nil
-}
-
-//op:array.copy
-func arrayCopyRef(dst *types.Array, at int32, src *types.Array, from, n int32) error {
-	if err := within(src.Len(), from, n); err != nil {
-		return err
-	}
-	if err := within(dst.Len(), at, n); err != nil {
-		return err
-	}
-	dst.Copy(int(at), src, int(from), int(n))
-	return nil
-}
-
-// arrayCopyHost converts every element before it writes, so a failure writes
-// nothing.
-//
-//op:array.copy
-func arrayCopyHost(i *Interpreter, dst *HostArray, at int32, src types.Boxed, from, n int32) error {
-	if n < 0 {
-		return ErrIndexOutOfRange
-	}
-	if src.Kind() != types.KindRef {
-		return ErrTypeMismatch
-	}
-	return i.lend(src.Ref(), int(from), int(n), func(vals []types.Boxed) error {
-		return dst.write(i, int(at), vals)
-	})
-}
-
-//op:array.delete
-func arrayDelete(i *Interpreter, a types.Boxed, at int32) (types.Boxed, error) {
-	if a.Kind() != types.KindRef {
-		return 0, ErrTypeMismatch
-	}
-	addr := a.Ref()
-	switch arr := i.heap.At(addr).(type) {
-	case types.TypedArray[bool]:
-		return remove(i, addr, arr, at, types.BoxI1)
-	case types.TypedArray[int8]:
-		return remove(i, addr, arr, at, types.BoxI8)
-	case types.TypedArray[int32]:
-		return remove(i, addr, arr, at, types.BoxI32)
-	case types.TypedArray[int64]:
-		return remove(i, addr, arr, at, i.boxI64)
-	case types.TypedArray[float32]:
-		return remove(i, addr, arr, at, types.BoxF32)
-	case types.TypedArray[float64]:
-		return remove(i, addr, arr, at, types.BoxF64)
-	case *types.Array:
-		if err := within(arr.Len(), at, 1); err != nil {
-			return 0, err
-		}
-		v := arr.Index(int(at))
-		i.heap.Retain(v)
-		arr.Delete(int(at))
-		return v, nil
-	case *HostArray:
-		v, err := arr.Index(i, int(at))
-		if err != nil {
-			return 0, err
-		}
-		if err := arr.Delete(int(at)); err != nil {
-			i.heap.Release(v)
-			return 0, err
-		}
-		return v, nil
-	default:
-		return 0, ErrTypeMismatch
-	}
-}
-
-// remove takes the element at at out of the typed array at addr and returns it
-// boxed, before anything changes.
-func remove[T types.Scalar](i *Interpreter, addr int, a types.TypedArray[T], at int32, box func(T) types.Boxed) (types.Boxed, error) {
-	if err := within(len(a), at, 1); err != nil {
-		return 0, err
-	}
-	out := box(a[at])
-	copy(a[at:], a[at+1:])
-	i.heap.Set(addr, a[:len(a)-1])
-	return out, nil
-}
-
-//op:array.slice
-func arraySlice(i *Interpreter, a types.Boxed, start, end int32) types.Value {
-	return i.slice(a, int(start), int(end))
-}
-
-//op:struct.get
-func structGet(i *Interpreter, s *types.Struct, at int32) (types.Boxed, error) {
-	if err := within(len(s.Typ.Fields), at, 1); err != nil {
-		return 0, ErrSegmentationFault
-	}
-	n := int(at)
-	data := s.Raw(n)
-	switch kind := s.Typ.Fields[n].Kind; kind {
-	case types.KindI1, types.KindI8, types.KindI32, types.KindF32, types.KindF64:
-		return types.BoxWord(kind, data), nil
-	case types.KindI64:
-		return i.boxI64(int64(data)), nil
-	case types.KindRef:
-		v := types.Boxed(data)
-		i.heap.Retain(v)
-		return v, nil
-	default:
-		return 0, ErrTypeMismatch
-	}
-}
-
-//op:struct.get
-func structGetHost(i *Interpreter, s *HostStruct, at int32) (types.Boxed, error) {
-	return s.Field(i, int(at))
-}
-
-//op:struct.set
-func structSet(i *Interpreter, s *types.Struct, at int32, v types.Boxed) error {
-	if err := within(len(s.Typ.Fields), at, 1); err != nil {
-		return ErrSegmentationFault
-	}
-	n := int(at)
-	switch s.Typ.Fields[n].Kind {
-	case types.KindI1:
-		var bit uint64
-		if v.Bool() {
-			bit = 1
-		}
-		s.SetRaw(n, bit)
-	case types.KindI8:
-		s.SetRaw(n, uint64(uint32(int32(v.I8()))))
-	case types.KindI32:
-		s.SetRaw(n, uint64(uint32(v.I32())))
-	case types.KindI64:
-		s.SetRaw(n, uint64(i.borrowI64(v)))
-	case types.KindF32:
-		s.SetRaw(n, uint64(math.Float32bits(v.F32())))
-	case types.KindF64:
-		s.SetRaw(n, math.Float64bits(v.F64()))
-	case types.KindRef:
-		s.SetField(n, v)
-	default:
-		return ErrTypeMismatch
-	}
-	return nil
-}
-
-//op:struct.set
-func structSetHost(i *Interpreter, s *HostStruct, at int32, v types.Boxed) error {
-	return s.SetField(i, int(at), v)
-}
-
-//op:map.len
-func mapLen(m *types.Map) int32 {
-	return int32(m.Len())
-}
-
-//op:map.len
-func mapLenHost(m *HostMap) int32 {
-	return int32(m.Len())
-}
-
-//op:map.get
-func mapGet(i *Interpreter, m *types.Map, key types.Boxed) (types.Boxed, error) {
-	val, _, err := mapLookup(i, m, key)
-	return val, err
-}
-
-//op:map.get
-func mapGetHost(i *Interpreter, m *HostMap, key types.Boxed) (types.Boxed, error) {
-	val, _, err := mapLookupHost(i, m, key)
-	return val, err
-}
-
-//op:map.lookup
-func mapLookup(i *Interpreter, m *types.Map, key types.Boxed) (types.Boxed, bool, error) {
-	if !m.Accepts(key) {
-		return 0, false, ErrTypeMismatch
-	}
-	val, ok := m.Load(key)
-	if !ok {
-		val = m.Zero
-	}
-	i.heap.Retain(val)
-	return val, ok, nil
-}
-
-//op:map.lookup
-func mapLookupHost(i *Interpreter, m *HostMap, key types.Boxed) (types.Boxed, bool, error) {
-	val, ok, err := m.Load(i, key)
-	if err == nil && !ok {
-		val = types.Zero(m.typ.ElemKind)
-	}
-	return val, ok, err
-}
-
-//op:map.set
-func mapSet(m *types.Map, key, val types.Boxed) error {
-	if !m.Accepts(key) {
-		return ErrTypeMismatch
-	}
-	m.Store(key, val)
-	return nil
-}
-
-//op:map.set
-func mapSetHost(i *Interpreter, m *HostMap, key, val types.Boxed) error {
-	return m.Store(i, key, val)
-}
-
-//op:map.delete
-func mapDelete(m *types.Map, key types.Boxed) error {
-	if !m.Accepts(key) {
-		return ErrTypeMismatch
-	}
-	m.Delete(key)
-	return nil
-}
-
-//op:map.delete
-func mapDeleteHost(i *Interpreter, m *HostMap, key types.Boxed) error {
-	return m.Delete(i, key)
-}
-
-//op:map.clear
-func mapClear(m *types.Map) {
-	m.Clear()
-}
-
-//op:map.clear
-func mapClearHost(m *HostMap) {
-	m.Clear()
-}
-
-// within traps unless the n elements from from lie within length.
-func within(length int, from, n int32) error {
-	if n < 0 || from < 0 || int(from)+int(n) > length {
-		return ErrIndexOutOfRange
-	}
-	return nil
-}
-
 // signed is v saturated to the range of low and high: NaN is zero.
 func signed[T int32 | int64](v float64, low, high T) T {
 	switch {
@@ -1323,4 +817,46 @@ func unsigned[T uint32 | uint64](v float64, high T) T {
 		return high
 	}
 	return T(v)
+}
+
+//op:i32.const
+func stackI32Const(c *threader) func(*Interpreter) {
+	return c.constant(5, types.BoxI32(int32(instr.Instruction(c.code[c.ip:]).Operand(0))))
+}
+
+//op:f32.const
+func stackF32Const(c *threader) func(*Interpreter) {
+	return c.constant(5, types.Box(uint64(uint32(instr.Instruction(c.code[c.ip:]).Operand(0))), types.KindF32))
+}
+
+//op:f64.const
+func stackF64Const(c *threader) func(*Interpreter) {
+	return c.constant(9, types.BoxF64(types.Boxed(instr.Instruction(c.code[c.ip:]).Operand(0)).F64()))
+}
+
+//op:i64.const
+func stackI64Const(c *threader) func(*Interpreter) {
+	val := int64(instr.Instruction(c.code[c.ip:]).Operand(0))
+	c.ip += 9
+	return func(i *Interpreter) {
+		if i.sp == len(i.stack) {
+			panic(ErrStackOverflow)
+		}
+		i.stack[i.sp] = i.boxI64(val)
+		i.sp++
+		i.fr.ip += 9
+	}
+}
+
+// constant pushes val, which holds no count, and moves past width bytes.
+func (c *threader) constant(width int, val types.Boxed) func(*Interpreter) {
+	c.ip += width
+	return func(i *Interpreter) {
+		if i.sp == len(i.stack) {
+			panic(ErrStackOverflow)
+		}
+		i.stack[i.sp] = val
+		i.sp++
+		i.fr.ip += width
+	}
 }

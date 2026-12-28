@@ -31,8 +31,9 @@ type engine struct {
 	// quota is the work units a safepoint adds to Context.Budget: the tick
 	// of an interpreter with fuel or a hook, else budget.
 	quota int64
-	// unfused caches threaded code for materialized frames, by address.
-	unfused [][]func(*Interpreter)
+	// unobserved caches the stack code materialized frames run, which no
+	// observer wraps, by address.
+	unobserved [][]func(*Interpreter)
 	// depth is how many native activations are suspended under a call the
 	// interpreter runs for them (reenter): the next entry starts its records
 	// above them.
@@ -56,11 +57,9 @@ type engine struct {
 	// tcache is the default structs and arrays built ahead for native code; it is built
 	// with ctx, which first reads it.
 	tcache tcache
-	// compile is captured once so deoptimization does not add a static
-	// dependency from generated threaded handlers back to their compiler.
-	// Calling i.compile here directly creates the threaded/fusions
-	// initialization cycle.
-	compile func(fn *types.Function, exact bool) ([]func(*Interpreter), []uint8)
+	// compile is captured once: calling i.compile from a generated handler's
+	// path would make the handler table's initialization a cycle.
+	compile func(fn *types.Function) []func(*Interpreter)
 }
 
 // span is one reenter's suspended native activations: levels from
@@ -250,7 +249,7 @@ func (e *engine) wake(i *Interpreter) bool {
 		return false
 	}
 	e.reader = e.policy.shared.cache.Attach()
-	e.unfused = make([][]func(*Interpreter), len(i.code))
+	e.unobserved = make([][]func(*Interpreter), len(i.code))
 	e.bits = make([]uint64, len(i.tags))
 	for t := range i.tags {
 		if _, bit, ok := transform.Deliverable(i.tags, t); ok {
@@ -763,7 +762,7 @@ func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release 
 	}
 	f := &i.frames[at]
 	f.addr = m.Address
-	f.code = e.unfusedCode(i, m.Address)
+	f.code = e.unobservedCode(i, m.Address)
 	f.ref = ref
 	f.release = release
 	f.bp = e.frameBase(i, k)
@@ -1118,7 +1117,7 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, 
 
 	savedFr, savedSP := i.fr, i.sp
 	f := &i.frames[i.fp]
-	*f = frame{addr: m.Address, code: e.unfusedCode(i, m.Address), bp: bp, ip: m.IP}
+	*f = frame{addr: m.Address, code: e.unobservedCode(i, m.Address), bp: bp, ip: m.IP}
 	i.fr = f
 	i.sp = sp + len(tail)
 
@@ -1329,7 +1328,7 @@ func (e *engine) reenter(i *Interpreter, exit *jit.Exit, ref, start int, deopt f
 		s = e.stand(i, exit)
 		i.frames[at] = frame{addr: m.Address, code: s.code, bp: bp, returns: m.Returns}
 	} else {
-		code := e.unfusedCode(i, m.Address)
+		code := e.unobservedCode(i, m.Address)
 		i.frames[at] = frame{addr: m.Address, code: code[:m.IP], bp: bp, ip: m.IP, returns: m.Returns}
 	}
 	i.fr, i.fp = &i.frames[at], at+1
@@ -1438,14 +1437,14 @@ func (e *engine) stand(i *Interpreter, exit *jit.Exit) *served {
 	return s
 }
 
-// unfusedCode returns addr's threaded code compiled unfused, building and caching
-// it the first time a deoptimization at addr needs it.
-func (e *engine) unfusedCode(i *Interpreter, addr int) []func(*Interpreter) {
-	if code := e.unfused[addr]; code != nil {
+// unobservedCode returns addr's stack code without observers, building and
+// caching it the first time a deoptimization at addr needs it.
+func (e *engine) unobservedCode(i *Interpreter, addr int) []func(*Interpreter) {
+	if code := e.unobserved[addr]; code != nil {
 		return code
 	}
-	code, _ := e.compile(i.function(addr), true)
-	e.unfused[addr] = code
+	code := e.compile(i.function(addr))
+	e.unobserved[addr] = code
 	return code
 }
 

@@ -2102,13 +2102,13 @@ func TestSSAPass_Run(t *testing.T) {
 
 			emitted := opcodesOf(got.Constants[0].(*types.Function).Code)
 			sequence := []instr.Opcode{instr.DUP, instr.REF_TEST, instr.I32_EQZ, instr.BR_IF, instr.REF_CAST}
-			fused := 0
+			kept := 0
 			for i := range emitted {
 				if slices.Equal(emitted[i:min(i+len(sequence), len(emitted))], sequence) {
-					fused++
+					kept++
 				}
 			}
-			require.Equal(t, 2, fused)
+			require.Equal(t, 2, kept)
 			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
 				values, message, _ := executionResult(t, got, opts...)
 				require.Equal(t, wantErr, message)

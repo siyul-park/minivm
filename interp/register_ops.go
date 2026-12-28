@@ -19,7 +19,7 @@ type variant struct {
 	branch bool
 }
 
-// registered holds the handler of every form of the operations declared in ops.go.
+// registered holds the handler of every form of the declared opcodes.
 var registered = map[variant]handler{
 	{
 		branch: true,
@@ -1065,6 +1065,18 @@ var registered = map[variant]handler{
 		kind: types.KindAny,
 	}: regF64Trunc,
 	{
+		code: instr.GLOBAL_GET,
+		kind: types.KindAny,
+	}: regGlobalGet,
+	{
+		code: instr.GLOBAL_SET,
+		kind: types.KindAny,
+	}: regGlobalSet,
+	{
+		code: instr.GLOBAL_TEE,
+		kind: types.KindAny,
+	}: regGlobalSet,
+	{
 		code: instr.I32_ADD,
 		kind: types.KindAny,
 		mode: compiled.ModeRK,
@@ -1931,6 +1943,10 @@ var registered = map[variant]handler{
 		kind: types.KindAny,
 	}: regMapSet,
 	{
+		code: instr.REF_CAST,
+		kind: types.KindAny,
+	}: regCast,
+	{
 		code: instr.REF_EQ,
 		kind: types.KindAny,
 	}: regRefEq,
@@ -1946,6 +1962,10 @@ var registered = map[variant]handler{
 		code: instr.REF_TEST,
 		kind: types.KindAny,
 	}: regRefTest,
+	{
+		code: instr.SELECT,
+		kind: types.KindAny,
+	}: regSelect,
 	{
 		code: instr.STRING_CONCAT,
 		kind: types.KindAny,
@@ -2068,6 +2088,14 @@ var registered = map[variant]handler{
 		kind: types.KindRef,
 		mode: compiled.ModeRK,
 	}: regStructSetRefRK,
+	{
+		code: instr.UPVAL_GET,
+		kind: types.KindAny,
+	}: regUpvalGet,
+	{
+		code: instr.UPVAL_SET,
+		kind: types.KindAny,
+	}: regUpvalSet,
 }
 
 func regRefTest(n *node, i *Interpreter) *node {

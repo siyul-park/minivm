@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"slices"
 	"strings"
 
@@ -12,7 +13,31 @@ import (
 	"github.com/siyul-park/minivm/instr"
 )
 
-// operation is one function of interp/ops.go: what an opcode computes for one
+// Every opcode is declared once: a handwritten function of interp marked
+// //op:<mnemonic>. Its signature says what is generated from it:
+//
+//   - value: a function over the operands, lowest on the stack first, such as
+//     func i32Add(x, y int32) int32. It takes the Interpreter and the type its
+//     operand names first where it needs them, and may return an error last.
+//     Both tiers get a handler, one per representation of the operands.
+//   - stack: func(c *threader) func(*Interpreter), which decodes the immediates
+//     of the instruction and returns its handler in stack code. It is put into
+//     the table as it is.
+//   - register: func(n *node, i *Interpreter) *node, the handler of the opcode
+//     in register code, for one declared as a stack handler too. It is put into
+//     the table as it is.
+//
+// An opcode has a stack declaration or value ones, never both.
+
+// declarations are the declarations of each opcode: the value operations in
+// source order, the stack handler and the register handler.
+type declarations struct {
+	values   map[instr.Opcode][]operation
+	stack    map[instr.Opcode]string
+	register map[instr.Opcode]string
+}
+
+// operation is a value declaration: what an opcode computes for one
 // representation of its operands. Its operands are listed lowest on the stack
 // first. Nothing in it says where the operands are.
 type operation struct {
@@ -38,11 +63,11 @@ type goType struct {
 	pointer bool
 }
 
-// declarations maps an opcode to the operations declared for it, in source order.
-type declarations map[instr.Opcode][]operation
-
 // directive marks an operation's opcode. It has no space, so gofmt keeps it.
 const directive = "//op:"
+
+// typedElems are the element types of types.TypedArray, in dispatch order.
+var typedElems = []string{"bool", "int8", "int32", "int64", "float32", "float64"}
 
 // scalarKinds are the stack kinds a Go scalar reads or writes.
 var scalarKinds = map[string]instr.Kind{
@@ -67,13 +92,9 @@ func (t goType) String() string {
 	return name
 }
 
-// declare reads the operations of src and checks each against the metadata of
-// its opcode.
-func declare(src []byte) (declarations, error) {
-	file, err := parser.ParseFile(token.NewFileSet(), "ops.go", src, parser.ParseComments)
-	if err != nil {
-		return nil, fmt.Errorf("parse operations: %w", err)
-	}
+// declare reads the declarations of sources and checks each against the
+// metadata of its opcode, then that every opcode has one.
+func declare(sources map[string][]byte) (declarations, error) {
 	opcodes := map[string]instr.Opcode{}
 	for n := range 256 {
 		if op := instr.Opcode(n); instr.Valid(op) {
@@ -81,39 +102,97 @@ func declare(src []byte) (declarations, error) {
 		}
 	}
 
-	decls := declarations{}
-	for _, decl := range file.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Doc == nil {
-			continue
+	decls := declarations{values: map[instr.Opcode][]operation{}, stack: map[instr.Opcode]string{}, register: map[instr.Opcode]string{}}
+	for _, name := range slices.Sorted(maps.Keys(sources)) {
+		file, err := parser.ParseFile(token.NewFileSet(), name, sources[name], parser.ParseComments)
+		if err != nil {
+			return declarations{}, fmt.Errorf("parse declarations: %w", err)
 		}
-		for _, comment := range fn.Doc.List {
-			mnemonic, ok := strings.CutPrefix(comment.Text, directive)
-			if !ok {
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Doc == nil {
 				continue
 			}
-			op, ok := opcodes[mnemonic]
-			if !ok {
-				return nil, fmt.Errorf("%s: unknown opcode %s", fn.Name.Name, mnemonic)
-			}
-			operations, err := instantiate(fn, op)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", fn.Name.Name, err)
-			}
-			for _, o := range operations {
-				if err := o.check(op); err != nil {
-					return nil, fmt.Errorf("%s: %w", fn.Name.Name, err)
+			for _, comment := range fn.Doc.List {
+				mnemonic, ok := strings.CutPrefix(comment.Text, directive)
+				if !ok {
+					continue
 				}
-				decls[op] = append(decls[op], o)
+				op, ok := opcodes[mnemonic]
+				if !ok {
+					return declarations{}, fmt.Errorf("%s: unknown opcode %s", fn.Name.Name, mnemonic)
+				}
+				if err := decls.add(fn, op); err != nil {
+					return declarations{}, fmt.Errorf("%s: %w", fn.Name.Name, err)
+				}
 			}
 		}
 	}
-	for op, operations := range decls {
-		if err := distinct(operations); err != nil {
-			return nil, fmt.Errorf("%s: %w", instr.TypeOf(op).Mnemonic, err)
+	return decls, decls.complete()
+}
+
+// add records fn as a declaration of op.
+func (d declarations) add(fn *ast.FuncDecl, op instr.Opcode) error {
+	handlers := map[string]map[instr.Opcode]string{"func(*threader)": d.stack, "func(*node, *Interpreter)": d.register}
+	if table, ok := handlers[parameters(fn)]; ok {
+		if other, ok := table[op]; ok {
+			return fmt.Errorf("%s is declared by %s already", instr.TypeOf(op).Mnemonic, other)
+		}
+		table[op] = fn.Name.Name
+		return nil
+	}
+	operations, err := instantiate(fn, op)
+	if err != nil {
+		return err
+	}
+	for _, o := range operations {
+		if err := o.check(op); err != nil {
+			return err
+		}
+		d.values[op] = append(d.values[op], o)
+	}
+	return nil
+}
+
+// complete checks that each opcode has one declaration, and that its value
+// operations can be told apart.
+func (d declarations) complete() error {
+	for n := range 256 {
+		if op := instr.Opcode(n); d.values[op] != nil {
+			switch {
+			case d.stack[op] != "":
+				return fmt.Errorf("%s: declared over values and as a stack handler", instr.TypeOf(op).Mnemonic)
+			case d.register[op] != "":
+				return fmt.Errorf("%s: declared over values and as a register handler", instr.TypeOf(op).Mnemonic)
+			}
+			if err := distinct(d.values[op]); err != nil {
+				return fmt.Errorf("%s: %w", instr.TypeOf(op).Mnemonic, err)
+			}
 		}
 	}
-	return decls, nil
+	for n := range 256 {
+		if op := instr.Opcode(n); instr.Valid(op) && d.values[op] == nil && d.stack[op] == "" {
+			return fmt.Errorf("%s: no declaration", instr.TypeOf(op).Mnemonic)
+		}
+	}
+	return nil
+}
+
+// parameters spells the parameter types of fn that name a handler's kind.
+func parameters(fn *ast.FuncDecl) string {
+	var names []string
+	for _, field := range fn.Type.Params.List {
+		if star, ok := field.Type.(*ast.StarExpr); ok {
+			if ident, ok := star.X.(*ast.Ident); ok {
+				for range max(1, len(field.Names)) {
+					names = append(names, "*"+ident.Name)
+				}
+				continue
+			}
+		}
+		return ""
+	}
+	return "func(" + strings.Join(names, ", ") + ")"
 }
 
 // instantiate reads the signature of fn. A function generic over types.Scalar
@@ -132,8 +211,8 @@ func instantiate(fn *ast.FuncDecl, op instr.Opcode) ([]operation, error) {
 	}
 	name := params[0].Names[0].Name
 	var operations []operation
-	for _, e := range typedElems {
-		o, err := signature(fn, op, name, e.typ.Elem().Name())
+	for _, elem := range typedElems {
+		o, err := signature(fn, op, name, elem)
 		if err != nil {
 			return nil, err
 		}

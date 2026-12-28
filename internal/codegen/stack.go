@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/dave/jennifer/jen"
 	"github.com/siyul-park/minivm/instr"
@@ -13,8 +14,33 @@ import (
 // moves past the instruction. So a trap leaves every operand, and a Close that
 // panics finds the results in place and no released word on the stack.
 
-// exact writes the handler table entry of op from its operations.
-func exact(op instr.Opcode, operations []operation) jen.Code {
+// stackFile renders the table of stack handlers: of an opcode declared over
+// values the handler written here, of any other the declaration itself.
+func stackFile(decls declarations) []byte {
+	file := newFile()
+	table := jen.Index(jen.Lit(256)).Func().Params(jen.Id("c").Op("*").Id("threader")).Func().Params(jen.Id("i").Op("*").Id("Interpreter"))
+	file.Comment("threaded holds the handler of every opcode of stack code.")
+	file.Var().Id("threaded").Op("=").Add(table.ValuesFunc(func(group *jen.Group) {
+		for n := range 256 {
+			op := instr.Opcode(n)
+			var entry jen.Code
+			switch {
+			case decls.values[op] != nil:
+				entry = stackHandler(op, decls.values[op])
+			case decls.stack[op] != "":
+				entry = jen.Id(decls.stack[op])
+			default:
+				continue
+			}
+			group.Line().Qual(instrPkg, symbol(op)).Op(":").Add(entry)
+		}
+		group.Line()
+	}))
+	return []byte(file.GoString())
+}
+
+// stackHandler writes the handler table entry of op from its operations.
+func stackHandler(op instr.Opcode, operations []operation) jen.Code {
 	body := closure(handle(op, operations)...)
 	switch immediate := operations[0].immediate; {
 	case immediate == nil:
@@ -267,4 +293,67 @@ func box(typ goType, x jen.Code) jen.Code {
 	default:
 		return jen.Qual(typesPkg, "BoxF64").Call(x)
 	}
+}
+
+// assertType is typeAt for an operand that must name a *types.<typ>, bound as typ
+// for body; any other type traps at run time.
+func assertType(typ string, body ...jen.Code) jen.Code {
+	return typeAt(append([]jen.Code{
+		jen.List(jen.Id("typ"), jen.Id("ok")).Op(":=").Id("c").Dot("types").Index(jen.Id("idx")).Assert(jen.Op("*").Qual(typesPkg, typ)),
+		jen.If(jen.Op("!").Id("ok")).Block(jen.Return(jen.Id("trapMismatch"))),
+	}, body...)...)
+}
+
+// typeAt wraps body as the handler of a three-byte opcode whose operand
+// indexes c.types. An index out of range traps at run time.
+func typeAt(body ...jen.Code) jen.Code {
+	return threaderFunc(append([]jen.Code{
+		jen.Id("idx").Op(":=").Qual(instrPkg, "ParseU16").Call(jen.Id("c").Dot("code"), jen.Id("c").Dot("ip").Op("+").Lit(1)),
+		jen.Id("c").Dot("ip").Op("+=").Lit(3),
+		jen.If(jen.Id("idx").Op(">=").Id("len").Call(jen.Id("c").Dot("types"))).Block(jen.Return(jen.Id("trapSegfault"))),
+	}, body...)...)
+}
+
+// threaderFunc wraps body as the `func(c *threader) func(*Interpreter)` shape
+// of every entry of the table.
+func threaderFunc(body ...jen.Code) jen.Code {
+	return jen.Func().Params(jen.Id("c").Op("*").Id("threader")).Params(
+		jen.Func().Params(jen.Id("i").Op("*").Id("Interpreter")),
+	).Block(body...)
+}
+
+// closure is the runtime handler a compile step returns.
+func closure(body ...jen.Code) jen.Code {
+	return jen.Func().Params(jen.Id("i").Op("*").Id("Interpreter")).Block(body...)
+}
+
+// underflow traps when fewer than n operands are on the stack.
+func underflow(n int) jen.Code {
+	cond := jen.Id("i").Dot("sp").Op("<").Lit(n)
+	if n == 1 {
+		cond = jen.Id("i").Dot("sp").Op("==").Lit(0)
+	}
+	return jen.If(cond).Block(jen.Panic(jen.Id("ErrStackUnderflow")))
+}
+
+// top is the operand-stack slot k from the top; top(1) is the top.
+func top(k int) *jen.Statement {
+	return jen.Id("i").Dot("stack").Index(jen.Id("i").Dot("sp").Op("-").Lit(k))
+}
+
+// reference traps unless slot holds a heap reference.
+func reference(slot jen.Code) jen.Code {
+	return jen.If(jen.Add(slot).Dot("Kind").Call().Op("!=").Qual(typesPkg, "KindRef")).Block(jen.Panic(jen.Id("ErrTypeMismatch")))
+}
+
+func width(op instr.Opcode) int {
+	width := 1
+	for _, operand := range instr.TypeOf(op).Widths {
+		width += operand
+	}
+	return width
+}
+
+func symbol(op instr.Opcode) string {
+	return strings.ToUpper(strings.ReplaceAll(instr.TypeOf(op).Mnemonic, ".", "_"))
 }

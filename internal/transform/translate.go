@@ -590,9 +590,8 @@ func (t *translation) covers(r reach, root int) bool {
 
 // cuts reports whether a loop r reached iterates only past a fallback exit:
 // every path from its header back to it ends in one. Each entry would then
-// hand the rest of the loop to the interpreter, whose materialized frames run
-// unfused threaded code without observers, slower than the fused code a
-// declined unit leaves the loop in. A deopt exit does not cut a loop: the
+// hand the rest of the loop to the interpreter, at the cost of the entry and
+// the materialization of its frames. A deopt exit does not cut a loop: the
 // feedback it records lets a recompile run past it.
 func (t *translation) cuts(r reach) bool {
 	returns := func(header int, stop []bool) bool {

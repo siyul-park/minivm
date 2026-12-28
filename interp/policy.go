@@ -478,9 +478,7 @@ func (p *policy) header(code *jit.Code) *header {
 }
 
 // observe wraps every loop header's threaded handler of fn at addr with OSR
-// observation, address 0 (module code) included, entering through enter. A
-// header a fusion absorbed (code[ip] == nil) is left alone: nothing runs there
-// to observe.
+// observation, address 0 (module code) included, entering through enter.
 //
 // Module code is also observed at ip 0, whether or not it has loops: its
 // entry header's submit waits for every loop header of the same address to
@@ -496,7 +494,7 @@ func (p *policy) observe(i *Interpreter, addr int, fn *types.Function, enter fun
 	code := i.code[addr]
 
 	install := func(ip int, entry bool) {
-		if ip < 0 || ip >= len(code) || code[ip] == nil {
+		if ip < 0 || ip >= len(code) {
 			return
 		}
 		threshold, cadence := int64(p.threshold), int64(interval)

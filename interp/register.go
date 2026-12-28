@@ -446,28 +446,7 @@ func releases(n *node) {
 func (i *Interpreter) bindValue(u *routine, out *node, form compiled.Form) {
 	src := out.src
 	out.run = regDepart
-	switch form.Code {
-	case instr.GLOBAL_GET:
-		out.run = regGlobalGet
-		out.k = src.Imm
-		return
-	case instr.GLOBAL_SET, instr.GLOBAL_TEE:
-		out.run = regGlobalSet
-		out.k = src.Imm
-		return
-	case instr.UPVAL_GET:
-		out.run = regUpvalGet
-		out.k = src.Imm
-		return
-	case instr.UPVAL_SET:
-		out.run = regUpvalSet
-		out.k = src.Imm
-		return
-	case instr.SELECT:
-		out.run = regSelect
-		return
-	}
-
+	out.k = src.Imm
 	row := instr.TypeOf(form.Code)
 	if form.Mode != compiled.ModeReg {
 		// Only a binary scalar operation has an immediate, of the kind of
@@ -482,13 +461,6 @@ func (i *Interpreter) bindValue(u *routine, out *node, form compiled.Form) {
 		}
 		out.x = &link{typ: i.types[idx]}
 	}
-	if form.Code == instr.REF_CAST {
-		if typ := out.x.typ; typ.Kind() == form.Kind || typ == types.TypeAny() {
-			out.run = regCast
-		}
-		return
-	}
-
 	key := variant{code: form.Code, mode: form.Mode, kind: form.Kind, branch: form.Op == compiled.OpBranch}
 	if run, ok := registered[key]; ok {
 		out.run = run

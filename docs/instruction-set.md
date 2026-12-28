@@ -399,15 +399,13 @@ A handler receives the thrown value unchanged; a trap or a host error arrives as
 
 A handler that receives an `Error` without frames first records the active ones on it, innermost first, as `RuntimeError.Frames` reports them had the error escaped: a trap, a host error, or a thrown `Error` alike, in both tiers. A rethrown `Error` keeps the frames of its first raise.
 
-## Fusion
-
-Threaded fusion rules are owned by `fusion.md`.
+Every tier traps at the same instruction with the same error, resource limits apart: register and native code hold a value unboxed where stack code pushes or boxes it, so against `WithStack` and `WithHeapLimit` they can trap later, or not at all.
 
 ## Maintenance
 
 - Opcodes are grouped by family in `instr/opcode.go`; their encoded values are not a stable format.
 - Widths, stack effects, and machine effects live in `instr/type.go`.
-- Threaded handlers are generated; native status stays in the table above.
+- Threaded handlers are generated (`guides/add-opcode.md`); native status stays in the table above.
 - Change procedure belongs to `guides/add-opcode.md`.
 
 ## Related

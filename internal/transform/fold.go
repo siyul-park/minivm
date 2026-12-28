@@ -190,7 +190,7 @@ func collapse(r *rebuilder, constants map[ssa.Value]uint64, t ssa.Terminator) (s
 // affirm rewrites a rebuilt branch on a type test's comparison equal to zero,
 // which is how bytecode negates a test (`ref.test; i32.eqz; br_if`), into a
 // branch on the test taking the other edge. Any other comparison with zero
-// stays, so superinstruction patterns that fuse `const 0; eq` still match.
+// stays.
 func affirm(constants map[ssa.Value]uint64, compares map[ssa.Value]ssa.Operation, tests map[ssa.Value]bool, t ssa.Terminator) (ssa.Terminator, bool) {
 	if t.Term != ssa.TermBrIf {
 		return t, false

@@ -255,7 +255,7 @@ var (
 	castedCallee = []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_CAST, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP)}
 )
 
-// runTests is what programs mean: each runs exact, fused, and native, and
+// runTests is what programs mean: each runs exact, register, and native, and
 // ends alike.
 var runTests = slices.Concat([]runTest{
 	{
@@ -3874,7 +3874,7 @@ var runTests = slices.Concat([]runTest{
 		values:  []types.Value{types.Ref(0), types.F64(0), types.I32(2)},
 	},
 	{
-		name:    "a declared global is read in a fused window",
+		name:    "a declared global is read",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.GLOBAL_SET, 0), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD)}, program.WithGlobals(types.TypeI32())),
 		values:  []types.Value{types.I32(7)},
 	},
@@ -7719,8 +7719,7 @@ func primitiveRows() []runTest {
 	return rows
 }
 
-// loaderRows read the operands a fused handler loads from locals, captures
-// and globals.
+// loaderRows read their operands from locals, captures and globals.
 func loaderRows() []runTest {
 	upvalI32Const := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
 		Captures(types.TypeI32()).Append(
@@ -7921,8 +7920,8 @@ func borrowedRows() []runTest {
 	}
 }
 
-// producerRows return what each producer a RETURN fuses with leaves, through a
-// parameter, a global, a capture or a constant.
+// producerRows return what each producer just ahead of a RETURN leaves,
+// through a parameter, a global, a capture or a constant.
 func producerRows() []runTest {
 	wide := uint64(1) << 60 // outside the inline i64 range, so the value lives on the heap
 	half := uint64(1) << 47
@@ -9873,8 +9872,7 @@ func i64operand(v int64) uint64 {
 // benchmarks/memory_test.go's structTreeWalk, except sumFn's tree parameter
 // is declared as the concrete node struct type instead of types.TypeAny, so
 // every struct.get on it is a LOCAL_GET whose declared type is a concrete
-// *types.StructType -- the shape interp/threaded.go's generated STRUCT_GET
-// local-container fusion specializes.
+// *types.StructType.
 func structSumTree(depth, repeats int32) *program.Program {
 	nodeType := types.NewStructType(
 		types.NewStructField(types.TypeI32(), types.WithName("value")),
@@ -9961,8 +9959,7 @@ func structSumTree(depth, repeats int32) *program.Program {
 // arraySumGlobal builds a kernel that holds a size-length int32 array in a
 // declared GLOBAL_GET slot and sums its elements repeats times in a nested
 // loop, so every array.get is a GLOBAL_GET whose declared type is a concrete
-// *types.ArrayType -- the shape interp/threaded.go's generated ARRAY_GET
-// global-container fusion specializes.
+// *types.ArrayType.
 func arraySumGlobal(size, repeats int32) *program.Program {
 	elems := make([]int32, size)
 	for i := range elems {
@@ -10003,9 +10000,7 @@ func arraySumGlobal(size, repeats int32) *program.Program {
 
 // arraySumUpvalue builds the same kernel as arraySumGlobal, except the array
 // is captured as a closure upvalue instead of stored in a global, so every
-// array.get is a UPVAL_GET whose declared type is a concrete *types.ArrayType
-// -- the shape interp/threaded.go's generated ARRAY_GET upvalue-container
-// fusion specializes.
+// array.get is a UPVAL_GET whose declared type is a concrete *types.ArrayType.
 func arraySumUpvalue(size, repeats int32) *program.Program {
 	elems := make([]int32, size)
 	for i := range elems {
@@ -10055,8 +10050,7 @@ func arraySumUpvalue(size, repeats int32) *program.Program {
 // arrayFillLocal builds a kernel that holds a size-length int32 array in a
 // declared LOCAL_GET slot and writes arr[j] = j repeats times in a nested
 // loop, so every array.set is a LOCAL_GET whose declared type is a concrete
-// *types.ArrayType -- the shape interp/threaded.go's generated ARRAY_SET
-// local-container fusion specializes. A final pass sums the written array
+// *types.ArrayType. A final pass sums the written array
 // once to produce a checksum the benchmark can verify.
 func arrayFillLocal(size, repeats int32) *program.Program {
 	b := program.NewBuilder()
@@ -10102,8 +10096,7 @@ func arrayFillLocal(size, repeats int32) *program.Program {
 // arrayFillGlobal builds the same kernel as arrayFillLocal, except the array
 // is held in a declared GLOBAL_GET slot instead of a local, so every
 // array.set is a GLOBAL_GET whose declared type is a concrete
-// *types.ArrayType -- the shape interp/threaded.go's generated ARRAY_SET
-// global-container fusion specializes.
+// *types.ArrayType.
 func arrayFillGlobal(size, repeats int32) *program.Program {
 	b := program.NewBuilder()
 	b.Globals(types.TypeI32Array())
@@ -10149,8 +10142,7 @@ func arrayFillGlobal(size, repeats int32) *program.Program {
 // arrayFillUpvalue builds the same kernel as arrayFillLocal, except the
 // array is captured as a closure upvalue instead of stored in a local, so
 // every array.set is a UPVAL_GET whose declared type is a concrete
-// *types.ArrayType -- the shape interp/threaded.go's generated ARRAY_SET
-// upvalue-container fusion specializes.
+// *types.ArrayType.
 func arrayFillUpvalue(size, repeats int32) *program.Program {
 	fillBuilder := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
 		Captures(types.TypeI32Array()).
@@ -10597,10 +10589,8 @@ func TestWithFrame(t *testing.T) {
 			return exits > 0
 		})
 		require.Error(t, gotErr)
-		// The innermost frame's IP is ignored: a deoptimized frame runs exact
-		// code, so a trap at a fused CONST_GET;CALL call site (fib's own
-		// recursive call) resumes at CALL's own IP rather than the fused
-		// unit's, unlike the threaded baseline which never separates them.
+		// The innermost frame's IP is ignored: register code and a deoptimized
+		// frame can run out of frames at different instructions of the call.
 		var got, want *interp.RuntimeError
 		require.ErrorAs(t, gotErr, &got)
 		require.ErrorAs(t, wantErr, &want)
@@ -12677,7 +12667,7 @@ func TestWithThreshold(t *testing.T) {
 		requireNatives(t, progs)
 	})
 
-	// The three shapes the optimizer fuses a cast across, on a representative
+	// The three shapes the optimizer casts across, on a representative
 	// hit and miss of a scalar, a struct that extends the target, and any: a
 	// type test and branch split from the cast, the fall-through, and the taken
 	// form. FuzzRefCastBranch holds their exact-execution matrix.
@@ -12710,7 +12700,7 @@ func TestWithThreshold(t *testing.T) {
 			b.Bind(join)
 		}},
 	}
-	t.Run("fuses a cast of each value in each form natively as threaded does", func(t *testing.T) {
+	t.Run("casts each value in each form natively as threaded does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		var progs []nativeProg
 		deopts, want := map[string]float64{}, map[string]float64{}
@@ -13428,11 +13418,9 @@ func TestWithThreshold(t *testing.T) {
 				b.Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.MAP_LOOKUP).Emit(instr.DROP)
 			}, want: []types.Value{types.F32(1.5)}},
 			{name: "struct.get", emit: func(b *program.Builder) {
-				// The nop keeps threaded code from fusing the read, whose
-				// fused form traps on a struct of another type.
 				b.Locals(types.NewStructType(types.NewStructField(i32)))
 				b.Emit(instr.F32_CONST, half).Emit(instr.STRUCT_NEW, uint64(b.Type(types.NewStructType(types.NewStructField(f32)))))
-				b.Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.NOP).Emit(instr.STRUCT_GET)
+				b.Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET)
 			}, want: []types.Value{types.F32(1.5)}},
 			{name: "a wide i64 under another element type", emit: func(b *program.Builder) {
 				b.Locals(types.TypeF32Array())
@@ -16139,8 +16127,8 @@ func TestInterpreter_Run(t *testing.T) {
 	}
 
 	t.Run("ref.test and ref.cast across a br_if", func(t *testing.T) {
-		// A cast fused across its branch edge runs as exact execution does: the
-		// operand keeps its count on the edge without the cast, and leaves the
+		// A cast after a type test runs as exact execution does: the operand
+		// keeps its count on the edge without the cast, and leaves the
 		// edge with it unboxed as ref.cast does.
 		shapes := []struct {
 			name  string
@@ -16166,7 +16154,7 @@ func TestInterpreter_Run(t *testing.T) {
 		for _, shape := range shapes {
 			for _, v := range loads {
 				for k, name := range names {
-					t.Run("fused "+shape.name+" matches exact execution for "+v.name+" as "+name, func(t *testing.T) {
+					t.Run(shape.name+" matches exact execution for "+v.name+" as "+name, func(t *testing.T) {
 						build := func(b *instr.Builder) {
 							v.load(b)
 							shape.build(b, k)
@@ -16231,46 +16219,7 @@ func TestInterpreter_Run(t *testing.T) {
 			})
 		}
 
-		// A run of casts is one dispatch each: hooks fire per tick, so the fused
-		// run reaches far fewer than the exact run's five or six per cast.
-		for _, tt := range []struct {
-			name string
-			cast func(b *instr.Builder)
-		}{
-			{"miss branch", func(b *instr.Builder) {
-				miss, next := b.Label(), b.Label()
-				b.Emit(instr.DUP).Emit(instr.REF_TEST, 6).Emit(instr.I32_EQZ).BrIf(miss)
-				b.Emit(instr.REF_CAST, 6).Br(next)
-				b.Bind(miss).Emit(instr.UNREACHABLE).Bind(next)
-			}},
-			{"hit branch", func(b *instr.Builder) {
-				hit := b.Label()
-				b.Emit(instr.DUP).Emit(instr.REF_TEST, 6).BrIf(hit)
-				b.Emit(instr.UNREACHABLE).Bind(hit).Emit(instr.REF_CAST, 6)
-			}},
-		} {
-			t.Run("fused "+tt.name+" runs in one dispatch", func(t *testing.T) {
-				const n = 40
-				dispatches := func(tick int) int {
-					b := instr.NewBuilder()
-					b.Emit(instr.STRUCT_NEW_DEFAULT, 6)
-					for range n {
-						tt.cast(b)
-					}
-					insts, err := b.Assemble()
-					require.NoError(t, err)
-					calls := 0
-					vm := interp.MustNew(program.New(insts, program.WithTypes(all...)),
-						interp.WithThreshold(-1), interp.WithTick(tick), interp.WithHook(func(*interp.Interpreter) error { calls++; return nil }))
-					defer vm.Close()
-					require.NoError(t, vm.Run(context.Background()))
-					return calls * tick
-				}
-				require.Less(t, dispatches(2), dispatches(1)-2*n)
-			})
-		}
-
-		t.Run("fused hit branch loops over a back edge to termination", func(t *testing.T) {
+		t.Run("hit branch loops over a back edge to termination", func(t *testing.T) {
 			const n = 200000
 			got, _ := run(t, func(b *instr.Builder) {
 				start, head, done := b.Label(), b.Label(), b.Label()
@@ -16285,8 +16234,8 @@ func TestInterpreter_Run(t *testing.T) {
 			requireEqualValue(t, types.I32(n), got)
 		})
 
-		// A pattern that does not match runs unfused and agrees with exact
-		// execution, in value and in trap.
+		// Other shapes around a cast agree with exact execution, in value and in
+		// trap.
 		for _, tt := range []struct {
 			name  string
 			load  func(b *instr.Builder)
@@ -16321,7 +16270,7 @@ func TestInterpreter_Run(t *testing.T) {
 				b.Bind(next).Emit(instr.REF_CAST, 6).Emit(instr.DROP).Emit(instr.I32_CONST, 5)
 			}},
 		} {
-			t.Run("fused "+tt.name+" matches exact execution", func(t *testing.T) {
+			t.Run(tt.name+" matches exact execution", func(t *testing.T) {
 				outcome := func(opts ...interp.Option) (string, []int) {
 					b := instr.NewBuilder()
 					tt.load(b)
@@ -16347,7 +16296,7 @@ func TestInterpreter_Run(t *testing.T) {
 		// The back edge spends heat: when a dormant JIT's heat runs out the frame
 		// parks at the loop header, the cast, and the JIT wakes and tries to compile.
 		// A run's entry spends a fraction of the heat, so the loop outlasts the rest.
-		t.Run("fused hit branch back edge spends heat and parks at its target", func(t *testing.T) {
+		t.Run("hit branch back edge spends heat and parks at its target", func(t *testing.T) {
 			testenv.MustHaveJIT(t)
 			const n = 1 << 23
 			b := instr.NewBuilder()
@@ -17359,21 +17308,18 @@ func TestInterpreter_Run(t *testing.T) {
 			headroom int
 			err      error
 			operands []types.Value
-			fused    bool
 			// raw marks a case whose wide operands register code keeps in no
 			// cell, so the heap refuses nothing.
 			raw bool
 		}{
 			{
-				fused:    true,
 				name:     "array.get past the end",
 				prog:     program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.ARRAY_GET)}, program.WithConstants(array)),
 				err:      interp.ErrIndexOutOfRange,
 				operands: []types.Value{array, types.I32(5)},
 			},
 			{
-				fused: true,
-				name:  "array.get past the end of a slot index",
+				name: "array.get past the end of a slot index",
 				prog: program.New([]instr.Instruction{
 					instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.LOCAL_SET, 0),
 					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.ARRAY_GET),
@@ -17407,7 +17353,6 @@ func TestInterpreter_Run(t *testing.T) {
 				operands: []types.Value{types.I64(wide), types.I64(0)},
 			},
 			{
-				fused:    true,
 				raw:      true,
 				name:     "i64.add whose wide result the heap refuses",
 				prog:     program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I64_ADD)}),
@@ -17454,11 +17399,6 @@ func TestInterpreter_Run(t *testing.T) {
 			// Every mode reports the error exact code, the first, does.
 			var exact error
 			for _, mode := range modes {
-				// The JIT runs its cold code fused, whose container reads trap
-				// before they push their operands.
-				if tt.fused && mode.name == "native" {
-					continue
-				}
 				if tt.raw && mode.name == "register" {
 					continue
 				}
@@ -18439,13 +18379,13 @@ func TestInterpreter_Run(t *testing.T) {
 		require.Equal(t, want, run())
 	})
 
-	t.Run("runs every program exact and fused", func(t *testing.T) {
+	t.Run("runs every program exact and as register code", func(t *testing.T) {
 		for _, mode := range []struct {
 			name string
 			opts []interp.Option
 		}{
 			{name: "exact", opts: []interp.Option{interp.WithTick(1)}},
-			{name: "fused", opts: []interp.Option{interp.WithThreshold(-1)}},
+			{name: "register", opts: []interp.Option{interp.WithThreshold(-1)}},
 		} {
 			for _, tt := range runTests {
 				name := tt.name + "/" + mode.name
@@ -18477,11 +18417,11 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("runs every program natively as fused does", func(t *testing.T) {
+	t.Run("runs every program natively as register code does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		for _, tt := range runTests {
-			fused := interp.MustNew(tt.program, interp.WithThreshold(-1))
-			want := fused.Run(context.Background())
+			registers := interp.MustNew(tt.program, interp.WithThreshold(-1))
+			want := registers.Run(context.Background())
 			exact := interp.MustNew(tt.program, interp.WithTick(1))
 			if got := exact.Run(context.Background()); want != nil {
 				require.EqualError(t, got, want.Error(), tt.name)
@@ -18490,7 +18430,7 @@ func TestInterpreter_Run(t *testing.T) {
 			var popped []types.Value
 			if tt.err == nil {
 				for range tt.values {
-					got, err := fused.Pop()
+					got, err := registers.Pop()
 					require.NoError(t, err, tt.name)
 					popped = append(popped, got)
 				}
@@ -18499,9 +18439,9 @@ func TestInterpreter_Run(t *testing.T) {
 			// released, as a module local is not program semantics: a reference native code
 			// keeps past it is leaked, and one it drops early is missing. A
 			// trapped run's frames keep what their tier put there.
-			drain(fused, tt.program)
-			held := objectsOf(fused)
-			require.NoError(t, fused.Close(), tt.name)
+			drain(registers, tt.program)
+			held := objectsOf(registers)
+			require.NoError(t, registers.Close(), tt.name)
 
 			profiler := prof.New()
 			vm := interp.MustNew(tt.program, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
@@ -18579,7 +18519,7 @@ func TestInterpreter_Run(t *testing.T) {
 		require.Equal(t, types.BoxI32(7), value)
 	})
 
-	t.Run("matches exact and fused state", func(t *testing.T) {
+	t.Run("matches exact and register state", func(t *testing.T) {
 		type state struct {
 			code    types.ErrorCode
 			ip      int
@@ -18936,7 +18876,7 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("host errors identify the call instruction in fused and standalone handlers", func(t *testing.T) {
+	t.Run("host errors identify the call instruction in exact and register code", func(t *testing.T) {
 		boom := errors.New("host failed")
 		getHost := instr.MustNew(instr.CONST_GET, 0)
 		for _, op := range []instr.Opcode{instr.CALL, instr.RETURN_CALL} {
@@ -20388,7 +20328,7 @@ func TestInterpreter_Run(t *testing.T) {
 			{"i64.add at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, get0, swap, op(instr.I64_ADD)}},
 			{"i64.add_ovf_s at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, get0, swap, op(instr.I64_ADD_OVF_S)}},
 			{"i64.shl at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, one, swap, swap, op(instr.I64_SHL)}},
-			{"a fused i64.add at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, one, op(instr.I64_ADD)}},
+			{"i64.add of a constant at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, one, op(instr.I64_ADD)}},
 			{"array.new at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, op(instr.I32_CONST, 1), op(instr.ARRAY_NEW, 0)}},
 			{"array.new of a later string", 0, interp.ErrTypeMismatch, []instr.Instruction{get0, get1, op(instr.I32_CONST, 2), op(instr.ARRAY_NEW, 0)}},
 			{"array.append of a later string", 0, interp.ErrTypeMismatch, []instr.Instruction{get2, get0, get1, op(instr.I32_CONST, 2), op(instr.ARRAY_APPEND)}},
@@ -20587,7 +20527,7 @@ func TestInterpreter_Run(t *testing.T) {
 					}
 					return left
 				}
-				require.Equal(t, leftover(-1), leftover(1))
+				require.Equal(t, leftover(math.MaxInt32), leftover(1))
 			})
 		}
 	})
@@ -22448,9 +22388,9 @@ func TestInterpreter_Resume(t *testing.T) {
 						b.Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL)
 					}),
 				},
-				// Neither body passes a loop header again, so both stay threaded,
-				// and the driver's served RESUMEs do not pay.
-				host: "none", site: "threaded",
+				// The tail calls make each body hot, so the Go entry rewinds some
+				// resumes, and the driver's served RESUMEs do not pay.
+				host: "some", site: "threaded",
 			},
 		}
 		const steps = 200
@@ -24841,7 +24781,7 @@ func FuzzRefCastBranch(f *testing.F) {
 		// array. Each program folds the cast value into an i64
 		// sum over a loop, so its edges run both ways, the hit edge is a back
 		// edge, and native code runs it as well: a type test and branch that
-		// split from the cast, the fused fall-through shape, and the fused taken
+		// split from the cast, the fall-through shape, and the taken
 		// shape must all match exact execution in value and heap counts.
 		const n = 100
 		kind %= 8
@@ -25068,7 +25008,7 @@ func BenchmarkInterpreter_Run(b *testing.B) {
 			opts []interp.Option
 		}{
 			{name: "Threaded", opts: []interp.Option{interp.WithTick(1), interp.WithThreshold(-1)}},
-			{name: "Fused"},
+			{name: "Default"},
 		} {
 			b.Run(tt.name+"/"+mode.name, func(b *testing.B) {
 				ctx := context.Background()
@@ -25442,7 +25382,7 @@ func BenchmarkInterpreter_Release(b *testing.B) {
 	require.NoError(b, vm.Release(addr))
 }
 
-func BenchmarkInterpreter_StructGetLocalFusion(b *testing.B) {
+func BenchmarkInterpreter_StructGetLocal(b *testing.B) {
 	prog := structSumTree(12, 500)
 	vm := interp.MustNew(prog)
 	b.Cleanup(func() { require.NoError(b, vm.Close()) })
@@ -25463,9 +25403,9 @@ func BenchmarkInterpreter_StructGetLocalFusion(b *testing.B) {
 	}
 }
 
-// BenchmarkInterpreter_ArrayGetContainerFusion covers GLOBAL_GET and UPVAL_GET
-// container fusion; both paths share the same sum-loop shape.
-func BenchmarkInterpreter_ArrayGetContainerFusion(b *testing.B) {
+// BenchmarkInterpreter_ArrayGetContainer reads an array held by a global and by
+// an upvalue, in the same sum loop.
+func BenchmarkInterpreter_ArrayGetContainer(b *testing.B) {
 	const size, repeats = 64, 4000
 	for _, tt := range []struct {
 		name string
@@ -25496,9 +25436,9 @@ func BenchmarkInterpreter_ArrayGetContainerFusion(b *testing.B) {
 	}
 }
 
-// BenchmarkInterpreter_ArraySetContainerFusion measures fused LOCAL_GET, GLOBAL_GET,
-// and UPVAL_GET stores; a final sum verifies the writes outside the timed body.
-func BenchmarkInterpreter_ArraySetContainerFusion(b *testing.B) {
+// BenchmarkInterpreter_ArraySetContainer stores into an array held by a local, a
+// global and an upvalue; a final sum verifies the writes outside the timed body.
+func BenchmarkInterpreter_ArraySetContainer(b *testing.B) {
 	const size, repeats = 64, 4000
 	for _, tt := range []struct {
 		name string

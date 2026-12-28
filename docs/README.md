@@ -14,7 +14,6 @@ Owns the topic-to-document map for contributors and agents looking for the owner
 | memory/ownership | `memory-model.md` |
 | JIT | `jit-internals.md` |
 | JIT rebuild history | `jit-lessons.md` |
-| threaded fusion | `fusion.md` |
 | profiling/hotness | `profile.md` |
 | optimization passes | `pass-system.md` |
 | host integration | `host-integration.md` |

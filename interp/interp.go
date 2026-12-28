@@ -79,7 +79,6 @@ type Interpreter struct {
 	// registers of the running register frame.
 	registers *registers
 	regs      window
-	traps     [][]uint8
 	zeros     [][]types.Boxed
 	handlers  [][]instr.Handler
 	module    *types.Function
@@ -1004,7 +1003,6 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 		globalTypes: prog.Globals,
 		instrs:      make([][]byte, len(prog.Constants)+1),
 		code:        make([][]func(*Interpreter), len(prog.Constants)+1),
-		traps:       make([][]uint8, len(prog.Constants)+1),
 		zeros:       make([][]types.Boxed, len(prog.Constants)+1),
 		handlers:    make([][]instr.Handler, len(prog.Constants)+1),
 		dynamic:     map[int]bool{},
@@ -1043,7 +1041,7 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 	if opt.tick > 1 && !jitEnabled(opt) {
 		i.registers = newRegisters()
 	}
-	i.code[0], i.traps[0] = i.compile(i.module, i.exactOnly())
+	i.code[0] = i.compile(i.module)
 	if i.registers != nil {
 		i.attachRegisters(0, i.module)
 	}
@@ -1283,7 +1281,6 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			i.restoreFrames()
-			r = i.locate(r)
 			if i.handle(r) {
 				// Only the panicking host can still be counted: nest saves
 				// and clears the count per level, and handlers do not cross it.
@@ -1292,9 +1289,6 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 				return
 			}
 			if i.floor > 0 {
-				if e, ok := r.(error); ok {
-					r = trapped{err: e}
-				}
 				panic(r)
 			}
 			err = i.fault(r)
@@ -1391,8 +1385,7 @@ func (i *Interpreter) runUnits() error {
 			if i.left == left && (i.fp > fp || i.fp == fp && f.ip <= ip) {
 				i.left -= compiled.Grain
 			}
-			// An exact handler, which may fuse a call, does not say whether it
-			// ran host code, after which a cancelled run calls no host again.
+			// A stack handler does not say whether it ran host code, after which a cancelled run calls no host again.
 			if i.done != nil && f.ip != park {
 				select {
 				case <-i.done:
@@ -1748,9 +1741,6 @@ func (i *Interpreter) bind(addr int, fn *types.Function, dynamic bool) {
 	if addr >= len(i.code) {
 		i.code = append(i.code, make([][]func(*Interpreter), n-len(i.code))...)
 	}
-	if addr >= len(i.traps) {
-		i.traps = append(i.traps, make([][]uint8, n-len(i.traps))...)
-	}
 	if addr >= len(i.zeros) {
 		i.zeros = append(i.zeros, make([][]types.Boxed, n-len(i.zeros))...)
 	}
@@ -1759,7 +1749,7 @@ func (i *Interpreter) bind(addr int, fn *types.Function, dynamic bool) {
 	}
 	i.instrs[addr] = fn.Code
 	i.handlers[addr] = fn.Handlers
-	i.code[addr], i.traps[addr] = i.compile(fn, i.exactOnly())
+	i.code[addr] = i.compile(fn)
 	if i.registers != nil {
 		i.attachRegisters(addr, fn)
 	}
@@ -1769,29 +1759,14 @@ func (i *Interpreter) bind(addr int, fn *types.Function, dynamic bool) {
 	}
 }
 
-// exactOnly reports that functions compile to exact code: each tick is one
-// instruction, or register code runs on it.
-func (i *Interpreter) exactOnly() bool {
-	return i.tick == 1 || i.registers != nil
-}
-
-// compile builds fn's threaded code: fused unless exact, which every
-// materialized native frame needs because deopt resumes at any IP and exact
-// code runs each instruction as its own handler (a fusion's absorbed
-// offsets keep their own handlers; docs/fusion.md). The second
-// result is the fused handlers' trap offsets, indexed by ip; see trapped.
-func (i *Interpreter) compile(fn *types.Function, exact bool) ([]func(*Interpreter), []uint8) {
+// compile builds fn's stack code, one handler at each instruction's offset.
+func (i *Interpreter) compile(fn *types.Function) []func(*Interpreter) {
 	c := &threader{
-		types:       i.types,
-		constants:   i.constants,
-		heap:        &i.heap,
-		globals:     i.globalDecls(),
-		globalTypes: i.globalTypes,
-		exact:       exact,
-		breadth:     i.breadth,
+		types:     i.types,
+		constants: i.constants,
+		globals:   i.globalDecls(),
 	}
-	code := c.Compile(fn.Code, fn.Slots(), fn.Declared(), types.Kinds(fn.Captures), fn.Captures)
-	return code, c.traps
+	return c.Compile(fn.Code, fn.Slots(), types.Kinds(fn.Captures))
 }
 
 // globalDecls returns the declared kinds for threaded handler selection.
@@ -2692,89 +2667,6 @@ func (i *Interpreter) arrayGet(addr, at int) types.Boxed {
 	}
 }
 
-// arraySet writes val, whose reference it releases, to the element at at of the
-// array at addr.
-func (i *Interpreter) arraySet(addr, at int, val types.Boxed) {
-	switch array := i.heap.At(addr).(type) {
-	case types.TypedArray[bool]:
-		if at < 0 || at >= len(array) {
-			panic(ErrIndexOutOfRange)
-		}
-		array[at] = val.Bool()
-	case types.TypedArray[int8]:
-		if at < 0 || at >= len(array) {
-			panic(ErrIndexOutOfRange)
-		}
-		array[at] = int8(val.I32())
-	case types.TypedArray[int32]:
-		if at < 0 || at >= len(array) {
-			panic(ErrIndexOutOfRange)
-		}
-		array[at] = val.I32()
-	case types.TypedArray[int64]:
-		if at < 0 || at >= len(array) {
-			panic(ErrIndexOutOfRange)
-		}
-		array[at] = i.unboxI64(&val)
-	case types.TypedArray[float32]:
-		if at < 0 || at >= len(array) {
-			panic(ErrIndexOutOfRange)
-		}
-		array[at] = val.F32()
-	case types.TypedArray[float64]:
-		if at < 0 || at >= len(array) {
-			panic(ErrIndexOutOfRange)
-		}
-		array[at] = val.F64()
-	case *types.Array:
-		if at < 0 || at >= array.Len() {
-			panic(ErrIndexOutOfRange)
-		}
-		array.SetIndex(at, val)
-		i.heap.Release(val)
-	case *HostArray:
-		if err := array.SetIndex(i, at, val); err != nil {
-			panic(err)
-		}
-		i.heap.Release(val)
-	default:
-		panic(ErrTypeMismatch)
-	}
-}
-
-// structGet is the generic STRUCT_GET path for VM and host structs. Ref fields
-// are retained; the caller owns and releases the container address.
-func (i *Interpreter) structGet(addr, at int) types.Boxed {
-	switch value := i.heap.At(addr).(type) {
-	case *types.Struct:
-		if at < 0 || at >= len(value.Typ.Fields) {
-			panic(ErrSegmentationFault)
-		}
-		data, kind := value.Raw(at), value.Typ.Fields[at].Kind
-		switch kind {
-		case types.KindI1, types.KindI8, types.KindI32, types.KindF32, types.KindF64:
-			return types.BoxWord(kind, data)
-		case types.KindI64:
-			return i.boxI64(int64(data))
-		case types.KindRef:
-			result := types.Boxed(data)
-			i.heap.Retain(result)
-			return result
-		default:
-			panic(ErrTypeMismatch)
-		}
-	case *HostStruct:
-
-		result, err := value.Field(i, at)
-		if err != nil {
-			panic(err)
-		}
-		return result
-	default:
-		panic(ErrTypeMismatch)
-	}
-}
-
 // uncaught renders an escaped throw as a Go error. A thrown Error surfaces
 // directly (preserving its Unwrap chain); any other value is wrapped with its
 // rendered form under ErrUncaughtException.
@@ -2947,27 +2839,6 @@ func (i *Interpreter) finish() {
 	}
 }
 
-// locate moves the running frame's ip to the instruction a trap names, which a
-// fused handler leaves at its first instruction, and returns the trap's cause.
-// A trapped panic carries its own offset; any other error takes the offset the
-// frame's fused handler recorded for its trapping consumer, none for a frame
-// running unfused code. The rethrow of an outer floor carries offset zero, so
-// the ip moves once.
-func (i *Interpreter) locate(r any) any {
-	if t, ok := r.(trapped); ok {
-		i.fr.ip += t.at
-		return t.err
-	}
-	if _, ok := r.(error); !ok || i.fr == nil {
-		return r
-	}
-	f := i.fr
-	if f.addr >= 0 && f.addr < len(i.code) && f.ip >= 0 && f.ip < len(i.traps[f.addr]) && len(f.code) > 0 && &f.code[0] == &i.code[f.addr][0] {
-		f.ip += int(i.traps[f.addr][f.ip])
-	}
-	return r
-}
-
 func (i *Interpreter) fault(r any) error {
 	if e, ok := r.(escape); ok {
 		i.heap.Release(e.exc)
@@ -3012,8 +2883,6 @@ func (i *Interpreter) guard(err *error) {
 func (i *Interpreter) cause(r any) error {
 	switch e := r.(type) {
 	case escape:
-		return e.err
-	case trapped:
 		return e.err
 	case error:
 		return e
@@ -3226,7 +3095,6 @@ func (i *Interpreter) remove(addr int) {
 	}
 	i.instrs[addr] = nil
 	i.code[addr] = nil
-	i.traps[addr] = nil
 	i.zeros[addr] = nil
 	i.handlers[addr] = nil
 	i.detachRegisters(addr)

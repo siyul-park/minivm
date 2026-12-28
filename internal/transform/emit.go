@@ -844,7 +844,7 @@ func (e *emitter) walk() bool {
 	e.kept = map[ssa.Value]bool{}
 	for id := range e.function.Len() {
 		// Layout decided by keeps before homing grew, so a paired branch can
-		// have stopped fusing; one whose hit block layout placed elsewhere (the
+		// have stopped keeping its value; one whose hit block layout placed elsewhere (the
 		// lowest unplaced block led there first) stays a branch.
 		if !e.keeps(id) {
 			continue
@@ -960,7 +960,8 @@ func (e *emitter) layout(m *pass.Manager) {
 //
 //   - a jump to a block that is not a loop header and that only id enters falls
 //     through to it;
-//   - a branch that fuses with the cast on its hit edge falls through to it;
+//   - a branch that keeps its tested value for the cast falls through to the
+//     hit edge;
 //   - any other branch whose condition is not an exact-inverse comparison falls
 //     through to its second edge;
 //   - a comparison with an inverse keeps the walk order, since the inversion
@@ -1262,7 +1263,7 @@ func (e *emitter) lifts(id int) (ssa.Value, bool) {
 // param that a local holds is not the value on the stack, a module's miss edge
 // carries what the hit edge does, and values loaded ahead of the cast would
 // bury it. The layout decides by it before homing grows, and the emission again
-// after, so a branch the layout paired with its hit block may emit unfused.
+// after, so a branch the layout paired with its hit block may not keep its value.
 func (e *emitter) keeps(id int) bool {
 	term, ops := e.terms[id], e.ops[id]
 	if term.Term != ssa.TermBrIf || len(term.Edges) != 2 || len(ops) == 0 {

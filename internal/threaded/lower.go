@@ -8,7 +8,7 @@ import (
 )
 
 // lower translates the instruction at p.ip and returns the offset of the next
-// one to translate: next, or past an instruction it fused.
+// one to translate: next, or past an instruction it took with it.
 func (p *pass) lower(next int) int {
 	inst := instr.Instruction(p.body[p.ip:])
 	switch code := inst.Opcode(); code {

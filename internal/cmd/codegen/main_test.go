@@ -52,9 +52,13 @@ func TestRun(t *testing.T) {
 			dir := t.TempDir()
 			out := filepath.Join(dir, "interp", "threaded.go")
 			require.NoError(t, os.MkdirAll(filepath.Dir(out), 0o755))
-			ops, err := os.ReadFile(filepath.Join(root, "interp", "ops.go"))
+			names, err := filepath.Glob(filepath.Join(root, "interp", "op_*.go"))
 			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "interp", "ops.go"), ops, 0o644))
+			for _, name := range names {
+				data, err := os.ReadFile(name)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "interp", filepath.Base(name)), data, 0o644))
+			}
 			content := tc.content
 			if tc.generate {
 				command := exec.CommandContext(t.Context(), binary)

@@ -156,63 +156,6 @@ func regBrTable(n *node, i *Interpreter) *node {
 	return table[at]
 }
 
-func regGlobalGet(n *node, i *Interpreter) *node {
-	idx := int(n.k)
-	if idx >= len(i.globals) {
-		return i.depart(n)
-	}
-	w := i.globals[idx]
-	if n.kind == types.KindI64 {
-		i.record(n)
-		w = types.Boxed(i.borrowI64(w))
-	} else {
-		i.heap.Retain(w)
-	}
-	i.regs.set(n.dst, w)
-	return n.next
-}
-
-func regGlobalSet(n *node, i *Interpreter) *node {
-	idx := int(n.k)
-	if idx >= len(i.globals) {
-		return i.depart(n)
-	}
-	w := i.put(n)
-	old := i.globals[idx]
-	i.globals[idx] = w
-	i.release(n, old)
-	return n.next
-}
-
-func regUpvalGet(n *node, i *Interpreter) *node {
-	idx := int(n.k)
-	if idx >= len(i.fr.upvals) {
-		return i.depart(n)
-	}
-	w := i.fr.upvals[idx]
-	if n.kind == types.KindI64 {
-		i.record(n)
-		w = types.Boxed(i.borrowI64(w))
-	} else {
-		i.heap.Retain(w)
-	}
-	i.regs.set(n.dst, w)
-	return n.next
-}
-
-func regUpvalSet(n *node, i *Interpreter) *node {
-	idx := int(n.k)
-	if idx >= len(i.fr.upvals) {
-		return i.depart(n)
-	}
-	w := i.put(n)
-	upvals := i.fr.upvals
-	old := upvals[idx]
-	upvals[idx] = w
-	i.release(n, old)
-	return n.next
-}
-
 // put is the boxed word node n stores, counted for its new holder.
 func (i *Interpreter) put(n *node) types.Boxed {
 	w := i.regs.get(n.a)
@@ -224,46 +167,6 @@ func (i *Interpreter) put(n *node) types.Boxed {
 		i.heap.Retain(w)
 	}
 	return w
-}
-
-func regSelect(n *node, i *Interpreter) *node {
-	r := i.regs
-	from, cond := n.a, r.get(n.c).I32()
-	if cond == 0 {
-		from = n.b
-	}
-	w := r.get(from)
-	if n.kind != types.KindI64 && !slices.Contains(n.src.Release, from) {
-		i.heap.Retain(w)
-	}
-	lost := types.BoxedNull
-	if other := n.a + n.b - from; other != from && slices.Contains(n.src.Release, other) {
-		lost = r.get(other)
-	}
-	r.set(n.dst, w)
-	i.release(n, lost)
-	return n.next
-}
-
-// regCast checks a reference in place, or unboxes the scalar it holds; what it
-// cannot take, exact code raises or keeps as it is.
-func regCast(n *node, i *Interpreter) *node {
-	r := i.regs
-	w := r.get(n.a)
-	if w.IsRef() {
-		if w == types.BoxedNull || !n.x.typ.Cast(i.heap.At(w.Ref()).Type()) {
-			return i.depart(n)
-		}
-		if n.kind == types.KindRef {
-			return n.next
-		}
-	}
-	v, ok := i.raw(w, n.kind)
-	if !ok {
-		return i.depart(n)
-	}
-	r.set(n.dst, v)
-	return n.next
 }
 
 // regCall enters the frame of the constant callee n is linked to.

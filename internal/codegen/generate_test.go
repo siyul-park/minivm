@@ -2,12 +2,11 @@ package codegen_test
 
 import (
 	"bytes"
-	"go/ast"
 	"go/parser"
 	"go/token"
 	"math"
 	"os"
-	"regexp"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -19,9 +18,15 @@ import (
 
 func TestGenerate(t *testing.T) {
 	// Generate takes minutes under -race, so the cases share one output.
-	ops, err := os.ReadFile("../../interp/ops.go")
+	names, err := filepath.Glob("../../interp/op_*.go")
 	require.NoError(t, err)
-	files, err := codegen.Generate(ops)
+	sources := map[string][]byte{}
+	for _, name := range names {
+		data, err := os.ReadFile(name)
+		require.NoError(t, err)
+		sources[name] = data
+	}
+	files, err := codegen.Generate(sources)
 	require.NoError(t, err)
 
 	t.Run("output", func(t *testing.T) {
@@ -34,85 +39,8 @@ func TestGenerate(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "interp", file.Name.Name)
 
-		foundThreader := false
-		foundInit := false
-		foundCompile := false
-		ast.Inspect(file, func(node ast.Node) bool {
-			switch node := node.(type) {
-			case *ast.TypeSpec:
-				_, structure := node.Type.(*ast.StructType)
-				foundThreader = foundThreader || node.Name.Name == "threader" && structure
-			case *ast.FuncDecl:
-				if node.Recv == nil {
-					foundInit = foundInit || node.Name.Name == "init"
-					return true
-				}
-				for _, field := range node.Recv.List {
-					name := field.Type
-					if star, ok := name.(*ast.StarExpr); ok {
-						name = star.X
-					}
-					ident, ok := name.(*ast.Ident)
-					if !ok {
-						continue
-					}
-					if ident.Name == "Interpreter" {
-						require.Fail(t, "generated Interpreter method")
-					}
-					if pointer, ok := field.Type.(*ast.StarExpr); ok {
-						ident, ok := pointer.X.(*ast.Ident)
-						foundCompile = foundCompile || ok && ident.Name == "threader" && node.Name.Name == "Compile"
-					}
-				}
-			}
-			return true
-		})
-		require.True(t, foundThreader)
-		require.True(t, foundInit)
-		require.True(t, foundCompile)
-	})
-
-	t.Run("trap offsets", func(t *testing.T) {
-		file, err := parser.ParseFile(token.NewFileSet(), files[0].Path, files[0].Data, 0)
-		require.NoError(t, err)
-
-		offsets := map[string]bool{}
-		producers := 0
-		ast.Inspect(file, func(node ast.Node) bool {
-			switch node := node.(type) {
-			case *ast.ReturnStmt:
-				if len(node.Results) == 2 {
-					if literal, ok := node.Results[1].(*ast.BasicLit); ok {
-						offsets[literal.Value] = true
-					}
-				}
-			case *ast.CompositeLit:
-				if ident, ok := node.Type.(*ast.Ident); ok && ident.Name == "trapped" {
-					producers++
-				}
-			}
-			return true
-		})
-		// LOCAL_GET (2 bytes), I32_CONST (5), ARRAY_GET traps at the array.get, 7
-		// bytes in; a pattern that traps nowhere ahead of its first instruction
-		// reports offset 0.
-		require.True(t, offsets["0"])
-		require.True(t, offsets["7"])
-		require.Positive(t, producers)
-
-		// A fused local.set's destination check names the local.set, not the
-		// numeric consumer the handler reports by default.
-		store := `:= types\.Box\w+\(.*\)\s+\w+ := i\.fr\.bp \+ \w+\s+if \w+ >= i\.sp \{\s+panic\(`
-		require.Regexp(t, store+`trapped\{ErrSegmentationFault, \d+\}\)`, string(files[0].Data))
-		require.NotRegexp(t, store+`ErrSegmentationFault\)`, string(files[0].Data))
-	})
-
-	t.Run("cast callouts share the handlers' rules", func(t *testing.T) {
-		data := string(files[0].Data)
-		for _, name := range []string{"testCallout", "castCallout"} {
-			require.Contains(t, data, "func "+name+"(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed")
-		}
-		require.Regexp(t, `func castCallout[\s\S]*?IsBoxable\(int64\(\w+\)\) \{\s+return i\.box\(`, data)
+		// The imports and the table; every handler is handwritten.
+		require.Len(t, file.Decls, 2)
 	})
 
 	t.Run("writes a branch form for every numeric operation that yields an i1", func(t *testing.T) {
@@ -133,46 +61,6 @@ func TestGenerate(t *testing.T) {
 		}
 	})
 
-	t.Run("fuses a ref.cast across a branch edge", func(t *testing.T) {
-		data := string(files[0].Data)
-
-		// dup; ref.test T; i32.eqz; br_if miss; ref.cast T absorbs the cast on the fall-through
-		// edge: every step sits at its sequential offset, and the cast repeats the test's type.
-		require.Regexp(t, `func fuseDup\d+\(c \*threader, start int\) func\(\*Interpreter\) \{\s+for range 1 \{\s+if !\(start\+11 <= len\(c\.code\) && `+
-			`instr\.Opcode\(c\.code\[start\+1\]\) == instr\.REF_TEST && `+
-			`instr\.Opcode\(c\.code\[start\+4\]\) == instr\.I32_EQZ && `+
-			`instr\.Opcode\(c\.code\[start\+5\]\) == instr\.BR_IF && `+
-			`instr\.Opcode\(c\.code\[start\+8\]\) == instr\.REF_CAST && `+
-			`instr\.ParseU16\(c\.code, start\+9\) == instr\.ParseU16\(c\.code, start\+2\)\)`, data)
-
-		// dup; ref.test T; br_if hit absorbs the cast at the branch target, which is known only
-		// once the offset is parsed: the matcher checks it there and mutates nothing on a miss.
-		require.Regexp(t, `if !\(start\+7 <= len\(c\.code\) && `+
-			`instr\.Opcode\(c\.code\[start\+1\]\) == instr\.REF_TEST && `+
-			`instr\.Opcode\(c\.code\[start\+4\]\) == instr\.BR_IF\) \{\s+return nil\s+\}\s+`+
-			`\w+ := instr\.ParseI16\(c\.code, start\+5\)\s+`+
-			`if !\(start\+7\+\w+ >= 0 && start\+10\+\w+ <= len\(c\.code\) && `+
-			`instr\.Opcode\(c\.code\[start\+7\+\w+\]\) == instr\.REF_CAST && `+
-			`instr\.ParseU16\(c\.code, start\+8\+\w+\) == instr\.ParseU16\(c\.code, start\+2\)\) \{\s+return nil\s+\}`, data)
-
-		// A passed ref.test is the cast rule, so the absorbed cast has no type check or trap
-		// of its own: each such matcher tests the operand once and never panics a mismatch.
-		matchers := regexp.MustCompile(`(?s)func fuseDup\d+\(c \*threader, start int\) func\(\*Interpreter\) \{.*?\n\}\n`).FindAllString(data, -1)
-		fused := 0
-		for _, matcher := range matchers {
-			if !regexp.MustCompile(`== instr\.REF_CAST`).MatchString(matcher) {
-				continue
-			}
-			fused++
-			// The test casts a reference, and compares the kind of a word that is none, in each of
-			// the matcher's two closures.
-			require.Len(t, regexp.MustCompile(`\.Cast\(`).FindAllString(matcher, -1), 2)
-			require.Len(t, regexp.MustCompile(`types\.TypeAny\(\)`).FindAllString(matcher, -1), 2)
-			require.NotContains(t, matcher, "ErrTypeMismatch")
-		}
-		require.Equal(t, 2, fused)
-	})
-
 	tests := []struct {
 		name string
 		decl string
@@ -188,10 +76,13 @@ func TestGenerate(t *testing.T) {
 		{name: "rejects an opcode that reads a type without one", decl: "//op:ref.test\nfunc f(x types.Boxed) bool { return false }", want: "takes no type"},
 		{name: "rejects a constraint other than types.Scalar", decl: "//op:array.len\nfunc f[T any](a types.TypedArray[T]) int32 { return 0 }", want: "only types.Scalar"},
 		{name: "rejects a name the handler uses", decl: "//op:i32.eqz\nfunc f(result int32) bool { return false }", want: "name result is taken"},
+		{name: "rejects an opcode declared as two stack handlers", decl: "//op:nop\nfunc f(c *threader) func(*Interpreter) { return nil }\n\n//op:nop\nfunc g(c *threader) func(*Interpreter) { return nil }", want: "nop is declared by f already"},
+		{name: "rejects an opcode declared over values and as a stack handler", decl: "//op:i32.eqz\nfunc f(x int32) bool { return false }\n\n//op:i32.eqz\nfunc g(c *threader) func(*Interpreter) { return nil }", want: "i32.eqz: declared over values and as a stack handler"},
+		{name: "rejects an opcode without a declaration", decl: "//op:i32.eqz\nfunc f(x int32) bool { return false }", want: "nop: no declaration"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := codegen.Generate([]byte("package interp\n\n" + tt.decl + "\n"))
+			_, err := codegen.Generate(map[string][]byte{"op.go": []byte("package interp\n\n" + tt.decl + "\n")})
 
 			require.ErrorContains(t, err, tt.want)
 		})
