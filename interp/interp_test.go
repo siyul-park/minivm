@@ -17328,6 +17328,23 @@ func TestInterpreter_Run(t *testing.T) {
 				operands: []types.Value{array, types.I32(5)},
 			},
 			{
+				name: "array.set past the end",
+				prog: program.New([]instr.Instruction{
+					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_CONST, 9), instr.MustNew(instr.ARRAY_SET),
+				}, program.WithConstants(array)),
+				err:      interp.ErrIndexOutOfRange,
+				operands: []types.Value{array, types.I32(5), types.I32(9)},
+			},
+			{
+				name: "struct.get past the last field of a declared struct",
+				prog: program.New([]instr.Instruction{
+					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0),
+					instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.STRUCT_GET),
+				}, program.WithConstants(structLiteral(point)), program.WithLocals(point)),
+				err:      interp.ErrSegmentationFault,
+				operands: []types.Value{structLiteral(point), types.I32(3)},
+			},
+			{
 				name: "struct.get past the last field",
 				prog: program.New([]instr.Instruction{
 					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0),
