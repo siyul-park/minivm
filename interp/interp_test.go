@@ -18908,7 +18908,57 @@ func TestInterpreter_Run(t *testing.T) {
 		stored := room()
 		require.NoError(t, vm.Store(addr, stored))
 		require.Equal(t, []int{103, 3}, []int{run(addr), length(stored)})
+
+		addr = alloc(room())
+		_, err = vm.Retain(addr)
+		require.NoError(t, err)
+		require.NoError(t, vm.Push(types.Ref(addr)))
+		held, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, []int{103, 3}, []int{run(addr), length(held)})
 		require.Greater(t, nativeEntries(profiler), entered)
+
+		given := room()
+		var taken types.Value
+		give := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{array}},
+			func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				addr, err := i.Alloc(given)
+				results[0] = types.BoxRef(addr)
+				return 1, nil, err
+			})
+		take := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{array}},
+			func(i *interp.Interpreter, params, _ []types.Boxed) (int, *types.Tag, error) {
+				var err error
+				taken, err = i.Load(params[0].Ref())
+				return 0, nil, err
+			})
+		appends := fnOf(t, &types.FunctionType{Params: []types.Type{array}, Returns: []types.Type{array}}, []types.Type{types.TypeI32()}, func(b *instr.Builder) {
+			loop, done := b.Label(), b.Label()
+			b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+			b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		})
+		b = instr.NewBuilder()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 2).Emit(instr.CALL)
+		code, err = b.Assemble()
+		require.NoError(t, err)
+
+		called := prof.New()
+		host := interp.MustNew(program.New(code, program.WithTypes(array), program.WithConstants(give, take, appends), program.WithLocals(array)),
+			interp.WithThreshold(1), interp.WithProfiler(called))
+		defer host.Close()
+		warm(t, host, called)
+		entered = nativeEntries(called)
+		given = room()
+		require.NoError(t, host.Run(context.Background()))
+		got, err := host.Pop()
+		require.NoError(t, err)
+		host.Flush()
+		require.Greater(t, nativeEntries(called), entered)
+		require.Equal(t, []int{103, 3, 3}, []int{length(got), length(given), length(taken)})
 	})
 
 	t.Run("a served host call preserves a live float and returns mixed results", func(t *testing.T) {
