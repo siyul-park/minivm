@@ -515,13 +515,6 @@ func regDepart(n *node, i *Interpreter) *node {
 	return i.depart(n)
 }
 
-// regResume runs a RESUME or RESUME_THROW in exact code, which delivers to the
-// frame past it or at the clause it takes.
-func regResume(n *node, i *Interpreter) *node {
-	i.fr.clause = 0
-	return regExec(n, i)
-}
-
 func regExec(n *node, i *Interpreter) *node {
 	f := i.record(n)
 	base := f.bp + f.routine.slots + n.src.Low

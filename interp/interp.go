@@ -2311,21 +2311,8 @@ func (i *Interpreter) restore(c *Continuation, cl *clause, addr, base, n, width 
 	}
 	exc := i.stack[base]
 	copy(i.stack[base+size:base+size+delivered], i.stack[base:base+delivered])
-	copy(i.stack[base:], c.stack)
 	i.fr.ip += width
-	i.prompts = append(i.prompts, prompt{fp: i.fp, sp: base, cont: addr, clause: cl})
-	for _, p := range c.prompts {
-		p.fp += i.fp
-		p.sp += base
-		i.prompts = append(i.prompts, p)
-	}
-	short := false
-	for idx, f := range c.frames {
-		f.bp += base
-		i.frames[i.fp+idx] = f
-		short = short || f.routine != nil && f.bp+f.routine.size > len(i.stack)
-	}
-	i.fp += count
+	short := i.splice(c, cl, addr, base)
 	if i.jit != nil {
 		// A frame that left native code runs unobserved code; its next loop
 		// header enters native code again.
@@ -2360,6 +2347,29 @@ func (i *Interpreter) restore(c *Continuation, cl *clause, addr, base, n, width 
 		i.fr.ip--
 		i.raise(exc)
 	}
+}
+
+// splice puts the image of the suspended c back at base under a prompt of cl,
+// which holds the handle at addr. It reports whether a register frame does not
+// fit on the stack there.
+func (i *Interpreter) splice(c *Continuation, cl *clause, addr, base int) bool {
+	copy(i.stack[base:], c.stack)
+	i.prompts = append(i.prompts, prompt{fp: i.fp, sp: base, cont: addr, clause: cl})
+	for _, p := range c.prompts {
+		p.fp += i.fp
+		p.sp += base
+		i.prompts = append(i.prompts, p)
+	}
+	count := len(c.frames)
+	copy(i.frames[i.fp:], c.frames)
+	short := false
+	for idx := range count {
+		f := &i.frames[i.fp+idx]
+		f.bp += base
+		short = short || f.routine != nil && f.bp+f.routine.size > len(i.stack)
+	}
+	i.fp += count
+	return short
 }
 
 // call runs the Fn of c, whose prompt is the innermost and above every frame,
@@ -2549,6 +2559,27 @@ func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
 		c = i.heap.At(p.cont).(*Continuation)
 	}
 	end := i.sp - n
+	i.capture(c, p, k, end)
+	copy(i.stack[p.sp:], i.stack[end:i.sp])
+	clear(i.stack[p.sp+n : i.sp])
+	i.prompts = i.prompts[:k]
+	i.fp = p.fp
+	i.fr = &i.frames[i.fp-1]
+	i.sp = p.sp + n
+
+	c.state, c.tag, c.mark = suspended, tag, 0
+	if c != next && next != nil {
+		c.move(next)
+		i.heap.Dec(p.cont)
+	}
+	i.stack[i.sp] = types.BoxRef(ref)
+	i.sp++
+	i.deliver(p.clause, tag)
+}
+
+// capture moves the frames above the prompt p, at k, and the stack from p.sp
+// up to end into the image of c, and takes the frames off.
+func (i *Interpreter) capture(c *Continuation, p prompt, k, end int) {
 	c.frames = append(c.frames[:0], i.frames[p.fp:i.fp]...)
 	// An image is the same whichever tier wrote it, so either resumes it: the
 	// root frame of each continuation in it (anchor below) owns its
@@ -2585,21 +2616,6 @@ func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
 	for idx := p.fp; idx < i.fp; idx++ {
 		i.frames[idx] = frame{}
 	}
-	copy(i.stack[p.sp:], i.stack[end:i.sp])
-	clear(i.stack[p.sp+n : i.sp])
-	i.prompts = i.prompts[:k]
-	i.fp = p.fp
-	i.fr = &i.frames[i.fp-1]
-	i.sp = p.sp + n
-
-	c.state, c.tag, c.mark = suspended, tag, 0
-	if c != next && next != nil {
-		c.move(next)
-		i.heap.Dec(p.cont)
-	}
-	i.stack[i.sp] = types.BoxRef(ref)
-	i.sp++
-	i.deliver(p.clause, tag)
 }
 
 // deliver ends a suspension with tag to cl, whose params and handle are on

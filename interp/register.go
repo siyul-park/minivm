@@ -35,6 +35,8 @@ type node struct {
 	c    uint16
 	dst  uint16
 	kind types.Kind
+	// width is the bytes of the node's instruction.
+	width uint16
 	// index is the node's place among those of its routine.
 	index uint32
 	// k is the constant word of the node, boxed but for an i64.
@@ -60,6 +62,8 @@ type link struct {
 	kept uint64
 	// gives are, per clause of a resume, the kinds it delivers.
 	gives [][]types.Kind
+	// clause is the table of a resume.
+	clause *clause
 	// weight is the work of a back edge of a node that branches both ways.
 	weight int
 }
@@ -320,6 +324,9 @@ func (i *Interpreter) bindNode(u *routine, n int) {
 	out := &u.nodes[n]
 	form := src.Form
 	*out = node{a: src.A, b: src.B, c: src.C, dst: src.Dst, kind: form.Kind, src: src, index: uint32(n)}
+	if src.IP < len(u.fn.Code) {
+		out.width = uint16(instr.Instruction(u.fn.Code[src.IP:]).Width())
+	}
 	if src.Next >= 0 && src.Next < len(u.nodes) {
 		out.next = &u.nodes[src.Next]
 	}
@@ -362,10 +369,12 @@ func (i *Interpreter) bindNode(u *routine, n int) {
 			out.x.table[j] = &u.nodes[t]
 		}
 		out.run = regBrTable
-	case compiled.OpExec, compiled.OpSuspend:
+	case compiled.OpExec:
 		out.run = regExec
+	case compiled.OpSuspend:
+		out.run = regSuspend
 	case compiled.OpResume:
-		out.x = &link{table: make([]*node, len(src.Table)), gives: src.Clauses}
+		out.x = &link{table: make([]*node, len(src.Table)), gives: src.Clauses, clause: newClause(u.fn.Code, src.IP)}
 		for j, t := range src.Table {
 			out.x.table[j] = &u.nodes[t]
 		}

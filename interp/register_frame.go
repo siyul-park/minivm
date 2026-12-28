@@ -74,7 +74,7 @@ func (i *Interpreter) stray(n *node, results ...types.Boxed) *node {
 	f.at, f.phase = n, waiting
 	base := f.bp + f.routine.slots + n.src.Low
 	i.restoreFrame(i.fp - 1)
-	f.ip = n.src.IP + instr.Instruction(i.function(f.addr).Code[n.src.IP:]).Width()
+	f.ip = n.src.IP + int(n.width)
 	copy(i.stack[base:], results)
 	i.sp = base + len(results)
 	for _, w := range held {
@@ -320,8 +320,7 @@ func (i *Interpreter) restoreFrame(k int) {
 
 // next is the offset past the instruction a register frame stands at.
 func (f *frame) next() int {
-	ip := f.at.src.IP
-	return ip + instr.Instruction(f.routine.fn.Code[ip:]).Width()
+	return f.at.src.IP + int(f.at.width)
 }
 
 // operand is the boxed word of a value of kind held as word, whose i64 is raw
