@@ -22,7 +22,7 @@ func (m *Machine) arrayLen(op ssa.Operation) {
 	if !ok {
 		return
 	}
-	m.Emit(target.MOVW(m.Reg(op.Results[0]), a.ln))
+	m.movw(m.Reg(op.Results[0]), a.ln)
 }
 
 // arrayGet loads the element at a bounds-checked index off a guarded array.
@@ -54,7 +54,7 @@ func (m *Machine) arraySet(op ssa.Operation) {
 		m.replace(at, m.box(op.Args[2]))
 	case a.elem == types.KindI1 && m.Type(op.Args[2]).Kind() != types.KindI1:
 		bit := m.vreg()
-		m.Emit(target.CMPI(val, 0), target.CSET(bit, target.CondNE))
+		m.nonzero(bit, val)
 		m.put(at, a.elem, bit)
 	default:
 		m.put(at, a.elem, val)
@@ -88,36 +88,41 @@ func (m *Machine) arrayAppend(op ssa.Operation) {
 	full, resume := m.Bridge()
 	ref := m.Reg(op.Args[0])
 	header := m.container(ref)
-	if shape.Elem == types.KindRef {
-		m.Emit(target.ADDI(header, header, uint16(jit.OffsetArrayElems)))
-	}
-	ln, capacity, grown := m.vreg(), m.vreg(), m.vreg()
-	m.Emit(
-		target.LDR(ln, header, int16(jit.OffsetSliceLen)),
-		target.LDR(capacity, header, int16(jit.OffsetSliceCap)),
-		target.ADDI(grown, ln, uint16(len(values))),
-		target.CMP(grown, capacity),
-		target.BCondLabel(target.OpBHI, full),
-	)
+	m.elems(header, shape.Elem)
+	grown, ln := m.grow(header, len(values), full)
 	shift := uint8(bits.TrailingZeros(uint(stride(shape.Elem))))
 	ptr := m.vreg()
-	m.Emit(target.LDR(ptr, header, 0))
+	m.ldr(ptr, header, 0)
 	next := m.offset(ptr, ln, shift)
 	for i, v := range values {
-		at := address{base: next, offset: int16(i << shift)}
-		if shape.Elem == types.KindRef {
-			word := m.vreg()
-			m.Emit(target.MOV(word, m.box(v)))
-			m.retain(word)
-			m.Emit(at.row(target.STR, target.STRR, word))
-			continue
-		}
-		m.put(at, shape.Elem, m.field(v, shape.Elem))
+		m.append(address{base: next, offset: int16(i << shift)}, shape.Elem, v)
 	}
-	m.Emit(target.STR(grown, header, int16(jit.OffsetSliceLen)))
+	m.str(grown, header, jit.OffsetSliceLen)
 	m.retain(ref)
 	m.Move(m.Reg(op.Results[0]), ref)
 	m.Bind(resume)
+}
+
+// grow is the length of the slice header at header with n more elements, and
+// the length it has, branching to full when they pass its capacity.
+func (m *Machine) grow(header asm.Reg, n int, full asm.Label) (grown, ln asm.VReg) {
+	ln, capacity, grown := m.vreg(), m.vreg(), m.vreg()
+	m.ldr(ln, header, jit.OffsetSliceLen)
+	m.ldr(capacity, header, jit.OffsetSliceCap)
+	m.add(grown, ln, int64(n))
+	m.bcmp(target.OpBHI, grown, capacity, full)
+	return grown, ln
+}
+
+// append stores v at at, an element of kind elem past the array's length.
+func (m *Machine) append(at address, elem types.Kind, v ssa.Value) {
+	if elem == types.KindRef {
+		word := m.dup(m.box(v))
+		m.retain(word)
+		m.stx(word, at)
+		return
+	}
+	m.put(at, elem, m.field(v, elem))
 }
 
 // get loads the element of kind elem at at.
@@ -128,7 +133,7 @@ func (m *Machine) get(at address, elem types.Kind, dst asm.Reg) {
 	case stride(elem) == 1:
 		m.Emit(at.row(target.LDRB, target.LDRBR, dst))
 	default:
-		m.Emit(at.row(target.LDR, target.LDRR, dst))
+		m.ldx(dst, at)
 	}
 }
 
@@ -142,7 +147,7 @@ func (m *Machine) put(at address, elem types.Kind, val asm.Reg) {
 	case stride(elem) == 4 && val.Type() == asm.RegTypeInt:
 		m.Emit(at.row(target.STRW, target.STRWR, val))
 	default:
-		m.Emit(at.row(target.STR, target.STRR, val))
+		m.stx(val, at)
 	}
 }
 
@@ -164,11 +169,10 @@ func (m *Machine) elements(op ssa.Operation) (array, bool) {
 // scalar Kind's TypedArray[T], or the Elems header embedded in *types.Array for
 // KindRef, which it moves header to.
 func (m *Machine) span(header asm.VReg, elem types.Kind) array {
-	if elem == types.KindRef {
-		m.Emit(target.ADDI(header, header, uint16(jit.OffsetArrayElems)))
-	}
+	m.elems(header, elem)
 	a := array{ptr: m.vreg(), ln: m.vreg(), elem: elem}
-	m.Emit(target.LDR(a.ptr, header, 0), target.LDR(a.ln, header, int16(jit.OffsetSliceLen)))
+	m.ldr(a.ptr, header, 0)
+	m.ldr(a.ln, header, jit.OffsetSliceLen)
 	return a
 }
 
@@ -183,7 +187,7 @@ func (m *Machine) element(op ssa.Operation, a array) address {
 		return address{base: a.ptr, index: b.index}
 	}
 	if c, ok := m.Word(v); ok && int32(c) >= 0 && int32(c) <= imm12 {
-		m.Emit(target.CMPI(a.ln, uint16(c)), target.BCondLabel(target.OpBLS, m.Deopt(jit.ClassTrap)))
+		m.bcmpi(target.OpBLS, a.ln, uint16(c), m.Deopt(jit.ClassTrap))
 		return address{base: a.ptr, offset: int16(int(c) * stride(a.elem))}
 	}
 	return address{base: a.ptr, index: m.index(m.Reg(v), a.ln)}
@@ -195,7 +199,7 @@ func (m *Machine) element(op ssa.Operation, a array) address {
 func (m *Machine) index(at, length asm.Reg) asm.VReg {
 	idx := m.vreg()
 	m.Emit(target.SXTW(idx, at))
-	m.Emit(target.CMP(idx, length), target.BCondLabel(target.OpBCS, m.Deopt(jit.ClassTrap)))
+	m.bcmp(target.OpBCS, idx, length, m.Deopt(jit.ClassTrap))
 	return idx
 }
 

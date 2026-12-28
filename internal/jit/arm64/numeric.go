@@ -32,19 +32,11 @@ func unary(row func(dst, x asm.Reg) asm.Instruction) unit {
 	}
 }
 
-// binary is unary for two operands.
-func binary(row func(dst, x, y asm.Reg) asm.Instruction) unit {
-	return func(m *Machine, op ssa.Operation) {
-		x, y := m.Reg(op.Args[0]), m.Reg(op.Args[1])
-		m.Emit(row(m.Reg(op.Results[0]), x, y))
-	}
-}
-
 // quotient is the unit of a division by div, which traps on zero.
 func quotient(div func(dst, x, y asm.Reg) asm.Instruction) unit {
 	return func(m *Machine, op ssa.Operation) {
 		x, y := m.Reg(op.Args[0]), m.Reg(op.Args[1])
-		m.Emit(target.CBZLabel(y, m.Deopt(jit.ClassTrap)))
+		m.cbz(y, m.Deopt(jit.ClassTrap))
 		m.Emit(div(m.Reg(op.Results[0]), x, y))
 	}
 }
@@ -54,7 +46,7 @@ func quotient(div func(dst, x, y asm.Reg) asm.Instruction) unit {
 func remainder(div func(dst, x, y asm.Reg) asm.Instruction) unit {
 	return func(m *Machine, op ssa.Operation) {
 		x, y, dst := m.Reg(op.Args[0]), m.Reg(op.Args[1]), m.Reg(op.Results[0])
-		m.Emit(target.CBZLabel(y, m.Deopt(jit.ClassTrap)))
+		m.cbz(y, m.Deopt(jit.ClassTrap))
 		q := scratch(dst.Width())
 		m.Emit(div(q, x, y), target.MSUB(dst, q, y, x))
 	}
@@ -81,26 +73,24 @@ func (m *Machine) intAdd(op ssa.Operation) {
 		m.add(m.Reg(op.Results[0]), m.Reg(x), n)
 		return
 	}
-	a, b := m.Reg(x), m.Reg(y)
-	m.Emit(target.ADD(m.Reg(op.Results[0]), a, b))
+	binary(target.ADD)(m, op)
 }
 
+// intSub subtracts; a small constant subtrahend is an immediate.
 func (m *Machine) intSub(op ssa.Operation) {
 	if n, ok := m.immediate(op.Args[1]); ok {
 		m.add(m.Reg(op.Results[0]), m.Reg(op.Args[0]), -n)
 		return
 	}
-	x, y := m.Reg(op.Args[0]), m.Reg(op.Args[1])
-	m.Emit(target.SUB(m.Reg(op.Results[0]), x, y))
+	binary(target.SUB)(m, op)
 }
 
-// add is dst = x + n for an immediate n.
-func (m *Machine) add(dst, x asm.Reg, n int64) {
-	if n < 0 {
-		m.Emit(target.SUBI(dst, x, uint16(-n)))
-		return
+// binary is unary for two operands.
+func binary(row func(dst, x, y asm.Reg) asm.Instruction) unit {
+	return func(m *Machine, op ssa.Operation) {
+		x, y := m.Reg(op.Args[0]), m.Reg(op.Args[1])
+		m.Emit(row(m.Reg(op.Results[0]), x, y))
 	}
-	m.Emit(target.ADDI(dst, x, uint16(n)))
 }
 
 // intSMulOvf compares the high half of the full product with the sign of the
@@ -157,7 +147,7 @@ func (m *Machine) intPopcnt(op ssa.Operation) {
 // f64 NaN.
 func (m *Machine) intBitcast(op ssa.Operation) {
 	x, dst := m.Reg(op.Args[0]), m.Reg(op.Results[0])
-	m.Emit(target.FMOV(dst, x))
+	m.fmov(dst, x)
 	if x.Width() == asm.Width64 {
 		m.canonical(dst)
 	}
@@ -191,7 +181,7 @@ func (m *Machine) floatCmp(op ssa.Operation) {
 		return
 	}
 	x, y := m.Reg(op.Args[0]), m.Reg(op.Args[1])
-	m.Emit(target.FCMP(x, y))
+	m.fcmp(x, y)
 	m.set(op.Results[0], cond)
 }
 
@@ -224,12 +214,22 @@ func (m *Machine) floatDiv(op ssa.Operation) {
 func (m *Machine) floatNeg(op ssa.Operation) {
 	x, dst := m.Reg(op.Args[0]), m.Reg(op.Results[0])
 	if x.Width() != asm.Width64 {
-		m.Emit(target.FNEG(dst, x))
+		m.fneg(dst, x)
 		return
 	}
-	m.Emit(target.FMOV(target.X16, x))
+	m.fmov(target.X16, x)
 	m.canonical(target.X16)
-	m.Emit(target.EORI(target.X16, target.X16, 1<<63), target.FMOV(dst, target.X16))
+	m.flipSign(dst, target.X16)
+}
+
+// fneg negates the float x into dst.
+func (m *Machine) fneg(dst, x asm.Reg) {
+	m.Emit(target.FNEG(dst, x))
+}
+
+// flipSign moves the f64 bits in bits, their sign flipped, into dst.
+func (m *Machine) flipSign(dst, bits asm.Reg) {
+	m.Emit(target.EORI(bits, bits, 1<<63), target.FMOV(dst, bits))
 }
 
 // floatFPTrunc narrows an f64 to an f32, the f32 of types.BoxedNaN for a
@@ -237,10 +237,10 @@ func (m *Machine) floatNeg(op ssa.Operation) {
 func (m *Machine) floatFPTrunc(op ssa.Operation) {
 	x, dst := m.Reg(op.Args[0]), m.Reg(op.Results[0])
 	m.Emit(target.FCVT(dst, x), target.FMOV(target.X16, x))
-	m.Emit(target.LDI(target.X17, uint64(types.BoxedNaN)-1)...)
+	m.ldi(target.X17, uint64(types.BoxedNaN)-1)
 	m.Emit(target.CMP(target.X16, target.X17), target.FMOV(target.W16, dst))
 	// 0x7FC00000 is FCVT of BoxedNaN: the quiet f32 NaN, none of its payload.
-	m.Emit(target.LDI(target.X17, 0x7FC00000)...)
+	m.ldi(target.X17, 0x7FC00000)
 	m.Emit(target.CSEL(target.W16, target.W17, target.W16, target.CondGT), target.FMOV(dst, target.W16))
 }
 
@@ -251,16 +251,26 @@ func (m *Machine) floatCopysign(op ssa.Operation) {
 	x, y, dst := m.Reg(op.Args[0]), m.Reg(op.Args[1]), m.Reg(op.Results[0])
 	mag, sign := m.ivreg(dst.Width()), m.ivreg(dst.Width())
 	low := uint64(math.MaxInt32)
-	m.Emit(target.FMOV(mag, x))
+	m.fmov(mag, x)
 	if dst.Width() == asm.Width64 {
 		low = math.MaxInt64
 		m.canonical(mag)
 	}
+	m.withSign(dst, mag, sign, y, low)
+}
+
+// withSign is the bits of mag under low with the sign of y above them, in dst.
+func (m *Machine) withSign(dst, mag, sign, y asm.Reg, low uint64) {
 	m.Emit(
 		target.FMOV(sign, y),
 		target.ANDI(mag, mag, low), target.ANDI(sign, sign, low+1), target.ORR(mag, mag, sign),
 		target.FMOV(dst, mag),
 	)
+}
+
+// fcmp sets the flags for the floats x and y.
+func (m *Machine) fcmp(x, y asm.Reg) {
+	m.Emit(target.FCMP(x, y))
 }
 
 // immediate reports the integer constant v as a signed number when its

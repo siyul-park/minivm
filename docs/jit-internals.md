@@ -198,7 +198,7 @@ Restore from Go, of a suspended handle that stack code resumes without a throw, 
 
 A throw (`RESUME_THROW`, `Throw`) restores stack code.
 
-Rewind, of a suspended handle when `Resume.Tags` is nonzero, as `Interpreter.restore` does; one emitter (`Machine.rewind`) builds it inline at each `RESUME`, with the arguments' count known, and once per function with a rewind entry in its restore stub (Restore from Go):
+Rewind, of a suspended handle when `Resume.Tags` is nonzero, as `Interpreter.restore` does; one set of steps (`Machine.guardImage`, `shift`, `splice`) builds it inline at each `RESUME`, with the arguments' count known, and once per function with a rewind entry in its restore stub (Restore from Go):
 
 1. Take `ExitResume` unless the image's first frame's reference is the body's function, which a return releases: a frame whose reference is a function runs that function, and every image's root frame owns its reference, since `Interpreter.suspend` takes one for a root a stack-code tail call of a constant left owning none, as a native suspension writes it. A frame past it borrows a plain constant function, which the pool holds, as `suspend` drops the reference a stack-code call of one holds: a call resumed past through an entry releases no callee, whether stack code or native code captured the image. Its records fit below `Context.Edge`, it has fewer inner prompts than frames, each inner prompt's body root frame lies above the first and runs, through a reference of its own, the function it names, the entry in each frame's mark slot of `Context.Resumes` names that mark, and its slots fit below `Context.Top`. The image is checked whole before anything changes.
 2. Leave each inner prompt's handle in the `jit.Prompt` it becomes, past the call's own.

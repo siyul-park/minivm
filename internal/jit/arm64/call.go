@@ -21,15 +21,18 @@ func (m *Machine) callKnown(op ssa.Operation) {
 	code := m.code(c)
 	m.room(c, safepoint, resume)
 	if op.Shape.Captures > 0 {
-		upvals := m.container(m.Reg(c.Target))
-		m.Emit(
-			target.LDR(upvals, upvals, int16(jit.OffsetClosureUpvals)),
-			target.STR(upvals, Ctx, int16(jit.OffsetUpvals)),
-		)
+		m.passUpvals(c)
 	}
 	m.enter(c, code)
-	m.leave(c)
+	m.returned(c)
 	m.unwinding(c)
+}
+
+// passUpvals leaves the upvals of the closure c calls in Context.Upvals.
+func (m *Machine) passUpvals(c compile.Call) {
+	upvals := m.container(m.Reg(c.Target))
+	m.ldr(upvals, upvals, jit.OffsetClosureUpvals)
+	m.str(upvals, Ctx, jit.OffsetUpvals)
 }
 
 // callAny has the interpreter call a callee known by its signature alone.
@@ -39,7 +42,7 @@ func (m *Machine) callAny(op ssa.Operation) {
 		return
 	}
 	m.pass(c)
-	m.Emit(target.BLabel(c.Stub))
+	m.b(c.Stub)
 	m.join(c)
 }
 
@@ -57,7 +60,7 @@ func (m *Machine) fits(c compile.Call) bool {
 func (m *Machine) pass(c compile.Call) {
 	var made []int
 	for i, v := range c.Args {
-		m.Emit(target.STR(m.box(v, made...), target.X25, int16((c.Base+i)*8)))
+		m.str(m.box(v, made...), target.X25, uintptr((c.Base+i)*8))
 		if m.Type(v) == ssa.TypeI64 {
 			made = append(made, c.Base+i)
 		}
@@ -77,8 +80,8 @@ func (m *Machine) code(c compile.Call) asm.VReg {
 // interpreter when it has none.
 func (m *Machine) native(c compile.Call) asm.VReg {
 	code := m.vreg()
-	m.Emit(target.LDR(code, Ctx, int16(jit.OffsetNatives)))
-	m.Emit(target.LDI(target.X16, uint64(c.Callee))...)
+	m.ldr(code, Ctx, jit.OffsetNatives)
+	m.ldi(target.X16, uint64(c.Callee))
 	m.Emit(target.LDRR(code, code, target.X16), target.CBZLabel(code, c.Stub))
 	return code
 }
@@ -100,43 +103,74 @@ func (m *Machine) room(c compile.Call, safepoint, resume asm.Label) {
 }
 
 // enter calls the native code of c, this function's own when code is zero, at
-// the callee's frame: each register-convention argument in its register, a
-// scalar for a ref parameter as its boxed slot word.
+// the callee's frame.
 func (m *Machine) enter(c compile.Call, code asm.VReg) {
-	m.Emit(target.ADDI(target.X25, target.X25, uint16(8*c.Base)))
+	m.advance(c.Base)
+	m.arguments(c)
+	m.blTo(code)
+	m.Bind(c.Return)
+	m.markPad(c)
+	m.liveThrough(c)
+	m.retreat(c.Base)
+}
+
+// advance moves the frame base slots up, to a callee's frame.
+func (m *Machine) advance(slots int) {
+	m.Emit(target.ADDI(target.X25, target.X25, uint16(8*slots)))
+}
+
+// retreat moves the frame base slots back down.
+func (m *Machine) retreat(slots int) {
+	m.Emit(target.SUBI(target.X25, target.X25, uint16(8*slots)))
+}
+
+// arguments moves each register-convention argument of c to its register, a
+// scalar for a ref parameter as its boxed slot word.
+func (m *Machine) arguments(c compile.Call) {
 	for i, k := range c.Arguments {
 		if k == types.KindRef && m.Type(c.Args[i]) != ssa.TypeRef {
-			m.Emit(target.LDR(register(i), target.X25, int16(8*i)))
+			m.ldr(register(i), target.X25, uintptr(8*i))
 			continue
 		}
 		m.give(i, m.Reg(c.Args[i]))
 	}
+}
+
+// blTo calls the code, this function's own entry when code is zero.
+func (m *Machine) blTo(code asm.VReg) {
 	if code == (asm.VReg{}) {
 		m.Emit(target.BLLabel(m.entry))
-	} else {
-		m.Emit(target.BLR(code))
+		return
 	}
-	m.Bind(c.Return)
+	m.Emit(target.BLR(code))
+}
+
+// markPad marks the return address just bound with the pad of c, when a
+// suspension may unwind through the call.
+func (m *Machine) markPad(c compile.Call) {
 	if c.Point != nil {
 		m.Emit(target.MARK(c.Point.Pad))
 	}
-	// The call reads its argument registers, so they stay live past a reload
-	// of its target.
+}
+
+// liveThrough keeps live what the call of c reads and writes: its argument
+// registers, which stay live past a reload of its target, its result
+// registers, and the registers of the state at its return address.
+func (m *Machine) liveThrough(c compile.Call) {
 	for i := range c.Arguments {
-		m.Emit(target.USE(register(i)))
+		m.use(register(i))
 	}
 	for i := range c.Registers {
 		m.Emit(target.DEF(register(i)))
 	}
 	for _, u := range c.Live {
-		m.Emit(target.USE(u))
+		m.use(u)
 	}
-	m.Emit(target.SUBI(target.X25, target.X25, uint16(8*c.Base)))
 }
 
-// leave ends c once the callee returned: it releases an owned target and takes
-// the results.
-func (m *Machine) leave(c compile.Call) {
+// returned ends c once the callee returned: it releases an owned target and
+// takes the results.
+func (m *Machine) returned(c compile.Call) {
 	if c.Owned {
 		m.release(m.Reg(c.Target))
 	}
@@ -165,7 +199,7 @@ func (m *Machine) takes(c compile.Call) {
 // loads loads vs from the slots at base.
 func (m *Machine) loads(vs []ssa.Value, base int) {
 	for i, v := range vs {
-		m.Emit(target.LDR(m.Reg(v), target.X25, int16(8*(base+i))))
+		m.ldr(m.Reg(v), target.X25, uintptr(8*(base+i)))
 	}
 }
 
@@ -174,11 +208,11 @@ func (m *Machine) give(i int, v asm.Reg) {
 	reg := register(i)
 	switch {
 	case v.Type() == asm.RegTypeFloat:
-		m.Emit(target.FMOV(reg, v))
+		m.fmov(reg, v)
 	case v.Width() == asm.Width32:
-		m.Emit(target.MOV(asm.NewPReg(reg.ID(), asm.RegTypeInt, asm.Width32), v))
+		m.mov(asm.NewPReg(reg.ID(), asm.RegTypeInt, asm.Width32), v)
 	default:
-		m.Emit(target.MOV(reg, v))
+		m.mov(reg, v)
 	}
 }
 
@@ -187,11 +221,11 @@ func (m *Machine) take(v asm.Reg, i int) {
 	reg := register(i)
 	switch {
 	case v.Type() == asm.RegTypeFloat:
-		m.Emit(target.FMOV(v, reg))
+		m.fmov(v, reg)
 	case v.Width() == asm.Width32:
 		m.Emit(target.MOVW(v, reg))
 	default:
-		m.Emit(target.MOV(v, reg))
+		m.mov(v, reg)
 	}
 }
 

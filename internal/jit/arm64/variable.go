@@ -7,28 +7,19 @@ import (
 	"github.com/siyul-park/minivm/internal/ssa"
 )
 
-// Move copies src into dst of the same bank.
-func (m *Machine) Move(dst, src asm.VReg) {
-	if dst.Type() == asm.RegTypeFloat {
-		m.Emit(target.FMOV(dst, src))
-		return
-	}
-	m.Emit(target.MOV(dst, src))
-}
-
 // Const loads word into dst, by dst's register bank.
 func (m *Machine) Const(dst asm.VReg, word uint64) {
 	if dst.Type() != asm.RegTypeFloat {
-		m.Emit(target.LDI(dst, word)...)
+		m.ldi(dst, word)
 		return
 	}
 	if dst.Width() == asm.Width32 {
-		m.Emit(target.LDI(target.X16, uint64(uint32(word)))...)
-		m.Emit(target.FMOV(dst, target.W16))
+		m.ldi(target.X16, uint64(uint32(word)))
+		m.fmov(dst, target.W16)
 		return
 	}
-	m.Emit(target.LDI(target.X16, word)...)
-	m.Emit(target.FMOV(dst, target.X16))
+	m.ldi(target.X16, word)
+	m.fmov(dst, target.X16)
 }
 
 // load unboxes a slot: a narrow or f32 payload is the slot's low 32 bits,
@@ -40,7 +31,7 @@ func (m *Machine) load(op ssa.Operation) {
 		m.Serve()
 		return
 	}
-	m.Emit(target.LDR(m.Reg(op.Results[0]), base, int16(op.Slot.Index*8)))
+	m.ldr(m.Reg(op.Results[0]), base, uintptr(op.Slot.Index*8))
 }
 
 // store overwrites a slot, releasing its old reference when its declared
@@ -55,9 +46,13 @@ func (m *Machine) store(op ssa.Operation) {
 	word := m.box(op.Args[0])
 	if k := m.Slot(op.Slot); k == ssa.TypeRef || k == ssa.TypeI64 {
 		word = m.hold(word)
-		m.releaseAt(base, op.Slot.Index*8)
+		m.releaseAt(base, uintptr(op.Slot.Index*8))
 	}
-	m.Emit(target.STR(word, base, int16(op.Slot.Index*8)))
+	m.str(word, base, uintptr(op.Slot.Index*8))
+}
+
+func (m *Machine) constant(op ssa.Operation) {
+	m.Const(m.Reg(op.Results[0]), op.Const)
 }
 
 // base is the register a slot is addressed from: X25 for a local of this
@@ -71,7 +66,7 @@ func (m *Machine) base(slot ssa.Slot) (asm.Reg, bool) {
 		return target.X25, true
 	case slot.Space == ssa.SpaceGlobal:
 		base := m.vreg()
-		m.Emit(target.LDR(base, Ctx, int16(jit.OffsetGlobals)))
+		m.ldr(base, Ctx, jit.OffsetGlobals)
 		return base, true
 	case slot.Space == ssa.SpaceUpval && m.upvals != asm.VReg{}:
 		return m.upvals, true

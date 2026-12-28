@@ -8,10 +8,10 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// admit is a representation a reference type admits: the itab of its Go type,
+// repr is a representation a reference type admits: the itab of its Go type,
 // and the offset in the object of the declared type it carries, -1 when the
 // itab alone fixes it.
-type admit struct {
+type repr struct {
 	itab uintptr
 	typ  int16
 }
@@ -29,16 +29,22 @@ func (m *Machine) refCmp(op ssa.Operation) {
 	}
 	x, y := m.Reg(op.Args[0]), m.Reg(op.Args[1])
 	done := m.Label()
-	m.Emit(target.CMP(x, y), target.BCondLabel(target.OpBEQ, done))
-	var n [2]asm.VReg
-	for i, ref := range []asm.Reg{x, y} {
-		m.expectRef(ref, done)
-		n[i] = m.vreg()
-		m.cell(ref, n[i], done)
-	}
-	m.Emit(target.CMP(n[0], n[1]))
+	m.bcmp(target.OpBEQ, x, y, done)
+	m.cmpCells(x, y, done)
 	m.Bind(done)
 	m.set(op.Results[0], cond)
+}
+
+// cmpCells compares the integers of the I64 cells x and y name, branching to
+// done, the flags of the failed check, when either names none.
+func (m *Machine) cmpCells(x, y asm.VReg, done asm.Label) {
+	var n [2]asm.VReg
+	for i, ref := range []asm.Reg{x, y} {
+		m.bnref(ref, done)
+		n[i] = m.vreg()
+		m.loadI64(ref, n[i], done)
+	}
+	m.Emit(target.CMP(n[0], n[1]))
 }
 
 // cellless reports whether v is a constant that names no I64 cell: null, a
@@ -59,7 +65,7 @@ func (m *Machine) cellless(v ssa.Value) bool {
 // the heap.
 func (m *Machine) refIsNull(op ssa.Operation) {
 	src, dst := m.Reg(op.Args[0]), m.Reg(op.Results[0])
-	m.Emit(target.LDI(target.X16, uint64(types.BoxedNull))...)
+	m.ldi(target.X16, uint64(types.BoxedNull))
 	m.Emit(target.CMP(src, target.X16), target.CSET(dst, target.CondEQ))
 }
 
@@ -67,27 +73,27 @@ func (m *Machine) refIsNull(op ssa.Operation) {
 // scalar one when it is of the type's kind, as threaded does; to any always; to
 // another reference type as cast decides.
 func (m *Machine) refTest(op ssa.Operation) {
-	if !m.testable(op) {
+	if !m.castable(op) {
 		return
 	}
 	src, dst := m.Reg(op.Args[0]), m.Reg(op.Results[0])
 	miss, done := m.Label(), m.Label()
 	switch op.Shape.Form {
 	case ssa.FormAny:
-		m.Emit(target.LDI(dst, 1)...)
+		m.ldi(dst, 1)
 		return
 	case ssa.FormNone:
-		m.kind(src, op.Shape.Elem, miss)
+		m.castKind(src, op.Shape.Elem, miss)
 	default:
 		var ok bool
 		if done, ok = m.cast(op, src, miss); !ok {
 			return
 		}
 	}
-	m.Emit(target.LDI(dst, 1)...)
-	m.Emit(target.BLabel(done))
+	m.ldi(dst, 1)
+	m.b(done)
 	m.Bind(miss)
-	m.Emit(target.LDI(dst, 0)...)
+	m.ldi(dst, 0)
 	m.Bind(done)
 }
 
@@ -96,7 +102,7 @@ func (m *Machine) refTest(op ssa.Operation) {
 // must always lower here: the serve's toWord cannot unbox a cell that is no
 // i64, and the cast adopts nothing.
 func (m *Machine) refCast(op ssa.Operation) {
-	if !m.testable(op) {
+	if !m.castable(op) {
 		return
 	}
 	src, dst, k := m.Reg(op.Args[0]), m.Reg(op.Results[0]), op.Shape.Elem
@@ -104,12 +110,12 @@ func (m *Machine) refCast(op ssa.Operation) {
 	case ssa.FormAny:
 		m.Move(dst, src)
 	case ssa.FormNone:
-		m.kind(src, k, m.Deopt(jit.ClassTrap))
+		m.castKind(src, k, m.Deopt(jit.ClassTrap))
 		switch {
 		case m.Type(op.Results[0]) == ssa.TypeRef:
 			m.Move(dst, src)
 		case k == types.KindI64:
-			m.i64(src, dst, m.Deopt(jit.ClassTrap))
+			m.borrowI64(src, dst, m.Deopt(jit.ClassTrap))
 		default:
 			m.unbox(src, dst, k)
 		}
@@ -120,16 +126,16 @@ func (m *Machine) refCast(op ssa.Operation) {
 			return
 		}
 		m.Move(dst, src)
-		m.Emit(target.BLabel(done))
+		m.b(done)
 		m.Bind(miss)
-		m.Emit(target.BLabel(m.Deopt(jit.ClassTrap)))
+		m.b(m.Deopt(jit.ClassTrap))
 		m.Bind(done)
 	}
 }
 
-// testable reports whether op tests a boxed word against a type native code knows,
+// castable reports whether op tests a boxed word against a type native code knows,
 // and has the interpreter perform it when not.
-func (m *Machine) testable(op ssa.Operation) bool {
+func (m *Machine) castable(op ssa.Operation) bool {
 	if m.Type(op.Args[0]) != ssa.TypeRef || op.Shape.Form == ssa.FormNone && cells[op.Shape.Elem] == 0 {
 		m.Serve()
 		return false
@@ -144,7 +150,7 @@ func (m *Machine) testable(op ssa.Operation) bool {
 // interpreter serves, which computes the cast as threaded does and resumes at
 // done. It has the interpreter perform an operation of a type it does not know.
 func (m *Machine) cast(op ssa.Operation, src asm.VReg, miss asm.Label) (done asm.Label, ok bool) {
-	list, decisive := admits(op.Shape)
+	list, decisive := reprs(op.Shape)
 	if len(list) == 0 {
 		m.Serve()
 		return done, false
@@ -153,52 +159,52 @@ func (m *Machine) cast(op ssa.Operation, src asm.VReg, miss asm.Label) (done asm
 	if !decisive {
 		slow, done = m.Bridge()
 	}
-	m.expectRef(src, miss)
+	m.bnref(src, miss)
 	addr := m.heap(src)
-	m.Emit(target.LDR(target.X16, addr, 0))
+	m.ldr(target.X16, addr, 0)
 	for _, kind := range list {
 		next := m.Label()
-		m.expect(uint64(kind.itab), next)
+		m.bnei(uint64(kind.itab), next)
 		if kind.typ < 0 {
-			m.Emit(target.BLabel(hit))
+			m.b(hit)
 		} else {
 			m.Emit(target.LDR(target.X16, addr, int16(jit.OffsetData)), target.LDR(target.X16, target.X16, kind.typ))
-			m.Emit(target.LDI(target.X17, uint64(op.Shape.Type))...)
+			m.ldi(target.X17, uint64(op.Shape.Type))
 			m.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, hit), target.BLabel(slow))
 		}
 		m.Bind(next)
 	}
-	m.Emit(target.BLabel(slow))
+	m.b(slow)
 	m.Bind(hit)
 	return done, true
 }
 
-// admits lists the representations the reference type of shape admits, and
+// reprs lists the representations the reference type of shape admits, and
 // whether the itab and declared type of a heap object decide the type
 // completely: a String and an Error are the only objects of their type, while
 // a host view of a struct, array, map, or function carries a declared type of
 // its own, so a miss of those is the interpreter's to decide.
-func admits(shape ssa.Shape) (list []admit, decisive bool) {
+func reprs(shape ssa.Shape) (list []repr, decisive bool) {
 	switch shape.Form {
 	case ssa.FormStruct:
-		return []admit{{itab(shape), int16(jit.OffsetStructTyp)}}, false
+		return []repr{{itab(shape), int16(jit.OffsetStructTyp)}}, false
 	case ssa.FormMap:
-		return []admit{{itab(shape), int16(jit.OffsetMapTyp)}}, false
+		return []repr{{itab(shape), int16(jit.OffsetMapTyp)}}, false
 	case ssa.FormSignature:
-		return []admit{
+		return []repr{
 			{jit.Itab((*types.Function)(nil)), int16(jit.OffsetFunctionTyp)},
 			{jit.Itab((*types.Closure)(nil)), int16(jit.OffsetClosureTyp)},
 		}, false
 	case ssa.FormArray:
-		list = []admit{{jit.Itab((*types.Array)(nil)), int16(jit.OffsetArrayTyp)}}
+		list = []repr{{jit.Itab((*types.Array)(nil)), int16(jit.OffsetArrayTyp)}}
 		if shape.Elem != types.KindRef && shape.Elem != types.KindAny {
-			list = append([]admit{{itab(shape), -1}}, list...)
+			list = append([]repr{{itab(shape), -1}}, list...)
 		}
 		return list, false
 	case ssa.FormString:
-		return []admit{{jit.Itab(types.String("")), -1}}, true
+		return []repr{{jit.Itab(types.String("")), -1}}, true
 	case ssa.FormError:
-		return []admit{{jit.Itab((*types.Error)(nil)), -1}}, true
+		return []repr{{jit.Itab((*types.Error)(nil)), -1}}, true
 	}
 	return nil, false
 }
@@ -242,33 +248,33 @@ func itab(shape ssa.Shape) uintptr {
 func (m *Machine) unbox(src, dst asm.Reg, k types.Kind) {
 	inline, done := m.Label(), m.Label()
 	m.Emit(target.LSRI(target.X16, src, types.VBits))
-	m.Emit(target.LDI(target.X17, types.Mark(types.KindRef)>>types.VBits)...)
+	m.ldi(target.X17, types.Mark(types.KindRef)>>types.VBits)
 	m.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, inline))
 	heap := m.heap(src)
-	m.Emit(target.LDR(target.X16, heap, int16(jit.OffsetData)))
+	m.ldr(target.X16, heap, jit.OffsetData)
 	switch k {
 	case types.KindI1:
 		m.Emit(target.LDRB(dst, target.X16, 0))
 	case types.KindI8:
 		m.Emit(target.LDRSB(dst, target.X16, 0))
 	default:
-		m.Emit(target.LDR(dst, target.X16, 0))
+		m.ldr(dst, target.X16, 0)
 	}
-	m.Emit(target.BLabel(done))
+	m.b(done)
 
 	m.Bind(inline)
-	m.payload(dst, src, k)
+	m.unboxInline(dst, src, k)
 	m.Bind(done)
 }
 
-// payload unboxes into dst the scalar of kind k the boxed word src holds
+// unboxInline unboxes into dst the scalar of kind k the boxed word src holds
 // inline.
-func (m *Machine) payload(dst, src asm.Reg, k types.Kind) {
+func (m *Machine) unboxInline(dst, src asm.Reg, k types.Kind) {
 	switch k {
 	case types.KindI64:
 		m.Emit(target.SBFX(dst, src, 0, types.VBits))
 	case types.KindF64:
-		m.Emit(target.FMOV(dst, src))
+		m.fmov(dst, src)
 	case types.KindF32:
 		m.Emit(target.UXTW(target.W16, src), target.FMOV(dst, target.W16))
 	default:
@@ -276,17 +282,17 @@ func (m *Machine) payload(dst, src asm.Reg, k types.Kind) {
 	}
 }
 
-// kind falls through when the boxed word src is of scalar kind k as threaded
+// castKind falls through when the boxed word src is of scalar kind k as threaded
 // ref.test decides it, and branches to miss otherwise: the word holds k
 // inline, as types.Boxed.Kind reads it, or refers to a heap cell of k. X16
 // and X17 are scratch.
-func (m *Machine) kind(src asm.Reg, k types.Kind, miss asm.Label) {
+func (m *Machine) castKind(src asm.Reg, k types.Kind, miss asm.Label) {
 	hit := m.Label()
 	m.tag(src, k, hit)
-	m.expect(types.Mark(types.KindRef)>>types.VBits, miss)
+	m.bnei(types.Mark(types.KindRef)>>types.VBits, miss)
 	heap := m.heap(src)
-	m.Emit(target.LDR(target.X16, heap, 0))
-	m.expect(uint64(cells[k]), miss)
+	m.ldr(target.X16, heap, 0)
+	m.bnei(uint64(cells[k]), miss)
 	m.Bind(hit)
 }
 
@@ -298,104 +304,24 @@ func (m *Machine) tag(src asm.Reg, k types.Kind, hit asm.Label) {
 	if k == types.KindF64 {
 		// Tops 0x3FF9..0x3FFF are the seven tagged positive NaNs; every
 		// other word, BoxedNaN and the infinities included, is an f64.
-		m.Emit(target.LDI(target.X17, types.Mark(types.KindF32)>>types.VBits)...)
+		m.ldi(target.X17, types.Mark(types.KindF32)>>types.VBits)
 		m.Emit(target.SUB(target.X16, target.X16, target.X17), target.CMPI(target.X16, 6), target.BCondLabel(target.OpBHI, hit))
 		m.Emit(target.ADD(target.X16, target.X16, target.X17))
 		return
 	}
-	m.Emit(target.LDI(target.X17, types.Mark(k)>>types.VBits)...)
+	m.ldi(target.X17, types.Mark(k)>>types.VBits)
 	m.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, hit))
 }
 
-// stringLen loads a string's length, as threaded STRING_LEN does: a slot
-// holding anything else, null included, is the operation's own type
-// mismatch, a trap. The W load of the length word is int32(len).
-func (m *Machine) stringLen(op ssa.Operation) {
-	addr := m.heap(m.Reg(op.Args[0]))
-	m.Emit(target.LDR(target.X16, addr, 0))
-	m.expect(uint64(jit.Itab(types.String(""))), m.Deopt(jit.ClassTrap))
-	data := m.vreg()
-	m.Emit(target.LDR(data, addr, int16(jit.OffsetData)))
-	m.Emit(target.LDR(m.Reg(op.Results[0]), data, int16(jit.OffsetStringLen)))
+// refBox boxes a scalar into an owned reference.
+func (m *Machine) refBox(op ssa.Operation) {
+	m.mov(m.Reg(op.Results[0]), m.box(op.Args[0]))
 }
 
-// stringCmp orders two strings' bytes, as threaded STRING_EQ through
-// STRING_GE do: a slot holding anything else, null included, is the
-// operation's own type mismatch, a trap. Interning is gone, so equal contents
-// may sit behind different refs, so strcmp compares the bytes. It only loads,
-// so no Go pointer is written.
-func (m *Machine) stringCmp(op ssa.Operation) {
-	cond := integer[op.Cond]
-	var size, ptr [2]asm.VReg
-	for i := range size {
-		ptr[i], size[i] = m.text(m.Reg(op.Args[i]), m.Deopt(jit.ClassTrap))
-	}
-	m.strcmp(size, ptr, cond)
-	m.set(op.Results[0], cond)
+func (m *Machine) refRetain(op ssa.Operation) {
+	m.retain(m.Reg(op.Args[0]))
 }
 
-// text loads the bytes of the String ref refers to: its data pointer and its
-// size. It branches to miss when ref refers to anything else, null included,
-// with the heap slot's itab in X16.
-func (m *Machine) text(ref asm.Reg, miss asm.Label) (ptr, size asm.VReg) {
-	addr := m.heap(ref)
-	m.Emit(target.LDR(target.X16, addr, 0))
-	m.expect(uint64(jit.Itab(types.String(""))), miss)
-	return m.view(addr)
-}
-
-// view loads the bytes of the String in the heap slot at addr: its data pointer
-// and its size.
-func (m *Machine) view(addr asm.VReg) (ptr, size asm.VReg) {
-	data := m.vreg()
-	size, ptr = m.vreg(), m.vreg()
-	m.Emit(
-		target.LDR(data, addr, int16(jit.OffsetData)),
-		target.LDR(size, data, int16(jit.OffsetStringLen)),
-		target.LDR(ptr, data, 0),
-	)
-	return ptr, size
-}
-
-// strcmp compares the strings of data pointers ptr and sizes size, which it
-// advances ptr through: it leaves the flags of the first differing word or
-// byte, else of the sizes, for cond to read unsigned. A shared data pointer skips
-// the bytes, and an equality relation leaves early on unequal sizes. Otherwise
-// a word loop compares 8 bytes while that many of the shorter size remain, and
-// a byte loop the tail. It only loads.
-func (m *Machine) strcmp(size, ptr [2]asm.VReg, cond uint8) {
-	out, tail, step, words, bytes := m.Label(), m.Label(), m.Label(), m.Label(), m.Label()
-	rest := m.vreg()
-	m.Emit(target.CMP(size[0], size[1]))
-	if cond == target.CondEQ || cond == target.CondNE {
-		m.Emit(target.BCondLabel(target.OpBNE, out))
-	}
-	m.Emit(
-		target.CSEL(rest, size[0], size[1], target.CondCC),
-		target.CMP(ptr[0], ptr[1]), target.BCondLabel(target.OpBEQ, tail),
-	)
-	m.Bind(words)
-	m.Emit(
-		target.CMPI(rest, 8), target.BCondLabel(target.OpBCC, bytes),
-		target.LDR(target.X16, ptr[0], 0), target.LDR(target.X17, ptr[1], 0),
-		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, step),
-		target.REV(target.X16, target.X16), target.REV(target.X17, target.X17),
-		target.CMP(target.X16, target.X17), target.BLabel(out),
-	)
-	m.Bind(step)
-	m.Emit(
-		target.ADDI(ptr[0], ptr[0], 8), target.ADDI(ptr[1], ptr[1], 8),
-		target.SUBI(rest, rest, 8), target.BLabel(words),
-	)
-	m.Bind(bytes)
-	m.Emit(
-		target.CBZLabel(rest, tail),
-		target.LDRB(target.X16, ptr[0], 0), target.LDRB(target.X17, ptr[1], 0),
-		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, out),
-		target.ADDI(ptr[0], ptr[0], 1), target.ADDI(ptr[1], ptr[1], 1),
-		target.SUBI(rest, rest, 1), target.BLabel(bytes),
-	)
-	m.Bind(tail)
-	m.Emit(target.CMP(size[0], size[1]))
-	m.Bind(out)
+func (m *Machine) refRelease(op ssa.Operation) {
+	m.release(m.Reg(op.Args[0]))
 }

@@ -11,43 +11,17 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// Prologue builds the frame, records the activation (its caller's spill base
-// and return address), and starts non-parameter locals at their zeros, loading
-// each distinct zero once. Register-convention arguments move from X0 and X1
-// into args before those registers are repurposed; the upvals base loads after
-// them.
 func (m *Machine) Prologue(a *asm.Assembler, s compile.Site, l compile.Layout, args []asm.VReg) {
 	*m = Machine{
 		Assembler: a, Site: s, fn: l, layout: l.Continuation, temp: -1, end: a.Label(), entry: a.Label(),
 		guards: map[ssa.Value]ssa.Shape{}, views: map[ssa.Value]array{}, bounds: map[ssa.Value]bound{},
 	}
 	m.Bind(m.entry)
-	m.push()
-	base := len(l.Kinds) - len(l.Zeros)
-	for i, word := range l.Zeros {
-		if slices.Contains(l.Zeros[:i], word) {
-			continue
-		}
-		src := target.XZR
-		if word != 0 {
-			m.Emit(target.LDI(target.X16, uint64(word))...)
-			src = target.X16
-		}
-		for j := i; j < len(l.Zeros); j++ {
-			if l.Zeros[j] == word {
-				m.Emit(target.STR(src, target.X25, int16((base+j)*8)))
-			}
-		}
-	}
-	for i := range args {
-		m.Emit(target.DEF(register(i)))
-	}
-	for i, dst := range args {
-		m.take(dst, i)
-	}
+	m.activate()
+	m.zeroLocals()
+	m.takeArguments(args)
 	if l.Upvals {
-		m.upvals = m.vreg()
-		m.Emit(target.LDR(m.upvals, Ctx, int16(jit.OffsetUpvals)))
+		m.loadUpvals()
 	}
 }
 
@@ -56,23 +30,14 @@ func (m *Machine) Prologue(a *asm.Assembler, s compile.Site, l compile.Layout, a
 // suspension branched to.
 func (m *Machine) Epilogue() {
 	if m.unwind != 0 {
-		m.Bind(m.unwind)
-		m.pop()
-		m.Emit(
-			target.LDR(target.W16, target.LR, 0),
-			target.LSRI(target.X16, target.X16, 5),
-			target.ANDI(target.X16, target.X16, 0xFFFF),
-			target.LSLI(target.X16, target.X16, 2),
-			target.ADD(target.X16, target.LR, target.X16),
-			target.BR(target.X16),
-		)
+		m.leaveToPad()
 	}
 	if m.completion != 0 {
 		m.complete()
 	}
 	m.Bind(m.end)
-	m.pop()
-	m.Emit(target.RET())
+	m.leave()
+	m.ret()
 }
 
 // Enter emits the Go entry stub after the epilogue so native-to-native calls
@@ -86,44 +51,10 @@ func (m *Machine) Enter() asm.Label {
 	label := m.Label()
 	m.Bind(label)
 	m.pin()
-	for i, k := range m.fn.Arguments {
-		dst := register(i)
-		switch k.Repr() {
-		case types.KindRef, types.KindF64:
-			m.Emit(target.LDR(dst, target.X25, int16(8*i)))
-		case types.KindI64:
-			m.Emit(target.LDR(dst, target.X25, int16(8*i)), target.SBFX(dst, dst, 0, types.VBits))
-		default:
-			m.Emit(target.LDR(asm.NewPReg(dst.ID(), asm.RegTypeInt, asm.Width32), target.X25, int16(8*i)))
-		}
-	}
-	call := m.Label()
-	m.call = m.Label()
-	m.Bind(m.call)
-	m.Emit(
-		target.SUBI(target.SP, target.SP, 16),
-		target.STR(target.LR, target.SP, 8),
-		target.LDR(target.X16, target.X27, int16(jit.RecordEntry)),
-		target.CBNZLabel(target.X16, call),
-		target.ADRLabel(target.X16, m.entry),
-	)
-	m.Bind(call)
-	m.Emit(
-		target.BLR(target.X16),
-		target.STR(target.X24, Ctx, int16(jit.OffsetBudget)),
-	)
-	switch len(m.fn.Registers) {
-	case 0:
-	case 1:
-		m.Emit(target.STR(register(0), Ctx, int16(jit.OffsetResults)))
-	default:
-		m.Emit(target.STP(register(0), register(1), Ctx, int16(jit.OffsetResults)))
-	}
-	m.Emit(
-		target.LDR(target.LR, target.SP, 8),
-		target.ADDI(target.SP, target.SP, 16),
-		target.RET(),
-	)
+	m.loadArguments()
+	m.callBody()
+	m.stageResults()
+	m.popLink()
 	return label
 }
 
@@ -138,33 +69,18 @@ func (m *Machine) Exit(id int, k jit.Kind, words, uses []asm.VReg) {
 		m.postpone(words[0], done)
 		defer m.Bind(done)
 	}
-	for i, w := range words {
-		m.Emit(target.STR(w, Ctx, int16(int(jit.OffsetResults)+8*i)))
-	}
-	m.Emit(
-		target.STR(target.X27, Ctx, int16(jit.OffsetNext)),
-		target.STR(target.X24, Ctx, int16(jit.OffsetBudget)),
-	)
-	m.word(Ctx, jit.OffsetExit, uint64(id))
-	stub := jit.OffsetStub
-	if m.fn.Ints {
-		stub = jit.OffsetInts
-	}
-	m.Emit(
-		target.LDR(target.X16, Ctx, int16(stub)),
-		target.EXIT(target.X16),
-	)
+	m.stage(words)
+	m.unpin()
+	m.stri(Ctx, jit.OffsetExit, uint64(id))
+	m.exit()
 	for _, u := range uses {
-		m.Emit(target.USE(u))
+		m.use(u)
 	}
 	if !k.Resumes() {
 		m.Emit(target.BRK(0))
 		return
 	}
-	m.Emit(target.LDR(target.X24, Ctx, int16(jit.OffsetBudget)))
-	if k == jit.ExitBox {
-		m.Emit(target.LDR(target.X16, Ctx, int16(jit.OffsetResults)))
-	}
+	m.resumed(k)
 }
 
 // Spill saves a value in a fixed spill slot.
@@ -175,8 +91,174 @@ func (m *Machine) Spill(reg asm.VReg, slot int) {
 // Results loads each exit result from Context.Results.
 func (m *Machine) Results(regs []asm.VReg) {
 	for i, r := range regs {
-		m.Emit(target.LDR(r, Ctx, int16(int(jit.OffsetResults)+8*i)))
+		m.ldr(r, Ctx, jit.OffsetResults+uintptr(8*i))
 	}
+}
+
+// zeroLocals starts the non-parameter locals at their zeros, loading each
+// distinct zero once.
+func (m *Machine) zeroLocals() {
+	zeros := m.fn.Zeros
+	base := len(m.fn.Kinds) - len(zeros)
+	for i, word := range zeros {
+		if slices.Contains(zeros[:i], word) {
+			continue
+		}
+		src := target.XZR
+		if word != 0 {
+			m.ldi(target.X16, uint64(word))
+			src = target.X16
+		}
+		for j := i; j < len(zeros); j++ {
+			if zeros[j] == word {
+				m.str(src, target.X25, uintptr((base+j)*8))
+			}
+		}
+	}
+}
+
+// takeArguments moves the register-convention arguments into args.
+func (m *Machine) takeArguments(args []asm.VReg) {
+	for i := range args {
+		m.Emit(target.DEF(register(i)))
+	}
+	for i, dst := range args {
+		m.take(dst, i)
+	}
+}
+
+// loadUpvals loads the upvals base of the activation.
+func (m *Machine) loadUpvals() {
+	m.upvals = m.vreg()
+	m.ldr(m.upvals, Ctx, jit.OffsetUpvals)
+}
+
+// leaveToPad is the block that leaves the activation for its caller's pad,
+// which the marker at its return address names.
+func (m *Machine) leaveToPad() {
+	m.Bind(m.unwind)
+	m.leave()
+	m.Emit(
+		target.LDR(target.W16, target.LR, 0),
+		target.LSRI(target.X16, target.X16, 5),
+		target.ANDI(target.X16, target.X16, 0xFFFF),
+		target.LSLI(target.X16, target.X16, 2),
+		target.ADD(target.X16, target.LR, target.X16),
+		target.BR(target.X16),
+	)
+}
+
+// loadArguments loads the register-convention arguments from their slots.
+func (m *Machine) loadArguments() {
+	for i, k := range m.fn.Arguments {
+		dst := register(i)
+		switch k.Repr() {
+		case types.KindRef, types.KindF64:
+			m.ldr(dst, target.X25, uintptr(8*i))
+		case types.KindI64:
+			m.ldr(dst, target.X25, uintptr(8*i))
+			m.Emit(target.SBFX(dst, dst, 0, types.VBits))
+		default:
+			m.ldr(asm.NewPReg(dst.ID(), asm.RegTypeInt, asm.Width32), target.X25, uintptr(8*i))
+		}
+	}
+}
+
+// callBody calls the body through the Entry of its record, else its own, and
+// keeps the budget it left.
+func (m *Machine) callBody() {
+	call := m.Label()
+	m.call = m.Label()
+	m.Bind(m.call)
+	m.Emit(
+		target.SUBI(target.SP, target.SP, 16),
+		target.STR(target.LR, target.SP, 8),
+		target.LDR(target.X16, target.X27, int16(jit.RecordEntry)),
+		target.CBNZLabel(target.X16, call),
+		target.ADRLabel(target.X16, m.entry),
+	)
+	m.Bind(call)
+	m.Emit(target.BLR(target.X16))
+	m.str(target.X24, Ctx, jit.OffsetBudget)
+}
+
+// stageResults stores the register results to Context.Results.
+func (m *Machine) stageResults() {
+	switch len(m.fn.Registers) {
+	case 0:
+	case 1:
+		m.str(register(0), Ctx, jit.OffsetResults)
+	default:
+		m.Emit(target.STP(register(0), register(1), Ctx, int16(jit.OffsetResults)))
+	}
+}
+
+// popLink returns through the link callBody saved.
+func (m *Machine) popLink() {
+	m.ldr(target.LR, target.SP, 8)
+	m.Emit(target.ADDI(target.SP, target.SP, 16))
+	m.ret()
+}
+
+// ret returns from the native function.
+func (m *Machine) ret() {
+	m.Emit(target.RET())
+}
+
+// stage stores words to Context.Results, in order.
+func (m *Machine) stage(words []asm.VReg) {
+	for i, w := range words {
+		m.str(w, Ctx, jit.OffsetResults+uintptr(8*i))
+	}
+}
+
+// unpin stores the pinned registers an exit reports.
+func (m *Machine) unpin() {
+	m.str(target.X27, Ctx, jit.OffsetNext)
+	m.str(target.X24, Ctx, jit.OffsetBudget)
+}
+
+// exit calls the preserving stub.
+func (m *Machine) exit() {
+	stub := jit.OffsetStub
+	if m.fn.Ints {
+		stub = jit.OffsetInts
+	}
+	m.ldr(target.X16, Ctx, stub)
+	m.Emit(target.EXIT(target.X16))
+}
+
+// resumed reloads what an exit of kind k resumes with.
+func (m *Machine) resumed(k jit.Kind) {
+	m.ldr(target.X24, Ctx, jit.OffsetBudget)
+	if k == jit.ExitBox {
+		m.ldr(target.X16, Ctx, jit.OffsetResults)
+	}
+}
+
+// activate records an activation and builds its frame, as a prologue does: the
+// caller's spill base, stack pointer, and return address.
+func (m *Machine) activate() {
+	m.Emit(
+		target.ADDI(target.X16, target.SP, 0),
+		target.SUBI(target.SP, target.SP, 16),
+		target.STR(target.LR, target.SP, 8),
+		asm.Instruction{Op: uint16(target.OpSUBI), Dst: asm.Physical(target.SP), Src1: asm.Physical(target.SP), Src2: asm.Slots()},
+		target.STP(target.X25, target.X16, target.X27, int16(jit.RecordFB)),
+		target.STR(target.LR, target.X27, int16(jit.RecordPC)),
+		target.ADDI(target.X27, target.X27, uint16(jit.SizeofRecord)),
+	)
+}
+
+// leave drops the activation's record and frame and reloads its return
+// address.
+func (m *Machine) leave() {
+	m.Emit(
+		target.SUBI(target.X27, target.X27, uint16(jit.SizeofRecord)),
+		asm.Instruction{Op: uint16(target.OpADDI), Dst: asm.Physical(target.SP), Src1: asm.Physical(target.SP), Src2: asm.Slots()},
+		target.LDR(target.LR, target.SP, 8),
+		target.ADDI(target.SP, target.SP, 16),
+	)
 }
 
 // postpone hands ref, whose last reference is dropped, to Context.Released
@@ -203,30 +285,5 @@ func (m *Machine) pin() {
 		target.LDR(target.X25, Ctx, int16(jit.OffsetFB)),
 		target.LDR(target.X27, Ctx, int16(jit.OffsetNext)),
 		target.LDR(target.X24, Ctx, int16(jit.OffsetBudget)),
-	)
-}
-
-// push records an activation and builds its frame, as a prologue does: the
-// caller's spill base, stack pointer, and return address.
-func (m *Machine) push() {
-	m.Emit(
-		target.ADDI(target.X16, target.SP, 0),
-		target.SUBI(target.SP, target.SP, 16),
-		target.STR(target.LR, target.SP, 8),
-		asm.Instruction{Op: uint16(target.OpSUBI), Dst: asm.Physical(target.SP), Src1: asm.Physical(target.SP), Src2: asm.Slots()},
-		target.STP(target.X25, target.X16, target.X27, int16(jit.RecordFB)),
-		target.STR(target.LR, target.X27, int16(jit.RecordPC)),
-		target.ADDI(target.X27, target.X27, uint16(jit.SizeofRecord)),
-	)
-}
-
-// pop drops the activation's record and frame and reloads its return
-// address.
-func (m *Machine) pop() {
-	m.Emit(
-		target.SUBI(target.X27, target.X27, uint16(jit.SizeofRecord)),
-		asm.Instruction{Op: uint16(target.OpADDI), Dst: asm.Physical(target.SP), Src1: asm.Physical(target.SP), Src2: asm.Slots()},
-		target.LDR(target.LR, target.SP, 8),
-		target.ADDI(target.SP, target.SP, 16),
 	)
 }

@@ -14,7 +14,7 @@ import (
 func (m *Machine) guardKind(op ssa.Operation) {
 	src, dst := m.Reg(op.Args[0]), m.Reg(op.Results[0])
 	if m.Type(op.Args[0]) != ssa.TypeRef {
-		m.i64(src, dst, m.Deopt(jit.ClassDeopt))
+		m.borrowI64(src, dst, m.Deopt(jit.ClassDeopt))
 		return
 	}
 	k := m.Type(op.Results[0]).Kind()
@@ -24,16 +24,16 @@ func (m *Machine) guardKind(op ssa.Operation) {
 	}
 	hit := m.Label()
 	m.tag(src, k, hit)
-	m.Emit(target.BLabel(m.Deopt(jit.ClassDeopt)))
+	m.b(m.Deopt(jit.ClassDeopt))
 	m.Bind(hit)
-	m.payload(dst, src, k)
+	m.unboxInline(dst, src, k)
 }
 
 // guardValue lowers guard.value: Args[0] must equal the admitted word Args[1],
 // or the guard deopts. Result is Args[0]'s own word.
 func (m *Machine) guardValue(op ssa.Operation) {
 	got, want := m.Reg(op.Args[0]), m.Reg(op.Args[1])
-	m.Emit(target.CMP(got, want), target.BCondLabel(target.OpBNE, m.Deopt(jit.ClassDeopt)))
+	m.bcmp(target.OpBNE, got, want, m.Deopt(jit.ClassDeopt))
 	m.Move(m.Reg(op.Results[0]), got)
 }
 
@@ -49,66 +49,58 @@ func (m *Machine) guardShape(op ssa.Operation) {
 	}
 	ref := m.Reg(op.Args[0])
 	if op.Shape.Form == ssa.FormClosure {
-		m.expectRef(ref, m.Deopt(jit.ClassDeopt))
+		m.bnref(ref, m.Deopt(jit.ClassDeopt))
 	}
 	addr := m.heap(ref)
-	m.Emit(target.LDR(target.X16, addr, 0))
-	m.expect(uint64(expected), m.Deopt(jit.ClassDeopt))
+	m.bnitab(addr, expected, m.Deopt(jit.ClassDeopt))
 	switch {
 	case op.Shape.Form == ssa.FormStruct && op.Shape.Type != 0:
-		m.Emit(target.LDR(target.X16, addr, int16(jit.OffsetData)), target.LDR(target.X16, target.X16, int16(jit.OffsetStructTyp)))
-		m.expect(uint64(op.Shape.Type), m.Deopt(jit.ClassDeopt))
+		m.guardStruct(addr, op.Shape)
 	case op.Shape.Form == ssa.FormMap:
-		m.Emit(target.LDR(target.X16, addr, int16(jit.OffsetData)), target.LDR(target.X16, target.X16, int16(jit.OffsetMapTyp)))
-		m.Emit(target.LDRH(target.W16, target.X16, int16(jit.OffsetMapTypeKinds)))
-		m.expect(uint64(op.Shape.Key)|uint64(op.Shape.Elem)<<8, m.Deopt(jit.ClassDeopt))
+		m.guardMap(addr, op.Shape)
 	case op.Shape.Form == ssa.FormClosure:
-		m.closure(addr, op.Shape)
+		m.guardClosure(addr, op.Shape)
 	}
 	m.Move(m.Reg(op.Results[0]), ref)
 	m.guards[op.Results[0]] = op.Shape
 }
 
-// closure deopts unless the *types.Closure at heap slot addr calls
+// guardStruct deopts unless the struct at heap slot addr is of shape.Type.
+func (m *Machine) guardStruct(addr asm.VReg, shape ssa.Shape) {
+	m.ldr(target.X16, addr, jit.OffsetData)
+	m.ldr(target.X16, target.X16, jit.OffsetStructTyp)
+	m.bnei(uint64(shape.Type), m.Deopt(jit.ClassDeopt))
+}
+
+// guardMap deopts unless the map at heap slot addr has shape's key and element
+// kinds.
+func (m *Machine) guardMap(addr asm.VReg, shape ssa.Shape) {
+	m.ldr(target.X16, addr, jit.OffsetData)
+	m.ldr(target.X16, target.X16, jit.OffsetMapTyp)
+	m.Emit(target.LDRH(target.W16, target.X16, int16(jit.OffsetMapTypeKinds)))
+	m.bnei(uint64(shape.Key)|uint64(shape.Elem)<<8, m.Deopt(jit.ClassDeopt))
+}
+
+// guardClosure deopts unless the *types.Closure at heap slot addr calls
 // shape.Function, has type shape.Type, and holds at least shape.Captures
 // upvals.
-func (m *Machine) closure(addr asm.VReg, shape ssa.Shape) {
-	data := m.vreg()
-	m.Emit(target.LDR(data, addr, int16(jit.OffsetData)), target.LDR(target.W16, data, int16(jit.OffsetClosureFn)))
-	m.expect(uint64(shape.Function), m.Deopt(jit.ClassDeopt))
-	m.Emit(target.LDR(target.X16, data, int16(jit.OffsetClosureTyp)))
-	m.expect(uint64(shape.Type), m.Deopt(jit.ClassDeopt))
+func (m *Machine) guardClosure(addr asm.VReg, shape ssa.Shape) {
+	data := m.data(addr)
+	m.Emit(target.LDR(target.W16, data, int16(jit.OffsetClosureFn)))
+	m.bnei(uint64(shape.Function), m.Deopt(jit.ClassDeopt))
+	m.ldr(target.X16, data, jit.OffsetClosureTyp)
+	m.bnei(uint64(shape.Type), m.Deopt(jit.ClassDeopt))
 	if shape.Captures == 0 {
 		return
 	}
-	m.Emit(target.LDR(target.X16, data, int16(jit.OffsetClosureUpvals+jit.OffsetSliceLen)))
+	m.ldr(target.X16, data, jit.OffsetClosureUpvals+jit.OffsetSliceLen)
 	if shape.Captures <= imm12 {
 		m.Emit(target.CMPI(target.X16, uint16(shape.Captures)))
 	} else {
-		m.Emit(target.LDI(target.X17, uint64(shape.Captures))...)
+		m.ldi(target.X17, uint64(shape.Captures))
 		m.Emit(target.CMP(target.X16, target.X17))
 	}
-	m.Emit(target.BCondLabel(target.OpBCC, m.Deopt(jit.ClassDeopt)))
-}
-
-// arrayView loads a guarded array's element pointer and length for the array
-// ops naming op's result, which is the same reference.
-func (m *Machine) arrayView(op ssa.Operation) {
-	if a, ok := m.elements(op); ok {
-		m.Move(m.Reg(op.Results[0]), m.Reg(op.Args[0]))
-		m.views[op.Results[0]] = a
-	}
-}
-
-// arrayBound records op's index as proven within the view op names, for the
-// array ops indexed by op's result: it emits no rows, and nothing else reads
-// the result's register.
-func (m *Machine) arrayBound(op ssa.Operation) {
-	if _, ok := m.views[op.Args[1]]; !ok {
-		m.Serve()
-		return
-	}
-	m.bounds[op.Results[0]] = bound{view: op.Args[1], index: m.Reg(op.Args[0])}
+	m.bc(target.OpBCC, m.Deopt(jit.ClassDeopt))
 }
 
 // guardBounds lowers guard.bounds: it deopts unless the limit is at most the

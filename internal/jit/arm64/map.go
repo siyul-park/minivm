@@ -45,21 +45,20 @@ func (m *Machine) mapLen(op ssa.Operation) {
 		return
 	}
 	data := m.container(m.Reg(op.Args[0]))
-	m.Emit(target.LDR(m.Reg(op.Results[0]), data, int16(jit.OffsetMapCount)))
+	m.ldr(m.Reg(op.Results[0]), data, jit.OffsetMapCount)
 }
 
 // mapGet loads the element of a key, else the map's zero, retained when it is a
-// reference. It mirrors Map.Load.
+// reference. It mirrors interp.mapGet over Map.Load.
 func (m *Machine) mapGet(op ssa.Operation) {
 	e, ok := m.find(op)
 	if !ok {
 		return
 	}
 	done, dst := m.Label(), m.Reg(op.Results[0])
-	m.Bind(e.hit)
-	m.Emit(target.LDR(dst, e.slot, 8), target.BLabel(done))
-	m.Bind(e.miss)
-	m.Emit(target.LDR(dst, e.data, int16(jit.OffsetMapZero)))
+	m.hit(e, dst)
+	m.b(done)
+	m.miss(e, dst)
 	m.Bind(done)
 	m.keep(e, dst)
 }
@@ -71,15 +70,25 @@ func (m *Machine) mapLookup(op ssa.Operation) {
 		return
 	}
 	done, dst, held := m.Label(), m.Reg(op.Results[0]), m.Reg(op.Results[1])
-	m.Bind(e.hit)
-	m.Emit(target.LDR(dst, e.slot, 8))
+	m.hit(e, dst)
 	m.Const(held, 1)
-	m.Emit(target.BLabel(done))
-	m.Bind(e.miss)
-	m.Emit(target.LDR(dst, e.data, int16(jit.OffsetMapZero)))
+	m.b(done)
+	m.miss(e, dst)
 	m.Const(held, 0)
 	m.Bind(done)
 	m.keep(e, dst)
+}
+
+// hit loads into dst the value of the slot where e's probe found the key.
+func (m *Machine) hit(e entry, dst asm.VReg) {
+	m.Bind(e.hit)
+	m.ldr(dst, e.slot, 8)
+}
+
+// miss loads into dst the zero of e's map, where its probe found no key.
+func (m *Machine) miss(e entry, dst asm.VReg) {
+	m.Bind(e.miss)
+	m.ldr(dst, e.data, jit.OffsetMapZero)
 }
 
 // keep retains the element dst that native code loaded from e's map.
@@ -115,16 +124,41 @@ func (m *Machine) mapSet(op ssa.Operation) {
 	k := m.key(shape, op.Args[1], exit, exit)
 	t := m.table(data)
 	index, tag := m.home(t, k)
-	free := m.vreg()
-	m.Emit(target.MOVN(free, 0, 0))
+	free := m.minusOne()
 	slot := m.probe(t, k, index, tag, free, hit, empty)
 
 	m.Bind(empty)
+	m.bridgeWide(k, exit)
+	m.insert(t, k, index, tag, free, slot, word, exit)
+	if m.Type(op.Args[1]).Kind() == types.KindRef {
+		m.retain(k.word)
+	}
+	m.b(resume)
+	m.Bind(hit)
+	m.overwrite(shape.Elem, slot, word)
+	m.Bind(resume)
+}
+
+// minusOne is a register holding -1, no slot.
+func (m *Machine) minusOne() asm.VReg {
+	v := m.vreg()
+	m.Emit(target.MOVN(v, 0, 0))
+	return v
+}
+
+// bridgeWide leaves an insert of a wide i64 key to the interpreter: it needs a
+// cell.
+func (m *Machine) bridgeWide(k key, exit asm.Label) {
 	if k.mixed {
-		// An insert of a wide key needs a cell, so the interpreter makes it.
 		m.Emit(target.CMNI(k.size, 2), target.BCondLabel(target.OpBEQ, exit))
 	}
+}
+
+// insert fills the slot of t at free, else at index, with k and word, and
+// appends it to the order. A full order leaves at exit, for the rehash.
+func (m *Machine) insert(t table, k key, index, tag, free, slot, word asm.VReg, exit asm.Label) {
 	used, want, limit, order, pos, count := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
+	data := t.data
 	m.Emit(
 		// (used+1)*4 > (mask+1)*3 is the order's capacity, at which Map.insert rehashes.
 		target.LDR(used, data, int16(jit.OffsetMapUsed)), target.ADDI(want, used, 1), target.LSLI(want, want, 2),
@@ -139,17 +173,16 @@ func (m *Machine) mapSet(op ssa.Operation) {
 		target.ADDI(used, used, 1), target.STR(used, data, int16(jit.OffsetMapUsed)),
 		target.LDR(count, data, int16(jit.OffsetMapCount)), target.ADDI(count, count, 1), target.STR(count, data, int16(jit.OffsetMapCount)),
 	)
-	if m.Type(op.Args[1]).Kind() == types.KindRef {
-		m.retain(k.word)
-	}
-	m.Emit(target.BLabel(resume))
-	m.Bind(hit)
-	if owns(shape.Elem) {
+}
+
+// overwrite stores word as the value of the full slot at slot, releasing the
+// one a map of references replaced.
+func (m *Machine) overwrite(elem types.Kind, slot, word asm.VReg) {
+	if owns(elem) {
 		m.replace(address{base: slot, offset: 8}, word)
-	} else {
-		m.Emit(target.STR(word, slot, 8))
+		return
 	}
-	m.Bind(resume)
+	m.str(word, slot, 8)
 }
 
 // mapDelete removes a key from a guarded map, as Map.Delete does: the slot
@@ -165,12 +198,7 @@ func (m *Machine) mapDelete(op ssa.Operation) {
 	}
 	kind := m.Type(op.Args[1]).Kind()
 	m.Bind(e.hit)
-	state, count := m.vreg(), m.vreg()
-	m.Emit(target.LDI(state, jit.SlotDead)...)
-	m.Emit(
-		target.STRBR(state, e.table.ctrl, e.index),
-		target.LDR(count, e.data, int16(jit.OffsetMapCount)), target.SUBI(count, count, 1), target.STR(count, e.data, int16(jit.OffsetMapCount)),
-	)
+	m.bury(e)
 	if owns(e.shape.Key) || e.shape.Key == types.KindAny && owns(kind) {
 		m.releaseAt(e.slot, 0)
 	}
@@ -184,6 +212,16 @@ func (m *Machine) mapDelete(op ssa.Operation) {
 	if e.bridges {
 		m.Bind(e.resume)
 	}
+}
+
+// bury makes the slot e's probe found a tombstone and drops the count.
+func (m *Machine) bury(e entry) {
+	state, count := m.vreg(), m.vreg()
+	m.ldi(state, jit.SlotDead)
+	m.Emit(target.STRBR(state, e.table.ctrl, e.index))
+	m.ldr(count, e.data, jit.OffsetMapCount)
+	m.add(count, count, -1)
+	m.str(count, e.data, jit.OffsetMapCount)
 }
 
 // find looks the key of op up in its guarded map, as Map.find does, and ends at
@@ -237,19 +275,13 @@ func (m *Machine) table(data asm.VReg) table {
 	return t
 }
 
-// owns reports whether a map of elements of kind owns references through them:
-// a ref, or an i64 that is a reference to a heap-promoted value when it is wide.
-func owns(kind types.Kind) bool {
-	return kind == types.KindRef || kind == types.KindI64
-}
-
 // home is the home slot and control byte of k, as Map.find computes them
 // from the hash (base ^ seed) * MapHash: the slot is hash >> shift & mask, and
 // the control byte SlotFull with the seven hash bits below the slot's.
 func (m *Machine) home(t table, k key) (index, tag asm.VReg) {
 	index, tag = m.vreg(), m.vreg()
 	m.Emit(target.LDR(target.X16, t.data, int16(jit.OffsetMapSeed)), target.EOR(tag, k.base, target.X16))
-	m.Emit(target.LDI(target.X17, jit.MapHash)...)
+	m.ldi(target.X17, jit.MapHash)
 	m.Emit(
 		target.MUL(tag, tag, target.X17),
 		target.LDR(target.X16, t.data, int16(jit.OffsetMapShift)),
@@ -311,20 +343,20 @@ func (m *Machine) content(word asm.VReg, k key, hit, next asm.Label) {
 			m.Emit(target.CMPI(k.size, 0), target.BCondLabel(target.OpBGE, text))
 		}
 		m.Emit(target.CMNI(k.size, 2), target.BCondLabel(target.OpBNE, next))
-		m.expectRef(word, next)
+		m.bnref(word, next)
 		cell := m.heap(word)
-		m.Emit(target.LDR(target.X16, cell, 0))
-		m.expect(uint64(jit.Itab(types.I64(0))), next)
+		m.ldr(target.X16, cell, 0)
+		m.bnei(uint64(jit.Itab(types.I64(0))), next)
 		m.Emit(target.LDR(cell, cell, int16(jit.OffsetData)), target.LDR(cell, cell, 0), target.CMP(cell, k.ptr), target.BCondLabel(target.OpBEQ, hit), target.BLabel(next))
 		if k.scalar {
 			return
 		}
 		m.Bind(text)
 	}
-	m.expectRef(word, next)
+	m.bnref(word, next)
 	ptr, size := m.text(word, next)
 	own := m.vreg()
-	m.Emit(target.MOV(own, k.ptr))
+	m.mov(own, k.ptr)
 	m.strcmp([2]asm.VReg{size, k.size}, [2]asm.VReg{ptr, own}, target.CondEQ)
 	m.Emit(target.BCondLabel(target.OpBEQ, hit))
 }
@@ -373,7 +405,7 @@ func (m *Machine) key(shape ssa.Shape, v ssa.Value, exit, nan asm.Label) key {
 		if k, ok := m.literal(v); ok {
 			return k
 		}
-		m.expectRef(word, exit)
+		m.bnref(word, exit)
 		ptr, size := m.text(word, exit)
 		return key{word: word, base: m.hash(ptr, size), ptr: ptr, size: size}
 	}
@@ -396,7 +428,7 @@ func (m *Machine) literal(v ssa.Value) (key, bool) {
 	word := m.Reg(v)
 	ptr, size := m.view(m.heap(word))
 	base := m.vreg()
-	m.Emit(target.LDI(base, o.String.Hash())...)
+	m.ldi(base, o.String.Hash())
 	return key{word: word, base: base, ptr: ptr, size: size}, true
 }
 
@@ -416,8 +448,7 @@ func (m *Machine) boxed(word asm.VReg, kind types.Kind, exit, nan asm.Label) key
 		return m.dispatch(word, exit, nan)
 	}
 	tag := func(k asm.VReg, kind types.Kind) key {
-		m.Emit(target.LDI(target.X17, types.Mark(kind))...)
-		m.Emit(target.ORR(k, k, target.X17))
+		m.orTag(k, kind)
 		return key{word: k, base: k}
 	}
 	switch kind {
@@ -471,14 +502,13 @@ func (m *Machine) wide(word asm.VReg, tagged bool) key {
 	m.Emit(target.SBFX(target.X16, word, 0, types.VBits), target.CMP(target.X16, word), target.BCondLabel(target.OpBNE, big))
 	if tagged {
 		m.Emit(target.ANDI(k.word, word, types.VMask))
-		m.Emit(target.LDI(target.X17, types.Mark(types.KindI64))...)
-		m.Emit(target.ORR(k.word, k.word, target.X17))
+		m.orTag(k.word, types.KindI64)
 	} else {
-		m.Emit(target.MOV(k.word, word))
+		m.mov(k.word, word)
 	}
 	m.Emit(target.MOV(k.base, k.word), target.MOVN(k.size, 0, 0), target.BLabel(done))
 	m.Bind(big)
-	m.Emit(target.LDI(k.word, types.Mark(types.TMask))...)
+	m.ldi(k.word, types.Mark(types.TMask))
 	m.Emit(target.MOV(k.base, word), target.MOVN(k.size, 1, 0))
 	m.Bind(done)
 	return k
@@ -495,7 +525,7 @@ func (m *Machine) dispatch(word asm.Reg, exit, nan asm.Label) key {
 	small, ref, same, other, ident, done, flag := m.Label(), m.Label(), m.Label(), m.Label(), m.Label(), m.Label(), m.Label()
 	k := key{word: m.vreg(), base: m.vreg(), ptr: m.vreg(), size: m.vreg(), mixed: true}
 	m.Emit(target.MOVN(k.size, 0, 0), target.MOVZ(k.ptr, 0, 0), target.LSRI(target.X16, word, types.VBits))
-	m.Emit(target.LDI(target.X17, types.Mark(types.KindI32)>>types.VBits)...)
+	m.ldi(target.X17, types.Mark(types.KindI32)>>types.VBits)
 	m.Emit(
 		target.SUB(target.X16, target.X16, target.X17),
 		target.CMPI(target.X16, 1), target.BCondLabel(target.OpBLS, small),
@@ -505,7 +535,7 @@ func (m *Machine) dispatch(word asm.Reg, exit, nan asm.Label) key {
 		target.CMPI(target.X16, 2), target.BCondLabel(target.OpBEQ, flag),
 		target.LSLI(target.X16, word, 1),
 	)
-	m.Emit(target.LDI(target.X17, 0xFFE0<<48)...)
+	m.ldi(target.X17, 0xFFE0<<48)
 	m.Emit(
 		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBHI, nan),
 		target.CMPI(target.X16, 0), target.CSEL(k.word, target.XZR, word, target.CondEQ),
@@ -513,12 +543,12 @@ func (m *Machine) dispatch(word asm.Reg, exit, nan asm.Label) key {
 	)
 	m.Bind(small)
 	m.Emit(target.UXTW(k.word, word))
-	m.Emit(target.LDI(target.X17, types.Mark(types.KindI32))...)
-	m.Emit(target.ORR(k.word, k.word, target.X17), target.MOV(k.base, k.word), target.BLabel(done))
+	m.orTag(k.word, types.KindI32)
+	m.Emit(target.MOV(k.base, k.word), target.BLabel(done))
 	m.Bind(flag)
 	m.Emit(target.TSTI(word, types.VMask), target.CSET(k.word, target.CondNE))
-	m.Emit(target.LDI(target.X17, types.Mark(types.KindI32))...)
-	m.Emit(target.ORR(k.word, k.word, target.X17), target.MOV(k.base, k.word), target.BLabel(done))
+	m.orTag(k.word, types.KindI32)
+	m.Emit(target.MOV(k.base, k.word), target.BLabel(done))
 	m.Bind(same)
 	m.Emit(target.MOV(k.word, word), target.MOV(k.base, word), target.BLabel(done))
 	m.Bind(ref)
@@ -527,7 +557,7 @@ func (m *Machine) dispatch(word asm.Reg, exit, nan asm.Label) key {
 	m.Emit(target.MOV(k.ptr, ptr), target.MOV(k.size, size), target.MOV(k.word, word))
 	m.Emit(target.MOV(k.base, m.hash(ptr, size)), target.BLabel(done))
 	m.Bind(other)
-	m.Emit(target.LDI(target.X17, uint64(jit.Itab(types.I64(0))))...)
+	m.ldi(target.X17, uint64(jit.Itab(types.I64(0))))
 	m.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, ident))
 	cell := m.heap(word)
 	m.Emit(target.LDR(cell, cell, int16(jit.OffsetData)), target.LDR(cell, cell, 0))
@@ -548,9 +578,9 @@ func (m *Machine) dispatch(word asm.Reg, exit, nan asm.Label) key {
 func (m *Machine) hash(ptr, size asm.VReg) asm.VReg {
 	loop, last, short, tiny, fold := m.Label(), m.Label(), m.Label(), m.Label(), m.Label()
 	k0, k1, h, lo, hi, end, at, t, u, v, base := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
-	m.Emit(target.LDI(k0, types.HashMix0)...)
-	m.Emit(target.LDI(k1, types.HashMix1)...)
-	m.Emit(target.LDI(target.X17, types.Hashkey())...)
+	m.ldi(k0, types.HashMix0)
+	m.ldi(k1, types.HashMix1)
+	m.ldi(target.X17, types.Hashkey())
 	m.Emit(
 		target.EOR(h, target.X17, size), target.MOVZ(lo, 0, 0), target.MOVZ(hi, 0, 0),
 		target.CMPI(size, 8), target.BCondLabel(target.OpBCC, short),
@@ -586,4 +616,10 @@ func (m *Machine) hash(ptr, size asm.VReg) asm.VReg {
 		target.MUL(v, lo, hi), target.UMULH(t, lo, hi), target.EOR(base, v, t),
 	)
 	return base
+}
+
+// owns reports whether a map of elements of kind owns references through them:
+// a ref, or an i64 that is a reference to a heap-promoted value when it is wide.
+func owns(kind types.Kind) bool {
+	return kind == types.KindRef || kind == types.KindI64
 }

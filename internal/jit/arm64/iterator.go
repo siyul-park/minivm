@@ -52,24 +52,27 @@ func (m *Machine) walker(op ssa.Operation, family uint8, kinds []types.Kind) (st
 	s := step{kinds: kinds}
 	s.exit, s.resume = m.Bridge()
 	m.count(handle, deopt)
-	m.Emit(target.CMPI(target.X17, 1), target.BCondLabel(target.OpBNE, deopt))
+	m.sole(deopt)
 	slot := m.heap(handle)
-	m.Emit(target.LDR(target.X16, slot, 0))
-	m.expect(uint64(m.layout.Itab), deopt)
+	m.bnitab(slot, m.layout.Itab, deopt)
 	s.c, s.cursor = m.vreg(), m.vreg()
-	steps := m.Label()
-	m.Emit(
-		target.LDR(s.c, slot, int16(jit.OffsetData)),
-		target.LDRB(target.X16, s.c, int16(m.layout.State)),
-		target.CMPI(target.X16, uint16(m.layout.Fresh)), target.BCondLabel(target.OpBEQ, steps),
-		target.CMPI(target.X16, uint16(m.layout.Suspended)), target.BCondLabel(target.OpBNE, deopt),
-	)
-	m.Bind(steps)
-	m.Emit(
-		target.LDR(s.cursor, s.c, int16(m.layout.Cursor)), target.CBZLabel(s.cursor, deopt),
-		target.LDRB(target.X16, s.cursor, int16(m.layout.Family)), target.CMPI(target.X16, uint16(family)), target.BCondLabel(target.OpBNE, deopt),
-	)
+	m.resumable(s, slot, family, deopt)
 	return s, true
+}
+
+// resumable loads the continuation at slot and its cursor, which deopts unless
+// the continuation is fresh or suspended and the cursor of family.
+func (m *Machine) resumable(s step, slot asm.VReg, family uint8, deopt asm.Label) {
+	steps := m.Label()
+	m.ldr(s.c, slot, jit.OffsetData)
+	m.ldState(s.c)
+	m.bcmpi(target.OpBEQ, target.X16, uint16(m.layout.Fresh), steps)
+	m.bcmpi(target.OpBNE, target.X16, uint16(m.layout.Suspended), deopt)
+	m.Bind(steps)
+	m.ldr(s.cursor, s.c, m.layout.Cursor)
+	m.cbz(s.cursor, deopt)
+	m.Emit(target.LDRB(target.X16, s.cursor, int16(m.layout.Family)))
+	m.bcmpi(target.OpBNE, target.X16, uint16(family), deopt)
 }
 
 // nextEntry delivers the next live entry of a map, at the kinds cursor.next
@@ -79,36 +82,58 @@ func (m *Machine) walker(op ssa.Operation, family uint8, kinds []types.Kind) (st
 // epoch has a next one), or is over a map of other kinds. The position and the
 // started and done flags are written back, never a pointer.
 func (m *Machine) nextEntry(op ssa.Operation, s step) {
-	cur, it, table := s.cursor, int16(m.layout.Iterator), m.vreg()
+	table := m.walking(s, op.Shape)
+	p, entry := m.scan(s.cursor, table, s.exit)
+	m.entryValues(op, s, entry)
+	m.walked(s.cursor, p)
+}
+
+// walking is the table of the map s walks, once the walk can go on natively:
+// not ended, of the same generation and epoch, and of the shape's kinds.
+func (m *Machine) walking(s step, shape ssa.Shape) asm.VReg {
+	cur, it, table := s.cursor, m.layout.Iterator, m.vreg()
 	m.Emit(
-		target.LDRB(target.X16, cur, it+int16(jit.OffsetIteratorStarted)), target.LDRB(target.X17, cur, it+int16(jit.OffsetIteratorDone)),
-		target.AND(target.X16, target.X16, target.X17), target.CBNZLabel(target.X16, s.exit),
-		target.LDR(table, cur, it+int16(jit.OffsetIteratorMap)),
-		target.LDR(target.X16, cur, it+int16(jit.OffsetIteratorGen)), target.LDR(target.X17, table, int16(jit.OffsetMapGen)),
-		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, s.exit),
-		target.LDR(target.X16, cur, it+int16(jit.OffsetIteratorEpoch)), target.LDR(target.X16, target.X16, int16(jit.OffsetEpochNext)),
-		target.CBNZLabel(target.X16, s.exit),
-		target.LDR(target.X16, table, int16(jit.OffsetMapTyp)), target.LDRH(target.X16, target.X16, int16(jit.OffsetMapTypeKinds)),
+		target.LDRB(target.X16, cur, int16(it+jit.OffsetIteratorStarted)), target.LDRB(target.X17, cur, int16(it+jit.OffsetIteratorDone)),
+		target.AND(target.X16, target.X16, target.X17),
 	)
-	m.expect(uint64(op.Shape.Key)|uint64(op.Shape.Elem)<<8, s.exit)
-	p, entry := m.scan(cur, table, s.exit)
+	m.cbnz(target.X16, s.exit)
+	m.ldr(table, cur, it+jit.OffsetIteratorMap)
+	m.ldr(target.X16, cur, it+jit.OffsetIteratorGen)
+	m.ldr(target.X17, table, jit.OffsetMapGen)
+	m.bcmp(target.OpBNE, target.X16, target.X17, s.exit)
+	m.ldr(target.X16, cur, it+jit.OffsetIteratorEpoch)
+	m.ldr(target.X16, target.X16, jit.OffsetEpochNext)
+	m.cbnz(target.X16, s.exit)
+	m.ldr(target.X16, table, jit.OffsetMapTyp)
+	m.Emit(target.LDRH(target.X16, target.X16, int16(jit.OffsetMapTypeKinds)))
+	m.bnei(uint64(shape.Key)|uint64(shape.Elem)<<8, s.exit)
+	return table
+}
+
+// entryValues loads the key and value of the entry at entry into op's results.
+func (m *Machine) entryValues(op ssa.Operation, s step, entry asm.VReg) {
 	for j, k := range s.kinds {
-		dst, at := m.Reg(op.Results[1+j]), int16(8*j)
+		dst, at := m.Reg(op.Results[1+j]), uintptr(8*j)
 		switch {
 		case k == types.KindI64:
 			word := m.vreg()
-			m.Emit(target.LDR(word, entry, at))
-			m.i64(word, dst, s.exit)
+			m.ldr(word, entry, at)
+			m.borrowI64(word, dst, s.exit)
 		case k == types.KindI8 && j == 0:
 			// A table holds an i8 key as its byte, a Boxed value its lane.
-			m.Emit(target.LDRSB(dst, entry, at))
+			m.Emit(target.LDRSB(dst, entry, int16(at)))
 		default:
-			m.Emit(target.LDR(dst, entry, at))
+			m.ldr(dst, entry, at)
 		}
 	}
-	m.Emit(target.STR(p, cur, it+int16(jit.OffsetIteratorPos)))
-	m.Emit(target.LDI(target.X16, 1)...)
-	m.Emit(target.STRB(target.X16, cur, it+int16(jit.OffsetIteratorStarted)), target.STRB(target.XZR, cur, it+int16(jit.OffsetIteratorDone)))
+}
+
+// walked writes the position p back to the cursor cur, started and not done.
+func (m *Machine) walked(cur, p asm.VReg) {
+	it := m.layout.Iterator
+	m.str(p, cur, it+jit.OffsetIteratorPos)
+	m.ldi(target.X16, 1)
+	m.Emit(target.STRB(target.X16, cur, int16(it+jit.OffsetIteratorStarted)), target.STRB(target.XZR, cur, int16(it+jit.OffsetIteratorDone)))
 }
 
 // scan walks the insertion order of table from cur's position to a live entry,
@@ -146,28 +171,42 @@ func (m *Machine) scan(cur, table asm.VReg, end asm.Label) (p, entry asm.VReg) {
 // and a position at the length read at this step, so an append or a removal
 // during the walk is seen as Interpreter.arrayGet sees it.
 func (m *Machine) nextElement(op ssa.Operation, s step) {
-	held := m.vreg()
-	m.Emit(target.LDR(held, s.cursor, int16(m.layout.Container)))
-	array := m.heap(held)
-	m.Emit(target.LDR(target.X16, array, 0))
-	m.expect(uint64(itab(op.Shape)), s.exit)
-	header := m.vreg()
-	m.Emit(target.LDR(header, array, int16(jit.OffsetData)))
-	a := m.span(header, op.Shape.Elem)
+	a := m.walkedArray(op.Shape, s)
 	p, dst := m.vreg(), m.Reg(op.Results[len(op.Results)-1])
-	m.Emit(target.LDR(p, s.cursor, int16(m.layout.Pos)), target.CMP(p, a.ln), target.BCondLabel(target.OpBGE, s.exit))
+	m.position(p, s, a.ln)
 	m.get(address{base: a.ptr, index: p}, a.elem, dst)
 	if len(s.kinds) == 2 {
 		m.Emit(target.UXTW(m.Reg(op.Results[1]), p))
 	}
-	m.Emit(target.ADDI(p, p, 1), target.STR(p, s.cursor, int16(m.layout.Pos)))
+	m.advancePos(p, s)
+}
+
+// walkedArray is the array s walks, which must be of shape's representation.
+func (m *Machine) walkedArray(shape ssa.Shape, s step) array {
+	held := m.vreg()
+	m.ldr(held, s.cursor, m.layout.Container)
+	slot := m.heap(held)
+	m.bnitab(slot, itab(shape), s.exit)
+	return m.span(m.data(slot), shape.Elem)
+}
+
+// position loads the walker's position into p, which the Go step serves when it
+// is at ln.
+func (m *Machine) position(p asm.VReg, s step, ln asm.VReg) {
+	m.ldr(p, s.cursor, m.layout.Pos)
+	m.bcmp(target.OpBGE, p, ln, s.exit)
+}
+
+// advancePos writes the position past p back to the cursor.
+func (m *Machine) advancePos(p asm.VReg, s step) {
+	m.add(p, p, 1)
+	m.str(p, s.cursor, m.layout.Pos)
 }
 
 // stepped ends a step native code took: the walker is suspended, and the
 // references it delivered are the results' own.
 func (m *Machine) stepped(op ssa.Operation, s step) {
-	m.Emit(target.LDI(target.X16, uint64(m.layout.Suspended))...)
-	m.Emit(target.STRB(target.X16, s.c, int16(m.layout.State)))
+	m.setState(s.c, m.layout.Suspended)
 	for j, k := range s.kinds {
 		if k == types.KindRef {
 			m.retain(m.Reg(op.Results[1+j]))
