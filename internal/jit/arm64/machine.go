@@ -2141,7 +2141,9 @@ func put(a *asm.Assembler, at address, elem types.Kind, val asm.Reg) {
 	switch {
 	case stride(elem) == 1:
 		a.Emit(at.row(target.STRB, target.STRBR, val))
-	case elem == types.KindI32:
+	// An integer register stores 8 bytes under STR, so a four-byte element
+	// held in one takes STRW; a float register names its own width.
+	case stride(elem) == 4 && val.Type() == asm.RegTypeInt:
 		a.Emit(at.row(target.STRW, target.STRWR, val))
 	default:
 		a.Emit(at.row(target.STR, target.STRR, val))

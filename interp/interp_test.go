@@ -19802,6 +19802,37 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("writes nothing past the element a native append stores in a []f32", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		array := types.NewArrayType(types.TypeF32())
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.F32_CONST, uint64(math.Float32bits(1.5))).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+		b.Bind(done)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithTypes(array), program.WithLocals(array, types.TypeI32()))
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+		defer vm.Close()
+		poll(t, func() bool {
+			// The words past the array's length show what an append writes.
+			room := make(types.TypedArray[float32], 102)
+			room[101] = 7
+			addr, err := vm.Alloc(room[:1])
+			require.NoError(t, err)
+			require.NoError(t, vm.SetLocal(0, types.BoxRef(addr)))
+			require.NoError(t, vm.Run(context.Background()))
+			vm.Reset()
+			vm.Flush()
+			require.Equal(t, []float32{1.5, 7}, []float32(room[100:]))
+			return nativeEntries(profiler) > 0
+		})
+	})
+
 	t.Run("keeps the length of an array the host holds while native code appends", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		array := types.NewArrayType(types.TypeI32())
