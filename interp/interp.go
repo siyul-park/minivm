@@ -73,16 +73,16 @@ type Interpreter struct {
 	pinned      int
 	globals     []types.Boxed
 	globalTypes []types.Type
-	instrs      [][]byte
-	code        [][]func(*Interpreter)
-	// registers is set when the interpreter runs register code, window the
+	// functions is, per address, what the interpreter knows of the function there.
+	functions []*function
+	// registers is set when the interpreter runs register code, regs the
 	// registers of the running register frame.
 	registers *registers
 	regs      window
-	zeros     [][]types.Boxed
-	handlers  [][]instr.Handler
 	module    *types.Function
-	dynamic   map[int]bool
+	// roots are, by frame slot, the records of the frames that run the code a
+	// host call runs.
+	roots []function
 
 	frames []frame
 	fr     *frame
@@ -168,15 +168,16 @@ type Scheduler interface {
 // reaching the unexported state they configure.
 type Option func(*option)
 
+// frame is one activation of fn. ip is where it goes on: at its instruction
+// while it runs, past its CALL or RESUME while another frame runs above it.
 type frame struct {
-	addr    int
-	returns int
-
-	code   []func(*Interpreter)
+	fn     *function
 	upvals []types.Boxed
 
 	ref     int
 	release bool
+	// phase says in which form the frame is.
+	phase phase
 
 	// mark names the native suspension point that wrote this frame of an
 	// image, whose rewind entry alone resumes it natively; zero otherwise.
@@ -185,12 +186,10 @@ type frame struct {
 	ip int
 	bp int
 
-	// routine is set for a frame running register code, which stands at the node
-	// at in phase, and holds no count for the params kept.
-	routine *routine
-	at      *node
-	phase   phase
-	kept    uint64
+	// at is the node a register frame stands at, kept the params it holds no
+	// count for.
+	at   *node
+	kept uint64
 	// clause is one past the clause of a resume that delivered to the frame,
 	// 0 when its continuation returned.
 	clause int
@@ -373,13 +372,13 @@ func (i *Interpreter) Run(ctx context.Context) error {
 	switch {
 	case i.spent:
 		return ErrInterpreterBusy
-	case i.scheduler == nil || i.ctx != nil || i.fp != 1 || i.fr.ip != 0 || len(i.fr.code) == 0:
+	case i.scheduler == nil || i.ctx != nil || i.fp != 1 || i.fr.ip != 0 || len(i.module.Code) == 0:
 		return i.run(ctx)
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	i.fr.ip = len(i.fr.code)
+	i.fr.ip = len(i.module.Code)
 	addr, err := i.Alloc(&Continuation{Typ: i.module.Typ})
 	if err != nil {
 		i.spent = true
@@ -451,7 +450,7 @@ func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params, result
 		return 0, nil, ErrStackOverflow
 	}
 	i.heap.Inc(fn.Ref(), 1)
-	return i.enter(ctx, calls, params, fn, results)
+	return i.launch(ctx, calls, params, fn, results)
 }
 
 // Resume continues cont with params as its parameters, or as the values its
@@ -499,16 +498,16 @@ func (i *Interpreter) FP() int {
 // Opcode returns the current opcode.
 func (i *Interpreter) Opcode() (instr.Opcode, error) {
 	fn, ip := i.Func(), i.IP()
-	if fn < 0 || fn >= len(i.instrs) || ip < 0 || ip >= len(i.instrs[fn]) {
+	if fn < 0 || fn >= len(i.functions) || i.functions[fn] == nil || ip < 0 || ip >= len(i.functions[fn].Code) {
 		return 0, ErrSegmentationFault
 	}
-	return instr.Opcode(i.instrs[fn][ip]), nil
+	return instr.Opcode(i.functions[fn].Code[ip]), nil
 }
 
 // Func returns the current function address; it is -1 while Invoke or Resume
 // runs its own code rather than a function's.
 func (i *Interpreter) Func() int {
-	return i.fr.addr
+	return i.fr.fn.addr
 }
 
 // IP returns the current instruction pointer.
@@ -580,11 +579,11 @@ func (i *Interpreter) SetGlobal(idx int, val types.Boxed) error {
 // globals.
 func (i *Interpreter) Local(idx int) (types.Boxed, error) {
 	f := i.fr
-	if idx < 0 || idx >= i.slotCount(f) {
+	if idx < 0 || idx >= f.fn.slots {
 		return 0, ErrSegmentationFault
 	}
 	v := i.stack[f.bp+idx]
-	if f.routine != nil && slices.Contains(f.routine.raw, uint16(idx)) {
+	if f.phase != stacked && slices.Contains(f.fn.wide, uint16(idx)) {
 		v = i.lendRaw(v)
 	}
 	return v, nil
@@ -683,7 +682,7 @@ func (i *Interpreter) Store(addr int, val types.Value) (err error) {
 	i.own(addr, val)
 	i.heap.Dispose(addr, old)
 	if fn, ok := val.(*types.Function); ok {
-		i.bind(addr, fn, true)
+		i.bind(addr, fn)
 	}
 	return nil
 }
@@ -720,7 +719,7 @@ func (i *Interpreter) Alloc(val types.Value) (addr int, err error) {
 	addr = i.heap.Add(detach(val))
 	i.own(addr, val)
 	if fn, ok := val.(*types.Function); ok {
-		i.bind(addr, fn, true)
+		i.bind(addr, fn)
 	}
 	return addr, nil
 }
@@ -892,23 +891,15 @@ func (i *Interpreter) Reset() {
 	}
 	i.sp = 0
 	i.prompts = i.prompts[:0]
-	f := &i.frames[i.fp-1]
-	f.addr = 0
-	f.ref = 0
-	f.release = false
-	f.bp = i.sp
-	f.ip = 0
-	f.returns = 0
-	f.code = i.code[0]
-	f.upvals = nil
-	f.routine, f.at, f.phase, f.kept, f.clause = nil, nil, standing, 0, 0
+	f := &i.frames[0]
+	*f = frame{fn: i.functions[0]}
 	i.fr = f
 	if i.registers != nil {
 		i.registers.lent, i.registers.base = i.registers.lent[:0], 0
 	}
-	if locals := len(i.zeros[0]); locals > 0 {
-		copy(i.stack[i.sp:i.sp+locals], i.zeros[0])
-		i.sp += locals
+	if zeros := i.functions[0].zeros; len(zeros) > 0 {
+		copy(i.stack[i.sp:], zeros)
+		i.sp += len(zeros)
 	}
 
 	i.gas = i.fuel
@@ -1001,11 +992,7 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 		snap:        prog,
 		globals:     make([]types.Boxed, len(prog.Globals)),
 		globalTypes: prog.Globals,
-		instrs:      make([][]byte, len(prog.Constants)+1),
-		code:        make([][]func(*Interpreter), len(prog.Constants)+1),
-		zeros:       make([][]types.Boxed, len(prog.Constants)+1),
-		handlers:    make([][]instr.Handler, len(prog.Constants)+1),
-		dynamic:     map[int]bool{},
+		functions:   make([]*function, len(prog.Constants)+1),
 		frames:      make([]frame, opt.frame),
 		stack:       make([]types.Boxed, opt.stack),
 		owners:      make(map[types.Value]int),
@@ -1032,33 +1019,25 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 	}
 
 	i.module = prog.Module()
-	i.instrs[0] = prog.Code
-	i.zeros[0] = types.Zeros(prog.Locals)
-	i.handlers[0] = prog.Handlers
-
 	i.seed()
 
 	if opt.tick > 1 && !jitEnabled(opt) {
-		i.registers = newRegisters()
+		i.registers = &registers{}
 	}
-	i.code[0] = i.compile(i.module)
-	if i.registers != nil {
-		i.attachRegisters(0, i.module)
-	}
+	i.bind(0, i.module)
 
 	// Functions nested in array, map, or struct constants live in the constant
 	// region too, so the region is scanned rather than the top-level list.
 	for addr := 1; addr < i.heap.Len(); addr++ {
 		if fn, ok := i.heap.At(addr).(*types.Function); ok {
-			i.bind(addr, fn, false)
+			i.bind(addr, fn)
 		}
 	}
 
-	i.frames[0].code = i.code[0]
-	i.frames[0].bp = i.sp
-	if locals := len(i.zeros[0]); locals > 0 {
-		copy(i.stack[i.sp:i.sp+locals], i.zeros[0])
-		i.sp += locals
+	i.frames[0].fn = i.functions[0]
+	if zeros := i.functions[0].zeros; len(zeros) > 0 {
+		copy(i.stack[i.sp:i.sp+len(zeros)], zeros)
+		i.sp += len(zeros)
 	}
 	i.fp = 1
 	i.fr = &i.frames[0]
@@ -1120,10 +1099,10 @@ func (i *Interpreter) root(ctx context.Context, throw bool, cont types.Boxed, ar
 	if throw {
 		code = throws
 	}
-	return i.enter(ctx, code, args, cont, results)
+	return i.launch(ctx, code, args, cont, results)
 }
 
-// enter runs code over args and top pushed on the stack on a synthetic frame,
+// launch runs code over args and top pushed on the stack on a synthetic frame,
 // moves the values it leaves to results, returning their count, and takes the
 // tag a suspension to its root prompt leaves. The frame's returns is the room
 // of results, the most values a suspension to the root prompt or a module
@@ -1135,9 +1114,9 @@ func (i *Interpreter) root(ctx context.Context, throw bool, cont types.Boxed, ar
 // a finalizer it is ErrHostCall, since VM code may write a global, and any
 // other call during Run is ErrInterpreterBusy.
 //
-// enter takes args and top: a call it starts releases them with the stack, and
+// launch takes args and top: a call it starts releases them with the stack, and
 // a refused one releases them here.
-func (i *Interpreter) enter(ctx context.Context, code []func(*Interpreter), args []types.Boxed, top types.Boxed, results []types.Boxed) (n int, tag *types.Tag, err error) {
+func (i *Interpreter) launch(ctx context.Context, code []func(*Interpreter), args []types.Boxed, top types.Boxed, results []types.Boxed) (n int, tag *types.Tag, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1188,7 +1167,7 @@ func (i *Interpreter) enter(ctx context.Context, code []func(*Interpreter), args
 		*i.fr = saved
 	}()
 
-	*i.fr = frame{addr: synthetic, returns: len(results), code: code, ref: top.Ref(), bp: base}
+	*i.fr = frame{fn: i.boundary(0, code, len(results)), ref: top.Ref(), bp: base}
 	err = i.run(ctx)
 	tag, i.suspended = i.suspended, nil
 	if err != nil {
@@ -1236,7 +1215,7 @@ func (i *Interpreter) run(ctx context.Context) (err error) {
 // the state the host function saw.
 func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpreter), ref int, results []types.Boxed) (n int, err error) {
 	fr, fp, floor, hosts, outer, done, saved, regs := i.fr, i.fp, i.floor, i.hosts, i.ctx, i.done, i.frames[i.fp], i.regs
-	i.frames[fp] = frame{addr: synthetic, returns: len(results), code: code, ref: ref, bp: base}
+	i.frames[fp] = frame{fn: i.boundary(fp, code, len(results)), ref: ref, bp: base}
 	i.fr, i.fp, i.floor, i.hosts = &i.frames[fp], fp+1, fp+1, 0
 	i.ctx, i.done = ctx, ctx.Done()
 	// A run nested in register code has a budget of its own, and keeps the
@@ -1280,7 +1259,7 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 func (i *Interpreter) dispatch() (caught bool, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			i.restoreFrames()
+			i.materializeFrames()
 			if i.handle(r) {
 				// Only the panicking host can still be counted: nest saves
 				// and clears the count per level, and handlers do not cross it.
@@ -1300,22 +1279,22 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 	}
 
 	f := i.fr
-	code := f.code
+	code := f.fn.code
 
 	if i.done == nil && !i.metered() {
 		for {
 			for f.ip < len(code) {
 				code[f.ip](i)
 				f = i.fr
-				code = f.code
+				code = f.fn.code
 			}
 			if f.ip != park {
-				if f.addr != 0 || i.fp == 1 {
+				if f.fn.addr != 0 || i.fp == 1 {
 					return false, nil
 				}
 				i.complete()
 				f = i.fr
-				code = f.code
+				code = f.fn.code
 				continue
 			}
 			i.unpark()
@@ -1341,16 +1320,16 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 			code[f.ip](i)
 
 			f = i.fr
-			code = f.code
+			code = f.fn.code
 		}
 		if f.ip != park {
-			if f.addr != 0 || i.fp == 1 {
+			if f.fn.addr != 0 || i.fp == 1 {
 				i.left = tick
 				return false, nil
 			}
 			i.complete()
 			f = i.fr
-			code = f.code
+			code = f.fn.code
 			continue
 		}
 		if i.unpark() {
@@ -1366,20 +1345,18 @@ func (i *Interpreter) runUnits() error {
 		i.left = i.quantum()
 	}
 	f := i.fr
-	code := f.code
+	code := f.fn.code
 	for {
 		for f.ip < len(code) {
 			if i.left--; i.left <= 0 {
 				if err := i.refill(); err != nil {
 					return err
 				}
-				// A restored frame runs stack code.
-				code = f.code
 			}
 			ip, fp, left := f.ip, i.fp, i.left
 			code[ip](i)
 			f = i.fr
-			code = f.code
+			code = f.fn.code
 			// A call and a back edge cost a unit, as in register code, which
 			// charges its own.
 			if i.left == left && (i.fp > fp || i.fp == fp && f.ip <= ip) {
@@ -1389,7 +1366,7 @@ func (i *Interpreter) runUnits() error {
 			if i.done != nil && f.ip != park {
 				select {
 				case <-i.done:
-					i.restoreFrames()
+					i.materializeFrames()
 					return i.ctx.Err()
 				default:
 				}
@@ -1400,12 +1377,17 @@ func (i *Interpreter) runUnits() error {
 			i.stopped, f.ip = nil, i.parked
 			return err
 		}
-		if f.addr != 0 || i.fp == 1 {
+		switch {
+		case f.phase != stacked:
+			// The last instruction of the module was a call.
+			i.execute(i.rejoin(f.at))
+		case f.fn.addr != 0 || i.fp == 1:
 			return nil
+		default:
+			i.complete()
 		}
-		i.complete()
 		f = i.fr
-		code = f.code
+		code = f.fn.code
 	}
 }
 
@@ -1415,10 +1397,10 @@ func (i *Interpreter) refill() error {
 		i.left += i.quantum()
 		// A hook reads the frames, and an error leaves them, as stack code does.
 		if i.hook != nil {
-			i.restoreFrames()
+			i.materializeFrames()
 		}
 		if err := i.safepoint(); err != nil {
-			i.restoreFrames()
+			i.materializeFrames()
 			return err
 		}
 	}
@@ -1435,12 +1417,11 @@ func (i *Interpreter) quantum() int {
 // completion defines them. Under the root prompt, more results than the
 // caller's room raise ErrStackOverflow before anything changes.
 func (i *Interpreter) complete() {
-	returns := i.sp - i.fr.bp - len(i.zeros[0])
-	if k := len(i.prompts) - 1; k >= 0 && i.prompts[k].clause == nil && returns > i.frames[i.prompts[k].fp-1].returns {
+	returns := i.sp - i.fr.bp - len(i.functions[0].zeros)
+	if k := len(i.prompts) - 1; k >= 0 && i.prompts[k].clause == nil && returns > i.frames[i.prompts[k].fp-1].fn.returns {
 		panic(ErrStackOverflow)
 	}
-	i.fr.returns = returns
-	i.retire(true)
+	i.retire(returns, true)
 }
 
 // metered reports whether a tick has work beyond cancellation: fuel, a hook,
@@ -1462,7 +1443,7 @@ func (i *Interpreter) safepoint() error {
 	if !i.burn() {
 		return ErrFuelExhausted
 	}
-	if i.fr.addr == synthetic {
+	if i.fr.fn.addr == synthetic {
 		return nil
 	}
 	if i.hook != nil {
@@ -1470,7 +1451,7 @@ func (i *Interpreter) safepoint() error {
 			return err
 		}
 	}
-	i.sample(i.fr.addr, i.fr.ip)
+	i.sample(i.fr.fn.addr, i.fr.ip)
 	return nil
 }
 
@@ -1490,7 +1471,7 @@ func (i *Interpreter) burn() bool {
 // sample records the instruction at addr's ip with the profiler, if any.
 func (i *Interpreter) sample(addr, ip int) {
 	if i.profiler != nil {
-		i.samples.Add(addr, ip, instr.Opcode(i.instrs[addr][ip]))
+		i.samples.Add(addr, ip, instr.Opcode(i.functions[addr].Code[ip]))
 	}
 }
 
@@ -1501,14 +1482,9 @@ func (i *Interpreter) flush() {
 }
 
 // function returns the *types.Function addr names: i.module for address 0,
-// the heap object at addr otherwise. native's frame and stack code lookups
-// share it, since deopt materialization can name address 0 once OSR can
-// enter native code from within module code.
+// the heap object at addr otherwise.
 func (i *Interpreter) function(addr int) *types.Function {
-	if addr == 0 {
-		return i.module
-	}
-	return i.heap.At(addr).(*types.Function)
+	return i.functions[addr].Function
 }
 
 // upvals returns the upvals a frame running addr through ref reads: the
@@ -1527,24 +1503,24 @@ func (i *Interpreter) upvals(ref, addr int) []types.Boxed {
 // RETURN and native's own OSR return path share it so the two never diverge.
 // sweep, the codegen's own compile-time fact, skips releasing intermediate
 // operands a frame provably holds none of; always true is always correct.
-func (i *Interpreter) retire(sweep bool) {
+func (i *Interpreter) retire(returns int, sweep bool) {
 	f := i.fr
-	if i.sp < f.returns {
+	if i.sp < returns {
 		panic(ErrStackUnderflow)
 	}
 	if sweep {
-		for _, value := range i.stack[f.bp : i.sp-f.returns] {
+		for _, value := range i.stack[f.bp : i.sp-returns] {
 			i.heap.Release(value)
 		}
 	}
-	switch f.returns {
+	switch returns {
 	case 0:
 	case 1:
 		i.stack[f.bp] = i.stack[i.sp-1]
 	default:
-		copy(i.stack[f.bp:f.bp+f.returns], i.stack[i.sp-f.returns:i.sp])
+		copy(i.stack[f.bp:f.bp+returns], i.stack[i.sp-returns:i.sp])
 	}
-	i.leave(f, f.bp+f.returns)
+	i.leave(f, f.bp+returns)
 }
 
 // leave pops f once its results already sit at f.bp..sp and the rest of its
@@ -1557,7 +1533,7 @@ func (i *Interpreter) leave(f *frame, sp int) {
 	if f.release {
 		i.heap.Dec(f.ref)
 	}
-	f.code = nil
+	f.fn = nil
 	i.fp--
 	i.fr = &i.frames[i.fp-1]
 	if n := len(i.prompts); n > 0 && i.prompts[n-1].fp >= i.fp {
@@ -1685,14 +1661,10 @@ func (i *Interpreter) load(constants []types.Value) {
 			copies[key] = boxed
 		}
 		slot(boxed)
-		if fn, ok := value.(*types.Function); ok {
-			addr := boxed.Ref()
-			i.fit(addr + 1)
-			i.instrs[addr] = fn.Code
-			i.handlers[addr] = fn.Handlers
+		if _, ok := value.(*types.Function); ok {
 			// The pool's own entries load before what they nest.
 			if head < len(constants) {
-				i.pinned = addr + 1
+				i.pinned = boxed.Ref() + 1
 			}
 		}
 	}
@@ -1720,12 +1692,6 @@ func (i *Interpreter) load(constants []types.Value) {
 	}
 }
 
-// fit grows the per-function tables to n entries, keeping what they hold.
-func (i *Interpreter) fit(n int) {
-	i.instrs = slices.Grow(i.instrs, max(n-len(i.instrs), 0))[:max(n, len(i.instrs))]
-	i.handlers = slices.Grow(i.handlers, max(n-len(i.handlers), 0))[:max(n, len(i.handlers))]
-}
-
 // seed restores each global from its declaration rather than its previous value.
 func (i *Interpreter) seed() {
 	for idx, typ := range i.globalTypes {
@@ -1733,40 +1699,35 @@ func (i *Interpreter) seed() {
 	}
 }
 
-func (i *Interpreter) bind(addr int, fn *types.Function, dynamic bool) {
-	n := addr + 1
-	if addr >= len(i.instrs) {
-		i.instrs = append(i.instrs, make([][]byte, n-len(i.instrs))...)
+// bind makes the record of fn, the function at addr.
+func (i *Interpreter) bind(addr int, fn *types.Function) {
+	if n := addr + 1 - len(i.functions); n > 0 {
+		i.functions = append(i.functions, make([]*function, n)...)
 	}
-	if addr >= len(i.code) {
-		i.code = append(i.code, make([][]func(*Interpreter), n-len(i.code))...)
-	}
-	if addr >= len(i.zeros) {
-		i.zeros = append(i.zeros, make([][]types.Boxed, n-len(i.zeros))...)
-	}
-	if addr >= len(i.handlers) {
-		i.handlers = append(i.handlers, make([][]instr.Handler, n-len(i.handlers))...)
-	}
-	i.instrs[addr] = fn.Code
-	i.handlers[addr] = fn.Handlers
-	i.code[addr] = i.compile(fn)
-	if i.registers != nil {
-		i.attachRegisters(addr, fn)
-	}
-	i.zeros[addr] = types.Zeros(fn.Locals)
-	if dynamic {
-		i.dynamic[addr] = true
-	}
-}
-
-// compile builds fn's stack code, one handler at each instruction's offset.
-func (i *Interpreter) compile(fn *types.Function) []func(*Interpreter) {
+	u := newFunction(addr, fn)
 	c := &stackCompiler{
 		types:     i.types,
 		constants: i.constants,
 		globals:   i.globalDecls(),
 	}
-	return c.Compile(fn.Code, fn.Slots(), types.Kinds(fn.Captures))
+	u.handlers[tierStack] = c.Compile(fn.Code, fn.Slots(), types.Kinds(fn.Captures))
+	u.code = u.handlers[tierStack]
+	i.functions[addr] = u
+	if i.registers != nil {
+		_, edges := register.Weigh(fn.Code)
+		observe(u, len(edges) > 0)
+	}
+}
+
+// boundary is the record of the frame in slot fp that runs code, to which a host
+// call gives returns results.
+func (i *Interpreter) boundary(fp int, code []func(*Interpreter), returns int) *function {
+	if i.roots == nil {
+		i.roots = make([]function, len(i.frames))
+	}
+	u := &i.roots[fp]
+	*u = function{addr: synthetic, returns: returns, code: code}
+	return u
 }
 
 // globalDecls returns the declared kinds for stack handler selection.
@@ -2234,7 +2195,7 @@ func (i *Interpreter) start(c *Continuation, cl *clause, addr, base, n, width in
 			return
 		}
 	}
-	locals := len(i.zeros[code])
+	locals := len(i.functions[code].zeros)
 	switch {
 	case i.fp == len(i.frames):
 		panic(ErrFrameOverflow)
@@ -2245,14 +2206,14 @@ func (i *Interpreter) start(c *Continuation, cl *clause, addr, base, n, width in
 		// The module body Run hands a Scheduler takes over the module frame's
 		// locals, host-set ones included, and leaves zeros in their place.
 		copy(i.stack[base+n:base+n+locals], i.stack[:locals])
-		copy(i.stack[:locals], i.zeros[0])
+		copy(i.stack[:locals], i.functions[0].zeros)
 	} else {
-		copy(i.stack[base+n:base+n+locals], i.zeros[code])
+		copy(i.stack[base+n:base+n+locals], i.functions[code].zeros)
 	}
 	i.prompts = append(i.prompts, prompt{fp: i.fp, sp: base, cont: addr, clause: cl})
 	i.fr.ip += width
 	f := &i.frames[i.fp]
-	*f = frame{addr: code, returns: len(c.Typ.Returns), code: i.code[code], upvals: upvals, ref: c.held, release: c.held != 0, bp: base}
+	*f = frame{fn: i.functions[code], upvals: upvals, ref: c.held, release: c.held != 0, bp: base}
 	c.state, c.held = running, 0
 	i.sp = base + n + locals
 	i.fp++
@@ -2296,7 +2257,7 @@ func (i *Interpreter) restore(c *Continuation, cl *clause, addr, base, n, width 
 	c.state = running
 	if short {
 		// The registers do not fit here; stack frames need only the image.
-		i.restoreFrames()
+		i.materializeFrames()
 	}
 	if p := i.prompts[len(i.prompts)-1]; p.fp == i.fp {
 		inner := i.heap.At(p.cont).(*Continuation)
@@ -2338,7 +2299,7 @@ func (i *Interpreter) splice(c *Continuation, cl *clause, addr, base int) bool {
 	for idx := range count {
 		f := &i.frames[i.fp+idx]
 		f.bp += base
-		short = short || f.routine != nil && f.bp+f.routine.size > len(i.stack)
+		short = short || f.phase != stacked && f.bp+f.fn.size > len(i.stack)
 	}
 	i.fp += count
 	return short
@@ -2475,7 +2436,7 @@ func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
 	if at < 0 {
 		// A host call stands on a synthetic frame; a native activation's
 		// stand-in runs its function, whose run may hold prompts of its own.
-		if i.floor > 0 && i.frames[i.floor-1].addr != synthetic {
+		if i.floor > 0 && i.frames[i.floor-1].fn.addr != synthetic {
 			panic(escape{err: ErrUnhandledTag, retry: func() { i.suspend(tag, width, tail) }})
 		}
 		k = -1
@@ -2488,7 +2449,7 @@ func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
 	switch {
 	case k < 0:
 		err = ErrUnhandledTag
-	case i.prompts[k].sp+n+1 > len(i.stack), i.prompts[k].clause == nil && n+1 > i.frames[i.prompts[k].fp-1].returns:
+	case i.prompts[k].sp+n+1 > len(i.stack), i.prompts[k].clause == nil && n+1 > i.frames[i.prompts[k].fp-1].fn.returns:
 		// The root prompt delivers to the caller's results, whose room
 		// bounds it as the stack does.
 		err = ErrStackOverflow
@@ -2518,7 +2479,7 @@ func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
 		if f.release {
 			i.heap.Dec(f.ref)
 		}
-		f.code = nil
+		f.fn = nil
 		i.fp--
 		i.fr = &i.frames[i.fp-1]
 	} else {
@@ -2564,13 +2525,10 @@ func (i *Interpreter) capture(c *Continuation, p prompt, k, end int) {
 		f.mark = 0
 		// A register frame keeps its registers; it waits for what the frame
 		// above it, or the suspension, delivers.
-		if f.routine != nil {
-			if idx < len(c.frames)-1 {
-				f.ip = f.next()
-			}
-			f.phase, f.code = waiting, f.routine.resume
+		if f.phase != stacked {
+			f.phase = waiting
 		}
-		if idx > 0 && f.release && f.ref == f.addr && f.ref < i.pinned {
+		if idx > 0 && f.release && f.ref == f.fn.addr && f.ref < i.pinned {
 			i.heap.Dec(f.ref)
 			f.release = false
 		}
@@ -2731,17 +2689,17 @@ func (i *Interpreter) anchor(frames []frame, at int) {
 // top frame, the call site (ip-1, CALL/RETURN_CALL are one byte) in each
 // suspended caller.
 func (i *Interpreter) handler() (int, instr.Handler, bool) {
-	i.restoreFrames()
+	i.materializeFrames()
 	for fp := i.fp; fp > i.floor; fp-- {
 		f := &i.frames[fp-1]
 		ip := f.ip
 		if fp != i.fp {
 			ip--
 		}
-		if f.addr < 0 || f.addr >= len(i.handlers) {
+		if f.fn.Function == nil {
 			continue
 		}
-		for _, h := range i.handlers[f.addr] {
+		for _, h := range f.fn.Handlers {
 			if h.Start <= ip && ip < h.End {
 				return fp, h, true
 			}
@@ -2819,7 +2777,7 @@ func (i *Interpreter) discard(f *frame) {
 	if f.release {
 		i.heap.Dec(f.ref)
 	}
-	f.code = nil
+	f.fn = nil
 	f.upvals = nil
 }
 
@@ -2866,12 +2824,7 @@ func (i *Interpreter) apparent(slot int) types.Frame {
 		}
 	}
 	f := &i.frames[slot]
-	// A frame that waits stands where its ip says: below a call, past it; while
-	// a host function runs, at the CALL.
-	if f.routine != nil && f.phase == standing && slot < i.fp-1 {
-		return types.Frame{Func: f.addr, IP: f.next()}
-	}
-	return types.Frame{Func: f.addr, IP: f.ip}
+	return types.Frame{Func: f.fn.addr, IP: f.ip}
 }
 
 func (i *Interpreter) guard(err *error) {
@@ -3089,16 +3042,9 @@ func (i *Interpreter) finalize(addr int, v types.Value) {
 }
 
 func (i *Interpreter) remove(addr int) {
-	if addr < 0 || addr >= len(i.instrs) {
-		delete(i.dynamic, addr)
-		return
+	if addr >= 0 && addr < len(i.functions) {
+		i.functions[addr] = nil
 	}
-	i.instrs[addr] = nil
-	i.code[addr] = nil
-	i.zeros[addr] = nil
-	i.handlers[addr] = nil
-	i.detachRegisters(addr)
-	delete(i.dynamic, addr)
 }
 
 // aliasable reports whether val is a pointer, the only shape two slots can

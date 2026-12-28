@@ -51,7 +51,7 @@ func (f *feedback) stale(deps []jit.Dep) bool {
 // it never moves back, and a mixed site keeps its signature until a callee of
 // another one is seen. Only a transition revises the profile.
 func (f *feedback) see(i *Interpreter, callee transform.Callee) {
-	addr, ip := i.fr.addr, i.fr.ip
+	addr, ip := i.fr.fn.addr, i.fr.ip
 	if addr == synthetic || addr >= len(f.table.entries) {
 		return
 	}

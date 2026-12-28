@@ -319,7 +319,7 @@ func scalarSlot(kind types.Kind) bool {
 func regGlobalGet(n *node, i *Interpreter) *node {
 	idx := int(n.k)
 	if idx >= len(i.globals) {
-		return i.depart(n)
+		return i.deopt(n)
 	}
 	w := i.globals[idx]
 	if n.kind == types.KindI64 {
@@ -337,7 +337,7 @@ func regGlobalGet(n *node, i *Interpreter) *node {
 func regGlobalSet(n *node, i *Interpreter) *node {
 	idx := int(n.k)
 	if idx >= len(i.globals) {
-		return i.depart(n)
+		return i.deopt(n)
 	}
 	w := i.put(n)
 	old := i.globals[idx]
@@ -350,7 +350,7 @@ func regGlobalSet(n *node, i *Interpreter) *node {
 func regUpvalGet(n *node, i *Interpreter) *node {
 	idx := int(n.k)
 	if idx >= len(i.fr.upvals) {
-		return i.depart(n)
+		return i.deopt(n)
 	}
 	w := i.fr.upvals[idx]
 	if n.kind == types.KindI64 {
@@ -367,7 +367,7 @@ func regUpvalGet(n *node, i *Interpreter) *node {
 func regUpvalSet(n *node, i *Interpreter) *node {
 	idx := int(n.k)
 	if idx >= len(i.fr.upvals) {
-		return i.depart(n)
+		return i.deopt(n)
 	}
 	w := i.put(n)
 	upvals := i.fr.upvals

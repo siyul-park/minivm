@@ -184,8 +184,8 @@ func (c *Continuation) words(dst []types.Ref) []types.Ref {
 		add(c.stack[at:f.bp])
 		region := c.stack[f.bp:end]
 		at = end
-		u := f.routine
-		if u == nil {
+		u := f.fn
+		if f.phase == stacked {
 			add(region)
 			continue
 		}
@@ -195,7 +195,7 @@ func (c *Continuation) words(dst []types.Ref) []types.Ref {
 			}
 		}
 		low := f.at.src.Low
-		for j, v := range u.code.Frame(int(f.at.index)).Stack[:low] {
+		for j, v := range u.plan.Frame(f.at.src).Stack[:low] {
 			if v.Owned {
 				add(region[u.slots+j : u.slots+j+1])
 			}

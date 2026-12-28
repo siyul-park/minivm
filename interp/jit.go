@@ -31,9 +31,12 @@ type engine struct {
 	// quota is the work units a safepoint adds to Context.Budget: the tick
 	// of an interpreter with fuel or a hook, else budget.
 	quota int64
-	// unobserved caches the stack code materialized frames run, which no
-	// observer wraps, by address.
-	unobserved [][]func(*Interpreter)
+	// unobserved caches, by address, the records of materialized frames, which
+	// run stack code that no observer wraps.
+	unobserved []*function
+	// stands are the records of the frames that stand in for suspended native
+	// activations, by activation.
+	stands []function
 	// depth is how many native activations are suspended under a call the
 	// interpreter runs for them (reenter): the next entry starts its records
 	// above them.
@@ -57,9 +60,6 @@ type engine struct {
 	// tcache is the default structs and arrays built ahead for native code; it is built
 	// with ctx, which first reads it.
 	tcache tcache
-	// compile is captured once: calling i.compile from a generated handler's
-	// path would make the handler table's initialization a cycle.
-	compile func(fn *types.Function) []func(*Interpreter)
 }
 
 // span is one reenter's suspended native activations: levels from
@@ -232,7 +232,7 @@ func newEngine(i *Interpreter, threshold int) *engine {
 	if i.gas >= 0 || i.hook != nil {
 		quota = int64(i.tick)
 	}
-	e := &engine{policy: newPolicy(threshold), quota: quota, compile: i.compile}
+	e := &engine{policy: newPolicy(threshold), quota: quota}
 	if threshold != 0 {
 		e.wake(i)
 	}
@@ -249,7 +249,7 @@ func (e *engine) wake(i *Interpreter) bool {
 		return false
 	}
 	e.reader = e.policy.shared.cache.Attach()
-	e.unobserved = make([][]func(*Interpreter), len(i.code))
+	e.unobserved = make([]*function, len(i.functions))
 	e.bits = make([]uint64, len(i.tags))
 	for t := range i.tags {
 		if _, bit, ok := transform.Deliverable(i.tags, t); ok {
@@ -391,11 +391,11 @@ func (e *engine) start(i *Interpreter, c *Continuation, cl *clause, cont, base, 
 // sees.
 func (e *engine) restore(i *Interpreter, c *Continuation, cl *clause, cont, base, width int) bool {
 	count := len(c.frames)
-	if count == 0 || c.frames[0].mark == 0 || e.crosses(i, c.frames[0].addr, cl) {
+	if count == 0 || c.frames[0].mark == 0 || e.crosses(i, c.frames[0].fn.addr, cl) {
 		return false
 	}
 	e.policy.drain(i)
-	addr := c.frames[0].addr
+	addr := c.frames[0].fn.addr
 	if i.fp+count > len(i.frames) || e.depth+1 >= uint64(len(e.ctx.Records)) || addr >= len(e.policy.gates) || e.policy.gates[addr] {
 		return false
 	}
@@ -592,7 +592,7 @@ func (e *engine) enter(i *Interpreter, h *header) bool {
 	}
 	// Native code that left at h's own instruction would enter again and
 	// leave again: the instruction runs in stack code once.
-	return ok || i.fr != f || f.addr != h.address || f.ip != h.ip || cancelled(i)
+	return ok || i.fr != f || f.fn.addr != h.address || f.ip != h.ip || cancelled(i)
 }
 
 // body pushes the native prompt of the running frame's own body, entered at
@@ -629,7 +629,7 @@ func (e *engine) tags(resumer *frame, cl *clause) uint64 {
 		}
 		return tags
 	}
-	return e.rooms[min(resumer.returns, len(e.rooms)-1)]
+	return e.rooms[min(resumer.fn.returns, len(e.rooms)-1)]
 }
 
 // switched reports whether the body f ran, entered at a loop header under
@@ -728,7 +728,7 @@ func (e *engine) suspended(i *Interpreter, slot int) (types.Frame, bool) {
 			return types.Frame{Func: m.Address, IP: m.IP}, true
 		}
 		if slot == s.at && s.resume != nil {
-			return types.Frame{Func: i.frames[slot].addr, IP: s.ip + i.frames[slot].ip}, true
+			return types.Frame{Func: i.frames[slot].fn.addr, IP: s.ip + i.frames[slot].ip}, true
 		}
 	}
 	return types.Frame{}, false
@@ -761,16 +761,14 @@ func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release 
 		ref, release = m.Address, false
 	}
 	f := &i.frames[at]
-	f.addr = m.Address
-	f.code = e.unobservedCode(i, m.Address)
+	f.fn, f.phase = e.unobservedRecord(i, m.Address), stacked
 	f.ref = ref
 	f.release = release
 	f.bp = e.frameBase(i, k)
-	f.returns = m.Returns
 	f.ip = m.IP
 	f.upvals = i.upvals(ref, m.Address)
 
-	sp := f.bp + slots(i.function(m.Address))
+	sp := f.bp + i.functions[m.Address].slots
 	if sp+len(m.Stack) > len(i.stack) {
 		panic(ErrStackOverflow)
 	}
@@ -981,13 +979,11 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, h *header, exited bool, 
 }
 
 // rethread points every frame materialized from start at its observed
-// stack code where its ip has a handler, so its loop headers enter native
-// code again.
+// stack code, so its loop headers enter native code again.
 func (e *engine) rethread(i *Interpreter, start int) {
 	for at := start; at < i.fp; at++ {
-		f := &i.frames[at]
-		if code := i.code[f.addr]; f.ip < len(code) && code[f.ip] != nil {
-			f.code = code
+		if f := &i.frames[at]; f.fn.Function != nil {
+			f.fn = i.functions[f.fn.addr]
 		}
 	}
 }
@@ -1092,7 +1088,7 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, 
 	k := ctx.Level() - 1
 	m := exit.Frame
 	bp := e.frameBase(i, k)
-	sp := bp + slots(i.function(m.Address))
+	sp := bp + i.functions[m.Address].slots
 
 	tail := m.Stack[len(m.Stack)-exit.Pops:]
 	made := 0
@@ -1117,11 +1113,11 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, 
 
 	savedFr, savedSP := i.fr, i.sp
 	f := &i.frames[i.fp]
-	*f = frame{addr: m.Address, code: e.unobservedCode(i, m.Address), bp: bp, ip: m.IP}
+	*f = frame{fn: e.unobservedRecord(i, m.Address), bp: bp, ip: m.IP}
 	i.fr = f
 	i.sp = sp + len(tail)
 
-	ok = completes(func() { f.code[f.ip](i) })
+	ok = completes(func() { f.fn.code[f.ip](i) })
 	if ok {
 		results := i.stack[i.sp-len(exit.Results) : i.sp]
 		for j, kind := range exit.Results {
@@ -1257,8 +1253,8 @@ func (e *engine) prepare(i *Interpreter, exit *jit.Exit) {
 		c.prompts[:cap(c.prompts)][inner] = prompt{clause: cl}
 	}
 	f := &c.frames[:cap(c.frames)][ctx.Level()-1-root]
-	if f.addr != m.Address || f.ref != m.Address {
-		*f = frame{addr: m.Address, code: i.code[m.Address], ref: m.Address, returns: m.Returns}
+	if f.fn == nil || f.fn.addr != m.Address || f.ref != m.Address || f.phase != stacked {
+		*f = frame{fn: i.functions[m.Address], ref: m.Address}
 	}
 }
 
@@ -1270,7 +1266,7 @@ func (e *engine) prepare(i *Interpreter, exit *jit.Exit) {
 // body whose native code may still come: its warm-up costs the caller nothing.
 func (e *engine) admits(i *Interpreter, exit *jit.Exit, ref int) (free, ok bool) {
 	bp := e.frameBase(i, e.ctx.Level()-1)
-	if bp+slots(i.function(exit.Frame.Address))+len(exit.Frame.Stack)+exit.Args >= len(i.stack) {
+	if bp+i.functions[exit.Frame.Address].slots+len(exit.Frame.Stack)+exit.Args >= len(i.stack) {
 		return false, false
 	}
 	if exit.Kind == jit.ExitCall {
@@ -1323,16 +1319,24 @@ func (e *engine) reenter(i *Interpreter, exit *jit.Exit, ref, start int, deopt f
 	state, edge, mark, depth, floor := ctx.State, ctx.Edge, ctx.Prompt, e.depth, i.floor
 	fr, fp, sp, saved := i.fr, i.fp, i.sp, i.frames[at]
 
+	for len(e.stands) <= k {
+		// Frames hold pointers into stands, which growing must not move.
+		e.stands = make([]function, len(e.ctx.Records))
+	}
+	u := e.unobservedRecord(i, m.Address)
+	caller := &e.stands[k]
+	*caller = function{Function: u.Function, addr: u.addr, returns: u.returns, slots: u.slots}
+	i.frames[at] = frame{fn: caller, bp: bp, ip: m.IP}
 	var s *served
 	if exit.Kind == jit.ExitResume {
 		s = e.stand(i, exit)
-		i.frames[at] = frame{addr: m.Address, code: s.code, bp: bp, returns: m.Returns}
+		caller.code, i.frames[at].ip = s.code, 0
 	} else {
-		code := e.unobservedCode(i, m.Address)
-		i.frames[at] = frame{addr: m.Address, code: code[:m.IP], bp: bp, ip: m.IP, returns: m.Returns}
+		// The stand-in's code ends at its CALL, so that dispatch ends there.
+		caller.code = u.code[:m.IP]
 	}
 	i.fr, i.fp = &i.frames[at], at+1
-	args := bp + slots(i.function(m.Address)) + len(m.Stack)
+	args := bp + i.functions[m.Address].slots + len(m.Stack)
 	i.sp = args
 	// A host function reads its caller's locals, whose boxes may pass the
 	// heap limit as at a materialization.
@@ -1437,15 +1441,16 @@ func (e *engine) stand(i *Interpreter, exit *jit.Exit) *served {
 	return s
 }
 
-// unobservedCode returns addr's stack code without observers, building and
-// caching it the first time a deoptimization at addr needs it.
-func (e *engine) unobservedCode(i *Interpreter, addr int) []func(*Interpreter) {
-	if code := e.unobserved[addr]; code != nil {
-		return code
+// unobservedRecord returns the record of addr that runs stack code without
+// observers, building it the first time a deoptimization at addr needs it.
+func (e *engine) unobservedRecord(i *Interpreter, addr int) *function {
+	if u := e.unobserved[addr]; u != nil {
+		return u
 	}
-	code := e.compile(i.function(addr))
-	e.unobserved[addr] = code
-	return code
+	u := *i.functions[addr]
+	u.code = u.handlers[tierStack]
+	e.unobserved[addr] = &u
+	return &u
 }
 
 // frameBase is the stack index where native activation k's frame starts.
@@ -1517,15 +1522,15 @@ func (e *engine) finish(i *Interpreter, h *header, c *jit.Code) {
 // constant module.
 func newShared(i *Interpreter) *shared {
 	r := &shared{
-		cache:  jit.NewCache(len(i.code)),
+		cache:  jit.NewCache(len(i.functions)),
 		queue:  compile.NewQueue(func() compile.Machine { m, _ := host.New(); return m }, 1, i.queue),
 		module: newModule(i),
 		layout: newLayout(),
-		calls:  make([]atomic.Int64, len(i.code)),
-		failed: make([]atomic.Bool, len(i.code)),
+		calls:  make([]atomic.Int64, len(i.functions)),
+		failed: make([]atomic.Bool, len(i.functions)),
 	}
-	r.profiles.entries = make([]atomic.Pointer[transform.Profile], len(i.code))
-	r.suspends = make([]uint64, len(i.code))
+	r.profiles.entries = make([]atomic.Pointer[transform.Profile], len(i.functions))
+	r.suspends = make([]uint64, len(i.functions))
 	for addr, obj := range r.module.Objects {
 		if obj.Function != nil {
 			r.suspends[addr] = obj.Suspends
@@ -1776,7 +1781,7 @@ func newLayout() jit.ContinuationLayout {
 		Prompts:   unsafe.Offsetof(Continuation{}.prompts),
 		Frame: jit.FrameLayout{
 			Size:    unsafe.Sizeof(frame{}),
-			Addr:    unsafe.Offsetof(frame{}.addr),
+			Addr:    unsafe.Offsetof(frame{}.ref),
 			Ref:     unsafe.Offsetof(frame{}.ref),
 			Release: unsafe.Offsetof(frame{}.release),
 			IP:      unsafe.Offsetof(frame{}.ip),

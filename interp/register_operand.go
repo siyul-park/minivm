@@ -49,7 +49,7 @@ func regUnbox(n *node, i *Interpreter) *node {
 	r := i.regs
 	w, ok := i.raw(r.get(n.a), n.kind)
 	if !ok {
-		return i.depart(n)
+		return i.deopt(n)
 	}
 	r.set(n.dst, w)
 	return n.next

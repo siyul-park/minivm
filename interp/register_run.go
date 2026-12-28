@@ -22,13 +22,13 @@ func constHandler(form register.Form) handler {
 	return regConst
 }
 
-// bridge hands the call n to the stack CALL handler, which runs a closure or a
+// bridgeCall hands the call n to the stack CALL handler, which runs a closure or a
 // function not in register code and raises what a frame cannot take. Every
 // argument and the callee hold a count there. A host function of the call's
 // shape runs here instead.
-func (i *Interpreter) bridge(n *node) *node {
+func (i *Interpreter) bridgeCall(n *node) *node {
 	f := i.record(n)
-	base := f.bp + f.routine.slots + n.src.Low
+	base := f.bp + f.fn.slots + n.src.Low
 	takes := n.src.Takes
 	if n.x.boxes {
 		i.boxTakes(base, takes)
@@ -53,16 +53,16 @@ func (i *Interpreter) bridge(n *node) *node {
 			return i.host(n, fn, base, top)
 		}
 	}
-	return i.runStack(n, top)
+	return i.bridge(n, top)
 }
 
-func regDepart(n *node, i *Interpreter) *node {
-	return i.depart(n)
+func regDeopt(n *node, i *Interpreter) *node {
+	return i.deopt(n)
 }
 
 func regExec(n *node, i *Interpreter) *node {
 	f := i.record(n)
-	base := f.bp + f.routine.slots + n.src.Low
+	base := f.bp + f.fn.slots + n.src.Low
 	i.boxTakes(base, n.src.Takes)
-	return i.runStack(n, base+len(n.src.Takes))
+	return i.bridge(n, base+len(n.src.Takes))
 }

@@ -22,7 +22,7 @@ const crossing = 4
 func regResume(n *node, i *Interpreter) *node {
 	i.fr.clause = 0
 	if n.src.Form.Code == instr.RESUME {
-		if next := i.enterContinuation(n); next != nil {
+		if next, ok := i.resumeRegisters(n); ok {
 			return next
 		}
 	}
@@ -33,7 +33,7 @@ func regResume(n *node, i *Interpreter) *node {
 	if ref := i.regs.get(n.a + uint16(len(takes)-1)); ref.IsRef() {
 		c, ok := i.heap.At(ref.Ref()).(*Continuation)
 		if ok && (c.state == fresh || c.state == suspended) && !c.fits(i.tags, n.src.Form.Code == instr.RESUME_THROW, len(takes)-1, len(n.src.Gives)) {
-			return i.depart(n)
+			return i.deopt(n)
 		}
 	}
 	return regExec(n, i)
@@ -41,46 +41,46 @@ func regResume(n *node, i *Interpreter) *node {
 
 // regSuspend suspends to the innermost prompt, or else runs the stack SUSPEND.
 func regSuspend(n *node, i *Interpreter) *node {
-	if next := i.leaveContinuation(n); next != nil {
+	if next, ok := i.suspendRegisters(n); ok {
 		return next
 	}
 	return regExec(n, i)
 }
 
-// enterContinuation is the node the suspended continuation runs on at, and nil
-// when stack code has to resume it.
-func (i *Interpreter) enterContinuation(n *node) *node {
+// resumeRegisters resumes a suspended continuation whose frames are all in
+// registers, and reports whether it did; next is where register code goes on.
+func (i *Interpreter) resumeRegisters(n *node) (next *node, ok bool) {
 	f := i.fr
 	takes := n.src.Takes
 	count := len(takes) - 1
 	ref := i.regs.get(n.a + uint16(count))
 	if count > crossing || !ref.IsRef() {
-		return nil
+		return nil, false
 	}
 	addr := ref.Ref()
 	c, ok := i.heap.At(addr).(*Continuation)
 	if !ok || c.state != suspended || c.Fn != nil || c.cursor != nil || len(c.frames) == 0 || len(c.prompts) != 0 || i.fp+len(c.frames) > len(i.frames) {
-		return nil
+		return nil, false
 	}
 	for k := range c.frames {
-		if c.frames[k].routine == nil {
-			return nil
+		if c.frames[k].phase == stacked {
+			return nil, false
 		}
 	}
 	// The top frame stands at the SUSPEND whose values these are.
 	top := &c.frames[len(c.frames)-1]
-	base := f.bp + f.routine.slots + n.src.Low
+	base := f.bp + f.fn.slots + n.src.Low
 	at := top.at
 	if at.src.Form.Op != register.OpSuspend || !slices.Equal(at.src.Gives, takes[:count]) ||
-		base+len(c.stack)+count > len(i.stack) || base+top.bp+top.routine.size > len(i.stack) {
-		return nil
+		base+len(c.stack)+count > len(i.stack) || base+top.bp+top.fn.size > len(i.stack) {
+		return nil, false
 	}
 
 	var words [crossing]types.Boxed
 	for k := range count {
 		words[k] = i.regs.get(n.a + uint16(k))
 	}
-	f.at, f.phase, f.ip, f.code = n, waiting, n.src.IP+int(n.width), f.routine.resume
+	f.at, f.phase, f.ip = n, waiting, n.src.IP+int(n.width)
 	size := len(c.stack)
 	i.splice(c, n.x.clause, addr, base)
 	copy(i.stack[base+size:], words[:count])
@@ -91,43 +91,43 @@ func (i *Interpreter) enterContinuation(n *node) *node {
 	h := &i.frames[i.fp-1]
 	h.phase = standing
 	i.fr, i.regs = h, i.frameWindow(h.bp)
-	return h.at.next
+	return i.arrive(h.at.next), true
 }
 
-// leaveContinuation is the node the resumer runs on at after the suspension,
-// and nil when stack code has to suspend.
-func (i *Interpreter) leaveContinuation(n *node) *node {
+// suspendRegisters suspends to a resumer in registers, and reports whether it
+// did; next is where register code goes on.
+func (i *Interpreter) suspendRegisters(n *node) (next *node, ok bool) {
 	k := len(i.prompts) - 1
 	if k < 0 {
-		return nil
+		return nil, false
 	}
 	p := i.prompts[k]
 	takes := n.src.Takes
 	if p.clause == nil || p.fp < i.floor || p.fp < 1 || p.cont == 0 || len(takes) > crossing {
-		return nil
+		return nil, false
 	}
 	resumer := &i.frames[p.fp-1]
-	if resumer.routine == nil || resumer.at.src.Form.Op != register.OpResume {
-		return nil
+	if resumer.phase == stacked || resumer.at.src.Form.Op != register.OpResume {
+		return nil, false
 	}
 	clause := p.clause.find(i, i.tags[n.src.Imm])
 	if clause < 0 || i.heap.Count(p.cont) != 1 {
-		return nil
+		return nil, false
 	}
 	m := resumer.at
 	// The clause takes the params and the handle.
 	gives := m.x.gives[clause]
 	if len(gives) != len(takes)+1 || !slices.Equal(gives[:len(takes)], takes) {
-		return nil
+		return nil, false
 	}
 	for at := p.fp; at < i.fp; at++ {
-		if i.frames[at].routine == nil {
-			return nil
+		if i.frames[at].phase == stacked {
+			return nil, false
 		}
 	}
 	c, ok := i.heap.At(p.cont).(*Continuation)
 	if !ok || c.Fn != nil {
-		return nil
+		return nil, false
 	}
 
 	f := i.fr
@@ -135,9 +135,9 @@ func (i *Interpreter) leaveContinuation(n *node) *node {
 	for j := range takes {
 		words[j] = i.regs.get(n.a + uint16(j))
 	}
-	f.at, f.phase, f.code = n, waiting, f.routine.resume
+	f.at, f.phase = n, waiting
 	f.ip = n.src.IP + int(n.width)
-	i.capture(c, p, k, f.bp+f.routine.slots+n.src.Low)
+	i.capture(c, p, k, f.bp+f.fn.slots+n.src.Low)
 	i.prompts = i.prompts[:k]
 	i.fp = p.fp
 	c.state, c.tag, c.mark = suspended, i.tags[n.src.Imm], 0
@@ -150,5 +150,5 @@ func (i *Interpreter) leaveContinuation(n *node) *node {
 	resumer.phase = standing
 	i.fr, i.regs = resumer, window
 	i.sp = p.sp + len(takes) + 1
-	return m.x.table[clause]
+	return i.arrive(m.x.table[clause]), true
 }

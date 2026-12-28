@@ -150,7 +150,7 @@ func newPolicy(threshold int) policy {
 // is live. Under the automatic policy a program whose code is all trivial has
 // nothing a Go entry could repay: it stays dormant, unchanged.
 func (p *policy) wake(i *Interpreter) bool {
-	units := make([]unit, len(i.code))
+	units := make([]unit, len(i.functions))
 	if p.auto {
 		lengths := map[int]int{}
 		units[0].trivial = p.length(i, 0, lengths) < short
@@ -172,7 +172,7 @@ func (p *policy) wake(i *Interpreter) bool {
 	p.units = units
 	p.headers = map[key]*header{}
 	p.feedback.table = &p.shared.profiles
-	p.gates = make([]bool, len(i.code))
+	p.gates = make([]bool, len(i.functions))
 	for addr, u := range units {
 		p.gates[addr] = u.trivial
 	}
@@ -339,13 +339,13 @@ func (p *policy) account(i *Interpreter, exit *jit.Exit, class jit.Class, entere
 // that takes it is native, a resumer's warm-up, not entered's. OSR code runs
 // under its body's own prompt or none, so there no resumer can bring that.
 func (p *policy) warming(i *Interpreter, entered *jit.Code) bool {
-	code := i.function(i.fr.addr).Code
+	code := i.function(i.fr.fn.addr).Code
 	if i.fr.ip >= len(code) {
 		return false
 	}
 	if inst := instr.Instruction(code[i.fr.ip:]); inst.Opcode() == instr.SUSPEND {
 		past := i.fr.ip + inst.Width()
-		return !entered.OSR && entered.Address == i.fr.addr && slices.ContainsFunc(entered.Entries, func(e jit.Entry) bool { return e.IP == past })
+		return !entered.OSR && entered.Address == i.fr.fn.addr && slices.ContainsFunc(entered.Entries, func(e jit.Entry) bool { return e.IP == past })
 	}
 	if instr.Opcode(code[i.fr.ip]) != instr.RESUME || i.stack[i.sp-1].Kind() != types.KindRef {
 		return false
@@ -365,7 +365,7 @@ func (p *policy) waits(c *Continuation) bool {
 	case fresh:
 		return p.pending(c.held)
 	case suspended:
-		return slices.ContainsFunc(c.frames, func(f frame) bool { return p.pending(f.addr) || p.awaited(f.addr) })
+		return slices.ContainsFunc(c.frames, func(f frame) bool { return p.pending(f.fn.addr) || p.awaited(f.fn.addr) })
 	}
 	return false
 }
@@ -393,7 +393,7 @@ func (p *policy) ledger(code *jit.Code, h *header) *jit.Ledger {
 // closure's, so this deopt is how a compiled site learns its callee.
 func (p *policy) reject(i *Interpreter, exit *jit.Exit, entered, code *jit.Code, h *header) bool {
 	p.feedback.record(exit)
-	if body := i.function(i.fr.addr).Code; i.fr.ip < len(body) && instr.Opcode(body[i.fr.ip]) == instr.CALL && i.stack[i.sp-1].Kind() == types.KindRef {
+	if body := i.function(i.fr.fn.addr).Code; i.fr.ip < len(body) && instr.Opcode(body[i.fr.ip]) == instr.CALL && i.stack[i.sp-1].Kind() == types.KindRef {
 		p.see(i, i.stack[i.sp-1].Ref())
 	}
 	return p.judge(i, entered, code, h)
@@ -491,7 +491,8 @@ func (p *policy) observe(i *Interpreter, addr int, fn *types.Function, enter fun
 		return
 	}
 	headers := g.Headers()
-	code := i.code[addr]
+	u := i.functions[addr]
+	code := u.handlers[tierStack]
 
 	install := func(ip int, entry bool) {
 		if ip < 0 || ip >= len(code) {
@@ -510,7 +511,7 @@ func (p *policy) observe(i *Interpreter, addr int, fn *types.Function, enter fun
 		h := &header{address: addr, ip: ip, fn: fn, module: addr == 0, inner: code[ip], entry: entry, loops: own, threshold: threshold, cadence: cadence}
 		p.headers[key{addr, ip}] = h
 		p.units[addr].headers = append(p.units[addr].headers, h)
-		code[ip] = p.observer(h, enter)
+		u.activate(tierNative, ip, p.observer(h, enter))
 	}
 	for _, ip := range headers {
 		install(ip, false)
@@ -652,7 +653,7 @@ func (p *policy) invalidateHeader(i *Interpreter, h *header, code *jit.Code) {
 
 // disable restores h's stack handler and forgets h.
 func (p *policy) disable(i *Interpreter, h *header) {
-	i.code[h.address][h.ip] = h.inner
+	i.functions[h.address].activate(tierNative, h.ip, nil)
 	delete(p.headers, key{h.address, h.ip})
 	u := &p.units[h.address]
 	u.headers = slices.DeleteFunc(u.headers, func(o *header) bool { return o == h })

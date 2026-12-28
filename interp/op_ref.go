@@ -142,13 +142,13 @@ func (i *Interpreter) cast(typ types.Type, val types.Boxed) types.Boxed {
 func regCast(n *node, i *Interpreter) *node {
 	// A cast to a type of another kind than the plan's is stack code's.
 	if n.x.kind != n.kind && n.x.typ != types.TypeAny() {
-		return i.depart(n)
+		return i.deopt(n)
 	}
 	r := i.regs
 	w := r.get(n.a)
 	if w.IsRef() {
 		if w == types.BoxedNull || !n.x.typ.Cast(i.heap.At(w.Ref()).Type()) {
-			return i.depart(n)
+			return i.deopt(n)
 		}
 		if n.kind == types.KindRef {
 			return n.next
@@ -156,7 +156,7 @@ func regCast(n *node, i *Interpreter) *node {
 	}
 	v, ok := i.raw(w, n.kind)
 	if !ok {
-		return i.depart(n)
+		return i.deopt(n)
 	}
 	r.set(n.dst, v)
 	return n.next

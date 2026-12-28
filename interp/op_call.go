@@ -19,12 +19,12 @@ func stackCall(c *stackCompiler) func(*Interpreter) {
 			if i.jit != nil && i.jit.call(i, addr, fn, true, 1) {
 				return
 			}
-			i.activate(addr, addr, nil, params, len(fn.Typ.Returns), locals)
+			i.enter(addr, addr, nil, params, locals)
 		case *types.Closure:
 			code, tmpl := i.template(fn)
 			params, locals := len(fn.Typ.Params), len(tmpl.Locals)
 			i.reserve(code, params, locals)
-			i.activate(code, addr, fn.Upvals, params, len(fn.Typ.Returns), locals)
+			i.enter(code, addr, fn.Upvals, params, locals)
 		case *HostFunction:
 			i.invoke(fn, false)
 		default:
@@ -43,10 +43,10 @@ func stackReturnCall(c *stackCompiler) func(*Interpreter) {
 		addr := i.stack[i.sp-1].Ref()
 		switch fn := i.heap.At(addr).(type) {
 		case *types.Function:
-			i.tailCall(addr, addr, nil, len(fn.Typ.Params), len(fn.Typ.Returns), len(fn.Locals))
+			i.tailCall(addr, addr, nil, len(fn.Typ.Params), len(fn.Locals))
 		case *types.Closure:
 			code, tmpl := i.template(fn)
-			i.tailCall(code, addr, fn.Upvals, len(fn.Typ.Params), len(fn.Typ.Returns), len(tmpl.Locals))
+			i.tailCall(code, addr, fn.Upvals, len(fn.Typ.Params), len(tmpl.Locals))
 		case *HostFunction:
 			i.invoke(fn, true)
 		default:
@@ -58,10 +58,10 @@ func stackReturnCall(c *stackCompiler) func(*Interpreter) {
 // tail replaces the running frame by one of the function at addr, over the
 // params below the callee on top. The module's frame stays: a tail call from it
 // pushes one.
-func (i *Interpreter) tailCall(addr, ref int, upvals []types.Boxed, params, returns, locals int) {
+func (i *Interpreter) tailCall(addr, ref int, upvals []types.Boxed, params, locals int) {
 	if i.fp == 1 {
 		i.reserve(addr, params, locals)
-		i.activate(addr, ref, upvals, params, returns, locals)
+		i.enter(addr, ref, upvals, params, locals)
 		return
 	}
 	if i.sp < params+1 {
@@ -82,15 +82,13 @@ func (i *Interpreter) tailCall(addr, ref int, upvals []types.Boxed, params, retu
 		i.heap.Dec(f.ref)
 	}
 	if locals > 0 {
-		copy(i.stack[base+params:base+params+locals], i.zeros[addr])
+		copy(i.stack[base+params:base+params+locals], i.functions[addr].zeros)
 	}
-	f.code = i.code[addr]
+	f.fn = i.functions[addr]
 	f.upvals = upvals
-	f.addr = addr
 	f.ref = ref
 	f.ip = 0
 	f.bp = base
-	f.returns = returns
 	f.release = true
 	i.sp = base + params + locals
 	i.warm()
@@ -108,11 +106,11 @@ func stackReturn(c *stackCompiler) func(*Interpreter) {
 		owned = owned || !scalarSlot(kind)
 	}
 	return func(i *Interpreter) {
-		if i.fr.addr == 0 {
+		if i.fr.fn.addr == 0 {
 			panic(ErrFrameUnderflow)
 		}
 		f := i.fr
-		i.retire(owned || i.sp != f.bp+slots+f.returns)
+		i.retire(f.fn.returns, owned || i.sp != f.bp+slots+f.fn.returns)
 	}
 }
 
@@ -139,21 +137,20 @@ func (i *Interpreter) reserve(addr, params, locals int) {
 		panic(ErrStackOverflow)
 	}
 	if locals > 0 {
-		copy(i.stack[i.sp-1:i.sp+locals-1], i.zeros[addr])
+		copy(i.stack[i.sp-1:i.sp+locals-1], i.functions[addr].zeros)
 	}
 }
 
-// activate pushes the frame reserve made room for.
-func (i *Interpreter) activate(addr, ref int, upvals []types.Boxed, params, returns, locals int) {
+// enter pushes the frame reserve made room for.
+func (i *Interpreter) enter(addr, ref int, upvals []types.Boxed, params, locals int) {
 	f := &i.frames[i.fp]
-	f.code = i.code[addr]
+	f.fn = i.functions[addr]
 	f.upvals = upvals
-	f.addr = addr
 	f.ref = ref
 	f.ip = 0
 	f.bp = i.sp - params - 1
-	f.returns = returns
 	f.release = true
+	f.phase = stacked
 	i.sp = f.bp + params + locals
 	i.fr.ip++
 	i.fp++
@@ -198,6 +195,6 @@ func (i *Interpreter) invoke(fn *HostFunction, tail bool) {
 	i.sp = base + returns
 	i.fr.ip++
 	if tail && i.fp > 1 {
-		i.retire(true)
+		i.retire(i.fr.fn.returns, true)
 	}
 }
