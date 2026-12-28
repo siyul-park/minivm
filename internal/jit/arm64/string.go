@@ -8,7 +8,7 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// stringLen loads a string's length, as threaded STRING_LEN does: a slot
+// stringLen loads a string's length, as stack-code STRING_LEN does: a slot
 // holding anything else, null included, is the operation's own type
 // mismatch, a trap. The W load of the length word is int32(len).
 func (m *Machine) stringLen(op ssa.Operation) {
@@ -18,7 +18,7 @@ func (m *Machine) stringLen(op ssa.Operation) {
 	m.ldr(m.Reg(op.Results[0]), data, jit.OffsetStringLen)
 }
 
-// stringCmp orders two strings' bytes, as threaded STRING_EQ through
+// stringCmp orders two strings' bytes, as stack-code STRING_EQ through
 // STRING_GE do: a slot holding anything else, null included, is the
 // operation's own type mismatch, a trap. Interning is gone, so equal contents
 // may sit behind different refs, so strcmp compares the bytes. It only loads,

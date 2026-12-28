@@ -7,7 +7,7 @@ import (
 	"github.com/siyul-park/minivm/internal/ssa"
 )
 
-// guardKind lowers guard.kind: a raw i64 slot word unboxes as threaded borrowI64
+// guardKind lowers guard.kind: a raw i64 slot word unboxes as stack-code borrowI64
 // does, deopting a ref to any other object; a boxed ref word must hold the
 // result's scalar kind inline, and deopts otherwise. A heap cell has an
 // identity a value read once would lose. X16 and X17 are scratch.

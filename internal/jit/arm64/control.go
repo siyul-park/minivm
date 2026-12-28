@@ -36,7 +36,7 @@ func (m *Machine) Branch(t ssa.Terminator, labels []asm.Label, next asm.Label) {
 
 // Return boxes the results into the interpreter's return slots: register
 // results of a TermReturn go raw. A TermReturn then drops the frame, matching
-// threaded RETURN; every result is boxed before that. A raw i64 reaches a slot
+// stack-code RETURN; every result is boxed before that. A raw i64 reaches a slot
 // already boxed by compile's box pass, so only a narrow scalar boxes here, and
 // that never exits.
 func (m *Machine) Return(t ssa.Terminator) {

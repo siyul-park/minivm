@@ -21,7 +21,7 @@ type bin struct {
 // structNew takes a struct.new's object from its type's bin and writes its
 // fields, converting each operand as SetField does. A ref field holds its own
 // reference. An empty bin bridges before any field is written, so the
-// threaded handler sees the operands untouched.
+// stack handler sees the operands untouched.
 func (m *Machine) structNew(op ssa.Operation) {
 	record, ok := m.Declared(op.Shape.Index).(*types.StructType)
 	if op.Shape.Form != ssa.FormStruct || !ok || len(record.Fields) != len(op.Args) {
@@ -62,7 +62,7 @@ func (m *Machine) initField(base asm.VReg, i int, k types.Kind, v ssa.Value) {
 
 // structGet loads the field at an index off a guarded struct. The shape guard
 // pinned the struct type, so the field kind is the result's own static type and
-// no bounds check applies. A ref field is retained, matching threaded
+// no bounds check applies. A ref field is retained, matching stack-code
 // STRUCT_GET.
 func (m *Machine) structGet(op ssa.Operation) {
 	if !m.record(op) {
@@ -79,7 +79,7 @@ func (m *Machine) structGet(op ssa.Operation) {
 // specialized (op.Shape) to the struct type the guard pins names the kind of
 // its constant field, and the value converts to it. Else bounds use the
 // runtime field count, and a field whose declared kind differs from the
-// value's deopts, since threaded SetField converts by the declared kind. A ref
+// value's deopts, since stack-code SetField converts by the declared kind. A ref
 // field releases the old value and adopts the new one.
 func (m *Machine) structSet(op ssa.Operation) {
 	if !m.record(op) {

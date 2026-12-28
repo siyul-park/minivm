@@ -210,7 +210,7 @@ func (m *Machine) floatDiv(op ssa.Operation) {
 }
 
 // floatNeg flips the sign of an f32, or of an f64 whose positive NaN it first
-// makes types.BoxedNaN, the NaN threaded code negates.
+// makes types.BoxedNaN, the NaN stack code negates.
 func (m *Machine) floatNeg(op ssa.Operation) {
 	x, dst := m.Reg(op.Args[0]), m.Reg(op.Results[0])
 	if x.Width() != asm.Width64 {

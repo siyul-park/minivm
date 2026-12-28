@@ -464,7 +464,7 @@ func (m *Machine) frameAt(cont, j asm.VReg) asm.VReg {
 }
 
 // owned branches to miss unless frame, a frame of an image, runs this function
-// through its own reference, so its threaded code and upvals are already the
+// through its own reference, so its stack code and upvals are already the
 // function's.
 func (m *Machine) owned(frame asm.VReg, miss asm.Label) {
 	for _, at := range []uintptr{m.layout.Frame.Addr, m.layout.Frame.Ref} {

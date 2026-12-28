@@ -50,7 +50,7 @@ type laid struct {
 // so an iteration spends its innermost body's operations over grain, rounded
 // up and at least one unit. Every arm of a branching body counts, though one
 // runs. A host-calling function loop calibrates it: a body that
-// native code runs faster than threaded despite the served call spends the
+// native code runs faster than stack code despite the served call spends the
 // call's price.
 const grain = 16
 

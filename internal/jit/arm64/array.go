@@ -62,10 +62,10 @@ func (m *Machine) arraySet(op ssa.Operation) {
 }
 
 // arrayAppend stores the values of an array.append into the spare capacity of
-// its guarded array, converting each as threaded ARRAY_APPEND does, and grows
+// its guarded array, converting each as stack-code ARRAY_APPEND does, and grows
 // the slice header in place; a ref element holds its own reference, and the
 // result holds one more to the array. An array without room bridges before
-// anything is written, so threaded code grows it.
+// anything is written, so stack code grows it.
 func (m *Machine) arrayAppend(op ssa.Operation) {
 	shape, ok := m.guards[op.Args[0]]
 	if !ok || shape != op.Shape {

@@ -16,7 +16,7 @@ type repr struct {
 	typ  int16
 }
 
-// refCmp lowers ref.cmp as threaded same decides it: equal words are one
+// refCmp lowers ref.cmp as stack-code same decides it: equal words are one
 // value, and so are two I64 cells of one integer. A word that is no such cell
 // branches to done with the flags of its failed check, which read unequal. An
 // operand that is no cell by construction leaves the words to decide.
@@ -70,7 +70,7 @@ func (m *Machine) refIsNull(op ssa.Operation) {
 }
 
 // refTest yields whether the boxed word of the operand casts to the type: to a
-// scalar one when it is of the type's kind, as threaded does; to any always; to
+// scalar one when it is of the type's kind, as stack code does; to any always; to
 // another reference type as cast decides.
 func (m *Machine) refTest(op ssa.Operation) {
 	if !m.castable(op) {
@@ -147,7 +147,7 @@ func (m *Machine) castable(op ssa.Operation) bool {
 // that is no reference misses, since no scalar casts to a reference type but
 // any; a reference whose itab and declared type are the type's own hits; a
 // String or Error of the other kind misses; every other reference the
-// interpreter serves, which computes the cast as threaded does and resumes at
+// interpreter serves, which computes the cast as stack code does and resumes at
 // done. It has the interpreter perform an operation of a type it does not know.
 func (m *Machine) cast(op ssa.Operation, src asm.VReg, miss asm.Label) (done asm.Label, ok bool) {
 	list, decisive := reprs(op.Shape)
@@ -282,7 +282,7 @@ func (m *Machine) unboxInline(dst, src asm.Reg, k types.Kind) {
 	}
 }
 
-// castKind falls through when the boxed word src is of scalar kind k as threaded
+// castKind falls through when the boxed word src is of scalar kind k as stack-code
 // ref.test decides it, and branches to miss otherwise: the word holds k
 // inline, as types.Boxed.Kind reads it, or refers to a heap cell of k. X16
 // and X17 are scratch.

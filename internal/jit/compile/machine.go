@@ -69,7 +69,7 @@ type Layout struct {
 	// parameters and results, empty when none apply (see convention).
 	Arguments, Registers []types.Kind
 	// Borrows is transform.Borrows for a non-OSR unit and nil for an OSR
-	// unit, whose threaded-entered frame owns every slot.
+	// unit, whose stack-code-entered frame owns every slot.
 	Borrows []bool
 	// Upvals reports that the function reads or writes its upvals.
 	Upvals bool
@@ -111,7 +111,7 @@ type Site interface {
 	// Serve has the interpreter perform the whole operation, here.
 	Serve()
 	// Deopt returns the label of an exit that abandons native code: a
-	// speculation failed (jit.ClassDeopt), the operation raises in threaded
+	// speculation failed (jit.ClassDeopt), the operation raises in stack
 	// code (jit.ClassTrap), or native code goes no further
 	// (jit.ClassFallback).
 	Deopt(class jit.Class) asm.Label

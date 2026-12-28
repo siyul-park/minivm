@@ -85,7 +85,7 @@ func (m *Machine) fvreg(width asm.RegWidth) asm.VReg {
 }
 
 // canonical replaces the f64 bits in reg with types.BoxedNaN when they are a
-// positive NaN, as BoxF64 does after every threaded f64 op: one signed compare
+// positive NaN, as BoxF64 does after every stack-code f64 op: one signed compare
 // against +Inf, whose successor is BoxedNaN. X17 is scratch.
 func (m *Machine) canonical(reg asm.Reg) {
 	m.ldi(target.X17, uint64(types.BoxedNaN)-1)
