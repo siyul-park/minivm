@@ -17847,6 +17847,20 @@ func TestInterpreter_Run(t *testing.T) {
 		relays := function(&types.FunctionType{}, nil, func(b *instr.Builder) {
 			b.Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL)
 		})
+		noop := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+			return 0, nil, nil
+		})
+		// yields cancels as cancels does, with another shape: a call compiled
+		// for noop's shape reaches it through exact code.
+		yields := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+			calls++
+			cancel()
+			results[0] = types.BoxI32(0)
+			return 1, nil, nil
+		})
+		calls0 := function(&types.FunctionType{Params: []types.Type{types.TypeAny()}}, nil, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.CALL).Emit(instr.RETURN)
+		})
 		// No safepoint of a back edge or a call stands between the two calls.
 		for _, tt := range []struct {
 			name string
@@ -17865,12 +17879,19 @@ func TestInterpreter_Run(t *testing.T) {
 					b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume(nil)
 				}
 			})},
+			{name: "a callee of another shape", code: assembledBy(func(b *instr.Builder) {
+				// The function is compiled at its second entry, for the shape
+				// it is given then.
+				for _, host := range []uint64{2, 2, 3, 3} {
+					b.Emit(instr.CONST_GET, host).Emit(instr.CONST_GET, 4).Emit(instr.CALL)
+				}
+			})},
 			{name: "a callee of a loop", code: assembledBy(func(b *instr.Builder) {
 				loop := b.Label()
 				b.Bind(loop).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Br(loop)
 			})},
 		} {
-			prog := program.New(tt.code, program.WithConstants(cancels, relays))
+			prog := program.New(tt.code, program.WithConstants(cancels, relays, noop, yields, calls0))
 			registered(t, func() {
 				calls = 0
 				vm := interp.MustNew(prog)
