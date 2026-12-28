@@ -2105,7 +2105,7 @@ func TestRegistry_Unmarshal(t *testing.T) {
 
 	t.Run("VM function context", func(t *testing.T) {
 		var got context.Context
-		i := interp.MustNew(program.New(nil), interp.WithTick(2), interp.WithHook(func(i *interp.Interpreter) error {
+		i := interp.MustNew(program.New(nil), interp.WithTick(1), interp.WithHook(func(i *interp.Interpreter) error {
 			got = i.Context()
 			return nil
 		}))

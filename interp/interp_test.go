@@ -21,7 +21,6 @@ import (
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/jit/host"
 	"github.com/siyul-park/minivm/internal/testenv"
-	"github.com/siyul-park/minivm/internal/threaded"
 	"github.com/siyul-park/minivm/interp"
 	"github.com/siyul-park/minivm/optimize"
 	"github.com/siyul-park/minivm/prof"
@@ -10995,23 +10994,19 @@ func TestWithHeapLimit(t *testing.T) {
 		// At this limit the box of the value is refused once the handle of an
 		// earlier caught exhaustion took the cell past the limit.
 		modes := []struct {
-			name      string
-			native    bool
-			registers bool
-			opts      []interp.Option
+			name   string
+			native bool
+			opts   []interp.Option
 		}{
 			{name: "exact", opts: []interp.Option{interp.WithTick(1)}},
-			{name: "fused", opts: []interp.Option{interp.WithThreshold(-1)}},
-			{name: "registers", registers: true, opts: []interp.Option{interp.WithThreshold(-1)}},
+			{name: "registers", opts: []interp.Option{interp.WithThreshold(-1)}},
 			{name: "native", native: true, opts: []interp.Option{interp.WithThreshold(1), interp.WithQueue(0)}},
 		}
 		for _, mode := range modes {
 			if _, ok := host.New(); mode.native && !ok {
 				continue
 			}
-			threaded.Enabled.Store(mode.registers)
 			vm := interp.MustNew(prog, append(slices.Clone(mode.opts), interp.WithHeapLimit(6))...)
-			threaded.Enabled.Store(false)
 
 			require.NoError(t, vm.Run(context.Background()), mode.name)
 			require.Equal(t, 1, liveOf(vm), "%s: only the constant callee stays alive", mode.name)
@@ -11035,14 +11030,9 @@ func TestWithHeapLimit(t *testing.T) {
 		prog := program.New(assembled(b), program.WithTypes(list), program.WithHandlers(b.Handlers()...),
 			program.WithLocals(list, types.TypeI64(), types.TypeI64(), types.TypeI64()))
 
-		for _, registers := range []bool{false, true} {
-			threaded.Enabled.Store(registers)
-			vm := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithHeapLimit(12))
-			threaded.Enabled.Store(false)
-
-			require.NoError(t, vm.Run(context.Background()), "registers=%t", registers)
-			require.NoError(t, vm.Close())
-		}
+		vm := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithHeapLimit(12))
+		require.NoError(t, vm.Run(context.Background()))
+		require.NoError(t, vm.Close())
 	})
 
 	t.Run("fails a run that keeps every handle of its caught exhaustion", func(t *testing.T) {
@@ -11081,11 +11071,11 @@ func TestWithHeapLimit(t *testing.T) {
 			b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 		})
 		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}, program.WithConstants(step, f))
-		// limit is the smallest heap fused code runs prog within. It only swaps
+		// limit is the smallest heap exact code runs prog within. It only swaps
 		// the two cells, so a box for either local is one too many.
 		limit := 1
 		for ; ; limit++ {
-			vm, err := interp.New(prog, interp.WithThreshold(-1), interp.WithHeapLimit(limit))
+			vm, err := interp.New(prog, interp.WithTick(1), interp.WithHeapLimit(limit))
 			if err == nil {
 				err = vm.Run(context.Background())
 				require.NoError(t, vm.Close())
@@ -11613,18 +11603,25 @@ func TestWithHeapLimit(t *testing.T) {
 }
 
 func TestWithTick(t *testing.T) {
-	calls := 0
-	prog := program.New([]instr.Instruction{
-		instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, 4),
-	})
-	i := interp.MustNew(prog, interp.WithTick(2), interp.WithHook(func(i *interp.Interpreter) error {
-		calls++
-		return nil
-	}))
-	defer i.Close()
+	t.Run("counts units of work without the JIT", func(t *testing.T) {
+		const turns, tick = 160, 4
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, turns).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done)
+		calls := 0
+		vm := interp.MustNew(program.New(assembled(b), program.WithLocals(types.TypeI32())), interp.WithThreshold(-1), interp.WithTick(tick), interp.WithHook(func(*interp.Interpreter) error {
+			calls++
+			return nil
+		}))
+		defer vm.Close()
 
-	require.NoError(t, i.Run(context.Background()))
-	require.Equal(t, 2, calls)
+		require.NoError(t, vm.Run(context.Background()))
+		// A turn is a back edge, one unit, and nine instructions, a
+		// sixteenth each.
+		require.InDelta(t, turns*(16+9)/(16*tick), calls, 1)
+	})
 
 	t.Run("runs WithTick(1) exactly, without native code", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
@@ -17362,21 +17359,21 @@ func TestInterpreter_Run(t *testing.T) {
 			headroom int
 			err      error
 			operands []types.Value
-			// exactOnly marks a case whose fused form does not push these
-			// operands: a container read traps before it does, and constants
-			// cost it no cell.
-			exactOnly bool
+			fused    bool
+			// raw marks a case whose wide operands register code keeps in no
+			// cell, so the heap refuses nothing.
+			raw bool
 		}{
 			{
-				exactOnly: true,
-				name:      "array.get past the end",
-				prog:      program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.ARRAY_GET)}, program.WithConstants(array)),
-				err:       interp.ErrIndexOutOfRange,
-				operands:  []types.Value{array, types.I32(5)},
+				fused:    true,
+				name:     "array.get past the end",
+				prog:     program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.ARRAY_GET)}, program.WithConstants(array)),
+				err:      interp.ErrIndexOutOfRange,
+				operands: []types.Value{array, types.I32(5)},
 			},
 			{
-				exactOnly: true,
-				name:      "array.get past the end of a slot index",
+				fused: true,
+				name:  "array.get past the end of a slot index",
 				prog: program.New([]instr.Instruction{
 					instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.LOCAL_SET, 0),
 					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.ARRAY_GET),
@@ -17410,12 +17407,13 @@ func TestInterpreter_Run(t *testing.T) {
 				operands: []types.Value{types.I64(wide), types.I64(0)},
 			},
 			{
-				exactOnly: true,
-				name:      "i64.add whose wide result the heap refuses",
-				prog:      program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I64_ADD)}),
-				headroom:  2,
-				err:       interp.ErrHeapExhausted,
-				operands:  []types.Value{types.I64(wide), types.I64(wide)},
+				fused:    true,
+				raw:      true,
+				name:     "i64.add whose wide result the heap refuses",
+				prog:     program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I64_ADD)}),
+				headroom: 2,
+				err:      interp.ErrHeapExhausted,
+				operands: []types.Value{types.I64(wide), types.I64(wide)},
 			},
 			{
 				name: "array.fill past the end of a wide value",
@@ -17449,22 +17447,21 @@ func TestInterpreter_Run(t *testing.T) {
 			opts []interp.Option
 		}{
 			{name: "exact", opts: []interp.Option{interp.WithTick(1)}},
-			{name: "fused", opts: []interp.Option{interp.WithThreshold(-1)}},
+			{name: "register", opts: []interp.Option{interp.WithThreshold(-1)}},
 			{name: "native", opts: []interp.Option{interp.WithThreshold(1), interp.WithQueue(0)}},
-			{name: "threaded"},
 		}
 		for _, tt := range tests {
 			// Every mode reports the error exact code, the first, does.
 			var exact error
 			for _, mode := range modes {
-				if tt.exactOnly && (mode.name == "fused" || mode.name == "native") {
+				// The JIT runs its cold code fused, whose container reads trap
+				// before they push their operands.
+				if tt.fused && mode.name == "native" {
 					continue
 				}
-				// Register code keeps an i64 raw: it takes no cell for one.
-				if mode.name == "threaded" && tt.exactOnly && tt.headroom > 0 {
+				if tt.raw && mode.name == "register" {
 					continue
 				}
-				threaded.Enabled.Store(mode.name == "threaded")
 				name := tt.name + "/" + mode.name
 				opts := mode.opts
 				if tt.headroom > 0 {
@@ -17474,8 +17471,7 @@ func TestInterpreter_Run(t *testing.T) {
 					opts = append(slices.Clone(opts), interp.WithHeap(limit), interp.WithHeapLimit(limit))
 				}
 				vm := interp.MustNew(tt.prog, opts...)
-				threaded.Enabled.Store(false)
-				if mode.name == "threaded" {
+				if mode.name == "register" {
 					// Code without a loop is register code at its second entry.
 					require.ErrorIs(t, vm.Run(context.Background()), tt.err, name)
 					vm.Reset()
@@ -17559,9 +17555,7 @@ func TestInterpreter_Run(t *testing.T) {
 			want := outcomes(t, tt.program, interp.WithTick(1))
 
 			t.Run(tt.name, func(t *testing.T) {
-				registered(t, func() {
-					require.Equal(t, want, outcomes(t, tt.program))
-				})
+				require.Equal(t, want, outcomes(t, tt.program, interp.WithThreshold(-1)))
 			})
 		}
 	})
@@ -17772,9 +17766,7 @@ func TestInterpreter_Run(t *testing.T) {
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
 				want := outcomes(t, tt.prog, interp.WithTick(1))
-				registered(t, func() {
-					require.Equal(t, want, outcomes(t, tt.prog))
-				})
+				require.Equal(t, want, outcomes(t, tt.prog, interp.WithThreshold(-1)))
 			})
 		}
 	})
@@ -17796,12 +17788,10 @@ func TestInterpreter_Run(t *testing.T) {
 		b.Bind(done)
 		prog := program.New(assembled(b), program.WithConstants(peeks), program.WithTypes(types.NewArrayType(types.TypeI32())), program.WithLocals(types.TypeI32(), types.TypeI64()))
 
-		registered(t, func() {
-			vm := interp.MustNew(prog, interp.WithHeapLimit(32))
-			defer vm.Close()
+		vm := interp.MustNew(prog, interp.WithHeapLimit(32), interp.WithThreshold(-1))
+		defer vm.Close()
 
-			require.NoError(t, vm.Run(context.Background()))
-		})
+		require.NoError(t, vm.Run(context.Background()))
 	})
 
 	t.Run("spends the same fuel in register code and in exact code", func(t *testing.T) {
@@ -17833,7 +17823,7 @@ func TestInterpreter_Run(t *testing.T) {
 		// A unit is 16 instructions, and a back edge one more.
 		const turns, quantum = fuel * 16 / (16 + 17), tick*16/(16+17) + 1
 		reached := func(prog *program.Program, slot int) int {
-			vm := interp.MustNew(prog, interp.WithTick(tick), interp.WithFuel(fuel))
+			vm := interp.MustNew(prog, interp.WithTick(tick), interp.WithFuel(fuel), interp.WithThreshold(-1))
 			defer vm.Close()
 
 			require.ErrorIs(t, vm.Run(context.Background()), interp.ErrFuelExhausted)
@@ -17843,12 +17833,10 @@ func TestInterpreter_Run(t *testing.T) {
 			return int(v.I32()) / 4
 		}
 
-		registered(t, func() {
-			exact := reached(exact, params)
+		ran := reached(exact, params)
 
-			require.InDelta(t, turns, exact, quantum)
-			require.InDelta(t, exact, reached(inRegisters, 0), quantum)
-		})
+		require.InDelta(t, turns, ran, quantum)
+		require.InDelta(t, ran, reached(inRegisters, 0), quantum)
 	})
 
 	t.Run("calls no host function after a cancel in register code", func(t *testing.T) {
@@ -17908,26 +17896,24 @@ func TestInterpreter_Run(t *testing.T) {
 			})},
 		} {
 			prog := program.New(tt.code, program.WithConstants(cancels, relays, noop, yields, calls0))
-			registered(t, func() {
+			calls = 0
+			vm := interp.MustNew(prog, interp.WithThreshold(-1))
+			defer vm.Close()
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			cancel = stop
+
+			// A function without a loop runs exact at its first entry and
+			// register code at its second.
+			for range 2 {
 				calls = 0
-				vm := interp.MustNew(prog)
-				defer vm.Close()
-				ctx, stop := context.WithCancel(context.Background())
+				ctx, stop = context.WithCancel(context.Background())
 				defer stop()
 				cancel = stop
-
-				// A function without a loop runs exact at its first entry and
-				// register code at its second.
-				for range 2 {
-					calls = 0
-					ctx, stop = context.WithCancel(context.Background())
-					defer stop()
-					cancel = stop
-					require.ErrorIs(t, vm.Run(ctx), context.Canceled, tt.name)
-					require.Equal(t, 1, calls, tt.name)
-					vm.Reset()
-				}
-			})
+				require.ErrorIs(t, vm.Run(ctx), context.Canceled, tt.name)
+				require.Equal(t, 1, calls, tt.name)
+				vm.Reset()
+			}
 		}
 	})
 
@@ -17939,30 +17925,28 @@ func TestInterpreter_Run(t *testing.T) {
 		b.Bind(done).Emit(instr.LOCAL_GET, 1)
 		prog := program.New(assembled(b), program.WithLocals(types.TypeI32(), types.TypeI64()))
 
-		registered(t, func() {
-			// The hook acts at its first call, the safepoint of a back edge.
-			seen := int64(-1)
-			vm := interp.MustNew(prog, interp.WithTick(16), interp.WithHook(func(vm *interp.Interpreter) error {
-				if seen >= 0 {
-					return nil
-				}
-				v, err := vm.Local(1)
-				if err != nil {
-					return err
-				}
-				seen = v.I64()
-				return vm.SetLocal(0, types.BoxI32(1))
-			}))
-			defer vm.Close()
+		// The hook acts at its first call, the safepoint of a back edge.
+		seen := int64(-1)
+		vm := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithTick(16), interp.WithHook(func(vm *interp.Interpreter) error {
+			if seen >= 0 {
+				return nil
+			}
+			v, err := vm.Local(1)
+			if err != nil {
+				return err
+			}
+			seen = v.I64()
+			return vm.SetLocal(0, types.BoxI32(1))
+		}))
+		defer vm.Close()
 
-			require.NoError(t, vm.Run(context.Background()))
-			got, err := vm.Pop()
-			require.NoError(t, err)
-			require.Positive(t, seen)
-			// The hook may stand between the loop's test and its read of
-			// local 0, which finishes one more turn.
-			require.InDelta(t, seen, int64(bare(got).(types.I64)), 1)
-		})
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		require.Positive(t, seen)
+		// The hook may stand between the loop's test and its read of
+		// local 0, which finishes one more turn.
+		require.InDelta(t, seen, int64(bare(got).(types.I64)), 1)
 	})
 
 	t.Run("leaves what exact code leaves where register frames are suspended", func(t *testing.T) {
@@ -18053,32 +18037,30 @@ func TestInterpreter_Run(t *testing.T) {
 		// reaches while register frames stand below or run on from a resume.
 		for _, tt := range tests {
 			t.Run(tt.name+"/out of fuel", func(t *testing.T) {
-				registered(t, func() {
-					for fuel := range uint64(200) {
-						vm := interp.MustNew(tt.prog, interp.WithTick(1<<1), interp.WithHeapLimit(32), interp.WithFuel(fuel*2))
+				for fuel := range uint64(200) {
+					vm := interp.MustNew(tt.prog, interp.WithTick(1<<1), interp.WithHeapLimit(32), interp.WithFuel(fuel*2), interp.WithThreshold(-1))
 
-						_ = vm.Run(context.Background())
-						// Every place of the stack that holds a reference holds a
-						// count of it.
-						held := map[int]int{}
-						for k := range vm.Len() {
-							word, err := vm.Peek(k)
-							require.NoError(t, err)
-							// No program here computes a float: one is a raw
-							// i64 a register frame left unboxed.
-							require.NotEqual(t, types.KindF64, word.Kind(), fuel)
-							if word.Kind() == types.KindRef && word != types.BoxedNull {
-								held[word.Ref()]++
-							}
+					_ = vm.Run(context.Background())
+					// Every place of the stack that holds a reference holds a
+					// count of it.
+					held := map[int]int{}
+					for k := range vm.Len() {
+						word, err := vm.Peek(k)
+						require.NoError(t, err)
+						// No program here computes a float: one is a raw
+						// i64 a register frame left unboxed.
+						require.NotEqual(t, types.KindF64, word.Kind(), fuel)
+						if word.Kind() == types.KindRef && word != types.BoxedNull {
+							held[word.Ref()]++
 						}
-						for addr, n := range held {
-							count, err := vm.RefCount(addr)
-							require.NoError(t, err, fuel)
-							require.GreaterOrEqual(t, count, n, fuel)
-						}
-						require.NoError(t, vm.Close())
 					}
-				})
+					for addr, n := range held {
+						count, err := vm.RefCount(addr)
+						require.NoError(t, err, fuel)
+						require.GreaterOrEqual(t, count, n, fuel)
+					}
+					require.NoError(t, vm.Close())
+				}
 			})
 		}
 	})
@@ -18133,7 +18115,7 @@ func TestInterpreter_Run(t *testing.T) {
 			for _, mode := range []struct {
 				name string
 				opts []interp.Option
-			}{{name: "exact", opts: []interp.Option{interp.WithTick(1)}}, {name: "fused"}, {name: "registers"}} {
+			}{{name: "exact", opts: []interp.Option{interp.WithTick(1)}}, {name: "register", opts: []interp.Option{interp.WithThreshold(-1)}}} {
 				name, opts := mode.name, mode.opts
 				t.Run(tt.name+"/"+name, func(t *testing.T) {
 					run := func() {
@@ -18154,7 +18136,7 @@ func TestInterpreter_Run(t *testing.T) {
 							if name == "exact" {
 								depth = append(depth, vm.Len())
 							}
-							if name == "registers" {
+							if name == "register" {
 								require.Equal(t, depth[n], vm.Len())
 							}
 							for _, c := range made {
@@ -18192,10 +18174,6 @@ func TestInterpreter_Run(t *testing.T) {
 							}
 							vm.Reset()
 						}
-					}
-					if name == "registers" {
-						registered(t, run)
-						return
 					}
 					run()
 				})
@@ -18324,9 +18302,7 @@ func TestInterpreter_Run(t *testing.T) {
 				}
 
 				want := run(interp.WithTick(1))
-				registered(t, func() {
-					require.Equal(t, want, run())
-				})
+				require.Equal(t, want, run(interp.WithThreshold(-1)))
 			})
 		}
 	})
@@ -18366,9 +18342,7 @@ func TestInterpreter_Run(t *testing.T) {
 		want := outcomes(t, prog, interp.WithTick(1))
 		require.Equal(t, 2, closed)
 		require.Equal(t, []string{"8", "12", "11", "10"}, want[0].stack)
-		registered(t, func() {
-			require.Equal(t, want, outcomes(t, prog))
-		})
+		require.Equal(t, want, outcomes(t, prog, interp.WithThreshold(-1)))
 	})
 
 	t.Run("runs every form of a numeric operation alike in register code", func(t *testing.T) {
@@ -18382,9 +18356,7 @@ func TestInterpreter_Run(t *testing.T) {
 			for _, prog := range forms(t, op) {
 				name := fmt.Sprintf("%s\n%s", instr.TypeOf(op).Mnemonic, prog)
 				want := outcomes(t, prog, interp.WithTick(1))
-				registered(t, func() {
-					require.Equal(t, want, outcomes(t, prog), name)
-				})
+				require.Equal(t, want, outcomes(t, prog, interp.WithThreshold(-1)), name)
 			}
 		}
 	})
@@ -18399,8 +18371,8 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, err)
 		prog := program.New(code, program.WithGlobals(types.TypeAny()), program.WithTypes(arr))
 
-		run := func() []int {
-			vm := interp.MustNew(prog)
+		run := func(opts ...interp.Option) []int {
+			vm := interp.MustNew(prog, opts...)
 			defer func() { require.NoError(t, vm.Close()) }()
 			var at []int
 			for range 2 {
@@ -18415,11 +18387,9 @@ func TestInterpreter_Run(t *testing.T) {
 			return at
 		}
 
-		want := run()
+		want := run(interp.WithTick(1))
 		require.Len(t, want, 2)
-		registered(t, func() {
-			require.Equal(t, want, run())
-		})
+		require.Equal(t, want, run(interp.WithThreshold(-1)))
 	})
 
 	t.Run("lends a host function the i64 locals of a register frame", func(t *testing.T) {
@@ -18452,7 +18422,7 @@ func TestInterpreter_Run(t *testing.T) {
 			require.NoError(t, probe.Run(context.Background()))
 			limit := probe.HeapLen()
 			require.NoError(t, probe.Close())
-			vm := interp.MustNew(prog, interp.WithHeap(limit), interp.WithHeapLimit(limit))
+			vm := interp.MustNew(prog, interp.WithHeap(limit), interp.WithHeapLimit(limit), interp.WithThreshold(-1))
 			defer func() { require.NoError(t, vm.Close()) }()
 			got = nil
 			for range 2 {
@@ -18467,9 +18437,6 @@ func TestInterpreter_Run(t *testing.T) {
 			fmt.Sprint(types.I64(wide)), interp.ErrSegmentationFault.Error(),
 		}
 		require.Equal(t, want, run())
-		registered(t, func() {
-			require.Equal(t, want, run())
-		})
 	})
 
 	t.Run("runs every program exact and fused", func(t *testing.T) {
@@ -18891,7 +18858,7 @@ func TestInterpreter_Run(t *testing.T) {
 			name string
 			opts []interp.Option
 		}{
-			{name: "fused"},
+			{name: "default"},
 			{name: "generic", opts: []interp.Option{interp.WithTick(1)}},
 		} {
 			hostFn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
@@ -18917,7 +18884,7 @@ func TestInterpreter_Run(t *testing.T) {
 			name string
 			opts []interp.Option
 		}{
-			{name: "fused"},
+			{name: "default"},
 			{name: "generic", opts: []interp.Option{interp.WithTick(1)}},
 		} {
 			hostFn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
@@ -18944,7 +18911,7 @@ func TestInterpreter_Run(t *testing.T) {
 			name string
 			opts []interp.Option
 		}{
-			{name: "fused"},
+			{name: "default"},
 			{name: "generic", opts: []interp.Option{interp.WithTick(1)}},
 		} {
 			var callIPs []int
@@ -20863,14 +20830,6 @@ func rendered(t *testing.T, vm *interp.Interpreter) string {
 
 // drain releases every value the run left on the stack and in prog's globals,
 // so what stays alive past it shows what the run leaked.
-// registered runs fn with interpreters built to run register code.
-func registered(t *testing.T, fn func()) {
-	t.Helper()
-	threaded.Enabled.Store(true)
-	defer threaded.Enabled.Store(false)
-	fn()
-}
-
 func TestInterpreter_Invoke(t *testing.T) {
 	inc := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
 		instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
@@ -22199,7 +22158,9 @@ func TestInterpreter_Resume(t *testing.T) {
 					}
 					return out, liveOf(vm)
 				}
-				want, live := run(interp.WithThreshold(-1))
+				// Exact code is the reference: register code keeps a wide i64
+				// of a suspended frame raw, in no cell.
+				want, live := run(interp.WithTick(1))
 				for _, threshold := range []int{1, 2} {
 					got, left := run(interp.WithThreshold(threshold))
 					require.Equal(t, want, got, "threshold %d", threshold)

@@ -10,7 +10,6 @@ package threaded
 
 import (
 	"math"
-	"sync/atomic"
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/transform"
@@ -218,10 +217,6 @@ const none = -1
 
 // limit is the number of registers a node can name.
 const limit = math.MaxUint16
-
-// Enabled makes interp run register code. Only tests and benchmarks turn it on,
-// until register code is complete and replaces today's threaded code.
-var Enabled atomic.Bool
 
 // Compile compiles unit. It never refuses: at an instruction it cannot type the
 // code leaves.

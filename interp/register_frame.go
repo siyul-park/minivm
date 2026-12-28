@@ -257,6 +257,9 @@ func (i *Interpreter) restoreFrame(k int) {
 	u, n := f.routine, f.at
 	if k > 0 && i.frames[k-1].routine != nil {
 		p := &i.frames[k-1]
+		if p.phase == standing {
+			p.ip = p.next()
+		}
 		p.phase, p.code = waiting, p.routine.resume
 	}
 	limit := i.heap.Limit()

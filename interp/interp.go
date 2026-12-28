@@ -303,9 +303,11 @@ func WithHeapLimit(val int) Option {
 	return func(o *option) { o.maxHeap = val }
 }
 
-// WithTick sets the execution tick interval: instructions in threaded code,
-// work units (back edges, calls, returns) in native code. A tick of 1 is
-// exact execution: no fused or native code.
+// WithTick sets the execution tick interval. Without the JIT, as in native
+// code, it counts units of work: a call or a back edge costs one, and in
+// register code each instruction it enters adds a sixteenth. Stack code under
+// the JIT counts instructions. A tick of 1 is exact execution: the tick runs at
+// every instruction boundary.
 func WithTick(val int) Option {
 	return func(o *option) { o.tick = val }
 }
@@ -1038,7 +1040,7 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 
 	i.seed()
 
-	if compiled.Enabled.Load() && opt.tick != 1 {
+	if opt.tick > 1 && !jitEnabled(opt) {
 		i.registers = newRegisters()
 	}
 	i.code[0], i.traps[0] = i.compile(i.module, i.exactOnly())
@@ -1064,7 +1066,7 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 	i.fr = &i.frames[0]
 
 	i.threshold = -1
-	if jitEnabled(opt) && i.registers == nil {
+	if jitEnabled(opt) {
 		i.threshold, i.queue = opt.threshold, opt.queue
 		if opt.threshold == 0 {
 			i.heat = dormancy
@@ -2993,7 +2995,9 @@ func (i *Interpreter) apparent(slot int) types.Frame {
 		}
 	}
 	f := &i.frames[slot]
-	if f.routine != nil && slot < i.fp-1 {
+	// A frame that waits stands where its ip says: below a call, past it; while
+	// a host function runs, at the CALL.
+	if f.routine != nil && f.phase == standing && slot < i.fp-1 {
 		return types.Frame{Func: f.addr, IP: f.next()}
 	}
 	return types.Frame{Func: f.addr, IP: f.ip}
