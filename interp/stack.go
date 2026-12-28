@@ -5,9 +5,9 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// threader binds the handlers of stack code. threaded, the table it reads, is
+// stackCompiler binds the handlers of stack code. stackHandlers, the table it reads, is
 // generated from the declarations.
-type threader struct {
+type stackCompiler struct {
 	types     []types.Type
 	constants []types.Boxed
 	locals    []types.Kind
@@ -19,7 +19,7 @@ type threader struct {
 
 // Compile returns the handler of each offset of code. An offset no instruction
 // starts at has the invalid one.
-func (c *threader) Compile(code []byte, locals, captures []types.Kind) []func(*Interpreter) {
+func (c *stackCompiler) Compile(code []byte, locals, captures []types.Kind) []func(*Interpreter) {
 	c.code = code
 	c.locals = locals
 	c.captures = captures
@@ -27,7 +27,7 @@ func (c *threader) Compile(code []byte, locals, captures []types.Kind) []func(*I
 	compiled := make([]func(*Interpreter), len(code))
 	for c.ip < len(code) {
 		ip := c.ip
-		if handler := threaded[code[ip]]; handler != nil {
+		if handler := stackHandlers[code[ip]]; handler != nil {
 			compiled[ip] = handler(c)
 			continue
 		}

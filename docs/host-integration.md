@@ -96,7 +96,7 @@ A host view (`HostArray`, `HostStruct`, `HostMap`) holds no reference, so a word
 func(vm *interp.Interpreter, params, results []types.Boxed) (n int, tag *types.Tag, err error)
 ```
 
-`NewHostFunction` constructs it; `Typ` and `Fn` are public. `Invoke`, `Resume`, `Throw`, and `Continuation.Fn` share this shape: outputs go to `results[:n]`, as `io.Reader` reads. Native code that calls a host function stays native: the call is served through the same path as a VM callee, without a deopt, unless the host function suspends, which materializes its native callers and continues threaded (`jit-internals.md` Served calls). The caller sizes `params` to `len(Typ.Params)` and `results` to at least `len(Typ.Returns)`; the built-in wrappers report `ErrTypeMismatch` for `params` of another length or `results` too short.
+`NewHostFunction` constructs it; `Typ` and `Fn` are public. `Invoke`, `Resume`, `Throw`, and `Continuation.Fn` share this shape: outputs go to `results[:n]`, as `io.Reader` reads. Native code that calls a host function stays native: the call is served through the same path as a VM callee, without a deopt, unless the host function suspends, which materializes its native callers and continues in stack code (`jit-internals.md` Served calls). The caller sizes `params` to `len(Typ.Params)` and `results` to at least `len(Typ.Returns)`; the built-in wrappers report `ErrTypeMismatch` for `params` of another length or `results` too short.
 
 | `Fn` returns | `n` | The call |
 |---|---|---|
@@ -202,7 +202,7 @@ Wrong-kind unboxing is invalid.
 
 `PopBoxed` returns the raw stack word. For `KindRef` the caller `MUST` release the transferred ref when finished, or `Retain` first when another ownership is required. `Load` does not change ownership. A value from `Load` is borrowed: the caller `MUST NOT` change its type, and changes a container only through its methods while it holds a counted ref (Containers above), since the optimizer reads arrays and guards shapes on that representation.
 
-A hook's `Local` and `SetLocal` are exact only on threaded code. On optimized code (bytecode `optimize.O3` or native), locals are not program semantics: a pass or the JIT may hold or drop a local's value, so a hook's `Local` need not see the program's value and its `SetLocal` need not change the program's computation.
+A hook's `Local` and `SetLocal` are exact only on stack code. On optimized code (bytecode `optimize.O3` or native), locals are not program semantics: a pass or the JIT may hold or drop a local's value, so a hook's `Local` need not see the program's value and its `SetLocal` need not change the program's computation.
 
 ## Heap API
 

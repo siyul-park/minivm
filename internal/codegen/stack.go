@@ -8,7 +8,7 @@ import (
 	"github.com/siyul-park/minivm/instr"
 )
 
-// The exact handler of a declared opcode reads its operands from the stack,
+// The stack handler of a declared opcode reads its operands from the stack,
 // calls the operation, and only then changes the machine: it takes the operands
 // off the stack, writes the results, releases the operands it still owns, and
 // moves past the instruction. So a trap leaves every operand, and a Close that
@@ -18,9 +18,9 @@ import (
 // values the handler written here, of any other the declaration itself.
 func stackFile(decls declarations) []byte {
 	file := newFile()
-	table := jen.Index(jen.Lit(256)).Func().Params(jen.Id("c").Op("*").Id("threader")).Func().Params(jen.Id("i").Op("*").Id("Interpreter"))
-	file.Comment("threaded holds the handler of every opcode of stack code.")
-	file.Var().Id("threaded").Op("=").Add(table.ValuesFunc(func(group *jen.Group) {
+	table := jen.Index(jen.Lit(256)).Func().Params(jen.Id("c").Op("*").Id("stackCompiler")).Func().Params(jen.Id("i").Op("*").Id("Interpreter"))
+	file.Comment("stackHandlers holds the handler of every opcode of stack code.")
+	file.Var().Id("stackHandlers").Op("=").Add(table.ValuesFunc(func(group *jen.Group) {
 		for n := range 256 {
 			op := instr.Opcode(n)
 			var entry jen.Code
@@ -44,7 +44,7 @@ func stackHandler(op instr.Opcode, operations []operation) jen.Code {
 	body := closure(handle(op, operations)...)
 	switch immediate := operations[0].immediate; {
 	case immediate == nil:
-		return threaderFunc(jen.Id("c").Dot("ip").Op("++"), jen.Return(body))
+		return stackFunc(jen.Id("c").Dot("ip").Op("++"), jen.Return(body))
 	case immediate.name == "Type":
 		return typeAt(jen.Id("typ").Op(":=").Id("c").Dot("types").Index(jen.Id("idx")), jen.Return(body))
 	default:
@@ -307,17 +307,17 @@ func assertType(typ string, body ...jen.Code) jen.Code {
 // typeAt wraps body as the handler of a three-byte opcode whose operand
 // indexes c.types. An index out of range traps at run time.
 func typeAt(body ...jen.Code) jen.Code {
-	return threaderFunc(append([]jen.Code{
+	return stackFunc(append([]jen.Code{
 		jen.Id("idx").Op(":=").Qual(instrPkg, "ParseU16").Call(jen.Id("c").Dot("code"), jen.Id("c").Dot("ip").Op("+").Lit(1)),
 		jen.Id("c").Dot("ip").Op("+=").Lit(3),
 		jen.If(jen.Id("idx").Op(">=").Id("len").Call(jen.Id("c").Dot("types"))).Block(jen.Return(jen.Id("trapSegfault"))),
 	}, body...)...)
 }
 
-// threaderFunc wraps body as the `func(c *threader) func(*Interpreter)` shape
+// threaderFunc wraps body as the `func(c *stackCompiler) func(*Interpreter)` shape
 // of every entry of the table.
-func threaderFunc(body ...jen.Code) jen.Code {
-	return jen.Func().Params(jen.Id("c").Op("*").Id("threader")).Params(
+func stackFunc(body ...jen.Code) jen.Code {
+	return jen.Func().Params(jen.Id("c").Op("*").Id("stackCompiler")).Params(
 		jen.Func().Params(jen.Id("i").Op("*").Id("Interpreter")),
 	).Block(body...)
 }

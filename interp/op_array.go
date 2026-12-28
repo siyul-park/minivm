@@ -226,7 +226,7 @@ func within(length int, from, n int32) error {
 }
 
 //op:array.new
-func stackArrayNew(c *threader) func(*Interpreter) {
+func stackArrayNew(c *stackCompiler) func(*Interpreter) {
 	idx := instr.ParseU16(c.code, c.ip+1)
 	c.ip += 3
 	if idx >= len(c.types) {
@@ -273,7 +273,7 @@ func newTyped[T types.Scalar](get func(*Interpreter, types.Boxed) T) func(*Inter
 }
 
 //op:array.append
-func stackArrayAppend(c *threader) func(*Interpreter) {
+func stackArrayAppend(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
 		n := i.length(1)
@@ -353,6 +353,6 @@ func (i *Interpreter) length(count int) int {
 }
 
 //op:array.iter
-func stackArrayIter(c *threader) func(*Interpreter) {
+func stackArrayIter(c *stackCompiler) func(*Interpreter) {
 	return c.iter()
 }

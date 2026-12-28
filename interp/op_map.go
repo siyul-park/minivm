@@ -98,7 +98,7 @@ func mapClearHost(m *HostMap) {
 }
 
 //op:map.new
-func stackMapNew(c *threader) func(*Interpreter) {
+func stackMapNew(c *stackCompiler) func(*Interpreter) {
 	idx := instr.ParseU16(c.code, c.ip+1)
 	c.ip += 3
 	if idx >= len(c.types) {
@@ -126,6 +126,6 @@ func stackMapNew(c *threader) func(*Interpreter) {
 }
 
 //op:map.iter
-func stackMapIter(c *threader) func(*Interpreter) {
+func stackMapIter(c *stackCompiler) func(*Interpreter) {
 	return c.iter()
 }

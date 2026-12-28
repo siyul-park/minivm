@@ -58,7 +58,7 @@ func refIsNull(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 
 // refType lowers ref.test and ref.cast. Of a scalar type, ref.test yields
 // whether the boxed word casts to it, which is whether it
-// is of the type's kind, as threaded does; ref.cast traps when it is not, and otherwise keeps the word
+// is of the type's kind, as stack code does; ref.cast traps when it is not, and otherwise keeps the word
 // of a reference result or unboxes the scalar of a scalar one. A reference type
 // is cast. Any type it does not recognize, or an operand that is no boxed
 // word, is served. A scalar result must always lower here: the serve's toWord
@@ -104,7 +104,7 @@ func (m *Machine) refType(a *asm.Assembler, op ssa.Operation, s compile.Site) bo
 // reference misses, since no scalar casts to a reference type but any, which
 // every word does; a reference whose itab and declared type are the type's own
 // hits; a String or Error of the other kind misses; every other reference the
-// interpreter serves, which computes the cast as threaded does. A test yields
+// interpreter serves, which computes the cast as stack code does. A test yields
 // 1 or 0; a cast keeps the word and traps on a miss. Every word casts to any.
 func (m *Machine) cast(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	src, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
@@ -264,7 +264,7 @@ func (m *Machine) unbox(a *asm.Assembler, src, dst asm.Reg, k types.Kind) {
 	a.Bind(done)
 }
 
-// kind falls through when the boxed word src is of scalar kind k as threaded
+// kind falls through when the boxed word src is of scalar kind k as stack-code
 // ref.test decides it, and branches to miss otherwise: the word holds k
 // inline, as types.Boxed.Kind reads it, or refers to a heap cell of k. X16
 // and X17 are scratch.

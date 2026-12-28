@@ -820,7 +820,7 @@ func unsigned[T uint32 | uint64](v float64, high T) T {
 }
 
 //op:i32.const
-func stackI32Const(c *threader) func(*Interpreter) {
+func stackI32Const(c *stackCompiler) func(*Interpreter) {
 	val := types.BoxI32(int32(instr.Instruction(c.code[c.ip:]).Operand(0)))
 	c.ip += 5
 	return func(i *Interpreter) {
@@ -834,7 +834,7 @@ func stackI32Const(c *threader) func(*Interpreter) {
 }
 
 //op:f32.const
-func stackF32Const(c *threader) func(*Interpreter) {
+func stackF32Const(c *stackCompiler) func(*Interpreter) {
 	val := types.Box(uint64(uint32(instr.Instruction(c.code[c.ip:]).Operand(0))), types.KindF32)
 	c.ip += 5
 	return func(i *Interpreter) {
@@ -848,7 +848,7 @@ func stackF32Const(c *threader) func(*Interpreter) {
 }
 
 //op:f64.const
-func stackF64Const(c *threader) func(*Interpreter) {
+func stackF64Const(c *stackCompiler) func(*Interpreter) {
 	val := types.BoxF64(types.Boxed(instr.Instruction(c.code[c.ip:]).Operand(0)).F64())
 	c.ip += 9
 	return func(i *Interpreter) {
@@ -862,7 +862,7 @@ func stackF64Const(c *threader) func(*Interpreter) {
 }
 
 //op:i64.const
-func stackI64Const(c *threader) func(*Interpreter) {
+func stackI64Const(c *stackCompiler) func(*Interpreter) {
 	val := int64(instr.Instruction(c.code[c.ip:]).Operand(0))
 	c.ip += 9
 	return func(i *Interpreter) {

@@ -1,4 +1,4 @@
-package threaded
+package register
 
 import (
 	"slices"
@@ -54,7 +54,7 @@ type block struct {
 	// known is, per slot declared any, the type of what the slot holds, nil
 	// when unknown.
 	known []types.Type
-	// leaves reports a block reached at two depths: threaded code leaves there.
+	// leaves reports a block reached at two depths: stack code leaves there.
 	leaves bool
 }
 
@@ -354,7 +354,7 @@ func boxes(o, t operand) bool {
 	return o.kind == types.KindI64 && t.kind == types.KindRef
 }
 
-// leave hands the rest of the block to exact code.
+// leave hands the rest of the block to stack code.
 func (p *pass) leave() {
 	p.emit(Node{Form: Form{Op: OpLeave, Kind: types.KindAny}})
 	p.live = false
@@ -431,7 +431,7 @@ func kinds(stack []operand) []types.Kind {
 // weigh states the work of the function and of each back edge of c. A loop is
 // the offsets from the block a back edge goes to up to the edge; an instruction
 // counts for the innermost loop holding it, or for the function outside them,
-// so that exact code, one handler per instruction, counts the same.
+// so that stack code, one handler per instruction, counts the same.
 func (p *pass) weigh(c *Code) {
 	sizes := make([]int, len(p.loops))
 	outside := 0

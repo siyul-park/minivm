@@ -1,12 +1,12 @@
 # Benchmarks
 
-Compares deterministic workloads across minivm's threaded interpreter, JIT, Wazero, Native Go, and supported runtime fixtures for contributors reviewing performance behavior. The benchmark registry is the single execution index, and `make benchmark` regenerates the result table directly from the executable suite. Go fixtures are also the Yaegi input, so the same `registry.Register` boundary is exercised without AST rewriting.
+Compares deterministic workloads across minivm's stack interpreter, JIT, Wazero, Native Go, and supported runtime fixtures for contributors reviewing performance behavior. The benchmark registry is the single execution index, and `make benchmark` regenerates the result table directly from the executable suite. Go fixtures are also the Yaegi input, so the same `registry.Register` boundary is exercised without AST rewriting.
 
 ## Results
 
 <!-- benchmark-table:start -->
 
-| Kernel | Threaded | Optimized | JIT | JIT speedup | Wazero | Native Go | Tengo | GopherLua | Goja | gpython | CPython | Yaegi |
+| Kernel | Register | Optimized | JIT | JIT speedup | Wazero | Native Go | Tengo | GopherLua | Goja | gpython | CPython | Yaegi |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | allocation-graph | 8.58 µs · 0B · 0a | 8.592 µs · 0B · 0a | 5.131 µs · 0B · 0a | 1.67× | — | 1.668 µs · 1024B · 128a | 37.43 µs · 96289B · 388a | 17.32 µs · 14376B · 256a | 72.95 µs · 78016B · 770a | 12.19 µs · 5712B · 266a | — | 30.1 µs · 2308B · 276a |
 | any-add-dup | 6.059 ms · 0B · 0a | 6.067 ms · 0B · 0a | 144.6 µs · 0B · 0a | 41.9× | — | 42.83 µs · 0B · 0a | — | — | — | — | — | 14.06 ms · 1600939B · 200021a |

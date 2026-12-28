@@ -3247,19 +3247,19 @@ func generatedProgram(t *testing.T, random *rand.Rand) *program.Program {
 		program.WithTypes(types.NewArrayType(types.TypeI32())))
 }
 
-// agreedResult runs prog threaded and compiled, which must agree and not fail.
+// agreedResult runs prog stack code and compiled, which must agree and not fail.
 func agreedResult(t *testing.T, prog *program.Program) []types.Value {
 	t.Helper()
-	threaded, message, _ := executionResult(t, prog, interp.WithThreshold(-1), interp.WithFuel(1<<24))
+	interpreted, message, _ := executionResult(t, prog, interp.WithThreshold(-1), interp.WithFuel(1<<24))
 	require.Empty(t, message)
 	native, message, _ := executionResult(t, prog, interp.WithFuel(1<<24))
 	require.Empty(t, message)
-	require.Equal(t, threaded, native)
-	return threaded
+	require.Equal(t, interpreted, native)
+	return interpreted
 }
 
 // requireSameRun rewrites a copy of prog through pipeline and requires the copy to
-// do what prog does, references included, threaded and compiled.
+// do what prog does, references included, stack code and compiled.
 func requireSameRun(t *testing.T, prog *program.Program, pipeline *pass.Pipeline[*ssa.Function]) *program.Program {
 	t.Helper()
 	require.NoError(t, program.Verify(prog))

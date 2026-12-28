@@ -31,7 +31,7 @@ type fact struct {
 	valueKnown     bool
 	// inexact marks a narrow value read from a slot: i1, i8, and i32 share a
 	// representation, so a slot declared one may hold the boxed tag of
-	// another, and the kind alone does not say which tag threaded holds.
+	// another, and the kind alone does not say which tag stack code holds.
 	inexact bool
 	// walk is the built-in walker this unit made that the value holds, zero
 	// when unknown.

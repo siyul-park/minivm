@@ -177,7 +177,7 @@ func TestPool_Get(t *testing.T) {
 		p.Put(second)
 	})
 
-	t.Run("pooled interpreters observing different callees match threaded with bounded deopts", func(t *testing.T) {
+	t.Run("pooled interpreters observing different callees match stack code with bounded deopts", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		const calls = 5
 		const rounds = 600
@@ -309,7 +309,7 @@ func TestPool_Get(t *testing.T) {
 		require.Equal(t, types.I32(0), got)
 	})
 
-	t.Run("pooled interpreters entering and invalidating shared code concurrently match threaded", func(t *testing.T) {
+	t.Run("pooled interpreters entering and invalidating shared code concurrently match stack code", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		const calls = 200
 		const rounds = 300

@@ -1,4 +1,4 @@
-package threaded_test
+package register_test
 
 import (
 	"fmt"
@@ -6,37 +6,37 @@ import (
 	"testing"
 
 	"github.com/siyul-park/minivm/instr"
-	"github.com/siyul-park/minivm/internal/threaded"
+	"github.com/siyul-park/minivm/internal/register"
 	"github.com/siyul-park/minivm/internal/transform"
 	"github.com/siyul-park/minivm/types"
 	"github.com/stretchr/testify/require"
 )
 
-var names = map[threaded.Op]string{
-	threaded.OpValue: "value", threaded.OpBranch: "branch", threaded.OpMove: "move", threaded.OpConst: "const",
-	threaded.OpStore: "store", threaded.OpUnbox: "unbox", threaded.OpBox: "box", threaded.OpSwap: "swap",
-	threaded.OpRelease: "release", threaded.OpJump: "jump", threaded.OpBrIf: "br_if", threaded.OpBrTable: "br_table",
-	threaded.OpExec: "exec", threaded.OpCall: "call", threaded.OpTail: "tail", threaded.OpReturn: "return",
-	threaded.OpResume: "resume", threaded.OpSuspend: "suspend", threaded.OpDone: "done", threaded.OpLeave: "leave",
+var names = map[register.Op]string{
+	register.OpValue: "value", register.OpBranch: "branch", register.OpMove: "move", register.OpConst: "const",
+	register.OpStore: "store", register.OpUnbox: "unbox", register.OpBox: "box", register.OpSwap: "swap",
+	register.OpRelease: "release", register.OpJump: "jump", register.OpBrIf: "br_if", register.OpBrTable: "br_table",
+	register.OpExec: "exec", register.OpCall: "call", register.OpTail: "tail", register.OpReturn: "return",
+	register.OpResume: "resume", register.OpSuspend: "suspend", register.OpDone: "done", register.OpLeave: "leave",
 }
 
 // list writes one line per node of code: its form, registers and successors.
 // A successor that is the next node is left out.
-func list(code *threaded.Code) string {
+func list(code *register.Code) string {
 	var b strings.Builder
 	for i, n := range code.Nodes {
 		b.WriteString(names[n.Form.Op])
 		switch n.Form.Op {
-		case threaded.OpValue, threaded.OpBranch, threaded.OpExec:
+		case register.OpValue, register.OpBranch, register.OpExec:
 			fmt.Fprintf(&b, " %s", instr.TypeOf(n.Form.Code).Mnemonic)
 		}
 		if n.Form.Kind != types.KindAny {
 			fmt.Fprintf(&b, ".%s", n.Form.Kind)
 		}
 		switch n.Form.Mode {
-		case threaded.ModeRK:
+		case register.ModeRK:
 			b.WriteString(" rk")
-		case threaded.ModeKR:
+		case register.ModeKR:
 			b.WriteString(" kr")
 		}
 		if n.Form.Borrowed {
@@ -205,7 +205,7 @@ func TestCompile(t *testing.T) {
 			},
 		},
 		{
-			"a block reached at two depths is left to exact code",
+			"a block reached at two depths is left to stack code",
 			assemble(t, nil, func(b *instr.Builder) {
 				join := b.Label()
 				b.Emit(instr.I32_CONST, 0).BrIf(join)
@@ -282,7 +282,7 @@ func TestCompile(t *testing.T) {
 			[]string{"move.i32 d0 a1 b0 c0", "done d0 a0 b0 c0"},
 		},
 		{
-			"an operation with no register form runs its exact handler in place",
+			"an operation with no register form runs its stack handler in place",
 			function(nil, k(1), op(instr.STRUCT_NEW, 1), op(instr.DROP)), 0, nil,
 			[]string{"const.i32 d0 a0 b0 c0 #1", "exec struct.new d0 a0 b0 c0 takes[i32] gives[ref]", "release.ref d0 a0 b0 c0", "done d0 a0 b0 c0"},
 		},
@@ -383,7 +383,7 @@ func TestCompile(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			code := threaded.Compile(threaded.Unit{Module: module, Function: tt.fn, Address: tt.at, Hints: tt.hints})
+			code := register.Compile(register.Unit{Module: module, Function: tt.fn, Address: tt.at, Hints: tt.hints})
 
 			require.Equal(t, strings.Join(tt.want, "\n")+"\n", list(code))
 		})
@@ -396,9 +396,9 @@ func TestCompile(t *testing.T) {
 			b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_SET, 0).Br(loop)
 		})
 
-		code := threaded.Compile(threaded.Unit{Module: module, Function: fn})
+		code := register.Compile(register.Unit{Module: module, Function: fn})
 
-		require.Equal(t, []threaded.Entry{{IP: 0, Node: 0}, {IP: 5, Node: 1, Stack: []types.Kind{types.KindI32}}}, code.Entries)
+		require.Equal(t, []register.Entry{{IP: 0, Node: 0}, {IP: 5, Node: 1, Stack: []types.Kind{types.KindI32}}}, code.Entries)
 		require.Equal(t, 4, code.Size)
 	})
 
@@ -412,7 +412,7 @@ func TestCompile(t *testing.T) {
 		code, err := b.Assemble()
 		require.NoError(t, err)
 
-		got := threaded.Compile(threaded.Unit{Module: &transform.Module{}, Function: function([]types.Type{types.TypeI32()}, code...)})
+		got := register.Compile(register.Unit{Module: &transform.Module{}, Function: function([]types.Type{types.TypeI32()}, code...)})
 
 		var back []int
 		for _, n := range got.Nodes {
@@ -420,8 +420,8 @@ func TestCompile(t *testing.T) {
 				back = append(back, n.Weight)
 			}
 		}
-		require.Equal(t, []int{threaded.Grain + 9}, back)
-		require.Equal(t, threaded.Grain, got.Weight)
+		require.Equal(t, []int{register.Grain + 9}, back)
+		require.Equal(t, register.Grain, got.Weight)
 	})
 }
 
@@ -437,40 +437,40 @@ func TestCode_Frame(t *testing.T) {
 		name string
 		fn   *types.Function
 		node int
-		want threaded.Frame
+		want register.Frame
 	}{
 		{
 			"a trapping operation has its operands where they are",
 			function([]types.Type{i32}, instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_DIV_S), instr.MustNew(instr.DROP)), 0,
-			threaded.Frame{IP: 7, Stack: []threaded.Value{
-				{Location: threaded.InSlot, Kind: types.KindI32},
-				{Location: threaded.InConst, Kind: types.KindI32},
+			register.Frame{IP: 7, Stack: []register.Value{
+				{Location: register.InSlot, Kind: types.KindI32},
+				{Location: register.InConst, Kind: types.KindI32},
 			}},
 		},
 		{
 			"a reference in its position is owned, one in a slot borrowed",
 			function([]types.Type{str}, instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.STRING_CONCAT), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_EQ)), 1,
-			threaded.Frame{IP: 7, Stack: []threaded.Value{
-				{Location: threaded.InReg, Reg: 1, Kind: types.KindRef, Owned: true},
-				{Location: threaded.InSlot, Kind: types.KindRef},
+			register.Frame{IP: 7, Stack: []register.Value{
+				{Location: register.InReg, Reg: 1, Kind: types.KindRef, Owned: true},
+				{Location: register.InSlot, Kind: types.KindRef},
 			}},
 		},
 		{
 			"a call lends an argument that stays in its slot",
 			function([]types.Type{str}, instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)), 1,
-			threaded.Frame{IP: 5, Stack: []threaded.Value{
-				{Location: threaded.InSlot, Kind: types.KindRef},
-				{Location: threaded.InConst, Imm: uint64(types.BoxRef(1)), Kind: types.KindRef},
+			register.Frame{IP: 5, Stack: []register.Value{
+				{Location: register.InSlot, Kind: types.KindRef},
+				{Location: register.InConst, Imm: uint64(types.BoxRef(1)), Kind: types.KindRef},
 			}},
 		},
 		{
 			"a suspension keeps the operands below where they are",
 			function([]types.Type{i64}, instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.SUSPEND, 0)), 0,
-			threaded.Frame{IP: 2, Stack: []threaded.Value{{Location: threaded.InSlot, Kind: types.KindI64}}},
+			register.Frame{IP: 2, Stack: []register.Value{{Location: register.InSlot, Kind: types.KindI64}}},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			code := threaded.Compile(threaded.Unit{Module: module, Function: tt.fn})
+			code := register.Compile(register.Unit{Module: module, Function: tt.fn})
 
 			require.Equal(t, tt.want, code.Frame(tt.node))
 		})
@@ -508,11 +508,11 @@ func BenchmarkCompile(b *testing.B) {
 	code, err := builder.Assemble()
 	require.NoError(b, err)
 	fn := function([]types.Type{i32, ints}, code...)
-	unit := threaded.Unit{Module: module, Function: fn}
+	unit := register.Unit{Module: module, Function: fn}
 
 	b.ReportAllocs()
 	for b.Loop() {
-		threaded.Compile(unit)
+		register.Compile(unit)
 	}
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(len(code)), "ns/instr")
 }

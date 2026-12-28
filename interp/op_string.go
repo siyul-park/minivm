@@ -66,12 +66,12 @@ func stringEncodeUTF32(s types.String) types.Value {
 }
 
 //op:string.iter
-func stackStringIter(c *threader) func(*Interpreter) {
+func stackStringIter(c *stackCompiler) func(*Interpreter) {
 	return c.iter()
 }
 
 // iter pushes the continuation that walks the container on top.
-func (c *threader) iter() func(*Interpreter) {
+func (c *stackCompiler) iter() func(*Interpreter) {
 	op := instr.Opcode(c.code[c.ip])
 	idx := instr.ParseU16(c.code, c.ip+1)
 	c.ip += 3

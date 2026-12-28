@@ -297,7 +297,7 @@ func TestNew(t *testing.T) {
 		require.Equal(t, types.BoxRef(3), stack[0])
 	})
 
-	t.Run("releases an i64 slot's old occupant on store, as threaded LOCAL_SET does", func(t *testing.T) {
+	t.Run("releases an i64 slot's old occupant on store, as stack-code LOCAL_SET does", func(t *testing.T) {
 		fn := function(t, []types.Type{types.TypeI64()}, nil, func(b *instr.Builder) {
 			b.Emit(instr.I64_CONST, 5).Emit(instr.LOCAL_SET, 0)
 			b.Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
@@ -339,7 +339,7 @@ func TestNew(t *testing.T) {
 		raw := int64(-41)
 		require.Equal(t, uint64(raw), ctx.Results[0])
 
-		// A heap-promoted i64 (a wide value, from a threaded caller) unboxes
+		// A heap-promoted i64 (a wide value, from a stack-code caller) unboxes
 		// by borrow: no refcount change from the read itself. RETURN still
 		// releases the slot's own occupant, so rc starts above one.
 		promoted := []types.Boxed{types.BoxRef(3)}
@@ -796,7 +796,7 @@ func TestNew(t *testing.T) {
 	})
 
 	t.Run("deopts a struct.set whose value kind differs from the field's declared kind", func(t *testing.T) {
-		// Threaded SetField converts by the declared kind: i32 2 into an i1 field stores 1.
+		// Stack-code SetField converts by the declared kind: i32 2 into an i1 field stores 1.
 		record := types.NewStructType(types.NewStructField(types.TypeI1(), types.WithName("x")))
 		b := ssa.New("f")
 		entry := b.Block()
@@ -861,7 +861,7 @@ func TestNew(t *testing.T) {
 		require.Equal(t, types.TypedArray[float32]{-1.5, 42.5}, heap[1])
 	})
 
-	t.Run("array.set narrows an i32 value into a []i1 element, matching threaded array.get", func(t *testing.T) {
+	t.Run("array.set narrows an i32 value into a []i1 element, matching stack-code array.get", func(t *testing.T) {
 		b := instr.NewBuilder()
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_SET)
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.RETURN)
@@ -4491,7 +4491,7 @@ func TestMachine_Lower(t *testing.T) {
 					params = append(params, tt.param)
 				}
 				// The i32, which only a set reads, keeps the key out of the
-				// register convention, so the body unboxes it as threaded passes it.
+				// register convention, so the body unboxes it as stack code passes it.
 				if len(tt.key) > 0 {
 					params = append(params, types.TypeI32())
 				}

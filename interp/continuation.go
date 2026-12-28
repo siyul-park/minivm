@@ -65,7 +65,7 @@ type prompt struct {
 // clause is the tag-to-offset table of one RESUME. width is the instruction's
 // bytes and each offset is relative to its end. site names that RESUME,
 // addr<<32 | the ip past it, in a clause native code captured
-// (engine.prepare), and is zero in a threaded one: native code reuses a
+// (engine.prepare), and is zero in a stack-code one: native code reuses a
 // prompt's clause only under the same site.
 type clause struct {
 	tags    []int
@@ -164,9 +164,9 @@ func (c *Continuation) String() string {
 	return "continuation"
 }
 
-// words appends the references the stack image holds. An exact frame owns every
+// words appends the references the stack image holds. A stack frame owns every
 // one of its words; a register frame those its node says it does, and the words
-// exact code holds above them.
+// stack code holds above them.
 func (c *Continuation) words(dst []types.Ref) []types.Ref {
 	add := func(words []types.Boxed) {
 		for _, v := range words {

@@ -34,7 +34,7 @@ func refIsNull(x types.Boxed) bool {
 }
 
 //op:ref.null
-func stackRefNull(c *threader) func(*Interpreter) {
+func stackRefNull(c *stackCompiler) func(*Interpreter) {
 	c.ip += 1
 	return func(i *Interpreter) {
 		if i.sp == len(i.stack) {
@@ -47,7 +47,7 @@ func stackRefNull(c *threader) func(*Interpreter) {
 }
 
 //op:ref.cast
-func stackRefCast(c *threader) func(*Interpreter) {
+func stackRefCast(c *stackCompiler) func(*Interpreter) {
 	idx := instr.ParseU16(c.code, c.ip+1)
 	c.ip += 3
 	if idx >= len(c.types) {
@@ -68,7 +68,7 @@ func stackRefCast(c *threader) func(*Interpreter) {
 }
 
 //op:closure.new
-func stackClosureNew(c *threader) func(*Interpreter) {
+func stackClosureNew(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
 		if i.sp == 0 {
@@ -136,7 +136,7 @@ func (i *Interpreter) cast(typ types.Type, val types.Boxed) types.Boxed {
 }
 
 // regCast checks a reference in place, or unboxes the scalar it holds; what it
-// cannot take, exact code raises or keeps as it is.
+// cannot take, stack code raises or keeps as it is.
 //
 //op:ref.cast
 func regCast(n *node, i *Interpreter) *node {

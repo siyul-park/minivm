@@ -7,8 +7,8 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// threaded holds the handler of every opcode of stack code.
-var threaded = [256]func(c *threader) func(i *Interpreter){
+// stackHandlers holds the handler of every opcode of stack code.
+var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.NOP:          stackNop,
 	instr.UNREACHABLE:  stackUnreachable,
 	instr.DROP:         stackDrop,
@@ -35,7 +35,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 	instr.UPVAL_GET:    stackUpvalGet,
 	instr.UPVAL_SET:    stackUpvalSet,
 	instr.REF_NULL:     stackRefNull,
-	instr.REF_TEST: func(c *threader) func(i *Interpreter) {
+	instr.REF_TEST: func(c *stackCompiler) func(i *Interpreter) {
 		idx := instr.ParseU16(c.code, c.ip+1)
 		c.ip += 3
 		if idx >= len(c.types) {
@@ -54,7 +54,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 		}
 	},
 	instr.REF_CAST: stackRefCast,
-	instr.REF_IS_NULL: func(c *threader) func(i *Interpreter) {
+	instr.REF_IS_NULL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -67,7 +67,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.REF_EQ: func(c *threader) func(i *Interpreter) {
+	instr.REF_EQ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -82,7 +82,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.REF_NE: func(c *threader) func(i *Interpreter) {
+	instr.REF_NE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -98,7 +98,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 		}
 	},
 	instr.I32_CONST: stackI32Const,
-	instr.I32_ADD: func(c *threader) func(i *Interpreter) {
+	instr.I32_ADD: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -110,7 +110,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_SUB: func(c *threader) func(i *Interpreter) {
+	instr.I32_SUB: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -122,7 +122,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_MUL: func(c *threader) func(i *Interpreter) {
+	instr.I32_MUL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -134,7 +134,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_DIV_S: func(c *threader) func(i *Interpreter) {
+	instr.I32_DIV_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -150,7 +150,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_DIV_U: func(c *threader) func(i *Interpreter) {
+	instr.I32_DIV_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -166,7 +166,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_REM_S: func(c *threader) func(i *Interpreter) {
+	instr.I32_REM_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -182,7 +182,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_REM_U: func(c *threader) func(i *Interpreter) {
+	instr.I32_REM_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -198,7 +198,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_SHL: func(c *threader) func(i *Interpreter) {
+	instr.I32_SHL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -210,7 +210,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_SHR_S: func(c *threader) func(i *Interpreter) {
+	instr.I32_SHR_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -222,7 +222,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_SHR_U: func(c *threader) func(i *Interpreter) {
+	instr.I32_SHR_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -234,7 +234,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_ADD_OVF_S: func(c *threader) func(i *Interpreter) {
+	instr.I32_ADD_OVF_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -248,7 +248,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_ADD_OVF_U: func(c *threader) func(i *Interpreter) {
+	instr.I32_ADD_OVF_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -262,7 +262,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_SUB_OVF_S: func(c *threader) func(i *Interpreter) {
+	instr.I32_SUB_OVF_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -276,7 +276,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_SUB_OVF_U: func(c *threader) func(i *Interpreter) {
+	instr.I32_SUB_OVF_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -290,7 +290,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_MUL_OVF_S: func(c *threader) func(i *Interpreter) {
+	instr.I32_MUL_OVF_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -304,7 +304,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_MUL_OVF_U: func(c *threader) func(i *Interpreter) {
+	instr.I32_MUL_OVF_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -318,7 +318,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_XOR: func(c *threader) func(i *Interpreter) {
+	instr.I32_XOR: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -330,7 +330,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_AND: func(c *threader) func(i *Interpreter) {
+	instr.I32_AND: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -342,7 +342,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_OR: func(c *threader) func(i *Interpreter) {
+	instr.I32_OR: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -354,7 +354,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_CLZ: func(c *threader) func(i *Interpreter) {
+	instr.I32_CLZ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -365,7 +365,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_CTZ: func(c *threader) func(i *Interpreter) {
+	instr.I32_CTZ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -376,7 +376,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_POPCNT: func(c *threader) func(i *Interpreter) {
+	instr.I32_POPCNT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -387,7 +387,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_ROTL: func(c *threader) func(i *Interpreter) {
+	instr.I32_ROTL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -399,7 +399,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_ROTR: func(c *threader) func(i *Interpreter) {
+	instr.I32_ROTR: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -411,7 +411,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_EXTEND8_S: func(c *threader) func(i *Interpreter) {
+	instr.I32_EXTEND8_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -422,7 +422,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_EXTEND16_S: func(c *threader) func(i *Interpreter) {
+	instr.I32_EXTEND16_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -433,7 +433,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_EQZ: func(c *threader) func(i *Interpreter) {
+	instr.I32_EQZ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -444,7 +444,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_EQ: func(c *threader) func(i *Interpreter) {
+	instr.I32_EQ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -456,7 +456,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_NE: func(c *threader) func(i *Interpreter) {
+	instr.I32_NE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -468,7 +468,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_LT_S: func(c *threader) func(i *Interpreter) {
+	instr.I32_LT_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -480,7 +480,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_LT_U: func(c *threader) func(i *Interpreter) {
+	instr.I32_LT_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -492,7 +492,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_GT_S: func(c *threader) func(i *Interpreter) {
+	instr.I32_GT_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -504,7 +504,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_GT_U: func(c *threader) func(i *Interpreter) {
+	instr.I32_GT_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -516,7 +516,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_LE_S: func(c *threader) func(i *Interpreter) {
+	instr.I32_LE_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -528,7 +528,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_LE_U: func(c *threader) func(i *Interpreter) {
+	instr.I32_LE_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -540,7 +540,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_GE_S: func(c *threader) func(i *Interpreter) {
+	instr.I32_GE_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -552,7 +552,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_GE_U: func(c *threader) func(i *Interpreter) {
+	instr.I32_GE_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -564,7 +564,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_TO_I64_S: func(c *threader) func(i *Interpreter) {
+	instr.I32_TO_I64_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -575,7 +575,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_TO_I64_U: func(c *threader) func(i *Interpreter) {
+	instr.I32_TO_I64_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -586,7 +586,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_TO_F32_U: func(c *threader) func(i *Interpreter) {
+	instr.I32_TO_F32_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -597,7 +597,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_TO_F32_S: func(c *threader) func(i *Interpreter) {
+	instr.I32_TO_F32_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -608,7 +608,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_TO_F64_U: func(c *threader) func(i *Interpreter) {
+	instr.I32_TO_F64_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -619,7 +619,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_TO_F64_S: func(c *threader) func(i *Interpreter) {
+	instr.I32_TO_F64_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -630,7 +630,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I32_REINTERPRET_F32: func(c *threader) func(i *Interpreter) {
+	instr.I32_REINTERPRET_F32: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -642,7 +642,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 		}
 	},
 	instr.I64_CONST: stackI64Const,
-	instr.I64_ADD: func(c *threader) func(i *Interpreter) {
+	instr.I64_ADD: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -658,7 +658,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_SUB: func(c *threader) func(i *Interpreter) {
+	instr.I64_SUB: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -674,7 +674,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_MUL: func(c *threader) func(i *Interpreter) {
+	instr.I64_MUL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -690,7 +690,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_DIV_S: func(c *threader) func(i *Interpreter) {
+	instr.I64_DIV_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -710,7 +710,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_DIV_U: func(c *threader) func(i *Interpreter) {
+	instr.I64_DIV_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -730,7 +730,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_REM_S: func(c *threader) func(i *Interpreter) {
+	instr.I64_REM_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -750,7 +750,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_REM_U: func(c *threader) func(i *Interpreter) {
+	instr.I64_REM_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -770,7 +770,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_SHL: func(c *threader) func(i *Interpreter) {
+	instr.I64_SHL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -786,7 +786,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_SHR_S: func(c *threader) func(i *Interpreter) {
+	instr.I64_SHR_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -802,7 +802,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_SHR_U: func(c *threader) func(i *Interpreter) {
+	instr.I64_SHR_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -818,7 +818,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_ADD_OVF_S: func(c *threader) func(i *Interpreter) {
+	instr.I64_ADD_OVF_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -836,7 +836,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_ADD_OVF_U: func(c *threader) func(i *Interpreter) {
+	instr.I64_ADD_OVF_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -854,7 +854,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_SUB_OVF_S: func(c *threader) func(i *Interpreter) {
+	instr.I64_SUB_OVF_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -872,7 +872,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_SUB_OVF_U: func(c *threader) func(i *Interpreter) {
+	instr.I64_SUB_OVF_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -890,7 +890,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_MUL_OVF_S: func(c *threader) func(i *Interpreter) {
+	instr.I64_MUL_OVF_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -908,7 +908,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_MUL_OVF_U: func(c *threader) func(i *Interpreter) {
+	instr.I64_MUL_OVF_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -926,7 +926,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_XOR: func(c *threader) func(i *Interpreter) {
+	instr.I64_XOR: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -942,7 +942,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_AND: func(c *threader) func(i *Interpreter) {
+	instr.I64_AND: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -958,7 +958,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_OR: func(c *threader) func(i *Interpreter) {
+	instr.I64_OR: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -974,7 +974,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_CLZ: func(c *threader) func(i *Interpreter) {
+	instr.I64_CLZ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -987,7 +987,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_CTZ: func(c *threader) func(i *Interpreter) {
+	instr.I64_CTZ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1000,7 +1000,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_POPCNT: func(c *threader) func(i *Interpreter) {
+	instr.I64_POPCNT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1013,7 +1013,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_ROTL: func(c *threader) func(i *Interpreter) {
+	instr.I64_ROTL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1029,7 +1029,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_ROTR: func(c *threader) func(i *Interpreter) {
+	instr.I64_ROTR: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1045,7 +1045,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_EXTEND8_S: func(c *threader) func(i *Interpreter) {
+	instr.I64_EXTEND8_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1058,7 +1058,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_EXTEND16_S: func(c *threader) func(i *Interpreter) {
+	instr.I64_EXTEND16_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1071,7 +1071,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_EXTEND32_S: func(c *threader) func(i *Interpreter) {
+	instr.I64_EXTEND32_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1084,7 +1084,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_EQZ: func(c *threader) func(i *Interpreter) {
+	instr.I64_EQZ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1097,7 +1097,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_EQ: func(c *threader) func(i *Interpreter) {
+	instr.I64_EQ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1113,7 +1113,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_NE: func(c *threader) func(i *Interpreter) {
+	instr.I64_NE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1129,7 +1129,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_LT_S: func(c *threader) func(i *Interpreter) {
+	instr.I64_LT_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1145,7 +1145,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_LT_U: func(c *threader) func(i *Interpreter) {
+	instr.I64_LT_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1161,7 +1161,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_GT_S: func(c *threader) func(i *Interpreter) {
+	instr.I64_GT_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1177,7 +1177,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_GT_U: func(c *threader) func(i *Interpreter) {
+	instr.I64_GT_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1193,7 +1193,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_LE_S: func(c *threader) func(i *Interpreter) {
+	instr.I64_LE_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1209,7 +1209,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_LE_U: func(c *threader) func(i *Interpreter) {
+	instr.I64_LE_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1225,7 +1225,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_GE_S: func(c *threader) func(i *Interpreter) {
+	instr.I64_GE_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1241,7 +1241,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_GE_U: func(c *threader) func(i *Interpreter) {
+	instr.I64_GE_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1257,7 +1257,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_TO_I32: func(c *threader) func(i *Interpreter) {
+	instr.I64_TO_I32: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1270,7 +1270,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_TO_F32_S: func(c *threader) func(i *Interpreter) {
+	instr.I64_TO_F32_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1283,7 +1283,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_TO_F32_U: func(c *threader) func(i *Interpreter) {
+	instr.I64_TO_F32_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1296,7 +1296,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_TO_F64_S: func(c *threader) func(i *Interpreter) {
+	instr.I64_TO_F64_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1309,7 +1309,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_TO_F64_U: func(c *threader) func(i *Interpreter) {
+	instr.I64_TO_F64_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1322,7 +1322,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.I64_REINTERPRET_F64: func(c *threader) func(i *Interpreter) {
+	instr.I64_REINTERPRET_F64: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1334,7 +1334,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 		}
 	},
 	instr.F32_CONST: stackF32Const,
-	instr.F32_ADD: func(c *threader) func(i *Interpreter) {
+	instr.F32_ADD: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1346,7 +1346,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_SUB: func(c *threader) func(i *Interpreter) {
+	instr.F32_SUB: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1358,7 +1358,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_MUL: func(c *threader) func(i *Interpreter) {
+	instr.F32_MUL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1370,7 +1370,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_DIV: func(c *threader) func(i *Interpreter) {
+	instr.F32_DIV: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1386,7 +1386,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_REM: func(c *threader) func(i *Interpreter) {
+	instr.F32_REM: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1402,7 +1402,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_MOD: func(c *threader) func(i *Interpreter) {
+	instr.F32_MOD: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1418,7 +1418,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_ABS: func(c *threader) func(i *Interpreter) {
+	instr.F32_ABS: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1429,7 +1429,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_NEG: func(c *threader) func(i *Interpreter) {
+	instr.F32_NEG: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1440,7 +1440,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_SQRT: func(c *threader) func(i *Interpreter) {
+	instr.F32_SQRT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1451,7 +1451,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_CEIL: func(c *threader) func(i *Interpreter) {
+	instr.F32_CEIL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1462,7 +1462,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_FLOOR: func(c *threader) func(i *Interpreter) {
+	instr.F32_FLOOR: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1473,7 +1473,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_TRUNC: func(c *threader) func(i *Interpreter) {
+	instr.F32_TRUNC: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1484,7 +1484,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_NEAREST: func(c *threader) func(i *Interpreter) {
+	instr.F32_NEAREST: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1495,7 +1495,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_MIN: func(c *threader) func(i *Interpreter) {
+	instr.F32_MIN: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1507,7 +1507,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_MAX: func(c *threader) func(i *Interpreter) {
+	instr.F32_MAX: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1519,7 +1519,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_COPYSIGN: func(c *threader) func(i *Interpreter) {
+	instr.F32_COPYSIGN: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1531,7 +1531,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_EQ: func(c *threader) func(i *Interpreter) {
+	instr.F32_EQ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1543,7 +1543,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_NE: func(c *threader) func(i *Interpreter) {
+	instr.F32_NE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1555,7 +1555,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_LT: func(c *threader) func(i *Interpreter) {
+	instr.F32_LT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1567,7 +1567,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_GT: func(c *threader) func(i *Interpreter) {
+	instr.F32_GT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1579,7 +1579,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_LE: func(c *threader) func(i *Interpreter) {
+	instr.F32_LE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1591,7 +1591,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_GE: func(c *threader) func(i *Interpreter) {
+	instr.F32_GE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1603,7 +1603,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_TO_I32_S: func(c *threader) func(i *Interpreter) {
+	instr.F32_TO_I32_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1614,7 +1614,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_TO_I32_U: func(c *threader) func(i *Interpreter) {
+	instr.F32_TO_I32_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1625,7 +1625,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_TO_I64_S: func(c *threader) func(i *Interpreter) {
+	instr.F32_TO_I64_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1636,7 +1636,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_TO_I64_U: func(c *threader) func(i *Interpreter) {
+	instr.F32_TO_I64_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1647,7 +1647,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_TO_F64: func(c *threader) func(i *Interpreter) {
+	instr.F32_TO_F64: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1658,7 +1658,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F32_REINTERPRET_I32: func(c *threader) func(i *Interpreter) {
+	instr.F32_REINTERPRET_I32: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1670,7 +1670,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 		}
 	},
 	instr.F64_CONST: stackF64Const,
-	instr.F64_ADD: func(c *threader) func(i *Interpreter) {
+	instr.F64_ADD: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1682,7 +1682,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_SUB: func(c *threader) func(i *Interpreter) {
+	instr.F64_SUB: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1694,7 +1694,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_MUL: func(c *threader) func(i *Interpreter) {
+	instr.F64_MUL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1706,7 +1706,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_DIV: func(c *threader) func(i *Interpreter) {
+	instr.F64_DIV: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1722,7 +1722,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_REM: func(c *threader) func(i *Interpreter) {
+	instr.F64_REM: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1738,7 +1738,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_MOD: func(c *threader) func(i *Interpreter) {
+	instr.F64_MOD: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1754,7 +1754,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_ABS: func(c *threader) func(i *Interpreter) {
+	instr.F64_ABS: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1765,7 +1765,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_NEG: func(c *threader) func(i *Interpreter) {
+	instr.F64_NEG: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1776,7 +1776,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_SQRT: func(c *threader) func(i *Interpreter) {
+	instr.F64_SQRT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1787,7 +1787,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_CEIL: func(c *threader) func(i *Interpreter) {
+	instr.F64_CEIL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1798,7 +1798,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_FLOOR: func(c *threader) func(i *Interpreter) {
+	instr.F64_FLOOR: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1809,7 +1809,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_TRUNC: func(c *threader) func(i *Interpreter) {
+	instr.F64_TRUNC: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1820,7 +1820,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_NEAREST: func(c *threader) func(i *Interpreter) {
+	instr.F64_NEAREST: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1831,7 +1831,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_MIN: func(c *threader) func(i *Interpreter) {
+	instr.F64_MIN: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1843,7 +1843,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_MAX: func(c *threader) func(i *Interpreter) {
+	instr.F64_MAX: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1855,7 +1855,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_COPYSIGN: func(c *threader) func(i *Interpreter) {
+	instr.F64_COPYSIGN: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1867,7 +1867,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_EQ: func(c *threader) func(i *Interpreter) {
+	instr.F64_EQ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1879,7 +1879,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_NE: func(c *threader) func(i *Interpreter) {
+	instr.F64_NE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1891,7 +1891,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_LT: func(c *threader) func(i *Interpreter) {
+	instr.F64_LT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1903,7 +1903,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_GT: func(c *threader) func(i *Interpreter) {
+	instr.F64_GT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1915,7 +1915,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_LE: func(c *threader) func(i *Interpreter) {
+	instr.F64_LE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1927,7 +1927,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_GE: func(c *threader) func(i *Interpreter) {
+	instr.F64_GE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -1939,7 +1939,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_TO_I32_S: func(c *threader) func(i *Interpreter) {
+	instr.F64_TO_I32_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1950,7 +1950,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_TO_I32_U: func(c *threader) func(i *Interpreter) {
+	instr.F64_TO_I32_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1961,7 +1961,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_TO_I64_S: func(c *threader) func(i *Interpreter) {
+	instr.F64_TO_I64_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1972,7 +1972,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_TO_I64_U: func(c *threader) func(i *Interpreter) {
+	instr.F64_TO_I64_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1983,7 +1983,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_TO_F32: func(c *threader) func(i *Interpreter) {
+	instr.F64_TO_F32: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -1994,7 +1994,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.F64_REINTERPRET_I64: func(c *threader) func(i *Interpreter) {
+	instr.F64_REINTERPRET_I64: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -2007,7 +2007,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.STRING_NEW_UTF32: func(c *threader) func(i *Interpreter) {
+	instr.STRING_NEW_UTF32: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -2020,7 +2020,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.STRING_LEN: func(c *threader) func(i *Interpreter) {
+	instr.STRING_LEN: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -2033,7 +2033,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.STRING_CONCAT: func(c *threader) func(i *Interpreter) {
+	instr.STRING_CONCAT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -2048,7 +2048,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.STRING_EQ: func(c *threader) func(i *Interpreter) {
+	instr.STRING_EQ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -2063,7 +2063,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.STRING_NE: func(c *threader) func(i *Interpreter) {
+	instr.STRING_NE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -2078,7 +2078,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.STRING_LT: func(c *threader) func(i *Interpreter) {
+	instr.STRING_LT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -2093,7 +2093,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.STRING_GT: func(c *threader) func(i *Interpreter) {
+	instr.STRING_GT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -2108,7 +2108,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.STRING_LE: func(c *threader) func(i *Interpreter) {
+	instr.STRING_LE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -2123,7 +2123,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.STRING_GE: func(c *threader) func(i *Interpreter) {
+	instr.STRING_GE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -2138,7 +2138,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.STRING_ENCODE_UTF32: func(c *threader) func(i *Interpreter) {
+	instr.STRING_ENCODE_UTF32: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -2152,7 +2152,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 		}
 	},
 	instr.ARRAY_NEW: stackArrayNew,
-	instr.ARRAY_NEW_DEFAULT: func(c *threader) func(i *Interpreter) {
+	instr.ARRAY_NEW_DEFAULT: func(c *stackCompiler) func(i *Interpreter) {
 		idx := instr.ParseU16(c.code, c.ip+1)
 		c.ip += 3
 		if idx >= len(c.types) {
@@ -2175,7 +2175,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 3
 		}
 	},
-	instr.ARRAY_LEN: func(c *threader) func(i *Interpreter) {
+	instr.ARRAY_LEN: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -2211,7 +2211,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.ARRAY_GET: func(c *threader) func(i *Interpreter) {
+	instr.ARRAY_GET: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -2280,7 +2280,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.ARRAY_SET: func(c *threader) func(i *Interpreter) {
+	instr.ARRAY_SET: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 3 {
@@ -2369,7 +2369,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			}
 		}
 	},
-	instr.ARRAY_FILL: func(c *threader) func(i *Interpreter) {
+	instr.ARRAY_FILL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 4 {
@@ -2458,7 +2458,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			}
 		}
 	},
-	instr.ARRAY_COPY: func(c *threader) func(i *Interpreter) {
+	instr.ARRAY_COPY: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 5 {
@@ -2519,7 +2519,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 		}
 	},
 	instr.ARRAY_APPEND: stackArrayAppend,
-	instr.ARRAY_DELETE: func(c *threader) func(i *Interpreter) {
+	instr.ARRAY_DELETE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -2536,7 +2536,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.ARRAY_SLICE: func(c *threader) func(i *Interpreter) {
+	instr.ARRAY_SLICE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 3 {
@@ -2552,7 +2552,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 	},
 	instr.ARRAY_ITER: stackArrayIter,
 	instr.STRUCT_NEW: stackStructNew,
-	instr.STRUCT_NEW_DEFAULT: func(c *threader) func(i *Interpreter) {
+	instr.STRUCT_NEW_DEFAULT: func(c *stackCompiler) func(i *Interpreter) {
 		idx := instr.ParseU16(c.code, c.ip+1)
 		c.ip += 3
 		if idx >= len(c.types) {
@@ -2572,7 +2572,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 3
 		}
 	},
-	instr.STRUCT_GET: func(c *threader) func(i *Interpreter) {
+	instr.STRUCT_GET: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -2605,7 +2605,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.STRUCT_SET: func(c *threader) func(i *Interpreter) {
+	instr.STRUCT_SET: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 3 {
@@ -2636,7 +2636,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 		}
 	},
 	instr.MAP_NEW: stackMapNew,
-	instr.MAP_NEW_DEFAULT: func(c *threader) func(i *Interpreter) {
+	instr.MAP_NEW_DEFAULT: func(c *stackCompiler) func(i *Interpreter) {
 		idx := instr.ParseU16(c.code, c.ip+1)
 		c.ip += 3
 		if idx >= len(c.types) {
@@ -2659,7 +2659,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 3
 		}
 	},
-	instr.MAP_LEN: func(c *threader) func(i *Interpreter) {
+	instr.MAP_LEN: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -2683,7 +2683,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.MAP_GET: func(c *threader) func(i *Interpreter) {
+	instr.MAP_GET: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -2717,7 +2717,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.MAP_LOOKUP: func(c *threader) func(i *Interpreter) {
+	instr.MAP_LOOKUP: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -2754,7 +2754,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.MAP_SET: func(c *threader) func(i *Interpreter) {
+	instr.MAP_SET: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 3 {
@@ -2785,7 +2785,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.MAP_DELETE: func(c *threader) func(i *Interpreter) {
+	instr.MAP_DELETE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -2815,7 +2815,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.MAP_CLEAR: func(c *threader) func(i *Interpreter) {
+	instr.MAP_CLEAR: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -2841,7 +2841,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 	instr.CLOSURE_NEW: stackClosureNew,
 	instr.MAP_ITER:    stackMapIter,
 	instr.THROW:       stackThrow,
-	instr.ERROR_NEW: func(c *threader) func(i *Interpreter) {
+	instr.ERROR_NEW: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp < 2 {
@@ -2858,7 +2858,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.ERROR_GET: func(c *threader) func(i *Interpreter) {
+	instr.ERROR_GET: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {
@@ -2871,7 +2871,7 @@ var threaded = [256]func(c *threader) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.ERROR_CODE: func(c *threader) func(i *Interpreter) {
+	instr.ERROR_CODE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
 			if i.sp == 0 {

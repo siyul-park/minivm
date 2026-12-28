@@ -7,7 +7,7 @@ Heap storage, reference ownership, RC, cycle collection.
 | Concern | Owner |
 |---|---|
 | Heap / RC | `types/heap.go` |
-| Threaded ownership | `interp/threaded.go` |
+| Stack-code ownership | `interp/stack_ops.go` |
 | Host heap API | `interp/host.go` |
 | Heap object types and their ownership | `types/array.go`, `struct.go`, `map.go` |
 | Boxed values | `types/boxed.go` |
@@ -20,9 +20,9 @@ Heap storage, reference ownership, RC, cycle collection.
 - `Heap.Dec` is iterative.
 - `types.Heap` holds the slots, their counts, the free list, and the struct and array free lists; `interp.Interpreter` embeds it by value and reaches its runtime through `Hooks` (`Exhaust`, `Fault`, `Finalize`, `Collect`).
 
-Native execution MUST preserve the threaded ownership totals.
+Native execution MUST preserve the stack-code ownership totals.
 
-While native code runs, the tcache (`jit-internals.md`, Reserve) owns the structs and arrays it built ahead: each is a live slot of count 1 that no program value references. `HeapLen` and `RefCount` can read higher than threaded execution would until the tcache is returned. It is returned at every return to the interpreter at native depth 0, so after `Run` the heap holds only what the program owns, and an array it returns is reused at once, not only at Reset, since no host could have loaded it; a heap limit counts cached slots, and reaching it returns the tcache before it fails.
+While native code runs, the tcache (`jit-internals.md`, Reserve) owns the structs and arrays it built ahead: each is a live slot of count 1 that no program value references. `HeapLen` and `RefCount` can read higher than stack execution would until the tcache is returned. It is returned at every return to the interpreter at native depth 0, so after `Run` the heap holds only what the program owns, and an array it returns is reused at once, not only at Reset, since no host could have loaded it; a heap limit counts cached slots, and reaching it returns the tcache before it fails.
 
 ## Transfers
 
@@ -37,10 +37,10 @@ While native code runs, the tcache (`jit-internals.md`, Reserve) owns the struct
 | `CLOSURE_NEW` | the closure retains the function and each capture; the operands are released |
 | `RETURN` | releases frame-owned values |
 | native call to a borrowed parameter | caller keeps ownership; materialization restores it |
-| native `RESUME` of a fresh body | moves the handle's reference to the prompt and the callee reference to the body's frame, as threaded `RESUME` does; materialization rebuilds both |
-| native `SUSPEND` and `RESUME` of a suspended body | moves the slots and stacks of the body's frame and of every frame above it into the handle's image and back, and the handle between the prompt and the clause, as threaded `SUSPEND` and `RESUME` do; each unwinding activation retains the arguments it lent its callee, which the image's callee frame then owns, as materialization does, and its rewind releases them; an inner prompt's handle moves into the image with its reference, as threaded `SUSPEND` captures it, and back to a native prompt on rewind; native code and Go share writing the image (`jit-internals.md`, Exits, Suspend); the handle suspended to is re-armed when the prompt holds its only reference, and otherwise Go moves the image to a new handle the prompt then owns and leaves the old one consumed with its other holders (`ExitSuspend`), as threaded `SUSPEND` does |
-| served `RESUME` or `RESUME_THROW` (`ExitResume`) | native code hands the values and the handle, each owned, to threaded `RESUME`, which runs on a stand-in frame and leaves the results or the clause's values and handle owned in the callee frame's slots, as a served call leaves its results |
-| value opcode (`interp/op_*.go`) | borrows its operands and retains what it stores; a result belongs to the caller. The exact handler writes the results, then releases each operand that can name a heap cell, so a trap leaves every operand |
+| native `RESUME` of a fresh body | moves the handle's reference to the prompt and the callee reference to the body's frame, as stack-code `RESUME` does; materialization rebuilds both |
+| native `SUSPEND` and `RESUME` of a suspended body | moves the slots and stacks of the body's frame and of every frame above it into the handle's image and back, and the handle between the prompt and the clause, as stack-code `SUSPEND` and `RESUME` do; each unwinding activation retains the arguments it lent its callee, which the image's callee frame then owns, as materialization does, and its rewind releases them; an inner prompt's handle moves into the image with its reference, as stack-code `SUSPEND` captures it, and back to a native prompt on rewind; native code and Go share writing the image (`jit-internals.md`, Exits, Suspend); the handle suspended to is re-armed when the prompt holds its only reference, and otherwise Go moves the image to a new handle the prompt then owns and leaves the old one consumed with its other holders (`ExitSuspend`), as stack-code `SUSPEND` does |
+| served `RESUME` or `RESUME_THROW` (`ExitResume`) | native code hands the values and the handle, each owned, to stack-code `RESUME`, which runs on a stand-in frame and leaves the results or the clause's values and handle owned in the callee frame's slots, as a served call leaves its results |
+| value opcode (`interp/op_*.go`) | borrows its operands and retains what it stores; a result belongs to the caller. The stack handler writes the results, then releases each operand that can name a heap cell, so a trap leaves every operand |
 | `array.get`, `struct.get`, `array.new`, `array.append`, `struct.new`, `map.new` | as the container method it runs (Container Ownership), then the operands are released |
 
 Transfers `MUST` preserve counts exactly. Native execution `MAY` borrow backing storage, but deopt/exits `MUST` restore interpreter ownership. It `MAY` also defer a release to its next exit (`jit-internals.md`, Release buffer), but never once the heap holds a value with a `Close`.
@@ -118,7 +118,7 @@ Nothing else copies and is `ErrTypeMismatch`: a continuation that has run or is 
 
 A heap object keeps its Go representation type for its lifetime and, for a struct, array, or map, its declared type (`Type().Equals`). A scalar cell, a `String`, a `Function`, a `Closure`, and a continuation are immutable: `Interpreter.Store` returns `ErrTypeMismatch` for any of them as the target, and for a value that would change another slot's representation. A map keys a string by its cell, and native code reads a scalar cell once and keeps its value raw, so neither may change under an alias. Optimizer guards on a shape rely on this. A value borrowed by `Load` keeps it too: a host changes a container only through its methods, while it holds a counted reference. A typed array is a slice, so every one crossing to or from the host (`Load`, `Store`, `Alloc`, `Push`, `Pop`, `Retain`) takes a header of its own over the same elements: `array.append` grows the heap's header, in place in native code, and never the length of a slice the host holds. A value read straight from `Heap().At` is the heap's own header.
 
-Which wide `i64` values share an `I64` cell is not promised: exact, register, and native code may box equal values in one cell or in several, so the number of cells and their counts (`HeapLen`, `RefCount`, and when a heap limit trips) may differ between them. Their values never do, and `ref.eq` compares them by value.
+Which wide `i64` values share an `I64` cell is not promised: stack, register, and native code may box equal values in one cell or in several, so the number of cells and their counts (`HeapLen`, `RefCount`, and when a heap limit trips) may differ between them. Their values never do, and `ref.eq` compares them by value.
 
 A finalizer (`io.Closer.Close`) runs as host code with the VM mid-instruction: it `MUST NOT` write a local or a global (`SetLocal`, `SetGlobal`, and a call of a VM function return `ErrHostCall`), since optimized code holds both across a release.
 

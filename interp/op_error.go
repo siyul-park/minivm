@@ -26,7 +26,7 @@ func errorCode(e *types.Error) int32 {
 }
 
 //op:throw
-func stackThrow(c *threader) func(*Interpreter) {
+func stackThrow(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
 		if i.sp == 0 {

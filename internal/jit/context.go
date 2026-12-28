@@ -196,7 +196,7 @@ const (
 
 // Rewinds is the size of the Cache's table of rewind entries, a power of two:
 // an entry takes the slot its mark names modulo Rewinds, from any entry
-// there, whose images then resume threaded.
+// there, whose images then resume in stack code.
 const Rewinds = 4096
 
 // The trampoline addresses the Context through go_asm.h's State-relative

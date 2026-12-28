@@ -20,7 +20,7 @@ import (
 //     func i32Add(x, y int32) int32. It takes the Interpreter and the type its
 //     operand names first where it needs them, and may return an error last.
 //     Both tiers get a handler, one per representation of the operands.
-//   - stack: func(c *threader) func(*Interpreter), which decodes the immediates
+//   - stack: func(c *stackCompiler) func(*Interpreter), which decodes the immediates
 //     of the instruction and returns its handler in stack code. It is put into
 //     the table as it is.
 //   - register: func(n *node, i *Interpreter) *node, the handler of the opcode
@@ -133,7 +133,7 @@ func declare(sources map[string][]byte) (declarations, error) {
 
 // add records fn as a declaration of op.
 func (d declarations) add(fn *ast.FuncDecl, op instr.Opcode) error {
-	handlers := map[string]map[instr.Opcode]string{"func(*threader)": d.stack, "func(*node, *Interpreter)": d.register}
+	handlers := map[string]map[instr.Opcode]string{"func(*stackCompiler)": d.stack, "func(*node, *Interpreter)": d.register}
 	if table, ok := handlers[parameters(fn)]; ok {
 		if other, ok := table[op]; ok {
 			return fmt.Errorf("%s is declared by %s already", instr.TypeOf(op).Mnemonic, other)

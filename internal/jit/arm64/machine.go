@@ -43,8 +43,8 @@ type Machine struct {
 	registers []types.Kind
 	// borrows is per-parameter, from transform.Borrows: TermReturn releases a
 	// borrowed slot only at depth 1, the Go-entered activation, since
-	// threaded CALL pushed it owned; a native caller lent it instead. Empty
-	// for an OSR unit, whose threaded-entered frame owns every slot.
+	// stack-code CALL pushed it owned; a native caller lent it instead. Empty
+	// for an OSR unit, whose stack-code-entered frame owns every slot.
 	borrows []bool
 	// ints is Layout.Ints: Exit calls the stub that saves only the integer
 	// registers.
@@ -387,7 +387,7 @@ func (m *Machine) Branch(a *asm.Assembler, t ssa.Terminator, s compile.Site, lab
 }
 
 // Return boxes results into the interpreter's return slots. TermReturn then
-// releases reference-capable frame slots, matching threaded RETURN. Every
+// releases reference-capable frame slots, matching stack-code RETURN. Every
 // result is boxed before a slot is released or cleared. A raw i64 reaches it
 // already boxed by compile's box pass, so only a narrow scalar boxes here, and
 // that never exits.
@@ -1073,7 +1073,7 @@ func (m *Machine) frame(a *asm.Assembler, cont, j asm.VReg) asm.VReg {
 }
 
 // owner branches to miss unless frame, a frame of an image, runs the
-// function at addr through its own reference, so its threaded code and
+// function at addr through its own reference, so its stack code and
 // upvals are already the function's.
 func (m *Machine) owner(a *asm.Assembler, frame asm.VReg, addr int, miss asm.Label) {
 	a.Emit(target.LDR(target.X16, frame, int16(m.layout.Frame.Addr)))
@@ -1726,7 +1726,7 @@ func (m *Machine) data(a *asm.Assembler, op ssa.Operation, s compile.Site) bool 
 	}
 }
 
-// refCompare lowers ref.cmp as threaded same decides it: equal words are one
+// refCompare lowers ref.cmp as stack-code same decides it: equal words are one
 // value, and so are two I64 cells of one integer. A word that is no such cell
 // branches to done with the flags of its failed check, which read unequal. An
 // operand that is no cell by construction leaves the words to decide.
@@ -1826,7 +1826,7 @@ func (m *Machine) compare(a *asm.Assembler, op ssa.Operation, s compile.Site, co
 	return true
 }
 
-// guard lowers guard.kind: a raw i64 slot word unboxes as threaded borrowI64
+// guard lowers guard.kind: a raw i64 slot word unboxes as stack-code borrowI64
 // does, deopting a ref to any other object; a boxed ref word must hold the
 // result's scalar kind inline, and deopts otherwise. A heap cell has an
 // identity a value read once would lose. X16 and X17 are scratch.
@@ -1979,7 +1979,7 @@ func (m *Machine) arrayLen(a *asm.Assembler, op ssa.Operation, s compile.Site) b
 	return true
 }
 
-// stringLen loads a string's length, as threaded STRING_LEN does: a slot
+// stringLen loads a string's length, as stack-code STRING_LEN does: a slot
 // holding anything else, null included, is the operation's own type
 // mismatch, a trap. The W load of the length word is int32(len).
 func (m *Machine) stringLen(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
@@ -1992,7 +1992,7 @@ func (m *Machine) stringLen(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 	return true
 }
 
-// stringCompare orders two strings' bytes, as threaded STRING_EQ through
+// stringCompare orders two strings' bytes, as stack-code STRING_EQ through
 // STRING_GE do: a slot holding anything else, null included, is the
 // operation's own type mismatch, a trap. Interning is gone, so equal contents
 // may sit behind different refs, so strcmp compares the bytes. It only loads,
@@ -2080,10 +2080,10 @@ func (m *Machine) arraySet(a *asm.Assembler, op ssa.Operation, s compile.Site) b
 }
 
 // arrayAppend stores the values of an array.append into the spare capacity of
-// its guarded array, converting each as threaded ARRAY_APPEND does, and grows
+// its guarded array, converting each as stack-code ARRAY_APPEND does, and grows
 // the slice header in place; a ref element holds its own reference, and the
 // result holds one more to the array. An array without room bridges before
-// anything is written, so threaded code grows it.
+// anything is written, so stack code grows it.
 func (m *Machine) arrayAppend(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	shape, ok := m.guards[op.Args[0]]
 	if !ok || shape != op.Shape {
@@ -2153,7 +2153,7 @@ func put(a *asm.Assembler, at address, elem types.Kind, val asm.Reg) {
 // structNew takes a struct.new's object from its type's bin and writes its
 // fields, converting each operand as SetField does. A ref field holds its own
 // reference. An empty bin bridges before any field is written, so the
-// threaded handler sees the operands untouched.
+// stack handler sees the operands untouched.
 func (m *Machine) structNew(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	record, ok := s.Declared(op.Shape.Index).(*types.StructType)
 	if op.Shape.Form != ssa.FormStruct || !ok || len(record.Fields) != len(op.Args) {
@@ -2248,7 +2248,7 @@ func (m *Machine) reserve(a *asm.Assembler, op ssa.Operation, s compile.Site, ar
 // immediate offset when the index is a constant whose offset fits the
 // load. The shape guard pinned the struct type, so the field kind is
 // Results[0]'s own static type and no bounds check applies. A ref field is
-// retained, matching threaded STRUCT_GET.
+// retained, matching stack-code STRUCT_GET.
 func (m *Machine) structGet(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	shape, ok := m.guards[op.Args[0]]
 	if !ok || shape.Form != ssa.FormStruct {
@@ -2292,7 +2292,7 @@ func (m *Machine) structGet(a *asm.Assembler, op ssa.Operation, s compile.Site) 
 // specialized (op.Shape) to the struct type the guard pins names the kind of
 // its constant field, and the value converts to it. Else bounds use the
 // runtime field count, and a field whose declared kind differs from the
-// value's deopts, since threaded SetField converts by the declared kind. A ref
+// value's deopts, since stack-code SetField converts by the declared kind. A ref
 // field releases the old value and adopts the new one.
 func (m *Machine) structSet(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	shape, ok := m.guards[op.Args[0]]
@@ -2710,7 +2710,7 @@ func (m *Machine) next(a *asm.Assembler, op ssa.Operation, s compile.Site) bool 
 	return true
 }
 
-// i64 unboxes the i64 in word into dst as threaded borrowI64 does: a word
+// i64 unboxes the i64 in word into dst as stack-code borrowI64 does: a word
 // tagged Ref reads the heap-promoted I64 through its itab (any other object
 // branches to miss) and data word, a borrow; every other word sign-extends
 // its 49-bit payload. I64 and Ref tags differ only in bit 49, so the inline
@@ -3473,7 +3473,7 @@ func reinterpret(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 }
 
 // negate flips the sign of an f32, or of an f64 whose positive NaN it first
-// makes types.BoxedNaN, the NaN threaded code negates.
+// makes types.BoxedNaN, the NaN stack code negates.
 func negate(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
 	x, dst := s.Reg(op.Args[0]), s.Reg(op.Results[0])
 	if x.Width() != asm.Width64 {
@@ -3575,7 +3575,7 @@ func box(a *asm.Assembler, s compile.Site, v ssa.Value, made ...int) asm.Reg {
 }
 
 // canonical replaces the f64 bits in reg with types.BoxedNaN when they are a
-// positive NaN, as BoxF64 does after every threaded f64 op: one signed compare
+// positive NaN, as BoxF64 does after every stack-code f64 op: one signed compare
 // against +Inf, whose successor is BoxedNaN. X17 is scratch.
 func canonical(a *asm.Assembler, reg asm.Reg) {
 	a.Emit(target.LDI(target.X17, uint64(types.BoxedNaN)-1)...)

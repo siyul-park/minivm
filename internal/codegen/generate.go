@@ -1,5 +1,5 @@
 // Package codegen renders the handler tables of interp from the declarations in
-// interp: interp/threaded.go for stack code and interp/register_ops.go for
+// interp: interp/stack_ops.go for stack code and interp/register_ops.go for
 // register code.
 package codegen
 
@@ -20,7 +20,7 @@ const (
 	typesPkg = "github.com/siyul-park/minivm/types"
 	instrPkg = "github.com/siyul-park/minivm/instr"
 
-	threadedPkg = "github.com/siyul-park/minivm/internal/threaded"
+	registerPkg = "github.com/siyul-park/minivm/internal/register"
 )
 
 // Generate reads the declarations of sources, the files of interp by name, and
@@ -38,7 +38,7 @@ func Generate(sources map[string][]byte) ([]File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []File{{Path: "interp/threaded.go", Data: stack}, {Path: "interp/register_ops.go", Data: registers}}, nil
+	return []File{{Path: "interp/stack_ops.go", Data: stack}, {Path: "interp/register_ops.go", Data: registers}}, nil
 }
 
 // newFile is an empty generated file of interp.

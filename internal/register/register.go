@@ -1,12 +1,12 @@
-// Package threaded compiles a bytecode function into register nodes for the
-// threaded interpreter. It states what every node does as data; it holds no
+// Package register compiles a bytecode function into register nodes for the
+// stack interpreter. It states what every node does as data; it holds no
 // handler and runs nothing.
 //
 // A register is a slot of the frame or, past them, a position of the operand
 // stack: stack position j is register len(slots)+j, so the frame has the layout
-// of exact code. It holds the boxed word of its value, but for an i64, which is
+// of stack code. It holds the boxed word of its value, but for an i64, which is
 // raw.
-package threaded
+package register
 
 import (
 	"math"
@@ -20,7 +20,7 @@ import (
 // Next or, when it branches, at another successor.
 type Code struct {
 	Nodes []Node
-	// Entries are the points exact code enters at: the start and the loop
+	// Entries are the points stack code enters at: the start and the loop
 	// headers.
 	Entries []Entry
 	// Size is the number of registers a frame needs.
@@ -46,7 +46,7 @@ type Unit struct {
 	Hints []types.Type
 }
 
-// Entry is a node exact code enters at when its operand stack has the kinds of
+// Entry is a node stack code enters at when its operand stack has the kinds of
 // Stack, lowest first; a reference kind is a boxed word.
 type Entry struct {
 	IP    int
@@ -73,7 +73,7 @@ type Node struct {
 	// Gives are the kinds of its results, raw but for a reference.
 	Gives []types.Kind
 	// Low is the depth of the operand stack below the operands of a value,
-	// exec or call node: what an exact run of the instruction leaves in place.
+	// exec or call node: what a stack run of the instruction leaves in place.
 	Low int
 	// Lent are the registers of a call's arguments the caller holds no count
 	// for.
@@ -118,7 +118,7 @@ type Op uint8
 // Mode is where the operands of a binary numeric operation are.
 type Mode uint8
 
-// Frame is the frame at a node: the offset exact code resumes at and where each
+// Frame is the frame at a node: the offset stack code resumes at and where each
 // operand of the stack is, lowest first.
 type Frame struct {
 	IP    int
@@ -166,7 +166,7 @@ const (
 	OpBrIf
 	// OpBrTable branches to the successor register A indexes.
 	OpBrTable
-	// OpExec runs the exact handler of Form.Code on the operands in their stack
+	// OpExec runs the stack handler of Form.Code on the operands in their stack
 	// positions, A the lowest.
 	OpExec
 	// OpCall calls register A, or the constant Imm, on the arguments at Dst,
@@ -185,7 +185,7 @@ const (
 	OpSuspend
 	// OpDone ends the module.
 	OpDone
-	// OpLeave ends threaded code: exact code runs on from IP.
+	// OpLeave ends stack code: stack code runs on from IP.
 	OpLeave
 )
 
@@ -209,7 +209,7 @@ const (
 
 // Grain is the sixteenths of a unit of work Weight counts in: a call or a back
 // edge costs a unit and a sixteenth for each instruction of what it enters, so
-// that a tick costs exact code, which counts a sixteenth per handler, the same.
+// that a tick costs stack code, which counts a sixteenth per handler, the same.
 const Grain = 16
 
 // none is the successor of a node that has none.

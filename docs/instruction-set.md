@@ -9,7 +9,7 @@ Opcode reference for minivm bytecode.
 | opcode byte values | `instr/opcode.go` |
 | mnemonic, operand widths, operand spaces, fixed stack effects, machine effects | `instr/type.go` |
 | dynamic verification rules | `program/verify.go` |
-| runtime semantics | `interp/threaded.go` |
+| runtime semantics | `interp/stack_ops.go` |
 | ARM64 encoding | `internal/asm/arm64/` |
 | ARM64 native lowering | `internal/jit/arm64/` |
 | platform support | `docs/compatibility.md` |
@@ -28,7 +28,7 @@ The following rules `MUST` hold for every opcode:
 
 ## Native Status
 
-Threaded execution defines semantics. `internal/jit/arm64` lowers a subset when the JIT compiles a function. Every other operation becomes an `ExitBridge`: Go runs its threaded handler and native code resumes, except for the operations whose note says they deoptimize or fall back (the rest of the call runs threaded). A bridged operation whose handler traps deoptimizes, and threaded code runs it again to report the trap; one with a host-view operand deoptimizes before Go runs it; `jit-internals.md` owns the bridge rules. `RETURN_CALL` deoptimizes directly, except a tail call to a function that can share the unit's frame (the unit's own function, or a member of its tail-call group: `jit-internals.md`), which loops. `RESUME` and `SUSPEND` run natively, are served on a stand-in frame, or fall back as `jit-internals.md` Limits states.
+Stack execution defines semantics. `internal/jit/arm64` lowers a subset when the JIT compiles a function. Every other operation becomes an `ExitBridge`: Go runs its stack handler and native code resumes, except for the operations whose note says they deoptimize or fall back (the rest of the call runs in stack code). A bridged operation whose handler traps deoptimizes, and stack code runs it again to report the trap; one with a host-view operand deoptimizes before Go runs it; `jit-internals.md` owns the bridge rules. `RETURN_CALL` deoptimizes directly, except a tail call to a function that can share the unit's frame (the unit's own function, or a member of its tail-call group: `jit-internals.md`), which loops. `RESUME` and `SUSPEND` run natively, are served on a stand-in frame, or fall back as `jit-internals.md` Limits states.
 
 | Status | Meaning |
 |---|---|
@@ -405,7 +405,7 @@ Every tier traps at the same instruction with the same error, resource limits ap
 
 - Opcodes are grouped by family in `instr/opcode.go`; their encoded values are not a stable format.
 - Widths, stack effects, and machine effects live in `instr/type.go`.
-- Threaded handlers are generated (`guides/add-opcode.md`); native status stays in the table above.
+- Stack handlers are generated (`guides/add-opcode.md`); native status stays in the table above.
 - Change procedure belongs to `guides/add-opcode.md`.
 
 ## Related

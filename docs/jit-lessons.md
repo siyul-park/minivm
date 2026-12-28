@@ -42,7 +42,7 @@ This is a dated history/audit document. It owns no current contract, describes n
 
 ### L5 — Root arbitration is a symptom of compiling partial units
 
-**Observed**: Two roots of one function could both compile natively; whichever held the interpreter's dispatch slot silently starved the other, with no arbitration beyond one hard-coded case. On `SpectralNorm(24,2)` with a coverage gate lifted, the inner loop's recorded trace fell from 19,200 native entries to 8 while an outer function's static plan took 800 — the kernel lost 45%. Separately, a static whole-function entry installed before a hot loop produced its own specialized trace kept ownership of the dispatch slot and never reached the threaded back-edge hook that would let a better loop root take over.
+**Observed**: Two roots of one function could both compile natively; whichever held the interpreter's dispatch slot silently starved the other, with no arbitration beyond one hard-coded case. On `SpectralNorm(24,2)` with a coverage gate lifted, the inner loop's recorded trace fell from 19,200 native entries to 8 while an outer function's static plan took 800 — the kernel lost 45%. Separately, a static whole-function entry installed before a hot loop produced its own specialized trace kept ownership of the dispatch slot and never reached the stack-code back-edge hook that would let a better loop root take over.
 
 **Evidence**: PR #226, fixes #225 (decline a static plan that would swallow a root already dispatching, or withdraw the installed loser; containment is judged from the loop's own span, not mere coexistence); PR #233, fixes #222 (a static entry now yields its first safepoint interval to the existing loop-warmup cadence so a hot loop root can still install).
 
@@ -52,7 +52,7 @@ This is a dated history/audit document. It owns no current contract, describes n
 
 **Observed**: `RecursiveFib(20)` recorded a full trace and ran entirely native. The same bytecode at `RecursiveFib(35)` recorded a cut trace, retired on its trace-cut rate, and installed nothing at all — deeper recursion did not get slower native code, it got no native code. Separately, a batch tree-evaluation workload needed many small compiled functions instead of one trace over the whole ensemble because nothing links or inlines traces across a call boundary, paying repeated native/interpreter call overhead per tree.
 
-**Evidence**: PR #191 ("perf(interp): lower direct self-recursion in static plans" — Problem section states the full-trace-vs-cut-trace divergence directly; M4 Pro measured after the fix: `RecursiveFib(35)` `default` 56.7 ms vs `threaded` 412.5 ms vs Wazero 44.4 ms, 0 B/op and 0 allocs/op); issue #101 ("Improve JIT throughput for LightGBM-style batch tree evaluation" — improvement area 3: "Better trace linking/inlining... would remove repeated VM/native call boundaries").
+**Evidence**: PR #191 ("perf(interp): lower direct self-recursion in static plans" — Problem section states the full-trace-vs-cut-trace divergence directly; M4 Pro measured after the fix: `RecursiveFib(35)` `default` 56.7 ms vs `stack code` 412.5 ms vs Wazero 44.4 ms, 0 B/op and 0 allocs/op); issue #101 ("Improve JIT throughput for LightGBM-style batch tree evaluation" — improvement area 3: "Better trace linking/inlining... would remove repeated VM/native call boundaries").
 
 **Consequence for the rebuild**: No tracer. One bytecode-to-SSA translator feeds every tier; feedback vectors and a tiering compiler replace recording, so a deeper or longer-running invocation of the same function reaches the same compiled unit instead of a differently-cut trace of it.
 
@@ -82,9 +82,9 @@ This is a dated history/audit document. It owns no current contract, describes n
 
 ### L10 — Every null reference must be the boxed-null bit pattern
 
-**Observed**: A zero-filled struct field reads as a boxed zero value, not as the sentinel the null-test lowering expected, so the JIT's null check diverged from the threaded interpreter's on exactly that case.
+**Observed**: A zero-filled struct field reads as a boxed zero value, not as the sentinel the null-test lowering expected, so the JIT's null check diverged from the stack interpreter's on exactly that case.
 
-**Evidence**: issue #228 ("perf(jit): a struct-typed slot that can hold null makes the JIT diverge from threaded"); PR #230 ("fix(jit): test ref.is_null on the ref payload, not the whole boxed word"); PR #389 ("fix(types): default struct reference fields to null").
+**Evidence**: issue #228 ("perf(jit): a struct-typed slot that can hold null makes the JIT diverge from stack code"); PR #230 ("fix(jit): test ref.is_null on the ref payload, not the whole boxed word"); PR #389 ("fix(types): default struct reference fields to null").
 
 **Consequence for the rebuild**: Fix the producer, not the test. Issue #386 made every default reference field the null word (`value-representation.md`, Zero), so null is exactly `BoxedNull` and issue #387 turned `ref.is_null` into a whole-word compare in every tier, which also makes it exact on scalar words in `any` slots. A masked test hides a producer that writes a non-null word for null.
 

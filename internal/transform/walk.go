@@ -117,7 +117,7 @@ func (w *walker) translate(s span) ssa.Terminator {
 			}
 			return ssa.Terminator{Term: ssa.TermBrIf, Args: args}
 		case instr.RETURN:
-			// The module has no caller to return to: threaded raises the trap.
+			// The module has no caller to return to: stack code raises the trap.
 			if w.activation.address == 0 || len(w.stack) < w.activation.returns() {
 				return w.fallback()
 			}
@@ -832,7 +832,7 @@ func (w *walker) tail(ip int) ssa.Terminator {
 // takes none), becomes OpNext and a TermBrIf: to the RESUME's first clause
 // of that tag with the element's values under the handle, or through it with
 // the handle consumed (forks). Any other RESUME of a walker falls back: its
-// prompt search and capture run threaded. The step carries its map's Shape, which native code
+// prompt search and capture run in stack code. The step carries its map's Shape, which native code
 // steps a map by, only for a map walker whose tag takes the map's key kind,
 // and its element kind when it takes two values.
 func (w *walker) next(inst instr.Instruction) ssa.Terminator {
@@ -1085,7 +1085,7 @@ func (w *walker) callee(at int) *types.Function {
 // with the frame it already has, when there is one: a plain function, not a
 // closure and with no captures, so no upvals, with every argument on the stack
 // and no slot a store could box wide, since a deopt part-way through the stores
-// could not resume threaded.
+// could not resume in stack code.
 func (w *walker) reuses(target *types.Function) (int, bool) {
 	callee := w.stack[len(w.stack)-1]
 	if w.activation.address == 0 || callee.closure != 0 || !callee.referenceKnown ||
@@ -1105,7 +1105,7 @@ func (w *walker) reuses(target *types.Function) (int, bool) {
 	return member, ok && w.members[member].function == target
 }
 
-// loop lowers a tail call as threaded frame reuse does: the arguments
+// loop lowers a tail call as stack-code frame reuse does: the arguments
 // replace the parameters, every other local is zeroed, each store releasing
 // the reference it overwrites, and control moves to member's first span.
 // The stores share the call's resume state, which no store can use.

@@ -6,7 +6,7 @@ import (
 )
 
 //op:local.get
-func stackLocalGet(c *threader) func(*Interpreter) {
+func stackLocalGet(c *stackCompiler) func(*Interpreter) {
 	idx := int(c.code[c.ip+1])
 	c.ip += 2
 	if idx >= len(c.locals) {
@@ -43,7 +43,7 @@ func stackLocalGet(c *threader) func(*Interpreter) {
 }
 
 //op:local.set
-func stackLocalSet(c *threader) func(*Interpreter) {
+func stackLocalSet(c *stackCompiler) func(*Interpreter) {
 	idx := int(c.code[c.ip+1])
 	c.ip += 2
 	if idx < len(c.locals) && scalarSlot(c.locals[idx]) {
@@ -78,7 +78,7 @@ func stackLocalSet(c *threader) func(*Interpreter) {
 }
 
 //op:local.tee
-func stackLocalTee(c *threader) func(*Interpreter) {
+func stackLocalTee(c *stackCompiler) func(*Interpreter) {
 	idx := int(c.code[c.ip+1])
 	c.ip += 2
 	if idx < len(c.locals) && scalarSlot(c.locals[idx]) {
@@ -114,7 +114,7 @@ func stackLocalTee(c *threader) func(*Interpreter) {
 }
 
 //op:global.get
-func stackGlobalGet(c *threader) func(*Interpreter) {
+func stackGlobalGet(c *stackCompiler) func(*Interpreter) {
 	idx := instr.ParseU16(c.code, c.ip+1)
 	c.ip += 3
 	if idx < len(c.globals) && scalarSlot(c.globals[idx]) {
@@ -146,7 +146,7 @@ func stackGlobalGet(c *threader) func(*Interpreter) {
 }
 
 //op:global.set
-func stackGlobalSet(c *threader) func(*Interpreter) {
+func stackGlobalSet(c *stackCompiler) func(*Interpreter) {
 	idx := instr.ParseU16(c.code, c.ip+1)
 	c.ip += 3
 	if idx < len(c.globals) && scalarSlot(c.globals[idx]) {
@@ -179,7 +179,7 @@ func stackGlobalSet(c *threader) func(*Interpreter) {
 }
 
 //op:global.tee
-func stackGlobalTee(c *threader) func(*Interpreter) {
+func stackGlobalTee(c *stackCompiler) func(*Interpreter) {
 	idx := instr.ParseU16(c.code, c.ip+1)
 	c.ip += 3
 	if idx < len(c.globals) && scalarSlot(c.globals[idx]) {
@@ -213,7 +213,7 @@ func stackGlobalTee(c *threader) func(*Interpreter) {
 }
 
 //op:upval.get
-func stackUpvalGet(c *threader) func(*Interpreter) {
+func stackUpvalGet(c *stackCompiler) func(*Interpreter) {
 	idx := int(c.code[c.ip+1])
 	c.ip += 2
 	if idx < len(c.captures) && scalarSlot(c.captures[idx]) {
@@ -245,7 +245,7 @@ func stackUpvalGet(c *threader) func(*Interpreter) {
 }
 
 //op:upval.set
-func stackUpvalSet(c *threader) func(*Interpreter) {
+func stackUpvalSet(c *stackCompiler) func(*Interpreter) {
 	idx := int(c.code[c.ip+1])
 	c.ip += 2
 	if idx < len(c.captures) && scalarSlot(c.captures[idx]) {
@@ -278,7 +278,7 @@ func stackUpvalSet(c *threader) func(*Interpreter) {
 }
 
 //op:const.get
-func stackConstGet(c *threader) func(*Interpreter) {
+func stackConstGet(c *stackCompiler) func(*Interpreter) {
 	idx := instr.ParseU16(c.code, c.ip+1)
 	c.ip += 3
 	if idx >= len(c.constants) {

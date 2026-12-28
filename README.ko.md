@@ -195,7 +195,7 @@ defer vm.Close()
 ## 아키텍처
 
 ```text
-Program → Verify → optimize? → interp.New (verify) → threaded ⇄ native (ARM64)
+Program → Verify → optimize? → interp.New (verify) → interpreter ⇄ native (ARM64)
 ```
 
 스레디드 인터프리터가 의미론적 기준이자 전체 실행 엔진입니다. ARM64에서 JIT는 프로그램이 컴파일 비용을 회수할 만큼 실행된 뒤 hot function에 네이티브 실행을 추가하고(`WithThreshold`), 지원하지 않는 경로는 스레디드 실행으로 돌아갑니다.

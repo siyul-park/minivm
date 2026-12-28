@@ -216,7 +216,7 @@ const (
 	OpArrayBound
 	// OpBox is its one scalar argument as an owned boxed reference: an i64
 	// outside the inline range becomes a fresh heap cell with count 1, as
-	// threaded boxing makes it. It writes the heap, so no two boxes merge or
+	// stack-code boxing makes it. It writes the heap, so no two boxes merge or
 	// hoist: the owner of each result releases it once.
 	OpBox
 

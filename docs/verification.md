@@ -9,7 +9,7 @@ Static validation of untrusted bytecode.
 | verifier | `program/verify.go` |
 | opcode metadata | `instr/type.go` |
 | opcode semantics | `instruction-set.md` |
-| runtime checks | `interp/threaded.go` |
+| runtime checks | `interp/stack_ops.go` |
 
 `program.New` trusts input. `interp.New` and `interp.NewPool` verify a `program.Program.Clone` snapshot of their input and build from that snapshot, returning the `*program.VerifyError` on rejection, or `ErrUnresolved` for a program that still has imports; later mutation of the input program, including its function constants, does not change execution. Type objects (`Types`, function signatures) are shared with the snapshot and `MUST NOT` be mutated. `interp.MustNew` is the panicking form for known-good programs. `program.Verify` rejects a nil program with `ErrNil`.
 

@@ -36,7 +36,7 @@ type policy struct {
 	// code. It folds both into one load to keep call inlinable.
 	gates []bool
 	// headers indexes every observed OSR header by (address, ip): drain looks
-	// a failed OSR unit's header up here to restore its threaded handler.
+	// a failed OSR unit's header up here to restore its stack handler.
 	headers map[key]*header
 }
 
@@ -46,7 +46,7 @@ type unit struct {
 	// automatic call threshold 4×.
 	backoff uint8
 	// trivial marks, under the automatic policy, an address whose every run
-	// executes fewer than short instructions (length): Go runs it threaded,
+	// executes fewer than short instructions (length): Go runs it stack code,
 	// and only its native callers' served calls count it (replay).
 	trivial bool
 	// refutes counts the address's refuted speculations since its last
@@ -67,14 +67,14 @@ type key struct {
 
 // header is one OSR entry's observation state — a loop header, or loop-free
 // module code's ip 0 — owned by the wrapper closure that replaces its
-// threaded handler when the JIT is constructed.
+// stack handler when the JIT is constructed.
 type header struct {
 	address, ip int
 	fn          *types.Function
 	// module reports whether fn completes through TermComplete instead of
 	// returning through TermReturn.
 	module bool
-	// inner is h's own threaded handler, restored in place of the observer
+	// inner is h's own stack handler, restored in place of the observer
 	// once h is known to never resolve.
 	inner func(*Interpreter)
 	// entry reports that h observes module code's ip 0, once per Run.
@@ -120,7 +120,7 @@ const tolerance = 8
 
 // The automatic policy (WithThreshold(0)). One wake — analysis, the first
 // compiles, and their garbage — costs ~0.3–0.6 ms of the interpreter's time,
-// so a dormant JIT waits for ~30 ms of threaded work before it can cost a
+// so a dormant JIT waits for ~30 ms of stack-code work before it can cost a
 // program 2 %: dormancy frame entries and taken back edges at ~15 ns. A Run
 // spends a 32nd of it.
 const (
@@ -133,7 +133,7 @@ const (
 	ceiling = floor << (2 * steps)
 	// short is the fewest instructions a run must execute to repay a Go
 	// entry: the entry's ~15 ns round trip over the ~0.5 ns native code saves
-	// per threaded instruction.
+	// per stack-code instruction.
 	short = 32
 )
 
@@ -246,7 +246,7 @@ func (p *policy) release() error {
 
 // admit is a direct CALL's decision: it records the callee seen when the
 // call owns its target, and returns addr's published code, nil when the call
-// runs threaded: the function has captures, the native records are full (full),
+// runs in stack code: the function has captures, the native records are full (full),
 // or no code is published yet, which counts the call toward compilation.
 func (p *policy) admit(i *Interpreter, addr int, fn *types.Function, release, full bool) *jit.Code {
 	if release {
@@ -264,7 +264,7 @@ func (p *policy) admit(i *Interpreter, addr int, fn *types.Function, release, fu
 }
 
 // reached records the callee of a call the interpreter replays with see, and
-// counts it: a closure callee is counted, since the threaded closure CALL has
+// counts it: a closure callee is counted, since the stack-code closure CALL has
 // no native hook; so is trivial code, whose hook is gated.
 func (p *policy) reached(i *Interpreter, ref int) {
 	if ref <= 0 || ref >= i.heap.Len() {
@@ -370,8 +370,8 @@ func (p *policy) waits(c *Continuation) bool {
 	return false
 }
 
-// awaited reports whether a loop header that threaded code of the function at
-// addr has reached still waits for its code, at which a body that threaded
+// awaited reports whether a loop header that stack code of the function at
+// addr has reached still waits for its code, at which a body that stack
 // code suspended becomes native.
 func (p *policy) awaited(addr int) bool {
 	return addr < len(p.units) && slices.ContainsFunc(p.units[addr].headers, func(h *header) bool { return h.count > 0 && h.code == nil })
@@ -389,7 +389,7 @@ func (p *policy) ledger(code *jit.Code, h *header) *jit.Ledger {
 
 // reject records exit, a deopt that refuted a speculation, and judges it. A
 // deopt at a CALL also records the callee on the materialized stack with see:
-// the threaded CALL records none when its callee's hook is gated, or is a
+// the stack-code CALL records none when its callee's hook is gated, or is a
 // closure's, so this deopt is how a compiled site learns its callee.
 func (p *policy) reject(i *Interpreter, exit *jit.Exit, entered, code *jit.Code, h *header) bool {
 	p.feedback.record(exit)
@@ -477,7 +477,7 @@ func (p *policy) header(code *jit.Code) *header {
 	return p.headers[key{code.Address, code.IP}]
 }
 
-// observe wraps every loop header's threaded handler of fn at addr with OSR
+// observe wraps every loop header's stack handler of fn at addr with OSR
 // observation, address 0 (module code) included, entering through enter.
 //
 // Module code is also observed at ip 0, whether or not it has loops: its
@@ -521,7 +521,7 @@ func (p *policy) observe(i *Interpreter, addr int, fn *types.Function, enter fun
 	}
 }
 
-// observer wraps h's own threaded handler. Once resolved (h.code set), its
+// observer wraps h's own stack handler. Once resolved (h.code set), its
 // steady cost is one field read and a call either into native code (enter)
 // or straight through to the handler; a header that enters native code never
 // falls through to it itself, since native code always leaves the interpreter
@@ -650,7 +650,7 @@ func (p *policy) invalidateHeader(i *Interpreter, h *header, code *jit.Code) {
 	p.disable(i, h)
 }
 
-// disable restores h's threaded handler and forgets h.
+// disable restores h's stack handler and forgets h.
 func (p *policy) disable(i *Interpreter, h *header) {
 	i.code[h.address][h.ip] = h.inner
 	delete(p.headers, key{h.address, h.ip})

@@ -2,7 +2,7 @@ package interp
 
 import (
 	"github.com/siyul-park/minivm/instr"
-	compiled "github.com/siyul-park/minivm/internal/threaded"
+	"github.com/siyul-park/minivm/internal/register"
 	"github.com/siyul-park/minivm/types"
 )
 
@@ -15,7 +15,7 @@ const (
 	// releasing is after the node: its result stands, and it releases what it
 	// took.
 	releasing
-	// waiting is at the node, for exact code, which owns the stack from the
+	// waiting is at the node, for stack code, which owns the stack from the
 	// node's operands up. A frame below another waits whatever its phase says.
 	waiting
 )
@@ -30,7 +30,7 @@ func (i *Interpreter) charge(w int, next *node) *node {
 }
 
 // poll runs a safepoint with the running frame standing before next, which a
-// hook reads as exact code leaves it. It returns next, or nil when the frame is
+// hook reads as stack code leaves it. It returns next, or nil when the frame is
 // no longer one of register code.
 func (i *Interpreter) poll(next *node) *node {
 	f := i.record(next)
@@ -44,27 +44,27 @@ func (i *Interpreter) poll(next *node) *node {
 	return next
 }
 
-// fail raises err at n, as the exact handler of its instruction would.
+// fail raises err at n, as the stack handler of its instruction would.
 func (i *Interpreter) fail(n *node, err error) {
 	i.record(n)
 	panic(err)
 }
 
-// depart leaves register code at n: the frame becomes exact, and the exact
+// depart leaves register code at n: the frame becomes stack code, and the stack
 // handler of n's instruction runs it, raising what n could not do.
 func (i *Interpreter) depart(n *node) *node {
 	f := i.fr
 	f.at, f.phase = n, standing
 	i.restoreFrame(i.fp - 1)
-	if exact := i.registers.exact[f.addr]; f.ip < len(exact) {
-		exact[f.ip](i)
+	if stack := i.registers.stackCode[f.addr]; f.ip < len(stack) {
+		stack[f.ip](i)
 	}
 	return nil
 }
 
 // stray leaves register code past n, whose operation gave a result of another
 // kind than its form states: results replace the operands of the instruction
-// on the exact stack.
+// on the stack, as stack code leaves them.
 func (i *Interpreter) stray(n *node, results ...types.Boxed) *node {
 	f := i.fr
 	var held []types.Boxed
@@ -130,32 +130,32 @@ func (i *Interpreter) release(n *node, w types.Boxed) {
 }
 
 // expose states the running register frame for host code: its offset, and the
-// stack above it free. Exact code that runs for the frame has stated both.
+// stack above it free. Stack code that runs for the frame has stated both.
 func (i *Interpreter) expose() {
 	if f := i.fr; f.routine != nil && f.phase != waiting {
 		f.ip, i.sp = f.at.src.IP, f.bp+f.routine.size
 	}
 }
 
-// boxTakes boxes the raw i64 words of the operands from base that exact code
+// boxTakes boxes the raw i64 words of the operands from base that stack code
 // reads.
 func (i *Interpreter) boxTakes(base int, takes []types.Kind) {
 	for j, k := range takes {
 		if k == types.KindI64 {
-			i.stack[base+j] = i.settle(i.stack[base+j])
+			i.stack[base+j] = i.boxRaw(i.stack[base+j])
 		}
 	}
 }
 
-// runExact runs the exact handler of n's instruction on the stack up to sp,
+// runExact runs the stack handler of n's instruction on the stack up to sp,
 // the operands below it staying in registers, and resumes register code when
 // the instruction returns to the frame.
-func (i *Interpreter) runExact(n *node, sp int) *node {
+func (i *Interpreter) runStack(n *node, sp int) *node {
 	f, r := i.fr, i.registers
 	f.phase, f.ip = waiting, n.src.IP
 	i.sp = sp
 	depth, lent := i.fp, len(r.lent)
-	r.exact[f.addr][f.ip](i)
+	r.stackCode[f.addr][f.ip](i)
 	i.reclaim(lent)
 	// The handler may have run host code, also one that left the frame.
 	if i.done != nil {
@@ -194,7 +194,7 @@ func (i *Interpreter) afterHost(next *node) *node {
 }
 
 // stop ends the run at a safepoint without a panic, which no handler of the
-// program may catch: dispatch returns err once the exact frame waits at park.
+// program may catch: dispatch returns err once the stack frame waits at park.
 func (i *Interpreter) stop(err error) *node {
 	i.restoreFrames()
 	i.stopped, i.parked, i.fr.ip = err, i.fr.ip, park
@@ -208,7 +208,7 @@ func (i *Interpreter) record(n *node) *frame {
 	return f
 }
 
-// restoreFrames makes every register frame from floor up an exact one, so that
+// restoreFrames makes every register frame from floor up a stack one, so that
 // handler search, unwinding and suspension read them.
 func (i *Interpreter) restoreFrames() {
 	if i.registers == nil {
@@ -222,14 +222,14 @@ func (i *Interpreter) restoreFrames() {
 	i.reclaim(i.registers.base)
 }
 
-// resumeAt continues register code after n, whose results exact code left above
+// resumeAt continues register code after n, whose results stack code left above
 // the operands it kept.
 func (i *Interpreter) resumeAt(n *node) *node {
 	f := i.fr
 	i.regs = i.frameWindow(f.bp)
 	base := f.bp + f.routine.slots + n.src.Low
 	gives, next := n.src.Gives, n.next
-	if f.clause > 0 && n.src.Form.Op == compiled.OpResume {
+	if f.clause > 0 && n.src.Form.Op == register.OpResume {
 		gives, next = n.x.gives[f.clause-1], n.x.table[f.clause-1]
 		f.clause = 0
 	}
@@ -249,7 +249,7 @@ func (i *Interpreter) resumeAt(n *node) *node {
 	return next
 }
 
-// restoreFrame makes the register frame in slot k an exact one, and the frame
+// restoreFrame makes the register frame in slot k a stack one, and the frame
 // below, when it runs register code, wait for it. It does not fail: register
 // code already paid for these values, so their boxes may pass the heap limit.
 func (i *Interpreter) restoreFrame(k int) {
@@ -274,7 +274,7 @@ func (i *Interpreter) restoreFrame(k int) {
 		stack = stack[:n.src.Low]
 	case f.phase == releasing:
 		// The next node also has the operands pushed without a node, which
-		// exact code has not reached: it holds as many as n leaves.
+		// stack code has not reached: it holds as many as n leaves.
 		row := instr.TypeOf(instr.Opcode(u.fn.Code[n.src.IP]))
 		after := u.code.Frame(int(n.next.index)).Stack
 		stack = after[:min(len(after), len(stack)-len(row.Pop)+len(row.Push))]
@@ -284,7 +284,7 @@ func (i *Interpreter) restoreFrame(k int) {
 	// Operands first: one may still be in a slot, which holds a raw word.
 	for j, v := range stack {
 		var w types.Boxed
-		if v.Location == compiled.InConst {
+		if v.Location == register.InConst {
 			w = constant(v.Kind, v.Imm)
 		} else {
 			w = r.get(v.Reg)
@@ -304,7 +304,7 @@ func (i *Interpreter) restoreFrame(k int) {
 		}
 	}
 
-	// A register frame may hold no count of its callee; an exact one does.
+	// A register frame may hold no count of its callee; a stack one does.
 	if !f.release && f.ref > 0 {
 		i.heap.Inc(f.ref, 1)
 		f.release = true
@@ -328,7 +328,7 @@ func (f *frame) next() int {
 
 // operand is the boxed word of a value of kind held as word, whose i64 is raw
 // and whose reference the frame holds only when owned. Register frames and
-// native ones turn into exact ones through it. It may pass the heap limit:
+// native ones turn into stack ones through it. It may pass the heap limit:
 // the caller lifts it.
 func (i *Interpreter) operand(kind types.Kind, word uint64, owned bool) types.Boxed {
 	v := fromWord(i, kind, word)
@@ -341,16 +341,16 @@ func (i *Interpreter) operand(kind types.Kind, word uint64, owned bool) types.Bo
 // lendRaw boxes the raw i64 word of a slot for a host call, which borrows the cell
 // until it returns.
 func (i *Interpreter) lendRaw(word types.Boxed) types.Boxed {
-	v := i.settle(word)
+	v := i.boxRaw(word)
 	if v.IsRef() {
 		i.registers.lent = append(i.registers.lent, v)
 	}
 	return v
 }
 
-// settle boxes the raw i64 word w for exact code. Register code already paid
+// boxRaw boxes the raw i64 word w for stack code. Register code already paid
 // for the value, so its cell may pass the heap limit.
-func (i *Interpreter) settle(w types.Boxed) types.Boxed {
+func (i *Interpreter) boxRaw(w types.Boxed) types.Boxed {
 	if v := int64(w); types.IsBoxable(v) {
 		return types.BoxI64(v)
 	}

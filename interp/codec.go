@@ -345,7 +345,7 @@ func (r *Registry) compile(t reflect.Type, seen map[reflect.Type]*conversion) (*
 	seen[t] = p
 
 	switch {
-	case r.registered(p), p.converting(), p.native():
+	case r.registerHandlers(p), p.converting(), p.native():
 	default:
 		if err := r.structure(p, seen); err != nil {
 			delete(seen, t)
@@ -693,7 +693,7 @@ func (r *Registry) unmarshalSeq(t, elem reflect.Type) UnmarshalerFunc {
 }
 
 // registered copies a construction-time registration into p.
-func (r *Registry) registered(p *conversion) bool {
+func (r *Registry) registerHandlers(p *conversion) bool {
 	e, ok := r.entries[p.typ]
 	if !ok {
 		return false

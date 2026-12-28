@@ -117,14 +117,14 @@ const (
 	// ClassDeopt is an exit that refutes a speculation: the interpreter judges
 	// it by feedback, not by cost.
 	ClassDeopt
-	// ClassTrap is an exit where the program itself faults: threaded code runs
+	// ClassTrap is an exit where the program itself faults: stack code runs
 	// the operation again and raises the trap. It costs nothing.
 	ClassTrap
 )
 
 const (
 	// ExitDeopt abandons native code: the interpreter rebuilds Frames and
-	// continues threaded.
+	// continues in stack code.
 	ExitDeopt Kind = iota
 	// ExitBridge suspends native code for the interpreter to perform Code,
 	// then resumes it.
@@ -148,7 +148,7 @@ const (
 	// interpreter to ready the image of the continuation its prompt holds
 	// the handle of, with what native code writes only scalars beside: at
 	// the SUSPEND, the capacity of every frame, the stack, and the tag; in
-	// each activation it captures, the frame's function, threaded code, and
+	// each activation it captures, the frame's function, stack code, and
 	// reference. It always resumes native code: with no heap room for a
 	// shared handle's new one, it clears the prompt's Tags, so the search
 	// native code retries falls back.

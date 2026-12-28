@@ -75,7 +75,7 @@ func structSetHost(i *Interpreter, s *HostStruct, at int32, v types.Boxed) error
 }
 
 //op:struct.new
-func stackStructNew(c *threader) func(*Interpreter) {
+func stackStructNew(c *stackCompiler) func(*Interpreter) {
 	idx := instr.ParseU16(c.code, c.ip+1)
 	c.ip += 3
 	if idx >= len(c.types) {

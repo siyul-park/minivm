@@ -7,7 +7,7 @@ import (
 )
 
 //op:nop
-func stackNop(c *threader) func(*Interpreter) {
+func stackNop(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
 		i.fr.ip++
@@ -15,7 +15,7 @@ func stackNop(c *threader) func(*Interpreter) {
 }
 
 //op:unreachable
-func stackUnreachable(c *threader) func(*Interpreter) {
+func stackUnreachable(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
 		i.fr.ip++
@@ -24,7 +24,7 @@ func stackUnreachable(c *threader) func(*Interpreter) {
 }
 
 //op:drop
-func stackDrop(c *threader) func(*Interpreter) {
+func stackDrop(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
 		if i.sp == 0 {
@@ -38,7 +38,7 @@ func stackDrop(c *threader) func(*Interpreter) {
 }
 
 //op:dup
-func stackDup(c *threader) func(*Interpreter) {
+func stackDup(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
 		if i.sp == 0 {
@@ -56,7 +56,7 @@ func stackDup(c *threader) func(*Interpreter) {
 }
 
 //op:swap
-func stackSwap(c *threader) func(*Interpreter) {
+func stackSwap(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
 		if i.sp < 2 {
@@ -68,7 +68,7 @@ func stackSwap(c *threader) func(*Interpreter) {
 }
 
 //op:select
-func stackSelect(c *threader) func(*Interpreter) {
+func stackSelect(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
 		if i.sp < 3 {

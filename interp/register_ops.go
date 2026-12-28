@@ -6,7 +6,7 @@ import (
 	"math"
 
 	"github.com/siyul-park/minivm/instr"
-	compiled "github.com/siyul-park/minivm/internal/threaded"
+	compiled "github.com/siyul-park/minivm/internal/register"
 	"github.com/siyul-park/minivm/types"
 )
 
@@ -19,8 +19,8 @@ type variant struct {
 	branch bool
 }
 
-// registered holds the handler of every form of the declared opcodes.
-var registered = map[variant]handler{
+// registerHandlers holds the handler of every form of the declared opcodes.
+var registerHandlers = map[variant]handler{
 	{
 		branch: true,
 		code:   instr.F32_EQ,

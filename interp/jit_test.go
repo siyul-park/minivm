@@ -26,7 +26,7 @@ type mapKey struct {
 	shift uint64
 }
 
-// castCase is one operand cast to one reference type: threaded casts it when
+// castCase is one operand cast to one reference type: stack-code casts it when
 // hit, and native code leaves it to the interpreter when serve.
 type castCase struct {
 	name   string
@@ -109,7 +109,7 @@ var castValues = []struct {
 	{"heap i32 cell", nil, heapCell{types.I32(7)}, 2},
 	{"heap i64 cell", nil, heapCell{types.I64(9)}, 3},
 	{"heap f32 cell", nil, heapCell{types.F32(1.5)}, 4},
-	// A denormal, whose bits fit an inline i64: threaded makes no temporary
+	// A denormal, whose bits fit an inline i64: stack code makes no temporary
 	// cell of fold's i64.reinterpret_f64 that native code keeps raw.
 	{"heap f64 cell", nil, heapCell{types.F64(math.Float64frombits(0x123456789ABC))}, 5},
 	{"string", nil, types.String("hello"), -1},
@@ -350,7 +350,7 @@ func liveOf(vm *interp.Interpreter) int {
 	return live
 }
 
-// fits returns the smallest heap limit threaded code runs prog within. An
+// fits returns the smallest heap limit stack code runs prog within. An
 // unlimited Run's HeapLen bounds it, and a larger limit never fails where a
 // smaller one passes, so it is searched by halves.
 func fits(t *testing.T, prog *program.Program) int {
@@ -690,7 +690,7 @@ func sumFunction(t *testing.T) *types.Function {
 }
 
 // divFunction returns 10 / n (i32), so a zero divisor traps inside the
-// function body threaded, and inside native code as an ExitDeopt at the
+// function body stack code, and inside native code as an ExitDeopt at the
 // I32_DIV_S check.
 func divFunction() *types.Function {
 	b := instr.NewBuilder()
@@ -1225,7 +1225,7 @@ func fib(t *testing.T, n int) *program.Program {
 	return program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(fib))
 }
 
-// requireNative requires nativeEndings' native ending to equal threaded's.
+// requireNative requires nativeEndings' native ending to equal stack code's.
 func requireNative(t *testing.T, prog *program.Program) {
 	t.Helper()
 	want, got := nativeEndings(t, prog)
@@ -1248,19 +1248,19 @@ func requireNatives(t *testing.T, progs []nativeProg) {
 	require.Equal(t, want, got)
 }
 
-// nativeEndings runs prog threaded, then natively until a Run
-// enters native code and never bridges or deopts, and returns threaded's ending
+// nativeEndings runs prog stack code, then natively until a Run
+// enters native code and never bridges or deopts, and returns stack code's ending
 // and that Run's.
 func nativeEndings(t *testing.T, prog *program.Program) (want, got ending) {
 	t.Helper()
 
-	threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-	defer threaded.Close()
-	require.NoError(t, seedCell(threaded, prog))
-	require.NoError(t, threaded.Run(context.Background()))
-	value, err := threaded.Pop()
+	interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+	defer interpreted.Close()
+	require.NoError(t, seedCell(interpreted, prog))
+	require.NoError(t, interpreted.Run(context.Background()))
+	value, err := interpreted.Pop()
 	require.NoError(t, err)
-	want = ending{plain(value), objectsOf(threaded)}
+	want = ending{plain(value), objectsOf(interpreted)}
 
 	profiler := prof.New()
 	vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
@@ -1291,7 +1291,7 @@ func nativeEndings(t *testing.T, prog *program.Program) (want, got ending) {
 	return want, got
 }
 
-// runProgram runs prog threaded and returns the single value it leaves on
+// runProgram runs prog stack code and returns the single value it leaves on
 // the stack.
 func runProgram(t *testing.T, prog *program.Program) types.Value {
 	t.Helper()
@@ -1303,7 +1303,7 @@ func runProgram(t *testing.T, prog *program.Program) types.Value {
 	return v
 }
 
-// runProgramErr runs prog threaded with opts and returns Run's error.
+// runProgramErr runs prog stack code with opts and returns Run's error.
 func runProgramErr(t *testing.T, prog *program.Program, opts ...interp.Option) error {
 	t.Helper()
 	vm := interp.MustNew(prog, opts...)
@@ -1483,7 +1483,7 @@ func i64Const(v int64) func(b *instr.Builder) {
 	return func(b *instr.Builder) { b.Emit(instr.I64_CONST, uint64(v)) }
 }
 
-// compareNative runs prog threaded, then natively at threshold 1 until native
+// compareNative runs prog stack code, then natively at threshold 1 until native
 // code has run it, and requires the same value and objectsOf once each run's
 // module locals are released: Module code in
 // pass-system.md makes them not program semantics, and native completion leaves
@@ -1514,7 +1514,7 @@ func compareSettled(t *testing.T, prog *program.Program) (map[string]float64, fl
 	})
 }
 
-// compareRuns requires compareEndings' native ending to equal threaded's, and
+// compareRuns requires compareEndings' native ending to equal stack code's, and
 // returns the exits of the last run and the deopts of all runs.
 func compareRuns(t *testing.T, prog *program.Program, done func(run) bool) (map[string]float64, float64) {
 	t.Helper()
@@ -1523,17 +1523,17 @@ func compareRuns(t *testing.T, prog *program.Program, done func(run) bool) (map[
 	return exits, deopts
 }
 
-// compareEndings runs prog threaded once and natively at threshold 1 until done
-// holds for a run, and returns threaded's ending, the last native run's, the
+// compareEndings runs prog stack code once and natively at threshold 1 until done
+// holds for a run, and returns stack code's ending, the last native run's, the
 // exits of the last run and the deopts of all runs.
 func compareEndings(t *testing.T, prog *program.Program, done func(run) bool) (want, got ending, exits map[string]float64, deopts float64) {
 	t.Helper()
 
-	threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-	defer threaded.Close()
-	require.NoError(t, seedCell(threaded, prog))
-	require.NoError(t, threaded.Run(context.Background()))
-	value, err := threaded.Pop()
+	interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+	defer interpreted.Close()
+	require.NoError(t, seedCell(interpreted, prog))
+	require.NoError(t, interpreted.Run(context.Background()))
+	value, err := interpreted.Pop()
 	require.NoError(t, err)
 	release := func(vm *interp.Interpreter) error {
 		for j := range prog.Locals {
@@ -1543,8 +1543,8 @@ func compareEndings(t *testing.T, prog *program.Program, done func(run) bool) (w
 		}
 		return nil
 	}
-	require.NoError(t, release(threaded))
-	want = ending{plain(value), objectsOf(threaded)}
+	require.NoError(t, release(interpreted))
+	want = ending{plain(value), objectsOf(interpreted)}
 
 	profiler := prof.New()
 	vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))

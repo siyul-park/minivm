@@ -70,7 +70,7 @@ type Assembly struct {
 	// an i64 parameter inline (SBFX), never through the heap.
 	Arguments []types.Kind
 	// Borrows reports, per parameter, whether the function borrows it
-	// (transform.Borrows); nil for an OSR unit, whose threaded-entered frame
+	// (transform.Borrows); nil for an OSR unit, whose stack-code-entered frame
 	// owns every slot.
 	Borrows []bool
 }

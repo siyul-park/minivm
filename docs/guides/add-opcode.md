@@ -13,7 +13,7 @@ End-to-end checklist.
 | verifier | `program/verify.go` |
 | declaration and meaning | `interp/op_*.go`, one file per subject |
 | handler generation | `internal/codegen/` |
-| generated tables | `interp/threaded.go`, `interp/register_ops.go` |
+| generated tables | `interp/stack_ops.go`, `interp/register_ops.go` |
 | ARM64 encoding | `internal/asm/arm64/` |
 | SSA operation, effects, verify rule | `internal/ssa/` |
 | opcode↔operation table | `internal/transform/opcode.go` |
@@ -47,7 +47,7 @@ Every opcode is declared once: a handwritten Go function in `interp/op_*.go` mar
 | Kind | Signature | Generated |
 |---|---|---|
 | value | a function over the operands, lowest on the stack first, such as `func i32Add(x, y int32) int32` | a handler of each tier, one per representation of the operands |
-| stack | `func(c *threader) func(*Interpreter)`, which decodes the immediates and returns the handler | nothing: the table holds the function |
+| stack | `func(c *stackCompiler) func(*Interpreter)`, which decodes the immediates and returns the handler | nothing: the table holds the function |
 | register | `func(n *node, i *Interpreter) *node`, for an opcode that has a stack declaration | nothing: the table holds the function |
 
 An opcode that computes a value from its operands is a value declaration. One that needs the frame, the stack, or immediates is a stack declaration, and also a register declaration where register code runs it itself.
@@ -81,7 +81,7 @@ An opcode the native tier does not lower stays an `exec` and is handled by the e
 A new lowering `MUST`:
 
 - return `false` before changing lowering state when unsupported;
-- preserve the threaded ownership and failure semantics;
+- preserve the stack-code ownership and failure semantics;
 - use the runtime contract in `jit-internals.md` rather than duplicate interpreter behavior.
 
 See `jit-internals.md` and `internal/jit/arm64/machine.go` for the current set.

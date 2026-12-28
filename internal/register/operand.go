@@ -1,6 +1,62 @@
-package threaded
+package register
 
-import "github.com/siyul-park/minivm/types"
+import (
+	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/types"
+)
+
+// shuffle moves operands without reading them.
+func (p *pass) shuffle(code instr.Opcode) {
+	top := len(p.stack) - 1
+	if top < 0 || code == instr.SWAP && top < 1 {
+		p.leave()
+		return
+	}
+	o := p.stack[top]
+	switch code {
+	case instr.DROP:
+		if o.loc == InReg && o.kind == types.KindRef {
+			p.emit(Node{Form: Form{Op: OpRelease, Kind: types.KindRef}, A: p.reg(top)})
+		}
+		p.stack = p.stack[:top]
+	case instr.DUP:
+		if o.loc == InReg {
+			p.emit(Node{Form: Form{Op: OpMove, Kind: o.kind}, A: p.reg(top), Dst: p.reg(top + 1)})
+		}
+		p.push(o)
+	default:
+		if p.stack[top].loc == InReg || p.stack[top-1].loc == InReg {
+			p.settle(top - 1)
+			p.settle(top)
+			p.emit(Node{Form: Form{Op: OpSwap, Kind: types.KindAny}, A: p.reg(top - 1), B: p.reg(top)})
+		}
+		p.stack[top-1], p.stack[top] = p.stack[top], p.stack[top-1]
+	}
+}
+
+// choose branches on the i32 on top.
+func (p *pass) choose(inst instr.Instruction) {
+	top := len(p.stack) - 1
+	if top < 0 || p.stack[top].kind.Repr() != types.KindI32 {
+		p.leave()
+		return
+	}
+	a := p.read(top)
+	p.flush(top)
+	targets := instr.Targets(p.body, p.ip)
+	if inst.Opcode() == instr.BR_IF {
+		node := p.emit(Node{Form: Form{Op: OpBrIf, Kind: types.KindAny}, A: a})
+		p.stack = p.stack[:top]
+		p.branch(node, true, none, targets[0])
+		return
+	}
+	node := p.emit(Node{Form: Form{Op: OpBrTable, Kind: types.KindAny}, A: a, Table: make([]int, len(targets))})
+	p.stack = p.stack[:top]
+	for i, target := range targets {
+		p.branch(node, false, i, target)
+	}
+	p.live = false
+}
 
 // flush puts the first n operands in their stack positions.
 func (p *pass) flush(n int) {

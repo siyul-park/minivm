@@ -5,17 +5,17 @@ import (
 	"unsafe"
 
 	"github.com/siyul-park/minivm/instr"
-	compiled "github.com/siyul-park/minivm/internal/threaded"
+	"github.com/siyul-park/minivm/internal/register"
 	"github.com/siyul-park/minivm/internal/transform"
 	"github.com/siyul-park/minivm/types"
 )
 
-// Register code runs what internal/threaded compiles. A node's handler returns
+// Register code runs what internal/register compiles. A node's handler returns
 // the next node, and nil when the running frame is no longer one of register
-// code: it left, it pushed an exact frame, or it returned to an exact one. The
-// exact dispatch goes on from there.
+// code: it left, it pushed a stack frame, or it returned to a stack one. The
+// stack dispatch goes on from there.
 //
-// A register frame has the layout of an exact one, and holds in its registers
+// A register frame has the layout of a stack one, and holds in its registers
 // the boxed word of every value but an i64, which is raw. A reference in a
 // slot or a constant is borrowed; one in its own stack position is owned.
 
@@ -27,7 +27,7 @@ type window struct {
 	base unsafe.Pointer
 }
 
-// node is one compiled.Node bound to its handler.
+// node is one register.Node bound to its handler.
 type node struct {
 	run  handler
 	a    uint16
@@ -42,8 +42,8 @@ type node struct {
 	// k is the constant word of the node, boxed but for an i64.
 	k         uint64
 	next, alt *node
-	src       *compiled.Node
-	// x is what only calls, tables, types and exact handlers need.
+	src       *register.Node
+	// x is what only calls, tables, types and stack handlers need.
 	x *link
 }
 
@@ -75,7 +75,7 @@ type link struct {
 
 // routine is one function in register code.
 type routine struct {
-	code *compiled.Code
+	code *register.Code
 	fn   *types.Function
 	addr int
 	// params and returns count the signature, slots the params and locals,
@@ -92,7 +92,7 @@ type routine struct {
 	// there.
 	entries []int
 	start   *node
-	// resume is the code of a register frame that waits for exact code.
+	// resume is the code of a register frame that waits for stack code.
 	resume []func(*Interpreter)
 }
 
@@ -100,9 +100,9 @@ type routine struct {
 type registers struct {
 	module   transform.Module
 	routines []*routine
-	// exact is the exact code of each function without the entries into
+	// stackCode is the stack code of each function without the entries into
 	// register code, which i.code carries.
-	exact [][]func(*Interpreter)
+	stackCode [][]func(*Interpreter)
 	// entered marks a function entered once: a function without a loop takes
 	// register code on its second entry.
 	entered []bool
@@ -129,21 +129,21 @@ func newRegisters() *registers {
 	return &registers{}
 }
 
-// attachRegisters puts the entries into register code in front of the exact
+// attachRegisters puts the entries into register code in front of the stack
 // code of the function at addr.
 func (i *Interpreter) attachRegisters(addr int, fn *types.Function) {
 	r := i.registers
-	if n := addr + 1 - len(r.exact); n > 0 {
-		r.exact = append(r.exact, make([][]func(*Interpreter), n)...)
+	if n := addr + 1 - len(r.stackCode); n > 0 {
+		r.stackCode = append(r.stackCode, make([][]func(*Interpreter), n)...)
 		r.routines = append(r.routines, make([]*routine, n)...)
 		r.entered = append(r.entered, make([]bool, n)...)
 	}
-	exact := i.code[addr]
-	r.exact[addr], r.routines[addr], r.entered[addr] = exact, nil, false
+	stack := i.code[addr]
+	r.stackCode[addr], r.routines[addr], r.entered[addr] = stack, nil, false
 
-	code := slices.Clone(exact)
+	code := slices.Clone(stack)
 	hook := func(ip int) {
-		inner := exact[ip]
+		inner := stack[ip]
 		code[ip] = func(i *Interpreter) {
 			if !i.enterRegisters(addr, ip) {
 				inner(i)
@@ -161,7 +161,7 @@ func (i *Interpreter) attachRegisters(addr int, fn *types.Function) {
 	i.code[addr] = code
 }
 
-// enterRegisters turns the exact frame at ip of the function at addr into a register
+// enterRegisters turns the stack frame at ip of the function at addr into a register
 // one and runs it, when it stands as an entry of the register code takes it.
 func (i *Interpreter) enterRegisters(addr, ip int) bool {
 	f := i.fr
@@ -197,7 +197,7 @@ func (i *Interpreter) enterRegisters(addr, ip int) bool {
 // detachRegisters forgets the function a removed cell held.
 func (i *Interpreter) detachRegisters(addr int) {
 	if r := i.registers; r != nil && addr < len(r.routines) {
-		r.routines[addr], r.exact[addr], r.entered[addr] = nil, nil, false
+		r.routines[addr], r.stackCode[addr], r.entered[addr] = nil, nil, false
 	}
 }
 
@@ -206,7 +206,7 @@ func (i *Interpreter) detachRegisters(addr int) {
 // args at i.stack[bp:] say what an any param is given.
 func (i *Interpreter) routineFor(addr, bp int) *routine {
 	r := i.registers
-	if addr >= len(r.routines) || r.exact[addr] == nil {
+	if addr >= len(r.routines) || r.stackCode[addr] == nil {
 		return nil
 	}
 	if u := r.routines[addr]; u != nil {
@@ -251,7 +251,7 @@ func (i *Interpreter) compileRoutine(addr int, fn *types.Function, hints []types
 	if r.module.Constants == nil {
 		r.module = newModule(i)
 	}
-	code := compiled.Compile(compiled.Unit{Module: &r.module, Function: fn, Address: addr, Hints: hints})
+	code := register.Compile(register.Unit{Module: &r.module, Function: fn, Address: addr, Hints: hints})
 	u := &routine{code: code, fn: fn, addr: addr, size: code.Size, weight: code.Weight}
 	if fn.Typ != nil {
 		u.params, u.returns = len(fn.Typ.Params), len(fn.Typ.Returns)
@@ -343,48 +343,48 @@ func (i *Interpreter) bindNode(u *routine, n int) {
 	}
 
 	switch form.Op {
-	case compiled.OpValue, compiled.OpBranch:
+	case register.OpValue, register.OpBranch:
 		i.bindValue(u, out, form)
 		if form.Code != instr.SELECT {
 			releases(out)
 		}
-	case compiled.OpMove:
+	case register.OpMove:
 		out.run = moveHandler(form)
-	case compiled.OpConst:
+	case register.OpConst:
 		out.k = uint64(constant(form.Kind, src.Imm))
 		out.run = constHandler(form)
-	case compiled.OpStore:
+	case register.OpStore:
 		out.run = regStore
-	case compiled.OpUnbox:
+	case register.OpUnbox:
 		out.run = regUnbox
 		releases(out)
-	case compiled.OpBox:
+	case register.OpBox:
 		out.run = regBox
-	case compiled.OpSwap:
+	case register.OpSwap:
 		out.run = regSwap
-	case compiled.OpRelease:
+	case register.OpRelease:
 		out.run = regDrop
-	case compiled.OpJump:
+	case register.OpJump:
 		out.run = regJump
-	case compiled.OpBrIf:
+	case register.OpBrIf:
 		out.run = regBrIf
-	case compiled.OpBrTable:
+	case register.OpBrTable:
 		out.x = &link{table: make([]*node, len(src.Table))}
 		for j, t := range src.Table {
 			out.x.table[j] = &u.nodes[t]
 		}
 		out.run = regBrTable
-	case compiled.OpExec:
+	case register.OpExec:
 		out.run = regExec
-	case compiled.OpSuspend:
+	case register.OpSuspend:
 		out.run = regSuspend
-	case compiled.OpResume:
+	case register.OpResume:
 		out.x = &link{table: make([]*node, len(src.Table)), gives: src.Clauses, clause: newClause(u.fn.Code, src.IP)}
 		for j, t := range src.Table {
 			out.x.table[j] = &u.nodes[t]
 		}
 		out.run = regResume
-	case compiled.OpCall:
+	case register.OpCall:
 		out.k = src.Imm
 		out.x = &link{boxes: slices.Contains(src.Takes, types.KindI64), owned: slices.Contains(src.Release, out.a)}
 		if src.Imm != 0 {
@@ -396,11 +396,11 @@ func (i *Interpreter) bindNode(u *routine, n int) {
 		if src.Imm != 0 {
 			out.run = regCall
 		}
-	case compiled.OpTail:
+	case register.OpTail:
 		out.k = src.Imm
 		out.x = &link{}
 		out.run = regTail
-	case compiled.OpReturn:
+	case register.OpReturn:
 		out.b = uint16(len(src.Takes))
 		for _, s := range u.refs {
 			out.k |= 1 << min(s, maxParams)
@@ -409,7 +409,7 @@ func (i *Interpreter) bindNode(u *routine, n int) {
 			out.k |= 1 << maxParams
 		}
 		out.run = regReturn
-	case compiled.OpDone:
+	case register.OpDone:
 		out.run = regDone
 	default:
 		out.run = regDepart
@@ -420,7 +420,7 @@ func (i *Interpreter) bindNode(u *routine, n int) {
 func polls(n *node) {
 	switch w := n.src.Weight; {
 	case w == 0:
-	case n.src.Form.Op == compiled.OpJump:
+	case n.src.Form.Op == register.OpJump:
 		n.run, n.k = regJumpBack, uint64(w)
 	default:
 		first := *n
@@ -432,7 +432,7 @@ func polls(n *node) {
 // bound to run.
 func releases(n *node) {
 	// The operands of an operation on two or three are released together, as
-	// exact code does; a constructor's many are moved, so no Close runs.
+	// stack code does; a constructor's many are moved, so no Close runs.
 	if k := len(n.src.Release); k == 2 || k == 3 {
 		first := *n
 		n.run, n.x = regReleaseAll, &link{first: &first}
@@ -445,17 +445,17 @@ func releases(n *node) {
 }
 
 // bindValue binds the node of a value or a branch to the handler of its form.
-func (i *Interpreter) bindValue(u *routine, out *node, form compiled.Form) {
+func (i *Interpreter) bindValue(u *routine, out *node, form register.Form) {
 	src := out.src
 	out.run = regDepart
 	out.k = src.Imm
 	row := instr.TypeOf(form.Code)
-	if form.Mode != compiled.ModeReg {
+	if form.Mode != register.ModeReg {
 		// Only a binary scalar operation has an immediate, of the kind of
 		// either operand.
 		out.k = uint64(constant(types.Kind(row.Pop[0].Repr()), src.Imm))
 	}
-	// A type operand is resolved once; a bad one raises in exact code.
+	// A type operand is resolved once; a bad one raises in stack code.
 	if slices.Contains(row.Spaces, instr.SpaceType) {
 		idx := int(instr.Instruction(u.fn.Code[src.IP:]).Operand(0))
 		if idx >= len(i.types) {
@@ -463,14 +463,14 @@ func (i *Interpreter) bindValue(u *routine, out *node, form compiled.Form) {
 		}
 		out.x = &link{typ: i.types[idx], kind: i.types[idx].Kind()}
 	}
-	key := variant{code: form.Code, mode: form.Mode, kind: form.Kind, branch: form.Op == compiled.OpBranch}
-	if run, ok := registered[key]; ok {
+	key := variant{code: form.Code, mode: form.Mode, kind: form.Kind, branch: form.Op == register.OpBranch}
+	if run, ok := registerHandlers[key]; ok {
 		out.run = run
 		return
 	}
 	// A kind a handler does not single out is one it reads off the operands.
 	key.kind = types.KindAny
-	if run, ok := registered[key]; ok {
+	if run, ok := registerHandlers[key]; ok {
 		out.run = run
 	}
 }
@@ -490,7 +490,7 @@ func (i *Interpreter) frameWindow(bp int) window {
 	return window{base: unsafe.Add(unsafe.Pointer(unsafe.SliceData(i.stack)), uintptr(bp)*8)}
 }
 
-// holdsKind reports that w is a value of kind k as an exact frame holds it.
+// holdsKind reports that w is a value of kind k as a stack frame holds it.
 func (i *Interpreter) holdsKind(w types.Boxed, k types.Kind) bool {
 	switch {
 	case w.Kind() == k:

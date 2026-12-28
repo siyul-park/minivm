@@ -4,20 +4,20 @@ import (
 	"slices"
 
 	"github.com/siyul-park/minivm/instr"
-	compiled "github.com/siyul-park/minivm/internal/threaded"
+	"github.com/siyul-park/minivm/internal/register"
 	"github.com/siyul-park/minivm/types"
 )
 
 // A continuation whose frames all run register code is resumed and suspended
-// without exact code: its image keeps the registers, and the values that cross
+// without stack code: its image keeps the registers, and the values that cross
 // move from register to register. What these handlers do not take leaves every
-// word as it is to regExec, which runs the exact handler.
+// word as it is to regExec, which runs the stack handler.
 
 // crossing bounds the values a register handler carries over a switch.
 const crossing = 4
 
 // regResume resumes the continuation on top of the node's operands, or else
-// runs the exact RESUME, which delivers to the frame past it or at the clause
+// runs the stack RESUME, which delivers to the frame past it or at the clause
 // it takes.
 func regResume(n *node, i *Interpreter) *node {
 	i.fr.clause = 0
@@ -39,7 +39,7 @@ func regResume(n *node, i *Interpreter) *node {
 	return regExec(n, i)
 }
 
-// regSuspend suspends to the innermost prompt, or else runs the exact SUSPEND.
+// regSuspend suspends to the innermost prompt, or else runs the stack SUSPEND.
 func regSuspend(n *node, i *Interpreter) *node {
 	if next := i.leaveContinuation(n); next != nil {
 		return next
@@ -48,7 +48,7 @@ func regSuspend(n *node, i *Interpreter) *node {
 }
 
 // enterContinuation is the node the suspended continuation runs on at, and nil
-// when exact code has to resume it.
+// when stack code has to resume it.
 func (i *Interpreter) enterContinuation(n *node) *node {
 	f := i.fr
 	takes := n.src.Takes
@@ -71,7 +71,7 @@ func (i *Interpreter) enterContinuation(n *node) *node {
 	top := &c.frames[len(c.frames)-1]
 	base := f.bp + f.routine.slots + n.src.Low
 	at := top.at
-	if at.src.Form.Op != compiled.OpSuspend || !slices.Equal(at.src.Gives, takes[:count]) ||
+	if at.src.Form.Op != register.OpSuspend || !slices.Equal(at.src.Gives, takes[:count]) ||
 		base+len(c.stack)+count > len(i.stack) || base+top.bp+top.routine.size > len(i.stack) {
 		return nil
 	}
@@ -95,7 +95,7 @@ func (i *Interpreter) enterContinuation(n *node) *node {
 }
 
 // leaveContinuation is the node the resumer runs on at after the suspension,
-// and nil when exact code has to suspend.
+// and nil when stack code has to suspend.
 func (i *Interpreter) leaveContinuation(n *node) *node {
 	k := len(i.prompts) - 1
 	if k < 0 {
@@ -107,7 +107,7 @@ func (i *Interpreter) leaveContinuation(n *node) *node {
 		return nil
 	}
 	resumer := &i.frames[p.fp-1]
-	if resumer.routine == nil || resumer.at.src.Form.Op != compiled.OpResume {
+	if resumer.routine == nil || resumer.at.src.Form.Op != register.OpResume {
 		return nil
 	}
 	clause := p.clause.find(i, i.tags[n.src.Imm])

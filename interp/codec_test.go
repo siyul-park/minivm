@@ -2279,7 +2279,7 @@ func TestRegistry_Unmarshal(t *testing.T) {
 			name string
 			opts []interp.Option
 		}{
-			{name: "threaded", opts: []interp.Option{interp.WithThreshold(-1)}},
+			{name: "stack", opts: []interp.Option{interp.WithThreshold(-1)}},
 			{name: "jit", opts: []interp.Option{interp.WithThreshold(1)}},
 		} {
 			r := interp.NewRegistry()

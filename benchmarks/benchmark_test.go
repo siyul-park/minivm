@@ -32,13 +32,13 @@ type machine struct {
 }
 
 // modes lists the minivm execution modes shared by tests and benchmarks;
-// optimized runs the O3 bytecode optimizer, then the threaded interpreter.
+// optimized runs the O3 bytecode optimizer, then the stack interpreter.
 var modes = []struct {
 	name     string
 	optimize bool
 	opts     []interp.Option
 }{
-	{name: "threaded", opts: []interp.Option{interp.WithThreshold(-1)}},
+	{name: "register", opts: []interp.Option{interp.WithThreshold(-1)}},
 	{name: "optimized", optimize: true, opts: []interp.Option{interp.WithThreshold(-1)}},
 	{name: "jit"},
 }

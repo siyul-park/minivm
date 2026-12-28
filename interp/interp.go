@@ -21,7 +21,7 @@ import (
 	"slices"
 
 	"github.com/siyul-park/minivm/instr"
-	compiled "github.com/siyul-park/minivm/internal/threaded"
+	"github.com/siyul-park/minivm/internal/register"
 	"github.com/siyul-park/minivm/prof"
 	"github.com/siyul-park/minivm/program"
 	"github.com/siyul-park/minivm/types"
@@ -51,7 +51,7 @@ type Interpreter struct {
 	// queue is the JIT's WithQueue setting.
 	queue int
 	// heat is the work an automatic JIT lets pass, dormant, before it wakes:
-	// threaded code spends one at each frame entry and taken back edge, a Run
+	// stack code spends one at each frame entry and taken back edge, a Run
 	// start dormancy/32 (spend). Zero once the JIT is live, fixed, or off.
 	heat int
 	// parked is the ip of the frame whose handler ran heat out, or whose
@@ -244,11 +244,11 @@ const minHints = 64
 // one tick, under a prompt that takes every tag and owns no continuation until
 // a suspension reaches it (suspend). The callee frame's return pops the
 // prompt; a host callee's return leaves it for enter to pop. The CALL is built
-// once with a throwaway threader at package initialization:
-// threaded[instr.CALL] is set by its composite literal, the init that follows
-// fills only nil entries, and the handler reads nothing of the threader.
+// once with a throwaway stackCompiler at package initialization:
+// stackHandlers[instr.CALL] is set by its composite literal, the init that follows
+// fills only nil entries, and the handler reads nothing of the compiler.
 var calls = func() []func(*Interpreter) {
-	call := threaded[instr.CALL](&threader{})
+	call := stackHandlers[instr.CALL](&stackCompiler{})
 	return []func(*Interpreter){func(i *Interpreter) {
 		i.prompts = append(i.prompts, prompt{fp: i.fp, sp: i.fr.bp})
 		call(i)
@@ -305,7 +305,7 @@ func WithHeapLimit(val int) Option {
 // WithTick sets the execution tick interval. Without the JIT, as in native
 // code, it counts units of work: a call or a back edge costs one, and in
 // register code each instruction it enters adds a sixteenth. Stack code under
-// the JIT counts instructions. A tick of 1 is exact execution: the tick runs at
+// the JIT counts instructions. A tick of 1 is stack execution: the tick runs at
 // every instruction boundary.
 func WithTick(val int) Option {
 	return func(o *option) { o.tick = val }
@@ -1272,7 +1272,7 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 	return n, err
 }
 
-// dispatch runs the threaded loop until the frame ends, a safepoint stops it, or
+// dispatch runs the stack-code loop until the frame ends, a safepoint stops it, or
 // a panic unwinds it. Its recover lands a catchable throw/trap
 // on a guest handler (reported via caught so Run re-enters here), or wraps an
 // uncatchable failure as a RuntimeError. The loop body is the interpreter's hot
@@ -1359,7 +1359,7 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 	}
 }
 
-// runUnits runs the exact frames of a program running register code, which
+// runUnits runs the stack frames of a program running register code, which
 // counts its tick in units of work: a handler costs a sixteenth of one.
 func (i *Interpreter) runUnits() error {
 	if i.left == 0 {
@@ -1373,7 +1373,7 @@ func (i *Interpreter) runUnits() error {
 				if err := i.refill(); err != nil {
 					return err
 				}
-				// A restored frame runs exact code.
+				// A restored frame runs stack code.
 				code = f.code
 			}
 			ip, fp, left := f.ip, i.fp, i.left
@@ -1383,7 +1383,7 @@ func (i *Interpreter) runUnits() error {
 			// A call and a back edge cost a unit, as in register code, which
 			// charges its own.
 			if i.left == left && (i.fp > fp || i.fp == fp && f.ip <= ip) {
-				i.left -= compiled.Grain
+				i.left -= register.Grain
 			}
 			// A stack handler does not say whether it ran host code, after which a cancelled run calls no host again.
 			if i.done != nil && f.ip != park {
@@ -1413,7 +1413,7 @@ func (i *Interpreter) runUnits() error {
 func (i *Interpreter) refill() error {
 	for i.left <= 0 {
 		i.left += i.quantum()
-		// A hook reads the frames, and an error leaves them, as exact code does.
+		// A hook reads the frames, and an error leaves them, as stack code does.
 		if i.hook != nil {
 			i.restoreFrames()
 		}
@@ -1427,7 +1427,7 @@ func (i *Interpreter) refill() error {
 
 // quantum is the sixteenths of a unit between two safepoints.
 func (i *Interpreter) quantum() int {
-	return min(i.tick, math.MaxInt/compiled.Grain) * compiled.Grain
+	return min(i.tick, math.MaxInt/register.Grain) * register.Grain
 }
 
 // complete ends the module code a Scheduler's root runs, which falls off its
@@ -1501,7 +1501,7 @@ func (i *Interpreter) flush() {
 }
 
 // function returns the *types.Function addr names: i.module for address 0,
-// the heap object at addr otherwise. native's frame and exact code lookups
+// the heap object at addr otherwise. native's frame and stack code lookups
 // share it, since deopt materialization can name address 0 once OSR can
 // enter native code from within module code.
 func (i *Interpreter) function(addr int) *types.Function {
@@ -1522,7 +1522,7 @@ func (i *Interpreter) upvals(ref, addr int) []types.Boxed {
 	return nil
 }
 
-// retire finishes the current frame exactly as threaded RETURN does: results
+// retire finishes the current frame exactly as stack-code RETURN does: results
 // at bp, sp, frame pop, and the frame's release of its callee ref. Generated
 // RETURN and native's own OSR return path share it so the two never diverge.
 // sweep, the codegen's own compile-time fact, skips releasing intermediate
@@ -1761,7 +1761,7 @@ func (i *Interpreter) bind(addr int, fn *types.Function, dynamic bool) {
 
 // compile builds fn's stack code, one handler at each instruction's offset.
 func (i *Interpreter) compile(fn *types.Function) []func(*Interpreter) {
-	c := &threader{
+	c := &stackCompiler{
 		types:     i.types,
 		constants: i.constants,
 		globals:   i.globalDecls(),
@@ -1769,7 +1769,7 @@ func (i *Interpreter) compile(fn *types.Function) []func(*Interpreter) {
 	return c.Compile(fn.Code, fn.Slots(), types.Kinds(fn.Captures))
 }
 
-// globalDecls returns the declared kinds for threaded handler selection.
+// globalDecls returns the declared kinds for stack handler selection.
 // Dynamic globals stay unknown so their handlers inspect each boxed value.
 func (i *Interpreter) globalDecls() []types.Kind {
 	kinds := make([]types.Kind, len(i.globalTypes))
@@ -2203,7 +2203,7 @@ func (i *Interpreter) step(c *Continuation, cl *clause, addr int) bool {
 // advance runs one step of the built-in walker c, which steps in place, through
 // its handle addr: it appends the element's values to dst and reports true, or,
 // at the end of the walk, consumes c and releases addr, the reference its
-// resumer held. The threaded step and the native walker step both run it. No
+// resumer held. The stack-code step and the native walker step both run it. No
 // guest code runs inside a step, so c is marked consumed while it runs: a step
 // that panics, on an allocation the heap refuses, leaves c consumed, as a
 // failed body is.
@@ -2295,7 +2295,7 @@ func (i *Interpreter) restore(c *Continuation, cl *clause, addr, base, n, width 
 	c.frames, c.stack, c.prompts = c.frames[:0], c.stack[:0], c.prompts[:0]
 	c.state = running
 	if short {
-		// The registers do not fit here; exact frames need only the image.
+		// The registers do not fit here; stack frames need only the image.
 		i.restoreFrames()
 	}
 	if p := i.prompts[len(i.prompts)-1]; p.fp == i.fp {
@@ -2555,7 +2555,7 @@ func (i *Interpreter) capture(c *Continuation, p prompt, k, end int) {
 	c.frames = append(c.frames[:0], i.frames[p.fp:i.fp]...)
 	// An image is the same whichever tier wrote it, so either resumes it: the
 	// root frame of each continuation in it (anchor below) owns its
-	// function's reference, though a threaded tail call left it none, and
+	// function's reference, though a stack-code tail call left it none, and
 	// every other frame borrows a plain function the constant pool holds, as
 	// a native call of one releases nothing.
 	for idx := range c.frames {
@@ -2857,7 +2857,7 @@ func (i *Interpreter) trace() []types.Frame {
 	return frames
 }
 
-// apparent returns the frame in slot as threaded code would leave it: a slot a
+// apparent returns the frame in slot as stack code would leave it: a slot a
 // suspended native activation leaves stale reads its call site.
 func (i *Interpreter) apparent(slot int) types.Frame {
 	if i.jit != nil {
@@ -2924,7 +2924,7 @@ func (i *Interpreter) boxI64(val int64) types.Boxed {
 
 // unboxI64 consumes the i64 in slot: a slot whose heap cell it releases is
 // left holding none, so a trap that unwinds the stack does not release the cell
-// again. It does not use deref: its generic assertion costs threaded wide
+// again. It does not use deref: its generic assertion costs stack-code wide
 // i64 kernels 5%.
 func (i *Interpreter) unboxI64(slot *types.Boxed) int64 {
 	val := *slot

@@ -106,7 +106,7 @@ func (c *tcache) fill(i *Interpreter, t, length int) {
 	}
 	c.batch[b] = next
 	// A fill must not collect: it builds at most half of what the heap holds
-	// before the collection threaded code would run at this live count, and
+	// before the collection stack code would run at this live count, and
 	// leaves the rest to the program's own allocations.
 	size = min(size, i.heap.Room()/2)
 	if size <= 0 {

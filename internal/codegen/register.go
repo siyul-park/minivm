@@ -15,7 +15,7 @@ import (
 // registers its node names, calls the operation and writes the results; what the
 // node took is released after it. A register holds the boxed word of every value
 // but an i64, which is raw; so a form differs from another only in where i64
-// words are. An operand or a kind the form does not take leaves to exact code.
+// words are. An operand or a kind the form does not take leaves to stack code.
 
 // form is one handler of a declared opcode: the kind the node works on, where
 // its operands are, and whether it branches on its result.
@@ -27,7 +27,7 @@ type form struct {
 }
 
 // kinds are the representations a container operation is singled out for; any
-// reads the operands as exact code does.
+// reads the operands as stack code does.
 var kinds = []instr.Kind{instr.KindAny, instr.KindI1, instr.KindI8, instr.KindI32, instr.KindI64, instr.KindF32, instr.KindF64, instr.KindRef}
 
 var kindNames = map[instr.Kind]string{
@@ -38,7 +38,7 @@ var kindNames = map[instr.Kind]string{
 // forms.
 func registerFile(decls declarations) []byte {
 	file := newFile()
-	file.ImportAlias(threadedPkg, "compiled")
+	file.ImportAlias(registerPkg, "compiled")
 
 	table := jen.Dict{}
 	var funcs []jen.Code
@@ -57,12 +57,12 @@ func registerFile(decls declarations) []byte {
 	file.Comment("kind it works on, and whether it branches on its result.")
 	file.Type().Id("variant").Struct(
 		jen.Id("code").Qual(instrPkg, "Opcode"),
-		jen.Id("mode").Qual(threadedPkg, "Mode"),
+		jen.Id("mode").Qual(registerPkg, "Mode"),
 		jen.Id("kind").Qual(typesPkg, "Kind"),
 		jen.Id("branch").Bool(),
 	)
-	file.Comment("registered holds the handler of every form of the declared opcodes.")
-	file.Var().Id("registered").Op("=").Map(jen.Id("variant")).Id("handler").Values(table)
+	file.Comment("registerHandlers holds the handler of every form of the declared opcodes.")
+	file.Var().Id("registerHandlers").Op("=").Map(jen.Id("variant")).Id("handler").Values(table)
 	for _, fn := range funcs {
 		file.Line()
 		file.Add(fn)
@@ -114,7 +114,7 @@ func forms(op instr.Opcode, operations []operation) []form {
 func (f form) key() jen.Code {
 	values := jen.Dict{jen.Id("code"): jen.Qual(instrPkg, symbol(f.op))}
 	if f.mode != "ModeReg" {
-		values[jen.Id("mode")] = jen.Qual(threadedPkg, f.mode)
+		values[jen.Id("mode")] = jen.Qual(registerPkg, f.mode)
 	}
 	kind := "KindAny"
 	if f.kind != instr.KindAny {
@@ -344,7 +344,7 @@ func scalarOnly(operations []operation) bool {
 }
 
 // access moves a word between a register and a field; a struct without such a
-// field leaves to exact code.
+// field leaves to stack code.
 func (f form) access(words []jen.Code, results []string) []jen.Code {
 	kind := jen.Qual(typesPkg, "Kind"+kindNames[f.kind])
 	at := jen.Int().Call(jen.Add(words[1]).Dot("I32").Call())
@@ -407,7 +407,7 @@ func word(j int) string {
 }
 
 // immediate resolves the type operand of o, which a wrong kind of type leaves
-// to exact code.
+// to stack code.
 func (f form) immediate(o operation) []jen.Code {
 	if o.immediate.name == "Type" {
 		return []jen.Code{jen.Id("typ").Op(":=").Id("n").Dot("x").Dot("typ")}
@@ -424,7 +424,7 @@ func (f form) raw(j int) bool {
 }
 
 // writes reports an operation whose value operand is in the representation of
-// its form, as the threaded compiler places it.
+// its form, as the stack-code compiler places it.
 func writes(op instr.Opcode) bool {
 	return op == instr.ARRAY_SET || op == instr.ARRAY_FILL || op == instr.STRUCT_SET
 }

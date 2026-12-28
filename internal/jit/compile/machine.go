@@ -84,7 +84,7 @@ type Layout struct {
 	// registers), empty when none apply.
 	Registers []types.Kind
 	// Borrows is transform.Borrows for a non-OSR unit and nil for an OSR
-	// unit, whose threaded-entered frame owns every slot.
+	// unit, whose stack-code-entered frame owns every slot.
 	Borrows []bool
 	// Upvals reports that the function reads or writes its upvals: Prologue
 	// loads their base from Context.Upvals.
@@ -118,7 +118,7 @@ type Site interface {
 	// Deopt returns the label of an exit that abandons native code at the
 	// interpreter state of the operation when a speculation fails.
 	Deopt() asm.Label
-	// Trap is Deopt for a check the operation itself raises in threaded
+	// Trap is Deopt for a check the operation itself raises in stack
 	// code (a zero divisor, an index out of bounds).
 	Trap() asm.Label
 	// Bridge returns the label of an exit that has the interpreter serve the
