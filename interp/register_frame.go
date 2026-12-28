@@ -158,8 +158,12 @@ func (i *Interpreter) runExact(n *node, sp int) *node {
 	r.exact[f.addr][f.ip](i)
 	i.reclaim(lent)
 	// The handler may have run host code, also one that left the frame.
-	if i.done != nil && i.ctx.Err() != nil {
-		return i.stop(i.ctx.Err())
+	if i.done != nil {
+		select {
+		case <-i.done:
+			return i.stop(i.ctx.Err())
+		default:
+		}
 	}
 	switch {
 	case i.fp > depth:
