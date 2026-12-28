@@ -821,17 +821,44 @@ func unsigned[T uint32 | uint64](v float64, high T) T {
 
 //op:i32.const
 func stackI32Const(c *threader) func(*Interpreter) {
-	return c.constant(5, types.BoxI32(int32(instr.Instruction(c.code[c.ip:]).Operand(0))))
+	val := types.BoxI32(int32(instr.Instruction(c.code[c.ip:]).Operand(0)))
+	c.ip += 5
+	return func(i *Interpreter) {
+		if i.sp == len(i.stack) {
+			panic(ErrStackOverflow)
+		}
+		i.stack[i.sp] = val
+		i.sp++
+		i.fr.ip += 5
+	}
 }
 
 //op:f32.const
 func stackF32Const(c *threader) func(*Interpreter) {
-	return c.constant(5, types.Box(uint64(uint32(instr.Instruction(c.code[c.ip:]).Operand(0))), types.KindF32))
+	val := types.Box(uint64(uint32(instr.Instruction(c.code[c.ip:]).Operand(0))), types.KindF32)
+	c.ip += 5
+	return func(i *Interpreter) {
+		if i.sp == len(i.stack) {
+			panic(ErrStackOverflow)
+		}
+		i.stack[i.sp] = val
+		i.sp++
+		i.fr.ip += 5
+	}
 }
 
 //op:f64.const
 func stackF64Const(c *threader) func(*Interpreter) {
-	return c.constant(9, types.BoxF64(types.Boxed(instr.Instruction(c.code[c.ip:]).Operand(0)).F64()))
+	val := types.BoxF64(types.Boxed(instr.Instruction(c.code[c.ip:]).Operand(0)).F64())
+	c.ip += 9
+	return func(i *Interpreter) {
+		if i.sp == len(i.stack) {
+			panic(ErrStackOverflow)
+		}
+		i.stack[i.sp] = val
+		i.sp++
+		i.fr.ip += 9
+	}
 }
 
 //op:i64.const
@@ -845,18 +872,5 @@ func stackI64Const(c *threader) func(*Interpreter) {
 		i.stack[i.sp] = i.boxI64(val)
 		i.sp++
 		i.fr.ip += 9
-	}
-}
-
-// constant pushes val, which holds no count, and moves past width bytes.
-func (c *threader) constant(width int, val types.Boxed) func(*Interpreter) {
-	c.ip += width
-	return func(i *Interpreter) {
-		if i.sp == len(i.stack) {
-			panic(ErrStackOverflow)
-		}
-		i.stack[i.sp] = val
-		i.sp++
-		i.fr.ip += width
 	}
 }

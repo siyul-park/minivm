@@ -49,7 +49,9 @@ type node struct {
 
 // link is the part of a node few nodes have.
 type link struct {
+	// typ is the type operand, and kind its kind, read once.
 	typ   types.Type
+	kind  types.Kind
 	table []*node
 	// first is the node whose operand regRelease releases once it has run.
 	first *node
@@ -459,7 +461,7 @@ func (i *Interpreter) bindValue(u *routine, out *node, form compiled.Form) {
 		if idx >= len(i.types) {
 			return
 		}
-		out.x = &link{typ: i.types[idx]}
+		out.x = &link{typ: i.types[idx], kind: i.types[idx].Kind()}
 	}
 	key := variant{code: form.Code, mode: form.Mode, kind: form.Kind, branch: form.Op == compiled.OpBranch}
 	if run, ok := registered[key]; ok {

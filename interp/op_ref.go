@@ -35,7 +35,15 @@ func refIsNull(x types.Boxed) bool {
 
 //op:ref.null
 func stackRefNull(c *threader) func(*Interpreter) {
-	return c.constant(1, types.BoxedNull)
+	c.ip += 1
+	return func(i *Interpreter) {
+		if i.sp == len(i.stack) {
+			panic(ErrStackOverflow)
+		}
+		i.stack[i.sp] = types.BoxedNull
+		i.sp++
+		i.fr.ip += 1
+	}
 }
 
 //op:ref.cast
@@ -133,7 +141,7 @@ func (i *Interpreter) cast(typ types.Type, val types.Boxed) types.Boxed {
 //op:ref.cast
 func regCast(n *node, i *Interpreter) *node {
 	// A cast to a type of another kind than the plan's is stack code's.
-	if typ := n.x.typ; typ.Kind() != n.kind && typ != types.TypeAny() {
+	if n.x.kind != n.kind && n.x.typ != types.TypeAny() {
 		return i.depart(n)
 	}
 	r := i.regs
