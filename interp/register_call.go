@@ -81,6 +81,7 @@ func (i *Interpreter) host(n *node, fn *HostFunction, base, top int) *node {
 	i.hosts++
 	k, tag, err := fn.Fn(i, args, results)
 	i.hosts--
+	i.hosted()
 	i.reclaim(lent)
 	if k != returns || tag != nil || err != nil {
 		i.pause(fn, tag, k, err, base, top, false)
@@ -92,18 +93,21 @@ func (i *Interpreter) host(n *node, fn *HostFunction, base, top int) *node {
 	if i.fr != f {
 		return nil
 	}
-	// The frame goes on past the CALL.
-	f.ip += int(n.width)
+	// The frame goes on past the CALL, through its slot once the budget is
+	// spent.
+	if f.ip += int(n.width); i.left <= 0 {
+		return nil
+	}
 	// Results that are already the words registers hold need no more than the
 	// frame; an i64, or a result of another kind, takes the general way.
 	for j, k := range n.src.Gives {
 		if k == types.KindI64 || k != types.KindRef && i.stack[base+j].Kind() != k {
-			return i.afterHost(i.rejoin(n))
+			return i.rejoin(n)
 		}
 	}
 	i.regs = i.frameWindow(f.bp)
 	f.phase = standing
-	return i.afterHost(n.next)
+	return n.next
 }
 
 // regTail replaces the frame by one of the callee.

@@ -545,7 +545,7 @@ func (e *engine) crosses(i *Interpreter, addr int, cl *clause) bool {
 // cancellation there. Native code reads a word per capture without a
 // bounds check, so a frame without its captures declines too.
 func (e *engine) enter(i *Interpreter, h *header) bool {
-	if (h.entry && len(h.loops) == 0 && cancelled(i)) || len(i.fr.upvals) < len(h.fn.Captures) || e.depth >= uint64(len(e.ctx.Records)) {
+	if (h.entry && len(h.loops) == 0 && i.cancelled()) || len(i.fr.upvals) < len(h.fn.Captures) || e.depth >= uint64(len(e.ctx.Records)) {
 		return false
 	}
 	// Every entry drains, as a Go-entered CALL's admit does: a callee or body
@@ -592,7 +592,7 @@ func (e *engine) enter(i *Interpreter, h *header) bool {
 	}
 	// Native code that left at h's own instruction would enter again and
 	// leave again: the instruction runs in stack code once.
-	return ok || i.fr != f || f.fn.addr != h.address || f.ip != h.ip || cancelled(i)
+	return ok || i.fr != f || f.fn.addr != h.address || f.ip != h.ip || i.cancelled()
 }
 
 // body pushes the native prompt of the running frame's own body, entered at
@@ -843,7 +843,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, h *header, exited bool, 
 		}
 		switch exit.Kind {
 		case jit.ExitSafepoint:
-			if cancelled(i) {
+			if i.cancelled() {
 
 				deopt(exit)
 				return false, false, nil
@@ -863,7 +863,9 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, h *header, exited bool, 
 
 					deopt(exit)
 					e.rethread(i, start)
-					i.due, i.parked, i.fr.ip = true, i.fr.ip, park
+					// The next instruction has a tick due.
+					i.left, i.wait = 0, i.share
+					i.fr.ip |= idle
 					return false, false, nil
 				}
 				i.sample(exit.Frame.Address, exit.Frame.IP)
@@ -1123,7 +1125,7 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, 
 		for j, kind := range exit.Results {
 			// Native code takes any value as a ref, and an i64 boxed or not.
 			if v := results[j]; v.Kind() != kind && kind != types.KindRef && (kind != types.KindI64 || !boxedI64(i, v)) {
-				refuted, next = slices.Clone(results), f.ip
+				refuted, next = slices.Clone(results), f.ip&^idle
 				i.fr, i.sp = savedFr, savedSP
 				return refuted, next, true
 			}
@@ -1614,20 +1616,6 @@ func dispatch(i *Interpreter) (fault any, err error) {
 		caught, err = i.dispatch()
 	}
 	return nil, err
-}
-
-// cancelled reports whether i's active Run context is done, without
-// blocking; ExitSafepoint is the only point native code polls it.
-func cancelled(i *Interpreter) bool {
-	if i.done == nil {
-		return false
-	}
-	select {
-	case <-i.done:
-		return true
-	default:
-		return false
-	}
 }
 
 // end is the address one past the last word of the operand stack s.

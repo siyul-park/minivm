@@ -23,26 +23,21 @@ const (
 	waiting
 )
 
-// charge takes the work w from the budget on the way to next, and runs a
-// safepoint when it runs out.
+// charge takes the work w from the budget on the way to next. Once none is left
+// the frame yields at next, if next starts a block, and dispatch refills it
+// through the slot of that entry; the block leaves register code at once
+// otherwise, and the next one that starts an entry yields.
 func (i *Interpreter) charge(w int, next *node) *node {
 	if i.left -= w; i.left > 0 {
 		return next
 	}
-	return i.poll(next)
-}
-
-// poll runs a safepoint with the running frame standing before next, which a
-// hook reads as stack code leaves it. It returns next, or nil when the frame is
-// no longer one of register code.
-func (i *Interpreter) poll(next *node) *node {
-	f := i.record(next)
-	f.phase, f.ip = standing, next.src.IP
-	if err := i.refill(); err != nil {
-		return i.stop(err)
+	// The block starts at or before the instruction of its first node.
+	ip := next.ip
+	for i.fr.fn.entries[ip] == nil {
+		ip--
 	}
-	if f.phase == stacked {
-		return nil
+	if e := i.fr.fn.entries[ip]; e.node == next {
+		return i.reach(e, next)
 	}
 	return next
 }
@@ -160,42 +155,12 @@ func (i *Interpreter) bridge(n *node, sp int) *node {
 	depth, lent := i.fp, len(r.lent)
 	f.fn.handlers[tierStack][f.ip](i)
 	i.reclaim(lent)
-	// The handler may have run host code, also one that left the frame.
-	if i.done != nil {
-		select {
-		case <-i.done:
-			return i.stop(i.ctx.Err())
-		default:
-		}
-	}
-	// A callee may run above, whose return resumes the frame by its slot.
-	if i.fp > depth || i.fr != f || f.phase == stacked {
+	// A callee may run above, whose return resumes the frame by its slot. A
+	// handler that spent the share leaves the frame to dispatch.
+	if i.fp > depth || i.fr != f || f.phase == stacked || f.ip&idle != 0 {
 		return nil
 	}
 	return i.rejoin(n)
-}
-
-// afterHost continues at next once host code ran, unless the run was cancelled
-// meanwhile: no further host call may follow.
-func (i *Interpreter) afterHost(next *node) *node {
-	if next == nil || i.done == nil {
-		return next
-	}
-	select {
-	case <-i.done:
-		i.record(next).ip = next.src.IP
-		return i.stop(i.ctx.Err())
-	default:
-		return next
-	}
-}
-
-// stop ends the run at a safepoint without a panic, which no handler of the
-// program may catch: dispatch returns err once the stack frame waits at park.
-func (i *Interpreter) stop(err error) *node {
-	i.materializeFrames()
-	i.stopped, i.parked, i.fr.ip = err, i.fr.ip, park
-	return nil
 }
 
 // record states that node n may fail or run host code now.

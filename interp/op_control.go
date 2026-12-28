@@ -7,11 +7,12 @@ import (
 //op:br
 func stackBr(c *stackCompiler) func(*Interpreter) {
 	offset := instr.ParseI16(c.code, c.ip+1)
+	w := c.edges[c.ip]
 	c.ip += 3
 	if offset+3 <= 0 {
 		return func(i *Interpreter) {
 			i.fr.ip += offset + 3
-			i.warm()
+			i.spend(w)
 		}
 	}
 	return func(i *Interpreter) {
@@ -22,6 +23,7 @@ func stackBr(c *stackCompiler) func(*Interpreter) {
 //op:br_if
 func stackBrIf(c *stackCompiler) func(*Interpreter) {
 	offset := instr.ParseI16(c.code, c.ip+1)
+	w := c.edges[c.ip]
 	c.ip += 3
 	if offset+3 <= 0 {
 		return func(i *Interpreter) {
@@ -31,7 +33,7 @@ func stackBrIf(c *stackCompiler) func(*Interpreter) {
 			i.sp--
 			if i.stack[i.sp].I32() != 0 {
 				i.fr.ip += offset + 3
-				i.warm()
+				i.spend(w)
 				return
 			}
 			i.fr.ip += 3
@@ -58,6 +60,7 @@ func stackBrTable(c *stackCompiler) func(*Interpreter) {
 	for k := range offsets {
 		offsets[k] = instr.ParseI16(c.code, c.ip+k*2+2)
 	}
+	w := c.edges[c.ip]
 	c.ip += advance
 	return func(i *Interpreter) {
 		if i.sp == 0 {
@@ -71,20 +74,7 @@ func stackBrTable(c *stackCompiler) func(*Interpreter) {
 		jump := offsets[cond] + advance
 		i.fr.ip += jump
 		if jump <= 0 {
-			i.warm()
-		}
-	}
-}
-
-// warm spends one unit of a dormant JIT's heat. Frame entries and taken back
-// edges end with it. The unit that runs heat out parks the current frame at ip
-// park (Interpreter.parked keeps its ip), so dispatch leaves its loop and wakes
-// the JIT.
-func (i *Interpreter) warm() {
-	if i.heat > 0 {
-		i.heat--
-		if i.heat == 0 {
-			i.parked, i.fr.ip = i.fr.ip, park
+			i.spend(w)
 		}
 	}
 }

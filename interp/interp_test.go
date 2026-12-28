@@ -10447,7 +10447,7 @@ func TestWithHook(t *testing.T) {
 
 		ips := map[int]int{}
 		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithTick(2), interp.WithProfiler(profiler), interp.WithHook(func(vm *interp.Interpreter) error {
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithTick(5), interp.WithProfiler(profiler), interp.WithHook(func(vm *interp.Interpreter) error {
 			callee, err := vm.Const(1)
 			if err != nil || vm.Func() != callee.Ref() {
 				return err
@@ -20249,9 +20249,9 @@ func TestInterpreter_Run(t *testing.T) {
 			served = total
 			return native > 0 && native == float64(calls)
 		})
-		// Each iteration weighs more than two work units, a tick's worth:
-		// fuel/tick ticks pay for fewer than half as many iterations.
-		require.Less(t, calls, fuel/tick/2)
+		// Each iteration weighs two ticks of work or more: fuel/tick ticks pay
+		// for at most half as many iterations.
+		require.LessOrEqual(t, calls, fuel/tick/2)
 	})
 
 	t.Run("a host-calling loop exhausts fuel natively as stack code does", func(t *testing.T) {

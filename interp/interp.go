@@ -50,17 +50,9 @@ type Interpreter struct {
 	threshold int
 	// queue is the JIT's WithQueue setting.
 	queue int
-	// heat is the work an automatic JIT lets pass, dormant, before it wakes:
-	// stack code spends one at each frame entry and taken back edge, a Run
-	// start dormancy/32 (spend). Zero once the JIT is live, fixed, or off.
-	heat int
-	// parked is the ip of the frame whose handler ran heat out, or whose
-	// native code reached a tick it cannot run (due); the frame waits at ip
-	// park so dispatch leaves its loop (unpark).
-	parked int
-	// due reports that the parked frame awaits a tick, which dispatch runs
-	// before its next instruction.
-	due    bool
+	// heat is the budget an automatic JIT lets the interpreter spend, dormant,
+	// before it wakes (thaw). Zero once the JIT is live, fixed, or off.
+	heat   int
 	closed bool
 	// overdraft is the latest Error wrap allocated past the heap limit.
 	overdraft overdraft
@@ -128,16 +120,12 @@ type Interpreter struct {
 	gas   int64
 
 	tick int
-	// left is the countdown to the next tick that dispatch stopped at, so the
-	// short slices of Resume, Invoke, and Throw share one count and reach the
-	// safepoint a long slice does. Zero means a full interval. A program running
-	// register code counts sixteenths of a unit of work, and register code
-	// counts in left as it runs.
-	left int
-	// stopped is why register code stopped the run at a safepoint: dispatch
-	// returns it once the frame waits at park.
-	stopped error
-	fuel    int64
+	// left is what remains of share, the work granted last, in sixteenths of a
+	// unit, and wait the work until the next tick. All go on across runs, so the
+	// short slices of Resume, Invoke, and Throw reach the safepoint a long one
+	// does.
+	left, share, wait int
+	fuel              int64
 
 	// scheduler runs the top-level code of Run as the root continuation. spent
 	// marks a scheduled Run that failed: its top-level code is consumed, so a
@@ -228,8 +216,15 @@ type overdraft struct {
 	err  *types.Error
 }
 
-// park is the ip a frame waits at while the JIT wakes: past any code.
-const park = math.MaxInt
+// Every tier runs on one budget, counted in register.Grain to the unit of work: a
+// call or a back edge, beside a share for each instruction. Frame entries, taken
+// back edges, and resumes spend work from left as their last step; register code
+// takes what its blocks cost. Once left runs out, dispatch refills it, which is
+// the only safepoint.
+
+// idle is the bit of a frame's ip that ends dispatch's loop when the budget is
+// spent: past any code, so the test the loop makes anyway finds it.
+const idle = 1 << 62
 
 // synthetic is the address of a frame enter runs its own code on. No function
 // owns that code, so handler search, hooks, the profiler, call feedback, and
@@ -258,8 +253,8 @@ var calls = func() []func(*Interpreter) {
 // [args... cont] and of Throw over [exc cont]: a RESUME and a RESUME_THROW with
 // no clause, which takes every tag.
 var (
-	resumes = []func(*Interpreter){func(i *Interpreter) { i.resume(nil, false) }}
-	throws  = []func(*Interpreter){func(i *Interpreter) { i.resume(nil, true) }}
+	resumes = []func(*Interpreter){func(i *Interpreter) { i.resume(nil, false); i.spend(register.Grain) }}
+	throws  = []func(*Interpreter){func(i *Interpreter) { i.resume(nil, true); i.spend(register.Grain) }}
 )
 
 // WithHook installs an execution hook. It runs at a tick in a function's code,
@@ -301,11 +296,10 @@ func WithHeapLimit(val int) Option {
 	return func(o *option) { o.maxHeap = val }
 }
 
-// WithTick sets the execution tick interval. Without the JIT, as in native
-// code, it counts units of work: a call or a back edge costs one, and in
-// register code each instruction it enters adds a sixteenth. Stack code under
-// the JIT counts instructions. A tick of 1 is stack execution: the tick runs at
-// every instruction boundary.
+// WithTick sets the execution tick interval, in units of work: a call, a taken
+// back edge, or a resume costs one, and each instruction adds a sixteenth. Fuel,
+// the hook, and the profiler run once per tick. A tick of 1 runs them at every
+// instruction boundary, in stack code.
 func WithTick(val int) Option {
 	return func(o *option) { o.tick = val }
 }
@@ -903,7 +897,8 @@ func (i *Interpreter) Reset() {
 	}
 
 	i.gas = i.fuel
-	i.left, i.stopped = 0, nil
+	i.left, i.share = 0, 0
+	i.wait = i.quantum()
 	i.spent = false
 
 	// Constants reload from the program into the same addresses, so no
@@ -1041,12 +1036,13 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 	}
 	i.fp = 1
 	i.fr = &i.frames[0]
+	i.wait = i.quantum()
 
 	i.threshold = -1
 	if jitEnabled(opt) {
 		i.threshold, i.queue = opt.threshold, opt.queue
 		if opt.threshold == 0 {
-			i.heat = dormancy
+			i.heat = dormancy * register.Grain
 		}
 	}
 
@@ -1185,8 +1181,10 @@ func (i *Interpreter) run(ctx context.Context) (err error) {
 		i.done = ctx.Done()
 	}
 	if i.attach() != nil {
-		i.spend(dormancy / 32)
+		i.thaw(dormancy / 32 * register.Grain)
 	}
+	// The frame a run starts costs what a pushed one does.
+	i.left -= i.fr.fn.weight
 	for {
 
 		caught, err := i.dispatch()
@@ -1218,12 +1216,11 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 	i.frames[fp] = frame{fn: i.boundary(fp, code, len(results)), ref: ref, bp: base}
 	i.fr, i.fp, i.floor, i.hosts = &i.frames[fp], fp+1, fp+1, 0
 	i.ctx, i.done = ctx, ctx.Done()
-	// A run nested in register code has a budget of its own, and keeps the
-	// cells lent to its caller.
-	var left, lent int
+	// A run nested in register code keeps the cells lent to its caller.
+	var lent int
 	if r := i.registers; r != nil {
-		left, lent = i.left, r.base
-		i.left, r.base = 0, len(r.lent)
+		lent = r.base
+		r.base = len(r.lent)
 	}
 
 	fault, err := dispatch(i)
@@ -1246,16 +1243,16 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 	i.sp = base
 	i.fr, i.fp, i.floor, i.hosts, i.ctx, i.done, i.frames[fp], i.regs = fr, fp, floor, hosts, outer, done, saved, regs
 	if r := i.registers; r != nil {
-		i.left, r.base = left, lent
+		r.base = lent
 	}
 	return n, err
 }
 
-// dispatch runs the stack-code loop until the frame ends, a safepoint stops it, or
-// a panic unwinds it. Its recover lands a catchable throw/trap
-// on a guest handler (reported via caught so Run re-enters here), or wraps an
-// uncatchable failure as a RuntimeError. The loop body is the interpreter's hot
-// path and is intentionally kept identical regardless of exception support.
+// dispatch runs the handlers of the current frame until it returns, a safepoint
+// stops it, or a panic unwinds it. Its recover lands a catchable throw/trap on a
+// guest handler (reported via caught so run re-enters here), or wraps an
+// uncatchable failure as a RuntimeError. The inner loop is the interpreter's hot
+// path: nothing is checked between two handlers.
 func (i *Interpreter) dispatch() (caught bool, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -1264,6 +1261,8 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 				// Only the panicking host can still be counted: nest saves
 				// and clears the count per level, and handlers do not cross it.
 				i.hosts = 0
+				// A throw caught by an earlier clause loops without a back edge.
+				i.spend(register.Grain)
 				caught = true
 				return
 			}
@@ -1274,142 +1273,39 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 		}
 	}()
 
-	if i.registers != nil {
-		return false, i.runUnits()
-	}
-
-	f := i.fr
-	code := f.fn.code
-
-	if i.done == nil && !i.metered() {
-		for {
-			for f.ip < len(code) {
-				code[f.ip](i)
-				f = i.fr
-				code = f.fn.code
+	// A run whose context is cancelled already ends before its first instruction.
+	i.hosted()
+	i.spend(0)
+	for {
+		f := i.fr
+		code := f.fn.code
+		for f.ip < len(code) {
+			code[f.ip](i)
+			f = i.fr
+			code = f.fn.code
+		}
+		due := f.ip&idle != 0
+		f.ip &^= idle
+		switch {
+		case due && f.ip < len(code):
+			if err := i.refill(); err != nil {
+				return false, err
 			}
-			if f.ip != park {
-				if f.fn.addr != 0 || i.fp == 1 {
-					return false, nil
-				}
-				i.complete()
-				f = i.fr
-				code = f.fn.code
+			if i.left > 0 {
 				continue
 			}
-			i.unpark()
-		}
-	}
-
-	tick := i.left
-	if tick == 0 {
-		tick = i.tick
-	}
-
-	for {
-		for f.ip < len(code) {
-			tick--
-			if tick == 0 {
-				tick = i.tick
-				if err := i.safepoint(); err != nil {
-					i.left = tick
-					return false, err
-				}
-			}
-
-			code[f.ip](i)
-
-			f = i.fr
-			code = f.fn.code
-		}
-		if f.ip != park {
-			if f.fn.addr != 0 || i.fp == 1 {
-				i.left = tick
-				return false, nil
-			}
-			i.complete()
-			f = i.fr
-			code = f.fn.code
-			continue
-		}
-		if i.unpark() {
-			tick = 1
-		}
-	}
-}
-
-// runUnits runs the stack frames of a program running register code, which
-// counts its tick in units of work: a handler costs a sixteenth of one.
-func (i *Interpreter) runUnits() error {
-	if i.left == 0 {
-		i.left = i.quantum()
-	}
-	f := i.fr
-	code := f.fn.code
-	for {
-		for f.ip < len(code) {
-			if i.left--; i.left <= 0 {
-				if err := i.refill(); err != nil {
-					return err
-				}
-			}
-			ip, fp, left := f.ip, i.fp, i.left
-			code[ip](i)
-			f = i.fr
-			code = f.fn.code
-			// A call and a back edge cost a unit, as in register code, which
-			// charges its own.
-			if i.left == left && (i.fp > fp || i.fp == fp && f.ip <= ip) {
-				i.left -= register.Grain
-			}
-			// A stack handler does not say whether it ran host code, after which a cancelled run calls no host again.
-			if i.done != nil && f.ip != park {
-				select {
-				case <-i.done:
-					i.materializeFrames()
-					return i.ctx.Err()
-				default:
-				}
-			}
-		}
-		if f.ip == park {
-			err := i.stopped
-			i.stopped, f.ip = nil, i.parked
-			return err
-		}
-		switch {
+			// Every instruction has a safepoint before it.
+			f.fn.code[f.ip](i)
 		case f.phase != stacked:
 			// The last instruction of the module was a call.
 			i.execute(i.rejoin(f.at))
 		case f.fn.addr != 0 || i.fp == 1:
-			return nil
+			return false, nil
 		default:
 			i.complete()
 		}
-		f = i.fr
-		code = f.fn.code
+		i.spend(0)
 	}
-}
-
-// refill runs a safepoint for each tick left has run out by.
-func (i *Interpreter) refill() error {
-	for i.left <= 0 {
-		i.left += i.quantum()
-		// A hook reads the frames, and an error leaves them, as stack code does.
-		if i.hook != nil {
-			i.materializeFrames()
-		}
-		if err := i.safepoint(); err != nil {
-			i.materializeFrames()
-			return err
-		}
-	}
-	return nil
-}
-
-// quantum is the sixteenths of a unit between two safepoints.
-func (i *Interpreter) quantum() int {
-	return min(i.tick, math.MaxInt/register.Grain) * register.Grain
 }
 
 // complete ends the module code a Scheduler's root runs, which falls off its
@@ -1424,22 +1320,74 @@ func (i *Interpreter) complete() {
 	i.retire(returns, true)
 }
 
+// spend takes work from the budget on behalf of the running frame, which leaves
+// the loop when none is left. It MUST be the last thing that moves the frame.
+func (i *Interpreter) spend(work int) {
+	if i.left -= work; i.left <= 0 {
+		i.fr.ip |= idle
+	}
+}
+
+// refill grants the next share of work once left has run out: it ends a
+// cancelled run, charges the share that was spent, and runs the safepoint of
+// each tick due. With a tick of 1 and something to run at it, every instruction
+// has one of its own.
+func (i *Interpreter) refill() error {
+	stepping := i.tick == 1 && i.metered()
+	for due := true; due; due = i.left <= 0 && !stepping {
+		if i.cancelled() {
+			i.materializeFrames()
+			return i.ctx.Err()
+		}
+		i.thaw(i.share)
+		i.wait -= i.share
+		tick := i.wait <= 0 || stepping
+		if tick {
+			i.wait += i.quantum()
+		}
+		// A share has no common divisor with the work of a loop, so that the
+		// safepoint does not keep in step with it.
+		i.share = 1<<10*register.Grain - 3
+		if i.heat > 0 {
+			i.share = min(i.share, i.heat)
+		}
+		if i.metered() {
+			i.share = min(i.share, i.wait)
+		}
+		if stepping {
+			i.share, i.left, i.wait = 0, 0, 0
+		} else {
+			i.left += i.share
+		}
+		if !tick {
+			continue
+		}
+		// A hook reads the frames, and an error leaves them, as stack code does.
+		if i.hook != nil {
+			i.materializeFrames()
+		}
+		if err := i.safepoint(); err != nil {
+			i.materializeFrames()
+			return err
+		}
+	}
+	return nil
+}
+
+// quantum is the work between two safepoints.
+func (i *Interpreter) quantum() int {
+	return min(i.tick, math.MaxInt/register.Grain) * register.Grain
+}
+
 // metered reports whether a tick has work beyond cancellation: fuel, a hook,
 // or a profiler.
 func (i *Interpreter) metered() bool {
 	return i.gas >= 0 || i.hook != nil || i.profiler != nil
 }
 
-// safepoint runs per-tick interpreter coordination: context cancellation,
-// fuel metering, the user hook, and the profiler sample.
+// safepoint runs the work of a tick: fuel metering, the user hook, and the
+// profiler sample.
 func (i *Interpreter) safepoint() error {
-	if i.done != nil {
-		select {
-		case <-i.done:
-			return i.ctx.Err()
-		default:
-		}
-	}
 	if !i.burn() {
 		return ErrFuelExhausted
 	}
@@ -1705,7 +1653,10 @@ func (i *Interpreter) bind(addr int, fn *types.Function) {
 		i.functions = append(i.functions, make([]*function, n)...)
 	}
 	u := newFunction(addr, fn)
+	var edges map[int]int
+	u.weight, edges = register.Weigh(fn.Code)
 	c := &stackCompiler{
+		edges:     edges,
 		types:     i.types,
 		constants: i.constants,
 		globals:   i.globalDecls(),
@@ -2124,6 +2075,8 @@ func (i *Interpreter) resume(cl *clause, throw bool) {
 		i.heap.Dec(addr)
 		i.sp--
 		i.fr.ip += width
+	case c.Fn != nil && i.ended():
+		// The safepoint the caller's spend brings ends the run here.
 	case c.Fn != nil:
 		i.prompts = append(i.prompts, prompt{fp: i.fp, sp: base, cont: addr, clause: cl})
 		i.sp--
@@ -2133,6 +2086,12 @@ func (i *Interpreter) resume(cl *clause, throw bool) {
 	default:
 		i.restore(c, cl, addr, base, n, width, throw)
 	}
+}
+
+// ended reports whether host code cancelled the run before a host call, which
+// then does not happen.
+func (i *Interpreter) ended() bool {
+	return i.left <= 0 && i.cancelled()
 }
 
 // step runs the built-in walker c, whose handle addr is on top of the stack,
@@ -2327,6 +2286,7 @@ func (i *Interpreter) call(c *Continuation, n, width int) {
 	i.hosts++
 	k, tag, err := c.Fn(i, i.stack[p.sp:top:top], results)
 	i.hosts--
+	i.hosted()
 	want := len(c.Typ.Returns)
 	if tag != nil {
 		want = len(tag.Type.Params)
@@ -2991,27 +2951,15 @@ func (i *Interpreter) attach() *engine {
 	return i.jit
 }
 
-// spend charges work against a dormant JIT's heat and wakes it once heat runs
+// thaw charges work against a dormant JIT's heat and wakes it once heat runs
 // out.
-func (i *Interpreter) spend(work int) {
+func (i *Interpreter) thaw(work int) {
 	if i.heat == 0 {
 		return
 	}
 	if i.heat -= work; i.heat <= 0 {
 		i.wake()
 	}
-}
-
-// unpark returns the parked frame to its ip and reports whether a tick is
-// due; otherwise heat ran out, and it wakes the JIT.
-func (i *Interpreter) unpark() bool {
-	i.fr.ip = i.parked
-	if i.due {
-		i.due = false
-		return true
-	}
-	i.wake()
-	return false
 }
 
 // wake makes the dormant JIT live, or turns it off for a program none of
@@ -3038,6 +2986,28 @@ func (i *Interpreter) finalize(addr int, v types.Value) {
 			i.closing--
 		}()
 		_ = c.Close()
+		i.hosted()
+	}
+}
+
+// hosted follows every run of host code: a cancelled run ends at the next
+// safepoint, which this makes due.
+func (i *Interpreter) hosted() {
+	if i.cancelled() {
+		i.left = 0
+	}
+}
+
+// cancelled reports whether the context of the run is done, without blocking.
+func (i *Interpreter) cancelled() bool {
+	if i.done == nil {
+		return false
+	}
+	select {
+	case <-i.done:
+		return true
+	default:
+		return false
 	}
 }
 

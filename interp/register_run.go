@@ -48,7 +48,7 @@ func (i *Interpreter) bridgeCall(n *node) *node {
 	top := base + len(takes) + 1
 	i.stack[top-1] = callee
 	if callee.IsRef() {
-		if fn, ok := i.heap.At(callee.Ref()).(*HostFunction); ok && n.x.shaped(fn, n.src.Type) &&
+		if fn, ok := i.heap.At(callee.Ref()).(*HostFunction); ok && !i.ended() && n.x.shaped(fn, n.src.Type) &&
 			top+max(len(n.src.Gives), i.breadth) <= len(i.stack) {
 			return i.host(n, fn, base, top)
 		}

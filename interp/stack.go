@@ -15,6 +15,8 @@ type stackCompiler struct {
 	captures  []types.Kind
 	code      []byte
 	ip        int
+	// edges is the work of each back edge, by the offset of its branch.
+	edges map[int]int
 }
 
 // Compile returns the handler of each offset of code. An offset no instruction

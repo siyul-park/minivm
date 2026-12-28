@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/siyul-park/minivm/internal/register"
 	"github.com/siyul-park/minivm/program"
 )
 
@@ -176,7 +177,7 @@ func (p *Pool) grow() (*Interpreter, error) {
 func (p *Pool) share(i *Interpreter) {
 
 	if i.attach() != nil {
-		i.spend(dormancy)
+		i.thaw(dormancy * register.Grain)
 	}
 	if i.jit == nil {
 		return

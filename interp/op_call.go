@@ -91,7 +91,7 @@ func (i *Interpreter) tailCall(addr, ref int, upvals []types.Boxed, params, loca
 	f.bp = base
 	f.release = true
 	i.sp = base + params + locals
-	i.warm()
+	i.spend(f.fn.weight)
 }
 
 //op:return
@@ -155,12 +155,16 @@ func (i *Interpreter) enter(addr, ref int, upvals []types.Boxed, params, locals 
 	i.fr.ip++
 	i.fp++
 	i.fr = f
-	i.warm()
+	i.spend(f.fn.weight)
 }
 
 // invoke calls the host function fn on the params below the callee on top. A
 // tail call then retires the frame.
 func (i *Interpreter) invoke(fn *HostFunction, tail bool) {
+	if i.ended() {
+		i.spend(0)
+		return
+	}
 	params, returns := len(fn.Typ.Params), len(fn.Typ.Returns)
 	if i.sp <= params {
 		panic(ErrStackUnderflow)
@@ -177,6 +181,7 @@ func (i *Interpreter) invoke(fn *HostFunction, tail bool) {
 	i.hosts++
 	n, tag, err := fn.Fn(i, args, results)
 	i.hosts--
+	i.hosted()
 	base := top - params - 1
 	if n != returns || tag != nil || err != nil {
 		i.pause(fn, tag, n, err, base, top, tail)

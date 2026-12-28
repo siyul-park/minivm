@@ -182,6 +182,8 @@ func (e *entry) run(i *Interpreter) {
 	default:
 		f.fn.below(tierRegister, e.ip)(i)
 	}
+	// Register code that left with nothing to spend leaves the loop, too.
+	i.spend(0)
 }
 
 // below is the handler at ip of the highest tier under t that has one: what

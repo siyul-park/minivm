@@ -41,13 +41,13 @@ The interpreter's `engine` holds the policy (`policy`) as a named field and reac
 
 | Rule | Contract |
 |---|---|
-| Dormant | No JIT state but `Interpreter.heat` (`dormancy`, 2^21 units, ~30 ms stack code): no analysis, observers, or code. Stack code spends one unit at every frame entry (CALL, closure call, tail call) and every taken back edge (`BR`, `BR_IF`, `BR_TABLE` to an offset ≤ its own), whatever the Run's context; a Run start spends `dormancy/32`. The unit that runs heat out parks its frame at ip `park`; dispatch leaves its loop, restores the ip, and wakes the JIT, so no handler calls or writes a pointer. |
+| Dormant | No JIT state but `Interpreter.heat` (`dormancy`, 2^21 units, ~30 ms stack code): no analysis, observers, or code. Each refill of the budget charges the share that was spent against it (`thaw`); a Run start charges `dormancy/32`. |
 | Off | A program whose code is all trivial (below) has nothing to repay a Go entry: waking leaves it without a JIT. |
 | Wake | `heat` reaching 0 builds the live runtime in place: cache, queue, OSR observers of every function bound at construction. A `Pool` member wakes on joining. |
 | Trivial | Code whose every run executes fewer than `short` (32) instructions, its constant callees' included (no loop, no other call, no tail call, no recursion), is never entered from Go: a Go entry's ~15 ns round trip outweighs ~0.5 ns saved per instruction. Module code that is trivial gets no entry header; a trivial function's CALL hook is gated (`policy.gates`), so only its native callers' served calls count it (`policy.reached`, from `engine.replay`) and it compiles for them. |
 | Back-off | Each invalidation of an address's code raises its call threshold 4×, at most `steps` (4) times: `ceiling` = 65536. An OSR re-arm raises its header's threshold 4×, at most `ceiling`. Thresholds never fall. |
 | Bound | Recompiles stay bounded by monotone feedback and failed addresses (Exit policy); back-off spaces them geometrically. |
-| Cost | Dormant: one decrement per frame entry and taken back edge, one subtraction per Run. Live, fixed, or off: one compare of `heat` against zero at each frame entry and back-edge handler (forward branches are compiled without it). Thresholds are read only where counts are compared. |
+| Cost | Dormant: one compare per refill of the budget. Live, fixed, or off: the same. Thresholds are read only where counts are compared. |
 
 One wake (analysis, the first compiles, their garbage) costs ~0.3–0.6 ms of interpreter time, so dormancy is ~50× that: a program the JIT cannot repay loses at most ~2 %, and a long Run wakes after ~30 ms of stack-code work.
 
@@ -365,7 +365,7 @@ A native safepoint is the interpreter's tick (`WithTick`) when the interpreter h
 |---|---|
 | Quota | `engine.quota` work units (Exit policy, Ledger) per safepoint: `tick` with a hook or fuel, else `budget`. |
 | Fuel, profiler | The safepoint charges one tick of fuel per quota refilled, if any, (`Interpreter.burn`), samples the innermost activation's `(address, ip)` (`Interpreter.sample`), and resumes; nothing materializes. |
-| Hook, or fuel spent | The safepoint deopts every native activation, points each materialized frame at its observed stack code where its ip has a handler (`engine.rethread`), and parks the innermost frame with a tick due (`Interpreter.due`). `dispatch` runs `Interpreter.safepoint` before the next instruction: the hook reads and writes the state stack code would have, and its error or `ErrFuelExhausted` returns from `Run` as is. A loop header's observer re-enters native code. |
+| Hook, or fuel spent | The safepoint deopts every native activation, points each materialized frame at its observed stack code where its ip has a handler (`engine.rethread`), and spends the budget with the tick due (`Interpreter.wait`), so `dispatch` refills it and runs `Interpreter.safepoint` before the next instruction: the hook reads and writes the state stack code would have, and its error or `ErrFuelExhausted` returns from `Run` as is. A loop header's observer re-enters native code. |
 | Fuel bound | `WithFuel(F)` gives ⌈F/T⌉ ticks (T = `tick`). Native code runs at most (ticks + 1)·T work units, plus returns past the last check (at most the native depth). A work unit executes at most the longest loop-free bytecode path between budget points, and a back edge spends one unit per `grain` operations of its body, every arm counted, so native code can execute more or fewer instructions than stack code for the same fuel. A safepoint whose back edge spent more than a quota charges one tick per quota it refills. |
 | Hook rate | One hook call per T native work units, or per back edge when its weight exceeds T, against one per T stack-code instructions. |
 

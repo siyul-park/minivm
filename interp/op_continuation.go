@@ -1,6 +1,9 @@
 package interp
 
-import "github.com/siyul-park/minivm/instr"
+import (
+	"github.com/siyul-park/minivm/instr"
+	"github.com/siyul-park/minivm/internal/register"
+)
 
 //op:cont.new
 func stackContNew(c *stackCompiler) func(*Interpreter) {
@@ -31,5 +34,6 @@ func stackResume(c *stackCompiler) func(*Interpreter) {
 	c.ip += cl.width
 	return func(i *Interpreter) {
 		i.resume(cl, throw)
+		i.spend(register.Grain)
 	}
 }
