@@ -76,7 +76,7 @@ An opcode the native tier does not lower stays an `exec` and is handled by the e
 
 1. add the SSA operation to `internal/ssa/operation.go`, named `domain.verb`, with its effects and its type and arity rule in `internal/ssa/verify.go`;
 2. add its row to `internal/transform/opcode.go`, the one table relating opcode to operation, condition, and lanes;
-3. add its unit, the function that lowers it, to the file of its family in `internal/jit/arm64/` and to `units` in `machine.go`; a unit is the steps of the operation in order, and steps that units share live in `step.go` or beside them.
+3. add its unit, the function that lowers it, and its row in `units` to `internal/jit/arm64/ops.go`; a unit is the steps of the operation in order, and steps that units share live in `machine.go` or beside them.
 
 A new lowering `MUST`:
 
@@ -84,7 +84,7 @@ A new lowering `MUST`:
 - preserve the stack-code ownership and failure semantics;
 - use the runtime contract in `jit-internals.md` rather than duplicate interpreter behavior.
 
-See `jit-internals.md` and `units` in `internal/jit/arm64/machine.go` for the current set.
+See `jit-internals.md` and `units` in `internal/jit/arm64/ops.go` for the current set.
 
 ## Tests
 

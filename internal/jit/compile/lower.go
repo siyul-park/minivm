@@ -3,11 +3,15 @@ package compile
 
 import (
 	"fmt"
+	"maps"
+	"math"
 	"slices"
 	"sync/atomic"
 
+	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/asm"
 	"github.com/siyul-park/minivm/internal/cfg"
+	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/jit"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/internal/transform"
@@ -61,9 +65,131 @@ type lowering struct {
 	err                    error
 }
 
+type edge struct {
+	label asm.Label
+	block int
+	moves []move
+}
+
+type move struct {
+	dst, src asm.VReg
+}
+
+// outlet is one exit under construction: its published map plus the rows
+// its stub still has to emit.
+type outlet struct {
+	exit   *jit.Exit
+	places []place
+	// saves are the values the stub spills, by slot.
+	saves []save
+	// words are the registers its stub stores to Context.Results, and results
+	// the registers a resumed exit loads from there.
+	words, results []asm.VReg
+}
+
+// place is where value v of exit map entry to lives in the rows: register reg,
+// zero for a constant the stub has yet to load.
+type place struct {
+	to  *jit.Value
+	v   ssa.Value
+	reg asm.VReg
+}
+
+type save struct {
+	v    ssa.Value
+	slot int
+}
+
+type stub struct {
+	label  asm.Label
+	id     int
+	resume asm.Label
+}
+
+// facts are what lowering reads of a function: found before it emits a row,
+// and not changed after.
+type facts struct {
+	f *ssa.Function
+	// order is the blocks as they are emitted.
+	order []int
+	// loops is, per block, the body of its innermost loop, nil outside every
+	// loop, and weights, per loop header, the work units an iteration spends.
+	loops   []map[int]bool
+	weights []int64
+	defs    []ssa.Definition
+	uses    []use
+	// homes numbers the locals the deopt states name: the spill slot an exit
+	// saves each in.
+	homes map[int]int
+}
+
+// use is how a function reads one value.
+type use struct {
+	// count is the operations, terminators, edges and frames that read it.
+	count int
+	// looped reports a use in a loop, loaded one that needs a register, and
+	// compared one as the second operand of an int.cmp, which may be an
+	// immediate.
+	looped, loaded, compared bool
+	// remat marks a constant loaded at each use instead of held in a register
+	// a call would force to spill.
+	remat bool
+}
+
+// laid is f with the successors arrange visits in its order.
+type laid struct {
+	*ssa.Function
+	succs [][]int
+}
+
+// point is a Point with what resolves its rewind entry: where the activation
+// continues past it, and the values the entry reloads.
+type point struct {
+	*Point
+	back    asm.Label
+	reloads []ssa.Value
+}
+
+// grain is the SSA operations of a loop body one work unit stands for,
+// counting those that emit code (not a state or a constant). A jit.Ledger
+// price is measured against the native time a short loop's back edge saves,
+// so an iteration spends its innermost body's operations over grain, rounded
+// up and at least one unit. Every arm of a branching body counts, though one
+// runs. A host-calling function loop calibrates it: a body that
+// native code runs faster than stack code despite the served call spends the
+// call's price.
+const grain = 16
+
 // rowsPerOp is how many instruction rows an operation lowers to, to presize
 // the assembler with.
 const rowsPerOp = 8
+
+// live are the values live out of each block, by the backward dataflow to a
+// fixed point.
+var live = &pass.Analysis[*ssa.Function, []map[ssa.Value]bool]{Run: func(m *pass.Manager, f *ssa.Function) []map[ssa.Value]bool {
+	out, in := make([]map[ssa.Value]bool, f.Len()), make([]map[ssa.Value]bool, f.Len())
+	for b := range out {
+		out[b] = map[ssa.Value]bool{}
+	}
+	defs := facts{f: f, defs: m.Get(ssa.Definitions, f)}
+	order := m.Get(ssa.Order, f)
+	for changed := true; changed; {
+		changed = false
+		for _, id := range slices.Backward(order) {
+			for _, succ := range f.Succ(id) {
+				maps.Copy(out[id], in[succ])
+			}
+			before := defs.before(out[id], id, 0)
+			for _, p := range f.Block(id).Params {
+				delete(before, p)
+			}
+			if len(before) != len(in[id]) {
+				in[id], changed = before, true
+			}
+		}
+	}
+	return out
+}}
 
 // Lower emits code for f and its exit maps, for unit u: a call to u.Address is
 // its own recursion. An OSR unit's block 0 may carry parameters, the operand
@@ -99,6 +225,72 @@ func Lower(manager *pass.Manager, f *ssa.Function, u Unit, m Machine) (jit.Assem
 	}
 	out.Entries, err = l.entries()
 	return out, err
+}
+
+// Suspend implements Site.
+func (l *lowering) Suspend(op ssa.Operation) (Suspend, bool) {
+	frame, ok := l.frame(op.State)
+	if !ok || len(l.def(op.State).Frames) != 1 || frame.Address != l.unit.Address {
+		return Suspend{}, l.fail(fmt.Errorf("%w: suspend outside its own frame", ErrUnsupported))
+	}
+	tag, bit, ok := transform.Deliverable(l.unit.Module.Tags, int(op.Const))
+	if !ok || l.inst(frame).Opcode() != instr.SUSPEND || len(op.Args) != len(tag.Type.Params) {
+		return Suspend{}, l.fail(fmt.Errorf("%w: suspend at ip %d", ErrUnsupported, frame.IP))
+	}
+	c := Suspend{Bit: bit, Params: op.Args, Results: op.Results, Overflow: l.Deopt(jit.ClassFallback), Return: l.a.Label()}
+	if c.Point = l.point(c.Return, op.Results); c.Point != nil {
+		// Past Overflow every param stands boxed in its operand slot.
+		l.boxes = l.wide(op.Args, c.Point.Base)
+	}
+	c.Fallback = l.Deopt(jit.ClassFallback)
+	return c, true
+}
+
+// Deopt implements Site: the stub comes after the next terminator that does
+// not fall through, near the checks that take it, so the values its map names
+// stay live only that far.
+func (l *lowering) Deopt(class jit.Class) asm.Label {
+	id := l.exit(jit.ExitDeopt)
+	l.outlets[id].exit.Class = class
+	s := stub{label: l.a.Label(), id: id}
+	l.deopts = append(l.deopts, s)
+	return s.label
+}
+
+// Bridge implements Site.
+func (l *lowering) Bridge() (exit, resume asm.Label) {
+	return l.stub(l.exit(jit.ExitBridge))
+}
+
+// Safepoint implements Site.
+func (l *lowering) Safepoint() (exit, resume asm.Label) {
+	return l.stub(l.exit(jit.ExitSafepoint))
+}
+
+// Release implements Site.
+func (l *lowering) Release(ref asm.VReg) (exit, resume asm.Label) {
+	return l.hand(jit.ExitRelease, ref)
+}
+
+// Box implements Site.
+func (l *lowering) Box(word asm.VReg, made ...int) (exit, resume asm.Label) {
+	exit, resume = l.hand(jit.ExitBox, word)
+	l.outlets[len(l.outlets)-1].exit.Frame.Boxes = slices.Clone(made)
+	return exit, resume
+}
+
+// Prepare implements Site.
+func (l *lowering) Prepare(cont asm.VReg) (exit, resume asm.Label) {
+	return l.hand(jit.ExitSuspend, cont)
+}
+
+// Serve implements Site.
+func (l *lowering) Serve() {
+	if op := l.op.Op; op != ssa.OpExec && (!op.Data() || op == ssa.OpCall) {
+		l.fail(fmt.Errorf("%w: %s", ErrUnsupported, op))
+		return
+	}
+	l.leave(l.exit(jit.ExitBridge))
 }
 
 // Reg implements Site.
@@ -160,6 +352,11 @@ func (l *lowering) Later(emit func()) {
 	})
 }
 
+// Succ returns block's successors in arrange's visiting order.
+func (g laid) Succ(block int) []int {
+	return g.succs[block]
+}
+
 // Type implements Site.
 func (l *lowering) Type(v ssa.Value) ssa.Type {
 	return l.f.Type(v)
@@ -198,6 +395,260 @@ func newLowering(manager *pass.Manager, f *ssa.Function, u Unit, m Machine) (*lo
 	return l, nil
 }
 
+// call is what every call of op has, and the id of the exit map of the
+// caller's state after it. target is the callee, nil when unknown, params the
+// function whose parameters op passes, nil when they are not target's own, and
+// results what the callee returns.
+func (l *lowering) call(op ssa.Operation, target, params *types.Function, results []ssa.Value) (Call, int, bool) {
+	c, ok := l.slots(op, target, results)
+	if !ok {
+		return c, 0, false
+	}
+	c.Arguments, c.Registers = arguments(params), registers(target)
+	if c.Registers == nil && l.wide(results, 0) != nil {
+		return c, 0, l.fail(fmt.Errorf("%w: i64 result of a call through slots", ErrUnsupported))
+	}
+	l.boxes = l.wide(c.Args, c.Base)
+	id := l.exit(jit.ExitCall)
+	out := &l.outlets[id]
+	out.exit.Callee, out.exit.Args, out.exit.Owned = c.Callee, len(c.Args), c.Owned
+	if op.Shape.Form != ssa.FormNone {
+		out.exit.Target = &jit.Value{}
+		l.place(id, out.exit.Target, c.Target)
+	}
+	frame, _ := l.frame(op.State)
+	operands := frame.Stack[len(frame.Stack)-len(op.Args):]
+	for j, borrowed := range transform.Borrows(params) {
+		switch {
+		case !borrowed:
+		case operands[j].Owned:
+			out.exit.Kept = append(out.exit.Kept, j)
+		default:
+			c.Lent = append(c.Lent, j)
+		}
+	}
+	out.exit.Lent = c.Lent
+	if c.Registers != nil {
+		out.exit.Results, out.results = l.gives(results)
+	}
+	return c, id, true
+}
+
+// slots is the Call of op by the slots it uses alone: its operands, the callee
+// last, stand on the stack where the callee's frame starts.
+func (l *lowering) slots(op ssa.Operation, target *types.Function, results []ssa.Value) (Call, bool) {
+	frame, ok := l.frame(op.State)
+	if !ok || len(frame.Stack) < len(op.Args) {
+		return Call{}, l.fail(fmt.Errorf("%w: call without its operands", ErrUnsupported))
+	}
+	n := len(op.Args) - 1
+	size := max(n, len(results))
+	if target != nil {
+		size = max(len(target.Slots()), len(target.Typ.Returns))
+	}
+	base := l.base(frame, len(op.Args))
+	return Call{
+		Callee: op.Shape.Function, Target: op.Args[n], Owned: frame.Stack[len(frame.Stack)-1].Owned,
+		Args: op.Args[:n], Results: results, Base: base, End: base + size,
+	}, true
+}
+
+// enters completes c, a call native code may enter, whose state after it is
+// that of exit id: where it returns, and its Point when its callee suspends.
+func (l *lowering) enters(c *Call, id int, suspends bool) {
+	c.Return, c.Live = l.a.Label(), l.live(id)
+	l.returns = append(l.returns, stub{label: c.Return, id: id})
+	if suspends {
+		c.Point = l.point(c.Return, nil)
+	}
+}
+
+// resumption places the ExitResume stub of r at the current operation, a
+// RESUME or RESUME_THROW: the interpreter serves the instruction over the
+// values the call stores in slots, retaining the kept ones for the callee frame
+// (jit.Exit.Kept), and native code resumes where the call reads them back.
+func (l *lowering) resumption(r Resume, kept []int) (exit, resume asm.Label) {
+	id := l.exit(jit.ExitResume)
+	out := &l.outlets[id]
+	frame, _ := l.frame(l.op.State)
+	out.exit.Code, out.exit.Owned, out.exit.Args = l.inst(frame).Opcode(), r.Owned, len(r.Args)
+	out.exit.Tags, out.exit.Kept, out.exit.Target = r.Tags, kept, &jit.Value{}
+	l.place(id, out.exit.Target, r.Target)
+	out.exit.Returns, _ = l.gives(r.Results)
+	if r.Tags != 0 {
+		out.results = []asm.VReg{l.Reg(r.Selector)}
+	}
+	return l.stub(id)
+}
+
+// split splits the results of op, a FormResume call whose prompt delivers
+// the tags of op.Const, into the body's returns, each delivered tag's clause
+// values, and the selector (ssa.Shape).
+func (l *lowering) split(op ssa.Operation) Resume {
+	r := Resume{Tags: op.Const}
+	r.Results = op.Results
+	if op.Const == 0 {
+		return r
+	}
+	at := len(op.Results) - 1
+	r.Selector = op.Results[at]
+	for bit := 63; bit >= 0; bit-- {
+		if op.Const&(1<<bit) != 0 {
+			n := len(l.unit.Module.Tags[bit].Type.Params) + 1
+			at -= n
+			r.Clauses = append(r.Clauses, Clause{Bit: bit, Values: op.Results[at : at+n]})
+		}
+	}
+	slices.Reverse(r.Clauses)
+	r.Results = op.Results[:at]
+	return r
+}
+
+// wide are the slots of args, from base, that hold a box native code made: a
+// raw i64 among them, whatever type the slot it passes to declares.
+func (l *lowering) wide(args []ssa.Value, base int) []int {
+	var slots []int
+	for j, v := range args {
+		if l.Type(v) == ssa.TypeI64 {
+			slots = append(slots, base+j)
+		}
+	}
+	return slots
+}
+
+// hand places a stub of kind k that hands word to the interpreter in
+// Context.Results[0].
+func (l *lowering) hand(k jit.Kind, word asm.VReg) (exit, resume asm.Label) {
+	id := l.exit(k)
+	l.outlets[id].words = []asm.VReg{word}
+	return l.stub(id)
+}
+
+// stub places the stub of exit id, which continues at resume, where its caller
+// binds.
+func (l *lowering) stub(id int) (exit, resume asm.Label) {
+	s := stub{label: l.a.Label(), id: id, resume: l.a.Label()}
+	l.stubs = append(l.stubs, s)
+	return s.label, s.resume
+}
+
+func newFacts(manager *pass.Manager, f *ssa.Function) (facts, error) {
+	loops, weights := weigh(f, manager.Get(ssa.Loops, f))
+	homes, err := homes(f)
+	return facts{
+		f: f, order: arrange(f, loops), loops: loops, weights: weights,
+		defs: manager.Get(ssa.Definitions, f), uses: count(f, loops), homes: homes,
+	}, err
+}
+
+// weigh returns the body of each block's innermost loop and the work units an
+// iteration of the loop each block heads spends, 0 for a block that heads none.
+func weigh(f *ssa.Function, loops []graph.Loop) ([]map[int]bool, []int64) {
+	inner, weights := make([]map[int]bool, f.Len()), make([]int64, f.Len())
+	for _, loop := range loops {
+		ops := 0
+		for block := range loop.Body {
+			if inner[block] != nil {
+				continue
+			}
+			inner[block] = loop.Body
+			for _, op := range f.Block(block).Operations {
+				if op.Op != ssa.OpState && op.Op != ssa.OpConst {
+					ops++
+				}
+			}
+		}
+		weights[loop.Header] = int64(max((ops+grain-1)/grain, 1))
+	}
+	return inner, weights
+}
+
+// count returns how f reads each value, and which constants to load at each use:
+// a scalar or ref one when f has a call and no loop block uses it, as a loop
+// keeps its constants in registers, and an integer zero only compared with,
+// which the machine encodes as an immediate and never loads.
+func count(f *ssa.Function, loops []map[int]bool) []use {
+	uses, calls := make([]use, f.Values()), false
+	read := func(block int, args []ssa.Value, compared bool) {
+		for i, v := range args {
+			u := &uses[v]
+			u.count++
+			u.compared = u.compared || compared && i == 1
+			u.loaded = u.loaded || !compared || i != 1
+			u.looped = u.looped || loops[block] != nil
+		}
+	}
+	for id := range f.Len() {
+		b := f.Block(id)
+		for _, op := range b.Operations {
+			calls = calls || op.Op == ssa.OpCall
+			read(id, op.Args, op.Op == ssa.OpIntCmp)
+			for _, frame := range op.Frames {
+				for _, o := range frame.Stack {
+					uses[o.Value].count++
+				}
+				for _, local := range frame.Locals {
+					uses[local.Value].count++
+				}
+			}
+		}
+		read(id, b.Terminator.Args, false)
+		for _, e := range b.Terminator.Edges {
+			read(id, e.Args, false)
+		}
+	}
+	for id := range f.Len() {
+		for _, op := range f.Block(id).Operations {
+			if op.Op != ssa.OpConst {
+				continue
+			}
+			u, t := &uses[op.Results[0]], f.Type(op.Results[0])
+			float := t == ssa.TypeF32 || t == ssa.TypeF64
+			zero := op.Const == 0 && u.compared && !u.loaded && !float && t != ssa.TypeRef
+			u.remat = zero || calls && !u.looped && !float
+		}
+	}
+	return uses
+}
+
+// homes numbers the locals of the deopt states of f in the order they appear.
+func homes(f *ssa.Function) (map[int]int, error) {
+	homes := map[int]int{}
+	for id := range f.Len() {
+		for _, op := range f.Block(id).Operations {
+			for _, frame := range op.Frames {
+				if frame.Base != 0 && len(frame.Locals) > 0 {
+					return nil, fmt.Errorf("%w: outer-frame deopt", ErrUnsupported)
+				}
+				for _, local := range frame.Locals {
+					if _, ok := homes[local.Index]; !ok {
+						homes[local.Index] = len(homes)
+					}
+				}
+			}
+		}
+	}
+	return homes, nil
+}
+
+// arrange orders f's blocks for lowering: a reverse postorder in which a
+// two-way branch falls through, when it can, to the successor that stays in
+// its innermost loop, whichever polarity the branch tests. Reverse postorder
+// places the last successor a walk visits right after its block, so the walk
+// visits that successor last.
+func arrange(f *ssa.Function, loops []map[int]bool) []int {
+	succs := make([][]int, f.Len())
+	for block := range succs {
+		succ := f.Succ(block)
+		loop := loops[block]
+		if f.Block(block).Terminator.Term == ssa.TermBrIf && len(succ) == 2 && loop != nil && loop[succ[0]] && !loop[succ[1]] {
+			succ = []int{succ[1], succ[0]}
+		}
+		succs[block] = succ
+	}
+	return graph.Order(laid{f, succs})
+}
+
 // newLayout is the shape of f. Every slot is a live local at an OSR header, not
 // just the params the function was called with: the prologue starts none.
 func newLayout(f *ssa.Function, u Unit) Layout {
@@ -215,6 +666,34 @@ func newLayout(f *ssa.Function, u Unit) Layout {
 		}
 	}
 	return l
+}
+
+// registers reports fn's register-convention results. The same static fact
+// governs every unit of fn, so a caller compiled separately from its callee
+// always agrees with it.
+func registers(fn *types.Function) []types.Kind {
+	if fn == nil || fn.Typ == nil {
+		return nil
+	}
+	return convention(fn.Typ.Returns)
+}
+
+// arguments reports fn's register-convention parameters. Every other function
+// passes its arguments through slots alone.
+func arguments(fn *types.Function) []types.Kind {
+	if fn == nil || fn.Typ == nil {
+		return nil
+	}
+	return convention(fn.Typ.Params)
+}
+
+// convention is the kinds of ts when they travel in registers: up to
+// jit.Convention values of any kind, an i64 raw.
+func convention(ts []types.Type) []types.Kind {
+	if len(ts) == 0 || len(ts) > jit.Convention {
+		return nil
+	}
+	return types.Kinds(ts)
 }
 
 // function emits every row: the blocks, then what they left to come out of
@@ -260,6 +739,13 @@ func (l *lowering) function() (enter, restore asm.Label) {
 	return enter, restore
 }
 
+// jump branches to label from stub code, whose next row is never label.
+func (l *lowering) jump(label asm.Label) {
+	next := l.a.Label()
+	l.m.Branch(ssa.Terminator{Term: ssa.TermJump}, []asm.Label{label}, next)
+	l.a.Bind(next)
+}
+
 // preload loads block 0's parameters from the operand-stack slots the
 // interpreter left them at: past the function's own slots, bottom first, boxed
 // as OpLoad unboxes a slot.
@@ -296,6 +782,19 @@ func (l *lowering) emit(block int, next asm.Label) {
 	l.terminator(b.Terminator, next)
 }
 
+// fused is the condition of the TermBrIf ending b when b's last operation
+// defines it and nothing else uses it.
+func (f *facts) fused(b ssa.Block) ssa.Value {
+	n := len(b.Operations)
+	if n == 0 || b.Terminator.Term != ssa.TermBrIf {
+		return ssa.NoValue
+	}
+	if results := b.Operations[n-1].Results; len(results) == 1 && results[0] == b.Terminator.Args[0] && f.uses[results[0]].count == 1 {
+		return results[0]
+	}
+	return ssa.NoValue
+}
+
 // terminator lowers t, which falls through to next.
 func (l *lowering) terminator(t ssa.Terminator, next asm.Label) {
 	l.guarded(t.Args...)
@@ -321,6 +820,258 @@ func (l *lowering) terminator(t ssa.Terminator, next asm.Label) {
 	if !falls {
 		l.refute()
 	}
+}
+
+// branch lowers t, a terminator with edges, and reports whether it falls
+// through to next. An edge that moves values gets a stub of its own when t has
+// several, so the branch itself never moves anything.
+func (l *lowering) branch(t ssa.Terminator, next asm.Label) bool {
+	edges, targets := make([]edge, len(t.Edges)), make([]asm.Label, len(t.Edges))
+	moved := false
+	for i, e := range t.Edges {
+		l.guarded(e.Args...)
+		edges[i] = edge{label: l.labels[e.Block], block: e.Block, moves: l.pair(e.Args, l.f.Block(e.Block).Params)}
+		moved = moved || len(edges[i].moves) > 0
+	}
+	switch {
+	case len(edges) == 1:
+		l.shuffle(edges[0].moves)
+	case moved:
+		for i := range edges {
+			edges[i].label = l.a.Label()
+		}
+		l.edges = append(l.edges, edges...)
+	}
+	for i, e := range edges {
+		targets[i] = e.label
+	}
+	l.m.Branch(t, targets, next)
+	return slices.Contains(targets, next)
+}
+
+func (l *lowering) pair(args, params []ssa.Value) []move {
+	var moves []move
+	for i, arg := range args {
+		if dst, src := l.Reg(params[i]), l.Reg(arg); dst != src {
+			moves = append(moves, move{dst: dst, src: src})
+		}
+	}
+	return moves
+}
+
+// shuffle emits moves as one parallel move: a destination is written only
+// once no pending move reads it, and a cycle is broken through a scratch
+// register of the bank and width it passes through. It consumes moves.
+func (l *lowering) shuffle(pending []move) {
+	for len(pending) > 0 {
+		i := slices.IndexFunc(pending, func(p move) bool {
+			return !slices.ContainsFunc(pending, func(q move) bool { return q.src == p.dst })
+		})
+		if i < 0 {
+			src := pending[0].src
+			tmp := l.scratch(src)
+			l.m.Move(tmp, src)
+			for j := range pending {
+				if pending[j].src == src {
+					pending[j].src = tmp
+				}
+			}
+			continue
+		}
+		l.m.Move(pending[i].dst, pending[i].src)
+		pending = slices.Delete(pending, i, i+1)
+	}
+}
+
+// scratch is a register no SSA value names, one per bank and width.
+func (l *lowering) scratch(like asm.VReg) asm.VReg {
+	id := int32(l.f.Values())
+	if like.Type() == asm.RegTypeFloat {
+		id += 2
+	}
+	if like.Width() == asm.Width64 {
+		id++
+	}
+	return asm.NewVReg(id, like.Type(), like.Width())
+}
+
+// refute emits the pending deopt stubs where no row falls through into them.
+func (l *lowering) refute() {
+	for _, s := range l.deopts {
+		l.a.Bind(s.label)
+		l.leave(s.id)
+	}
+	l.deopts = nil
+}
+
+// leave leaves native code through exit id: it loads the constants the map
+// names, saves the deferred values, and loads the exit's results on resume.
+func (l *lowering) leave(id int) {
+	out := &l.outlets[id]
+	var loaded []place
+	for _, p := range out.places {
+		if p.reg == (asm.VReg{}) {
+			p.reg = l.load(p.v)
+			loaded = append(loaded, p)
+		}
+	}
+	out.places = append(slices.DeleteFunc(out.places, func(p place) bool { return p.reg == asm.VReg{} }), loaded...)
+	for _, save := range out.saves {
+		l.m.Spill(l.Reg(save.v), save.slot)
+	}
+	l.m.Exit(id, out.exit.Kind, out.words, l.live(id))
+	if len(out.results) > 0 {
+		l.m.Results(out.results)
+	}
+}
+
+// exit records the map of an exit of kind k at the current operation's state.
+func (l *lowering) exit(k jit.Kind) int {
+	id := len(l.outlets)
+	e := &jit.Exit{Kind: k}
+	l.outlets = append(l.outlets, outlet{exit: e})
+	if k == jit.ExitRelease {
+		return id
+	}
+	frame, ok := l.frame(l.op.State)
+	if !ok {
+		l.fail(fmt.Errorf("%w: %s exits without a state", ErrUnsupported, l.op.Op))
+		return id
+	}
+	e.Frame = jit.Frame{Address: frame.Address, IP: frame.IP, Returns: frame.Returns}
+	l.outside(k)
+	stack := frame.Stack
+	switch k {
+	case jit.ExitSuspend:
+		return id
+	case jit.ExitCall:
+		stack = stack[:len(stack)-len(l.op.Args)]
+		e.Frame.IP += l.inst(frame).Width()
+	case jit.ExitResume:
+		stack = stack[:len(stack)-len(l.op.Args)]
+	case jit.ExitDeopt, jit.ExitSafepoint:
+		e.Frame.Boxes = l.boxes
+	case jit.ExitBridge:
+		if !l.performs(frame) {
+			l.fail(fmt.Errorf("%w: bridge of %s at ip %d", ErrInlined, l.op.Op, frame.IP))
+			return id
+		}
+	}
+	l.operands(id, stack)
+	l.locals(id, frame.Locals)
+	if k == jit.ExitBridge {
+		l.serves(id, l.inst(frame).Opcode())
+	}
+	return id
+}
+
+// outside refuses an exit the prefix of an OSR unit takes on every run: one
+// outside every loop, when the unit starts before its loop.
+func (l *lowering) outside(k jit.Kind) {
+	if l.prefix && l.loops[l.block] == nil && (k == jit.ExitBridge || k == jit.ExitBox) {
+		l.fail(fmt.Errorf("%w: prefix %s exit outside every loop", ErrUnsupported, k))
+	}
+}
+
+// performs reports whether the instruction at frame is the one the current
+// operation comes from: the interpreter serves the instruction there.
+func (l *lowering) performs(frame ssa.Frame) bool {
+	if frame.IP >= len(l.code(frame.Address)) || !transform.Performs(l.f, l.op, l.inst(frame).Opcode()) {
+		return false
+	}
+	switch l.op.Op {
+	case ssa.OpStructNewDefault, ssa.OpArrayNewDefault, ssa.OpRefTest, ssa.OpRefCast:
+		return l.inst(frame).Operand(0) == uint64(l.op.Shape.Index)
+	}
+	return true
+}
+
+// serves states what the bridge id has the interpreter perform: code, over the
+// operation's operands and for its results.
+func (l *lowering) serves(id int, code instr.Opcode) {
+	out := &l.outlets[id]
+	out.exit.Code, out.exit.Pops = code, len(l.op.Args)
+	out.exit.Results, out.results = l.gives(l.op.Results)
+	out.exit.Adopts = transform.Adopts(code, len(l.op.Args), out.exit.Results)
+}
+
+// operands maps the operand stack of exit id.
+func (l *lowering) operands(id int, stack []ssa.Operand) {
+	if len(stack) == 0 {
+		return
+	}
+	f := &l.outlets[id].exit.Frame
+	f.Stack = make([]jit.Operand, len(stack))
+	for j, o := range stack {
+		f.Stack[j].Owned = o.Owned
+		l.place(id, &f.Stack[j].Value, o.Value)
+	}
+}
+
+// locals maps the locals of exit id. A value only a deopt or a bridge reads is
+// saved in its home by the stub, so it takes no register across the operation.
+func (l *lowering) locals(id int, locals []ssa.Local) {
+	if len(locals) == 0 {
+		return
+	}
+	e := l.outlets[id].exit
+	e.Frame.Locals = make([]jit.Local, len(locals))
+	for j, local := range locals {
+		to := &e.Frame.Locals[j]
+		to.Index = local.Index
+		switch e.Kind {
+		case jit.ExitCall, jit.ExitResume, jit.ExitSafepoint:
+			l.place(id, &to.Value, local.Value)
+			continue
+		}
+		if slices.Contains(l.op.Args, local.Value) {
+			l.place(id, &to.Value, local.Value)
+			continue
+		}
+		slot := l.homes[local.Index]
+		l.guarded(local.Value)
+		to.Value = jit.Value{Kind: l.Type(local.Value).Kind(), Loc: asm.Loc{Slot: slot, Spilled: true}}
+		l.outlets[id].saves = append(l.outlets[id].saves, save{v: local.Value, slot: slot})
+	}
+}
+
+// place maps v, which exit id names, to to. A constant loaded at each use is
+// loaded by the stub, but once, before the branch, for a call, whose map is
+// read with no stub run.
+func (l *lowering) place(id int, to *jit.Value, v ssa.Value) {
+	l.guarded(v)
+	to.Kind = l.Type(v).Kind()
+	out := &l.outlets[id]
+	p := place{to: to, v: v}
+	switch i := slices.IndexFunc(out.places, func(p place) bool { return p.v == v }); {
+	case !l.uses[v].remat:
+		p.reg = l.Reg(v)
+	case out.exit.Kind != jit.ExitCall:
+	case i >= 0:
+		p.reg = out.places[i].reg
+	default:
+		p.reg = l.load(v)
+	}
+	out.places = append(out.places, p)
+}
+
+// live are the registers the map of exit id names.
+func (l *lowering) live(id int) []asm.VReg {
+	var regs []asm.VReg
+	for _, p := range l.outlets[id].places {
+		if !slices.Contains(regs, p.reg) {
+			regs = append(regs, p.reg)
+		}
+	}
+	return regs
+}
+
+// gives are the kinds and registers of values, nil for none.
+func (l *lowering) gives(values []ssa.Value) (kinds []types.Kind, regs []asm.VReg) {
+	for _, v := range values {
+		kinds, regs = append(kinds, l.Type(v).Kind()), append(regs, l.Reg(v))
+	}
+	return kinds, regs
 }
 
 // operation lowers op: a constant loaded at its uses takes no rows, and a
@@ -394,11 +1145,6 @@ func (l *lowering) unowned(t ssa.Terminator) {
 			l.fail(fmt.Errorf("%w: return over owned v%d", ErrUnsupported, o.Value))
 		}
 	}
-}
-
-// known reports whether v is a constant.
-func (l *lowering) known(v ssa.Value) bool {
-	return len(l.def(v).Results) > 0 && l.def(v).Op == ssa.OpConst
 }
 
 // load loads the constant v into a fresh register.
@@ -486,4 +1232,153 @@ func completion(f *ssa.Function) int {
 		}
 	}
 	return 0
+}
+
+// point records the Point of the current operation, a call or a SUSPEND that
+// continues at back with the values delivered; nil when native code cannot
+// write it: in a unit that reads upvals, with a raw i64 among its values, which
+// an unwind would have to box on the heap, or a borrowed reference among them,
+// which the image would not own. It has no rewind entry while an i64 parameter
+// is still current in its register, since the parameter's slot may hold a heap
+// cell its raw reload would misread.
+func (l *lowering) point(back asm.Label, delivered []ssa.Value) *Point {
+	frame, _ := l.frame(l.op.State)
+	if l.layout.Upvals || frame.Address != l.unit.Address {
+		return nil
+	}
+	below := frame.Stack[:len(frame.Stack)-len(l.op.Args)]
+	reloads := slices.Clone(delivered)
+	for _, o := range below {
+		if l.Type(o.Value) == ssa.TypeI64 || !o.Owned && l.Type(o.Value) == ssa.TypeRef {
+			return nil
+		}
+		reloads = append(reloads, o.Value)
+	}
+	for _, local := range frame.Locals {
+		if l.Type(local.Value) == ssa.TypeI64 {
+			return nil
+		}
+		reloads = append(reloads, local.Value)
+	}
+	p := &Point{
+		IP: frame.IP + l.inst(frame).Width(), Base: l.base(frame, len(l.op.Args)),
+		Stack: below, Locals: frame.Locals, Params: slices.Clone(l.args), Entry: l.a.Label(), Pad: l.a.Label(), Rewinds: true,
+	}
+	for i, r := range l.args {
+		if r != (asm.VReg{}) && l.layout.Arguments[i].Repr() == types.KindI64 {
+			p.Rewinds = false
+		}
+	}
+	known := slices.Concat(reloads, l.op.Results)
+	for v := range l.before(l.manager.Get(live, l.f)[l.block], l.block, l.at+1) {
+		switch {
+		case slices.Contains(known, v) || l.Type(v) == ssa.TypeState || l.uses[v].remat:
+		case l.known(v):
+			p.Consts = append(p.Consts, v)
+		default:
+			p.Rewinds = false
+		}
+	}
+	slices.Sort(p.Consts)
+	// A mark is never reused: past the last one, a point has none.
+	if n := l.marks.Add(1); n <= math.MaxUint32 {
+		p.Mark = uint32(n)
+	}
+	p.Rewinds = p.Rewinds && p.Mark != 0
+	l.points = append(l.points, &point{Point: p, back: back, reloads: append(reloads, p.Consts...)})
+	return p
+}
+
+// base is the slot of the lowest of the n topmost operands of frame.
+func (l *lowering) base(frame ssa.Frame, n int) int {
+	return len(l.layout.Kinds) + len(frame.Stack) - n
+}
+
+// inst is the instruction frame resumes at.
+func (l *lowering) inst(frame ssa.Frame) instr.Instruction {
+	return instr.Instruction(l.code(frame.Address)[frame.IP:])
+}
+
+// code returns the bytecode of the function at address: the unit's own, or
+// that of a member inlined into it.
+func (l *lowering) code(address int) []byte {
+	if member := l.unit.Module.Objects[address].Function; address != l.unit.Address && member != nil {
+		return member.Code
+	}
+	return l.unit.Function.Code
+}
+
+// frame is the innermost frame of state, and false when state is none.
+func (f *facts) frame(state ssa.Value) (ssa.Frame, bool) {
+	frames := f.def(state).Frames
+	if len(frames) == 0 {
+		return ssa.Frame{}, false
+	}
+	return frames[len(frames)-1], true
+}
+
+// known reports whether v is a constant.
+func (l *lowering) known(v ssa.Value) bool {
+	return len(l.def(v).Results) > 0 && l.def(v).Op == ssa.OpConst
+}
+
+// before returns the values live before operation at of block, given those live
+// out of the block: an operation reads its arguments and, through its deopt
+// state, every value the state's frames name.
+func (f *facts) before(out map[ssa.Value]bool, block, at int) map[ssa.Value]bool {
+	b, live := f.f.Block(block), maps.Clone(out)
+	read := func(values []ssa.Value) {
+		for _, v := range values {
+			live[v] = true
+			if f.f.Type(v) == ssa.TypeState {
+				for _, held := range f.def(v).Uses() {
+					live[held] = true
+				}
+			}
+		}
+	}
+	read(b.Terminator.Uses())
+	for _, op := range slices.Backward(b.Operations[at:]) {
+		for _, v := range op.Results {
+			delete(live, v)
+		}
+		read(op.Uses())
+	}
+	return live
+}
+
+// def is the operation that defines v, the zero one when none does.
+func (f *facts) def(v ssa.Value) ssa.Operation {
+	if v < 0 || int(v) >= len(f.defs) || f.defs[v].Index < 0 || f.defs[v].Block < 0 {
+		return ssa.Operation{}
+	}
+	return f.f.Block(f.defs[v].Block).Operations[f.defs[v].Index]
+}
+
+// entries resolves the rewind entries of points a resumption can enter: one
+// whose return reads only values its entry reloads, by the rows' own
+// liveness, which also sees the registers the machine holds outside SSA.
+func (l *lowering) entries() ([]jit.Entry, error) {
+	points := slices.DeleteFunc(l.points, func(p *point) bool { return !p.Rewinds })
+	labels := make([]asm.Label, len(points))
+	for i, p := range points {
+		labels[i] = p.back
+	}
+	var entries []jit.Entry
+	for i, read := range l.a.Live(labels...) {
+		p := points[i]
+		reloads := slices.Clone(p.Params)
+		for _, v := range p.reloads {
+			reloads = append(reloads, l.Reg(v))
+		}
+		if slices.ContainsFunc(read, func(r asm.VReg) bool { return !slices.Contains(reloads, r) }) {
+			continue
+		}
+		offset, ok := l.a.Offset(p.Entry)
+		if !ok {
+			return nil, fmt.Errorf("%w: unresolved rewind entry at ip %d", ErrUnsupported, p.IP)
+		}
+		entries = append(entries, jit.Entry{Mark: p.Mark, IP: p.IP, Offset: offset})
+	}
+	return entries, nil
 }

@@ -2,13 +2,77 @@ package compile
 
 import (
 	"errors"
+	"fmt"
+	"slices"
+	"unsafe"
 
+	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/asm"
 	"github.com/siyul-park/minivm/internal/jit"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/internal/transform"
 	"github.com/siyul-park/minivm/types"
 )
+
+// Resume is a RESUME of the continuation whose handle Target is, over the
+// values Args. One native code runs has a Callee, the plain function the
+// continuation's body is.
+type Resume struct {
+	Call
+	// Tags are the tags the prompt delivers, bit t for the module's tag t
+	// (ssa.Operation.Const), and Takes those its clauses take
+	// (transform.Takes).
+	Tags, Takes uint64
+	// Clauses are the values a suspension with each delivered tag, in bit
+	// order, hands back in the callee frame's slots. Selector is the index of
+	// the clause the callee suspended to, len(Clauses) when it returned; a
+	// value of a path not taken is zero, except past Join, where every value
+	// reads its slot.
+	Clauses  []Clause
+	Selector ssa.Value
+}
+
+// Clause is the values a suspension with the tag of bit Bit
+// (transform.Deliverable) hands over: the tag's params, then the handle.
+type Clause struct {
+	Bit    int
+	Values []ssa.Value
+}
+
+// Call is a call site. A call the interpreter runs has no more than Args,
+// Results, Base, End, Stub and Join.
+type Call struct {
+	// Callee is the callee's function address, its Context.Natives index.
+	Callee int
+	// Target is the reference called: a function, a closure, or the handle of
+	// a continuation. The call releases it once the callee returned when it is
+	// Owned; a borrowed one lives in the constant pool or a caller's slot.
+	Target ssa.Value
+	Owned  bool
+	Args   []ssa.Value
+	// Lent are the arguments passed without a reference of their own.
+	Lent    []int
+	Results []ssa.Value
+	// Base is the callee's frame base in slots from this activation's, and End
+	// where its frame ends, which must fit below Context.Top.
+	Base, End int
+	// Arguments and Registers are the callee's register-convention parameters
+	// and results (see convention): an argument travels in its register on top
+	// of its slot store.
+	Arguments, Registers []types.Kind
+	// Stub has the interpreter run the call, and resumes at Join: past the
+	// moves of register results, which it loads itself, or before the reads of
+	// slot results.
+	Stub, Join asm.Label
+	// Return is bound right after the branch to the callee, so the callee's
+	// return address names the caller's state there; Live are the registers of
+	// that state.
+	Return asm.Label
+	Live   []asm.VReg
+	// Point is the call's Point when a native suspension may unwind through
+	// it: a marker after the branch names its Pad. Nil otherwise.
+	Point *Point
+}
 
 // Machine emits target rows. It lowers many functions in turn (a Queue worker
 // reuses one): Prologue begins each and resets what the Machine kept of the one
@@ -135,6 +199,51 @@ type Site interface {
 	Later(emit func())
 }
 
+// Suspend is a SUSPEND of a plain function with the tag of bit Bit
+// (transform.Deliverable), which hands Params, the topmost operands, to its
+// resumer and takes Results from the resumption, which continues at Return.
+type Suspend struct {
+	Bit             int
+	Params, Results []ssa.Value
+	Return          asm.Label
+	// Overflow falls back before any param is boxed, and Fallback once every
+	// one stands boxed in its operand slot.
+	Overflow, Fallback asm.Label
+	// Point is nil when native code cannot write the frame's image: the
+	// suspension then always falls back.
+	Point *Point
+}
+
+// Point is where an activation leaves for a native suspension and is
+// re-entered by a resumption: a call that may suspend, or a SUSPEND.
+type Point struct {
+	// Mark names the point among all points compiled for a Cache
+	// (Unit.Marks): the frame of an image written at it bears Mark, and only
+	// this point's rewind entry resumes it.
+	Mark uint32
+	// IP is the bytecode offset the image's frame resumes at, past the
+	// instruction.
+	IP int
+	// Base is the slot its callee's frame starts at, or, at a SUSPEND, the
+	// values a resumption delivers.
+	Base int
+	// Stack are the operands below the instruction's own, every reference
+	// among them owned, and Locals the locals native code holds: an unwind
+	// writes both to their slots, boxed, and a rewind loads them back.
+	Stack  []ssa.Operand
+	Locals []ssa.Local
+	// Consts are the other constants the code past the point reads, and Params
+	// the function's register-convention parameters still equal to their slots,
+	// a zero register when stale: a rewind reloads both.
+	Consts []ssa.Value
+	Params []asm.VReg
+	// Pad is where an unwind through a call enters the activation, and Entry
+	// the rewind entry, which the point has when it Rewinds: when every value
+	// the code past it reads is one the entry reloads.
+	Pad, Entry asm.Label
+	Rewinds    bool
+}
+
 var (
 	// ErrUnsupported reports SSA the backend does not lower.
 	ErrUnsupported = errors.New("unsupported lowering")
@@ -144,3 +253,79 @@ var (
 	// its caller's).
 	ErrInlined = errors.New("bridge state names another operation")
 )
+
+// Call implements Site.
+func (l *lowering) Call(op ssa.Operation) (Call, bool) {
+	if op.Shape.Form == ssa.FormSignature {
+		c, id, ok := l.call(op, nil, nil, op.Results)
+		if ok {
+			l.outlets[id].exit.Returns, _ = l.gives(op.Results)
+			c.Stub, c.Join = l.stub(id)
+		}
+		return c, ok
+	}
+	if op.Shape.Form == ssa.FormNone {
+		op.Shape.Function = types.Boxed(l.def(op.Args[len(op.Args)-1]).Const).Ref()
+	}
+	object := l.unit.Module.Objects[op.Shape.Function]
+	target := object.Function
+	if target == nil || target.Typ == nil || len(target.Captures) > 0 && op.Shape.Form != ssa.FormClosure {
+		return Call{}, l.fail(fmt.Errorf("%w: call of %d", ErrUnsupported, op.Shape.Function))
+	}
+	c, id, ok := l.call(op, target, target, op.Results)
+	if !ok {
+		return c, false
+	}
+	c.Stub, c.Join = l.stub(id)
+	l.enters(&c, id, op.Shape.Form == ssa.FormNone && object.Suspends != 0)
+	return c, true
+}
+
+// Resume implements Site.
+func (l *lowering) Resume(op ssa.Operation) (Resume, bool) {
+	r := l.split(op)
+	if op.Shape.Function == 0 {
+		var ok bool
+		if r.Call, ok = l.slots(op, nil, r.Results); !ok {
+			return r, false
+		}
+		for _, cl := range r.Clauses {
+			r.End = max(r.End, r.Base+len(cl.Values))
+		}
+		r.Stub, r.Join = l.resumption(r, nil)
+		return r, true
+	}
+	object := l.unit.Module.Objects[op.Shape.Function]
+	target := object.Function
+	if target == nil || target.Typ == nil || len(target.Captures) > 0 {
+		return r, l.fail(fmt.Errorf("%w: resume of %d", ErrUnsupported, op.Shape.Function))
+	}
+	// A RESUME of a suspended body passes what its tag returns, not the
+	// body's params (ssa.Shape.Type): nothing travels by the body's
+	// convention or is borrowed by it.
+	params := target
+	if op.Shape.Type != uintptr(unsafe.Pointer(target.Typ)) {
+		params = nil
+	}
+	c, id, ok := l.call(op, target, params, r.Results)
+	if !ok {
+		return r, false
+	}
+	r.Call = c
+	e := l.outlets[id].exit
+	e.Code = instr.RESUME
+	if frame, ok := l.frame(op.State); ok {
+		r.Takes = transform.Takes(l.unit.Module.Tags, l.inst(frame))
+	}
+	if slices.Contains(e.Results, types.KindI64) {
+		r.Stub, r.Join = l.Deopt(jit.ClassFallback), l.a.Label()
+	} else {
+		r.Stub, r.Join = l.resumption(r, e.Kept)
+	}
+	l.enters(&r.Call, id, object.Suspends != 0 && r.Owned)
+	if r.Point != nil {
+		p := l.points[len(l.points)-1]
+		p.reloads = append(p.reloads, r.Target)
+	}
+	return r, true
+}
