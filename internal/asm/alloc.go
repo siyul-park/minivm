@@ -598,13 +598,14 @@ func vreg(v value) VReg {
 // register returns the register an operand names, looking through a memory
 // operand to its base, or nil.
 func register(op Operand) Reg {
+	if m, ok := op.(MemOperand); ok {
+		op = m.Base
+	}
 	switch op := op.(type) {
 	case VRegOperand:
 		return op.Reg
 	case PRegOperand:
 		return op.Reg
-	case MemOperand:
-		return register(op.Base)
 	default:
 		return nil
 	}
