@@ -314,7 +314,7 @@ func typeAt(body ...jen.Code) jen.Code {
 	}, body...)...)
 }
 
-// threaderFunc wraps body as the `func(c *stackCompiler) func(*Interpreter)` shape
+// stackFunc wraps body as the `func(c *stackCompiler) func(*Interpreter)` shape
 // of every entry of the table.
 func stackFunc(body ...jen.Code) jen.Code {
 	return jen.Func().Params(jen.Id("c").Op("*").Id("stackCompiler")).Params(
