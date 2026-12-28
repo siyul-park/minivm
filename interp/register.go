@@ -414,9 +414,16 @@ func polls(n *node) {
 	}
 }
 
-// releases has n release the registers its source names, in their order, after
-// what it was bound to run.
+// releases has n release the registers its source names after what it was
+// bound to run.
 func releases(n *node) {
+	// The operands of an operation on two or three are released together, as
+	// exact code does; a constructor's many are moved, so no Close runs.
+	if k := len(n.src.Release); k == 2 || k == 3 {
+		first := *n
+		n.run, n.x = regReleaseAll, &link{first: &first}
+		return
+	}
 	for _, r := range n.src.Release {
 		first := *n
 		n.run, n.a, n.x = regRelease, r, &link{first: &first}

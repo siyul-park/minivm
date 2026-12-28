@@ -68,9 +68,11 @@ func consume(state *state, current step) (value, error) {
 	switch current.op {
 	case instr.DROP:
 		if input.resident {
+			// The word leaves the stack before its count, so a Close that
+			// panics leaves none without one.
 			body = append(body, input.body...)
-			body = append(body, input.drop...)
 			body = append(body, jen.Id("i").Dot("sp").Op("--"))
+			body = append(body, input.drop...)
 		}
 		body = append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(state.width))
 	case instr.REF_IS_NULL:

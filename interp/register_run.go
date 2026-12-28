@@ -106,6 +106,23 @@ func regRelease(n *node, i *Interpreter) *node {
 	return next
 }
 
+// regReleaseAll is regRelease for several operands, released top first as
+// exact code does, also past a Close that panics.
+func regReleaseAll(n *node, i *Interpreter) *node {
+	var held [3]types.Boxed
+	for k, at := range n.src.Release {
+		held[k] = i.regs.get(at)
+	}
+	next := n.x.first.run(n.x.first, i)
+	if next != nil {
+		f := i.record(n)
+		f.phase = releasing
+		i.releaseThree(held[2], held[1], held[0])
+		f.phase = standing
+	}
+	return next
+}
+
 func regJump(n *node, _ *Interpreter) *node {
 	return n.next
 }
@@ -357,9 +374,7 @@ func (i *Interpreter) host(n *node, fn *HostFunction, base, top int) *node {
 		i.pause(fn, tag, k, err, base, top, false)
 		return nil
 	}
-	for _, v := range i.stack[base:top] {
-		i.heap.Release(v)
-	}
+	i.consume(i.stack[base:top])
 	copy(i.stack[base:base+returns], results)
 	i.sp = base + returns
 	if i.fr != f {

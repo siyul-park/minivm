@@ -8,9 +8,10 @@ import (
 )
 
 // The exact handler of a declared opcode reads its operands from the stack,
-// calls the operation, and only then changes the machine: it writes the results,
-// releases the operands it still owns, and moves past the instruction. So a trap
-// leaves every operand, and a Close that panics finds the results in place.
+// calls the operation, and only then changes the machine: it takes the operands
+// off the stack, writes the results, releases the operands it still owns, and
+// moves past the instruction. So a trap leaves every operand, and a Close that
+// panics finds the results in place and no released word on the stack.
 
 // exact writes the handler table entry of op from its operations.
 func exact(op instr.Opcode, operations []operation) jen.Code {
@@ -42,7 +43,11 @@ func handle(op instr.Opcode, operations []operation) []jen.Code {
 	for n, o := range operations {
 		releases[n] = o.releases(info.Pop)
 	}
-	shared := !slices.ContainsFunc(releases, func(r []jen.Code) bool { return len(r) != len(releases[0]) })
+	// Operations of one opcode name their operands apart, so their releases
+	// compare by position.
+	shared := !slices.ContainsFunc(operations, func(o operation) bool {
+		return !slices.Equal(o.owned(info.Pop), operations[0].owned(info.Pop))
+	})
 
 	at := -1
 	if len(operations) > 1 {
@@ -70,8 +75,9 @@ func handle(op instr.Opcode, operations []operation) []jen.Code {
 		cases := make([]jen.Code, 0, len(operations)+1)
 		for n, o := range operations {
 			stmts := o.call(args, at, results, "=")
+			// Operations that own different operands end apart.
 			if !shared {
-				stmts = append(stmts, releases[n]...)
+				stmts = append(append(stmts, epilogue(op, results, releases[n])...), jen.Return())
 			}
 			cases = append(cases, jen.Case(o.operands[at].typ.code()).Block(stmts...))
 		}
@@ -81,8 +87,57 @@ func handle(op instr.Opcode, operations []operation) []jen.Code {
 			reference(jen.Id(name)),
 			jen.Switch(jen.Id("obj").Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id(name).Dot("Ref").Call()).Assert(jen.Type())).Block(cases...),
 		)
+		if !shared {
+			return body
+		}
 	}
+	return append(body, epilogue(op, results, releases[0])...)
+}
 
+// releases releases the operands the handler owns. An i64 cell has no Close;
+// where two others may run one, one call releases them all, also past a Close
+// that panics.
+func (o operation) releases(pop []instr.Kind) []jen.Code {
+	var names []jen.Code
+	closable := 0
+	for _, n := range o.owned(pop) {
+		names = append(names, jen.Id(o.operands[n].name))
+		if pop[len(pop)-1-n].Repr() != instr.KindI64 {
+			closable++
+		}
+	}
+	if closable > 1 {
+		return []jen.Code{jen.Id("i").Dot(releaser(len(names))).Call(names...)}
+	}
+	var body []jen.Code
+	for _, name := range names {
+		body = append(body, jen.Id("i").Dot("heap").Dot("Release").Call(name))
+	}
+	return body
+}
+
+// releaser is the method of Interpreter that releases n words together.
+func releaser(n int) string {
+	return map[int]string{2: "releaseTwo", 3: "releaseThree"}[n]
+}
+
+// owned are the positions of the operands the handler releases, the top one
+// first.
+func (o operation) owned(pop []instr.Kind) []int {
+	var out []int
+	for n := len(o.operands) - 1; n >= 0; n-- {
+		if o.owns(n, pop) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// epilogue is what a handler does once its operation has succeeded.
+func epilogue(op instr.Opcode, results []string, releases []jen.Code) []jen.Code {
+	info := instr.TypeOf(op)
+	pops, pushes := len(info.Pop), len(info.Push)
+	var body []jen.Code
 	switch drop := pops - pushes; {
 	case drop == 1:
 		body = append(body, jen.Id("i").Dot("sp").Op("--"))
@@ -94,21 +149,8 @@ func handle(op instr.Opcode, operations []operation) []jen.Code {
 	for n, result := range results {
 		body = append(body, top(pushes-n).Op("=").Id(result))
 	}
-	if shared {
-		body = append(body, releases[0]...)
-	}
+	body = append(body, releases...)
 	return append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(width(op)))
-}
-
-// releases releases the operands the handler owns, the top one first.
-func (o operation) releases(pop []instr.Kind) []jen.Code {
-	var body []jen.Code
-	for n := len(o.operands) - 1; n >= 0; n-- {
-		if o.owns(n, pop) {
-			body = append(body, jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id(o.operands[n].name)))
-		}
-	}
-	return body
 }
 
 // owns reports whether the stack's reference to operand n is still the

@@ -18046,6 +18046,126 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("releases every operand past a Close that panics", func(t *testing.T) {
+		anys := types.NewArrayType(types.TypeAny())
+		maps := types.NewMapType(types.TypeAny(), types.TypeAny())
+		// fresh yields a cell only the operand stack holds, whose Close panics.
+		var made []*panicCloser
+		fresh := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
+			func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				made = append(made, &panicCloser{})
+				addr, err := i.Alloc(made[len(made)-1])
+				results[0] = types.BoxRef(addr)
+				return 1, nil, err
+			})
+		takes := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}},
+			func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+				return 0, nil, nil
+			})
+		closer := []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}
+		for _, tt := range []struct {
+			name string
+			code []instr.Instruction
+		}{
+			{name: "a deleted key and its map", code: slices.Concat(
+				[]instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0)}, closer,
+				[]instr.Instruction{instr.MustNew(instr.MAP_DELETE)})},
+			{name: "a fill value and its array", code: slices.Concat(
+				[]instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 1), instr.MustNew(instr.I32_CONST, 0)}, closer,
+				[]instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_FILL)})},
+			{name: "the arguments of a host call", code: slices.Concat(
+				closer, []instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)})},
+			{name: "two compared references", code: slices.Concat(
+				closer, closer, []instr.Instruction{instr.MustNew(instr.REF_EQ)})},
+			{name: "a dropped value", code: slices.Concat(
+				closer, []instr.Instruction{instr.MustNew(instr.DROP)})},
+			{name: "a value selected away", code: slices.Concat(
+				[]instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0)}, closer,
+				[]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SELECT)})},
+			{name: "a replaced global", code: slices.Concat(
+				closer, []instr.Instruction{instr.MustNew(instr.GLOBAL_SET, 1), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_SET, 1)})},
+			{name: "a teed global", code: slices.Concat(
+				closer, []instr.Instruction{instr.MustNew(instr.GLOBAL_SET, 1), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_TEE, 1)})},
+		} {
+			// A word pushed after the instruction, which no stack shows.
+			code := append(tt.code, instr.MustNew(instr.I32_CONST, 9))
+			prog := program.New(code, program.WithConstants(fresh, takes), program.WithTypes(anys, maps),
+				program.WithGlobals(types.TypeAny(), types.TypeAny()))
+			// depth is the operands exact code leaves.
+			var depth []int
+			for _, mode := range []struct {
+				name string
+				opts []interp.Option
+			}{{name: "exact", opts: []interp.Option{interp.WithTick(1)}}, {name: "fused"}, {name: "registers"}} {
+				name, opts := mode.name, mode.opts
+				t.Run(tt.name+"/"+name, func(t *testing.T) {
+					run := func() {
+						vm := interp.MustNew(prog, opts...)
+						defer func() { require.NoError(t, vm.Close()) }()
+						// A function without a loop takes register code at its
+						// second entry.
+						for n := range 2 {
+							table, err := vm.Alloc(types.NewMap(vm.Heap(), maps, 0))
+							require.NoError(t, err)
+							require.NoError(t, vm.SetGlobal(0, types.BoxRef(table)))
+							array, err := vm.Alloc(types.NewArray(vm.Heap(), anys, 1))
+							require.NoError(t, err)
+							require.NoError(t, vm.SetGlobal(1, types.BoxRef(array)))
+
+							made = nil
+							require.Error(t, vm.Run(context.Background()), "run %d", n)
+							if name == "exact" {
+								depth = append(depth, vm.Len())
+							}
+							if name == "registers" {
+								require.Equal(t, depth[n], vm.Len())
+							}
+							for _, c := range made {
+								require.Equal(t, 1, c.closed)
+							}
+
+							held := map[int]int{}
+							for k := range vm.Len() {
+								word, err := vm.Peek(k)
+								require.NoError(t, err)
+								if word.Kind() == types.KindRef && word != types.BoxedNull {
+									held[word.Ref()]++
+								}
+							}
+							for addr, n := range held {
+								count, err := vm.RefCount(addr)
+								require.NoError(t, err, "a word of a released cell")
+								require.GreaterOrEqual(t, count, n)
+							}
+							// A container is held by the globals that name it and the
+							// words left on the stack.
+							for k := range 2 {
+								word, err := vm.Global(k)
+								require.NoError(t, err)
+								if word.Kind() == types.KindRef && word != types.BoxedNull {
+									held[word.Ref()]++
+								}
+							}
+							for _, addr := range []int{table, array} {
+								if held[addr] > 0 {
+									count, err := vm.RefCount(addr)
+									require.NoError(t, err)
+									require.Equal(t, held[addr], count)
+								}
+							}
+							vm.Reset()
+						}
+					}
+					if name == "registers" {
+						registered(t, run)
+						return
+					}
+					run()
+				})
+			}
+		}
+	})
+
 	t.Run("closes once what register code releases under a try", func(t *testing.T) {
 		anys := types.NewArrayType(types.TypeAny())
 		takes := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},

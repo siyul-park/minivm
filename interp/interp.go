@@ -1874,6 +1874,19 @@ func (i *Interpreter) lend(addr, from, n int, use func(vals []types.Boxed) error
 	return use(vals)
 }
 
+// releaseThree releases the references of a, b and c as releaseTwo does.
+func (i *Interpreter) releaseThree(a, b, c types.Boxed) {
+	defer i.heap.Release(c)
+	i.releaseTwo(a, b)
+}
+
+// releaseTwo releases the references of a and then b, b also when a's Close
+// panics.
+func (i *Interpreter) releaseTwo(a, b types.Boxed) {
+	defer i.heap.Release(b)
+	i.heap.Release(a)
+}
+
 // yield replaces the n operands on top of the stack with a reference to addr,
 // then releases each: a Close that panics finds the result in place.
 func (i *Interpreter) yield(n, addr int) {
@@ -2418,12 +2431,21 @@ func (i *Interpreter) pause(fn *HostFunction, tag *types.Tag, k int, err error, 
 		i.sp = top
 		panic(ErrTypeMismatch)
 	}
-	for _, arg := range i.stack[base:top] {
-		i.heap.Release(arg)
-	}
+	i.consume(i.stack[base:top])
 	copy(i.stack[base:], i.stack[top:top+k])
 	i.sp = base + k
 	i.suspend(tag, 1, tail)
+}
+
+// consume releases the arguments a host body borrowed. Each word goes before
+// its count, so a Close that panics leaves none without one.
+func (i *Interpreter) consume(args []types.Boxed) {
+	for k, v := range args {
+		if v.IsRef() {
+			args[k] = types.BoxedNull
+			i.heap.Release(v)
+		}
+	}
 }
 
 // drop releases the values a host body wrote to results before the count k it

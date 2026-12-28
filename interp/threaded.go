@@ -76286,8 +76286,9 @@ func fuseConstGet213(c *threader, start int) func(*Interpreter) {
 					i.pause(fn, tag, n, err, base, top, true)
 					return
 				}
-				for _, value := range args {
+				for k, value := range args {
 					if value.Kind() == types.KindRef {
+						args[k] = types.BoxedNull
 						i.heap.Release(value)
 					}
 				}
@@ -76477,8 +76478,9 @@ func fuseConstGet215(c *threader, start int) func(*Interpreter) {
 					i.pause(fn, tag, n, err, base, top, false)
 					return
 				}
-				for _, value := range args {
+				for k, value := range args {
 					if value.Kind() == types.KindRef {
+						args[k] = types.BoxedNull
 						i.heap.Release(value)
 					}
 				}
@@ -122264,8 +122266,8 @@ var (
 					panic(ErrStackUnderflow)
 				}
 				value := i.stack[i.sp-1]
-				i.heap.Release(value)
 				i.sp--
+				i.heap.Release(value)
 				i.fr.ip += 1
 			}
 		},
@@ -122392,9 +122394,9 @@ var (
 					selected = v2
 					discarded = v1
 				}
-				i.heap.Release(discarded)
 				i.stack[i.sp-3] = selected
 				i.sp -= 2
+				i.heap.Release(discarded)
 				i.fr.ip++
 			}
 		},
@@ -122508,13 +122510,15 @@ var (
 							i.pause(fn, tag, n, err, base, top, false)
 							return
 						}
-						for _, value := range args {
+						for k, value := range args {
 							if value.Kind() == types.KindRef {
+								args[k] = types.BoxedNull
 								i.heap.Release(value)
 							}
 						}
-						for _, value := range i.stack[top-1 : top] {
+						for k, value := range i.stack[top-1 : top] {
 							if value.Kind() == types.KindRef {
+								i.stack[top-1 : top][k] = types.BoxedNull
 								i.heap.Release(value)
 							}
 						}
@@ -122744,13 +122748,15 @@ var (
 							i.pause(fn, tag, n, err, base, top, true)
 							return
 						}
-						for _, value := range args {
+						for k, value := range args {
 							if value.Kind() == types.KindRef {
+								args[k] = types.BoxedNull
 								i.heap.Release(value)
 							}
 						}
-						for _, value := range i.stack[top-1 : top] {
+						for k, value := range i.stack[top-1 : top] {
 							if value.Kind() == types.KindRef {
+								i.stack[top-1 : top][k] = types.BoxedNull
 								i.heap.Release(value)
 							}
 						}
@@ -122860,8 +122866,8 @@ var (
 				val := i.stack[i.sp-1]
 				old := i.globals[idx]
 				i.globals[idx] = val
-				i.heap.Release(old)
 				i.sp--
+				i.heap.Release(old)
 				i.fr.ip += 3
 			}
 		},
@@ -122894,9 +122900,9 @@ var (
 				old := i.globals[idx]
 				if old != val {
 					i.heap.Retain(val)
+					i.globals[idx] = val
 					i.heap.Release(old)
 				}
-				i.globals[idx] = val
 				i.fr.ip += 3
 			}
 		},
@@ -122970,8 +122976,8 @@ var (
 				val := i.stack[i.sp-1]
 				old := i.stack[addr]
 				i.stack[addr] = val
-				i.heap.Release(old)
 				i.sp--
+				i.heap.Release(old)
 				i.fr.ip += 2
 			}
 		},
@@ -123006,9 +123012,9 @@ var (
 				old := i.stack[addr]
 				if old != val {
 					i.heap.Retain(val)
+					i.stack[addr] = val
 					i.heap.Release(old)
 				}
-				i.stack[addr] = val
 				i.fr.ip += 2
 			}
 		},
@@ -123105,8 +123111,8 @@ var (
 				val := i.stack[i.sp-1]
 				old := i.fr.upvals[idx]
 				i.fr.upvals[idx] = val
-				i.heap.Release(old)
 				i.sp--
+				i.heap.Release(old)
 				i.fr.ip += 2
 			}
 		},
@@ -123201,8 +123207,7 @@ var (
 				result := types.BoxI1(refEq(i, x, y))
 				i.sp--
 				i.stack[i.sp-1] = result
-				i.heap.Release(y)
-				i.heap.Release(x)
+				i.releaseTwo(y, x)
 				i.fr.ip += 1
 			}
 		},
@@ -123217,8 +123222,7 @@ var (
 				result := types.BoxI1(refNe(i, x, y))
 				i.sp--
 				i.stack[i.sp-1] = result
-				i.heap.Release(y)
-				i.heap.Release(x)
+				i.releaseTwo(y, x)
 				i.fr.ip += 1
 			}
 		},
@@ -125213,8 +125217,7 @@ var (
 				result := types.BoxRef(i.heap.Add(stringConcat(i, deref[types.String](i, left), deref[types.String](i, right))))
 				i.sp--
 				i.stack[i.sp-1] = result
-				i.heap.Release(right)
-				i.heap.Release(left)
+				i.releaseTwo(right, left)
 				i.fr.ip += 1
 			}
 		},
@@ -125229,8 +125232,7 @@ var (
 				result := types.BoxI1(stringEq(deref[types.String](i, x), deref[types.String](i, y)))
 				i.sp--
 				i.stack[i.sp-1] = result
-				i.heap.Release(y)
-				i.heap.Release(x)
+				i.releaseTwo(y, x)
 				i.fr.ip += 1
 			}
 		},
@@ -125245,8 +125247,7 @@ var (
 				result := types.BoxI1(stringNe(deref[types.String](i, x), deref[types.String](i, y)))
 				i.sp--
 				i.stack[i.sp-1] = result
-				i.heap.Release(y)
-				i.heap.Release(x)
+				i.releaseTwo(y, x)
 				i.fr.ip += 1
 			}
 		},
@@ -125261,8 +125262,7 @@ var (
 				result := types.BoxI1(stringLt(deref[types.String](i, x), deref[types.String](i, y)))
 				i.sp--
 				i.stack[i.sp-1] = result
-				i.heap.Release(y)
-				i.heap.Release(x)
+				i.releaseTwo(y, x)
 				i.fr.ip += 1
 			}
 		},
@@ -125277,8 +125277,7 @@ var (
 				result := types.BoxI1(stringGt(deref[types.String](i, x), deref[types.String](i, y)))
 				i.sp--
 				i.stack[i.sp-1] = result
-				i.heap.Release(y)
-				i.heap.Release(x)
+				i.releaseTwo(y, x)
 				i.fr.ip += 1
 			}
 		},
@@ -125293,8 +125292,7 @@ var (
 				result := types.BoxI1(stringLe(deref[types.String](i, x), deref[types.String](i, y)))
 				i.sp--
 				i.stack[i.sp-1] = result
-				i.heap.Release(y)
-				i.heap.Release(x)
+				i.releaseTwo(y, x)
 				i.fr.ip += 1
 			}
 		},
@@ -125309,8 +125307,7 @@ var (
 				result := types.BoxI1(stringGe(deref[types.String](i, x), deref[types.String](i, y)))
 				i.sp--
 				i.stack[i.sp-1] = result
-				i.heap.Release(y)
-				i.heap.Release(x)
+				i.releaseTwo(y, x)
 				i.fr.ip += 1
 			}
 		},
@@ -125632,57 +125629,76 @@ var (
 					if err != nil {
 						panic(err)
 					}
+					i.sp -= 3
 					i.heap.Release(a)
+					i.fr.ip += 1
+					return
 				case types.TypedArray[int8]:
 					err := arraySet(obj, i.stack[i.sp-2].I32(), v.I8())
 					if err != nil {
 						panic(err)
 					}
+					i.sp -= 3
 					i.heap.Release(a)
+					i.fr.ip += 1
+					return
 				case types.TypedArray[int32]:
 					err := arraySet(obj, i.stack[i.sp-2].I32(), v.I32())
 					if err != nil {
 						panic(err)
 					}
+					i.sp -= 3
 					i.heap.Release(a)
+					i.fr.ip += 1
+					return
 				case types.TypedArray[int64]:
 					err := arraySet(obj, i.stack[i.sp-2].I32(), i.borrowI64(v))
 					if err != nil {
 						panic(err)
 					}
-					i.heap.Release(v)
-					i.heap.Release(a)
+					i.sp -= 3
+					i.releaseTwo(v, a)
+					i.fr.ip += 1
+					return
 				case types.TypedArray[float32]:
 					err := arraySet(obj, i.stack[i.sp-2].I32(), v.F32())
 					if err != nil {
 						panic(err)
 					}
+					i.sp -= 3
 					i.heap.Release(a)
+					i.fr.ip += 1
+					return
 				case types.TypedArray[float64]:
 					err := arraySet(obj, i.stack[i.sp-2].I32(), v.F64())
 					if err != nil {
 						panic(err)
 					}
+					i.sp -= 3
 					i.heap.Release(a)
+					i.fr.ip += 1
+					return
 				case *types.Array:
 					err := arraySetRef(obj, i.stack[i.sp-2].I32(), v)
 					if err != nil {
 						panic(err)
 					}
-					i.heap.Release(v)
-					i.heap.Release(a)
+					i.sp -= 3
+					i.releaseTwo(v, a)
+					i.fr.ip += 1
+					return
 				case *HostArray:
 					err := arraySetHost(i, obj, i.stack[i.sp-2].I32(), v)
 					if err != nil {
 						panic(err)
 					}
-					i.heap.Release(v)
-					i.heap.Release(a)
+					i.sp -= 3
+					i.releaseTwo(v, a)
+					i.fr.ip += 1
+					return
 				default:
 					panic(ErrTypeMismatch)
 				}
-				i.sp -= 3
-				i.fr.ip += 1
 			}
 		},
 		instr.ARRAY_FILL: func(c *threader) func(i *Interpreter) {
@@ -125702,57 +125718,76 @@ var (
 					if err != nil {
 						panic(err)
 					}
+					i.sp -= 4
 					i.heap.Release(a)
+					i.fr.ip += 1
+					return
 				case types.TypedArray[int8]:
 					err := arrayFill(obj, i.stack[i.sp-3].I32(), v.I8(), i.stack[i.sp-1].I32())
 					if err != nil {
 						panic(err)
 					}
+					i.sp -= 4
 					i.heap.Release(a)
+					i.fr.ip += 1
+					return
 				case types.TypedArray[int32]:
 					err := arrayFill(obj, i.stack[i.sp-3].I32(), v.I32(), i.stack[i.sp-1].I32())
 					if err != nil {
 						panic(err)
 					}
+					i.sp -= 4
 					i.heap.Release(a)
+					i.fr.ip += 1
+					return
 				case types.TypedArray[int64]:
 					err := arrayFill(obj, i.stack[i.sp-3].I32(), i.borrowI64(v), i.stack[i.sp-1].I32())
 					if err != nil {
 						panic(err)
 					}
-					i.heap.Release(v)
-					i.heap.Release(a)
+					i.sp -= 4
+					i.releaseTwo(v, a)
+					i.fr.ip += 1
+					return
 				case types.TypedArray[float32]:
 					err := arrayFill(obj, i.stack[i.sp-3].I32(), v.F32(), i.stack[i.sp-1].I32())
 					if err != nil {
 						panic(err)
 					}
+					i.sp -= 4
 					i.heap.Release(a)
+					i.fr.ip += 1
+					return
 				case types.TypedArray[float64]:
 					err := arrayFill(obj, i.stack[i.sp-3].I32(), v.F64(), i.stack[i.sp-1].I32())
 					if err != nil {
 						panic(err)
 					}
+					i.sp -= 4
 					i.heap.Release(a)
+					i.fr.ip += 1
+					return
 				case *types.Array:
 					err := arrayFillRef(obj, i.stack[i.sp-3].I32(), v, i.stack[i.sp-1].I32())
 					if err != nil {
 						panic(err)
 					}
-					i.heap.Release(v)
-					i.heap.Release(a)
+					i.sp -= 4
+					i.releaseTwo(v, a)
+					i.fr.ip += 1
+					return
 				case *HostArray:
 					err := arrayFillHost(i, obj, i.stack[i.sp-3].I32(), v, i.stack[i.sp-1].I32())
 					if err != nil {
 						panic(err)
 					}
-					i.heap.Release(v)
-					i.heap.Release(a)
+					i.sp -= 4
+					i.releaseTwo(v, a)
+					i.fr.ip += 1
+					return
 				default:
 					panic(ErrTypeMismatch)
 				}
-				i.sp -= 4
-				i.fr.ip += 1
 			}
 		},
 		instr.ARRAY_COPY: func(c *threader) func(i *Interpreter) {
@@ -125811,8 +125846,7 @@ var (
 					panic(ErrTypeMismatch)
 				}
 				i.sp -= 5
-				i.heap.Release(src)
-				i.heap.Release(dst)
+				i.releaseTwo(src, dst)
 				i.fr.ip += 1
 			}
 		},
@@ -125876,8 +125910,9 @@ var (
 					panic(ErrTypeMismatch)
 				}
 				i.sp -= n + 1
-				for _, value := range args {
+				for k, value := range args {
 					if value.Kind() == types.KindRef {
+						args[k] = types.BoxedNull
 						i.heap.Release(value)
 					}
 				}
@@ -126047,8 +126082,7 @@ var (
 					panic(ErrTypeMismatch)
 				}
 				i.sp -= 3
-				i.heap.Release(v)
-				i.heap.Release(s)
+				i.releaseTwo(v, s)
 				i.fr.ip += 1
 			}
 		},
@@ -126173,8 +126207,7 @@ var (
 				}
 				i.sp--
 				i.stack[i.sp-1] = result
-				i.heap.Release(key)
-				i.heap.Release(m)
+				i.releaseTwo(key, m)
 				i.fr.ip += 1
 			}
 		},
@@ -126211,8 +126244,7 @@ var (
 				}
 				i.stack[i.sp-2] = result
 				i.stack[i.sp-1] = flag
-				i.heap.Release(key)
-				i.heap.Release(m)
+				i.releaseTwo(key, m)
 				i.fr.ip += 1
 			}
 		},
@@ -126243,9 +126275,7 @@ var (
 					panic(ErrTypeMismatch)
 				}
 				i.sp -= 3
-				i.heap.Release(val)
-				i.heap.Release(key)
-				i.heap.Release(m)
+				i.releaseThree(val, key, m)
 				i.fr.ip += 1
 			}
 		},
@@ -126275,8 +126305,7 @@ var (
 					panic(ErrTypeMismatch)
 				}
 				i.sp -= 2
-				i.heap.Release(key)
-				i.heap.Release(m)
+				i.releaseTwo(key, m)
 				i.fr.ip += 1
 			}
 		},

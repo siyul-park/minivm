@@ -540,17 +540,17 @@ func slotStore(dst slot, tee bool) jen.Code {
 		owned = append(owned,
 			jen.If(jen.Id("old").Op("!=").Id("val")).Block(
 				jen.Id("i").Dot("heap").Dot("Retain").Call(jen.Id("val")),
+				dst.target().Op("=").Id("val"),
 				jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("old")),
 			),
-			dst.target().Op("=").Id("val"),
 		)
 	} else {
-		owned = append(owned,
-			dst.target().Op("=").Id("val"),
-			jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("old")),
-		)
+		// The word leaves the stack before the old one loses its count, so a
+		// Close that panics leaves none without one.
+		owned = append(owned, dst.target().Op("=").Id("val"))
+		owned = append(owned, pop()...)
+		owned = append(owned, jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("old")))
 	}
-	owned = append(owned, pop()...)
 	owned = append(owned, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(advance))
 
 	return threaderFunc(

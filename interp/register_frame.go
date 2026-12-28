@@ -264,14 +264,17 @@ func (i *Interpreter) restoreFrame(k int) {
 	defer i.heap.SetLimit(limit)
 
 	waits := f.phase == waiting || k < i.fp-1
-	index := int(n.index)
-	if !waits && f.phase == releasing {
-		index = int(n.next.index)
-	}
-	state := u.code.Frame(index)
+	state := u.code.Frame(int(n.index))
 	stack := state.Stack
-	if waits {
+	switch {
+	case waits:
 		stack = stack[:n.src.Low]
+	case f.phase == releasing:
+		// The next node also has the operands pushed without a node, which
+		// exact code has not reached: it holds as many as n leaves.
+		row := instr.TypeOf(instr.Opcode(u.fn.Code[n.src.IP]))
+		after := u.code.Frame(int(n.next.index)).Stack
+		stack = after[:min(len(after), len(stack)-len(row.Pop)+len(row.Push))]
 	}
 	r := i.frameWindow(f.bp)
 	base := f.bp + u.slots
