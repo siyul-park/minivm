@@ -51,9 +51,9 @@ Where an operand meets a declared type and both are statically known, they `MUST
 
 An operand agrees when:
 
-- the declaration or the operand's static type is `any`, or the operand is unknown;
+- the declaration is `any`, or the operand is unknown;
 - both are scalars of one representation (`i1` and `i8` are `i32`);
-- a reference of known type casts to the declaration (`Type.Cast`): function, continuation, array, and map types are exact, and a struct may add fields after the declared ones.
+- of the operand's static type and the declaration, either casts to the other (`Type.Cast`). A static type bounds its value from above, so a mismatch is definite only when no value of that type can have the declared one: an `any` may hold anything, and a struct type also covers structs that add fields after its own. Function, continuation, array, and map types are exact.
 
 An unknown operand, and every write the table does not list, is left to the runtime guards.
 

@@ -2216,11 +2216,11 @@ var runTests = slices.Concat([]runTest{
 		name: "struct.get past the last field traps for a one-field struct",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 9), instr.MustNew(instr.STRUCT_NEW, 0),
-			instr.MustNew(instr.LOCAL_SET, 1), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.STRUCT_GET),
 		},
 			program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()))),
-			program.WithLocals(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())), types.TypeAny()),
+			program.WithLocals(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64()))),
 		),
 		err:   interp.ErrSegmentationFault,
 		exits: []string{"bridge", "deopt"},

@@ -507,6 +507,10 @@ func (c *checker) exec(b cfg.Block, st *stack) (done bool, edges []edge, err err
 		if done {
 			return true, nil, nil
 		}
+		if op == instr.RETURN_CALL && c.slot == 0 {
+			// The module's frame stays: it goes on when the callee returns.
+			return false, []edge{{to: ip + inst.Width(), st: st}}, nil
+		}
 		if op == instr.RETURN || op == instr.RETURN_CALL || op == instr.UNREACHABLE || op == instr.THROW {
 			return false, nil, nil
 		}
@@ -541,7 +545,12 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 	case instr.CONST_GET:
 		v := c.prog.Constants[inst.Operand(0)]
 		fn, _ := v.(*types.Function)
-		st.push(slot{kind: v.Kind(), typ: v.Type(), fn: fn})
+		typ := v.Type()
+		if fn != nil && fn.Typ == nil {
+			// Read as run reads its body: no params and no results.
+			typ = &types.FunctionType{}
+		}
+		st.push(slot{kind: v.Kind(), typ: typ, fn: fn})
 		return false, nil
 	case instr.LOCAL_GET, instr.UPVAL_GET, instr.GLOBAL_GET:
 		t := c.variable(inst)
@@ -943,11 +952,12 @@ func elements(op instr.Opcode, container types.Type) []types.Type {
 	return nil
 }
 
-// acceptsType reports whether got may stand where want is declared. A value or
-// declaration of type any is unknown and fits. A reference of known type must
-// cast to want; everything else is compared as accepts does.
+// acceptsType reports whether got may stand where want is declared. A static
+// type bounds its value from above, so a known reference disagrees only when
+// neither type casts to the other: a value typed any, or typed a struct with
+// fewer fields, may still be a want. Everything else is compared as accepts does.
 func acceptsType(got slot, want types.Type) bool {
-	if want == types.TypeAny() || got.typ == types.TypeAny() {
+	if want == types.TypeAny() || got.typ != nil && got.typ.Cast(want) {
 		return true
 	}
 	if want.Kind() == types.KindRef && got.typ != nil {

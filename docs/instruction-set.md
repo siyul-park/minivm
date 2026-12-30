@@ -324,7 +324,7 @@ One opcode per row, in opcode-value order.
 
 Branch offsets are relative to instruction end. Function bodies `MUST` terminate with `RETURN`, `RETURN_CALL`, or `UNREACHABLE`; top-level code `MAY` fall through.
 
-`RETURN_CALL` transfers ownership to the new activation and releases the retiring activation exactly once.
+`RETURN_CALL` transfers ownership to the new activation and releases the retiring activation exactly once. Top-level code keeps its activation: a `RETURN_CALL` there calls, and execution goes on with the next instruction.
 
 ### Continuations
 

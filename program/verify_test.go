@@ -1116,6 +1116,24 @@ func TestVerify(t *testing.T) {
 			typ := b.Type(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI32())))
 			b.Emit(instr.STRUCT_NEW_DEFAULT, uint64(typ)).Emit(instr.REF_CAST, uint64(typ))
 		})},
+		{name: "local.set/a struct with fewer fields may hold the declared one", prog: store(instr.LOCAL_SET, types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI32())), func(b *program.Builder) {
+			typ := b.Type(types.NewStructType(types.NewStructField(types.TypeI32())))
+			b.Emit(instr.STRUCT_NEW_DEFAULT, uint64(typ)).Emit(instr.REF_CAST, uint64(typ))
+		})},
+		{name: "local.set/a struct of another field type", prog: store(instr.LOCAL_SET, types.NewStructType(types.NewStructField(types.TypeI32())), func(b *program.Builder) {
+			typ := b.Type(types.NewStructType(types.NewStructField(types.TypeF32())))
+			b.Emit(instr.STRUCT_NEW_DEFAULT, uint64(typ)).Emit(instr.REF_CAST, uint64(typ))
+		}), wantErr: program.ErrTypeMismatch},
+		{name: "return_call/top-level code goes on after the callee", prog: assemble(func(b *program.Builder) {
+			b.ConstGet(function(nil, i32s, func(b *types.FunctionBuilder) { b.Emit(instr.UNREACHABLE) })).Emit(instr.RETURN_CALL).Emit(instr.I32_CONST, 2).Emit(instr.I32_ADD)
+		})},
+		{name: "return_call/top-level code after it is checked", prog: assemble(func(b *program.Builder) {
+			b.ConstGet(function(nil, nil, func(b *types.FunctionBuilder) { b.Emit(instr.UNREACHABLE) })).Emit(instr.RETURN_CALL).Emit(instr.I32_ADD)
+		}), wantErr: program.ErrStackUnderflow},
+		{name: "calls/a function without a type takes and gives nothing", prog: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+			program.WithConstants(&types.Function{Code: instr.Marshal([]instr.Instruction{instr.MustNew(instr.RETURN)})}))},
+		{name: "local.set/a function without a type", prog: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0)},
+			program.WithConstants(&types.Function{Code: instr.Marshal([]instr.Instruction{instr.MustNew(instr.RETURN)})}), program.WithLocals(&types.FunctionType{}))},
 		{name: "local.tee/a mismatch", prog: store(instr.LOCAL_TEE, types.TypeI32(), wrong), wantErr: program.ErrTypeMismatch},
 		{name: "local.tee/a match keeps the operand", prog: store(instr.LOCAL_TEE, types.TypeI32(), func(b *program.Builder) {
 			b.Locals(types.TypeI1()).Emit(instr.LOCAL_GET, 1)
