@@ -45,14 +45,10 @@ type Interpreter struct {
 	profiler *prof.Profiler
 	samples  *prof.Collector
 	jit      *engine
-	// threshold is the JIT's WithThreshold setting, or -1 where the JIT
-	// cannot run; attach builds native from it.
-	threshold int
+	// hot is the work, in register.Grain to the unit, that makes a site due.
+	hot int64
 	// queue is the JIT's WithQueue setting.
-	queue int
-	// heat is the budget an automatic JIT lets the interpreter spend, dormant,
-	// before it wakes (thaw). Zero once the JIT is live, fixed, or off.
-	heat   int
+	queue  int
 	closed bool
 	// overdraft is the latest Error wrap allocated past the heap limit.
 	overdraft overdraft
@@ -354,7 +350,7 @@ func New(prog *program.Program, opts ...Option) (*Interpreter, error) {
 	if err != nil {
 		return nil, err
 	}
-	return build(snap, opts...)
+	return build(snap, nil, opts...)
 }
 
 // Run executes the program until it returns or exits. With a Scheduler, the
@@ -897,8 +893,6 @@ func (i *Interpreter) Reset() {
 	}
 
 	i.gas = i.fuel
-	i.left, i.share = 0, 0
-	i.wait = i.quantum()
 	i.spent = false
 
 	// Constants reload from the program into the same addresses, so no
@@ -940,7 +934,7 @@ func (i *Interpreter) Close() error {
 
 // build constructs an interpreter that owns prog, which the caller has
 // verified and no one else mutates.
-func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
+func build(prog *program.Program, pool *Pool, opts ...Option) (*Interpreter, error) {
 	opt := option{
 		frame: 128,
 		stack: 1024,
@@ -1016,8 +1010,19 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 	i.module = prog.Module()
 	i.seed()
 
-	if opt.tick > 1 && !jitEnabled(opt) {
+	i.pool = pool
+	if opt.tick > 1 {
 		i.registers = &registers{}
+	}
+	if jitEnabled(opt) {
+		i.queue, i.hot = opt.queue, hot*register.Grain
+		if opt.threshold > 0 {
+			i.hot = int64(opt.threshold) * register.Grain
+		}
+		i.jit = &engine{quota: budget}
+		if i.gas >= 0 || i.hook != nil {
+			i.jit.quota = int64(i.tick)
+		}
 	}
 	i.bind(0, i.module)
 
@@ -1037,14 +1042,6 @@ func build(prog *program.Program, opts ...Option) (*Interpreter, error) {
 	i.fp = 1
 	i.fr = &i.frames[0]
 	i.wait = i.quantum()
-
-	i.threshold = -1
-	if jitEnabled(opt) {
-		i.threshold, i.queue = opt.threshold, opt.queue
-		if opt.threshold == 0 {
-			i.heat = dormancy * register.Grain
-		}
-	}
 
 	return i, nil
 }
@@ -1179,9 +1176,6 @@ func (i *Interpreter) run(ctx context.Context) (err error) {
 	i.done = nil
 	if ctx != nil {
 		i.done = ctx.Done()
-	}
-	if i.attach() != nil {
-		i.thaw(dormancy / 32 * register.Grain)
 	}
 	// The frame a run starts costs what a pushed one does.
 	i.left -= i.fr.fn.weight
@@ -1339,7 +1333,9 @@ func (i *Interpreter) refill() error {
 			i.materializeFrames()
 			return i.ctx.Err()
 		}
-		i.thaw(i.share)
+		if i.jit != nil {
+			i.fr.fn.count(i.fr.ip, i.share)
+		}
 		i.wait -= i.share
 		tick := i.wait <= 0 || stepping
 		if tick {
@@ -1348,8 +1344,8 @@ func (i *Interpreter) refill() error {
 		// A share has no common divisor with the work of a loop, so that the
 		// safepoint does not keep in step with it.
 		i.share = 1<<10*register.Grain - 3
-		if i.heat > 0 {
-			i.share = min(i.share, i.heat)
+		if i.jit != nil {
+			i.share = min(i.share, int(i.hot)-3)
 		}
 		if i.metered() {
 			i.share = min(i.share, i.wait)
@@ -1664,9 +1660,12 @@ func (i *Interpreter) bind(addr int, fn *types.Function) {
 	u.handlers[tierStack] = c.Compile(fn.Code, fn.Slots(), types.Kinds(fn.Captures))
 	u.code = u.handlers[tierStack]
 	i.functions[addr] = u
-	if i.registers != nil {
-		_, edges := register.Weigh(fn.Code)
-		observe(u, len(edges) > 0)
+	// A function without register code yet gets its sites with it (translate).
+	if i.registers != nil && observe(u, len(edges) > 0) {
+		return
+	}
+	if i.jit != nil {
+		i.plant(u)
 	}
 }
 
@@ -2140,19 +2139,11 @@ func (i *Interpreter) advance(c *Continuation, addr int, dst []types.Boxed) ([]t
 }
 
 // start enters the callee of a fresh guest continuation with the n values at
-// base as its arguments. The engine counts the callee, which no CALL hook
-// counts, toward its native code, and runs a plain function's body in that
-// code when it can (engine.start).
+// base as its arguments.
 func (i *Interpreter) start(c *Continuation, cl *clause, addr, base, n, width int) {
 	code, upvals := c.held, []types.Boxed(nil)
 	if closure, ok := i.heap.At(c.held).(*types.Closure); ok {
 		code, upvals = int(closure.Fn), closure.Upvals
-	}
-	if i.jit != nil && i.jit.policy.live() {
-		i.jit.policy.cold(i, code)
-		if code == c.held && i.jit.start(i, c, cl, addr, base, width) {
-			return
-		}
 	}
 	locals := len(i.functions[code].zeros)
 	switch {
@@ -2187,7 +2178,7 @@ func (i *Interpreter) start(c *Continuation, cl *clause, addr, base, n, width in
 // instead; when that prompt marks a guest body whose tail call suspended,
 // leaving it no frames, they are its returns.
 func (i *Interpreter) restore(c *Continuation, cl *clause, addr, base, n, width int, throw bool) {
-	if !throw && i.jit != nil && i.jit.policy.live() && i.jit.restore(i, c, cl, addr, base, width) {
+	if !throw && i.jit != nil && i.jit.restore(i, c, cl, addr, base, width) {
 		return
 	}
 	size, count := len(c.stack), len(c.frames)
@@ -2205,11 +2196,6 @@ func (i *Interpreter) restore(c *Continuation, cl *clause, addr, base, n, width 
 	copy(i.stack[base+size:base+size+delivered], i.stack[base:base+delivered])
 	i.fr.ip += width
 	short := i.splice(c, cl, addr, base)
-	if i.jit != nil {
-		// A frame that left native code runs unobserved code; its next loop
-		// header enters native code again.
-		i.jit.rethread(i, i.fp-count)
-	}
 	i.fr = &i.frames[i.fp-1]
 	i.sp = base + size + delivered
 	c.frames, c.stack, c.prompts = c.frames[:0], c.stack[:0], c.prompts[:0]
@@ -2940,35 +2926,6 @@ func (i *Interpreter) deref(val types.Value) (types.Value, error) {
 		return nil, fmt.Errorf("load ref %d: %w", boxed.Ref(), err)
 	}
 	return out, nil
-}
-
-// attach returns i's JIT runtime, nil when the JIT is off, building it on
-// first use: an interpreter that never runs pays nothing for it.
-func (i *Interpreter) attach() *engine {
-	if i.jit == nil && i.threshold >= 0 {
-		i.jit = newEngine(i, i.threshold)
-	}
-	return i.jit
-}
-
-// thaw charges work against a dormant JIT's heat and wakes it once heat runs
-// out.
-func (i *Interpreter) thaw(work int) {
-	if i.heat == 0 {
-		return
-	}
-	if i.heat -= work; i.heat <= 0 {
-		i.wake()
-	}
-}
-
-// wake makes the dormant JIT live, or turns it off for a program none of
-// whose code can repay a Go entry (engine.wake).
-func (i *Interpreter) wake() {
-	i.heat = 0
-	if !i.jit.wake(i) {
-		i.jit, i.threshold = nil, -1
-	}
 }
 
 func (i *Interpreter) finalize(addr int, v types.Value) {

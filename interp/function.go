@@ -40,6 +40,8 @@ type function struct {
 	blank []types.Boxed
 	nodes []node
 	start *entry
+	// sites are where native code takes a frame, none without the JIT.
+	sites []*site
 }
 
 // tier is a form code runs in, the slower first.
@@ -79,10 +81,11 @@ func newFunction(addr int, fn *types.Function) *function {
 }
 
 // observe puts at the start of u a handler that compiles its register code: at
-// the first entry of a function with a loop, at the second of any other.
-func observe(u *function, loops bool) {
+// the first entry of a function with a loop, at the second of any other. It
+// reports whether it did.
+func observe(u *function, loops bool) bool {
 	if u.params > maxParams || len(u.code) == 0 {
-		return
+		return false
 	}
 	due := loops
 	u.activate(tierRegister, 0, func(i *Interpreter) {
@@ -94,6 +97,7 @@ func observe(u *function, loops bool) {
 		i.translate(u, i.hints(u.Function, i.fr.bp))
 		u.code[0](i)
 	})
+	return true
 }
 
 // translate makes the register code of u.
@@ -149,6 +153,9 @@ func (i *Interpreter) translate(u *function, hints []types.Type) {
 		}
 	}
 	u.start = u.entries[0]
+	if i.jit != nil {
+		i.plant(u)
+	}
 }
 
 // activate makes run the handler of t at ip, nil for none, and the handler of

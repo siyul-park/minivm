@@ -115,6 +115,29 @@ func (s *Cache) CodeAt(address, ip int) *Code {
 	return s.osr[key{address, ip}]
 }
 
+// At returns the published code at (address, ip), a loop header's or, without
+// loop, the function's, or nil.
+func (s *Cache) At(address, ip int, loop bool) *Code {
+	if loop {
+		return s.CodeAt(address, ip)
+	}
+	return s.Code(address)
+}
+
+// Native reports whether native code calls the function at address directly.
+func (s *Cache) Native(address int) bool {
+	return s.Code(address) != nil
+}
+
+// Drop is Invalidate or InvalidateAt of c.
+func (s *Cache) Drop(c *Code) {
+	if c.OSR {
+		s.InvalidateAt(c.Address, c.IP)
+	} else {
+		s.Invalidate(c.Address)
+	}
+}
+
 // Find returns the published or invalidated code whose range holds pc, or nil.
 func (s *Cache) Find(pc uintptr) *Code {
 	s.mu.Lock()

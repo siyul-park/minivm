@@ -16,9 +16,6 @@ func stackCall(c *stackCompiler) func(*Interpreter) {
 		case *types.Function:
 			params, locals := len(fn.Typ.Params), len(fn.Locals)
 			i.reserve(addr, params, locals)
-			if i.jit != nil && i.jit.call(i, addr, fn, true, 1) {
-				return
-			}
 			i.enter(addr, addr, nil, params, locals)
 		case *types.Closure:
 			code, tmpl := i.template(fn)

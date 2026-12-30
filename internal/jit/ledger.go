@@ -7,6 +7,8 @@ type Ledger struct {
 	// debt is unpaid exit cost minus work, in 1/Scale work units, floored
 	// at -slack.
 	debt int64
+	// earned reports that the credit was full once.
+	earned bool
 }
 
 const (
@@ -19,13 +21,19 @@ const (
 
 // Spend credits work units of native work.
 func (l *Ledger) Spend(work int64) {
-	l.debt = max(l.debt-work*Scale, -slack)
+	l.Charge(-work * Scale)
 }
 
 // Charge debits one exit of price, in 1/Scale work units, and reports
 // whether native code still pays for its exits; once it does not, the code
 // should be invalidated.
 func (l *Ledger) Charge(price int64) bool {
-	l.debt += price
+	l.debt = max(l.debt+price, -slack)
+	l.earned = l.earned || l.debt == -slack
 	return l.debt <= slack
+}
+
+// Earned reports whether the ledger had full credit once.
+func (l *Ledger) Earned() bool {
+	return l.earned
 }

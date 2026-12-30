@@ -253,7 +253,41 @@ func (i *Interpreter) materialize(k int) {
 		}
 		i.stack[base+j] = i.operand(kind, uint64(w), owned)
 	}
-	for _, s := range u.wide {
+	if k == i.fp-1 && !waits {
+		f.ip, i.sp = n.src.IP, base+len(stack)
+		if f.phase == standing {
+			f.ip = state.IP
+		}
+	}
+	i.claim(f)
+}
+
+// give makes the running frame, yielded at the start of a block whose operands
+// are of stack, a stack one that goes on at that start: every operand is in its
+// position there, while materialize goes on at the node the block starts with.
+func (i *Interpreter) give(stack []types.Kind) {
+	if i.fp > 1 && i.frames[i.fp-2].phase != stacked {
+		i.frames[i.fp-2].phase = waiting
+	}
+	limit := i.heap.Limit()
+	i.heap.SetLimit(0)
+	defer i.heap.SetLimit(limit)
+
+	f := i.fr
+	base := f.bp + f.fn.slots
+	for j, k := range stack {
+		if k == types.KindI64 {
+			i.stack[base+j] = i.operand(k, uint64(i.stack[base+j]), true)
+		}
+	}
+	i.sp = base + len(stack)
+	i.claim(f)
+}
+
+// claim gives the register frame f what a stack one holds: its i64 slots boxed,
+// and a count of each param it borrowed and of its callee.
+func (i *Interpreter) claim(f *frame) {
+	for _, s := range f.fn.wide {
 		i.stack[f.bp+int(s)] = i.operand(types.KindI64, uint64(i.stack[f.bp+int(s)]), true)
 	}
 	for kept, s := f.kept, 0; kept != 0; kept, s = kept>>1, s+1 {
@@ -261,17 +295,9 @@ func (i *Interpreter) materialize(k int) {
 			i.heap.Retain(i.stack[f.bp+s])
 		}
 	}
-
-	// A register frame may hold no count of its callee; a stack one does.
 	if !f.release && f.ref > 0 {
 		i.heap.Inc(f.ref, 1)
 		f.release = true
-	}
-	if k == i.fp-1 && !waits {
-		f.ip, i.sp = n.src.IP, base+len(stack)
-		if f.phase == standing {
-			f.ip = state.IP
-		}
 	}
 	f.kept, f.phase = 0, stacked
 }
