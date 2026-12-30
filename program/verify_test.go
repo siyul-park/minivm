@@ -118,6 +118,88 @@ func TestVerify(t *testing.T) {
 		})
 	}
 
+	// Builds a program that leaves what operand emits in local 0 of type local.
+	store := func(op instr.Opcode, local types.Type, operand func(b *program.Builder)) *program.Program {
+		return assemble(func(b *program.Builder) {
+			b.Locals(local)
+			operand(b)
+			b.Emit(op, 0)
+		})
+	}
+	// Leaves a value of unknown type: an element of an []any.
+	unknown := func(b *program.Builder) {
+		typ := b.Type(types.NewArrayType(types.TypeAny()))
+		b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, uint64(typ)).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
+	}
+	wrong := func(b *program.Builder) { b.Emit(instr.F32_CONST, uint64(math.Float32bits(1))) }
+	narrow := func(b *program.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_EQ) }
+	wide := func(b *program.Builder) { b.Emit(instr.I64_CONST, 1) }
+	i32s := []types.Type{types.TypeI32()}
+	// A function of the results whose body is emit.
+	function := func(params, returns []types.Type, emit func(b *types.FunctionBuilder)) *types.Function {
+		b := types.NewFunctionBuilder(&types.FunctionType{Params: params, Returns: returns})
+		emit(b)
+		return b.MustBuild()
+	}
+	// Calls a function of one i32 param with what arg leaves.
+	invoke := func(op instr.Opcode, arg func(b *program.Builder)) *program.Program {
+		fn := function(i32s, nil, func(b *types.FunctionBuilder) { b.Emit(instr.RETURN) })
+		return assemble(func(b *program.Builder) {
+			arg(b)
+			b.ConstGet(fn).Emit(op)
+		})
+	}
+	// Returns what result leaves from a function that declares an i32.
+	returning := func(result func(b *program.Builder)) *program.Program {
+		body := program.NewBuilder()
+		result(body)
+		body.Emit(instr.RETURN)
+		prog, err := body.Build()
+		require.NoError(t, err)
+		return program.New(nil, program.WithConstants(types.NewFunction(&types.FunctionType{Returns: i32s}, nil, instr.Unmarshal(prog.Code))), program.WithTypes(prog.Types...))
+	}
+	// Tail calls a function of the given results from one that declares an i32.
+	tailing := func(returns []types.Type) *program.Program {
+		callee := function(nil, returns, func(b *types.FunctionBuilder) { b.Emit(instr.UNREACHABLE) })
+		caller := function(nil, i32s, func(b *types.FunctionBuilder) { b.Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL) })
+		return program.New(nil, program.WithConstants(callee, caller))
+	}
+	// Resumes a continuation over a function of one i32 param with what arg leaves.
+	resume := func(arg func(b *program.Builder)) *program.Program {
+		fn := function(i32s, nil, func(b *types.FunctionBuilder) { b.Emit(instr.RETURN) })
+		return assemble(func(b *program.Builder) {
+			arg(b)
+			b.ConstGet(fn).Emit(instr.CONT_NEW).Resume(nil)
+		})
+	}
+	// Suspends on a tag of one i32 param with what arg leaves.
+	suspend := func(arg func(b *program.Builder)) *program.Program {
+		return assemble(func(b *program.Builder) {
+			tag := b.Tag(&types.Tag{Type: &types.FunctionType{Params: i32s}})
+			arg(b)
+			b.Emit(instr.SUSPEND, uint64(tag))
+		})
+	}
+	// Builds a struct of one i32 field from what arg leaves.
+	structure := func(arg func(b *program.Builder)) *program.Program {
+		return assemble(func(b *program.Builder) {
+			typ := b.Type(types.NewStructType(types.NewStructField(types.TypeI32())))
+			arg(b)
+			b.Emit(instr.STRUCT_NEW, uint64(typ))
+		})
+	}
+	// Uses a new map[i32]i32 or []i32 as op does, with what key and value leave.
+	container := func(typ types.Type, op instr.Opcode, operands ...func(b *program.Builder)) *program.Program {
+		return assemble(func(b *program.Builder) {
+			b.Locals(typ).Emit(instr.LOCAL_GET, 0)
+			for _, operand := range operands {
+				operand(b)
+			}
+			b.Emit(op)
+		})
+	}
+	i32map := types.NewMapType(types.TypeI32(), types.TypeI32())
+
 	tests := []struct {
 		name     string
 		prog     *program.Program
@@ -1012,6 +1094,95 @@ func TestVerify(t *testing.T) {
 			b.Bind(join)
 			b.Emit(instr.CALL)
 		}), wantErr: program.ErrStackUnderflow},
+		{name: "local.set/a mismatch", prog: store(instr.LOCAL_SET, types.TypeI32(), wrong), wantErr: program.ErrTypeMismatch},
+		{name: "local.set/an i64 for a ref", prog: store(instr.LOCAL_SET, types.TypeI32Array(), wide), wantErr: program.ErrTypeMismatch},
+		{name: "local.set/a match", prog: store(instr.LOCAL_SET, types.TypeF32(), wrong)},
+		{name: "local.set/an unknown value", prog: store(instr.LOCAL_SET, types.TypeI32(), unknown)},
+		{name: "local.set/a value declared any", prog: store(instr.LOCAL_SET, types.TypeI32Array(), func(b *program.Builder) {
+			b.Locals(types.TypeAny()).Emit(instr.LOCAL_GET, 1)
+		})},
+		{name: "local.set/a selected value declared any", prog: store(instr.LOCAL_SET, types.TypeI32(), func(b *program.Builder) {
+			b.Locals(types.TypeAny()).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.SELECT)
+		})},
+		{name: "local.set/a selected value of a wrong type", prog: store(instr.LOCAL_SET, types.TypeI32Array(), func(b *program.Builder) {
+			b.Locals(types.NewArrayType(types.TypeF32())).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.SELECT)
+		}), wantErr: program.ErrTypeMismatch},
+		{name: "local.set/an i1 for an i32", prog: store(instr.LOCAL_SET, types.TypeI32(), narrow)},
+		{name: "local.set/a typed i1 for an i32", prog: store(instr.LOCAL_SET, types.TypeI32(), func(b *program.Builder) {
+			b.Locals(types.TypeI1()).Emit(instr.LOCAL_GET, 1)
+		})},
+		{name: "local.set/a null for a ref", prog: store(instr.LOCAL_SET, types.TypeI32Array(), func(b *program.Builder) { b.Emit(instr.REF_NULL) })},
+		{name: "local.set/a struct with more fields", prog: store(instr.LOCAL_SET, types.NewStructType(types.NewStructField(types.TypeI32())), func(b *program.Builder) {
+			typ := b.Type(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI32())))
+			b.Emit(instr.STRUCT_NEW_DEFAULT, uint64(typ)).Emit(instr.REF_CAST, uint64(typ))
+		})},
+		{name: "local.set/a struct with fewer fields may hold the declared one", prog: store(instr.LOCAL_SET, types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI32())), func(b *program.Builder) {
+			typ := b.Type(types.NewStructType(types.NewStructField(types.TypeI32())))
+			b.Emit(instr.STRUCT_NEW_DEFAULT, uint64(typ)).Emit(instr.REF_CAST, uint64(typ))
+		})},
+		{name: "local.set/a struct of another field type", prog: store(instr.LOCAL_SET, types.NewStructType(types.NewStructField(types.TypeI32())), func(b *program.Builder) {
+			typ := b.Type(types.NewStructType(types.NewStructField(types.TypeF32())))
+			b.Emit(instr.STRUCT_NEW_DEFAULT, uint64(typ)).Emit(instr.REF_CAST, uint64(typ))
+		}), wantErr: program.ErrTypeMismatch},
+		{name: "return_call/top-level code goes on after the callee", prog: assemble(func(b *program.Builder) {
+			b.ConstGet(function(nil, i32s, func(b *types.FunctionBuilder) { b.Emit(instr.UNREACHABLE) })).Emit(instr.RETURN_CALL).Emit(instr.I32_CONST, 2).Emit(instr.I32_ADD)
+		})},
+		{name: "return_call/top-level code after it is checked", prog: assemble(func(b *program.Builder) {
+			b.ConstGet(function(nil, nil, func(b *types.FunctionBuilder) { b.Emit(instr.UNREACHABLE) })).Emit(instr.RETURN_CALL).Emit(instr.I32_ADD)
+		}), wantErr: program.ErrStackUnderflow},
+		{name: "calls/a function without a type takes and gives nothing", prog: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+			program.WithConstants(&types.Function{Code: instr.Marshal([]instr.Instruction{instr.MustNew(instr.RETURN)})}))},
+		{name: "local.set/a function without a type", prog: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0)},
+			program.WithConstants(&types.Function{Code: instr.Marshal([]instr.Instruction{instr.MustNew(instr.RETURN)})}), program.WithLocals(&types.FunctionType{}))},
+		{name: "local.tee/a mismatch", prog: store(instr.LOCAL_TEE, types.TypeI32(), wrong), wantErr: program.ErrTypeMismatch},
+		{name: "local.tee/a match keeps the operand", prog: store(instr.LOCAL_TEE, types.TypeI32(), func(b *program.Builder) {
+			b.Locals(types.TypeI1()).Emit(instr.LOCAL_GET, 1)
+		})},
+		{name: "local.tee/an unknown value", prog: store(instr.LOCAL_TEE, types.TypeI32(), unknown)},
+		{name: "upval.set/a mismatch", prog: program.New(nil, program.WithConstants(&types.Function{
+			Typ: &types.FunctionType{}, Captures: i32s,
+			Code: instr.Marshal([]instr.Instruction{f32, instr.MustNew(instr.UPVAL_SET, 0), instr.MustNew(instr.RETURN)}),
+		})), wantErr: program.ErrTypeMismatch, wantSlot: 1},
+		{name: "upval.set/a match", prog: program.New(nil, program.WithConstants(&types.Function{
+			Typ: &types.FunctionType{}, Captures: []types.Type{types.TypeF32()},
+			Code: instr.Marshal([]instr.Instruction{f32, instr.MustNew(instr.UPVAL_SET, 0), instr.MustNew(instr.RETURN)}),
+		}))},
+		{name: "call/an argument mismatch", prog: invoke(instr.CALL, wrong), wantErr: program.ErrTypeMismatch},
+		{name: "call/a matching argument", prog: invoke(instr.CALL, narrow)},
+		{name: "call/an unknown argument", prog: invoke(instr.CALL, unknown)},
+		{name: "return_call/an argument mismatch", prog: invoke(instr.RETURN_CALL, wrong), wantErr: program.ErrTypeMismatch},
+		{name: "return/a mismatch", prog: returning(wrong), wantErr: program.ErrTypeMismatch},
+		{name: "return/a match", prog: returning(narrow)},
+		{name: "return/an unknown value", prog: returning(unknown)},
+		{name: "return/no value", prog: returning(func(*program.Builder) {}), wantErr: program.ErrStackUnderflow},
+		{name: "return/top-level code has no results", prog: program.New([]instr.Instruction{f32, instr.MustNew(instr.RETURN)})},
+		{name: "return_call/matching results", prog: tailing([]types.Type{types.TypeI8()})},
+		{name: "return_call/a result of another type", prog: tailing([]types.Type{types.TypeF32()}), wantErr: program.ErrTypeMismatch},
+		{name: "return_call/a result too few", prog: tailing(nil), wantErr: program.ErrTypeMismatch},
+		{name: "return_call/a result too many", prog: tailing([]types.Type{types.TypeI32(), types.TypeI32()}), wantErr: program.ErrTypeMismatch},
+		{name: "return_call/top-level code takes any results", prog: assemble(func(b *program.Builder) {
+			b.ConstGet(function(nil, i32s, func(b *types.FunctionBuilder) { b.Emit(instr.UNREACHABLE) })).Emit(instr.RETURN_CALL)
+		})},
+		{name: "resume/a value mismatch", prog: resume(wrong), wantErr: program.ErrTypeMismatch},
+		{name: "resume/a matching value", prog: resume(narrow)},
+		{name: "resume/an unknown value", prog: resume(unknown)},
+		{name: "suspend/a mismatch", prog: suspend(wrong), wantErr: program.ErrTypeMismatch},
+		{name: "suspend/a match", prog: suspend(narrow)},
+		{name: "suspend/an unknown value", prog: suspend(unknown)},
+		{name: "struct.new/a field mismatch", prog: structure(wrong), wantErr: program.ErrTypeMismatch},
+		{name: "struct.new/a matching field", prog: structure(narrow)},
+		{name: "struct.new/an unknown value", prog: structure(unknown)},
+		{name: "map.set/a key mismatch", prog: container(i32map, instr.MAP_SET, wrong, narrow), wantErr: program.ErrTypeMismatch},
+		{name: "map.set/a value mismatch", prog: container(i32map, instr.MAP_SET, narrow, wrong), wantErr: program.ErrTypeMismatch},
+		{name: "map.set/a match", prog: container(i32map, instr.MAP_SET, narrow, narrow)},
+		{name: "map.set/unknown values", prog: container(i32map, instr.MAP_SET, unknown, unknown)},
+		{name: "map.get/a key mismatch", prog: container(i32map, instr.MAP_GET, wrong), wantErr: program.ErrTypeMismatch},
+		{name: "map.lookup/a key mismatch", prog: container(i32map, instr.MAP_LOOKUP, wrong), wantErr: program.ErrTypeMismatch},
+		{name: "map.delete/a key mismatch", prog: container(i32map, instr.MAP_DELETE, wrong), wantErr: program.ErrTypeMismatch},
+		{name: "map.get/a matching key", prog: container(i32map, instr.MAP_GET, narrow)},
+		{name: "array.set/a value mismatch", prog: container(types.TypeI32Array(), instr.ARRAY_SET, narrow, wrong), wantErr: program.ErrTypeMismatch},
+		{name: "array.set/a match", prog: container(types.TypeI32Array(), instr.ARRAY_SET, narrow, narrow)},
+		{name: "array.set/an unknown value", prog: container(types.TypeI32Array(), instr.ARRAY_SET, narrow, unknown)},
 		{name: "closures/captures in their declared order", prog: closure([]types.Type{types.TypeI32(), types.TypeF64()}, func(b *program.Builder) {
 			b.Emit(instr.I32_CONST, 1).Emit(instr.F64_CONST, 0)
 		})},
