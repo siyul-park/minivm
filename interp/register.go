@@ -1454,6 +1454,10 @@ func (c *registerCompiler) representation(code instr.Opcode, low int, yields []t
 	if len(c.stack) > low {
 		switch t := c.stack[low].typ.(type) {
 		case *types.ArrayType:
+			if code == instr.SELECT {
+				// It gives the array, not an element.
+				break
+			}
 			return t.ElemKind
 		case *types.StructType:
 			if code != instr.STRUCT_GET && code != instr.STRUCT_SET {

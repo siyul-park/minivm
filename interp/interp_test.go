@@ -21341,13 +21341,70 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("drops the box of an i64 a cast refuses", func(t *testing.T) {
+		in := instr.MustNew
+		cast := types.NewFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, nil, []instr.Instruction{in(instr.CONST_GET, 0), in(instr.REF_CAST, 0), in(instr.RETURN)})
+		once := []instr.Instruction{in(instr.CONST_GET, 1), in(instr.CALL), in(instr.DROP)}
+		width := len(instr.Marshal(once))
+		prog := program.New(slices.Repeat(once, 30), program.WithConstants(types.I64(1<<60), cast), program.WithTypes(types.NewStructType()))
+		for start := 0; start < len(prog.Code); start += width {
+			// The catch is the drop, of the error.
+			prog.Handlers = append(prog.Handlers, instr.Handler{Start: start, End: start + width - 1, Catch: start + width - 1})
+		}
+		for tier, opts := range tierOptions {
+			vm := interp.MustNew(prog, opts...)
+			want := liveOf(vm)
+			for range 5 {
+				require.NoError(t, vm.Run(context.Background()))
+				require.Equal(t, want, liveOf(vm), tier)
+				vm.Reset()
+			}
+			require.NoError(t, vm.Close())
+		}
+	})
+
+	t.Run("counts the array a select gives", func(t *testing.T) {
+		in := instr.MustNew
+		for _, array := range []types.Value{types.TypedArray[int8]{1}, types.TypedArray[int32]{1}, types.TypedArray[int64]{1}, types.TypedArray[float64]{1}} {
+			typ := array.Type()
+			pick := types.NewFunction(&types.FunctionType{Params: []types.Type{typ, typ, types.TypeI32()}, Returns: []types.Type{typ}}, nil,
+				[]instr.Instruction{in(instr.LOCAL_GET, 0), in(instr.LOCAL_GET, 1), in(instr.LOCAL_GET, 2), in(instr.SELECT), in(instr.RETURN)})
+			for _, cond := range []uint64{0, 1} {
+				once := []instr.Instruction{in(instr.CONST_GET, 0), in(instr.CONST_GET, 0), in(instr.I32_CONST, cond), in(instr.CONST_GET, 1), in(instr.CALL), in(instr.DROP)}
+				prog := program.New(slices.Repeat(once, 6), program.WithConstants(array, pick))
+				for tier, opts := range tierOptions {
+					vm := interp.MustNew(prog, opts...)
+					held, err := vm.Const(0)
+					require.NoError(t, err)
+					want, err := vm.RefCount(held.Ref())
+					require.NoError(t, err)
+					for range 3 {
+						require.NoError(t, vm.Run(context.Background()), "%s: %v", tier, typ)
+						got, err := vm.RefCount(held.Ref())
+						require.NoError(t, err, "%s: %v", tier, typ)
+						require.Equal(t, want, got, "%s: %v", tier, typ)
+						vm.Reset()
+					}
+					require.NoError(t, vm.Close())
+				}
+			}
+		}
+	})
+
 	t.Run("gives the results a tail callee returns, not those its caller declares", func(t *testing.T) {
 		in := instr.MustNew
 		for _, declared := range operandKinds {
 			for _, given := range operandKinds {
 				for n := range 4 {
 					last := types.NewFunction(&types.FunctionType{Returns: slices.Repeat([]types.Type{given}, n)}, nil, append(slices.Repeat([]instr.Instruction{constantOf(given)}, n), in(instr.RETURN)))
-					middle := types.NewFunction(&types.FunctionType{Returns: []types.Type{declared, declared}}, nil, append(slices.Clone(unverified), in(instr.CONST_GET, 1), in(instr.RETURN_CALL)))
+					body := []instr.Instruction{in(instr.CONST_GET, 1), in(instr.RETURN_CALL)}
+					if n == 2 {
+						// Results of any fit every declaration, so register code compiles the call.
+						last.Typ.Returns = []types.Type{types.TypeAny(), types.TypeAny()}
+					} else {
+						body = append(slices.Clone(unverified), body...)
+					}
+					middle := types.NewFunction(&types.FunctionType{Returns: []types.Type{declared, declared}}, nil, body)
 					top := types.NewFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, nil, append(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 0)}, 3), in(instr.CONST_GET, 2), in(instr.CALL), in(instr.DROP), in(instr.RETURN)))
 					prog := program.New(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 3), in(instr.CALL)}, 3), program.WithConstants(types.String("s"), last, middle, top), program.WithTypes(types.NewArrayType(types.TypeAny())))
 					require.NoError(t, program.Verify(prog))
@@ -21370,12 +21427,13 @@ func TestInterpreter_Run(t *testing.T) {
 			for _, given := range operandKinds {
 				for _, native := range []bool{true, false} {
 					for name, call := range calls {
-						body := append(slices.Clone(unverified), constantOf(given), in(instr.RETURN))
+						// Verify does not follow the value through an any local, and native code compiles it.
+						body := []instr.Instruction{constantOf(given), in(instr.LOCAL_SET, 0), in(instr.LOCAL_GET, 0), in(instr.RETURN)}
 						if !native {
 							// The interpreter resumes a continuation of a callee it looks up.
 							body = append(append([]instr.Instruction{in(instr.CONST_GET, 2)}, resume...), body...)
 						}
-						fn := types.NewFunction(&types.FunctionType{Returns: []types.Type{declared}}, nil, body)
+						fn := types.NewFunction(&types.FunctionType{Returns: []types.Type{declared}}, []types.Type{types.TypeAny()}, body)
 						once := append([]instr.Instruction{in(instr.I32_CONST, 3), in(instr.ARRAY_NEW_DEFAULT, 0), in(instr.CONST_GET, 1)}, call...)
 						prog := program.New(slices.Repeat(once, 3), program.WithConstants(types.String("s"), fn, nop), program.WithTypes(types.NewArrayType(types.TypeAny())), tags)
 						require.NoError(t, program.Verify(prog))

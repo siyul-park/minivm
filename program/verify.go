@@ -581,7 +581,9 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 		case instr.SWAP:
 			st.swap()
 		default:
-			st.pop()
+			if !accepts(st.pop().kind, types.KindI32) {
+				return false, c.fail(ip, op, ErrTypeMismatch)
+			}
 			b := st.pop()
 			a := st.pop()
 			v := slot{kind: unify(a.kind, b.kind)}

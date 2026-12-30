@@ -373,6 +373,11 @@ func TestVerify(t *testing.T) {
 			}, program.WithLocals(types.TypeAny())),
 		},
 		{
+			name:    "types/select on an i64",
+			prog:    program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I64_CONST, 1), instr.MustNew(instr.SELECT)}),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
 			name:    "types/ref.is_null of an i32",
 			prog:    program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.REF_IS_NULL)}),
 			wantErr: program.ErrTypeMismatch,

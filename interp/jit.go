@@ -996,7 +996,16 @@ func (e *engine) callout(i *Interpreter, exit *jit.Exit, serve func(*Interpreter
 		args[j] = fromWord(i, o.Value.Kind, ctx.Read(k, o.Value))
 	}
 	code := i.function(m.Address).Code[m.IP:]
-	v := serve(i, code, args)
+	v := types.BoxedNull
+	defer func() {
+		// The box of a wide i64 has no owner, unless it is the result.
+		for j, o := range m.Stack[len(m.Stack)-exit.Pops:] {
+			if o.Value.Kind == types.KindI64 && args[j] != v {
+				i.heap.Release(args[j])
+			}
+		}
+	}()
+	v = serve(i, code, args)
 	ctx.Results[0] = toWord(i, exit.Results[0], v)
 	switch exit.Code {
 	case instr.STRUCT_NEW_DEFAULT:
