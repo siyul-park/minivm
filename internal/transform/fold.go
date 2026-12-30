@@ -1,9 +1,11 @@
 package transform
 
 import (
+	"cmp"
 	"math"
 	"math/bits"
 	"slices"
+	"unsafe"
 
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
@@ -506,14 +508,14 @@ func eval(o ssa.Operation, arg, res ssa.Type, args []uint64) (uint64, bool) {
 	case ssa.OpIntAdd, ssa.OpIntSub, ssa.OpIntMul, ssa.OpIntSDiv, ssa.OpIntUDiv, ssa.OpIntSRem, ssa.OpIntURem,
 		ssa.OpIntShl, ssa.OpIntAShr, ssa.OpIntLShr, ssa.OpIntXor, ssa.OpIntAnd, ssa.OpIntOr, ssa.OpIntCmp:
 		if arg.Lane() == ssa.TypeI64 {
-			return evalI64(o, int64(args[0]), int64(args[1]))
+			return evalInt[int64, uint64](o, int64(args[0]), int64(args[1]))
 		}
-		return evalI32(o, int32(uint32(args[0])), int32(uint32(args[1])))
+		return evalInt[int32, uint32](o, int32(uint32(args[0])), int32(uint32(args[1])))
 	case ssa.OpFloatAdd, ssa.OpFloatSub, ssa.OpFloatMul, ssa.OpFloatDiv, ssa.OpFloatCmp:
 		if arg == ssa.TypeF32 {
-			return evalF32(o, math.Float32frombits(uint32(args[0])), math.Float32frombits(uint32(args[1])))
+			return evalFloat(o, math.Float32frombits(uint32(args[0])), math.Float32frombits(uint32(args[1])))
 		}
-		return evalF64(o, math.Float64frombits(args[0]), math.Float64frombits(args[1]))
+		return evalFloat(o, math.Float64frombits(args[0]), math.Float64frombits(args[1]))
 	case ssa.OpIntSIToFP:
 		switch {
 		case arg.Lane() == ssa.TypeI32 && res == ssa.TypeF32:
@@ -576,7 +578,11 @@ func truncate(signed, wide bool, f float64) (uint64, bool) {
 	}
 }
 
-func evalI32(o ssa.Operation, a, b int32) (uint64, bool) {
+// evalInt evaluates an integer operation in the lane of S, whose unsigned
+// counterpart is U.
+func evalInt[S int32 | int64, U uint32 | uint64](o ssa.Operation, a, b S) (uint64, bool) {
+	x, y := U(a), U(b)
+	count := y & U(unsafe.Sizeof(a)*8-1)
 	switch o.Op {
 	case ssa.OpIntAdd:
 		return word(a + b), true
@@ -584,32 +590,12 @@ func evalI32(o ssa.Operation, a, b int32) (uint64, bool) {
 		return word(a - b), true
 	case ssa.OpIntMul:
 		return word(a * b), true
-	case ssa.OpIntSDiv:
-		if b == 0 {
-			return 0, false
-		}
-		return word(a / b), true
-	case ssa.OpIntUDiv:
-		if b == 0 {
-			return 0, false
-		}
-		return word(int32(uint32(a) / uint32(b))), true
-	case ssa.OpIntSRem:
-		if b == 0 {
-			return 0, false
-		}
-		return word(a % b), true
-	case ssa.OpIntURem:
-		if b == 0 {
-			return 0, false
-		}
-		return word(int32(uint32(a) % uint32(b))), true
 	case ssa.OpIntShl:
-		return word(a << (uint32(b) & 0x1F)), true
+		return word(a << count), true
 	case ssa.OpIntAShr:
-		return word(a >> (uint32(b) & 0x1F)), true
+		return word(a >> count), true
 	case ssa.OpIntLShr:
-		return word(int32(uint32(a) >> (uint32(b) & 0x1F))), true
+		return word(S(x >> count)), true
 	case ssa.OpIntXor:
 		return word(a ^ b), true
 	case ssa.OpIntAnd:
@@ -617,100 +603,28 @@ func evalI32(o ssa.Operation, a, b int32) (uint64, bool) {
 	case ssa.OpIntOr:
 		return word(a | b), true
 	case ssa.OpIntCmp:
-		switch o.Cond {
-		case ssa.CondEQ:
-			return word(a == b), true
-		case ssa.CondNE:
-			return word(a != b), true
-		case ssa.CondSLT:
-			return word(a < b), true
-		case ssa.CondULT:
-			return word(uint32(a) < uint32(b)), true
-		case ssa.CondSGT:
-			return word(a > b), true
-		case ssa.CondUGT:
-			return word(uint32(a) > uint32(b)), true
-		case ssa.CondSLE:
-			return word(a <= b), true
-		case ssa.CondULE:
-			return word(uint32(a) <= uint32(b)), true
-		case ssa.CondSGE:
-			return word(a >= b), true
-		case ssa.CondUGE:
-			return word(uint32(a) >= uint32(b)), true
+		if o.Cond >= ssa.CondULT && o.Cond <= ssa.CondUGE {
+			return compare(o.Cond, x, y)
 		}
+		return compare(o.Cond, a, b)
 	}
-	return 0, false
-}
-
-func evalI64(o ssa.Operation, a, b int64) (uint64, bool) {
+	if b == 0 {
+		return 0, false
+	}
 	switch o.Op {
-	case ssa.OpIntAdd:
-		return uint64(a + b), true
-	case ssa.OpIntSub:
-		return uint64(a - b), true
-	case ssa.OpIntMul:
-		return uint64(a * b), true
 	case ssa.OpIntSDiv:
-		if b == 0 {
-			return 0, false
-		}
-		return uint64(a / b), true
+		return word(a / b), true
 	case ssa.OpIntUDiv:
-		if b == 0 {
-			return 0, false
-		}
-		return uint64(a) / uint64(b), true
+		return word(S(x / y)), true
 	case ssa.OpIntSRem:
-		if b == 0 {
-			return 0, false
-		}
-		return uint64(a % b), true
+		return word(a % b), true
 	case ssa.OpIntURem:
-		if b == 0 {
-			return 0, false
-		}
-		return uint64(a) % uint64(b), true
-	case ssa.OpIntShl:
-		return uint64(a << (uint64(b) & 0x3F)), true
-	case ssa.OpIntAShr:
-		return uint64(a >> (uint64(b) & 0x3F)), true
-	case ssa.OpIntLShr:
-		return uint64(a) >> (uint64(b) & 0x3F), true
-	case ssa.OpIntXor:
-		return uint64(a ^ b), true
-	case ssa.OpIntAnd:
-		return uint64(a & b), true
-	case ssa.OpIntOr:
-		return uint64(a | b), true
-	case ssa.OpIntCmp:
-		switch o.Cond {
-		case ssa.CondEQ:
-			return word(a == b), true
-		case ssa.CondNE:
-			return word(a != b), true
-		case ssa.CondSLT:
-			return word(a < b), true
-		case ssa.CondULT:
-			return word(uint64(a) < uint64(b)), true
-		case ssa.CondSGT:
-			return word(a > b), true
-		case ssa.CondUGT:
-			return word(uint64(a) > uint64(b)), true
-		case ssa.CondSLE:
-			return word(a <= b), true
-		case ssa.CondULE:
-			return word(uint64(a) <= uint64(b)), true
-		case ssa.CondSGE:
-			return word(a >= b), true
-		case ssa.CondUGE:
-			return word(uint64(a) >= uint64(b)), true
-		}
+		return word(S(x % y)), true
 	}
 	return 0, false
 }
 
-func evalF32(o ssa.Operation, a, b float32) (uint64, bool) {
+func evalFloat[F float32 | float64](o ssa.Operation, a, b F) (uint64, bool) {
 	switch o.Op {
 	case ssa.OpFloatAdd:
 		return word(a + b), true
@@ -724,65 +638,44 @@ func evalF32(o ssa.Operation, a, b float32) (uint64, bool) {
 		}
 		return word(a / b), true
 	case ssa.OpFloatCmp:
-		switch o.Cond {
-		case ssa.CondOEQ:
-			return word(a == b), true
-		case ssa.CondUNE:
-			return word(a != b), true
-		case ssa.CondOLT:
-			return word(a < b), true
-		case ssa.CondOGT:
-			return word(a > b), true
-		case ssa.CondOLE:
-			return word(a <= b), true
-		case ssa.CondOGE:
-			return word(a >= b), true
-		}
+		return compare(o.Cond, a, b)
 	}
 	return 0, false
 }
 
-func evalF64(o ssa.Operation, a, b float64) (uint64, bool) {
-	switch o.Op {
-	case ssa.OpFloatAdd:
-		return math.Float64bits(a + b), true
-	case ssa.OpFloatSub:
-		return math.Float64bits(a - b), true
-	case ssa.OpFloatMul:
-		return math.Float64bits(a * b), true
-	case ssa.OpFloatDiv:
-		if b == 0 {
-			return 0, false
-		}
-		return math.Float64bits(a / b), true
-	case ssa.OpFloatCmp:
-		switch o.Cond {
-		case ssa.CondOEQ:
-			return word(a == b), true
-		case ssa.CondUNE:
-			return word(a != b), true
-		case ssa.CondOLT:
-			return word(a < b), true
-		case ssa.CondOGT:
-			return word(a > b), true
-		case ssa.CondOLE:
-			return word(a <= b), true
-		case ssa.CondOGE:
-			return word(a >= b), true
-		}
+// compare decides cond between operands of the type cond compares: unsigned
+// ones for an unsigned condition.
+func compare[T cmp.Ordered](cond ssa.Cond, a, b T) (uint64, bool) {
+	switch cond {
+	case ssa.CondEQ, ssa.CondOEQ:
+		return word(a == b), true
+	case ssa.CondNE, ssa.CondUNE:
+		return word(a != b), true
+	case ssa.CondSLT, ssa.CondULT, ssa.CondOLT:
+		return word(a < b), true
+	case ssa.CondSGT, ssa.CondUGT, ssa.CondOGT:
+		return word(a > b), true
+	case ssa.CondSLE, ssa.CondULE, ssa.CondOLE:
+		return word(a <= b), true
+	case ssa.CondSGE, ssa.CondUGE, ssa.CondOGE:
+		return word(a >= b), true
 	}
 	return 0, false
 }
 
 // word encodes a folded result as its native word.
-func word[v bool | int32 | float32](x v) uint64 {
+func word[v bool | int32 | int64 | float32 | float64](x v) uint64 {
 	switch v := any(x).(type) {
 	case bool:
 		return types.BoxI1(v).Word()
 	case int32:
 		return types.BoxI32(v).Word()
+	case int64:
+		return uint64(v)
 	case float32:
 		return types.BoxF32(v).Word()
+	case float64:
+		return math.Float64bits(v)
 	}
 	return 0
 }

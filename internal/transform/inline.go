@@ -1,6 +1,8 @@
 package transform
 
 import (
+	"slices"
+
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
@@ -157,12 +159,13 @@ func constants(function *ssa.Function) map[ssa.Value]uint64 {
 // branches, tables and returns.
 func leaf(target *types.Function, body *ssa.Function) bool {
 	slots := target.Declared()
+	scalars := func(values []ssa.Value) bool {
+		return !slices.ContainsFunc(values, func(v ssa.Value) bool { return !scalar(body.Type(v)) })
+	}
 	for b := range body.Len() {
 		block := body.Block(b)
-		for _, param := range block.Params {
-			if !scalar(body.Type(param)) {
-				return false
-			}
+		if !scalars(block.Params) {
+			return false
 		}
 		for _, operation := range block.Operations {
 			switch operation.Op {
@@ -180,10 +183,8 @@ func leaf(target *types.Function, body *ssa.Function) bool {
 					return false
 				}
 			}
-			for _, result := range operation.Results {
-				if !scalar(body.Type(result)) {
-					return false
-				}
+			if !scalars(operation.Results) {
+				return false
 			}
 		}
 		switch block.Terminator.Term {

@@ -33,7 +33,7 @@ func New(level Level) *Optimizer {
 		level:    level,
 	}
 
-	o.pipeline.Add(o.passes()...)
+	o.pipeline.Add(passes(level)...)
 
 	return o
 }
@@ -54,8 +54,8 @@ func (o *Optimizer) Add(passes ...pass.Pass[*program.Program]) {
 	o.pipeline.Add(passes...)
 }
 
-func (o *Optimizer) passes() []pass.Pass[*program.Program] {
-	switch o.level {
+func passes(level Level) []pass.Pass[*program.Program] {
+	switch level {
 	case O1:
 		return compose(transform.O1(), false)
 	case O2:
