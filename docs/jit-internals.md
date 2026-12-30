@@ -24,7 +24,7 @@ A function's **native entries** are its start and each loop header. Each is one 
 
 | Rule | Contract |
 |---|---|
-| Unit | One per call or back edge, plus a sixteenth per instruction of the body. |
+| Unit | The budget's (`architecture.md` Budget). |
 | Work | The interpreter charges a share, when it ends, to every native entry that covers the offset; native code, when it leaves, to those covering the one it came by and the calling frame's call. |
 | Share | 16,381 sixteenths, a prime, so it never keeps in step with a loop; capped by the threshold, and by the next tick under `WithFuel`, `WithHook`, or `WithProfiler`. It carries across `Run`s and `Reset`. |
 | Due | At 2^15 units of work (`n` of `WithThreshold(n)` the first time). Code that is not there yet is asked for again after a sixteenth of that. |

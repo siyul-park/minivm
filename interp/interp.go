@@ -217,10 +217,8 @@ type overdraft struct {
 // from left as their last step; register code takes what its blocks cost. Once
 // left runs out, dispatch refills it.
 
-// grain is the sixteenths of a unit of work the budget counts in: a call or a
-// back edge costs a unit and a sixteenth for each instruction of what it enters,
-// so that a tick costs stack code, which counts a sixteenth per handler, the
-// same.
+// grain is the sixteenths of a unit of work, one for each instruction, so that a
+// tick costs stack code, which counts per handler, what it costs register code.
 const grain = 16
 
 // idle is the bit of a frame's ip that ends dispatch's loop when the budget is
@@ -316,13 +314,12 @@ func WithFuel(val uint64) Option {
 	return func(o *option) { o.fuel = val }
 }
 
-// WithThreshold sets when the JIT compiles. Work is counted in units, one per
-// call or back edge and a sixteenth per instruction. n == 0, the default, is
-// automatic: a function or loop compiles after 2^15 units of work. n > 0
-// compiles it after n units. Native code that does not pay for itself waits
-// 2^16 units, twice as long each time. n < 0 disables the JIT. The JIT also
-// requires a JIT backend for runtime.GOARCH (arm64 today) and a WithTick above
-// 1.
+// WithThreshold sets when the JIT compiles. Work is counted in the units of
+// WithTick. n == 0, the default, is automatic: a function or loop compiles after
+// 2^15 units of work. n > 0 compiles it after n units. Native code that does not
+// pay for itself waits 2^16 units, twice as long each time. n < 0 disables the
+// JIT. The JIT also requires a JIT backend for runtime.GOARCH (arm64 today) and
+// a WithTick above 1.
 func WithThreshold(n int) Option {
 	return func(o *option) { o.threshold = n }
 }

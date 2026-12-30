@@ -18084,10 +18084,11 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 		const fuel, tick, params = 1000, 8, 64
 		for _, tt := range []struct {
-			name string
-			code func(*instr.Builder, uint64)
+			name   string
+			code   func(*instr.Builder, uint64)
+			native bool
 		}{
-			{name: "of a guest body", code: guest},
+			{name: "of a guest body", code: guest, native: true},
 			{name: "of a walker", code: walker},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
@@ -18101,12 +18102,12 @@ func TestInterpreter_Run(t *testing.T) {
 					call.Emit(instr.I32_CONST, 0)
 				}
 				call.Emit(instr.CONST_GET, 2).Emit(instr.CALL)
-				reached := func(b *instr.Builder, threshold int) int {
+				reached := func(b *instr.Builder, opts ...interp.Option) int {
 					prog := program.New(assembled(b),
 						program.WithLocals(typ), program.WithGlobals(types.TypeI32()), program.WithTags(next, item),
 						program.WithTypes(typ, types.NewArrayType(types.TypeI32())),
 						program.WithConstants(body, make(types.TypedArray[int32], 4), wide))
-					vm := interp.MustNew(prog, interp.WithTick(tick), interp.WithFuel(fuel), interp.WithThreshold(threshold))
+					vm := interp.MustNew(prog, append(opts, interp.WithTick(tick), interp.WithFuel(fuel))...)
 					defer vm.Close()
 
 					require.ErrorIs(t, vm.Run(context.Background()), interp.ErrFuelExhausted)
@@ -18115,12 +18116,21 @@ func TestInterpreter_Run(t *testing.T) {
 					return int(v.I32())
 				}
 
-				ran := reached(call, -1)
+				ran := reached(call, interp.WithThreshold(-1))
 
-				require.InDelta(t, ran, reached(module, -1), float64(ran)/100+tick)
-				// Native code counts the operations it emits, so its units differ.
-				native := reached(module, 1)
-				require.Less(t, native, 8*ran)
+				require.InDelta(t, ran, reached(module, interp.WithThreshold(-1)), float64(ran)/100+tick)
+				if !tt.native {
+					return
+				}
+				t.Run("in native code", func(t *testing.T) {
+					testenv.MustHaveJIT(t)
+					profiler := prof.New()
+					native := reached(module, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+
+					require.Positive(t, nativeEntries(profiler))
+					// Native code counts the operations it emits, so its units differ.
+					require.Less(t, native, 8*ran)
+				})
 			})
 		}
 	})
