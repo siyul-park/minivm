@@ -603,7 +603,8 @@ func evalInt[S int32 | int64, U uint32 | uint64](o ssa.Operation, a, b S) (uint6
 	case ssa.OpIntOr:
 		return word(a | b), true
 	case ssa.OpIntCmp:
-		if o.Cond >= ssa.CondULT && o.Cond <= ssa.CondUGE {
+		switch o.Cond {
+		case ssa.CondULT, ssa.CondULE, ssa.CondUGT, ssa.CondUGE:
 			return compare(o.Cond, x, y)
 		}
 		return compare(o.Cond, a, b)
