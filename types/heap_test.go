@@ -701,7 +701,7 @@ func TestHeap_SetLimit(t *testing.T) {
 	h.Add(types.I32(1))
 	require.Panics(t, func() { h.Add(types.I32(2)) })
 
-	h.SetLimit(0)
+	require.Equal(t, 2, h.SetLimit(0))
 	require.Equal(t, 0, h.Limit())
 	require.NotPanics(t, func() { h.Add(types.I32(2)) })
 }

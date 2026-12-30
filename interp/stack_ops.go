@@ -2550,7 +2550,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.ARRAY_ITER: stackArrayIter,
+	instr.ARRAY_ITER: stackIter,
 	instr.STRUCT_NEW: stackStructNew,
 	instr.STRUCT_NEW_DEFAULT: func(c *stackCompiler) func(i *Interpreter) {
 		idx := instr.ParseU16(c.code, c.ip+1)
@@ -2839,7 +2839,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 		}
 	},
 	instr.CLOSURE_NEW: stackClosureNew,
-	instr.MAP_ITER:    stackMapIter,
+	instr.MAP_ITER:    stackIter,
 	instr.THROW:       stackThrow,
 	instr.ERROR_NEW: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
@@ -2884,5 +2884,5 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.STRING_ITER: stackStringIter,
+	instr.STRING_ITER: stackIter,
 }

@@ -34,7 +34,6 @@ func (c *stackCompiler) compile(u *function) {
 			continue
 		}
 		c.ip += instr.Instruction(code[ip:]).Width()
-		compiled[ip] = trapInvalid
 	}
 	for ip := range compiled {
 		if compiled[ip] == nil {

@@ -480,9 +480,7 @@ func (i *Interpreter) give(stack []types.Kind) {
 	if i.fp > 1 && i.frames[i.fp-2].phase != stacked {
 		i.frames[i.fp-2].phase = waiting
 	}
-	limit := i.heap.Limit()
-	i.heap.SetLimit(0)
-	defer i.heap.SetLimit(limit)
+	defer i.heap.SetLimit(i.heap.SetLimit(0))
 
 	f := i.fr
 	base := f.bp + f.fn.slots
@@ -1252,9 +1250,7 @@ func (i *Interpreter) materialize(k int) {
 	if k > 0 && i.frames[k-1].phase != stacked {
 		i.frames[k-1].phase = waiting
 	}
-	limit := i.heap.Limit()
-	i.heap.SetLimit(0)
-	defer i.heap.SetLimit(limit)
+	defer i.heap.SetLimit(i.heap.SetLimit(0))
 
 	waits := f.phase == waiting || k < i.fp-1
 	stack := u.operands(n)
@@ -1849,9 +1845,7 @@ func (i *Interpreter) boxUnlimited(w types.Boxed) types.Boxed {
 	if v := int64(w); types.IsBoxable(v) {
 		return types.BoxI64(v)
 	}
-	limit := i.heap.Limit()
-	i.heap.SetLimit(0)
-	defer i.heap.SetLimit(limit)
+	defer i.heap.SetLimit(i.heap.SetLimit(0))
 	return i.boxI64(int64(w))
 }
 

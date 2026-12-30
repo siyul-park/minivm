@@ -1158,11 +1158,7 @@ func (i *Interpreter) launch(ctx context.Context, code []func(*Interpreter), arg
 	saved := *i.fr
 	defer func() {
 		if err != nil {
-			for i.fp > 1 {
-				i.discard(&i.frames[i.fp-1])
-				i.fp--
-			}
-			i.finish()
+			i.unwind(1)
 			for _, value := range i.stack[base:i.sp] {
 				i.heap.Release(value)
 			}
@@ -1233,11 +1229,7 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 		err = i.fault(fault)
 	}
 	if err != nil {
-		for i.fp > fp+1 {
-			i.discard(&i.frames[i.fp-1])
-			i.fp--
-		}
-		i.finish()
+		i.unwind(fp + 1)
 		for _, value := range i.stack[base:i.sp] {
 			i.heap.Release(value)
 		}
@@ -1429,17 +1421,6 @@ func (i *Interpreter) flush() {
 // the heap object at addr otherwise.
 func (i *Interpreter) function(addr int) *types.Function {
 	return i.functions[addr].Function
-}
-
-// upvals returns the upvals a frame running addr through ref reads: the
-// closure's own when ref is a closure over addr, none otherwise.
-func (i *Interpreter) upvals(ref, addr int) []types.Boxed {
-	if ref > 0 && ref < i.heap.Len() {
-		if cl, ok := i.heap.At(ref).(*types.Closure); ok && int(cl.Fn) == addr {
-			return cl.Upvals
-		}
-	}
-	return nil
 }
 
 // retire finishes the current frame exactly as stack-code RETURN does: results
@@ -1653,7 +1634,7 @@ func (i *Interpreter) bind(addr int, fn *types.Function) {
 	c.compile(u)
 	i.functions[addr] = u
 	// A function without register code yet gets its native entries with it (translate).
-	if i.registers != nil && observe(u, len(c.edges) > 0) {
+	if i.registers != nil && u.observe(len(c.edges) > 0) {
 		return
 	}
 	if i.jit != nil {
@@ -1811,7 +1792,8 @@ func (i *Interpreter) lend(addr, from, n int, use func(vals []types.Boxed) error
 // releaseThree releases the references of a, b and c as releaseTwo does.
 func (i *Interpreter) releaseThree(a, b, c types.Boxed) {
 	defer i.heap.Release(c)
-	i.releaseTwo(a, b)
+	defer i.heap.Release(b)
+	i.heap.Release(a)
 }
 
 // releaseTwo releases the references of a and then b, b also when a's Close
@@ -1836,17 +1818,6 @@ func (i *Interpreter) yield(n, addr int) {
 	for _, w := range rest {
 		i.heap.Release(w)
 	}
-}
-
-// contNew replaces the callee on top of the stack with a fresh continuation
-// over it. A host callee becomes a body that runs it once.
-func (i *Interpreter) contNew() {
-	ref := i.stack[i.sp-1]
-	if ref.Kind() != types.KindRef {
-		panic(ErrTypeMismatch)
-	}
-	i.stack[i.sp-1] = types.BoxRef(i.heap.Add(i.over(ref)))
-	i.heap.Release(ref)
 }
 
 // fill copies what the container at addr of src holds into its copy.
@@ -2759,11 +2730,7 @@ func (i *Interpreter) land(fp int, h instr.Handler, exc types.Boxed) {
 			e.SetFrames(i.trace())
 		}
 	}
-	for i.fp > fp {
-		i.discard(&i.frames[i.fp-1])
-		i.fp--
-	}
-	i.finish()
+	i.unwind(fp)
 	f := &i.frames[fp-1]
 	base := f.bp + h.Depth
 	for s := i.sp - 1; s >= base; s-- {
@@ -2786,15 +2753,20 @@ func (i *Interpreter) spend(work int) {
 	}
 }
 
-// discard releases an unwound frame's function reference. Operand slots are
-// released by land in one sweep, and the continuations the frames ran by
-// finish once the unwinding stops.
-func (i *Interpreter) discard(f *frame) {
-	if f.release {
-		i.heap.Dec(f.ref)
+// unwind drops the frames above the first fp, releasing each one's function
+// reference, and ends the continuations they ran. Operand slots are the
+// caller's to release.
+func (i *Interpreter) unwind(fp int) {
+	for i.fp > fp {
+		f := &i.frames[i.fp-1]
+		if f.release {
+			i.heap.Dec(f.ref)
+		}
+		f.fn = nil
+		f.upvals = nil
+		i.fp--
 	}
-	f.fn = nil
-	f.upvals = nil
+	i.finish()
 }
 
 // finish ends every continuation whose prompt is at or above the frame count:

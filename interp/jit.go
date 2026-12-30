@@ -174,17 +174,17 @@ var callouts = [256]callout{
 		return i.box(stringEncodeUTF32(deref[types.String](i, args[0])))
 	}},
 	instr.ARRAY_NEW_DEFAULT: {priceCallout, func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
-		v, err := arrayNewDefault(i, i.types[index(code)].(*types.ArrayType), args[0].I32())
+		v, err := arrayNewDefault(i, i.types[instr.ParseU16(code, 1)].(*types.ArrayType), args[0].I32())
 		if err != nil {
 			panic(err)
 		}
 		return i.box(v)
 	}},
 	instr.STRUCT_NEW_DEFAULT: {priceCallout, func(i *Interpreter, code []byte, _ [3]types.Boxed) types.Boxed {
-		return i.box(structNewDefault(i, i.types[index(code)].(*types.StructType)))
+		return i.box(structNewDefault(i, i.types[instr.ParseU16(code, 1)].(*types.StructType)))
 	}},
 	instr.MAP_NEW_DEFAULT: {priceCallout, func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
-		v, err := mapNewDefault(i, i.types[index(code)].(*types.MapType), args[0].I32())
+		v, err := mapNewDefault(i, i.types[instr.ParseU16(code, 1)].(*types.MapType), args[0].I32())
 		if err != nil {
 			panic(err)
 		}
@@ -196,8 +196,12 @@ var callouts = [256]callout{
 		}
 		return i.box(i.slice(args[0], int(args[1].I32()), int(args[2].I32())))
 	}},
-	instr.REF_TEST: {priceCast, testCallout},
-	instr.REF_CAST: {priceCast, castCallout},
+	instr.REF_TEST: {priceCast, func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
+		return types.BoxI1(refTest(i, i.types[instr.ParseU16(code, 1)], args[0]))
+	}},
+	instr.REF_CAST: {priceCast, func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
+		return i.cast(i.types[instr.ParseU16(code, 1)], args[0])
+	}},
 }
 
 // hasJIT reports whether the host architecture has a JIT backend.
@@ -412,7 +416,7 @@ func (e *engine) enter(i *Interpreter, s *nativeEntry, code *jit.Code) bool {
 	for _, v := range owned {
 		i.heap.Release(v)
 	}
-	e.leaveOSR(i, s, code)
+	e.leaveOSR(i, code)
 	return true
 }
 
@@ -517,9 +521,7 @@ func (e *engine) materialize(i *Interpreter, exit *jit.Exit, start, ref int, rel
 	// Materialization must not fail: stack code would already have paid for
 	// these values, so their boxes may pass the heap limit. The next allocation
 	// that needs a new entry trips it.
-	limit := i.heap.Limit()
-	i.heap.SetLimit(0)
-	defer func() { i.heap.SetLimit(limit) }()
+	defer i.heap.SetLimit(i.heap.SetLimit(0))
 	for j := range maps {
 		e.frame(i, start+j, floor+j, maps[j], refs[j], owns[j])
 	}
@@ -569,14 +571,15 @@ func (e *engine) callSite(k int) *jit.Exit {
 // decision in the caller's compiled code.
 func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release bool) {
 	ctx := e.ctx
-	if m.Address != entered(i, ref) {
+	addr, upvals := entered(i, ref)
+	if m.Address != addr {
 		// A tail call inside native code moved to another function of its
 		// translation: stack code released ref there and the frame runs addr through
 		// no reference of its own.
 		if release {
 			i.heap.Dec(ref)
 		}
-		ref, release = m.Address, false
+		ref, release, upvals = m.Address, false, nil
 	}
 	f := &i.frames[at]
 	f.fn, f.phase = i.functions[m.Address], stacked
@@ -584,7 +587,7 @@ func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release 
 	f.release = release
 	f.bp = e.frameBase(i, k)
 	f.ip = m.IP
-	f.upvals = i.upvals(ref, m.Address)
+	f.upvals = upvals
 
 	sp := f.bp + i.functions[m.Address].slots
 	if sp+len(m.Stack) > len(i.stack) {
@@ -606,15 +609,15 @@ func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release 
 	}
 }
 
-// entered is the function a call through ref runs: ref itself, or the
-// function of the closure it names.
-func entered(i *Interpreter, ref int) int {
+// entered is the function a call through ref runs and the upvals its frame
+// reads: those of the closure ref names, else ref itself and none.
+func entered(i *Interpreter, ref int) (int, []types.Boxed) {
 	if ref > 0 && ref < i.heap.Len() {
 		if cl, ok := i.heap.At(ref).(*types.Closure); ok {
-			return int(cl.Fn)
+			return int(cl.Fn), cl.Upvals
 		}
 	}
-	return ref
+	return ref, nil
 }
 
 // quiesce marks a quiescent point, where the engine runs no native activation and
@@ -744,7 +747,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *nativeEntry, exited b
 					// A native struct.new takes its object from the bin its
 					// miss fills.
 					if served && exit.Code == instr.STRUCT_NEW {
-						e.tcache.fill(i, index(i.function(exit.Frame.Address).Code[exit.Frame.IP:]), 0)
+						e.tcache.fill(i, instr.ParseU16(i.function(exit.Frame.Address).Code, exit.Frame.IP+1), 0)
 					}
 				default:
 					// Boxed in place, as stack-code boxI64 does; heap
@@ -823,7 +826,7 @@ func (e *engine) load(i *Interpreter, bp, spare int) {
 	ctx.Globals = base(i.globals)
 	ctx.Natives = uintptr(e.shared.cache.Natives())
 	ctx.Resumes = uintptr(e.shared.cache.Resumes())
-	ctx.Top = end(i.stack)
+	ctx.Top = base(i.stack) + uintptr(len(i.stack))*unsafe.Sizeof(types.Boxed(0))
 	ctx.FB = base(i.stack[bp:])
 	ctx.SetEdge(min(len(ctx.Records), int(e.depth)+len(i.frames)-i.fp+spare))
 	ctx.SetLevel(int(e.depth))
@@ -938,7 +941,7 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, 
 		results := i.stack[i.sp-len(exit.Results) : i.sp]
 		for j, kind := range exit.Results {
 			// Native code takes any value as a ref, and an i64 boxed or not.
-			if v := results[j]; v.Kind() != kind && kind != types.KindRef && (kind != types.KindI64 || !isCellI64(i, v)) {
+			if _, ok := i.raw(results[j], kind); !ok && kind != types.KindRef {
 				refuted, next = slices.Clone(results), f.ip&^idle
 				i.fr, i.sp = savedFr, savedSP
 				return refuted, next, true
@@ -983,9 +986,9 @@ func (e *engine) callout(i *Interpreter, exit *jit.Exit, serve func(*Interpreter
 	ctx.Results[0] = toWord(i, exit.Results[0], v)
 	switch exit.Code {
 	case instr.STRUCT_NEW_DEFAULT:
-		e.tcache.fill(i, index(code), 0)
+		e.tcache.fill(i, instr.ParseU16(code, 1), 0)
 	case instr.ARRAY_NEW_DEFAULT:
-		e.tcache.fill(i, index(code), int(args[0].I32()))
+		e.tcache.fill(i, instr.ParseU16(code, 1), int(args[0].I32()))
 	}
 }
 
@@ -1150,8 +1153,7 @@ func (e *engine) bridgeCall(i *Interpreter, exit *jit.Exit, ref, start int, deop
 	i.sp = args
 	// A host function reads its caller's locals, whose boxes may pass the
 	// heap limit as at a materialization.
-	limit := i.heap.Limit()
-	i.heap.SetLimit(0)
+	limit := i.heap.SetLimit(0)
 	e.writeback(i, k, bp, m.Locals)
 	i.heap.SetLimit(limit)
 	e.replay(i, exit, ref)
@@ -1301,11 +1303,10 @@ func (e *engine) callee(k int, call *jit.Exit) int {
 	return types.Boxed(e.ctx.Read(k, *call.Target)).Ref()
 }
 
-// leaveOSR closes the activation that ran the frame entered at s once it
-// returned. Ordinary RETURN results are already at the frame base; module
+// leaveOSR closes the activation that ran the frame once it returned. Ordinary RETURN results are already at the frame base; module
 // completion leaves results past locals and advances IP past code so stack
 // dispatch completes.
-func (e *engine) leaveOSR(i *Interpreter, s *nativeEntry, c *jit.Code) {
+func (e *engine) leaveOSR(i *Interpreter, c *jit.Code) {
 	f := i.fr
 	if f.fn.addr == 0 {
 		f.ip = len(f.fn.Code)
@@ -1317,7 +1318,11 @@ func (e *engine) leaveOSR(i *Interpreter, s *nativeEntry, c *jit.Code) {
 		// refuses.
 		clear(i.stack[f.bp:i.sp])
 	}
-	boxRegisters(i, e.ctx, c, f.bp)
+	// The Go entry stub staged each register-convention result raw: box it
+	// into its slot, as stack-code RETURN would.
+	for n, k := range c.Registers {
+		i.stack[f.bp+n] = fromWord(i, k, e.ctx.Results[n])
+	}
 	i.leave(f, f.bp+f.fn.returns)
 }
 
@@ -1402,26 +1407,12 @@ func dispatch(i *Interpreter) (fault any, err error) {
 	return nil, err
 }
 
-// end is the address one past the last word of the operand stack s.
-func end(s []types.Boxed) uintptr {
-	return base(s) + uintptr(len(s))*unsafe.Sizeof(types.Boxed(0))
-}
-
 // slots is fn's parameter and local count, without Declared's allocation.
 func slots(fn *types.Function) int {
 	if fn.Typ == nil {
 		return len(fn.Locals)
 	}
 	return len(fn.Typ.Params) + len(fn.Locals)
-}
-
-// boxRegisters boxes each register-convention result the Go entry stub staged
-// raw in ctx.Results into its slot at bp, as stack-code RETURN would: a wide i64
-// inline or on the heap.
-func boxRegisters(i *Interpreter, ctx *jit.Context, code *jit.Code, bp int) {
-	for index, k := range code.Registers {
-		i.stack[bp+index] = fromWord(i, k, ctx.Results[index])
-	}
 }
 
 // fromWord converts a native word to the interpreter's Boxed representation.
@@ -1445,15 +1436,6 @@ func toWord(i *Interpreter, kind types.Kind, v types.Boxed) uint64 {
 	default:
 		return v.Word()
 	}
-}
-
-// isCellI64 reports whether v is the reference of an i64 cell.
-func isCellI64(i *Interpreter, v types.Boxed) bool {
-	if v.Kind() != types.KindRef {
-		return false
-	}
-	_, ok := i.heap.At(v.Ref()).(types.I64)
-	return ok
 }
 
 // target resolves exit's callee, the value ref, to the address of the
@@ -1496,12 +1478,6 @@ func target(i *Interpreter, exit *jit.Exit, ref int) (addr int, ok bool) {
 // not expose.
 func jitEnabled(opt option) bool {
 	return opt.threshold >= 0 && hasJIT && opt.tick > 1
-}
-
-// index is the two-byte type index the operation at code[0] carries, read
-// as the stackCompiler reads it.
-func index(code []byte) int {
-	return int(*(*uint16)(unsafe.Pointer(&code[1])))
 }
 
 // base is the address of s's backing array. The heap's is an interface word

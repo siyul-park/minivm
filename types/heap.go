@@ -360,9 +360,12 @@ func (h *Heap) Limit() int {
 	return h.limit
 }
 
-// SetLimit sets the most slots the heap holds; 0 lifts it.
-func (h *Heap) SetLimit(n int) {
+// SetLimit sets the most slots the heap holds, 0 lifting the limit, and
+// returns the one it replaces.
+func (h *Heap) SetLimit(n int) int {
+	old := h.limit
 	h.limit = n
+	return old
 }
 
 // Bases returns the addresses of the arrays holding the values and their

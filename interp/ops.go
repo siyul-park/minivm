@@ -506,12 +506,7 @@ func (i *Interpreter) invoke(fn *HostFunction, tail bool) {
 		i.pause(fn, tag, n, err, base, top, tail)
 		return
 	}
-	for k, value := range args {
-		if value.Kind() == types.KindRef {
-			args[k] = types.BoxedNull
-			i.heap.Release(value)
-		}
-	}
+	i.releaseArgs(args)
 	callee := i.stack[top-1]
 	i.stack[top-1] = types.BoxedNull
 	i.heap.Release(callee)
@@ -754,7 +749,13 @@ func stackContNew(c *stackCompiler) func(*Interpreter) {
 		if i.sp == 0 {
 			panic(ErrStackUnderflow)
 		}
-		i.contNew()
+		// A host callee becomes a body that runs it once.
+		ref := i.stack[i.sp-1]
+		if ref.Kind() != types.KindRef {
+			panic(ErrTypeMismatch)
+		}
+		i.stack[i.sp-1] = types.BoxRef(i.heap.Add(i.over(ref)))
+		i.heap.Release(ref)
 		i.fr.ip++
 	}
 }
@@ -1395,12 +1396,6 @@ func stackClosureNew(c *stackCompiler) func(*Interpreter) {
 	}
 }
 
-// testCallout and castCallout are what native code calls for ref.test and
-// ref.cast of the type index at code[1]. They leave the operand's count alone.
-func testCallout(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
-	return types.BoxI1(refTest(i, i.types[index(code)], args[0]))
-}
-
 // refTest reports whether v casts to typ. A word that is no reference casts to
 // its own scalar type and to any. ref.cast inlines the same rule: a call costs
 // it 5% on any-add.
@@ -1411,10 +1406,6 @@ func refTest(i *Interpreter, typ types.Type, v types.Boxed) bool {
 		return typ.Cast(i.heap.At(v.Ref()).Type())
 	}
 	return typ.Kind() == v.Kind() || typ == types.TypeAny()
-}
-
-func castCallout(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
-	return i.cast(i.types[index(code)], args[0])
 }
 
 // cast is val as a value of typ, and traps when it is not one. A scalar type
@@ -2391,11 +2382,6 @@ func stringEncodeUTF32(s types.String) types.Value {
 	return types.TypedArray[int32](s)
 }
 
-//op:string.iter
-func stackStringIter(c *stackCompiler) func(*Interpreter) {
-	return c.iter()
-}
-
 // arrayNewDefault is a new array of typ's element kind holding size zero
 // elements; a []any's are null.
 //
@@ -2720,11 +2706,6 @@ func stackArrayAppend(c *stackCompiler) func(*Interpreter) {
 	}
 }
 
-//op:array.iter
-func stackArrayIter(c *stackCompiler) func(*Interpreter) {
-	return c.iter()
-}
-
 //op:struct.new_default
 func structNewDefault(i *Interpreter, typ *types.StructType) types.Value {
 	return types.NewStruct(&i.heap, typ)
@@ -2970,13 +2951,12 @@ func (i *Interpreter) length(count int) int {
 	return size
 }
 
+// stackIter pushes the continuation that walks the container on top.
+//
+//op:string.iter
+//op:array.iter
 //op:map.iter
-func stackMapIter(c *stackCompiler) func(*Interpreter) {
-	return c.iter()
-}
-
-// iter pushes the continuation that walks the container on top.
-func (c *stackCompiler) iter() func(*Interpreter) {
+func stackIter(c *stackCompiler) func(*Interpreter) {
 	op := instr.Opcode(c.code[c.ip])
 	idx := instr.ParseU16(c.code, c.ip+1)
 	c.ip += 3
