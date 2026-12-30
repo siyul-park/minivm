@@ -1250,7 +1250,8 @@ func requireNatives(t *testing.T, progs []nativeProg) {
 
 // nativeEndings runs prog stack code, then natively until a Run
 // enters native code and never bridges or deopts, and returns stack code's ending
-// and that Run's.
+// and that Run's. It compiles in the foreground: which code a
+// background compile makes native depends on how long it takes.
 func nativeEndings(t *testing.T, prog *program.Program) (want, got ending) {
 	t.Helper()
 
@@ -1263,7 +1264,7 @@ func nativeEndings(t *testing.T, prog *program.Program) (want, got ending) {
 	want = ending{plain(value), objectsOf(interpreted)}
 
 	profiler := prof.New()
-	vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+	vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
 	defer vm.Close()
 	var priorBridges, priorDeopts, priorEntries, bridges, deopts, entries float64
 	poll(t, func() bool {
