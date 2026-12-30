@@ -61,7 +61,7 @@ minivm의 실행 모델은 명확합니다. 바이트코드를 입력하고, 검
 | 내장형 런타임 | 일급 함수, 로컬, 글로벌, 클로저, ref, 문자열, 배열, 구조체, 맵, 코루틴, 구조화된 에러 |
 | 호스트 연동 | 타입이 지정된 `HostFunction`과 일반 Go 값용 `Marshal`, `Unmarshal` |
 | 자원 제어 | 스택, 힙, 프레임, fuel, context, hook, 디버거 제어 |
-| 빠른 기본 실행 | 낮은 정상 상태 할당을 유지하는 클로저 기반 스레디드 디스패치 |
+| 계층형 실행 | 스택 코드, 레지스터 코드, 그리고 뜨거운 코드를 위한 ARM64 네이티브 코드 |
 | 의미론적 기준 | 명시적인 자원 제어를 갖는 스레디드 인터프리터 |
 | 안전한 실행 허용 | 실행 전 정적 바이트코드 검증 |
 
@@ -195,7 +195,7 @@ defer vm.Close()
 ## 아키텍처
 
 ```text
-Program → Verify → optimize? → interp.New (verify) → threaded ⇄ native (ARM64)
+Program → Verify → optimize? → interp.New (verify) → interpreter ⇄ native (ARM64)
 ```
 
 스레디드 인터프리터가 의미론적 기준이자 전체 실행 엔진입니다. ARM64에서 JIT는 프로그램이 컴파일 비용을 회수할 만큼 실행된 뒤 hot function에 네이티브 실행을 추가하고(`WithThreshold`), 지원하지 않는 경로는 스레디드 실행으로 돌아갑니다.

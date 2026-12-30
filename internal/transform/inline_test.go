@@ -34,7 +34,7 @@ func TestInlinePass_Run(t *testing.T) {
 	tests := []struct {
 		name    string
 		callee  *types.Function
-		globals []types.Kind
+		globals []types.Type
 		inlined bool
 	}{
 		{
@@ -59,7 +59,7 @@ func TestInlinePass_Run(t *testing.T) {
 		},
 		{
 			name:    "a global write",
-			globals: []types.Kind{types.KindI32},
+			globals: []types.Type{types.TypeI32()},
 			callee: &types.Function{Typ: two, Code: assemble(t, func(b *instr.Builder) {
 				b.Emit(instr.LOCAL_GET, 0).Emit(instr.GLOBAL_SET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 			})},

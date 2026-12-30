@@ -18,8 +18,8 @@ import (
 type Module struct {
 	// Constants is the constant pool.
 	Constants []types.Boxed
-	// Globals is the declared global-kind table.
-	Globals []types.Kind
+	// Globals is the declared global-type table.
+	Globals []types.Type
 	// Objects resolves constant references to known cells.
 	Objects Objects
 	// Types is the declared-type table.
@@ -70,6 +70,8 @@ type Objects map[int]Object
 
 // Object contains facts known for one referenced cell.
 type Object struct {
+	// Type is the type of the referenced value.
+	Type types.Type
 	// Function is the referenced function, when known.
 	Function *types.Function
 	// Struct is the referenced struct type, when known.
@@ -328,9 +330,10 @@ func MarkSuspends(m Module) {
 	}
 }
 
-// Adopts returns the number of code's topmost popped operands whose
-// ownership it takes: every one when it enters a frame, the stored value
-// when it overwrites heap contents and yields nothing, the operand a cast
+// Adopts returns the number of code's topmost popped operands whose count is
+// handed to the operation, which keeps or releases it: every one when it enters a frame, the stored value
+// when it overwrites heap contents and yields nothing (the store retains it and
+// the operand is released, and the lowering cancels the pair), the operand a cast
 // yields again as a reference. The other operands, a cast's included when it
 // unboxes a scalar, stay their owner's to release after code.
 func Adopts(code instr.Opcode, pops int, results []types.Kind) int {
@@ -346,21 +349,22 @@ func Adopts(code instr.Opcode, pops int, results []types.Kind) int {
 
 // NewObject returns what is known of a cell holding v.
 func NewObject(v types.Value) Object {
+	o := Object{Type: v.Type()}
 	switch v := v.(type) {
 	case *types.Function:
-		return Object{Function: v}
+		o.Function = v
 	case *types.Struct:
-		return Object{Struct: v.Typ}
+		o.Struct = v.Typ
 	case types.I64:
-		return Object{I64: &v}
+		o.I64 = &v
 	case types.String:
-		return Object{String: &v}
+		o.String = &v
 	default:
-		if at, ok := v.Type().(*types.ArrayType); ok {
-			return Object{Array: at}
+		if at, ok := o.Type.(*types.ArrayType); ok {
+			o.Array = at
 		}
-		return Object{}
 	}
+	return o
 }
 
 // Of returns the profile of the function at address: the zero Profile when
@@ -586,9 +590,8 @@ func (t *translation) covers(r reach, root int) bool {
 
 // cuts reports whether a loop r reached iterates only past a fallback exit:
 // every path from its header back to it ends in one. Each entry would then
-// hand the rest of the loop to the interpreter, whose materialized frames run
-// unfused threaded code without observers, slower than the fused code a
-// declined unit leaves the loop in. A deopt exit does not cut a loop: the
+// hand the rest of the loop to the interpreter, at the cost of the entry and
+// the materialization of its frames. A deopt exit does not cut a loop: the
 // feedback it records lets a recompile run past it.
 func (t *translation) cuts(r reach) bool {
 	returns := func(header int, stop []bool) bool {

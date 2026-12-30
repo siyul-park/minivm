@@ -1,0 +1,795 @@
+.code
+0000:	const.get 0x000D
+0003:	call
+.constants
+0000:	func(struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}, i32, i32) struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}
+	0000:	local.get 0x00
+	0002:	local.get 0x01
+	0004:	local.get 0x02
+	0006:	i32.const 0x00000000
+	0011:	i32.const 0x00000004
+	0016:	array.new_default 0x0000
+	0019:	struct.new 0x0001
+	0022:	return
+0001:	func(struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}, struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}) struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}
+	struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}
+	0000:	local.get 0x00
+	0002:	i32.const 0x00000000
+	0007:	ref.null
+	0008:	struct.set
+	0009:	local.get 0x01
+	0011:	ref.is_null
+	0012:	i32.eqz
+	0013:	br_if L0019
+	0016:	local.get 0x00
+	0018:	return
+	L0019:
+	0019:	local.get 0x01
+	0021:	local.set 0x02
+	L0023:
+	0023:	local.get 0x02
+	0025:	i32.const 0x00000000
+	0030:	struct.get
+	0031:	ref.is_null
+	0032:	i32.eqz
+	0033:	i32.eqz
+	0034:	br_if L0050
+	0037:	local.get 0x02
+	0039:	i32.const 0x00000000
+	0044:	struct.get
+	0045:	local.set 0x02
+	0047:	br L0023
+	L0050:
+	0050:	local.get 0x02
+	0052:	i32.const 0x00000000
+	0057:	local.get 0x00
+	0059:	struct.set
+	0060:	local.get 0x01
+	0062:	return
+0002:	func(struct {head: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; cur: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; tab: []struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; hold: i32; queued: i32}, i32, i32, struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}, i32, i1, i32, i32)
+	struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	[]struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	0000:	local.get 0x00
+	0002:	i32.const 0x00000000
+	0007:	struct.get
+	0008:	local.get 0x01
+	0010:	local.get 0x02
+	0012:	local.get 0x03
+	0014:	local.get 0x04
+	0016:	local.get 0x03
+	0018:	ref.is_null
+	0019:	i32.eqz
+	0020:	local.get 0x05
+	0022:	i32.const 0x00000000
+	0027:	local.get 0x06
+	0029:	local.get 0x07
+	0031:	ref.null
+	0032:	ref.null
+	0033:	struct.new 0x0002
+	0036:	local.set 0x08
+	0038:	local.get 0x00
+	0040:	i32.const 0x00000000
+	0045:	local.get 0x08
+	0047:	struct.set
+	0048:	local.get 0x00
+	0050:	i32.const 0x00000002
+	0055:	struct.get
+	0056:	local.set 0x09
+	0058:	local.get 0x09
+	0060:	local.get 0x01
+	0062:	local.get 0x08
+	0064:	array.set
+	0065:	return
+0003:	func(struct {head: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; cur: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; tab: []struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; hold: i32; queued: i32}, struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}) struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	[]struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	0000:	local.get 0x00
+	0002:	i32.const 0x00000002
+	0007:	struct.get
+	0008:	local.set 0x02
+	0010:	local.get 0x02
+	0012:	local.get 0x01
+	0014:	i32.const 0x00000001
+	0019:	struct.get
+	0020:	array.get
+	0021:	local.set 0x03
+	0023:	local.get 0x03
+	0025:	ref.is_null
+	0026:	i32.eqz
+	0027:	br_if L0032
+	0030:	ref.null
+	0031:	return
+	L0032:
+	0032:	local.get 0x00
+	0034:	i32.const 0x00000004
+	0039:	local.get 0x00
+	0041:	i32.const 0x00000004
+	0046:	struct.get
+	0047:	i32.const 0x00000001
+	0052:	i32.add
+	0053:	struct.set
+	0054:	local.get 0x00
+	0056:	i32.const 0x00000001
+	0061:	struct.get
+	0062:	local.set 0x04
+	0064:	local.get 0x01
+	0066:	i32.const 0x00000000
+	0071:	ref.null
+	0072:	struct.set
+	0073:	local.get 0x01
+	0075:	i32.const 0x00000001
+	0080:	local.get 0x04
+	0082:	i32.const 0x00000001
+	0087:	struct.get
+	0088:	struct.set
+	0089:	local.get 0x03
+	0091:	i32.const 0x00000003
+	0096:	struct.get
+	0097:	ref.is_null
+	0098:	i32.eqz
+	0099:	br_if L0151
+	0102:	local.get 0x03
+	0104:	i32.const 0x00000003
+	0109:	local.get 0x01
+	0111:	struct.set
+	0112:	local.get 0x03
+	0114:	i32.const 0x00000005
+	0119:	i32.const 0x00000001
+	0124:	struct.set
+	0125:	local.get 0x03
+	0127:	i32.const 0x00000002
+	0132:	struct.get
+	0133:	local.get 0x04
+	0135:	i32.const 0x00000002
+	0140:	struct.get
+	0141:	i32.le_s
+	0142:	br_if L0148
+	0145:	local.get 0x03
+	0147:	return
+	L0148:
+	0148:	br L0173
+	L0151:
+	0151:	local.get 0x03
+	0153:	i32.const 0x00000003
+	0158:	local.get 0x01
+	0160:	local.get 0x03
+	0162:	i32.const 0x00000003
+	0167:	struct.get
+	0168:	const.get 0x0001
+	0171:	call
+	0172:	struct.set
+	L0173:
+	0173:	local.get 0x04
+	0175:	return
+0004:	func(struct {head: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; cur: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; tab: []struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; hold: i32; queued: i32}) struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	0000:	local.get 0x00
+	0002:	i32.const 0x00000001
+	0007:	struct.get
+	0008:	local.set 0x01
+	0010:	local.get 0x01
+	0012:	i32.const 0x00000006
+	0017:	i32.const 0x00000001
+	0022:	struct.set
+	0023:	local.get 0x01
+	0025:	return
+0005:	func(struct {head: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; cur: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; tab: []struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; hold: i32; queued: i32}) struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	0000:	local.get 0x00
+	0002:	i32.const 0x00000003
+	0007:	local.get 0x00
+	0009:	i32.const 0x00000003
+	0014:	struct.get
+	0015:	i32.const 0x00000001
+	0020:	i32.add
+	0021:	struct.set
+	0022:	local.get 0x00
+	0024:	i32.const 0x00000001
+	0029:	struct.get
+	0030:	local.set 0x01
+	0032:	local.get 0x01
+	0034:	i32.const 0x00000007
+	0039:	i32.const 0x00000001
+	0044:	struct.set
+	0045:	local.get 0x01
+	0047:	i32.const 0x00000000
+	0052:	struct.get
+	0053:	return
+0006:	func(struct {head: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; cur: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; tab: []struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; hold: i32; queued: i32}, i32) struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	[]struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	0000:	local.get 0x00
+	0002:	i32.const 0x00000002
+	0007:	struct.get
+	0008:	local.set 0x02
+	0010:	local.get 0x02
+	0012:	local.get 0x01
+	0014:	array.get
+	0015:	local.set 0x03
+	0017:	local.get 0x03
+	0019:	ref.is_null
+	0020:	i32.eqz
+	0021:	br_if L0026
+	0024:	ref.null
+	0025:	return
+	L0026:
+	0026:	local.get 0x03
+	0028:	i32.const 0x00000007
+	0033:	i32.const 0x00000000
+	0038:	struct.set
+	0039:	local.get 0x00
+	0041:	i32.const 0x00000001
+	0046:	struct.get
+	0047:	local.set 0x04
+	0049:	local.get 0x03
+	0051:	i32.const 0x00000002
+	0056:	struct.get
+	0057:	local.get 0x04
+	0059:	i32.const 0x00000002
+	0064:	struct.get
+	0065:	i32.le_s
+	0066:	br_if L0072
+	0069:	local.get 0x03
+	0071:	return
+	L0072:
+	0072:	local.get 0x04
+	0074:	return
+0007:	func(struct {head: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; cur: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; tab: []struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; hold: i32; queued: i32}, struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}) struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	i32
+	0000:	local.get 0x01
+	0002:	i32.const 0x00000009
+	0007:	local.get 0x01
+	0009:	i32.const 0x00000009
+	0014:	struct.get
+	0015:	i32.const 0x00000001
+	0020:	i32.sub
+	0021:	struct.set
+	0022:	local.get 0x01
+	0024:	i32.const 0x00000009
+	0029:	struct.get
+	0030:	i32.const 0x00000000
+	0035:	i32.ne
+	0036:	br_if L0046
+	0039:	local.get 0x00
+	0041:	const.get 0x0005
+	0044:	call
+	0045:	return
+	L0046:
+	0046:	local.get 0x01
+	0048:	i32.const 0x00000008
+	0053:	struct.get
+	0054:	local.set 0x02
+	0056:	local.get 0x02
+	0058:	i32.const 0x00000001
+	0063:	i32.and
+	0064:	i32.const 0x00000000
+	0069:	i32.ne
+	0070:	br_if L0101
+	0073:	local.get 0x01
+	0075:	i32.const 0x00000008
+	0080:	local.get 0x02
+	0082:	i32.const 0x00000001
+	0087:	i32.shr_u
+	0088:	struct.set
+	0089:	local.get 0x00
+	0091:	i32.const 0x00000004
+	0096:	const.get 0x0006
+	0099:	call
+	0100:	return
+	L0101:
+	0101:	local.get 0x01
+	0103:	i32.const 0x00000008
+	0108:	local.get 0x02
+	0110:	i32.const 0x00000001
+	0115:	i32.shr_u
+	0116:	i32.const 0x0000D008
+	0121:	i32.xor
+	0122:	struct.set
+	0123:	local.get 0x00
+	0125:	i32.const 0x00000005
+	0130:	const.get 0x0006
+	0133:	call
+	0134:	return
+0008:	func(struct {head: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; cur: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; tab: []struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; hold: i32; queued: i32}, struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}, struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}) struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	[]i32
+	i32
+	0000:	local.get 0x02
+	0002:	ref.is_null
+	0003:	i32.eqz
+	0004:	br_if L0014
+	0007:	local.get 0x00
+	0009:	const.get 0x0004
+	0012:	call
+	0013:	return
+	L0014:
+	0014:	local.get 0x01
+	0016:	i32.const 0x00000008
+	0021:	struct.get
+	0022:	i32.const 0x00000002
+	0027:	i32.ne
+	0028:	br_if L0047
+	0031:	local.get 0x01
+	0033:	i32.const 0x00000008
+	0038:	i32.const 0x00000003
+	0043:	struct.set
+	0044:	br L0060
+	L0047:
+	0047:	local.get 0x01
+	0049:	i32.const 0x00000008
+	0054:	i32.const 0x00000002
+	0059:	struct.set
+	L0060:
+	0060:	local.get 0x02
+	0062:	i32.const 0x00000001
+	0067:	local.get 0x01
+	0069:	i32.const 0x00000008
+	0074:	struct.get
+	0075:	struct.set
+	0076:	local.get 0x02
+	0078:	i32.const 0x00000003
+	0083:	i32.const 0x00000000
+	0088:	struct.set
+	0089:	local.get 0x02
+	0091:	i32.const 0x00000004
+	0096:	struct.get
+	0097:	local.set 0x03
+	0099:	i32.const 0x00000000
+	0104:	local.set 0x04
+	L0106:
+	0106:	local.get 0x04
+	0108:	i32.const 0x00000004
+	0113:	i32.ge_s
+	0114:	br_if L0201
+	0117:	local.get 0x01
+	0119:	i32.const 0x00000009
+	0124:	local.get 0x01
+	0126:	i32.const 0x00000009
+	0131:	struct.get
+	0132:	i32.const 0x00000001
+	0137:	i32.add
+	0138:	struct.set
+	0139:	local.get 0x01
+	0141:	i32.const 0x00000009
+	0146:	struct.get
+	0147:	i32.const 0x0000001A
+	0152:	i32.le_s
+	0153:	br_if L0169
+	0156:	local.get 0x01
+	0158:	i32.const 0x00000009
+	0163:	i32.const 0x00000001
+	0168:	struct.set
+	L0169:
+	0169:	local.get 0x03
+	0171:	local.get 0x04
+	0173:	i32.const 0x00000040
+	0178:	local.get 0x01
+	0180:	i32.const 0x00000009
+	0185:	struct.get
+	0186:	i32.add
+	0187:	array.set
+	0188:	local.get 0x04
+	0190:	i32.const 0x00000001
+	0195:	i32.add
+	0196:	local.set 0x04
+	0198:	br L0106
+	L0201:
+	0201:	local.get 0x00
+	0203:	local.get 0x02
+	0205:	const.get 0x0003
+	0208:	call
+	0209:	return
+0009:	func(struct {head: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; cur: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; tab: []struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; hold: i32; queued: i32}, struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}, struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}) struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}
+	i32
+	struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}
+	[]i32
+	0000:	local.get 0x02
+	0002:	ref.is_null
+	0003:	i32.eqz
+	0004:	i32.eqz
+	0005:	br_if L0072
+	0008:	local.get 0x02
+	0010:	i32.const 0x00000002
+	0015:	struct.get
+	0016:	i32.const 0x00000001
+	0021:	i32.ne
+	0022:	br_if L0050
+	0025:	local.get 0x01
+	0027:	i32.const 0x0000000A
+	0032:	local.get 0x02
+	0034:	local.get 0x01
+	0036:	i32.const 0x0000000A
+	0041:	struct.get
+	0042:	const.get 0x0001
+	0045:	call
+	0046:	struct.set
+	0047:	br L0072
+	L0050:
+	0050:	local.get 0x01
+	0052:	i32.const 0x0000000B
+	0057:	local.get 0x02
+	0059:	local.get 0x01
+	0061:	i32.const 0x0000000B
+	0066:	struct.get
+	0067:	const.get 0x0001
+	0070:	call
+	0071:	struct.set
+	L0072:
+	0072:	local.get 0x01
+	0074:	i32.const 0x0000000A
+	0079:	struct.get
+	0080:	ref.is_null
+	0081:	i32.eqz
+	0082:	i32.eqz
+	0083:	br_if L0230
+	0086:	local.get 0x01
+	0088:	i32.const 0x0000000A
+	0093:	struct.get
+	0094:	local.set 0x03
+	0096:	local.get 0x03
+	0098:	i32.const 0x00000003
+	0103:	struct.get
+	0104:	local.set 0x04
+	0106:	local.get 0x04
+	0108:	i32.const 0x00000004
+	0113:	i32.lt_s
+	0114:	br_if L0142
+	0117:	local.get 0x01
+	0119:	i32.const 0x0000000A
+	0124:	local.get 0x03
+	0126:	i32.const 0x00000000
+	0131:	struct.get
+	0132:	struct.set
+	0133:	local.get 0x00
+	0135:	local.get 0x03
+	0137:	const.get 0x0003
+	0140:	call
+	0141:	return
+	L0142:
+	0142:	local.get 0x01
+	0144:	i32.const 0x0000000B
+	0149:	struct.get
+	0150:	ref.is_null
+	0151:	i32.eqz
+	0152:	i32.eqz
+	0153:	br_if L0230
+	0156:	local.get 0x01
+	0158:	i32.const 0x0000000B
+	0163:	struct.get
+	0164:	local.set 0x05
+	0166:	local.get 0x01
+	0168:	i32.const 0x0000000B
+	0173:	local.get 0x05
+	0175:	i32.const 0x00000000
+	0180:	struct.get
+	0181:	struct.set
+	0182:	local.get 0x03
+	0184:	i32.const 0x00000004
+	0189:	struct.get
+	0190:	local.set 0x06
+	0192:	local.get 0x05
+	0194:	i32.const 0x00000003
+	0199:	local.get 0x06
+	0201:	local.get 0x04
+	0203:	array.get
+	0204:	struct.set
+	0205:	local.get 0x03
+	0207:	i32.const 0x00000003
+	0212:	local.get 0x04
+	0214:	i32.const 0x00000001
+	0219:	i32.add
+	0220:	struct.set
+	0221:	local.get 0x00
+	0223:	local.get 0x05
+	0225:	const.get 0x0003
+	0228:	call
+	0229:	return
+	L0230:
+	0230:	local.get 0x00
+	0232:	const.get 0x0004
+	0235:	call
+	0236:	return
+0010:	func(struct {head: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; cur: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; tab: []struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; hold: i32; queued: i32}, struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}, struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}) struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}
+	0000:	local.get 0x02
+	0002:	ref.is_null
+	0003:	i32.eqz
+	0004:	br_if L0055
+	0007:	local.get 0x01
+	0009:	i32.const 0x0000000A
+	0014:	struct.get
+	0015:	ref.is_null
+	0016:	i32.eqz
+	0017:	br_if L0027
+	0020:	local.get 0x00
+	0022:	const.get 0x0004
+	0025:	call
+	0026:	return
+	L0027:
+	0027:	local.get 0x01
+	0029:	i32.const 0x0000000A
+	0034:	struct.get
+	0035:	local.set 0x03
+	0037:	local.get 0x01
+	0039:	i32.const 0x0000000A
+	0044:	ref.null
+	0045:	struct.set
+	0046:	local.get 0x00
+	0048:	local.get 0x03
+	0050:	const.get 0x0003
+	0053:	call
+	0054:	return
+	L0055:
+	0055:	local.get 0x01
+	0057:	i32.const 0x0000000A
+	0062:	local.get 0x02
+	0064:	struct.set
+	0065:	local.get 0x00
+	0067:	const.get 0x0005
+	0070:	call
+	0071:	return
+0011:	func(struct {head: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; cur: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; tab: []struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; hold: i32; queued: i32}, struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}) struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}
+	i32
+	0000:	ref.null
+	0001:	local.set 0x02
+	0003:	local.get 0x01
+	0005:	i32.const 0x00000005
+	0010:	struct.get
+	0011:	i32.eqz
+	0012:	br_if L0084
+	0015:	local.get 0x01
+	0017:	i32.const 0x00000006
+	0022:	struct.get
+	0023:	i32.eqz
+	0024:	br_if L0084
+	0027:	local.get 0x01
+	0029:	i32.const 0x00000003
+	0034:	struct.get
+	0035:	local.set 0x02
+	0037:	local.get 0x01
+	0039:	i32.const 0x00000003
+	0044:	local.get 0x02
+	0046:	i32.const 0x00000000
+	0051:	struct.get
+	0052:	struct.set
+	0053:	local.get 0x01
+	0055:	i32.const 0x00000006
+	0060:	i32.const 0x00000000
+	0065:	struct.set
+	0066:	local.get 0x01
+	0068:	i32.const 0x00000005
+	0073:	local.get 0x01
+	0075:	i32.const 0x00000003
+	0080:	struct.get
+	0081:	ref.is_null
+	0082:	i32.eqz
+	0083:	struct.set
+	L0084:
+	0084:	local.get 0x01
+	0086:	i32.const 0x00000004
+	0091:	struct.get
+	0092:	local.set 0x03
+	0094:	local.get 0x03
+	0096:	i32.const 0x00000000
+	0101:	i32.ne
+	0102:	br_if L0114
+	0105:	local.get 0x00
+	0107:	local.get 0x01
+	0109:	const.get 0x0007
+	0112:	call
+	0113:	return
+	L0114:
+	0114:	local.get 0x03
+	0116:	i32.const 0x00000001
+	0121:	i32.ne
+	0122:	br_if L0136
+	0125:	local.get 0x00
+	0127:	local.get 0x01
+	0129:	local.get 0x02
+	0131:	const.get 0x0008
+	0134:	call
+	0135:	return
+	L0136:
+	0136:	local.get 0x03
+	0138:	i32.const 0x00000002
+	0143:	i32.ne
+	0144:	br_if L0158
+	0147:	local.get 0x00
+	0149:	local.get 0x01
+	0151:	local.get 0x02
+	0153:	const.get 0x0009
+	0156:	call
+	0157:	return
+	L0158:
+	0158:	local.get 0x00
+	0160:	local.get 0x01
+	0162:	local.get 0x02
+	0164:	const.get 0x000A
+	0167:	call
+	0168:	return
+0012:	func(struct {head: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; cur: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; tab: []struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; hold: i32; queued: i32})
+	struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+	0000:	local.get 0x00
+	0002:	i32.const 0x00000000
+	0007:	struct.get
+	0008:	local.set 0x01
+	L0010:
+	0010:	local.get 0x01
+	0012:	ref.is_null
+	0013:	i32.eqz
+	0014:	i32.eqz
+	0015:	br_if L0088
+	0018:	local.get 0x00
+	0020:	i32.const 0x00000001
+	0025:	local.get 0x01
+	0027:	struct.set
+	0028:	local.get 0x01
+	0030:	i32.const 0x00000007
+	0035:	struct.get
+	0036:	br_if L0062
+	0039:	local.get 0x01
+	0041:	i32.const 0x00000005
+	0046:	struct.get
+	0047:	br_if L0075
+	0050:	local.get 0x01
+	0052:	i32.const 0x00000006
+	0057:	struct.get
+	0058:	i32.eqz
+	0059:	br_if L0075
+	L0062:
+	0062:	local.get 0x01
+	0064:	i32.const 0x00000000
+	0069:	struct.get
+	0070:	local.set 0x01
+	0072:	br L0085
+	L0075:
+	0075:	local.get 0x00
+	0077:	local.get 0x01
+	0079:	const.get 0x000B
+	0082:	call
+	0083:	local.set 0x01
+	L0085:
+	0085:	br L0010
+	L0088:
+	0088:	return
+0013:	func() i32
+	struct {head: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; cur: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; tab: []struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; hold: i32; queued: i32}
+	struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}
+	0000:	ref.null
+	0001:	ref.null
+	0002:	i32.const 0x00000006
+	0007:	array.new_default 0x0003
+	0010:	i32.const 0x00000000
+	0015:	i32.const 0x00000000
+	0020:	struct.new 0x0004
+	0023:	local.set 0x00
+	0025:	local.get 0x00
+	0027:	i32.const 0x00000000
+	0032:	i32.const 0x00000000
+	0037:	ref.null
+	0038:	i32.const 0x00000000
+	0043:	i32.const 0x00000000
+	0048:	i32.const 0x00000001
+	0053:	i32.const 0x000000C8
+	0058:	const.get 0x0002
+	0061:	call
+	0062:	ref.null
+	0063:	i32.const 0x00000001
+	0068:	i32.const 0x00000001
+	0073:	const.get 0x0000
+	0076:	call
+	0077:	local.set 0x01
+	0079:	local.get 0x01
+	0081:	i32.const 0x00000001
+	0086:	i32.const 0x00000001
+	0091:	const.get 0x0000
+	0094:	call
+	0095:	local.set 0x01
+	0097:	local.get 0x00
+	0099:	i32.const 0x00000001
+	0104:	i32.const 0x000003E8
+	0109:	local.get 0x01
+	0111:	i32.const 0x00000001
+	0116:	i32.const 0x00000001
+	0121:	i32.const 0x00000002
+	0126:	i32.const 0x00000000
+	0131:	const.get 0x0002
+	0134:	call
+	0135:	ref.null
+	0136:	i32.const 0x00000004
+	0141:	i32.const 0x00000000
+	0146:	const.get 0x0000
+	0149:	call
+	0150:	local.set 0x01
+	0152:	local.get 0x01
+	0154:	i32.const 0x00000004
+	0159:	i32.const 0x00000000
+	0164:	const.get 0x0000
+	0167:	call
+	0168:	local.set 0x01
+	0170:	local.get 0x01
+	0172:	i32.const 0x00000004
+	0177:	i32.const 0x00000000
+	0182:	const.get 0x0000
+	0185:	call
+	0186:	local.set 0x01
+	0188:	local.get 0x00
+	0190:	i32.const 0x00000002
+	0195:	i32.const 0x000007D0
+	0200:	local.get 0x01
+	0202:	i32.const 0x00000002
+	0207:	i32.const 0x00000001
+	0212:	i32.const 0x00000000
+	0217:	i32.const 0x00000000
+	0222:	const.get 0x0002
+	0225:	call
+	0226:	ref.null
+	0227:	i32.const 0x00000005
+	0232:	i32.const 0x00000000
+	0237:	const.get 0x0000
+	0240:	call
+	0241:	local.set 0x01
+	0243:	local.get 0x01
+	0245:	i32.const 0x00000005
+	0250:	i32.const 0x00000000
+	0255:	const.get 0x0000
+	0258:	call
+	0259:	local.set 0x01
+	0261:	local.get 0x01
+	0263:	i32.const 0x00000005
+	0268:	i32.const 0x00000000
+	0273:	const.get 0x0000
+	0276:	call
+	0277:	local.set 0x01
+	0279:	local.get 0x00
+	0281:	i32.const 0x00000003
+	0286:	i32.const 0x00000BB8
+	0291:	local.get 0x01
+	0293:	i32.const 0x00000002
+	0298:	i32.const 0x00000001
+	0303:	i32.const 0x00000000
+	0308:	i32.const 0x00000000
+	0313:	const.get 0x0002
+	0316:	call
+	0317:	local.get 0x00
+	0319:	i32.const 0x00000004
+	0324:	i32.const 0x00000FA0
+	0329:	ref.null
+	0330:	i32.const 0x00000003
+	0335:	i32.const 0x00000001
+	0340:	i32.const 0x00000000
+	0345:	i32.const 0x00000000
+	0350:	const.get 0x0002
+	0353:	call
+	0354:	local.get 0x00
+	0356:	i32.const 0x00000005
+	0361:	i32.const 0x00001388
+	0366:	ref.null
+	0367:	i32.const 0x00000003
+	0372:	i32.const 0x00000001
+	0377:	i32.const 0x00000000
+	0382:	i32.const 0x00000000
+	0387:	const.get 0x0002
+	0390:	call
+	0391:	local.get 0x00
+	0393:	const.get 0x000C
+	0396:	call
+	0397:	local.get 0x00
+	0399:	i32.const 0x00000004
+	0404:	struct.get
+	0405:	i32.const 0x000003E8
+	0410:	i32.mul
+	0411:	local.get 0x00
+	0413:	i32.const 0x00000003
+	0418:	struct.get
+	0419:	i32.add
+	0420:	return
+.types
+0000:	[]i32
+0001:	struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}
+0002:	struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+0003:	[]struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}
+0004:	struct {head: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; cur: struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; tab: []struct {link: any; ident: i32; pri: i32; wkq: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; fn: i32; pending: i1; waiting: i1; holding: i1; control: i32; count: i32; work: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}; dev: struct {link: any; ident: i32; kind: i32; datum: i32; data: []i32}}; hold: i32; queued: i32}

@@ -267,9 +267,9 @@ func (r *Registry) Marshal(i *Interpreter, v any) (val types.Value, err error) {
 	e := i.encoder(r)
 	val, err = c.value(e, holder.UnsafePointer())
 	if err != nil {
-		e.discard()
 		val = nil
 	}
+	e.release()
 	i.enc = e
 	return val, err
 }
@@ -345,7 +345,7 @@ func (r *Registry) compile(t reflect.Type, seen map[reflect.Type]*conversion) (*
 	seen[t] = p
 
 	switch {
-	case r.registered(p), p.converting(), p.native():
+	case r.registerHandlers(p), p.converting(), p.native():
 	default:
 		if err := r.structure(p, seen); err != nil {
 			delete(seen, t)
@@ -556,11 +556,12 @@ func (r *Registry) unmarshalFunc(t reflect.Type, fn *types.FunctionType) Unmarsh
 				}
 				boxed, err := enc.slot(arg, fn.Params[len(params)])
 				if err != nil {
-					enc.discard()
+					enc.release()
 					return fail(fmt.Errorf("function param %d: %w", len(params), err))
 				}
 				params = append(params, boxed)
 			}
+			enc.give(params)
 
 			// Invoke borrows the callee, so a callee val does not already name
 			// gets a reference of its own for the call.
@@ -691,8 +692,8 @@ func (r *Registry) unmarshalSeq(t, elem reflect.Type) UnmarshalerFunc {
 	}
 }
 
-// registered copies a construction-time registration into p.
-func (r *Registry) registered(p *conversion) bool {
+// registerHandlers copies a construction-time registration into p.
+func (r *Registry) registerHandlers(p *conversion) bool {
 	e, ok := r.entries[p.typ]
 	if !ok {
 		return false

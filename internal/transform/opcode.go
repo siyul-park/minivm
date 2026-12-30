@@ -221,6 +221,24 @@ func Performs(f *ssa.Function, o ssa.Operation, code instr.Opcode) bool {
 	return keyOf(f, o) == key{r.op, r.cond, r.arg, r.res}
 }
 
+// Mirror returns the opcode that computes code with its operands swapped, when
+// one exists: code itself for a commutative operation, else the mirrored
+// comparison.
+func Mirror(code instr.Opcode) (instr.Opcode, bool) {
+	r, ok := models[code]
+	if !ok || r.zero {
+		return 0, false
+	}
+	if commutative(ssa.Operation{Op: r.op, Cond: r.cond}) {
+		return code, true
+	}
+	if r.op != ssa.OpIntCmp && r.op != ssa.OpFloatCmp {
+		return 0, false
+	}
+	mirrored, ok := performers[key{r.op, r.cond.Swap(), r.arg, r.res}]
+	return mirrored.code, ok
+}
+
 // codeOf returns the guest opcode that performs operation o of f: its own for
 // OpExec, else the row it keys, which has no operand to carry.
 func codeOf(f *ssa.Function, o ssa.Operation) (instr.Opcode, bool) {

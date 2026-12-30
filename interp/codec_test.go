@@ -270,10 +270,9 @@ func TestWithUnmarshaler(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		r := interp.NewRegistry(millis)
 		defer i.Close()
-		src := types.NewStruct(nil,
-			types.NewStructType(
-				types.NewStructField(types.TypeI64(), types.WithName("Delay")),
-				types.NewStructField(types.TypeI32(), types.WithName("Count"))),
+		src := types.NewStruct(i.Heap(), types.NewStructType(
+			types.NewStructField(types.TypeI64(), types.WithName("Delay")),
+			types.NewStructField(types.TypeI32(), types.WithName("Count"))),
 			types.BoxI64(3000), types.BoxI32(4))
 
 		var dst codecPair
@@ -417,7 +416,7 @@ func TestRegistry_Marshal(t *testing.T) {
 		owned := refs
 		require.NoError(t, i.Push(value))
 		require.NoError(t, i.Run(context.Background()))
-		refs, counts = live(i)
+		refs, _ = live(i)
 		require.Equal(t, owned+1, refs, "the pushed struct adds one ref and keeps its fields")
 		_, err = i.Pop()
 		require.NoError(t, err)
@@ -454,7 +453,7 @@ func TestRegistry_Marshal(t *testing.T) {
 		for range 50 {
 			view, err := r.Marshal(i, map[any]broken{"a": {}, name("a"): {}, "z": {fail: true}})
 			require.NoError(t, err)
-			_, err = view.(*interp.HostMap).Map(i)
+			_, err = view.(*interp.HostMap).Clone(i)
 			require.ErrorIs(t, err, errBroken)
 			for addr := 1; addr < i.HeapLen(); addr++ {
 				require.GreaterOrEqual(t, i.Heap().Count(addr), 0, "slot %d", addr)
@@ -496,8 +495,8 @@ func TestRegistry_Marshal(t *testing.T) {
 
 			value, err := r.Marshal(i, tt.value)
 			require.NoError(t, err, tt.name)
-			require.False(t, other.Heap().Adopt(value), tt.name)
-			require.True(t, i.Heap().Adopt(value), tt.name)
+			require.NotSame(t, other.Heap(), value.(interface{ Heap() *types.Heap }).Heap(), tt.name)
+			require.Same(t, i.Heap(), value.(interface{ Heap() *types.Heap }).Heap(), tt.name)
 			if tt.drop != nil {
 				require.Greater(t, live(i), base, tt.name)
 				tt.drop(value)
@@ -1306,7 +1305,7 @@ func TestRegistry_Marshal(t *testing.T) {
 			value, err := r.Marshal(i, tt.value)
 			require.NoError(t, err)
 
-			got, ok, err := value.(*interp.HostMap).Get(i, tt.key)
+			got, ok, err := value.(*interp.HostMap).Load(i, tt.key)
 			require.NoError(t, err)
 			require.True(t, ok)
 			require.Equal(t, types.BoxI32(7), got)
@@ -1327,7 +1326,7 @@ func TestRegistry_Marshal(t *testing.T) {
 
 		// A view converts a key on the way in rather than at marshal time, so a
 		// key type that converts in one direction only cannot be looked up.
-		_, _, err = value.(*interp.HostMap).Get(i, types.BoxI32(0))
+		_, _, err = value.(*interp.HostMap).Load(i, types.BoxI32(0))
 		require.ErrorIs(t, err, interp.ErrUnsupportedMarshalType)
 	})
 
@@ -1341,7 +1340,7 @@ func TestRegistry_Marshal(t *testing.T) {
 
 		// A view keys by the Go pointer itself, so a nil key is a key like any
 		// other rather than one that collides with a zero-valued pointee.
-		got, ok, err := value.(*interp.HostMap).Get(i, types.BoxedNull)
+		got, ok, err := value.(*interp.HostMap).Load(i, types.BoxedNull)
 		require.NoError(t, err)
 		require.True(t, ok)
 		require.Equal(t, types.BoxI32(7), got)
@@ -1395,7 +1394,7 @@ func TestRegistry_Marshal(t *testing.T) {
 		// Not a host value: the receiver decodes into a fresh Go struct, so the
 		// call still runs and the mutation stays on that copy.
 		typ := types.NewStructType(types.NewStructField(types.TypeI32(), types.WithName("Count")))
-		recv, err := i.Alloc(types.NewStruct(nil, typ, types.BoxI32(5)))
+		recv, err := i.Alloc(types.NewStruct(i.Heap(), typ, types.BoxI32(5)))
 		require.NoError(t, err)
 
 		got := make([]types.Boxed, 1)
@@ -1515,7 +1514,7 @@ func TestRegistry_Marshal(t *testing.T) {
 			view, err := r.Marshal(i, tt.value)
 			require.NoError(t, err, tt.name)
 
-			_, err = view.(*interp.HostArray).Array(i)
+			_, err = view.(*interp.HostArray).Clone(i)
 
 			require.NoError(t, err, tt.name)
 			require.NoError(t, i.Close(), tt.name)
@@ -1576,6 +1575,65 @@ func TestRegistry_Marshal(t *testing.T) {
 		require.IsType(t, &types.Struct{}, v1)
 		require.IsType(t, &types.Struct{}, v2)
 	})
+
+	t.Run("leaves every count as it was under every heap limit", func(t *testing.T) {
+		type leaf struct {
+			Name string
+			Wide int64
+			Any  any
+		}
+		type pair struct{ A, B any }
+		value := pair{leaf{"a", 1 << 60, "b"}, pair{pair{"c", leaf{"d", 1 << 61, nil}}, "tail"}}
+		list := []any{value, "x", value, int64(1 << 60)}
+		dict := map[string]any{"x": value, "y": "z"}
+		convert := map[string]func(vm *interp.Interpreter) (types.Value, error){
+			"struct": func(vm *interp.Interpreter) (types.Value, error) { return interp.NewRegistry().Marshal(vm, value) },
+			"array": func(vm *interp.Interpreter) (types.Value, error) {
+				view, err := interp.NewRegistry().Marshal(vm, &list)
+				if err != nil {
+					return nil, err
+				}
+				return view.(*interp.HostArray).Clone(vm)
+			},
+			"map": func(vm *interp.Interpreter) (types.Value, error) {
+				view, err := interp.NewRegistry().Marshal(vm, &dict)
+				if err != nil {
+					return nil, err
+				}
+				return view.(*interp.HostMap).Clone(vm)
+			},
+		}
+		for name, run := range convert {
+			limits(t, name, run)
+		}
+	})
+}
+
+// limits runs convert under every heap limit up to one it fits.
+func limits(t *testing.T, name string, convert func(vm *interp.Interpreter) (types.Value, error)) {
+	t.Helper()
+	failed, passed := 0, 0
+	for limit := 2; limit < 48; limit++ {
+		vm, err := interp.New(program.New([]instr.Instruction{instr.MustNew(instr.NOP)}), interp.WithHeapLimit(limit))
+		require.NoError(t, err, name)
+		before := counts(vm)
+		out, err := convert(vm)
+		if err == nil {
+			var addr int
+			if addr, err = vm.Alloc(out); err == nil {
+				passed++
+				require.NoError(t, vm.Release(addr))
+			}
+		}
+		if err != nil {
+			require.ErrorIs(t, err, interp.ErrHeapExhausted)
+			failed++
+		}
+		require.Equal(t, before, counts(vm), "%s: limit %d", name, limit)
+		require.NoError(t, vm.Close())
+	}
+	require.Positive(t, failed, name)
+	require.Positive(t, passed, name)
 }
 
 func TestRegistry_Unmarshal(t *testing.T) {
@@ -1620,10 +1678,9 @@ func TestRegistry_Unmarshal(t *testing.T) {
 			{name: "value unmarshaler", value: types.I32(11), dst: &custom, want: marshalCustom(11)},
 			{name: "standard library default", value: types.I64(123), dst: &stamp, want: time.Unix(0, 123)},
 			{name: "i8 array element", value: types.TypedArray[int8]{-1}, dst: &values, want: []types.Value{types.I8(-1)}},
-			{name: "named field is not taken by position", value: types.NewStruct(nil,
-				types.NewStructType(
-					types.NewStructField(types.TypeI32(), types.WithName("B")),
-					types.NewStructField(types.TypeI32(), types.WithName("X"))),
+			{name: "named field is not taken by position", value: types.NewStruct(types.NewHeap(0, 0, types.Hooks{}), types.NewStructType(
+				types.NewStructField(types.TypeI32(), types.WithName("B")),
+				types.NewStructField(types.TypeI32(), types.WithName("X"))),
 				types.BoxI32(1), types.BoxI32(2)), dst: &pair, want: struct{ A, B int32 }{A: 2, B: 1}},
 		} {
 			i := interp.MustNew(program.New(nil))
@@ -2048,7 +2105,7 @@ func TestRegistry_Unmarshal(t *testing.T) {
 
 	t.Run("VM function context", func(t *testing.T) {
 		var got context.Context
-		i := interp.MustNew(program.New(nil), interp.WithTick(2), interp.WithHook(func(i *interp.Interpreter) error {
+		i := interp.MustNew(program.New(nil), interp.WithTick(1), interp.WithHook(func(i *interp.Interpreter) error {
 			got = i.Context()
 			return nil
 		}))
@@ -2170,7 +2227,7 @@ func TestRegistry_Unmarshal(t *testing.T) {
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN)).MustBuild()
 		fnAddr, err := i.Alloc(fn)
 		require.NoError(t, err)
-		closureAddr, err := i.Alloc(types.NewClosure(fn.Typ, types.Ref(fnAddr), nil))
+		closureAddr, err := i.Alloc(types.NewClosure(i.Heap(), fn.Typ, types.Ref(fnAddr)))
 		require.NoError(t, err)
 		defer func() { require.NoError(t, i.Release(closureAddr)) }()
 
@@ -2222,7 +2279,7 @@ func TestRegistry_Unmarshal(t *testing.T) {
 			name string
 			opts []interp.Option
 		}{
-			{name: "threaded", opts: []interp.Option{interp.WithThreshold(-1)}},
+			{name: "stack", opts: []interp.Option{interp.WithThreshold(-1)}},
 			{name: "jit", opts: []interp.Option{interp.WithThreshold(1)}},
 		} {
 			r := interp.NewRegistry()

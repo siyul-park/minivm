@@ -19,7 +19,7 @@ func TestRun(t *testing.T) {
 		unchanged bool
 	}{
 		{
-			name:     "generates threaded output by default",
+			name:     "generates stack-code output by default",
 			generate: true,
 		},
 
@@ -31,13 +31,13 @@ func TestRun(t *testing.T) {
 			name:      "stale output is rejected without being rewritten",
 			content:   []byte("stale"),
 			wantErr:   true,
-			contains:  "interp/threaded.go is stale",
+			contains:  "interp/stack_ops.go is stale",
 			unchanged: true,
 		},
 		{
 			name:     "missing output fails to read",
 			wantErr:  true,
-			contains: "read interp/threaded.go",
+			contains: "read interp/stack_ops.go",
 		},
 	}
 	root := filepath.Clean(filepath.Join("..", "..", ".."))
@@ -50,15 +50,18 @@ func TestRun(t *testing.T) {
 			require.NoError(t, err, string(output))
 
 			dir := t.TempDir()
-			out := filepath.Join(dir, "interp", "threaded.go")
+			out := filepath.Join(dir, "interp", "stack_ops.go")
 			require.NoError(t, os.MkdirAll(filepath.Dir(out), 0o755))
+			data, err := os.ReadFile(filepath.Join(root, "interp", "ops.go"))
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "interp", "ops.go"), data, 0o644))
 			content := tc.content
 			if tc.generate {
 				command := exec.CommandContext(t.Context(), binary)
 				command.Dir = dir
 				output, err := command.CombinedOutput()
 				require.NoError(t, err)
-				require.Equal(t, "interp/threaded.go\n", string(output))
+				require.Equal(t, "interp/stack_ops.go\ninterp/register_ops.go\n", string(output))
 				content, err = os.ReadFile(out)
 				require.NoError(t, err)
 			}

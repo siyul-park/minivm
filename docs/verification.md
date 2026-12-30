@@ -9,7 +9,7 @@ Static validation of untrusted bytecode.
 | verifier | `program/verify.go` |
 | opcode metadata | `instr/type.go` |
 | opcode semantics | `instruction-set.md` |
-| runtime checks | `interp/threaded.go` |
+| runtime checks | `interp/stack_ops.go` |
 
 `program.New` trusts input. `interp.New` and `interp.NewPool` verify a `program.Program.Clone` snapshot of their input and build from that snapshot, returning the `*program.VerifyError` on rejection, or `ErrUnresolved` for a program that still has imports; later mutation of the input program, including its function constants, does not change execution. Type objects (`Types`, function signatures) are shared with the snapshot and `MUST NOT` be mutated. `interp.MustNew` is the panicking form for known-good programs. `program.Verify` rejects a nil program with `ErrNil`.
 
@@ -30,7 +30,32 @@ Order: structure → control flow → termination → stack → calls.
 
 Every operand index is bounds-checked against its pool or frame from `instr.Type.Spaces` (`instruction-set.md` Operand Spaces).
 
-Dynamic arity `MUST` use statically known counts/metadata and never a guessed count. An op whose pop count is a runtime value (`array.new`, `map.new`, `closure.new`, `struct.new` of a non-struct type) ends stack tracking on its path; its runtime underflow guard covers the rest. `closure.new` over a constant function first checks each operand against the declared capture, as `global.set` checks a value against the global's type; `array.new_default` leaves its array type for such a check. Code reached only through an instruction that cannot be typed is not checked. Where paths join, their states merge into a weaker one, and a path that arrives after the join was checked is not followed with its own. So a refusal is always on a real path, and code whose callee the check cannot type may pass. Every function `Program.Values` yields is verified, including one nested in an array, map, or struct literal; it reports slot `j+1` of its top-level constant `j`. Errors `MUST` identify the location and violated rule. A constant `Array`, `Struct`, or `Map` bound to a heap or holding a reference other than null is rejected with `ErrConstantRef` at its top-level slot. Heap, dynamic refs, and host state remain runtime concerns.
+Dynamic arity `MUST` use statically known counts/metadata and never a guessed count. An op whose pop count is a runtime value (`array.new`, `map.new`, `closure.new`, `struct.new` of a non-struct type) ends stack tracking on its path; its runtime underflow guard covers the rest. `array.new_default` leaves its array type for a later check (Declared Types). Code reached only through an instruction that cannot be typed is not checked. Where paths join, their states merge into a weaker one, and a path that arrives after the join was checked is not followed with its own. So a refusal is always on a real path, and code whose callee the check cannot type may pass. Every function `Program.Values` yields is verified, including one nested in an array, map, or struct literal; it reports slot `j+1` of its top-level constant `j`. Errors `MUST` identify the location and violated rule. An `Array`, `Struct`, or `Map` constant is rejected with `ErrConstantRef` at its top-level slot; a program spells one as its literal. Heap, dynamic refs, and host state remain runtime concerns.
+
+## Declared Types
+
+Where an operand meets a declared type and both are statically known, they `MUST` agree; otherwise `ErrTypeMismatch`, and too few operands are `ErrStackUnderflow`.
+
+| Instruction | Operands | Declared types |
+|---|---|---|
+| `local.set`, `local.tee`, `upval.set`, `global.set`, `global.tee` | the value | the slot's |
+| `call`, `return_call` | the arguments | the callee's params |
+| `closure.new` over a constant function | the captures | the function's captures |
+| `resume` | the values | the continuation's params |
+| `suspend` | the values | the tag's params |
+| `return` | the results | the function's results; top-level code declares none |
+| `return_call` in a function | the callee's results | the function's results, equal in number |
+| `struct.new` of a struct type | the fields | the field types |
+| `array.set` on a typed array | the index and the value | `i32` and the element |
+| `map.get`, `map.lookup`, `map.delete`, `map.set` on a typed map | the key, and the value of `map.set` | the key and element |
+
+An operand agrees when:
+
+- the declaration is `any`, or the operand is unknown;
+- both are scalars of one representation (`i1` and `i8` are `i32`);
+- of the operand's static type and the declaration, either casts to the other (`Type.Cast`). A static type bounds its value from above, so a mismatch is definite only when no value of that type can have the declared one: an `any` may hold anything, and a struct type also covers structs that add fields after its own. Function, continuation, array, and map types are exact.
+
+An unknown operand, and every write the table does not list, is left to the runtime guards.
 
 ## Symbols and Declarations
 

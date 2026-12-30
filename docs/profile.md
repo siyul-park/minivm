@@ -10,7 +10,7 @@ Runtime sampling and execution metrics.
 
 ## Sampling
 
-`Run` samples at every tick: every `WithTick` instructions (`128` by default) of threaded code; native code's ticks are in `jit-internals.md` Ticks. Each sample records function, bytecode IP, and opcode; the tick also polls context, fuel, hooks, and pool state.
+`Run` samples at every tick: every `WithTick` units (`128` by default; `interp.WithTick` states the unit); native code's ticks are in `jit-internals.md` Ticks. Each sample records function, bytecode IP, and opcode; the tick also runs fuel and hooks. The context is polled whenever the budget is refilled and after host code.
 
 Lower ticks increase both density and cost. Debugger and REPL `.profile` use exact instruction sampling (`debugging.md` Precision).
 
@@ -32,7 +32,7 @@ samples := p.Snapshot()
 
 Metrics include execution samples, opcode/function/IP sample counts, custom metrics, and GC activity. Current names are defined in `prof`.
 
-An interpreter with the JIT on and `WithProfiler` also reports native execution: `vm_jit_compiles_total{tier,outcome=ok|unsupported|failed}`, `vm_jit_entries_total{tier}`, `vm_jit_exits_total{kind}`. See `jit-internals.md` Exits for exit kinds.
+An interpreter with the JIT on and `WithProfiler` also reports native execution: `vm_jit_compiles_total{outcome=ok|unsupported|failed}`, `vm_jit_entries_total`, `vm_jit_exits_total{kind}`. See `jit-internals.md` Exits for exit kinds.
 
 ## REPL
 

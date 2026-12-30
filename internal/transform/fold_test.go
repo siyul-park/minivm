@@ -148,7 +148,7 @@ func TestFoldPass_Run(t *testing.T) {
 			{ssa.OpFloatFPToUISat, ssa.TypeF64, -1, ssa.TypeI64},
 			{ssa.OpFloatFPToUISat, ssa.TypeF64, 2e19, ssa.TypeI64},
 		} {
-			// Threaded saturates these; Go's conversion is implementation-specific.
+			// Stack code saturates these; Go's conversion is implementation-specific.
 			word := math.Float64bits(c.value)
 			if c.arg == ssa.TypeF32 {
 				word = uint64(math.Float32bits(float32(c.value)))
@@ -422,7 +422,7 @@ func TestFoldPass_Run(t *testing.T) {
 		}{
 			{name: "a ref.test result", test: true, swapped: true},
 			{name: "a ref.test result compared with a param, which may be nonzero", test: true, param: true},
-			{name: "another i1 value, whose comparison with zero stays for superinstruction patterns"},
+			{name: "another i1 value, whose comparison with zero stays"},
 		} {
 			b := ssa.New("f")
 			entry, taken, fall := b.Block(), b.Block(), b.Block()
@@ -1032,7 +1032,7 @@ func TestFoldPass_Run(t *testing.T) {
 			name  string
 			exact bool
 		}{
-			{"exact", true},
+			{"stack", true},
 			{"inexact", false},
 		} {
 			b := ssa.New("f")
@@ -1064,7 +1064,7 @@ func TestFoldPass_Run(t *testing.T) {
 			name  string
 			exact bool
 		}{
-			{"exact", true},
+			{"stack", true},
 			{"inexact", false},
 		} {
 			b := ssa.New("f")

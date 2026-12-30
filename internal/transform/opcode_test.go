@@ -116,7 +116,7 @@ func performed(t *testing.T, code instr.Opcode) (*ssa.Function, ssa.Operation) {
 		}
 		b.Emit(instr.RETURN)
 	})
-	fn := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, Code: body}
+	fn := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeAny()}}, Code: body}
 
 	out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 
@@ -129,4 +129,25 @@ func performed(t *testing.T, code instr.Opcode) (*ssa.Function, ssa.Operation) {
 		}
 	}
 	return out, result
+}
+
+func TestMirror(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		code instr.Opcode
+		want instr.Opcode
+		ok   bool
+	}{
+		{"a commutative operation is its own", instr.I64_ADD, instr.I64_ADD, true},
+		{"a comparison mirrors", instr.I32_LT_S, instr.I32_GT_S, true},
+		{"a float comparison mirrors", instr.F64_LE, instr.F64_GE, true},
+		{"a subtraction has none", instr.I32_SUB, 0, false},
+		{"a float addition keeps the sign of its NaN", instr.F64_ADD, 0, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := transform.Mirror(tt.code)
+			require.Equal(t, tt.ok, ok)
+			require.Equal(t, tt.want, got)
+		})
+	}
 }

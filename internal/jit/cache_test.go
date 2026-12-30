@@ -2,7 +2,6 @@ package jit_test
 
 import (
 	"slices"
-	"strconv"
 	"sync"
 	"testing"
 	"unsafe"
@@ -13,10 +12,15 @@ import (
 	"github.com/siyul-park/minivm/internal/jit"
 )
 
-// resumes is a copy of the resume table of s, a cache of size addresses,
-// read where native code reads it (Cache.Resumes).
-func resumes(s *jit.Cache, size int) []uintptr {
-	return slices.Clone(unsafe.Slice((*uintptr)(s.Resumes()), 2*jit.Rewinds*size))
+// resumes is the address the resume table of s (Cache.Resumes) holds in each
+// mark's slot, 0 for none.
+func resumes(s *jit.Cache, marks ...uint32) []uintptr {
+	table := unsafe.Slice((*uintptr)(s.Resumes()), jit.Rewinds)
+	entries := make([]uintptr, len(marks))
+	for i, mark := range marks {
+		entries[i] = table[mark%jit.Rewinds]
+	}
+	return entries
 }
 
 func TestNewCache(t *testing.T) {
@@ -37,7 +41,19 @@ func TestCache_Resumes(t *testing.T) {
 
 	first := s.Resumes()
 	require.Equal(t, first, s.Resumes())
-	require.Equal(t, make([]uintptr, 2*2*jit.Rewinds), resumes(s, 2))
+	require.Equal(t, make([]uintptr, jit.Rewinds), unsafe.Slice((*uintptr)(s.Resumes()), jit.Rewinds))
+}
+
+func TestCache_Marks(t *testing.T) {
+	s, other := jit.NewCache(1), jit.NewCache(1)
+	t.Cleanup(func() {
+		require.NoError(t, s.Close())
+		require.NoError(t, other.Close())
+	})
+
+	first := s.Marks()
+	require.Same(t, first, s.Marks())
+	require.NotSame(t, s.Marks(), other.Marks())
 }
 
 func TestCache_Natives(t *testing.T) {
@@ -54,31 +70,45 @@ func TestCache_Code(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 
 	require.Nil(t, s.Code(0))
-	c := code(t, 0, jit.Baseline)
+	c := code(t, 0)
 	require.True(t, s.Publish(c))
 	require.Equal(t, c, s.Code(0))
 	require.Nil(t, s.Code(-1))
 	require.Nil(t, s.Code(2))
 }
 
-func TestCache_CodeAt(t *testing.T) {
+func TestCache_At(t *testing.T) {
 	s := jit.NewCache(2)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-	require.Nil(t, s.CodeAt(1, 12))
-	c := osrCode(t, 1, 12, jit.Optimized)
-	require.True(t, s.Publish(c))
-	require.Equal(t, c, s.CodeAt(1, 12))
+	require.Nil(t, s.At(1, 12, true))
+	body, loop := code(t, 1), osrCode(t, 1, 12)
+	require.True(t, s.Publish(loop))
+	require.Equal(t, loop, s.At(1, 12, true))
 	// An OSR code is never a call target: it never reaches the ordinary
 	// per-address publish path Code reads.
 	require.Nil(t, s.Code(1))
+
+	require.True(t, s.Publish(body))
+	require.Equal(t, body, s.At(1, 0, false))
+	require.Nil(t, s.At(1, 4, true))
+}
+
+func TestCache_Native(t *testing.T) {
+	s := jit.NewCache(2)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+	require.True(t, s.Publish(osrCode(t, 1, 12)))
+	require.False(t, s.Native(1))
+	require.True(t, s.Publish(code(t, 1)))
+	require.True(t, s.Native(1))
 }
 
 func TestCache_Find(t *testing.T) {
 	s := jit.NewCache(1)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-	c := code(t, 0, jit.Baseline)
+	c := code(t, 0)
 	require.True(t, s.Publish(c))
 
 	require.Equal(t, c, s.Find(c.Entry()))
@@ -86,97 +116,75 @@ func TestCache_Find(t *testing.T) {
 	require.Nil(t, s.Find(c.Entry()+4))
 	require.Nil(t, s.Find(c.Entry()-1))
 
-	o := osrCode(t, 0, 12, jit.Optimized)
+	o := osrCode(t, 0, 12)
 	require.True(t, s.Publish(o))
 	require.Equal(t, o, s.Find(o.Entry()))
 }
 
 func TestCache_Publish(t *testing.T) {
-	t.Run("installs at its address and a higher tier replaces it", func(t *testing.T) {
+	t.Run("installs at its address", func(t *testing.T) {
 		s := jit.NewCache(2)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		low := code(t, 1, jit.Baseline)
-		require.True(t, s.Publish(low))
-		require.Equal(t, low, s.Code(1))
-
-		high := code(t, 1, jit.Optimized)
-		require.True(t, s.Publish(high))
-		require.Equal(t, high, s.Code(1))
-		require.Equal(t, low, s.Find(low.Entry()))
+		c := code(t, 1)
+		require.True(t, s.Publish(c))
+		require.Equal(t, c, s.Code(1))
 	})
 
-	t.Run("refuses and frees a tier no higher than the published one", func(t *testing.T) {
+	t.Run("refuses and frees a second code at a published address", func(t *testing.T) {
 		s := jit.NewCache(2)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		first := code(t, 0, jit.Optimized)
+		first := code(t, 0)
 		require.True(t, s.Publish(first))
 
-		stale := code(t, 0, jit.Optimized)
+		stale := code(t, 0)
 		require.False(t, s.Publish(stale))
 		require.Equal(t, first, s.Code(0))
 		require.NoError(t, stale.Free())
 	})
 
-	t.Run("enters a code's rewind entries as its address's resume pairs, while a pair is free or of the same ip", func(t *testing.T) {
+	t.Run("enters each rewind entry of a code in its mark's slot, a later one taking a shared slot", func(t *testing.T) {
 		s := jit.NewCache(2)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		var entries []jit.Entry
-		for j := range jit.Rewinds + 1 {
-			entries = append(entries, jit.Entry{IP: 12 + j, Offset: 4 * j})
-		}
-		low := code(t, 1, jit.Baseline, entries[:2]...)
-		require.True(t, s.Publish(low))
-		require.Equal(t, slices.Concat(make([]uintptr, 2*jit.Rewinds), []uintptr{12, low.Native(), 13, low.Native() + 4}, make([]uintptr, 2*jit.Rewinds-4)), resumes(s, 2))
-
-		high := code(t, 1, jit.Optimized, entries[1:]...)
-		require.True(t, s.Publish(high))
-		want := []uintptr{12, 0}
-		for j := 1; j < jit.Rewinds; j++ {
-			want = append(want, uintptr(12+j), high.Native()+uintptr(4*j))
-		}
-		require.Equal(t, slices.Concat(make([]uintptr, 2*jit.Rewinds), want), resumes(s, 2))
-	})
-
-	t.Run("keys a RESUME's rewind entry by its ip and its body's callee", func(t *testing.T) {
-		s := jit.NewCache(1)
-		t.Cleanup(func() { require.NoError(t, s.Close()) })
-
-		if strconv.IntSize < 64 {
-			t.Skip("a rewind key packs the callee into the high half of a 64-bit word")
-		}
-		callee := uint64(3)
-		c := code(t, 0, jit.Optimized, jit.Entry{IP: 12, Offset: 4, Callee: int(callee)}, jit.Entry{IP: 12, Offset: 8})
+		c := code(t, 0, jit.Rewind{Mark: 1, Offset: 4}, jit.Rewind{Mark: 2, Offset: 8})
 		require.True(t, s.Publish(c))
-		require.Equal(t, []uintptr{uintptr(12 | callee<<32), c.Native() + 4, 12, c.Native() + 8}, resumes(s, 1)[:4])
+		require.Equal(t, []uintptr{c.Native() + 4, c.Native() + 8}, resumes(s, 1, 2))
+		require.Same(t, c, s.Writer(2))
+		require.Nil(t, s.Writer(3))
+
+		later := code(t, 1, jit.Rewind{Mark: 1 + jit.Rewinds, Offset: 4})
+		require.True(t, s.Publish(later))
+		require.Equal(t, []uintptr{later.Native() + 4, later.Native() + 4}, resumes(s, 1, 1+jit.Rewinds))
+		require.Nil(t, s.Writer(1))
+		require.Same(t, later, s.Writer(1+jit.Rewinds))
+
+		// The withdrawn code keeps the slot another code took.
+		s.Invalidate(0, 0, false)
+		require.Equal(t, []uintptr{later.Native() + 4, 0}, resumes(s, 1+jit.Rewinds, 2))
+		require.Nil(t, s.Writer(2))
 	})
 
-	t.Run("enters no rewind entry of an OSR code", func(t *testing.T) {
+	t.Run("enters the rewind entries of an OSR code until it is invalidated", func(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		c, err := jit.NewCode(arm64.New(), 0, 12, true, jit.Optimized, jit.Assembly{Bytes: ret(), Entries: []jit.Entry{{IP: 12}}})
+		c, err := jit.NewCode(arm64.New(), 0, 12, true, jit.Assembly{Bytes: ret(), Rewinds: []jit.Rewind{{Mark: 1}}})
 		require.NoError(t, err)
 		require.True(t, s.Publish(c))
-		require.Equal(t, make([]uintptr, 2*jit.Rewinds), resumes(s, 1))
-	})
+		require.Equal(t, []uintptr{c.Native()}, resumes(s, 1))
 
-	t.Run("refuses a zero tier even when nothing is published", func(t *testing.T) {
-		s := jit.NewCache(1)
-		t.Cleanup(func() { require.NoError(t, s.Close()) })
-
-		c := code(t, 0, 0)
-		require.False(t, s.Publish(c))
-		require.Nil(t, s.Code(0))
+		s.Invalidate(0, 12, true)
+		require.Equal(t, []uintptr{0}, resumes(s, 1))
+		require.Nil(t, s.Writer(1))
 	})
 
 	t.Run("refuses an out-of-range address", func(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		c := code(t, 1, jit.Baseline)
+		c := code(t, 1)
 		require.False(t, s.Publish(c))
 		require.NoError(t, c.Free())
 	})
@@ -185,9 +193,9 @@ func TestCache_Publish(t *testing.T) {
 		s := jit.NewCache(2)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		c := osrCode(t, 1, 12, jit.Optimized)
+		c := osrCode(t, 1, 12)
 		require.True(t, s.Publish(c))
-		require.Equal(t, c, s.CodeAt(1, 12))
+		require.Equal(t, c, s.At(1, 12, true))
 		require.Nil(t, s.Code(1))
 	})
 
@@ -195,12 +203,12 @@ func TestCache_Publish(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		first := osrCode(t, 0, 12, jit.Optimized)
+		first := osrCode(t, 0, 12)
 		require.True(t, s.Publish(first))
 
-		second := osrCode(t, 0, 12, jit.Optimized)
+		second := osrCode(t, 0, 12)
 		require.False(t, s.Publish(second))
-		require.Equal(t, first, s.CodeAt(0, 12))
+		require.Equal(t, first, s.At(0, 12, true))
 		require.NoError(t, second.Free())
 	})
 
@@ -208,21 +216,21 @@ func TestCache_Publish(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		a := osrCode(t, 0, 12, jit.Optimized)
-		b := osrCode(t, 0, 40, jit.Optimized)
+		a := osrCode(t, 0, 12)
+		b := osrCode(t, 0, 40)
 		require.True(t, s.Publish(a))
 		require.True(t, s.Publish(b))
-		require.Equal(t, a, s.CodeAt(0, 12))
-		require.Equal(t, b, s.CodeAt(0, 40))
+		require.Equal(t, a, s.At(0, 12, true))
+		require.Equal(t, b, s.At(0, 40, true))
 	})
 
 	t.Run("installs an OSR code whose header sits at IP 0 as OSR, not as ordinary entry code", func(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		c := osrCode(t, 0, 0, jit.Baseline)
+		c := osrCode(t, 0, 0)
 		require.True(t, s.Publish(c))
-		require.Equal(t, c, s.CodeAt(0, 0))
+		require.Equal(t, c, s.At(0, 0, true))
 		require.Nil(t, s.Code(0))
 	})
 
@@ -232,21 +240,21 @@ func TestCache_Publish(t *testing.T) {
 
 		var wg sync.WaitGroup
 		for addr := range 4 {
-			for _, tier := range []jit.Tier{jit.Baseline, jit.Optimized} {
-				c := code(t, addr, tier)
+			for range 2 {
+				c := code(t, addr)
 				wg.Add(1)
 				go func(c *jit.Code) {
 					defer wg.Done()
 					s.Publish(c)
 				}(c)
 			}
-			osr := osrCode(t, addr, 12, jit.Optimized)
+			osr := osrCode(t, addr, 12)
 			wg.Add(1)
 			go func(c *jit.Code) {
 				defer wg.Done()
 				s.Publish(c)
-				_ = s.CodeAt(addr, 12)
-				s.InvalidateAt(addr, 12)
+				_ = s.At(addr, 12, true)
+				s.Invalidate(addr, 12, true)
 			}(osr)
 		}
 		for range 4 {
@@ -269,36 +277,31 @@ func TestCache_Invalidate(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		c := code(t, 0, jit.Optimized)
+		c := code(t, 0)
 		require.True(t, s.Publish(c))
 
-		s.Invalidate(0)
+		s.Invalidate(0, 0, false)
 		require.Nil(t, s.Code(0))
 		require.Equal(t, c, s.Find(c.Entry()))
 
-		// Nothing is published at 0 anymore, so even a lower tier installs.
-		low := code(t, 0, jit.Baseline)
-		require.True(t, s.Publish(low))
+		// Nothing is published at 0 anymore, so a new code installs.
+		require.True(t, s.Publish(code(t, 0)))
 	})
 
-	t.Run("clears its rewind entries and keeps their pairs' ips for its next code", func(t *testing.T) {
+	t.Run("withdraws its rewind entries", func(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		require.True(t, s.Publish(code(t, 0, jit.Optimized, jit.Entry{IP: 12, Offset: 4})))
-		s.Invalidate(0)
-		require.Equal(t, []uintptr{12, 0}, resumes(s, 1)[:2])
-
-		c := code(t, 0, jit.Baseline, jit.Entry{IP: 12, Offset: 8})
-		require.True(t, s.Publish(c))
-		require.Equal(t, []uintptr{12, c.Native() + 8}, resumes(s, 1)[:2])
+		require.True(t, s.Publish(code(t, 0, jit.Rewind{Mark: 1, Offset: 4})))
+		s.Invalidate(0, 0, false)
+		require.Equal(t, []uintptr{0}, resumes(s, 1))
 	})
 
 	t.Run("is a no-op when nothing is published", func(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		s.Invalidate(0)
+		s.Invalidate(0, 0, false)
 		require.Nil(t, s.Code(0))
 	})
 
@@ -307,31 +310,43 @@ func TestCache_Invalidate(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
 		require.NotPanics(t, func() {
-			s.Invalidate(-1)
-			s.Invalidate(1)
+			s.Invalidate(-1, 0, false)
+			s.Invalidate(1, 0, false)
 		})
 	})
-}
-
-func TestCache_InvalidateAt(t *testing.T) {
 	t.Run("clears the published OSR code and keeps it findable while invalidated", func(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		c := osrCode(t, 0, 12, jit.Optimized)
+		c := osrCode(t, 0, 12)
 		require.True(t, s.Publish(c))
 
-		s.InvalidateAt(0, 12)
-		require.Nil(t, s.CodeAt(0, 12))
+		s.Invalidate(0, 12, true)
+		require.Nil(t, s.At(0, 12, true))
 		require.Equal(t, c, s.Find(c.Entry()))
 	})
 
-	t.Run("is a no-op when nothing is published there", func(t *testing.T) {
+	t.Run("is a no-op when nothing is published at the loop header", func(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		s.InvalidateAt(0, 12)
-		require.Nil(t, s.CodeAt(0, 12))
+		s.Invalidate(0, 12, true)
+		require.Nil(t, s.At(0, 12, true))
+	})
+
+	t.Run("leaves the other code of the function published", func(t *testing.T) {
+		s := jit.NewCache(2)
+		t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+		body, loop := code(t, 1), osrCode(t, 1, 12)
+		require.True(t, s.Publish(body))
+		require.True(t, s.Publish(loop))
+
+		s.Invalidate(1, 12, true)
+		require.Nil(t, s.At(1, 12, true))
+		require.Equal(t, body, s.Code(1))
+		s.Invalidate(1, 0, false)
+		require.Nil(t, s.Code(1))
 	})
 }
 
@@ -339,9 +354,9 @@ func TestCache_Attach(t *testing.T) {
 	s := jit.NewCache(1)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-	c := code(t, 0, jit.Baseline)
+	c := code(t, 0)
 	require.True(t, s.Publish(c))
-	s.Invalidate(0)
+	s.Invalidate(0, 0, false)
 
 	// A reader attached after the invalidation never saw c.
 	s.Attach()
@@ -354,12 +369,12 @@ func TestCache_Reclaim(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		c := code(t, 0, jit.Baseline)
+		c := code(t, 0)
 		require.True(t, s.Publish(c))
-		s.Invalidate(0)
-		o := osrCode(t, 0, 12, jit.Optimized)
+		s.Invalidate(0, 0, false)
+		o := osrCode(t, 0, 12)
 		require.True(t, s.Publish(o))
-		s.InvalidateAt(0, 12)
+		s.Invalidate(0, 12, true)
 
 		require.NoError(t, s.Reclaim())
 		require.Nil(t, s.Find(c.Entry()))
@@ -371,9 +386,9 @@ func TestCache_Reclaim(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 		a, b := s.Attach(), s.Attach()
 
-		c := code(t, 0, jit.Baseline)
+		c := code(t, 0)
 		require.True(t, s.Publish(c))
-		s.Invalidate(0)
+		s.Invalidate(0, 0, false)
 
 		require.NoError(t, s.Reclaim())
 		require.Equal(t, c, s.Find(c.Entry()))
@@ -390,11 +405,8 @@ func TestCache_Reclaim(t *testing.T) {
 
 func TestCache_Close(t *testing.T) {
 	s := jit.NewCache(2)
-	base := code(t, 0, jit.Baseline)
-	require.True(t, s.Publish(base))
-	opt := code(t, 0, jit.Optimized)
-	require.True(t, s.Publish(opt))
-	osr := osrCode(t, 1, 12, jit.Optimized)
+	require.True(t, s.Publish(code(t, 0)))
+	osr := osrCode(t, 1, 12)
 	require.True(t, s.Publish(osr))
 
 	require.NoError(t, s.Close())
@@ -405,7 +417,7 @@ func TestReader_Find(t *testing.T) {
 		s := jit.NewCache(2)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 		r := s.Attach()
-		a, b := code(t, 0, jit.Baseline), osrCode(t, 1, 12, jit.Optimized)
+		a, b := code(t, 0), osrCode(t, 1, 12)
 		require.True(t, s.Publish(a))
 		require.True(t, s.Publish(b))
 
@@ -420,11 +432,11 @@ func TestReader_Find(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 		r := s.Attach()
-		c := code(t, 0, jit.Baseline)
+		c := code(t, 0)
 		require.True(t, s.Publish(c))
 		require.Equal(t, c, r.Find(c.Entry()))
 
-		s.Invalidate(0)
+		s.Invalidate(0, 0, false)
 		require.NoError(t, s.Reclaim())
 		require.Equal(t, c, r.Find(c.Entry()))
 
@@ -439,15 +451,15 @@ func TestReader_Quiesce(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	r := s.Attach()
 
-	before := code(t, 0, jit.Baseline)
+	before := code(t, 0)
 	require.True(t, s.Publish(before))
-	s.Invalidate(0)
+	s.Invalidate(0, 0, false)
 	r.Quiesce()
 
 	// Invalidated after r's quiescent point: r may still run it.
-	after := code(t, 1, jit.Baseline)
+	after := code(t, 1)
 	require.True(t, s.Publish(after))
-	s.Invalidate(1)
+	s.Invalidate(1, 0, false)
 
 	require.NoError(t, s.Reclaim())
 	require.Nil(t, s.Find(before.Entry()))
@@ -459,32 +471,32 @@ func TestReader_Detach(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	r := s.Attach()
 
-	c := code(t, 0, jit.Baseline)
+	c := code(t, 0)
 	require.True(t, s.Publish(c))
-	s.Invalidate(0)
+	s.Invalidate(0, 0, false)
 
 	r.Detach()
 	require.NoError(t, s.Reclaim())
 	require.Nil(t, s.Find(c.Entry()))
 }
 
-// code returns a fresh, unpublished, non-OSR Code at address of tier with
+// code returns a fresh, unpublished, non-OSR Code at address with
 // rewind entries: RETs up to the last entry's offset.
-func code(t *testing.T, address int, tier jit.Tier, entries ...jit.Entry) *jit.Code {
+func code(t *testing.T, address int, entries ...jit.Rewind) *jit.Code {
 	t.Helper()
 	n := 1
 	for _, e := range entries {
 		n = max(n, e.Offset/len(ret())+1)
 	}
-	c, err := jit.NewCode(arm64.New(), address, 0, false, tier, jit.Assembly{Bytes: slices.Repeat(ret(), n), Entries: entries})
+	c, err := jit.NewCode(arm64.New(), address, 0, false, jit.Assembly{Bytes: slices.Repeat(ret(), n), Rewinds: entries})
 	require.NoError(t, err)
 	return c
 }
 
 // osrCode returns a fresh, unpublished OSR Code at address rooted at ip.
-func osrCode(t *testing.T, address, ip int, tier jit.Tier) *jit.Code {
+func osrCode(t *testing.T, address, ip int) *jit.Code {
 	t.Helper()
-	c, err := jit.NewCode(arm64.New(), address, ip, true, tier, jit.Assembly{Bytes: ret()})
+	c, err := jit.NewCode(arm64.New(), address, ip, true, jit.Assembly{Bytes: ret()})
 	require.NoError(t, err)
 	return c
 }

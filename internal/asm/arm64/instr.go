@@ -744,10 +744,15 @@ func ADRLabel(dst asm.Reg, id asm.Label) asm.Instruction {
 
 // MARK is MOVK XZR, #n, a no-op whose immediate n is id's word offset from
 // the instruction: a call site's marker, which names its unwind pad at id,
-// later in the code by less than 256 KiB. Nothing else emits MOVK XZR, so a
-// word whose bits under MarkMask are MarkBits is a MARK.
+// later in the code by less than 256 KiB. Nothing but MARK and MARKImm emits
+// MOVK XZR, so a word whose bits under MarkMask are MarkBits is a MARK.
 func MARK(id asm.Label) asm.Instruction {
 	return asm.Instruction{Op: uint16(OpMARK), Src2: asm.LabelOperand{ID: id}}
+}
+
+// MARKImm is a MARK that carries n, naming no label.
+func MARKImm(n uint16) asm.Instruction {
+	return asm.Instruction{Op: uint16(OpMARK), Src2: asm.Imm(4 * int64(n))}
 }
 
 func branchLabel(op Op, reg asm.Reg, id asm.Label) asm.Instruction {

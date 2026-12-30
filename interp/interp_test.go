@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"math/bits"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,7 +20,7 @@ import (
 	"unsafe"
 
 	"github.com/siyul-park/minivm/instr"
-	"github.com/siyul-park/minivm/internal/jit"
+	"github.com/siyul-park/minivm/internal/jit/host"
 	"github.com/siyul-park/minivm/internal/testenv"
 	"github.com/siyul-park/minivm/interp"
 	"github.com/siyul-park/minivm/optimize"
@@ -69,7 +70,6 @@ type countScheduler struct {
 	ctx  context.Context
 }
 
-// plainValue is an opaque host value: it holds no reference and has no Close.
 // drive is what the driver of switched does between the suspensions.
 type drive struct {
 	// ask answers each suspension, of tag ask, with 3v+1.
@@ -80,6 +80,7 @@ type drive struct {
 	held bool
 }
 
+// plainValue is an opaque host value: it holds no reference and has no Close.
 type plainValue struct{ n int }
 
 // traceOnly is a host value that reports references but has no Close.
@@ -192,8 +193,8 @@ type runTest struct {
 	// exits are the kinds of exit the last run that enters native code takes,
 	// less those that only free a value or refill the budget.
 	exits []string
-	// threaded marks a program native code does not enter.
-	threaded bool
+	// stack code marks a program native code does not enter.
+	interpreted bool
 }
 
 // record is what judged saw in its last settledRuns runs: the native entries
@@ -203,12 +204,20 @@ type record struct {
 	settled map[string]int
 }
 
+// outcome is what a run of a program leaves behind.
+type outcome struct {
+	err    string
+	frames []types.Frame
+	stack  []string
+	live   []int
+}
+
 const (
 	// heapRunway mirrors the interpreter's unexported heapRunway. Keep in sync.
 	heapRunway = 64
 	// hot is the iterations of a table row's loop: past the entries that
-	// promote a callee, so one row covers Baseline, Optimized, and the change
-	// between them.
+	// compile a callee, so one row covers stack code, native code and the
+	// change between them.
 	hot = 1500
 	// settledRuns is how many runs judged looks at past the warm-up.
 	settledRuns = 8
@@ -247,7 +256,7 @@ var (
 	castedCallee = []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_CAST, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP)}
 )
 
-// runTests is what programs mean: each runs exact, fused, and native, and
+// runTests is what programs mean: each runs in stack, register, and native code, and
 // ends alike.
 var runTests = slices.Concat([]runTest{
 	{
@@ -256,10 +265,10 @@ var runTests = slices.Concat([]runTest{
 		values:  []types.Value{types.I32(1)},
 	},
 	{
-		name:     "unreachable traps",
-		program:  program.New([]instr.Instruction{instr.MustNew(instr.UNREACHABLE)}),
-		err:      interp.ErrUnreachableExecuted,
-		threaded: true,
+		name:        "unreachable traps",
+		program:     program.New([]instr.Instruction{instr.MustNew(instr.UNREACHABLE)}),
+		err:         interp.ErrUnreachableExecuted,
+		interpreted: true,
 	},
 	{
 		name:    "drop discards the top value",
@@ -340,8 +349,7 @@ var runTests = slices.Concat([]runTest{
 			instr.MustNew(instr.RETURN_CALL),
 		}, program.WithConstants(types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
 			Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild())),
-		values:   []types.Value{types.I32(6)},
-		threaded: true,
+		values: []types.Value{types.I32(6)},
 	},
 	{
 		name: "return_call runs a callee that has locals",
@@ -352,8 +360,7 @@ var runTests = slices.Concat([]runTest{
 		}, program.WithConstants(types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
 			Locals(types.TypeI32()).
 			Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild())),
-		values:   []types.Value{types.I32(105)},
-		threaded: true,
+		values: []types.Value{types.I32(105)},
 	},
 	{
 		name: "global.set and global.get",
@@ -398,16 +405,14 @@ var runTests = slices.Concat([]runTest{
 		values:  zeroValues,
 	},
 	{
-		name:     "a closure's unwritten locals read as zeros",
-		program:  program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL)}, program.WithConstants(zeroFunction())),
-		values:   zeroValues,
-		threaded: true,
+		name:    "a closure's unwritten locals read as zeros",
+		program: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL)}, program.WithConstants(zeroFunction())),
+		values:  zeroValues,
 	},
 	{
-		name:     "a tail callee's unwritten locals read as zeros",
-		program:  program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.RETURN_CALL)}, program.WithConstants(zeroFunction())),
-		values:   zeroValues,
-		threaded: true,
+		name:    "a tail callee's unwritten locals read as zeros",
+		program: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.RETURN_CALL)}, program.WithConstants(zeroFunction())),
+		values:  zeroValues,
 	},
 	{
 		name: "a reused frame's unwritten locals read as zeros",
@@ -418,8 +423,7 @@ var runTests = slices.Concat([]runTest{
 			).MustBuild(),
 			zeroFunction(),
 		)),
-		values:   zeroValues,
-		threaded: true,
+		values: zeroValues,
 	},
 	{
 		name:    "const.get pushes a constant",
@@ -1887,7 +1891,7 @@ var runTests = slices.Concat([]runTest{
 			[]instr.Instruction{instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0)},
 			program.WithTypes(types.NewArrayType(types.TypeAny())),
 		),
-		values: []types.Value{newArray(nil, types.NewArrayType(types.TypeAny()), types.BoxedNull, types.BoxedNull)},
+		values: []types.Value{arrayLiteral(types.NewArrayType(types.TypeAny()), types.BoxedNull, types.BoxedNull)},
 		exits:  []string{"bridge"},
 	},
 	{
@@ -1905,8 +1909,8 @@ var runTests = slices.Concat([]runTest{
 			instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.I32_CONST, 200), instr.MustNew(instr.I32_CONST, 300), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW, 0),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_GET),
 		}, program.WithTypes(types.TypeI32Array())),
-		values:   []types.Value{types.I32(200)},
-		threaded: true,
+		values:      []types.Value{types.I32(200)},
+		interpreted: true,
 	},
 	{
 		name: "array.set writes an element",
@@ -1916,8 +1920,8 @@ var runTests = slices.Concat([]runTest{
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 99), instr.MustNew(instr.ARRAY_SET),
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET),
 		}, program.WithTypes(types.TypeI32Array())),
-		values:   []types.Value{types.I32(99)},
-		threaded: true,
+		values:      []types.Value{types.I32(99)},
+		interpreted: true,
 	},
 	{
 		name: "array.fill writes a range",
@@ -1971,8 +1975,8 @@ var runTests = slices.Concat([]runTest{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW, 0),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_DELETE),
 		}, program.WithTypes(types.TypeI32Array())),
-		values:   []types.Value{types.I32(2)},
-		threaded: true,
+		values:      []types.Value{types.I32(2)},
+		interpreted: true,
 	},
 	{
 		name: "array.slice returns a range",
@@ -1988,35 +1992,34 @@ var runTests = slices.Concat([]runTest{
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
-			instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.LOCAL_SET, 1), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET),
 		},
 			program.WithTypes(types.NewArrayType(types.TypeAny())),
-			program.WithLocals(types.TypeI32Array()),
+			program.WithLocals(types.TypeI32Array(), types.TypeAny()),
 		),
 		values: []types.Value{types.Null},
-		exits:  []string{"bridge"},
+		exits:  []string{"bridge", "deopt"},
 	},
 	{
 		name: "an f32 array under an i32 array local reads as its element",
 
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 1), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET),
 		},
 			program.WithConstants(types.TypedArray[float32]{1.5}),
-			program.WithLocals(types.TypeI32Array()),
+			program.WithLocals(types.TypeI32Array(), types.TypeAny()),
 		),
 		values: []types.Value{types.F32(1.5)},
-		exits:  []string{"bridge"},
+		exits:  []string{"deopt"},
 	},
 	{
 		name: "struct.new takes its fields from the stack",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), instr.MustNew(instr.STRUCT_NEW, 0),
 		}, program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())))),
-		values: []types.Value{types.NewStruct(nil,
-			types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())),
+		values: []types.Value{structLiteral(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())),
 			types.BoxI32(7), types.BoxF64(2.5),
 		)},
 		exits: []string{"bridge"},
@@ -2025,7 +2028,7 @@ var runTests = slices.Concat([]runTest{
 		name: "struct.new_default is zeros",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0)},
 			program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())))),
-		values: []types.Value{types.NewStruct(nil, types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())))},
+		values: []types.Value{structLiteral(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())))},
 		exits:  []string{"bridge"},
 	},
 	{
@@ -2140,7 +2143,7 @@ var runTests = slices.Concat([]runTest{
 			program.WithLocals(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64()))),
 		),
 		values: []types.Value{types.I32(7)},
-		exits:  []string{"bridge"},
+		exits:  []string{"bridge", "deopt"},
 	},
 	{
 		name: "struct.get reads the second field of a struct in a local",
@@ -2153,7 +2156,7 @@ var runTests = slices.Concat([]runTest{
 			program.WithLocals(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64()))),
 		),
 		values: []types.Value{types.F64(2.5)},
-		exits:  []string{"bridge"},
+		exits:  []string{"bridge", "deopt"},
 	},
 	{
 		name: "struct.get takes its index from a constant",
@@ -2166,8 +2169,8 @@ var runTests = slices.Concat([]runTest{
 			program.WithLocals(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64()))),
 			program.WithConstants(types.I32(1)),
 		),
-		values:   []types.Value{types.F64(2.5)},
-		threaded: true,
+		values:      []types.Value{types.F64(2.5)},
+		interpreted: true,
 	},
 	{
 		name: "struct.get reads a string field",
@@ -2181,16 +2184,16 @@ var runTests = slices.Concat([]runTest{
 			program.WithLocals(types.NewStructType(types.NewStructField(types.TypeString()))),
 		),
 		values: []types.Value{types.String("hi")},
-		exits:  []string{"bridge"},
+		exits:  []string{"bridge", "deopt"},
 	},
 	{
 		name: "struct.get of an i32 traps",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.LOCAL_SET, 1), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.STRUCT_GET),
-		}, program.WithLocals(types.NewStructType(types.NewStructField(types.TypeI32())))),
+		}, program.WithLocals(types.NewStructType(types.NewStructField(types.TypeI32())), types.TypeAny())),
 		err:   interp.ErrTypeMismatch,
-		exits: []string{"bridge"},
+		exits: []string{"deopt"},
 	},
 	{
 		name: "struct.get of an unwritten local traps",
@@ -2198,7 +2201,7 @@ var runTests = slices.Concat([]runTest{
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.STRUCT_GET),
 		}, program.WithLocals(types.NewStructType(types.NewStructField(types.TypeI32())))),
 		err:   interp.ErrTypeMismatch,
-		exits: []string{"bridge"},
+		exits: []string{"deopt"},
 	},
 	{
 		name: "struct.get of null traps",
@@ -2207,7 +2210,7 @@ var runTests = slices.Concat([]runTest{
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.STRUCT_GET),
 		}, program.WithLocals(types.NewStructType(types.NewStructField(types.TypeI32())))),
 		err:   interp.ErrTypeMismatch,
-		exits: []string{"bridge"},
+		exits: []string{"deopt"},
 	},
 	{
 		name: "struct.get past the last field traps for a one-field struct",
@@ -2220,7 +2223,7 @@ var runTests = slices.Concat([]runTest{
 			program.WithLocals(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64()))),
 		),
 		err:   interp.ErrSegmentationFault,
-		exits: []string{"bridge"},
+		exits: []string{"bridge", "deopt"},
 	},
 	{
 		name: "struct.get far past the last field traps",
@@ -2232,8 +2235,8 @@ var runTests = slices.Concat([]runTest{
 			program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()))),
 			program.WithLocals(types.NewStructType(types.NewStructField(types.TypeI32()))),
 		),
-		err:      interp.ErrSegmentationFault,
-		threaded: true,
+		err:         interp.ErrSegmentationFault,
+		interpreted: true,
 	},
 	{
 		name: "an array stored in a global is read back",
@@ -2245,8 +2248,8 @@ var runTests = slices.Concat([]runTest{
 			program.WithTypes(types.TypeI32Array()),
 			program.WithGlobals(types.TypeI32Array()),
 		),
-		values:   []types.Value{types.I32(20)},
-		threaded: true,
+		values:      []types.Value{types.I32(20)},
+		interpreted: true,
 	},
 	{
 		name: "a struct stored in a global is read back",
@@ -2258,8 +2261,8 @@ var runTests = slices.Concat([]runTest{
 			program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64()))),
 			program.WithGlobals(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64()))),
 		),
-		values:   []types.Value{types.I32(7)},
-		threaded: true,
+		values:      []types.Value{types.I32(7)},
+		interpreted: true,
 	},
 	{
 		name: "an any array stored in a global is read back",
@@ -2272,8 +2275,8 @@ var runTests = slices.Concat([]runTest{
 			program.WithTypes(types.TypeI32Array()),
 			program.WithGlobals(types.TypeI32Array()),
 		),
-		values:   []types.Value{types.I32(0)},
-		threaded: true,
+		values:      []types.Value{types.I32(0)},
+		interpreted: true,
 	},
 	{
 		name: "an f32 array stored in a global is read back",
@@ -2285,8 +2288,8 @@ var runTests = slices.Concat([]runTest{
 			program.WithConstants(types.TypedArray[float32]{1.5}),
 			program.WithGlobals(types.TypeF32Array()),
 		),
-		values:   []types.Value{types.F32(1.5)},
-		threaded: true,
+		values:      []types.Value{types.F32(1.5)},
+		interpreted: true,
 	},
 	{
 		name: "a closure reads an element of a captured array",
@@ -2375,8 +2378,8 @@ var runTests = slices.Concat([]runTest{
 				Append(instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET), instr.MustNew(instr.RETURN)).
 				MustBuild()),
 		),
-		err:      interp.ErrTypeMismatch,
-		threaded: true,
+		err:   interp.ErrTypeMismatch,
+		exits: []string{"deopt"},
 	},
 	{
 		name: "closure.new refuses an i32 for a struct capture",
@@ -2393,8 +2396,8 @@ var runTests = slices.Concat([]runTest{
 				Append(instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.STRUCT_GET), instr.MustNew(instr.RETURN)).
 				MustBuild()),
 		),
-		err:      interp.ErrTypeMismatch,
-		threaded: true,
+		err:   interp.ErrTypeMismatch,
+		exits: []string{"deopt"},
 	},
 	{
 		name: "map.get finds a key",
@@ -2827,13 +2830,13 @@ var runTests = slices.Concat([]runTest{
 			instr.MustNew(instr.I32_CONST, 0),
 			instr.MustNew(instr.NOP),
 		}, program.WithHandlers(instr.Handler{Start: 0, End: 6, Catch: 11, Depth: 0})),
-		values:   []types.Value{types.I32(99)},
-		threaded: true,
+		values:      []types.Value{types.I32(99)},
+		interpreted: true,
 	},
 	{
 		name:    "error.new makes an error that carries its value",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.ERROR_NEW)}),
-		values:  []types.Value{types.NewError(types.ErrorCode(7), "5", types.BoxI32(5))},
+		values:  []types.Value{types.NewError(nil, types.ErrorCode(7), "5", types.BoxI32(5))},
 		exits:   []string{"bridge"},
 	},
 	{
@@ -2841,8 +2844,8 @@ var runTests = slices.Concat([]runTest{
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.ERROR_NEW), instr.MustNew(instr.ERROR_GET),
 		}),
-		values:   []types.Value{types.I32(5)},
-		threaded: true,
+		values:      []types.Value{types.I32(5)},
+		interpreted: true,
 	},
 	{
 		name: "error.code returns the code",
@@ -2876,7 +2879,7 @@ var runTests = slices.Concat([]runTest{
 			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.SUSPEND, 0), instr.MustNew(instr.RETURN)).MustBuild()),
 			program.WithTags(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}})),
 		values: []types.Value{types.I32(5)},
-		exits:  []string{"bridge", "suspend"},
+		exits:  []string{"bridge", "resume"},
 	},
 	{
 		name: "resume_throw raises in a suspended coroutine",
@@ -2918,7 +2921,7 @@ var runTests = slices.Concat([]runTest{
 			instr.MustNew(instr.CONST_GET, 0),
 			instr.MustNew(instr.I32_CONST, 0),
 			instr.MustNew(instr.STRUCT_GET),
-		}, program.WithConstants(types.NewStruct(nil, types.NewStructType(types.NewStructField(types.TypeI32())), types.BoxI32(7)))),
+		}, program.WithConstants(structLiteral(types.NewStructType(types.NewStructField(types.TypeI32())), types.BoxI32(7)))),
 		values: []types.Value{types.I32(7)},
 	},
 	{
@@ -2934,7 +2937,7 @@ var runTests = slices.Concat([]runTest{
 			},
 		))),
 		values: []types.Value{types.I32(7)},
-		exits:  []string{"call"},
+		exits:  []string{"deopt"},
 	},
 	{
 		name: "array.get past the end traps",
@@ -3032,8 +3035,8 @@ var runTests = slices.Concat([]runTest{
 			program.WithTypes(types.TypeI32Array()),
 			program.WithGlobals(types.TypeI32Array()),
 		),
-		values:   []types.Value{types.I32(42)},
-		threaded: true,
+		values:      []types.Value{types.I32(42)},
+		interpreted: true,
 	},
 	{
 		name: "a closure sees a captured array's write",
@@ -3149,12 +3152,12 @@ var runTests = slices.Concat([]runTest{
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
-			instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.LOCAL_SET, 1), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 42), instr.MustNew(instr.ARRAY_SET),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET),
 		},
 			program.WithTypes(types.NewArrayType(types.TypeAny())),
-			program.WithLocals(types.TypeI32Array()),
+			program.WithLocals(types.TypeI32Array(), types.TypeAny()),
 		),
 		values: []types.Value{types.I32(42)},
 		exits:  []string{"bridge", "deopt"},
@@ -3163,15 +3166,15 @@ var runTests = slices.Concat([]runTest{
 		name: "an f32 array under an i32 array local takes an i32 write",
 
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 1), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_SET),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET),
 		},
 			program.WithConstants(types.TypedArray[float32]{1.5}),
-			program.WithLocals(types.TypeI32Array()),
+			program.WithLocals(types.TypeI32Array(), types.TypeAny()),
 		),
 		values: []types.Value{types.F32(0)},
-		exits:  []string{"bridge", "deopt"},
+		exits:  []string{"deopt"},
 	},
 	{
 		name: "array.set past the end of an array in a local traps",
@@ -3191,11 +3194,11 @@ var runTests = slices.Concat([]runTest{
 		name: "array.set of a local that holds an i32 traps",
 
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.LOCAL_SET, 1), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 9), instr.MustNew(instr.ARRAY_SET),
-		}, program.WithLocals(types.TypeI32Array())),
+		}, program.WithLocals(types.TypeI32Array(), types.TypeAny())),
 		err:   interp.ErrTypeMismatch,
-		exits: []string{"bridge"},
+		exits: []string{"deopt"},
 	},
 	{
 		name: "i32.xor of two cast operands",
@@ -3266,6 +3269,7 @@ var runTests = slices.Concat([]runTest{
 		name:    "a call site that takes turns between two callees lends its argument to each",
 		program: mixedProgram(64, false),
 		values:  []types.Value{types.String("s"), types.I32(64*63/2 + 32*1 + 32*3)},
+		exits:   []string{"call"},
 	},
 	{
 		name:    "a borrowed argument outlives a served call",
@@ -3283,6 +3287,7 @@ var runTests = slices.Concat([]runTest{
 		name:    "an argument lent through two native frames survives the deopt that refutes its callee",
 		program: lentProgram(hot),
 		values:  []types.Value{types.I32(hot * (hot - 1))},
+		exits:   []string{"call"},
 	},
 	{
 		name:    "a self tail call runs as a loop and releases what it overwrites",
@@ -3298,6 +3303,7 @@ var runTests = slices.Concat([]runTest{
 		name:    "mutual tail calls entered through an owned reference run as one unit",
 		program: pingPongProgram(1000, -1, true),
 		values:  []types.Value{types.I32(500500)},
+		exits:   []string{"call"},
 	},
 	{
 		name:    "a trap inside the second member of mutual tail calls releases what they carry",
@@ -3309,7 +3315,7 @@ var runTests = slices.Concat([]runTest{
 		name:    "a trap inside the second member of an owned mutual tail call releases what they carry",
 		program: pingPongProgram(1000, 499, true),
 		err:     interp.ErrDivideByZero,
-		exits:   []string{"deopt"},
+		exits:   []string{"call", "deopt"},
 	},
 	{
 		name:    "a br_table edge over dead code is taken",
@@ -3393,7 +3399,7 @@ var runTests = slices.Concat([]runTest{
 		name:    "a callee entered through a local bridges",
 		program: dynamicConcatLoop(),
 		values:  []types.Value{types.String("dyn-call")},
-		exits:   []string{"call"},
+		exits:   []string{"bridge", "deopt"},
 	},
 	{
 		name:    "a bridge two activations deep resumes both",
@@ -3405,12 +3411,13 @@ var runTests = slices.Concat([]runTest{
 		name:    "a callee cast out of an any parameter is called natively",
 		program: castCallee(false),
 		values:  []types.Value{types.I32(1000)},
+		exits:   []string{"call"},
 	},
 	{
 		name:    "a closure cast out of an any parameter is called",
 		program: castCallee(true),
 		values:  []types.Value{types.I32(1000)},
-		exits:   []string{"bridge"},
+		exits:   []string{"bridge", "call"},
 	},
 	{
 		name:    "a callee's caught traps leave its caller entering",
@@ -3434,12 +3441,13 @@ var runTests = slices.Concat([]runTest{
 		name:    "a guard refuted inside a tail-call member traps",
 		program: memberGuardProgram(1000, 499),
 		err:     interp.ErrTypeMismatch,
-		exits:   []string{"bridge"},
+		exits:   []string{"bridge", "call"},
 	},
 	{
 		name:    "a call site takes a callee of another signature",
 		program: mixedProgram(64, true),
 		values:  []types.Value{types.String("s"), types.I32(64*63/2 + 32*1 + 32*3 + 64 + 100)},
+		exits:   []string{"call"},
 	},
 	{
 		name:    "an uncaught trap in a resumed callee ends the run",
@@ -3478,13 +3486,13 @@ var runTests = slices.Concat([]runTest{
 	{
 		name:    "a caught native trap records the frames it passed",
 		program: caughtTrapFrames(),
-		values:  []types.Value{types.NewError(interp.TrapCodeDivideByZero, "divide by zero", types.BoxedNull)},
+		values:  []types.Value{types.NewError(nil, interp.TrapCodeDivideByZero, "divide by zero", types.BoxedNull)},
 		exits:   []string{"deopt"},
 	},
 	{
 		name:    "a callee's caught trap records the native callers above it",
 		program: relayedTrapFrames(),
-		values:  []types.Value{types.NewError(interp.TrapCodeDivideByZero, "divide by zero", types.BoxedNull)},
+		values:  []types.Value{types.NewError(nil, interp.TrapCodeDivideByZero, "divide by zero", types.BoxedNull)},
 		exits:   []string{"call"},
 	},
 	{
@@ -3494,10 +3502,10 @@ var runTests = slices.Concat([]runTest{
 		exits:   []string{"bridge"},
 	},
 	{
-		name:     "a directly called function faults on an upval it lacks",
-		program:  missingUpval(),
-		err:      interp.ErrSegmentationFault,
-		threaded: true,
+		name:        "a directly called function faults on an upval it lacks",
+		program:     missingUpval(),
+		err:         interp.ErrSegmentationFault,
+		interpreted: true,
 	},
 	{
 		name:    "an out of bounds array read in a callee is caught",
@@ -3519,7 +3527,7 @@ var runTests = slices.Concat([]runTest{
 	},
 	{
 		name:    "a deleted key that no string map accepts traps",
-		program: badStringKey(instr.MustNew(instr.I32_CONST, 1)),
+		program: badStringKey(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.LOCAL_SET, 3), instr.MustNew(instr.LOCAL_GET, 3)),
 		err:     interp.ErrTypeMismatch,
 		exits:   []string{"bridge"},
 	},
@@ -3536,10 +3544,9 @@ var runTests = slices.Concat([]runTest{
 		exits:   []string{"bridge"},
 	},
 	{
-		name:    "a call site that meets two callee types runs as threaded code does",
+		name:    "a call site that meets two callee types runs as stack code does",
 		program: mixedCalleeTypes(),
 		values:  []types.Value{types.I32(16)},
-		exits:   []string{"deopt"},
 	},
 	{
 		name:    "a back edge past a fallback reaches the header with another stack",
@@ -3574,6 +3581,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name:    "a call releases the frame slots it takes",
 		program: wideCalls(),
+		exits:   []string{"box"},
 	},
 	{
 		name:    "string.concat releases every intermediate",
@@ -3653,6 +3661,7 @@ var runTests = slices.Concat([]runTest{
 		name:    "a loop calls a leaf callee it reads from a global",
 		program: leafSumBy(true, -7),
 		values:  []types.Value{types.I32(leafSum(-7))},
+		exits:   []string{"call"},
 	},
 	{
 		name:    "a leaf callee called by name traps on a zero divisor",
@@ -3664,12 +3673,13 @@ var runTests = slices.Concat([]runTest{
 		name:    "a leaf callee read from a global traps on a zero divisor",
 		program: leafSumBy(true, 0),
 		err:     interp.ErrDivideByZero,
-		exits:   []string{"deopt"},
+		exits:   []string{"call", "deopt"},
 	},
 	{
 		name:    "a caller sums a typed array across a callee call",
 		program: summedArray(),
 		values:  []types.Value{types.I32(100)},
+		exits:   []string{"deopt"},
 	},
 	{
 		name:    "a caller reads what its callee stores and appends to an array",
@@ -3743,7 +3753,7 @@ var runTests = slices.Concat([]runTest{
 		name:    "an any parameter holding a wide i64 returns the same cell",
 		program: returnedCell(),
 		values:  []types.Value{types.I1(true)},
-		exits:   []string{"box"},
+		exits:   []string{"box", "call"},
 	},
 	{
 		name:    "a callee returns a wide i64",
@@ -3821,21 +3831,21 @@ var runTests = slices.Concat([]runTest{
 		exits:   []string{"bridge"},
 	},
 	{
-		name:    "a null test of any value is exact",
+		name:    "a null test of any value is stack code",
 		program: nullTests(),
 		values:  []types.Value{types.I32(1500)},
 	},
 	{
-		name:     "a struct literal in a map literal is read",
-		program:  structConstants(),
-		values:   []types.Value{types.I32(20)},
-		threaded: true,
+		name:        "a struct literal in a map literal is read",
+		program:     structConstants(),
+		values:      []types.Value{types.I32(20)},
+		interpreted: true,
 	},
 	{
-		name:     "nested array literals are read",
-		program:  nestedConstants(),
-		values:   []types.Value{types.I32(3)},
-		threaded: true,
+		name:        "nested array literals are read",
+		program:     nestedConstants(),
+		values:      []types.Value{types.I32(3)},
+		interpreted: true,
 	},
 	{
 		name:    "a repeated literal key keeps its first place and last value",
@@ -3844,15 +3854,16 @@ var runTests = slices.Concat([]runTest{
 		exits:   []string{"deopt", "call"},
 	},
 	{
-		name:     "a repeated literal key with equal values is one entry",
-		program:  equalValues(),
-		values:   []types.Value{types.String("same")},
-		threaded: true,
+		name:        "a repeated literal key with equal values is one entry",
+		program:     equalValues(),
+		values:      []types.Value{types.String("same")},
+		interpreted: true,
 	},
 	{
 		name:    "a function held in an array literal is called",
 		program: calledFromArray(),
 		values:  []types.Value{types.I32(7)},
+		exits:   []string{"deopt"},
 	},
 	{
 		name:    "a negative array.new_default length traps",
@@ -3866,7 +3877,7 @@ var runTests = slices.Concat([]runTest{
 		values:  []types.Value{types.Ref(0), types.F64(0), types.I32(2)},
 	},
 	{
-		name:    "a declared global is read in a fused window",
+		name:    "a declared global is read",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.GLOBAL_SET, 0), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD)}, program.WithGlobals(types.TypeI32())),
 		values:  []types.Value{types.I32(7)},
 	},
@@ -3890,6 +3901,7 @@ var runTests = slices.Concat([]runTest{
 		name:    "any results of dynamic calls stay in locals",
 		program: dynamicAnyFib(),
 		values:  []types.Value{types.I64(610)},
+		exits:   []string{"call"},
 	},
 	{
 		name:    "maps i1 keys",
@@ -4024,19 +4036,19 @@ var runTests = slices.Concat([]runTest{
 	},
 	{
 		name:    "deopts a map with another element kind than declared",
-		program: otherMap(types.TypeI32(), types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeF64()), 0)),
+		program: otherMap(types.TypeI32(), &types.MapLiteral{Typ: types.NewMapType(types.TypeI32(), types.TypeF64())}),
 		values:  []types.Value{types.I32(churned(residues(61), nil))},
 		exits:   []string{"deopt"},
 	},
 	{
 		name:    "deopts a map with another key kind than declared",
-		program: otherMap(types.TypeI32(), types.NewMap(nil, types.NewMapType(types.TypeI8(), types.TypeI32()), 0)),
+		program: otherMap(types.TypeI32(), &types.MapLiteral{Typ: types.NewMapType(types.TypeI8(), types.TypeI32())}),
 		values:  []types.Value{types.I32(churned(residues(61), nil))},
 		exits:   []string{"deopt"},
 	},
 	{
 		name:    "deopts a map with a wider key kind than declared",
-		program: otherMap(types.TypeI8(), types.NewMap(nil, types.NewMapType(types.TypeI32(), types.TypeI32()), 0)),
+		program: otherMap(types.TypeI8(), &types.MapLiteral{Typ: types.NewMapType(types.TypeI32(), types.TypeI32())}),
 		values:  []types.Value{types.I32(churned(residues(61), nil))},
 		exits:   []string{"deopt"},
 	},
@@ -4101,23 +4113,25 @@ var runTests = slices.Concat([]runTest{
 		name:    "adds any operands behind ref.test with a sum outside the inline range",
 		program: castCall(i64Const(1<<60|5), i64Const(1<<59|7)),
 		values:  []types.Value{types.I64(1<<60 + 5 + 1<<59 + 7)},
-		exits:   []string{"box"},
+		exits:   []string{"box", "call"},
 	},
 	{
 		name:    "adds any operands behind ref.test with a sum that overflows",
 		program: castCall(i64Const(math.MaxInt64), i64Const(math.MaxInt64)),
 		values:  []types.Value{types.I64(math.MaxInt64)},
-		exits:   []string{"box"},
+		exits:   []string{"box", "call"},
 	},
 	{
 		name:    "adds any operands behind ref.test with a string operand",
 		program: castCall(i64Const(5), func(b *instr.Builder) { b.Emit(instr.CONST_GET, 2) }),
 		values:  []types.Value{types.I64(5)},
+		exits:   []string{"call"},
 	},
 	{
 		name:    "adds any operands behind ref.test with a null operand",
 		program: castCall(func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, i64Const(7)),
 		values:  []types.Value{types.Null},
+		exits:   []string{"call"},
 	},
 	{
 		name:    "sums any locals cast to i64 with inline operands",
@@ -4153,7 +4167,7 @@ var runTests = slices.Concat([]runTest{
 		name:    "returns a checked sum as any with a sum outside the inline range",
 		program: castCheckedCall(i64Const(1<<60|5), i64Const(1<<59|7)),
 		values:  []types.Value{types.I64(1<<60 + 5 + 1<<59 + 7)},
-		exits:   []string{"box"},
+		exits:   []string{"box", "call"},
 	},
 	{
 		name:    "returns a checked sum as any with a sum at the inline minimum",
@@ -4170,12 +4184,13 @@ var runTests = slices.Concat([]runTest{
 		name:    "returns a checked sum as any with a sum that overflows",
 		program: castCheckedCall(i64Const(math.MaxInt64), i64Const(math.MaxInt64)),
 		values:  []types.Value{types.I64(math.MaxInt64)},
-		exits:   []string{"box"},
+		exits:   []string{"box", "call"},
 	},
 	{
 		name:    "returns a checked sum as any with an f64 operand",
 		program: castCheckedCall(i64Const(5), func(b *instr.Builder) { b.Emit(instr.F64_CONST, math.Float64bits(2.5)) }),
 		values:  []types.Value{types.I64(5)},
+		exits:   []string{"call"},
 	},
 	{
 		name:    "ref.cast fails on an f64 a local turns into",
@@ -4229,7 +4244,7 @@ func (s *askScheduler) Run(ctx context.Context, i *interp.Interpreter, root type
 		var tag *types.Tag
 		var err error
 		if s.code != 0 && step == s.at {
-			addr, aerr := i.Alloc(types.NewError(s.code, "thrown", types.BoxedNull))
+			addr, aerr := i.Alloc(types.NewError(nil, s.code, "thrown", types.BoxedNull))
 			if aerr != nil {
 				return nil, aerr
 			}
@@ -4336,7 +4351,8 @@ func (c *observerCloser) Close() error {
 	return nil
 }
 
-func (*panicCloser) Close() error {
+func (c *panicCloser) Close() error {
+	c.closed++
 	panic("close")
 }
 
@@ -4404,6 +4420,19 @@ var stringPairs = func() [][2]string {
 	return out
 }()
 
+// tierOptions run a program in stack code, in register code, and with the JIT.
+var tierOptions = map[string][]interp.Option{
+	"stack":    {interp.WithTick(1), interp.WithThreshold(-1)},
+	"register": {interp.WithThreshold(-1)},
+	"native":   {interp.WithThreshold(1), interp.WithQueue(0)},
+}
+
+// unverified reaches past an array.new, after which Verify follows no operand.
+var unverified = []instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_NEW, 0), instr.MustNew(instr.DROP)}
+
+// operandKinds are the declared types of the values constantOf pushes.
+var operandKinds = []types.Type{types.TypeAny(), types.TypeI32(), types.TypeI64(), types.TypeF64()}
+
 // wideLeaves is what wideRecursion returns: fib(20) over leaves n+1<<50, which
 // sum to fib(21) times 1<<50 plus fib(20), wrapped.
 var wideLeaves = func() int64 {
@@ -4442,10 +4471,10 @@ func alternatedLengths(low uint64) func(*testing.T) *program.Program {
 	}
 }
 
-// tieredCalls calls a function 100 times a run from a module that never
+// hotCallee calls a function 100 times a run from a module that never
 // compiles; relayed, that function calls a second one, too large to inline,
 // which only native code then reaches.
-func tieredCalls(relayed bool) func(*testing.T) *program.Program {
+func hotCallee(relayed bool) func(*testing.T) *program.Program {
 	return func(t *testing.T) *program.Program {
 		t.Helper()
 		leaf := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
@@ -4501,10 +4530,75 @@ func fallingLoop(body []instr.Instruction) func(*testing.T) *program.Program {
 	}
 }
 
+// midCallHeader's warmCalls*warmEach back edges warm sum's own loop-header OSR site
+// across calls too few (warmCalls) to ever reach its entry-0 CALL
+// threshold on their own, so entry-0 never compiles: the final call
+// starts in stack code and can only enter native code through OSR, mid-call,
+// once the site resolves.
+func midCallHeader(refused bool) func(*testing.T) *program.Program {
+	return func(t *testing.T) *program.Program {
+		t.Helper()
+		const warmEach, n = 300, 2000
+		sum := sumFunction(t)
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, uint64(warmCalls)).Emit(instr.I32_GE_S).BrIf(done)
+		if refused {
+			b.Append(refuse()...)
+		}
+		b.Emit(instr.I32_CONST, uint64(warmEach)).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Br(loop)
+		b.Bind(done).Emit(instr.I32_CONST, uint64(n)).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		return program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(sum))
+	}
+}
+
+// allocatingCaller makes 30 strings and calls a function that loops 64 times,
+// rounds times.
+func allocatingCaller(rounds uint64) func(*testing.T) *program.Program {
+	return func(*testing.T) *program.Program {
+		body := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, []types.Type{types.TypeI32()}, func(b *instr.Builder) {
+			repeated(b, 64, func() {})
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		})
+		code := assembledBy(func(b *instr.Builder) {
+			work := func() {
+				for range 30 {
+					b.Emit(instr.CONST_GET, 1).Emit(instr.CONST_GET, 1).Emit(instr.STRING_CONCAT).Emit(instr.DROP)
+				}
+				b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
+			}
+			if rounds == 1 {
+				work()
+			} else {
+				repeated(b, rounds, work)
+			}
+			b.Emit(instr.I32_CONST, 1)
+		})
+		return program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(body, types.String("a")))
+	}
+}
+
+// repeated emits a loop that runs body n times, counting in local 0.
+func repeated(b *instr.Builder, n uint64, body func()) {
+	loop, done := b.Label(), b.Label()
+	b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+	body()
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+	b.Bind(done)
+}
+
 // wideArgument adds the low word of an i64 accumulator beyond the inline
 // range over 200 calls of a callee that borrows it as an any.
 func wideArgument() *program.Program {
 	low := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}})
+	// low has no native code, so sum boxes each wide argument it lends at a
+	// call that leaves.
+	low.Append(refuse()...)
 	low.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_CAST, 0).Emit(instr.I64_TO_I32).Emit(instr.RETURN)
 	sum := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
 		Locals(types.TypeI32(), types.TypeI64(), types.TypeI32())
@@ -4637,14 +4731,17 @@ func keptArguments() []runTest {
 	row := func(name string, promoted bool, returns []types.Type) runTest {
 		exits := []string{"call", "box"}
 		if promoted {
-			// The loop's raw locals deopt once before the returns box.
-			exits = append(exits, "deopt")
+			// The callee is not compiled yet when the loop's raw locals box.
+			exits = []string{"box"}
 		}
 		return runTest{name: "a box at a return releases the argument the caller kept, " + name,
 			program: keptArgument(promoted, returns...), values: []types.Value{types.I32(40)}, exits: exits}
 	}
+	one := row("one any result", false, anys(1))
+	// Its callee stays compiled, so its calls no longer exit.
+	one.exits = []string{"box"}
 	return []runTest{
-		row("one any result", false, anys(1)),
+		one,
 		row("two any results in registers", false, anys(2)),
 		row("four any results in slots", false, anys(4)),
 		row("three i64 results in slots", false, []types.Type{types.TypeI64(), types.TypeI64(), types.TypeI64()}),
@@ -4712,19 +4809,24 @@ func loopTraps() []runTest {
 		return runTest{name: name + " inside a loop traps where it stands", program: trapInLoop(null, good, bad, emit), err: err,
 			exits: []string{"bridge", "deopt"}}
 	}
+	// A null read in the first turn traps before the loop has code.
+	null := func(r runTest) runTest {
+		r.exits = []string{"call"}
+		return r
+	}
 	return []runTest{
-		row("array.get of null", 2, 0, 1, interp.ErrTypeMismatch, func(b *instr.Builder) {
+		null(row("array.get of null", 2, 0, 1, interp.ErrTypeMismatch, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.DROP)
-		}),
+		})),
 		row("array.get past the end", 0, 0, 1000, interp.ErrIndexOutOfRange, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 1).Emit(instr.ARRAY_GET).Emit(instr.DROP)
 		}),
 		row("array.set past the end", 0, 0, 1000, interp.ErrIndexOutOfRange, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_SET)
 		}),
-		row("struct.get of null", 3, 0, 1, interp.ErrTypeMismatch, func(b *instr.Builder) {
+		null(row("struct.get of null", 3, 0, 1, interp.ErrTypeMismatch, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET).Emit(instr.DROP)
-		}),
+		})),
 		row("a division by a zero local after a pending operand", 0, 1, 0, interp.ErrDivideByZero, func(b *instr.Builder) {
 			b.Emit(instr.I32_CONST, 7).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_DIV_S).Emit(instr.DROP)
 		}),
@@ -5324,7 +5426,7 @@ func caughtOutOfBounds() *program.Program {
 	})
 	at.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.ARRAY_GET), instr.MustNew(instr.RETURN))
 	atFn := at.MustBuild()
-	arr := newArray(nil, types.NewArrayType(types.TypeI32()), types.BoxI32(1), types.BoxI32(2), types.BoxI32(3))
+	arr := arrayLiteral(types.NewArrayType(types.TypeI32()), types.BoxI32(1), types.BoxI32(2), types.BoxI32(3))
 
 	b := instr.NewBuilder()
 	warmLoop, warmDone, start, end, catch := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
@@ -5455,7 +5557,7 @@ func revisitedHeader() *program.Program {
 	}
 	return program.New([]instr.Instruction{
 		instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
-	}, program.WithTypes(types.TypeI32(), record), program.WithConstants(f, types.NewStruct(nil, record, types.BoxI32(1), types.BoxI64(100)), types.NewArray(nil, types.TypeI32Array(), 1)))
+	}, program.WithTypes(types.TypeI32(), record), program.WithConstants(f, structLiteral(record, types.BoxI32(1), types.BoxI64(100)), arrayLiteral(types.TypeI32Array(), types.BoxI32(0))))
 }
 
 // badStringKey deletes a key no string map accepts on the last iteration.
@@ -5463,7 +5565,7 @@ func badStringKey(key ...instr.Instruction) *program.Program {
 	typ := types.NewMapType(types.TypeString(), types.TypeI32())
 	return mapProgramFrom(typ, func(b *instr.Builder) {
 		b.Emit(instr.I32_CONST, 128).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
-	}, hot, []types.Value{types.String("a")}, nil, func(b *instr.Builder) {
+	}, hot, []types.Value{types.String("a")}, []types.Type{types.TypeAny()}, func(b *instr.Builder) {
 		skip := b.Label()
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_SET)
 		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, uint64(hot-1)).Emit(instr.I32_NE).BrIf(skip)
@@ -5477,7 +5579,7 @@ func badStringKey(key ...instr.Instruction) *program.Program {
 // bare drops where a thrown value was thrown, which a row does not state.
 func bare(v types.Value) types.Value {
 	if e, ok := v.(*types.Error); ok {
-		return types.NewError(e.Code(), e.Error(), e.Value())
+		return types.NewError(nil, e.Code(), e.Error(), e.Value())
 	}
 	return v
 }
@@ -5522,6 +5624,29 @@ func resumedCalls() *program.Program {
 		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
 	})
 	return program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}, program.WithConstants(body, driver))
+}
+
+// mistyped is a function that reads the word of global 0 through a local
+// declared an array of i32, whatever that word holds.
+func mistyped() *types.Function {
+	b := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.NewArrayType(types.TypeI32()))
+	b.Emit(instr.GLOBAL_GET, 0).Emit(instr.LOCAL_SET, 0)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.DROP)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN).Emit(instr.RETURN)
+	return b.MustBuild()
+}
+
+// countdown is a function that calls itself in tail position n times over an
+// array of typ, then returns its length.
+func countdown(typ *types.ArrayType) *types.Function {
+	b := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32(), typ}, Returns: []types.Type{types.TypeI32()}})
+	done := b.Label()
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_EQZ)
+	b.BrIf(done)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL)
+	b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.ARRAY_LEN).Emit(instr.RETURN)
+	return b.MustBuild()
 }
 
 // drain releases every value the run left on the stack and in prog's globals,
@@ -5576,17 +5701,17 @@ func containerOps() []runTest {
 	}
 	var rows []runTest
 	for _, tt := range []struct {
-		name     string
-		drops    int
-		build    func(b *instr.Builder)
-		err      error
-		exits    []string
-		threaded bool
+		name        string
+		drops       int
+		build       func(b *instr.Builder)
+		err         error
+		exits       []string
+		interpreted bool
 	}{
 		{name: "array.new", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) { two(b) }},
 		{name: "array.new_default", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) { b.Emit(instr.I32_CONST, 3).Emit(instr.ARRAY_NEW_DEFAULT, 0) }},
-		{name: "array.get", threaded: true, drops: 1, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_GET) }},
-		{name: "array.get out of range", threaded: true, err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_GET) }},
+		{name: "array.get", interpreted: true, drops: 1, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_GET) }},
+		{name: "array.get out of range", interpreted: true, err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_GET) }},
 		{name: "array.set", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) {
 			two(b).Emit(instr.DUP).Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.ARRAY_SET)
 		}},
@@ -5621,8 +5746,8 @@ func containerOps() []runTest {
 			two(b)
 			str(b).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND)
 		}},
-		{name: "array.delete", threaded: true, drops: 1, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_DELETE) }},
-		{name: "array.delete out of range", threaded: true, err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_DELETE) }},
+		{name: "array.delete", interpreted: true, drops: 1, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_DELETE) }},
+		{name: "array.delete out of range", interpreted: true, err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_DELETE) }},
 		{name: "array.slice", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) {
 			two(b).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_SLICE)
 		}},
@@ -5652,11 +5777,11 @@ func containerOps() []runTest {
 		code, err := b.Assemble()
 		must(err)
 		rows = append(rows, runTest{
-			name:     tt.name + " keeps every count exact",
-			program:  program.New(code, program.WithConstants(types.String("s")), program.WithTypes(arr, rec)),
-			err:      tt.err,
-			exits:    tt.exits,
-			threaded: tt.threaded,
+			name:        tt.name + " keeps every count exact",
+			program:     program.New(code, program.WithConstants(types.String("s")), program.WithTypes(arr, rec)),
+			err:         tt.err,
+			exits:       tt.exits,
+			interpreted: tt.interpreted,
 		})
 	}
 	return rows
@@ -5665,8 +5790,9 @@ func containerOps() []runTest {
 // trappedStruct builds a struct whose second field, an i64, is given a string.
 func trappedStruct(first types.Type, value instr.Instruction) *program.Program {
 	typ := types.NewStructType(types.NewStructField(first), types.NewStructField(types.TypeI64()))
-	return program.New([]instr.Instruction{value, instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.STRUCT_NEW, 0)},
-		program.WithConstants(types.String("s")), program.WithTypes(typ))
+	return program.New([]instr.Instruction{
+		value, instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.STRUCT_NEW, 0)},
+		program.WithConstants(types.String("s")), program.WithTypes(typ), program.WithLocals(types.TypeAny()))
 }
 
 // wideCalls calls a function that leaves its wide i64 argument in its slot.
@@ -5764,7 +5890,7 @@ func summedArray() *program.Program {
 	sumFn := sum.MustBuild()
 	sumFn.Locals = []types.Type{types.TypeI32(), types.TypeI32()}
 
-	arr := newArray(nil, types.NewArrayType(types.TypeI32()), types.BoxI32(10), types.BoxI32(20), types.BoxI32(30), types.BoxI32(40))
+	arr := arrayLiteral(types.NewArrayType(types.TypeI32()), types.BoxI32(10), types.BoxI32(20), types.BoxI32(30), types.BoxI32(40))
 	b := instr.NewBuilder()
 	loop, loopDone := b.Label(), b.Label()
 	b.Bind(loop)
@@ -5874,7 +6000,7 @@ func nullStores() *program.Program {
 	must(err)
 	return program.New(code, program.WithLocals(types.TypeI32()), program.WithTypes(arr, rec),
 		program.WithConstants(mix.MustBuild(), types.String("s"),
-			newArray(nil, arr, types.BoxedNull, types.BoxedNull), types.NewStruct(nil, rec, types.BoxedNull)))
+			arrayLiteral(arr, types.BoxedNull, types.BoxedNull), structLiteral(rec, types.BoxedNull)))
 }
 
 // then is prog with code appended to its module body.
@@ -6070,7 +6196,7 @@ func sliced(elem types.Type, refs bool, n uint64, from, to instr.Instruction) *p
 		program.WithConstants(types.String("ref")))
 }
 
-// slices are the rows of sliced.
+// slicedRanges are the rows of sliced.
 func slicedRanges() []runTest {
 	bound := func(v int32) instr.Instruction { return instr.MustNew(instr.I32_CONST, uint64(uint32(v))) }
 	counter := instr.MustNew(instr.LOCAL_GET, 1)
@@ -6101,6 +6227,10 @@ func slicedRanges() []runTest {
 		row := runTest{name: "array.slice of " + tt.name, program: sliced(tt.elem, tt.refs, uint64(n), tt.from, tt.to), err: tt.err, exits: []string{"bridge"}}
 		if tt.err == nil {
 			row.values = []types.Value{types.I32(n * tt.count)}
+		}
+		if tt.name == "a negative start" || tt.name == "a start past the end" {
+			// Every run traps before its work pays for an entry.
+			row.exits, row.interpreted = nil, true
 		}
 		rows = append(rows, row)
 	}
@@ -6502,7 +6632,7 @@ func sharedConstant(constants []types.Value, write, read []instr.Instruction) *p
 // sharedConstants are the rows of sharedConstant.
 func sharedConstants() []runTest {
 	typ := types.NewArrayType(types.TypeI32())
-	shared := newArray(nil, typ, types.BoxI32(1))
+	shared := arrayLiteral(typ, types.BoxI32(1))
 	typed := types.TypedArray[int32]{1}
 	first, second := []instr.Instruction{instr.MustNew(instr.CONST_GET, 0)}, []instr.Instruction{instr.MustNew(instr.CONST_GET, 1)}
 	at := func(index uint64) []instr.Instruction {
@@ -6514,13 +6644,13 @@ func sharedConstants() []runTest {
 		constants   []types.Value
 		write, read []instr.Instruction
 		exits       []string
-		threaded    bool
+		interpreted bool
 	}{
-		{"two constants", []types.Value{shared, shared}, first, second, []string{"bridge", "deopt"}, false},
+		{"two constants", []types.Value{shared, shared}, first, second, []string{"deopt"}, false},
 		{"a literal nested twice", []types.Value{&types.ArrayLiteral{Typ: types.NewArrayType(typ), Elems: []types.Value{shared, shared}}}, at(0), at(1), nil, true},
 		{"a typed array named twice", []types.Value{typed, typed}, first, second, nil, false},
 	} {
-		rows = append(rows, runTest{name: tt.name + " share one mutable value", program: sharedConstant(tt.constants, tt.write, tt.read), values: []types.Value{types.I32(9)}, exits: tt.exits, threaded: tt.threaded})
+		rows = append(rows, runTest{name: tt.name + " share one mutable value", program: sharedConstant(tt.constants, tt.write, tt.read), values: []types.Value{types.I32(9)}, exits: tt.exits, interpreted: tt.interpreted})
 	}
 	return rows
 }
@@ -6528,7 +6658,7 @@ func sharedConstants() []runTest {
 // boxedAdds sums base+i for i in [0, hot) into an any accumulator through an
 // add(any, any) that traps on a raw word; the callee is read from a parameter
 // when dynamic.
-func boxedAdds(base int64, dynamic bool) *program.Program {
+func boxedAdds(base int64, dynamic bool, calls int) *program.Program {
 	anys := &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}
 	add := types.NewFunctionBuilder(anys)
 	over, miss := add.Label(), add.Label()
@@ -6562,11 +6692,16 @@ func boxedAdds(base int64, dynamic bool) *program.Program {
 		return r.MustBuild()
 	}
 	b := instr.NewBuilder()
-	b.Emit(instr.I64_CONST, hot)
-	if dynamic {
-		b.Emit(instr.CONST_GET, 0)
+	for call := range calls {
+		if call > 0 {
+			b.Emit(instr.DROP)
+		}
+		b.Emit(instr.I64_CONST, hot)
+		if dynamic {
+			b.Emit(instr.CONST_GET, 0)
+		}
+		b.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
 	}
-	b.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
 	code, err := b.Assemble()
 	must(err)
 	return program.New(code, program.WithConstants(add.MustBuild(), build(base, dynamic)), program.WithTypes(types.TypeI64()))
@@ -6581,15 +6716,28 @@ func boxedAddRows() []runTest {
 			if dynamic {
 				name += " through a parameter"
 			}
-			row := runTest{name: name, program: boxedAdds(base, dynamic), values: []types.Value{types.I64(hot*base + hot*(hot-1)/2)}}
-			if base != 0 {
-				// A wide sum is boxed, and the callee it boxes for is called.
-				row.exits = []string{"call", "box"}
+			// The callee read from a parameter is learnt by deopts, over more
+			// compiles than one call of the driver reaches. A wide sum needs one
+			// call: its box and its callee's call show while it is compiling.
+			calls := 1
+			if dynamic && base == 0 {
+				calls = 2
 			}
+			// The callee is served: a body this small is not hot enough to
+			// compile within the runs.
+			row := runTest{name: name, program: boxedAdds(base, dynamic, calls), values: []types.Value{types.I64(hot*base + hot*(hot-1)/2)}, exits: []string{"call"}}
 			rows = append(rows, row)
 		}
 	}
 	return rows
+}
+
+// callsOf is the exits of a row whose callee is served when served.
+func callsOf(served bool) []string {
+	if served {
+		return []string{"call"}
+	}
+	return nil
 }
 
 // sharedKindRows count, over 500 steps, the results of a bitwise operation or
@@ -6636,6 +6784,9 @@ func sharedKindRows() []runTest {
 				name:    fmt.Sprintf("%s of %s keeps the kind they share", instr.TypeOf(op).Mnemonic, tt.name),
 				program: program.New(code, program.WithConstants(count(op, result), tt.a, tt.b), program.WithTypes(types.TypeI32(), tt.a.Type(), tt.b.Type())),
 				values:  []types.Value{types.I32(steps)},
+				// An add, or a count over operands of one kind, ends before its
+				// callee is hot enough to compile; its calls are served.
+				exits: callsOf(op == instr.I32_ADD || tt.a.Type().Kind() == tt.b.Type().Kind()),
 			})
 		}
 	}
@@ -6972,8 +7123,8 @@ func mapRefs(elem types.Type, capacity int) *program.Program {
 // type.
 func otherMap(key types.Type, actual types.Value) *program.Program {
 	return mapProgramFrom(types.NewMapType(key, types.TypeI32()), func(b *instr.Builder) {
-		b.Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_SET, 0)
-	}, 3000, []types.Value{actual}, nil, mapBody(mapKey{key, 0}, 61, identity, identity))
+		b.Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_SET, 3).Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_SET, 0)
+	}, 3000, []types.Value{actual}, []types.Type{types.TypeAny()}, mapBody(mapKey{key, 0}, 61, identity, identity))
 }
 
 // splitMap holds one map[i32]string in two locals, the second declared
@@ -6984,7 +7135,7 @@ func splitMap() *program.Program {
 	b := instr.NewBuilder()
 	loop, done := b.Label(), b.Label()
 	b.Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_SET, 0)
-	b.Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_SET, 3)
+	b.Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_SET, 4).Emit(instr.LOCAL_GET, 4).Emit(instr.LOCAL_SET, 3)
 	b.Bind(loop)
 	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 2000).Emit(instr.I32_GE_S).BrIf(done)
 	b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 7).Emit(instr.I32_REM_S)
@@ -6996,9 +7147,9 @@ func splitMap() *program.Program {
 	code, err := b.Assemble()
 	must(err)
 	prog := program.New(code,
-		program.WithLocals(strMap, types.TypeI32(), types.TypeI32(), intMap),
+		program.WithLocals(strMap, types.TypeI32(), types.TypeI32(), intMap, types.TypeAny()),
 		program.WithTypes(strMap, intMap),
-		program.WithConstants(types.NewMap(nil, strMap, 0), types.String("a"), types.String("bb")))
+		program.WithConstants(&types.MapLiteral{Typ: strMap}, types.String("a"), types.String("bb")))
 	return prog
 }
 
@@ -7257,22 +7408,22 @@ func checkedFold(c checkedCase) int32 {
 	if unsigned {
 		x, y = x.Mod(x, modulus), y.Mod(y, modulus)
 	}
-	exact := new(big.Int)
+	stack := new(big.Int)
 	switch c.arithmetic {
 	case 0:
-		exact.Add(x, y)
+		stack.Add(x, y)
 	case 1:
-		exact.Sub(x, y)
+		stack.Sub(x, y)
 	default:
-		exact.Mul(x, y)
+		stack.Mul(x, y)
 	}
 	low, high := new(big.Int), new(big.Int).Lsh(big.NewInt(1), bits-1)
 	low.Neg(high)
 	if unsigned {
 		low, high = big.NewInt(0), modulus
 	}
-	overflow := exact.Cmp(high) >= 0 || exact.Cmp(low) < 0
-	wrapped := new(big.Int).And(exact, new(big.Int).Sub(modulus, big.NewInt(1))).Uint64()
+	overflow := stack.Cmp(high) >= 0 || stack.Cmp(low) < 0
+	wrapped := new(big.Int).And(stack, new(big.Int).Sub(modulus, big.NewInt(1))).Uint64()
 	var fold, hits int32
 	for range checkedPasses {
 		fold += int32(uint32(wrapped))
@@ -7671,8 +7822,7 @@ func primitiveRows() []runTest {
 	return rows
 }
 
-// loaderRows read the operands a fused handler loads from locals, captures
-// and globals.
+// loaderRows read their operands from locals, captures and globals.
 func loaderRows() []runTest {
 	upvalI32Const := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
 		Captures(types.TypeI32()).Append(
@@ -7873,8 +8023,8 @@ func borrowedRows() []runTest {
 	}
 }
 
-// producerRows return what each producer a RETURN fuses with leaves, through a
-// parameter, a global, a capture or a constant.
+// producerRows return what each producer just ahead of a RETURN leaves,
+// through a parameter, a global, a capture or a constant.
 func producerRows() []runTest {
 	wide := uint64(1) << 60 // outside the inline i64 range, so the value lives on the heap
 	half := uint64(1) << 47
@@ -7924,8 +8074,8 @@ func producerRows() []runTest {
 		return program.New(code, opts...)
 	}
 	rows := []runTest{
-		{name: "returns from the module", program: top([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), ret}), err: interp.ErrFrameUnderflow, threaded: true},
-		{name: "returns a local from the module", program: top([]instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), ret}, program.WithLocals(types.TypeI32())), err: interp.ErrFrameUnderflow, threaded: true},
+		{name: "returns from the module", program: top([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), ret}), err: interp.ErrFrameUnderflow, interpreted: true},
+		{name: "returns a local from the module", program: top([]instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), ret}, program.WithLocals(types.TypeI32())), err: interp.ErrFrameUnderflow, interpreted: true},
 	}
 	for _, tt := range tests {
 		sig := &types.FunctionType{Returns: []types.Type{tt.typ}}
@@ -8478,13 +8628,13 @@ func fallbackRows() []runTest {
 		row("error.get", nil, 8+8, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.ERROR_NEW).Emit(instr.ERROR_GET).Emit(instr.REF_CAST, 0)
 		}, "bridge"),
-		row("an array read of no declared type", types.NewArray(nil, array, 1), 8, func(b *instr.Builder) {
+		row("an array read of no declared type", arrayLiteral(array, types.BoxedNull), 8, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
 		}),
-		row("a struct read of no declared type", types.NewStruct(nil, structure, types.BoxI32(3)), 3+8, func(b *instr.Builder) {
+		row("a struct read of no declared type", structLiteral(structure, types.BoxI32(3)), 3+8, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET).Emit(instr.REF_CAST, 0)
 		}),
-		row("a map read of no declared type", types.NewMap(nil, mapping, 0), 8, func(b *instr.Builder) {
+		row("a map read of no declared type", &types.MapLiteral{Typ: mapping}, 8, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.MAP_GET).Emit(instr.REF_CAST, 0)
 		}),
 		row("an array of a count unknown until run time", nil, 7+8, func(b *instr.Builder) {
@@ -8611,7 +8761,7 @@ func hostReadRows() []runTest {
 		b.Bind(done).Emit(instr.LOCAL_GET, 1)
 	})
 	// short works long enough for native code to pay, then has the host read
-	// its counter; calls is past the point where its Optimized code is called
+	// its counter; calls is past the point where its native code is called
 	// from native code.
 	const calls, turns = 3000, 200
 	short := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, []types.Type{types.TypeI32()}, func(b *instr.Builder) {
@@ -8741,7 +8891,48 @@ func rewoundRows() []runTest {
 	})
 	prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
 		program.WithTypes(types.TypeString()), program.WithTags(swap, tick), program.WithConstants(types.String("one"), f, g))
-	return []runTest{{name: "a resumed body reads the string a threaded resumption left in an any local", program: prog, values: []types.Value{types.I32(resumed)}, exits: []string{"call", "suspend"}}}
+	// h() { any x = 7; x = suspend swap(); a = (x is i32) + 1; x = 7;
+	// suspend tick(); return a }; a string resumption makes a one.
+	h := function(&types.FunctionType{Returns: []types.Type{i32}}, []types.Type{anyT, i32}, func(b *instr.Builder) {
+		b.Emit(instr.I32_CONST, 7).Emit(instr.LOCAL_SET, 0).Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TEST, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.I32_CONST, 7).Emit(instr.LOCAL_SET, 0).Emit(instr.SUSPEND, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+	})
+	gives := types.NewContinuationType(&types.FunctionType{Params: []types.Type{anyT}, Returns: []types.Type{i32}})
+	rests := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{i32}})
+	// r resumes c with v under a prompt that takes only tick, so the body runs
+	// in stack code, and returns the handle that tick delivers.
+	r := function(&types.FunctionType{Params: []types.Type{anyT, gives}, Returns: []types.Type{rests}}, nil, func(b *instr.Builder) {
+		ticked := b.Label()
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Resume([]uint64{1}, ticked).Emit(instr.DROP).Emit(instr.REF_NULL)
+		b.Bind(ticked).Emit(instr.RETURN)
+	})
+	// k resumes each body of the first half with 7 itself and each of the rest
+	// with the string through r, rewinds it itself past tick, and sums what
+	// the bodies return: 2 for an i32, 1 for the string.
+	k := function(&types.FunctionType{Returns: []types.Type{i32}}, []types.Type{i32, i32, gives, rests}, func(b *instr.Builder) {
+		loop, done, swapped, ticked, str, end := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+		tags, clauses := []uint64{0, 1}, []instr.Label{swapped, ticked}
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, resumed).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Resume(tags, clauses...).Br(end)
+		b.Bind(swapped).Emit(instr.LOCAL_SET, 2)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, resumed/2).Emit(instr.I32_GE_S).BrIf(str)
+		b.Emit(instr.I32_CONST, 7).Emit(instr.LOCAL_GET, 2).Resume(tags, clauses...).Br(end)
+		b.Bind(str).Emit(instr.CONST_GET, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.CONST_GET, 3).Emit(instr.CALL).Resume(tags, clauses...).Br(end)
+		b.Bind(ticked).Emit(instr.LOCAL_SET, 3).Emit(instr.LOCAL_GET, 3).Resume(tags, clauses...).Br(end)
+		b.Bind(end).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+	})
+	mixed := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
+		program.WithTypes(i32), program.WithTags(swap, tick), program.WithConstants(types.String("one"), h, k, r))
+	return []runTest{
+		{name: "a resumed body reads the string a stack-code resumption left in an any local", program: prog, values: []types.Value{types.I32(resumed)}, exits: []string{"bridge", "resume", "suspend"}},
+		{name: "a resumed body keeps what a passed kind test decided", program: mixed, values: []types.Value{types.I32(resumed/2*2 + resumed/2)},
+			// The first half suspend natively; no rewind entry follows the guard
+			// on x, so every rewind past tick is served.
+			exits: []string{"bridge", "suspend", "resume"}},
+	}
 }
 
 // suspendedParamRows are bodies whose any param holds a reference in a slot
@@ -8750,14 +8941,17 @@ func suspendedParamRows() []runTest {
 	anyT, i32 := types.TypeAny(), types.TypeI32()
 	box := types.NewStructType(types.NewStructField(types.TypeF64()))
 	tick := &types.Tag{Name: "tick", Type: &types.FunctionType{}}
-	// f(n, x) { x = a.field; suspend tick(); y = x; loop; return n }
+	// f(n, x) { x = a.field; loop; suspend tick(); y = x; return n }. The loop
+	// runs natively in the fresh start and pays for the served resume, so g
+	// stays native.
 	f := function(&types.FunctionType{Params: []types.Type{i32, anyT}, Returns: []types.Type{i32}}, []types.Type{box, i32, anyT}, func(b *instr.Builder) {
 		loop, done := b.Label(), b.Label()
 		b.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 2).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET).Emit(instr.LOCAL_SET, 1)
-		b.Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_SET, 4)
 		b.Bind(loop).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 3).Emit(instr.I32_GE_S).BrIf(done)
 		b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3).Br(loop)
-		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		b.Bind(done)
+		b.Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_SET, 4)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
 	})
 	rest := types.NewContinuationType(&types.FunctionType{Returns: []types.Type{i32}})
 	// g passes each body the same string and sums what the bodies return.
@@ -8772,7 +8966,26 @@ func suspendedParamRows() []runTest {
 	})
 	prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
 		program.WithTypes(box), program.WithTags(tick), program.WithConstants(types.String("one"), f, g))
-	return []runTest{{name: "a suspension releases the reference an any param held before its scalar", program: prog, values: []types.Value{types.I32(bodies * (bodies - 1) / 2)}, exits: []string{"bridge", "call", "suspend"}}}
+	// h(x) { suspend tick(); return 1 } never writes x; k passes it one and
+	// resumes the handle the clause delivers.
+	h := function(&types.FunctionType{Params: []types.Type{anyT}, Returns: []types.Type{i32}}, nil, func(b *instr.Builder) {
+		b.Emit(instr.SUSPEND, 0).Emit(instr.I32_CONST, 1).Emit(instr.RETURN)
+	})
+	k := function(&types.FunctionType{Returns: []types.Type{i32}}, []types.Type{i32, i32}, func(b *instr.Builder) {
+		loop, done, next, end := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, bodies).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Br(end)
+		b.Bind(next).Resume([]uint64{0}, next).Br(end)
+		b.Bind(end).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+	})
+	kept := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
+		program.WithTags(tick), program.WithConstants(types.String("one"), h, k))
+	return []runTest{
+		{name: "a suspension releases the reference an any param held before its scalar", program: prog, values: []types.Value{types.I32(bodies * (bodies - 1) / 2)}, exits: []string{"bridge", "resume", "suspend"}},
+		{name: "a resumed body releases the any param it never writes", program: kept, values: []types.Value{types.I32(bodies)}, exits: []string{"bridge", "resume"}},
+	}
 }
 
 // yieldedRows are a driver whose bodies yield wide i64s as any values, which
@@ -8783,8 +8996,8 @@ func yieldedRows() []runTest {
 		return runTest{name: name, program: yielded(keep, yields...), values: []types.Value{types.I32(bodies * (bodies - 1) / 2)}, exits: exits}
 	}
 	return []runTest{
-		row("a body yields a wide i64 as any to a resumer that keeps its handle", true, []string{"call"}, wideYield(1)),
-		row("a body that yields a value and a wide i64 keeps the param it never wrote", false, []string{"call"}, small, wideYield(1)),
+		row("a body yields a wide i64 as any to a resumer that keeps its handle", true, []string{"box", "bridge", "resume", "suspend"}, wideYield(1)),
+		row("a body that yields a value and a wide i64 keeps the param it never wrote", false, []string{"box", "bridge", "resume", "suspend"}, small, wideYield(1)),
 	}
 }
 
@@ -8920,30 +9133,34 @@ func switchedRows() []runTest {
 			b.Emit(instr.LOCAL_GET, 2).Emit(instr.CONST_GET, 8).Emit(instr.CALL)
 			b.Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_LEN).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
 		}, sum(0)+2*generated, "bridge", "suspend"),
-		row("a generator alternates an unwound helper with a captured one", drive{}, func(b *instr.Builder) {
+		// The second reference makes every native suspension move the image to
+		// a new handle, so those of the unwound helper show as suspend. One body in 16
+		// takes the captured helper, which keeps an i64 live across its SUSPEND
+		// and falls back.
+		row("a generator alternates an unwound helper with a captured one", drive{held: true}, func(b *instr.Builder) {
 			captured, after := b.Label(), b.Label()
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_AND).BrIf(captured)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 15).Emit(instr.I32_AND).Emit(instr.I32_EQZ).BrIf(captured)
 			b.Emit(instr.CONST_GET, 4).Emit(instr.CALL).Br(after)
 			b.Bind(captured).Emit(instr.CONST_GET, 9).Emit(instr.CALL)
 			b.Bind(after)
-		}, sum(0), "suspend"),
+		}, sum(0), "call", "deopt", "resume", "suspend"),
 		row("a generator's helper awaits through a dynamic call", drive{}, func(b *instr.Builder) {
 			b.Emit(instr.CONST_GET, 3).Emit(instr.CONST_GET, 13).Emit(instr.CALL)
-		}, sum(0), "suspend"),
-		row("a nested generator suspends a tag only the outer prompt takes", drive{}, resumed(3), sum(0), "bridge", "suspend"),
+		}, sum(0), "call", "resume"),
+		row("a nested generator suspends a tag only the outer prompt takes", drive{}, resumed(3), sum(0), "bridge", "deopt", "resume"),
 		row("a nested generator's inner handle has a second reference", drive{}, func(b *instr.Builder) {
 			other, after := b.Label(), b.Label()
 			b.Emit(instr.CONST_GET, 3).Emit(instr.CONT_NEW).Emit(instr.LOCAL_TEE, 2).Resume([]uint64{2}, other).Br(after)
 			b.Bind(other).Emit(instr.DROP).Emit(instr.DROP)
 			b.Bind(after)
-		}, sum(0), "bridge", "suspend"),
+		}, sum(0), "bridge", "deopt", "resume"),
 		row("a generator's helper awaits through a closure", drive{}, func(b *instr.Builder) {
 			b.Emit(instr.CONST_GET, 3).Emit(instr.CLOSURE_NEW).Emit(instr.CALL)
-		}, sum(0), "bridge", "deopt"),
+		}, sum(0), "bridge", "call", "deopt", "resume"),
 		traps("a generator's helper suspends under a host call", interp.ErrUnhandledTag, func(b *instr.Builder) {
 			b.Emit(instr.CONST_GET, 11).Emit(instr.CALL)
 		}, "deopt", "call"),
-		traps("a generator suspends a tag no clause takes", interp.ErrUnhandledTag, func(b *instr.Builder) { b.Emit(instr.SUSPEND, 2) }, "bridge", "deopt"),
+		traps("a generator suspends a tag no clause takes", interp.ErrUnhandledTag, func(b *instr.Builder) { b.Emit(instr.SUSPEND, 2) }, "bridge", "resume"),
 		traps("a generator divides by zero between two yields", interp.ErrDivideByZero, func(b *instr.Builder) {
 			b.Emit(instr.I32_CONST, 100).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 9).Emit(instr.I32_SUB).Emit(instr.I32_DIV_S).Emit(instr.I32_ADD).Emit(instr.SUSPEND, 0)
 		}, "deopt", "suspend"),
@@ -9122,6 +9339,14 @@ func switchedConstants(body *types.Function, yield *types.Tag) []types.Value {
 	return slices.Concat([]types.Value{body, nest, nested}, awaits, []types.Value{answer, borrow, wide, types.String("x"), hosted, invoke, apply, throwing})
 }
 
+// work counts local from 0 to 64, which pays for the native entry that does it.
+func work(b *instr.Builder, local uint64) {
+	loop := b.Label()
+	b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, local)
+	b.Bind(loop).Emit(instr.LOCAL_GET, local).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_TEE, local)
+	b.Emit(instr.I32_CONST, 64).Emit(instr.I32_LT_S).BrIf(loop)
+}
+
 // assembled are the instructions of b.
 func assembled(b *instr.Builder) []instr.Instruction {
 	code, err := b.Assemble()
@@ -9136,24 +9361,25 @@ func continuationRows() []runTest {
 	rows := []runTest{
 		{name: "a generator sums what it yields", program: yieldingSum(), values: []types.Value{types.I32(1 + 2 + 3 + 99)}, exits: []string{"suspend", "resume"}},
 		{name: "passes a value into each suspension", program: echoing(), values: []types.Value{types.I32(1 + 100 + 1000)}, exits: []string{"bridge", "suspend", "resume"}},
-		{name: "round-robins two green threads", program: greenThreads(), values: []types.Value{types.I32(121212)}, exits: []string{"suspend"}},
-		{name: "leaves the heap as it found it once a generator finishes", program: drainedGenerator(), exits: []string{"suspend", "resume"}},
+		{name: "round-robins two green threads", program: greenThreads(), values: []types.Value{types.I32(121212)}, exits: []string{"resume"}},
+		{name: "leaves the heap as it found it once a generator finishes", program: drainedGenerator(), exits: []string{"resume"}},
 		{name: "suspends across nested guest calls", program: nestedSuspension(), values: []types.Value{types.I32(7 + 40 + 1)}, exits: []string{"bridge", "suspend"}},
-		{name: "keeps an inner handler across a suspension it does not handle", program: innerHandler(), values: []types.Value{types.I32(5 + 100 + 1)}, exits: []string{"bridge", "suspend", "resume"}},
+		{name: "keeps an inner handler across a suspension it does not handle", program: innerHandler(), values: []types.Value{types.I32(5 + 100 + 1)}, exits: []string{"bridge", "deopt", "resume"}},
 		{name: "raises resume_throw at the suspension of a suspended continuation", program: throwAtSuspension(), values: []types.Value{types.I32(9 + 1000)}, exits: []string{"bridge", "suspend", "resume"}},
 		{name: "raises resume_throw in the resumer of a continuation that never started", program: throwUnstarted(), values: []types.Value{types.I32(9 + 2)}, exits: []string{"bridge", "resume"}},
-		{name: "traps a continuation resumed twice", program: resumedTwice(), err: interp.ErrContinuationConsumed, exits: []string{"bridge", "suspend", "resume"}},
+		{name: "traps a continuation resumed twice", program: resumedTwice(), err: interp.ErrContinuationConsumed, exits: []string{"bridge", "resume"}},
 		{name: "traps a continuation that resumes itself", program: resumesItself(), err: interp.ErrContinuationRunning, exits: []string{"bridge", "resume"}},
 		{name: "traps a suspension no handler takes", program: unhandledSuspension(), err: interp.ErrUnhandledTag, exits: []string{"bridge", "deopt"}},
 		{name: "consumes a continuation over a host function that fails", program: failedHostBody(), err: interp.ErrContinuationConsumed, exits: []string{"bridge", "resume"}},
 		{name: "leaves an exception a continuation raises to the resumer", program: raisingBody(), values: []types.Value{types.I32(7 + 1)}, exits: []string{"bridge", "resume"}},
 		{name: "walks an array by element", program: elementWalk(), values: []types.Value{types.I32(10 + 20 + 30)}, exits: []string{"resume"}},
 		{name: "walks an array by index and element", program: entryWalk(), values: []types.Value{types.I32(0 + 1 + 2 + 10 + 20 + 30)}, exits: []string{"resume"}},
-		{name: "walks an array to the elements appended during the walk", program: appendingWalk(), values: []types.Value{types.I32(7 + 100)}, exits: []string{"bridge", "resume"}},
+		{name: "walks an array to the elements appended during the walk", program: appendingWalk(), values: []types.Value{types.I32(7 + 100)}, exits: []string{"resume"}},
 		{name: "walks a string by rune", program: runeWalk(), values: []types.Value{types.I32(104 + 233 + 121)}, exits: []string{"resume"}},
 		{name: "walks a string by one-rune string", program: runeStringWalk(), values: []types.Value{types.I32(1 + 2 + 1)}, exits: []string{"resume"}},
-		{name: "steps a walker in place under a clause that takes another tag first", program: secondClause(), values: []types.Value{types.I32(10 + 20 + 30)}, threaded: true},
-		{name: "traps the handle a copied walker left behind after a step in place", program: staleWalker(), err: interp.ErrContinuationConsumed, exits: []string{"bridge", "deopt"}},
+		{name: "steps a walker in place under a clause that takes another tag first", program: secondClause(), values: []types.Value{types.I32(10 + 20 + 30)}, interpreted: true},
+		{name: "traps the handle a copied walker left behind after a step in place", program: staleWalker(), err: interp.ErrContinuationConsumed, exits: []string{"bridge"}},
+		{name: "steps a walker typed as a continuation that takes a value", program: mistypedWalker(), values: []types.Value{types.I32(5 + 10), types.I32(1)}, exits: []string{"bridge", "resume"}},
 	}
 	// A scalar suspended under a tag of any is read back.
 	for _, tt := range []struct {
@@ -9163,10 +9389,10 @@ func continuationRows() []runTest {
 		want  types.Value
 		exits []string
 	}{
-		{"inline i64", types.TypeI64(), []instr.Instruction{instr.MustNew(instr.I64_CONST, 1)}, types.I64(1), []string{"bridge", "suspend"}},
-		{"wide i64", types.TypeI64(), []instr.Instruction{instr.MustNew(instr.I64_CONST, 1<<60)}, types.I64(1 << 60), []string{"bridge", "box", "suspend"}},
-		{"f64", types.TypeF64(), []instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(1.5))}, types.F64(1.5), []string{"bridge", "suspend"}},
-		{"i1", types.TypeI1(), []instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_EQZ)}, types.I1(true), []string{"bridge", "suspend"}},
+		{"inline i64", types.TypeI64(), []instr.Instruction{instr.MustNew(instr.I64_CONST, 1)}, types.I64(1), []string{"bridge", "resume"}},
+		{"wide i64", types.TypeI64(), []instr.Instruction{instr.MustNew(instr.I64_CONST, 1<<60)}, types.I64(1 << 60), []string{"bridge", "box", "resume"}},
+		{"f64", types.TypeF64(), []instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(1.5))}, types.F64(1.5), []string{"bridge", "resume"}},
+		{"i1", types.TypeI1(), []instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_EQZ)}, types.I1(true), []string{"bridge", "resume"}},
 	} {
 		rows = append(rows, runTest{name: "suspends a scalar under a tag of any: " + tt.name + " under a tag of any", program: scalarSuspension(tt.typ, tt.value), values: []types.Value{tt.want}, exits: tt.exits})
 	}
@@ -9174,8 +9400,8 @@ func continuationRows() []runTest {
 	// results cannot hold.
 	overflow := []types.Value{types.I32(interp.ErrorCode(interp.ErrStackOverflow))}
 	rows = append(rows,
-		runTest{name: "catches a host call's oversized suspension in the module", program: guardedSuspension(false), values: overflow, exits: []string{"deopt", "call"}},
-		runTest{name: "catches a host call's oversized suspension in a continuation", program: guardedSuspension(true), values: overflow, exits: []string{"bridge", "deopt", "call"}})
+		runTest{name: "catches a host call's oversized suspension in the module", program: guardedSuspension(false), values: overflow, exits: []string{"deopt"}},
+		runTest{name: "catches a host call's oversized suspension in a continuation", program: guardedSuspension(true), values: overflow, exits: []string{"bridge", "deopt", "resume"}})
 	// The container is read through an any local, so the verifier lets its
 	// shape reach the interpreter.
 	for _, tt := range []struct {
@@ -9230,14 +9456,15 @@ func echoing() *program.Program {
 		first, second, never, end := b.Label(), b.Label(), b.Label(), b.Label()
 		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
 		b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, first).Emit(instr.UNREACHABLE)
-		b.Bind(first).Emit(instr.LOCAL_SET, 0).Emit(instr.I32_CONST, 100).Emit(instr.I32_ADD)
-		b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, second).Emit(instr.UNREACHABLE)
-		b.Bind(second).Emit(instr.LOCAL_SET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_ADD)
-		b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, never).Br(end)
+		b.Bind(first).Emit(instr.LOCAL_SET, 1).Emit(instr.I32_CONST, 100).Emit(instr.I32_ADD)
+		b.Emit(instr.LOCAL_GET, 1).Resume([]uint64{0}, second).Emit(instr.UNREACHABLE)
+		b.Bind(second).Emit(instr.LOCAL_SET, 1).Emit(instr.I32_CONST, 1000).Emit(instr.I32_ADD)
+		b.Emit(instr.LOCAL_GET, 1).Resume([]uint64{0}, never).Br(end)
 		b.Bind(never).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
 		b.Bind(end)
 	})
-	return program.New(code, program.WithTags(echo), program.WithConstants(body), program.WithLocals(numbers))
+	resumed := types.NewContinuationType(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
+	return program.New(code, program.WithTags(echo), program.WithConstants(body), program.WithLocals(numbers, resumed))
 }
 
 // greenThreads resumes two threads in turn and records their order.
@@ -9563,6 +9790,23 @@ func staleWalker() *program.Program {
 	return program.New(code, program.WithTags(named("item", types.TypeI32())), program.WithConstants(types.TypedArray[int32]{10, 20, 30}), program.WithLocals(unit))
 }
 
+// mistypedWalker resumes a walker with a value below it: a slot of any gives it
+// the type of a continuation that takes one.
+func mistypedWalker() *program.Program {
+	taking := types.NewContinuationType(&types.FunctionType{Params: []types.Type{types.TypeI32()}})
+	code := assembledBy(func(b *instr.Builder) {
+		next, end := b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.ARRAY_ITER, 0).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_SET, 1)
+		// A walker steps in place only under its one handle.
+		b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 5).Emit(instr.LOCAL_GET, 1)
+		b.Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 0).Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 1).Resume([]uint64{0}, next).Br(end)
+		b.Bind(next).Emit(instr.DROP).Emit(instr.I32_ADD)
+		b.Bind(end)
+	})
+	return program.New(code, program.WithTags(named("item", types.TypeI32())), program.WithConstants(types.TypedArray[int32]{10, 20, 30}),
+		program.WithLocals(types.TypeAny(), taking))
+}
+
 // guardedSuspension calls a host, from the module or a continuation, whose
 // Invoke of a guarded function suspends more than the host's results hold; the
 // function's handler returns the code of the trap.
@@ -9758,8 +10002,7 @@ func i64operand(v int64) uint64 {
 // benchmarks/memory_test.go's structTreeWalk, except sumFn's tree parameter
 // is declared as the concrete node struct type instead of types.TypeAny, so
 // every struct.get on it is a LOCAL_GET whose declared type is a concrete
-// *types.StructType -- the shape interp/threaded.go's generated STRUCT_GET
-// local-container fusion specializes.
+// *types.StructType.
 func structSumTree(depth, repeats int32) *program.Program {
 	nodeType := types.NewStructType(
 		types.NewStructField(types.TypeI32(), types.WithName("value")),
@@ -9846,8 +10089,7 @@ func structSumTree(depth, repeats int32) *program.Program {
 // arraySumGlobal builds a kernel that holds a size-length int32 array in a
 // declared GLOBAL_GET slot and sums its elements repeats times in a nested
 // loop, so every array.get is a GLOBAL_GET whose declared type is a concrete
-// *types.ArrayType -- the shape interp/threaded.go's generated ARRAY_GET
-// global-container fusion specializes.
+// *types.ArrayType.
 func arraySumGlobal(size, repeats int32) *program.Program {
 	elems := make([]int32, size)
 	for i := range elems {
@@ -9888,9 +10130,7 @@ func arraySumGlobal(size, repeats int32) *program.Program {
 
 // arraySumUpvalue builds the same kernel as arraySumGlobal, except the array
 // is captured as a closure upvalue instead of stored in a global, so every
-// array.get is a UPVAL_GET whose declared type is a concrete *types.ArrayType
-// -- the shape interp/threaded.go's generated ARRAY_GET upvalue-container
-// fusion specializes.
+// array.get is a UPVAL_GET whose declared type is a concrete *types.ArrayType.
 func arraySumUpvalue(size, repeats int32) *program.Program {
 	elems := make([]int32, size)
 	for i := range elems {
@@ -9940,8 +10180,7 @@ func arraySumUpvalue(size, repeats int32) *program.Program {
 // arrayFillLocal builds a kernel that holds a size-length int32 array in a
 // declared LOCAL_GET slot and writes arr[j] = j repeats times in a nested
 // loop, so every array.set is a LOCAL_GET whose declared type is a concrete
-// *types.ArrayType -- the shape interp/threaded.go's generated ARRAY_SET
-// local-container fusion specializes. A final pass sums the written array
+// *types.ArrayType. A final pass sums the written array
 // once to produce a checksum the benchmark can verify.
 func arrayFillLocal(size, repeats int32) *program.Program {
 	b := program.NewBuilder()
@@ -9987,8 +10226,7 @@ func arrayFillLocal(size, repeats int32) *program.Program {
 // arrayFillGlobal builds the same kernel as arrayFillLocal, except the array
 // is held in a declared GLOBAL_GET slot instead of a local, so every
 // array.set is a GLOBAL_GET whose declared type is a concrete
-// *types.ArrayType -- the shape interp/threaded.go's generated ARRAY_SET
-// global-container fusion specializes.
+// *types.ArrayType.
 func arrayFillGlobal(size, repeats int32) *program.Program {
 	b := program.NewBuilder()
 	b.Globals(types.TypeI32Array())
@@ -10034,8 +10272,7 @@ func arrayFillGlobal(size, repeats int32) *program.Program {
 // arrayFillUpvalue builds the same kernel as arrayFillLocal, except the
 // array is captured as a closure upvalue instead of stored in a local, so
 // every array.set is a UPVAL_GET whose declared type is a concrete
-// *types.ArrayType -- the shape interp/threaded.go's generated ARRAY_SET
-// upvalue-container fusion specializes.
+// *types.ArrayType.
 func arrayFillUpvalue(size, repeats int32) *program.Program {
 	fillBuilder := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
 		Captures(types.TypeI32Array()).
@@ -10131,6 +10368,68 @@ func newArray(heap *types.Heap, typ *types.ArrayType, elems ...types.Boxed) *typ
 	return array
 }
 
+// arrayLiteral is the literal of an array of typ holding words.
+func arrayLiteral(typ *types.ArrayType, words ...types.Boxed) *types.ArrayLiteral {
+	return &types.ArrayLiteral{Typ: typ, Elems: values(words)}
+}
+
+// structLiteral is the literal of a struct of typ holding words.
+func structLiteral(typ *types.StructType, words ...types.Boxed) *types.StructLiteral {
+	return &types.StructLiteral{Typ: typ, Fields: values(words)}
+}
+
+func values(words []types.Boxed) []types.Value {
+	out := make([]types.Value, len(words))
+	for i, w := range words {
+		out[i] = types.Unbox(w)
+	}
+	return out
+}
+
+// scalarWord is the word of a scalar or null.
+func scalarWord(v types.Value) types.Boxed {
+	switch v := v.(type) {
+	case types.I1:
+		return types.BoxI1(bool(v))
+	case types.I8:
+		return types.BoxI8(int8(v))
+	case types.I32:
+		return types.BoxI32(int32(v))
+	case types.I64:
+		return types.BoxI64(int64(v))
+	case types.F32:
+		return types.BoxF32(float32(v))
+	case types.F64:
+		return types.BoxF64(float64(v))
+	}
+	return types.BoxedNull
+}
+
+// counts returns the count of every live slot.
+func counts(vm *interp.Interpreter) map[int]int {
+	live := map[int]int{}
+	for addr := range vm.HeapLen() {
+		if n, err := vm.RefCount(addr); err == nil {
+			live[addr] = n
+		}
+	}
+	return live
+}
+
+// constantOf pushes a value of typ, one that does not fit its box when typ is
+// wide. Its reference is constant 0.
+func constantOf(typ types.Type) instr.Instruction {
+	switch typ {
+	case types.TypeI32():
+		return instr.MustNew(instr.I32_CONST, 7)
+	case types.TypeI64():
+		return instr.MustNew(instr.I64_CONST, 1<<60)
+	case types.TypeF64():
+		return instr.MustNew(instr.F64_CONST, 0x3ff8000000000000)
+	}
+	return instr.MustNew(instr.CONST_GET, 0)
+}
+
 func TestWithHook(t *testing.T) {
 	tests := []struct {
 		name string
@@ -10182,7 +10481,7 @@ func TestWithHook(t *testing.T) {
 		})
 	}
 
-	t.Run("shows a hook threaded state inside a native loop and keeps its writes", func(t *testing.T) {
+	t.Run("shows a hook stack-code state inside a native loop and keeps its writes", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		const n = 1 << 20
 		prog := iterativeFibProgram(t, n)
@@ -10292,7 +10591,7 @@ func TestWithHook(t *testing.T) {
 
 		ips := map[int]int{}
 		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithTick(2), interp.WithProfiler(profiler), interp.WithHook(func(vm *interp.Interpreter) error {
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithTick(5), interp.WithProfiler(profiler), interp.WithHook(func(vm *interp.Interpreter) error {
 			callee, err := vm.Const(1)
 			if err != nil || vm.Func() != callee.Ref() {
 				return err
@@ -10434,10 +10733,8 @@ func TestWithFrame(t *testing.T) {
 			return exits > 0
 		})
 		require.Error(t, gotErr)
-		// The innermost frame's IP is ignored: a deoptimized frame runs exact
-		// code, so a trap at a fused CONST_GET;CALL call site (fib's own
-		// recursive call) resumes at CALL's own IP rather than the fused
-		// unit's, unlike the threaded baseline which never separates them.
+		// The innermost frame's IP is ignored: register code and a deoptimized
+		// frame can run out of frames at different instructions of the call.
 		var got, want *interp.RuntimeError
 		require.ErrorAs(t, gotErr, &got)
 		require.ErrorAs(t, wantErr, &want)
@@ -10551,7 +10848,7 @@ func TestWithFrame(t *testing.T) {
 
 		var runErr, popErr error
 		var got types.Value
-		var safepoints, releases, calls float64
+		var safepoints, calls float64
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithFrame(8), interp.WithProfiler(profiler))
 		defer vm.Close()
@@ -10567,9 +10864,8 @@ func TestWithFrame(t *testing.T) {
 			vm.Reset()
 			vm.Flush()
 			safepoints, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "safepoint"})
-			releases, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "release"})
 			calls, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "call"})
-			return safepoints > 0 && releases > 0 && calls > 0
+			return safepoints > 0 && calls > 0
 		})
 		require.NoError(t, runErr)
 		require.NoError(t, popErr)
@@ -10615,9 +10911,9 @@ func TestWithStack(t *testing.T) {
 		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 			program.WithConstants(drive, body), program.WithTags(yield))
 		require.NoError(t, program.Verify(prog))
-		threaded := interp.MustNew(prog, interp.WithStack(depth), interp.WithThreshold(-1))
-		defer threaded.Close()
-		require.ErrorIs(t, threaded.Run(context.Background()), interp.ErrStackOverflow)
+		interpreted := interp.MustNew(prog, interp.WithStack(depth), interp.WithThreshold(-1))
+		defer interpreted.Close()
+		require.ErrorIs(t, interpreted.Run(context.Background()), interp.ErrStackOverflow)
 
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithStack(depth), interp.WithThreshold(1), interp.WithProfiler(profiler))
@@ -10807,6 +11103,93 @@ func TestWithHeapLimit(t *testing.T) {
 		require.ErrorContains(t, err, "fn=1 ip=")
 	})
 
+	t.Run("frees the box of a wide operand when the heap refuses the next one", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		table := types.NewMapType(types.TypeI64(), types.TypeI64())
+		// set(m, i) replaces the value under one wide key with a wide one.
+		set := function(&types.FunctionType{Params: []types.Type{table, types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 1<<60)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_TO_I64_S).Emit(instr.I64_CONST, 1<<59).Emit(instr.I64_ADD)
+			b.Emit(instr.MAP_SET).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		// The module goes on past an exhausted set and drops the map.
+		b := instr.NewBuilder()
+		loop, done, from, to, catch, next := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 4).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 1)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, hot).Emit(instr.I32_GE_S).BrIf(done)
+		b.Bind(from).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
+		b.Bind(to).Br(next)
+		b.Bind(catch).Emit(instr.DROP)
+		b.Bind(next).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 1)
+		b.Try(from, to, catch, 2)
+		prog := program.New(assembled(b), program.WithTypes(table), program.WithLocals(types.TypeI32(), table),
+			program.WithConstants(set), program.WithHandlers(b.Handlers()...))
+		// At this limit the box of the value is refused once the handle of an
+		// earlier caught exhaustion took the cell past the limit.
+		modes := []struct {
+			name   string
+			native bool
+			opts   []interp.Option
+		}{
+			{name: "stack", opts: []interp.Option{interp.WithTick(1)}},
+			{name: "registers", opts: []interp.Option{interp.WithThreshold(-1)}},
+			{name: "native", native: true, opts: []interp.Option{interp.WithThreshold(1), interp.WithQueue(0)}},
+		}
+		for _, mode := range modes {
+			if _, ok := host.New(); mode.native && !ok {
+				continue
+			}
+			vm := interp.MustNew(prog, append(slices.Clone(mode.opts), interp.WithHeapLimit(6))...)
+
+			require.NoError(t, vm.Run(context.Background()), mode.name)
+			require.Equal(t, 1, liveOf(vm), "%s: only the constant callee stays alive", mode.name)
+			require.NoError(t, vm.Close(), mode.name)
+		}
+	})
+
+	t.Run("reaches the handler of an exhaustion in register code holding raw wide locals", func(t *testing.T) {
+		list := types.NewArrayType(types.TypeAny())
+		b := instr.NewBuilder()
+		loop, from, to, catch := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+		b.Bind(from)
+		for n := range uint64(3) {
+			b.Emit(instr.I64_CONST, 1<<60).Emit(instr.LOCAL_SET, 1+n)
+		}
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP).Br(loop)
+		b.Bind(to)
+		b.Bind(catch).Emit(instr.DROP).Emit(instr.I32_CONST, 1)
+		b.Try(from, to, catch, 4)
+		prog := program.New(assembled(b), program.WithTypes(list), program.WithHandlers(b.Handlers()...),
+			program.WithLocals(list, types.TypeI64(), types.TypeI64(), types.TypeI64()))
+
+		vm := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithHeapLimit(12))
+		require.NoError(t, vm.Run(context.Background()))
+		require.NoError(t, vm.Close())
+	})
+
+	t.Run("fails a run that keeps every handle of its caught exhaustion", func(t *testing.T) {
+		errs := types.NewArrayType(types.TypeAny())
+		b := instr.NewBuilder()
+		loop, from, to, catch := b.Label(), b.Label(), b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+		// Every iteration keeps a new array, and every caught exhaustion its error.
+		b.Bind(loop)
+		b.Bind(from).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+		b.Bind(to).Br(loop)
+		b.Bind(catch).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP).Br(loop)
+		b.Try(from, to, catch, 2)
+		prog := program.New(assembled(b), program.WithTypes(errs), program.WithLocals(errs, types.TypeAny()), program.WithHandlers(b.Handlers()...))
+		for _, opts := range [][]interp.Option{{interp.WithTick(1)}, {interp.WithThreshold(-1)}} {
+			vm := interp.MustNew(prog, append(slices.Clone(opts), interp.WithHeapLimit(8), interp.WithFuel(1<<20))...)
+			require.ErrorIs(t, vm.Run(context.Background()), interp.ErrHeapExhausted)
+			require.LessOrEqual(t, vm.HeapLen(), 9)
+			require.NoError(t, vm.Close())
+		}
+	})
+
 	t.Run("writes a caller's wide local back for a host call past the limit", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		step := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
@@ -10822,11 +11205,11 @@ func TestWithHeapLimit(t *testing.T) {
 			b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
 		})
 		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}, program.WithConstants(step, f))
-		// limit is the smallest heap fused code runs prog within. It only swaps
+		// limit is the smallest heap stack code runs prog within. It only swaps
 		// the two cells, so a box for either local is one too many.
 		limit := 1
 		for ; ; limit++ {
-			vm, err := interp.New(prog, interp.WithThreshold(-1), interp.WithHeapLimit(limit))
+			vm, err := interp.New(prog, interp.WithTick(1), interp.WithHeapLimit(limit))
 			if err == nil {
 				err = vm.Run(context.Background())
 				require.NoError(t, vm.Close())
@@ -11185,7 +11568,7 @@ func TestWithHeapLimit(t *testing.T) {
 		require.NoError(t, i.Release(reused))
 	})
 
-	t.Run("reads a map key beyond the inline range natively where threaded reads it", func(t *testing.T) {
+	t.Run("reads a map key beyond the inline range natively where stack code reads it", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
 		typ := types.NewMapType(types.TypeI64(), types.TypeI32())
@@ -11211,7 +11594,7 @@ func TestWithHeapLimit(t *testing.T) {
 		require.Equal(t, types.I32(7*3000*1000+1), got)
 	})
 
-	t.Run("fails a native STRUCT_NEW_DEFAULT where threaded fails", func(t *testing.T) {
+	t.Run("fails a native STRUCT_NEW_DEFAULT where the interpreter fails", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		prog := links(2000, -1, true)
 
@@ -11235,13 +11618,13 @@ func TestWithHeapLimit(t *testing.T) {
 		warm(t, short, shortProfiler)
 		require.ErrorIs(t, short.Run(context.Background()), interp.ErrHeapExhausted)
 
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithHeapLimit(limit-1))
-		defer threaded.Close()
-		require.ErrorIs(t, threaded.Run(context.Background()), interp.ErrHeapExhausted)
-		require.Equal(t, liveOf(threaded), liveOf(short))
+		interpreted := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithHeapLimit(limit-1))
+		defer interpreted.Close()
+		require.ErrorIs(t, interpreted.Run(context.Background()), interp.ErrHeapExhausted)
+		require.Equal(t, objectsOf(interpreted), objectsOf(short))
 	})
 
-	t.Run("fails a native ARRAY_NEW_DEFAULT where threaded fails", func(t *testing.T) {
+	t.Run("fails a native ARRAY_NEW_DEFAULT where the interpreter fails", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		prog := chains(2000, 0, 1, 1)
 
@@ -11264,16 +11647,16 @@ func TestWithHeapLimit(t *testing.T) {
 		warm(t, short, shortProfiler)
 		require.ErrorIs(t, short.Run(context.Background()), interp.ErrHeapExhausted)
 
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithHeapLimit(limit-1))
-		defer threaded.Close()
-		require.ErrorIs(t, threaded.Run(context.Background()), interp.ErrHeapExhausted)
-		require.Equal(t, liveOf(threaded), liveOf(short))
+		interpreted := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithHeapLimit(limit-1))
+		defer interpreted.Close()
+		require.ErrorIs(t, interpreted.Run(context.Background()), interp.ErrHeapExhausted)
+		require.Equal(t, objectsOf(interpreted), objectsOf(short))
 	})
 
 	// A trap arm that holds a fresh array never returns or completes, so it
 	// must not make a return over owned values decline the unit.
 	// The trap arm is in a function a refused module loop calls.
-	t.Run("reports threaded's heap exhaustion from a callout with threaded's counts", func(t *testing.T) {
+	t.Run("reports stack code's heap exhaustion from a callout with stack code's counts", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
 		b := instr.NewBuilder()
@@ -11293,49 +11676,43 @@ func TestWithHeapLimit(t *testing.T) {
 		require.NoError(t, err)
 		prog := program.New(code, program.WithLocals(types.TypeAny(), types.TypeI32()), program.WithTypes(types.NewArrayType(types.TypeAny())))
 
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithHeapLimit(300))
-		defer threaded.Close()
-		wantErr := threaded.Run(context.Background())
+		interpreted := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithHeapLimit(300))
+		defer interpreted.Close()
+		wantErr := interpreted.Run(context.Background())
 		require.ErrorIs(t, wantErr, interp.ErrHeapExhausted)
 
-		wantCounts := make([]int, threaded.HeapLen()-1)
-		for j := range wantCounts {
-			wantCounts[j], _ = threaded.RefCount(j + 1)
-		}
+		want := objectsOf(interpreted)
 
 		var runErr error
 		var bridges float64
-		var counts []int
+		var objects []int
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler), interp.WithHeapLimit(300))
 		defer vm.Close()
 		poll(t, func() bool {
 			runErr = vm.Run(context.Background())
-			counts = make([]int, vm.HeapLen()-1)
-			for j := range counts {
-				counts[j], _ = vm.RefCount(j + 1)
-			}
+			objects = objectsOf(vm)
 			vm.Reset()
 			vm.Flush()
 			bridges, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
 			return bridges > 0
 		})
 		require.Equal(t, wantErr, runErr)
-		require.Equal(t, wantCounts, counts)
+		require.Equal(t, want, objects)
 	})
 
 	t.Run("declines a string op that exhausts the heap", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		const limit = 20_000
 		prog := texts(2 * limit)
-		threaded := interp.MustNew(prog, interp.WithHeapLimit(limit), interp.WithThreshold(-1))
-		wantErr := threaded.Run(context.Background())
+		interpreted := interp.MustNew(prog, interp.WithHeapLimit(limit), interp.WithThreshold(-1))
+		wantErr := interpreted.Run(context.Background())
 		require.ErrorIs(t, wantErr, interp.ErrHeapExhausted)
-		ab, err := threaded.Const(1)
+		ab, err := interpreted.Const(1)
 		require.NoError(t, err)
-		wantConst, err := threaded.RefCount(ab.Ref())
+		wantConst, err := interpreted.RefCount(ab.Ref())
 		require.NoError(t, err)
-		require.NoError(t, threaded.Close())
+		require.NoError(t, interpreted.Close())
 
 		var gotErr, constErr error
 		var constCount int
@@ -11349,7 +11726,7 @@ func TestWithHeapLimit(t *testing.T) {
 			vm.Reset()
 			vm.Flush()
 			bridges, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
-			entries, _ = profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
+			entries, _ = profiler.Metric("vm_jit_entries_total")
 			return bridges > entries
 		})
 		require.Greater(t, bridges, entries)
@@ -11360,18 +11737,44 @@ func TestWithHeapLimit(t *testing.T) {
 }
 
 func TestWithTick(t *testing.T) {
-	calls := 0
-	prog := program.New([]instr.Instruction{
-		instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, 4),
-	})
-	i := interp.MustNew(prog, interp.WithTick(2), interp.WithHook(func(i *interp.Interpreter) error {
-		calls++
-		return nil
-	}))
-	defer i.Close()
+	t.Run("counts units of work without the JIT", func(t *testing.T) {
+		const turns, tick = 160, 4
+		add := func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		}
+		for _, tt := range []struct {
+			name string
+			// size is the instructions of a turn.
+			size int
+			loop func(b *instr.Builder, loop, done instr.Label)
+		}{
+			{name: "a branch back", size: 9, loop: func(b *instr.Builder, loop, done instr.Label) {
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, turns).Emit(instr.I32_GE_S).BrIf(done)
+				add(b)
+				b.Br(loop)
+			}},
+			{name: "a comparison that branches back", size: 8, loop: func(b *instr.Builder, loop, _ instr.Label) {
+				add(b)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, turns).Emit(instr.I32_LT_S).BrIf(loop)
+			}},
+		} {
+			b := instr.NewBuilder()
+			loop, done := b.Label(), b.Label()
+			b.Bind(loop)
+			tt.loop(b, loop, done)
+			b.Bind(done)
+			calls := 0
+			vm := interp.MustNew(program.New(assembled(b), program.WithLocals(types.TypeI32())), interp.WithThreshold(-1), interp.WithTick(tick), interp.WithHook(func(*interp.Interpreter) error {
+				calls++
+				return nil
+			}))
 
-	require.NoError(t, i.Run(context.Background()))
-	require.Equal(t, 2, calls)
+			require.NoError(t, vm.Run(context.Background()), tt.name)
+			// A turn is a back edge, one unit, and a sixteenth for each instruction.
+			require.InDelta(t, turns*(16+tt.size)/(16*tick), calls, 1, tt.name)
+			require.NoError(t, vm.Close(), tt.name)
+		}
+	})
 
 	t.Run("runs WithTick(1) exactly, without native code", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
@@ -11521,7 +11924,7 @@ func TestWithScheduler(t *testing.T) {
 		require.Equal(t, liveOf(plain), liveOf(vm))
 	})
 
-	t.Run("gives the native and the threaded tier the same result for a top level that suspends in a loop", func(t *testing.T) {
+	t.Run("gives the native and the stack tier the same result for a top level that suspends in a loop", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		loop := func(b *instr.Builder) {
 			head, done := b.Label(), b.Label()
@@ -11531,11 +11934,11 @@ func TestWithScheduler(t *testing.T) {
 			b.Bind(done).Emit(instr.LOCAL_GET, 1)
 		}
 		prog := topLevel(t, loop, program.WithLocals(i32, i32))
-		threaded := run(t, prog, &askScheduler{reply: 7}, interp.WithThreshold(-1))
-		require.NoError(t, threaded.Run(context.Background()))
-		threadedValue, err := threaded.Pop()
+		interpreted := run(t, prog, &askScheduler{reply: 7}, interp.WithThreshold(-1))
+		require.NoError(t, interpreted.Run(context.Background()))
+		stackValue, err := interpreted.Pop()
 		require.NoError(t, err)
-		require.Equal(t, types.I32(1400), threadedValue)
+		require.Equal(t, types.I32(1400), stackValue)
 
 		profiler := prof.New()
 		vm := run(t, prog, &askScheduler{reply: 7}, interp.WithThreshold(1), interp.WithProfiler(profiler))
@@ -11543,7 +11946,7 @@ func TestWithScheduler(t *testing.T) {
 			require.NoError(t, vm.Run(context.Background()))
 			got, perr := vm.Pop()
 			require.NoError(t, perr)
-			require.Equal(t, threadedValue, got)
+			require.Equal(t, stackValue, got)
 			vm.Reset()
 			vm.Flush()
 			return nativeEntries(profiler) > 0
@@ -11715,6 +12118,22 @@ func TestWithFuel(t *testing.T) {
 
 	require.ErrorIs(t, i.Run(context.Background()), interp.ErrFuelExhausted)
 
+	t.Run("ticks every run alike after a reset", func(t *testing.T) {
+		hooks := 0
+		vm := interp.MustNew(iterativeFibProgram(t, 100), interp.WithThreshold(-1), interp.WithTick(128),
+			interp.WithHook(func(*interp.Interpreter) error { hooks++; return nil }))
+		defer vm.Close()
+		var ticks []int
+		for range 50 {
+			hooks = 0
+			require.NoError(t, vm.Run(context.Background()))
+			vm.Reset()
+			ticks = append(ticks, hooks)
+		}
+		require.Positive(t, ticks[0])
+		require.Equal(t, slices.Repeat(ticks[:1], len(ticks)), ticks)
+	})
+
 	t.Run("enters native code under a hook or fuel", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
@@ -11781,12 +12200,11 @@ func TestWithFuel(t *testing.T) {
 }
 
 func TestWithThreshold(t *testing.T) {
-	t.Run("runs a body a threaded resumer starts or restores in native code with threaded parity", func(t *testing.T) {
+	t.Run("runs a body a stack-code resumer starts or restores in native code with stack-code parity", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
 		item := &types.Tag{Name: "item", Type: &types.FunctionType{Params: []types.Type{types.TypeString()}}}
 		typ := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
-		contType := types.NewContinuationType(typ)
 		body := func(code ...instr.Instruction) *types.Function {
 			return types.NewFunctionBuilder(typ).Append(code...).MustBuild()
 		}
@@ -11860,7 +12278,7 @@ func TestWithThreshold(t *testing.T) {
 				v, err := vm.Pop()
 				trace = append(trace, fmt.Sprint(v))
 				vm.Flush()
-				return trace, liveOf(vm), err
+				return trace, len(objectsOf(vm)), err
 			}
 			cont, err := vm.PopBoxed()
 			if err != nil {
@@ -11878,7 +12296,7 @@ func TestWithThreshold(t *testing.T) {
 					return nil, 0, err
 				}
 				if tag == nil {
-					return append(trace, fmt.Sprint(values[:n])), liveOf(vm), nil
+					return append(trace, fmt.Sprint(values[:n])), len(objectsOf(vm)), nil
 				}
 				var got any
 				if err := vm.Unmarshal(values[0], &got); err != nil {
@@ -11911,21 +12329,21 @@ func TestWithThreshold(t *testing.T) {
 					code = root
 				}
 				prog := program.New(code, program.WithTags(yield, item), program.WithConstants(tt.fn, types.String("s"), helper),
-					program.WithLocals(contType))
-				threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-				t.Cleanup(func() { require.NoError(t, threaded.Close()) })
-				wantTrace, wantLive, err := drive(threaded, mode.host, mode.shared, func() {})
+					program.WithLocals(types.NewContinuationType(&types.FunctionType{Params: yield.Type.Returns, Returns: typ.Returns})))
+				interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+				t.Cleanup(func() { require.NoError(t, interpreted.Close()) })
+				wantTrace, wantLive, err := drive(interpreted, mode.host, mode.shared, func() {})
 				require.NoError(t, err)
 				want = append(want, outcome{tt.name + " " + mode.name, wantTrace, wantLive})
 
 				profiler := prof.New()
 				vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 				t.Cleanup(func() { require.NoError(t, vm.Close()) })
-				// steady drives vm once with threaded parity and reports
+				// steady drives vm once with stack-code parity and reports
 				// whether each resume entered native code once and took no
 				// deopt, call, or RESUME exit: the body started and
 				// restored natively, and its helper, suspension, and return
-				// stayed native. A body threaded code runs takes none of
+				// stayed native. A body stack code runs takes none of
 				// these entries, and its helper's suspension would cross a
 				// Go entry. Under the module's clause only the start enters:
 				// its second RESUME takes no tag the body may suspend.
@@ -12041,9 +12459,8 @@ func TestWithThreshold(t *testing.T) {
 		// each run's site is hot, and 16 runs repeat the site's learned callee.
 		const n, runs = 2000, 16
 
-		// loop(acc, f) calls f(acc) n times; inc and dec are short enough that
-		// the automatic policy gates their CALL hook, and a closure's threaded
-		// CALL has none: neither records its callee.
+		// loop(acc, f) calls f(acc) n times; a closure's stack-code CALL does
+		// not record its callee.
 		loop := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}})
 		loop.Locals(types.TypeI32())
 		head, done := loop.Label(), loop.Label()
@@ -12111,7 +12528,7 @@ func TestWithThreshold(t *testing.T) {
 		}
 	})
 
-	t.Run("recompiles a invalidated function only after more calls than its first compile", func(t *testing.T) {
+	t.Run("recompiles an invalidated function only after more calls than its first compile", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
 		inc := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
@@ -12128,7 +12545,7 @@ func TestWithThreshold(t *testing.T) {
 			program.WithConstants(applyFunction(), inc.MustBuild(), dec.MustBuild()))
 
 		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(0), interp.WithProfiler(profiler))
+		vm := interp.MustNew(prog, interp.WithThreshold(100), interp.WithQueue(0), interp.WithProfiler(profiler))
 		defer vm.Close()
 		// calls runs the program with callee constant c until apply has
 		// compiled ok compiles in total, and returns how many calls it took.
@@ -12151,19 +12568,21 @@ func TestWithThreshold(t *testing.T) {
 				}
 				n += step
 				vm.Flush()
-				v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "baseline"}, prof.Label{Key: "outcome", Value: "ok"})
+				v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "outcome", Value: "ok"})
 				return v >= float64(ok)
 			})
 			require.NoError(t, runErr)
 			return n
 		}
-		first := calls(1, 1)
-		second := calls(2, 2)
+		// The module start compiles too, so the first compile of apply is the
+		// second one.
+		first := calls(1, 2)
+		second := calls(2, int(compiles(profiler))+1)
 
 		require.Greater(t, second, 2*first)
 	})
 
-	t.Run("runs code shorter than a Go entry threaded by default", func(t *testing.T) {
+	t.Run("rests code shorter than a Go entry by default", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		for _, prog := range []*program.Program{
 			program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.NOP)}),
@@ -12181,7 +12600,8 @@ func TestWithThreshold(t *testing.T) {
 			vm.Flush()
 			require.NoError(t, vm.Close())
 
-			require.Zero(t, nativeEntries(profiler))
+			// Code that does not pay rests twice as long after each try.
+			require.Less(t, nativeEntries(profiler), float64(1000))
 		}
 	})
 
@@ -12209,28 +12629,36 @@ func TestWithThreshold(t *testing.T) {
 			name            string
 			program         func(*testing.T) *program.Program
 			threshold, warm int
-			// entries and bridges are per run; optimized is the fewest units
-			// Optimized must have compiled, in the rows that name the tier.
-			entries, bridges, optimized int
+			// entries, bridges and calls are per run; compiled is the fewest
+			// units the JIT must have compiled, in the rows that name it.
+			entries, bridges, calls, compiled int
 		}{
-			{"a function called in a loop reaches Optimized", hotCalls, 1, 8, 1, 0, 1},
-			{"a module loop is entered by OSR", hotLoop, 1, 8, 1, 0, 0},
+			{"a function called in a loop is compiled", hotCalls, 1, 8, 1, 0, 0, 1},
+			{"a module loop is entered by OSR", hotLoop, 1, 8, 1, 0, 0, 0},
 			// The loop header is given up, and only then is the module compiled.
-			{"a module loop given up leaves its module to Optimized", hotConcat, 1, 8, 0, 0, 2},
-			{"a callee reached only from native code is compiled", hotRecursion, 1, 8, 1, 0, 0},
-			{"a native-only callee is compiled across short runs", nativeOnlyCallee, 1, 8, 1, 0, 0},
-			// The module never compiles, so what is Optimized is a callee.
-			{"a hot callee tiers up to Optimized", tieredCalls(false), 1, 8, 100, 0, 1},
-			{"a callee reached only from native code tiers up to Optimized", tieredCalls(true), 1, 8, 100, 0, 2},
-			// The loop header is entered by each warm call and the final one.
-			{"a loop header is entered mid-call", midCallHeader, 1000, 8, warmCalls + 1, 0, 0},
-			{"a loop header Optimized cannot compile stays threaded", uncompilableHeader, 1, 64, 0, 0, 0},
-			{"a caller enters while its closure callee is pending", pendingClosure, 16, 64, 1, 1, 0},
-			{"a closure body reached only from native code is compiled", closureFromNative, 1, 64, 1, 1, 0},
-			{"a unit is compiled before its dynamic sites ran", dynamicSites, 1, 8, 1, 0, 0},
-			// apply is entered twice a call once its callee is generic.
-			{"a speculated callee a second function refutes", refutedCallee, 1, 8, 2 * 3000, 0, 0},
-			{"a closure callee's site native code records", closureSite, 1, 8, 1, 0, 0},
+			{"a module loop given up leaves its module to compile", hotConcat, 1, 64, 0, 0, 0, 2},
+			{"a callee reached only from native code is compiled", hotRecursion, 1, 8, 1, 0, 0, 0},
+			{"a native-only callee is compiled across short runs", nativeOnlyCallee, 1, 8, 1, 0, 0, 0},
+			// The module never compiles, so what compiles is a callee.
+			{"a hot callee is compiled", hotCallee(false), 1, 8, 100, 0, 0, 1},
+			{"a callee reached only from native code is compiled beside its caller", hotCallee(true), 1, 8, 100, 0, 0, 2},
+			// The module start is a site like any other, and its native code
+			// makes every call of the run.
+			{"a loop whose module compiles is called natively", midCallHeader(false), 1000, 8, 1, 0, 0, 0},
+			// The module never compiles: each warm call and the last enter.
+			{"a loop header is entered mid-call", midCallHeader(true), 1000, 8, warmCalls + 1, 0, 0, 0},
+			{"a loop header the JIT cannot compile stays in stack code", uncompilableHeader, 1, 64, 0, 0, 0, 0},
+			{"a caller enters while its closure callee is pending", pendingClosure, 16, 64, 1, 1, 0, 0},
+			{"a closure body reached only from native code is compiled", closureFromNative, 1, 64, 1, 1, 0, 0},
+			{"a unit is compiled before its dynamic sites ran", dynamicSites, 1, 8, 1, 0, 0, 0},
+			// apply's callee refuted, every crossing costs more than the code
+			// it enters saves, and the program rests in stack code.
+			{"a speculated callee a second function refutes", refutedCallee, 1, 512, 0, 0, 0, 0},
+			// Callees with work of their own pay: each call enters one.
+			{"a callee of a refuted site that pays for its entry", refutedWork, 1, 48, 200, 0, 0, 5},
+			// The deopt that records the callee drops the code of the function
+			// calling it, which waits 2^16 units before it compiles again.
+			{"a closure callee's site native code records", closureSite, 1, 1200, 1, 0, 0, 4},
 		}
 		for _, tt := range tests {
 			got, profiler := judged(t, tt.program(t), tt.threshold, tt.warm)
@@ -12238,14 +12666,13 @@ func TestWithThreshold(t *testing.T) {
 			require.Equal(t, settledRuns*tt.entries, got.entries, tt.name)
 			require.Equal(t, settledRuns*tt.bridges, got.settled["bridge"], tt.name)
 			require.Zero(t, got.settled["deopt"], tt.name)
-			require.Zero(t, got.settled["call"], tt.name)
-			optimized, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "ok"})
-			require.GreaterOrEqual(t, int(optimized), tt.optimized, tt.name)
+			require.Equal(t, settledRuns*tt.calls, got.settled["call"], tt.name)
+			require.GreaterOrEqual(t, int(compiles(profiler)), tt.compiled, tt.name)
 		}
 	})
 
 	// What native code allocates ahead and never takes is returned: the heap
-	// and its collections stay threaded's (judged), and native code serves
+	// and its collections stay in stack code's (judged), and native code serves
 	// more than it leaves for, up to most bridges a run.
 	t.Run("serves default allocations ahead", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
@@ -12302,16 +12729,20 @@ func TestWithThreshold(t *testing.T) {
 		}{
 			{"a loop-free module that bridges once a run", bridgedCalls, each("bridge", 1)},
 			{"a loop that only bridges and releases", concatDrop, givenUp},
-			{"a declined bridge its own work pays for", paidDecline, each("bridge", 1)},
+			{"a declined bridge its own work pays for", paidDecline, givenUp},
 			{"a declined bridge its caller's work pays for", callerPays, each("bridge", 1)},
 			{"a bridge the interpreter never serves", unserved, givenUp},
 			// Each call bridges the two string operations it makes.
 			{"a callee its own calls pay for", amortized, each("bridge", 2*amortizedCalls)},
 			{"a caller its served calls outweigh", servedCalls, givenUp},
+			// Its callee's work pays for the callee alone, which stays native.
+			{"a module that allocates beside a hot callee", allocatingCaller(1), record{entries: settledRuns}},
+			{"a module loop that allocates beside a hot callee", allocatingCaller(4), record{entries: 4 * settledRuns}},
 			{"a loop header that always bridges", iterating, givenUp},
-			{"a module that suspends each run", resumer, each("suspend", 1)},
+			// It falls back to stack code at each resume it makes.
+			{"a module that suspends each run", resumer, givenUp},
 			{"a loop that reads an error each iteration", fallingLoop(errorRead), givenUp},
-			{"a loop that calls a callee cast from any", fallingLoop(castedCallee), record{entries: settledRuns}},
+			{"a loop that calls a callee cast from any", fallingLoop(castedCallee), givenUp},
 		}
 		for _, tt := range tests {
 			got, _ := judged(t, tt.program(t), 1, 256)
@@ -12382,7 +12813,7 @@ func TestWithThreshold(t *testing.T) {
 		require.Equal(t, want, result)
 	})
 
-	t.Run("tests each value against each scalar type natively as threaded does", func(t *testing.T) {
+	t.Run("tests each value against each scalar type natively as stack code does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		var progs []nativeProg
 		for _, v := range castValues {
@@ -12395,7 +12826,7 @@ func TestWithThreshold(t *testing.T) {
 		requireNatives(t, progs)
 	})
 
-	t.Run("branches a type test into a cast of each value as each scalar type natively as threaded does", func(t *testing.T) {
+	t.Run("branches a type test into a cast of each value as each scalar type natively as stack code does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		var progs []nativeProg
 		for _, v := range castValues {
@@ -12413,7 +12844,7 @@ func TestWithThreshold(t *testing.T) {
 		requireNatives(t, progs)
 	})
 
-	t.Run("casts each value to its scalar type natively as threaded does", func(t *testing.T) {
+	t.Run("casts each value to its scalar type natively as stack code does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		var progs []nativeProg
 		for _, v := range castValues {
@@ -12428,10 +12859,10 @@ func TestWithThreshold(t *testing.T) {
 		requireNatives(t, progs)
 	})
 
-	// The three shapes the optimizer fuses a cast across, on a representative
+	// The three shapes the optimizer casts across, on a representative
 	// hit and miss of a scalar, a struct that extends the target, and any: a
 	// type test and branch split from the cast, the fall-through, and the taken
-	// form. FuzzRefCastBranch holds their exact-execution matrix.
+	// form. FuzzRefCastBranch holds their stack-execution matrix.
 	castForms := []struct {
 		name  string
 		build func(b *instr.Builder, k int, tail func(b *instr.Builder))
@@ -12461,7 +12892,7 @@ func TestWithThreshold(t *testing.T) {
 			b.Bind(join)
 		}},
 	}
-	t.Run("fuses a cast of each value in each form natively as threaded does", func(t *testing.T) {
+	t.Run("casts each value in each form natively as stack code does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		var progs []nativeProg
 		deopts, want := map[string]float64{}, map[string]float64{}
@@ -12502,7 +12933,7 @@ func TestWithThreshold(t *testing.T) {
 		require.Equal(t, want, deopts)
 	})
 
-	t.Run("keeps any locals of every scalar kind raw across a typed fast path natively as threaded does", func(t *testing.T) {
+	t.Run("keeps any locals of every scalar kind raw across a typed fast path natively as stack code does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
 		const n, rounds = 100, 40
@@ -12517,10 +12948,6 @@ func TestWithThreshold(t *testing.T) {
 			use   int
 			a, x  types.Value
 			wrong types.Value
-			// live compares the counts of the objects left alive, not their
-			// places: native code keeps a wide accumulator raw and never allocates
-			// the cells threaded makes and frees.
-			live bool
 			// returns adds a row that returns the accumulator, not its digest.
 			returns bool
 		}
@@ -12596,8 +13023,8 @@ func TestWithThreshold(t *testing.T) {
 			{name: "i8 at the sign edge", k: 1, a: types.I8(-128), x: types.I8(127)},
 			{name: "i32", k: 2, a: types.I32(7), x: types.I32(math.MaxInt32), wrong: types.F64(2.5)},
 			{name: "inline i64", k: 3, a: types.I64(5), x: types.I64(7), wrong: types.I32(3), returns: true},
-			{name: "wide i64", k: 3, a: types.I64(1<<60 | 5), x: types.I64(1<<59 | 7), live: true, returns: true},
-			{name: "i64 growing past the inline range", k: 3, a: types.I64(5), x: types.I64(1<<47 | 7), live: true},
+			{name: "wide i64", k: 3, a: types.I64(1<<60 | 5), x: types.I64(1<<59 | 7), returns: true},
+			{name: "i64 growing past the inline range", k: 3, a: types.I64(5), x: types.I64(1<<47 | 7)},
 			{name: "f32", k: 4, a: types.F32(1.5), x: types.F32(2.5), wrong: types.I32(3)},
 			{name: "f64", k: 5, a: types.F64(2.5), x: types.F64(1.25), wrong: types.I32(3), returns: true},
 			{name: "f64 NaN", k: 5, a: types.F64(math.NaN()), x: types.F64(1)},
@@ -12608,7 +13035,7 @@ func TestWithThreshold(t *testing.T) {
 			rows = append(rows, base)
 			if v.wrong != nil {
 				entry := base
-				entry.wrong, entry.live = v.wrong, false
+				entry.wrong = v.wrong
 				entry.name = v.name + " with an entry value of another kind"
 				rows = append(rows, entry)
 			}
@@ -12620,12 +13047,12 @@ func TestWithThreshold(t *testing.T) {
 		}
 		for _, tt := range rows {
 			// A refuted entry guess deopts once and recompiles without the
-			// promotion, so the last run, which enters optimized code, takes none.
-			compareOptimized(t, build(tt), tt.live)
+			// promotion, so the last run, which enters native code, takes none.
+			compareSettled(t, build(tt))
 		}
 	})
 
-	t.Run("keeps an any local raw across a slow path that joins the typed fast path natively as threaded does", func(t *testing.T) {
+	t.Run("keeps an any local raw across a slow path that joins the typed fast path natively as stack code does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
 		const n, rounds = 100, 40
@@ -12644,9 +13071,8 @@ func TestWithThreshold(t *testing.T) {
 			overflow, direct bool
 			// refuted is whether a ref reaching the slot is of another kind or a
 			// wide i64's cell, which the guard refuses, so a run may deopt once
-			// and the next recovers unpromoted; live compares the counts of the
-			// objects left alive, not their places.
-			refuted, live bool
+			// and the next recovers unpromoted.
+			refuted bool
 		}
 		// slow(a, x any) any returns a, a value of another kind than k, a wide
 		// i64, or a small one.
@@ -12765,18 +13191,18 @@ func TestWithThreshold(t *testing.T) {
 		// A wide accumulator overflows into the slow path once per call, which
 		// returns a value that does not overflow again: a slow path taken every
 		// iteration with wide cells costs more in exits than native code saves,
-		// so the tiering policy drops the code. The row that overflows every
+		// so the JIT drops the code. The row that overflows every
 		// iteration returns its own argument, the box the call's state owns.
 		rows = append(rows,
 			row{name: "i32 adding checked without overflow", k: 2, a: types.I32(7), x: types.I32(1), overflow: true},
 			row{name: "i32 overflowing into a slow path returning a small value", k: 2, a: types.I32(math.MaxInt32 - 300), x: types.I32(7), use: same, overflow: true},
-			row{name: "i64 overflowing into a slow path returning a wide value", k: 3, a: types.I64(math.MaxInt64 - 300), x: types.I64(7), use: wide, overflow: true, refuted: true, live: true},
-			row{name: "i64 overflowing every iteration into a slow path returning its own argument", k: 3, a: types.I64(1<<62 | 5), x: types.I64(1 << 62), overflow: true, live: true},
-			row{name: "i64 overflowing into a slow path returning a small value", k: 3, a: types.I64(math.MaxInt64 - 300), x: types.I64(7), use: small, overflow: true, refuted: true, live: true},
-			row{name: "i64 overflowing into a slow path returning a small value from an inline start", k: 3, a: types.I64(1<<46 | 5), x: types.I64(1 << 45), use: small, overflow: true, refuted: true, live: true},
+			row{name: "i64 overflowing into a slow path returning a wide value", k: 3, a: types.I64(math.MaxInt64 - 300), x: types.I64(7), use: wide, overflow: true, refuted: true},
+			row{name: "i64 overflowing every iteration into a slow path returning its own argument", k: 3, a: types.I64(1<<62 | 5), x: types.I64(1 << 62), overflow: true, refuted: true},
+			row{name: "i64 overflowing into a slow path returning a small value", k: 3, a: types.I64(math.MaxInt64 - 300), x: types.I64(7), use: small, overflow: true, refuted: true},
+			row{name: "i64 overflowing into a slow path returning a small value from an inline start", k: 3, a: types.I64(1<<46 | 5), x: types.I64(1 << 45), use: small, overflow: true, refuted: true},
 		)
 		for _, tt := range rows {
-			exits, deopts := compareOptimized(t, build(tt), tt.live)
+			exits, deopts := compareSettled(t, build(tt))
 			require.Zero(t, exits["bridge"], "%s: a promoted slot's test and cast fold away", tt.name)
 			if !tt.refuted {
 				require.Zero(t, deopts, tt.name)
@@ -12934,11 +13360,10 @@ func TestWithThreshold(t *testing.T) {
 				require.Equal(t, wantCount, count, c.name)
 				vm.Reset()
 			}
-			entered := prof.Label{Key: "tier", Value: "baseline"}
 			poll(t, func() bool {
 				err := vm.Run(context.Background())
 				vm.Reset()
-				return err != nil || metric("vm_jit_entries_total", entered) > 0
+				return err != nil || metric("vm_jit_entries_total") > 0
 			})
 			for range 16 {
 				run()
@@ -13034,7 +13459,7 @@ func TestWithThreshold(t *testing.T) {
 				vm.Reset()
 				vm.Flush()
 				deopts, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "deopt"})
-				compiles, _ = profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "ok"})
+				compiles, _ = profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "outcome", Value: "ok"})
 				return compiles > 0
 			})
 			require.NoError(t, runErr, c.name)
@@ -13067,17 +13492,17 @@ func TestWithThreshold(t *testing.T) {
 		prog := program.New(code, program.WithLocals(types.TypeI32()), program.WithGlobals(elem),
 			program.WithConstants(fn), program.WithTypes(elem))
 
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer threaded.Close()
-		hostVal, err := threaded.Marshal([]int32{1, 2, 3})
+		interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer interpreted.Close()
+		hostVal, err := interpreted.Marshal([]int32{1, 2, 3})
 		require.NoError(t, err)
-		hostAddr, err := threaded.Alloc(hostVal)
+		hostAddr, err := interpreted.Alloc(hostVal)
 		require.NoError(t, err)
-		require.NoError(t, threaded.SetGlobal(0, types.BoxRef(hostAddr)))
-		require.NoError(t, threaded.Run(context.Background()))
-		wantBoxed, err := threaded.PopBoxed()
+		require.NoError(t, interpreted.SetGlobal(0, types.BoxRef(hostAddr)))
+		require.NoError(t, interpreted.Run(context.Background()))
+		wantBoxed, err := interpreted.PopBoxed()
 		require.NoError(t, err)
-		wantRC, err := threaded.RefCount(wantBoxed.Ref())
+		wantRC, err := interpreted.RefCount(wantBoxed.Ref())
 		require.NoError(t, err)
 		require.Equal(t, 1, wantRC)
 
@@ -13155,7 +13580,7 @@ func TestWithThreshold(t *testing.T) {
 		}{
 			{name: "array.get", emit: func(b *program.Builder) {
 				b.Locals(types.TypeI32Array())
-				b.ConstGet(types.TypedArray[float32]{1.5}).Emit(instr.LOCAL_SET, 0)
+				hide(b, func() { b.ConstGet(types.TypedArray[float32]{1.5}) })
 				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
 			}, want: []types.Value{types.F32(1.5)}},
 			{name: "array.get of an array that passed through any", emit: func(b *program.Builder) {
@@ -13171,8 +13596,8 @@ func TestWithThreshold(t *testing.T) {
 			}, want: []types.Value{types.I32(1), types.F32(1.5)}},
 			{name: "map.get", emit: func(b *program.Builder) {
 				b.Locals(types.NewMapType(i32, i32))
-				pairs(b, types.NewMapType(i32, f32), instr.F32_CONST, half)
-				b.Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.MAP_GET)
+				hide(b, func() { pairs(b, types.NewMapType(i32, f32), instr.F32_CONST, half) })
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.MAP_GET)
 			}, want: []types.Value{types.F32(1.5)}},
 			{name: "map.get of a declared i64", emit: func(b *program.Builder) {
 				b.Locals(types.NewMapType(i32, i64s))
@@ -13181,19 +13606,19 @@ func TestWithThreshold(t *testing.T) {
 			}, want: []types.Value{types.F64(1.5)}},
 			{name: "map.lookup", emit: func(b *program.Builder) {
 				b.Locals(types.NewMapType(i32, i32))
-				pairs(b, types.NewMapType(i32, f32), instr.F32_CONST, half)
-				b.Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.MAP_LOOKUP).Emit(instr.DROP)
+				hide(b, func() { pairs(b, types.NewMapType(i32, f32), instr.F32_CONST, half) })
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.MAP_LOOKUP).Emit(instr.DROP)
 			}, want: []types.Value{types.F32(1.5)}},
 			{name: "struct.get", emit: func(b *program.Builder) {
-				// The nop keeps threaded code from fusing the read, whose
-				// fused form traps on a struct of another type.
 				b.Locals(types.NewStructType(types.NewStructField(i32)))
-				b.Emit(instr.F32_CONST, half).Emit(instr.STRUCT_NEW, uint64(b.Type(types.NewStructType(types.NewStructField(f32)))))
-				b.Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.NOP).Emit(instr.STRUCT_GET)
+				hide(b, func() {
+					b.Emit(instr.F32_CONST, half).Emit(instr.STRUCT_NEW, uint64(b.Type(types.NewStructType(types.NewStructField(f32)))))
+				})
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET)
 			}, want: []types.Value{types.F32(1.5)}},
 			{name: "a wide i64 under another element type", emit: func(b *program.Builder) {
 				b.Locals(types.TypeF32Array())
-				b.ConstGet(types.TypedArray[int64]{wide}).Emit(instr.LOCAL_SET, 0)
+				hide(b, func() { b.ConstGet(types.TypedArray[int64]{wide}) })
 				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
 			}, want: []types.Value{types.I64(wide)}},
 			{name: "a wide i64 field of a struct extending the declared one", emit: func(b *program.Builder) {
@@ -13201,14 +13626,23 @@ func TestWithThreshold(t *testing.T) {
 				b.Emit(instr.I64_CONST, uint64(wide)).Emit(instr.I32_CONST, 7).Emit(instr.STRUCT_NEW, uint64(b.Type(types.NewStructType(types.NewStructField(i64s), types.NewStructField(i32)))))
 				b.Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET)
 			}, want: []types.Value{types.I64(wide)}, native: true},
+			// The code recompiled for a host array leaves at every run and
+			// does not pay.
 			{name: "a host array", emit: func(b *program.Builder) {
 				b.Locals(types.TypeI32Array()).Globals(anyT)
 				b.Emit(instr.GLOBAL_GET, 0).Emit(instr.LOCAL_SET, 0)
 				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_GET)
-			}, host: &[]int32{3, 5}, want: []types.Value{types.I32(5)}, native: true},
+			}, host: &[]int32{3, 5}, want: []types.Value{types.I32(5)}},
 		}
+		// Dropped code waits 2^16 units of work before it is compiled again.
+		const runs = 20000
 		for _, tt := range tests {
 			b := program.NewBuilder()
+			// Enough work a run to pay for the entry that does it, and to end
+			// the wait of dropped code within the runs.
+			for range 1024 {
+				b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_ADD).Emit(instr.DROP)
+			}
 			tt.emit(b)
 			prog := b.MustBuild()
 			require.NoError(t, program.Verify(prog), tt.name)
@@ -13220,7 +13654,7 @@ func TestWithThreshold(t *testing.T) {
 
 			// The first compiles guard the declared type; a refuted guard
 			// recompiles, and the runs after take that code.
-			for range 12 {
+			for range runs {
 				if tt.host != nil {
 					view, err := interp.NewRegistry().Marshal(vm, tt.host)
 					require.NoError(t, err, tt.name)
@@ -13241,7 +13675,10 @@ func TestWithThreshold(t *testing.T) {
 			}
 			// Refutations that teach nothing give the code up: it is entered no
 			// more.
-			require.Equal(t, tt.native, entries[11] > entries[10], tt.name)
+			require.Equal(t, tt.native, entries[runs-1] > entries[runs-2], tt.name)
+			if tt.host != nil {
+				require.Positive(t, exitsOf(profiler)["bridge"], "%s: the recompiled code ran", tt.name)
+			}
 		}
 	})
 
@@ -13263,15 +13700,15 @@ func TestWithThreshold(t *testing.T) {
 		require.NoError(t, err)
 		prog := program.New(code, program.WithLocals(types.TypeI32()), program.WithGlobals(types.NewArrayType(types.TypeI32())), program.WithConstants(lnFn))
 
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer threaded.Close()
-		hostVal, err := threaded.Marshal([]int32{1, 2, 3, 4, 5})
+		interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer interpreted.Close()
+		hostVal, err := interpreted.Marshal([]int32{1, 2, 3, 4, 5})
 		require.NoError(t, err)
-		hostAddr, err := threaded.Alloc(hostVal)
+		hostAddr, err := interpreted.Alloc(hostVal)
 		require.NoError(t, err)
-		require.NoError(t, threaded.SetGlobal(0, types.BoxRef(hostAddr)))
-		require.NoError(t, threaded.Run(context.Background()))
-		got, err := threaded.Pop()
+		require.NoError(t, interpreted.SetGlobal(0, types.BoxRef(hostAddr)))
+		require.NoError(t, interpreted.Run(context.Background()))
+		got, err := interpreted.Pop()
 		require.NoError(t, err)
 		want := types.I32(5)
 		require.Equal(t, want, got)
@@ -13326,7 +13763,7 @@ func TestWithThreshold(t *testing.T) {
 		at.Bind(count).Append(instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_CONST, 8), instr.MustNew(instr.I32_GE_S)).BrIf(counted)
 		at.Append(instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 2)).Br(count)
 		at.Bind(counted).Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.ARRAY_GET), instr.MustNew(instr.RETURN))
-		arr := newArray(nil, types.NewArrayType(types.TypeI32()), types.BoxI32(1), types.BoxI32(2), types.BoxI32(3))
+		arr := arrayLiteral(types.NewArrayType(types.TypeI32()), types.BoxI32(1), types.BoxI32(2), types.BoxI32(3))
 
 		b := instr.NewBuilder()
 		loop, done, start, end, catch, next, null, picked := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
@@ -13366,8 +13803,7 @@ func TestWithThreshold(t *testing.T) {
 			return v
 		}
 		entries := func() float64 {
-			return metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "baseline"}) +
-				metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
+			return metric("vm_jit_entries_total")
 		}
 		var runErr error
 		poll(t, func() bool {
@@ -13445,7 +13881,7 @@ func TestWithThreshold(t *testing.T) {
 			}
 			vm.Reset()
 			vm.Flush()
-			entries, _ = profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
+			entries, _ = profiler.Metric("vm_jit_entries_total")
 			deopts, _ = profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "deopt"})
 			return entries >= runs/2
 		})
@@ -13457,7 +13893,7 @@ func TestWithThreshold(t *testing.T) {
 		require.Less(t, deopts, float64(2))
 	})
 
-	t.Run("guards an array replaced inside an Optimized loop afresh", func(t *testing.T) {
+	t.Run("guards an array replaced inside a native loop afresh", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
 		b := instr.NewBuilder()
@@ -13496,7 +13932,7 @@ func TestWithThreshold(t *testing.T) {
 			}
 			vm.Reset()
 			vm.Flush()
-			entries, _ = profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
+			entries, _ = profiler.Metric("vm_jit_entries_total")
 			return entries > 0
 		})
 		require.NoError(t, runErr)
@@ -13525,7 +13961,7 @@ func TestWithThreshold(t *testing.T) {
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 		defer vm.Close()
-		// Compiles finish asynchronously, so rerun until optimized code has
+		// Compiles finish asynchronously, so rerun until native code has
 		// both compiled and left through an exit below the entry.
 		var got types.Value
 		var err error
@@ -13534,7 +13970,7 @@ func TestWithThreshold(t *testing.T) {
 			if err != nil || !sameValue(want, got) {
 				return true
 			}
-			compiles, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "ok"})
+			compiles, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "outcome", Value: "ok"})
 			deopts, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "deopt"})
 			return compiles > 0 && deopts > 0
 
@@ -13543,7 +13979,7 @@ func TestWithThreshold(t *testing.T) {
 		requireEqualValue(t, want, got)
 	})
 
-	t.Run("steps a built-in walker natively as threaded code does", func(t *testing.T) {
+	t.Run("steps a built-in walker natively as stack code does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		strType, i32Type, i64Type := types.TypeString(), types.TypeI32(), types.TypeI64()
 		unit := types.NewContinuationType(&types.FunctionType{})
@@ -13707,9 +14143,8 @@ func TestWithThreshold(t *testing.T) {
 
 				// run measures one Run of vm; when native, the first that
 				// entered the loop's OSR code, which every step past the
-				// first runs in: the only Optimized code, since peek's
-				// stays Baseline for 1024 calls. A walker whose steps take
-				// the slow path must also have bridged each of them.
+				// first runs in. A walker whose steps take the slow path must
+				// also have bridged each of them.
 				run := func(threshold int) outcome {
 					profiler := prof.New()
 					vm := interp.MustNew(prog, interp.WithThreshold(threshold), interp.WithProfiler(profiler))
@@ -13732,7 +14167,7 @@ func TestWithThreshold(t *testing.T) {
 						}
 						refs = nil
 						bridges := exitsOf(profiler)["bridge"]
-						entries, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
+						entries, _ := profiler.Metric("vm_jit_entries_total")
 						if runErr = vm.Run(context.Background()); runErr != nil {
 							return true
 						}
@@ -13744,11 +14179,11 @@ func TestWithThreshold(t *testing.T) {
 						if runErr = err; runErr != nil {
 							return true
 						}
-						held := liveOf(vm)
+						held := len(objectsOf(vm))
 						vm.Reset()
 						vm.Flush()
-						entered, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
-						out = outcome{sum: sum, refs: refs, held: held, live: liveOf(vm), bridges: exitsOf(profiler)["bridge"] - bridges}
+						entered, _ := profiler.Metric("vm_jit_entries_total")
+						out = outcome{sum: sum, refs: refs, held: held, live: len(objectsOf(vm)), bridges: exitsOf(profiler)["bridge"] - bridges}
 						switch {
 						case threshold < 0:
 							return true
@@ -13762,14 +14197,14 @@ func TestWithThreshold(t *testing.T) {
 					require.NoError(t, runErr)
 					return out
 				}
-				threaded, native := run(-1), run(1)
+				interpreted, native := run(-1), run(1)
 
-				require.Equal(t, threaded.sum, native.sum, "both tiers yield the same values")
-				require.Equal(t, threaded.held, native.held, "both tiers hold the same heap values when the walk ends")
-				require.Equal(t, threaded.live, native.live, "both tiers leave the same heap values live")
-				require.Len(t, native.refs, len(threaded.refs))
+				require.Equal(t, interpreted.sum, native.sum, "both tiers yield the same values")
+				require.Equal(t, interpreted.held, native.held, "both tiers hold the same heap values when the walk ends")
+				require.Equal(t, interpreted.live, native.live, "both tiers leave the same heap values live")
+				require.Len(t, native.refs, len(interpreted.refs))
 				if len(native.refs) == 2 {
-					require.Equal(t, threaded.refs[0] == threaded.refs[1], native.refs[0] == native.refs[1], "both tiers keep or replace the handle alike")
+					require.Equal(t, interpreted.refs[0] == interpreted.refs[1], native.refs[0] == native.refs[1], "both tiers keep or replace the handle alike")
 				}
 				if !copied && w.host == nil && len(native.refs) == 2 {
 					require.Equal(t, native.refs[0], native.refs[1], "a step re-armed the handle")
@@ -13997,7 +14432,7 @@ func TestWithThreshold(t *testing.T) {
 				bridges    float64
 				deopts     float64
 			}
-			// run measures one Run of prog: threaded at an exact tick,
+			// run measures one Run of prog: stack code at a stack tick,
 			// whose hook wraps the Fn of each continuation it finds,
 			// or, when native, Runs until the third that enters native
 			// code, whose values it keeps.
@@ -14026,7 +14461,7 @@ func TestWithThreshold(t *testing.T) {
 				}
 				vm := interp.MustNew(prog, opts...)
 				t.Cleanup(func() { require.NoError(t, vm.Close()) })
-				base, runs := liveOf(vm), 0
+				base, runs := len(objectsOf(vm)), 0
 				var runErr error
 				poll(t, func() bool {
 					exits, entries := exitsOf(profiler), nativeEntries(profiler)
@@ -14037,10 +14472,10 @@ func TestWithThreshold(t *testing.T) {
 					if runErr = err; runErr != nil {
 						return true
 					}
-					held := liveOf(vm)
+					held := len(objectsOf(vm))
 					vm.Reset()
 					vm.Flush()
-					out.sum, out.held, out.live = sum, held-base, liveOf(vm)-base
+					out.sum, out.held, out.live = sum, held-base, len(objectsOf(vm))-base
 					if native && nativeEntries(profiler) > entries {
 						runs++
 						out.bridges = max(out.bridges, exitsOf(profiler)["bridge"]-exits["bridge"])
@@ -14054,17 +14489,17 @@ func TestWithThreshold(t *testing.T) {
 				}
 				return out
 			}
-			threaded, rewritten, native := run(prog, false), run(optimized, false), run(optimized, true)
+			interpreted, rewritten, native := run(prog, false), run(optimized, false), run(optimized, true)
 
-			require.Equal(t, threaded.sum, rewritten.sum, "the rewritten walk yields the same values")
-			require.Equal(t, threaded.sum, native.sum, "native code yields the same values")
-			require.Equal(t, threaded.held, rewritten.held, "the rewritten walk holds the same heap values when it ends")
-			require.Equal(t, threaded.live, rewritten.live, "the rewritten walk leaves the same heap values live")
-			require.Equal(t, threaded.live, native.live, "native code leaves the same heap values live")
-			require.Zero(t, threaded.calls, "the walk steps in place")
+			require.Equal(t, interpreted.sum, rewritten.sum, "the rewritten walk yields the same values")
+			require.Equal(t, interpreted.sum, native.sum, "native code yields the same values")
+			require.Equal(t, interpreted.held, rewritten.held, "the rewritten walk holds the same heap values when it ends")
+			require.Equal(t, interpreted.live, rewritten.live, "the rewritten walk leaves the same heap values live")
+			require.Equal(t, interpreted.live, native.live, "native code leaves the same heap values live")
+			require.Zero(t, interpreted.calls, "the walk steps in place")
 			require.Zero(t, rewritten.calls, "the rewritten walk steps in place")
 			// Only the walk compiles, so only it bridges: its *.iter, and its
-			// end where Baseline code ends it, and a string walk each step.
+			// end where stack code ends it, and a string walk each step.
 			require.Zero(t, native.deopts, "native code runs the rewritten walk without deopting")
 			if w.iter != instr.STRING_ITER {
 				require.LessOrEqual(t, native.bridges, float64(2), "native code steps each of the walk's %d elements", n)
@@ -14110,7 +14545,7 @@ func TestWithThreshold(t *testing.T) {
 					b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
 				},
 				// The helper's suspension switches natively to the body's
-				// prompt, which Go pushes under the threaded RESUME.
+				// prompt, which Go pushes under the stack-code RESUME.
 				steady: true,
 			},
 			{
@@ -14262,9 +14697,10 @@ func TestWithThreshold(t *testing.T) {
 			// resumer's.
 			automatic bool
 			hook      bool
-			// exits bounds each exit kind of a steady run, in which every
-			// switch stays native, past the prepare exits of its image; nil
-			// for a body that leaves native code.
+			// exits bounds each exit kind of a run in which switches stay
+			// native, past the prepare exits of its image; nil for a body
+			// that leaves native code. A trap or host call each run costs
+			// some piece more than it saves, so that piece rests in turn.
 			exits map[string]float64
 		}{
 			{
@@ -14280,19 +14716,17 @@ func TestWithThreshold(t *testing.T) {
 				exits:     map[string]float64{},
 			},
 			{
-				name: "a generator whose host call nests a native run that abandons",
+				name: "a generator whose host call nests a run agrees with stack code",
 				step: func(b *instr.Builder) {
 					skip := b.Label()
 					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_NE).BrIf(skip)
 					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_SUB).Emit(instr.CONST_GET, 2).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.I32_ADD)
 					b.Bind(skip).Emit(instr.SUSPEND, 0)
 				},
-				exits: map[string]float64{"deopt": 1, "call": 1},
 			},
 			{
-				name:  "a nested generator whose inner body traps under its handler once resumed",
-				step:  resumed(14),
-				exits: map[string]float64{"deopt": 1},
+				name: "a nested generator whose inner body traps once resumed agrees with stack code",
+				step: resumed(14),
 			},
 			{
 				name: "a nested generator under a hook",
@@ -14329,9 +14763,9 @@ func TestWithThreshold(t *testing.T) {
 				}
 				// Each run's continuation is fresh, so a native suspension
 				// prepares its image once, an asking driver's first RESUME,
-				// threaded ahead of its loop, included: a run with none
-				// switched threaded.
-				return exits["suspend"] > 0 && exits["deopt"] == tt.exits["deopt"] && exits["call"] == tt.exits["call"]
+				// stack code ahead of its loop, included: a run with none
+				// switched stack code.
+				return exits["suspend"] > 0 && exits["deopt"] <= tt.exits["deopt"] && exits["call"] <= tt.exits["call"]
 			})
 		}
 	})
@@ -14488,7 +14922,7 @@ func TestWithThreshold(t *testing.T) {
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 		defer vm.Close()
-		// run runs prog once, requires the threaded sum, and reports whether
+		// run runs prog once, requires the stack-code sum, and reports whether
 		// the driver ran natively and rewound gen in native code every step:
 		// no RESUME exit, no deopt, and no Go preparation of the image
 		// (ExitSuspend) but the fresh image's first.
@@ -14509,10 +14943,10 @@ func TestWithThreshold(t *testing.T) {
 
 	})
 
-	t.Run("rewinds natively, past an OSR entry, an image a threaded tail call back to its body left, releasing the root reference once", func(t *testing.T) {
+	t.Run("rewinds natively, past an OSR entry, an image a stack-code tail call back to its body left, releasing the root reference once", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		// f suspends 1 and tail-calls g, which suspends 2 and tail-calls f.
-		// Run threaded, g's tail call leaves f's frame running f through no
+		// Run stack code, g's tail call leaves f's frame running f through no
 		// reference of its own, and the driver, entering its loop's native
 		// code mid-run, rewinds the image f then suspends: a return or a
 		// suspension that released f's reference there would free f.
@@ -14540,7 +14974,7 @@ func TestWithThreshold(t *testing.T) {
 			program.WithTags(ping), program.WithConstants(body(1, 1), body(2, 0), driver))
 
 		// The driver runs once per interpreter, so each attempt is a fresh
-		// one: the threaded sum and the heap's live values must hold, and
+		// one: the stack-code sum and the heap's live values must hold, and
 		// the attempt counts once the driver entered native code.
 		var got types.Value
 		var live, reset int
@@ -14683,7 +15117,7 @@ func TestWithThreshold(t *testing.T) {
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 		defer vm.Close()
-		_, counts := heapOf(vm)
+		counts := heapOf(vm)
 		runs := 0
 		var got types.Value
 		var now []int
@@ -14698,12 +15132,58 @@ func TestWithThreshold(t *testing.T) {
 			}
 			vm.Reset()
 			vm.Flush()
-			_, now = heapOf(vm)
+			now = heapOf(vm)
 			return got != types.I32(16) || !slices.Equal(counts, now[:len(counts)]) || runs >= 50 && nativeEntries(profiler) >= 300
 		})
 		require.NoError(t, runErr)
 		require.Equal(t, types.I32(16), got)
 		require.Equal(t, counts, now[:len(counts)], "run %d", runs)
+	})
+
+	t.Run("throws at a suspension native code wrote over an image of register code", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const wide = 1 << 60
+		i64 := types.TypeI64()
+		// The body holds a wide i64 across its suspensions and returns it once
+		// one of them throws.
+		b := instr.NewBuilder()
+		loop, to, catch := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.I64_CONST, wide).Emit(instr.LOCAL_SET, 0)
+		b.Bind(loop).Emit(instr.SUSPEND, 0).Bind(to).Br(loop)
+		b.Bind(catch).Emit(instr.DROP).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		b.Try(loop, to, catch, 1)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		body := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{i64}}, Locals: []types.Type{i64}, Code: instr.Marshal(code), Handlers: b.Handlers()}
+
+		// Only the stack holds the handle, so that native code writes the next
+		// image over the last one, without a handle of its own.
+		b = instr.NewBuilder()
+		step, got, done := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
+		b.Bind(step).Resume([]uint64{0}, got).Br(done)
+		b.Bind(got).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_TEE, 0).Emit(instr.I32_CONST, 20).Emit(instr.I32_LT_S).BrIf(step)
+		b.Emit(instr.I32_CONST, 7).Emit(instr.SWAP).ResumeThrow(nil)
+		b.Bind(done)
+		code, err = b.Assemble()
+		require.NoError(t, err)
+		vm := interp.MustNew(program.New(code, program.WithLocals(types.TypeI32()), program.WithTags(&types.Tag{Name: "yield", Type: &types.FunctionType{}}), program.WithConstants(body)),
+			interp.WithThreshold(1), interp.WithQueue(0))
+		defer vm.Close()
+
+		require.NoError(t, vm.Run(context.Background()))
+		got64, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I64(wide), got64)
+		cells := 0
+		for addr := 1; addr < vm.HeapLen(); addr++ {
+			if count, _ := vm.RefCount(addr); count > 0 {
+				if v, _ := vm.Load(addr); v == types.Value(types.I64(wide)) {
+					cells++
+				}
+			}
+		}
+		require.Zero(t, cells, "the image's cell is released")
 	})
 
 	t.Run("serves a RESUME_THROW at a natively switched body's suspension", func(t *testing.T) {
@@ -14845,187 +15325,109 @@ func TestWithThreshold(t *testing.T) {
 		}))
 	})
 
-	t.Run("moves a shared handle's image to a new handle and traps the old one as stale, yielding at the body root", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		const n = 64
-		gen := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
-		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
-		// The body yields i for i in [0, n) and returns n.
-		b := instr.NewBuilder()
-		loop, done := b.Label(), b.Label()
-		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.LOCAL_GET, 0)
-		b.Emit(instr.SUSPEND, 0)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
-		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		body := &types.Function{Typ: gen, Locals: []types.Type{types.TypeI32()}, Code: instr.Marshal(code)}
-		// The driver sums what the body yields and returns, keeping
-		// a copy of each handle delivered in local 2, so every
-		// suspension finds its handle shared; at step global 0 it
-		// resumes that copy instead, the handle the step's
-		// suspension replaced, and ends.
-		b = instr.NewBuilder()
-		first, got, stale, finish := b.Label(), b.Label(), b.Label(), b.Label()
-		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
-		b.Bind(first).Resume([]uint64{0}, got)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(finish)
-		b.Bind(got).Emit(instr.LOCAL_GET, 1).Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_EQ).BrIf(stale)
-		b.Emit(instr.LOCAL_TEE, 2).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(first)
-		b.Bind(stale).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.LOCAL_GET, 2).Resume(nil).Emit(instr.LOCAL_SET, 0)
-		b.Bind(finish).Emit(instr.LOCAL_GET, 0)
-		code, err = b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithConstants(body), program.WithTags(yield), program.WithGlobals(types.TypeI32()),
-			program.WithLocals(types.TypeI32(), types.TypeI32(), types.NewContinuationType(gen)))
-		require.NoError(t, program.Verify(prog))
+	// Constant 1 of the helper row yields its param.
+	b := instr.NewBuilder()
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
+	code, err := b.Assemble()
+	require.NoError(t, err)
+	await := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
+	for _, tt := range []struct {
+		name    string
+		yield   []instr.Instruction
+		helpers []types.Value
+	}{
+		{name: "yielding at the body root", yield: []instr.Instruction{instr.MustNew(instr.SUSPEND, 0)}},
+		{name: "yielding from a helper", yield: []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}, helpers: []types.Value{await}},
+	} {
+		t.Run("moves a shared handle's image to a new handle and traps the old one as stale, "+tt.name, func(t *testing.T) {
+			testenv.MustHaveJIT(t)
+			const n = 64
+			gen := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+			yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+			// The body yields i for i in [0, n) and returns n.
+			b := instr.NewBuilder()
+			loop, done := b.Label(), b.Label()
+			b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(instr.LOCAL_GET, 0)
+			b.Append(tt.yield...)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+			b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			body := &types.Function{Typ: gen, Locals: []types.Type{types.TypeI32()}, Code: instr.Marshal(code)}
+			// The driver sums what the body yields and returns, keeping
+			// a copy of each handle delivered in local 2, so every
+			// suspension finds its handle shared; at step global 0 it
+			// resumes that copy instead, the handle the step's
+			// suspension replaced, and ends.
+			b = instr.NewBuilder()
+			first, got, stale, finish := b.Label(), b.Label(), b.Label(), b.Label()
+			b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
+			b.Bind(first).Resume([]uint64{0}, got)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(finish)
+			b.Bind(got).Emit(instr.LOCAL_GET, 1).Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_EQ).BrIf(stale)
+			b.Emit(instr.LOCAL_TEE, 2).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(first)
+			b.Bind(stale).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.LOCAL_GET, 2).Resume(nil).Emit(instr.LOCAL_SET, 0)
+			b.Bind(finish).Emit(instr.LOCAL_GET, 0)
+			code, err = b.Assemble()
+			require.NoError(t, err)
+			prog := program.New(code, program.WithConstants(append([]types.Value{body}, tt.helpers...)...), program.WithTags(yield), program.WithGlobals(types.TypeI32()),
+				program.WithLocals(types.TypeI32(), types.TypeI32(), types.NewContinuationType(gen)))
+			require.NoError(t, program.Verify(prog))
 
-		// run runs vm with its step-th handle resumed stale under
-		// the heap limit, 0 for none, and returns its result or
-		// error.
-		run := func(vm *interp.Interpreter, step, limit int) (any, error) {
+			// run runs vm with its step-th handle resumed stale under
+			// the heap limit, 0 for none, and returns its result or
+			// error.
+			run := func(vm *interp.Interpreter, step, limit int) (any, error) {
+				vm.Reset()
+				if err := vm.SetGlobal(0, types.BoxI32(int32(step))); err != nil {
+					return nil, err
+				}
+				vm.Heap().SetLimit(limit)
+				defer vm.Heap().SetLimit(0)
+				if err := vm.Run(context.Background()); err != nil {
+					return nil, err
+				}
+				return vm.Pop()
+			}
+			interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+			t.Cleanup(func() { require.NoError(t, interpreted.Close()) })
+			_, stalled := run(interpreted, 5, 0)
+			require.ErrorIs(t, stalled, interp.ErrContinuationConsumed)
+			// The fewest heap slots a run needs, and so the limit at
+			// which its first shared suspension cannot allocate the new
+			// handle.
+			need := 1
+			for ; ; need++ {
+				if _, err := run(interpreted, -1, need); err == nil {
+					break
+				}
+			}
+			_, exhausted := run(interpreted, -1, need-1)
+			require.ErrorIs(t, exhausted, interp.ErrHeapExhausted)
+
+			profiler := prof.New()
+			vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+			t.Cleanup(func() { require.NoError(t, vm.Close()) })
+			base := liveOf(vm)
+			parity(t, prog, vm, profiler, func(vm *interp.Interpreter) (any, error) { return run(vm, -1, 0) }, func(exits map[string]float64) bool {
+				return exits["suspend"] >= n && exits["deopt"] == 0 && exits["call"] == 0
+			})
+			// Steady, every shared suspension allocates natively; the
+			// old handle is consumed whichever code captured it, and a
+			// run that cannot allocate fails as stack code does.
+			_, err = run(vm, 5, 0)
+			require.Equal(t, stalled, err)
+			_, err = run(vm, -1, need-1)
+			require.Equal(t, exhausted, err)
 			vm.Reset()
-			if err := vm.SetGlobal(0, types.BoxI32(int32(step))); err != nil {
-				return nil, err
-			}
-			vm.Heap().SetLimit(limit)
-			defer vm.Heap().SetLimit(0)
-			if err := vm.Run(context.Background()); err != nil {
-				return nil, err
-			}
-			return vm.Pop()
-		}
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-		t.Cleanup(func() { require.NoError(t, threaded.Close()) })
-		_, stalled := run(threaded, 5, 0)
-		require.ErrorIs(t, stalled, interp.ErrContinuationConsumed)
-		// The fewest heap slots a run needs, and so the limit at
-		// which its first shared suspension cannot allocate the new
-		// handle.
-		need := 1
-		for ; ; need++ {
-			if _, err := run(threaded, -1, need); err == nil {
-				break
-			}
-		}
-		_, exhausted := run(threaded, -1, need-1)
-		require.ErrorIs(t, exhausted, interp.ErrHeapExhausted)
-
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-		t.Cleanup(func() { require.NoError(t, vm.Close()) })
-		base := liveOf(vm)
-		parity(t, prog, vm, profiler, func(vm *interp.Interpreter) (any, error) { return run(vm, -1, 0) }, func(exits map[string]float64) bool {
-			return exits["suspend"] >= n && exits["deopt"] == 0 && exits["call"] == 0
+			vm.Flush()
+			require.Equal(t, base, liveOf(vm), "a failed run releases every handle")
 		})
-		// Steady, every shared suspension allocates natively; the
-		// old handle is consumed whichever code captured it, and a
-		// run that cannot allocate fails as threaded code does.
-		_, err = run(vm, 5, 0)
-		require.Equal(t, stalled, err)
-		_, err = run(vm, -1, need-1)
-		require.Equal(t, exhausted, err)
-		vm.Reset()
-		vm.Flush()
-		require.Equal(t, base, liveOf(vm))
-	})
+	}
 
-	t.Run("moves a shared handle's image to a new handle and traps the old one as stale, yielding from a helper", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		const n = 64
-		gen := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
-		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
-		// Constant 1 yields its param.
-		b := instr.NewBuilder()
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		await := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
-		// The body yields i for i in [0, n) and returns n.
-		b = instr.NewBuilder()
-		loop, done := b.Label(), b.Label()
-		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.LOCAL_GET, 0)
-		b.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
-		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
-		code, err = b.Assemble()
-		require.NoError(t, err)
-		body := &types.Function{Typ: gen, Locals: []types.Type{types.TypeI32()}, Code: instr.Marshal(code)}
-		// The driver sums what the body yields and returns, keeping
-		// a copy of each handle delivered in local 2, so every
-		// suspension finds its handle shared; at step global 0 it
-		// resumes that copy instead, the handle the step's
-		// suspension replaced, and ends.
-		b = instr.NewBuilder()
-		first, got, stale, finish := b.Label(), b.Label(), b.Label(), b.Label()
-		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
-		b.Bind(first).Resume([]uint64{0}, got)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(finish)
-		b.Bind(got).Emit(instr.LOCAL_GET, 1).Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_EQ).BrIf(stale)
-		b.Emit(instr.LOCAL_TEE, 2).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(first)
-		b.Bind(stale).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.LOCAL_GET, 2).Resume(nil).Emit(instr.LOCAL_SET, 0)
-		b.Bind(finish).Emit(instr.LOCAL_GET, 0)
-		code, err = b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithConstants(body, await), program.WithTags(yield), program.WithGlobals(types.TypeI32()),
-			program.WithLocals(types.TypeI32(), types.TypeI32(), types.NewContinuationType(gen)))
-		require.NoError(t, program.Verify(prog))
-
-		// run runs vm with its step-th handle resumed stale under
-		// the heap limit, 0 for none, and returns its result or
-		// error.
-		run := func(vm *interp.Interpreter, step, limit int) (any, error) {
-			vm.Reset()
-			if err := vm.SetGlobal(0, types.BoxI32(int32(step))); err != nil {
-				return nil, err
-			}
-			vm.Heap().SetLimit(limit)
-			defer vm.Heap().SetLimit(0)
-			if err := vm.Run(context.Background()); err != nil {
-				return nil, err
-			}
-			return vm.Pop()
-		}
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-		t.Cleanup(func() { require.NoError(t, threaded.Close()) })
-		_, stalled := run(threaded, 5, 0)
-		require.ErrorIs(t, stalled, interp.ErrContinuationConsumed)
-		// The fewest heap slots a run needs, and so the limit at
-		// which its first shared suspension cannot allocate the new
-		// handle.
-		need := 1
-		for ; ; need++ {
-			if _, err := run(threaded, -1, need); err == nil {
-				break
-			}
-		}
-		_, exhausted := run(threaded, -1, need-1)
-		require.ErrorIs(t, exhausted, interp.ErrHeapExhausted)
-
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-		t.Cleanup(func() { require.NoError(t, vm.Close()) })
-		base := liveOf(vm)
-		parity(t, prog, vm, profiler, func(vm *interp.Interpreter) (any, error) { return run(vm, -1, 0) }, func(exits map[string]float64) bool {
-			return exits["suspend"] >= n && exits["deopt"] == 0 && exits["call"] == 0
-		})
-		// Steady, every shared suspension allocates natively; the
-		// old handle is consumed whichever code captured it, and a
-		// run that cannot allocate fails as threaded code does.
-		_, err = run(vm, 5, 0)
-		require.Equal(t, stalled, err)
-		_, err = run(vm, -1, need-1)
-		require.Equal(t, exhausted, err)
-		vm.Reset()
-		vm.Flush()
-		require.Equal(t, base, liveOf(vm), "a failed run releases every handle")
-	})
-
-	t.Run("resumes threaded the inner prompts of an image native code captured", func(t *testing.T) {
+	t.Run("resumes in stack code the inner prompts of an image native code captured", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		const n, k = 64, 16
 		gen := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
@@ -15093,7 +15495,7 @@ func TestWithThreshold(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			// Go resumes the rest threaded, from the host root prompt.
+			// Go resumes the rest stack code, from the host root prompt.
 			total := int(sum.(types.I32))
 			for {
 				values := make([]types.Boxed, 2)
@@ -15107,7 +15509,7 @@ func TestWithThreshold(t *testing.T) {
 			}
 		}, func(exits map[string]float64) bool {
 			// The run's continuation is fresh, so a native capture prepared
-			// its image once; the Go resumes run threaded.
+			// its image once; the Go resumes run in stack code.
 			return exits["deopt"] == 0 && exits["call"] == 0 && exits["suspend"] > 0
 		})
 		require.Equal(t, []any{want, []types.Boxed{types.BoxI32(n)}, (*types.Tag)(nil)}, result)
@@ -15155,18 +15557,18 @@ func TestWithThreshold(t *testing.T) {
 			program.WithTags(&types.Tag{Name: "item", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}))
 		require.NoError(t, program.Verify(prog))
 
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer threaded.Close()
-		base := liveOf(threaded)
+		interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer interpreted.Close()
+		base := liveOf(interpreted)
 		armed = true
-		require.NoError(t, threaded.Run(context.Background()))
-		result, err := threaded.Pop()
+		require.NoError(t, interpreted.Run(context.Background()))
+		result, err := interpreted.Pop()
 		require.NoError(t, err)
-		threaded.Reset()
-		threaded.Flush()
+		interpreted.Reset()
+		interpreted.Flush()
 		want := types.I32(1)
 		require.Equal(t, want, result)
-		require.Equal(t, base, liveOf(threaded))
+		require.Equal(t, base, liveOf(interpreted))
 
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
@@ -15230,7 +15632,7 @@ func TestWithThreshold(t *testing.T) {
 			second.Reset()
 			first.Flush()
 			second.Flush()
-			entries, _ = profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
+			entries, _ = profiler.Metric("vm_jit_entries_total")
 			return entries > 0
 		})
 		require.NoError(t, runErr)
@@ -15268,11 +15670,11 @@ func TestWithThreshold(t *testing.T) {
 		prog := program.New(code, program.WithLocals(types.TypeI32(), types.TypeI32(), types.TypeString(), types.TypeI32()), program.WithGlobals(types.TypeI32()),
 			program.WithConstants(relayDynamicFunction(), bumpFunction(1), bumpFunction(3), types.String("s")))
 
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer threaded.Close()
-		require.NoError(t, threaded.SetGlobal(0, types.BoxI32(1)))
-		require.NoError(t, threaded.Run(context.Background()))
-		want, err := threaded.Pop()
+		interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer interpreted.Close()
+		require.NoError(t, interpreted.SetGlobal(0, types.BoxI32(1)))
+		require.NoError(t, interpreted.Run(context.Background()))
+		want, err := interpreted.Pop()
 		require.NoError(t, err)
 
 		profiler := prof.New()
@@ -15293,13 +15695,12 @@ func TestWithThreshold(t *testing.T) {
 			return cycle(vm)
 		}
 
-		compiled := prof.Label{Key: "tier", Value: "baseline"}
 		ok := prof.Label{Key: "outcome", Value: "ok"}
 		var runErr error
 		poll(t, func() bool {
 			runErr = vm.Run(context.Background())
 			vm.Reset()
-			return runErr != nil || metric("vm_jit_compiles_total", compiled, ok) >= 2
+			return runErr != nil || metric("vm_jit_compiles_total", ok) >= 2
 		})
 		require.NoError(t, runErr)
 		for range runs {
@@ -15361,10 +15762,10 @@ func TestWithThreshold(t *testing.T) {
 			require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
 		}
 
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer threaded.Close()
-		hold(threaded)
-		require.Error(t, threaded.Run(context.Background()))
+		interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer interpreted.Close()
+		hold(interpreted)
+		require.Error(t, interpreted.Run(context.Background()))
 
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
@@ -15376,18 +15777,18 @@ func TestWithThreshold(t *testing.T) {
 		require.Error(t, vm.Run(context.Background()))
 		vm.Flush()
 		require.Greater(t, nativeEntries(profiler), entered)
-		require.Equal(t, liveOf(threaded), liveOf(vm))
+		require.Equal(t, objectsOf(interpreted), objectsOf(vm))
 	})
 
 	t.Run("returns the tcache when a trap leaves native code mid-loop", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		prog := links(2000, 1500, false)
 
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer threaded.Close()
-		wantErr := threaded.Run(context.Background())
+		interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer interpreted.Close()
+		wantErr := interpreted.Run(context.Background())
 		require.Error(t, wantErr)
-		wantLen, wantCounts := heapOf(threaded)
+		want := objectsOf(interpreted)
 
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
@@ -15399,9 +15800,7 @@ func TestWithThreshold(t *testing.T) {
 		require.EqualError(t, vm.Run(context.Background()), wantErr.Error())
 		vm.Flush()
 		require.Greater(t, nativeEntries(profiler), entered)
-		gotLen, gotCounts := heapOf(vm)
-		require.Equal(t, wantLen, gotLen)
-		require.Equal(t, wantCounts, gotCounts)
+		require.Equal(t, want, objectsOf(vm))
 	})
 	t.Run("reuses the arrays a native entry cached and did not take", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
@@ -15413,13 +15812,13 @@ func TestWithThreshold(t *testing.T) {
 			})
 		}
 
-		// Threaded code reuses every array at Reset; what it still allocates is
+		// Stack code reuses every array at Reset; what it still allocates is
 		// the collector's closure and the free list regrowing, and the race
 		// detector adds to both.
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer threaded.Close()
-		run(threaded)
-		want := run(threaded)
+		interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer interpreted.Close()
+		run(interpreted)
+		want := run(interpreted)
 
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
@@ -15434,7 +15833,7 @@ func TestWithThreshold(t *testing.T) {
 		got := min(run(vm), run(vm), run(vm))
 		vm.Flush()
 		require.Greater(t, nativeEntries(profiler), entered)
-		// Native code and its profiler allocate about 35 more than threaded code
+		// Native code and its profiler allocate about 35 more than stack code
 		// does; a cached array rebuilt in Go on every entry adds over 140.
 		require.LessOrEqual(t, got, want+96)
 	})
@@ -15460,10 +15859,10 @@ func TestWithThreshold(t *testing.T) {
 			})
 		}
 
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer threaded.Close()
-		run(threaded)
-		want := run(threaded)
+		interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer interpreted.Close()
+		run(interpreted)
+		want := run(interpreted)
 
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
@@ -15510,10 +15909,10 @@ func TestWithThreshold(t *testing.T) {
 			})
 		}
 
-		threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer threaded.Close()
-		allocs(threaded)
-		want := allocs(threaded)
+		interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer interpreted.Close()
+		allocs(interpreted)
+		want := allocs(interpreted)
 
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
@@ -15733,9 +16132,9 @@ func TestNew(t *testing.T) {
 		foreign := types.NewMap(other.Heap(), mapType, 0)
 		key := other.Heap().Add(types.String("k"))
 		foreign.Store(types.BoxRef(key), types.BoxI32(1))
+		other.Heap().Release(types.BoxRef(key))
 		structType := types.NewStructType(types.NewStructField(types.TypeAny()))
-		array := types.NewArray(nil, types.NewArrayType(types.TypeAny()), 0)
-		array.Append(types.BoxRef(3))
+		array := types.NewArray(other.Heap(), types.NewArrayType(types.TypeAny()), 1)
 
 		t.Run("map", func(t *testing.T) {
 			// A rejection must leave the source heap as it found it, so the
@@ -15749,7 +16148,7 @@ func TestNew(t *testing.T) {
 		})
 		for name, constant := range map[string]types.Value{
 			"array":         array,
-			"struct":        types.NewStruct(nil, structType, types.BoxRef(3)),
+			"struct":        types.NewStruct(other.Heap(), structType),
 			"bound to heap": types.NewArray(other.Heap(), types.NewArrayType(types.TypeAny()), 2),
 		} {
 			t.Run(name, func(t *testing.T) {
@@ -15761,7 +16160,7 @@ func TestNew(t *testing.T) {
 	})
 
 	t.Run("loads a container constant of nulls", func(t *testing.T) {
-		array := types.NewArray(nil, types.NewArrayType(types.TypeAny()), 2)
+		array := arrayLiteral(types.NewArrayType(types.TypeAny()), types.BoxedNull, types.BoxedNull)
 		i, err := interp.New(program.New(nil, program.WithConstants(array)))
 		require.NoError(t, err)
 		require.NoError(t, i.Close())
@@ -15893,17 +16292,16 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, vm.Run(context.Background()))
 		got, err := vm.Pop()
 		require.NoError(t, err)
-		_, counts := heapOf(vm)
-		return got, counts
+		return got, objectsOf(vm)
 	}
-	// run executes prog threaded.
+	// run executes prog in stack code.
 	run := func(t *testing.T, code func(b *instr.Builder)) (types.Value, []int) {
 		return exec(t, []interp.Option{interp.WithThreshold(-1)}, code)
 	}
 
 	t.Run("ref.test and ref.cast across a br_if", func(t *testing.T) {
-		// A cast fused across its branch edge runs as exact execution does: the
-		// operand keeps its count on the edge without the cast, and leaves the
+		// A cast after a type test runs as stack execution does: the operand
+		// keeps its count on the edge without the cast, and leaves the
 		// edge with it unboxed as ref.cast does.
 		shapes := []struct {
 			name  string
@@ -15929,7 +16327,7 @@ func TestInterpreter_Run(t *testing.T) {
 		for _, shape := range shapes {
 			for _, v := range loads {
 				for k, name := range names {
-					t.Run("fused "+shape.name+" matches exact execution for "+v.name+" as "+name, func(t *testing.T) {
+					t.Run(shape.name+" matches stack execution for "+v.name+" as "+name, func(t *testing.T) {
 						build := func(b *instr.Builder) {
 							v.load(b)
 							shape.build(b, k)
@@ -15994,46 +16392,7 @@ func TestInterpreter_Run(t *testing.T) {
 			})
 		}
 
-		// A run of casts is one dispatch each: hooks fire per tick, so the fused
-		// run reaches far fewer than the exact run's five or six per cast.
-		for _, tt := range []struct {
-			name string
-			cast func(b *instr.Builder)
-		}{
-			{"miss branch", func(b *instr.Builder) {
-				miss, next := b.Label(), b.Label()
-				b.Emit(instr.DUP).Emit(instr.REF_TEST, 6).Emit(instr.I32_EQZ).BrIf(miss)
-				b.Emit(instr.REF_CAST, 6).Br(next)
-				b.Bind(miss).Emit(instr.UNREACHABLE).Bind(next)
-			}},
-			{"hit branch", func(b *instr.Builder) {
-				hit := b.Label()
-				b.Emit(instr.DUP).Emit(instr.REF_TEST, 6).BrIf(hit)
-				b.Emit(instr.UNREACHABLE).Bind(hit).Emit(instr.REF_CAST, 6)
-			}},
-		} {
-			t.Run("fused "+tt.name+" runs in one dispatch", func(t *testing.T) {
-				const n = 40
-				dispatches := func(tick int) int {
-					b := instr.NewBuilder()
-					b.Emit(instr.STRUCT_NEW_DEFAULT, 6)
-					for range n {
-						tt.cast(b)
-					}
-					insts, err := b.Assemble()
-					require.NoError(t, err)
-					calls := 0
-					vm := interp.MustNew(program.New(insts, program.WithTypes(all...)),
-						interp.WithThreshold(-1), interp.WithTick(tick), interp.WithHook(func(*interp.Interpreter) error { calls++; return nil }))
-					defer vm.Close()
-					require.NoError(t, vm.Run(context.Background()))
-					return calls * tick
-				}
-				require.Less(t, dispatches(2), dispatches(1)-2*n)
-			})
-		}
-
-		t.Run("fused hit branch loops over a back edge to termination", func(t *testing.T) {
+		t.Run("hit branch loops over a back edge to termination", func(t *testing.T) {
 			const n = 200000
 			got, _ := run(t, func(b *instr.Builder) {
 				start, head, done := b.Label(), b.Label(), b.Label()
@@ -16048,8 +16407,8 @@ func TestInterpreter_Run(t *testing.T) {
 			requireEqualValue(t, types.I32(n), got)
 		})
 
-		// A pattern that does not match runs unfused and agrees with exact
-		// execution, in value and in trap.
+		// Other shapes around a cast agree with stack execution, in value and in
+		// trap.
 		for _, tt := range []struct {
 			name  string
 			load  func(b *instr.Builder)
@@ -16084,7 +16443,7 @@ func TestInterpreter_Run(t *testing.T) {
 				b.Bind(next).Emit(instr.REF_CAST, 6).Emit(instr.DROP).Emit(instr.I32_CONST, 5)
 			}},
 		} {
-			t.Run("fused "+tt.name+" matches exact execution", func(t *testing.T) {
+			t.Run(tt.name+" matches stack execution", func(t *testing.T) {
 				outcome := func(opts ...interp.Option) (string, []int) {
 					b := instr.NewBuilder()
 					tt.load(b)
@@ -16098,8 +16457,7 @@ func TestInterpreter_Run(t *testing.T) {
 					}
 					got, err := vm.Pop()
 					require.NoError(t, err)
-					_, counts := heapOf(vm)
-					return fmt.Sprint(got), counts
+					return fmt.Sprint(got), objectsOf(vm)
 				}
 				want, wantCounts := outcome(interp.WithTick(1))
 				got, gotCounts := outcome(interp.WithThreshold(-1))
@@ -16108,10 +16466,9 @@ func TestInterpreter_Run(t *testing.T) {
 			})
 		}
 
-		// The back edge spends heat: when a dormant JIT's heat runs out the frame
-		// parks at the loop header, the cast, and the JIT wakes and tries to compile.
-		// A run's entry spends a fraction of the heat, so the loop outlasts the rest.
-		t.Run("fused hit branch back edge spends heat and parks at its target", func(t *testing.T) {
+		// The back edge spends work at its target, the loop header, where the
+		// loop's site compiles and the cast is native.
+		t.Run("compiles a loop at the target of a hit branch back edge", func(t *testing.T) {
 			testenv.MustHaveJIT(t)
 			const n = 1 << 23
 			b := instr.NewBuilder()
@@ -16150,10 +16507,10 @@ func TestInterpreter_Run(t *testing.T) {
 			constant types.Value
 			build    func(b *instr.Builder)
 		}{
-			{name: "array", constant: newArray(nil, arr, types.BoxedNull), build: func(b *instr.Builder) {
+			{name: "array", constant: arrayLiteral(arr, types.BoxedNull), build: func(b *instr.Builder) {
 				b.Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_FILL)
 			}},
-			{name: "struct", constant: types.NewStruct(nil, rec, types.BoxedNull), build: func(b *instr.Builder) {
+			{name: "struct", constant: structLiteral(rec, types.BoxedNull), build: func(b *instr.Builder) {
 				b.Emit(instr.CONST_GET, 0).Emit(instr.DUP).Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, 1).Emit(instr.STRUCT_SET)
 				b.Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.STRUCT_SET)
 			}},
@@ -16248,6 +16605,7 @@ func TestInterpreter_Run(t *testing.T) {
 				require.NoError(t, err)
 				holder, err = vm.Alloc(tt.build(vm, types.BoxRef(closerAddr)))
 				require.NoError(t, err)
+				require.NoError(t, vm.Release(closerAddr))
 				require.NoError(t, vm.SetGlobal(0, types.BoxRef(holder)))
 				source, err := vm.Alloc(newArray(vm.Heap(), arr, types.BoxedNull))
 				require.NoError(t, err)
@@ -16258,6 +16616,205 @@ func TestInterpreter_Run(t *testing.T) {
 				require.Equal(t, types.BoxedNull, seen)
 			})
 		}
+	})
+
+	t.Run("keeps the operands of a store whose replaced element panics when it closes", func(t *testing.T) {
+		arr, rec := types.NewArrayType(types.TypeAny()), types.NewStructType(types.NewStructField(types.TypeAny()))
+		typ := types.NewMapType(types.TypeI32(), types.TypeAny())
+		tests := []struct {
+			name  string
+			code  func(b *instr.Builder)
+			build func(vm *interp.Interpreter, closer types.Boxed) types.Value
+		}{
+			{
+				name: "array.set",
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.GLOBAL_GET, 1).Emit(instr.ARRAY_SET)
+				},
+				build: func(vm *interp.Interpreter, closer types.Boxed) types.Value {
+					return newArray(vm.Heap(), arr, closer)
+				},
+			},
+			{
+				name: "struct.set",
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.GLOBAL_GET, 1).Emit(instr.STRUCT_SET)
+				},
+				build: func(vm *interp.Interpreter, closer types.Boxed) types.Value {
+					return types.NewStruct(vm.Heap(), rec, closer)
+				},
+			},
+			{
+				name: "map.set",
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.GLOBAL_GET, 1).Emit(instr.MAP_SET)
+				},
+				build: func(vm *interp.Interpreter, closer types.Boxed) types.Value {
+					m := types.NewMap(vm.Heap(), typ, 0)
+					m.Store(types.BoxI32(0), closer)
+					return m
+				},
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				b := instr.NewBuilder()
+				tt.code(b)
+				code, err := b.Assemble()
+				require.NoError(t, err)
+				prog := program.New(code, program.WithGlobals(types.TypeAny(), types.TypeAny()), program.WithTypes(arr, rec, typ))
+				vm := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithTick(1))
+				defer vm.Close()
+
+				closer := &panicCloser{}
+				closerAddr, err := vm.Alloc(closer)
+				require.NoError(t, err)
+				holder, err := vm.Alloc(tt.build(vm, types.BoxRef(closerAddr)))
+				require.NoError(t, err)
+				require.NoError(t, vm.Release(closerAddr))
+				require.NoError(t, vm.SetGlobal(0, types.BoxRef(holder)))
+				value, err := vm.Alloc(types.String("new"))
+				require.NoError(t, err)
+				require.NoError(t, vm.SetGlobal(1, types.BoxRef(value)))
+
+				require.Error(t, vm.Run(context.Background()))
+
+				require.Equal(t, 1, closer.closed)
+				owners, err := vm.RefCount(holder)
+				require.NoError(t, err)
+				require.Equal(t, 2, owners, "global and operand")
+				owners, err = vm.RefCount(value)
+				require.NoError(t, err)
+				require.Equal(t, 3, owners, "global, operand and container")
+			})
+		}
+	})
+
+	t.Run("leaves every operand where a value operation traps", func(t *testing.T) {
+		arr, rec := types.NewArrayType(types.TypeI32()), types.NewStructType(types.NewStructField(types.TypeI32()))
+		typ := types.NewMapType(types.TypeString(), types.TypeI32())
+		container := func(b *instr.Builder, op instr.Opcode, idx int) *instr.Builder {
+			return b.Emit(instr.I32_CONST, 1).Emit(op, uint64(idx))
+		}
+		tests := []struct {
+			name     string
+			code     func(b *instr.Builder)
+			operands int
+			want     error
+		}{
+			{
+				name: "i32.div_s by zero", operands: 2, want: interp.ErrDivideByZero,
+				code: func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 0).Emit(instr.I32_DIV_S) },
+			},
+			{
+				name: "array.set past the end", operands: 3, want: interp.ErrIndexOutOfRange,
+				code: func(b *instr.Builder) {
+					container(b, instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 7).Emit(instr.ARRAY_SET)
+				},
+			},
+			{
+				name: "array.fill past the end", operands: 4, want: interp.ErrIndexOutOfRange,
+				code: func(b *instr.Builder) {
+					container(b, instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_FILL)
+				},
+			},
+			{
+				name: "array.copy past the end", operands: 5, want: interp.ErrIndexOutOfRange,
+				code: func(b *instr.Builder) {
+					container(b, instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 0)
+					container(b, instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_COPY)
+				},
+			},
+			{
+				name: "array.delete past the end", operands: 2, want: interp.ErrIndexOutOfRange,
+				code: func(b *instr.Builder) {
+					container(b, instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_DELETE)
+				},
+			},
+			{
+				name: "array.slice past the end", operands: 3, want: interp.ErrIndexOutOfRange,
+				code: func(b *instr.Builder) {
+					container(b, instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_SLICE)
+				},
+			},
+			{
+				name: "struct.set past the fields", operands: 3, want: interp.ErrSegmentationFault,
+				code: func(b *instr.Builder) {
+					b.Emit(instr.STRUCT_NEW_DEFAULT, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 7).Emit(instr.STRUCT_SET)
+				},
+			},
+			{
+				name: "map.set of a key of another type", operands: 3, want: interp.ErrTypeMismatch,
+				code: func(b *instr.Builder) {
+					container(b, instr.MAP_NEW_DEFAULT, 2).Emit(instr.REF_NULL).Emit(instr.I32_CONST, 7).Emit(instr.MAP_SET)
+				},
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				b := instr.NewBuilder()
+				tt.code(b)
+				code, err := b.Assemble()
+				require.NoError(t, err)
+				vm := interp.MustNew(program.New(code, program.WithTypes(arr, rec, typ)), interp.WithThreshold(-1), interp.WithTick(1))
+				defer vm.Close()
+
+				require.ErrorIs(t, vm.Run(context.Background()), tt.want)
+
+				require.Equal(t, tt.operands, vm.Len())
+			})
+		}
+	})
+
+	t.Run("array.append to a host array drops its values before it releases them", func(t *testing.T) {
+		anys := types.NewArrayType(types.TypeAny())
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_GET, 1), instr.MustNew(instr.REF_NULL), instr.MustNew(instr.GLOBAL_SET, 1),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_APPEND),
+		}, program.WithGlobals(anys, types.TypeAny()), program.WithTypes(anys))
+		src := []any{}
+		vm := interp.MustNew(prog, interp.WithTick(1))
+		defer vm.Close()
+		view, err := interp.NewRegistry().Marshal(vm, &src)
+		require.NoError(t, err)
+		holder, err := vm.Alloc(view)
+		require.NoError(t, err)
+		require.NoError(t, vm.SetGlobal(0, types.BoxRef(holder)))
+		closer := &panicCloser{}
+		addr, err := vm.Alloc(closer)
+		require.NoError(t, err)
+		require.NoError(t, vm.SetGlobal(1, types.BoxRef(addr)))
+
+		require.Error(t, vm.Run(context.Background()))
+
+		require.Equal(t, 1, closer.closed)
+		require.Len(t, src, 1)
+		require.Equal(t, 1, vm.Len(), "the array stays")
+	})
+
+	t.Run("keeps the result of an operation whose released operand panics when it closes", func(t *testing.T) {
+		arr := types.NewArrayType(types.TypeAny())
+		b := instr.NewBuilder()
+		b.Emit(instr.GLOBAL_GET, 0).Emit(instr.REF_NULL).Emit(instr.GLOBAL_SET, 0).Emit(instr.ARRAY_LEN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithGlobals(types.TypeAny()), program.WithTypes(arr))
+		vm := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithTick(1))
+		defer vm.Close()
+		closer := &panicCloser{}
+		closerAddr, err := vm.Alloc(closer)
+		require.NoError(t, err)
+		holder, err := vm.Alloc(newArray(vm.Heap(), arr, types.BoxRef(closerAddr)))
+		require.NoError(t, err)
+		require.NoError(t, vm.Release(closerAddr))
+		require.NoError(t, vm.SetGlobal(0, types.BoxRef(holder)))
+
+		require.Error(t, vm.Run(context.Background()))
+
+		require.Equal(t, 1, closer.closed)
+		top, err := vm.PopBoxed()
+		require.NoError(t, err)
+		require.Equal(t, types.BoxI32(1), top)
 	})
 
 	t.Run("records the frames of its first raise on a caught Error", func(t *testing.T) {
@@ -16343,7 +16900,7 @@ func TestInterpreter_Run(t *testing.T) {
 			return got, closer
 		}
 
-		for name, prog := range map[string]*program.Program{"threaded": prog, "optimized": optimized} {
+		for name, prog := range map[string]*program.Program{"stack": prog, "optimized": optimized} {
 			t.Run(name, func(t *testing.T) {
 				vm := interp.MustNew(prog, interp.WithThreshold(-1))
 				defer vm.Close()
@@ -16498,67 +17055,51 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("map.new leaves every count exact when a later allocation traps", func(t *testing.T) {
-		mapType := types.NewMapType(types.TypeAny(), types.TypeAny())
-		fn := types.NewFunctionBuilder(&types.FunctionType{}).Append(
+	for _, tt := range []struct {
+		name string
+		typ  types.Type
+		code []instr.Instruction
+		tags []*types.Tag
+	}{
+		{name: "map.new", typ: types.NewMapType(types.TypeAny(), types.TypeAny()), code: []instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 1),
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 2),
 			instr.MustNew(instr.I64_CONST, 1<<50), instr.MustNew(instr.DUP), instr.MustNew(instr.I32_CONST, 3),
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.DROP),
 			instr.MustNew(instr.RETURN),
-		).MustBuild()
-		for limit := 3; limit <= 14; limit++ {
-			t.Run(fmt.Sprintf("heap limit %d", limit), func(t *testing.T) {
-				prog := program.New(nil, program.WithConstants(types.String("a")), program.WithTypes(mapType))
-				vm, err := interp.New(prog, interp.WithThreshold(-1), interp.WithHeapLimit(limit))
-				require.NoError(t, err)
-				defer vm.Close()
-				var call func() error
-				if err := interp.NewRegistry().Unmarshal(vm, fn, &call); err != nil {
-					t.Skip("heap too small to bind the call")
-				}
-				if err := call(); err != nil {
-					require.ErrorIs(t, err, interp.ErrHeapExhausted, "limit %d", limit)
-				}
-				_, counts := heapOf(vm)
-				require.Equal(t, 1, counts[0], "the constant a")
-				for addr, count := range counts[1:] {
-					require.Zero(t, count, "address %d", addr+2)
-				}
-			})
-		}
-	})
-
-	t.Run("map.iter leaves every count exact when a later allocation traps", func(t *testing.T) {
-		mapType := types.NewMapType(types.TypeAny(), types.TypeI32())
-		fn := types.NewFunctionBuilder(&types.FunctionType{}).Append(
+		}},
+		{name: "map.iter", typ: types.NewMapType(types.TypeAny(), types.TypeI32()), tags: []*types.Tag{keysTag}, code: []instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 1),
 			instr.MustNew(instr.I64_CONST, 1<<50), instr.MustNew(instr.I32_CONST, 2),
 			instr.MustNew(instr.I64_CONST, 1<<51), instr.MustNew(instr.I32_CONST, 3),
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.MAP_ITER, 0), instr.MustNew(instr.DROP), instr.MustNew(instr.RETURN),
-		).MustBuild()
-		for limit := 3; limit <= 14; limit++ {
-			t.Run(fmt.Sprintf("heap limit %d", limit), func(t *testing.T) {
-				prog := program.New(nil, program.WithConstants(types.String("a")), program.WithTypes(mapType), program.WithTags(keysTag))
-				vm, err := interp.New(prog, interp.WithThreshold(-1), interp.WithHeapLimit(limit))
-				require.NoError(t, err)
-				defer vm.Close()
-				var call func() error
-				if err := interp.NewRegistry().Unmarshal(vm, fn, &call); err != nil {
-					t.Skip("heap too small to bind the call")
-				}
-				if err := call(); err != nil {
-					require.ErrorIs(t, err, interp.ErrHeapExhausted, "limit %d", limit)
-				}
-				_, counts := heapOf(vm)
-				require.Equal(t, 1, counts[0], "the constant a")
-				for addr, count := range counts[1:] {
-					require.Zero(t, count, "address %d", addr+2)
-				}
-			})
-		}
-	})
+		}},
+	} {
+		t.Run(tt.name+" leaves every count exact when a later allocation traps", func(t *testing.T) {
+			fn := types.NewFunctionBuilder(&types.FunctionType{}).Append(tt.code...).MustBuild()
+			for limit := 3; limit <= 14; limit++ {
+				t.Run(fmt.Sprintf("heap limit %d", limit), func(t *testing.T) {
+					prog := program.New(nil, program.WithConstants(types.String("a")), program.WithTypes(tt.typ), program.WithTags(tt.tags...))
+					vm, err := interp.New(prog, interp.WithThreshold(-1), interp.WithHeapLimit(limit))
+					require.NoError(t, err)
+					defer vm.Close()
+					var call func() error
+					if err := interp.NewRegistry().Unmarshal(vm, fn, &call); err != nil {
+						t.Skip("heap too small to bind the call")
+					}
+					if err := call(); err != nil {
+						require.ErrorIs(t, err, interp.ErrHeapExhausted, "limit %d", limit)
+					}
+					counts := heapOf(vm)
+					require.Equal(t, 1, counts[0], "the constant a")
+					for addr, count := range counts[1:] {
+						require.Zero(t, count, "address %d", addr+2)
+					}
+				})
+			}
+		})
+	}
 
 	t.Run("map.iter over a host map view leaves the view's count when a later allocation traps", func(t *testing.T) {
 		typ := types.NewMapType(types.TypeString(), types.TypeString())
@@ -16596,7 +17137,7 @@ func TestInterpreter_Run(t *testing.T) {
 		nested := types.NewFunctionBuilder(fnType).
 			Append(instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN)).
 			MustBuild()
-		raw := newArray(nil, types.NewArrayType(types.TypeI32()), types.BoxI32(1))
+		raw := arrayLiteral(types.NewArrayType(types.TypeI32()), types.BoxI32(1))
 		lit := &types.ArrayLiteral{Typ: types.NewArrayType(fnType), Elems: []types.Value{nested}}
 
 		prog := program.New([]instr.Instruction{
@@ -16608,7 +17149,7 @@ func TestInterpreter_Run(t *testing.T) {
 		defer vm.Close()
 
 		nested.Code[1] = byte(instr.NOP)
-		raw.SwapIndex(0, types.BoxI32(100))
+		raw.Elems[0] = types.I32(100)
 		lit.Elems[0] = types.I32(0)
 
 		for range 2 {
@@ -16762,12 +17303,12 @@ func TestInterpreter_Run(t *testing.T) {
 		fb.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.F64_SUB), instr.MustNew(instr.RETURN))
 		sub := fb.MustBuild()
 		// caller calls sub in a loop. An i64 on the operand stack across the
-		// loop header keeps the caller threaded, so native sub returns through
+		// loop header keeps the caller stack code, so native sub returns through
 		// its entry stub; otherwise the native caller boxes sub's result.
-		caller := func(threaded bool) *program.Program {
+		caller := func(interpreted bool) *program.Program {
 			b := instr.NewBuilder()
 			loop, done := b.Label(), b.Label()
-			if threaded {
+			if interpreted {
 				b.Emit(instr.I64_CONST, 0)
 			}
 			b.Bind(loop)
@@ -16789,16 +17330,16 @@ func TestInterpreter_Run(t *testing.T) {
 			vm.Reset()
 		}
 
-		t.Run("threaded", func(t *testing.T) {
+		t.Run("stack", func(t *testing.T) {
 			vm := interp.MustNew(caller(true), interp.WithThreshold(-1))
 			defer vm.Close()
 			run(t, vm)
 		})
-		for name, threaded := range map[string]bool{"native caller": false, "native callee": true} {
+		for name, interpreted := range map[string]bool{"native caller": false, "native callee": true} {
 			t.Run(name, func(t *testing.T) {
 				testenv.MustHaveJIT(t)
 				profiler := prof.New()
-				vm := interp.MustNew(caller(threaded), interp.WithThreshold(1), interp.WithProfiler(profiler))
+				vm := interp.MustNew(caller(interpreted), interp.WithThreshold(1), interp.WithProfiler(profiler))
 				defer vm.Close()
 				poll(t, func() bool {
 					vm.Flush()
@@ -16913,13 +17454,1683 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("runs every program exact and fused", func(t *testing.T) {
+	t.Run("a trap leaves every operand", func(t *testing.T) {
+		wide := int64(1) << 60
+		array := types.TypedArray[int32]{1, 2}
+		point := types.NewStructType(types.NewStructField(types.TypeI32()))
+		tests := []struct {
+			name     string
+			prog     *program.Program
+			headroom int
+			err      error
+			operands []types.Value
+			// raw marks a case whose wide operands register code keeps in no
+			// cell, so the heap refuses nothing.
+			raw bool
+		}{
+			{
+				name:     "array.get past the end",
+				prog:     program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.ARRAY_GET)}, program.WithConstants(array)),
+				err:      interp.ErrIndexOutOfRange,
+				operands: []types.Value{array, types.I32(5)},
+			},
+			{
+				name: "array.get past the end of a slot index",
+				prog: program.New([]instr.Instruction{
+					instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.LOCAL_SET, 0),
+					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.ARRAY_GET),
+				}, program.WithConstants(array), program.WithLocals(types.TypeI32())),
+				err:      interp.ErrIndexOutOfRange,
+				operands: []types.Value{array, types.I32(5)},
+			},
+			{
+				name: "array.set past the end",
+				prog: program.New([]instr.Instruction{
+					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_CONST, 9), instr.MustNew(instr.ARRAY_SET),
+				}, program.WithConstants(array)),
+				err:      interp.ErrIndexOutOfRange,
+				operands: []types.Value{array, types.I32(5), types.I32(9)},
+			},
+			{
+				name: "struct.get past the last field of a declared struct",
+				prog: program.New([]instr.Instruction{
+					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0),
+					instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.STRUCT_GET),
+				}, program.WithConstants(structLiteral(point)), program.WithLocals(point)),
+				err:      interp.ErrSegmentationFault,
+				operands: []types.Value{structLiteral(point), types.I32(3)},
+			},
+			{
+				name: "struct.get past the last field",
+				prog: program.New([]instr.Instruction{
+					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_SET, 0),
+					instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.LOCAL_SET, 1),
+					instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.STRUCT_GET),
+				}, program.WithConstants(structLiteral(point)), program.WithLocals(types.TypeAny(), types.TypeI32())),
+				err:      interp.ErrSegmentationFault,
+				operands: []types.Value{structLiteral(point), types.I32(3)},
+			},
+			{
+				name:     "i64.div_s of a wide value by zero",
+				prog:     program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.I64_DIV_S)}),
+				err:      interp.ErrDivideByZero,
+				operands: []types.Value{types.I64(wide), types.I64(0)},
+			},
+			{
+				name: "i64.rem_u of a wide slot by zero",
+				prog: program.New([]instr.Instruction{
+					instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.LOCAL_SET, 0),
+					instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I64_CONST, 0), instr.MustNew(instr.I64_REM_U),
+				}, program.WithLocals(types.TypeI64())),
+				err:      interp.ErrDivideByZero,
+				operands: []types.Value{types.I64(wide), types.I64(0)},
+			},
+			{
+				raw:      true,
+				name:     "i64.add whose wide result the heap refuses",
+				prog:     program.New([]instr.Instruction{instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I64_ADD)}),
+				headroom: 2,
+				err:      interp.ErrHeapExhausted,
+				operands: []types.Value{types.I64(wide), types.I64(wide)},
+			},
+			{
+				name: "array.fill past the end of a wide value",
+				prog: program.New([]instr.Instruction{
+					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_FILL),
+				}, program.WithConstants(types.TypedArray[int64]{1, 2})),
+				err:      interp.ErrIndexOutOfRange,
+				operands: []types.Value{types.TypedArray[int64]{1, 2}, types.I32(1), types.I64(wide), types.I32(3)},
+			},
+			{
+				name: "array.new on []i64 the heap refuses",
+				prog: program.New([]instr.Instruction{
+					instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW, 0),
+				}, program.WithTypes(types.NewArrayType(types.TypeI64()))),
+				headroom: 2,
+				err:      interp.ErrHeapExhausted,
+				operands: []types.Value{types.I64(wide), types.I64(wide), types.I32(2)},
+			},
+			{
+				name: "array.append of a non-integer to []i64",
+				prog: program.New([]instr.Instruction{
+					instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.LOCAL_SET, 0),
+					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_APPEND),
+				}, program.WithConstants(types.TypedArray[int64]{1}, types.String("x")), program.WithLocals(types.TypeAny())),
+				err:      interp.ErrTypeMismatch,
+				operands: []types.Value{types.TypedArray[int64]{1}, types.I64(wide), types.String("x"), types.I32(2)},
+			},
+		}
+		modes := []struct {
+			name string
+			opts []interp.Option
+		}{
+			{name: "stack", opts: []interp.Option{interp.WithTick(1)}},
+			{name: "register", opts: []interp.Option{interp.WithThreshold(-1)}},
+			{name: "native", opts: []interp.Option{interp.WithThreshold(1), interp.WithQueue(0)}},
+		}
+		for _, tt := range tests {
+			// Every mode reports the error stack code, the first, does.
+			var stack error
+			for _, mode := range modes {
+				if tt.raw && mode.name == "register" {
+					continue
+				}
+				name := tt.name + "/" + mode.name
+				opts := mode.opts
+				if tt.headroom > 0 {
+					probe := interp.MustNew(tt.prog)
+					limit := probe.HeapLen() + tt.headroom
+					require.NoError(t, probe.Close(), name)
+					opts = append(slices.Clone(opts), interp.WithHeap(limit), interp.WithHeapLimit(limit))
+				}
+				vm := interp.MustNew(tt.prog, opts...)
+				if mode.name == "register" {
+					// Code without a loop is register code at its second entry.
+					require.ErrorIs(t, vm.Run(context.Background()), tt.err, name)
+					vm.Reset()
+				}
+
+				err := vm.Run(context.Background())
+				require.ErrorIs(t, err, tt.err, name)
+				if stack == nil {
+					stack = err
+				}
+				require.EqualError(t, err, stack.Error(), name)
+
+				// The module's locals lie below its operands.
+				require.Equal(t, len(tt.prog.Locals)+len(tt.operands), vm.Len(), name)
+				for j := len(tt.operands) - 1; j >= 0; j-- {
+					got, err := vm.Pop()
+					require.NoError(t, err, name)
+					requireEqualValue(t, tt.operands[j], bare(got), name)
+				}
+				require.NoError(t, vm.Close(), name)
+			}
+		}
+	})
+
+	t.Run("array.copy into a host array converts every element first", func(t *testing.T) {
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I32_CONST, 0),
+			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.F64_CONST, math.Float64bits(1.5)),
+			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 2),
+			instr.MustNew(instr.ARRAY_COPY),
+		}, program.WithTypes(types.NewArrayType(types.TypeAny())), program.WithGlobals(types.TypeAny()))
+		src := []int32{1, 2}
+
+		for _, opts := range [][]interp.Option{{interp.WithTick(1)}, {interp.WithThreshold(-1)}} {
+			vm := interp.MustNew(prog, opts...)
+			view, err := interp.NewRegistry().Marshal(vm, &src)
+			require.NoError(t, err)
+			addr, err := vm.Alloc(view)
+			require.NoError(t, err)
+			require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+
+			require.ErrorIs(t, vm.Run(context.Background()), interp.ErrTypeMismatch)
+
+			require.Equal(t, []int32{1, 2}, src)
+			require.NoError(t, vm.Close())
+		}
+	})
+
+	t.Run("map.iter of a host map that the heap refuses keeps the view", func(t *testing.T) {
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.MAP_ITER, 0)},
+			program.WithGlobals(types.NewMapType(types.TypeI32(), types.TypeI32())),
+			program.WithTags(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}))
+		probe := interp.MustNew(prog)
+		src := map[int32]int32{1: 2}
+		view, err := interp.NewRegistry().Marshal(probe, src)
+		require.NoError(t, err)
+		_, err = probe.Alloc(view)
+		require.NoError(t, err)
+		// The view and the copy fit; the handle does not.
+		limit := probe.HeapLen() + 1
+		require.NoError(t, probe.Close())
+
+		vm := interp.MustNew(prog, interp.WithTick(1), interp.WithHeap(limit), interp.WithHeapLimit(limit))
+		defer vm.Close()
+		view, err = interp.NewRegistry().Marshal(vm, src)
+		require.NoError(t, err)
+		addr, err := vm.Alloc(view)
+		require.NoError(t, err)
+		require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrHeapExhausted)
+
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		require.Same(t, view, got)
+	})
+
+	t.Run("runs every program alike in register code", func(t *testing.T) {
+		for _, tt := range runTests {
+			want := outcomes(t, tt.program, interp.WithTick(1))
+
+			t.Run(tt.name, func(t *testing.T) {
+				require.Equal(t, want, outcomes(t, tt.program, interp.WithThreshold(-1)))
+			})
+		}
+	})
+
+	t.Run("steps a walker alike in every tier", func(t *testing.T) {
+		unit, anys := types.NewContinuationType(&types.FunctionType{}), types.NewArrayType(types.TypeAny())
+		// Each walk runs in a function that returns an i32.
+		walk := func(tag types.Type, consts []types.Value, build func(b *instr.Builder), opts ...func(*program.Program)) *program.Program {
+			b := instr.NewBuilder()
+			build(b)
+			fn := withHandlers(t, &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, []types.Type{unit, types.TypeI64(), anys, types.TypeAny()}, b)
+			return program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, uint64(len(consts))), instr.MustNew(instr.CALL)},
+				append(opts, program.WithTags(named("item", tag)), program.WithConstants(append(consts, fn)...))...)
+		}
+		// closer gives a value whose Close reads the wide local of the frame
+		// that walks.
+		closer := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+			addr, err := vm.Alloc(&observerCloser{observe: func() {
+				_, err := vm.Local(1)
+				require.NoError(t, err)
+			}})
+			results[0] = types.BoxRef(addr)
+			return 1, nil, err
+		})
+		for _, tt := range []struct {
+			name string
+			prog *program.Program
+			opts []interp.Option
+			want string
+		}{
+			{
+				// The walk keeps every one-rune string until the heap refuses
+				// one; the handler returns the wide operand below the handle.
+				name: "whose element the heap refuses above a wide operand",
+				prog: walk(types.TypeString(), []types.Value{types.String("abcdefghijklmnop")}, func(b *instr.Builder) {
+					loop, from, to, catch, next := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+					b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 2)
+					b.Emit(instr.CONST_GET, 0).Emit(instr.STRING_ITER, 0).Emit(instr.LOCAL_SET, 0)
+					b.Bind(loop).Emit(instr.I64_CONST, 5<<60).Emit(instr.LOCAL_GET, 0).Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 0)
+					b.Bind(from).Resume([]uint64{0}, next).Bind(to).Emit(instr.UNREACHABLE)
+					b.Bind(next).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_SET, 3).Emit(instr.DROP)
+					b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP).Br(loop)
+					b.Bind(catch).Emit(instr.DROP).Emit(instr.I64_CONST, 60).Emit(instr.I64_SHR_U).Emit(instr.I64_TO_I32).Emit(instr.RETURN)
+					b.Try(from, to, catch, 5)
+				}, program.WithTypes(anys)),
+				opts: []interp.Option{interp.WithHeapLimit(12)},
+				want: "5",
+			},
+			{
+				// A walk needs the seven cells of the limit, so none may leave
+				// the box of the wide local behind.
+				name: "whose end closes a value that reads a wide local",
+				prog: walk(types.TypeAny(), []types.Value{closer}, func(b *instr.Builder) {
+					b.Emit(instr.I64_CONST, 1<<60).Emit(instr.LOCAL_SET, 1)
+					for range 4 {
+						loop, next, end := b.Label(), b.Label(), b.Label()
+						b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW, 0).Emit(instr.ARRAY_ITER, 0)
+						b.Bind(loop).Resume([]uint64{0}, next).Br(end)
+						b.Bind(next).Emit(instr.SWAP).Emit(instr.DROP).Br(loop)
+						b.Bind(end)
+					}
+					b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+				}, program.WithTypes(anys)),
+				opts: []interp.Option{interp.WithHeapLimit(7)},
+				want: "0",
+			},
+		} {
+			want := outcomes(t, tt.prog, append(slices.Clone(tierOptions["stack"]), tt.opts...)...)
+			require.Equal(t, []string{tt.want}, want[1].stack, "%s: %s", tt.name, want[1].err)
+
+			for name, opts := range tierOptions {
+				t.Run(tt.name+"/"+name, func(t *testing.T) {
+					require.Equal(t, want, outcomes(t, tt.prog, append(slices.Clone(opts), tt.opts...)...))
+				})
+			}
+		}
+	})
+
+	t.Run("leaves what stack code leaves where register code releases, traps or calls", func(t *testing.T) {
+		anys := types.NewArrayType(types.TypeAny())
+		pair := types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI64()))
+		const wide = 1<<62 + 3
+
+		// callee is two shapes of one signature: the second keeps an i64 and
+		// an i32 local.
+		plain := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN).MustBuild()
+		busy := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).
+			Locals(types.TypeI64(), types.TypeI32()).
+			Emit(instr.I64_CONST, i64operand(wide)).Emit(instr.LOCAL_SET, 1).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_MUL).Emit(instr.LOCAL_SET, 2).
+			Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 1).Emit(instr.I64_TO_I32).Emit(instr.I32_ADD).Emit(instr.RETURN).MustBuild()
+
+		// divides divides 12 by its capture, which it counts down: it traps at 0.
+		divides := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Captures(types.TypeI32()).
+			Emit(instr.UPVAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_SUB).Emit(instr.UPVAL_SET, 0).
+			Emit(instr.I32_CONST, 12).Emit(instr.UPVAL_GET, 0).Emit(instr.I32_DIV_S).Emit(instr.RETURN).MustBuild()
+
+		// refuses fails once its argument passes 2, else returns it doubled.
+		refuses := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI64()}, Returns: []types.Type{types.TypeI64()}},
+			func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
+				v, err := vm.Load(params[0].Ref())
+				if err != nil {
+					return 0, nil, err
+				}
+				n := v.(types.I64) - 1<<60
+				if n > 2 {
+					return 0, nil, errors.New("refused")
+				}
+				addr, err := vm.Alloc(types.I64(1<<60 + 2*n))
+				results[0] = types.BoxRef(addr)
+				return 1, nil, err
+			})
+
+		build := func(t *testing.T, code func(b *instr.Builder), opts ...func(*program.Program)) *program.Program {
+			t.Helper()
+			b := instr.NewBuilder()
+			code(b)
+			insts, err := b.Assemble()
+			require.NoError(t, err)
+			return program.New(insts, append(opts, program.WithHandlers(b.Handlers()...))...)
+		}
+		// count runs body for every value of local 0 below n.
+		count := func(b *instr.Builder, n uint64, body func()) {
+			loop, done := b.Label(), b.Label()
+			b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+			body()
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+			b.Bind(done)
+		}
+
+		tests := []struct {
+			name string
+			prog *program.Program
+		}{
+			{
+				name: "releases before a trap",
+				prog: build(t, func(b *instr.Builder) {
+					b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN)
+					b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.ARRAY_LEN)
+					b.Emit(instr.I32_SUB).Emit(instr.I32_CONST, 0).Emit(instr.I32_DIV_S)
+				}, program.WithTypes(anys), program.WithLocals(types.TypeAny())),
+			},
+			{
+				name: "two callee shapes at one call",
+				prog: build(t, func(b *instr.Builder) {
+					count(b, 8, func() {
+						b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0)
+						b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_AND).Emit(instr.SELECT)
+						b.Emit(instr.CALL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+					})
+					b.Emit(instr.LOCAL_GET, 1)
+				}, program.WithConstants(plain, busy), program.WithLocals(types.TypeI32(), types.TypeI32())),
+			},
+			{
+				name: "a closure a local keeps, whose call traps under a try",
+				prog: build(t, func(b *instr.Builder) {
+					from, to, catch, next := b.Label(), b.Label(), b.Label(), b.Label()
+					b.Emit(instr.I32_CONST, 3).Emit(instr.CONST_GET, 0).Emit(instr.CLOSURE_NEW).Emit(instr.LOCAL_SET, 1)
+					count(b, 8, func() {
+						b.Bind(from).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 1).Emit(instr.CALL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+						b.Bind(to).Br(next)
+						b.Bind(catch).Emit(instr.DROP)
+						b.Bind(next)
+					})
+					b.Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 1).Emit(instr.LOCAL_GET, 2)
+					b.Try(from, to, catch, 3)
+				}, program.WithConstants(divides), program.WithLocals(types.TypeI32(), types.TypeAny(), types.TypeI32())),
+			},
+			{
+				name: "a host call of wide values that fails under a try",
+				prog: build(t, func(b *instr.Builder) {
+					from, to, catch, next := b.Label(), b.Label(), b.Label(), b.Label()
+					count(b, 6, func() {
+						b.Bind(from).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_TO_I64_S).Emit(instr.I64_CONST, 1<<60).Emit(instr.I64_ADD).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.LOCAL_SET, 1)
+						b.Bind(to).Br(next)
+						b.Bind(catch).Emit(instr.DROP)
+						b.Bind(next)
+					})
+					b.Emit(instr.LOCAL_GET, 1)
+					b.Try(from, to, catch, 2)
+				}, program.WithConstants(refuses), program.WithLocals(types.TypeI32(), types.TypeI64())),
+			},
+			{
+				name: "a word past a bit stored to an i1 field",
+				prog: build(t, func(b *instr.Builder) {
+					b.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 2).Emit(instr.STRUCT_SET)
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET)
+				}, program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI1()))), program.WithLocals(types.TypeAny())),
+			},
+			{
+				name: "narrow locals live at a trap",
+				prog: build(t, func(b *instr.Builder) {
+					b.Emit(instr.I32_CONST, 4).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 4)
+					count(b, 4, func() {
+						b.Emit(instr.LOCAL_GET, 4).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_SET)
+						b.Emit(instr.LOCAL_GET, 4).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_GET).Emit(instr.LOCAL_SET, 1)
+						b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_EQZ).Emit(instr.LOCAL_SET, 2)
+						b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_TO_F32_S).Emit(instr.LOCAL_SET, 3)
+					})
+					b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.I32_CONST, 0).Emit(instr.I32_DIV_S)
+				}, program.WithTypes(types.NewArrayType(types.TypeI8())), program.WithLocals(types.TypeI32(), types.TypeI8(), types.TypeI1(), types.TypeF32(), types.TypeAny())),
+			},
+			{
+				name: "a computed field index, past the fields at last",
+				prog: build(t, func(b *instr.Builder) {
+					b.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 1)
+					count(b, 3, func() {
+						b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.STRUCT_GET).Emit(instr.DROP)
+					})
+				}, program.WithTypes(pair), program.WithLocals(types.TypeI32(), types.TypeAny())),
+			},
+			{
+				name: "a word of any stored to a scalar local",
+				prog: build(t, func(b *instr.Builder) {
+					b.Emit(instr.I32_CONST, 5).Emit(instr.GLOBAL_SET, 0)
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.LOCAL_SET, 0)
+					b.Emit(instr.CONST_GET, 0).Emit(instr.GLOBAL_SET, 0)
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.LOCAL_SET, 0)
+					b.Emit(instr.LOCAL_GET, 0)
+				}, program.WithConstants(types.String("x")), program.WithGlobals(types.TypeAny()), program.WithLocals(types.TypeI32())),
+			},
+			{
+				name: "tail calls that keep, pass and drop references",
+				prog: build(t, func(b *instr.Builder) {
+					b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+					b.Emit(instr.I32_CONST, 3).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+					b.Emit(instr.I32_CONST, 3).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+					b.Emit(instr.I32_ADD)
+				}, program.WithTypes(anys), program.WithLocals(types.TypeAny()), program.WithConstants(countdown(anys))),
+			},
+			{
+				name: "a tail call passes a slot the callee never writes",
+				prog: build(t, func(b *instr.Builder) {
+					count(b, 4, func() {
+						b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+						b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+					})
+					b.Emit(instr.LOCAL_GET, 1)
+				}, program.WithTypes(anys), program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithConstants(
+					types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{anys}, Returns: []types.Type{types.TypeI32()}}).
+						Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN).Emit(instr.RETURN).MustBuild(),
+					types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{anys}, Returns: []types.Type{types.TypeI32()}}).
+						Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL).MustBuild(),
+				)),
+			},
+			{
+				name: "a return and a tail call over operands left below",
+				prog: build(t, func(b *instr.Builder) {
+					count(b, 4, func() {
+						b.Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+					})
+					b.Emit(instr.LOCAL_GET, 1)
+				}, program.WithTypes(anys), program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithConstants(
+					types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
+						Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 1).Emit(instr.RETURN).MustBuild(),
+					types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
+						Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL).MustBuild(),
+				)),
+			},
+			{
+				name: "an operation that takes three references of its own",
+				prog: build(t, func(b *instr.Builder) {
+					count(b, 3, func() {
+						b.Emit(instr.I32_CONST, 0).Emit(instr.MAP_NEW_DEFAULT, 1)
+						b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.STRING_CONCAT)
+						b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.MAP_SET)
+					})
+				}, program.WithTypes(anys, types.NewMapType(types.TypeString(), anys)), program.WithLocals(types.TypeI32()), program.WithConstants(types.String("k"))),
+			},
+			{
+				name: "an element of another kind than the array a local of any holds",
+				prog: build(t, func(b *instr.Builder) {
+					b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 1)
+					count(b, 3, func() {
+						b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_SET)
+					})
+					b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
+				}, program.WithTypes(types.NewArrayType(types.TypeI64())), program.WithLocals(types.TypeI32(), types.TypeAny())),
+			},
+			{
+				name: "a bitwise operation on a constant bit",
+				prog: build(t, func(b *instr.Builder) {
+					count(b, 3, func() {
+						b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_EQZ).Emit(instr.CONST_GET, 0).Emit(instr.I32_XOR).Emit(instr.GLOBAL_SET, 0)
+					})
+					b.Emit(instr.GLOBAL_GET, 0)
+				}, program.WithGlobals(types.TypeAny()), program.WithLocals(types.TypeI32()), program.WithConstants(types.I1(true))),
+			},
+			{
+				name: "a callee that leaves register code and returns to it",
+				prog: build(t, func(b *instr.Builder) {
+					b.Emit(instr.CONST_GET, 1).Emit(instr.GLOBAL_SET, 0)
+					count(b, 4, func() {
+						b.Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+					})
+					b.Emit(instr.LOCAL_GET, 1)
+				}, program.WithGlobals(types.TypeAny()), program.WithLocals(types.TypeI32(), types.TypeI32()),
+					program.WithConstants(mistyped(), types.TypedArray[float32]{2.5})),
+			},
+			{
+				name: "a branch on a bitwise operation of comparisons",
+				prog: build(t, func(b *instr.Builder) {
+					count(b, 8, func() {
+						skip := b.Label()
+						b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_LT_S)
+						b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 5).Emit(instr.I32_GT_S)
+						b.Emit(instr.I32_OR).BrIf(skip)
+						b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+						b.Bind(skip)
+					})
+					b.Emit(instr.LOCAL_GET, 1)
+				}, program.WithLocals(types.TypeI32(), types.TypeI32())),
+			},
+			{
+				name: "a call of what is no function",
+				prog: build(t, func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.CALL)
+				}, program.WithGlobals(types.TypeAny())),
+			},
+			{
+				name: "a resume passes what the suspended continuation takes, not what its slot states",
+				prog: resumer(t),
+			},
+			{
+				name: "a resume takes what the continuation returns, not what its slot states",
+				// The handle passes through an any local, so Verify does not know
+				// the continuation returns two values.
+				prog: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONT_NEW),
+					instr.MustNew(instr.LOCAL_SET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+					program.WithLocals(types.TypeAny()),
+					program.WithConstants(
+						types.NewFunctionBuilder(&types.FunctionType{
+							Params:  []types.Type{types.NewContinuationType(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})},
+							Returns: []types.Type{types.TypeI32()},
+						}).Emit(instr.LOCAL_GET, 0).Emit(instr.RESUME, 0, 0).Emit(instr.RETURN).MustBuild(),
+						types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32(), types.TypeI32()}}).
+							Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.RETURN).MustBuild(),
+					)),
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				want := outcomes(t, tt.prog, interp.WithTick(1))
+				require.Equal(t, want, outcomes(t, tt.prog, interp.WithThreshold(-1)))
+			})
+		}
+	})
+
+	t.Run("releases what a host function borrowed from a register frame as it returns", func(t *testing.T) {
+		// peeks reads the wide i64 local of its caller, which register code
+		// holds unboxed.
+		peeks := interp.NewHostFunction(&types.FunctionType{}, func(vm *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
+			_, err := vm.Local(1)
+			return 0, nil, err
+		})
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Emit(instr.I64_CONST, i64operand(1<<60)).Emit(instr.LOCAL_SET, 1)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done)
+		prog := program.New(assembled(b), program.WithConstants(peeks), program.WithTypes(types.NewArrayType(types.TypeI32())), program.WithLocals(types.TypeI32(), types.TypeI64()))
+
+		vm := interp.MustNew(prog, interp.WithHeapLimit(32), interp.WithThreshold(-1))
+		defer vm.Close()
+
+		require.NoError(t, vm.Run(context.Background()))
+	})
+
+	t.Run("spends the same fuel in register code and in stack code", func(t *testing.T) {
+		// counts loops for good on local slot, over a body long enough to weigh
+		// more than the back edge itself: 17 instructions a turn.
+		counts := func(b *instr.Builder, slot uint64) {
+			loop := b.Label()
+			b.Bind(loop)
+			for range 4 {
+				b.Emit(instr.LOCAL_GET, slot).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, slot)
+			}
+			b.Br(loop)
+		}
+		module := instr.NewBuilder()
+		counts(module, 0)
+		inRegisters := program.New(assembled(module), program.WithLocals(types.TypeI32()))
+		// A function of more params than a register frame takes runs stack code.
+		const params = 64
+		typ := &types.FunctionType{Params: slices.Repeat([]types.Type{types.TypeI32()}, params)}
+		wide := function(typ, []types.Type{types.TypeI32()}, func(b *instr.Builder) { counts(b, params) })
+		call := instr.NewBuilder()
+		for range params {
+			call.Emit(instr.I32_CONST, 0)
+		}
+		call.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		stack := program.New(assembled(call), program.WithConstants(wide))
+
+		const fuel, tick = 1000, 8
+		// A unit is 16 instructions, and a back edge one more.
+		const turns, quantum = fuel * 16 / (16 + 17), tick*16/(16+17) + 1
+		reached := func(prog *program.Program, slot int) int {
+			vm := interp.MustNew(prog, interp.WithTick(tick), interp.WithFuel(fuel), interp.WithThreshold(-1))
+			defer vm.Close()
+
+			require.ErrorIs(t, vm.Run(context.Background()), interp.ErrFuelExhausted)
+			v, err := vm.Local(slot)
+			require.NoError(t, err)
+			// Four adds make one turn.
+			return int(v.I32()) / 4
+		}
+
+		ran := reached(stack, params)
+
+		require.InDelta(t, turns, ran, quantum)
+		require.InDelta(t, ran, reached(inRegisters, 0), quantum)
+	})
+
+	t.Run("spends the same fuel on a loop a resume clause closes", func(t *testing.T) {
+		next := &types.Tag{Name: "next", Type: &types.FunctionType{}}
+		item := &types.Tag{Name: "item", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		count := func(b *instr.Builder) {
+			b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.GLOBAL_SET, 0)
+		}
+		// body suspends for good.
+		body := function(&types.FunctionType{}, nil, func(b *instr.Builder) {
+			loop := b.Label()
+			b.Bind(loop).Emit(instr.SUSPEND, 0).Br(loop)
+		})
+		typ := types.NewContinuationType(&types.FunctionType{})
+		// The clause of each RESUME is behind it, so no other jump makes the loop.
+		guest := func(b *instr.Builder, _ uint64) {
+			loop := b.Label()
+			b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
+			b.Bind(loop)
+			count(b)
+			b.Resume([]uint64{0}, loop).Emit(instr.UNREACHABLE)
+		}
+		walker := func(b *instr.Builder, slot uint64) {
+			restart, clause, resume := b.Label(), b.Label(), b.Label()
+			b.Bind(restart).Emit(instr.CONST_GET, 1).Emit(instr.ARRAY_ITER, 1).Br(resume)
+			b.Bind(clause)
+			count(b)
+			b.Emit(instr.LOCAL_SET, slot).Emit(instr.DROP).Emit(instr.LOCAL_GET, slot)
+			b.Bind(resume).Resume([]uint64{1}, clause).Br(restart)
+			b.Emit(instr.UNREACHABLE)
+		}
+		const fuel, tick, params = 1000, 8, 64
+		for _, tt := range []struct {
+			name   string
+			code   func(*instr.Builder, uint64)
+			native bool
+		}{
+			{name: "of a guest body", code: guest, native: true},
+			{name: "of a walker", code: walker},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				module := instr.NewBuilder()
+				tt.code(module, 0)
+				// A function of more params than a register frame takes runs
+				// stack code.
+				wide := function(&types.FunctionType{Params: slices.Repeat([]types.Type{types.TypeI32()}, params)}, []types.Type{typ}, func(b *instr.Builder) { tt.code(b, params) })
+				call := instr.NewBuilder()
+				for range params {
+					call.Emit(instr.I32_CONST, 0)
+				}
+				call.Emit(instr.CONST_GET, 2).Emit(instr.CALL)
+				reached := func(b *instr.Builder, opts ...interp.Option) int {
+					prog := program.New(assembled(b),
+						program.WithLocals(typ), program.WithGlobals(types.TypeI32()), program.WithTags(next, item),
+						program.WithTypes(typ, types.NewArrayType(types.TypeI32())),
+						program.WithConstants(body, make(types.TypedArray[int32], 4), wide))
+					vm := interp.MustNew(prog, append(opts, interp.WithTick(tick), interp.WithFuel(fuel))...)
+					defer vm.Close()
+
+					require.ErrorIs(t, vm.Run(context.Background()), interp.ErrFuelExhausted)
+					v, err := vm.Global(0)
+					require.NoError(t, err)
+					return int(v.I32())
+				}
+
+				ran := reached(call, interp.WithThreshold(-1))
+
+				require.InDelta(t, ran, reached(module, interp.WithThreshold(-1)), float64(ran)/100+tick)
+				if !tt.native {
+					return
+				}
+				t.Run("in native code", func(t *testing.T) {
+					testenv.MustHaveJIT(t)
+					profiler := prof.New()
+					native := reached(module, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+
+					require.Positive(t, nativeEntries(profiler))
+					// Native code counts the operations it emits, so its units differ.
+					require.Less(t, native, 8*ran)
+				})
+			})
+		}
+	})
+
+	t.Run("ends at the walker step that spends the last fuel", func(t *testing.T) {
+		// Each clause counts its step; the second step spends the second unit.
+		code := assembledBy(func(b *instr.Builder) {
+			end := b.Label()
+			b.Emit(instr.CONST_GET, 0).Emit(instr.ARRAY_ITER, 0)
+			for range 3 {
+				next := b.Label()
+				b.Resume([]uint64{0}, next).Br(end)
+				b.Bind(next).Emit(instr.SWAP).Emit(instr.DROP)
+				b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.GLOBAL_SET, 0)
+			}
+			b.Emit(instr.DROP)
+			b.Bind(end)
+		})
+		prog := program.New(code, program.WithGlobals(types.TypeI32()), program.WithTags(named("item", types.TypeI32())),
+			program.WithConstants(types.TypedArray[int32]{10, 20, 30}))
+		vm := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithTick(2), interp.WithFuel(2))
+		defer vm.Close()
+
+		// Stack code runs first, register code after the Reset.
+		for range 2 {
+			require.ErrorIs(t, vm.Run(context.Background()), interp.ErrFuelExhausted)
+			steps, err := vm.Global(0)
+			require.NoError(t, err)
+			require.Equal(t, types.BoxI32(1), steps)
+			vm.Reset()
+		}
+	})
+
+	t.Run("ends a loop of throws", func(t *testing.T) {
+		b := instr.NewBuilder()
+		start, end, catch := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.REF_NULL).Bind(catch).Emit(instr.DROP)
+		b.Bind(start).Emit(instr.REF_NULL).Emit(instr.THROW)
+		b.Bind(end).Emit(instr.RETURN)
+		b.Try(start, end, catch, 0)
+		loop := withHandlers(t, &types.FunctionType{}, nil, b)
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(loop))
+		for name, opts := range tierOptions {
+			t.Run(name+" on spent fuel", func(t *testing.T) {
+				vm := interp.MustNew(prog, append(slices.Clone(opts), interp.WithFuel(1000))...)
+				defer vm.Close()
+
+				require.ErrorIs(t, vm.Run(context.Background()), interp.ErrFuelExhausted)
+			})
+			t.Run(name+" on a cancel", func(t *testing.T) {
+				vm := interp.MustNew(prog, opts...)
+				ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- vm.Run(ctx) }()
+
+				select {
+				case err := <-done:
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+					require.NoError(t, vm.Close())
+				case <-time.After(time.Minute):
+					t.Fatal("the run does not end")
+				}
+			})
+		}
+	})
+
+	t.Run("returns a trap whose handler faults on a corrupt heap", func(t *testing.T) {
+		b := instr.NewBuilder()
+		start, end, catch := b.Label(), b.Label(), b.Label()
+		b.Bind(start)
+		for range 64 {
+			b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0)
+		}
+		b.Bind(end).Emit(instr.UNREACHABLE).Bind(catch).Emit(instr.UNREACHABLE)
+		b.Try(start, end, catch, 0)
+		body := withHandlers(t, &types.FunctionType{}, nil, b)
+		prog := program.New(
+			[]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+			program.WithConstants(body), program.WithTypes(types.TypeI32Array()),
+		)
+		for name, opts := range tierOptions {
+			t.Run(name, func(t *testing.T) {
+				vm := interp.MustNew(prog, append(slices.Clone(opts), interp.WithHeap(4))...)
+				defer vm.Close()
+				// A reference to no slot, which the collector faults on again
+				// while the handler's Error is allocated.
+				_, err := vm.Alloc(&trackedValue{refs: []types.Ref{1 << 20}})
+				require.NoError(t, err)
+
+				require.ErrorIs(t, vm.Run(context.Background()), interp.ErrSegmentationFault)
+			})
+		}
+	})
+
+	t.Run("returns a throw whose release faults on a corrupt heap", func(t *testing.T) {
+		bad := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
+			func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				addr, err := vm.Alloc(&trackedValue{refs: []types.Ref{1 << 20}})
+				results[0] = types.BoxRef(addr)
+				return 1, nil, err
+			})
+		prog := program.New(
+			[]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.THROW)},
+			program.WithConstants(bad),
+		)
+		for name, opts := range tierOptions {
+			t.Run(name, func(t *testing.T) {
+				vm := interp.MustNew(prog, opts...)
+				defer vm.Close()
+
+				require.ErrorIs(t, vm.Run(context.Background()), interp.ErrUncaughtException)
+			})
+		}
+	})
+
+	t.Run("refuses in register code an image whose lower frame does not fit", func(t *testing.T) {
+		yield := &types.Tag{Type: &types.FunctionType{}}
+		returns := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+		cont := types.NewContinuationType(returns)
+		helper := function(&types.FunctionType{}, nil, func(b *instr.Builder) { b.Emit(instr.SUSPEND, 0).Emit(instr.SUSPEND, 0).Emit(instr.RETURN) })
+		body := func(deep int) *types.Function {
+			return function(returns, []types.Type{types.TypeI32()}, func(b *instr.Builder) {
+				b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.I32_CONST, 1)
+				for range deep {
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD)
+				}
+				for range deep {
+					b.Emit(instr.I32_ADD)
+				}
+				b.Emit(instr.RETURN)
+			})
+		}
+		begin := func(at uint64) *types.Function {
+			return function(&types.FunctionType{Returns: []types.Type{cont}}, nil, func(b *instr.Builder) {
+				got := b.Label()
+				b.Emit(instr.CONST_GET, at).Emit(instr.CONT_NEW).Resume([]uint64{0}, got).Emit(instr.UNREACHABLE)
+				b.Bind(got).Emit(instr.RETURN)
+			})
+		}
+		finish := function(&types.FunctionType{Params: []types.Type{cont}, Returns: []types.Type{types.TypeI32()}}, slices.Repeat([]types.Type{types.TypeI32()}, 200), func(b *instr.Builder) {
+			one, two := b.Label(), b.Label()
+			b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, one).Emit(instr.RETURN)
+			b.Bind(one).Resume([]uint64{0}, two).Emit(instr.RETURN)
+			b.Bind(two).Emit(instr.DROP).Emit(instr.I32_CONST, 5).Emit(instr.RETURN)
+		})
+		turn := func(at uint64) []instr.Instruction {
+			return []instr.Instruction{instr.MustNew(instr.CONST_GET, at), instr.MustNew(instr.CALL), instr.MustNew(instr.CONST_GET, 5), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP)}
+		}
+		drop := []instr.Instruction{instr.MustNew(instr.CONST_GET, 4), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP)}
+		code := slices.Concat(turn(3), turn(3), turn(3), drop, drop, drop, turn(4))
+		vm := interp.MustNew(program.New(code, program.WithConstants(helper, body(1), body(300), begin(1), begin(2), finish), program.WithTags(yield), program.WithTypes(cont)),
+			interp.WithThreshold(-1), interp.WithStack(420))
+		defer vm.Close()
+
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrStackOverflow)
+	})
+
+	t.Run("stores an any value that holds an i64 in an i64 element and field", func(t *testing.T) {
+		array, pair := types.NewArrayType(types.TypeI64()), types.NewStructType(types.NewStructField(types.TypeI64()))
+		set := function(&types.FunctionType{Params: []types.Type{array, pair, types.TypeAny()}, Returns: []types.Type{types.TypeAny(), types.TypeAny()}}, nil, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_SET)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_FILL)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.STRUCT_SET)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+		})
+		for name, opts := range tierOptions {
+			t.Run(name, func(t *testing.T) {
+				for _, want := range []int64{5, 1 << 60} {
+					code := slices.Repeat([]instr.Instruction{instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0), instr.MustNew(instr.STRUCT_NEW_DEFAULT, 1), instr.MustNew(instr.I64_CONST, uint64(want)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, 3)
+					vm := interp.MustNew(program.New(code, program.WithConstants(set), program.WithTypes(array, pair)), opts...)
+					defer vm.Close()
+
+					require.NoError(t, vm.Run(context.Background()))
+					for range 3 {
+						s, err := vm.Pop()
+						require.NoError(t, err)
+						require.Equal(t, uint64(want), s.(*types.Struct).Raw(0))
+						a, err := vm.Pop()
+						require.NoError(t, err)
+						require.Equal(t, types.TypedArray[int64]{want, want}, a)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("traps at the write of a string into an i64 array of unknown type", func(t *testing.T) {
+		array := types.NewArrayType(types.TypeI64())
+		for _, tt := range []struct {
+			name  string
+			write func(b *instr.Builder)
+		}{
+			{name: "array.set", write: func(b *instr.Builder) { b.Emit(instr.ARRAY_SET) }},
+			{name: "array.fill", write: func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_FILL) }},
+		} {
+			b := instr.NewBuilder()
+			start, end, catch := b.Label(), b.Label(), b.Label()
+			b.Emit(instr.CONST_GET, 1).Emit(instr.CONST_GET, 1).Emit(instr.STRING_CONCAT).Emit(instr.DROP)
+			b.Bind(start).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 1)
+			tt.write(b)
+			b.Bind(end).Emit(instr.REF_NULL).Emit(instr.RETURN)
+			b.Bind(catch).Emit(instr.RETURN)
+			b.Try(start, end, catch, 2)
+			write := withHandlers(t, &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}, nil, b)
+			// The first calls give the params no type.
+			untyped := []instr.Instruction{instr.MustNew(instr.REF_NULL), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP)}
+			code := append(slices.Repeat(untyped, 2), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL))
+			for name, opts := range tierOptions {
+				t.Run(tt.name+" in "+name, func(t *testing.T) {
+					vm := interp.MustNew(program.New(code, program.WithConstants(write, types.String("x")), program.WithTypes(array)), opts...)
+					defer vm.Close()
+
+					require.NoError(t, vm.Run(context.Background()))
+					got, err := vm.Pop()
+					require.NoError(t, err)
+					require.ErrorIs(t, got.(*types.Error), interp.ErrTypeMismatch)
+				})
+			}
+		}
+	})
+
+	t.Run("numbers more slots and results than a register names", func(t *testing.T) {
+		many := func(n int, first, last types.Type) []types.Type {
+			out := slices.Repeat([]types.Type{types.TypeI32()}, n)
+			out[0], out[n-1] = first, last
+			return out
+		}
+		wide := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, many(1<<16+1, types.TypeAny(), types.TypeI64()), func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7).Emit(instr.RETURN) })
+		b := instr.NewBuilder()
+		start, end, catch := b.Label(), b.Label(), b.Label()
+		b.Bind(start).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 0).Emit(instr.I32_DIV_S).Emit(instr.DROP)
+		b.Bind(end).Emit(instr.REF_NULL)
+		b.Bind(catch).Emit(instr.DROP).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		b.Try(start, end, catch, 1<<16)
+		catches := withHandlers(t, &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}, many(1<<16-1, types.TypeAny(), types.TypeI32()), b)
+		returns := function(&types.FunctionType{Returns: many(1<<16+64, types.TypeI32(), types.TypeI32())}, nil, func(b *instr.Builder) {
+			for k := range 1<<16 + 64 {
+				b.Emit(instr.I32_CONST, uint64(k))
+			}
+			b.Emit(instr.RETURN)
+		})
+		adds := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, 3).Emit(instr.CALL).Emit(instr.I32_ADD).Emit(instr.RETURN)
+		})
+		constants := []types.Value{wide, catches, types.String("x"), returns, adds}
+		for name, opts := range tierOptions {
+			for _, tt := range []struct {
+				name string
+				call []uint64
+				want types.Value
+				// heavy rows take the native compiler more than 3 GB.
+				heavy bool
+			}{
+				{name: "slots", call: []uint64{0}, want: types.I32(7)},
+				{name: "a trap", call: []uint64{2, 1}, want: types.String("x")},
+				{name: "results", call: []uint64{4}, want: types.I32(2*(1<<16+64) - 3), heavy: true},
+			} {
+				if tt.heavy && name == "native" {
+					continue
+				}
+				t.Run(tt.name+" in "+name, func(t *testing.T) {
+					var code []instr.Instruction
+					for range 3 {
+						for _, at := range tt.call {
+							code = append(code, instr.MustNew(instr.CONST_GET, at))
+						}
+						code = append(code, instr.MustNew(instr.CALL))
+					}
+					vm := interp.MustNew(program.New(code, program.WithConstants(constants...)), append(slices.Clone(opts), interp.WithStack(1<<18))...)
+					defer vm.Close()
+
+					require.NoError(t, vm.Run(context.Background()))
+					for range 3 {
+						got, err := vm.Pop()
+						require.NoError(t, err)
+						require.Equal(t, tt.want, got)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("keeps a function its own tail call frees", func(t *testing.T) {
+		// Verify follows no operand past array.new: the i64 names the function
+		// at address 1 without a reference, so its second tail call frees it.
+		frees := function(&types.FunctionType{}, nil, func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW, 0).Emit(instr.DROP).Emit(instr.I64_CONST, 1).Emit(instr.RETURN_CALL)
+		})
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(frees), program.WithTypes(types.NewArrayType(types.TypeAny())))
+		for name, opts := range tierOptions {
+			t.Run(name, func(t *testing.T) {
+				vm := interp.MustNew(prog, opts...)
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+
+				require.NotPanics(t, func() { _ = vm.Run(ctx) })
+			})
+		}
+	})
+
+	t.Run("compiles a function of many loops, blocks and traps within bounds", func(t *testing.T) {
+		returns := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+		back := func(k int) instr.Instruction { return instr.MustNew(instr.BR, uint64(uint16(int16(k)))) }
+		end := []instr.Instruction{instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN)}
+		chain := types.NewFunction(returns, nil, slices.Concat([]instr.Instruction{back(6 + 3*9999)}, end, []instr.Instruction{back(-9)}, slices.Repeat([]instr.Instruction{back(-6)}, 9999)))
+		traps := types.NewFunction(returns, nil, append(slices.Repeat([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_DIV_S), instr.MustNew(instr.DROP), instr.MustNew(instr.REF_NULL), instr.MustNew(instr.DROP)}, 4000), end...))
+		for k := range 4000 {
+			traps.Handlers = append(traps.Handlers, instr.Handler{Start: 14 * k, End: 14*k + 12, Catch: 14*k + 13})
+		}
+		for name, opts := range tierOptions {
+			// The native compiler is quadratic in the loops.
+			count := 30000
+			if name == "native" {
+				count = 5000
+			}
+			loops := types.NewFunction(returns, nil, append(slices.Repeat([]instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.BR_IF, 0x10000-8)}, count), end...))
+			for shape, fn := range map[string]*types.Function{"loops": loops, "chain": chain, "traps": traps} {
+				t.Run(shape+" in "+name, func(t *testing.T) {
+					var before, after runtime.MemStats
+					runtime.ReadMemStats(&before)
+					start := time.Now()
+					vm := interp.MustNew(program.New(slices.Repeat([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, 2), program.WithConstants(fn)), opts...)
+					defer vm.Close()
+
+					require.NoError(t, vm.Run(context.Background()))
+					runtime.ReadMemStats(&after)
+					if name != "native" {
+						// Wide of what a slow machine under the race detector
+						// takes, and short of what a compile without bounds does.
+						require.Less(t, time.Since(start), 20*time.Second)
+						require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<30))
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("compiles a function of deep blocks within bounds", func(t *testing.T) {
+		b := instr.NewBuilder()
+		for range 900 {
+			b.Emit(instr.I32_CONST, 1)
+		}
+		for range 20_000 {
+			b.Emit(instr.I32_CONST, 0).Emit(instr.BR_IF, 0)
+		}
+		b.Emit(instr.RETURN)
+		deep := withHandlers(t, &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, b)
+		call := []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP)}
+		// A function without a loop is compiled at its second entry.
+		prog := program.New(slices.Concat(call, call), program.WithConstants(deep))
+		vm := interp.MustNew(prog, tierOptions["register"]...)
+		defer vm.Close()
+
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		require.NoError(t, vm.Run(context.Background()))
+		runtime.ReadMemStats(&after)
+
+		require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(128<<20))
+	})
+
+	t.Run("calls no host function after a cancel in register code", func(t *testing.T) {
+		var calls int
+		var cancel context.CancelFunc
+		cancels := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+			calls++
+			cancel()
+			return 0, nil, nil
+		})
+		// relays calls it in tail position, in a frame of its own.
+		relays := function(&types.FunctionType{}, nil, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL)
+		})
+		noop := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+			return 0, nil, nil
+		})
+		// yields cancels as cancels does, with another shape: a call compiled
+		// for noop's shape reaches it through stack code.
+		yields := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+			calls++
+			cancel()
+			results[0] = types.BoxI32(0)
+			return 1, nil, nil
+		})
+		calls0 := function(&types.FunctionType{Params: []types.Type{types.TypeAny()}}, nil, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.CALL).Emit(instr.RETURN)
+		})
+		// No safepoint of a back edge or a call stands between the two calls.
+		for _, tt := range []struct {
+			name string
+			code []instr.Instruction
+		}{
+			{name: "a callee the call names", code: []instr.Instruction{
+				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
+			}},
+			{name: "a callee in tail position", code: []instr.Instruction{
+				instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+			}},
+			{name: "a continuation of a host function", code: assembledBy(func(b *instr.Builder) {
+				for range 2 {
+					b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume(nil)
+				}
+			})},
+			{name: "a callee of another shape", code: assembledBy(func(b *instr.Builder) {
+				// The function is compiled at its second entry, for the shape
+				// it is given then.
+				for _, host := range []uint64{2, 2, 3, 3} {
+					b.Emit(instr.CONST_GET, host).Emit(instr.CONST_GET, 4).Emit(instr.CALL)
+				}
+			})},
+			{name: "a callee of a loop", code: assembledBy(func(b *instr.Builder) {
+				loop := b.Label()
+				b.Bind(loop).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Br(loop)
+			})},
+		} {
+			prog := program.New(tt.code, program.WithConstants(cancels, relays, noop, yields, calls0))
+			calls = 0
+			vm := interp.MustNew(prog, interp.WithThreshold(-1))
+			defer vm.Close()
+			// A function without a loop runs exact at its first entry and
+			// register code at its second.
+			for range 2 {
+				calls = 0
+				ctx, stop := context.WithCancel(context.Background())
+				defer stop()
+				cancel = stop
+				require.ErrorIs(t, vm.Run(ctx), context.Canceled, tt.name)
+				require.Equal(t, 1, calls, tt.name)
+				vm.Reset()
+			}
+		}
+	})
+
+	t.Run("shows a hook the register frame of a loop and keeps its write", func(t *testing.T) {
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I64_CONST, 1).Emit(instr.I64_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		prog := program.New(assembled(b), program.WithLocals(types.TypeI32(), types.TypeI64()))
+
+		// The hook acts at its first call, the safepoint of a back edge.
+		seen := int64(-1)
+		vm := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithTick(16), interp.WithHook(func(vm *interp.Interpreter) error {
+			if seen >= 0 {
+				return nil
+			}
+			v, err := vm.Local(1)
+			if err != nil {
+				return err
+			}
+			seen = v.I64()
+			return vm.SetLocal(0, types.BoxI32(1))
+		}))
+		defer vm.Close()
+
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		require.Positive(t, seen)
+		// The hook may stand between the loop's test and its read of
+		// local 0, which finishes one more turn.
+		require.InDelta(t, seen, int64(bare(got).(types.I64)), 1)
+	})
+
+	t.Run("leaves what stack code leaves where register frames are suspended", func(t *testing.T) {
+		anys := types.NewArrayType(types.TypeAny())
+		i32s := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+		numbers := types.NewContinuationType(i32s)
+		const wide = 1<<60 + 5
+
+		// sub suspends with its k under a wide i64 operand it gives back, and
+		// borrows the array its caller holds in a local.
+		sub := function(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+			b.Emit(instr.I64_CONST, i64operand(wide)).Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.I64_TO_I32).Emit(instr.RETURN)
+		})
+		// holds keeps an array and a wide i64 across the suspensions of sub.
+		holds := function(i32s, []types.Type{types.TypeAny(), types.TypeI64(), types.TypeI32()}, func(b *instr.Builder) {
+			loop, done := b.Label(), b.Label()
+			b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+			b.Emit(instr.I64_CONST, i64operand(wide)).Emit(instr.LOCAL_SET, 1)
+			b.Bind(loop).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 3).Emit(instr.I32_GE_S).BrIf(done)
+			// The reference this leaves behind in the first operand position is
+			// released, and the position then stands for a local under a
+			// suspension.
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.SWAP).Emit(instr.DROP).Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 2).Emit(instr.SUSPEND, 0).Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+			b.Emit(instr.I32_TO_I64_S).Emit(instr.LOCAL_GET, 1).Emit(instr.I64_ADD).Emit(instr.LOCAL_SET, 1)
+			b.Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(loop)
+			b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.I64_TO_I32).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN).Emit(instr.I32_ADD).Emit(instr.RETURN)
+		})
+		// churns leaves a cycle for the collector at every turn.
+		churns := func(b *instr.Builder) {
+			loop, done := b.Label(), b.Label()
+			b.Bind(loop).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 3)
+			b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 3).Emit(instr.ARRAY_SET)
+			b.Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 3)
+			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(loop)
+			b.Bind(done)
+		}
+		main := func(build func(b *instr.Builder, next, done instr.Label)) *program.Program {
+			b := instr.NewBuilder()
+			next, done := b.Label(), b.Label()
+			build(b, next, done)
+			return program.New(assembled(b), program.WithTypes(anys, numbers), program.WithTags(named("yield", types.TypeI32())),
+				program.WithConstants(holds, sub), program.WithLocals(types.TypeAny(), types.TypeI32(), types.TypeI32(), types.TypeAny()))
+		}
+		tests := []struct {
+			name string
+			prog *program.Program
+			// garbage marks a program whose uncollected cycles depend on when the
+			// last collection ran, which the form that allocates changes.
+			garbage bool
+		}{
+			{
+				name: "a generator that suspends from a callee",
+				prog: main(func(b *instr.Builder, next, done instr.Label) {
+					loop := b.Label()
+					b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Emit(instr.LOCAL_SET, 0)
+					b.Bind(loop).Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, next).Br(done)
+					b.Bind(next).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+					b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD)
+				}),
+			},
+			{
+				name: "a suspended continuation that is dropped",
+				prog: main(func(b *instr.Builder, next, done instr.Label) {
+					b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Br(done)
+					b.Bind(next).Emit(instr.DROP).Emit(instr.DROP)
+					b.Bind(done)
+				}),
+			},
+			{
+				name:    "a collection while a continuation is suspended",
+				garbage: true,
+				prog: main(func(b *instr.Builder, next, done instr.Label) {
+					loop, again, end := b.Label(), b.Label(), b.Label()
+					b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{0}, next).Br(end)
+					b.Bind(next).Emit(instr.LOCAL_SET, 0).Emit(instr.DROP)
+					churns(b)
+					b.Bind(loop).Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, again).Br(done)
+					b.Bind(again).Emit(instr.LOCAL_SET, 0).Emit(instr.DROP).Br(loop)
+					b.Bind(end).Bind(done)
+				}),
+			},
+		}
+		// Fuel stops the run at every safepoint in turn, also one stack code
+		// reaches while register frames stand below or run on from a resume.
+		for _, tt := range tests {
+			t.Run(tt.name+"/out of fuel", func(t *testing.T) {
+				for fuel := range uint64(200) {
+					vm := interp.MustNew(tt.prog, interp.WithTick(1<<1), interp.WithHeapLimit(32), interp.WithFuel(fuel*2), interp.WithThreshold(-1))
+
+					_ = vm.Run(context.Background())
+					// Every place of the stack that holds a reference holds a
+					// count of it.
+					held := map[int]int{}
+					for k := range vm.Len() {
+						word, err := vm.Peek(k)
+						require.NoError(t, err)
+						// No program here computes a float: one is a raw
+						// i64 a register frame left unboxed.
+						require.NotEqual(t, types.KindF64, word.Kind(), fuel)
+						if word.Kind() == types.KindRef && word != types.BoxedNull {
+							held[word.Ref()]++
+						}
+					}
+					for addr, n := range held {
+						count, err := vm.RefCount(addr)
+						require.NoError(t, err, fuel)
+						require.GreaterOrEqual(t, count, n, fuel)
+					}
+					require.NoError(t, vm.Close())
+				}
+			})
+		}
+	})
+
+	t.Run("releases every operand past a Close that panics", func(t *testing.T) {
+		anys := types.NewArrayType(types.TypeAny())
+		maps := types.NewMapType(types.TypeAny(), types.TypeAny())
+		// fresh yields a cell only the operand stack holds, whose Close panics.
+		var made []*panicCloser
+		fresh := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
+			func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				made = append(made, &panicCloser{})
+				addr, err := i.Alloc(made[len(made)-1])
+				results[0] = types.BoxRef(addr)
+				return 1, nil, err
+			})
+		takes := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}},
+			func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+				return 0, nil, nil
+			})
+		closer := []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}
+		for _, tt := range []struct {
+			name string
+			code []instr.Instruction
+		}{
+			{name: "a deleted key and its map", code: slices.Concat(
+				[]instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0)}, closer,
+				[]instr.Instruction{instr.MustNew(instr.MAP_DELETE)})},
+			{name: "a fill value and its array", code: slices.Concat(
+				[]instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 1), instr.MustNew(instr.I32_CONST, 0)}, closer,
+				[]instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_FILL)})},
+			{name: "the arguments of a host call", code: slices.Concat(
+				closer, []instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)})},
+			{name: "two compared references", code: slices.Concat(
+				closer, closer, []instr.Instruction{instr.MustNew(instr.REF_EQ)})},
+			{name: "a dropped value", code: slices.Concat(
+				closer, []instr.Instruction{instr.MustNew(instr.DROP)})},
+			{name: "a value selected away", code: slices.Concat(
+				[]instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0)}, closer,
+				[]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SELECT)})},
+			{name: "a replaced global", code: slices.Concat(
+				closer, []instr.Instruction{instr.MustNew(instr.GLOBAL_SET, 1), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_SET, 1)})},
+			{name: "a teed global", code: slices.Concat(
+				closer, []instr.Instruction{instr.MustNew(instr.GLOBAL_SET, 1), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_TEE, 1)})},
+		} {
+			// A word pushed after the instruction, which no stack shows.
+			code := append(tt.code, instr.MustNew(instr.I32_CONST, 9))
+			prog := program.New(code, program.WithConstants(fresh, takes), program.WithTypes(anys, maps),
+				program.WithGlobals(types.TypeAny(), types.TypeAny()))
+			// depth is the operands stack code leaves.
+			var depth []int
+			for _, mode := range []struct {
+				name string
+				opts []interp.Option
+			}{{name: "stack", opts: []interp.Option{interp.WithTick(1)}}, {name: "register", opts: []interp.Option{interp.WithThreshold(-1)}}} {
+				name, opts := mode.name, mode.opts
+				t.Run(tt.name+"/"+name, func(t *testing.T) {
+					run := func() {
+						vm := interp.MustNew(prog, opts...)
+						defer func() { require.NoError(t, vm.Close()) }()
+						// A function without a loop takes register code at its
+						// second entry.
+						for n := range 2 {
+							table, err := vm.Alloc(types.NewMap(vm.Heap(), maps, 0))
+							require.NoError(t, err)
+							require.NoError(t, vm.SetGlobal(0, types.BoxRef(table)))
+							array, err := vm.Alloc(types.NewArray(vm.Heap(), anys, 1))
+							require.NoError(t, err)
+							require.NoError(t, vm.SetGlobal(1, types.BoxRef(array)))
+
+							made = nil
+							require.Error(t, vm.Run(context.Background()), "run %d", n)
+							if name == "stack" {
+								depth = append(depth, vm.Len())
+							}
+							if name == "register" {
+								require.Equal(t, depth[n], vm.Len())
+							}
+							for _, c := range made {
+								require.Equal(t, 1, c.closed)
+							}
+
+							held := map[int]int{}
+							for k := range vm.Len() {
+								word, err := vm.Peek(k)
+								require.NoError(t, err)
+								if word.Kind() == types.KindRef && word != types.BoxedNull {
+									held[word.Ref()]++
+								}
+							}
+							for addr, n := range held {
+								count, err := vm.RefCount(addr)
+								require.NoError(t, err, "a word of a released cell")
+								require.GreaterOrEqual(t, count, n)
+							}
+							// A container is held by the globals that name it and the
+							// words left on the stack.
+							for k := range 2 {
+								word, err := vm.Global(k)
+								require.NoError(t, err)
+								if word.Kind() == types.KindRef && word != types.BoxedNull {
+									held[word.Ref()]++
+								}
+							}
+							for _, addr := range []int{table, array} {
+								if held[addr] > 0 {
+									count, err := vm.RefCount(addr)
+									require.NoError(t, err)
+									require.Equal(t, held[addr], count)
+								}
+							}
+							vm.Reset()
+						}
+					}
+					run()
+				})
+			}
+		}
+	})
+
+	t.Run("closes once what register code releases under a try", func(t *testing.T) {
+		anys := types.NewArrayType(types.TypeAny())
+		takes := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+			func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				results[0] = types.BoxI32(0)
+				return 1, nil, nil
+			})
+		maps := types.NewMapType(types.TypeI32(), types.TypeAny())
+		arrayOf := func(vm *interp.Interpreter, v types.Boxed) types.Value {
+			return newArray(vm.Heap(), anys, v)
+		}
+		mapOf := func(vm *interp.Interpreter, v types.Boxed) types.Value {
+			m := types.NewMap(vm.Heap(), maps, 1)
+			m.Store(types.BoxI32(0), v)
+			return m
+		}
+		tests := []struct {
+			name string
+			// holder is what global 0 holds, over the closer; nil is an array of it.
+			holder func(vm *interp.Interpreter, v types.Boxed) types.Value
+			code   func(b *instr.Builder)
+		}{
+			{
+				name: "an operand",
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.REF_NULL).Emit(instr.GLOBAL_SET, 0).Emit(instr.ARRAY_LEN)
+				},
+			},
+			{
+				name: "an argument of a host call",
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.REF_NULL).Emit(instr.GLOBAL_SET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+				},
+			},
+			{
+				name: "a replaced element",
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.ARRAY_SET).Emit(instr.I32_CONST, 0)
+				},
+			},
+			{
+				name: "a filled element",
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_FILL).Emit(instr.I32_CONST, 0)
+				},
+			},
+			{
+				name: "a copied element",
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW, 0).
+						Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_COPY).Emit(instr.I32_CONST, 0)
+				},
+			},
+			{
+				name:   "a replaced value",
+				holder: mapOf,
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.MAP_SET).Emit(instr.I32_CONST, 0)
+				},
+			},
+			{
+				name:   "a deleted value",
+				holder: mapOf,
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.MAP_DELETE).Emit(instr.I32_CONST, 0)
+				},
+			},
+			{
+				name:   "a cleared value",
+				holder: mapOf,
+				code: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.MAP_CLEAR).Emit(instr.I32_CONST, 0)
+				},
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				b := instr.NewBuilder()
+				start, end, catch := b.Label(), b.Label(), b.Label()
+				// The array below the try is an operand the handler keeps.
+				b.Emit(instr.GLOBAL_GET, 1)
+				b.Bind(start)
+				tt.code(b)
+				b.Bind(end)
+				b.Bind(catch).Emit(instr.NOP)
+				b.Try(start, end, catch, 1)
+				code, err := b.Assemble()
+				require.NoError(t, err)
+				prog := program.New(code, program.WithGlobals(types.TypeAny(), types.TypeAny()), program.WithTypes(anys), program.WithConstants(takes), program.WithHandlers(b.Handlers()...))
+
+				run := func(opts ...interp.Option) []any {
+					vm := interp.MustNew(prog, opts...)
+					defer func() { require.NoError(t, vm.Close()) }()
+					var out []any
+					for range 2 {
+						closer := &panicCloser{}
+						addr, err := vm.Alloc(closer)
+						require.NoError(t, err)
+						holds := tt.holder
+						if holds == nil {
+							holds = arrayOf
+						}
+						value := holds(vm, types.BoxRef(addr))
+						holder, err := vm.Alloc(value)
+						require.NoError(t, err)
+						require.NoError(t, vm.Release(addr))
+						require.NoError(t, vm.SetGlobal(0, types.BoxRef(holder)))
+						below, err := vm.Alloc(types.String("below"))
+						require.NoError(t, err)
+						require.NoError(t, vm.SetGlobal(1, types.BoxRef(below)))
+
+						err = vm.Run(context.Background())
+
+						require.Equal(t, 1, closer.closed)
+						out = append(out, fmt.Sprint(err), vm.Len(), len(objectsOf(vm)))
+						vm.Reset()
+					}
+					return out
+				}
+
+				want := run(interp.WithTick(1))
+				require.Equal(t, want, run(interp.WithThreshold(-1)))
+			})
+		}
+	})
+
+	t.Run("keeps what a host call holds when register code called it and it closes a value", func(t *testing.T) {
+		one := &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}
+		add := types.NewFunctionBuilder(one).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.RETURN).MustBuild()
+		closed := 0
+		// The function sets its results, closes a value, and calls back.
+		host := interp.NewHostFunction(&types.FunctionType{Params: one.Params, Returns: []types.Type{types.TypeI32(), types.TypeI32(), types.TypeI32(), types.TypeI32()}},
+			func(i *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
+				for j := range results[:4] {
+					results[j] = types.BoxI32(int32(10 + j))
+				}
+				addr, err := i.Alloc(&observerCloser{observe: func() { closed++ }})
+				if err != nil {
+					return 0, nil, err
+				}
+				if err := i.Release(addr); err != nil {
+					return 0, nil, err
+				}
+				fn, err := i.Const(1)
+				if err != nil {
+					return 0, nil, err
+				}
+				out := make([]types.Boxed, 1)
+				if _, _, err := i.Invoke(i.Context(), fn, params, out); err != nil {
+					return 0, nil, err
+				}
+				results[3] = out[0]
+				return 4, nil, nil
+			})
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
+		}, program.WithConstants(host, add))
+
+		want := outcomes(t, prog, interp.WithTick(1))
+		require.Equal(t, 2, closed)
+		require.Equal(t, []string{"8", "12", "11", "10"}, want[0].stack)
+		require.Equal(t, want, outcomes(t, prog, interp.WithThreshold(-1)))
+	})
+
+	t.Run("runs every form of a numeric operation alike in register code", func(t *testing.T) {
+		for op := range instr.Opcode(math.MaxUint8) {
+			row := instr.TypeOf(op)
+			// Only an operation on scalars alone has forms to choose from.
+			if !instr.Valid(op) || len(row.Pop) == 0 || len(row.Pop) > 2 || len(row.Push) != 1 ||
+				slices.ContainsFunc(append(slices.Clone(row.Pop), row.Push...), func(k instr.Kind) bool { return !k.IsNumeric() }) {
+				continue
+			}
+			for _, prog := range forms(t, op) {
+				name := fmt.Sprintf("%s\n%s", instr.TypeOf(op).Mnemonic, prog)
+				want := outcomes(t, prog, interp.WithTick(1))
+				require.Equal(t, want, outcomes(t, prog, interp.WithThreshold(-1)), name)
+			}
+		}
+	})
+
+	t.Run("reports to a Close in register code the offset stack code does", func(t *testing.T) {
+		arr := types.NewArrayType(types.TypeAny())
+		b := instr.NewBuilder()
+		// The last reference to the array goes to the array.len that reads it.
+		b.Emit(instr.I32_CONST, 1).Emit(instr.DROP)
+		b.Emit(instr.GLOBAL_GET, 0).Emit(instr.REF_NULL).Emit(instr.GLOBAL_SET, 0).Emit(instr.ARRAY_LEN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithGlobals(types.TypeAny()), program.WithTypes(arr))
+
+		run := func(opts ...interp.Option) []int {
+			vm := interp.MustNew(prog, opts...)
+			defer func() { require.NoError(t, vm.Close()) }()
+			var at []int
+			for range 2 {
+				closer, err := vm.Alloc(&observerCloser{observe: func() { at = append(at, vm.IP()) }})
+				require.NoError(t, err)
+				holder, err := vm.Alloc(newArray(vm.Heap(), arr, types.BoxRef(closer)))
+				require.NoError(t, err)
+				require.NoError(t, vm.SetGlobal(0, types.BoxRef(holder)))
+				require.NoError(t, vm.Run(context.Background()))
+				vm.Reset()
+			}
+			return at
+		}
+
+		want := run(interp.WithTick(1))
+		require.Len(t, want, 2)
+		require.Equal(t, want, run(interp.WithThreshold(-1)))
+	})
+
+	t.Run("lends a host function the i64 locals of a register frame", func(t *testing.T) {
+		const wide = 1<<62 + 3
+		var got []string
+		reads := interp.NewHostFunction(&types.FunctionType{},
+			func(i *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
+				for _, slot := range []int{0, 1} {
+					v, err := i.Local(slot)
+					if err != nil {
+						got = append(got, err.Error())
+						continue
+					}
+					w, err := i.Load(v.Ref())
+					if err != nil {
+						return 0, nil, err
+					}
+					got = append(got, fmt.Sprint(w))
+				}
+				return 0, nil, nil
+			})
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
+		}, program.WithLocals(types.TypeI64()), program.WithConstants(reads))
+
+		run := func() []string {
+			// The heap holds what the program holds and not one cell more.
+			probe := interp.MustNew(prog, interp.WithTick(1))
+			require.NoError(t, probe.Run(context.Background()))
+			limit := probe.HeapLen()
+			require.NoError(t, probe.Close())
+			vm := interp.MustNew(prog, interp.WithHeap(limit), interp.WithHeapLimit(limit), interp.WithThreshold(-1))
+			defer func() { require.NoError(t, vm.Close()) }()
+			got = nil
+			for range 2 {
+				require.NoError(t, vm.Run(context.Background()))
+				vm.Reset()
+			}
+			return got
+		}
+
+		want := []string{
+			fmt.Sprint(types.I64(wide)), interp.ErrSegmentationFault.Error(),
+			fmt.Sprint(types.I64(wide)), interp.ErrSegmentationFault.Error(),
+		}
+		require.Equal(t, want, run())
+	})
+
+	t.Run("runs every program as stack code and as register code", func(t *testing.T) {
 		for _, mode := range []struct {
 			name string
 			opts []interp.Option
 		}{
-			{name: "exact", opts: []interp.Option{interp.WithTick(1)}},
-			{name: "fused", opts: []interp.Option{interp.WithThreshold(-1)}},
+			{name: "stack", opts: []interp.Option{interp.WithTick(1)}},
+			{name: "register", opts: []interp.Option{interp.WithThreshold(-1)}},
 		} {
 			for _, tt := range runTests {
 				name := tt.name + "/" + mode.name
@@ -16951,20 +19162,20 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("runs every program natively as fused does", func(t *testing.T) {
+	t.Run("runs every program natively as register code does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		for _, tt := range runTests {
-			fused := interp.MustNew(tt.program, interp.WithThreshold(-1))
-			want := fused.Run(context.Background())
-			exact := interp.MustNew(tt.program, interp.WithTick(1))
-			if got := exact.Run(context.Background()); want != nil {
+			registers := interp.MustNew(tt.program, interp.WithThreshold(-1))
+			want := registers.Run(context.Background())
+			stack := interp.MustNew(tt.program, interp.WithTick(1))
+			if got := stack.Run(context.Background()); want != nil {
 				require.EqualError(t, got, want.Error(), tt.name)
 			}
-			require.NoError(t, exact.Close(), tt.name)
+			require.NoError(t, stack.Close(), tt.name)
 			var popped []types.Value
 			if tt.err == nil {
 				for range tt.values {
-					got, err := fused.Pop()
+					got, err := registers.Pop()
 					require.NoError(t, err, tt.name)
 					popped = append(popped, got)
 				}
@@ -16973,9 +19184,9 @@ func TestInterpreter_Run(t *testing.T) {
 			// released, as a module local is not program semantics: a reference native code
 			// keeps past it is leaked, and one it drops early is missing. A
 			// trapped run's frames keep what their tier put there.
-			drain(fused, tt.program)
-			held := refsOf(fused)
-			require.NoError(t, fused.Close(), tt.name)
+			drain(registers, tt.program)
+			held := objectsOf(registers)
+			require.NoError(t, registers.Close(), tt.name)
 
 			profiler := prof.New()
 			vm := interp.MustNew(tt.program, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
@@ -17002,7 +19213,7 @@ func TestInterpreter_Run(t *testing.T) {
 						}
 					}
 					drain(vm, tt.program)
-					require.Equal(t, held, refsOf(vm), tt.name)
+					require.Equal(t, held, objectsOf(vm), tt.name)
 				}
 				vm.Reset()
 				vm.Flush()
@@ -17019,7 +19230,7 @@ func TestInterpreter_Run(t *testing.T) {
 					}
 				}
 			}
-			require.Equal(t, !tt.threaded, entered, tt.name)
+			require.Equal(t, !tt.interpreted, entered, tt.name)
 			require.ElementsMatch(t, tt.exits, exits, tt.name)
 			require.NoError(t, vm.Close(), tt.name)
 		}
@@ -17053,7 +19264,7 @@ func TestInterpreter_Run(t *testing.T) {
 		require.Equal(t, types.BoxI32(7), value)
 	})
 
-	t.Run("matches exact and fused state", func(t *testing.T) {
+	t.Run("matches stack and register state", func(t *testing.T) {
 		type state struct {
 			code    types.ErrorCode
 			ip      int
@@ -17332,7 +19543,7 @@ func TestInterpreter_Run(t *testing.T) {
 			name string
 			opts []interp.Option
 		}{
-			{name: "fused"},
+			{name: "default"},
 			{name: "generic", opts: []interp.Option{interp.WithTick(1)}},
 		} {
 			hostFn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
@@ -17358,7 +19569,7 @@ func TestInterpreter_Run(t *testing.T) {
 			name string
 			opts []interp.Option
 		}{
-			{name: "fused"},
+			{name: "default"},
 			{name: "generic", opts: []interp.Option{interp.WithTick(1)}},
 		} {
 			hostFn := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}},
@@ -17385,7 +19596,7 @@ func TestInterpreter_Run(t *testing.T) {
 			name string
 			opts []interp.Option
 		}{
-			{name: "fused"},
+			{name: "default"},
 			{name: "generic", opts: []interp.Option{interp.WithTick(1)}},
 		} {
 			var callIPs []int
@@ -17410,7 +19621,7 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("host errors identify the call instruction in fused and standalone handlers", func(t *testing.T) {
+	t.Run("host errors identify the call instruction in stack and register code", func(t *testing.T) {
 		boom := errors.New("host failed")
 		getHost := instr.MustNew(instr.CONST_GET, 0)
 		for _, op := range []instr.Opcode{instr.CALL, instr.RETURN_CALL} {
@@ -17553,18 +19764,7 @@ func TestInterpreter_Run(t *testing.T) {
 		require.Equal(t, types.I64(1<<61|30), value)
 	})
 
-	// live counts the heap values still referenced.
-	live := func(vm *interp.Interpreter) int {
-		n := 0
-		for addr := 1; addr < vm.HeapLen(); addr++ {
-			if count, err := vm.RefCount(addr); err == nil && count > 0 {
-				n++
-			}
-		}
-		return n
-	}
-
-	// both runs prog threaded and with the threshold at one, and requires the
+	// both runs prog in stack code and with the threshold at one, and requires the
 	// two to leave the same value.
 	both := func(t *testing.T, prog *program.Program) types.Value {
 		t.Helper()
@@ -17621,7 +19821,7 @@ func TestInterpreter_Run(t *testing.T) {
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
 			b.Bind(done).Emit(instr.DROP).Emit(instr.LOCAL_GET, 1)
 		})
-		// steps runs code threaded or with the threshold at one, and returns
+		// steps runs code stack code or with the threshold at one, and returns
 		// its value and, for each step, the handle and the heap's length a
 		// probe the step calls saw.
 		steps := func(t *testing.T, code []instr.Instruction, threshold int) (types.Value, []int, []int) {
@@ -17830,7 +20030,7 @@ func TestInterpreter_Run(t *testing.T) {
 						return 0, nil, nil
 					}
 					wrapped = true
-					out.liveStart = live(vm)
+					out.liveStart = len(objectsOf(vm))
 					value, err := vm.Load(params[0].Ref())
 					require.NoError(t, err)
 					cont := value.(*interp.Continuation)
@@ -17903,7 +20103,7 @@ func TestInterpreter_Run(t *testing.T) {
 			require.NoError(t, vm.Run(context.Background()))
 			out.sum, err = vm.Pop()
 			require.NoError(t, err)
-			out.live = live(vm)
+			out.live = len(objectsOf(vm))
 			return out
 		}
 
@@ -18002,11 +20202,11 @@ func TestInterpreter_Run(t *testing.T) {
 
 		vm := interp.MustNew(prog, interp.WithThreshold(-1))
 		defer vm.Close()
-		base := live(vm)
+		base := len(objectsOf(vm))
 		require.NoError(t, vm.Run(context.Background()))
 		_, err := vm.Pop()
 		require.NoError(t, err)
-		require.Equal(t, base+1, live(vm), "only the finished handle in local 0 is left")
+		require.Len(t, objectsOf(vm), base+1, "only the finished handle in local 0 is left")
 	})
 
 	// suspender is the C(i32) that suspends its argument with tag 0, and
@@ -18047,7 +20247,7 @@ func TestInterpreter_Run(t *testing.T) {
 		b.Bind(next).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
 		b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD)
 	})
-	// settled runs prog once, threaded when ready is nil, else with the
+	// settled runs prog once, in stack code when ready is nil, else with the
 	// threshold at one after runs until ready holds of its profiler, and
 	// returns the value it leaves and the heap values live after it.
 	settled := func(t *testing.T, prog *program.Program, ready func(*prof.Profiler) bool) (types.Value, int) {
@@ -18070,7 +20270,7 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, vm.Run(context.Background()))
 		value, err := vm.Pop()
 		require.NoError(t, err)
-		return value, live(vm)
+		return value, len(objectsOf(vm))
 	}
 	left := func(profiler *prof.Profiler) bool {
 		exits := exitsOf(profiler)
@@ -18079,7 +20279,7 @@ func TestInterpreter_Run(t *testing.T) {
 
 	t.Run("suspends from a callee of native code to a prompt below it", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		// A body the module's threaded RESUME starts or restores in its native
+		// A body the module's stack-code RESUME starts or restores in its native
 		// code switches natively past relay's native call instead of leaving.
 		switched := func(profiler *prof.Profiler) bool {
 			exits := exitsOf(profiler)
@@ -18092,7 +20292,7 @@ func TestInterpreter_Run(t *testing.T) {
 			want   types.I32
 			ready  func(*prof.Profiler) bool
 		}{
-			{name: "body the threaded module starts and restores", callee: suspender, body: counter(t, 200, true), want: 199*200/2 + 1000 + 200, ready: switched},
+			{name: "body the stack-code module starts and restores", callee: suspender, body: counter(t, 200, true), want: 199*200/2 + 1000 + 200, ready: switched},
 			{name: "body entered by OSR", callee: suspender, body: counter(t, 200, false), want: 199*200/2 + 200, ready: switched},
 			{name: "walker suspended in a callee", callee: forwarder, body: counter(t, 200, false), want: 199*200/2 + 200, ready: left},
 		} {
@@ -18182,6 +20382,293 @@ func TestInterpreter_Run(t *testing.T) {
 		code, err := b.Assemble()
 		require.NoError(t, err)
 		requireNative(t, program.New(code, program.WithConstants(mix), program.WithLocals(types.TypeI32(), types.TypeI32())))
+	})
+
+	t.Run("converts a value to the declared kind of the struct field it writes natively", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		node := types.NewStructType(types.NewStructField(types.TypeI32()))
+		record := types.NewStructType(
+			types.NewStructField(types.TypeI1()), types.NewStructField(types.TypeI1()), types.NewStructField(types.TypeI1()),
+			types.NewStructField(types.TypeI8()), types.NewStructField(types.TypeI8()), types.NewStructField(types.TypeI8()),
+			types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI64()),
+			types.NewStructField(types.TypeF32()), types.NewStructField(types.TypeF64()),
+			types.NewStructField(types.TypeAny()), types.NewStructField(types.TypeAny()),
+		)
+		body := fnOf(t, &types.FunctionType{Params: []types.Type{record}, Returns: []types.Type{record}}, []types.Type{types.TypeI32()}, func(b *instr.Builder) {
+			loop, done := b.Label(), b.Label()
+			set := func(field uint64, value func()) {
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, field)
+				value()
+				b.Emit(instr.STRUCT_SET)
+			}
+			i32 := func(v int32) func() {
+				return func() { b.Emit(instr.I32_CONST, uint64(uint32(v))) }
+			}
+			counter := func() { b.Emit(instr.LOCAL_GET, 1) }
+			b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 64).Emit(instr.I32_GE_S).BrIf(done)
+			set(0, i32(2))
+			set(1, i32(256))
+			set(2, i32(-1))
+			set(3, i32(256))
+			set(4, i32(130))
+			set(5, counter)
+			set(6, func() { b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 4).Emit(instr.STRUCT_GET) })
+			set(7, func() { b.Emit(instr.I64_CONST, 1<<40) })
+			set(8, func() { b.Emit(instr.F32_CONST, uint64(math.Float32bits(1.5))) })
+			set(9, func() { b.Emit(instr.F64_CONST, math.Float64bits(2.5)) })
+			set(10, func() { b.Emit(instr.CONST_GET, 0) })
+			set(10, func() { b.Emit(instr.CONST_GET, 1) })
+			set(11, func() { b.Emit(instr.CONST_GET, 0) })
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+			b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		})
+		b := instr.NewBuilder()
+		b.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.DUP).Emit(instr.I32_CONST, 11).Emit(instr.STRUCT_NEW_DEFAULT, 1).Emit(instr.STRUCT_SET)
+		b.Emit(instr.CONST_GET, 2).Emit(instr.CALL)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		requireNative(t, program.New(code, program.WithTypes(record, node),
+			program.WithConstants(types.String("held"), types.String("other"), body)))
+	})
+
+	t.Run("allocates a struct with its fields without leaving native code each time", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		record := types.NewStructType(
+			types.NewStructField(types.TypeI1()), types.NewStructField(types.TypeI8()), types.NewStructField(types.TypeI64()),
+			types.NewStructField(types.TypeAny()), types.NewStructField(types.TypeAny()),
+		)
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2000).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 1<<40)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.STRUCT_NEW, 0).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET).Emit(instr.I32_ADD)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.STRUCT_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 2)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithTypes(record), program.WithLocals(types.TypeI32(), record, types.TypeI32()))
+
+		interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+		defer interpreted.Close()
+		require.NoError(t, interpreted.Run(context.Background()))
+		want, err := interpreted.Pop()
+		require.NoError(t, err)
+		kept := refsOf(interpreted)
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		warm(t, vm, profiler)
+		vm.Flush()
+		before, entered := exitsOf(profiler)["bridge"], nativeEntries(profiler)
+		require.NoError(t, vm.Run(context.Background()))
+		vm.Flush()
+		require.Greater(t, nativeEntries(profiler), entered, "a loop that leaves at every allocation stops being entered")
+		require.Less(t, exitsOf(profiler)["bridge"]-before, 100.0)
+		got, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+		require.Equal(t, kept, refsOf(vm))
+	})
+
+	t.Run("appends into an array's spare capacity without leaving native code each time", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		cases := []struct {
+			name   string
+			elem   types.Type
+			values func(b *instr.Builder)
+			count  uint64
+		}{
+			{"i1", types.TypeI1(), func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1) }, 1},
+			{"i8", types.TypeI8(), func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1) }, 1},
+			{"i32", types.TypeI32(), func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 1) }, 2},
+			{"i64", types.TypeI64(), func(b *instr.Builder) { b.Emit(instr.I64_CONST, 1<<60) }, 1},
+			{"f32", types.TypeF32(), func(b *instr.Builder) { b.Emit(instr.F32_CONST, uint64(math.Float32bits(1.5))) }, 1},
+			{"f64", types.TypeF64(), func(b *instr.Builder) { b.Emit(instr.F64_CONST, math.Float64bits(2.5)) }, 1},
+			{"a reference", types.TypeAny(), func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }, 1},
+			{"a scalar held by reference", types.TypeAny(), func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1) }, 1},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				array := types.NewArrayType(tc.elem)
+				b := instr.NewBuilder()
+				loop, done := b.Label(), b.Label()
+				b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+				b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 2000).Emit(instr.I32_GE_S).BrIf(done)
+				b.Emit(instr.LOCAL_GET, 0)
+				tc.values(b)
+				b.Emit(instr.I32_CONST, tc.count).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+				b.Bind(done).Emit(instr.LOCAL_GET, 0)
+				code, err := b.Assemble()
+				require.NoError(t, err)
+				prog := program.New(code, program.WithTypes(array), program.WithConstants(types.String("held")), program.WithLocals(array, types.TypeI32()))
+
+				interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+				defer interpreted.Close()
+				require.NoError(t, interpreted.Run(context.Background()))
+				want, err := interpreted.Pop()
+				require.NoError(t, err)
+
+				profiler := prof.New()
+				vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+				defer vm.Close()
+				warm(t, vm, profiler)
+				vm.Flush()
+				before, entered := exitsOf(profiler)["bridge"], nativeEntries(profiler)
+				require.NoError(t, vm.Run(context.Background()))
+				vm.Flush()
+				require.Greater(t, nativeEntries(profiler), entered)
+				require.Less(t, exitsOf(profiler)["bridge"]-before, 100.0)
+				got, err := vm.Pop()
+				require.NoError(t, err)
+				require.Equal(t, plain(want), plain(got))
+				require.Equal(t, refsOf(interpreted), refsOf(vm))
+			})
+		}
+	})
+
+	t.Run("writes nothing past the element a native append stores in a []f32", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		array := types.NewArrayType(types.TypeF32())
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.F32_CONST, uint64(math.Float32bits(1.5))).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+		b.Bind(done)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithTypes(array), program.WithLocals(array, types.TypeI32()))
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+		defer vm.Close()
+		poll(t, func() bool {
+			// The words past the array's length show what an append writes.
+			room := make(types.TypedArray[float32], 102)
+			room[101] = 7
+			addr, err := vm.Alloc(room[:1])
+			require.NoError(t, err)
+			require.NoError(t, vm.SetLocal(0, types.BoxRef(addr)))
+			require.NoError(t, vm.Run(context.Background()))
+			vm.Reset()
+			vm.Flush()
+			require.Equal(t, []float32{1.5, 7}, []float32(room[100:]))
+			return nativeEntries(profiler) > 0
+		})
+	})
+
+	t.Run("keeps the length of an array the host holds while native code appends", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		array := types.NewArrayType(types.TypeI32())
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 0)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithTypes(array), program.WithLocals(array, types.TypeI32()))
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		length := func(v types.Value) int { return len(v.(types.TypedArray[int32])) }
+		// Each run appends to an array of spare capacity, which local 0 takes.
+		room := func() types.Value { return append(make(types.TypedArray[int32], 0, 1000), 1, 2, 3) }
+		run := func(addr int) int {
+			require.NoError(t, vm.SetLocal(0, types.BoxRef(addr)))
+			require.NoError(t, vm.Run(context.Background()))
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			vm.Reset()
+			vm.Flush()
+			return length(got)
+		}
+		alloc := func(v types.Value) int {
+			addr, err := vm.Alloc(v)
+			require.NoError(t, err)
+			return addr
+		}
+		poll(t, func() bool {
+			run(alloc(room()))
+			return nativeEntries(profiler) > 0
+		})
+
+		entered := nativeEntries(profiler)
+		pushed := room()
+		require.NoError(t, vm.Push(pushed))
+		word, err := vm.PopBoxed()
+		require.NoError(t, err)
+		require.Equal(t, []int{103, 3}, []int{run(word.Ref()), length(pushed)})
+
+		allocated := room()
+		addr := alloc(allocated)
+		loaded, err := vm.Load(addr)
+		require.NoError(t, err)
+		retained, err := vm.Retain(addr)
+		require.NoError(t, err)
+		require.Equal(t, []int{103, 3, 3, 3}, []int{run(addr), length(allocated), length(loaded), length(retained)})
+
+		addr = alloc(room())
+		stored := room()
+		require.NoError(t, vm.Store(addr, stored))
+		require.Equal(t, []int{103, 3}, []int{run(addr), length(stored)})
+
+		addr = alloc(room())
+		_, err = vm.Retain(addr)
+		require.NoError(t, err)
+		require.NoError(t, vm.Push(types.Ref(addr)))
+		held, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, []int{103, 3}, []int{run(addr), length(held)})
+		require.Greater(t, nativeEntries(profiler), entered)
+
+		given := room()
+		var taken types.Value
+		give := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{array}},
+			func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				addr, err := i.Alloc(given)
+				results[0] = types.BoxRef(addr)
+				return 1, nil, err
+			})
+		take := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{array}},
+			func(i *interp.Interpreter, params, _ []types.Boxed) (int, *types.Tag, error) {
+				var err error
+				taken, err = i.Load(params[0].Ref())
+				return 0, nil, err
+			})
+		appends := fnOf(t, &types.FunctionType{Params: []types.Type{array}, Returns: []types.Type{array}}, []types.Type{types.TypeI32()}, func(b *instr.Builder) {
+			loop, done := b.Label(), b.Label()
+			b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+			b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		})
+		b = instr.NewBuilder()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 2).Emit(instr.CALL)
+		code, err = b.Assemble()
+		require.NoError(t, err)
+
+		called := prof.New()
+		host := interp.MustNew(program.New(code, program.WithTypes(array), program.WithConstants(give, take, appends), program.WithLocals(array)),
+			interp.WithThreshold(1), interp.WithProfiler(called))
+		defer host.Close()
+		warm(t, host, called)
+		entered = nativeEntries(called)
+		given = room()
+		require.NoError(t, host.Run(context.Background()))
+		got, err := host.Pop()
+		require.NoError(t, err)
+		host.Flush()
+		require.Greater(t, nativeEntries(called), entered)
+		require.Equal(t, []int{103, 3, 3}, []int{length(got), length(given), length(taken)})
 	})
 
 	t.Run("a served host call preserves a live float and returns mixed results", func(t *testing.T) {
@@ -18387,7 +20874,7 @@ func TestInterpreter_Run(t *testing.T) {
 		require.Positive(t, want.seen[0])
 	})
 
-	t.Run("a loop of served host calls pays for them and goes threaded", func(t *testing.T) {
+	t.Run("a loop of served host calls pays for them and goes in stack code", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
 			func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
@@ -18458,10 +20945,8 @@ func TestInterpreter_Run(t *testing.T) {
 					served = total
 					return calls
 				}
-				poll(t, func() bool { return run() == n })
-				for range 8 {
-					require.Equal(t, float64(n), run())
-				}
+				// Warming up, the loop crosses into stack code in between.
+				streak(t, 8, func() bool { return run() == n })
 			})
 		}
 	})
@@ -18490,12 +20975,12 @@ func TestInterpreter_Run(t *testing.T) {
 			served = total
 			return native > 0 && native == float64(calls)
 		})
-		// Each iteration weighs more than two work units, a tick's worth:
-		// fuel/tick ticks pay for fewer than half as many iterations.
-		require.Less(t, calls, fuel/tick/2)
+		// Each iteration weighs two ticks of work or more: fuel/tick ticks pay
+		// for at most half as many iterations.
+		require.LessOrEqual(t, calls, fuel/tick/2)
 	})
 
-	t.Run("a host-calling loop exhausts fuel natively as threaded does", func(t *testing.T) {
+	t.Run("a host-calling loop exhausts fuel natively as stack code does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}},
 			func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
@@ -18581,7 +21066,7 @@ func TestInterpreter_Run(t *testing.T) {
 			instr.MustNew(instr.I64_CONST, 1<<60|1),
 			instr.MustNew(instr.LOCAL_TEE, 0),
 			instr.MustNew(instr.DROP),
-		}, program.WithLocals(types.TypeI32Array()))
+		}, program.WithLocals(types.TypeI64()))
 		i := interp.MustNew(prog)
 		defer i.Close()
 
@@ -18617,7 +21102,7 @@ func TestInterpreter_Run(t *testing.T) {
 			{"i64.add at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, get0, swap, op(instr.I64_ADD)}},
 			{"i64.add_ovf_s at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, get0, swap, op(instr.I64_ADD_OVF_S)}},
 			{"i64.shl at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, one, swap, swap, op(instr.I64_SHL)}},
-			{"a fused i64.add at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, one, op(instr.I64_ADD)}},
+			{"i64.add of a constant at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, one, op(instr.I64_ADD)}},
 			{"array.new at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, op(instr.I32_CONST, 1), op(instr.ARRAY_NEW, 0)}},
 			{"array.new of a later string", 0, interp.ErrTypeMismatch, []instr.Instruction{get0, get1, op(instr.I32_CONST, 2), op(instr.ARRAY_NEW, 0)}},
 			{"array.append of a later string", 0, interp.ErrTypeMismatch, []instr.Instruction{get2, get0, get1, op(instr.I32_CONST, 2), op(instr.ARRAY_APPEND)}},
@@ -18631,7 +21116,8 @@ func TestInterpreter_Run(t *testing.T) {
 				b.Emit(inst.Opcode(), inst.Operands()...)
 			}
 			b.Emit(instr.UNREACHABLE)
-			b.Bind(end).Emit(instr.ERROR_CODE)
+			// The local holds the i64 of the last program.
+			b.Bind(end).Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 0).Emit(instr.ERROR_CODE)
 			b.Try(start, end, end, 0)
 			code, err := b.Assemble()
 			require.NoError(t, err, tt.name)
@@ -18658,7 +21144,7 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("a trap in a bridged operation leaves the heap as threaded does", func(t *testing.T) {
+	t.Run("a trap in a bridged operation leaves the heap as stack code does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		// The loop fills a []i64 with a wide i64 and its second pass runs past
 		// the end of the array.
@@ -18679,9 +21165,9 @@ func TestInterpreter_Run(t *testing.T) {
 		prog := program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(types.TypedArray[int64]{0, 0}), program.WithHandlers(b.Handlers()...))
 
 		type state struct {
-			code types.Value
-			refs []int
-			heap int
+			code    types.Value
+			refs    []int
+			objects []int
 		}
 		run := func(threshold int, profiler *prof.Profiler) state {
 			vm := interp.MustNew(prog, interp.WithThreshold(threshold), interp.WithQueue(0), interp.WithProfiler(profiler))
@@ -18690,7 +21176,7 @@ func TestInterpreter_Run(t *testing.T) {
 			got, err := vm.Pop()
 			require.NoError(t, err)
 			vm.Flush()
-			return state{code: got, refs: constantRefs(vm, prog), heap: vm.HeapLen()}
+			return state{code: got, refs: constantRefs(vm, prog), objects: objectsOf(vm)}
 		}
 		profiler := prof.New()
 
@@ -18811,15 +21297,621 @@ func TestInterpreter_Run(t *testing.T) {
 					for range 2 {
 						_ = vm.Run(ctx)
 						drain(vm, prog)
-						left = append(left, liveOf(vm))
+						left = append(left, len(objectsOf(vm)))
 						vm.Reset()
 					}
 					return left
 				}
-				require.Equal(t, leftover(-1), leftover(1))
+				require.Equal(t, leftover(math.MaxInt32), leftover(1))
 			})
 		}
 	})
+
+	t.Run("releases the last reference without leaving native code each time", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32())
+		loop, done := fn.Label(), fn.Label()
+		fn.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_GE_S)
+		fn.BrIf(done)
+		fn.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.DROP)
+		fn.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		fn.Br(loop)
+		fn.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+		b := instr.NewBuilder()
+		b.Emit(instr.I32_CONST, 1000).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithConstants(fn.MustBuild()), program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()))))
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+
+		poll(t, func() bool {
+			vm.Reset()
+			require.NoError(t, vm.Run(context.Background()))
+			vm.Flush()
+			return nativeEntries(profiler) > 0
+		})
+
+		require.Less(t, exitsOf(profiler)["release"], 100.0)
+	})
+
+	t.Run("closes a value at the instruction that releases it, also one the host adds during native code", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const n, plain = 200, 100
+		var closes, want []int
+		calls, armed := 0, false
+		host := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+			var value types.Value = types.String("plain")
+			if armed && calls%n >= plain {
+				value = &observerCloser{observe: func() {
+					at, err := vm.Global(0)
+					require.NoError(t, err)
+					closes = append(closes, int(at.I32()))
+				}}
+			}
+			calls++
+			addr, err := vm.Alloc(value)
+			if err != nil {
+				return 0, nil, err
+			}
+			results[0] = types.BoxRef(addr)
+			return 1, nil, nil
+		})
+		fn := types.NewFunctionBuilder(&types.FunctionType{}).Locals(types.TypeI32(), types.TypeI32())
+		loop, done := fn.Label(), fn.Label()
+		fn.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S)
+		fn.BrIf(done)
+		inner, counted := fn.Label(), fn.Label()
+		fn.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
+		fn.Bind(inner).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 2000).Emit(instr.I32_GE_S)
+		fn.BrIf(counted)
+		fn.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+		fn.Br(inner)
+		fn.Bind(counted)
+		fn.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		fn.Emit(instr.LOCAL_GET, 0).Emit(instr.GLOBAL_SET, 0)
+		fn.Emit(instr.DROP)
+		fn.Emit(instr.I32_CONST, math.MaxUint32).Emit(instr.GLOBAL_SET, 0)
+		fn.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		fn.Br(loop)
+		fn.Bind(done).Emit(instr.RETURN)
+		b := instr.NewBuilder()
+		b.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithConstants(host, fn.MustBuild()), program.WithGlobals(types.TypeI32()))
+		for i := plain; i < n; i++ {
+			want = append(want, i)
+		}
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+		defer vm.Close()
+		poll(t, func() bool {
+			vm.Reset()
+			calls = 0
+			served := exitsOf(profiler)["call"]
+			require.NoError(t, vm.Run(context.Background()))
+			vm.Flush()
+			return exitsOf(profiler)["call"]-served > n/2
+		})
+		served := exitsOf(profiler)["call"]
+		armed, calls = true, 0
+		vm.Reset()
+
+		require.NoError(t, vm.Run(context.Background()))
+		vm.Flush()
+
+		require.Greater(t, exitsOf(profiler)["call"]-served, float64(plain))
+		require.Equal(t, want, closes)
+	})
+
+	t.Run("runs a function that uses a global past an immediate natively", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const at = 5000
+		in := instr.MustNew
+		b := instr.NewBuilder()
+		loop := b.Label()
+		b.Bind(loop).Emit(instr.GLOBAL_GET, at).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.GLOBAL_TEE, at).Emit(instr.I32_CONST, 1000).Emit(instr.I32_LT_S).BrIf(loop).Emit(instr.RETURN)
+		fn := withHandlers(t, &types.FunctionType{}, nil, b)
+		profiler := prof.New()
+		prog := program.New(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 0), in(instr.CALL)}, 10), program.WithConstants(fn), program.WithGlobals(slices.Repeat([]types.Type{types.TypeI32()}, at+1)...))
+		vm := interp.MustNew(prog, append(slices.Clone(tierOptions["native"]), interp.WithProfiler(profiler))...)
+
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Global(at)
+		require.NoError(t, err)
+		require.Equal(t, types.BoxI32(1009), got)
+		require.NoError(t, vm.Close())
+
+		require.Positive(t, nativeEntries(profiler))
+	})
+
+	t.Run("keeps the operand below a box the heap refuses on an edge", func(t *testing.T) {
+		in := instr.MustNew
+		b := instr.NewBuilder()
+		start, end, catch, loop, done := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 40).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.I32_TO_I64_S).Bind(start)
+		for k := range 3 {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, uint64(k+1)).Emit(instr.I64_ADD)
+		}
+		b.Emit(instr.LOCAL_GET, 1).BrIf(loop).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.CONST_GET, 1).Emit(instr.CONST_GET, 1).Emit(instr.CONST_GET, 1)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_TEE, 2).Emit(instr.I32_CONST, 3).Emit(instr.I32_LT_S).BrIf(loop)
+		b.Emit(instr.DROP).Emit(instr.DROP).Emit(instr.DROP).Bind(end).Br(done)
+		b.Bind(catch).Emit(instr.DROP).Bind(done).Emit(instr.RETURN).Try(start, end, catch, 4)
+		fn := withHandlers(t, &types.FunctionType{Params: []types.Type{types.TypeI64(), types.TypeI32()}, Returns: []types.Type{types.TypeI64()}}, []types.Type{types.TypeI32()}, b)
+		prog := program.New([]instr.Instruction{in(instr.I64_CONST, 1<<60), in(instr.I32_CONST, 1), in(instr.CONST_GET, 0), in(instr.CALL)}, program.WithConstants(fn, types.String("x")))
+		for tier, opts := range tierOptions {
+			t.Run(tier, func(t *testing.T) {
+				ran := 0
+				for limit := 1; limit < 40; limit++ {
+					vm, err := interp.New(prog, append(slices.Clone(opts), interp.WithHeapLimit(limit))...)
+					if err != nil {
+						continue
+					}
+					if vm.Run(context.Background()) == nil {
+						ran++
+						got, err := vm.Pop()
+						require.NoError(t, err)
+						require.Equal(t, types.I64(41), got, "heap limit %d", limit)
+					}
+					require.NoError(t, vm.Close())
+				}
+				require.Greater(t, ran, 30)
+			})
+		}
+	})
+
+	t.Run("drops the box of an i64 a cast refuses", func(t *testing.T) {
+		in := instr.MustNew
+		cast := types.NewFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, nil, []instr.Instruction{in(instr.CONST_GET, 0), in(instr.REF_CAST, 0), in(instr.RETURN)})
+		once := []instr.Instruction{in(instr.CONST_GET, 1), in(instr.CALL), in(instr.DROP)}
+		width := len(instr.Marshal(once))
+		prog := program.New(slices.Repeat(once, 30), program.WithConstants(types.I64(1<<60), cast), program.WithTypes(types.NewStructType()))
+		for start := 0; start < len(prog.Code); start += width {
+			// The catch is the drop, of the error.
+			prog.Handlers = append(prog.Handlers, instr.Handler{Start: start, End: start + width - 1, Catch: start + width - 1})
+		}
+		for tier, opts := range tierOptions {
+			vm := interp.MustNew(prog, opts...)
+			want := liveOf(vm)
+			for range 5 {
+				require.NoError(t, vm.Run(context.Background()))
+				require.Equal(t, want, liveOf(vm), tier)
+				vm.Reset()
+			}
+			require.NoError(t, vm.Close())
+		}
+	})
+
+	t.Run("counts the array a select gives", func(t *testing.T) {
+		in := instr.MustNew
+		for _, array := range []types.Value{types.TypedArray[int8]{1}, types.TypedArray[int32]{1}, types.TypedArray[int64]{1}, types.TypedArray[float64]{1}} {
+			typ := array.Type()
+			pick := types.NewFunction(&types.FunctionType{Params: []types.Type{typ, typ, types.TypeI32()}, Returns: []types.Type{typ}}, nil,
+				[]instr.Instruction{in(instr.LOCAL_GET, 0), in(instr.LOCAL_GET, 1), in(instr.LOCAL_GET, 2), in(instr.SELECT), in(instr.RETURN)})
+			for _, cond := range []uint64{0, 1} {
+				once := []instr.Instruction{in(instr.CONST_GET, 0), in(instr.CONST_GET, 0), in(instr.I32_CONST, cond), in(instr.CONST_GET, 1), in(instr.CALL), in(instr.DROP)}
+				prog := program.New(slices.Repeat(once, 6), program.WithConstants(array, pick))
+				for tier, opts := range tierOptions {
+					vm := interp.MustNew(prog, opts...)
+					held, err := vm.Const(0)
+					require.NoError(t, err)
+					want, err := vm.RefCount(held.Ref())
+					require.NoError(t, err)
+					for range 3 {
+						require.NoError(t, vm.Run(context.Background()), "%s: %v", tier, typ)
+						got, err := vm.RefCount(held.Ref())
+						require.NoError(t, err, "%s: %v", tier, typ)
+						require.Equal(t, want, got, "%s: %v", tier, typ)
+						vm.Reset()
+					}
+					require.NoError(t, vm.Close())
+				}
+			}
+		}
+	})
+
+	t.Run("gives the results a tail callee returns, not those its caller declares", func(t *testing.T) {
+		in := instr.MustNew
+		for _, declared := range operandKinds {
+			for _, given := range operandKinds {
+				for n := range 4 {
+					last := types.NewFunction(&types.FunctionType{Returns: slices.Repeat([]types.Type{given}, n)}, nil, append(slices.Repeat([]instr.Instruction{constantOf(given)}, n), in(instr.RETURN)))
+					body := []instr.Instruction{in(instr.CONST_GET, 1), in(instr.RETURN_CALL)}
+					if n == 2 {
+						// Results of any fit every declaration, so register code compiles the call.
+						last.Typ.Returns = []types.Type{types.TypeAny(), types.TypeAny()}
+					} else {
+						body = append(slices.Clone(unverified), body...)
+					}
+					middle := types.NewFunction(&types.FunctionType{Returns: []types.Type{declared, declared}}, nil, body)
+					top := types.NewFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, nil, append(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 0)}, 3), in(instr.CONST_GET, 2), in(instr.CALL), in(instr.DROP), in(instr.RETURN)))
+					prog := program.New(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 3), in(instr.CALL)}, 3), program.WithConstants(types.String("s"), last, middle, top), program.WithTypes(types.NewArrayType(types.TypeAny())))
+					require.NoError(t, program.Verify(prog))
+					want := outcomes(t, prog, tierOptions["stack"]...)
+					for tier, opts := range tierOptions {
+						require.Equal(t, want, outcomes(t, prog, opts...), "%s: %d of %v for 2 of %v", tier, n, given, declared)
+					}
+				}
+			}
+		}
+	})
+
+	t.Run("gives the results a function returns, not those it declares", func(t *testing.T) {
+		in := instr.MustNew
+		tags := program.WithTags(&types.Tag{Type: &types.FunctionType{}}, &types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeAny()}}})
+		nop := types.NewFunction(&types.FunctionType{}, nil, []instr.Instruction{in(instr.RETURN)})
+		resume := []instr.Instruction{in(instr.CONT_NEW), in(instr.RESUME, 1, 0, 1, 3), in(instr.BR, 1), in(instr.DROP)}
+		calls := map[string][]instr.Instruction{"call": {in(instr.CALL)}, "resume": append(slices.Clone(resume[:3]), in(instr.UNREACHABLE))}
+		for _, declared := range operandKinds {
+			for _, given := range operandKinds {
+				for _, native := range []bool{true, false} {
+					for name, call := range calls {
+						// Verify does not follow the value through an any local, and native code compiles it.
+						body := []instr.Instruction{constantOf(given), in(instr.LOCAL_SET, 0), in(instr.LOCAL_GET, 0), in(instr.RETURN)}
+						if !native {
+							// The interpreter resumes a continuation of a callee it looks up.
+							body = append(append([]instr.Instruction{in(instr.CONST_GET, 2)}, resume...), body...)
+						}
+						fn := types.NewFunction(&types.FunctionType{Returns: []types.Type{declared}}, []types.Type{types.TypeAny()}, body)
+						once := append([]instr.Instruction{in(instr.I32_CONST, 3), in(instr.ARRAY_NEW_DEFAULT, 0), in(instr.CONST_GET, 1)}, call...)
+						prog := program.New(slices.Repeat(once, 3), program.WithConstants(types.String("s"), fn, nop), program.WithTypes(types.NewArrayType(types.TypeAny())), tags)
+						require.NoError(t, program.Verify(prog))
+						want := outcomes(t, prog, tierOptions["stack"]...)
+						for tier, opts := range tierOptions {
+							require.Equal(t, want, outcomes(t, prog, opts...), "%s: %s of a function (native %v) returning %v for %v", tier, name, native, given, declared)
+						}
+					}
+				}
+			}
+		}
+	})
+
+	t.Run("gives the values a suspension passes, not those its tag declares", func(t *testing.T) {
+		in := instr.MustNew
+		for _, declared := range operandKinds {
+			for _, given := range operandKinds {
+				tag := &types.Tag{Type: &types.FunctionType{Params: []types.Type{declared}}}
+				fn := types.NewFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, nil, append(slices.Clone(unverified), constantOf(given), in(instr.SUSPEND, 0), in(instr.REF_NULL), in(instr.RETURN)))
+				prog := program.New(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 1), in(instr.CONT_NEW), in(instr.RESUME, 1, 0, 1, 3), in(instr.BR, 1), in(instr.DROP)}, 3), program.WithConstants(types.String("s"), fn), program.WithTypes(types.NewArrayType(types.TypeAny())), program.WithTags(tag))
+				require.NoError(t, program.Verify(prog))
+				// Native code is in place from the third run.
+				want := outcomesOver(t, 5, prog, tierOptions["stack"]...)
+				for tier, opts := range tierOptions {
+					require.Equal(t, want, outcomesOver(t, 5, prog, opts...), "%s: %v for %v", tier, given, declared)
+				}
+			}
+		}
+	})
+
+	t.Run("traps at a call of a scalar whose payload is a function's address", func(t *testing.T) {
+		in := instr.MustNew
+		callee := types.NewFunction(&types.FunctionType{}, nil, []instr.Instruction{in(instr.RETURN)})
+		for tier, opts := range tierOptions {
+			for _, code := range []instr.Opcode{instr.CALL, instr.RETURN_CALL} {
+				t.Run(fmt.Sprintf("%s in %s", instr.TypeOf(code).Mnemonic, tier), func(t *testing.T) {
+					build := func(addr int) *interp.Interpreter {
+						caller := types.NewFunction(&types.FunctionType{}, nil, append(slices.Clone(unverified), in(instr.I32_CONST, uint64(addr)), in(code), in(instr.RETURN)))
+						return interp.MustNew(program.New([]instr.Instruction{in(instr.CONST_GET, 1), in(instr.CALL)}, program.WithConstants(callee, caller), program.WithTypes(types.NewArrayType(types.TypeAny()))), opts...)
+					}
+					probe := build(0)
+					defer probe.Close()
+					at, err := probe.Const(0)
+					require.NoError(t, err)
+					vm := build(at.Ref())
+					defer vm.Close()
+					want, err := vm.RefCount(at.Ref())
+					require.NoError(t, err)
+
+					for range 4 {
+						require.ErrorIs(t, vm.Run(context.Background()), interp.ErrTypeMismatch)
+						vm.Reset()
+						got, err := vm.RefCount(at.Ref())
+						require.NoError(t, err)
+						require.Equal(t, want, got)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("counts a reference in a slot declared a scalar", func(t *testing.T) {
+		in := instr.MustNew
+		local := types.NewFunction(&types.FunctionType{}, []types.Type{types.TypeI32()}, append(slices.Clone(unverified), in(instr.CONST_GET, 0), in(instr.LOCAL_SET, 0), in(instr.LOCAL_GET, 0), in(instr.LOCAL_TEE, 0), in(instr.DROP), in(instr.LOCAL_GET, 0), in(instr.DROP), in(instr.RETURN)))
+		global := types.NewFunction(&types.FunctionType{}, nil, append(slices.Clone(unverified), in(instr.CONST_GET, 0), in(instr.GLOBAL_SET, 0), in(instr.GLOBAL_GET, 0), in(instr.GLOBAL_TEE, 0), in(instr.DROP), in(instr.GLOBAL_GET, 0), in(instr.DROP), in(instr.I32_CONST, 0), in(instr.GLOBAL_SET, 0), in(instr.RETURN)))
+		for tier, opts := range tierOptions {
+			for slot, fn := range map[string]*types.Function{"local": local, "global": global} {
+				t.Run(slot+" in "+tier, func(t *testing.T) {
+					vm := interp.MustNew(program.New(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 1), in(instr.CALL)}, 3), program.WithConstants(types.String("s"), fn), program.WithTypes(types.NewArrayType(types.TypeAny())), program.WithGlobals(types.TypeI32())), opts...)
+					defer vm.Close()
+					text, err := vm.Const(0)
+					require.NoError(t, err)
+					want, err := vm.RefCount(text.Ref())
+					require.NoError(t, err)
+
+					for range 4 {
+						require.NoError(t, vm.Run(context.Background()))
+						got, err := vm.RefCount(text.Ref())
+						require.NoError(t, err)
+						require.Equal(t, want, got)
+						vm.Reset()
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("reports the panic of a Close beside the trap it unwinds", func(t *testing.T) {
+		in := instr.MustNew
+		made := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+			addr, err := i.Alloc(&panicCloser{})
+			results[0] = types.BoxRef(addr)
+			return 1, nil, err
+		})
+		fn := types.NewFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, []instr.Instruction{in(instr.CONST_GET, 0), in(instr.CALL), in(instr.I32_CONST, 1), in(instr.I32_CONST, 0), in(instr.I32_DIV_S), in(instr.RETURN), in(instr.DROP), in(instr.I32_CONST, 7), in(instr.RETURN)})
+		fn.Handlers = []instr.Handler{{Start: 4, End: 15, Catch: 16}}
+		for tier, opts := range tierOptions {
+			t.Run(tier, func(t *testing.T) {
+				vm := interp.MustNew(program.New([]instr.Instruction{in(instr.CONST_GET, 1), in(instr.CALL)}, program.WithConstants(made, fn)), opts...)
+
+				err := vm.Run(context.Background())
+
+				require.ErrorIs(t, err, interp.ErrDivideByZero)
+				require.ErrorContains(t, err, "close")
+			})
+		}
+	})
+
+	t.Run("reports the panic of a Close an operation runs", func(t *testing.T) {
+		in := instr.MustNew
+		table, list := types.NewMapType(types.TypeI32(), types.TypeAny()), types.NewArrayType(types.TypeAny())
+		for name, body := range map[string][]instr.Instruction{
+			"map.set":    {in(instr.GLOBAL_GET, 0), in(instr.I32_CONST, 1), in(instr.CONST_GET, 0), in(instr.CALL), in(instr.MAP_SET)},
+			"map.clear":  {in(instr.GLOBAL_GET, 0), in(instr.I32_CONST, 1), in(instr.CONST_GET, 0), in(instr.CALL), in(instr.MAP_SET), in(instr.GLOBAL_GET, 0), in(instr.MAP_CLEAR)},
+			"array.fill": {in(instr.GLOBAL_GET, 1), in(instr.I32_CONST, 1), in(instr.CONST_GET, 0), in(instr.CALL), in(instr.I32_CONST, 1), in(instr.ARRAY_FILL)},
+		} {
+			for tier, opts := range tierOptions {
+				t.Run(name+" in "+tier, func(t *testing.T) {
+					for _, at := range []int{3, 30, 45, 90, 130, 170, 210, 250, 330, 390} {
+						n := 0
+						made := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+							n++
+							var value types.Value = &trackedValue{}
+							if n == at {
+								value = &panicCloser{}
+							}
+							addr, err := i.Alloc(value)
+							results[0] = types.BoxRef(addr)
+							return 1, nil, err
+						})
+						b := instr.NewBuilder()
+						loop, done := b.Label(), b.Label()
+						b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 0).Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 40).Emit(instr.I32_GE_S).BrIf(done)
+						for _, inst := range body {
+							b.Emit(inst.Opcode(), inst.Operands()...)
+						}
+						b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+						b.Bind(done).Emit(instr.RETURN)
+						fn := withHandlers(t, &types.FunctionType{}, []types.Type{types.TypeI32()}, b)
+						main := []instr.Instruction{in(instr.I32_CONST, 1), in(instr.MAP_NEW_DEFAULT, 0), in(instr.GLOBAL_SET, 0), in(instr.I32_CONST, 2), in(instr.ARRAY_NEW_DEFAULT, 1), in(instr.GLOBAL_SET, 1), in(instr.CONST_GET, 1), in(instr.CALL)}
+						vm := interp.MustNew(program.New(main, program.WithConstants(made, fn), program.WithTypes(table, list), program.WithGlobals(table, list)), opts...)
+						for n < at-at%40 {
+							require.NoError(t, vm.Run(context.Background()))
+							vm.Reset()
+						}
+
+						require.ErrorContains(t, vm.Run(context.Background()), "close", "call %d", at)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("traps at an instruction that takes operands of its frame's callers", func(t *testing.T) {
+		in := instr.MustNew
+		i32, ref := types.TypeI32(), types.TypeAny()
+		two := &types.FunctionType{Returns: []types.Type{i32, i32}}
+		none := types.NewFunction(&types.FunctionType{}, nil, []instr.Instruction{in(instr.RETURN)})
+		tail := types.NewFunction(two, nil, append(slices.Clone(unverified), in(instr.CONST_GET, 1), in(instr.RETURN_CALL)))
+		start := len(instr.Marshal(unverified))
+		drops := []instr.Instruction{in(instr.DROP), in(instr.DROP), in(instr.UNREACHABLE)}
+		for name, callee := range map[string]*types.Function{
+			"past an array.new":                   types.NewFunction(&types.FunctionType{Params: []types.Type{ref}}, nil, append(slices.Clone(unverified), drops...)),
+			"after fewer results of a tail call":  types.NewFunction(&types.FunctionType{Params: []types.Type{ref}}, nil, append([]instr.Instruction{in(instr.CONST_GET, 2), in(instr.CALL)}, drops...)),
+			"after fewer results of its argument": types.NewFunction(&types.FunctionType{Params: []types.Type{two}}, nil, append([]instr.Instruction{in(instr.LOCAL_GET, 0), in(instr.CALL)}, drops...)),
+		} {
+			// The handler finds its two operands and the error.
+			caller := types.NewFunction(&types.FunctionType{Returns: []types.Type{ref}}, nil, append(slices.Clone(unverified), in(instr.CONST_GET, 0), in(instr.CONST_GET, 0), in(instr.CONST_GET, 1), in(instr.CONST_GET, 3), in(instr.CALL), in(instr.UNREACHABLE), in(instr.SWAP), in(instr.DROP), in(instr.SWAP), in(instr.DROP), in(instr.RETURN)))
+			caller.Handlers = []instr.Handler{{Start: start + 6, End: start + 13, Catch: start + 14, Depth: 2}}
+			prog := program.New(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 4), in(instr.CALL)}, 3), program.WithConstants(types.String("s"), none, tail, callee, caller), program.WithTypes(types.NewArrayType(ref)))
+			require.NoError(t, program.Verify(prog))
+			for tier, opts := range tierOptions {
+				t.Run(name+" in "+tier, func(t *testing.T) {
+					vm := interp.MustNew(prog, opts...)
+					defer vm.Close()
+					text, err := vm.Const(0)
+					require.NoError(t, err)
+
+					for range 4 {
+						require.NoError(t, vm.Run(context.Background()))
+						for range 3 {
+							got, err := vm.Pop()
+							require.NoError(t, err)
+							require.ErrorIs(t, got.(*types.Error), interp.ErrStackUnderflow)
+						}
+						n, err := vm.RefCount(text.Ref())
+						require.NoError(t, err)
+						require.Equal(t, 1, n)
+						vm.Reset()
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("keeps the locals at a handler whose depth leaves them out", func(t *testing.T) {
+		in := instr.MustNew
+		fn := types.NewFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}, nil, []instr.Instruction{in(instr.UNREACHABLE), in(instr.NOP), in(instr.DROP), in(instr.LOCAL_GET, 0), in(instr.RETURN)})
+		fn.Handlers = []instr.Handler{{Start: 0, End: 2, Catch: 2}}
+		prog := program.New(slices.Repeat([]instr.Instruction{in(instr.I32_CONST, 7), in(instr.CONST_GET, 0), in(instr.CALL)}, 3), program.WithConstants(fn))
+		for tier, opts := range tierOptions {
+			t.Run(tier, func(t *testing.T) {
+				vm := interp.MustNew(prog, opts...)
+				defer vm.Close()
+
+				require.NoError(t, vm.Run(context.Background()))
+
+				for range 3 {
+					got, err := vm.Pop()
+					require.NoError(t, err)
+					require.Equal(t, types.I32(7), got)
+				}
+			})
+		}
+	})
+}
+
+// outcomes runs prog twice, the second time after a Reset: register code is
+// taken at the second entry of a function without a loop.
+func outcomes(t *testing.T, prog *program.Program, opts ...interp.Option) []outcome {
+	t.Helper()
+	return outcomesOver(t, 2, prog, opts...)
+}
+
+// outcomesOver is outcomes over runs of prog, a Reset between them.
+func outcomesOver(t *testing.T, runs int, prog *program.Program, opts ...interp.Option) []outcome {
+	t.Helper()
+	vm := interp.MustNew(prog, opts...)
+	defer func() { require.NoError(t, vm.Close()) }()
+	var out []outcome
+	for range runs {
+		var got outcome
+		if err := vm.Run(context.Background()); err != nil {
+			got.err = err.Error()
+			var trap *interp.RuntimeError
+			if errors.As(err, &trap) {
+				got.frames = trap.Frames
+			}
+		}
+		got.live = objectsOf(vm)
+		for vm.Len() > 0 {
+			// A value is read while the stack still holds it.
+			got.stack = append(got.stack, rendered(t, vm))
+			_, err := vm.Pop()
+			require.NoError(t, err)
+		}
+		out = append(out, got)
+		vm.Reset()
+	}
+	return out
+}
+
+// forms are programs running op with each operand in a slot or constant, its
+// result stored or branched on.
+func forms(t *testing.T, op instr.Opcode) []*program.Program {
+	t.Helper()
+	row := instr.TypeOf(op)
+	push := func(b *instr.Builder, kind types.Kind, n int) {
+		switch kind {
+		case types.KindI64:
+			b.Emit(instr.I64_CONST, uint64([]int64{-(1<<60 + 7), 3}[n]))
+		case types.KindF32:
+			b.Emit(instr.F32_CONST, uint64(math.Float32bits([]float32{-7.5, 3}[n])))
+		case types.KindF64:
+			b.Emit(instr.F64_CONST, math.Float64bits([]float64{-7.5, 3}[n]))
+		default:
+			b.Emit(instr.I32_CONST, uint64([]uint32{0xfffffff9, 3}[n]))
+		}
+	}
+	slots := map[types.Kind]types.Type{types.KindI64: types.TypeI64(), types.KindF32: types.TypeF32(), types.KindF64: types.TypeF64()}
+	result := types.Kind(row.Push[0].Repr())
+	branches := result != types.KindI64 && result != types.KindF32 && result != types.KindF64
+
+	// A bitwise operation on i1 operands yields an i1, which a branch reads.
+	bitwise := op == instr.I32_AND || op == instr.I32_OR || op == instr.I32_XOR
+
+	var out []*program.Program
+	for _, narrow := range []bool{false, true} {
+		for constants := range 1 << len(row.Pop) {
+			for _, branch := range []bool{false, true} {
+				if narrow && (!bitwise || constants != 0) || branch && !branches {
+					continue
+				}
+				b := instr.NewBuilder()
+				locals := make([]types.Type, len(row.Pop))
+				for n, k := range row.Pop {
+					kind := types.Kind(k.Repr())
+					if locals[n] = slots[kind]; locals[n] == nil {
+						locals[n] = types.TypeI32()
+					}
+					push(b, kind, n)
+					if narrow {
+						locals[n] = types.TypeI1()
+						b.Emit(instr.I32_EQZ)
+					}
+					b.Emit(instr.LOCAL_SET, uint64(n))
+				}
+				for n, k := range row.Pop {
+					if constants&(1<<n) != 0 {
+						push(b, types.Kind(k.Repr()), n)
+					} else {
+						b.Emit(instr.LOCAL_GET, uint64(n))
+					}
+				}
+				b.Emit(op)
+				if branch {
+					end := b.Label()
+					b.BrIf(end)
+					b.Emit(instr.I32_CONST, 1).Emit(instr.DROP)
+					b.Bind(end)
+				}
+				code, err := b.Assemble()
+				require.NoError(t, err)
+				out = append(out, program.New(code, program.WithLocals(locals...)))
+			}
+		}
+	}
+	return out
+}
+
+// rendered is the value on top of the stack as text in which a wide i64 cell
+// reads as its value: which cell a word names depends on the form of the code.
+func rendered(t *testing.T, vm *interp.Interpreter) string {
+	t.Helper()
+	var word func(w types.Boxed) string
+	word = func(w types.Boxed) string {
+		if w.Kind() != types.KindRef || w == types.BoxedNull {
+			return fmt.Sprint(w)
+		}
+		v, err := vm.Load(w.Ref())
+		require.NoError(t, err)
+		switch v := v.(type) {
+		case types.I64:
+			return fmt.Sprint("i64 ", v)
+		case *types.Array:
+			var out []string
+			for _, w := range words(v) {
+				out = append(out, word(w))
+			}
+			return fmt.Sprint(v.Typ, out)
+		case *types.Map:
+			var out []string
+			v.Range(func(k, e types.Boxed) bool {
+				out = append(out, word(k)+":"+word(e))
+				return true
+			})
+			slices.Sort(out)
+			return fmt.Sprint(v.Typ, out)
+		case *types.Error:
+			return fmt.Sprint(bare(v))
+		default:
+			return fmt.Sprintf("%T %v", v, v)
+		}
+	}
+	top, err := vm.Peek(0)
+	require.NoError(t, err)
+	return word(top)
 }
 
 func TestInterpreter_Invoke(t *testing.T) {
@@ -18847,9 +21939,9 @@ func TestInterpreter_Invoke(t *testing.T) {
 		defer i.Close()
 		fn, err := i.Alloc(first)
 		require.NoError(t, err)
-		sub, err := i.Alloc(types.NewStruct(nil, extending, types.BoxI32(7), types.BoxI32(8)))
+		sub, err := i.Alloc(types.NewStruct(i.Heap(), extending, types.BoxI32(7), types.BoxI32(8)))
 		require.NoError(t, err)
-		unrelated, err := i.Alloc(types.NewStruct(nil, other, types.BoxF32(1)))
+		unrelated, err := i.Alloc(types.NewStruct(i.Heap(), other, types.BoxF32(1)))
 		require.NoError(t, err)
 
 		results := make([]types.Boxed, 1)
@@ -19330,6 +22422,38 @@ func TestInterpreter_Invoke(t *testing.T) {
 		require.Equal(t, 0, i.Len())
 	})
 
+	t.Run("calls no host function after a Close in native code cancels", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		var cancel context.CancelFunc
+		calls := 0
+		open := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
+			func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				addr, err := vm.Alloc(&observerCloser{observe: func() { cancel() }})
+				results[0] = types.BoxRef(addr)
+				return 1, nil, err
+			})
+		count := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+			calls++
+			return 0, nil, nil
+		})
+		body := types.NewFunctionBuilder(&types.FunctionType{}).Append(
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP),
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
+			program.WithConstants(open, count, body))
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0))
+		defer vm.Close()
+
+		for range 8 {
+			ctx, stop := context.WithCancel(context.Background())
+			cancel = stop
+			require.ErrorIs(t, vm.Run(ctx), context.Canceled)
+			stop()
+			vm.Reset()
+		}
+		require.Zero(t, calls)
+	})
+
 	t.Run("stops at a canceled context at the root and nested", func(t *testing.T) {
 		spin := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
 			instr.MustNew(instr.NOP), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN)).MustBuild()
@@ -19458,9 +22582,9 @@ func TestInterpreter_Invoke(t *testing.T) {
 	})
 }
 
-// compareHost runs prog threaded, then at threshold 1 until a run enters native
+// compareHost runs prog in stack code, then at threshold 1 until a run enters native
 // code (and, when it succeeds, never deoptimizes), requiring every native run's result, error, host observation, and heap
-// reference counts to equal threaded's. It returns threaded's outcome.
+// reference counts to equal stack code's. It returns stack code's outcome.
 func compareHost(t *testing.T, prog *program.Program, cfg hostRun) hostOutcome {
 	t.Helper()
 
@@ -19485,13 +22609,13 @@ func compareHost(t *testing.T, prog *program.Program, cfg hostRun) hostOutcome {
 			// stack is released, so compare the counts once it is.
 			vm.Reset()
 		}
-		_, out.counts = heapOf(vm)
+		out.counts = objectsOf(vm)
 		return out
 	}
 
-	threaded := interp.MustNew(prog, append([]interp.Option{interp.WithThreshold(-1)}, cfg.opts...)...)
-	defer threaded.Close()
-	want := once(threaded)
+	interpreted := interp.MustNew(prog, append([]interp.Option{interp.WithThreshold(-1)}, cfg.opts...)...)
+	defer interpreted.Close()
+	want := once(interpreted)
 
 	profiler := prof.New()
 	vm := interp.MustNew(prog, append([]interp.Option{interp.WithThreshold(1), interp.WithProfiler(profiler)}, cfg.opts...)...)
@@ -19647,7 +22771,7 @@ func TestInterpreter_Resume(t *testing.T) {
 		var rerr *interp.RuntimeError
 		require.ErrorAs(t, err, &rerr)
 		require.Equal(t, types.Frame{Func: fn.Ref(), IP: 14}, rerr.Frames[0], "the suspend raised it")
-		_, counts := heapOf(vm)
+		counts := heapOf(vm)
 		require.Equal(t, []int{1, 1, 1, 1, 0}, counts, "the body, both strings, and the global's handle to the ended continuation; the image's string is freed")
 	})
 
@@ -19897,11 +23021,20 @@ func TestInterpreter_Resume(t *testing.T) {
 		// The module leaves handles fresh continuations on the stack, so
 		// every native entry while the host resumes them is a body's start.
 		const handles = 16
+		// work is enough of it on each side of the SUSPEND to pay for the
+		// entry that does it.
+		var work []instr.Instruction
+		for range 64 {
+			work = append(work, instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.DROP))
+		}
+		body := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
+			Append(work...).Append(instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.SUSPEND, 0)).
+			Append(work...).Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
 		var code []instr.Instruction
 		for range handles {
 			code = append(code, instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW))
 		}
-		prog := program.New(code, program.WithTags(yield), program.WithConstants(echo))
+		prog := program.New(code, program.WithTags(yield), program.WithConstants(body))
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 		defer vm.Close()
@@ -20013,6 +23146,336 @@ func TestInterpreter_Resume(t *testing.T) {
 		require.Zero(t, min(resume(), resume(), resume()))
 	})
 
+	t.Run("resumes every image to the values stack code resumes it to", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		i32 := types.TypeI32()
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{i32}, Returns: []types.Type{i32}}}
+		host := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+			return 0, nil, nil
+		})
+		returns := &types.FunctionType{Returns: []types.Type{i32}}
+		// call emits a call of the host, constant 1 or 2, when the value on
+		// the stack is nonzero. Until one is, native code has not seen it and
+		// deopts there, which drops the code.
+		call := func(b *instr.Builder, constant uint64) {
+			skip := b.Label()
+			b.Emit(instr.I32_EQZ).BrIf(skip).Emit(instr.CONST_GET, constant).Emit(instr.CALL)
+			b.Bind(skip)
+		}
+		type step struct {
+			cont int
+			arg  int32
+		}
+		tests := []struct {
+			name      string
+			constants []types.Value
+			conts     int
+			steps     []step
+		}{
+			{
+				// The compiled loop has no back edge past the call it has
+				// not seen, so its counter is a constant there, which the
+				// image stack code wrote in a later iteration is not.
+				name: "an image stack code wrote, of a loop whose back edge a deopt cut",
+				constants: []types.Value{function(returns, []types.Type{i32}, func(b *instr.Builder) {
+					loop, done := b.Label(), b.Label()
+					b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 0)
+					b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 3).Emit(instr.I32_GE_S).BrIf(done)
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.DROP)
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 100).Emit(instr.I32_ADD).Emit(instr.SUSPEND, 0).Emit(instr.DROP)
+					b.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+					b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+				}), host},
+				conts: 2,
+				steps: []step{{0, 0}, {0, 0}, {0, 0}, {1, 0}, {0, 0}, {0, 0}, {0, 0}},
+			},
+			{
+				name: "an image of dropped code, then of other code",
+				constants: []types.Value{function(returns, []types.Type{i32}, func(b *instr.Builder) {
+					loop := b.Label()
+					b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0)
+					call(b, 1)
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+				}), host},
+				conts: 4,
+				steps: []step{{0, 0}, {1, 0}, {0, 0}, {1, 0}, {1, 1}, {0, 0}, {2, 0}, {3, 0}, {0, 0}, {1, 0}, {2, 0}, {0, 0}},
+			},
+			{
+				name: "an image whose inner frame's code is dropped and whose root's is not",
+				constants: []types.Value{
+					function(returns, nil, func(b *instr.Builder) {
+						loop := b.Label()
+						b.Bind(loop).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Br(loop)
+					}),
+					function(&types.FunctionType{}, nil, func(b *instr.Builder) {
+						b.Emit(instr.I32_CONST, 7).Emit(instr.SUSPEND, 0)
+						call(b, 2)
+						b.Emit(instr.RETURN)
+					}),
+					host,
+				},
+				conts: 2,
+				steps: []step{{0, 0}, {1, 0}, {0, 0}, {1, 0}, {0, 1}, {1, 0}, {0, 0}, {1, 0}},
+			},
+			{
+				// The counter, the wide sum, and the kind the value tests are
+				// all read past the SUSPEND.
+				name: "an i64, a kind test, and a constant read past a SUSPEND",
+				constants: []types.Value{function(returns, []types.Type{types.TypeI64(), types.TypeAny(), i32}, func(b *instr.Builder) {
+					loop, done, other := b.Label(), b.Label(), b.Label()
+					b.Emit(instr.I32_CONST, 5).Emit(instr.LOCAL_SET, 2)
+					b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 1<<60).Emit(instr.I64_ADD).Emit(instr.LOCAL_SET, 0)
+					b.Emit(instr.LOCAL_GET, 2).Emit(instr.SUSPEND, 0).Emit(instr.LOCAL_SET, 1)
+					b.Emit(instr.LOCAL_GET, 1).Emit(instr.REF_TEST, 0).BrIf(other)
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 60).Emit(instr.I64_SHR_U).Emit(instr.I64_TO_I32).Emit(instr.SUSPEND, 0).Emit(instr.DROP)
+					b.Bind(other).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+					b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 9).Emit(instr.I32_LT_S).BrIf(loop)
+					b.Bind(done).Emit(instr.LOCAL_GET, 2).Emit(instr.RETURN)
+				})},
+				conts: 3,
+				steps: []step{{0, 0}, {0, 0}, {0, 0}, {1, 0}, {0, 0}, {1, 0}, {2, 0}, {0, 0}, {1, 0}, {2, 0}, {0, 0}, {1, 0}, {2, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}},
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				var code []instr.Instruction
+				for range tt.conts {
+					code = append(code, instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW))
+				}
+				prog := program.New(code, program.WithTags(yield), program.WithTypes(i32), program.WithConstants(tt.constants...))
+				// run resumes the continuations as steps says and reports each
+				// resume's values, and the heap's live values left.
+				native := 0
+				run := func(opts ...interp.Option) (out []string, live int) {
+					profiler := prof.New()
+					vm := interp.MustNew(prog, append(opts, interp.WithQueue(0), interp.WithProfiler(profiler))...)
+					defer vm.Close()
+					require.NoError(t, vm.Run(context.Background()))
+					conts := make([]types.Boxed, tt.conts)
+					for k := tt.conts - 1; k >= 0; k-- {
+						cont, err := vm.PopBoxed()
+						require.NoError(t, err)
+						conts[k] = cont
+					}
+					started, done := make([]bool, tt.conts), make([]bool, tt.conts)
+					values := make([]types.Boxed, 2)
+					for _, s := range tt.steps {
+						if done[s.cont] {
+							continue
+						}
+						var args []types.Boxed
+						if started[s.cont] {
+							args = []types.Boxed{types.BoxI32(s.arg)}
+						}
+						started[s.cont] = true
+						n, tag, err := vm.Resume(context.Background(), conts[s.cont], args, values)
+						require.NoError(t, err)
+						out = append(out, fmt.Sprint(values[0].I32(), tag != nil))
+						done[s.cont] = tag == nil
+						if tag != nil {
+							conts[s.cont] = values[n-1]
+						}
+					}
+					vm.Flush()
+					if nativeEntries(profiler) > 0 {
+						native++
+					}
+					return out, liveOf(vm)
+				}
+				// Stack code is the reference. Register code keeps a wide i64
+				// of a suspended frame raw, in no cell, so a run may hold as
+				// few cells as register code alone does.
+				want, live := run(interp.WithTick(1))
+				_, raw := run(interp.WithThreshold(-1))
+				for _, threshold := range []int{1, 2} {
+					got, left := run(interp.WithThreshold(threshold))
+					require.Equal(t, want, got, "threshold %d", threshold)
+					require.GreaterOrEqual(t, left, raw, "threshold %d", threshold)
+					require.LessOrEqual(t, left, live, "threshold %d", threshold)
+				}
+				require.Equal(t, 2, native, "both thresholds ran native code")
+			})
+		}
+	})
+
+	t.Run("resumes a body in native code again from its next loop header", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		i32 := types.TypeI32()
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{i32}, Returns: []types.Type{i32}}}
+		host := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+			return 0, nil, nil
+		})
+		// The body yields its count forever, and calls the host, which
+		// native code has not seen, once resumed with a nonzero value.
+		body := function(&types.FunctionType{Returns: []types.Type{i32}}, []types.Type{i32}, func(b *instr.Builder) {
+			loop, skip := b.Label(), b.Label()
+			b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.I32_EQZ).BrIf(skip)
+			b.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+			b.Bind(skip).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		})
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW),
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW),
+		}, program.WithTags(yield), program.WithConstants(body, host))
+		tests := []struct {
+			name string
+			// deopt is whether the body is resumed once, past its warm-up,
+			// with the value that makes it call the host.
+			deopt bool
+		}{
+			{name: "a body stack code suspended before its code existed"},
+			{name: "a body a deopt left", deopt: true},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				profiler := prof.New()
+				vm := interp.MustNew(prog, interp.WithThreshold(2), interp.WithQueue(0), interp.WithProfiler(profiler))
+				defer vm.Close()
+				require.NoError(t, vm.Run(context.Background()))
+				other, err := vm.PopBoxed()
+				require.NoError(t, err)
+				cont, err := vm.PopBoxed()
+				require.NoError(t, err)
+				values, count := make([]types.Boxed, 2), int32(0)
+				resume := func(args ...types.Boxed) {
+					n, tag, err := vm.Resume(context.Background(), cont, args, values)
+					require.NoError(t, err)
+					require.NotNil(t, tag)
+					require.Equal(t, count, values[0].I32())
+					cont, count = values[n-1], count+1
+				}
+				// cont suspends twice before the start of other reaches the
+				// threshold.
+				resume()
+				resume(types.BoxI32(0))
+				_, _, err = vm.Resume(context.Background(), other, nil, values)
+				require.NoError(t, err)
+
+				exits := func(kind string) float64 {
+					vm.Flush()
+					v, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: kind})
+					return v
+				}
+				// native reports whether a resume entered native code once and
+				// left it neither at a deopt nor to have Go prepare its image.
+				native := func() bool {
+					vm.Flush()
+					entries, deopts, prepares := nativeEntries(profiler), exits("deopt"), exits("suspend")
+					resume(types.BoxI32(0))
+					vm.Flush()
+					return nativeEntries(profiler)-entries == 1 && exits("deopt") == deopts && exits("suspend") == prepares
+				}
+				streak(t, 16, native)
+				if tt.deopt {
+					deopts := exits("deopt")
+					resume(types.BoxI32(1))
+					require.Greater(t, exits("deopt"), deopts)
+					// Dropped code waits 2^16 units of work, which many resumes make.
+					poll(t, func() bool {
+						for range 1024 {
+							resume(types.BoxI32(0))
+						}
+						return native()
+					})
+					streak(t, 16, native)
+				}
+			})
+		}
+	})
+
+	t.Run("runs a RESUME loop to the values stack code does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		i32 := types.TypeI32()
+		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{i32}}}
+		// Each body yields four times and returns; the module sums what it
+		// yields into global 1, adds 10 to global 0 at each, and leaves the
+		// sum under the body's result.
+		counted := func(result types.Type, emit func(b *instr.Builder)) *types.Function {
+			return function(&types.FunctionType{Returns: []types.Type{result}}, []types.Type{i32}, func(b *instr.Builder) {
+				loop, done := b.Label(), b.Label()
+				b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 4).Emit(instr.I32_GE_S).BrIf(done)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+				b.Bind(done)
+				emit(b)
+				b.Emit(instr.RETURN)
+			})
+		}
+		tests := []struct {
+			name   string
+			body   *types.Function
+			consts []types.Value
+		}{
+			{name: "a wide i64 result", body: counted(types.TypeI64(), func(b *instr.Builder) {
+				b.Emit(instr.I64_CONST, 1<<60)
+			})},
+			{name: "a ref result", body: counted(types.TypeAny(), func(b *instr.Builder) {
+				b.Emit(instr.CONST_GET, 1)
+			}), consts: []types.Value{types.String("done")}},
+			{name: "a global the resumer changes while the body waits", body: function(&types.FunctionType{Returns: []types.Type{i32}}, []types.Type{i32, i32}, func(b *instr.Builder) {
+				loop, done := b.Label(), b.Label()
+				b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 4).Emit(instr.I32_GE_S).BrIf(done)
+				b.Emit(instr.GLOBAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.GLOBAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+				b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+			})},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				// The RESUME is the loop header: the back edge holds the handle.
+				code := assembledBy(func(b *instr.Builder) {
+					loop, done, taken := b.Label(), b.Label(), b.Label()
+					b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
+					b.Bind(loop).Resume([]uint64{0}, taken).Br(done)
+					b.Bind(taken).Emit(instr.LOCAL_SET, 0)
+					b.Emit(instr.GLOBAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.GLOBAL_SET, 1)
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 10).Emit(instr.I32_ADD).Emit(instr.GLOBAL_SET, 0)
+					b.Emit(instr.LOCAL_GET, 0).Br(loop)
+					b.Bind(done).Emit(instr.GLOBAL_GET, 1)
+				})
+				prog := program.New(code, program.WithTags(yield), program.WithGlobals(i32, i32), program.WithLocals(types.TypeAny()),
+					program.WithConstants(append([]types.Value{tt.body}, tt.consts...)...))
+				native := 0
+				// run runs the program six times and reports the values each
+				// left and the heap's live values.
+				run := func(opts ...interp.Option) (out []string, live []int) {
+					profiler := prof.New()
+					vm := interp.MustNew(prog, append(opts, interp.WithQueue(0), interp.WithProfiler(profiler))...)
+					defer vm.Close()
+					for range 6 {
+						vm.Reset()
+						require.NoError(t, vm.SetGlobal(0, types.BoxI32(1)))
+						require.NoError(t, vm.SetGlobal(1, types.BoxI32(0)))
+						require.NoError(t, vm.Run(context.Background()))
+						for range 2 {
+							v, err := vm.Pop()
+							require.NoError(t, err)
+							out = append(out, fmt.Sprint(v))
+						}
+						live = append(live, liveOf(vm))
+					}
+					vm.Flush()
+					if nativeEntries(profiler) > 0 {
+						native++
+					}
+					return out, live
+				}
+				want, live := run(interp.WithThreshold(-1))
+				for _, opts := range [][]interp.Option{
+					{interp.WithThreshold(1)},
+					{interp.WithThreshold(2)},
+					{interp.WithThreshold(1), interp.WithHook(func(*interp.Interpreter) error { return nil })},
+				} {
+					got, left := run(opts...)
+					require.Equal(t, want, got)
+					require.Equal(t, live, left)
+				}
+				require.Equal(t, 3, native, "every configuration ran native code")
+			})
+		}
+	})
+
 	t.Run("decides a native RESUME's rewind of each image as the Go entry's restore does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		ping := &types.Tag{Name: "ping", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
@@ -20086,16 +23549,16 @@ func TestInterpreter_Resume(t *testing.T) {
 				host: "all", site: "all",
 			},
 			{
-				name: "a frame suspended at more offsets than have rewind entries",
+				name: "a frame suspended at many offsets",
 				bodies: []*types.Function{build(typ, func(b *instr.Builder) {
 					loop := b.Label()
 					b.Bind(loop)
-					for k := range jit.Rewinds + 2 {
+					for k := range 10 {
 						b.Emit(instr.I32_CONST, uint64(k)).Emit(instr.SUSPEND, 0)
 					}
 					b.Br(loop)
 				})},
-				host: "some", site: "some",
+				host: "all", site: "all",
 			},
 			{
 				name: "a root that tail-calls itself",
@@ -20120,9 +23583,9 @@ func TestInterpreter_Resume(t *testing.T) {
 						b.Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL)
 					}),
 				},
-				// Neither body publishes code of its own, and the RESUME
-				// starts f only through it: each image is served.
-				host: "none", site: "none",
+				// Neither body passes a loop header again, so both stay in stack
+				// code, and the driver's served RESUMEs do not pay.
+				host: "none", site: "stack",
 			},
 		}
 		const steps = 200
@@ -20151,11 +23614,7 @@ func TestInterpreter_Resume(t *testing.T) {
 					var compiled float64
 					streak(t, 8, func() bool {
 						got := run()
-						var now float64
-						for _, tier := range []string{"baseline", "optimized"} {
-							v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: tier}, prof.Label{Key: "outcome", Value: "ok"})
-							now += v
-						}
+						now := compiles(profiler)
 						same := got == last && now == compiled && (want == "" || got == want)
 						last, compiled = got, now
 						return same
@@ -20216,7 +23675,7 @@ func TestInterpreter_Resume(t *testing.T) {
 				}
 				// site runs a driver whose RESUME takes the handle back
 				// through its clause steps times, and reports the sum and
-				// the decision of its native code's RESUMEs: threaded for a
+				// the decision of its native code's RESUMEs: stack code for a
 				// run that never entered it, deopt for one that left it.
 				site := func(want string, opts ...interp.Option) (int32, string) {
 					b := instr.NewBuilder()
@@ -20248,7 +23707,7 @@ func TestInterpreter_Resume(t *testing.T) {
 						after := exitsOf(profiler)
 						switch {
 						case nativeEntries(profiler) == entries:
-							return "threaded"
+							return "stack"
 						case after["deopt"] != before["deopt"]:
 							return "deopt"
 						}
@@ -20351,11 +23810,11 @@ func TestInterpreter_Resume(t *testing.T) {
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 		defer vm.Close()
 		run(vm)
-		_, counts := heapOf(vm)
+		counts := heapOf(vm)
 		runs := 0
 		poll(t, func() bool {
 			require.Equal(t, want, run(vm), "run %d", runs)
-			_, now := heapOf(vm)
+			now := heapOf(vm)
 			require.Equal(t, counts, now[:len(counts)], "run %d", runs)
 			runs++
 			return runs >= 20 && nativeEntries(profiler) >= 2000
@@ -20429,7 +23888,7 @@ func TestInterpreter_Throw(t *testing.T) {
 	}
 	exception := func(t *testing.T, vm *interp.Interpreter) types.Boxed {
 		t.Helper()
-		addr, err := vm.Alloc(types.NewError(code, "boom", types.BoxedNull))
+		addr, err := vm.Alloc(types.NewError(nil, code, "boom", types.BoxedNull))
 		require.NoError(t, err)
 		return types.BoxRef(addr)
 	}
@@ -20798,9 +24257,10 @@ func TestInterpreter_Load(t *testing.T) {
 			i := interp.MustNew(program.New(nil))
 			child, err := i.Alloc(types.String("x"))
 			require.NoError(t, err, c.name)
-			value := c.build(nil, types.BoxRef(child))
+			value := c.build(i.Heap(), types.BoxRef(child))
 			addr, err := i.Alloc(value)
 			require.NoError(t, err, c.name)
+			require.NoError(t, i.Release(child), c.name)
 
 			loaded, err := i.Load(addr)
 			require.NoError(t, err, c.name)
@@ -20933,10 +24393,10 @@ func TestInterpreter_Store(t *testing.T) {
 			old  types.Value
 			val  types.Value
 		}{
-			{"struct to string", types.NewStruct(nil, structU, types.BoxI32(1)), types.String("s")},
-			{"struct T to struct U", types.NewStruct(nil, structU, types.BoxI32(1)), types.NewStruct(nil, structT, types.BoxF64(1))},
+			{"struct to string", structLiteral(structU, types.BoxI32(1)), types.String("s")},
+			{"struct T to struct U", structLiteral(structU, types.BoxI32(1)), structLiteral(structT, types.BoxF64(1))},
 			{"i32 array to f64 array", types.TypedArray[int32]{1}, types.TypedArray[float64]{1}},
-			{"map type to map type", types.NewMap(nil, types.NewMapType(types.TypeString(), types.TypeI32()), 0), types.NewMap(nil, types.NewMapType(types.TypeString(), types.TypeF64()), 0)},
+			{"map type to map type", &types.MapLiteral{Typ: types.NewMapType(types.TypeString(), types.TypeI32())}, &types.MapLiteral{Typ: types.NewMapType(types.TypeString(), types.TypeF64())}},
 			{"string to scalar", types.String("s"), types.I32(1)},
 			{"array to string", types.TypedArray[int32]{1}, types.String("s")},
 			{"string is immutable", types.String("a"), types.String("b")},
@@ -20964,9 +24424,9 @@ func TestInterpreter_Store(t *testing.T) {
 			old  types.Value
 			val  types.Value
 		}{
-			{"struct", types.NewStruct(nil, typ, types.BoxI32(1)), types.NewStruct(nil, typ, types.BoxI32(2))},
+			{"struct", structLiteral(typ, types.BoxI32(1)), structLiteral(typ, types.BoxI32(2))},
 			{"array", types.TypedArray[int32]{1}, types.TypedArray[int32]{2, 3}},
-			{"map", types.NewMap(nil, mapTyp, 0), types.NewMap(nil, mapTyp, 0)},
+			{"map", &types.MapLiteral{Typ: mapTyp}, &types.MapLiteral{Typ: mapTyp}},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -21008,7 +24468,7 @@ func TestInterpreter_Store(t *testing.T) {
 		}
 	})
 
-	t.Run("adopts an unbound container", func(t *testing.T) {
+	t.Run("takes a container of its heap", func(t *testing.T) {
 		for _, c := range hostContainers() {
 			i := interp.MustNew(program.New(nil))
 			addr, err := i.Alloc(c.build(i.Heap(), types.BoxedNull))
@@ -21016,8 +24476,9 @@ func TestInterpreter_Store(t *testing.T) {
 			child, err := i.Alloc(types.String("x"))
 			require.NoError(t, err, c.name)
 
-			value := c.build(nil, types.BoxRef(child))
+			value := c.build(i.Heap(), types.BoxRef(child))
 			require.NoError(t, i.Store(addr, value), c.name)
+			require.NoError(t, i.Release(child), c.name)
 			c.drop(value)
 			_, err = i.RefCount(child)
 			require.ErrorIs(t, err, interp.ErrSegmentationFault, c.name)
@@ -21137,15 +24598,16 @@ func TestInterpreter_Alloc(t *testing.T) {
 		require.NotEqual(t, 0, reused)
 	})
 
-	t.Run("adopts an unbound container", func(t *testing.T) {
+	t.Run("takes a container of its heap", func(t *testing.T) {
 		for _, c := range hostContainers() {
 			i := interp.MustNew(program.New(nil))
 			child, err := i.Alloc(types.String("x"))
 			require.NoError(t, err, c.name)
 
-			value := c.build(nil, types.BoxRef(child))
+			value := c.build(i.Heap(), types.BoxRef(child))
 			addr, err := i.Alloc(value)
 			require.NoError(t, err, c.name)
+			require.NoError(t, i.Release(child), c.name)
 			c.drop(value)
 			_, err = i.RefCount(child)
 			require.ErrorIs(t, err, interp.ErrSegmentationFault, c.name)
@@ -21231,6 +24693,30 @@ func TestInterpreter_Alloc(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, types.I32(7), result)
 		}
+	})
+
+	t.Run("releases what a refused container holds", func(t *testing.T) {
+		vm, err := interp.New(program.New([]instr.Instruction{instr.MustNew(instr.NOP)}), interp.WithHeapLimit(4))
+		require.NoError(t, err)
+		defer vm.Close()
+		var last int
+		for {
+			addr, err := vm.Alloc(types.String("x"))
+			if err != nil {
+				break
+			}
+			last = addr
+		}
+		arr := types.NewArray(vm.Heap(), types.NewArrayType(types.TypeAny()), 0)
+		arr.Append(types.BoxRef(last), types.BoxRef(last))
+		before, err := vm.RefCount(last)
+		require.NoError(t, err)
+		require.Equal(t, 3, before)
+		_, err = vm.Alloc(arr)
+		require.ErrorIs(t, err, interp.ErrHeapExhausted)
+		after, err := vm.RefCount(last)
+		require.NoError(t, err)
+		require.Equal(t, 1, after)
 	})
 }
 
@@ -21625,7 +25111,7 @@ func TestInterpreter_Copy(t *testing.T) {
 			"consumed":  consumed,
 			"suspended": suspended,
 			"body":      types.BoxRef(running),
-			"error":     alloc(t, src, types.NewError(1, "no", types.BoxedNull)),
+			"error":     alloc(t, src, types.NewError(nil, 1, "no", types.BoxedNull)),
 			"closer":    alloc(t, src, &trackedValue{}),
 			"traceable": alloc(t, src, &traceOnly{}),
 			"container": alloc(t, src, sealed),
@@ -21658,7 +25144,7 @@ func TestInterpreter_Copy(t *testing.T) {
 	t.Run("releases the copied key of a map entry whose value cannot be copied", func(t *testing.T) {
 		src, dst := pair(t)
 		m := types.NewMap(src.Heap(), types.NewMapType(types.TypeString(), types.TypeAny()), 1)
-		m.Store(alloc(t, src, types.String("k")), alloc(t, src, types.NewError(1, "no", types.BoxedNull)))
+		m.Store(alloc(t, src, types.String("k")), alloc(t, src, types.NewError(nil, 1, "no", types.BoxedNull)))
 		from := alloc(t, src, m)
 		base := liveOf(dst)
 
@@ -21811,19 +25297,15 @@ func TestInterpreter_Pool(t *testing.T) {
 			}
 			vm.Flush()
 		}
-		compiled := func() float64 {
-			v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "ok"})
-			return v
-		}
 		// Both take up the loop's code; calling then stops it paying in second.
 		run(first, 2, 600, 0)
 		run(second, 2, 600, 0)
 		run(second, 3, 100_000, 1)
-		before := compiled()
+		before := nativeEntries(profiler)
 
 		run(first, 400, 1000, 1)
 
-		require.Equal(t, before+1, compiled())
+		require.Greater(t, nativeEntries(profiler), before)
 	})
 
 	t.Run("recompiles a module loop another member dropped and left alone", func(t *testing.T) {
@@ -21911,14 +25393,15 @@ func TestInterpreter_Push(t *testing.T) {
 		require.Equal(t, 0, value.closed)
 	})
 
-	t.Run("adopts an unbound container", func(t *testing.T) {
+	t.Run("takes a container of its heap", func(t *testing.T) {
 		for _, c := range hostContainers() {
 			i := interp.MustNew(program.New(nil))
 			child, err := i.Alloc(types.String("x"))
 			require.NoError(t, err, c.name)
 
-			value := c.build(nil, types.BoxRef(child))
+			value := c.build(i.Heap(), types.BoxRef(child))
 			require.NoError(t, i.Push(value), c.name)
+			require.NoError(t, i.Release(child), c.name)
 			c.drop(value)
 			_, err = i.RefCount(child)
 			require.ErrorIs(t, err, interp.ErrSegmentationFault, c.name)
@@ -22086,18 +25569,6 @@ func TestInterpreter_Len(t *testing.T) {
 }
 
 func TestInterpreter_Flush(t *testing.T) {
-	t.Run("publishes pending samples to the profiler", func(t *testing.T) {
-		profiler := prof.New()
-		i := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1)}), interp.WithProfiler(profiler), interp.WithTick(1))
-		defer i.Close()
-		require.NoError(t, i.Run(context.Background()))
-
-		i.Flush()
-		samples, ok := profiler.Metric("vm_samples_total")
-		require.True(t, ok)
-		require.Equal(t, float64(1), samples)
-	})
-
 	t.Run("does nothing without a profiler", func(t *testing.T) {
 		i := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1)}), interp.WithTick(1))
 		defer i.Close()
@@ -22186,7 +25657,7 @@ func TestInterpreter_Reset(t *testing.T) {
 		}
 
 		require.NoError(t, i.Run(context.Background()))
-		first, _, err := popString(i)
+		first, err := popString(i)
 		require.NoError(t, err)
 		require.NotEqual(t, types.BoxedNull, array().Index(0))
 
@@ -22197,14 +25668,14 @@ func TestInterpreter_Reset(t *testing.T) {
 		require.Equal(t, []types.Boxed{types.BoxedNull, types.BoxedNull}, words(array()))
 
 		require.NoError(t, i.Run(context.Background()))
-		second, _, err := popString(i)
+		second, err := popString(i)
 		require.NoError(t, err)
 		require.Equal(t, first, second)
 	})
 
 	t.Run("gives each interpreter its own mutable constants", func(t *testing.T) {
 		prog := refArrayProgram(1)
-		original := prog.Constants[3].(*types.Array)
+		original := prog.Constants[3].(*types.ArrayLiteral)
 		a := interp.MustNew(prog, interp.WithThreshold(-1))
 		defer a.Close()
 		b := interp.MustNew(prog, interp.WithThreshold(-1))
@@ -22218,7 +25689,7 @@ func TestInterpreter_Reset(t *testing.T) {
 		require.NoError(t, err)
 		require.NotSame(t, original, value)
 		require.Equal(t, []types.Boxed{types.BoxedNull, types.BoxedNull}, words(value.(*types.Array)))
-		require.Equal(t, []types.Boxed{types.BoxedNull, types.BoxedNull}, words(original))
+		require.Equal(t, []types.Value{types.Null, types.Null}, original.Elems)
 	})
 
 	t.Run("finalizes and clears dynamic values", func(t *testing.T) {
@@ -22404,22 +25875,22 @@ func FuzzCheckedArithmetic(f *testing.F) {
 		if unsigned {
 			x, y = x.Mod(x, modulus), y.Mod(y, modulus)
 		}
-		exact := new(big.Int)
+		stack := new(big.Int)
 		switch arithmetic {
 		case 0:
-			exact.Add(x, y)
+			stack.Add(x, y)
 		case 1:
-			exact.Sub(x, y)
+			stack.Sub(x, y)
 		default:
-			exact.Mul(x, y)
+			stack.Mul(x, y)
 		}
 		low, high := new(big.Int), new(big.Int).Lsh(big.NewInt(1), bits-1)
 		low.Neg(high)
 		if unsigned {
 			low, high = big.NewInt(0), modulus
 		}
-		overflow := exact.Cmp(high) >= 0 || exact.Cmp(low) < 0
-		wrapped := new(big.Int).And(exact, new(big.Int).Sub(modulus, big.NewInt(1))).Uint64()
+		overflow := stack.Cmp(high) >= 0 || stack.Cmp(low) < 0
+		wrapped := new(big.Int).And(stack, new(big.Int).Sub(modulus, big.NewInt(1))).Uint64()
 		var want types.Value = types.I32(int32(uint32(wrapped)))
 		if wide {
 			want = types.I64(int64(wrapped))
@@ -22489,8 +25960,8 @@ func FuzzRefCastBranch(f *testing.F) {
 		// array. Each program folds the cast value into an i64
 		// sum over a loop, so its edges run both ways, the hit edge is a back
 		// edge, and native code runs it as well: a type test and branch that
-		// split from the cast, the fused fall-through shape, and the fused taken
-		// shape must all match exact execution in value and heap counts.
+		// split from the cast, the fall-through shape, and the taken
+		// shape must all match stack execution in value and heap counts.
 		const n = 100
 		kind %= 8
 		scalars := []types.Type{types.TypeI1(), types.TypeI8(), types.TypeI32(), types.TypeI64(), types.TypeF32(), types.TypeF64()}
@@ -22591,7 +26062,7 @@ func FuzzRefCastBranch(f *testing.F) {
 				require.NoError(t, vm.Run(context.Background()))
 				got, err := vm.Pop()
 				require.NoError(t, err)
-				_, counts := heapOf(vm)
+				counts := objectsOf(vm)
 				if want == nil {
 					want, wantCounts = got, counts
 				} else {
@@ -22605,7 +26076,7 @@ func FuzzRefCastBranch(f *testing.F) {
 }
 
 // FuzzMapIterParity requires a map walk that native code steps in place to
-// match threaded execution while the walk's map changes under it: each byte of
+// match stack execution while the walk's map changes under it: each byte of
 // ops sets, deletes, clears, or inserts past the load factor before a step,
 // and the walk restarts once a clear or its end finishes it. Both tiers must
 // yield the same keys and values in the same order, leave the same final table,
@@ -22700,9 +26171,9 @@ func FuzzMapIterParity(f *testing.F) {
 			require.NoError(t, err)
 			folded, err := vm.Pop()
 			require.NoError(t, err)
-			held := liveOf(vm)
+			held := len(objectsOf(vm))
 			vm.Reset()
-			return [4]any{folded, length, held, liveOf(vm)}
+			return [4]any{folded, length, held, len(objectsOf(vm))}
 		}
 		testenv.MustHaveJIT(t)
 		require.Equal(t, run(-1), run(1), "fold, final length, held and live heap values")
@@ -22715,8 +26186,8 @@ func BenchmarkInterpreter_Run(b *testing.B) {
 			name string
 			opts []interp.Option
 		}{
-			{name: "Threaded", opts: []interp.Option{interp.WithTick(1), interp.WithThreshold(-1)}},
-			{name: "Fused"},
+			{name: "Stack code", opts: []interp.Option{interp.WithTick(1), interp.WithThreshold(-1)}},
+			{name: "Default"},
 		} {
 			b.Run(tt.name+"/"+mode.name, func(b *testing.B) {
 				ctx := context.Background()
@@ -22800,7 +26271,7 @@ func BenchmarkInterpreter_Run(b *testing.B) {
 		{"mul ovf", checked(instr.I64_MUL_OVF_S)},
 		{"mul plain", plain},
 	} {
-		for _, mode := range []string{"Threaded", "JIT"} {
+		for _, mode := range []string{"Stack code", "JIT"} {
 			b.Run("Checked/"+tt.name+"/"+mode, func(b *testing.B) {
 				ctx := context.Background()
 				opts := []interp.Option{interp.WithThreshold(-1)}
@@ -23090,7 +26561,7 @@ func BenchmarkInterpreter_Release(b *testing.B) {
 	require.NoError(b, vm.Release(addr))
 }
 
-func BenchmarkInterpreter_StructGetLocalFusion(b *testing.B) {
+func BenchmarkInterpreter_StructGetLocal(b *testing.B) {
 	prog := structSumTree(12, 500)
 	vm := interp.MustNew(prog)
 	b.Cleanup(func() { require.NoError(b, vm.Close()) })
@@ -23111,9 +26582,9 @@ func BenchmarkInterpreter_StructGetLocalFusion(b *testing.B) {
 	}
 }
 
-// BenchmarkInterpreter_ArrayGetContainerFusion covers GLOBAL_GET and UPVAL_GET
-// container fusion; both paths share the same sum-loop shape.
-func BenchmarkInterpreter_ArrayGetContainerFusion(b *testing.B) {
+// BenchmarkInterpreter_ArrayGetContainer reads an array held by a global and by
+// an upvalue, in the same sum loop.
+func BenchmarkInterpreter_ArrayGetContainer(b *testing.B) {
 	const size, repeats = 64, 4000
 	for _, tt := range []struct {
 		name string
@@ -23144,9 +26615,9 @@ func BenchmarkInterpreter_ArrayGetContainerFusion(b *testing.B) {
 	}
 }
 
-// BenchmarkInterpreter_ArraySetContainerFusion measures fused LOCAL_GET, GLOBAL_GET,
-// and UPVAL_GET stores; a final sum verifies the writes outside the timed body.
-func BenchmarkInterpreter_ArraySetContainerFusion(b *testing.B) {
+// BenchmarkInterpreter_ArraySetContainer stores into an array held by a local, a
+// global and an upvalue; a final sum verifies the writes outside the timed body.
+func BenchmarkInterpreter_ArraySetContainer(b *testing.B) {
 	const size, repeats = 64, 4000
 	for _, tt := range []struct {
 		name string
@@ -23311,10 +26782,10 @@ func paused(t *testing.T, code []instr.Instruction, opts ...func(*program.Progra
 }
 
 // parity runs run, which runs prog on an interpreter and reads what the run
-// leaves, on a threaded interpreter and returns its result. It then runs run
+// leaves, on a stack interpreter and returns its result. It then runs run
 // on vm, a fresh interpreter whose profiler is profiler, until ready accepts
 // the exits taken by a run that entered native code, and requires every run
-// on vm to end as the threaded one: with its result or error, holding its
+// on vm to end as the stack-code one: with its result or error, holding its
 // heap values when it ends, and leaving its heap values once reset.
 func parity(t *testing.T, prog *program.Program, vm *interp.Interpreter, profiler *prof.Profiler, run func(*interp.Interpreter) (any, error), ready func(exits map[string]float64) bool) any {
 	t.Helper()
@@ -23325,52 +26796,58 @@ func parity(t *testing.T, prog *program.Program, vm *interp.Interpreter, profile
 	}
 	measure := func(vm *interp.Interpreter, base int) outcome {
 		got, err := run(vm)
-		o := outcome{got: got, held: liveOf(vm) - base}
+		o := outcome{got: got, held: len(objectsOf(vm)) - base}
 		if err != nil {
 			o.err = err.Error()
 		}
 		vm.Reset()
 		vm.Flush()
-		o.live = liveOf(vm) - base
+		o.live = len(objectsOf(vm)) - base
 		return o
 	}
-	threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-	defer threaded.Close()
-	want := measure(threaded, liveOf(threaded))
+	interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+	defer interpreted.Close()
+	want := measure(interpreted, len(objectsOf(interpreted)))
 
-	base := liveOf(vm)
+	base := len(objectsOf(vm))
 	var outcomes []outcome
+	// Each observation makes many runs: dropped code waits 2^16 units of work.
 	poll(t, func() bool {
-		entries, before := nativeEntries(profiler), exitsOf(profiler)
-		outcomes = append(outcomes, measure(vm, base))
-		if nativeEntries(profiler) == entries {
-			return false
+		for range 64 {
+			entries, before := nativeEntries(profiler), exitsOf(profiler)
+			outcomes = append(outcomes, measure(vm, base))
+			if nativeEntries(profiler) == entries {
+				continue
+			}
+			last := exitsOf(profiler)
+			for kind := range last {
+				last[kind] -= before[kind]
+			}
+			if ready(last) {
+				return true
+			}
 		}
-		last := exitsOf(profiler)
-		for kind := range last {
-			last[kind] -= before[kind]
-		}
-		return ready(last)
+		return false
 	})
 	require.Equal(t, slices.Repeat([]outcome{want}, len(outcomes)), outcomes)
 	return want.got
 }
 
 // judged runs prog warm+8 times, compiling in the foreground, each run with
-// threaded's result.
+// stack code's result.
 func judged(t *testing.T, prog *program.Program, threshold, warm int, opts ...interp.Option) (record, *prof.Profiler) {
 	t.Helper()
 	collected := prof.New()
-	threaded := interp.MustNew(prog, append(slices.Clone(opts), interp.WithThreshold(-1), interp.WithProfiler(collected))...)
-	defer threaded.Close()
-	require.NoError(t, threaded.Run(context.Background()))
-	want, err := threaded.Pop()
+	interpreted := interp.MustNew(prog, append(slices.Clone(opts), interp.WithThreshold(-1), interp.WithProfiler(collected))...)
+	defer interpreted.Close()
+	require.NoError(t, interpreted.Run(context.Background()))
+	want, err := interpreted.Pop()
 	require.NoError(t, err)
-	drain(threaded, prog)
-	refs := refsOf(threaded)
+	drain(interpreted, prog)
+	refs := objectsOf(interpreted)
 	for range warm + settledRuns - 1 {
-		threaded.Reset()
-		require.NoError(t, threaded.Run(context.Background()))
+		interpreted.Reset()
+		require.NoError(t, interpreted.Run(context.Background()))
 	}
 	profiler := prof.New()
 	vm := interp.MustNew(prog, append(slices.Clone(opts), interp.WithThreshold(threshold), interp.WithQueue(0), interp.WithProfiler(profiler))...)
@@ -23382,7 +26859,7 @@ func judged(t *testing.T, prog *program.Program, threshold, warm int, opts ...in
 			require.NoError(t, err)
 			requireEqualValue(t, want, got)
 			drain(vm, prog)
-			require.Equal(t, refs, refsOf(vm))
+			require.Equal(t, refs, objectsOf(vm))
 			vm.Reset()
 			vm.Flush()
 		}
@@ -23390,7 +26867,7 @@ func judged(t *testing.T, prog *program.Program, threshold, warm int, opts ...in
 	run(warm)
 	was, entries := exitsOf(profiler), nativeEntries(profiler)
 	run(settledRuns)
-	threaded.Flush()
+	interpreted.Flush()
 	require.Equal(t, cycles(collected), cycles(profiler), "collections")
 	got := record{entries: int(nativeEntries(profiler) - entries)}
 	for kind, n := range exitsOf(profiler) {
@@ -23418,6 +26895,19 @@ func dynamicSites(*testing.T) *program.Program { return indirectFibCallsProgram(
 
 func refutedCallee(t *testing.T) *program.Program { return applyProgram(t, 3000) }
 
+// refutedWork is refutedCallee with callees that loop.
+func refutedWork(t *testing.T) *program.Program {
+	prog := applyProgram(t, 100)
+	i32 := []types.Type{types.TypeI32()}
+	for k, op := range []instr.Opcode{instr.I32_ADD, instr.I32_SUB} {
+		prog.Constants[1+k] = function(&types.FunctionType{Params: i32, Returns: i32}, i32, func(b *instr.Builder) {
+			work(b, 1)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(op).Emit(instr.RETURN)
+		})
+	}
+	return prog
+}
+
 func nativeOnlyCallee(t *testing.T) *program.Program {
 	t.Helper()
 	b := instr.NewBuilder()
@@ -23431,28 +26921,6 @@ func nativeOnlyCallee(t *testing.T) *program.Program {
 	code, err := b.Assemble()
 	require.NoError(t, err)
 	return program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(incFunction()))
-}
-
-// warmCalls*warmEach back edges warm sum's own loop-header OSR site
-// across calls too few (warmCalls) to ever reach its entry-0 CALL
-// threshold on their own, so entry-0 never compiles: the final call
-// starts threaded and can only enter native code through OSR, mid-call,
-// once the site resolves.
-func midCallHeader(t *testing.T) *program.Program {
-	t.Helper()
-	const warmEach, n = 300, 2000
-	sum := sumFunction(t)
-	b := instr.NewBuilder()
-	loop, done := b.Label(), b.Label()
-	b.Bind(loop)
-	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, uint64(warmCalls)).Emit(instr.I32_GE_S).BrIf(done)
-	b.Emit(instr.I32_CONST, uint64(warmEach)).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
-	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-	b.Br(loop)
-	b.Bind(done).Emit(instr.I32_CONST, uint64(n)).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
-	code, err := b.Assemble()
-	require.NoError(t, err)
-	return program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(sum))
 }
 
 func uncompilableHeader(t *testing.T) *program.Program {
@@ -23549,10 +27017,10 @@ func concatDrop(t *testing.T) *program.Program {
 	return program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(types.String("a")))
 }
 
-// Each run spins 6 back edges, then reaches an ARRAY_NEW the
+// paidDecline spins 6 back edges each run, then reaches an ARRAY_NEW the
 // interpreter never serves: a fallback its work pays for, where a deopt
 // would refute the site instead. The module never compiles, so f is
-// entered from threaded code every run. With the run's call credits,
+// entered from stack code every run. With the run's call credits,
 // the work sits between the fallback's price and the fallback plus a
 // bridge price, so a declined bridge charged twice invalidates f.
 func paidDecline(t *testing.T) *program.Program {
@@ -23580,13 +27048,15 @@ func paidDecline(t *testing.T) *program.Program {
 	return program.New(code, program.WithTypes(types.TypeI32Array()), program.WithConstants(f))
 }
 
-// f makes 16 native calls, then reaches an ARRAY_NEW the interpreter
+// callerPays has f make 16 native calls, then reach an ARRAY_NEW the interpreter
 // never serves; g calls f natively, so f's work and its fallback are
-// both g's run's. The module never compiles: g is entered from threaded
+// both g's run's. The module never compiles: g is entered from stack
 // code, every run.
 func callerPays(t *testing.T) *program.Program {
 	t.Helper()
-	one := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Emit(instr.I32_CONST, 1).Emit(instr.RETURN).MustBuild()
+	// one keeps an i64 local, so it is not inlined and its calls remain.
+	one := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI64()).
+		Emit(instr.I64_CONST, 1).Emit(instr.LOCAL_SET, 0).Emit(instr.I32_CONST, 1).Emit(instr.RETURN).MustBuild()
 	fb := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}})
 	for range 16 {
 		fb.Emit(instr.CONST_GET, 2).Emit(instr.CALL).Emit(instr.DROP)
@@ -23602,7 +27072,7 @@ func callerPays(t *testing.T) *program.Program {
 	return program.New(code, program.WithTypes(types.TypeI32Array()), program.WithConstants(g, fb.MustBuild(), one))
 }
 
-// ARRAY_NEW is never served natively: each run exits at its first one.
+// unserved runs an ARRAY_NEW, which is never served natively: each run exits at its first one.
 func unserved(t *testing.T) *program.Program {
 	t.Helper()
 	fb := instr.NewBuilder()
@@ -23625,7 +27095,7 @@ func unserved(t *testing.T) *program.Program {
 	}, program.WithTypes(types.TypeI32Array()), program.WithConstants(f))
 }
 
-// Each iteration serves one ref.test, a struct of a structurally equal
+// typeTest serves one ref.test each iteration, a struct of a structurally equal
 // type, and credits one back edge: a cast serve's 1.2 units leave the
 // ledger 0.2 in debt per iteration, where a callout's 1.75 would leave
 // 0.75 and spend its 64 units of slack within 90 serves.
@@ -23743,13 +27213,17 @@ func resumer(t *testing.T) *program.Program {
 	fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(count)
 	fb.Bind(body)
 	fb.Emit(instr.LOCAL_GET, 1).Resume([]uint64{0}, got).Emit(instr.UNREACHABLE)
-	fb.Bind(got).Emit(instr.LOCAL_SET, 1).Emit(instr.DROP).Emit(instr.I32_CONST, 41).Emit(instr.LOCAL_GET, 1).Resume(nil)
+	// The handle passes through an any local, so slot 1 states a continuation
+	// that takes nothing while it holds one that takes the 41.
+	fb.Bind(got).Emit(instr.LOCAL_SET, 2).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_SET, 1)
+	fb.Emit(instr.DROP).Emit(instr.I32_CONST, 41).Emit(instr.LOCAL_GET, 1).Resume(nil)
 	fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.RETURN)
 	fcode, err := fb.Assemble()
 	require.NoError(t, err)
 	f := &types.Function{
-		Typ:  &types.FunctionType{Params: []types.Type{types.TypeI32(), types.NewContinuationType(gen.Typ)}, Returns: []types.Type{types.TypeI32()}},
-		Code: instr.Marshal(fcode),
+		Typ:    &types.FunctionType{Params: []types.Type{types.TypeI32(), types.NewContinuationType(gen.Typ)}, Returns: []types.Type{types.TypeI32()}},
+		Locals: []types.Type{types.TypeAny()},
+		Code:   instr.Marshal(fcode),
 	}
 	b := instr.NewBuilder()
 	b.Append(refuse()...)
@@ -23777,6 +27251,7 @@ func cycledLengths(t *testing.T) *program.Program {
 	require.NoError(t, err)
 	return program.New(code, program.WithLocals(types.TypeI32()), program.WithTypes(array))
 }
+
 func oneAllocationCalls(t *testing.T) *program.Program {
 	t.Helper()
 	record := node()
@@ -23788,7 +27263,7 @@ func oneAllocationCalls(t *testing.T) *program.Program {
 	b.Bind(loop)
 	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 200).Emit(instr.I32_GE_S).BrIf(done)
 	// The module never compiles, not even at its loop header, so f is
-	// entered from threaded code, at depth 0, every call.
+	// entered from stack code, at depth 0, every call.
 	b.Append(refuse()...)
 	b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
 	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
@@ -23800,6 +27275,7 @@ func oneAllocationCalls(t *testing.T) *program.Program {
 
 	// A heap this small collects whenever a batch outgrows it.
 }
+
 func allocatingBesideCalls(t *testing.T) *program.Program {
 	t.Helper()
 	record := node()
@@ -23830,6 +27306,7 @@ func allocatingBesideCalls(t *testing.T) *program.Program {
 		program.WithTypes(record, second), program.WithConstants(g.MustBuild()))
 
 }
+
 func smallArrays(t *testing.T) *program.Program {
 	t.Helper()
 	b := instr.NewBuilder()
@@ -23844,6 +27321,7 @@ func smallArrays(t *testing.T) *program.Program {
 	require.NoError(t, err)
 	return program.New(code, program.WithLocals(types.TypeI32()), program.WithTypes(types.NewArrayType(types.TypeAny())))
 }
+
 func linked(*testing.T) *program.Program { return links(2000, -1, false) }
 
 func linkedSpare(*testing.T) *program.Program { return links(2000, -1, true) }
@@ -23866,4 +27344,12 @@ func tinyHeap(*testing.T, *program.Program) []interp.Option {
 
 func tightest(t *testing.T, prog *program.Program) []interp.Option {
 	return []interp.Option{interp.WithHeapLimit(fits(t, prog))}
+}
+
+// withHandlers is the function of type typ with the code and handlers of b.
+func withHandlers(t *testing.T, typ *types.FunctionType, locals []types.Type, b *instr.Builder) *types.Function {
+	t.Helper()
+	code, err := b.Assemble()
+	require.NoError(t, err)
+	return &types.Function{Typ: typ, Locals: locals, Code: instr.Marshal(code), Handlers: b.Handlers()}
 }

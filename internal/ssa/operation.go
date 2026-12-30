@@ -123,7 +123,8 @@ type Shape struct {
 	Form Form
 	// Key is the key kind of a FormMap.
 	Key types.Kind
-	// Elem is the element kind of a FormArray or FormMap.
+	// Elem is the element kind of a FormArray or FormMap, or the declared kind
+	// of the field a specialized struct.set writes.
 	Elem types.Kind
 	// Type identifies the struct type of a FormStruct, the function type of
 	// a FormClosure or FormSignature, or that of a FormResume's
@@ -215,7 +216,7 @@ const (
 	OpArrayBound
 	// OpBox is its one scalar argument as an owned boxed reference: an i64
 	// outside the inline range becomes a fresh heap cell with count 1, as
-	// threaded boxing makes it. It writes the heap, so no two boxes merge or
+	// stack-code boxing makes it. It writes the heap, so no two boxes merge or
 	// hoist: the owner of each result releases it once.
 	OpBox
 
@@ -445,6 +446,14 @@ var inverses = [...]Cond{
 	CondOGT: CondUNLE, CondUNLE: CondOGT, CondOGE: CondUNLT, CondUNLT: CondOGE,
 }
 
+// mirrors maps each condition to the one that holds of the swapped operands.
+var mirrors = [...]Cond{
+	CondSLT: CondSGT, CondSGT: CondSLT, CondSLE: CondSGE, CondSGE: CondSLE,
+	CondULT: CondUGT, CondUGT: CondULT, CondULE: CondUGE, CondUGE: CondULE,
+	CondOLT: CondOGT, CondOGT: CondOLT, CondOLE: CondOGE, CondOGE: CondOLE,
+	CondUNLT: CondUNGT, CondUNGT: CondUNLT, CondUNLE: CondUNGE, CondUNGE: CondUNLE,
+}
+
 var effects = map[Op]effect{
 	OpIntSDiv: {traps: true}, OpIntUDiv: {traps: true}, OpIntSRem: {traps: true}, OpIntURem: {traps: true},
 	OpFloatDiv:         {traps: true},
@@ -558,6 +567,15 @@ func (c Cond) Invert() Cond {
 		return c
 	}
 	return inverses[c]
+}
+
+// Swap returns the condition that holds of b and a exactly when c holds of a
+// and b.
+func (c Cond) Swap() Cond {
+	if int(c) >= len(mirrors) || mirrors[c] == 0 {
+		return c
+	}
+	return mirrors[c]
 }
 
 // Serves reports whether native code lowers op on a map this shape admits,

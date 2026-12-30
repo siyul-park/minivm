@@ -31,6 +31,9 @@ type walker struct {
 	// stacks hands each of them, nil when every successor takes the walker's
 	// own stack.
 	forks []fork
+	// site is the function type the profile gave the callee of the CALL being
+	// typed, which the stack does not say.
+	site *types.FunctionType
 }
 
 // fork is the stack one successor of a terminator takes: succ indexes the
@@ -45,6 +48,36 @@ type fork struct {
 type admission struct {
 	callee Callee
 	target *types.Function
+}
+
+// Depth implements Stack.
+func (w *walker) Depth() int {
+	return len(w.stack)
+}
+
+// Operand implements Stack.
+func (w *walker) Operand(i int) Static {
+	f := w.stack[len(w.stack)-1-i].fact
+	v := Static{Kind: f.kind, Inexact: f.inexact}
+	switch {
+	case i == 0 && w.site != nil:
+		v.Type = w.site
+	case f.structType != nil:
+		v.Type = f.structType
+	case f.arrayType != nil:
+		v.Type = f.arrayType
+	case f.mapType != nil:
+		v.Type = f.mapType
+	case f.cont != nil:
+		v.Type = types.NewContinuationType(f.cont)
+	}
+	if f.referenceKnown {
+		v.Ref = f.reference
+	}
+	if f.valueKnown {
+		v.Int, v.Const = f.value, true
+	}
+	return v
 }
 
 // newWalker returns a walker at the start of block translating s, its stack
@@ -84,8 +117,8 @@ func (w *walker) translate(s span) ssa.Terminator {
 			}
 			return ssa.Terminator{Term: ssa.TermBrIf, Args: args}
 		case instr.RETURN:
-			// The module has no caller to return to: threaded raises the trap.
-			if w.activation.address == 0 || len(w.stack) < w.activation.returns() {
+			// The module has no caller to return to: stack code raises the trap.
+			if w.activation.address == 0 || !w.answers() {
 				return w.fallback()
 			}
 			return w.leave(ip)
@@ -211,6 +244,9 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 	case instr.REF_NULL:
 		return w.constant(uint64(types.BoxedNull), fact{kind: types.KindRef})
 
+	case instr.CALL:
+		return w.invoke(inst)
+
 	case instr.DUP:
 		if len(w.stack) == 0 {
 			return false
@@ -231,53 +267,44 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 		w.release(w.stack[len(w.stack)-1])
 		w.stack = w.stack[:len(w.stack)-1]
 		return true
-	case instr.SELECT:
-		if len(w.stack) < 3 {
-			return false
-		}
-		n := len(w.stack)
-		if w.stack[n-2].kind != w.stack[n-3].kind {
-			return false
-		}
-		return w.emit(operation, 3, []fact{{kind: w.stack[n-2].kind}})
+	default:
+		return w.operate(inst)
+	}
+}
 
-	case instr.ARRAY_GET, instr.ARRAY_DELETE:
-		if len(w.stack) < 2 {
-			return false
-		}
-		kind, ok := w.element(w.stack[len(w.stack)-2].fact)
+// operate translates an instruction Step types.
+func (w *walker) operate(inst instr.Instruction) bool {
+	operation := inst.Opcode()
+	eff, ok := w.Step(inst, w)
+	if !ok {
+		return false
+	}
+	results := yielded(eff.Yields)
+	pops := eff.Pops
+
+	switch operation {
+	case instr.ARRAY_GET:
+		named, ok := w.check(operation, pops, results)
 		if !ok {
 			return false
 		}
-		results := []fact{{kind: kind}}
-		named, ok := w.check(operation, 2, results)
-		if !ok {
-			return false
-		}
-		if operation == instr.ARRAY_GET {
-			w.guard(len(w.stack)-2, ssa.Shape{Form: ssa.FormArray, Elem: kind})
-		}
-		w.apply(operation, 2, named, results)
+		w.guard(len(w.stack)-2, ssa.Shape{Form: ssa.FormArray, Elem: results[0].kind})
+		w.apply(operation, pops, named, results)
 		return true
 	case instr.ARRAY_LEN:
-		results := []fact{{kind: types.KindI32}}
-		named, ok := w.check(operation, 1, results)
+		named, ok := w.check(operation, pops, results)
 		if !ok {
 			return false
 		}
-		if kind, ok := w.element(w.stack[len(w.stack)-1].fact); ok {
-			w.guard(len(w.stack)-1, ssa.Shape{Form: ssa.FormArray, Elem: kind})
+		if array := w.array(w.Operand(0)); array != nil {
+			w.guard(len(w.stack)-1, ssa.Shape{Form: ssa.FormArray, Elem: array.ElemKind})
 		}
-		w.apply(operation, 1, named, results)
+		w.apply(operation, pops, named, results)
 		return true
 	case instr.ARRAY_SET:
-		if len(w.stack) < 3 {
-			return false
-		}
 		kind := w.stack[len(w.stack)-1].kind
-		if elem, ok := w.element(w.stack[len(w.stack)-3].fact); ok {
-			if elem == types.KindRef {
-
+		if array := w.array(w.Operand(2)); array != nil {
+			if elem := array.ElemKind; elem == types.KindRef {
 				kind = types.KindRef
 			} else if (elem == types.KindI1 || elem == types.KindI8) && kind == types.KindI32 {
 				kind = elem
@@ -286,72 +313,54 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 		if !kind.IsNumeric() && kind != types.KindRef {
 			return false
 		}
-		named, ok := w.check(operation, 3, nil)
+		named, ok := w.check(operation, pops, results)
 		if !ok {
 			return false
 		}
 		w.guard(len(w.stack)-3, ssa.Shape{Form: ssa.FormArray, Elem: kind})
-		w.apply(operation, 3, named, nil)
+		w.apply(operation, pops, named, results)
+		return true
+	case instr.ARRAY_APPEND:
+		named, ok := w.check(operation, pops, results)
+		if !ok {
+			return false
+		}
+		if shape := w.appended(pops); shape.Form == ssa.FormArray {
+			w.guard(len(w.stack)-pops, shape)
+		}
+		w.apply(operation, pops, named, results)
 		return true
 	case instr.STRUCT_GET:
-		if len(w.stack) < 2 {
-			return false
-		}
-		kind, shape, ok := w.field(w.stack[len(w.stack)-2].fact, w.stack[len(w.stack)-1].fact)
+		named, ok := w.check(operation, pops, results)
 		if !ok {
 			return false
 		}
-		results := []fact{{kind: kind}}
-		named, ok := w.check(operation, 2, results)
-		if !ok {
-			return false
-		}
-		w.guard(len(w.stack)-2, shape)
-		w.apply(operation, 2, named, results)
+		record := w.record(w.Operand(1))
+		w.guard(len(w.stack)-2, ssa.Shape{Form: ssa.FormStruct, Type: uintptr(unsafe.Pointer(record))})
+		w.apply(operation, pops, named, results)
 		return true
 	case instr.STRUCT_SET:
-		named, ok := w.check(operation, 3, nil)
+		named, ok := w.check(operation, pops, results)
 		if !ok {
 			return false
 		}
-		w.guard(len(w.stack)-3, ssa.Shape{Form: ssa.FormStruct})
-		w.apply(operation, 3, named, nil)
+		w.guard(len(w.stack)-3, ssa.Shape{Form: ssa.FormStruct, Type: w.written().Type})
+		w.apply(operation, pops, named, results)
 		return true
 	case instr.REF_CAST:
-		if len(w.stack) == 0 {
-			return false
-		}
 		t := w.named(inst)
 		cast := holds(t)
-		cast.kind = w.stack[len(w.stack)-1].kind
-		if t != nil && cast.kind == types.KindRef && t.Kind() != types.KindRef {
-			cast = fact{kind: t.Kind()}
-		}
-		return w.emit(operation, 1, []fact{cast})
+		cast.kind = results[0].kind
+		return w.emit(operation, pops, []fact{cast})
 	case instr.MAP_GET, instr.MAP_LOOKUP:
-		if len(w.stack) < 2 {
-			return false
-		}
-		m := w.stack[len(w.stack)-2].mapType
-		if m == nil {
-			return false
-		}
-		results := []fact{{kind: m.ElemKind}}
-		if operation == instr.MAP_LOOKUP {
-			results = append(results, fact{kind: types.KindI1})
-		}
-		named, ok := w.check(operation, 2, results)
+		named, ok := w.check(operation, pops, results)
 		if !ok {
 			return false
 		}
-		w.guardMap(operation, m, 2)
-		w.apply(operation, 2, named, results)
+		w.guardMap(operation, w.stack[len(w.stack)-pops].mapType, pops)
+		w.apply(operation, pops, named, results)
 		return true
 	case instr.MAP_LEN, instr.MAP_SET, instr.MAP_DELETE:
-		pops, results, ok := effect(operation)
-		if !ok {
-			return false
-		}
 		named, ok := w.check(operation, pops, results)
 		if !ok {
 			return false
@@ -361,151 +370,87 @@ func (w *walker) instruction(inst instr.Instruction) bool {
 		}
 		w.apply(operation, pops, named, results)
 		return true
-	case instr.MAP_NEW_DEFAULT:
-		mapType, _ := w.named(inst).(*types.MapType)
-		return w.emit(operation, 1, []fact{{kind: types.KindRef, mapType: mapType}})
+	case instr.MAP_NEW_DEFAULT, instr.MAP_NEW:
+		results[0].mapType, _ = w.named(inst).(*types.MapType)
 	case instr.MAP_ITER, instr.ARRAY_ITER, instr.STRING_ITER:
-		idx := int(inst.Operand(0))
-		if len(w.stack) == 0 || idx >= len(w.Tags) {
-			return false
-		}
-		made := walk{tag: w.Tags[idx]}
+		made := walk{tag: w.Tags[inst.Operand(0)]}
 		switch container := w.stack[len(w.stack)-1]; {
 		case operation == instr.MAP_ITER && container.mapType != nil:
 			made.container = container.mapType
 		case operation == instr.ARRAY_ITER && container.arrayType != nil:
 			made.container = container.arrayType
 		}
-		return w.emit(operation, 1, []fact{{kind: types.KindRef, walk: made}})
+		results[0].walk = made
 	case instr.CONT_NEW:
-		if len(w.stack) == 0 {
-			return false
-		}
-		made := fact{kind: types.KindRef}
 		if target := w.callee(len(w.stack) - 1); target != nil {
-			made.cont = target.Typ
+			results[0].cont = target.Typ
 			if callee := w.stack[len(w.stack)-1]; callee.closure == 0 && len(target.Captures) == 0 {
-				made.body = callee.reference
+				results[0].body = callee.reference
 			}
 		}
-		return w.emit(operation, 1, []fact{made})
-
-	case instr.CALL:
-		if len(w.stack) == 0 {
-			return false
-		}
-		at := len(w.stack) - 1
-		var seen *admission
-		target := w.callee(at)
-		if target == nil {
-			if seen = w.speculate(at); seen != nil {
-				target = seen.target
-			}
-		}
-		var typ *types.FunctionType
-		if target != nil {
-			typ = target.Typ
-		} else if callee := w.activation.profile.Callees[w.ip]; callee.Function == 0 {
-			typ = callee.Type
-		}
-		if typ == nil {
-			return false
-		}
-		results := make([]fact, len(typ.Returns))
-		for i, t := range typ.Returns {
-			results[i] = fact{kind: t.Kind()}
-		}
-		pops := 1 + len(typ.Params)
-		named, ok := w.check(operation, pops, results)
-		if !ok {
-			return false
-		}
-		if seen != nil {
-			w.pin(at, *seen)
-		}
-		w.apply(operation, pops, named, results)
-		return true
 	case instr.CLOSURE_NEW:
-		if len(w.stack) == 0 {
-			return false
-		}
-		capture := w.stack[len(w.stack)-1].fact
-		if !capture.referenceKnown || capture.reference <= 0 {
-			return false
-		}
-		target := w.Objects[capture.reference].Function
-		if target == nil {
-			return false
-		}
-		return w.emit(operation, 1+len(target.Captures), []fact{{kind: types.KindRef, closure: capture.reference}})
-	case instr.STRUCT_NEW:
-		record, ok := w.named(inst).(*types.StructType)
-		if !ok {
-			return false
-		}
-		return w.emit(operation, len(record.Fields), []fact{{kind: types.KindRef, structType: record}})
-	case instr.STRUCT_NEW_DEFAULT:
-		record, ok := w.named(inst).(*types.StructType)
-		if !ok {
-			return false
-		}
-		return w.emit(operation, 0, []fact{{kind: types.KindRef, structType: record}})
+		results[0].closure = w.stack[len(w.stack)-1].reference
+	case instr.STRUCT_NEW, instr.STRUCT_NEW_DEFAULT:
+		results[0].structType, _ = w.named(inst).(*types.StructType)
 	case instr.ARRAY_NEW_DEFAULT:
-		array, ok := w.named(inst).(*types.ArrayType)
-		if !ok {
-			return false
-		}
-		return w.emit(operation, 1, []fact{{kind: types.KindRef, arrayType: array}})
-	case instr.ARRAY_NEW, instr.MAP_NEW, instr.ARRAY_APPEND:
-		if len(w.stack) == 0 {
-			return false
-		}
-		top := w.stack[len(w.stack)-1].fact
-		if top.kind != types.KindI32 || !top.valueKnown || top.value < 0 {
-			return false
-		}
-		count := int(top.value)
-		switch operation {
-		case instr.MAP_NEW:
-			mapType, _ := w.named(inst).(*types.MapType)
-			return w.emit(operation, 1+count*2, []fact{{kind: types.KindRef, mapType: mapType}})
-		case instr.ARRAY_APPEND:
-			return w.emit(operation, 2+count, []fact{{kind: types.KindRef}})
-		default:
-			return w.emit(operation, 1+count, []fact{{kind: types.KindRef}})
-		}
-	}
-
-	pops, results, ok := effect(operation)
-	if !ok {
-		return false
-	}
-	// A bitwise operation keeps the kind tag its operands share, as the
-	// interpreter computes it on the boxed words: two exact i1 or two exact i8
-	// give one.
-	if (operation == instr.I32_XOR || operation == instr.I32_AND || operation == instr.I32_OR) && len(w.stack) >= 2 {
-		if a, b := w.stack[len(w.stack)-2].fact, w.stack[len(w.stack)-1].fact; a.kind == b.kind && !a.inexact && !b.inexact {
-			results[0].kind = a.kind
-		}
+		results[0].arrayType, _ = w.named(inst).(*types.ArrayType)
 	}
 	return w.emit(operation, pops, results)
 }
 
-// effect is the pops and results of operation by its declared effect; it
-// fails for an operation with none and for a result of any kind.
-func effect(operation instr.Opcode) (int, []fact, bool) {
-	row := instr.TypeOf(operation)
-	if row.Pop == nil && row.Push == nil {
-		return 0, nil, false
+// invoke translates a CALL at w.ip, naming its callee by speculation when the
+// stack does not, and typing it by what its site's callees share when it stays
+// unresolved.
+func (w *walker) invoke(inst instr.Instruction) bool {
+	if len(w.stack) == 0 {
+		return false
 	}
-	results := make([]fact, len(row.Push))
-	for i, kind := range row.Push {
-		if kind == instr.KindAny {
-			return 0, nil, false
+	at := len(w.stack) - 1
+	var seen *admission
+	target := w.callee(at)
+	if target == nil {
+		if seen = w.speculate(at); seen != nil {
+			target = seen.target
 		}
-		results[i] = fact{kind: types.Kind(kind)}
 	}
-	return len(row.Pop), results, true
+	var typ *types.FunctionType
+	if target != nil {
+		typ = target.Typ
+	} else if callee := w.activation.profile.Callees[w.ip]; callee.Function == 0 {
+		typ = callee.Type
+	}
+	if typ == nil {
+		return false
+	}
+	w.site = typ
+	eff, ok := w.Step(inst, w)
+	w.site = nil
+	if !ok {
+		return false
+	}
+	results := yielded(eff.Yields)
+	named, ok := w.check(instr.CALL, eff.Pops, results)
+	if !ok {
+		return false
+	}
+	if seen != nil {
+		w.pin(at, *seen)
+	}
+	w.apply(instr.CALL, eff.Pops, named, results)
+	return true
+}
+
+// yielded are the facts of yields, which carry only their kind: KindAny, which
+// native code cannot hold, for a result of unknown kind.
+func yielded(yields []types.Type) []fact {
+	out := make([]fact, len(yields))
+	for i, t := range yields {
+		out[i].kind = types.KindAny
+		if t != nil {
+			out[i].kind = t.Kind()
+		}
+	}
+	return out
 }
 
 // guardMap guards the map of operation, which pops pops operands, when native
@@ -548,31 +493,6 @@ func (w *walker) dup() {
 		w.retain(top.value)
 	}
 	w.stack = append(w.stack, top)
-}
-
-// element resolves array's declared element kind, when known: the array's
-// type is declared on the fact or resolved through a constant cell. A []any
-// resolves to KindRef: its elements are Boxed words.
-func (w *walker) element(array fact) (types.Kind, bool) {
-	t := array.arrayType
-	if t == nil && array.referenceKnown && array.reference > 0 {
-		t = w.Objects[array.reference].Array
-	}
-	if t == nil {
-		return 0, false
-	}
-	return t.ElemKind, true
-}
-
-func (w *walker) field(container, index fact) (types.Kind, ssa.Shape, bool) {
-	record := container.structType
-	if record == nil && container.referenceKnown && container.reference > 0 {
-		record = w.Objects[container.reference].Struct
-	}
-	if record == nil || !index.valueKnown || index.value < 0 || int(index.value) >= len(record.Fields) {
-		return 0, ssa.Shape{}, false
-	}
-	return record.Fields[index.value].Kind, ssa.Shape{Form: ssa.FormStruct, Type: uintptr(unsafe.Pointer(record))}, true
 }
 
 // unseen reports whether the CALL at w.ip has no resolvable callee at a site
@@ -663,16 +583,13 @@ func (w *walker) load(space ssa.Space, index int) bool {
 }
 
 func (w *walker) fetch(index int) bool {
-	if index >= len(w.Constants) {
+	v, word, ok := w.Constant(index)
+	if !ok {
 		return false
 	}
-	boxed := w.Constants[index]
-	out, word := fact{kind: boxed.Kind()}, boxed.Word()
-	if out.kind == types.KindRef {
-		out.backing, out.reference, out.referenceKnown = backingConst, boxed.Ref(), true
-		if obj, ok := w.Objects[boxed.Ref()]; ok && obj.I64 != nil {
-			out, word = fact{kind: types.KindI64}, uint64(*obj.I64)
-		}
+	out := fact{kind: v.Kind}
+	if v.Kind == types.KindRef {
+		out.backing, out.reference, out.referenceKnown = backingConst, v.Ref, true
 	}
 	return w.constant(word, out)
 }
@@ -703,6 +620,16 @@ func (w *walker) apply(opcode instr.Opcode, pops, named int, results []fact) {
 		borrows, shape = w.call()
 	case adopted > 0:
 		w.own(len(w.stack) - 1)
+	}
+	switch opcode {
+	case instr.STRUCT_SET:
+		shape = w.written()
+	case instr.ARRAY_APPEND:
+		shape = w.appended(pops)
+	case instr.STRUCT_NEW:
+		if results[0].structType != nil {
+			shape = w.allocation(results[0])
+		}
 	}
 	args := values(w.stack[len(w.stack)-named:])
 	consumed := append([]operand(nil), w.stack[len(w.stack)-pops:]...)
@@ -750,9 +677,9 @@ func (w *walker) apply(opcode instr.Opcode, pops, named int, results []fact) {
 	}
 }
 
-// check reports whether emit of opcode, popping pops operands to push results,
-// succeeds, and how many of the popped operands the opcode names. It changes
-// nothing, so a decline leaves the state it found.
+// check reports whether emit of opcode, popping pops operands Step typed to push
+// results, succeeds, and how many of the popped operands the opcode names. It
+// changes nothing, so a decline leaves the state it found.
 func (w *walker) check(opcode instr.Opcode, pops int, results []fact) (int, bool) {
 	if len(w.stack) < pops {
 		return 0, false
@@ -765,12 +692,6 @@ func (w *walker) check(opcode instr.Opcode, pops int, results []fact) (int, bool
 	if named > pops {
 		return 0, false
 	}
-	for i, want := range effect.Pop {
-		got := instr.Kind(w.stack[len(w.stack)-1-i].kind)
-		if want != instr.KindAny && got.Repr() != want.Repr() {
-			return 0, false
-		}
-	}
 	for _, r := range results {
 		if _, ok := typ(r.kind); !ok {
 			return 0, false
@@ -779,16 +700,7 @@ func (w *walker) check(opcode instr.Opcode, pops int, results []fact) (int, bool
 	return named, true
 }
 
-// named is the type inst's type operand names, nil when it names none.
-func (w *walker) named(inst instr.Instruction) types.Type {
-	idx := int(inst.Operand(0))
-	if idx >= len(w.Types) {
-		return nil
-	}
-	return w.Types[idx]
-}
-
-// allocation is the Shape of the object a default allocation at the current
+// allocation is the Shape of the object an allocation at the current
 // instruction yields: the declared type it names, and the type's index, which
 // native code addresses its free bin by.
 func (w *walker) allocation(result fact) ssa.Shape {
@@ -797,6 +709,27 @@ func (w *walker) allocation(result fact) ssa.Shape {
 		return ssa.Shape{Form: ssa.FormStruct, Type: uintptr(unsafe.Pointer(result.structType)), Index: index}
 	}
 	return ssa.Shape{Form: ssa.FormArray, Elem: result.arrayType.ElemKind, Type: uintptr(unsafe.Pointer(result.arrayType)), Index: index}
+}
+
+// appended is the specialization of an array.append of pops operands to an
+// array of a declared type, naming its element kind; else none.
+func (w *walker) appended(pops int) ssa.Shape {
+	array := w.array(w.Operand(pops - 1))
+	if array == nil {
+		return ssa.Shape{}
+	}
+	return ssa.Shape{Form: ssa.FormArray, Elem: array.ElemKind}
+}
+
+// written is the specialization of a struct.set of a constant field of a
+// declared struct type, naming that type and the field's kind so lowering
+// writes it with no walk of the type; else none.
+func (w *walker) written() ssa.Shape {
+	at, record := w.Operand(1), w.record(w.Operand(2))
+	if record == nil || !at.Const || at.Int < 0 || int(at.Int) >= len(record.Fields) {
+		return ssa.Shape{}
+	}
+	return ssa.Shape{Form: ssa.FormStruct, Type: uintptr(unsafe.Pointer(record)), Elem: record.Fields[at.Int].Kind}
 }
 
 // call adopts every stack entry a CALL pops except a callee and an argument
@@ -855,6 +788,22 @@ func (w *walker) complete(ip int) ssa.Terminator {
 	return ssa.Terminator{Term: ssa.TermComplete, Args: values(w.stack), State: w.deopt()}
 }
 
+// answers reports that the function's results are on top of the stack and that
+// the caller may take each scalar one raw, as its declared kind.
+func (w *walker) answers() bool {
+	n := w.activation.returns()
+	if len(w.stack) < n {
+		return false
+	}
+	for i, o := range w.stack[len(w.stack)-n:] {
+		want := w.activation.function.Typ.Returns[i].Kind()
+		if want != types.KindRef && o.kind.Repr() != want.Repr() {
+			return false
+		}
+	}
+	return true
+}
+
 func (w *walker) leave(ip int) ssa.Terminator {
 	w.begin(ip)
 	n := min(w.activation.returns(), len(w.stack))
@@ -889,7 +838,7 @@ func (w *walker) tail(ip int) ssa.Terminator {
 // takes none), becomes OpNext and a TermBrIf: to the RESUME's first clause
 // of that tag with the element's values under the handle, or through it with
 // the handle consumed (forks). Any other RESUME of a walker falls back: its
-// prompt search and capture run threaded. The step carries its map's Shape, which native code
+// prompt search and capture run in stack code. The step carries its map's Shape, which native code
 // steps a map by, only for a map walker whose tag takes the map's key kind,
 // and its element kind when it takes two values.
 func (w *walker) next(inst instr.Instruction) ssa.Terminator {
@@ -963,18 +912,12 @@ func (w *walker) next(inst instr.Instruction) ssa.Terminator {
 // passes the prompt on. The RESUME falls back when F is unknown or a return
 // has no native representation, a served body's i64 included.
 func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
+	eff, ok := w.Step(inst, w)
+	if !ok {
+		return w.fallback()
+	}
 	n := len(w.stack)
-	if n == 0 || w.stack[n-1].cont == nil {
-		return w.fallback()
-	}
-	handle := w.stack[n-1]
-	passes := len(handle.cont.Params)
-	if inst.Opcode() == instr.RESUME_THROW {
-		passes = 1
-	}
-	if n < 1+passes {
-		return w.fallback()
-	}
+	handle, passes := w.stack[n-1], eff.Pops-1
 	// A body native code runs delivers every tag a call of it may suspend
 	// with (Object.Suspends) when it owns all its params (Borrows), as a
 	// suspended frame does; a body the interpreter runs, every tag. Only a
@@ -982,10 +925,13 @@ func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 	// them for the body to borrow.
 	body, mask, clauses, borrows := handle.body, uint64(0), []int(nil), []bool(nil)
 	if body != 0 && inst.Opcode() == instr.RESUME && w.Continuations && !w.activation.profile.Refuted[w.ip] {
-		if fn := w.Objects[body].Function; handle.cont == fn.Typ {
-			borrows = Borrows(fn)
-		}
-		if !slices.Contains(borrows, true) {
+		fn := w.Objects[body].Function
+		borrows = Borrows(fn)
+		if handle.cont != fn.Typ && slices.Contains(borrows, true) {
+			// A suspended frame owns its params, which the body's native
+			// code would leave to a caller that lent none.
+			body = 0
+		} else if !slices.Contains(borrows, true) {
 			mask, clauses = w.deliveries(inst, w.Objects[body].Suspends)
 		}
 		if mask == 0 && w.Objects[body].Suspends&Takes(w.Tags, inst) != 0 {
@@ -998,8 +944,8 @@ func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 		borrows = nil
 		mask, clauses = w.deliveries(inst, ^uint64(0))
 	}
-	results := make([]operand, len(handle.cont.Returns))
-	for i, t := range handle.cont.Returns {
+	results := make([]operand, len(eff.Yields))
+	for i, t := range eff.Yields {
 		out := holds(t)
 		t, ok := typ(out.kind)
 		// The interpreter returns a served body's results boxed in slots.
@@ -1030,8 +976,7 @@ func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 			t, _ := typ(out.kind)
 			stack = append(stack, operand{value: w.builder.Value(t), fact: out})
 		}
-		next := &types.FunctionType{Params: tag.Type.Returns, Returns: handle.cont.Returns}
-		stack = append(stack, operand{value: w.builder.Value(ssa.TypeRef), fact: fact{kind: types.KindRef, body: handle.body, cont: next}})
+		stack = append(stack, operand{value: w.builder.Value(ssa.TypeRef), fact: fact{kind: types.KindRef, body: handle.body, cont: Delivered(handle.cont, tag)}})
 		for _, o := range stack[base:] {
 			outs = append(outs, o.value)
 		}
@@ -1093,17 +1038,18 @@ func (w *walker) deliveries(inst instr.Instruction, mask uint64) (uint64, []int)
 // once a resumption delivers them. It reports false, before any change, for
 // a tag native code does not deliver.
 func (w *walker) suspend(inst instr.Instruction) bool {
-	tag, _, ok := Deliverable(w.Tags, int(inst.Operand(0)))
-	if !ok || !w.Continuations || len(w.activation.function.Captures) > 0 || len(w.stack) < len(tag.Type.Params) {
+	_, _, deliverable := Deliverable(w.Tags, int(inst.Operand(0)))
+	eff, ok := w.Step(inst, w)
+	if !deliverable || !ok || !w.Continuations || len(w.activation.function.Captures) > 0 {
 		return false
 	}
 	w.adopt()
 	state := w.deopt()
-	n := len(w.stack) - len(tag.Type.Params)
+	n := len(w.stack) - eff.Pops
 	args := values(w.stack[n:])
 	w.stack = w.stack[:n]
-	results := make([]ssa.Value, len(tag.Type.Returns))
-	for i, t := range tag.Type.Returns {
+	results := make([]ssa.Value, len(eff.Yields))
+	for i, t := range eff.Yields {
 		out := holds(t)
 		k, _ := typ(out.kind)
 		results[i] = w.builder.Value(k)
@@ -1145,7 +1091,7 @@ func (w *walker) callee(at int) *types.Function {
 // with the frame it already has, when there is one: a plain function, not a
 // closure and with no captures, so no upvals, with every argument on the stack
 // and no slot a store could box wide, since a deopt part-way through the stores
-// could not resume threaded.
+// could not resume in stack code.
 func (w *walker) reuses(target *types.Function) (int, bool) {
 	callee := w.stack[len(w.stack)-1]
 	if w.activation.address == 0 || callee.closure != 0 || !callee.referenceKnown ||
@@ -1165,7 +1111,7 @@ func (w *walker) reuses(target *types.Function) (int, bool) {
 	return member, ok && w.members[member].function == target
 }
 
-// loop lowers a tail call as threaded frame reuse does: the arguments
+// loop lowers a tail call as stack-code frame reuse does: the arguments
 // replace the parameters, every other local is zeroed, each store releasing
 // the reference it overwrites, and control moves to member's first span.
 // The stores share the call's resume state, which no store can use.
@@ -1243,7 +1189,7 @@ func (w *walker) slot(space ssa.Space, index int) (ssa.Slot, fact, bool) {
 		if index >= len(w.Globals) {
 			return slot, out, false
 		}
-		out = fact{kind: w.Globals[index], backing: backingGlobal, offset: index}
+		out = fact{kind: w.Globals[index].Kind(), backing: backingGlobal, offset: index}
 	}
 	return slot, out, true
 }

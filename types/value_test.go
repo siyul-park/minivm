@@ -37,12 +37,12 @@ func TestClone(t *testing.T) {
 
 	t.Run("mutable", func(t *testing.T) {
 		mapTyp := types.NewMapType(types.TypeI32(), types.TypeAny())
-		array := types.NewArray(nil, types.NewArrayType(types.TypeAny()), 0)
+		array := types.NewArray(filledHeap(), types.NewArrayType(types.TypeAny()), 0)
 		array.Append(types.BoxRef(1))
 		values := []types.Value{
 			array,
-			types.NewStruct(nil, types.NewStructType(types.NewStructField(types.TypeI32())), types.BoxI32(1)),
-			types.NewMap(nil, mapTyp, 0),
+			types.NewStruct(filledHeap(), types.NewStructType(types.NewStructField(types.TypeI32())), types.BoxI32(1)),
+			types.NewMap(filledHeap(), mapTyp, 0),
 			types.TypedArray[int32]{1},
 			types.TypedArray[float64]{1},
 		}
@@ -61,7 +61,7 @@ func TestClone(t *testing.T) {
 	})
 
 	t.Run("error", func(t *testing.T) {
-		src := types.NewError(types.ErrorCodeUserBase, "boom", types.BoxI32(1))
+		src := types.NewError(filledHeap(), types.ErrorCodeUserBase, "boom", types.BoxI32(1))
 		c := types.Clone(src).(*types.Error)
 		require.NotSame(t, src, c)
 		require.Equal(t, src.Error(), c.Error())
@@ -71,7 +71,7 @@ func TestClone(t *testing.T) {
 }
 
 func TestIdentity(t *testing.T) {
-	arr := types.NewArray(nil, types.NewArrayType(types.TypeI32()), 0)
+	arr := types.NewArray(filledHeap(), types.NewArrayType(types.TypeI32()), 0)
 	typed := types.TypedArray[int32]{1, 2}
 
 	t.Run("pointer", func(t *testing.T) {
@@ -80,7 +80,7 @@ func TestIdentity(t *testing.T) {
 		b, _ := types.Identity(arr)
 		same := a == b
 		require.True(t, same)
-		c, _ := types.Identity(types.NewArray(nil, types.NewArrayType(types.TypeI32()), 0))
+		c, _ := types.Identity(types.NewArray(filledHeap(), types.NewArrayType(types.TypeI32()), 0))
 		sameOther := a == c
 		require.False(t, sameOther)
 	})

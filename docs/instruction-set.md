@@ -9,7 +9,7 @@ Opcode reference for minivm bytecode.
 | opcode byte values | `instr/opcode.go` |
 | mnemonic, operand widths, operand spaces, fixed stack effects, machine effects | `instr/type.go` |
 | dynamic verification rules | `program/verify.go` |
-| runtime semantics | `interp/threaded.go` |
+| runtime semantics | `interp/stack_ops.go` |
 | ARM64 encoding | `internal/asm/arm64/` |
 | ARM64 native lowering | `internal/jit/arm64/` |
 | platform support | `docs/compatibility.md` |
@@ -28,7 +28,7 @@ The following rules `MUST` hold for every opcode:
 
 ## Native Status
 
-Threaded execution defines semantics. `internal/jit/arm64` lowers a subset when the JIT compiles a function. Every other operation becomes an `ExitBridge`: Go runs its threaded handler and native code resumes, except for the operations whose note says they deoptimize or fall back (the rest of the call runs threaded). A bridged operation whose handler traps deoptimizes, and threaded code runs it again to report the trap; one with a host-view operand deoptimizes before Go runs it; `jit-internals.md` owns the bridge rules. `RETURN_CALL` deoptimizes directly, except a tail call to a function that can share the unit's frame (the unit's own function, or a member of its tail-call group: `jit-internals.md`), which loops. `RESUME` and `SUSPEND` run natively, are served on a stand-in frame, or fall back as `jit-internals.md` Limits states.
+Stack execution defines semantics. `internal/jit/arm64` lowers a subset when the JIT compiles a function. Every other operation becomes an `ExitBridge`: Go runs its stack handler and native code resumes, except for the operations whose note says they deoptimize or fall back (the rest of the call runs in stack code). A bridged operation whose handler traps deoptimizes, and stack code runs it again to report the trap; one with a host-view operand deoptimizes before Go runs it; `jit-internals.md` owns the bridge rules. `RETURN_CALL` deoptimizes directly, except a tail call to a function that can share the unit's frame (the unit's own function, or a member of its tail-call group: `jit-internals.md`), which loops. `RESUME` and `SUSPEND` run natively, are served on a stand-in frame, or fall back as `jit-internals.md` Limits states.
 
 | Status | Meaning |
 |---|---|
@@ -324,7 +324,7 @@ One opcode per row, in opcode-value order.
 
 Branch offsets are relative to instruction end. Function bodies `MUST` terminate with `RETURN`, `RETURN_CALL`, or `UNREACHABLE`; top-level code `MAY` fall through.
 
-`RETURN_CALL` transfers ownership to the new activation and releases the retiring activation exactly once.
+`RETURN_CALL` transfers ownership to the new activation and releases the retiring activation exactly once. Top-level code keeps its activation: a `RETURN_CALL` there calls, and execution goes on with the next instruction.
 
 ### Continuations
 
@@ -371,7 +371,7 @@ A walker suspends as any continuation does: under a `RESUME` without its tag, ea
 
 A negative size or count of an array or map operation `MUST` trap with `ErrIndexOutOfRange`.
 
-`ARRAY_APPEND` moves values into the array. `ARRAY_DELETE` moves the removed element to the stack. `ARRAY_GET`/`ARRAY_SLICE` `MUST` retain copied refs. `ARRAY_SLICE` consumes the source ref; callers `MUST` use `DUP` to preserve it.
+`ARRAY_APPEND` stores the values in the array and releases its operands. `ARRAY_DELETE` moves the removed element to the stack. `ARRAY_GET`/`ARRAY_SLICE` `MUST` retain copied refs. `ARRAY_SLICE` consumes the source ref; callers `MUST` use `DUP` to preserve it.
 
 ### Strings
 
@@ -397,17 +397,15 @@ A handler entry (`instr.Handler`) covers the byte range `[Start, End)` and catch
 
 A handler receives the thrown value unchanged; a trap or a host error arrives as an `Error` whose code is `interp.ErrorCode(err)`. `ERROR_CODE` and `ERROR_GET` trap `ErrTypeMismatch` on a value that is not an `Error`. `guides/lower-exceptions.md` lowers source constructs onto these rules.
 
-A handler that receives an `Error` without frames first records the active ones on it, innermost first, as `RuntimeError.Frames` reports them had the error escaped: a trap, a host error, or a thrown `Error` alike, in both tiers. A rethrown `Error` keeps the frames of its first raise.
+A handler that receives an `Error` without frames first records the active ones on it, innermost first, as `RuntimeError.Frames` reports them had the error escaped: a trap, a host error, or a thrown `Error` alike, in every tier. A rethrown `Error` keeps the frames of its first raise.
 
-## Fusion
-
-Threaded fusion rules are owned by `fusion.md`.
+Every tier traps at the same instruction with the same error, resource limits apart: the tiers push, box and release values at different instructions, so against `WithStack` and `WithHeapLimit` one can trap earlier or later than another, or not at all.
 
 ## Maintenance
 
 - Opcodes are grouped by family in `instr/opcode.go`; their encoded values are not a stable format.
 - Widths, stack effects, and machine effects live in `instr/type.go`.
-- Threaded handlers are generated; native status stays in the table above.
+- Stack handlers are generated (`guides/add-opcode.md`); native status stays in the table above.
 - Change procedure belongs to `guides/add-opcode.md`.
 
 ## Related

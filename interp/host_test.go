@@ -58,37 +58,34 @@ func TestNewHostFunction(t *testing.T) {
 		}
 	})
 
-	t.Run("suspends a tail call as its frame's caller would, fused or not", func(t *testing.T) {
-		for name, body := range map[string][]instr.Instruction{
-			"fused":   {instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.RETURN_CALL)},
-			"unfused": {instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.DROP), instr.MustNew(instr.RETURN_CALL)},
-		} {
-			tail := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(body...).MustBuild()
-			// outer calls tail and adds 100.
-			outer := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
-				instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
-			vm := interp.MustNew(program.New(nil, program.WithTags(ask), program.WithConstants(asking, tail, outer)), interp.WithThreshold(-1))
-			live := liveOf(vm)
-			for _, tt := range []struct {
-				slot int
-				want int32
-			}{{slot: 2, want: 141}, {slot: 1, want: 41}} {
-				fn, err := vm.Const(tt.slot)
-				require.NoError(t, err)
-				results := make([]types.Boxed, 2)
-				n, tag, err := vm.Invoke(context.Background(), fn, nil, results)
-				require.NoError(t, err, name)
-				require.Same(t, ask, tag)
-				require.Equal(t, 2, n)
+	t.Run("suspends a tail call as its frame's caller would", func(t *testing.T) {
+		tail := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.RETURN_CALL)).MustBuild()
+		// outer calls tail and adds 100.
+		outer := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+		vm := interp.MustNew(program.New(nil, program.WithTags(ask), program.WithConstants(asking, tail, outer)), interp.WithThreshold(-1))
+		live := liveOf(vm)
+		for _, tt := range []struct {
+			slot int
+			want int32
+		}{{slot: 2, want: 141}, {slot: 1, want: 41}} {
+			fn, err := vm.Const(tt.slot)
+			require.NoError(t, err)
+			results := make([]types.Boxed, 2)
+			n, tag, err := vm.Invoke(context.Background(), fn, nil, results)
+			require.NoError(t, err)
+			require.Same(t, ask, tag)
+			require.Equal(t, 2, n)
 
-				n, tag, err = vm.Resume(context.Background(), results[1], []types.Boxed{types.BoxI32(41)}, results)
-				require.NoError(t, err, name)
-				require.Nil(t, tag)
-				require.Equal(t, []types.Boxed{types.BoxI32(tt.want)}, results[:n], "%s from slot %d", name, tt.slot)
-			}
-			require.Equal(t, live, liveOf(vm), name)
-			require.NoError(t, vm.Close())
+			n, tag, err = vm.Resume(context.Background(), results[1], []types.Boxed{types.BoxI32(41)}, results)
+			require.NoError(t, err)
+			require.Nil(t, tag)
+			require.Equal(t, []types.Boxed{types.BoxI32(tt.want)}, results[:n], "from slot %d", tt.slot)
 		}
+		require.Equal(t, live, liveOf(vm))
+		require.NoError(t, vm.Close())
+
 	})
 
 	t.Run("suspends a continuation's tail call past a RESUME without a clause, whose resume delivers the continuation's returns", func(t *testing.T) {
@@ -601,6 +598,19 @@ func TestHostStruct_SetField(t *testing.T) {
 
 		require.ErrorIs(t, value.(*interp.HostStruct).SetField(i, 1, types.BoxI32(5)), interp.ErrSegmentationFault)
 	})
+
+	t.Run("leaves what it is passed to the caller", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		value, err := r.Marshal(i, &struct{ Name string }{})
+		require.NoError(t, err)
+		word := hold(t, i, "x")
+
+		require.NoError(t, value.(*interp.HostStruct).SetField(i, 0, word))
+		requireHeld(t, i, word)
+	})
 }
 
 func TestHostArray_Len(t *testing.T) {
@@ -629,9 +639,7 @@ func TestHostArray_Delete(t *testing.T) {
 		value, err := r.Marshal(i, &src)
 		require.NoError(t, err)
 
-		removed, err := value.(*interp.HostArray).Delete(i, 1)
-		require.NoError(t, err)
-		require.Equal(t, types.BoxI32(2), removed)
+		require.NoError(t, value.(*interp.HostArray).Delete(1))
 		require.Equal(t, []int32{1, 3}, src)
 	})
 
@@ -644,7 +652,7 @@ func TestHostArray_Delete(t *testing.T) {
 		value, err := r.Marshal(i, &src)
 		require.NoError(t, err)
 
-		_, err = value.(*interp.HostArray).Delete(i, 1)
+		err = value.(*interp.HostArray).Delete(1)
 		require.ErrorIs(t, err, interp.ErrIndexOutOfRange)
 	})
 
@@ -657,12 +665,12 @@ func TestHostArray_Delete(t *testing.T) {
 		value, err := r.Marshal(i, &src)
 		require.NoError(t, err)
 
-		_, err = value.(*interp.HostArray).Delete(i, 0)
+		err = value.(*interp.HostArray).Delete(0)
 		require.ErrorIs(t, err, interp.ErrUnsupportedMarshalType)
 	})
 }
 
-func TestHostArray_Element(t *testing.T) {
+func TestHostArray_Index(t *testing.T) {
 	t.Run("reads through to the Go value", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		r := interp.NewRegistry()
@@ -673,12 +681,12 @@ func TestHostArray_Element(t *testing.T) {
 		require.NoError(t, err)
 		host := value.(*interp.HostArray)
 
-		got, err := host.Element(i, 0)
+		got, err := host.Index(i, 0)
 		require.NoError(t, err)
 		require.Equal(t, types.BoxI32(7), got)
 
 		src[0] = 9
-		got, err = host.Element(i, 0)
+		got, err = host.Index(i, 0)
 		require.NoError(t, err)
 		require.Equal(t, types.BoxI32(9), got)
 	})
@@ -720,14 +728,14 @@ func TestHostArray_Element(t *testing.T) {
 		require.NoError(t, err)
 		host := value.(*interp.HostArray)
 
-		_, err = host.Element(i, 1)
+		_, err = host.Index(i, 1)
 		require.ErrorIs(t, err, interp.ErrIndexOutOfRange)
-		_, err = host.Element(i, -1)
+		_, err = host.Index(i, -1)
 		require.ErrorIs(t, err, interp.ErrIndexOutOfRange)
 	})
 }
 
-func TestHostArray_SetElement(t *testing.T) {
+func TestHostArray_SetIndex(t *testing.T) {
 	t.Run("writes through to the Go value", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		r := interp.NewRegistry()
@@ -737,7 +745,7 @@ func TestHostArray_SetElement(t *testing.T) {
 		value, err := r.Marshal(i, src)
 		require.NoError(t, err)
 
-		require.NoError(t, value.(*interp.HostArray).SetElement(i, 0, types.BoxI32(5)))
+		require.NoError(t, value.(*interp.HostArray).SetIndex(i, 0, types.BoxI32(5)))
 		require.Equal(t, []int32{5}, src)
 	})
 
@@ -749,7 +757,20 @@ func TestHostArray_SetElement(t *testing.T) {
 		value, err := r.Marshal(i, []int32{0})
 		require.NoError(t, err)
 
-		require.ErrorIs(t, value.(*interp.HostArray).SetElement(i, 1, types.BoxI32(5)), interp.ErrIndexOutOfRange)
+		require.ErrorIs(t, value.(*interp.HostArray).SetIndex(i, 1, types.BoxI32(5)), interp.ErrIndexOutOfRange)
+	})
+
+	t.Run("leaves what it is passed to the caller", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		value, err := r.Marshal(i, []string{""})
+		require.NoError(t, err)
+		word := hold(t, i, "x")
+
+		require.NoError(t, value.(*interp.HostArray).SetIndex(i, 0, word))
+		requireHeld(t, i, word)
 	})
 }
 
@@ -763,7 +784,7 @@ func TestHostArray_Fill(t *testing.T) {
 		value, err := r.Marshal(i, src)
 		require.NoError(t, err)
 
-		require.NoError(t, value.(*interp.HostArray).Fill(i, 1, 2, types.BoxI32(5)))
+		require.NoError(t, value.(*interp.HostArray).Fill(i, types.BoxI32(5), 1, 2))
 		require.Equal(t, []int32{0, 5, 5}, src)
 	})
 
@@ -775,7 +796,20 @@ func TestHostArray_Fill(t *testing.T) {
 		value, err := r.Marshal(i, []int32{0})
 		require.NoError(t, err)
 
-		require.ErrorIs(t, value.(*interp.HostArray).Fill(i, 0, 2, types.BoxI32(5)), interp.ErrIndexOutOfRange)
+		require.ErrorIs(t, value.(*interp.HostArray).Fill(i, types.BoxI32(5), 0, 2), interp.ErrIndexOutOfRange)
+	})
+
+	t.Run("leaves what it is passed to the caller", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		value, err := r.Marshal(i, []string{"", ""})
+		require.NoError(t, err)
+		word := hold(t, i, "x")
+
+		require.NoError(t, value.(*interp.HostArray).Fill(i, word, 0, 2))
+		requireHeld(t, i, word)
 	})
 }
 
@@ -791,7 +825,7 @@ func TestHostArray_Append(t *testing.T) {
 
 		// The view addresses the slice variable, so the Go side sees the growth
 		// even though append moved the elements somewhere else.
-		require.NoError(t, value.(*interp.HostArray).Append(i, []types.Boxed{types.BoxI32(2), types.BoxI32(3)}))
+		require.NoError(t, value.(*interp.HostArray).Append(i, types.BoxI32(2), types.BoxI32(3)))
 		require.Equal(t, []int32{1, 2, 3}, src)
 	})
 
@@ -804,27 +838,22 @@ func TestHostArray_Append(t *testing.T) {
 		value, err := r.Marshal(i, &src)
 		require.NoError(t, err)
 
-		err = value.(*interp.HostArray).Append(i, []types.Boxed{types.BoxI32(2)})
+		err = value.(*interp.HostArray).Append(i, types.BoxI32(2))
 		require.ErrorIs(t, err, interp.ErrUnsupportedMarshalType)
 	})
-}
 
-func TestHostArray_Array(t *testing.T) {
-	i := interp.MustNew(program.New(nil))
-	r := interp.NewRegistry()
-	defer i.Close()
-	src := []int32{1, 2}
+	t.Run("leaves what it is passed to the caller", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		r := interp.NewRegistry()
+		defer i.Close()
 
-	value, err := r.Marshal(i, &src)
-	require.NoError(t, err)
+		value, err := r.Marshal(i, &[]string{})
+		require.NoError(t, err)
+		word := hold(t, i, "x")
 
-	// The copy is VM-owned, so a later write to the Go slice leaves it alone.
-	out, err := value.(*interp.HostArray).Array(i)
-	require.NoError(t, err)
-	require.Equal(t, types.TypedArray[int32]{1, 2}, out)
-
-	src[0] = 9
-	require.Equal(t, types.TypedArray[int32]{1, 2}, out)
+		require.NoError(t, value.(*interp.HostArray).Append(i, word, word))
+		requireHeld(t, i, word)
+	})
 }
 
 func TestHostMap_Len(t *testing.T) {
@@ -842,7 +871,7 @@ func TestHostMap_Len(t *testing.T) {
 	require.Equal(t, 2, host.Len())
 }
 
-func TestHostMap_Get(t *testing.T) {
+func TestHostMap_Load(t *testing.T) {
 	t.Run("reads through to the Go value", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		r := interp.NewRegistry()
@@ -853,19 +882,19 @@ func TestHostMap_Get(t *testing.T) {
 		require.NoError(t, err)
 		host := value.(*interp.HostMap)
 
-		got, ok, err := host.Get(i, types.BoxI32(1))
+		got, ok, err := host.Load(i, types.BoxI32(1))
 		require.NoError(t, err)
 		require.True(t, ok)
 		require.Equal(t, types.BoxI32(7), got)
 
 		src[1] = 9
-		got, ok, err = host.Get(i, types.BoxI32(1))
+		got, ok, err = host.Load(i, types.BoxI32(1))
 		require.NoError(t, err)
 		require.True(t, ok)
 		require.Equal(t, types.BoxI32(9), got)
 	})
 
-	t.Run("a missing key reads as the element zero", func(t *testing.T) {
+	t.Run("a missing key is not loaded", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		r := interp.NewRegistry()
 		defer i.Close()
@@ -873,10 +902,10 @@ func TestHostMap_Get(t *testing.T) {
 		value, err := r.Marshal(i, map[int32]int32{})
 		require.NoError(t, err)
 
-		got, ok, err := value.(*interp.HostMap).Get(i, types.BoxI32(1))
+		got, ok, err := value.(*interp.HostMap).Load(i, types.BoxI32(1))
 		require.NoError(t, err)
 		require.False(t, ok)
-		require.Equal(t, types.BoxI32(0), got)
+		require.Zero(t, got)
 	})
 
 	t.Run("a dynamic key finds what the Go side stored", func(t *testing.T) {
@@ -889,14 +918,31 @@ func TestHostMap_Get(t *testing.T) {
 		value, err := r.Marshal(i, map[any]int32{int32(1): 7})
 		require.NoError(t, err)
 
-		got, ok, err := value.(*interp.HostMap).Get(i, types.BoxI32(1))
+		got, ok, err := value.(*interp.HostMap).Load(i, types.BoxI32(1))
 		require.NoError(t, err)
 		require.True(t, ok)
 		require.Equal(t, types.BoxI32(7), got)
 	})
+
+	t.Run("leaves what it is passed to the caller", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		value, err := r.Marshal(i, map[string]string{"k": "v"})
+		require.NoError(t, err)
+		key, missing := hold(t, i, "k"), hold(t, i, "absent")
+
+		_, _, err = value.(*interp.HostMap).Load(i, key)
+		require.NoError(t, err)
+		requireHeld(t, i, key)
+		_, _, err = value.(*interp.HostMap).Load(i, missing)
+		require.NoError(t, err)
+		requireHeld(t, i, missing)
+	})
 }
 
-func TestHostMap_Set(t *testing.T) {
+func TestHostMap_Store(t *testing.T) {
 	t.Run("writes through to the Go value", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		r := interp.NewRegistry()
@@ -906,7 +952,7 @@ func TestHostMap_Set(t *testing.T) {
 		value, err := r.Marshal(i, src)
 		require.NoError(t, err)
 
-		require.NoError(t, value.(*interp.HostMap).Set(i, types.BoxI32(1), types.BoxI32(7)))
+		require.NoError(t, value.(*interp.HostMap).Store(i, types.BoxI32(1), types.BoxI32(7)))
 		require.Equal(t, map[int32]int32{1: 7}, src)
 	})
 
@@ -920,10 +966,10 @@ func TestHostMap_Set(t *testing.T) {
 		require.NoError(t, err)
 		host := value.(*interp.HostMap)
 
-		require.NoError(t, host.Set(i, types.BoxI32(1), types.BoxI32(7)))
+		require.NoError(t, host.Store(i, types.BoxI32(1), types.BoxI32(7)))
 		require.Equal(t, map[any]int32{int32(1): 7}, src)
 
-		_, ok, err := host.Get(i, types.BoxI32(1))
+		_, ok, err := host.Load(i, types.BoxI32(1))
 		require.NoError(t, err)
 		require.True(t, ok)
 	})
@@ -937,8 +983,22 @@ func TestHostMap_Set(t *testing.T) {
 		value, err := r.Marshal(i, &src)
 		require.NoError(t, err)
 
-		err = value.(*interp.HostMap).Set(i, types.BoxI32(1), types.BoxI32(7))
+		err = value.(*interp.HostMap).Store(i, types.BoxI32(1), types.BoxI32(7))
 		require.ErrorIs(t, err, interp.ErrTypeMismatch)
+	})
+
+	t.Run("leaves what it is passed to the caller", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		value, err := r.Marshal(i, map[string]string{})
+		require.NoError(t, err)
+		key, val := hold(t, i, "k"), hold(t, i, "v")
+
+		require.NoError(t, value.(*interp.HostMap).Store(i, key, val))
+		requireHeld(t, i, key)
+		requireHeld(t, i, val)
 	})
 }
 
@@ -953,6 +1013,19 @@ func TestHostMap_Delete(t *testing.T) {
 
 	require.NoError(t, value.(*interp.HostMap).Delete(i, types.BoxI32(1)))
 	require.Empty(t, src)
+
+	t.Run("leaves what it is passed to the caller", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		r := interp.NewRegistry()
+		defer i.Close()
+
+		value, err := r.Marshal(i, map[string]string{"k": "v"})
+		require.NoError(t, err)
+		key := hold(t, i, "k")
+
+		require.NoError(t, value.(*interp.HostMap).Delete(i, key))
+		requireHeld(t, i, key)
+	})
 }
 
 func TestHostMap_Clear(t *testing.T) {
@@ -966,48 +1039,6 @@ func TestHostMap_Clear(t *testing.T) {
 
 	value.(*interp.HostMap).Clear()
 	require.Empty(t, src)
-}
-
-func TestHostMap_Map(t *testing.T) {
-	t.Run("copies the Go map into the VM", func(t *testing.T) {
-		i := interp.MustNew(program.New(nil))
-		r := interp.NewRegistry()
-		defer i.Close()
-		src := map[int32]int32{1: 7}
-
-		value, err := r.Marshal(i, src)
-		require.NoError(t, err)
-
-		// The copy is VM-owned, so a later write to the Go map leaves it alone.
-		out, err := value.(*interp.HostMap).Map(i)
-		require.NoError(t, err)
-		require.Equal(t, 1, out.Len())
-
-		src[2] = 8
-		require.Equal(t, 1, out.Len())
-	})
-
-	t.Run("map.iter over a view leaves the heap as it found it", func(t *testing.T) {
-		typ := types.NewMapType(types.TypeString(), types.TypeString())
-		for _, rounds := range []int{1, 8} {
-			b := program.NewBuilder()
-			b.Globals(typ)
-			tag := b.Tag(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeString()}}})
-			for range rounds {
-				b.Emit(instr.GLOBAL_GET, 0).Emit(instr.MAP_ITER, uint64(tag)).Emit(instr.DROP)
-			}
-			i := interp.MustNew(b.MustBuild(), interp.WithThreshold(-1))
-			value, err := interp.NewRegistry().Marshal(i, map[string]string{"a": "x", "b": "y"})
-			require.NoError(t, err)
-			addr, err := i.Alloc(value)
-			require.NoError(t, err)
-			require.NoError(t, i.SetGlobal(0, types.BoxRef(addr)))
-			before := liveOf(i)
-			require.NoError(t, i.Run(context.Background()))
-			require.Equal(t, before, liveOf(i), "rounds %d", rounds)
-			require.NoError(t, i.Close())
-		}
-	})
 }
 
 func TestHostFunction_Kind(t *testing.T) {
@@ -1084,6 +1115,24 @@ func TestHostArray_Type(t *testing.T) {
 	require.True(t, value.(*interp.HostArray).Type().Equals(types.NewArrayType(types.TypeI32())))
 }
 
+func TestHostArray_Clone(t *testing.T) {
+	i := interp.MustNew(program.New(nil))
+	r := interp.NewRegistry()
+	defer i.Close()
+	src := []int32{1, 2}
+
+	value, err := r.Marshal(i, &src)
+	require.NoError(t, err)
+
+	// The copy is VM-owned, so a later write to the Go slice leaves it alone.
+	out, err := value.(*interp.HostArray).Clone(i)
+	require.NoError(t, err)
+	require.Equal(t, types.TypedArray[int32]{1, 2}, out)
+
+	src[0] = 9
+	require.Equal(t, types.TypedArray[int32]{1, 2}, out)
+}
+
 func TestHostArray_String(t *testing.T) {
 	i := interp.MustNew(program.New(nil))
 	r := interp.NewRegistry()
@@ -1114,6 +1163,48 @@ func TestHostMap_Type(t *testing.T) {
 	require.True(t, value.(*interp.HostMap).Type().Equals(types.NewMapType(types.TypeI32(), types.TypeI32())))
 }
 
+func TestHostMap_Clone(t *testing.T) {
+	t.Run("copies the Go map into the VM", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		r := interp.NewRegistry()
+		defer i.Close()
+		src := map[int32]int32{1: 7}
+
+		value, err := r.Marshal(i, src)
+		require.NoError(t, err)
+
+		// The copy is VM-owned, so a later write to the Go map leaves it alone.
+		out, err := value.(*interp.HostMap).Clone(i)
+		require.NoError(t, err)
+		require.Equal(t, 1, out.Len())
+
+		src[2] = 8
+		require.Equal(t, 1, out.Len())
+	})
+
+	t.Run("map.iter over a view leaves the heap as it found it", func(t *testing.T) {
+		typ := types.NewMapType(types.TypeString(), types.TypeString())
+		for _, rounds := range []int{1, 8} {
+			b := program.NewBuilder()
+			b.Globals(typ)
+			tag := b.Tag(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeString()}}})
+			for range rounds {
+				b.Emit(instr.GLOBAL_GET, 0).Emit(instr.MAP_ITER, uint64(tag)).Emit(instr.DROP)
+			}
+			i := interp.MustNew(b.MustBuild(), interp.WithThreshold(-1))
+			value, err := interp.NewRegistry().Marshal(i, map[string]string{"a": "x", "b": "y"})
+			require.NoError(t, err)
+			addr, err := i.Alloc(value)
+			require.NoError(t, err)
+			require.NoError(t, i.SetGlobal(0, types.BoxRef(addr)))
+			before := liveOf(i)
+			require.NoError(t, i.Run(context.Background()))
+			require.Equal(t, before, liveOf(i), "rounds %d", rounds)
+			require.NoError(t, i.Close())
+		}
+	})
+}
+
 func TestHostMap_String(t *testing.T) {
 	i := interp.MustNew(program.New(nil))
 	r := interp.NewRegistry()
@@ -1126,4 +1217,129 @@ func TestHostMap_String(t *testing.T) {
 func (c *hostCounter) Bump(n int32) int32 {
 	c.Count += n + c.offset
 	return c.Count
+}
+
+// hold allocates a string the test holds the only reference to.
+func hold(t *testing.T, i *interp.Interpreter, text string) types.Boxed {
+	t.Helper()
+	addr, err := i.Alloc(types.String(text))
+	require.NoError(t, err)
+	return types.BoxRef(addr)
+}
+
+// requireHeld asserts that the test still holds the only reference to word.
+func requireHeld(t *testing.T, i *interp.Interpreter, word types.Boxed) {
+	t.Helper()
+	count, err := i.RefCount(word.Ref())
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+}
+
+// TestViews states the ownership rule of the host views: a method borrows what
+// it is given and retains none, and a word it returns comes with a reference.
+func TestViews(t *testing.T) {
+	type record struct{ Name string }
+	tests := []struct {
+		name string
+		run  func(t *testing.T, vm *interp.Interpreter, object *interp.HostStruct, array *interp.HostArray, dict *interp.HostMap, arg types.Boxed) []types.Boxed
+	}{
+		{"HostStruct.Field", func(t *testing.T, vm *interp.Interpreter, object *interp.HostStruct, _ *interp.HostArray, _ *interp.HostMap, _ types.Boxed) []types.Boxed {
+			got, err := object.Field(vm, 0)
+			require.NoError(t, err)
+			return []types.Boxed{got}
+		}},
+		{"HostStruct.SetField", func(t *testing.T, vm *interp.Interpreter, object *interp.HostStruct, _ *interp.HostArray, _ *interp.HostMap, arg types.Boxed) []types.Boxed {
+			require.NoError(t, object.SetField(vm, 0, arg))
+			return nil
+		}},
+		{"HostArray.Index", func(t *testing.T, vm *interp.Interpreter, _ *interp.HostStruct, array *interp.HostArray, _ *interp.HostMap, _ types.Boxed) []types.Boxed {
+			got, err := array.Index(vm, 0)
+			require.NoError(t, err)
+			return []types.Boxed{got}
+		}},
+		{"HostArray.SetIndex", func(t *testing.T, vm *interp.Interpreter, _ *interp.HostStruct, array *interp.HostArray, _ *interp.HostMap, arg types.Boxed) []types.Boxed {
+			require.NoError(t, array.SetIndex(vm, 0, arg))
+			return nil
+		}},
+		{"HostArray.Fill", func(t *testing.T, vm *interp.Interpreter, _ *interp.HostStruct, array *interp.HostArray, _ *interp.HostMap, arg types.Boxed) []types.Boxed {
+			require.NoError(t, array.Fill(vm, arg, 0, 2))
+			return nil
+		}},
+		{"HostArray.Append", func(t *testing.T, vm *interp.Interpreter, _ *interp.HostStruct, array *interp.HostArray, _ *interp.HostMap, arg types.Boxed) []types.Boxed {
+			require.NoError(t, array.Append(vm, arg, arg))
+			return nil
+		}},
+		{"HostArray.Delete", func(t *testing.T, _ *interp.Interpreter, _ *interp.HostStruct, array *interp.HostArray, _ *interp.HostMap, _ types.Boxed) []types.Boxed {
+			require.NoError(t, array.Delete(0))
+			return nil
+		}},
+		{"HostArray.Clone", func(t *testing.T, vm *interp.Interpreter, _ *interp.HostStruct, array *interp.HostArray, _ *interp.HostMap, _ types.Boxed) []types.Boxed {
+			got, err := array.Clone(vm)
+			require.NoError(t, err)
+			addr, err := vm.Alloc(got)
+			require.NoError(t, err)
+			return []types.Boxed{types.BoxRef(addr)}
+		}},
+		{"HostMap.Load", func(t *testing.T, vm *interp.Interpreter, _ *interp.HostStruct, _ *interp.HostArray, dict *interp.HostMap, _ types.Boxed) []types.Boxed {
+			key, err := vm.Alloc(types.String("a"))
+			require.NoError(t, err)
+			got, ok, err := dict.Load(vm, types.BoxRef(key))
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.NoError(t, vm.Release(key))
+			return []types.Boxed{got}
+		}},
+		{"HostMap.Load missing", func(t *testing.T, vm *interp.Interpreter, _ *interp.HostStruct, _ *interp.HostArray, dict *interp.HostMap, arg types.Boxed) []types.Boxed {
+			got, ok, err := dict.Load(vm, arg)
+			require.NoError(t, err)
+			require.False(t, ok)
+			require.Zero(t, got)
+			return nil
+		}},
+		{"HostMap.Store", func(t *testing.T, vm *interp.Interpreter, _ *interp.HostStruct, _ *interp.HostArray, dict *interp.HostMap, arg types.Boxed) []types.Boxed {
+			require.NoError(t, dict.Store(vm, arg, arg))
+			return nil
+		}},
+		{"HostMap.Delete", func(t *testing.T, vm *interp.Interpreter, _ *interp.HostStruct, _ *interp.HostArray, dict *interp.HostMap, arg types.Boxed) []types.Boxed {
+			require.NoError(t, dict.Delete(vm, arg))
+			return nil
+		}},
+		{"HostMap.Clear", func(_ *testing.T, _ *interp.Interpreter, _ *interp.HostStruct, _ *interp.HostArray, dict *interp.HostMap, _ types.Boxed) []types.Boxed {
+			dict.Clear()
+			return nil
+		}},
+		{"HostMap.Clone", func(t *testing.T, vm *interp.Interpreter, _ *interp.HostStruct, _ *interp.HostArray, dict *interp.HostMap, _ types.Boxed) []types.Boxed {
+			got, err := dict.Clone(vm)
+			require.NoError(t, err)
+			addr, err := vm.Alloc(got)
+			require.NoError(t, err)
+			return []types.Boxed{types.BoxRef(addr)}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			vm := interp.MustNew(program.New(nil))
+			defer vm.Close()
+			registry := interp.NewRegistry()
+			view := func(v any) types.Value {
+				got, err := registry.Marshal(vm, v)
+				require.NoError(t, err)
+				return got
+			}
+			object := view(&record{"a"}).(*interp.HostStruct)
+			array := view(&[]string{"a", "b"}).(*interp.HostArray)
+			dict := view(&map[string]string{"a": "b"}).(*interp.HostMap)
+			addr, err := vm.Alloc(types.String("z"))
+			require.NoError(t, err)
+			before := counts(vm)
+
+			for _, got := range tt.run(t, vm, object, array, dict, types.BoxRef(addr)) {
+				n, err := vm.RefCount(got.Ref())
+				require.NoError(t, err)
+				require.Equal(t, 1, n)
+				require.NoError(t, vm.Release(got.Ref()))
+			}
+			require.Equal(t, before, counts(vm))
+		})
+	}
 }

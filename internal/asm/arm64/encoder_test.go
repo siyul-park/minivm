@@ -173,6 +173,7 @@ func TestEncoder_Encode(t *testing.T) {
 		{"ADR X1,#-4", asm.Instruction{Op: uint16(arm64.OpADR), Dst: asm.Physical(arm64.X1), Src2: asm.Imm(-4)}, 0x10FFFFE1},
 		{"ADR X0,#1", asm.Instruction{Op: uint16(arm64.OpADR), Dst: asm.Physical(arm64.X0), Src2: asm.Imm(1)}, 0x30000000},
 		{"MARK #8", asm.Instruction{Op: uint16(arm64.OpMARK), Src2: asm.Imm(8)}, 0xF280005F},
+		{"MARK carrying the widest n", arm64.MARKImm(0xFFFF), 0xF29FFFFF},
 		{name: "USE", inst: arm64.USE(arm64.X3), want: []byte(nil)},
 		{
 			name: "unsupported opcode",
@@ -219,6 +220,7 @@ func TestEncoder_Encode(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := encoder.Encode(tt.inst)
+			require.LessOrEqual(t, len(got), 4, "a row is at most one instruction")
 			switch want := tt.want.(type) {
 			case error:
 				require.ErrorIs(t, err, want)

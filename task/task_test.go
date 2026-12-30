@@ -62,7 +62,12 @@ func TestSpawn(t *testing.T) {
 
 	t.Run("refuses a continuation that does not return one value", func(t *testing.T) {
 		root := fn(t, func(b *instr.Builder) {
-			catchCode(b, func() { spawn(b, cChild); b.Emit(instr.DROP) })
+			// The continuation passes through an any global, so Spawn's guard
+			// refuses it, not Verify.
+			catchCode(b, func() {
+				b.Emit(instr.CONST_GET, cChild).Emit(instr.CONT_NEW).Emit(instr.GLOBAL_SET, 3).Emit(instr.GLOBAL_GET, 3)
+				b.Emit(instr.CONST_GET, cSpawn).Emit(instr.CALL).Emit(instr.DROP)
+			})
 			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
 		})
 		none := bare(t, func(b *instr.Builder) { b.Emit(instr.RETURN) })

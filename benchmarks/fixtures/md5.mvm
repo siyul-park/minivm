@@ -1,0 +1,1589 @@
+.code
+0000:	const.get 0x0001
+0003:	call
+.constants
+0000:	func([]i32, []i32, i32)
+	i32
+	i32
+	i32
+	i32
+	0000:	local.get 0x00
+	0002:	i32.const 0x00000000
+	0007:	array.get
+	0008:	local.set 0x03
+	0010:	local.get 0x00
+	0012:	i32.const 0x00000001
+	0017:	array.get
+	0018:	local.set 0x04
+	0020:	local.get 0x00
+	0022:	i32.const 0x00000002
+	0027:	array.get
+	0028:	local.set 0x05
+	0030:	local.get 0x00
+	0032:	i32.const 0x00000003
+	0037:	array.get
+	0038:	local.set 0x06
+	0040:	local.get 0x04
+	0042:	local.get 0x03
+	0044:	local.get 0x04
+	0046:	local.get 0x05
+	0048:	i32.and
+	0049:	i32.const 0xFFFFFFFF
+	0054:	local.get 0x04
+	0056:	i32.xor
+	0057:	local.get 0x06
+	0059:	i32.and
+	0060:	i32.or
+	0061:	i32.add
+	0062:	local.get 0x01
+	0064:	local.get 0x02
+	0066:	i32.const 0x00000000
+	0071:	i32.add
+	0072:	array.get
+	0073:	i32.add
+	0074:	i32.const 0xD76AA478
+	0079:	i32.add
+	0080:	i32.const 0x00000007
+	0085:	i32.rotl
+	0086:	i32.add
+	0087:	local.set 0x03
+	0089:	local.get 0x03
+	0091:	local.get 0x06
+	0093:	local.get 0x03
+	0095:	local.get 0x04
+	0097:	i32.and
+	0098:	i32.const 0xFFFFFFFF
+	0103:	local.get 0x03
+	0105:	i32.xor
+	0106:	local.get 0x05
+	0108:	i32.and
+	0109:	i32.or
+	0110:	i32.add
+	0111:	local.get 0x01
+	0113:	local.get 0x02
+	0115:	i32.const 0x00000001
+	0120:	i32.add
+	0121:	array.get
+	0122:	i32.add
+	0123:	i32.const 0xE8C7B756
+	0128:	i32.add
+	0129:	i32.const 0x0000000C
+	0134:	i32.rotl
+	0135:	i32.add
+	0136:	local.set 0x06
+	0138:	local.get 0x06
+	0140:	local.get 0x05
+	0142:	local.get 0x06
+	0144:	local.get 0x03
+	0146:	i32.and
+	0147:	i32.const 0xFFFFFFFF
+	0152:	local.get 0x06
+	0154:	i32.xor
+	0155:	local.get 0x04
+	0157:	i32.and
+	0158:	i32.or
+	0159:	i32.add
+	0160:	local.get 0x01
+	0162:	local.get 0x02
+	0164:	i32.const 0x00000002
+	0169:	i32.add
+	0170:	array.get
+	0171:	i32.add
+	0172:	i32.const 0x242070DB
+	0177:	i32.add
+	0178:	i32.const 0x00000011
+	0183:	i32.rotl
+	0184:	i32.add
+	0185:	local.set 0x05
+	0187:	local.get 0x05
+	0189:	local.get 0x04
+	0191:	local.get 0x05
+	0193:	local.get 0x06
+	0195:	i32.and
+	0196:	i32.const 0xFFFFFFFF
+	0201:	local.get 0x05
+	0203:	i32.xor
+	0204:	local.get 0x03
+	0206:	i32.and
+	0207:	i32.or
+	0208:	i32.add
+	0209:	local.get 0x01
+	0211:	local.get 0x02
+	0213:	i32.const 0x00000003
+	0218:	i32.add
+	0219:	array.get
+	0220:	i32.add
+	0221:	i32.const 0xC1BDCEEE
+	0226:	i32.add
+	0227:	i32.const 0x00000016
+	0232:	i32.rotl
+	0233:	i32.add
+	0234:	local.set 0x04
+	0236:	local.get 0x04
+	0238:	local.get 0x03
+	0240:	local.get 0x04
+	0242:	local.get 0x05
+	0244:	i32.and
+	0245:	i32.const 0xFFFFFFFF
+	0250:	local.get 0x04
+	0252:	i32.xor
+	0253:	local.get 0x06
+	0255:	i32.and
+	0256:	i32.or
+	0257:	i32.add
+	0258:	local.get 0x01
+	0260:	local.get 0x02
+	0262:	i32.const 0x00000004
+	0267:	i32.add
+	0268:	array.get
+	0269:	i32.add
+	0270:	i32.const 0xF57C0FAF
+	0275:	i32.add
+	0276:	i32.const 0x00000007
+	0281:	i32.rotl
+	0282:	i32.add
+	0283:	local.set 0x03
+	0285:	local.get 0x03
+	0287:	local.get 0x06
+	0289:	local.get 0x03
+	0291:	local.get 0x04
+	0293:	i32.and
+	0294:	i32.const 0xFFFFFFFF
+	0299:	local.get 0x03
+	0301:	i32.xor
+	0302:	local.get 0x05
+	0304:	i32.and
+	0305:	i32.or
+	0306:	i32.add
+	0307:	local.get 0x01
+	0309:	local.get 0x02
+	0311:	i32.const 0x00000005
+	0316:	i32.add
+	0317:	array.get
+	0318:	i32.add
+	0319:	i32.const 0x4787C62A
+	0324:	i32.add
+	0325:	i32.const 0x0000000C
+	0330:	i32.rotl
+	0331:	i32.add
+	0332:	local.set 0x06
+	0334:	local.get 0x06
+	0336:	local.get 0x05
+	0338:	local.get 0x06
+	0340:	local.get 0x03
+	0342:	i32.and
+	0343:	i32.const 0xFFFFFFFF
+	0348:	local.get 0x06
+	0350:	i32.xor
+	0351:	local.get 0x04
+	0353:	i32.and
+	0354:	i32.or
+	0355:	i32.add
+	0356:	local.get 0x01
+	0358:	local.get 0x02
+	0360:	i32.const 0x00000006
+	0365:	i32.add
+	0366:	array.get
+	0367:	i32.add
+	0368:	i32.const 0xA8304613
+	0373:	i32.add
+	0374:	i32.const 0x00000011
+	0379:	i32.rotl
+	0380:	i32.add
+	0381:	local.set 0x05
+	0383:	local.get 0x05
+	0385:	local.get 0x04
+	0387:	local.get 0x05
+	0389:	local.get 0x06
+	0391:	i32.and
+	0392:	i32.const 0xFFFFFFFF
+	0397:	local.get 0x05
+	0399:	i32.xor
+	0400:	local.get 0x03
+	0402:	i32.and
+	0403:	i32.or
+	0404:	i32.add
+	0405:	local.get 0x01
+	0407:	local.get 0x02
+	0409:	i32.const 0x00000007
+	0414:	i32.add
+	0415:	array.get
+	0416:	i32.add
+	0417:	i32.const 0xFD469501
+	0422:	i32.add
+	0423:	i32.const 0x00000016
+	0428:	i32.rotl
+	0429:	i32.add
+	0430:	local.set 0x04
+	0432:	local.get 0x04
+	0434:	local.get 0x03
+	0436:	local.get 0x04
+	0438:	local.get 0x05
+	0440:	i32.and
+	0441:	i32.const 0xFFFFFFFF
+	0446:	local.get 0x04
+	0448:	i32.xor
+	0449:	local.get 0x06
+	0451:	i32.and
+	0452:	i32.or
+	0453:	i32.add
+	0454:	local.get 0x01
+	0456:	local.get 0x02
+	0458:	i32.const 0x00000008
+	0463:	i32.add
+	0464:	array.get
+	0465:	i32.add
+	0466:	i32.const 0x698098D8
+	0471:	i32.add
+	0472:	i32.const 0x00000007
+	0477:	i32.rotl
+	0478:	i32.add
+	0479:	local.set 0x03
+	0481:	local.get 0x03
+	0483:	local.get 0x06
+	0485:	local.get 0x03
+	0487:	local.get 0x04
+	0489:	i32.and
+	0490:	i32.const 0xFFFFFFFF
+	0495:	local.get 0x03
+	0497:	i32.xor
+	0498:	local.get 0x05
+	0500:	i32.and
+	0501:	i32.or
+	0502:	i32.add
+	0503:	local.get 0x01
+	0505:	local.get 0x02
+	0507:	i32.const 0x00000009
+	0512:	i32.add
+	0513:	array.get
+	0514:	i32.add
+	0515:	i32.const 0x8B44F7AF
+	0520:	i32.add
+	0521:	i32.const 0x0000000C
+	0526:	i32.rotl
+	0527:	i32.add
+	0528:	local.set 0x06
+	0530:	local.get 0x06
+	0532:	local.get 0x05
+	0534:	local.get 0x06
+	0536:	local.get 0x03
+	0538:	i32.and
+	0539:	i32.const 0xFFFFFFFF
+	0544:	local.get 0x06
+	0546:	i32.xor
+	0547:	local.get 0x04
+	0549:	i32.and
+	0550:	i32.or
+	0551:	i32.add
+	0552:	local.get 0x01
+	0554:	local.get 0x02
+	0556:	i32.const 0x0000000A
+	0561:	i32.add
+	0562:	array.get
+	0563:	i32.add
+	0564:	i32.const 0xFFFF5BB1
+	0569:	i32.add
+	0570:	i32.const 0x00000011
+	0575:	i32.rotl
+	0576:	i32.add
+	0577:	local.set 0x05
+	0579:	local.get 0x05
+	0581:	local.get 0x04
+	0583:	local.get 0x05
+	0585:	local.get 0x06
+	0587:	i32.and
+	0588:	i32.const 0xFFFFFFFF
+	0593:	local.get 0x05
+	0595:	i32.xor
+	0596:	local.get 0x03
+	0598:	i32.and
+	0599:	i32.or
+	0600:	i32.add
+	0601:	local.get 0x01
+	0603:	local.get 0x02
+	0605:	i32.const 0x0000000B
+	0610:	i32.add
+	0611:	array.get
+	0612:	i32.add
+	0613:	i32.const 0x895CD7BE
+	0618:	i32.add
+	0619:	i32.const 0x00000016
+	0624:	i32.rotl
+	0625:	i32.add
+	0626:	local.set 0x04
+	0628:	local.get 0x04
+	0630:	local.get 0x03
+	0632:	local.get 0x04
+	0634:	local.get 0x05
+	0636:	i32.and
+	0637:	i32.const 0xFFFFFFFF
+	0642:	local.get 0x04
+	0644:	i32.xor
+	0645:	local.get 0x06
+	0647:	i32.and
+	0648:	i32.or
+	0649:	i32.add
+	0650:	local.get 0x01
+	0652:	local.get 0x02
+	0654:	i32.const 0x0000000C
+	0659:	i32.add
+	0660:	array.get
+	0661:	i32.add
+	0662:	i32.const 0x6B901122
+	0667:	i32.add
+	0668:	i32.const 0x00000007
+	0673:	i32.rotl
+	0674:	i32.add
+	0675:	local.set 0x03
+	0677:	local.get 0x03
+	0679:	local.get 0x06
+	0681:	local.get 0x03
+	0683:	local.get 0x04
+	0685:	i32.and
+	0686:	i32.const 0xFFFFFFFF
+	0691:	local.get 0x03
+	0693:	i32.xor
+	0694:	local.get 0x05
+	0696:	i32.and
+	0697:	i32.or
+	0698:	i32.add
+	0699:	local.get 0x01
+	0701:	local.get 0x02
+	0703:	i32.const 0x0000000D
+	0708:	i32.add
+	0709:	array.get
+	0710:	i32.add
+	0711:	i32.const 0xFD987193
+	0716:	i32.add
+	0717:	i32.const 0x0000000C
+	0722:	i32.rotl
+	0723:	i32.add
+	0724:	local.set 0x06
+	0726:	local.get 0x06
+	0728:	local.get 0x05
+	0730:	local.get 0x06
+	0732:	local.get 0x03
+	0734:	i32.and
+	0735:	i32.const 0xFFFFFFFF
+	0740:	local.get 0x06
+	0742:	i32.xor
+	0743:	local.get 0x04
+	0745:	i32.and
+	0746:	i32.or
+	0747:	i32.add
+	0748:	local.get 0x01
+	0750:	local.get 0x02
+	0752:	i32.const 0x0000000E
+	0757:	i32.add
+	0758:	array.get
+	0759:	i32.add
+	0760:	i32.const 0xA679438E
+	0765:	i32.add
+	0766:	i32.const 0x00000011
+	0771:	i32.rotl
+	0772:	i32.add
+	0773:	local.set 0x05
+	0775:	local.get 0x05
+	0777:	local.get 0x04
+	0779:	local.get 0x05
+	0781:	local.get 0x06
+	0783:	i32.and
+	0784:	i32.const 0xFFFFFFFF
+	0789:	local.get 0x05
+	0791:	i32.xor
+	0792:	local.get 0x03
+	0794:	i32.and
+	0795:	i32.or
+	0796:	i32.add
+	0797:	local.get 0x01
+	0799:	local.get 0x02
+	0801:	i32.const 0x0000000F
+	0806:	i32.add
+	0807:	array.get
+	0808:	i32.add
+	0809:	i32.const 0x49B40821
+	0814:	i32.add
+	0815:	i32.const 0x00000016
+	0820:	i32.rotl
+	0821:	i32.add
+	0822:	local.set 0x04
+	0824:	local.get 0x04
+	0826:	local.get 0x03
+	0828:	local.get 0x06
+	0830:	local.get 0x04
+	0832:	i32.and
+	0833:	i32.const 0xFFFFFFFF
+	0838:	local.get 0x06
+	0840:	i32.xor
+	0841:	local.get 0x05
+	0843:	i32.and
+	0844:	i32.or
+	0845:	i32.add
+	0846:	local.get 0x01
+	0848:	local.get 0x02
+	0850:	i32.const 0x00000001
+	0855:	i32.add
+	0856:	array.get
+	0857:	i32.add
+	0858:	i32.const 0xF61E2562
+	0863:	i32.add
+	0864:	i32.const 0x00000005
+	0869:	i32.rotl
+	0870:	i32.add
+	0871:	local.set 0x03
+	0873:	local.get 0x03
+	0875:	local.get 0x06
+	0877:	local.get 0x05
+	0879:	local.get 0x03
+	0881:	i32.and
+	0882:	i32.const 0xFFFFFFFF
+	0887:	local.get 0x05
+	0889:	i32.xor
+	0890:	local.get 0x04
+	0892:	i32.and
+	0893:	i32.or
+	0894:	i32.add
+	0895:	local.get 0x01
+	0897:	local.get 0x02
+	0899:	i32.const 0x00000006
+	0904:	i32.add
+	0905:	array.get
+	0906:	i32.add
+	0907:	i32.const 0xC040B340
+	0912:	i32.add
+	0913:	i32.const 0x00000009
+	0918:	i32.rotl
+	0919:	i32.add
+	0920:	local.set 0x06
+	0922:	local.get 0x06
+	0924:	local.get 0x05
+	0926:	local.get 0x04
+	0928:	local.get 0x06
+	0930:	i32.and
+	0931:	i32.const 0xFFFFFFFF
+	0936:	local.get 0x04
+	0938:	i32.xor
+	0939:	local.get 0x03
+	0941:	i32.and
+	0942:	i32.or
+	0943:	i32.add
+	0944:	local.get 0x01
+	0946:	local.get 0x02
+	0948:	i32.const 0x0000000B
+	0953:	i32.add
+	0954:	array.get
+	0955:	i32.add
+	0956:	i32.const 0x265E5A51
+	0961:	i32.add
+	0962:	i32.const 0x0000000E
+	0967:	i32.rotl
+	0968:	i32.add
+	0969:	local.set 0x05
+	0971:	local.get 0x05
+	0973:	local.get 0x04
+	0975:	local.get 0x03
+	0977:	local.get 0x05
+	0979:	i32.and
+	0980:	i32.const 0xFFFFFFFF
+	0985:	local.get 0x03
+	0987:	i32.xor
+	0988:	local.get 0x06
+	0990:	i32.and
+	0991:	i32.or
+	0992:	i32.add
+	0993:	local.get 0x01
+	0995:	local.get 0x02
+	0997:	i32.const 0x00000000
+	1002:	i32.add
+	1003:	array.get
+	1004:	i32.add
+	1005:	i32.const 0xE9B6C7AA
+	1010:	i32.add
+	1011:	i32.const 0x00000014
+	1016:	i32.rotl
+	1017:	i32.add
+	1018:	local.set 0x04
+	1020:	local.get 0x04
+	1022:	local.get 0x03
+	1024:	local.get 0x06
+	1026:	local.get 0x04
+	1028:	i32.and
+	1029:	i32.const 0xFFFFFFFF
+	1034:	local.get 0x06
+	1036:	i32.xor
+	1037:	local.get 0x05
+	1039:	i32.and
+	1040:	i32.or
+	1041:	i32.add
+	1042:	local.get 0x01
+	1044:	local.get 0x02
+	1046:	i32.const 0x00000005
+	1051:	i32.add
+	1052:	array.get
+	1053:	i32.add
+	1054:	i32.const 0xD62F105D
+	1059:	i32.add
+	1060:	i32.const 0x00000005
+	1065:	i32.rotl
+	1066:	i32.add
+	1067:	local.set 0x03
+	1069:	local.get 0x03
+	1071:	local.get 0x06
+	1073:	local.get 0x05
+	1075:	local.get 0x03
+	1077:	i32.and
+	1078:	i32.const 0xFFFFFFFF
+	1083:	local.get 0x05
+	1085:	i32.xor
+	1086:	local.get 0x04
+	1088:	i32.and
+	1089:	i32.or
+	1090:	i32.add
+	1091:	local.get 0x01
+	1093:	local.get 0x02
+	1095:	i32.const 0x0000000A
+	1100:	i32.add
+	1101:	array.get
+	1102:	i32.add
+	1103:	i32.const 0x02441453
+	1108:	i32.add
+	1109:	i32.const 0x00000009
+	1114:	i32.rotl
+	1115:	i32.add
+	1116:	local.set 0x06
+	1118:	local.get 0x06
+	1120:	local.get 0x05
+	1122:	local.get 0x04
+	1124:	local.get 0x06
+	1126:	i32.and
+	1127:	i32.const 0xFFFFFFFF
+	1132:	local.get 0x04
+	1134:	i32.xor
+	1135:	local.get 0x03
+	1137:	i32.and
+	1138:	i32.or
+	1139:	i32.add
+	1140:	local.get 0x01
+	1142:	local.get 0x02
+	1144:	i32.const 0x0000000F
+	1149:	i32.add
+	1150:	array.get
+	1151:	i32.add
+	1152:	i32.const 0xD8A1E681
+	1157:	i32.add
+	1158:	i32.const 0x0000000E
+	1163:	i32.rotl
+	1164:	i32.add
+	1165:	local.set 0x05
+	1167:	local.get 0x05
+	1169:	local.get 0x04
+	1171:	local.get 0x03
+	1173:	local.get 0x05
+	1175:	i32.and
+	1176:	i32.const 0xFFFFFFFF
+	1181:	local.get 0x03
+	1183:	i32.xor
+	1184:	local.get 0x06
+	1186:	i32.and
+	1187:	i32.or
+	1188:	i32.add
+	1189:	local.get 0x01
+	1191:	local.get 0x02
+	1193:	i32.const 0x00000004
+	1198:	i32.add
+	1199:	array.get
+	1200:	i32.add
+	1201:	i32.const 0xE7D3FBC8
+	1206:	i32.add
+	1207:	i32.const 0x00000014
+	1212:	i32.rotl
+	1213:	i32.add
+	1214:	local.set 0x04
+	1216:	local.get 0x04
+	1218:	local.get 0x03
+	1220:	local.get 0x06
+	1222:	local.get 0x04
+	1224:	i32.and
+	1225:	i32.const 0xFFFFFFFF
+	1230:	local.get 0x06
+	1232:	i32.xor
+	1233:	local.get 0x05
+	1235:	i32.and
+	1236:	i32.or
+	1237:	i32.add
+	1238:	local.get 0x01
+	1240:	local.get 0x02
+	1242:	i32.const 0x00000009
+	1247:	i32.add
+	1248:	array.get
+	1249:	i32.add
+	1250:	i32.const 0x21E1CDE6
+	1255:	i32.add
+	1256:	i32.const 0x00000005
+	1261:	i32.rotl
+	1262:	i32.add
+	1263:	local.set 0x03
+	1265:	local.get 0x03
+	1267:	local.get 0x06
+	1269:	local.get 0x05
+	1271:	local.get 0x03
+	1273:	i32.and
+	1274:	i32.const 0xFFFFFFFF
+	1279:	local.get 0x05
+	1281:	i32.xor
+	1282:	local.get 0x04
+	1284:	i32.and
+	1285:	i32.or
+	1286:	i32.add
+	1287:	local.get 0x01
+	1289:	local.get 0x02
+	1291:	i32.const 0x0000000E
+	1296:	i32.add
+	1297:	array.get
+	1298:	i32.add
+	1299:	i32.const 0xC33707D6
+	1304:	i32.add
+	1305:	i32.const 0x00000009
+	1310:	i32.rotl
+	1311:	i32.add
+	1312:	local.set 0x06
+	1314:	local.get 0x06
+	1316:	local.get 0x05
+	1318:	local.get 0x04
+	1320:	local.get 0x06
+	1322:	i32.and
+	1323:	i32.const 0xFFFFFFFF
+	1328:	local.get 0x04
+	1330:	i32.xor
+	1331:	local.get 0x03
+	1333:	i32.and
+	1334:	i32.or
+	1335:	i32.add
+	1336:	local.get 0x01
+	1338:	local.get 0x02
+	1340:	i32.const 0x00000003
+	1345:	i32.add
+	1346:	array.get
+	1347:	i32.add
+	1348:	i32.const 0xF4D50D87
+	1353:	i32.add
+	1354:	i32.const 0x0000000E
+	1359:	i32.rotl
+	1360:	i32.add
+	1361:	local.set 0x05
+	1363:	local.get 0x05
+	1365:	local.get 0x04
+	1367:	local.get 0x03
+	1369:	local.get 0x05
+	1371:	i32.and
+	1372:	i32.const 0xFFFFFFFF
+	1377:	local.get 0x03
+	1379:	i32.xor
+	1380:	local.get 0x06
+	1382:	i32.and
+	1383:	i32.or
+	1384:	i32.add
+	1385:	local.get 0x01
+	1387:	local.get 0x02
+	1389:	i32.const 0x00000008
+	1394:	i32.add
+	1395:	array.get
+	1396:	i32.add
+	1397:	i32.const 0x455A14ED
+	1402:	i32.add
+	1403:	i32.const 0x00000014
+	1408:	i32.rotl
+	1409:	i32.add
+	1410:	local.set 0x04
+	1412:	local.get 0x04
+	1414:	local.get 0x03
+	1416:	local.get 0x06
+	1418:	local.get 0x04
+	1420:	i32.and
+	1421:	i32.const 0xFFFFFFFF
+	1426:	local.get 0x06
+	1428:	i32.xor
+	1429:	local.get 0x05
+	1431:	i32.and
+	1432:	i32.or
+	1433:	i32.add
+	1434:	local.get 0x01
+	1436:	local.get 0x02
+	1438:	i32.const 0x0000000D
+	1443:	i32.add
+	1444:	array.get
+	1445:	i32.add
+	1446:	i32.const 0xA9E3E905
+	1451:	i32.add
+	1452:	i32.const 0x00000005
+	1457:	i32.rotl
+	1458:	i32.add
+	1459:	local.set 0x03
+	1461:	local.get 0x03
+	1463:	local.get 0x06
+	1465:	local.get 0x05
+	1467:	local.get 0x03
+	1469:	i32.and
+	1470:	i32.const 0xFFFFFFFF
+	1475:	local.get 0x05
+	1477:	i32.xor
+	1478:	local.get 0x04
+	1480:	i32.and
+	1481:	i32.or
+	1482:	i32.add
+	1483:	local.get 0x01
+	1485:	local.get 0x02
+	1487:	i32.const 0x00000002
+	1492:	i32.add
+	1493:	array.get
+	1494:	i32.add
+	1495:	i32.const 0xFCEFA3F8
+	1500:	i32.add
+	1501:	i32.const 0x00000009
+	1506:	i32.rotl
+	1507:	i32.add
+	1508:	local.set 0x06
+	1510:	local.get 0x06
+	1512:	local.get 0x05
+	1514:	local.get 0x04
+	1516:	local.get 0x06
+	1518:	i32.and
+	1519:	i32.const 0xFFFFFFFF
+	1524:	local.get 0x04
+	1526:	i32.xor
+	1527:	local.get 0x03
+	1529:	i32.and
+	1530:	i32.or
+	1531:	i32.add
+	1532:	local.get 0x01
+	1534:	local.get 0x02
+	1536:	i32.const 0x00000007
+	1541:	i32.add
+	1542:	array.get
+	1543:	i32.add
+	1544:	i32.const 0x676F02D9
+	1549:	i32.add
+	1550:	i32.const 0x0000000E
+	1555:	i32.rotl
+	1556:	i32.add
+	1557:	local.set 0x05
+	1559:	local.get 0x05
+	1561:	local.get 0x04
+	1563:	local.get 0x03
+	1565:	local.get 0x05
+	1567:	i32.and
+	1568:	i32.const 0xFFFFFFFF
+	1573:	local.get 0x03
+	1575:	i32.xor
+	1576:	local.get 0x06
+	1578:	i32.and
+	1579:	i32.or
+	1580:	i32.add
+	1581:	local.get 0x01
+	1583:	local.get 0x02
+	1585:	i32.const 0x0000000C
+	1590:	i32.add
+	1591:	array.get
+	1592:	i32.add
+	1593:	i32.const 0x8D2A4C8A
+	1598:	i32.add
+	1599:	i32.const 0x00000014
+	1604:	i32.rotl
+	1605:	i32.add
+	1606:	local.set 0x04
+	1608:	local.get 0x04
+	1610:	local.get 0x03
+	1612:	local.get 0x04
+	1614:	local.get 0x05
+	1616:	i32.xor
+	1617:	local.get 0x06
+	1619:	i32.xor
+	1620:	i32.add
+	1621:	local.get 0x01
+	1623:	local.get 0x02
+	1625:	i32.const 0x00000005
+	1630:	i32.add
+	1631:	array.get
+	1632:	i32.add
+	1633:	i32.const 0xFFFA3942
+	1638:	i32.add
+	1639:	i32.const 0x00000004
+	1644:	i32.rotl
+	1645:	i32.add
+	1646:	local.set 0x03
+	1648:	local.get 0x03
+	1650:	local.get 0x06
+	1652:	local.get 0x03
+	1654:	local.get 0x04
+	1656:	i32.xor
+	1657:	local.get 0x05
+	1659:	i32.xor
+	1660:	i32.add
+	1661:	local.get 0x01
+	1663:	local.get 0x02
+	1665:	i32.const 0x00000008
+	1670:	i32.add
+	1671:	array.get
+	1672:	i32.add
+	1673:	i32.const 0x8771F681
+	1678:	i32.add
+	1679:	i32.const 0x0000000B
+	1684:	i32.rotl
+	1685:	i32.add
+	1686:	local.set 0x06
+	1688:	local.get 0x06
+	1690:	local.get 0x05
+	1692:	local.get 0x06
+	1694:	local.get 0x03
+	1696:	i32.xor
+	1697:	local.get 0x04
+	1699:	i32.xor
+	1700:	i32.add
+	1701:	local.get 0x01
+	1703:	local.get 0x02
+	1705:	i32.const 0x0000000B
+	1710:	i32.add
+	1711:	array.get
+	1712:	i32.add
+	1713:	i32.const 0x6D9D6122
+	1718:	i32.add
+	1719:	i32.const 0x00000010
+	1724:	i32.rotl
+	1725:	i32.add
+	1726:	local.set 0x05
+	1728:	local.get 0x05
+	1730:	local.get 0x04
+	1732:	local.get 0x05
+	1734:	local.get 0x06
+	1736:	i32.xor
+	1737:	local.get 0x03
+	1739:	i32.xor
+	1740:	i32.add
+	1741:	local.get 0x01
+	1743:	local.get 0x02
+	1745:	i32.const 0x0000000E
+	1750:	i32.add
+	1751:	array.get
+	1752:	i32.add
+	1753:	i32.const 0xFDE5380C
+	1758:	i32.add
+	1759:	i32.const 0x00000017
+	1764:	i32.rotl
+	1765:	i32.add
+	1766:	local.set 0x04
+	1768:	local.get 0x04
+	1770:	local.get 0x03
+	1772:	local.get 0x04
+	1774:	local.get 0x05
+	1776:	i32.xor
+	1777:	local.get 0x06
+	1779:	i32.xor
+	1780:	i32.add
+	1781:	local.get 0x01
+	1783:	local.get 0x02
+	1785:	i32.const 0x00000001
+	1790:	i32.add
+	1791:	array.get
+	1792:	i32.add
+	1793:	i32.const 0xA4BEEA44
+	1798:	i32.add
+	1799:	i32.const 0x00000004
+	1804:	i32.rotl
+	1805:	i32.add
+	1806:	local.set 0x03
+	1808:	local.get 0x03
+	1810:	local.get 0x06
+	1812:	local.get 0x03
+	1814:	local.get 0x04
+	1816:	i32.xor
+	1817:	local.get 0x05
+	1819:	i32.xor
+	1820:	i32.add
+	1821:	local.get 0x01
+	1823:	local.get 0x02
+	1825:	i32.const 0x00000004
+	1830:	i32.add
+	1831:	array.get
+	1832:	i32.add
+	1833:	i32.const 0x4BDECFA9
+	1838:	i32.add
+	1839:	i32.const 0x0000000B
+	1844:	i32.rotl
+	1845:	i32.add
+	1846:	local.set 0x06
+	1848:	local.get 0x06
+	1850:	local.get 0x05
+	1852:	local.get 0x06
+	1854:	local.get 0x03
+	1856:	i32.xor
+	1857:	local.get 0x04
+	1859:	i32.xor
+	1860:	i32.add
+	1861:	local.get 0x01
+	1863:	local.get 0x02
+	1865:	i32.const 0x00000007
+	1870:	i32.add
+	1871:	array.get
+	1872:	i32.add
+	1873:	i32.const 0xF6BB4B60
+	1878:	i32.add
+	1879:	i32.const 0x00000010
+	1884:	i32.rotl
+	1885:	i32.add
+	1886:	local.set 0x05
+	1888:	local.get 0x05
+	1890:	local.get 0x04
+	1892:	local.get 0x05
+	1894:	local.get 0x06
+	1896:	i32.xor
+	1897:	local.get 0x03
+	1899:	i32.xor
+	1900:	i32.add
+	1901:	local.get 0x01
+	1903:	local.get 0x02
+	1905:	i32.const 0x0000000A
+	1910:	i32.add
+	1911:	array.get
+	1912:	i32.add
+	1913:	i32.const 0xBEBFBC70
+	1918:	i32.add
+	1919:	i32.const 0x00000017
+	1924:	i32.rotl
+	1925:	i32.add
+	1926:	local.set 0x04
+	1928:	local.get 0x04
+	1930:	local.get 0x03
+	1932:	local.get 0x04
+	1934:	local.get 0x05
+	1936:	i32.xor
+	1937:	local.get 0x06
+	1939:	i32.xor
+	1940:	i32.add
+	1941:	local.get 0x01
+	1943:	local.get 0x02
+	1945:	i32.const 0x0000000D
+	1950:	i32.add
+	1951:	array.get
+	1952:	i32.add
+	1953:	i32.const 0x289B7EC6
+	1958:	i32.add
+	1959:	i32.const 0x00000004
+	1964:	i32.rotl
+	1965:	i32.add
+	1966:	local.set 0x03
+	1968:	local.get 0x03
+	1970:	local.get 0x06
+	1972:	local.get 0x03
+	1974:	local.get 0x04
+	1976:	i32.xor
+	1977:	local.get 0x05
+	1979:	i32.xor
+	1980:	i32.add
+	1981:	local.get 0x01
+	1983:	local.get 0x02
+	1985:	i32.const 0x00000000
+	1990:	i32.add
+	1991:	array.get
+	1992:	i32.add
+	1993:	i32.const 0xEAA127FA
+	1998:	i32.add
+	1999:	i32.const 0x0000000B
+	2004:	i32.rotl
+	2005:	i32.add
+	2006:	local.set 0x06
+	2008:	local.get 0x06
+	2010:	local.get 0x05
+	2012:	local.get 0x06
+	2014:	local.get 0x03
+	2016:	i32.xor
+	2017:	local.get 0x04
+	2019:	i32.xor
+	2020:	i32.add
+	2021:	local.get 0x01
+	2023:	local.get 0x02
+	2025:	i32.const 0x00000003
+	2030:	i32.add
+	2031:	array.get
+	2032:	i32.add
+	2033:	i32.const 0xD4EF3085
+	2038:	i32.add
+	2039:	i32.const 0x00000010
+	2044:	i32.rotl
+	2045:	i32.add
+	2046:	local.set 0x05
+	2048:	local.get 0x05
+	2050:	local.get 0x04
+	2052:	local.get 0x05
+	2054:	local.get 0x06
+	2056:	i32.xor
+	2057:	local.get 0x03
+	2059:	i32.xor
+	2060:	i32.add
+	2061:	local.get 0x01
+	2063:	local.get 0x02
+	2065:	i32.const 0x00000006
+	2070:	i32.add
+	2071:	array.get
+	2072:	i32.add
+	2073:	i32.const 0x04881D05
+	2078:	i32.add
+	2079:	i32.const 0x00000017
+	2084:	i32.rotl
+	2085:	i32.add
+	2086:	local.set 0x04
+	2088:	local.get 0x04
+	2090:	local.get 0x03
+	2092:	local.get 0x04
+	2094:	local.get 0x05
+	2096:	i32.xor
+	2097:	local.get 0x06
+	2099:	i32.xor
+	2100:	i32.add
+	2101:	local.get 0x01
+	2103:	local.get 0x02
+	2105:	i32.const 0x00000009
+	2110:	i32.add
+	2111:	array.get
+	2112:	i32.add
+	2113:	i32.const 0xD9D4D039
+	2118:	i32.add
+	2119:	i32.const 0x00000004
+	2124:	i32.rotl
+	2125:	i32.add
+	2126:	local.set 0x03
+	2128:	local.get 0x03
+	2130:	local.get 0x06
+	2132:	local.get 0x03
+	2134:	local.get 0x04
+	2136:	i32.xor
+	2137:	local.get 0x05
+	2139:	i32.xor
+	2140:	i32.add
+	2141:	local.get 0x01
+	2143:	local.get 0x02
+	2145:	i32.const 0x0000000C
+	2150:	i32.add
+	2151:	array.get
+	2152:	i32.add
+	2153:	i32.const 0xE6DB99E5
+	2158:	i32.add
+	2159:	i32.const 0x0000000B
+	2164:	i32.rotl
+	2165:	i32.add
+	2166:	local.set 0x06
+	2168:	local.get 0x06
+	2170:	local.get 0x05
+	2172:	local.get 0x06
+	2174:	local.get 0x03
+	2176:	i32.xor
+	2177:	local.get 0x04
+	2179:	i32.xor
+	2180:	i32.add
+	2181:	local.get 0x01
+	2183:	local.get 0x02
+	2185:	i32.const 0x0000000F
+	2190:	i32.add
+	2191:	array.get
+	2192:	i32.add
+	2193:	i32.const 0x1FA27CF8
+	2198:	i32.add
+	2199:	i32.const 0x00000010
+	2204:	i32.rotl
+	2205:	i32.add
+	2206:	local.set 0x05
+	2208:	local.get 0x05
+	2210:	local.get 0x04
+	2212:	local.get 0x05
+	2214:	local.get 0x06
+	2216:	i32.xor
+	2217:	local.get 0x03
+	2219:	i32.xor
+	2220:	i32.add
+	2221:	local.get 0x01
+	2223:	local.get 0x02
+	2225:	i32.const 0x00000002
+	2230:	i32.add
+	2231:	array.get
+	2232:	i32.add
+	2233:	i32.const 0xC4AC5665
+	2238:	i32.add
+	2239:	i32.const 0x00000017
+	2244:	i32.rotl
+	2245:	i32.add
+	2246:	local.set 0x04
+	2248:	local.get 0x04
+	2250:	local.get 0x03
+	2252:	local.get 0x05
+	2254:	local.get 0x04
+	2256:	i32.const 0xFFFFFFFF
+	2261:	local.get 0x06
+	2263:	i32.xor
+	2264:	i32.or
+	2265:	i32.xor
+	2266:	i32.add
+	2267:	local.get 0x01
+	2269:	local.get 0x02
+	2271:	i32.const 0x00000000
+	2276:	i32.add
+	2277:	array.get
+	2278:	i32.add
+	2279:	i32.const 0xF4292244
+	2284:	i32.add
+	2285:	i32.const 0x00000006
+	2290:	i32.rotl
+	2291:	i32.add
+	2292:	local.set 0x03
+	2294:	local.get 0x03
+	2296:	local.get 0x06
+	2298:	local.get 0x04
+	2300:	local.get 0x03
+	2302:	i32.const 0xFFFFFFFF
+	2307:	local.get 0x05
+	2309:	i32.xor
+	2310:	i32.or
+	2311:	i32.xor
+	2312:	i32.add
+	2313:	local.get 0x01
+	2315:	local.get 0x02
+	2317:	i32.const 0x00000007
+	2322:	i32.add
+	2323:	array.get
+	2324:	i32.add
+	2325:	i32.const 0x432AFF97
+	2330:	i32.add
+	2331:	i32.const 0x0000000A
+	2336:	i32.rotl
+	2337:	i32.add
+	2338:	local.set 0x06
+	2340:	local.get 0x06
+	2342:	local.get 0x05
+	2344:	local.get 0x03
+	2346:	local.get 0x06
+	2348:	i32.const 0xFFFFFFFF
+	2353:	local.get 0x04
+	2355:	i32.xor
+	2356:	i32.or
+	2357:	i32.xor
+	2358:	i32.add
+	2359:	local.get 0x01
+	2361:	local.get 0x02
+	2363:	i32.const 0x0000000E
+	2368:	i32.add
+	2369:	array.get
+	2370:	i32.add
+	2371:	i32.const 0xAB9423A7
+	2376:	i32.add
+	2377:	i32.const 0x0000000F
+	2382:	i32.rotl
+	2383:	i32.add
+	2384:	local.set 0x05
+	2386:	local.get 0x05
+	2388:	local.get 0x04
+	2390:	local.get 0x06
+	2392:	local.get 0x05
+	2394:	i32.const 0xFFFFFFFF
+	2399:	local.get 0x03
+	2401:	i32.xor
+	2402:	i32.or
+	2403:	i32.xor
+	2404:	i32.add
+	2405:	local.get 0x01
+	2407:	local.get 0x02
+	2409:	i32.const 0x00000005
+	2414:	i32.add
+	2415:	array.get
+	2416:	i32.add
+	2417:	i32.const 0xFC93A039
+	2422:	i32.add
+	2423:	i32.const 0x00000015
+	2428:	i32.rotl
+	2429:	i32.add
+	2430:	local.set 0x04
+	2432:	local.get 0x04
+	2434:	local.get 0x03
+	2436:	local.get 0x05
+	2438:	local.get 0x04
+	2440:	i32.const 0xFFFFFFFF
+	2445:	local.get 0x06
+	2447:	i32.xor
+	2448:	i32.or
+	2449:	i32.xor
+	2450:	i32.add
+	2451:	local.get 0x01
+	2453:	local.get 0x02
+	2455:	i32.const 0x0000000C
+	2460:	i32.add
+	2461:	array.get
+	2462:	i32.add
+	2463:	i32.const 0x655B59C3
+	2468:	i32.add
+	2469:	i32.const 0x00000006
+	2474:	i32.rotl
+	2475:	i32.add
+	2476:	local.set 0x03
+	2478:	local.get 0x03
+	2480:	local.get 0x06
+	2482:	local.get 0x04
+	2484:	local.get 0x03
+	2486:	i32.const 0xFFFFFFFF
+	2491:	local.get 0x05
+	2493:	i32.xor
+	2494:	i32.or
+	2495:	i32.xor
+	2496:	i32.add
+	2497:	local.get 0x01
+	2499:	local.get 0x02
+	2501:	i32.const 0x00000003
+	2506:	i32.add
+	2507:	array.get
+	2508:	i32.add
+	2509:	i32.const 0x8F0CCC92
+	2514:	i32.add
+	2515:	i32.const 0x0000000A
+	2520:	i32.rotl
+	2521:	i32.add
+	2522:	local.set 0x06
+	2524:	local.get 0x06
+	2526:	local.get 0x05
+	2528:	local.get 0x03
+	2530:	local.get 0x06
+	2532:	i32.const 0xFFFFFFFF
+	2537:	local.get 0x04
+	2539:	i32.xor
+	2540:	i32.or
+	2541:	i32.xor
+	2542:	i32.add
+	2543:	local.get 0x01
+	2545:	local.get 0x02
+	2547:	i32.const 0x0000000A
+	2552:	i32.add
+	2553:	array.get
+	2554:	i32.add
+	2555:	i32.const 0xFFEFF47D
+	2560:	i32.add
+	2561:	i32.const 0x0000000F
+	2566:	i32.rotl
+	2567:	i32.add
+	2568:	local.set 0x05
+	2570:	local.get 0x05
+	2572:	local.get 0x04
+	2574:	local.get 0x06
+	2576:	local.get 0x05
+	2578:	i32.const 0xFFFFFFFF
+	2583:	local.get 0x03
+	2585:	i32.xor
+	2586:	i32.or
+	2587:	i32.xor
+	2588:	i32.add
+	2589:	local.get 0x01
+	2591:	local.get 0x02
+	2593:	i32.const 0x00000001
+	2598:	i32.add
+	2599:	array.get
+	2600:	i32.add
+	2601:	i32.const 0x85845DD1
+	2606:	i32.add
+	2607:	i32.const 0x00000015
+	2612:	i32.rotl
+	2613:	i32.add
+	2614:	local.set 0x04
+	2616:	local.get 0x04
+	2618:	local.get 0x03
+	2620:	local.get 0x05
+	2622:	local.get 0x04
+	2624:	i32.const 0xFFFFFFFF
+	2629:	local.get 0x06
+	2631:	i32.xor
+	2632:	i32.or
+	2633:	i32.xor
+	2634:	i32.add
+	2635:	local.get 0x01
+	2637:	local.get 0x02
+	2639:	i32.const 0x00000008
+	2644:	i32.add
+	2645:	array.get
+	2646:	i32.add
+	2647:	i32.const 0x6FA87E4F
+	2652:	i32.add
+	2653:	i32.const 0x00000006
+	2658:	i32.rotl
+	2659:	i32.add
+	2660:	local.set 0x03
+	2662:	local.get 0x03
+	2664:	local.get 0x06
+	2666:	local.get 0x04
+	2668:	local.get 0x03
+	2670:	i32.const 0xFFFFFFFF
+	2675:	local.get 0x05
+	2677:	i32.xor
+	2678:	i32.or
+	2679:	i32.xor
+	2680:	i32.add
+	2681:	local.get 0x01
+	2683:	local.get 0x02
+	2685:	i32.const 0x0000000F
+	2690:	i32.add
+	2691:	array.get
+	2692:	i32.add
+	2693:	i32.const 0xFE2CE6E0
+	2698:	i32.add
+	2699:	i32.const 0x0000000A
+	2704:	i32.rotl
+	2705:	i32.add
+	2706:	local.set 0x06
+	2708:	local.get 0x06
+	2710:	local.get 0x05
+	2712:	local.get 0x03
+	2714:	local.get 0x06
+	2716:	i32.const 0xFFFFFFFF
+	2721:	local.get 0x04
+	2723:	i32.xor
+	2724:	i32.or
+	2725:	i32.xor
+	2726:	i32.add
+	2727:	local.get 0x01
+	2729:	local.get 0x02
+	2731:	i32.const 0x00000006
+	2736:	i32.add
+	2737:	array.get
+	2738:	i32.add
+	2739:	i32.const 0xA3014314
+	2744:	i32.add
+	2745:	i32.const 0x0000000F
+	2750:	i32.rotl
+	2751:	i32.add
+	2752:	local.set 0x05
+	2754:	local.get 0x05
+	2756:	local.get 0x04
+	2758:	local.get 0x06
+	2760:	local.get 0x05
+	2762:	i32.const 0xFFFFFFFF
+	2767:	local.get 0x03
+	2769:	i32.xor
+	2770:	i32.or
+	2771:	i32.xor
+	2772:	i32.add
+	2773:	local.get 0x01
+	2775:	local.get 0x02
+	2777:	i32.const 0x0000000D
+	2782:	i32.add
+	2783:	array.get
+	2784:	i32.add
+	2785:	i32.const 0x4E0811A1
+	2790:	i32.add
+	2791:	i32.const 0x00000015
+	2796:	i32.rotl
+	2797:	i32.add
+	2798:	local.set 0x04
+	2800:	local.get 0x04
+	2802:	local.get 0x03
+	2804:	local.get 0x05
+	2806:	local.get 0x04
+	2808:	i32.const 0xFFFFFFFF
+	2813:	local.get 0x06
+	2815:	i32.xor
+	2816:	i32.or
+	2817:	i32.xor
+	2818:	i32.add
+	2819:	local.get 0x01
+	2821:	local.get 0x02
+	2823:	i32.const 0x00000004
+	2828:	i32.add
+	2829:	array.get
+	2830:	i32.add
+	2831:	i32.const 0xF7537E82
+	2836:	i32.add
+	2837:	i32.const 0x00000006
+	2842:	i32.rotl
+	2843:	i32.add
+	2844:	local.set 0x03
+	2846:	local.get 0x03
+	2848:	local.get 0x06
+	2850:	local.get 0x04
+	2852:	local.get 0x03
+	2854:	i32.const 0xFFFFFFFF
+	2859:	local.get 0x05
+	2861:	i32.xor
+	2862:	i32.or
+	2863:	i32.xor
+	2864:	i32.add
+	2865:	local.get 0x01
+	2867:	local.get 0x02
+	2869:	i32.const 0x0000000B
+	2874:	i32.add
+	2875:	array.get
+	2876:	i32.add
+	2877:	i32.const 0xBD3AF235
+	2882:	i32.add
+	2883:	i32.const 0x0000000A
+	2888:	i32.rotl
+	2889:	i32.add
+	2890:	local.set 0x06
+	2892:	local.get 0x06
+	2894:	local.get 0x05
+	2896:	local.get 0x03
+	2898:	local.get 0x06
+	2900:	i32.const 0xFFFFFFFF
+	2905:	local.get 0x04
+	2907:	i32.xor
+	2908:	i32.or
+	2909:	i32.xor
+	2910:	i32.add
+	2911:	local.get 0x01
+	2913:	local.get 0x02
+	2915:	i32.const 0x00000002
+	2920:	i32.add
+	2921:	array.get
+	2922:	i32.add
+	2923:	i32.const 0x2AD7D2BB
+	2928:	i32.add
+	2929:	i32.const 0x0000000F
+	2934:	i32.rotl
+	2935:	i32.add
+	2936:	local.set 0x05
+	2938:	local.get 0x05
+	2940:	local.get 0x04
+	2942:	local.get 0x06
+	2944:	local.get 0x05
+	2946:	i32.const 0xFFFFFFFF
+	2951:	local.get 0x03
+	2953:	i32.xor
+	2954:	i32.or
+	2955:	i32.xor
+	2956:	i32.add
+	2957:	local.get 0x01
+	2959:	local.get 0x02
+	2961:	i32.const 0x00000009
+	2966:	i32.add
+	2967:	array.get
+	2968:	i32.add
+	2969:	i32.const 0xEB86D391
+	2974:	i32.add
+	2975:	i32.const 0x00000015
+	2980:	i32.rotl
+	2981:	i32.add
+	2982:	local.set 0x04
+	2984:	local.get 0x00
+	2986:	i32.const 0x00000000
+	2991:	local.get 0x00
+	2993:	i32.const 0x00000000
+	2998:	array.get
+	2999:	local.get 0x03
+	3001:	i32.add
+	3002:	array.set
+	3003:	local.get 0x00
+	3005:	i32.const 0x00000001
+	3010:	local.get 0x00
+	3012:	i32.const 0x00000001
+	3017:	array.get
+	3018:	local.get 0x04
+	3020:	i32.add
+	3021:	array.set
+	3022:	local.get 0x00
+	3024:	i32.const 0x00000002
+	3029:	local.get 0x00
+	3031:	i32.const 0x00000002
+	3036:	array.get
+	3037:	local.get 0x05
+	3039:	i32.add
+	3040:	array.set
+	3041:	local.get 0x00
+	3043:	i32.const 0x00000003
+	3048:	local.get 0x00
+	3050:	i32.const 0x00000003
+	3055:	array.get
+	3056:	local.get 0x06
+	3058:	i32.add
+	3059:	array.set
+	3060:	return
+0001:	func() i32
+	[]i32
+	i32
+	i32
+	[]i32
+	i32
+	0000:	i32.const 0x00000100
+	0005:	array.new_default 0x0000
+	0008:	local.set 0x00
+	0010:	i32.const 0x00000001
+	0015:	local.set 0x01
+	0017:	i32.const 0x00000000
+	0022:	local.set 0x02
+	L0024:
+	0024:	local.get 0x02
+	0026:	i32.const 0x00000100
+	0031:	i32.ge_s
+	0032:	br_if L0071
+	0035:	local.get 0x01
+	0037:	i32.const 0x41C64E6D
+	0042:	i32.mul
+	0043:	i32.const 0x00003039
+	0048:	i32.add
+	0049:	local.set 0x01
+	0051:	local.get 0x00
+	0053:	local.get 0x02
+	0055:	local.get 0x01
+	0057:	array.set
+	0058:	local.get 0x02
+	0060:	i32.const 0x00000001
+	0065:	i32.add
+	0066:	local.set 0x02
+	0068:	br L0024
+	L0071:
+	0071:	i32.const 0x00000004
+	0076:	array.new_default 0x0000
+	0079:	local.set 0x03
+	0081:	local.get 0x03
+	0083:	i32.const 0x00000000
+	0088:	i32.const 0x67452301
+	0093:	array.set
+	0094:	local.get 0x03
+	0096:	i32.const 0x00000001
+	0101:	i32.const 0xEFCDAB89
+	0106:	array.set
+	0107:	local.get 0x03
+	0109:	i32.const 0x00000002
+	0114:	i32.const 0x98BADCFE
+	0119:	array.set
+	0120:	local.get 0x03
+	0122:	i32.const 0x00000003
+	0127:	i32.const 0x10325476
+	0132:	array.set
+	0133:	i32.const 0x00000000
+	0138:	local.set 0x04
+	L0140:
+	0140:	local.get 0x04
+	0142:	i32.const 0x00000010
+	0147:	i32.ge_s
+	0148:	br_if L0180
+	0151:	local.get 0x03
+	0153:	local.get 0x00
+	0155:	local.get 0x04
+	0157:	i32.const 0x00000010
+	0162:	i32.mul
+	0163:	const.get 0x0000
+	0166:	call
+	0167:	local.get 0x04
+	0169:	i32.const 0x00000001
+	0174:	i32.add
+	0175:	local.set 0x04
+	0177:	br L0140
+	L0180:
+	0180:	local.get 0x03
+	0182:	i32.const 0x00000000
+	0187:	array.get
+	0188:	local.get 0x03
+	0190:	i32.const 0x00000001
+	0195:	array.get
+	0196:	i32.xor
+	0197:	local.get 0x03
+	0199:	i32.const 0x00000002
+	0204:	array.get
+	0205:	i32.xor
+	0206:	local.get 0x03
+	0208:	i32.const 0x00000003
+	0213:	array.get
+	0214:	i32.xor
+	0215:	return
+.types
+0000:	[]i32

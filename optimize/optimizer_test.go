@@ -226,9 +226,8 @@ func TestOptimizer_Optimize(t *testing.T) {
 		vm := interp.MustNew(got, interp.WithThreshold(1), interp.WithProfiler(profiler))
 		defer vm.Close()
 		entries := func() float64 {
-			baseline, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "baseline"})
-			optimized, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
-			return baseline + optimized
+			n, _ := profiler.Metric("vm_jit_entries_total")
+			return n
 		}
 		deadline := time.Now().Add(10 * time.Second)
 		for {
@@ -564,6 +563,23 @@ func TestOptimizer_Optimize(t *testing.T) {
 		optimizedValue, err := optimizedVM.Pop()
 		require.NoError(t, err)
 		require.Equal(t, beforeValue, optimizedValue)
+	})
+
+	t.Run("O3 keeps the call of a leaf that traps on a constant negative zero", func(t *testing.T) {
+		f32 := &types.FunctionType{Params: []types.Type{types.TypeF32()}, Returns: []types.Type{types.TypeF32()}}
+		leaf := types.NewFunctionBuilder(f32).Append(
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.F32_CONST, 1<<31),
+			instr.MustNew(instr.F32_DIV), instr.MustNew(instr.RETURN)).MustBuild()
+		caller := types.NewFunctionBuilder(f32).Append(
+			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, 0),
+			instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
+
+		optimized, err := optimize.New(optimize.O3).Optimize(program.New(
+			[]instr.Instruction{instr.MustNew(instr.F32_CONST, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)},
+			program.WithConstants(leaf, caller)))
+
+		require.NoError(t, err)
+		require.Contains(t, instr.Format(optimized.Constants[1].(*types.Function).Code), "call")
 	})
 
 	t.Run("O3 preserves types and handlers", func(t *testing.T) {

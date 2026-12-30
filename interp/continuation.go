@@ -65,7 +65,7 @@ type prompt struct {
 // clause is the tag-to-offset table of one RESUME. width is the instruction's
 // bytes and each offset is relative to its end. site names that RESUME,
 // addr<<32 | the ip past it, in a clause native code captured
-// (engine.prepare), and is zero in a threaded one: native code reuses a
+// (engine.prepare), and is zero in a stack-code one: native code reuses a
 // prompt's clause only under the same site.
 type clause struct {
 	tags    []int
@@ -147,11 +147,7 @@ func (c *Continuation) Refs(dst []types.Ref) []types.Ref {
 	if c.held > 0 {
 		dst = append(dst, types.Ref(c.held))
 	}
-	for _, v := range c.stack {
-		if v.Kind() == types.KindRef {
-			dst = append(dst, types.Ref(v.Ref()))
-		}
-	}
+	dst = c.words(dst)
 	for _, f := range c.frames {
 		if f.release {
 			dst = append(dst, types.Ref(f.ref))
@@ -168,6 +164,48 @@ func (c *Continuation) String() string {
 	return "continuation"
 }
 
+// words appends the references the stack image holds. A stack frame owns every
+// one of its words; a register frame those its node says it does, and the words
+// stack code holds above them.
+func (c *Continuation) words(dst []types.Ref) []types.Ref {
+	add := func(words []types.Boxed) {
+		for _, v := range words {
+			if v.Kind() == types.KindRef {
+				dst = append(dst, types.Ref(v.Ref()))
+			}
+		}
+	}
+	at := 0
+	for idx, f := range c.frames {
+		end := len(c.stack)
+		if idx+1 < len(c.frames) {
+			end = c.frames[idx+1].bp
+		}
+		add(c.stack[at:f.bp])
+		region := c.stack[f.bp:end]
+		at = end
+		u := f.fn
+		if f.phase == stacked {
+			add(region)
+			continue
+		}
+		for _, s := range u.refs {
+			if s >= maxParams || f.kept&(1<<s) == 0 {
+				add(region[s : s+1])
+			}
+		}
+		low := int(f.at.low)
+		for j, o := range u.operands(f.at)[:low] {
+			if o.owned() {
+				add(region[u.slots+j : u.slots+j+1])
+			}
+		}
+		add(region[u.slots+low:])
+	}
+	add(c.stack[at:])
+	return dst
+}
+
 // consume ends c, releasing the reference its body held.
 func (c *Continuation) consume(heap *types.Heap) {
 	c.state = consumed
@@ -175,6 +213,25 @@ func (c *Continuation) consume(heap *types.Heap) {
 		heap.Dec(c.held)
 		c.held = 0
 	}
+}
+
+// fits reports that a resume of c takes takes values and, when its body
+// returns, gives gives of them. A walker returns none.
+func (c *Continuation) fits(tags []*types.Tag, throw bool, takes, gives int) bool {
+	return c.arity(tags, throw) == takes && (c.cursor != nil || c.Typ == nil || len(c.Typ.Returns) == gives)
+}
+
+// arity is the number of values a resume of c, fresh or suspended, takes: the
+// exception a throw raises, the params of a body not yet started, else what the
+// tag it suspended with returns.
+func (c *Continuation) arity(tags []*types.Tag, throw bool) int {
+	switch {
+	case throw:
+		return 1
+	case c.state == fresh:
+		return len(c.Typ.Params)
+	}
+	return len(c.label(tags).Type.Returns)
 }
 
 // runs reports whether a resume of c, a throw when throw, runs code: a throw at

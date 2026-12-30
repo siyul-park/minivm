@@ -21,7 +21,7 @@ type sample struct {
 }
 
 var columns = []string{
-	"Threaded",
+	"Register",
 	"Optimized",
 	"JIT",
 	"JIT speedup",
@@ -100,7 +100,7 @@ func parse(path string) (map[string]map[string]sample, error) {
 		if out[spec.Name] == nil {
 			return nil, fmt.Errorf("missing benchmark output: %s", spec.Name)
 		}
-		for _, runtime := range []string{"threaded", "optimized", "jit"} {
+		for _, runtime := range []string{"register", "optimized", "jit"} {
 			if _, ok := out[spec.Name][runtime]; !ok {
 				return nil, fmt.Errorf("missing %s/%s", spec.Name, runtime)
 			}
@@ -141,7 +141,7 @@ func render(samples map[string]map[string]sample) string {
 	for _, name := range names {
 		row := samples[name]
 		values := []string{
-			value(row, "threaded"),
+			value(row, "register"),
 			value(row, "optimized"),
 			value(row, "jit"),
 			speedup(row),
@@ -168,7 +168,7 @@ func value(row map[string]sample, runtime string) string {
 }
 
 func speedup(row map[string]sample) string {
-	threaded, ok := row["threaded"]
+	interpreted, ok := row["register"]
 	if !ok {
 		return "—"
 	}
@@ -176,7 +176,7 @@ func speedup(row map[string]sample) string {
 	if !ok || jit.ns == 0 {
 		return "—"
 	}
-	return fmt.Sprintf("%.3g×", threaded.ns/jit.ns)
+	return fmt.Sprintf("%.3g×", interpreted.ns/jit.ns)
 }
 
 func formatSample(value sample) string {

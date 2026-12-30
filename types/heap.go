@@ -12,8 +12,9 @@ import (
 // references and collecting unreachable cycles. It is not safe for concurrent
 // use, and it MUST NOT be copied after first use.
 //
-// Address 0 is the runtime's null slot: Inc counts it like any slot, and
-// callers of Dec skip it. The methods that name an address take it unchecked,
+// Address 0 is the runtime's null slot, which is never counted: Retain and
+// Release skip it, and it MUST NOT be passed to Inc or Dec. The methods that
+// name an address take it unchecked,
 // for the runtime that owns the heap: a caller that cannot trust an address
 // checks it with Alive first.
 type Heap struct {
@@ -32,6 +33,8 @@ type Heap struct {
 	// reloaded reports a Reset since NewHeap, after which Recount paces from
 	// the live set alone.
 	reloaded bool
+	// closes reports that the heap has taken a value with a Close.
+	closes bool
 	// detached is the value Detach hands to its caller, which recycle must not
 	// keep.
 	detached Value
@@ -55,16 +58,7 @@ type Hooks struct {
 
 const heapRunway = 64
 
-var (
-	// ErrDetached is the panic of a container, such as a Map built with a nil heap,
-	// that must read, retain, or release a reference without a heap to do it in.
-	ErrDetached = errors.New("types: container is not bound to a heap")
-	// ErrForeign is the panic of a copy from a container bound to another heap,
-	// whose reference words name values in that heap.
-	ErrForeign = errors.New("types: container is bound to another heap")
-
-	errHook = errors.New("types: heap hook is not set")
-)
+var errHook = errors.New("types: heap hook is not set")
 
 // NewHeap returns an empty heap with room for capacity values that holds at
 // most limit slots, or any number when limit is 0.
@@ -90,37 +84,41 @@ func (h *Heap) Set(addr int, v Value) {
 }
 
 // Add stores v in a new slot with one reference and returns its address, for
-// the runtime that owns the heap. A container v must be bound to h: built on
-// h, or adopted through Adopt. It collects when the heap reaches its pace, and
-// calls Hooks.Exhaust when the limit is reached.
+// the runtime that owns the heap. It takes v with the references v holds, which
+// MUST be of h. It collects when the heap reaches its pace, and calls
+// Hooks.Exhaust when the limit is reached: when that panics, Add has released
+// what v references.
 func (h *Heap) Add(v Value) int {
 	collected := h.target > 0 && h.Live() >= h.target
 	if collected {
 		h.gc()
 	}
-	if addr, ok := h.reuse(v); ok {
-		h.track(v)
-		return addr
-	}
-
-	full := len(h.objects) == cap(h.objects)
-	limited := h.limit > 0 && len(h.objects) >= h.limit
-	if !collected && (full || limited) {
-		h.gc()
+	// The limit bounds the values in use: a slot freed past it is not reused
+	// while the heap is at it.
+	limited := h.exhausted()
+	if !limited {
 		if addr, ok := h.reuse(v); ok {
 			h.track(v)
 			return addr
 		}
+	}
+
+	full := len(h.objects) == cap(h.objects)
+	if !collected && (full || limited) {
+		h.gc()
 		// Collect may change the limit, so both tests are read again before
 		// either decides to refuse the value or to grow.
+		limited = h.exhausted()
+		if !limited {
+			if addr, ok := h.reuse(v); ok {
+				h.track(v)
+				return addr
+			}
+		}
 		full = len(h.objects) == cap(h.objects)
-		limited = h.limit > 0 && len(h.objects) >= h.limit
 	}
 	if limited {
-		if h.hooks.Exhaust == nil {
-			panic(errHook)
-		}
-		h.hooks.Exhaust()
+		h.exhaust(v)
 		return h.Add(v)
 	}
 
@@ -142,21 +140,6 @@ func (h *Heap) Add(v Value) int {
 	h.rc = append(h.rc, 1)
 	h.track(v)
 	return len(h.objects) - 1
-}
-
-// Adopt binds an unbound container v to h without changing any count and
-// reports whether v is bound to h. It reports false for a container bound to
-// another heap, and true for a value that is not a container.
-func (h *Heap) Adopt(v Value) bool {
-	switch v := v.(type) {
-	case *Array:
-		return v.adopt(h)
-	case *Struct:
-		return v.adopt(h)
-	case *Map:
-		return v.adopt(h)
-	}
-	return true
 }
 
 // Inc adds n references to addr, for the runtime that owns the heap.
@@ -203,11 +186,14 @@ func (h *Heap) Detach(addr int) Value {
 	return v
 }
 
-// Retain adds one reference to the value v refers to, null included, and
-// ignores a v that is not a reference, for the runtime that owns the heap.
+// Retain adds one reference to the value v refers to, and ignores null and a v
+// that is not a reference, for the runtime that owns the heap.
+//
+//gcassert:inline
 func (h *Heap) Retain(v Boxed) {
-	if v.Kind() == KindRef {
-		h.Inc(v.Ref(), 1)
+	// int32(v) is v.Ref() without the payload mask, as in Release.
+	if addr := int(int32(v)); v.IsRef() && addr != 0 {
+		h.rc[addr]++
 	}
 }
 
@@ -218,7 +204,7 @@ func (h *Heap) Retain(v Boxed) {
 //gcassert:inline
 func (h *Heap) Release(v Boxed) {
 	// int32(v) is v.Ref() without the payload mask, which keeps Release inlinable.
-	if addr := int(int32(v)); uint64(v)>>VBits == refTag && addr != 0 {
+	if addr := int(int32(v)); v.IsRef() && addr != 0 {
 		h.Dec(addr)
 	}
 }
@@ -248,16 +234,7 @@ func (h *Heap) Live() int {
 // the slot at addr allocated, so a replaced value keeps its address and count.
 // It is for the runtime that owns the heap.
 func (h *Heap) Dispose(addr int, old Value) {
-	var local [8]int
-	children := local[:0]
-	for _, ref := range h.refs(old) {
-		if ref != 0 {
-			children = append(children, int(ref))
-		}
-	}
-	for _, child := range children {
-		h.Dec(child)
-	}
+	h.drop(old)
 	h.finalize(addr, old)
 }
 
@@ -278,14 +255,14 @@ func (h *Heap) Recount(roots []Boxed) {
 			continue
 		}
 		addr := val.Ref()
-		if addr >= 0 && addr < len(h.rc) {
+		if addr > 0 && addr < len(h.rc) {
 			h.rc[addr]++
 		}
 	}
 	for addr := 1; addr < len(h.objects); addr++ {
 		for _, ref := range h.refs(h.objects[addr]) {
 			child := int(ref)
-			if child >= 0 && child < len(h.rc) {
+			if child > 0 && child < len(h.rc) {
 				h.rc[child]++
 			}
 		}
@@ -372,14 +349,23 @@ func (h *Heap) Room() int {
 	return h.target - h.Live()
 }
 
+// Closes reports whether the heap has taken a value with a Close, whose
+// release MUST run at once.
+func (h *Heap) Closes() bool {
+	return h.closes
+}
+
 // Limit returns the most slots the heap holds, or 0 for any number.
 func (h *Heap) Limit() int {
 	return h.limit
 }
 
-// SetLimit sets the most slots the heap holds; 0 lifts it.
-func (h *Heap) SetLimit(n int) {
+// SetLimit sets the most slots the heap holds, 0 lifting the limit, and
+// returns the one it replaces.
+func (h *Heap) SetLimit(n int) int {
+	old := h.limit
 	h.limit = n
+	return old
 }
 
 // Bases returns the addresses of the arrays holding the values and their
@@ -387,6 +373,36 @@ func (h *Heap) SetLimit(n int) {
 // grows.
 func (h *Heap) Bases() (objects, rc uintptr) {
 	return uintptr(unsafe.Pointer(unsafe.SliceData(h.objects))), uintptr(unsafe.Pointer(unsafe.SliceData(h.rc)))
+}
+
+// exhaust calls Hooks.Exhaust for Add of v, and releases what v references
+// when it panics.
+func (h *Heap) exhaust(v Value) {
+	freed := false
+	defer func() {
+		if !freed {
+			h.drop(v)
+		}
+	}()
+	if h.hooks.Exhaust == nil {
+		panic(errHook)
+	}
+	h.hooks.Exhaust()
+	freed = true
+}
+
+// drop releases what v references.
+func (h *Heap) drop(v Value) {
+	var local [8]int
+	children := local[:0]
+	for _, ref := range h.refs(v) {
+		if ref != 0 {
+			children = append(children, int(ref))
+		}
+	}
+	for _, child := range children {
+		h.Dec(child)
+	}
 }
 
 func (h *Heap) reuse(v Value) (int, bool) {
@@ -400,7 +416,13 @@ func (h *Heap) reuse(v Value) (int, bool) {
 	return addr, true
 }
 
-// track counts a newly allocated value the free lists may later keep.
+// exhausted reports whether the values in use have reached the limit.
+func (h *Heap) exhausted() bool {
+	return h.limit > 0 && h.Live() >= h.limit
+}
+
+// track counts a newly allocated value the free lists may later keep, and
+// notes a value with a Close.
 //
 //gcassert:inline
 func (h *Heap) track(v Value) {
@@ -411,6 +433,8 @@ func (h *Heap) track(v Value) {
 		}
 	case *Array:
 		h.arrays.add()
+	case io.Closer:
+		h.closes = true
 	}
 }
 
@@ -552,7 +576,7 @@ func (h *Heap) recycle(v Value, escaped bool) {
 		if escaped {
 			h.structs.put(v)
 		} else if h.structs.room() {
-			*v = Struct{}
+			*v = Struct{binding: v.binding}
 			h.structs.put(v)
 		}
 	case *Array:
@@ -561,7 +585,6 @@ func (h *Heap) recycle(v Value, escaped bool) {
 			clear(v.elems[:cap(v.elems)])
 			v.Typ = nil
 			v.elems = v.elems[:0]
-			v.heap = nil
 			h.arrays.put(v)
 		}
 	}

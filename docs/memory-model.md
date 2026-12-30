@@ -7,7 +7,7 @@ Heap storage, reference ownership, RC, cycle collection.
 | Concern | Owner |
 |---|---|
 | Heap / RC | `types/heap.go` |
-| Threaded ownership | `interp/threaded.go` |
+| Stack-code ownership | `interp/stack_ops.go` |
 | Host heap API | `interp/host.go` |
 | Heap object types and their ownership | `types/array.go`, `struct.go`, `map.go` |
 | Boxed values | `types/boxed.go` |
@@ -20,9 +20,9 @@ Heap storage, reference ownership, RC, cycle collection.
 - `Heap.Dec` is iterative.
 - `types.Heap` holds the slots, their counts, the free list, and the struct and array free lists; `interp.Interpreter` embeds it by value and reaches its runtime through `Hooks` (`Exhaust`, `Fault`, `Finalize`, `Collect`).
 
-Native execution MUST preserve the threaded ownership totals.
+Native execution MUST preserve the stack-code ownership totals.
 
-While native code runs, the tcache (`jit-internals.md`, Reserve) owns the structs and arrays it built ahead: each is a live slot of count 1 that no program value references. `HeapLen` and `RefCount` can read higher than threaded execution would until the tcache is returned. It is returned at every return to the interpreter at native depth 0, so after `Run` the heap holds only what the program owns, and an array it returns is reused at once, not only at Reset, since no host could have loaded it; a heap limit counts cached slots, and reaching it returns the tcache before it fails.
+While native code runs, the tcache (`jit-internals.md`, Reserve) owns the structs and arrays it built ahead: each is a live slot of count 1 that no program value references. `HeapLen` and `RefCount` can read higher than stack execution would until the tcache is returned. It is returned at every return to the interpreter at native depth 0, so after `Run` the heap holds only what the program owns, and an array it returns is reused at once, not only at Reset, since no host could have loaded it; a heap limit counts cached slots, and reaching it returns the tcache before it fails.
 
 ## Transfers
 
@@ -34,15 +34,16 @@ While native code runs, the tcache (`jit-internals.md`, Reserve) owns the struct
 | stack push | takes ownership |
 | stack load | borrows slot ownership |
 | local/global/upvalue store | retains new, releases old |
-| `CLOSURE_NEW` | transfers function/capture ownership |
+| `CLOSURE_NEW` | the closure retains the function and each capture; the operands are released |
 | `RETURN` | releases frame-owned values |
 | native call to a borrowed parameter | caller keeps ownership; materialization restores it |
-| native `RESUME` of a fresh body | moves the handle's reference to the prompt and the callee reference to the body's frame, as threaded `RESUME` does; materialization rebuilds both |
-| native `SUSPEND` and `RESUME` of a suspended body | moves the slots and stacks of the body's frame and of every frame above it into the handle's image and back, and the handle between the prompt and the clause, as threaded `SUSPEND` and `RESUME` do; each unwinding activation retains the arguments it lent its callee, which the image's callee frame then owns, as materialization does, and its rewind releases them; an inner prompt's handle moves into the image with its reference, as threaded `SUSPEND` captures it, and back to a native prompt on rewind; native code and Go share writing the image (`jit-internals.md`, Exits, Suspend); the handle suspended to is re-armed when the prompt holds its only reference, and otherwise Go moves the image to a new handle the prompt then owns and leaves the old one consumed with its other holders (`ExitSuspend`), as threaded `SUSPEND` does |
-| served `RESUME` or `RESUME_THROW` (`ExitResume`) | native code hands the values and the handle, each owned, to threaded `RESUME`, which runs on a stand-in frame and leaves the results or the clause's values and handle owned in the callee frame's slots, as a served call leaves its results |
-| container opcode (`array.*`, `struct.*`, `map.*`) | as the container method it runs (Container Ownership) |
+| native `RESUME` of a fresh body | moves the handle's reference to the prompt and the callee reference to the body's frame, as stack-code `RESUME` does; materialization rebuilds both |
+| native `SUSPEND` and `RESUME` of a suspended body | moves the slots and stacks of the body's frame and of every frame above it into the handle's image and back, and the handle between the prompt and the clause, as stack-code `SUSPEND` and `RESUME` do; each unwinding activation retains the arguments it lent its callee, which the image's callee frame then owns, as materialization does, and its rewind releases them; an inner prompt's handle moves into the image with its reference, as stack-code `SUSPEND` captures it, and back to a native prompt on rewind; native code and Go share writing the image (`jit-internals.md`, Exits, Suspend); the handle suspended to is re-armed when the prompt holds its only reference, and otherwise Go moves the image to a new handle the prompt then owns and leaves the old one consumed with its other holders (`ExitSuspend`), as stack-code `SUSPEND` does |
+| served `RESUME` or `RESUME_THROW` (`ExitResume`) | native code hands the values and the handle, each owned, to stack-code `RESUME`, which runs on a stand-in frame and leaves the results or the clause's values and handle owned in the callee frame's slots, as a served call leaves its results |
+| value opcode (`interp/ops.go`) | borrows its operands and retains what it stores; a result belongs to the caller. The stack handler writes the results, then releases each operand that can name a heap cell, so a trap leaves every operand |
+| `array.get`, `struct.get`, `array.new`, `array.append`, `struct.new`, `map.new` | as the container method it runs (Container Ownership), then the operands are released |
 
-Transfers `MUST` preserve counts exactly. Native execution `MAY` borrow backing storage, but deopt/exits `MUST` restore interpreter ownership.
+Transfers `MUST` preserve counts exactly. Native execution `MAY` borrow backing storage, but deopt/exits `MUST` restore interpreter ownership. It `MAY` also defer a release to its next exit (`jit-internals.md`, Release buffer), but never once the heap holds a value with a `Close`.
 
 ## Map Storage
 
@@ -50,7 +51,7 @@ Transfers `MUST` preserve counts exactly. Native execution `MAY` borrow backing 
 
 The key kind (`MapType.KeyKind`, which is `KindAny` for an `any` key) fixes how a key is stored and compared. `value-representation.md`, Map Key Words, owns the table word each key kind stores and how it matches.
 
-An `i64` key outside the inline range is a map-owned `I64` heap cell: `Store` and `Swap` adopt the incoming cell when the caller holds the only reference, else copy it, and release a cell whose value fits inline. `Range` lends the cell; `map.iter` hands out fresh copies, so a guest never holds the map's own cell. `Accepts` is the check before a key enters: a scalar fits unless the map is keyed by a reference type, and a reference fits a `string` map when it is a `String`, an `i64` map when it is an `I64`, and any other reference-keyed map always; an `any` map also takes a scalar.
+An `i64` key outside the inline range is an `I64` heap cell, which the map shares with its other owners: a miss retains it, and a cell whose value fits inline becomes the inline word, which has no count. `Range` lends the cell; `map.iter` hands out fresh copies. `Accepts` is the check before a key enters: a scalar fits unless the map is keyed by a reference type, and a reference fits a `string` map when it is a `String`, an `i64` map when it is an `I64`, and any other reference-keyed map always; an `any` map also takes a scalar.
 
 | Part | Contract |
 |---|---|
@@ -64,39 +65,7 @@ Native code serves maps of every key kind (`i1`, `i8`, `i32`, `i64`, `f32`, `f64
 
 ## Container Ownership
 
-An `Array`, `Struct`, or `Map` owns the references its words hold and releases them through the heap it is bound to. A constructor binds the container to the heap it is given. A container built with a nil heap is unbound, and `Heap.Adopt` binds it without changing a count; `Interpreter.Alloc`, `Push`, and `Store` adopt through it, and `Heap.Add` takes only a container already bound to its heap. Those three return `ErrTypeMismatch` for a container bound to another heap. An unbound container panics with `ErrDetached` when it must reach a heap: to release a reference, or, for a map, to read a reference key.
-
-Every method finishes its structural change before it releases anything, so a finalizer (`io.Closer.Close`) that reaches the container sees it whole. `Heap.Retain` counts `null`; `Heap.Release`, and the release of a reclaimed or replaced value's references, skip it, so `null`'s count never falls and a `null` word is never owed a release.
-
-| `Array` method | Ownership |
-|---|---|
-| `NewArray(heap, typ, size)` | `size` zero values: a reference element is the `null` word |
-| `Index` | borrows |
-| `SetIndex` | takes the new word, releases the replaced one |
-| `SwapIndex` | takes the new word; the replaced one moves to the caller |
-| `Fill(v, from, n)` | takes one reference to `v` and adds `n-1`; `n` not positive releases `v`; releases the replaced words |
-| `Copy(at, src, from, n)` | retains the copied words, `null` included, and releases the replaced words; `src` may be the array itself |
-| `Append` | takes the words |
-| `Delete` | the removed word moves to the caller; the vacated word becomes `null` |
-| `Clone` | a bound copy retains every reference, `null` included; an unbound copy shares its words |
-
-| `Struct` method | Ownership |
-|---|---|
-| `Field`, `FieldByName` | borrows |
-| `SetField` | takes the new word; a reference field releases the replaced one |
-| `SwapField` | reference field: takes the new word; the replaced one moves to the caller |
-| `Raw`, `SetRaw` | the stored word, uncounted; `SetRaw` `MUST NOT` name a reference field |
-| `Clone` | as `Array.Clone` |
-
-| `Map` method | Key | Value |
-|---|---|---|
-| `Load` | borrowed | borrowed |
-| `Store` | taken; a hit keeps the first key and releases the incoming one | taken; a hit releases the replaced value |
-| `Swap` | taken as `Store` | taken; a hit returns the replaced value to the caller unreleased |
-| `LoadAndDelete` | borrowed; the stored key is released | moves to the caller |
-| `Delete` | borrowed; the stored key is released | released |
-| `Clear` | every key released once | every value released once |
-| `Clone` | a bound copy retains every ref, `null` included | same |
+A value that holds references counts them itself: an `Array`, a `Struct`, a `Map`, a `Closure`, and an `Error`. A method borrows every word it is given: it retains what it stores, makes the change, and then releases what the change removed, so a finalizer (`io.Closer.Close`) that reaches the container sees it whole. A word a method returns is lent while the container still holds it; a word the container no longer holds (`SwapIndex`, `SwapField`, `Swap`, `LoadAndDelete`) comes with its reference. `null` is never counted: `Heap.Retain` and `Heap.Release` skip it, as does the release of a reclaimed or replaced value's references. A container lives in the heap its constructor is given; `Heap.Add` takes a value with the references it holds and releases them when it refuses the value, and `Interpreter.Alloc`, `Push`, and `Store` return `ErrTypeMismatch` for a container of another heap. A host view holds no reference, so a word it returns comes with one. `Map.Zero` is null or a scalar, and `UPVAL_SET` writes a closure's upvalue slot as an opcode writes a local, with its own retain and release.
 
 Indexes behave like Go indexing: an index out of range panics. The interpreter checks every index before it calls a method.
 
@@ -143,11 +112,13 @@ A container is bound to one heap and holds addresses of it, so `Copy` builds a n
 | closure | a new closure over the function and copies of its upvalues |
 | fresh continuation | a new fresh continuation over a copy of its callee; a guest `CONT_NEW` over a host function is copied, and the host function is shared |
 
-Nothing else copies and is `ErrTypeMismatch`: a continuation that has run or is suspended, a walker, a continuation whose body is a Go function made by `NewContinuation`, which holds no callee to copy, an error, which is mutable, a host view (a constant one included, which stays visible through `const.get`), a value with a `Close`, which each heap's finalizer would run, and a `Traceable` host value, whose `Refs` name addresses of `src`, such as a task future or channel. A host value shared across interpreters, `HostFunction` included, `MUST` be safe for concurrent use. A value reached twice is copied once, so sharing and cycles survive. A failed copy, `ErrTypeMismatch` or `ErrHeapExhausted`, leaves the receiver no reference to the partial copy: the one reference to the partial root is released, and a container the copy had already linked into a cycle is garbage until the next collection frees it.
+Nothing else copies and is `ErrTypeMismatch`: a continuation that has run or is suspended, a walker, a continuation whose body is a Go function made by `NewContinuation`, which holds no callee to copy, an error, which is mutable, a host view (a constant one included, which stays visible through `const.get`), a value with a `Close`, which each heap's finalizer would run, and a `Traceable` host value, whose `Refs` name addresses of `src`, such as a task future or channel. A host value shared across interpreters, `HostFunction` included, `MUST` be safe for concurrent use. A value reached twice is copied once, so sharing and cycles survive. A failed copy, `ErrTypeMismatch` or `ErrHeapExhausted`, leaves the receiver no reference to the partial copy: the copier releases its reference to each copy it made, and a container the copy had already linked into a cycle is garbage until the next collection frees it.
 
 ## Representation
 
-A heap object keeps its Go representation type for its lifetime and, for a struct, array, or map, its declared type (`Type().Equals`). A scalar cell, a `String`, a `Function`, a `Closure`, and a continuation are immutable: `Interpreter.Store` returns `ErrTypeMismatch` for any of them as the target, and for a value that would change another slot's representation. A map keys a string by its cell, and native code reads a scalar cell once and keeps its value raw, so neither may change under an alias. Optimizer guards on a shape rely on this. A value borrowed by `Load` keeps it too: a host changes a container only through its methods, while it holds a counted reference.
+A heap object keeps its Go representation type for its lifetime and, for a struct, array, or map, its declared type (`Type().Equals`). A scalar cell, a `String`, a `Function`, a `Closure`, and a continuation are immutable: `Interpreter.Store` returns `ErrTypeMismatch` for any of them as the target, and for a value that would change another slot's representation. A map keys a string by its cell, and native code reads a scalar cell once and keeps its value raw, so neither may change under an alias. Optimizer guards on a shape rely on this. A value borrowed by `Load` keeps it too: a host changes a container only through its methods, while it holds a counted reference. A typed array is a slice, so every one crossing to or from the host (`Load`, `Store`, `Alloc`, `Push`, `Pop`, `Retain`) takes a header of its own over the same elements: `array.append` grows the heap's header, in place in native code, and never the length of a slice the host holds. A value read straight from `Heap().At` is the heap's own header.
+
+Which wide `i64` values share an `I64` cell is not promised: stack, register, and native code may box equal values in one cell or in several, so the number of cells and their counts (`HeapLen`, `RefCount`, and when a heap limit trips) may differ between them. Their values never do, and `ref.eq` compares them by value.
 
 A finalizer (`io.Closer.Close`) runs as host code with the VM mid-instruction: it `MUST NOT` write a local or a global (`SetLocal`, `SetGlobal`, and a call of a VM function return `ErrHostCall`), since optimized code holds both across a release.
 
@@ -181,9 +152,9 @@ Published strings are immutable. Concatenation `MAY` reuse interpreter-local app
 
 `Reset` invalidates runtime objects and may reuse cleared generic-array storage; reused headers `MUST` have no prior type or contents.
 
-Constants load through one path at construction and at `Reset`. A constant `Array`, `Struct`, or `Map` `MUST` be unbound and hold no reference word except null, wide i64 keys and values included, because an address names a slot of some other heap; `program.Verify` rejects one with `ErrConstantRef`, and nested references go through `ArrayLiteral`, `StructLiteral`, and `MapLiteral`. Each interpreter `MUST` own a copy of every mutable constant (arrays, structs, maps, errors), so mutation never reaches the program or another interpreter, and `Reset` `MUST` reload them at unchanged heap addresses with initial contents and no ref into the dynamic region.
+Constants load through one path at construction and at `Reset`. An `Array`, `Struct`, or `Map` lives in one heap, so it is not a constant: `program.Verify` rejects one with `ErrConstantRef`, and a program spells it as an `ArrayLiteral`, `StructLiteral`, or `MapLiteral`. Each interpreter `MUST` own a copy of every mutable constant (arrays, structs, maps, errors), so mutation never reaches the program or another interpreter, and `Reset` `MUST` reload them at unchanged heap addresses with initial contents and no ref into the dynamic region.
 
-Host-backed views (`HostArray`, `HostStruct`, `HostMap`) are the exception: they address Go memory and are not cloned, so a host view used as a constant stays shared with the host and with other interpreters, and `Reset` `MUST NOT` be expected to restore what writes through it changed.
+Host-backed views (`HostArray`, `HostStruct`, `HostMap`) are the exception: they address Go memory and are not cloned, so a host view used as a constant stays shared with the host and with other interpreters, and `Reset` `MUST NOT` be expected to restore what writes through it changed. Their methods borrow what they are passed, as Container Ownership states.
 
 Host refs use the same retain/release model. Host values `MUST NOT` implicitly own VM refs; a value returned by `Marshal` owns the refs it holds until the VM takes it. A host value that is `types.Traceable` owns exactly the refs its `Refs` reports. A scheduler, such as `task`, also owns refs `Refs` does not report, for example a parked task's continuation; the collector counts them as external roots. `tasks.md` Ownership owns who releases each. Per-API ownership belongs to `host-integration.md`.
 

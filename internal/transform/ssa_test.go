@@ -38,7 +38,6 @@ func pipeline() *pass.Pipeline[*ssa.Function] {
 	pipeline.Add(transform.NewFoldPass())
 	pipeline.Add(transform.NewPromotePass())
 	pipeline.Add(transform.NewCSEPass())
-	pipeline.Add(transform.NewGuardPass())
 	pipeline.Add(transform.NewLICMPass())
 	pipeline.Add(transform.NewDCEPass())
 	return pipeline
@@ -302,8 +301,9 @@ func storedToBoth() []*program.Program {
 	return []*program.Program{prog}
 }
 
+// otherStruct is a struct type a struct of one i32 field casts to, not equal to it.
 func otherStruct() *types.StructType {
-	return types.NewStructType(types.NewStructField(types.TypeF64()))
+	return types.NewStructType()
 }
 
 // loadedThenStored reads a capture and stores it, on one branch, to a slot of
@@ -510,8 +510,9 @@ func sliceProgram(array types.Type) *program.Program {
 	bytes := types.NewArrayType(types.TypeI8())
 	fn := sliceFunction(array)
 	return program.New([]instr.Instruction{
-		instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
-		program.WithConstants(fn, types.TypedArray[int8]{1, 2, 3, 4}), program.WithGlobals(bytes), program.WithTypes(bytes))
+		instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.GLOBAL_SET, 1), instr.MustNew(instr.GLOBAL_GET, 1),
+		instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+		program.WithConstants(fn, types.TypedArray[int8]{1, 2, 3, 4}), program.WithGlobals(bytes, types.TypeAny()), program.WithTypes(bytes))
 }
 
 func TestNewSSAPass(t *testing.T) {
@@ -941,7 +942,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("eliminates a repeated computation over a repeated load", func(t *testing.T) {
 		pipeline := pass.NewPipeline[*ssa.Function]()
-		pipeline.Add(transform.NewForwardPass())
+		pipeline.Add(transform.NewForwardPass(false))
 		pipeline.Add(transform.NewCSEPass())
 		pipeline.Add(transform.NewDCEPass())
 
@@ -1873,7 +1874,9 @@ func TestSSAPass_Run(t *testing.T) {
 			changed bool
 		}{
 			"a slice of a typed array":    {array: bytes, changed: true},
-			"a slice of an untyped array": {array: types.TypeAny()},
+			"a slice of an untyped array": {array: types.TypeAny(), changed: true},
+			// The slice has the array's type, which does not fit the home.
+			"a slice of an array of another type": {array: types.NewArrayType(types.TypeAny())},
 		} {
 			for pipelineName, pipeline := range map[string]*pass.Pipeline[*ssa.Function]{"identity": pass.NewPipeline[*ssa.Function](), "optimized": o3()} {
 				prog := sliceProgram(tc.array)
@@ -2103,13 +2106,13 @@ func TestSSAPass_Run(t *testing.T) {
 
 			emitted := opcodesOf(got.Constants[0].(*types.Function).Code)
 			sequence := []instr.Opcode{instr.DUP, instr.REF_TEST, instr.I32_EQZ, instr.BR_IF, instr.REF_CAST}
-			fused := 0
+			kept := 0
 			for i := range emitted {
 				if slices.Equal(emitted[i:min(i+len(sequence), len(emitted))], sequence) {
-					fused++
+					kept++
 				}
 			}
-			require.Equal(t, 2, fused)
+			require.Equal(t, 2, kept)
 			for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
 				values, message, _ := executionResult(t, got, opts...)
 				require.Equal(t, wantErr, message)
@@ -2395,7 +2398,7 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("keeps the source of the operation that survives a merge of repeated computations", func(t *testing.T) {
 		pipeline := pass.NewPipeline[*ssa.Function]()
-		pipeline.Add(transform.NewForwardPass())
+		pipeline.Add(transform.NewForwardPass(false))
 		pipeline.Add(transform.NewCSEPass())
 		pipeline.Add(transform.NewDCEPass())
 
@@ -2498,10 +2501,10 @@ func TestSSAPass_Run(t *testing.T) {
 	})
 
 	t.Run("restores a function whose fault is reported at a literal holding it", func(t *testing.T) {
-		fn := sliceFunction(types.TypeAny())
+		fn := sliceFunction(types.NewArrayType(types.TypeAny()))
 		literal := &types.ArrayLiteral{Typ: types.NewArrayType(types.TypeAny()), Elems: []types.Value{fn}}
 		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)},
+			instr.MustNew(instr.REF_NULL), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)},
 			program.WithConstants(literal, fn, types.TypedArray[int8]{1, 2, 3, 4}), program.WithGlobals(types.NewArrayType(types.TypeI8())))
 		require.NoError(t, program.Verify(prog))
 		before := fn.Code
@@ -2514,11 +2517,12 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("keeps the functions that verify and restores the ones that do not", func(t *testing.T) {
 		bytes := types.NewArrayType(types.TypeI8())
-		good, first, second := sliceFunction(bytes), sliceFunction(types.TypeAny()), sliceFunction(types.TypeAny())
+		anys := types.NewArrayType(types.TypeAny())
+		good, first, second := sliceFunction(bytes), sliceFunction(anys), sliceFunction(anys)
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
-			instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
-			instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
+			instr.MustNew(instr.REF_NULL), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+			instr.MustNew(instr.REF_NULL), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
 			program.WithConstants(good, first, second, types.TypedArray[int8]{1, 2, 3, 4}), program.WithGlobals(bytes))
 		require.NoError(t, program.Verify(prog))
 		good.Positions, first.Positions, second.Positions = positioned(good.Code, 0), positioned(first.Code, 0), positioned(second.Code, 0)
@@ -2555,14 +2559,14 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("round-trips a function held at two constant slots once", func(t *testing.T) {
 		fn := types.NewFunctionBuilder(&types.FunctionType{
-			Params:  []types.Type{types.TypeAny(), types.TypeI32()},
+			Params:  []types.Type{types.NewArrayType(types.TypeAny()), types.TypeI32()},
 			Returns: []types.Type{types.TypeI32(), types.TypeI32()}}).
 			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 3).Emit(instr.ARRAY_SLICE).
 			Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.SWAP).
 			Emit(instr.GLOBAL_SET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 3).Emit(instr.I32_ADD).
 			Emit(instr.RETURN).MustBuild()
 		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+			instr.MustNew(instr.REF_NULL), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 			program.WithConstants(fn, fn, types.TypedArray[int8]{1, 2, 3, 4}), program.WithGlobals(types.NewArrayType(types.TypeI8())))
 		require.NoError(t, program.Verify(prog))
 		before := fn.Code
@@ -2588,14 +2592,14 @@ func TestSSAPass_Run(t *testing.T) {
 
 	t.Run("drops the constants a declined function added", func(t *testing.T) {
 		fn := types.NewFunctionBuilder(&types.FunctionType{
-			Params:  []types.Type{types.TypeAny(), types.TypeI32()},
+			Params:  []types.Type{types.NewArrayType(types.TypeAny()), types.TypeI32()},
 			Returns: []types.Type{types.TypeI32(), types.TypeI1()}}).
 			Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 3).Emit(instr.ARRAY_SLICE).
 			Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.SWAP).
 			Emit(instr.GLOBAL_SET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_LT_S).
 			Emit(instr.RETURN).MustBuild()
 		prog := program.New([]instr.Instruction{
-			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+			instr.MustNew(instr.REF_NULL), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 			program.WithConstants(fn, types.TypedArray[int8]{1, 2, 3, 4}), program.WithGlobals(types.NewArrayType(types.TypeI8())))
 		require.NoError(t, program.Verify(prog))
 		before := prog.String()
@@ -3248,19 +3252,19 @@ func generatedProgram(t *testing.T, random *rand.Rand) *program.Program {
 		program.WithTypes(types.NewArrayType(types.TypeI32())))
 }
 
-// agreedResult runs prog threaded and compiled, which must agree and not fail.
+// agreedResult runs prog in stack code and compiled, which must agree and not fail.
 func agreedResult(t *testing.T, prog *program.Program) []types.Value {
 	t.Helper()
-	threaded, message, _ := executionResult(t, prog, interp.WithThreshold(-1), interp.WithFuel(1<<24))
+	interpreted, message, _ := executionResult(t, prog, interp.WithThreshold(-1), interp.WithFuel(1<<24))
 	require.Empty(t, message)
 	native, message, _ := executionResult(t, prog, interp.WithFuel(1<<24))
 	require.Empty(t, message)
-	require.Equal(t, threaded, native)
-	return threaded
+	require.Equal(t, interpreted, native)
+	return interpreted
 }
 
 // requireSameRun rewrites a copy of prog through pipeline and requires the copy to
-// do what prog does, references included, threaded and compiled.
+// do what prog does, references included, in stack code and compiled.
 func requireSameRun(t *testing.T, prog *program.Program, pipeline *pass.Pipeline[*ssa.Function]) *program.Program {
 	t.Helper()
 	require.NoError(t, program.Verify(prog))

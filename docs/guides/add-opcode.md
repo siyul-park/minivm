@@ -11,9 +11,9 @@ End-to-end checklist.
 | opcode value | `instr/opcode.go` |
 | mnemonic/width/stack effects | `instr/type.go` |
 | verifier | `program/verify.go` |
-| threaded lowering | `internal/codegen/` |
-| fusion patterns | `internal/codegen/pattern.go` |
-| generated handlers | `interp/threaded.go` |
+| declaration and meaning | `interp/ops.go`, in the order of the instruction set |
+| handler generation | `internal/codegen/` |
+| generated tables | `interp/stack_ops.go`, `interp/register_ops.go` |
 | ARM64 encoding | `internal/asm/arm64/` |
 | SSA operation, effects, verify rule | `internal/ssa/` |
 | opcode↔operation table | `internal/transform/opcode.go` |
@@ -40,21 +40,35 @@ The agent `MUST` change `checker.step` only when metadata cannot validate the in
 
 The verifier `MUST` reject statically malformed bytecode and `MUST` leave runtime-dependent behavior to runtime.
 
-## Threaded Semantics
+## Declaration
 
-The agent `MUST` add one domain emitter, register it once in `internal/codegen/lower.go`, then run `make generate`.
+Every opcode is declared once: a handwritten Go function in `interp/ops.go` marked `//op:<mnemonic>`. Its signature says what `internal/codegen` generates; the generator fails on an opcode with no declaration, or two.
 
-The emitter serves standalone and fused lowering from one semantic implementation. Patterns select sequences and compile-time guards only.
+| Kind | Signature | Generated |
+|---|---|---|
+| value | a function over the operands, lowest on the stack first, such as `func i32Add(x, y int32) int32` | a handler of each tier, one per representation of the operands |
+| stack | `func(c *stackCompiler) func(*Interpreter)`, which decodes the immediates and returns the handler | nothing: the table holds the function |
+| register | `func(n *node, i *Interpreter) *node`, for an opcode that has a stack declaration | nothing: the table holds the function |
 
-The agent `MUST NOT` edit `interp/threaded.go` directly.
+An opcode that computes a value from its operands is a value declaration. One that needs the frame, the stack, or immediates is a stack declaration, and also a register declaration where register code runs it itself.
 
-The agent `MUST` preserve:
+A value signature reads:
 
-- compile-time IP advancement by the first absorbed instruction width;
-- runtime IP advancement by exact instruction width;
-- stack bounds checks;
-- borrow/retain/release ownership;
-- existing runtime error/panic conventions.
+| In the signature | Meaning |
+|---|---|
+| `i *Interpreter`, first | the function retains, boxes, allocates, or runs host code |
+| `types.Type` or a `*types.…Type`, next, for an opcode that indexes a type | the immediate, resolved when the handler is built |
+| a Go scalar | the decoded operand |
+| a heap object type | the object a ref names; several functions of one opcode become a type switch, and no match is `ErrTypeMismatch` |
+| `types.Boxed` | the word itself |
+| result: a scalar, `types.Value`, `types.Boxed` | boxed; allocated; stored as it is, owned by the caller |
+| second result `bool`; last result `error` | an `i1` pushed on top; the trap |
+
+A value function `MUST` borrow its operands and never release one, retain what it stores, and leave everything as it was when it returns a trap or panics. A function generic over `types.Scalar` is one operation per typed array.
+
+A stack handler `MUST` advance `c.ip` by the instruction's width when it is built, advance the frame's `ip` by it when it runs, check stack bounds, and balance the references it takes.
+
+The agent `MUST` run `make generate` after changing a declaration, and `MUST NOT` edit a generated file. Generated output `MUST` contain no timestamps or absolute paths; `make check-generated` fails on stale output.
 
 ## Native
 
@@ -62,15 +76,15 @@ An opcode the native tier does not lower stays an `exec` and is handled by the e
 
 1. add the SSA operation to `internal/ssa/operation.go`, named `domain.verb`, with its effects and its type and arity rule in `internal/ssa/verify.go`;
 2. add its row to `internal/transform/opcode.go`, the one table relating opcode to operation, condition, and lanes;
-3. add its `Lower` case to `internal/jit/arm64/machine.go`.
+3. add its unit, the function that lowers it, and its row in `units` to `internal/jit/arm64/ops.go`; a unit is the steps of the operation in order, and steps that units share live in `machine.go` or beside them.
 
 A new lowering `MUST`:
 
-- return `false` before changing lowering state when unsupported;
-- preserve the threaded ownership and failure semantics;
+- call `compile.Driver.Serve` before it emits a row when it cannot lower the operation as it stands;
+- preserve the stack-code ownership and failure semantics;
 - use the runtime contract in `jit-internals.md` rather than duplicate interpreter behavior.
 
-See `jit-internals.md` and `internal/jit/arm64/machine.go` for the current set.
+See `jit-internals.md` and `units` in `internal/jit/arm64/ops.go` for the current set.
 
 ## Tests
 

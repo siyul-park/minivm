@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"reflect"
-	"slices"
 	"sync"
 	"unsafe"
 
@@ -14,7 +13,10 @@ import (
 )
 
 // Marshaler converts values of one Go type into VM values. Register one with
-// WithMarshaler to override how the built-in codec handles that type.
+// WithMarshaler to override how the built-in codec handles that type. A
+// types.Boxed reference it returns is lent: a container built from it retains
+// it. A Marshaler that made a value returns the value itself, not a reference
+// it allocated, which nobody would release.
 type Marshaler interface {
 	// Marshal converts the value at p. p addresses a live Go value of the
 	// registered type and is valid only for the duration of the call.
@@ -38,7 +40,13 @@ type Encoder struct {
 	interp   *Interpreter
 	registry *Registry
 	seen     map[visit]bool
-	owned    []int
+	// owned holds the references the conversion took, all released at its end:
+	// what it built counts its own.
+	owned []int
+	// words is a stack of the words converted for the containers under way. A
+	// container is built once every word of it is converted, so a conversion
+	// that fails leaves none that counts.
+	words []types.Boxed
 }
 
 // visit is one Go value being converted: a slice and its first element share an
@@ -198,19 +206,16 @@ func marshalFunc(t reflect.Type, typ *types.FunctionType) MarshalerFunc {
 // marshalStruct writes exported fields into a VM struct.
 func marshalStruct(vm *types.StructType, fields []field) MarshalerFunc {
 	return func(e *Encoder, p unsafe.Pointer) (types.Value, error) {
-		out := types.NewStruct(&e.interp.heap, vm)
-		for idx, f := range fields {
+		base := len(e.words)
+		defer func() { e.words = e.words[:base] }()
+		for _, f := range fields {
 			boxed, err := f.conversion.box(e, unsafe.Add(p, f.offset))
 			if err != nil {
 				return nil, fmt.Errorf("struct field %s: %w", f.name, err)
 			}
-			if vm.Fields[idx].Kind == types.KindI64 {
-				out.SetRaw(idx, uint64(e.interp.unboxI64(&boxed)))
-			} else {
-				out.SetField(idx, boxed)
-			}
+			e.words = append(e.words, boxed)
 		}
-		return out, nil
+		return types.NewStruct(&e.interp.heap, vm, e.words[base:]...), nil
 	}
 }
 
@@ -277,22 +282,25 @@ func marshalArray(t reflect.Type, at *types.ArrayType, elem *conversion) Marshal
 		return typedArray(bounds, stride, func(p unsafe.Pointer) float64 { return *(*float64)(p) })
 	}
 	return func(e *Encoder, p unsafe.Pointer) (types.Value, error) {
-		base, n := bounds(p)
-		if base != nil {
-			v := visit{base, t}
+		elems, n := bounds(p)
+		if elems != nil {
+			v := visit{elems, t}
 			if !e.enter(v) {
 				return nil, fmt.Errorf("%w: %s", ErrMarshalCycle, t)
 			}
 			defer e.leave(v)
 		}
-		array := types.NewArray(&e.interp.heap, at, n)
+		base := len(e.words)
+		defer func() { e.words = e.words[:base] }()
 		for idx := range n {
-			boxed, err := elem.box(e, unsafe.Add(base, uintptr(idx)*stride))
+			boxed, err := elem.box(e, unsafe.Add(elems, uintptr(idx)*stride))
 			if err != nil {
 				return nil, fmt.Errorf("array element %d: %w", idx, err)
 			}
-			array.SetIndex(idx, boxed)
+			e.words = append(e.words, boxed)
 		}
+		array := types.NewArray(&e.interp.heap, at, 0)
+		array.Append(e.words[base:]...)
 		return array, nil
 	}
 }
@@ -342,6 +350,8 @@ func marshalMap(t reflect.Type, mt *types.MapType, key, elem *conversion) Marsha
 		}
 		rv := reflect.NewAt(t, p).Elem()
 		out := types.NewMap(&e.interp.heap, mt, rv.Len())
+		base := len(e.words)
+		defer func() { e.words = e.words[:base] }()
 		entryKey, entryValue := reflect.New(t.Key()).Elem(), reflect.New(t.Elem()).Elem()
 		for iter := rv.MapRange(); iter.Next(); {
 			if !shared {
@@ -360,15 +370,10 @@ func marshalMap(t reflect.Type, mt *types.MapType, key, elem *conversion) Marsha
 			if !out.Accepts(k) {
 				return nil, fmt.Errorf("map key: %w: target=%s", ErrTypeMismatch, mt.Key)
 			}
-			if previous, loaded := out.Swap(k, value); loaded {
-				if mt.TraceKeys {
-					e.disown(k)
-				}
-				if mt.TraceValues {
-					e.disown(previous)
-					e.interp.heap.Release(previous)
-				}
-			}
+			e.words = append(e.words, k, value)
+		}
+		for entries := e.words[base:]; len(entries) > 0; entries = entries[2:] {
+			out.Store(entries[0], entries[1])
 		}
 		return out, nil
 	}
@@ -431,11 +436,12 @@ func (e *Encoder) wrap(fn reflect.Value, typ *types.FunctionType) *HostFunction 
 		for idx := range out {
 			boxed, err := enc.slot(out[idx], typ.Returns[idx], f.holders[idx])
 			if err != nil {
-				enc.discard()
+				enc.release()
 				return 0, nil, fmt.Errorf("function return %d: %w", idx, err)
 			}
 			results[idx] = boxed
 		}
+		enc.give(results[:len(out)])
 		return len(typ.Returns), nil, nil
 	})
 }
@@ -502,13 +508,25 @@ func (e *Encoder) direct(fn reflect.Value, typ *types.FunctionType) *HostFunctio
 		for idx, c := range out {
 			boxed, err := enc.scalar(c.kind, unsafe.Add(base, resultAt[idx]))
 			if err != nil {
-				enc.discard()
+				enc.release()
 				return 0, nil, fmt.Errorf("function return %d: %w", idx, err)
 			}
 			results[idx] = boxed
 		}
+		// A scalar is a reference only when it took a cell.
+		if len(enc.owned) > 0 {
+			enc.give(results[:len(out)])
+		}
 		return len(out), nil, nil
 	})
+}
+
+// give ends the conversion of words, each of which it gives a reference.
+func (e *Encoder) give(words []types.Boxed) {
+	for _, w := range words {
+		e.interp.heap.Retain(w)
+	}
+	e.release()
 }
 
 // scalar boxes the primitive Go scalar of kind k at p into the slot its VM kind
@@ -647,30 +665,17 @@ func assignable(val types.Value, typ types.Type) error {
 }
 
 // reset starts e on a new conversion against i through r, keeping the
-// capacity of its owned list.
+// capacity of its lists.
 func (e *Encoder) reset(i *Interpreter, r *Registry) {
-	*e = Encoder{interp: i, registry: r, owned: e.owned[:0]}
+	*e = Encoder{interp: i, registry: r, owned: e.owned[:0], words: e.words[:0]}
 }
 
-// discard releases every reference the conversion published. A conversion that
-// fails partway has no result to own them, so Marshal calls it to leave the
-// heap as it found it rather than stranding what it already allocated.
-func (e *Encoder) discard() {
+// release ends the conversion: it releases every reference it took.
+func (e *Encoder) release() {
 	for _, addr := range e.owned {
-		e.interp.heap.Dec(addr)
+		e.interp.heap.Release(types.BoxRef(addr))
 	}
-	e.owned = nil
-}
-
-// disown forgets one reference to the address word names, because the map that
-// took it has already released it. A word that is not a reference is ignored.
-func (e *Encoder) disown(word types.Boxed) {
-	if word.Kind() != types.KindRef || word.Ref() == 0 {
-		return
-	}
-	if idx := slices.Index(e.owned, word.Ref()); idx >= 0 {
-		e.owned = slices.Delete(e.owned, idx, idx+1)
-	}
+	e.owned = e.owned[:0]
 }
 
 // enter records v as being converted and reports whether it already was, so a
@@ -747,7 +752,7 @@ func mapKey(mt *types.MapType, key *conversion) func(*Encoder, unsafe.Pointer) (
 	}
 }
 
-// boxed holds val the way the VM holds a value on its stack, so a key or an
+// box holds val the way the VM holds a value on its stack, so a key or an
 // element reaches a map in the same form an opcode would hand it over. It is the error-returning counterpart of (*Interpreter).box, which
 // panics on heap exhaustion where conversion must report it.
 func (e *Encoder) box(val types.Value) (types.Boxed, error) {
@@ -785,8 +790,8 @@ func (e *Encoder) ref(val types.Value) (types.Boxed, error) {
 	}
 }
 
-// retain takes ownership of a heap value the Go side only named, so a marshaled
-// alias keeps its target alive for as long as the value holding it.
+// retain takes a reference to a heap value the Go side only named, which keeps
+// it alive until what is built holds it.
 func (e *Encoder) retain(addr int) (types.Boxed, error) {
 	if _, err := e.interp.Retain(addr); err != nil {
 		return 0, err

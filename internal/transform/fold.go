@@ -190,7 +190,7 @@ func collapse(r *rebuilder, constants map[ssa.Value]uint64, t ssa.Terminator) (s
 // affirm rewrites a rebuilt branch on a type test's comparison equal to zero,
 // which is how bytecode negates a test (`ref.test; i32.eqz; br_if`), into a
 // branch on the test taking the other edge. Any other comparison with zero
-// stays, so superinstruction patterns that fuse `const 0; eq` still match.
+// stays.
 func affirm(constants map[ssa.Value]uint64, compares map[ssa.Value]ssa.Operation, tests map[ssa.Value]bool, t ssa.Terminator) (ssa.Terminator, bool) {
 	if t.Term != ssa.TermBrIf {
 		return t, false
@@ -208,10 +208,10 @@ func affirm(constants map[ssa.Value]uint64, compares map[ssa.Value]ssa.Operation
 
 // fold rewrites operation, reading the constants, computed values and integer
 // comparisons of the operations rebuilt before it. exact is whether the
-// first operand's threaded tag is its type's kind (see exactness).
+// first operand's stack-code tag is its type's kind (see exactness).
 func fold(r *rebuilder, id int, exact bool, constants map[ssa.Value]uint64, computed map[ssa.Value]bool, compares map[ssa.Value]ssa.Operation, operation ssa.Operation) (ssa.Operation, bool) {
 	// A ref.test or ref.cast of a value that is already a scalar of a known tag
-	// folds as threaded decides them for a word that is no ref: the word casts
+	// folds as stack code decides them for a word that is no ref: the word casts
 	// to its own scalar type, and to any, and to no other type. ref.test is
 	// that decision, and ref.cast to the word's own scalar type is the value
 	// itself. A value whose tag is not known keeps both, and a cast to another
@@ -313,7 +313,7 @@ func fold(r *rebuilder, id int, exact bool, constants map[ssa.Value]uint64, comp
 	return ssa.Operation{Op: op, Args: []ssa.Value{x, count}, State: operation.State, Results: operation.Results}, true
 }
 
-// exactness returns the scalar values of function whose threaded boxed tag is
+// exactness returns the scalar values of function whose stack-code boxed tag is
 // exactly the kind of their SSA type. An i1, i8 and i32 share one
 // representation, so a narrow type alone does not say which tag the
 // interpreter holds (a local declared i8 can hold a BoxI32); the other

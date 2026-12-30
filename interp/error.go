@@ -18,22 +18,12 @@ type RuntimeError struct {
 // escape carries a throw that found no handler, or a suspend that found no
 // prompt, above the floor out of the dispatch loop. dispatch's recover turns it
 // into the returned error without searching again, releasing exc, the thrown
-// value's one reference; engine.reenter, which frees the frames below the
+// value's one reference; engine.bridgeCall, which frees the frames below the
 // floor, runs retry, the search again from where it stopped.
 type escape struct {
 	err   error
 	exc   types.Boxed
 	retry func()
-}
-
-// trapped is the panic of a trap raised ahead of a fused handler's trapping
-// consumer: at is the offset from the handler's first instruction to the
-// instruction that faulted, the ip a trace names. dispatch's recover applies at
-// once and rethrows the cause behind a trapped of at zero, which leaves a
-// frame's ip alone when an outer dispatch recovers the same panic.
-type trapped struct {
-	err error
-	at  int
 }
 
 // TrapCode values are the types.ErrorCode a guest handler sees for the
@@ -159,12 +149,4 @@ func (e *RuntimeError) Unwrap() error {
 		return nil
 	}
 	return e.Err
-}
-
-func (t trapped) Error() string {
-	return t.err.Error()
-}
-
-func (t trapped) Unwrap() error {
-	return t.err
 }

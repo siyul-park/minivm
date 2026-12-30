@@ -37,8 +37,8 @@ func MustNew(op Opcode, operands ...uint64) Instruction {
 // within the signed width. A variable-length operand list is led by a one-byte
 // count of the operands that follow it.
 func New(op Opcode, operands ...uint64) (Instruction, error) {
-	typ, ok := types[op]
-	if !ok {
+	typ := types[op]
+	if !Valid(op) {
 		return nil, fmt.Errorf("%w: %d", ErrUnknownOpcode, op)
 	}
 
@@ -143,11 +143,27 @@ func (i Instruction) SetOperand(index int, value uint64) {
 
 // Operand returns the operand at index, or 0 when out of range.
 func (i Instruction) Operand(index int) uint64 {
-	operands := i.Operands()
-	if index < 0 || index >= len(operands) {
+	if index < 0 {
 		return 0
 	}
-	return operands[index]
+	offset, idx := 1, 0
+	for _, w := range i.Type().Widths {
+		n := 1
+		if w < 0 {
+			if index == idx {
+				return uint64(i[offset])
+			}
+			n, w = int(i[offset]), -w
+			offset++
+			idx++
+		}
+		if index < idx+n {
+			return i.decode(offset+(index-idx)*w, w)
+		}
+		offset += w * n
+		idx += n
+	}
+	return 0
 }
 
 // Width returns the encoded size in bytes.
@@ -182,18 +198,10 @@ func (i Instruction) Operands() []uint64 {
 			idx++
 		}
 		for ; idx < count; idx++ {
-			switch w {
-			case 1:
-				operands = append(operands, uint64(i[offset]))
-			case 2:
-				operands = append(operands, uint64(*(*uint16)(unsafe.Pointer(&i[offset]))))
-			case 4:
-				operands = append(operands, uint64(*(*uint32)(unsafe.Pointer(&i[offset]))))
-			case 8:
-				operands = append(operands, *(*uint64)(unsafe.Pointer(&i[offset])))
-			default:
+			if w != 1 && w != 2 && w != 4 && w != 8 {
 				return nil
 			}
+			operands = append(operands, i.decode(offset, w))
 			offset += w
 		}
 	}
@@ -262,6 +270,20 @@ func (i Instruction) String() string {
 		}
 	}
 	return sb.String()
+}
+
+// decode reads the operand of w bytes at offset.
+func (i Instruction) decode(offset, w int) uint64 {
+	switch w {
+	case 1:
+		return uint64(i[offset])
+	case 2:
+		return uint64(*(*uint16)(unsafe.Pointer(&i[offset])))
+	case 4:
+		return uint64(*(*uint32)(unsafe.Pointer(&i[offset])))
+	default:
+		return *(*uint64)(unsafe.Pointer(&i[offset]))
+	}
 }
 
 // fits reports whether v is an unsigned value within w bytes or a sign-extended

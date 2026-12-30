@@ -35,8 +35,9 @@ type checker struct {
 	table     []instr.Handler
 	positions []instr.Position
 
-	slot    int
-	returns int
+	slot int
+	// results are the declared results, none for top-level code.
+	results []types.Type
 }
 
 // edge is the stack a terminator hands to the block that starts at byte offset to.
@@ -78,7 +79,7 @@ var (
 	ErrStackUnderflow = errors.New("stack underflow")
 	// ErrStackMismatch reports control-flow paths that reach a point with different stacks.
 	ErrStackMismatch = errors.New("stack mismatch at control-flow merge")
-	// ErrTypeMismatch reports an operand whose kind differs from the required one.
+	// ErrTypeMismatch reports an operand whose kind or type differs from the required one.
 	ErrTypeMismatch = errors.New("operand type mismatch")
 	// ErrFallThrough reports a function whose last path does not end in a return or jump.
 	ErrFallThrough = errors.New("control falls off end of function")
@@ -90,10 +91,9 @@ var (
 	ErrHandlerTarget = errors.New("invalid exception handler target")
 	// ErrPosition reports a source position that is unsorted, off an instruction boundary, or past the code.
 	ErrPosition = errors.New("invalid source position")
-	// ErrConstantRef reports an Array, Struct, or Map constant bound to a heap
-	// or holding a reference other than null: either names slots of some other
-	// heap, so nested references go through the literal forms.
-	ErrConstantRef = errors.New("constant holds a reference")
+	// ErrConstantRef reports an Array, Struct, or Map constant, which lives in
+	// one heap: a constant is the literal of one.
+	ErrConstantRef = errors.New("constant is a heap container")
 	// ErrTag reports a nil control tag or one without a type.
 	ErrTag = errors.New("invalid control tag")
 	// ErrSymbol reports an import or export with an empty name, a space that
@@ -117,7 +117,8 @@ var (
 // Verify checks every function slot of prog and returns the first violation as
 // a *VerifyError, or nil when the program is well-formed. Every function
 // reachable from a constant is checked, including one nested in an array, map,
-// or struct literal. A nil prog returns ErrNil.
+// or struct literal. An operand that definitely disagrees with a declared type is
+// a violation (docs/verification.md Declared Types). A nil prog returns ErrNil.
 func Verify(prog *Program) error {
 	if prog == nil {
 		return ErrNil
@@ -140,7 +141,7 @@ func Verify(prog *Program) error {
 			}
 			continue
 		}
-		if heap(v) != nil || !nullOnly(v) {
+		if container(v) {
 			return &VerifyError{Slot: j + 1, Err: ErrConstantRef}
 		}
 		elems, _ := children(v)
@@ -239,7 +240,7 @@ func newChecker(prog *Program, slot int, fn *types.Function) *checker {
 	c := &checker{prog: prog, code: fn.Code, captures: fn.Captures, table: fn.Handlers, positions: fn.Positions, slot: slot}
 	if fn.Typ != nil {
 		c.locals = append(c.locals, fn.Typ.Params...)
-		c.returns = len(fn.Typ.Returns)
+		c.results = fn.Typ.Returns
 	}
 	c.locals = append(c.locals, fn.Locals...)
 	return c
@@ -506,6 +507,10 @@ func (c *checker) exec(b cfg.Block, st *stack) (done bool, edges []edge, err err
 		if done {
 			return true, nil, nil
 		}
+		if op == instr.RETURN_CALL && c.slot == 0 {
+			// The module's frame stays: it goes on when the callee returns.
+			return false, []edge{{to: ip + inst.Width(), st: st}}, nil
+		}
 		if op == instr.RETURN || op == instr.RETURN_CALL || op == instr.UNREACHABLE || op == instr.THROW {
 			return false, nil, nil
 		}
@@ -537,36 +542,26 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 		}
 		st.push(slot{kind: t.Kind(), typ: t})
 		return false, nil
-	case instr.LOCAL_GET, instr.UPVAL_GET, instr.CONST_GET, instr.GLOBAL_GET:
-		var t types.Type
-		switch op {
-		case instr.LOCAL_GET:
-			t = c.locals[inst.Operand(0)]
-		case instr.UPVAL_GET:
-			t = c.captures[inst.Operand(0)]
-		case instr.GLOBAL_GET:
-			t = c.prog.Globals[inst.Operand(0)]
-		default:
-			v := c.prog.Constants[inst.Operand(0)]
-			fn, _ := v.(*types.Function)
-			st.push(slot{kind: v.Kind(), typ: v.Type(), fn: fn})
-			return false, nil
+	case instr.CONST_GET:
+		v := c.prog.Constants[inst.Operand(0)]
+		fn, _ := v.(*types.Function)
+		typ := v.Type()
+		if fn != nil && fn.Typ == nil {
+			// Read as run reads its body: no params and no results.
+			typ = &types.FunctionType{}
 		}
+		st.push(slot{kind: v.Kind(), typ: typ, fn: fn})
+		return false, nil
+	case instr.LOCAL_GET, instr.UPVAL_GET, instr.GLOBAL_GET:
+		t := c.variable(inst)
 		st.push(slot{kind: t.Kind(), typ: t})
 		return false, nil
-	case instr.LOCAL_TEE, instr.GLOBAL_TEE, instr.GLOBAL_SET:
-		if st.len() == 0 {
-			return false, c.fail(ip, op, ErrStackUnderflow)
+	case instr.LOCAL_SET, instr.LOCAL_TEE, instr.UPVAL_SET, instr.GLOBAL_SET, instr.GLOBAL_TEE:
+		if err := c.expect(st, ip, op, c.variable(inst)); err != nil {
+			return false, err
 		}
-		switch op {
-		case instr.GLOBAL_TEE:
-			if !acceptsType(st.top(), c.prog.Globals[inst.Operand(0)]) {
-				return false, c.fail(ip, op, ErrTypeMismatch)
-			}
-		case instr.GLOBAL_SET:
-			if !acceptsType(st.pop(), c.prog.Globals[inst.Operand(0)]) {
-				return false, c.fail(ip, op, ErrTypeMismatch)
-			}
+		if op != instr.LOCAL_TEE && op != instr.GLOBAL_TEE {
+			st.drop(1)
 		}
 		return false, nil
 	case instr.DUP, instr.SWAP, instr.SELECT:
@@ -586,10 +581,17 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 		case instr.SWAP:
 			st.swap()
 		default:
-			st.pop()
+			if !accepts(st.pop().kind, types.KindI32) {
+				return false, c.fail(ip, op, ErrTypeMismatch)
+			}
 			b := st.pop()
 			a := st.pop()
-			st.push(slot{kind: unify(a.kind, b.kind)})
+			v := slot{kind: unify(a.kind, b.kind)}
+			// As at a join, a type both operands share survives.
+			if a.typ != nil && a.typ.Equals(b.typ) {
+				v.typ = a.typ
+			}
+			st.push(v)
 		}
 		return false, nil
 	case instr.I32_AND, instr.I32_OR, instr.I32_XOR:
@@ -608,19 +610,20 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 	case instr.RETURN_CALL:
 		return c.call(st, ip, op, true)
 	case instr.RETURN:
-		if st.len() < c.returns {
-			return false, c.fail(ip, op, ErrStackUnderflow)
-		}
-		return false, nil
+		return false, c.expect(st, ip, op, c.results...)
 	case instr.STRUCT_NEW:
 		t, ok := c.prog.Types[inst.Operand(0)].(*types.StructType)
 		if !ok {
 			return true, nil
 		}
-		if st.len() < len(t.Fields) {
-			return false, c.fail(ip, instr.STRUCT_NEW, ErrStackUnderflow)
+		fields := make([]types.Type, len(t.Fields))
+		for i, f := range t.Fields {
+			fields[i] = f.Type
 		}
-		st.drop(len(t.Fields))
+		if err := c.expect(st, ip, op, fields...); err != nil {
+			return false, err
+		}
+		st.drop(len(fields))
 		st.push(slot{kind: types.KindRef, typ: t})
 		return false, nil
 	case instr.ARRAY_NEW, instr.MAP_NEW:
@@ -642,6 +645,11 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 	if st.len() < len(t.Pop) {
 		return false, c.fail(ip, op, ErrStackUnderflow)
 	}
+	if n := len(t.Pop); n > 0 {
+		if err := c.expect(st, ip, op, elements(op, st.slots[st.len()-n].typ)...); err != nil {
+			return false, err
+		}
+	}
 	for _, want := range t.Pop {
 		if got := st.pop(); !accepts(got.kind, want) {
 			return false, c.fail(ip, op, ErrTypeMismatch)
@@ -660,7 +668,9 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 
 // call resolves a CALL or RETURN_CALL: it pops the callee reference and, when
 // the callee signature is statically known, the arguments, pushing the
-// declared results. A dynamic target whose arity is unknown ends the dataflow of the path.
+// declared results. The results of a tail callee are the running function's, so
+// they must fit its own, in number and type; top-level code declares none and
+// takes any. A dynamic target whose arity is unknown ends the dataflow of the path.
 func (c *checker) call(st *stack, ip int, op instr.Opcode, tail bool) (bool, error) {
 	if st.len() == 0 {
 		return false, c.fail(ip, op, ErrStackUnderflow)
@@ -669,15 +679,18 @@ func (c *checker) call(st *stack, ip int, op instr.Opcode, tail bool) (bool, err
 	if !ok {
 		return true, nil
 	}
-	if st.len() < len(fn.Params) {
-		return false, c.fail(ip, op, ErrStackUnderflow)
+	if err := c.expect(st, ip, op, fn.Params...); err != nil {
+		return false, err
 	}
 	st.drop(len(fn.Params))
-	if tail {
+	pushAll(st, fn.Returns)
+	if !tail || c.slot == 0 {
 		return false, nil
 	}
-	pushAll(st, fn.Returns)
-	return false, nil
+	if len(fn.Returns) != len(c.results) {
+		return false, c.fail(ip, op, ErrTypeMismatch)
+	}
+	return false, c.expect(st, ip, op, c.results...)
 }
 
 // closure resolves CLOSURE_NEW: it pops the callee and, when the callee is a
@@ -691,13 +704,8 @@ func (c *checker) closure(st *stack, ip int) (bool, error) {
 	if fn == nil {
 		return true, nil
 	}
-	if st.len() < len(fn.Captures) {
-		return false, c.fail(ip, instr.CLOSURE_NEW, ErrStackUnderflow)
-	}
-	for i := len(fn.Captures) - 1; i >= 0; i-- {
-		if !acceptsType(st.pop(), fn.Captures[i]) {
-			return false, c.fail(ip, instr.CLOSURE_NEW, ErrTypeMismatch)
-		}
+	if err := c.expect(st, ip, instr.CLOSURE_NEW, fn.Captures...); err != nil {
+		return false, err
 	}
 	return true, nil
 }
@@ -720,15 +728,10 @@ func (c *checker) cont(st *stack, ip int, op instr.Opcode) (bool, error) {
 // suspend resolves SUSPEND: it pops the tag's params and pushes its returns.
 func (c *checker) suspend(st *stack, inst instr.Instruction, ip int, op instr.Opcode) (bool, error) {
 	tag := c.prog.Tags[inst.Operand(0)].Type
-	if st.len() < len(tag.Params) {
-		return false, c.fail(ip, op, ErrStackUnderflow)
+	if err := c.expect(st, ip, op, tag.Params...); err != nil {
+		return false, err
 	}
-	for i := len(tag.Params) - 1; i >= 0; i-- {
-		// Every word is an any value, so a param of any takes a scalar too.
-		if got := st.pop().kind; !tag.Params[i].Equals(types.TypeAny()) && !accepts(got, tag.Params[i].Kind()) {
-			return false, c.fail(ip, op, ErrTypeMismatch)
-		}
-	}
+	st.drop(len(tag.Params))
 	pushAll(st, tag.Returns)
 	return false, nil
 }
@@ -749,14 +752,14 @@ func (c *checker) resume(st *stack, inst instr.Instruction, ip int) (bool, []edg
 		return true, nil, nil
 	}
 	fn := cont.Func
-	take := len(fn.Params)
+	values := fn.Params
 	if op == instr.RESUME_THROW {
-		take = 1
+		values = []types.Type{types.TypeAny()}
 	}
-	if st.len() < take {
-		return false, nil, c.fail(ip, op, ErrStackUnderflow)
+	if err := c.expect(st, ip, op, values...); err != nil {
+		return false, nil, err
 	}
-	st.drop(take)
+	st.drop(len(values))
 
 	operands := inst.Operands()
 	next := ip + inst.Width()
@@ -820,6 +823,32 @@ func (c *checker) iter(st *stack, inst instr.Instruction, ip int, op instr.Opcod
 // contSlot is the slot of a continuation over fn.
 func contSlot(fn *types.FunctionType) slot {
 	return slot{kind: types.KindRef, typ: types.NewContinuationType(fn)}
+}
+
+// variable is the declared type of the local, capture, or global inst names.
+func (c *checker) variable(inst instr.Instruction) types.Type {
+	switch inst.Opcode() {
+	case instr.LOCAL_GET, instr.LOCAL_SET, instr.LOCAL_TEE:
+		return c.locals[inst.Operand(0)]
+	case instr.UPVAL_GET, instr.UPVAL_SET:
+		return c.captures[inst.Operand(0)]
+	default:
+		return c.prog.Globals[inst.Operand(0)]
+	}
+}
+
+// expect checks that the operands on top of st fit want, whose last type is the
+// top. It leaves them on st.
+func (c *checker) expect(st *stack, ip int, op instr.Opcode, want ...types.Type) error {
+	if st.len() < len(want) {
+		return c.fail(ip, op, ErrStackUnderflow)
+	}
+	for i, got := range st.slots[st.len()-len(want):] {
+		if !acceptsType(got, want[i]) {
+			return c.fail(ip, op, ErrTypeMismatch)
+		}
+	}
+	return nil
 }
 
 // width returns the bounds-checked byte length of the instruction at ip,
@@ -906,11 +935,34 @@ func (s *stack) merge(other *stack) (changed, balanced bool) {
 	return changed, true
 }
 
+// elements are the declared types of the operands that op writes into, or looks
+// up in, a container of the static type, in stack order.
+func elements(op instr.Opcode, container types.Type) []types.Type {
+	switch typ := container.(type) {
+	case *types.ArrayType:
+		if op == instr.ARRAY_SET {
+			return []types.Type{types.TypeI32(), typ.Elem}
+		}
+	case *types.MapType:
+		switch op {
+		case instr.MAP_SET:
+			return []types.Type{typ.Key, typ.Elem}
+		case instr.MAP_GET, instr.MAP_LOOKUP, instr.MAP_DELETE:
+			return []types.Type{typ.Key}
+		}
+	}
+	return nil
+}
+
+// acceptsType reports whether got may stand where want is declared. A static
+// type bounds its value from above, so a known reference disagrees only when
+// neither type casts to the other: a value typed any, or typed a struct with
+// fewer fields, may still be a want. Everything else is compared as accepts does.
 func acceptsType(got slot, want types.Type) bool {
-	if want == types.TypeAny() {
+	if want == types.TypeAny() || got.typ != nil && got.typ.Cast(want) {
 		return true
 	}
-	if got.typ != nil {
+	if want.Kind() == types.KindRef && got.typ != nil {
 		return want.Cast(got.typ)
 	}
 	return accepts(got.kind, want.Kind())
@@ -948,34 +1000,4 @@ func unify(a, b types.Kind) types.Kind {
 		return a
 	}
 	return anyKind
-}
-
-// nullOnly reports whether a container constant holds no reference word except
-// null. Other values are not containers and pass.
-func nullOnly(v types.Value) bool {
-	null := func(word types.Boxed) bool {
-		return word.Kind() != types.KindRef || word.Ref() == 0
-	}
-	switch v := v.(type) {
-	case *types.Array:
-		for i := range v.Len() {
-			if !null(v.Index(i)) {
-				return false
-			}
-		}
-	case *types.Struct:
-		for i := range v.Typ.Fields {
-			if v.Typ.Fields[i].Kind == types.KindRef && !null(types.Boxed(v.Raw(i))) {
-				return false
-			}
-		}
-	case *types.Map:
-		ok := true
-		v.Range(func(key, val types.Boxed) bool {
-			ok = null(key) && null(val)
-			return ok
-		})
-		return ok
-	}
-	return true
 }

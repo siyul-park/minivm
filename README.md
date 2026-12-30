@@ -9,11 +9,11 @@
 
 ## A compact, embeddable bytecode VM for Go
 
-Run dynamic logic inside Go with explicit resource limits, typed host calls, and a threaded semantic baseline.
+Run dynamic logic inside Go with explicit resource limits, typed host calls, and an interpreter semantic baseline.
 
 - **Bounded execution** — stack, heap, frame depth, fuel, hooks, context.
 - **Go interop** — Go values and funcs convert both ways; a typed `HostFunction` path for hot calls.
-- **Native tier** — ARM64 execution, on by default, with threaded fallback.
+- **Native tier** — ARM64 execution, on by default, with interpreter fallback.
 
 ```bash
 go get github.com/siyul-park/minivm
@@ -61,8 +61,8 @@ minivm keeps the execution model explicit: bytecode in, verified runtime, typed 
 | Embeddable runtime | First-class functions, locals, globals, closures, refs, strings, arrays, structs, maps, continuations, and structured errors |
 | Host integration | Typed `HostFunction` calls plus `Marshal` and `Unmarshal` for ordinary Go values |
 | Resource control | Stack, heap, frame, fuel, context, hook, and debugger controls |
-| Fast baseline | Closure-threaded dispatch with low steady-state allocation |
-| Semantic baseline | Threaded interpreter with explicit resource controls |
+| Tiered execution | Stack code, register code, and ARM64 native code for what stays hot |
+| Semantic baseline | Stack interpreter with explicit resource controls |
 | Safe admission | Static bytecode verification before execution |
 
 ### Built for
@@ -147,7 +147,7 @@ See [Host Integration](docs/host-integration.md) for the conversion table, owner
 
 ## Performance
 
-Threaded execution is the semantic baseline. ARM64 native execution is on by default and tuned or disabled with `interp.WithThreshold`; measurements and reproduction live in [Benchmarks](docs/benchmarks.md).
+Stack execution is the semantic baseline. ARM64 native execution is on by default and tuned or disabled with `interp.WithThreshold`; measurements and reproduction live in [Benchmarks](docs/benchmarks.md).
 
 ## Runtime Tooling
 
@@ -195,10 +195,10 @@ Use hooks for policy checks and `debug.New` with `WithHook(dbg.Hook)` and `WithT
 ## Architecture
 
 ```text
-Program → Verify → optimize? → interp.New (verify) → threaded ⇄ native (ARM64)
+Program → Verify → optimize? → interp.New (verify) → interpreter ⇄ native (ARM64)
 ```
 
-The threaded interpreter is the semantic baseline and complete execution engine. On ARM64 the JIT adds native execution for hot functions once a program has run long enough to repay a compile (`WithThreshold`); unsupported paths return to threaded execution.
+The stack interpreter is the semantic baseline and complete execution engine. On ARM64 the JIT adds native execution for hot functions once a program has run long enough to repay a compile (`WithThreshold`); unsupported paths return to stack execution.
 
 The instruction set is WebAssembly-inspired but intentionally custom. It uses one-byte opcodes with fixed-width or length-prefixed operands.
 
@@ -211,7 +211,7 @@ The instruction set is WebAssembly-inspired but intentionally custom. It uses on
 
 | Feature | Status |
 |---|---|
-| Threaded interpreter | ✅ Available |
+| Stack interpreter | ✅ Available |
 | Static bytecode verifier | ✅ Available |
 | Bytecode optimizer (`optimize.O1`-`O3`) | ✅ Available |
 | ARM64 native tier (on by default, `interp.WithThreshold`) | ✅ Available |

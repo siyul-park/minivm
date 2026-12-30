@@ -175,6 +175,24 @@ func TestCond_Invert(t *testing.T) {
 	})
 }
 
+func TestCond_Swap(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		cond ssa.Cond
+		want ssa.Cond
+	}{
+		{"an equality reads the same", ssa.CondEQ, ssa.CondEQ},
+		{"an integer order mirrors", ssa.CondSLT, ssa.CondSGT},
+		{"a float order mirrors", ssa.CondOLE, ssa.CondOGE},
+		{"an unordered float order mirrors", ssa.CondUNGT, ssa.CondUNLT},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, tt.cond.Swap())
+			require.Equal(t, tt.cond, tt.want.Swap())
+		})
+	}
+}
+
 func TestShape_Serves(t *testing.T) {
 	i32 := ssa.Shape{Form: ssa.FormMap, Key: types.KindI32, Elem: types.KindRef}
 	i64 := ssa.Shape{Form: ssa.FormMap, Key: types.KindI64, Elem: types.KindI64}

@@ -9,9 +9,14 @@ import (
 
 // ForwardPass replaces a load of a slot by the value an earlier load read from
 // it, or an earlier store wrote to it, when the slot is unchanged and the types
-// agree. A stored reference is not forwarded, because the slot owns it, nor is
-// a stored i64, because its load is guarded. A held local is dropped at a CALL.
-type ForwardPass struct{}
+// agree. A stored i64 is not forwarded, because its load is guarded. A stored
+// reference is forwarded only when refs is set: the slot owns it and a later
+// load borrows it under the same rules, but bytecode would home the value in a
+// second local beside the slot, where native code holds it in a register. A
+// held local is dropped at a CALL.
+type ForwardPass struct {
+	refs bool
+}
 
 var _ pass.Pass[*ssa.Function] = (*ForwardPass)(nil)
 
@@ -21,9 +26,10 @@ var effects = [...]ssa.Effect{
 	ssa.SpaceUpval:  ssa.EffectUpval,
 }
 
-// NewForwardPass returns the pass.
-func NewForwardPass() *ForwardPass {
-	return &ForwardPass{}
+// NewForwardPass returns the pass, which forwards stored references when refs
+// is set.
+func NewForwardPass(refs bool) *ForwardPass {
+	return &ForwardPass{refs: refs}
 }
 
 // Run applies the pass to one SSA function.
@@ -54,7 +60,7 @@ func (p *ForwardPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserv
 				delete(held, operation.Slot)
 				// An i64 load carries a kind guard that the stored raw value
 				// cannot satisfy, so only a scalar of another type is held.
-				if at := operation.Args[0]; r.builder.Type(at) != ssa.TypeRef && r.builder.Type(at) != ssa.TypeI64 {
+				if at := operation.Args[0]; r.builder.Type(at) != ssa.TypeI64 && (p.refs || r.builder.Type(at) != ssa.TypeRef) {
 					held[operation.Slot] = at
 				}
 			default:

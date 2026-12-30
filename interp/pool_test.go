@@ -161,7 +161,7 @@ func TestPool_Get(t *testing.T) {
 		var compiles float64
 		poll(t, func() bool {
 			first.Flush()
-			compiles, _ = profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "baseline"}, prof.Label{Key: "outcome", Value: "ok"})
+			compiles, _ = profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "outcome", Value: "ok"})
 			return compiles == 1
 		})
 
@@ -170,14 +170,14 @@ func TestPool_Get(t *testing.T) {
 		require.NoError(t, err)
 		second.Flush()
 
-		compiles, _ = profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "baseline"}, prof.Label{Key: "outcome", Value: "ok"})
+		compiles, _ = profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "outcome", Value: "ok"})
 		require.Equal(t, float64(1), compiles)
 
 		p.Put(first)
 		p.Put(second)
 	})
 
-	t.Run("pooled interpreters observing different callees match threaded with bounded deopts", func(t *testing.T) {
+	t.Run("pooled interpreters observing different callees match stack code with bounded deopts", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		const calls = 5
 		const rounds = 600
@@ -288,7 +288,7 @@ func TestPool_Get(t *testing.T) {
 		// first compiles apply speculating on the function.
 		poll(t, func() bool {
 			call(first, 0)
-			v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "ok"})
+			v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "outcome", Value: "ok"})
 			return v > 0
 		})
 
@@ -309,7 +309,7 @@ func TestPool_Get(t *testing.T) {
 		require.Equal(t, types.I32(0), got)
 	})
 
-	t.Run("pooled interpreters entering and invalidating shared code concurrently match threaded", func(t *testing.T) {
+	t.Run("pooled interpreters entering and invalidating shared code concurrently match stack code", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		const calls = 200
 		const rounds = 300
@@ -368,54 +368,6 @@ func TestPool_Get(t *testing.T) {
 		p.Put(b)
 	})
 
-	t.Run("a pooled interpreter promotes code another interpreter drained", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		b := instr.NewBuilder()
-		b.Emit(instr.I32_CONST, 1).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithConstants(sumFunction(t)))
-
-		profiler := prof.New()
-		p, err := interp.NewPool(prog, 2, interp.WithThreshold(1), interp.WithProfiler(profiler))
-		require.NoError(t, err)
-		defer p.Close()
-		compiles := func(tier string) float64 {
-			v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: tier}, prof.Label{Key: "outcome", Value: "ok"})
-			return v
-		}
-		call := func(vm *interp.Interpreter) error {
-			defer vm.Reset()
-			if err := vm.Run(context.Background()); err != nil {
-				return err
-			}
-			_, err := vm.Pop()
-			vm.Flush()
-			return err
-		}
-
-		// first alone drains the Baseline compile, calling too rarely to promote it.
-		first, err := p.Get(context.Background())
-		require.NoError(t, err)
-		poll(t, func() bool {
-			err = call(first)
-			return err != nil || compiles("baseline") == 1
-		})
-		require.NoError(t, err)
-
-		// second never drains a Baseline job; its own calls must promote it.
-		second, err := p.Get(context.Background())
-		require.NoError(t, err)
-		poll(t, func() bool {
-			err = call(second)
-			return err != nil || compiles("optimized") >= 1
-		})
-		require.NoError(t, err)
-
-		p.Put(first)
-		p.Put(second)
-	})
-
 	t.Run("pooled interpreters alternating Runs publish code after about threshold total entries", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		// Loop-free module code: its only OSR header is ip 0, entry header
@@ -465,7 +417,7 @@ func TestPool_Get(t *testing.T) {
 			if runErr != nil {
 				return true
 			}
-			entries, _ = profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
+			entries, _ = profiler.Metric("vm_jit_entries_total")
 			return entries > 0
 		})
 		require.NoError(t, runErr)
@@ -506,7 +458,7 @@ func TestPool_Get(t *testing.T) {
 				vm.Reset()
 				vm.Flush()
 			}
-			v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "unsupported"})
+			v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "outcome", Value: "unsupported"})
 			return v
 		}
 		first, err := p.Get(context.Background())
@@ -523,7 +475,7 @@ func TestPool_Get(t *testing.T) {
 	})
 	t.Run("a pooled interpreter does not compile again what another invalidated for good", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		// ARRAY_NEW is never served natively, so f's Baseline code exits on
+		// ARRAY_NEW is never served natively, so f's native code exits on
 		// every iteration until its ledger refuses it, with no profile moved.
 		b := instr.NewBuilder()
 		header, done := b.Label(), b.Label()
@@ -564,18 +516,14 @@ func TestPool_Get(t *testing.T) {
 				return settled
 			})
 		}
-		baseline := func() float64 {
-			v, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "baseline"}, prof.Label{Key: "outcome", Value: "ok"})
-			return v
-		}
 		settle(first)
-		compiled := baseline()
+		compiled := compiles(profiler)
 		require.Positive(t, compiled)
 		require.Positive(t, exitsOf(profiler)["bridge"])
 
 		settle(second)
 
-		require.Equal(t, compiled, baseline())
+		require.Equal(t, compiled, compiles(profiler))
 	})
 }
 

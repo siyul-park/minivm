@@ -31,9 +31,9 @@ type MapIterator struct {
 
 // Map is a map from a key of any kind to boxed values, in insertion order.
 // Its entries live in a pointer-free open-addressing table, so native code can
-// read them without touching a Go map. A Map owns the references its keys and
-// values hold, and releases them through its heap. A Map MUST come from
-// NewMap; its zero value is not usable.
+// read them without touching a Go map. It counts its keys and values as an
+// Array counts its elements. A Map MUST come from NewMap; its zero value is not
+// usable.
 type Map struct {
 	Typ   *MapType
 	Zero  Boxed
@@ -137,9 +137,7 @@ func NewMapIterator(m *Map) *MapIterator {
 	return &MapIterator{m: m, epoch: t.epoch, gen: t.gen, key: BoxedNull, done: true}
 }
 
-// NewMap returns an empty map of type typ sized for capacity entries. A nil
-// heap makes an unbound map: the first reference it must read, retain, or
-// release panics with ErrDetached.
+// NewMap returns an empty map of type typ in heap sized for capacity entries.
 func NewMap(heap *Heap, typ *MapType, capacity int) *Map {
 	m := &Map{Typ: typ, Zero: Zero(typ.ElemKind), binding: binding{heap}}
 	m.table.init(capacity)
@@ -225,7 +223,7 @@ func (m *Map) Accepts(key Boxed) bool {
 	return m.accepts(key)
 }
 
-// Load returns the value for key, which it borrows, and whether it exists.
+// Load returns the value for key, lent, and whether it exists.
 func (m *Map) Load(key Boxed) (Boxed, bool) {
 	hit, _, _, _ := m.find(key)
 	if hit < 0 {
@@ -234,34 +232,31 @@ func (m *Map) Load(key Boxed) (Boxed, bool) {
 	return Boxed(m.table.slots[2*hit+1]), true
 }
 
-// Store takes key and value. A hit replaces the value, keeps the entry's first
-// key and place, and releases the incoming key and the replaced value.
+// Store stores value for key. An entry that exists keeps its key and place.
 func (m *Map) Store(key, value Boxed) {
 	if previous, loaded := m.Swap(key, value); loaded {
-		m.drop(0, previous)
+		m.heap.Release(previous)
 	}
 }
 
-// Swap takes key and value as Store does, but returns the replaced value to
-// the caller unreleased.
+// Swap stores value for key as Store does and returns the value it replaced,
+// with its reference, and whether there was one.
 func (m *Map) Swap(key, value Boxed) (Boxed, bool) {
-	if uint64(key)>>VBits == refTag {
-		key = m.own(key)
-	}
 	hit, free, tag, word := m.find(key)
 	if hit < 0 {
+		m.retain(Boxed(word), value)
 		m.insert(free, tag, word, value)
 		return 0, false
 	}
+	m.retain(0, value)
 	slots := m.table.slots
 	previous := Boxed(slots[2*hit+1])
 	slots[2*hit+1] = uint64(value)
-	m.drop(key, 0)
 	return previous, true
 }
 
-// LoadAndDelete removes key, which it borrows, and returns its value, which
-// moves to the caller. It releases the stored key.
+// LoadAndDelete removes the entry of key and returns its value, with its
+// reference, and whether there was one.
 func (m *Map) LoadAndDelete(key Boxed) (Boxed, bool) {
 	hit, _, _, _ := m.find(key)
 	if hit < 0 {
@@ -271,25 +266,18 @@ func (m *Map) LoadAndDelete(key Boxed) (Boxed, bool) {
 	stored, value := Boxed(t.slots[2*hit]), Boxed(t.slots[2*hit+1])
 	t.ctrl[hit] = slotDead
 	t.count--
-	m.drop(stored, 0)
+	m.release(stored, 0)
 	return value, true
 }
 
-// Delete removes key, which it borrows, and releases the stored key and value.
+// Delete removes the entry of key.
 func (m *Map) Delete(key Boxed) {
-	hit, _, _, _ := m.find(key)
-	if hit < 0 {
-		return
+	if value, loaded := m.LoadAndDelete(key); loaded {
+		m.heap.Release(value)
 	}
-	t := &m.table
-	stored, value := Boxed(t.slots[2*hit]), Boxed(t.slots[2*hit+1])
-	t.ctrl[hit] = slotDead
-	t.count--
-	m.drop(stored, value)
 }
 
-// Clear removes every entry, ends every walk, and then releases each key and
-// value once.
+// Clear removes every entry and ends every walk.
 func (m *Map) Clear() {
 	t := &m.table
 	old := *t
@@ -299,7 +287,7 @@ func (m *Map) Clear() {
 	if !m.Typ.TraceKeys && !m.Typ.TraceValues {
 		return
 	}
-	old.each(func(key, value uint64) { m.drop(Boxed(key), Boxed(value)) })
+	old.each(func(key, value uint64) { m.release(Boxed(key), Boxed(value)) })
 }
 
 // Len returns the number of entries.
@@ -347,23 +335,16 @@ func (m *Map) Refs(dst []Ref) []Ref {
 	return dst
 }
 
-// Clone returns a copy of m with its own entries and the same Typ, Zero, and
-// heap. A bound copy retains every reference it holds, so both maps own theirs.
+// Clone returns a copy of m in the same heap with its own entries and the same
+// Typ and Zero.
 func (m *Map) Clone() *Map {
 	c := *m
 	c.table.ctrl = append([]byte(nil), m.table.ctrl...)
 	c.table.slots = append([]uint64(nil), m.table.slots...)
 	c.table.pos, c.table.order = split(slices.Concat(m.table.pos, m.table.order), len(m.table.pos))
 	c.table.epoch = nil
-	if m.heap != nil {
-		m.table.each(func(key, value uint64) {
-			if m.Typ.TraceKeys {
-				m.heap.Retain(Boxed(key))
-			}
-			if m.Typ.TraceValues {
-				m.heap.Retain(Boxed(value))
-			}
-		})
+	if m.Typ.TraceKeys || m.Typ.TraceValues {
+		m.table.each(func(key, value uint64) { m.retain(Boxed(key), Boxed(value)) })
 	}
 	return &c
 }
@@ -432,7 +413,7 @@ func (m *Map) accepts(key Boxed) bool {
 	case KindRef:
 		if _, ok := m.Typ.Key.(stringType); ok {
 			if isRef {
-				_, ok := m.bound().At(key.Ref()).(String)
+				_, ok := m.heap.At(key.Ref()).(String)
 				return ok
 			}
 			return false
@@ -440,51 +421,30 @@ func (m *Map) accepts(key Boxed) bool {
 		return isRef
 	case KindI64:
 		if isRef {
-			_, ok := m.bound().At(key.Ref()).(I64)
+			_, ok := m.heap.At(key.Ref()).(I64)
 			return ok
 		}
 	}
 	return false
 }
 
-// own makes the ref key a Swap takes safe to store: an I64 cell that fits the
-// inline range becomes its inline key, a shared wide cell becomes a copy the
-// map alone holds, and a sole-owned wide cell is adopted as it is. It changes
-// no counts but the key's, and does so before the table is touched.
-func (m *Map) own(key Boxed) Boxed {
-	if m.Typ.KeyKind != KindI64 && m.Typ.KeyKind != KindRef && m.Typ.KeyKind != KindAny {
-		return key
+// retain counts the references an entry's key and value hold.
+func (m *Map) retain(key, value Boxed) {
+	if m.Typ.TraceKeys {
+		m.heap.Retain(key)
 	}
-	h := m.bound()
-	v, ok := h.At(key.Ref()).(I64)
-	switch {
-	case !ok:
-		return key
-	case IsBoxable(int64(v)):
-		h.Release(key)
-		return BoxI64(int64(v))
-	case h.Count(key.Ref()) == 1:
-		return key
-	}
-	owned := BoxRef(h.Add(v))
-	h.Release(key)
-	return owned
-}
-
-// drop releases the references an entry's key and value hold.
-func (m *Map) drop(key, value Boxed) {
-	if m.Typ.TraceKeys || m.Typ.TraceValues {
-		m.release(key, value)
+	if m.Typ.TraceValues {
+		m.heap.Retain(value)
 	}
 }
 
-// release releases key and value, each when it is a traced reference.
+// release releases the references an entry's key and value hold.
 func (m *Map) release(key, value Boxed) {
-	if m.Typ.TraceKeys && key.Kind() == KindRef {
-		m.bound().Release(key)
+	if m.Typ.TraceKeys {
+		m.heap.Release(key)
 	}
-	if m.Typ.TraceValues && value.Kind() == KindRef {
-		m.bound().Release(value)
+	if m.Typ.TraceValues {
+		m.heap.Release(value)
 	}
 }
 
@@ -591,7 +551,7 @@ func (m *Map) resolve(key Boxed) (word, base uint64, match byte) {
 			return uint64(key), uint64(key), nanMatch(f)
 		}
 	case KindRef:
-		switch v := m.bound().At(key.Ref()).(type) {
+		switch v := m.heap.At(key.Ref()).(type) {
 		case String:
 			return uint64(key), v.Hash(), matchContent
 		case I64:
@@ -620,7 +580,7 @@ func (m *Map) equal(slot, key uint64) bool {
 	if slot>>VBits != refTag {
 		return false
 	}
-	h := m.bound()
+	h := m.heap
 	return h.At(Boxed(slot).Ref()) == h.At(Boxed(key).Ref())
 }
 
@@ -712,7 +672,7 @@ func (m *Map) nan(word uint64) bool {
 
 // digest returns the base hash of a ref word, read through the heap.
 func (m *Map) digest(word uint64) uint64 {
-	switch v := m.bound().At(Boxed(word).Ref()).(type) {
+	switch v := m.heap.At(Boxed(word).Ref()).(type) {
 	case String:
 		return v.Hash()
 	case I64:
@@ -726,7 +686,7 @@ func (m *Map) digest(word uint64) uint64 {
 func (m *Map) cell(word uint64) (Boxed, bool) {
 	key := m.key(word)
 	if m.Typ.TraceKeys && key.Kind() == KindRef {
-		_, ok := m.bound().At(key.Ref()).(I64)
+		_, ok := m.heap.At(key.Ref()).(I64)
 		return key, ok
 	}
 	return key, false
@@ -754,7 +714,7 @@ func (m *Map) key(word uint64) Boxed {
 // format renders a key, through the heap when it is a String or an I64 cell.
 func (m *Map) format(key Boxed) string {
 	if m.Typ.TraceKeys && key.Kind() == KindRef {
-		switch v := m.bound().At(key.Ref()).(type) {
+		switch v := m.heap.At(key.Ref()).(type) {
 		case String:
 			return v.String()
 		case I64:

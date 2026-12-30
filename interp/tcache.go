@@ -106,7 +106,7 @@ func (c *tcache) fill(i *Interpreter, t, length int) {
 	}
 	c.batch[b] = next
 	// A fill must not collect: it builds at most half of what the heap holds
-	// before the collection threaded code would run at this live count, and
+	// before the collection stack code would run at this live count, and
 	// leaves the rest to the program's own allocations.
 	size = min(size, i.heap.Room()/2)
 	if size <= 0 {
@@ -133,7 +133,10 @@ func (c *tcache) fill(i *Interpreter, t, length int) {
 	for range size {
 		var v types.Value
 		if array != nil {
-			v = i.newArrayDefault(array, types.BoxI32(int32(length)))
+			var err error
+			if v, err = arrayNewDefault(i, array, int32(length)); err != nil {
+				panic(err)
+			}
 		} else {
 			v = types.NewStruct(&i.heap, i.types[t].(*types.StructType))
 		}

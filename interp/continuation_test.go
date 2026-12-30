@@ -243,8 +243,7 @@ func TestNewContinuation(t *testing.T) {
 		// A native SUSPEND writes, and a native RESUME rewinds, a one-frame
 		// image in the slices Interpreter.suspend fills: it loads the tag as
 		// a word, the words of the frames, stack, and prompts slice headers,
-		// and stores a frame's addr, returns, ref, ip, and bp words and its
-		// release byte.
+		// and stores a frame's ref, ip, and bp words and its release byte.
 		latest, ok := typ.FieldByName("tag")
 		require.True(t, ok)
 		require.Equal(t, reflect.Pointer, latest.Type.Kind())
@@ -258,7 +257,7 @@ func TestNewContinuation(t *testing.T) {
 		}
 		frames, _ := typ.FieldByName("frames")
 		fr := frames.Type.Elem()
-		for _, name := range []string{"addr", "returns", "ref", "ip", "bp"} {
+		for _, name := range []string{"ref", "ip", "bp"} {
 			field, ok := fr.FieldByName(name)
 			require.True(t, ok, name)
 			require.Equal(t, reflect.Int, field.Type.Kind(), name)

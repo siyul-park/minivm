@@ -26,7 +26,7 @@ type mapKey struct {
 	shift uint64
 }
 
-// castCase is one operand cast to one reference type: threaded casts it when
+// castCase is one operand cast to one reference type: stack-code casts it when
 // hit, and native code leaves it to the interpreter when serve.
 type castCase struct {
 	name   string
@@ -38,11 +38,11 @@ type castCase struct {
 }
 
 // run is what one native run of a program did: its exits by kind, the native
-// entries it made at any tier and at the optimized tier, the optimized
-// compiles finished by its end, and the deopts of every run so far.
+// entries it made, the compiles finished by its end, and the deopts of every
+// run so far.
 type run struct {
-	exits                                map[string]float64
-	entries, optimized, compiled, deopts float64
+	exits                     map[string]float64
+	entries, compiled, deopts float64
 }
 
 // heapCell is a castProgram operand held as a heap cell of its value: the
@@ -51,7 +51,7 @@ type run struct {
 type heapCell struct{ types.Value }
 
 // ending is what a finished run left: its value as plain data and the heap's
-// ref counts.
+// reference counts of its live objects (objectsOf).
 type ending struct {
 	value  any
 	counts []int
@@ -109,7 +109,7 @@ var castValues = []struct {
 	{"heap i32 cell", nil, heapCell{types.I32(7)}, 2},
 	{"heap i64 cell", nil, heapCell{types.I64(9)}, 3},
 	{"heap f32 cell", nil, heapCell{types.F32(1.5)}, 4},
-	// A denormal, whose bits fit an inline i64: threaded makes no temporary
+	// A denormal, whose bits fit an inline i64: stack code makes no temporary
 	// cell of fold's i64.reinterpret_f64 that native code keeps raw.
 	{"heap f64 cell", nil, heapCell{types.F64(math.Float64frombits(0x123456789ABC))}, 5},
 	{"string", nil, types.String("hello"), -1},
@@ -140,34 +140,34 @@ var (
 // word that is no reference never casts to one; any other object, null
 // included, is the interpreter's to decide.
 var castCases = []castCase{
-	{"a struct to its type", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), castStruct, true, false},
-	{"a struct to an equal type", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), castTwin, true, true},
-	{"a struct to a type it extends", nil, types.NewStruct(nil, castWide, types.BoxI32(1), types.BoxI32(2)), castStruct, true, true},
-	{"a wide struct to its type", nil, types.NewStruct(nil, castWide, types.BoxI32(1), types.BoxI32(2)), castWide, true, false},
-	{"a struct to a type that extends it", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), castWide, false, true},
-	{"an array to a struct type", nil, types.NewArray(nil, castArray, 1), castStruct, false, true},
+	{"a struct to its type", nil, structLiteral(castStruct, types.BoxI32(1)), castStruct, true, false},
+	{"a struct to an equal type", nil, structLiteral(castStruct, types.BoxI32(1)), castTwin, true, true},
+	{"a struct to a type it extends", nil, structLiteral(castWide, types.BoxI32(1), types.BoxI32(2)), castStruct, true, true},
+	{"a wide struct to its type", nil, structLiteral(castWide, types.BoxI32(1), types.BoxI32(2)), castWide, true, false},
+	{"a struct to a type that extends it", nil, structLiteral(castStruct, types.BoxI32(1)), castWide, false, true},
+	{"an array to a struct type", nil, arrayLiteral(castArray, types.BoxedNull), castStruct, false, true},
 	{"a string to a struct type", nil, types.String("hello"), castStruct, false, true},
 	{"an i32 to a struct type", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }, nil, castStruct, false, false},
 	{"null to a struct type", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, nil, castStruct, false, true},
-	{"an array to its type", nil, types.NewArray(nil, castArray, 1), castArray, true, false},
-	{"an array to an equal type", nil, types.NewArray(nil, castArray, 1), castKin, true, true},
+	{"an array to its type", nil, arrayLiteral(castArray, types.BoxedNull), castArray, true, false},
+	{"an array to an equal type", nil, arrayLiteral(castArray, types.BoxedNull), castKin, true, true},
 	{"an i32 array to its type", nil, types.TypedArray[int32]{1, 2}, types.TypeI32Array(), true, false},
 	{"an i64 array to an i32 array type", nil, types.TypedArray[int64]{1, 2}, types.TypeI32Array(), false, true},
-	{"a struct to an array type", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), castArray, false, true},
+	{"a struct to an array type", nil, structLiteral(castStruct, types.BoxI32(1)), castArray, false, true},
 	{"an i32 to an array type", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }, nil, castArray, false, false},
-	{"a map to its type", nil, types.NewMap(nil, castMap, 0), castMap, true, false},
-	{"a map to an equal type", nil, types.NewMap(nil, castMap, 0), castBin, true, true},
-	{"a struct to a map type", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), castMap, false, true},
+	{"a map to its type", nil, &types.MapLiteral{Typ: castMap}, castMap, true, false},
+	{"a map to an equal type", nil, &types.MapLiteral{Typ: castMap}, castBin, true, true},
+	{"a struct to a map type", nil, structLiteral(castStruct, types.BoxI32(1)), castMap, false, true},
 	{"a function to its type", nil, castReturns(castFunc), castFunc, true, false},
 	{"a closure to its type", castClosure, castReturns(castFunc), castFunc, true, false},
 	{"a function to an equal type", nil, castReturns(castFunc), castClone, true, true},
 	{"a function of another type to its type", nil, castReturns(castOther), castOther, true, false},
 	{"a function to another type", nil, castReturns(castFunc), castOther, false, true},
 	{"a closure to another type", castClosure, castReturns(castFunc), castOther, false, true},
-	{"a struct to a function type", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), castFunc, false, true},
+	{"a struct to a function type", nil, structLiteral(castStruct, types.BoxI32(1)), castFunc, false, true},
 	{"an i32 to a function type", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }, nil, castFunc, false, false},
 	{"a string to the string type", nil, types.String("hello"), types.TypeString(), true, false},
-	{"a struct to the string type", nil, types.NewStruct(nil, castStruct, types.BoxI32(1)), types.TypeString(), false, false},
+	{"a struct to the string type", nil, structLiteral(castStruct, types.BoxI32(1)), types.TypeString(), false, false},
 	{"null to the string type", func(b *instr.Builder) { b.Emit(instr.REF_NULL) }, nil, types.TypeString(), false, false},
 	{"an i32 to the string type", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }, nil, types.TypeString(), false, false},
 	{"an error to the error type", castError, nil, types.TypeError(), true, false},
@@ -302,27 +302,45 @@ func chains(n, split, short, long int) *program.Program {
 	return program.New(code, program.WithLocals(array, types.TypeI32()), program.WithTypes(array))
 }
 
-// heapOf is the heap a finished run left: its length and every live count.
-func heapOf(vm *interp.Interpreter) (int, []int) {
+// heapOf is every live count of the heap a finished run left.
+func heapOf(vm *interp.Interpreter) []int {
 	counts := make([]int, vm.HeapLen()-1)
 	for j := range counts {
 		counts[j], _ = vm.RefCount(j + 1)
 	}
-	return vm.HeapLen(), counts
+	return counts
 }
 
 // refsOf is the reference counts of the objects alive, in order: what a run
 // keeps, wherever in the heap it put it.
 func refsOf(vm *interp.Interpreter) []int {
-	_, counts := heapOf(vm)
+	counts := heapOf(vm)
 	refs := slices.DeleteFunc(counts, func(count int) bool { return count <= 0 })
 	slices.Sort(refs)
 	return refs
 }
 
+// objectsOf is the reference counts of the live objects, in order, without the
+// i64 cells: how many a program makes depends on the form of its code, so it
+// is what runs of two forms compare.
+func objectsOf(vm *interp.Interpreter) []int {
+	counts := heapOf(vm)
+	var objects []int
+	for j, count := range counts {
+		if count <= 0 {
+			continue
+		}
+		if _, ok := vm.Heap().At(j + 1).(types.I64); !ok {
+			objects = append(objects, count)
+		}
+	}
+	slices.Sort(objects)
+	return objects
+}
+
 // liveOf is how many objects a finished run left alive.
 func liveOf(vm *interp.Interpreter) int {
-	_, counts := heapOf(vm)
+	counts := heapOf(vm)
 	live := 0
 	for _, count := range counts {
 		if count > 0 {
@@ -332,7 +350,7 @@ func liveOf(vm *interp.Interpreter) int {
 	return live
 }
 
-// fits returns the smallest heap limit threaded code runs prog within. An
+// fits returns the smallest heap limit stack code runs prog within. An
 // unlimited Run's HeapLen bounds it, and a larger limit never fails where a
 // smaller one passes, so it is searched by halves.
 func fits(t *testing.T, prog *program.Program) int {
@@ -471,11 +489,10 @@ func relayDynamicFunction() *types.Function {
 	return b.MustBuild()
 }
 
-// nativeEntries is the number of native entries at either tier.
+// nativeEntries is the number of native entries.
 func nativeEntries(profiler *prof.Profiler) float64 {
-	baseline, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "baseline"})
-	optimized, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
-	return baseline + optimized
+	n, _ := profiler.Metric("vm_jit_entries_total")
+	return n
 }
 
 // fibFunction is fib(n) = n < 2 ? n : fib(n-1) + fib(n-2), calling itself
@@ -493,27 +510,23 @@ func fibFunction() *types.Function {
 	return b.MustBuild()
 }
 
-// popString pops vm's single stack value, returning its string content and
-// live RefCount. It does not release the reference PopBoxed transfers, since
-// the caller inspects RefCount before the VM closes.
-func popString(vm *interp.Interpreter) (string, int, error) {
+// popString pops vm's single stack value, returning its string content. It
+// does not release the reference PopBoxed transfers, since the caller
+// inspects RefCount before the VM closes.
+func popString(vm *interp.Interpreter) (string, error) {
 	boxed, err := vm.PopBoxed()
 	if err != nil {
-		return "", 0, err
+		return "", err
 	}
 	loaded, err := vm.Load(boxed.Ref())
 	if err != nil {
-		return "", 0, err
+		return "", err
 	}
 	s, ok := loaded.(types.String)
 	if !ok {
-		return "", 0, interp.ErrTypeMismatch
+		return "", interp.ErrTypeMismatch
 	}
-	count, err := vm.RefCount(boxed.Ref())
-	if err != nil {
-		return "", 0, err
-	}
-	return string(s), count, nil
+	return string(s), nil
 }
 
 // popLoop pops what loopProgram leaves: s, reporting its live RefCount and
@@ -563,8 +576,8 @@ func fibCallsProgram(calls int) *program.Program {
 // code, no back edge anywhere: unlike fibCallsProgram's own driving loop,
 // module code here is never a loop header, so it can never itself OSR-enter
 // and start dispatching fib's own calls through native-to-native CALLs,
-// which promote's own entry counter (fed only by the interpreter's own
-// CALL dispatch) would never see.
+// which the entry counter, fed only by the interpreter's own CALL dispatch,
+// would never see.
 func fibFlatCallsProgram(t *testing.T, calls int) *program.Program {
 	t.Helper()
 	fib := fibFunction()
@@ -673,7 +686,7 @@ func sumFunction(t *testing.T) *types.Function {
 }
 
 // divFunction returns 10 / n (i32), so a zero divisor traps inside the
-// function body threaded, and inside native code as an ExitDeopt at the
+// function body stack code, and inside native code as an ExitDeopt at the
 // I32_DIV_S check.
 func divFunction() *types.Function {
 	b := instr.NewBuilder()
@@ -796,7 +809,7 @@ func refArrayProgram(warm int) *program.Program {
 	)
 	rwFn := rw.MustBuild()
 
-	arr := types.NewArray(nil, types.NewArrayType(types.TypeAny()), 2)
+	arr := arrayLiteral(types.NewArrayType(types.TypeAny()), types.BoxedNull, types.BoxedNull)
 	b := instr.NewBuilder()
 	loop, done := b.Label(), b.Label()
 	b.Bind(loop)
@@ -836,9 +849,9 @@ func structTreeProgram(warm int) *program.Program {
 	walkFn := walk.MustBuild()
 	walkFn.Locals = []types.Type{record, types.TypeI32()}
 
-	leaf := types.NewStruct(nil, record, types.BoxI32(10), types.BoxedNull)
-	mid := types.NewStruct(nil, record, types.BoxI32(20), types.BoxedNull)
-	root := types.NewStruct(nil, record, types.BoxI32(30), types.BoxedNull)
+	leaf := structLiteral(record, types.BoxI32(10), types.BoxedNull)
+	mid := structLiteral(record, types.BoxI32(20), types.BoxedNull)
+	root := structLiteral(record, types.BoxI32(30), types.BoxedNull)
 
 	b := instr.NewBuilder()
 	b.Emit(instr.CONST_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.CONST_GET, 2).Emit(instr.STRUCT_SET)
@@ -1208,7 +1221,7 @@ func fib(t *testing.T, n int) *program.Program {
 	return program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(fib))
 }
 
-// requireNative requires nativeEndings' native ending to equal threaded's.
+// requireNative requires nativeEndings' native ending to equal stack code's.
 func requireNative(t *testing.T, prog *program.Program) {
 	t.Helper()
 	want, got := nativeEndings(t, prog)
@@ -1231,25 +1244,23 @@ func requireNatives(t *testing.T, progs []nativeProg) {
 	require.Equal(t, want, got)
 }
 
-// nativeEndings runs prog threaded, then under the optimizing tier until a Run
-// enters native code and never bridges or deopts, and returns threaded's ending
-// and that Run's.
+// nativeEndings runs prog in stack code, then natively until a Run
+// enters native code and never bridges or deopts, and returns stack code's ending
+// and that Run's. It compiles in the foreground: which code a
+// background compile makes native depends on how long it takes.
 func nativeEndings(t *testing.T, prog *program.Program) (want, got ending) {
 	t.Helper()
 
-	threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-	defer threaded.Close()
-	require.NoError(t, seedCell(threaded, prog))
-	require.NoError(t, threaded.Run(context.Background()))
-	value, err := threaded.Pop()
+	interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+	defer interpreted.Close()
+	require.NoError(t, seedCell(interpreted, prog))
+	require.NoError(t, interpreted.Run(context.Background()))
+	value, err := interpreted.Pop()
 	require.NoError(t, err)
-	want = ending{plain(value), make([]int, threaded.HeapLen()-1)}
-	for i := range want.counts {
-		want.counts[i], _ = threaded.RefCount(i + 1)
-	}
+	want = ending{plain(value), objectsOf(interpreted)}
 
 	profiler := prof.New()
-	vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+	vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
 	defer vm.Close()
 	var priorBridges, priorDeopts, priorEntries, bridges, deopts, entries float64
 	poll(t, func() bool {
@@ -1262,10 +1273,7 @@ func nativeEndings(t *testing.T, prog *program.Program) (want, got ending) {
 		if value, err = vm.Pop(); err != nil {
 			return true
 		}
-		got = ending{plain(value), make([]int, vm.HeapLen()-1)}
-		for i := range got.counts {
-			got.counts[i], _ = vm.RefCount(i + 1)
-		}
+		got = ending{plain(value), objectsOf(vm)}
 		vm.Reset()
 		vm.Flush()
 		total, _ := profiler.Metric("vm_jit_exits_total", prof.Label{Key: "kind", Value: "bridge"})
@@ -1280,7 +1288,7 @@ func nativeEndings(t *testing.T, prog *program.Program) (want, got ending) {
 	return want, got
 }
 
-// runProgram runs prog threaded and returns the single value it leaves on
+// runProgram runs prog in stack code and returns the single value it leaves on
 // the stack.
 func runProgram(t *testing.T, prog *program.Program) types.Value {
 	t.Helper()
@@ -1292,7 +1300,7 @@ func runProgram(t *testing.T, prog *program.Program) types.Value {
 	return v
 }
 
-// runProgramErr runs prog threaded with opts and returns Run's error.
+// runProgramErr runs prog in stack code with opts and returns Run's error.
 func runProgramErr(t *testing.T, prog *program.Program, opts ...interp.Option) error {
 	t.Helper()
 	vm := interp.MustNew(prog, opts...)
@@ -1472,9 +1480,9 @@ func i64Const(v int64) func(b *instr.Builder) {
 	return func(b *instr.Builder) { b.Emit(instr.I64_CONST, uint64(v)) }
 }
 
-// compareNative runs prog threaded, then natively at threshold 1 until native
-// code has run it, and requires the same value and the same reference counts of
-// every heap object once each run's module locals are released: Module code in
+// compareNative runs prog in stack code, then natively at threshold 1 until native
+// code has run it, and requires the same value and objectsOf once each run's
+// module locals are released: Module code in
 // pass-system.md makes them not program semantics, and native completion leaves
 // a promoted or dead-stored local as its entry found it. Releasing them hides a
 // reference that only a module local keeps alive, so a test aimed at such a
@@ -1482,50 +1490,47 @@ func i64Const(v int64) func(b *instr.Builder) {
 // by kind.
 func compareNative(t *testing.T, prog *program.Program) map[string]float64 {
 	t.Helper()
-	exits, _ := compareRuns(t, prog, false, func(r run) bool { return r.entries > 0 })
+	exits, _ := compareRuns(t, prog, func(r run) bool { return r.entries > 0 })
 	return exits
 }
 
-// compareOptimized is compareNative until a run that started after two
-// optimized compiles, the module's and the function's, entered
-// optimized code and took no deopt: promotion runs only in that tier, and a
-// refuted guess recompiles before such a run. Earlier runs MAY have deopted: the program guesses wrong once and a run after that recovers,
-// or, when the compile lands after the profile has seen the wide cell, it
-// guesses right from the start and never deopts. With live it compares the counts of the objects left
-// alive and not where the heap holds them or how many freed slots it grew, for
-// a program whose native code avoids cells threaded allocates and frees, such
-// as a wide i64 kept raw. It returns the exits of that run and the deopts of
+// compareSettled is compareNative until a run that started after two compiles,
+// the module's and the function's, entered native code and took no deopt: a
+// refuted guess recompiles before such a run. Earlier runs MAY have deopted:
+// the program guesses wrong once and a run after that recovers, or, when the
+// compile lands after the profile has seen the wide cell, it guesses right from
+// the start and never deopts. It returns the exits of that run and the deopts of
 // every run.
-func compareOptimized(t *testing.T, prog *program.Program, live bool) (map[string]float64, float64) {
+func compareSettled(t *testing.T, prog *program.Program) (map[string]float64, float64) {
 	t.Helper()
 	var before float64
-	return compareRuns(t, prog, live, func(r run) bool {
-		ok := r.optimized > 0 && before >= 2 && r.exits["deopt"] == 0
+	return compareRuns(t, prog, func(r run) bool {
+		ok := r.entries > 0 && before >= 2 && r.exits["deopt"] == 0
 		before = r.compiled
 		return ok
 	})
 }
 
-// compareRuns requires compareEndings' native ending to equal threaded's, and
+// compareRuns requires compareEndings' native ending to equal stack code's, and
 // returns the exits of the last run and the deopts of all runs.
-func compareRuns(t *testing.T, prog *program.Program, live bool, done func(run) bool) (map[string]float64, float64) {
+func compareRuns(t *testing.T, prog *program.Program, done func(run) bool) (map[string]float64, float64) {
 	t.Helper()
-	want, got, exits, deopts := compareEndings(t, prog, live, done)
+	want, got, exits, deopts := compareEndings(t, prog, done)
 	require.Equal(t, want, got)
 	return exits, deopts
 }
 
-// compareEndings runs prog threaded once and natively at threshold 1 until done
-// holds for a run, and returns threaded's ending, the last native run's, the
+// compareEndings runs prog in stack code once and natively at threshold 1 until done
+// holds for a run, and returns stack code's ending, the last native run's, the
 // exits of the last run and the deopts of all runs.
-func compareEndings(t *testing.T, prog *program.Program, live bool, done func(run) bool) (want, got ending, exits map[string]float64, deopts float64) {
+func compareEndings(t *testing.T, prog *program.Program, done func(run) bool) (want, got ending, exits map[string]float64, deopts float64) {
 	t.Helper()
 
-	threaded := interp.MustNew(prog, interp.WithThreshold(-1))
-	defer threaded.Close()
-	require.NoError(t, seedCell(threaded, prog))
-	require.NoError(t, threaded.Run(context.Background()))
-	value, err := threaded.Pop()
+	interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+	defer interpreted.Close()
+	require.NoError(t, seedCell(interpreted, prog))
+	require.NoError(t, interpreted.Run(context.Background()))
+	value, err := interpreted.Pop()
 	require.NoError(t, err)
 	release := func(vm *interp.Interpreter) error {
 		for j := range prog.Locals {
@@ -1535,18 +1540,14 @@ func compareEndings(t *testing.T, prog *program.Program, live bool, done func(ru
 		}
 		return nil
 	}
-	require.NoError(t, release(threaded))
-	_, counts := heapOf(threaded)
-	if live {
-		counts = alive(counts)
-	}
-	want = ending{plain(value), counts}
+	require.NoError(t, release(interpreted))
+	want = ending{plain(value), objectsOf(interpreted)}
 
 	profiler := prof.New()
 	vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 	defer vm.Close()
 	var last run
-	prior, priorEntries, priorOptimized := map[string]float64{}, 0.0, 0.0
+	prior, priorEntries := map[string]float64{}, 0.0
 	poll(t, func() bool {
 		if err = seedCell(vm, prog); err != nil {
 			return true
@@ -1560,11 +1561,7 @@ func compareEndings(t *testing.T, prog *program.Program, live bool, done func(ru
 		if err = release(vm); err != nil {
 			return true
 		}
-		_, counts = heapOf(vm)
-		if live {
-			counts = alive(counts)
-		}
-		got = ending{plain(value), counts}
+		got = ending{plain(value), objectsOf(vm)}
 		if !reflect.DeepEqual(want, got) {
 			return true
 		}
@@ -1577,10 +1574,9 @@ func compareEndings(t *testing.T, prog *program.Program, live bool, done func(ru
 		}
 		deopts += last.exits["deopt"]
 		last.deopts = deopts
-		entries, optimized := nativeEntries(profiler), optimizedEntries(profiler)
-		last.entries, last.optimized = entries-priorEntries, optimized-priorOptimized
-		priorEntries, priorOptimized = entries, optimized
-		last.compiled, _ = profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: "optimized"}, prof.Label{Key: "outcome", Value: "ok"})
+		entries := nativeEntries(profiler)
+		last.entries, priorEntries = entries-priorEntries, entries
+		last.compiled = compiles(profiler)
 		return done(last)
 	})
 	require.NoError(t, err)
@@ -1599,22 +1595,6 @@ func seedCell(vm *interp.Interpreter, prog *program.Program) error {
 		return err
 	}
 	return vm.SetLocal(0, types.BoxRef(addr))
-}
-
-// optimizedEntries is the number of native entries at the optimized tier.
-func optimizedEntries(profiler *prof.Profiler) float64 {
-	optimized, _ := profiler.Metric("vm_jit_entries_total", prof.Label{Key: "tier", Value: "optimized"})
-	return optimized
-}
-
-// alive is counts without its trailing freed slots, so objects keep their
-// slots but a heap that grew freed slots compares equal.
-func alive(counts []int) []int {
-	end := len(counts)
-	for end > 0 && counts[end-1] <= 0 {
-		end--
-	}
-	return counts[:end]
 }
 
 // streak polls cond until it holds k times in a row, so a background
@@ -1649,6 +1629,18 @@ func sameValue(want, got types.Value) bool {
 // builds to its heap, so an array or struct is its type and words.
 func plain(v types.Value) any {
 	switch v := v.(type) {
+	case *types.ArrayLiteral:
+		a := types.NewArray(types.NewHeap(0, 0, types.Hooks{}), v.Typ, 0)
+		for _, elem := range v.Elems {
+			a.Append(scalarWord(elem))
+		}
+		return plain(a)
+	case *types.StructLiteral:
+		s := types.NewStruct(types.NewHeap(0, 0, types.Hooks{}), v.Typ)
+		for i, field := range v.Fields {
+			s.SetField(i, scalarWord(field))
+		}
+		return plain(s)
 	case *types.Array:
 		return struct {
 			Typ   types.Type
@@ -1799,14 +1791,10 @@ func cycle(vm *interp.Interpreter) (types.Value, error) {
 	return vm.Pop()
 }
 
-// compiles is the number of units compiled at either tier.
+// compiles is the number of units compiled.
 func compiles(profiler *prof.Profiler) float64 {
-	var total float64
-	for _, tier := range []string{"baseline", "optimized"} {
-		n, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "tier", Value: tier}, prof.Label{Key: "outcome", Value: "ok"})
-		total += n
-	}
-	return total
+	n, _ := profiler.Metric("vm_jit_compiles_total", prof.Label{Key: "outcome", Value: "ok"})
+	return n
 }
 
 // must panics on err, for the fixtures that table rows build.

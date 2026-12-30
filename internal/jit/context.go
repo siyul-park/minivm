@@ -21,14 +21,9 @@ type Context struct {
 	RC      uintptr
 	Natives uintptr
 	// Resumes is the base of the Cache's table of rewind entries, Rewinds
-	// (key, entry) pairs per address, a key's low half the ip and its high
-	// half the Entry.Callee: what native code enters each frame of a
+	// slots of rewind entry addresses: what native code enters each frame of a
 	// suspended continuation's image through.
 	Resumes uintptr
-	// Entries is the base of a per-address int64 table the prologue
-	// increments on every entry, interpreted-CALL or native-to-native, so
-	// tiering sees a callee reached only from native code too.
-	Entries uintptr
 	Top     uintptr
 	FB      uintptr
 	// Bins is the base of the Bin table, Sizes entries per type index: the
@@ -69,6 +64,11 @@ type Context struct {
 	// is a body's, whose root holds a record of its own, so a body at every
 	// record fills the table.
 	Prompts [257]Prompt
+	// Free is how many places of Released native code may still fill with the
+	// last reference to an object, whose release Go runs at the next exit; 0
+	// makes every last release exit at its instruction.
+	Free     uint64
+	Released [Releases]uint64
 }
 
 // Unwind is a native suspension in flight: Prompt is the address of the
@@ -144,29 +144,33 @@ const Convention = 2
 // of a walker step's exit.
 const Staged = Convention + 1
 
+// Releases is how many releases native code buffers in Context.Released.
+const Releases = 64
+
 // Offsets of the Context fields native code reads or writes around an exit.
 const (
-	OffsetStub    = unsafe.Offsetof(Context{}.stub)
-	OffsetInts    = unsafe.Offsetof(Context{}.ints)
-	OffsetExit    = unsafe.Offsetof(Context{}.exit)
-	OffsetHeap    = unsafe.Offsetof(Context{}.Heap)
-	OffsetGlobals = unsafe.Offsetof(Context{}.Globals)
-	OffsetRC      = unsafe.Offsetof(Context{}.RC)
-	OffsetNatives = unsafe.Offsetof(Context{}.Natives)
-	OffsetResumes = unsafe.Offsetof(Context{}.Resumes)
-	OffsetEntries = unsafe.Offsetof(Context{}.Entries)
-	OffsetTop     = unsafe.Offsetof(Context{}.Top)
-	OffsetFB      = unsafe.Offsetof(Context{}.FB)
-	OffsetBins    = unsafe.Offsetof(Context{}.Bins)
-	OffsetUpvals  = unsafe.Offsetof(Context{}.Upvals)
-	OffsetNext    = unsafe.Offsetof(Context{}.Next)
-	OffsetEdge    = unsafe.Offsetof(Context{}.Edge)
-	OffsetBudget  = unsafe.Offsetof(Context{}.Budget)
-	OffsetPrompt  = unsafe.Offsetof(Context{}.Prompt)
-	OffsetRewind  = unsafe.Offsetof(Context{}.Rewind)
-	OffsetUnwind  = unsafe.Offsetof(Context{}.Unwind)
-	OffsetResults = unsafe.Offsetof(Context{}.Results)
-	OffsetRecords = unsafe.Offsetof(Context{}.Records)
+	OffsetStub     = unsafe.Offsetof(Context{}.stub)
+	OffsetInts     = unsafe.Offsetof(Context{}.ints)
+	OffsetExit     = unsafe.Offsetof(Context{}.exit)
+	OffsetHeap     = unsafe.Offsetof(Context{}.Heap)
+	OffsetGlobals  = unsafe.Offsetof(Context{}.Globals)
+	OffsetRC       = unsafe.Offsetof(Context{}.RC)
+	OffsetNatives  = unsafe.Offsetof(Context{}.Natives)
+	OffsetResumes  = unsafe.Offsetof(Context{}.Resumes)
+	OffsetTop      = unsafe.Offsetof(Context{}.Top)
+	OffsetFB       = unsafe.Offsetof(Context{}.FB)
+	OffsetBins     = unsafe.Offsetof(Context{}.Bins)
+	OffsetUpvals   = unsafe.Offsetof(Context{}.Upvals)
+	OffsetNext     = unsafe.Offsetof(Context{}.Next)
+	OffsetEdge     = unsafe.Offsetof(Context{}.Edge)
+	OffsetBudget   = unsafe.Offsetof(Context{}.Budget)
+	OffsetPrompt   = unsafe.Offsetof(Context{}.Prompt)
+	OffsetRewind   = unsafe.Offsetof(Context{}.Rewind)
+	OffsetUnwind   = unsafe.Offsetof(Context{}.Unwind)
+	OffsetFree     = unsafe.Offsetof(Context{}.Free)
+	OffsetReleased = unsafe.Offsetof(Context{}.Released)
+	OffsetResults  = unsafe.Offsetof(Context{}.Results)
+	OffsetRecords  = unsafe.Offsetof(Context{}.Records)
 
 	SizeofBin    = unsafe.Sizeof(Bin{})
 	OffsetBinN   = unsafe.Offsetof(Bin{}.N)
@@ -190,9 +194,10 @@ const (
 	PromptTakes  = unsafe.Offsetof(Prompt{}.Takes)
 )
 
-// Rewinds is how many rewind entries the Cache holds per address: a frame
-// suspended at a ninth distinct offset of one function resumes threaded.
-const Rewinds = 8
+// Rewinds is the size of the Cache's table of rewind entries, a power of two:
+// an entry takes the slot its mark names modulo Rewinds, from any entry
+// there, whose images then resume in stack code.
+const Rewinds = 4096
 
 // The trampoline addresses the Context through go_asm.h's State-relative
 // offsets, so State must lead.

@@ -8,7 +8,7 @@ Topic docs own current contracts; this document `MUST NOT` override them.
 
 - small embedding surface;
 - bounded execution;
-- threaded semantic parity;
+- stack-code semantic parity;
 - measured native performance;
 - small public APIs;
 - simple equivalent implementations.
@@ -26,7 +26,7 @@ Topic docs own current contracts; this document `MUST NOT` override them.
 
 ## Native Execution
 
-Native execution `MUST` preserve threaded semantics, explicit ownership, test-first evidence, and reproducible benchmark evidence. Deferred native work belongs in tracked issues and does not change the current contract until implemented and verified.
+Native execution `MUST` preserve stack-code semantics, explicit ownership, test-first evidence, and reproducible benchmark evidence. Deferred native work belongs in tracked issues and does not change the current contract until implemented and verified.
 
 ## Docs
 

@@ -150,6 +150,7 @@ func TestProgram_Clone(t *testing.T) {
 		key := heap.Add(types.String("k"))
 		m := types.NewMap(heap, types.NewMapType(types.TypeString(), types.TypeI32()), 0)
 		m.Store(types.BoxRef(key), types.BoxI32(1))
+		heap.Release(types.BoxRef(key))
 
 		clone := program.New(nil, program.WithConstants(m)).Clone()
 		require.Same(t, m, clone.Constants[0])
@@ -262,24 +263,22 @@ func TestProgram_Clone(t *testing.T) {
 	})
 
 	t.Run("copies raw mutable constants in literals", func(t *testing.T) {
-		raw := types.NewArray(nil, types.NewArrayType(types.TypeI32()), 1)
-		raw.SwapIndex(0, types.BoxI32(1))
+		raw := arrayLiteral(types.NewArrayType(types.TypeI32()), types.BoxI32(1))
 		lit := &types.StructLiteral{
 			Typ:    types.NewStructType(types.NewStructField(raw.Type())),
 			Fields: []types.Value{raw},
 		}
 		clone := program.New(nil, program.WithConstants(lit)).Clone()
 
-		got := clone.Constants[0].(*types.StructLiteral).Fields[0].(*types.Array)
+		got := clone.Constants[0].(*types.StructLiteral).Fields[0].(*types.ArrayLiteral)
 		require.NotSame(t, raw, got)
-		got.SwapIndex(0, types.BoxI32(9))
-		require.Equal(t, types.BoxI32(1), raw.Index(0))
+		got.Elems[0] = types.I32(9)
+		require.Equal(t, types.I32(1), raw.Elems[0])
 	})
 
 	t.Run("keeps aliasing", func(t *testing.T) {
 		fn := types.NewFunction(nil, nil, []instr.Instruction{instr.MustNew(instr.NOP)})
-		raw := types.NewArray(nil, types.NewArrayType(types.TypeI32()), 1)
-		raw.SwapIndex(0, types.BoxI32(1))
+		raw := arrayLiteral(types.NewArrayType(types.TypeI32()), types.BoxI32(1))
 		typed := types.TypedArray[int32]{1}
 		lit := &types.ArrayLiteral{Typ: types.NewArrayType(types.TypeAny()), Elems: []types.Value{fn, raw, typed}}
 		prog := program.New(nil, program.WithConstants(fn, raw, typed, lit, lit))

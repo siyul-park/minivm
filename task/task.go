@@ -166,5 +166,5 @@ func failure(code types.ErrorCode) *types.Error {
 	case Closed:
 		msg = "channel closed"
 	}
-	return types.NewError(code, msg, types.BoxedNull)
+	return types.WrapError(code, errors.New(msg))
 }

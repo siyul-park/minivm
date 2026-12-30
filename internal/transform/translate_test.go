@@ -714,7 +714,7 @@ blk0: ()
 	br_table v9, blk4(), blk5()
 blk1: (v11:i32, v12:ref) <-- (blk4)
 	v14:state = state {addr=1 base=0 ip=20 returns=1 stack=[v12 owned]}
-	v13:i32 = call v12 resume 2 state v14
+	v13:i32 = call v12 resume 0 state v14
 	jump blk6()
 blk2: (v15:i32) <-- (blk5)
 	v16:state = state {addr=1 base=0 ip=17 returns=1 stack=[v15]}
@@ -744,7 +744,7 @@ blk6: () <-- (blk1)
 		m := transform.Module{
 			Constants:     []types.Boxed{types.BoxRef(2)},
 			Objects:       transform.Objects{2: {Function: body}},
-			Globals:       []types.Kind{types.KindRef},
+			Globals:       []types.Type{types.TypeAny()},
 			Continuations: true,
 		}
 
@@ -1357,33 +1357,59 @@ blk0: ()
 		require.Contains(t, ssa.Format(out), "kind ref")
 	})
 
-	t.Run("guards a struct store through a generic struct shape", func(t *testing.T) {
-		record := types.NewStructType(types.NewStructField(types.TypeI32()))
+	t.Run("guards a struct store of a constant field through its declared type and the field's kind", func(t *testing.T) {
+		record := types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI1()))
 		fn := &types.Function{
 			Typ: &types.FunctionType{},
 			Code: assemble(t, func(b *instr.Builder) {
-				b.Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_NEW, 0).
-					Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 5).Emit(instr.STRUCT_SET).Emit(instr.RETURN)
+				b.Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_NEW, 0).
+					Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 5).Emit(instr.STRUCT_SET).Emit(instr.RETURN)
 			})}
 
 		out, _, err := transform.Translate(transform.Module{Types: []types.Type{record}}, nil, 1, fn, 0)
 		require.NoError(t, err)
 		require.NoError(t, ssa.Verify(pass.NewManager(), out))
 
-		require.Equal(t, `func 1:0
+		shapes := map[ssa.Op]ssa.Shape{}
+		for _, op := range out.Block(0).Operations {
+			if op.Op == ssa.OpGuardShape || op.Op == ssa.OpStructSet {
+				shapes[op.Op] = op.Shape
+			}
+		}
+		typ := uintptr(unsafe.Pointer(record))
+		require.Equal(t, map[ssa.Op]ssa.Shape{
+			ssa.OpGuardShape: {Form: ssa.FormStruct, Type: typ},
+			ssa.OpStructSet:  {Form: ssa.FormStruct, Type: typ, Elem: types.KindI1},
+		}, shapes)
+	})
+
+	t.Run("guards a struct store of a dynamic field through a generic struct shape", func(t *testing.T) {
+		record := types.NewStructType(types.NewStructField(types.TypeI32()))
+		fn := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				b.Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_NEW, 0).
+					Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 5).Emit(instr.STRUCT_SET).Emit(instr.RETURN)
+			})}
+
+		out, _, err := transform.Translate(transform.Module{Types: []types.Type{record}}, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+
+		require.Equal(t, fmt.Sprintf(`func 1:0
 blk0: ()
 	v1:i32 = const 0
 	v3:state = state {addr=1 base=0 ip=5 returns=0 stack=[v1]}
-	v2:ref = exec struct.new v1 state v3
-	v4:i32 = const 0
+	v2:ref = exec struct.new v1 struct type %#x state v3
+	v4:i32 = load local[0]
 	v5:i32 = const 5
-	v7:state = state {addr=1 base=0 ip=18 returns=0 stack=[v2 owned, v4, v5]}
+	v7:state = state {addr=1 base=0 ip=15 returns=0 stack=[v2 owned, v4, v5]}
 	v6:ref = guard.shape v2 struct type 0x0 state v7
 	struct.set v6, v4, v5 state v7
 	ref.release v6 state v7
-	v8:state = state {addr=1 base=0 ip=19 returns=0 stack=[]}
+	v8:state = state {addr=1 base=0 ip=16 returns=0 stack=[]}
 	return state v8
-`, ssa.Format(out))
+`, uintptr(unsafe.Pointer(record))), ssa.Format(out))
 	})
 
 	t.Run("reads a struct field through a constant cell's resolved record", func(t *testing.T) {
@@ -1811,7 +1837,7 @@ blk0: ()
 		m := transform.Module{
 			Constants: []types.Boxed{types.BoxRef(2)},
 			Objects:   transform.Objects{2: {Function: callee}},
-			Globals:   []types.Kind{types.KindRef},
+			Globals:   []types.Type{types.TypeAny()},
 		}
 
 		out, _, err := transform.Translate(m, nil, 0, fn, 0)
@@ -2459,12 +2485,12 @@ func TestNewObject(t *testing.T) {
 		value types.Value
 		want  transform.Object
 	}{
-		{"a function", fn, transform.Object{Function: fn}},
-		{"a struct", &types.Struct{Typ: record}, transform.Object{Struct: record}},
-		{"an i64", wide, transform.Object{I64: &wide}},
-		{"a string", text, transform.Object{String: &text}},
-		{"an array", types.NewArray(nil, array, 0), transform.Object{Array: array}},
-		{"a value of no known fact", types.F64(1), transform.Object{}},
+		{"a function", fn, transform.Object{Type: fn.Typ, Function: fn}},
+		{"a struct", &types.Struct{Typ: record}, transform.Object{Type: record, Struct: record}},
+		{"an i64", wide, transform.Object{Type: types.TypeI64(), I64: &wide}},
+		{"a string", text, transform.Object{Type: types.TypeString(), String: &text}},
+		{"an array", types.NewArray(types.NewHeap(0, 0, types.Hooks{}), array, 0), transform.Object{Type: array, Array: array}},
+		{"a value of no known fact", types.F64(1), transform.Object{Type: types.TypeF64()}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, transform.NewObject(tt.value))

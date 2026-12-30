@@ -1,5 +1,7 @@
 package types
 
+import "slices"
+
 // Closure is a function reference bound to its captured upvalues.
 type Closure struct {
 	Typ    *FunctionType
@@ -9,12 +11,18 @@ type Closure struct {
 
 var _ Traceable = (*Closure)(nil)
 
-// NewClosure returns a closure over the function at ref fn with upvals; a nil typ becomes the empty function type.
-func NewClosure(typ *FunctionType, fn Ref, upvals []Boxed) *Closure {
+// NewClosure returns a closure in heap over the function at ref fn that stores
+// upvals, borrowing each as a container does. A nil typ becomes the empty
+// function type.
+func NewClosure(heap *Heap, typ *FunctionType, fn Ref, upvals ...Boxed) *Closure {
 	if typ == nil {
 		typ = &FunctionType{}
 	}
-	return &Closure{Typ: typ, Fn: fn, Upvals: upvals}
+	heap.Retain(BoxRef(int(fn)))
+	for _, u := range upvals {
+		heap.Retain(u)
+	}
+	return &Closure{Typ: typ, Fn: fn, Upvals: slices.Clone(upvals)}
 }
 
 func (c *Closure) Kind() Kind {

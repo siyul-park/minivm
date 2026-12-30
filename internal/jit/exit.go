@@ -22,8 +22,8 @@ type Exit struct {
 	// Pops is Code's own operand count: the number of Frame.Stack's own
 	// trailing entries, top frame, an ExitBridge resume reads as arguments.
 	Pops int
-	// Adopts is how many of those arguments, topmost, Code takes ownership
-	// of (transform.Adopts): native code hands each its own reference.
+	// Adopts is how many of those arguments, topmost, hand Code their count
+	// (transform.Adopts): native code gives each its own reference.
 	Adopts int
 	// Callee is the function address an ExitCall calls, zero when the call
 	// names none: its callee is whatever Target holds.
@@ -37,7 +37,7 @@ type Exit struct {
 	// Args is how many arguments an ExitCall passes: the callee's parameter
 	// count; or how many values an ExitResume passes below the handle.
 	Args int
-	// Returns are the kinds of the results a generic ExitCall or an
+	// Returns are the kinds of the results an ExitCall without Results or an
 	// ExitResume reads back from the callee frame's slots, nil for any
 	// other: the interpreter serves it only for a callee that returns
 	// exactly these.
@@ -117,14 +117,14 @@ const (
 	// ClassDeopt is an exit that refutes a speculation: the interpreter judges
 	// it by feedback, not by cost.
 	ClassDeopt
-	// ClassTrap is an exit where the program itself faults: threaded code runs
+	// ClassTrap is an exit where the program itself faults: stack code runs
 	// the operation again and raises the trap. It costs nothing.
 	ClassTrap
 )
 
 const (
 	// ExitDeopt abandons native code: the interpreter rebuilds Frames and
-	// continues threaded.
+	// continues in stack code.
 	ExitDeopt Kind = iota
 	// ExitBridge suspends native code for the interpreter to perform Code,
 	// then resumes it.
@@ -148,7 +148,7 @@ const (
 	// interpreter to ready the image of the continuation its prompt holds
 	// the handle of, with what native code writes only scalars beside: at
 	// the SUSPEND, the capacity of every frame, the stack, and the tag; in
-	// each activation it captures, the frame's function, threaded code, and
+	// each activation it captures, the frame's function, stack code, and
 	// reference. It always resumes native code: with no heap room for a
 	// shared handle's new one, it clears the prompt's Tags, so the search
 	// native code retries falls back.

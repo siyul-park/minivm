@@ -59,7 +59,7 @@ An unmarshalled Go func returns a failed call as its trailing `error`. A func ty
 | `Unmarshal` | borrows the VM value; the Go value holds no VM ref |
 | `HostFunction.Fn` params | borrowed for the call; `Fn` `MUST NOT` retain the slice |
 | `HostFunction.Fn` results | the caller's slice, borrowed for the call; each `KindRef` word `Fn` sets in `results[:n]` is one owned ref of its own, transferred to the caller, or with a suspension to the prompt that takes it; returning a param means `Retain`ing it first |
-| `Alloc` | transfers a concrete value to a new slot and returns one caller-owned ref; an existing ref gains an owner |
+| `Alloc` | transfers a concrete value to a new slot and returns one caller-owned ref, and releases what the value holds when the heap is full; an existing ref gains an owner |
 | `Retain` | adds one caller-owned ref |
 | `Copy` | copies a value of another interpreter of the same program into this heap and returns one caller-owned ref; `v` keeps its ref in the source (`memory-model.md` Copy) |
 | `Release` | drops one caller-owned ref |
@@ -84,7 +84,9 @@ An exception that escapes `Run`, `Invoke`, `Resume`, or `Throw` is released befo
 
 ## Containers
 
-A host builds a VM container with the interpreter's heap: `types.NewArray(vm.Heap(), typ, size)` and `Append`, `types.NewStruct(vm.Heap(), typ, fields...)`, or `types.NewMap(vm.Heap(), types.NewMapType(key, elem), capacity)`. A container owns the refs its words hold (`memory-model.md`, Container Ownership, owns the per-method contract). One built with a nil heap is unbound until `Alloc`, `Push`, or `Store` takes it; a container bound to another interpreter's heap is `ErrTypeMismatch` there. A host `MAY` change a container through its methods while it holds a counted ref to it. `HostMap.Map` returns a VM-owned copy of the Go map, which iterates in Go's order.
+A host builds a VM container with the interpreter's heap: `types.NewArray(vm.Heap(), typ, size)` and `Append`, `types.NewStruct(vm.Heap(), typ, fields...)`, `types.NewMap(vm.Heap(), types.NewMapType(key, elem), capacity)`, or `types.NewClosure(vm.Heap(), typ, fn, upvals...)`. One rule covers them: release what you made, never what you were lent. A container retains what it stores, so a reference made with `Alloc` is released after the store, and one read with `Index`, `Field`, or `Load` is not released; `SwapIndex`, `SwapField`, `Swap`, and `LoadAndDelete` give the old word with its reference. `Alloc` takes a container with what it holds and releases that when the heap is full; a container dropped without `Alloc` keeps its counts, so `Alloc` and `Release` it, or do not build it. A container of another interpreter is `ErrTypeMismatch`. A host `MAY` change a container through its methods while it holds a counted ref to it.
+
+A host view (`HostArray`, `HostStruct`, `HostMap`) holds no reference, so a word it returns, such as from `Index`, `Field`, or `Load`, is one the caller releases. `HostArray.Clone` and `HostMap.Clone` return VM containers that are copies of the Go value; the map iterates in Go's order. `memory-model.md`, Container Ownership, states the rule.
 
 ## Host Functions
 
@@ -94,7 +96,7 @@ A host builds a VM container with the interpreter's heap: `types.NewArray(vm.Hea
 func(vm *interp.Interpreter, params, results []types.Boxed) (n int, tag *types.Tag, err error)
 ```
 
-`NewHostFunction` constructs it; `Typ` and `Fn` are public. `Invoke`, `Resume`, `Throw`, and `Continuation.Fn` share this shape: outputs go to `results[:n]`, as `io.Reader` reads. Native code that calls a host function stays native: the call is served through the same path as a VM callee, without a deopt, unless the host function suspends, which materializes its native callers and continues threaded (`jit-internals.md` Served calls). The caller sizes `params` to `len(Typ.Params)` and `results` to at least `len(Typ.Returns)`; the built-in wrappers report `ErrTypeMismatch` for `params` of another length or `results` too short.
+`NewHostFunction` constructs it; `Typ` and `Fn` are public. `Invoke`, `Resume`, `Throw`, and `Continuation.Fn` share this shape: outputs go to `results[:n]`, as `io.Reader` reads. Native code that calls a host function stays native: the call is served through the same path as a VM callee, without a deopt, unless the host function suspends, which materializes its native callers and continues in stack code (`jit-internals.md` Served calls). The caller sizes `params` to `len(Typ.Params)` and `results` to at least `len(Typ.Returns)`; the built-in wrappers report `ErrTypeMismatch` for `params` of another length or `results` too short.
 
 | `Fn` returns | `n` | The call |
 |---|---|---|
@@ -200,7 +202,7 @@ Wrong-kind unboxing is invalid.
 
 `PopBoxed` returns the raw stack word. For `KindRef` the caller `MUST` release the transferred ref when finished, or `Retain` first when another ownership is required. `Load` does not change ownership. A value from `Load` is borrowed: the caller `MUST NOT` change its type, and changes a container only through its methods while it holds a counted ref (Containers above), since the optimizer reads arrays and guards shapes on that representation.
 
-A hook's `Local` and `SetLocal` are exact only on threaded code. On optimized code (bytecode `optimize.O3` or native), locals are not program semantics: a pass or the JIT may hold or drop a local's value, so a hook's `Local` need not see the program's value and its `SetLocal` need not change the program's computation.
+A hook's `Local` and `SetLocal` are exact only on stack code. On optimized code (bytecode `optimize.O3` or native), locals are not program semantics: a pass or the JIT may hold or drop a local's value, so a hook's `Local` need not see the program's value and its `SetLocal` need not change the program's computation.
 
 ## Heap API
 
@@ -237,7 +239,7 @@ if err := vm.SetGlobal(0, types.BoxRef(addr)); err != nil { return err }
 
 ## Limits
 
-`WithHeap` sets initial capacity. `WithHeapLimit(n)` sets an entry limit; `n <= 0` means unlimited. Deoptimization boxes values native code held unboxed and may pass the limit to do so; the next allocation that needs a new heap entry then fails. The Error of a trap may take one entry past the limit, so a handler can catch exhaustion raised at the limit; when that entry is taken too, the trap is `Run`'s error. `New`, `Pool.Get`, `Alloc`, `Push`, and `Marshal` return `ErrHeapExhausted`; guest execution wraps it in `RuntimeError`.
+`WithHeap` sets initial capacity. `WithHeapLimit(n)` sets the most heap entries in use; `n <= 0` means unlimited. Deoptimization and leaving register code box values held unboxed and may pass the limit to do so; the next allocation that needs a new heap entry then fails. The Error of a trap may pass the limit, so a handler can catch exhaustion raised at it, unless the Error of an earlier one that passed the limit is still in use; the trap is then `Run`'s error. `New`, `Pool.Get`, `Alloc`, `Push`, and `Marshal` return `ErrHeapExhausted`; guest execution wraps it in `RuntimeError`.
 
 ## Related
 

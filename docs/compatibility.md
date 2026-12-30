@@ -4,7 +4,7 @@ Supported platforms, native-tier availability, and the stability of each public 
 
 ## Matrix
 
-| Platform | Threaded | Optimizer | Native |
+| Platform | Interpreter | Optimizer | Native |
 |---|---:|---:|---:|
 | Other Go-supported platforms | ✅ | ✅ | — |
 | Darwin / ARM64 | ✅ | ✅ | ✅ |
