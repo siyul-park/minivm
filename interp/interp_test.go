@@ -18177,6 +18177,55 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("returns a trap whose handler faults on a corrupt heap", func(t *testing.T) {
+		b := instr.NewBuilder()
+		start, end, catch := b.Label(), b.Label(), b.Label()
+		b.Bind(start)
+		for range 64 {
+			b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0)
+		}
+		b.Bind(end).Emit(instr.UNREACHABLE).Bind(catch).Emit(instr.UNREACHABLE)
+		b.Try(start, end, catch, 0)
+		body := withHandlers(t, &types.FunctionType{}, nil, b)
+		prog := program.New(
+			[]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+			program.WithConstants(body), program.WithTypes(types.TypeI32Array()),
+		)
+		for name, opts := range tierOptions {
+			t.Run(name, func(t *testing.T) {
+				vm := interp.MustNew(prog, append(slices.Clone(opts), interp.WithHeap(4))...)
+				defer vm.Close()
+				// A reference to no slot, which the collector faults on again
+				// while the handler's Error is allocated.
+				_, err := vm.Alloc(&trackedValue{refs: []types.Ref{1 << 20}})
+				require.NoError(t, err)
+
+				require.ErrorIs(t, vm.Run(context.Background()), interp.ErrSegmentationFault)
+			})
+		}
+	})
+
+	t.Run("returns a throw whose release faults on a corrupt heap", func(t *testing.T) {
+		bad := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
+			func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				addr, err := vm.Alloc(&trackedValue{refs: []types.Ref{1 << 20}})
+				results[0] = types.BoxRef(addr)
+				return 1, nil, err
+			})
+		prog := program.New(
+			[]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.THROW)},
+			program.WithConstants(bad),
+		)
+		for name, opts := range tierOptions {
+			t.Run(name, func(t *testing.T) {
+				vm := interp.MustNew(prog, opts...)
+				defer vm.Close()
+
+				require.ErrorIs(t, vm.Run(context.Background()), interp.ErrUncaughtException)
+			})
+		}
+	})
+
 	t.Run("refuses in register code an image whose lower frame does not fit", func(t *testing.T) {
 		yield := &types.Tag{Type: &types.FunctionType{}}
 		returns := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}

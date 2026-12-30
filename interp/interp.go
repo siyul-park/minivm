@@ -14,7 +14,6 @@ package interp
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -1263,7 +1262,6 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 func (i *Interpreter) dispatch() (caught bool, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			i.materializeFrames()
 			if i.handle(r) {
 				// Only the panicking host can still be counted: nest saves
 				// and clears the count per level, and handlers do not cross it.
@@ -2667,7 +2665,15 @@ func (i *Interpreter) errorMessage(v types.Boxed) string {
 // escape is a throw that already failed its handler search, so it stays
 // terminal; any other Go error (a runtime trap or a host-function failure) is
 // converted to an Error value and delivered if a covering handler exists.
-func (i *Interpreter) handle(r any) bool {
+func (i *Interpreter) handle(r any) (caught bool) {
+	// No panic of unwinding leaves Run: a heap with no room for the Error, or
+	// too corrupt to collect, leaves the trap to the caller.
+	defer func() {
+		if recover() != nil {
+			caught = false
+		}
+	}()
+	i.materializeFrames()
 	if _, ok := r.(escape); ok {
 		return false
 	}
@@ -2679,11 +2685,7 @@ func (i *Interpreter) handle(r any) bool {
 	if !ok {
 		return false
 	}
-	exc, ok := i.wrap(err)
-	if !ok {
-		return false
-	}
-	i.land(fp, h, exc)
+	i.land(fp, h, i.wrap(err))
 	return true
 }
 
@@ -2723,9 +2725,9 @@ func (i *Interpreter) handler() (int, instr.Handler, bool) {
 // wrap allocates a heap Error wrapping a Go failure so a recovered trap or
 // host error becomes a catchable guest value while staying errors.Is/As aware.
 // The Error may pass the heap limit, so that exhaustion reaches its handler,
-// unless an earlier Error that passed it is still in use. It reports false when
-// the Error finds no room.
-func (i *Interpreter) wrap(err error) (exc types.Boxed, ok bool) {
+// unless an earlier Error that passed it is still in use. It panics when the
+// Error finds no room.
+func (i *Interpreter) wrap(err error) types.Boxed {
 	value := types.WrapError(ErrorCode(err), err)
 	limit := i.heap.Limit()
 	lifted := limit > 0 && !i.overdrawn()
@@ -2733,18 +2735,11 @@ func (i *Interpreter) wrap(err error) (exc types.Boxed, ok bool) {
 		i.heap.SetLimit(0)
 		defer i.heap.SetLimit(limit)
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			if e, exhausted := r.(error); !exhausted || !errors.Is(e, ErrHeapExhausted) {
-				panic(r)
-			}
-		}
-	}()
 	addr := i.heap.Add(value)
 	if lifted && i.heap.Live() > limit {
 		i.overdraft = overdraft{addr: addr, err: value}
 	}
-	return types.BoxRef(addr), true
+	return types.BoxRef(addr)
 }
 
 // overdrawn reports whether the Error that passed the heap limit is still in
@@ -2820,11 +2815,14 @@ func (i *Interpreter) finish() {
 	}
 }
 
-func (i *Interpreter) fault(r any) error {
+func (i *Interpreter) fault(r any) (err error) {
+	err = &RuntimeError{Err: i.cause(r), Frames: i.trace()}
 	if e, ok := r.(escape); ok {
+		// A heap too corrupt to release the value keeps the trap.
+		defer func() { _ = recover() }()
 		i.heap.Release(e.exc)
 	}
-	return &RuntimeError{Err: i.cause(r), Frames: i.trace()}
+	return err
 }
 
 // trace returns the active frames, innermost first, without synthetic ones.
