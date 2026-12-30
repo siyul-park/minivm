@@ -18,7 +18,7 @@ type RuntimeError struct {
 // escape carries a throw that found no handler, or a suspend that found no
 // prompt, above the floor out of the dispatch loop. dispatch's recover turns it
 // into the returned error without searching again, releasing exc, the thrown
-// value's one reference; engine.reenter, which frees the frames below the
+// value's one reference; engine.bridgeCall, which frees the frames below the
 // floor, runs retry, the search again from where it stopped.
 type escape struct {
 	err   error

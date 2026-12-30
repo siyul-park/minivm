@@ -15,7 +15,7 @@ import (
 var names = map[register.Op]string{
 	register.OpValue: "value", register.OpBranch: "branch", register.OpMove: "move", register.OpConst: "const",
 	register.OpStore: "store", register.OpUnbox: "unbox", register.OpBox: "box", register.OpSwap: "swap",
-	register.OpRelease: "release", register.OpJump: "jump", register.OpBrIf: "br_if", register.OpBrTable: "br_table",
+	register.OpRelease: "release", register.OpJump: "jump", register.OpEnter: "enter", register.OpBrIf: "br_if", register.OpBrTable: "br_table",
 	register.OpExec: "exec", register.OpCall: "call", register.OpTail: "tail", register.OpReturn: "return",
 	register.OpResume: "resume", register.OpSuspend: "suspend", register.OpDone: "done", register.OpLeave: "leave",
 }
@@ -161,7 +161,7 @@ func TestCompile(t *testing.T) {
 				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
 				b.Bind(end)
 			}), 0, nil,
-			[]string{"branch i32.ge_s.i1 rk d0 a0 b0 c0 #10 alt=3", "value i32.add.i32 rk d0 a0 b0 c0 #1", "jump d0 a0 b0 c0 next=0", "done d0 a0 b0 c0"},
+			[]string{"enter d0 a0 b0 c0", "branch i32.ge_s.i1 rk d0 a0 b0 c0 #10 alt=4", "value i32.add.i32 rk d0 a0 b0 c0 #1", "jump d0 a0 b0 c0 next=1", "done d0 a0 b0 c0"},
 		},
 		{
 			"a br_table lists its successors, the default last",
@@ -201,7 +201,7 @@ func TestCompile(t *testing.T) {
 				"release.ref d0 a0 b0 c0",
 				"done d0 a0 b0 c0",
 				"box.i64 d0 a0 b0 c0",
-				"jump d0 a0 b0 c0 next=6",
+				"enter d0 a0 b0 c0 next=6",
 			},
 		},
 		{
@@ -398,7 +398,7 @@ func TestCompile(t *testing.T) {
 
 		code := register.Compile(register.Unit{Module: module, Function: fn})
 
-		require.Equal(t, []register.Entry{{IP: 0, Node: 0}, {IP: 5, Node: 1, Stack: []types.Kind{types.KindI32}}}, code.Entries)
+		require.Equal(t, []register.Entry{{IP: 0, Node: 0}, {IP: 5, Node: 2, Stack: []types.Kind{types.KindI32}}}, code.Entries)
 		require.Equal(t, 4, code.Size)
 	})
 
@@ -472,7 +472,7 @@ func TestCode_Frame(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			code := register.Compile(register.Unit{Module: module, Function: tt.fn})
 
-			require.Equal(t, tt.want, code.Frame(tt.node))
+			require.Equal(t, tt.want, code.Frame(&code.Nodes[tt.node]))
 		})
 	}
 }

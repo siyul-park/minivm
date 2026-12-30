@@ -216,6 +216,9 @@ func (p *pass) arrive() {
 	p.stack = append(p.stack[:0], b.stack...)
 	p.known = append(p.known[:0], b.known...)
 	p.deepest = max(p.deepest, len(p.stack))
+	if fell && p.mem.headers[p.ip] {
+		p.emit(Node{Form: Form{Op: OpEnter, Kind: types.KindAny}})
+	}
 	p.starts[p.ip] = len(p.nodes)
 }
 
@@ -307,10 +310,14 @@ func (p *pass) resolve() {
 		case b.leaves || target == none:
 			target = len(p.nodes)
 			p.leave()
-		case p.converts(b):
+		case p.converts(b), p.mem.headers[e.ip] && e.ip > e.from:
 			target = len(p.nodes)
 			p.convert(b)
-			jump := p.emit(Node{Form: Form{Op: OpJump, Kind: types.KindAny}})
+			op := OpJump
+			if e.ip > e.from {
+				op = OpEnter
+			}
+			jump := p.emit(Node{Form: Form{Op: op, Kind: types.KindAny}})
 			p.nodes[jump].Next = p.starts[e.ip]
 			charge = jump
 		}
@@ -406,9 +413,13 @@ func (p *pass) push(o operand) {
 // result is the code of the last pass.
 func (p *pass) result() *Code {
 	c := &Code{Nodes: p.nodes, Size: len(p.mem.slots) + p.deepest}
-	p.weigh(c)
+	var edges map[int]int
+	c.Weight, edges = Weigh(p.body)
+	for _, l := range p.loops {
+		c.Nodes[l.node].Weight = edges[l.to]
+	}
 	for ip, start := range p.starts {
-		if start == none || ip != 0 && !p.mem.headers[ip] {
+		if ip != 0 && !p.mem.leaders[ip] {
 			continue
 		}
 		var stack []types.Kind
@@ -416,6 +427,13 @@ func (p *pass) result() *Code {
 			stack = kinds(b.stack)
 		}
 		c.Entries = append(c.Entries, Entry{IP: ip, Node: start, Stack: stack})
+	}
+	for ip := 0; ip < len(p.body); {
+		inst := instr.Instruction(p.body[ip:])
+		ip += inst.Width()
+		if op := inst.Opcode(); (op == instr.CALL || op == instr.SUSPEND) && !p.mem.leaders[ip] {
+			c.Entries = append(c.Entries, Entry{IP: ip, Node: none})
+		}
 	}
 	return c
 }
@@ -426,30 +444,4 @@ func kinds(stack []operand) []types.Kind {
 		out[j] = o.kind
 	}
 	return out
-}
-
-// weigh states the work of the function and of each back edge of c. A loop is
-// the offsets from the block a back edge goes to up to the edge; an instruction
-// counts for the innermost loop holding it, or for the function outside them,
-// so that stack code, one handler per instruction, counts the same.
-func (p *pass) weigh(c *Code) {
-	sizes := make([]int, len(p.loops))
-	outside := 0
-	for ip := 0; ip < len(p.body); ip += instr.Instruction(p.body[ip:]).Width() {
-		inner := -1
-		for k, l := range p.loops {
-			if l.from <= ip && ip <= l.to && (inner < 0 || l.to-l.from < p.loops[inner].to-p.loops[inner].from) {
-				inner = k
-			}
-		}
-		if inner < 0 {
-			outside++
-			continue
-		}
-		sizes[inner]++
-	}
-	c.Weight = Grain + outside
-	for k, l := range p.loops {
-		c.Nodes[l.node].Weight = max(c.Nodes[l.node].Weight, Grain+sizes[k])
-	}
 }

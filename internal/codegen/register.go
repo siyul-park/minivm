@@ -148,7 +148,7 @@ func (f form) handler(name string, operations []operation) jen.Code {
 
 	o := operations[0]
 	if at >= 0 {
-		body = append(body, jen.If(jen.Op("!").Id(word(at)).Dot("IsRef").Call()).Block(depart()))
+		body = append(body, jen.If(jen.Op("!").Id(word(at)).Dot("IsRef").Call()).Block(deopt()))
 	}
 	if o.immediate != nil {
 		body = append(body, f.immediate(o)...)
@@ -177,7 +177,7 @@ func (f form) handler(name string, operations []operation) jen.Code {
 			}
 			cases = append(cases, jen.Case(o.operands[at].typ.code()).Block(f.apply(o, words, at, results, "=")...))
 		}
-		cases = append(cases, jen.Default().Block(depart()))
+		cases = append(cases, jen.Default().Block(deopt()))
 		subject := jen.Id("obj").Op(":=").Id("i").Dot("heap").Dot("At").Call(jen.Id(word(at)).Dot("Ref").Call()).Assert(jen.Type())
 		body = append(body, jen.Switch(subject).Block(cases...))
 	}
@@ -214,7 +214,7 @@ func (f form) apply(o operation, words []jen.Code, dispatch int, results []strin
 	stmts = append(stmts, jen.List(names...).Op(":=").Add(f.call(o, words, dispatch)))
 	stmts = append(stmts, after...)
 	if o.fails {
-		stmts = append(stmts, jen.If(jen.Id("err").Op("!=").Nil()).Block(jen.Id("i").Dot("fail").Call(jen.Id("n"), jen.Id("err"))))
+		stmts = append(stmts, jen.If(jen.Id("err").Op("!=").Nil()).Block(jen.Id("i").Dot("trap").Call(jen.Id("n"), jen.Id("err"))))
 	}
 
 	for n, t := range o.results {
@@ -226,13 +226,13 @@ func (f form) apply(o operation, words []jen.Code, dispatch int, results []strin
 		target := jen.Id(results[n]).Op(assign)
 		switch {
 		case t.word() && want != instr.KindAny && want != instr.KindRef && info.Push[n] == instr.KindAny:
-			stray := []jen.Code{jen.Id("n")}
+			skip := []jen.Code{jen.Id("n")}
 			for m := range o.results {
-				stray = append(stray, resultWord(o, m))
+				skip = append(skip, resultWord(o, m))
 			}
 			stmts = append(stmts,
 				jen.List(jen.Id("v"), jen.Id("fits")).Op(":=").Id("i").Dot("raw").Call(x, jen.Qual(typesPkg, "Kind"+kindNames[want])),
-				jen.If(jen.Op("!").Id("fits")).Block(jen.Return(jen.Id("i").Dot("stray").Call(stray...))),
+				jen.If(jen.Op("!").Id("fits")).Block(jen.Return(jen.Id("i").Dot("skip").Call(skip...))),
 			)
 			if want == instr.KindI64 {
 				stmts = append(stmts, jen.Id("i").Dot("heap").Dot("Release").Call(x))
@@ -358,11 +358,11 @@ func (f form) access(words []jen.Code, results []string) []jen.Code {
 			instr.KindF32: jen.Uint32().Call(x.Clone()),
 			instr.KindF64: x.Clone(),
 		}[f.kind]
-		return []jen.Code{jen.If(jen.Op("!").Id("obj").Dot("SetWord").Call(at, kind, jen.Uint64().Call(w))).Block(depart())}
+		return []jen.Code{jen.If(jen.Op("!").Id("obj").Dot("SetWord").Call(at, kind, jen.Uint64().Call(w))).Block(deopt())}
 	}
 	out := []jen.Code{
 		jen.List(jen.Id("w"), jen.Id("ok")).Op(":=").Id("obj").Dot("Word").Call(at, kind),
-		jen.If(jen.Op("!").Id("ok")).Block(depart()),
+		jen.If(jen.Op("!").Id("ok")).Block(deopt()),
 	}
 	switch f.kind {
 	case instr.KindI64:
@@ -414,7 +414,7 @@ func (f form) immediate(o operation) []jen.Code {
 	}
 	return []jen.Code{
 		jen.List(jen.Id("typ"), jen.Id("ok")).Op(":=").Id("n").Dot("x").Dot("typ").Assert(o.immediate.code()),
-		jen.If(jen.Op("!").Id("ok")).Block(depart()),
+		jen.If(jen.Op("!").Id("ok")).Block(deopt()),
 	}
 }
 
@@ -454,8 +454,8 @@ func (f form) pop(j int) instr.Kind {
 	return pop[len(pop)-1-j]
 }
 
-func depart() jen.Code {
-	return jen.Return(jen.Id("i").Dot("depart").Call(jen.Id("n")))
+func deopt() jen.Code {
+	return jen.Return(jen.Id("i").Dot("deopt").Call(jen.Id("n")))
 }
 
 func handlerFunc(name string, body []jen.Code) jen.Code {

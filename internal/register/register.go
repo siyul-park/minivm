@@ -20,8 +20,8 @@ import (
 // Next or, when it branches, at another successor.
 type Code struct {
 	Nodes []Node
-	// Entries are the points stack code enters at: the start and the loop
-	// headers.
+	// Entries are the points a frame is taken at: the start of every block, and
+	// past every instruction another frame may run above.
 	Entries []Entry
 	// Size is the number of registers a frame needs.
 	Size int
@@ -31,7 +31,7 @@ type Code struct {
 
 	unit   Unit
 	learnt *memory
-	frames map[int]Frame
+	frames map[*Node]Frame
 }
 
 // Unit is the function Compile compiles.
@@ -46,8 +46,9 @@ type Unit struct {
 	Hints []types.Type
 }
 
-// Entry is a node stack code enters at when its operand stack has the kinds of
-// Stack, lowest first; a reference kind is a boxed word.
+// Entry is a point a frame is taken at. An exact one is when its operand stack has
+// the kinds of Stack, lowest first, a reference kind being a boxed word; it goes on
+// at Node, which is -1 where only a register frame goes on.
 type Entry struct {
 	IP    int
 	Node  int
@@ -162,6 +163,8 @@ const (
 	// OpRelease releases the reference in register A.
 	OpRelease
 	OpJump
+	// OpEnter enters the loop at IP from outside.
+	OpEnter
 	// OpBrIf branches when register A is not zero.
 	OpBrIf
 	// OpBrTable branches to the successor register A indexes.
@@ -231,15 +234,62 @@ func Compile(unit Unit) *Code {
 	return code
 }
 
-// Frame is the frame before node runs.
-func (c *Code) Frame(node int) Frame {
+// Weigh is the work of code in sixteenths of a unit: of entering it, and of each
+// branch back, by offset. A loop is the offsets from the block a back edge goes to
+// up to the edge; an instruction counts for the innermost loop holding it, or for
+// the function outside them.
+func Weigh(code []byte) (start int, edges map[int]int) {
+	type loop struct{ from, to, size int }
+	var loops []loop
+	start = Grain
+	instr.ForEach(code, func(ip int, inst instr.Instruction) bool {
+		start++
+		switch inst.Opcode() {
+		case instr.BR, instr.BR_IF, instr.BR_TABLE, instr.RESUME, instr.RESUME_THROW:
+			for _, target := range instr.Targets(code, ip) {
+				if target <= ip {
+					loops = append(loops, loop{from: target, to: ip})
+				}
+			}
+		}
+		return true
+	})
+	if len(loops) == 0 {
+		return start, nil
+	}
+	instr.ForEach(code, func(ip int, _ instr.Instruction) bool {
+		inner := -1
+		for k, l := range loops {
+			if l.from <= ip && ip <= l.to && (inner < 0 || l.to-l.from < loops[inner].to-loops[inner].from) {
+				inner = k
+			}
+		}
+		if inner >= 0 {
+			loops[inner].size++
+			start--
+		}
+		return true
+	})
+	edges = make(map[int]int, len(loops))
+	for _, l := range loops {
+		edges[l.to] = max(edges[l.to], Grain+l.size)
+	}
+	return start, edges
+}
+
+// Frame is the frame before node, one of c.Nodes, runs.
+func (c *Code) Frame(node *Node) Frame {
 	if f, ok := c.frames[node]; ok {
 		return f
 	}
-	p := newPass(c.unit, c.learnt, node)
+	at := 0
+	for &c.Nodes[at] != node {
+		at++
+	}
+	p := newPass(c.unit, c.learnt, at)
 	p.run()
 	if c.frames == nil {
-		c.frames = map[int]Frame{}
+		c.frames = map[*Node]Frame{}
 	}
 	c.frames[node] = p.found
 	return p.found

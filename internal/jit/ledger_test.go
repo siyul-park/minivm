@@ -55,3 +55,13 @@ func TestLedger_Charge(t *testing.T) {
 		})
 	}
 }
+
+func TestLedger_Earned(t *testing.T) {
+	var ledger jit.Ledger
+	require.False(t, ledger.Earned())
+	ledger.Spend(1 << 20)
+	ledger.Charge(0)
+	require.True(t, ledger.Earned())
+	ledger.Charge(1 << 30)
+	require.True(t, ledger.Earned())
+}

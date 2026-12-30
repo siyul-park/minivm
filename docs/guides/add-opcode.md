@@ -11,7 +11,7 @@ End-to-end checklist.
 | opcode value | `instr/opcode.go` |
 | mnemonic/width/stack effects | `instr/type.go` |
 | verifier | `program/verify.go` |
-| declaration and meaning | `interp/op_*.go`, one file per subject |
+| declaration and meaning | `interp/ops.go`, in the order of the instruction set |
 | handler generation | `internal/codegen/` |
 | generated tables | `interp/stack_ops.go`, `interp/register_ops.go` |
 | ARM64 encoding | `internal/asm/arm64/` |
@@ -42,7 +42,7 @@ The verifier `MUST` reject statically malformed bytecode and `MUST` leave runtim
 
 ## Declaration
 
-Every opcode is declared once: a handwritten Go function in `interp/op_*.go` marked `//op:<mnemonic>`. Its signature says what `internal/codegen` generates; the generator fails on an opcode with no declaration, or two.
+Every opcode is declared once: a handwritten Go function in `interp/ops.go` marked `//op:<mnemonic>`. Its signature says what `internal/codegen` generates; the generator fails on an opcode with no declaration, or two.
 
 | Kind | Signature | Generated |
 |---|---|---|

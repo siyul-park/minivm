@@ -3,7 +3,6 @@ package interp
 import (
 	"context"
 	"errors"
-	"reflect"
 	"sync"
 	"sync/atomic"
 
@@ -21,7 +20,9 @@ type Pool struct {
 	idle chan *Interpreter
 	live atomic.Int64
 
-	shared   *shared
+	shared *shared
+	// tallies is what the interpreters share of each site.
+	tallies  sync.Map
 	sharedMu sync.Mutex
 
 	mu       sync.RWMutex
@@ -158,42 +159,13 @@ func (p *Pool) grow() (*Interpreter, error) {
 			return nil, nil
 		}
 		if p.live.CompareAndSwap(live, live+1) {
-			i, err := build(p.prog, p.opts...)
+			i, err := build(p.prog, p, p.opts...)
 			if err != nil {
 				p.live.Add(-1)
 				return nil, err
 			}
-			i.pool = p
-			p.share(i)
 			return i, nil
 		}
-	}
-}
-
-// share adopts a matching interpreter JIT runtime into the pool. The pool owns
-// its reference; a mismatched runtime stays private. Interpreters without JIT
-// have no shared runtime.
-func (p *Pool) share(i *Interpreter) {
-
-	if i.attach() != nil {
-		i.spend(dormancy)
-	}
-	if i.jit == nil {
-		return
-	}
-	p.sharedMu.Lock()
-	defer p.sharedMu.Unlock()
-
-	if p.shared == nil {
-		p.shared = i.jit.policy.shared.retain()
-		return
-	}
-	if !reflect.DeepEqual(i.jit.policy.shared.module, p.shared.module) {
-		return
-	}
-
-	if err := i.jit.join(p.shared.retain()); err != nil && p.closeErr == nil {
-		p.closeErr = err
 	}
 }
 
