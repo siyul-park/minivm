@@ -2,6 +2,7 @@ package registry
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"sync"
 
@@ -70,13 +71,10 @@ func Register(spec Spec) {
 
 // SetSources supplies the runtime source fixtures.
 func SetSources(values map[string]Source) {
-	copy := make(map[string]Source, len(values))
-	for name, value := range values {
-		copy[name] = value
-	}
 	sourceMu.Lock()
-	sources = copy
-	sourceMu.Unlock()
+	defer sourceMu.Unlock()
+	clear(sources)
+	maps.Copy(sources, values)
 }
 
 // Get returns a benchmark by name.

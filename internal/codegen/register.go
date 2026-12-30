@@ -319,14 +319,6 @@ func (f variant) unboxes(o operation) bool {
 	return false
 }
 
-// mutates reports an operation that writes a container, which releases what it
-// replaces or removes and so may run a Close.
-func (o operation) mutates() bool {
-	return len(o.results) == 0 && slices.ContainsFunc(o.operands, func(a input) bool {
-		return a.typ.pointer && (a.typ.name == "Array" || a.typ.name == "Struct" || a.typ.name == "Map")
-	})
-}
-
 // field reports that o reads or writes a field of a struct whose kind f states:
 // the word of the field and of the register then differ only in the tag.
 func (f variant) field(o operation) bool {
@@ -468,6 +460,14 @@ func (f variant) name() string {
 		b.WriteString("Br")
 	}
 	return b.String()
+}
+
+// mutates reports an operation that writes a container, which releases what it
+// replaces or removes and so may run a Close.
+func (o operation) mutates() bool {
+	return len(o.results) == 0 && slices.ContainsFunc(o.operands, func(a input) bool {
+		return a.typ.pointer && (a.typ.name == "Array" || a.typ.name == "Struct" || a.typ.name == "Map")
+	})
 }
 
 // word is the variable of the register word of operand j.
