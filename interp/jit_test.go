@@ -302,19 +302,19 @@ func chains(n, split, short, long int) *program.Program {
 	return program.New(code, program.WithLocals(array, types.TypeI32()), program.WithTypes(array))
 }
 
-// heapOf is the heap a finished run left: its length and every live count.
-func heapOf(vm *interp.Interpreter) (int, []int) {
+// heapOf is every live count of the heap a finished run left.
+func heapOf(vm *interp.Interpreter) []int {
 	counts := make([]int, vm.HeapLen()-1)
 	for j := range counts {
 		counts[j], _ = vm.RefCount(j + 1)
 	}
-	return vm.HeapLen(), counts
+	return counts
 }
 
 // refsOf is the reference counts of the objects alive, in order: what a run
 // keeps, wherever in the heap it put it.
 func refsOf(vm *interp.Interpreter) []int {
-	_, counts := heapOf(vm)
+	counts := heapOf(vm)
 	refs := slices.DeleteFunc(counts, func(count int) bool { return count <= 0 })
 	slices.Sort(refs)
 	return refs
@@ -324,7 +324,7 @@ func refsOf(vm *interp.Interpreter) []int {
 // i64 cells: how many a program makes depends on the form of its code, so it
 // is what runs of two forms compare.
 func objectsOf(vm *interp.Interpreter) []int {
-	_, counts := heapOf(vm)
+	counts := heapOf(vm)
 	var objects []int
 	for j, count := range counts {
 		if count <= 0 {
@@ -340,7 +340,7 @@ func objectsOf(vm *interp.Interpreter) []int {
 
 // liveOf is how many objects a finished run left alive.
 func liveOf(vm *interp.Interpreter) int {
-	_, counts := heapOf(vm)
+	counts := heapOf(vm)
 	live := 0
 	for _, count := range counts {
 		if count > 0 {
@@ -510,27 +510,23 @@ func fibFunction() *types.Function {
 	return b.MustBuild()
 }
 
-// popString pops vm's single stack value, returning its string content and
-// live RefCount. It does not release the reference PopBoxed transfers, since
-// the caller inspects RefCount before the VM closes.
-func popString(vm *interp.Interpreter) (string, int, error) {
+// popString pops vm's single stack value, returning its string content. It
+// does not release the reference PopBoxed transfers, since the caller
+// inspects RefCount before the VM closes.
+func popString(vm *interp.Interpreter) (string, error) {
 	boxed, err := vm.PopBoxed()
 	if err != nil {
-		return "", 0, err
+		return "", err
 	}
 	loaded, err := vm.Load(boxed.Ref())
 	if err != nil {
-		return "", 0, err
+		return "", err
 	}
 	s, ok := loaded.(types.String)
 	if !ok {
-		return "", 0, interp.ErrTypeMismatch
+		return "", interp.ErrTypeMismatch
 	}
-	count, err := vm.RefCount(boxed.Ref())
-	if err != nil {
-		return "", 0, err
-	}
-	return string(s), count, nil
+	return string(s), nil
 }
 
 // popLoop pops what loopProgram leaves: s, reporting its live RefCount and

@@ -416,7 +416,7 @@ func TestRegistry_Marshal(t *testing.T) {
 		owned := refs
 		require.NoError(t, i.Push(value))
 		require.NoError(t, i.Run(context.Background()))
-		refs, counts = live(i)
+		refs, _ = live(i)
 		require.Equal(t, owned+1, refs, "the pushed struct adds one ref and keeps its fields")
 		_, err = i.Pop()
 		require.NoError(t, err)

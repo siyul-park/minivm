@@ -202,7 +202,7 @@ func (m *machine) call(op ssa.Operation) {
 		}
 		m.calls = append(m.calls, "suspend")
 		m.suspends = append(m.suspends, c)
-		m.suspend(op, c)
+		m.suspend(c)
 	case ssa.FormResume:
 		c, ok := m.Resume(op)
 		if !ok {
@@ -256,7 +256,7 @@ func (m *machine) enter(c compile.Call, known bool, results []ssa.Value) {
 	}
 }
 
-func (m *machine) suspend(op ssa.Operation, c compile.Suspend) {
+func (m *machine) suspend(c compile.Suspend) {
 	if c.Point == nil {
 		m.Emit(arm64.BLabel(c.Overflow))
 		return

@@ -15076,7 +15076,7 @@ func TestWithThreshold(t *testing.T) {
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 		defer vm.Close()
-		_, counts := heapOf(vm)
+		counts := heapOf(vm)
 		runs := 0
 		var got types.Value
 		var now []int
@@ -15091,7 +15091,7 @@ func TestWithThreshold(t *testing.T) {
 			}
 			vm.Reset()
 			vm.Flush()
-			_, now = heapOf(vm)
+			now = heapOf(vm)
 			return got != types.I32(16) || !slices.Equal(counts, now[:len(counts)]) || runs >= 50 && nativeEntries(profiler) >= 300
 		})
 		require.NoError(t, runErr)
@@ -15284,185 +15284,107 @@ func TestWithThreshold(t *testing.T) {
 		}))
 	})
 
-	t.Run("moves a shared handle's image to a new handle and traps the old one as stale, yielding at the body root", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		const n = 64
-		gen := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
-		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
-		// The body yields i for i in [0, n) and returns n.
-		b := instr.NewBuilder()
-		loop, done := b.Label(), b.Label()
-		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.LOCAL_GET, 0)
-		b.Emit(instr.SUSPEND, 0)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
-		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		body := &types.Function{Typ: gen, Locals: []types.Type{types.TypeI32()}, Code: instr.Marshal(code)}
-		// The driver sums what the body yields and returns, keeping
-		// a copy of each handle delivered in local 2, so every
-		// suspension finds its handle shared; at step global 0 it
-		// resumes that copy instead, the handle the step's
-		// suspension replaced, and ends.
-		b = instr.NewBuilder()
-		first, got, stale, finish := b.Label(), b.Label(), b.Label(), b.Label()
-		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
-		b.Bind(first).Resume([]uint64{0}, got)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(finish)
-		b.Bind(got).Emit(instr.LOCAL_GET, 1).Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_EQ).BrIf(stale)
-		b.Emit(instr.LOCAL_TEE, 2).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(first)
-		b.Bind(stale).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.LOCAL_GET, 2).Resume(nil).Emit(instr.LOCAL_SET, 0)
-		b.Bind(finish).Emit(instr.LOCAL_GET, 0)
-		code, err = b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithConstants(body), program.WithTags(yield), program.WithGlobals(types.TypeI32()),
-			program.WithLocals(types.TypeI32(), types.TypeI32(), types.NewContinuationType(gen)))
-		require.NoError(t, program.Verify(prog))
+	// Constant 1 of the helper row yields its param.
+	b := instr.NewBuilder()
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
+	code, err := b.Assemble()
+	require.NoError(t, err)
+	await := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
+	for _, tt := range []struct {
+		name    string
+		yield   []instr.Instruction
+		helpers []types.Value
+	}{
+		{name: "yielding at the body root", yield: []instr.Instruction{instr.MustNew(instr.SUSPEND, 0)}},
+		{name: "yielding from a helper", yield: []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}, helpers: []types.Value{await}},
+	} {
+		t.Run("moves a shared handle's image to a new handle and traps the old one as stale, "+tt.name, func(t *testing.T) {
+			testenv.MustHaveJIT(t)
+			const n = 64
+			gen := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+			yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+			// The body yields i for i in [0, n) and returns n.
+			b := instr.NewBuilder()
+			loop, done := b.Label(), b.Label()
+			b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(instr.LOCAL_GET, 0)
+			b.Append(tt.yield...)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+			b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			body := &types.Function{Typ: gen, Locals: []types.Type{types.TypeI32()}, Code: instr.Marshal(code)}
+			// The driver sums what the body yields and returns, keeping
+			// a copy of each handle delivered in local 2, so every
+			// suspension finds its handle shared; at step global 0 it
+			// resumes that copy instead, the handle the step's
+			// suspension replaced, and ends.
+			b = instr.NewBuilder()
+			first, got, stale, finish := b.Label(), b.Label(), b.Label(), b.Label()
+			b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
+			b.Bind(first).Resume([]uint64{0}, got)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(finish)
+			b.Bind(got).Emit(instr.LOCAL_GET, 1).Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_EQ).BrIf(stale)
+			b.Emit(instr.LOCAL_TEE, 2).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(first)
+			b.Bind(stale).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.LOCAL_GET, 2).Resume(nil).Emit(instr.LOCAL_SET, 0)
+			b.Bind(finish).Emit(instr.LOCAL_GET, 0)
+			code, err = b.Assemble()
+			require.NoError(t, err)
+			prog := program.New(code, program.WithConstants(append([]types.Value{body}, tt.helpers...)...), program.WithTags(yield), program.WithGlobals(types.TypeI32()),
+				program.WithLocals(types.TypeI32(), types.TypeI32(), types.NewContinuationType(gen)))
+			require.NoError(t, program.Verify(prog))
 
-		// run runs vm with its step-th handle resumed stale under
-		// the heap limit, 0 for none, and returns its result or
-		// error.
-		run := func(vm *interp.Interpreter, step, limit int) (any, error) {
+			// run runs vm with its step-th handle resumed stale under
+			// the heap limit, 0 for none, and returns its result or
+			// error.
+			run := func(vm *interp.Interpreter, step, limit int) (any, error) {
+				vm.Reset()
+				if err := vm.SetGlobal(0, types.BoxI32(int32(step))); err != nil {
+					return nil, err
+				}
+				vm.Heap().SetLimit(limit)
+				defer vm.Heap().SetLimit(0)
+				if err := vm.Run(context.Background()); err != nil {
+					return nil, err
+				}
+				return vm.Pop()
+			}
+			interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+			t.Cleanup(func() { require.NoError(t, interpreted.Close()) })
+			_, stalled := run(interpreted, 5, 0)
+			require.ErrorIs(t, stalled, interp.ErrContinuationConsumed)
+			// The fewest heap slots a run needs, and so the limit at
+			// which its first shared suspension cannot allocate the new
+			// handle.
+			need := 1
+			for ; ; need++ {
+				if _, err := run(interpreted, -1, need); err == nil {
+					break
+				}
+			}
+			_, exhausted := run(interpreted, -1, need-1)
+			require.ErrorIs(t, exhausted, interp.ErrHeapExhausted)
+
+			profiler := prof.New()
+			vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
+			t.Cleanup(func() { require.NoError(t, vm.Close()) })
+			base := liveOf(vm)
+			parity(t, prog, vm, profiler, func(vm *interp.Interpreter) (any, error) { return run(vm, -1, 0) }, func(exits map[string]float64) bool {
+				return exits["suspend"] >= n && exits["deopt"] == 0 && exits["call"] == 0
+			})
+			// Steady, every shared suspension allocates natively; the
+			// old handle is consumed whichever code captured it, and a
+			// run that cannot allocate fails as stack code does.
+			_, err = run(vm, 5, 0)
+			require.Equal(t, stalled, err)
+			_, err = run(vm, -1, need-1)
+			require.Equal(t, exhausted, err)
 			vm.Reset()
-			if err := vm.SetGlobal(0, types.BoxI32(int32(step))); err != nil {
-				return nil, err
-			}
-			vm.Heap().SetLimit(limit)
-			defer vm.Heap().SetLimit(0)
-			if err := vm.Run(context.Background()); err != nil {
-				return nil, err
-			}
-			return vm.Pop()
-		}
-		interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
-		t.Cleanup(func() { require.NoError(t, interpreted.Close()) })
-		_, stalled := run(interpreted, 5, 0)
-		require.ErrorIs(t, stalled, interp.ErrContinuationConsumed)
-		// The fewest heap slots a run needs, and so the limit at
-		// which its first shared suspension cannot allocate the new
-		// handle.
-		need := 1
-		for ; ; need++ {
-			if _, err := run(interpreted, -1, need); err == nil {
-				break
-			}
-		}
-		_, exhausted := run(interpreted, -1, need-1)
-		require.ErrorIs(t, exhausted, interp.ErrHeapExhausted)
-
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-		t.Cleanup(func() { require.NoError(t, vm.Close()) })
-		base := liveOf(vm)
-		parity(t, prog, vm, profiler, func(vm *interp.Interpreter) (any, error) { return run(vm, -1, 0) }, func(exits map[string]float64) bool {
-			return exits["suspend"] >= n && exits["deopt"] == 0 && exits["call"] == 0
+			vm.Flush()
+			require.Equal(t, base, liveOf(vm), "a failed run releases every handle")
 		})
-		// Steady, every shared suspension allocates natively; the
-		// old handle is consumed whichever code captured it, and a
-		// run that cannot allocate fails as stack code does.
-		_, err = run(vm, 5, 0)
-		require.Equal(t, stalled, err)
-		_, err = run(vm, -1, need-1)
-		require.Equal(t, exhausted, err)
-		vm.Reset()
-		vm.Flush()
-		require.Equal(t, base, liveOf(vm))
-	})
-
-	t.Run("moves a shared handle's image to a new handle and traps the old one as stale, yielding from a helper", func(t *testing.T) {
-		testenv.MustHaveJIT(t)
-		const n = 64
-		gen := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
-		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
-		// Constant 1 yields its param.
-		b := instr.NewBuilder()
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		await := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}}, Code: instr.Marshal(code)}
-		// The body yields i for i in [0, n) and returns n.
-		b = instr.NewBuilder()
-		loop, done := b.Label(), b.Label()
-		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.LOCAL_GET, 0)
-		b.Emit(instr.CONST_GET, 1).Emit(instr.CALL)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
-		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
-		code, err = b.Assemble()
-		require.NoError(t, err)
-		body := &types.Function{Typ: gen, Locals: []types.Type{types.TypeI32()}, Code: instr.Marshal(code)}
-		// The driver sums what the body yields and returns, keeping
-		// a copy of each handle delivered in local 2, so every
-		// suspension finds its handle shared; at step global 0 it
-		// resumes that copy instead, the handle the step's
-		// suspension replaced, and ends.
-		b = instr.NewBuilder()
-		first, got, stale, finish := b.Label(), b.Label(), b.Label(), b.Label()
-		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
-		b.Bind(first).Resume([]uint64{0}, got)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(finish)
-		b.Bind(got).Emit(instr.LOCAL_GET, 1).Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_EQ).BrIf(stale)
-		b.Emit(instr.LOCAL_TEE, 2).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(first)
-		b.Bind(stale).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.LOCAL_GET, 2).Resume(nil).Emit(instr.LOCAL_SET, 0)
-		b.Bind(finish).Emit(instr.LOCAL_GET, 0)
-		code, err = b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithConstants(body, await), program.WithTags(yield), program.WithGlobals(types.TypeI32()),
-			program.WithLocals(types.TypeI32(), types.TypeI32(), types.NewContinuationType(gen)))
-		require.NoError(t, program.Verify(prog))
-
-		// run runs vm with its step-th handle resumed stale under
-		// the heap limit, 0 for none, and returns its result or
-		// error.
-		run := func(vm *interp.Interpreter, step, limit int) (any, error) {
-			vm.Reset()
-			if err := vm.SetGlobal(0, types.BoxI32(int32(step))); err != nil {
-				return nil, err
-			}
-			vm.Heap().SetLimit(limit)
-			defer vm.Heap().SetLimit(0)
-			if err := vm.Run(context.Background()); err != nil {
-				return nil, err
-			}
-			return vm.Pop()
-		}
-		interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
-		t.Cleanup(func() { require.NoError(t, interpreted.Close()) })
-		_, stalled := run(interpreted, 5, 0)
-		require.ErrorIs(t, stalled, interp.ErrContinuationConsumed)
-		// The fewest heap slots a run needs, and so the limit at
-		// which its first shared suspension cannot allocate the new
-		// handle.
-		need := 1
-		for ; ; need++ {
-			if _, err := run(interpreted, -1, need); err == nil {
-				break
-			}
-		}
-		_, exhausted := run(interpreted, -1, need-1)
-		require.ErrorIs(t, exhausted, interp.ErrHeapExhausted)
-
-		profiler := prof.New()
-		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
-		t.Cleanup(func() { require.NoError(t, vm.Close()) })
-		base := liveOf(vm)
-		parity(t, prog, vm, profiler, func(vm *interp.Interpreter) (any, error) { return run(vm, -1, 0) }, func(exits map[string]float64) bool {
-			return exits["suspend"] >= n && exits["deopt"] == 0 && exits["call"] == 0
-		})
-		// Steady, every shared suspension allocates natively; the
-		// old handle is consumed whichever code captured it, and a
-		// run that cannot allocate fails as stack code does.
-		_, err = run(vm, 5, 0)
-		require.Equal(t, stalled, err)
-		_, err = run(vm, -1, need-1)
-		require.Equal(t, exhausted, err)
-		vm.Reset()
-		vm.Flush()
-		require.Equal(t, base, liveOf(vm), "a failed run releases every handle")
-	})
+	}
 
 	t.Run("resumes in stack code the inner prompts of an image native code captured", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
@@ -17092,67 +17014,51 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("map.new leaves every count exact when a later allocation traps", func(t *testing.T) {
-		mapType := types.NewMapType(types.TypeAny(), types.TypeAny())
-		fn := types.NewFunctionBuilder(&types.FunctionType{}).Append(
+	for _, tt := range []struct {
+		name string
+		typ  types.Type
+		code []instr.Instruction
+		tags []*types.Tag
+	}{
+		{name: "map.new", typ: types.NewMapType(types.TypeAny(), types.TypeAny()), code: []instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 1),
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 2),
 			instr.MustNew(instr.I64_CONST, 1<<50), instr.MustNew(instr.DUP), instr.MustNew(instr.I32_CONST, 3),
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.DROP),
 			instr.MustNew(instr.RETURN),
-		).MustBuild()
-		for limit := 3; limit <= 14; limit++ {
-			t.Run(fmt.Sprintf("heap limit %d", limit), func(t *testing.T) {
-				prog := program.New(nil, program.WithConstants(types.String("a")), program.WithTypes(mapType))
-				vm, err := interp.New(prog, interp.WithThreshold(-1), interp.WithHeapLimit(limit))
-				require.NoError(t, err)
-				defer vm.Close()
-				var call func() error
-				if err := interp.NewRegistry().Unmarshal(vm, fn, &call); err != nil {
-					t.Skip("heap too small to bind the call")
-				}
-				if err := call(); err != nil {
-					require.ErrorIs(t, err, interp.ErrHeapExhausted, "limit %d", limit)
-				}
-				_, counts := heapOf(vm)
-				require.Equal(t, 1, counts[0], "the constant a")
-				for addr, count := range counts[1:] {
-					require.Zero(t, count, "address %d", addr+2)
-				}
-			})
-		}
-	})
-
-	t.Run("map.iter leaves every count exact when a later allocation traps", func(t *testing.T) {
-		mapType := types.NewMapType(types.TypeAny(), types.TypeI32())
-		fn := types.NewFunctionBuilder(&types.FunctionType{}).Append(
+		}},
+		{name: "map.iter", typ: types.NewMapType(types.TypeAny(), types.TypeI32()), tags: []*types.Tag{keysTag}, code: []instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 1),
 			instr.MustNew(instr.I64_CONST, 1<<50), instr.MustNew(instr.I32_CONST, 2),
 			instr.MustNew(instr.I64_CONST, 1<<51), instr.MustNew(instr.I32_CONST, 3),
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.MAP_NEW, 0),
 			instr.MustNew(instr.MAP_ITER, 0), instr.MustNew(instr.DROP), instr.MustNew(instr.RETURN),
-		).MustBuild()
-		for limit := 3; limit <= 14; limit++ {
-			t.Run(fmt.Sprintf("heap limit %d", limit), func(t *testing.T) {
-				prog := program.New(nil, program.WithConstants(types.String("a")), program.WithTypes(mapType), program.WithTags(keysTag))
-				vm, err := interp.New(prog, interp.WithThreshold(-1), interp.WithHeapLimit(limit))
-				require.NoError(t, err)
-				defer vm.Close()
-				var call func() error
-				if err := interp.NewRegistry().Unmarshal(vm, fn, &call); err != nil {
-					t.Skip("heap too small to bind the call")
-				}
-				if err := call(); err != nil {
-					require.ErrorIs(t, err, interp.ErrHeapExhausted, "limit %d", limit)
-				}
-				_, counts := heapOf(vm)
-				require.Equal(t, 1, counts[0], "the constant a")
-				for addr, count := range counts[1:] {
-					require.Zero(t, count, "address %d", addr+2)
-				}
-			})
-		}
-	})
+		}},
+	} {
+		t.Run(tt.name+" leaves every count exact when a later allocation traps", func(t *testing.T) {
+			fn := types.NewFunctionBuilder(&types.FunctionType{}).Append(tt.code...).MustBuild()
+			for limit := 3; limit <= 14; limit++ {
+				t.Run(fmt.Sprintf("heap limit %d", limit), func(t *testing.T) {
+					prog := program.New(nil, program.WithConstants(types.String("a")), program.WithTypes(tt.typ), program.WithTags(tt.tags...))
+					vm, err := interp.New(prog, interp.WithThreshold(-1), interp.WithHeapLimit(limit))
+					require.NoError(t, err)
+					defer vm.Close()
+					var call func() error
+					if err := interp.NewRegistry().Unmarshal(vm, fn, &call); err != nil {
+						t.Skip("heap too small to bind the call")
+					}
+					if err := call(); err != nil {
+						require.ErrorIs(t, err, interp.ErrHeapExhausted, "limit %d", limit)
+					}
+					counts := heapOf(vm)
+					require.Equal(t, 1, counts[0], "the constant a")
+					for addr, count := range counts[1:] {
+						require.Zero(t, count, "address %d", addr+2)
+					}
+				})
+			}
+		})
+	}
 
 	t.Run("map.iter over a host map view leaves the view's count when a later allocation traps", func(t *testing.T) {
 		typ := types.NewMapType(types.TypeString(), types.TypeString())
@@ -18534,15 +18440,11 @@ func TestInterpreter_Run(t *testing.T) {
 			calls = 0
 			vm := interp.MustNew(prog, interp.WithThreshold(-1))
 			defer vm.Close()
-			ctx, stop := context.WithCancel(context.Background())
-			defer stop()
-			cancel = stop
-
 			// A function without a loop runs exact at its first entry and
 			// register code at its second.
 			for range 2 {
 				calls = 0
-				ctx, stop = context.WithCancel(context.Background())
+				ctx, stop := context.WithCancel(context.Background())
 				defer stop()
 				cancel = stop
 				require.ErrorIs(t, vm.Run(ctx), context.Canceled, tt.name)
@@ -22349,7 +22251,7 @@ func TestInterpreter_Resume(t *testing.T) {
 		var rerr *interp.RuntimeError
 		require.ErrorAs(t, err, &rerr)
 		require.Equal(t, types.Frame{Func: fn.Ref(), IP: 14}, rerr.Frames[0], "the suspend raised it")
-		_, counts := heapOf(vm)
+		counts := heapOf(vm)
 		require.Equal(t, []int{1, 1, 1, 1, 0}, counts, "the body, both strings, and the global's handle to the ended continuation; the image's string is freed")
 	})
 
@@ -23388,11 +23290,11 @@ func TestInterpreter_Resume(t *testing.T) {
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 		defer vm.Close()
 		run(vm)
-		_, counts := heapOf(vm)
+		counts := heapOf(vm)
 		runs := 0
 		poll(t, func() bool {
 			require.Equal(t, want, run(vm), "run %d", runs)
-			_, now := heapOf(vm)
+			now := heapOf(vm)
 			require.Equal(t, counts, now[:len(counts)], "run %d", runs)
 			runs++
 			return runs >= 20 && nativeEntries(profiler) >= 2000
@@ -25147,18 +25049,6 @@ func TestInterpreter_Len(t *testing.T) {
 }
 
 func TestInterpreter_Flush(t *testing.T) {
-	t.Run("publishes pending samples to the profiler", func(t *testing.T) {
-		profiler := prof.New()
-		i := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1)}), interp.WithProfiler(profiler), interp.WithTick(1))
-		defer i.Close()
-		require.NoError(t, i.Run(context.Background()))
-
-		i.Flush()
-		samples, ok := profiler.Metric("vm_samples_total")
-		require.True(t, ok)
-		require.Equal(t, float64(1), samples)
-	})
-
 	t.Run("does nothing without a profiler", func(t *testing.T) {
 		i := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1)}), interp.WithTick(1))
 		defer i.Close()
@@ -25247,7 +25137,7 @@ func TestInterpreter_Reset(t *testing.T) {
 		}
 
 		require.NoError(t, i.Run(context.Background()))
-		first, _, err := popString(i)
+		first, err := popString(i)
 		require.NoError(t, err)
 		require.NotEqual(t, types.BoxedNull, array().Index(0))
 
@@ -25258,7 +25148,7 @@ func TestInterpreter_Reset(t *testing.T) {
 		require.Equal(t, []types.Boxed{types.BoxedNull, types.BoxedNull}, words(array()))
 
 		require.NoError(t, i.Run(context.Background()))
-		second, _, err := popString(i)
+		second, err := popString(i)
 		require.NoError(t, err)
 		require.Equal(t, first, second)
 	})

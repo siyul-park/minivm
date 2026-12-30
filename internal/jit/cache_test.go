@@ -44,6 +44,18 @@ func TestCache_Resumes(t *testing.T) {
 	require.Equal(t, make([]uintptr, jit.Rewinds), unsafe.Slice((*uintptr)(s.Resumes()), jit.Rewinds))
 }
 
+func TestCache_Marks(t *testing.T) {
+	s, other := jit.NewCache(1), jit.NewCache(1)
+	t.Cleanup(func() {
+		require.NoError(t, s.Close())
+		require.NoError(t, other.Close())
+	})
+
+	first := s.Marks()
+	require.Same(t, first, s.Marks())
+	require.NotSame(t, s.Marks(), other.Marks())
+}
+
 func TestCache_Natives(t *testing.T) {
 	s := jit.NewCache(2)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })

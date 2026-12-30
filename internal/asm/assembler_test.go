@@ -36,6 +36,14 @@ func TestAssembler_Emit(t *testing.T) {
 	require.NotEmpty(t, code)
 }
 
+func TestAssembler_Grow(t *testing.T) {
+	a := asm.New(arm64.New())
+	a.Emit(arm64.MOVZ(arm64.X0, 1, 0))
+	a.Grow(8)
+	a.Emit(arm64.RET())
+	require.Equal(t, []asm.Instruction{arm64.MOVZ(arm64.X0, 1, 0), arm64.RET()}, a.Rows())
+}
+
 func TestAssembler_Rows(t *testing.T) {
 	a := asm.New(arm64.New())
 	want := []asm.Instruction{arm64.MOVZ(arm64.X0, 1, 0), arm64.MOVZ(arm64.X1, 2, 0), arm64.ADD(arm64.X2, arm64.X0, arm64.X1)}
