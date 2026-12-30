@@ -1782,23 +1782,18 @@ func (m *Machine) entries(i image, frames, record, table asm.VReg) {
 // frames, and misses when the slot holds none.
 func (m *Machine) lookupEntry(frames, table, code asm.VReg, miss asm.Label) {
 	m.ldr(target.W17, frames, m.layout.Frame.Mark)
-	m.Emit(
-		target.ANDI(target.X16, target.X17, jit.Rewinds-1),
-		target.LSLI(target.X16, target.X16, 3),
-		target.ADD(target.X16, table, target.X16),
-	)
-	m.ldr(code, target.X16, 0)
+	m.Emit(target.ANDI(target.X16, target.X17, jit.Rewinds-1), target.LDRR(code, table, target.X16))
 	m.cbz(code, miss)
 }
 
 // named loads into W16 the mark the rewind entry at code names, whose two
-// MARKs carry its halves, the low one first.
+// MARKs carry its halves, the low one first. Opcode bits stay above W16.
 func (m *Machine) named(code asm.VReg) {
 	m.ldr(target.X16, code, 0)
 	m.Emit(
-		target.LSRI(target.X17, target.X16, 37), target.ANDI(target.X17, target.X17, 0xFFFF),
+		target.LSRI(target.X17, target.X16, 37), target.LSLI(target.X17, target.X17, 16),
 		target.LSRI(target.X16, target.X16, 5), target.ANDI(target.X16, target.X16, 0xFFFF),
-		target.LSLI(target.X17, target.X17, 16), target.ORR(target.X16, target.X16, target.X17),
+		target.ORR(target.X16, target.X16, target.X17),
 	)
 }
 
