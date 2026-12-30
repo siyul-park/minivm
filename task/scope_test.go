@@ -55,7 +55,17 @@ func TestScope(t *testing.T) {
 	t.Run("refuses a continuation that does not return one value", func(t *testing.T) {
 		none := bare(t, func(b *instr.Builder) { b.Emit(instr.RETURN) })
 
-		_, marks, err := play(t, context.Background(), nil, catching(t, 0), none)
+		// The continuation passes through an any global, so the scope's guard
+		// refuses it, not Verify.
+		root := fn(t, func(b *instr.Builder) {
+			catchCode(b, func() {
+				b.Emit(instr.CONST_GET, cChild).Emit(instr.CONT_NEW).Emit(instr.GLOBAL_SET, 3).Emit(instr.GLOBAL_GET, 3)
+				b.Emit(instr.I64_CONST, 0).Emit(instr.SUSPEND, tScope).Emit(instr.DROP)
+			})
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		_, marks, err := play(t, context.Background(), nil, root, none)
 		require.NoError(t, err)
 		require.Equal(t, []int32{int32(interp.ErrorCode(interp.ErrTypeMismatch))}, marks)
 	})
