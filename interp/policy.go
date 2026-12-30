@@ -151,6 +151,32 @@ func (u *function) awaits(ip int) bool {
 	return may
 }
 
+// run is the handler of native code at s: it runs the frame there, and the tier
+// below does when there is no code yet, the code does not take the frame, or it
+// left at the instruction it entered by.
+func (s *nativeEntry) run(i *Interpreter) {
+	fn, ip := s.fn, s.ip
+	if !s.load(i) {
+		s.wait(max(i.hot/16, 1))
+		fn.code[ip](i)
+		return
+	}
+	// Native code takes a stack frame.
+	switch i.fr.phase {
+	case stacked:
+	case waiting:
+		i.materialize(i.fp - 1)
+		i.fr.clause = 0
+	default:
+		i.spill(fn.regEntries[ip].stack)
+	}
+	f := i.fr
+	if !i.jit.enter(i, s, s.code) || i.left > 0 && i.fr == f && f.fn == fn && f.ip == ip {
+		fn.below(tierNative, ip)(i)
+	}
+	i.spend(0)
+}
+
 // load looks for the native code of s, asking for it when there is none, and
 // reports whether there is some.
 func (s *nativeEntry) load(i *Interpreter) bool {

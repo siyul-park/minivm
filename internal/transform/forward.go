@@ -64,14 +64,12 @@ func (p *ForwardPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserv
 					held[operation.Slot] = at
 				}
 			default:
-				// Drop the held values the operation may overwrite.
-				for slot := range held {
-					// A local is reloaded after a call: a load is cheaper than a
-					// value kept live, and so spilled, across the call.
-					if operation.Writes()&effects[slot.Space] != 0 || (slot.Space == ssa.SpaceLocal && operation.Op == ssa.OpCall) {
-						delete(held, slot)
-					}
-				}
+				// Drop the held values the operation may overwrite. A local is
+				// reloaded after a call: a load is cheaper than a value kept
+				// live, and so spilled, across the call.
+				maps.DeleteFunc(held, func(slot ssa.Slot, _ ssa.Value) bool {
+					return operation.Writes()&effects[slot.Space] != 0 || slot.Space == ssa.SpaceLocal && operation.Op == ssa.OpCall
+				})
 			}
 			operation = r.define(operation)
 			if operation.Op == ssa.OpLoad {

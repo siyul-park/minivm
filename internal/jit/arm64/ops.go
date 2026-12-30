@@ -265,6 +265,17 @@ func quotient(div func(dst, x, y asm.Reg) asm.Instruction) unit {
 	}
 }
 
+// remainder is the unit of the remainder of a division by div, which traps on
+// zero: x - x/y*y.
+func remainder(div func(dst, x, y asm.Reg) asm.Instruction) unit {
+	return func(m *Machine, op ssa.Operation) {
+		x, y, dst := m.Reg(op.Args[0]), m.Reg(op.Args[1]), m.Reg(op.Results[0])
+		m.cbz(y, m.Deopt(jit.ClassTrap))
+		q := scratch(dst.Width())
+		m.Emit(div(q, x, y), target.MSUB(dst, q, y, x))
+	}
+}
+
 // unary is the unit of an operation one instruction performs.
 func unary(row func(dst, x asm.Reg) asm.Instruction) unit {
 	return func(m *Machine, op ssa.Operation) {
@@ -623,17 +634,6 @@ func binary(row func(dst, x, y asm.Reg) asm.Instruction) unit {
 	}
 }
 
-// remainder is the unit of the remainder of a division by div, which traps on
-// zero: x - x/y*y.
-func remainder(div func(dst, x, y asm.Reg) asm.Instruction) unit {
-	return func(m *Machine, op ssa.Operation) {
-		x, y, dst := m.Reg(op.Args[0]), m.Reg(op.Args[1]), m.Reg(op.Results[0])
-		m.cbz(y, m.Deopt(jit.ClassTrap))
-		q := scratch(dst.Width())
-		m.Emit(div(q, x, y), target.MSUB(dst, q, y, x))
-	}
-}
-
 // intRotl rotates left by negating the count and reusing RORV: ARM64 has no
 // left-rotate register form, and RORV's right rotate by -k is a left
 // rotate by k mod width, matching bits.RotateLeft's own negation rule.
@@ -711,6 +711,14 @@ func (m *Machine) floatDiv(op ssa.Operation) {
 	}
 	x, y := m.Reg(op.Args[0]), m.Reg(divisor)
 	m.Emit(target.FDIV(m.Reg(op.Results[0]), x, y))
+}
+
+// scratch is X16 by width.
+func scratch(width asm.RegWidth) asm.PReg {
+	if width == asm.Width32 {
+		return target.W16
+	}
+	return target.X16
 }
 
 // floatCopysign combines x's magnitude with y's sign through the integer
@@ -2632,14 +2640,6 @@ func (m *Machine) immediate(v ssa.Value) (int64, bool) {
 		n = int64(int32(word))
 	}
 	return n, ok && n >= -imm12 && n <= imm12
-}
-
-// scratch is X16 by width.
-func scratch(width asm.RegWidth) asm.PReg {
-	if width == asm.Width32 {
-		return target.W16
-	}
-	return target.X16
 }
 
 // cmpCells compares the integers of the I64 cells x and y name, branching to

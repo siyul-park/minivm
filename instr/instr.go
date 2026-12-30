@@ -1,6 +1,7 @@
 package instr
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"iter"
@@ -42,7 +43,9 @@ func New(op Opcode, operands ...uint64) (Instruction, error) {
 		return nil, fmt.Errorf("%w: %d", ErrUnknownOpcode, op)
 	}
 
-	width := 1
+	// An operand takes at most 8 bytes, so the appends below do not grow code.
+	code := make(Instruction, 1, 1+8*len(operands))
+	code[0] = byte(op)
 	idx := 0
 	for _, w := range typ.Widths {
 		n := 1
@@ -54,51 +57,32 @@ func New(op Opcode, operands ...uint64) (Instruction, error) {
 				return nil, fmt.Errorf("%w: %s operand %d: count %d exceeds %d", ErrOperandRange, typ.Mnemonic, idx, operands[idx], math.MaxUint8)
 			}
 			n, w = int(operands[idx]), -w
-			width++
+			code = append(code, byte(n))
 			idx++
 		}
 		if idx+n > len(operands) {
 			return nil, fmt.Errorf("%w: %s needs %d operands, got %d", ErrOperandCount, typ.Mnemonic, idx+n, len(operands))
 		}
 		for ; n > 0; n-- {
-			if !fits(operands[idx], w) {
-				return nil, fmt.Errorf("%w: %s operand %d: %d does not fit %d bytes", ErrOperandRange, typ.Mnemonic, idx, int64(operands[idx]), w)
+			operand := operands[idx]
+			if !fits(operand, w) {
+				return nil, fmt.Errorf("%w: %s operand %d: %d does not fit %d bytes", ErrOperandRange, typ.Mnemonic, idx, int64(operand), w)
 			}
-			width += w
+			switch w {
+			case 1:
+				code = append(code, byte(operand))
+			case 2:
+				code = binary.NativeEndian.AppendUint16(code, uint16(operand))
+			case 4:
+				code = binary.NativeEndian.AppendUint32(code, uint32(operand))
+			case 8:
+				code = binary.NativeEndian.AppendUint64(code, operand)
+			}
 			idx++
 		}
 	}
 	if idx != len(operands) {
 		return nil, fmt.Errorf("%w: %s takes %d operands, got %d", ErrOperandCount, typ.Mnemonic, idx, len(operands))
-	}
-
-	code := make(Instruction, width)
-	code[0] = byte(op)
-
-	offset := 1
-	idx = 0
-	for _, w := range typ.Widths {
-		count := idx + 1
-		if w < 0 {
-			code[offset] = byte(operands[idx])
-			count += int(operands[idx])
-			w *= -1
-			offset++
-			idx++
-		}
-		for ; idx < count; idx++ {
-			switch w {
-			case 1:
-				code[offset] = byte(operands[idx])
-			case 2:
-				*(*uint16)(unsafe.Pointer(&code[offset])) = uint16(operands[idx])
-			case 4:
-				*(*uint32)(unsafe.Pointer(&code[offset])) = uint32(operands[idx])
-			case 8:
-				*(*uint64)(unsafe.Pointer(&code[offset])) = operands[idx]
-			}
-			offset += w
-		}
 	}
 	return code, nil
 }

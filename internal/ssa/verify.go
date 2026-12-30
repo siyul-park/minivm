@@ -124,79 +124,54 @@ func params(function *Function, block int) error {
 }
 
 func operation(function *Function, sites []position, o Operation) error {
-	args, results := len(o.Args), len(o.Results)
-	deopts := false
 	if err := attributes(o); err != nil {
 		return err
 	}
+	// args and results are what o takes and yields, for the operations another
+	// check does not count; deopts says that o may leave to its State.
+	args, results, deopts := len(o.Args), len(o.Results), true
 	switch o.Op {
+	case OpConst, OpLoad, OpState:
+		args, results, deopts = 0, 1, false
+	case OpArrayView:
+		args, results, deopts = 1, 1, false
+	case OpArrayBound:
+		args, results, deopts = 2, 1, false
+	case OpRefRetain:
+		args, results, deopts = 1, 0, false
+	case OpStore, OpRefRelease:
+		args, results = 1, 0
+	case OpGuardKind, OpGuardShape, OpBox:
+		args, results = 1, 1
+	case OpGuardBounds:
+		args, results = 2, 0
+	case OpGuardValue:
+		args, results = 2, 1
+	}
+	if len(o.Args) != args || len(o.Results) != results {
+		return counted(o.name(), len(o.Args), len(o.Results))
+	}
+
+	var err error
+	switch o.Op {
+	case OpLoad, OpStore, OpGuardBounds, OpArrayView, OpArrayBound, OpBox, OpRefRetain, OpRefRelease:
 	case OpConst:
-		if args != 0 || results != 1 {
-			return counted(o.name(), args, results)
-		}
-		if err := canonical(function, o); err != nil {
-			return err
-		}
-	case OpLoad:
-		if args != 0 || results != 1 {
-			return counted(o.name(), args, results)
-		}
+		err = canonical(function, o)
 	case OpExec:
-		if err := performs(function, o); err != nil {
-			return err
-		}
-		deopts = true
-	case OpStore:
-		if args != 1 || results != 0 {
-			return counted(o.name(), args, results)
-		}
-		deopts = true
-	case OpGuardKind, OpGuardShape:
-		if args != 1 || results != 1 {
-			return counted(o.name(), args, results)
-		}
-		if o.Op == OpGuardShape && o.Shape.Form == FormSignature {
+		err = performs(function, o)
+	case OpGuardShape:
+		if o.Shape.Form == FormSignature {
 			return fmt.Errorf("%w: %s admits a call signature", ErrForm, o.name())
 		}
-		if arg, res := function.Type(o.Args[0]), function.Type(o.Results[0]); o.Op == OpGuardKind && (arg != TypeRef || res < TypeI1 || res > TypeF64) && (arg != TypeI64 || res != TypeI64) {
+	case OpGuardKind:
+		if arg, res := function.Type(o.Args[0]), function.Type(o.Results[0]); (arg != TypeRef || res < TypeI1 || res > TypeF64) && (arg != TypeI64 || res != TypeI64) {
 			return fmt.Errorf("%w: %s of %s into %s", ErrType, o.name(), arg, res)
 		}
-		deopts = true
-	case OpGuardBounds:
-		if args != 2 || results != 0 {
-			return counted(o.name(), args, results)
-		}
-		deopts = true
 	case OpGuardValue:
-		if args != 2 || results != 1 {
-			return counted(o.name(), args, results)
-		}
 		if !constant(function, sites, o.Args[1]) {
 			return fmt.Errorf("%w: %s admits v%d, which is no observation", ErrForm, o.name(), o.Args[1])
 		}
-		deopts = true
-	case OpArrayView:
-		if args != 1 || results != 1 {
-			return counted(o.name(), args, results)
-		}
-	case OpArrayBound:
-		if args != 2 || results != 1 {
-			return counted(o.name(), args, results)
-		}
-	case OpBox:
-		if args != 1 || results != 1 {
-			return counted(o.name(), args, results)
-		}
-		deopts = true
-	case OpRefRetain, OpRefRelease:
-		if args != 1 || results != 0 {
-			return counted(o.name(), args, results)
-		}
-		deopts = o.Op == OpRefRelease
 	case OpState:
-		if args != 0 || results != 1 {
-			return counted(o.name(), args, results)
-		}
 		if len(o.Frames) == 0 {
 			return fmt.Errorf("%w: %s carries no frame", ErrState, o.name())
 		}
@@ -219,10 +194,10 @@ func operation(function *Function, sites []position, o Operation) error {
 		if !o.Op.Data() {
 			return fmt.Errorf("%w: %s is not an operation", ErrForm, o.Op)
 		}
-		if err := modelled(function, o); err != nil {
-			return err
-		}
-		deopts = true
+		err = modelled(function, o)
+	}
+	if err != nil {
+		return err
 	}
 	if err := resume(function, sites, o.State, o.name(), deopts); err != nil {
 		return err

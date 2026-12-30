@@ -11281,59 +11281,57 @@ func TestWithHeapLimit(t *testing.T) {
 		b.Emit(instr.STRING_CONCAT)
 	}
 
-	t.Run("leaves every operand counted when an allocation traps", func(t *testing.T) {
-		arr, rec := types.NewArrayType(types.TypeAny()), types.NewStructType(types.NewStructField(types.TypeAny()), types.NewStructField(types.TypeAny()))
-		capture := types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeAny()).Append(instr.MustNew(instr.RETURN)).MustBuild()
-		tests := []struct {
-			name  string
-			limit int
-			build func(b *instr.Builder)
-			// extra is a constant beside the string at index 0.
-			extra []types.Value
-		}{
-			{name: "array.new", limit: 2, build: func(b *instr.Builder) {
-				b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0)
-			}},
-			{name: "struct.new", limit: 2, build: func(b *instr.Builder) {
-				b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.STRUCT_NEW, 1)
-			}},
-			{name: "array.slice", limit: 3, build: func(b *instr.Builder) {
-				b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0)
-				b.Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_SLICE)
-			}},
-			{name: "closure.new", limit: 3, extra: []types.Value{capture}, build: func(b *instr.Builder) {
-				b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CLOSURE_NEW)
-			}},
-			{name: "string.concat of two constants", limit: 2, build: concats},
-			{name: "a second string.concat", limit: 3, build: concats},
-		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				b := instr.NewBuilder()
-				tt.build(b)
-				code, err := b.Assemble()
-				require.NoError(t, err)
-				consts := append([]types.Value{types.String("s")}, tt.extra...)
-				vm := interp.MustNew(program.New(code, program.WithConstants(consts...), program.WithTypes(arr, rec)),
-					interp.WithThreshold(-1), interp.WithHeapLimit(tt.limit))
-				defer vm.Close()
+	arr, rec := types.NewArrayType(types.TypeAny()), types.NewStructType(types.NewStructField(types.TypeAny()), types.NewStructField(types.TypeAny()))
+	capture := types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeAny()).Append(instr.MustNew(instr.RETURN)).MustBuild()
+	allocations := []struct {
+		name  string
+		limit int
+		build func(b *instr.Builder)
+		// extra is a constant beside the string at index 0.
+		extra []types.Value
+	}{
+		{name: "array.new", limit: 2, build: func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0)
+		}},
+		{name: "struct.new", limit: 2, build: func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.STRUCT_NEW, 1)
+		}},
+		{name: "array.slice", limit: 3, build: func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_SLICE)
+		}},
+		{name: "closure.new", limit: 3, extra: []types.Value{capture}, build: func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CLOSURE_NEW)
+		}},
+		{name: "string.concat of two constants", limit: 2, build: concats},
+		{name: "a second string.concat", limit: 3, build: concats},
+	}
+	for _, tt := range allocations {
+		t.Run("leaves every operand counted when "+tt.name+" traps", func(t *testing.T) {
+			b := instr.NewBuilder()
+			tt.build(b)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			consts := append([]types.Value{types.String("s")}, tt.extra...)
+			vm := interp.MustNew(program.New(code, program.WithConstants(consts...), program.WithTypes(arr, rec)),
+				interp.WithThreshold(-1), interp.WithHeapLimit(tt.limit))
+			defer vm.Close()
 
-				require.ErrorIs(t, vm.Run(context.Background()), interp.ErrHeapExhausted)
-				text, err := vm.Const(0)
+			require.ErrorIs(t, vm.Run(context.Background()), interp.ErrHeapExhausted)
+			text, err := vm.Const(0)
+			require.NoError(t, err)
+			for vm.Len() > 0 {
+				word, err := vm.PopBoxed()
 				require.NoError(t, err)
-				for vm.Len() > 0 {
-					word, err := vm.PopBoxed()
-					require.NoError(t, err)
-					if word.Kind() == types.KindRef {
-						require.NoError(t, vm.Release(word.Ref()))
-					}
+				if word.Kind() == types.KindRef {
+					require.NoError(t, vm.Release(word.Ref()))
 				}
-				count, err := vm.RefCount(text.Ref())
-				require.NoError(t, err)
-				require.Equal(t, 1, count)
-			})
-		}
-	})
+			}
+			count, err := vm.RefCount(text.Ref())
+			require.NoError(t, err)
+			require.Equal(t, 1, count)
+		})
+	}
 
 	t.Run("delivers exhaustion raised at the limit to a handler", func(t *testing.T) {
 		b := instr.NewBuilder()
@@ -16136,26 +16134,22 @@ func TestNew(t *testing.T) {
 		structType := types.NewStructType(types.NewStructField(types.TypeAny()))
 		array := types.NewArray(other.Heap(), types.NewArrayType(types.TypeAny()), 1)
 
-		t.Run("map", func(t *testing.T) {
-			// A rejection must leave the source heap as it found it, so the
-			// same constant is refused every time without releasing its key.
-			for range 3 {
-				i, err := interp.New(program.New(nil, program.WithConstants(foreign)))
-				require.ErrorIs(t, err, program.ErrConstantRef)
-				require.Nil(t, i)
-				require.Equal(t, 1, other.Heap().Count(key))
-			}
-		})
+		// A rejection must leave the source heap as it found it, so the
+		// same constant is refused every time without releasing its key.
+		for range 3 {
+			i, err := interp.New(program.New(nil, program.WithConstants(foreign)))
+			require.ErrorIs(t, err, program.ErrConstantRef)
+			require.Nil(t, i)
+			require.Equal(t, 1, other.Heap().Count(key))
+		}
 		for name, constant := range map[string]types.Value{
 			"array":         array,
 			"struct":        types.NewStruct(other.Heap(), structType),
 			"bound to heap": types.NewArray(other.Heap(), types.NewArrayType(types.TypeAny()), 2),
 		} {
-			t.Run(name, func(t *testing.T) {
-				i, err := interp.New(program.New(nil, program.WithConstants(constant)))
-				require.ErrorIs(t, err, program.ErrConstantRef)
-				require.Nil(t, i)
-			})
+			i, err := interp.New(program.New(nil, program.WithConstants(constant)))
+			require.ErrorIs(t, err, program.ErrConstantRef, name)
+			require.Nil(t, i, name)
 		}
 	})
 
@@ -22211,111 +22205,109 @@ func TestInterpreter_Invoke(t *testing.T) {
 		require.ErrorIs(t, err, interp.ErrSegmentationFault)
 	})
 
-	t.Run("refuses params that do not fit the callee's signature and releases them", func(t *testing.T) {
-		add := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
-			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
-		wide := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI64()}, Returns: []types.Type{types.TypeI64()}}).Append(
+	add := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
+		instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
+	wide := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI64()}, Returns: []types.Type{types.TypeI64()}}).Append(
+		instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.RETURN)).MustBuild()
+
+	t.Run("refuses too many params at the root and releases them", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		fn, err := i.Alloc(inc)
+		require.NoError(t, err)
+		text, err := i.Alloc(types.String("hi"))
+		require.NoError(t, err)
+
+		_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxI32(1), types.BoxRef(text)}, make([]types.Boxed, 1))
+		require.ErrorIs(t, err, interp.ErrTypeMismatch)
+		_, err = i.Load(text)
+		require.ErrorIs(t, err, interp.ErrSegmentationFault)
+		require.Equal(t, 1, count(t, i, fn))
+		require.Equal(t, 0, i.Len())
+	})
+
+	t.Run("refuses too few params inside a host function and releases them", func(t *testing.T) {
+		var refused error
+		var text int
+		host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
+			func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
+				var err error
+				if text, err = vm.Alloc(types.String("hi")); err != nil {
+					return 0, nil, err
+				}
+				_, _, refused = vm.Invoke(vm.Context(), params[0], []types.Boxed{types.BoxRef(text)}, make([]types.Boxed, 1))
+				results[0] = types.BoxI32(5)
+				return 1, nil, nil
+			})
+		i := interp.MustNew(program.New([]instr.Instruction{
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
+		}, program.WithConstants(add, host)))
+		defer i.Close()
+
+		require.NoError(t, i.Run(context.Background()))
+		require.ErrorIs(t, refused, interp.ErrTypeMismatch)
+		_, err := i.Load(text)
+		require.ErrorIs(t, err, interp.ErrSegmentationFault)
+		got, err := i.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I32(5), got)
+		require.Equal(t, 0, i.Len())
+	})
+
+	t.Run("refuses a param of a kind the declared type does not hold and releases it", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		fn, err := i.Alloc(wide)
+		require.NoError(t, err)
+		text, err := i.Alloc(types.String("hi"))
+		require.NoError(t, err)
+
+		_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxF64(1.5)}, make([]types.Boxed, 1))
+		require.ErrorIs(t, err, interp.ErrTypeMismatch)
+		_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxRef(text)}, make([]types.Boxed, 1))
+		require.ErrorIs(t, err, interp.ErrTypeMismatch)
+		_, err = i.Load(text)
+		require.ErrorIs(t, err, interp.ErrSegmentationFault)
+		require.Equal(t, 1, count(t, i, fn))
+	})
+
+	t.Run("refuses a ref to a value of another type than the declared one and releases it", func(t *testing.T) {
+		echo := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeString()}, Returns: []types.Type{types.TypeString()}}).Append(
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.RETURN)).MustBuild()
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		fn, err := i.Alloc(echo)
+		require.NoError(t, err)
+		big, err := i.Alloc(types.I64(1 << 62))
+		require.NoError(t, err)
 
-		t.Run("too many at the root", func(t *testing.T) {
-			i := interp.MustNew(program.New(nil))
-			defer i.Close()
-			fn, err := i.Alloc(inc)
-			require.NoError(t, err)
-			text, err := i.Alloc(types.String("hi"))
-			require.NoError(t, err)
+		_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxRef(big)}, make([]types.Boxed, 1))
+		require.ErrorIs(t, err, interp.ErrTypeMismatch)
+		_, err = i.Load(big)
+		require.ErrorIs(t, err, interp.ErrSegmentationFault)
+		returns := make([]types.Boxed, 1)
+		_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxedNull}, returns)
+		require.NoError(t, err)
+		require.Equal(t, []types.Boxed{types.BoxedNull}, returns)
+	})
 
-			_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxI32(1), types.BoxRef(text)}, make([]types.Boxed, 1))
-			require.ErrorIs(t, err, interp.ErrTypeMismatch)
-			_, err = i.Load(text)
-			require.ErrorIs(t, err, interp.ErrSegmentationFault)
-			require.Equal(t, 1, count(t, i, fn))
-			require.Equal(t, 0, i.Len())
-		})
+	t.Run("takes a wide i64 held on the heap", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		fn, err := i.Alloc(wide)
+		require.NoError(t, err)
+		big, err := i.Alloc(types.I64(1 << 62))
+		require.NoError(t, err)
 
-		t.Run("too few inside a host function", func(t *testing.T) {
-			var refused error
-			var text int
-			host := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeI32()}},
-				func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
-					var err error
-					if text, err = vm.Alloc(types.String("hi")); err != nil {
-						return 0, nil, err
-					}
-					_, _, refused = vm.Invoke(vm.Context(), params[0], []types.Boxed{types.BoxRef(text)}, make([]types.Boxed, 1))
-					results[0] = types.BoxI32(5)
-					return 1, nil, nil
-				})
-			i := interp.MustNew(program.New([]instr.Instruction{
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL),
-			}, program.WithConstants(add, host)))
-			defer i.Close()
-
-			require.NoError(t, i.Run(context.Background()))
-			require.ErrorIs(t, refused, interp.ErrTypeMismatch)
-			_, err := i.Load(text)
-			require.ErrorIs(t, err, interp.ErrSegmentationFault)
-			got, err := i.Pop()
-			require.NoError(t, err)
-			require.Equal(t, types.I32(5), got)
-			require.Equal(t, 0, i.Len())
-		})
-
-		t.Run("a kind the declared type does not hold", func(t *testing.T) {
-			i := interp.MustNew(program.New(nil))
-			defer i.Close()
-			fn, err := i.Alloc(wide)
-			require.NoError(t, err)
-			text, err := i.Alloc(types.String("hi"))
-			require.NoError(t, err)
-
-			_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxF64(1.5)}, make([]types.Boxed, 1))
-			require.ErrorIs(t, err, interp.ErrTypeMismatch)
-			_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxRef(text)}, make([]types.Boxed, 1))
-			require.ErrorIs(t, err, interp.ErrTypeMismatch)
-			_, err = i.Load(text)
-			require.ErrorIs(t, err, interp.ErrSegmentationFault)
-			require.Equal(t, 1, count(t, i, fn))
-		})
-
-		t.Run("a ref to a value of another type than the declared one", func(t *testing.T) {
-			echo := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeString()}, Returns: []types.Type{types.TypeString()}}).Append(
-				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.RETURN)).MustBuild()
-			i := interp.MustNew(program.New(nil))
-			defer i.Close()
-			fn, err := i.Alloc(echo)
-			require.NoError(t, err)
-			big, err := i.Alloc(types.I64(1 << 62))
-			require.NoError(t, err)
-
-			_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxRef(big)}, make([]types.Boxed, 1))
-			require.ErrorIs(t, err, interp.ErrTypeMismatch)
-			_, err = i.Load(big)
-			require.ErrorIs(t, err, interp.ErrSegmentationFault)
-			returns := make([]types.Boxed, 1)
-			_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxedNull}, returns)
-			require.NoError(t, err)
-			require.Equal(t, []types.Boxed{types.BoxedNull}, returns)
-		})
-
-		t.Run("a wide i64 held on the heap", func(t *testing.T) {
-			i := interp.MustNew(program.New(nil))
-			defer i.Close()
-			fn, err := i.Alloc(wide)
-			require.NoError(t, err)
-			big, err := i.Alloc(types.I64(1 << 62))
-			require.NoError(t, err)
-
-			returns := make([]types.Boxed, 1)
-			n, _, err := i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxRef(big)}, returns)
-			require.NoError(t, err)
-			require.Equal(t, 1, n)
-			require.Equal(t, types.KindRef, returns[0].Kind())
-			v, err := i.Load(returns[0].Ref())
-			require.NoError(t, err)
-			require.Equal(t, types.I64(1<<62), v)
-			require.NoError(t, i.Release(returns[0].Ref()))
-		})
+		returns := make([]types.Boxed, 1)
+		n, _, err := i.Invoke(context.Background(), types.BoxRef(fn), []types.Boxed{types.BoxRef(big)}, returns)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+		require.Equal(t, types.KindRef, returns[0].Kind())
+		v, err := i.Load(returns[0].Ref())
+		require.NoError(t, err)
+		require.Equal(t, types.I64(1<<62), v)
+		require.NoError(t, i.Release(returns[0].Ref()))
 	})
 
 	t.Run("returns the error Run would for a trapping callee and stays usable", func(t *testing.T) {
@@ -24385,88 +24377,46 @@ func TestInterpreter_Store(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects representation change", func(t *testing.T) {
-		structU := types.NewStructType(types.NewStructField(types.TypeI32()))
-		structT := types.NewStructType(types.NewStructField(types.TypeF64()))
-		cases := []struct {
-			name string
-			old  types.Value
-			val  types.Value
-		}{
-			{"struct to string", structLiteral(structU, types.BoxI32(1)), types.String("s")},
-			{"struct T to struct U", structLiteral(structU, types.BoxI32(1)), structLiteral(structT, types.BoxF64(1))},
-			{"i32 array to f64 array", types.TypedArray[int32]{1}, types.TypedArray[float64]{1}},
-			{"map type to map type", &types.MapLiteral{Typ: types.NewMapType(types.TypeString(), types.TypeI32())}, &types.MapLiteral{Typ: types.NewMapType(types.TypeString(), types.TypeF64())}},
-			{"string to scalar", types.String("s"), types.I32(1)},
-			{"array to string", types.TypedArray[int32]{1}, types.String("s")},
-			{"string is immutable", types.String("a"), types.String("b")},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				i := interp.MustNew(program.New(nil))
-				defer i.Close()
+	structT := types.NewStructType(types.NewStructField(types.TypeF64()))
+	structU := types.NewStructType(types.NewStructField(types.TypeI32()))
+	mapTyp := types.NewMapType(types.TypeString(), types.TypeI32())
+	replacements := []struct {
+		name string
+		old  types.Value
+		val  types.Value
+		err  error
+	}{
+		{"replaces a struct", structLiteral(structU, types.BoxI32(1)), structLiteral(structU, types.BoxI32(2)), nil},
+		{"replaces an array", types.TypedArray[int32]{1}, types.TypedArray[int32]{2, 3}, nil},
+		{"replaces a map", &types.MapLiteral{Typ: mapTyp}, &types.MapLiteral{Typ: mapTyp}, nil},
+		{"rejects a string for a struct", structLiteral(structU, types.BoxI32(1)), types.String("s"), interp.ErrTypeMismatch},
+		{"rejects a struct of another type", structLiteral(structU, types.BoxI32(1)), structLiteral(structT, types.BoxF64(1)), interp.ErrTypeMismatch},
+		{"rejects an f64 array for an i32 array", types.TypedArray[int32]{1}, types.TypedArray[float64]{1}, interp.ErrTypeMismatch},
+		{"rejects a map of another type", &types.MapLiteral{Typ: mapTyp}, &types.MapLiteral{Typ: types.NewMapType(types.TypeString(), types.TypeF64())}, interp.ErrTypeMismatch},
+		{"rejects a scalar for a string", types.String("s"), types.I32(1), interp.ErrTypeMismatch},
+		{"rejects a string for an array", types.TypedArray[int32]{1}, types.String("s"), interp.ErrTypeMismatch},
+		{"rejects another string, which is immutable", types.String("a"), types.String("b"), interp.ErrTypeMismatch},
+		{"rejects an i32 for an i32 cell", types.I32(5), types.BoxI32(9), interp.ErrTypeMismatch},
+		{"rejects an f64 for an i32 cell", types.I32(5), types.F64(1.5), interp.ErrTypeMismatch},
+		{"rejects an i64 for a wide i64 cell", types.I64(math.MaxInt64), types.BoxI64(1), interp.ErrTypeMismatch},
+	}
+	for _, tt := range replacements {
+		t.Run(tt.name, func(t *testing.T) {
+			i := interp.MustNew(program.New(nil))
+			defer i.Close()
 
-				addr, err := i.Alloc(tc.old)
-				require.NoError(t, err)
-				require.ErrorIs(t, i.Store(addr, tc.val), interp.ErrTypeMismatch)
-				v, err := i.Load(addr)
-				require.NoError(t, err)
-				require.Equal(t, tc.old, v)
-			})
-		}
-	})
-
-	t.Run("stores same representation", func(t *testing.T) {
-		typ := types.NewStructType(types.NewStructField(types.TypeI32()))
-		mapTyp := types.NewMapType(types.TypeString(), types.TypeI32())
-		cases := []struct {
-			name string
-			old  types.Value
-			val  types.Value
-		}{
-			{"struct", structLiteral(typ, types.BoxI32(1)), structLiteral(typ, types.BoxI32(2))},
-			{"array", types.TypedArray[int32]{1}, types.TypedArray[int32]{2, 3}},
-			{"map", &types.MapLiteral{Typ: mapTyp}, &types.MapLiteral{Typ: mapTyp}},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				i := interp.MustNew(program.New(nil))
-				defer i.Close()
-
-				addr, err := i.Alloc(tc.old)
-				require.NoError(t, err)
-				require.NoError(t, i.Store(addr, tc.val))
-				v, err := i.Load(addr)
-				require.NoError(t, err)
-				require.Equal(t, tc.val, v)
-			})
-		}
-	})
-
-	t.Run("rejects a scalar cell", func(t *testing.T) {
-		cases := []struct {
-			name string
-			old  types.Value
-			val  types.Value
-		}{
-			{"i32 cell same kind", types.I32(5), types.BoxI32(9)},
-			{"i32 cell other kind", types.I32(5), types.F64(1.5)},
-			{"wide i64 cell", types.I64(math.MaxInt64), types.BoxI64(1)},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				i := interp.MustNew(program.New(nil))
-				defer i.Close()
-
-				addr, err := i.Alloc(tc.old)
-				require.NoError(t, err)
-				require.ErrorIs(t, i.Store(addr, tc.val), interp.ErrTypeMismatch)
-				v, err := i.Load(addr)
-				require.NoError(t, err)
-				require.Equal(t, tc.old, v)
-			})
-		}
-	})
+			addr, err := i.Alloc(tt.old)
+			require.NoError(t, err)
+			require.ErrorIs(t, i.Store(addr, tt.val), tt.err)
+			want := tt.old
+			if tt.err == nil {
+				want = tt.val
+			}
+			v, err := i.Load(addr)
+			require.NoError(t, err)
+			require.Equal(t, want, v)
+		})
+	}
 
 	t.Run("takes a container of its heap", func(t *testing.T) {
 		for _, c := range hostContainers() {

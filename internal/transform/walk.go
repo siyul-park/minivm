@@ -281,26 +281,19 @@ func (w *walker) operate(inst instr.Instruction) bool {
 	}
 	results := yielded(eff.Yields)
 	pops := eff.Pops
+	// Checked first: a case may change the walker.
+	named, ok := w.check(operation, pops, results)
+	if !ok {
+		return false
+	}
 
 	switch operation {
 	case instr.ARRAY_GET:
-		named, ok := w.check(operation, pops, results)
-		if !ok {
-			return false
-		}
 		w.guard(len(w.stack)-2, ssa.Shape{Form: ssa.FormArray, Elem: results[0].kind})
-		w.apply(operation, pops, named, results)
-		return true
 	case instr.ARRAY_LEN:
-		named, ok := w.check(operation, pops, results)
-		if !ok {
-			return false
-		}
 		if array := w.array(w.Operand(0)); array != nil {
 			w.guard(len(w.stack)-1, ssa.Shape{Form: ssa.FormArray, Elem: array.ElemKind})
 		}
-		w.apply(operation, pops, named, results)
-		return true
 	case instr.ARRAY_SET:
 		kind := w.stack[len(w.stack)-1].kind
 		if array := w.array(w.Operand(2)); array != nil {
@@ -313,63 +306,26 @@ func (w *walker) operate(inst instr.Instruction) bool {
 		if !kind.IsNumeric() && kind != types.KindRef {
 			return false
 		}
-		named, ok := w.check(operation, pops, results)
-		if !ok {
-			return false
-		}
 		w.guard(len(w.stack)-3, ssa.Shape{Form: ssa.FormArray, Elem: kind})
-		w.apply(operation, pops, named, results)
-		return true
 	case instr.ARRAY_APPEND:
-		named, ok := w.check(operation, pops, results)
-		if !ok {
-			return false
-		}
 		if shape := w.appended(pops); shape.Form == ssa.FormArray {
 			w.guard(len(w.stack)-pops, shape)
 		}
-		w.apply(operation, pops, named, results)
-		return true
 	case instr.STRUCT_GET:
-		named, ok := w.check(operation, pops, results)
-		if !ok {
-			return false
-		}
 		record := w.record(w.Operand(1))
 		w.guard(len(w.stack)-2, ssa.Shape{Form: ssa.FormStruct, Type: uintptr(unsafe.Pointer(record))})
-		w.apply(operation, pops, named, results)
-		return true
 	case instr.STRUCT_SET:
-		named, ok := w.check(operation, pops, results)
-		if !ok {
-			return false
-		}
 		w.guard(len(w.stack)-3, ssa.Shape{Form: ssa.FormStruct, Type: w.written().Type})
-		w.apply(operation, pops, named, results)
-		return true
 	case instr.REF_CAST:
-		t := w.named(inst)
-		cast := holds(t)
+		cast := holds(w.named(inst))
 		cast.kind = results[0].kind
-		return w.emit(operation, pops, []fact{cast})
+		results[0] = cast
 	case instr.MAP_GET, instr.MAP_LOOKUP:
-		named, ok := w.check(operation, pops, results)
-		if !ok {
-			return false
-		}
 		w.guardMap(operation, w.stack[len(w.stack)-pops].mapType, pops)
-		w.apply(operation, pops, named, results)
-		return true
 	case instr.MAP_LEN, instr.MAP_SET, instr.MAP_DELETE:
-		named, ok := w.check(operation, pops, results)
-		if !ok {
-			return false
-		}
 		if m := w.stack[len(w.stack)-pops].mapType; m != nil {
 			w.guardMap(operation, m, pops)
 		}
-		w.apply(operation, pops, named, results)
-		return true
 	case instr.MAP_NEW_DEFAULT, instr.MAP_NEW:
 		results[0].mapType, _ = w.named(inst).(*types.MapType)
 	case instr.MAP_ITER, instr.ARRAY_ITER, instr.STRING_ITER:
@@ -395,7 +351,8 @@ func (w *walker) operate(inst instr.Instruction) bool {
 	case instr.ARRAY_NEW_DEFAULT:
 		results[0].arrayType, _ = w.named(inst).(*types.ArrayType)
 	}
-	return w.emit(operation, pops, results)
+	w.apply(operation, pops, named, results)
+	return true
 }
 
 // invoke translates a CALL at w.ip, naming its callee by speculation when the

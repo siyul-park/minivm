@@ -597,57 +597,41 @@ func (e *Encoder) slot(v reflect.Value, typ types.Type, holders ...reflect.Value
 // boxAs narrows a standalone value into a slot of typ, publishing a heap ref when
 // the slot holds one.
 func (e *Encoder) boxAs(val types.Value, typ types.Type) (types.Boxed, error) {
-	switch typ.Kind() {
-	case types.KindI1:
+	kind := typ.Kind()
+	switch kind {
+	case types.KindI1, types.KindI8, types.KindI32, types.KindI64:
 		n, ok := asInt(val)
-		if !ok {
-			return 0, fmt.Errorf("%w: target=i1", ErrTypeMismatch)
-		}
-		return types.BoxI1(n != 0), nil
-	case types.KindI8:
-		n, ok := asInt(val)
-		if !ok {
-			return 0, fmt.Errorf("%w: target=i8", ErrTypeMismatch)
-		}
-		return types.BoxI8(int8(n)), nil
-	case types.KindI32:
-		n, ok := asInt(val)
-		if !ok {
-			return 0, fmt.Errorf("%w: target=i32", ErrTypeMismatch)
-		}
-		if n < math.MinInt32 || n > math.MaxInt32 {
-			return 0, fmt.Errorf("%w: %d overflows i32", ErrValueOverflow, n)
-		}
-		return types.BoxI32(int32(n)), nil
-	case types.KindI64:
-		n, ok := asInt(val)
-		if !ok {
-			return 0, fmt.Errorf("%w: target=i64", ErrTypeMismatch)
-		}
-		if types.IsBoxable(n) {
+		switch {
+		case !ok:
+		case kind == types.KindI1:
+			return types.BoxI1(n != 0), nil
+		case kind == types.KindI8:
+			return types.BoxI8(int8(n)), nil
+		case kind == types.KindI64 && !types.IsBoxable(n):
+			return e.alloc(types.I64(n))
+		case kind == types.KindI64:
 			return types.BoxI64(n), nil
+		case n < math.MinInt32 || n > math.MaxInt32:
+			return 0, fmt.Errorf("%w: %d overflows i32", ErrValueOverflow, n)
+		default:
+			return types.BoxI32(int32(n)), nil
 		}
-		return e.alloc(types.I64(n))
-	case types.KindF32:
+	case types.KindF32, types.KindF64:
 		f, ok := asFloat(val)
-		if !ok {
-			return 0, fmt.Errorf("%w: target=f32", ErrTypeMismatch)
+		switch {
+		case !ok:
+		case kind == types.KindF32:
+			return types.BoxF32(float32(f)), nil
+		default:
+			return types.BoxF64(f), nil
 		}
-		return types.BoxF32(float32(f)), nil
-	case types.KindF64:
-		f, ok := asFloat(val)
-		if !ok {
-			return 0, fmt.Errorf("%w: target=f64", ErrTypeMismatch)
-		}
-		return types.BoxF64(f), nil
 	case types.KindRef:
 		if err := assignable(val, typ); err != nil {
 			return 0, err
 		}
 		return e.ref(val)
-	default:
-		return 0, fmt.Errorf("%w: target=%s", ErrTypeMismatch, typ)
 	}
+	return 0, fmt.Errorf("%w: target=%s", ErrTypeMismatch, typ)
 }
 
 // assignable reports whether a standalone value may occupy a ref slot of typ.

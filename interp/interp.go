@@ -30,6 +30,8 @@ import (
 // Interpreter executes a program.
 type Interpreter struct {
 	// ctx is non-nil only while Run is executing and is cleared before Run returns.
+	//
+	//lighthouse:disable-next-line design/no-stored-context -- it holds the context of one Run only; as a parameter it would pass through every opcode handler
 	ctx context.Context
 	// done is the current Run context's cancellation channel and has the same lifetime.
 	done <-chan struct{}
@@ -1246,6 +1248,19 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 	return n, err
 }
 
+// guarded runs the stack-code loop for bridgeCall until its stand-in frame's CALL
+// completes, reporting a cancellation as err and any panic no handler above
+// the floor caught as fault.
+func (i *Interpreter) guarded() (fault any, err error) {
+	defer func() {
+		fault = recover()
+	}()
+	for caught := true; caught; {
+		caught, err = i.dispatch()
+	}
+	return nil, err
+}
+
 // dispatch runs the handlers of the current frame until it returns, a safepoint
 // stops it, or a panic unwinds it. Its recover lands a catchable throw/trap on a
 // guest handler (reported via caught so run re-enters here), or wraps an
@@ -1651,61 +1666,6 @@ func (i *Interpreter) boundary(fp int, code []func(*Interpreter), returns int) *
 	return u
 }
 
-// weigh is the work of code in sixteenths of a unit: of entering it, and of each
-// branch back, by offset. A loop is the offsets from the block a back edge goes to
-// up to the edge; an instruction counts for the innermost loop holding it, or for
-// the function outside them.
-func weigh(code []byte) (start int, edges map[int]int) {
-	type loop struct{ from, to, size int }
-	var loops []loop
-	var ips []int
-	start = grain
-	instr.ForEach(code, func(ip int, inst instr.Instruction) bool {
-		start++
-		ips = append(ips, ip)
-		switch inst.Opcode() {
-		case instr.BR, instr.BR_IF, instr.BR_TABLE, instr.RESUME, instr.RESUME_THROW:
-			for _, target := range instr.Targets(code, ip) {
-				if target <= ip {
-					loops = append(loops, loop{from: target, to: ip})
-				}
-			}
-		}
-		return true
-	})
-	if len(loops) == 0 {
-		return start, nil
-	}
-	// The smaller loops take their instructions first; free[k] leads to the first
-	// instruction from k on that no loop has taken.
-	slices.SortStableFunc(loops, func(a, b loop) int { return (a.to - a.from) - (b.to - b.from) })
-	free := make([]int, len(ips)+1)
-	for k := range free {
-		free[k] = k
-	}
-	first := func(k int) int {
-		for free[k] != k {
-			free[k] = free[free[k]]
-			k = free[k]
-		}
-		return k
-	}
-	for k := range loops {
-		l := &loops[k]
-		at, _ := slices.BinarySearch(ips, l.from)
-		for at = first(at); at < len(ips) && ips[at] <= l.to; at = first(at) {
-			free[at] = at + 1
-			l.size++
-			start--
-		}
-	}
-	edges = make(map[int]int, len(loops))
-	for _, l := range loops {
-		edges[l.to] = max(edges[l.to], grain+l.size)
-	}
-	return start, edges
-}
-
 // slice is a new array of the elements start through end of the array array
 // refers to.
 func (i *Interpreter) slice(array types.Boxed, start, end int) types.Value {
@@ -1859,20 +1819,8 @@ func (c *copier) word(w types.Boxed) types.Boxed {
 	h := &c.dst.heap
 	var d int
 	switch v := c.src.heap.At(addr).(type) {
-	case types.String, types.I64:
-		d = h.Add(v)
-	case types.TypedArray[bool]:
-		d = h.Add(v.Clone())
-	case types.TypedArray[int8]:
-		d = h.Add(v.Clone())
-	case types.TypedArray[int32]:
-		d = h.Add(v.Clone())
-	case types.TypedArray[int64]:
-		d = h.Add(v.Clone())
-	case types.TypedArray[float32]:
-		d = h.Add(v.Clone())
-	case types.TypedArray[float64]:
-		d = h.Add(v.Clone())
+	case types.String, types.I64, types.TypedArray[bool], types.TypedArray[int8], types.TypedArray[int32], types.TypedArray[int64], types.TypedArray[float32], types.TypedArray[float64]:
+		d = h.Add(types.Clone(v))
 	case *types.Array:
 		d = h.Add(types.NewArray(h, v.Typ, v.Len()))
 	case *types.Struct:
@@ -3023,6 +2971,61 @@ func (i *Interpreter) remove(addr int) {
 	if addr >= 0 && addr < len(i.functions) {
 		i.functions[addr] = nil
 	}
+}
+
+// weigh is the work of code in sixteenths of a unit: of entering it, and of each
+// branch back, by offset. A loop is the offsets from the block a back edge goes to
+// up to the edge; an instruction counts for the innermost loop holding it, or for
+// the function outside them.
+func weigh(code []byte) (start int, edges map[int]int) {
+	type loop struct{ from, to, size int }
+	var loops []loop
+	var ips []int
+	start = grain
+	instr.ForEach(code, func(ip int, inst instr.Instruction) bool {
+		start++
+		ips = append(ips, ip)
+		switch inst.Opcode() {
+		case instr.BR, instr.BR_IF, instr.BR_TABLE, instr.RESUME, instr.RESUME_THROW:
+			for _, target := range instr.Targets(code, ip) {
+				if target <= ip {
+					loops = append(loops, loop{from: target, to: ip})
+				}
+			}
+		}
+		return true
+	})
+	if len(loops) == 0 {
+		return start, nil
+	}
+	// The smaller loops take their instructions first; free[k] leads to the first
+	// instruction from k on that no loop has taken.
+	slices.SortStableFunc(loops, func(a, b loop) int { return (a.to - a.from) - (b.to - b.from) })
+	free := make([]int, len(ips)+1)
+	for k := range free {
+		free[k] = k
+	}
+	first := func(k int) int {
+		for free[k] != k {
+			free[k] = free[free[k]]
+			k = free[k]
+		}
+		return k
+	}
+	for k := range loops {
+		l := &loops[k]
+		at, _ := slices.BinarySearch(ips, l.from)
+		for at = first(at); at < len(ips) && ips[at] <= l.to; at = first(at) {
+			free[at] = at + 1
+			l.size++
+			start--
+		}
+	}
+	edges = make(map[int]int, len(loops))
+	for _, l := range loops {
+		edges[l.to] = max(edges[l.to], grain+l.size)
+	}
+	return start, edges
 }
 
 // aliasable reports whether val is a pointer, the only shape two slots can
