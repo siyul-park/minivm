@@ -256,6 +256,31 @@ func (m *Machine) Const(dst asm.VReg, word uint64) {
 	m.fmov(dst, target.X16)
 }
 
+// quotient is the unit of a division by div, which traps on zero.
+func quotient(div func(dst, x, y asm.Reg) asm.Instruction) unit {
+	return func(m *Machine, op ssa.Operation) {
+		x, y := m.Reg(op.Args[0]), m.Reg(op.Args[1])
+		m.cbz(y, m.Deopt(jit.ClassTrap))
+		m.Emit(div(m.Reg(op.Results[0]), x, y))
+	}
+}
+
+// unary is the unit of an operation one instruction performs.
+func unary(row func(dst, x asm.Reg) asm.Instruction) unit {
+	return func(m *Machine, op ssa.Operation) {
+		m.Emit(row(m.Reg(op.Results[0]), m.Reg(op.Args[0])))
+	}
+}
+
+// overflow is the unit of an addition or subtraction by row whose exact result
+// does not fit the lane when cond holds: the wrapped result, and an i1.
+func overflow(row func(dst, x, y asm.Reg) asm.Instruction, cond uint8) unit {
+	return func(m *Machine, op ssa.Operation) {
+		x, y := m.Reg(op.Args[0]), m.Reg(op.Args[1])
+		m.Emit(row(m.Reg(op.Results[0]), x, y), target.CSET(m.Reg(op.Results[1]), cond))
+	}
+}
+
 func (m *Machine) constant(op ssa.Operation) {
 	m.Const(m.Reg(op.Results[0]), op.Const)
 }
@@ -598,15 +623,6 @@ func binary(row func(dst, x, y asm.Reg) asm.Instruction) unit {
 	}
 }
 
-// quotient is the unit of a division by div, which traps on zero.
-func quotient(div func(dst, x, y asm.Reg) asm.Instruction) unit {
-	return func(m *Machine, op ssa.Operation) {
-		x, y := m.Reg(op.Args[0]), m.Reg(op.Args[1])
-		m.cbz(y, m.Deopt(jit.ClassTrap))
-		m.Emit(div(m.Reg(op.Results[0]), x, y))
-	}
-}
-
 // remainder is the unit of the remainder of a division by div, which traps on
 // zero: x - x/y*y.
 func remainder(div func(dst, x, y asm.Reg) asm.Instruction) unit {
@@ -625,13 +641,6 @@ func (m *Machine) intRotl(op ssa.Operation) {
 	x, y, dst := m.Reg(op.Args[0]), m.Reg(op.Args[1]), m.Reg(op.Results[0])
 	t := m.ivreg(dst.Width())
 	m.Emit(target.NEG(t, y), target.ROR(dst, x, t))
-}
-
-// unary is the unit of an operation one instruction performs.
-func unary(row func(dst, x asm.Reg) asm.Instruction) unit {
-	return func(m *Machine, op ssa.Operation) {
-		m.Emit(row(m.Reg(op.Results[0]), m.Reg(op.Args[0])))
-	}
 }
 
 // intCtz counts trailing zeros as RBIT then CLZ: bit-reversal turns the
@@ -663,15 +672,6 @@ func (m *Machine) intBitcast(op ssa.Operation) {
 	m.fmov(dst, x)
 	if x.Width() == asm.Width64 {
 		m.canonical(dst)
-	}
-}
-
-// overflow is the unit of an addition or subtraction by row whose exact result
-// does not fit the lane when cond holds: the wrapped result, and an i1.
-func overflow(row func(dst, x, y asm.Reg) asm.Instruction, cond uint8) unit {
-	return func(m *Machine, op ssa.Operation) {
-		x, y := m.Reg(op.Args[0]), m.Reg(op.Args[1])
-		m.Emit(row(m.Reg(op.Results[0]), x, y), target.CSET(m.Reg(op.Results[1]), cond))
 	}
 }
 
@@ -1560,6 +1560,12 @@ func (m *Machine) endResume(c compile.Resume) {
 	m.Bind(merge)
 }
 
+// prompts reports whether c runs under a prompt native code pushes: its body
+// may suspend to it.
+func prompts(c compile.Resume) bool {
+	return c.Tags != 0 || c.Point != nil
+}
+
 // topPrompt loads into dst the address of the innermost jit.Prompt.
 func (m *Machine) topPrompt(dst asm.Reg) {
 	m.ldr(dst, Ctx, jit.OffsetPrompt)
@@ -1875,12 +1881,6 @@ func (m *Machine) rootedFrame(i image, n nested) {
 	m.cbz(target.X17, i.miss)
 }
 
-// prompts reports whether c runs under a prompt native code pushes: its body
-// may suspend to it.
-func prompts(c compile.Resume) bool {
-	return c.Tags != 0 || c.Point != nil
-}
-
 // guardStruct deopts unless the struct at heap slot addr is of shape.Type.
 func (m *Machine) guardStruct(addr asm.VReg, shape ssa.Shape) {
 	m.ldr(target.X16, addr, jit.OffsetData)
@@ -2173,6 +2173,12 @@ func (m *Machine) overwrite(elem types.Kind, slot, word asm.VReg) {
 		return
 	}
 	m.str(word, slot, 8)
+}
+
+// owns reports whether a map of elements of kind owns references through them:
+// a ref, or an i64 that is a reference to a heap-promoted value when it is wide.
+func owns(kind types.Kind) bool {
+	return kind == types.KindRef || kind == types.KindI64
 }
 
 // bury makes the slot e's probe found a tombstone and drops the count.
@@ -2578,12 +2584,6 @@ func (m *Machine) hash(ptr, size asm.VReg) asm.VReg {
 	return base
 }
 
-// owns reports whether a map of elements of kind owns references through them:
-// a ref, or an i64 that is a reference to a heap-promoted value when it is wide.
-func owns(kind types.Kind) bool {
-	return kind == types.KindRef || kind == types.KindI64
-}
-
 // compare sets the flags for integers or words x and y, which cond will read;
 // a small constant y is an immediate.
 func (m *Machine) compare(x, y ssa.Value, cond uint8) {
@@ -2598,6 +2598,15 @@ func (m *Machine) compare(x, y ssa.Value, cond uint8) {
 	default:
 		m.Emit(target.CMP(a, m.Reg(y)))
 	}
+}
+
+// signed reports whether cond reads no carry flag, so CMN stands for CMP.
+func signed(cond uint8) bool {
+	switch cond {
+	case target.CondEQ, target.CondNE, target.CondLT, target.CondGT, target.CondLE, target.CondGE:
+		return true
+	}
+	return false
 }
 
 // set materializes cond into v's register, unless v is fused into the
@@ -2628,15 +2637,6 @@ func (m *Machine) immediate(v ssa.Value) (int64, bool) {
 		n = int64(int32(word))
 	}
 	return n, ok && n >= -imm12 && n <= imm12
-}
-
-// signed reports whether cond reads no carry flag, so CMN stands for CMP.
-func signed(cond uint8) bool {
-	switch cond {
-	case target.CondEQ, target.CondNE, target.CondLT, target.CondGT, target.CondLE, target.CondGE:
-		return true
-	}
-	return false
 }
 
 // scratch is X16 by width.
@@ -2976,6 +2976,13 @@ func (m *Machine) fieldSet(op ssa.Operation, k types.Kind) {
 	m.setField(m.fieldAt(op, 8), op.Args[2], k)
 }
 
+// converts reports whether field converts a value of kind from into a field of
+// kind to: the same kind, or one narrow kind into another.
+func converts(from, to types.Kind) bool {
+	narrow := func(k types.Kind) bool { return k == types.KindI1 || k == types.KindI8 || k == types.KindI32 }
+	return from == to || narrow(from) && narrow(to)
+}
+
 // setField writes v to the field of kind k at at, which adopts a reference and
 // releases the one it held.
 func (m *Machine) setField(at address, v ssa.Value, k types.Kind) {
@@ -3090,13 +3097,6 @@ func (m *Machine) pick(op ssa.Operation, b bin) {
 	m.str(b.n, b.entry, uintptr(b.at)+jit.OffsetBinN)
 	m.ldr(b.refs, b.entry, uintptr(b.at))
 	m.ldr(m.Reg(op.Results[0]), m.offset(b.refs, b.n, 3), 0)
-}
-
-// converts reports whether field converts a value of kind from into a field of
-// kind to: the same kind, or one narrow kind into another.
-func converts(from, to types.Kind) bool {
-	narrow := func(k types.Kind) bool { return k == types.KindI1 || k == types.KindI8 || k == types.KindI32 }
-	return from == to || narrow(from) && narrow(to)
 }
 
 // base is the register a slot is addressed from and its offset past it: X25 for

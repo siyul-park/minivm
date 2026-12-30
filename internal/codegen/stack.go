@@ -159,26 +159,6 @@ func (o operation) owned(pop []instr.Kind) []int {
 	return out
 }
 
-// epilogue is what a handler does once its operation has succeeded.
-func epilogue(op instr.Opcode, results []string, releases []jen.Code) []jen.Code {
-	info := instr.TypeOf(op)
-	pops, pushes := len(info.Pop), len(info.Push)
-	var body []jen.Code
-	switch drop := pops - pushes; {
-	case drop == 1:
-		body = append(body, jen.Id("i").Dot("sp").Op("--"))
-	case drop > 0:
-		body = append(body, jen.Id("i").Dot("sp").Op("-=").Lit(drop))
-	case drop < 0:
-		body = append(body, jen.Id("i").Dot("sp").Op("+=").Lit(-drop))
-	}
-	for n, result := range results {
-		body = append(body, top(pushes-n).Op("=").Id(result))
-	}
-	body = append(body, releases...)
-	return append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(width(op)))
-}
-
 // owns reports whether the stack's reference to operand n is still the
 // handler's once the operation has run. A word that can name a heap cell, a
 // reference or a wide i64, is, unless the operation takes it as a narrower
@@ -237,6 +217,26 @@ func (o operation) call(args []jen.Code, dispatch int, results []string, assign 
 		stmts = append(stmts, jen.If(jen.Id("err").Op("!=").Nil()).Block(jen.Panic(jen.Id("err"))))
 	}
 	return append(stmts, boxing...)
+}
+
+// epilogue is what a handler does once its operation has succeeded.
+func epilogue(op instr.Opcode, results []string, releases []jen.Code) []jen.Code {
+	info := instr.TypeOf(op)
+	pops, pushes := len(info.Pop), len(info.Push)
+	var body []jen.Code
+	switch drop := pops - pushes; {
+	case drop == 1:
+		body = append(body, jen.Id("i").Dot("sp").Op("--"))
+	case drop > 0:
+		body = append(body, jen.Id("i").Dot("sp").Op("-=").Lit(drop))
+	case drop < 0:
+		body = append(body, jen.Id("i").Dot("sp").Op("+=").Lit(-drop))
+	}
+	for n, result := range results {
+		body = append(body, top(pushes-n).Op("=").Id(result))
+	}
+	body = append(body, releases...)
+	return append(body, jen.Id("i").Dot("fr").Dot("ip").Op("+=").Lit(width(op)))
 }
 
 // read is the value of typ the word holds, borrowed: nothing is released.

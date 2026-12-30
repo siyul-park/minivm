@@ -119,6 +119,10 @@ func regBrTable(n *node, i *Interpreter) *node {
 	return table[at]
 }
 
+func regDeopt(n *node, i *Interpreter) *node {
+	return i.deopt(n)
+}
+
 //op:nop
 func stackNop(c *stackCompiler) func(*Interpreter) {
 	c.ip++
@@ -812,6 +816,13 @@ func regSuspend(n *node, i *Interpreter) *node {
 		return next
 	}
 	return regExec(n, i)
+}
+
+func regExec(n *node, i *Interpreter) *node {
+	f := i.record(n)
+	base := f.bp + f.fn.slots + int(n.low)
+	i.boxTakes(base, n.link.takes)
+	return i.bridge(n, base+len(n.link.takes))
 }
 
 // resumeRegisters resumes a suspended continuation whose frames are all in

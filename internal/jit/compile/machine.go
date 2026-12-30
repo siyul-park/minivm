@@ -2,11 +2,7 @@ package compile
 
 import (
 	"errors"
-	"fmt"
-	"slices"
-	"unsafe"
 
-	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/asm"
 	"github.com/siyul-park/minivm/internal/jit"
 	"github.com/siyul-park/minivm/internal/ssa"
@@ -253,78 +249,3 @@ var (
 	// its caller's).
 	ErrInlined = errors.New("bridge state names another operation")
 )
-
-// Call implements Driver.
-func (l *lowering) Call(op ssa.Operation) (Call, bool) {
-	if op.Shape.Form == ssa.FormSignature {
-		c, id, ok := l.call(op, nil, nil, op.Results)
-		if ok {
-			c.Stub, c.Join = l.stub(id)
-		}
-		return c, ok
-	}
-	if op.Shape.Form == ssa.FormNone {
-		op.Shape.Function = types.Boxed(l.def(op.Args[len(op.Args)-1]).Const).Ref()
-	}
-	object := l.unit.Module.Objects[op.Shape.Function]
-	target := object.Function
-	if target == nil || target.Typ == nil || len(target.Captures) > 0 && op.Shape.Form != ssa.FormClosure {
-		return Call{}, l.fail(fmt.Errorf("%w: call of %d", ErrUnsupported, op.Shape.Function))
-	}
-	c, id, ok := l.call(op, target, target, op.Results)
-	if !ok {
-		return c, false
-	}
-	c.Stub, c.Join = l.stub(id)
-	l.enters(&c, id, op.Shape.Form == ssa.FormNone && object.Suspends != 0)
-	return c, true
-}
-
-// Resume implements Driver.
-func (l *lowering) Resume(op ssa.Operation) (Resume, bool) {
-	r := l.split(op)
-	if op.Shape.Function == 0 {
-		var ok bool
-		if r.Call, ok = l.slots(op, nil, r.Results); !ok {
-			return r, false
-		}
-		for _, cl := range r.Clauses {
-			r.End = max(r.End, r.Base+len(cl.Values))
-		}
-		r.Stub, r.Join = l.resumption(r, nil)
-		return r, true
-	}
-	object := l.unit.Module.Objects[op.Shape.Function]
-	target := object.Function
-	if target == nil || target.Typ == nil || len(target.Captures) > 0 {
-		return r, l.fail(fmt.Errorf("%w: resume of %d", ErrUnsupported, op.Shape.Function))
-	}
-	// A RESUME of a suspended body passes what its tag returns, not the
-	// body's params (ssa.Shape.Type): nothing travels by the body's
-	// convention or is borrowed by it.
-	params := target
-	if op.Shape.Type != uintptr(unsafe.Pointer(target.Typ)) {
-		params = nil
-	}
-	c, id, ok := l.call(op, target, params, r.Results)
-	if !ok {
-		return r, false
-	}
-	r.Call = c
-	e := l.outlets[id].exit
-	e.Code = instr.RESUME
-	if frame, ok := l.frame(op.State); ok {
-		r.Takes = transform.Takes(l.unit.Module.Tags, l.inst(frame))
-	}
-	if slices.Contains(e.Results, types.KindI64) {
-		r.Stub, r.Join = l.Deopt(jit.ClassFallback), l.a.Label()
-	} else {
-		r.Stub, r.Join = l.resumption(r, e.Kept)
-	}
-	l.enters(&r.Call, id, object.Suspends != 0 && r.Owned)
-	if r.Point != nil {
-		p := l.points[len(l.points)-1]
-		p.reloads = append(p.reloads, r.Target)
-	}
-	return r, true
-}

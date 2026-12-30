@@ -1640,6 +1640,17 @@ func (i *Interpreter) bind(addr int, fn *types.Function) {
 	}
 }
 
+// boundary is the record of the frame in slot fp that runs code, to which a host
+// call gives returns results.
+func (i *Interpreter) boundary(fp int, code []func(*Interpreter), returns int) *function {
+	if i.roots == nil {
+		i.roots = make([]function, len(i.frames))
+	}
+	u := &i.roots[fp]
+	u.addr, u.returns, u.code = synthetic, returns, code
+	return u
+}
+
 // weigh is the work of code in sixteenths of a unit: of entering it, and of each
 // branch back, by offset. A loop is the offsets from the block a back edge goes to
 // up to the edge; an instruction counts for the innermost loop holding it, or for
@@ -1693,17 +1704,6 @@ func weigh(code []byte) (start int, edges map[int]int) {
 		edges[l.to] = max(edges[l.to], grain+l.size)
 	}
 	return start, edges
-}
-
-// boundary is the record of the frame in slot fp that runs code, to which a host
-// call gives returns results.
-func (i *Interpreter) boundary(fp int, code []func(*Interpreter), returns int) *function {
-	if i.roots == nil {
-		i.roots = make([]function, len(i.frames))
-	}
-	u := &i.roots[fp]
-	u.addr, u.returns, u.code = synthetic, returns, code
-	return u
 }
 
 // slice is a new array of the elements start through end of the array array

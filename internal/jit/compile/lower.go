@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/asm"
@@ -225,6 +226,81 @@ func Lower(manager *pass.Manager, f *ssa.Function, u Unit, m Machine) (jit.Assem
 	}
 	out.Rewinds, err = l.rewinds()
 	return out, err
+}
+
+// Call implements Driver.
+func (l *lowering) Call(op ssa.Operation) (Call, bool) {
+	if op.Shape.Form == ssa.FormSignature {
+		c, id, ok := l.call(op, nil, nil, op.Results)
+		if ok {
+			c.Stub, c.Join = l.stub(id)
+		}
+		return c, ok
+	}
+	if op.Shape.Form == ssa.FormNone {
+		op.Shape.Function = types.Boxed(l.def(op.Args[len(op.Args)-1]).Const).Ref()
+	}
+	object := l.unit.Module.Objects[op.Shape.Function]
+	target := object.Function
+	if target == nil || target.Typ == nil || len(target.Captures) > 0 && op.Shape.Form != ssa.FormClosure {
+		return Call{}, l.fail(fmt.Errorf("%w: call of %d", ErrUnsupported, op.Shape.Function))
+	}
+	c, id, ok := l.call(op, target, target, op.Results)
+	if !ok {
+		return c, false
+	}
+	c.Stub, c.Join = l.stub(id)
+	l.enters(&c, id, op.Shape.Form == ssa.FormNone && object.Suspends != 0)
+	return c, true
+}
+
+// Resume implements Driver.
+func (l *lowering) Resume(op ssa.Operation) (Resume, bool) {
+	r := l.split(op)
+	if op.Shape.Function == 0 {
+		var ok bool
+		if r.Call, ok = l.slots(op, nil, r.Results); !ok {
+			return r, false
+		}
+		for _, cl := range r.Clauses {
+			r.End = max(r.End, r.Base+len(cl.Values))
+		}
+		r.Stub, r.Join = l.resumption(r, nil)
+		return r, true
+	}
+	object := l.unit.Module.Objects[op.Shape.Function]
+	target := object.Function
+	if target == nil || target.Typ == nil || len(target.Captures) > 0 {
+		return r, l.fail(fmt.Errorf("%w: resume of %d", ErrUnsupported, op.Shape.Function))
+	}
+	// A RESUME of a suspended body passes what its tag returns, not the
+	// body's params (ssa.Shape.Type): nothing travels by the body's
+	// convention or is borrowed by it.
+	params := target
+	if op.Shape.Type != uintptr(unsafe.Pointer(target.Typ)) {
+		params = nil
+	}
+	c, id, ok := l.call(op, target, params, r.Results)
+	if !ok {
+		return r, false
+	}
+	r.Call = c
+	e := l.outlets[id].exit
+	e.Code = instr.RESUME
+	if frame, ok := l.frame(op.State); ok {
+		r.Takes = transform.Takes(l.unit.Module.Tags, l.inst(frame))
+	}
+	if slices.Contains(e.Results, types.KindI64) {
+		r.Stub, r.Join = l.Deopt(jit.ClassFallback), l.a.Label()
+	} else {
+		r.Stub, r.Join = l.resumption(r, e.Kept)
+	}
+	l.enters(&r.Call, id, object.Suspends != 0 && r.Owned)
+	if r.Point != nil {
+		p := l.points[len(l.points)-1]
+		p.reloads = append(p.reloads, r.Target)
+	}
+	return r, true
 }
 
 // Suspend implements Driver.
@@ -545,170 +621,6 @@ func (l *lowering) stub(id int) (exit, resume asm.Label) {
 	return s.label, s.resume
 }
 
-func newFacts(manager *pass.Manager, f *ssa.Function) (facts, error) {
-	loops, weights := weigh(f, manager.Get(ssa.Loops, f))
-	homes, err := homes(f)
-	return facts{
-		f: f, order: arrange(f, loops), loops: loops, weights: weights,
-		defs: manager.Get(ssa.Definitions, f), uses: count(f, loops), homes: homes,
-	}, err
-}
-
-// weigh returns the body of each block's innermost loop and the work units an
-// iteration of the loop each block heads spends, 0 for a block that heads none.
-func weigh(f *ssa.Function, loops []graph.Loop) ([]map[int]bool, []int64) {
-	inner, weights := make([]map[int]bool, f.Len()), make([]int64, f.Len())
-	for _, loop := range loops {
-		ops := 0
-		for block := range loop.Body {
-			if inner[block] != nil {
-				continue
-			}
-			inner[block] = loop.Body
-			for _, op := range f.Block(block).Operations {
-				if op.Op != ssa.OpState && op.Op != ssa.OpConst {
-					ops++
-				}
-			}
-		}
-		weights[loop.Header] = int64(max((ops+grain-1)/grain, 1))
-	}
-	return inner, weights
-}
-
-// count returns how f reads each value, and which constants to load at each use:
-// a scalar or ref one when f has a call and no loop block uses it, as a loop
-// keeps its constants in registers, and an integer zero only compared with,
-// which the machine encodes as an immediate and never loads.
-func count(f *ssa.Function, loops []map[int]bool) []use {
-	uses, calls := make([]use, f.Values()), false
-	read := func(block int, args []ssa.Value, compared bool) {
-		for i, v := range args {
-			u := &uses[v]
-			u.count++
-			u.compared = u.compared || compared && i == 1
-			u.loaded = u.loaded || !compared || i != 1
-			u.looped = u.looped || loops[block] != nil
-		}
-	}
-	for id := range f.Len() {
-		b := f.Block(id)
-		for _, op := range b.Operations {
-			calls = calls || op.Op == ssa.OpCall
-			read(id, op.Args, op.Op == ssa.OpIntCmp)
-			for _, frame := range op.Frames {
-				for _, o := range frame.Stack {
-					uses[o.Value].count++
-				}
-				for _, local := range frame.Locals {
-					uses[local.Value].count++
-				}
-			}
-		}
-		read(id, b.Terminator.Args, false)
-		for _, e := range b.Terminator.Edges {
-			read(id, e.Args, false)
-		}
-	}
-	for id := range f.Len() {
-		for _, op := range f.Block(id).Operations {
-			if op.Op != ssa.OpConst {
-				continue
-			}
-			u, t := &uses[op.Results[0]], f.Type(op.Results[0])
-			float := t == ssa.TypeF32 || t == ssa.TypeF64
-			zero := op.Const == 0 && u.compared && !u.loaded && !float && t != ssa.TypeRef
-			u.remat = zero || calls && !u.looped && !float
-		}
-	}
-	return uses
-}
-
-// homes numbers the locals of the deopt states of f in the order they appear.
-func homes(f *ssa.Function) (map[int]int, error) {
-	homes := map[int]int{}
-	for id := range f.Len() {
-		for _, op := range f.Block(id).Operations {
-			for _, frame := range op.Frames {
-				if frame.Base != 0 && len(frame.Locals) > 0 {
-					return nil, fmt.Errorf("%w: outer-frame deopt", ErrUnsupported)
-				}
-				for _, local := range frame.Locals {
-					if _, ok := homes[local.Index]; !ok {
-						homes[local.Index] = len(homes)
-					}
-				}
-			}
-		}
-	}
-	return homes, nil
-}
-
-// arrange orders f's blocks for lowering: a reverse postorder in which a
-// two-way branch falls through, when it can, to the successor that stays in
-// its innermost loop, whichever polarity the branch tests. Reverse postorder
-// places the last successor a walk visits right after its block, so the walk
-// visits that successor last.
-func arrange(f *ssa.Function, loops []map[int]bool) []int {
-	succs := make([][]int, f.Len())
-	for block := range succs {
-		succ := f.Succ(block)
-		loop := loops[block]
-		if f.Block(block).Terminator.Term == ssa.TermBrIf && len(succ) == 2 && loop != nil && loop[succ[0]] && !loop[succ[1]] {
-			succ = []int{succ[1], succ[0]}
-		}
-		succs[block] = succ
-	}
-	return graph.Order(laid{f, succs})
-}
-
-// newLayout is the shape of f. Every slot is a live local at an OSR header, not
-// just the params the function was called with: the prologue starts none.
-func newLayout(f *ssa.Function, u Unit) Layout {
-	l := Layout{Address: u.Address, OSR: u.OSR, Kinds: u.Function.Slots(), Registers: registers(u.Function), Ints: true, Continuation: u.Continuation}
-	if !u.OSR {
-		l.Zeros, l.Arguments, l.Borrows = types.Zeros(u.Function.Locals), arguments(u.Function), transform.Borrows(u.Function)
-	}
-	for v := range f.Values() {
-		t := f.Type(ssa.Value(v))
-		l.Ints = l.Ints && t != ssa.TypeF32 && t != ssa.TypeF64
-	}
-	for id := range f.Len() {
-		for _, op := range f.Block(id).Operations {
-			l.Upvals = l.Upvals || (op.Op == ssa.OpLoad || op.Op == ssa.OpStore) && op.Slot.Space == ssa.SpaceUpval
-		}
-	}
-	return l
-}
-
-// registers reports fn's register-convention results. The same static fact
-// governs every unit of fn, so a caller compiled separately from its callee
-// always agrees with it.
-func registers(fn *types.Function) []types.Kind {
-	if fn == nil || fn.Typ == nil {
-		return nil
-	}
-	return convention(fn.Typ.Returns)
-}
-
-// arguments reports fn's register-convention parameters. Every other function
-// passes its arguments through slots alone.
-func arguments(fn *types.Function) []types.Kind {
-	if fn == nil || fn.Typ == nil {
-		return nil
-	}
-	return convention(fn.Typ.Params)
-}
-
-// convention is the kinds of ts when they travel in registers: up to
-// jit.Convention values of any kind, an i64 raw.
-func convention(ts []types.Type) []types.Kind {
-	if len(ts) == 0 || len(ts) > jit.Convention {
-		return nil
-	}
-	return types.Kinds(ts)
-}
-
 // function emits every row: the blocks, then what they left to come out of
 // line, then the stubs Go enters by.
 func (l *lowering) function() (enter, restore asm.Label) {
@@ -793,19 +705,6 @@ func (l *lowering) emit(block int, next asm.Label) {
 	}
 	l.op, l.boxes = ssa.Operation{State: b.Terminator.State}, nil
 	l.terminator(b.Terminator, next)
-}
-
-// fused is the condition of the TermBrIf ending b when b's last operation
-// defines it and nothing else uses it.
-func (f *facts) fused(b ssa.Block) ssa.Value {
-	n := len(b.Operations)
-	if n == 0 || b.Terminator.Term != ssa.TermBrIf {
-		return ssa.NoValue
-	}
-	if results := b.Operations[n-1].Results; len(results) == 1 && results[0] == b.Terminator.Args[0] && f.uses[results[0]].count == 1 {
-		return results[0]
-	}
-	return ssa.NoValue
 }
 
 // terminator lowers t, which falls through to next.
@@ -1205,41 +1104,6 @@ func (l *lowering) callSites() ([]jit.CallSite, error) {
 	return sites, nil
 }
 
-// heads reports whether a loop of fn starts at ip.
-func heads(fn *types.Function, ip int) bool {
-	g, err := cfg.New(fn.Code, fn.Handlers)
-	return err == nil && slices.Contains(g.Headers(), ip)
-}
-
-// vreg is register id typed by t's static representation: its bank and
-// width.
-func vreg(id int32, t ssa.Type) asm.VReg {
-	switch t {
-	case ssa.TypeI1, ssa.TypeI8, ssa.TypeI32:
-		return asm.NewVReg(id, asm.RegTypeInt, asm.Width32)
-	case ssa.TypeI64, ssa.TypeRef:
-		return asm.NewVReg(id, asm.RegTypeInt, asm.Width64)
-	case ssa.TypeF32:
-		return asm.NewVReg(id, asm.RegTypeFloat, asm.Width32)
-	case ssa.TypeF64:
-		return asm.NewVReg(id, asm.RegTypeFloat, asm.Width64)
-	default:
-		return asm.VReg{}
-	}
-}
-
-// completion is the value count a return from f's own TermComplete
-// leaves, 0 when f never completes (an ordinary function's RETURN count
-// comes from its own Typ.Returns instead).
-func completion(f *ssa.Function) int {
-	for id := range f.Len() {
-		if t := f.Block(id).Terminator; t.Term == ssa.TermComplete {
-			return len(t.Args)
-		}
-	}
-	return 0
-}
-
 // point records the Point of the current operation, a call or a SUSPEND that
 // continues at back with the values delivered; nil when native code cannot
 // write it: in a unit that reads upvals, with a raw i64 among its values, which
@@ -1314,6 +1178,61 @@ func (l *lowering) code(address int) []byte {
 	return l.unit.Function.Code
 }
 
+// known reports whether v is a constant.
+func (l *lowering) known(v ssa.Value) bool {
+	return len(l.def(v).Results) > 0 && l.def(v).Op == ssa.OpConst
+}
+
+// rewinds resolves the rewind entries of points a resumption can enter: one
+// whose return reads only values its entry reloads, by the rows' own
+// liveness, which also sees the registers the machine holds outside SSA.
+func (l *lowering) rewinds() ([]jit.Rewind, error) {
+	points := slices.DeleteFunc(l.points, func(p *point) bool { return !p.Rewinds })
+	labels := make([]asm.Label, len(points))
+	for i, p := range points {
+		labels[i] = p.back
+	}
+	var entries []jit.Rewind
+	for i, read := range l.a.Live(labels...) {
+		p := points[i]
+		reloads := slices.Clone(p.Params)
+		for _, v := range p.reloads {
+			reloads = append(reloads, l.Reg(v))
+		}
+		if slices.ContainsFunc(read, func(r asm.VReg) bool { return !slices.Contains(reloads, r) }) {
+			continue
+		}
+		offset, ok := l.a.Offset(p.Entry)
+		if !ok {
+			return nil, fmt.Errorf("%w: unresolved rewind entry at ip %d", ErrUnsupported, p.IP)
+		}
+		entries = append(entries, jit.Rewind{Mark: p.Mark, IP: p.IP, Offset: offset})
+	}
+	return entries, nil
+}
+
+func newFacts(manager *pass.Manager, f *ssa.Function) (facts, error) {
+	loops, weights := weigh(f, manager.Get(ssa.Loops, f))
+	homes, err := homes(f)
+	return facts{
+		f: f, order: arrange(f, loops), loops: loops, weights: weights,
+		defs: manager.Get(ssa.Definitions, f), uses: count(f, loops), homes: homes,
+	}, err
+}
+
+// fused is the condition of the TermBrIf ending b when b's last operation
+// defines it and nothing else uses it.
+func (f *facts) fused(b ssa.Block) ssa.Value {
+	n := len(b.Operations)
+	if n == 0 || b.Terminator.Term != ssa.TermBrIf {
+		return ssa.NoValue
+	}
+	if results := b.Operations[n-1].Results; len(results) == 1 && results[0] == b.Terminator.Args[0] && f.uses[results[0]].count == 1 {
+		return results[0]
+	}
+	return ssa.NoValue
+}
+
 // frame is the innermost frame of state, and false when state is none.
 func (f *facts) frame(state ssa.Value) (ssa.Frame, bool) {
 	frames := f.def(state).Frames
@@ -1321,11 +1240,6 @@ func (f *facts) frame(state ssa.Value) (ssa.Frame, bool) {
 		return ssa.Frame{}, false
 	}
 	return frames[len(frames)-1], true
-}
-
-// known reports whether v is a constant.
-func (l *lowering) known(v ssa.Value) bool {
-	return len(l.def(v).Results) > 0 && l.def(v).Op == ssa.OpConst
 }
 
 // before returns the values live before operation at of block, given those live
@@ -1361,30 +1275,192 @@ func (f *facts) def(v ssa.Value) ssa.Operation {
 	return f.f.Block(f.defs[v].Block).Operations[f.defs[v].Index]
 }
 
-// rewinds resolves the rewind entries of points a resumption can enter: one
-// whose return reads only values its entry reloads, by the rows' own
-// liveness, which also sees the registers the machine holds outside SSA.
-func (l *lowering) rewinds() ([]jit.Rewind, error) {
-	points := slices.DeleteFunc(l.points, func(p *point) bool { return !p.Rewinds })
-	labels := make([]asm.Label, len(points))
-	for i, p := range points {
-		labels[i] = p.back
+// weigh returns the body of each block's innermost loop and the work units an
+// iteration of the loop each block heads spends, 0 for a block that heads none.
+func weigh(f *ssa.Function, loops []graph.Loop) ([]map[int]bool, []int64) {
+	inner, weights := make([]map[int]bool, f.Len()), make([]int64, f.Len())
+	for _, loop := range loops {
+		ops := 0
+		for block := range loop.Body {
+			if inner[block] != nil {
+				continue
+			}
+			inner[block] = loop.Body
+			for _, op := range f.Block(block).Operations {
+				if op.Op != ssa.OpState && op.Op != ssa.OpConst {
+					ops++
+				}
+			}
+		}
+		weights[loop.Header] = int64(max((ops+grain-1)/grain, 1))
 	}
-	var entries []jit.Rewind
-	for i, read := range l.a.Live(labels...) {
-		p := points[i]
-		reloads := slices.Clone(p.Params)
-		for _, v := range p.reloads {
-			reloads = append(reloads, l.Reg(v))
+	return inner, weights
+}
+
+// count returns how f reads each value, and which constants to load at each use:
+// a scalar or ref one when f has a call and no loop block uses it, as a loop
+// keeps its constants in registers, and an integer zero only compared with,
+// which the machine encodes as an immediate and never loads.
+func count(f *ssa.Function, loops []map[int]bool) []use {
+	uses, calls := make([]use, f.Values()), false
+	read := func(block int, args []ssa.Value, compared bool) {
+		for i, v := range args {
+			u := &uses[v]
+			u.count++
+			u.compared = u.compared || compared && i == 1
+			u.loaded = u.loaded || !compared || i != 1
+			u.looped = u.looped || loops[block] != nil
 		}
-		if slices.ContainsFunc(read, func(r asm.VReg) bool { return !slices.Contains(reloads, r) }) {
-			continue
-		}
-		offset, ok := l.a.Offset(p.Entry)
-		if !ok {
-			return nil, fmt.Errorf("%w: unresolved rewind entry at ip %d", ErrUnsupported, p.IP)
-		}
-		entries = append(entries, jit.Rewind{Mark: p.Mark, IP: p.IP, Offset: offset})
 	}
-	return entries, nil
+	for id := range f.Len() {
+		b := f.Block(id)
+		for _, op := range b.Operations {
+			calls = calls || op.Op == ssa.OpCall
+			read(id, op.Args, op.Op == ssa.OpIntCmp)
+			for _, frame := range op.Frames {
+				for _, o := range frame.Stack {
+					uses[o.Value].count++
+				}
+				for _, local := range frame.Locals {
+					uses[local.Value].count++
+				}
+			}
+		}
+		read(id, b.Terminator.Args, false)
+		for _, e := range b.Terminator.Edges {
+			read(id, e.Args, false)
+		}
+	}
+	for id := range f.Len() {
+		for _, op := range f.Block(id).Operations {
+			if op.Op != ssa.OpConst {
+				continue
+			}
+			u, t := &uses[op.Results[0]], f.Type(op.Results[0])
+			float := t == ssa.TypeF32 || t == ssa.TypeF64
+			zero := op.Const == 0 && u.compared && !u.loaded && !float && t != ssa.TypeRef
+			u.remat = zero || calls && !u.looped && !float
+		}
+	}
+	return uses
+}
+
+// homes numbers the locals of the deopt states of f in the order they appear.
+func homes(f *ssa.Function) (map[int]int, error) {
+	homes := map[int]int{}
+	for id := range f.Len() {
+		for _, op := range f.Block(id).Operations {
+			for _, frame := range op.Frames {
+				if frame.Base != 0 && len(frame.Locals) > 0 {
+					return nil, fmt.Errorf("%w: outer-frame deopt", ErrUnsupported)
+				}
+				for _, local := range frame.Locals {
+					if _, ok := homes[local.Index]; !ok {
+						homes[local.Index] = len(homes)
+					}
+				}
+			}
+		}
+	}
+	return homes, nil
+}
+
+// arrange orders f's blocks for lowering: a reverse postorder in which a
+// two-way branch falls through, when it can, to the successor that stays in
+// its innermost loop, whichever polarity the branch tests. Reverse postorder
+// places the last successor a walk visits right after its block, so the walk
+// visits that successor last.
+func arrange(f *ssa.Function, loops []map[int]bool) []int {
+	succs := make([][]int, f.Len())
+	for block := range succs {
+		succ := f.Succ(block)
+		loop := loops[block]
+		if f.Block(block).Terminator.Term == ssa.TermBrIf && len(succ) == 2 && loop != nil && loop[succ[0]] && !loop[succ[1]] {
+			succ = []int{succ[1], succ[0]}
+		}
+		succs[block] = succ
+	}
+	return graph.Order(laid{f, succs})
+}
+
+// newLayout is the shape of f. Every slot is a live local at an OSR header, not
+// just the params the function was called with: the prologue starts none.
+func newLayout(f *ssa.Function, u Unit) Layout {
+	l := Layout{Address: u.Address, OSR: u.OSR, Kinds: u.Function.Slots(), Registers: registers(u.Function), Ints: true, Continuation: u.Continuation}
+	if !u.OSR {
+		l.Zeros, l.Arguments, l.Borrows = types.Zeros(u.Function.Locals), arguments(u.Function), transform.Borrows(u.Function)
+	}
+	for v := range f.Values() {
+		t := f.Type(ssa.Value(v))
+		l.Ints = l.Ints && t != ssa.TypeF32 && t != ssa.TypeF64
+	}
+	for id := range f.Len() {
+		for _, op := range f.Block(id).Operations {
+			l.Upvals = l.Upvals || (op.Op == ssa.OpLoad || op.Op == ssa.OpStore) && op.Slot.Space == ssa.SpaceUpval
+		}
+	}
+	return l
+}
+
+// registers reports fn's register-convention results. The same static fact
+// governs every unit of fn, so a caller compiled separately from its callee
+// always agrees with it.
+func registers(fn *types.Function) []types.Kind {
+	if fn == nil || fn.Typ == nil {
+		return nil
+	}
+	return convention(fn.Typ.Returns)
+}
+
+// arguments reports fn's register-convention parameters. Every other function
+// passes its arguments through slots alone.
+func arguments(fn *types.Function) []types.Kind {
+	if fn == nil || fn.Typ == nil {
+		return nil
+	}
+	return convention(fn.Typ.Params)
+}
+
+// convention is the kinds of ts when they travel in registers: up to
+// jit.Convention values of any kind, an i64 raw.
+func convention(ts []types.Type) []types.Kind {
+	if len(ts) == 0 || len(ts) > jit.Convention {
+		return nil
+	}
+	return types.Kinds(ts)
+}
+
+// heads reports whether a loop of fn starts at ip.
+func heads(fn *types.Function, ip int) bool {
+	g, err := cfg.New(fn.Code, fn.Handlers)
+	return err == nil && slices.Contains(g.Headers(), ip)
+}
+
+// vreg is register id typed by t's static representation: its bank and
+// width.
+func vreg(id int32, t ssa.Type) asm.VReg {
+	switch t {
+	case ssa.TypeI1, ssa.TypeI8, ssa.TypeI32:
+		return asm.NewVReg(id, asm.RegTypeInt, asm.Width32)
+	case ssa.TypeI64, ssa.TypeRef:
+		return asm.NewVReg(id, asm.RegTypeInt, asm.Width64)
+	case ssa.TypeF32:
+		return asm.NewVReg(id, asm.RegTypeFloat, asm.Width32)
+	case ssa.TypeF64:
+		return asm.NewVReg(id, asm.RegTypeFloat, asm.Width64)
+	default:
+		return asm.VReg{}
+	}
+}
+
+// completion is the value count a return from f's own TermComplete
+// leaves, 0 when f never completes (an ordinary function's RETURN count
+// comes from its own Typ.Returns instead).
+func completion(f *ssa.Function) int {
+	for id := range f.Len() {
+		if t := f.Block(id).Terminator; t.Term == ssa.TermComplete {
+			return len(t.Args)
+		}
+	}
+	return 0
 }

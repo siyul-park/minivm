@@ -412,11 +412,6 @@ func (f variant) call(o operation, words []jen.Code, dispatch int) *jen.Statemen
 	return jen.Id(o.name).Call(params...)
 }
 
-// word is the variable of the register word of operand j.
-func word(j int) string {
-	return []string{"x0", "x1", "x2", "x3", "x4"}[j]
-}
-
 // immediate resolves the type operand of o, which a wrong kind of type leaves
 // to stack code.
 func (f variant) immediate(o operation) []jen.Code {
@@ -459,17 +454,6 @@ func (f variant) pop(j int) instr.Kind {
 	return pop[len(pop)-1-j]
 }
 
-func deopt() jen.Code {
-	return jen.Return(jen.Id("i").Dot("deopt").Call(jen.Id("n")))
-}
-
-func handlerFunc(name string, body []jen.Code) jen.Code {
-	return jen.Func().Id(name).Params(
-		jen.Id("n").Op("*").Id("node"),
-		jen.Id("i").Op("*").Id("Interpreter"),
-	).Op("*").Id("node").Block(body...)
-}
-
 func (f variant) name() string {
 	var b strings.Builder
 	b.WriteString("reg")
@@ -484,6 +468,22 @@ func (f variant) name() string {
 		b.WriteString("Br")
 	}
 	return b.String()
+}
+
+// word is the variable of the register word of operand j.
+func word(j int) string {
+	return []string{"x0", "x1", "x2", "x3", "x4"}[j]
+}
+
+func deopt() jen.Code {
+	return jen.Return(jen.Id("i").Dot("deopt").Call(jen.Id("n")))
+}
+
+func handlerFunc(name string, body []jen.Code) jen.Code {
+	return jen.Func().Id(name).Params(
+		jen.Id("n").Op("*").Id("node"),
+		jen.Id("i").Op("*").Id("Interpreter"),
+	).Op("*").Id("node").Block(body...)
 }
 
 // bitwise reports an i32 operation that yields an i1 on i1 operands.
