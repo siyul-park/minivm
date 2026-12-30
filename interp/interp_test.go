@@ -9379,6 +9379,7 @@ func continuationRows() []runTest {
 		{name: "walks a string by one-rune string", program: runeStringWalk(), values: []types.Value{types.I32(1 + 2 + 1)}, exits: []string{"resume"}},
 		{name: "steps a walker in place under a clause that takes another tag first", program: secondClause(), values: []types.Value{types.I32(10 + 20 + 30)}, interpreted: true},
 		{name: "traps the handle a copied walker left behind after a step in place", program: staleWalker(), err: interp.ErrContinuationConsumed, exits: []string{"bridge"}},
+		{name: "steps a walker typed as a continuation that takes a value", program: mistypedWalker(), values: []types.Value{types.I32(5 + 10), types.I32(1)}, exits: []string{"bridge", "resume"}},
 	}
 	// A scalar suspended under a tag of any is read back.
 	for _, tt := range []struct {
@@ -9787,6 +9788,23 @@ func staleWalker() *program.Program {
 		b.Bind(end)
 	})
 	return program.New(code, program.WithTags(named("item", types.TypeI32())), program.WithConstants(types.TypedArray[int32]{10, 20, 30}), program.WithLocals(unit))
+}
+
+// mistypedWalker resumes a walker with a value below it: a slot of any gives it
+// the type of a continuation that takes one.
+func mistypedWalker() *program.Program {
+	taking := types.NewContinuationType(&types.FunctionType{Params: []types.Type{types.TypeI32()}})
+	code := assembledBy(func(b *instr.Builder) {
+		next, end := b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.ARRAY_ITER, 0).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_SET, 1)
+		// A walker steps in place only under its one handle.
+		b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 5).Emit(instr.LOCAL_GET, 1)
+		b.Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 0).Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 1).Resume([]uint64{0}, next).Br(end)
+		b.Bind(next).Emit(instr.DROP).Emit(instr.I32_ADD)
+		b.Bind(end)
+	})
+	return program.New(code, program.WithTags(named("item", types.TypeI32())), program.WithConstants(types.TypedArray[int32]{10, 20, 30}),
+		program.WithLocals(types.TypeAny(), taking))
 }
 
 // guardedSuspension calls a host, from the module or a continuation, whose
@@ -17655,6 +17673,80 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("steps a walker alike in every tier", func(t *testing.T) {
+		unit, anys := types.NewContinuationType(&types.FunctionType{}), types.NewArrayType(types.TypeAny())
+		// Each walk runs in a function that returns an i32.
+		walk := func(tag types.Type, consts []types.Value, build func(b *instr.Builder), opts ...func(*program.Program)) *program.Program {
+			b := instr.NewBuilder()
+			build(b)
+			fn := withHandlers(t, &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, []types.Type{unit, types.TypeI64(), anys, types.TypeAny()}, b)
+			return program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, uint64(len(consts))), instr.MustNew(instr.CALL)},
+				append(opts, program.WithTags(named("item", tag)), program.WithConstants(append(consts, fn)...))...)
+		}
+		// closer gives a value whose Close reads the wide local of the frame
+		// that walks.
+		closer := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+			addr, err := vm.Alloc(&observerCloser{observe: func() {
+				_, err := vm.Local(1)
+				require.NoError(t, err)
+			}})
+			results[0] = types.BoxRef(addr)
+			return 1, nil, err
+		})
+		for _, tt := range []struct {
+			name string
+			prog *program.Program
+			opts []interp.Option
+			want string
+		}{
+			{
+				// The walk keeps every one-rune string until the heap refuses
+				// one; the handler returns the wide operand below the handle.
+				name: "whose element the heap refuses above a wide operand",
+				prog: walk(types.TypeString(), []types.Value{types.String("abcdefghijklmnop")}, func(b *instr.Builder) {
+					loop, from, to, catch, next := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+					b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 2)
+					b.Emit(instr.CONST_GET, 0).Emit(instr.STRING_ITER, 0).Emit(instr.LOCAL_SET, 0)
+					b.Bind(loop).Emit(instr.I64_CONST, 5<<60).Emit(instr.LOCAL_GET, 0).Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 0)
+					b.Bind(from).Resume([]uint64{0}, next).Bind(to).Emit(instr.UNREACHABLE)
+					b.Bind(next).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_SET, 3).Emit(instr.DROP)
+					b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP).Br(loop)
+					b.Bind(catch).Emit(instr.DROP).Emit(instr.I64_CONST, 60).Emit(instr.I64_SHR_U).Emit(instr.I64_TO_I32).Emit(instr.RETURN)
+					b.Try(from, to, catch, 5)
+				}, program.WithTypes(anys)),
+				opts: []interp.Option{interp.WithHeapLimit(12)},
+				want: "5",
+			},
+			{
+				// A walk needs the seven cells of the limit, so none may leave
+				// the box of the wide local behind.
+				name: "whose end closes a value that reads a wide local",
+				prog: walk(types.TypeAny(), []types.Value{closer}, func(b *instr.Builder) {
+					b.Emit(instr.I64_CONST, 1<<60).Emit(instr.LOCAL_SET, 1)
+					for range 4 {
+						loop, next, end := b.Label(), b.Label(), b.Label()
+						b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW, 0).Emit(instr.ARRAY_ITER, 0)
+						b.Bind(loop).Resume([]uint64{0}, next).Br(end)
+						b.Bind(next).Emit(instr.SWAP).Emit(instr.DROP).Br(loop)
+						b.Bind(end)
+					}
+					b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+				}, program.WithTypes(anys)),
+				opts: []interp.Option{interp.WithHeapLimit(7)},
+				want: "0",
+			},
+		} {
+			want := outcomes(t, tt.prog, append(slices.Clone(tierOptions["stack"]), tt.opts...)...)
+			require.Equal(t, []string{tt.want}, want[1].stack, "%s: %s", tt.name, want[1].err)
+
+			for name, opts := range tierOptions {
+				t.Run(tt.name+"/"+name, func(t *testing.T) {
+					require.Equal(t, want, outcomes(t, tt.prog, append(slices.Clone(opts), tt.opts...)...))
+				})
+			}
+		}
+	})
+
 	t.Run("leaves what stack code leaves where register code releases, traps or calls", func(t *testing.T) {
 		anys := types.NewArrayType(types.TypeAny())
 		pair := types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI64()))
@@ -18075,6 +18167,35 @@ func TestInterpreter_Run(t *testing.T) {
 					require.Less(t, native, 8*ran)
 				})
 			})
+		}
+	})
+
+	t.Run("ends at the walker step that spends the last fuel", func(t *testing.T) {
+		// Each clause counts its step; the second step spends the second unit.
+		code := assembledBy(func(b *instr.Builder) {
+			end := b.Label()
+			b.Emit(instr.CONST_GET, 0).Emit(instr.ARRAY_ITER, 0)
+			for range 3 {
+				next := b.Label()
+				b.Resume([]uint64{0}, next).Br(end)
+				b.Bind(next).Emit(instr.SWAP).Emit(instr.DROP)
+				b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.GLOBAL_SET, 0)
+			}
+			b.Emit(instr.DROP)
+			b.Bind(end)
+		})
+		prog := program.New(code, program.WithGlobals(types.TypeI32()), program.WithTags(named("item", types.TypeI32())),
+			program.WithConstants(types.TypedArray[int32]{10, 20, 30}))
+		vm := interp.MustNew(prog, interp.WithThreshold(-1), interp.WithTick(2), interp.WithFuel(2))
+		defer vm.Close()
+
+		// Stack code runs first, register code after the Reset.
+		for range 2 {
+			require.ErrorIs(t, vm.Run(context.Background()), interp.ErrFuelExhausted)
+			steps, err := vm.Global(0)
+			require.NoError(t, err)
+			require.Equal(t, types.BoxI32(1), steps)
+			vm.Reset()
 		}
 	})
 

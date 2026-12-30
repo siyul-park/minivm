@@ -803,6 +803,11 @@ func regResume(n *node, i *Interpreter) *node {
 	takes := n.link.takes
 	if ref := i.regs.get(n.a + uint16(len(takes)-1)); ref.IsRef() {
 		c, ok := i.heap.At(ref.Ref()).(*Continuation)
+		if ok && c.cursor != nil && len(takes) == 1 {
+			if next, ok := i.stepRegisters(n, c, ref.Ref()); ok {
+				return next
+			}
+		}
 		if ok && (c.state == fresh || c.state == suspended) && !c.fits(i.tags, throw, len(takes)-1, len(n.link.gives)) {
 			return i.deopt(n)
 		}
@@ -823,6 +828,24 @@ func regExec(n *node, i *Interpreter) *node {
 	base := f.bp + f.fn.slots + int(n.low)
 	i.boxTakes(base, n.link.takes)
 	return i.bridge(n, base+len(n.link.takes))
+}
+
+// stepRegisters runs the built-in walker c, whose handle addr is the only
+// operand of n, one step in place (Interpreter.step), and reports whether it
+// did; next is where register code goes on.
+func (i *Interpreter) stepRegisters(n *node, c *Continuation, addr int) (next *node, ok bool) {
+	f, lent := i.record(n), len(i.registers.lent)
+	f.phase, f.ip = waiting, int(n.ip)
+	i.sp = f.bp + f.fn.slots + int(n.low) + 1
+	if !i.step(c, n.link.clause, addr) {
+		return nil, false
+	}
+	i.reclaim(lent)
+	// A step that spent the share leaves the frame to dispatch.
+	if i.spend(grain); f.ip&idle != 0 {
+		return nil, true
+	}
+	return i.rejoin(n), true
 }
 
 // resumeRegisters resumes a suspended continuation whose frames are all in
