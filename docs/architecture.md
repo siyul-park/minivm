@@ -70,6 +70,16 @@ Stack code is the semantic baseline. A function runs in one of three tiers; `int
 
 Native code returns to stack code at what it does not support.
 
+The tiers share these words:
+
+| Word | Meaning |
+|---|---|
+| leave | pop a frame |
+| deopt | go on in the tier below at an instruction a tier does not run |
+| restore | resume the image of a suspended continuation |
+| suspend | capture the frames up to a prompt into the image of a continuation |
+| materialize | make frames held outside the VM stack stack frames |
+
 ## Budget
 
 Every tier runs on one budget. A call, a resume, and every transfer to an earlier instruction (a taken back edge, a `RESUME` clause that branches back) cost one unit, as does every caught throw, whose catch may lie earlier; each instruction adds a sixteenth. Native code counts the SSA operations it emits instead, so its units differ (`jit-internals.md` Ledger, Ticks). When a share is spent the frame leaves its code and `dispatch` refills it: the only safepoint, where cancellation, fuel, the hook, and the profiler run. Every loop spends, so none runs past a safepoint.
