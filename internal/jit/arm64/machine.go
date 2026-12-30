@@ -121,7 +121,7 @@ func (m *Machine) Restore() asm.Label {
 	m.addSlots(target.X16, target.X16, count)
 	m.shift(i)
 	m.lift(count)
-	m.splice(i, 0)
+	m.copyImage(i, 0)
 	end := m.Label()
 	m.b(end)
 	n := m.innermost(i)
@@ -774,8 +774,7 @@ func (m *Machine) savePrompt(c compile.Resume, u unwound, prompt, slot, root asm
 	pl := m.layout.Prompt
 	m.Emit(target.ADDI(target.X16, u.depth, 1))
 	m.str(target.X16, slot, pl.FP)
-	m.ldi(target.X16, uint64(8*c.Base))
-	m.Emit(target.ADD(target.X16, target.X25, target.X16))
+	m.slotAddr(c.Base)
 	m.slotsBetween(target.X16, root)
 	m.str(target.X16, slot, pl.SP)
 	m.ldr(target.X16, prompt, jit.PromptCont)
@@ -985,7 +984,7 @@ func (m *Machine) reenter(c compile.Call) {
 func (m *Machine) complete() {
 	m.Bind(m.completion)
 	handle, cont, data, at, end := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
-	m.anchorRoot(handle, cont)
+	m.ownRoot(handle, cont)
 	m.ldr(end, Ctx, jit.OffsetUnwind+jit.UnwindEnd)
 	m.ldr(data, cont, m.layout.Stack)
 	m.mov(at, target.X25)
@@ -1015,9 +1014,9 @@ func (m *Machine) setState(cont asm.Reg, state uint8) {
 	m.Emit(target.STRB(target.X16, cont, int16(m.layout.State)))
 }
 
-// anchorRoot loads into handle and cont the continuation of the prompt an
+// ownRoot loads into handle and cont the continuation of the prompt an
 // unwind left to, and has the root frame of its image own its callee.
-func (m *Machine) anchorRoot(handle, cont asm.VReg) {
+func (m *Machine) ownRoot(handle, cont asm.VReg) {
 	m.ldr(target.X16, Ctx, jit.OffsetUnwind+jit.UnwindPrompt)
 	m.ldr(handle, target.X16, jit.PromptCont)
 	m.Emit(target.SBFX(cont, handle, 0, 32), target.LSLI(cont, cont, 4))
@@ -1025,12 +1024,12 @@ func (m *Machine) anchorRoot(handle, cont asm.VReg) {
 	m.Emit(target.ADD(cont, target.X16, cont))
 	m.ldr(cont, cont, jit.OffsetData)
 	m.ldr(target.X16, cont, m.layout.Frames)
-	m.anchor(target.X17, target.X16)
+	m.ownCallee(target.X17, target.X16)
 }
 
-// anchor has frame, a frame of an image, own its callee, through scratch, as
-// Interpreter.anchor does, but adds no reference: the body holds it already.
-func (m *Machine) anchor(scratch, frame asm.Reg) {
+// ownCallee has frame, a frame of an image, own its callee, through scratch:
+// the body holds the reference already.
+func (m *Machine) ownCallee(scratch, frame asm.Reg) {
 	m.Emit(target.MOVZ(scratch, 1, 0), target.STRB(scratch, frame, int16(m.layout.Frame.Release)))
 }
 
@@ -1202,9 +1201,14 @@ func (m *Machine) b(l asm.Label) {
 // limit stores the address past the activation's slots below base,
 // Context.Unwind.End: where the image's slots end at a SUSPEND.
 func (m *Machine) limit(base int) {
-	m.ldi(target.X16, uint64(8*base))
-	m.Emit(target.ADD(target.X16, target.X25, target.X16))
+	m.slotAddr(base)
 	m.str(target.X16, Ctx, jit.OffsetUnwind+jit.UnwindEnd)
+}
+
+// slotAddr sets X16 to the address of slot n of this activation.
+func (m *Machine) slotAddr(n int) {
+	m.ldi(target.X16, uint64(8*n))
+	m.Emit(target.ADD(target.X16, target.X25, target.X16))
 }
 
 // flush writes the values p holds, every reference among them owned, to their

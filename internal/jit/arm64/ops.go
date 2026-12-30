@@ -515,12 +515,12 @@ func (m *Machine) resume(op ssa.Operation) {
 	safepoint, resume := m.Safepoint()
 	m.pass(c.Call)
 	m.room(c.Call, safepoint, resume)
-	code := m.start(c)
+	code := m.resumeTarget(c)
 	if prompts(c) {
 		m.pushPrompt(c)
 	}
 	m.enter(c.Call, code)
-	m.finish(c)
+	m.endResume(c)
 	m.unwindingBody(c)
 }
 
@@ -1361,8 +1361,7 @@ func (m *Machine) params(c compile.Suspend) {
 
 // roomFor branches to miss unless n slots fit below Context.Top.
 func (m *Machine) roomFor(n int, miss asm.Label) {
-	m.ldi(target.X16, uint64(8*n))
-	m.Emit(target.ADD(target.X16, target.X25, target.X16))
+	m.slotAddr(n)
 	m.btop(miss)
 }
 
@@ -1447,7 +1446,7 @@ func (m *Machine) placeRoot(c compile.Suspend, cont, frame asm.VReg) {
 	m.stri(cont, m.layout.Frames+jit.OffsetSliceLen, 1)
 	m.tagMark(cont, c.Bit)
 	m.mark(frame, c.Point)
-	m.anchor(target.X16, frame)
+	m.ownCallee(target.X16, frame)
 	m.setState(cont, m.layout.Suspended)
 }
 
@@ -1480,11 +1479,11 @@ func (m *Machine) clearSlots(from, to int) {
 	}
 }
 
-// start deopts unless the target of c is a guest continuation over c.Callee,
+// resumeTarget deopts unless the target of c is a guest continuation over c.Callee,
 // fresh or, when c delivers tags, suspended, and returns the code the call
 // enters. A fresh one is marked running, and its reference to the callee moves
 // to the callee frame, as Interpreter.start does; a suspended one is restored.
-func (m *Machine) start(c compile.Resume) asm.VReg {
+func (m *Machine) resumeTarget(c compile.Resume) asm.VReg {
 	deopt := m.Deopt(jit.ClassDeopt)
 	slot := m.heap(m.Reg(c.Target))
 	m.bnitab(slot, m.layout.Itab, deopt)
@@ -1564,16 +1563,15 @@ func (m *Machine) tags(prompt asm.Reg, c compile.Resume) {
 	m.Emit(target.STP(target.X17, takes, prompt, int16(jit.PromptTags)))
 }
 
-// finish ends c once the callee returned or, when c delivers tags, suspended to
-// its prompt, which it pops. Unlike Interpreter.finish it also takes a
-// suspension. The interpreter resumes at Join, with every result
-// in the slots of the callee frame.
-func (m *Machine) finish(c compile.Resume) {
+// endResume ends c once the callee returned or, when c delivers tags, suspended
+// to its prompt, which it pops. The interpreter resumes at Join, with every
+// result in the slots of the callee frame.
+func (m *Machine) endResume(c compile.Resume) {
 	if prompts(c) {
 		m.dropPrompt()
 	}
 	if c.Tags != 0 {
-		m.deliver(c)
+		m.receive(c)
 		return
 	}
 	m.consume(c)
@@ -1600,13 +1598,12 @@ func (m *Machine) topPrompt(dst asm.Reg) {
 	m.add(dst, dst, -int64(jit.SizeofPrompt))
 }
 
-// deliver sets the results and the selector of c, whose popped prompt is at
-// X16, where Interpreter.deliver moves the resumer to a clause and takes no
-// return: a return consumes the continuation, a suspension hands over the values
+// receive sets the results and the selector of c, whose popped prompt is at
+// X16: a return consumes the continuation, a suspension hands over the values
 // of one clause, and either leaves the values of every path not taken zero. A
 // suspension of a shared handle left a new one in the prompt (engine.prepare),
 // so the target is what the prompt holds.
-func (m *Machine) deliver(c compile.Resume) {
+func (m *Machine) receive(c compile.Resume) {
 	suspended, merge := m.Label(), m.Label()
 	m.ldr(m.Reg(c.Target), target.X16, jit.PromptCont)
 	cont := m.container(m.Reg(c.Target))
@@ -1738,7 +1735,7 @@ func (m *Machine) restore(c compile.Resume, cont asm.VReg) asm.VReg {
 	m.add(target.X16, target.X16, int64(8*(c.Base+len(c.Args))))
 	m.shift(i)
 	m.moveUp(c.Base, len(c.Args))
-	m.splice(i, c.Base)
+	m.copyImage(i, c.Base)
 	end := m.Label()
 	m.b(end)
 	m.inner(i, m.innermost(i))
@@ -1849,10 +1846,9 @@ func (m *Machine) addSlots(dst, base asm.Reg, n asm.VReg) {
 	m.Emit(target.LSLI(target.X17, n, 3), target.ADD(dst, base, target.X17))
 }
 
-// splice copies the slots of image i to base and marks its continuation
-// running, with no image. Unlike Interpreter.splice it moves no frame or
-// prompt: the rewind entries build those.
-func (m *Machine) splice(i image, base int) {
+// copyImage copies the slots of image i to base and marks its continuation
+// running, with no image. The rewind entries build its frames and prompts.
+func (m *Machine) copyImage(i image, base int) {
 	data := m.vreg()
 	m.ldr(data, i.cont, m.layout.Stack)
 	m.add(target.X16, target.X25, int64(8*base))
