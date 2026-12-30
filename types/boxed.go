@@ -136,9 +136,12 @@ func Box(v uint64, kind Kind) Boxed {
 // with the kind both share, or as an i32 when their kinds differ, so the result
 // kind does not depend on operand order. Two references give an i32 too: their
 // combined bits name no value.
+//
+// The kinds i32, i8 and i1 have the bit of KindI32 set and KindRef has not: one
+// bit test tells them apart on the hot path of register code.
 func Bitwise(lhs, rhs Boxed, word uint64) Boxed {
 	tag := uint64(lhs) &^ VMask
-	if tag != uint64(rhs)&^VMask || lhs.IsRef() {
+	if tag != uint64(rhs)&^VMask || tag&(uint64(KindI32)<<VBits) == 0 {
 		tag = Mark(KindI32)
 	}
 	return Boxed(tag | word&VMask)
