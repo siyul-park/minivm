@@ -259,7 +259,6 @@ func (l *lowering) Call(op ssa.Operation) (Call, bool) {
 	if op.Shape.Form == ssa.FormSignature {
 		c, id, ok := l.call(op, nil, nil, op.Results)
 		if ok {
-			l.outlets[id].exit.Returns, _ = l.gives(op.Results)
 			c.Stub, c.Join = l.stub(id)
 		}
 		return c, ok

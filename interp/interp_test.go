@@ -4427,6 +4427,12 @@ var tierOptions = map[string][]interp.Option{
 	"native":   {interp.WithThreshold(1), interp.WithQueue(0)},
 }
 
+// unverified reaches past an array.new, after which Verify follows no operand.
+var unverified = []instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_NEW, 0), instr.MustNew(instr.DROP)}
+
+// operandKinds are the declared types of the values constantOf pushes.
+var operandKinds = []types.Type{types.TypeAny(), types.TypeI32(), types.TypeI64(), types.TypeF64()}
+
 // wideLeaves is what wideRecursion returns: fib(20) over leaves n+1<<50, which
 // sum to fib(21) times 1<<50 plus fib(20), wrapped.
 var wideLeaves = func() int64 {
@@ -10388,6 +10394,20 @@ func counts(vm *interp.Interpreter) map[int]int {
 		}
 	}
 	return live
+}
+
+// constantOf pushes a value of typ, one that does not fit its box when typ is
+// wide. Its reference is constant 0.
+func constantOf(typ types.Type) instr.Instruction {
+	switch typ {
+	case types.TypeI32():
+		return instr.MustNew(instr.I32_CONST, 7)
+	case types.TypeI64():
+		return instr.MustNew(instr.I64_CONST, 1<<60)
+	case types.TypeF64():
+		return instr.MustNew(instr.F64_CONST, 0x3ff8000000000000)
+	}
+	return instr.MustNew(instr.CONST_GET, 0)
 }
 
 func TestWithHook(t *testing.T) {
@@ -21277,16 +21297,122 @@ func TestInterpreter_Run(t *testing.T) {
 
 		require.Positive(t, nativeEntries(profiler))
 	})
+
+	t.Run("keeps the operand below a box the heap refuses on an edge", func(t *testing.T) {
+		in := instr.MustNew
+		b := instr.NewBuilder()
+		start, end, catch, loop, done := b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 40).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.I32_TO_I64_S).Bind(start)
+		for k := range 3 {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, uint64(k+1)).Emit(instr.I64_ADD)
+		}
+		b.Emit(instr.LOCAL_GET, 1).BrIf(loop).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.CONST_GET, 1).Emit(instr.CONST_GET, 1).Emit(instr.CONST_GET, 1)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_TEE, 2).Emit(instr.I32_CONST, 3).Emit(instr.I32_LT_S).BrIf(loop)
+		b.Emit(instr.DROP).Emit(instr.DROP).Emit(instr.DROP).Bind(end).Br(done)
+		b.Bind(catch).Emit(instr.DROP).Bind(done).Emit(instr.RETURN).Try(start, end, catch, 4)
+		fn := withHandlers(t, &types.FunctionType{Params: []types.Type{types.TypeI64(), types.TypeI32()}, Returns: []types.Type{types.TypeI64()}}, []types.Type{types.TypeI32()}, b)
+		prog := program.New([]instr.Instruction{in(instr.I64_CONST, 1<<60), in(instr.I32_CONST, 1), in(instr.CONST_GET, 0), in(instr.CALL)}, program.WithConstants(fn, types.String("x")))
+		for tier, opts := range tierOptions {
+			t.Run(tier, func(t *testing.T) {
+				ran := 0
+				for limit := 1; limit < 40; limit++ {
+					vm, err := interp.New(prog, append(slices.Clone(opts), interp.WithHeapLimit(limit))...)
+					if err != nil {
+						continue
+					}
+					if vm.Run(context.Background()) == nil {
+						ran++
+						got, err := vm.Pop()
+						require.NoError(t, err)
+						require.Equal(t, types.I64(41), got, "heap limit %d", limit)
+					}
+					require.NoError(t, vm.Close())
+				}
+				require.Greater(t, ran, 30)
+			})
+		}
+	})
+
+	t.Run("gives the results a tail callee returns, not those its caller declares", func(t *testing.T) {
+		in := instr.MustNew
+		for _, declared := range operandKinds {
+			for _, given := range operandKinds {
+				for n := range 4 {
+					last := types.NewFunction(&types.FunctionType{Returns: slices.Repeat([]types.Type{given}, n)}, nil, append(slices.Repeat([]instr.Instruction{constantOf(given)}, n), in(instr.RETURN)))
+					middle := types.NewFunction(&types.FunctionType{Returns: []types.Type{declared, declared}}, nil, []instr.Instruction{in(instr.CONST_GET, 1), in(instr.RETURN_CALL)})
+					top := types.NewFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, nil, append(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 0)}, 3), in(instr.CONST_GET, 2), in(instr.CALL), in(instr.DROP), in(instr.RETURN)))
+					prog := program.New(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 3), in(instr.CALL)}, 3), program.WithConstants(types.String("s"), last, middle, top))
+					require.NoError(t, program.Verify(prog))
+					want := outcomes(t, prog, tierOptions["stack"]...)
+					for tier, opts := range tierOptions {
+						require.Equal(t, want, outcomes(t, prog, opts...), "%s: %d of %v for 2 of %v", tier, n, given, declared)
+					}
+				}
+			}
+		}
+	})
+
+	t.Run("gives the results a function returns, not those it declares", func(t *testing.T) {
+		in := instr.MustNew
+		tags := program.WithTags(&types.Tag{Type: &types.FunctionType{}}, &types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeAny()}}})
+		nop := types.NewFunction(&types.FunctionType{}, nil, []instr.Instruction{in(instr.RETURN)})
+		resume := []instr.Instruction{in(instr.CONT_NEW), in(instr.RESUME, 1, 0, 1, 3), in(instr.BR, 1), in(instr.DROP)}
+		calls := map[string][]instr.Instruction{"call": {in(instr.CALL)}, "resume": append(slices.Clone(resume[:3]), in(instr.UNREACHABLE))}
+		for _, declared := range operandKinds {
+			for _, given := range operandKinds {
+				for _, native := range []bool{true, false} {
+					for name, call := range calls {
+						body := []instr.Instruction{constantOf(given), in(instr.RETURN)}
+						if !native {
+							// The interpreter resumes a continuation of a callee it looks up.
+							body = append(append([]instr.Instruction{in(instr.CONST_GET, 2)}, resume...), body...)
+						}
+						fn := types.NewFunction(&types.FunctionType{Returns: []types.Type{declared}}, nil, body)
+						once := append([]instr.Instruction{in(instr.I32_CONST, 3), in(instr.ARRAY_NEW_DEFAULT, 0), in(instr.CONST_GET, 1)}, call...)
+						prog := program.New(slices.Repeat(once, 3), program.WithConstants(types.String("s"), fn, nop), program.WithTypes(types.NewArrayType(types.TypeAny())), tags)
+						require.NoError(t, program.Verify(prog))
+						want := outcomes(t, prog, tierOptions["stack"]...)
+						for tier, opts := range tierOptions {
+							require.Equal(t, want, outcomes(t, prog, opts...), "%s: %s of a function (native %v) returning %v for %v", tier, name, native, given, declared)
+						}
+					}
+				}
+			}
+		}
+	})
+
+	t.Run("gives the values a suspension passes, not those its tag declares", func(t *testing.T) {
+		in := instr.MustNew
+		for _, declared := range operandKinds {
+			for _, given := range operandKinds {
+				tag := &types.Tag{Type: &types.FunctionType{Params: []types.Type{declared}}}
+				fn := types.NewFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, nil, append(slices.Clone(unverified), constantOf(given), in(instr.SUSPEND, 0), in(instr.REF_NULL), in(instr.RETURN)))
+				prog := program.New(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 1), in(instr.CONT_NEW), in(instr.RESUME, 1, 0, 1, 3), in(instr.BR, 1), in(instr.DROP)}, 3), program.WithConstants(types.String("s"), fn), program.WithTypes(types.NewArrayType(types.TypeAny())), program.WithTags(tag))
+				require.NoError(t, program.Verify(prog))
+				// Native code is in place from the third run.
+				want := outcomesOver(t, 5, prog, tierOptions["stack"]...)
+				for tier, opts := range tierOptions {
+					require.Equal(t, want, outcomesOver(t, 5, prog, opts...), "%s: %v for %v", tier, given, declared)
+				}
+			}
+		}
+	})
 }
 
 // outcomes runs prog twice, the second time after a Reset: register code is
 // taken at the second entry of a function without a loop.
 func outcomes(t *testing.T, prog *program.Program, opts ...interp.Option) []outcome {
 	t.Helper()
+	return outcomesOver(t, 2, prog, opts...)
+}
+
+// outcomesOver is outcomes over runs of prog, a Reset between them.
+func outcomesOver(t *testing.T, runs int, prog *program.Program, opts ...interp.Option) []outcome {
+	t.Helper()
 	vm := interp.MustNew(prog, opts...)
 	defer func() { require.NoError(t, vm.Close()) }()
 	var out []outcome
-	for range 2 {
+	for range runs {
 		var got outcome
 		if err := vm.Run(context.Background()); err != nil {
 			got.err = err.Error()

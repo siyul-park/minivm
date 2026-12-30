@@ -564,14 +564,19 @@ func (i *Interpreter) bridgeCall(n *node) *node {
 // rewalk finds the operand stack before the node watch, from the start of the
 // block it is in: what a frame that stands at the node ran at least once.
 func (c *registerCompiler) rewalk(ip int) []operand {
-	for c.u.regEntries[ip] == nil || c.blocks[ip] == nil || c.u.regEntries[ip].node == nil || c.u.regEntries[ip].node.id > c.watch {
-		if ip--; ip < 0 || c.watch > c.last {
-			c.pass()
-			if c.found == nil {
-				c.resolve(nil)
-			}
-			return c.found
+	starts := func(ip int) bool {
+		e := c.u.regEntries[ip]
+		return e != nil && c.blocks[ip] != nil && e.node != nil && e.node.id <= c.watch
+	}
+	for ip >= 0 && !starts(ip) {
+		ip--
+	}
+	if ip < 0 || c.watch > c.last {
+		// The nodes of the edges come after those of every block.
+		if c.pass(); c.found == nil {
+			c.resolve(nil)
 		}
+		return c.found
 	}
 	c.known, c.next = make([]types.Type, len(c.slots)), c.place()
 	c.count, c.live = c.u.regEntries[ip].node.id-1, false
@@ -1049,6 +1054,10 @@ func (c *registerCompiler) call(inst instr.Instruction) {
 		return
 	}
 	tail := inst.Opcode() == instr.RETURN_CALL
+	if tail && !c.answers(fn.Returns) {
+		c.deopt()
+		return
+	}
 	var target *types.Function
 	if callee.ref > 0 {
 		target = c.module.Objects[callee.ref].Function
@@ -1234,6 +1243,12 @@ func (i *Interpreter) rejoin(n *node) *node {
 		gives, next = n.link.clauses[f.clause-1], n.link.table[f.clause-1]
 		f.clause = 0
 	}
+	if i.sp != base+len(gives) {
+		// A tail callee returned another number of results than its caller states.
+		f.phase = waiting
+		i.materialize(i.fp - 1)
+		return nil
+	}
 	for j, k := range gives {
 		if w := i.stack[base+j]; k != types.KindRef && w.Kind() != k && !i.holdsKind(w, k) {
 			f.phase = waiting
@@ -1311,6 +1326,15 @@ func regExec(n *node, i *Interpreter) *node {
 	base := f.bp + f.fn.slots + int(n.low)
 	i.boxTakes(base, n.link.takes)
 	return i.bridge(n, base+len(n.link.takes))
+}
+
+// answers reports that a tail callee returning results leaves what the callers
+// of this function take, which Verify does not check.
+func (c *registerCompiler) answers(results []types.Type) bool {
+	return c.u.Typ != nil && slices.EqualFunc(results, c.u.Typ.Returns, func(got, want types.Type) bool {
+		o := result(got)
+		return o.kind == result(want).kind && o.fits(want)
+	})
 }
 
 // protect records the state a handler whose region starts at ip catches in: the

@@ -37,7 +37,7 @@ type Exit struct {
 	// Args is how many arguments an ExitCall passes: the callee's parameter
 	// count; or how many values an ExitResume passes below the handle.
 	Args int
-	// Returns are the kinds of the results a generic ExitCall or an
+	// Returns are the kinds of the results an ExitCall without Results or an
 	// ExitResume reads back from the callee frame's slots, nil for any
 	// other: the interpreter serves it only for a callee that returns
 	// exactly these.

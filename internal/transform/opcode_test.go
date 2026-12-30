@@ -116,7 +116,7 @@ func performed(t *testing.T, code instr.Opcode) (*ssa.Function, ssa.Operation) {
 		}
 		b.Emit(instr.RETURN)
 	})
-	fn := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, Code: body}
+	fn := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{types.TypeAny()}}, Code: body}
 
 	out, _, err := transform.Translate(transform.Module{}, nil, 1, fn, 0)
 

@@ -441,6 +441,8 @@ func (l *lowering) call(op ssa.Operation, target, params *types.Function, result
 	out.exit.Lent = c.Lent
 	if c.Registers != nil {
 		out.exit.Results, out.results = l.gives(results)
+	} else {
+		out.exit.Returns, _ = l.gives(results)
 	}
 	return c, id, true
 }

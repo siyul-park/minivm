@@ -43,6 +43,8 @@ type engine struct {
 	// first: frame slots their materialization would fill hold stale state
 	// until then, which stale reads from the activations instead.
 	spans []span
+	// kept holds the arguments the callers in spans still own (jit.Exit.Kept).
+	kept []types.Boxed
 	// resumes caches the stand-in code of the RESUMEs the interpreter
 	// serves (jit.ExitResume), by function, offset, and delivered tags.
 	resumes map[resumption]*served
@@ -76,9 +78,12 @@ type span struct {
 // the width on a return, past it at a clause, where dispatch stops. cl is
 // the RESUME's own clause, which syn gives way to when the frame
 // materializes.
+//
+// kinds are those of the values each clause of syn takes below the handle.
 type served struct {
 	code    []func(*Interpreter)
 	syn, cl *clause
+	kinds   [][]types.Kind
 }
 
 // resumption names the RESUME a served stand-in runs: its function, its
@@ -1121,7 +1126,8 @@ func (e *engine) admits(i *Interpreter, exit *jit.Exit, ref int) (free, ok bool)
 // callee materializes the caller under the callee's live frames: a
 // cancellation continues in stack code, an escape, a THROW or SUSPEND whose search
 // the floor stopped, searches again over the materialized frames, and any
-// other panic, the retry's included, is fault.
+// other panic, the retry's included, is fault. A callee that returned a value
+// native code cannot read (raws) leaves its results to stack code.
 func (e *engine) bridgeCall(i *Interpreter, exit *jit.Exit, ref, start int, deopt func(*jit.Exit)) (fault any, ok bool) {
 	ctx := e.ctx
 	k := ctx.Level() - 1
@@ -1157,21 +1163,33 @@ func (e *engine) bridgeCall(i *Interpreter, exit *jit.Exit, ref, start int, deop
 	e.writeback(i, k, bp, m.Locals)
 	i.heap.SetLimit(limit)
 	e.replay(i, exit, ref)
+	held := len(e.kept)
 	for _, p := range exit.Kept {
 		i.heap.Retain(i.stack[args+p])
+		e.kept = append(e.kept, i.stack[args+p])
 	}
 	e.depth, i.floor = uint64(k+1), at+1
 	e.spans = append(e.spans, span{start: start, at: at, depth: int(depth), ip: m.IP, resume: s})
 	fault, err := i.guarded()
 	e.spans = e.spans[:len(e.spans)-1]
 	e.depth, i.floor = depth, floor
+	kept := e.kept[held:]
+	e.kept = e.kept[:held]
 
-	if err == nil && fault == nil {
+	selector, top, kinds := 0, i.sp, exit.Returns
+	if len(exit.Results) > 0 {
+		kinds = exit.Results
+	}
+	if s != nil {
+		selector = len(s.kinds)
+		if ip := i.frames[at].ip; ip > s.syn.width {
+			selector = ip - s.syn.width - 1
+			top, kinds = top-1, s.kinds[selector]
+		}
+	}
+	done := err == nil && fault == nil
+	if done && raws(i, kinds, i.stack[top-len(kinds):top]) {
 		if s != nil {
-			selector := len(s.syn.tags)
-			if ip := i.frames[at].ip; ip > s.syn.width {
-				selector = ip - s.syn.width - 1
-			}
 			ctx.Results[0] = uint64(selector)
 		}
 		for j, kind := range exit.Results {
@@ -1183,8 +1201,8 @@ func (e *engine) bridgeCall(i *Interpreter, exit *jit.Exit, ref, start int, deop
 		return nil, true
 	}
 
-	for _, p := range exit.Kept {
-		i.heap.Release(i.stack[args+p])
+	for _, v := range kept {
+		i.heap.Release(v)
 	}
 
 	ip, live := i.frames[at].ip, [...]int{i.fp, i.sp}
@@ -1199,6 +1217,9 @@ func (e *engine) bridgeCall(i *Interpreter, exit *jit.Exit, ref, start int, deop
 		// give way: an outer activation of the same RESUME shares syn and
 		// still stands in.
 		ip += m.IP
+		if done && selector < len(s.kinds) {
+			ip = m.IP + s.cl.width + s.cl.offsets[slices.Index(s.cl.tags, s.syn.tags[selector])]
+		}
 		for j := range i.prompts {
 			if i.prompts[j].clause == s.syn && i.prompts[j].fp > at {
 				i.prompts[j].clause = s.cl
@@ -1238,14 +1259,16 @@ func (e *engine) stand(i *Interpreter, exit *jit.Exit) *served {
 	code := i.function(m.Address).Code
 	cl := newClause(code, m.IP)
 	syn := &clause{width: cl.width}
+	var kinds [][]types.Kind
 	for bit := range 64 {
 		if exit.Tags&(1<<bit) != 0 {
 			syn.tags = append(syn.tags, bit)
 			syn.offsets = append(syn.offsets, len(syn.offsets)+1)
+			kinds = append(kinds, types.Kinds(i.tags[bit].Type.Params))
 		}
 	}
 	throw := instr.Opcode(code[m.IP]) == instr.RESUME_THROW
-	s := &served{code: []func(*Interpreter){func(i *Interpreter) { i.resume(syn, throw) }}, syn: syn, cl: cl}
+	s := &served{code: []func(*Interpreter){func(i *Interpreter) { i.resume(syn, throw) }}, syn: syn, cl: cl, kinds: kinds}
 	if e.resumes == nil {
 		e.resumes = map[resumption]*served{}
 	}
@@ -1436,6 +1459,18 @@ func toWord(i *Interpreter, kind types.Kind, v types.Boxed) uint64 {
 	default:
 		return v.Word()
 	}
+}
+
+// raws reports that native code can read each of values as the word of its
+// kind: a callee need not return the kinds it declares.
+func raws(i *Interpreter, kinds []types.Kind, values []types.Boxed) bool {
+	for j, kind := range kinds {
+		v := values[j]
+		if _, ok := i.raw(v, kind); !ok && kind != types.KindRef && v.Kind().Repr() != kind.Repr() {
+			return false
+		}
+	}
+	return true
 }
 
 // target resolves exit's callee, the value ref, to the address of the

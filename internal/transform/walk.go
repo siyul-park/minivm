@@ -118,7 +118,7 @@ func (w *walker) translate(s span) ssa.Terminator {
 			return ssa.Terminator{Term: ssa.TermBrIf, Args: args}
 		case instr.RETURN:
 			// The module has no caller to return to: stack code raises the trap.
-			if w.activation.address == 0 || len(w.stack) < w.activation.returns() {
+			if w.activation.address == 0 || !w.answers() {
 				return w.fallback()
 			}
 			return w.leave(ip)
@@ -786,6 +786,22 @@ func (w *walker) complete(ip int) ssa.Terminator {
 	w.begin(ip)
 	w.adopt()
 	return ssa.Terminator{Term: ssa.TermComplete, Args: values(w.stack), State: w.deopt()}
+}
+
+// answers reports that the function's results are on top of the stack and that
+// the caller may take each scalar one raw, as its declared kind.
+func (w *walker) answers() bool {
+	n := w.activation.returns()
+	if len(w.stack) < n {
+		return false
+	}
+	for i, o := range w.stack[len(w.stack)-n:] {
+		want := w.activation.function.Typ.Returns[i].Kind()
+		if want != types.KindRef && o.kind.Repr() != want.Repr() {
+			return false
+		}
+	}
+	return true
 }
 
 func (w *walker) leave(ip int) ssa.Terminator {
