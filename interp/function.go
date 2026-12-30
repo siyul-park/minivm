@@ -16,8 +16,10 @@ type function struct {
 	addr int
 	// params and returns count the signature, slots the params and locals.
 	params, returns, slots int
-	// weight is the work of entering the function.
+	// weight is the work of entering the function, and edges that of each
+	// instruction that branches back, by offset (weigh).
 	weight int
+	edges  map[int]int
 	// zeros are the words of the locals of a fresh stack frame.
 	zeros []types.Boxed
 	// handlers are, by tier and offset, what runs a frame there, nil where the

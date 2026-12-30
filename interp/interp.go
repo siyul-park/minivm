@@ -2165,8 +2165,8 @@ func (i *Interpreter) step(c *Continuation, cl *clause, addr int) bool {
 	}
 	i.stack[base+len(values)] = types.BoxRef(addr)
 	i.sp = base + len(values) + 1
-	i.fr.ip += cl.width + cl.offsets[at]
-	i.fr.clause = at + 1
+	i.fr.ip += cl.width
+	i.follow(cl, at)
 	return true
 }
 
@@ -2559,9 +2559,20 @@ func (i *Interpreter) deliver(cl *clause, tag *types.Tag) {
 		i.suspended = tag
 		return
 	}
-	at := cl.find(i, tag)
-	i.fr.ip += cl.offsets[at]
-	i.fr.clause = at + 1
+	i.follow(cl, cl.find(i, tag))
+}
+
+// follow moves the running frame, past its RESUME of cl, to the clause at. A
+// clause that branches back is a back edge, whose work stack code takes here
+// and register code where it goes on (regJumpBack). It does not end the share:
+// the RESUME's own spend does.
+func (i *Interpreter) follow(cl *clause, at int) {
+	f, to := i.fr, cl.offsets[at]
+	if to <= -cl.width && f.phase == stacked {
+		i.left -= f.fn.edges[f.ip-cl.width]
+	}
+	f.ip += to
+	f.clause = at + 1
 }
 
 // raise throws exc at the running frame as THROW does.

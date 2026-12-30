@@ -260,8 +260,7 @@ func (c *registerCompiler) compile(u *function) {
 
 	for c.pass(); c.changed; c.pass() {
 	}
-	_, edges := weigh(u.Code)
-	c.resolve(edges)
+	c.resolve(u.edges)
 	u.size = len(c.slots) + c.deepest
 	c.publish()
 	// The frames of u restore by what was learnt alone.

@@ -853,6 +853,7 @@ func (i *Interpreter) resumeRegisters(n *node) (next *node, ok bool) {
 	h := &i.frames[i.fp-1]
 	h.phase = standing
 	i.fr, i.regs = h, i.frameWindow(h.bp)
+	i.left -= grain
 	return i.arrive(h.at.next), true
 }
 
@@ -3007,5 +3008,7 @@ func stackThrow(c *stackCompiler) func(*Interpreter) {
 		}
 		i.sp--
 		i.raise(i.stack[i.sp])
+		// The catch may be behind the THROW: a loop without a back edge.
+		i.spend(grain)
 	}
 }

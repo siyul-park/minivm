@@ -24,7 +24,8 @@ type stackCompiler struct {
 func (c *stackCompiler) compile(u *function) {
 	code := u.Code
 	c.code, c.locals, c.captures = code, u.Slots(), types.Kinds(u.Captures)
-	u.weight, c.edges = weigh(code)
+	u.weight, u.edges = weigh(code)
+	c.edges = u.edges
 	compiled := make([]func(*Interpreter), len(code))
 	for c.ip < len(code) {
 		ip := c.ip

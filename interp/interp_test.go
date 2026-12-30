@@ -9346,7 +9346,7 @@ func continuationRows() []runTest {
 		{name: "passes a value into each suspension", program: echoing(), values: []types.Value{types.I32(1 + 100 + 1000)}, exits: []string{"bridge", "suspend", "resume"}},
 		{name: "round-robins two green threads", program: greenThreads(), values: []types.Value{types.I32(121212)}, exits: []string{"resume"}},
 		{name: "leaves the heap as it found it once a generator finishes", program: drainedGenerator(), exits: []string{"resume"}},
-		{name: "suspends across nested guest calls", program: nestedSuspension(), values: []types.Value{types.I32(7 + 40 + 1)}, exits: []string{"bridge", "deopt", "resume"}},
+		{name: "suspends across nested guest calls", program: nestedSuspension(), values: []types.Value{types.I32(7 + 40 + 1)}, exits: []string{"bridge", "suspend"}},
 		{name: "keeps an inner handler across a suspension it does not handle", program: innerHandler(), values: []types.Value{types.I32(5 + 100 + 1)}, exits: []string{"bridge", "deopt", "resume"}},
 		{name: "raises resume_throw at the suspension of a suspended continuation", program: throwAtSuspension(), values: []types.Value{types.I32(9 + 1000)}, exits: []string{"bridge", "resume"}},
 		{name: "raises resume_throw in the resumer of a continuation that never started", program: throwUnstarted(), values: []types.Value{types.I32(9 + 2)}, exits: []string{"bridge", "resume"}},
@@ -18051,6 +18051,94 @@ func TestInterpreter_Run(t *testing.T) {
 
 		require.InDelta(t, turns, ran, quantum)
 		require.InDelta(t, ran, reached(inRegisters, 0), quantum)
+	})
+
+	t.Run("spends the same fuel on a loop a resume clause closes", func(t *testing.T) {
+		next := &types.Tag{Name: "next", Type: &types.FunctionType{}}
+		item := &types.Tag{Name: "item", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
+		count := func(b *instr.Builder) {
+			b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.GLOBAL_SET, 0)
+		}
+		// body suspends for good.
+		body := function(&types.FunctionType{}, nil, func(b *instr.Builder) {
+			loop := b.Label()
+			b.Bind(loop).Emit(instr.SUSPEND, 0).Br(loop)
+		})
+		typ := types.NewContinuationType(&types.FunctionType{})
+		// The clause of each RESUME is behind it, so no other jump makes the loop.
+		guest := func(b *instr.Builder, _ uint64) {
+			loop := b.Label()
+			b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
+			b.Bind(loop)
+			count(b)
+			b.Resume([]uint64{0}, loop).Emit(instr.UNREACHABLE)
+		}
+		walker := func(b *instr.Builder, slot uint64) {
+			restart, clause, resume := b.Label(), b.Label(), b.Label()
+			b.Bind(restart).Emit(instr.CONST_GET, 1).Emit(instr.ARRAY_ITER, 1).Br(resume)
+			b.Bind(clause)
+			count(b)
+			b.Emit(instr.LOCAL_SET, slot).Emit(instr.DROP).Emit(instr.LOCAL_GET, slot)
+			b.Bind(resume).Resume([]uint64{1}, clause).Br(restart)
+			b.Emit(instr.UNREACHABLE)
+		}
+		const fuel, tick, params = 1000, 8, 64
+		for _, tt := range []struct {
+			name string
+			code func(*instr.Builder, uint64)
+		}{
+			{name: "of a guest body", code: guest},
+			{name: "of a walker", code: walker},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				module := instr.NewBuilder()
+				tt.code(module, 0)
+				// A function of more params than a register frame takes runs
+				// stack code.
+				wide := function(&types.FunctionType{Params: slices.Repeat([]types.Type{types.TypeI32()}, params)}, []types.Type{typ}, func(b *instr.Builder) { tt.code(b, params) })
+				call := instr.NewBuilder()
+				for range params {
+					call.Emit(instr.I32_CONST, 0)
+				}
+				call.Emit(instr.CONST_GET, 2).Emit(instr.CALL)
+				reached := func(b *instr.Builder, threshold int) int {
+					prog := program.New(assembled(b),
+						program.WithLocals(typ), program.WithGlobals(types.TypeI32()), program.WithTags(next, item),
+						program.WithTypes(typ, types.NewArrayType(types.TypeI32())),
+						program.WithConstants(body, make(types.TypedArray[int32], 4), wide))
+					vm := interp.MustNew(prog, interp.WithTick(tick), interp.WithFuel(fuel), interp.WithThreshold(threshold))
+					defer vm.Close()
+
+					require.ErrorIs(t, vm.Run(context.Background()), interp.ErrFuelExhausted)
+					v, err := vm.Global(0)
+					require.NoError(t, err)
+					return int(v.I32())
+				}
+
+				ran := reached(call, -1)
+
+				require.InDelta(t, ran, reached(module, -1), float64(ran)/100+tick)
+				// Native code counts the operations it emits, so its units differ.
+				native := reached(module, 1)
+				require.Less(t, native, 8*ran)
+			})
+		}
+	})
+
+	t.Run("spends fuel on a loop a catch behind a throw closes", func(t *testing.T) {
+		b := instr.NewBuilder()
+		start, end, catch := b.Label(), b.Label(), b.Label()
+		b.Br(start)
+		b.Bind(catch).Emit(instr.DROP)
+		b.Bind(start).Emit(instr.CONST_GET, 0).Emit(instr.THROW)
+		b.Bind(end)
+		b.Try(start, end, catch, 0)
+		code := assembled(b)
+		prog := program.New(code, program.WithConstants(types.String("x")), program.WithHandlers(b.Handlers()...))
+		vm := interp.MustNew(prog, interp.WithTick(8), interp.WithFuel(1000))
+		defer vm.Close()
+
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrFuelExhausted)
 	})
 
 	t.Run("calls no host function after a cancel in register code", func(t *testing.T) {
