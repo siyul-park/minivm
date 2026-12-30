@@ -2583,12 +2583,7 @@ func stackArrayAppend(c *stackCompiler) func(*Interpreter) {
 			panic(ErrTypeMismatch)
 		}
 		i.sp -= n + 1
-		for k, value := range args {
-			if value.Kind() == types.KindRef {
-				args[k] = types.BoxedNull
-				i.heap.Release(value)
-			}
-		}
+		i.releaseArgs(args)
 		i.fr.ip++
 	}
 }
