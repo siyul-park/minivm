@@ -1248,7 +1248,7 @@ func requireNatives(t *testing.T, progs []nativeProg) {
 	require.Equal(t, want, got)
 }
 
-// nativeEndings runs prog stack code, then natively until a Run
+// nativeEndings runs prog in stack code, then natively until a Run
 // enters native code and never bridges or deopts, and returns stack code's ending
 // and that Run's. It compiles in the foreground: which code a
 // background compile makes native depends on how long it takes.
@@ -1292,7 +1292,7 @@ func nativeEndings(t *testing.T, prog *program.Program) (want, got ending) {
 	return want, got
 }
 
-// runProgram runs prog stack code and returns the single value it leaves on
+// runProgram runs prog in stack code and returns the single value it leaves on
 // the stack.
 func runProgram(t *testing.T, prog *program.Program) types.Value {
 	t.Helper()
@@ -1304,7 +1304,7 @@ func runProgram(t *testing.T, prog *program.Program) types.Value {
 	return v
 }
 
-// runProgramErr runs prog stack code with opts and returns Run's error.
+// runProgramErr runs prog in stack code with opts and returns Run's error.
 func runProgramErr(t *testing.T, prog *program.Program, opts ...interp.Option) error {
 	t.Helper()
 	vm := interp.MustNew(prog, opts...)
@@ -1484,7 +1484,7 @@ func i64Const(v int64) func(b *instr.Builder) {
 	return func(b *instr.Builder) { b.Emit(instr.I64_CONST, uint64(v)) }
 }
 
-// compareNative runs prog stack code, then natively at threshold 1 until native
+// compareNative runs prog in stack code, then natively at threshold 1 until native
 // code has run it, and requires the same value and objectsOf once each run's
 // module locals are released: Module code in
 // pass-system.md makes them not program semantics, and native completion leaves
@@ -1524,7 +1524,7 @@ func compareRuns(t *testing.T, prog *program.Program, done func(run) bool) (map[
 	return exits, deopts
 }
 
-// compareEndings runs prog stack code once and natively at threshold 1 until done
+// compareEndings runs prog in stack code once and natively at threshold 1 until done
 // holds for a run, and returns stack code's ending, the last native run's, the
 // exits of the last run and the deopts of all runs.
 func compareEndings(t *testing.T, prog *program.Program, done func(run) bool) (want, got ending, exits map[string]float64, deopts float64) {

@@ -87,7 +87,7 @@ A `types.Frame` (`RuntimeError.Frames`, `types.Error.Frames`) resolves to a sour
 
 On optimized code (bytecode `optimize.O3` or native), locals are not program semantics (`pass-system.md`): `Local` and `SetLocal` from a hook do not observe or affect the program's computation, as they do on stack code. Debug the unoptimized program.
 
-`WithTick(1)` runs stack code alone, one handler per instruction: debugger execution is stack code bytecode execution. A larger tick runs register or native code (`jit-internals.md` Ticks).
+`WithTick(1)` runs stack code alone, one handler per instruction. A larger tick runs register or native code (`jit-internals.md` Ticks).
 
 ## Invariants
 

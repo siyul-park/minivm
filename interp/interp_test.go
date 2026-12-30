@@ -70,7 +70,6 @@ type countScheduler struct {
 	ctx  context.Context
 }
 
-// plainValue is an opaque host value: it holds no reference and has no Close.
 // drive is what the driver of switched does between the suspensions.
 type drive struct {
 	// ask answers each suspension, of tag ask, with 3v+1.
@@ -81,6 +80,7 @@ type drive struct {
 	held bool
 }
 
+// plainValue is an opaque host value: it holds no reference and has no Close.
 type plainValue struct{ n int }
 
 // traceOnly is a host value that reports references but has no Close.
@@ -256,7 +256,7 @@ var (
 	castedCallee = []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_CAST, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP)}
 )
 
-// runTests is what programs mean: each runs stack code, register, and native, and
+// runTests is what programs mean: each runs in stack, register, and native code, and
 // ends alike.
 var runTests = slices.Concat([]runTest{
 	{
@@ -4524,7 +4524,7 @@ func fallingLoop(body []instr.Instruction) func(*testing.T) *program.Program {
 	}
 }
 
-// warmCalls*warmEach back edges warm sum's own loop-header OSR site
+// midCallHeader's warmCalls*warmEach back edges warm sum's own loop-header OSR site
 // across calls too few (warmCalls) to ever reach its entry-0 CALL
 // threshold on their own, so entry-0 never compiles: the final call
 // starts in stack code and can only enter native code through OSR, mid-call,
@@ -5643,6 +5643,8 @@ func countdown(typ *types.ArrayType) *types.Function {
 	return b.MustBuild()
 }
 
+// drain releases every value the run left on the stack and in prog's globals,
+// so what stays alive past it shows what the run leaked.
 func drain(vm *interp.Interpreter, prog *program.Program) {
 	for vm.Len() > 0 {
 		// A value the run left on the stack is still alive.
@@ -6187,7 +6189,7 @@ func sliced(elem types.Type, refs bool, n uint64, from, to instr.Instruction) *p
 		program.WithConstants(types.String("ref")))
 }
 
-// slices are the rows of sliced.
+// slicedRanges are the rows of sliced.
 func slicedRanges() []runTest {
 	bound := func(v int32) instr.Instruction { return instr.MustNew(instr.I32_CONST, uint64(uint32(v))) }
 	counter := instr.MustNew(instr.LOCAL_GET, 1)
@@ -12487,7 +12489,7 @@ func TestWithThreshold(t *testing.T) {
 		}
 	})
 
-	t.Run("recompiles a invalidated function only after more calls than its first compile", func(t *testing.T) {
+	t.Run("recompiles an invalidated function only after more calls than its first compile", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
 		inc := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}})
@@ -16329,7 +16331,7 @@ func TestInterpreter_Run(t *testing.T) {
 		require.NoError(t, err)
 		return got, objectsOf(vm)
 	}
-	// run executes prog stack code.
+	// run executes prog in stack code.
 	run := func(t *testing.T, code func(b *instr.Builder)) (types.Value, []int) {
 		return exec(t, []interp.Option{interp.WithThreshold(-1)}, code)
 	}
@@ -19712,7 +19714,7 @@ func TestInterpreter_Run(t *testing.T) {
 		require.Equal(t, types.I64(1<<61|30), value)
 	})
 
-	// both runs prog stack code and with the threshold at one, and requires the
+	// both runs prog in stack code and with the threshold at one, and requires the
 	// two to leave the same value.
 	both := func(t *testing.T, prog *program.Program) types.Value {
 		t.Helper()
@@ -20195,7 +20197,7 @@ func TestInterpreter_Run(t *testing.T) {
 		b.Bind(next).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
 		b.Bind(done).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD)
 	})
-	// settled runs prog once, stack code when ready is nil, else with the
+	// settled runs prog once, in stack code when ready is nil, else with the
 	// threshold at one after runs until ready holds of its profiler, and
 	// returns the value it leaves and the heap values live after it.
 	settled := func(t *testing.T, prog *program.Program, ready func(*prof.Profiler) bool) (types.Value, int) {
@@ -21490,8 +21492,6 @@ func rendered(t *testing.T, vm *interp.Interpreter) string {
 	return word(top)
 }
 
-// drain releases every value the run left on the stack and in prog's globals,
-// so what stays alive past it shows what the run leaked.
 func TestInterpreter_Invoke(t *testing.T) {
 	inc := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
 		instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
@@ -22160,7 +22160,7 @@ func TestInterpreter_Invoke(t *testing.T) {
 	})
 }
 
-// compareHost runs prog stack code, then at threshold 1 until a run enters native
+// compareHost runs prog in stack code, then at threshold 1 until a run enters native
 // code (and, when it succeeds, never deoptimizes), requiring every native run's result, error, host observation, and heap
 // reference counts to equal stack code's. It returns stack code's outcome.
 func compareHost(t *testing.T, prog *program.Program, cfg hostRun) hostOutcome {
@@ -26607,7 +26607,7 @@ func concatDrop(t *testing.T) *program.Program {
 	return program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(types.String("a")))
 }
 
-// Each run spins 6 back edges, then reaches an ARRAY_NEW the
+// paidDecline spins 6 back edges each run, then reaches an ARRAY_NEW the
 // interpreter never serves: a fallback its work pays for, where a deopt
 // would refute the site instead. The module never compiles, so f is
 // entered from stack code every run. With the run's call credits,
@@ -26638,7 +26638,7 @@ func paidDecline(t *testing.T) *program.Program {
 	return program.New(code, program.WithTypes(types.TypeI32Array()), program.WithConstants(f))
 }
 
-// f makes 16 native calls, then reaches an ARRAY_NEW the interpreter
+// callerPays has f make 16 native calls, then reach an ARRAY_NEW the interpreter
 // never serves; g calls f natively, so f's work and its fallback are
 // both g's run's. The module never compiles: g is entered from stack
 // code, every run.
@@ -26662,7 +26662,7 @@ func callerPays(t *testing.T) *program.Program {
 	return program.New(code, program.WithTypes(types.TypeI32Array()), program.WithConstants(g, fb.MustBuild(), one))
 }
 
-// ARRAY_NEW is never served natively: each run exits at its first one.
+// unserved runs an ARRAY_NEW, which is never served natively: each run exits at its first one.
 func unserved(t *testing.T) *program.Program {
 	t.Helper()
 	fb := instr.NewBuilder()
@@ -26685,7 +26685,7 @@ func unserved(t *testing.T) *program.Program {
 	}, program.WithTypes(types.TypeI32Array()), program.WithConstants(f))
 }
 
-// Each iteration serves one ref.test, a struct of a structurally equal
+// typeTest serves one ref.test each iteration, a struct of a structurally equal
 // type, and credits one back edge: a cast serve's 1.2 units leave the
 // ledger 0.2 in debt per iteration, where a callout's 1.75 would leave
 // 0.75 and spend its 64 units of slack within 90 serves.

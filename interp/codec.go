@@ -692,7 +692,7 @@ func (r *Registry) unmarshalSeq(t, elem reflect.Type) UnmarshalerFunc {
 	}
 }
 
-// registered copies a construction-time registration into p.
+// registerHandlers copies a construction-time registration into p.
 func (r *Registry) registerHandlers(p *conversion) bool {
 	e, ok := r.entries[p.typ]
 	if !ok {

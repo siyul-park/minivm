@@ -1189,7 +1189,7 @@ func (l *lowering) exits() ([]jit.Exit, error) {
 	return exits, nil
 }
 
-// sites are the native calls by return address.
+// callSites are the native calls by return address.
 func (l *lowering) callSites() ([]jit.CallSite, error) {
 	sites := make([]jit.CallSite, len(l.returns))
 	for i, r := range l.returns {
@@ -1359,7 +1359,7 @@ func (f *facts) def(v ssa.Value) ssa.Operation {
 	return f.f.Block(f.defs[v].Block).Operations[f.defs[v].Index]
 }
 
-// entries resolves the rewind entries of points a resumption can enter: one
+// rewinds resolves the rewind entries of points a resumption can enter: one
 // whose return reads only values its entry reloads, by the rows' own
 // liveness, which also sees the registers the machine holds outside SSA.
 func (l *lowering) rewinds() ([]jit.Rewind, error) {

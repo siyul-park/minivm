@@ -1871,8 +1871,3 @@ func (i *Interpreter) repay(mark int) {
 		i.heap.Release(v)
 	}
 }
-
-// A continuation whose frames all run register code is resumed and suspended
-// without stack code: its image keeps the registers, and the values that cross
-// move from register to register. What these handlers do not take leaves every
-// word as it is to regExec, which runs the stack handler.

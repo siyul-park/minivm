@@ -194,7 +194,7 @@ func (s *Cache) Publish(c *Code) bool {
 }
 
 // Invalidate clears natives[address] and its rewind entries and moves the
-// published code to the invalidated list; a no-op when nothing is published at address. A invalidated
+// published code to the invalidated list; a no-op when nothing is published at address. An invalidated
 // code stays findable until Reclaim: suspended activations still run it.
 func (s *Cache) Invalidate(address int) {
 	s.mu.Lock()
@@ -213,7 +213,7 @@ func (s *Cache) Invalidate(address int) {
 }
 
 // InvalidateAt moves the published OSR code at (address, ip) to the invalidated
-// list; a no-op when nothing is published there. A invalidated code stays
+// list; a no-op when nothing is published there. An invalidated code stays
 // findable until Reclaim.
 func (s *Cache) InvalidateAt(address, ip int) {
 	s.mu.Lock()

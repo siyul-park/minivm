@@ -571,7 +571,7 @@ func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release 
 	ctx := e.ctx
 	if m.Address != entered(i, ref) {
 		// A tail call inside native code moved to another function of its
-		// translation: stack-code released ref there and the frame runs addr through
+		// translation: stack code released ref there and the frame runs addr through
 		// no reference of its own.
 		if release {
 			i.heap.Dec(ref)
@@ -770,7 +770,6 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *nativeEntry, exited b
 		case jit.ExitCall, jit.ExitResume:
 			ref := e.callee(ctx.Level()-1, exit)
 			if i.hook != nil {
-
 				deopt(exit)
 				e.replay(i, exit, ref)
 				return work, false, nil
@@ -1344,15 +1343,15 @@ func newShared(i *Interpreter) *shared {
 }
 
 // retain adds one reference to r, for a Pool sharing it with another
-// native, and returns r.
+// interpreter, and returns r.
 func (r *shared) retain() *shared {
 	r.refs.Add(1)
 	return r
 }
 
 // release drops one reference to r, closing its queue — freeing every code
-// it finished but no native ever drained — and its cache once none remain.
-// A native's calls into its shared runtime are synchronous, so no native
+// it finished but no engine ever drained — and its cache once none remain.
+// An engine's calls into its shared runtime are synchronous, so no native
 // code is ever suspended when the last reference releases.
 func (r *shared) release() error {
 	if r.refs.Add(-1) > 0 {

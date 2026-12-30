@@ -1192,7 +1192,6 @@ func (i *Interpreter) run(ctx context.Context) (err error) {
 	// The frame a run starts costs what a pushed one does.
 	i.left -= i.fr.fn.weight
 	for {
-
 		caught, err := i.dispatch()
 		if caught {
 			continue
@@ -1742,7 +1741,6 @@ func (i *Interpreter) globalDecls() []types.Kind {
 	return kinds
 }
 
-// text is the string a UTF-32 array spells.
 // slice is a new array of the elements start through end of the array array
 // refers to.
 func (i *Interpreter) slice(array types.Boxed, start, end int) types.Value {

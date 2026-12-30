@@ -13,11 +13,11 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// array is where the elements of an array are: ln of kind elem at ptr.
 // unit lowers one operation: the steps of it in order. One that cannot lower
 // the operation as it stands calls Driver.Serve before it emits a row.
 type unit func(*Machine, ssa.Operation)
 
+// array is where the elements of an array are: ln of kind elem at ptr.
 type array struct {
 	ptr, ln asm.VReg
 	elem    types.Kind

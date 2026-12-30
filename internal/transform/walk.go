@@ -305,7 +305,6 @@ func (w *walker) operate(inst instr.Instruction) bool {
 		kind := w.stack[len(w.stack)-1].kind
 		if array := w.array(w.Operand(2)); array != nil {
 			if elem := array.ElemKind; elem == types.KindRef {
-
 				kind = types.KindRef
 			} else if (elem == types.KindI1 || elem == types.KindI8) && kind == types.KindI32 {
 				kind = elem

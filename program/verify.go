@@ -45,7 +45,7 @@ type edge struct {
 	st *stack
 }
 
-// stack is the abstract operand stack stack-code through a basic block.
+// stack is the abstract operand stack threaded through a basic block.
 type stack struct {
 	slots []slot
 }

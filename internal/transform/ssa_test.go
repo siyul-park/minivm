@@ -3247,7 +3247,7 @@ func generatedProgram(t *testing.T, random *rand.Rand) *program.Program {
 		program.WithTypes(types.NewArrayType(types.TypeI32())))
 }
 
-// agreedResult runs prog stack code and compiled, which must agree and not fail.
+// agreedResult runs prog in stack code and compiled, which must agree and not fail.
 func agreedResult(t *testing.T, prog *program.Program) []types.Value {
 	t.Helper()
 	interpreted, message, _ := executionResult(t, prog, interp.WithThreshold(-1), interp.WithFuel(1<<24))
@@ -3259,7 +3259,7 @@ func agreedResult(t *testing.T, prog *program.Program) []types.Value {
 }
 
 // requireSameRun rewrites a copy of prog through pipeline and requires the copy to
-// do what prog does, references included, stack code and compiled.
+// do what prog does, references included, in stack code and compiled.
 func requireSameRun(t *testing.T, prog *program.Program, pipeline *pass.Pipeline[*ssa.Function]) *program.Program {
 	t.Helper()
 	require.NoError(t, program.Verify(prog))

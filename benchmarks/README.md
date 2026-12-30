@@ -21,7 +21,7 @@ Each workload uses one flat, lower-kebab-case stem under `benchmarks/fixtures/`.
 
 `naive-checksum.mvm` is written the way an unoptimizing frontend emits code (a constant-false debug branch, a self-copied local, identity operands, a commuted duplicate product, a global stored then reloaded), so the `optimized` mode has work to remove; the other runtimes compute the same checksum plainly.
 
-`checked-sum.mvm` checks every i64 addition for overflow (`i64.add_ovf_s; br_if`), as a frontend with checked arithmetic emits it, so `optimized` against `stack code` shows whether the bytecode optimizer keeps such a loop as cheap as its input.
+`checked-sum.mvm` checks every i64 addition for overflow (`i64.add_ovf_s; br_if`), as a frontend with checked arithmetic emits it, so `optimized` against `register` shows whether the bytecode optimizer keeps such a loop as cheap as its input.
 
 `any-add-split.mvm` and `any-add-dup.mvm` run the same loop of checked `i64.add_ovf_s` over two `any` operands, as a frontend with dynamically typed values emits it. The split form tests and casts each operand with `ref.test`, `br_if`, and `ref.cast`; the dup form keeps each operand on the stack across its test (`dup; ref.test; i32.eqz; br_if; ref.cast`), as emission writes it. They have no script-runtime fixtures, since `any` and the cast opcodes are minivm's own.
 
@@ -80,7 +80,7 @@ A runtime cell is `—` only when no meaningful implementation exists or the ben
 
 `make benchmark` measures every runtime and regenerates the result document. Only measurement time changes by level.
 
-`make benchmark-diff base=<ref>` compares the `stack code`, `optimized`, and `jit` modes against `base` in alternating rounds, with `benchstat`. CI runs it on each branch against its merge base with `main`, and writes the table to the job summary. It reports and does not fail.
+`make benchmark-diff base=<ref>` compares the `register`, `optimized`, and `jit` modes against `base` in alternating rounds, with `benchstat`. CI runs it on each branch against its merge base with `main`, and writes the table to the job summary. It reports and does not fail.
 
 | Level | Target |
 |---|---:|

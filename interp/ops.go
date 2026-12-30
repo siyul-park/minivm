@@ -10,11 +10,6 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// A continuation whose frames all run register code is resumed and suspended
-// without stack code: its image keeps the registers, and the values that cross
-// move from register to register. What these handlers do not take leaves every
-// word as it is to regExec, which runs the stack handler.
-
 // crossing bounds the values a register handler carries over a switch.
 const crossing = 4
 
@@ -249,6 +244,7 @@ func regConstRef(n *node, i *Interpreter) *node {
 	return n.next
 }
 
+// regStore repeats put, because calling it cost a kernel 2 %.
 func regStore(n *node, i *Interpreter) *node {
 	r := i.regs
 	w := r.get(n.a)
@@ -371,7 +367,7 @@ func stackReturnCall(c *stackCompiler) func(*Interpreter) {
 	}
 }
 
-// tail replaces the running frame by one of the function at addr, over the
+// tailCall replaces the running frame by one of the function at addr, over the
 // params below the callee on top. The module's frame stays: a tail call from it
 // pushes one.
 func (i *Interpreter) tailCall(addr, ref int, upvals []types.Boxed, params, locals int) {
@@ -818,6 +814,11 @@ func regSuspend(n *node, i *Interpreter) *node {
 
 // resumeRegisters resumes a suspended continuation whose frames are all in
 // registers, and reports whether it did; next is where register code goes on.
+//
+// A continuation whose frames all run register code is resumed and suspended
+// without stack code: its image keeps the registers, and the values that cross
+// move from register to register. What these handlers do not take leaves every
+// word as it is to regExec, which runs the stack handler.
 func (i *Interpreter) resumeRegisters(n *node) (next *node, ok bool) {
 	f := i.fr
 	takes := n.link.takes

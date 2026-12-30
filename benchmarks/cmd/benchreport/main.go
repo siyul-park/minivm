@@ -21,7 +21,7 @@ type sample struct {
 }
 
 var columns = []string{
-	"Stack code",
+	"Register",
 	"Optimized",
 	"JIT",
 	"JIT speedup",

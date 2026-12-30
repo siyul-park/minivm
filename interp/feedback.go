@@ -27,7 +27,7 @@ type feedback struct {
 }
 
 // profiles is what running code observed, per address, shared by every
-// native of a shared runtime: its dynamic CALL sites' observed callees (see)
+// engine of a shared runtime: its dynamic CALL sites' observed callees (see)
 // and its refuted guard sites (record). An entry is never mutated once
 // installed; a change replaces it with the next generation, so a snapshot of
 // the table is a consistent view.

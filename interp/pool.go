@@ -170,7 +170,6 @@ func (p *Pool) grow() (*Interpreter, error) {
 }
 
 func (p *Pool) drop(i *Interpreter) {
-
 	err := i.Close()
 	p.sharedMu.Lock()
 	if err != nil && p.closeErr == nil {

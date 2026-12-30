@@ -752,7 +752,7 @@ func mapKey(mt *types.MapType, key *conversion) func(*Encoder, unsafe.Pointer) (
 	}
 }
 
-// boxed holds val the way the VM holds a value on its stack, so a key or an
+// box holds val the way the VM holds a value on its stack, so a key or an
 // element reaches a map in the same form an opcode would hand it over. It is the error-returning counterpart of (*Interpreter).box, which
 // panics on heap exhaustion where conversion must report it.
 func (e *Encoder) box(val types.Value) (types.Boxed, error) {
