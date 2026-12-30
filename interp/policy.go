@@ -100,17 +100,19 @@ func (i *Interpreter) plant(u *function) {
 	}
 	headers := g.Headers()
 	slices.Sort(headers)
-	for _, h := range headers {
-		if h == 0 && u.addr == 0 {
-			continue
+	spans := make([][2]int, len(headers))
+	for k, h := range headers {
+		spans[k] = [2]int{h, h}
+	}
+	for _, b := range back {
+		if k, _ := slices.BinarySearch(headers, b[0]); k < len(headers) && headers[k] <= b[1] {
+			spans[k] = [2]int{min(spans[k][0], b[0]), max(spans[k][1], b[1])}
 		}
-		first, end := h, h
-		for _, b := range back {
-			if k, _ := slices.BinarySearch(headers, b[0]); k < len(headers) && headers[k] == h && h <= b[1] {
-				first, end = min(first, b[0]), max(end, b[1])
-			}
+	}
+	for k, h := range headers {
+		if h != 0 || u.addr != 0 {
+			add(h, spans[k][0], spans[k][1], true)
 		}
-		add(h, first, end, true)
 	}
 }
 

@@ -65,7 +65,7 @@ Stack code is the semantic baseline. A function runs in one of three tiers; `int
 | Tier | Operands live in | Code | Made | Owner |
 |---|---|---|---|---|
 | stack | the VM stack | a handler per instruction | when the function is bound | `interp`: `ops.go`, `stack.go`, `stack_ops.go` |
-| register | the registers of a frame | linked nodes, each a handler | for a function with a loop at its first entry, else its second | `interp`: `ops.go`, `register.go`, `register_ops.go` |
+| register | the registers of a frame | linked nodes, each a handler | for a function with a loop at its first entry, else its second | `interp`: `ops.go`, `register.go`, `register_ops.go`; a function too costly to compile stays in stack code |
 | native | machine registers, ARM64 | `jit.Code` | once work at a native entry reaches `WithThreshold`; the JIT is on by default | `internal/jit/compile`, `internal/jit/arm64`; entered by `interp` (`jit.go`, `policy.go`) |
 
 Native code returns to stack code at what it does not support.

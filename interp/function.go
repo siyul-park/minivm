@@ -107,7 +107,9 @@ func (i *Interpreter) translate(u *function, hints []types.Type) {
 	if r.module.Constants == nil {
 		r.module = newModule(i)
 	}
-	(&registerCompiler{module: &r.module, hints: hints}).compile(u)
+	if !(&registerCompiler{module: &r.module, hints: hints}).compile(u) {
+		u.activate(tierRegister, 0, nil)
+	}
 	if i.jit != nil {
 		i.plant(u)
 	}

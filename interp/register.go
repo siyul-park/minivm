@@ -115,6 +115,9 @@ type registerCompiler struct {
 	ip, end       int
 	live, changed bool
 	deepest       int
+	// budget is what the passes may still do, in instructions lowered and types
+	// recorded: they are superlinear in the code at worst.
+	budget int
 	// next is the place of the next node, count the nodes before it. Nodes never
 	// move: a full piece of nodes is left as it is, and another one started.
 	next  *node
@@ -124,9 +127,10 @@ type registerCompiler struct {
 	starts []*node
 	// edges are the successors to fill once every block has its node.
 	edges []edge
-	// watch is the id of the node whose operands found is, 0 for none.
-	watch uint32
-	found []operand
+	// watch is the id of the node whose operands found is, 0 for none, and last
+	// that of the last node a pass made, before those of the edges.
+	watch, last uint32
+	found       []operand
 }
 
 // block is what the code at a leader is entered with.
@@ -234,9 +238,12 @@ func (c *registerCompiler) Operand(i int) transform.Static {
 	return transform.Static{Kind: o.kind, Type: o.typ, Ref: o.ref, Int: o.n, Const: o.known}
 }
 
-// compile gives u its register code.
-func (c *registerCompiler) compile(u *function) {
-	c.u = u
+// compile gives u its register code and reports whether it did: a function that
+// takes more than its budget stays in stack code.
+func (c *registerCompiler) compile(u *function) bool {
+	// Real code uses a few units a byte; the bound keeps a compile of 160 KB
+	// under 64 MB live.
+	c.u, c.budget = u, 1<<19+16*len(u.Code)
 	c.learn()
 	for s, t := range c.slots {
 		switch t.Kind() {
@@ -258,14 +265,20 @@ func (c *registerCompiler) compile(u *function) {
 		}
 	}
 
-	for c.pass(); c.changed; c.pass() {
+	for c.pass(); c.changed && c.budget > 0; c.pass() {
 	}
+	if c.budget <= 0 {
+		u.regEntries, u.wide, u.refs, u.borrows, u.blank = nil, nil, nil, 0, nil
+		return false
+	}
+	c.last = c.count
 	c.resolve(u.edges)
 	u.size = len(c.slots) + c.deepest
 	c.publish()
 	// The frames of u restore by what was learnt alone.
 	c.stack, c.known, c.next, c.nodes, c.starts, c.edges = nil, nil, nil, nil, nil, nil
 	u.compiler = c
+	return true
 }
 
 // learn reads the blocks of the function.
@@ -537,6 +550,24 @@ func (i *Interpreter) bridgeCall(n *node) *node {
 	return i.bridge(n, top)
 }
 
+// restore finds the operand stack before the node watch, from the start of the
+// block it is in: what a frame that stands at the node ran at least once.
+func (c *registerCompiler) restore(ip int) []operand {
+	for c.u.regEntries[ip] == nil || c.blocks[ip] == nil || c.u.regEntries[ip].node == nil || c.u.regEntries[ip].node.id > c.watch {
+		if ip--; ip < 0 || c.watch > c.last {
+			c.pass()
+			if c.found == nil {
+				c.resolve(nil)
+			}
+			return c.found
+		}
+	}
+	c.known, c.next = make([]types.Type, len(c.slots)), c.place()
+	c.count, c.live = c.u.regEntries[ip].node.id-1, false
+	c.walk(ip)
+	return c.found
+}
+
 // pass is one walk over the bytecode.
 func (c *registerCompiler) pass() {
 	code := c.u.Code
@@ -553,7 +584,16 @@ func (c *registerCompiler) pass() {
 	c.next = c.place()
 
 	c.starts[0] = c.next
-	for c.ip = 0; c.ip < len(code); c.ip = c.end {
+	c.walk(0)
+}
+
+// walk lowers the code from ip on.
+func (c *registerCompiler) walk(ip int) {
+	code := c.u.Code
+	for c.ip = ip; c.ip < len(code); c.ip = c.end {
+		if c.budget--; c.budget <= 0 && c.watch == 0 {
+			return
+		}
 		c.end = c.ip + instr.Instruction(code[c.ip:]).Width()
 		if c.leaders[c.ip] {
 			c.arrive()
@@ -608,7 +648,9 @@ func (c *registerCompiler) arrive() {
 	if fell && c.headers[c.ip] {
 		c.emit(node{run: regEnter, link: &link{entry: c.u.regEntries[c.ip]}})
 	}
-	c.starts[c.ip] = c.next
+	if c.starts != nil {
+		c.starts[c.ip] = c.next
+	}
 }
 
 // resolve fills every edge: with its block, or with nodes on the way to it that
@@ -1124,19 +1166,20 @@ func (c *registerCompiler) suspend(inst instr.Instruction) {
 // operands are the operand stack before node n of u: the passes over u hold
 // still, so one more meets n again.
 func (u *function) operands(n *node) []operand {
-	if n.link == nil {
-		n.link = &link{}
+	if n.link != nil && n.link.operands != nil {
+		return n.link.operands
 	}
-	if n.link.operands == nil {
-		c := *u.compiler
-		c.watch = n.id
-		c.pass()
-		if c.found == nil {
-			c.resolve(nil)
+	c := *u.compiler
+	c.watch = n.id
+	stack := c.restore(int(n.ip))
+	// Few nodes are met; code that meets many deep ones keeps what the budget holds.
+	if u.compiler.budget -= len(stack); u.compiler.budget > 0 {
+		if n.link == nil {
+			n.link = &link{}
 		}
-		n.link.operands = c.found
+		n.link.operands = stack
 	}
-	return n.link.operands
+	return stack
 }
 
 // deopt leaves register code at n: the frame becomes a stack one, and the stack
@@ -1279,6 +1322,7 @@ func (c *registerCompiler) protect() {
 // branch records that to is the block at ip, entered with the stack as it is.
 func (c *registerCompiler) branch(to **node, jump *node, ip int) {
 	c.join(ip, c.stack)
+	c.budget -= len(c.stack)
 	c.edges = append(c.edges, edge{to: to, jump: jump, from: c.ip, ip: ip, stack: slices.Clone(c.stack)})
 }
 
@@ -1287,6 +1331,9 @@ func (c *registerCompiler) branch(to **node, jump *node, ip int) {
 func (c *registerCompiler) join(ip int, stack []operand) {
 	b := c.blocks[ip]
 	if b == nil {
+		if c.budget -= len(stack) + len(c.known); c.budget <= 0 && c.watch == 0 {
+			return
+		}
 		b = &block{stack: make([]operand, len(stack)), known: slices.Clone(c.known)}
 		for j, o := range stack {
 			b.stack[j] = operand{kind: o.kind, typ: o.typ}

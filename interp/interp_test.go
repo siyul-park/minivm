@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"math/bits"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -18358,6 +18359,43 @@ func TestInterpreter_Run(t *testing.T) {
 
 				require.NotPanics(t, func() { _ = vm.Run(ctx) })
 			})
+		}
+	})
+
+	t.Run("compiles a function of many loops, blocks and traps within bounds", func(t *testing.T) {
+		returns := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+		back := func(k int) instr.Instruction { return instr.MustNew(instr.BR, uint64(uint16(int16(k)))) }
+		end := []instr.Instruction{instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.RETURN)}
+		chain := types.NewFunction(returns, nil, slices.Concat([]instr.Instruction{back(6 + 3*9999)}, end, []instr.Instruction{back(-9)}, slices.Repeat([]instr.Instruction{back(-6)}, 9999)))
+		traps := types.NewFunction(returns, nil, append(slices.Repeat([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_DIV_S), instr.MustNew(instr.DROP), instr.MustNew(instr.REF_NULL), instr.MustNew(instr.DROP)}, 4000), end...))
+		for k := range 4000 {
+			traps.Handlers = append(traps.Handlers, instr.Handler{Start: 14 * k, End: 14*k + 12, Catch: 14*k + 13})
+		}
+		for name, opts := range tierOptions {
+			// The native compiler is quadratic in the loops.
+			count := 30000
+			if name == "native" {
+				count = 5000
+			}
+			loops := types.NewFunction(returns, nil, append(slices.Repeat([]instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.BR_IF, 0x10000-8)}, count), end...))
+			for shape, fn := range map[string]*types.Function{"loops": loops, "chain": chain, "traps": traps} {
+				t.Run(shape+" in "+name, func(t *testing.T) {
+					var before, after runtime.MemStats
+					runtime.ReadMemStats(&before)
+					start := time.Now()
+					vm := interp.MustNew(program.New(slices.Repeat([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, 2), program.WithConstants(fn)), opts...)
+					defer vm.Close()
+
+					require.NoError(t, vm.Run(context.Background()))
+					runtime.ReadMemStats(&after)
+					if name != "native" {
+						// Wide of what a slow machine under the race detector
+						// takes, and short of what a compile without bounds does.
+						require.Less(t, time.Since(start), 20*time.Second)
+						require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<30))
+					}
+				})
+			}
 		}
 	})
 
