@@ -1224,7 +1224,7 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 		r.base = len(r.lent)
 	}
 
-	fault, err := dispatch(i)
+	fault, err := i.guarded()
 	if fault != nil {
 		err = i.fault(fault)
 	}

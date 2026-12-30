@@ -313,7 +313,7 @@ func (s *nativeEntry) run(i *Interpreter) {
 		i.materialize(i.fp - 1)
 		i.fr.clause = 0
 	default:
-		i.give(fn.regEntries[ip].stack)
+		i.spill(fn.regEntries[ip].stack)
 	}
 	f := i.fr
 	if !i.jit.enter(i, s, s.code) || i.left > 0 && i.fr == f && f.fn == fn && f.ip == ip {
@@ -1162,7 +1162,7 @@ func (e *engine) bridgeCall(i *Interpreter, exit *jit.Exit, ref, start int, deop
 	}
 	e.depth, i.floor = uint64(k+1), at+1
 	e.spans = append(e.spans, span{start: start, at: at, depth: int(depth), ip: m.IP, resume: s})
-	fault, err := dispatch(i)
+	fault, err := i.guarded()
 	e.spans = e.spans[:len(e.spans)-1]
 	e.depth, i.floor = depth, floor
 
@@ -1394,10 +1394,10 @@ func view(v types.Value) bool {
 	}
 }
 
-// dispatch runs the stack-code loop for bridgeCall until its stand-in frame's CALL
+// guarded runs the stack-code loop for bridgeCall until its stand-in frame's CALL
 // completes, reporting a cancellation as err and any panic no handler above
 // the floor caught as fault.
-func dispatch(i *Interpreter) (fault any, err error) {
+func (i *Interpreter) guarded() (fault any, err error) {
 	defer func() {
 		fault = recover()
 	}()

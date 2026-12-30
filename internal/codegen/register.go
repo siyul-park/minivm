@@ -17,9 +17,9 @@ import (
 // but an i64, which is raw; so a form differs from another only in where i64
 // words are. An operand or a kind the form does not take leaves to stack code.
 
-// form is one handler of a declared opcode: the kind the node works on, where
+// variant is one handler of a declared opcode: the kind the node works on, where
 // its operands are, and whether it branches on its result.
-type form struct {
+type variant struct {
 	op     instr.Opcode
 	kind   instr.Kind
 	mode   string
@@ -56,17 +56,9 @@ func registerFile(decls declarations) []byte {
 		}
 	}
 	for op, name := range decls.register {
-		table[form{op: op, kind: instr.KindAny, mode: "modeReg"}.key()] = jen.Id(name)
+		table[variant{op: op, kind: instr.KindAny, mode: "modeReg"}.key()] = jen.Id(name)
 	}
 
-	file.Comment("variant names a form of a value node: its opcode, where its operands are, the")
-	file.Comment("kind it works on, and whether it branches on its result.")
-	file.Type().Id("variant").Struct(
-		jen.Id("code").Qual(instrPkg, "Opcode"),
-		jen.Id("mode").Id("mode"),
-		jen.Id("kind").Qual(typesPkg, "Kind"),
-		jen.Id("branch").Bool(),
-	)
 	file.Comment("registerHandlers holds the handler of every form of the declared opcodes. init")
 	file.Comment("fills it, as a handler that leaves register code reaches the compiler.")
 	file.Var().Id("registerHandlers").Map(jen.Id("variant")).Id("handler")
@@ -78,9 +70,9 @@ func registerFile(decls declarations) []byte {
 	return []byte(file.GoString())
 }
 
-func forms(op instr.Opcode, operations []operation) []form {
+func forms(op instr.Opcode, operations []operation) []variant {
 	row := instr.TypeOf(op)
-	var out []form
+	var out []variant
 	switch o := operations[0]; {
 	case scalarOnly(operations) && !slices.Contains(row.Pop, instr.KindAny):
 		modes := []string{"modeReg"}
@@ -98,14 +90,14 @@ func forms(op instr.Opcode, operations []operation) []form {
 		}
 		for _, mode := range modes {
 			for _, branch := range branches {
-				out = append(out, form{op: op, kind: instr.KindAny, mode: mode, branch: branch})
+				out = append(out, variant{op: op, kind: instr.KindAny, mode: mode, branch: branch})
 			}
 		}
 	case op == instr.STRUCT_GET || op == instr.STRUCT_SET:
 		// The kind of a field is known by its index, which is a constant.
-		out = append(out, form{op: op, kind: instr.KindAny, mode: "modeReg"})
+		out = append(out, variant{op: op, kind: instr.KindAny, mode: "modeReg"})
 		for _, k := range kinds[1:] {
-			out = append(out, form{op: op, kind: k, mode: "modeRK"})
+			out = append(out, variant{op: op, kind: k, mode: "modeRK"})
 		}
 	default:
 		ks := kinds[:1]
@@ -113,13 +105,13 @@ func forms(op instr.Opcode, operations []operation) []form {
 			ks = kinds
 		}
 		for _, k := range ks {
-			out = append(out, form{op: op, kind: k, mode: "modeReg"})
+			out = append(out, variant{op: op, kind: k, mode: "modeReg"})
 		}
 	}
 	return out
 }
 
-func (f form) key() jen.Code {
+func (f variant) key() jen.Code {
 	values := jen.Dict{jen.Id("code"): jen.Qual(instrPkg, symbol(f.op))}
 	if f.mode != "modeReg" {
 		values[jen.Id("mode")] = jen.Id(f.mode)
@@ -136,7 +128,7 @@ func (f form) key() jen.Code {
 }
 
 // handler renders the handler of f over the operations of its opcode.
-func (f form) handler(name string, operations []operation) jen.Code {
+func (f variant) handler(name string, operations []operation) jen.Code {
 	info := instr.TypeOf(f.op)
 	pops := len(info.Pop)
 	at := -1
@@ -193,7 +185,7 @@ func (f form) handler(name string, operations []operation) jen.Code {
 }
 
 // apply evaluates o and boxes its results into the variables results.
-func (f form) apply(o operation, words []jen.Code, dispatch int, results []string, assign string) []jen.Code {
+func (f variant) apply(o operation, words []jen.Code, dispatch int, results []string, assign string) []jen.Code {
 	if f.field(o) {
 		return f.access(words, results)
 	}
@@ -262,7 +254,7 @@ func (f form) apply(o operation, words []jen.Code, dispatch int, results []strin
 }
 
 // operand reads the register word of operand j.
-func (f form) operand(j, pops int) jen.Code {
+func (f variant) operand(j, pops int) jen.Code {
 	switch {
 	case f.mode == "modeRK" && j == 1, f.mode == "modeKR" && j == 0:
 		return jen.Qual(typesPkg, "Boxed").Call(jen.Id("n").Dot("k"))
@@ -275,7 +267,7 @@ func (f form) operand(j, pops int) jen.Code {
 
 // takes reports that o reads the value operand of f in its representation,
 // and yields what f's kind states.
-func (f form) takes(o operation) bool {
+func (f variant) takes(o operation) bool {
 	if f.kind == instr.KindAny {
 		return true
 	}
@@ -298,7 +290,7 @@ func (f form) takes(o operation) bool {
 }
 
 // allocates reports that a result or an operand of o is boxed in a heap cell.
-func (f form) allocates(o operation) bool {
+func (f variant) allocates(o operation) bool {
 	info := instr.TypeOf(f.op)
 	for n, t := range o.results {
 		switch {
@@ -318,7 +310,7 @@ func (f form) allocates(o operation) bool {
 
 // unboxes reports that an operand of o is an i64 read out of a boxed word, which
 // traps on a reference to anything but a cell.
-func (f form) unboxes(o operation) bool {
+func (f variant) unboxes(o operation) bool {
 	for j, a := range o.operands {
 		if a.typ.scalar() && scalarKinds[a.typ.name] == instr.KindI64 && !f.raw(j) {
 			return true
@@ -337,7 +329,7 @@ func (o operation) mutates() bool {
 
 // field reports that o reads or writes a field of a struct whose kind f states:
 // the word of the field and of the register then differ only in the tag.
-func (f form) field(o operation) bool {
+func (f variant) field(o operation) bool {
 	return f.mode == "modeRK" && !scalarOnly([]operation{o}) && o.operands[0].typ.name == "Struct" && (f.kind != instr.KindRef || f.op == instr.STRUCT_GET)
 }
 
@@ -364,7 +356,7 @@ func scalarOnly(operations []operation) bool {
 
 // access moves a word between a register and a field; a struct without such a
 // field leaves to stack code.
-func (f form) access(words []jen.Code, results []string) []jen.Code {
+func (f variant) access(words []jen.Code, results []string) []jen.Code {
 	kind := jen.Qual(typesPkg, "Kind"+kindNames[f.kind])
 	at := jen.Int().Call(jen.Add(words[1]).Dot("I32").Call())
 	if f.op == instr.STRUCT_SET {
@@ -395,7 +387,7 @@ func (f form) access(words []jen.Code, results []string) []jen.Code {
 
 // call is the call of o over words, the operand at dispatch being the switched
 // object.
-func (f form) call(o operation, words []jen.Code, dispatch int) *jen.Statement {
+func (f variant) call(o operation, words []jen.Code, dispatch int) *jen.Statement {
 	var params []jen.Code
 	if o.machine {
 		params = append(params, jen.Id("i"))
@@ -427,7 +419,7 @@ func word(j int) string {
 
 // immediate resolves the type operand of o, which a wrong kind of type leaves
 // to stack code.
-func (f form) immediate(o operation) []jen.Code {
+func (f variant) immediate(o operation) []jen.Code {
 	if o.immediate.name == "Type" {
 		return []jen.Code{jen.Id("typ").Op(":=").Id("n").Dot("link").Dot("typ")}
 	}
@@ -438,7 +430,7 @@ func (f form) immediate(o operation) []jen.Code {
 }
 
 // raw reports that operand j is a raw i64 word.
-func (f form) raw(j int) bool {
+func (f variant) raw(j int) bool {
 	return f.pop(j) == instr.KindI64 || f.pop(j) == instr.KindAny && f.kind == instr.KindI64 && writes(f.op)
 }
 
@@ -449,7 +441,7 @@ func writes(op instr.Opcode) bool {
 }
 
 // finish writes the results and goes on.
-func (f form) finish(results []string) []jen.Code {
+func (f variant) finish(results []string) []jen.Code {
 	var out []jen.Code
 	for n, v := range results {
 		dst := jen.Id("n").Dot("dst")
@@ -462,7 +454,7 @@ func (f form) finish(results []string) []jen.Code {
 }
 
 // pop is the stack kind of operand j.
-func (f form) pop(j int) instr.Kind {
+func (f variant) pop(j int) instr.Kind {
 	pop := instr.TypeOf(f.op).Pop
 	return pop[len(pop)-1-j]
 }
@@ -478,7 +470,7 @@ func handlerFunc(name string, body []jen.Code) jen.Code {
 	).Op("*").Id("node").Block(body...)
 }
 
-func (f form) name() string {
+func (f variant) name() string {
 	var b strings.Builder
 	b.WriteString("reg")
 	for _, part := range strings.FieldsFunc(instr.TypeOf(f.op).Mnemonic, func(r rune) bool { return r == '.' || r == '_' }) {

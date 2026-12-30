@@ -134,6 +134,15 @@ type registerCompiler struct {
 	found       []operand
 }
 
+// variant names a form of a value node: its opcode, where its operands are, the
+// kind it works on, and whether it branches on its result.
+type variant struct {
+	code   instr.Opcode
+	mode   mode
+	kind   types.Kind
+	branch bool
+}
+
 // block is what the code at a leader is entered with.
 type block struct {
 	stack []operand
@@ -473,10 +482,10 @@ func (i *Interpreter) materializeFrames() {
 	i.reclaim(i.registers.base)
 }
 
-// give makes the running frame, yielded at the start of a block whose operands
+// spill makes the running frame, yielded at the start of a block whose operands
 // are of stack, a stack one that goes on at that start: every operand is in its
 // position there, while materialize goes on at the node the block starts with.
-func (i *Interpreter) give(stack []types.Kind) {
+func (i *Interpreter) spill(stack []types.Kind) {
 	if i.fp > 1 && i.frames[i.fp-2].phase != stacked {
 		i.frames[i.fp-2].phase = waiting
 	}
@@ -552,9 +561,9 @@ func (i *Interpreter) bridgeCall(n *node) *node {
 	return i.bridge(n, top)
 }
 
-// restore finds the operand stack before the node watch, from the start of the
+// rewalk finds the operand stack before the node watch, from the start of the
 // block it is in: what a frame that stands at the node ran at least once.
-func (c *registerCompiler) restore(ip int) []operand {
+func (c *registerCompiler) rewalk(ip int) []operand {
 	for c.u.regEntries[ip] == nil || c.blocks[ip] == nil || c.u.regEntries[ip].node == nil || c.u.regEntries[ip].node.id > c.watch {
 		if ip--; ip < 0 || c.watch > c.last {
 			c.pass()
@@ -603,7 +612,7 @@ func (c *registerCompiler) walk(ip int) {
 		if c.live {
 			c.protect()
 			if len(c.slots)+len(c.stack) >= maxRegisters {
-				c.leave()
+				c.deopt()
 			} else {
 				c.lower()
 			}
@@ -618,7 +627,7 @@ func (c *registerCompiler) walk(ip int) {
 	switch {
 	case !c.live:
 	case c.u.addr != 0:
-		c.leave()
+		c.deopt()
 	default:
 		c.emit(node{run: regDone})
 	}
@@ -635,7 +644,7 @@ func (c *registerCompiler) arrive() {
 	b := c.blocks[c.ip]
 	if b == nil || b.leaves || len(c.slots)+len(b.stack) >= maxRegisters {
 		if fell {
-			c.leave()
+			c.deopt()
 		}
 		c.live = false
 		return
@@ -666,7 +675,7 @@ func (c *registerCompiler) resolve(edges map[int]int) {
 		boxed := start != nil && c.converts(b)
 		if start == nil {
 			start = c.next
-			c.leave()
+			c.deopt()
 		}
 		if boxed || jump == nil && c.headers[e.ip] {
 			first := c.next
@@ -686,8 +695,8 @@ func (c *registerCompiler) resolve(edges map[int]int) {
 	}
 }
 
-// leave hands the rest of the block to stack code.
-func (c *registerCompiler) leave() {
+// deopt hands the rest of the block to stack code.
+func (c *registerCompiler) deopt() {
 	c.emit(node{run: regDeopt})
 	c.live = false
 }
@@ -711,7 +720,7 @@ func (c *registerCompiler) lower() {
 	case instr.CONST_GET:
 		v, word, ok := c.module.Constant(int(inst.Operand(0)))
 		if !ok {
-			c.leave()
+			c.deopt()
 			return
 		}
 		c.push(operand{loc: inConst, kind: v.Kind, imm: word, ref: v.Ref, typ: v.Type, n: v.Int, known: v.Const})
@@ -750,7 +759,7 @@ func (c *registerCompiler) lower() {
 			c.exec(pops, nil)
 			c.live = false
 		} else {
-			c.leave()
+			c.deopt()
 		}
 	default:
 		c.operate(inst)
@@ -761,7 +770,7 @@ func (c *registerCompiler) lower() {
 func (c *registerCompiler) operate(inst instr.Instruction) {
 	eff, ok := c.module.Step(inst, c)
 	if !ok {
-		c.leave()
+		c.deopt()
 		return
 	}
 	code := inst.Opcode()
@@ -802,7 +811,7 @@ func (c *registerCompiler) value(code instr.Opcode, eff transform.Effect) {
 	if boxed {
 		form.kind = types.KindAny
 	}
-	c.operands(&n, &form, row, low)
+	c.locate(&n, &form, row, low)
 
 	if br, negate, ok := c.decides(row, yields); ok {
 		c.flush(0, low)
@@ -884,7 +893,7 @@ func (c *registerCompiler) operation(n node, form variant) *node {
 // load pushes slot s, which stays there until something reads or keeps it.
 func (c *registerCompiler) load(s int) {
 	if s >= len(c.slots) {
-		c.leave()
+		c.deopt()
 		return
 	}
 	t := c.slots[s]
@@ -904,7 +913,7 @@ func (c *registerCompiler) load(s int) {
 func (c *registerCompiler) store(s int) {
 	top := len(c.stack) - 1
 	if top < 0 || s >= len(c.slots) {
-		c.leave()
+		c.deopt()
 		return
 	}
 	declared, o := c.slots[s], c.stack[top]
@@ -913,7 +922,7 @@ func (c *registerCompiler) store(s int) {
 		return
 	}
 	if !o.fits(declared) {
-		c.leave()
+		c.deopt()
 		return
 	}
 	for j := range top {
@@ -946,7 +955,7 @@ func (c *registerCompiler) store(s int) {
 func (c *registerCompiler) global(inst instr.Instruction) {
 	declared, ok := c.declared(inst)
 	if !ok {
-		c.leave()
+		c.deopt()
 		return
 	}
 	low := len(c.stack)
@@ -958,7 +967,7 @@ func (c *registerCompiler) assign(inst instr.Instruction) {
 	top := len(c.stack) - 1
 	declared, ok := c.declared(inst)
 	if !ok || top < 0 || !c.stack[top].fits(declared) {
-		c.leave()
+		c.deopt()
 		return
 	}
 	o := c.stack[top]
@@ -974,7 +983,7 @@ func (c *registerCompiler) assign(inst instr.Instruction) {
 func (c *registerCompiler) shuffle(code instr.Opcode) {
 	top := len(c.stack) - 1
 	if top < 0 || code == instr.SWAP && top < 1 {
-		c.leave()
+		c.deopt()
 		return
 	}
 	o := c.stack[top]
@@ -1002,7 +1011,7 @@ func (c *registerCompiler) shuffle(code instr.Opcode) {
 func (c *registerCompiler) choose(inst instr.Instruction) {
 	top := len(c.stack) - 1
 	if top < 0 || c.stack[top].kind.Repr() != types.KindI32 {
-		c.leave()
+		c.deopt()
 		return
 	}
 	a := c.read(top)
@@ -1029,14 +1038,14 @@ func (c *registerCompiler) choose(inst instr.Instruction) {
 func (c *registerCompiler) call(inst instr.Instruction) {
 	eff, ok := c.module.Step(inst, c)
 	if !ok {
-		c.leave()
+		c.deopt()
 		return
 	}
 	top, low := len(c.stack)-1, len(c.stack)-eff.Pops
 	callee := c.stack[top]
 	fn := callee.typ.(*types.FunctionType)
 	if !c.passes(low, fn.Params) {
-		c.leave()
+		c.deopt()
 		return
 	}
 	tail := inst.Opcode() == instr.RETURN_CALL
@@ -1085,7 +1094,7 @@ func (c *registerCompiler) ret() {
 	}
 	low := len(c.stack) - len(returns)
 	if c.u.addr == 0 || low < 0 || !c.passes(low, returns) {
-		c.leave()
+		c.deopt()
 		return
 	}
 	c.refer(low, returns)
@@ -1109,7 +1118,7 @@ func (c *registerCompiler) ret() {
 func (c *registerCompiler) resume(inst instr.Instruction) {
 	eff, ok := c.module.Step(inst, c)
 	if !ok {
-		c.leave()
+		c.deopt()
 		return
 	}
 	top, low := len(c.stack)-1, len(c.stack)-eff.Pops
@@ -1123,7 +1132,7 @@ func (c *registerCompiler) resume(inst instr.Instruction) {
 	if !c.passes(low, params) || slices.ContainsFunc(tags, func(tag uint64) bool {
 		return int(tag) >= len(c.module.Tags) || c.module.Tags[tag].Type == nil
 	}) {
-		c.leave()
+		c.deopt()
 		return
 	}
 	c.refer(low, params)
@@ -1148,14 +1157,14 @@ func (c *registerCompiler) resume(inst instr.Instruction) {
 func (c *registerCompiler) suspend(inst instr.Instruction) {
 	eff, ok := c.module.Step(inst, c)
 	if !ok {
-		c.leave()
+		c.deopt()
 		return
 	}
 	index := inst.Operand(0)
 	params := c.module.Tags[index].Type.Params
 	low := len(c.stack) - eff.Pops
 	if !c.passes(low, params) {
-		c.leave()
+		c.deopt()
 		return
 	}
 	c.refer(low, params)
@@ -1173,7 +1182,7 @@ func (u *function) operands(n *node) []operand {
 	}
 	c := *u.compiler
 	c.watch = n.id
-	stack := c.restore(int(n.ip))
+	stack := c.rewalk(int(n.ip))
 	// Few nodes are met; code that meets many deep ones keeps what the budget holds.
 	if u.compiler.budget -= operandCost * len(stack); u.compiler.budget > 0 {
 		if n.link == nil {
@@ -1448,9 +1457,9 @@ func (c *registerCompiler) representation(code instr.Opcode, low int, yields []t
 	return types.KindAny
 }
 
-// operands gives n the places of its operands: a constant of a binary numeric
+// locate gives n the places of its operands: a constant of a binary numeric
 // operation is immediate, and more than three operands are contiguous.
-func (c *registerCompiler) operands(n *node, form *variant, row instr.Type, low int) {
+func (c *registerCompiler) locate(n *node, form *variant, row instr.Type, low int) {
 	switch pops := len(c.stack) - low; {
 	case pops > 3:
 		c.flush(low, len(c.stack))

@@ -9,15 +9,6 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// variant names a form of a value node: its opcode, where its operands are, the
-// kind it works on, and whether it branches on its result.
-type variant struct {
-	code   instr.Opcode
-	mode   mode
-	kind   types.Kind
-	branch bool
-}
-
 // registerHandlers holds the handler of every form of the declared opcodes. init
 // fills it, as a handler that leaves register code reaches the compiler.
 var registerHandlers map[variant]handler
