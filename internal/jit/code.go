@@ -178,11 +178,3 @@ func (c *Code) Free() error {
 func (c *Code) holds(pc uintptr) bool {
 	return pc >= c.native && pc < c.native+uintptr(c.size)
 }
-
-func (c *Code) invalidate(epoch uint64) {
-	c.invalidated.Store(epoch)
-}
-
-func (c *Code) invalidatedAt() uint64 {
-	return c.invalidated.Load()
-}

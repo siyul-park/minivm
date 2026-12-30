@@ -247,7 +247,7 @@ func (e *engine) drain(i *Interpreter) {
 
 // drop unpublishes code, whose assumption was refuted.
 func (e *engine) drop(i *Interpreter, code *jit.Code) {
-	e.shared.cache.Drop(code)
+	e.shared.cache.Invalidate(code.Address, code.IP, code.OSR)
 	if s := i.functions[code.Address].nativeEntry(code.IP, code.OSR); s != nil && !s.hidden {
 		s.rest()
 	}

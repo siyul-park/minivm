@@ -20,7 +20,7 @@ type Cache struct {
 	// codes publishes one atomic pointer per address.
 	codes []atomic.Pointer[Code]
 	// osr publishes OSR code per (address, IP): never a call target, so it
-	// is never in natives, and is looked up only through Find or CodeAt.
+	// is never in natives, and is looked up only through Find or At.
 	osr map[key]*Code
 	// resumes is the table native code enters each frame of a suspended
 	// continuation's image through: the address of a rewind entry of
@@ -107,35 +107,20 @@ func (s *Cache) Code(address int) *Code {
 	return s.codes[address].Load()
 }
 
-// CodeAt returns the published OSR code at (address, ip), or nil. Unlike
-// Code, it takes the mutex.
-func (s *Cache) CodeAt(address, ip int) *Code {
+// At returns the published code at (address, ip), a loop header's or, without
+// loop, the function's, or nil. With loop it takes the mutex.
+func (s *Cache) At(address, ip int, loop bool) *Code {
+	if !loop {
+		return s.Code(address)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.osr[key{address, ip}]
 }
 
-// At returns the published code at (address, ip), a loop header's or, without
-// loop, the function's, or nil.
-func (s *Cache) At(address, ip int, loop bool) *Code {
-	if loop {
-		return s.CodeAt(address, ip)
-	}
-	return s.Code(address)
-}
-
 // Native reports whether native code calls the function at address directly.
 func (s *Cache) Native(address int) bool {
 	return s.Code(address) != nil
-}
-
-// Drop is Invalidate or InvalidateAt of c.
-func (s *Cache) Drop(c *Code) {
-	if c.OSR {
-		s.InvalidateAt(c.Address, c.IP)
-	} else {
-		s.Invalidate(c.Address)
-	}
 }
 
 // Find returns the published or invalidated code whose range holds pc, or nil.
@@ -193,39 +178,33 @@ func (s *Cache) Publish(c *Code) bool {
 	return installed
 }
 
-// Invalidate clears natives[address] and its rewind entries and moves the
-// published code to the invalidated list; a no-op when nothing is published at address. An invalidated
-// code stays findable until Reclaim: suspended activations still run it.
-func (s *Cache) Invalidate(address int) {
+// Invalidate unpublishes the code at (address, ip), as At names it: it
+// withdraws the code's rewind entries and moves it to the invalidated list; a
+// no-op when none is published there. Invalidated code stays findable until
+// Reclaim: suspended activations still run it.
+func (s *Cache) Invalidate(address, ip int, loop bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if address < 0 || address >= len(s.codes) {
-		return
+	var c *Code
+	if loop {
+		k := key{address, ip}
+		if c = s.osr[k]; c == nil {
+			return
+		}
+		delete(s.osr, k)
+	} else {
+		if c = s.Code(address); c == nil {
+			return
+		}
+		atomic.StoreUintptr(&s.natives[address], 0)
+		s.codes[address].Store(nil)
 	}
-	c := s.codes[address].Load()
-	if c == nil {
-		return
-	}
-	atomic.StoreUintptr(&s.natives[address], 0)
-	s.codes[address].Store(nil)
 	s.enter(c, false)
-	s.invalidate(c)
-}
-
-// InvalidateAt moves the published OSR code at (address, ip) to the invalidated
-// list; a no-op when nothing is published there. An invalidated code stays
-// findable until Reclaim.
-func (s *Cache) InvalidateAt(address, ip int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	k := key{address, ip}
-	c, ok := s.osr[k]
-	if !ok {
-		return
-	}
-	delete(s.osr, k)
-	s.enter(c, false)
-	s.invalidate(c)
+	epoch := s.epoch.Load() + 1
+	c.invalidated.Store(epoch)
+	s.epoch.Store(epoch)
+	s.invalidated = append(s.invalidated, c)
+	s.pending.Add(1)
 }
 
 // Attach registers a Reader that has observed the current epoch: no code
@@ -233,7 +212,8 @@ func (s *Cache) InvalidateAt(address, ip int) {
 func (s *Cache) Attach() *Reader {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r := newReader(s, s.currentEpoch())
+	r := &Reader{cache: s}
+	r.seen.Store(s.epoch.Load())
 	s.readers = append(s.readers, r)
 	return r
 }
@@ -250,10 +230,10 @@ func (s *Cache) Reclaim() error {
 	s.mu.Lock()
 	floor := s.epoch.Load()
 	for _, r := range s.readers {
-		floor = min(floor, r.seenEpoch())
+		floor = min(floor, r.seen.Load())
 	}
 	n := 0
-	for n < len(s.invalidated) && s.invalidated[n].invalidatedAt() <= floor {
+	for n < len(s.invalidated) && s.invalidated[n].invalidated.Load() <= floor {
 		n++
 	}
 	freed := slices.Clone(s.invalidated[:n])
@@ -319,21 +299,20 @@ func (r *Reader) Find(pc uintptr) *Code {
 // steady quiescent point issues no store.
 func (r *Reader) Quiesce() {
 	r.found = nil
-	e := r.cache.currentEpoch()
-	if r.seenEpoch() != e {
+	e := r.cache.epoch.Load()
+	if r.seen.Load() != e {
 		r.seen.Store(e)
 	}
 }
 
 // Detach unregisters r; its interpreter must hold no code from then on.
 func (r *Reader) Detach() {
-	r.cache.detach(r)
-}
-
-func newReader(cache *Cache, epoch uint64) *Reader {
-	r := &Reader{cache: cache}
-	r.seen.Store(epoch)
-	return r
+	s := r.cache
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if k := slices.Index(s.readers, r); k >= 0 {
+		s.readers = slices.Delete(s.readers, k, k+1)
+	}
 }
 
 // enter publishes c's rewind entries, or, with on false, withdraws those
@@ -350,28 +329,4 @@ func (s *Cache) enter(c *Code, on bool) {
 			s.writers[at].Store(nil)
 		}
 	}
-}
-
-func (s *Cache) invalidate(c *Code) {
-	e := s.currentEpoch() + 1
-	c.invalidate(e)
-	s.epoch.Store(e)
-	s.invalidated = append(s.invalidated, c)
-	s.pending.Add(1)
-}
-
-func (s *Cache) currentEpoch() uint64 {
-	return s.epoch.Load()
-}
-
-func (s *Cache) detach(r *Reader) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if k := slices.Index(s.readers, r); k >= 0 {
-		s.readers = slices.Delete(s.readers, k, k+1)
-	}
-}
-
-func (r *Reader) seenEpoch() uint64 {
-	return r.seen.Load()
 }

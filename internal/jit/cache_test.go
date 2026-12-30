@@ -65,29 +65,20 @@ func TestCache_Code(t *testing.T) {
 	require.Nil(t, s.Code(2))
 }
 
-func TestCache_CodeAt(t *testing.T) {
-	s := jit.NewCache(2)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-
-	require.Nil(t, s.CodeAt(1, 12))
-	c := osrCode(t, 1, 12)
-	require.True(t, s.Publish(c))
-	require.Equal(t, c, s.CodeAt(1, 12))
-	// An OSR code is never a call target: it never reaches the ordinary
-	// per-address publish path Code reads.
-	require.Nil(t, s.Code(1))
-}
-
 func TestCache_At(t *testing.T) {
 	s := jit.NewCache(2)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 
+	require.Nil(t, s.At(1, 12, true))
 	body, loop := code(t, 1), osrCode(t, 1, 12)
-	require.True(t, s.Publish(body))
 	require.True(t, s.Publish(loop))
-
-	require.Equal(t, body, s.At(1, 0, false))
 	require.Equal(t, loop, s.At(1, 12, true))
+	// An OSR code is never a call target: it never reaches the ordinary
+	// per-address publish path Code reads.
+	require.Nil(t, s.Code(1))
+
+	require.True(t, s.Publish(body))
+	require.Equal(t, body, s.At(1, 0, false))
 	require.Nil(t, s.At(1, 4, true))
 }
 
@@ -99,21 +90,6 @@ func TestCache_Native(t *testing.T) {
 	require.False(t, s.Native(1))
 	require.True(t, s.Publish(code(t, 1)))
 	require.True(t, s.Native(1))
-}
-
-func TestCache_Drop(t *testing.T) {
-	s := jit.NewCache(2)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-
-	body, loop := code(t, 1), osrCode(t, 1, 12)
-	require.True(t, s.Publish(body))
-	require.True(t, s.Publish(loop))
-
-	s.Drop(loop)
-	require.Nil(t, s.CodeAt(1, 12))
-	require.Equal(t, body, s.Code(1))
-	s.Drop(body)
-	require.Nil(t, s.Code(1))
 }
 
 func TestCache_Find(t *testing.T) {
@@ -173,7 +149,7 @@ func TestCache_Publish(t *testing.T) {
 		require.Same(t, later, s.Writer(1+jit.Rewinds))
 
 		// The withdrawn code keeps the slot another code took.
-		s.Invalidate(0)
+		s.Invalidate(0, 0, false)
 		require.Equal(t, []uintptr{later.Native() + 4, 0}, resumes(s, 1+jit.Rewinds, 2))
 		require.Nil(t, s.Writer(2))
 	})
@@ -187,7 +163,7 @@ func TestCache_Publish(t *testing.T) {
 		require.True(t, s.Publish(c))
 		require.Equal(t, []uintptr{c.Native()}, resumes(s, 1))
 
-		s.InvalidateAt(0, 12)
+		s.Invalidate(0, 12, true)
 		require.Equal(t, []uintptr{0}, resumes(s, 1))
 		require.Nil(t, s.Writer(1))
 	})
@@ -207,7 +183,7 @@ func TestCache_Publish(t *testing.T) {
 
 		c := osrCode(t, 1, 12)
 		require.True(t, s.Publish(c))
-		require.Equal(t, c, s.CodeAt(1, 12))
+		require.Equal(t, c, s.At(1, 12, true))
 		require.Nil(t, s.Code(1))
 	})
 
@@ -220,7 +196,7 @@ func TestCache_Publish(t *testing.T) {
 
 		second := osrCode(t, 0, 12)
 		require.False(t, s.Publish(second))
-		require.Equal(t, first, s.CodeAt(0, 12))
+		require.Equal(t, first, s.At(0, 12, true))
 		require.NoError(t, second.Free())
 	})
 
@@ -232,8 +208,8 @@ func TestCache_Publish(t *testing.T) {
 		b := osrCode(t, 0, 40)
 		require.True(t, s.Publish(a))
 		require.True(t, s.Publish(b))
-		require.Equal(t, a, s.CodeAt(0, 12))
-		require.Equal(t, b, s.CodeAt(0, 40))
+		require.Equal(t, a, s.At(0, 12, true))
+		require.Equal(t, b, s.At(0, 40, true))
 	})
 
 	t.Run("installs an OSR code whose header sits at IP 0 as OSR, not as ordinary entry code", func(t *testing.T) {
@@ -242,7 +218,7 @@ func TestCache_Publish(t *testing.T) {
 
 		c := osrCode(t, 0, 0)
 		require.True(t, s.Publish(c))
-		require.Equal(t, c, s.CodeAt(0, 0))
+		require.Equal(t, c, s.At(0, 0, true))
 		require.Nil(t, s.Code(0))
 	})
 
@@ -265,8 +241,8 @@ func TestCache_Publish(t *testing.T) {
 			go func(c *jit.Code) {
 				defer wg.Done()
 				s.Publish(c)
-				_ = s.CodeAt(addr, 12)
-				s.InvalidateAt(addr, 12)
+				_ = s.At(addr, 12, true)
+				s.Invalidate(addr, 12, true)
 			}(osr)
 		}
 		for range 4 {
@@ -292,7 +268,7 @@ func TestCache_Invalidate(t *testing.T) {
 		c := code(t, 0)
 		require.True(t, s.Publish(c))
 
-		s.Invalidate(0)
+		s.Invalidate(0, 0, false)
 		require.Nil(t, s.Code(0))
 		require.Equal(t, c, s.Find(c.Entry()))
 
@@ -305,7 +281,7 @@ func TestCache_Invalidate(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
 		require.True(t, s.Publish(code(t, 0, jit.Rewind{Mark: 1, Offset: 4})))
-		s.Invalidate(0)
+		s.Invalidate(0, 0, false)
 		require.Equal(t, []uintptr{0}, resumes(s, 1))
 	})
 
@@ -313,7 +289,7 @@ func TestCache_Invalidate(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		s.Invalidate(0)
+		s.Invalidate(0, 0, false)
 		require.Nil(t, s.Code(0))
 	})
 
@@ -322,13 +298,10 @@ func TestCache_Invalidate(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
 		require.NotPanics(t, func() {
-			s.Invalidate(-1)
-			s.Invalidate(1)
+			s.Invalidate(-1, 0, false)
+			s.Invalidate(1, 0, false)
 		})
 	})
-}
-
-func TestCache_InvalidateAt(t *testing.T) {
 	t.Run("clears the published OSR code and keeps it findable while invalidated", func(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
@@ -336,17 +309,32 @@ func TestCache_InvalidateAt(t *testing.T) {
 		c := osrCode(t, 0, 12)
 		require.True(t, s.Publish(c))
 
-		s.InvalidateAt(0, 12)
-		require.Nil(t, s.CodeAt(0, 12))
+		s.Invalidate(0, 12, true)
+		require.Nil(t, s.At(0, 12, true))
 		require.Equal(t, c, s.Find(c.Entry()))
 	})
 
-	t.Run("is a no-op when nothing is published there", func(t *testing.T) {
+	t.Run("is a no-op when nothing is published at the loop header", func(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		s.InvalidateAt(0, 12)
-		require.Nil(t, s.CodeAt(0, 12))
+		s.Invalidate(0, 12, true)
+		require.Nil(t, s.At(0, 12, true))
+	})
+
+	t.Run("leaves the other code of the function published", func(t *testing.T) {
+		s := jit.NewCache(2)
+		t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+		body, loop := code(t, 1), osrCode(t, 1, 12)
+		require.True(t, s.Publish(body))
+		require.True(t, s.Publish(loop))
+
+		s.Invalidate(1, 12, true)
+		require.Nil(t, s.At(1, 12, true))
+		require.Equal(t, body, s.Code(1))
+		s.Invalidate(1, 0, false)
+		require.Nil(t, s.Code(1))
 	})
 }
 
@@ -356,7 +344,7 @@ func TestCache_Attach(t *testing.T) {
 
 	c := code(t, 0)
 	require.True(t, s.Publish(c))
-	s.Invalidate(0)
+	s.Invalidate(0, 0, false)
 
 	// A reader attached after the invalidation never saw c.
 	s.Attach()
@@ -371,10 +359,10 @@ func TestCache_Reclaim(t *testing.T) {
 
 		c := code(t, 0)
 		require.True(t, s.Publish(c))
-		s.Invalidate(0)
+		s.Invalidate(0, 0, false)
 		o := osrCode(t, 0, 12)
 		require.True(t, s.Publish(o))
-		s.InvalidateAt(0, 12)
+		s.Invalidate(0, 12, true)
 
 		require.NoError(t, s.Reclaim())
 		require.Nil(t, s.Find(c.Entry()))
@@ -388,7 +376,7 @@ func TestCache_Reclaim(t *testing.T) {
 
 		c := code(t, 0)
 		require.True(t, s.Publish(c))
-		s.Invalidate(0)
+		s.Invalidate(0, 0, false)
 
 		require.NoError(t, s.Reclaim())
 		require.Equal(t, c, s.Find(c.Entry()))
@@ -436,7 +424,7 @@ func TestReader_Find(t *testing.T) {
 		require.True(t, s.Publish(c))
 		require.Equal(t, c, r.Find(c.Entry()))
 
-		s.Invalidate(0)
+		s.Invalidate(0, 0, false)
 		require.NoError(t, s.Reclaim())
 		require.Equal(t, c, r.Find(c.Entry()))
 
@@ -453,13 +441,13 @@ func TestReader_Quiesce(t *testing.T) {
 
 	before := code(t, 0)
 	require.True(t, s.Publish(before))
-	s.Invalidate(0)
+	s.Invalidate(0, 0, false)
 	r.Quiesce()
 
 	// Invalidated after r's quiescent point: r may still run it.
 	after := code(t, 1)
 	require.True(t, s.Publish(after))
-	s.Invalidate(1)
+	s.Invalidate(1, 0, false)
 
 	require.NoError(t, s.Reclaim())
 	require.Nil(t, s.Find(before.Entry()))
@@ -473,7 +461,7 @@ func TestReader_Detach(t *testing.T) {
 
 	c := code(t, 0)
 	require.True(t, s.Publish(c))
-	s.Invalidate(0)
+	s.Invalidate(0, 0, false)
 
 	r.Detach()
 	require.NoError(t, s.Reclaim())

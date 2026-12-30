@@ -172,17 +172,17 @@ func TestCode_Invalidated(t *testing.T) {
 		c := code(t, 0)
 		require.True(t, s.Publish(c))
 
-		s.Invalidate(0)
+		s.Invalidate(0, 0, false)
 		require.True(t, c.Invalidated())
 	})
 
-	t.Run("is true once InvalidateAt clears an OSR code", func(t *testing.T) {
+	t.Run("is true once Invalidate clears an OSR code", func(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 		c := osrCode(t, 0, 12)
 		require.True(t, s.Publish(c))
 
-		s.InvalidateAt(0, 12)
+		s.Invalidate(0, 12, true)
 		require.True(t, c.Invalidated())
 	})
 }
