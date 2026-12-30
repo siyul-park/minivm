@@ -397,7 +397,7 @@ A handler entry (`instr.Handler`) covers the byte range `[Start, End)` and catch
 
 A handler receives the thrown value unchanged; a trap or a host error arrives as an `Error` whose code is `interp.ErrorCode(err)`. `ERROR_CODE` and `ERROR_GET` trap `ErrTypeMismatch` on a value that is not an `Error`. `guides/lower-exceptions.md` lowers source constructs onto these rules.
 
-A handler that receives an `Error` without frames first records the active ones on it, innermost first, as `RuntimeError.Frames` reports them had the error escaped: a trap, a host error, or a thrown `Error` alike, in both tiers. A rethrown `Error` keeps the frames of its first raise.
+A handler that receives an `Error` without frames first records the active ones on it, innermost first, as `RuntimeError.Frames` reports them had the error escaped: a trap, a host error, or a thrown `Error` alike, in every tier. A rethrown `Error` keeps the frames of its first raise.
 
 Every tier traps at the same instruction with the same error, resource limits apart: the tiers push, box and release values at different instructions, so against `WithStack` and `WithHeapLimit` one can trap earlier or later than another, or not at all.
 

@@ -1,4 +1,5 @@
-// Package interp executes verified programs and connects them to Go.
+// Package interp executes verified programs and connects them to Go. A function
+// runs as stack code, register code, or native code (docs/architecture.md).
 //
 // Prefer the highest layer that fits; docs/host-integration.md owns the
 // contracts:
@@ -211,11 +212,10 @@ type overdraft struct {
 	err  *types.Error
 }
 
-// Every tier runs on one budget, counted in grain to the unit of work: a
-// call or a back edge, beside a share for each instruction. Frame entries, taken
-// back edges, and resumes spend work from left as their last step; register code
-// takes what its blocks cost. Once left runs out, dispatch refills it, which is
-// the only safepoint.
+// The budget (docs/architecture.md, Budget) is counted in grain to the unit of
+// work. Frame entries, taken back edges, resumes, and caught throws spend it
+// from left as their last step; register code takes what its blocks cost. Once
+// left runs out, dispatch refills it.
 
 // grain is the sixteenths of a unit of work the budget counts in: a call or a
 // back edge costs a unit and a sixteenth for each instruction of what it enters,
@@ -298,9 +298,9 @@ func WithHeapLimit(val int) Option {
 }
 
 // WithTick sets the execution tick interval, in units of work: a call, a taken
-// back edge, or a resume costs one, and each instruction adds a sixteenth. Fuel,
-// the hook, and the profiler run once per tick. A tick of 1 runs them at every
-// instruction boundary, in stack code.
+// back edge, a resume, or a caught throw costs one, and each instruction adds a
+// sixteenth. Fuel, the hook, and the profiler run once per tick. A tick of 1 runs
+// them at every instruction boundary, in stack code.
 func WithTick(val int) Option {
 	return func(o *option) { o.tick = val }
 }

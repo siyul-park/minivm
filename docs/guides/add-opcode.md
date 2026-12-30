@@ -80,7 +80,7 @@ An opcode the native tier does not lower stays an `exec` and is handled by the e
 
 A new lowering `MUST`:
 
-- call `compile.Site.Serve` before it emits a row when it cannot lower the operation as it stands;
+- call `compile.Driver.Serve` before it emits a row when it cannot lower the operation as it stands;
 - preserve the stack-code ownership and failure semantics;
 - use the runtime contract in `jit-internals.md` rather than duplicate interpreter behavior.
 

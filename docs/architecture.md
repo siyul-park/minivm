@@ -21,7 +21,7 @@ Bytecode is what the VM executes, SSA is the meaning to optimize, and the machin
 | `program` | bytecode, builders, linking, verification boundary |
 | `interp` | runtime state, stack and register code with their compilers, host calls |
 | `task` | async task scheduler over continuations (`interp.Scheduler`): scopes, channels, `Blocking`, worker isolates |
-| `internal/codegen` | the generated handler tables of both interpreter tiers, from the declarations in `interp/ops.go` |
+| `internal/codegen` | the generated handler tables of the stack and register tiers, from the declarations in `interp/ops.go` |
 | `internal/cfg` | control-flow graph of bytecode: blocks, edges, loop headers |
 | `internal/graph` | CFG analysis |
 | `internal/ssa` | SSA IR and verification |
@@ -60,7 +60,19 @@ Behavior `MUST` follow dominant ownership, not import convenience; an owner `MUS
 program → Link? → optimize? → interp.New (Verify of a Clone) → interpreter ⇄ native
 ```
 
-Stack execution is the semantic baseline. On ARM64 the JIT, on by default (`WithThreshold`), may compile hot functions; native execution returns to stack execution at unsupported or non-native boundaries.
+Stack code is the semantic baseline. A function runs in one of three tiers; `interp`'s `function.handlers[tier][ip]` holds what runs a frame there, the highest tier that has a handler is the active one, and a tier that declines a frame runs the one below.
+
+| Tier | Operands live in | Code | Made | Owner |
+|---|---|---|---|---|
+| stack | the VM stack | a handler per instruction | when the function is bound | `interp`: `ops.go`, `stack.go`, `stack_ops.go` |
+| register | the registers of a frame | linked nodes, each a handler | for a function with a loop at its first entry, else its second | `interp`: `ops.go`, `register.go`, `register_ops.go` |
+| native | machine registers, ARM64 | `jit.Code` | once work at a native entry reaches `WithThreshold`; the JIT is on by default | `internal/jit/compile`, `internal/jit/arm64`; entered by `interp` (`jit.go`, `policy.go`) |
+
+Native code returns to stack code at what it does not support.
+
+## Budget
+
+Every tier runs on one budget. A call, a taken back edge, a resume, and a caught throw cost one unit, and each instruction adds a sixteenth; a `RESUME` clause that branches back is a back edge. Native code counts the SSA operations it emits instead, so its units differ (`jit-internals.md` Ledger, Ticks). When a share is spent the frame leaves its code and `dispatch` refills it: the only safepoint, where cancellation, fuel, the hook, and the profiler run. Every loop spends, so none runs past a safepoint.
 
 ## Runtime
 

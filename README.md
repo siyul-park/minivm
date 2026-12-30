@@ -61,7 +61,7 @@ minivm keeps the execution model explicit: bytecode in, verified runtime, typed 
 | Embeddable runtime | First-class functions, locals, globals, closures, refs, strings, arrays, structs, maps, continuations, and structured errors |
 | Host integration | Typed `HostFunction` calls plus `Marshal` and `Unmarshal` for ordinary Go values |
 | Resource control | Stack, heap, frame, fuel, context, hook, and debugger controls |
-| Fast baseline | Closure-threaded dispatch with low steady-state allocation |
+| Tiered execution | Stack code, register code, and ARM64 native code for what stays hot |
 | Semantic baseline | Stack interpreter with explicit resource controls |
 | Safe admission | Static bytecode verification before execution |
 
