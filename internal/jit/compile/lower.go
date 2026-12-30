@@ -208,7 +208,7 @@ func Lower(manager *pass.Manager, f *ssa.Function, u Unit, m Machine) (jit.Assem
 		return jit.Assembly{}, err
 	}
 	out := jit.Assembly{
-		Bytes: code, Results: completion(f),
+		Bytes: code, Results: completion(f), Worth: l.worth(),
 		Registers: l.layout.Registers, Arguments: l.layout.Arguments, Borrows: l.layout.Borrows,
 	}
 	var ok bool
@@ -393,6 +393,17 @@ func newLowering(manager *pass.Manager, f *ssa.Function, u Unit, m Machine) (*lo
 	l.a.Reserve(m.Reserve()...)
 	l.a.ReserveSlots(len(l.homes))
 	return l, nil
+}
+
+// worth is the Worth of the emitted code, rounded up.
+func (l *lowering) worth() int64 {
+	var units, loops int64
+	for _, w := range l.weights {
+		if w > 0 {
+			units, loops = units+w, loops+1
+		}
+	}
+	return 1 + units + (jit.PriceCall*(int64(len(l.returns))+loops)+jit.Scale-1)/jit.Scale
 }
 
 // call is what every call of op has, and the id of the exit map of the

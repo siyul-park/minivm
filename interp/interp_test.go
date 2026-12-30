@@ -4543,6 +4543,41 @@ func midCallHeader(refused bool) func(*testing.T) *program.Program {
 	}
 }
 
+// allocatingCaller makes 30 strings and calls a function that loops 64 times,
+// rounds times.
+func allocatingCaller(rounds uint64) func(*testing.T) *program.Program {
+	return func(*testing.T) *program.Program {
+		body := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, []types.Type{types.TypeI32()}, func(b *instr.Builder) {
+			repeated(b, 64, func() {})
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		})
+		code := assembledBy(func(b *instr.Builder) {
+			work := func() {
+				for range 30 {
+					b.Emit(instr.CONST_GET, 1).Emit(instr.CONST_GET, 1).Emit(instr.STRING_CONCAT).Emit(instr.DROP)
+				}
+				b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
+			}
+			if rounds == 1 {
+				work()
+			} else {
+				repeated(b, rounds, work)
+			}
+			b.Emit(instr.I32_CONST, 1)
+		})
+		return program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(body, types.String("a")))
+	}
+}
+
+// repeated emits a loop that runs body n times, counting in local 0.
+func repeated(b *instr.Builder, n uint64, body func()) {
+	loop, done := b.Label(), b.Label()
+	b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+	body()
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+	b.Bind(done)
+}
+
 // wideArgument adds the low word of an i64 accumulator beyond the inline
 // range over 200 calls of a callee that borrows it as an any.
 func wideArgument() *program.Program {
@@ -12632,6 +12667,9 @@ func TestWithThreshold(t *testing.T) {
 			// Each call bridges the two string operations it makes.
 			{"a callee its own calls pay for", amortized, each("bridge", 2*amortizedCalls)},
 			{"a caller its served calls outweigh", servedCalls, givenUp},
+			// Its callee's work pays for the callee alone, which stays native.
+			{"a module that allocates beside a hot callee", allocatingCaller(1), record{entries: settledRuns}},
+			{"a module loop that allocates beside a hot callee", allocatingCaller(4), record{entries: 4 * settledRuns}},
 			{"a loop header that always bridges", iterating, givenUp},
 			// It falls back to stack code at each resume it makes.
 			{"a module that suspends each run", resumer, givenUp},

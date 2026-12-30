@@ -125,12 +125,12 @@ const nativeStack = 1 << 20
 // budget is the work units between safepoints of an unmetered interpreter.
 const budget = 1 << 16
 
-// The ledger prices of a served exit (jit.Ledger.Charge), in jit.Scale units
-// of work; docs/jit-internals.md (Prices) derives them.
+// The ledger prices of a served exit (jit.Ledger.Charge), besides
+// jit.PriceCall, in jit.Scale units of work; docs/jit-internals.md (Prices)
+// derives them.
 const (
 	priceBridge   int64 = jit.Scale * 24 / 10
 	priceRelease  int64 = jit.Scale * 3 / 4
-	priceCall     int64 = jit.Scale * 7 / 2
 	priceCallout  int64 = jit.Scale * 7 / 4
 	priceCast     int64 = jit.Scale * 6 / 5
 	priceFallback int64 = jit.Scale * 72 / 10
@@ -367,7 +367,7 @@ func (e *engine) enter(i *Interpreter, s *site, code *jit.Code) bool {
 	}
 	// Rewinding an image costs what the interpreter's own restore does, and a
 	// crossing from a caller that may still become native is its warm-up.
-	price := priceCall
+	price := jit.PriceCall
 	if ctx.Rewind != 0 || caller != nil && caller.awaits(at) {
 		price = 0
 	}
@@ -644,18 +644,24 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, ma
 	ctx := e.ctx
 	ledger := &s.ledger
 	for {
-		ledger.Spend(mark - ctx.Budget)
-		work += mark - ctx.Budget
+		entered, worth := code, code.Worth
+		if exited && ctx.Level() != int(e.depth)+1 {
+			entered = e.reader.Find(ctx.PC())
+			worth += entered.Worth
+		}
+		spent := mark - ctx.Budget
+		work += spent
 		mark = ctx.Budget
+		if len(code.Sites) > 0 {
+			// Work past that stays native when code rests.
+			spent = min(spent, worth)
+		}
+		ledger.Spend(spent)
 		e.release(i)
 		if !exited {
 			return work, true, nil
 		}
 
-		entered := code
-		if ctx.Level() != int(e.depth)+1 {
-			entered = e.reader.Find(ctx.PC())
-		}
 		exit := &entered.Exits[ctx.Exit()]
 		if i.profiler != nil {
 			metric(i, metricExits, 1, prof.Label{Key: "kind", Value: exit.Kind.String()})
@@ -780,7 +786,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, ma
 				e.account(i, exit, jit.ClassFallback, entered, s)
 				return work, false, nil
 			}
-			if !free && !ledger.Charge(priceCall) {
+			if !free && !ledger.Charge(jit.PriceCall) {
 				deopt(exit)
 				e.replay(i, exit, ref)
 				s.rest()
