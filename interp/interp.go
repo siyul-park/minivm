@@ -1430,7 +1430,7 @@ func (i *Interpreter) function(addr int) *types.Function {
 // RETURN and native's own OSR return path share it so the two never diverge.
 func (i *Interpreter) retire(returns int) {
 	f := i.fr
-	if i.sp < returns {
+	if i.depth() < returns {
 		panic(ErrStackUnderflow)
 	}
 	for _, value := range i.stack[f.bp : i.sp-returns] {
@@ -1962,7 +1962,7 @@ func (i *Interpreter) over(callee types.Boxed) *Continuation {
 // reading the length at every step so an element appended during the walk is
 // walked too; a string's runes.
 func (i *Interpreter) iter(op instr.Opcode, idx int) {
-	if i.sp == 0 {
+	if i.depth() < 1 {
 		panic(ErrStackUnderflow)
 	}
 	ref, tag := i.stack[i.sp-1], i.tags[idx]
@@ -2029,7 +2029,7 @@ func (i *Interpreter) iter(op instr.Opcode, idx int) {
 // Resuming a body in Fn or a fresh one by throw ends it and throws at the
 // resumer.
 func (i *Interpreter) resume(cl *clause, throw bool) {
-	if i.sp == 0 {
+	if i.depth() < 1 {
 		panic(ErrStackUnderflow)
 	}
 	box := i.stack[i.sp-1]
@@ -2051,7 +2051,7 @@ func (i *Interpreter) resume(cl *clause, throw bool) {
 		panic(ErrContinuationRunning)
 	}
 	n := c.arity(i.tags, throw)
-	if i.sp < n+1 {
+	if i.depth() < n+1 {
 		panic(ErrStackUnderflow)
 	}
 	base := i.sp - 1 - n
@@ -2371,7 +2371,7 @@ func (i *Interpreter) drop(results []types.Boxed, k int) {
 // failure, and the resume delivers to its caller.
 func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
 	n := len(tag.Type.Params)
-	if i.sp < n {
+	if i.depth() < n {
 		panic(ErrStackUnderflow)
 	}
 	k, at := len(i.prompts)-1, -1
@@ -2460,6 +2460,12 @@ func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
 	i.stack[i.sp] = types.BoxRef(ref)
 	i.sp++
 	i.deliver(p.clause, tag)
+}
+
+// depth is the number of operands of the running frame: what lies below is its
+// callers', which no instruction takes.
+func (i *Interpreter) depth() int {
+	return i.sp - i.fr.bp - i.fr.fn.slots
 }
 
 // capture moves the frames above the prompt p, at k, and the stack from p.sp
@@ -2723,16 +2729,11 @@ func (i *Interpreter) land(fp int, h instr.Handler, exc types.Boxed) {
 	}
 	i.unwind(fp)
 	f := &i.frames[fp-1]
-	base := f.bp + h.Depth
+	base := f.bp + max(h.Depth, f.fn.slots)
 	for i.sp > base {
 		// Off the stack first: a Close may panic.
 		i.sp--
 		i.heap.Release(i.stack[i.sp])
-	}
-	if i.sp < base {
-		// Code nobody checked took operands of its callers: their words are
-		// released already.
-		clear(i.stack[i.sp:base])
 	}
 	i.stack[base] = exc
 	i.sp = base + 1

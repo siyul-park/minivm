@@ -36,7 +36,7 @@ func stackBrIf(c *stackCompiler) func(*Interpreter) {
 	c.ip += 3
 	if offset+3 <= 0 {
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			i.sp--
@@ -49,7 +49,7 @@ func stackBrIf(c *stackCompiler) func(*Interpreter) {
 		}
 	}
 	return func(i *Interpreter) {
-		if i.sp == 0 {
+		if i.depth() < 1 {
 			panic(ErrStackUnderflow)
 		}
 		i.sp--
@@ -72,7 +72,7 @@ func stackBrTable(c *stackCompiler) func(*Interpreter) {
 	w := c.edges[c.ip]
 	c.ip += advance
 	return func(i *Interpreter) {
-		if i.sp == 0 {
+		if i.depth() < 1 {
 			panic(ErrStackUnderflow)
 		}
 		i.sp--
@@ -140,7 +140,7 @@ func stackUnreachable(c *stackCompiler) func(*Interpreter) {
 func stackDrop(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
-		if i.sp == 0 {
+		if i.depth() < 1 {
 			panic(ErrStackUnderflow)
 		}
 		value := i.stack[i.sp-1]
@@ -154,7 +154,7 @@ func stackDrop(c *stackCompiler) func(*Interpreter) {
 func stackDup(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
-		if i.sp == 0 {
+		if i.depth() < 1 {
 			panic(ErrStackUnderflow)
 		}
 		if i.sp == len(i.stack) {
@@ -172,7 +172,7 @@ func stackDup(c *stackCompiler) func(*Interpreter) {
 func stackSwap(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
-		if i.sp < 2 {
+		if i.depth() < 2 {
 			panic(ErrStackUnderflow)
 		}
 		i.stack[i.sp-1], i.stack[i.sp-2] = i.stack[i.sp-2], i.stack[i.sp-1]
@@ -184,7 +184,7 @@ func stackSwap(c *stackCompiler) func(*Interpreter) {
 func stackSelect(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
-		if i.sp < 3 {
+		if i.depth() < 3 {
 			panic(ErrStackUnderflow)
 		}
 		var selected, discarded types.Boxed = i.stack[i.sp-3], i.stack[i.sp-2]
@@ -323,7 +323,7 @@ func regReleaseAll(n *node, i *Interpreter) *node {
 func stackCall(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
-		if i.sp == 0 {
+		if i.depth() < 1 {
 			panic(ErrStackUnderflow)
 		}
 		addr := i.target()
@@ -349,7 +349,7 @@ func stackCall(c *stackCompiler) func(*Interpreter) {
 func stackReturnCall(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
-		if i.sp == 0 {
+		if i.depth() < 1 {
 			panic(ErrStackUnderflow)
 		}
 		addr := i.target()
@@ -376,7 +376,7 @@ func (i *Interpreter) tailCall(addr, ref int, upvals []types.Boxed, params, loca
 		i.enter(addr, ref, upvals, params, locals)
 		return
 	}
-	if i.sp < params+1 {
+	if i.depth() < params+1 {
 		panic(ErrStackUnderflow)
 	}
 	u := i.functions[addr]
@@ -447,7 +447,7 @@ func (i *Interpreter) reserve(addr, params, locals int) {
 	if i.fp == len(i.frames) {
 		panic(ErrFrameOverflow)
 	}
-	if i.sp < params+1 {
+	if i.depth() < params+1 {
 		panic(ErrStackUnderflow)
 	}
 	if i.sp+locals-1 > len(i.stack) {
@@ -486,7 +486,7 @@ func (i *Interpreter) invoke(fn *HostFunction, tail bool) {
 		return
 	}
 	params, returns := len(fn.Typ.Params), len(fn.Typ.Returns)
-	if i.sp <= params {
+	if i.depth() < params+1 {
 		panic(ErrStackUnderflow)
 	}
 	room := max(returns, i.breadth)
@@ -747,7 +747,7 @@ func regDone(n *node, i *Interpreter) *node {
 func stackContNew(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
-		if i.sp == 0 {
+		if i.depth() < 1 {
 			panic(ErrStackUnderflow)
 		}
 		// A host callee becomes a body that runs it once.
@@ -954,7 +954,7 @@ func stackLocalSet(c *stackCompiler) func(*Interpreter) {
 	idx := int(c.code[c.ip+1])
 	c.ip += 2
 	return func(i *Interpreter) {
-		if i.sp == 0 {
+		if i.depth() < 1 {
 			panic(ErrStackUnderflow)
 		}
 		addr := i.fr.bp + idx
@@ -975,7 +975,7 @@ func stackLocalTee(c *stackCompiler) func(*Interpreter) {
 	idx := int(c.code[c.ip+1])
 	c.ip += 2
 	return func(i *Interpreter) {
-		if i.sp == 0 {
+		if i.depth() < 1 {
 			panic(ErrStackUnderflow)
 		}
 		addr := i.fr.bp + idx
@@ -1017,7 +1017,7 @@ func stackGlobalSet(c *stackCompiler) func(*Interpreter) {
 	idx := instr.ParseU16(c.code, c.ip+1)
 	c.ip += 3
 	return func(i *Interpreter) {
-		if i.sp == 0 {
+		if i.depth() < 1 {
 			panic(ErrStackUnderflow)
 		}
 		if idx >= len(i.globals) {
@@ -1037,7 +1037,7 @@ func stackGlobalTee(c *stackCompiler) func(*Interpreter) {
 	idx := instr.ParseU16(c.code, c.ip+1)
 	c.ip += 3
 	return func(i *Interpreter) {
-		if i.sp == 0 {
+		if i.depth() < 1 {
 			panic(ErrStackUnderflow)
 		}
 		if idx >= len(i.globals) {
@@ -1078,7 +1078,7 @@ func stackUpvalSet(c *stackCompiler) func(*Interpreter) {
 	idx := int(c.code[c.ip+1])
 	c.ip += 2
 	return func(i *Interpreter) {
-		if i.sp == 0 {
+		if i.depth() < 1 {
 			panic(ErrStackUnderflow)
 		}
 		if idx >= len(i.fr.upvals) {
@@ -1247,7 +1247,7 @@ func stackRefCast(c *stackCompiler) func(*Interpreter) {
 	}
 	typ := c.types[idx]
 	return func(i *Interpreter) {
-		if i.sp == 0 {
+		if i.depth() < 1 {
 			panic(ErrStackUnderflow)
 		}
 		val := i.stack[i.sp-1]
@@ -1263,7 +1263,7 @@ func stackRefCast(c *stackCompiler) func(*Interpreter) {
 func stackClosureNew(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
-		if i.sp == 0 {
+		if i.depth() < 1 {
 			panic(ErrStackUnderflow)
 		}
 		addr := i.stack[i.sp-1].Ref()
@@ -1272,7 +1272,7 @@ func stackClosureNew(c *stackCompiler) func(*Interpreter) {
 			panic(ErrTypeMismatch)
 		}
 		captures := len(fn.Captures)
-		if i.sp < captures+1 {
+		if i.depth() < captures+1 {
 			panic(ErrStackUnderflow)
 		}
 		base := i.sp - captures - 1
@@ -2533,7 +2533,7 @@ func stackArrayAppend(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
 		n := i.length(1)
-		if i.sp < n+2 {
+		if i.depth() < n+2 {
 			panic(ErrStackUnderflow)
 		}
 		ref := i.stack[i.sp-n-2]
@@ -2691,7 +2691,7 @@ func stackStructNew(c *stackCompiler) func(*Interpreter) {
 		}
 	}
 	return func(i *Interpreter) {
-		if i.sp < size {
+		if i.depth() < size {
 			panic(ErrStackUnderflow)
 		}
 		for _, j := range wide {
@@ -2825,14 +2825,14 @@ func stackMapNew(c *stackCompiler) func(*Interpreter) {
 
 // length is the element count on top, over which count words each lie.
 func (i *Interpreter) length(count int) int {
-	if i.sp == 0 {
+	if i.depth() < 1 {
 		panic(ErrStackUnderflow)
 	}
 	size := int(i.stack[i.sp-1].I32())
 	if size < 0 {
 		panic(ErrIndexOutOfRange)
 	}
-	if i.sp < size*count+1 {
+	if i.depth() < size*count+1 {
 		panic(ErrStackUnderflow)
 	}
 	return size
@@ -2878,7 +2878,7 @@ func errorCode(e *types.Error) int32 {
 func stackThrow(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
-		if i.sp == 0 {
+		if i.depth() < 1 {
 			panic(ErrStackUnderflow)
 		}
 		i.sp--

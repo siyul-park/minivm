@@ -20988,7 +20988,8 @@ func TestInterpreter_Run(t *testing.T) {
 				b.Emit(inst.Opcode(), inst.Operands()...)
 			}
 			b.Emit(instr.UNREACHABLE)
-			b.Bind(end).Emit(instr.ERROR_CODE)
+			// The local holds the i64 of the last program.
+			b.Bind(end).Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 0).Emit(instr.ERROR_CODE)
 			b.Try(start, end, end, 0)
 			code, err := b.Assemble()
 			require.NoError(t, err, tt.name)
@@ -21518,6 +21519,68 @@ func TestInterpreter_Run(t *testing.T) {
 					}
 				})
 			}
+		}
+	})
+
+	t.Run("traps at an instruction that takes operands of its frame's callers", func(t *testing.T) {
+		in := instr.MustNew
+		i32, ref := types.TypeI32(), types.TypeAny()
+		two := &types.FunctionType{Returns: []types.Type{i32, i32}}
+		none := types.NewFunction(&types.FunctionType{}, nil, []instr.Instruction{in(instr.RETURN)})
+		tail := types.NewFunction(two, nil, []instr.Instruction{in(instr.CONST_GET, 1), in(instr.RETURN_CALL)})
+		drops := []instr.Instruction{in(instr.DROP), in(instr.DROP), in(instr.UNREACHABLE)}
+		for name, callee := range map[string]*types.Function{
+			"past an array.new":                   types.NewFunction(&types.FunctionType{Params: []types.Type{ref}}, nil, append(slices.Clone(unverified), drops...)),
+			"after fewer results of a tail call":  types.NewFunction(&types.FunctionType{Params: []types.Type{ref}}, nil, append([]instr.Instruction{in(instr.CONST_GET, 2), in(instr.CALL)}, drops...)),
+			"after fewer results of its argument": types.NewFunction(&types.FunctionType{Params: []types.Type{two}}, nil, append([]instr.Instruction{in(instr.LOCAL_GET, 0), in(instr.CALL)}, drops...)),
+		} {
+			// The handler finds its two operands and the error.
+			caller := types.NewFunction(&types.FunctionType{Returns: []types.Type{ref}}, nil, []instr.Instruction{in(instr.CONST_GET, 0), in(instr.CONST_GET, 0), in(instr.CONST_GET, 1), in(instr.CONST_GET, 3), in(instr.CALL), in(instr.UNREACHABLE), in(instr.SWAP), in(instr.DROP), in(instr.SWAP), in(instr.DROP), in(instr.RETURN)})
+			caller.Handlers = []instr.Handler{{Start: 6, End: 13, Catch: 14, Depth: 2}}
+			prog := program.New(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 4), in(instr.CALL)}, 3), program.WithConstants(types.String("s"), none, tail, callee, caller), program.WithTypes(types.NewArrayType(ref)))
+			require.NoError(t, program.Verify(prog))
+			for tier, opts := range tierOptions {
+				t.Run(name+" in "+tier, func(t *testing.T) {
+					vm := interp.MustNew(prog, opts...)
+					defer vm.Close()
+					text, err := vm.Const(0)
+					require.NoError(t, err)
+
+					for range 4 {
+						require.NoError(t, vm.Run(context.Background()))
+						for range 3 {
+							got, err := vm.Pop()
+							require.NoError(t, err)
+							require.ErrorIs(t, got.(*types.Error), interp.ErrStackUnderflow)
+						}
+						n, err := vm.RefCount(text.Ref())
+						require.NoError(t, err)
+						require.Equal(t, 1, n)
+						vm.Reset()
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("keeps the locals at a handler whose depth leaves them out", func(t *testing.T) {
+		in := instr.MustNew
+		fn := types.NewFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}, nil, []instr.Instruction{in(instr.UNREACHABLE), in(instr.NOP), in(instr.DROP), in(instr.LOCAL_GET, 0), in(instr.RETURN)})
+		fn.Handlers = []instr.Handler{{Start: 0, End: 2, Catch: 2}}
+		prog := program.New(slices.Repeat([]instr.Instruction{in(instr.I32_CONST, 7), in(instr.CONST_GET, 0), in(instr.CALL)}, 3), program.WithConstants(fn))
+		for tier, opts := range tierOptions {
+			t.Run(tier, func(t *testing.T) {
+				vm := interp.MustNew(prog, opts...)
+				defer vm.Close()
+
+				require.NoError(t, vm.Run(context.Background()))
+
+				for range 3 {
+					got, err := vm.Pop()
+					require.NoError(t, err)
+					require.Equal(t, types.I32(7), got)
+				}
+			})
 		}
 	})
 }

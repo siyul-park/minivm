@@ -43,7 +43,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 		}
 		typ := c.types[idx]
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			v := i.stack[i.sp-1]
@@ -57,7 +57,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.REF_IS_NULL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-1]
@@ -70,7 +70,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.REF_EQ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -85,7 +85,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.REF_NE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -101,7 +101,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_ADD: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI32(i32Add(i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32()))
@@ -113,7 +113,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_SUB: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI32(i32Sub(i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32()))
@@ -125,7 +125,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_MUL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI32(i32Mul(i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32()))
@@ -137,7 +137,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_DIV_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			out, err := i32DivS(i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32())
@@ -153,7 +153,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_DIV_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			out, err := i32DivU(uint32(i.stack[i.sp-2].I32()), uint32(i.stack[i.sp-1].I32()))
@@ -169,7 +169,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_REM_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			out, err := i32RemS(i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32())
@@ -185,7 +185,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_REM_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			out, err := i32RemU(uint32(i.stack[i.sp-2].I32()), uint32(i.stack[i.sp-1].I32()))
@@ -201,7 +201,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_SHL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI32(i32Shl(i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32()))
@@ -213,7 +213,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_SHR_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI32(i32ShrS(i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32()))
@@ -225,7 +225,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_SHR_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI32(int32(i32ShrU(uint32(i.stack[i.sp-2].I32()), uint32(i.stack[i.sp-1].I32()))))
@@ -237,7 +237,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_ADD_OVF_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			out, ok := i32AddOvfS(i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32())
@@ -251,7 +251,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_ADD_OVF_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			out, ok := i32AddOvfU(uint32(i.stack[i.sp-2].I32()), uint32(i.stack[i.sp-1].I32()))
@@ -265,7 +265,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_SUB_OVF_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			out, ok := i32SubOvfS(i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32())
@@ -279,7 +279,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_SUB_OVF_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			out, ok := i32SubOvfU(uint32(i.stack[i.sp-2].I32()), uint32(i.stack[i.sp-1].I32()))
@@ -293,7 +293,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_MUL_OVF_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			out, ok := i32MulOvfS(i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32())
@@ -307,7 +307,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_MUL_OVF_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			out, ok := i32MulOvfU(uint32(i.stack[i.sp-2].I32()), uint32(i.stack[i.sp-1].I32()))
@@ -321,7 +321,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_XOR: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := i32Xor(i.stack[i.sp-2], i.stack[i.sp-1])
@@ -333,7 +333,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_AND: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := i32And(i.stack[i.sp-2], i.stack[i.sp-1])
@@ -345,7 +345,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_OR: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := i32Or(i.stack[i.sp-2], i.stack[i.sp-1])
@@ -357,7 +357,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_CLZ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI32(i32Clz(uint32(i.stack[i.sp-1].I32())))
@@ -368,7 +368,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_CTZ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI32(i32Ctz(uint32(i.stack[i.sp-1].I32())))
@@ -379,7 +379,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_POPCNT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI32(i32Popcnt(uint32(i.stack[i.sp-1].I32())))
@@ -390,7 +390,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_ROTL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI32(int32(i32Rotl(uint32(i.stack[i.sp-2].I32()), i.stack[i.sp-1].I32())))
@@ -402,7 +402,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_ROTR: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI32(int32(i32Rotr(uint32(i.stack[i.sp-2].I32()), i.stack[i.sp-1].I32())))
@@ -414,7 +414,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_EXTEND8_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI32(i32Extend8S(i.stack[i.sp-1].I32()))
@@ -425,7 +425,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_EXTEND16_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI32(i32Extend16S(i.stack[i.sp-1].I32()))
@@ -436,7 +436,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_EQZ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(i32Eqz(i.stack[i.sp-1].I32()))
@@ -447,7 +447,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_EQ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(i32Eq(i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32()))
@@ -459,7 +459,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_NE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(i32Ne(i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32()))
@@ -471,7 +471,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_LT_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(i32LtS(i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32()))
@@ -483,7 +483,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_LT_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(i32LtU(uint32(i.stack[i.sp-2].I32()), uint32(i.stack[i.sp-1].I32())))
@@ -495,7 +495,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_GT_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(i32GtS(i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32()))
@@ -507,7 +507,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_GT_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(i32GtU(uint32(i.stack[i.sp-2].I32()), uint32(i.stack[i.sp-1].I32())))
@@ -519,7 +519,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_LE_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(i32LeS(i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32()))
@@ -531,7 +531,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_LE_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(i32LeU(uint32(i.stack[i.sp-2].I32()), uint32(i.stack[i.sp-1].I32())))
@@ -543,7 +543,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_GE_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(i32GeS(i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32()))
@@ -555,7 +555,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_GE_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(i32GeU(uint32(i.stack[i.sp-2].I32()), uint32(i.stack[i.sp-1].I32())))
@@ -567,7 +567,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_TO_I64_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := i.boxI64(i32ToI64S(i.stack[i.sp-1].I32()))
@@ -578,7 +578,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_TO_I64_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := i.boxI64(i32ToI64U(uint32(i.stack[i.sp-1].I32())))
@@ -589,7 +589,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_TO_F32_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF32(i32ToF32U(uint32(i.stack[i.sp-1].I32())))
@@ -600,7 +600,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_TO_F32_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF32(i32ToF32S(i.stack[i.sp-1].I32()))
@@ -611,7 +611,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_TO_F64_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF64(i32ToF64U(uint32(i.stack[i.sp-1].I32())))
@@ -622,7 +622,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_TO_F64_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF64(i32ToF64S(i.stack[i.sp-1].I32()))
@@ -633,7 +633,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I32_REINTERPRET_F32: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI32(i32ReinterpretF32(i.stack[i.sp-1].F32()))
@@ -645,7 +645,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_ADD: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -661,7 +661,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_SUB: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -677,7 +677,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_MUL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -693,7 +693,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_DIV_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -713,7 +713,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_DIV_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -733,7 +733,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_REM_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -753,7 +753,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_REM_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -773,7 +773,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_SHL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -789,7 +789,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_SHR_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -805,7 +805,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_SHR_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -821,7 +821,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_ADD_OVF_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -839,7 +839,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_ADD_OVF_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -857,7 +857,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_SUB_OVF_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -875,7 +875,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_SUB_OVF_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -893,7 +893,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_MUL_OVF_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -911,7 +911,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_MUL_OVF_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -929,7 +929,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_XOR: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -945,7 +945,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_AND: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -961,7 +961,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_OR: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -977,7 +977,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_CLZ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-1]
@@ -990,7 +990,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_CTZ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-1]
@@ -1003,7 +1003,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_POPCNT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-1]
@@ -1016,7 +1016,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_ROTL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -1032,7 +1032,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_ROTR: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -1048,7 +1048,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_EXTEND8_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-1]
@@ -1061,7 +1061,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_EXTEND16_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-1]
@@ -1074,7 +1074,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_EXTEND32_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-1]
@@ -1087,7 +1087,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_EQZ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-1]
@@ -1100,7 +1100,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_EQ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -1116,7 +1116,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_NE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -1132,7 +1132,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_LT_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -1148,7 +1148,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_LT_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -1164,7 +1164,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_GT_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -1180,7 +1180,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_GT_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -1196,7 +1196,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_LE_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -1212,7 +1212,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_LE_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -1228,7 +1228,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_GE_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -1244,7 +1244,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_GE_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -1260,7 +1260,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_TO_I32: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-1]
@@ -1273,7 +1273,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_TO_F32_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-1]
@@ -1286,7 +1286,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_TO_F32_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-1]
@@ -1299,7 +1299,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_TO_F64_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-1]
@@ -1312,7 +1312,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_TO_F64_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-1]
@@ -1325,7 +1325,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.I64_REINTERPRET_F64: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := i.boxI64(i64ReinterpretF64(i.stack[i.sp-1].F64()))
@@ -1337,7 +1337,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_ADD: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF32(f32Add(i.stack[i.sp-2].F32(), i.stack[i.sp-1].F32()))
@@ -1349,7 +1349,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_SUB: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF32(f32Sub(i.stack[i.sp-2].F32(), i.stack[i.sp-1].F32()))
@@ -1361,7 +1361,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_MUL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF32(f32Mul(i.stack[i.sp-2].F32(), i.stack[i.sp-1].F32()))
@@ -1373,7 +1373,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_DIV: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			out, err := f32Div(i.stack[i.sp-2].F32(), i.stack[i.sp-1].F32())
@@ -1389,7 +1389,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_REM: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			out, err := f32Rem(i.stack[i.sp-2].F32(), i.stack[i.sp-1].F32())
@@ -1405,7 +1405,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_MOD: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			out, err := f32Mod(i.stack[i.sp-2].F32(), i.stack[i.sp-1].F32())
@@ -1421,7 +1421,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_ABS: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF32(f32Abs(i.stack[i.sp-1].F32()))
@@ -1432,7 +1432,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_NEG: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF32(f32Neg(i.stack[i.sp-1].F32()))
@@ -1443,7 +1443,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_SQRT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF32(f32Sqrt(i.stack[i.sp-1].F32()))
@@ -1454,7 +1454,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_CEIL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF32(f32Ceil(i.stack[i.sp-1].F32()))
@@ -1465,7 +1465,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_FLOOR: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF32(f32Floor(i.stack[i.sp-1].F32()))
@@ -1476,7 +1476,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_TRUNC: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF32(f32Trunc(i.stack[i.sp-1].F32()))
@@ -1487,7 +1487,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_NEAREST: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF32(f32Nearest(i.stack[i.sp-1].F32()))
@@ -1498,7 +1498,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_MIN: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF32(f32Min(i.stack[i.sp-2].F32(), i.stack[i.sp-1].F32()))
@@ -1510,7 +1510,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_MAX: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF32(f32Max(i.stack[i.sp-2].F32(), i.stack[i.sp-1].F32()))
@@ -1522,7 +1522,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_COPYSIGN: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF32(f32Copysign(i.stack[i.sp-2].F32(), i.stack[i.sp-1].F32()))
@@ -1534,7 +1534,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_EQ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(f32Eq(i.stack[i.sp-2].F32(), i.stack[i.sp-1].F32()))
@@ -1546,7 +1546,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_NE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(f32Ne(i.stack[i.sp-2].F32(), i.stack[i.sp-1].F32()))
@@ -1558,7 +1558,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_LT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(f32Lt(i.stack[i.sp-2].F32(), i.stack[i.sp-1].F32()))
@@ -1570,7 +1570,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_GT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(f32Gt(i.stack[i.sp-2].F32(), i.stack[i.sp-1].F32()))
@@ -1582,7 +1582,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_LE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(f32Le(i.stack[i.sp-2].F32(), i.stack[i.sp-1].F32()))
@@ -1594,7 +1594,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_GE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(f32Ge(i.stack[i.sp-2].F32(), i.stack[i.sp-1].F32()))
@@ -1606,7 +1606,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_TO_I32_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI32(f32ToI32S(i.stack[i.sp-1].F32()))
@@ -1617,7 +1617,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_TO_I32_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI32(int32(f32ToI32U(i.stack[i.sp-1].F32())))
@@ -1628,7 +1628,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_TO_I64_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := i.boxI64(f32ToI64S(i.stack[i.sp-1].F32()))
@@ -1639,7 +1639,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_TO_I64_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := i.boxI64(int64(f32ToI64U(i.stack[i.sp-1].F32())))
@@ -1650,7 +1650,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_TO_F64: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF64(f32ToF64(i.stack[i.sp-1].F32()))
@@ -1661,7 +1661,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F32_REINTERPRET_I32: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF32(f32ReinterpretI32(i.stack[i.sp-1].I32()))
@@ -1673,7 +1673,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_ADD: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF64(f64Add(i.stack[i.sp-2].F64(), i.stack[i.sp-1].F64()))
@@ -1685,7 +1685,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_SUB: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF64(f64Sub(i.stack[i.sp-2].F64(), i.stack[i.sp-1].F64()))
@@ -1697,7 +1697,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_MUL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF64(f64Mul(i.stack[i.sp-2].F64(), i.stack[i.sp-1].F64()))
@@ -1709,7 +1709,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_DIV: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			out, err := f64Div(i.stack[i.sp-2].F64(), i.stack[i.sp-1].F64())
@@ -1725,7 +1725,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_REM: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			out, err := f64Rem(i.stack[i.sp-2].F64(), i.stack[i.sp-1].F64())
@@ -1741,7 +1741,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_MOD: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			out, err := f64Mod(i.stack[i.sp-2].F64(), i.stack[i.sp-1].F64())
@@ -1757,7 +1757,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_ABS: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF64(f64Abs(i.stack[i.sp-1].F64()))
@@ -1768,7 +1768,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_NEG: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF64(f64Neg(i.stack[i.sp-1].F64()))
@@ -1779,7 +1779,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_SQRT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF64(f64Sqrt(i.stack[i.sp-1].F64()))
@@ -1790,7 +1790,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_CEIL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF64(f64Ceil(i.stack[i.sp-1].F64()))
@@ -1801,7 +1801,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_FLOOR: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF64(f64Floor(i.stack[i.sp-1].F64()))
@@ -1812,7 +1812,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_TRUNC: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF64(f64Trunc(i.stack[i.sp-1].F64()))
@@ -1823,7 +1823,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_NEAREST: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF64(f64Nearest(i.stack[i.sp-1].F64()))
@@ -1834,7 +1834,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_MIN: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF64(f64Min(i.stack[i.sp-2].F64(), i.stack[i.sp-1].F64()))
@@ -1846,7 +1846,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_MAX: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF64(f64Max(i.stack[i.sp-2].F64(), i.stack[i.sp-1].F64()))
@@ -1858,7 +1858,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_COPYSIGN: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF64(f64Copysign(i.stack[i.sp-2].F64(), i.stack[i.sp-1].F64()))
@@ -1870,7 +1870,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_EQ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(f64Eq(i.stack[i.sp-2].F64(), i.stack[i.sp-1].F64()))
@@ -1882,7 +1882,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_NE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(f64Ne(i.stack[i.sp-2].F64(), i.stack[i.sp-1].F64()))
@@ -1894,7 +1894,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_LT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(f64Lt(i.stack[i.sp-2].F64(), i.stack[i.sp-1].F64()))
@@ -1906,7 +1906,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_GT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(f64Gt(i.stack[i.sp-2].F64(), i.stack[i.sp-1].F64()))
@@ -1918,7 +1918,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_LE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(f64Le(i.stack[i.sp-2].F64(), i.stack[i.sp-1].F64()))
@@ -1930,7 +1930,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_GE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI1(f64Ge(i.stack[i.sp-2].F64(), i.stack[i.sp-1].F64()))
@@ -1942,7 +1942,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_TO_I32_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI32(f64ToI32S(i.stack[i.sp-1].F64()))
@@ -1953,7 +1953,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_TO_I32_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxI32(int32(f64ToI32U(i.stack[i.sp-1].F64())))
@@ -1964,7 +1964,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_TO_I64_S: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := i.boxI64(f64ToI64S(i.stack[i.sp-1].F64()))
@@ -1975,7 +1975,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_TO_I64_U: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := i.boxI64(int64(f64ToI64U(i.stack[i.sp-1].F64())))
@@ -1986,7 +1986,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_TO_F32: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			result := types.BoxF32(f64ToF32(i.stack[i.sp-1].F64()))
@@ -1997,7 +1997,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.F64_REINTERPRET_I64: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-1]
@@ -2010,7 +2010,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.STRING_NEW_UTF32: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			a := i.stack[i.sp-1]
@@ -2023,7 +2023,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.STRING_LEN: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			s := i.stack[i.sp-1]
@@ -2036,7 +2036,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.STRING_CONCAT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			left := i.stack[i.sp-2]
@@ -2051,7 +2051,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.STRING_EQ: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -2066,7 +2066,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.STRING_NE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -2081,7 +2081,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.STRING_LT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -2096,7 +2096,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.STRING_GT: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -2111,7 +2111,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.STRING_LE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -2126,7 +2126,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.STRING_GE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			x := i.stack[i.sp-2]
@@ -2141,7 +2141,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.STRING_ENCODE_UTF32: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			s := i.stack[i.sp-1]
@@ -2163,7 +2163,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 			return trapMismatch
 		}
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			out, err := arrayNewDefault(i, typ, i.stack[i.sp-1].I32())
@@ -2178,7 +2178,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.ARRAY_LEN: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			a := i.stack[i.sp-1]
@@ -2214,7 +2214,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.ARRAY_GET: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			a := i.stack[i.sp-2]
@@ -2283,7 +2283,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.ARRAY_SET: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 3 {
+			if i.depth() < 3 {
 				panic(ErrStackUnderflow)
 			}
 			a := i.stack[i.sp-3]
@@ -2372,7 +2372,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.ARRAY_FILL: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 4 {
+			if i.depth() < 4 {
 				panic(ErrStackUnderflow)
 			}
 			a := i.stack[i.sp-4]
@@ -2461,7 +2461,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.ARRAY_COPY: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 5 {
+			if i.depth() < 5 {
 				panic(ErrStackUnderflow)
 			}
 			dst := i.stack[i.sp-5]
@@ -2522,7 +2522,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.ARRAY_DELETE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			a := i.stack[i.sp-2]
@@ -2539,7 +2539,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.ARRAY_SLICE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 3 {
+			if i.depth() < 3 {
 				panic(ErrStackUnderflow)
 			}
 			a := i.stack[i.sp-3]
@@ -2575,7 +2575,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.STRUCT_GET: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			s := i.stack[i.sp-2]
@@ -2608,7 +2608,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.STRUCT_SET: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 3 {
+			if i.depth() < 3 {
 				panic(ErrStackUnderflow)
 			}
 			s := i.stack[i.sp-3]
@@ -2647,7 +2647,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 			return trapMismatch
 		}
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			out, err := mapNewDefault(i, typ, i.stack[i.sp-1].I32())
@@ -2662,7 +2662,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.MAP_LEN: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			m := i.stack[i.sp-1]
@@ -2686,7 +2686,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.MAP_GET: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			m := i.stack[i.sp-2]
@@ -2720,7 +2720,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.MAP_LOOKUP: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			m := i.stack[i.sp-2]
@@ -2757,7 +2757,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.MAP_SET: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 3 {
+			if i.depth() < 3 {
 				panic(ErrStackUnderflow)
 			}
 			m := i.stack[i.sp-3]
@@ -2788,7 +2788,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.MAP_DELETE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			m := i.stack[i.sp-2]
@@ -2818,7 +2818,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.MAP_CLEAR: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			m := i.stack[i.sp-1]
@@ -2844,7 +2844,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.ERROR_NEW: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp < 2 {
+			if i.depth() < 2 {
 				panic(ErrStackUnderflow)
 			}
 			payload := i.stack[i.sp-2]
@@ -2861,7 +2861,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.ERROR_GET: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			e := i.stack[i.sp-1]
@@ -2874,7 +2874,7 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 	instr.ERROR_CODE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
-			if i.sp == 0 {
+			if i.depth() < 1 {
 				panic(ErrStackUnderflow)
 			}
 			e := i.stack[i.sp-1]

@@ -327,13 +327,9 @@ func closure(body ...jen.Code) jen.Code {
 	return jen.Func().Params(jen.Id("i").Op("*").Id("Interpreter")).Block(body...)
 }
 
-// underflow traps when fewer than n operands are on the stack.
+// underflow traps when the frame has fewer than n operands.
 func underflow(n int) jen.Code {
-	cond := jen.Id("i").Dot("sp").Op("<").Lit(n)
-	if n == 1 {
-		cond = jen.Id("i").Dot("sp").Op("==").Lit(0)
-	}
-	return jen.If(cond).Block(jen.Panic(jen.Id("ErrStackUnderflow")))
+	return jen.If(jen.Id("i").Dot("depth").Call().Op("<").Lit(n)).Block(jen.Panic(jen.Id("ErrStackUnderflow")))
 }
 
 // top is the operand-stack slot k from the top; top(1) is the top.
