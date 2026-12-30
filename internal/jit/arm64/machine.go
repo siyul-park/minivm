@@ -1309,10 +1309,8 @@ func (m *Machine) ivreg(width asm.RegWidth) asm.VReg {
 // through its own reference, so its stack code and upvals are already the
 // function's.
 func (m *Machine) owned(frame asm.VReg, miss asm.Label) {
-	for _, at := range []uintptr{m.layout.Frame.Addr, m.layout.Frame.Ref} {
-		m.ldr(target.X16, frame, at)
-		m.bnei(uint64(m.fn.Address), miss)
-	}
+	m.ldr(target.X16, frame, m.layout.Frame.Ref)
+	m.bnei(uint64(m.fn.Address), miss)
 }
 
 // bnei branches to miss unless X16 holds word; X17 is scratch.

@@ -1573,7 +1573,6 @@ func newLayout() jit.ContinuationLayout {
 		Prompts:   unsafe.Offsetof(Continuation{}.prompts),
 		Frame: jit.FrameLayout{
 			Size:    unsafe.Sizeof(frame{}),
-			Addr:    unsafe.Offsetof(frame{}.ref),
 			Ref:     unsafe.Offsetof(frame{}.ref),
 			Release: unsafe.Offsetof(frame{}.release),
 			IP:      unsafe.Offsetof(frame{}.ip),

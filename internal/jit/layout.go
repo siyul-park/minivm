@@ -39,12 +39,11 @@ type ContinuationLayout struct {
 }
 
 // FrameLayout is the interpreter's layout of one captured frame of a suspended
-// continuation: Size is its size, Addr and Ref the offsets of the function
-// and reference native code checks a frame against, and Release (a byte),
+// continuation: Size is its size, Ref the offset of the reference native
+// code checks a frame against, and Release (a byte),
 // Mark (a 32-bit word), IP, and BP those of the scalar fields it writes.
 type FrameLayout struct {
 	Size    uintptr
-	Addr    uintptr
 	Ref     uintptr
 	Release uintptr
 	Mark    uintptr

@@ -1847,7 +1847,7 @@ func (m *Machine) innermost(i image) nested {
 }
 
 // inner checks each inner prompt n walks: its frame, the root of its body, lies
-// above the first and runs the function it owns a reference to, the Callee of
+// above the first and owns a reference to its function, the Callee of
 // the first rewind entry (Context.Resumes) keyed by its resumer's ip. It leaves
 // each prompt's handle in the jit.Prompt past slot it becomes, which the
 // resumer's rewind entry pushes.
@@ -1865,15 +1865,12 @@ func (m *Machine) inner(i image, n nested) {
 }
 
 // rootedFrame misses unless the frame of the inner prompt at n.at lies above
-// the first frame of image i and runs through the reference it owns.
+// the first frame of image i and owns its reference.
 func (m *Machine) rootedFrame(i image, n nested) {
 	m.ldr(n.frame, n.at, m.layout.Prompt.FP)
 	m.cbz(n.frame, i.miss)
 	m.bcmp(target.OpBCS, n.frame, i.depth, i.miss)
 	frame := m.frameAt(i.cont, n.frame)
-	m.ldr(target.X16, frame, m.layout.Frame.Addr)
-	m.ldr(target.X17, frame, m.layout.Frame.Ref)
-	m.bcmp(target.OpBNE, target.X16, target.X17, i.miss)
 	m.Emit(target.LDRB(target.X17, frame, int16(m.layout.Frame.Release)))
 	m.cbz(target.X17, i.miss)
 }
