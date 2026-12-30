@@ -4,9 +4,6 @@ import (
 	"slices"
 	"unsafe"
 
-	"github.com/siyul-park/minivm/instr"
-	"github.com/siyul-park/minivm/internal/register"
-	"github.com/siyul-park/minivm/internal/transform"
 	"github.com/siyul-park/minivm/types"
 )
 
@@ -19,6 +16,8 @@ type function struct {
 	addr int
 	// params and returns count the signature, slots the params and locals.
 	params, returns, slots int
+	// weight is the work of entering the function.
+	weight int
 	// zeros are the words of the locals of a fresh stack frame.
 	zeros []types.Boxed
 	// handlers are, by tier and offset, what runs a frame there, nil where the
@@ -30,16 +29,15 @@ type function struct {
 	entries []*entry
 
 	// What follows is register code, empty until it is compiled.
-	plan *register.Code
-	// size is the registers a frame needs, weight the work of entering it.
-	size, weight int
+	compiler *registerCompiler
+	// size is the registers a frame needs.
+	size int
 	// wide are the slots that hold an i64, refs those that hold a reference.
 	wide, refs []uint16
 	// borrows are the params the function never writes.
 	borrows uint64
 	// blank is zeros with a raw i64.
 	blank []types.Boxed
-	nodes []node
 	start *entry
 	// sites are where native code takes a frame, none without the JIT.
 	sites []*site
@@ -61,20 +59,6 @@ type entry struct {
 	own  unsafe.Pointer
 }
 
-// stackCompiler binds the handlers of stack code. stackHandlers, the table it reads, is
-// generated from the declarations.
-type stackCompiler struct {
-	types     []types.Type
-	constants []types.Boxed
-	locals    []types.Kind
-	globals   []types.Kind
-	captures  []types.Kind
-	code      []byte
-	ip        int
-	// edges is the work of each back edge, by the offset of its branch.
-	edges map[int]int
-}
-
 const (
 	tierStack tier = iota
 	tierRegister
@@ -86,31 +70,6 @@ const (
 // of them it holds without a count, and a return in the same word which slots it
 // may have to release, its last bit standing for everything else.
 const maxParams = 63
-
-// Compile returns the handler of each offset of code. An offset no instruction
-// starts at has the invalid one.
-func (c *stackCompiler) Compile(code []byte, locals, captures []types.Kind) []func(*Interpreter) {
-	c.code = code
-	c.locals = locals
-	c.captures = captures
-	c.ip = 0
-	compiled := make([]func(*Interpreter), len(code))
-	for c.ip < len(code) {
-		ip := c.ip
-		if handler := stackHandlers[code[ip]]; handler != nil {
-			compiled[ip] = handler(c)
-			continue
-		}
-		c.ip += instr.Instruction(code[ip:]).Width()
-		compiled[ip] = trapInvalid
-	}
-	for ip := range compiled {
-		if compiled[ip] == nil {
-			compiled[ip] = trapInvalid
-		}
-	}
-	return compiled
-}
 
 func newFunction(addr int, fn *types.Function) *function {
 	u := &function{Function: fn, addr: addr, slots: slots(fn), zeros: types.Zeros(fn.Locals)}
@@ -146,53 +105,7 @@ func (i *Interpreter) translate(u *function, hints []types.Type) {
 	if r.module.Constants == nil {
 		r.module = newModule(i)
 	}
-	u.plan = register.Compile(register.Unit{Module: &r.module, Function: u.Function, Address: u.addr, Hints: hints})
-	u.size, u.weight = u.plan.Size, u.plan.Weight
-	for s, t := range u.Declared() {
-		switch t.Kind() {
-		case types.KindI64:
-			u.wide = append(u.wide, uint16(s))
-		case types.KindRef:
-			u.refs = append(u.refs, uint16(s))
-		}
-	}
-	for j, borrowed := range transform.Borrows(u.Function) {
-		if borrowed {
-			u.borrows |= 1 << j
-		}
-	}
-	u.blank = slices.Clone(u.zeros)
-	for n, t := range u.Locals {
-		if t.Kind() == types.KindI64 {
-			u.blank[n] = 0
-		}
-	}
-
-	u.nodes = make([]node, len(u.plan.Nodes))
-	// The offset past the code, where the module ends, has none.
-	u.entries = make([]*entry, len(u.code)+1)
-	made := make([]entry, len(u.plan.Entries))
-	for n, e := range u.plan.Entries {
-		if e.IP < len(u.code) {
-			made[n] = entry{ip: e.IP, stack: e.Stack}
-			if e.Node >= 0 {
-				made[n].node = &u.nodes[e.Node]
-			}
-			u.entries[e.IP] = &made[n]
-		}
-	}
-	for n := range u.nodes {
-		i.bindNode(u, n)
-		polls(&u.nodes[n])
-	}
-	for ip, e := range u.entries {
-		if e != nil {
-			u.activate(tierRegister, ip, e.run)
-			e.slot = (*unsafe.Pointer)(unsafe.Pointer(&u.code[ip]))
-			e.own = *(*unsafe.Pointer)(unsafe.Pointer(&u.handlers[tierRegister][ip]))
-		}
-	}
-	u.start = u.entries[0]
+	(&registerCompiler{module: &r.module, hints: hints}).compile(u)
 	if i.jit != nil {
 		i.plant(u)
 	}
@@ -315,16 +228,4 @@ func (i *Interpreter) hints(fn *types.Function, bp int) []types.Type {
 		}
 	}
 	return hints
-}
-
-func trapInvalid(*Interpreter) {
-	panic(ErrUnknownOpcode)
-}
-
-func trapSegfault(*Interpreter) {
-	panic(ErrSegmentationFault)
-}
-
-func trapMismatch(*Interpreter) {
-	panic(ErrTypeMismatch)
 }

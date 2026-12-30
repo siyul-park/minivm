@@ -78,8 +78,6 @@ const directive = "//op:"
 const (
 	typesPkg = "github.com/siyul-park/minivm/types"
 	instrPkg = "github.com/siyul-park/minivm/instr"
-
-	registerPkg = "github.com/siyul-park/minivm/internal/register"
 )
 
 // typedElems are the element types of types.TypedArray, in dispatch order.

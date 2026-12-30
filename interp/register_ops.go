@@ -6,7 +6,6 @@ import (
 	"math"
 
 	"github.com/siyul-park/minivm/instr"
-	compiled "github.com/siyul-park/minivm/internal/register"
 	"github.com/siyul-park/minivm/types"
 )
 
@@ -14,2094 +13,2099 @@ import (
 // kind it works on, and whether it branches on its result.
 type variant struct {
 	code   instr.Opcode
-	mode   compiled.Mode
+	mode   mode
 	kind   types.Kind
 	branch bool
 }
 
-// registerHandlers holds the handler of every form of the declared opcodes.
-var registerHandlers = map[variant]handler{
-	{
-		branch: true,
-		code:   instr.F32_EQ,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regF32EqRKBr,
-	{
-		branch: true,
-		code:   instr.F32_EQ,
-		kind:   types.KindAny,
-	}: regF32EqBr,
-	{
-		branch: true,
-		code:   instr.F32_GE,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regF32GeRKBr,
-	{
-		branch: true,
-		code:   instr.F32_GE,
-		kind:   types.KindAny,
-	}: regF32GeBr,
-	{
-		branch: true,
-		code:   instr.F32_GT,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regF32GtRKBr,
-	{
-		branch: true,
-		code:   instr.F32_GT,
-		kind:   types.KindAny,
-	}: regF32GtBr,
-	{
-		branch: true,
-		code:   instr.F32_LE,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regF32LeRKBr,
-	{
-		branch: true,
-		code:   instr.F32_LE,
-		kind:   types.KindAny,
-	}: regF32LeBr,
-	{
-		branch: true,
-		code:   instr.F32_LT,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regF32LtRKBr,
-	{
-		branch: true,
-		code:   instr.F32_LT,
-		kind:   types.KindAny,
-	}: regF32LtBr,
-	{
-		branch: true,
-		code:   instr.F32_NE,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regF32NeRKBr,
-	{
-		branch: true,
-		code:   instr.F32_NE,
-		kind:   types.KindAny,
-	}: regF32NeBr,
-	{
-		branch: true,
-		code:   instr.F64_EQ,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regF64EqRKBr,
-	{
-		branch: true,
-		code:   instr.F64_EQ,
-		kind:   types.KindAny,
-	}: regF64EqBr,
-	{
-		branch: true,
-		code:   instr.F64_GE,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regF64GeRKBr,
-	{
-		branch: true,
-		code:   instr.F64_GE,
-		kind:   types.KindAny,
-	}: regF64GeBr,
-	{
-		branch: true,
-		code:   instr.F64_GT,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regF64GtRKBr,
-	{
-		branch: true,
-		code:   instr.F64_GT,
-		kind:   types.KindAny,
-	}: regF64GtBr,
-	{
-		branch: true,
-		code:   instr.F64_LE,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regF64LeRKBr,
-	{
-		branch: true,
-		code:   instr.F64_LE,
-		kind:   types.KindAny,
-	}: regF64LeBr,
-	{
-		branch: true,
-		code:   instr.F64_LT,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regF64LtRKBr,
-	{
-		branch: true,
-		code:   instr.F64_LT,
-		kind:   types.KindAny,
-	}: regF64LtBr,
-	{
-		branch: true,
-		code:   instr.F64_NE,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regF64NeRKBr,
-	{
-		branch: true,
-		code:   instr.F64_NE,
-		kind:   types.KindAny,
-	}: regF64NeBr,
-	{
-		branch: true,
-		code:   instr.I32_AND,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI32AndRKBr,
-	{
-		branch: true,
-		code:   instr.I32_AND,
-		kind:   types.KindAny,
-	}: regI32AndBr,
-	{
-		branch: true,
-		code:   instr.I32_EQ,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI32EqRKBr,
-	{
-		branch: true,
-		code:   instr.I32_EQ,
-		kind:   types.KindAny,
-	}: regI32EqBr,
-	{
-		branch: true,
-		code:   instr.I32_EQZ,
-		kind:   types.KindAny,
-	}: regI32EqzBr,
-	{
-		branch: true,
-		code:   instr.I32_GE_S,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI32GeSRKBr,
-	{
-		branch: true,
-		code:   instr.I32_GE_S,
-		kind:   types.KindAny,
-	}: regI32GeSBr,
-	{
-		branch: true,
-		code:   instr.I32_GE_U,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI32GeURKBr,
-	{
-		branch: true,
-		code:   instr.I32_GE_U,
-		kind:   types.KindAny,
-	}: regI32GeUBr,
-	{
-		branch: true,
-		code:   instr.I32_GT_S,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI32GtSRKBr,
-	{
-		branch: true,
-		code:   instr.I32_GT_S,
-		kind:   types.KindAny,
-	}: regI32GtSBr,
-	{
-		branch: true,
-		code:   instr.I32_GT_U,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI32GtURKBr,
-	{
-		branch: true,
-		code:   instr.I32_GT_U,
-		kind:   types.KindAny,
-	}: regI32GtUBr,
-	{
-		branch: true,
-		code:   instr.I32_LE_S,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI32LeSRKBr,
-	{
-		branch: true,
-		code:   instr.I32_LE_S,
-		kind:   types.KindAny,
-	}: regI32LeSBr,
-	{
-		branch: true,
-		code:   instr.I32_LE_U,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI32LeURKBr,
-	{
-		branch: true,
-		code:   instr.I32_LE_U,
-		kind:   types.KindAny,
-	}: regI32LeUBr,
-	{
-		branch: true,
-		code:   instr.I32_LT_S,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI32LtSRKBr,
-	{
-		branch: true,
-		code:   instr.I32_LT_S,
-		kind:   types.KindAny,
-	}: regI32LtSBr,
-	{
-		branch: true,
-		code:   instr.I32_LT_U,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI32LtURKBr,
-	{
-		branch: true,
-		code:   instr.I32_LT_U,
-		kind:   types.KindAny,
-	}: regI32LtUBr,
-	{
-		branch: true,
-		code:   instr.I32_NE,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI32NeRKBr,
-	{
-		branch: true,
-		code:   instr.I32_NE,
-		kind:   types.KindAny,
-	}: regI32NeBr,
-	{
-		branch: true,
-		code:   instr.I32_OR,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI32OrRKBr,
-	{
-		branch: true,
-		code:   instr.I32_OR,
-		kind:   types.KindAny,
-	}: regI32OrBr,
-	{
-		branch: true,
-		code:   instr.I32_XOR,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI32XorRKBr,
-	{
-		branch: true,
-		code:   instr.I32_XOR,
-		kind:   types.KindAny,
-	}: regI32XorBr,
-	{
-		branch: true,
-		code:   instr.I64_EQ,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI64EqRKBr,
-	{
-		branch: true,
-		code:   instr.I64_EQ,
-		kind:   types.KindAny,
-	}: regI64EqBr,
-	{
-		branch: true,
-		code:   instr.I64_EQZ,
-		kind:   types.KindAny,
-	}: regI64EqzBr,
-	{
-		branch: true,
-		code:   instr.I64_GE_S,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI64GeSRKBr,
-	{
-		branch: true,
-		code:   instr.I64_GE_S,
-		kind:   types.KindAny,
-	}: regI64GeSBr,
-	{
-		branch: true,
-		code:   instr.I64_GE_U,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI64GeURKBr,
-	{
-		branch: true,
-		code:   instr.I64_GE_U,
-		kind:   types.KindAny,
-	}: regI64GeUBr,
-	{
-		branch: true,
-		code:   instr.I64_GT_S,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI64GtSRKBr,
-	{
-		branch: true,
-		code:   instr.I64_GT_S,
-		kind:   types.KindAny,
-	}: regI64GtSBr,
-	{
-		branch: true,
-		code:   instr.I64_GT_U,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI64GtURKBr,
-	{
-		branch: true,
-		code:   instr.I64_GT_U,
-		kind:   types.KindAny,
-	}: regI64GtUBr,
-	{
-		branch: true,
-		code:   instr.I64_LE_S,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI64LeSRKBr,
-	{
-		branch: true,
-		code:   instr.I64_LE_S,
-		kind:   types.KindAny,
-	}: regI64LeSBr,
-	{
-		branch: true,
-		code:   instr.I64_LE_U,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI64LeURKBr,
-	{
-		branch: true,
-		code:   instr.I64_LE_U,
-		kind:   types.KindAny,
-	}: regI64LeUBr,
-	{
-		branch: true,
-		code:   instr.I64_LT_S,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI64LtSRKBr,
-	{
-		branch: true,
-		code:   instr.I64_LT_S,
-		kind:   types.KindAny,
-	}: regI64LtSBr,
-	{
-		branch: true,
-		code:   instr.I64_LT_U,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI64LtURKBr,
-	{
-		branch: true,
-		code:   instr.I64_LT_U,
-		kind:   types.KindAny,
-	}: regI64LtUBr,
-	{
-		branch: true,
-		code:   instr.I64_NE,
-		kind:   types.KindAny,
-		mode:   compiled.ModeRK,
-	}: regI64NeRKBr,
-	{
-		branch: true,
-		code:   instr.I64_NE,
-		kind:   types.KindAny,
-	}: regI64NeBr,
-	{
-		code: instr.ARRAY_COPY,
-		kind: types.KindAny,
-	}: regArrayCopy,
-	{
-		code: instr.ARRAY_DELETE,
-		kind: types.KindAny,
-	}: regArrayDelete,
-	{
-		code: instr.ARRAY_DELETE,
-		kind: types.KindF32,
-	}: regArrayDeleteF32,
-	{
-		code: instr.ARRAY_DELETE,
-		kind: types.KindF64,
-	}: regArrayDeleteF64,
-	{
-		code: instr.ARRAY_DELETE,
-		kind: types.KindI1,
-	}: regArrayDeleteI1,
-	{
-		code: instr.ARRAY_DELETE,
-		kind: types.KindI32,
-	}: regArrayDeleteI32,
-	{
-		code: instr.ARRAY_DELETE,
-		kind: types.KindI64,
-	}: regArrayDeleteI64,
-	{
-		code: instr.ARRAY_DELETE,
-		kind: types.KindI8,
-	}: regArrayDeleteI8,
-	{
-		code: instr.ARRAY_DELETE,
-		kind: types.KindRef,
-	}: regArrayDeleteRef,
-	{
-		code: instr.ARRAY_FILL,
-		kind: types.KindAny,
-	}: regArrayFill,
-	{
-		code: instr.ARRAY_FILL,
-		kind: types.KindF32,
-	}: regArrayFillF32,
-	{
-		code: instr.ARRAY_FILL,
-		kind: types.KindF64,
-	}: regArrayFillF64,
-	{
-		code: instr.ARRAY_FILL,
-		kind: types.KindI1,
-	}: regArrayFillI1,
-	{
-		code: instr.ARRAY_FILL,
-		kind: types.KindI32,
-	}: regArrayFillI32,
-	{
-		code: instr.ARRAY_FILL,
-		kind: types.KindI64,
-	}: regArrayFillI64,
-	{
-		code: instr.ARRAY_FILL,
-		kind: types.KindI8,
-	}: regArrayFillI8,
-	{
-		code: instr.ARRAY_FILL,
-		kind: types.KindRef,
-	}: regArrayFillRef,
-	{
-		code: instr.ARRAY_GET,
-		kind: types.KindAny,
-	}: regArrayGet,
-	{
-		code: instr.ARRAY_GET,
-		kind: types.KindF32,
-	}: regArrayGetF32,
-	{
-		code: instr.ARRAY_GET,
-		kind: types.KindF64,
-	}: regArrayGetF64,
-	{
-		code: instr.ARRAY_GET,
-		kind: types.KindI1,
-	}: regArrayGetI1,
-	{
-		code: instr.ARRAY_GET,
-		kind: types.KindI32,
-	}: regArrayGetI32,
-	{
-		code: instr.ARRAY_GET,
-		kind: types.KindI64,
-	}: regArrayGetI64,
-	{
-		code: instr.ARRAY_GET,
-		kind: types.KindI8,
-	}: regArrayGetI8,
-	{
-		code: instr.ARRAY_GET,
-		kind: types.KindRef,
-	}: regArrayGetRef,
-	{
-		code: instr.ARRAY_LEN,
-		kind: types.KindAny,
-	}: regArrayLen,
-	{
-		code: instr.ARRAY_NEW_DEFAULT,
-		kind: types.KindAny,
-	}: regArrayNewDefault,
-	{
-		code: instr.ARRAY_SET,
-		kind: types.KindAny,
-	}: regArraySet,
-	{
-		code: instr.ARRAY_SET,
-		kind: types.KindF32,
-	}: regArraySetF32,
-	{
-		code: instr.ARRAY_SET,
-		kind: types.KindF64,
-	}: regArraySetF64,
-	{
-		code: instr.ARRAY_SET,
-		kind: types.KindI1,
-	}: regArraySetI1,
-	{
-		code: instr.ARRAY_SET,
-		kind: types.KindI32,
-	}: regArraySetI32,
-	{
-		code: instr.ARRAY_SET,
-		kind: types.KindI64,
-	}: regArraySetI64,
-	{
-		code: instr.ARRAY_SET,
-		kind: types.KindI8,
-	}: regArraySetI8,
-	{
-		code: instr.ARRAY_SET,
-		kind: types.KindRef,
-	}: regArraySetRef,
-	{
-		code: instr.ARRAY_SLICE,
-		kind: types.KindAny,
-	}: regArraySlice,
-	{
-		code: instr.ERROR_CODE,
-		kind: types.KindAny,
-	}: regErrorCode,
-	{
-		code: instr.ERROR_GET,
-		kind: types.KindAny,
-	}: regErrorGet,
-	{
-		code: instr.ERROR_GET,
-		kind: types.KindF32,
-	}: regErrorGetF32,
-	{
-		code: instr.ERROR_GET,
-		kind: types.KindF64,
-	}: regErrorGetF64,
-	{
-		code: instr.ERROR_GET,
-		kind: types.KindI1,
-	}: regErrorGetI1,
-	{
-		code: instr.ERROR_GET,
-		kind: types.KindI32,
-	}: regErrorGetI32,
-	{
-		code: instr.ERROR_GET,
-		kind: types.KindI64,
-	}: regErrorGetI64,
-	{
-		code: instr.ERROR_GET,
-		kind: types.KindI8,
-	}: regErrorGetI8,
-	{
-		code: instr.ERROR_GET,
-		kind: types.KindRef,
-	}: regErrorGetRef,
-	{
-		code: instr.ERROR_NEW,
-		kind: types.KindAny,
-	}: regErrorNew,
-	{
-		code: instr.F32_ABS,
-		kind: types.KindAny,
-	}: regF32Abs,
-	{
-		code: instr.F32_ADD,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regF32AddKR,
-	{
-		code: instr.F32_ADD,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF32AddRK,
-	{
-		code: instr.F32_ADD,
-		kind: types.KindAny,
-	}: regF32Add,
-	{
-		code: instr.F32_CEIL,
-		kind: types.KindAny,
-	}: regF32Ceil,
-	{
-		code: instr.F32_COPYSIGN,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regF32CopysignKR,
-	{
-		code: instr.F32_COPYSIGN,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF32CopysignRK,
-	{
-		code: instr.F32_COPYSIGN,
-		kind: types.KindAny,
-	}: regF32Copysign,
-	{
-		code: instr.F32_DIV,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regF32DivKR,
-	{
-		code: instr.F32_DIV,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF32DivRK,
-	{
-		code: instr.F32_DIV,
-		kind: types.KindAny,
-	}: regF32Div,
-	{
-		code: instr.F32_EQ,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF32EqRK,
-	{
-		code: instr.F32_EQ,
-		kind: types.KindAny,
-	}: regF32Eq,
-	{
-		code: instr.F32_FLOOR,
-		kind: types.KindAny,
-	}: regF32Floor,
-	{
-		code: instr.F32_GE,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF32GeRK,
-	{
-		code: instr.F32_GE,
-		kind: types.KindAny,
-	}: regF32Ge,
-	{
-		code: instr.F32_GT,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF32GtRK,
-	{
-		code: instr.F32_GT,
-		kind: types.KindAny,
-	}: regF32Gt,
-	{
-		code: instr.F32_LE,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF32LeRK,
-	{
-		code: instr.F32_LE,
-		kind: types.KindAny,
-	}: regF32Le,
-	{
-		code: instr.F32_LT,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF32LtRK,
-	{
-		code: instr.F32_LT,
-		kind: types.KindAny,
-	}: regF32Lt,
-	{
-		code: instr.F32_MAX,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regF32MaxKR,
-	{
-		code: instr.F32_MAX,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF32MaxRK,
-	{
-		code: instr.F32_MAX,
-		kind: types.KindAny,
-	}: regF32Max,
-	{
-		code: instr.F32_MIN,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regF32MinKR,
-	{
-		code: instr.F32_MIN,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF32MinRK,
-	{
-		code: instr.F32_MIN,
-		kind: types.KindAny,
-	}: regF32Min,
-	{
-		code: instr.F32_MOD,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regF32ModKR,
-	{
-		code: instr.F32_MOD,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF32ModRK,
-	{
-		code: instr.F32_MOD,
-		kind: types.KindAny,
-	}: regF32Mod,
-	{
-		code: instr.F32_MUL,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regF32MulKR,
-	{
-		code: instr.F32_MUL,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF32MulRK,
-	{
-		code: instr.F32_MUL,
-		kind: types.KindAny,
-	}: regF32Mul,
-	{
-		code: instr.F32_NE,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF32NeRK,
-	{
-		code: instr.F32_NE,
-		kind: types.KindAny,
-	}: regF32Ne,
-	{
-		code: instr.F32_NEAREST,
-		kind: types.KindAny,
-	}: regF32Nearest,
-	{
-		code: instr.F32_NEG,
-		kind: types.KindAny,
-	}: regF32Neg,
-	{
-		code: instr.F32_REINTERPRET_I32,
-		kind: types.KindAny,
-	}: regF32ReinterpretI32,
-	{
-		code: instr.F32_REM,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regF32RemKR,
-	{
-		code: instr.F32_REM,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF32RemRK,
-	{
-		code: instr.F32_REM,
-		kind: types.KindAny,
-	}: regF32Rem,
-	{
-		code: instr.F32_SQRT,
-		kind: types.KindAny,
-	}: regF32Sqrt,
-	{
-		code: instr.F32_SUB,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regF32SubKR,
-	{
-		code: instr.F32_SUB,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF32SubRK,
-	{
-		code: instr.F32_SUB,
-		kind: types.KindAny,
-	}: regF32Sub,
-	{
-		code: instr.F32_TO_F64,
-		kind: types.KindAny,
-	}: regF32ToF64,
-	{
-		code: instr.F32_TO_I32_S,
-		kind: types.KindAny,
-	}: regF32ToI32S,
-	{
-		code: instr.F32_TO_I32_U,
-		kind: types.KindAny,
-	}: regF32ToI32U,
-	{
-		code: instr.F32_TO_I64_S,
-		kind: types.KindAny,
-	}: regF32ToI64S,
-	{
-		code: instr.F32_TO_I64_U,
-		kind: types.KindAny,
-	}: regF32ToI64U,
-	{
-		code: instr.F32_TRUNC,
-		kind: types.KindAny,
-	}: regF32Trunc,
-	{
-		code: instr.F64_ABS,
-		kind: types.KindAny,
-	}: regF64Abs,
-	{
-		code: instr.F64_ADD,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regF64AddKR,
-	{
-		code: instr.F64_ADD,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF64AddRK,
-	{
-		code: instr.F64_ADD,
-		kind: types.KindAny,
-	}: regF64Add,
-	{
-		code: instr.F64_CEIL,
-		kind: types.KindAny,
-	}: regF64Ceil,
-	{
-		code: instr.F64_COPYSIGN,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regF64CopysignKR,
-	{
-		code: instr.F64_COPYSIGN,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF64CopysignRK,
-	{
-		code: instr.F64_COPYSIGN,
-		kind: types.KindAny,
-	}: regF64Copysign,
-	{
-		code: instr.F64_DIV,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regF64DivKR,
-	{
-		code: instr.F64_DIV,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF64DivRK,
-	{
-		code: instr.F64_DIV,
-		kind: types.KindAny,
-	}: regF64Div,
-	{
-		code: instr.F64_EQ,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF64EqRK,
-	{
-		code: instr.F64_EQ,
-		kind: types.KindAny,
-	}: regF64Eq,
-	{
-		code: instr.F64_FLOOR,
-		kind: types.KindAny,
-	}: regF64Floor,
-	{
-		code: instr.F64_GE,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF64GeRK,
-	{
-		code: instr.F64_GE,
-		kind: types.KindAny,
-	}: regF64Ge,
-	{
-		code: instr.F64_GT,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF64GtRK,
-	{
-		code: instr.F64_GT,
-		kind: types.KindAny,
-	}: regF64Gt,
-	{
-		code: instr.F64_LE,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF64LeRK,
-	{
-		code: instr.F64_LE,
-		kind: types.KindAny,
-	}: regF64Le,
-	{
-		code: instr.F64_LT,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF64LtRK,
-	{
-		code: instr.F64_LT,
-		kind: types.KindAny,
-	}: regF64Lt,
-	{
-		code: instr.F64_MAX,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regF64MaxKR,
-	{
-		code: instr.F64_MAX,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF64MaxRK,
-	{
-		code: instr.F64_MAX,
-		kind: types.KindAny,
-	}: regF64Max,
-	{
-		code: instr.F64_MIN,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regF64MinKR,
-	{
-		code: instr.F64_MIN,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF64MinRK,
-	{
-		code: instr.F64_MIN,
-		kind: types.KindAny,
-	}: regF64Min,
-	{
-		code: instr.F64_MOD,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regF64ModKR,
-	{
-		code: instr.F64_MOD,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF64ModRK,
-	{
-		code: instr.F64_MOD,
-		kind: types.KindAny,
-	}: regF64Mod,
-	{
-		code: instr.F64_MUL,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regF64MulKR,
-	{
-		code: instr.F64_MUL,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF64MulRK,
-	{
-		code: instr.F64_MUL,
-		kind: types.KindAny,
-	}: regF64Mul,
-	{
-		code: instr.F64_NE,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF64NeRK,
-	{
-		code: instr.F64_NE,
-		kind: types.KindAny,
-	}: regF64Ne,
-	{
-		code: instr.F64_NEAREST,
-		kind: types.KindAny,
-	}: regF64Nearest,
-	{
-		code: instr.F64_NEG,
-		kind: types.KindAny,
-	}: regF64Neg,
-	{
-		code: instr.F64_REINTERPRET_I64,
-		kind: types.KindAny,
-	}: regF64ReinterpretI64,
-	{
-		code: instr.F64_REM,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regF64RemKR,
-	{
-		code: instr.F64_REM,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF64RemRK,
-	{
-		code: instr.F64_REM,
-		kind: types.KindAny,
-	}: regF64Rem,
-	{
-		code: instr.F64_SQRT,
-		kind: types.KindAny,
-	}: regF64Sqrt,
-	{
-		code: instr.F64_SUB,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regF64SubKR,
-	{
-		code: instr.F64_SUB,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regF64SubRK,
-	{
-		code: instr.F64_SUB,
-		kind: types.KindAny,
-	}: regF64Sub,
-	{
-		code: instr.F64_TO_F32,
-		kind: types.KindAny,
-	}: regF64ToF32,
-	{
-		code: instr.F64_TO_I32_S,
-		kind: types.KindAny,
-	}: regF64ToI32S,
-	{
-		code: instr.F64_TO_I32_U,
-		kind: types.KindAny,
-	}: regF64ToI32U,
-	{
-		code: instr.F64_TO_I64_S,
-		kind: types.KindAny,
-	}: regF64ToI64S,
-	{
-		code: instr.F64_TO_I64_U,
-		kind: types.KindAny,
-	}: regF64ToI64U,
-	{
-		code: instr.F64_TRUNC,
-		kind: types.KindAny,
-	}: regF64Trunc,
-	{
-		code: instr.GLOBAL_GET,
-		kind: types.KindAny,
-	}: regGlobalGet,
-	{
-		code: instr.GLOBAL_SET,
-		kind: types.KindAny,
-	}: regGlobalSet,
-	{
-		code: instr.GLOBAL_TEE,
-		kind: types.KindAny,
-	}: regGlobalSet,
-	{
-		code: instr.I32_ADD,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32AddRK,
-	{
-		code: instr.I32_ADD,
-		kind: types.KindAny,
-	}: regI32Add,
-	{
-		code: instr.I32_ADD_OVF_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32AddOvfSRK,
-	{
-		code: instr.I32_ADD_OVF_S,
-		kind: types.KindAny,
-	}: regI32AddOvfS,
-	{
-		code: instr.I32_ADD_OVF_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32AddOvfURK,
-	{
-		code: instr.I32_ADD_OVF_U,
-		kind: types.KindAny,
-	}: regI32AddOvfU,
-	{
-		code: instr.I32_AND,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32AndRK,
-	{
-		code: instr.I32_AND,
-		kind: types.KindAny,
-	}: regI32And,
-	{
-		code: instr.I32_CLZ,
-		kind: types.KindAny,
-	}: regI32Clz,
-	{
-		code: instr.I32_CTZ,
-		kind: types.KindAny,
-	}: regI32Ctz,
-	{
-		code: instr.I32_DIV_S,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI32DivSKR,
-	{
-		code: instr.I32_DIV_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32DivSRK,
-	{
-		code: instr.I32_DIV_S,
-		kind: types.KindAny,
-	}: regI32DivS,
-	{
-		code: instr.I32_DIV_U,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI32DivUKR,
-	{
-		code: instr.I32_DIV_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32DivURK,
-	{
-		code: instr.I32_DIV_U,
-		kind: types.KindAny,
-	}: regI32DivU,
-	{
-		code: instr.I32_EQ,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32EqRK,
-	{
-		code: instr.I32_EQ,
-		kind: types.KindAny,
-	}: regI32Eq,
-	{
-		code: instr.I32_EQZ,
-		kind: types.KindAny,
-	}: regI32Eqz,
-	{
-		code: instr.I32_EXTEND16_S,
-		kind: types.KindAny,
-	}: regI32Extend16S,
-	{
-		code: instr.I32_EXTEND8_S,
-		kind: types.KindAny,
-	}: regI32Extend8S,
-	{
-		code: instr.I32_GE_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32GeSRK,
-	{
-		code: instr.I32_GE_S,
-		kind: types.KindAny,
-	}: regI32GeS,
-	{
-		code: instr.I32_GE_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32GeURK,
-	{
-		code: instr.I32_GE_U,
-		kind: types.KindAny,
-	}: regI32GeU,
-	{
-		code: instr.I32_GT_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32GtSRK,
-	{
-		code: instr.I32_GT_S,
-		kind: types.KindAny,
-	}: regI32GtS,
-	{
-		code: instr.I32_GT_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32GtURK,
-	{
-		code: instr.I32_GT_U,
-		kind: types.KindAny,
-	}: regI32GtU,
-	{
-		code: instr.I32_LE_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32LeSRK,
-	{
-		code: instr.I32_LE_S,
-		kind: types.KindAny,
-	}: regI32LeS,
-	{
-		code: instr.I32_LE_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32LeURK,
-	{
-		code: instr.I32_LE_U,
-		kind: types.KindAny,
-	}: regI32LeU,
-	{
-		code: instr.I32_LT_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32LtSRK,
-	{
-		code: instr.I32_LT_S,
-		kind: types.KindAny,
-	}: regI32LtS,
-	{
-		code: instr.I32_LT_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32LtURK,
-	{
-		code: instr.I32_LT_U,
-		kind: types.KindAny,
-	}: regI32LtU,
-	{
-		code: instr.I32_MUL,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32MulRK,
-	{
-		code: instr.I32_MUL,
-		kind: types.KindAny,
-	}: regI32Mul,
-	{
-		code: instr.I32_MUL_OVF_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32MulOvfSRK,
-	{
-		code: instr.I32_MUL_OVF_S,
-		kind: types.KindAny,
-	}: regI32MulOvfS,
-	{
-		code: instr.I32_MUL_OVF_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32MulOvfURK,
-	{
-		code: instr.I32_MUL_OVF_U,
-		kind: types.KindAny,
-	}: regI32MulOvfU,
-	{
-		code: instr.I32_NE,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32NeRK,
-	{
-		code: instr.I32_NE,
-		kind: types.KindAny,
-	}: regI32Ne,
-	{
-		code: instr.I32_OR,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32OrRK,
-	{
-		code: instr.I32_OR,
-		kind: types.KindAny,
-	}: regI32Or,
-	{
-		code: instr.I32_POPCNT,
-		kind: types.KindAny,
-	}: regI32Popcnt,
-	{
-		code: instr.I32_REINTERPRET_F32,
-		kind: types.KindAny,
-	}: regI32ReinterpretF32,
-	{
-		code: instr.I32_REM_S,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI32RemSKR,
-	{
-		code: instr.I32_REM_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32RemSRK,
-	{
-		code: instr.I32_REM_S,
-		kind: types.KindAny,
-	}: regI32RemS,
-	{
-		code: instr.I32_REM_U,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI32RemUKR,
-	{
-		code: instr.I32_REM_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32RemURK,
-	{
-		code: instr.I32_REM_U,
-		kind: types.KindAny,
-	}: regI32RemU,
-	{
-		code: instr.I32_ROTL,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI32RotlKR,
-	{
-		code: instr.I32_ROTL,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32RotlRK,
-	{
-		code: instr.I32_ROTL,
-		kind: types.KindAny,
-	}: regI32Rotl,
-	{
-		code: instr.I32_ROTR,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI32RotrKR,
-	{
-		code: instr.I32_ROTR,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32RotrRK,
-	{
-		code: instr.I32_ROTR,
-		kind: types.KindAny,
-	}: regI32Rotr,
-	{
-		code: instr.I32_SHL,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI32ShlKR,
-	{
-		code: instr.I32_SHL,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32ShlRK,
-	{
-		code: instr.I32_SHL,
-		kind: types.KindAny,
-	}: regI32Shl,
-	{
-		code: instr.I32_SHR_S,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI32ShrSKR,
-	{
-		code: instr.I32_SHR_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32ShrSRK,
-	{
-		code: instr.I32_SHR_S,
-		kind: types.KindAny,
-	}: regI32ShrS,
-	{
-		code: instr.I32_SHR_U,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI32ShrUKR,
-	{
-		code: instr.I32_SHR_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32ShrURK,
-	{
-		code: instr.I32_SHR_U,
-		kind: types.KindAny,
-	}: regI32ShrU,
-	{
-		code: instr.I32_SUB,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI32SubKR,
-	{
-		code: instr.I32_SUB,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32SubRK,
-	{
-		code: instr.I32_SUB,
-		kind: types.KindAny,
-	}: regI32Sub,
-	{
-		code: instr.I32_SUB_OVF_S,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI32SubOvfSKR,
-	{
-		code: instr.I32_SUB_OVF_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32SubOvfSRK,
-	{
-		code: instr.I32_SUB_OVF_S,
-		kind: types.KindAny,
-	}: regI32SubOvfS,
-	{
-		code: instr.I32_SUB_OVF_U,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI32SubOvfUKR,
-	{
-		code: instr.I32_SUB_OVF_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32SubOvfURK,
-	{
-		code: instr.I32_SUB_OVF_U,
-		kind: types.KindAny,
-	}: regI32SubOvfU,
-	{
-		code: instr.I32_TO_F32_S,
-		kind: types.KindAny,
-	}: regI32ToF32S,
-	{
-		code: instr.I32_TO_F32_U,
-		kind: types.KindAny,
-	}: regI32ToF32U,
-	{
-		code: instr.I32_TO_F64_S,
-		kind: types.KindAny,
-	}: regI32ToF64S,
-	{
-		code: instr.I32_TO_F64_U,
-		kind: types.KindAny,
-	}: regI32ToF64U,
-	{
-		code: instr.I32_TO_I64_S,
-		kind: types.KindAny,
-	}: regI32ToI64S,
-	{
-		code: instr.I32_TO_I64_U,
-		kind: types.KindAny,
-	}: regI32ToI64U,
-	{
-		code: instr.I32_XOR,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI32XorRK,
-	{
-		code: instr.I32_XOR,
-		kind: types.KindAny,
-	}: regI32Xor,
-	{
-		code: instr.I64_ADD,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64AddRK,
-	{
-		code: instr.I64_ADD,
-		kind: types.KindAny,
-	}: regI64Add,
-	{
-		code: instr.I64_ADD_OVF_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64AddOvfSRK,
-	{
-		code: instr.I64_ADD_OVF_S,
-		kind: types.KindAny,
-	}: regI64AddOvfS,
-	{
-		code: instr.I64_ADD_OVF_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64AddOvfURK,
-	{
-		code: instr.I64_ADD_OVF_U,
-		kind: types.KindAny,
-	}: regI64AddOvfU,
-	{
-		code: instr.I64_AND,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64AndRK,
-	{
-		code: instr.I64_AND,
-		kind: types.KindAny,
-	}: regI64And,
-	{
-		code: instr.I64_CLZ,
-		kind: types.KindAny,
-	}: regI64Clz,
-	{
-		code: instr.I64_CTZ,
-		kind: types.KindAny,
-	}: regI64Ctz,
-	{
-		code: instr.I64_DIV_S,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI64DivSKR,
-	{
-		code: instr.I64_DIV_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64DivSRK,
-	{
-		code: instr.I64_DIV_S,
-		kind: types.KindAny,
-	}: regI64DivS,
-	{
-		code: instr.I64_DIV_U,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI64DivUKR,
-	{
-		code: instr.I64_DIV_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64DivURK,
-	{
-		code: instr.I64_DIV_U,
-		kind: types.KindAny,
-	}: regI64DivU,
-	{
-		code: instr.I64_EQ,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64EqRK,
-	{
-		code: instr.I64_EQ,
-		kind: types.KindAny,
-	}: regI64Eq,
-	{
-		code: instr.I64_EQZ,
-		kind: types.KindAny,
-	}: regI64Eqz,
-	{
-		code: instr.I64_EXTEND16_S,
-		kind: types.KindAny,
-	}: regI64Extend16S,
-	{
-		code: instr.I64_EXTEND32_S,
-		kind: types.KindAny,
-	}: regI64Extend32S,
-	{
-		code: instr.I64_EXTEND8_S,
-		kind: types.KindAny,
-	}: regI64Extend8S,
-	{
-		code: instr.I64_GE_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64GeSRK,
-	{
-		code: instr.I64_GE_S,
-		kind: types.KindAny,
-	}: regI64GeS,
-	{
-		code: instr.I64_GE_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64GeURK,
-	{
-		code: instr.I64_GE_U,
-		kind: types.KindAny,
-	}: regI64GeU,
-	{
-		code: instr.I64_GT_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64GtSRK,
-	{
-		code: instr.I64_GT_S,
-		kind: types.KindAny,
-	}: regI64GtS,
-	{
-		code: instr.I64_GT_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64GtURK,
-	{
-		code: instr.I64_GT_U,
-		kind: types.KindAny,
-	}: regI64GtU,
-	{
-		code: instr.I64_LE_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64LeSRK,
-	{
-		code: instr.I64_LE_S,
-		kind: types.KindAny,
-	}: regI64LeS,
-	{
-		code: instr.I64_LE_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64LeURK,
-	{
-		code: instr.I64_LE_U,
-		kind: types.KindAny,
-	}: regI64LeU,
-	{
-		code: instr.I64_LT_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64LtSRK,
-	{
-		code: instr.I64_LT_S,
-		kind: types.KindAny,
-	}: regI64LtS,
-	{
-		code: instr.I64_LT_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64LtURK,
-	{
-		code: instr.I64_LT_U,
-		kind: types.KindAny,
-	}: regI64LtU,
-	{
-		code: instr.I64_MUL,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64MulRK,
-	{
-		code: instr.I64_MUL,
-		kind: types.KindAny,
-	}: regI64Mul,
-	{
-		code: instr.I64_MUL_OVF_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64MulOvfSRK,
-	{
-		code: instr.I64_MUL_OVF_S,
-		kind: types.KindAny,
-	}: regI64MulOvfS,
-	{
-		code: instr.I64_MUL_OVF_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64MulOvfURK,
-	{
-		code: instr.I64_MUL_OVF_U,
-		kind: types.KindAny,
-	}: regI64MulOvfU,
-	{
-		code: instr.I64_NE,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64NeRK,
-	{
-		code: instr.I64_NE,
-		kind: types.KindAny,
-	}: regI64Ne,
-	{
-		code: instr.I64_OR,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64OrRK,
-	{
-		code: instr.I64_OR,
-		kind: types.KindAny,
-	}: regI64Or,
-	{
-		code: instr.I64_POPCNT,
-		kind: types.KindAny,
-	}: regI64Popcnt,
-	{
-		code: instr.I64_REINTERPRET_F64,
-		kind: types.KindAny,
-	}: regI64ReinterpretF64,
-	{
-		code: instr.I64_REM_S,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI64RemSKR,
-	{
-		code: instr.I64_REM_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64RemSRK,
-	{
-		code: instr.I64_REM_S,
-		kind: types.KindAny,
-	}: regI64RemS,
-	{
-		code: instr.I64_REM_U,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI64RemUKR,
-	{
-		code: instr.I64_REM_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64RemURK,
-	{
-		code: instr.I64_REM_U,
-		kind: types.KindAny,
-	}: regI64RemU,
-	{
-		code: instr.I64_ROTL,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI64RotlKR,
-	{
-		code: instr.I64_ROTL,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64RotlRK,
-	{
-		code: instr.I64_ROTL,
-		kind: types.KindAny,
-	}: regI64Rotl,
-	{
-		code: instr.I64_ROTR,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI64RotrKR,
-	{
-		code: instr.I64_ROTR,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64RotrRK,
-	{
-		code: instr.I64_ROTR,
-		kind: types.KindAny,
-	}: regI64Rotr,
-	{
-		code: instr.I64_SHL,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI64ShlKR,
-	{
-		code: instr.I64_SHL,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64ShlRK,
-	{
-		code: instr.I64_SHL,
-		kind: types.KindAny,
-	}: regI64Shl,
-	{
-		code: instr.I64_SHR_S,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI64ShrSKR,
-	{
-		code: instr.I64_SHR_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64ShrSRK,
-	{
-		code: instr.I64_SHR_S,
-		kind: types.KindAny,
-	}: regI64ShrS,
-	{
-		code: instr.I64_SHR_U,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI64ShrUKR,
-	{
-		code: instr.I64_SHR_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64ShrURK,
-	{
-		code: instr.I64_SHR_U,
-		kind: types.KindAny,
-	}: regI64ShrU,
-	{
-		code: instr.I64_SUB,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI64SubKR,
-	{
-		code: instr.I64_SUB,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64SubRK,
-	{
-		code: instr.I64_SUB,
-		kind: types.KindAny,
-	}: regI64Sub,
-	{
-		code: instr.I64_SUB_OVF_S,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI64SubOvfSKR,
-	{
-		code: instr.I64_SUB_OVF_S,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64SubOvfSRK,
-	{
-		code: instr.I64_SUB_OVF_S,
-		kind: types.KindAny,
-	}: regI64SubOvfS,
-	{
-		code: instr.I64_SUB_OVF_U,
-		kind: types.KindAny,
-		mode: compiled.ModeKR,
-	}: regI64SubOvfUKR,
-	{
-		code: instr.I64_SUB_OVF_U,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64SubOvfURK,
-	{
-		code: instr.I64_SUB_OVF_U,
-		kind: types.KindAny,
-	}: regI64SubOvfU,
-	{
-		code: instr.I64_TO_F32_S,
-		kind: types.KindAny,
-	}: regI64ToF32S,
-	{
-		code: instr.I64_TO_F32_U,
-		kind: types.KindAny,
-	}: regI64ToF32U,
-	{
-		code: instr.I64_TO_F64_S,
-		kind: types.KindAny,
-	}: regI64ToF64S,
-	{
-		code: instr.I64_TO_F64_U,
-		kind: types.KindAny,
-	}: regI64ToF64U,
-	{
-		code: instr.I64_TO_I32,
-		kind: types.KindAny,
-	}: regI64ToI32,
-	{
-		code: instr.I64_XOR,
-		kind: types.KindAny,
-		mode: compiled.ModeRK,
-	}: regI64XorRK,
-	{
-		code: instr.I64_XOR,
-		kind: types.KindAny,
-	}: regI64Xor,
-	{
-		code: instr.MAP_CLEAR,
-		kind: types.KindAny,
-	}: regMapClear,
-	{
-		code: instr.MAP_DELETE,
-		kind: types.KindAny,
-	}: regMapDelete,
-	{
-		code: instr.MAP_GET,
-		kind: types.KindAny,
-	}: regMapGet,
-	{
-		code: instr.MAP_GET,
-		kind: types.KindF32,
-	}: regMapGetF32,
-	{
-		code: instr.MAP_GET,
-		kind: types.KindF64,
-	}: regMapGetF64,
-	{
-		code: instr.MAP_GET,
-		kind: types.KindI1,
-	}: regMapGetI1,
-	{
-		code: instr.MAP_GET,
-		kind: types.KindI32,
-	}: regMapGetI32,
-	{
-		code: instr.MAP_GET,
-		kind: types.KindI64,
-	}: regMapGetI64,
-	{
-		code: instr.MAP_GET,
-		kind: types.KindI8,
-	}: regMapGetI8,
-	{
-		code: instr.MAP_GET,
-		kind: types.KindRef,
-	}: regMapGetRef,
-	{
-		code: instr.MAP_LEN,
-		kind: types.KindAny,
-	}: regMapLen,
-	{
-		code: instr.MAP_LOOKUP,
-		kind: types.KindAny,
-	}: regMapLookup,
-	{
-		code: instr.MAP_LOOKUP,
-		kind: types.KindF32,
-	}: regMapLookupF32,
-	{
-		code: instr.MAP_LOOKUP,
-		kind: types.KindF64,
-	}: regMapLookupF64,
-	{
-		code: instr.MAP_LOOKUP,
-		kind: types.KindI1,
-	}: regMapLookupI1,
-	{
-		code: instr.MAP_LOOKUP,
-		kind: types.KindI32,
-	}: regMapLookupI32,
-	{
-		code: instr.MAP_LOOKUP,
-		kind: types.KindI64,
-	}: regMapLookupI64,
-	{
-		code: instr.MAP_LOOKUP,
-		kind: types.KindI8,
-	}: regMapLookupI8,
-	{
-		code: instr.MAP_LOOKUP,
-		kind: types.KindRef,
-	}: regMapLookupRef,
-	{
-		code: instr.MAP_NEW_DEFAULT,
-		kind: types.KindAny,
-	}: regMapNewDefault,
-	{
-		code: instr.MAP_SET,
-		kind: types.KindAny,
-	}: regMapSet,
-	{
-		code: instr.REF_CAST,
-		kind: types.KindAny,
-	}: regCast,
-	{
-		code: instr.REF_EQ,
-		kind: types.KindAny,
-	}: regRefEq,
-	{
-		code: instr.REF_IS_NULL,
-		kind: types.KindAny,
-	}: regRefIsNull,
-	{
-		code: instr.REF_NE,
-		kind: types.KindAny,
-	}: regRefNe,
-	{
-		code: instr.REF_TEST,
-		kind: types.KindAny,
-	}: regRefTest,
-	{
-		code: instr.SELECT,
-		kind: types.KindAny,
-	}: regSelect,
-	{
-		code: instr.STRING_CONCAT,
-		kind: types.KindAny,
-	}: regStringConcat,
-	{
-		code: instr.STRING_ENCODE_UTF32,
-		kind: types.KindAny,
-	}: regStringEncodeUtf32,
-	{
-		code: instr.STRING_EQ,
-		kind: types.KindAny,
-	}: regStringEq,
-	{
-		code: instr.STRING_GE,
-		kind: types.KindAny,
-	}: regStringGe,
-	{
-		code: instr.STRING_GT,
-		kind: types.KindAny,
-	}: regStringGt,
-	{
-		code: instr.STRING_LE,
-		kind: types.KindAny,
-	}: regStringLe,
-	{
-		code: instr.STRING_LEN,
-		kind: types.KindAny,
-	}: regStringLen,
-	{
-		code: instr.STRING_LT,
-		kind: types.KindAny,
-	}: regStringLt,
-	{
-		code: instr.STRING_NE,
-		kind: types.KindAny,
-	}: regStringNe,
-	{
-		code: instr.STRING_NEW_UTF32,
-		kind: types.KindAny,
-	}: regStringNewUtf32,
-	{
-		code: instr.STRUCT_GET,
-		kind: types.KindAny,
-	}: regStructGet,
-	{
-		code: instr.STRUCT_GET,
-		kind: types.KindF32,
-		mode: compiled.ModeRK,
-	}: regStructGetF32RK,
-	{
-		code: instr.STRUCT_GET,
-		kind: types.KindF64,
-		mode: compiled.ModeRK,
-	}: regStructGetF64RK,
-	{
-		code: instr.STRUCT_GET,
-		kind: types.KindI1,
-		mode: compiled.ModeRK,
-	}: regStructGetI1RK,
-	{
-		code: instr.STRUCT_GET,
-		kind: types.KindI32,
-		mode: compiled.ModeRK,
-	}: regStructGetI32RK,
-	{
-		code: instr.STRUCT_GET,
-		kind: types.KindI64,
-		mode: compiled.ModeRK,
-	}: regStructGetI64RK,
-	{
-		code: instr.STRUCT_GET,
-		kind: types.KindI8,
-		mode: compiled.ModeRK,
-	}: regStructGetI8RK,
-	{
-		code: instr.STRUCT_GET,
-		kind: types.KindRef,
-		mode: compiled.ModeRK,
-	}: regStructGetRefRK,
-	{
-		code: instr.STRUCT_NEW_DEFAULT,
-		kind: types.KindAny,
-	}: regStructNewDefault,
-	{
-		code: instr.STRUCT_SET,
-		kind: types.KindAny,
-	}: regStructSet,
-	{
-		code: instr.STRUCT_SET,
-		kind: types.KindF32,
-		mode: compiled.ModeRK,
-	}: regStructSetF32RK,
-	{
-		code: instr.STRUCT_SET,
-		kind: types.KindF64,
-		mode: compiled.ModeRK,
-	}: regStructSetF64RK,
-	{
-		code: instr.STRUCT_SET,
-		kind: types.KindI1,
-		mode: compiled.ModeRK,
-	}: regStructSetI1RK,
-	{
-		code: instr.STRUCT_SET,
-		kind: types.KindI32,
-		mode: compiled.ModeRK,
-	}: regStructSetI32RK,
-	{
-		code: instr.STRUCT_SET,
-		kind: types.KindI64,
-		mode: compiled.ModeRK,
-	}: regStructSetI64RK,
-	{
-		code: instr.STRUCT_SET,
-		kind: types.KindI8,
-		mode: compiled.ModeRK,
-	}: regStructSetI8RK,
-	{
-		code: instr.STRUCT_SET,
-		kind: types.KindRef,
-		mode: compiled.ModeRK,
-	}: regStructSetRefRK,
-	{
-		code: instr.UPVAL_GET,
-		kind: types.KindAny,
-	}: regUpvalGet,
-	{
-		code: instr.UPVAL_SET,
-		kind: types.KindAny,
-	}: regUpvalSet,
+// registerHandlers holds the handler of every form of the declared opcodes. init
+// fills it, as a handler that leaves register code reaches the compiler.
+var registerHandlers map[variant]handler
+
+func init() {
+	registerHandlers = map[variant]handler{
+		{
+			branch: true,
+			code:   instr.F32_EQ,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regF32EqRKBr,
+		{
+			branch: true,
+			code:   instr.F32_EQ,
+			kind:   types.KindAny,
+		}: regF32EqBr,
+		{
+			branch: true,
+			code:   instr.F32_GE,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regF32GeRKBr,
+		{
+			branch: true,
+			code:   instr.F32_GE,
+			kind:   types.KindAny,
+		}: regF32GeBr,
+		{
+			branch: true,
+			code:   instr.F32_GT,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regF32GtRKBr,
+		{
+			branch: true,
+			code:   instr.F32_GT,
+			kind:   types.KindAny,
+		}: regF32GtBr,
+		{
+			branch: true,
+			code:   instr.F32_LE,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regF32LeRKBr,
+		{
+			branch: true,
+			code:   instr.F32_LE,
+			kind:   types.KindAny,
+		}: regF32LeBr,
+		{
+			branch: true,
+			code:   instr.F32_LT,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regF32LtRKBr,
+		{
+			branch: true,
+			code:   instr.F32_LT,
+			kind:   types.KindAny,
+		}: regF32LtBr,
+		{
+			branch: true,
+			code:   instr.F32_NE,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regF32NeRKBr,
+		{
+			branch: true,
+			code:   instr.F32_NE,
+			kind:   types.KindAny,
+		}: regF32NeBr,
+		{
+			branch: true,
+			code:   instr.F64_EQ,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regF64EqRKBr,
+		{
+			branch: true,
+			code:   instr.F64_EQ,
+			kind:   types.KindAny,
+		}: regF64EqBr,
+		{
+			branch: true,
+			code:   instr.F64_GE,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regF64GeRKBr,
+		{
+			branch: true,
+			code:   instr.F64_GE,
+			kind:   types.KindAny,
+		}: regF64GeBr,
+		{
+			branch: true,
+			code:   instr.F64_GT,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regF64GtRKBr,
+		{
+			branch: true,
+			code:   instr.F64_GT,
+			kind:   types.KindAny,
+		}: regF64GtBr,
+		{
+			branch: true,
+			code:   instr.F64_LE,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regF64LeRKBr,
+		{
+			branch: true,
+			code:   instr.F64_LE,
+			kind:   types.KindAny,
+		}: regF64LeBr,
+		{
+			branch: true,
+			code:   instr.F64_LT,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regF64LtRKBr,
+		{
+			branch: true,
+			code:   instr.F64_LT,
+			kind:   types.KindAny,
+		}: regF64LtBr,
+		{
+			branch: true,
+			code:   instr.F64_NE,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regF64NeRKBr,
+		{
+			branch: true,
+			code:   instr.F64_NE,
+			kind:   types.KindAny,
+		}: regF64NeBr,
+		{
+			branch: true,
+			code:   instr.I32_AND,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI32AndRKBr,
+		{
+			branch: true,
+			code:   instr.I32_AND,
+			kind:   types.KindAny,
+		}: regI32AndBr,
+		{
+			branch: true,
+			code:   instr.I32_EQ,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI32EqRKBr,
+		{
+			branch: true,
+			code:   instr.I32_EQ,
+			kind:   types.KindAny,
+		}: regI32EqBr,
+		{
+			branch: true,
+			code:   instr.I32_EQZ,
+			kind:   types.KindAny,
+		}: regI32EqzBr,
+		{
+			branch: true,
+			code:   instr.I32_GE_S,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI32GeSRKBr,
+		{
+			branch: true,
+			code:   instr.I32_GE_S,
+			kind:   types.KindAny,
+		}: regI32GeSBr,
+		{
+			branch: true,
+			code:   instr.I32_GE_U,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI32GeURKBr,
+		{
+			branch: true,
+			code:   instr.I32_GE_U,
+			kind:   types.KindAny,
+		}: regI32GeUBr,
+		{
+			branch: true,
+			code:   instr.I32_GT_S,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI32GtSRKBr,
+		{
+			branch: true,
+			code:   instr.I32_GT_S,
+			kind:   types.KindAny,
+		}: regI32GtSBr,
+		{
+			branch: true,
+			code:   instr.I32_GT_U,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI32GtURKBr,
+		{
+			branch: true,
+			code:   instr.I32_GT_U,
+			kind:   types.KindAny,
+		}: regI32GtUBr,
+		{
+			branch: true,
+			code:   instr.I32_LE_S,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI32LeSRKBr,
+		{
+			branch: true,
+			code:   instr.I32_LE_S,
+			kind:   types.KindAny,
+		}: regI32LeSBr,
+		{
+			branch: true,
+			code:   instr.I32_LE_U,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI32LeURKBr,
+		{
+			branch: true,
+			code:   instr.I32_LE_U,
+			kind:   types.KindAny,
+		}: regI32LeUBr,
+		{
+			branch: true,
+			code:   instr.I32_LT_S,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI32LtSRKBr,
+		{
+			branch: true,
+			code:   instr.I32_LT_S,
+			kind:   types.KindAny,
+		}: regI32LtSBr,
+		{
+			branch: true,
+			code:   instr.I32_LT_U,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI32LtURKBr,
+		{
+			branch: true,
+			code:   instr.I32_LT_U,
+			kind:   types.KindAny,
+		}: regI32LtUBr,
+		{
+			branch: true,
+			code:   instr.I32_NE,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI32NeRKBr,
+		{
+			branch: true,
+			code:   instr.I32_NE,
+			kind:   types.KindAny,
+		}: regI32NeBr,
+		{
+			branch: true,
+			code:   instr.I32_OR,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI32OrRKBr,
+		{
+			branch: true,
+			code:   instr.I32_OR,
+			kind:   types.KindAny,
+		}: regI32OrBr,
+		{
+			branch: true,
+			code:   instr.I32_XOR,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI32XorRKBr,
+		{
+			branch: true,
+			code:   instr.I32_XOR,
+			kind:   types.KindAny,
+		}: regI32XorBr,
+		{
+			branch: true,
+			code:   instr.I64_EQ,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI64EqRKBr,
+		{
+			branch: true,
+			code:   instr.I64_EQ,
+			kind:   types.KindAny,
+		}: regI64EqBr,
+		{
+			branch: true,
+			code:   instr.I64_EQZ,
+			kind:   types.KindAny,
+		}: regI64EqzBr,
+		{
+			branch: true,
+			code:   instr.I64_GE_S,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI64GeSRKBr,
+		{
+			branch: true,
+			code:   instr.I64_GE_S,
+			kind:   types.KindAny,
+		}: regI64GeSBr,
+		{
+			branch: true,
+			code:   instr.I64_GE_U,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI64GeURKBr,
+		{
+			branch: true,
+			code:   instr.I64_GE_U,
+			kind:   types.KindAny,
+		}: regI64GeUBr,
+		{
+			branch: true,
+			code:   instr.I64_GT_S,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI64GtSRKBr,
+		{
+			branch: true,
+			code:   instr.I64_GT_S,
+			kind:   types.KindAny,
+		}: regI64GtSBr,
+		{
+			branch: true,
+			code:   instr.I64_GT_U,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI64GtURKBr,
+		{
+			branch: true,
+			code:   instr.I64_GT_U,
+			kind:   types.KindAny,
+		}: regI64GtUBr,
+		{
+			branch: true,
+			code:   instr.I64_LE_S,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI64LeSRKBr,
+		{
+			branch: true,
+			code:   instr.I64_LE_S,
+			kind:   types.KindAny,
+		}: regI64LeSBr,
+		{
+			branch: true,
+			code:   instr.I64_LE_U,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI64LeURKBr,
+		{
+			branch: true,
+			code:   instr.I64_LE_U,
+			kind:   types.KindAny,
+		}: regI64LeUBr,
+		{
+			branch: true,
+			code:   instr.I64_LT_S,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI64LtSRKBr,
+		{
+			branch: true,
+			code:   instr.I64_LT_S,
+			kind:   types.KindAny,
+		}: regI64LtSBr,
+		{
+			branch: true,
+			code:   instr.I64_LT_U,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI64LtURKBr,
+		{
+			branch: true,
+			code:   instr.I64_LT_U,
+			kind:   types.KindAny,
+		}: regI64LtUBr,
+		{
+			branch: true,
+			code:   instr.I64_NE,
+			kind:   types.KindAny,
+			mode:   modeRK,
+		}: regI64NeRKBr,
+		{
+			branch: true,
+			code:   instr.I64_NE,
+			kind:   types.KindAny,
+		}: regI64NeBr,
+		{
+			code: instr.ARRAY_COPY,
+			kind: types.KindAny,
+		}: regArrayCopy,
+		{
+			code: instr.ARRAY_DELETE,
+			kind: types.KindAny,
+		}: regArrayDelete,
+		{
+			code: instr.ARRAY_DELETE,
+			kind: types.KindF32,
+		}: regArrayDeleteF32,
+		{
+			code: instr.ARRAY_DELETE,
+			kind: types.KindF64,
+		}: regArrayDeleteF64,
+		{
+			code: instr.ARRAY_DELETE,
+			kind: types.KindI1,
+		}: regArrayDeleteI1,
+		{
+			code: instr.ARRAY_DELETE,
+			kind: types.KindI32,
+		}: regArrayDeleteI32,
+		{
+			code: instr.ARRAY_DELETE,
+			kind: types.KindI64,
+		}: regArrayDeleteI64,
+		{
+			code: instr.ARRAY_DELETE,
+			kind: types.KindI8,
+		}: regArrayDeleteI8,
+		{
+			code: instr.ARRAY_DELETE,
+			kind: types.KindRef,
+		}: regArrayDeleteRef,
+		{
+			code: instr.ARRAY_FILL,
+			kind: types.KindAny,
+		}: regArrayFill,
+		{
+			code: instr.ARRAY_FILL,
+			kind: types.KindF32,
+		}: regArrayFillF32,
+		{
+			code: instr.ARRAY_FILL,
+			kind: types.KindF64,
+		}: regArrayFillF64,
+		{
+			code: instr.ARRAY_FILL,
+			kind: types.KindI1,
+		}: regArrayFillI1,
+		{
+			code: instr.ARRAY_FILL,
+			kind: types.KindI32,
+		}: regArrayFillI32,
+		{
+			code: instr.ARRAY_FILL,
+			kind: types.KindI64,
+		}: regArrayFillI64,
+		{
+			code: instr.ARRAY_FILL,
+			kind: types.KindI8,
+		}: regArrayFillI8,
+		{
+			code: instr.ARRAY_FILL,
+			kind: types.KindRef,
+		}: regArrayFillRef,
+		{
+			code: instr.ARRAY_GET,
+			kind: types.KindAny,
+		}: regArrayGet,
+		{
+			code: instr.ARRAY_GET,
+			kind: types.KindF32,
+		}: regArrayGetF32,
+		{
+			code: instr.ARRAY_GET,
+			kind: types.KindF64,
+		}: regArrayGetF64,
+		{
+			code: instr.ARRAY_GET,
+			kind: types.KindI1,
+		}: regArrayGetI1,
+		{
+			code: instr.ARRAY_GET,
+			kind: types.KindI32,
+		}: regArrayGetI32,
+		{
+			code: instr.ARRAY_GET,
+			kind: types.KindI64,
+		}: regArrayGetI64,
+		{
+			code: instr.ARRAY_GET,
+			kind: types.KindI8,
+		}: regArrayGetI8,
+		{
+			code: instr.ARRAY_GET,
+			kind: types.KindRef,
+		}: regArrayGetRef,
+		{
+			code: instr.ARRAY_LEN,
+			kind: types.KindAny,
+		}: regArrayLen,
+		{
+			code: instr.ARRAY_NEW_DEFAULT,
+			kind: types.KindAny,
+		}: regArrayNewDefault,
+		{
+			code: instr.ARRAY_SET,
+			kind: types.KindAny,
+		}: regArraySet,
+		{
+			code: instr.ARRAY_SET,
+			kind: types.KindF32,
+		}: regArraySetF32,
+		{
+			code: instr.ARRAY_SET,
+			kind: types.KindF64,
+		}: regArraySetF64,
+		{
+			code: instr.ARRAY_SET,
+			kind: types.KindI1,
+		}: regArraySetI1,
+		{
+			code: instr.ARRAY_SET,
+			kind: types.KindI32,
+		}: regArraySetI32,
+		{
+			code: instr.ARRAY_SET,
+			kind: types.KindI64,
+		}: regArraySetI64,
+		{
+			code: instr.ARRAY_SET,
+			kind: types.KindI8,
+		}: regArraySetI8,
+		{
+			code: instr.ARRAY_SET,
+			kind: types.KindRef,
+		}: regArraySetRef,
+		{
+			code: instr.ARRAY_SLICE,
+			kind: types.KindAny,
+		}: regArraySlice,
+		{
+			code: instr.ERROR_CODE,
+			kind: types.KindAny,
+		}: regErrorCode,
+		{
+			code: instr.ERROR_GET,
+			kind: types.KindAny,
+		}: regErrorGet,
+		{
+			code: instr.ERROR_GET,
+			kind: types.KindF32,
+		}: regErrorGetF32,
+		{
+			code: instr.ERROR_GET,
+			kind: types.KindF64,
+		}: regErrorGetF64,
+		{
+			code: instr.ERROR_GET,
+			kind: types.KindI1,
+		}: regErrorGetI1,
+		{
+			code: instr.ERROR_GET,
+			kind: types.KindI32,
+		}: regErrorGetI32,
+		{
+			code: instr.ERROR_GET,
+			kind: types.KindI64,
+		}: regErrorGetI64,
+		{
+			code: instr.ERROR_GET,
+			kind: types.KindI8,
+		}: regErrorGetI8,
+		{
+			code: instr.ERROR_GET,
+			kind: types.KindRef,
+		}: regErrorGetRef,
+		{
+			code: instr.ERROR_NEW,
+			kind: types.KindAny,
+		}: regErrorNew,
+		{
+			code: instr.F32_ABS,
+			kind: types.KindAny,
+		}: regF32Abs,
+		{
+			code: instr.F32_ADD,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regF32AddKR,
+		{
+			code: instr.F32_ADD,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF32AddRK,
+		{
+			code: instr.F32_ADD,
+			kind: types.KindAny,
+		}: regF32Add,
+		{
+			code: instr.F32_CEIL,
+			kind: types.KindAny,
+		}: regF32Ceil,
+		{
+			code: instr.F32_COPYSIGN,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regF32CopysignKR,
+		{
+			code: instr.F32_COPYSIGN,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF32CopysignRK,
+		{
+			code: instr.F32_COPYSIGN,
+			kind: types.KindAny,
+		}: regF32Copysign,
+		{
+			code: instr.F32_DIV,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regF32DivKR,
+		{
+			code: instr.F32_DIV,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF32DivRK,
+		{
+			code: instr.F32_DIV,
+			kind: types.KindAny,
+		}: regF32Div,
+		{
+			code: instr.F32_EQ,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF32EqRK,
+		{
+			code: instr.F32_EQ,
+			kind: types.KindAny,
+		}: regF32Eq,
+		{
+			code: instr.F32_FLOOR,
+			kind: types.KindAny,
+		}: regF32Floor,
+		{
+			code: instr.F32_GE,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF32GeRK,
+		{
+			code: instr.F32_GE,
+			kind: types.KindAny,
+		}: regF32Ge,
+		{
+			code: instr.F32_GT,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF32GtRK,
+		{
+			code: instr.F32_GT,
+			kind: types.KindAny,
+		}: regF32Gt,
+		{
+			code: instr.F32_LE,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF32LeRK,
+		{
+			code: instr.F32_LE,
+			kind: types.KindAny,
+		}: regF32Le,
+		{
+			code: instr.F32_LT,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF32LtRK,
+		{
+			code: instr.F32_LT,
+			kind: types.KindAny,
+		}: regF32Lt,
+		{
+			code: instr.F32_MAX,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regF32MaxKR,
+		{
+			code: instr.F32_MAX,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF32MaxRK,
+		{
+			code: instr.F32_MAX,
+			kind: types.KindAny,
+		}: regF32Max,
+		{
+			code: instr.F32_MIN,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regF32MinKR,
+		{
+			code: instr.F32_MIN,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF32MinRK,
+		{
+			code: instr.F32_MIN,
+			kind: types.KindAny,
+		}: regF32Min,
+		{
+			code: instr.F32_MOD,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regF32ModKR,
+		{
+			code: instr.F32_MOD,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF32ModRK,
+		{
+			code: instr.F32_MOD,
+			kind: types.KindAny,
+		}: regF32Mod,
+		{
+			code: instr.F32_MUL,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regF32MulKR,
+		{
+			code: instr.F32_MUL,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF32MulRK,
+		{
+			code: instr.F32_MUL,
+			kind: types.KindAny,
+		}: regF32Mul,
+		{
+			code: instr.F32_NE,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF32NeRK,
+		{
+			code: instr.F32_NE,
+			kind: types.KindAny,
+		}: regF32Ne,
+		{
+			code: instr.F32_NEAREST,
+			kind: types.KindAny,
+		}: regF32Nearest,
+		{
+			code: instr.F32_NEG,
+			kind: types.KindAny,
+		}: regF32Neg,
+		{
+			code: instr.F32_REINTERPRET_I32,
+			kind: types.KindAny,
+		}: regF32ReinterpretI32,
+		{
+			code: instr.F32_REM,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regF32RemKR,
+		{
+			code: instr.F32_REM,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF32RemRK,
+		{
+			code: instr.F32_REM,
+			kind: types.KindAny,
+		}: regF32Rem,
+		{
+			code: instr.F32_SQRT,
+			kind: types.KindAny,
+		}: regF32Sqrt,
+		{
+			code: instr.F32_SUB,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regF32SubKR,
+		{
+			code: instr.F32_SUB,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF32SubRK,
+		{
+			code: instr.F32_SUB,
+			kind: types.KindAny,
+		}: regF32Sub,
+		{
+			code: instr.F32_TO_F64,
+			kind: types.KindAny,
+		}: regF32ToF64,
+		{
+			code: instr.F32_TO_I32_S,
+			kind: types.KindAny,
+		}: regF32ToI32S,
+		{
+			code: instr.F32_TO_I32_U,
+			kind: types.KindAny,
+		}: regF32ToI32U,
+		{
+			code: instr.F32_TO_I64_S,
+			kind: types.KindAny,
+		}: regF32ToI64S,
+		{
+			code: instr.F32_TO_I64_U,
+			kind: types.KindAny,
+		}: regF32ToI64U,
+		{
+			code: instr.F32_TRUNC,
+			kind: types.KindAny,
+		}: regF32Trunc,
+		{
+			code: instr.F64_ABS,
+			kind: types.KindAny,
+		}: regF64Abs,
+		{
+			code: instr.F64_ADD,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regF64AddKR,
+		{
+			code: instr.F64_ADD,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF64AddRK,
+		{
+			code: instr.F64_ADD,
+			kind: types.KindAny,
+		}: regF64Add,
+		{
+			code: instr.F64_CEIL,
+			kind: types.KindAny,
+		}: regF64Ceil,
+		{
+			code: instr.F64_COPYSIGN,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regF64CopysignKR,
+		{
+			code: instr.F64_COPYSIGN,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF64CopysignRK,
+		{
+			code: instr.F64_COPYSIGN,
+			kind: types.KindAny,
+		}: regF64Copysign,
+		{
+			code: instr.F64_DIV,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regF64DivKR,
+		{
+			code: instr.F64_DIV,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF64DivRK,
+		{
+			code: instr.F64_DIV,
+			kind: types.KindAny,
+		}: regF64Div,
+		{
+			code: instr.F64_EQ,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF64EqRK,
+		{
+			code: instr.F64_EQ,
+			kind: types.KindAny,
+		}: regF64Eq,
+		{
+			code: instr.F64_FLOOR,
+			kind: types.KindAny,
+		}: regF64Floor,
+		{
+			code: instr.F64_GE,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF64GeRK,
+		{
+			code: instr.F64_GE,
+			kind: types.KindAny,
+		}: regF64Ge,
+		{
+			code: instr.F64_GT,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF64GtRK,
+		{
+			code: instr.F64_GT,
+			kind: types.KindAny,
+		}: regF64Gt,
+		{
+			code: instr.F64_LE,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF64LeRK,
+		{
+			code: instr.F64_LE,
+			kind: types.KindAny,
+		}: regF64Le,
+		{
+			code: instr.F64_LT,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF64LtRK,
+		{
+			code: instr.F64_LT,
+			kind: types.KindAny,
+		}: regF64Lt,
+		{
+			code: instr.F64_MAX,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regF64MaxKR,
+		{
+			code: instr.F64_MAX,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF64MaxRK,
+		{
+			code: instr.F64_MAX,
+			kind: types.KindAny,
+		}: regF64Max,
+		{
+			code: instr.F64_MIN,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regF64MinKR,
+		{
+			code: instr.F64_MIN,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF64MinRK,
+		{
+			code: instr.F64_MIN,
+			kind: types.KindAny,
+		}: regF64Min,
+		{
+			code: instr.F64_MOD,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regF64ModKR,
+		{
+			code: instr.F64_MOD,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF64ModRK,
+		{
+			code: instr.F64_MOD,
+			kind: types.KindAny,
+		}: regF64Mod,
+		{
+			code: instr.F64_MUL,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regF64MulKR,
+		{
+			code: instr.F64_MUL,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF64MulRK,
+		{
+			code: instr.F64_MUL,
+			kind: types.KindAny,
+		}: regF64Mul,
+		{
+			code: instr.F64_NE,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF64NeRK,
+		{
+			code: instr.F64_NE,
+			kind: types.KindAny,
+		}: regF64Ne,
+		{
+			code: instr.F64_NEAREST,
+			kind: types.KindAny,
+		}: regF64Nearest,
+		{
+			code: instr.F64_NEG,
+			kind: types.KindAny,
+		}: regF64Neg,
+		{
+			code: instr.F64_REINTERPRET_I64,
+			kind: types.KindAny,
+		}: regF64ReinterpretI64,
+		{
+			code: instr.F64_REM,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regF64RemKR,
+		{
+			code: instr.F64_REM,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF64RemRK,
+		{
+			code: instr.F64_REM,
+			kind: types.KindAny,
+		}: regF64Rem,
+		{
+			code: instr.F64_SQRT,
+			kind: types.KindAny,
+		}: regF64Sqrt,
+		{
+			code: instr.F64_SUB,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regF64SubKR,
+		{
+			code: instr.F64_SUB,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regF64SubRK,
+		{
+			code: instr.F64_SUB,
+			kind: types.KindAny,
+		}: regF64Sub,
+		{
+			code: instr.F64_TO_F32,
+			kind: types.KindAny,
+		}: regF64ToF32,
+		{
+			code: instr.F64_TO_I32_S,
+			kind: types.KindAny,
+		}: regF64ToI32S,
+		{
+			code: instr.F64_TO_I32_U,
+			kind: types.KindAny,
+		}: regF64ToI32U,
+		{
+			code: instr.F64_TO_I64_S,
+			kind: types.KindAny,
+		}: regF64ToI64S,
+		{
+			code: instr.F64_TO_I64_U,
+			kind: types.KindAny,
+		}: regF64ToI64U,
+		{
+			code: instr.F64_TRUNC,
+			kind: types.KindAny,
+		}: regF64Trunc,
+		{
+			code: instr.GLOBAL_GET,
+			kind: types.KindAny,
+		}: regGlobalGet,
+		{
+			code: instr.GLOBAL_SET,
+			kind: types.KindAny,
+		}: regGlobalSet,
+		{
+			code: instr.GLOBAL_TEE,
+			kind: types.KindAny,
+		}: regGlobalSet,
+		{
+			code: instr.I32_ADD,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32AddRK,
+		{
+			code: instr.I32_ADD,
+			kind: types.KindAny,
+		}: regI32Add,
+		{
+			code: instr.I32_ADD_OVF_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32AddOvfSRK,
+		{
+			code: instr.I32_ADD_OVF_S,
+			kind: types.KindAny,
+		}: regI32AddOvfS,
+		{
+			code: instr.I32_ADD_OVF_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32AddOvfURK,
+		{
+			code: instr.I32_ADD_OVF_U,
+			kind: types.KindAny,
+		}: regI32AddOvfU,
+		{
+			code: instr.I32_AND,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32AndRK,
+		{
+			code: instr.I32_AND,
+			kind: types.KindAny,
+		}: regI32And,
+		{
+			code: instr.I32_CLZ,
+			kind: types.KindAny,
+		}: regI32Clz,
+		{
+			code: instr.I32_CTZ,
+			kind: types.KindAny,
+		}: regI32Ctz,
+		{
+			code: instr.I32_DIV_S,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI32DivSKR,
+		{
+			code: instr.I32_DIV_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32DivSRK,
+		{
+			code: instr.I32_DIV_S,
+			kind: types.KindAny,
+		}: regI32DivS,
+		{
+			code: instr.I32_DIV_U,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI32DivUKR,
+		{
+			code: instr.I32_DIV_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32DivURK,
+		{
+			code: instr.I32_DIV_U,
+			kind: types.KindAny,
+		}: regI32DivU,
+		{
+			code: instr.I32_EQ,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32EqRK,
+		{
+			code: instr.I32_EQ,
+			kind: types.KindAny,
+		}: regI32Eq,
+		{
+			code: instr.I32_EQZ,
+			kind: types.KindAny,
+		}: regI32Eqz,
+		{
+			code: instr.I32_EXTEND16_S,
+			kind: types.KindAny,
+		}: regI32Extend16S,
+		{
+			code: instr.I32_EXTEND8_S,
+			kind: types.KindAny,
+		}: regI32Extend8S,
+		{
+			code: instr.I32_GE_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32GeSRK,
+		{
+			code: instr.I32_GE_S,
+			kind: types.KindAny,
+		}: regI32GeS,
+		{
+			code: instr.I32_GE_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32GeURK,
+		{
+			code: instr.I32_GE_U,
+			kind: types.KindAny,
+		}: regI32GeU,
+		{
+			code: instr.I32_GT_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32GtSRK,
+		{
+			code: instr.I32_GT_S,
+			kind: types.KindAny,
+		}: regI32GtS,
+		{
+			code: instr.I32_GT_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32GtURK,
+		{
+			code: instr.I32_GT_U,
+			kind: types.KindAny,
+		}: regI32GtU,
+		{
+			code: instr.I32_LE_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32LeSRK,
+		{
+			code: instr.I32_LE_S,
+			kind: types.KindAny,
+		}: regI32LeS,
+		{
+			code: instr.I32_LE_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32LeURK,
+		{
+			code: instr.I32_LE_U,
+			kind: types.KindAny,
+		}: regI32LeU,
+		{
+			code: instr.I32_LT_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32LtSRK,
+		{
+			code: instr.I32_LT_S,
+			kind: types.KindAny,
+		}: regI32LtS,
+		{
+			code: instr.I32_LT_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32LtURK,
+		{
+			code: instr.I32_LT_U,
+			kind: types.KindAny,
+		}: regI32LtU,
+		{
+			code: instr.I32_MUL,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32MulRK,
+		{
+			code: instr.I32_MUL,
+			kind: types.KindAny,
+		}: regI32Mul,
+		{
+			code: instr.I32_MUL_OVF_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32MulOvfSRK,
+		{
+			code: instr.I32_MUL_OVF_S,
+			kind: types.KindAny,
+		}: regI32MulOvfS,
+		{
+			code: instr.I32_MUL_OVF_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32MulOvfURK,
+		{
+			code: instr.I32_MUL_OVF_U,
+			kind: types.KindAny,
+		}: regI32MulOvfU,
+		{
+			code: instr.I32_NE,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32NeRK,
+		{
+			code: instr.I32_NE,
+			kind: types.KindAny,
+		}: regI32Ne,
+		{
+			code: instr.I32_OR,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32OrRK,
+		{
+			code: instr.I32_OR,
+			kind: types.KindAny,
+		}: regI32Or,
+		{
+			code: instr.I32_POPCNT,
+			kind: types.KindAny,
+		}: regI32Popcnt,
+		{
+			code: instr.I32_REINTERPRET_F32,
+			kind: types.KindAny,
+		}: regI32ReinterpretF32,
+		{
+			code: instr.I32_REM_S,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI32RemSKR,
+		{
+			code: instr.I32_REM_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32RemSRK,
+		{
+			code: instr.I32_REM_S,
+			kind: types.KindAny,
+		}: regI32RemS,
+		{
+			code: instr.I32_REM_U,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI32RemUKR,
+		{
+			code: instr.I32_REM_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32RemURK,
+		{
+			code: instr.I32_REM_U,
+			kind: types.KindAny,
+		}: regI32RemU,
+		{
+			code: instr.I32_ROTL,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI32RotlKR,
+		{
+			code: instr.I32_ROTL,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32RotlRK,
+		{
+			code: instr.I32_ROTL,
+			kind: types.KindAny,
+		}: regI32Rotl,
+		{
+			code: instr.I32_ROTR,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI32RotrKR,
+		{
+			code: instr.I32_ROTR,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32RotrRK,
+		{
+			code: instr.I32_ROTR,
+			kind: types.KindAny,
+		}: regI32Rotr,
+		{
+			code: instr.I32_SHL,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI32ShlKR,
+		{
+			code: instr.I32_SHL,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32ShlRK,
+		{
+			code: instr.I32_SHL,
+			kind: types.KindAny,
+		}: regI32Shl,
+		{
+			code: instr.I32_SHR_S,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI32ShrSKR,
+		{
+			code: instr.I32_SHR_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32ShrSRK,
+		{
+			code: instr.I32_SHR_S,
+			kind: types.KindAny,
+		}: regI32ShrS,
+		{
+			code: instr.I32_SHR_U,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI32ShrUKR,
+		{
+			code: instr.I32_SHR_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32ShrURK,
+		{
+			code: instr.I32_SHR_U,
+			kind: types.KindAny,
+		}: regI32ShrU,
+		{
+			code: instr.I32_SUB,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI32SubKR,
+		{
+			code: instr.I32_SUB,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32SubRK,
+		{
+			code: instr.I32_SUB,
+			kind: types.KindAny,
+		}: regI32Sub,
+		{
+			code: instr.I32_SUB_OVF_S,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI32SubOvfSKR,
+		{
+			code: instr.I32_SUB_OVF_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32SubOvfSRK,
+		{
+			code: instr.I32_SUB_OVF_S,
+			kind: types.KindAny,
+		}: regI32SubOvfS,
+		{
+			code: instr.I32_SUB_OVF_U,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI32SubOvfUKR,
+		{
+			code: instr.I32_SUB_OVF_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32SubOvfURK,
+		{
+			code: instr.I32_SUB_OVF_U,
+			kind: types.KindAny,
+		}: regI32SubOvfU,
+		{
+			code: instr.I32_TO_F32_S,
+			kind: types.KindAny,
+		}: regI32ToF32S,
+		{
+			code: instr.I32_TO_F32_U,
+			kind: types.KindAny,
+		}: regI32ToF32U,
+		{
+			code: instr.I32_TO_F64_S,
+			kind: types.KindAny,
+		}: regI32ToF64S,
+		{
+			code: instr.I32_TO_F64_U,
+			kind: types.KindAny,
+		}: regI32ToF64U,
+		{
+			code: instr.I32_TO_I64_S,
+			kind: types.KindAny,
+		}: regI32ToI64S,
+		{
+			code: instr.I32_TO_I64_U,
+			kind: types.KindAny,
+		}: regI32ToI64U,
+		{
+			code: instr.I32_XOR,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI32XorRK,
+		{
+			code: instr.I32_XOR,
+			kind: types.KindAny,
+		}: regI32Xor,
+		{
+			code: instr.I64_ADD,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64AddRK,
+		{
+			code: instr.I64_ADD,
+			kind: types.KindAny,
+		}: regI64Add,
+		{
+			code: instr.I64_ADD_OVF_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64AddOvfSRK,
+		{
+			code: instr.I64_ADD_OVF_S,
+			kind: types.KindAny,
+		}: regI64AddOvfS,
+		{
+			code: instr.I64_ADD_OVF_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64AddOvfURK,
+		{
+			code: instr.I64_ADD_OVF_U,
+			kind: types.KindAny,
+		}: regI64AddOvfU,
+		{
+			code: instr.I64_AND,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64AndRK,
+		{
+			code: instr.I64_AND,
+			kind: types.KindAny,
+		}: regI64And,
+		{
+			code: instr.I64_CLZ,
+			kind: types.KindAny,
+		}: regI64Clz,
+		{
+			code: instr.I64_CTZ,
+			kind: types.KindAny,
+		}: regI64Ctz,
+		{
+			code: instr.I64_DIV_S,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI64DivSKR,
+		{
+			code: instr.I64_DIV_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64DivSRK,
+		{
+			code: instr.I64_DIV_S,
+			kind: types.KindAny,
+		}: regI64DivS,
+		{
+			code: instr.I64_DIV_U,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI64DivUKR,
+		{
+			code: instr.I64_DIV_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64DivURK,
+		{
+			code: instr.I64_DIV_U,
+			kind: types.KindAny,
+		}: regI64DivU,
+		{
+			code: instr.I64_EQ,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64EqRK,
+		{
+			code: instr.I64_EQ,
+			kind: types.KindAny,
+		}: regI64Eq,
+		{
+			code: instr.I64_EQZ,
+			kind: types.KindAny,
+		}: regI64Eqz,
+		{
+			code: instr.I64_EXTEND16_S,
+			kind: types.KindAny,
+		}: regI64Extend16S,
+		{
+			code: instr.I64_EXTEND32_S,
+			kind: types.KindAny,
+		}: regI64Extend32S,
+		{
+			code: instr.I64_EXTEND8_S,
+			kind: types.KindAny,
+		}: regI64Extend8S,
+		{
+			code: instr.I64_GE_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64GeSRK,
+		{
+			code: instr.I64_GE_S,
+			kind: types.KindAny,
+		}: regI64GeS,
+		{
+			code: instr.I64_GE_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64GeURK,
+		{
+			code: instr.I64_GE_U,
+			kind: types.KindAny,
+		}: regI64GeU,
+		{
+			code: instr.I64_GT_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64GtSRK,
+		{
+			code: instr.I64_GT_S,
+			kind: types.KindAny,
+		}: regI64GtS,
+		{
+			code: instr.I64_GT_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64GtURK,
+		{
+			code: instr.I64_GT_U,
+			kind: types.KindAny,
+		}: regI64GtU,
+		{
+			code: instr.I64_LE_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64LeSRK,
+		{
+			code: instr.I64_LE_S,
+			kind: types.KindAny,
+		}: regI64LeS,
+		{
+			code: instr.I64_LE_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64LeURK,
+		{
+			code: instr.I64_LE_U,
+			kind: types.KindAny,
+		}: regI64LeU,
+		{
+			code: instr.I64_LT_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64LtSRK,
+		{
+			code: instr.I64_LT_S,
+			kind: types.KindAny,
+		}: regI64LtS,
+		{
+			code: instr.I64_LT_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64LtURK,
+		{
+			code: instr.I64_LT_U,
+			kind: types.KindAny,
+		}: regI64LtU,
+		{
+			code: instr.I64_MUL,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64MulRK,
+		{
+			code: instr.I64_MUL,
+			kind: types.KindAny,
+		}: regI64Mul,
+		{
+			code: instr.I64_MUL_OVF_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64MulOvfSRK,
+		{
+			code: instr.I64_MUL_OVF_S,
+			kind: types.KindAny,
+		}: regI64MulOvfS,
+		{
+			code: instr.I64_MUL_OVF_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64MulOvfURK,
+		{
+			code: instr.I64_MUL_OVF_U,
+			kind: types.KindAny,
+		}: regI64MulOvfU,
+		{
+			code: instr.I64_NE,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64NeRK,
+		{
+			code: instr.I64_NE,
+			kind: types.KindAny,
+		}: regI64Ne,
+		{
+			code: instr.I64_OR,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64OrRK,
+		{
+			code: instr.I64_OR,
+			kind: types.KindAny,
+		}: regI64Or,
+		{
+			code: instr.I64_POPCNT,
+			kind: types.KindAny,
+		}: regI64Popcnt,
+		{
+			code: instr.I64_REINTERPRET_F64,
+			kind: types.KindAny,
+		}: regI64ReinterpretF64,
+		{
+			code: instr.I64_REM_S,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI64RemSKR,
+		{
+			code: instr.I64_REM_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64RemSRK,
+		{
+			code: instr.I64_REM_S,
+			kind: types.KindAny,
+		}: regI64RemS,
+		{
+			code: instr.I64_REM_U,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI64RemUKR,
+		{
+			code: instr.I64_REM_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64RemURK,
+		{
+			code: instr.I64_REM_U,
+			kind: types.KindAny,
+		}: regI64RemU,
+		{
+			code: instr.I64_ROTL,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI64RotlKR,
+		{
+			code: instr.I64_ROTL,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64RotlRK,
+		{
+			code: instr.I64_ROTL,
+			kind: types.KindAny,
+		}: regI64Rotl,
+		{
+			code: instr.I64_ROTR,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI64RotrKR,
+		{
+			code: instr.I64_ROTR,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64RotrRK,
+		{
+			code: instr.I64_ROTR,
+			kind: types.KindAny,
+		}: regI64Rotr,
+		{
+			code: instr.I64_SHL,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI64ShlKR,
+		{
+			code: instr.I64_SHL,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64ShlRK,
+		{
+			code: instr.I64_SHL,
+			kind: types.KindAny,
+		}: regI64Shl,
+		{
+			code: instr.I64_SHR_S,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI64ShrSKR,
+		{
+			code: instr.I64_SHR_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64ShrSRK,
+		{
+			code: instr.I64_SHR_S,
+			kind: types.KindAny,
+		}: regI64ShrS,
+		{
+			code: instr.I64_SHR_U,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI64ShrUKR,
+		{
+			code: instr.I64_SHR_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64ShrURK,
+		{
+			code: instr.I64_SHR_U,
+			kind: types.KindAny,
+		}: regI64ShrU,
+		{
+			code: instr.I64_SUB,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI64SubKR,
+		{
+			code: instr.I64_SUB,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64SubRK,
+		{
+			code: instr.I64_SUB,
+			kind: types.KindAny,
+		}: regI64Sub,
+		{
+			code: instr.I64_SUB_OVF_S,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI64SubOvfSKR,
+		{
+			code: instr.I64_SUB_OVF_S,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64SubOvfSRK,
+		{
+			code: instr.I64_SUB_OVF_S,
+			kind: types.KindAny,
+		}: regI64SubOvfS,
+		{
+			code: instr.I64_SUB_OVF_U,
+			kind: types.KindAny,
+			mode: modeKR,
+		}: regI64SubOvfUKR,
+		{
+			code: instr.I64_SUB_OVF_U,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64SubOvfURK,
+		{
+			code: instr.I64_SUB_OVF_U,
+			kind: types.KindAny,
+		}: regI64SubOvfU,
+		{
+			code: instr.I64_TO_F32_S,
+			kind: types.KindAny,
+		}: regI64ToF32S,
+		{
+			code: instr.I64_TO_F32_U,
+			kind: types.KindAny,
+		}: regI64ToF32U,
+		{
+			code: instr.I64_TO_F64_S,
+			kind: types.KindAny,
+		}: regI64ToF64S,
+		{
+			code: instr.I64_TO_F64_U,
+			kind: types.KindAny,
+		}: regI64ToF64U,
+		{
+			code: instr.I64_TO_I32,
+			kind: types.KindAny,
+		}: regI64ToI32,
+		{
+			code: instr.I64_XOR,
+			kind: types.KindAny,
+			mode: modeRK,
+		}: regI64XorRK,
+		{
+			code: instr.I64_XOR,
+			kind: types.KindAny,
+		}: regI64Xor,
+		{
+			code: instr.MAP_CLEAR,
+			kind: types.KindAny,
+		}: regMapClear,
+		{
+			code: instr.MAP_DELETE,
+			kind: types.KindAny,
+		}: regMapDelete,
+		{
+			code: instr.MAP_GET,
+			kind: types.KindAny,
+		}: regMapGet,
+		{
+			code: instr.MAP_GET,
+			kind: types.KindF32,
+		}: regMapGetF32,
+		{
+			code: instr.MAP_GET,
+			kind: types.KindF64,
+		}: regMapGetF64,
+		{
+			code: instr.MAP_GET,
+			kind: types.KindI1,
+		}: regMapGetI1,
+		{
+			code: instr.MAP_GET,
+			kind: types.KindI32,
+		}: regMapGetI32,
+		{
+			code: instr.MAP_GET,
+			kind: types.KindI64,
+		}: regMapGetI64,
+		{
+			code: instr.MAP_GET,
+			kind: types.KindI8,
+		}: regMapGetI8,
+		{
+			code: instr.MAP_GET,
+			kind: types.KindRef,
+		}: regMapGetRef,
+		{
+			code: instr.MAP_LEN,
+			kind: types.KindAny,
+		}: regMapLen,
+		{
+			code: instr.MAP_LOOKUP,
+			kind: types.KindAny,
+		}: regMapLookup,
+		{
+			code: instr.MAP_LOOKUP,
+			kind: types.KindF32,
+		}: regMapLookupF32,
+		{
+			code: instr.MAP_LOOKUP,
+			kind: types.KindF64,
+		}: regMapLookupF64,
+		{
+			code: instr.MAP_LOOKUP,
+			kind: types.KindI1,
+		}: regMapLookupI1,
+		{
+			code: instr.MAP_LOOKUP,
+			kind: types.KindI32,
+		}: regMapLookupI32,
+		{
+			code: instr.MAP_LOOKUP,
+			kind: types.KindI64,
+		}: regMapLookupI64,
+		{
+			code: instr.MAP_LOOKUP,
+			kind: types.KindI8,
+		}: regMapLookupI8,
+		{
+			code: instr.MAP_LOOKUP,
+			kind: types.KindRef,
+		}: regMapLookupRef,
+		{
+			code: instr.MAP_NEW_DEFAULT,
+			kind: types.KindAny,
+		}: regMapNewDefault,
+		{
+			code: instr.MAP_SET,
+			kind: types.KindAny,
+		}: regMapSet,
+		{
+			code: instr.REF_CAST,
+			kind: types.KindAny,
+		}: regCast,
+		{
+			code: instr.REF_EQ,
+			kind: types.KindAny,
+		}: regRefEq,
+		{
+			code: instr.REF_IS_NULL,
+			kind: types.KindAny,
+		}: regRefIsNull,
+		{
+			code: instr.REF_NE,
+			kind: types.KindAny,
+		}: regRefNe,
+		{
+			code: instr.REF_TEST,
+			kind: types.KindAny,
+		}: regRefTest,
+		{
+			code: instr.SELECT,
+			kind: types.KindAny,
+		}: regSelect,
+		{
+			code: instr.STRING_CONCAT,
+			kind: types.KindAny,
+		}: regStringConcat,
+		{
+			code: instr.STRING_ENCODE_UTF32,
+			kind: types.KindAny,
+		}: regStringEncodeUtf32,
+		{
+			code: instr.STRING_EQ,
+			kind: types.KindAny,
+		}: regStringEq,
+		{
+			code: instr.STRING_GE,
+			kind: types.KindAny,
+		}: regStringGe,
+		{
+			code: instr.STRING_GT,
+			kind: types.KindAny,
+		}: regStringGt,
+		{
+			code: instr.STRING_LE,
+			kind: types.KindAny,
+		}: regStringLe,
+		{
+			code: instr.STRING_LEN,
+			kind: types.KindAny,
+		}: regStringLen,
+		{
+			code: instr.STRING_LT,
+			kind: types.KindAny,
+		}: regStringLt,
+		{
+			code: instr.STRING_NE,
+			kind: types.KindAny,
+		}: regStringNe,
+		{
+			code: instr.STRING_NEW_UTF32,
+			kind: types.KindAny,
+		}: regStringNewUtf32,
+		{
+			code: instr.STRUCT_GET,
+			kind: types.KindAny,
+		}: regStructGet,
+		{
+			code: instr.STRUCT_GET,
+			kind: types.KindF32,
+			mode: modeRK,
+		}: regStructGetF32RK,
+		{
+			code: instr.STRUCT_GET,
+			kind: types.KindF64,
+			mode: modeRK,
+		}: regStructGetF64RK,
+		{
+			code: instr.STRUCT_GET,
+			kind: types.KindI1,
+			mode: modeRK,
+		}: regStructGetI1RK,
+		{
+			code: instr.STRUCT_GET,
+			kind: types.KindI32,
+			mode: modeRK,
+		}: regStructGetI32RK,
+		{
+			code: instr.STRUCT_GET,
+			kind: types.KindI64,
+			mode: modeRK,
+		}: regStructGetI64RK,
+		{
+			code: instr.STRUCT_GET,
+			kind: types.KindI8,
+			mode: modeRK,
+		}: regStructGetI8RK,
+		{
+			code: instr.STRUCT_GET,
+			kind: types.KindRef,
+			mode: modeRK,
+		}: regStructGetRefRK,
+		{
+			code: instr.STRUCT_NEW_DEFAULT,
+			kind: types.KindAny,
+		}: regStructNewDefault,
+		{
+			code: instr.STRUCT_SET,
+			kind: types.KindAny,
+		}: regStructSet,
+		{
+			code: instr.STRUCT_SET,
+			kind: types.KindF32,
+			mode: modeRK,
+		}: regStructSetF32RK,
+		{
+			code: instr.STRUCT_SET,
+			kind: types.KindF64,
+			mode: modeRK,
+		}: regStructSetF64RK,
+		{
+			code: instr.STRUCT_SET,
+			kind: types.KindI1,
+			mode: modeRK,
+		}: regStructSetI1RK,
+		{
+			code: instr.STRUCT_SET,
+			kind: types.KindI32,
+			mode: modeRK,
+		}: regStructSetI32RK,
+		{
+			code: instr.STRUCT_SET,
+			kind: types.KindI64,
+			mode: modeRK,
+		}: regStructSetI64RK,
+		{
+			code: instr.STRUCT_SET,
+			kind: types.KindI8,
+			mode: modeRK,
+		}: regStructSetI8RK,
+		{
+			code: instr.STRUCT_SET,
+			kind: types.KindRef,
+			mode: modeRK,
+		}: regStructSetRefRK,
+		{
+			code: instr.UPVAL_GET,
+			kind: types.KindAny,
+		}: regUpvalGet,
+		{
+			code: instr.UPVAL_SET,
+			kind: types.KindAny,
+		}: regUpvalSet,
+	}
 }
 
 func regRefTest(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
-	typ := n.x.typ
+	typ := n.link.typ
 	i.record(n)
 	out := refTest(i, typ, x0)
 	result := types.BoxI1(out)
@@ -5878,7 +5882,7 @@ func regStringEncodeUtf32(n *node, i *Interpreter) *node {
 func regArrayNewDefault(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
-	typ, ok := n.x.typ.(*types.ArrayType)
+	typ, ok := n.link.typ.(*types.ArrayType)
 	if !ok {
 		return i.deopt(n)
 	}
@@ -6929,7 +6933,7 @@ func regArraySlice(n *node, i *Interpreter) *node {
 
 func regStructNewDefault(n *node, i *Interpreter) *node {
 	r := i.regs
-	typ, ok := n.x.typ.(*types.StructType)
+	typ, ok := n.link.typ.(*types.StructType)
 	if !ok {
 		return i.deopt(n)
 	}
@@ -7408,7 +7412,7 @@ func regStructSetRefRK(n *node, i *Interpreter) *node {
 func regMapNewDefault(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
-	typ, ok := n.x.typ.(*types.MapType)
+	typ, ok := n.link.typ.(*types.MapType)
 	if !ok {
 		return i.deopt(n)
 	}

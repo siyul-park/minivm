@@ -11619,22 +11619,41 @@ func TestWithHeapLimit(t *testing.T) {
 func TestWithTick(t *testing.T) {
 	t.Run("counts units of work without the JIT", func(t *testing.T) {
 		const turns, tick = 160, 4
-		b := instr.NewBuilder()
-		loop, done := b.Label(), b.Label()
-		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, turns).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
-		b.Bind(done)
-		calls := 0
-		vm := interp.MustNew(program.New(assembled(b), program.WithLocals(types.TypeI32())), interp.WithThreshold(-1), interp.WithTick(tick), interp.WithHook(func(*interp.Interpreter) error {
-			calls++
-			return nil
-		}))
-		defer vm.Close()
+		add := func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		}
+		for _, tt := range []struct {
+			name string
+			// size is the instructions of a turn.
+			size int
+			loop func(b *instr.Builder, loop, done instr.Label)
+		}{
+			{name: "a branch back", size: 9, loop: func(b *instr.Builder, loop, done instr.Label) {
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, turns).Emit(instr.I32_GE_S).BrIf(done)
+				add(b)
+				b.Br(loop)
+			}},
+			{name: "a comparison that branches back", size: 8, loop: func(b *instr.Builder, loop, _ instr.Label) {
+				add(b)
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, turns).Emit(instr.I32_LT_S).BrIf(loop)
+			}},
+		} {
+			b := instr.NewBuilder()
+			loop, done := b.Label(), b.Label()
+			b.Bind(loop)
+			tt.loop(b, loop, done)
+			b.Bind(done)
+			calls := 0
+			vm := interp.MustNew(program.New(assembled(b), program.WithLocals(types.TypeI32())), interp.WithThreshold(-1), interp.WithTick(tick), interp.WithHook(func(*interp.Interpreter) error {
+				calls++
+				return nil
+			}))
 
-		require.NoError(t, vm.Run(context.Background()))
-		// A turn is a back edge, one unit, and nine instructions, a
-		// sixteenth each.
-		require.InDelta(t, turns*(16+9)/(16*tick), calls, 1)
+			require.NoError(t, vm.Run(context.Background()), tt.name)
+			// A turn is a back edge, one unit, and a sixteenth for each instruction.
+			require.InDelta(t, turns*(16+tt.size)/(16*tick), calls, 1, tt.name)
+			require.NoError(t, vm.Close(), tt.name)
+		}
 	})
 
 	t.Run("runs WithTick(1) exactly, without native code", func(t *testing.T) {
@@ -17726,6 +17745,64 @@ func TestInterpreter_Run(t *testing.T) {
 					b.Emit(instr.I32_CONST, 3).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
 					b.Emit(instr.I32_ADD)
 				}, program.WithTypes(anys), program.WithLocals(types.TypeAny()), program.WithConstants(countdown(anys))),
+			},
+			{
+				name: "a tail call passes a slot the callee never writes",
+				prog: build(t, func(b *instr.Builder) {
+					count(b, 4, func() {
+						b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+						b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+					})
+					b.Emit(instr.LOCAL_GET, 1)
+				}, program.WithTypes(anys), program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithConstants(
+					types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{anys}, Returns: []types.Type{types.TypeI32()}}).
+						Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN).Emit(instr.RETURN).MustBuild(),
+					types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{anys}, Returns: []types.Type{types.TypeI32()}}).
+						Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL).MustBuild(),
+				)),
+			},
+			{
+				name: "a return and a tail call over operands left below",
+				prog: build(t, func(b *instr.Builder) {
+					count(b, 4, func() {
+						b.Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+					})
+					b.Emit(instr.LOCAL_GET, 1)
+				}, program.WithTypes(anys), program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithConstants(
+					types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
+						Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 1).Emit(instr.RETURN).MustBuild(),
+					types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
+						Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL).MustBuild(),
+				)),
+			},
+			{
+				name: "an operation that takes three references of its own",
+				prog: build(t, func(b *instr.Builder) {
+					count(b, 3, func() {
+						b.Emit(instr.I32_CONST, 0).Emit(instr.MAP_NEW_DEFAULT, 1)
+						b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.STRING_CONCAT)
+						b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.MAP_SET)
+					})
+				}, program.WithTypes(anys, types.NewMapType(types.TypeString(), anys)), program.WithLocals(types.TypeI32()), program.WithConstants(types.String("k"))),
+			},
+			{
+				name: "an element of another kind than the array a local of any holds",
+				prog: build(t, func(b *instr.Builder) {
+					b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 1)
+					count(b, 3, func() {
+						b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_SET)
+					})
+					b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
+				}, program.WithTypes(types.NewArrayType(types.TypeI64())), program.WithLocals(types.TypeI32(), types.TypeAny())),
+			},
+			{
+				name: "a bitwise operation on a constant bit",
+				prog: build(t, func(b *instr.Builder) {
+					count(b, 3, func() {
+						b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_EQZ).Emit(instr.CONST_GET, 0).Emit(instr.I32_XOR).Emit(instr.GLOBAL_SET, 0)
+					})
+					b.Emit(instr.GLOBAL_GET, 0)
+				}, program.WithGlobals(types.TypeAny()), program.WithLocals(types.TypeI32()), program.WithConstants(types.I1(true))),
 			},
 			{
 				name: "a callee that leaves register code and returns to it",

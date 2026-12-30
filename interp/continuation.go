@@ -194,9 +194,9 @@ func (c *Continuation) words(dst []types.Ref) []types.Ref {
 				add(region[s : s+1])
 			}
 		}
-		low := f.at.src.Low
-		for j, v := range u.plan.Frame(f.at.src).Stack[:low] {
-			if v.Owned {
+		low := int(f.at.low)
+		for j, o := range u.operands(f.at)[:low] {
+			if o.owned() {
 				add(region[u.slots+j : u.slots+j+1])
 			}
 		}

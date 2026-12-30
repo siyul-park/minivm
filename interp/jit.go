@@ -10,7 +10,6 @@ import (
 	"github.com/siyul-park/minivm/internal/jit"
 	"github.com/siyul-park/minivm/internal/jit/compile"
 	"github.com/siyul-park/minivm/internal/jit/host"
-	"github.com/siyul-park/minivm/internal/register"
 	"github.com/siyul-park/minivm/internal/transform"
 	"github.com/siyul-park/minivm/prof"
 	"github.com/siyul-park/minivm/types"
@@ -383,14 +382,14 @@ func (e *engine) enter(i *Interpreter, s *site, code *jit.Code) bool {
 	)
 	// The loops around s, and what called it, are as hot as when the interpreter
 	// does the work.
-	s.fn.count(s.ip, int(work)*register.Grain)
+	s.fn.count(s.ip, int(work)*grain)
 	if caller != nil {
-		caller.count(at, int(work)*register.Grain)
+		caller.count(at, int(work)*grain)
 	}
 	if s.ip == 0 && (returned || i.suspends()) {
 		// Native code counts its calls and back edges; the rest of a body that
 		// returned or suspended is work too.
-		price -= int64(s.fn.weight-register.Grain) * jit.Scale / register.Grain
+		price -= int64(s.fn.weight-grain) * jit.Scale / grain
 	}
 	if !s.ledger.Charge(price) {
 		s.rest()

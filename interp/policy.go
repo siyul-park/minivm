@@ -11,7 +11,6 @@ import (
 	"github.com/siyul-park/minivm/internal/cfg"
 	"github.com/siyul-park/minivm/internal/jit"
 	"github.com/siyul-park/minivm/internal/jit/compile"
-	"github.com/siyul-park/minivm/internal/register"
 	"github.com/siyul-park/minivm/internal/transform"
 	"github.com/siyul-park/minivm/prof"
 	"github.com/siyul-park/minivm/types"
@@ -41,7 +40,7 @@ type site struct {
 }
 
 // tally is what the interpreters of a Pool share of a site: the work done at it,
-// in register.Grain to the unit, and whether it cannot be compiled.
+// in grain to the unit, and whether it cannot be compiled.
 type tally struct {
 	work   atomic.Int64
 	failed atomic.Bool
@@ -271,7 +270,7 @@ func (s *site) rest() {
 	}
 	s.fails = min(s.fails+1, climbs)
 	s.ledger = jit.Ledger{}
-	s.wait(hot * register.Grain << s.fails)
+	s.wait(hot * grain << s.fails)
 }
 
 // wait takes the handler of s away until work more is done at it.

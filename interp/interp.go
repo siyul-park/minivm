@@ -21,7 +21,6 @@ import (
 	"slices"
 
 	"github.com/siyul-park/minivm/instr"
-	"github.com/siyul-park/minivm/internal/register"
 	"github.com/siyul-park/minivm/prof"
 	"github.com/siyul-park/minivm/program"
 	"github.com/siyul-park/minivm/types"
@@ -45,7 +44,7 @@ type Interpreter struct {
 	profiler *prof.Profiler
 	samples  *prof.Collector
 	jit      *engine
-	// hot is the work, in register.Grain to the unit, that makes a site due.
+	// hot is the work, in grain to the unit, that makes a site due.
 	hot int64
 	// queue is the JIT's WithQueue setting.
 	queue  int
@@ -212,11 +211,17 @@ type overdraft struct {
 	err  *types.Error
 }
 
-// Every tier runs on one budget, counted in register.Grain to the unit of work: a
+// Every tier runs on one budget, counted in grain to the unit of work: a
 // call or a back edge, beside a share for each instruction. Frame entries, taken
 // back edges, and resumes spend work from left as their last step; register code
 // takes what its blocks cost. Once left runs out, dispatch refills it, which is
 // the only safepoint.
+
+// grain is the sixteenths of a unit of work the budget counts in: a call or a
+// back edge costs a unit and a sixteenth for each instruction of what it enters,
+// so that a tick costs stack code, which counts a sixteenth per handler, the
+// same.
+const grain = 16
 
 // idle is the bit of a frame's ip that ends dispatch's loop when the budget is
 // spent: past any code, so the test the loop makes anyway finds it.
@@ -249,8 +254,8 @@ var calls = func() []func(*Interpreter) {
 // [args... cont] and of Throw over [exc cont]: a RESUME and a RESUME_THROW with
 // no clause, which takes every tag.
 var (
-	resumes = []func(*Interpreter){func(i *Interpreter) { i.resume(nil, false); i.spend(register.Grain) }}
-	throws  = []func(*Interpreter){func(i *Interpreter) { i.resume(nil, true); i.spend(register.Grain) }}
+	resumes = []func(*Interpreter){func(i *Interpreter) { i.resume(nil, false); i.spend(grain) }}
+	throws  = []func(*Interpreter){func(i *Interpreter) { i.resume(nil, true); i.spend(grain) }}
 )
 
 // WithHook installs an execution hook. It runs at a tick in a function's code,
@@ -1026,9 +1031,9 @@ func build(prog *program.Program, pool *Pool, opts ...Option) (*Interpreter, err
 		i.registers = &registers{}
 	}
 	if jitEnabled(opt) {
-		i.queue, i.hot = opt.queue, hot*register.Grain
+		i.queue, i.hot = opt.queue, hot*grain
 		if opt.threshold > 0 {
-			i.hot = int64(opt.threshold) * register.Grain
+			i.hot = int64(opt.threshold) * grain
 		}
 		i.jit = &engine{quota: budget}
 		if i.gas >= 0 || i.hook != nil {
@@ -1267,7 +1272,7 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 				// and clears the count per level, and handlers do not cross it.
 				i.hosts = 0
 				// A throw caught by an earlier clause loops without a back edge.
-				i.spend(register.Grain)
+				i.spend(grain)
 				caught = true
 				return
 			}
@@ -1354,7 +1359,7 @@ func (i *Interpreter) refill() error {
 		}
 		// A share has no common divisor with the work of a loop, so that the
 		// safepoint does not keep in step with it.
-		i.share = 1<<10*register.Grain - 3
+		i.share = 1<<10*grain - 3
 		if i.jit != nil {
 			i.share = min(i.share, int(i.hot)-3)
 		}
@@ -1383,7 +1388,7 @@ func (i *Interpreter) refill() error {
 
 // quantum is the work between two safepoints.
 func (i *Interpreter) quantum() int {
-	return min(i.tick, math.MaxInt/register.Grain) * register.Grain
+	return min(i.tick, math.MaxInt/grain) * grain
 }
 
 // metered reports whether a tick has work beyond cancellation: fuel, a hook,
@@ -1660,24 +1665,59 @@ func (i *Interpreter) bind(addr int, fn *types.Function) {
 		i.functions = append(i.functions, make([]*function, n)...)
 	}
 	u := newFunction(addr, fn)
-	var edges map[int]int
-	u.weight, edges = register.Weigh(fn.Code)
-	c := &stackCompiler{
-		edges:     edges,
-		types:     i.types,
-		constants: i.constants,
-		globals:   i.globalDecls(),
-	}
-	u.handlers[tierStack] = c.Compile(fn.Code, fn.Slots(), types.Kinds(fn.Captures))
-	u.code = u.handlers[tierStack]
+	c := &stackCompiler{types: i.types, constants: i.constants, globals: i.globalDecls()}
+	c.compile(u)
 	i.functions[addr] = u
 	// A function without register code yet gets its sites with it (translate).
-	if i.registers != nil && observe(u, len(edges) > 0) {
+	if i.registers != nil && observe(u, len(c.edges) > 0) {
 		return
 	}
 	if i.jit != nil {
 		i.plant(u)
 	}
+}
+
+// weigh is the work of code in sixteenths of a unit: of entering it, and of each
+// branch back, by offset. A loop is the offsets from the block a back edge goes to
+// up to the edge; an instruction counts for the innermost loop holding it, or for
+// the function outside them.
+func weigh(code []byte) (start int, edges map[int]int) {
+	type loop struct{ from, to, size int }
+	var loops []loop
+	start = grain
+	instr.ForEach(code, func(ip int, inst instr.Instruction) bool {
+		start++
+		switch inst.Opcode() {
+		case instr.BR, instr.BR_IF, instr.BR_TABLE, instr.RESUME, instr.RESUME_THROW:
+			for _, target := range instr.Targets(code, ip) {
+				if target <= ip {
+					loops = append(loops, loop{from: target, to: ip})
+				}
+			}
+		}
+		return true
+	})
+	if len(loops) == 0 {
+		return start, nil
+	}
+	instr.ForEach(code, func(ip int, _ instr.Instruction) bool {
+		inner := -1
+		for k, l := range loops {
+			if l.from <= ip && ip <= l.to && (inner < 0 || l.to-l.from < loops[inner].to-loops[inner].from) {
+				inner = k
+			}
+		}
+		if inner >= 0 {
+			loops[inner].size++
+			start--
+		}
+		return true
+	})
+	edges = make(map[int]int, len(loops))
+	for _, l := range loops {
+		edges[l.to] = max(edges[l.to], grain+l.size)
+	}
+	return start, edges
 }
 
 // boundary is the record of the frame in slot fp that runs code, to which a host
