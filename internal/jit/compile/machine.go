@@ -85,8 +85,8 @@ type Machine interface {
 	// Prologue begins a function of shape l, whose rows go to a and which s
 	// answers for. It moves each l.Arguments entry's incoming value into args,
 	// one register of its class per entry.
-	Prologue(a *asm.Assembler, s Site, l Layout, args []asm.VReg)
-	// Lower emits op, or has Site.Serve the interpreter perform it.
+	Prologue(a *asm.Assembler, s Driver, l Layout, args []asm.VReg)
+	// Lower emits op, or has Driver.Serve the interpreter perform it.
 	Lower(op ssa.Operation)
 	// Branch transfers control to labels, one per edge of t. next is the
 	// label bound right after the branch: an edge to it falls through.
@@ -144,10 +144,10 @@ type Layout struct {
 	Continuation jit.ContinuationLayout
 }
 
-// Site answers for the function a Machine emits and for the operation it
+// Driver answers for the function a Machine emits and for the operation it
 // lowers: its values, and the exits the operation takes, each at the
 // interpreter state of the operation.
-type Site interface {
+type Driver interface {
 	// Reg returns the register assigned to v; for a constant loaded at each
 	// use, a fresh one loaded here.
 	Reg(v ssa.Value) asm.VReg
@@ -254,7 +254,7 @@ var (
 	ErrInlined = errors.New("bridge state names another operation")
 )
 
-// Call implements Site.
+// Call implements Driver.
 func (l *lowering) Call(op ssa.Operation) (Call, bool) {
 	if op.Shape.Form == ssa.FormSignature {
 		c, id, ok := l.call(op, nil, nil, op.Results)
@@ -281,7 +281,7 @@ func (l *lowering) Call(op ssa.Operation) (Call, bool) {
 	return c, true
 }
 
-// Resume implements Site.
+// Resume implements Driver.
 func (l *lowering) Resume(op ssa.Operation) (Resume, bool) {
 	r := l.split(op)
 	if op.Shape.Function == 0 {

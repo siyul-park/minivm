@@ -26,7 +26,7 @@ import (
 // machine records every call Lower makes, in order.
 type machine struct {
 	*asm.Assembler
-	compile.Site
+	compile.Driver
 	layout    compile.Layout
 	calls     []string
 	kinds     []types.Kind
@@ -50,13 +50,13 @@ type machine struct {
 	// held keeps a register of the machine's own live across a Suspend.
 	held   bool
 	consts []uint64
-	// objects records what Site.Object reported for each operand of a lowered op.
+	// objects records what Driver.Object reported for each operand of a lowered op.
 	objects map[ssa.Value]transform.Object
-	// operands records every Site.Operand a lowering read.
+	// operands records every Driver.Operand a lowering read.
 	operands []int
 	// falls records, per Branch, whether one of its labels is next.
 	falls []bool
-	// fused records every result Site.Fuse admitted.
+	// fused records every result Driver.Fuse admitted.
 	fused []ssa.Value
 	// shapes records every shape guard's Shape, and deopts a null operand at
 	// its operation's state.
@@ -69,8 +69,8 @@ type machine struct {
 func (m *machine) Arch() asm.Arch      { return arm64.New() }
 func (m *machine) Reserve() []asm.PReg { return nil }
 
-func (m *machine) Prologue(a *asm.Assembler, s compile.Site, l compile.Layout, args []asm.VReg) {
-	m.Assembler, m.Site, m.layout = a, s, l
+func (m *machine) Prologue(a *asm.Assembler, s compile.Driver, l compile.Layout, args []asm.VReg) {
+	m.Assembler, m.Driver, m.layout = a, s, l
 	m.calls = append(m.calls, "prologue")
 	m.kinds = l.Kinds
 	m.arguments = l.Arguments
@@ -343,7 +343,7 @@ func constant(b *ssa.Builder, block int, c types.Boxed) ssa.Value {
 }
 
 func TestLower(t *testing.T) {
-	t.Run("Site.Object reports the object of a constant reference and nothing else", func(t *testing.T) {
+	t.Run("Driver.Object reports the object of a constant reference and nothing else", func(t *testing.T) {
 		b := ssa.New("f")
 		entry := b.Block()
 		known, unknown, scalar := constant(b, entry, types.BoxRef(1)), constant(b, entry, types.BoxRef(2)), constant(b, entry, types.BoxI32(1))
@@ -884,9 +884,9 @@ func TestLower(t *testing.T) {
 		assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: function(1, 2)}}}}, m)
 		require.NoError(t, err)
 		exits := assembly.Exits
-		require.Len(t, assembly.Sites, 1)
-		require.Equal(t, 0, assembly.Sites[0].Exit)
-		require.Positive(t, assembly.Sites[0].Offset)
+		require.Len(t, assembly.CallSites, 1)
+		require.Equal(t, 0, assembly.CallSites[0].Exit)
+		require.Positive(t, assembly.CallSites[0].Offset)
 		require.Equal(t, []string{"prologue", "const", "call", "return", "exit 0 4", "results", "jump", "const", "const", "const", "exit 1 2", "jump", "epilogue", "enter"}, m.calls)
 		site := m.sites[0]
 		site.Stub = 0
@@ -1120,7 +1120,7 @@ func TestLower(t *testing.T) {
 		require.Equal(t, []ssa.Value{resumed}, got.Results)
 		require.Empty(t, m.pads, "a SUSPEND has no unwind pad")
 		require.Len(t, m.rewinds, 1)
-		require.Equal(t, []jit.Entry{{Mark: got.Point.Mark, IP: suspend.Width(), Offset: assembly.Entries[0].Offset}}, assembly.Entries)
+		require.Equal(t, []jit.Rewind{{Mark: got.Point.Mark, IP: suspend.Width(), Offset: assembly.Rewinds[0].Offset}}, assembly.Rewinds)
 		enter := slices.Index(m.calls, "enter")
 		require.Equal(t, []string{"enter", "restore"}, m.calls[enter:enter+2], "a function with a rewind entry gets a restore stub")
 		require.NotZero(t, assembly.Restore)
@@ -1187,7 +1187,7 @@ func TestLower(t *testing.T) {
 			if !tt.pads {
 				require.Nil(t, m.sites[0].Point, tt.name)
 				require.Empty(t, m.pads, tt.name)
-				require.Empty(t, assembly.Entries, tt.name)
+				require.Empty(t, assembly.Rewinds, tt.name)
 				continue
 			}
 			require.NotNil(t, m.sites[0].Point, tt.name)
@@ -1198,10 +1198,10 @@ func TestLower(t *testing.T) {
 			require.Len(t, m.pads, 1, tt.name)
 			require.Equal(t, point.Pad, m.pads[0].Pad, tt.name)
 			if tt.wide {
-				require.Empty(t, assembly.Entries, tt.name)
+				require.Empty(t, assembly.Rewinds, tt.name)
 				continue
 			}
-			require.Equal(t, []jit.Entry{{Mark: point.Mark, IP: call.Width(), Offset: assembly.Entries[0].Offset}}, assembly.Entries, tt.name)
+			require.Equal(t, []jit.Rewind{{Mark: point.Mark, IP: call.Width(), Offset: assembly.Rewinds[0].Offset}}, assembly.Rewinds, tt.name)
 		}
 	})
 
@@ -1248,21 +1248,21 @@ func TestLower(t *testing.T) {
 			require.Equal(t, uint64(0b10), site.Takes, "%s: the prompt takes the tags of its clauses", tt.name)
 			if !tt.pads {
 				require.Nil(t, site.Point, tt.name)
-				require.Empty(t, assembly.Entries, tt.name)
+				require.Empty(t, assembly.Rewinds, tt.name)
 				continue
 			}
 			require.NotNil(t, site.Point, tt.name)
 			require.Equal(t, 2, site.Callee, tt.name)
 			require.Equal(t, handle, site.Target, tt.name)
 			require.True(t, site.Owned, tt.name)
-			require.Equal(t, []jit.Entry{{Mark: site.Point.Mark, IP: resume.Width(), Offset: assembly.Entries[0].Offset}}, assembly.Entries, tt.name)
+			require.Equal(t, []jit.Rewind{{Mark: site.Point.Mark, IP: resume.Width(), Offset: assembly.Rewinds[0].Offset}}, assembly.Rewinds, tt.name)
 		}
 	})
 
 	t.Run("marks each point once across units that share a counter, and none past the last", func(t *testing.T) {
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
 		suspend := instr.MustNew(instr.SUSPEND, 0)
-		lower := func(marks *atomic.Uint64) (uint32, []jit.Entry) {
+		lower := func(marks *atomic.Uint64) (uint32, []jit.Rewind) {
 			b := ssa.New("f")
 			entry := b.Block()
 			param := constant(b, entry, types.BoxI32(2))
@@ -1272,7 +1272,7 @@ func TestLower(t *testing.T) {
 			m := new(machine)
 			assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, suspend), Module: transform.Module{Tags: []*types.Tag{yield}}, Address: 1, Marks: marks}, m)
 			require.NoError(t, err)
-			return m.suspends[0].Point.Mark, assembly.Entries
+			return m.suspends[0].Point.Mark, assembly.Rewinds
 		}
 
 		marks := &atomic.Uint64{}
@@ -1280,7 +1280,7 @@ func TestLower(t *testing.T) {
 		second, entries := lower(marks)
 		require.NotZero(t, first)
 		require.NotEqual(t, first, second)
-		require.Equal(t, []jit.Entry{{Mark: second, IP: suspend.Width(), Offset: entries[0].Offset}}, entries)
+		require.Equal(t, []jit.Rewind{{Mark: second, IP: suspend.Width(), Offset: entries[0].Offset}}, entries)
 
 		marks.Store(math.MaxUint32)
 		mark, entries := lower(marks)
@@ -1317,7 +1317,7 @@ func TestLower(t *testing.T) {
 			assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 1, instr.MustNew(instr.SUSPEND, 0)), Module: transform.Module{Tags: []*types.Tag{yield}}, Address: 1}, m)
 			require.NoError(t, err, tt.name)
 			require.Len(t, m.suspends, 1, tt.name)
-			require.Empty(t, assembly.Entries, tt.name)
+			require.Empty(t, assembly.Rewinds, tt.name)
 		}
 	})
 

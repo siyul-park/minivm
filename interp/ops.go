@@ -597,7 +597,7 @@ func (i *Interpreter) host(n *node, fn *HostFunction, base, top int) *node {
 		i.pause(fn, tag, k, err, base, top, false)
 		return nil
 	}
-	i.consume(i.stack[base:top])
+	i.releaseArgs(i.stack[base:top])
 	copy(i.stack[base:base+returns], results)
 	i.sp = base + returns
 	if i.fr != f {
@@ -650,7 +650,7 @@ func regTail(n *node, i *Interpreter) *node {
 
 // callee is the function the call n enters directly, with the reference and the
 // captures of the function it calls: nil when the call goes through stack code.
-// It links the site to the function, which a constant call then takes from it
+// It links the call to the function, which a constant call then takes from it
 // and any other takes as checked.
 func (i *Interpreter) callee(n *node) (u *function, ref int, upvals []types.Boxed) {
 	ref = int(n.k)
@@ -729,7 +729,7 @@ func (i *Interpreter) retireRegisters(n *node) *node {
 	for j, t := range f.fn.Typ.Returns {
 		w := i.regs.get(n.a + uint16(j))
 		if t.Kind() == types.KindI64 {
-			w = i.boxRaw(w)
+			w = i.boxUnlimited(w)
 		}
 		i.stack[f.bp+j] = w
 	}

@@ -16,9 +16,9 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// site is a point native code takes a frame at: the start of a function, or a
+// nativeEntry is a point native code takes a frame at: the start of a function, or a
 // loop header.
-type site struct {
+type nativeEntry struct {
 	fn *function
 	// ip is where its code enters, and first and end the first and the last
 	// offset of what it runs.
@@ -30,7 +30,7 @@ type site struct {
 	// header, which has the slot: its code serves native calls alone.
 	hidden bool
 	*tally
-	// due is the work at which the site gets a handler, never while it has one;
+	// due is the work at which the native entry gets a handler, never while it has one;
 	// fails is how often its code did not pay since it last did.
 	due   int64
 	fails uint8
@@ -39,41 +39,41 @@ type site struct {
 	ledger jit.Ledger
 }
 
-// tally is what the interpreters of a Pool share of a site: the work done at it,
+// tally is what the interpreters of a Pool share of a native entry: the work done at it,
 // in grain to the unit, and whether it cannot be compiled.
 type tally struct {
 	work   atomic.Int64
 	failed atomic.Bool
 }
 
-// point names a site.
+// point names a native entry.
 type point struct {
 	address, ip int
 	loop        bool
 }
 
 const (
-	// hot is the work, in units, that makes a site due under the automatic
+	// hot is the work, in units, that makes a native entry due under the automatic
 	// policy.
 	hot = 1 << 15
 	// climbs caps the doublings of the wait.
 	climbs = 12
 )
 
-// plant makes the sites of u, a function of the program: a function a host
+// plant makes the native entries of u, a function of the program: a function a host
 // allocated runs no native code, as its address may name another one later.
 func (i *Interpreter) plant(u *function) {
 	if u.addr != 0 && u.addr >= i.pinned {
 		return
 	}
 	add := func(ip, first, end int, loop bool) {
-		s := &site{fn: u, ip: ip, first: first, end: end, loop: loop, due: i.hot, tally: &tally{}}
+		s := &nativeEntry{fn: u, ip: ip, first: first, end: end, loop: loop, due: i.hot, tally: &tally{}}
 		if i.pool != nil {
 			s.tally = i.pool.tally(point{u.addr, ip, loop})
 		}
-		u.sites = append(u.sites, s)
-		if len(u.sites) > 1 && ip == 0 {
-			u.sites[0].hidden, u.sites[0].due = true, math.MaxInt64
+		u.nativeEntries = append(u.nativeEntries, s)
+		if len(u.nativeEntries) > 1 && ip == 0 {
+			u.nativeEntries[0].hidden, u.nativeEntries[0].due = true, math.MaxInt64
 		}
 	}
 	add(0, 0, len(u.Code), u.addr == 0)
@@ -120,10 +120,10 @@ func (i *Interpreter) suspends() bool {
 	return f.fn.Function != nil && f.ip < len(f.fn.Code) && instr.Opcode(f.fn.Code[f.ip]) == instr.SUSPEND
 }
 
-// count charges work done at ip to every site that contains it, and gives one
+// count charges work done at ip to every native entry that contains it, and gives one
 // that is due its handler.
 func (u *function) count(ip, work int) {
-	for _, s := range u.sites {
+	for _, s := range u.nativeEntries {
 		if ip < s.first || ip > s.end {
 			continue
 		}
@@ -135,10 +135,10 @@ func (u *function) count(ip, work int) {
 }
 
 // awaits reports whether native code that contains ip may still come: none of
-// its sites had some yet, and one can.
+// its native entries had some yet, and one can.
 func (u *function) awaits(ip int) bool {
 	may := false
-	for _, s := range u.sites {
+	for _, s := range u.nativeEntries {
 		if s.first <= ip && ip <= s.end {
 			if s.code != nil || s.fails > 0 {
 				return false
@@ -151,11 +151,11 @@ func (u *function) awaits(ip int) bool {
 
 // load looks for the native code of s, asking for it when there is none, and
 // reports whether there is some.
-func (s *site) load(i *Interpreter) bool {
+func (s *nativeEntry) load(i *Interpreter) bool {
 	if s.code != nil && !s.code.Invalidated() {
 		return true
 	}
-	if start := s.fn.sites[0]; start.hidden && s.ip == 0 {
+	if start := s.fn.nativeEntries[0]; start.hidden && s.ip == 0 {
 		i.jit.ready(i, start)
 	}
 	s.code = i.jit.ready(i, s)
@@ -163,10 +163,10 @@ func (s *site) load(i *Interpreter) bool {
 }
 
 // account settles an exit that leaves native code, by its class, for s, the
-// site the run entered at: a trap costs nothing, a fallback its price, and a
+// native entry the run entered at: a trap costs nothing, a fallback its price, and a
 // deopt is recorded, to which a profile that moved adds that the code that
 // left, entered, is dropped. What did not pay rests.
-func (e *engine) account(i *Interpreter, exit *jit.Exit, class jit.Class, entered *jit.Code, s *site) {
+func (e *engine) account(i *Interpreter, exit *jit.Exit, class jit.Class, entered *jit.Code, s *nativeEntry) {
 	switch class {
 	case jit.ClassFallback:
 		if e.warming(i, entered) {
@@ -174,7 +174,7 @@ func (e *engine) account(i *Interpreter, exit *jit.Exit, class jit.Class, entere
 		}
 	case jit.ClassDeopt:
 		e.feedback.record(exit)
-		// A deopt at a CALL also records the callee: this is how a compiled site
+		// A deopt at a CALL also records the callee: this is how a compiled call site
 		// learns it.
 		if f := i.fr; f.ip < len(f.fn.Code) && instr.Opcode(f.fn.Code[f.ip]) == instr.CALL && i.stack[i.sp-1].Kind() == types.KindRef {
 			e.see(i, i.stack[i.sp-1].Ref())
@@ -195,7 +195,7 @@ func (e *engine) account(i *Interpreter, exit *jit.Exit, class jit.Class, entere
 }
 
 // ready returns the published code of s, and asks for it when there is none.
-func (e *engine) ready(i *Interpreter, s *site) *jit.Code {
+func (e *engine) ready(i *Interpreter, s *nativeEntry) *jit.Code {
 	e.wake(i)
 	e.drain(i)
 	if s.fn.addr >= len(e.shared.profiles.entries) {
@@ -234,10 +234,10 @@ func (e *engine) drain(i *Interpreter) {
 			continue
 		}
 		// The interpreter that drains a job is not the only one that waits for
-		// it, and may have no site there itself.
+		// it, and may have no native entry there itself.
 		if i.pool != nil {
 			i.pool.tally(point{u.Address, u.IP, u.OSR}).failed.Store(true)
-		} else if s := i.functions[u.Address].site(u.IP, u.OSR); s != nil {
+		} else if s := i.functions[u.Address].nativeEntry(u.IP, u.OSR); s != nil {
 			s.failed.Store(true)
 		}
 	}
@@ -246,15 +246,15 @@ func (e *engine) drain(i *Interpreter) {
 // drop unpublishes code, whose assumption was refuted.
 func (e *engine) drop(i *Interpreter, code *jit.Code) {
 	e.shared.cache.Drop(code)
-	if s := i.functions[code.Address].site(code.IP, code.OSR); s != nil && !s.hidden {
+	if s := i.functions[code.Address].nativeEntry(code.IP, code.OSR); s != nil && !s.hidden {
 		s.rest()
 	}
 }
 
-// site returns the site of u at ip whose code takes a loop header's frame, when
+// nativeEntry returns the one of u at ip whose code takes a loop header's frame, when
 // loop, or a function's, nil when there is none.
-func (u *function) site(ip int, loop bool) *site {
-	for _, s := range u.sites {
+func (u *function) nativeEntry(ip int, loop bool) *nativeEntry {
+	for _, s := range u.nativeEntries {
 		if s.ip == ip && s.loop == loop {
 			return s
 		}
@@ -264,7 +264,7 @@ func (u *function) site(ip int, loop bool) *site {
 
 // rest has native code that did not pay wait, twice as long each time. Full
 // credit in between starts over.
-func (s *site) rest() {
+func (s *nativeEntry) rest() {
 	if s.ledger.Earned() {
 		s.fails = 0
 	}
@@ -274,7 +274,7 @@ func (s *site) rest() {
 }
 
 // wait takes the handler of s away until work more is done at it.
-func (s *site) wait(work int64) {
+func (s *nativeEntry) wait(work int64) {
 	s.code, s.due = nil, s.work.Load()+work
 	s.fn.activate(tierNative, s.ip, nil)
 }
@@ -297,7 +297,7 @@ func (e *engine) warming(i *Interpreter, entered *jit.Code) bool {
 	switch {
 	case inst.Opcode() == instr.SUSPEND:
 		past := f.ip + inst.Width()
-		return !entered.OSR && entered.Address == f.fn.addr && slices.ContainsFunc(entered.Entries, func(e jit.Entry) bool { return e.IP == past })
+		return !entered.OSR && entered.Address == f.fn.addr && slices.ContainsFunc(entered.Rewinds, func(e jit.Rewind) bool { return e.IP == past })
 	case inst.Opcode() != instr.RESUME || i.stack[i.sp-1].Kind() != types.KindRef:
 		return false
 	}
@@ -317,7 +317,7 @@ func (e *engine) waits(i *Interpreter, c *Continuation) bool {
 		return e.pending(i, c.held)
 	case suspended:
 		return slices.ContainsFunc(c.frames, func(f frame) bool {
-			return e.pending(i, f.fn.addr) || slices.ContainsFunc(f.fn.sites, func(s *site) bool {
+			return e.pending(i, f.fn.addr) || slices.ContainsFunc(f.fn.nativeEntries, func(s *nativeEntry) bool {
 				return s.loop && s.ip > 0 && s.code == nil && s.fails == 0 && !s.failed.Load()
 			})
 		})
@@ -332,11 +332,11 @@ func (e *engine) pending(i *Interpreter, addr int) bool {
 		return false
 	}
 	u := i.functions[addr]
-	// A function with no site yet gets them once register code is made.
-	return (addr == 0 || addr < i.pinned) && (len(u.sites) == 0 || !u.sites[0].failed.Load())
+	// A function with no native entry yet gets them once register code is made.
+	return (addr == 0 || addr < i.pinned) && (len(u.nativeEntries) == 0 || !u.nativeEntries[0].failed.Load())
 }
 
-// see records ref, the callee of i's current CALL, in its site's feedback: a
+// see records ref, the callee of i's current CALL, in its call site's feedback: a
 // closure as its function, a host function as its signature alone.
 func (e *engine) see(i *Interpreter, ref int) {
 	switch callee := i.heap.At(ref).(type) {
@@ -366,7 +366,7 @@ func (p *Pool) adopt(i *Interpreter) *shared {
 	return p.shared.retain()
 }
 
-// tally returns what the pool's interpreters share of a site.
+// tally returns what the pool's interpreters share of a native entry.
 func (p *Pool) tally(at point) *tally {
 	t, _ := p.tallies.LoadOrStore(at, &tally{})
 	return t.(*tally)

@@ -87,7 +87,7 @@ func (s *Cache) Marks() *atomic.Uint64 {
 // bears mark, or nil.
 func (s *Cache) Writer(mark uint32) *Code {
 	c := s.writers[mark%Rewinds].Load()
-	if c == nil || !slices.ContainsFunc(c.Entries, func(e Entry) bool { return e.Mark == mark }) {
+	if c == nil || !slices.ContainsFunc(c.Rewinds, func(e Rewind) bool { return e.Mark == mark }) {
 		return nil
 	}
 	return c
@@ -339,7 +339,7 @@ func newReader(cache *Cache, epoch uint64) *Reader {
 // enter publishes c's rewind entries, or, with on false, withdraws those
 // whose slots c still holds.
 func (s *Cache) enter(c *Code, on bool) {
-	for _, e := range c.Entries {
+	for _, e := range c.Rewinds {
 		at := e.Mark % Rewinds
 		switch {
 		case on:

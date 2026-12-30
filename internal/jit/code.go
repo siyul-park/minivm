@@ -45,12 +45,12 @@ type Code struct {
 type Assembly struct {
 	Bytes []byte
 	Exits []Exit
-	// Sites are the native call sites by ascending Offset.
-	Sites []Site
-	// Entries are the rewind entries a resumption enters a suspended frame
+	// CallSites are the native call sites by ascending Offset.
+	CallSites []CallSite
+	// Rewinds are the rewind entries a resumption enters a suspended frame
 	// of the function through, one per IP, the frame's resume point: a
 	// native call's or a SUSPEND's. An OSR unit has none.
-	Entries []Entry
+	Rewinds []Rewind
 	// Start is the Go entry stub's byte offset, where Code.Entry points.
 	Start int
 	// Restore is the Go entry's rewind stub's byte offset, where
@@ -80,19 +80,19 @@ type Assembly struct {
 	Worth int64
 }
 
-// Site is one native call: Offset is its return address as a byte offset
+// CallSite is one native call: Offset is its return address as a byte offset
 // into the code, and Exit the id of the exit map of the caller's state after
 // the call.
-type Site struct {
+type CallSite struct {
 	Offset int
 	Exit   int
 }
 
-// Entry is one rewind entry, which resumes a frame that bears Mark, its
+// Rewind is one rewind entry, which resumes a frame that bears Mark, its
 // point's (compile.Point.Mark): IP is the bytecode offset such a frame
 // resumes at, and Offset the entry's byte offset into the code, whose words
 // there name Mark, for native code to check.
-type Entry struct {
+type Rewind struct {
 	Mark   uint32
 	IP     int
 	Offset int
@@ -148,18 +148,18 @@ func (c *Code) Restore() uintptr {
 	return c.native + uintptr(c.Assembly.Restore)
 }
 
-// Site returns the exit id of the native call that returns to pc, and false
+// CallSite returns the exit id of the native call that returns to pc, and false
 // when no call of c does.
-func (c *Code) Site(pc uintptr) (int, bool) {
+func (c *Code) CallSite(pc uintptr) (int, bool) {
 	if !c.holds(pc) {
 		return 0, false
 	}
 	offset := int(pc - c.native)
-	i, ok := slices.BinarySearchFunc(c.Sites, offset, func(s Site, offset int) int { return s.Offset - offset })
+	i, ok := slices.BinarySearchFunc(c.CallSites, offset, func(s CallSite, offset int) int { return s.Offset - offset })
 	if !ok {
 		return 0, false
 	}
-	return c.Sites[i].Exit, true
+	return c.CallSites[i].Exit, true
 }
 
 // Invalidated reports whether Cache has invalidated c: an interpreter that cached c

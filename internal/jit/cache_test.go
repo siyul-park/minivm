@@ -160,13 +160,13 @@ func TestCache_Publish(t *testing.T) {
 		s := jit.NewCache(2)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		c := code(t, 0, jit.Entry{Mark: 1, Offset: 4}, jit.Entry{Mark: 2, Offset: 8})
+		c := code(t, 0, jit.Rewind{Mark: 1, Offset: 4}, jit.Rewind{Mark: 2, Offset: 8})
 		require.True(t, s.Publish(c))
 		require.Equal(t, []uintptr{c.Native() + 4, c.Native() + 8}, resumes(s, 1, 2))
 		require.Same(t, c, s.Writer(2))
 		require.Nil(t, s.Writer(3))
 
-		later := code(t, 1, jit.Entry{Mark: 1 + jit.Rewinds, Offset: 4})
+		later := code(t, 1, jit.Rewind{Mark: 1 + jit.Rewinds, Offset: 4})
 		require.True(t, s.Publish(later))
 		require.Equal(t, []uintptr{later.Native() + 4, later.Native() + 4}, resumes(s, 1, 1+jit.Rewinds))
 		require.Nil(t, s.Writer(1))
@@ -182,7 +182,7 @@ func TestCache_Publish(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		c, err := jit.NewCode(arm64.New(), 0, 12, true, jit.Assembly{Bytes: ret(), Entries: []jit.Entry{{Mark: 1}}})
+		c, err := jit.NewCode(arm64.New(), 0, 12, true, jit.Assembly{Bytes: ret(), Rewinds: []jit.Rewind{{Mark: 1}}})
 		require.NoError(t, err)
 		require.True(t, s.Publish(c))
 		require.Equal(t, []uintptr{c.Native()}, resumes(s, 1))
@@ -304,7 +304,7 @@ func TestCache_Invalidate(t *testing.T) {
 		s := jit.NewCache(1)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-		require.True(t, s.Publish(code(t, 0, jit.Entry{Mark: 1, Offset: 4})))
+		require.True(t, s.Publish(code(t, 0, jit.Rewind{Mark: 1, Offset: 4})))
 		s.Invalidate(0)
 		require.Equal(t, []uintptr{0}, resumes(s, 1))
 	})
@@ -482,13 +482,13 @@ func TestReader_Detach(t *testing.T) {
 
 // code returns a fresh, unpublished, non-OSR Code at address with
 // rewind entries: RETs up to the last entry's offset.
-func code(t *testing.T, address int, entries ...jit.Entry) *jit.Code {
+func code(t *testing.T, address int, entries ...jit.Rewind) *jit.Code {
 	t.Helper()
 	n := 1
 	for _, e := range entries {
 		n = max(n, e.Offset/len(ret())+1)
 	}
-	c, err := jit.NewCode(arm64.New(), address, 0, false, jit.Assembly{Bytes: slices.Repeat(ret(), n), Entries: entries})
+	c, err := jit.NewCode(arm64.New(), address, 0, false, jit.Assembly{Bytes: slices.Repeat(ret(), n), Rewinds: entries})
 	require.NoError(t, err)
 	return c
 }

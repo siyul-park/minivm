@@ -131,26 +131,26 @@ func TestCode_Restore(t *testing.T) {
 	})
 }
 
-func TestCode_Site(t *testing.T) {
+func TestCode_CallSite(t *testing.T) {
 	code := slices.Concat(ret(), ret(), ret(), ret())
-	sites := []jit.Site{{Offset: 4, Exit: 7}, {Offset: 12, Exit: 2}}
-	c, err := jit.NewCode(arm64.New(), 3, 0, false, jit.Assembly{Bytes: code, Sites: sites})
+	sites := []jit.CallSite{{Offset: 4, Exit: 7}, {Offset: 12, Exit: 2}}
+	c, err := jit.NewCode(arm64.New(), 3, 0, false, jit.Assembly{Bytes: code, CallSites: sites})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, c.Free()) })
 
 	t.Run("maps a return address to its call's exit", func(t *testing.T) {
-		id, ok := c.Site(c.Native() + 4)
+		id, ok := c.CallSite(c.Native() + 4)
 		require.True(t, ok)
 		require.Equal(t, 7, id)
 
-		id, ok = c.Site(c.Native() + 12)
+		id, ok = c.CallSite(c.Native() + 12)
 		require.True(t, ok)
 		require.Equal(t, 2, id)
 	})
 
 	t.Run("rejects an address that is not a return address of c", func(t *testing.T) {
 		for _, pc := range []uintptr{c.Native() - 4, c.Native(), c.Native() + 8, c.Native() + 16} {
-			_, ok := c.Site(pc)
+			_, ok := c.CallSite(pc)
 			require.False(t, ok)
 		}
 	})

@@ -21,7 +21,7 @@ type Pool struct {
 	live atomic.Int64
 
 	shared *shared
-	// tallies is what the interpreters share of each site.
+	// tallies is what the interpreters share of each native entry.
 	tallies  sync.Map
 	sharedMu sync.Mutex
 

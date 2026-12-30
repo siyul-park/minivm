@@ -15,7 +15,7 @@ import (
 
 // array is where the elements of an array are: ln of kind elem at ptr.
 // unit lowers one operation: the steps of it in order. One that cannot lower
-// the operation as it stands calls Site.Serve before it emits a row.
+// the operation as it stands calls Driver.Serve before it emits a row.
 type unit func(*Machine, ssa.Operation)
 
 type array struct {

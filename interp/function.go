@@ -27,8 +27,8 @@ type function struct {
 	// code is the active one of each offset (activate).
 	handlers [tiers][]func(*Interpreter)
 	code     []func(*Interpreter)
-	// entries are, by offset, the points register code takes a frame at.
-	entries []*entry
+	// regEntries are, by offset, the points register code takes a frame at.
+	regEntries []*regEntry
 
 	// What follows is register code, empty until it is compiled.
 	compiler *registerCompiler
@@ -40,17 +40,17 @@ type function struct {
 	borrows uint64
 	// blank is zeros with a raw i64.
 	blank []types.Boxed
-	start *entry
-	// sites are where native code takes a frame, none without the JIT.
-	sites []*site
+	start *regEntry
+	// nativeEntries are where native code takes a frame, none without the JIT.
+	nativeEntries []*nativeEntry
 }
 
 // tier is a form code runs in, the slower first.
 type tier uint8
 
-// entry is a point where register code takes a frame: the start of a block, or
+// regEntry is a point where register code takes a frame: the start of a block, or
 // past an instruction another frame may run above.
-type entry struct {
+type regEntry struct {
 	ip int
 	// node is where a stack frame goes on, nil where only a register frame does,
 	// and stack the kinds of the operands it must hold there.
@@ -130,7 +130,7 @@ func (u *function) activate(t tier, ip int, run func(*Interpreter)) {
 // run is the handler of register code at e. A register frame goes on where it
 // stands; a stack one is taken when it holds what the block takes, and runs the
 // handler below otherwise.
-func (e *entry) run(i *Interpreter) {
+func (e *regEntry) run(i *Interpreter) {
 	f := i.fr
 	switch {
 	case f.phase == waiting:
@@ -162,7 +162,7 @@ func (u *function) below(t tier, ip int) func(*Interpreter) {
 // arrive is reach for the node next, which starts an entry or follows an
 // instruction another frame ran above; any other node goes on in place.
 func (i *Interpreter) arrive(next *node) *node {
-	if e := i.fr.fn.entries[next.ip]; e != nil && (e.node == nil || e.node == next) {
+	if e := i.fr.fn.regEntries[next.ip]; e != nil && (e.node == nil || e.node == next) {
 		return i.reach(e, next)
 	}
 	return next
@@ -171,7 +171,7 @@ func (i *Interpreter) arrive(next *node) *node {
 // reach goes on at next, which register code reached from outside the block
 // of e: in place while the slot of e holds register code, and else through
 // that slot.
-func (i *Interpreter) reach(e *entry, next *node) *node {
+func (i *Interpreter) reach(e *regEntry, next *node) *node {
 	if i.left > 0 && *e.slot == e.own {
 		return next
 	}
@@ -182,7 +182,7 @@ func (i *Interpreter) reach(e *entry, next *node) *node {
 
 // take puts the stack frame at e into registers and reports whether it holds
 // what e takes.
-func (i *Interpreter) take(e *entry) bool {
+func (i *Interpreter) take(e *regEntry) bool {
 	f := i.fr
 	u := f.fn
 	base := f.bp + u.slots

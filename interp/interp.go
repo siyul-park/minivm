@@ -44,7 +44,7 @@ type Interpreter struct {
 	profiler *prof.Profiler
 	samples  *prof.Collector
 	jit      *engine
-	// hot is the work, in grain to the unit, that makes a site due.
+	// hot is the work, in grain to the unit, that makes a native entry due.
 	hot int64
 	// queue is the JIT's WithQueue setting.
 	queue  int
@@ -1668,7 +1668,7 @@ func (i *Interpreter) bind(addr int, fn *types.Function) {
 	c := &stackCompiler{types: i.types, constants: i.constants, globals: i.globalDecls()}
 	c.compile(u)
 	i.functions[addr] = u
-	// A function without register code yet gets its sites with it (translate).
+	// A function without register code yet gets its native entries with it (translate).
 	if i.registers != nil && observe(u, len(c.edges) > 0) {
 		return
 	}
@@ -2376,15 +2376,15 @@ func (i *Interpreter) pause(fn *HostFunction, tag *types.Tag, k int, err error, 
 		i.sp = top
 		panic(ErrTypeMismatch)
 	}
-	i.consume(i.stack[base:top])
+	i.releaseArgs(i.stack[base:top])
 	copy(i.stack[base:], i.stack[top:top+k])
 	i.sp = base + k
 	i.suspend(tag, 1, tail)
 }
 
-// consume releases the arguments a host body borrowed. Each word goes before
+// releaseArgs releases the arguments a host body borrowed. Each word goes before
 // its count, so a Close that panics leaves none without one.
-func (i *Interpreter) consume(args []types.Boxed) {
+func (i *Interpreter) releaseArgs(args []types.Boxed) {
 	for k, v := range args {
 		if v.IsRef() {
 			args[k] = types.BoxedNull

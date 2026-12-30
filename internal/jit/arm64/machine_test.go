@@ -37,14 +37,14 @@ type fused struct{ regs }
 
 // known is regs where an OpConst defines each value of words and objects.
 type known struct {
-	compile.Site
+	compile.Driver
 	words   map[ssa.Value]uint64
 	objects map[ssa.Value]transform.Object
 }
 
-// serving is a Site that notes that the interpreter serves the operation.
+// serving is a Driver that notes that the interpreter serves the operation.
 type serving struct {
-	compile.Site
+	compile.Driver
 	served bool
 }
 
@@ -61,9 +61,9 @@ type caller struct {
 	later   *[]func()
 }
 
-// declared is a Site whose module declares typ at every index.
+// declared is a Driver whose module declares typ at every index.
 type declared struct {
-	compile.Site
+	compile.Driver
 	typ types.Type
 }
 
@@ -177,9 +177,9 @@ func rows(parts ...any) []asm.Instruction {
 }
 
 // lowers reports whether m emits op to a itself, with the values of s.
-func lowers(m *arm64.Machine, a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
-	site := &serving{Site: s}
-	m.Assembler, m.Site = a, site
+func lowers(m *arm64.Machine, a *asm.Assembler, op ssa.Operation, s compile.Driver) bool {
+	site := &serving{Driver: s}
+	m.Assembler, m.Driver = a, site
 	m.Lower(op)
 	return !site.served
 }
@@ -275,14 +275,6 @@ func found(ctx *jit.Context) []types.Boxed {
 }
 
 // index is the first position of want as a run in rows, or -1.
-func index(rows, want []asm.Instruction) int {
-	for i := 0; i+len(want) <= len(rows); i++ {
-		if reflect.DeepEqual(rows[i:i+len(want)], want) {
-			return i
-		}
-	}
-	return -1
-}
 
 // vr is the n-th machine-local virtual register the Machine allocates for
 // its own scratch (m.vreg): the first call after Prologue is -2, decreasing
@@ -292,7 +284,7 @@ func vr(n int) asm.VReg { return asm.NewVReg(int32(-1-n), asm.RegTypeInt, asm.Wi
 // retainRows is the row sequence m.retain emits for ref: the shared
 // reference-count increment TestMachine_Lower's "retain counts any
 // reference up" case already specifies independently. retain's own skip
-// label is self-allocated (not Site-provided), so it is the next label
+// label is self-allocated (not Driver-provided), so it is the next label
 // after Prologue's two (end, entry) in every test here, matching
 // TestMachine_Lower's hardcoded 2 for the same reason.
 func retainRows(ref asm.VReg) []asm.Instruction {
@@ -1109,29 +1101,29 @@ func TestMachine_Branch(t *testing.T) {
 	t.Run("jumps to a label that is not next and falls through to next", func(t *testing.T) {
 		a := asm.New(target.New())
 		to, next := a.Label(), a.Label()
-		(&arm64.Machine{Assembler: a, Site: r}).Branch(ssa.Terminator{Term: ssa.TermJump}, []asm.Label{to}, next)
+		(&arm64.Machine{Assembler: a, Driver: r}).Branch(ssa.Terminator{Term: ssa.TermJump}, []asm.Label{to}, next)
 		require.Equal(t, []asm.Instruction{target.BLabel(to)}, a.Rows())
 
 		a = asm.New(target.New())
 		next = a.Label()
-		(&arm64.Machine{Assembler: a, Site: r}).Branch(ssa.Terminator{Term: ssa.TermJump}, []asm.Label{next}, next)
+		(&arm64.Machine{Assembler: a, Driver: r}).Branch(ssa.Terminator{Term: ssa.TermJump}, []asm.Label{next}, next)
 		require.Empty(t, a.Rows())
 	})
 
 	t.Run("branches on nonzero, inverting to fall through to whichever label is next", func(t *testing.T) {
 		a := asm.New(target.New())
 		yes, no, next := a.Label(), a.Label(), a.Label()
-		(&arm64.Machine{Assembler: a, Site: r}).Branch(br, []asm.Label{yes, no}, next)
+		(&arm64.Machine{Assembler: a, Driver: r}).Branch(br, []asm.Label{yes, no}, next)
 		require.Equal(t, []asm.Instruction{target.CBNZLabel(index, yes), target.BLabel(no)}, a.Rows())
 
 		a = asm.New(target.New())
 		yes, no = a.Label(), a.Label()
-		(&arm64.Machine{Assembler: a, Site: r}).Branch(br, []asm.Label{yes, no}, no)
+		(&arm64.Machine{Assembler: a, Driver: r}).Branch(br, []asm.Label{yes, no}, no)
 		require.Equal(t, []asm.Instruction{target.CBNZLabel(index, yes)}, a.Rows())
 
 		a = asm.New(target.New())
 		yes, no = a.Label(), a.Label()
-		(&arm64.Machine{Assembler: a, Site: r}).Branch(br, []asm.Label{yes, no}, yes)
+		(&arm64.Machine{Assembler: a, Driver: r}).Branch(br, []asm.Label{yes, no}, yes)
 		require.Equal(t, []asm.Instruction{target.CBZLabel(index, no)}, a.Rows())
 	})
 
@@ -1140,7 +1132,7 @@ func TestMachine_Branch(t *testing.T) {
 		s := fused{regs{1: ssa.TypeI1, 2: ssa.TypeI32, 3: ssa.TypeI32}}
 		yes, no := a.Label(), a.Label()
 		require.True(t, lowers(m, a, ssa.Operation{Op: ssa.OpIntCmp, Cond: ssa.CondSLT, Args: []ssa.Value{2, 3}, Results: []ssa.Value{1}}, s))
-		m.Assembler, m.Site = a, s
+		m.Assembler, m.Driver = a, s
 		m.Branch(br, []asm.Label{yes, no}, no)
 		require.Equal(t, []asm.Instruction{target.CMP(s.Reg(2), s.Reg(3)), target.BCondLabel(target.OpBLT, yes)}, a.Rows())
 
@@ -1148,7 +1140,7 @@ func TestMachine_Branch(t *testing.T) {
 		s = fused{regs{1: ssa.TypeI1, 2: ssa.TypeF64, 3: ssa.TypeF64}}
 		yes, no = a.Label(), a.Label()
 		require.True(t, lowers(m, a, ssa.Operation{Op: ssa.OpFloatCmp, Cond: ssa.CondOLT, Args: []ssa.Value{2, 3}, Results: []ssa.Value{1}}, s))
-		m.Assembler, m.Site = a, s
+		m.Assembler, m.Driver = a, s
 		m.Branch(br, []asm.Label{yes, no}, yes)
 		require.Equal(t, []asm.Instruction{target.FCMP(s.Reg(2), s.Reg(3)), target.BCondLabel(target.OpBPL, no)}, a.Rows())
 	})
@@ -1156,7 +1148,7 @@ func TestMachine_Branch(t *testing.T) {
 	t.Run("takes the last label for an index out of range, falling through when it is next", func(t *testing.T) {
 		a := asm.New(target.New())
 		first, second, rest, next := a.Label(), a.Label(), a.Label(), a.Label()
-		(&arm64.Machine{Assembler: a, Site: r}).Branch(ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{1}}, []asm.Label{first, second, rest}, next)
+		(&arm64.Machine{Assembler: a, Driver: r}).Branch(ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{1}}, []asm.Label{first, second, rest}, next)
 		require.Equal(t, []asm.Instruction{
 			target.CMPI(index, 0), target.BCondLabel(target.OpBEQ, first),
 			target.CMPI(index, 1), target.BCondLabel(target.OpBEQ, second),
@@ -1165,7 +1157,7 @@ func TestMachine_Branch(t *testing.T) {
 
 		a = asm.New(target.New())
 		first, rest = a.Label(), a.Label()
-		(&arm64.Machine{Assembler: a, Site: r}).Branch(ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{1}}, []asm.Label{first, rest}, rest)
+		(&arm64.Machine{Assembler: a, Driver: r}).Branch(ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{1}}, []asm.Label{first, rest}, rest)
 		require.Equal(t, []asm.Instruction{target.CMPI(index, 0), target.BCondLabel(target.OpBEQ, first)}, a.Rows())
 	})
 
@@ -1175,7 +1167,7 @@ func TestMachine_Branch(t *testing.T) {
 		for i := range labels {
 			labels[i] = a.Label()
 		}
-		(&arm64.Machine{Assembler: a, Site: r}).Branch(ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{1}}, labels, a.Label())
+		(&arm64.Machine{Assembler: a, Driver: r}).Branch(ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{1}}, labels, a.Label())
 		rows := a.Rows()
 		want := append([]asm.Instruction{target.MOVZ(target.W16, 0x1000, 0)},
 			target.CMP(index, target.W16), target.BCondLabel(target.OpBEQ, labels[0x1000]),
@@ -1222,7 +1214,7 @@ func TestMachine_Return(t *testing.T) {
 			m, a := arm64.New(), asm.New(target.New())
 			m.Prologue(a, regs{}, compile.Layout{Kinds: scalars}, nil)
 			start := len(a.Rows())
-			m.Site = r
+			m.Driver = r
 			m.Return(ssa.Terminator{Term: c.op, Args: []ssa.Value{1}})
 			require.Equal(t, rows(c.slot), a.Rows()[start:])
 		}
@@ -1254,7 +1246,7 @@ func TestMachine_Return(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
 		m.Prologue(a, regs{}, compile.Layout{Kinds: []types.Kind{types.KindI32, types.KindRef, types.KindI8, types.KindI64}, Zeros: []types.Boxed{types.BoxedNull, types.BoxI8(0), types.BoxI64(0)}}, nil)
 		start := len(a.Rows())
-		m.Site = r
+		m.Driver = r
 		m.Return(ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{1}})
 		require.Equal(t, slices.Concat(
 			boxed,
@@ -1292,7 +1284,7 @@ func TestMachine_Return(t *testing.T) {
 
 		skip := asm.Label(2)
 		start := len(a.Rows())
-		m.Site = r
+		m.Driver = r
 		m.Return(ssa.Terminator{Term: ssa.TermReturn})
 		require.Equal(t, slices.Concat(
 			[]asm.Instruction{target.ADDI(target.X16, arm64.Ctx, uint16(jit.OffsetRecords+jit.SizeofRecord)), target.CMP(target.X27, target.X16), target.BCondLabel(target.OpBNE, skip)},
@@ -1311,7 +1303,7 @@ func TestMachine_Return(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
 		m.Prologue(a, regs{}, compile.Layout{Kinds: []types.Kind{types.KindI32}, Borrows: []bool{false}}, nil)
 		start := len(a.Rows())
-		m.Site = r
+		m.Driver = r
 		m.Return(ssa.Terminator{Term: ssa.TermReturn})
 		require.Equal(t, []asm.Instruction{target.SUBI(target.X24, target.X24, 1), target.BLabel(0)}, a.Rows()[start:])
 	})
@@ -1342,7 +1334,7 @@ func TestMachine_Return(t *testing.T) {
 			m, a := arm64.New(), asm.New(target.New())
 			m.Prologue(a, regs{}, compile.Layout{Kinds: scalars, Registers: c.results}, nil)
 			start := len(a.Rows())
-			m.Site = c.regs
+			m.Driver = c.regs
 			m.Return(ssa.Terminator{Term: ssa.TermReturn, Args: c.args})
 			require.Equal(t, c.rows, a.Rows()[start:])
 		}
@@ -1352,7 +1344,7 @@ func TestMachine_Return(t *testing.T) {
 		m, a := arm64.New(), asm.New(target.New())
 		m.Prologue(a, regs{}, compile.Layout{Kinds: scalars, Registers: []types.Kind{types.KindI32}}, nil)
 		start := len(a.Rows())
-		m.Site = r
+		m.Driver = r
 		m.Return(ssa.Terminator{Term: ssa.TermComplete, Args: []ssa.Value{1}})
 		require.Equal(t, rows(16), a.Rows()[start:])
 	})
@@ -1939,7 +1931,7 @@ func TestMachine_Lower(t *testing.T) {
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				m, a := arm64.New(), asm.New(target.New())
-				s := declared{Site: known{Site: r, words: map[ssa.Value]uint64{3: c.word}}, typ: record}
+				s := declared{Driver: known{Driver: r, words: map[ssa.Value]uint64{3: c.word}}, typ: record}
 				m.Prologue(a, s, compile.Layout{}, nil)
 				for _, op := range c.before {
 					require.True(t, lowers(m, a, op, s))
@@ -1970,7 +1962,7 @@ func TestMachine_Lower(t *testing.T) {
 		// objects are the facts the module knows of constant references.
 		objects map[ssa.Value]transform.Object
 		op      ssa.Operation
-		// fuse lowers op through a Site that fuses its result into the
+		// fuse lowers op through a Driver that fuses its result into the
 		// branch right after it.
 		fuse  bool
 		rows  []asm.Instruction
@@ -5072,12 +5064,12 @@ func TestMachine_Lower(t *testing.T) {
 			if tt.bound != nil {
 				require.True(t, lowers(m, a, *tt.bound, tt.regs))
 			}
-			var s compile.Site = tt.regs
+			var s compile.Driver = tt.regs
 			if tt.fuse {
 				s = fused{tt.regs}
 			}
 			if tt.consts != nil || tt.objects != nil {
-				s = known{Site: s, words: tt.consts, objects: tt.objects}
+				s = known{Driver: s, words: tt.consts, objects: tt.objects}
 			}
 			start := len(a.Rows())
 			require.Equal(t, tt.lower, lowers(m, a, tt.op, s))

@@ -18,7 +18,7 @@ import (
 // one lowered row sequence.
 type Machine struct {
 	*asm.Assembler
-	compile.Site
+	compile.Driver
 	fn     compile.Layout
 	layout jit.ContinuationLayout
 	temp   int32
@@ -43,7 +43,7 @@ type Machine struct {
 	// upvals holds the activation's upvals base once Prologue loads it
 	// (Layout.Upvals); upval slots address it.
 	upvals asm.VReg
-	// flag is the compare Site.Fuse left in the condition flags, true
+	// flag is the compare Driver.Fuse left in the condition flags, true
 	// under cond, for the TermBrIf right after it.
 	flag ssa.Value
 	cond uint8
@@ -181,9 +181,9 @@ func (m *Machine) Budget(safepoint asm.Label, units int64) {
 	m.Emit(target.BCondLabel(target.OpBLE, safepoint))
 }
 
-func (m *Machine) Prologue(a *asm.Assembler, s compile.Site, l compile.Layout, args []asm.VReg) {
+func (m *Machine) Prologue(a *asm.Assembler, s compile.Driver, l compile.Layout, args []asm.VReg) {
 	*m = Machine{
-		Assembler: a, Site: s, fn: l, layout: l.Continuation, temp: -1, end: a.Label(), entry: a.Label(),
+		Assembler: a, Driver: s, fn: l, layout: l.Continuation, temp: -1, end: a.Label(), entry: a.Label(),
 		guards: map[ssa.Value]ssa.Shape{}, views: map[ssa.Value]array{}, bounds: map[ssa.Value]bound{},
 	}
 	m.Bind(m.entry)

@@ -220,14 +220,14 @@ func Lower(manager *pass.Manager, f *ssa.Function, u Unit, m Machine) (jit.Assem
 	if out.Exits, err = l.exits(); err != nil {
 		return jit.Assembly{}, err
 	}
-	if out.Sites, err = l.sites(); err != nil {
+	if out.CallSites, err = l.callSites(); err != nil {
 		return jit.Assembly{}, err
 	}
-	out.Entries, err = l.entries()
+	out.Rewinds, err = l.rewinds()
 	return out, err
 }
 
-// Suspend implements Site.
+// Suspend implements Driver.
 func (l *lowering) Suspend(op ssa.Operation) (Suspend, bool) {
 	frame, ok := l.frame(op.State)
 	if !ok || len(l.def(op.State).Frames) != 1 || frame.Address != l.unit.Address {
@@ -246,7 +246,7 @@ func (l *lowering) Suspend(op ssa.Operation) (Suspend, bool) {
 	return c, true
 }
 
-// Deopt implements Site: the stub comes after the next terminator that does
+// Deopt implements Driver: the stub comes after the next terminator that does
 // not fall through, near the checks that take it, so the values its map names
 // stay live only that far.
 func (l *lowering) Deopt(class jit.Class) asm.Label {
@@ -257,34 +257,34 @@ func (l *lowering) Deopt(class jit.Class) asm.Label {
 	return s.label
 }
 
-// Bridge implements Site.
+// Bridge implements Driver.
 func (l *lowering) Bridge() (exit, resume asm.Label) {
 	return l.stub(l.exit(jit.ExitBridge))
 }
 
-// Safepoint implements Site.
+// Safepoint implements Driver.
 func (l *lowering) Safepoint() (exit, resume asm.Label) {
 	return l.stub(l.exit(jit.ExitSafepoint))
 }
 
-// Release implements Site.
+// Release implements Driver.
 func (l *lowering) Release(ref asm.VReg) (exit, resume asm.Label) {
 	return l.hand(jit.ExitRelease, ref)
 }
 
-// Box implements Site.
+// Box implements Driver.
 func (l *lowering) Box(word asm.VReg, made ...int) (exit, resume asm.Label) {
 	exit, resume = l.hand(jit.ExitBox, word)
 	l.outlets[len(l.outlets)-1].exit.Frame.Boxes = slices.Clone(made)
 	return exit, resume
 }
 
-// Prepare implements Site.
+// Prepare implements Driver.
 func (l *lowering) Prepare(cont asm.VReg) (exit, resume asm.Label) {
 	return l.hand(jit.ExitSuspend, cont)
 }
 
-// Serve implements Site.
+// Serve implements Driver.
 func (l *lowering) Serve() {
 	if op := l.op.Op; op != ssa.OpExec && (!op.Data() || op == ssa.OpCall) {
 		l.fail(fmt.Errorf("%w: %s", ErrUnsupported, op))
@@ -293,7 +293,7 @@ func (l *lowering) Serve() {
 	l.leave(l.exit(jit.ExitBridge))
 }
 
-// Reg implements Site.
+// Reg implements Driver.
 func (l *lowering) Reg(v ssa.Value) asm.VReg {
 	if l.uses[v].remat {
 		return l.load(v)
@@ -301,7 +301,7 @@ func (l *lowering) Reg(v ssa.Value) asm.VReg {
 	return vreg(int32(v), l.Type(v))
 }
 
-// Slot implements Site.
+// Slot implements Driver.
 func (l *lowering) Slot(slot ssa.Slot) ssa.Type {
 	fn := l.unit.Function
 	switch {
@@ -315,12 +315,12 @@ func (l *lowering) Slot(slot ssa.Slot) ssa.Type {
 	return 0
 }
 
-// Word implements Site.
+// Word implements Driver.
 func (l *lowering) Word(v ssa.Value) (uint64, bool) {
 	return l.def(v).Const, l.known(v)
 }
 
-// Object implements Site.
+// Object implements Driver.
 func (l *lowering) Object(v ssa.Value) (transform.Object, bool) {
 	word, ok := l.Word(v)
 	if !ok || l.Type(v) != ssa.TypeRef || types.Boxed(word).Kind() != types.KindRef {
@@ -330,7 +330,7 @@ func (l *lowering) Object(v ssa.Value) (transform.Object, bool) {
 	return o, ok
 }
 
-// Declared implements Site.
+// Declared implements Driver.
 func (l *lowering) Declared(index int) types.Type {
 	if index >= len(l.unit.Module.Types) {
 		return nil
@@ -338,12 +338,12 @@ func (l *lowering) Declared(index int) types.Type {
 	return l.unit.Module.Types[index]
 }
 
-// Fuse implements Site.
+// Fuse implements Driver.
 func (l *lowering) Fuse(v ssa.Value) bool {
 	return v == l.fuse
 }
 
-// Later implements Site.
+// Later implements Driver.
 func (l *lowering) Later(emit func()) {
 	op := l.op
 	l.later = append(l.later, func() {
@@ -357,7 +357,7 @@ func (g laid) Succ(block int) []int {
 	return g.succs[block]
 }
 
-// Type implements Site.
+// Type implements Driver.
 func (l *lowering) Type(v ssa.Value) ssa.Type {
 	return l.f.Type(v)
 }
@@ -1190,16 +1190,16 @@ func (l *lowering) exits() ([]jit.Exit, error) {
 }
 
 // sites are the native calls by return address.
-func (l *lowering) sites() ([]jit.Site, error) {
-	sites := make([]jit.Site, len(l.returns))
+func (l *lowering) callSites() ([]jit.CallSite, error) {
+	sites := make([]jit.CallSite, len(l.returns))
 	for i, r := range l.returns {
 		offset, ok := l.a.Offset(r.label)
 		if !ok {
 			return nil, fmt.Errorf("%w: unresolved return of exit %d", ErrUnsupported, r.id)
 		}
-		sites[i] = jit.Site{Offset: offset, Exit: r.id}
+		sites[i] = jit.CallSite{Offset: offset, Exit: r.id}
 	}
-	slices.SortFunc(sites, func(a, b jit.Site) int { return a.Offset - b.Offset })
+	slices.SortFunc(sites, func(a, b jit.CallSite) int { return a.Offset - b.Offset })
 	return sites, nil
 }
 
@@ -1362,13 +1362,13 @@ func (f *facts) def(v ssa.Value) ssa.Operation {
 // entries resolves the rewind entries of points a resumption can enter: one
 // whose return reads only values its entry reloads, by the rows' own
 // liveness, which also sees the registers the machine holds outside SSA.
-func (l *lowering) entries() ([]jit.Entry, error) {
+func (l *lowering) rewinds() ([]jit.Rewind, error) {
 	points := slices.DeleteFunc(l.points, func(p *point) bool { return !p.Rewinds })
 	labels := make([]asm.Label, len(points))
 	for i, p := range points {
 		labels[i] = p.back
 	}
-	var entries []jit.Entry
+	var entries []jit.Rewind
 	for i, read := range l.a.Live(labels...) {
 		p := points[i]
 		reloads := slices.Clone(p.Params)
@@ -1382,7 +1382,7 @@ func (l *lowering) entries() ([]jit.Entry, error) {
 		if !ok {
 			return nil, fmt.Errorf("%w: unresolved rewind entry at ip %d", ErrUnsupported, p.IP)
 		}
-		entries = append(entries, jit.Entry{Mark: p.Mark, IP: p.IP, Offset: offset})
+		entries = append(entries, jit.Rewind{Mark: p.Mark, IP: p.IP, Offset: offset})
 	}
 	return entries, nil
 }

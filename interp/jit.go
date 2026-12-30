@@ -19,7 +19,7 @@ import (
 // materializes its frames, under the compile policy (policy.go).
 type engine struct {
 	// shared is the runtime the engine compiles and publishes through, nil until
-	// the first site is due.
+	// the first native entry is due.
 	shared *shared
 	// feedback is what running code observed, which compile requests snapshot.
 	feedback feedback
@@ -262,7 +262,7 @@ func (e *engine) restore(i *Interpreter, c *Continuation, cl *clause, cont, base
 		return false
 	}
 	// Code that rests is entered neither way.
-	at := slices.IndexFunc(u.sites, func(s *site) bool { return s.code == code })
+	at := slices.IndexFunc(u.nativeEntries, func(s *nativeEntry) bool { return s.code == code })
 	if at < 0 {
 		return false
 	}
@@ -272,7 +272,7 @@ func (e *engine) restore(i *Interpreter, c *Continuation, cl *clause, cont, base
 	*f = frame{fn: u, ref: u.addr, release: true, bp: base}
 	i.fr = f
 	i.fp++
-	if !e.enter(i, u.sites[at], code) {
+	if !e.enter(i, u.nativeEntries[at], code) {
 		i.fp--
 		i.fr = &i.frames[i.fp-1]
 		i.fr.ip -= width
@@ -295,7 +295,7 @@ func (e *engine) crosses(i *Interpreter, addr int, cl *clause) bool {
 // run is the handler of native code at s: it runs the frame there, and the tier
 // below does when there is no code yet, the code does not take the frame, or it
 // left at the instruction it entered by.
-func (s *site) run(i *Interpreter) {
+func (s *nativeEntry) run(i *Interpreter) {
 	fn, ip := s.fn, s.ip
 	if !s.load(i) {
 		s.wait(max(i.hot/16, 1))
@@ -309,7 +309,7 @@ func (s *site) run(i *Interpreter) {
 		i.materialize(i.fp - 1)
 		i.fr.clause = 0
 	default:
-		i.give(fn.entries[ip].stack)
+		i.give(fn.regEntries[ip].stack)
 	}
 	f := i.fr
 	if !i.jit.enter(i, s, s.code) || i.left > 0 && i.fr == f && f.fn == fn && f.ip == ip {
@@ -321,7 +321,7 @@ func (s *site) run(i *Interpreter) {
 // enter runs the running frame, a stack one, in code, entered at s: from its
 // start, or, for the root of a suspended body, by its restore stub. It reports
 // false, with nothing changed, when code does not take the frame.
-func (e *engine) enter(i *Interpreter, s *site, code *jit.Code) bool {
+func (e *engine) enter(i *Interpreter, s *nativeEntry, code *jit.Code) bool {
 	f := i.fr
 	if len(f.upvals) < len(s.fn.Captures) || e.ctx != nil && e.depth >= uint64(len(e.ctx.Records)) {
 		return false
@@ -412,12 +412,12 @@ func (e *engine) enter(i *Interpreter, s *site, code *jit.Code) bool {
 	for _, v := range owned {
 		i.heap.Release(v)
 	}
-	e.finish(i, s, code)
+	e.leaveOSR(i, s, code)
 	return true
 }
 
 // body pushes the native prompt of the running frame's own body, entered at
-// one of its sites, when the frame is its root and may suspend a tag that
+// one of its native entries, when the frame is its root and may suspend a tag that
 // native code ends at that prompt; body reports whether the frame is a body's
 // root at all.
 func (e *engine) body(i *Interpreter, f *frame) (native *jit.Prompt, body bool) {
@@ -453,7 +453,7 @@ func (e *engine) tags(resumer *frame, cl *clause) uint64 {
 	return e.rooms[min(resumer.fn.returns, len(e.rooms)-1)]
 }
 
-// switched reports whether the body f ran, entered at a site under
+// switched reports whether the body f ran, entered at a native entry under
 // native, suspended to it, and if so delivers as Interpreter.suspend does.
 func (e *engine) switched(i *Interpreter, f *frame, native *jit.Prompt) bool {
 	c := i.heap.At(types.Boxed(native.Cont).Ref()).(*Continuation)
@@ -490,7 +490,7 @@ func (e *engine) materialize(i *Interpreter, exit *jit.Exit, start, ref int, rel
 	maps[depth-floor-1] = exit.Frame
 	refs[0], owns[0] = ref, release
 	for k := depth - 2; k >= floor; k-- {
-		call := e.site(k)
+		call := e.callSite(k)
 		maps[k-floor] = call.Frame
 		refs[k-floor+1] = e.callee(k, call)
 		owns[k-floor+1] = call.Owned || call.Code == instr.RESUME
@@ -542,7 +542,7 @@ func (e *engine) materialize(i *Interpreter, exit *jit.Exit, start, ref int, rel
 func (e *engine) suspended(i *Interpreter, slot int) (types.Frame, bool) {
 	for _, s := range e.spans {
 		if slot >= s.start && slot < s.at {
-			m := e.site(s.depth + slot - s.start).Frame
+			m := e.callSite(s.depth + slot - s.start).Frame
 			return types.Frame{Func: m.Address, IP: m.IP}, true
 		}
 		if slot == s.at && s.resume != nil {
@@ -552,11 +552,11 @@ func (e *engine) suspended(i *Interpreter, slot int) (types.Frame, bool) {
 	return types.Frame{}, false
 }
 
-// site returns the exit of the call suspended native activation k makes.
-func (e *engine) site(k int) *jit.Exit {
+// callSite returns the exit of the call suspended native activation k makes.
+func (e *engine) callSite(k int) *jit.Exit {
 	pc := e.ctx.Records[k+1].PC
 	code := e.reader.Find(pc)
-	id, ok := code.Site(pc)
+	id, ok := code.CallSite(pc)
 	if !ok {
 		panic("interp: native return address with no call site")
 	}
@@ -627,7 +627,7 @@ func (e *engine) quiesce() {
 	e.freeErr = errors.Join(e.freeErr, e.shared.cache.Reclaim())
 }
 
-// settle serves the exits of code's activation, entered at site s and entered
+// settle serves the exits of code's activation, entered at native entry s and entered
 // or resumed with exited true, through safepoints, releases, bridges, and
 // calls. mark is Context.Budget at entry, and the entered activation
 // materializes as frame start. work is what native code did, in units;
@@ -637,9 +637,9 @@ func (e *engine) quiesce() {
 //
 // Each exit costs the code by its class (jit.Class): a trap nothing; a deopt
 // its refutation (account); a fallback its price; a runtime exit its price,
-// charged to the site's ledger before it is served. Code that no longer pays
+// charged to the entry's ledger before it is served. Code that no longer pays
 // rests.
-func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, mark int64, start int, deopt func(*jit.Exit)) (work int64, returned bool, fault any) {
+func (e *engine) settle(i *Interpreter, code *jit.Code, s *nativeEntry, exited bool, mark int64, start int, deopt func(*jit.Exit)) (work int64, returned bool, fault any) {
 	ctx := e.ctx
 	ledger := &s.ledger
 	for {
@@ -651,7 +651,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *site, exited bool, ma
 		spent := mark - ctx.Budget
 		work += spent
 		mark = ctx.Budget
-		if len(code.Sites) > 0 {
+		if len(code.CallSites) > 0 {
 			// Work past that stays native when code rests.
 			spent = min(spent, worth)
 		}
@@ -939,7 +939,7 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, 
 		results := i.stack[i.sp-len(exit.Results) : i.sp]
 		for j, kind := range exit.Results {
 			// Native code takes any value as a ref, and an i64 boxed or not.
-			if v := results[j]; v.Kind() != kind && kind != types.KindRef && (kind != types.KindI64 || !boxedI64(i, v)) {
+			if v := results[j]; v.Kind() != kind && kind != types.KindRef && (kind != types.KindI64 || !isCellI64(i, v)) {
 				refuted, next = slices.Clone(results), f.ip&^idle
 				i.fr, i.sp = savedFr, savedSP
 				return refuted, next, true
@@ -1302,11 +1302,11 @@ func (e *engine) callee(k int, call *jit.Exit) int {
 	return types.Boxed(e.ctx.Read(k, *call.Target)).Ref()
 }
 
-// finish closes the activation that ran the frame entered at s once it
+// leaveOSR closes the activation that ran the frame entered at s once it
 // returned. Ordinary RETURN results are already at the frame base; module
 // completion leaves results past locals and advances IP past code so stack
 // dispatch completes.
-func (e *engine) finish(i *Interpreter, s *site, c *jit.Code) {
+func (e *engine) leaveOSR(i *Interpreter, s *nativeEntry, c *jit.Code) {
 	f := i.fr
 	if f.fn.addr == 0 {
 		f.ip = len(f.fn.Code)
@@ -1448,8 +1448,8 @@ func toWord(i *Interpreter, kind types.Kind, v types.Boxed) uint64 {
 	}
 }
 
-// boxedI64 reports whether v is the reference of an i64 cell.
-func boxedI64(i *Interpreter, v types.Boxed) bool {
+// isCellI64 reports whether v is the reference of an i64 cell.
+func isCellI64(i *Interpreter, v types.Boxed) bool {
 	if v.Kind() != types.KindRef {
 		return false
 	}

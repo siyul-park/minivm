@@ -16,9 +16,6 @@ func arrayLiteral(typ *types.ArrayType, words ...types.Boxed) *types.ArrayLitera
 }
 
 // structLiteral is the literal of a struct of typ holding words.
-func structLiteral(typ *types.StructType, words ...types.Boxed) *types.StructLiteral {
-	return &types.StructLiteral{Typ: typ, Fields: values(words)}
-}
 
 func values(words []types.Boxed) []types.Value {
 	out := make([]types.Value, len(words))

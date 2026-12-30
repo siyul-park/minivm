@@ -68,7 +68,7 @@ type link struct {
 	callee *function
 	host   *HostFunction
 	// entry is the loop a node enters from outside.
-	entry *entry
+	entry *regEntry
 	// lent is a bit for each argument of a call the caller holds no count for.
 	// The callee of a constant call never releases one.
 	lent uint64
@@ -275,7 +275,7 @@ func (c *registerCompiler) learn() {
 	c.slots, c.borrows = c.u.Declared(), transform.Borrows(c.u.Function)
 	c.blocks, c.leaders, c.headers = make([]*block, size), make([]bool, size), make([]bool, size)
 	// The offset past the code, where the module ends, has none.
-	c.u.entries = make([]*entry, size)
+	c.u.regEntries = make([]*regEntry, size)
 	for ip := 0; ip < len(code); {
 		inst := instr.Instruction(code[ip:])
 		op := inst.Opcode()
@@ -288,7 +288,7 @@ func (c *registerCompiler) learn() {
 				c.leaders[target] = true
 				if target <= ip && !c.headers[target] {
 					c.headers[target] = true
-					c.u.entries[target] = &entry{ip: target}
+					c.u.regEntries[target] = &regEntry{ip: target}
 				}
 			}
 			if op == instr.RESUME || op == instr.RESUME_THROW {
@@ -311,15 +311,15 @@ func (c *registerCompiler) publish() {
 	returns := false
 	for ip := 0; ip < len(u.Code); {
 		if ip == 0 || c.leaders[ip] || returns {
-			e := u.entries[ip]
+			e := u.regEntries[ip]
 			if e == nil {
-				e = &entry{ip: ip}
+				e = &regEntry{ip: ip}
 			}
 			e.node = c.starts[ip]
 			if b := c.blocks[ip]; b != nil {
 				e.stack = kinds(b.stack)
 			}
-			u.entries[ip] = e
+			u.regEntries[ip] = e
 			u.activate(tierRegister, ip, e.run)
 			e.slot = (*unsafe.Pointer)(unsafe.Pointer(&u.code[ip]))
 			e.own = *(*unsafe.Pointer)(unsafe.Pointer(&u.handlers[tierRegister][ip]))
@@ -328,7 +328,7 @@ func (c *registerCompiler) publish() {
 		returns = inst.Opcode() == instr.CALL || inst.Opcode() == instr.SUSPEND
 		ip += inst.Width()
 	}
-	u.start = u.entries[0]
+	u.start = u.regEntries[0]
 }
 
 func (i *Interpreter) execute(n *node) {
@@ -347,10 +347,10 @@ func (i *Interpreter) charge(w int, next *node) *node {
 	}
 	// The block starts at or before the instruction of its first node.
 	ip := next.ip
-	for i.fr.fn.entries[ip] == nil {
+	for i.fr.fn.regEntries[ip] == nil {
 		ip--
 	}
-	if e := i.fr.fn.entries[ip]; e.node == next {
+	if e := i.fr.fn.regEntries[ip]; e.node == next {
 		return i.reach(e, next)
 	}
 	return next
@@ -481,7 +481,7 @@ func (i *Interpreter) give(stack []types.Kind) {
 // lendRaw boxes the raw i64 word of a slot for a host call, which borrows the cell
 // until it returns.
 func (i *Interpreter) lendRaw(word types.Boxed) types.Boxed {
-	v := i.boxRaw(word)
+	v := i.boxUnlimited(word)
 	if v.IsRef() {
 		i.registers.lent = append(i.registers.lent, v)
 	}
@@ -605,7 +605,7 @@ func (c *registerCompiler) arrive() {
 	c.known = append(c.known[:0], b.known...)
 	c.deepest = max(c.deepest, len(c.stack))
 	if fell && c.headers[c.ip] {
-		c.emit(node{run: regEnter, link: &link{entry: c.u.entries[c.ip]}})
+		c.emit(node{run: regEnter, link: &link{entry: c.u.regEntries[c.ip]}})
 	}
 	c.starts[c.ip] = c.next
 }
@@ -635,7 +635,7 @@ func (c *registerCompiler) resolve(edges map[int]int) {
 		case e.ip <= e.from:
 			jump.run, jump.k = regJumpBack, uint64(edges[e.from])
 		case c.headers[e.ip]:
-			jump.run, jump.link = regEnter, &link{entry: c.u.entries[e.ip]}
+			jump.run, jump.link = regEnter, &link{entry: c.u.regEntries[e.ip]}
 		}
 		*e.to = start
 	}
@@ -1750,7 +1750,7 @@ func (i *Interpreter) record(n *node) *frame {
 func (i *Interpreter) boxTakes(base int, takes []types.Kind) {
 	for j, k := range takes {
 		if k == types.KindI64 {
-			i.stack[base+j] = i.boxRaw(i.stack[base+j])
+			i.stack[base+j] = i.boxUnlimited(i.stack[base+j])
 		}
 	}
 }
@@ -1785,9 +1785,9 @@ func (i *Interpreter) operand(kind types.Kind, word uint64, owned bool) types.Bo
 	return v
 }
 
-// boxRaw boxes the raw i64 word w for stack code. Register code already paid
+// boxUnlimited boxes the raw i64 word w for stack code. Register code already paid
 // for the value, so its cell may pass the heap limit.
-func (i *Interpreter) boxRaw(w types.Boxed) types.Boxed {
+func (i *Interpreter) boxUnlimited(w types.Boxed) types.Boxed {
 	if v := int64(w); types.IsBoxable(v) {
 		return types.BoxI64(v)
 	}
