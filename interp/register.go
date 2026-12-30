@@ -251,112 +251,6 @@ func (c *registerCompiler) Operand(i int) transform.Static {
 	return transform.Static{Kind: o.kind, Type: o.typ, Ref: o.ref, Int: o.n, Const: o.known}
 }
 
-// compile gives u its register code and reports whether it did: a function that
-// takes more than its budget stays in stack code.
-func (c *registerCompiler) compile(u *function) bool {
-	// Real code uses a few units a byte; the bound keeps a compile of 160 KB
-	// under 64 MB live.
-	c.u, c.budget = u, 1<<19+16*len(u.Code)
-	c.learn()
-	for s, t := range c.slots {
-		switch t.Kind() {
-		case types.KindI64:
-			u.wide = append(u.wide, uint16(s))
-		case types.KindRef:
-			u.refs = append(u.refs, uint16(s))
-		}
-	}
-	for j, borrowed := range c.borrows {
-		if borrowed {
-			u.borrows |= 1 << j
-		}
-	}
-	u.blank = slices.Clone(u.zeros)
-	for n, t := range u.Locals {
-		if t.Kind() == types.KindI64 {
-			u.blank[n] = 0
-		}
-	}
-
-	for c.pass(); c.changed && c.budget > 0; c.pass() {
-	}
-	if c.budget <= 0 {
-		u.regEntries, u.wide, u.refs, u.borrows, u.blank = nil, nil, nil, 0, nil
-		return false
-	}
-	c.last = c.count
-	c.resolve(u.edges)
-	u.size = len(c.slots) + c.deepest
-	c.publish()
-	// The frames of u restore by what was learnt alone.
-	c.stack, c.known, c.next, c.nodes, c.starts, c.edges = nil, nil, nil, nil, nil, nil
-	u.compiler = c
-	return true
-}
-
-// learn reads the blocks of the function.
-func (c *registerCompiler) learn() {
-	code := c.u.Code
-	size := len(code) + 1
-	c.slots, c.borrows = c.u.Declared(), transform.Borrows(c.u.Function)
-	c.blocks, c.leaders, c.headers = make([]*block, size), make([]bool, size), make([]bool, size)
-	// The offset past the code, where the module ends, has none.
-	c.u.regEntries = make([]*regEntry, size)
-	for ip := 0; ip < len(code); {
-		inst := instr.Instruction(code[ip:])
-		op := inst.Opcode()
-		switch op {
-		case instr.BR, instr.BR_IF, instr.BR_TABLE, instr.RESUME, instr.RESUME_THROW:
-			for _, target := range instr.Targets(code, ip) {
-				if target < 0 || target >= size {
-					continue
-				}
-				c.leaders[target] = true
-				if target <= ip && !c.headers[target] {
-					c.headers[target] = true
-					c.u.regEntries[target] = &regEntry{ip: target}
-				}
-			}
-			if op == instr.RESUME || op == instr.RESUME_THROW {
-				c.leaders[ip+inst.Width()] = true
-			}
-		}
-		ip += inst.Width()
-	}
-	for _, h := range c.u.Handlers {
-		if h.Catch >= 0 && h.Catch < size {
-			c.leaders[h.Catch] = true
-		}
-	}
-}
-
-// publish makes the entries of the function: the start of every block, and past
-// every instruction another frame may run above.
-func (c *registerCompiler) publish() {
-	u := c.u
-	returns := false
-	for ip := 0; ip < len(u.Code); {
-		if ip == 0 || c.leaders[ip] || returns {
-			e := u.regEntries[ip]
-			if e == nil {
-				e = &regEntry{ip: ip}
-			}
-			e.node = c.starts[ip]
-			if b := c.blocks[ip]; b != nil {
-				e.stack = kinds(b.stack)
-			}
-			u.regEntries[ip] = e
-			u.activate(tierRegister, ip, e.run)
-			e.slot = (*unsafe.Pointer)(unsafe.Pointer(&u.code[ip]))
-			e.own = *(*unsafe.Pointer)(unsafe.Pointer(&u.handlers[tierRegister][ip]))
-		}
-		inst := instr.Instruction(u.Code[ip:])
-		returns = inst.Opcode() == instr.CALL || inst.Opcode() == instr.SUSPEND
-		ip += inst.Width()
-	}
-	u.start = u.regEntries[0]
-}
-
 func (i *Interpreter) execute(n *node) {
 	for n != nil {
 		n = n.run(n, i)
@@ -437,10 +331,6 @@ func (i *Interpreter) vacate(f *frame, n *node) {
 		f.release = false
 		i.heap.Dec(f.ref)
 	}
-}
-
-func (w window) set(r uint16, v types.Boxed) {
-	*(*types.Boxed)(unsafe.Add(w.base, uintptr(r)*8)) = v
 }
 
 // release drops the count of w, which n took or replaced, once its result
@@ -561,6 +451,22 @@ func (i *Interpreter) bridgeCall(n *node) *node {
 	return i.bridge(n, top)
 }
 
+// shaped reports that fn has the words of the call, remembering the last
+// host function that did.
+func (x *link) shaped(fn *HostFunction) bool {
+	if fn != x.host && sameShape(fn.Typ, x.typ) {
+		x.host = fn
+	}
+	return fn == x.host
+}
+
+// sameShape reports that a function typed a has the words of a call typed b.
+func sameShape(a *types.FunctionType, b types.Type) bool {
+	t, ok := b.(*types.FunctionType)
+	kinds := func(a, b types.Type) bool { return a.Kind() == b.Kind() }
+	return ok && a != nil && slices.EqualFunc(a.Params, t.Params, kinds) && slices.EqualFunc(a.Returns, t.Returns, kinds)
+}
+
 // deopt leaves register code at n: the frame becomes a stack one, and the stack
 // handler of n's instruction runs it, raising what n could not do.
 func (i *Interpreter) deopt(n *node) *node {
@@ -673,8 +579,109 @@ func (i *Interpreter) materialize(k int) {
 	i.claim(f)
 }
 
+func (i *Interpreter) frameWindow(bp int) window {
+	return window{base: unsafe.Add(unsafe.Pointer(unsafe.SliceData(i.stack)), uintptr(bp)*8)}
+}
+
+// holdsKind reports that w is a value of kind k as a stack frame holds it.
+func (i *Interpreter) holdsKind(w types.Boxed, k types.Kind) bool {
+	switch {
+	case w.Kind() == k:
+		return true
+	case k == types.KindI64 && w.Kind() == types.KindRef:
+		_, ok := i.heap.At(w.Ref()).(types.I64)
+		return ok
+	default:
+		return false
+	}
+}
+
+// unboxSlot turns the i64 at slot into its raw word.
+func (i *Interpreter) unboxSlot(slot int) {
+	v := &i.stack[slot]
+	*v = types.Boxed(i.unboxI64(v))
+}
+
+// record states that node n may fail or run host code now.
+func (i *Interpreter) record(n *node) *frame {
+	f := i.fr
+	f.at = n
+	return f
+}
+
+// boxTakes boxes the raw i64 words of the operands from base that stack code
+// reads.
+func (i *Interpreter) boxTakes(base int, takes []types.Kind) {
+	for j, k := range takes {
+		if k == types.KindI64 {
+			i.stack[base+j] = i.boxUnlimited(i.stack[base+j])
+		}
+	}
+}
+
+// claim gives the register frame f what a stack one holds: its i64 slots boxed,
+// and a count of each param it borrowed and of its callee.
+func (i *Interpreter) claim(f *frame) {
+	for _, s := range f.fn.wide {
+		i.stack[f.bp+int(s)] = i.operand(types.KindI64, uint64(i.stack[f.bp+int(s)]), true)
+	}
+	for kept, s := f.kept, 0; kept != 0; kept, s = kept>>1, s+1 {
+		if kept&1 != 0 {
+			i.heap.Retain(i.stack[f.bp+s])
+		}
+	}
+	if !f.release && f.ref > 0 {
+		i.heap.Inc(f.ref, 1)
+		f.release = true
+	}
+	f.kept, f.phase = 0, stacked
+}
+
+// operand is the boxed word of a value of kind held as word, whose i64 is raw
+// and whose reference the frame holds only when owned. Register frames and
+// native ones turn into stack ones through it. It may pass the heap limit:
+// the caller lifts it.
+func (i *Interpreter) operand(kind types.Kind, word uint64, owned bool) types.Boxed {
+	v := fromWord(i, kind, word)
+	if !owned && kind == types.KindRef {
+		i.heap.Retain(v)
+	}
+	return v
+}
+
+// boxUnlimited boxes the raw i64 word w for stack code. Register code already paid
+// for the value, so its cell may pass the heap limit.
+func (i *Interpreter) boxUnlimited(w types.Boxed) types.Boxed {
+	if v := int64(w); types.IsBoxable(v) {
+		return types.BoxI64(v)
+	}
+	defer i.heap.SetLimit(i.heap.SetLimit(0))
+	return i.boxI64(int64(w))
+}
+
+// reclaim releases the cells lent since mark. It is small enough to inline, as
+// most calls lend none.
+func (i *Interpreter) reclaim(mark int) {
+	if len(i.registers.lent) > mark {
+		i.repay(mark)
+	}
+}
+
+func (i *Interpreter) repay(mark int) {
+	r := i.registers
+	for len(r.lent) > mark {
+		v := r.lent[len(r.lent)-1]
+		r.lent = r.lent[:len(r.lent)-1]
+		i.heap.Release(v)
+	}
+}
+
 func (w window) get(r uint16) types.Boxed {
 	return *(*types.Boxed)(unsafe.Add(w.base, uintptr(r)*8))
+}
+
+func (w window) set(r uint16, v types.Boxed) {
+	*(*types.Boxed)(unsafe.Add(w.base, uintptr(r)*8)) = v
 }
 
 // operands are the operand stack before node n of u: the passes over u hold
@@ -694,6 +701,112 @@ func (u *function) operands(n *node) []operand {
 		n.link.operands = stack
 	}
 	return stack
+}
+
+// compile gives u its register code and reports whether it did: a function that
+// takes more than its budget stays in stack code.
+func (c *registerCompiler) compile(u *function) bool {
+	// Real code uses a few units a byte; the bound keeps a compile of 160 KB
+	// under 64 MB live.
+	c.u, c.budget = u, 1<<19+16*len(u.Code)
+	c.learn()
+	for s, t := range c.slots {
+		switch t.Kind() {
+		case types.KindI64:
+			u.wide = append(u.wide, uint16(s))
+		case types.KindRef:
+			u.refs = append(u.refs, uint16(s))
+		}
+	}
+	for j, borrowed := range c.borrows {
+		if borrowed {
+			u.borrows |= 1 << j
+		}
+	}
+	u.blank = slices.Clone(u.zeros)
+	for n, t := range u.Locals {
+		if t.Kind() == types.KindI64 {
+			u.blank[n] = 0
+		}
+	}
+
+	for c.pass(); c.changed && c.budget > 0; c.pass() {
+	}
+	if c.budget <= 0 {
+		u.regEntries, u.wide, u.refs, u.borrows, u.blank = nil, nil, nil, 0, nil
+		return false
+	}
+	c.last = c.count
+	c.resolve(u.edges)
+	u.size = len(c.slots) + c.deepest
+	c.publish()
+	// The frames of u restore by what was learnt alone.
+	c.stack, c.known, c.next, c.nodes, c.starts, c.edges = nil, nil, nil, nil, nil, nil
+	u.compiler = c
+	return true
+}
+
+// learn reads the blocks of the function.
+func (c *registerCompiler) learn() {
+	code := c.u.Code
+	size := len(code) + 1
+	c.slots, c.borrows = c.u.Declared(), transform.Borrows(c.u.Function)
+	c.blocks, c.leaders, c.headers = make([]*block, size), make([]bool, size), make([]bool, size)
+	// The offset past the code, where the module ends, has none.
+	c.u.regEntries = make([]*regEntry, size)
+	for ip := 0; ip < len(code); {
+		inst := instr.Instruction(code[ip:])
+		op := inst.Opcode()
+		switch op {
+		case instr.BR, instr.BR_IF, instr.BR_TABLE, instr.RESUME, instr.RESUME_THROW:
+			for _, target := range instr.Targets(code, ip) {
+				if target < 0 || target >= size {
+					continue
+				}
+				c.leaders[target] = true
+				if target <= ip && !c.headers[target] {
+					c.headers[target] = true
+					c.u.regEntries[target] = &regEntry{ip: target}
+				}
+			}
+			if op == instr.RESUME || op == instr.RESUME_THROW {
+				c.leaders[ip+inst.Width()] = true
+			}
+		}
+		ip += inst.Width()
+	}
+	for _, h := range c.u.Handlers {
+		if h.Catch >= 0 && h.Catch < size {
+			c.leaders[h.Catch] = true
+		}
+	}
+}
+
+// publish makes the entries of the function: the start of every block, and past
+// every instruction another frame may run above.
+func (c *registerCompiler) publish() {
+	u := c.u
+	returns := false
+	for ip := 0; ip < len(u.Code); {
+		if ip == 0 || c.leaders[ip] || returns {
+			e := u.regEntries[ip]
+			if e == nil {
+				e = &regEntry{ip: ip}
+			}
+			e.node = c.starts[ip]
+			if b := c.blocks[ip]; b != nil {
+				e.stack = kinds(b.stack)
+			}
+			u.regEntries[ip] = e
+			u.activate(tierRegister, ip, e.run)
+			e.slot = (*unsafe.Pointer)(unsafe.Pointer(&u.code[ip]))
+			e.own = *(*unsafe.Pointer)(unsafe.Pointer(&u.handlers[tierRegister][ip]))
+		}
+		inst := instr.Instruction(u.Code[ip:])
+		returns = inst.Opcode() == instr.CALL || inst.Opcode() == instr.SUSPEND
+		ip += inst.Width()
+	}
+	u.start = u.regEntries[0]
 }
 
 // rewalk finds the operand stack before the node watch, from the start of the
@@ -1789,102 +1902,5 @@ func constant(kind types.Kind, imm uint64) types.Boxed {
 		return types.Boxed(imm)
 	default:
 		return types.BoxWord(kind, imm)
-	}
-}
-
-func (i *Interpreter) frameWindow(bp int) window {
-	return window{base: unsafe.Add(unsafe.Pointer(unsafe.SliceData(i.stack)), uintptr(bp)*8)}
-}
-
-// holdsKind reports that w is a value of kind k as a stack frame holds it.
-func (i *Interpreter) holdsKind(w types.Boxed, k types.Kind) bool {
-	switch {
-	case w.Kind() == k:
-		return true
-	case k == types.KindI64 && w.Kind() == types.KindRef:
-		_, ok := i.heap.At(w.Ref()).(types.I64)
-		return ok
-	default:
-		return false
-	}
-}
-
-// unboxSlot turns the i64 at slot into its raw word.
-func (i *Interpreter) unboxSlot(slot int) {
-	v := &i.stack[slot]
-	*v = types.Boxed(i.unboxI64(v))
-}
-
-// record states that node n may fail or run host code now.
-func (i *Interpreter) record(n *node) *frame {
-	f := i.fr
-	f.at = n
-	return f
-}
-
-// boxTakes boxes the raw i64 words of the operands from base that stack code
-// reads.
-func (i *Interpreter) boxTakes(base int, takes []types.Kind) {
-	for j, k := range takes {
-		if k == types.KindI64 {
-			i.stack[base+j] = i.boxUnlimited(i.stack[base+j])
-		}
-	}
-}
-
-// claim gives the register frame f what a stack one holds: its i64 slots boxed,
-// and a count of each param it borrowed and of its callee.
-func (i *Interpreter) claim(f *frame) {
-	for _, s := range f.fn.wide {
-		i.stack[f.bp+int(s)] = i.operand(types.KindI64, uint64(i.stack[f.bp+int(s)]), true)
-	}
-	for kept, s := f.kept, 0; kept != 0; kept, s = kept>>1, s+1 {
-		if kept&1 != 0 {
-			i.heap.Retain(i.stack[f.bp+s])
-		}
-	}
-	if !f.release && f.ref > 0 {
-		i.heap.Inc(f.ref, 1)
-		f.release = true
-	}
-	f.kept, f.phase = 0, stacked
-}
-
-// operand is the boxed word of a value of kind held as word, whose i64 is raw
-// and whose reference the frame holds only when owned. Register frames and
-// native ones turn into stack ones through it. It may pass the heap limit:
-// the caller lifts it.
-func (i *Interpreter) operand(kind types.Kind, word uint64, owned bool) types.Boxed {
-	v := fromWord(i, kind, word)
-	if !owned && kind == types.KindRef {
-		i.heap.Retain(v)
-	}
-	return v
-}
-
-// boxUnlimited boxes the raw i64 word w for stack code. Register code already paid
-// for the value, so its cell may pass the heap limit.
-func (i *Interpreter) boxUnlimited(w types.Boxed) types.Boxed {
-	if v := int64(w); types.IsBoxable(v) {
-		return types.BoxI64(v)
-	}
-	defer i.heap.SetLimit(i.heap.SetLimit(0))
-	return i.boxI64(int64(w))
-}
-
-// reclaim releases the cells lent since mark. It is small enough to inline, as
-// most calls lend none.
-func (i *Interpreter) reclaim(mark int) {
-	if len(i.registers.lent) > mark {
-		i.repay(mark)
-	}
-}
-
-func (i *Interpreter) repay(mark int) {
-	r := i.registers
-	for len(r.lent) > mark {
-		v := r.lent[len(r.lent)-1]
-		r.lent = r.lent[:len(r.lent)-1]
-		i.heap.Release(v)
 	}
 }

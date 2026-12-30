@@ -81,6 +81,27 @@ func newFunction(addr int, fn *types.Function) *function {
 	return u
 }
 
+// run is the handler of register code at e. A register frame goes on where it
+// stands; a stack one is taken when it holds what the block takes, and runs the
+// handler below otherwise.
+func (e *regEntry) run(i *Interpreter) {
+	f := i.fr
+	switch {
+	case f.phase == waiting:
+		i.execute(i.rejoin(f.at))
+	case f.phase != stacked:
+		i.regs = i.frameWindow(f.bp)
+		i.execute(f.at)
+	case e.node != nil && i.take(e):
+		i.regs = i.frameWindow(f.bp)
+		i.execute(e.node)
+	default:
+		f.fn.below(tierRegister, e.ip)(i)
+	}
+	// Register code that left with nothing to spend leaves the loop, too.
+	i.spend(0)
+}
+
 // observe puts at the start of u a handler that compiles its register code: at
 // the first entry of a function with a loop, at the second of any other. It
 // reports whether it did.
@@ -127,27 +148,6 @@ func (u *function) activate(t tier, ip int, run func(*Interpreter)) {
 	}
 	u.handlers[t][ip] = run
 	u.code[ip] = u.below(tiers, ip)
-}
-
-// run is the handler of register code at e. A register frame goes on where it
-// stands; a stack one is taken when it holds what the block takes, and runs the
-// handler below otherwise.
-func (e *regEntry) run(i *Interpreter) {
-	f := i.fr
-	switch {
-	case f.phase == waiting:
-		i.execute(i.rejoin(f.at))
-	case f.phase != stacked:
-		i.regs = i.frameWindow(f.bp)
-		i.execute(f.at)
-	case e.node != nil && i.take(e):
-		i.regs = i.frameWindow(f.bp)
-		i.execute(e.node)
-	default:
-		f.fn.below(tierRegister, e.ip)(i)
-	}
-	// Register code that left with nothing to spend leaves the loop, too.
-	i.spend(0)
 }
 
 // below is the handler at ip of the highest tier under t that has one: what

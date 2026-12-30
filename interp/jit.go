@@ -301,32 +301,6 @@ func (e *engine) crosses(i *Interpreter, addr int, cl *clause) bool {
 	return addr <= 0 || addr >= len(suspends) || suspends[addr]&^e.tags(i.fr, cl) != 0
 }
 
-// run is the handler of native code at s: it runs the frame there, and the tier
-// below does when there is no code yet, the code does not take the frame, or it
-// left at the instruction it entered by.
-func (s *nativeEntry) run(i *Interpreter) {
-	fn, ip := s.fn, s.ip
-	if !s.load(i) {
-		s.wait(max(i.hot/16, 1))
-		fn.code[ip](i)
-		return
-	}
-	// Native code takes a stack frame.
-	switch i.fr.phase {
-	case stacked:
-	case waiting:
-		i.materialize(i.fp - 1)
-		i.fr.clause = 0
-	default:
-		i.spill(fn.regEntries[ip].stack)
-	}
-	f := i.fr
-	if !i.jit.enter(i, s, s.code) || i.left > 0 && i.fr == f && f.fn == fn && f.ip == ip {
-		fn.below(tierNative, ip)(i)
-	}
-	i.spend(0)
-}
-
 // enter runs the running frame, a stack one, in code, entered at s: from its
 // start, or, for the root of a suspended body, by its restore stub. It reports
 // false, with nothing changed, when code does not take the frame.
@@ -737,7 +711,6 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *nativeEntry, exited b
 				}
 				var served bool
 				var refuted []types.Boxed
-				var next int
 				switch {
 				case walks:
 					if fault := e.next(i, exit); fault != nil {
@@ -749,7 +722,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *nativeEntry, exited b
 					served = completes(func() { e.callout(i, exit, c.serve) })
 				case exit.Kind == jit.ExitBridge:
 					var fault any
-					if refuted, next, served, fault = e.bridge(i, exit); fault != nil {
+					if refuted, served, fault = e.bridge(i, exit); fault != nil {
 						deopt(exit)
 						e.account(i, exit, jit.ClassTrap, entered, s)
 						return work, false, fault
@@ -766,7 +739,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *nativeEntry, exited b
 				}
 				if refuted != nil {
 					deopt(exit)
-					e.skip(i, exit, next, refuted)
+					e.skip(i, exit, refuted)
 					e.account(i, exit, jit.ClassDeopt, entered, s)
 					return work, false, nil
 				}
@@ -903,8 +876,7 @@ func (e *engine) classify(i *Interpreter, exit *jit.Exit) jit.Class {
 //
 // Native code takes each result as the kind exit declares, which the handler
 // does not hold to when the declaration is wrong about a value: bridge then
-// hands native code nothing and returns the results and the offset past the op,
-// for skip.
+// hands native code nothing and returns the results, for skip.
 //
 // The caller raises fault at the op, which does not run again: the panic may be
 // that of a Close the op ran, after its effect. Before running it, bridge retains every ref
@@ -913,7 +885,7 @@ func (e *engine) classify(i *Interpreter, exit *jit.Exit) jit.Class {
 // changed only heap and count storage growth, stack slots above the frame, and
 // i.frames[i.fp]: bridgeable admits no handler that writes heap contents,
 // allocates, or retains anything but its operands before its last panic point.
-func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, next int, ok bool, fault any) {
+func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, ok bool, fault any) {
 	ctx := e.ctx
 	k := ctx.Level() - 1
 	m := exit.Frame
@@ -933,7 +905,7 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, 
 				i.heap.Release(i.stack[sp+j])
 			}
 		}
-		return nil, 0, false, nil
+		return nil, false, nil
 	}
 	for j, o := range tail {
 		if o.Value.Kind == types.KindRef {
@@ -956,9 +928,9 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, 
 		for j, kind := range exit.Results {
 			// Native code takes any value as a ref, and an i64 boxed or not.
 			if _, ok := i.raw(results[j], kind); !ok && kind != types.KindRef {
-				refuted, next = slices.Clone(results), f.ip&^idle
+				refuted = slices.Clone(results)
 				i.fr, i.sp = savedFr, savedSP
-				return refuted, next, true, nil
+				return refuted, true, nil
 			}
 		}
 		for j, kind := range exit.Results {
@@ -978,7 +950,7 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, 
 		}
 	}
 	i.fr, i.sp = savedFr, savedSP
-	return nil, 0, fault == nil, fault
+	return nil, fault == nil, fault
 }
 
 // callout serves exit, a bridge of an operation callouts serve with serve: it
@@ -1323,15 +1295,15 @@ func (e *engine) replay(i *Interpreter, exit *jit.Exit, ref int) {
 
 // skip finishes exit's bridge in stack code, once materialize has rebuilt
 // its frame: it takes the operands the op consumed off the stack, pushes
-// results, which own their refs, and goes on at next, past the op. The op has
-// taken effect, so it does not run again.
-func (e *engine) skip(i *Interpreter, exit *jit.Exit, next int, results []types.Boxed) {
+// results, which own their refs, and goes on past the op, which has taken
+// effect and does not run again.
+func (e *engine) skip(i *Interpreter, exit *jit.Exit, results []types.Boxed) {
 	i.sp -= exit.Pops
 	for _, v := range i.stack[i.sp : i.sp+exit.Pops] {
 		i.heap.Release(v)
 	}
 	i.sp += copy(i.stack[i.sp:], results)
-	i.fr.ip = next
+	i.fr.ip = exit.Frame.IP + instr.Instruction(i.fr.fn.Code[exit.Frame.IP:]).Width()
 }
 
 // callee is the reference activation k's ExitCall call goes through: the
@@ -1433,19 +1405,6 @@ func view(v types.Value) bool {
 	default:
 		return false
 	}
-}
-
-// guarded runs the stack-code loop for bridgeCall until its stand-in frame's CALL
-// completes, reporting a cancellation as err and any panic no handler above
-// the floor caught as fault.
-func (i *Interpreter) guarded() (fault any, err error) {
-	defer func() {
-		fault = recover()
-	}()
-	for caught := true; caught; {
-		caught, err = i.dispatch()
-	}
-	return nil, err
 }
 
 // slots is fn's parameter and local count, without Declared's allocation.

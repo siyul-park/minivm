@@ -371,6 +371,17 @@ func stackReturnCall(c *stackCompiler) func(*Interpreter) {
 	}
 }
 
+//op:return
+func stackReturn(c *stackCompiler) func(*Interpreter) {
+	c.ip++
+	return func(i *Interpreter) {
+		if i.fr.fn.addr == 0 {
+			panic(ErrFrameUnderflow)
+		}
+		i.retire(i.fr.fn.returns)
+	}
+}
+
 // tailCall replaces the running frame by one of the function at addr, over the
 // params below the callee on top. The module's frame stays: a tail call from it
 // pushes one.
@@ -412,17 +423,6 @@ func (i *Interpreter) tailCall(addr, ref int, upvals []types.Boxed, params, loca
 	f.release = true
 	i.sp = base + params + locals
 	i.spend(f.fn.weight)
-}
-
-//op:return
-func stackReturn(c *stackCompiler) func(*Interpreter) {
-	c.ip++
-	return func(i *Interpreter) {
-		if i.fr.fn.addr == 0 {
-			panic(ErrFrameUnderflow)
-		}
-		i.retire(i.fr.fn.returns)
-	}
 }
 
 // target is the address the callee on top names. The payload of a scalar is not
@@ -684,22 +684,6 @@ func (i *Interpreter) callee(n *node) (u *function, ref int, upvals []types.Boxe
 		n.link.callee = u
 	}
 	return u, ref, upvals
-}
-
-// shaped reports that fn has the words of the call, remembering the last
-// host function that did.
-func (x *link) shaped(fn *HostFunction) bool {
-	if fn != x.host && sameShape(fn.Typ, x.typ) {
-		x.host = fn
-	}
-	return fn == x.host
-}
-
-// sameShape reports that a function typed a has the words of a call typed b.
-func sameShape(a *types.FunctionType, b types.Type) bool {
-	t, ok := b.(*types.FunctionType)
-	kinds := func(a, b types.Type) bool { return a.Kind() == b.Kind() }
-	return ok && a != nil && slices.EqualFunc(a.Params, t.Params, kinds) && slices.EqualFunc(a.Returns, t.Returns, kinds)
 }
 
 // regReturn moves the results to where the caller takes them and goes on there:
