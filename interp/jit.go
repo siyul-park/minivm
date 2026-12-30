@@ -1065,7 +1065,7 @@ func (e *engine) prepare(i *Interpreter, exit *jit.Exit) {
 		c.prompts[:cap(c.prompts)][inner] = prompt{clause: cl}
 	}
 	f := &c.frames[:cap(c.frames)][ctx.Level()-1-root]
-	if f.fn == nil || f.fn.addr != m.Address || f.ref != m.Address || f.phase != stacked {
+	if f.fn == nil || f.fn.addr != m.Address || f.ref != m.Address {
 		*f = frame{fn: i.functions[m.Address], ref: m.Address}
 	}
 }

@@ -1687,7 +1687,7 @@ func (i *Interpreter) boundary(fp int, code []func(*Interpreter), returns int) *
 		i.roots = make([]function, len(i.frames))
 	}
 	u := &i.roots[fp]
-	*u = function{addr: synthetic, returns: returns, code: code}
+	u.addr, u.returns, u.code = synthetic, returns, code
 	return u
 }
 
