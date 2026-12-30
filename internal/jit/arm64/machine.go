@@ -131,7 +131,8 @@ func (m *Machine) Restore() asm.Label {
 	m.Bind(end)
 	m.b(m.call)
 	m.Bind(decline)
-	m.declined()
+	m.stri(Ctx, jit.OffsetRewind, 1)
+	m.ret()
 	return label
 }
 
@@ -162,9 +163,17 @@ func (m *Machine) Return(t ssa.Terminator) {
 		m.sweep()
 	}
 	if registers {
-		m.giveAll(words)
+		for i, word := range words {
+			m.give(i, word)
+		}
+		// The result registers stay live to the end.
+		for i := range words {
+			m.use(register(i))
+		}
 	} else {
-		m.storeAll(words, base)
+		for i, word := range words {
+			m.str(word, target.X25, uintptr((base+i)*8))
+		}
 	}
 	m.toEnd()
 }
@@ -191,7 +200,8 @@ func (m *Machine) Prologue(a *asm.Assembler, s compile.Driver, l compile.Layout,
 	m.zeroLocals()
 	m.takeArguments(args)
 	if l.Upvals {
-		m.loadUpvals()
+		m.upvals = m.vreg()
+		m.ldr(m.upvals, Ctx, jit.OffsetUpvals)
 	}
 }
 
@@ -224,7 +234,9 @@ func (m *Machine) Enter() asm.Label {
 	m.loadArguments()
 	m.callBody()
 	m.stageResults()
-	m.popLink()
+	m.ldr(target.LR, target.SP, 8)
+	m.Emit(target.ADDI(target.SP, target.SP, 16))
+	m.ret()
 	return label
 }
 
@@ -239,10 +251,18 @@ func (m *Machine) Exit(id int, k jit.Kind, words, uses []asm.VReg) {
 		m.postpone(words[0], done)
 		defer m.Bind(done)
 	}
-	m.stage(words)
-	m.unpin()
+	for i, w := range words {
+		m.str(w, Ctx, jit.OffsetResults+uintptr(8*i))
+	}
+	m.str(target.X27, Ctx, jit.OffsetNext)
+	m.str(target.X24, Ctx, jit.OffsetBudget)
 	m.stri(Ctx, jit.OffsetExit, uint64(id))
-	m.exit()
+	stub := jit.OffsetStub
+	if m.fn.Ints {
+		stub = jit.OffsetInts
+	}
+	m.ldr(target.X16, Ctx, stub)
+	m.Emit(target.EXIT(target.X16))
 	for _, u := range uses {
 		m.use(u)
 	}
@@ -250,7 +270,10 @@ func (m *Machine) Exit(id int, k jit.Kind, words, uses []asm.VReg) {
 		m.Emit(target.BRK(0))
 		return
 	}
-	m.resumed(k)
+	m.ldr(target.X24, Ctx, jit.OffsetBudget)
+	if k == jit.ExitBox {
+		m.ldr(target.X16, Ctx, jit.OffsetResults)
+	}
 }
 
 // Spill saves a value in a fixed spill slot.
@@ -316,12 +339,6 @@ func (m *Machine) lift(count asm.VReg) {
 	m.Bind(moved)
 }
 
-// declined returns to Go with Context.Rewind set.
-func (m *Machine) declined() {
-	m.stri(Ctx, jit.OffsetRewind, 1)
-	m.ret()
-}
-
 // brIf branches to yes on a nonzero v, or to no on a zero one when yes is next,
 // and returns the label of the other edge.
 func (m *Machine) brIf(v ssa.Value, yes, no, next asm.Label) asm.Label {
@@ -352,23 +369,6 @@ func (m *Machine) words(vs []ssa.Value, registers bool) []asm.Reg {
 		}
 	}
 	return words
-}
-
-// giveAll moves words to the result registers, which stay live to the end.
-func (m *Machine) giveAll(words []asm.Reg) {
-	for i, word := range words {
-		m.give(i, word)
-	}
-	for i := range words {
-		m.use(register(i))
-	}
-}
-
-// storeAll stores words to the slots at base.
-func (m *Machine) storeAll(words []asm.Reg, base int) {
-	for i, word := range words {
-		m.str(word, target.X25, uintptr((base+i)*8))
-	}
 }
 
 // sweep releases every slot of the frame that may hold a reference and clears
@@ -450,12 +450,6 @@ func (m *Machine) takeArguments(args []asm.VReg) {
 	}
 }
 
-// loadUpvals loads the upvals base of the activation.
-func (m *Machine) loadUpvals() {
-	m.upvals = m.vreg()
-	m.ldr(m.upvals, Ctx, jit.OffsetUpvals)
-}
-
 // leaveToPad is the block that leaves the activation for its caller's pad,
 // which the marker at its return address names.
 func (m *Machine) leaveToPad() {
@@ -516,47 +510,9 @@ func (m *Machine) stageResults() {
 	}
 }
 
-// popLink returns through the link callBody saved.
-func (m *Machine) popLink() {
-	m.ldr(target.LR, target.SP, 8)
-	m.Emit(target.ADDI(target.SP, target.SP, 16))
-	m.ret()
-}
-
 // ret returns from the native function.
 func (m *Machine) ret() {
 	m.Emit(target.RET())
-}
-
-// stage stores words to Context.Results, in order.
-func (m *Machine) stage(words []asm.VReg) {
-	for i, w := range words {
-		m.str(w, Ctx, jit.OffsetResults+uintptr(8*i))
-	}
-}
-
-// unpin stores the pinned registers an exit reports.
-func (m *Machine) unpin() {
-	m.str(target.X27, Ctx, jit.OffsetNext)
-	m.str(target.X24, Ctx, jit.OffsetBudget)
-}
-
-// exit calls the preserving stub.
-func (m *Machine) exit() {
-	stub := jit.OffsetStub
-	if m.fn.Ints {
-		stub = jit.OffsetInts
-	}
-	m.ldr(target.X16, Ctx, stub)
-	m.Emit(target.EXIT(target.X16))
-}
-
-// resumed reloads what an exit of kind k resumes with.
-func (m *Machine) resumed(k jit.Kind) {
-	m.ldr(target.X24, Ctx, jit.OffsetBudget)
-	if k == jit.ExitBox {
-		m.ldr(target.X16, Ctx, jit.OffsetResults)
-	}
 }
 
 // leave drops the activation's record and frame and reloads its return
@@ -1085,7 +1041,9 @@ func (m *Machine) unwindTo(c compile.Suspend, s suspension) {
 	m.skippedPrompts(c, s)
 	m.pads(s.next, c.Fallback)
 	j := m.depth(s.next)
-	m.unwindFrames(j)
+	// The image's frames are one past this activation's j.
+	m.Emit(target.ADDI(target.X16, j, 1))
+	m.str(target.X16, Ctx, jit.OffsetUnwind+jit.UnwindFrames)
 	m.limit(c.Point.Base)
 	m.count(s.handle, c.Fallback)
 	m.roomInImage(s, j)
@@ -1127,12 +1085,6 @@ func (m *Machine) promptsAbove(hi, lo asm.Reg) {
 		target.LSRI(target.X16, target.X16, log2(jit.SizeofPrompt)),
 		target.SUBI(target.X16, target.X16, 1),
 	)
-}
-
-// unwindFrames records the image's frames, one past this activation's j.
-func (m *Machine) unwindFrames(j asm.VReg) {
-	m.Emit(target.ADDI(target.X16, j, 1))
-	m.str(target.X16, Ctx, jit.OffsetUnwind+jit.UnwindFrames)
 }
 
 // roomInImage leaves for the interpreter unless the handle of s, whose count is
@@ -1408,19 +1360,14 @@ func (m *Machine) bcmp(cond target.Op, x, y asm.Reg, l asm.Label) {
 func (m *Machine) place(frame, root asm.VReg, p *compile.Point) {
 	m.mark(frame, p)
 	m.stri(frame, m.layout.Frame.IP, uint64(p.IP))
-	m.rebase(frame, root)
+	m.slotsBetween(target.X25, root)
+	m.str(target.X16, frame, m.layout.Frame.BP)
 }
 
 // stri stores the constant w at offset past base, through X16.
 func (m *Machine) stri(base asm.Reg, offset uintptr, w uint64) {
 	m.ldi(target.X16, w)
 	m.str(target.X16, base, offset)
-}
-
-// rebase writes to frame its base relative to root.
-func (m *Machine) rebase(frame, root asm.VReg) {
-	m.slotsBetween(target.X25, root)
-	m.str(target.X16, frame, m.layout.Frame.BP)
 }
 
 // str stores src at offset past base.

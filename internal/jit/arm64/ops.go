@@ -476,10 +476,16 @@ func (m *Machine) callKnown(op ssa.Operation) {
 	}
 	safepoint, resume := m.Safepoint()
 	m.pass(c)
-	code := m.code(c)
+	// This function's own entry is a label: the register stays zero.
+	var code asm.VReg
+	if c.Callee != m.fn.Address || m.fn.OSR {
+		code = m.native(c)
+	}
 	m.room(c, safepoint, resume)
 	if op.Shape.Captures > 0 {
-		m.passUpvals(c)
+		upvals := m.container(m.Reg(c.Target))
+		m.ldr(upvals, upvals, jit.OffsetClosureUpvals)
+		m.str(upvals, Ctx, jit.OffsetUpvals)
 	}
 	m.enter(c, code)
 	m.returned(c)
@@ -732,7 +738,7 @@ func (m *Machine) floatNeg(op ssa.Operation) {
 	}
 	m.fmov(target.X16, x)
 	m.canonical(target.X16)
-	m.flipSign(dst, target.X16)
+	m.Emit(target.EORI(target.X16, target.X16, 1<<63), target.FMOV(dst, target.X16))
 }
 
 func (m *Machine) floatCmp(op ssa.Operation) {
@@ -883,7 +889,8 @@ func (m *Machine) arrayNewDefault(op ssa.Operation) {
 	b := m.bin(op)
 	length, held := m.sizeBin(b, op.Args[0])
 	m.stock(b)
-	m.bnlen(b, held, length)
+	m.ldr(held, b.entry, uintptr(b.at)+jit.OffsetBinLen)
+	m.bcmp(target.OpBNE, length, held, b.empty)
 	m.pick(op, b)
 	m.Bind(b.resume)
 }
@@ -1037,11 +1044,16 @@ func (m *Machine) mapSet(op ssa.Operation) {
 	k := m.key(shape, op.Args[1], exit, exit)
 	t := m.table(data)
 	index, tag := m.home(t, k)
-	free := m.minusOne()
+	// free is -1, no slot.
+	free := m.vreg()
+	m.Emit(target.MOVN(free, 0, 0))
 	slot := m.probe(t, k, index, tag, free, hit, empty)
 
 	m.Bind(empty)
-	m.bridgeWide(k, exit)
+	// An insert of a wide i64 key needs a cell.
+	if k.mixed {
+		m.Emit(target.CMNI(k.size, 2), target.BCondLabel(target.OpBEQ, exit))
+	}
 	m.insert(t, k, index, tag, free, slot, word, exit)
 	if m.Type(op.Args[1]).Kind() == types.KindRef {
 		m.retain(k.word)
@@ -1169,13 +1181,6 @@ func (m *Machine) element(op ssa.Operation, a array) address {
 	return address{base: a.ptr, index: m.index(m.Reg(v), a.ln)}
 }
 
-// passUpvals leaves the upvals of the closure c calls in Context.Upvals.
-func (m *Machine) passUpvals(c compile.Call) {
-	upvals := m.container(m.Reg(c.Target))
-	m.ldr(upvals, upvals, jit.OffsetClosureUpvals)
-	m.str(upvals, Ctx, jit.OffsetUpvals)
-}
-
 // fits reports whether the callee frame of c is within an immediate offset of
 // this one's, and has the interpreter perform the call when it is not.
 func (m *Machine) fits(c compile.Call) bool {
@@ -1195,15 +1200,6 @@ func (m *Machine) pass(c compile.Call) {
 			made = append(made, c.Base+i)
 		}
 	}
-}
-
-// code is the entry of the callee: none for this function itself, whose entry
-// is a label, else what Context.Natives holds.
-func (m *Machine) code(c compile.Call) asm.VReg {
-	if c.Callee == m.fn.Address && !m.fn.OSR {
-		return asm.VReg{}
-	}
-	return m.native(c)
 }
 
 // room leaves c to the interpreter unless the callee's frame and record fit
@@ -1227,9 +1223,17 @@ func (m *Machine) room(c compile.Call, safepoint, resume asm.Label) {
 func (m *Machine) enter(c compile.Call, code asm.VReg) {
 	m.frameUp(c.Base)
 	m.arguments(c)
-	m.blTo(code)
+	if code == (asm.VReg{}) {
+		m.Emit(target.BLLabel(m.entry))
+	} else {
+		m.Emit(target.BLR(code))
+	}
 	m.Bind(c.Return)
-	m.markPad(c)
+	// A suspension that may unwind through the call finds its pad at the
+	// return address.
+	if c.Point != nil {
+		m.Emit(target.MARK(c.Point.Pad))
+	}
 	m.liveThrough(c)
 	m.frameDown(c.Base)
 }
@@ -1253,23 +1257,6 @@ func (m *Machine) arguments(c compile.Call) {
 			continue
 		}
 		m.give(i, m.Reg(c.Args[i]))
-	}
-}
-
-// blTo calls the code, this function's own entry when code is zero.
-func (m *Machine) blTo(code asm.VReg) {
-	if code == (asm.VReg{}) {
-		m.Emit(target.BLLabel(m.entry))
-		return
-	}
-	m.Emit(target.BLR(code))
-}
-
-// markPad marks the return address just bound with the pad of c, when a
-// suspension may unwind through the call.
-func (m *Machine) markPad(c compile.Call) {
-	if c.Point != nil {
-		m.Emit(target.MARK(c.Point.Pad))
 	}
 }
 
@@ -1355,14 +1342,9 @@ func (m *Machine) rewindSuspend(c compile.Suspend) {
 // is stored.
 func (m *Machine) params(c compile.Suspend) {
 	base, n := c.Point.Base, len(c.Params)
-	m.roomFor(max(base+n, n+1), c.Overflow)
+	m.slotAddr(max(base+n, n+1))
+	m.btop(c.Overflow)
 	m.boxWide(c)
-}
-
-// roomFor branches to miss unless n slots fit below Context.Top.
-func (m *Machine) roomFor(n int, miss asm.Label) {
-	m.slotAddr(n)
-	m.btop(miss)
 }
 
 // boxWide boxes each i64 param of c into its operand slot.
@@ -1469,12 +1451,7 @@ func (m *Machine) handOver(c compile.Suspend, s suspension) {
 		m.str(word, target.X25, uintptr(8*j))
 	}
 	m.str(s.handle, target.X25, uintptr(8*n))
-	m.clearSlots(n+1, size+n)
-}
-
-// clearSlots zeroes the slots from from to to of this activation.
-func (m *Machine) clearSlots(from, to int) {
-	for j := from; j < to; j++ {
+	for j := n + 1; j < size+n; j++ {
 		m.str(target.XZR, target.X25, uintptr(8*j))
 	}
 }
@@ -1488,7 +1465,12 @@ func (m *Machine) resumeTarget(c compile.Resume) asm.VReg {
 	slot := m.heap(m.Reg(c.Target))
 	m.bnitab(slot, m.layout.Itab, deopt)
 	cont := m.data(slot)
-	m.guest(cont, deopt)
+	// A continuation over a host body deopts; the flags compare its state
+	// with fresh.
+	m.ldr(target.X16, cont, m.layout.Fn)
+	m.cbnz(target.X16, deopt)
+	m.ldState(cont)
+	m.Emit(target.CMPI(target.X16, uint16(m.layout.Fresh)))
 	if c.Tags == 0 {
 		m.bc(target.OpBNE, deopt)
 		code := m.body(c, cont, deopt)
@@ -1505,15 +1487,6 @@ func (m *Machine) resumeTarget(c compile.Resume) asm.VReg {
 	m.run(cont)
 	m.Bind(run)
 	return code
-}
-
-// guest deopts a continuation over a host body, and sets the flags for its
-// state compared with fresh.
-func (m *Machine) guest(cont asm.VReg, deopt asm.Label) {
-	m.ldr(target.X16, cont, m.layout.Fn)
-	m.cbnz(target.X16, deopt)
-	m.ldState(cont)
-	m.Emit(target.CMPI(target.X16, uint16(m.layout.Fresh)))
 }
 
 // body returns the entry of c.Callee, which the fresh continuation cont must
@@ -1568,7 +1541,8 @@ func (m *Machine) tags(prompt asm.Reg, c compile.Resume) {
 // result in the slots of the callee frame.
 func (m *Machine) endResume(c compile.Resume) {
 	if prompts(c) {
-		m.dropPrompt()
+		m.topPrompt(target.X16)
+		m.str(target.X16, Ctx, jit.OffsetPrompt)
 	}
 	if c.Tags != 0 {
 		m.receive(c)
@@ -1584,12 +1558,6 @@ func (m *Machine) endResume(c compile.Resume) {
 	m.b(merge)
 	m.join(c.Call)
 	m.Bind(merge)
-}
-
-// dropPrompt pops the innermost jit.Prompt, leaving its address in X16.
-func (m *Machine) dropPrompt() {
-	m.topPrompt(target.X16)
-	m.str(target.X16, Ctx, jit.OffsetPrompt)
 }
 
 // topPrompt loads into dst the address of the innermost jit.Prompt.
@@ -1755,7 +1723,10 @@ func (m *Machine) guardImage(cont asm.VReg, callee int, miss asm.Label) image {
 	frames, depth, record, table, code, size := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
 	i.depth, i.code, i.size = depth, code, size
 	m.fitRecords(i)
-	m.checkInner(i)
+	// An image with inner prompts is checked out of line.
+	m.ldr(target.X16, i.cont, m.layout.Prompts+jit.OffsetSliceLen)
+	m.cbnz(target.X16, i.nested)
+	m.Bind(i.checked)
 	m.ldr(frames, cont, m.layout.Frames)
 	m.ldr(target.X16, frames, m.layout.Frame.Ref)
 	m.bnei(uint64(callee), miss)
@@ -1778,14 +1749,6 @@ func (m *Machine) fitRecords(i image) {
 	m.ldr(target.X17, Ctx, jit.OffsetEdge)
 	m.bcmp(target.OpBHI, target.X16, target.X17, i.miss)
 	m.Bind(roomy)
-}
-
-// checkInner goes to the check of image i's inner prompts when it has any,
-// out of line.
-func (m *Machine) checkInner(i image) {
-	m.ldr(target.X16, i.cont, m.layout.Prompts+jit.OffsetSliceLen)
-	m.cbnz(target.X16, i.nested)
-	m.Bind(i.checked)
 }
 
 // entries writes the rewind entry of each frame of image i to its record at
@@ -2108,12 +2071,14 @@ func (m *Machine) scan(cur, table asm.VReg, end asm.Label) (p, entry asm.VReg) {
 func (m *Machine) nextElement(op ssa.Operation, s step) {
 	a := m.walkedArray(op.Shape, s)
 	p, dst := m.vreg(), m.Reg(op.Results[len(op.Results)-1])
-	m.position(p, s, a.ln)
+	m.ldr(p, s.cursor, m.layout.Pos)
+	m.bcmp(target.OpBGE, p, a.ln, s.exit)
 	m.get(address{base: a.ptr, index: p}, a.elem, dst)
 	if len(s.kinds) == 2 {
 		m.Emit(target.UXTW(m.Reg(op.Results[1]), p))
 	}
-	m.advancePos(p, s)
+	m.add(p, p, 1)
+	m.str(p, s.cursor, m.layout.Pos)
 }
 
 // get loads the element of kind elem at at.
@@ -2162,19 +2127,6 @@ func (m *Machine) span(header asm.VReg, elem types.Kind) array {
 	return a
 }
 
-// position loads the walker's position into p, which the Go step serves when it
-// is at ln.
-func (m *Machine) position(p asm.VReg, s step, ln asm.VReg) {
-	m.ldr(p, s.cursor, m.layout.Pos)
-	m.bcmp(target.OpBGE, p, ln, s.exit)
-}
-
-// advancePos writes the position past p back to the cursor.
-func (m *Machine) advancePos(p asm.VReg, s step) {
-	m.add(p, p, 1)
-	m.str(p, s.cursor, m.layout.Pos)
-}
-
 // stepped ends a step native code took: the walker is suspended, and the
 // references it delivered are the results' own.
 func (m *Machine) stepped(op ssa.Operation, s step) {
@@ -2207,21 +2159,6 @@ func (m *Machine) keep(e entry, dst asm.VReg) {
 	}
 	if e.bridges {
 		m.Bind(e.resume)
-	}
-}
-
-// minusOne is a register holding -1, no slot.
-func (m *Machine) minusOne() asm.VReg {
-	v := m.vreg()
-	m.Emit(target.MOVN(v, 0, 0))
-	return v
-}
-
-// bridgeWide leaves an insert of a wide i64 key to the interpreter: it needs a
-// cell.
-func (m *Machine) bridgeWide(k key, exit asm.Label) {
-	if k.mixed {
-		m.Emit(target.CMNI(k.size, 2), target.BCondLabel(target.OpBEQ, exit))
 	}
 }
 
@@ -2692,11 +2629,6 @@ func (m *Machine) set(v ssa.Value, cond uint8) {
 	m.Emit(target.CSET(m.Reg(v), cond))
 }
 
-// flipSign moves the f64 bits in bits, their sign flipped, into dst.
-func (m *Machine) flipSign(dst, bits asm.Reg) {
-	m.Emit(target.EORI(bits, bits, 1<<63), target.FMOV(dst, bits))
-}
-
 // withSign is the bits of mag under low with the sign of y above them, in dst.
 func (m *Machine) withSign(dst, mag, sign, y asm.Reg, low uint64) {
 	m.Emit(
@@ -2917,8 +2849,7 @@ func (m *Machine) castKind(src asm.Reg, k types.Kind, miss asm.Label) {
 	m.tag(src, k, hit)
 	m.bnei(types.Mark(types.KindRef)>>types.VBits, miss)
 	heap := m.heap(src)
-	m.ldr(target.X16, heap, 0)
-	m.bnei(uint64(cells[k]), miss)
+	m.bnitab(heap, cells[k], miss)
 	m.Bind(hit)
 }
 
@@ -2944,8 +2875,7 @@ func (m *Machine) tag(src asm.Reg, k types.Kind, hit asm.Label) {
 // with the heap slot's itab in X16.
 func (m *Machine) text(ref asm.Reg, miss asm.Label) (ptr, size asm.VReg) {
 	addr := m.heap(ref)
-	m.ldr(target.X16, addr, 0)
-	m.bnei(uint64(jit.Itab(types.String(""))), miss)
+	m.bnitab(addr, jit.Itab(types.String("")), miss)
 	return m.view(addr)
 }
 
@@ -3149,13 +3079,6 @@ func (m *Machine) sizeBin(b bin, v ssa.Value) (length, held asm.VReg) {
 	m.ldi(target.X16, uint64(jit.SizeofBin))
 	m.Emit(target.MADD(b.entry, size, target.X16, b.entry))
 	return length, held
-}
-
-// bnlen leaves for the interpreter unless the arrays of b have length, read
-// into held.
-func (m *Machine) bnlen(b bin, held, length asm.VReg) {
-	m.ldr(held, b.entry, uintptr(b.at)+jit.OffsetBinLen)
-	m.bcmp(target.OpBNE, length, held, b.empty)
 }
 
 // bin finds the first bin of the type op names: the bytecode operand, which
