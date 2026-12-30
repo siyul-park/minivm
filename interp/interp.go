@@ -14,6 +14,7 @@ package interp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -1253,7 +1254,8 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 func (i *Interpreter) dispatch() (caught bool, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			if i.handle(r) {
+			left, landed := i.handle(r)
+			if landed {
 				// Only the panicking host can still be counted: nest saves
 				// and clears the count per level, and handlers do not cross it.
 				i.hosts = 0
@@ -1261,9 +1263,9 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 				return
 			}
 			if i.floor > 0 {
-				panic(r)
+				panic(left)
 			}
-			err = i.fault(r)
+			err = i.fault(left)
 		}
 	}()
 
@@ -2616,28 +2618,35 @@ func (i *Interpreter) errorMessage(v types.Boxed) string {
 // escape is a throw that already failed its handler search, so it stays
 // terminal; any other Go error (a runtime trap or a host-function failure) is
 // converted to an Error value and delivered if a covering handler exists.
-func (i *Interpreter) handle(r any) (caught bool) {
-	// No panic of unwinding leaves Run: a heap with no room for the Error, or
-	// too corrupt to collect, leaves the trap to the caller.
+//
+// It returns what is left to end the run when no handler takes r. A Close that
+// panics while the unwinding releases operands ends the run too, and is joined to
+// r: it is host code, whose panic does not leave Run. An Error that finds no room
+// leaves r alone.
+func (i *Interpreter) handle(r any) (left any, caught bool) {
 	defer func() {
-		if recover() != nil {
-			caught = false
+		switch failure := i.cause(recover()); {
+		case failure == nil:
+		case errors.Is(failure, ErrHeapExhausted):
+			left, caught = r, false
+		default:
+			left, caught = errors.Join(i.cause(r), failure), false
 		}
 	}()
 	i.materializeFrames()
 	if _, ok := r.(escape); ok {
-		return false
+		return r, false
 	}
 	err, ok := r.(error)
 	if !ok {
-		return false
+		return r, false
 	}
 	fp, h, ok := i.handler()
 	if !ok {
-		return false
+		return r, false
 	}
 	i.land(fp, h, i.wrap(err))
-	return true
+	return nil, true
 }
 
 // anchor makes the frame at of an image own its function's reference. A
@@ -2715,8 +2724,15 @@ func (i *Interpreter) land(fp int, h instr.Handler, exc types.Boxed) {
 	i.unwind(fp)
 	f := &i.frames[fp-1]
 	base := f.bp + h.Depth
-	for s := i.sp - 1; s >= base; s-- {
-		i.heap.Release(i.stack[s])
+	for i.sp > base {
+		// Off the stack first: a Close may panic.
+		i.sp--
+		i.heap.Release(i.stack[i.sp])
+	}
+	if i.sp < base {
+		// Code nobody checked took operands of its callers: their words are
+		// released already.
+		clear(i.stack[i.sp:base])
 	}
 	i.stack[base] = exc
 	i.sp = base + 1
@@ -2768,13 +2784,18 @@ func (i *Interpreter) finish() {
 }
 
 func (i *Interpreter) fault(r any) (err error) {
-	err = &RuntimeError{Err: i.cause(r), Frames: i.trace()}
+	failed := &RuntimeError{Err: i.cause(r), Frames: i.trace()}
 	if e, ok := r.(escape); ok {
-		// A heap too corrupt to release the value keeps the trap.
-		defer func() { _ = recover() }()
+		// The value may be a host object whose Close panics.
+		defer func() {
+			if failure := i.cause(recover()); failure != nil {
+				failed.Err = errors.Join(failed.Err, failure)
+				err = failed
+			}
+		}()
 		i.heap.Release(e.exc)
 	}
-	return err
+	return failed
 }
 
 // trace returns the active frames, innermost first, without synthetic ones.
@@ -2808,6 +2829,8 @@ func (i *Interpreter) guard(err *error) {
 
 func (i *Interpreter) cause(r any) error {
 	switch e := r.(type) {
+	case nil:
+		return nil
 	case escape:
 		return e.err
 	case error:

@@ -748,7 +748,12 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *nativeEntry, exited b
 				case c.serve != nil:
 					served = completes(func() { e.callout(i, exit, c.serve) })
 				case exit.Kind == jit.ExitBridge:
-					refuted, next, served = e.bridge(i, exit)
+					var fault any
+					if refuted, next, served, fault = e.bridge(i, exit); fault != nil {
+						deopt(exit)
+						e.account(i, exit, jit.ClassTrap, entered, s)
+						return work, false, fault
+					}
 					// A native struct.new takes its object from the bin its
 					// miss fills.
 					if served && exit.Code == instr.STRUCT_NEW {
@@ -892,7 +897,8 @@ func (e *engine) classify(i *Interpreter, exit *jit.Exit) jit.Class {
 }
 
 // bridge runs exit's stack handler once against its boxed operands, which
-// classify admitted, and reports whether it completed; false is the op's trap.
+// classify admitted. It reports false when the heap refuses an operand's box,
+// which stack code raises, and a handler's panic, the op's trap, as fault.
 // It leaves native registers untouched; asm.Resume restores them.
 //
 // Native code takes each result as the kind exit declares, which the handler
@@ -900,14 +906,14 @@ func (e *engine) classify(i *Interpreter, exit *jit.Exit) jit.Class {
 // hands native code nothing and returns the results and the offset past the op,
 // for skip.
 //
-// A handler that panics traps: stack code runs the op again after the
-// deopt and reports its trap. Before running it, bridge retains every ref
+// The caller raises fault at the op, which does not run again: the panic may be
+// that of a Close the op ran, after its effect. Before running it, bridge retains every ref
 // operand for the handler; on a panic it releases the operand slots, which own
 // what they still hold (docs/memory-model.md). A trapped attempt can leave
 // changed only heap and count storage growth, stack slots above the frame, and
 // i.frames[i.fp]: bridgeable admits no handler that writes heap contents,
 // allocates, or retains anything but its operands before its last panic point.
-func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, next int, ok bool) {
+func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, next int, ok bool, fault any) {
 	ctx := e.ctx
 	k := ctx.Level() - 1
 	m := exit.Frame
@@ -927,7 +933,7 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, 
 				i.heap.Release(i.stack[sp+j])
 			}
 		}
-		return nil, 0, false
+		return nil, 0, false, nil
 	}
 	for j, o := range tail {
 		if o.Value.Kind == types.KindRef {
@@ -941,15 +947,18 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, 
 	i.fr = f
 	i.sp = sp + len(tail)
 
-	ok = completes(func() { f.fn.handlers[tierStack][f.ip](i) })
-	if ok {
+	func() {
+		defer func() { fault = recover() }()
+		f.fn.handlers[tierStack][f.ip](i)
+	}()
+	if fault == nil {
 		results := i.stack[i.sp-len(exit.Results) : i.sp]
 		for j, kind := range exit.Results {
 			// Native code takes any value as a ref, and an i64 boxed or not.
 			if _, ok := i.raw(results[j], kind); !ok && kind != types.KindRef {
 				refuted, next = slices.Clone(results), f.ip&^idle
 				i.fr, i.sp = savedFr, savedSP
-				return refuted, next, true
+				return refuted, next, true, nil
 			}
 		}
 		for j, kind := range exit.Results {
@@ -969,7 +978,7 @@ func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, 
 		}
 	}
 	i.fr, i.sp = savedFr, savedSP
-	return nil, 0, ok
+	return nil, 0, fault == nil, fault
 }
 
 // callout serves exit, a bridge of an operation callouts serve with serve: it

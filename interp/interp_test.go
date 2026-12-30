@@ -21454,6 +21454,72 @@ func TestInterpreter_Run(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("reports the panic of a Close beside the trap it unwinds", func(t *testing.T) {
+		in := instr.MustNew
+		made := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+			addr, err := i.Alloc(&panicCloser{})
+			results[0] = types.BoxRef(addr)
+			return 1, nil, err
+		})
+		fn := types.NewFunction(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, []instr.Instruction{in(instr.CONST_GET, 0), in(instr.CALL), in(instr.I32_CONST, 1), in(instr.I32_CONST, 0), in(instr.I32_DIV_S), in(instr.RETURN), in(instr.DROP), in(instr.I32_CONST, 7), in(instr.RETURN)})
+		fn.Handlers = []instr.Handler{{Start: 4, End: 15, Catch: 16}}
+		for tier, opts := range tierOptions {
+			t.Run(tier, func(t *testing.T) {
+				vm := interp.MustNew(program.New([]instr.Instruction{in(instr.CONST_GET, 1), in(instr.CALL)}, program.WithConstants(made, fn)), opts...)
+
+				err := vm.Run(context.Background())
+
+				require.ErrorIs(t, err, interp.ErrDivideByZero)
+				require.ErrorContains(t, err, "close")
+			})
+		}
+	})
+
+	t.Run("reports the panic of a Close an operation runs", func(t *testing.T) {
+		in := instr.MustNew
+		table, list := types.NewMapType(types.TypeI32(), types.TypeAny()), types.NewArrayType(types.TypeAny())
+		for name, body := range map[string][]instr.Instruction{
+			"map.set":    {in(instr.GLOBAL_GET, 0), in(instr.I32_CONST, 1), in(instr.CONST_GET, 0), in(instr.CALL), in(instr.MAP_SET)},
+			"map.clear":  {in(instr.GLOBAL_GET, 0), in(instr.I32_CONST, 1), in(instr.CONST_GET, 0), in(instr.CALL), in(instr.MAP_SET), in(instr.GLOBAL_GET, 0), in(instr.MAP_CLEAR)},
+			"array.fill": {in(instr.GLOBAL_GET, 1), in(instr.I32_CONST, 1), in(instr.CONST_GET, 0), in(instr.CALL), in(instr.I32_CONST, 1), in(instr.ARRAY_FILL)},
+		} {
+			for tier, opts := range tierOptions {
+				t.Run(name+" in "+tier, func(t *testing.T) {
+					for _, at := range []int{3, 30, 45, 90, 130, 170, 210, 250, 330, 390} {
+						n := 0
+						made := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+							n++
+							var value types.Value = &trackedValue{}
+							if n == at {
+								value = &panicCloser{}
+							}
+							addr, err := i.Alloc(value)
+							results[0] = types.BoxRef(addr)
+							return 1, nil, err
+						})
+						b := instr.NewBuilder()
+						loop, done := b.Label(), b.Label()
+						b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 0).Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 40).Emit(instr.I32_GE_S).BrIf(done)
+						for _, inst := range body {
+							b.Emit(inst.Opcode(), inst.Operands()...)
+						}
+						b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+						b.Bind(done).Emit(instr.RETURN)
+						fn := withHandlers(t, &types.FunctionType{}, []types.Type{types.TypeI32()}, b)
+						main := []instr.Instruction{in(instr.I32_CONST, 1), in(instr.MAP_NEW_DEFAULT, 0), in(instr.GLOBAL_SET, 0), in(instr.I32_CONST, 2), in(instr.ARRAY_NEW_DEFAULT, 1), in(instr.GLOBAL_SET, 1), in(instr.CONST_GET, 1), in(instr.CALL)}
+						vm := interp.MustNew(program.New(main, program.WithConstants(made, fn), program.WithTypes(table, list), program.WithGlobals(table, list)), opts...)
+						for n < at-at%40 {
+							require.NoError(t, vm.Run(context.Background()))
+							vm.Reset()
+						}
+
+						require.ErrorContains(t, vm.Run(context.Background()), "close", "call %d", at)
+					}
+				})
+			}
+		}
+	})
 }
 
 // outcomes runs prog twice, the second time after a Reset: register code is
