@@ -21256,6 +21256,27 @@ func TestInterpreter_Run(t *testing.T) {
 		require.Greater(t, exitsOf(profiler)["call"]-served, float64(plain))
 		require.Equal(t, want, closes)
 	})
+
+	t.Run("runs a function that uses a global past an immediate natively", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const at = 5000
+		in := instr.MustNew
+		b := instr.NewBuilder()
+		loop := b.Label()
+		b.Bind(loop).Emit(instr.GLOBAL_GET, at).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.GLOBAL_TEE, at).Emit(instr.I32_CONST, 1000).Emit(instr.I32_LT_S).BrIf(loop).Emit(instr.RETURN)
+		fn := withHandlers(t, &types.FunctionType{}, nil, b)
+		profiler := prof.New()
+		prog := program.New(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 0), in(instr.CALL)}, 10), program.WithConstants(fn), program.WithGlobals(slices.Repeat([]types.Type{types.TypeI32()}, at+1)...))
+		vm := interp.MustNew(prog, append(slices.Clone(tierOptions["native"]), interp.WithProfiler(profiler))...)
+
+		require.NoError(t, vm.Run(context.Background()))
+		got, err := vm.Global(at)
+		require.NoError(t, err)
+		require.Equal(t, types.BoxI32(1009), got)
+		require.NoError(t, vm.Close())
+
+		require.Positive(t, nativeEntries(profiler))
+	})
 }
 
 // outcomes runs prog twice, the second time after a Reset: register code is

@@ -333,18 +333,18 @@ func (m *Machine) arrayAppend(op ssa.Operation) {
 // f64 and ref are the whole word. An i64 slot holds the word unchecked; its
 // kind guard unboxes it.
 func (m *Machine) load(op ssa.Operation) {
-	base, ok := m.base(op.Slot)
+	base, at, ok := m.base(op.Slot)
 	if !ok {
 		m.Serve()
 		return
 	}
-	m.ldr(m.Reg(op.Results[0]), base, uintptr(op.Slot.Index*8))
+	m.ldr(m.Reg(op.Results[0]), base, at)
 }
 
 // store overwrites a slot, releasing its old reference when its declared
 // representation is boxed.
 func (m *Machine) store(op ssa.Operation) {
-	base, ok := m.base(op.Slot)
+	base, at, ok := m.base(op.Slot)
 	if !ok {
 		m.Serve()
 		return
@@ -353,9 +353,9 @@ func (m *Machine) store(op ssa.Operation) {
 	word := m.box(op.Args[0])
 	if k := m.Slot(op.Slot); k == ssa.TypeRef || k == ssa.TypeI64 {
 		word = m.hold(word)
-		m.releaseAt(base, uintptr(op.Slot.Index*8))
+		m.releaseAt(base, at)
 	}
-	m.str(word, base, uintptr(op.Slot.Index*8))
+	m.str(word, base, at)
 }
 
 // guardKind lowers guard.kind: a raw i64 slot word unboxes as stack-code borrowI64
@@ -3102,23 +3102,29 @@ func converts(from, to types.Kind) bool {
 	return from == to || narrow(from) && narrow(to)
 }
 
-// base is the register a slot is addressed from: X25 for a local of this
-// activation, the globals base for a global, the upvals base for an upval.
-func (m *Machine) base(slot ssa.Slot) (asm.Reg, bool) {
-	if slot.Index < 0 || slot.Index > imm12 {
-		return nil, false
-	}
+// base is the register a slot is addressed from and its offset past it: X25 for
+// a local of this activation, the globals base for a global, the upvals base for
+// an upval. X16 is scratch.
+func (m *Machine) base(slot ssa.Slot) (asm.Reg, uintptr, bool) {
+	at := uintptr(slot.Index * 8)
 	switch {
-	case slot.Space == ssa.SpaceLocal && slot.Base == 0:
-		return target.X25, true
 	case slot.Space == ssa.SpaceGlobal:
 		base := m.vreg()
 		m.ldr(base, Ctx, jit.OffsetGlobals)
-		return base, true
+		if slot.Index > imm12 {
+			m.ldi(target.X16, uint64(at))
+			m.Emit(target.ADD(base, base, target.X16))
+			at = 0
+		}
+		return base, at, true
+	case slot.Index > imm12:
+		return nil, 0, false
+	case slot.Space == ssa.SpaceLocal && slot.Base == 0:
+		return target.X25, at, true
 	case slot.Space == ssa.SpaceUpval && m.upvals != asm.VReg{}:
-		return m.upvals, true
+		return m.upvals, at, true
 	default:
-		return nil, false
+		return nil, 0, false
 	}
 }
 

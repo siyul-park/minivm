@@ -1820,7 +1820,7 @@ func TestMachine_Lower(t *testing.T) {
 			op     ssa.Operation
 			before []ssa.Operation
 		}{
-			{name: "a slot past an immediate", op: ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceGlobal, Index: 4096}, Results: []ssa.Value{2}}},
+			{name: "a local past an immediate", op: ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal, Index: 4096}, Results: []ssa.Value{2}}},
 			{name: "an upval of a function without them", op: ssa.Operation{Op: ssa.OpStore, Slot: ssa.Slot{Space: ssa.SpaceUpval}, Args: []ssa.Value{2}}},
 			{name: "a kind no cell holds", op: ssa.Operation{Op: ssa.OpGuardKind, Args: []ssa.Value{1}, Results: []ssa.Value{4}}},
 			{name: "a shape native code does not know", op: ssa.Operation{Op: ssa.OpGuardShape, Args: []ssa.Value{1}, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindAny}, Results: []ssa.Value{4}}},
