@@ -18448,6 +18448,30 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("compiles a function of deep blocks within bounds", func(t *testing.T) {
+		b := instr.NewBuilder()
+		for range 900 {
+			b.Emit(instr.I32_CONST, 1)
+		}
+		for range 20_000 {
+			b.Emit(instr.I32_CONST, 0).Emit(instr.BR_IF, 0)
+		}
+		b.Emit(instr.RETURN)
+		deep := withHandlers(t, &types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, b)
+		call := []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP)}
+		// A function without a loop is compiled at its second entry.
+		prog := program.New(slices.Concat(call, call), program.WithConstants(deep))
+		vm := interp.MustNew(prog, tierOptions["register"]...)
+		defer vm.Close()
+
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		require.NoError(t, vm.Run(context.Background()))
+		runtime.ReadMemStats(&after)
+
+		require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(128<<20))
+	})
+
 	t.Run("calls no host function after a cancel in register code", func(t *testing.T) {
 		var calls int
 		var cancel context.CancelFunc

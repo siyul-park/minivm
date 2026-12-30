@@ -115,8 +115,9 @@ type registerCompiler struct {
 	ip, end       int
 	live, changed bool
 	deepest       int
-	// budget is what the passes may still do, in instructions lowered and types
-	// recorded: they are superlinear in the code at worst.
+	// budget is what the passes may still do, in instructions lowered, types
+	// recorded and operandCost for each operand recorded: they are superlinear
+	// in the code at worst.
 	budget int
 	// next is the place of the next node, count the nodes before it. Nodes never
 	// move: a full piece of nodes is left as it is, and another one started.
@@ -226,6 +227,9 @@ const (
 
 // maxRegisters is the number of registers a node can name.
 const maxRegisters = math.MaxUint16
+
+// operandCost is the budget an operand takes, the size of several types.
+const operandCost = 4
 
 // Depth implements transform.Stack.
 func (c *registerCompiler) Depth() int {
@@ -1173,7 +1177,7 @@ func (u *function) operands(n *node) []operand {
 	c.watch = n.id
 	stack := c.restore(int(n.ip))
 	// Few nodes are met; code that meets many deep ones keeps what the budget holds.
-	if u.compiler.budget -= len(stack); u.compiler.budget > 0 {
+	if u.compiler.budget -= operandCost * len(stack); u.compiler.budget > 0 {
 		if n.link == nil {
 			n.link = &link{}
 		}
@@ -1322,7 +1326,7 @@ func (c *registerCompiler) protect() {
 // branch records that to is the block at ip, entered with the stack as it is.
 func (c *registerCompiler) branch(to **node, jump *node, ip int) {
 	c.join(ip, c.stack)
-	c.budget -= len(c.stack)
+	c.budget -= operandCost * len(c.stack)
 	c.edges = append(c.edges, edge{to: to, jump: jump, from: c.ip, ip: ip, stack: slices.Clone(c.stack)})
 }
 
@@ -1331,7 +1335,7 @@ func (c *registerCompiler) branch(to **node, jump *node, ip int) {
 func (c *registerCompiler) join(ip int, stack []operand) {
 	b := c.blocks[ip]
 	if b == nil {
-		if c.budget -= len(stack) + len(c.known); c.budget <= 0 && c.watch == 0 {
+		if c.budget -= operandCost*len(stack) + len(c.known); c.budget <= 0 && c.watch == 0 {
 			return
 		}
 		b = &block{stack: make([]operand, len(stack)), known: slices.Clone(c.known)}
