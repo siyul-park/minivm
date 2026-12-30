@@ -180,10 +180,13 @@ func (e *engine) account(i *Interpreter, exit *jit.Exit, class jit.Class, entere
 		if f := i.fr; f.ip < len(f.fn.Code) && instr.Opcode(f.fn.Code[f.ip]) == instr.CALL && i.stack[i.sp-1].Kind() == types.KindRef {
 			e.see(i, i.stack[i.sp-1].Ref())
 		}
-		if e.feedback.stale(entered.Deps) && !entered.Invalidated() {
-			e.drop(i, entered)
+		if e.feedback.stale(entered.Deps) {
+			if !entered.Invalidated() {
+				e.drop(i, entered)
+			}
+			return
 		}
-		return
+		// A deopt that teaches nothing costs what a fallback does.
 	default:
 		return
 	}

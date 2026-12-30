@@ -894,6 +894,16 @@ func (i *Interpreter) Reset() {
 
 	i.gas = i.fuel
 	i.spent = false
+	// Fuel and a hook see the ticks of every Run alike, so their tick starts
+	// over, less what the share in hand has spent. The share stays, so that
+	// the work of short runs adds up.
+	if i.gas >= 0 || i.hook != nil {
+		used := i.share - i.left
+		i.wait = i.quantum()
+		if i.wait <= math.MaxInt-used {
+			i.wait += used
+		}
+	}
 
 	// Constants reload from the program into the same addresses, so no
 	// mutable constant keeps a ref into the freed dynamic region.

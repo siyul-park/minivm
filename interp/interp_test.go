@@ -11979,6 +11979,22 @@ func TestWithFuel(t *testing.T) {
 
 	require.ErrorIs(t, i.Run(context.Background()), interp.ErrFuelExhausted)
 
+	t.Run("ticks every run alike after a reset", func(t *testing.T) {
+		hooks := 0
+		vm := interp.MustNew(iterativeFibProgram(t, 100), interp.WithThreshold(-1), interp.WithTick(128),
+			interp.WithHook(func(*interp.Interpreter) error { hooks++; return nil }))
+		defer vm.Close()
+		var ticks []int
+		for range 50 {
+			hooks = 0
+			require.NoError(t, vm.Run(context.Background()))
+			vm.Reset()
+			ticks = append(ticks, hooks)
+		}
+		require.Positive(t, ticks[0])
+		require.Equal(t, slices.Repeat(ticks[:1], len(ticks)), ticks)
+	})
+
 	t.Run("enters native code under a hook or fuel", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 
@@ -12499,6 +12515,8 @@ func TestWithThreshold(t *testing.T) {
 			// apply's callee refuted, every crossing costs more than the code
 			// it enters saves, and the program rests in stack code.
 			{"a speculated callee a second function refutes", refutedCallee, 1, 512, 0, 0, 0, 0},
+			// The deopt that records the callee drops the code of the function
+			// calling it, which the module calls while it waits 2^16 units.
 			{"a closure callee's site native code records", closureSite, 1, 8, 1, 0, 50, 0},
 		}
 		for _, tt := range tests {
@@ -14530,9 +14548,10 @@ func TestWithThreshold(t *testing.T) {
 			// resumer's.
 			automatic bool
 			hook      bool
-			// exits bounds each exit kind of a steady run, in which every
-			// switch stays native, past the prepare exits of its image; nil
-			// for a body that leaves native code.
+			// exits bounds each exit kind of a run in which switches stay
+			// native, past the prepare exits of its image; nil for a body
+			// that leaves native code. A trap or host call each run costs
+			// some piece more than it saves, so that piece rests in turn.
 			exits map[string]float64
 		}{
 			{
@@ -25732,17 +25751,23 @@ func parity(t *testing.T, prog *program.Program, vm *interp.Interpreter, profile
 
 	base := len(objectsOf(vm))
 	var outcomes []outcome
+	// Each observation makes many runs: dropped code waits 2^16 units of work.
 	poll(t, func() bool {
-		entries, before := nativeEntries(profiler), exitsOf(profiler)
-		outcomes = append(outcomes, measure(vm, base))
-		if nativeEntries(profiler) == entries {
-			return false
+		for range 64 {
+			entries, before := nativeEntries(profiler), exitsOf(profiler)
+			outcomes = append(outcomes, measure(vm, base))
+			if nativeEntries(profiler) == entries {
+				continue
+			}
+			last := exitsOf(profiler)
+			for kind := range last {
+				last[kind] -= before[kind]
+			}
+			if ready(last) {
+				return true
+			}
 		}
-		last := exitsOf(profiler)
-		for kind := range last {
-			last[kind] -= before[kind]
-		}
-		return ready(last)
+		return false
 	})
 	require.Equal(t, slices.Repeat([]outcome{want}, len(outcomes)), outcomes)
 	return want.got
