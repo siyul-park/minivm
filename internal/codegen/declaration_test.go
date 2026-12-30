@@ -18,7 +18,7 @@ import (
 
 func TestGenerate(t *testing.T) {
 	// Generate takes minutes under -race, so the cases share one output.
-	names, err := filepath.Glob("../../interp/op_*.go")
+	names, err := filepath.Glob("../../interp/ops.go")
 	require.NoError(t, err)
 	sources := map[string][]byte{}
 	for _, name := range names {

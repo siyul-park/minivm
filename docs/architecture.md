@@ -21,7 +21,7 @@ Bytecode is what the VM executes, SSA is the meaning to optimize, and the machin
 | `program` | bytecode, builders, linking, verification boundary |
 | `interp` | runtime state, stack execution, host calls |
 | `task` | async task scheduler over continuations (`interp.Scheduler`): scopes, channels, `Blocking`, worker isolates |
-| `internal/codegen` | the generated handler tables of both interpreter tiers, from the declarations in `interp/op_*.go` |
+| `internal/codegen` | the generated handler tables of both interpreter tiers, from the declarations in `interp/ops.go` |
 | `internal/cfg` | control-flow graph of bytecode: blocks, edges, loop headers |
 | `internal/graph` | CFG analysis |
 | `internal/ssa` | SSA IR and verification |

@@ -43,21 +43,14 @@ func run(check bool, stdout io.Writer) error {
 	return nil
 }
 
-// read returns the op_*.go files of dir, which hold the declarations.
+// read returns the file of dir that holds the declarations.
 func read(dir string) (map[string][]byte, error) {
-	names, err := filepath.Glob(filepath.Join(dir, "op_*.go"))
+	name := filepath.Join(dir, "ops.go")
+	data, err := os.ReadFile(name)
 	if err != nil {
 		return nil, err
 	}
-	sources := map[string][]byte{}
-	for _, name := range names {
-		data, err := os.ReadFile(name)
-		if err != nil {
-			return nil, err
-		}
-		sources[name] = data
-	}
-	return sources, nil
+	return map[string][]byte{name: data}, nil
 }
 
 func verify(file codegen.File) error {
