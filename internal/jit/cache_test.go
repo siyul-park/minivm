@@ -78,6 +78,44 @@ func TestCache_CodeAt(t *testing.T) {
 	require.Nil(t, s.Code(1))
 }
 
+func TestCache_At(t *testing.T) {
+	s := jit.NewCache(2)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+	body, loop := code(t, 1), osrCode(t, 1, 12)
+	require.True(t, s.Publish(body))
+	require.True(t, s.Publish(loop))
+
+	require.Equal(t, body, s.At(1, 0, false))
+	require.Equal(t, loop, s.At(1, 12, true))
+	require.Nil(t, s.At(1, 4, true))
+}
+
+func TestCache_Native(t *testing.T) {
+	s := jit.NewCache(2)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+	require.True(t, s.Publish(osrCode(t, 1, 12)))
+	require.False(t, s.Native(1))
+	require.True(t, s.Publish(code(t, 1)))
+	require.True(t, s.Native(1))
+}
+
+func TestCache_Drop(t *testing.T) {
+	s := jit.NewCache(2)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+	body, loop := code(t, 1), osrCode(t, 1, 12)
+	require.True(t, s.Publish(body))
+	require.True(t, s.Publish(loop))
+
+	s.Drop(loop)
+	require.Nil(t, s.CodeAt(1, 12))
+	require.Equal(t, body, s.Code(1))
+	s.Drop(body)
+	require.Nil(t, s.Code(1))
+}
+
 func TestCache_Find(t *testing.T) {
 	s := jit.NewCache(1)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })

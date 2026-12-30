@@ -109,7 +109,7 @@ type Interpreter struct {
 	fp int
 	sp int
 	// floor is the frame count below which frames stand for native
-	// activations suspended under a call they made (engine.reenter): no handler
+	// activations suspended under a call they made (engine.bridgeCall): no handler
 	// search crosses it, and a panic it does not catch above it unwinds to
 	// their owner.
 	floor int
@@ -311,12 +311,13 @@ func WithFuel(val uint64) Option {
 	return func(o *option) { o.fuel = val }
 }
 
-// WithThreshold sets when the JIT compiles. n == 0, the default, is automatic:
-// the JIT starts once the program has done enough work to repay a compile and
-// adapts its thresholds from runtime metrics. n > 0 compiles a
-// *types.Function after n calls and a loop after n back edges. n < 0 disables
-// the JIT. The JIT also requires a JIT backend for runtime.GOARCH (arm64 today) and a
-// WithTick above 1.
+// WithThreshold sets when the JIT compiles. Work is counted in units, one per
+// call or back edge and a sixteenth per instruction. n == 0, the default, is
+// automatic: a function or loop compiles after 2^15 units of work. n > 0
+// compiles it after n units. Native code that does not pay for itself waits
+// 2^16 units, twice as long each time. n < 0 disables the JIT. The JIT also
+// requires a JIT backend for runtime.GOARCH (arm64 today) and a WithTick above
+// 1.
 func WithThreshold(n int) Option {
 	return func(o *option) { o.threshold = n }
 }
@@ -2256,6 +2257,11 @@ func (i *Interpreter) splice(c *Continuation, cl *clause, addr, base int) bool {
 		f.bp += base
 		short = short || f.phase != stacked && f.bp+f.fn.size > len(i.stack)
 	}
+	// The image is spent. Native code may write the next one over its frames,
+	// which states no phase: that one is a stack image.
+	for idx := range c.frames {
+		c.frames[idx].phase = stacked
+	}
 	i.fp += count
 	return short
 }
@@ -2368,7 +2374,7 @@ func (i *Interpreter) drop(results []types.Boxed, k int) {
 // that prompt's clause. Nothing changes before the search and the new
 // handle's allocation succeed: a failure ends a body in Fn and raises at the
 // instruction. A host call's floor pins the prompts below it; a native
-// activation's floor escapes, so that engine.reenter searches again once it
+// activation's floor escapes, so that engine.bridgeCall searches again once it
 // has materialized the frames below. With tail, the running frame, unless it
 // is the module's, made the instruction as a tail call: it leaves, as its
 // return would, once the suspension cannot fail, so its handlers see a

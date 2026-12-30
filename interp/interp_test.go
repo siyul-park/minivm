@@ -12321,9 +12321,8 @@ func TestWithThreshold(t *testing.T) {
 		// each run's site is hot, and 16 runs repeat the site's learned callee.
 		const n, runs = 2000, 16
 
-		// loop(acc, f) calls f(acc) n times; inc and dec are short enough that
-		// the automatic policy gates their CALL hook, and a closure's stack-code
-		// CALL has none: neither records its callee.
+		// loop(acc, f) calls f(acc) n times; a closure's stack-code CALL does
+		// not record its callee.
 		loop := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}})
 		loop.Locals(types.TypeI32())
 		head, done := loop.Label(), loop.Label()
@@ -14574,7 +14573,6 @@ func TestWithThreshold(t *testing.T) {
 					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_SUB).Emit(instr.CONST_GET, 2).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.I32_ADD)
 					b.Bind(skip).Emit(instr.SUSPEND, 0)
 				},
-				exits: map[string]float64{"deopt": 1, "call": 1},
 			},
 			{
 				name:  "a nested generator whose inner body traps under its handler once resumed",
@@ -16351,10 +16349,9 @@ func TestInterpreter_Run(t *testing.T) {
 			})
 		}
 
-		// The back edge spends heat: when a dormant JIT's heat runs out the frame
-		// parks at the loop header, the cast, and the JIT wakes and tries to compile.
-		// A run's entry spends a fraction of the heat, so the loop outlasts the rest.
-		t.Run("hit branch back edge spends heat and parks at its target", func(t *testing.T) {
+		// The back edge spends work at its target, the loop header, where the
+		// loop's site compiles and the cast is native.
+		t.Run("compiles a loop at the target of a hit branch back edge", func(t *testing.T) {
 			testenv.MustHaveJIT(t)
 			const n = 1 << 23
 			b := instr.NewBuilder()
@@ -21380,6 +21377,38 @@ func TestInterpreter_Invoke(t *testing.T) {
 		_, err = i.Load(text)
 		require.ErrorIs(t, err, interp.ErrSegmentationFault)
 		require.Equal(t, 0, i.Len())
+	})
+
+	t.Run("calls no host function after a Close in native code cancels", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		var cancel context.CancelFunc
+		calls := 0
+		open := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
+			func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				addr, err := vm.Alloc(&observerCloser{observe: func() { cancel() }})
+				results[0] = types.BoxRef(addr)
+				return 1, nil, err
+			})
+		count := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+			calls++
+			return 0, nil, nil
+		})
+		body := types.NewFunctionBuilder(&types.FunctionType{}).Append(
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP),
+			instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN)).MustBuild()
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)},
+			program.WithConstants(open, count, body))
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0))
+		defer vm.Close()
+
+		for range 8 {
+			ctx, stop := context.WithCancel(context.Background())
+			cancel = stop
+			require.ErrorIs(t, vm.Run(ctx), context.Canceled)
+			stop()
+			vm.Reset()
+		}
+		require.Zero(t, calls)
 	})
 
 	t.Run("stops at a canceled context at the root and nested", func(t *testing.T) {
