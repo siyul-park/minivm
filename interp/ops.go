@@ -326,7 +326,7 @@ func stackCall(c *stackCompiler) func(*Interpreter) {
 		if i.sp == 0 {
 			panic(ErrStackUnderflow)
 		}
-		addr := i.stack[i.sp-1].Ref()
+		addr := i.target()
 		switch fn := i.heap.At(addr).(type) {
 		case *types.Function:
 			params, locals := len(fn.Typ.Params), len(fn.Locals)
@@ -352,7 +352,7 @@ func stackReturnCall(c *stackCompiler) func(*Interpreter) {
 		if i.sp == 0 {
 			panic(ErrStackUnderflow)
 		}
-		addr := i.stack[i.sp-1].Ref()
+		addr := i.target()
 		switch fn := i.heap.At(addr).(type) {
 		case *types.Function:
 			i.tailCall(addr, addr, nil, len(fn.Typ.Params), len(fn.Locals))
@@ -413,21 +413,22 @@ func (i *Interpreter) tailCall(addr, ref int, upvals []types.Boxed, params, loca
 //op:return
 func stackReturn(c *stackCompiler) func(*Interpreter) {
 	c.ip++
-	// A frame whose every slot is a plain scalar can only be holding scalars
-	// when its operand stack is balanced, so the release sweep is skipped for
-	// it. The kinds that can carry a ref are those local.get retains.
-	slots := len(c.locals)
-	owned := false
-	for _, kind := range c.locals {
-		owned = owned || !scalarSlot(kind)
-	}
 	return func(i *Interpreter) {
 		if i.fr.fn.addr == 0 {
 			panic(ErrFrameUnderflow)
 		}
-		f := i.fr
-		i.retire(f.fn.returns, owned || i.sp != f.bp+slots+f.fn.returns)
+		i.retire(i.fr.fn.returns)
 	}
+}
+
+// target is the address the callee on top names. The payload of a scalar is not
+// one: a frame owns a reference to its function, and a scalar gives it none.
+func (i *Interpreter) target() int {
+	callee := i.stack[i.sp-1]
+	if !callee.IsRef() {
+		panic(ErrTypeMismatch)
+	}
+	return callee.Ref()
 }
 
 // template is the function a closure runs and its address.
@@ -514,7 +515,7 @@ func (i *Interpreter) invoke(fn *HostFunction, tail bool) {
 	i.sp = base + returns
 	i.fr.ip++
 	if tail && i.fp > 1 {
-		i.retire(i.fr.fn.returns, true)
+		i.retire(i.fr.fn.returns)
 	}
 }
 
@@ -932,20 +933,6 @@ func stackLocalGet(c *stackCompiler) func(*Interpreter) {
 	if idx >= len(c.locals) {
 		return trapSegfault
 	}
-	if scalarSlot(c.locals[idx]) {
-		return func(i *Interpreter) {
-			if i.sp == len(i.stack) {
-				panic(ErrStackOverflow)
-			}
-			addr := i.fr.bp + idx
-			if addr >= i.sp {
-				panic(ErrSegmentationFault)
-			}
-			i.stack[i.sp] = i.stack[addr]
-			i.sp++
-			i.fr.ip += 2
-		}
-	}
 	return func(i *Interpreter) {
 		if i.sp == len(i.stack) {
 			panic(ErrStackOverflow)
@@ -966,20 +953,6 @@ func stackLocalGet(c *stackCompiler) func(*Interpreter) {
 func stackLocalSet(c *stackCompiler) func(*Interpreter) {
 	idx := int(c.code[c.ip+1])
 	c.ip += 2
-	if idx < len(c.locals) && scalarSlot(c.locals[idx]) {
-		return func(i *Interpreter) {
-			if i.sp == 0 {
-				panic(ErrStackUnderflow)
-			}
-			addr := i.fr.bp + idx
-			if addr >= i.sp {
-				panic(ErrSegmentationFault)
-			}
-			i.stack[addr] = i.stack[i.sp-1]
-			i.sp--
-			i.fr.ip += 2
-		}
-	}
 	return func(i *Interpreter) {
 		if i.sp == 0 {
 			panic(ErrStackUnderflow)
@@ -1001,19 +974,6 @@ func stackLocalSet(c *stackCompiler) func(*Interpreter) {
 func stackLocalTee(c *stackCompiler) func(*Interpreter) {
 	idx := int(c.code[c.ip+1])
 	c.ip += 2
-	if idx < len(c.locals) && scalarSlot(c.locals[idx]) {
-		return func(i *Interpreter) {
-			if i.sp == 0 {
-				panic(ErrStackUnderflow)
-			}
-			addr := i.fr.bp + idx
-			if addr >= i.sp {
-				panic(ErrSegmentationFault)
-			}
-			i.stack[addr] = i.stack[i.sp-1]
-			i.fr.ip += 2
-		}
-	}
 	return func(i *Interpreter) {
 		if i.sp == 0 {
 			panic(ErrStackUnderflow)
@@ -1037,19 +997,6 @@ func stackLocalTee(c *stackCompiler) func(*Interpreter) {
 func stackGlobalGet(c *stackCompiler) func(*Interpreter) {
 	idx := instr.ParseU16(c.code, c.ip+1)
 	c.ip += 3
-	if idx < len(c.globals) && scalarSlot(c.globals[idx]) {
-		return func(i *Interpreter) {
-			if i.sp == len(i.stack) {
-				panic(ErrStackOverflow)
-			}
-			if idx >= len(i.globals) {
-				panic(ErrSegmentationFault)
-			}
-			i.stack[i.sp] = i.globals[idx]
-			i.sp++
-			i.fr.ip += 3
-		}
-	}
 	return func(i *Interpreter) {
 		if i.sp == len(i.stack) {
 			panic(ErrStackOverflow)
@@ -1069,19 +1016,6 @@ func stackGlobalGet(c *stackCompiler) func(*Interpreter) {
 func stackGlobalSet(c *stackCompiler) func(*Interpreter) {
 	idx := instr.ParseU16(c.code, c.ip+1)
 	c.ip += 3
-	if idx < len(c.globals) && scalarSlot(c.globals[idx]) {
-		return func(i *Interpreter) {
-			if i.sp == 0 {
-				panic(ErrStackUnderflow)
-			}
-			if idx >= len(i.globals) {
-				panic(ErrSegmentationFault)
-			}
-			i.globals[idx] = i.stack[i.sp-1]
-			i.sp--
-			i.fr.ip += 3
-		}
-	}
 	return func(i *Interpreter) {
 		if i.sp == 0 {
 			panic(ErrStackUnderflow)
@@ -1102,18 +1036,6 @@ func stackGlobalSet(c *stackCompiler) func(*Interpreter) {
 func stackGlobalTee(c *stackCompiler) func(*Interpreter) {
 	idx := instr.ParseU16(c.code, c.ip+1)
 	c.ip += 3
-	if idx < len(c.globals) && scalarSlot(c.globals[idx]) {
-		return func(i *Interpreter) {
-			if i.sp == 0 {
-				panic(ErrStackUnderflow)
-			}
-			if idx >= len(i.globals) {
-				panic(ErrSegmentationFault)
-			}
-			i.globals[idx] = i.stack[i.sp-1]
-			i.fr.ip += 3
-		}
-	}
 	return func(i *Interpreter) {
 		if i.sp == 0 {
 			panic(ErrStackUnderflow)
@@ -1136,19 +1058,6 @@ func stackGlobalTee(c *stackCompiler) func(*Interpreter) {
 func stackUpvalGet(c *stackCompiler) func(*Interpreter) {
 	idx := int(c.code[c.ip+1])
 	c.ip += 2
-	if idx < len(c.captures) && scalarSlot(c.captures[idx]) {
-		return func(i *Interpreter) {
-			if i.sp == len(i.stack) {
-				panic(ErrStackOverflow)
-			}
-			if idx >= len(i.fr.upvals) {
-				panic(ErrSegmentationFault)
-			}
-			i.stack[i.sp] = i.fr.upvals[idx]
-			i.sp++
-			i.fr.ip += 2
-		}
-	}
 	return func(i *Interpreter) {
 		if i.sp == len(i.stack) {
 			panic(ErrStackOverflow)
@@ -1168,19 +1077,6 @@ func stackUpvalGet(c *stackCompiler) func(*Interpreter) {
 func stackUpvalSet(c *stackCompiler) func(*Interpreter) {
 	idx := int(c.code[c.ip+1])
 	c.ip += 2
-	if idx < len(c.captures) && scalarSlot(c.captures[idx]) {
-		return func(i *Interpreter) {
-			if i.sp == 0 {
-				panic(ErrStackUnderflow)
-			}
-			if idx >= len(i.fr.upvals) {
-				panic(ErrSegmentationFault)
-			}
-			i.fr.upvals[idx] = i.stack[i.sp-1]
-			i.sp--
-			i.fr.ip += 2
-		}
-	}
 	return func(i *Interpreter) {
 		if i.sp == 0 {
 			panic(ErrStackUnderflow)
@@ -1224,15 +1120,6 @@ func stackConstGet(c *stackCompiler) func(*Interpreter) {
 		i.sp++
 		i.fr.ip += 3
 	}
-}
-
-// scalarSlot reports that a slot of kind holds no reference count.
-func scalarSlot(kind types.Kind) bool {
-	switch kind.Repr() {
-	case types.KindI32, types.KindF32, types.KindF64:
-		return true
-	}
-	return false
 }
 
 //op:global.get

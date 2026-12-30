@@ -11,8 +11,6 @@ type stackCompiler struct {
 	types     []types.Type
 	constants []types.Boxed
 	locals    []types.Kind
-	globals   []types.Kind
-	captures  []types.Kind
 	code      []byte
 	ip        int
 	// edges is the work of each back edge, by the offset of its branch.
@@ -23,7 +21,7 @@ type stackCompiler struct {
 // instruction starts at has the invalid one.
 func (c *stackCompiler) compile(u *function) {
 	code := u.Code
-	c.code, c.locals, c.captures = code, u.Slots(), types.Kinds(u.Captures)
+	c.code, c.locals = code, u.Slots()
 	u.weight, u.edges = weigh(code)
 	c.edges = u.edges
 	compiled := make([]func(*Interpreter), len(code))

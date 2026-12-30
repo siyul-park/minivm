@@ -21397,6 +21397,63 @@ func TestInterpreter_Run(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("traps at a call of a scalar whose payload is a function's address", func(t *testing.T) {
+		in := instr.MustNew
+		callee := types.NewFunction(&types.FunctionType{}, nil, []instr.Instruction{in(instr.RETURN)})
+		for tier, opts := range tierOptions {
+			for _, code := range []instr.Opcode{instr.CALL, instr.RETURN_CALL} {
+				t.Run(fmt.Sprintf("%s in %s", instr.TypeOf(code).Mnemonic, tier), func(t *testing.T) {
+					build := func(addr int) *interp.Interpreter {
+						caller := types.NewFunction(&types.FunctionType{}, nil, append(slices.Clone(unverified), in(instr.I32_CONST, uint64(addr)), in(code), in(instr.RETURN)))
+						return interp.MustNew(program.New([]instr.Instruction{in(instr.CONST_GET, 1), in(instr.CALL)}, program.WithConstants(callee, caller), program.WithTypes(types.NewArrayType(types.TypeAny()))), opts...)
+					}
+					probe := build(0)
+					defer probe.Close()
+					at, err := probe.Const(0)
+					require.NoError(t, err)
+					vm := build(at.Ref())
+					defer vm.Close()
+					want, err := vm.RefCount(at.Ref())
+					require.NoError(t, err)
+
+					for range 4 {
+						require.ErrorIs(t, vm.Run(context.Background()), interp.ErrTypeMismatch)
+						vm.Reset()
+						got, err := vm.RefCount(at.Ref())
+						require.NoError(t, err)
+						require.Equal(t, want, got)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("counts a reference in a slot declared a scalar", func(t *testing.T) {
+		in := instr.MustNew
+		local := types.NewFunction(&types.FunctionType{}, []types.Type{types.TypeI32()}, append(slices.Clone(unverified), in(instr.CONST_GET, 0), in(instr.LOCAL_SET, 0), in(instr.LOCAL_GET, 0), in(instr.LOCAL_TEE, 0), in(instr.DROP), in(instr.LOCAL_GET, 0), in(instr.DROP), in(instr.RETURN)))
+		global := types.NewFunction(&types.FunctionType{}, nil, append(slices.Clone(unverified), in(instr.CONST_GET, 0), in(instr.GLOBAL_SET, 0), in(instr.GLOBAL_GET, 0), in(instr.GLOBAL_TEE, 0), in(instr.DROP), in(instr.GLOBAL_GET, 0), in(instr.DROP), in(instr.I32_CONST, 0), in(instr.GLOBAL_SET, 0), in(instr.RETURN)))
+		for tier, opts := range tierOptions {
+			for slot, fn := range map[string]*types.Function{"local": local, "global": global} {
+				t.Run(slot+" in "+tier, func(t *testing.T) {
+					vm := interp.MustNew(program.New(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 1), in(instr.CALL)}, 3), program.WithConstants(types.String("s"), fn), program.WithTypes(types.NewArrayType(types.TypeAny())), program.WithGlobals(types.TypeI32())), opts...)
+					defer vm.Close()
+					text, err := vm.Const(0)
+					require.NoError(t, err)
+					want, err := vm.RefCount(text.Ref())
+					require.NoError(t, err)
+
+					for range 4 {
+						require.NoError(t, vm.Run(context.Background()))
+						got, err := vm.RefCount(text.Ref())
+						require.NoError(t, err)
+						require.Equal(t, want, got)
+						vm.Reset()
+					}
+				})
+			}
+		}
+	})
 }
 
 // outcomes runs prog twice, the second time after a Reset: register code is

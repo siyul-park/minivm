@@ -1311,7 +1311,7 @@ func (i *Interpreter) complete() {
 	if k := len(i.prompts) - 1; k >= 0 && i.prompts[k].clause == nil && returns > i.frames[i.prompts[k].fp-1].fn.returns {
 		panic(ErrStackOverflow)
 	}
-	i.retire(returns, true)
+	i.retire(returns)
 }
 
 // refill grants the next share of work once left has run out: it ends a
@@ -1426,17 +1426,13 @@ func (i *Interpreter) function(addr int) *types.Function {
 // retire finishes the current frame exactly as stack-code RETURN does: results
 // at bp, sp, frame pop, and the frame's release of its callee ref. Generated
 // RETURN and native's own OSR return path share it so the two never diverge.
-// sweep, the codegen's own compile-time fact, skips releasing intermediate
-// operands a frame provably holds none of; always true is always correct.
-func (i *Interpreter) retire(returns int, sweep bool) {
+func (i *Interpreter) retire(returns int) {
 	f := i.fr
 	if i.sp < returns {
 		panic(ErrStackUnderflow)
 	}
-	if sweep {
-		for _, value := range i.stack[f.bp : i.sp-returns] {
-			i.heap.Release(value)
-		}
+	for _, value := range i.stack[f.bp : i.sp-returns] {
+		i.heap.Release(value)
 	}
 	switch returns {
 	case 0:
@@ -1630,7 +1626,7 @@ func (i *Interpreter) bind(addr int, fn *types.Function) {
 		i.functions = append(i.functions, make([]*function, n)...)
 	}
 	u := newFunction(addr, fn)
-	c := &stackCompiler{types: i.types, constants: i.constants, globals: i.globalDecls()}
+	c := &stackCompiler{types: i.types, constants: i.constants}
 	c.compile(u)
 	i.functions[addr] = u
 	// A function without register code yet gets its native entries with it (translate).
@@ -1706,20 +1702,6 @@ func (i *Interpreter) boundary(fp int, code []func(*Interpreter), returns int) *
 	u := &i.roots[fp]
 	u.addr, u.returns, u.code = synthetic, returns, code
 	return u
-}
-
-// globalDecls returns the declared kinds for stack handler selection.
-// Dynamic globals stay unknown so their handlers inspect each boxed value.
-func (i *Interpreter) globalDecls() []types.Kind {
-	kinds := make([]types.Kind, len(i.globalTypes))
-	for idx, typ := range i.globalTypes {
-		if typ == types.TypeAny() {
-			kinds[idx] = instr.KindAny
-		} else {
-			kinds[idx] = typ.Kind()
-		}
-	}
-	return kinds
 }
 
 // slice is a new array of the elements start through end of the array array
