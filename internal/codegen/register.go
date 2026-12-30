@@ -30,6 +30,13 @@ type form struct {
 // reads the operands as stack code does.
 var kinds = []instr.Kind{instr.KindAny, instr.KindI1, instr.KindI8, instr.KindI32, instr.KindI64, instr.KindF32, instr.KindF64, instr.KindRef}
 
+// outNames and resultNames are the names a handler binds the values of an
+// operation and its results to.
+var (
+	outNames    = []string{"out", "ok"}
+	resultNames = []string{"result", "flag"}
+)
+
 var kindNames = map[instr.Kind]string{
 	instr.KindI1: "I1", instr.KindI8: "I8", instr.KindI32: "I32", instr.KindI64: "I64", instr.KindF32: "F32", instr.KindF64: "F64", instr.KindRef: "Ref",
 }
@@ -164,7 +171,7 @@ func (f form) handler(name string, operations []operation) jen.Code {
 			jen.Return(jen.Id("n").Dot("next")),
 		))
 	}
-	results := []string{"result", "flag"}[:len(info.Push)]
+	results := resultNames[:len(info.Push)]
 	if at < 0 {
 		body = append(body, f.apply(o, words, -1, results, ":=")...)
 	} else {
@@ -204,7 +211,7 @@ func (f form) apply(o operation, words []jen.Code, dispatch int, results []strin
 
 	var names []jen.Code
 	for n := range o.results {
-		names = append(names, jen.Id([]string{"out", "ok"}[n]))
+		names = append(names, jen.Id(outNames[n]))
 	}
 	if o.fails {
 		names = append(names, jen.Id("err"))
@@ -219,7 +226,7 @@ func (f form) apply(o operation, words []jen.Code, dispatch int, results []strin
 	}
 
 	for n, t := range o.results {
-		x := jen.Id([]string{"out", "ok"}[n])
+		x := jen.Id(outNames[n])
 		want := info.Push[n]
 		if want == instr.KindAny {
 			want = f.kind
@@ -229,7 +236,7 @@ func (f form) apply(o operation, words []jen.Code, dispatch int, results []strin
 		case t.word() && want != instr.KindAny && want != instr.KindRef && info.Push[n] == instr.KindAny:
 			skip := []jen.Code{jen.Id("n")}
 			for m := range o.results {
-				skip = append(skip, resultWord(o, m))
+				skip = append(skip, box(o.results[m], jen.Id(outNames[m])))
 			}
 			stmts = append(stmts,
 				jen.List(jen.Id("v"), jen.Id("fits")).Op(":=").Id("i").Dot("raw").Call(x, jen.Qual(typesPkg, "Kind"+kindNames[want])),
@@ -439,12 +446,6 @@ func (f form) raw(j int) bool {
 // its form, as the stack-code compiler places it.
 func writes(op instr.Opcode) bool {
 	return op == instr.ARRAY_SET || op == instr.ARRAY_FILL || op == instr.STRUCT_SET
-}
-
-// resultWord is the boxed word of result n of o as the operation gave it.
-func resultWord(o operation, n int) jen.Code {
-	x := jen.Id([]string{"out", "ok"}[n])
-	return box(o.results[n], x)
 }
 
 // finish writes the results and goes on.

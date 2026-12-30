@@ -700,15 +700,6 @@ func (w *walker) check(opcode instr.Opcode, pops int, results []fact) (int, bool
 	return named, true
 }
 
-// named is the type inst's type operand names, nil when it names none.
-func (w *walker) named(inst instr.Instruction) types.Type {
-	idx := int(inst.Operand(0))
-	if idx >= len(w.Types) {
-		return nil
-	}
-	return w.Types[idx]
-}
-
 // allocation is the Shape of the object an allocation at the current
 // instruction yields: the declared type it names, and the type's index, which
 // native code addresses its free bin by.

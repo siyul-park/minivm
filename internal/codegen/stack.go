@@ -91,7 +91,7 @@ func handle(op instr.Opcode, operations []operation) []jen.Code {
 		args[n] = jen.Id(a.name)
 	}
 
-	results := []string{"result", "flag"}[:pushes]
+	results := resultNames[:pushes]
 	if at < 0 {
 		body = append(body, operations[0].call(args, -1, results, ":=")...)
 	} else {
@@ -225,7 +225,7 @@ func (o operation) call(args []jen.Code, dispatch int, results []string, assign 
 			names = append(names, jen.Id(results[n]))
 			continue
 		}
-		temp := []string{"out", "ok"}[n]
+		temp := outNames[n]
 		names = append(names, jen.Id(temp))
 		boxing = append(boxing, jen.Id(results[n]).Op(assign).Add(box(typ, jen.Id(temp))))
 	}

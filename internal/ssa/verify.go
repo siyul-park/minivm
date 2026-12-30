@@ -51,14 +51,14 @@ func Verify(m *pass.Manager, function *Function) error {
 			if err := operation(function, sites, o); err != nil {
 				return fmt.Errorf("blk%d operation %d: %w", id, i, err)
 			}
-			if err := uses(function, sites, dominance, position{id, i}, o.Uses()); err != nil {
+			if err := uses(sites, dominance, position{id, i}, o.Uses()); err != nil {
 				return fmt.Errorf("blk%d operation %d: %w", id, i, err)
 			}
 		}
 		if err := terminator(function, sites, block.Terminator); err != nil {
 			return fmt.Errorf("blk%d term: %w", id, err)
 		}
-		if err := uses(function, sites, dominance, position{id, len(block.Operations)}, block.Terminator.Uses()); err != nil {
+		if err := uses(sites, dominance, position{id, len(block.Operations)}, block.Terminator.Uses()); err != nil {
 			return fmt.Errorf("blk%d term: %w", id, err)
 		}
 	}
@@ -607,7 +607,7 @@ func constant(function *Function, sites []position, v Value) bool {
 	return def.index >= 0 && function.Block(def.block).Operations[def.index].Op == OpConst
 }
 
-func uses(function *Function, sites []position, dominance *graph.Dominance, at position, values []Value) error {
+func uses(sites []position, dominance *graph.Dominance, at position, values []Value) error {
 	for _, v := range values {
 		if !v.valid(len(sites)) {
 			return fmt.Errorf("%w: v%d is not a value of this function", ErrDefine, v)

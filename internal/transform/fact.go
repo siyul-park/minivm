@@ -78,10 +78,7 @@ func (f *facts) merge(src facts) (bool, bool) {
 	}
 	changed := false
 	for i := range src.stack {
-		moved, ok := f.stack[i].merge(src.stack[i])
-		if !ok {
-			return false, false
-		}
+		moved := f.stack[i].merge(src.stack[i])
 		changed = changed || moved
 	}
 	for i, c := range src.closures {
@@ -109,12 +106,12 @@ func (f facts) owning() facts {
 // merge joins src into f and reports whether f changed. Facts of differing
 // kinds join as an owned reference with nothing else known, as the verifier
 // widens them to any; the predecessor holding a scalar boxes it on its edge.
-func (f *fact) merge(src fact) (bool, bool) {
+func (f *fact) merge(src fact) bool {
 	if f.kind != src.kind {
 		widened := fact{kind: Join(f.kind, src.kind), backing: backingStack}
 		changed := *f != widened
 		*f = widened
-		return changed, true
+		return changed
 	}
 	changed := false
 	if (f.backing != src.backing || f.offset != src.offset) && (f.backing != backingStack || f.offset != 0) {
@@ -161,7 +158,7 @@ func (f *fact) merge(src fact) (bool, bool) {
 		f.inexact = true
 		changed = true
 	}
-	return changed, true
+	return changed
 }
 
 func holds(t types.Type) fact {
