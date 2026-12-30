@@ -176,7 +176,7 @@ func (m *Module) read(inst instr.Instruction, stack Stack) Effect {
 		// i8 give one.
 		a, b := peek(stack, 1), peek(stack, 0)
 		kind := types.KindI32
-		if a.Kind == b.Kind && !a.Inexact && !b.Inexact {
+		if a.Kind == b.Kind && a.Kind != types.KindRef && !a.Inexact && !b.Inexact {
 			kind = a.Kind
 		}
 		return Effect{Pops: 2, Yields: []types.Type{basic(kind)}}

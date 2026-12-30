@@ -560,9 +560,10 @@ func (c *registerCompiler) pass() {
 		}
 		if c.live {
 			c.protect()
-			c.lower()
 			if len(c.slots)+len(c.stack) >= maxRegisters {
 				c.leave()
+			} else {
+				c.lower()
 			}
 		}
 		if c.found != nil {
@@ -590,7 +591,7 @@ func (c *registerCompiler) arrive() {
 		c.join(c.ip, c.stack)
 	}
 	b := c.blocks[c.ip]
-	if b == nil || b.leaves {
+	if b == nil || b.leaves || len(c.slots)+len(b.stack) >= maxRegisters {
 		if fell {
 			c.leave()
 		}
@@ -1231,7 +1232,8 @@ func (i *Interpreter) materialize(k int) {
 		case inConst:
 			w = constant(o.kind, o.imm)
 		default:
-			w = r.get(uint16(u.slots + j))
+			// A call may leave more results than registers have numbers.
+			w = i.stack[base+j]
 		}
 		kind, owned := types.KindRef, o.owned()
 		if o.kind == types.KindI64 {
@@ -1359,7 +1361,12 @@ func (c *registerCompiler) fit(code instr.Opcode, row instr.Type, low int, yield
 	for i, want := range row.Pop {
 		j := len(c.stack) - 1 - i
 		o := c.stack[j]
-		if want != instr.KindAny || o.kind == types.KindRef {
+		if want != instr.KindAny {
+			continue
+		}
+		if o.kind == types.KindRef {
+			// Only the handler of any kind reads an i64 out of a boxed word.
+			boxed = boxed || raw == types.KindI64
 			continue
 		}
 		if raw != types.KindRef && raw != types.KindAny && o.kind.Repr() == raw.Repr() {

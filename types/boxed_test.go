@@ -278,6 +278,12 @@ func TestBitwise(t *testing.T) {
 			})
 		}
 	}
+
+	t.Run("two references make no reference", func(t *testing.T) {
+		got := types.Bitwise(types.BoxRef(1), types.BoxRef(2), 3)
+
+		require.Equal(t, types.KindI32, got.Kind())
+	})
 }
 
 func TestUnbox(t *testing.T) {

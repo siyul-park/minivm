@@ -1268,8 +1268,6 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 				// Only the panicking host can still be counted: nest saves
 				// and clears the count per level, and handlers do not cross it.
 				i.hosts = 0
-				// A throw caught by an earlier clause loops without a back edge.
-				i.spend(grain)
 				caught = true
 				return
 			}
@@ -1325,14 +1323,6 @@ func (i *Interpreter) complete() {
 		panic(ErrStackOverflow)
 	}
 	i.retire(returns, true)
-}
-
-// spend takes work from the budget on behalf of the running frame, which leaves
-// the loop when none is left. It MUST be the last thing that moves the frame.
-func (i *Interpreter) spend(work int) {
-	if i.left -= work; i.left <= 0 {
-		i.fr.ip |= idle
-	}
 }
 
 // refill grants the next share of work once left has run out: it ends a
@@ -2778,6 +2768,17 @@ func (i *Interpreter) land(fp int, h instr.Handler, exc types.Boxed) {
 	i.sp = base + 1
 	f.ip = h.Catch
 	i.fr = f
+	// The catch may lie before the throw, a loop without a back edge: every
+	// catch spends a unit, here for every tier.
+	i.spend(grain)
+}
+
+// spend takes work from the budget on behalf of the running frame, which leaves
+// the loop when none is left. It MUST be the last thing that moves the frame.
+func (i *Interpreter) spend(work int) {
+	if i.left -= work; i.left <= 0 {
+		i.fr.ip |= idle
+	}
 }
 
 // discard releases an unwound frame's function reference. Operand slots are

@@ -134,10 +134,11 @@ func Box(v uint64, kind Kind) Boxed {
 
 // Bitwise boxes word, the 32-bit result of a bitwise operation on lhs and rhs,
 // with the kind both share, or as an i32 when their kinds differ, so the result
-// kind does not depend on operand order.
+// kind does not depend on operand order. Two references give an i32 too: their
+// combined bits name no value.
 func Bitwise(lhs, rhs Boxed, word uint64) Boxed {
 	tag := uint64(lhs) &^ VMask
-	if tag != uint64(rhs)&^VMask {
+	if tag != uint64(rhs)&^VMask || lhs.IsRef() {
 		tag = Mark(KindI32)
 	}
 	return Boxed(tag | word&VMask)

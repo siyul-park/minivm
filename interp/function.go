@@ -85,7 +85,7 @@ func newFunction(addr int, fn *types.Function) *function {
 // the first entry of a function with a loop, at the second of any other. It
 // reports whether it did.
 func observe(u *function, loops bool) bool {
-	if u.params > maxParams || len(u.code) == 0 {
+	if u.params > maxParams || u.slots >= maxRegisters || len(u.code) == 0 {
 		return false
 	}
 	due := loops

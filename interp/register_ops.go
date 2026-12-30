@@ -6256,6 +6256,7 @@ func regArraySet(n *node, i *Interpreter) *node {
 			i.trap(n, err)
 		}
 	case types.TypedArray[int64]:
+		i.record(n)
 		err := arraySet(obj, x1.I32(), i.borrowI64(x2))
 		if err != nil {
 			i.trap(n, err)
@@ -6499,6 +6500,7 @@ func regArrayFill(n *node, i *Interpreter) *node {
 			i.trap(n, err)
 		}
 	case types.TypedArray[int64]:
+		i.record(n)
 		err := arrayFill(obj, x1.I32(), i.borrowI64(x2), x3.I32())
 		if err != nil {
 			i.trap(n, err)

@@ -383,6 +383,10 @@ func (i *Interpreter) tailCall(addr, ref int, upvals []types.Boxed, params, loca
 	if i.sp < params+1 {
 		panic(ErrStackUnderflow)
 	}
+	u := i.functions[addr]
+	if u == nil {
+		panic(ErrSegmentationFault)
+	}
 	f := i.fr
 	base := f.bp
 	if base+params+locals > len(i.stack) {
@@ -398,9 +402,9 @@ func (i *Interpreter) tailCall(addr, ref int, upvals []types.Boxed, params, loca
 		i.heap.Dec(f.ref)
 	}
 	if locals > 0 {
-		copy(i.stack[base+params:base+params+locals], i.functions[addr].zeros)
+		copy(i.stack[base+params:base+params+locals], u.zeros)
 	}
-	f.fn = i.functions[addr]
+	f.fn = u
 	f.upvals = upvals
 	f.ref = ref
 	f.ip = 0
@@ -451,6 +455,9 @@ func (i *Interpreter) reserve(addr, params, locals int) {
 	}
 	if i.sp+locals-1 > len(i.stack) {
 		panic(ErrStackOverflow)
+	}
+	if i.functions[addr] == nil {
+		panic(ErrSegmentationFault)
 	}
 	if locals > 0 {
 		copy(i.stack[i.sp-1:i.sp+locals-1], i.functions[addr].zeros)
@@ -824,17 +831,17 @@ func (i *Interpreter) resumeRegisters(n *node) (next *node, ok bool) {
 	if !ok || c.state != suspended || c.Fn != nil || c.cursor != nil || len(c.frames) == 0 || len(c.prompts) != 0 || i.fp+len(c.frames) > len(i.frames) {
 		return nil, false
 	}
+	base := f.bp + f.fn.slots + int(n.low)
 	for k := range c.frames {
-		if c.frames[k].phase == stacked {
+		if g := &c.frames[k]; g.phase == stacked || base+g.bp+g.fn.size > len(i.stack) {
 			return nil, false
 		}
 	}
 	// The top frame stands at the SUSPEND whose values these are.
 	top := &c.frames[len(c.frames)-1]
-	base := f.bp + f.fn.slots + int(n.low)
 	at := top.at
 	if instr.Opcode(top.fn.Code[at.ip]) != instr.SUSPEND || !slices.Equal(at.link.gives, takes[:count]) ||
-		base+len(c.stack)+count > len(i.stack) || base+top.bp+top.fn.size > len(i.stack) {
+		base+len(c.stack)+count > len(i.stack) {
 		return nil, false
 	}
 
@@ -3008,7 +3015,5 @@ func stackThrow(c *stackCompiler) func(*Interpreter) {
 		}
 		i.sp--
 		i.raise(i.stack[i.sp])
-		// The catch may be behind the THROW: a loop without a back edge.
-		i.spend(grain)
 	}
 }

@@ -192,7 +192,7 @@ func (f form) apply(o operation, words []jen.Code, dispatch int, results []strin
 	}
 	info := instr.TypeOf(f.op)
 	var stmts, after []jen.Code
-	if o.machine || f.allocates(o) || o.mutates() || dispatch < 0 && slices.ContainsFunc(o.operands, func(a input) bool { return a.typ.object() }) {
+	if o.machine || f.allocates(o) || f.unboxes(o) || o.mutates() || dispatch < 0 && slices.ContainsFunc(o.operands, func(a input) bool { return a.typ.object() }) {
 		stmts = append(stmts, jen.Id("i").Dot("record").Call(jen.Id("n")))
 	}
 	for j, a := range o.operands {
@@ -303,6 +303,17 @@ func (f form) allocates(o operation) bool {
 	}
 	for j, a := range o.operands {
 		if a.typ.word() && f.raw(j) {
+			return true
+		}
+	}
+	return false
+}
+
+// unboxes reports that an operand of o is an i64 read out of a boxed word, which
+// traps on a reference to anything but a cell.
+func (f form) unboxes(o operation) bool {
+	for j, a := range o.operands {
+		if a.typ.scalar() && scalarKinds[a.typ.name] == instr.KindI64 && !f.raw(j) {
 			return true
 		}
 	}

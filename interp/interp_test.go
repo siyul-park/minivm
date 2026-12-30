@@ -2903,7 +2903,7 @@ var runTests = slices.Concat([]runTest{
 				program.WithTags(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}))
 		}(),
 		values: []types.Value{types.I32(1000 + 9)},
-		exits:  []string{"bridge", "resume"},
+		exits:  []string{"bridge", "suspend", "resume"},
 	},
 	{
 		name: "array.get of a constant array",
@@ -4418,6 +4418,13 @@ var stringPairs = func() [][2]string {
 	}
 	return out
 }()
+
+// tierOptions run a program in stack code, in register code, and with the JIT.
+var tierOptions = map[string][]interp.Option{
+	"stack":    {interp.WithTick(1), interp.WithThreshold(-1)},
+	"register": {interp.WithThreshold(-1)},
+	"native":   {interp.WithThreshold(1), interp.WithQueue(0)},
+}
 
 // wideLeaves is what wideRecursion returns: fib(20) over leaves n+1<<50, which
 // sum to fib(21) times 1<<50 plus fib(20), wrapped.
@@ -9348,7 +9355,7 @@ func continuationRows() []runTest {
 		{name: "leaves the heap as it found it once a generator finishes", program: drainedGenerator(), exits: []string{"resume"}},
 		{name: "suspends across nested guest calls", program: nestedSuspension(), values: []types.Value{types.I32(7 + 40 + 1)}, exits: []string{"bridge", "suspend"}},
 		{name: "keeps an inner handler across a suspension it does not handle", program: innerHandler(), values: []types.Value{types.I32(5 + 100 + 1)}, exits: []string{"bridge", "deopt", "resume"}},
-		{name: "raises resume_throw at the suspension of a suspended continuation", program: throwAtSuspension(), values: []types.Value{types.I32(9 + 1000)}, exits: []string{"bridge", "resume"}},
+		{name: "raises resume_throw at the suspension of a suspended continuation", program: throwAtSuspension(), values: []types.Value{types.I32(9 + 1000)}, exits: []string{"bridge", "suspend", "resume"}},
 		{name: "raises resume_throw in the resumer of a continuation that never started", program: throwUnstarted(), values: []types.Value{types.I32(9 + 2)}, exits: []string{"bridge", "resume"}},
 		{name: "traps a continuation resumed twice", program: resumedTwice(), err: interp.ErrContinuationConsumed, exits: []string{"bridge", "resume"}},
 		{name: "traps a continuation that resumes itself", program: resumesItself(), err: interp.ErrContinuationRunning, exits: []string{"bridge", "resume"}},
@@ -18135,20 +18142,223 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("spends fuel on a loop a catch behind a throw closes", func(t *testing.T) {
+	t.Run("ends a loop of throws", func(t *testing.T) {
 		b := instr.NewBuilder()
 		start, end, catch := b.Label(), b.Label(), b.Label()
-		b.Br(start)
-		b.Bind(catch).Emit(instr.DROP)
-		b.Bind(start).Emit(instr.CONST_GET, 0).Emit(instr.THROW)
-		b.Bind(end)
+		b.Emit(instr.REF_NULL).Bind(catch).Emit(instr.DROP)
+		b.Bind(start).Emit(instr.REF_NULL).Emit(instr.THROW)
+		b.Bind(end).Emit(instr.RETURN)
 		b.Try(start, end, catch, 0)
-		code := assembled(b)
-		prog := program.New(code, program.WithConstants(types.String("x")), program.WithHandlers(b.Handlers()...))
-		vm := interp.MustNew(prog, interp.WithTick(8), interp.WithFuel(1000))
+		loop := withHandlers(t, &types.FunctionType{}, nil, b)
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(loop))
+		for name, opts := range tierOptions {
+			t.Run(name+" on spent fuel", func(t *testing.T) {
+				vm := interp.MustNew(prog, append(slices.Clone(opts), interp.WithFuel(1000))...)
+				defer vm.Close()
+
+				require.ErrorIs(t, vm.Run(context.Background()), interp.ErrFuelExhausted)
+			})
+			t.Run(name+" on a cancel", func(t *testing.T) {
+				vm := interp.MustNew(prog, opts...)
+				ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- vm.Run(ctx) }()
+
+				select {
+				case err := <-done:
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+					require.NoError(t, vm.Close())
+				case <-time.After(time.Minute):
+					t.Fatal("the run does not end")
+				}
+			})
+		}
+	})
+
+	t.Run("refuses in register code an image whose lower frame does not fit", func(t *testing.T) {
+		yield := &types.Tag{Type: &types.FunctionType{}}
+		returns := &types.FunctionType{Returns: []types.Type{types.TypeI32()}}
+		cont := types.NewContinuationType(returns)
+		helper := function(&types.FunctionType{}, nil, func(b *instr.Builder) { b.Emit(instr.SUSPEND, 0).Emit(instr.SUSPEND, 0).Emit(instr.RETURN) })
+		body := func(deep int) *types.Function {
+			return function(returns, []types.Type{types.TypeI32()}, func(b *instr.Builder) {
+				b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.I32_CONST, 1)
+				for range deep {
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD)
+				}
+				for range deep {
+					b.Emit(instr.I32_ADD)
+				}
+				b.Emit(instr.RETURN)
+			})
+		}
+		begin := func(at uint64) *types.Function {
+			return function(&types.FunctionType{Returns: []types.Type{cont}}, nil, func(b *instr.Builder) {
+				got := b.Label()
+				b.Emit(instr.CONST_GET, at).Emit(instr.CONT_NEW).Resume([]uint64{0}, got).Emit(instr.UNREACHABLE)
+				b.Bind(got).Emit(instr.RETURN)
+			})
+		}
+		finish := function(&types.FunctionType{Params: []types.Type{cont}, Returns: []types.Type{types.TypeI32()}}, slices.Repeat([]types.Type{types.TypeI32()}, 200), func(b *instr.Builder) {
+			one, two := b.Label(), b.Label()
+			b.Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, one).Emit(instr.RETURN)
+			b.Bind(one).Resume([]uint64{0}, two).Emit(instr.RETURN)
+			b.Bind(two).Emit(instr.DROP).Emit(instr.I32_CONST, 5).Emit(instr.RETURN)
+		})
+		turn := func(at uint64) []instr.Instruction {
+			return []instr.Instruction{instr.MustNew(instr.CONST_GET, at), instr.MustNew(instr.CALL), instr.MustNew(instr.CONST_GET, 5), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP)}
+		}
+		drop := []instr.Instruction{instr.MustNew(instr.CONST_GET, 4), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP)}
+		code := slices.Concat(turn(3), turn(3), turn(3), drop, drop, drop, turn(4))
+		vm := interp.MustNew(program.New(code, program.WithConstants(helper, body(1), body(300), begin(1), begin(2), finish), program.WithTags(yield), program.WithTypes(cont)),
+			interp.WithThreshold(-1), interp.WithStack(420))
 		defer vm.Close()
 
-		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrFuelExhausted)
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrStackOverflow)
+	})
+
+	t.Run("stores an any value that holds an i64 in an i64 element and field", func(t *testing.T) {
+		array, pair := types.NewArrayType(types.TypeI64()), types.NewStructType(types.NewStructField(types.TypeI64()))
+		set := function(&types.FunctionType{Params: []types.Type{array, pair, types.TypeAny()}, Returns: []types.Type{types.TypeAny(), types.TypeAny()}}, nil, func(b *instr.Builder) {
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_SET)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_FILL)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.STRUCT_SET)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.RETURN)
+		})
+		for name, opts := range tierOptions {
+			t.Run(name, func(t *testing.T) {
+				for _, want := range []int64{5, 1 << 60} {
+					code := slices.Repeat([]instr.Instruction{instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0), instr.MustNew(instr.STRUCT_NEW_DEFAULT, 1), instr.MustNew(instr.I64_CONST, uint64(want)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, 3)
+					vm := interp.MustNew(program.New(code, program.WithConstants(set), program.WithTypes(array, pair)), opts...)
+					defer vm.Close()
+
+					require.NoError(t, vm.Run(context.Background()))
+					for range 3 {
+						s, err := vm.Pop()
+						require.NoError(t, err)
+						require.Equal(t, uint64(want), s.(*types.Struct).Raw(0))
+						a, err := vm.Pop()
+						require.NoError(t, err)
+						require.Equal(t, types.TypedArray[int64]{want, want}, a)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("traps at the write of a string into an i64 array of unknown type", func(t *testing.T) {
+		array := types.NewArrayType(types.TypeI64())
+		for _, tt := range []struct {
+			name  string
+			write func(b *instr.Builder)
+		}{
+			{name: "array.set", write: func(b *instr.Builder) { b.Emit(instr.ARRAY_SET) }},
+			{name: "array.fill", write: func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_FILL) }},
+		} {
+			b := instr.NewBuilder()
+			start, end, catch := b.Label(), b.Label(), b.Label()
+			b.Emit(instr.CONST_GET, 1).Emit(instr.CONST_GET, 1).Emit(instr.STRING_CONCAT).Emit(instr.DROP)
+			b.Bind(start).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 1)
+			tt.write(b)
+			b.Bind(end).Emit(instr.REF_NULL).Emit(instr.RETURN)
+			b.Bind(catch).Emit(instr.RETURN)
+			b.Try(start, end, catch, 2)
+			write := withHandlers(t, &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}, nil, b)
+			// The first calls give the params no type.
+			untyped := []instr.Instruction{instr.MustNew(instr.REF_NULL), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP)}
+			code := append(slices.Repeat(untyped, 2), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL))
+			for name, opts := range tierOptions {
+				t.Run(tt.name+" in "+name, func(t *testing.T) {
+					vm := interp.MustNew(program.New(code, program.WithConstants(write, types.String("x")), program.WithTypes(array)), opts...)
+					defer vm.Close()
+
+					require.NoError(t, vm.Run(context.Background()))
+					got, err := vm.Pop()
+					require.NoError(t, err)
+					require.ErrorIs(t, got.(*types.Error), interp.ErrTypeMismatch)
+				})
+			}
+		}
+	})
+
+	t.Run("numbers more slots and results than a register names", func(t *testing.T) {
+		many := func(n int, first, last types.Type) []types.Type {
+			out := slices.Repeat([]types.Type{types.TypeI32()}, n)
+			out[0], out[n-1] = first, last
+			return out
+		}
+		wide := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, many(1<<16+1, types.TypeAny(), types.TypeI64()), func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7).Emit(instr.RETURN) })
+		b := instr.NewBuilder()
+		start, end, catch := b.Label(), b.Label(), b.Label()
+		b.Bind(start).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 0).Emit(instr.I32_DIV_S).Emit(instr.DROP)
+		b.Bind(end).Emit(instr.REF_NULL)
+		b.Bind(catch).Emit(instr.DROP).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		b.Try(start, end, catch, 1<<16)
+		catches := withHandlers(t, &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}, many(1<<16-1, types.TypeAny(), types.TypeI32()), b)
+		returns := function(&types.FunctionType{Returns: many(1<<16+64, types.TypeI32(), types.TypeI32())}, nil, func(b *instr.Builder) {
+			for k := range 1<<16 + 64 {
+				b.Emit(instr.I32_CONST, uint64(k))
+			}
+			b.Emit(instr.RETURN)
+		})
+		adds := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, 3).Emit(instr.CALL).Emit(instr.I32_ADD).Emit(instr.RETURN)
+		})
+		constants := []types.Value{wide, catches, types.String("x"), returns, adds}
+		for name, opts := range tierOptions {
+			for _, tt := range []struct {
+				name string
+				call []uint64
+				want types.Value
+				// heavy rows take the native compiler more than 3 GB.
+				heavy bool
+			}{
+				{name: "slots", call: []uint64{0}, want: types.I32(7)},
+				{name: "a trap", call: []uint64{2, 1}, want: types.String("x")},
+				{name: "results", call: []uint64{4}, want: types.I32(2*(1<<16+64) - 3), heavy: true},
+			} {
+				if tt.heavy && name == "native" {
+					continue
+				}
+				t.Run(tt.name+" in "+name, func(t *testing.T) {
+					var code []instr.Instruction
+					for range 3 {
+						for _, at := range tt.call {
+							code = append(code, instr.MustNew(instr.CONST_GET, at))
+						}
+						code = append(code, instr.MustNew(instr.CALL))
+					}
+					vm := interp.MustNew(program.New(code, program.WithConstants(constants...)), append(slices.Clone(opts), interp.WithStack(1<<18))...)
+					defer vm.Close()
+
+					require.NoError(t, vm.Run(context.Background()))
+					for range 3 {
+						got, err := vm.Pop()
+						require.NoError(t, err)
+						require.Equal(t, tt.want, got)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("keeps a function its own tail call frees", func(t *testing.T) {
+		// Verify follows no operand past array.new: the i64 names the function
+		// at address 1 without a reference, so its second tail call frees it.
+		frees := function(&types.FunctionType{}, nil, func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW, 0).Emit(instr.DROP).Emit(instr.I64_CONST, 1).Emit(instr.RETURN_CALL)
+		})
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(frees), program.WithTypes(types.NewArrayType(types.TypeAny())))
+		for name, opts := range tierOptions {
+			t.Run(name, func(t *testing.T) {
+				vm := interp.MustNew(prog, opts...)
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+
+				require.NotPanics(t, func() { _ = vm.Run(ctx) })
+			})
+		}
 	})
 
 	t.Run("calls no host function after a cancel in register code", func(t *testing.T) {
@@ -26609,4 +26819,12 @@ func tinyHeap(*testing.T, *program.Program) []interp.Option {
 
 func tightest(t *testing.T, prog *program.Program) []interp.Option {
 	return []interp.Option{interp.WithHeapLimit(fits(t, prog))}
+}
+
+// withHandlers is the function of type typ with the code and handlers of b.
+func withHandlers(t *testing.T, typ *types.FunctionType, locals []types.Type, b *instr.Builder) *types.Function {
+	t.Helper()
+	code, err := b.Assemble()
+	require.NoError(t, err)
+	return &types.Function{Typ: typ, Locals: locals, Code: instr.Marshal(code), Handlers: b.Handlers()}
 }
