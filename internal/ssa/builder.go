@@ -37,6 +37,9 @@ type Builder struct {
 	source uint32
 }
 
+// blockOps is the room a block's first operation reserves.
+const blockOps = 8
+
 // New returns a builder for a named function.
 func New(name string) *Builder {
 	return &Builder{name: name, types: make([]Type, 1)}
@@ -71,6 +74,9 @@ func (b *Builder) At(source uint32) {
 func (b *Builder) Add(block int, operation Operation) {
 	if operation.Source == 0 {
 		operation.Source = b.source
+	}
+	if b.blocks[block].Operations == nil {
+		b.blocks[block].Operations = make([]Operation, 0, blockOps)
 	}
 	b.blocks[block].Operations = append(b.blocks[block].Operations, operation)
 }

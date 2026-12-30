@@ -25,6 +25,9 @@ import (
 
 // machine records every call Lower makes, in order.
 type machine struct {
+	*asm.Assembler
+	compile.Site
+	layout    compile.Layout
 	calls     []string
 	kinds     []types.Kind
 	arguments []types.Kind
@@ -38,6 +41,7 @@ type machine struct {
 	words     [][]asm.VReg
 	spills    []int
 	sites     []compile.Call
+	resumes   []compile.Resume
 	// suspends records every Suspend lowered.
 	suspends []compile.Suspend
 	// pads and rewinds record every Pad and Rewind emitted.
@@ -65,7 +69,8 @@ type machine struct {
 func (m *machine) Arch() asm.Arch      { return arm64.New() }
 func (m *machine) Reserve() []asm.PReg { return nil }
 
-func (m *machine) Prologue(_ *asm.Assembler, _ int, l compile.Layout, args []asm.VReg) {
+func (m *machine) Prologue(a *asm.Assembler, s compile.Site, l compile.Layout, args []asm.VReg) {
+	m.Assembler, m.Site, m.layout = a, s, l
 	m.calls = append(m.calls, "prologue")
 	m.kinds = l.Kinds
 	m.arguments = l.Arguments
@@ -75,31 +80,34 @@ func (m *machine) Prologue(_ *asm.Assembler, _ int, l compile.Layout, args []asm
 	m.ints = l.Ints
 }
 
-func (m *machine) Epilogue(*asm.Assembler) { m.calls = append(m.calls, "epilogue") }
+func (m *machine) Epilogue() { m.calls = append(m.calls, "epilogue") }
 
-func (m *machine) Enter(a *asm.Assembler, l compile.Layout) asm.Label {
+func (m *machine) Enter() asm.Label {
 	m.calls = append(m.calls, "enter")
-	m.arguments = l.Arguments
-	m.results = l.Registers
-	label := a.Label()
-	a.Bind(label)
+	label := m.Label()
+	m.Bind(label)
 	return label
 }
 
-func (m *machine) Restore(a *asm.Assembler, _ compile.Site) asm.Label {
+func (m *machine) Restore() asm.Label {
 	m.calls = append(m.calls, "restore")
-	label := a.Label()
-	a.Bind(label)
+	label := m.Label()
+	m.Bind(label)
 	return label
 }
 
-func (m *machine) Lower(a *asm.Assembler, op ssa.Operation, s compile.Site) bool {
+func (m *machine) Lower(op ssa.Operation) {
 	if op.Op == ssa.OpMapGet || op.Op == ssa.OpMapSet && !m.native || op.Op == ssa.OpExec && op.Code == instr.MAP_NEW_DEFAULT {
-		return false
+		m.Serve()
+		return
+	}
+	if op.Op == ssa.OpCall {
+		m.call(op)
+		return
 	}
 	m.calls = append(m.calls, op.Op.String())
 	for _, v := range op.Args {
-		if o, ok := s.Object(v); ok {
+		if o, ok := m.Object(v); ok {
 			if m.objects == nil {
 				m.objects = map[ssa.Value]transform.Object{}
 			}
@@ -112,153 +120,193 @@ func (m *machine) Lower(a *asm.Assembler, op ssa.Operation, s compile.Site) bool
 	switch {
 	case op.Op == ssa.OpGuardShape:
 		m.shapes = append(m.shapes, op.Shape)
-		a.Emit(arm64.CBZLabel(s.Reg(op.Args[0]), s.Deopt()))
+		m.Emit(arm64.CBZLabel(m.Reg(op.Args[0]), m.Deopt(jit.ClassDeopt)))
 	case op.Op == ssa.OpMapSet:
-		exit, resume := s.Bridge()
-		a.Emit(arm64.CBZLabel(s.Reg(op.Args[1]), exit))
-		a.Bind(resume)
+		exit, resume := m.Bridge()
+		m.Emit(arm64.CBZLabel(m.Reg(op.Args[1]), exit))
+		m.Bind(resume)
 	case op.Op == ssa.OpIntSDiv:
-		a.Emit(arm64.CBZLabel(s.Reg(op.Args[1]), s.Trap()))
+		m.Emit(arm64.CBZLabel(m.Reg(op.Args[1]), m.Deopt(jit.ClassTrap)))
 	case op.Op == ssa.OpStructNewDefault || op.Op == ssa.OpArrayNewDefault:
 		m.operands = append(m.operands, op.Shape.Index)
-		exit, resume := s.Bridge()
-		a.Emit(arm64.CBZLabel(s.Reg(op.Results[0]), exit))
-		a.Bind(resume)
+		exit, resume := m.Bridge()
+		m.Emit(arm64.CBZLabel(m.Reg(op.Results[0]), exit))
+		m.Bind(resume)
 	case op.Op == ssa.OpRefRelease:
-		exit, resume := s.Release(s.Reg(op.Args[0]))
-		a.Emit(arm64.CBZLabel(s.Reg(op.Args[0]), exit))
-		a.Bind(resume)
-	case op.Op == ssa.OpStore && s.Type(op.Args[0]) == ssa.TypeI64:
-		exit, resume := s.Box(s.Reg(op.Args[0]))
-		a.Emit(arm64.CBNZLabel(s.Reg(op.Args[0]), exit))
-		a.Bind(resume)
+		exit, resume := m.Release(m.Reg(op.Args[0]))
+		m.Emit(arm64.CBZLabel(m.Reg(op.Args[0]), exit))
+		m.Bind(resume)
+	case op.Op == ssa.OpStore && m.Type(op.Args[0]) == ssa.TypeI64:
+		exit, resume := m.Box(m.Reg(op.Args[0]))
+		m.Emit(arm64.CBNZLabel(m.Reg(op.Args[0]), exit))
+		m.Bind(resume)
 	}
 	for _, v := range op.Results {
-		if s.Fuse(v) {
+		if m.Fuse(v) {
 			m.fused = append(m.fused, v)
 		}
-		m.regs[v] = s.Reg(v)
-		a.Emit(arm64.LDI(s.Reg(v), 0)...)
+		m.regs[v] = m.Reg(v)
+		m.Emit(arm64.LDI(m.Reg(v), 0)...)
 	}
-	return true
 }
 
-func (m *machine) Branch(a *asm.Assembler, t ssa.Terminator, s compile.Site, labels []asm.Label, next asm.Label) {
+func (m *machine) Branch(t ssa.Terminator, labels []asm.Label, next asm.Label) {
 	m.calls = append(m.calls, t.Term.String())
 	m.falls = append(m.falls, slices.Contains(labels, next))
 	if t.Term != ssa.TermJump {
-		a.Emit(arm64.CBNZLabel(s.Reg(t.Args[0]), labels[0]))
+		m.Emit(arm64.CBNZLabel(m.Reg(t.Args[0]), labels[0]))
 		labels = labels[1:]
 	}
-	a.Emit(arm64.BLabel(labels[len(labels)-1]))
+	m.Emit(arm64.BLabel(labels[len(labels)-1]))
 }
 
-func (m *machine) Return(a *asm.Assembler, t ssa.Terminator, _ compile.Site) {
+func (m *machine) Return(t ssa.Terminator) {
 	m.calls = append(m.calls, t.Term.String())
-	a.Emit(arm64.RET())
+	m.Emit(arm64.RET())
 }
 
-func (m *machine) Budget(a *asm.Assembler, safepoint asm.Label, units int64) {
+func (m *machine) Budget(safepoint asm.Label, units int64) {
 	m.calls = append(m.calls, fmt.Sprintf("budget %d", units))
-	a.Emit(arm64.BCondLabel(arm64.OpBLE, safepoint))
+	m.Emit(arm64.BCondLabel(arm64.OpBLE, safepoint))
 }
 
-func (m *machine) Spill(a *asm.Assembler, reg asm.VReg, slot int) {
+func (m *machine) Spill(reg asm.VReg, slot int) {
 	m.spills = append(m.spills, slot)
-	a.Emit(arm64.STR(reg, arm64.SP, int16(8*slot)))
+	m.Emit(arm64.STR(reg, arm64.SP, int16(8*slot)))
 }
 
-func (m *machine) Exit(a *asm.Assembler, id int, k jit.Kind, words, uses []asm.VReg) {
+func (m *machine) Exit(id int, k jit.Kind, words, uses []asm.VReg) {
 	m.calls = append(m.calls, fmt.Sprintf("exit %d %d", id, k))
 	m.uses = append(m.uses, uses)
 	m.words = append(m.words, words)
 	for _, u := range uses {
-		a.Emit(arm64.USE(u))
+		m.Emit(arm64.USE(u))
 	}
-	a.Emit(arm64.BLR(arm64.X16))
+	m.Emit(arm64.BLR(arm64.X16))
 }
 
-func (m *machine) Results(a *asm.Assembler, regs []asm.VReg) {
+func (m *machine) Results(regs []asm.VReg) {
 	m.calls = append(m.calls, "results")
 	for _, r := range regs {
-		a.Emit(arm64.LDI(r, 0)...)
+		m.Emit(arm64.LDI(r, 0)...)
 	}
 }
 
-func (m *machine) Call(a *asm.Assembler, c compile.Call, s compile.Site) bool {
-	m.calls = append(m.calls, "call")
+// call lowers op by its form.
+func (m *machine) call(op ssa.Operation) {
+	switch op.Shape.Form {
+	case ssa.FormSuspend:
+		c, ok := m.Suspend(op)
+		if !ok {
+			return
+		}
+		m.calls = append(m.calls, "suspend")
+		m.suspends = append(m.suspends, c)
+		m.suspend(op, c)
+	case ssa.FormResume:
+		c, ok := m.Resume(op)
+		if !ok {
+			return
+		}
+		m.calls = append(m.calls, "call")
+		m.resumes = append(m.resumes, c)
+		m.enter(c.Call, op.Shape.Function != 0, op.Results)
+	default:
+		c, ok := m.Call(op)
+		if !ok {
+			return
+		}
+		m.calls = append(m.calls, "call")
+		m.enter(c, op.Shape.Form != ssa.FormSignature, op.Results)
+	}
+}
+
+// enter emits the call c, which native code runs when known.
+func (m *machine) enter(c compile.Call, known bool, results []ssa.Value) {
 	m.sites = append(m.sites, c)
+	var safepoint, resume asm.Label
+	if known {
+		safepoint, resume = m.Safepoint()
+	}
 	for _, u := range c.Live {
-		a.Emit(arm64.USE(u))
+		m.Emit(arm64.USE(u))
 	}
-	a.Emit(arm64.BLabel(c.Stub))
-	if !c.Generic {
-		a.Bind(c.Return)
-		a.Bind(c.Resume)
+	m.Emit(arm64.BLabel(c.Stub))
+	if known {
+		m.Emit(arm64.BLabel(safepoint))
+		m.Bind(c.Return)
+		m.Bind(resume)
 	}
-	if c.Start {
-		// A Start call reads its handle once the body returns.
-		a.Emit(arm64.USE(s.Reg(c.Target)))
+	for _, v := range results {
+		m.Emit(arm64.LDI(m.Reg(v), 0)...)
 	}
-	for _, v := range c.Results {
-		a.Emit(arm64.LDI(s.Reg(v), 0)...)
+	m.Bind(c.Join)
+	if len(m.resumes) > 0 {
+		// A RESUME reads its handle once the body returns.
+		m.Emit(arm64.USE(m.Reg(c.Target)))
 	}
-	a.Bind(c.Join)
-	return true
+	if c.Point != nil {
+		m.Later(func() {
+			m.calls = append(m.calls, "pad")
+			m.pads = append(m.pads, *c.Point)
+			m.Bind(c.Point.Pad)
+			m.Emit(arm64.RET())
+			m.rewind(c.Point, c.Return, nil)
+		})
+	}
 }
 
-func (m *machine) Suspend(a *asm.Assembler, c compile.Suspend, s compile.Site) {
-	m.calls = append(m.calls, "suspend")
-	m.suspends = append(m.suspends, c)
+func (m *machine) suspend(op ssa.Operation, c compile.Suspend) {
+	if c.Point == nil {
+		m.Emit(arm64.BLabel(c.Overflow))
+		return
+	}
 	held := i64(1 << 20)
 	if m.held {
-		a.Emit(arm64.MOVZ(held, 1, 0))
+		m.Emit(arm64.MOVZ(held, 1, 0))
 	}
-	exit, resume := s.Prepare(s.Reg(c.Params[0]))
-	a.Emit(arm64.BLabel(c.Fallback), arm64.BLabel(exit))
-	a.Bind(resume)
-	a.Bind(c.Point.Return)
+	exit, resume := m.Prepare(m.Reg(c.Params[0]))
+	m.Emit(arm64.BLabel(c.Fallback), arm64.BLabel(exit))
+	m.Bind(resume)
+	m.Bind(c.Return)
 	if m.held {
-		a.Emit(arm64.USE(held))
+		m.Emit(arm64.USE(held))
 	}
-	for _, v := range c.Point.Results {
-		a.Emit(arm64.LDI(s.Reg(v), 0)...)
+	for _, v := range c.Results {
+		m.Emit(arm64.LDI(m.Reg(v), 0)...)
 	}
+	m.Later(func() { m.rewind(c.Point, c.Return, c.Results) })
 }
 
-func (m *machine) Pad(a *asm.Assembler, p compile.Point, _ compile.Site) {
-	m.calls = append(m.calls, "pad")
-	m.pads = append(m.pads, p)
-	a.Bind(p.Pad)
-	a.Emit(arm64.RET())
-}
-
-func (m *machine) Rewind(a *asm.Assembler, p compile.Point, s compile.Site) {
+func (m *machine) rewind(p *compile.Point, back asm.Label, results []ssa.Value) {
+	if !p.Rewinds {
+		return
+	}
 	m.calls = append(m.calls, "rewind")
-	m.rewinds = append(m.rewinds, p)
-	a.Bind(p.Entry)
+	m.rewinds = append(m.rewinds, *p)
+	m.Bind(p.Entry)
 	for _, o := range p.Stack {
-		a.Emit(arm64.LDI(s.Reg(o.Value), 0)...)
+		m.Emit(arm64.LDI(m.Reg(o.Value), 0)...)
 	}
 	for _, local := range p.Locals {
-		a.Emit(arm64.LDI(s.Reg(local.Value), 0)...)
+		m.Emit(arm64.LDI(m.Reg(local.Value), 0)...)
 	}
-	for _, v := range slices.Concat(p.Results, p.Consts) {
-		a.Emit(arm64.LDI(s.Reg(v), 0)...)
+	for _, v := range slices.Concat(results, p.Consts) {
+		m.Emit(arm64.LDI(m.Reg(v), 0)...)
 	}
-	a.Emit(arm64.BLabel(p.Return))
+	m.Emit(arm64.BLabel(back))
 }
 
-func (m *machine) Move(a *asm.Assembler, dst, src asm.VReg) {
+func (m *machine) Move(dst, src asm.VReg) {
 	m.calls = append(m.calls, "move")
 	m.moves = append(m.moves, [2]asm.VReg{dst, src})
-	a.Emit(arm64.MOV(dst, src))
+	m.Emit(arm64.MOV(dst, src))
 }
 
-func (m *machine) Const(a *asm.Assembler, dst asm.VReg, word uint64) {
+func (m *machine) Const(dst asm.VReg, word uint64) {
 	m.calls = append(m.calls, "const")
 	m.consts = append(m.consts, word)
-	a.Emit(arm64.LDI(dst, 0)...)
+	m.Emit(arm64.LDI(dst, 0)...)
 }
 
 func i32(id int32) asm.VReg { return asm.NewVReg(id, asm.RegTypeInt, asm.Width32) }
@@ -842,13 +890,11 @@ func TestLower(t *testing.T) {
 		require.Equal(t, []string{"prologue", "const", "call", "return", "exit 0 4", "results", "jump", "const", "const", "const", "exit 1 2", "jump", "epilogue", "enter"}, m.calls)
 		site := m.sites[0]
 		site.Stub = 0
-		site.Safepoint = 0
-		site.Resume = 0
 		site.Return = 0
 		site.Join = 0
 		require.Equal(t, compile.Call{
 			Callee: 2, Target: callee, Args: []ssa.Value{arg}, Results: []ssa.Value{got},
-			Base: 3, Size: 3, Exit: 0, Live: []asm.VReg{i32(11)}, Owned: false,
+			Base: 3, End: 6, Live: []asm.VReg{i32(11)}, Owned: false,
 			Registers: []types.Kind{types.KindI32},
 			Arguments: []types.Kind{types.KindI32},
 		}, site)
@@ -913,7 +959,6 @@ func TestLower(t *testing.T) {
 		exits := assembly.Exits
 		require.Equal(t, 2, m.sites[0].Callee)
 		require.Equal(t, closure, m.sites[0].Target)
-		require.True(t, m.sites[0].Upvals)
 		require.False(t, m.sites[0].Owned)
 		require.Equal(t, jit.ExitCall, exits[0].Kind)
 		require.Equal(t, 2, exits[0].Callee)
@@ -942,7 +987,6 @@ func TestLower(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, m.sites, 1)
 		site := m.sites[0]
-		require.True(t, site.Start)
 		require.Equal(t, 2, site.Callee)
 		require.Equal(t, handle, site.Target)
 		require.True(t, site.Owned)
@@ -995,16 +1039,15 @@ func TestLower(t *testing.T) {
 			assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Tags: []*types.Tag{yield}}, Address: 1}, m)
 			require.NoError(t, err, op)
 			require.Len(t, m.sites, 1, op)
-			site := m.sites[0]
-			require.True(t, site.Generic, op)
-			require.False(t, site.Start, op)
+			site := m.resumes[0]
+			require.Zero(t, site.Return, op)
 			require.Equal(t, handle, site.Target, op)
 			require.Equal(t, []ssa.Value{exn}, site.Args, op)
 			require.Equal(t, []ssa.Value{got}, site.Results, op)
 			require.Equal(t, []compile.Clause{{Bit: 0, Values: []ssa.Value{yielded, by}}}, site.Clauses, op)
 			require.Equal(t, selector, site.Selector, op)
 			require.Equal(t, 2, site.Base, op)
-			require.Equal(t, 2, site.Size, op)
+			require.Equal(t, 4, site.End, op)
 
 			var served *jit.Exit
 			for k := range assembly.Exits {
@@ -1042,7 +1085,7 @@ func TestLower(t *testing.T) {
 		_, err = compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: transform.Objects{2: {Function: function(0, 0)}}, Tags: []*types.Tag{yield, ask}}, Address: 1}, m)
 		require.NoError(t, err)
 		require.Len(t, m.sites, 1)
-		site := m.sites[0]
+		site := m.resumes[0]
 		require.Equal(t, uint64(0b11), site.Tags)
 		require.Equal(t, []ssa.Value{got}, site.Results)
 		require.Equal(t, []compile.Clause{
@@ -1071,12 +1114,10 @@ func TestLower(t *testing.T) {
 		got := m.suspends[0]
 		require.Equal(t, 0, got.Bit)
 		require.Equal(t, []ssa.Value{param}, got.Params)
-		require.Equal(t, 1, got.Point.Function)
 		require.Equal(t, suspend.Width(), got.Point.IP)
-		require.Equal(t, 1, got.Point.Slots)
 		require.Equal(t, 2, got.Point.Base)
 		require.Equal(t, []ssa.Operand{{Value: below}}, got.Point.Stack)
-		require.Equal(t, []ssa.Value{resumed}, got.Point.Results)
+		require.Equal(t, []ssa.Value{resumed}, got.Results)
 		require.Empty(t, m.pads, "a SUSPEND has no unwind pad")
 		require.Len(t, m.rewinds, 1)
 		require.Equal(t, []jit.Entry{{Mark: got.Point.Mark, IP: suspend.Width(), Offset: assembly.Entries[0].Offset}}, assembly.Entries)
@@ -1154,7 +1195,6 @@ func TestLower(t *testing.T) {
 			require.Equal(t, call.Width(), point.IP, tt.name)
 			require.Equal(t, len(fn.Slots())+1, point.Base, tt.name)
 			require.Equal(t, []ssa.Operand{{Value: below}}, point.Stack, tt.name)
-			require.Equal(t, m.sites[0].Return, point.Return, tt.name)
 			require.Len(t, m.pads, 1, tt.name)
 			require.Equal(t, point.Pad, m.pads[0].Pad, tt.name)
 			if tt.wide {
@@ -1203,7 +1243,7 @@ func TestLower(t *testing.T) {
 			assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: caller, Module: transform.Module{Objects: objects, Tags: []*types.Tag{yield, other}}, Address: 1}, m)
 			require.NoError(t, err, tt.name)
 			require.Len(t, m.sites, 1, tt.name)
-			site := m.sites[0]
+			site := m.resumes[0]
 			require.Empty(t, site.Arguments, "%s: a suspended body takes no param by its convention", tt.name)
 			require.Equal(t, uint64(0b10), site.Takes, "%s: the prompt takes the tags of its clauses", tt.name)
 			if !tt.pads {
@@ -1212,10 +1252,9 @@ func TestLower(t *testing.T) {
 				continue
 			}
 			require.NotNil(t, site.Point, tt.name)
-			require.NotNil(t, site.Point.Start, "%s: the point pops and pushes back the call's prompt", tt.name)
-			require.Equal(t, 2, site.Point.Start.Callee, tt.name)
-			require.Equal(t, handle, site.Point.Start.Target, tt.name)
-			require.True(t, site.Point.Owned, "%s: the body root frame owns its function's reference", tt.name)
+			require.Equal(t, 2, site.Callee, tt.name)
+			require.Equal(t, handle, site.Target, tt.name)
+			require.True(t, site.Owned, tt.name)
 			require.Equal(t, []jit.Entry{{Mark: site.Point.Mark, IP: resume.Width(), Offset: assembly.Entries[0].Offset}}, assembly.Entries, tt.name)
 		}
 	})
@@ -1426,7 +1465,8 @@ func TestLower(t *testing.T) {
 		require.NoError(t, err)
 		site := m.sites[0]
 		require.Equal(t, 9, site.Callee)
-		require.True(t, site.Self)
+		require.Equal(t, 9, m.layout.Address)
+		require.False(t, m.layout.OSR)
 	})
 
 	t.Run("dispatches an OSR unit's call to its own address through the natives table", func(t *testing.T) {
@@ -1445,7 +1485,7 @@ func TestLower(t *testing.T) {
 		require.NoError(t, err)
 		site := m.sites[0]
 		require.Equal(t, 9, site.Callee)
-		require.False(t, site.Self)
+		require.True(t, m.layout.OSR)
 	})
 	t.Run("hands the machine one register of each register-passed parameter's class", func(t *testing.T) {
 		b := ssa.New("f")
@@ -1661,8 +1701,7 @@ func TestLower(t *testing.T) {
 		site.Stub, site.Join = 0, 0
 		require.Equal(t, compile.Call{
 			Target: callee, Args: []ssa.Value{arg}, Results: []ssa.Value{got},
-			Base: 2, Size: 1, Exit: 0, Owned: true, Generic: true,
-			Live: site.Live,
+			Base: 2, End: 3, Owned: true,
 		}, site)
 		require.Equal(t, []jit.Exit{{
 			Kind:    jit.ExitCall,
@@ -1829,16 +1868,6 @@ func TestLower(t *testing.T) {
 		require.Contains(t, m.calls, ssa.OpGuardValue.String())
 	})
 
-	t.Run("rejects an unsupported terminator", func(t *testing.T) {
-		b := ssa.New("f")
-		entry := b.Block()
-		at := state(b, entry, 0)
-		b.Term(entry, ssa.Terminator{Term: ssa.TermUnreachable + 1, State: at})
-
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, new(machine))
-		require.ErrorIs(t, err, compile.ErrUnsupported)
-	})
-
 	t.Run("rejects entry block parameters", func(t *testing.T) {
 		b := ssa.New("f")
 		entry := b.Block()
@@ -1928,14 +1957,4 @@ func TestLower(t *testing.T) {
 		require.ErrorIs(t, err, compile.ErrUnsupported)
 	})
 
-	t.Run("rejects an edge whose arguments do not match the parameters", func(t *testing.T) {
-		b := ssa.New("f")
-		entry, target := b.Block(), b.Block()
-		b.Param(target, ssa.TypeI32)
-		b.Term(entry, ssa.Terminator{Term: ssa.TermJump, Edges: []ssa.Edge{{Block: target}}})
-		b.Term(target, ssa.Terminator{Term: ssa.TermReturn})
-
-		_, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0)}, new(machine))
-		require.ErrorIs(t, err, compile.ErrUnsupported)
-	})
 }

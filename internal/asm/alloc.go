@@ -126,8 +126,10 @@ func (a *allocator) intervals() []*interval {
 	// Blocks are walked last first, each backwards, so ranges arrive in
 	// descending order; end is where a live value's open range ends.
 	end := make([]int, len(ivs))
+	var live set
 	for b := len(lv.blocks) - 1; b >= 0; b-- {
-		live, first, last := slices.Clone(lv.out[b]), lv.blocks[b][0], lv.blocks[b][1]-1
+		first, last := lv.blocks[b][0], lv.blocks[b][1]-1
+		live = append(live[:0], lv.out[b]...)
 		for n := range live.all() {
 			end[n] = def(last)
 		}
@@ -174,7 +176,8 @@ func (a *allocator) intervals() []*interval {
 // point.
 func (a *allocator) liveness() liveness {
 	lv := liveness{rows: make([]access, len(a.insts))}
-	numbers := map[value]int{}
+	numbers := make(map[value]int, a.next)
+	lv.values = make([]value, 0, a.next)
 	for row := range a.insts {
 		inst, r := &a.insts[row], &lv.rows[row]
 		written := a.arch.Writes(*inst)
@@ -202,8 +205,9 @@ func (a *allocator) liveness() liveness {
 	words := (len(lv.values) + 63) / 64
 	lv.in, lv.out = make([]set, len(lv.blocks)), make([]set, len(lv.blocks))
 	kill := make([]set, len(lv.blocks))
+	sets := make(set, 3*words*len(lv.blocks))
 	for b, blk := range lv.blocks {
-		lv.in[b], lv.out[b], kill[b] = make(set, words), make(set, words), make(set, words)
+		lv.in[b], lv.out[b], kill[b], sets = sets[:words], sets[words:2*words], sets[2*words:3*words], sets[3*words:]
 		for row := blk[1] - 1; row >= blk[0]; row-- {
 			r := lv.rows[row]
 			if r.writes {
@@ -598,13 +602,14 @@ func vreg(v value) VReg {
 // register returns the register an operand names, looking through a memory
 // operand to its base, or nil.
 func register(op Operand) Reg {
+	if m, ok := op.(MemOperand); ok {
+		op = m.Base
+	}
 	switch op := op.(type) {
 	case VRegOperand:
 		return op.Reg
 	case PRegOperand:
 		return op.Reg
-	case MemOperand:
-		return register(op.Base)
 	default:
 		return nil
 	}

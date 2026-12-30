@@ -73,6 +73,11 @@ type Assembly struct {
 	// (transform.Borrows); nil for an OSR unit, whose stack-code-entered frame
 	// owns every slot.
 	Borrows []bool
+	// Worth is the most work, in units, between two exits that native code of
+	// its loops and callees would not do for one entry each when this code
+	// rests: a pass over each loop, a return, and PriceCall for each loop and
+	// each native call.
+	Worth int64
 }
 
 // Site is one native call: Offset is its return address as a byte offset

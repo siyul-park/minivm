@@ -4516,6 +4516,68 @@ func fallingLoop(body []instr.Instruction) func(*testing.T) *program.Program {
 	}
 }
 
+// warmCalls*warmEach back edges warm sum's own loop-header OSR site
+// across calls too few (warmCalls) to ever reach its entry-0 CALL
+// threshold on their own, so entry-0 never compiles: the final call
+// starts in stack code and can only enter native code through OSR, mid-call,
+// once the site resolves.
+func midCallHeader(refused bool) func(*testing.T) *program.Program {
+	return func(t *testing.T) *program.Program {
+		t.Helper()
+		const warmEach, n = 300, 2000
+		sum := sumFunction(t)
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, uint64(warmCalls)).Emit(instr.I32_GE_S).BrIf(done)
+		if refused {
+			b.Append(refuse()...)
+		}
+		b.Emit(instr.I32_CONST, uint64(warmEach)).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
+		b.Br(loop)
+		b.Bind(done).Emit(instr.I32_CONST, uint64(n)).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		return program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(sum))
+	}
+}
+
+// allocatingCaller makes 30 strings and calls a function that loops 64 times,
+// rounds times.
+func allocatingCaller(rounds uint64) func(*testing.T) *program.Program {
+	return func(*testing.T) *program.Program {
+		body := function(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, []types.Type{types.TypeI32()}, func(b *instr.Builder) {
+			repeated(b, 64, func() {})
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		})
+		code := assembledBy(func(b *instr.Builder) {
+			work := func() {
+				for range 30 {
+					b.Emit(instr.CONST_GET, 1).Emit(instr.CONST_GET, 1).Emit(instr.STRING_CONCAT).Emit(instr.DROP)
+				}
+				b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
+			}
+			if rounds == 1 {
+				work()
+			} else {
+				repeated(b, rounds, work)
+			}
+			b.Emit(instr.I32_CONST, 1)
+		})
+		return program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(body, types.String("a")))
+	}
+}
+
+// repeated emits a loop that runs body n times, counting in local 0.
+func repeated(b *instr.Builder, n uint64, body func()) {
+	loop, done := b.Label(), b.Label()
+	b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+	body()
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+	b.Bind(done)
+}
+
 // wideArgument adds the low word of an i64 accumulator beyond the inline
 // range over 200 calls of a callee that borrows it as an any.
 func wideArgument() *program.Program {
@@ -9260,6 +9322,14 @@ func switchedConstants(body *types.Function, yield *types.Tag) []types.Value {
 	return slices.Concat([]types.Value{body, nest, nested}, awaits, []types.Value{answer, borrow, wide, types.String("x"), hosted, invoke, apply, throwing})
 }
 
+// work counts local from 0 to 64, which pays for the native entry that does it.
+func work(b *instr.Builder, local uint64) {
+	loop := b.Label()
+	b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, local)
+	b.Bind(loop).Emit(instr.LOCAL_GET, local).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_TEE, local)
+	b.Emit(instr.I32_CONST, 64).Emit(instr.I32_LT_S).BrIf(loop)
+}
+
 // assembled are the instructions of b.
 func assembled(b *instr.Builder) []instr.Instruction {
 	code, err := b.Assemble()
@@ -12525,7 +12595,9 @@ func TestWithThreshold(t *testing.T) {
 			{"a callee reached only from native code is compiled beside its caller", hotCallee(true), 1, 8, 100, 0, 0, 2},
 			// The module start is a site like any other, and its native code
 			// makes every call of the run.
-			{"a loop header is entered mid-call", midCallHeader, 1000, 8, 1, 0, 0, 0},
+			{"a loop whose module compiles is called natively", midCallHeader(false), 1000, 8, 1, 0, 0, 0},
+			// The module never compiles: each warm call and the last enter.
+			{"a loop header is entered mid-call", midCallHeader(true), 1000, 8, warmCalls + 1, 0, 0, 0},
 			{"a loop header the JIT cannot compile stays in stack code", uncompilableHeader, 1, 64, 0, 0, 0, 0},
 			{"a caller enters while its closure callee is pending", pendingClosure, 16, 64, 1, 1, 0, 0},
 			{"a closure body reached only from native code is compiled", closureFromNative, 1, 64, 1, 1, 0, 0},
@@ -12533,9 +12605,11 @@ func TestWithThreshold(t *testing.T) {
 			// apply's callee refuted, every crossing costs more than the code
 			// it enters saves, and the program rests in stack code.
 			{"a speculated callee a second function refutes", refutedCallee, 1, 512, 0, 0, 0, 0},
+			// Callees with work of their own pay: each call enters one.
+			{"a callee of a refuted site that pays for its entry", refutedWork, 1, 48, 200, 0, 0, 5},
 			// The deopt that records the callee drops the code of the function
-			// calling it, which the module calls while it waits 2^16 units.
-			{"a closure callee's site native code records", closureSite, 1, 8, 1, 0, 50, 0},
+			// calling it, which waits 2^16 units before it compiles again.
+			{"a closure callee's site native code records", closureSite, 1, 1200, 1, 0, 0, 4},
 		}
 		for _, tt := range tests {
 			got, profiler := judged(t, tt.program(t), tt.threshold, tt.warm)
@@ -12612,6 +12686,9 @@ func TestWithThreshold(t *testing.T) {
 			// Each call bridges the two string operations it makes.
 			{"a callee its own calls pay for", amortized, each("bridge", 2*amortizedCalls)},
 			{"a caller its served calls outweigh", servedCalls, givenUp},
+			// Its callee's work pays for the callee alone, which stays native.
+			{"a module that allocates beside a hot callee", allocatingCaller(1), record{entries: settledRuns}},
+			{"a module loop that allocates beside a hot callee", allocatingCaller(4), record{entries: 4 * settledRuns}},
 			{"a loop header that always bridges", iterating, givenUp},
 			// It falls back to stack code at each resume it makes.
 			{"a module that suspends each run", resumer, givenUp},
@@ -13548,6 +13625,9 @@ func TestWithThreshold(t *testing.T) {
 			// Refutations that teach nothing give the code up: it is entered no
 			// more.
 			require.Equal(t, tt.native, entries[runs-1] > entries[runs-2], tt.name)
+			if tt.host != nil {
+				require.Positive(t, exitsOf(profiler)["bridge"], "%s: the recompiled code ran", tt.name)
+			}
 		}
 	})
 
@@ -14585,7 +14665,7 @@ func TestWithThreshold(t *testing.T) {
 				exits:     map[string]float64{},
 			},
 			{
-				name: "a generator whose host call nests a native run that abandons",
+				name: "a generator whose host call nests a run agrees with stack code",
 				step: func(b *instr.Builder) {
 					skip := b.Label()
 					b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.I32_NE).BrIf(skip)
@@ -14594,9 +14674,8 @@ func TestWithThreshold(t *testing.T) {
 				},
 			},
 			{
-				name:  "a nested generator whose inner body traps under its handler once resumed",
-				step:  resumed(14),
-				exits: map[string]float64{"deopt": 1},
+				name: "a nested generator whose inner body traps once resumed agrees with stack code",
+				step: resumed(14),
 			},
 			{
 				name: "a nested generator under a hook",
@@ -15008,6 +15087,52 @@ func TestWithThreshold(t *testing.T) {
 		require.NoError(t, runErr)
 		require.Equal(t, types.I32(16), got)
 		require.Equal(t, counts, now[:len(counts)], "run %d", runs)
+	})
+
+	t.Run("throws at a suspension native code wrote over an image of register code", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const wide = 1 << 60
+		i64 := types.TypeI64()
+		// The body holds a wide i64 across its suspensions and returns it once
+		// one of them throws.
+		b := instr.NewBuilder()
+		loop, to, catch := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.I64_CONST, wide).Emit(instr.LOCAL_SET, 0)
+		b.Bind(loop).Emit(instr.SUSPEND, 0).Bind(to).Br(loop)
+		b.Bind(catch).Emit(instr.DROP).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+		b.Try(loop, to, catch, 1)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		body := &types.Function{Typ: &types.FunctionType{Returns: []types.Type{i64}}, Locals: []types.Type{i64}, Code: instr.Marshal(code), Handlers: b.Handlers()}
+
+		// Only the stack holds the handle, so that native code writes the next
+		// image over the last one, without a handle of its own.
+		b = instr.NewBuilder()
+		step, got, done := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW)
+		b.Bind(step).Resume([]uint64{0}, got).Br(done)
+		b.Bind(got).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_TEE, 0).Emit(instr.I32_CONST, 20).Emit(instr.I32_LT_S).BrIf(step)
+		b.Emit(instr.I32_CONST, 7).Emit(instr.SWAP).ResumeThrow(nil)
+		b.Bind(done)
+		code, err = b.Assemble()
+		require.NoError(t, err)
+		vm := interp.MustNew(program.New(code, program.WithLocals(types.TypeI32()), program.WithTags(&types.Tag{Name: "yield", Type: &types.FunctionType{}}), program.WithConstants(body)),
+			interp.WithThreshold(1), interp.WithQueue(0))
+		defer vm.Close()
+
+		require.NoError(t, vm.Run(context.Background()))
+		got64, err := vm.Pop()
+		require.NoError(t, err)
+		require.Equal(t, types.I64(wide), got64)
+		cells := 0
+		for addr := 1; addr < vm.HeapLen(); addr++ {
+			if count, _ := vm.RefCount(addr); count > 0 {
+				if v, _ := vm.Load(addr); v == types.Value(types.I64(wide)) {
+					cells++
+				}
+			}
+		}
+		require.Zero(t, cells, "the image's cell is released")
 	})
 
 	t.Run("serves a RESUME_THROW at a natively switched body's suspension", func(t *testing.T) {
@@ -25941,6 +26066,19 @@ func dynamicSites(*testing.T) *program.Program { return indirectFibCallsProgram(
 
 func refutedCallee(t *testing.T) *program.Program { return applyProgram(t, 3000) }
 
+// refutedWork is refutedCallee with callees that loop.
+func refutedWork(t *testing.T) *program.Program {
+	prog := applyProgram(t, 100)
+	i32 := []types.Type{types.TypeI32()}
+	for k, op := range []instr.Opcode{instr.I32_ADD, instr.I32_SUB} {
+		prog.Constants[1+k] = function(&types.FunctionType{Params: i32, Returns: i32}, i32, func(b *instr.Builder) {
+			work(b, 1)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(op).Emit(instr.RETURN)
+		})
+	}
+	return prog
+}
+
 func nativeOnlyCallee(t *testing.T) *program.Program {
 	t.Helper()
 	b := instr.NewBuilder()
@@ -25954,28 +26092,6 @@ func nativeOnlyCallee(t *testing.T) *program.Program {
 	code, err := b.Assemble()
 	require.NoError(t, err)
 	return program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(incFunction()))
-}
-
-// warmCalls*warmEach back edges warm sum's own loop-header OSR site
-// across calls too few (warmCalls) to ever reach its entry-0 CALL
-// threshold on their own, so entry-0 never compiles: the final call
-// starts in stack code and can only enter native code through OSR, mid-call,
-// once the site resolves.
-func midCallHeader(t *testing.T) *program.Program {
-	t.Helper()
-	const warmEach, n = 300, 2000
-	sum := sumFunction(t)
-	b := instr.NewBuilder()
-	loop, done := b.Label(), b.Label()
-	b.Bind(loop)
-	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, uint64(warmCalls)).Emit(instr.I32_GE_S).BrIf(done)
-	b.Emit(instr.I32_CONST, uint64(warmEach)).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.DROP)
-	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
-	b.Br(loop)
-	b.Bind(done).Emit(instr.I32_CONST, uint64(n)).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
-	code, err := b.Assemble()
-	require.NoError(t, err)
-	return program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(sum))
 }
 
 func uncompilableHeader(t *testing.T) *program.Program {

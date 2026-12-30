@@ -31,7 +31,7 @@ Encoders MUST accept the architecture-neutral instruction representation and MUS
 
 The trampoline (`internal/jit/enter_<arch>.s`) `MUST` satisfy the `jit.State`, `jit.Enter` / `jit.Resume`, and exit-stub contracts in `jit-internals.md`, and its context register `MUST` be the lowering's `Ctx`.
 
-A `compile.Machine` implementation MUST return the concrete target type from one exported constructor (see `arm64.New`) and MUST decline (return `false` from `Lower`) rather than emit incorrect code for an operation it does not support — `compile.Lower` bridges that operation into the interpreter through `ExitBridge` instead.
+A `compile.Machine` implementation MUST return the concrete target type from one exported constructor (see `arm64.New`) and MUST call `compile.Site.Serve` rather than emit incorrect code for an operation it does not support: `compile.Lower` then bridges it into the interpreter through `ExitBridge`, or refuses the function.
 
 ## Platform
 

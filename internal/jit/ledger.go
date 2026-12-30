@@ -14,6 +14,8 @@ type Ledger struct {
 const (
 	// Scale is the ledger's fixed-point resolution: a work unit is Scale debt.
 	Scale = 8
+	// PriceCall is the price of a call one tier runs for the other.
+	PriceCall int64 = Scale * 7 / 2
 	// slack is how far the ledger's debt or credit may run, 64 work units:
 	// warm-up and bursts of exits pass, a sustained loss does not.
 	slack = 64 * Scale
