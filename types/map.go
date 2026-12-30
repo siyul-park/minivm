@@ -452,6 +452,8 @@ func (m *Map) release(key, value Boxed) {
 // first tombstone on the probe or else the empty slot that ended it; and the
 // control byte and table word of key. A NaN key never hits; it probes from the
 // home of the position an insert would give it.
+//
+//lighthouse:disable-next-line design/signature-size -- Store and Swap insert with the slot, tag and word of the same probe; splitting it would probe twice
 func (m *Map) find(key Boxed) (hit, free int, tag byte, word uint64) {
 	match := matchWord
 	var base uint64

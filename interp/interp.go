@@ -30,6 +30,8 @@ import (
 // Interpreter executes a program.
 type Interpreter struct {
 	// ctx is non-nil only while Run is executing and is cleared before Run returns.
+	//
+	//lighthouse:disable-next-line design/no-stored-context -- it holds the context of one Run only; as a parameter it would pass through every opcode handler
 	ctx context.Context
 	// done is the current Run context's cancellation channel and has the same lifetime.
 	done <-chan struct{}

@@ -838,6 +838,8 @@ func (l *lowering) leave(id int) {
 }
 
 // exit records the map of an exit of kind k at the current operation's state.
+//
+//lighthouse:disable-next-line design/coupling -- the one place that turns an SSA state into an exit map: every lowering that can leave calls it
 func (l *lowering) exit(k jit.Kind) int {
 	id := len(l.outlets)
 	e := &jit.Exit{Kind: k}
