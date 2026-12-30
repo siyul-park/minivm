@@ -1742,10 +1742,10 @@ func TestMachine_Lower(t *testing.T) {
 						rows(target.LDI(target.X17, 0b11)),
 						rows(target.LDR(r.Reg(2), target.X16, int16(jit.PromptCont))),
 						rows(target.LDI(r.Reg(8), 2)),
-						rows(target.LDR(target.X16, vr(17), int16(continuation.Mark)), target.LDI(target.X17, 1)),
+						rows(target.LDR(target.X16, vr(18), int16(continuation.Mark)), target.LDI(target.X17, 1)),
 						rows(target.LDI(r.Reg(8), 1)),
 						// The pad pops the prompt into the image; the entry pushes it again.
-						rows(target.STR(target.X16, vr(29), int16(continuation.Prompt.SP))),
+						rows(target.STR(target.X16, vr(30), int16(continuation.Prompt.SP))),
 						rows(target.MARKImm(7), target.MARKImm(2)),
 						rows(target.LDR(target.X16, target.X27, int16(jit.RecordEntry)), target.ADRLabel(target.LR, k.back), target.BR(target.X16)),
 					}
@@ -4449,14 +4449,14 @@ func TestMachine_Lower(t *testing.T) {
 	}
 	// longContent is the probe's check of a tag hit whose word differs from a wide
 	// key's: a slot holding an I64 cell of the key's value (ptr) is a hit.
-	longContent := func(word, cell asm.VReg, ptr asm.Reg, size asm.VReg, next, hit asm.Label) []asm.Instruction {
+	longContent := func(word, got, heap asm.VReg, ptr asm.Reg, size asm.VReg, next, hit asm.Label) []asm.Instruction {
 		rows := slices.Concat([]asm.Instruction{target.CMNI(size, 2), target.BCondLabel(target.OpBNE, next)},
-			checkRef(word, next), heapOf(word, cell), []asm.Instruction{target.LDR(target.X16, cell, 0)})
+			checkRef(word, next), heapOf(word, heap), []asm.Instruction{target.LDR(target.X16, heap, 0)})
 		rows = append(rows, target.LDI(target.X17, uint64(jit.Itab(types.I64(0))))...)
 		return append(rows,
 			target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, next),
-			target.LDR(cell, cell, int16(jit.OffsetData)), target.LDR(cell, cell, 0),
-			target.CMP(cell, ptr), target.BCondLabel(target.OpBEQ, hit), target.BLabel(next),
+			target.LDR(got, heap, int16(jit.OffsetData)), target.LDR(got, got, 0),
+			target.CMP(got, ptr), target.BCondLabel(target.OpBEQ, hit), target.BLabel(next),
 		)
 	}
 	// anyContent is the probe's content check of an any map: a key of size -1
@@ -4465,8 +4465,8 @@ func TestMachine_Lower(t *testing.T) {
 	// after the cell's.
 	anyContent := func(word asm.VReg, from int, ptr, size asm.VReg, next, hit, text asm.Label, labels [5]asm.Label) []asm.Instruction {
 		rows := []asm.Instruction{target.CMPI(size, 0), target.BCondLabel(target.OpBGE, text)}
-		rows = append(rows, longContent(word, vr(from), ptr, size, next, hit)...)
-		return append(rows, content(word, from+1, ptr, size, next, hit, labels)...)
+		rows = append(rows, longContent(word, vr(from), vr(from+1), ptr, size, next, hit)...)
+		return append(rows, content(word, from+2, ptr, size, next, hit, labels)...)
 	}
 	// wideGet is map.get or map.lookup of an i64 operand raw (see longKey): the key
 	// takes registers 3 to 5, the table 6 to 8, and the labels are hit, miss, and
@@ -4474,7 +4474,7 @@ func TestMachine_Lower(t *testing.T) {
 	wideGet := func(ref, dst, raw asm.VReg, tagged bool, flag asm.VReg) []asm.Instruction {
 		w := layout(2, 6, false)
 		rows := slices.Concat(tableOf(ref, 1), longKey(raw, 3, tagged, 5, 6), words(w), home(w, vr(4)),
-			probe(w, vr(3), 7, 8, 2, 3, longContent(vr(w.word), vr(w.word+1), raw, vr(5), 8, 2)...))
+			probe(w, vr(3), 7, 8, 2, 3, longContent(vr(w.word), vr(w.word+1), vr(w.word+2), raw, vr(5), 8, 2)...))
 		rows = append(rows, target.LDR(dst, vr(w.slot), 8))
 		if flag != (asm.VReg{}) {
 			rows = append(rows, target.LDI(flag, 1)...)
@@ -4494,9 +4494,9 @@ func TestMachine_Lower(t *testing.T) {
 		w.step = 8
 		rows := slices.Concat(box32(reg(i32, 4)), tableOf(ref, 2), longKey(raw, 4, false, 4, 5), words(w), home(w, vr(5)),
 			[]asm.Instruction{target.MOVN(vr(w.free), 0, 0)},
-			probe(w, vr(4), 6, 7, 2, 3, longContent(vr(w.word), vr(w.word+1), raw, vr(6), 7, 2)...))
+			probe(w, vr(4), 6, 7, 2, 3, longContent(vr(w.word), vr(w.word+1), vr(w.word+2), raw, vr(6), 7, 2)...))
 		rows = append(rows, target.CMNI(vr(6), 2), target.BCondLabel(target.OpBEQ, exit))
-		rows = append(rows, insert(w, w.word+2, vr(4), value)...)
+		rows = append(rows, insert(w, w.word+3, vr(4), value)...)
 		return append(rows, target.BLabel(resume), target.STR(value, vr(w.slot), 8))
 	}
 	// wideDel is map.delete of an i64 operand raw: a hit releases the stored key,
@@ -4506,9 +4506,9 @@ func TestMachine_Lower(t *testing.T) {
 	// 6 and 7.
 	wideDel := func(ref, raw asm.VReg, release bool) []asm.Instruction {
 		w := layout(2, 6, false)
-		state, count, stored, old := w.word+2, w.word+3, w.word+4, w.word+5
+		state, count, stored, old := w.word+3, w.word+4, w.word+5, w.word+6
 		rows := slices.Concat(tableOf(ref, 1), longKey(raw, 3, false, 4, 5), words(w), home(w, vr(4)),
-			probe(w, vr(3), 6, 7, 2, 3, longContent(vr(w.word), vr(w.word+1), raw, vr(5), 7, 2)...))
+			probe(w, vr(3), 6, 7, 2, 3, longContent(vr(w.word), vr(w.word+1), vr(w.word+2), raw, vr(5), 7, 2)...))
 		rows = append(rows, target.LDI(vr(state), jit.SlotDead)...)
 		rows = append(rows,
 			target.STRBR(vr(state), vr(w.ctrl), vr(w.index)),
@@ -4546,7 +4546,7 @@ func TestMachine_Lower(t *testing.T) {
 			[]asm.Instruction{target.MOVN(vr(w.free), 0, 0)},
 			probe(w, vr(4), 16, 17, 2, 3, anyContent(vr(w.word), w.word+1, vr(6), vr(7), 17, 2, 18, [5]asm.Label{19, 20, 21, 22, 23})...))
 		rows = append(rows, target.CMNI(vr(7), 2), target.BCondLabel(target.OpBEQ, exit))
-		rows = append(rows, insert(w, w.word+8, vr(4), value)...)
+		rows = append(rows, insert(w, w.word+9, vr(4), value)...)
 		rows = append(rows, retained(vr(4), 25)...)
 		return append(rows, target.BLabel(resume), target.STR(value, vr(w.slot), 8))
 	}
@@ -4554,7 +4554,7 @@ func TestMachine_Lower(t *testing.T) {
 	// the stored key, then the incoming operand it adopts, which a miss releases too.
 	anyDelete := func(ref asm.VReg, key asm.VReg) []asm.Instruction {
 		w := layout(2, 23, false)
-		state, count, stored := w.word+8, w.word+9, w.word+10
+		state, count, stored := w.word+9, w.word+10, w.word+11
 		rows := slices.Concat(tableOf(ref, 1), anyKey(key, 3, [7]asm.Label{4, 5, 6, 7, 8, 9, 10}, [5]asm.Label{11, 12, 13, 14, 15}, 3), words(w), home(w, vr(4)),
 			probe(w, vr(3), 16, 17, 2, 3, anyContent(vr(w.word), w.word+1, vr(5), vr(6), 17, 2, 18, [5]asm.Label{19, 20, 21, 22, 23})...))
 		rows = append(rows, target.LDI(vr(state), jit.SlotDead)...)

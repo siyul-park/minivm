@@ -1815,23 +1815,11 @@ func (m *Machine) copyImage(i image, base int) {
 	data := m.vreg()
 	m.ldr(data, i.cont, m.layout.Stack)
 	m.add(target.X16, target.X25, int64(8*base))
-	m.copySlots(data, i.size)
+	m.copy(i.size, data, target.X16)
 	m.str(target.XZR, i.cont, m.layout.Stack+jit.OffsetSliceLen)
 	m.str(target.XZR, i.cont, m.layout.Frames+jit.OffsetSliceLen)
 	m.str(target.XZR, i.cont, m.layout.Prompts+jit.OffsetSliceLen)
 	m.setState(i.cont, m.layout.Running)
-}
-
-// copySlots copies n words from data to X16.
-func (m *Machine) copySlots(data, n asm.VReg) {
-	loop, done := m.Label(), m.Label()
-	m.Bind(loop)
-	m.cbz(n, done)
-	m.ldr(target.X17, data, 0)
-	m.str(target.X17, target.X16, 0)
-	m.Emit(target.ADDI(data, data, 8), target.ADDI(target.X16, target.X16, 8), target.SUBI(n, n, 1))
-	m.b(loop)
-	m.Bind(done)
 }
 
 // moveUp moves the n values at slot base from their offsets from X25 to the
@@ -1882,14 +1870,11 @@ func (m *Machine) rootedFrame(i image, n nested) {
 	m.ldr(n.frame, n.at, m.layout.Prompt.FP)
 	m.cbz(n.frame, i.miss)
 	m.bcmp(target.OpBCS, n.frame, i.depth, i.miss)
-	m.ldi(target.X16, uint64(m.layout.Frame.Size))
-	m.Emit(target.MUL(n.frame, n.frame, target.X16))
-	m.ldr(target.X16, i.cont, m.layout.Frames)
-	m.Emit(target.ADD(n.frame, n.frame, target.X16))
-	m.ldr(target.X16, n.frame, m.layout.Frame.Addr)
-	m.ldr(target.X17, n.frame, m.layout.Frame.Ref)
+	frame := m.frameAt(i.cont, n.frame)
+	m.ldr(target.X16, frame, m.layout.Frame.Addr)
+	m.ldr(target.X17, frame, m.layout.Frame.Ref)
 	m.bcmp(target.OpBNE, target.X16, target.X17, i.miss)
-	m.Emit(target.LDRB(target.X17, n.frame, int16(m.layout.Frame.Release)))
+	m.Emit(target.LDRB(target.X17, frame, int16(m.layout.Frame.Release)))
 	m.cbz(target.X17, i.miss)
 }
 
@@ -2323,10 +2308,9 @@ func (m *Machine) content(word asm.VReg, k key, hit, next asm.Label) {
 		}
 		m.Emit(target.CMNI(k.size, 2), target.BCondLabel(target.OpBNE, next))
 		m.bnref(word, next)
-		cell := m.heap(word)
-		m.ldr(target.X16, cell, 0)
-		m.bnei(uint64(jit.Itab(types.I64(0))), next)
-		m.Emit(target.LDR(cell, cell, int16(jit.OffsetData)), target.LDR(cell, cell, 0), target.CMP(cell, k.ptr), target.BCondLabel(target.OpBEQ, hit), target.BLabel(next))
+		got := m.vreg()
+		m.loadI64(word, got, next)
+		m.Emit(target.CMP(got, k.ptr), target.BCondLabel(target.OpBEQ, hit), target.BLabel(next))
 		if k.scalar {
 			return
 		}

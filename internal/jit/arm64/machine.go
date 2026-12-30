@@ -718,7 +718,10 @@ func (m *Machine) unwindingBody(c compile.Resume) {
 		if c.Point.Rewinds {
 			m.reload(c.Point)
 			m.unlend(c.Call)
-			m.repush(c)
+			// The resumer left its handle in the slot pushPrompt fills again.
+			m.ldr(target.X16, Ctx, jit.OffsetPrompt)
+			m.ldr(m.Reg(c.Target), target.X16, jit.PromptCont)
+			m.pushPrompt(c)
 			m.reenter(c.Call)
 		}
 	})
@@ -757,30 +760,6 @@ func (m *Machine) pad(c compile.Call) unwound {
 	u.frame = m.frameAt(u.cont, u.depth)
 	m.owned(u.frame, u.prepare)
 	return u
-}
-
-// container is the heap slot's data word for a guarded ref: *types.Array or
-// *types.Struct, the heap's own pointer-shaped representation.
-func (m *Machine) container(ref asm.Reg) asm.VReg {
-	return m.data(m.heap(ref))
-}
-
-// data loads the data word of the heap slot at addr.
-func (m *Machine) data(addr asm.Reg) asm.VReg {
-	data := m.vreg()
-	m.ldr(data, addr, jit.OffsetData)
-	return data
-}
-
-// heap is the address of ref's own heap slot: Context.Heap plus its index
-// scaled by the 16 bytes of a slot's interface word pair.
-func (m *Machine) heap(ref asm.Reg) asm.VReg {
-	addr := m.vreg()
-	m.Emit(
-		target.SBFX(addr, ref, 0, 32), target.LSLI(addr, addr, 4),
-		target.LDR(target.X16, Ctx, int16(jit.OffsetHeap)), target.ADD(addr, target.X16, addr),
-	)
-	return addr
 }
 
 // retainLent gives each lent argument of c the reference the image's callee
@@ -911,18 +890,6 @@ func (m *Machine) unlend(c compile.Call) {
 	}
 }
 
-// repush pushes the prompt of c again: the resumer left its handle in the slot.
-func (m *Machine) repush(c compile.Resume) {
-	prompt := m.vreg()
-	m.ldr(prompt, Ctx, jit.OffsetPrompt)
-	m.Emit(target.ADDI(target.X16, target.X27, uint16(jit.SizeofRecord)))
-	m.str(target.X16, prompt, jit.PromptNext)
-	m.ldr(m.Reg(c.Target), prompt, jit.PromptCont)
-	m.tags(prompt, c)
-	m.add(prompt, prompt, int64(jit.SizeofPrompt))
-	m.str(prompt, Ctx, jit.OffsetPrompt)
-}
-
 // reenter enters the callee frame of c by the next record's Entry, with the
 // call's return address as its link.
 func (m *Machine) reenter(c compile.Call) {
@@ -939,22 +906,55 @@ func (m *Machine) reenter(c compile.Call) {
 // resumer.
 func (m *Machine) complete() {
 	m.Bind(m.completion)
-	handle, cont, data, at, end := m.vreg(), m.vreg(), m.vreg(), m.vreg(), m.vreg()
-	m.ownRoot(handle, cont)
+	handle, data, at, end := m.vreg(), m.vreg(), m.vreg(), m.vreg()
+	// The continuation of the prompt the unwind left to: the root frame of its
+	// image owns its callee.
+	m.ldr(target.X16, Ctx, jit.OffsetUnwind+jit.UnwindPrompt)
+	m.ldr(handle, target.X16, jit.PromptCont)
+	cont := m.container(handle)
+	m.ldr(target.X16, cont, m.layout.Frames)
+	m.ownCallee(target.X17, target.X16)
 	m.ldr(end, Ctx, jit.OffsetUnwind+jit.UnwindEnd)
 	m.ldr(data, cont, m.layout.Stack)
 	m.mov(at, target.X25)
-	m.copyTo(at, end, data)
+	count := m.vreg()
+	m.slotsBetween(end, target.X25)
+	m.mov(count, target.X16)
+	m.copy(count, at, data)
 	m.imageLengths(cont, end)
 	m.setState(cont, m.layout.Suspended)
 	params := m.vreg()
 	m.ldr(params, Ctx, jit.OffsetUnwind+jit.UnwindParams)
 	m.mov(at, target.X25)
-	m.moveDown(params, end, at)
+	m.copy(params, end, at)
 	m.str(handle, at, 0)
 	m.add(at, at, 8)
 	m.clearTo(at, end)
 	m.toEnd()
+}
+
+// container is the heap slot's data word for a guarded ref: *types.Array or
+// *types.Struct, the heap's own pointer-shaped representation.
+func (m *Machine) container(ref asm.Reg) asm.VReg {
+	return m.data(m.heap(ref))
+}
+
+// data loads the data word of the heap slot at addr.
+func (m *Machine) data(addr asm.Reg) asm.VReg {
+	data := m.vreg()
+	m.ldr(data, addr, jit.OffsetData)
+	return data
+}
+
+// heap is the address of ref's own heap slot: Context.Heap plus its index
+// scaled by the 16 bytes of a slot's interface word pair.
+func (m *Machine) heap(ref asm.Reg) asm.VReg {
+	addr := m.vreg()
+	m.Emit(
+		target.SBFX(addr, ref, 0, 32), target.LSLI(addr, addr, 4),
+		target.LDR(target.X16, Ctx, int16(jit.OffsetHeap)), target.ADD(addr, target.X16, addr),
+	)
+	return addr
 }
 
 // toEnd spends the budget unit of a return and branches to the epilogue: the
@@ -970,35 +970,10 @@ func (m *Machine) setState(cont asm.Reg, state uint8) {
 	m.Emit(target.STRB(target.X16, cont, int16(m.layout.State)))
 }
 
-// ownRoot loads into handle and cont the continuation of the prompt an
-// unwind left to, and has the root frame of its image own its callee.
-func (m *Machine) ownRoot(handle, cont asm.VReg) {
-	m.ldr(target.X16, Ctx, jit.OffsetUnwind+jit.UnwindPrompt)
-	m.ldr(handle, target.X16, jit.PromptCont)
-	m.Emit(target.SBFX(cont, handle, 0, 32), target.LSLI(cont, cont, 4))
-	m.ldr(target.X16, Ctx, jit.OffsetHeap)
-	m.Emit(target.ADD(cont, target.X16, cont))
-	m.ldr(cont, cont, jit.OffsetData)
-	m.ldr(target.X16, cont, m.layout.Frames)
-	m.ownCallee(target.X17, target.X16)
-}
-
 // ownCallee has frame, a frame of an image, own its callee, through scratch:
 // the body holds the reference already.
 func (m *Machine) ownCallee(scratch, frame asm.Reg) {
 	m.Emit(target.MOVZ(scratch, 1, 0), target.STRB(scratch, frame, int16(m.layout.Frame.Release)))
-}
-
-// copyTo copies the words from at up to end to data.
-func (m *Machine) copyTo(at, end, data asm.VReg) {
-	copied, copying := m.Label(), m.Label()
-	m.Bind(copying)
-	m.bcmp(target.OpBEQ, at, end, copied)
-	m.ldr(target.X16, at, 0)
-	m.str(target.X16, data, 0)
-	m.Emit(target.ADDI(at, at, 8), target.ADDI(data, data, 8))
-	m.b(copying)
-	m.Bind(copied)
 }
 
 // imageLengths sets the lengths of the image of cont, whose slots end at end.
@@ -1011,16 +986,17 @@ func (m *Machine) imageLengths(cont, end asm.VReg) {
 	m.str(target.X16, cont, m.layout.Prompts+jit.OffsetSliceLen)
 }
 
-// moveDown moves n words from from to to, advancing both.
-func (m *Machine) moveDown(n, from, to asm.VReg) {
-	moved, moving := m.Label(), m.Label()
-	m.Bind(moving)
-	m.cbz(n, moved)
-	m.ldr(target.X16, from, 0)
-	m.str(target.X16, to, 0)
+// copy moves n words from from to to, counting n down and advancing both. It
+// loads through X17, since a caller passes X16 as to.
+func (m *Machine) copy(n, from, to asm.Reg) {
+	copied, copying := m.Label(), m.Label()
+	m.Bind(copying)
+	m.cbz(n, copied)
+	m.ldr(target.X17, from, 0)
+	m.str(target.X17, to, 0)
 	m.Emit(target.ADDI(from, from, 8), target.ADDI(to, to, 8), target.SUBI(n, n, 1))
-	m.b(moving)
-	m.Bind(moved)
+	m.b(copying)
+	m.Bind(copied)
 }
 
 // clearTo zeroes the words from at up to end.
