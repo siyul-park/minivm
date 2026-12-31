@@ -718,6 +718,124 @@ func TestHeap_Bases(t *testing.T) {
 	require.NotEqual(t, objects, grown)
 }
 
+func TestHeap_Equal(t *testing.T) {
+	record := func(h *types.Heap, typ *types.StructType, fields ...types.Boxed) types.Boxed {
+		return types.BoxRef(h.Add(types.NewStruct(h, typ, fields...)))
+	}
+	value := func(fields ...types.Type) *types.StructType {
+		typ := types.NewStructType()
+		for _, field := range fields {
+			typ.Fields = append(typ.Fields, types.NewStructField(field))
+		}
+		typ.Flags = types.FlagValue
+		return typ
+	}
+
+	t.Run("scalars compare as their values", func(t *testing.T) {
+		h := newHeap()
+		require.True(t, h.Equal(types.BoxI1(true), types.BoxI32(1)))
+		require.True(t, h.Equal(types.BoxI8(-1), types.BoxI32(-1)))
+		require.True(t, h.Equal(cell(h, 5), types.BoxI64(5)))
+		require.True(t, h.Equal(cell(h, 1<<50), cell(h, 1<<50)))
+		require.False(t, h.Equal(cell(h, 1<<50), cell(h, 1<<51)))
+		require.True(t, h.Equal(types.BoxF64(math.Copysign(0, -1)), types.BoxF64(0)))
+		require.True(t, h.Equal(types.BoxF32(float32(math.Copysign(0, -1))), types.BoxF32(0)))
+		require.False(t, h.Equal(types.BoxF64(math.NaN()), types.BoxF64(math.NaN())))
+		require.False(t, h.Equal(types.BoxF32(float32(math.NaN())), types.BoxF32(float32(math.NaN()))))
+		require.False(t, h.Equal(types.BoxI32(1), types.BoxI64(1)))
+		require.False(t, h.Equal(types.BoxI32(0), types.BoxedNull))
+		require.True(t, h.Equal(types.BoxedNull, types.BoxedNull))
+	})
+
+	t.Run("strings compare by content and other references by identity", func(t *testing.T) {
+		h := newHeap()
+		require.True(t, h.Equal(text(h, "a"), text(h, "a")))
+		require.False(t, h.Equal(text(h, "a"), text(h, "b")))
+		plain := types.NewStructType(types.NewStructField(types.TypeI32()))
+		a := record(h, plain, types.BoxI32(1))
+		require.True(t, h.Equal(a, a))
+		require.False(t, h.Equal(a, record(h, plain, types.BoxI32(1))))
+	})
+
+	t.Run("value structs compare every field", func(t *testing.T) {
+		h := newHeap()
+		typ := value(types.TypeI1(), types.TypeI8(), types.TypeI32(), types.TypeI64(), types.TypeF32(), types.TypeF64(), types.TypeString())
+		build := func(i64 int64, f64 float64, s string) types.Boxed {
+			v := types.NewStruct(h, typ, types.BoxI1(true), types.BoxI8(-1), types.BoxI32(2))
+			v.SetRaw(3, uint64(i64))
+			v.SetRaw(4, uint64(math.Float32bits(1)))
+			v.SetRaw(5, math.Float64bits(f64))
+			v.SetField(6, text(h, s))
+			return types.BoxRef(h.Add(v))
+		}
+
+		require.True(t, h.Equal(build(1<<62, 0, "a"), build(1<<62, math.Copysign(0, -1), "a")))
+		require.False(t, h.Equal(build(1<<62, 0, "a"), build(1<<61, 0, "a")))
+		require.False(t, h.Equal(build(1, 1, "a"), build(1, 2, "a")))
+		require.False(t, h.Equal(build(1, 1, "a"), build(1, 1, "b")))
+	})
+
+	t.Run("a NaN field makes a value struct unequal to itself", func(t *testing.T) {
+		h := newHeap()
+		typed := types.NewStruct(h, value(types.TypeF64()))
+		// Raw bits of a NaN that carry the reference tag.
+		typed.SetRaw(0, uint64(types.BoxRef(1)))
+		a := types.BoxRef(h.Add(typed))
+		require.False(t, h.Equal(a, a))
+
+		boxed := record(h, value(types.TypeAny()), types.BoxF64(math.NaN()))
+		require.False(t, h.Equal(boxed, boxed))
+	})
+
+	t.Run("any fields follow the scalar rule", func(t *testing.T) {
+		h := newHeap()
+		typ := value(types.TypeAny())
+		require.True(t, h.Equal(record(h, typ, types.BoxI8(1)), record(h, typ, types.BoxI32(1))))
+		require.True(t, h.Equal(record(h, typ, cell(h, 1<<50)), record(h, typ, cell(h, 1<<50))))
+		require.True(t, h.Equal(record(h, typ, types.BoxF64(math.Copysign(0, -1))), record(h, typ, types.BoxF64(0))))
+		require.False(t, h.Equal(record(h, typ, types.BoxI32(1)), record(h, typ, types.BoxI64(1))))
+	})
+
+	t.Run("nested value structs compare by content", func(t *testing.T) {
+		h := newHeap()
+		inner, outer := value(types.TypeI32()), value(types.TypeAny())
+		build := func(v int32) types.Boxed {
+			return record(h, outer, record(h, inner, types.BoxI32(v)))
+		}
+		require.True(t, h.Equal(build(1), build(1)))
+		require.False(t, h.Equal(build(1), build(2)))
+	})
+
+	t.Run("equal struct types compare whatever their names and others never", func(t *testing.T) {
+		h := newHeap()
+		named := value()
+		named.Fields = []types.StructField{types.NewStructField(types.TypeI32(), types.WithName("x"))}
+		a := record(h, value(types.TypeI32()), types.BoxI32(1))
+		require.True(t, h.Equal(a, record(h, named, types.BoxI32(1))))
+		require.False(t, h.Equal(a, record(h, value(types.TypeI8()), types.BoxI8(1))))
+		require.False(t, h.Equal(a, record(h, types.NewStructType(types.NewStructField(types.TypeI32())), types.BoxI32(1))))
+	})
+
+	t.Run("a cycle panics with the comparison limit", func(t *testing.T) {
+		h := newHeap()
+		a, b := cyclic(h), cyclic(h)
+		require.PanicsWithValue(t, types.ErrCompareLimit, func() { h.Equal(a, b) })
+		require.PanicsWithValue(t, types.ErrCompareLimit, func() { h.Equal(a, a) })
+	})
+
+	t.Run("an exponential graph stops at the comparison limit", func(t *testing.T) {
+		h := newHeap()
+		typ := value(types.TypeAny(), types.TypeAny())
+		node := record(h, typ)
+		for range 40 {
+			node = record(h, typ, node, node)
+		}
+		require.PanicsWithValue(t, types.ErrCompareLimit, func() { h.Equal(node, node) })
+		m := types.NewMap(h, types.NewMapType(typ, types.TypeI32()), 0)
+		require.PanicsWithValue(t, types.ErrCompareLimit, func() { m.Store(node, types.BoxI32(1)) })
+	})
+}
+
 // TestOwnership states the one rule of everything that holds references: a
 // method borrows what it is given, counts what the container keeps, releases
 // what the change removed, and returns a removed word with its reference.

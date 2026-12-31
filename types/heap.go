@@ -55,9 +55,29 @@ type Hooks struct {
 	Collect func(slots, freed int)
 }
 
-const heapRunway = 64
+const (
+	heapRunway = 64
+	// compareLimit bounds one comparison or hash of value structs: each struct
+	// and field it visits costs one, and each compareBytes of a String another.
+	compareLimit = 1 << 16
+	compareBytes = 64
+)
 
-var errHook = errors.New("types: heap hook is not set")
+// How a key matches a stored word, as hash decides.
+const (
+	matchWord    byte = iota // words only
+	matchContent             // the same word, or as Heap.Equal does
+	matchRule                // only as Heap.Equal does, the same word included
+	matchNone                // never: it holds a NaN
+)
+
+var (
+	// ErrCompareLimit is the panic of a comparison or hash of value structs
+	// that reaches too much, as one that holds itself does.
+	ErrCompareLimit = errors.New("comparison limit exceeded")
+
+	errHook = errors.New("types: heap hook is not set")
+)
 
 // NewHeap returns an empty heap with room for capacity values that holds at
 // most limit slots, or any number when limit is 0.
@@ -367,6 +387,20 @@ func (h *Heap) Bases() (objects, rc uintptr) {
 	return uintptr(unsafe.Pointer(unsafe.SliceData(h.objects))), uintptr(unsafe.Pointer(unsafe.SliceData(h.rc)))
 }
 
+// Equal reports whether x and y are equal, as map keys are, by the rule of
+// Go's ==. i1, i8, and i32 are one integer kind, in which a nonzero i1 is 1,
+// and an I64 cell equals its integer; other scalars of different kinds differ.
+// -0 equals +0, and a NaN equals nothing. A String compares by content, a Keyer
+// by Equal, and two structs of equal FlagValue types field by field under this
+// rule, so one holding a NaN equals nothing, itself included. Any other
+// reference compares by identity.
+//
+// It panics with ErrCompareLimit when value structs take too long to compare.
+func (h *Heap) Equal(x, y Boxed) bool {
+	budget := compareLimit
+	return h.equal(x, y, &budget)
+}
+
 // exhaust calls Hooks.Exhaust for Add of v, and releases what v references
 // when it panics.
 func (h *Heap) exhaust(v Value) {
@@ -601,4 +635,183 @@ func (h *Heap) refs(v Value) []Ref {
 	}
 	h.refbuf = t.Refs(h.refbuf[:0])
 	return h.refbuf
+}
+
+// content returns the value the reference v names and whether it compares by
+// content.
+func (h *Heap) content(v Boxed) (Value, bool) {
+	switch x := h.At(v.Ref()).(type) {
+	case String, I64, Keyer:
+		return x, true
+	case *Struct:
+		return x, x.Typ.Flags&FlagValue != 0
+	default:
+		return x, false
+	}
+}
+
+// equal is Equal within budget. The bytes of a String are charged when they
+// are compared, so no comparison costs more than the hash of either side.
+func (h *Heap) equal(x, y Boxed, budget *int) bool {
+	if x.Kind() == KindRef && y.Kind() == KindRef {
+		switch a := h.At(x.Ref()).(type) {
+		case String:
+			b, ok := h.At(y.Ref()).(String)
+			if !ok || len(a) != len(b) {
+				return false
+			}
+			*budget -= len(a) / compareBytes
+			return a == b
+		case I64:
+			b, ok := h.At(y.Ref()).(I64)
+			return ok && a == b
+		case *Struct:
+			if a.Typ.Flags&FlagValue != 0 {
+				b, ok := h.At(y.Ref()).(*Struct)
+				return ok && a.Typ.Equals(b.Typ) && h.equalFields(a, b, budget)
+			}
+		case Keyer:
+			b, ok := h.At(y.Ref()).(Keyer)
+			return ok && a.Equal(b)
+		}
+		return x == y
+	}
+	x, nan := h.fold(x)
+	y, _ = h.fold(y)
+	return !nan && x == y
+}
+
+// equalFields compares two value structs of equal types.
+func (h *Heap) equalFields(a, b *Struct, budget *int) bool {
+	*budget -= 1 + len(a.Typ.Fields)
+	for i, f := range a.Typ.Fields {
+		if *budget < 0 {
+			panic(ErrCompareLimit)
+		}
+		if f.Kind == KindRef {
+			if !h.equal(Boxed(a.Raw(i)), Boxed(b.Raw(i)), budget) {
+				return false
+			}
+			continue
+		}
+		x, nan := scalarWord(f.Kind, a.Raw(i))
+		if y, _ := scalarWord(f.Kind, b.Raw(i)); nan || x != y {
+			return false
+		}
+	}
+	return true
+}
+
+// hash returns the folded word of v, its base hash, consistent with Equal, and
+// how it matches a stored word. The hash of a scalar is its word, of a String
+// its content hash, of an I64 cell its value: native code computes the same.
+// A budget below zero says that the hash of a value struct is truncated.
+func (h *Heap) hash(v Boxed, budget *int) (Boxed, uint64, byte) {
+	if v.Kind() != KindRef {
+		v, nan := h.fold(v)
+		if nan {
+			return v, uint64(v), matchNone
+		}
+		return v, uint64(v), matchWord
+	}
+	switch x := h.At(v.Ref()).(type) {
+	case String:
+		*budget -= len(x) / compareBytes
+		return v, x.Hash(), matchContent
+	case I64:
+		if IsBoxable(int64(x)) {
+			v = BoxI64(int64(x))
+			return v, uint64(v), matchWord
+		}
+		return v, uint64(x), matchContent
+	case *Struct:
+		if x.Typ.Flags&FlagValue != 0 {
+			sum, nan := h.hashFields(x, budget)
+			if nan {
+				return v, sum, matchNone
+			}
+			return v, sum, matchRule
+		}
+	case Keyer:
+		return v, x.Hash(), matchRule
+	}
+	return v, uint64(v), matchWord
+}
+
+// hashFields mixes the fields of a value struct in order and reports whether
+// one holds a NaN.
+func (h *Heap) hashFields(s *Struct, budget *int) (sum uint64, nan bool) {
+	*budget -= 1 + len(s.Typ.Fields)
+	sum = hashkey ^ uint64(len(s.Typ.Fields))
+	for i, f := range s.Typ.Fields {
+		if *budget < 0 {
+			break
+		}
+		var word uint64
+		var none bool
+		if f.Kind == KindRef {
+			var match byte
+			_, word, match = h.hash(Boxed(s.Raw(i)), budget)
+			none = match == matchNone
+		} else {
+			word, none = scalarWord(f.Kind, s.Raw(i))
+		}
+		sum, nan = mix(word^HashMix1, sum^HashMix0), nan || none
+	}
+	return sum, nan
+}
+
+// fold returns the one word v shares with the scalars equal to it: i1 and i8
+// retag to i32, -0 is +0, and an I64 cell that fits inline is its integer. It
+// also reports whether v is a NaN.
+func (h *Heap) fold(v Boxed) (Boxed, bool) {
+	switch v.Kind() {
+	case KindI1:
+		return BoxI32(int32(min(uint64(v)&VMask, 1))), false
+	case KindI8, KindI32:
+		return BoxI32(v.I32()), false
+	case KindF32:
+		if f := v.F32(); f == 0 {
+			return BoxF32(0), false
+		} else if f != f {
+			return v, true
+		}
+	case KindF64:
+		if f := v.F64(); f == 0 {
+			return BoxF64(0), false
+		} else if f != f {
+			return v, true
+		}
+	case KindRef:
+		if i, ok := h.At(v.Ref()).(I64); ok && IsBoxable(int64(i)) {
+			return BoxI64(int64(i)), false
+		}
+	}
+	return v, false
+}
+
+// scalarWord returns the word a scalar field of kind compares by, from its
+// stored word, and whether it is a NaN.
+func scalarWord(kind Kind, word uint64) (uint64, bool) {
+	switch kind {
+	case KindI1:
+		return uint64(min(uint32(word), 1)), false
+	case KindI8:
+		return uint64(uint8(word)), false
+	case KindI32:
+		return uint64(uint32(word)), false
+	case KindF32:
+		f := math.Float32frombits(uint32(word))
+		if f == 0 {
+			return 0, false
+		}
+		return uint64(uint32(word)), f != f
+	case KindF64:
+		f := math.Float64frombits(word)
+		if f == 0 {
+			return 0, false
+		}
+		return word, f != f
+	}
+	return word, false
 }

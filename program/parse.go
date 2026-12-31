@@ -96,7 +96,9 @@ func (c canon) typ(t types.Type) types.Type {
 			}
 		}
 		if changed {
-			t = &types.StructType{Fields: fields}
+			copied := *v
+			copied.Fields = fields
+			t = &copied
 		}
 	case *types.ArrayType:
 		if elem := c.typ(v.Elem); elem != v.Elem {

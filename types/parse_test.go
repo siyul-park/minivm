@@ -162,6 +162,15 @@ func TestParse(t *testing.T) {
 		{"func(i32) (i32, i64)", &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32(), types.TypeI64()}}, false},
 		{"struct {i32; f64}", types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64())), false},
 		{"struct {value: i64; any}", types.NewStructType(types.NewStructField(types.TypeI64(), types.WithName("value")), types.NewStructField(types.TypeAny())), false},
+		{"struct[value] {i64; i64}", &types.StructType{Fields: []types.StructField{types.NewStructField(types.TypeI64()), types.NewStructField(types.TypeI64())}, Flags: types.FlagValue}, false},
+		{"struct[value] {}", &types.StructType{Flags: types.FlagValue}, false},
+		{"map[struct[value] {a: struct[value] {i32}}]i32", types.NewMapType(&types.StructType{Fields: []types.StructField{types.NewStructField(&types.StructType{Fields: []types.StructField{types.NewStructField(types.TypeI32())}, Flags: types.FlagValue}, types.WithName("a"))}, Flags: types.FlagValue}, types.TypeI32()), false},
+		{"struct[] {i32}", nil, true},
+		{"struct[other] {i32}", nil, true},
+		{"struct[value,other] {i32}", nil, true},
+		{"struct[value,value] {i32}", nil, true},
+		{"struct[value]", nil, true},
+		{"struct[value {i32}", nil, true},
 		{"ref", nil, true},
 		{"map[]i32", nil, true},
 		{"map[i32]", nil, true},
@@ -206,6 +215,7 @@ func FuzzParseType(f *testing.F) {
 		"func(i32, ref) (i64, f32)",
 		"struct {i32; []ref}",
 		"struct {value: i64; left: any; right: any}",
+		"struct[value] {i64; i64}",
 		"invalid",
 	} {
 		f.Add(value)

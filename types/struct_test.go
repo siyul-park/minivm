@@ -334,6 +334,14 @@ func TestStructType_Cast(t *testing.T) {
 	require.True(t, typ.Cast(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI64()))))
 	require.False(t, typ.Cast(types.NewStructType(types.NewStructField(types.TypeI64()))))
 	require.False(t, typ.Cast(types.TypeI32()))
+
+	value := &types.StructType{Fields: typ.Fields, Flags: types.FlagValue}
+	longer := &types.StructType{Fields: []types.StructField{typ.Fields[0], types.NewStructField(types.TypeI64())}, Flags: types.FlagValue}
+	require.True(t, value.Cast(&types.StructType{Fields: typ.Fields, Flags: types.FlagValue}))
+	require.False(t, value.Cast(longer))
+	require.False(t, typ.Cast(longer))
+	require.False(t, typ.Cast(value))
+	require.False(t, value.Cast(typ))
 }
 
 func TestStructType_Equals(t *testing.T) {
@@ -344,9 +352,15 @@ func TestStructType_Equals(t *testing.T) {
 	require.False(t, typ.Equals(types.NewStructType(types.NewStructField(types.TypeI32()))))
 	require.False(t, typ.Equals(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI64()))))
 	require.False(t, typ.Equals(types.TypeI32()))
+	require.False(t, typ.Equals(&types.StructType{Fields: typ.Fields, Flags: types.FlagValue}))
 }
 
 func TestStructType_String(t *testing.T) {
+	t.Run("flags follow the keyword", func(t *testing.T) {
+		typ := &types.StructType{Fields: []types.StructField{types.NewStructField(types.TypeI64()), types.NewStructField(types.TypeI64())}, Flags: types.FlagValue}
+		require.Equal(t, "struct[value] {i64; i64}", typ.String())
+	})
+
 	t.Run("unnamed fields render without names", func(t *testing.T) {
 		require.Equal(t, "struct {i32; any}", types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeAny())).String())
 	})

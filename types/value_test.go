@@ -8,6 +8,49 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// keyer is a host value compared by its name; one named nan equals nothing.
+type keyer struct {
+	name string
+	hash uint64
+	fail *bool
+}
+
+func (k *keyer) Kind() types.Kind { return types.KindRef }
+
+func (k *keyer) Type() types.Type { return types.TypeAny() }
+
+func (k *keyer) String() string { return "keyer(" + k.name + ")" }
+
+func (k *keyer) Hash() uint64 {
+	if k.fail != nil && *k.fail {
+		panic("hash")
+	}
+	return k.hash
+}
+
+func (k *keyer) Equal(other types.Value) bool {
+	o, ok := other.(*keyer)
+	return ok && o.name == k.name && k.name != "nan"
+}
+
+func TestKeyer(t *testing.T) {
+	h := newHeap()
+	a := types.BoxRef(h.Add(&keyer{name: "a"}))
+	same := types.BoxRef(h.Add(&keyer{name: "a"}))
+	other := types.BoxRef(h.Add(&keyer{name: "b"}))
+
+	require.True(t, h.Equal(a, same))
+	require.False(t, h.Equal(a, other))
+}
+
+func TestFlags(t *testing.T) {
+	typ := types.NewStructType()
+	require.Zero(t, typ.Flags)
+
+	typ.Flags |= types.FlagValue
+	require.Equal(t, "struct[value] {}", typ.String())
+}
+
 func TestIsNull(t *testing.T) {
 	tests := []struct {
 		val  types.Value

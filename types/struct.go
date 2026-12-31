@@ -25,9 +25,11 @@ type StructLiteral struct {
 	Fields []Value
 }
 
-// StructType is the type of structs with the given fields.
+// StructType is the type of structs with the given fields. Native code reads
+// Fields at offset 0.
 type StructType struct {
 	Fields []StructField
+	Flags  Flags
 }
 
 // StructField is one named, typed field of a StructType.
@@ -241,6 +243,9 @@ func (t *StructType) Cast(other Type) bool {
 	if !ok || len(t.Fields) > len(o.Fields) {
 		return false
 	}
+	if (t.Flags|o.Flags)&FlagValue != 0 {
+		return t.Equals(o)
+	}
 	for i, f := range t.Fields {
 		if !f.Type.Equals(o.Fields[i].Type) {
 			return false
@@ -249,7 +254,7 @@ func (t *StructType) Cast(other Type) bool {
 	return true
 }
 
-// Equals compares field types only. Two structs whose fields differ just in
+// Equals compares flags and field types. Two structs whose fields differ just in
 // name are equal here but render differently from String, which does show
 // names, and FieldIndex does treat a name as meaningful. Structural
 // compatibility is the contract; do not use Equals to decide whether two types
@@ -259,12 +264,22 @@ func (t *StructType) Equals(other Type) bool {
 		return true
 	}
 	o, ok := other.(*StructType)
-	return ok && slices.EqualFunc(t.Fields, o.Fields, func(a, b StructField) bool { return a.Type.Equals(b.Type) })
+	return ok && t.Flags == o.Flags && slices.EqualFunc(t.Fields, o.Fields, func(a, b StructField) bool { return a.Type.Equals(b.Type) })
 }
 
 func (t *StructType) String() string {
 	var sb strings.Builder
-	sb.WriteString("struct {")
+	sb.WriteString("struct")
+	var flags []string
+	for i, name := range flagNames {
+		if t.Flags&(1<<i) != 0 {
+			flags = append(flags, name)
+		}
+	}
+	if len(flags) > 0 {
+		sb.WriteString("[" + strings.Join(flags, ",") + "]")
+	}
+	sb.WriteString(" {")
 	for i, f := range t.Fields {
 		if i > 0 {
 			sb.WriteString("; ")

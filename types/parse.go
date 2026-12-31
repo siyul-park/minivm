@@ -3,6 +3,7 @@ package types
 import (
 	"fmt"
 	"iter"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -100,7 +101,8 @@ func ParseFunction(lines []string) (*Function, error) {
 
 // Parse parses a type string produced by Type.String().
 // Supported: "i32", "i64", "f32", "f64", "any", "[]<elem>",
-// "iterator[elem]", "cont[func]", "map[key]elem", "func(params) returns", "struct {fields}".
+// "iterator[elem]", "cont[func]", "map[key]elem", "func(params) returns",
+// "struct {fields}", "struct[flags] {fields}".
 func Parse(s string) (Type, error) {
 	s = strings.TrimSpace(s)
 	switch s {
@@ -139,7 +141,7 @@ func Parse(s string) (Type, error) {
 	if strings.HasPrefix(s, "func(") {
 		return parseFunctionType(s)
 	}
-	if strings.HasPrefix(s, "struct {") {
+	if strings.HasPrefix(s, "struct {") || strings.HasPrefix(s, "struct[") {
 		return parseStructType(s)
 	}
 	return nil, fmt.Errorf("unknown type: %q", s)
@@ -259,14 +261,33 @@ func parseTypeList(list, role string) ([]Type, error) {
 }
 
 func parseStructType(s string) (*StructType, error) {
+	var flags Flags
+	if rest, ok := strings.CutPrefix(s, "struct["); ok {
+		list, body, ok := strings.Cut(rest, "] ")
+		if !ok || !strings.HasPrefix(body, "{") {
+			return nil, fmt.Errorf("invalid struct type: %q", s)
+		}
+		for _, name := range strings.Split(list, ",") {
+			i := slices.Index(flagNames, name)
+			if i < 0 {
+				return nil, fmt.Errorf("unknown struct flag: %q", name)
+			}
+			if flags&(1<<i) != 0 {
+				return nil, fmt.Errorf("duplicate struct flag: %q", name)
+			}
+			flags |= 1 << i
+		}
+		s = "struct " + body
+	}
 
 	inner := strings.TrimPrefix(s, "struct {")
 	inner = strings.TrimSuffix(inner, "}")
-	if strings.TrimSpace(inner) == "" {
-		return NewStructType(), nil
+	var items []string
+	if strings.TrimSpace(inner) != "" {
+		items = splitList(inner, ';')
 	}
 	var fields []StructField
-	for _, f := range splitList(inner, ';') {
+	for _, f := range items {
 		name, typeStr := splitStructFieldName(strings.TrimSpace(f))
 		t, err := Parse(typeStr)
 		if err != nil {
@@ -278,7 +299,9 @@ func parseStructType(s string) (*StructType, error) {
 		}
 		fields = append(fields, NewStructField(t, opts...))
 	}
-	return NewStructType(fields...), nil
+	typ := NewStructType(fields...)
+	typ.Flags = flags
+	return typ, nil
 }
 
 // splitStructFieldName splits a struct field entry produced by
