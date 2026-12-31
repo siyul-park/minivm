@@ -1,8 +1,6 @@
 # Host Integration
 
-Go host to VM calls, values, and heap refs, for embedders choosing among the codec, host-function, and manual-ref APIs.
-
-Heap ownership is defined in `memory-model.md`; boxed layout in `value-representation.md`.
+Owns how a Go host calls the VM and is called by it, and who owns each value and heap ref, for embedders choosing among the codec, host-function, and manual-ref APIs.
 
 ## Layers
 
@@ -129,10 +127,6 @@ func(vm *interp.Interpreter, params, results []types.Boxed) (n int, tag *types.T
 
 A suspension propagates past a `RESUME` without a clause for its tag, as for a guest body.
 
-## Blocking Work
-
-`task.Blocking` wraps a Go function as a `HostFunction` that a guest task awaits without stopping other tasks; `tasks.md` Blocking owns its contract.
-
 ## Scheduler
 
 `WithScheduler(s)` runs the top-level code of `Run` as a continuation, so the top level can suspend and a scheduler such as `task` can serve it. Without one, a suspension that reaches the top level is `ErrUnhandledTag` and nothing here applies.
@@ -196,13 +190,11 @@ A suspension cannot cross a host frame: a `SUSPEND` that no prompt above the hos
 
 ## Boxed Values
 
-`types.Boxed` is the VM stack word. Callers `MUST` check `Kind()` before unboxing unless the contract proves the kind.
-
-Wrong-kind unboxing is invalid.
+`types.Boxed` is the VM stack word; `value-representation.md`, Boxing API, owns unboxing.
 
 `PopBoxed` returns the raw stack word. For `KindRef` the caller `MUST` release the transferred ref when finished, or `Retain` first when another ownership is required. `Load` does not change ownership. A value from `Load` is borrowed: the caller `MUST NOT` change its type, and changes a container only through its methods while it holds a counted ref (Containers above), since the optimizer reads arrays and guards shapes on that representation.
 
-A hook's `Local` and `SetLocal` are exact only on stack code. On optimized code (bytecode `optimize.O3` or native), locals are not program semantics: a pass or the JIT may hold or drop a local's value, so a hook's `Local` need not see the program's value and its `SetLocal` need not change the program's computation.
+A hook's `Local` and `SetLocal` are exact only on stack code (`debugging.md`, Precision).
 
 ## Heap API
 
@@ -243,6 +235,7 @@ if err := vm.SetGlobal(0, types.BoxRef(addr)); err != nil { return err }
 
 ## Related
 
-- `memory-model.md`
-- `value-representation.md`
+- `memory-model.md` — heap ownership
+- `value-representation.md` — boxed layout
+- `tasks.md` — `task.Blocking`, which runs blocking Go work as a `HostFunction`
 - `verification.md`

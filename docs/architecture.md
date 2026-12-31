@@ -1,6 +1,6 @@
 # Architecture
 
-Package ownership, dependencies, execution flow, and the current interpreter runtime boundary.
+Owns package boundaries, dependency rules, execution tiers, and the interpreter runtime, for contributors deciding where behavior belongs.
 
 ## Instruction Levels
 
@@ -32,6 +32,7 @@ Bytecode is what the VM executes, SSA is the meaning to optimize, and the machin
 | `internal/jit` | native runtime contract shared by the interpreter and the compiler (`Context`): native stack and entry/exit trampoline (`State`, `Enter`, `Resume`); publishes and invalidates native code (`Code`, `Cache`) |
 | `internal/jit/compile` | SSA to machine rows: block layout, value registers, edge moves, loop budget; compiles a unit and queues compiles (`Compile`, `Queue`) |
 | `internal/jit/arm64` | ARM64 lowering of SSA operations; the runtime's register roles (`Ctx`, `Machine.Reserve`) |
+| `internal/jit/host` | the `compile.Machine` of the host architecture |
 | `pass` | pass API, lifecycle, pipelines, analysis cache |
 | `optimize` | optimization composition |
 | `prof` | execution sampling, metrics, aggregation |
@@ -47,10 +48,10 @@ Behavior `MUST` follow dominant ownership, not import convenience; an owner `MUS
 - `internal/ssa` and `internal/transform` `MUST NOT` depend on runtime or target packages.
 - A compiler whose result is Go handlers `MUST` be in `interp` (`stackCompiler`, `registerCompiler`); one whose result is machine code has packages of its own.
 - `internal/asm` `MUST` remain below the runtime and compiler layers and `MUST NOT` own any runtime convention: native stack, entry, exit, suspension, or pinned registers.
-- `internal/jit` MUST NOT import `interp`.
-- ARM64 encoding MUST stay under `internal/asm/arm64`.
-- `internal/jit/compile` MUST NOT name a physical register or target instruction; `internal/jit/arm64` MUST NOT walk SSA control flow.
-- The native compiler MUST NOT become a dependency of `internal/ssa*` or `internal/transform`.
+- `internal/jit` `MUST NOT` import `interp`.
+- ARM64 encoding `MUST` stay under `internal/asm/arm64`.
+- `internal/jit/compile` `MUST NOT` name a physical register or target instruction; `internal/jit/arm64` `MUST NOT` walk SSA control flow.
+- The native compiler `MUST NOT` become a dependency of `internal/ssa*` or `internal/transform`.
 - `program.Verify` `MUST` stay independent of runtime and optimization policy.
 
 ## Execution
@@ -85,24 +86,14 @@ Every tier runs on one budget. A call, a resume, and every transfer to an earlie
 
 ## Runtime
 
-`interp.Interpreter` owns stack, frames, globals, the embedded `types.Heap` (heap/RC), stack dispatch, tracing, and native installation. Interpreters with the JIT on build their JIT runtime at the first Run and a `jit.Context` at the first native entry; pooled interpreters share published code and compile state through `Pool`.
+`interp.Interpreter` owns stack, frames, globals, its `types.Heap` (heap and reference counts), stack dispatch, tracing, and native installation, and decides when to enter native code, serve its exits, materialize frames, and compile. Interpreters with the JIT on build their JIT runtime at the first Run and a `jit.Context` at the first native entry; pooled interpreters share published code and compile state through `Pool`.
 
 Execution is single-goroutine-owned. Background compilation consumes immutable input and `MUST NOT` mutate live interpreter state.
 
 ## Invariants
 
-The following invariants `MUST` hold:
-
-- Heap index `0` is permanent null.
-- Only `KindRef` participates in reference counting.
-- Heap indexes are stable; reference cleanup is iterative.
-- A frame distinguishes function address from callable reference.
-- External bytecode is verified before execution.
-- Debugger mode disables JIT and preserves bytecode boundaries.
-
-## Native Boundary
-
-The native tier consumes `internal/transform`, `internal/ssa`, and `internal/asm`; `internal/jit` owns the native stack and trampoline, and `interp` owns when to enter, exit service, materialization, and compile policy.
+- A frame distinguishes the function address from the callable reference.
+- `memory-model.md` owns heap invariants, `verification.md` admission, and `debugging.md` what a debugger disables.
 
 ## Related
 
@@ -110,3 +101,4 @@ The native tier consumes `internal/transform`, `internal/ssa`, and `internal/asm
 - `coding-patterns.md`
 - `memory-model.md`
 - `value-representation.md`
+- `verification.md`
