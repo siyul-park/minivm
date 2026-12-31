@@ -218,7 +218,7 @@ func parseSection(prog *Program, section string, lineStart int, lines []string) 
 	case ".tags":
 		prog.Tags, err = parseIndexed(lines, parseTag)
 	case ".handlers":
-		prog.Handlers, err = parseIndexed(lines, parseHandler)
+		prog.Handlers, err = parseIndexed(lines, instr.ParseHandler)
 	case ".positions":
 		prog.Positions, err = parseIndexed(lines, instr.ParsePosition)
 	case ".imports":
@@ -319,34 +319,6 @@ func parseOrigin(line string) (Origin, error) {
 		}
 	}
 	return o, nil
-}
-
-// parseHandler reads "start=N end=N catch=N depth=N".
-func parseHandler(line string) (instr.Handler, error) {
-	var h instr.Handler
-	for _, f := range strings.Fields(line) {
-		key, val, ok := strings.Cut(f, "=")
-		if !ok {
-			return instr.Handler{}, fmt.Errorf("invalid handler field %q (expected key=value)", f)
-		}
-		v, err := strconv.Atoi(val)
-		if err != nil {
-			return instr.Handler{}, fmt.Errorf("invalid handler value %q: %w", val, err)
-		}
-		switch key {
-		case "start":
-			h.Start = v
-		case "end":
-			h.End = v
-		case "catch":
-			h.Catch = v
-		case "depth":
-			h.Depth = v
-		default:
-			return instr.Handler{}, fmt.Errorf("unknown handler field %q", key)
-		}
-	}
-	return h, nil
 }
 
 func legacy(text string) (*Program, error) {

@@ -216,13 +216,13 @@ func (f *Function) String() string {
 		sb.WriteString(p.String())
 		sb.WriteString("\n")
 	}
-	for i, t := range f.Locals {
-		if i > 0 {
-			sb.WriteString("\n")
-		}
-		sb.WriteString(t.String())
+	for _, h := range f.Handlers {
+		sb.WriteString("handler ")
+		sb.WriteString(h.String())
+		sb.WriteString("\n")
 	}
-	if len(f.Locals) > 0 {
+	for _, t := range f.Locals {
+		sb.WriteString(t.String())
 		sb.WriteString("\n")
 	}
 	sb.WriteString(instr.Format(f.Code))

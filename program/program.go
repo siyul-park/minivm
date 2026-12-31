@@ -223,9 +223,7 @@ func (p *Program) String() string {
 	}
 	if len(p.Handlers) > 0 {
 		sb.WriteString(".handlers\n")
-		for i, h := range p.Handlers {
-			sb.WriteString(fmt.Sprintf("%04d:\tstart=%d end=%d catch=%d depth=%d\n", i, h.Start, h.End, h.Catch, h.Depth))
-		}
+		writeIndexed(&sb, p.Handlers)
 	}
 	if len(p.Positions) > 0 {
 		sb.WriteString(".positions\n")

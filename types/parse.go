@@ -12,7 +12,8 @@ import (
 // ParseFunction parses lines from Function.String() output:
 //
 //	line 0:       FunctionType string ("func(params) returns")
-//	lines 1..j:   optional `name "<quoted>"`, `capture <type>`, and `position ip=N source=M` lines
+//	lines 1..j:   optional `name "<quoted>"`, `capture <type>`, `position ip=N source=M`,
+//		and `handler start=N end=N catch=N depth=N` lines
 //	lines j+1..k-1: local type strings (one per line)
 //	lines k..:    disassembly lines ("0000:\t…")
 func ParseFunction(lines []string) (*Function, error) {
@@ -33,6 +34,7 @@ func ParseFunction(lines []string) (*Function, error) {
 	var name string
 	var captures []Type
 	var positions []instr.Position
+	var handlers []instr.Handler
 	for headEnd < len(lines) {
 		line := strings.TrimSpace(lines[headEnd])
 		if rest, ok := strings.CutPrefix(line, "name "); ok {
@@ -52,6 +54,12 @@ func ParseFunction(lines []string) (*Function, error) {
 				return nil, fmt.Errorf("function position: %w", err)
 			}
 			positions = append(positions, p)
+		} else if rest, ok := strings.CutPrefix(line, "handler "); ok {
+			h, err := instr.ParseHandler(rest)
+			if err != nil {
+				return nil, fmt.Errorf("function handler: %w", err)
+			}
+			handlers = append(handlers, h)
 		} else {
 			break
 		}
@@ -61,7 +69,7 @@ func ParseFunction(lines []string) (*Function, error) {
 	localsEnd := headEnd
 	for localsEnd < len(lines) {
 		line := strings.TrimSpace(lines[localsEnd])
-		if isFormatLine(line) || isInstrLine(line) {
+		if isInstrLine(line) {
 			break
 		}
 		localsEnd++
@@ -84,6 +92,7 @@ func ParseFunction(lines []string) (*Function, error) {
 	fn := NewFunction(ft, locals, codeInstrs)
 	fn.Captures = captures
 	fn.Positions = positions
+	fn.Handlers = handlers
 	fn.Name = name
 	return fn, nil
 }
@@ -309,19 +318,6 @@ func isInstrLine(s string) bool {
 	}
 	_, err := Parse(s)
 	return err != nil
-}
-
-// isFormatLine reports whether s looks like a Format output line ("NNNx:\t…").
-func isFormatLine(s string) bool {
-	if len(s) < 5 || s[4] != ':' {
-		return false
-	}
-	for _, c := range s[:4] {
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-			return false
-		}
-	}
-	return true
 }
 
 // splitList cuts list at each sep that no bracket encloses: a nested type carries

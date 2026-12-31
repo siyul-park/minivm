@@ -361,6 +361,17 @@ func TestParse(t *testing.T) {
 		require.ErrorContains(t, err, "line 5: unknown mnemonic")
 	})
 
+	t.Run("keeps the handlers of a function", func(t *testing.T) {
+		b := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32())
+		fn := b.Emit(instr.I32_CONST, 1).Emit(instr.RETURN).MustBuild()
+		fn.Handlers = []instr.Handler{{Start: 0, End: 5, Catch: 5, Depth: 1}, {Start: 0, End: 6, Catch: 5, Depth: 0}}
+
+		got, err := program.Parse(strings.NewReader(program.New(nil, program.WithConstants(fn)).String()))
+		require.NoError(t, err)
+		require.Equal(t, fn.Handlers, got.Constants[0].(*types.Function).Handlers)
+		require.Equal(t, fn.Locals, got.Constants[0].(*types.Function).Locals)
+	})
+
 	t.Run("comment-only text is an empty program", func(t *testing.T) {
 		got, err := program.Parse(strings.NewReader("; nothing\n\t; here\n"))
 		require.NoError(t, err)
