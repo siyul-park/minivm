@@ -3,6 +3,7 @@ package types
 import (
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"unsafe"
 )
@@ -268,8 +269,11 @@ func (t *StructType) String() string {
 		if i > 0 {
 			sb.WriteString("; ")
 		}
-		if f.Name != "" {
-			sb.WriteString(f.Name)
+		if name := f.Name; name != "" {
+			if !isStructFieldName(name) {
+				name = strconv.Quote(name)
+			}
+			sb.WriteString(name)
 			sb.WriteString(": ")
 		}
 		sb.WriteString(f.Type.String())

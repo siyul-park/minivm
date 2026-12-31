@@ -366,6 +366,11 @@ func TestStructType_String(t *testing.T) {
 		)
 		require.Equal(t, "struct {value: i64; any}", typ.String())
 	})
+
+	t.Run("a name that is not an identifier is quoted", func(t *testing.T) {
+		typ := types.NewStructType(types.NewStructField(types.TypeI32(), types.WithName("a b")))
+		require.Equal(t, `struct {"a b": i32}`, typ.String())
+	})
 }
 
 func BenchmarkStruct_Refs(b *testing.B) {

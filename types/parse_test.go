@@ -123,6 +123,15 @@ func TestParse(t *testing.T) {
 	fields := types.NewStructType(types.NewStructField(deep, types.WithName("f")), types.NewStructField(pair, types.WithName("g")))
 	containers := &types.FunctionType{Params: []types.Type{types.NewArrayType(pair), types.NewMapType(types.TypeString(), folds), fields}}
 
+	// Names that are not identifiers carry every delimiter of a type string.
+	var odd []types.StructField
+	for _, name := range []string{"a b", "a: b", "a;b", "a}b", "a)b", "a]b", "a,b", "a(b", "a{b", `a"b`, "a\nb", "1x"} {
+		odd = append(odd, types.NewStructField(types.TypeI32(), types.WithName(name)))
+	}
+	quoted := types.NewStructType(odd...)
+	params := &types.FunctionType{Params: []types.Type{quoted, types.TypeI32()}, Returns: []types.Type{quoted, types.TypeAny()}}
+	keyed := types.NewMapType(quoted, types.NewContinuationType(params))
+
 	tests := []struct {
 		input   string
 		want    types.Type
@@ -166,6 +175,10 @@ func TestParse(t *testing.T) {
 		// A comma inside a nested type separates nothing of the outer one.
 		{deep.String(), deep, false},
 		{containers.String(), containers, false},
+		{quoted.String(), quoted, false},
+		{params.String(), params, false},
+		{keyed.String(), keyed, false},
+		{`struct {"a b" i32}`, nil, true},
 		// "notaname" is not followed by ": ", so it must not be read as a field name.
 		{"struct {notaname i32}", nil, true},
 	}

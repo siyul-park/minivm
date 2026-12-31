@@ -359,6 +359,20 @@ func TestParse(t *testing.T) {
 		require.ErrorContains(t, err, "line 3: unknown mnemonic")
 	})
 
+	t.Run("keeps struct field names that are not identifiers", func(t *testing.T) {
+		typ := types.NewStructType(
+			types.NewStructField(types.TypeI32(), types.WithName("a b; c}")),
+			types.NewStructField(types.TypeString(), types.WithName("d\"e")),
+		)
+		value := &types.StructLiteral{Typ: typ, Fields: []types.Value{types.I32(1), types.String("x")}}
+		prog := program.New(nil, program.WithTypes(typ), program.WithConstants(value))
+
+		got, err := program.Parse(strings.NewReader(prog.String()))
+		require.NoError(t, err)
+		require.Equal(t, prog.String(), got.String())
+		require.Equal(t, typ.String(), got.Types[0].String())
+	})
+
 	t.Run("comment-only text is an empty program", func(t *testing.T) {
 		got, err := program.Parse(strings.NewReader("; nothing\n\t; here\n"))
 		require.NoError(t, err)
