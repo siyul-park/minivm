@@ -273,13 +273,13 @@ func (f variant) takes(o operation) bool {
 		return false
 	}
 	for j, a := range o.operands {
-		if f.pop(j) == instr.KindAny && writes(f.op) && a.typ.scalar() && scalarKinds[a.typ.name] != f.kind {
+		if f.pop(j) == instr.KindAny && writes(f.op) && a.typ.scalar() && scalars[a.typ.name].kind != f.kind {
 			return false
 		}
 	}
 	info := instr.TypeOf(f.op)
 	for n, t := range o.results {
-		if info.Push[n] == instr.KindAny && !t.word() && (!t.scalar() || scalarKinds[t.name] != f.kind) {
+		if info.Push[n] == instr.KindAny && !t.word() && (!t.scalar() || scalars[t.name].kind != f.kind) {
 			return false
 		}
 	}
@@ -293,7 +293,7 @@ func (f variant) allocates(o operation) bool {
 		switch {
 		case t.object():
 			return true
-		case t.scalar() && info.Push[n] == instr.KindAny && f.kind == instr.KindAny && scalarKinds[t.name] == instr.KindI64:
+		case t.scalar() && info.Push[n] == instr.KindAny && f.kind == instr.KindAny && scalars[t.name].kind == instr.KindI64:
 			return true
 		}
 	}
@@ -309,7 +309,7 @@ func (f variant) allocates(o operation) bool {
 // traps on a reference to anything but a cell.
 func (f variant) unboxes(o operation) bool {
 	for j, a := range o.operands {
-		if a.typ.scalar() && scalarKinds[a.typ.name] == instr.KindI64 && !f.raw(j) {
+		if a.typ.scalar() && scalars[a.typ.name].kind == instr.KindI64 && !f.raw(j) {
 			return true
 		}
 	}
@@ -377,28 +377,18 @@ func (f variant) access(words []jen.Code, results []string) []jen.Code {
 // call is the call of o over words, the operand at dispatch being the switched
 // object.
 func (f variant) call(o operation, words []jen.Code, dispatch int) *jen.Statement {
-	var params []jen.Code
-	if o.machine {
-		params = append(params, jen.Id("i"))
-	}
-	if o.immediate != nil {
-		params = append(params, jen.Id("typ"))
-	}
-	for j, a := range o.operands {
-		switch {
-		case j == dispatch:
-			params = append(params, jen.Id("obj"))
+	return jen.Id(o.name).Call(o.params(dispatch, func(j int) jen.Code {
+		switch a := o.operands[j]; {
 		case a.typ.word() && f.raw(j):
-			params = append(params, jen.Id("tmp"))
+			return jen.Id("tmp")
 		case a.typ.scalar() && f.raw(j) && a.typ.name == "int64":
-			params = append(params, jen.Int64().Call(words[j]))
+			return jen.Int64().Call(words[j])
 		case a.typ.scalar() && f.raw(j):
-			params = append(params, jen.Uint64().Call(words[j]))
+			return jen.Uint64().Call(words[j])
 		default:
-			params = append(params, read(a.typ, words[j]))
+			return read(a.typ, words[j])
 		}
-	}
-	return jen.Id(o.name).Call(params...)
+	})...)
 }
 
 // immediate resolves the type operand of o, which a wrong kind of type leaves

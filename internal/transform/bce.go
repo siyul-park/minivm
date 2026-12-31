@@ -50,7 +50,7 @@ func (p *BCEPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, 
 		id := r.open(b)
 		for i, operation := range function.Block(b).Operations {
 			operation = r.operation(operation)
-			if bounded[site{b, i}] {
+			if bounded[ssa.Definition{Block: b, Index: i}] {
 				v := r.builder.Value(ssa.TypeI32)
 				r.builder.Add(id, ssa.Operation{Op: ssa.OpArrayBound, Args: []ssa.Value{operation.Args[1], operation.Args[0]}, Results: []ssa.Value{v}})
 				operation.Args[1] = v
@@ -73,8 +73,8 @@ func (p *BCEPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, 
 
 // bounds reports the array ops whose index becomes an OpArrayBound and, per
 // preheader, the guards that make it sound.
-func (n *nest) bounds(profiles Profiles) (map[site]bool, map[int][]ssa.Operation) {
-	bounded := map[site]bool{}
+func (n *nest) bounds(profiles Profiles) (map[ssa.Definition]bool, map[int][]ssa.Operation) {
+	bounded := map[ssa.Definition]bool{}
 	guards := map[int][]ssa.Operation{}
 	for _, natural := range n.loops {
 		body := natural.Body
@@ -95,7 +95,7 @@ func (n *nest) bounds(profiles Profiles) (map[site]bool, map[int][]ssa.Operation
 					guarded[operation.Args[0]] = true
 					guards[loop.preheader] = append(guards[loop.preheader], ssa.Operation{Args: []ssa.Value{loop.limit, operation.Args[0]}, Frames: loop.frames, Source: operation.Source})
 				}
-				bounded[site{b, i}] = true
+				bounded[ssa.Definition{Block: b, Index: i}] = true
 			}
 		}
 	}

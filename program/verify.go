@@ -389,16 +389,15 @@ func (c *checker) terminate(g *cfg.Graph) error {
 			continue
 		}
 		op, ip := instr.Opcode(c.code[b.Last]), b.Last
-		switch {
-		case op == instr.BR_IF, op == instr.RESUME, op == instr.RESUME_THROW:
+		switch ends, falls := cfg.Ends(op); {
+		case ends && falls:
 			// A conditional branch that ends the code falls off it when
 			// not taken, even when its target gives the block successors. A
 			// resume falls off it when the continuation returns.
 			if ip+instr.Instruction(c.code[ip:]).Width() == len(c.code) {
 				return c.fail(ip, op, ErrFallThrough)
 			}
-		case len(b.Succs) > 0:
-		case op == instr.RETURN, op == instr.RETURN_CALL, op == instr.UNREACHABLE, op == instr.THROW:
+		case ends, len(b.Succs) > 0:
 		default:
 			return c.fail(ip, op, ErrFallThrough)
 		}
@@ -504,11 +503,10 @@ func (c *checker) exec(b cfg.Block, st *stack) (done bool, edges []edge, err err
 			// The module's frame stays: it goes on when the callee returns.
 			return false, []edge{{to: ip + inst.Width(), st: st}}, nil
 		}
-		if op == instr.RETURN || op == instr.RETURN_CALL || op == instr.UNREACHABLE || op == instr.THROW {
+		if ends, falls := cfg.Ends(op); ends && !falls {
 			return false, nil, nil
 		}
-		width := instr.Instruction(c.code[ip:]).Width()
-		ip += width
+		ip += inst.Width()
 	}
 	return false, nil, nil
 }

@@ -344,19 +344,18 @@ func TestNewMapType(t *testing.T) {
 	structType := types.NewStructType(types.NewStructField(types.TypeI32()))
 	tests := []struct {
 		key        types.Type
-		traceKeys  bool
 		keyKind    types.Kind
 		keyKindStr string
 	}{
-		{types.TypeI1(), false, types.KindI1, "i1"},
-		{types.TypeI8(), false, types.KindI8, "i8"},
-		{types.TypeI32(), false, types.KindI32, "i32"},
-		{types.TypeI64(), true, types.KindI64, "i64"},
-		{types.TypeF32(), false, types.KindF32, "f32"},
-		{types.TypeF64(), false, types.KindF64, "f64"},
-		{types.TypeString(), true, types.KindRef, "string"},
-		{types.TypeAny(), true, types.KindAny, "any"},
-		{structType, true, types.KindRef, "struct"},
+		{types.TypeI1(), types.KindI1, "i1"},
+		{types.TypeI8(), types.KindI8, "i8"},
+		{types.TypeI32(), types.KindI32, "i32"},
+		{types.TypeI64(), types.KindI64, "i64"},
+		{types.TypeF32(), types.KindF32, "f32"},
+		{types.TypeF64(), types.KindF64, "f64"},
+		{types.TypeString(), types.KindRef, "string"},
+		{types.TypeAny(), types.KindAny, "any"},
+		{structType, types.KindRef, "struct"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.keyKindStr, func(t *testing.T) {
@@ -365,16 +364,8 @@ func TestNewMapType(t *testing.T) {
 			require.Equal(t, types.TypeI32(), typ.Elem)
 			require.Equal(t, tt.keyKind, typ.KeyKind)
 			require.Equal(t, types.KindI32, typ.ElemKind)
-			require.Equal(t, tt.traceKeys, typ.TraceKeys)
-			require.False(t, typ.TraceValues)
 		})
 	}
-
-	t.Run("values", func(t *testing.T) {
-		require.True(t, types.NewMapType(types.TypeI32(), types.TypeString()).TraceValues)
-		require.True(t, types.NewMapType(types.TypeI32(), types.TypeI64()).TraceValues)
-		require.False(t, types.NewMapType(types.TypeI32(), types.TypeF64()).TraceValues)
-	})
 
 	t.Run("kinds are consecutive bytes", func(t *testing.T) {
 		typ := reflect.TypeOf(types.MapType{})

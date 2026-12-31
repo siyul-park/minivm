@@ -367,8 +367,7 @@ func (e *emitter) headers() {
 // the load dominates. Nothing is a source when an opcode writes locals the IR
 // does not name.
 func (e *emitter) loads() {
-	type site struct{ block, at int }
-	stores, uses := map[int]map[int][]int{}, map[ssa.Value][]site{}
+	stores, uses := map[int]map[int][]int{}, map[ssa.Value][]ssa.Definition{}
 	for id, ops := range e.ops {
 		for at, operation := range ops {
 			if operation.Writes()&instr.Local != 0 {
@@ -381,16 +380,16 @@ func (e *emitter) loads() {
 				stores[operation.Slot.Index][id] = append(stores[operation.Slot.Index][id], at)
 			}
 			for _, v := range operation.Args {
-				uses[v] = append(uses[v], site{id, at})
+				uses[v] = append(uses[v], ssa.Definition{Block: id, Index: at})
 			}
 		}
 		term := e.terms[id]
 		for _, v := range term.Args {
-			uses[v] = append(uses[v], site{id, len(ops)})
+			uses[v] = append(uses[v], ssa.Definition{Block: id, Index: len(ops)})
 		}
 		for _, edge := range term.Edges {
 			for _, v := range edge.Args {
-				uses[v] = append(uses[v], site{id, len(ops)})
+				uses[v] = append(uses[v], ssa.Definition{Block: id, Index: len(ops)})
 			}
 		}
 	}
@@ -404,12 +403,12 @@ func (e *emitter) loads() {
 			}
 			writes, intact := stores[operation.Slot.Index], true
 			for _, use := range uses[operation.Results[0]] {
-				if use.block == id {
-					intact = intact && !between(writes[id], at, use.at)
+				if use.Block == id {
+					intact = intact && !between(writes[id], at, use.Index)
 					continue
 				}
-				intact = intact && !between(writes[id], at, len(ops)) && !between(writes[use.block], -1, use.at)
-				reached, walk := map[int]bool{}, slices.Clone(e.function.Pred(use.block))
+				intact = intact && !between(writes[id], at, len(ops)) && !between(writes[use.Block], -1, use.Index)
+				reached, walk := map[int]bool{}, slices.Clone(e.function.Pred(use.Block))
 				for len(walk) > 0 && intact {
 					block := walk[len(walk)-1]
 					walk = walk[:len(walk)-1]

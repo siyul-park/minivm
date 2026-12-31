@@ -34,7 +34,7 @@ func (p *DCEPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, 
 		}
 		b := function.Block(block)
 		for i, operation := range b.Operations {
-			if !live[site{block, i}] {
+			if !live[ssa.Definition{Block: block, Index: i}] {
 				changed = true
 				continue
 			}
@@ -52,20 +52,20 @@ func (p *DCEPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, 
 // marked returns the live operations and the live block params. An entry
 // param is always live; any other is live when an operation, a terminator or a
 // live param's incoming edge reads it.
-func marked(m *pass.Manager, function *ssa.Function, blocks []int) (map[site]bool, map[ssa.Value]bool) {
+func marked(m *pass.Manager, function *ssa.Function, blocks []int) (map[ssa.Definition]bool, map[ssa.Value]bool) {
 	definitions, incoming := m.Get(ssa.Definitions, function), m.Get(ssa.Incoming, function)
 	params := map[ssa.Value]bool{}
 	for _, param := range function.Block(0).Params {
 		params[param] = true
 	}
-	live := map[site]bool{}
+	live := map[ssa.Definition]bool{}
 	var queue []ssa.Value
 	push := func(v ssa.Value) {
 		if v != ssa.NoValue {
 			queue = append(queue, v)
 		}
 	}
-	mark := func(s site, operation ssa.Operation) {
+	mark := func(s ssa.Definition, operation ssa.Operation) {
 		if live[s] {
 			return
 		}
@@ -85,7 +85,7 @@ func marked(m *pass.Manager, function *ssa.Function, blocks []int) (map[site]boo
 				effectful = !operation.Pure() || operation.Traps()
 			}
 			if effectful {
-				mark(site{b, i}, operation)
+				mark(ssa.Definition{Block: b, Index: i}, operation)
 			}
 		}
 		for _, a := range block.Terminator.Args {
@@ -104,7 +104,7 @@ func marked(m *pass.Manager, function *ssa.Function, blocks []int) (map[site]boo
 		queue = queue[:len(queue)-1]
 		at := definitions[v]
 		if at.Index >= 0 {
-			mark(site{at.Block, at.Index}, function.Block(at.Block).Operations[at.Index])
+			mark(at, function.Block(at.Block).Operations[at.Index])
 			continue
 		}
 		if !params[v] {

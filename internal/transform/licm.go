@@ -51,22 +51,22 @@ func (p *LICMPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved,
 		}
 	}
 
-	dest := map[site]int{}
-	entries := map[site]int{}
-	sliced := map[site]int{}
+	dest := map[ssa.Definition]int{}
+	entries := map[ssa.Definition]int{}
+	sliced := map[ssa.Definition]int{}
 	frames := map[int][]ssa.Frame{}
-	current := func(s site) int {
+	current := func(s ssa.Definition) int {
 		if b, ok := dest[s]; ok {
 			return b
 		}
-		return s.block
+		return s.Block
 	}
 	location := func(v ssa.Value) (int, bool) {
 		at := nest.definitions[v]
 		if at.Index < 0 {
 			return at.Block, at.Block >= 0
 		}
-		return current(site{at.Block, at.Index}), true
+		return current(at), true
 	}
 	outside := func(v ssa.Value, body map[int]bool) bool {
 		loc, ok := location(v)
@@ -86,7 +86,7 @@ func (p *LICMPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved,
 			}
 			ops := function.Block(b).Operations
 			for i, operation := range ops {
-				s := site{b, i}
+				s := ssa.Definition{Block: b, Index: i}
 				if !body[current(s)] {
 					continue
 				}
@@ -144,10 +144,10 @@ func (p *LICMPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved,
 	for _, b := range blocks {
 		id := r.open(b)
 		for i, operation := range function.Block(b).Operations {
-			target := r.block(current(site{b, i}))
+			target := r.block(current(ssa.Definition{Block: b, Index: i}))
 			args := operation.Args
 			operation = r.operation(operation)
-			if k, ok := sliced[site{b, i}]; ok {
+			if k, ok := sliced[ssa.Definition{Block: b, Index: i}]; ok {
 				key := [2]int{int(args[0]), k}
 				if _, ok := views[key]; !ok {
 					v := r.builder.Value(ssa.TypeRef)
@@ -156,7 +156,7 @@ func (p *LICMPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved,
 				}
 				operation.Args[0] = views[key]
 			}
-			if k, ok := entries[site{b, i}]; ok {
+			if k, ok := entries[ssa.Definition{Block: b, Index: i}]; ok {
 				state, ok := states[k]
 				if !ok {
 					state = r.builder.Value(ssa.TypeState)

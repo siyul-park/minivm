@@ -434,7 +434,7 @@ var mirrors = [...]Cond{
 	CondUNLT: CondUNGT, CondUNGT: CondUNLT, CondUNLE: CondUNGE, CondUNGE: CondUNLE,
 }
 
-var effects = map[Op]effect{
+var effects = [OpNext + 1]effect{
 	OpIntSDiv: {traps: true}, OpIntUDiv: {traps: true}, OpIntSRem: {traps: true}, OpIntURem: {traps: true},
 	OpFloatDiv:         {traps: true},
 	OpBox:              {writes: instr.Heap},

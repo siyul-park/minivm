@@ -34,7 +34,7 @@ type Traceable interface {
 
 // Kind is the operand value classification. It is defined in instr (the lowest
 // package) and aliased here so instruction metadata and the value model share
-// one type; its methods (String, IsNumeric, Size) live on instr.Kind.
+// one type; its methods (String, IsNumeric, Repr) live on instr.Kind.
 type Kind = instr.Kind
 
 // sliceIdentity names a slice-backed value by its type and backing array.

@@ -561,7 +561,7 @@ func (w *walker) apply(opcode instr.Opcode, pops, named int, results []fact) {
 	if iterates(opcode) {
 		operation.Const = instr.Instruction(w.activation.function.Code[w.ip:]).Operand(0)
 	}
-	if r, ok := models[opcode]; ok {
+	if r := models[opcode]; r.op != ssa.OpConst {
 		operation.Op, operation.Code, operation.Cond = r.op, 0, r.cond
 		if r.zero {
 			// The zero is of the operand's lane: an i1 or i8 operand compares

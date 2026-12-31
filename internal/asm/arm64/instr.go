@@ -180,37 +180,30 @@ const (
 	MarkBits = 0xF280001F
 )
 
-// ADD returns an ARM64 instruction.
 func ADD(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpADD, dst, src1, src2)
 }
 
-// ADDI returns an ARM64 instruction.
 func ADDI(dst, src asm.Reg, i uint16) asm.Instruction {
 	return newRegImm(OpADDI, dst, src, int64(i))
 }
 
-// ADDS returns an ARM64 instruction.
 func ADDS(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpADDS, dst, src1, src2)
 }
 
-// SUB returns an ARM64 instruction.
 func SUB(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpSUB, dst, src1, src2)
 }
 
-// SUBI returns an ARM64 instruction.
 func SUBI(dst, src asm.Reg, i uint16) asm.Instruction {
 	return newRegImm(OpSUBI, dst, src, int64(i))
 }
 
-// SUBS returns an ARM64 instruction.
 func SUBS(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpSUBS, dst, src1, src2)
 }
 
-// SUBSI returns an ARM64 instruction.
 func SUBSI(dst, src asm.Reg, i uint16) asm.Instruction {
 	return newRegImm(OpSUBSI, dst, src, int64(i))
 }
@@ -220,27 +213,22 @@ func NEG(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpNEG, dst, src)
 }
 
-// MUL returns an ARM64 instruction.
 func MUL(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpMUL, dst, src1, src2)
 }
 
-// SDIV returns an ARM64 instruction.
 func SDIV(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpSDIV, dst, src1, src2)
 }
 
-// UDIV returns an ARM64 instruction.
 func UDIV(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpUDIV, dst, src1, src2)
 }
 
-// MADD returns an ARM64 instruction.
 func MADD(dst, src1, src2, acc asm.Reg) asm.Instruction {
 	return newInst(OpMADD, dst, src1, src2, acc)
 }
 
-// MSUB returns an ARM64 instruction.
 func MSUB(dst, src1, src2, acc asm.Reg) asm.Instruction {
 	return newInst(OpMSUB, dst, src1, src2, acc)
 }
@@ -265,72 +253,58 @@ func UMULL(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpUMULL, dst, src1, src2)
 }
 
-// AND returns an ARM64 instruction.
 func AND(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpAND, dst, src1, src2)
 }
 
-// ANDI returns an ARM64 instruction.
 func ANDI(dst, src asm.Reg, mask uint64) asm.Instruction {
 	return newRegImm(OpANDI, dst, src, int64(mask))
 }
 
-// ORR returns an ARM64 instruction.
 func ORR(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpORR, dst, src1, src2)
 }
 
-// ORRI returns an ARM64 instruction.
 func ORRI(dst, src asm.Reg, mask uint64) asm.Instruction {
 	return newRegImm(OpORRI, dst, src, int64(mask))
 }
 
-// EOR returns an ARM64 instruction.
 func EOR(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpEOR, dst, src1, src2)
 }
 
-// EORI returns an ARM64 instruction.
 func EORI(dst, src asm.Reg, mask uint64) asm.Instruction {
 	return newRegImm(OpEORI, dst, src, int64(mask))
 }
 
-// TSTI returns an ARM64 instruction.
 func TSTI(src asm.Reg, mask uint64) asm.Instruction {
 	return newCmpImm(OpTSTI, src, int64(mask))
 }
 
-// LSL returns an ARM64 instruction.
 func LSL(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpLSL, dst, src1, src2)
 }
 
-// LSR returns an ARM64 instruction.
 func LSR(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpLSR, dst, src1, src2)
 }
 
-// ASR returns an ARM64 instruction.
 func ASR(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpASR, dst, src1, src2)
 }
 
-// ROR returns an ARM64 instruction.
 func ROR(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpROR, dst, src1, src2)
 }
 
-// LSLI returns an ARM64 instruction.
 func LSLI(dst, src asm.Reg, shift uint8) asm.Instruction {
 	return newRegImm(OpLSLI, dst, src, int64(shift))
 }
 
-// LSRI returns an ARM64 instruction.
 func LSRI(dst, src asm.Reg, shift uint8) asm.Instruction {
 	return newRegImm(OpLSRI, dst, src, int64(shift))
 }
 
-// ASRI returns an ARM64 instruction.
 func ASRI(dst, src asm.Reg, shift uint8) asm.Instruction {
 	return newRegImm(OpASRI, dst, src, int64(shift))
 }
@@ -340,52 +314,42 @@ func SBFX(dst, src asm.Reg, lsb, width uint8) asm.Instruction {
 	return newInst(OpSBFX, dst, src, asm.Imm(int64(lsb)), asm.Imm(int64(width)))
 }
 
-// CLZ returns an ARM64 instruction.
 func CLZ(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpCLZ, dst, src)
 }
 
-// RBIT returns an ARM64 instruction.
 func RBIT(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpRBIT, dst, src)
 }
 
-// REV returns an ARM64 instruction.
 func REV(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpREV, dst, src)
 }
 
-// SXTB returns an ARM64 instruction.
 func SXTB(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpSXTB, dst, src)
 }
 
-// SXTH returns an ARM64 instruction.
 func SXTH(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpSXTH, dst, src)
 }
 
-// SXTW returns an ARM64 instruction.
 func SXTW(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpSXTW, dst, src)
 }
 
-// UXTB returns an ARM64 instruction.
 func UXTB(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpUXTB, dst, src)
 }
 
-// UXTW returns an ARM64 instruction.
 func UXTW(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpUXTW, dst, src)
 }
 
-// MOV returns an ARM64 instruction.
 func MOV(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpMOV, dst, src)
 }
 
-// MOVW returns an ARM64 instruction.
 func MOVW(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpMOVW, dst, src)
 }
@@ -426,52 +390,42 @@ func MOVN(dst asm.Reg, val uint16, shift uint8) asm.Instruction {
 	return newInst(OpMOVN, dst, asm.Imm(int64(val)), asm.Imm(int64(shift)))
 }
 
-// CMP returns an ARM64 instruction.
 func CMP(src1, src2 asm.Reg) asm.Instruction {
 	return newCmp(OpCMP, src1, src2)
 }
 
-// CMPI returns an ARM64 instruction.
 func CMPI(src asm.Reg, i uint16) asm.Instruction {
 	return newCmpImm(OpCMPI, src, int64(i))
 }
 
-// CMNI returns an ARM64 instruction.
 func CMNI(src asm.Reg, i uint16) asm.Instruction {
 	return newCmpImm(OpCMNI, src, int64(i))
 }
 
-// LDR returns an ARM64 instruction.
 func LDR(dst, base asm.Reg, offset int16) asm.Instruction {
 	return newRegMem(OpLDR, dst, base, int64(offset))
 }
 
-// STR returns an ARM64 instruction.
 func STR(src, base asm.Reg, offset int16) asm.Instruction {
 	return newMemReg(OpSTR, src, base, int64(offset))
 }
 
-// LDRB returns an ARM64 instruction.
 func LDRB(dst, base asm.Reg, offset int16) asm.Instruction {
 	return newRegMem(OpLDRB, dst, base, int64(offset))
 }
 
-// LDRSB returns an ARM64 instruction.
 func LDRSB(dst, base asm.Reg, offset int16) asm.Instruction {
 	return newRegMem(OpLDRSB, dst, base, int64(offset))
 }
 
-// STRB returns an ARM64 instruction.
 func STRB(src, base asm.Reg, offset int16) asm.Instruction {
 	return newMemReg(OpSTRB, src, base, int64(offset))
 }
 
-// LDRH returns an ARM64 instruction.
 func LDRH(dst, base asm.Reg, offset int16) asm.Instruction {
 	return newRegMem(OpLDRH, dst, base, int64(offset))
 }
 
-// STRW returns an ARM64 instruction.
 func STRW(src, base asm.Reg, offset int16) asm.Instruction {
 	return newMemReg(OpSTRW, src, base, int64(offset))
 }
@@ -517,22 +471,18 @@ func STP(src1, src2, base asm.Reg, offset int16) asm.Instruction {
 	)
 }
 
-// SCVTF returns an ARM64 instruction.
 func SCVTF(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpSCVTF, dst, src)
 }
 
-// UCVTF returns an ARM64 instruction.
 func UCVTF(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpUCVTF, dst, src)
 }
 
-// FCVTZS returns an ARM64 instruction.
 func FCVTZS(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpFCVTZS, dst, src)
 }
 
-// FCVTZU returns an ARM64 instruction.
 func FCVTZU(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpFCVTZU, dst, src)
 }
@@ -542,67 +492,54 @@ func FCVT(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpFCVT, dst, src)
 }
 
-// FADD returns an ARM64 instruction.
 func FADD(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpFADD, dst, src1, src2)
 }
 
-// FSUB returns an ARM64 instruction.
 func FSUB(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpFSUB, dst, src1, src2)
 }
 
-// FMUL returns an ARM64 instruction.
 func FMUL(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpFMUL, dst, src1, src2)
 }
 
-// FDIV returns an ARM64 instruction.
 func FDIV(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpFDIV, dst, src1, src2)
 }
 
-// FMIN returns an ARM64 instruction.
 func FMIN(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpFMIN, dst, src1, src2)
 }
 
-// FMAX returns an ARM64 instruction.
 func FMAX(dst, src1, src2 asm.Reg) asm.Instruction {
 	return newReg3(OpFMAX, dst, src1, src2)
 }
 
-// FABS returns an ARM64 instruction.
 func FABS(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpFABS, dst, src)
 }
 
-// FNEG returns an ARM64 instruction.
 func FNEG(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpFNEG, dst, src)
 }
 
-// FSQRT returns an ARM64 instruction.
 func FSQRT(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpFSQRT, dst, src)
 }
 
-// FRINTN returns an ARM64 instruction.
 func FRINTN(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpFRINTN, dst, src)
 }
 
-// FRINTM returns an ARM64 instruction.
 func FRINTM(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpFRINTM, dst, src)
 }
 
-// FRINTP returns an ARM64 instruction.
 func FRINTP(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpFRINTP, dst, src)
 }
 
-// FRINTZ returns an ARM64 instruction.
 func FRINTZ(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpFRINTZ, dst, src)
 }
@@ -617,7 +554,6 @@ func ADDV(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpADDV, dst, src)
 }
 
-// FMOV returns an ARM64 instruction.
 func FMOV(dst, src asm.Reg) asm.Instruction {
 	return newReg2(OpFMOV, dst, src)
 }
@@ -632,7 +568,6 @@ func CSEL(dst, trueReg, falseReg asm.Reg, cond uint8) asm.Instruction {
 	return newInst(OpCSEL, dst, trueReg, asm.Imm(int64(cond)), falseReg)
 }
 
-// CSINC returns an ARM64 instruction.
 func CSINC(dst, trueReg, falseReg asm.Reg, cond uint8) asm.Instruction {
 	return newInst(OpCSINC, dst, trueReg, asm.Imm(int64(cond)), falseReg)
 }
@@ -647,17 +582,14 @@ func FCSEL(dst, trueReg, falseReg asm.Reg, cond uint8) asm.Instruction {
 	return newInst(OpFCSEL, dst, trueReg, asm.Imm(int64(cond)), falseReg)
 }
 
-// B returns an ARM64 instruction.
 func B(offset int32) asm.Instruction {
 	return newBranch(OpB, int64(offset))
 }
 
-// BR returns an ARM64 instruction.
 func BR(reg asm.Reg) asm.Instruction {
 	return newReg1(OpBR, reg)
 }
 
-// BLR returns an ARM64 instruction.
 func BLR(reg asm.Reg) asm.Instruction {
 	return newReg1(OpBLR, reg)
 }
@@ -668,7 +600,6 @@ func EXIT(reg asm.Reg) asm.Instruction {
 	return newReg1(OpEXIT, reg)
 }
 
-// RET returns an ARM64 instruction.
 func RET() asm.Instruction {
 	return newInst(OpRET, nil)
 }
@@ -699,7 +630,6 @@ func CBNZLabel(reg asm.Reg, id asm.Label) asm.Instruction {
 	return branchLabel(OpCBNZ, reg, id)
 }
 
-// NOP returns an ARM64 instruction.
 func NOP() asm.Instruction {
 	return newInst(OpNOP, nil)
 }

@@ -167,27 +167,13 @@ func (o operation) owns(n int, pop []instr.Kind) bool {
 		return false
 	}
 	typ := o.operands[n].typ
-	return !typ.scalar() || scalarKinds[typ.name] == instr.KindI64
+	return !typ.scalar() || scalars[typ.name].kind == instr.KindI64
 }
 
 // call evaluates the operation over args, the operand at dispatch being the
 // switched object, into the boxed variables results.
 func (o operation) call(args []jen.Code, dispatch int, results []string, assign string) []jen.Code {
-	var params []jen.Code
-	if o.machine {
-		params = append(params, jen.Id("i"))
-	}
-	if o.immediate != nil {
-		params = append(params, jen.Id("typ"))
-	}
-	for n, a := range o.operands {
-		if n == dispatch {
-			params = append(params, jen.Id("obj"))
-			continue
-		}
-		params = append(params, read(a.typ, args[n]))
-	}
-	call := jen.Id(o.name).Call(params...)
+	call := jen.Id(o.name).Call(o.params(dispatch, func(n int) jen.Code { return read(o.operands[n].typ, args[n]) })...)
 
 	switch {
 	case len(o.results) == 0 && !o.fails:
@@ -214,6 +200,27 @@ func (o operation) call(args []jen.Code, dispatch int, results []string, assign 
 		stmts = append(stmts, jen.If(jen.Id("err").Op("!=").Nil()).Block(jen.Panic(jen.Id("err"))))
 	}
 	return append(stmts, boxing...)
+}
+
+// params are the arguments of a call of o: the machine and the immediate it
+// takes, then its operands, the one at dispatch being the switched object and
+// every other the value of its index.
+func (o operation) params(dispatch int, value func(n int) jen.Code) []jen.Code {
+	var params []jen.Code
+	if o.machine {
+		params = append(params, jen.Id("i"))
+	}
+	if o.immediate != nil {
+		params = append(params, jen.Id("typ"))
+	}
+	for n := range o.operands {
+		if n == dispatch {
+			params = append(params, jen.Id("obj"))
+			continue
+		}
+		params = append(params, value(n))
+	}
+	return params
 }
 
 // epilogue is what a handler does once its operation has succeeded.
@@ -244,24 +251,15 @@ func read(typ goType, word jen.Code) jen.Code {
 	if typ.object() {
 		return jen.Id("deref").Index(typ.code()).Call(jen.Id("i"), word)
 	}
-	switch typ.name {
-	case "bool":
-		return jen.Add(word).Dot("Bool").Call()
-	case "int8":
-		return jen.Add(word).Dot("I8").Call()
-	case "int32":
-		return jen.Add(word).Dot("I32").Call()
-	case "uint32":
-		return jen.Uint32().Call(jen.Add(word).Dot("I32").Call())
-	case "int64":
-		return jen.Id("i").Dot("borrowI64").Call(word)
-	case "uint64":
-		return jen.Uint64().Call(jen.Id("i").Dot("borrowI64").Call(word))
-	case "float32":
-		return jen.Add(word).Dot("F32").Call()
-	default:
-		return jen.Add(word).Dot("F64").Call()
+	s := scalars[typ.name]
+	value := jen.Add(word).Dot(s.load).Call()
+	if s.kind == instr.KindI64 {
+		value = jen.Id("i").Dot(s.load).Call(word)
 	}
+	if s.signed != "" {
+		return jen.Id(typ.name).Call(value)
+	}
+	return value
 }
 
 // box is the stack word of x, a result of typ.
@@ -272,24 +270,14 @@ func box(typ goType, x jen.Code) jen.Code {
 	case typ.object():
 		return jen.Qual(typesPkg, "BoxRef").Call(jen.Id("i").Dot("heap").Dot("Add").Call(x))
 	}
-	switch typ.name {
-	case "bool":
-		return jen.Qual(typesPkg, "BoxI1").Call(x)
-	case "int8":
-		return jen.Qual(typesPkg, "BoxI8").Call(x)
-	case "int32":
-		return jen.Qual(typesPkg, "BoxI32").Call(x)
-	case "uint32":
-		return jen.Qual(typesPkg, "BoxI32").Call(jen.Int32().Call(x))
-	case "int64":
-		return jen.Id("i").Dot("boxI64").Call(x)
-	case "uint64":
-		return jen.Id("i").Dot("boxI64").Call(jen.Int64().Call(x))
-	case "float32":
-		return jen.Qual(typesPkg, "BoxF32").Call(x)
-	default:
-		return jen.Qual(typesPkg, "BoxF64").Call(x)
+	s := scalars[typ.name]
+	if s.signed != "" {
+		x = jen.Id(s.signed).Call(x)
 	}
+	if s.kind == instr.KindI64 {
+		return jen.Id("i").Dot(s.store).Call(x)
+	}
+	return jen.Qual(typesPkg, s.store).Call(x)
 }
 
 // assertType is typeAt for an operand that must name a *types.<typ>, bound as typ

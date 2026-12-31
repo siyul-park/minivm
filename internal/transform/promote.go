@@ -42,17 +42,18 @@ type candidate struct {
 
 // chains indexes function for what promotion converts around the refs stored
 // into any slots: the scalar a box wraps, the uses of a value, the states and
-// calls, where a block param is declared, the edges into a block, and the
+// calls, the definitions, the edges into a block, and the
 // values a terminator of several edges passes.
 type chains struct {
-	boxes    map[ssa.Value]ssa.Value
-	uses     map[ssa.Value]int
-	named    map[ssa.Value]int
-	states   map[ssa.Value]ssa.Operation
-	calls    map[ssa.Value]ssa.Operation
-	params   map[ssa.Value]site
-	incoming [][]ssa.Edge
-	forked   map[ssa.Value]bool
+	boxes  map[ssa.Value]ssa.Value
+	uses   map[ssa.Value]int
+	named  map[ssa.Value]int
+	states map[ssa.Value]ssa.Operation
+	calls  map[ssa.Value]ssa.Operation
+	// definitions say where a value that is a block param is declared.
+	definitions []ssa.Definition
+	incoming    [][]ssa.Edge
+	forked      map[ssa.Value]bool
 }
 
 // edits are what promoting slots changes besides the slot accesses: the block
@@ -89,20 +90,17 @@ func NewSpeculativePromotePass(profiles Profiles, declared []types.Type) *Promot
 // Run applies the pass to one SSA function.
 func (p *PromotePass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved, error) {
 	chain := &chains{
-		boxes:    map[ssa.Value]ssa.Value{},
-		uses:     map[ssa.Value]int{},
-		named:    map[ssa.Value]int{},
-		states:   map[ssa.Value]ssa.Operation{},
-		calls:    map[ssa.Value]ssa.Operation{},
-		params:   map[ssa.Value]site{},
-		incoming: m.Get(ssa.Incoming, function),
-		forked:   map[ssa.Value]bool{},
+		boxes:       map[ssa.Value]ssa.Value{},
+		uses:        map[ssa.Value]int{},
+		named:       map[ssa.Value]int{},
+		states:      map[ssa.Value]ssa.Operation{},
+		calls:       map[ssa.Value]ssa.Operation{},
+		definitions: m.Get(ssa.Definitions, function),
+		incoming:    m.Get(ssa.Incoming, function),
+		forked:      map[ssa.Value]bool{},
 	}
 	for b := range function.Len() {
 		block := function.Block(b)
-		for i, param := range block.Params {
-			chain.params[param] = site{b, i}
-		}
 		for _, operation := range block.Operations {
 			switch operation.Op {
 			case ssa.OpBox:
@@ -147,7 +145,7 @@ func (p *PromotePass) promotable(m *pass.Manager, function *ssa.Function, chain 
 	if p.speculative {
 		exact = exactness(m, function)
 	}
-	var stores []site
+	var stores []ssa.Definition
 	for b := range function.Len() {
 		for i, operation := range function.Block(b).Operations {
 			var held ssa.Value
@@ -181,7 +179,7 @@ func (p *PromotePass) promotable(m *pass.Manager, function *ssa.Function, chain 
 			switch {
 			case t == ssa.TypeRef && operation.Op == ssa.OpStore:
 				c.boxed = true
-				stores = append(stores, site{b, i})
+				stores = append(stores, ssa.Definition{Block: b, Index: i})
 			case t == ssa.TypeRef:
 				c.boxed, loads[held] = true, index
 			default:
@@ -218,7 +216,7 @@ func (p *PromotePass) promotable(m *pass.Manager, function *ssa.Function, chain 
 	// converted. The scalar type of the boxes is the kind the slot then holds.
 store:
 	for _, s := range stores {
-		operation := function.Block(s.block).Operations[s.index]
+		operation := function.Block(s.Block).Operations[s.Index]
 		held := operation.Args[0]
 		c := candidates[operation.Slot.Index]
 		state, ok := chain.states[operation.State]
@@ -236,29 +234,29 @@ store:
 			c.blocked = true
 			continue
 		}
-		param, isParam := chain.params[held]
+		param, index, isParam := chain.param(held)
 		if !isParam {
 			continue
 		}
-		if param.block != s.block || param.block == 0 || chain.uses[held] != 1 {
+		if param != s.Block || param == 0 || chain.uses[held] != 1 {
 			c.blocked = true
 			continue
 		}
-		for _, earlier := range function.Block(s.block).Operations[:s.index] {
+		for _, earlier := range function.Block(s.Block).Operations[:s.Index] {
 			if earlier.Op != ssa.OpState {
 				c.blocked = true
 				continue store
 			}
 		}
 		for _, o := range frame.Stack[:n-1] {
-			if peer, joined := chain.params[o.Value]; joined && peer.block == s.block {
+			if peer, _, joined := chain.param(o.Value); joined && peer == s.Block {
 				c.blocked = true
 				continue store
 			}
 		}
 		var kind ssa.Type
-		for _, edge := range chain.incoming[s.block] {
-			arg := edge.Args[param.index]
+		for _, edge := range chain.incoming[s.Block] {
+			arg := edge.Args[index]
 			if scalar, isBox := chain.boxes[arg]; isBox {
 				t := function.Type(scalar)
 				if chain.uses[arg] != 1 || chain.named[arg] != 0 || t == ssa.TypeRef || t == ssa.TypeState || kind != 0 && kind != t || !exact[scalar] {
@@ -374,14 +372,14 @@ func promote(m *pass.Manager, function *ssa.Function, chain *chains, slots map[i
 			if operation.Op != ssa.OpStore || !promoted(slots, operation.Slot) {
 				continue
 			}
-			param, joined := chain.params[operation.Args[0]]
+			param, index, joined := chain.param(operation.Args[0])
 			if !joined || function.Type(operation.Args[0]) != ssa.TypeRef {
 				continue
 			}
 			edit.retyped[operation.Args[0]] = operation
-			for _, edge := range chain.incoming[param.block] {
-				if scalar, isBox := chain.boxes[edge.Args[param.index]]; isBox {
-					edit.dropped[edge.Args[param.index]] = scalar
+			for _, edge := range chain.incoming[param] {
+				if scalar, isBox := chain.boxes[edge.Args[index]]; isBox {
+					edit.dropped[edge.Args[index]] = scalar
 				}
 			}
 		}
@@ -623,6 +621,12 @@ func build(m *pass.Manager, function *ssa.Function, chain *chains, slots map[int
 	walk(0, map[int]ssa.Value{}, map[int]bool{})
 
 	return r.builder.Build(), read
+}
+
+// param returns the block and the index of the param v, if it is one.
+func (c *chains) param(v ssa.Value) (block, index int, ok bool) {
+	at := c.definitions[v]
+	return at.Block, ^at.Index, at.Block >= 0 && at.Index < 0
 }
 
 // seed emits the unit's entry state in block id: function's Entry frame

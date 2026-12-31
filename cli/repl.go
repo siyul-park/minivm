@@ -344,7 +344,7 @@ func (r *REPL) showProfile(c *prof.Collector) {
 		fmt.Fprintln(out, "func\tsamples\ttotal%")
 		for _, function := range p.functions {
 			fmt.Fprintf(out, "%d\t%d\t%s\n",
-				function.fn, function.samples, formatPercent(function.samples, p.total),
+				function.id, function.samples, formatPercent(function.samples, p.total),
 			)
 		}
 	}
@@ -353,11 +353,11 @@ func (r *REPL) showProfile(c *prof.Collector) {
 		if len(function.ips) == 0 {
 			continue
 		}
-		fmt.Fprintf(out, "hot ips for func %d (top 10):\n", function.fn)
+		fmt.Fprintf(out, "hot ips for func %d (top 10):\n", function.id)
 		fmt.Fprintln(out, "ip\tsamples\tfunc%")
 		for _, ip := range function.ips {
 			fmt.Fprintf(out, "%04d\t%d\t%s\n",
-				ip.offset, ip.samples, formatPercent(ip.samples, function.samples),
+				ip.id, ip.samples, formatPercent(ip.samples, function.samples),
 			)
 		}
 	}

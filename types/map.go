@@ -56,8 +56,8 @@ type MapType struct {
 	Elem        Type
 	KeyKind     Kind
 	ElemKind    Kind
-	TraceKeys   bool
-	TraceValues bool
+	traceKeys   bool
+	traceValues bool
 }
 
 // table is an open-addressing hash table from a key word to a Boxed value word
@@ -155,8 +155,8 @@ func NewMapType(key Type, elem Type) *MapType {
 		Elem:        elem,
 		KeyKind:     keyKind,
 		ElemKind:    elem.Kind(),
-		TraceKeys:   key.Kind() == KindRef || key.Kind() == KindI64,
-		TraceValues: elem.Kind() == KindRef || elem.Kind() == KindI64,
+		traceKeys:   key.Kind() == KindRef || key.Kind() == KindI64,
+		traceValues: elem.Kind() == KindRef || elem.Kind() == KindI64,
 	}
 }
 
@@ -279,7 +279,7 @@ func (m *Map) Clear() {
 	t.alloc(tableMinCapacity)
 	t.epoch = nil
 	t.gen++
-	if !m.Typ.TraceKeys && !m.Typ.TraceValues {
+	if !m.Typ.traceKeys && !m.Typ.traceValues {
 		return
 	}
 	old.each(func(key, value uint64) { m.release(Boxed(key), Boxed(value)) })
@@ -315,7 +315,7 @@ func (m *Map) Type() Type {
 
 // Refs returns the referenced values, null included.
 func (m *Map) Refs(dst []Ref) []Ref {
-	keys, values := m.Typ.TraceKeys, m.Typ.TraceValues
+	keys, values := m.Typ.traceKeys, m.Typ.traceValues
 	if !keys && !values {
 		return dst
 	}
@@ -338,7 +338,7 @@ func (m *Map) Clone() *Map {
 	c.table.slots = append([]uint64(nil), m.table.slots...)
 	c.table.pos, c.table.order = split(slices.Concat(m.table.pos, m.table.order), len(m.table.pos))
 	c.table.epoch = nil
-	if m.Typ.TraceKeys || m.Typ.TraceValues {
+	if m.Typ.traceKeys || m.Typ.traceValues {
 		m.table.each(func(key, value uint64) { m.retain(Boxed(key), Boxed(value)) })
 	}
 	return &c
@@ -425,20 +425,20 @@ func (m *Map) accepts(key Boxed) bool {
 
 // retain counts the references an entry's key and value hold.
 func (m *Map) retain(key, value Boxed) {
-	if m.Typ.TraceKeys {
+	if m.Typ.traceKeys {
 		m.heap.Retain(key)
 	}
-	if m.Typ.TraceValues {
+	if m.Typ.traceValues {
 		m.heap.Retain(value)
 	}
 }
 
 // release releases the references an entry's key and value hold.
 func (m *Map) release(key, value Boxed) {
-	if m.Typ.TraceKeys {
+	if m.Typ.traceKeys {
 		m.heap.Release(key)
 	}
-	if m.Typ.TraceValues {
+	if m.Typ.traceValues {
 		m.heap.Release(value)
 	}
 }
@@ -682,7 +682,7 @@ func (m *Map) digest(word uint64) uint64 {
 // I64 cell the map owns.
 func (m *Map) cell(word uint64) (Boxed, bool) {
 	key := m.key(word)
-	if m.Typ.TraceKeys && key.Kind() == KindRef {
+	if m.Typ.traceKeys && key.Kind() == KindRef {
 		_, ok := m.heap.At(key.Ref()).(I64)
 		return key, ok
 	}
@@ -710,7 +710,7 @@ func (m *Map) key(word uint64) Boxed {
 
 // format renders a key, through the heap when it is a String or an I64 cell.
 func (m *Map) format(key Boxed) string {
-	if m.Typ.TraceKeys && key.Kind() == KindRef {
+	if m.Typ.traceKeys && key.Kind() == KindRef {
 		switch v := m.heap.At(key.Ref()).(type) {
 		case String:
 			return v.String()

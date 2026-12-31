@@ -1,7 +1,8 @@
 package cli
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/prof"
@@ -10,24 +11,17 @@ import (
 // report is the ranked view of a profile the REPL prints.
 type report struct {
 	total     uint64
-	functions []functionRow
-	opcodes   []opcodeRow
+	functions []row
+	opcodes   []row
 }
 
-type functionRow struct {
-	fn      int
-	samples uint64
-	ips     []ipRow
-}
-
-type ipRow struct {
-	offset  int
-	samples uint64
-}
-
-type opcodeRow struct {
+// row is the samples of a function, of an instruction pointer of one, or of an
+// opcode: id is the function or the offset, name the opcode.
+type row struct {
+	id      int
 	name    string
 	samples uint64
+	ips     []row
 }
 
 const profileLimit = 10
@@ -37,40 +31,28 @@ const profileLimit = 10
 func rank(c *prof.Collector) report {
 	r := report{total: c.Total()}
 	for _, fn := range c.Functions() {
-		row := functionRow{fn: fn, samples: c.Samples(fn)}
+		function := row{id: fn, samples: c.Samples(fn)}
 		for _, ip := range c.IPs(fn) {
-			row.ips = append(row.ips, ipRow{offset: ip, samples: c.IP(fn, ip)})
+			function.ips = append(function.ips, row{id: ip, samples: c.IP(fn, ip)})
 		}
-		sort.Slice(row.ips, func(i, j int) bool {
-			return row.ips[i].samples > row.ips[j].samples ||
-				row.ips[i].samples == row.ips[j].samples && row.ips[i].offset < row.ips[j].offset
-		})
-		row.ips = limit(row.ips)
-		r.functions = append(r.functions, row)
+		function.ips = top(function.ips)
+		r.functions = append(r.functions, function)
 	}
-	sort.Slice(r.functions, func(i, j int) bool {
-		return r.functions[i].samples > r.functions[j].samples ||
-			r.functions[i].samples == r.functions[j].samples && r.functions[i].fn < r.functions[j].fn
-	})
-	r.functions = limit(r.functions)
+	r.functions = top(r.functions)
 
 	for code := range 256 {
 		op := instr.Opcode(code)
 		if n := c.Opcode(op); n > 0 {
-			r.opcodes = append(r.opcodes, opcodeRow{name: instr.TypeOf(op).Mnemonic, samples: n})
+			r.opcodes = append(r.opcodes, row{name: instr.TypeOf(op).Mnemonic, samples: n})
 		}
 	}
-	sort.Slice(r.opcodes, func(i, j int) bool {
-		return r.opcodes[i].samples > r.opcodes[j].samples ||
-			r.opcodes[i].samples == r.opcodes[j].samples && r.opcodes[i].name < r.opcodes[j].name
-	})
-	r.opcodes = limit(r.opcodes)
+	r.opcodes = top(r.opcodes)
 	return r
 }
 
-func limit[T any](values []T) []T {
-	if len(values) > profileLimit {
-		return values[:profileLimit]
-	}
-	return values
+func top(rows []row) []row {
+	slices.SortFunc(rows, func(a, b row) int {
+		return cmp.Or(cmp.Compare(b.samples, a.samples), cmp.Compare(a.id, b.id), cmp.Compare(a.name, b.name))
+	})
+	return rows[:min(len(rows), profileLimit)]
 }

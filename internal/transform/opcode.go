@@ -178,12 +178,13 @@ var rows = func() []row {
 	return out
 }()
 
-// models finds the row of a modelled opcode; performers the row that performs
+// models finds the row of a modelled opcode, whose op is zero for one that no
+// row models; performers the row that performs
 // the operations with a key, never one of the zero rows, which share their key
 // with the plain compare.
 var (
-	models = func() map[instr.Opcode]row {
-		m := make(map[instr.Opcode]row, len(rows))
+	models = func() [256]row {
+		var m [256]row
 		for _, r := range rows {
 			m[r.code] = r
 		}
@@ -208,8 +209,8 @@ func Performs(f *ssa.Function, o ssa.Operation, code instr.Opcode) bool {
 	if o.Op == ssa.OpExec {
 		return o.Code == code
 	}
-	r, ok := models[code]
-	if !ok || r.zero || r.op != o.Op || r.cond != o.Cond {
+	r := models[code]
+	if r.op == ssa.OpConst || r.zero || r.op != o.Op || r.cond != o.Cond {
 		return false
 	}
 	if pop := instr.TypeOf(code).Pop; pop != nil && len(pop) != len(o.Args) {
@@ -222,8 +223,8 @@ func Performs(f *ssa.Function, o ssa.Operation, code instr.Opcode) bool {
 // one exists: code itself for a commutative operation, else the mirrored
 // comparison.
 func Mirror(code instr.Opcode) (instr.Opcode, bool) {
-	r, ok := models[code]
-	if !ok || r.zero {
+	r := models[code]
+	if r.op == ssa.OpConst || r.zero {
 		return 0, false
 	}
 	if commutative(ssa.Operation{Op: r.op, Cond: r.cond}) {
@@ -259,8 +260,8 @@ func keyOf(f *ssa.Function, o ssa.Operation) key {
 // one exists: an integer compare always has one, and a float compare only
 // for equality, since the bytecode has no unordered form of the others.
 func invert(code instr.Opcode) (instr.Opcode, bool) {
-	r, ok := models[code]
-	if !ok || r.zero || r.cond == 0 || r.op == ssa.OpRefCmp || r.op == ssa.OpStringCmp {
+	r := models[code]
+	if r.op == ssa.OpConst || r.zero || r.cond == 0 || r.op == ssa.OpRefCmp || r.op == ssa.OpStringCmp {
 		return 0, false
 	}
 	inverse, ok := performers[key{r.op, r.cond.Invert(), r.arg, r.res}]

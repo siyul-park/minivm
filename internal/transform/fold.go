@@ -333,14 +333,14 @@ func exactness(m *pass.Manager, function *ssa.Function) map[ssa.Value]bool {
 			exact[ssa.Value(v)] = true
 		}
 	}
-	var params []site
+	var params []ssa.Definition
 	incoming := m.Get(ssa.Incoming, function)
 	for id := 0; id < function.Len(); id++ {
 		b := function.Block(id)
 		if id != 0 {
 			for i, param := range b.Params {
 				if narrow(function.Type(param)) {
-					params = append(params, site{id, i})
+					params = append(params, ssa.Definition{Block: id, Index: i})
 					exact[param] = true
 				}
 			}
@@ -377,12 +377,12 @@ func exactness(m *pass.Manager, function *ssa.Function) map[ssa.Value]bool {
 		settle()
 		changed = false
 		for _, s := range params {
-			param := function.Block(s.block).Params[s.index]
+			param := function.Block(s.Block).Params[s.Index]
 			if !exact[param] {
 				continue
 			}
-			for _, edge := range incoming[s.block] {
-				if arg := edge.Args[s.index]; !exact[arg] || function.Type(arg) != function.Type(param) {
+			for _, edge := range incoming[s.Block] {
+				if arg := edge.Args[s.Index]; !exact[arg] || function.Type(arg) != function.Type(param) {
 					exact[param] = false
 					changed = true
 					break
