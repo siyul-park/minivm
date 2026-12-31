@@ -110,7 +110,7 @@ var (
 // Itab returns the first word of the interface v holds: the runtime
 // itab/type-descriptor word identifying v's concrete type as a types.Value.
 // Native code compares a heap slot's own first word against this to test its
-// dynamic representation without reading through a live reference (L11):
+// dynamic representation without reading through a live reference:
 // the comparison value is computed here, ahead of time, in Go.
 func Itab(v types.Value) uintptr {
 	type face struct{ tab, data uintptr }

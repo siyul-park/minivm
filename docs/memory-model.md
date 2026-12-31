@@ -7,7 +7,7 @@ Heap storage, reference ownership, RC, cycle collection.
 | Concern | Owner |
 |---|---|
 | Heap / RC | `types/heap.go` |
-| Stack-code ownership | `interp/stack_ops.go` |
+| Stack-code ownership | `interp/ops.go` for what an operation does, `internal/codegen/stack.go` for the depth checks and releases generated around one |
 | Host heap API | `interp/host.go` |
 | Heap object types and their ownership | `types/array.go`, `struct.go`, `map.go` |
 | Boxed values | `types/boxed.go` |

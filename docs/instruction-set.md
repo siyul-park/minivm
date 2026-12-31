@@ -9,7 +9,7 @@ Opcode reference for minivm bytecode.
 | opcode byte values | `instr/opcode.go` |
 | mnemonic, operand widths, operand spaces, fixed stack effects, machine effects | `instr/type.go` |
 | dynamic verification rules | `program/verify.go` |
-| runtime semantics | `interp/stack_ops.go` |
+| runtime semantics | `interp/ops.go` |
 | ARM64 encoding | `internal/asm/arm64/` |
 | ARM64 native lowering | `internal/jit/arm64/` |
 | platform support | `docs/compatibility.md` |

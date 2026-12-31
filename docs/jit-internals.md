@@ -2,7 +2,7 @@
 
 Native tier: ownership, runtime contract, lifecycle.
 
-`architecture.md` owns package boundaries; `jit-lessons.md` owns prior design evidence.
+`architecture.md` owns package boundaries.
 
 ## Status
 
@@ -65,6 +65,9 @@ A function's **native entries** are its start and each loop header. Each is one 
 | Passes | simplify → forward → CSE → promote → fold → LICM → BCE; promote also speculates on the scalar kind of an `any` local (Promotion in `pass-system.md`) |
 | Lower | assign registers by SSA type, including register-passed parameters the machine prologue fills, order blocks in reverse postorder with an edge to the next block falling through, a two-way branch inside a loop falling through, when it can, to the successor that stays in its innermost loop whichever polarity it tests, resolve block parameters with edge moves, fuse a compare into the branch right after it when nothing else uses it |
 | Build | assemble, allocate, encode, publish through `jit.Code` |
+
+- A compile reads only its `compile.Unit`: program data, module facts, and a feedback snapshot. It `MUST NOT` read the live heap, which the interpreter keeps mutating.
+- The IR owns reference ownership (`ssa.Operand.Owned`, `ssa.OpRefRetain`, `ssa.OpRefRelease`): lowering reads it and `MUST NOT` derive it again.
 
 ### Translate
 
@@ -391,4 +394,3 @@ Entry reuses the current frame (`FB = bp`, `Context.Level` = `engine.depth`); ex
 - `memory-model.md`
 - `instruction-set.md`
 - `testing.md`
-- `jit-lessons.md`
