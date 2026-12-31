@@ -100,6 +100,7 @@ For each behavior change, the agent `MUST`:
 - Run the smallest falsifying check first.
 - Apply package, race, coverage, architecture, and repository checks when relevant.
 - Skip only genuinely inapplicable checks, and state the reason.
+- `make test-windows` runs the windows/amd64 tests from an arm64 host through Wine in Docker, except the code generator's. Wine uses the Linux kernel, so memory-protection and exception behavior `MUST` be confirmed on Windows.
 - A function that `MUST` inline at its call sites ends its doc comment with `//gcassert:inline`; the built-in `go/compiler-assertions` rule runs `gcassert` over the module in `make check`.
 
 ## Completeness

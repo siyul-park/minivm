@@ -71,7 +71,7 @@ endif
 
 PROJECT = $(shell basename -s .git $(shell git config --get remote.origin.url))
 
-.PHONY: init install-hooks install-tools install-lighthouse install-lint-tools install-modules generate build clean tidy update clean-sum clean-cache sync check check-generated test coverage coverage-check benchmark benchmark-diff lighthouse lint fmt vet doc fuzz
+.PHONY: init install-hooks install-tools install-lighthouse install-lint-tools install-modules generate build clean tidy update clean-sum clean-cache sync check check-generated test test-windows coverage coverage-check benchmark benchmark-diff lighthouse lint fmt vet doc fuzz
 all: lint test build
 
 init:
@@ -160,6 +160,13 @@ check-generated:
 test:
 	@go test -race -timeout=20m $(test-options) ./...
 	@(cd benchmarks && go test -race $(test-options) ./...)
+
+# Runs the windows/amd64 tests from another OS, through Wine in Docker. Wine
+# uses the Linux kernel, so a real Windows run still decides kernel behavior.
+# The code generator's tests run the go command, which the image lacks.
+test-windows:
+	@docker build -q -t minivm-wine tools/wine > /dev/null
+	@GOOS=windows GOARCH=amd64 go test -exec "$(CURDIR)/tools/wine/exec.sh" $(test-options) $$(go list ./... | grep -v /codegen)
 
 # Coverage runs without the race detector, which `test` has: together they take
 # many times as long as one after the other.
