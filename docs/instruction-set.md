@@ -1,6 +1,6 @@
 # Instruction Set
 
-Opcode reference for minivm bytecode.
+Owns the opcodes of minivm bytecode: encoding, stack effects, semantics, and ARM64 status, for front-end authors and contributors.
 
 ## Source of Truth
 
@@ -12,7 +12,7 @@ Opcode reference for minivm bytecode.
 | runtime semantics | `interp/ops.go` |
 | ARM64 encoding | `internal/asm/arm64/` |
 | ARM64 native lowering | `internal/jit/arm64/` |
-| platform support | `docs/compatibility.md` |
+| platform support | `compatibility.md` |
 
 ## Core Rules
 
@@ -28,16 +28,13 @@ The following rules `MUST` hold for every opcode:
 
 ## Native Status
 
-Stack execution defines semantics. `internal/jit/arm64` lowers a subset when the JIT compiles a function. Every other operation becomes an `ExitBridge`: Go runs its stack handler and native code resumes, except for the operations whose note says they deoptimize or fall back (the rest of the call runs in stack code). A bridged operation whose handler traps deoptimizes, and stack code runs it again to report the trap; one with a host-view operand deoptimizes before Go runs it; `jit-internals.md` owns the bridge rules. `RETURN_CALL` deoptimizes directly, except a tail call to a function that can share the unit's frame (the unit's own function, or a member of its tail-call group: `jit-internals.md`), which loops. `RESUME` and `SUSPEND` run natively, are served on a stand-in frame, or fall back as `jit-internals.md` Limits states.
+Stack execution defines semantics. `internal/jit/arm64` lowers a subset when the JIT compiles a function; every other operation becomes an `ExitBridge`, where Go runs its stack handler and native code resumes, unless its note says it deoptimizes or falls back (the rest of the call runs in stack code). `jit-internals.md` owns the bridge and exit rules. Only ARM64 has an encoder (`compatibility.md`).
 
 | Status | Meaning |
 |---|---|
 | ✅ | `internal/jit/arm64` lowers this opcode to native code |
 | ◐ | `internal/jit/arm64` lowers this opcode only for a subset of its cases; the rest bridge or deoptimize |
-| ⬜ | no ARM64 lowering; the note says whether it bridges and resumes native code, deoptimizes, falls back, or makes the translator decline the whole unit |
-| 🔲 | backend unavailable (no encoder for that architecture) |
-
-AMD64 has no encoder (`internal/asm/`), so every opcode is 🔲 there regardless of ARM64 status.
+| ⬜ | no ARM64 lowering; the note says whether it bridges and resumes native code, deoptimizes, or falls back |
 
 ARM64 branches `MUST` be range-checked before encoding. A conditional branch outside signed imm19 range `MUST` be relaxed to an inverted conditional skip plus an imm26 branch when reachable.
 
@@ -96,227 +93,227 @@ New opcodes `MUST` declare effects beside stack effects in `instr/type.go`; cons
 
 One opcode per row, in opcode-value order.
 
-| Family | Opcode | Mnemonic | ARM64 | AMD64 | Notes |
-|---|---|---|---:|---:|---|
-| Stack | `NOP` | `nop` | ✅ | 🔲 | lowered on ARM64 |
-| Stack | `UNREACHABLE` | `unreachable` | ⬜ | 🔲 | deoptimizes on ARM64: a control transfer |
-| Stack | `DROP` | `drop` | ✅ | 🔲 | lowered on ARM64 |
-| Stack | `DUP` | `dup` | ✅ | 🔲 | lowered on ARM64 |
-| Stack | `SWAP` | `swap` | ✅ | 🔲 | lowered on ARM64 |
-| Control | `BR` | `br` | ✅ | 🔲 | lowered on ARM64 |
-| Control | `BR_IF` | `br_if` | ✅ | 🔲 | lowered on ARM64 |
-| Control | `BR_TABLE` | `br_table` | ✅ | 🔲 | lowered on ARM64 |
-| Stack | `SELECT` | `select` | ✅ | 🔲 | lowered on ARM64 |
-| Control | `CALL` | `call` | ◐ | 🔲 | ARM64 lowers a call to a constant target, to a closure the unit itself built with `CLOSURE_NEW` over a constant function, or to the one function or closure recorded at a dynamic site's feedback, with up to two register-convention arguments/results of any kind (i64 included); a dynamic call at a site with no recorded callee deoptimizes at the call, which records it, and one at a site that saw callees of one function type always takes `ExitCall` and resumes native code; a dynamic call at a site that saw callees of differing types, a direct call of a function with captures, a callee frame beyond the reachable offset range, or an i64 result from a callee with no register convention makes translation or lowering reject the whole unit |
-| Control | `RETURN` | `return` | ✅ | 🔲 | lowered on ARM64 |
-| Control | `RETURN_CALL` | `return_call` | ◐ | 🔲 | a tail call of a constant plain function that can share the unit's frame (`jit-internals.md` tail-call group), with every argument on the stack and no `i64` slot, becomes a loop: the arguments replace the parameters, every other local is zeroed, each store releases what it overwrites, and the back edge spends budget; every other tail call deoptimizes directly on ARM64 |
-| Continuations | `CONT_NEW` | `cont.new` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Continuations | `SUSPEND` | `suspend` | ◐ | 🔲 | ARM64 switches to a native `RESUME` that takes its tag; any other suspension falls back (`jit-internals.md`, Limits) |
-| Continuations | `RESUME` | `resume` | ◐ | 🔲 | ARM64 steps a map or array walker and starts or rewinds a plain function's body natively; any other `RESUME` of a known continuation type is served, one of no known type falls back (`jit-internals.md`, Limits) |
-| Continuations | `RESUME_THROW` | `resume_throw` | ⬜ | 🔲 | served on ARM64 for a continuation of a known type; a handle of no known type falls back (`jit-internals.md`, Limits) |
-| Variables | `GLOBAL_GET` | `global.get` | ✅ | 🔲 | lowered on ARM64 |
-| Variables | `GLOBAL_SET` | `global.set` | ✅ | 🔲 | lowered on ARM64 |
-| Variables | `GLOBAL_TEE` | `global.tee` | ✅ | 🔲 | lowered on ARM64 |
-| Variables | `LOCAL_GET` | `local.get` | ✅ | 🔲 | lowered on ARM64 |
-| Variables | `LOCAL_SET` | `local.set` | ✅ | 🔲 | lowered on ARM64 |
-| Variables | `LOCAL_TEE` | `local.tee` | ✅ | 🔲 | lowered on ARM64 |
-| Variables | `CONST_GET` | `const.get` | ✅ | 🔲 | lowered on ARM64 |
-| Variables | `UPVAL_GET` | `upval.get` | ✅ | 🔲 | lowered on ARM64 |
-| Variables | `UPVAL_SET` | `upval.set` | ✅ | 🔲 | lowered on ARM64 |
-| References | `REF_NULL` | `ref.null` | ✅ | 🔲 | lowered on ARM64 |
-| References | `REF_TEST` | `ref.test` | ◐ | 🔲 | pushes an `i1` that is true exactly when `REF_CAST` of the same type would not trap: a struct that extends the type tests true, and a scalar word tests true for its own scalar type and for `any` only; lowered on ARM64 for scalar types, inline or a heap cell, and for struct, array, map, function, string and error types by itab and declared type (`jit-internals.md`, Cast inline); any other object is served |
-| References | `REF_CAST` | `ref.cast` | ◐ | 🔲 | lowered on ARM64 for scalar types, inline or a heap cell, a miss deoptimizes to the trap; a cast to a scalar type yields the value, so a cell is unboxed and released and its identity is not carried past the cast, except that a wide i64 stays a cell; a cast to any other type leaves the operand as it was; a cast of an operand that already has a scalar kind is served; a cast to a reference type is inline as `REF_TEST` is |
-| References | `REF_IS_NULL` | `ref.is_null` | ✅ | 🔲 | |
-| References | `REF_EQ` | `ref.eq` | ✅ | 🔲 | two `i64` cells compare by value, any other words by identity; lowered on ARM64 |
-| References | `REF_NE` | `ref.ne` | ✅ | 🔲 | two `i64` cells compare by value, any other words by identity; lowered on ARM64 |
-| Integers | `I32_CONST` | `i32.const` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_ADD` | `i32.add` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_SUB` | `i32.sub` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_MUL` | `i32.mul` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_DIV_S` | `i32.div_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_DIV_U` | `i32.div_u` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_REM_S` | `i32.rem_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_REM_U` | `i32.rem_u` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_SHL` | `i32.shl` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_SHR_S` | `i32.shr_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_SHR_U` | `i32.shr_u` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_ADD_OVF_S` | `i32.add_ovf_s` | ✅ | 🔲 | pushes the wrapped result, then an `i1` set when the exact signed result overflows; lowered on ARM64 |
-| Integers | `I32_ADD_OVF_U` | `i32.add_ovf_u` | ✅ | 🔲 | pushes the wrapped result, then an `i1` set when the exact unsigned result overflows; lowered on ARM64 |
-| Integers | `I32_SUB_OVF_S` | `i32.sub_ovf_s` | ✅ | 🔲 | pushes the wrapped result, then an `i1` set when the exact signed result overflows; lowered on ARM64 |
-| Integers | `I32_SUB_OVF_U` | `i32.sub_ovf_u` | ✅ | 🔲 | pushes the wrapped result, then an `i1` set when the exact unsigned result overflows; lowered on ARM64 |
-| Integers | `I32_MUL_OVF_S` | `i32.mul_ovf_s` | ✅ | 🔲 | pushes the wrapped result, then an `i1` set when the exact signed result overflows; lowered on ARM64 |
-| Integers | `I32_MUL_OVF_U` | `i32.mul_ovf_u` | ✅ | 🔲 | pushes the wrapped result, then an `i1` set when the exact unsigned result overflows; lowered on ARM64 |
-| Integers | `I32_XOR` | `i32.xor` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_AND` | `i32.and` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_OR` | `i32.or` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_CLZ` | `i32.clz` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_CTZ` | `i32.ctz` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_POPCNT` | `i32.popcnt` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_ROTL` | `i32.rotl` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_ROTR` | `i32.rotr` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_EXTEND8_S` | `i32.extend8_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_EXTEND16_S` | `i32.extend16_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_EQZ` | `i32.eqz` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_EQ` | `i32.eq` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_NE` | `i32.ne` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_LT_S` | `i32.lt_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_LT_U` | `i32.lt_u` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_GT_S` | `i32.gt_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_GT_U` | `i32.gt_u` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_LE_S` | `i32.le_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_LE_U` | `i32.le_u` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_GE_S` | `i32.ge_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_GE_U` | `i32.ge_u` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_TO_I64_S` | `i32.to_i64_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_TO_I64_U` | `i32.to_i64_u` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_TO_F32_U` | `i32.to_f32_u` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_TO_F32_S` | `i32.to_f32_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_TO_F64_U` | `i32.to_f64_u` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_TO_F64_S` | `i32.to_f64_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I32_REINTERPRET_F32` | `i32.reinterpret_f32` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_CONST` | `i64.const` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_ADD` | `i64.add` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_SUB` | `i64.sub` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_MUL` | `i64.mul` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_DIV_S` | `i64.div_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_DIV_U` | `i64.div_u` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_REM_S` | `i64.rem_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_REM_U` | `i64.rem_u` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_SHL` | `i64.shl` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_SHR_S` | `i64.shr_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_SHR_U` | `i64.shr_u` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_ADD_OVF_S` | `i64.add_ovf_s` | ✅ | 🔲 | pushes the wrapped result, then an `i1` set when the exact signed result overflows; lowered on ARM64 |
-| Integers | `I64_ADD_OVF_U` | `i64.add_ovf_u` | ✅ | 🔲 | pushes the wrapped result, then an `i1` set when the exact unsigned result overflows; lowered on ARM64 |
-| Integers | `I64_SUB_OVF_S` | `i64.sub_ovf_s` | ✅ | 🔲 | pushes the wrapped result, then an `i1` set when the exact signed result overflows; lowered on ARM64 |
-| Integers | `I64_SUB_OVF_U` | `i64.sub_ovf_u` | ✅ | 🔲 | pushes the wrapped result, then an `i1` set when the exact unsigned result overflows; lowered on ARM64 |
-| Integers | `I64_MUL_OVF_S` | `i64.mul_ovf_s` | ✅ | 🔲 | pushes the wrapped result, then an `i1` set when the exact signed result overflows; lowered on ARM64 |
-| Integers | `I64_MUL_OVF_U` | `i64.mul_ovf_u` | ✅ | 🔲 | pushes the wrapped result, then an `i1` set when the exact unsigned result overflows; lowered on ARM64 |
-| Integers | `I64_XOR` | `i64.xor` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_AND` | `i64.and` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_OR` | `i64.or` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_CLZ` | `i64.clz` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_CTZ` | `i64.ctz` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_POPCNT` | `i64.popcnt` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_ROTL` | `i64.rotl` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_ROTR` | `i64.rotr` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_EXTEND8_S` | `i64.extend8_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_EXTEND16_S` | `i64.extend16_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_EXTEND32_S` | `i64.extend32_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_EQZ` | `i64.eqz` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_EQ` | `i64.eq` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_NE` | `i64.ne` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_LT_S` | `i64.lt_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_LT_U` | `i64.lt_u` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_GT_S` | `i64.gt_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_GT_U` | `i64.gt_u` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_LE_S` | `i64.le_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_LE_U` | `i64.le_u` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_GE_S` | `i64.ge_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_GE_U` | `i64.ge_u` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_TO_I32` | `i64.to_i32` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_TO_F32_S` | `i64.to_f32_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_TO_F32_U` | `i64.to_f32_u` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_TO_F64_S` | `i64.to_f64_s` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_TO_F64_U` | `i64.to_f64_u` | ✅ | 🔲 | lowered on ARM64 |
-| Integers | `I64_REINTERPRET_F64` | `i64.reinterpret_f64` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_CONST` | `f32.const` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_ADD` | `f32.add` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_SUB` | `f32.sub` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_MUL` | `f32.mul` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_DIV` | `f32.div` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_REM` | `f32.rem` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Floating point | `F32_MOD` | `f32.mod` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Floating point | `F32_ABS` | `f32.abs` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_NEG` | `f32.neg` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_SQRT` | `f32.sqrt` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_CEIL` | `f32.ceil` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_FLOOR` | `f32.floor` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_TRUNC` | `f32.trunc` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_NEAREST` | `f32.nearest` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_MIN` | `f32.min` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_MAX` | `f32.max` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_COPYSIGN` | `f32.copysign` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_EQ` | `f32.eq` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_NE` | `f32.ne` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_LT` | `f32.lt` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_GT` | `f32.gt` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_LE` | `f32.le` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_GE` | `f32.ge` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_TO_I32_S` | `f32.to_i32_s` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_TO_I32_U` | `f32.to_i32_u` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_TO_I64_S` | `f32.to_i64_s` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_TO_I64_U` | `f32.to_i64_u` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_TO_F64` | `f32.to_f64` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F32_REINTERPRET_I32` | `f32.reinterpret_i32` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_CONST` | `f64.const` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_ADD` | `f64.add` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_SUB` | `f64.sub` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_MUL` | `f64.mul` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_DIV` | `f64.div` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_REM` | `f64.rem` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Floating point | `F64_MOD` | `f64.mod` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Floating point | `F64_ABS` | `f64.abs` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_NEG` | `f64.neg` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_SQRT` | `f64.sqrt` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_CEIL` | `f64.ceil` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_FLOOR` | `f64.floor` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_TRUNC` | `f64.trunc` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_NEAREST` | `f64.nearest` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_MIN` | `f64.min` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_MAX` | `f64.max` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_COPYSIGN` | `f64.copysign` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_EQ` | `f64.eq` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_NE` | `f64.ne` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_LT` | `f64.lt` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_GT` | `f64.gt` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_LE` | `f64.le` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_GE` | `f64.ge` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_TO_I32_S` | `f64.to_i32_s` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_TO_I32_U` | `f64.to_i32_u` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_TO_I64_S` | `f64.to_i64_s` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_TO_I64_U` | `f64.to_i64_u` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_TO_F32` | `f64.to_f32` | ✅ | 🔲 | lowered on ARM64 |
-| Floating point | `F64_REINTERPRET_I64` | `f64.reinterpret_i64` | ✅ | 🔲 | lowered on ARM64 |
-| Strings | `STRING_NEW_UTF32` | `string.new_utf32` | ⬜ | 🔲 | served as a callout and resumes native code on ARM64 (`jit-internals.md`, Exits) |
-| Strings | `STRING_LEN` | `string.len` | ✅ | 🔲 | lowered on ARM64; a non-string deoptimizes as the operation's own trap |
-| Strings | `STRING_CONCAT` | `string.concat` | ⬜ | 🔲 | served as a callout and resumes native code on ARM64 (`jit-internals.md`, Exits) |
-| Strings | `STRING_EQ` | `string.eq` | ✅ | 🔲 | lowered on ARM64; compares bytes; a non-string deoptimizes as the operation's own trap |
-| Strings | `STRING_NE` | `string.ne` | ✅ | 🔲 | lowered on ARM64; compares bytes; a non-string deoptimizes as the operation's own trap |
-| Strings | `STRING_LT` | `string.lt` | ✅ | 🔲 | lowered on ARM64; compares bytes; a non-string deoptimizes as the operation's own trap |
-| Strings | `STRING_GT` | `string.gt` | ✅ | 🔲 | lowered on ARM64; compares bytes; a non-string deoptimizes as the operation's own trap |
-| Strings | `STRING_LE` | `string.le` | ✅ | 🔲 | lowered on ARM64; compares bytes; a non-string deoptimizes as the operation's own trap |
-| Strings | `STRING_GE` | `string.ge` | ✅ | 🔲 | lowered on ARM64; compares bytes; a non-string deoptimizes as the operation's own trap |
-| Strings | `STRING_ENCODE_UTF32` | `string.encode_utf32` | ⬜ | 🔲 | served as a callout and resumes native code on ARM64 (`jit-internals.md`, Exits) |
-| Arrays | `ARRAY_NEW` | `array.new` | ⬜ | 🔲 | deoptimizes on ARM64: its declared two-operand arity does not cover the `1+count` it pops |
-| Arrays | `ARRAY_NEW_DEFAULT` | `array.new_default` | ⬜ | 🔲 | takes a prebuilt default array of the requested length from the type's tcache on ARM64 (fast path), else takes the slow path, a callout, and resumes native code (`jit-internals.md`, Reserve) |
-| Arrays | `ARRAY_LEN` | `array.len` | ✅ | 🔲 | guarded, else bridges and resumes native code |
-| Arrays | `ARRAY_GET` | `array.get` | ✅ | 🔲 | guarded, else bridges and resumes native code |
-| Arrays | `ARRAY_SET` | `array.set` | ✅ | 🔲 | guarded, else bridges and resumes native code |
-| Arrays | `ARRAY_FILL` | `array.fill` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Arrays | `ARRAY_COPY` | `array.copy` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Arrays | `ARRAY_APPEND` | `array.append` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Arrays | `ARRAY_DELETE` | `array.delete` | ⬜ | 🔲 | bridges and resumes native code on ARM64; an array of unknown element type makes the translator decline the whole unit |
-| Arrays | `ARRAY_SLICE` | `array.slice` | ⬜ | 🔲 | served as a callout and resumes native code on ARM64 (`jit-internals.md`, Exits) |
-| Arrays | `ARRAY_ITER` | `array.iter` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Structs | `STRUCT_NEW` | `struct.new` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Structs | `STRUCT_NEW_DEFAULT` | `struct.new_default` | ⬜ | 🔲 | every field starts as `types.Zero` of its kind, so a `ref` or `any` field is null (`value-representation.md`, Zero); takes a prebuilt default struct from the type's tcache on ARM64 (fast path), else takes the slow path, a callout, and resumes native code (`jit-internals.md`, Reserve) |
-| Structs | `STRUCT_GET` | `struct.get` | ✅ | 🔲 | guarded, else bridges and resumes native code |
-| Structs | `STRUCT_SET` | `struct.set` | ✅ | 🔲 | guarded, else bridges and resumes native code |
-| Maps | `MAP_NEW` | `map.new` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Maps | `MAP_NEW_DEFAULT` | `map.new_default` | ⬜ | 🔲 | served as a callout and resumes native code on ARM64 (`jit-internals.md`, Exits) |
-| Maps | `MAP_LEN` | `map.len` | ◐ | 🔲 | reads the entry count of a map of declared `i1`/`i8`/`i32`/`i64`/`f32`/`f64`/`string`/`any` key behind a shape guard, else bridges and resumes native code (`jit-internals.md`, Maps) |
-| Maps | `MAP_GET` | `map.get` | ◐ | 🔲 | probes the table of a map of declared `i1`/`i8`/`i32`/`i64`/`f32`/`f64`/`string`/`any` key behind a shape guard (a wide `i64` or an `I64` cell of a wide value is matched by value, and bridges only an inserting `MAP_SET`; an `I64` cell of an inline value, null, `f32` boxed in `any`, or non-`String` key of a `string` map bridges; a `NaN` key misses), else bridges and resumes native code; an `i64` element bridges; a map of undeclared type makes the translator decline the whole unit |
-| Maps | `MAP_LOOKUP` | `map.lookup` | ◐ | 🔲 | probes the table of a map of declared `i1`/`i8`/`i32`/`i64`/`f32`/`f64`/`string`/`any` key behind a shape guard (a wide `i64` or an `I64` cell of a wide value is matched by value, and bridges only an inserting `MAP_SET`; an `I64` cell of an inline value, null, `f32` boxed in `any`, or non-`String` key of a `string` map bridges; a `NaN` key misses), else bridges and resumes native code; an `i64` element bridges; a map of undeclared type makes the translator decline the whole unit |
-| Maps | `MAP_SET` | `map.set` | ◐ | 🔲 | stores into the table of a map of declared `i1`/`i8`/`i32`/`i64`/`f32`/`f64`/`string`/`any` key behind a shape guard (an insert of a wide `i64` or `I64` cell, an `I64` cell of an inline value, null, `f32` boxed in `any`, `NaN`, or non-`String` key of a `string` map bridges; a wide key already present has its value replaced natively); an insert that must rehash and an `i64` value bridge and resume native code, as does any other map |
-| Maps | `MAP_DELETE` | `map.delete` | ◐ | 🔲 | tombstones the slot in the table of a map of declared `i1`/`i8`/`i32`/`i64`/`f32`/`f64`/`string`/`any` key behind a shape guard (a wide `i64` or an `I64` cell of a wide value is matched by value, and bridges only an inserting `MAP_SET`; an `I64` cell of an inline value, null, `f32` boxed in `any`, or non-`String` key of a `string` map bridges; a `NaN` key misses), else bridges and resumes native code |
-| Maps | `MAP_CLEAR` | `map.clear` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Closures | `CLOSURE_NEW` | `closure.new` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Maps | `MAP_ITER` | `map.iter` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Structured errors | `THROW` | `throw` | ⬜ | 🔲 | deoptimizes on ARM64: a control transfer |
-| Structured errors | `ERROR_NEW` | `error.new` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Structured errors | `ERROR_GET` | `error.get` | ⬜ | 🔲 | its result kind is not static: the translator declines the whole unit |
-| Structured errors | `ERROR_CODE` | `error.code` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
-| Strings | `STRING_ITER` | `string.iter` | ⬜ | 🔲 | bridges and resumes native code on ARM64 |
+| Family | Opcode | Mnemonic | ARM64 | Notes |
+|---|---|---|---:|---|
+| Stack | `NOP` | `nop` | ✅ | |
+| Stack | `UNREACHABLE` | `unreachable` | ⬜ | deoptimizes: a control transfer |
+| Stack | `DROP` | `drop` | ✅ | |
+| Stack | `DUP` | `dup` | ✅ | |
+| Stack | `SWAP` | `swap` | ✅ | |
+| Control | `BR` | `br` | ✅ | |
+| Control | `BR_IF` | `br_if` | ✅ | |
+| Control | `BR_TABLE` | `br_table` | ✅ | |
+| Stack | `SELECT` | `select` | ✅ | |
+| Control | `CALL` | `call` | ◐ | ARM64 lowers a call to a constant target, to a closure the unit itself built with `CLOSURE_NEW` over a constant function, or to the one function or closure recorded at a dynamic site's feedback, with up to two register-convention arguments/results of any kind (i64 included); a dynamic call at a site with no recorded callee deoptimizes at the call, which records it, and one at a site that saw callees of one function type always takes `ExitCall` and resumes native code; a dynamic call at a site that saw callees of differing types, a direct call of a function with captures, a callee frame beyond the reachable offset range, or an i64 result from a callee with no register convention makes translation or lowering reject the whole unit |
+| Control | `RETURN` | `return` | ✅ | |
+| Control | `RETURN_CALL` | `return_call` | ◐ | a tail call of a constant plain function that can share the unit's frame (`jit-internals.md` tail-call group), with every argument on the stack and no `i64` slot, becomes a loop: the arguments replace the parameters, every other local is zeroed, each store releases what it overwrites, and the back edge spends budget; every other tail call deoptimizes directly |
+| Continuations | `CONT_NEW` | `cont.new` | ⬜ | bridges and resumes native code |
+| Continuations | `SUSPEND` | `suspend` | ◐ | ARM64 switches to a native `RESUME` that takes its tag; any other suspension falls back (`jit-internals.md`, Limits) |
+| Continuations | `RESUME` | `resume` | ◐ | ARM64 steps a map or array walker and starts or rewinds a plain function's body natively; any other `RESUME` of a known continuation type is served, one of no known type falls back (`jit-internals.md`, Limits) |
+| Continuations | `RESUME_THROW` | `resume_throw` | ⬜ | served for a continuation of a known type; a handle of no known type falls back (`jit-internals.md`, Limits) |
+| Variables | `GLOBAL_GET` | `global.get` | ✅ | |
+| Variables | `GLOBAL_SET` | `global.set` | ✅ | |
+| Variables | `GLOBAL_TEE` | `global.tee` | ✅ | |
+| Variables | `LOCAL_GET` | `local.get` | ✅ | |
+| Variables | `LOCAL_SET` | `local.set` | ✅ | |
+| Variables | `LOCAL_TEE` | `local.tee` | ✅ | |
+| Variables | `CONST_GET` | `const.get` | ✅ | |
+| Variables | `UPVAL_GET` | `upval.get` | ✅ | |
+| Variables | `UPVAL_SET` | `upval.set` | ✅ | |
+| References | `REF_NULL` | `ref.null` | ✅ | |
+| References | `REF_TEST` | `ref.test` | ◐ | pushes an `i1` that is true exactly when `REF_CAST` of the same type would not trap: a struct that extends the type tests true, and a scalar word tests true for its own scalar type and for `any` only; lowered for scalar types, inline or a heap cell, and for struct, array, map, function, string and error types by itab and declared type (`jit-internals.md`, Cast inline); any other object is served |
+| References | `REF_CAST` | `ref.cast` | ◐ | lowered for scalar types, inline or a heap cell, a miss deoptimizes to the trap; a cast to a scalar type yields the value, so a cell is unboxed and released and its identity is not carried past the cast, except that a wide i64 stays a cell; a cast to any other type leaves the operand as it was; a cast of an operand that already has a scalar kind is served; a cast to a reference type is inline as `REF_TEST` is |
+| References | `REF_IS_NULL` | `ref.is_null` | ✅ | |
+| References | `REF_EQ` | `ref.eq` | ✅ | two `i64` cells compare by value, any other words by identity |
+| References | `REF_NE` | `ref.ne` | ✅ | two `i64` cells compare by value, any other words by identity |
+| Integers | `I32_CONST` | `i32.const` | ✅ | |
+| Integers | `I32_ADD` | `i32.add` | ✅ | |
+| Integers | `I32_SUB` | `i32.sub` | ✅ | |
+| Integers | `I32_MUL` | `i32.mul` | ✅ | |
+| Integers | `I32_DIV_S` | `i32.div_s` | ✅ | |
+| Integers | `I32_DIV_U` | `i32.div_u` | ✅ | |
+| Integers | `I32_REM_S` | `i32.rem_s` | ✅ | |
+| Integers | `I32_REM_U` | `i32.rem_u` | ✅ | |
+| Integers | `I32_SHL` | `i32.shl` | ✅ | |
+| Integers | `I32_SHR_S` | `i32.shr_s` | ✅ | |
+| Integers | `I32_SHR_U` | `i32.shr_u` | ✅ | |
+| Integers | `I32_ADD_OVF_S` | `i32.add_ovf_s` | ✅ | pushes the wrapped result, then an `i1` set when the exact signed result overflows |
+| Integers | `I32_ADD_OVF_U` | `i32.add_ovf_u` | ✅ | pushes the wrapped result, then an `i1` set when the exact unsigned result overflows |
+| Integers | `I32_SUB_OVF_S` | `i32.sub_ovf_s` | ✅ | pushes the wrapped result, then an `i1` set when the exact signed result overflows |
+| Integers | `I32_SUB_OVF_U` | `i32.sub_ovf_u` | ✅ | pushes the wrapped result, then an `i1` set when the exact unsigned result overflows |
+| Integers | `I32_MUL_OVF_S` | `i32.mul_ovf_s` | ✅ | pushes the wrapped result, then an `i1` set when the exact signed result overflows |
+| Integers | `I32_MUL_OVF_U` | `i32.mul_ovf_u` | ✅ | pushes the wrapped result, then an `i1` set when the exact unsigned result overflows |
+| Integers | `I32_XOR` | `i32.xor` | ✅ | |
+| Integers | `I32_AND` | `i32.and` | ✅ | |
+| Integers | `I32_OR` | `i32.or` | ✅ | |
+| Integers | `I32_CLZ` | `i32.clz` | ✅ | |
+| Integers | `I32_CTZ` | `i32.ctz` | ✅ | |
+| Integers | `I32_POPCNT` | `i32.popcnt` | ✅ | |
+| Integers | `I32_ROTL` | `i32.rotl` | ✅ | |
+| Integers | `I32_ROTR` | `i32.rotr` | ✅ | |
+| Integers | `I32_EXTEND8_S` | `i32.extend8_s` | ✅ | |
+| Integers | `I32_EXTEND16_S` | `i32.extend16_s` | ✅ | |
+| Integers | `I32_EQZ` | `i32.eqz` | ✅ | |
+| Integers | `I32_EQ` | `i32.eq` | ✅ | |
+| Integers | `I32_NE` | `i32.ne` | ✅ | |
+| Integers | `I32_LT_S` | `i32.lt_s` | ✅ | |
+| Integers | `I32_LT_U` | `i32.lt_u` | ✅ | |
+| Integers | `I32_GT_S` | `i32.gt_s` | ✅ | |
+| Integers | `I32_GT_U` | `i32.gt_u` | ✅ | |
+| Integers | `I32_LE_S` | `i32.le_s` | ✅ | |
+| Integers | `I32_LE_U` | `i32.le_u` | ✅ | |
+| Integers | `I32_GE_S` | `i32.ge_s` | ✅ | |
+| Integers | `I32_GE_U` | `i32.ge_u` | ✅ | |
+| Integers | `I32_TO_I64_S` | `i32.to_i64_s` | ✅ | |
+| Integers | `I32_TO_I64_U` | `i32.to_i64_u` | ✅ | |
+| Integers | `I32_TO_F32_U` | `i32.to_f32_u` | ✅ | |
+| Integers | `I32_TO_F32_S` | `i32.to_f32_s` | ✅ | |
+| Integers | `I32_TO_F64_U` | `i32.to_f64_u` | ✅ | |
+| Integers | `I32_TO_F64_S` | `i32.to_f64_s` | ✅ | |
+| Integers | `I32_REINTERPRET_F32` | `i32.reinterpret_f32` | ✅ | |
+| Integers | `I64_CONST` | `i64.const` | ✅ | |
+| Integers | `I64_ADD` | `i64.add` | ✅ | |
+| Integers | `I64_SUB` | `i64.sub` | ✅ | |
+| Integers | `I64_MUL` | `i64.mul` | ✅ | |
+| Integers | `I64_DIV_S` | `i64.div_s` | ✅ | |
+| Integers | `I64_DIV_U` | `i64.div_u` | ✅ | |
+| Integers | `I64_REM_S` | `i64.rem_s` | ✅ | |
+| Integers | `I64_REM_U` | `i64.rem_u` | ✅ | |
+| Integers | `I64_SHL` | `i64.shl` | ✅ | |
+| Integers | `I64_SHR_S` | `i64.shr_s` | ✅ | |
+| Integers | `I64_SHR_U` | `i64.shr_u` | ✅ | |
+| Integers | `I64_ADD_OVF_S` | `i64.add_ovf_s` | ✅ | pushes the wrapped result, then an `i1` set when the exact signed result overflows |
+| Integers | `I64_ADD_OVF_U` | `i64.add_ovf_u` | ✅ | pushes the wrapped result, then an `i1` set when the exact unsigned result overflows |
+| Integers | `I64_SUB_OVF_S` | `i64.sub_ovf_s` | ✅ | pushes the wrapped result, then an `i1` set when the exact signed result overflows |
+| Integers | `I64_SUB_OVF_U` | `i64.sub_ovf_u` | ✅ | pushes the wrapped result, then an `i1` set when the exact unsigned result overflows |
+| Integers | `I64_MUL_OVF_S` | `i64.mul_ovf_s` | ✅ | pushes the wrapped result, then an `i1` set when the exact signed result overflows |
+| Integers | `I64_MUL_OVF_U` | `i64.mul_ovf_u` | ✅ | pushes the wrapped result, then an `i1` set when the exact unsigned result overflows |
+| Integers | `I64_XOR` | `i64.xor` | ✅ | |
+| Integers | `I64_AND` | `i64.and` | ✅ | |
+| Integers | `I64_OR` | `i64.or` | ✅ | |
+| Integers | `I64_CLZ` | `i64.clz` | ✅ | |
+| Integers | `I64_CTZ` | `i64.ctz` | ✅ | |
+| Integers | `I64_POPCNT` | `i64.popcnt` | ✅ | |
+| Integers | `I64_ROTL` | `i64.rotl` | ✅ | |
+| Integers | `I64_ROTR` | `i64.rotr` | ✅ | |
+| Integers | `I64_EXTEND8_S` | `i64.extend8_s` | ✅ | |
+| Integers | `I64_EXTEND16_S` | `i64.extend16_s` | ✅ | |
+| Integers | `I64_EXTEND32_S` | `i64.extend32_s` | ✅ | |
+| Integers | `I64_EQZ` | `i64.eqz` | ✅ | |
+| Integers | `I64_EQ` | `i64.eq` | ✅ | |
+| Integers | `I64_NE` | `i64.ne` | ✅ | |
+| Integers | `I64_LT_S` | `i64.lt_s` | ✅ | |
+| Integers | `I64_LT_U` | `i64.lt_u` | ✅ | |
+| Integers | `I64_GT_S` | `i64.gt_s` | ✅ | |
+| Integers | `I64_GT_U` | `i64.gt_u` | ✅ | |
+| Integers | `I64_LE_S` | `i64.le_s` | ✅ | |
+| Integers | `I64_LE_U` | `i64.le_u` | ✅ | |
+| Integers | `I64_GE_S` | `i64.ge_s` | ✅ | |
+| Integers | `I64_GE_U` | `i64.ge_u` | ✅ | |
+| Integers | `I64_TO_I32` | `i64.to_i32` | ✅ | |
+| Integers | `I64_TO_F32_S` | `i64.to_f32_s` | ✅ | |
+| Integers | `I64_TO_F32_U` | `i64.to_f32_u` | ✅ | |
+| Integers | `I64_TO_F64_S` | `i64.to_f64_s` | ✅ | |
+| Integers | `I64_TO_F64_U` | `i64.to_f64_u` | ✅ | |
+| Integers | `I64_REINTERPRET_F64` | `i64.reinterpret_f64` | ✅ | |
+| Floating point | `F32_CONST` | `f32.const` | ✅ | |
+| Floating point | `F32_ADD` | `f32.add` | ✅ | |
+| Floating point | `F32_SUB` | `f32.sub` | ✅ | |
+| Floating point | `F32_MUL` | `f32.mul` | ✅ | |
+| Floating point | `F32_DIV` | `f32.div` | ✅ | |
+| Floating point | `F32_REM` | `f32.rem` | ⬜ | bridges and resumes native code |
+| Floating point | `F32_MOD` | `f32.mod` | ⬜ | bridges and resumes native code |
+| Floating point | `F32_ABS` | `f32.abs` | ✅ | |
+| Floating point | `F32_NEG` | `f32.neg` | ✅ | |
+| Floating point | `F32_SQRT` | `f32.sqrt` | ✅ | |
+| Floating point | `F32_CEIL` | `f32.ceil` | ✅ | |
+| Floating point | `F32_FLOOR` | `f32.floor` | ✅ | |
+| Floating point | `F32_TRUNC` | `f32.trunc` | ✅ | |
+| Floating point | `F32_NEAREST` | `f32.nearest` | ✅ | |
+| Floating point | `F32_MIN` | `f32.min` | ✅ | |
+| Floating point | `F32_MAX` | `f32.max` | ✅ | |
+| Floating point | `F32_COPYSIGN` | `f32.copysign` | ✅ | |
+| Floating point | `F32_EQ` | `f32.eq` | ✅ | |
+| Floating point | `F32_NE` | `f32.ne` | ✅ | |
+| Floating point | `F32_LT` | `f32.lt` | ✅ | |
+| Floating point | `F32_GT` | `f32.gt` | ✅ | |
+| Floating point | `F32_LE` | `f32.le` | ✅ | |
+| Floating point | `F32_GE` | `f32.ge` | ✅ | |
+| Floating point | `F32_TO_I32_S` | `f32.to_i32_s` | ✅ | |
+| Floating point | `F32_TO_I32_U` | `f32.to_i32_u` | ✅ | |
+| Floating point | `F32_TO_I64_S` | `f32.to_i64_s` | ✅ | |
+| Floating point | `F32_TO_I64_U` | `f32.to_i64_u` | ✅ | |
+| Floating point | `F32_TO_F64` | `f32.to_f64` | ✅ | |
+| Floating point | `F32_REINTERPRET_I32` | `f32.reinterpret_i32` | ✅ | |
+| Floating point | `F64_CONST` | `f64.const` | ✅ | |
+| Floating point | `F64_ADD` | `f64.add` | ✅ | |
+| Floating point | `F64_SUB` | `f64.sub` | ✅ | |
+| Floating point | `F64_MUL` | `f64.mul` | ✅ | |
+| Floating point | `F64_DIV` | `f64.div` | ✅ | |
+| Floating point | `F64_REM` | `f64.rem` | ⬜ | bridges and resumes native code |
+| Floating point | `F64_MOD` | `f64.mod` | ⬜ | bridges and resumes native code |
+| Floating point | `F64_ABS` | `f64.abs` | ✅ | |
+| Floating point | `F64_NEG` | `f64.neg` | ✅ | |
+| Floating point | `F64_SQRT` | `f64.sqrt` | ✅ | |
+| Floating point | `F64_CEIL` | `f64.ceil` | ✅ | |
+| Floating point | `F64_FLOOR` | `f64.floor` | ✅ | |
+| Floating point | `F64_TRUNC` | `f64.trunc` | ✅ | |
+| Floating point | `F64_NEAREST` | `f64.nearest` | ✅ | |
+| Floating point | `F64_MIN` | `f64.min` | ✅ | |
+| Floating point | `F64_MAX` | `f64.max` | ✅ | |
+| Floating point | `F64_COPYSIGN` | `f64.copysign` | ✅ | |
+| Floating point | `F64_EQ` | `f64.eq` | ✅ | |
+| Floating point | `F64_NE` | `f64.ne` | ✅ | |
+| Floating point | `F64_LT` | `f64.lt` | ✅ | |
+| Floating point | `F64_GT` | `f64.gt` | ✅ | |
+| Floating point | `F64_LE` | `f64.le` | ✅ | |
+| Floating point | `F64_GE` | `f64.ge` | ✅ | |
+| Floating point | `F64_TO_I32_S` | `f64.to_i32_s` | ✅ | |
+| Floating point | `F64_TO_I32_U` | `f64.to_i32_u` | ✅ | |
+| Floating point | `F64_TO_I64_S` | `f64.to_i64_s` | ✅ | |
+| Floating point | `F64_TO_I64_U` | `f64.to_i64_u` | ✅ | |
+| Floating point | `F64_TO_F32` | `f64.to_f32` | ✅ | |
+| Floating point | `F64_REINTERPRET_I64` | `f64.reinterpret_i64` | ✅ | |
+| Strings | `STRING_NEW_UTF32` | `string.new_utf32` | ⬜ | served as a callout and resumes native code (`jit-internals.md`, Exits) |
+| Strings | `STRING_LEN` | `string.len` | ✅ | lowered; a non-string deoptimizes as the operation's own trap |
+| Strings | `STRING_CONCAT` | `string.concat` | ⬜ | served as a callout and resumes native code (`jit-internals.md`, Exits) |
+| Strings | `STRING_EQ` | `string.eq` | ✅ | lowered; compares bytes; a non-string deoptimizes as the operation's own trap |
+| Strings | `STRING_NE` | `string.ne` | ✅ | lowered; compares bytes; a non-string deoptimizes as the operation's own trap |
+| Strings | `STRING_LT` | `string.lt` | ✅ | lowered; compares bytes; a non-string deoptimizes as the operation's own trap |
+| Strings | `STRING_GT` | `string.gt` | ✅ | lowered; compares bytes; a non-string deoptimizes as the operation's own trap |
+| Strings | `STRING_LE` | `string.le` | ✅ | lowered; compares bytes; a non-string deoptimizes as the operation's own trap |
+| Strings | `STRING_GE` | `string.ge` | ✅ | lowered; compares bytes; a non-string deoptimizes as the operation's own trap |
+| Strings | `STRING_ENCODE_UTF32` | `string.encode_utf32` | ⬜ | served as a callout and resumes native code (`jit-internals.md`, Exits) |
+| Arrays | `ARRAY_NEW` | `array.new` | ⬜ | deoptimizes: its declared two-operand arity does not cover the `1+count` it pops |
+| Arrays | `ARRAY_NEW_DEFAULT` | `array.new_default` | ◐ | takes a prebuilt array of the requested length from the type's tcache, else calls out and resumes native code (`jit-internals.md`, Reserve) |
+| Arrays | `ARRAY_LEN` | `array.len` | ✅ | guarded, else bridges and resumes native code |
+| Arrays | `ARRAY_GET` | `array.get` | ✅ | guarded, else bridges and resumes native code |
+| Arrays | `ARRAY_SET` | `array.set` | ✅ | guarded, else bridges and resumes native code |
+| Arrays | `ARRAY_FILL` | `array.fill` | ⬜ | bridges and resumes native code |
+| Arrays | `ARRAY_COPY` | `array.copy` | ⬜ | bridges and resumes native code |
+| Arrays | `ARRAY_APPEND` | `array.append` | ◐ | writes into the spare capacity of an array of declared type, else bridges and resumes native code (`jit-internals.md`, Translate) |
+| Arrays | `ARRAY_DELETE` | `array.delete` | ⬜ | bridges and resumes native code; an array of unknown element type falls back |
+| Arrays | `ARRAY_SLICE` | `array.slice` | ⬜ | served as a callout and resumes native code (`jit-internals.md`, Exits) |
+| Arrays | `ARRAY_ITER` | `array.iter` | ⬜ | bridges and resumes native code |
+| Structs | `STRUCT_NEW` | `struct.new` | ◐ | for a declared struct type, takes a struct from the tcache and writes its fields, else bridges and resumes native code (`jit-internals.md`, Reserve) |
+| Structs | `STRUCT_NEW_DEFAULT` | `struct.new_default` | ◐ | every field starts as `types.Zero` of its kind (`value-representation.md`, Zero); takes a prebuilt struct from the type's tcache, else calls out and resumes native code (`jit-internals.md`, Reserve) |
+| Structs | `STRUCT_GET` | `struct.get` | ✅ | guarded, else bridges and resumes native code |
+| Structs | `STRUCT_SET` | `struct.set` | ✅ | guarded, else bridges and resumes native code |
+| Maps | `MAP_NEW` | `map.new` | ⬜ | bridges and resumes native code |
+| Maps | `MAP_NEW_DEFAULT` | `map.new_default` | ⬜ | served as a callout and resumes native code (`jit-internals.md`, Exits) |
+| Maps | `MAP_LEN` | `map.len` | ◐ | reads the entry count behind a shape guard on a map of declared key kind, else bridges and resumes native code (`jit-internals.md`, Maps) |
+| Maps | `MAP_GET` | `map.get` | ◐ | probes the table behind a shape guard on a map of declared key kind, else bridges and resumes native code (`jit-internals.md`, Maps); a map of undeclared type falls back |
+| Maps | `MAP_LOOKUP` | `map.lookup` | ◐ | probes the table behind a shape guard on a map of declared key kind, else bridges and resumes native code (`jit-internals.md`, Maps); a map of undeclared type falls back |
+| Maps | `MAP_SET` | `map.set` | ◐ | stores into the table behind a shape guard on a map of declared key kind, else bridges and resumes native code (`jit-internals.md`, Maps) |
+| Maps | `MAP_DELETE` | `map.delete` | ◐ | tombstones the slot behind a shape guard on a map of declared key kind, else bridges and resumes native code (`jit-internals.md`, Maps) |
+| Maps | `MAP_CLEAR` | `map.clear` | ⬜ | bridges and resumes native code |
+| Closures | `CLOSURE_NEW` | `closure.new` | ⬜ | bridges and resumes native code |
+| Maps | `MAP_ITER` | `map.iter` | ⬜ | bridges and resumes native code |
+| Structured errors | `THROW` | `throw` | ⬜ | deoptimizes: a control transfer |
+| Structured errors | `ERROR_NEW` | `error.new` | ⬜ | bridges and resumes native code |
+| Structured errors | `ERROR_GET` | `error.get` | ⬜ | its result kind is not static: the translator ends the span in a fallback exit |
+| Structured errors | `ERROR_CODE` | `error.code` | ⬜ | bridges and resumes native code |
+| Strings | `STRING_ITER` | `string.iter` | ⬜ | bridges and resumes native code |
 
 ## Family Rules
 
@@ -385,9 +382,7 @@ All string comparisons are by content and require string operands. Mismatches `M
 
 ### Maps
 
-`value-representation.md`, Map Key Words, owns the key rule. Missing keys return element zero values. `MAP_LOOKUP` also returns an `i1` presence flag.
-
-`MAP_ITER` walks the entries of every map in insertion order, map constants and host-map copies included: an update keeps the key's place, and a key deleted and set again goes last. A host-map copy takes Go's map order. `memory-model.md` owns the guarantee under mutation during `MAP_ITER`.
+`value-representation.md`, Map Key Words, owns the key rule. Missing keys return element zero values. `MAP_LOOKUP` also returns an `i1` presence flag. `memory-model.md`, Map Iteration, owns the order of `MAP_ITER` and what it sees under mutation.
 
 ### Structured Errors
 
@@ -405,15 +400,14 @@ Every tier traps at the same instruction with the same error, resource limits ap
 
 - Opcodes are grouped by family in `instr/opcode.go`; their encoded values are not a stable format.
 - Widths, stack effects, and machine effects live in `instr/type.go`.
-- Stack handlers are generated (`guides/add-opcode.md`); native status stays in the table above.
-- Change procedure belongs to `guides/add-opcode.md`.
+- Stack handlers are generated, and native status stays in the table above (`guides/add-opcode.md`, the change procedure).
 
 ## Related
 
-- `docs/guides/add-opcode.md` — checklist for adding or changing an opcode
-- `docs/guides/lower-exceptions.md` — lowering exceptions onto these opcodes
-- `docs/guides/lower-continuations.md` — lowering generators, iteration, schedulers, and cancellation onto these opcodes
-- `docs/verification.md` — static validation and stack rules
-- `docs/value-representation.md` — kinds, boxed layout, and boolean representation
-- `docs/jit-internals.md` — native tier status, lowering, and runtime contracts
-- `docs/compatibility.md` — platform and backend availability
+- `guides/add-opcode.md` — checklist for adding or changing an opcode
+- `guides/lower-exceptions.md` — lowering exceptions onto these opcodes
+- `guides/lower-continuations.md` — lowering generators, iteration, schedulers, and cancellation
+- `verification.md` — static validation and stack rules
+- `value-representation.md` — kinds, boxed layout, and boolean representation
+- `jit-internals.md` — native tier status, lowering, and runtime contracts
+- `compatibility.md` — platform and backend availability

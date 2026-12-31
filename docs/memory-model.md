@@ -1,6 +1,6 @@
 # Memory Model
 
-Heap storage, reference ownership, RC, cycle collection.
+Owns heap storage, reference ownership, reference counting, containers, and cycle collection, for contributors and embedders who hold VM references.
 
 ## Ownership
 
@@ -14,13 +14,16 @@ Heap storage, reference ownership, RC, cycle collection.
 
 ## Model
 
+The following `MUST` hold:
+
 - Heap refs are stable indexes; `0` is permanent null.
 - Only `KindRef` is reference-counted.
-- Ref-containing heap values `MUST` implement `types.Traceable`.
-- `Heap.Dec` is iterative.
-- `types.Heap` holds the slots, their counts, the free list, and the struct and array free lists; `interp.Interpreter` embeds it by value and reaches its runtime through `Hooks` (`Exhaust`, `Fault`, `Finalize`, `Collect`).
+- Ref-containing heap values implement `types.Traceable`.
+- Reference cleanup (`Heap.Dec`) is iterative.
 
-Native execution MUST preserve the stack-code ownership totals.
+`types.Heap` holds the slots, their counts, and the free lists; `interp.Interpreter` holds it by value and supplies `types.Hooks` for what the heap cannot own: `Exhaust` (flush the native tcache at the limit), `Fault` (corruption), `Finalize` (a function or closer), and `Collect` (metrics).
+
+Native execution `MUST` preserve the stack-code ownership totals.
 
 While native code runs, the tcache (`jit-internals.md`, Reserve) owns the structs and arrays it built ahead: each is a live slot of count 1 that no program value references. `HeapLen` and `RefCount` can read higher than stack execution would until the tcache is returned. It is returned at every return to the interpreter at native depth 0, so after `Run` the heap holds only what the program owns, and an array it returns is reused at once, not only at Reset, since no host could have loaded it; a heap limit counts cached slots, and reaching it returns the tcache before it fails.
 
@@ -120,11 +123,11 @@ A heap object keeps its Go representation type for its lifetime and, for a struc
 
 Which wide `i64` values share an `I64` cell is not promised: stack, register, and native code may box equal values in one cell or in several, so the number of cells and their counts (`HeapLen`, `RefCount`, and when a heap limit trips) may differ between them. Their values never do, and `ref.eq` compares them by value.
 
-A finalizer (`io.Closer.Close`) runs as host code with the VM mid-instruction: it `MUST NOT` write a local or a global (`SetLocal`, `SetGlobal`, and a call of a VM function return `ErrHostCall`), since optimized code holds both across a release.
+A finalizer (`io.Closer.Close`) `MUST NOT` write a local or a global, since optimized code holds both across a release; `host-integration.md`, Host Functions, owns what it may call.
 
 ## Reference Counting
 
-`types.Heap` owns the slots, counts, free lists, and collection (`Interpreter.Heap`). `Inc(addr, n)` adds owners. `Dec(addr)` removes one; zero clears the slot, recycles the index, and iteratively releases child refs. The `Interpreter` host API validates an address, then calls these unchecked methods; the interpreter supplies `types.Hooks` for what the heap cannot own: finalizing a function or closer, flushing the native tcache when the limit is reached, faulting on corruption, and the collection metrics.
+`Inc(addr, n)` adds owners. `Dec(addr)` removes one; zero clears the slot, recycles the index, and releases child refs. The `Interpreter` host API validates an address, then calls these unchecked methods.
 
 Counts cover heap edges plus frame, global, stack, temporary, continuation, and host owners.
 

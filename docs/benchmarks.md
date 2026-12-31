@@ -1,6 +1,6 @@
 # Benchmarks
 
-Compares deterministic workloads across minivm's stack interpreter, JIT, Wazero, Native Go, and supported runtime fixtures for contributors reviewing performance behavior. The benchmark registry is the single execution index, and `make benchmark` regenerates the result table directly from the executable suite. Go fixtures are also the Yaegi input, so the same `registry.Register` boundary is exercised without AST rewriting.
+Owns the published benchmark results, comparing minivm's interpreter and JIT with other runtimes, for contributors and embedders reading performance. `../benchmarks/README.md` owns the workloads and how they are measured.
 
 ## Results
 
@@ -57,20 +57,12 @@ Compares deterministic workloads across minivm's stack interpreter, JIT, Wazero,
 
 <!-- benchmark-table:end -->
 
-## Method
+## Reading
 
-The timed loop excludes fixture loading, compilation, module construction, function lookup, and correctness checks where the runtime permits it. `quick`, `standard`, and `deep` use 100 ms, 300 ms, and 1 s target times; `—` denotes an unavailable or intentionally inapplicable runtime.
+`—` denotes an unavailable or intentionally inapplicable runtime.
 
-CI publishes this table from a shared `ubuntu-24.04-arm` runner: `standard` on each code push to `main`, `deep` weekly. Read it as ratios between runtimes in one run. Differences between two runs include runner noise, and numbers from another machine are not comparable. Use `make benchmark-diff` to judge a change.
-
-## Ownership
-
-- `benchmarks/registry` owns benchmark metadata and runtime source attachment.
-- `benchmarks/fixtures` owns benchmark source and native implementations.
-- `benchmarks/cmd/benchreport` owns this generated table.
+CI publishes the table from a shared `ubuntu-26.04-arm` runner: at `standard` on a same-repository pull request that is not a draft and changes more than documentation, or at a chosen level on manual dispatch (`.github/workflows/benchmark.yml`). Read it as ratios between runtimes in one run. Differences between two runs include runner noise, and numbers from another machine are not comparable. Use `make benchmark-diff` to judge a change.
 
 ## Related
 
-- `../benchmarks/README.md` — fixture, registry, runtime, and measurement contract
-- `writing.md` — Markdown document rules
-- `testing.md` — test structure and validation
+- `../benchmarks/README.md` — fixtures, registry, runtimes, and measurement

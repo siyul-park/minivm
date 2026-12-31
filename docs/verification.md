@@ -1,6 +1,6 @@
 # Verification
 
-Static validation of untrusted bytecode.
+Owns static verification of untrusted bytecode: what it admits, rejects, and leaves to runtime, for embedders and contributors who rely on or change it.
 
 ## Ownership
 

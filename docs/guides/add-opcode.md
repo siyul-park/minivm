@@ -1,8 +1,6 @@
 # Add an Opcode
 
-End-to-end checklist.
-
-`instruction-set.md` owns semantics; this guide owns change order.
+Adds or changes an opcode end to end, for contributors. `instruction-set.md` owns semantics; this guide owns the order of changes.
 
 ## Ownership
 
@@ -111,7 +109,7 @@ make check-generated
 make lint
 ```
 
-When ARM64 lowering is affected, the agent MUST run the affected ARM64 tests and benchmark gates.
+When ARM64 lowering is affected, the agent `MUST` run the affected ARM64 tests and benchmark gates.
 
 ## Related
 

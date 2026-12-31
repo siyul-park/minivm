@@ -35,7 +35,7 @@ var columns = []struct {
 	{"GopherLua", value("gopher_lua")},
 	{"Goja", value("goja")},
 	{"gpython", value("gpython")},
-	{"CPython", value("cpython")},
+	{"CPython", elapsed("cpython")},
 	{"Yaegi", value("yaegi")},
 }
 
@@ -152,6 +152,15 @@ func render(samples map[string]map[string]sample) string {
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// elapsed is value without the memory, which for a runtime in a process of its
+// own is what the harness allocated.
+func elapsed(runtime string) func(map[string]sample) string {
+	return func(row map[string]sample) string {
+		text, _, _ := strings.Cut(value(runtime)(row), " · ")
+		return text
+	}
 }
 
 // value is the cell of the sample runtime took.

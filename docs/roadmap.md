@@ -1,8 +1,6 @@
 # Roadmap
 
-Planning document for project priorities.
-
-Topic docs own current contracts; this document `MUST NOT` override them.
+Owns project priorities, for contributors choosing work. Topic docs own current contracts; this document `MUST NOT` override them.
 
 ## Direction
 
@@ -27,10 +25,6 @@ Topic docs own current contracts; this document `MUST NOT` override them.
 ## Native Execution
 
 Native execution `MUST` preserve stack-code semantics, explicit ownership, test-first evidence, and reproducible benchmark evidence. Deferred native work belongs in tracked issues and does not change the current contract until implemented and verified.
-
-## Docs
-
-Roadmap owns priorities only. Benchmark evidence belongs to `benchmarks.md`; architecture, opcode, value, memory, JIT, host, and platform contracts belong to their topic owners.
 
 ## Related
 

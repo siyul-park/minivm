@@ -1,8 +1,6 @@
 # Refactoring
 
-Owns structural review for non-trivial changes.
-
-`coding-patterns.md` defines the design target; `testing.md` defines test evidence; `benchmarks.md` defines performance evidence.
+Owns the structural review of a non-trivial change, for the agent or contributor who makes it. `coding-patterns.md` defines the design target, `testing.md` test evidence, and `benchmarks.md` performance evidence.
 
 ## Scope
 
