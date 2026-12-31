@@ -89,7 +89,7 @@ A function's **native entries** are its start and each loop header. Each is one 
 
 | Cannot translate | Result |
 |---|---|
-| a read of any kind (`error.get`); an array, struct or map operation of no declared type; a count not constant; a `CALL` or `CLOSURE_NEW` it cannot resolve; an operand of the wrong kind | ends its span in a fallback `exit` at that instruction, with the state before it; nothing after it in the span is translated |
+| a result of unknown kind (`error.get`; an array, struct, or map read of no declared type); a count not constant; a `CALL` or `CLOSURE_NEW` it cannot resolve; an operand of the wrong kind | ends its span in a fallback `exit` at that instruction, with the state before it; nothing after it in the span is translated |
 | a unit that does no native work before a fallback: no path returns, completes, calls, or takes a back edge, the work units a ledger credits, and every exit it reaches is a fallback, so nothing could pay for them | declines the unit, `ErrUnsupported` |
 | a loop whose every path from its header back to it ends in a fallback | declines the unit: each entry would carry the loop to its first fallback and leave the rest to a materialized frame, at the cost of entering and materializing; a deopt exit does not cut a loop, since its feedback lets a recompile run past it |
 | a join or edge that cannot merge | declines the unit |

@@ -20,7 +20,8 @@ Owns the topic-to-document map for contributors and agents looking for the owner
 | platform support | `compatibility.md` |
 | testing/validation | `testing.md` |
 | structural review/simplification | `refactoring.md` |
-| benchmarks | `benchmarks.md` |
+| benchmark results | `benchmarks.md` |
+| benchmark workloads and measurement | `../benchmarks/README.md` |
 | debugging | `debugging.md` |
 | roadmap | `roadmap.md` |
 | Go code design | `coding-patterns.md` |

@@ -74,13 +74,13 @@ The corpus contains 46 workloads.
 | CPython | 42 | same Python fixture through `python3.13`; one case is intentionally unmeasured |
 | Yaegi | 46 | Go fixture; five cases are intentionally unmeasured |
 
-A runtime cell is `—` only when no meaningful implementation exists or the benchmark is intentionally inapplicable. Yaegi skips `typed-array-sum` because its generic typed-array program is outside Yaegi's supported syntax, `recursive-fib-35` because the interpreted workload is impractical, `coroutine-gen` and `coroutine-pingpong` because Yaegi's standard library has no `iter` package, and `richards` because Yaegi panics on its linked task and packet structs. gpython skips `map-ops`, `map-churn`, and `map-iter` because its dicts accept only string keys. CPython skips `host-call` because it runs out of process and cannot call a Go function.
+A runtime cell is `—` when no meaningful implementation exists, the benchmark is intentionally inapplicable, or the host lacks the runtime (CPython needs `python3.13` on `PATH`). Yaegi skips `typed-array-sum` because its generic typed-array program is outside Yaegi's supported syntax, `recursive-fib-35` because the interpreted workload is impractical, `coroutine-gen` and `coroutine-pingpong` because Yaegi's standard library has no `iter` package, and `richards` because Yaegi panics on its linked task and packet structs. gpython skips `map-ops`, `map-churn`, and `map-iter` because its dicts accept only string keys. CPython skips `host-call` because it runs out of process and cannot call a Go function.
 
 ## Measurement
 
 `make benchmark` measures every runtime and regenerates the result document. Only measurement time changes by level.
 
-`make benchmark-diff base=<ref>` compares the `register`, `optimized`, and `jit` modes against `base` in alternating rounds, with `benchstat`. CI runs it on each branch against its merge base with `main`, and writes the table to the job summary. It reports and does not fail.
+`make benchmark-diff base=<ref>` compares the `register`, `optimized`, and `jit` modes against `base` in alternating rounds, with `benchstat`. CI runs it at `quick` on each branch against its merge base with `main`, and writes the table to the job summary. It reports and does not fail.
 
 | Level | Target |
 |---|---:|
@@ -96,7 +96,7 @@ Fixture loading, compilation, module construction, function lookup, and correctn
 
 Use one shared workload stem and one Go registry entry. Add every runtime fixture that can express the same deterministic algorithm and input without changing its computation. Keep expected-result calculation owned by the Go registration.
 
-CI regenerates the result document on each same-repository pull request and commits it to the PR branch, so it lands with the PR's squash merge. Do not commit a table measured locally.
+CI commits the regenerated table to the pull request branch (`../docs/benchmarks.md`, Reading), so it lands with the squash merge. Do not commit a table measured locally.
 
 ## Ownership
 
@@ -107,6 +107,5 @@ CI regenerates the result document on each same-repository pull request and comm
 ## Related
 
 - `../docs/benchmarks.md` — current benchmark results
-- `../docs/writing.md` — Markdown document rules
 - `../docs/testing.md` — test structure and validation
 - `../docs/coding-patterns.md` — Go design and naming rules

@@ -304,8 +304,8 @@ One opcode per row, in opcode-value order.
 | Maps | `MAP_LEN` | `map.len` | ◐ | reads the entry count behind a shape guard on a map of declared key kind, else bridges and resumes native code (`jit-internals.md`, Maps) |
 | Maps | `MAP_GET` | `map.get` | ◐ | probes the table behind a shape guard on a map of declared key kind, else bridges and resumes native code (`jit-internals.md`, Maps); a map of undeclared type falls back |
 | Maps | `MAP_LOOKUP` | `map.lookup` | ◐ | probes the table behind a shape guard on a map of declared key kind, else bridges and resumes native code (`jit-internals.md`, Maps); a map of undeclared type falls back |
-| Maps | `MAP_SET` | `map.set` | ◐ | stores into the table behind a shape guard on a map of declared key kind, else bridges and resumes native code (`jit-internals.md`, Maps); a map of undeclared type falls back |
-| Maps | `MAP_DELETE` | `map.delete` | ◐ | tombstones the slot behind a shape guard on a map of declared key kind, else bridges and resumes native code (`jit-internals.md`, Maps); a map of undeclared type falls back |
+| Maps | `MAP_SET` | `map.set` | ◐ | stores into the table behind a shape guard on a map of declared key kind, else bridges and resumes native code (`jit-internals.md`, Maps) |
+| Maps | `MAP_DELETE` | `map.delete` | ◐ | tombstones the slot behind a shape guard on a map of declared key kind, else bridges and resumes native code (`jit-internals.md`, Maps) |
 | Maps | `MAP_CLEAR` | `map.clear` | ⬜ | bridges and resumes native code |
 | Closures | `CLOSURE_NEW` | `closure.new` | ⬜ | bridges and resumes native code |
 | Maps | `MAP_ITER` | `map.iter` | ⬜ | bridges and resumes native code |
